@@ -50,6 +50,11 @@
       "url": "https://raw.githubusercontent.com/bochs-emu/Bochs/9177c93e4e69a5c9408a1393766f882ed1313ab3/bochs/bios/Makefile.in",
       "bytes": 3474,
       "sha256": "6195451165eb08d05769bc2b9bb5d7fbafadafecfa340cb3c515c1351160efdf"
+    },
+    "ctmouse_1_9_zip": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/mouse/1.9/ctmous19.zip",
+      "bytes": 247503,
+      "sha256": "fd54371ea41be20ef092f29c68abe112324a074a2e09e57289988869236f57bf"
     }
   },
   "served": {
@@ -382,6 +387,60 @@
           ]
         }
       ]
+    },
+    "ctmouse": {
+      "name": "CuteMouse 1.9",
+      "about": "CuteMouse 1.9's mouse driver for DOS, its English build as the release keeps it unpacked (UNPACKED/CTM-EN.EXE), a free driver of INT 33h for serial and PS/2 mice, made by Nagy Daniel, Arkady V. Belousov and contributors, which runs on an 8086 or 8088",
+      "file": {
+        "path": "CTM-EN.EXE",
+        "from": "ctmouse_1_9_zip",
+        "steps": [
+          {
+            "zip": "UNPACKED/CTM-EN.EXE"
+          }
+        ],
+        "bytes": 5704,
+        "sha256": "0f76e9e9bf6ff289fd6c18b99808e3cac14711555e6625ecb3e8b70eb24b6bef"
+      },
+      "parts": [
+        {
+          "name": "CuteMouse 1.9",
+          "licence": "GPL-2.0-or-later",
+          "notice": "CuteMouse, copyright (C) 1997-2002 Nagy Daniel. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty. Its assembler library (ASMLIB) is under the GNU Lesser General Public License, version 2.1, whose text is served with it. The source is the release's archive, as its publisher publishes it.",
+          "licence_files": [
+            {
+              "path": "COPYING",
+              "from": "ctmouse_1_9_zip",
+              "steps": [
+                {
+                  "zip": "COPYING"
+                }
+              ],
+              "bytes": 18349,
+              "sha256": "19404e184cf45ec991b54e1e6f05f847ad8f13fee2a51f3a2d9a960c8f7cb26b"
+            },
+            {
+              "path": "ASMLIB/LGPL",
+              "from": "ctmouse_1_9_zip",
+              "steps": [
+                {
+                  "zip": "ASMLIB/LGPL"
+                }
+              ],
+              "bytes": 26928,
+              "sha256": "9179341e2df1fb3e833d4f25f2b82ca758f24fb9585ce7f5a8ac008fb1faee39"
+            }
+          ],
+          "source": [
+            {
+              "path": "ctmous19.zip",
+              "from": "ctmouse_1_9_zip",
+              "bytes": 247503,
+              "sha256": "fd54371ea41be20ef092f29c68abe112324a074a2e09e57289988869236f57bf"
+            }
+          ]
+        }
+      ]
     }
   },
   "made": {
@@ -413,7 +472,7 @@
   "setups": [
     {
       "name": "A DOS game",
-      "about": "The PC with an 80486DX, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. Then FreeDOS runs your command from drive C.",
+      "about": "The PC with an 80486DX, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse, which FreeDOS loads first, into upper memory. Then FreeDOS runs your command from drive C.",
       "roots": [
         "dos_pc_486_sb16"
       ],
@@ -460,19 +519,20 @@
           "boot": "freedos_boot",
           "write": {
             "FDCONFIG.SYS": "DOS=HIGH,UMB\r\nDEVICE=C:\\FREEDOS\\JEMMEX.EXE\r\nFILES=40\r\nBUFFERS=20\r\nSHELL=C:\\FREEDOS\\COMMAND.COM C:\\FREEDOS /E:1024 /P=C:\\FREEDOS\\AUTOEXEC.BAT\r\n",
-            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\n{folder}\r\n{command}\r\n"
+            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\nLH C:\\FREEDOS\\CTMOUSE\r\n{folder}\r\n{command}\r\n"
           },
           "write_served": {
             "KERNEL.SYS": "freedos_kernel",
             "FREEDOS/COMMAND.COM": "freecom",
-            "FREEDOS/JEMMEX.EXE": "jemmex"
+            "FREEDOS/JEMMEX.EXE": "jemmex",
+            "FREEDOS/CTMOUSE.EXE": "ctmouse"
           }
         }
       }
     },
     {
       "name": "A DOS game with SVGA",
-      "about": "The PC with an 80486DX, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. Then FreeDOS runs your command from drive C.",
+      "about": "The PC with an 80486DX, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse, which FreeDOS loads first, into upper memory. Then FreeDOS runs your command from drive C.",
       "roots": [
         "dos_pc_486_svga_sb16"
       ],
@@ -519,12 +579,13 @@
           "boot": "freedos_boot",
           "write": {
             "FDCONFIG.SYS": "DOS=HIGH,UMB\r\nDEVICE=C:\\FREEDOS\\JEMMEX.EXE\r\nFILES=40\r\nBUFFERS=20\r\nSHELL=C:\\FREEDOS\\COMMAND.COM C:\\FREEDOS /E:1024 /P=C:\\FREEDOS\\AUTOEXEC.BAT\r\n",
-            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\n{folder}\r\n{command}\r\n"
+            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\nLH C:\\FREEDOS\\CTMOUSE\r\n{folder}\r\n{command}\r\n"
           },
           "write_served": {
             "KERNEL.SYS": "freedos_kernel",
             "FREEDOS/COMMAND.COM": "freecom",
-            "FREEDOS/JEMMEX.EXE": "jemmex"
+            "FREEDOS/JEMMEX.EXE": "jemmex",
+            "FREEDOS/CTMOUSE.EXE": "ctmouse"
           }
         }
       }

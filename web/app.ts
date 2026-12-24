@@ -97,7 +97,7 @@ let setupError: string | null = null; // why the open machine's setup could not 
 let wantRunning = true;
 let controls: Controls | null = null;
 const screens = new Map<string, CanvasRenderingContext2D>();
-let speakers = new Map<string, { context: AudioContext; node: AudioWorkletNode | null }>();
+let speakers = new Map<string, { context: AudioContext; gain: GainNode }>();
 let previous = new Map<string, bigint>(); // values in the last state view, to mark what changed
 
 // ----- opening a description -----------------------------------------------------------------------------------
@@ -424,23 +424,57 @@ async function buildSpeakers(info: HostInfo): Promise<void> {
     } catch {
       context = new AudioContext({ latencyHint: 'interactive' }); // the speaker worklet converts the rate
     }
-    const entry: { context: AudioContext; node: AudioWorkletNode | null } = { context, node: null };
-    speakers.set(a.name, entry);
+    const gain = context.createGain();
+    gain.gain.value = loudness();
+    speakers.set(a.name, { context, gain });
     await context.audioWorklet.addModule(new URL('./speaker.js', import.meta.url));
-    entry.node = new AudioWorkletNode(context, 'ugm-speaker', {
+    const node = new AudioWorkletNode(context, 'ugm-speaker', {
       numberOfInputs: 0,
       numberOfOutputs: 1,
       outputChannelCount: [a.channels.length],
       processorOptions: { rate, channels: a.channels.length },
     });
-    entry.node.connect(context.destination);
+    node.connect(gain);
+    gain.connect(context.destination);
+    // The runner sends the samples to the speaker itself, past this page, which can be busy.
+    const { port1, port2 } = new MessageChannel();
+    node.port.postMessage({ from: port1 }, [port1]);
+    post({ t: 'speaker', name: a.name, port: port2 }, [port2]);
   }
   updateSoundButton();
 }
 
 function updateSoundButton(): void {
   el('sound').hidden = ![...speakers.values()].some((s) => s.context.state === 'suspended');
+  el('volume-group').hidden = speakers.size === 0;
 }
+
+// How loud the person wants every game, kept in this browser: the slider's place, squared, since the ear hears the
+// middle of a straight scale as nearly as loud as its end.
+const volume = el<HTMLInputElement>('volume');
+const mute = el('mute');
+let muted = false;
+const loudness = (): number => (muted ? 0 : (Number(volume.value) / 100) ** 2);
+function showVolume(): void {
+  const off = loudness() === 0;
+  mute.setAttribute('aria-pressed', String(off));
+  mute.title = off ? 'Turn the sound on' : 'Mute';
+  for (const s of speakers.values()) s.gain.gain.setTargetAtTime(loudness(), s.context.currentTime, 0.01);
+}
+function setVolume(value: number, off: boolean): void {
+  volume.value = String(value);
+  muted = off;
+  showVolume();
+  void store.put('volume', { value, off });
+}
+volume.oninput = () => setVolume(Number(volume.value), false);
+mute.onclick = () => (loudness() === 0 ? setVolume(Number(volume.value) || 100, false) : setVolume(Number(volume.value), true));
+void store.get<{ value: number; off: boolean }>('volume').then((v) => {
+  if (!v) return;
+  volume.value = String(v.value);
+  muted = v.off;
+  showVolume();
+});
 
 function resumeSound(): void {
   for (const s of speakers.values()) if (s.context.state === 'suspended') void s.context.resume().then(updateSoundButton);
@@ -527,11 +561,6 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
         fitScreens();
       }
       ctx.putImageData(new ImageData(new Uint8ClampedArray(m.rgba.buffer as ArrayBuffer), m.width, m.height), 0, 0);
-      return;
-    }
-    case 'audio': {
-      const node = speakers.get(m.name)?.node;
-      if (node) node.port.postMessage(m.channels, m.channels.map((c) => c.buffer));
       return;
     }
     case 'status':

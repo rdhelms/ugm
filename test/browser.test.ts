@@ -555,8 +555,44 @@ describe('the browser host', () => {
       return data.some((x) => Math.abs(x) > 0.2);
     });
     const level = await peak();
-    await page.keyboard.up('KeyZ');
     assert.ok(Math.abs(level - 0.25) < 0.01, `peak ${level}`); // the tone is ±0x2000 of 16 bits
+    // The tone at a chosen speed, heard over 1.5 seconds: how often it crosses zero in a second, and the longest that
+    // it was silent, in seconds.
+    const heard = async (speed: string) => {
+      await page.selectOption('#speed', speed);
+      await page.waitForTimeout(500);
+      return page.evaluate(async () => {
+        const { rate, analyser } = (window as unknown as { taps: { rate: number; analyser: AnalyserNode }[] }).taps[0];
+        const data = new Float32Array(analyser.fftSize);
+        let crossings = 0, longest = 0, windows = 0;
+        for (const until = performance.now() + 1500; performance.now() < until; windows++) {
+          await new Promise((r) => setTimeout(r, 100));
+          analyser.getFloatTimeDomainData(data);
+          for (let i = 1; i < data.length; i++) if ((data[i] > 0) !== (data[i - 1] > 0)) crossings++;
+          for (let i = 0, silent = 0; i < data.length; i++) longest = Math.max(longest, silent = Math.abs(data[i]) < 0.02 ? silent + 1 : 0);
+        }
+        return { pitch: crossings / 2 / (windows * data.length / rate), silent: longest / rate };
+      });
+    };
+    const whole = await heard('1');
+    const half = await heard('0.5');
+    for (const [speed, h] of [['full', whole], ['half', half]] as const) assert.ok(h.silent < 0.003, `at ${speed} speed the tone was silent for ${h.silent} s`);
+    assert.ok(Math.abs(half.pitch / whole.pitch - 1) < 0.05, `the tone's pitch: ${whole.pitch} Hz at full speed, ${half.pitch} Hz at half`);
+    // The person's loudness reaches the speakers, and mute silences them.
+    await page.selectOption('#speed', '1');
+    const settles = (at: number) => page.waitForFunction((want) => {
+      const { analyser } = (window as unknown as { taps: { analyser: AnalyserNode }[] }).taps[0];
+      const data = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(data);
+      return Math.abs(Math.max(...data.map(Math.abs)) - want) < 0.01;
+    }, at);
+    await page.fill('#volume', '50');
+    await settles(0.0625);
+    await page.click('#mute');
+    await settles(0);
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById('mute')!.getAttribute('aria-pressed') === 'true');
+    assert.equal(await page.inputValue('#volume'), '50', 'the loudness is kept');
     await context.close();
   });
 });
