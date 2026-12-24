@@ -270,6 +270,8 @@ export const LISTS: Record<string, { list: string; storage: string; root: (featu
     root: (f, _, name) => (f.get('slot') === 'basic' || f.has('ram') ? null
       : f.get('slot') === 'spacedst' ? 'apf_mp1000(CART_RAM = 1, LOWER = 0x120)' : name === 'backgamm' ? 'apf_mp1000(LOWER = 0x120)' : name === 'baseball' ? 'apf_mp1000(LOWER = 0x200)' : 'apf_mp1000'),
   },
+  // BASIC's cartridge has a second one with it.
+  'rx-78': { list: 'rx78_cart', storage: 'cartridge', root: () => 'rx_78' },
   'super-vision-8000': { list: 'sv8000', storage: 'cartridge', root: () => 'super_vision_8000' },
 };
 
@@ -281,11 +283,17 @@ export async function listSets(machine: string): Promise<Sets> {
   const roms: Sets['roms'] = [];
   const sets = [...text.matchAll(/<software name="(\w+)"(?: cloneof="(\w+)")?[^>]*>([^]*?)<\/software>/g)].flatMap(([, name, parent, body]): GameSet[] => {
     const field = (tag: string): string => plain(new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)![1]);
-    const files = [...body.matchAll(/<rom name="([^"]*)" size="(\w+)" crc="\w+" sha1="(\w+)"(?: offset="(\w+)")? ?\/>/g)];
-    if (files.length === 0 || files.length !== body.split('<rom ').length - 1) throw new Error(`${list}: ${name} has a ROM that this does not read`);
-    const machineRoot = root(new Map([...body.matchAll(/<feature name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])), files.reduce((sum, [, , size]) => sum + Number(size), 0), name);
+    // Each ROM's parts: its first, and those that MAME loads from the rest of the same file.
+    const files = [...body.matchAll(/<rom name="([^"]*)" size="(\w+)" crc="\w+" sha1="(\w+)"(?: offset="(\w+)")? ?\/>((?:\s*<rom size="\w+" offset="\w+" loadflag="continue" \/>)*)/g)].map(([, rom, size, sha1, offset, rest]) => (
+      { rom, sha1, parts: [[Number(offset ?? 0), Number(size)], ...[...rest.matchAll(/size="(\w+)" offset="(\w+)"/g)].map((m) => [Number(m[2]), Number(m[1])])] }));
+    if (files.length === 0 || files.reduce((sum, f) => sum + f.parts.length, 0) !== body.split('<rom ').length - 1) throw new Error(`${list}: ${name} has a ROM that this does not read`);
+    const length = (parts: number[][]): number => parts.reduce((sum, [, size]) => sum + size, 0);
+    const machineRoot = root(new Map([...body.matchAll(/<feature name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])), files.reduce((sum, f) => sum + length(f.parts), 0), name);
     if (machineRoot === null) return [];
-    const loads = files.map(([, rom, size, sha1, offset]): Load => [roms.push([plain(rom), Number(size), sha1]) - 1, storage, Number(offset ?? 0), 0, Number(size), 1, 0, 0]);
+    const loads = files.flatMap(({ rom, sha1, parts }): Load[] => {
+      const which = roms.push([plain(rom), length(parts), sha1]) - 1;
+      return parts.map(([at, size], k): Load => [which, storage, at, length(parts.slice(0, k)), size, 1, 0, 0]);
+    });
     return [{ name, title: field('description'), year: field('year'), maker: field('publisher'), parent: parent ?? null, root: machineRoot, wiring: [], data: [], fill: {}, loads }];
   });
   return { machine, wiring: null, roms, data: [], sets };
