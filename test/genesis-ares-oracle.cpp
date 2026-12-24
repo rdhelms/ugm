@@ -1,5 +1,5 @@
 // The whole Mega Drive of ares (https://github.com/ares-emulator/ares, ISC), built headless, for the runs of
-// checks/genesis-ares.ts and the games of checks/genesis-homebrew.ts. The tests fetch ares's sources at the check's revision
+// checks/genesis-ares.ts and checks/sega-cd-ares.ts and the games of checks/genesis-homebrew.ts. The tests fetch ares's sources at the check's revision
 // (never stored here), compile them with this file, and run it.
 //
 // Arguments: the cartridge's ROM, the number of frames, then any number of name=value: `region` for ares's name of the
@@ -9,6 +9,12 @@
 // address, enable, rsda, wsda, wscl), or `cartridge.x` of the cartridge (board, jcart). `pad=file` asks for the SHA-256
 // of every picture in place of all else, with the first port's buttons in each frame from the file, a byte for each; a
 // picture of one colour alone counts as the three bytes of that colour.
+//
+// `start_rom` is a file with the start-up ROM of a Sega CD that the console stands on, and `disc` the sheet of the disc in it:
+// the console then has no cartridge, whatever the first argument is, and after the last frame the driver writes only the
+// second processor's RAM, the memory that is handed over, the battery's RAM, the RAM of the LC8951 and of the RF5C164, the
+// subcode, the 68000's RAM and the video memory, and then `heard` samples of the RF5C164's sound and of the disc's, each from
+// the first that is not 0 on.
 //
 // The console is ares's Mega Drive without its TMSS, and with every memory 0 at power-on, as machines/genesis starts it.
 // A picture is ares's own, before its front end stretches it: two bytes for its columns and two for its rows (low byte
@@ -46,7 +52,7 @@ static const char* BUTTONS[12] = {"Up", "Down", "Left", "Right", "B", "C", "A", 
 
 struct Host : ares::Platform {
   auto take() -> void;
-  std::shared_ptr<vfs::directory> systemPak, gamePak;
+  std::shared_ptr<vfs::directory> systemPak, gamePak, discPak;
   Node::System root;
   u32 pads[2] = {0, 0};
   std::vector<u8> shown; // the last picture, as `take` writes it
@@ -54,7 +60,21 @@ struct Host : ares::Platform {
 
   auto pak(Node::Object node) -> std::shared_ptr<vfs::directory> override {
     if(node == root) return systemPak;
+    if(node->name() == "Mega CD Disc") return discPak;
     return gamePak;
+  }
+  std::vector<u8> sounds[2]; // the RF5C164's and the disc's
+  auto audio(Node::Audio::Stream stream) -> void override {
+    u32 which = stream->name() == "PCM" ? 0 : stream->name() == "CD-DA" ? 1 : 2;
+    while(stream->pending()) {
+      f64 samples[2];
+      stream->read(samples);
+      if(which == 2) continue;
+      auto& sound = sounds[which];
+      s32 left = lround(samples[0] * 32768.0), right = lround(samples[1] * 32768.0);
+      if(sound.empty() && left == 0 && right == 0) continue;
+      for(s32 v : {left, right}) { sound.push_back(v); sound.push_back(v >> 8); }
+    }
   }
   // ares calls this in the thread of its screen, which clears the picture afterwards.
   auto video(Node::Video::Screen node, const u32* data, u32 pitch, u32 width, u32 height) -> void override {
@@ -113,8 +133,9 @@ int main(int argc, char** argv) {
   host.gamePak->setAttribute("title", string{"UGM"});
   host.gamePak->setAttribute("bootable", true);
   host.gamePak->append("program.rom", std::span<const u8>(rom.data(), rom.size()));
-  std::string region = "NTSC-U", device = "Control Pad", memory;
-  u32 size = 0;
+  std::string region = "NTSC-U", device = "Control Pad", memory, disc;
+  std::vector<u8> startRom;
+  u32 size = 0, heard = 0;
   std::vector<std::pair<std::string, std::string>> attributes;
   std::vector<u8> scripted;
   for(int k = 3; k < argc; k++) {
@@ -125,6 +146,9 @@ int main(int argc, char** argv) {
     else if(name == "pads") device = value;
     else if(name == "pad1") host.pads[0] = atoi(value.c_str());
     else if(name == "pad2") host.pads[1] = atoi(value.c_str());
+    else if(name == "start_rom") startRom = bytesOf(value.c_str());
+    else if(name == "disc") disc = value;
+    else if(name == "heard") heard = atoi(value.c_str());
     else if(name == "pad") scripted = bytesOf(value.c_str());
     else if(name == "ram" || name == "eeprom") memory = "save." + name, size = atoi(value.c_str());
     else if(name.rfind("attribute.", 0) == 0) attributes.push_back({name.substr(10), value});
@@ -138,15 +162,35 @@ int main(int argc, char** argv) {
     for(auto& [name, value] : attributes) file->setAttribute(string{name.c_str()}, string{value.c_str()});
   }
 
+  bool cd = startRom.size();
+  if(cd) {
+    host.systemPak->append("bios.rom", std::span<const u8>(startRom.data(), startRom.size()));
+    std::vector<u8> kept(8192, 0xff);
+    static const u8 formatted[65] = "___________\0\0\0\0\x40\0\x7d\0\x7d\0\x7d\0\x7d\0\0\0\0\0\0\0\0SEGA_CD_ROM\0\1\0\0\0RAM_CARTRIDGE___";
+    std::copy(formatted, formatted + 64, kept.end() - 64);
+    host.systemPak->append("backup.ram", std::span<const u8>(kept.data(), kept.size()));
+  }
   MD::option("TMSS", "false");
-  if(!MD::load(host.root, string{"[Sega] Mega Drive (", region.c_str(), ")"})) { fprintf(stderr, "ares did not load its console\n"); return 1; }
-  if(auto port = host.root->find<Node::Port>("Cartridge Slot")) { port->allocate(); port->connect(); }
+  if(!MD::load(host.root, string{"[Sega] Mega ", cd ? "CD" : "Drive", " (", region.c_str(), ")"})) { fprintf(stderr, "ares did not load its console\n"); return 1; }
+  if(cd) {
+    host.discPak = std::make_shared<vfs::directory>();
+    auto image = vfs::cdrom::open(string{disc.c_str()});
+    if(!image) { fprintf(stderr, "ares did not read the disc\n"); return 1; }
+    host.discPak->append("cd.rom", image);
+    MD::mcd.tray->allocate();
+    MD::mcd.tray->connect();
+    for(auto& stream : {MD::mcd.pcm.stream, MD::mcd.cdd.dac.stream}) stream->setResamplerFrequency(stream->frequency()); // each sample as it is
+  } else if(auto port = host.root->find<Node::Port>("Cartridge Slot")) { port->allocate(); port->connect(); }
   for(auto name : {"Controller Port 1", "Controller Port 2"}) {
     if(auto port = host.root->find<Node::Port>(name)) { port->allocate(string{device.c_str()}); port->connect(); }
   }
   host.root->power(false);
   for(auto& word : MD::cpu.ram) word = 0;
   for(auto& byte : MD::apu.ram) byte = 0;
+  if(cd) {
+    for(auto& word : MD::mcd.pram) word = 0;
+    for(auto& word : MD::mcd.wram) word = 0;
+  }
 
   std::vector<u8> out;
   for(u32 frame = 0; frame < frames; frame++) {
@@ -160,9 +204,20 @@ int main(int argc, char** argv) {
       for(u8 byte : nall::Hash::SHA256(picture).output()) out.push_back(byte);
     }
   }
-  if(scripted.empty()) {
+  auto half = [&](u32 v) { out.push_back(v >> 8); out.push_back(v); };
+  if(cd) {
+    auto& mcd = MD::mcd;
+    for(u32 a = 0; a < 0x40000; a++) half(mcd.pram[a]);
+    for(u32 a = 0; a < 0x20000; a++) half(mcd.wram[a]);
+    for(u32 a = 0; a < 0x2000; a++) out.push_back(mcd.bram[a]);
+    for(u32 a = 0; a < 0x2000; a++) half(mcd.cdc.ram[a]);
+    for(u32 a = 0; a < 0x10000; a++) out.push_back(mcd.pcm.ram[a]);
+    for(u32 a = 0; a < 64; a++) half(mcd.cdd.subcode[a]);
+    for(u32 a = 0; a < 32768; a++) half(MD::cpu.ram[a]);
+    for(u32 a = 0; a < 32768; a++) half(MD::vdp.vram.memory[a]);
+    for(auto& sound : host.sounds) { sound.resize(4 * heard); out.insert(out.end(), sound.begin(), sound.end()); }
+  } else if(scripted.empty()) {
     out = host.shown;
-    auto half = [&](u32 v) { out.push_back(v >> 8); out.push_back(v); };
     for(u32 a = 0; a < 32768; a++) half(MD::cpu.ram[a]);
     for(u32 a = 0; a < 8192; a++) out.push_back(MD::apu.ram[a]);
     for(u32 a = 0; a < 32768; a++) half(MD::vdp.vram.memory[a]);

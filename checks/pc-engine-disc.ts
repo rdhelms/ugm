@@ -10,10 +10,8 @@
 // go on from its start.
 
 import { BALL, build, bytes, hex, plane, SPRITES_AT, vdc, type Card } from './pc-engine-ares.ts';
-import { discImage, type Disc } from './compact-discs.ts';
+import { dataAndMusic, discImage, rung, tune, type Disc } from './compact-discs.ts';
 
-const SECTOR = 2352;
-const RATE = 44100;
 const PICTURE = [0, 16];    // the first sector and how many
 const BELL = [16, 4];
 // How many bytes of the unit's RAM and of the sampled sound's memory they fill.
@@ -61,53 +59,18 @@ export function encodeVoice(samples: number[]): number[] {
   return Array.from({ length: codes.length >> 1 }, (_, k) => (codes[2 * k] << 4) | codes[2 * k + 1]);
 }
 const BELL_BYTES = BELL[1] * 2048;
-const bell = (): number[] => encodeVoice(Array.from({ length: 2 * BELL_BYTES }, (_, k) => {
-  const t = k / 16000;
-  return Math.min(1, (2 * BELL_BYTES - k) / 400) * 1500 * [[880, 1, 3], [2429, 0.5, 5], [4752, 0.25, 9]].reduce((v, [hz, much, fast]) => v + (much / 1.75) * Math.exp(-fast * t) * Math.sin(2 * Math.PI * hz * t), 0);
-}));
+const bell = (): number[] => encodeVoice(rung(2 * BELL_BYTES, 16000).map((v) => 1500 * v));
 
-// 2 seconds: eight notes over two chords, each a sum of three overtones, the left and right sides a little apart in time.
-const NOTES = [392, 494, 587, 784, 330, 392, 494, 659];
-const CHORDS = [[196, 247, 294], [165, 196, 247]];
-function music(): Uint8Array {
-  const count = MUSIC * 588;
-  const out = new DataView(new ArrayBuffer(count * 4));
-  const each = count / NOTES.length;
-  const tone = (hz: number, t: number): number => [1, 0.4, 0.15].reduce((v, much, k) => v + much * Math.sin(2 * Math.PI * hz * (k + 1) * t), 0);
-  for (let k = 0; k < count; k++) {
-    for (const side of [0, 1]) {
-      const at = (k + side * 60) % count;
-      const [note, t] = [Math.floor(at / each), (at % each) / RATE];
-      const [half, long] = [Math.floor(note / 4), (at % (4 * each)) / RATE];
-      const v = 5000 * Math.min(1, t * 200) * Math.exp(-6 * t) * tone(NOTES[note], t)
-        + 1500 * Math.min(1, long * 50, (4 * each / RATE - long) * 50) * CHORDS[half].reduce((s, hz) => s + tone(hz, long), 0);
-      out.setInt16(4 * k + 2 * side, Math.round(v), true);
-    }
-  }
-  return new Uint8Array(out.buffer);
-}
+// 2 seconds.
+const music = (): Uint8Array => tune([392, 494, 587, 784, 330, 392, 494, 659], [[196, 247, 294], [165, 196, 247]], MUSIC);
 
 // ----- the disc -----
 
-const bcd = (n: number): number => Math.floor(n / 10) * 16 + (n % 10);
 export function discFiles(): Disc {
-  const data = new Uint8Array(DATA * SECTOR);
   const held = new Uint8Array(DATA * 2048);
   held.set(picture(), PICTURE[0] * 2048);
   held.set(bell(), BELL[0] * 2048);
-  for (let n = 0; n < DATA; n++) {
-    data.fill(0xff, n * SECTOR + 1, n * SECTOR + 11);
-    data.set([0, bcd(2 + Math.floor(n / 75)), bcd(n % 75), 1], n * SECTOR + 12);
-    data.set(held.subarray(n * 2048, (n + 1) * 2048), n * SECTOR + 16);
-  }
-  const sheet = `FILE "data.bin" BINARY
-  TRACK 01 MODE1/2352
-    INDEX 01 00:00:00
-FILE "music.bin" BINARY
-  TRACK 02 AUDIO
-    INDEX 01 00:00:00
-`;
-  return { sheet, files: new Map([['data.bin', data], ['music.bin', music()]]) };
+  return dataAndMusic(held, music());
 }
 export const disc = (): Uint8Array => discImage(discFiles());
 

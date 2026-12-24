@@ -223,6 +223,7 @@ component neogeo_board(MVS: u1 = 0, MIB: u32 = 16) {
     cpu.vpa = iack;
     cpu.br = 0;
     cpu.berr = 0;
+    cpu.in_reset = 0;
     cpu.ipl = zext(video.ipl, 3);
 
     // The video chips.

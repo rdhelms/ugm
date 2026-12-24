@@ -43,7 +43,8 @@
 //
 // Reset. At power-on the processor runs the reset exception (40 clocks: 16 idle clocks, then the four reads of the
 // initial SSP and PC from addresses 0 to 7, and the two prefetches) with SR at 0x2700: supervisor mode, no trace,
-// mask 7.
+// mask 7. While `in_reset` is 1 (on the chip, the RESET and HALT pins asserted from outside) the processor is as at power-on,
+// but for its data and address registers, and it runs that exception when `in_reset` is 0 again.
 //
 // Bus arbitration. While `br` is 1 at the end of a bus cycle or idle period, the processor starts no other: `bg` is 1
 // and every bus output but the address is released (as, uds, lds are 0) until `br` is 0.
@@ -59,7 +60,7 @@
 // (claims.json), except for the order of CHK's bus cycles, which is that of photographs of a real Amiga 500 (the check
 // says which). The programs for the Amiga 500 of checks/amiga500-vamiga.ts cover when interrupts and traces are taken.
 // Not covered by any of that evidence: the reset exception, an interrupt level of 7 and bus errors, whose frame
-// test/m68000.test.ts holds to the MC68000 User's Manual. Not described yet: the HALT and RESET (as an input) signals,
+// test/m68000.test.ts holds to the MC68000 User's Manual. Not described yet: the HALT signal without RESET,
 // the halt after a bus or address error within the exception of another, the E clock (an acknowledge cycle with
 // `vpa` takes 4 clocks here, where the chip waits for the E clock), and DTACK (every access takes the shortest time the
 // bus allows).
@@ -70,6 +71,7 @@ component m68000 {
   in vpa: u1;
   in br: u1;
   in berr: u1;
+  in in_reset: u1;
   out addr: u23;
   out fc: u3;
   out as: u1;
@@ -251,7 +253,36 @@ component m68000 {
     reset = family == F_RESET && stage == 1 && cycle == IDLE && cycle_len == 128 && clock <= 124;
   }
 
+  // As at power-on.
+  proc restart() {
+    if sr[13] == 0 { osp = a[7]; }
+    sr = 0x2700;
+    cycle = IDLE;
+    cycle_len = 1;
+    clock = 1;
+    next_cycle = IDLE;
+    next_len = 1;
+    scheduled = 0;
+    boundary = 0;
+    family = F_EXCEPTION;
+    stage = 16;
+    exc_group0 = 0;
+    exc_level = 0;
+    faulted = 0;
+    tracing = 0;
+    stopped = 0;
+    ipl_taken = 0;
+    ipl_cycle = 0;
+    ipl_cycle_before = 0;
+    ipl_before = 0;
+    granted = 0;
+  }
+
   tick {
+    if in_reset == 1 {
+      restart();
+      return;
+    }
     if br == 1 && clock == cycle_len {
       granted = 1;
       return;

@@ -1,0 +1,65 @@
+{
+  "machine": "sega-cd",
+  "name": "Sega CD (Mega-CD)",
+  "summary": "The CD-ROM drive of 1991 that a Sega Genesis stands on: a second 68000, a chip that turns and scales pictures, eight voices of sampled sound, and music from the disc. The person supplies the discs and Sega's start-up ROM.",
+  "games": [
+    "Sonic CD",
+    "Lunar: The Silver Star",
+    "Snatcher",
+    "Popful Mail",
+    "Final Fight CD",
+    "Robo Aleste"
+  ],
+  "parts": {
+    "sega_cd": {
+      "name": "Sega CD",
+      "about": "The Genesis on the unit, with no cartridge in its slot and two pads.",
+      "members": {
+        "board": "Genesis",
+        "unit": "Unit"
+      }
+    },
+    "sega_cd_unit": {
+      "name": "Unit",
+      "about": "The second 68000 with its memory, the memory that the two processors hand to each other, the picture turner, the timers and interrupts, and the registers through which both sides talk.",
+      "members": {
+        "cpu": "68000",
+        "pcm": "Sampled sound chip",
+        "drive": "Drive",
+        "rom": "Start-up ROM",
+        "ram": "The 68000's memory",
+        "shared": "Memory handed over",
+        "kept": "Memory for saves",
+        "subcode": "Subcode"
+      }
+    },
+    "sega_cd_drive": {
+      "name": "Drive",
+      "about": "Takes commands, moves the head, plays the disc's sound, and keeps its data and sends it to the memories.",
+      "members": {
+        "disc": "Disc",
+        "buffer": "Memory for the disc's data",
+        "command": "Command",
+        "answer": "Answer"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's Mega CD",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md/mcd",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "MAME's megacd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sega/megacd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

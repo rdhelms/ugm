@@ -12,7 +12,7 @@ import { sha256 } from '../src/index.ts';
 import { cartridge, GAMES, type Console } from '../checks/homebrew.ts';
 import { ZEXALL_SHA256 } from '../checks/master-system-zexall.ts';
 import { NESTEST, NESTEST_SHA256 } from '../checks/mos6502-nestest.ts';
-import { discImage } from '../checks/compact-discs.ts';
+import { dataAndMusic, discImage } from '../checks/compact-discs.ts';
 import { discTable } from '../web/cue.ts';
 import { psxExe } from '../checks/playstation-ps1-tests.ts';
 import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
@@ -100,6 +100,13 @@ describe('the machine for a file', () => {
     const sound = { sheet: 'FILE "1" BINARY\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\nFILE "2" BINARY\n TRACK 02 MODE1/2352\n  INDEX 00 00:00:00\n  INDEX 01 00:02:00\n',
       files: new Map([['1', filled(700 * 2352)], ['2', filled(160 * 2352, { [150 * 2352]: [0, ...Array<number>(10).fill(255), 0, 0, 13, 25, 1], [150 * 2352 + 16 + 0x264]: ascii('NEC Home Electoronics') })]]) };
     assert.deepEqual(machinesFor({ name: 'game.cue', bytes: discImage(sound) }), ['pc-engine']);
+    // A Sega CD's disc names the regions where it was sold, and runs on the console of one of them.
+    for (const [regions, root] of [['E', 'sega_cd(PAL = 1)'], ['J', 'sega_cd(JAPAN = 1)'], ['JUE', null]] as const) {
+      const bytes = discImage(dataAndMusic(filled(17 * 2048, { 0: ascii('SEGADISCSYSTEM  '), 0x100: ascii('SEGA GENESIS    '), 0x1f0: ascii(regions.padEnd(16)) }), new Uint8Array(4 * 2352)));
+      const [way, ...others] = found({ name: 'game.cue', bytes });
+      assert.deepEqual([way.machine, way.setup.name, others.length], ['sega-cd', 'A disc', 0]);
+      assert.equal(chooseRoot(way.setup, 'game.cue', bytes), root);
+    }
     for (const v of [3, 4, 5, 8]) {
       const [way] = found({ name: 'ZORK.DAT', bytes: story(v) });
       assert.equal(chooseRoot(way.setup, 'ZORK.DAT', story(v)), `zmachine_v${v}`);
