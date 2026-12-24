@@ -1119,7 +1119,8 @@ async function handle(m: ToRunner): Promise<void> {
         }
         return;
       case 'snapshot':
-        return send({ t: 'snapshot', state: snapshot() });
+        checkSave(); // what the machine has saved is kept before a state that holds it
+        return send({ t: 'snapshot', state: snapshot(), left: m.left });
       case 'restore':
         notTogether();
         return restore(m.state);

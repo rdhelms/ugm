@@ -1,0 +1,14 @@
+{
+  "machine": "zx48",
+  "setups": [
+    {
+      "name": "A cassette",
+      "about": "The ZX Spectrum with a cassette whose tape file you give (.tap). The computer's own ROM is Sinclair's: you give that too, once for all your cassettes. To load the cassette, type LOAD \"\" and play the tape.",
+      "roots": ["zx48"],
+      "storages": {
+        "firmware": {"given": "the computer's ROM (a file of 16384 bytes)", "same_for_every_game": true},
+        "cassette": {"given": "the cassette's tape file (.tap)", "known_by": [{"named": ["*.tap"], "at": {"offset": 0, "hex": ["1300"]}}]}
+      }
+    }
+  ]
+}

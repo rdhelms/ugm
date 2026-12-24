@@ -86,7 +86,8 @@ export type ToRunner =
   | { t: 'speed'; factor: number | null } // null: as fast as the host can run
   | { t: 'input'; name: string; value: bigint }
   | { t: 'load'; name: string; bytes: Uint8Array }
-  | { t: 'snapshot' }
+  // left: the state is the one that the person leaves the game in; the answer says it again.
+  | { t: 'snapshot'; left: boolean }
   | { t: 'restore'; state: SaveState }
   | { t: 'view'; memory: string | null; from: number; count: number }
   // Asks for the Session's log (host.ts, Recording), and answers with 'recording'.
@@ -188,7 +189,7 @@ export type FromRunner =
   // A replay has reached the tick at which its recording ended: the state the recording ended in, and the state the
   // Session is in.
   | { t: 'replayed'; end: Recording['end']; tick: number; hash: string }
-  | { t: 'snapshot'; state: SaveState }
+  | { t: 'snapshot'; state: SaveState; left: boolean }
   // manifest: null when the description cannot be played together, and why. digestMs: how long a digest of the state
   // took here, for the plan's digestEvery.
   | { t: 'room-manifest'; manifest: Manifest | null; why: string | null; digestMs: number }

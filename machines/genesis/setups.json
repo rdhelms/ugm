@@ -1,0 +1,29 @@
+{
+  "machine": "genesis",
+  "made": {
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge that draws eight colour bars over a checkerboard, with a row of sprites, and holds two tones, one from each sound chip, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/genesis-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Genesis with a cartridge whose ROM file you give, its bytes in the order of the ROM's addresses (.md, .gen or .bin).",
+      "roots": ["genesis"],
+      "storages": {
+        "cartridge": {"given": "the cartridge's ROM file (.md, .gen or .bin)", "known_by": [{"named": ["*.md", "*.gen", "*.bin"], "at": {"offset": 256, "hex": ["53454741"]}}, {"named": ["*.md", "*.gen", "*.bin"], "at": {"offset": 257, "hex": ["53454741"]}}, {"named": ["*.gen"]}]}
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, for which you need no file.",
+      "roots": ["genesis"],
+      "storages": {
+        "cartridge": { "made": "test_card" }
+      }
+    }
+  ]
+}

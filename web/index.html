@@ -14,7 +14,8 @@
 </head>
 <body class="site app">
 <!-- site navigation -->
-<input id="file" type="file" accept=".ugm,.json,.zip" multiple hidden>
+<input id="file" type="file" multiple hidden>
+<input id="game-folder" type="file" multiple hidden>
 <main id="main">
 <p id="error" role="alert" hidden></p>
 
@@ -23,10 +24,23 @@
     <p class="eyebrow">Play</p>
     <h1>The library</h1>
     <p class="lede">Pick something to play. It all runs in your browser.</p>
+    <div class="open-game">
+      <p><strong>Have a game of your own?</strong> Open its file or a .zip of it, or drop it on this page. UGM finds the machine that plays it. The file stays in your browser.</p>
+      <p class="actions"><label class="button primary" for="file">Open a game…</label> <label class="button" for="game-folder">Open a game’s folder…</label></p>
+    </div>
     <p class="note">To make your own game, <a href="#make-game">start from one of the games under Make a game</a>, or open anything and choose Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
   </header>
   <div id="shelves"></div>
 </section>
+
+<!-- Asking which machine is to play a file that the person opened, when more than one can or none is known to (app.ts,
+     askWay). -->
+<dialog id="ways" class="ways-dialog" aria-labelledby="ways-title">
+  <h2 id="ways-title"></h2>
+  <p id="ways-note" class="note"></p>
+  <div id="ways-list"></div>
+  <p class="actions"><button id="ways-close" class="button small">Cancel</button></p>
+</dialog>
 
 <section id="player" class="wrap" hidden>
   <header class="player-head">
