@@ -1,0 +1,305 @@
+// The Motorola MC6847 Video Display Generator, the VDG: a picture of 256 x 192 pixels with a border, from the bytes of the board's
+// memory.
+//
+// One tick is two cycles of the chip's clock, in which the picture advances 4 pixels; while `enable` is 0 it stands still. A line is 114
+// ticks, a frame 262 lines: 25 of the upper border, 192 of the picture, 26 of the lower border, 19 without a picture.
+//
+// - In a tick with `read` = 1 the chip takes the byte at `addr` (`data`) and, with it, its mode pins, so that a board
+//   may wire the byte's bits to them. In each of the picture's lines it reads 32 bytes, one every 2 ticks from tick 12, or 16, one
+//   every 4 ticks. The byte's pixels are drawn 2 ticks after.
+// - `hs` falls at tick 106 and rises as the next line begins; `fs` falls at tick 106 of the picture's last line and rises 32 lines later.
+// - ag = 0: characters of 8 x 12 pixels, 32 in a row. With as_ = 0, `intext` = 0 the byte's bits 5..0 choose one of the chip's 64 signs;
+//   with intext = 1 its 8 bits are the pixels, from a character memory of the board's. `inv` exchanges the two colours. `css`
+//   chooses green or orange. With as_ = 1, blocks of colour: 2 x 2 in a character (bits 3..0, the colour in bits 6..4), or with intext = 1,
+//   2 x 3 (bits 5..0, the colour in bits 7..6 and css).
+// - ag = 1: pixels, by gm: 0 64 x 64, 2 128 x 64, 4 128 x 96 and 6 128 x 192 in four colours of css's set; 1 128 x 64, 3 128 x 96, 5 128 x 192
+//   and 7 256 x 192 in black and the border's colour. The border is black with ag = 0, else green or, with css = 1, buff.
+// - A television of the American system shows pairs of pixels at 256 a line as colours: ARTIFACTS = 1 and 2 draw these, in the two ways
+//   that the colours may fall out each time that a computer is switched on; 0 draws the pixels as the chip gives them.
+//
+// The picture is 320 x 243 pixels: the lines from the upper border's first, and 32 pixels of border at each side.
+//
+// Sources: MAME's mc6847.cpp and mc6847.h (BSD-3-Clause) for the lines and their cycles, the signs, the colours and those of ARTIFACTS;
+// Motorola's data sheet for the modes and the pins. Not described: the levels of the chip's colour outputs, its row preset
+// output, and its variants 6847Y and 6847T1.
+
+component mc6847(ARTIFACTS: u2 = 0) {
+  in enable: u1;
+  in data: u8;
+  in ag: u1;
+  in as_: u1;
+  in intext: u1;
+  in inv: u1;
+  in css: u1;
+  in gm: u3;
+  out read: u1;
+  out addr: u13;
+  out hs: u1;
+  out fs: u1;
+  out frame: u1;   // 1 in the tick after the last line of the lower border has been drawn
+
+  const TOP: u9 = 25;
+  const BOTTOM: u9 = 217;   // the line after the picture's last
+  const DRAWN: u9 = 243;
+  const FIRST: u7 = 12;     // the tick of the first read
+  const LEFT: u7 = 6;       // the tick at which the picture's first 4 pixels are drawn
+
+  // The colours: 0 to 7 the eight of the blocks and pixels, 8 black, 9 and 10 the dark ones behind green and orange signs, 11 the signs' orange.
+  const COLORS: u24[12] = [
+    0x30D200, 0xC1E500, 0x4C3AB4, 0x9A3236, 0xBFC8AD, 0x41AF71, 0xC84EF0, 0xD47F00,
+    0x263016, 0x007C00, 0x6B2700, 0xFFB700,
+  ];
+  const BLACK: u4 = 8;
+
+  // The signs' 7 lines, from line 3 of the character's 12.
+  const SIGNS: u8[448] = [
+    0x1C, 0x22, 0x02, 0x1A, 0x2A, 0x2A, 0x1C,
+    0x08, 0x14, 0x22, 0x22, 0x3E, 0x22, 0x22,
+    0x3C, 0x12, 0x12, 0x1C, 0x12, 0x12, 0x3C,
+    0x1C, 0x22, 0x20, 0x20, 0x20, 0x22, 0x1C,
+    0x3C, 0x12, 0x12, 0x12, 0x12, 0x12, 0x3C,
+    0x3E, 0x20, 0x20, 0x3C, 0x20, 0x20, 0x3E,
+    0x3E, 0x20, 0x20, 0x3C, 0x20, 0x20, 0x20,
+    0x1E, 0x20, 0x20, 0x26, 0x22, 0x22, 0x1E,
+    0x22, 0x22, 0x22, 0x3E, 0x22, 0x22, 0x22,
+    0x1C, 0x08, 0x08, 0x08, 0x08, 0x08, 0x1C,
+    0x02, 0x02, 0x02, 0x02, 0x22, 0x22, 0x1C,
+    0x22, 0x24, 0x28, 0x30, 0x28, 0x24, 0x22,
+    0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x3E,
+    0x22, 0x36, 0x2A, 0x2A, 0x22, 0x22, 0x22,
+    0x22, 0x32, 0x2A, 0x26, 0x22, 0x22, 0x22,
+    0x3E, 0x22, 0x22, 0x22, 0x22, 0x22, 0x3E,
+    0x3C, 0x22, 0x22, 0x3C, 0x20, 0x20, 0x20,
+    0x1C, 0x22, 0x22, 0x22, 0x2A, 0x24, 0x1A,
+    0x3C, 0x22, 0x22, 0x3C, 0x28, 0x24, 0x22,
+    0x1C, 0x22, 0x10, 0x08, 0x04, 0x22, 0x1C,
+    0x3E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x08,
+    0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x1C,
+    0x22, 0x22, 0x22, 0x14, 0x14, 0x08, 0x08,
+    0x22, 0x22, 0x22, 0x2A, 0x2A, 0x36, 0x22,
+    0x22, 0x22, 0x14, 0x08, 0x14, 0x22, 0x22,
+    0x22, 0x22, 0x14, 0x08, 0x08, 0x08, 0x08,
+    0x3E, 0x02, 0x04, 0x08, 0x10, 0x20, 0x3E,
+    0x38, 0x20, 0x20, 0x20, 0x20, 0x20, 0x38,
+    0x20, 0x20, 0x10, 0x08, 0x04, 0x02, 0x02,
+    0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E,
+    0x08, 0x1C, 0x2A, 0x08, 0x08, 0x08, 0x08,
+    0x00, 0x08, 0x10, 0x3E, 0x10, 0x08, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x08, 0x08, 0x08, 0x08, 0x08, 0x00, 0x08,
+    0x14, 0x14, 0x14, 0x00, 0x00, 0x00, 0x00,
+    0x14, 0x14, 0x36, 0x00, 0x36, 0x14, 0x14,
+    0x08, 0x1E, 0x20, 0x1C, 0x02, 0x3C, 0x08,
+    0x32, 0x32, 0x04, 0x08, 0x10, 0x26, 0x26,
+    0x10, 0x28, 0x28, 0x10, 0x2A, 0x24, 0x1A,
+    0x18, 0x18, 0x18, 0x00, 0x00, 0x00, 0x00,
+    0x08, 0x10, 0x20, 0x20, 0x20, 0x10, 0x08,
+    0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08,
+    0x00, 0x08, 0x1C, 0x3E, 0x1C, 0x08, 0x00,
+    0x00, 0x08, 0x08, 0x3E, 0x08, 0x08, 0x00,
+    0x00, 0x00, 0x00, 0x30, 0x30, 0x10, 0x20,
+    0x00, 0x00, 0x00, 0x3E, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x30,
+    0x02, 0x02, 0x04, 0x08, 0x10, 0x20, 0x20,
+    0x18, 0x24, 0x24, 0x24, 0x24, 0x24, 0x18,
+    0x08, 0x18, 0x08, 0x08, 0x08, 0x08, 0x1C,
+    0x1C, 0x22, 0x02, 0x1C, 0x20, 0x20, 0x3E,
+    0x1C, 0x22, 0x02, 0x0C, 0x02, 0x22, 0x1C,
+    0x04, 0x0C, 0x14, 0x3E, 0x04, 0x04, 0x04,
+    0x3E, 0x20, 0x3C, 0x02, 0x02, 0x22, 0x1C,
+    0x1C, 0x20, 0x20, 0x3C, 0x22, 0x22, 0x1C,
+    0x3E, 0x02, 0x04, 0x08, 0x10, 0x20, 0x20,
+    0x1C, 0x22, 0x22, 0x1C, 0x22, 0x22, 0x1C,
+    0x1C, 0x22, 0x22, 0x1E, 0x02, 0x02, 0x1C,
+    0x00, 0x18, 0x18, 0x00, 0x18, 0x18, 0x00,
+    0x18, 0x18, 0x00, 0x18, 0x18, 0x08, 0x10,
+    0x04, 0x08, 0x10, 0x20, 0x10, 0x08, 0x04,
+    0x00, 0x00, 0x3E, 0x00, 0x3E, 0x00, 0x00,
+    0x10, 0x08, 0x04, 0x02, 0x04, 0x08, 0x10,
+    0x18, 0x24, 0x04, 0x08, 0x08, 0x00, 0x08,
+  ];
+
+  // The colours that pairs of pixels take on an American television, with green and with buff, and which of them the pair
+  // in the middle of six pixels takes, for its left and its right one.
+  const TINTS: u24[32] = [
+    0x263016, 0x283013, 0x264916, 0x30B500, 0x2ED204, 0x2D5613, 0x26500C, 0x30890D,
+    0x29AF00, 0x268100, 0x308116, 0x30C905, 0x2AC900, 0x283016, 0x263011, 0x30D200,
+    0x263016, 0x3E302E, 0x264816, 0xBFADAD, 0xA4C892, 0x925428, 0x264E5D, 0xBF8451,
+    0x50A7AD, 0x267CAD, 0xBF7C16, 0xBFBF8D, 0x62BFAD, 0x4A3016, 0x26303A, 0xBFC8AD,
+  ];
+  const TINTED: u4[128] = [
+    0, 0, 0, 0, 0, 6, 0, 2, 5, 7, 5, 7, 1, 3, 1, 11,
+    8, 6, 8, 14, 8, 9, 8, 9, 4, 4, 4, 15, 12, 12, 12, 15,
+    5, 13, 5, 13, 13, 0, 13, 2, 10, 10, 10, 10, 10, 15, 10, 11,
+    3, 1, 3, 1, 15, 9, 15, 9, 11, 11, 11, 11, 15, 15, 15, 15,
+    14, 0, 14, 0, 14, 6, 14, 2, 0, 7, 0, 7, 1, 3, 1, 11,
+    9, 6, 9, 14, 9, 9, 9, 9, 15, 4, 15, 15, 12, 12, 12, 15,
+    2, 13, 2, 13, 2, 0, 2, 2, 10, 10, 10, 10, 10, 15, 10, 11,
+    12, 1, 12, 1, 12, 9, 12, 9, 15, 11, 15, 11, 15, 15, 15, 15,
+  ];
+
+  mem picture: u24[77760];
+
+  reg x: u7;            // the tick in the line
+  reg line: u9;
+  reg in_character: u4; // the picture's line in rows of 12, of 3
+  reg character_row: u4;
+  reg in_three: u2;
+  reg three_row: u6;
+
+  reg byte: u8;         // the byte whose pixels are next, and its mode
+  reg m_ag: u1;
+  reg m_as: u1;
+  reg m_intext: u1;
+  reg m_inv: u1;
+  reg m_css: u1;
+  reg m_gm: u3;
+  reg m_line: u4;
+  reg part: u2;         // which 4 pixels of it
+
+  reg colors: u16;      // the 4 pixels to draw
+  reg fine: u1;         // they are of 256 a line,
+  reg dots: u4;         // these,
+  reg before: u2;       // after these
+  reg fine_css: u1;
+
+  wire active: u1;
+  wire inside: u1;      // the 4 pixels after those to draw are the byte's
+  wire at: u5;          // the place of the read in the line
+  wire next: u16;       // the 4 pixels after those to draw
+  wire next_dots: u4;
+
+  // A sign's line, with the pixel columns at bits 7 to 0.
+  fn sign(c: u6, l: u4) -> u8 {
+    return l < 3 || l > 9 ? 8'd0 : SIGNS[zext(c, 9) * 7 + zext(l - 3, 9)];
+  }
+
+  // Four pixels of the byte: of 1 bit each, from bit 3 of `b`.
+  fn of_bits(b: u4, one: u4, zero: u4) -> u16 {
+    return cat(b[3] == 1 ? one : zero, b[2] == 1 ? one : zero, b[1] == 1 ? one : zero, b[0] == 1 ? one : zero);
+  }
+
+  fn same(c: u4) -> u16 { return cat(c, c, c, c); }
+
+  // The bits of the byte for 8 pixels, for 16 and for 32: the part-th 4, 2 and 1.
+  fn four() -> u4 { return (part[0] == 0 ? byte[7:4] : byte[3:0]); }
+  fn two() -> u2 { return (byte >> cat(~part, 1'd0))[1:0]; }
+
+  fn pixels() -> u16 {
+    if m_ag == 1 {
+      let set: u4 = m_css == 1 ? 4'd4 : 4'd0;
+      match m_gm {
+        0 => { return same(set + zext(two(), 4)); }
+        1 | 3 | 5 => {
+          let b: u2 = two();
+          return of_bits(cat(b[1], b[1], b[0], b[0]), set, BLACK);
+        }
+        7 => { return of_bits(four(), set, BLACK); }
+        _ => {
+          let b: u4 = four();
+          return cat(set + zext(b[3:2], 4), set + zext(b[3:2], 4), set + zext(b[1:0], 4), set + zext(b[1:0], 4));
+        }
+      }
+    }
+    if m_as == 1 {
+      if m_intext == 1 {
+        let pair: u2 = (byte >> (m_line < 4 ? 3'd4 : m_line < 8 ? 3'd2 : 3'd0))[1:0];
+        return same((part[0] == 0 ? pair[1] : pair[0]) == 1 ? cat(1'd0, m_css, byte[7:6]) : BLACK);
+      }
+      let pair: u2 = m_line < 6 ? byte[3:2] : byte[1:0];
+      return same((part[0] == 0 ? pair[1] : pair[0]) == 1 ? zext(byte[6:4], 4) : BLACK);
+    }
+    let row: u8 = (m_intext == 1 ? byte : sign(byte[5:0], m_line)) ^ (m_inv == 1 ? 8'hFF : 8'd0);
+    return of_bits(part[0] == 0 ? row[7:4] : row[3:0], m_css == 1 ? 4'd11 : 4'd0, m_css == 1 ? 4'd10 : 4'd9);
+  }
+
+  fn border() -> u4 { return ag == 0 ? BLACK : css == 1 ? 4'd4 : 4'd0; }
+
+  // The k-th pixel of those to draw.
+  fn drawn(k: u2) -> u24 {
+    if ARTIFACTS != 0 && fine == 1 {
+      let six: u6 = k[1] == 0 ? cat(before, dots) : cat(dots, next_dots[3:2]);
+      let tint: u4 = TINTED[cat(six, k[0])];
+      let turned: u4 = ARTIFACTS == 2 && tint != 0 && tint != 15 ? ((tint - 1) ^ 1) + 1 : tint;
+      return TINTS[cat(fine_css, turned)];
+    }
+    return COLORS[(colors >> cat(~k, 2'd0))[3:0]];
+  }
+
+  comb {
+    active = line >= TOP && line < BOTTOM && x >= FIRST && x < FIRST + 64;
+    at = (x - FIRST)[5:1];
+    let narrow: u1 = ag == 1 && (gm == 0 || (gm[0] == 1 && gm != 7));
+    read = active == 1 && x[0] == 0 && (narrow == 0 || at[0] == 0);
+    let y: u8 = (line - TOP)[7:0];
+    addr = ag == 0 ? cat(4'd0, character_row, 5'd0) + zext(at, 13)
+      : gm[2:1] == 0 ? cat(3'd0, three_row, 4'd0) + zext(at[4:1], 13)
+      : gm == 2 ? cat(2'd0, three_row, 5'd0) + zext(at, 13)
+      : gm == 3 ? cat(2'd0, y[7:1], 4'd0) + zext(at[4:1], 13)
+      : gm == 4 ? cat(1'd0, y[7:1], 5'd0) + zext(at, 13)
+      : gm == 5 ? cat(1'd0, y, 4'd0) + zext(at[4:1], 13)
+      : cat(y, 5'd0) + zext(at, 13);
+    hs = x < 106;
+    fs = !((line == 216 && x >= 106) || (line > 216 && line < 248) || (line == 248 && x < 106));
+    frame = enable == 1 && line == DRAWN && x == 0;
+    inside = line >= TOP && line < BOTTOM && x > FIRST && x <= FIRST + 64;
+    next = inside == 1 ? pixels() : same(border());
+    next_dots = inside == 1 && m_ag == 1 && m_gm == 7 ? four() : 4'd0;
+  }
+
+  tick {
+    if enable == 0 {
+      return;
+    }
+    if line < DRAWN && x >= LEFT && x < LEFT + 80 {
+      let place: u17 = zext(line, 17) * 320 + zext(cat(x - LEFT, 2'd0), 17);
+      for k: u3 in 0..4 {
+        picture[place + zext(k, 17)] = drawn(k[1:0]);
+      }
+    }
+    colors = next;
+    before = dots[1:0];
+    dots = next_dots;
+    fine = inside & m_ag & (m_gm == 7);
+    fine_css = m_css;
+
+    part = part + 1;
+    if read == 1 {
+      byte = data;
+      m_ag = ag;
+      m_as = as_;
+      m_intext = intext;
+      m_inv = inv;
+      m_css = css;
+      m_gm = gm;
+      m_line = in_character;
+      part = 0;
+    }
+
+    x = x + 1;
+    if x == 114 {
+      x = 0;
+      line = line + 1;
+      if line == 262 {
+        line = 0;
+      }
+      if line <= TOP {
+        in_character = 0;
+        character_row = 0;
+        in_three = 0;
+        three_row = 0;
+      } else {
+        in_character = in_character + 1;
+        if in_character == 12 {
+          in_character = 0;
+          character_row = character_row + 1;
+        }
+        in_three = in_three + 1;
+        if in_three == 3 {
+          in_three = 0;
+          three_row = three_row + 1;
+        }
+      }
+    }
+  }
+}

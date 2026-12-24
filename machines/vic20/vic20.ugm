@@ -1,0 +1,308 @@
+// The Commodore VIC-20: a 6502 (machines/mos6502), the Video Interface Chip (machines/vic6560), two 6522 VIAs (machines/mos6522), 5 KiB of
+// RAM, 1 KiB of 4-bit colour RAM, the KERNAL, BASIC and character ROMs, the keyboard, a joystick, and the expansion port with memory
+// and up to two cartridges.
+//
+// One tick is one cycle of the clock phi2: 17 734 475 / 16 Hz on the PAL computer (PAL = 1) and 14 318 181 / 14 Hz on the NTSC one. In
+// each cycle the VIC reads memory in the first phase and the processor has the bus in the second.
+//
+// - The processor's memory: $0000-$03FF and $1000-$1FFF RAM; $8000-$8FFF the character ROM; $9000-$93FF VIA 1 where address bit 4 is 1,
+//   VIA 2 where bit 5 is 1 and the VIC where both are 0 below $9100; $9400-$97FF the colour RAM; $C000-$DFFF BASIC; $E000-$FFFF the KERNAL;
+//   and on the expansion port $0400-$0FFF, $2000-$7FFF and $A000-$BFFF. A read of nothing, and of the colour RAM's upper
+//   nybble, gives the byte that the VIC read in the cycle's first phase.
+// - The expansion port: MEMORY is the RAM there: bit 0 the 3 KiB at $0400, bits 1, 2 and 3 the 8 KiB at $2000, $4000 and
+//   $6000, bit 4 the 8 KiB at $A000. A cartridge's ROM (the storages `cartridge` and `cartridge_2`) goes before the RAM in the same place. Its
+//   file begins with the address of its first byte, the low half first, as program files do; one whose length is a multiple of
+//   256 has no such address and begins at $A000. A file that spans several of the areas above gives each its part.
+// - UGM's program port, which no VIC-20 had, is there while the storage `program` holds a file: each read of $9800 gives
+//   the file's next byte, bit 0 of $9801 is 1 while there is one, and a write to $9800 goes back to its start. UGM's own KERNAL
+//   (checks/vic20-roms.ts) loads programs from it.
+// - The VIC's memory: its addresses from $2000 are the processor's $0000-$03FF and $1000-$1FFF, and those below $1000 the
+//   character ROM. It does not reach the expansion port. Where nothing answers, it reads what it read last. The colour RAM
+//   answers at the 10 lower address bits.
+// - VIA 1: port A bits 0 and 1 the serial bus's CLK and DATA lines, bits 2, 3, 4 and 5 the joystick's up, down, left and fire (0: held), 6 the cassette's
+//   button (1: none held), 7 ATN's output; port B the user port, with nothing attached; CA1 the RESTORE key; its /IRQ is the processor's /NMI.
+// - VIA 2: port B chooses the keyboard's columns and port A reads its rows; a held key joins column line c and row line r (bit
+//   8 * c + r of `keys`, by VIC20_KEYMAP), so that a line pulled low pulls the other low. Port B's bit 7 is also the
+//   joystick's right. CA2 and CB2 pull CLK and DATA low while they are high; its /IRQ is the processor's.
+// - At power-on, and while the reset button is held, the processor and the VIAs are held in reset for the first 8 cycles.
+//
+// Not described: the cassette, the disk drive and the user port's devices, the light pen, and the paddles, whose registers read 255.
+//
+// Sources: MAME's vic20.cpp (BSD-3-Clause); the Commodore VIC-20 Programmer's Reference Guide (memory map, ports, the keyboard).
+
+component vic20(PAL: u1 = 1, MEMORY: u5 = 0) {
+  in keys: u64;        // 1: held. Bit 8 * c + r: the key on column c and row r (VIC20_KEYMAP)
+  in restore: u1;      // 1: the RESTORE key is held
+  in joy: u5;          // 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 fire
+  in reset_button: u1;
+
+  inst cpu: mos6502;
+  inst vic: mos6560(PAL = PAL);
+  inst via1: mos6522;
+  inst via2: mos6522;
+  inst cart: vic20_cartridge;
+  inst cart2: vic20_cartridge;
+
+  mem ram: u8[8192];         // $0000-$1FFF, where $0400-$0FFF is the expansion port's
+  mem expansion: u8[32768];  // $2000-$7FFF, then $A000-$BFFF
+  mem color: u4[1024];
+  mem kernal: u8[8192];
+  mem basic: u8[8192];
+  mem chargen: u8[4096];
+  mem program: u8[65536];
+  reg program_length: u17;
+  reg program_at: u17;
+
+  reg power: u4;
+  reg vic_last: u8;
+
+  host clock main(ticks = 14318181 + 3416294 * PAL, seconds = 14 + 2 * PAL);
+  host video screen(memory = vic.picture, width = 208 + 24 * PAL, height = 232 + 40 * PAL, frame = vic.frame, pixel_shape = [3 + 2 * PAL, 2 + PAL]);
+  host audio sound(samples = 14318181 + 3416294 * PAL, seconds = 224 + 32 * PAL, strobe = vic.sample, channels = [vic.audio]);
+  host media kernal(memory = kernal);
+  host media basic(memory = basic, optional = 1);
+  host media chargen(memory = chargen);
+  host media cartridge(memory = cart.rom, length = cart.length, optional = 1);
+  host media cartridge_2(memory = cart2.rom, length = cart2.length, optional = 1);
+  host media program(memory = program, length = program_length, optional = 1);
+  host keyboard typing(input = keys, chars = VIC20_KEYMAP);
+  host keyboard shifted(input = keys, chars = VIC20_SHIFTED, held = [25]);
+  host places keyboard(input = keys, usages = VIC20_PLACES);
+  host pad joystick(input = joy, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+
+  wire res: u1;
+  wire area: u4;     // what the processor's address selects (AREA_...)
+  wire data: u8;     // the processor's data bus
+  wire rows: u8;     // the levels of VIA 2's port A
+  wire cols: u8;     // and port B
+
+  const AREA_NONE: u4 = 0;
+  const AREA_RAM: u4 = 1;
+  const AREA_EXPANSION: u4 = 2;
+  const AREA_CART: u4 = 3;
+  const AREA_CART_2: u4 = 4;
+  const AREA_CHAR: u4 = 5;
+  const AREA_VIC: u4 = 6;
+  const AREA_VIA1: u4 = 7;
+  const AREA_VIA2: u4 = 8;
+  const AREA_COLOR: u4 = 9;
+  const AREA_PROGRAM: u4 = 10;
+  const AREA_BASIC: u4 = 11;
+  const AREA_KERNAL: u4 = 12;
+
+  fn area_of(a: u16) -> u4 {
+    match a[15:13] {
+      0 => {
+        return a[12] == 1 || a[11:10] == 0 || MEMORY[0] == 1 ? AREA_RAM : AREA_NONE;
+      }
+      1 | 2 | 3 | 5 => {
+        if cart.present == 1 {
+          return AREA_CART;
+        }
+        if cart2.present == 1 {
+          return AREA_CART_2;
+        }
+        return (MEMORY >> (a[15:13] == 5 ? 3'd4 : a[15:13]))[0] == 1 ? AREA_EXPANSION : AREA_NONE;
+      }
+      4 => {
+        if a[12] == 0 {
+          return AREA_CHAR;
+        }
+        match a[11:10] {
+          0 => {
+            if a[4] == 1 {
+              return AREA_VIA1;
+            }
+            if a[5] == 1 {
+              return AREA_VIA2;
+            }
+            return a[9:8] == 0 ? AREA_VIC : AREA_NONE;
+          }
+          1 => { return AREA_COLOR; }
+          2 => { return program_length != 0 && a[9:1] == 0 ? AREA_PROGRAM : AREA_NONE; }
+          _ => { return AREA_NONE; }
+        }
+      }
+      6 => { return AREA_BASIC; }
+      _ => { return AREA_KERNAL; }
+    }
+  }
+
+  // The byte that the processor reads at a.
+  fn cpu_read(a: u16) -> u8 {
+    match area {
+      AREA_RAM => { return ram[a[12:0]]; }
+      AREA_EXPANSION => { return expansion[cat(a[14:13] - 1, a[12:0])]; }
+      AREA_CART => { return cart.dout; }
+      AREA_CART_2 => { return cart2.dout; }
+      AREA_CHAR => { return chargen[a[11:0]]; }
+      AREA_VIC => { return vic.dout; }
+      AREA_VIA1 => { return via1.dout; }
+      AREA_VIA2 => { return via2.dout; }
+      AREA_COLOR => { return cat(vic.bus[7:4], color[a[9:0]]); }
+      AREA_PROGRAM => { return a[0] == 1 ? zext(program_at < program_length, 8) : program[program_at[15:0]]; }
+      AREA_BASIC => { return basic[a[12:0]]; }
+      AREA_KERNAL => { return kernal[a[12:0]]; }
+      _ => { return vic.bus; }
+    }
+  }
+
+  // The byte at the VIC's address a.
+  fn vic_read(a: u14) -> u8 {
+    if a[13] == 1 && (a[12] == 1 || a[11:10] == 0) {
+      return ram[a[12:0]];
+    }
+    return a[13:12] == 0 ? chargen[a[11:0]] : vic_last;
+  }
+
+  // The levels of VIA 2's port A (columns == 0) or port B (columns == 1), with what the VIA and the joystick drive at pa_ext and
+  // pb_ext: a held key pulls its row line low where its column line is low, and its column line where its row line is low.
+  fn matrix(pa_ext: u8, pb_ext: u8, columns: u1) -> u8 {
+    var pa: u8 = pa_ext;
+    var pb: u8 = pb_ext;
+    for k: u7 in 0..64 {
+      if (keys >> k)[0] == 1 {
+        if (pb_ext >> k[5:3])[0] == 0 {
+          pa = pa & ~(8'd1 << k[2:0]);
+        }
+        if (pa_ext >> k[2:0])[0] == 0 {
+          pb = pb & ~(8'd1 << k[5:3]);
+        }
+      }
+    }
+    return columns == 1 ? pb : pa;
+  }
+
+  comb {
+    res = power != 8 || reset_button == 1;
+    cart.addr = cpu.addr;
+    cart2.addr = cpu.addr;
+    area = area_of(cpu.addr);
+    data = cpu.rw == 0 ? cpu.dout : cpu_read(cpu.addr);
+
+    cpu.clock_enable = 1;
+    cpu.din = data;
+    cpu.irq = via2.irq;
+    cpu.nmi = via1.irq;
+    cpu.res = res;
+    cpu.rdy = 1;
+    cpu.so = 0;
+
+    vic.data = vic_read(vic.addr);
+    vic.color = color[vic.addr[9:0]];
+    vic.access = area == AREA_VIC && res == 0;
+    vic.rs = cpu.addr[3:0];
+    vic.rw = cpu.rw;
+    vic.din = cpu.dout;
+    vic.pot_x = 255;
+    vic.pot_y = 255;
+
+    via1.res = res;
+    via1.access = area == AREA_VIA1;
+    via1.rs = cpu.addr[3:0];
+    via1.rw = cpu.rw;
+    via1.din = cpu.dout;
+    // A pin that the VIA drives low is low, and one that the joystick or the serial bus pulls low.
+    via1.pa_in = (via1.pa_out | ~via1.pa_dir) & cat(2'b11, ~joy[4], ~joy[2:0], ~via2.cb2_out, ~via2.ca2_out);
+    via1.pb_in = via1.pb_out | ~via1.pb_dir;
+    via1.ca1 = ~restore;
+    via1.ca2 = 1;
+    via1.cb1 = 1;
+    via1.cb2 = 1;
+
+    let pa_ext: u8 = via2.pa_out | ~via2.pa_dir;
+    let pb_ext: u8 = (via2.pb_out | ~via2.pb_dir) & cat(~joy[3], 7'h7F);
+    rows = matrix(pa_ext, pb_ext, 0);
+    cols = matrix(pa_ext, pb_ext, 1);
+    via2.res = res;
+    via2.access = area == AREA_VIA2;
+    via2.rs = cpu.addr[3:0];
+    via2.rw = cpu.rw;
+    via2.din = cpu.dout;
+    via2.pa_in = rows;
+    via2.pb_in = cols;
+    via2.ca1 = 1;
+    via2.ca2 = 1;
+    via2.cb1 = 1;
+    via2.cb2 = 1;
+  }
+
+  tick {
+    vic_last = vic.bus;
+    if power != 8 {
+      power = power + 1;
+    }
+    if res == 1 {
+      program_at = 0;
+      return;
+    }
+    let a: u16 = cpu.addr;
+    if area == AREA_PROGRAM && a[0] == 0 {
+      program_at = cpu.rw == 0 ? 17'd0 : program_at + zext(program_at < program_length, 17);
+    }
+    if cpu.rw == 1 {
+      return;
+    }
+    match area {
+      AREA_RAM => { ram[a[12:0]] = cpu.dout; }
+      AREA_EXPANSION => { expansion[cat(a[14:13] - 1, a[12:0])] = cpu.dout; }
+      AREA_COLOR => { color[a[9:0]] = cpu.dout[3:0]; }
+      _ => { }
+    }
+  }
+}
+
+// The characters that the keys type, by bit (0: none). In each column, by row 0 to 7: 1 3 5 7 9 + pound INST/DEL; left arrow W R Y I P * RETURN;
+// CTRL A D G J L ; CRSR right; RUN/STOP left SHIFT X V N , / CRSR down; SPACE Z C B M . right SHIFT F1; C= S F H K : = F3; Q E T U O @ up arrow F5;
+// 2 4 6 8 0 - CLR/HOME F7.
+const VIC20_KEYMAP: u8[64] = [
+  "13579+", 0, 8,
+  "_wryip*", 13,
+  0, "adgjl;", 0,
+  0, 0, "xvn,/", 0,
+  " zcbm.", 0, 0,
+  0, "sfhk:=", 0,
+  "qetuo@^", 0,
+  "24680-", 0, 0,
+];
+// The characters that the keys type with the left SHIFT held.
+const VIC20_SHIFTED: u8[64] = [
+  "!#%')", 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, "]", 0,
+  0, 0, 0, 0, 0, "<?", 0,
+  0, 0, 0, 0, 0, ">", 0, 0,
+  0, 0, 0, 0, 0, "[", 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  34, "$&(", 0, 0, 0, 0,
+];
+// The place of each key on a PC keyboard, as USB HID usages: the VIC-20's keys where a PC keyboard has keys of the same place or use
+// (CTRL at Tab, C= at the left Ctrl, RUN/STOP at Esc, INST/DEL at Backspace).
+const VIC20_PLACES: u8[64] = [
+  0x1E, 0x20, 0x22, 0x24, 0x26, 0x2D, 0x31, 0x2A,
+  0x35, 0x1A, 0x15, 0x1C, 0x0C, 0x13, 0x30, 0x28,
+  0x2B, 0x04, 0x07, 0x0A, 0x0D, 0x0F, 0x34, 0x4F,
+  0x29, 0xE1, 0x1B, 0x19, 0x11, 0x36, 0x38, 0x51,
+  0x2C, 0x1D, 0x06, 0x05, 0x10, 0x37, 0xE5, 0x3A,
+  0xE0, 0x16, 0x09, 0x0B, 0x0E, 0x33, 0x32, 0x3C,
+  0x14, 0x08, 0x17, 0x18, 0x12, 0x2F, 0x4B, 0x3E,
+  0x1F, 0x21, 0x23, 0x25, 0x27, 0x2E, 0x4A, 0x40,
+];
+
+// A cartridge's ROM, from its file: whether it has a byte at the address, and the byte.
+component vic20_cartridge {
+  in addr: u16;
+  out present: u1;
+  out dout: u8;
+
+  mem rom: u8[65536];
+  reg length: u17;
+
+  comb {
+    let bare: u1 = length[7:0] == 0;
+    let first: u16 = bare == 1 ? 16'hA000 : cat(rom[1], rom[0]);
+    let at: u17 = zext(addr - first, 17) + (bare == 1 ? 17'd0 : 17'd2);
+    present = addr >= first && at < length;
+    dout = rom[at[15:0]];
+  }
+}

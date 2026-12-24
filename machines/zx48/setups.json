@@ -1,13 +1,98 @@
 {
   "machine": "zx48",
+  "upstream": {
+    "rom_48": {
+      "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/5829/trunk/fuse/roms/48.rom",
+      "bytes": 16384,
+      "sha256": "d55daa439b673b0e3f5897f99ac37ecb45f974d1862b4dadb85dec34af99cb42"
+    },
+    "amstrad_permission": {
+      "url": "https://sources.debian.org/data/non-free/s/spectrum-roms/20081224-5/debian/copyright",
+      "bytes": 6109,
+      "sha256": "fe4a6a58bedb11fea7be4843f570a08a5b9ab54770e8b1c4f7348c5471b07e5f"
+    },
+    "fuse_roms_copyright": {
+      "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/5829/trunk/fuse/roms/README.copyright",
+      "bytes": 2476,
+      "sha256": "d48c7e68e0cd17f82603d264f609fe2fa9a79d9432e75fdd07fa42b5faea1e2c"
+    }
+  },
+  "served": {
+    "rom_of_48k": {
+      "name": "The ZX Spectrum 48K's ROM",
+      "about": "The ROM of Sinclair's ZX Spectrum 48K, with its BASIC, as Amstrad lets emulators include it",
+      "file": {
+        "path": "48.rom",
+        "from": "rom_48",
+        "steps": [],
+        "bytes": 16384,
+        "sha256": "d55daa439b673b0e3f5897f99ac37ecb45f974d1862b4dadb85dec34af99cb42"
+      },
+      "parts": [
+        {
+          "name": "The ZX Spectrum 48K's ROM",
+          "licence": "Amstrad-ROMs",
+          "notice": "Copyright 1982 Sinclair Research Ltd, now Amstrad's. Amstrad have kindly given their permission for the redistribution of their copyrighted material but retain that copyright. The ROM is unmodified, free of charge and comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "amstrad-permission.txt",
+              "from": "amstrad_permission",
+              "steps": [],
+              "bytes": 6109,
+              "sha256": "fe4a6a58bedb11fea7be4843f570a08a5b9ab54770e8b1c4f7348c5471b07e5f"
+            },
+            {
+              "path": "README.copyright",
+              "from": "fuse_roms_copyright",
+              "steps": [],
+              "bytes": 2476,
+              "sha256": "d48c7e68e0cd17f82603d264f609fe2fa9a79d9432e75fdd07fa42b5faea1e2c"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
   "setups": [
     {
       "name": "A cassette",
-      "about": "The ZX Spectrum with a cassette whose tape file you give (.tap). The computer's own ROM is Sinclair's: you give that too, once for all your cassettes. To load the cassette, type LOAD \"\" and play the tape.",
-      "roots": ["zx48"],
+      "about": "The ZX Spectrum with a cassette whose tape file you give (.tap or .tzx). To load the cassette, type LOAD \"\" and play the tape. Sinclair's own ROM, which Amstrad lets emulators include, starts the computer.",
+      "roots": [
+        "zx48"
+      ],
       "storages": {
-        "firmware": {"given": "the computer's ROM (a file of 16384 bytes)", "same_for_every_game": true},
-        "cassette": {"given": "the cassette's tape file (.tap)", "known_by": [{"named": ["*.tap"], "at": {"offset": 0, "hex": ["1300"]}}]}
+        "firmware": {
+          "served": "rom_of_48k"
+        },
+        "cassette": {
+          "given": "the cassette's tape file (.tap or .tzx)",
+          "known_by": [
+            {
+              "named": [
+                "*.tap"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "1300"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.tzx"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "5a5854617065211a"
+                ]
+              }
+            }
+          ],
+          "optional": true
+        }
       }
     }
   ]

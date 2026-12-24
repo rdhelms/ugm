@@ -1,0 +1,228 @@
+// The Sinclair ZX81: a Z80 (machines/z80) at 3.25 MHz, the ULA, 8 KiB of ROM, and 1 or 16 KiB of RAM. A joystick interface
+// that answers as the cursor keys and a sound generator on the ports of the ZON X-81 are attached.
+//
+// Sources: CLK's ZX8081.cpp and Video.cpp (the ULA's lines, its two sync signals, the ZON X-81's ports, and the RAM's
+// answer to the refresh address); Wilf Rigter's "ZX81 Video Display System" (how the ROM and the ULA make the picture).
+//
+// One tick is one T-state: 3 250 000 a second. The processor makes the picture itself, by running the display file:
+//
+// - Memory: A14 = 0 is the ROM, twice; A14 = 1 is the RAM, repeated in its 16 KiB. A15 only marks the display.
+// - The display: an opcode fetched from an address with A15 = 1, whose bit 6 is 0, reaches the processor as NOP, unless HALT is
+//   in progress. The ULA keeps the byte, and while the processor gives the refresh address, reads the shape of the character
+//   from I (its bits 7 to 1), the byte's bits 5 to 0, and the ULA's count of lines within a character. With I in RAM, the RAM
+//   gives the byte at the refresh address itself, as static RAM does (the "WRX" pictures). Bit 7 of the character inverts the
+//   shape. The shape's 8 bits are then sent, 2 a T-state; a 1 is black. Between shapes the picture is white.
+// - Interrupt: INT is asserted while the refresh address has bit 6 = 0. The interrupt acknowledge starts the line's count.
+// - Lines: a count of 207 T-states, whose T-states 16 to 31 are the horizontal sync. Its start adds 1 to the count of lines
+//   within a character. While the NMI generator is on, NMI is asserted during the horizontal sync, and WAIT holds the processor
+//   for as long, unless HALT is in progress; so the processor leaves HALT at the same T-state of the line each time.
+// - Ports: an output with A0 = 0 turns the NMI generator on, and one with A1 = 0 turns it off. An input with A0 = 0 gives the keys
+//   of each half-row whose address line A8 to A15 is 0 (0: held) in bits 4 to 0, 1 in bit 5, the board's television standard in
+//   bit 6 (1: 50 Hz), and the EAR input in bit 7; while the NMI generator is off it also starts the vertical sync, which holds the
+//   count of lines within a character at 0. Any output ends the vertical sync.
+// - The ZON X-81: an output to a port whose address & 0xEF is 0xCF selects a register of the AY-3-8910 (machines/ay38910), and one
+//   to 0x0F writes it; an input from 0xCF reads it. Its clock is half the processor's.
+// - UGM's program port, which no ZX81 had, is there while the storage `program` holds a file: an input whose address's low byte
+//   is 0x57 gives the file's next byte, and one from 0x5F gives 1 while bytes are left; an output to 0x57 starts the file again.
+//   UGM's own ROM (checks/zx81-roms.ts) loads programs from it.
+//
+// The picture is a television's: a sync pulse starts a line, at most 230 T-states after the line before; one longer than 200
+// T-states ends a picture, and its end starts the next, at most 340 lines after the picture before. No evidence covers where the picture falls on the
+// television, or what a television shows while no picture is made (here white).
+//
+// Evidence: checks/zx81-wiring.ts (claims.json). Not described: the cassette, the printer, and RAM beyond 16 KiB.
+
+component zx81(MEMORY: u1 = 1, HERTZ_60: u1 = 0) {
+  in keys: u40;     // 1: held. Bit 5 * r + k is key k of half-row r
+  in joystick: u5;  // 1: held. Bit 0 right, 1 left, 2 down, 3 up, 4 fire: the keys 8, 5, 6, 7 and 0
+
+  // The character of each key, by bit (5 * half-row + key). Half-rows from A8 to A15: SHIFT Z X C V, A S D F G, Q W E R T,
+  // 1 2 3 4 5, 0 9 8 7 6, P O I U Y, NEW LINE L K J H, SPACE . M N B. SHIFT types no character.
+  const KEYMAP: u8[40] = [0, "zxcvasdfgqwert1234509876poiuy", 13, "lkjh .mnb"];
+  const LINE: u8 = 207;
+  // The first line of the picture shown, by the count of lines since the vertical sync.
+  const TOP: u9 = HERTZ_60 == 1 ? 9'd8 : 9'd32;
+  const LEFT: u8 = 39;   // the T-state of the line, after its sync started, at which the picture starts
+
+  inst cpu: z80;
+  inst psg: ay38910;
+  mem rom: u8[8192];
+  mem ram: u8[16384];
+  mem program: u8[16384];
+  mem screen: u24[76800];  // 320 x 240 pixels
+  reg program_length: u15;
+  reg program_at: u15;
+
+  wire fetching: u1;       // an opcode is fetched from the display
+  wire shape_at: u16;      // the address of the shape's byte
+  wire hsync: u1;
+  wire sampled: u1;
+  wire frame: u1;
+  wire level: u16;
+  wire sync: u1;
+
+  reg nmi_on: u1;
+  reg vsync: u1;
+  reg count: u8;           // the T-state of the line, 0 to LINE - 1
+  reg row: u3;             // the line within a character
+  reg character: u8;
+  reg has_character: u1;
+  reg shift: u8;           // the shape being sent, inverted: 1 white
+  reg psg_half: u1;
+
+  reg tv_x: u8;            // the television: T-states since the line started
+  reg tv_y: u9;
+  reg tv_sync: u8;         // the length of the sync pulse so far, up to 255
+  reg first: u1;           // 1 from the end of the vertical sync until the next line starts
+  reg ends: u1;
+
+  host clock main(ticks = 3250000);
+  host video picture(memory = screen, width = 320, height = 240, frame = frame);
+  host audio speaker(samples = 3250000, seconds = 16, strobe = sampled, channels = [level]);
+  host media rom(memory = rom);
+  host media program(memory = program, length = program_length, optional = 1);
+  host keyboard typing(input = keys, chars = KEYMAP);
+  host pad cursor(input = joystick, right = 0, left = 1, down = 2, up = 3, buttons = [4], labels = ["Fire"]);
+
+  comb {
+    let a: u16 = cpu.addr;
+    hsync = count >= 16 && count < 32;
+    sync = hsync | vsync;
+
+    // The processor. WAIT is sampled in the second T-state of a memory cycle and in the third of an input or output.
+    let memory: u1 = cpu.cycle_kind == z80.FETCH || cpu.cycle_kind == z80.READ || cpu.cycle_kind == z80.WRITE;
+    let io: u1 = cpu.cycle_kind == z80.IN || cpu.cycle_kind == z80.OUT;
+    let waits: u1 = (memory == 1 && cpu.cycle_tstate == 2) || (io == 1 && cpu.cycle_tstate == 3);
+    let wait: u1 = nmi_on == 1 && hsync == 1 && cpu.halt == 0;
+    cpu.clock_enable = !(wait == 1 && waits == 1);
+    cpu.reset = 0;
+    cpu.nmi = nmi_on & hsync;
+    cpu.int = cpu.rfsh & ~a[6];
+
+    let rows: u8 = a[15:8];
+    let held: u40 = keys | (joystick[0] == 1 ? 40'd1 << 22 : 40'd0) | (joystick[1] == 1 ? 40'd1 << 19 : 40'd0) |
+      (joystick[2] == 1 ? 40'd1 << 24 : 40'd0) | (joystick[3] == 1 ? 40'd1 << 23 : 40'd0) | (joystick[4] == 1 ? 40'd1 << 20 : 40'd0);
+    let pressed: u5 = (rows[0] == 0 ? held[4:0] : 5'b0) |
+      (rows[1] == 0 ? held[9:5] : 5'b0) |
+      (rows[2] == 0 ? held[14:10] : 5'b0) |
+      (rows[3] == 0 ? held[19:15] : 5'b0) |
+      (rows[4] == 0 ? held[24:20] : 5'b0) |
+      (rows[5] == 0 ? held[29:25] : 5'b0) |
+      (rows[6] == 0 ? held[34:30] : 5'b0) |
+      (rows[7] == 0 ? held[39:35] : 5'b0);
+    let ula_port: u8 = a[0] == 0 ? cat(1'b0, HERTZ_60 == 1 ? 1'b0 : 1'b1, 1'b1, ~pressed) : 8'hFF;
+    let psg_port: u8 = (a[7:0] & 0xEF) == 0xCF ? psg.dout : 8'hFF;
+    let program_port: u8 = program_length == 0 ? 8'hFF : a[7:0] == 0x57 ? program[program_at[13:0]] :
+      a[7:0] == 0x5F ? (program_at < program_length ? 8'd1 : 8'd0) : 8'hFF;
+    let at: u14 = MEMORY == 1 ? a[13:0] : zext(a[9:0], 14);
+    let byte: u8 = a[14] == 1 ? ram[at] : rom[a[12:0]];
+    fetching = cpu.cycle_kind == z80.FETCH && a[15] == 1 && byte[6] == 0 && cpu.halt == 0;
+    cpu.din = cpu.iorq == 1 ? ula_port & psg_port & program_port : fetching == 1 ? 8'd0 : byte;
+    shape_at = a[14] == 1 ? a : cat(a[15:9], character[5:0], row);
+
+    psg.clock = psg_half;
+    let writes: u1 = cpu.iorq == 1 && cpu.wr == 1;
+    psg.latch = writes == 1 && (a[7:0] & 0xEF) == 0xCF;
+    psg.wr = writes == 1 && a[7:0] == 0x0F;
+    psg.din = cpu.data;
+    psg.pa_in = 0xFF;
+    psg.pb_in = 0xFF;
+    sampled = psg.strobe;
+    frame = ends;
+    level = psg.level;
+  }
+
+  tick {
+    let a: u16 = cpu.addr;
+    psg_half = ~psg_half;
+
+    // Memory.
+    if cpu.mreq == 1 && cpu.wr == 1 && a[14] == 1 {
+      ram[MEMORY == 1 ? a[13:0] : zext(a[9:0], 14)] = cpu.data;
+    }
+
+    // The television.
+    var starts: u1 = tv_x == 229;
+    if sync == 1 {
+      if tv_sync == 0 && (tv_x > 150 || first == 1) {
+        starts = 1;
+      }
+      if tv_sync != 255 {
+        tv_sync = tv_sync + 1;
+      }
+    }
+    tv_x = starts == 1 ? 0 : tv_x + 1;
+    ends = 0;
+    if starts == 1 {
+      first = 0;
+      tv_y = tv_y + 1;
+    }
+    if tv_sync == 200 || tv_y == 340 {
+      ends = 1;
+    }
+    if tv_y == 340 || (sync == 0 && tv_sync >= 200) {
+      tv_y = 0;
+      tv_x = 0;
+      first = 1;
+    }
+    if sync == 0 {
+      tv_sync = 0;
+    }
+    let x: u8 = tv_x - LEFT;
+    if tv_x >= LEFT && x < 160 && tv_y >= TOP && tv_y < TOP + 240 {
+      let at: u17 = zext(tv_y - TOP, 17) * 320 + zext(x, 17) * 2;
+      screen[at] = shift[7] == 1 ? 24'hE8E8E8 : 24'h000000;
+      screen[at + 1] = shift[6] == 1 ? 24'hE8E8E8 : 24'h000000;
+    }
+
+    // The characters.
+    shift = cat(shift[5:0], 2'b11);
+    if cpu.cycle_kind == z80.FETCH && cpu.cycle_tstate == 2 && cpu.clock_enable == 1 {
+      has_character = fetching;
+      character = MEMORY == 1 ? ram[a[13:0]] : ram[zext(a[9:0], 14)];
+      if a[14] == 0 {
+        character = rom[a[12:0]];
+      }
+    }
+    if cpu.rfsh == 1 && cpu.cycle_tstate == 4 && has_character == 1 {
+      let shape: u8 = shape_at[14] == 1 ? (MEMORY == 1 ? ram[shape_at[13:0]] : ram[zext(shape_at[9:0], 14)]) : rom[shape_at[12:0]];
+      shift = character[7] == 1 ? shape : ~shape;
+      has_character = 0;
+    }
+
+    // The line.
+    if count == 15 {
+      row = row + 1;
+    }
+    count = count == LINE - 1 ? 0 : count + 1;
+    if cpu.m1 == 1 && cpu.iorq == 1 {
+      count = 0;
+    }
+
+    // Ports.
+    if cpu.iorq == 1 && cpu.m1 == 0 {
+      if cpu.wr == 1 {
+        vsync = 0;
+        if a[1] == 0 {
+          nmi_on = 0;
+        }
+        if a[0] == 0 {
+          nmi_on = 1;
+        }
+        if a[7:0] == 0x57 {
+          program_at = 0;
+        }
+      } else if cpu.rd == 1 {
+        if a[0] == 0 && nmi_on == 0 {
+          vsync = 1;
+        }
+        if a[7:0] == 0x57 && program_at < program_length && cpu.clock_enable == 1 {
+          program_at = program_at + 1;
+        }
+      }
+    }
+    if vsync == 1 {
+      row = 0;
+    }
+  }
+}

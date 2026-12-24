@@ -1,0 +1,39 @@
+{
+  "machine": "disk-ii",
+  "name": "Apple Disk II",
+  "summary": "Apple's floppy disk drive of 1978 and its controller card, which reads and writes the bits that pass under the head and leaves the rest to the computer's programs.",
+  "partOf": [
+    "Apple II"
+  ],
+  "parts": {
+    "disk_ii": {
+      "name": "Disk II controller",
+      "about": "Switches the drive's motor and the magnets that move its arm, and gathers the bits that pass under the head into bytes."
+    },
+    "gcr_drive": {
+      "name": "Disk drive",
+      "about": "Turns the disk of an image (.dsk, .do, .po or .woz), and makes the bits of its tracks from the image's sectors, or takes them from the image.",
+      "members": {
+        "disk": "The disk's image"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's wozfdc.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/wozfdc.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's ap2_dsk.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/formats/ap2_dsk.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Olivier Galibert, R. Belmont",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

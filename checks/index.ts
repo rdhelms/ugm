@@ -2,6 +2,13 @@
 
 import { amiga500VAmiga, amiga500VAmigaDiffers } from './amiga500-vamiga.ts';
 import type { Check } from '../src/evidence.ts';
+import { cocoWiring } from './coco-wiring.ts';
+import { electronWiring } from './electron-wiring.ts';
+import { tapeDeckUef } from './tape-deck-uef.ts';
+import { zx81Wiring } from './zx81-wiring.ts';
+import { mc6847Chips } from './mc6847-chips.ts';
+import { vic20Wiring } from './vic20-wiring.ts';
+import { vic6560Chips } from './vic6560-chips.ts';
 import { MACHINE_TIERS } from './machine-tiers.ts';
 import { arm7tdmiSingleStep } from './arm7tdmi-singlesteptests.ts';
 import { wdc65816SingleStep } from './wdc65816-singlesteptests.ts';
@@ -23,11 +30,12 @@ import { chip8Link } from './chip8-link.ts';
 import { chip8Timendus } from './chip8-timendus.ts';
 import { tabletennisDerivation, tabletennisLink, tabletennisMod } from './tabletennis.ts';
 import { postbotDerivation, postbotLink, postbotMod } from './postbot.ts';
-import { zx48Fusetest } from './zx48-fusetest.ts';
+import { zxFusetests } from './zx48-fusetest.ts';
 import { zx48Z80testCcf, zx48Z80testFull, zx48Z80testMemptr } from './zx48-z80test.ts';
 import { masterSystemZexall } from './master-system-zexall.ts';
 import { sharedComponentCheck } from './shared-component.ts';
-import { msxWiring } from './msx-wiring.ts';
+import { msxCartridge } from './msx-cartridge.ts';
+import { msx2Wiring, msxWiring } from './msx-wiring.ts';
 import { sg1000Wiring } from './sg1000-wiring.ts';
 import { colecovisionWiring } from './colecovision-wiring.ts';
 import { gameGearWiring, masterSystemWiring } from './sega-8bit-board-wiring.ts';
@@ -105,10 +113,22 @@ import { i486Host } from './i486-host.ts';
 import { i486Link } from './i486-link.ts';
 import { DOS_PROGRAM_CHECKS } from './dos-pc-programs.ts';
 import { vbeCheck, vbeInstructions } from './dos-pc-vbe.ts';
+import { amstradCpcChips } from './amstrad-cpc-chips.ts';
 import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
 import { tms9918Mame } from './tms9918-mame.ts';
+import { v9938Mame } from './v9938-mame.ts';
+import { k051649Mame } from './k051649-mame.ts';
+import { saa5050Mame } from './saa5050-mame.ts';
+import { i8271Disk } from './i8271-disk.ts';
+import { bbcMicroTestCard } from './bbc-micro-test-card.ts';
+import { bbcMicroWiring } from './bbc-micro-wiring.ts';
+import { tapeDeckPulses } from './tape-deck-pulses.ts';
+import { diskIiDisk } from './disk-ii-disk.ts';
+import { apple2A2audit } from './apple2-a2audit.ts';
+import { apple2Wiring } from './apple2-wiring.ts';
+import { rp5c01Calendar } from './rp5c01-calendar.ts';
 import { sega315_5124Mame } from './sega315-5124-mame.ts';
 import { sega315_5313Mame } from './sega315-5313-mame.ts';
 import { sega315_5313Mode4Mame } from './sega315-5313-mode4-mame.ts';
@@ -140,9 +160,17 @@ export const CHECKS: Check[] = [
   i8237Mame,
   mc146818Mame,
   upd765Mame,
+  amstradCpcChips,
   serialmouseMame,
   ataMame,
   tms9918Mame,
+  v9938Mame,
+  k051649Mame,
+  saa5050Mame,
+  i8271Disk,
+  bbcMicroTestCard, bbcMicroWiring,
+  tapeDeckPulses, diskIiDisk, apple2A2audit, apple2Wiring,
+  rp5c01Calendar,
   sega315_5124Mame,
   sega315_5313Mame,
   sega315_5313Mode4Mame,
@@ -177,9 +205,9 @@ export const CHECKS: Check[] = [
   tabletennisDerivation, tabletennisLink, tabletennisMod,
   postbotDerivation, postbotLink, postbotMod,
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
-  zx48Fusetest, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
+  ...zxFusetests, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
   masterSystemZexall, masterSystemWiring,
-  msxWiring, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
+  msxWiring, msx2Wiring, msxCartridge, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
   sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
   cps1Mame,
   galaxianMame,
@@ -221,6 +249,7 @@ export const CHECKS: Check[] = [
   playstationPs1Tests, playstationDriveAres, playstationSocketsAres,
   amiga500VAmiga, amiga500VAmigaDiffers,
   i8253Arduino,
+  vic20Wiring, vic6560Chips, cocoWiring, mc6847Chips, zx81Wiring, electronWiring, tapeDeckUef,
   ibmpcGlabiosPost,
   dosPcRombiosPost,
   dosPcFreedos,

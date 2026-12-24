@@ -1,0 +1,52 @@
+{
+  "machine": "electron",
+  "original": false,
+  "claims": [
+    {
+      "id": "wired-as-described",
+      "subject": "electron",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 34 cases of checks/electron-wiring.ts give what the check's own text says: the memory map and the slots, the keyboard, BREAK, the ticks of the processor's cycles and the wait for the ULA in the modes 0 to 3, the clock's and the picture's interrupts, the pictures of the eight values of the mode in 16 colours from three addresses, a write to the ULA while it reads dots, the sound, bytes from the cassette's sound and to it, the joystick and UGM's port; and UGM's own ROM: what it starts and what it says when it cannot, files block by block and their errors, the letters in seven modes, windows and scrolling, the keys, the time and its events, SOUND with an envelope, and cartridges.",
+      "evidence": "corpus",
+      "source": {
+        "name": "What machines/electron/electron.ugm says after its sources, and what the Advanced User Guide says of the operating system, stated in the check",
+        "url": "checks/electron-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "The Advanced User Guide for the Acorn Electron (Holmes and Dickens, 1984); for the ULA's timing, elkgame's notes on the ULA at revision f77e18729b2f5197043c3f478942d9598ba3251f",
+          "url": "https://github.com/ebenupton/elkgame/blob/f77e18729b2f5197043c3f478942d9598ba3251f/docs/ULA-NOTES.md"
+        }
+      },
+      "check": "electron-wiring",
+      "expect": {
+        "unit": "case",
+        "total": 34,
+        "passing": 34
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "electron",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), electron runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that electron uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs electron).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "electron-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

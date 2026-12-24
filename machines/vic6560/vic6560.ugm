@@ -1,0 +1,260 @@
+// The MOS Technology 6560 (NTSC, PAL = 0) and 6561 (PAL, PAL = 1) Video Interface Chip, the VIC: the picture and the sound of the
+// Commodore VIC-20.
+//
+// One tick is one cycle of the chip's clock phi2, in which the picture advances 4 pixels: 65 cycles a line and 261 lines a
+// frame on the 6560, 71 and 312 on the 6561. In each cycle the chip reads the byte at `addr` in the first phase; the
+// processor has the bus in the second, in which an access (`access`, `rs`, `rw`, `din`) reads or, at the tick's end, writes a
+// register. The board gives, in the same tick, the byte at `addr` (`data`) and the colour memory's 4 bits at its low 10 bits
+// (`color`). `bus` is the byte that the chip read in this tick.
+//
+// - Registers: 0 bits 6..0 the first column's place, in cycles, and bit 7 (6560) interlace; 1 the first row's, in pairs of
+//   lines; 2 bits 6..0 the number of columns; 3 bits 6..1 the number of rows and bit 0 characters of 16 lines in place of 8; the
+//   character codes begin at address bits 13..10 = register 5's bits 7..4 and bit 9 = register 2's bit 7, and the
+//   characters' forms at bits 13..10 = register 5's bits 3..0; 4, with register 3's bit 7 as its lowest bit, the line; 6
+//   and 7 the light pen (not described: they read as written); 8 and 9 the potentiometers; 10 to 13 the voices; 14 bits
+//   7..4 the auxiliary colour and bits 3..0 the volume; 15 bits 7..4 the background, bit 3 = 0 reversed, bits 2..0 the border.
+// - The picture begins to show rows from the line of register 1. In each line the chip starts 3 cycles after the cycle of
+//   register 0, and then reads, for each column in turn, the character's code and, in the cycle after, its form in that
+//   line. The 8 pixels of a column show in the two cycles after that; the colours of registers 14 and 15 are those of the
+//   cycle in which a pixel shows. The numbers of columns and rows count as they are 1 and 2 cycles after the start, the rows
+//   once a frame. While it reads neither, the chip reads address $1C.
+// - A character whose colour is 0 to 7 shows its 1s in that colour and its 0s in the background's, or the other way about
+//   when reversed. With 8 to 15 it shows pairs: 00 the background, 01 the border's colour, 10 its colour less 8, 11 the auxiliary.
+// - The line in registers 3 and 4 changes 4 cycles before the line's end on the 6561 and 40 on the 6560, where it becomes 0
+//   33 cycles late. With interlace the 6560's fields have 262 and 263 lines in turn.
+// - Sound: three voices (registers 10, 11 and 12) and noise (13). In each, bit 7 sounds it, and a counter of 7 bits counts up
+//   from bits 6..0 plus 1; as it passes 127 it starts again and gives a pulse. The counters count every 16, 8, 4 and 2
+//   cycles. A voice's pulse shifts its 8 bits, whose last one comes back in reversed, as 0 while bit 7 is 0: so a
+//   voice is a square wave of 16 pulses, and what its bits hold when it is sounded shapes it. The noise's pulse shifts
+//   16 bits, into which comes the exclusive or of bits 3, 12, 14 and 15, or 1 while bit 7 is 0; each time bit 0 becomes 1, 8 bits shift as
+//   a voice's do. The output is the number of the four whose bit 0 is 1, times the volume; `audio` is its sum over 16
+//   cycles, a sample at each `sample`.
+// - The chip has no reset pin. At power-on this description starts with every register 0.
+//
+// The picture is 232 x 272 pixels of the 6561's, from line 28 and cycle 10, and 208 x 232 of the 6560's, from line 26 and cycle 6:
+// what a television shows is this description's choice. So are the colours' strengths: the colours are made from the
+// brightness and phase that CLK gives for each.
+//
+// Sources: CLK's 6560.hpp (MIT) for the lines, the cycles in which a line is drawn, and the colours; MAME's
+// mos6560.cpp (BSD-3-Clause) for the registers and the counters of the voices; for the noise, what Lance Ewing read from a 6561's
+// die, as VICE's feature request 328 states it, which also says that a real VIC-20's noise sounds an octave lower than
+// a shift in every pulse with bit 0 = 1 gives: a shift each time that bit 0 becomes 1 gives that octave.
+
+component mos6560(PAL: u1 = 1) {
+  in access: u1;    // 1: the processor accesses a register in this tick
+  in rs: u4;
+  in rw: u1;        // 1: read, 0: write
+  in din: u8;
+  in data: u8;      // the byte at `addr`
+  in color: u4;     // the colour memory's 4 bits there
+  in pot_x: u8;     // what registers 8 and 9 read
+  in pot_y: u8;
+  out addr: u14;
+  out dout: u8;
+  out bus: u8;
+  out frame: u1;    // 1 in the tick after the picture's last line has been drawn
+  out audio: u10;
+  out sample: u1;
+
+  const CYCLES: u7 = PAL == 1 ? 71 : 65;
+  const WIDTH: u8 = PAL == 1 ? 232 : 208;
+  const HEIGHT: u9 = PAL == 1 ? 272 : 232;
+  const LEFT: u7 = PAL == 1 ? 10 : 6;
+  const TOP: u9 = PAL == 1 ? 28 : 26;
+  const NEXT_LINE: u7 = PAL == 1 ? 67 : 25; // the cycle in which registers 3 and 4 go to the next line
+  const LINE_0: u7 = PAL == 1 ? 67 : 58;    // and to line 0
+
+  const PAL_COLORS: u24[16] = [
+    0x000000, 0xFFFFFF, 0xA81608, 0x66D9FF, 0xEC4980, 0x20C225, 0x1732F2, 0xE9CE0E,
+    0xDA6715, 0xF9A9A1, 0xB96961, 0xB5F4FF, 0xFBA2C0, 0x8CE48E, 0x6979E2, 0xFDED84,
+  ];
+  const NTSC_COLORS: u24[16] = [
+    0x000000, 0xFFFFFF, 0xA91314, 0x57EDEC, 0xD63DF5, 0x21C223, 0x2927FD, 0xD7D903,
+    0xDB6617, 0xDFC266, 0xBA6768, 0xACFFFE, 0xEF9CFF, 0x8CE48D, 0x7472E7, 0xF2F47F,
+  ];
+
+  mem picture: u24[WIDTH * HEIGHT];
+
+  mem r: u8[16];
+  reg cycle: u7;
+  reg line: u9;
+  reg odd_field: u1;
+
+  reg rows_open: u1;    // the first row's line has come in this frame
+  reg started: u1;      // the first column's cycle has come in this line
+  reg since: u2;        // cycles since then, up to 3
+  reg reading: u1;      // the columns are being read
+  reg step: u8;         // the read: 2 for each column
+  reg columns: u7;
+  reg rows: u6;
+  reg rows_known: u1;
+  reg row: u7;
+  reg row_line: u4;     // the line of the row
+  reg place: u11;       // the next column's place in the character codes
+  reg row_place: u11;   // that of the row's first column
+
+  reg code: u8;
+  reg code_color: u4;
+  reg shift: u8;        // the pixels to show, from bit 7
+  reg shift_color: u4;
+  reg showing: u2;      // the cycles for which they still show
+
+  reg clocks: u4;
+  mem counter: u7[4];   // the three voices and the noise
+  mem bits: u8[4];    
+  reg noise: u16;
+  reg sum: u10;
+
+  wire tall: u1;
+  wire interlace: u1;
+  wire lines: u9;
+  wire shown_line: u9;  // registers 3 and 4
+  wire now: u8;         // the read in this tick
+  wire read_now: u1;    // 1: the chip reads a code or a form in this tick
+  wire level: u6;
+
+  // The colour of the pair of bits p, or of the bit p[1].
+  fn pixel(p: u2) -> u4 {
+    if shift_color[3] == 0 {
+      return p[1] == r[15][3] ? zext(shift_color[2:0], 4) : r[15][7:4];
+    }
+    match p {
+      0 => { return r[15][7:4]; }
+      1 => { return zext(r[15][2:0], 4); }
+      2 => { return zext(shift_color[2:0], 4); }
+      _ => { return r[14][7:4]; }
+    }
+  }
+
+  comb {
+    tall = r[3][0];
+    interlace = PAL == 0 && r[0][7] == 1;
+    lines = PAL == 1 ? 9'd312 : interlace == 0 ? 9'd261 : odd_field == 1 ? 9'd262 : 9'd263;
+
+    let next: u9 = cycle >= NEXT_LINE ? line + 1 : line;
+    shown_line = next < lines ? next
+      : interlace == 1 && odd_field == 0 ? next - lines
+      : cycle >= LINE_0 ? 9'd0 : lines - 1;
+
+    let begins: u1 = started == 1 && since == 2 && row < zext(rows_known == 1 ? rows : r[3][6:1], 7);
+    now = begins == 1 ? 8'd0 : step;
+    read_now = (begins | reading) == 1 && now < cat(columns, 1'd0);
+    addr = read_now == 0 ? 14'h001C
+      : now[0] == 0 ? cat(r[5][7:4], r[2][7], 9'd0) + zext(place, 14)
+      : cat(r[5][3:0], 10'd0) + (tall == 1 ? zext(cat(code, row_line), 14) : zext(cat(code, row_line[2:0]), 14));
+    bus = data;
+
+    dout = rs == 3 ? cat(shown_line[0], r[3][6:0]) : rs == 4 ? shown_line[8:1] : rs == 8 ? pot_x : rs == 9 ? pot_y : r[rs];
+
+    frame = line == TOP + HEIGHT && cycle == 0;
+    level = zext(zext(bits[0][0], 3) + zext(bits[1][0], 3) + zext(bits[2][0], 3) + zext(bits[3][0], 3), 6) * zext(r[14][3:0], 6);
+    sample = clocks == 15;
+    audio = sum + zext(level, 10);
+  }
+
+  tick {
+    // The picture.
+    if line >= TOP && line < TOP + HEIGHT && cycle >= LEFT && cycle < LEFT + zext(WIDTH[7:2], 7) {
+      let at: u16 = zext(line - TOP, 16) * zext(WIDTH, 16) + zext(cat(cycle - LEFT, 2'd0), 16);
+      for k: u3 in 0..4 {
+        // In pairs, both pixels show the pair's two bits.
+        let p: u2 = shift_color[3] == 0 ? cat((shift << k)[7], 1'd0) : (shift << cat(k[1], 1'd0))[7:6];
+        let c: u4 = showing == 0 ? zext(r[15][2:0], 4) : pixel(p);
+        picture[at + zext(k, 16)] = PAL == 1 ? PAL_COLORS[c] : NTSC_COLORS[c];
+      }
+    }
+    shift = shift << 4;
+    if showing != 0 {
+      showing = showing - 1;
+    }
+
+    // The reads.
+    if started == 1 && since != 3 {
+      if since == 0 {
+        columns = r[2][6:0];
+      }
+      if since == 1 && rows_known == 0 {
+        rows = r[3][6:1];
+        rows_known = 1;
+      }
+      since = since + 1;
+    }
+    reading = read_now;
+    step = now + 1;
+    if read_now == 1 {
+      if now[0] == 0 {
+        code = data;
+        code_color = color;
+        place = place + 1;
+        if row_line == (tall == 1 ? 4'd15 : 4'd7) {
+          row_place = place;
+        }
+      } else {
+        shift = data;
+        shift_color = code_color;
+        showing = 2;
+      }
+    }
+    if zext(r[1], 9) == zext(line[8:1], 9) && cycle != 0 {
+      rows_open = 1;
+    }
+    if rows_open == 1 && started == 0 && cycle == r[0][6:0] {
+      started = 1;
+      since = 0;
+      place = row_place;
+    }
+
+    // The next cycle, line and frame.
+    cycle = cycle + 1;
+    if cycle == CYCLES {
+      cycle = 0;
+      if started == 1 {
+        row_line = row_line + 1;
+        if row_line == 0 || (row_line == 8 && tall == 0) {
+          row_line = 0;
+          row = row + 1;
+        }
+      }
+      started = 0;
+      since = 0;
+      reading = 0;
+      line = line + 1;
+      if line == lines {
+        line = 0;
+        odd_field = ~odd_field;
+        rows_open = 0;
+        rows_known = 0;
+        row = 0;
+        row_line = 0;
+        row_place = 0;
+      }
+    }
+
+    // The sound.
+    for k: u3 in 0..4 {
+      let counts: u1 = k == 0 ? clocks == 15 : k == 1 ? clocks[2:0] == 7 : k == 2 ? clocks[1:0] == 3 : clocks[0];
+      if counts == 1 {
+        let control: u8 = r[4'd10 + zext(k, 4)];
+        counter[k[1:0]] = counter[k[1:0]] + 1;
+        if counter[k[1:0]] == 0 {
+          counter[k[1:0]] = control[6:0] + 1;
+          var shifts: u1 = 1;
+          if k == 3 {
+            let was: u1 = noise[0];
+            noise = cat(noise[14:0], ~control[7] | (noise[3] ^ noise[12] ^ noise[14] ^ noise[15]));
+            shifts = was == 0 && noise[0] == 1;
+          }
+          if shifts == 1 {
+            bits[k[1:0]] = cat(bits[k[1:0]][6:0], ~bits[k[1:0]][7] & control[7]);
+          }
+        }
+      }
+    }
+    sum = sample == 1 ? 10'd0 : audio;
+    clocks = clocks + 1;
+
+    if access == 1 && rw == 0 {
+      r[rs] = din;
+    }
+  }
+}

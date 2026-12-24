@@ -1,0 +1,182 @@
+{
+  "machine": "electron",
+  "upstream": {
+    "vertigo": {
+      "url": "https://raw.githubusercontent.com/dr-grim/vertigo/f412c49de87255dbdabdb8dde92d76572b7d0d9c/vertigo-electron-cassette.uef",
+      "bytes": 40376,
+      "sha256": "62b5bfbcf1ca8f192198d8f2926cc10a5efc81ad360741c43c677ec7ba285a8d"
+    },
+    "vertigo_licence": {
+      "url": "https://raw.githubusercontent.com/dr-grim/vertigo/f412c49de87255dbdabdb8dde92d76572b7d0d9c/LICENSE",
+      "bytes": 1064,
+      "sha256": "d297f906bc2b581c1b0c1936f630e1abd9d3a140e8ca934346a116f8234ea1ca"
+    }
+  },
+  "served": {
+    "vertigo": {
+      "name": "Vertigo",
+      "about": "The game that Superior Software published in 1991, given free with its source by its author with Superior's permission: roll a ball over hills and pillars before the time runs out",
+      "file": {
+        "path": "vertigo.uef",
+        "from": "vertigo",
+        "steps": [
+          {
+            "gzip": true
+          }
+        ],
+        "bytes": 45654,
+        "sha256": "321fa6c2f7cceacce724804eb00014cce835b9ef3992c34bffa3abefb2be3da3"
+      },
+      "parts": [
+        {
+          "name": "Vertigo",
+          "licence": "MIT",
+          "notice": "Vertigo, copyright 2022 dr-grim. It is free software under the MIT License, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "vertigo_licence",
+              "steps": [],
+              "bytes": 1064,
+              "sha256": "d297f906bc2b581c1b0c1936f630e1abd9d3a140e8ca934346a116f8234ea1ca"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "made": {
+    "os": {
+      "name": "UGM's start-up ROM",
+      "about": "UGM's own ROM that starts programs in machine code from a cassette or a cartridge and gives them the calls of the Electron's operating system, without BASIC, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/electron-roms.ts",
+      "export": "electronRom"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cassette",
+      "about": "The computer starts the first program of the cassette that you give, with a ROM of UGM's own that reads the cassette without the wait. It has no BASIC: a program that needs it says so. The Electron's keys are where a PC keyboard has them: COPY is End, FUNC is Tab and BREAK is F12.",
+      "roots": [
+        "electron"
+      ],
+      "storages": {
+        "os": {
+          "made": "os"
+        },
+        "tape": {
+          "given": "the cassette's image (.uef)",
+          "known_by": [
+            {
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "5545462046696c6521"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A cartridge",
+      "about": "The computer with the cartridge that you give, started by a ROM of UGM's own. The Electron's keys are where a PC keyboard has them: COPY is End, FUNC is Tab and BREAK is F12.",
+      "roots": [
+        "electron"
+      ],
+      "storages": {
+        "os": {
+          "made": "os"
+        },
+        "cartridge": {
+          "given": "the cartridge's file, of up to 32 KB",
+          "known_by": [
+            {
+              "named": [
+                "*.rom",
+                "*.bin"
+              ],
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "4c"
+                  ]
+                },
+                {
+                  "offset": 2,
+                  "hex": [
+                    "80"
+                  ]
+                },
+                {
+                  "offset": 3,
+                  "hex": [
+                    "4c"
+                  ]
+                },
+                {
+                  "offset": 5,
+                  "hex": [
+                    "80"
+                  ]
+                },
+                {
+                  "offset": 6,
+                  "hex": [
+                    "c2",
+                    "e2",
+                    "c0",
+                    "82"
+                  ]
+                }
+              ],
+              "bytes": [
+                8192,
+                16384
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Acorn's ROMs",
+      "about": "The computer at BASIC's prompt, with copies of your own computer's ROMs, which belong to Acorn's successors, and with a cassette if you give one. To start most cassettes, type *TAPE and Return, then CHAIN\"\" and Return; the tape then plays at its real speed. The Electron's keys are where a PC keyboard has them: COPY is End, FUNC is Tab and BREAK is F12.",
+      "roots": [
+        "electron"
+      ],
+      "storages": {
+        "os": {
+          "given": "the operating system's ROM of 16 KB",
+          "same_for_every_game": true
+        },
+        "basic": {
+          "given": "BASIC's ROM of 16 KB",
+          "same_for_every_game": true
+        },
+        "tape": {
+          "given": "a cassette's image (.uef)",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "Vertigo",
+      "about": "A game of 1991, given free by its author. Press the space bar at the title picture, wait a few seconds, and press the space bar again to play. Z and X roll the ball left and right, : and / up and down.",
+      "roots": [
+        "electron"
+      ],
+      "storages": {
+        "os": {
+          "made": "os"
+        },
+        "tape": {
+          "served": "vertigo"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "msx2",
+  "original": false,
+  "claims": [
+    {
+      "id": "wiring-and-interrupts",
+      "subject": "msx2",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the wiring program of checks/msx-wiring.ts, a cartridge in slot 1 that C-BIOS 0.29a starts, reads and writes the machine as its slots and ports state: the primary slots chosen through the PPI's port A; slot 0 the firmware's main and logo ROMs, slot 1 the cartridge, slot 2 nothing; slot 3's secondary slots chosen at 0xFFFF, read inverted, with the firmware's sub ROM in secondary slot 0 and the RAM in secondary slot 2, whose parts ports 0xFC to 0xFF choose; the V9938 written and read through ports 0x98 to 0x9B; the clock through ports 0xB4 and 0xB5; the PSG's registers through 0xA0-0xA2, and the joysticks through its port A; the keyboard's rows through the PPI's ports B and C; 0xFF from the other ports; the V9938's frame interrupt taken through INT in interrupt mode 1 (its handler in the RAM that page 0 shows), taken whenever INT is enabled while the V9938's interrupt output is 1 and not once its status has been read, none while the frame interrupt is disabled, and 59736 processor clocks apart; no NMI; and a clock added to each M1 cycle. Not judged: the byte that the processor reads when it acknowledges an interrupt.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The MSX2's slots, ports and interrupts, as the MSX2 Technical Handbook gives them and machines/msx2/msx2.ugm states them, and the V9938's frame, as its data book gives it",
+        "url": "checks/msx-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the MSX2 Technical Handbook (ASCII, 1987) and the V9938 Technical Data Book (1985), as the MSX Assembly Page gives them",
+          "url": "https://map.grauw.nl/resources/msx_io_ports.php"
+        }
+      },
+      "check": "msx2-wiring",
+      "expect": {
+        "unit": "part",
+        "total": 26,
+        "passing": 26
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "msx2",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), msx2 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that msx2 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs msx2).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "msx2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

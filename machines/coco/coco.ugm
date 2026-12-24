@@ -1,0 +1,451 @@
+// The TRS-80 Color Computer (DRAGON = 0) and the Dragon 32 (DRAGON = 1): a 6809 (machines/m6809), the MC6847 picture chip
+// (machines/mc6847), the MC6883 memory controller (mc6883, below), two 6821 interface adapters (machines/mos6520), RAM, the ROMs, the keyboard,
+// two joysticks, and the cartridge port.
+//
+// One tick is 8 cycles of the crystal (14.318181 MHz, on the Dragon 14.218 MHz) and 2 of the MC6847's clock. The processor's cycle is 2
+// ticks, or 1 where the memory controller is set to its fast rates.
+//
+// - The processor's memory: $0000-$7FFF RAM; $8000-$BFFF the computer's ROM, Extended Color BASIC first and Color BASIC from $A000 on the Color
+//   Computer; $C000-$FEFF the cartridge; $FF00-$FF1F adapter 0; $FF20-$FF3F adapter 1; $FF40-$FF5F the cartridge's;
+//   $FFC0-$FFDF the memory controller's switches; $FFE0-$FFFF the ROM's from $BFE0. The Color Computer has 64 KiB of RAM, which the
+//   controller can put in the place of the ROMs, the Dragon 32 KiB, which then repeats. A read of nothing gives the byte that was on the
+//   data bus in the processor's cycle before.
+// - The cartridge: a ROM of up to 16 KiB; of a larger one the byte written to $FF40 chooses the 16 KiB. It joins the port's lines
+//   Q and CART, as a cartridge does that starts by itself, so that adapter 1's CB1 goes up and down with the clock; one that begins with the
+//   letters DK does not, as the ROM finds it by these.
+// - UGM's program port, which no such computer had, is there while the storage `program` holds a file: each read of $FF5E gives the
+//   file's next byte, bit 0 of $FF5F is 1 while there is one, and a write to $FF5F goes back to its start. UGM's loader cartridge
+//   (checks/coco-roms.ts) loads programs from it.
+// - Adapter 0: port B's bits choose the keyboard's columns, the lines of port A's bits 0 to 6 are its rows: a held key (bit 8 * r + c of
+//   `keys`, by COCO_KEYMAP) pulls its row low while its column is low. The rows are in another order on the Dragon. The joysticks'
+//   buttons pull rows 0 (the right one's) and 1 low. Bit 7 is 1 while the chosen joystick axis is not below the 6-bit converter's level: CA2
+//   chooses the axis (1: up and down) and CB2 the joystick (1: the left one). CA1 is the picture chip's HS and CB1 its FS. Both interrupts are the
+//   processor's IRQ.
+// - Adapter 1: port A's bits 2 to 7 are the converter; bit 0 is the cassette's signal, with none attached. Port B's bit 1 is a sound of its
+//   own; bit 2 reads bit 6 of adapter 0's port B, by which the ROM finds the size of the RAM; bits 3 to 7 are the picture chip's CSS, GM0 with INTEXT, GM1, GM2
+//   and AG. While CB2 is 1 and adapter 0's CA2 and CB2 are 0, the converter is heard; else its last level stays. Both interrupts are the processor's FIRQ.
+// - The picture: bits 7 and 6 of each byte that the MC6847 reads are its AS and INV pins. The Dragon stops the chip for the length
+//   of 25 lines before its upper border and for 25 before the last two lines of its lower border, so that a television of the European system
+//   gets 312 lines; HS goes on. `screen` leaves these lines out. ARTIFACTS is the MC6847's, on the Color Computer only.
+//
+// Not described: the cassette, the serial and printer ports, a disk drive, what the MC6847 draws at the memory controller's fastest rate, which
+// leaves it no time to read, and the left joystick between the ends of its way and its middle.
+//
+// Sources: MAME's coco.cpp, coco12.cpp, dragon.cpp and 6883sam.cpp (BSD-3-Clause; see about.json derivedFrom).
+
+component coco(DRAGON: u1 = 0, ARTIFACTS: u2 = 0) {
+  in keys: u56;        // 1: held. Bit 8 * r + c: the key on row r and column c of the Color Computer (COCO_KEYMAP)
+  in joy1: u5;         // the right joystick; 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 its button
+  in joy2: u5;         // the left one
+  in point_x: u9;      // the right joystick, as a pointer on the picture; both 0: no pointer
+  in point_y: u8;
+  in point_button: u1;
+  in reset_button: u1;
+
+  inst cpu: m6809;
+  inst sam: mc6883;
+  inst vdg: mc6847(ARTIFACTS = DRAGON == 1 ? 2'd0 : ARTIFACTS);
+  inst pia0: mos6520;
+  inst pia1: mos6520;
+
+  mem ram: u8[65536];
+  mem rom: u8[16384];       // $8000-$BFFF
+  mem color_basic: u8[8192];  // the Color Computer's $A000-$BFFF
+  mem cartridge: u8[131072];
+  reg cartridge_length: u18;
+  reg bank: u3;
+  mem program: u8[65536];
+  reg program_length: u17;
+  reg program_at: u17;
+
+  reg power: u4;
+  reg phase: u1;            // the second tick of a slow cycle
+  reg q: u1;
+  reg bus: u8;              // the byte on the data bus in the cycle before
+  reg level: u6;            // the converter's level, as heard
+  reg loud: u13;            // the levels of a sample's ticks, added up
+  reg sampled: u13;
+  reg sample_ticks: u5;
+
+  // The Dragon's stops of the picture chip.
+  reg hs_before: u1 = 1;
+  reg fs_before: u1 = 1;
+  reg lines: u6 = 63;       // the lines since FS fell, up to 63
+  reg stopped: u5;          // the lines of the stop that are left, and the tick in the line
+  reg stopped_x: u7;
+
+  host clock main(ticks = 14318181 - 100181 * DRAGON, seconds = 8);
+  host video screen(memory = vdg.picture, width = 320, height = 243, frame = vdg.frame, pixel_shape = [10 + 18 * DRAGON, 11 + 16 * DRAGON]);
+  host audio sound(samples = 14318181 - 100181 * DRAGON, seconds = 256, strobe = sample, channels = [heard]);
+  host media rom(memory = rom, optional = 1);
+  host media color_basic(memory = color_basic, optional = 1);
+  host media cartridge(memory = cartridge, length = cartridge_length, optional = 1);
+  host media program(memory = program, length = program_length, optional = 1);
+  host keyboard typing(input = keys, chars = COCO_KEYMAP);
+  host keyboard shifted(input = keys, chars = COCO_SHIFTED, held = [55]);
+  host places keyboard(input = keys, usages = COCO_PLACES);
+  host pad joystick1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad joystick2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pointer analog(video = screen, x = point_x, y = point_y, buttons = point_button);
+
+  wire res: u1;
+  wire cycle: u1;           // 1 in the last tick of the processor's cycle
+  wire area: u4;            // what its address selects (AREA_...)
+  wire data: u8;
+  wire converter: u6;
+  wire stop: u1;            // 1: the picture chip stands still
+  wire sample: u1;
+  wire heard: u13;
+
+  const AREA_NONE: u4 = 0;
+  const AREA_RAM: u4 = 1;
+  const AREA_ROM: u4 = 2;
+  const AREA_CARTRIDGE: u4 = 3;
+  const AREA_PIA0: u4 = 4;
+  const AREA_PIA1: u4 = 5;
+  const AREA_PORT: u4 = 6;      // $FF40-$FF5F
+
+  fn area_of(a: u16) -> u4 {
+    if a[15] == 0 || (sam.all_ram == 1 && a < 0xFF00) {
+      return AREA_RAM;
+    }
+    if a < 0xC000 || a >= 0xFFE0 {
+      return AREA_ROM;
+    }
+    if a < 0xFF00 {
+      return cartridge_length != 0 ? AREA_CARTRIDGE : AREA_NONE;
+    }
+    match a[7:5] {
+      0 => { return AREA_PIA0; }
+      1 => { return AREA_PIA1; }
+      2 => { return AREA_PORT; }
+      _ => { return AREA_NONE; }
+    }
+  }
+
+  // The place in RAM of the processor's address a.
+  fn place(a: u16) -> u16 {
+    let high: u1 = sam.all_ram == 1 ? a[15] : sam.upper;
+    return cat(DRAGON == 1 ? 1'd0 : high, a[14:0]);
+  }
+
+  fn rom_byte(a: u14) -> u8 {
+    return DRAGON == 0 && a[13] == 1 ? color_basic[a[12:0]] : rom[a];
+  }
+
+  // The byte that the processor reads at a.
+  fn cpu_read(a: u16) -> u8 {
+    match area {
+      AREA_RAM => { return ram[place(a)]; }
+      AREA_ROM => { return rom_byte(a[13:0]); }
+      AREA_CARTRIDGE => { return cartridge[cat(bank, a[13:0])]; }
+      AREA_PIA0 => { return pia0.dout; }
+      AREA_PIA1 => { return pia1.dout; }
+      AREA_PORT => {
+        if program_length != 0 && a[4:0] == 30 {
+          return program[program_at[15:0]];
+        }
+        return program_length != 0 && a[4:0] == 31 ? zext(program_at < program_length, 8) : bus;
+      }
+      _ => { return bus; }
+    }
+  }
+
+  // The levels of the keyboard's rows, by the Color Computer's rows, with the levels of its columns.
+  fn rows(columns: u8) -> u7 {
+    var levels: u7 = 127;
+    for r: u3 in 0..7 {
+      if ((keys >> cat(r, 3'd0))[7:0] & ~columns) != 0 {
+        levels = levels & ~(7'd1 << r);
+      }
+    }
+    return levels;
+  }
+
+  // The position of the chosen joystick on the chosen axis, 0 to 63: `held` its directions. A pointer goes over the picture inside the
+  // border from one end of the joystick's way to the other.
+  fn way(held: u4, vertical: u1, left: u1) -> u6 {
+    if left == 0 && held == 0 && (point_x != 0 || point_y != 0) {
+      let x: u9 = point_x < 32 ? 9'd0 : point_x > 287 ? 9'd255 : point_x - 32;
+      let y: u8 = point_y < 25 ? 8'd0 : point_y > 216 ? 8'd191 : point_y - 25;
+      return vertical == 1 ? ((zext(y, 16) * 85 + 85) >> 8)[5:0] : x[7:2];
+    }
+    let less: u1 = vertical == 1 ? held[0] : held[2];
+    let more: u1 = vertical == 1 ? held[1] : held[3];
+    return less == more ? 6'd32 : more == 1 ? 6'd63 : 6'd0;
+  }
+
+  comb {
+    res = power != 8 || reset_button == 1;
+    area = area_of(cpu.addr);
+    data = cpu.rw == 0 ? cpu.dout : cpu_read(cpu.addr);
+    cycle = phase == 1 || sam.fast == 1;
+
+    cpu.clock_enable = cycle;
+    cpu.din = data;
+    cpu.res = res;
+    cpu.nmi = 0;
+    cpu.irq = pia0.irqa | pia0.irqb;
+    cpu.firq = pia1.irqa | pia1.irqb;
+
+    stop = DRAGON == 1 && (stopped != 0 || (hs_before == 0 && vdg.hs == 1 && (lines == 24 || lines == 45)));
+    let byte: u8 = ram[place16(sam.video)];
+    vdg.enable = ~stop;
+    vdg.data = byte;
+    vdg.as_ = byte[7];
+    vdg.inv = byte[6];
+    vdg.css = pia1.pb_out[3];
+    vdg.gm = pia1.pb_out[6:4];
+    vdg.intext = pia1.pb_out[4];
+    vdg.ag = pia1.pb_out[7];
+
+    sam.res = res;
+    sam.addr = cpu.addr;
+    sam.write = cycle == 1 && cpu.rw == 0 && cpu.addr[15:5] == 11'b11111111110;
+    sam.read = vdg.read;
+    sam.da0 = vdg.addr[0];
+    sam.hs = vdg.hs;
+    sam.fs = vdg.fs;
+
+    let held: u7 = rows(pia0.pb_out);
+    let ordered: u7 = DRAGON == 1 ? cat(held[6], held[3:0], held[5:4]) : held;
+    let stick: u5 = pia0.cb2 == 1 ? joy2 : joy1;
+    converter = pia1.pa_out[7:2];
+    pia0.res = res;
+    pia0.access = cycle == 1 && area == AREA_PIA0;
+    pia0.rw = cpu.rw;
+    pia0.rs = cpu.addr[1:0];
+    pia0.din = cpu.dout;
+    pia0.pa_in = cat(converter <= way(stick[3:0], pia0.ca2, pia0.cb2), ordered & cat(5'd31, ~joy2[4], ~(joy1[4] | point_button)));
+    pia0.pb_in = 255;
+    pia0.ca1 = stop == 1 ? stopped_x < 106 : vdg.hs;
+    pia0.ca2_in = 1;
+    pia0.cb1 = vdg.fs;
+    pia0.cb2_in = 1;
+
+    pia1.res = res;
+    pia1.access = cycle == 1 && area == AREA_PIA1;
+    pia1.rw = cpu.rw;
+    pia1.rs = cpu.addr[1:0];
+    pia1.din = cpu.dout;
+    pia1.pa_in = 8'hFE;
+    pia1.pb_in = cat(5'd0, pia0.pb_out[6], 2'd0);
+    pia1.ca1 = 1;
+    pia1.ca2_in = 1;
+    pia1.cb1 = cartridge_length != 0 && (cartridge[0] != 0x44 || cartridge[1] != 0x4B) ? q : 1'd1;
+    pia1.cb2_in = 1;
+
+    sample = sample_ticks == 0;
+    heard = sampled;
+  }
+
+  // The place in RAM of the picture's address a.
+  fn place16(a: u16) -> u16 { return DRAGON == 1 ? cat(1'd0, a[14:0]) : a; }
+
+  tick {
+    if power != 8 {
+      power = power + 1;
+    }
+    phase = ~cycle;
+    if cycle == 1 {
+      q = ~q;
+      bus = data;
+    }
+
+    // The sound: 32 ticks to a sample, each of the converter's level and the sound of its own, up to 253.
+    let now: u13 = zext(level, 13) * 2 + (pia1.pb_out[1] == 1 ? 13'd127 : 13'd0);
+    if sample_ticks == 31 {
+      sampled = loud + now;
+      loud = 0;
+    } else {
+      loud = loud + now;
+    }
+    sample_ticks = sample_ticks + 1;
+    if pia1.cb2 == 1 && pia0.ca2 == 0 && pia0.cb2 == 0 {
+      level = converter;
+    }
+
+    // The Dragon's stops.
+    if stop == 1 {
+      if stopped == 0 {
+        stopped = 25;
+      }
+      stopped_x = stopped_x + 1;
+      if stopped_x == 114 {
+        stopped_x = 0;
+        stopped = stopped - 1;
+      }
+      hs_before = 1;
+    } else {
+      if hs_before == 1 && vdg.hs == 0 {
+        if fs_before == 1 && vdg.fs == 0 {
+          lines = 0;
+        } else if lines != 63 {
+          lines = lines + 1;
+        }
+        fs_before = vdg.fs;
+      }
+      hs_before = vdg.hs;
+    }
+
+    if res == 1 {
+      bank = 0;
+      program_at = 0;
+      return;
+    }
+    if cycle == 0 {
+      return;
+    }
+    let a: u16 = cpu.addr;
+    if area == AREA_PORT && cpu.rw == 1 && a[4:0] == 30 && program_at < program_length {
+      program_at = program_at + 1;
+    }
+    if cpu.rw == 0 {
+      if area == AREA_RAM {
+        ram[place(a)] = cpu.dout;
+      } else if area == AREA_PORT && a[4:0] == 0 && cartridge_length > 16384 {
+        bank = cpu.dout[2:0];
+      } else if area == AREA_PORT && a[4:0] == 31 {
+        program_at = 0;
+      }
+    }
+  }
+}
+
+// The Motorola MC6883 (74LS783) memory controller, the SAM: 16 switches, each of which a write to one address clears and a write to the next sets, and
+// the address of the bytes that the picture chip gets. One tick is 2 cycles of the picture chip's clock.
+//
+// - $FFC0-$FFC5 the mode V, $FFC6-$FFD3 the start F, in steps of 512 bytes, $FFD4 the page of 32 KiB that the processor has at $0000, $FFD6-$FFD9 the rate R,
+//   $FFDA-$FFDD the size of the RAM M, $FFDE the RAM in place of the ROMs, TY.
+// - The picture's address is a counter: it takes the start when FS rises, and goes on when DA0, the lowest bit of the picture chip's
+//   own address, has changed. From bit 3 to 4 and from bit 4 to 5 it counts through dividers that V chooses, and as HS rises its lowest
+//   4 or 5 bits become 0, which counts on in the bits above when the highest of them was 1.
+component mc6883 {
+  in res: u1;
+  in addr: u16;      // the processor's address
+  in write: u1;      // 1: it writes at $FFC0-$FFDF in this tick
+  in read: u1;       // 1: the picture chip reads in this tick
+  in da0: u1;
+  in hs: u1;
+  in fs: u1;
+  out fast: u1;      // 1: the processor's cycle is 1 tick
+  out all_ram: u1;   // 1: RAM up to $FEFF
+  out upper: u1;     // 1: the upper 32 KiB of RAM at $0000
+  out video: u16;    // the address of the picture chip's byte
+
+  reg v: u3;
+  reg f: u7;
+  reg p: u1;
+  reg r: u2;
+  reg m: u2;
+  reg ty: u1;
+  reg count: u16;
+  reg by_x: u2;
+  reg by_y: u4;
+  reg hs_before: u1 = 1;
+  reg fs_before: u1 = 1;
+
+  wire bumped: u16;  // the counter and its dividers when DA0 has changed
+  wire bumped_x: u2;
+  wire bumped_y: u4;
+
+  // The counter with its lowest 4 bits `low` (and bit 4 as it is), then by_x and by_y, after a carry from bit 3 (at = 3) or from bit 4 alone.
+  fn carry(from: u16, x: u2, y: u4, at: u3) -> u22 {
+    var c: u16 = from;
+    var dx: u2 = x;
+    var dy: u4 = y;
+    var on: u1 = 1;
+    if at == 3 {
+      dx = dx + 1;
+      on = 0;
+      if dx >= (v == 1 ? 2'd3 : v == 3 ? 2'd2 : 2'd1) {
+        dx = 0;
+        c = c ^ 16;
+        on = ~c[4];
+      }
+    }
+    if on == 1 {
+      dy = dy + 1;
+      if dy >= (v == 0 ? 4'd12 : v == 2 ? 4'd3 : v == 4 ? 4'd2 : 4'd1) {
+        dy = 0;
+        c = c + 32;
+      }
+    }
+    return cat(c, dx, dy);
+  }
+
+  comb {
+    let stepped: u16 = cat(count[15:4], count[3:0] + 1);
+    let next: u22 = count[3:0] == 15 ? carry(stepped, by_x, by_y, 3) : cat(stepped, by_x, by_y);
+    bumped = da0 != count[0] ? next[21:6] : count;
+    bumped_x = da0 != count[0] ? next[5:4] : by_x;
+    bumped_y = da0 != count[0] ? next[3:0] : by_y;
+    video = bumped & (m == 0 ? 16'h0FFF : m == 1 ? 16'h3FFF : 16'hFFFF);
+    all_ram = ty & m[1];
+    upper = p & m[1] & ~ty;
+    fast = r[1] == 1 || (r[0] == 1 && addr[15] == 1 && addr[15:5] != 11'b11111111000);
+  }
+
+  tick {
+    if read == 1 {
+      count = bumped;
+      by_x = bumped_x;
+      by_y = bumped_y;
+    }
+    if hs_before == 0 && hs == 1 && v != 7 {
+      let at: u3 = v[0] == 1 ? 3'd3 : 3'd4;
+      let cleared: u16 = v[0] == 1 ? cat(count[15:4], 4'd0) : cat(count[15:5], 5'd0);
+      let next: u22 = (v[0] == 1 ? count[3] : count[4]) == 1 ? carry(cleared, by_x, by_y, at) : cat(cleared, by_x, by_y);
+      count = next[21:6];
+      by_x = next[5:4];
+      by_y = next[3:0];
+    }
+    if fs_before == 0 && fs == 1 {
+      count = cat(f, 9'd0);
+      by_x = 0;
+      by_y = 0;
+    }
+    hs_before = hs;
+    fs_before = fs;
+    if write == 1 {
+      let bits: u16 = cat(ty, m, r, p, f, v);
+      let one: u16 = 16'd1 << addr[4:1];
+      let set: u16 = addr[0] == 1 ? bits | one : bits & ~one;
+      v = set[2:0];
+      f = set[9:3];
+      p = set[10];
+      r = set[12:11];
+      m = set[14:13];
+      ty = set[15];
+    }
+    if res == 1 {
+      v = 0;
+      f = 0;
+      p = 0;
+      r = 0;
+      m = 0;
+      ty = 0;
+    }
+  }
+}
+
+// The characters that the keys type, by bit (0: none): in each of the Color Computer's rows, by column 0 to 7. @ A-G; H-O; P-W; X Y Z up down left right space;
+// 0-7; 8 9 : ; , - . /; ENTER CLEAR BREAK, three that no key has, and SHIFT.
+const COCO_KEYMAP: u8[56] = [
+  "@abcdefg", "hijklmno", "pqrstuvw", "xyz", 0, 0, 8, 0, " ", "01234567", "89:;,-./", 13, 0, 0, 0, 0, 0, 0, 0,
+];
+// The characters that they type with SHIFT held.
+const COCO_SHIFTED: u8[56] = [
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, "!", 34, "#$%&'", "()*+<=>?", 0, 0, 0, 0, 0, 0, 0, 0,
+];
+// The place of each key on a PC keyboard, as USB HID usages (: at the PC's =, CLEAR at Home, BREAK at Esc).
+const COCO_PLACES: u8[56] = [
+  0x2F, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
+  0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12,
+  0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A,
+  0x1B, 0x1C, 0x1D, 0x52, 0x51, 0x50, 0x4F, 0x2C,
+  0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24,
+  0x25, 0x26, 0x2E, 0x33, 0x36, 0x2D, 0x37, 0x38,
+  0x28, 0x4A, 0x29, 0, 0, 0, 0, 0xE1,
+];
