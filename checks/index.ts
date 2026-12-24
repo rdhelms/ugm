@@ -78,7 +78,10 @@ import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachin
 
 import { sn76489Mame } from './sn76489-mame.ts';
 import { pacmanMame } from './pacman-mame.ts';
-import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
+import { ay38910Mame, ay38914Mame, ym2149Mame } from './ay38910-mame.ts';
+import { cp1610Mame } from './cp1610-mame.ts';
+import { sticMame } from './stic-mame.ts';
+import { intellivisionTestCard } from './intellivision-test-card.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
 import { dosPcRombiosPost, dosPcRombiosPost486, dosPcRombiosPostInstructions, i8042Rombios } from './dos-pc-rombios.ts';
@@ -123,6 +126,10 @@ import { agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2 } 
 export const CHECKS: Check[] = [
   sn76489Mame,
   ay38910Mame,
+  ay38914Mame,
+  cp1610Mame,
+  sticMame,
+  intellivisionTestCard,
   ym2149Mame,
   i8237Mame,
   mc146818Mame,

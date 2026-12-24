@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -29,6 +30,7 @@ using offs_t = uint32_t;
 #define ATTR_COLD
 #define UNEXPECTED(x) (x)
 #define NAME(x) 0
+#define STRUCT_MEMBER(x, member) 0
 #define FUNC(x) &x, #x
 
 enum { CLEAR_LINE = 0, ASSERT_LINE = 1, HOLD_LINE = 2 };
@@ -64,6 +66,10 @@ struct bitmap_ind16 {
   int width = 0;
   std::vector<u16> dots;
   u16 &pix(int y, int x = 0) { return dots[y * width + x]; }
+  void fill(u16 colour) { std::fill(dots.begin(), dots.end(), colour); }
+  void plot_box(int x, int y, int w, int h, u16 colour) {
+    for (int r = y; r < y + h; r++) for (int c = x; c < x + w; c++) pix(r, c) = colour;
+  }
 };
 inline void copybitmap(bitmap_ind16 &, bitmap_ind16 &, int, int, int, int, const rectangle &) {}
 
@@ -103,6 +109,7 @@ template <int Highbits, int Width, int Shift, endianness_t Endian> struct memory
 };
 
 class device_t;
+struct tiny_rom_entry {};
 class screen_device;
 struct scheduler {
   void trigger(int) {}
@@ -160,11 +167,21 @@ public:
   template <typename... T> void save_item(T &&...) {}
   template <typename... T> void logerror(T &&...) const {}
   template <typename T> u64 attotime_to_clocks(T) const { return 0; }
+  virtual const tiny_rom_entry *device_rom_region() const { return nullptr; }
   virtual void device_start() {}
   virtual void device_reset() {}
   virtual void device_pre_save() {}
   virtual void device_post_load() {}
   virtual void device_stop() {}
+};
+
+class device_video_interface {
+public:
+  device_video_interface(const machine_config &, device_t &) {}
+  void set_screen(screen_device *s) { m_screen = s; }
+  screen_device &screen() const { return *m_screen; }
+private:
+  screen_device *m_screen = nullptr;
 };
 
 class cpu_device : public device_t {
@@ -208,6 +225,19 @@ public:
   virtual void state_string_export(const device_state_entry &, std::string &) const {}
 };
 using device_memory_interface = cpu_device;
+
+// A chip's own ROM, whose bytes the driver gives.
+#define ROM_START(name) static const tiny_rom_entry rom_##name[] = {{}
+#define ROM_REGION(length, tag, flags)
+#define ROM_LOAD(name, offset, length, hash)
+#define ROM_END };
+#define ROM_NAME(name) rom_##name
+template <typename T> struct required_region_ptr {
+  T *m_bytes = nullptr;
+  required_region_ptr(device_t &, const char *) {}
+  operator T *() const { return m_bytes; }
+  T &operator[](int k) const { return m_bytes[k]; }
+};
 
 // A device that another uses, which the driver names with set_tag.
 struct finder_base { static constexpr int DUMMY_TAG = 0; };

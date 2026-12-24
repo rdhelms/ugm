@@ -1,0 +1,263 @@
+// An Intellivision cartridge, as the Intellicart, a cartridge of RAM that plays the part of any other, has it: 65,536
+// words of 16 bits, of which `may` says for each 256 of the processor's addresses whether they can be read (bit 0) and
+// written (1), whether writes change the lower byte alone (2), and whether their 2,048 addresses are a window (3). A
+// window shows the cartridge's words from bank * 256 on, and the bank is written at 0040h to 005Fh: 0040h + n for the
+// window at n000h, 0050h + n for the one at n800h.
+//
+// The person's file says what the cartridge holds and where:
+// - .rom: A8h, the number of parts and its complement; for each part its first and last 256 words, the words and a
+//   checksum; then a table of 32 times 4 bits with what `may` gives for each 2,048 addresses, the lower half of a byte
+//   first; and a table of 32 bytes, for the lower halves of the 16 4,096s and then for the upper ones, with the first
+//   (bits 6..4) and the last (bits 2..0) 256 that are there. The checksums are not looked at.
+// - otherwise the words alone (.bin, .int), and a second file (.cfg) may say in text which go where. Its lines
+//   `$first - $last = $address` under [mapping] put words of the file into the cartridge for reading, and under
+//   [preload] only put them there; `$first - $last = RAM` under [memattr] makes addresses that can be written (WOM:
+//   only written; RAM 8, WOM 8: the lower byte alone); `$first - $last` under [bankswitch] makes windows. Lines for
+//   another PAGE than 0, and other sections, are for the Entertainment Computer System or for tools, and do nothing.
+//   Without that file the first 8,192 words are at 5000h, 4,096 at D000h and 4,096 at F000h.
+//
+// Words are in the files with their upper byte first. `ready` is 0 while the files are being read, for about a
+// hundredth of a second.
+//
+// Sources: the Intellicart's manual (Chad Schell, 2000) for the .rom file, the .cfg file and where the words are
+// without one; Joseph Zbiciak's description of the Intellicart in the documentation of SDK-1600 for the windows, WOM
+// and the lower byte alone, for which the manual's unused bit 2 is what is left.
+
+component intellivision_cartridge {
+  in at: u16;
+  in din: u16;
+  in write: u1;
+  out has: u1;     // the cartridge answers a read at `at`
+  out dout: u16;
+  out ready: u1;
+
+  mem file: u8[132608];
+  reg length: u32;
+  mem config: u8[32768];
+  reg config_length: u32;
+
+  mem words: u16[65536];
+  mem may: u4[256];
+  mem bank: u8[32];
+
+  // The states.
+  const START: u3 = 0;
+  const PART: u3 = 1;
+  const TABLES: u3 = 2;
+  const LINE: u3 = 3;
+  const PLAIN: u3 = 4;
+  const COPY: u3 = 5;
+  const ALLOW: u3 = 6;
+  const READY: u3 = 7;
+  reg state: u3;
+  reg after: u3;           // the state after COPY and ALLOW
+  reg place: u18;          // in the file
+  reg parts: u8;
+  reg from: u18;           // COPY: the byte of the file, the word of the cartridge, and how many words are left
+  reg to: u16;
+  reg left: u17;
+  reg page: u8;            // ALLOW: from this 256 to the last
+  reg last: u8;
+  reg allowed: u4;
+
+  reg text: u16;           // LINE: the place in the text
+  reg section: u3;
+  // The sections.
+  const OTHER: u3 = 0;
+  const MAPPING: u3 = 1;
+  const PRELOAD: u3 = 2;
+  const MEMATTR: u3 = 3;
+  const BANKSWITCH: u3 = 4;
+  reg in_name: u1;
+  reg name: u24;           // the first three letters of the section's name, so far
+  reg comment: u1;
+  reg in_number: u1;
+  reg number: u16;
+  mem field: u16[4];
+  reg fields: u2;
+  reg equals: u1;
+  reg kind: u4;            // what the word after the = allows
+  reg paged: u1;
+  reg other_page: u1;
+
+  wire where: u16;
+
+  comb {
+    where = (may[at[15:8]][3] == 1 ? cat(bank[cat(at[11], at[15:12])], 8'd0) + zext(at[10:0], 16) : at);
+    has = state == READY && may[at[15:8]][0] == 1;
+    dout = words[where];
+    ready = state == READY;
+  }
+
+  fn word(p: u18) -> u16 {
+    return cat(file[p], file[p + 1]);
+  }
+
+  fn hex(c: u8) -> u4 {
+    return c[6] == 1 ? c[3:0] + 9 : c[3:0];
+  }
+
+  fn is_hex(c: u8) -> u1 {
+    return (c >= 0x30 && c <= 0x39) || ((c | 0x20) >= 0x61 && (c | 0x20) <= 0x66);
+  }
+
+  // A line of the text is over: do what it says.
+  proc line_over() {
+    let first: u16 = field[0];
+    let final: u16 = field[1];
+    let count: u17 = zext(final, 17) - zext(first, 17) + 1;
+    if final >= first {
+      if (section == MAPPING || section == PRELOAD) && fields == 3 && other_page == 0 {
+        from = cat(1'd0, first, 1'd0);
+        to = field[2];
+        left = count;
+        page = field[2][15:8];
+        last = ((zext(field[2], 17) + count - 1) >> 8)[7:0];
+        allowed = section == MAPPING ? 4'd1 : 4'd0;
+        state = COPY;
+      }
+      if (section == MEMATTR && fields == 2 && kind != 0) || (section == BANKSWITCH && fields == 2) {
+        page = first[15:8];
+        last = final[15:8];
+        allowed = section == MEMATTR ? kind : 4'd9;
+        state = ALLOW;
+      }
+    }
+    fields = 0;
+    equals = 0;
+    kind = 0;
+    paged = 0;
+    other_page = 0;
+    comment = 0;
+    in_name = 0;
+  }
+
+  proc letter(c: u8) {
+    let low: u8 = c | 0x20;
+    if in_number == 1 {
+      if is_hex(c) == 1 {
+        number = cat(number[11:0], hex(c));
+        return;
+      }
+      in_number = 0;
+      if fields != 3 {
+        field[fields] = number;
+        fields = fields + 1;
+      }
+    }
+    if c == 10 || c == 13 {
+      line_over();
+      return;
+    }
+    if comment == 1 {
+      return;
+    }
+    if in_name == 1 {
+      if c == 0x5D {
+        in_name = 0;
+        section = name == 0x6D6170 ? MAPPING : name == 0x707265 ? PRELOAD : name == 0x6D656D ? MEMATTR : name == 0x62616E ? BANKSWITCH : OTHER;
+      } else if name[23:16] == 0 {
+        name = cat(name[15:0], low);
+      }
+      return;
+    }
+    if c == 0x3B { comment = 1; }
+    if c == 0x5B { in_name = 1; name = 0; }
+    if c == 0x24 { in_number = 1; number = 0; }
+    if c == 0x3D { equals = 1; }
+    if equals == 1 && section == MEMATTR {
+      if kind == 0 { kind = low == 0x72 ? 4'd3 : low == 0x77 ? 4'd2 : 4'd0; }
+      if c == 0x38 { kind = kind | 4; }
+    }
+    if equals == 1 && low == 0x70 { paged = 1; }
+    if paged == 1 && c >= 0x31 && is_hex(c) == 1 && c <= 0x39 { other_page = 1; }
+  }
+
+  tick {
+    if state != READY {
+      match state {
+        START => {
+          if file[0] == 0xA8 && file[1] == ~file[2] {
+            parts = file[1];
+            place = 3;
+            state = PART;
+          } else {
+            state = config_length != 0 ? LINE : PLAIN;
+          }
+        }
+        PART => {
+          if parts == 0 {
+            page = 0;
+            state = TABLES;
+          } else {
+            let first: u8 = file[place];
+            let count: u9 = zext(file[place + 1], 9) - zext(first, 9) + 1;
+            parts = parts - 1;
+            from = place + 2;
+            to = cat(first, 8'd0);
+            left = cat(count, 8'd0);
+            place = place + 4 + cat(count, 9'd0);
+            allowed = 0;
+            after = PART;
+            state = COPY;
+          }
+        }
+        TABLES => {
+          let both: u8 = file[place + zext(page[7:4], 18)];
+          let bounds: u8 = file[place + 16 + zext(cat(page[3], page[7:4]), 18)];
+          if page[2:0] >= bounds[6:4] && page[2:0] <= bounds[2:0] {
+            may[page] = page[3] == 1 ? both[7:4] : both[3:0];
+          }
+          page = page + 1;
+          if page == 0 { state = READY; }
+        }
+        LINE => {
+          after = LINE;
+          let over: u1 = zext(text, 32) >= config_length || text == 32767;
+          let c: u8 = over == 1 ? 8'd10 : config[text[14:0]];
+          if over == 1 { after = READY; state = READY; }
+          letter(c);
+          text = text + 1;
+        }
+        PLAIN => {
+          after = parts == 2 ? READY : PLAIN;
+          let start: u18 = parts == 0 ? 18'd0 : parts == 1 ? 18'h4000 : 18'h6000;
+          let most: u17 = parts == 0 ? 17'h2000 : 17'h1000;
+          let rest: u32 = length <= zext(start, 32) ? 32'd0 : (length - zext(start, 32) + 1) >> 1;
+          let count: u17 = rest > zext(most, 32) ? most : rest[16:0];
+          from = start;
+          to = parts == 0 ? 16'h5000 : parts == 1 ? 16'hD000 : 16'hF000;
+          left = count;
+          page = to[15:8];
+          last = to[15:8] + ((count - 1) >> 8)[7:0];
+          allowed = 1;
+          parts = parts + 1;
+          state = count != 0 ? COPY : READY;
+        }
+        COPY => {
+          for k: u4 in 0..8 {
+            if zext(k, 17) < left {
+              words[to + zext(k, 16)] = word(from + zext(cat(k, 1'd0), 18));
+            }
+          }
+          from = from + 16;
+          to = to + 8;
+          left = left > 8 ? left - 8 : 17'd0;
+          if left == 0 { state = allowed == 0 ? after : ALLOW; }
+        }
+        _ => {
+          may[page] = may[page] | allowed;
+          if page == last { state = after; }
+          page = page + 1;
+        }
+      }
+      return;
+    }
+    if write == 1 {
+      if at[15:5] == 0b00000000010 { bank[at[4:0]] = din[7:0]; }
+      if may[at[15:8]][1] == 1 {
+        words[where] = may[at[15:8]][2] == 1 ? zext(din[7:0], 16) : din;
+      }
+    }
+  }
+}

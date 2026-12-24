@@ -1,0 +1,53 @@
+// The Intellivision's System RAM, the General Instrument RA-3-9600: 352 words of 16 bits, with a buffer of 20 words that
+// gives the picture chip (machines/stic) the cards of a row, and the passage between the processor's bus and the
+// picture chip's. One tick per cycle of the processor.
+//
+// The passage opens (`copy`) when the processor accepts an interrupt and closes when the processor gives its bus away.
+// While the picture chip asks for a row (`fetch`) and the processor has given the bus away, the next 20 words from 0 on
+// go to the picture chip and into the buffer; when the processor has not, the chip gets the last row again and the rows
+// after it come a row lower.
+//
+// Source: the Intellivision Wiki's page System RAM. Where the sources leave it open: the first word is 0 again from the
+// picture chip's interrupt line on, and the passage is open after a reset. Not described: that a word that is read from
+// here as the address of an instruction with a direct address comes out wrong.
+component ra39600 {
+  in at: u9;
+  in din: u16;
+  in write: u1;
+  out dout: u16;
+  in accepting: u1;  // INTAK is on the processor's bus
+  in given: u1;      // BUSAK
+  in intrm: u1;
+  in fetch: u1;
+  in column: u5;
+  out card: u16;
+  out copy: u1;
+
+  mem words: u16[352];
+  mem row: u16[20];
+  reg next: u8;
+  reg passage: u1 = 1;
+  reg given_last: u1;
+  reg intrm_last: u1;
+  wire filling: u1;
+
+  comb {
+    dout = words[at];
+    filling = fetch & given;
+    card = filling == 1 ? words[zext(next, 9)] : row[column];
+    copy = passage;
+  }
+
+  tick {
+    if write == 1 { words[at] = din; }
+    if filling == 1 {
+      row[column] = card;
+      next = next + 1;
+    }
+    if intrm == 1 && intrm_last == 0 { next = 0; }
+    if accepting == 1 { passage = 1; }
+    if given == 1 && given_last == 0 { passage = 0; }
+    given_last = given;
+    intrm_last = intrm;
+  }
+}

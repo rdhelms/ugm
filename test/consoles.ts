@@ -7,6 +7,7 @@ import { testCard as pcEngineTestCard } from '../checks/pc-engine-ares.ts';
 import { Asm, mem } from '../checks/asm86.ts';
 import { vectrexTestCard } from '../checks/vectrex-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
+import { intellivisionExec } from '../checks/intellivision-test-card.ts';
 
 // The Game Boy and Game Boy Color program: a 32 KiB ROM-only cartridge that sets the background's scroll from the line
 // being drawn, in a loop: at 0x100, jp 0x150; at 0x150, loop: ldh a, (LY); ldh (SCX), a; inc a; ldh (SCY), a;
@@ -118,6 +119,7 @@ export const CONSOLES: Console[] = [
   { root: 'wonderswan', dir: 'wonderswan', frame: 159 * 256, program: wonderswanProgram, storage: 'boot' },
   { root: 'atari7800', dir: 'atari7800', frame: 263 * 454, program: atari7800TestCard },
   { root: 'vectrex', dir: 'vectrex', frame: 30000, program: vectrexTestCard, storage: 'exec' },
+  { root: 'intellivision', dir: 'intellivision', frame: 2 * 14934, program: intellivisionExec, storage: 'exec_rom' },
 ];
 
 // The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in
