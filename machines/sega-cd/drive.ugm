@@ -1,4 +1,4 @@
-// The Sega CD's drive, with the chip that takes the disc's data, Sanyo's LC8951, and the disc's sound. The disc is
+// The Sega CD's drive, with the chip that takes the disc's data (machines/lc8951), and the disc's sound. The disc is
 // machines/compact-disc's. The unit (unit.ugm) gives it a tick, one cycle of its 12.5 MHz,
 // when it has something to do; `beat` is 1 in one of each 384 cycles.
 //
@@ -20,9 +20,7 @@
 // the thing of digit 3, 3 play from the place in digits 2-7, 4 go there and pause, 6 pause, 7 play on, 10 move over so many
 // tracks, which here only pauses. A seek begins 3 sectors early, and takes as many steps as ares has worked out.
 //
-// The LC8951 puts each sector of data that passes in its RAM of 16 KiB, the 12 bytes of its start last, when its registers let
-// it, and interrupts (level 5) for each and at the end of the data sent. Its errors, and the commands and answers that it can pass
-// to another processor, are not described.
+// The LC8951 interrupts (level 5) for each sector of data that passes and at the end of the data sent.
 component sega_cd_drive {
   in beat: u1;
   in sampling: u1;          // the time of a sample of the disc's sound
@@ -63,32 +61,12 @@ component sega_cd_drive {
   mem bytes: u8[2352];
   inst disc: compact_disc(bytes = bytes);
 
-  // ----- the LC8951 -----
-  mem buffer: u8[16384];
-  reg pointer: u5;
+  // ----- the data's way -----
+  inst chip: lc8951(bytes = bytes);
   reg data_for: u3;
   reg place: u19;
-  reg source: u16;
-  reg target: u16;
-  reg block: u16;
-  reg count: u12;           // bytes to send, but 1
-  reg sending: u1;
-  reg ready: u1;
-  reg sent: u1;
-  reg output: u1;           // it may send
-  reg decodes: u1;
-  reg stores: u1;
-  reg corrects: u1;
-  reg form: u1;
-  reg second_mode: u1;
-  reg shows_second: u1;     // 04-07 show the header's second half
-  reg sector_new: u1;       // no STAT3 read since the sector
-  reg sector_due: u1;
-  reg sent_due: u1;
-  reg sector_allowed: u1;
-  reg sent_allowed: u1;
-  reg shown: u32;           // the header of the last sector
-  reg polled: u1;
+  reg by_hand: u1;          // a processor takes the words that are sent
+  reg sent: u1;             // all of them are
 
   // ----- the drive -----
   const STOPPED: u4 = 0;
@@ -128,36 +106,44 @@ component sega_cd_drive {
   reg now_left: u16;
   reg now_right: u16;
 
-  fn moves() -> u1 { return sending && sixth && (data_for == 4 || data_for == 5 || data_for == 7 && open); }
+  fn moves() -> u1 { return chip.sends && sixth && (data_for == 4 || data_for == 5 || data_for == 7 && open); }
 
   comb {
-    let going = sending ? buffer_word(source[13:1]) : 16'd0;
+    let going = chip.word;
+    let ready = chip.sends && by_hand;
     data = going;
     to = place;
     ram_wr = moves() && data_for == 5;
     shared_wr = moves() && data_for == 7;
-    pcm_wr = sending && data_for == 4 && (third || sixth);
+    pcm_wr = chip.sends && data_for == 4 && (third || sixth);
     pcm_at = cat(place[12:2], sixth);
     pcm_din = sixth ? going[7:0] : going[15:8];
-    state = cat(sent, ready, 3'd0, data_for, 3'd0, pointer);
+    state = cat(sent, ready, 3'd0, data_for, 3'd0, chip.pointer);
     far_data = ready && data_for == 2 ? going : 16'hFFFF;
     dout = rd ? register(at) : 16'd0;
-    interrupts = cat(subcode_due, polled && (sector_due && sector_allowed || sent_due && sent_allowed), drive_due);
-    calms = polled && !(sector_due && sector_allowed || sent_due && sent_allowed);
+    interrupts = cat(subcode_due, chip.changed && chip.irq, drive_due);
+    calms = chip.changed && !chip.irq;
 
     disc.sector = sector;
     disc.fetch = wanted && disc.inserted;
     disc.asked = wr && command[3] == 5 ? zext(command[4], 8) * 10 + zext(command[5], 8) : zext(track, 8);
     fetch = disc.fetch;
-    sends = sending;
-    busy = polled || drive_due || subcode_due || new_sample || disc.fetch;
+    sends = chip.sends;
+    busy = chip.changed || drive_due || subcode_due || new_sample || disc.fetch;
     from = disc.from;
     strobe = new_sample;
     left = now_left;
     right = now_right;
-  }
 
-  fn buffer_word(w: u13) -> u16 { return cat(buffer[cat(w, 1'b0)], buffer[cat(w, 1'b1)]); }
+    chip.value = at == 3;
+    chip.rd = rd && !wr && lower && at == 3;
+    chip.wr = wr && lower && (at == 2 || at == 3);
+    chip.din = din[7:0];
+    chip.sector = beat && speaks && step == 433 && disc.inserted && doing == PLAYING && !disc.held_sound;
+    chip.header = disc.header;
+    chip.data_from = disc.held_data;
+    chip.taken = moves() || ready && (far_reads && data_for == 2 || rd && !wr && at == 4 && data_for == 3);
+  }
 
   fn register(r: u8) -> u16 {
     if r >= 0x1C && r <= 0x25 {
@@ -166,131 +152,12 @@ component sega_cd_drive {
     }
     match r {
       0x02 => { return state; }
-      0x03 => { return zext(chip_register(), 16); }
-      0x04 => { return ready && data_for == 3 ? data : 16'hFFFF; }
+      0x03 => { return zext(chip.dout, 16); }
+      0x04 => { return chip.sends && by_hand && data_for == 3 ? data : 16'hFFFF; }
       0x05 => { return place[18:3]; }
       0x1B => { return cat(7'd0, disc.asked_there && !disc.asked_sound, 5'd0, speaks, 2'd0); }
       0x34 => { return zext(cat(subcode_at, 1'b0), 16); }
       _ => { return 0; }
-    }
-  }
-
-  // ----- the LC8951's registers -----
-
-  fn chip_register() -> u8 {
-    match pointer {
-      0x01 => { return cat(1'b1, !sent_due, !sector_due, 1'b1, !sending, 1'b1, !sending, 1'b1); }
-      0x02 => { return count[7:0]; }
-      0x03 => { return zext(count[11:8], 8); }
-      0x04 => { return shows_second ? 8'd0 : shown[31:24]; }
-      0x05 => { return shows_second ? 8'd0 : shown[23:16]; }
-      0x06 => { return shows_second ? 8'd0 : shown[15:8]; }
-      0x07 => { return shows_second ? 8'd0 : shown[7:0]; }
-      0x08 => { return block[7:0]; }
-      0x09 => { return block[15:8]; }
-      0x0A => { return target[7:0]; }
-      0x0B => { return target[15:8]; }
-      0x0C => { return cat(decodes, 7'd0); }
-      0x0E => { return cat(4'd0, second_mode, form && corrects, 2'd0); }
-      0x0F => { return cat(!sector_new, 7'd0); }
-      0x00 => { return 0xFF; }
-      _ => { return 0; }
-    }
-  }
-
-  proc chip_read() {
-    if pointer == 0x0F { sector_new = 0; sector_due = 0; polled = 1; }
-    if pointer != 0 { pointer = pointer + 1; }
-  }
-
-  proc stop_sending() {
-    sending = 0;
-    ready = 0;
-  }
-
-  proc chip_write(v: u8) {
-    match pointer {
-      0x01 => {
-        output = v[1];
-        sector_allowed = v[5];
-        sent_allowed = v[6];
-        polled = 1;
-        if !v[1] { stop_sending(); }
-      }
-      0x02 => { count = cat(count[11:8], v); }
-      0x03 => { count = cat(v[3:0], count[7:0]); }
-      0x04 => { source = cat(source[15:8], v); }
-      0x05 => { source = cat(v, source[7:0]); }
-      0x06 => {
-        if output {
-          sending = 1;
-          ready = data_for == 2 || data_for == 3;
-          sent = 0;
-          sent_due = 0;
-          polled = 1;
-        }
-      }
-      0x07 => { sent_due = 0; polled = 1; }
-      0x08 => { target = cat(target[15:8], v); }
-      0x09 => { target = cat(v, target[7:0]); }
-      0x0A => { stores = v[2]; corrects = v[4]; decodes = v[7]; }
-      0x0B => { shows_second = v[0]; form = v[2]; second_mode = v[3]; }
-      0x0C => { block = cat(block[15:8], v); }
-      0x0D => { block = cat(v, block[7:0]); }
-      0x0F => {
-        sector_due = 0;
-        sent_due = 0;
-        output = 0;
-        sector_allowed = 0;
-        sent_allowed = 0;
-        stores = 0;
-        corrects = 0;
-        decodes = 0;
-        shows_second = 0;
-        form = 0;
-        second_mode = 0;
-        shown = 0;
-        stop_sending();
-        polled = 1;
-      }
-      _ => {}
-    }
-    if pointer != 0 { pointer = pointer + 1; }
-  }
-
-  // The word at `source` has gone.
-  proc next_word() {
-    source = source + 2;
-    if count <= 1 {
-      stop_sending();
-      sent = 1;
-      sent_due = 1;
-      polled = 1;
-    }
-    count = count - 2;
-  }
-
-  // Byte `i` of the sector that `bytes` holds, whole.
-  fn sector_byte(i: u12) -> u8 {
-    if disc.held_data != 0 { return bytes[i]; }
-    if i < 12 { return i == 0 || i == 11 ? 8'h00 : 8'hFF; }
-    if i < 16 { return i == 12 ? disc.header[31:24] : i == 13 ? disc.header[23:16] : i == 14 ? disc.header[15:8] : disc.header[7:0]; }
-    return i < 2064 ? bytes[i - 16] : 8'd0;
-  }
-
-  proc take_sector() {
-    if !decodes { return; }
-    shown = disc.header;
-    sector_new = 1;
-    sector_due = 1;
-    polled = 1;
-    if stores {
-      block = block + 2352;
-      target = target + 2352;
-      let first = cat(block[13:1], 1'b0);
-      for i: u12 in 0 .. 2352 {
-        buffer[first + (i < 12 ? zext(i, 14) + 2340 : zext(i, 14) - 12)] = sector_byte(i);
-      }
     }
   }
 
@@ -428,7 +295,7 @@ component sega_cd_drive {
       }
       PLAYING => {
         take_subcode();
-        if !disc.held_sound { take_sector(); next_sector(); }
+        if !disc.held_sound { next_sector(); }
       }
       _ => {}
     }
@@ -461,10 +328,8 @@ component sega_cd_drive {
     match at {
       0x00 => { if lower && !din[0] { reset(); } }
       0x02 => {
-        if lower { pointer = din[4:0]; }
         if upper { data_for = din[10:8]; }
       }
-      0x03 => { if lower { chip_write(din[7:0]); } }
       0x05 => { place = cat(din, 3'd0); }
       0x1A => { loud_to = cat(din[15:6], 6'd0); }
       0x1B => {
@@ -502,7 +367,6 @@ component sega_cd_drive {
 
   tick {
     let moved = moves();
-    if polled { polled = 0; }
     if drive_due { drive_due = 0; }
     if subcode_due { subcode_due = 0; }
     if new_sample { new_sample = 0; }
@@ -512,12 +376,10 @@ component sega_cd_drive {
     }
 
     if wr { write(); }
-    else if rd && at == 3 && lower { chip_read(); }
-    else if rd && at == 4 && ready && data_for == 3 { next_word(); }
-    if far_reads && ready && data_for == 2 { next_word(); }
+    if chip.starts { by_hand = data_for == 2 || data_for == 3; sent = 0; }
+    if chip.ends { sent = 1; }
 
     if moved {
-      next_word();
       place = place + (data_for == 4 ? 4 : 2);
     }
 

@@ -1,0 +1,199 @@
+// Sanyo's LC8951, the chip that takes the sectors of data that a CD-ROM drive reads, keeps them in a RAM beside it and hands
+// them on. Its successors LC89510, LC89513 and LC89515 have the same registers. The machine around it owns the disc, says where the
+// data go and joins the interrupt.
+//
+// Derived from ares's md/mcd/cdc.cpp (ISC, revision 99a40a4); see about.json derivedFrom. Evidence: the checks of the
+// machines that have it, machines/sega-cd's against ares and machines/neo-geo's against MAME.
+//
+// An access: in a tick in which `rd` or `wr` is 1, with `value` = 0 it is one of `pointer`, and with `value` = 1 one of the register that
+// `pointer` names, which then names the next one, but stays when it is 0. `dout` is that register.
+//   read: 01 bit 6 low: the end of the data sent waits for an acknowledgement; 5 low: so does a sector; 3 and 1 low: it
+//     sends. 02, 03 the bytes to send, but 1. 04-07 the last sector's header, or 0s. 08, 09 where that sector's header lies in the
+//     RAM. 0A, 0B where the next one goes. 0C bit 7 it takes sectors. 0E which kind it takes. 0F bit 7 low: a sector came since this was read
+//     last; reading it acknowledges the sector.
+//   write: 01 bit 6 the data's end interrupts, bit 5 each sector does, bit 1 it may send. 02, 03 the bytes to send, but 1.
+//     04, 05 from where in the RAM. 06 it sends from now on. 07 the end is acknowledged. 08, 09 where the next sector goes. 0A bit 7 it
+//     takes sectors, bit 2 and puts them in the RAM, bit 4 it corrects them. 0B bit 0 reads of 04-07 give 0s. 0C, 0D where the last
+//     sector lies. 0F it is as at the start.
+//
+// A sector: in a tick in which `sector` is 1, one passes: `bytes` has it, whole, or, when `data_from` is 0, its 2,048 bytes of data
+// alone, and `header` is its header. The chip puts its 12 first bytes, which are the same in each sector, after its others.
+//
+// Sending: while `sends` is 1, `word` is the next one; a tick in which `taken` is 1 takes it. `ends` is 1 in the tick that takes the
+// last. `irq` is 1 while an interrupt waits, and `changed` in the tick after anything that may have changed that.
+//
+// Not described: errors and their correction (a sector goes to the RAM as the disc's image has it), and the commands and
+// answers that the chip can pass from one processor to another. ROOM, a power of 2, is the size of the RAM,
+// and LAST, 15 or 31, the highest number that `pointer` can hold: after it comes 0.
+component lc8951(ROOM: u32 = 16384, LAST: u5 = 31) {
+  in value: u1;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in sector: u1;
+  in header: u32;
+  in data_from: u5;
+  in taken: u1;
+  out dout: u8;
+  out pointer: u5;
+  out word: u16;
+  out sends: u1;
+  out starts: u1;           // it is told to send, in this tick
+  out ends: u1;
+  out irq: u1;
+  out changed: u1;
+  out takes: u1;            // it takes the sector of this tick, and interrupts for it
+
+  mem bytes: u8[2352];
+  mem buffer: u8[ROOM];
+  reg place: u5;            // `pointer`
+  reg source: u16;
+  reg target: u16;
+  reg block: u16;
+  reg count: u12;           // bytes to send, but 1
+  reg sending: u1;
+  reg output: u1;           // it may send
+  reg decodes: u1;
+  reg stores: u1;
+  reg corrects: u1;
+  reg form: u1;
+  reg second_mode: u1;
+  reg shows_second: u1;     // 04-07 show the header's second half
+  reg sector_new: u1;       // no STAT3 read since the sector
+  reg sector_due: u1;
+  reg sent_due: u1;
+  reg sector_allowed: u1;
+  reg sent_allowed: u1;
+  reg shown: u32;           // the header of the last sector
+  reg polled: u1;
+
+  comb {
+    let from = zext(source, 32) & (ROOM - 2);
+    word = sending ? cat(buffer[from], buffer[from + 1]) : 16'd0;
+    dout = chip_register();
+    pointer = place;
+    sends = sending;
+    starts = wr && value && place == 6 && output;
+    ends = taken && count <= 1;
+    irq = sector_due && sector_allowed || sent_due && sent_allowed;
+    changed = polled;
+    takes = sector && decodes && sector_allowed;
+  }
+
+  fn chip_register() -> u8 {
+    match place {
+      0x01 => { return cat(1'b1, !sent_due, !sector_due, 1'b1, !sending, 1'b1, !sending, 1'b1); }
+      0x02 => { return count[7:0]; }
+      0x03 => { return zext(count[11:8], 8); }
+      0x04 => { return shows_second ? 8'd0 : shown[31:24]; }
+      0x05 => { return shows_second ? 8'd0 : shown[23:16]; }
+      0x06 => { return shows_second ? 8'd0 : shown[15:8]; }
+      0x07 => { return shows_second ? 8'd0 : shown[7:0]; }
+      0x08 => { return block[7:0]; }
+      0x09 => { return block[15:8]; }
+      0x0A => { return target[7:0]; }
+      0x0B => { return target[15:8]; }
+      0x0C => { return cat(decodes, 7'd0); }
+      0x0E => { return cat(4'd0, second_mode, form && corrects, 2'd0); }
+      0x0F => { return cat(!sector_new, 7'd0); }
+      0x00 => { return 0xFF; }
+      _ => { return 0; }
+    }
+  }
+
+  proc chip_read() {
+    if place == 0x0F { sector_new = 0; sector_due = 0; polled = 1; }
+    if place != 0 { place = place + 1 & LAST; }
+  }
+
+  proc chip_write(v: u8) {
+    match place {
+      0x01 => {
+        output = v[1];
+        sector_allowed = v[5];
+        sent_allowed = v[6];
+        polled = 1;
+        if !v[1] { sending = 0; }
+      }
+      0x02 => { count = cat(count[11:8], v); }
+      0x03 => { count = cat(v[3:0], count[7:0]); }
+      0x04 => { source = cat(source[15:8], v); }
+      0x05 => { source = cat(v, source[7:0]); }
+      0x06 => {
+        if output {
+          sending = 1;
+          sent_due = 0;
+          polled = 1;
+        }
+      }
+      0x07 => { sent_due = 0; polled = 1; }
+      0x08 => { target = cat(target[15:8], v); }
+      0x09 => { target = cat(v, target[7:0]); }
+      0x0A => { stores = v[2]; corrects = v[4]; decodes = v[7]; }
+      0x0B => { shows_second = v[0]; form = v[2]; second_mode = v[3]; }
+      0x0C => { block = cat(block[15:8], v); }
+      0x0D => { block = cat(v, block[7:0]); }
+      0x0F => {
+        sector_due = 0;
+        sent_due = 0;
+        output = 0;
+        sector_allowed = 0;
+        sent_allowed = 0;
+        stores = 0;
+        corrects = 0;
+        decodes = 0;
+        shows_second = 0;
+        form = 0;
+        second_mode = 0;
+        shown = 0;
+        sending = 0;
+        polled = 1;
+      }
+      _ => {}
+    }
+    if place != 0 { place = place + 1 & LAST; }
+  }
+
+  // The word at `source` has gone.
+  proc next_word() {
+    source = source + 2;
+    if count <= 1 {
+      sending = 0;
+      sent_due = 1;
+      polled = 1;
+    }
+    count = count - 2;
+  }
+
+  // Byte `i` of the sector that `bytes` holds, whole.
+  fn sector_byte(i: u12) -> u8 {
+    if data_from != 0 { return bytes[i]; }
+    if i < 12 { return i == 0 || i == 11 ? 8'h00 : 8'hFF; }
+    if i < 16 { return i == 12 ? header[31:24] : i == 13 ? header[23:16] : i == 14 ? header[15:8] : header[7:0]; }
+    return i < 2064 ? bytes[i - 16] : 8'd0;
+  }
+
+  proc take_sector() {
+    if !decodes { return; }
+    shown = header;
+    sector_new = 1;
+    sector_due = 1;
+    polled = 1;
+    if stores {
+      block = block + 2352;
+      target = target + 2352;
+      let first = zext(block, 32) & (ROOM - 2);
+      for i: u12 in 0 .. 2352 {
+        buffer[(first + (i < 12 ? zext(i, 32) + 2340 : zext(i, 32) - 12)) & (ROOM - 1)] = sector_byte(i);
+      }
+    }
+  }
+
+  tick {
+    if polled { polled = 0; }
+    if wr { if value { chip_write(din); } else { place = din[4:0]; } }
+    else if rd && value { chip_read(); }
+    if taken { next_word(); }
+    if sector { take_sector(); }
+  }
+}

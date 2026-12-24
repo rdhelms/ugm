@@ -28,7 +28,7 @@ import { FILES as GENESIS } from './genesis-wiring.ts';
 import { COUNTS, discFiles, GATE, STACK, startRom, startUpRom, UNIT } from './sega-cd-disc.ts';
 
 export const ARES_REVISION = '99a40a48677075c4b6b120ef69c656fe48fbed98';
-export const FILES = [...GENESIS, 'machines/compact-disc/compact-disc.ugm', 'machines/rf5c164/rf5c164.ugm', 'machines/sega-cd/drive.ugm', 'machines/sega-cd/sega-cd.ugm', 'machines/sega-cd/unit.ugm'];
+export const FILES = [...GENESIS, 'machines/compact-disc/compact-disc.ugm', 'machines/lc8951/lc8951.ugm', 'machines/rf5c164/rf5c164.ugm', 'machines/sega-cd/drive.ugm', 'machines/sega-cd/sega-cd.ugm', 'machines/sega-cd/unit.ugm'];
 
 type Programs = { main: (a: Asm68k, next: Next) => void; second: (a: Asm68k, next: Next) => void };
 export type Run = { name: string; rom: () => Uint8Array; disc: () => Disc; frames: number; heard: number }; // heard: how many samples of each sound
@@ -444,7 +444,7 @@ export function saw(s: Session, run: Run): Uint8Array {
     return cells;
   };
   const subcode = [...memory('unit.subcode')].flatMap((w) => [w >> 8, w & 0xff]);
-  const parts = [memory('unit.ram'), memory('unit.shared'), memory('unit.kept'), memory('unit.drive.buffer'), memory('unit.pcm.ram'), subcode, memory('board.ram'), memory('board.vdp.vram'), ...sounds];
+  const parts = [memory('unit.ram'), memory('unit.shared'), memory('unit.kept'), memory('unit.drive.chip.buffer'), memory('unit.pcm.ram'), subcode, memory('board.ram'), memory('board.vdp.vram'), ...sounds];
   return withoutStacks(joined(parts));
 }
 function joined(parts: ArrayLike<number>[]): Uint8Array {
