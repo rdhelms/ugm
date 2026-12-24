@@ -71,9 +71,10 @@ component sega_cd_unit {
 
   wire cpu_runs: u1;
   wire pcm_step: u1;
+  wire drive_step: u1;
   inst cpu: m68000 clock cpu_runs;
   inst pcm: rf5c164 clock pcm_step;
-  inst drive: sega_cd_drive(subcode = subcode);
+  inst drive: sega_cd_drive(subcode = subcode) clock drive_step;
 
   reg answered: u1;         // the access in progress has taken effect
   reg writing: u1;          // ... as a write
@@ -99,6 +100,11 @@ component sega_cd_unit {
   mem due: u1[8];
   reg level: u3;
   reg divider: u9;          // cycles modulo 384
+  reg beat: u1;             // the last of them
+  reg sound_clock: u17 = 441; // in 125000ths of the time of a sample of the disc's sound
+  reg sampling: u1;         // it is over
+  reg third: u1;            // while the drive sends data: the third cycle of six
+  reg sixth: u1;
   reg new_sample: u1;
   reg stopwatch: u12;
   reg timer: u8;
@@ -189,13 +195,16 @@ component sega_cd_unit {
     cpu.din = word;
 
     pcm_strobe = new_sample;
-    pcm.sample = divider == 383;
+    pcm.sample = beat;
     pcm.at = drive.pcm_wr ? cat(1'b1, drive.pcm_at) : at_pcm ? here[13:1] : 13'd0;
     pcm.wr = drive.pcm_wr || at_pcm && starts && cpu.rw == 0 && cpu.lds;
     pcm.din = drive.pcm_wr ? drive.pcm_din : cpu.data[7:0];
     pcm_step = pcm.sample || pcm.wr;
 
-    drive.beat = divider == 383;
+    drive.beat = beat;
+    drive.sampling = sampling;
+    drive.third = third;
+    drive.sixth = sixth;
     drive.far_reads = rd && far && at[5:1] == 4;
     drive.open = halves || given;
     let register_here = starts && here[23:15] == 9'b111111111 && cpu.fc != 7;
@@ -205,6 +214,7 @@ component sega_cd_unit {
     drive.upper = cpu.uds;
     drive.lower = cpu.lds;
     drive.din = cpu.data;
+    drive_step = beat || sampling || sixth || register_here || drive.far_reads || drive.busy;
   }
 
   fn shared_word(a: u18) -> u16 { return cat(shared[a], shared[a | 1]); }
@@ -468,8 +478,19 @@ component sega_cd_unit {
     if drive.calms && due[5] { interrupted(5); }
 
     divider = divider == 383 ? 0 : divider + 1;
-    if new_sample != (divider == 0) { new_sample = !new_sample; }
-    if divider == 0 {
+    if drive.sends || drive_step {
+      third = divider % 6 == 2;
+      sixth = divider % 6 == 5;
+    } else if sixth || third { sixth = 0; third = 0; }
+    sound_clock = sound_clock + 441;
+    if sound_clock >= 125000 {
+      sound_clock = sound_clock - 125000;
+      sampling = 1;
+    } else if sampling { sampling = 0; }
+    if new_sample != beat { new_sample = beat; }
+    if divider == 383 { beat = 1; }
+    else if beat {
+      beat = 0;
       stopwatch = stopwatch + 1;
       if timer_from != 0 {
         if timer == 0 { timer = timer_from; interrupt(3); }

@@ -1,5 +1,6 @@
 // The Sega CD's drive, with the chip that takes the disc's data, Sanyo's LC8951, and the disc's sound. The disc is
-// machines/compact-disc's. A tick is one cycle of the unit's 12.5 MHz (unit.ugm); `beat` is 1 in one of each 384.
+// machines/compact-disc's. The unit (unit.ugm) gives it a tick, one cycle of its 12.5 MHz,
+// when it has something to do; `beat` is 1 in one of each 384 cycles.
 //
 // The registers, words at the second processor's FF8000 + 2 * r:
 //  02 bit 15 all the data are sent, bit 14 a word is there to be read, bits 10-8 for whom: 2 the Genesis reads them at A12008,
@@ -24,6 +25,9 @@
 // to another processor, are not described.
 component sega_cd_drive {
   in beat: u1;
+  in sampling: u1;          // the time of a sample of the disc's sound
+  in third: u1;             // the third cycle of six, and the last: while `sends`, a word moves in the last, to the RF5C164 a byte in each
+  in sixth: u1;
   in at: u8;
   in rd: u1;
   in wr: u1;
@@ -48,6 +52,8 @@ component sega_cd_drive {
   out interrupts: u3;       // for one tick: the drive's, the data's, the subcode's
   out calms: u1;            // the data's interrupt no longer waits
 
+  out sends: u1;            // the LC8951 sends data
+  out busy: u1;             // the drive needs the next tick
   out fetch: u1;            // for the host: `bytes` is the sector from here on
   out from: u32;
   out strobe: u1;           // a sample of the disc's sound
@@ -61,13 +67,12 @@ component sega_cd_drive {
   mem buffer: u8[16384];
   reg pointer: u5;
   reg data_for: u3;
-  reg move_clock: u3;       // cycles modulo 6: a word moves in the last
   reg place: u19;
   reg source: u16;
   reg target: u16;
   reg block: u16;
   reg count: u12;           // bytes to send, but 1
-  reg sends: u1;
+  reg sending: u1;
   reg ready: u1;
   reg sent: u1;
   reg output: u1;           // it may send
@@ -116,7 +121,6 @@ component sega_cd_drive {
   reg after_gap: u1;        // the sector before was of a gap
 
   // ----- its sound -----
-  reg sample_clock: u17;    // in 125000ths of a sample's time
   reg sample: u12;          // the next sample's first byte in the sector
   reg loud_to: u16 = 0x4000;
   reg loud: u16 = 0x4000;
@@ -124,17 +128,17 @@ component sega_cd_drive {
   reg now_left: u16;
   reg now_right: u16;
 
-  fn moves() -> u1 { return sends && move_clock == 5 && (data_for == 4 || data_for == 5 || data_for == 7 && open); }
+  fn moves() -> u1 { return sending && sixth && (data_for == 4 || data_for == 5 || data_for == 7 && open); }
 
   comb {
-    let going = sends ? buffer_word(source[13:1]) : 16'd0;
+    let going = sending ? buffer_word(source[13:1]) : 16'd0;
     data = going;
     to = place;
     ram_wr = moves() && data_for == 5;
     shared_wr = moves() && data_for == 7;
-    pcm_wr = sends && data_for == 4 && (move_clock == 2 || move_clock == 5);
-    pcm_at = cat(place[12:2], move_clock == 5);
-    pcm_din = move_clock == 5 ? going[7:0] : going[15:8];
+    pcm_wr = sending && data_for == 4 && (third || sixth);
+    pcm_at = cat(place[12:2], sixth);
+    pcm_din = sixth ? going[7:0] : going[15:8];
     state = cat(sent, ready, 3'd0, data_for, 3'd0, pointer);
     far_data = ready && data_for == 2 ? going : 16'hFFFF;
     dout = rd ? register(at) : 16'd0;
@@ -145,6 +149,8 @@ component sega_cd_drive {
     disc.fetch = wanted && disc.inserted;
     disc.asked = wr && command[3] == 5 ? zext(command[4], 8) * 10 + zext(command[5], 8) : zext(track, 8);
     fetch = disc.fetch;
+    sends = sending;
+    busy = polled || drive_due || subcode_due || new_sample || disc.fetch;
     from = disc.from;
     strobe = new_sample;
     left = now_left;
@@ -173,7 +179,7 @@ component sega_cd_drive {
 
   fn chip_register() -> u8 {
     match pointer {
-      0x01 => { return cat(1'b1, !sent_due, !sector_due, 1'b1, !sends, 1'b1, !sends, 1'b1); }
+      0x01 => { return cat(1'b1, !sent_due, !sector_due, 1'b1, !sending, 1'b1, !sending, 1'b1); }
       0x02 => { return count[7:0]; }
       0x03 => { return zext(count[11:8], 8); }
       0x04 => { return shows_second ? 8'd0 : shown[31:24]; }
@@ -198,7 +204,7 @@ component sega_cd_drive {
   }
 
   proc stop_sending() {
-    sends = 0;
+    sending = 0;
     ready = 0;
   }
 
@@ -217,7 +223,7 @@ component sega_cd_drive {
       0x05 => { source = cat(v, source[7:0]); }
       0x06 => {
         if output {
-          sends = 1;
+          sending = 1;
           ready = data_for == 2 || data_for == 3;
           sent = 0;
           sent_due = 0;
@@ -514,16 +520,11 @@ component sega_cd_drive {
       next_word();
       place = place + (data_for == 4 ? 4 : 2);
     }
-    move_clock = move_clock == 5 ? 0 : move_clock + 1;
 
     if beat && speaks {
       step = step == 433 ? 0 : step + 1;
       if step == 0 { take_step(); }
     }
-    sample_clock = sample_clock + 441;
-    if sample_clock >= 125000 {
-      sample_clock = sample_clock - 125000;
-      play_sample();
-    }
+    if sampling { play_sample(); }
   }
 }
