@@ -209,7 +209,7 @@ export class Trace {
   // With `keepsLives`: every Life so far, in the order in which they were first read, and the last of each place.
   readonly lives: Life[] = [];
   private readonly living = new Map<number, Life>();
-  private readonly written = new Map<number, number>(); // the tick from which on an element holds what was last written to it
+  private readonly written = new Map<number, number>(); // the tick from which on a place holds what was last written to it
   private readonly keepsLives: boolean;
 
   constructor(from: Executor, readOnly: readonly boolean[] = new Analysis(from.design).readOnly, keepsLives = false) {
@@ -228,6 +228,7 @@ export class Trace {
 
   setInput(signal: number, value: bigint): void {
     const w = this.design.signals[signal].width;
+    if (this.inputs.has(signal) && this.inputs.get(signal)!.v !== toVal(value, w)) this.wrote(this.key(signal, INPUT), this.ticks);
     this.inputs.set(signal, leaf(w, toVal(value, w), { op: 'input', signal }));
   }
 
@@ -268,6 +269,14 @@ export class Trace {
     return index === INPUT ? -1 - slot : index < 0 ? slot : (slot + 1) * 2 ** 32 + index;
   }
 
+  // A place holds something else from tick `from` on.
+  private wrote(key: number, from: number): void {
+    if (!this.keepsLives) return;
+    this.written.set(key, from);
+    const life = this.living.get(key);
+    if (life) life.until = Math.min(life.until, from);
+  }
+
   // The machine read `node` at a place.
   private saw(key: number, slot: number, index: number, node: Node): void {
     if (!this.keepsLives) return;
@@ -278,12 +287,11 @@ export class Trace {
       if (this.settled && life) life.last = this.ticks;
       if (!this.settled || life) return;
     }
-    const since = index < 0 ? (life ? this.ticks : 0) : Math.min(this.written.get(key) ?? 0, this.ticks);
-    if (life && (index < 0 ? life.node.v === node.v : life.since === since)) {
+    const since = Math.min(this.written.get(key) ?? 0, this.ticks);
+    if (life && life.since === since) {
       life.last = this.ticks;
       return;
     }
-    if (life) life.until = since;
     const next: Life = { cell: { slot, index }, since, until: Infinity, read: this.ticks, last: this.ticks, node };
     this.living.set(key, next);
     this.lives.push(next);
@@ -356,7 +364,9 @@ export class Trace {
     if (p.k === 'reg') {
       const x = this.expr(s.value, f);
       const was = (): Node => this.reg(p.slot);
-      this.regs[p.slot] = this.set(p.slot, this.merged(was, s.lo, x, this.design.regs[p.slot].width), was);
+      const held = was().v;
+      const now = this.regs[p.slot] = this.set(p.slot, this.merged(was, s.lo, x, this.design.regs[p.slot].width), was);
+      if (now.v !== held) this.wrote(p.slot, this.ticks + 1);
       return;
     }
     const at = this.expr(p.index, f);
@@ -365,7 +375,7 @@ export class Trace {
     if (big(at.v) >= BigInt(size)) return;
     const index = Number(at.v);
     const was = (): Node => this.element(p.slot, index);
-    if (this.keepsLives) this.written.set(this.key(p.slot, index), this.ticks + 1);
+    this.wrote(this.key(p.slot, index), this.ticks + 1);
     this.mems[p.slot].set(index, this.set(this.key(p.slot, index), this.merged(was, s.lo, x, width), was));
   }
 
