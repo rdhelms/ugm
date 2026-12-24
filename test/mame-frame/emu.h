@@ -88,6 +88,7 @@ struct bitmap_ind16 {
 inline void copybitmap(bitmap_ind16 &, bitmap_ind16 &, int, int, int, int, const rectangle &) {}
 
 struct machine_config {};
+template <typename... A> void osd_printf_error(A &&...) {}
 struct device_type_base {};
 using device_type = const device_type_base &;
 template <typename Class> struct device_type_impl : device_type_base {};
@@ -230,6 +231,7 @@ template <typename... T> std::string string_format(T &&...) { return ""; }
 
 namespace util { struct disasm_interface { virtual ~disasm_interface() {} }; }
 
+struct validity_checker {};
 class device_t {
 public:
   device_t(const machine_config &, device_type, const char *, device_t *, u32 clock) : m_clock(clock) {}
@@ -242,6 +244,8 @@ public:
   virtual const tiny_rom_entry *device_rom_region() const { return nullptr; }
   virtual void device_start() {}
   virtual void device_reset() {}
+  virtual void device_validity_check(validity_checker &) const {}
+  bool configured() const { return false; }
   virtual void device_pre_save() {}
   virtual void device_post_load() {}
   virtual void device_stop() {}

@@ -134,6 +134,7 @@ import { gamePocketTestCard } from './game-pocket-test-card.ts';
 import { channelFTestCard } from './channel-f-test-card.ts';
 import { gameComTestCard } from './game-com-test-card.ts';
 import { lc8670Mame } from './lc8670-mame.ts';
+import { apfMp1000TestCard } from './apf-mp1000-test-card.ts';
 import { superVision8000TestCard } from './super-vision-8000-test-card.ts';
 import { vmuTestCard } from './vmu-test-card.ts';
 import { pocketstationTestCard } from './pocketstation-test-card.ts';
@@ -189,6 +190,7 @@ import { c64Lorenz, mos6510Lorenz, mos6526Lorenz } from './c64-lorenz.ts';
 import { c1541Load } from './c1541-load.ts';
 import { mos6522ViaSr } from './mos6522-via-sr.ts';
 import { mos6522Viavarious } from './mos6522-viavarious.ts';
+import { m6800Mame } from './m6800-mame.ts';
 import { m6809Mame } from './m6809-mame.ts';
 import { mariaMame } from './maria-mame.ts';
 import { atari7800TestCardCheck } from './atari7800-test-card.ts';
@@ -218,7 +220,7 @@ export const CHECKS: Check[] = [
   astrocadeTestCard,
   intellivisionTestCard,
   megaDuckTestCard,
-  supervisionTestCard, vc4000TestCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, gameComTestCard, pocketstationTestCard, vmuTestCard, lc8670Mame, superVision8000TestCard, scvTestCard,
+  supervisionTestCard, vc4000TestCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, gameComTestCard, pocketstationTestCard, vmuTestCard, lc8670Mame, superVision8000TestCard, apfMp1000TestCard, scvTestCard,
   pokemonMiniTestCard,
   myVisionTestCard,
   pv1000TestCard,
@@ -311,7 +313,7 @@ export const CHECKS: Check[] = [
   suzyHandy,
   mikeyHandy,
   lynxHandy,
-  m6809Mame, vectrexTestCardCheck,
+  m6800Mame, m6809Mame, vectrexTestCardCheck,
   mariaMame, atari7800TestCardCheck,
   gbaAresWasm, gbaHomebrew,
   gbaJsmolka,

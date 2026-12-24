@@ -255,13 +255,20 @@ export async function boardSets(board: Board): Promise<Sets> {
 }
 
 // By machine, the list's name and the root for a cartridge of these features, or null for one that the machine does not run.
-export const LISTS: Record<string, { list: string; storage: string; root: (features: Map<string, string>, bytes: number) => string | null }> = {
+export const LISTS: Record<string, { list: string; storage: string; root: (features: Map<string, string>, bytes: number, name: string) => string | null }> = {
   microvision: {
     list: 'microvision',
     storage: 'cartridge',
     // `butmask` has a 0 for each button that is free. A cartridge of 1 KiB has an Intel 8021.
     root: (f, bytes) => (bytes !== 2048 ? null
       : `microvision(CLOCK = ${Number(f.get('clock') ?? 500_000) / 1000}, PLA = ${f.get('pla') ?? 0}, KNOB = ${f.get('paddle') ?? 0}, BUTTONS = ${~Number(f.get('butmask') ?? 0) & 0xfff})`),
+  },
+  'apf-mp1000': {
+    list: 'apfm1000',
+    storage: 'cartridge',
+    // BASIC and Columns need the Imagination Machine's keyboard and RAM. LOWER is what apf.cpp has or, for two, its comment.
+    root: (f, _, name) => (f.get('slot') === 'basic' || f.has('ram') ? null
+      : f.get('slot') === 'spacedst' ? 'apf_mp1000(CART_RAM = 1, LOWER = 0x120)' : name === 'backgamm' ? 'apf_mp1000(LOWER = 0x120)' : name === 'baseball' ? 'apf_mp1000(LOWER = 0x200)' : 'apf_mp1000'),
   },
   'super-vision-8000': { list: 'sv8000', storage: 'cartridge', root: () => 'super_vision_8000' },
 };
@@ -274,13 +281,12 @@ export async function listSets(machine: string): Promise<Sets> {
   const roms: Sets['roms'] = [];
   const sets = [...text.matchAll(/<software name="(\w+)"(?: cloneof="(\w+)")?[^>]*>([^]*?)<\/software>/g)].flatMap(([, name, parent, body]): GameSet[] => {
     const field = (tag: string): string => plain(new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)![1]);
-    const files = [...body.matchAll(/<rom name="([^"]*)" size="(\w+)" crc="\w+" sha1="(\w+)" ?\/>/g)];
-    if (files.length !== 1) throw new Error(`${list}: ${name} has ${files.length} ROMs`);
-    const [, rom, size, sha1] = files[0];
-    const machineRoot = root(new Map([...body.matchAll(/<feature name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])), Number(size));
+    const files = [...body.matchAll(/<rom name="([^"]*)" size="(\w+)" crc="\w+" sha1="(\w+)"(?: offset="(\w+)")? ?\/>/g)];
+    if (files.length === 0 || files.length !== body.split('<rom ').length - 1) throw new Error(`${list}: ${name} has a ROM that this does not read`);
+    const machineRoot = root(new Map([...body.matchAll(/<feature name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])), files.reduce((sum, [, , size]) => sum + Number(size), 0), name);
     if (machineRoot === null) return [];
-    roms.push([plain(rom), Number(size), sha1]);
-    return [{ name, title: field('description'), year: field('year'), maker: field('publisher'), parent: parent ?? null, root: machineRoot, wiring: [], data: [], fill: {}, loads: [[roms.length - 1, storage, 0, 0, Number(size), 1, 0, 0]] }];
+    const loads = files.map(([, rom, size, sha1, offset]): Load => [roms.push([plain(rom), Number(size), sha1]) - 1, storage, Number(offset ?? 0), 0, Number(size), 1, 0, 0]);
+    return [{ name, title: field('description'), year: field('year'), maker: field('publisher'), parent: parent ?? null, root: machineRoot, wiring: [], data: [], fill: {}, loads }];
   });
   return { machine, wiring: null, roms, data: [], sets };
 }
