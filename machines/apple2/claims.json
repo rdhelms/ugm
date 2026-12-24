@@ -1,0 +1,74 @@
+{
+  "machine": "apple2",
+  "original": false,
+  "claims": [
+    {
+      "id": "passes-a2audit",
+      "subject": "apple2",
+      "statement": "On the WebAssembly tier (src/wasm.ts), started by UGM's own ROMs, the II Plus and the IIe run a2audit 1.07 to its end: its 5 tests of the language card, the auxiliary memory and the switches print that they succeeded, and the 37 pairs of pictures that it asks a person to compare are the same, or differ by the shift that it names, dot by dot as checks/apple2-a2audit.ts compares them. The check puts, at 18 addresses of UGM's ROMs, the bytes by which the program knows Apple's. The program's author worked its expectations out from Sather's Understanding the Apple IIe and from computers, and its text does not say which came from where.",
+      "evidence": "corpus",
+      "source": {
+        "name": "a2audit 1.07, by Zellyn Hunter",
+        "url": "https://github.com/zellyn/a2audit/tree/6fdcedfd909b0d3a41dc7b6511d0932c952ecca0",
+        "revision": "6fdcedfd909b0d3a41dc7b6511d0932c952ecca0",
+        "licence": "MIT",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/zellyn/a2audit/blob/6fdcedfd909b0d3a41dc7b6511d0932c952ecca0/README.md"
+        }
+      },
+      "check": "apple2-a2audit",
+      "expect": {
+        "unit": "item",
+        "total": 42,
+        "passing": 42
+      }
+    },
+    {
+      "id": "wired-as-its-manuals-say",
+      "subject": "apple2",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 24 cases of checks/apple2-wiring.ts give what Apple's manuals say, as the check states it: the code of each key of the IIe, alone and with CTRL, SHIFT and both, CAPS LOCK, the strobe and the repeats; the buttons, and the paddles as joysticks and a pointer move them; the loudspeaker's cone; CTRL with RESET; the ticks of a picture and the address of each byte that it shows, on both pages; every dot of text in both sets of characters, 40 and 80 columns, inverse and flashing, and of high and double high resolution; the colours by their names; bytes written to a disk and read again; and UGM's own start-up ROM, with and without a disk.",
+      "evidence": "corpus",
+      "source": {
+        "name": "What Apple's manuals say, stated in the check",
+        "url": "checks/apple2-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the Apple IIe Technical Reference Manual (1987), the Apple II Reference Manual (1979) and Understanding the Apple IIe (1985)",
+          "url": "https://archive.org/details/Apple_IIe_Technical_Reference_Manual"
+        }
+      },
+      "check": "apple2-wiring",
+      "expect": {
+        "unit": "case",
+        "total": 24,
+        "passing": 24
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "apple2",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), apple2 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that apple2 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs apple2).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "apple2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

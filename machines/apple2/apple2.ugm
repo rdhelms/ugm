@@ -1,0 +1,505 @@
+// The Apple II Plus with 64 KB and the Apple IIe with 128 KB: a 6502 (machines/mos6502), the logic that Apple built around it, and a
+// Disk II with one drive in slot 6 (machines/disk-ii).
+//
+// Sources: the "Apple II Reference Manual" (Apple, 1979) and the "Apple IIe Technical Reference Manual" (Apple, 1987: the memory
+// map, the switches, the keyboard's codes, the picture's memory), "Understanding the Apple II" and "Understanding the Apple IIe"
+// (Sather, 1983 and 1985: the video scanner, the colours' signal, the timers). What they leave open is derived from MAME's
+// apple2.cpp, apple2e.cpp and apple2video.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence:
+// claims.json.
+//
+// One tick is one cycle of the processor's clock, of which 65 make a line of the picture and 262 lines a picture: 1 020 484 a
+// second on average. (The computer makes the last cycle of each line longer by a seventh.)
+//
+// - Memory: 64 KB, and in the IIe 64 KB more, the auxiliary memory (`ram` from 0x10000 on). 0x0000-0xBFFF is memory, 0xC000-0xC0FF
+//   the switches below, 0xC100-0xCFFF the slots' ROMs, of which only slot 6 has one (0xC600), and 0xD000-0xFFFF the computer's
+//   ROM or 16 KB of memory more (the language card, two of whose 4 KB, in `ram` at 0xC000, share 0xD000-0xDFFF).
+// - A read of an address that nothing answers gives the byte that the picture has taken from the memory in the same cycle.
+// - Switches, by an access to 0xC0xx, a read or a write unless stated:
+//     00-0F  read: the key pressed last, with bit 7 = 1 until 10 (or, written on the IIe, 10-1F) clears that
+//     20-2F  the cassette's output, not described; 30-3F the loudspeaker's cone moves to its other place
+//     50-57  graphics or text; the whole picture graphics, or its last 4 rows text; page 1 or 2; low or high resolution
+//     61-63  read: bit 7 = 1 while a button is held; the IIe's two Apple keys are the first two, SHIFT is the third
+//     64-67  read: bit 7 = 1 for a time after an access to 70-7F, 11 cycles for each of the 256 places of a paddle
+//     80-8F  the language card: bits 1..0 = 0 or 3 reads the memory, else the ROM; two reads with bit 0 = 1 after each
+//            other let writes reach it, one access with bit 0 = 0 ends that; bit 3 = 0 takes the second 4 KB at 0xD000
+//     E0-EF  the Disk II
+//   On the IIe also, written: 00-0F eight switches off (even) or on (odd): page 2's switch picks the auxiliary memory instead
+//   (80STORE); reads, then writes, of 0x0200-0xBFFF go to the auxiliary memory; the computer's own ROM at 0xC100-0xCFFF;
+//   0x0000-0x01FF and the language card's memory are the auxiliary ones; slot 3's ROM instead of the computer's; 80 columns;
+//   the other character set. 11-1F read them in bit 7. 5E and 5F, with 80 columns, twice the dots in graphics.
+// - Picture: 192 lines of 40 cycles, each cycle 14 dots wide, in black and white. Text is 7 dots of the character ROM, each
+//   twice as wide, or, in 80 columns, those of the auxiliary memory's character and of the main one's. High resolution is a
+//   byte's bits 0 to 6, each twice as wide, a dot later where bit 7 is 1; low resolution the 4 bits of a colour over and over.
+//   With the dots doubled, the auxiliary memory's byte gives the first 7 dots, and they show half a cycle earlier: the picture
+//   here has 41 times 14 dots a line, of which those take the first 560 and the others the 560 from the eighth on.
+// - Colours: a television makes them from the dots, of which 4 fit in a cycle of its colour signal: which of the 4 are lit, by
+//   their place in that cycle, is the colour. COLOUR_OF is how the picture here makes it, from the 3 dots before and after each.
+//   The computer sends no colour signal while the whole picture is text, which is then in black and white. MONITOR = 1 is a
+//   monitor that shows no colours.
+// - Keyboard: the keys are those of the IIe (APPLE_KEYMAP). The II Plus has the same codes here, but no small letters, and its
+//   keyboard's own arrangement of the signs is not described. CTRL with RESET holds the processor in reset.
+//
+// Not described: the cassette, the REPT key of the II Plus, a second drive, cards in other slots, the delays of a cycle or less
+// between a switch and the picture, the longer cycle of each line.
+
+component apple2(MODEL: u1 = 1, FORMAT: u2 = 0, MONITOR: u1 = 0) {   // MODEL: 0 the II Plus, 1 the IIe; FORMAT: the drive's (gcr_drive)
+  in keys: u62;       // 1: held (APPLE_KEYMAP). 56 SHIFT, 57 CTRL, 58 CAPS LOCK, 59 and 60 the Apple keys, 61 RESET
+  in joy1: u6;        // 1: held. Bits 0..5 up, down, left, right, button 0, button 1
+  in joy2: u5;        // Bits 0..4 up, down, left, right, button 2
+  in point_x: u10;    // both 0: no pointer
+  in point_y: u8;
+  in point_button: u1;
+
+  const E: u1 = MODEL;
+  const RAM: u32 = MODEL == 1 ? 131072 : 65536;
+
+  // The code of each key, and that with SHIFT. CTRL makes 0x00-0x1F of a key whose code with SHIFT is one of 0x40-0x7D.
+  const PLAIN: u8[64] = [
+    27, "1234567890-=", 9, "qwertyuiop[]", 92, "asdfghjkl;'", 13, "zxcvbnm,./ `", 8, 21, 10, 11, 127,
+    0, 0, 0, 0, 0, 0, 0, 0,
+  ];
+  const SHIFTED: u8[64] = [
+    27, "!@#$%^&*()_+", 9, "QWERTYUIOP{}|ASDFGHJKL:", 34, 13, "ZXCVBNM<>? ~", 8, 21, 10, 11, 127,
+    0, 0, 0, 0, 0, 0, 0, 0,
+  ];
+  // The colour of a dot whose neighbours are bits 0 to 2 (before it) and 4 to 6 (after it), itself bit 3, if it is the first of
+  // the colour signal's cycle. For the others, the colour's bits go round.
+  const COLOUR_OF: u4[128] = [
+    0, 0, 0, 0, 8, 0, 0, 0, 1, 1, 5, 1, 9, 9, 13, 15, 2, 2, 6, 6, 10, 10, 14, 14, 3, 3, 3, 3, 11, 11, 15, 15,
+    0, 0, 4, 4, 12, 12, 12, 12, 5, 5, 5, 5, 9, 9, 13, 15, 0, 2, 6, 6, 14, 10, 14, 14, 7, 7, 7, 7, 15, 15, 15, 15,
+    0, 0, 0, 0, 8, 8, 8, 8, 1, 1, 5, 1, 9, 9, 13, 15, 0, 2, 6, 6, 10, 10, 10, 10, 3, 3, 3, 3, 11, 11, 15, 15,
+    0, 0, 4, 4, 12, 12, 12, 12, 1, 1, 5, 5, 9, 9, 13, 13, 0, 2, 6, 6, 14, 10, 14, 14, 15, 15, 15, 7, 15, 15, 15, 15,
+  ];
+  const COLOURS: u24[16] = [
+    0x000000, 0xA70B40, 0x401CF7, 0xE628FF, 0x007440, 0x808080, 0x1990FF, 0xBF9CFF,
+    0x406300, 0xE66F00, 0x808080, 0xFF8BBF, 0x19D700, 0xBFE308, 0x58F4BF, 0xFFFFFF,
+  ];
+  const REPEAT_TICKS: u17 = 68032;   // a fifteenth of a second
+
+  inst cpu: mos6502;
+  inst disk2: disk_ii(SECOND = 1020484);
+  inst drive: gcr_drive(FORMAT = FORMAT);
+
+  mem ram: u8[RAM];
+  mem firmware: u8[16384];     // the II Plus's from 0xD000 on, or either's from 0xC000 on
+  reg firmware_size: u15;
+  mem characters: u8[4096];    // 8 bytes a character: the II Plus's leftmost dot in bit 6, 1 lit; the IIe's in bit 0, 0 lit
+  mem disk_rom: u8[256];       // slot 6's
+  mem picture: u24[110208];    // 574 x 192
+
+  reg power: u4;               // counts the first ticks, in which the processor is in reset
+  reg x: u7;                   // the cycle of the line: 0 to 39 show
+  reg line: u9;
+  reg pictures: u5;
+
+  // The switches.
+  reg text: u1;
+  reg mixed: u1;
+  reg page2: u1;
+  reg high: u1;
+  reg store80: u1;
+  reg aux_read: u1;
+  reg aux_write: u1;
+  reg own_rom: u1;
+  reg aux_zero: u1;
+  reg slot3: u1;
+  reg columns80: u1;
+  reg other_set: u1;
+  reg doubled: u1;
+  reg own_c8: u1;              // the computer's own ROM at 0xC800-0xCFFF since an access to its ROM at 0xC3xx
+  reg card_read: u1;           // the language card
+  reg card_write: u1;
+  reg card_once: u1;           // one read towards `card_write`
+  reg card_second: u1;
+
+  // The keyboard.
+  reg code: u7;
+  reg strobe: u1;
+  reg scan: u6;
+  reg down: u62;               // the keys as they were last looked at
+  reg capitals: u1 = 1;        // CAPS LOCK is down
+  reg newest: u6;              // the key pressed last
+  reg repeat_ticks: u17;
+  reg repeats: u4;
+
+  reg cone: u1;
+  reg loud: u5;                // the ticks of the sample in which the cone was out
+  reg sample_ticks: u4;
+  reg paddles: u48;            // the ticks that each of the four timers still runs, 12 bits each
+
+  // The dots of the half cycles before, which the television shows now.
+  reg dots: u14;
+  reg before: u3;              // the 3 dots before those
+  reg rest: u7;                // the last 7 dots of the cycle before, which show in this one
+  reg coloured: u1;
+  reg shows: u1;
+  reg at: u17;
+
+  wire shown_byte: u8;         // the byte that the picture takes from the memory
+  wire shown_aux: u8;
+  wire floating: u8;
+  wire reads: u8;
+  wire real: u17;              // the place in `ram` of the processor's address
+  wire card: u1;               // the address is one of the language card's, which it answers
+  wire io: u1;                 // the address is one of the switches
+  wire now_text: u1;
+  wire taken: u14;             // the dots of the bytes that the picture has taken
+  wire dense: u1;              // they are the auxiliary memory's, then the main one's
+  wire new_dots: u14;          // those that follow `dots`
+  wire sample: u1;
+  wire level: u5;
+  wire frame: u1;
+
+  host clock main(ticks = 1020484);
+  host video screen(memory = picture, width = 574, height = 192, frame = frame, pixel_shape = [6, 13]);
+  host audio sound(samples = 1020484, seconds = 16, strobe = sample, channels = [level]);
+  host media firmware(memory = firmware, length = firmware_size);
+  host media characters(memory = characters);
+  host media disk_rom(memory = disk_rom);
+  host media disk(memory = drive.disk, length = drive.size, optional = 1, removable = 1);
+  host keyboard typing(input = keys, chars = APPLE_KEYMAP);
+  host keyboard shifted(input = keys, chars = APPLE_SHIFTED, held = [56]);
+  host places keyboard(input = keys, usages = APPLE_PLACES);
+  host pad joystick1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Button 0", "Button 1"]);
+  host pad joystick2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Button 2"]);
+  host pointer analog(video = screen, x = point_x, y = point_y, buttons = point_button);
+
+  // The address of the byte that the picture shows, or, outside of the picture, would.
+  fn scanned() -> u16 {
+    let h: u6 = (x < 41 ? x + 24 : x - 41)[5:0];
+    let v: u8 = line < 256 ? line[7:0] : (line - 6)[7:0];
+    let sum: u4 = 13 + zext(h[5:3], 4) + cat(v[7:6], v[7:6]);
+    let second: u1 = page2 == 1 && store80 == 0;
+    let low: u10 = cat(v[5:3], sum, h[2:0]);
+    if high == 1 && now_text == 0 {
+      return cat(1'b0, second, !second, v[2:0], low);
+    }
+    return cat(3'd0, E == 0 && x >= 40, second, !second, low);
+  }
+
+  // A character's 7 dots, the leftmost in bit 0.
+  fn character(c: u8) -> u7 {
+    let flash: u1 = pictures[4];
+    if E == 0 {
+      let d: u8 = characters[zext(cat(c, line[2:0]), 12)];
+      let lit: u7 = cat(d[0], d[1], d[2], d[3], d[4], d[5], d[6]);
+      return c[7] == 1 || (c[6] == 1 && flash == 0) ? lit : ~lit;
+    }
+    let small: u1 = other_set == 1 && c[7:5] == 3;
+    let flashes: u1 = other_set == 0 && c[7:6] == 1;
+    let which: u8 = small == 1 ? c | 8'h80 : flashes == 1 ? c & 8'h3F : c;
+    let lit: u7 = ~characters[zext(cat(which, line[2:0]), 12)][6:0];
+    return small == 1 || (flashes == 1 && flash == 1) ? ~lit : lit;
+  }
+
+  fn twice(d: u7) -> u14 {
+    return cat(d[6], d[6], d[5], d[5], d[4], d[4], d[3], d[3], d[2], d[2], d[1], d[1], d[0], d[0]);
+  }
+
+  // The dots of 4 bits over and over, from the bit at which the cycle starts.
+  fn block(b: u8) -> u14 {
+    let c: u4 = line[2] == 1 ? b[7:4] : b[3:0];
+    return x[0] == 0 ? cat(c[1:0], c, c, c) : cat(c, c, c, c[3:2]);
+  }
+
+  // How far a joystick is, in cycles of its timer: 11 for each of 256 places.
+  fn place(low: u1, high_side: u1, pointed: u1, there: u12) -> u12 {
+    return low == 1 ? 12'd3 : high_side == 1 ? 12'd2816 : pointed == 1 ? there : 12'd1400;
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    let resets: u1 = power != 15 || (keys[61] == 1 && keys[57] == 1);
+
+    // The picture.
+    now_text = text == 1 || (mixed == 1 && (line < 256 ? line[7] & line[5] : 1'b1));
+    let there: u16 = scanned();
+    shown_byte = ram[zext(there, 17)];
+    shown_aux = E == 1 ? ram[cat(1'b1, there)] : 8'd0;
+    floating = shown_byte;
+    dense = E == 1 && columns80 == 1 && (now_text == 1 || doubled == 1);
+    taken = x >= 40 || line >= 192 ? 14'd0
+      : now_text == 1 ? (dense == 1 ? cat(character(shown_byte), character(shown_aux)) : twice(character(shown_byte)))
+      : dense == 1 ? (high == 1 ? cat(shown_byte[6:0], shown_aux[6:0]) : cat(block(shown_byte)[6:0], block(shown_aux)[6:0]))
+      : high == 0 ? block(shown_byte)
+      : shown_byte[7] == 1 && doubled == 0 ? cat(twice(shown_byte[6:0])[12:0], rest[6]) : twice(shown_byte[6:0]);
+    new_dots = dense == 1 ? taken : cat(taken[6:0], rest);
+    frame = line == 192 && x == 1;
+    sample = sample_ticks == 15;
+    level = loud;
+
+    // Memory.
+    io = a[15:8] == 0xC0;
+    let high_part: u1 = a[15:12] >= 13;
+    let write: u1 = !cpu.rw;
+    let paged: u1 = store80 == 1 && (a[15:10] == 1 || (a[15:13] == 1 && high == 1));
+    let aux: u1 = E == 1 && (a[15:9] == 0 || high_part == 1 ? aux_zero : paged == 1 ? page2 : write == 1 ? aux_write : aux_read) == 1;
+    real = cat(aux, a[15:12] == 13 && card_second == 1 ? 4'd12 : a[15:12], a[11:0]);
+    card = high_part == 1 && (write == 1 ? card_write : card_read) == 1;
+    let own: u1 = E == 1 && (own_rom == 1 || (a[11:8] == 3 && slot3 == 0) || (a[11] == 1 && own_c8 == 1));
+    let rom: u8 = firmware[(firmware_size == 0x3000 ? a[13:0] - 14'h1000 : a[13:0])];
+    reads = a[15:12] < 12 || card == 1 ? ram[real] : high_part == 1 ? rom : io == 1 ? switch_read(a[7:0])
+      : own == 1 ? rom : a[11:8] == 6 ? disk_rom[a[7:0]] : floating;
+
+    cpu.din = reads;
+    cpu.clock_enable = 1;
+    cpu.irq = 0;
+    cpu.nmi = 0;
+    cpu.res = resets;
+    cpu.rdy = 1;
+    cpu.so = 0;
+
+    // The disk.
+    disk2.access = io == 1 && a[7:4] == 14;
+    disk2.a = a[3:0];
+    disk2.rw = cpu.rw;
+    disk2.din = cpu.dout;
+    disk2.protected = disk2.drive == 1 ? 1'b0 : drive.protected;
+    disk2.cell = drive.cell;
+    disk2.bit = drive.bit;
+    drive.motor = disk2.motor == 1 && disk2.drive == 0;
+    drive.magnets = disk2.magnets;
+    drive.write = disk2.write;
+    drive.wcell = disk2.wcell;
+    drive.wbit = disk2.wbit;
+  }
+
+  // What a read of 0xC000 + n gives.
+  fn switch_read(n: u8) -> u8 {
+    if n[7:4] == 0 {
+      return cat(strobe, code);
+    }
+    if E == 1 && n[7:4] == 1 {
+      return cat(state(n[3:0]), code);
+    }
+    if n[7:4] == 6 {
+      return cat(held(n[2:0]), floating[6:0]);
+    }
+    if n[7:4] == 14 && disk2.drives == 1 {
+      return disk2.dout;
+    }
+    return floating;
+  }
+
+  // The switches of the IIe, as 0xC010-0xC01F tell them.
+  fn state(n: u4) -> u1 {
+    match n {
+      0 => { return keys[55:0] != 0; }
+      1 => { return card_second; }
+      2 => { return card_read; }
+      3 => { return aux_read; }
+      4 => { return aux_write; }
+      5 => { return own_rom; }
+      6 => { return aux_zero; }
+      7 => { return slot3; }
+      8 => { return store80; }
+      9 => { return line < 192; }
+      10 => { return text; }
+      11 => { return mixed; }
+      12 => { return page2; }
+      13 => { return high; }
+      14 => { return other_set; }
+      _ => { return columns80; }
+    }
+  }
+
+  fn held(n: u3) -> u1 {
+    match n {
+      0 => { return 0; }
+      1 => { return joy1[4] | point_button | (keys[59] & E); }
+      2 => { return joy1[5] | (keys[60] & E); }
+      3 => { return joy2[4] | keys[56]; }
+      4 => { return paddles[11:0] != 0; }
+      5 => { return paddles[23:12] != 0; }
+      6 => { return paddles[35:24] != 0; }
+      _ => { return paddles[47:36] != 0; }
+    }
+  }
+
+  // A timer's ticks after one more, and, if `starts`, from `ticks` on unless it runs.
+  fn timer(left: u12, starts: u1, ticks: u12) -> u12 {
+    return left != 0 ? left - 1 : starts == 1 ? ticks : 12'd0;
+  }
+
+  proc access(n: u8, write: u1) {
+    match n[7:4] {
+      0 => {
+        if E == 1 && write == 1 {
+          match n[3:1] {
+            0 => { store80 = n[0]; }
+            1 => { aux_read = n[0]; }
+            2 => { aux_write = n[0]; }
+            3 => { own_rom = n[0]; }
+            4 => { aux_zero = n[0]; }
+            5 => { slot3 = n[0]; }
+            6 => { columns80 = n[0]; }
+            7 => { other_set = n[0]; }
+          }
+        }
+      }
+      1 => {
+        if E == 0 || write == 1 || n[3:0] == 0 {
+          strobe = 0;
+        }
+      }
+      3 => { cone = !cone; }
+      5 => {
+        match n[3:1] {
+          0 => { text = n[0]; }
+          1 => { mixed = n[0]; }
+          2 => { page2 = n[0]; }
+          3 => { high = n[0]; }
+          7 => { doubled = E == 1 && n[0] == 0; }
+          _ => { }
+        }
+      }
+      8 => {
+        card_write = n[0] == 0 ? 0 : write == 0 && card_once == 1 ? 1 : card_write;
+        card_once = n[0] == 1 && write == 0;
+        card_read = n[1] == n[0];
+        card_second = !n[3];
+      }
+      _ => { }
+    }
+  }
+
+  // The keyboard's encoder looks at a key each tick.
+  proc look() {
+    let n: u6 = scan;
+    let is_down: u1 = (keys >> n)[0];
+    let was_down: u1 = (down >> n)[0];
+    scan = n == 58 ? 0 : n + 1;
+    down = was_down == is_down ? down : down ^ (62'd1 << n);
+    if is_down == 1 && was_down == 0 {
+      if n == 58 {
+        capitals = !capitals;
+      } else if n < 56 {
+        let c: u8 = keys[56] == 1 ? SHIFTED[n] : PLAIN[n];
+        let small: u1 = c >= 0x61 && c <= 0x7A;
+        let signed: u8 = SHIFTED[n];
+        let typed: u8 = keys[57] == 1 && signed[6] == 1 && signed < 0x7E ? signed & 8'h1F
+          : E == 0 && c == 0x7F ? 8'h08
+          : (E == 0 && c[6:5] == 3) || (small == 1 && capitals == 1) ? c & 8'hDF : c;
+        code = typed[6:0];
+        strobe = 1;
+        newest = n;
+        repeats = 11;
+        repeat_ticks = REPEAT_TICKS;
+      }
+    } else if E == 1 && (keys >> newest)[0] == 1 && repeats != 0 {
+      repeat_ticks = repeat_ticks == 0 ? REPEAT_TICKS : repeat_ticks - 1;
+      if repeat_ticks == 0 {
+        if repeats != 1 {
+          repeats = repeats - 1;
+        } else {
+          strobe = 1;
+        }
+      }
+    }
+  }
+
+  tick {
+    if power != 15 {
+      power = power + 1;
+    }
+
+    // The television shows the cycle before this one.
+    if shows == 1 {
+      let around: u31 = cat(new_dots, dots, before);
+      for b: u4 in 0..14 {
+        let near: u7 = (around >> b)[6:0];
+        let c: u4 = COLOUR_OF[near];
+        let turn: u2 = b[1:0] + cat(at[0], 1'b1);
+        let round: u4 = turn == 0 ? c : turn == 1 ? cat(c[2:0], c[3]) : turn == 2 ? cat(c[1:0], c[3:2]) : cat(c[0], c[3:1]);
+        picture[at_dot(at) + zext(b, 17)] = coloured == 1 ? COLOURS[round] : near[3] == 1 ? 24'hFFFFFF : 24'd0;
+      }
+    }
+    before = dots[13:11];
+    dots = new_dots;
+    rest = dense == 1 ? 7'd0 : taken[13:7];
+    coloured = text == 0 && MONITOR == 0;
+    shows = x < 41 && line < 192;
+    at = cat(line[7:0], 3'd0, x[5:0]);
+
+    if x == 64 {
+      x = 0;
+      line = line == 261 ? 0 : line + 1;
+      if line == 0 {
+        pictures = pictures + 1;
+      }
+    } else {
+      x = x + 1;
+    }
+
+    sample_ticks = sample_ticks + 1;
+    loud = sample == 1 ? zext(cone, 5) : loud + zext(cone, 5);
+
+    // The processor's cycle.
+    let a: u16 = cpu.addr;
+    let write: u1 = !cpu.rw;
+    if write == 1 && (a[15:12] < 12 || card == 1) {
+      ram[real] = cpu.dout;
+    }
+    look();
+    let starts: u1 = io == 1 && a[7:4] == 7;
+    let pointed: u1 = point_x != 0 || point_y != 0;
+    let across: u12 = zext(point_x, 12) * 5;
+    let up_down: u12 = zext(point_y, 12) * 15;
+    paddles = cat(
+      timer(paddles[47:36], starts, place(joy2[0], joy2[1], 1'b0, 12'd0)),
+      timer(paddles[35:24], starts, place(joy2[2], joy2[3], 1'b0, 12'd0)),
+      timer(paddles[23:12], starts, place(joy1[0], joy1[1], pointed, up_down)),
+      timer(paddles[11:0], starts, place(joy1[2], joy1[3], pointed, across)));
+    if io == 1 {
+      access(a[7:0], write);
+    }
+    if E == 1 && a[15:8] == 0xC3 && slot3 == 0 {
+      own_c8 = 1;
+    } else if a == 0xCFFF {
+      own_c8 = 0;
+    }
+    if cpu.res == 1 {
+      text = 1;
+      mixed = 0;
+      page2 = 0;
+      high = 0;
+      store80 = 0;
+      aux_read = 0;
+      aux_write = 0;
+      own_rom = 0;
+      aux_zero = 0;
+      slot3 = 0;
+      columns80 = 0;
+      other_set = 0;
+      doubled = 0;
+      own_c8 = 0;
+      card_read = 0;
+      card_write = 1;
+      card_once = 0;
+      card_second = 1;
+    }
+  }
+
+  // The place in the picture of the first dot of a cycle.
+  fn at_dot(place_of: u17) -> u17 {
+    return zext(place_of[16:9], 17) * 574 + zext(place_of[5:0], 17) * 14;
+  }
+}
+
+// The characters of the keys, without SHIFT and with it, where that types another than a capital.
+const APPLE_KEYMAP: u8[62] = [
+  27, "1234567890-=", 9, "qwertyuiop[]", 92, "asdfghjkl;'", 13, "zxcvbnm,./ `", 0, 0, 0, 0, 8,
+  0, 0, 0, 0, 0, 0,
+];
+const APPLE_SHIFTED: u8[62] = [
+  0, "!@#$%^&*()_+", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "{}|", 0, 0, 0, 0, 0, 0, 0, 0, 0, ":", 34, 0, 0, 0, 0, 0, 0, 0, 0, "<>?", 0, "~", 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0,
+];
+// The place of each key on a PC keyboard, as USB HID usages: the Apple keys at the two Alt keys, RESET at F12.
+const APPLE_PLACES: u8[62] = [
+  0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x2B,
+  0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x31,
+  0x04, 0x16, 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x28,
+  0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0x2C, 0x35,
+  0x50, 0x4F, 0x51, 0x52, 0x2A, 0xE1, 0xE0, 0x39, 0xE2, 0xE6, 0x45,
+];

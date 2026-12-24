@@ -69,8 +69,14 @@ describe('the machine for a file', () => {
       ['game.sg', filled(8192), 'sg1000'],
       ['game.col', filled(8192), 'colecovision'],
       ['game.rom', filled(8192, { 0: [0xaa, 0x55] }), 'colecovision'],
-      ['game.rom', filled(8192, { 0: ascii('AB') }), 'msx'],
+      ['game.mx1', filled(8192, { 0: ascii('AB') }), 'msx'],
+      ['game.mx2', filled(8192, { 0: ascii('AB') }), 'msx2'],
+      ['game.rom', filled(8192, { 0: ascii('AB'), 64: [0xcd, 0x5f, 0x01] }), 'msx2'],
       ['game.a52', filled(16384), 'atari5200'],
+      ['game.dsk', filled(143360), 'apple2'],
+      ['game.woz', filled(230000, { 0: ascii('WOZ2') }), 'apple2'],
+      ['game.ssd', filled(102400), 'bbc-micro'],
+      ['game.dsd', filled(204800), 'bbc-micro'],
       ['game.car', filled(16400, { 0: [...ascii('CART'), 0, 0, 0, 16] }), 'atari5200'],
       ['game.car', filled(8208, { 0: [...ascii('CART'), 0, 0, 0, 1] }), 'atari8bit'],
       ['game.atr', filled(92176, { 0: [0x96, 0x02] }), 'atari8bit'],
@@ -107,6 +113,7 @@ describe('the machine for a file', () => {
 
   test('a file that several machines may take equally is theirs to choose from, and one that no rule knows is no machine\'s', () => {
     assert.deepEqual(machinesFor({ name: 'game.rom', bytes: filled(8192) }), ['atari2600', 'atari8bit', 'uxn']);
+    assert.deepEqual(machinesFor({ name: 'game.rom', bytes: filled(8192, { 0: ascii('AB') }) }), ['msx', 'msx2']);
     assert.deepEqual(machinesFor({ name: 'game.tap', bytes: filled(512, { 0: [0x13, 0, 0] }) }), ['zx128', 'zx48']);
     assert.deepEqual(machinesFor({ name: 'README.md', bytes: Uint8Array.from(ascii('# Read me')) }), []);
     assert.deepEqual(machinesFor({ name: 'notes.txt', bytes: new Uint8Array(10) }), []);

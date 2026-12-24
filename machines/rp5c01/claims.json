@@ -1,0 +1,52 @@
+{
+  "machine": "rp5c01",
+  "original": false,
+  "claims": [
+    {
+      "id": "keeps-the-calendar",
+      "subject": "rp5c01",
+      "statement": "On the WebAssembly tier (src/wasm.ts), from each of the 12 starts of checks/rp5c01-calendar.ts the clock's registers hold the host's date and time, and as its crystal runs they hold the date and time 1 to 4 seconds later, over the ends of minutes, hours, days, months, years and Februaries of 28 and 29 days; and so when a program sets the same start in the 12-hour form.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The calendar as the ECMAScript language defines it (Date, in UTC)",
+        "url": "checks/rp5c01-calendar.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the ECMAScript language specification's time values and dates",
+          "url": "https://tc39.es/ecma262/#sec-time-values-and-time-range"
+        }
+      },
+      "check": "rp5c01-calendar",
+      "expect": {
+        "unit": "start",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "rp5c01",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), rp5c01 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that rp5c01 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs rp5c01).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "rp5c01-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

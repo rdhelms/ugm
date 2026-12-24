@@ -85,7 +85,7 @@
 //             "hex": a list of byte sequences in hexadecimal, all of one length}, or a list of such: the file has one
 //             of the sequences at each of these places), `bytes` (a list of sizes, one of which is the file's), `at_most`
 //             (a count: the file has at most that many bytes), `holds` ({"hex": a byte sequence in hexadecimal,
-//             "at_least": a count}: the file holds the sequence at least that many times), `accesses` ({"opcodes": [6502 opcodes of absolute addressing], "from": an address,
+//             "at_least": a count}: the file holds the sequence at least that many times), `accesses` ({"opcodes": [opcodes that an address follows, low byte first], "from": an address,
 //             "to": an address, "mask": a mask, "at_least": a count}: the file holds at least that many of those
 //             opcodes followed by an address whose bits under `mask` lie from `from` to `to`), and `uniform`
 //             ({"every": n, "first": k}: in each n-byte block of the file, the first k bytes are all one value).
@@ -136,6 +136,7 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'ISC': { name: 'the ISC License', phrases: ['Permission to use, copy, modify, and/or distribute this software for any', 'copyright notice and this permission notice appear in all copies'], source: false },
   'FSFAP': { name: 'the FSF All Permissive License', phrases: ['Copying and distribution of this file, with or without modification,', 'are permitted in any medium without royalty provided the copyright', 'notice and this notice are preserved', 'without any warranty'], source: false },
   'Unlicense': { name: 'the Unlicense, which gives the work to the public domain', phrases: ['This is free and unencumbered software released into the public domain', 'compile, sell, or distribute this software, either in source code form or as a compiled binary'], source: false },
+  'CC0-1.0': { name: 'the CC0 1.0 Universal dedication to the public domain', phrases: ['CC0 1.0 Universal', 'No trademark or patent rights held by Affirmer are waived'], source: false },
   // What Amstrad allows of the ROMs of its computers and of Sinclair's, in the words of Cliff Lawson of Amstrad.
   'Amstrad-ROMs': { name: 'Amstrad\'s permission for the ROMs of its computers', phrases: ['Amstrad are happy for emulator writers to include images of our copyrighted', 'as long as the (c)opyright messages are not altered'], source: false },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },

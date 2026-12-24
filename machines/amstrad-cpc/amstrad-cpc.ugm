@@ -72,6 +72,23 @@ component amstrad_cpc(MODEL: u2 = 2) {
   wire left: u16;
   wire right: u16;
 
+  // The keys held in a row of the keyboard, with the joysticks.
+  fn held(row: u4) -> u8 {
+    match row {
+      0 => { return keys[7:0]; }
+      1 => { return keys[15:8]; }
+      2 => { return keys[23:16]; }
+      3 => { return keys[31:24]; }
+      4 => { return keys[39:32]; }
+      5 => { return keys[47:40]; }
+      6 => { return keys[55:48] | zext(joy2, 8); }
+      7 => { return keys[63:56]; }
+      8 => { return keys[71:64]; }
+      9 => { return keys[79:72] | zext(joy1, 8); }
+      _ => { return 0; }
+    }
+  }
+
   comb {
     let a: u16 = cpu.addr;
     output = cpu.cycle_kind == z80.OUT && cpu.cycle_tstate == 1;
@@ -107,10 +124,7 @@ component amstrad_cpc(MODEL: u2 = 2) {
     psg.wr = control == 2 && changed == 1;
     psg.din = bus;
     ppi.pa_in = control == 1 ? psg.dout : 8'hFF;
-    let row: u4 = ppi.pc[3:0];
-    let stick: u80 = (zext(joy1, 80) << 72) | (zext(joy2, 80) << 48);
-    let held: u80 = keys | stick;
-    psg.pa_in = row < 10 ? ~(held >> cat(row, 3'b000))[7:0] : 8'hFF;
+    psg.pa_in = ~held(ppi.pc[3:0]);
     psg.pb_in = 0xFF;
     left = psg.out_a + (psg.out_b >> 1);
     right = psg.out_c + (psg.out_b >> 1);

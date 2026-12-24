@@ -30,9 +30,10 @@
 //   5's lines. TYPE 0 decides in the line's first two characters whether the frame's rows end with it, and whether lines
 //   follow; the others when the line ends.
 // - `vsync` starts as the row comes to equal register 7, and the display ends as the row equals register 6.
-// - Interlace (register 8, bit 0 = 1): in every second field `vsync` starts and ends half a line later, and the field is
-//   one line longer. With bit 1 = 1 too, each field shows every second line of a row: `ra` counts by 2, from 0 or from 1.
-//   Register 9 is then the row's last even line.
+// - Interlace (register 8, bit 0 = 1): in every second field, the even one, `vsync` starts and ends half a line later, and
+//   the field is one line longer, so that the lines of the next field, the odd one, fall below its own. With bit 1 = 1
+//   too, `interlaced` is 1 and each field shows every second line of a row: `ra` counts by 2, from 0 in the even field and
+//   from 1 in the odd one. Register 9 is then the row's last even line.
 //
 // Not described: the RESET and TSC inputs; an interlaced row with an odd number of lines; what TYPE 2 does with register 9
 // in interlaced fields.
@@ -50,6 +51,7 @@ component mc6845(TYPE: u2 = 0) {
   out cursor: u1;
   out hsync: u1;
   out vsync: u1;
+  out interlaced: u1; // 1: a field shows every second line of the picture
 
   // The bits that each register holds.
   const HELD: u8[16] = [0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x1F, 0x7F, 0x7F, 0xFF, 0x1F, 0x7F, 0x1F, 0x3F, 0xFF, 0x3F, 0xFF];
@@ -78,7 +80,7 @@ component mc6845(TYPE: u2 = 0) {
   reg over: u1;        // TYPE 0: the frame's rows end with this line
   reg more: u1;        // TYPE 0: lines of register 5 follow this line
   reg extra: u1;       // the line that makes an interlaced field longer
-  reg odd: u1;         // the field whose vsync is half a line later
+  reg odd: u1;         // the field of the odd lines
   reg fields: u5;
   reg de_1: u1;        // what de and the cursor would be, 1 and 2 characters ago
   reg de_2: u1;
@@ -87,14 +89,13 @@ component mc6845(TYPE: u2 = 0) {
 
   wire de_now: u1;
   wire cursor_now: u1;
-  wire both: u1;       // interlaced fields of every second line
   wire last_line: u1;  // the row's last
 
   comb {
-    both = r[8][1:0] == 3;
-    last_line = both == 1 ? line == cat(r[9][4:1], 1'b0) : line == r[9][4:0];
+    interlaced = r[8][1:0] == 3;
+    last_line = interlaced == 1 ? line == cat(r[9][4:1], 1'b0) : line == r[9][4:0];
     ma = here;
-    ra = both == 1 && adjusting == 0 ? cat(line[4:1], odd) : line;
+    ra = interlaced == 1 && adjusting == 0 ? cat(line[4:1], odd) : line;
     de_now = across & down;
     let first: u5 = r[10][4:0];
     let last: u5 = r[11][4:0];
@@ -106,7 +107,7 @@ component mc6845(TYPE: u2 = 0) {
     de = skew[5:4] == 0 ? de_now : skew[5:4] == 1 ? de_1 : skew[5:4] == 2 ? de_2 : 1'b0;
     cursor = skew[7:6] == 0 ? cursor_now : skew[7:6] == 1 ? cursor_1 : skew[7:6] == 2 ? cursor_2 : 1'b0;
     hsync = hs;
-    vsync = r[8][0] == 1 && odd == 1 ? vs_half : vs;
+    vsync = r[8][0] == 1 && odd == 0 ? vs_half : vs;
 
     let status: u8 = TYPE == 1 ? cat(1'b0, pen_latched, !down, 5'd0) : 8'd0;
     let n: u5 = number;
@@ -142,7 +143,7 @@ component mc6845(TYPE: u2 = 0) {
     }
     let ending: u1 = TYPE == 0 ? over : last_line == 1 && row == r[4][6:0];
     let following: u1 = TYPE == 0 ? more : r[5][4:0] != 0;
-    let longer: u1 = r[8][0] == 1 && odd == 1;
+    let longer: u1 = r[8][0] == 1 && odd == 0;
     if extra == 1 {
       start();
     } else if adjusting == 1 {
@@ -175,7 +176,7 @@ component mc6845(TYPE: u2 = 0) {
       row = row + 1;
       row_ma = next_ma;
     } else {
-      line = both == 1 ? line + 2 : line + 1;
+      line = interlaced == 1 ? line + 2 : line + 1;
     }
     if TYPE == 1 && row == 0 {
       row_ma = cat(r[12][5:0], r[13]);

@@ -1,0 +1,372 @@
+{
+  "machine": "apple2",
+  "made": {
+    "iie_rom": {
+      "name": "UGM's start-up ROM for the IIe",
+      "about": "UGM's own ROM that starts the disk and gives programs the routines for text, blocks and the keyboard that Apple's manual lists, without BASIC, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/apple2-roms.ts",
+      "export": "eRom"
+    },
+    "plus_rom": {
+      "name": "UGM's start-up ROM for the II Plus",
+      "about": "The same for the II Plus, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/apple2-roms.ts",
+      "export": "plusRom"
+    },
+    "iie_characters": {
+      "name": "UGM's characters for the IIe",
+      "about": "A character ROM with letters whose dots are those of the Bedstead font (CC0), under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/apple2-roms.ts",
+      "export": "eCharacters"
+    },
+    "plus_characters": {
+      "name": "UGM's characters for the II Plus",
+      "about": "The same for the II Plus, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/apple2-roms.ts",
+      "export": "plusCharacters"
+    },
+    "disk_rom": {
+      "name": "UGM's start-up ROM for the disk drive",
+      "about": "UGM's own ROM of the drive's controller, which reads the disk's first track, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/apple2-roms.ts",
+      "export": "diskRom"
+    }
+  },
+  "blank": {
+    "about": "A disk of 140 KB with nothing on it, whose sectors can be written",
+    "bytes": 143360,
+    "at": []
+  },
+  "setups": [
+    {
+      "name": "A disk that starts by itself",
+      "about": "An Apple IIe with the disk image that you give in its drive, started by ROMs of UGM's own. They have no BASIC: a disk that needs it says so, and starts with the setup that takes Apple's ROM. The Alt keys are the two Apple keys, F12 is RESET.",
+      "roots": [
+        "apple2"
+      ],
+      "root_by": [
+        {
+          "root": "apple2(MODEL = 1, FORMAT = 2)",
+          "at": [
+            {
+              "offset": 0,
+              "hex": [
+                "574f5a31",
+                "574f5a32"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 1, FORMAT = 1)",
+          "named": [
+            "*.po"
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 1, FORMAT = 1)",
+          "at": [
+            {
+              "offset": 1024,
+              "hex": [
+                "00000300"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 1)"
+        }
+      ],
+      "parameters": {
+        "MONITOR": {
+          "label": "Monitor",
+          "choices": [
+            [
+              "Colour",
+              0
+            ],
+            [
+              "Black and white",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "firmware": {
+          "made": "iie_rom"
+        },
+        "characters": {
+          "made": "iie_characters"
+        },
+        "disk_rom": {
+          "made": "disk_rom"
+        },
+        "disk": {
+          "given": "the disk image (.dsk, .do, .po or .woz)",
+          "known_by": [
+            {
+              "named": [
+                "*.dsk",
+                "*.do",
+                "*.po"
+              ],
+              "bytes": [
+                143360
+              ]
+            },
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "574f5a31",
+                    "574f5a32"
+                  ]
+                }
+              ],
+              "at_most": 524288
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A disk, with Apple's ROM",
+      "about": "An Apple IIe with the disk image that you give in its drive, started by Apple's own ROM, with BASIC, of which you give a copy of your own computer's: it belongs to Apple.",
+      "roots": [
+        "apple2"
+      ],
+      "root_by": [
+        {
+          "root": "apple2(MODEL = 1, FORMAT = 2)",
+          "at": [
+            {
+              "offset": 0,
+              "hex": [
+                "574f5a31",
+                "574f5a32"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 1, FORMAT = 1)",
+          "named": [
+            "*.po"
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 1, FORMAT = 1)",
+          "at": [
+            {
+              "offset": 1024,
+              "hex": [
+                "00000300"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 1)"
+        }
+      ],
+      "parameters": {
+        "MONITOR": {
+          "label": "Monitor",
+          "choices": [
+            [
+              "Colour",
+              0
+            ],
+            [
+              "Black and white",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "firmware": {
+          "given": "the computer's ROM: the 16 KB from address C000 on",
+          "same_for_every_game": true
+        },
+        "characters": {
+          "made": "iie_characters"
+        },
+        "disk_rom": {
+          "made": "disk_rom"
+        },
+        "disk": {
+          "given": "the disk image (.dsk, .do, .po or .woz)",
+          "known_by": [
+            {
+              "named": [
+                "*.dsk",
+                "*.do",
+                "*.po"
+              ],
+              "bytes": [
+                143360
+              ]
+            },
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "574f5a31",
+                    "574f5a32"
+                  ]
+                }
+              ],
+              "at_most": 524288
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A disk that starts by itself, on the II Plus",
+      "about": "An Apple II Plus of 1979 with the disk image that you give in its drive, started by ROMs of UGM's own, for programs that do not run on a IIe.",
+      "roots": [
+        "apple2"
+      ],
+      "root_by": [
+        {
+          "root": "apple2(MODEL = 0, FORMAT = 2)",
+          "at": [
+            {
+              "offset": 0,
+              "hex": [
+                "574f5a31",
+                "574f5a32"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 0, FORMAT = 1)",
+          "named": [
+            "*.po"
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 0, FORMAT = 1)",
+          "at": [
+            {
+              "offset": 1024,
+              "hex": [
+                "00000300"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 0)"
+        }
+      ],
+      "parameters": {
+        "MONITOR": {
+          "label": "Monitor",
+          "choices": [
+            [
+              "Colour",
+              0
+            ],
+            [
+              "Black and white",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "firmware": {
+          "made": "plus_rom"
+        },
+        "characters": {
+          "made": "plus_characters"
+        },
+        "disk_rom": {
+          "made": "disk_rom"
+        },
+        "disk": {
+          "given": "the disk image (.dsk, .do, .po or .woz)"
+        }
+      }
+    },
+    {
+      "name": "A disk, with Apple's ROM, on the II Plus",
+      "about": "An Apple II Plus of 1979 with the disk image that you give in its drive, started by Apple's own ROM, with BASIC, of which you give a copy of your own computer's: it belongs to Apple.",
+      "roots": [
+        "apple2"
+      ],
+      "root_by": [
+        {
+          "root": "apple2(MODEL = 0, FORMAT = 2)",
+          "at": [
+            {
+              "offset": 0,
+              "hex": [
+                "574f5a31",
+                "574f5a32"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 0, FORMAT = 1)",
+          "named": [
+            "*.po"
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 0, FORMAT = 1)",
+          "at": [
+            {
+              "offset": 1024,
+              "hex": [
+                "00000300"
+              ]
+            }
+          ]
+        },
+        {
+          "root": "apple2(MODEL = 0)"
+        }
+      ],
+      "parameters": {
+        "MONITOR": {
+          "label": "Monitor",
+          "choices": [
+            [
+              "Colour",
+              0
+            ],
+            [
+              "Black and white",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "firmware": {
+          "given": "the computer's ROM: the 12 KB from address D000 on",
+          "same_for_every_game": true
+        },
+        "characters": {
+          "made": "plus_characters"
+        },
+        "disk_rom": {
+          "made": "disk_rom"
+        },
+        "disk": {
+          "given": "the disk image (.dsk, .do, .po or .woz)"
+        }
+      }
+    }
+  ]
+}

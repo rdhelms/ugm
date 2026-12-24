@@ -27,7 +27,8 @@ import { zxFusetests } from './zx48-fusetest.ts';
 import { zx48Z80testCcf, zx48Z80testFull, zx48Z80testMemptr } from './zx48-z80test.ts';
 import { masterSystemZexall } from './master-system-zexall.ts';
 import { sharedComponentCheck } from './shared-component.ts';
-import { msxWiring } from './msx-wiring.ts';
+import { msxCartridge } from './msx-cartridge.ts';
+import { msx2Wiring, msxWiring } from './msx-wiring.ts';
 import { sg1000Wiring } from './sg1000-wiring.ts';
 import { colecovisionWiring } from './colecovision-wiring.ts';
 import { gameGearWiring, masterSystemWiring } from './sega-8bit-board-wiring.ts';
@@ -96,6 +97,16 @@ import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
 import { tms9918Mame } from './tms9918-mame.ts';
+import { v9938Mame } from './v9938-mame.ts';
+import { k051649Mame } from './k051649-mame.ts';
+import { saa5050Mame } from './saa5050-mame.ts';
+import { i8271Disk } from './i8271-disk.ts';
+import { bbcMicroTestCard } from './bbc-micro-test-card.ts';
+import { bbcMicroWiring } from './bbc-micro-wiring.ts';
+import { diskIiDisk } from './disk-ii-disk.ts';
+import { apple2A2audit } from './apple2-a2audit.ts';
+import { apple2Wiring } from './apple2-wiring.ts';
+import { rp5c01Calendar } from './rp5c01-calendar.ts';
 import { sega315_5124Mame } from './sega315-5124-mame.ts';
 import { sega315_5313Mame } from './sega315-5313-mame.ts';
 import { sega315_5313Mode4Mame } from './sega315-5313-mode4-mame.ts';
@@ -127,6 +138,13 @@ export const CHECKS: Check[] = [
   serialmouseMame,
   ataMame,
   tms9918Mame,
+  v9938Mame,
+  k051649Mame,
+  saa5050Mame,
+  i8271Disk,
+  bbcMicroTestCard, bbcMicroWiring,
+  diskIiDisk, apple2A2audit, apple2Wiring,
+  rp5c01Calendar,
   sega315_5124Mame,
   sega315_5313Mame,
   sega315_5313Mode4Mame,
@@ -163,7 +181,7 @@ export const CHECKS: Check[] = [
   zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix,
   ...zxFusetests, zx48Z80testFull, zx48Z80testCcf, zx48Z80testMemptr,
   masterSystemZexall, masterSystemWiring,
-  msxWiring, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
+  msxWiring, msx2Wiring, msxCartridge, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
   sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
   pacmanMame, sharedComponentCheck('pacman-board-z80-of-master-system', 'pacman-board', 'master-system', 'z80'),
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),

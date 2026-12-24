@@ -1,0 +1,301 @@
+{
+  "machine": "msx2",
+  "upstream": {
+    "cbios_0_29a": {
+      "url": "https://downloads.sourceforge.net/project/cbios/cbios/0.29/cbios-0.29a.zip",
+      "bytes": 269374,
+      "sha256": "c585a2f4a10b397e460a95043d59ac79cf4442fbb45a6e14a1e27ef9febaed73"
+    }
+  },
+  "served": {
+    "cbios_main_msx2": {
+      "name": "C-BIOS 0.29a, MSX2 main ROM",
+      "about": "The main ROM of C-BIOS 0.29a for an international MSX2 at 60 Hz (cbios_main_msx2.rom), a free MSX BIOS that starts cartridges",
+      "file": {
+        "path": "cbios_main_msx2.rom",
+        "from": "cbios_0_29a",
+        "steps": [
+          {
+            "zip": "cbios-0.29a/roms/cbios_main_msx2.rom"
+          }
+        ],
+        "bytes": 32768,
+        "sha256": "8767fca1a1ca5928496bb6185a0e951c66d68f65361305134a25f7912085766b"
+      },
+      "parts": [
+        {
+          "name": "C-BIOS 0.29a",
+          "licence": "BSD-2-Clause",
+          "notice": "C-BIOS, copyright (c) 2002-2011 BouKiCHi, Reikan, Maarten ter Huurne, Albert Beevendorp, Patrick van Arkel, Manuel Bilderbeek, Joost Yervante Damad, Jussi Pitkänen and Eric Boon. It is free software under a BSD-style licence of two clauses (in its doc/cbios.txt), and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "cbios.txt",
+              "from": "cbios_0_29a",
+              "steps": [
+                {
+                  "zip": "cbios-0.29a/doc/cbios.txt"
+                }
+              ],
+              "bytes": 10469,
+              "sha256": "b7c5b9fde2fd3b7bab292b8995581bc4f0f0315efe65ee49d934a1afd53099d8"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "cbios_logo_msx2": {
+      "name": "C-BIOS 0.29a, MSX2 logo ROM",
+      "about": "The logo ROM of C-BIOS 0.29a for an MSX2 (cbios_logo_msx2.rom), which C-BIOS shows as it starts",
+      "file": {
+        "path": "cbios_logo_msx2.rom",
+        "from": "cbios_0_29a",
+        "steps": [
+          {
+            "zip": "cbios-0.29a/roms/cbios_logo_msx2.rom"
+          }
+        ],
+        "bytes": 16384,
+        "sha256": "a6ecf0bee1d1aeae4a2df4ace1d711b8c5883cbed50f7d6c8c524f6b19f03ef4"
+      },
+      "parts": [
+        {
+          "name": "C-BIOS 0.29a",
+          "licence": "BSD-2-Clause",
+          "notice": "C-BIOS, copyright (c) 2002-2011 BouKiCHi, Reikan, Maarten ter Huurne, Albert Beevendorp, Patrick van Arkel, Manuel Bilderbeek, Joost Yervante Damad, Jussi Pitkänen and Eric Boon. It is free software under a BSD-style licence of two clauses (in its doc/cbios.txt), and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "cbios.txt",
+              "from": "cbios_0_29a",
+              "steps": [
+                {
+                  "zip": "cbios-0.29a/doc/cbios.txt"
+                }
+              ],
+              "bytes": 10469,
+              "sha256": "b7c5b9fde2fd3b7bab292b8995581bc4f0f0315efe65ee49d934a1afd53099d8"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "cbios_sub": {
+      "name": "C-BIOS 0.29a, sub ROM",
+      "about": "The sub ROM of C-BIOS 0.29a (cbios_sub.rom), its part for what the MSX2 adds to the MSX",
+      "file": {
+        "path": "cbios_sub.rom",
+        "from": "cbios_0_29a",
+        "steps": [
+          {
+            "zip": "cbios-0.29a/roms/cbios_sub.rom"
+          }
+        ],
+        "bytes": 16384,
+        "sha256": "95db258195d1dea673b3826a8ef3d4b747f87f93587ae66e137acd2e39c3c0f1"
+      },
+      "parts": [
+        {
+          "name": "C-BIOS 0.29a",
+          "licence": "BSD-2-Clause",
+          "notice": "C-BIOS, copyright (c) 2002-2011 BouKiCHi, Reikan, Maarten ter Huurne, Albert Beevendorp, Patrick van Arkel, Manuel Bilderbeek, Joost Yervante Damad, Jussi Pitkänen and Eric Boon. It is free software under a BSD-style licence of two clauses (in its doc/cbios.txt), and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "cbios.txt",
+              "from": "cbios_0_29a",
+              "steps": [
+                {
+                  "zip": "cbios-0.29a/doc/cbios.txt"
+                }
+              ],
+              "bytes": 10469,
+              "sha256": "b7c5b9fde2fd3b7bab292b8995581bc4f0f0315efe65ee49d934a1afd53099d8"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "C-BIOS, a free MSX BIOS that UGM serves with its licence, starts the cartridge that you give; with none, it says that it found no cartridge. How a cartridge of more than 64 KB shows its parts is worked out from what its program writes.",
+      "roots": [
+        "msx2"
+      ],
+      "root_by": [
+        {
+          "root": "msx2",
+          "at_most": 65536
+        },
+        {
+          "root": "msx2(MAPPER = 2)",
+          "accesses": {
+            "opcodes": [
+              50
+            ],
+            "from": 36864,
+            "to": 36864,
+            "mask": 57343,
+            "at_least": 2
+          }
+        },
+        {
+          "root": "msx2(MAPPER = 3)",
+          "accesses": {
+            "opcodes": [
+              50
+            ],
+            "from": 26624,
+            "to": 26624,
+            "mask": 61439,
+            "at_least": 2
+          }
+        },
+        {
+          "root": "msx2(MAPPER = 1)",
+          "accesses": {
+            "opcodes": [
+              50
+            ],
+            "from": 32768,
+            "to": 32768,
+            "mask": 57343,
+            "at_least": 2
+          }
+        },
+        {
+          "root": "msx2(MAPPER = 4)"
+        }
+      ],
+      "storages": {
+        "firmware": {
+          "served": "cbios_main_msx2"
+        },
+        "logo": {
+          "served": "cbios_logo_msx2"
+        },
+        "extension": {
+          "served": "cbios_sub"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.rom)",
+          "optional": true,
+          "known_by": [
+            {
+              "named": [
+                "*.rom",
+                "*.mx2"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "4142"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.rom",
+                "*.mx2"
+              ],
+              "at": {
+                "offset": 16384,
+                "hex": [
+                  "4142"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.rom"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "4142"
+                ]
+              },
+              "holds": {
+                "hex": "cd5f01",
+                "at_least": 1
+              }
+            },
+            {
+              "named": [
+                "*.rom"
+              ],
+              "at": {
+                "offset": 16384,
+                "hex": [
+                  "4142"
+                ]
+              },
+              "holds": {
+                "hex": "cd5f01",
+                "at_least": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A large cartridge of a kind that you choose",
+      "about": "For a cartridge of more than 64 KB that does not start as “A cartridge”: you say how it shows its parts.",
+      "roots": [
+        "msx2"
+      ],
+      "parameters": {
+        "MAPPER": {
+          "label": "The cartridge’s kind",
+          "choices": [
+            [
+              "Konami’s with the SCC sound chip",
+              2
+            ],
+            [
+              "Konami’s without it",
+              1
+            ],
+            [
+              "ASCII’s with banks of 8 KB",
+              3
+            ],
+            [
+              "ASCII’s with banks of 16 KB",
+              4
+            ],
+            [
+              "ASCII’s with banks of 8 KB, and RAM for saves",
+              5
+            ],
+            [
+              "ASCII’s with banks of 16 KB, and RAM for saves",
+              6
+            ],
+            [
+              "No mapper (up to 64 KB)",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "firmware": {
+          "served": "cbios_main_msx2"
+        },
+        "logo": {
+          "served": "cbios_logo_msx2"
+        },
+        "extension": {
+          "served": "cbios_sub"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.rom)"
+        }
+      }
+    }
+  ]
+}

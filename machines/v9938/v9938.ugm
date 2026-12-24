@@ -1,0 +1,792 @@
+// Yamaha's V9938 video display processor (MSX-VIDEO), the MSX2's: the modes and sprites of the TMS9918A, a text mode of 80
+// characters, four bitmap modes of up to 512 x 212 dots or 256 colours, sprites with a colour for each line, a palette
+// of 16 among 512 colours, a scroll by lines, an interrupt at any line, and commands that draw, copy and search in its
+// 128 KiB of VRAM while the processor goes on.
+//
+// Sources: ASCII's and Nippon Gakki's "V9938 MSX-VIDEO Technical Data Book" (1985), as the MSX Assembly Page gives its
+// programmer's part (map.grauw.nl/resources/video/v9938/v9938.xhtml), and "Screensplit programming guide" there, whose author
+// measured where in a line the line interrupt comes. What they leave open is derived from MAME's v9938.cpp
+// (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: claims.json (checks/v9938-mame.ts).
+//
+// One tick is six cycles of the 21.48 MHz crystal, the MSX's processor clock: a line is 1368 cycles, 228 ticks.
+//
+// - Ports: `rd` or `wr` is 1 in the tick of an access. Port 0 is the VRAM: a read gives the byte that was read ahead, and
+//   then reads the next. Port 1 writes, in pairs, a register (the value, then 0x80 + its number) or the VRAM address's bits
+//   13..0 (bit 6 of the second byte: 1 to write; 0 reads ahead); register 14 holds bits 16..14, which take the carry in
+//   the modes that the TMS9918A lacks. It reads the status register that register 15 numbers. Port 2 writes the colour of
+//   register 16, then of the next: 0RRR0BBB, then 00000GGG. Port 3 writes the register that register 17 numbers, and,
+//   unless its bit 7 is 1, goes on to the next.
+// - Lines: `line` counts from the first line of the top border: 262 a picture, or with register 9's bit 1 313. The display begins
+//   in line 26 (53), or with register 9's bit 7 = 1, which makes it 212 lines high instead of 192, in line 16 (43), moved by
+//   register 18's bits 7..4. A line begins as its left border does, which lasts 56 cycles; the display's 1024 follow, moved by
+//   register 18's bits 3..0, 4 cycles for each.
+// - Interrupts: status 0's bit 7 comes as the display's last line has ended. Status 1's bit 0 comes as the line has ended that
+//   shows line R19 of the VRAM (register 23 is the VRAM's line at the display's top); where register 0's bit 4 is 0, it
+//   goes again at the next line.
+// - The display is drawn 8 dots at a time as the beam reaches them. The planar modes G6 and G7 take the bytes of VRAM in turn from
+//   its two halves, and so do the processor's accesses in them: `vram` is in the order of the chips' addresses.
+// - Colour 0 shows the backdrop (register 7) unless register 8's bit 5 is 1. In G5 even and odd dots have a backdrop of
+//   their own (register 7 bits 3..2 and 1..0). G7's bytes are GGGRRRBB.
+// - Two pages show in turn where register 2's bit 5 (A15) is 1: by the fields (register 9 bit 2), or by the time that
+//   register 13 gives each in tenths of a second.
+// - Sprites are looked up in the line before the one that they are on, after its display: 4 on a line in the modes of the
+//   TMS9918A, 8 in the others, where each line of a sprite has a colour of its own, moves left by 32 dots (bit 7), joins
+//   the colours of the sprite before it by OR (bit 6), or makes no collision (bit 5).
+// - Commands (register 46, with registers 32 to 45): a step, of a dot or of a byte, each time as many cycles have passed as
+//   MAME's tables give for it, which depend on whether the display and the sprites are shown. A mode's change ends one.
+//
+// Not described: the light pen and the mouse; the colour bus; the expansion RAM; the interlaced picture (both fields are
+// shown on the same lines); that a command's step waits for the display's reads.
+component v9938 {
+  in a: u2;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+  out int: u1;
+  out frame: u1;       // 1 in one tick of each picture, after its last line
+
+  // The bits that registers 0 to 27 keep.
+  const KEPT: u8[28] = [0x7E, 0x7B, 0x7F, 0xFF, 0x3F, 0xFF, 0x3F, 0xFF, 0xFB, 0xBF, 0x07, 0x03, 0xFF, 0xFF, 0x07, 0x0F,
+    0x0F, 0xBF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x00];
+  // The modes, by M5 to M1.
+  const TEXT1: u4 = 0;
+  const MULTI: u4 = 1;
+  const G1: u4 = 2;
+  const G2: u4 = 3;
+  const G3: u4 = 4;
+  const G4: u4 = 5;
+  const G5: u4 = 6;
+  const G6: u4 = 7;
+  const G7: u4 = 8;
+  const TEXT2: u4 = 9;
+  const NONE: u4 = 10;
+  const MODES: u4[32] = [G1, TEXT1, MULTI, NONE, G2, NONE, NONE, NONE, G3, TEXT2, NONE, NONE, G4, NONE, NONE, NONE,
+    G5, NONE, NONE, NONE, G6, NONE, NONE, NONE, NONE, NONE, NONE, NONE, G7, NONE, NONE, NONE];
+  // The commands.
+  const STOP: u4 = 0;
+  const POINT: u4 = 4;
+  const PSET: u4 = 5;
+  const SRCH: u4 = 6;
+  const LINE: u4 = 7;
+  const LMMV: u4 = 8;
+  const LMMM: u4 = 9;
+  const LMCM: u4 = 10;
+  const LMMC: u4 = 11;
+  const HMMV: u4 = 12;
+  const HMMM: u4 = 13;
+  const YMMM: u4 = 14;
+  const HMMC: u4 = 15;
+  // Tenths of a cycle that a step of commands 6 to 15 takes, with the display off, with it on, and the same without
+  // sprites: with 262 lines, and then with 313.
+  const TIMES: u11[80] = [
+    818, 1025, 818, 830,  1063, 1259, 1063, 1161,  873, 1135, 873, 1056,  1160, 1599, 1160, 1172,  873, 1135, 873, 1056,
+    873, 1135, 873, 1056,  439, 549, 439, 531,  818, 1111, 818, 854,  586, 952, 586, 610,  439, 549, 439, 531,
+    696, 854, 696, 684,  904, 1026, 904, 953,  732, 909, 732, 854,  964, 1257, 964, 977,  732, 909, 732, 854,
+    732, 909, 732, 854,  366, 439, 366, 427,  684, 879, 684, 708,  488, 720, 488, 500,  366, 439, 366, 427,
+  ];
+  // The colours that the sprites have in G7, GGGRRRBBB.
+  const SPRITES_G7: u9[16] = [0, 2, 24, 26, 384, 386, 408, 410, 314, 7, 56, 63, 448, 455, 504, 511];
+
+  // The palette at power-on, GGGRRRBBB.
+  const PALETTE: u9[16] = [0x000, 0x000, 0x189, 0x1DB, 0x04F, 0x0D7, 0x069, 0x197, 0x079, 0x0FB, 0x1B1, 0x1B4, 0x109, 0x0B5, 0x16D, 0x1FF];
+
+  mem vram: u8[131072];
+  mem r: u8[48];
+  mem palette: u9[16] = PALETTE;
+  mem picture: u24[132192];  // 544 x 243, half a dot wide each
+
+  reg low: u14;              // the VRAM address's bits 13..0
+  reg first: u8;             // the first byte of a pair of port 1
+  reg paired: u1;
+  reg colour: u8;            // the first byte of a pair of port 2
+  reg coloured: u1;
+  reg ahead: u8;
+
+  // Status.
+  reg vertical: u1;          // 0:7
+  reg many: u1;              // 0:6
+  reg collided: u1;          // 0:5
+  reg number: u5;            // 0:4..0
+  reg horizontal: u1;        // 1:0
+  reg ready: u1;             // 2:7
+  reg outside: u1;           // 2:6
+  reg border: u1;            // 2:4
+  reg field: u1;             // 2:1
+  reg busy: u1;              // 2:0
+  reg hit_x: u9;             // 3 and 4
+  reg hit_y: u10;            // 5 and 6
+  reg given: u8;             // 7
+  reg found: u9;             // 8 and 9
+
+  // The beam.
+  reg hc: u8;
+  reg line: u9;
+  reg start: u9 = 26;        // the line in which the display begins
+  reg y: u9;                 // the display's line
+  reg pal: u1;               // this picture has 313 lines
+  reg cell: u6;              // the 8 dots of the line that are drawn next
+  reg blink: u1;             // the time of the other colours, or of the even page
+  reg blinks: u8;
+
+  // The sprites of the next line: for each dot 1 drawn, 1 a collision's, 1 a first colour (CC = 0), 1 no more colours, and the
+  // colour.
+  mem dots: u8[256];
+  reg fresh: u1 = 1;         // 1: the display has cleared them
+  reg on_line: u4;
+  reg first_colour: u1;
+  reg looking: u1;
+
+  // The command in progress.
+  reg command: u4;
+  reg logic: u4;
+  reg budget: u12;           // tenths of a cycle
+  reg sx: u12;
+  reg sy: u12;
+  reg dx: u12;
+  reg dy: u12;
+  reg nx: u10;
+  reg ny: u10;
+  reg asx: u12;
+  reg adx: u12;
+  reg anx: u10;
+
+  wire mode: u4;
+  wire planar: u1;
+  wire second: u1;           // the page with A15 = 1 is shown, where register 2 lets it
+  wire row: u9;              // the picture's
+  wire address: u17;
+
+  // The place in `vram` of a byte of the planar modes.
+  fn turned(at: u17) -> u17 {
+    return cat(at[0], at[16:1]);
+  }
+
+  fn rgb(c: u9) -> u24 {
+    return cat(c[5:3], c[5:3], c[5:4], c[8:6], c[8:6], c[8:7], c[2:0], c[2:0], c[2:1]);
+  }
+  fn of_byte(c: u8) -> u9 {
+    return cat(c, c[1] & c[0]);
+  }
+
+  // The place of a dot in the bitmap mode s (G4 to G7 are 0 to 3).
+  fn place(s: u2, x: u12, line_: u12) -> u17 {
+    return s == 0 ? cat(line_[9:0], x[7:1]) : s == 1 ? cat(line_[9:0], x[8:2]) : s == 2 ? cat(x[1], line_[8:0], x[8:2]) : cat(x[0], line_[8:0], x[7:1]);
+  }
+  // By how many bits the dot x is from its byte's bit 0.
+  fn shift(s: u2, x: u12) -> u3 {
+    return s == 3 ? 3'd0 : s == 1 ? cat(~x[1:0], 1'b0) : cat(~x[0], 2'b00);
+  }
+  fn dot_mask(s: u2) -> u8 {
+    return s == 3 ? 8'hFF : s == 1 ? 8'h03 : 8'h0F;
+  }
+
+  comb {
+    mode = MODES[cat(r[0][3:1], r[1][3], r[1][4])];
+    planar = mode == G6 || mode == G7;
+    second = !((r[9][2] == 1 && field == 0) || blink == 1);
+    row = pal == 1 ? line - 27 : line;
+    address = cat(r[14][2:0], low);
+    int = (vertical == 1 && r[1][5] == 1) || (horizontal == 1 && r[0][4] == 1);
+    frame = hc == 0 && row == 243;
+    let s: u4 = r[15][3:0];
+    let beside: u1 = hc < 10 || hc >= 180;
+    let status: u8 = s == 0 ? cat(vertical, many, collided, number) : s == 1 ? cat(7'd0, horizontal)
+      : s == 2 ? cat(ready, outside, beside, border, 2'b11, field, busy) : s == 3 ? hit_x[7:0] : s == 4 ? cat(7'h7F, hit_x[8])
+      : s == 5 ? hit_y[7:0] : s == 6 ? cat(6'h3F, hit_y[9:8]) : s == 7 ? given : s == 8 ? found[7:0] : s == 9 ? cat(7'h7F, found[8]) : 8'hFF;
+    dout = a == 0 ? ahead : a == 1 ? status : 8'hFF;
+  }
+
+  // ----- the processor's accesses -----
+
+  proc next_address() {
+    low = low + 1;
+    if low == 0 && r[0][3:2] != 0 {
+      r[14] = cat(5'd0, r[14][2:0] + 3'd1);
+    }
+  }
+  proc read_ahead() {
+    ahead = r[45][6] == 1 ? 8'hFF : vram[planar == 1 ? turned(address) : address];
+    next_address();
+  }
+
+  proc set(n: u6, v_: u8) {
+    if n > 46 {
+      return;
+    }
+    let was: u4 = MODES[cat(r[0][3:1], r[1][3], r[1][4])];
+    let v: u8 = n < 28 ? v_ & KEPT[n[4:0]] : v_;
+    r[n] = v;
+    if n < 2 && MODES[cat(r[0][3:1], r[1][3], r[1][4])] != was {
+      busy = 0;
+    }
+    if n == 16 {
+      coloured = 0;
+    }
+    if n == 44 {
+      ready = 0;
+      given = v;
+    }
+    if n == 46 {
+      begin(v);
+    }
+  }
+
+  proc access() {
+    if rd == 1 {
+      if a < 2 {
+        paired = 0;
+      }
+      if a == 0 {
+        read_ahead();
+      } else if a == 1 {
+        if r[15] == 0 {
+          vertical = 0;
+          many = 0;
+          collided = 0;
+        } else if r[15] == 1 {
+          horizontal = 0;
+        } else if r[15] == 5 {
+          hit_x = 0;
+          hit_y = 0;
+        } else if r[15] == 7 {
+          ready = 0;
+        }
+      }
+    }
+    if wr == 1 {
+      if a == 0 {
+        paired = 0;
+        if r[45][6] == 0 {
+          vram[planar == 1 ? turned(address) : address] = din;
+        }
+        next_address();
+      } else if a == 1 {
+        paired = !paired;
+        if paired == 1 {
+          first = din;
+        } else if din[7] == 0 {
+          low = cat(din[5:0], first);
+          if din[6] == 0 {
+            ahead = r[45][6] == 1 ? 8'hFF : vram[planar == 1 ? turned(cat(r[14][2:0], low)) : cat(r[14][2:0], low)];
+            next_address();
+          }
+        } else if din[6] == 0 {
+          set(din[5:0], first);
+        }
+      } else if a == 2 {
+        coloured = !coloured;
+        if coloured == 1 {
+          colour = din;
+        } else {
+          palette[r[16][3:0]] = cat(din[2:0], colour[6:4], colour[2:0]);
+          r[16] = cat(4'd0, r[16][3:0] + 4'd1);
+        }
+      } else {
+        let n: u6 = r[17][5:0];
+        if r[17][7] == 0 {
+          r[17] = cat(2'b00, n + 6'd1);
+        }
+        if n != 17 {
+          set(n, din);
+        }
+      }
+    }
+  }
+
+  // ----- the commands -----
+
+  // The dot x, y.
+  fn dot(byte: u8, s: u2, x: u12) -> u8 {
+    return (byte >> shift(s, x)) & dot_mask(s);
+  }
+  proc draw_dot(x: u12, line_: u12, c: u8, op: u4) {
+    let s: u2 = (mode - G4)[1:0];
+    let at: u17 = place(s, x, line_);
+    let new: u8 = c << shift(s, x);
+    let others: u8 = ~(dot_mask(s) << shift(s, x));
+    let was: u8 = vram[at];
+    if op[3] == 0 || new != 0 {
+      vram[at] = op[2:0] == 0 ? (was & others) | new : op[2:0] == 1 ? was & (new | others) : op[2:0] == 2 ? was | new
+        : op[2:0] == 3 ? was ^ new : op[2:0] == 4 ? (was & others) | ~(new | others) : was;
+    }
+  }
+
+  proc begin(v: u8) {
+    if mode < G4 || mode > G7 {
+      return;
+    }
+    let s: u2 = (mode - G4)[1:0];
+    let c: u4 = v[7:4];
+    let bytes: u1 = c[3:2] == 3;
+    if c == 0 {
+      busy = 0;
+      return;
+    }
+    if c < 4 {
+      return;
+    }
+    if bytes == 0 {
+      r[44] = r[44] & dot_mask(s);
+      given = r[44];
+    }
+    let x0: u12 = zext(cat(r[32 + 1][0], r[32]), 12);
+    let y0: u12 = zext(cat(r[34 + 1][1:0], r[34]), 12);
+    let x1: u12 = zext(cat(r[36 + 1][0], r[36]), 12);
+    let y1: u12 = zext(cat(r[38 + 1][1:0], r[38]), 12);
+    let n: u10 = cat(r[41][1:0], r[40]);
+    if c == POINT {
+      busy = 0;
+      r[44] = dot(vram[place(s, x0, y0)], s, x0);
+      given = r[44];
+      return;
+    }
+    if c == PSET {
+      busy = 0;
+      draw_dot(x1, y1, r[44], v[3:0]);
+      return;
+    }
+    command = c;
+    logic = v[3:0];
+    busy = 1;
+    budget = 0;
+    sx = x0;
+    sy = y0;
+    dx = x1;
+    dy = y1;
+    nx = bytes == 0 || s == 3 ? n : s == 1 ? n >> 2 : n >> 1;
+    anx = nx;
+    ny = cat(r[43][1:0], r[42]);
+    asx = c != LINE ? x0 : n == 0 ? 12'hFFF : zext((n - 1) >> 1, 12);
+    adx = c != LINE ? x1 : 12'd0;
+  }
+
+  // The command ends, and leaves its place in the registers.
+  proc ended() {
+    busy = 0;
+    if command == SRCH {
+      found = sx[8:0];
+      return;
+    }
+    r[38] = dy[7:0];
+    r[39] = zext(dy[9:8], 8);
+    if command != LINE {
+      r[42] = ny[7:0];
+      r[43] = zext(ny[9:8], 8);
+    }
+    if command == LMMM || command == LMCM || command == HMMM || command == YMMM {
+      r[34] = sy[7:0];
+      r[35] = zext(sy[9:8], 8);
+    }
+  }
+
+  proc step() {
+    let s: u2 = (mode - G4)[1:0];
+    let wide: u1 = s == 1 || s == 2;
+    let up: u12 = r[45][3] == 1 ? 12'hFFF : 12'd1;
+    let stride: u12 = command[3:2] != 3 || s == 3 ? 12'd1 : s == 1 ? 12'd4 : 12'd2;
+    let right: u12 = r[45][2] == 1 ? 0 - stride : stride;
+    if command == SRCH {
+      let is: u1 = dot(vram[place(s, sx, sy)], s, sx) == r[44];
+      if is != r[45][1] {
+        border = 1;
+        ended();
+        return;
+      }
+      sx = sx + right;
+      if (wide == 1 ? sx[9] : sx[8]) == 1 {
+        border = 0;
+        ended();
+      }
+      return;
+    }
+    if command == LINE {
+      draw_dot(dx, dy, r[44], logic);
+      asx = asx - zext(ny, 12);
+      let turns: u1 = asx[11];
+      if turns == 1 {
+        asx = asx + zext(nx, 12);
+      }
+      asx = zext(asx[9:0], 12);
+      if r[45][0] == 0 || turns == 1 {
+        dx = dx + right;
+      }
+      if r[45][0] == 1 || turns == 1 {
+        dy = dy + up;
+      }
+      adx = adx + 1;
+      if adx == zext(nx, 12) + 1 || (wide == 1 ? dx[9] : dx[8]) == 1 {
+        ended();
+      }
+      return;
+    }
+    if command == LMMV {
+      draw_dot(adx, dy, r[44], logic);
+    } else if command == LMMM {
+      draw_dot(adx, dy, dot(vram[place(s, asx, sy)], s, asx), logic);
+    } else if command == LMCM {
+      r[44] = dot(vram[place(s, asx, sy)], s, asx);
+      given = r[44];
+    } else if command == LMMC {
+      r[44] = r[44] & dot_mask(s);
+      given = r[44];
+      draw_dot(adx, dy, r[44], logic);
+    } else {
+      vram[place(s, adx, dy)] = command == HMMM ? vram[place(s, asx, sy)] : command == YMMM ? vram[place(s, adx, sy)] : r[44];
+    }
+    if command == LMCM || command == LMMC || command == HMMC {
+      ready = 1;
+    }
+    // The next dot of the line, or the next line.
+    let from: u1 = command == LMMM || command == LMCM || command == HMMM;
+    let to: u1 = command != LMCM;
+    asx = from == 1 ? asx + right : asx;
+    adx = to == 1 ? adx + right : adx;
+    anx = anx - 1;
+    if (anx == 0 && command != YMMM) || (from == 1 && (wide == 1 ? asx[9] : asx[8]) == 1) || (to == 1 && (wide == 1 ? adx[9] : adx[8]) == 1) {
+      let reads: u1 = from == 1 || command == YMMM;
+      ny = ny - 1;
+      sy = reads == 1 ? sy + up : sy;
+      dy = to == 1 ? dy + up : dy;
+      if ny == 0 || (reads == 1 && sy == 0xFFF) || (to == 1 && dy == 0xFFF) {
+        ended();
+        return;
+      }
+      asx = sx;
+      adx = dx;
+      anx = nx;
+    }
+  }
+
+  // ----- the sprites -----
+
+  proc sprite(n: u5, at_line: u9) {
+    let two: u1 = mode >= G3 && mode <= G7;
+    let table: u17 = two == 1 ? cat(r[11][1:0], r[5][7:2], 9'd0) : cat(r[11][1:0], r[5], 7'd0);
+    let entry: u17 = table + zext(n, 17) * 4;
+    let top: u8 = vram[planar == 1 ? turned(entry) : entry];
+    if top == (two == 1 ? 8'd216 : 8'd208) {
+      looking = 0;
+      if many == 0 {
+        number = n;
+      }
+      return;
+    }
+    let deep: u8 = at_line[7:0] + r[23] - top - 1;
+    let size: u8 = (r[1][1] == 1 ? 8'd16 : 8'd8) << r[1][0];
+    if deep < size {
+      if on_line == (two == 1 ? 4'd8 : 4'd4) {
+        looking = 0;
+        if many == 0 {
+          many = 1;
+          number = n;
+        }
+        return;
+      }
+      on_line = on_line + 1;
+      let in_it: u4 = (deep >> r[1][0])[3:0];
+      let attributes: u17 = two == 1 ? cat(r[11][1:0], r[5][7:3], 10'd0) + zext(cat(n & cat(r[5][1:0], 3'b111), in_it), 17) : entry + 3;
+      let c: u8 = vram[planar == 1 ? turned(attributes) : attributes];
+      if two == 1 && c[6] == 0 {
+        first_colour = 1;
+      }
+      if two == 0 || first_colour == 1 {
+        let name: u8 = vram[planar == 1 ? turned(entry + 2) : entry + 2];
+        let shape: u17 = cat(r[6][5:0], r[1][1] == 1 ? cat(name[7:2], 2'b00) : name, 3'd0) + zext(in_it, 17);
+        let left: u8 = vram[planar == 1 ? turned(shape) : shape];
+        let rest: u8 = r[1][1] == 1 ? vram[planar == 1 ? turned(shape + 16) : shape + 16] : 8'd0;
+        let bits: u16 = cat(left, rest);
+        let x: u10 = zext(vram[planar == 1 ? turned(entry + 1) : entry + 1], 10) - (c[7] == 1 ? 10'd32 : 10'd0);
+        for k: u6 in 0..32 {
+          if zext(k, 8) < size {
+            let px: u10 = x + zext(k, 10);
+            let on: u1 = (bits >> (15 - (r[1][0] == 1 ? k[4:1] : k[3:0])))[0];
+            if px < 256 {
+              var d: u8 = dots[px[7:0]];
+              if two == 0 {
+                if on == 1 {
+                  if d[6] == 1 {
+                    collide(px[7:0], at_line);
+                  }
+                  if d[7] == 0 {
+                    d = cat((c[3:0] != 0 || r[8][5] == 1), 3'b100, c[3:0]);
+                  }
+                }
+              } else {
+                if on == 1 && d[4] == 0 {
+                  if c[3:0] != 0 || r[8][5] == 1 {
+                    if c[6] == 1 {
+                      d = d | cat(4'b1000, c[3:0]);
+                    } else if d[5] == 1 {
+                      d = d | 8'b10010000;
+                    } else {
+                      d = d | cat(4'b1010, c[3:0]);
+                    }
+                  }
+                } else if c[6] == 0 && d[5] == 1 {
+                  d = d | 8'b00010000;
+                }
+                if on == 1 && c[6:5] == 0 {
+                  if d[6] == 1 {
+                    collide(px[7:0], at_line);
+                  }
+                  d = d | 8'b01000000;
+                }
+              }
+              dots[px[7:0]] = d;
+            }
+          }
+        }
+      }
+    }
+    if n == 31 {
+      looking = 0;
+      if many == 0 {
+        number = 31;
+      }
+    }
+  }
+
+  // The first collision's place, 12 dots right of and 8 lines below its own.
+  proc collide(x: u8, at_line: u9) {
+    if collided == 0 {
+      hit_x = zext(x, 9) + 12;
+      hit_y = zext(at_line, 10) + 8;
+    }
+    collided = 1;
+  }
+
+  // ----- the picture -----
+
+  proc put(x: u10, c: u9) {
+    if row < 243 && x < 544 {
+      picture[zext(row, 18) * 544 + zext(x, 18)] = rgb(c);
+    }
+  }
+  // The colour of number c, where 0 shows the backdrop.
+  fn number_of(c: u4, backdrop: u4, solid: u1) -> u4 {
+    return c == 0 && solid == 0 ? backdrop : c;
+  }
+
+  // The border at x.
+  proc edge(x: u10) {
+    put(x, mode == G7 ? of_byte(r[7]) : palette[mode == G5 ? zext(x[0] == 1 ? r[7][1:0] : r[7][3:2], 4) : r[7][3:0]]);
+  }
+
+  // The 8 dots `cell` of the line, or in the text modes 6, from x on.
+  proc draw(x: u10) {
+    let v: u8 = y[7:0] + r[23];
+    let back: u4 = r[7][3:0];
+    let solid: u1 = r[8][5];
+    let c5: u5 = cell[4:0];
+    if mode == TEXT1 || mode == TEXT2 {
+      let double: u1 = mode == TEXT2;
+      for half: u2 in 0..2 {
+        if half == 0 || double == 1 {
+          let column: u7 = double == 1 ? cat(cell, half[0]) : zext(cell, 7);
+          let name: u12 = zext(v[7:3], 12) * (double == 1 ? 12'd80 : 12'd40) + zext(column, 12);
+          let at: u17 = double == 1 ? cat(r[2][6:2], cat(r[2][1:0], 10'h3FF) & name) : cat(r[2][6:0], name[9:0]);
+          let shape: u8 = vram[cat(r[4][5:0], vram[at], v[2:0])];
+          let other: u8 = vram[cat(r[10][2:0], r[3][7:3], 9'd0) + zext(cat(r[3][2:0], 6'h3F) & name[11:3], 17)];
+          let blinking: u1 = double == 1 && blink == 1 && (other >> (7 - name[2:0]))[0] == 1;
+          let pair: u8 = blinking == 1 ? r[12] : r[7];
+          for k: u4 in 0..12 {
+            if double == 0 || k < 6 {
+              let bit: u3 = 7 - (double == 1 ? k[2:0] : k[3:1]);
+              let c: u4 = (shape >> bit)[0] == 1 ? pair[7:4] : pair[3:0];
+              put(x + zext(half, 10) * 6 + zext(k, 10), palette[number_of(c, back, solid)]);
+            }
+          }
+        }
+      }
+      return;
+    }
+    // Two bytes of the pattern modes and of G4, four of the wide modes, eight of G7.
+    let page: u1 = r[2][5] == 1 && second == 1;
+    let bitmap: u8 = v & cat(r[2][4:0], 3'b111);
+    var shape: u8 = 0;
+    var pair: u8 = 0;
+    if mode == G1 || mode == MULTI || mode == G2 || mode == G3 {
+      let name: u8 = vram[cat(r[2][6:0], v[7:3], c5)];
+      if mode == G1 {
+        shape = vram[cat(r[4][5:0], name, v[2:0])];
+        pair = vram[cat(r[10][2:0], r[3], 6'd0) + zext(name[7:3], 17)];
+      } else if mode == MULTI {
+        shape = 0xF0;
+        pair = vram[cat(r[4][5:0], name, v[4:2])];
+      } else {
+        let full: u10 = cat(v[7:6], name);
+        shape = vram[cat(r[4][5:2], full & cat(r[4][1:0], 8'hFF), v[2:0])];
+        pair = vram[cat(r[10][2:0], r[3][7], full & cat(r[3][6:0], 3'b111), v[2:0])];
+      }
+    }
+    for k: u4 in 0..8 {
+      let d: u8 = dots[cat(c5, k[2:0])];
+      let left: u10 = x + zext(k, 10) * 2;
+      var one: u9 = 0;
+      var two: u9 = 0;
+      if mode == G7 {
+        let byte: u8 = vram[cat(k[0], page, bitmap, c5, k[2:1])];
+        one = d[7] == 1 ? SPRITES_G7[d[3:0]] : of_byte(byte == 0 && solid == 0 ? r[7] : byte);
+        two = one;
+      } else if mode == G5 {
+        let byte: u8 = vram[cat(r[2][6], page, bitmap, c5, k[2:1])];
+        let four: u4 = k[0] == 0 ? byte[7:4] : byte[3:0];
+        let pens: u4 = d[7] == 1 ? d[3:0] : four;
+        let even: u2 = pens[3:2] == 0 && solid == 0 && d[7] == 0 ? r[7][3:2] : pens[3:2];
+        let odd: u2 = pens[1:0] == 0 && solid == 0 && d[7] == 0 ? r[7][1:0] : pens[1:0];
+        one = palette[zext(even, 4)];
+        two = palette[zext(odd, 4)];
+      } else if mode == G6 {
+        let byte: u8 = vram[cat(k[0], page, bitmap, c5, k[2:1])];
+        one = palette[number_of(d[7] == 1 ? d[3:0] : byte[7:4], back, solid)];
+        two = palette[number_of(d[7] == 1 ? d[3:0] : byte[3:0], back, solid)];
+      } else {
+        var c: u4 = back;
+        if mode == G4 {
+          let byte: u8 = vram[cat(r[2][6], page, bitmap, c5, k[2:1])];
+          c = k[0] == 0 ? byte[7:4] : byte[3:0];
+        } else if mode != NONE {
+          c = (shape >> (7 - k[2:0]))[0] == 1 ? pair[7:4] : pair[3:0];
+        }
+        one = palette[number_of(d[7] == 1 ? d[3:0] : c, back, solid)];
+        two = one;
+      }
+      put(left, one);
+      put(left + 1, two);
+      dots[cat(c5, k[2:0])] = 0;
+    }
+  }
+
+  tick {
+    if rd == 1 || wr == 1 {
+      access();
+    }
+
+    // The command's next step.
+    if busy == 1 {
+      if mode < G4 || mode > G7 {
+        busy = 0;
+      } else {
+        let time: u12 = zext(TIMES[(r[9][1] == 1 ? 7'd40 : 7'd0) + cat(1'b0, command - SRCH, r[8][1], r[1][6])], 12);
+        if budget < time {
+          budget = budget + 60;
+        }
+        if budget >= time && !(ready == 1 && (command == LMCM || command == LMMC || command == HMMC)) {
+          budget = budget - time;
+          step();
+        }
+      }
+    }
+
+    let text: u1 = mode == TEXT1 || mode == TEXT2 || mode == NONE;
+    let nudge: u4 = 8 - r[18][3:0];        // the dots of the border at the left, less 1
+    let from: u10 = cat(5'd0, zext(nudge - 1, 5) + 5'd1, 1'b0)[9:0];
+    let off: u1 = r[1][6] == 0 || outside == 1;
+
+    if hc == 0 {
+      // A line begins.
+      cell = 0;
+      let of: u8 = y[7:0] + r[23];
+      if y < (pal == 1 ? 9'd256 : r[9][7] == 1 ? 9'd235 : 9'd245) && of == r[19] {
+        horizontal = 1;
+      } else if r[0][4] == 0 {
+        horizontal = 0;
+      }
+      y = line - start;
+      if line == start {
+        outside = 0;
+      }
+      if line == start + (r[9][7] == 1 ? 9'd212 : 9'd192) {
+        outside = 1;
+        vertical = 1;
+      }
+      if line == (pal == 1 ? 9'd297 : 9'd246) {
+        field = !field;
+        if r[13][7:4] == 0 {
+          blink = 0;
+        } else if r[13][3:0] == 0 {
+          blink = 1;
+        } else {
+          if blinks != 0 {
+            blinks = blinks - 1;
+          }
+          if blinks == 0 {
+            blink = !blink;
+            blinks = zext(blink == 1 ? r[13][7:4] : r[13][3:0], 8) * 10;
+          }
+        }
+      }
+      for k: u6 in 0..32 {
+        if zext(k, 10) < from {
+          edge(zext(k, 10));
+        }
+      }
+    } else if hc >= 10 {
+      if text == 1 && mode != NONE && off == 0 {
+        // 40 cells of 6 dots, each 4 ticks, and 8 dots of the border before and after them.
+        if hc < 15 && cell == 0 {
+          if hc == 14 {
+            for k: u5 in 0..16 {
+              edge(from + zext(k, 10));
+              edge(from + 496 + zext(k, 10));
+            }
+          }
+        }
+        if hc >= 15 && cell < 40 && (hc - 15)[1:0] == 0 {
+          draw(from + 16 + zext(cell, 10) * 12);
+          cell = cell + 1;
+        }
+      } else if cell < 32 && zext(hc, 11) * 6 >= 56 + zext(cell, 11) * 32 {
+        let x: u10 = from + zext(cell, 10) * 16;
+        if off == 1 {
+          for k: u5 in 0..16 {
+            edge(x + zext(k, 10));
+          }
+          for k: u4 in 0..8 {
+            dots[cat(cell[4:0], k[2:0])] = 0;
+          }
+        } else {
+          draw(x);
+        }
+        cell = cell + 1;
+      }
+    }
+    if hc == 182 {
+      for k: u6 in 0..32 {
+        edge(from + 512 + zext(k, 10));
+      }
+    }
+
+    // The sprites of the next line.
+    if hc == 189 {
+      if cell != 32 || text == 1 {
+        fresh = 0;
+      }
+      let next: u9 = line + 1 - start;
+      looking = text == 0 && r[8][1] == 0 && r[1][6] == 1 && next < (r[9][7] == 1 ? 9'd212 : 9'd192);
+      on_line = 0;
+      first_colour = 0;
+      if fresh == 0 && looking == 1 {
+        for k: u9 in 0..256 {
+          dots[k[7:0]] = 0;
+        }
+        fresh = 1;
+      }
+    }
+    if hc >= 190 && hc < 222 && looking == 1 {
+      sprite((hc - 190)[4:0], line + 1 - start);
+    }
+
+    hc = hc + 1;
+    if hc == 228 {
+      hc = 0;
+      line = line + 1;
+      if line == (pal == 1 ? 9'd313 : 9'd262) {
+        line = 0;
+        pal = r[9][1];
+        start = (pal == 1 ? (r[9][7] == 1 ? 9'd43 : 9'd53) : r[9][7] == 1 ? 9'd16 : 9'd26) - zext(r[18][7:4], 9) + (r[18][7] == 1 ? 9'd16 : 9'd0);
+      }
+    }
+  }
+}

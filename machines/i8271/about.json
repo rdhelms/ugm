@@ -1,0 +1,34 @@
+{
+  "machine": "i8271",
+  "name": "Intel 8271 floppy disk controller",
+  "summary": "Intel's single-density floppy disk controller of 1977, which moves the head by itself, finds sectors and reads, writes and formats them. The BBC Micro's disk interface has one.",
+  "partOf": [
+    "BBC Micro"
+  ],
+  "parts": {
+    "i8271": {
+      "name": "8271",
+      "about": "Takes commands, moves the drives' heads, looks for sectors among the bytes that pass under the head, and asks for each byte that it moves.",
+      "members": {
+        "track": "Track of each drive's head"
+      }
+    },
+    "sector_drive": {
+      "name": "Disk drive",
+      "about": "Turns the disk of a plain image (.ssd or .dsd), and makes the bytes of its tracks around the image's sectors.",
+      "members": {
+        "disk": "The disk's image"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's i8271.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/i8271.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Carl,Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}
