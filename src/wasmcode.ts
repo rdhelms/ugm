@@ -16,16 +16,18 @@ function uleb(out: number[], v: number): void {
   } while (v);
 }
 
-function sleb(out: number[], v: bigint): void {
-  if (v >= -0x40000000n && v < 0x40000000n) { // (numbers are faster)
-    let n = Number(v);
-    for (;;) {
-      const b = n & 0x7f;
-      n >>= 7;
-      if ((n === 0 && (b & 0x40) === 0) || (n === -1 && (b & 0x40) !== 0)) { out.push(b); return; }
-      out.push(b | 0x80);
-    }
+// (Numbers are faster than bigints.)
+function sleb32(out: number[], n: number): void {
+  for (;;) {
+    const b = n & 0x7f;
+    n >>= 7;
+    if ((n === 0 && (b & 0x40) === 0) || (n === -1 && (b & 0x40) !== 0)) { out.push(b); return; }
+    out.push(b | 0x80);
   }
+}
+
+function sleb(out: number[], v: bigint): void {
+  if (v >= -0x80000000n && v < 0x80000000n) { sleb32(out, Number(v)); return; }
   for (;;) {
     const b = Number(v & 0x7fn);
     v >>= 7n;
@@ -93,9 +95,12 @@ export class Body {
     return typesOf(k).map((t) => this.local(t));
   }
 
-  op(...b: number[]): void { this.code.push(...b); }
-  i32(v: bigint | number): void { this.code.push(0x41); sleb(this.code, s32(BigInt(v))); }
-  i64(v: bigint | number): void { this.code.push(0x42); sleb(this.code, s64(BigInt(v))); }
+  op(...b: number[]): void { for (let i = 0; i < b.length; i++) this.code.push(b[i]); }
+  i32(v: bigint | number): void { this.code.push(0x41); sleb32(this.code, typeof v === 'number' ? v | 0 : Number(s32(v))); }
+  i64(v: bigint | number): void {
+    this.code.push(0x42);
+    if (typeof v === 'number' && v === (v | 0)) sleb32(this.code, v); else sleb(this.code, s64(BigInt(v)));
+  }
   get(i: number): void { this.code.push(0x20); uleb(this.code, i); }
   set(i: number): void { this.code.push(0x21); uleb(this.code, i); }
   tee(i: number): void { this.code.push(0x22); uleb(this.code, i); }

@@ -1876,7 +1876,18 @@ class Paths {
     this.words = new Uint32Array(ex.memory.buffer);
     this.counts = new Int32Array(ex.memory.buffer);
     this.keys = new BigUint64Array(ex.memory.buffer);
-    this.from = { reg: (i) => m.regValue(i), mem: (i, k) => m.memValue(i, k), sig: (i) => m.signalValue(i) };
+    const { regs, mems } = host.design;
+    const bytes = new Uint8Array(ex.memory.buffer);
+    const halves = new Uint16Array(ex.memory.buffer);
+    this.from = {
+      reg: (i) => (regs[i].width <= 32 ? this.words[host.regAt[i] / 4] : m.regValue(i)),
+      mem: (i, k) => {
+        const w = mems[i].width;
+        const at = host.memAt[i];
+        return w <= 8 ? bytes[at + k] : w <= 16 ? halves[at / 2 + k] : w <= 32 ? this.words[at / 4 + k] : m.memValue(i, k);
+      },
+      sig: (i) => m.signalValue(i),
+    };
   }
 
   get count(): number { return this.made - 1; }
