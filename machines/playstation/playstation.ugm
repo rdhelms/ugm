@@ -278,8 +278,8 @@ component playstation_board(CLOCKS: u8 = 8, PAL: u1 = 0) {
   }
   fn on_port() -> u1 { return !(a[28:12] == 0x1F801) || to_drive || to_spu; }
 
-  // Whether time a comes before time b, also when the count has begun again from 0 between them.
-  fn precedes(a: u32, b: u32) -> u1 { return (a - b)[31]; }
+  // Whether time `one` comes before time `other`, also when the count has begun again from 0 between them.
+  fn precedes(one: u32, other: u32) -> u1 { return (one - other)[31]; }
   // The clocks of an access of a device.
   fn time_of(is_write: u1) -> u8 {
     let port = port_of();
