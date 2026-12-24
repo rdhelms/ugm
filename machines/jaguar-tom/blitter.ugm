@@ -16,10 +16,11 @@
 // Sources: Atari's Software Reference Manual for Tom and Jerry (version 10, 1995), as github.com/asterick/jag-docs has
 // it, and its successor's (the Midsummer manual, revision 6); and MAME's Jaguar blitter (jagblit.ipp, BSD-3-Clause, by
 // Aaron Giles) for what they leave open: the mask is applied to A2's pointer when it moves, the comparator inhibits where
-// the data are equal, and a source's pixel that is smaller than the destination's has 0 above it. Where MAME differs from the manual, the manual is followed: the pitch multiplies the whole
-// address, clipping looks at A1 also when it is the source, a sum of source and destination takes the source as signed
-// offsets, inhibited pixels of a phrase are written with the destination register, the Z of a shaded polygon is
-// computed, and all pixels of a phrase are shaded on, also those outside the line.
+// the data are equal, and a source's pixel that is smaller than the destination's has 0 above it. Where MAME differs from
+// the manual, the manual is followed: the pitch multiplies the whole address, clipping looks at A1 also when it is the
+// source, a sum of source and destination takes the source as signed offsets, inhibited pixels of a phrase are written
+// with the destination register, the Z of a shaded polygon is computed, and all pixels of a phrase are shaded on, also
+// those outside the line.
 // Evidence: the claims in claims.json; the clocks, the bit comparator and the computed Z have none but the manual.
 //
 // Not settled by these sources: which bits the bit comparator takes. Here it is the pixel itself when the source has 1
