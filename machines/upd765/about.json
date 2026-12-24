@@ -1,11 +1,12 @@
 {
   "machine": "upd765",
   "name": "NEC uPD765 floppy disk controller",
-  "summary": "The floppy disk controller of 1978 that the IBM PC's diskette adapter is built on, here with its two double-density drives.",
+  "summary": "The floppy disk controller of 1978 of the IBM PC's diskette adapter, here with its two double-density drives, and the controller by itself with a drive for DSK images, as in the Amstrad CPC.",
   "partOf": [
     "IBM PC (5150)",
     "IBM PC XT",
-    "PC compatibles"
+    "PC compatibles",
+    "Amstrad CPC"
   ],
   "parts": {
     "upd765": {
@@ -16,6 +17,30 @@
         "disk1": "Drive B",
         "pcn": "Cylinders of the heads"
       }
+    },
+    "upd765a": {
+      "name": "uPD765A",
+      "about": "The controller by itself, for any computer: it takes commands, looks for sectors among the bytes that pass under the head, and moves them with DMA or without.",
+      "members": {
+        "pcn": "Cylinders of the heads"
+      }
+    },
+    "disk_drive": {
+      "name": "Disk drive",
+      "about": "Turns the disk of a DSK image, as the Amstrad CPC's programs come in, and reads, writes and formats its tracks.",
+      "members": {
+        "disk": "The disk's image"
+      }
     }
-  }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's upd765.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/upd765.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
 }

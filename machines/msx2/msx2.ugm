@@ -1,0 +1,152 @@
+// An MSX2 computer (NTSC, or PAL where its software asks for it): the MSX (machines/msx) with a V9938 (machines/v9938) in place of its video chip, 512 KiB of
+// RAM behind a memory mapper, and a clock that a battery keeps (machines/rp5c01).
+//
+// Sources: the MSX2 Technical Handbook (ASCII, 1987) as the MSX Resource Center's wiki and the MSX Assembly Page
+// (map.grauw.nl) give it, and C-BIOS's machine of the same slots. Where they leave a choice open, derived from MAME's msx.cpp
+// (BSD-3-Clause, revision mame0270); see about.json derivedFrom. What it shares with the MSX is said in machines/msx/msx.ugm;
+// what differs:
+//
+// - Slots: slot 0 the firmware (its main ROM at 0x0000-0x7FFF, and at 0x8000-0xBFFF where C-BIOS keeps its logo ROM), slot 1 a cartridge, slot 2
+//   empty, slot 3 expanded: secondary slot 0 the firmware's sub ROM at 0x0000-0x3FFF, secondary slot 2 the RAM.
+// - The memory mapper: port 0xFC + n chooses which of the RAM's 32 parts of 16 KiB page n shows (bits 4..0; a read gives 1 in
+//   the others).
+// - Ports 0x98-0x9B are the V9938's four. Port 0xB4 (write only) chooses the clock's register, and port 0xB5 reads and writes it
+//   (bits 3..0; a read gives 1 in the others).
+//
+// Not described: what the MSX lacks here too; the disk drive.
+component msx2(MAPPER: u3 = 0) {
+  in keys: u88;       // 1: held
+  in joy1: u6;        // 1: held. Bits 0..5 up, down, left, right, trigger A, trigger B
+  in joy2: u6;
+  in now: u40;        // the local time, in seconds from 1970
+
+  inst cpu: z80;
+  inst vdp: v9938;
+  inst psg: ay38910;
+  inst ppi: i8255;
+  inst clock_chip: rp5c01;
+  inst slots: msx_slots(EXPANDED = 8);
+  inst cart: msx_cartridge(MAPPER = MAPPER);
+  mem firmware: u8[32768];   // slot 0, 0x0000-0x7FFF
+  mem logo: u8[16384];       // slot 0, 0x8000-0xBFFF
+  mem extension: u8[16384];  // slot 3-0, 0x0000-0x3FFF
+  mem ram: u8[524288];
+  mem part: u5[4];           // of the RAM, that each page shows
+
+  reg half: u1;       // the sound generator's clock: every other tick
+  reg waited: u1;     // the M1 cycle has had its wait
+  reg clock_register: u4;
+  reg crystal: u22;   // the clock chip's cycles, in 1 / 3 579 545
+  wire beside: u16;
+  wire ram_at: u19;
+
+  host clock main(ticks = 3579545);
+  host video screen(memory = vdp.picture, width = 544, height = 243, frame = vdp.frame, pixel_shape = [4, 7]);
+  host audio sound(samples = 3579545, seconds = 16, strobe = psg.strobe, channels = [psg.level]);
+  host audio more(samples = 3579545, seconds = 16, strobe = psg.strobe, channels = [beside]);
+  host media firmware(memory = firmware);
+  host media logo(memory = logo, optional = 1);
+  host media extension(memory = extension);
+  host media cartridge(memory = cart.rom, length = cart.length, optional = 1);
+  host save battery(memory = cart.sram);
+  host save clock_memory(memory = clock_chip.ram);
+  host time clock(input = now);
+  host keyboard typing(input = keys, chars = msx.KEYMAP);
+  host pad joystick1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["A", "B"]);
+  host pad joystick2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["A", "B"]);
+
+  // The keys held in a row of the keyboard.
+  fn held(row: u4) -> u8 {
+    match row {
+      0 => { return keys[7:0]; }
+      1 => { return keys[15:8]; }
+      2 => { return keys[23:16]; }
+      3 => { return keys[31:24]; }
+      4 => { return keys[39:32]; }
+      5 => { return keys[47:40]; }
+      6 => { return keys[55:48]; }
+      7 => { return keys[63:56]; }
+      8 => { return keys[71:64]; }
+      9 => { return keys[79:72]; }
+      10 => { return keys[87:80]; }
+      _ => { return 0; }
+    }
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
+    let port: u8 = a[7:0];
+
+    vdp.a = a[1:0];
+    vdp.rd = io && cpu.rd && port[7:2] == 0x26;
+    vdp.wr = io && cpu.wr && port[7:2] == 0x26;
+    vdp.din = cpu.data;
+
+    psg.clock = half;
+    psg.latch = io && cpu.wr && port == 0xA0;
+    psg.wr = io && cpu.wr && port == 0xA1;
+    psg.din = cpu.data;
+    let joy: u6 = psg.pb[6] == 0 ? joy1 : joy2;
+    psg.pa_in = cat(2'b11, ~joy);
+    psg.pb_in = 0xFF;
+
+    ppi.a = port[1:0];
+    ppi.rd = io && cpu.rd && port[7:2] == 0x2A;
+    ppi.wr = io && cpu.wr && port[7:2] == 0x2A;
+    ppi.din = cpu.data;
+    ppi.pa_in = 0xFF;
+    ppi.pb_in = ~held(ppi.pc[3:0]);
+    ppi.pc_in = 0xFF;
+
+    clock_chip.a = clock_register;
+    clock_chip.rd = io && cpu.rd && port == 0xB5;
+    clock_chip.wr = io && cpu.wr && port == 0xB5;
+    clock_chip.din = cpu.data[3:0];
+    clock_chip.osc = crystal >= 3579545 - 32768;
+    clock_chip.now = now;
+
+    slots.addr = a;
+    slots.primary = ppi.pa_oe == 1 ? ppi.pa : 8'h00;
+    slots.wr = cpu.mreq == 1 && cpu.wr == 1;
+    slots.din = cpu.data;
+
+    cpu.int = vdp.int;
+    cpu.nmi = 0;
+    cpu.clock_enable = !((cpu.cycle_kind == z80.FETCH || cpu.cycle_kind == z80.IACK) && cpu.cycle_tstate == 1 && waited == 0);
+    cpu.reset = 0;
+
+    let page: u2 = a[15:14];
+    let s: u2 = slots.slot;
+    ram_at = cat(part[page], a[13:0]);
+    cart.addr = a;
+    cart.rd = cpu.mreq == 1 && cpu.rd == 1 && s == 1 && slots.register == 0;
+    cart.wr = cpu.mreq == 1 && cpu.wr == 1 && s == 1 && slots.register == 0;
+    cart.din = cpu.data;
+    beside = sext(cart.level, 16) * 8 + (ppi.pc[7] == 1 && ppi.pc_oe[7] == 1 ? 16'd2184 : 16'd0);
+
+    let firmware_byte: u8 = page[1] == 0 ? firmware[a[14:0]] : page == 2 ? logo[a[13:0]] : 8'hFF;
+    let inner_byte: u8 = slots.sub == 2 ? ram[ram_at] : slots.sub == 0 && page == 0 ? extension[a[13:0]] : 8'hFF;
+    let memory: u8 = slots.register == 1 ? slots.dout : s == 0 ? firmware_byte : s == 1 ? cart.dout : s == 3 ? inner_byte : 8'hFF;
+    let in_byte: u8 = vdp.rd == 1 ? vdp.dout : port == 0xA2 ? psg.dout : ppi.rd == 1 ? ppi.dout : port == 0xB5 ? cat(4'hF, clock_chip.dout)
+      : port[7:2] == 0x3F ? cat(3'b111, part[port[1:0]]) : 8'hFF;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 8'hFF : in_byte) : memory;
+  }
+
+  tick {
+    half = !half;
+    waited = !cpu.clock_enable;
+    crystal = clock_chip.osc == 1 ? crystal - (3579545 - 32768) : crystal + 32768;
+    let port: u8 = cpu.addr[7:0];
+    if cpu.iorq == 1 && cpu.wr == 1 {
+      if port[7:2] == 0x3F {
+        part[port[1:0]] = cpu.data[4:0];
+      } else if port == 0xB4 {
+        clock_register = cpu.data[3:0];
+      }
+    }
+    if cpu.mreq == 1 && cpu.wr == 1 && slots.register == 0 && slots.slot == 3 && slots.sub == 2 {
+      ram[ram_at] = cpu.data;
+    }
+  }
+}

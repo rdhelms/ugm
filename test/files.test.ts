@@ -7,7 +7,7 @@ import { applyMod, checkMod, MOD_FORMAT, sha256, type Medium } from '../src/inde
 import { sha256In } from '../src/content.ts';
 import { isLarge, LARGE, readBytes, sameBytes, whole, type Large } from '../web/files.ts';
 import { meets } from '../web/setup.ts';
-import { unzipFile, zip } from '../web/zip.ts';
+import { ungzipped, unzipFile, zip } from '../web/zip.ts';
 
 const bytes = new Uint8Array(LARGE + 3);
 for (let i = 0; i < bytes.length; i += 4099) bytes[i] = i >> 5;
@@ -53,6 +53,19 @@ test('a large file in an archive, stored or deflated, comes out of it as one', a
   v.setUint32(archive.length - 22 + 16, data + packed.length, true);
   const { files } = await unzipFile(archive);
   assert.deepEqual(files.map((f) => isLarge(f.bytes) && f.bytes.sha256), [sha256(bytes)]);
+});
+
+test('a file that gzip compressed stands for the file in it, and any other for itself', async () => {
+  const small = new Uint8Array([85, 69, 70]);
+  for (const [name, what, want] of [['a.uef', small, 'a.uef'], ['b.rom.GZ', small, 'b.rom'], ['disc.iso.gz', bytes, 'disc.iso']] as [string, Uint8Array, string][]) {
+    const packed = new Uint8Array(await new Response(new Blob([what as BlobPart]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+    const out = await ungzipped({ name, bytes: packed });
+    assert.equal(out.name, want);
+    assert.deepEqual(isLarge(out.bytes) ? out.bytes.sha256 : out.bytes, what.length > LARGE ? sha256(what) : what);
+    await assert.rejects(ungzipped({ name, bytes: packed.slice(0, packed.length - 9) }), /damaged gzip file/);
+  }
+  const plain = { name: 'c.gz', bytes: small };
+  assert.equal(await ungzipped(plain), plain);
 });
 
 test('a mod\'s rules can be for a medium that the machine reads in parts, no edit can change one, and no rules may repeat it', () => {

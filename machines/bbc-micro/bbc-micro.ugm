@@ -1,0 +1,495 @@
+// The BBC Microcomputer Model B: a 6502 (machines/mos6502) at 2 MHz, Acorn's video ULA, a 6845 (machines/mc6845) and an
+// SAA5050 (machines/saa5050) for the picture, two 6522s (machines/mos6522), an SN76489 (machines/sn76489), a uPD7002
+// (upd7002), and the disk interface's 8271 with one drive (machines/i8271).
+//
+// Sources: the "BBC Microcomputer User Guide" (Acorn, 1982: the memory map, the keyboard), the "BBC Microcomputer Service
+// Manual" (Acorn, 1985: which chip is at which address, the 1 MHz bus, the keyboard's scan) and "The Advanced User Guide for
+// the BBC Microcomputer" (Bray, Dickens and Holmes, 1983: the video ULA, the system 6522). What they leave open is derived
+// from MAME's bbc.cpp, bbc_m.cpp, bbc_v.cpp and upd7002.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+// Evidence: claims.json.
+//
+// One tick is one cycle of the processor's clock: 2 000 000 a second.
+//
+// - Memory: 0x0000-0x7FFF the RAM; 0x8000-0xBFFF one of four ROMs, that bits 1..0 of the byte written last at 0xFE30-0xFE3F
+//   number: 3 BASIC, 2 the disk system, 1 another, 0 none; 0xC000-0xFFFF the operating system, but for 0xFC00-0xFEFF. There
+//   0xFC00-0xFDFF, where nothing is attached, reads 0xFF, and in the page 0xFE00:
+//     00-07 the 6845; 20-2F the video ULA, written only; 30-3F the ROM's number, written only; 40-5F the system 6522; 60-7F
+//     the user 6522; 80-9F the 8271, its data where A2 = 1; C0-DF the uPD7002. 08-0F reads as a serial port to which nothing
+//     comes, and whose output is lost. The rest reads 0xFE, which says that there is no second processor.
+// - The chips at 0xFC00-0xFE1F, 0xFE40-0xFE7F and 0xFEC0-0xFEDF run at 1 MHz: the processor's cycle there is made longer, to 2 or
+//   3 ticks, so that it ends with a cycle of theirs.
+// - System 6522: port A is a bus to the sound generator and the keyboard. Port B's bits 2..0 number a bit of a latch, which
+//   takes bit 3: 0 writes the bus to the sound generator as it falls, 3 is 0 to read the keyboard, 4 and 5 say where the
+//   picture's memory starts again (video_address), 6 and 7 are 0 to light the lamps of CAPS LOCK and SHIFT LOCK; bits 4 and 5
+//   read the joysticks' buttons (0: held). CA1 is `vsync`, CA2 tells of a key, CB1 falls as a conversion ends.
+// - Keyboard: 10 columns of 8 rows (BBC_KEYMAP). While latch bit 3 is 0, bits 3..0 of the bus give the column and 6..4 the row,
+//   and bit 7 reads whether that key is held; else a counter runs through 16 columns at 1 MHz. CA2 is 1 while a key of the
+//   column, but of row 0, is held. Row 0 of columns 2 to 9 is eight links; START = 1 closes that of column 6, with which the
+//   computer starts the disk's !BOOT file by itself. BREAK holds the processor in reset.
+// - Joysticks: the uPD7002's channels 0 and 1 are the first one's places across (right 0) and up (bottom 0), 2 and 3 the
+//   second's. A pointer on the picture holds the first where it points.
+// - Disk: the 8271's `load` runs the drive, its optional output chooses the side, and its `irq` is the processor's NMI.
+//
+// Not described: the cassette and the serial port, the printer, the second processor, Econet, a second drive.
+
+component bbc_micro(SIDES: u2 = 1, START: u1 = 0) {
+  in keys: u81;       // 1: held. Bit 8 * column + row (BBC_KEYMAP); bit 80 is BREAK
+  in joy1: u5;        // 1: held. Bits 0..4 up, down, left, right, fire
+  in joy2: u5;
+  in point_x: u10;    // both 0: no pointer
+  in point_y: u10;
+  in point_button: u1;
+
+  inst cpu: mos6502;
+  inst crtc: mc6845;
+  inst saa: saa5050 clock character;
+  inst system: mos6522 clock ends;
+  inst user: mos6522 clock ends;
+  inst adc: upd7002(MS = 2000);
+  inst psg: sn76489(FEEDBACK = 0x4000, TAP1 = 0x01, TAP2 = 0x02, NEGATE = 1, EVERY = 8);
+  inst fdc: i8271(MS = 2000);
+  inst drive: sector_drive(CLOCK = 2000000, SIDES = SIDES);
+  inst beam: bbc_beam;
+
+  mem ram: u8[32768];
+  mem os: u8[16384];
+  mem basic: u8[16384];
+  mem disk_rom: u8[16384];
+  mem other_rom: u8[16384];
+  reg disk_rom_size: u15;   // of 8 KiB, it shows twice
+  reg other_rom_size: u15;
+
+  reg power: u4;            // counts the first ticks, in which the chips are in reset
+  reg slow: u1;             // the 1 MHz clock: 1 in the second half of its cycle, which ends with the tick
+  reg waited: u1;           // the processor's cycle has taken a tick already
+  reg paged: u2;            // the number of the ROM
+  reg latch: u8;
+  reg column: u4;
+
+  // The video ULA.
+  reg control: u8;          // bits 7..5 the cursor's width, 4 the 6845 at 2 MHz, 3..2 the dots' rate, 1 teletext, 0 flash
+  mem colours: u4[16];
+  reg first: u1;            // the tick is the first of a character
+  reg shift: u8;            // the bits of the character still to be shown
+  reg cursor_left: u2;      // the characters of the cursor still to be shown
+  reg code: u8;             // the teletext latch
+  reg de_last: u1;
+
+  wire character: u1;       // the tick is the last of a character
+  wire ends: u1;            // the tick is the last of a cycle of the 1 MHz clock
+  wire go: u1;              // the processor's cycle ends with the tick
+  wire reads: u8;
+  wire screen_byte: u8;
+  wire bus: u8;             // the system 6522's port A
+  wire next_latch: u8;
+  wire at_crtc: u1;
+  wire at_ula: u1;
+  wire at_paged: u1;
+  wire at_system: u1;
+  wire at_user: u1;
+  wire at_fdc: u1;
+  wire at_adc: u1;
+
+  host clock main(ticks = 2000000);
+  host video screen(memory = beam.picture, width = 704, height = 576, shown_width = beam.shown_width, shown_height = beam.shown_height, frame = beam.frame, pixel_shape = [beam.dot_width, beam.dot_height]);
+  host audio sound(samples = 250000, strobe = psg.strobe, channels = [psg.level]);
+  host media os(memory = os);
+  host media basic(memory = basic, optional = 1);
+  host media disk_rom(memory = disk_rom, length = disk_rom_size, optional = 1);
+  host media other_rom(memory = other_rom, length = other_rom_size, optional = 1);
+  host media disk(memory = drive.disk, length = drive.size, optional = 1, removable = 1);
+  host keyboard typing(input = keys, chars = BBC_KEYMAP);
+  host keyboard shifted(input = keys, chars = BBC_SHIFTED, held = [0]);
+  host places keyboard(input = keys, usages = BBC_PLACES);
+  host pad joystick1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad joystick2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pointer analog(video = screen, x = point_x, y = point_y, buttons = point_button);
+
+  // The level of each pin of a 6522's port: driven where its direction bit is 1, `other` elsewhere.
+  fn pins(value: u8, dir: u8, other: u8) -> u8 {
+    return (value & dir) | (other & ~dir);
+  }
+
+  // The byte of the RAM that the 6845's address shows. MA13 = 0: 8 bytes a character, one of each of a row's lines; MA13 = 1:
+  // teletext's 1 KiB. The addresses are those of 32 KiB that end where the RAM does: past it (MA12 = 1) they go back by as
+  // much as the latch says.
+  fn video_address(ma: u14, ra: u5) -> u15 {
+    let c0: u1 = latch[4];
+    let c1: u1 = latch[5];
+    let b1: u1 = !(c1 & c0 & ma[12]);
+    let b3: u1 = !(c0 & ma[12]);
+    let b2: u1 = !(c1 & b3 & ma[12]);
+    let b4: u1 = !(b3 & ma[12]);
+    let sum: u4 = ma[11:8] + cat(b4, b3, b2, b1) + 1;
+    return ma[13] == 1 ? cat(sum[3], 4'hF, ma[9:0]) : cat(sum, ma[7:0], ra[2:0]);
+  }
+
+  // The keys held in a column of the keyboard.
+  fn held(c: u4) -> u8 {
+    match c {
+      0 => { return keys[7:0]; }
+      1 => { return keys[15:8]; }
+      2 => { return keys[23:16]; }
+      3 => { return keys[31:24]; }
+      4 => { return keys[39:32]; }
+      5 => { return keys[47:40]; }
+      6 => { return keys[55:48] | zext(START, 8); }
+      7 => { return keys[63:56]; }
+      8 => { return keys[71:64]; }
+      9 => { return keys[79:72]; }
+      _ => { return 0; }
+    }
+  }
+
+  // How far a joystick is, of 0xFFFF, to the left or up.
+  fn place(low: u1, high: u1, pointed: u1, at: u16) -> u16 {
+    return low == 1 ? 16'd0 : high == 1 ? 16'hFFFF : pointed == 1 ? ~at : 16'h7FFF;
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    let res: u1 = power != 8;
+
+    // Memory.
+    let sheila: u1 = a[15:8] == 0xFE;
+    at_crtc = sheila == 1 && a[7:3] == 0;
+    at_ula = sheila == 1 && a[7:4] == 2;
+    at_paged = sheila == 1 && a[7:4] == 3;
+    at_system = sheila == 1 && a[7:5] == 2;
+    at_user = sheila == 1 && a[7:5] == 3;
+    at_fdc = sheila == 1 && a[7:5] == 4;
+    at_adc = sheila == 1 && a[7:5] == 6;
+    let at_serial: u1 = sheila == 1 && a[7:3] == 1;
+    let of_1_mhz: u1 = a[15:9] == 0x7E || (sheila == 1 && (a[7:5] == 0 || a[7:6] == 1 || a[7:5] == 6));
+    ends = slow;
+    go = of_1_mhz == 0 || (slow == 1 && waited == 1);
+    let rom: u8 = paged == 3 ? basic[a[13:0]] : paged == 2 ? disk_rom[cat(a[13] & disk_rom_size[14], a[12:0])]
+      : paged == 1 ? other_rom[cat(a[13] & other_rom_size[14], a[12:0])] : 8'hFF;
+    let chip: u8 = at_crtc == 1 ? crtc.dout : at_serial == 1 ? (a[0] == 0 ? 8'h02 : 8'h00) : at_system == 1 ? system.dout
+      : at_user == 1 ? user.dout : at_fdc == 1 ? fdc.dout : at_adc == 1 ? adc.dout : 8'hFE;
+    reads = a[15] == 0 ? ram[a[14:0]] : a[14] == 0 ? rom : sheila == 1 ? chip : a[15:9] == 0x7E ? 8'hFF : os[a[13:0]];
+    let rd: u1 = go & cpu.rw;
+    let wr: u1 = go & !cpu.rw;
+
+    cpu.din = reads;
+    cpu.clock_enable = go;
+    cpu.irq = system.irq | user.irq;
+    cpu.nmi = fdc.irq;
+    cpu.res = res | keys[80];
+    cpu.rdy = 1;
+    cpu.so = 0;
+
+    // The picture.
+    character = control[4] | slow;
+    crtc.clock = character;
+    crtc.rs = a[0];
+    crtc.wr = wr == 1 && at_crtc == 1;
+    crtc.rd = rd == 1 && at_crtc == 1;
+    crtc.din = cpu.dout;
+    crtc.light_pen = 0;
+    screen_byte = ram[video_address(crtc.ma, crtc.ra)];
+    saa.dew = crtc.vsync;
+    saa.crs = crtc.ra[0];
+    saa.lose = crtc.de;
+    saa.code = code[6:0];
+    let width: u3 = control[7] == 0 ? zext(control[6], 3) + (control[6:5] == 3 ? 3'd1 : 3'd0) : control[6] == 0 ? zext(!control[5], 3) : control[5] == 0 ? 3'd2 : 3'd4;
+    let lit: u1 = crtc.cursor == 1 ? width != 0 : cursor_left != 0;
+    let now: u8 = first == 1 ? screen_byte : shift;
+    let shown: u8 = control[1] == 1 ? zext(first == 1 ? saa.dots[11:6] : saa.dots[5:0], 8) : now;
+    beam.hsync = crtc.hsync;
+    beam.vsync = crtc.vsync;
+    beam.interlaced = crtc.interlaced;
+    beam.teletext = control[1];
+    beam.dots = cat(dot(0, shown), dot(1, shown), dot(2, shown), dot(3, shown), dot(4, shown), dot(5, shown), dot(6, shown), dot(7, shown))
+      ^ (lit == 1 ? 24'hFFFFFF : 24'd0);
+    beam.blank = control[1] == 1 ? !de_last : !crtc.de;
+
+    // The system 6522, with the sound generator and the keyboard.
+    bus = pins(system.pa_out, system.pa_dir, 8'hFF);
+    let scanned: u4 = latch[3] == 0 ? bus[3:0] : column;
+    let rows: u8 = held(scanned);
+    let port: u8 = pins(system.pb_out, system.pb_dir, 8'hFF);
+    next_latch = (latch & ~(8'd1 << port[2:0])) | (zext(port[3], 8) << port[2:0]);
+    system.res = res;
+    system.access = go == 1 && at_system == 1;
+    system.rs = a[3:0];
+    system.rw = cpu.rw;
+    system.din = cpu.dout;
+    system.pa_in = latch[3] == 0 ? cat((rows >> bus[6:4])[0], bus[6:0]) : bus;
+    system.pb_in = pins(system.pb_out, system.pb_dir, cat(2'b11, !joy2[4], !(joy1[4] | point_button), 4'hF));
+    system.ca1 = crtc.vsync;
+    system.ca2 = rows[7:1] != 0;
+    system.cb1 = adc.converting;
+    system.cb2 = 1;
+    psg.clock = 1;
+    psg.wr = latch[0] == 1 && next_latch[0] == 0;
+    psg.din = bus;
+
+    // The user 6522, to which nothing is attached.
+    user.res = res | keys[80];
+    user.access = go == 1 && at_user == 1;
+    user.rs = a[3:0];
+    user.rw = cpu.rw;
+    user.din = cpu.dout;
+    user.pa_in = pins(user.pa_out, user.pa_dir, 8'hFF);
+    user.pb_in = pins(user.pb_out, user.pb_dir, 8'hFF);
+    user.ca1 = 1;
+    user.ca2 = user.ca2_out;
+    user.cb1 = 1;
+    user.cb2 = user.cb2_out;
+
+    // The joysticks: 93 * 704 and 124 * 528, 227 * 288 and 113 * 576 are nearly 0xFFFF.
+    let pointed: u1 = point_x != 0 || point_y != 0;
+    let across: u16 = zext(point_x, 16) * (beam.shown_width == 704 ? 16'd93 : 16'd124);
+    let down: u16 = zext(point_y, 16) * (beam.shown_height == 288 ? 16'd227 : 16'd113);
+    let c: u2 = adc.channel;
+    adc.a = a[1:0];
+    adc.wr = wr == 1 && at_adc == 1;
+    adc.din = cpu.dout;
+    adc.level = c == 0 ? place(joy1[3], joy1[2], pointed, across) : c == 1 ? place(joy1[1], joy1[0], pointed, down)
+      : c == 2 ? place(joy2[3], joy2[2], 1'b0, 16'd0) : place(joy2[1], joy2[0], 1'b0, 16'd0);
+
+    // The disk.
+    fdc.a = a[1:0];
+    fdc.dack = a[2];
+    fdc.rd = rd == 1 && at_fdc == 1;
+    fdc.wr = wr == 1 && at_fdc == 1;
+    fdc.din = cpu.dout;
+    fdc.ready = cat(1'b0, drive.ready);
+    fdc.track0 = drive.track0;
+    fdc.protected = 0;
+    fdc.index = drive.index;
+    fdc.cell = drive.cell;
+    fdc.byte = drive.byte;
+    fdc.mark = drive.mark;
+    fdc.bad = 0;
+    drive.motor = fdc.load == 1 && fdc.select[1] == 0;
+    drive.side = fdc.option;
+    drive.step = fdc.step;
+    drive.inward = fdc.inward;
+    drive.write = fdc.write;
+    drive.wbyte = fdc.wbyte;
+    drive.wmark = fdc.wmark;
+  }
+
+  // The colour of dot n, of the 8 of a tick, or of the 6 of teletext (whose bit 5 is the leftmost).
+  fn dot(n: u3, byte: u8) -> u3 {
+    if control[1] == 1 {
+      return ((zext(byte, 13) << n)[5]) == 1 ? saa.fg : saa.bg;
+    }
+    // The byte moves by a bit for every dot, or for every 2, 4 or 8 of them, with 1s after it.
+    let moved: u16 = cat(byte, 8'hFF) << ((zext(n, 6) << control[3:2]) >> 3);
+    let colour: u4 = colours[cat(moved[15], moved[13], moved[11], moved[9])];
+    return crtc.ra[3] == 1 ? 3'd0 : (colour[3] & control[0]) == 1 ? colour[2:0] : ~colour[2:0];
+  }
+
+  tick {
+    if power != 8 {
+      power = power + 1;
+    }
+    slow = !slow;
+    waited = !go;
+    latch = next_latch;
+    if slow == 1 {
+      column = latch[3] == 0 ? bus[3:0] : column + 1;
+    }
+
+    // The picture.
+    let from: u8 = first == 1 ? screen_byte : shift;
+    shift = (cat(from, 8'hFF) << (4'd1 << control[3:2]))[15:8];
+    first = character;
+    if character == 1 {
+      code = crtc.ma[13] == 1 ? screen_byte : 8'd0;
+      de_last = crtc.de;
+      if crtc.cursor == 1 {
+        cursor_left = control[7:5] == 7 ? 3 : control[7:5] == 6 || control[7:5] == 3 ? 1 : 0;
+      } else if cursor_left != 0 {
+        cursor_left = cursor_left - 1;
+      }
+    }
+
+    if go == 1 && cpu.rw == 0 {
+      if cpu.addr[15] == 0 {
+        ram[cpu.addr[14:0]] = cpu.dout;
+      }
+      if at_paged == 1 {
+        paged = cpu.dout[1:0];
+      }
+      if at_ula == 1 {
+        if cpu.addr[0] == 0 {
+          control = cpu.dout;
+        } else {
+          colours[cpu.dout[7:4]] = cpu.dout[3:0];
+        }
+      }
+    }
+  }
+}
+
+// The television: its beam follows the sync pulses, and `picture` holds what it has drawn, 88 ticks of each of 288 lines.
+//
+// - A line starts as `hsync` rises, and the beam goes right by a tick each 0.5 us. The 88 ticks shown start 26 ticks later.
+// - The picture starts anew as `vsync` rises, or after 344 lines without that. The lines shown are the 25th to the 312th. One
+//   that starts anew in the second half of a line is a field whose lines fall between those of the one before.
+// - A tick is 8 dots, or 6 of teletext; the picture has the dots of the kind that was shown when it started, and takes those
+//   of the other kind at the nearest place. While the 6845 shows every second line in each field (`interlaced`), the picture
+//   has the lines of two fields; else, those of one.
+component bbc_beam {
+  in hsync: u1;
+  in vsync: u1;
+  in interlaced: u1;
+  in teletext: u1;
+  in dots: u24;            // the colours of the tick's dots, 3 bits each (bit 0 red, 1 green, 2 blue), the leftmost highest
+  in blank: u1;
+  out frame: u1;           // 1 in one tick of each picture, after its last line
+  out shown_width: u10;
+  out shown_height: u10;
+  out dot_width: u5;       // as dot_height is to a dot's height
+  out dot_height: u5;
+
+  // The dot of 6 that is nearest to each of 8, and that of 8 nearest to each of 6.
+  const OF_6: u3[8] = [0, 0, 1, 2, 3, 3, 4, 5];
+  const OF_8: u3[8] = [0, 1, 2, 4, 5, 6, 0, 0];
+
+  mem picture: u24[405504];  // 704 x 576
+  reg wide: u1 = 1;          // 8 dots a tick
+  reg woven: u1;             // the lines of two fields
+  reg late: u1;              // the field started in the second half of a line
+  reg x: u8;
+  reg y: u9;
+  reg hsync_last: u1;
+  reg vsync_last: u1;
+  reg drawn: u1;
+
+  wire here: u8;             // the ticks since the line started
+  wire anew: u1;             // the picture starts anew
+
+  comb {
+    here = hsync == 1 && hsync_last == 0 ? 8'd0 : x;
+    anew = (vsync == 1 && vsync_last == 0) || y == 344;
+    frame = anew & drawn;
+    shown_width = wide == 1 ? 10'd704 : 10'd528;
+    shown_height = woven == 1 ? 10'd576 : 10'd288;
+    dot_width = (wide == 1 ? 5'd6 : 5'd8) << woven;
+    dot_height = 13;
+  }
+
+  tick {
+    hsync_last = hsync;
+    vsync_last = vsync;
+    let new_line: u1 = here == 0 || x == 160;
+    x = x == 160 ? 1 : here + 1;
+    if anew == 1 {
+      y = 0;
+      late = here >= 62;
+      drawn = 0;
+      wide = !teletext;
+      woven = interlaced;
+    } else if new_line == 1 {
+      y = y + 1;
+    }
+
+    let line: u9 = y - 24 - zext(late, 9);
+    if anew == 0 && line < 288 && here >= 26 && here < 114 {
+      drawn = 1;
+      let row: u10 = woven == 1 ? cat(line, late) : zext(line, 10);
+      let at: u19 = zext(row, 19) * zext(shown_width, 19) + zext(here - 26, 19) * (wide == 1 ? 19'd8 : 19'd6);
+      for n: u4 in 0..8 {
+        if wide == 1 || n < 6 {
+          let k: u3 = wide == teletext ? (wide == 1 ? OF_6[n[2:0]] : OF_8[n[2:0]]) : n[2:0];
+          let c: u3 = blank == 1 ? 3'd0 : ((dots << (zext(k, 5) * 3)) >> 21)[2:0];
+          picture[at + zext(n, 19)] = cat(c[0] == 1 ? 8'hFF : 8'd0, c[1] == 1 ? 8'hFF : 8'd0, c[2] == 1 ? 8'hFF : 8'd0);
+        }
+      }
+    }
+  }
+}
+
+// NEC's uPD7002: it measures the voltage of one of four inputs. MS is the ticks in a millisecond.
+//
+// A write of register 0 takes the level of the input that bits 1..0 number, and starts a conversion, of 10 ms with bit 3 = 1 and
+// of 4 ms without. Register 0 reads as the status: bits 3..0 as written, bits 5..4 the two highest bits of the result, bit 6 =
+// 0 while a conversion runs, bit 7 = 0 when one has ended; registers 1 and 2 as the result's higher 8 bits and, in bits
+// 7..4, its lower 4.
+//
+// Derived from MAME's upd7002.cpp (BSD-3-Clause, revision mame0270). Not described: that a read of the result sets bit 7 anew.
+component upd7002(MS: u24 = 2000) {
+  in a: u2;
+  in wr: u1;
+  in din: u8;
+  in level: u16;          // of the input that `channel` numbers, in the tick of a write
+  out channel: u2;
+  out dout: u8;
+  out converting: u1;     // bit 7 of the status, the inverse of the pin EOC's meaning: it falls as a conversion ends
+
+  reg status: u8;
+  reg taken: u12;
+  reg result: u12;
+  reg left: u24;
+
+  comb {
+    channel = din[1:0];
+    converting = status[7];
+    dout = a == 0 ? status : a == 1 ? result[11:4] : cat(result[3:0], 4'd0);
+  }
+
+  tick {
+    if left != 0 {
+      left = left - 1;
+      if left == 0 {
+        result = taken;
+        status = cat(2'b01, taken[11:10], status[3:0]);
+      }
+    }
+    if wr == 1 && a == 0 {
+      status = cat(4'b1000, din[3:0]);
+      taken = level[15:4];
+      left = din[3] == 1 ? 10 * MS : 4 * MS;
+    }
+  }
+}
+
+// The character of each key, column by column, from row 0 on. Column 0: SHIFT, f0, CAPS LOCK, SHIFT LOCK; column 1: CTRL, f1; column
+// 9: the cursor keys, RETURN, DELETE, COPY; the last is BREAK.
+const BBC_KEYMAP: u8[81] = [
+  0, "q", 0, "1", 0, 0, 9, 27,
+  0, "3w2asz", 0,
+  0, "4edxc ", 0,
+  0, "5trfgv", 0,
+  0, 0, "76yhb", 0,
+  0, "8iujnm", 0,
+  0, 0, "9okl,", 0,
+  0, "-0p@;.", 0,
+  0, "^_[:]/", 92,
+  0, 0, 0, 0, 13, 8, 0, 0,
+  0,
+];
+// The characters that those keys type with SHIFT, where they are others than capitals.
+const BBC_SHIFTED: u8[81] = [
+  0, 0, 0, "!", 0, 0, 0, 0,
+  0, "#", 0, 34, 0, 0, 0, 0,
+  0, "$", 0, 0, 0, 0, 0, 0,
+  0, "%", 0, 0, 0, 0, 0, 0,
+  0, 0, "'&", 0, 0, 0, 0,
+  0, "(", 0, 0, 0, 0, 0, 0,
+  0, 0, ")", 0, 0, 0, "<", 0,
+  0, "=", 0, 0, 0, "+>", 0,
+  0, "~", 0xA3, "{*}?|",
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0,
+];
+// The place of each key on a PC keyboard, as USB HID usages: the BBC's keys where a PC keyboard has keys of the same place, name
+// or use (f0 at F10, SHIFT LOCK at the left Alt, COPY at End, _ at Home, BREAK at F12).
+const BBC_PLACES: u8[81] = [
+  0xE1, 0x14, 0x43, 0x1E, 0x39, 0xE2, 0x2B, 0x29,
+  0xE0, 0x20, 0x1A, 0x1F, 0x04, 0x16, 0x1D, 0x3A,
+  0, 0x21, 0x08, 0x07, 0x1B, 0x06, 0x2C, 0x3B,
+  0, 0x22, 0x17, 0x15, 0x09, 0x0A, 0x19, 0x3C,
+  0, 0x3D, 0x24, 0x23, 0x1C, 0x0B, 0x05, 0x3E,
+  0, 0x25, 0x0C, 0x18, 0x0D, 0x11, 0x10, 0x3F,
+  0, 0x40, 0x26, 0x12, 0x0E, 0x0F, 0x36, 0x41,
+  0, 0x2D, 0x27, 0x13, 0x2F, 0x33, 0x37, 0x42,
+  0, 0x2E, 0x4A, 0x30, 0x34, 0x31, 0x38, 0x35,
+  0, 0x50, 0x51, 0x52, 0x28, 0x2A, 0x4D, 0x4F,
+  0x45,
+];

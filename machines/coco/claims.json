@@ -1,0 +1,52 @@
+{
+  "machine": "coco",
+  "original": false,
+  "claims": [
+    {
+      "id": "wired-as-described",
+      "subject": "coco",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 22 cases of checks/coco-wiring.ts give what the check's own text says, for the Color Computer, and for the Dragon 32 where it differs: the memory map, the RAM in the ROMs' place, reads of nothing, the processor's rates, the picture's addresses in each of the memory controller's modes, the lines and frames, every key, the joysticks, the sound, the interrupts, a cartridge of several parts, UGM's program port and the reset button; and UGM's own start-up ROM and loader: cartridges, program files of Disk BASIC, Dragon DOS and tapes, and the routines POLCAT, CHROUT, JOYIN and BLKIN.",
+      "evidence": "corpus",
+      "source": {
+        "name": "What machines/coco/coco.ugm and the Color Computer Technical Reference Manual say, stated in the check",
+        "url": "checks/coco-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the Color Computer Technical Reference Manual (Tandy, 1981) for the ROM's routines; for the wiring, MAME's coco.cpp, dragon.cpp and 6883sam.cpp at revision mame0270",
+          "url": "https://colorcomputerarchive.com/repo/Documents/Manuals/Hardware/Color%20Computer%20Technical%20Reference%20Manual%20%28Tandy%29.pdf"
+        }
+      },
+      "check": "coco-wiring",
+      "expect": {
+        "unit": "case",
+        "total": 22,
+        "passing": 22
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "coco",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), coco runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that coco uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs coco).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "coco-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

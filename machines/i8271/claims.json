@@ -1,0 +1,52 @@
+{
+  "machine": "i8271",
+  "original": false,
+  "claims": [
+    {
+      "id": "answers-as-the-data-sheet-says",
+      "subject": "i8271",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the 8271 with sector_drive, joined as checks/i8271-disk.ts joins them, gives the status, results, bytes, disk contents and seek times that the check states in each of its 18 cases: drive status and its latched ready line, special registers, seeks, bad tracks, sectors read, verified and written, IDs read, a track formatted, and the errors for a sector or track that is not found, a late byte, a drive without a disk and a protected disk.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The commands, results and errors of Intel's data sheet 8271/8271-6 (AFN-00223B), stated in the check",
+        "url": "checks/i8271-disk.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Intel's data sheet 8271/8271-6, AFN-00223B, in the Peripheral Design Handbook of 1981",
+          "url": "http://www.bitsavers.org/components/intel/_dataBooks/"
+        }
+      },
+      "check": "i8271-disk",
+      "expect": {
+        "unit": "case",
+        "total": 18,
+        "passing": 18
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "i8271",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i8271 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that i8271 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs i8271).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "i8271-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

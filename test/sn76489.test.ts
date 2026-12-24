@@ -24,7 +24,7 @@ const MAME_FILES: [string, string, string][] = [
 async function oracle(): Promise<string | null> {
   if (spawnSync('c++', ['--version']).status !== 0) return null;
   const dir = join(root, '.cache', 'mame-sn76496', MAME_REVISION);
-  const exe = join(dir, 'sn76489-oracle');
+  const exe = join(dir, 'sn76496-oracle');
   if (existsSync(exe)) return exe;
   mkdirSync(dir, { recursive: true });
   for (const [path, name, hash] of MAME_FILES) {

@@ -1,6 +1,7 @@
 // The SN76489 (machines/sn76489) against MAME's SN76496 family (src/devices/sound/sn76496.cpp, BSD-3-Clause, at
 // revision MAME_REVISION), from which the description takes its variants' constants: the SN76489A (the component's
-// defaults, MAME's sn76489a_device) and Sega's PSG (machines/sn76489/sega-psg.ugm, MAME's segapsg_device). The corpus is
+// defaults, MAME's sn76489a_device), Sega's PSG (machines/sn76489/sega-psg.ugm, MAME's segapsg_device) and the first
+// SN76489 (as in machines/bbc-micro, MAME's sn76489_device). The corpus is
 // UGM's own: the runs below (byte writes among runs of steps), each with the SHA-256 of what MAME's code gives for it,
 // driven by test/sn76489-oracle.cpp: the output after each step, 16-bit little-endian two's complement.
 // test/sn76489.test.ts compiles MAME's file at that revision (fetched at test time, never stored here) and requires
@@ -25,6 +26,7 @@ export type Command = [number] | number;
 export const VARIANTS: { mame: string; root: string }[] = [
   { mame: 'sn76489a', root: 'sn76489' },
   { mame: 'segapsg', root: 'sega_psg' },
+  { mame: 'sn76489', root: 'sn76489(FEEDBACK = 0x4000, TAP1 = 0x01, TAP2 = 0x02, NEGATE = 1)' },
 ];
 
 const tone = (ch: number, period: number): Command[] => [[0x80 | (ch << 5) | (period & 0x0F)], [(period >> 4) & 0x3F]];
@@ -106,6 +108,20 @@ export const MAME_HEARD: Record<string, string[]> = {
     "37e6c12f9467e9c8dee955d1038654da1984e33358f737933034b01d40a394fb",
     "73a8663544a07284c42a94ff5ff75c721d5243540f3c96039deeeeb718869af1",
     "cf1959933ce2182eb2066af800dbefecad04e99ed7165a654822584e3f9f4acd",
+  ],
+  sn76489: [
+    "67042dfda5683aead81b6055d19c4dba238341f9dd82f49c0e7cc0c19c5f10d1",
+    "62f747415a6f5666ca7dd5573749182e332499b0cad05931aec5e8f7e3835e25",
+    "ba53d231a921fe312a4315f9550a0753aeddad1d8e7559018ee1201a8aab7f0a",
+    "2b53b64a5ebecab815fb2afc863471645f6ff7af6dad8789ef2e17375f0c9000",
+    "be674afa0f7ef78d0ebc121a2b3fde386e5eceb6997cf371471347fbd058d93e",
+    "2e89dc623537010f8232e9dc84c47c0175a24a38a985830db6a66e596eecb2a4",
+    "83791bad3278e3930b6567556c557e4af371993f6da603c64feb39dc6dc6437e",
+    "1104a3daeb624131cfea0b439cd21d554107947340c2a2407ce012032cedcc3a",
+    "a03ebb41c9a51c995c588f12eabdaaabe46db6456d27b8d07f4f2241f2bffa03",
+    "aaf6aa67e260dfcc39a8bbe572665f144e548b1d2cd4b295e4f080f758334afc",
+    "56e5df383f4af9aa40941e3a88cc55c2bb8d9b0a81cff93d1e6890f831c7d8a7",
+    "11ab306c724e4aa018dd9d82395489c9aeb32f65043bab2060dfcac0ec07a211",
   ],
 };
 

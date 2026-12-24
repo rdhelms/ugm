@@ -1,0 +1,51 @@
+{
+  "machine": "vic20",
+  "name": "Commodore VIC-20",
+  "summary": "The computer that Commodore sold from 1980 to 1985, with 5 KB of memory, a picture of 22 by 23 characters in 16 colours and four voices. UGM describes the PAL and the NTSC computer, with memory of up to 32 KB more, cartridges and a joystick. Programs and cartridges start with a start-up ROM of UGM's own; for those that use BASIC, you give a copy of your own computer's ROMs. The cassette, the disk drive, the paddles and the light pen are not described yet.",
+  "parts": {
+    "vic20": {
+      "name": "Commodore VIC-20",
+      "about": "The processor, the VIC, two 6522s, the memory and the ROMs on one board, with the keyboard, a joystick and the expansion port.",
+      "members": {
+        "cpu": "Processor (6502)",
+        "vic": "VIC",
+        "via1": "First 6522",
+        "via2": "Second 6522",
+        "cart": "Cartridge",
+        "cart2": "Second cartridge",
+        "ram": "RAM",
+        "expansion": "Added RAM",
+        "color": "Colours of the characters",
+        "kernal": "KERNAL",
+        "basic": "BASIC",
+        "chargen": "Character ROM",
+        "program": "UGM's program port"
+      }
+    },
+    "vic20_cartridge": {
+      "name": "Cartridge",
+      "about": "A ROM in the expansion port, at the address that its file begins with.",
+      "members": {
+        "rom": "ROM"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's vic20.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/commodore/vic20.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "Bedstead's glyphs",
+      "url": "https://bjh21.me.uk/bedstead/bedstead-3.261.zip",
+      "revision": "3.261 (bedstead.c, SHA-256 432e8fe8b77cada259833170b4007494a2bc8584caeefcf8bebd385f5d4262b1)",
+      "licence": "CC0-1.0",
+      "notice": "To the extent possible under law, Ben Harris, Simon Tatham, Marnanel Thurman and Neil Williamson have dedicated all copyright and related and neighboring rights to this software and the embodied typeface to the public domain worldwide.",
+      "licenceText": "licences/bedstead-CC0-1.0.txt"
+    }
+  ]
+}
