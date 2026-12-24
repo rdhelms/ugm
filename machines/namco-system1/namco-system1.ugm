@@ -1,0 +1,613 @@
+// Namco System 1, 1987 to 1991: two MC6809Es that run the game together, a third for the sound, and an HD63701 that reads the controls and plays samples. The picture is six layers of tiles and up to 127 sprites of 4 x 4 to 32 x 32 pixels.
+//
+// Derived from MAME's namcos1.cpp, namcos1.h, namcos1_m.cpp, namcos1_v.cpp, c117.cpp, namco_c116.cpp and namco_c123tmap.cpp, and of MAME's own drawgfx.cpp, drawgfxt.ipp and tilemap.cpp, by which these place and order what they draw
+// (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one pixel, 6.144 MHz. Each of the four processors has a cycle in four ticks, one after the other. A line has 384 ticks, a frame 264 lines, of which 16 to 239 are shown, and of these the pixels 73 to 360.
+// - The two game processors reach 8 MiB through 8 windows of 8 KiB each, by the C117. A write to E000 + 200 x n (n 0 to 7) of either chooses what its window n shows: an even address bits 22 and 21, an odd one bits 20 to 13. The others:
+//   F000 (the first processor's alone) bit 0 lets the other three processors run, F600 ends its interrupt of the vertical blank, F800 its FIRQ, FA00 (the first's alone) raises the second's FIRQ, and FC00 (the first's alone)
+//   chooses the second's last window, in the last 2 MiB. At first windows 0 and 1 show 300000 and the last one 7FE000.
+// - The 8 MiB: 2E0000 the colours, 2F0000 the tiles, 2F8000 the key chip, 2FC000 the sprites, 2FD000 the layers' registers, 2FE000 the wave sound's memory (machines/namco-c30), 2FF000 the memory that all four processors have, 300000 32 KiB of RAM,
+//   400000-7FFFFF the ROMs, in whose last eighth address bit 16 is inverted. What is not listed gives 0.
+// - Colours: 8192 of 3 bytes. Bits 14 and 13 of the address choose 2048 of them, bits 12 and 11 the red, green or blue, or 3 the registers: 0 the first column that is shown, 2 the column after the last, 4 the first line and 6 the line after the last,
+//   each a high and a low byte. Outside of these, and where nothing is, the picture is black.
+// - Layers 0 to 5. The tiles, 8 x 8 pixels of 8 bits, of 64 bytes each; the memory `mask` has a bit for each of their pixels, 1 where it is drawn. Two bytes a tile. 0 to 3 are 64 tiles wide and scroll, 3 is 32 high and the others 64; 4 and 5 are 36 x 28.
+//   Registers 4 x n: how far layer n scrolls, two bytes across and two down. 10 + n: bits 2..0 its place in the order, bit 3 it is not drawn. 18 + n: bits 2..0 its colours, in steps of 256 from 0x800 on.
+// - Sprites, 16 bytes each from 800 of their memory on, of which the last six say: 0 the width (bits 7..6: 16, 8, 32, 4), bit 5 the flip across, 4..3 the column within the picture of 32 x 32 pixels, 2..0 the number's high bits; 1 the number; 2 the colour, and
+//   bit 0 the highest of x; 3 x; 4 the place in the layers' order, bits 4..3 the line within the picture, 2..1 the height, 0 the flip down; 5 y. The last sprite that has a pixel gives it, if no layer of a later place covers it. Of colour 7F a sprite is
+//   a shadow: the layers' pixel moved on by 0x800. FF4 to FF7: where the sprites' origin is, and bit 0 of FF6, the picture turned around. A write to FF2 has the bytes 4 to 9 of every sprite copied to its last six at the start of the vertical blank, and the
+//   picture after it shows them; in MAME, which draws a whole picture at that time, it is the picture before.
+// - The sound processor: 0000-3FFF a window into its ROM, chosen by bits 6..4 written to C000; 4000 a YM2151, which raises its FIRQ; 5000 the wave sound; 7000 the shared memory; 8000-9FFF RAM; C000-FFFF the ROM's start; a write to E000 ends its interrupt.
+// - The HD63701, whose ROM is at F000: port 1 is the coins and the service switches, port 2 the volumes of the two converters; 1000 and 1002 the DIP switches, 1400 and 1401 the controls; 4000-BFFF a window into the ROMs of the samples, chosen at D800; C000 the shared
+//   memory; C800 RAM that a battery keeps; D000 and D400 the converters; a write to F000 ends its interrupt. Every vertical blank interrupts all four processors.
+// - MAME's driver keeps a value A6 that the HD63701 has written to the first byte of the shared memory from being written over by it, and says that it knows no reason but that the games need it: so here, too.
+// - The key chip, by KEY: 0 none. 1 gives a division of 16 bits by 8, and 2 one of up to 32 bits by 16; 3 gives a byte with its halves swapped, or one half of it, and noise. Each gives its number (ID) too. READS, NOISE, KEEPS, SWAPS, LOW and HIGH: which bits 6..4 of the
+//   address chip 3 has for each, 8 for none.
+// - CONTROLS: 0 as they are; 1 two dials, of which the HD63701 reads a part at a time (Quester); 2 six buttons a player, for how hard one is hit (Beraboh Man); 3 four sticks, one after the other (Face Off, Tank Force for four). How often the last two go on to the next is
+//   MAME's choice.
+//
+// Not described: the watchdog, the coin counters, and the register for 3D spectacles.
+component namco_system1(KEY: u2 = 0, ID: u8 = 0, READS: u4 = 8, NOISE: u4 = 8, KEEPS: u3 = 0, SWAPS: u4 = 8, LOW: u4 = 8, HIGH: u4 = 8, CONTROLS: u2 = 0, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  const ACROSS: u16 = 288;
+  const SHOWN: u16 = 224;
+  const WIDTH: u16 = TURN[0] == 0 ? ACROSS : SHOWN;
+  const HEIGHT: u16 = TURN[0] == 0 ? SHOWN : ACROSS;
+  const LEFT: u9 = 73;                 // the first column and the first line that are shown
+  const TOP: u9 = 16;
+  const BLANK: u9 = 240;               // the vertical blank's first line
+
+  mem maincpu: u8[4194304];
+  mem audiocpu: u8[131072];
+  mem mcu: u8[4096];
+  mem voices: u8[786432];
+  mem mask: u8[131072];
+  mem tiles: u8[1048576];
+  mem sprites: u8[1048576];
+  mem wiring: u8[64];
+  mem turns: u8[48];
+
+  mem colours: u8[32768];
+  mem window: u8[16];                  // the colour chip's registers
+  mem layers: u8[32768];
+  mem layer_registers: u8[32];
+  mem objects: u8[4096];
+  mem shared: u8[2048];
+  mem ram: u8[32768];
+  mem sound_ram: u8[8192];
+  mem kept: u8[2048];
+  mem banks: u10[16] = BANKS_AT_FIRST; // the first processor's windows, then the second's
+  mem key: u8[8];
+  mem screen: u24[64512];
+  mem line_colour: u14[512];           // of the line that is drawn: bit 13 black
+  mem line_place: u5[512];             // and what is there: bits 2..0 the layer's place, 3 a shadow, 4 a sprite
+
+  const BANKS_AT_FIRST: u10[16] = [0x180, 0x180, 0, 0, 0, 0, 0, 0x3FF, 0x180, 0, 0, 0, 0, 0, 0, 0x3FF];
+
+  inst panel1: cabinet(wiring[i] = wiring[i]);
+  inst panel2: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst turned2: cabinet_turns(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+  inst first: m6809;
+  inst second: m6809;
+  inst third: m6809;
+  inst fourth: m6803(HD6301 = 1);
+  inst ym: ym2151;
+  inst waves: namco_c30;
+
+  reg beat: u5;                        // of the wave sound's sample; bits 1..0 whose cycle ends in this tick
+  reg along: u9;                       // of the line
+  reg line: u9 = BLANK;
+  reg starts: u1;                      // the vertical blank has started in the last tick
+  reg runs: u1;                        // the other three processors
+  reg irq: u4;                         // by processor
+  reg firq: u1;                        // the second's
+  reg copies: u1;
+  reg fixed: u1;                       // the first byte of the shared memory is A6
+  reg sound_bank: u3;
+  reg sample_bank: u5;
+  reg level_a: u8;
+  reg level_b: u8;
+  reg fm_due: u29 = 389636455;         // of a sample of the YM2151, in 393216000ths
+  reg quotient: u32;                   // KEY 2
+  reg remainder: u16;
+  reg numerator: u16;
+  reg noise: u16 = 1;
+  reg turn: u4;                        // CONTROLS
+  reg strobe: u2;
+  reg reads: u4;
+  reg stick_a: u5;
+  reg stick_b: u6;
+
+  wire frame: u1;
+  wire fm_step: u1;
+  wire fm_left: u16;
+  wire fm_right: u16;
+  wire step: u1;
+  wire waves_left: u16;
+  wire waves_right: u16;
+  wire samples: u16;
+
+  host clock main(ticks = 6144000);
+  host video screen(memory = screen, width = WIDTH, height = HEIGHT, frame = frame);
+  host audio fm(samples = 3579545, seconds = 64, strobe = fm_step, channels = [fm_left, fm_right]);
+  host audio waves(samples = 192000, strobe = step, channels = [waves_left, waves_right]);
+  host audio samples(samples = 192000, strobe = step, channels = [samples]);
+  host media maincpu(memory = maincpu);
+  host media audiocpu(memory = audiocpu);
+  host media mcu(memory = mcu);
+  host media voices(memory = voices);
+  host media mask(memory = mask);
+  host media tiles(memory = tiles);
+  host media sprites(memory = sprites);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host save battery(memory = kept);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player3(input = p3, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player4(input = p4, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+
+  // Where in the 8 MiB `a` is for a game processor.
+  fn through(which: u1, a: u16) -> u23 {
+    return cat(banks[cat(which, a[15:13])], a[12:0]);
+  }
+
+  fn key_read(a: u13) -> u8 {
+    match KEY {
+      1 => {
+        let n: u16 = cat(key[1], key[2]);
+        let d: u16 = zext(key[0], 16);
+        let q: u16 = d == 0 ? 16'hFFFF : n / d;
+        return a == 0 ? (d == 0 ? 8'd0 : (n % d)[7:0]) : a == 1 ? q[15:8] : a == 2 ? q[7:0] : a == 3 ? ID : 8'd0;
+      }
+      2 => { return a == 0 ? remainder[15:8] : a == 1 ? remainder[7:0] : a == 2 ? quotient[15:8] : a == 3 ? quotient[7:0] : a == 4 ? ID : 8'd0; }
+      3 => {
+        let what: u4 = zext(a[6:4], 4);
+        let b: u8 = key[KEEPS];
+        return what == READS ? ID : what == NOISE ? noise[7:0] : what == SWAPS ? cat(b[3:0], b[7:4]) : what == LOW ? cat(a[3:0], b[3:0]) : what == HIGH ? cat(a[3:0], b[7:4]) : 8'd0;
+      }
+      _ => { return 0; }
+    }
+  }
+
+  // 0 nothing, 1 ROM, 2 the colours, 3 the tiles, 4 the key chip, 5 the sprites, 6 the layers' registers, 7 the wave sound, 8 the shared memory, 9 RAM
+  fn place_of(a: u23) -> u4 {
+    if a[22] == 1 {
+      return 1;
+    }
+    match a[21:15] {
+      0x5C => { return 2; }
+      0x5E => { return 3; }
+      0x5F => { return a[14:13] == 0 ? 4'd4 : a[14] == 0 ? 4'd0 : a[13:12] == 0 ? 4'd5 : zext(a[13:12], 4) + 5; }
+      0x60 => { return 9; }
+      _ => { return 0; }
+    }
+  }
+
+  fn load(a: u23) -> u8 {
+    match place_of(a) {
+      1 => { return maincpu[a[21:0] ^ (a[21:19] == 7 ? 22'h010000 : 22'd0)]; }
+      2 => { return a[12:11] == 3 ? window[a[3:0]] : colours[a[14:0]]; }
+      3 => { return layers[a[14:0]]; }
+      4 => { return key_read(a[12:0]); }
+      5 => { return objects[a[11:0]]; }
+      6 => { return layer_registers[a[4:0]]; }
+      8 => { return shared[a[10:0]]; }
+      9 => { return ram[a[14:0]]; }
+      _ => { return 0; }
+    }
+  }
+
+  proc store(a: u23, d: u8) {
+    match place_of(a) {
+      2 => {
+        if a[12:11] != 3 {
+          colours[a[14:0]] = d;
+        } else {
+          window[a[3:0]] = d;
+        }
+      }
+      3 => { layers[a[14:0]] = d; }
+      4 => { key_write(a[12:0], d); }
+      5 => {
+        objects[a[11:0]] = d;
+        if a[11:0] == 0xFF2 {
+          copies = 1;
+        }
+      }
+      6 => { layer_registers[a[4:0]] = d; }
+      8 => { shared[a[10:0]] = d; }
+      9 => { ram[a[14:0]] = d; }
+      _ => { }
+    }
+  }
+
+  proc key_write(a: u13, d: u8) {
+    if KEY == 3 {
+      key[a[6:4]] = d;
+    } else if a < 5 {
+      key[a[2:0]] = d;
+      if KEY == 2 && a == 3 {
+        let low: u16 = cat(key[2], d);
+        let by: u32 = zext(cat(key[0], key[1]), 32);
+        quotient = by == 0 ? 32'hFFFF : cat(numerator, low) / by;
+        remainder = by == 0 ? 16'd0 : (cat(numerator, low) % by)[15:0];
+        numerator = low;
+      }
+    }
+  }
+
+  // A game processor's cycle.
+  proc game(which: u1, a: u16, d: u8, valid: u1, rw: u1) {
+    let at: u23 = through(which, a);
+    if valid == 1 && rw == 1 && KEY == 2 && place_of(at) == 4 {
+      numerator = 0;
+    }
+    if valid == 1 && rw == 0 {
+      if a[15:13] != 7 {
+        store(at, d);
+      } else if a[12] == 0 {
+        let w: u4 = cat(which, a[11:9]);
+        banks[w] = a[0] == 0 ? cat(d[1:0], banks[w][7:0]) : cat(banks[w][9:8], d);
+      } else {
+        match a[11:9] {
+          0 => {
+            if which == 0 {
+              fixed = fixed & (runs == d[0]);
+              runs = d[0];
+            }
+          }
+          3 => { irq = irq & (which == 0 ? 4'b1110 : 4'b1101); }
+          4 => {
+            if which == 1 {
+              firq = 0;
+            }
+          }
+          5 => {
+            if which == 0 {
+              firq = 1;
+            }
+          }
+          6 => {
+            if which == 0 {
+              banks[15] = cat(2'b11, d);
+            }
+          }
+          _ => { }
+        }
+      }
+    }
+  }
+
+  // What the HD63701 reads at 1400 (`second_half` = 0) and 1401.
+  fn control(second_half: u1) -> u8 {
+    let all: u32 = panel2.switches ^ turned2.switches;
+    let one: u8 = second_half == 0 ? panel1.switches[7:0] : panel1.switches[15:8];
+    match CONTROLS {
+      1 => {
+        let dial: u8 = strobe[0] == 0 ? all[7:0] : all[15:8];
+        return one & 0x90 | (second_half == 0 ? cat(1'b0, strobe[1], 2'd0, dial[3:0]) : cat(2'd0, strobe[0], 1'b0, dial[7:4]));
+      }
+      2 => {
+        if second_half == 1 {
+          let again: u1 = reads == 4;
+          let now: u1 = strobe[1] ^ again;
+          let of: u4 = again == 1 && now == 0 ? next_of(turn) : turn;
+          return one & 0x8F | cat(1'b0, now, 1'b0, of == 3, 4'd0);
+        }
+        let hit: u3 = (all >> cat(turn[1:0], 3'd0))[2:0];
+        return turn == 4 ? one : hit[0] == 1 ? 8'h7F : hit[1] == 1 ? 8'h48 : hit[2] == 1 ? 8'h40 : 8'd0;
+      }
+      3 => { return one & 0x80 | (second_half == 0 ? zext(stick_a, 8) : reads == 8 ? zext(turn, 8) : cat(2'b01, stick_b)); }
+      _ => { return one; }
+    }
+  }
+
+  fn next_of(n: u4) -> u4 {
+    return n == 4 ? 4'd0 : n + 1;
+  }
+
+  proc control_read(second_half: u1) {
+    let all: u32 = panel2.switches;
+    match CONTROLS {
+      1 => {
+        if second_half == 0 {
+          strobe = strobe ^ 2;
+        } else if strobe[1] == 0 {
+          strobe = strobe ^ 1;
+        }
+      }
+      2 => {
+        if second_half == 1 {
+          reads = reads + 1;
+          if reads == 5 {
+            reads = 0;
+            strobe = strobe ^ 2;
+            if strobe[1] == 0 {
+              turn = next_of(turn);
+            }
+          }
+        }
+      }
+      3 => {
+        if second_half == 1 {
+          reads = reads + 1;
+          if reads == 9 {
+            reads = 0;
+            match turn {
+              0 => { stick_a = all[4:0]; stick_b = cat(all[26:24], 3'd0); }
+              3 => { stick_a = all[20:16]; }
+              4 => { stick_a = all[12:8]; stick_b = zext(cat(all[28:27], 3'd0), 6); }
+              _ => { stick_a = 0x1F; stick_b = 0x1F; }
+            }
+            turn = turn == 7 ? 4'd0 : turn + 1;
+          }
+        }
+      }
+      _ => { }
+    }
+  }
+
+  proc draw_layer(n: u3, y: u8, flips: u1) {
+    let place: u3 = layer_registers[zext(n, 5) + 0x10][2:0];
+    let colour: u14 = cat(3'b001, 11'd0) + cat(3'd0, layer_registers[zext(n, 5) + 0x18][2:0], 8'd0);
+    let from: u5 = cat(1'b0, n[1:0], 2'd0);
+    let scrolls: u1 = n < 4;
+    let right: u9 = scrolls == 1 ? cat(layer_registers[from][0], layer_registers[from + 1]) + (n == 0 ? 9'd48 : n == 1 ? 9'd46 : n == 2 ? 9'd45 : 9'd44) : 9'd0;
+    let down: u9 = zext(y, 9) + (scrolls == 1 ? cat(layer_registers[from + 2][0], layer_registers[from + 3]) + 24 : 9'd0);
+    let row: u9 = scrolls == 1 ? (flips == 1 ? ~down : down) : flips == 1 ? 9'd223 - down : down;
+    for c: u6 in 0..37 {
+      let column: u6 = right[8:3] + c;
+      let across: u6 = flips == 0 ? column : scrolls == 1 ? ~column : 6'd35 - column;
+      let at: u15 = n == 0 ? cat(2'd0, row[8:3], across, 1'b0) : n == 1 ? cat(2'd1, row[8:3], across, 1'b0) : n == 2 ? cat(2'd2, row[8:3], across, 1'b0) : n == 3 ? cat(3'd6, row[7:3], across, 1'b0)
+        : (n == 4 ? 15'h7010 : 15'h7810) + zext(cat(zext(row[7:3], 10) * 36 + zext(across, 10), 1'b0), 15);
+      if scrolls == 1 || c < 36 {
+        let number: u14 = cat(layers[at][5:0], layers[at + 1]);
+        let drawn: u8 = mask[cat(number, row[2:0])];
+        if drawn != 0 {
+          for i: u4 in 0..8 {
+            let x: u9 = cat(c, i[2:0]) - zext(right[2:0], 9);
+            let k: u3 = flips == 1 ? ~i[2:0] : i[2:0];
+            if x < ACROSS[8:0] && (drawn >> ~k)[0] == 1 {
+              line_colour[x] = colour + zext(tiles[cat(number, row[2:0], k)], 14);
+              line_place[x] = zext(place, 5);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fn size_of(s: u2) -> u6 {
+    return s == 0 ? 6'd16 : s == 1 ? 6'd8 : s == 2 ? 6'd32 : 6'd4;
+  }
+
+  proc draw_sprite(n: u7, y: u9, flips: u1) {
+    let at: u12 = cat(1'b1, n, 4'd10);
+    let how: u8 = objects[at];
+    let which: u8 = objects[at + 4];
+    let high: u6 = size_of(which[2:1]);
+    let from: u9 = zext(objects[at + 5], 9) + zext(objects[0xFF7], 9);
+    let top: u8 = (flips == 1 ? from + 1 : 1 - from - zext(high, 9))[7:0] + 16;
+    let row: u9 = y + 16 - zext(top, 9);
+    if row < zext(high, 9) {
+      let wide: u6 = size_of(how[7:6]);
+      let colour: u7 = objects[at + 2][7:1];
+      let origin: u9 = cat(objects[at + 2][0], objects[at + 3]) + cat(objects[0xFF4][0], objects[0xFF5]);
+      let left: u9 = flips == 1 ? 0 - origin - zext(wide, 9) : origin;
+      let down: u5 = (which[4:3] == 0 ? 5'd0 : cat(which[4:3], 3'd0) & ~(high - 1)[4:0]) + (which[0] ^ flips == 1 ? (high - 1)[4:0] - row[4:0] : row[4:0]);
+      let start: u5 = cat(how[4:3], 3'd0) & ~(wide - 1)[4:0];
+      for i: u6 in 0..32 {
+        let x: u10 = zext(left, 10) + zext(i, 10) - zext(LEFT, 10);
+        if i < wide && x < ACROSS[9:0] {
+          let across: u5 = start + (how[5] ^ flips == 1 ? (wide - 1)[4:0] - i[4:0] : i[4:0]);
+          let two: u8 = sprites[cat(how[2:0], objects[at + 1], down[4], across[4], down[3:0], across[3:1])];
+          let pixel: u4 = across[0] == 0 ? two[7:4] : two[3:0];
+          let there: u5 = line_place[x[8:0]];
+          let behind: u1 = there[2:0] > which[7:5];
+          if pixel != 15 && there[4] == 0 {
+            if colour != 0x7F {
+              if behind == 0 {
+                line_colour[x[8:0]] = cat(3'd0, colour, pixel);
+              }
+              line_place[x[8:0]] = there | 16;
+            } else if behind == 0 && there[3] == 0 {
+              let was: u14 = line_colour[x[8:0]];
+              line_colour[x[8:0]] = was[13:11] == 1 ? was + 0x800 : was;
+              line_place[x[8:0]] = there | 8;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  proc draw(y: u8) {
+    let flips: u1 = objects[0xFF6][0];
+    let beam: u16 = zext(y, 16) + zext(TOP, 16);
+    for x: u9 in 0..288 {
+      line_colour[x] = 0x2000;
+      line_place[x] = 0;
+    }
+    for p: u4 in 0..8 {
+      for n: u3 in 0..6 {
+        if layer_registers[zext(n, 5) + 0x10][3:0] == p {
+          draw_layer(n, y, flips);
+        }
+      }
+    }
+    for n: u7 in 0..127 {
+      draw_sprite(126 - n, beam[8:0], flips);
+    }
+    let within: u1 = beam + 17 >= cat(window[4], window[5]) && beam + 18 <= cat(window[6], window[7]);
+    for x: u9 in 0..288 {
+      let column: u16 = zext(x, 16) + zext(LEFT, 16);
+      let c: u14 = line_colour[x];
+      let at: u15 = cat(c[12:11], 2'd0, c[10:0]);
+      let shown: u1 = within == 1 && c[13] == 0 && column + 1 >= cat(window[0], window[1]) && column + 2 <= cat(window[2], window[3]);
+      let to: u16 = TURN == 0 ? zext(y, 16) * ACROSS + zext(x, 16) : TURN == 1 ? zext(x, 16) * SHOWN + SHOWN - 1 - zext(y, 16) : TURN == 2 ? (SHOWN - 1 - zext(y, 16)) * ACROSS + ACROSS - 1 - zext(x, 16)
+        : (ACROSS - 1 - zext(x, 16)) * SHOWN + zext(y, 16);
+      screen[to] = shown == 1 ? cat(colours[at], colours[at + 0x800], colours[at + 0x1000]) : 24'd0;
+    }
+  }
+
+  // A converter's level times its volume, 1 to 4.
+  fn heard(level: u8, volume: u2) -> u16 {
+    return (sext(level ^ 0x80, 16) * (zext(volume, 16) + 1)) << 5;
+  }
+
+  comb {
+    panel1.p1 = p1;
+    panel1.p2 = p2;
+    panel1.p3 = p3;
+    panel1.p4 = p4;
+    panel2.p1 = p1;
+    panel2.p2 = p2;
+    panel2.p3 = p3;
+    panel2.p4 = p4;
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = p3;
+    axes.p4 = p4;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = starts;
+    turned2.values = axes.values;
+    frame = starts;
+
+    let turn_of: u2 = beat[1:0];
+    let a: u16 = first.addr;
+    let b: u16 = second.addr;
+    let c: u16 = third.addr;
+    let e: u16 = fourth.addr;
+    let at_a: u23 = through(0, a);
+    let at_b: u23 = through(1, b);
+    waves.addr = turn_of == 0 ? at_a[9:0] : turn_of == 1 ? at_b[9:0] : c[9:0];
+    waves.din = turn_of == 0 ? first.dout : turn_of == 1 ? second.dout : third.dout;
+    waves.wr = turn_of == 0 ? first.valid == 1 && first.rw == 0 && a[15:13] != 7 && place_of(at_a) == 7
+      : turn_of == 1 ? second.valid == 1 && second.rw == 0 && b[15:13] != 7 && place_of(at_b) == 7
+      : turn_of == 2 && third.valid == 1 && third.rw == 0 && c[15:11] == 0x0A;
+    waves.step = beat == 0;
+
+    first.clock_enable = turn_of == 0;
+    first.nmi = 0;
+    first.firq = 0;
+    first.irq = irq[0];
+    first.res = 0;
+    first.din = place_of(at_a) == 7 ? waves.dout : load(at_a);
+    second.clock_enable = turn_of == 1;
+    second.nmi = 0;
+    second.firq = firq;
+    second.irq = irq[1];
+    second.res = ~runs;
+    second.din = place_of(at_b) == 7 ? waves.dout : load(at_b);
+    third.clock_enable = turn_of == 2;
+    third.nmi = 0;
+    third.firq = ym.irq;
+    third.irq = irq[2];
+    third.res = ~runs;
+    third.din = c[15:14] == 0 ? audiocpu[cat(sound_bank, c[13:0])] : c[15:14] == 3 ? audiocpu[zext(c[13:0], 17)] : c[15:1] == 0x2000 ? ym.dout : c[15:11] == 0x0A ? waves.dout : c[15:11] == 0x0E ? shared[c[10:0]]
+      : c[15:13] == 4 ? sound_ram[c[12:0]] : 8'd0;
+    fourth.clock_enable = turn_of == 3;
+    fourth.nmi = 0;
+    fourth.irq = irq[3];
+    fourth.res = ~runs;
+    fourth.p1_in = panel1.switches[23:16];
+    fourth.p2_in = 0x1F;
+    let dips: u8 = panel1.switches[31:24];
+    let four: u4 = e[1] == 0 ? dips[3:0] : dips[7:4];
+    fourth.din = e[15:12] == 15 ? mcu[e[11:0]] : e[15:14] == 1 || e[15:14] == 2 ? voices[cat(sample_bank, ~e[14], e[13:0])] : e[15:11] == 0x18 ? shared[e[10:0]] : e[15:11] == 0x19 ? kept[e[10:0]]
+      : e[15:2] == 0x400 ? cat(4'hF, four[0], four[1], four[2], four[3]) : e[15:1] == 0xA00 ? control(e[0]) : 8'd0;
+
+    ym.a0 = c[0];
+    ym.din = third.dout;
+    ym.wr = turn_of == 2 && third.valid == 1 && third.rw == 0 && c[15:1] == 0x2000;
+    ym.step = fm_due >= 393216000 - 3579545;
+    fm_step = ym.step;
+    fm_left = sar(ym.left, 1);
+    fm_right = sar(ym.right, 1);
+    step = waves.step;
+    waves_left = sar(waves.left, 1);
+    waves_right = sar(waves.right, 1);
+    samples = heard(level_a, cat(fourth.p2[2], fourth.p2[0])) + heard(level_b, fourth.p2[4:3]);
+  }
+
+  // At power-on the beam is at the start of the vertical blank, whose interrupt is not raised.
+  tick {
+    let c: u16 = third.addr;
+    let d: u8 = third.dout;
+    let e: u16 = fourth.addr;
+    let f: u8 = fourth.dout;
+    match beat[1:0] {
+      0 => { game(0, first.addr, first.dout, first.valid, first.rw); }
+      1 => {
+        if runs == 1 {
+          game(1, second.addr, second.dout, second.valid, second.rw);
+        }
+      }
+      2 => {
+        if runs == 1 && third.valid == 1 && third.rw == 0 {
+          if c[15:11] == 0x0E {
+            shared[c[10:0]] = d;
+          } else if c[15:13] == 4 {
+            sound_ram[c[12:0]] = d;
+          } else if c[15:1] == 0x6000 {
+            sound_bank = d[6:4];
+          } else if c == 0xE000 {
+            irq = irq & 4'b1011;
+          }
+        }
+      }
+      _ => {
+        if runs == 1 && fourth.outside == 1 {
+          if fourth.rw == 1 && e[15:1] == 0xA00 {
+            control_read(e[0]);
+          }
+          if fourth.rw == 0 {
+            if e == 0xC000 {
+              if fixed == 0 {
+                shared[0] = f;
+                fixed = f == 0xA6;
+              }
+            } else if e[15:11] == 0x18 {
+              shared[e[10:0]] = f;
+            } else if e[15:11] == 0x19 {
+              kept[e[10:0]] = f;
+            } else if e == 0xD000 {
+              level_a = f;
+            } else if e == 0xD400 {
+              level_b = f;
+            } else if e == 0xD800 {
+              // one of bits 7..2 is 0, and says which ROM; the first ROM's highest address line is inverted
+              match f[7:2] {
+                0x3E => { sample_bank = zext(f[1:0] ^ 2, 5); }
+                0x3D => { sample_bank = cat(3'd1, f[1:0]); }
+                0x3B => { sample_bank = cat(3'd2, f[1:0]); }
+                0x37 => { sample_bank = cat(3'd3, f[1:0]); }
+                0x2F => { sample_bank = cat(3'd4, f[1:0]); }
+                0x1F => { sample_bank = cat(3'd5, f[1:0]); }
+                _ => { sample_bank = zext(f[1:0], 5); }
+              }
+            } else if e == 0xF000 {
+              irq = irq & 4'b0111;
+            }
+          }
+        }
+        noise = cat(noise[14:0], noise[15] ^ noise[13] ^ noise[12] ^ noise[10]);
+      }
+    }
+    beat = beat + 1;
+    fm_due = fm_due >= 393216000 - 3579545 ? fm_due + 3579545 - 393216000 : fm_due + 3579545;
+
+    starts = 0;
+    if along == 383 {
+      along = 0;
+      if line >= TOP && line < BLANK {
+        draw((line - TOP)[7:0]);
+      }
+      line = line == 263 ? 9'd0 : line + 1;
+      if line == BLANK {
+        starts = 1;
+        irq = 15;
+        if copies == 1 {
+          copies = 0;
+          for n: u8 in 0..128 {
+            for i: u3 in 0..6 {
+              objects[cat(1'b1, n[6:0], zext(i, 4) + 10)] = objects[cat(1'b1, n[6:0], zext(i, 4) + 4)];
+            }
+          }
+        }
+      }
+    } else {
+      along = along + 1;
+    }
+  }
+}

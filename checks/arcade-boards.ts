@@ -371,4 +371,31 @@ const snkZ80: Board = {
   },
 };
 
-export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, mcr3, seta, snk68, snkZ80, tecmo, toaplan1, taitoF2, williams];
+// By the driver's init function: the key chip of the game's board, and how its controls reach the HD63701.
+const NAMCO_KEYS: Record<string, string[]> = {
+  shadowld: [], quester: ['CONTROLS = 1'], berabohm: ['CONTROLS = 2'], faceoff: ['CONTROLS = 3'],
+  dspirit: ['KEY = 1', 'ID = 54'], wldcourt: ['KEY = 1', 'ID = 53'], blazer: ['KEY = 1', 'ID = 19'], puzlclub: ['KEY = 1', 'ID = 53'],
+  pacmania: ['KEY = 2', 'ID = 18'], alice: ['KEY = 2', 'ID = 37'], galaga88: ['KEY = 2', 'ID = 49'], ws: ['KEY = 2', 'ID = 7'], bakutotu: ['KEY = 2', 'ID = 34'],
+  splatter: ['KEY = 3', 'ID = 181', 'READS = 3', 'NOISE = 4'], rompers: ['KEY = 3', 'ID = 182', 'READS = 7'], blastoff: ['KEY = 3', 'ID = 183', 'READS = 0', 'NOISE = 7', 'KEEPS = 3', 'SWAPS = 5'],
+  ws89: ['KEY = 3', 'ID = 184', 'READS = 2'], tankfrce: ['KEY = 3', 'ID = 185', 'READS = 5', 'KEEPS = 1', 'LOW = 2'], tankfrc4: ['KEY = 3', 'ID = 185', 'READS = 5', 'KEEPS = 1', 'LOW = 2', 'CONTROLS = 3'],
+  dangseed: ['KEY = 3', 'ID = 52', 'READS = 6', 'KEEPS = 5', 'LOW = 0', 'HIGH = 4'], pistoldm: ['KEY = 3', 'ID = 53', 'READS = 1', 'NOISE = 2', 'KEEPS = 0', 'LOW = 4'],
+  ws90: ['KEY = 3', 'ID = 54', 'READS = 4', 'KEEPS = 7', 'LOW = 3'], soukobdx: ['KEY = 3', 'ID = 55', 'READS = 2', 'NOISE = 3', 'KEEPS = 0', 'LOW = 4'],
+};
+
+const namcoSystem1: Board = {
+  machine: 'namco-system1',
+  sources: ['src/mame/namco/namcos1.cpp'],
+  wiring: 'wiring',
+  storages: {
+    user1: { name: 'maincpu' }, audiocpu: { name: 'audiocpu' }, mcu: { name: 'mcu' }, voice: { name: 'voices' }, 'c123tmap:mask': { name: 'mask' }, c123tmap: { name: 'tiles' }, sprite: { name: 'sprites' },
+  },
+  ports: [...['CONTROL0', 'CONTROL1', 'COIN', 'DIPSW'].map((tag) => ({ tag, bits: 8 })), { tag: 'IN0', or: ['PADDLE0'], bits: 8 }, { tag: 'IN1', or: ['PADDLE1'], bits: 8 }, ...['IN2', 'IN3'].map((tag) => ({ tag, bits: 8 }))],
+  axes: 'turns',
+  takes: (g) => {
+    const turn = ['ROT0', 'ROT90', 'ROT180', 'ROT270'].indexOf(g.monitor);
+    const params = [...NAMCO_KEYS[g.init.replace('init_', '')], ...(turn ? [`TURN = ${turn}`] : [])];
+    return `namco_system1${params.length ? `(${params.join(', ')})` : ''}`;
+  },
+};
+
+export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, mcr3, namcoSystem1, seta, snk68, snkZ80, tecmo, toaplan1, taitoF2, williams];

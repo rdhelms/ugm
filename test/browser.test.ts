@@ -23,6 +23,7 @@ import { LADY_BUG_BOARD } from '../checks/lady-bug-mame.ts';
 import { MCR3 } from '../checks/mcr3-mame.ts';
 import { MCR } from '../checks/mcr-mame.ts';
 import { SETA } from '../checks/seta-mame.ts';
+import { NAMCO_SYSTEM1 } from '../checks/namco-system1-mame.ts';
 import { SNK_Z80 } from '../checks/snk-z80-mame.ts';
 import { SNK68 } from '../checks/snk68-mame.ts';
 import { TECMO_BOARD } from '../checks/tecmo-board-mame.ts';
@@ -831,7 +832,7 @@ describe('a game of the person\'s own, opened from the library', () => {
     await page.waitForSelector('#library:not([hidden]) li[data-game]');
   };
 
-  for (const [board, k] of [[CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [IREM_M52, 3], [IREM_M62, 1], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [SNK68, 3], [SNK_Z80, 9], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
+  for (const [board, k] of [[CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [IREM_M52, 3], [IREM_M62, 1], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [SNK68, 3], [SNK_Z80, 9], [NAMCO_SYSTEM1, 2], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
     // UGM's own program, tiles and palettes in place of a game's: the page's list of sets has their SHA-1s in place of that game's, and lists none twice, so no two of
     // the run's files may be alike.
     const all = setsFor(board);
