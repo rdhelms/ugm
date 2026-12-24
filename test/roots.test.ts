@@ -22,8 +22,8 @@ import { describe, lockstep } from '../src/lockstep.ts';
 import { keptTest } from './kept-test.ts';
 import { machineSources, root, sources } from './load.ts';
 import { roots } from '../web/roots.ts';
-import { parseSets } from '../web/sets.ts';
-import { parseSetups, rootWith } from '../web/setup.ts';
+import { parseSets, type Sets } from '../web/sets.ts';
+import { parseSetups, rootWith, type Setup } from '../web/setup.ts';
 
 const TICKS = 2000;
 const LARGEST = 200_000; // bytes
@@ -53,14 +53,22 @@ function largestFunction(module: Uint8Array): number {
   }
 }
 
+const fileOf = (dir: string, name: string): string => join(root, 'machines', dir, name);
+function setsOf(dir: string): Sets | null {
+  const file = fileOf(dir, 'sets.json');
+  return existsSync(file) ? parseSets(JSON.parse(readFileSync(file, 'utf8')), file) : null;
+}
+function setupsOf(dir: string): Setup[] {
+  const file = fileOf(dir, 'setups.json');
+  return existsSync(file) ? parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, () => new Uint8Array(1), setsOf(dir)).setups : [];
+}
+
 // The roots of a machine's game sets, and those of its setups with each value offered for a parameter, the others at
 // their first choice.
 function setupRoots(dir: string): string[] {
-  const [file, setsFile] = ['setups.json', 'sets.json'].map((f) => join(root, 'machines', dir, f));
-  const sets = existsSync(setsFile) ? parseSets(JSON.parse(readFileSync(setsFile, 'utf8')), setsFile) : null;
+  const sets = setsOf(dir);
   const ofSets = sets?.sets.map((s) => s.root) ?? [];
-  if (!existsSync(file)) return ofSets;
-  const { setups } = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, () => new Uint8Array(1), sets);
+  const setups = setupsOf(dir);
   return ofSets.concat(setups.flatMap((s) => s.roots.flatMap((r) => Object.entries(s.parameters).flatMap(([name, p]) => p.choices.map(([, value]) => rootWith(s, r, { [name]: value }))))));
 }
 
@@ -90,3 +98,10 @@ for (const dir of dirs) {
     }
   }));
 }
+
+test('each root of each setup has every storage that the setup fills', () => {
+  for (const dir of dirs) for (const setup of setupsOf(dir)) for (const name of setup.roots) {
+    const has = elaborate(machineSources(dir), rootWith(setup, name)).host.media.map((m) => m.name);
+    assert.deepEqual(Object.keys(setup.storages).filter((s) => !has.includes(s)), [], `machines/${dir}, ${setup.name}, ${name}`);
+  }
+});

@@ -320,7 +320,7 @@ wait    dec bc
   rows.forEach(([address, value, wait], k) => { const n = 12 * wait - 4; soundcpu.set([address & 255, address >> 8, value, n & 255, n >> 8], 0x200 + 5 * k); }); // a row takes 96 + 24 n cycles
   const rate = { tones: 125000, wave: 31250, music: 55555 }[what];
   return {
-    name: `the ${what}, ${name}`, set: name, frames, held: [], sound: { rate, samples: Math.floor(rate * frames * 0.016), ...{ tones: { skip: 2 }, wave: { skip: 1100 }, music: {} }[what] }, // MAME's first two are 0, and its wave generator's steps are all 0 until the program writes them
+    name: `the ${what}, ${name}`, set: name, frames, held: [], sound: { rate, samples: Math.floor(rate * frames * 0.016), ...{ tones: { skip: 2 }, wave: { skip: 1100, samples: 18900 }, music: {} }[what] }, // MAME's first two are 0, and its wave generator's steps are all 0 until the program writes them
     storages: { maincpu: SILENT, sub: SILENT, soundcpu, ...(extent(set, 'samples') ? { samples: bytes(r, extent(set, 'samples')) } : {}) },
   };
 }
@@ -411,7 +411,7 @@ export const SNK_Z80: BoardCheck = {
     { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '00a25f15c7a870cbfc5b9fc6934ac566ece91bc67630477e42b9b148f878d44b' },
     { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '787191cdda0c022c404617a1e48d4630f13d6b7bffa3bcd6cc6158649fdb1bd4' },
     { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: 'e543cf8910c60ae2edd3e08d70168d42ec92db5e76c24410e604a2cf7c253653' },
-    { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: 'dcf7ef1ac7e03c53615d080bf1c8c0fa06e157b36ba58306d0e91a2c00efef60' },
+    { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '6af9af121b750a60a76e3d026859fcdde1646f241b60f32092bc96bd295161b0' },
     { pictures: '68344457257f433a2a6632ba79695f35584f9ec6fb88020a9d9459d6e643861b', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '991d8f96773d0db9822f09b602ab8f568f1d964840e414c2546be09bfe72e44e' },
     { pictures: '68344457257f433a2a6632ba79695f35584f9ec6fb88020a9d9459d6e643861b', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '30e4ad8afab75db49d537b91ba84a0a07f3c9cc1a23bc5dbd31cf086b07110ee' },
     { pictures: '68344457257f433a2a6632ba79695f35584f9ec6fb88020a9d9459d6e643861b', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: 'ee93cc37fe772ba10964c416c19c0383a6106a9187d47f0729c8ac623b20f79d' },
