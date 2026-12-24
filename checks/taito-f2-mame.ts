@@ -303,7 +303,7 @@ const BUSES = ['finalb', 'dondokod', 'qtorimon', 'liquidk', 'quizhq', 'ssi', 'gu
 export const TAITO_F2: BoardCheck = {
   id: 'taito-f2-mame',
   machine: 'taito-f2',
-  files: ['taito-f2/taito-f2', 'm68000/m68000', 'z80/z80', 'ym2610/ym2610', 'ym2612/ym2612', 'ym3812/ym3812', 'ay38910/ay38910', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
+  files: ['taito-f2/taito-f2', 'm68000/m68000', 'z80/z80', 'ym2610/ym2610', 'ym2612/ym2612', 'y8950/y8950', 'ym3812/ym3812', 'ay38910/ay38910', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
   ports: [...['DSWA', 'DSWB', 'IN0', 'IN1', 'IN2'].map((tag) => ({ tag, bits: 8 })), { tag: 'IN3', bits: 16 }, { tag: 'IN4', bits: 8 }],
   frameTicks: () => 200000,
   memory: (set, all) => {

@@ -18,7 +18,7 @@ import { voice, type Command } from './ym2612-ymfm.ts';
 import { YMFM_REVISION } from './ym3812-ymfm.ts';
 
 export { YMFM_REVISION };
-export const FILES = ['machines/ym2610/bench.ugm', 'machines/ym2610/ym2610.ugm', 'machines/ym2612/ym2612.ugm', 'machines/ym3812/ym3812.ugm', 'machines/ay38910/ay38910.ugm'];
+export const FILES = ['machines/ym2610/bench.ugm', 'machines/ym2610/ym2610.ugm', 'machines/ym2612/ym2612.ugm', 'machines/y8950/y8950.ugm', 'machines/ym3812/ym3812.ugm', 'machines/ay38910/ay38910.ugm'];
 
 const held = (tl: number, mul = 1): number[] => [mul, tl, 0x1F, 0x00, 0x00, 0x0F, 0x00];
 // The channels that the chip has, by the numbers of the YM2612's.
