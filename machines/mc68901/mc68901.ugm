@@ -1,0 +1,403 @@
+// The Motorola MC68901 multi-function peripheral (MFP): eight pins with an edge detector each, an interrupt controller of
+// 16 channels, four timers and a serial transmitter and receiver.
+//
+// Sources: Motorola's MC68901 data sheet; where it leaves a detail open, derived from Clock Signal's MFP68901.cpp (MIT)
+// and MAME's mc68901.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Bus: `access` is 1 in the one tick in which an access takes effect; `rs` is the register's number (0 to 23, an odd
+//   address byte each on a 68000). `dout` is what a read gives.
+// - Pins: `gpip_in` is each pin's level from outside, `gpip_out` the levels that the chip drives where `gpip_drive` is 1.
+//   A change of a pin that is an input to the level that its active edge register's bit gives requests the pin's
+//   interrupt; so does a write of that register or of the direction register that has the same effect inside the chip.
+// - Interrupts, from the highest channel, 15: pin 7, pin 6, timer A, receiver full, receiver error, transmitter empty,
+//   transmitter error, timer B, pin 5, pin 4, timer C, timer D, pin 3, pin 2, pin 1, pin 0. A channel's request is kept
+//   only while its enable bit is 1. `irq` is 1 while a channel is pending with its mask bit 1 and, in the mode in which
+//   software ends an interrupt (vector register bit 3), no channel as high or higher is in service. `iack` is 1 in the
+//   tick in which the processor's acknowledge cycle takes `vector`: that channel's request ends, and in that mode the
+//   channel is in service.
+// - Timers: `timer_clock` is 1 in each tick in which the timers' crystal clock has an active edge. Control 1 to 7: the
+//   timer counts each 4, 10, 16, 50, 64, 100 or 200 of its clocks. 8 (timers A and B): it counts each change of its input to the
+//   level of the edge register's bit of pin 4 (A) or 3 (B). 9 to 15 (A and B): it counts as 1 to 7 while its input has
+//   that level, and the end of that level requests the pin's interrupt in the pin's place. A count of 1 is the timer's
+//   end: it requests its interrupt, inverts its output and loads its data register. A write of the data register while the
+//   timer is stopped also loads the counter.
+// - Serial: `rx_clock` and `tx_clock` are 1 in each tick in which the receiver's and the transmitter's clock have an
+//   active edge; `rxd` and `txd` are the lines, 1 while idle. The control register's bit 7 divides both clocks by 16.
+//   Only the asynchronous formats are described: the synchronous one (control bits 4..3 = 0) neither sends nor receives.
+
+// One of the four timers. `mode` is its control register, `write` is 1 in the tick in which `din` is written to its data
+// register, and `ends` is 1 in the tick in which the timer ends.
+component mfp_timer {
+  in reset: u1;
+  in timer_clock: u1;
+  in mode: u4;
+  in write: u1;
+  in din: u8;
+  in line: u1;     // 1: the timer's input has its active level
+  out count: u8;
+  out ends: u1;
+  out data: u8;
+
+  reg latch: u8;
+  reg main: u8;
+  reg prescaler: u8;
+  reg line_was: u1;
+
+  wire counts: u1;
+
+  fn prescale(m: u3) -> u8 {
+    return m == 1 ? 8'd4 : m == 2 ? 8'd10 : m == 3 ? 8'd16 : m == 4 ? 8'd50
+         : m == 5 ? 8'd64 : m == 6 ? 8'd100 : m == 7 ? 8'd200 : 8'd1;
+  }
+
+  comb {
+    counts = mode == 8 ? line == 1 && line_was == 0
+      : mode[2:0] != 0 && (mode[3] == 0 || line == 1) && timer_clock == 1 && prescaler + 1 >= prescale(mode[2:0]);
+    ends = counts == 1 && main == 1;
+    count = main;
+    data = latch;
+  }
+
+  tick {
+    line_was = line;
+    if mode[2:0] == 0 {
+      prescaler = 0;
+    } else if timer_clock == 1 && (mode[3] == 0 || line == 1) {
+      prescaler = counts == 1 ? 8'd0 : prescaler + 1;
+    }
+    if counts == 1 { main = main == 1 ? latch : main - 1; }
+    if write == 1 {
+      latch = din;
+      if mode == 0 { main = din; }
+    }
+    if reset == 1 {
+      latch = 0;
+      main = 0;
+      prescaler = 0;
+    }
+  }
+}
+
+component mc68901 {
+  in reset: u1;
+  in access: u1;
+  in rs: u5;
+  in rw: u1;
+  in din: u8;
+  in iack: u1;
+  in gpip_in: u8;
+  in timer_clock: u1;
+  in tai: u1;
+  in tbi: u1;
+  in rx_clock: u1;
+  in tx_clock: u1;
+  in rxd: u1;
+  out dout: u8;
+  out irq: u1;
+  out vector: u8;
+  out gpip_out: u8;
+  out gpip_drive: u8;
+  out tao: u1;
+  out tbo: u1;
+  out tco: u1;
+  out tdo: u1;
+  out txd: u1;
+
+  reg gpip: u8;
+  reg aer: u8;
+  reg ddr: u8;
+  reg ier: u16;
+  reg ipr: u16;
+  reg isr: u16;
+  reg imr: u16;
+  reg vr: u8;
+  reg tacr: u4;
+  reg tbcr: u4;
+  reg tcdcr: u8;
+  reg to_a: u1;
+  reg to_b: u1;
+  reg to_c: u1;
+  reg to_d: u1;
+  reg edges: u8;          // the pins' levels as the edge detector sees them, inverted where the active edge rises
+  reg tai_was: u1;
+  reg tbi_was: u1;
+
+  // ----- the serial port -----
+  reg scr: u8;
+  reg ucr: u8;
+  reg rsr: u8;            // the receiver's status register
+  reg tsr: u8 = 0x80;     // the transmitter's
+  reg rdr: u8;
+  reg tdr: u8;
+  reg rx_left: u4;        // bits left of the frame; 0: waits for a start bit
+  reg rx_count: u4;
+  reg rx_bits: u10;
+  reg rx_was: u1 = 1;     // the line at the receiver's clock before
+  reg tx_left: u4;
+  reg tx_count: u5;
+  reg tx_bits: u12 = 0xFFF;
+
+  inst timer_a: mfp_timer;
+  inst timer_b: mfp_timer;
+  inst timer_c: mfp_timer;
+  inst timer_d: mfp_timer;
+
+  wire pins: u8;
+  wire edges_now: u8;
+  wire pending: u16;
+
+  // The highest channel of a set: its number.
+  fn highest(s: u16) -> u4 {
+    return s[15] ? 4'd15 : s[14] ? 4'd14 : s[13] ? 4'd13 : s[12] ? 4'd12 : s[11] ? 4'd11 : s[10] ? 4'd10 : s[9] ? 4'd9 : s[8] ? 4'd8
+         : s[7] ? 4'd7 : s[6] ? 4'd6 : s[5] ? 4'd5 : s[4] ? 4'd4 : s[3] ? 4'd3 : s[2] ? 4'd2 : s[1] ? 4'd1 : 4'd0;
+  }
+
+  comb {
+    timer_a.reset = reset;
+    timer_b.reset = reset;
+    timer_c.reset = reset;
+    timer_d.reset = reset;
+    timer_a.timer_clock = timer_clock;
+    timer_b.timer_clock = timer_clock;
+    timer_c.timer_clock = timer_clock;
+    timer_d.timer_clock = timer_clock;
+    timer_a.din = din;
+    timer_b.din = din;
+    timer_c.din = din;
+    timer_d.din = din;
+    timer_a.mode = tacr;
+    timer_b.mode = tbcr;
+    timer_c.mode = cat(1'b0, tcdcr[6:4]);
+    timer_d.mode = cat(1'b0, tcdcr[2:0]);
+    timer_a.line = tai == aer[4];
+    timer_b.line = tbi == aer[3];
+    timer_c.line = 0;
+    timer_d.line = 0;
+    timer_a.write = access == 1 && rw == 0 && rs == 15;
+    timer_b.write = access == 1 && rw == 0 && rs == 16;
+    timer_c.write = access == 1 && rw == 0 && rs == 17;
+    timer_d.write = access == 1 && rw == 0 && rs == 18;
+
+    gpip_out = gpip;
+    gpip_drive = ddr;
+    pins = (gpip & ddr) | (gpip_in & ~ddr);
+    // In a timer's pulse width mode, the timer's input takes the pin's place.
+    let edges_in: u8 = (gpip_in & ~ddr) ^ aer;
+    edges_now = cat(edges_in[7:5],
+                    tacr > 8 ? tai == aer[4] : edges_in[4],
+                    tbcr > 8 ? tbi == aer[3] : edges_in[3],
+                    edges_in[2:0]);
+
+    pending = ipr & imr;
+    let channel: u4 = highest(pending);
+    irq = pending != 0 && (vr[3] == 0 || isr >> channel == 0);
+    vector = cat(vr[7:4], channel);
+    tao = to_a;
+    tbo = to_b;
+    tco = to_c;
+    tdo = to_d;
+    txd = tx_left != 0 ? tx_bits[0] : tsr[0] == 1 ? ~tsr[3] : tsr[2:1] != 1;
+
+    dout = rs == 0 ? pins : rs == 1 ? aer : rs == 2 ? ddr : rs == 3 ? ier[15:8] : rs == 4 ? ier[7:0] :
+         rs == 5 ? ipr[15:8] : rs == 6 ? ipr[7:0] : rs == 7 ? isr[15:8] : rs == 8 ? isr[7:0] :
+         rs == 9 ? imr[15:8] : rs == 10 ? imr[7:0] : rs == 11 ? vr : rs == 12 ? cat(4'd0, tacr) :
+         rs == 13 ? cat(4'd0, tbcr) : rs == 14 ? tcdcr : rs == 15 ? timer_a.count : rs == 16 ? timer_b.count :
+         rs == 17 ? timer_c.count : rs == 18 ? timer_d.count : rs == 19 ? scr : rs == 20 ? ucr : rs == 21 ? rsr :
+         rs == 22 ? tsr : rs == 23 ? rdr : 0;
+  }
+
+  // Requests the interrupts of a set of channels.
+  proc request(channels: u16) { ipr = ipr | (channels & ier); }
+
+  // The number of data bits, and the clocks of a bit less 1.
+  fn data_bits(c: u8) -> u4 { return 4'd8 - zext(c[6:5], 4); }
+  fn bit_clocks(c: u8) -> u4 { return c[7] == 1 ? 4'd15 : 4'd0; }
+  // The parity bit of data d: with it, the number of 1 bits is odd, or even when control bit 1 is 1.
+  fn parity(c: u8, d: u8) -> u1 { return d[0] ^ d[1] ^ d[2] ^ d[3] ^ d[4] ^ d[5] ^ d[6] ^ d[7] ^ ~c[1]; }
+
+  proc receive(line: u1) {
+    let was: u1 = rx_was;
+    rx_was = line;
+    if rx_left == 0 {
+      // A start bit begins with a fall of the line and is looked at again half a bit later.
+      if line == 1 {
+        rx_count = 0;
+        if rsr[3] == 1 && rsr[7] == 0 {
+          rsr[3] = 0;
+          request(0x0800);
+        }
+      } else if was == 1 || rx_count != 0 || ucr[7] == 0 {
+        if rx_count == bit_clocks(ucr) >> 1 && (was == 1 || ucr[7] == 1) {
+          rx_left = data_bits(ucr) + zext(ucr[2], 4) + 1;
+          rx_count = 0;
+          rx_bits = 0;
+          rsr[2] = 1;
+        } else if ucr[7] == 1 {
+          rx_count = rx_count + 1;
+        }
+      }
+      return;
+    }
+    if rx_count != bit_clocks(ucr) {
+      rx_count = rx_count + 1;
+      return;
+    }
+    rx_count = 0;
+    rx_left = rx_left - 1;
+    rx_bits = cat(line, rx_bits[9:1]);
+    if rx_left != 0 { return; }
+    rsr[2] = 0;
+    let bits: u4 = data_bits(ucr);
+    let frame: u9 = rx_bits[8:0] >> (4'd9 - bits - zext(ucr[2], 4));
+    let d: u8 = frame[7:0] & (8'hFF >> (4'd8 - bits));
+    let wrong: u1 = ucr[2] == 1 && (frame >> bits)[0] != parity(ucr, d);
+    if rsr[7] == 1 {
+      rsr[6] = 1;
+      return;
+    }
+    rdr = d;
+    rsr[7] = 1;
+    rsr[5] = wrong;
+    rsr[4] = line == 0 && d != 0;
+    rsr[3] = line == 0 && d == 0;
+    if (wrong == 1 || line == 0) && ier[11] == 1 { request(0x0800); } else { request(0x1000); }
+  }
+
+  proc transmit() {
+    if tx_count != 0 {
+      tx_count = tx_count - 1;
+      return;
+    }
+    if tx_left != 0 {
+      tx_left = tx_left - 1;
+      tx_bits = cat(1'b1, tx_bits[11:1]);
+      if tx_left == 0 {
+        if tsr[0] == 0 {
+          tsr[4] = 1;
+          request(0x0200);
+          if tsr[5] == 1 {
+            rsr[0] = 1;
+            tsr[5] = 0;
+          }
+        } else if tsr[7] == 1 && tsr[3] == 0 {
+          tsr[6] = 1;
+          request(0x0200);
+        }
+      }
+    }
+    if tx_left == 0 && tsr[0] == 1 && tsr[7] == 0 && tsr[3] == 0 {
+      let bits: u4 = data_bits(ucr);
+      let d: u8 = tdr & (8'hFF >> (4'd8 - bits));
+      let ones: u12 = 12'hFFE << (bits + zext(ucr[2], 4));
+      let with_parity: u12 = ucr[2] == 1 ? zext(parity(ucr, d), 12) << bits : 0;
+      tx_bits = cat((ones | with_parity | zext(d, 12))[10:0], 1'b0);
+      if ucr[2] == 0 { tx_bits = cat(((12'hFFF << bits) | zext(d, 12))[10:0], 1'b0); }
+      tx_left = 1 + bits + zext(ucr[2], 4) + 1;
+      tsr[7] = 1;
+      request(0x0400);
+    }
+    if tx_left != 0 {
+      // The stop bits are the frame's last bit: 1, 1.5 or 2 bits long.
+      let last: u1 = tx_left == 1;
+      tx_count = ucr[7] == 1 ? (last == 1 && ucr[4:3] == 2 ? 5'd23 : last == 1 && ucr[4:3] == 3 ? 5'd31 : 5'd15)
+               : (last == 1 && ucr[4:3] == 3 ? 5'd1 : 5'd0);
+    }
+  }
+
+  proc write() {
+    match rs {
+      0 => { gpip = din; }
+      1 => { aer = din; }
+      2 => { ddr = din; }
+      3 => { ier[15:8] = din; ipr = ipr & ier; }
+      4 => { ier[7:0] = din; ipr = ipr & ier; }
+      5 => { ipr[15:8] = ipr[15:8] & din; }
+      6 => { ipr[7:0] = ipr[7:0] & din; }
+      7 => { isr[15:8] = isr[15:8] & din; }
+      8 => { isr[7:0] = isr[7:0] & din; }
+      9 => { imr[15:8] = din; }
+      10 => { imr[7:0] = din; }
+      11 => {
+        vr = din & 0xF8;
+        if din[3] == 0 { isr = 0; }
+      }
+      12 => {
+        tacr = din[3:0];
+        if din[4] == 1 { to_a = 0; }
+      }
+      13 => {
+        tbcr = din[3:0];
+        if din[4] == 1 { to_b = 0; }
+      }
+      14 => { tcdcr = din & 0x77; }
+      19 => { scr = din; }
+      20 => { ucr = din & 0xFE; }
+      21 => {
+        rsr = din[0] == 1 ? (rsr & 0xFC) | (din & 0x03) : 0;
+        if din[0] == 0 { rx_left = 0; }
+      }
+      22 => {
+        tsr = (tsr & 0xD0) | (din & 0x2F);
+        if din[0] == 1 { tsr[4] = 0; } else { tsr[6] = 0; }
+      }
+      23 => {
+        tdr = din;
+        tsr[7] = 0;
+      }
+      _ => {}
+    }
+  }
+
+  tick {
+    if access == 1 && rw == 0 { write(); }
+    if access == 1 && rw == 1 {
+      // A read of the receiver's status ends its overrun; of its data, the register is empty again. A read of the
+      // transmitter's status ends its underrun.
+      if rs == 21 { rsr[6] = 0; }
+      if rs == 22 { tsr[6] = 0; }
+      if rs == 23 { rsr[7] = 0; }
+    }
+    if iack == 1 && pending != 0 {
+      let taken: u16 = 16'd1 << vector[3:0];
+      ipr = ipr & ~taken;
+      if vr[3] == 1 { isr = isr | taken; }
+    }
+
+    let fell: u8 = edges & ~edges_now;
+    edges = edges_now;
+    if fell != 0 { request(cat(fell[7:6], 6'd0, fell[5:4], 2'd0, fell[3:0])); }
+
+    if timer_a.ends == 1 { to_a = ~to_a; request(0x2000); }
+    if timer_b.ends == 1 { to_b = ~to_b; request(0x0100); }
+    if timer_c.ends == 1 { to_c = ~to_c; request(0x0020); }
+    if timer_d.ends == 1 { to_d = ~to_d; request(0x0010); }
+
+    if ucr[4:3] != 0 {
+      if rx_clock == 1 && rsr[0] == 1 { receive(tsr[2:1] == 3 ? txd : rxd); }
+      if tx_clock == 1 { transmit(); }
+    }
+
+    if reset == 1 {
+      gpip = 0;
+      aer = 0;
+      ddr = 0;
+      ier = 0;
+      ipr = 0;
+      isr = 0;
+      imr = 0;
+      vr = 0;
+      tacr = 0;
+      tbcr = 0;
+      tcdcr = 0;
+      to_a = 0;
+      to_b = 0;
+      to_c = 0;
+      to_d = 0;
+      ucr = 0;
+      rsr = 0;
+      tsr = 0x80;
+      rx_left = 0;
+      tx_left = 0;
+    }
+  }
+}

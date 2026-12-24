@@ -136,8 +136,8 @@ export const MAME_HEARD_YM: string[] = [
 
 // What the chip gives for a run, in the bytes test/ay38910-oracle.cpp writes: a write takes one tick without a clock
 // cycle; a read takes the register addressed, with no tick; a step is 8 ticks with a clock cycle, after which the
-// outputs are taken. The ports' pins are high, as nothing drives them.
-export function heard(s: Session, commands: Command[]): Uint8Array {
+// outputs named are taken. The ports' pins are high, as nothing drives them.
+export function heard(s: Session, commands: Command[], outputs = ['out_a', 'out_b', 'out_c']): Uint8Array {
   const out: number[] = [];
   s.setInput('pa_in', 0xFFn);
   s.setInput('pb_in', 0xFFn);
@@ -147,7 +147,7 @@ export function heard(s: Session, commands: Command[]): Uint8Array {
       for (let i = 0; i < c; i++) {
         s.run(8);
         s.machine.settle();
-        for (const o of ['out_a', 'out_b', 'out_c']) {
+        for (const o of outputs) {
           const v = Number(s.machine.signal(o));
           out.push(v & 0xFF, (v >> 8) & 0xFF);
         }

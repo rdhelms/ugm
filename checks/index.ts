@@ -49,6 +49,7 @@ import { ym2151YmfmWasm } from './ym2151-ymfm.ts';
 import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
 import { ym2610Ymfm } from './ym2610-ymfm.ts';
 import { lspc2Mame } from './lspc2-mame.ts';
+import { atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests } from './atari-st-hatari.ts';
 import { neoGeoAres } from './neo-geo-ares.ts';
 import { neoGeoKrom } from './neo-geo-krom.ts';
 import { neoGeoStartRomCalls } from './neo-geo-start-rom-calls.ts';
@@ -188,6 +189,7 @@ export const CHECKS: Check[] = [
   ym2151YmfmWasm,
   ym2612YmfmWasm,
   lspc2Mame,
+  atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests,
   neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck,
   ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
   sdspSnesSpcWasm,

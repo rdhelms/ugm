@@ -1,0 +1,35 @@
+{
+  "machine": "wd1772",
+  "name": "Western Digital WD1772",
+  "summary": "The floppy disk controller of the Atari ST, and the WD1770, which steps more slowly: it finds, reads, writes and formats the tracks of a disk. Beside it is a disk drive whose disk holds the bytes of its sectors.",
+  "partOf": [
+    "Atari ST"
+  ],
+  "parts": {
+    "wd1772": {
+      "name": "WD1772",
+      "about": "The disk controller: its commands, and the bits of the track under the drive’s head.",
+      "members": {}
+    },
+    "wd1770": {
+      "name": "WD1770",
+      "about": "The WD1772 with the slower steps of the WD1770.",
+      "members": {}
+    },
+    "mfm_drive": {
+      "name": "Disk drive",
+      "about": "A drive with a disk that holds the bytes of its sectors: it gives the controller the track with its gaps, marks and checksums, and takes the sectors back out of what the controller writes.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's wd_fdc.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/wd_fdc.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}
