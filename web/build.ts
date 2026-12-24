@@ -10,7 +10,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { gunzipSync, inflateRawSync } from 'node:zlib';
+import { deflateRawSync, gunzipSync, inflateRawSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -184,8 +184,9 @@ export function machinesModule(): string {
   const at = new Map([...sources.keys()].map((file, k) => [file, k]));
   const texts = Object.fromEntries([...new Set(list.flatMap((m) => m.about.derivedFrom.map((d) => d.licenceText)))].sort()
     .map((path) => [path, readFileSync(join(root, path), 'utf8')]));
+  const packed = (_: string, v: unknown): unknown => (v instanceof Uint8Array ? { deflated: deflateRawSync(v).toString('base64') } : v);
   return `const sources = ${JSON.stringify([...sources.values()], null, 1)};\n`
-    + `export const machines = ${JSON.stringify(list.map((m) => ({ ...m, sources: m.sources.map((s) => at.get(s.file)) })), null, 1)};\n`
+    + `export const machines = ${JSON.stringify(list.map((m) => ({ ...m, sources: m.sources.map((s) => at.get(s.file)) })), packed, 1)};\n`
     + `for (const m of machines) m.sources = m.sources.map((k) => sources[k]);\nexport const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`
     + `export const licenceTexts = ${JSON.stringify(texts, null, 1)};\n`;
 }

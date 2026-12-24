@@ -105,12 +105,13 @@ import { allFiles, blankDisk, isDosName, withBootSector, writeFiles } from './fa
 import { isLarge, startOf, whole, type FileBytes } from './files.ts';
 import { isoPlace } from './iso9660.ts';
 import { type Sets } from './sets.ts';
-import { unzipFile } from './zip.ts';
+import { inflated, unzipFile } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
 import { formatRoot, parseRoot } from '../src/elaborate.ts';
 
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
-export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
+export type MadeFile = { name: string; about: string; module: string; export: string; bytes: Uint8Array | Packed };
+export type Packed = { deflated: string }; // in the site's module (web/build.ts): bytes deflated, in base64
 export type Upstream = { url: string; bytes: number; sha256: string };
 export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string } | { option_rom: number };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
@@ -325,9 +326,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const name = text(x.export, `made ${id}: export`);
     const bytes = make(module, name);
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) fail(`made ${id}: ${module}'s ${name}() returns no bytes`);
-    let binary = '';
-    for (const b of bytes) binary += String.fromCharCode(b);
-    made[id] = { name: text(x.name, `made ${id}: name`), about: text(x.about, `made ${id}: about`), module, export: name, base64: btoa(binary) };
+    made[id] = { name: text(x.name, `made ${id}: name`), about: text(x.about, `made ${id}: about`), module, export: name, bytes };
   }
   const count = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : fail(`${what} is not a whole number`));
   const CONDITIONS = ['named', 'at', 'on_disc', 'disc_holds', 'bytes', 'at_most', 'holds', 'accesses', 'uniform'];
@@ -640,7 +639,7 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     } else if (src.served !== null) {
       bytes = await placed(setups, await servedMedium(src.served), src.into);
     } else if (src.made !== null) {
-      bytes = Uint8Array.from(atob(setups.made[src.made].base64), (ch) => ch.charCodeAt(0));
+      bytes = await madeBytes(setups, src.made);
     } else {
       bytes = src.boot === null ? disk!.bytes : withBootSector(disk!.bytes, await servedMedium(src.boot));
     }
@@ -660,9 +659,14 @@ export function blankBytes(b: Blank): Uint8Array {
   return out;
 }
 
+async function madeBytes(setups: Setups, id: string): Promise<Uint8Array> {
+  const { bytes } = setups.made[id];
+  return bytes instanceof Uint8Array ? bytes : new Uint8Array(await inflated(new Blob([Uint8Array.from(atob(bytes.deflated), (ch) => ch.charCodeAt(0))])).arrayBuffer());
+}
+
 // The file as a storage of a setup takes it: placed in a made medium, where the setup says so.
 export const placed = async (setups: Setups, file: FileBytes, into: Into | null): Promise<FileBytes> =>
-  (into === null ? file : placeGiven(Uint8Array.from(atob(setups.made[into.made].base64), (ch) => ch.charCodeAt(0)), await whole(file), into));
+  (into === null ? file : placeGiven(await madeBytes(setups, into.made), await whole(file), into));
 
 // A made medium's bytes with a given or served file placed in them, as `into` says (setups.json, `given`).
 export function placeGiven(medium: Uint8Array, given: Uint8Array, into: Into): Uint8Array {
