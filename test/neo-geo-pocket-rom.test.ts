@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { test } from 'node:test';
+import { test } from './part.ts';
 import { FONT } from '../checks/neo-geo-pocket-rom.ts';
 
 test('the font of UGM\'s Neo Geo Pocket programs is the kit\'s', () => {
