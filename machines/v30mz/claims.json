@@ -5,16 +5,16 @@
     {
       "id": "every-opcode-matches-ares",
       "subject": "v30mz",
-      "statement": "On the WebAssembly tier (src/wasm.ts), for every one of the 256 opcodes but F1, in each of 96 cases of checks/v30mz-ares.ts, every byte that the processor moves in 120 clocks (code, data or ports) is the one that ares's V30MZ moves, at the same clock, in the same direction and at the same address, compared by the SHA-256 of all of an opcode's bytes. A case is the opcode with registers, flags, interrupt requests, prefixes and operands from a pseudo-random sequence, then instructions that push every register, in a memory of other instructions, parts of which have 8 data lines or take two clocks. Not compared, because UGM follows another source or C++ leaves the order of ares's accesses open: the flags after a division, after AAM and after opcode 82, and what follows an interrupt in a case of one of them; far calls and jumps whose operand is a register; and opcodes 69 and 6B with an operand in memory.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), for every one of the 256 opcodes but F1, in each of 96 cases of checks/v30mz-ares.ts, every byte that the processor moves in 120 clocks (code, data or ports) is the one that ares's V30MZ, its clocks changed to those of machines/v30mz (test/v30mz-ares-changes.ts), moves, at the same clock, in the same direction and at the same address, compared by the SHA-256 of all of an opcode's bytes; so the claim proves what is moved, in what order and with what results; how many clocks an instruction takes is what the claim timing-test-matches-console of machines/wonderswan proves. A case is the opcode with registers, flags, interrupt requests, prefixes and operands from a pseudo-random sequence, then instructions that push every register, in a memory of other instructions, parts of which have 8 data lines or take two clocks. Not compared, because UGM follows another source or C++ leaves the order of ares's accesses open: the flags after a division, after AAM and after opcode 82, and what follows an interrupt in a case of one of them; far calls and jumps whose operand is a register; and opcodes 69 and 6B with an operand in memory.",
       "evidence": "corpus",
       "source": {
-        "name": "ares's V30MZ (ares/component/processor/v30mz), driven by test/v30mz-ares-oracle.cpp",
+        "name": "ares's V30MZ (ares/component/processor/v30mz), its clocks changed by test/v30mz-ares-changes.ts, driven by test/v30mz-ares-oracle.cpp",
         "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/v30mz",
         "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
         "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
         "origin": {
           "kind": "generated-by-implementation",
-          "from": "ares's V30MZ (ares/component/processor/v30mz) at revision 99a40a4",
+          "from": "ares's V30MZ (ares/component/processor/v30mz) at revision 99a40a4, its clocks changed by test/v30mz-ares-changes.ts",
           "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/v30mz"
         }
       },

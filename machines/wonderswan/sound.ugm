@@ -1,6 +1,8 @@
 // The sound generator of the WonderSwan's chips, and the sound DMA and the sampled voices of the Color's.
 //
-// Derived from ares's WonderSwan (ISC; see about.json derivedFrom).
+// Derived from ares's WonderSwan (ISC; see about.json derivedFrom), but for these, which are as WSHWTest expects them
+// (checks/wonderswan-programs.ts): the sweep needs its channel on, a write of its time restarts its count, bit 1 of
+// port 95 makes it count every clock, and a sound DMA of no bytes does not start.
 //
 // Four channels play waves of 32 samples of 4 bits from the RAM; channel 2 can play an 8-bit level that a program or
 // the DMA writes, channel 3 can sweep its pitch, and channel 4 can give noise. A period of 128 clocks makes one of
@@ -11,7 +13,7 @@
 // together would leave it. Headphones are plugged in, which the console needs for stereo and for the Color's voices, and
 // its loudspeaker is then silent.
 //
-// Not described: the loudspeaker, the test port 95, and the clocks that the sound DMA takes from the processor.
+// Not described: the loudspeaker, the other bits of the test port 95, and the clocks that the sound DMA takes from the processor.
 
 component ws_sound(COLOR: u1 = 0) {
   in port: u8;
@@ -50,6 +52,7 @@ component ws_sound(COLOR: u1 = 0) {
   reg control: u8;
   reg output: u8;          // SND_OUTPUT
   reg voice_sides: u4;
+  reg test: u8;            // SND_TEST, of which only bit 1 does anything here: the sweep counts every clock
   reg master: u2 = COLOR == 1 ? 3 : 2;
   reg sum_left: u10;
   reg sum_right: u10;
@@ -87,7 +90,7 @@ component ws_sound(COLOR: u1 = 0) {
 
   fn read(p: u8) -> u8 {
     if p < 0x80 {
-      if mode[2] == 0 { return 0; }
+      if mode[2] == 0 && p < 0x6A { return 0; }
       match p {
         0x4A => { return from[0][7:0]; }
         0x4B => { return from[0][15:8]; }
@@ -113,34 +116,37 @@ component ws_sound(COLOR: u1 = 0) {
       0x92 => { return random[7:0]; }
       0x93 => { return zext(random[14:8], 8); }
       0x94 => { return zext(voice_sides, 8); }
+      0x95 => { return test; }
       0x96 => { return sum_right[7:0]; }
       0x97 => { return zext(sum_right[9:8], 8); }
       0x98 => { return sum_left[7:0]; }
       0x99 => { return zext(sum_left[9:8], 8); }
       0x9A => { return (sum_left + sum_right)[7:0]; }
       0x9B => { return zext((zext(sum_left, 11) + zext(sum_right, 11))[10:8], 8); }
-      0x9E => { return COLOR == 1 ? zext(master, 8) : 0; }
+      0x9E => { return zext(master, 8); }
       _ => { return 0; }
     }
   }
 
   proc write(p: u8, v: u8) {
-    if p < 0x80 {
+    if p == 0x6A {
+      if COLOR == 1 { voices = v; }
+    } else if p == 0x6B {
+      if COLOR == 1 {
+        voices_low = v[3:0];
+        voices_mode = v[6:5];
+      }
+    } else if p < 0x80 {
       if mode[2] == 1 {
         match p {
           0x4A | 0x4B | 0x4C => { for k: u2 in 0..2 { from[k] = with_byte(from[k], p[2:0] - 2, v); } }
           0x4E | 0x4F | 0x50 => { for k: u2 in 0..2 { length[k] = with_byte(length[k], p[2:0] - 6, v); } }
-          0x52 => { dma = v; }
+          0x52 => { dma = length[0] == 0 ? v & 0x7F : v; }
           0x64 | 0x66 => { played[p[1]][7:0] = v; }
           0x65 | 0x67 => { played[p[1]][15:8] = v; }
           0x69 => {
             give(voice, v);
             voice = !voice;
-          }
-          0x6A => { voices = v; }
-          0x6B => {
-            voices_low = v[3:0];
-            voices_mode = v[6:5];
           }
           _ => { }
         }
@@ -152,7 +158,11 @@ component ws_sound(COLOR: u1 = 0) {
     } else {
       match p {
         0x8C => { sweep = v; }
-        0x8D => { sweep_time = v[4:0]; }
+        0x8D => {
+          sweep_time = v[4:0];
+          sweep_left = v[4:0];
+          sweep_clock = 0;
+        }
         0x8E => {
           noise = v[2:0];
           noise_runs = v[4];
@@ -162,6 +172,7 @@ component ws_sound(COLOR: u1 = 0) {
         0x90 => { control = v; }
         0x91 => { output = v; }
         0x94 => { voice_sides = v[3:0]; }
+        0x95 => { test = v; }
         0x9E => { if COLOR == 1 { master = v[1:0]; } }
         _ => { }
       }
@@ -306,7 +317,7 @@ component ws_sound(COLOR: u1 = 0) {
     }
     for k: u3 in 0..3 { count_down(k[1:0]); }
     sweep_clock = sweep_clock + 1;
-    if sweep_clock == 0 && control[6] == 1 {
+    if (sweep_clock == 0 || test[1] == 1) && control[6] == 1 && control[2] == 1 {
       if sweep_left == 0 {
         sweep_left = sweep_time;
         pitch[2] = pitch[2] + sext(sweep, 11);
