@@ -175,12 +175,16 @@ function claimsOf(dir: string) {
 // The descriptions, and the text of the MIT licence, under which the page lets a person pass on the repository's files
 // that a game they make contains (app.ts, exporting a game).
 // The site's module of the descriptions: every machine, UGM's licence, and the text of each licence in licences/ that
-// a machine's derivedFrom names, by its path.
+// a machine's derivedFrom names, by its path. The text of a description that several machines use stands in it once.
 export function machinesModule(): string {
   const list = machines();
+  const descriptions = Object.fromEntries(list.flatMap((m) => m.sources.map((s) => [s.file, s.text])));
   const texts = Object.fromEntries([...new Set(list.flatMap((m) => m.about.derivedFrom.map((d) => d.licenceText)))].sort()
     .map((path) => [path, readFileSync(join(root, path), 'utf8')]));
-  return `export const machines = ${JSON.stringify(list, null, 1)};\nexport const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`
+  return `const descriptions = ${JSON.stringify(descriptions, null, 1)};\n`
+    + `export const machines = ${JSON.stringify(list.map((m) => ({ ...m, sources: m.sources.map((s) => s.file) })))}\n`
+    + ` .map((m) => ({ ...m, sources: m.sources.map((file) => ({ file, text: descriptions[file] })) }));\n`
+    + `export const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`
     + `export const licenceTexts = ${JSON.stringify(texts, null, 1)};\n`;
 }
 
@@ -435,6 +439,9 @@ export function servedSite(list: Machine[] = machines()): { path: string; sha256
   return [...out.values()];
 }
 
+// The largest file that Cloudflare Pages, which holds the site, takes.
+const MOST_BYTES = 25 * 2 ** 20;
+
 // Builds the site into `out`, with the articles of `articlesDir`.
 export async function build(out = dist, articlesDir?: string): Promise<void> {
   const read = siteInput(articlesDir); // first, so that an article that is not in the format stops the build
@@ -458,6 +465,9 @@ export async function build(out = dist, articlesDir?: string): Promise<void> {
   for (const f of servedSite(list)) {
     mkdirSync(dirname(join(out, APP, f.path)), { recursive: true });
     writeFileSync(join(out, APP, f.path), f.module ? servedModule(bytes.get(f.sha256)!) : bytes.get(f.sha256)!);
+  }
+  for (const f of readdirSync(out, { recursive: true, withFileTypes: true })) {
+    if (f.isFile() && statSync(join(f.parentPath, f.name)).size > MOST_BYTES) throw new Error(`${f.name} has more than ${MOST_BYTES} bytes, the most that the site's host takes`);
   }
 }
 
