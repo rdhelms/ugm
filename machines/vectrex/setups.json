@@ -1,0 +1,62 @@
+{
+  "machine": "vectrex",
+  "made": {
+    "card": {
+      "name": "UGM's test card for the Vectrex",
+      "about": "UGM's own program in the place of the console's start-up ROM, which draws a frame, the letters UGM, lines of five brightnesses, a row of dots, a square that the stick moves and a dot for each button held, and holds a tone, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vectrex-test-card.ts",
+      "export": "vectrexTestCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge, or Mine Storm",
+      "about": "The Vectrex with a cartridge whose ROM file you give (.vec, .gam or .bin). The console's own start-up ROM holds the routines that the cartridges draw with, and the game Mine Storm, which plays when there is no cartridge: you give that file too, once for all your cartridges.",
+      "roots": [
+        "vectrex"
+      ],
+      "storages": {
+        "exec": {
+          "given": "the console's start-up ROM (its exec ROM, a file of 8192 bytes)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.vec, .gam or .bin), or none for Mine Storm",
+          "optional": true,
+          "known_by": [
+            {
+              "named": [
+                "*.vec",
+                "*.gam"
+              ]
+            },
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "6720474345"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program, which needs no other file: a frame, the letters UGM, lines of five brightnesses, a row of dots, a square that the first controller's stick or direction keys move, and a dot for each button held, with a steady tone.",
+      "roots": [
+        "vectrex"
+      ],
+      "storages": {
+        "exec": {
+          "made": "card"
+        }
+      }
+    }
+  ]
+}

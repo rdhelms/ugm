@@ -65,6 +65,8 @@ export type ToRunner =
   // Sent once the storages are loaded and before the first tick: the worker reads the content of every lens target
   // (the base), applies the mod to it, if one is given, and answers with 'contents'.
   | { t: 'start'; mod: Mod | null }
+  // Where the samples of an audio output go: each channel's as a Float32Array, scaled to -1 .. 1, as the machine makes them.
+  | { t: 'speaker'; name: string; port: MessagePort }
   // Elaborates sources without running them, and answers with 'checked'.
   | { t: 'check'; id: number; sources: Source[]; root: string | null }
   // Reads the content of every lens target in the running machine, and answers with 'live'.
@@ -304,7 +306,6 @@ export type FromRunner =
   | { t: 'listen-over'; id: number }
   | { t: 'checked'; id: number; roots: string[]; root: string | null; error: string | null; at: Pos | null; ms: number }
   | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
-  | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1
   // advancing: the machine is running or stepping, so the worker spends its time running ticks.
   | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; room: RoomStatus | null; rewind: RewindStatus | null }
   // The machine changed the content of a save or media memory; disk: the id of a removable medium's content.

@@ -1,0 +1,182 @@
+// The parts of MAME's emulation framework that the processors of MAME (src/devices/cpu, BSD-3-Clause) use, so that a
+// driver of UGM's can compile one of them, fetched at test time and never stored in this repository, on its own
+// (test/mame-processor.ts). This file is UGM's own work (MIT OR Apache-2.0) and stands in for MAME's emu.h. A device
+// here has address spaces whose accesses the driver answers (`bus_read`, `bus_write`), and nothing of MAME's scheduler,
+// save states or debugger: what registers a device's state with those does nothing.
+#pragma once
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+using u8 = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+using u64 = uint64_t;
+using s8 = int8_t;
+using s16 = int16_t;
+using s32 = int32_t;
+using s64 = int64_t;
+using offs_t = uint32_t;
+
+#define LSB_FIRST 1
+#define ATTR_FORCE_INLINE
+#define ATTR_COLD
+#define UNEXPECTED(x) (x)
+#define NAME(x) 0
+#define FUNC(x) &x, #x
+
+enum { CLEAR_LINE = 0, ASSERT_LINE = 1, HOLD_LINE = 2 };
+enum { INPUT_LINE_IRQ0 = 0, INPUT_LINE_NMI = 32, INPUT_LINE_RESET = 33, INPUT_LINE_HALT = 34 };
+enum { STATE_GENPC = -1, STATE_GENPCBASE = -2, STATE_GENFLAGS = -3 };
+enum { AS_PROGRAM = 0, AS_DATA = 1, AS_IO = 2, AS_OPCODES = 3 };
+enum endianness_t { ENDIANNESS_LITTLE, ENDIANNESS_BIG };
+
+template <typename T, typename N> constexpr T BIT(T x, N n) { return (x >> n) & 1; }
+template <typename T, typename N, typename W> constexpr T BIT(T x, N n, W w) { return (x >> n) & ((T(1) << w) - 1); }
+
+union PAIR16 {
+  struct { u8 l, h; } b;
+  struct { s8 l, h; } sb;
+  u16 w;
+};
+union PAIR {
+  struct { u8 l, h, h2, h3; } b;
+  struct { u16 l, h; } w;
+  struct { s16 l, h; } sw;
+  u32 d;
+  s32 sd;
+};
+
+[[noreturn]] inline void fatalerror(const char *text, ...) {
+  fputs(text, stderr);
+  exit(3);
+}
+
+struct machine_config {};
+struct device_type_base {};
+using device_type = const device_type_base &;
+template <typename Class> struct device_type_impl : device_type_base {};
+#define DECLARE_DEVICE_TYPE(Type, Class) class Class; extern const device_type_impl<Class> Type;
+#define DEFINE_DEVICE_TYPE(Type, Class, ShortName, FullName) const device_type_impl<Class> Type;
+
+// The driver's memory, by address space.
+inline std::function<u32(int space, offs_t address)> bus_read;
+inline std::function<void(int space, offs_t address, u32 data)> bus_write;
+
+struct address_map {};
+struct address_map_constructor {
+  template <typename... T> address_map_constructor(T &&...) {}
+};
+struct address_space_config {
+  template <typename... T> address_space_config(T &&...) {}
+};
+
+struct address_space {
+  int number = 0;
+  u8 read_byte(offs_t a) const { return bus_read(number, a); }
+  u16 read_word(offs_t a) const { return bus_read(number, a); }
+  u32 read_dword(offs_t a) const { return bus_read(number, a); }
+  void write_byte(offs_t a, u8 d) const { bus_write(number, a, d); }
+  void write_word(offs_t a, u16 d) const { bus_write(number, a, d); }
+  void write_dword(offs_t a, u32 d) const { bus_write(number, a, d); }
+  template <typename T> void cache(T &t) const { t.number = number; }
+  template <typename T> void specific(T &t) const { t.number = number; }
+};
+template <int Highbits, int Width, int Shift, endianness_t Endian> struct memory_access {
+  using cache = address_space;
+  using specific = address_space;
+};
+
+class device_t;
+struct running_machine {
+  std::string describe_context() const { return ""; }
+  int time() const { return 0; }
+  bool side_effects_disabled() const { return false; }
+};
+
+template <typename F> struct devcb;
+template <typename R, typename... A> struct devcb<R(A...)> {
+  std::function<R(A...)> f;
+  R otherwise{};
+  template <typename... T> devcb(device_t &, T... d) : otherwise(R(d)...) {}
+  devcb &bind() { return *this; }
+  R operator()(A... a) { return f ? f(a...) : otherwise; }
+};
+template <typename... A> struct devcb<void(A...)> {
+  std::function<void(A...)> f;
+  devcb(device_t &) {}
+  devcb &bind() { return *this; }
+  void operator()(A... a) { if (f) f(a...); }
+};
+using devcb_write_line = devcb<void(int)>;
+using devcb_read_line = devcb<int()>;
+
+struct device_state_entry {
+  int m_index;
+  int index() const { return m_index; }
+  template <typename... T> device_state_entry &formatstr(T &&...) { return *this; }
+  template <typename T> device_state_entry &mask(T) { return *this; }
+  device_state_entry &callimport() { return *this; }
+  device_state_entry &callexport() { return *this; }
+  device_state_entry &noshow() { return *this; }
+  device_state_entry &readonly() { return *this; }
+};
+template <typename... T> std::string string_format(T &&...) { return ""; }
+
+namespace util { struct disasm_interface { virtual ~disasm_interface() {} }; }
+
+class device_t {
+public:
+  device_t(const machine_config &, device_type, const char *, device_t *, u32) {}
+  virtual ~device_t() {}
+  running_machine &machine() const { static running_machine m; return m; }
+  template <typename... T> void save_item(T &&...) {}
+  template <typename... T> void logerror(T &&...) const {}
+  template <typename T> u64 attotime_to_clocks(T) const { return 0; }
+  virtual void device_start() {}
+  virtual void device_reset() {}
+  virtual void device_pre_save() {}
+  virtual void device_post_load() {}
+  virtual void device_stop() {}
+};
+
+class cpu_device : public device_t {
+public:
+  using space_config_vector = std::vector<std::pair<int, const address_space_config *>>;
+  using device_t::device_t;
+  address_space &space(int n = 0) const {
+    static address_space spaces[4] = {{0}, {1}, {2}, {3}};
+    return spaces[n];
+  }
+  bool has_space(int n) const { return n != AS_OPCODES; }
+  bool has_configured_map(int n) const { return n != AS_OPCODES; }
+  bool debugger_enabled() const { return false; }
+  void debugger_instruction_hook(offs_t) {}
+  void debugger_exception_hook(int) {}
+  template <typename... T> device_state_entry &state_add(int, const char *, T &&...) {
+    static device_state_entry e;
+    return e;
+  }
+  void set_icountptr(int &) {}
+  int standard_irq_callback(int line, offs_t = 0) { return on_irq ? on_irq(line) : 0; }
+  std::function<int(int)> on_irq;
+  virtual u32 execute_min_cycles() const noexcept { return 1; }
+  virtual u32 execute_max_cycles() const noexcept { return 1; }
+  virtual void execute_run() = 0;
+  virtual void execute_set_input(int, int) {}
+  virtual bool execute_input_edge_triggered(int) const noexcept { return false; }
+  virtual u64 execute_clocks_to_cycles(u64 c) const noexcept { return c; }
+  virtual u64 execute_cycles_to_clocks(u64 c) const noexcept { return c; }
+  virtual space_config_vector memory_space_config() const { return {}; }
+  virtual std::unique_ptr<util::disasm_interface> create_disassembler() { return nullptr; }
+  virtual void state_import(const device_state_entry &) {}
+  virtual void state_export(const device_state_entry &) {}
+  virtual void state_string_export(const device_state_entry &, std::string &) const {}
+};
+using device_memory_interface = cpu_device;

@@ -1,0 +1,52 @@
+{
+  "machine": "m6809",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-mame",
+      "subject": "m6809",
+      "statement": "On the WebAssembly tier (src/wasm.ts), for each of 320 units of checks/m6809-mame.ts (253 opcodes without a prefix, 66 with the prefix 10h or 11h that they use, and the reset), in each of 64 cases, every bus cycle of 60 has the address, the direction and the byte that MAME's 6809 gives it, compared by the SHA-256 of all of a unit's bytes. A case is the opcode with registers, condition codes, operands and interrupt lines from a pseudo-random sequence, then instructions that push every register, in a memory of other instructions. Not compared, because UGM follows another source, whose text says that it was checked on the processor, and MAME differs from it: opcode 18h; prefixes before an opcode that does not use them; the overflow flag after DAA; the flags N, Z and V after a store to an immediate operand; and XADDU with U below FF00h. Nor are interrupts compared in the cases of the opcodes whose flags are not.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's 6809 (src/devices/cpu/m6809), driven by test/m6809-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/tree/mame0270/src/devices/cpu/m6809",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's 6809 (src/devices/cpu/m6809) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/tree/mame0270/src/devices/cpu/m6809"
+        }
+      },
+      "check": "m6809-mame",
+      "expect": {
+        "unit": "opcode",
+        "total": 320,
+        "passing": 320
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "m6809_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), m6809_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that m6809_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs m6809_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "m6809-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

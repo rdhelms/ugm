@@ -607,8 +607,10 @@ component dos_pc_486 = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 = 6, C
 // CL_GD5422): the same board and cards otherwise.
 component dos_pc_486_svga = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 = 6, CYCLE16 = 3, CL_GD5422 = 1);
 
-// The PC of dos_pc with a Sound Blaster 16 (machines/sb16) in one more slot, and a joystick on that card's port: the
-// same board and cards otherwise, with the same parameters. Its sounds are the speaker's, the DSP's two channels
+// The PC of dos_pc with a Sound Blaster 16 (machines/sb16) in one more slot, a joystick on that card's port, and a
+// serial port at COM1 (machines/ibmpc, serial_card) with a Microsoft serial mouse on it (machines/serialmouse), which
+// the host moves and clicks as a pointer over the screen, each of the screen's pixels one count of the mouse: the same
+// board and cards otherwise, with the same parameters. Its sounds are the speaker's, the DSP's two channels
 // (`voice`) and the FM chip's (`fm`), each its own (machines/sb16 says why); the joystick is joystick A of the card's
 // port (`joystick`: bit 0 up, 1 down, 2 left, 3 right, 4 and 5 its buttons). The card's interrupt and DMA requests
 // are the card's (its mixer selects them: IRQ 5, DMA channels 1 and 5 at power-on), on the board's I/O channel; its
@@ -616,6 +618,9 @@ component dos_pc_486_svga = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 =
 component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3, CL_GD5422: u1 = 0, CLOCKS: u8 = 0) {
   in keys: u84;
   in joystick: u6;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u2;
   // The board's and the cards' ticks a second (CLOCKS, at the top).
   const TICKS: u32 = CLOCKS == 0 ? CLOCK : 2750000;
   inst board: at_board(GEN = GEN, CLOCK = TICKS, BCLK = CLOCKS == 0 ? BCLK : 1, CYCLE8 = CLOCKS == 0 ? CYCLE8 : 2,
@@ -624,6 +629,8 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
   inst disk_card: at_ata_card;
   inst rom_card: at_rom_card;
   inst blaster: sound_blaster_16(CLOCK = TICKS);
+  inst serial: serial_card(TICKS = TICKS);
+  inst serial_mouse: ms_serial_mouse(TICKS = TICKS);
 
   // The ticks of one of the speaker's samples, and of the DSP's, at about 44.1 kHz.
   const SPAN: u16 = (TICKS / 44100)[15:0];
@@ -647,6 +654,7 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
   host places enhanced(input = keys, usages = xt_board.ENHANCED);
   host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
   host pad stick(input = joystick, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+  host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
 
   comb {
     board.keys = keys;
@@ -670,12 +678,26 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
     blaster.dma_ior = board.isa_dma_ior;
     blaster.dma_iow = board.isa_dma_iow;
     blaster.stick = joystick;
-    board.card_hit = card.hit || disk_card.hit || rom_card.hit || blaster.hit;
+    serial.addr = board.isa_addr;
+    serial.data = board.isa_data[7:0];
+    serial.ior = board.isa_ior;
+    serial.iow = board.isa_iow;
+    serial.rxd = serial_mouse.txd;
+    serial.cts = 0;
+    serial.dsr = 0;
+    serial.ri = 0;
+    serial.dcd = 0;
+    serial_mouse.dtr = serial.dtr;
+    serial_mouse.rts = serial.rts;
+    serial_mouse.move_x = mouse_x;
+    serial_mouse.move_y = mouse_y;
+    serial_mouse.buttons = mouse_buttons;
+    board.card_hit = card.hit || disk_card.hit || rom_card.hit || blaster.hit || serial.hit;
     board.card_dout = blaster.acked == 1 ? blaster.dout : (card.hit == 1 ? zext(card.dout, 16) : (rom_card.hit == 1 ? zext(rom_card.dout, 16) :
-      (blaster.hit == 1 ? blaster.dout : disk_card.dout)));
+      (blaster.hit == 1 ? blaster.dout : (serial.hit == 1 ? zext(serial.dout, 16) : disk_card.dout))));
     board.card_io16 = disk_card.io16;
     board.card_mem16 = 0;
-    board.card_irq = cat(1'b0, disk_card.irq, 14'h0000) | blaster.irq;
+    board.card_irq = cat(1'b0, disk_card.irq, 9'h000, serial.irq, 4'h0) | blaster.irq;
     board.card_drq = blaster.drq;
   }
 }

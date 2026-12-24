@@ -377,10 +377,10 @@ component ata_card {
 // ns16450): the card's RS-232 drivers and receivers turn them into the line's voltages and back.
 //
 // Source: the IBM Personal Computer XT Technical Reference (1983), "Asynchronous Communications Adapter": the ports of
-// the primary adapter, the crystal, the interrupt and its gate by OUT 2. The crystal's edges fall among the processor's
-// ticks as 1,843,200 a second among 4,772,727: a tick holds an edge when 1,843,200 more of the 4,772,727ths of a tick
-// that `crystal` counts reach a whole tick.
-component serial_card {
+// the primary adapter, the crystal, the interrupt and its gate by OUT 2. TICKS is the number of ticks in
+// a second. The crystal's edges fall among them as 1,843,200 a second: a tick holds an edge when 1,843,200 more of the
+// TICKS-ths of a tick that `crystal` counts reach a whole tick.
+component serial_card(TICKS: u32 = 4772727) {
   in addr: u20;
   in data: u8;
   in ior: u1;
@@ -397,7 +397,7 @@ component serial_card {
   out dtr: u1;
   out rts: u1;
   inst uart: ns16450;
-  reg crystal: u23;
+  reg crystal: u32;
 
   comb {
     let p: u10 = addr[9:0];
@@ -406,7 +406,7 @@ component serial_card {
     uart.rd = ior && ports;
     uart.wr = iow && ports;
     uart.din = data;
-    uart.xclk = crystal >= 4772727 - 1843200;
+    uart.xclk = crystal >= TICKS - 1843200;
     uart.sin = rxd;
     uart.cts = cts;
     uart.dsr = dsr;
@@ -421,7 +421,7 @@ component serial_card {
   }
 
   tick {
-    crystal = crystal >= 4772727 - 1843200 ? crystal - (4772727 - 1843200) : crystal + 1843200;
+    crystal = crystal >= TICKS - 1843200 ? crystal - (TICKS - 1843200) : crystal + 1843200;
   }
 }
 
