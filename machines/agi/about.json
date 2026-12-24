@@ -1,7 +1,7 @@
 {
   "machine": "agi",
   "name": "AGI",
-  "summary": "The Adventure Game Interpreter: the virtual machine that Sierra created in 1984 to run its animated adventure games on many computers. UGM describes version 2, which runs the games from the files you supply.",
+  "summary": "The Adventure Game Interpreter: the virtual machine that Sierra created in 1984 to run its animated adventure games on many computers. UGM describes versions 2 and 3, which run a whole game from the folder of files you supply.",
   "games": [
     "King’s Quest I",
     "King’s Quest II",
@@ -9,37 +9,66 @@
     "Space Quest I",
     "Space Quest II",
     "Police Quest I",
-    "Leisure Suit Larry in the Land of the Lounge Lizards"
+    "Leisure Suit Larry in the Land of the Lounge Lizards",
+    "King’s Quest IV: The Perils of Rosella",
+    "Gold Rush!",
+    "Manhunter: New York",
+    "Manhunter 2: San Francisco"
   ],
   "parts": {
     "agi": {
       "name": "AGI",
-      "about": "Runs a game's logics, draws its pictures, and shows them on the screen.",
+      "about": "Runs a game's logics, moves and draws its objects, reads what the player types, and shows it all on the screen.",
       "members": {
-        "logdir": "Logic directory",
-        "picdir": "Picture directory",
-        "viewdir": "View directory",
-        "snddir": "Sound directory",
-        "vol0": "Volume 0",
-        "vol1": "Volume 1",
-        "vol2": "Volume 2",
-        "vol3": "Volume 3",
+        "disk": "Disk",
+        "heap": "Unpacked resources",
+        "saved": "Saved games",
         "vars": "Variables",
         "flags": "Flags",
         "vis": "Visual screen",
         "pri": "Priority screen",
+        "mid": "Picture with the still objects",
+        "cur": "Picture with every object",
         "fb": "Screen",
-        "cs_vol": "Calling logics' volumes",
         "cs_pc": "Calling logics' places",
         "cs_ln": "Calling logics' numbers",
-        "fstack": "Pixels to fill"
+        "scan": "Where each logic starts",
+        "fstack": "Pixels to fill",
+        "word": "Word that scrambles the texts",
+        "r_st": "Resources looked for",
+        "r_at": "Resources' places",
+        "o_fl": "Objects' flags",
+        "o_x": "Objects' columns",
+        "o_y": "Objects' rows",
+        "o_view": "Objects' views",
+        "o_loop": "Objects' loops",
+        "o_cel": "Objects' cels",
+        "o_pri": "Objects' priorities",
+        "o_dir": "Objects' directions",
+        "o_step": "Objects' step sizes",
+        "o_mot": "Objects' motions",
+        "i_room": "Where each thing is",
+        "strs": "Strings",
+        "ctl": "Controllers",
+        "k_key": "Keys of the controllers",
+        "mh_text": "Menu headings",
+        "mi_text": "Menu items",
+        "stk": "Modes to go on to",
+        "kq": "Keys pressed",
+        "tb": "Text of the message",
+        "ib": "Input line",
+        "w_num": "Words typed",
+        "v_at": "Voices' next notes",
+        "v_left": "Voices' time left",
+        "pq": "Bytes for the sound chip"
       }
     },
-    "agi_v2": {
-      "name": "AGI, version 2",
-      "about": "AGI set up for games of version 2, from the files you supply.",
+    "agi_game": {
+      "name": "An AGI game",
+      "about": "AGI set up for a game, with a disk for the game's files and the sound chip of the IBM PCjr and the Tandy 1000.",
       "members": {
-        "a": "AGI"
+        "a": "AGI",
+        "psg": "Sound chip"
       }
     }
   }

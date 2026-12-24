@@ -1,6 +1,6 @@
 // Draws every picture of a game on Sierra's own interpreter, running on the IBM PC XT with an EGA (machines/ibmpc, root
 // ibm_pc_xt_ega, with UGM's EGA BIOS) as the setup "A DOS game in 16 colours" starts a game from a folder, and on AGI
-// (machines/agi, root agi_v2), and compares the two pictures pixel by pixel. The game's files are read from a person's
+// (machines/agi, root agi_game), and compares the two pictures pixel by pixel. The game's files are read from a person's
 // own copy and never stored anywhere; the BIOS and DOS that the setup names are fetched from their publishers, pinned
 // by SHA-256.
 //
@@ -11,7 +11,7 @@
 // The check presses Esc at each of ESC_AT seconds (some interpreters show a title until Esc is pressed), then requires
 // the picture area to be black and still for SETTLE seconds, and fails otherwise. It then presses F1 once for each
 // picture, and takes the picture when the screen has changed and then held still for half a second (or after MAX_WAIT
-// seconds, when the picture is the one shown before). On AGI, a logic 0 for each picture draws and shows it. A picture
+// seconds, when the picture is the one shown before). On AGI it does the same, without the Escs and the waits. A picture
 // is each entry of PICDIR whose volume holds a resource there.
 //
 // The unit is a picture (such as "picture 12"); it passes when each of its 160 x 168 pixels has the same colour on
@@ -25,6 +25,7 @@ import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult, OwnFile } from '../src/evidence.ts';
 import { makeStorages, optionRom, parseSetups, type FolderFile } from '../web/setup.ts';
 import { unzip } from './formats.ts';
+import { agi } from './agi-games.ts';
 import { egaBios, vgaBios } from './egabios.ts';
 import { ibmpcSources } from './ibmpc-glabios.ts';
 
@@ -147,12 +148,11 @@ export const AGI_GAMES: AgiGame[] = [
 
 const SETUP = 'A DOS game in 16 colours';
 const PC_SECOND = 4772727;
-const AGI_SECOND = 1200000;
 const ESC_AT = [40, 60, 80]; // seconds from power-on at which Esc is pressed
 const SETTLE = 3;     // seconds that the picture area holds black and still before the first F1
 const SAMPLE = 0.25;  // seconds between looks at the screen
 const MAX_WAIT = 30;  // seconds to wait for a picture after Enter
-const AGI_DRAW = 6;   // seconds that AGI runs for each picture
+const AGI_DRAW = 2;   // seconds that AGI has for each picture
 const W = 160;
 const H = 168;
 const ESC = 0;        // the PC's keys: bit (scan code - 1)
@@ -203,19 +203,15 @@ function steppingLogic(list: number[]): number[] {
   ];
 }
 
-// Logic 0 on AGI for one picture: v51 = n; configure.screen(1, 22, 0); draw and show v51.
-const pictureLogic = (n: number): number[] => [0x03, 51, n, 0x6F, 1, 22, 0, ...DRAW, 0x00];
-
-// The picture area of a frame, as 0xRRGGBB, with `dots` dots across for each of AGI's pixels; null where the dots of
-// one pixel differ.
-function pictureOf(frame: { width: number; rgba: Uint8Array }, dots: number): Uint32Array | null {
+// The picture area of a screen `width` dots across, as 0xRRGGBB, with `dots` dots across for each of AGI's pixels;
+// null where the dots of one pixel differ.
+function pictureOf(screen: Uint32Array, width: number, dots: number): Uint32Array | null {
   const out = new Uint32Array(W * H);
   for (let y = 0; y < H; y++) {
     for (let x = 0; x < W; x++) {
       let colour = -1;
       for (let d = 0; d < dots; d++) {
-        const p = ((y + 8) * frame.width + x * dots + d) * 4;
-        const c = (frame.rgba[p] << 16) | (frame.rgba[p + 1] << 8) | frame.rgba[p + 2];
+        const c = screen[(y + 8) * width + x * dots + d];
         if (colour !== -1 && c !== colour) return null;
         colour = c;
       }
@@ -252,7 +248,9 @@ async function sierraPictures(env: CheckEnv, game: AgiGame, files: Map<string, U
   let picture: Uint32Array | null = null;
   const run = (seconds: number): void => {
     const f = s.run(Math.round(PC_SECOND * seconds)).frames.at(-1);
-    if (f) picture = pictureOf(f, 4);
+    if (!f) return;
+    const screen = Uint32Array.from({ length: f.width * f.height }, (_, i) => (f.rgba[i * 4] << 16) | (f.rgba[i * 4 + 1] << 8) | f.rgba[i * 4 + 2]);
+    picture = pictureOf(screen, f.width, 4);
   };
   const press = (bit: number): void => {
     s.setInput('keys', 1n << BigInt(bit));
@@ -297,13 +295,15 @@ async function sierraPictures(env: CheckEnv, game: AgiGame, files: Map<string, U
   return out;
 }
 
-// AGI's picture of picture n.
-function agiPicture(sources: { file: string; text: string }[], files: Map<string, Uint8Array>, n: number): Uint32Array | null {
-  const s = new Session(elaborate(sources, 'agi_v2'), compiled);
-  const media: Record<string, string> = { LOGDIR: 'logdir', PICDIR: 'picdir', VIEWDIR: 'viewdir', SNDDIR: 'snddir', 'VOL.0': 'vol0', 'VOL.1': 'vol1', 'VOL.2': 'vol2', 'VOL.3': 'vol3' };
-  for (const [name, bytes] of withLogic0(files, pictureLogic(n))) if (media[name]) s.load(media[name], bytes);
-  const f = s.run(AGI_SECOND * AGI_DRAW).frames.at(-1);
-  return f ? pictureOf(f, 2) : null;
+// AGI's picture of each of `list`, in order.
+async function agiPictures(env: CheckEnv, files: Map<string, Uint8Array>, list: number[]): Promise<(Uint32Array | null)[]> {
+  const player = await agi(env, withLogic0(files, steppingLogic(list)));
+  player.run(1);
+  return list.map(() => {
+    player.press('F1');
+    player.run(AGI_DRAW);
+    return pictureOf(player.screen(), 320, 2);
+  });
 }
 
 export function agiSierraCheck(game: AgiGame): Check {
@@ -320,10 +320,10 @@ export function agiSierraCheck(game: AgiGame): Check {
       }
       const list = pictures(files);
       const sierra = await sierraPictures(env, game, files, list);
-      const sources = [{ file: 'machines/agi/agi.ugm', text: await env.text('machines/agi/agi.ugm') }];
+      const own = await agiPictures(env, files, list);
       const items: ItemResult[] = list.map((n, k) => {
         const want = sierra[k];
-        const got = agiPicture(sources, files, n);
+        const got = own[k];
         const id = `picture ${n}`;
         if (want === null) return { id, passed: 0, total: 1, failures: ['on the PC, the dots of one of its pixels differ'], checkpoints: [] };
         const checkpoints = [{ at: n, hash: sha256(bytesOf(want)) }];

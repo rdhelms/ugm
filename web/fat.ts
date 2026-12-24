@@ -321,6 +321,7 @@ export const blank720k = (): Uint8Array => blankFloppy(737280);
 
 // The hard disks of the machines that UGM describes, by their size in bytes: cylinders, heads, sectors per track.
 const HARD_DISKS: Record<number, [number, number, number]> = {
+  10653696: [306, 4, 17], // the disk that AGI (machines/agi) reads a game's folder from
   21411840: [615, 4, 17], // the ATA disk of the IBM PC XT's ATA card (machines/ibmpc) and of the PC AT's IDE card (machines/dos-pc)
 };
 

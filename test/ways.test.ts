@@ -114,6 +114,15 @@ describe('the machine for a file', () => {
     assert.deepEqual(commandsOf(files), ['GAME.EXE', 'SETUP.EXE']);
   });
 
+  test('the folder of an AGI game, of version 2 or 3, is AGI\'s before it is a DOS program\'s', () => {
+    const program = { name: 'GAME/AGI.EXE', bytes: Uint8Array.from(ascii('MZ')) };
+    const volume = (name: string) => ({ name: `GAME/${name}`, bytes: filled(64, { 0: [0x12, 0x34, 0] }) });
+    for (const files of [[program, volume('VOL.0'), volume('VOL.1')], [program, volume('KQ4VOL.0')]]) {
+      const [way] = found(...files);
+      assert.deepEqual([way.machine, way.folder], ['agi', true]);
+    }
+  });
+
   test('disk images whose names differ only in which disk they are open as one game, in the disks\' order; others are each a game, or the disks of one when the person says so', () => {
     const adf = (name: string): OpenedFile => ({ name, bytes: amigaDisk() });
     const names = (...given: string[]) => found(...given.map(adf)).map((w) => filesOf(w).map((f) => f.name));
