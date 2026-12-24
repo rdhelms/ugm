@@ -90,6 +90,7 @@ import { sega315_5313Mame } from './sega315-5313-mame.ts';
 import { sega315_5313Mode4Mame } from './sega315-5313-mode4-mame.ts';
 import { genesisWiring } from './genesis-wiring.ts';
 import { genesisTestCard } from './genesis-test-card.ts';
+import { genesisAres } from './genesis-ares.ts';
 import { anticAcid800, atari5200Acid5200, atari8bitAcid800, gtiaAcid800, mos6502Acid800, mos6520Acid800, pokeyAcid800 } from './atari8bit-acid800.ts';
 import { atari8bitTestCard } from './atari8bit-test-card.ts';
 import { c64TestCard } from './c64-test-card.ts';
@@ -118,6 +119,7 @@ export const CHECKS: Check[] = [
   sega315_5313Mode4Mame,
   genesisWiring,
   genesisTestCard,
+  genesisAres,
   mos6502Acid800, anticAcid800, gtiaAcid800, pokeyAcid800, mos6520Acid800, atari8bitAcid800, atari8bitTestCard, atari5200Acid5200,
   c64TestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz, c1541Load, mos6522Viavarious,
   cga86box,

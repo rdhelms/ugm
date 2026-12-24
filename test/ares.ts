@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -18,7 +18,7 @@ export type AresConsole = {
   name: string;
   revision: string;
   folders: string[]; // the folders of ares's repository it needs (git's cone mode also takes the files at each folder's parents)
-  units: string[]; // ares's C++ translation units for it; libco/libco.c is its one C unit
+  units: string[]; // ares's C++ translation units for it, and its C units (named .c) beside libco/libco.c, which every console has
   include?: string[]; // folders that its sources take headers from, beside those that every console's do
   resource: string; // the header that ares's build generates from its pictures
   // Whether to build ares by its PROFILE_PERFORMANCE, which lets a cartridge's own processor run behind the console's
@@ -64,18 +64,25 @@ export async function aresOracle(c: AresConsole): Promise<string | null> {
   writeFileSync(join(gen, 'ares', 'resource', 'resource.hpp'), c.resource);
   const obj = join(dir, 'obj');
   mkdirSync(obj, { recursive: true });
-  const units = [...c.units, 'nall/nall/nall.cpp'];
-  const flags = ['-std=c++20', '-O1', '-w', `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, `-I${join(src, 'thirdparty')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
-  const jobs: [string, string[]][] = [
-    ...units.map((u, k): [string, string[]] => ['c++', [...flags, '-c', join(src, u), '-o', join(obj, `${k}.o`)]]),
-    ['c++', [...flags, '-c', driver, '-o', join(obj, 'oracle.o')]],
-    ['cc', ['-O1', '-w', '-c', join(src, 'libco', 'libco.c'), '-o', join(obj, 'libco.o')]],
-  ];
-  const queue = [...jobs];
-  await Promise.all(Array.from({ length: Math.min(availableParallelism(), jobs.length) }, async () => {
-    for (let job = queue.shift(); job; job = queue.shift()) await execFile(job[0], job[1], { maxBuffer: 1 << 26 });
+  // sljit's settings are ares's, for its C unit and for the C++ units that give it their functions.
+  const flags = ['-O1', '-w', '-DSLJIT_HAVE_CONFIG_PRE=1', '-DSLJIT_HAVE_CONFIG_POST=1', `-I${join(src, 'thirdparty')}`];
+  const cpp = ['-std=c++20', ...flags, `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
+  // Each unit's object is named by what it is compiled from and how, and so is kept while only the driver changes.
+  const objects: string[] = [];
+  const queue: string[][] = [];
+  for (const unit of [...[...c.units, 'nall/nall/nall.cpp', 'libco/libco.c'].map((u) => join(src, u)), driver]) {
+    const command = unit.endsWith('.c') ? ['cc', ...flags, '-c', unit] : ['c++', ...cpp, '-c', unit];
+    const object = join(obj, `${sha256(new TextEncoder().encode([c.resource, unit === driver ? readFileSync(driver, 'utf8') : '', ...command].join('\n'))).slice(0, 16)}.o`);
+    objects.push(object);
+    if (!existsSync(object)) queue.push([...command, '-o', object]);
+  }
+  await Promise.all(Array.from({ length: Math.min(availableParallelism(), queue.length) }, async () => {
+    for (let job = queue.shift(); job; job = queue.shift()) {
+      const object = job[job.length - 1];
+      await execFile(job[0], [...job.slice(1, -1), `${object}.part`], { maxBuffer: 1 << 26 });
+      renameSync(`${object}.part`, object);
+    }
   }));
-  const objects = [...units.map((_, k) => `${k}.o`), 'oracle.o', 'libco.o'].map((o) => join(obj, o));
   execFileSync('c++', ['-o', exe, ...objects, '-lpthread', '-ldl']);
   return exe;
 }
