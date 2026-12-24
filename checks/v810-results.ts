@@ -268,6 +268,6 @@ export const v810Results: Check = {
       const failures = runUnit(unit, bench, (k + 1) * 0x9e3779b1);
       return { id: unit.name, passed: CASES - failures.length, total: CASES, failures: failures.slice(0, 3) };
     });
-    return { check: 'v810-results', unit: 'case', items };
+    return { check: 'v810-results', unit: 'unit', items };
   },
 };
