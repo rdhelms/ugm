@@ -19,14 +19,15 @@
 //
 // A memory that no tick body writes changes only when the host loads it (Session.load, which the log records), so a
 // capture compares such a memory only when the log has a load of it since the capture before. (The memory of a medium that
-// the machine reads in parts changes as the machine runs, and is compared each time.)
+// the machine reads in parts changes as the machine runs, and is compared each time.) Of a memory whose writes the
+// executor follows (Executor.writtenSince), only the blocks written since the capture before are compared.
 //
 // Only a Rewind changes the Session's state, tick and log backwards while the Rewind keeps it: a Session restored or
 // written any other way needs a new Rewind.
 
 import { writtenIn } from './analysis.ts';
 import type { Design } from './ir.ts';
-import type { Executor } from './executor.ts';
+import { WRITTEN_BLOCK, type Executor } from './executor.ts';
 import type { Session, VideoFrame } from './host.ts';
 
 // The elements of a memory compared, kept and set as one.
@@ -65,6 +66,8 @@ export class Rewind {
   private readonly storageMem: Map<string, number>;
   private scratch = new Uint32Array(BLOCK);
   private keptBytes = 0;
+  // The machine's mark (Executor.mark) at the moment when the shadow last held the machine's state; 0: it has none.
+  private since: number;
   // How long the last capture took, in milliseconds.
   lastCaptureMs = 0;
 
@@ -75,6 +78,7 @@ export class Rewind {
     this.spacing = spacing;
     const d = session.design;
     const m = session.machine;
+    this.since = m.mark?.() ?? 0;
     this.written = writtenMemories(d);
     this.storageMem = new Map([...d.host.media, ...d.host.save].map((x) => [x.name, x.mem]));
     this.shadowRegs = d.regs.map((_, i) => m.regValue(i));
@@ -244,6 +248,8 @@ export class Rewind {
     const m = s.machine;
     const d = s.design;
     const back: Back = { regs: new Map(), inputs: new Map(), chunks: new Map(), bytes: 0 };
+    const since = this.since;
+    this.since = m.mark?.() ?? 0;
     for (let i = 0; i < d.regs.length; i++) {
       const v = m.regValue(i);
       if (v !== this.shadowRegs[i]) {
@@ -280,12 +286,14 @@ export class Rewind {
         }
         return;
       }
-      for (let at = 0; at < x.size; at += BLOCK) {
-        const n = Math.min(BLOCK, x.size - at);
+      const compare = (at: number, n: number): void => {
         const cells = this.scratch.subarray(0, n);
         m.copyMemory(slot, cells, at);
         compareBlock(shadow, cells, at, (c) => add(back, { mem: slot, at: c, values: shadow.slice(c, Math.min(x.size, c + CHUNK)) }));
-      }
+      };
+      const blocks = m.writtenSince?.(slot, since) ?? null;
+      if (blocks) for (const b of blocks) compare(b * WRITTEN_BLOCK, Math.min(WRITTEN_BLOCK, x.size - b * WRITTEN_BLOCK));
+      else for (let at = 0; at < x.size; at += BLOCK) compare(at, Math.min(BLOCK, x.size - at));
     });
     return back;
   }
@@ -324,6 +332,7 @@ export class Rewind {
         m.writeMemory(mem, cells, at);
       }
     }
+    this.since = m.mark?.() ?? 0;
   }
 }
 

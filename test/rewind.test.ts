@@ -11,7 +11,8 @@ import assert from 'node:assert/strict';
 import { elaborate, replay, Rewind, runAhead, Session, type Design, type InputEvent, type Tier } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
-import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
+import { prepareWasm, wasm, wasmSupport, wasmWithPaths } from '../src/wasm.ts';
+import { WRITTEN_BLOCK } from '../src/executor.ts';
 import { interpreter } from '../src/interpret.ts';
 import { randomDescription, Random } from './random.ts';
 import { machineDesign, root } from './load.ts';
@@ -38,6 +39,59 @@ function drive(s: Session, log: readonly InputEvent[], ticks: number, every: num
     each();
   }
 }
+
+// A machine with a large memory: each step of its loop writes a value of two bytes at a place that a register gives, which
+// for some steps is the last byte of a block (executor.ts, WRITTEN_BLOCK), and each tick writes a byte of its own.
+const LARGE = `component large {
+  in jump: u19;
+  mem cells: u8[524288];
+  reg at: u19;
+  reg v: u16;
+  tick {
+    for k: u4 in 0..8 same_path(at[1:0]) {
+      cells[at] = v[7:0];
+      cells[at + 1] = v[15:8];
+      v = v * 5 + 257;
+      at = at + 4095 + zext(v[2:2], 19) * 2;
+    }
+    cells[jump] = cells[jump] + 1;
+  }
+}`;
+
+test('the WebAssembly tier tells every block of a large memory that the machine or the host has written, and a rewind that compares only those returns to each state', () => {
+  const d = elaborate([{ file: 'large.ugm', text: LARGE }], 'large');
+  const m = wasmWithPaths(2)(d);
+  const s = new Session(d, () => m);
+  const cells = m.memSlot('cells');
+  const size = d.mems[cells].size;
+  const copy = (): Uint32Array => { const c = new Uint32Array(size); m.copyMemory(cells, c); return c; };
+  const rewind = new Rewind(s, 1 << 30);
+  const hashes = new Map([[0, s.hash()]]);
+  let least = Infinity;
+  for (let i = 0; i < 60; i++) {
+    const before = copy();
+    const mark = m.mark();
+    s.setInput('jump', BigInt((i * 77_777) % size));
+    if (i % 10 === 9) m.setMemValue(cells, i * 5000, 77n);
+    s.run(1 + (i % 3));
+    const after = copy();
+    const changed = new Set<number>();
+    for (let k = 0; k < size; k++) if (before[k] !== after[k]) changed.add(Math.floor(k / WRITTEN_BLOCK));
+    const told = m.writtenSince(cells, mark)!;
+    least = Math.min(least, told.length);
+    for (const b of changed) assert.ok(told.includes(b), `block ${b} changed in run ${i} and was not told`);
+    if (i % 10 !== 9) rewind.capture();
+    hashes.set(s.tick, s.hash());
+  }
+  assert.ok(m.pathsMade > 0, 'no path was made');
+  assert.ok(least < size / WRITTEN_BLOCK / 4, 'most blocks are told in every run');
+  rewind.capture();
+  assert.deepEqual(m.writtenSince(cells, m.mark()), []);
+  for (const { tick } of [...rewind.kept].reverse()) {
+    rewind.seek(tick);
+    assert.equal(s.hash(), hashes.get(tick), `tick ${tick}`);
+  }
+});
 
 for (const [name, tier] of TIERS) {
   test(`rewind on the ${name} tier: generated descriptions return to the state, tick and log of every tick sought, and run on as before`, async () => {

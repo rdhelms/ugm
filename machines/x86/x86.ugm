@@ -542,7 +542,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     io = bk == IOR || bk == IOW;
     code_fetch = bk == CODE;
     inta = active && bk == INTA;
-    hlda = hold == 1 && bt == 0;
+    hlda = hold == 1 && (bt == 0 || (TICK == 1 && bt == 1));
     shut = shutdown;
     ferr = FPU != 0 && fsw[7] == 1;
     done = fin;
@@ -7360,7 +7360,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
   // is a cycle on the pins, of the bytes of one piece (see bus), or, when the container says that it takes fewer bytes
   // at a time (`bs16`, `bs8`), one for each group of lanes that the piece has bytes in, shown from the tick after the
   // step asked for it (`rd` or `wr`, `io`, `inta`, `code_fetch`, `addr`, `be`, `data` as for TICK 0) and ended in the
-  // first tick in which `ready` is 1, which takes `din`; the instruction then goes on in that tick.
+  // first tick in which `ready` is 1, which takes `din`; the instruction then goes on in that tick. While another
+  // master has the bus (`hlda`) the processor shows no cycle: it runs on until it needs one, and then waits for `hold`
+  // to fall.
   const STEPS: u7 = 64;
 
   fn page_kind(pa: u32) -> u2 {
@@ -7437,7 +7439,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
           if e[15:14] == 0 {
             set_cycle(pa, lane_of(pa), 4 - zext(pa[1:0], 3));
             bk = CODE;
-            bt = 2;
+            pins_ask();
           } else {
             q_old = 1;
             let left: u13 = 4096 - zext(pa[11:0], 13);
@@ -7498,7 +7500,13 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     set_cycle(pa, lane, n);
     bk = rq_k;
     bdata = lanes_out(zext(rq_v >> (zext(rq_i, 6) * 8), 32) << (zext(lane, 6) * 8), lane);
-    bt = 2;
+    pins_ask();
+  }
+
+  // A cycle begins: on the pins (bt 2) in the next tick, or, while another master has the bus, once `hold` has fallen
+  // (bt 1).
+  proc pins_ask() {
+    bt = hold == 1 ? 1 : 2;
   }
 
   // The cycle through the pins ends in a tick in which `ready` is 1.
@@ -7544,6 +7552,10 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       renew();
     }
     fin = 0;
+    if bt == 1 {
+      pins_ask();
+      return;
+    }
     if bt == 2 {
       pins_end();
       if bt != 0 {
@@ -7570,7 +7582,7 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
     }
     // The places of the program: where its next byte is, and how far its instruction has come.
     for k: u7 in 0..STEPS same_path(ip, es, st, qn, qh, sbase[CS], slim[CS], sacc[CS], cr0, cpl, v86(), a20m, tlb_pte[linear(zext(CS, 3), ip)[16:12]]) {
-      if bt == 2 || es == HALTED || (CLOCKS == 0 ? fin == 1 : credit[24] == 1 || credit == 0) {
+      if bt != 0 || es == HALTED || (CLOCKS == 0 ? fin == 1 : credit[24] == 1 || credit == 0) {
         return;
       }
       if CLOCKS != 0 && fin == 1 {

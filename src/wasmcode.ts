@@ -2,6 +2,8 @@
 // body, instruction by instruction, and a module's sections. A value of a Design of at most 32 bits is an i32 here, one
 // of 33 to 64 bits an i64, and one of 65 to 128 bits a pair of i64s (low, then high).
 
+import { WRITTEN_BLOCK } from './executor.ts';
+
 export const T_I32 = 0x7f;
 export const T_I64 = 0x7e;
 
@@ -275,3 +277,13 @@ export const bytesOf = (w: number): number => (w <= 8 ? 1 : w <= 16 ? 2 : w <= 3
 export const alignOf = (b: number): number => (b === 1 ? 0 : b === 2 ? 1 : b === 4 ? 2 : 3);
 export const LOAD: Record<string, number> = { '1i32': 0x2d, '2i32': 0x2f, '4i32': 0x28, '1i64': 0x31, '2i64': 0x33, '4i64': 0x35, '8i64': 0x29 };
 export const STORE: Record<string, number> = { '1i32': 0x3a, '2i32': 0x3b, '4i32': 0x36, '1i64': 0x3c, '2i64': 0x3d, '4i64': 0x3e, '8i64': 0x37 };
+
+// Gives the block (executor.ts, WRITTEN_BLOCK) of the element of `eb` bytes at the address that `address` pushes, from the
+// memory's first byte on, the mark that the global holds. The marks of the memory's blocks start at `marks`.
+export function markWritten(b: Body, address: () => void, eb: number, marks: number, mark: number): void {
+  address();
+  b.i32(Math.log2(WRITTEN_BLOCK) + alignOf(eb)); b.op(0x76);
+  b.i32(2); b.op(0x74);
+  b.gget(mark);
+  b.mem(STORE['4i32'], 2, marks);
+}

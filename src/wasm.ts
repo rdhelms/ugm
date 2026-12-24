@@ -18,11 +18,11 @@
 //     bigints, so state tools, snapshots, and hashes are the same as on every other executor.
 
 import type * as I from './ir.ts';
-import type { Executor, Tier } from './executor.ts';
+import { WRITTEN_BLOCK, type Executor, type Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
 import { Bytes, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, type Path, type PathHost, type PathLoop } from './paths.ts';
 import { bodySize, expressions, optimize, statements } from './optimize.ts';
-import { Body, LOAD, Module, STORE, T_I32, T_I64, Unsupported, alignOf, bytesOf, kindOf, maskOf, s32, s64, typesOf, type Kind } from './wasmcode.ts';
+import { Body, LOAD, Module, STORE, markWritten, T_I32, T_I64, Unsupported, alignOf, bytesOf, kindOf, maskOf, s32, s64, typesOf, type Kind } from './wasmcode.ts';
 import { PASSING } from './trace.ts';
 import type { Saw } from './closure.ts';
 import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
@@ -85,11 +85,17 @@ const ONCE_SIZE = 3000;
 // more than ONCE_SIZE because each tick runs every body: calling two bodies of 3,000 to 6,000 cost the SNES 5% of its speed.
 const TICK_SIZE = 10000;
 
+// The writes of a memory of more elements than this are followed (Executor.writtenSince): comparing a smaller one costs
+// a host little.
+const FOLLOWED_OVER = 2 ** 18;
+
 // Where the module keeps the state, for the executor.
 export type Layout = {
   regs: number[]; // each register's address: 4 bytes up to 32 bits, 8 up to 64, else 16 (low half first)
   sigs: (string[] | bigint)[]; // each signal's globals (those of the signal it equals), or its constant value
   mems: { at: number; bytes: number }[]; // each memory's address and the bytes of each element
+  written: (number | null)[]; // for each memory whose writes are followed, the address of its blocks' marks, 32 bits each
+  mark: string; // the global that holds the mark that a write gives its block
   stale: string; // the global that is 1 when the host has written a memory since the last settle
   round: string | null; // the global that counts the rounds of a module that tells what it reads (wasmSeen); null: it does not
   changed: string; // the global whose bits the host sets when it writes a register, a memory or an input (Changes)
@@ -152,6 +158,8 @@ class Generator {
   // one byte for each element, which holds the round in which it was last told; and the global that holds the round.
   private readonly toldAt: (number | null)[] = [];
   private readonly round: number = 0;
+  private readonly writtenAt: (number | null)[]; // Layout.written
+  private readonly mark: number;
   private readonly fSaw: number = 0;
 
   constructor(d: I.Design, seenOver: number | null) {
@@ -181,12 +189,14 @@ class Generator {
     this.stale = m.global(T_I32, 'stale');
     this.changed = m.global(T_I64, 'changed');
     if (seenOver !== null) this.round = m.global(T_I32, 'round');
+    this.mark = m.global(T_I32, 'mark');
     this.changes = new Changes(a);
     // The linear memory: registers, memories, tables, dispatch tables and the tables of tabled fns, each aligned to 8 bytes.
     d.regs.forEach((x, i) => { if (x.width <= 32) { this.regAt[i] = this.top; this.top += 4; } });
     this.alloc(0);
     d.regs.forEach((x, i) => { if (x.width > 32) this.regAt[i] = this.alloc(x.width <= 64 ? 8 : 16); });
     for (const x of d.mems) this.memAt.push(this.alloc(bytesOf(x.width) * x.size));
+    this.writtenAt = d.mems.map((x) => (x.size > FOLLOWED_OVER ? this.alloc(4 * Math.ceil(x.size / WRITTEN_BLOCK)) : null));
     if (seenOver !== null) for (const x of d.mems) this.toldAt.push(x.size > seenOver ? this.alloc(x.size) : null);
     for (const t of d.tables) {
       const b = bytesOf(t.width);
@@ -316,6 +326,8 @@ class Generator {
         regs: this.regAt,
         sigs: this.sigPlace.map((p) => (p.k === 'c' ? p.v : p.g.map(exportName))),
         mems: d.mems.map((x, i) => ({ at: this.memAt[i], bytes: bytesOf(x.width) })),
+        written: this.writtenAt,
+        mark: 'mark',
         stale: 'stale',
         round: this.round ? 'round' : null,
         changed: 'changed',
@@ -325,6 +337,7 @@ class Generator {
           memAt: this.memAt,
           tabAt: this.tabAt,
           fnAt: d.fns.map((_, i) => (this.tabled[i] ? this.qAt[i] : null)),
+          writtenAt: this.writtenAt,
           regAt: this.regAt,
           sigs: this.sigPlace.map((p) => (p.k === 'c' ? p.v : p.g.map(exportName))),
           regClass: d.regs.map((_, i) => this.changes.of({ k: 'reg', slot: i })),
@@ -1031,6 +1044,8 @@ class Generator {
       b.get(addr);
       this.merged(s, mem.width, () => { b.get(addr); b.mem(LOAD[`${eb}${k}`], alignOf(eb), at); });
       b.mem(STORE[`${eb}${k}`], alignOf(eb), at);
+      const written = this.writtenAt[p.slot];
+      if (written !== null) markWritten(b, () => b.get(addr), eb, written, this.mark);
     };
     this.index(p.index, mem.size, eb, addr, store);
   }
@@ -1908,6 +1923,8 @@ export class WasmMachine implements Executor {
   private readonly regs: (Uint32Array | BigUint64Array)[];
   private readonly sigs: (WebAssembly.Global[] | bigint)[];
   private readonly views: (Uint8Array | Uint16Array | Uint32Array | BigUint64Array)[];
+  private readonly written: (Uint32Array | null)[];
+  private readonly marked: WebAssembly.Global;
   private readonly stale: WebAssembly.Global;
   private readonly changed: WebAssembly.Global;
   private readonly hostWatch: Set<number>;
@@ -1940,6 +1957,8 @@ export class WasmMachine implements Executor {
       const { at, bytes } = layout.mems[i];
       return bytes === 1 ? new Uint8Array(buffer, at, m.size) : bytes === 2 ? new Uint16Array(buffer, at, m.size) : bytes === 4 ? new Uint32Array(buffer, at, m.size) : new BigUint64Array(buffer, at, m.size);
     });
+    this.written = design.mems.map((m, i) => (layout.written[i] === null ? null : new Uint32Array(buffer, layout.written[i], Math.ceil(m.size / WRITTEN_BLOCK))));
+    this.marked = g(layout.mark);
     if (this.round) this.round.value = 1;
     this.ex.init();
     design.regs.forEach((r, i) => this.setRegValue(i, r.init));
@@ -2021,8 +2040,23 @@ export class WasmMachine implements Executor {
     const v = this.views[slot];
     if (v instanceof BigUint64Array) v[index] = value;
     else v[index] = Number(value);
+    this.wrote(slot, index, 1);
     this.stale.value = 1;
     this.changed.value = -1n;
+  }
+
+  private wrote(slot: number, at: number, count: number): void {
+    if (count > 0) this.written[slot]?.fill(this.marked.value as number, Math.floor(at / WRITTEN_BLOCK), Math.floor((at + count - 1) / WRITTEN_BLOCK) + 1);
+  }
+
+  mark(): number { return ++this.marked.value; }
+
+  writtenSince(slot: number, since: number): number[] | null {
+    const w = this.written[slot];
+    if (!w) return null;
+    const out: number[] = [];
+    for (let b = 0; b < w.length; b++) if (w[b] >= since) out.push(b);
+    return out;
   }
 
   copyMemory(slot: number, into: Uint32Array, at = 0): void {
@@ -2035,6 +2069,7 @@ export class WasmMachine implements Executor {
     const c = this.views[slot];
     if (c instanceof BigUint64Array) throw new Error(`memory ${this.design.mems[slot].path} is wider than 32 bits`);
     c.set(from.length > c.length - at ? from.subarray(0, Math.max(0, c.length - at)) : from, at);
+    this.wrote(slot, at, from.length);
     this.stale.value = 1;
     this.changed.value = -1n;
   }

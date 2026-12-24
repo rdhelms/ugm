@@ -19,7 +19,7 @@ import type * as I from './ir.ts';
 import { forChildren, fnWidth } from './analysis.ts';
 import { expressions } from './optimize.ts';
 import { andV, armOf, below, big, binaryVal, fit, isZero, maskB, maskN, maskV, orV, shrV, toVal, wide, xorV, type Val } from './values.ts';
-import { Body, LOAD, Module, STORE, T_I32, T_I64, alignOf, bytesOf, kindOf, typesOf, type Kind } from './wasmcode.ts';
+import { Body, LOAD, Module, STORE, markWritten, T_I32, T_I64, alignOf, bytesOf, kindOf, typesOf, type Kind } from './wasmcode.ts';
 
 // ----- values and nodes --------------------------------------------------------------------------------------------
 
@@ -81,6 +81,7 @@ export type PathHost = {
   memAt: number[]; // the address of each memory
   tabAt: number[]; // the address of each table
   fnAt: (number | null)[]; // the address of the table of each tabled fn
+  writtenAt: (number | null)[]; // the address of the marks of each memory whose writes are followed (wasm.ts, Layout.written)
   regAt: number[]; // the address of each register
   sigs: (string[] | bigint)[]; // the names of each signal's globals, or its constant value
   regClass: bigint[]; // the bits of `changed` that a write of each register sets
@@ -873,6 +874,7 @@ export function pathModule(host: PathHost, paths: readonly { loop: PathLoop; pat
     c.sigs.forEach((s) => importAll(host.sigs[s] as string[], host.design.signals[s].width));
   }
   globals.set('changed', m.importGlobal('main', 'changed', T_I64));
+  globals.set('mark', m.importGlobal('main', 'mark', T_I32));
   all.forEach((c, i) => {
     const f = m.declare(`p${i}`, [T_I32], [T_I32], `p${i}`);
     m.define(f, c.body(paths[i].loop, (n) => globals.get(n)!));
@@ -994,8 +996,16 @@ class PathCode {
         continue;
       }
       this.address(a.mem, a.at);
+      const written = this.host.writtenAt[a.mem];
+      const to = written === null ? 0 : b.local(T_I32);
+      if (written !== null) b.tee(to);
       this.gen(a.value);
       this.store(a.mem, a.bytes, kindOf(a.value.w));
+      if (written !== null) {
+        const eb = bytesOf(this.d.mems[a.mem].width);
+        markWritten(b, () => b.get(to), eb, written, this.global('mark'));
+        if (a.bytes > 1) markWritten(b, () => { b.get(to); b.i32(a.bytes - 1); b.op(0x6a); }, eb, written, this.global('mark'));
+      }
     }
     this.finish(this.stateAt(this.path.steps, new Map()), this.path.steps, this.classes(this.path.acts.length));
     const start: State = new Map();
