@@ -99,6 +99,7 @@ import { virtualBoyPicture } from './virtual-boy-picture.ts';
 import { virtualBoySound } from './virtual-boy-sound.ts';
 import { virtualBoyTestCard } from './virtual-boy-test-card.ts';
 import { odyssey2TestCard } from './odyssey2-test-card.ts';
+import { pv1000TestCard } from './pv-1000-test-card.ts';
 import { sticMame } from './stic-mame.ts';
 import { intellivisionTestCard } from './intellivision-test-card.ts';
 import { megaDuckTestCard } from './mega-duck-test-card.ts';
@@ -160,6 +161,7 @@ export const CHECKS: Check[] = [
   intellivisionTestCard,
   megaDuckTestCard,
   myVisionTestCard,
+  pv1000TestCard,
   ym2149Mame,
   i8237Mame,
   mc146818Mame,

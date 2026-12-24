@@ -1,0 +1,52 @@
+{
+  "machine": "pv-1000",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "pv-1000",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/pv-1000-test-card.ts, the made medium of the setup \"UGM's test card\"), a cartridge run from power-on, shows and sounds what its tables give, in 22 parts: every dot of the picture (the title, the eight colours, patterns from the cartridge and from the memory, the lamps and the border), with its own count of 16 joystick interrupts in a frame; each of the eight inputs of each of the two joysticks, held alone, lights its own lamp and no other, and has its effect: a sound that repeats after the number of samples and spans the height that its registers give, on each channel alone and with the channels mixed the other way, every pattern from the cartridge, another border, or the picture off; and the picture takes 192 times 248 dots from the processor in a frame, less at most the rest of a machine cycle each time. Not judged: the colours themselves, the sound's heights in volts, what a write to the picture's port within a line does, and reads of addresses that hold nothing, none of which has been compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Casio PV-1000",
+        "url": "checks/pv-1000-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's pv1000.cpp (BSD-3-Clause, revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/casio/pv1000.cpp"
+        }
+      },
+      "check": "pv-1000-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 22,
+        "passing": 22
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "pv-1000",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), pv-1000 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that pv-1000 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs pv-1000).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "pv-1000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

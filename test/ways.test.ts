@@ -82,6 +82,7 @@ describe('the machine for a file', () => {
       ['card.rom', intellivisionCartridge(), 'intellivision'],
       ['card.duck', megaDuckCartridge(), 'mega-duck'],
       ['card.bin', myVisionCartridge(), 'my-vision'],
+      ['card.bin', filled(8192, { 0x100: [0xdb, 0xfd, 0xdb, 0xfd] }), 'pv-1000'],
       ['game.int', filled(8192), 'intellivision'],
       ['game.bin', filled(4096, { 2048: [0x84, 0x10, 0, 0, 0, 0, 0, 0, 0x04, 0x20] }), 'odyssey2'],
       ['card.vb', virtualBoyCard(), 'virtual-boy'],
