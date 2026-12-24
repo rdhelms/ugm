@@ -2213,8 +2213,9 @@ describe('changing a console game in the browser', () => {
       await page.waitForTimeout(600); // (for the page to read the number again)
       return Number(await named.locator('.state-tick').textContent());
     };
-    // The game itself adds its 3 a little after each picture, and the rule makes 5 of it at the next, so the number is a
-    // multiple of 5 where the game stopped between a picture and that, and 3 more anywhere else.
+    // From its next 0 on, which 45 pictures are enough for, the number is a multiple of 5 where the game stopped between a
+    // picture and its own addition of 3 a little later, and 3 more anywhere else.
+    await play(45);
     for (let k = 0; k < 3; k++) {
       await play(15);
       const total = await seen();
