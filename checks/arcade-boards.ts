@@ -9,7 +9,7 @@ import { CONTROL } from '../web/sets.ts';
 
 export type Game = { year: string; name: string; parent: string | null; machine: string; input: string; cls: string; init: string; monitor: string; maker: string; title: string; flags: string };
 export type Port = { tag: string; or?: string[]; bits: number; from?: number }; // `or`: its names in the rest of the board's drivers, of which a set has the first that it finds
-export type Place = { name: string; at?: number; only?: string[]; inverted?: true };
+export type Place = { name: string; at?: number; only?: string[]; inverted?: true; used?: number };
 export type Board = {
   machine: string;
   sources: string[]; // paths in MAME's tree, each under the BSD 3-Clause License: those that hold the sets
@@ -19,6 +19,7 @@ export type Board = {
   wiring: string; // the storage that takes the wiring (web/sets.ts)
   // MAME's region -> the board's storage, and where in it; `only`: in these of the drivers' machine configurations. Of several, the first for the set's.
   // `inverted`: the board knows by another storage when MAME gives the region's ROMs inverted.
+  // `used`: the board reads nothing from this byte of the region on, over whose ROMs MAME puts bytes of its own.
   storages: Record<string, Place | Place[]>;
   ports: Port[]; // the board's input bits, from bit 0 on
   axes?: string; // the storage that takes the cabinet's dials, trackballs and other controls that are no switches (machines/cabinet)
@@ -296,6 +297,32 @@ const ladyBug: Board = {
   },
 };
 
+const MCR3: Record<string, number> = { mono_tcs: 0, mono_sg: 0, spyhunt: 1, mcrscroll: 1 };
+
+// Left out: Max RPM, whose gear shift MAME's own words call a hack, and Turbo Tag, a prototype with a bad ROM.
+const mcr3: Board = {
+  machine: 'mcr3',
+  sources: ['src/mame/midway/mcr3.cpp'],
+  devices: [{ source: 'src/mame/midway/midway.cpp', roms: 'midway_ssio', as: 'ssio' }],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu', used: 0xe000 }, gfx1: { name: 'tiles', inverted: true }, gfx2: { name: 'sprites' }, gfx3: { name: 'characters' }, 'ssio:cpu': { name: 'ssio' }, 'tcs:cpu': { name: 'squeak', at: -0x8000 },
+    'sg:cpu': { name: 'samples' }, 'csd:cpu': { name: 'samples' }, 'ssio:proms': { name: 'proms', only: ['spyhunt', 'mcrscroll'] },
+  },
+  ports: [
+    ...[0, 1, 2, 3, 4].map((k) => ({ tag: `MONO.IP${k}`, or: [`ssio:IP${k}`], bits: 8 })),
+    { tag: 'MONO.IP1.ALT1', or: ['MONO.IP0.ALT', 'ssio:IP2.ALT'], bits: 8 }, { tag: 'MONO.IP1.ALT2', bits: 8 }, { tag: 'MONO.IP2.ALT1', bits: 8 }, { tag: 'MONO.IP2.ALT2', bits: 8 }, { tag: 'nothing', bits: 24 },
+  ],
+  axes: 'turns',
+  takes: (g) => {
+    const board = MCR3[g.machine];
+    if (board === undefined) return null;
+    const turn = [/ROT90|SWAP_XY/, /ROT90|FLIP_X/, /FLIP_Y/].reduce((n, how, k) => n + (how.test(g.monitor) ? 1 << k : 0), 0);
+    const set = [...(board ? [`BOARD = ${board}`] : []), ...(turn ? [`ORIENTATION = ${turn}`] : [])];
+    return `mcr3${set.length ? `(${set.join(', ')})` : ''}`;
+  },
+};
+
 const SNK68: Record<string, number> = { pow: 0, streetsm: 1, searchar: 2 };
 
 const snk68: Board = {
@@ -311,4 +338,4 @@ const snk68: Board = {
   },
 };
 
-export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, seta, snk68, tecmo, toaplan1, taitoF2, williams];
+export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, mcr3, seta, snk68, tecmo, toaplan1, taitoF2, williams];

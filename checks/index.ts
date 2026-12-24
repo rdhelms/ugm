@@ -98,6 +98,7 @@ import { iremM52Mame } from './irem-m52-mame.ts';
 import { iremM62Mame } from './irem-m62-mame.ts';
 import { williamsMame } from './williams-6809-mame.ts';
 import { ladyBugMame } from './lady-bug-mame.ts';
+import { mcr3Mame } from './mcr3-mame.ts';
 import { mcrMame } from './mcr-mame.ts';
 import { setaMame } from './seta-mame.ts';
 import { snk68Mame } from './snk68-mame.ts';
@@ -200,6 +201,7 @@ export const CHECKS: Check[] = [
   capcom1984Mame,
   capcom8bitMame,
   ladyBugMame,
+  mcr3Mame,
   mcrMame,
   setaMame,
   snk68Mame,

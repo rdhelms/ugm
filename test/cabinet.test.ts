@@ -55,3 +55,12 @@ test('a stick that turns goes round between its first place and its last', () =>
   assert.equal(turn(0, 30)[0], 11); // the mouse: a place for about each 20
   assert.equal(turn(0, 30 - 20 * 13)[0], 0); // 13 places on: once round and one
 });
+
+test('a gear lever stays where its button puts it until the button is pressed again', () => {
+  const turn = cabinet('spyhunt', 'mcr3'); // MAME: IPT_BUTTON2, IP_ACTIVE_LOW, PORT_TOGGLE
+  const LEVER = 1 << 5;
+  assert.equal(turn(0)[0], 1);
+  assert.equal(turn(LEVER, 0, 0, 5)[0], 0);
+  assert.equal(turn(0, 0, 0, 5)[0], 0);
+  assert.equal(turn(LEVER, 0, 0, 5)[0], 1);
+});
