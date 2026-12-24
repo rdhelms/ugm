@@ -4,6 +4,8 @@
 //
 // Derived from ares's WonderSwan (ISC; see about.json derivedFrom). Otherwise than in ares, port 60 turns no colour mode
 // on in the WonderSwan: Sebastian Mihai's Swan Driving BW, made for that console, writes those bits and draws in grays.
+// What the ports read as, which of them the WonderSwan lacks, and when the keys are looked at are as WSHWTest expects them
+// (checks/wonderswan-programs.ts).
 //
 // One tick is one clock of 3 072 000 Hz. In a tick, in this order: the access of the processor or of the DMA that ends
 // in this clock takes effect; the processor goes on; then the display, the sound and the serial port do their part.
@@ -110,7 +112,8 @@ component wonderswan_board(COLOR: u1 = 0) {
   reg dma_length: u16;
   reg dma_down: u1;
 
-  // The serial port, with nothing at the other end.
+  // The serial port, with nothing at the other end. A port that is off holds no byte to send (WSHWTest writes B1 with
+  // the port off, then turns it on and expects B3 to read as empty).
   reg serial: u2;          // B3, bits 7 and 6: on, and fast
   reg serial_full: u1;
   reg serial_clock: u7;    // of 80
@@ -140,7 +143,7 @@ component wonderswan_board(COLOR: u1 = 0) {
     port_there = cpu.addr[8] == 0 && (cpu.addr[15:8] == 0 || port < 0xB8);
     port_reads = cpu.io & cpu.load & cpu.ends & port_there;
     port_writes = cpu.io & cpu.store & cpu.ends & port_there;
-    cpu.din = in_ports == 0 ? read(cpu.addr, cpu.wide) : port_there == 0 ? cat(open_bus(), open_bus())
+    cpu.din = in_ports == 0 ? read(cpu.addr, cpu.wide) : port_there == 0 ? cat(no_port(), no_port())
       : cpu.load == 1 ? cat(read_port(port + 1, video.high, sound.high, eeprom.high, cartridge_eeprom.high, clock_chip.high),
           read_port(port, video.low, sound.low, eeprom.low, cartridge_eeprom.low, clock_chip.low)) : 0;
 
@@ -184,7 +187,8 @@ component wonderswan_board(COLOR: u1 = 0) {
 
   // ----- memory -----
 
-  fn open_bus() -> u8 { return mode[2] == 1 ? 0 : 0x90; }
+  // What a port that is not there reads as.
+  fn no_port() -> u8 { return COLOR == 1 ? 0 : 0x90; }
 
   fn rom_byte(a: u20) -> u8 {
     let bank: u12 = a[19:16] == 2 ? bank_low[11:0] : a[19:16] == 3 ? bank_high[11:0] : cat(bank_rom[7:0], a[19:16]);
@@ -233,14 +237,14 @@ component wonderswan_board(COLOR: u1 = 0) {
 
   fn read_port(p: u8, of_video: u8, of_sound: u8, of_eeprom: u8, of_cartridge: u8, of_clock: u8) -> u8 {
     match p[7:4] {
-      0 | 1 | 2 | 3 => { return p[7:2] == 6 ? open_bus() : of_video; }
+      0 | 1 | 2 | 3 => { return p[7:2] != 6 ? of_video : p == 0x1B ? 0 : no_port(); }
       4 | 5 | 6 => {
         match p {
-          0x4A | 0x4B | 0x4C | 0x4E | 0x4F | 0x50 | 0x52 | 0x64 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6A | 0x6B => { return of_sound; }
-          0x60 => { return cat(mode, 1'b0, waits & 0b1011); }
-          0x62 => { return COLOR == 1 ? 0 : open_bus(); }
+          0x4A | 0x4B | 0x4C | 0x4E | 0x4F | 0x50 | 0x52 | 0x64 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6A | 0x6B => { return COLOR == 1 ? of_sound : no_port(); }
+          0x60 => { return COLOR == 1 ? cat(mode, 1'b0, waits & 0b1011) : no_port(); }
+          0x62 => { return no_port(); }
           0x40 | 0x41 | 0x42 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x43 | 0x49 => {
-            if mode[2] == 0 { return COLOR == 1 ? 0 : open_bus(); }
+            if mode[2] == 0 { return no_port(); }
             match p[3:0] {
               0 => { return dma_from[7:0]; }
               1 => { return dma_from[15:8]; }
@@ -249,31 +253,31 @@ component wonderswan_board(COLOR: u1 = 0) {
               5 => { return dma_to[15:8]; }
               6 => { return dma_length[7:0]; }
               7 => { return dma_length[15:8]; }
-              8 => { return cat(7'd0, dma_down); }
+              8 => { return cat(1'b0, dma_down, 6'd0); }
               _ => { return 0; }
             }
           }
-          _ => { return open_bus(); }
+          _ => { return no_port(); }
         }
       }
       8 => { return of_sound; }
-      9 => { return p < 0x9C || p == 0x9E ? of_sound : open_bus(); }
+      9 => { return p < 0x9C || (p == 0x9E && COLOR == 1) ? of_sound : no_port(); }
       0xA => {
         if p == 0xA0 { return cat(4'b1000, rom_slow, rom_wide, COLOR, cartridge_on); }
-        return p == 0xA2 || (p >= 0xA4 && p < 0xAC) ? of_video : open_bus();
+        return p == 0xA2 || p == 0xA3 || (p >= 0xA4 && p < 0xAC) ? of_video : no_port();
       }
       0xB => {
         match p[3:0] {
           0 => { return vectors | zext(highest(requests), 8); }
           1 => { return 0; }
           2 => { return enabled; }
-          3 => { return cat(serial, 3'd0, !serial_full, 2'd0); }
+          3 => { return cat(serial, 3'd0, serial[1] & !serial_full, 2'd0); }
           4 => { return requests; }
           5 => { return cat(1'b0, columns, pressed()); }
           6 => { return 0; }
           7 => { return cat(3'd0, low_battery, 4'd0); }
           0xA | 0xB | 0xC | 0xD | 0xE => { return of_eeprom; }
-          _ => { return open_bus(); }
+          _ => { return no_port(); }
         }
       }
       0xC | 0xD => {
@@ -294,7 +298,7 @@ component wonderswan_board(COLOR: u1 = 0) {
         }
       }
       0xE | 0xF => { return 0; }
-      _ => { return open_bus(); }
+      _ => { return no_port(); }
     }
   }
 
@@ -337,9 +341,9 @@ component wonderswan_board(COLOR: u1 = 0) {
         rom_slow = v[3];
       }
       0xB0 => { vectors = v & 0xF8; }
-      0xB1 => { serial_full = 1; }
+      0xB1 => { serial_full = serial[1]; }
       0xB2 => { enabled = v; }
-      0xB3 => { serial = v[7:6]; }
+      0xB3 => { serial = v[7:6]; serial_full = serial_full & v[7]; }
       0xB5 => { columns = v[6:4]; }
       0xB6 => { requests = requests & ~v; }
       0xB7 => { low_battery = v[4]; }
@@ -436,8 +440,8 @@ component wonderswan_board(COLOR: u1 = 0) {
     }
     if found == 1 {
       requests[0] = requests[0] | (serial_ready & enabled[0]);
-      if serial_clock == 0 {
-        // Keys are looked at now and then: a press asks for an interrupt.
+      if video.blanks == 1 {
+        // Keys are looked at once a picture, in the line where the author of WSHWTest saw the interrupt come.
         let keys_now: u4 = pressed();
         if (keys_now & ~keys_before) != 0 && enabled[1] == 1 { requests[1] = 1; }
         keys_before = keys_now;
