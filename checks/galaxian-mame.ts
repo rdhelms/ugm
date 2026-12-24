@@ -38,6 +38,9 @@ function placesOf(all: Sets, set: string): Places {
 // A read here keeps the watchdog, which the board does not describe, from resetting MAME's: the page of the pitch, or the one after the latch's.
 const watchdog = (p: Places): string => hex(p.at(10) >= 0 ? p.at(10) : p.at(9) + 0x800);
 const ramOf = (p: Places): number => (p.at(3) >= 0 ? p.at(3) : p.at(2));
+// Register a of PPI k, on Konami's boards; where one page has both PPIs, bit 8 + k of the address chooses it.
+const hasPpis = (p: Places): boolean => p.at(11) >= 0 || p.at(13) >= 0;
+const ppiOf = (p: Places, k: number, a: number): string => hex((p.at(11) >= 0 ? p.at(11 + k) : p.at(13) + (0x100 << k)) + (a << p.logic[57]));
 
 // Fills the tile RAM, enables the interrupt, and in each vertical blank writes the next bytes at the next addresses, up to
 // an address of 0, and copies 128 bytes from the next place of a pool to the object RAM. The writes come first, since MAME counts
@@ -126,9 +129,9 @@ function busRun(all: Sets, set: string, seed: number, frames: number): BoardRun 
   const s = setOf(all, set);
   const rom = Uint8Array.from({ length: extent(s, 'maincpu') }, () => r(256));
   const ram = ramOf(p);
-  const ppi = (k: number, a: number): string => hex(p.at(11 + k) + (a << p.logic[57]));
-  const konami = p.at(11) >= 0;
-  const reads = Array.from({ length: 64 }, (_, i) => (i << 10) | r(1024)).filter((a) => ![ramOf(p) >> 10, (ramOf(p) >> 10) + 1].includes(a >> 10 & (konami ? 0x2f : 0x3f)));
+  const ppi = (k: number, a: number): string => ppiOf(p, k, a);
+  const konami = hasPpis(p);
+  const reads = Array.from({ length: 64 }, (_, i) => (i << 10) | r(1024)).filter((a) => ![2, 3].includes(p.logic[a >> 11]));
   rom.set(z80(`
         org 0
         ld sp, ${hex(ram + 0x3f0)}
@@ -253,6 +256,65 @@ stop    jr stop
   return { name: `the sound Z80's count, ${set}`, set, storages: { maincpu: z80(`        org 0\nstop    ld a, (${watchdog(placesOf(all, set))})\n        jr stop\n`).slice(0, extent(setOf(all, set), 'maincpu')), audiocpu: sound }, frames, held: [] };
 }
 
+// The check chip of The End and Scramble: gives it every three nibbles in turn, and its lowest bit once more through the PPI's
+// control word, and records for each first two what sums up the chip's answers and what the input port shows of them.
+function checkChipRun(all: Sets, set: string, frames: number): BoardRun {
+  const p = placesOf(all, set);
+  return { name: `the check chip, ${set}`, set, storages: { audiocpu: new Uint8Array(extent(setOf(all, set), 'audiocpu')).fill(0xc7, 0, 1), maincpu: z80(`
+        org 0
+        ld sp, ${hex(ramOf(p) + 0x7f0)}
+        ld a, 0x9b
+        ld (${ppiOf(p, 0, 3)}), a
+        ld a, 0x88
+        ld (${ppiOf(p, 1, 3)}), a
+        ld ix, ${hex(ramOf(p))}
+        ld iy, ${hex(ramOf(p) + 0x100)}
+        ld bc, 0
+        ld d, 0
+next    ld a, (${watchdog(p)})
+        ld hl, ${ppiOf(p, 1, 2)}
+        ld (hl), b
+        ld (hl), c
+        ld (hl), d
+        ld a, (hl)
+        call add
+        ld a, 1
+        ld (${ppiOf(p, 1, 3)}), a
+        ld a, (hl)
+        call add
+        inc d
+        ld a, d
+        cp 16
+        jr nz, next
+        ld d, 0
+        inc ix
+        inc iy
+        inc c
+        ld a, c
+        cp 16
+        jr nz, next
+        ld c, 0
+        inc b
+        ld a, b
+        cp 16
+        jr nz, next
+stop    ld a, (${watchdog(p)})
+        jr stop
+add     ld e, a
+        ld a, (ix+0)
+        rlca
+        add a, e
+        ld (ix+0), a
+        ld a, (${ppiOf(p, 0, 2)})
+        ld e, a
+        ld a, (iy+0)
+        rlca
+        add a, e
+        ld (iy+0), a
+        ret
+`).slice(0, extent(setOf(all, set), 'maincpu')) }, frames, held: [] };
+}
+
 const konami = (set: GameSet): boolean => set.root.startsWith('galaxian_konami');
 
 export const GALAXIAN: BoardCheck = {
@@ -261,8 +323,8 @@ export const GALAXIAN: BoardCheck = {
   files: ['galaxian-board/galaxian', 'z80/z80', 'cabinet/cabinet', 'i8255/i8255', 'ay38910/ay38910'].map((f) => `machines/${f}.ugm`),
   ports: ['IN0', 'IN1', 'IN2', 'IN3'].map((tag) => ({ tag, bits: 8 })),
   frameTicks: () => 264 * 192,
-  memory: (set) => {
-    const from = konami(set) || /^(mooncrst|eagle|moonal2)/.test(set.name) ? 0x8000 : 0x4000;
+  memory: (set, all) => {
+    const from = ramOf(placesOf(all, set.name));
     return [
       { storage: 'board.ram', bytes: 1, cpu: ':maincpu', from, to: from + (konami(set) ? 0x7ff : 0x3ff) },
       ...(konami(set) ? [{ storage: 'sound_ram', bytes: 1 as const, cpu: ':audiocpu', from: 0x8000, to: 0x83ff }] : []),
@@ -273,6 +335,9 @@ export const GALAXIAN: BoardCheck = {
     pictureRun(all, 'scobra', 8, 260), pictureRun(all, 'calipso', 9, 110),
     ...['galaxian', 'pisces', 'mooncrstuu', 'scobra', 'turtles'].map((set, k) => busRun(all, set, 10 + k, 40)),
     countRun(all, 'scobra', 10),
+    ...['theend', 'scramble'].map((set, k) => pictureRun(all, set, 20 + k, 60)),
+    ...['theend', 'scramble', 'amidars'].map((set, k) => busRun(all, set, 22 + k, 40)),
+    checkChipRun(all, 'scramble', 30),
   ],
   seen: [
     { pictures: '8dc6dfd52f226876a00c41c6bf3d3bb915dac75c956e20159fd945c1cc5332f0', memory: 'ce2c4925ee414949eeeb70d89e5b7f517b40e24d2c9a5b92110122f1cdf4034f' },
@@ -290,6 +355,12 @@ export const GALAXIAN: BoardCheck = {
     { pictures: '64a66df5b61351caf40bbe1c7beb9bfd091d9966f26038a5543be90ad2640676', memory: '10c15f7be1520ab4c403d4d6380eff85ef72bbf5324e8cd9746c7d565b32415b' },
     { pictures: '64a66df5b61351caf40bbe1c7beb9bfd091d9966f26038a5543be90ad2640676', memory: '20e453dcb843d145c3c8a180f681381312a7a6e737686a41f3c66229d9dfb01a' },
     { pictures: '6171b571f4e158b5ce3dab0e9c565caea7d77906b0dfe0b782c744a741b6c596', memory: '9c9bdafa8b6ff39a4dcfb64a20151c738a3bee56a049f8053da81cb2383b3715' },
+    { pictures: '488de8c2332873f846244ec8156f1ef8436514d1ce1462fab57e177ca5f98815', memory: '9153de333762f138208f0027db8acb14e1b024bb9ae3c237bb5c55658b1ab94c' },
+    { pictures: 'a6d27f27671c5298fa3cefd24523a5bfb646715e8652373379e40d50cb24f13b', memory: '33f4e27cdb3832c96ddefaec79f3fd31776aba007c6bd719c21e77b2d92bede2' },
+    { pictures: '64a66df5b61351caf40bbe1c7beb9bfd091d9966f26038a5543be90ad2640676', memory: '7829cf86e7700adddaad067c52f4b6e6a5590722afd8eee711f2c03ee429ca1e' },
+    { pictures: '64a66df5b61351caf40bbe1c7beb9bfd091d9966f26038a5543be90ad2640676', memory: 'd8a15c6b2ef488f3ea7d6ac8ba1a6eb97aaaee155364cae92d5b2eefe9edf301' },
+    { pictures: '64a66df5b61351caf40bbe1c7beb9bfd091d9966f26038a5543be90ad2640676', memory: '4f474dfa01f781824a92744ff2aeb96a5c189e184b735f85f67446173108236c' },
+    { pictures: '2b13ad472815b2317c55b6cd9070a9343919c7443f4312c0c95b53011f3fd7e8', memory: '61fead5f7cab8b4712d62a8b42232f562a45da4a0c3eefcde7f7c68831f8965d' },
   ],
 };
 

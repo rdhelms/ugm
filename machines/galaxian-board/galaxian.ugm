@@ -4,7 +4,7 @@
 //
 //   galaxian         the board with Galaxian's own sound circuit (galaxian_sound): Galaxian, Moon Cresta, UniWar S
 //   galaxian_konami  Konami's and Stern's boards, whose controls and sound go through two 8255 PPIs (machines/i8255), with
-//                    a second Z80 and two AY-3-8910 sound generators (machines/ay38910): Super Cobra, Turtles, Amidar
+//                    a second Z80 and two AY-3-8910 sound generators (machines/ay38910): Scramble, Super Cobra, Turtles
 //
 // What else differs from game to game is content, in the storage `logic` (below): where in the processor's addresses each
 // thing is, what each output of the latches does, and how the picture's circuits were altered.
@@ -33,7 +33,8 @@
 //     60      the graphics' numbers: 0 as they are; 1 Moon Cresta's bank; 2 Pisces's bank; 3 the bits that would flip a sprite are bits 7 and 6 of its number
 //     61      1: the monitor's red shows the green of the tiles and sprites, its green their blue, and its blue their red
 //     62      how many times 256 bytes one bit plane of `gfx1` has: 8, 16 or 32
-//     63      the mixer of Galaxian's sound circuit: 0 Galaxian's own, 1 Moon Cresta's
+//     63      for `galaxian`, the mixer of its sound circuit: 0 Galaxian's own, 1 Moon Cresta's; for `galaxian_konami`, the check
+//             chip (below): 0 none, 1 at PPI 1's port C, 2 also at the input bits 21 and 23
 // - Interrupt: at the start of line 240, while the interrupt is enabled, NMI is raised; it stays until the
 //   program writes 0 to the enable.
 // - Tiles: byte 32 * r + c of the tile RAM is the number of the tile in column c of row r. For column c, byte 2c of the
@@ -60,6 +61,11 @@
 //   second AY-3-8910, else with A5 = 1 writes it; A6 and A7 the same for the first; a read with A5 = 1 reads the second, with A7
 //   = 1 the first (both: the AND). The first one's port B gives a count of the 14.318181 MHz clock, divided by 4096 (bit 4),
 //   by 16384 (bits 6..5, 0 to 2 with its next bit), and by 40960 (bit 7).
+// - The check chip of The End and Scramble, a programmed logic chip at PPI 1's port C, as MAME describes it, which says that
+//   its logic is not exactly known. Each write to the PPI's port C or control word gives it the nibble at PC3..PC0, and
+//   PC7..PC4 read its answer. After the nibbles a, b and c (the last), its answer changes by c: 6 its highest bit is
+//   inverted; 9 a + 1, at most 15; 10 0; 11 b - a, or 0 if that is negative; 15 a - b, or 0 if that is negative; any other, nothing.
+//   Where logic byte 63 is 2, the input bits 21 and 23 are the inverse of the answer's highest bit.
 //
 // At power-on the beam is at the start of line 240, whose interrupt is not raised.
 //
@@ -72,6 +78,7 @@ component galaxian_core(TURNED: u1 = 0) {
   out speed: u4;       // sound outputs and which mixer
   out sounds: u8;
   out mixer: u1;
+  out check: u2;           // the check chip of Konami's boards
   in switches: u32;
   in ppi0: u8;             // what PPI 0 and PPI 1 give for a read
   in ppi1: u8;
@@ -280,6 +287,7 @@ component galaxian_core(TURNED: u1 = 0) {
     speed = functions[15:12];
     sounds = functions[23:16];
     mixer = logic[63][0];
+    check = logic[63][1:0];
     let a: u16 = cpu.addr;
     here = logic[zext(a[15:11], 6)][3:0];
     let access: u1 = cpu.mreq == 1 && cpu.rfsh == 0;
@@ -591,6 +599,11 @@ component galaxian_konami(TURNED: u1 = 0) {
 
   wire level: u16;         // two's complement
   wire step: u1;
+  reg check_last: u8;      // the last two nibbles that the check chip was given
+  reg check_answer: u4;
+  reg check_due: u1;       // PPI 1's port C or control word was written in the tick before
+  reg check_write: u1;
+
   wire order: u8;          // what the main Z80 orders at PPI 1's port B, which floats high while it is an input
 
   comb {
@@ -605,14 +618,14 @@ component galaxian_konami(TURNED: u1 = 0) {
     controls.wr = board.ppi_select[0] == 1 && board.wr == 1;
     controls.pa_in = panel.switches[7:0];
     controls.pb_in = panel.switches[15:8];
-    controls.pc_in = panel.switches[23:16];
+    controls.pc_in = board.check == 2 ? panel.switches[23:16] ^ cat(check_answer[3], 1'b0, check_answer[3], 5'b00000) : panel.switches[23:16];
     orders.a = board.ppi_a;
     orders.din = board.data;
     orders.rd = board.ppi_select[1] == 1 && board.rd == 1;
     orders.wr = board.ppi_select[1] == 1 && board.wr == 1;
     orders.pa_in = 0xFF;
     orders.pb_in = 0xFF;
-    orders.pc_in = panel.switches[31:24];
+    orders.pc_in = board.check != 0 ? cat(check_answer, 4'b0000) : panel.switches[31:24];
     board.ppi0 = controls.dout;
     board.ppi1 = orders.dout;
     order = orders.pb_oe == 1 ? orders.pb : 8'hFF;
@@ -659,5 +672,22 @@ component galaxian_konami(TURNED: u1 = 0) {
       sound_int = 1;
     }
     order_last = order[3];
+    if check_due == 1 {
+      let now: u4 = orders.pc[3:0] | ~orders.pc_oe[3:0];
+      let first: u4 = check_last[7:4];
+      let second: u4 = check_last[3:0];
+      check_last = cat(second, now);
+      match now {
+        6 => { check_answer = check_answer ^ 8; }
+        9 => { check_answer = first == 15 ? 4'd15 : first + 1; }
+        10 => { check_answer = 0; }
+        11 => { check_answer = second > first ? second - first : 4'd0; }
+        15 => { check_answer = first > second ? first - second : 4'd0; }
+        _ => { }
+      }
+    }
+    let writes: u1 = orders.wr == 1 && orders.a[1] == 1;
+    check_due = writes == 1 && check_write == 0;
+    check_write = writes;
   }
 }

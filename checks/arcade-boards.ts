@@ -45,8 +45,8 @@ const cps1: Board = {
 
 // Which of the driver's machine configurations each root of the board stands for, and which of its init functions change
 // nothing but what the storage `logic` says (test/mame-galaxian.ts). The others change the program or the graphics.
-const GALAXIAN_ROOTS: Record<string, string> = { galaxian: 'galaxian', pisces: 'galaxian', mooncrst: 'galaxian', eagle: 'galaxian', scobra: 'galaxian_konami', turtles: 'galaxian_konami' };
-const GALAXIAN_INITS = ['galaxian', 'nolock', 'azurian', 'mooncrsu', 'pisces', 'scobra', 'calipso', 'turtles'];
+const GALAXIAN_ROOTS: Record<string, string> = { galaxian: 'galaxian', pisces: 'galaxian', mooncrst: 'galaxian', eagle: 'galaxian', scobra: 'galaxian_konami', turtles: 'galaxian_konami', theend: 'galaxian_konami', scramble: 'galaxian_konami' };
+const GALAXIAN_INITS = ['galaxian', 'nolock', 'azurian', 'mooncrsu', 'pisces', 'scobra', 'calipso', 'turtles', 'theend', 'scramble', 'atlantis'];
 
 const galaxian: Board = {
   machine: 'galaxian-board',
