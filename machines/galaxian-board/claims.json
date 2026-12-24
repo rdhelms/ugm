@@ -4,7 +4,7 @@
   "claims": [
     {
       "id": "matches-mame-galaxian",
-      "subject": "galaxian-board",
+      "subject": "galaxian",
       "statement": "On the WebAssembly tier (src/wasm.ts), all 21 runs of checks/galaxian-mame.ts, UGM's own programs, tiles and colours run from power-on as the files of the games' sets, give exactly what MAME's own Galaxian driver gives for them: every frame's picture as the monitor shows it, the Z80's RAM after the last frame and, on Konami's boards, the sound Z80's. The runs cover the tiles, the columns' scroll, the sprites, the three kinds of shots, the flips, the three kinds of background with the stars that move and that blink, and the ways of numbering the graphics, on the boards of Galaxian, Orbitron, Azurian Attack, Pisces, Moon Cresta, Eagle, Turtles, Super Cobra, Calipso, The End and Scramble; and the inputs, read each frame as they change, the DIP switches at their factory settings, the 8255s, the orders to the sound Z80, what it reads of the two AY-3-8910s and the count that it keeps time by; and on Scramble's board the answers of the check chip to every three nibbles in turn. What that chip's logic was is not exactly known: the run shows that the board answers as MAME's account of the chip does. The programs change the video state only in the vertical blank, and turn the stars off in the pictures in which they come to another state of their blinking. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
@@ -27,7 +27,7 @@
     },
     {
       "id": "sounds-like-mame-galaxian",
-      "subject": "galaxian-board",
+      "subject": "galaxian",
       "statement": "On the WebAssembly tier (src/wasm.ts), each of the 14 sounds of checks/galaxian-sound-mame.ts that Galaxian's sound circuit makes (the notes, the background's timers one by one and together, the hit and the shot, held and let go, through the mixers of Galaxian and of Moon Cresta) has, from 0.1 s to 2 s after power-on, a loudness and a brightness within 10% of those of the same sound in MAME's own Galaxian driver. The check defines both measures. The samples are not equal to MAME's: the circuit is analogue, and MAME computes it in floating-point numbers. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
       "evidence": "corpus",
       "source": {
@@ -50,7 +50,7 @@
     },
     {
       "id": "fast-tiers-agree",
-      "subject": "galaxian-board",
+      "subject": "galaxian",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), galaxian-board runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that galaxian-board uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs galaxian-board). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
       "evidence": "corpus",
       "source": {
