@@ -20,6 +20,7 @@ import { build, RUNS, testCard as snesCard } from '../checks/snes-ares.ts';
 import { testDisk as amigaDisk } from '../checks/amiga-test-disk.ts';
 import { testDisk as c64Disk } from '../checks/c1541-load.ts';
 import { testCardFile as neoGeoCard } from '../checks/neo-geo-test-card.ts';
+import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
 import { atari2600Program } from './consoles.ts';
 import { blankDisk } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
@@ -65,6 +66,7 @@ describe('the machine for a file', () => {
       ['card.sfc', snesCard(), 'snes'],
       ['disk.adf', amigaDisk(), 'amiga500'],
       ['disk.d64', c64Disk(), 'c64'],
+      ['card.a78', atari7800TestCard(), 'atari7800'],
       ['game.a26', atari2600Program(), 'atari2600'],
       ['program.exe', psxExe(new Uint8Array(64), 0x80010000), 'playstation'],
       ['game.gg', filled(32768, { 0x7ff0: ascii('TMR SEGA') }), 'game-gear'],

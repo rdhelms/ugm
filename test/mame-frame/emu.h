@@ -58,6 +58,15 @@ union PAIR {
   exit(3);
 }
 
+struct rectangle {};
+
+struct bitmap_ind16 {
+  int width = 0;
+  std::vector<u16> dots;
+  u16 &pix(int y, int x = 0) { return dots[y * width + x]; }
+};
+inline void copybitmap(bitmap_ind16 &, bitmap_ind16 &, int, int, int, int, const rectangle &) {}
+
 struct machine_config {};
 struct device_type_base {};
 using device_type = const device_type_base &;
@@ -94,7 +103,12 @@ template <int Highbits, int Width, int Shift, endianness_t Endian> struct memory
 };
 
 class device_t;
+class screen_device;
+struct scheduler {
+  void trigger(int) {}
+};
 struct running_machine {
+  scheduler &scheduler() { static ::scheduler s; return s; }
   std::string describe_context() const { return ""; }
   int time() const { return 0; }
   bool side_effects_disabled() const { return false; }
@@ -116,6 +130,13 @@ template <typename... A> struct devcb<void(A...)> {
 };
 using devcb_write_line = devcb<void(int)>;
 using devcb_read_line = devcb<int()>;
+using devcb_write16 = devcb<void(u16)>;
+template <typename R> struct devcb_read : devcb<R(offs_t)> {
+  using devcb<R(offs_t)>::devcb;
+  R operator()(offs_t a = 0) { return devcb<R(offs_t)>::operator()(a); }
+};
+using devcb_read8 = devcb_read<u8>;
+using devcb_read16 = devcb_read<u16>;
 
 struct device_state_entry {
   int m_index;
@@ -164,11 +185,18 @@ public:
     return e;
   }
   void set_icountptr(int &) {}
+  // What a chip that stops the processor or interrupts it tells the driver.
+  std::function<void(int cycles)> on_stop; // -1: until the chip's trigger
+  std::function<void(int line)> on_pulse;
+  int cycles_to_attotime(int cycles) const { return cycles; }
+  void spin_until_time(int cycles) { on_stop(cycles); }
+  void spin_until_trigger(int) { on_stop(-1); }
+  template <typename T> void pulse_input_line(int line, T) { on_pulse(line); }
   int standard_irq_callback(int line, offs_t = 0) { return on_irq ? on_irq(line) : 0; }
   std::function<int(int)> on_irq;
   virtual u32 execute_min_cycles() const noexcept { return 1; }
   virtual u32 execute_max_cycles() const noexcept { return 1; }
-  virtual void execute_run() = 0;
+  virtual void execute_run() {}
   virtual void execute_set_input(int, int) {}
   virtual bool execute_input_edge_triggered(int) const noexcept { return false; }
   virtual u64 execute_clocks_to_cycles(u64 c) const noexcept { return c; }
@@ -180,3 +208,15 @@ public:
   virtual void state_string_export(const device_state_entry &, std::string &) const {}
 };
 using device_memory_interface = cpu_device;
+
+// A device that another uses, which the driver names with set_tag.
+struct finder_base { static constexpr int DUMMY_TAG = 0; };
+namespace attotime { inline constexpr int zero = 0; }
+template <typename Class> class required_device {
+public:
+  required_device(device_t &, int) {}
+  void set_tag(Class *device) { m_device = device; }
+  Class *operator->() const { return m_device; }
+private:
+  Class *m_device = nullptr;
+};

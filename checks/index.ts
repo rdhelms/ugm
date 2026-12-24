@@ -110,6 +110,8 @@ import { c1541Load } from './c1541-load.ts';
 import { mos6522ViaSr } from './mos6522-via-sr.ts';
 import { mos6522Viavarious } from './mos6522-viavarious.ts';
 import { m6809Mame } from './m6809-mame.ts';
+import { mariaMame } from './maria-mame.ts';
+import { atari7800TestCardCheck } from './atari7800-test-card.ts';
 import { vectrexTestCardCheck } from './vectrex-test-card.ts';
 import { cga86box } from './cga-86box.ts';
 import { ega86box } from './ega-86box.ts';
@@ -193,6 +195,7 @@ export const CHECKS: Check[] = [
   pcEngineAres,
   v30mzAres, wonderswanAres,
   m6809Mame, vectrexTestCardCheck,
+  mariaMame, atari7800TestCardCheck,
   gbaAresWasm, gbaHomebrew,
   gbaJsmolka,
   r3000SingleStep,

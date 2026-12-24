@@ -1,0 +1,123 @@
+// An Atari 7800 cartridge, from the .a78 file that the person supplies: a header of 128 bytes, then the ROM. The header's
+// bytes 53 and 54 name the cartridge's board: 1 in byte 53 is Activision's, 2 Absolute's; otherwise the bits of
+// byte 54 say what the board has:
+// - bit 1, or any of bits 2 to 5: banks of 16 KiB. The last is at C000h, and a write from 8000h to BFFFh chooses the one
+//   that shows there. Without it the ROM ends at FFFFh and has at most 48 KiB.
+// - at 4000h, the first of these that the header names: bit 5 one of two banks of 16 KiB of RAM, by bit 5 of the byte
+//   that chooses the ROM's; bit 4 the ROM's last bank but one, which is also there where the header names nothing; bit 3
+//   the ROM's first bank, which the byte that chooses then leaves out of its count; bit 2 16 KiB of RAM; bit 0 a POKEY.
+// - bit 6 a POKEY at 0450h.
+// - bit 7 no banks, and RAM at 4000h whose address line 8 is not connected.
+// Activision's board has 128 KiB: bank 6 at 4000h, 8 KiB of bank 7 at 8000h and the rest at E000h, and at A000h the
+// bank that the address of a write from E000h on names. Absolute's has 64 KiB: at 4000h its first or second 16 KiB, by
+// bit 0 or bit 1 of a byte written to 8000h, then the rest.
+//
+// The boards are derived from MAME's cartridges (src/devices/bus/a7800/a78_slot.cpp, rom.cpp and cpuwiz.cpp, BSD-3-Clause).
+
+component atari7800_cartridge {
+  in phi2_end: u1;   // 1: a cycle of the processor's clock ends in this tick
+  in access: u1;     // 1: it is the processor's, whose address is addr
+  in rw: u1;
+  in addr: u16;
+  in din: u8;
+  out has: u1;       // the cartridge answers at addr
+  out dout: u8;
+  out audio: u6;
+
+  inst pokey: atari_pokey clock phi2_end;
+
+  mem file: u8[524416];
+  reg length: u32;
+  mem ram: u8[32768];
+  reg bank: u5;
+  reg ram_bank: u1;
+
+  const HEADER: u20 = 128;
+
+  wire at_450: u1;
+  wire at_4000: u1;    // POKEY's registers are at 4000h
+
+  fn banked() -> u1 {
+    return file[54][5:1] != 0 && file[54][7] == 0;
+  }
+
+  // The number of the ROM's last bank.
+  fn last() -> u5 {
+    return (((length - 128) >> 14) - 1)[4:0];
+  }
+
+  // The banks that the byte written does not count.
+  fn skipped() -> u5 {
+    return file[54][5:3] == 1 ? 5'd1 : 5'd0;
+  }
+
+  fn rom(place: u19) -> u8 {
+    return file[zext(place, 20) + HEADER];
+  }
+
+  fn mirrored(a: u16) -> u15 {
+    return cat(1'b0, a[13:9], 1'b0, a[7:0]);
+  }
+
+  // The memory that `a`, from 4000h on, reads.
+  fn read(a: u16) -> u8 {
+    let low: u14 = a[13:0];
+    if file[53] == 1 {
+      return a[15:14] == 1 ? rom(cat(5'd6, low)) : a[15:13] == 4 || a[15:13] == 7 ? rom(cat(5'd7, low)) : rom(cat(bank, low));
+    }
+    if file[53] == 2 {
+      return a[15] == 1 ? rom(zext(a, 19)) : rom(cat(bank, low));
+    }
+    if banked() == 1 {
+      if a[15] == 1 {
+        return a[14] == 1 ? rom(cat(last(), low)) : rom(cat(bank, low));
+      }
+      return file[54][5] == 1 ? ram[cat(ram_bank, low)]
+        : file[54][5:3] == 1 ? rom(zext(low, 19))
+        : file[54][5:2] == 1 ? ram[zext(low, 15)] : rom(cat(last() - 1, low));
+    }
+    if file[54][7] == 1 && a[15] == 0 {
+      return ram[mirrored(a)];
+    }
+    return rom((zext(a, 19) + (length - 128)[18:0]) - 19'h10000);
+  }
+
+  comb {
+    let flat: u1 = file[53] == 0 && banked() == 0;
+    at_4000 = file[53] == 0 && file[54][0] == 1 && file[54][5:2] == 0 && file[54][7] == 0 && addr[15:14] == 1;
+    at_450 = file[53] == 0 && file[54][6] == 1 && addr[15:4] == 0x045;
+    has = at_4000 == 1 || at_450 == 1 || (addr[15:14] != 0
+      && (flat == 0 || (file[54][7] == 1 && addr[15] == 0) || zext(addr, 32) + length >= 32'h10080));
+    dout = at_4000 == 1 || at_450 == 1 ? pokey.dout : read(addr);
+    audio = pokey.audio;
+
+    pokey.access = access == 1 && (at_4000 == 1 || at_450 == 1);
+    pokey.rw = rw;
+    pokey.rs = addr[3:0];
+    pokey.din = din;
+    pokey.key = 0;
+    pokey.key2 = 0;
+    pokey.pots = 64'hFFFF_FFFF_FFFF_FFFF;
+    pokey.sin = 1;
+    pokey.clock_in = 1;
+  }
+
+  tick {
+    if phi2_end == 1 && access == 1 && rw == 0 {
+      if file[53] == 1 {
+        if addr[15:13] == 7 {
+          bank = zext(addr[2:0], 5);
+        }
+      } else if file[53] == 2 {
+        if addr == 0x8000 && din[1:0] != 0 {
+          bank = din[0] == 1 ? 5'd0 : 5'd1;
+        }
+      } else if addr[15:14] == 2 && banked() == 1 {
+        bank = (din[4:0] & (last() - skipped())) + skipped();
+        ram_bank = din[5];
+      } else if addr[15:14] == 1 {
+        ram[file[54][7] == 1 ? mirrored(addr) : cat(file[54][5] & ram_bank, addr[13:0])] = din;
+      }
+    }
+  }
+}
