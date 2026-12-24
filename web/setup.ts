@@ -13,6 +13,8 @@
 //
 // setups.json:
 //   machine   the directory's name
+//   yields_to optional: the names of machines, each of which plays a file or a folder that its rules and this machine's
+//             (`known_by`) take equally, in place of this machine; this one is offered beside it
 //   files     the files a person supplies, by an id: `name` (the publisher's file name), `about` (what it is, and its
 //             licence, in plain words), `from` (the publisher's page where a person gets it), `bytes` and `sha256`
 //             (the file, exactly; a file that differs is refused)
@@ -45,7 +47,9 @@
 //             choice the person makes for a parameter of whichever root it opens, by the parameter's name: {"label":
 //             plain words, "choices": [[a choice's words, its value, a whole number], ...]}, the first choice the one
 //             made until the person makes another; the page opens the root with the value chosen, as "name(TV = 1)",
-//             in place of any value the root itself gives that parameter), and `storages`: for each
+//             in place of any value the root itself gives that parameter; optionally "lighter": the values, of the
+//             choices, with which the machine is less work for the person's computer, each less than the one before it:
+//             the page offers the next of them when the computer cannot run the machine at its speed), and `storages`: for each
 //             media storage it fills, by name, exactly one of
 //               file    a file's id: its content; with `entry`, the content of that entry of the file, a zip archive
 //               given   what the person gives, in plain words (such as "the cartridge's ROM file"): any file they
@@ -110,9 +114,9 @@ export type StorageSource = { file: string | null; made: string | null; served: 
 export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
-export type Parameter = { label: string; choices: [string, number][] };
+export type Parameter = { label: string; choices: [string, number][]; lighter: number[] };
 export type Blank = { about: string; bytes: number; at: { offset: number; hex: string }[] };
-export type Setups = { machine: string; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; setups: Setup[] };
+export type Setups = { machine: string; yieldsTo: string[]; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; setups: Setup[] };
 
 // The licences under which UGM serves third-party media, by their SPDX ids: each with its name in plain words, phrases
 // that its text holds (whitespace aside), and whether it asks that whoever passes the work on also give its complete
@@ -220,8 +224,9 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     return v as Record<string, unknown>;
   };
   const text = (v: unknown, what: string): string => (typeof v === 'string' && v.trim() !== '' ? v : fail(`${what} is not a non-empty string`));
-  const o = obj(data, 'setups.json', ['machine', 'files', 'upstream', 'served', 'made', 'blank', 'setups']);
+  const o = obj(data, 'setups.json', ['machine', 'yields_to', 'files', 'upstream', 'served', 'made', 'blank', 'setups']);
   const machine = text(o.machine, 'machine');
+  const yieldsTo = (Array.isArray(o.yields_to ?? []) ? (o.yields_to ?? []) as unknown[] : fail('yields_to is not a list')).map((m) => text(m, 'yields_to: a machine'));
   const hash = (v: unknown, what: string): string => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : fail(`${what}: sha256 is not 64 lowercase hexadecimal digits`));
   const size = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) > 0 ? v as number : fail(`${what}: bytes is not a positive whole number`));
   const files: Record<string, SetupFile> = {};
@@ -420,18 +425,20 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     for (const [name, v] of Object.entries(obj(x.parameters ?? {}, `setup ${i}: parameters`, Object.keys(x.parameters ?? {})))) {
       const at = `setup ${i}: parameter ${name}`;
       if (!/^[A-Za-z_]\w*$/.test(name)) fail(`setup ${i}: "${name}" is not a parameter's name`);
-      const y = obj(v, at, ['label', 'choices']);
+      const y = obj(v, at, ['label', 'choices', 'lighter']);
       const choices = Array.isArray(y.choices) && y.choices.length > 0 ? y.choices.map((c: unknown, k: number): [string, number] => {
         if (!Array.isArray(c) || c.length !== 2) fail(`${at}: choice ${k} is not [words, value]`);
         return [text((c as unknown[])[0], `${at}: choice ${k}`), count((c as unknown[])[1], `${at}: choice ${k}'s value`)];
       }) : fail(`${at}: choices is not a non-empty list`);
       if (new Set(choices.map((c) => c[1])).size !== choices.length) fail(`${at}: two choices have the same value`);
-      parameters[name] = { label: text(y.label, `${at}: label`), choices };
+      const lighter = (Array.isArray(y.lighter ?? []) ? (y.lighter ?? []) as unknown[] : fail(`${at}: lighter is not a list`)).map((n) => count(n, `${at}: lighter`));
+      for (const n of lighter) if (n === choices[0][1] || !choices.some((c) => c[1] === n)) fail(`${at}: lighter: ${n} is not the value of a choice after the first`);
+      parameters[name] = { label: text(y.label, `${at}: label`), choices, lighter };
     }
     return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages, rootBy, parameters };
   });
   if (new Set(setups.map((x) => x.name)).size !== setups.length) fail('two setups have the same name');
-  return { machine, files, upstream, served, made, blank, setups };
+  return { machine, yieldsTo, files, upstream, served, made, blank, setups };
 }
 
 // The root as the setup opens it: `root` with a value for each of the setup's parameters, from `values` where it gives
@@ -445,6 +452,16 @@ export function rootWith(setup: Setup, root: string, values: Record<string, numb
 // The values that `root` gives its parameters, by name.
 export function rootValues(root: string): Record<string, number> {
   return Object.fromEntries(parseRoot(root).params.map(([k, v]) => [k, Number(v)]));
+}
+
+// The next lighter choice for the parameters that `root` has: the parameter's name and the choice, or null when there is none.
+export function lighterChoice(setup: Setup, root: string): { name: string; words: string; value: number } | null {
+  const values = rootValues(rootWith(setup, root, rootValues(root)));
+  for (const [name, p] of Object.entries(setup.parameters)) {
+    const value = p.lighter[p.lighter.indexOf(values[name]) + 1];
+    if (value !== undefined && (values[name] === p.choices[0][1] || p.lighter.includes(values[name]))) return { name, words: p.choices.find((c) => c[1] === value)![0], value };
+  }
+  return null;
 }
 
 // The setup that opens `root`, of those that list its component and offer, for each of the setup's parameters that
