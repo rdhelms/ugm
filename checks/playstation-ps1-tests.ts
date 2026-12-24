@@ -17,18 +17,22 @@
 //   judged    the program says for each of its tests whether it passes: every test that psx.log lists passes, and none
 //             fails (the release's programs are later than some logs, and have more tests)
 //
-// The unit of the result is the program. Left out are the programs with neither picture nor log, those that need a disc
-// (cdrom), other hardware (timer-dump), and timers, whose log its publisher recorded with a PAL picture unit.
+// The console's disc is the launcher's own, as an image of whole sectors with as many as a disc of 74 minutes has. For a
+// program that asks for the drive's cover to be opened and closed, the disc is taken out and put back a second later.
+//
+// The unit of the result is the program. Left out are the programs with neither picture nor log, those whose log depends
+// on the disc that its publisher had in the drive (cdrom/getloc and cdrom/timing), other hardware (timer-dump), and timers, whose log its publisher recorded with a PAL picture unit.
 
 import { elaborate } from '../src/elaborate.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { Check, CheckEnv, ItemResult } from '../src/evidence.ts';
 import { Session } from '../src/host.ts';
+import type { Medium } from '../src/content.ts';
 import { restore, snapshot } from '../src/state.ts';
 import { wasm } from '../src/wasm.ts';
 import { assembleR3000 } from '../test/asmr3000.ts';
 import { decodePng, unzip } from './formats.ts';
-import { LENGTH_AT, PROGRAM_AT, programDisc } from './playstation-disc.ts';
+import { LENGTH_AT, PROGRAM_AT, programDisc, wholeDisc } from './playstation-disc.ts';
 
 export const TESTS = {
   url: 'https://github.com/JaCzekanski/ps1-tests/releases/download/build-158/tests.zip',
@@ -50,8 +54,11 @@ export const FILES = [
 
 // Each program: what is compared, the seconds that the console runs it, and the part of the picture that it draws (x,
 // y, width, height; all of the picture when absent).
-type Program = { id: string; by: 'picture' | 'log' | 'judged'; seconds: number; part?: [number, number, number, number]; lines?: RegExp; but?: RegExp; near?: [number, number] };
+type Program = { id: string; by: 'picture' | 'log' | 'judged'; seconds: number; part?: [number, number, number, number]; lines?: RegExp; but?: RegExp; near?: [number, number]; opens?: [open: string, close: string] };
 export const PROGRAMS: Program[] = [
+  // What the drive answers while its cover is opened and closed. The release's program says what follows in other words
+  // than the log, and starts again.
+  { id: 'cdrom/disc-swap', by: 'log', seconds: 6, lines: /^> (Got IRQ|Getstat)/, opens: ['Open the shell now', 'Close the shell now'] },
   // The clocks of an access, whole: OpenBIOS's printf does not write the fraction, whose format it does not read.
   { id: 'cpu/access-time', by: 'log', seconds: 0.5, but: /\.(\d+|%\0 \.d|%\0\.%2?d)/g, near: [1, 0] },
   { id: 'cpu/code-in-io', by: 'judged', seconds: 0.5 },
@@ -87,6 +94,7 @@ export const PROGRAMS: Program[] = [
 
 const SECOND = 4233600; // ticks
 const RAM = 0x80000000;
+const DISC_SECTORS = 74 * 60 * 75;
 
 // The launcher: it puts what follows `resident` at the end of the kernel's 64 KiB of RAM, where no program goes, puts
 // putchar of its own in the kernel's table of A functions (at 200h) and before the kernel's B functions (called at
@@ -194,12 +202,14 @@ const pinned = async (env: CheckEnv, f: { url: string; sha256: string }): Promis
 export class Launcher {
   private readonly session: Session;
   private readonly waiting: Uint8Array;
+  private readonly disc: Medium;
   private characters: number[] = [];
 
   constructor(sources: { file: string; text: string }[], rom: Uint8Array) {
     this.session = new Session(elaborate(sources, 'playstation'), wasm);
     this.session.load('bios', rom);
-    this.session.load('disc', discOf(psxExe(assembleR3000(LAUNCHER, RAM + 0x10000).bytes, RAM + 0x10000)));
+    this.disc = wholeDisc(discOf(psxExe(assembleR3000(LAUNCHER, RAM + 0x10000).bytes, RAM + 0x10000)), DISC_SECTORS, () => new Uint8Array(2048));
+    this.session.load('disc', this.disc);
     for (let k = 0; this.characters.length === 0; k++) {
       if (k === 150) throw new Error('the start-up ROM does not start the launcher in 15 seconds');
       this.run(SECOND / 10);
@@ -213,7 +223,7 @@ export class Launcher {
   }
 
   // Runs a program for some seconds; returns its text, and the session as it stands then.
-  start(exe: Uint8Array, seconds: number): { text: string; session: Session } {
+  start(exe: Uint8Array, seconds: number, opens?: Program['opens']): { text: string; session: Session } {
     const m = this.session.machine;
     restore(m, this.waiting);
     this.characters = [];
@@ -223,7 +233,13 @@ export class Launcher {
     const place = (address: number): number => (address & 0x1fffff) >> 2;
     m.writeMemory(ram, words, place(v.getUint32(24, true)));
     m.writeMemory(ram, Uint32Array.of(v.getUint32(16, true), v.getUint32(20, true), RAM + 0x1fff00), place(GO));
-    this.run(seconds * SECOND);
+    const end = this.session.tick + seconds * SECOND;
+    for (const [k, asks] of (opens ?? []).entries()) {
+      while (this.session.tick < end && !String.fromCharCode(...this.characters).includes(asks)) this.run(SECOND / 10);
+      if (k === 1) this.run(SECOND);
+      this.session.load('disc', k === 0 ? new Uint8Array(0) : this.disc);
+    }
+    this.run(end - this.session.tick);
     return { text: String.fromCharCode(...this.characters), session: this.session };
   }
 }
@@ -303,7 +319,7 @@ export const playstationPs1Tests: Check = {
         if (!bytes) throw new Error(`the release holds no ${p.id}/${name}`);
         return bytes;
       };
-      const { text, session } = launcher.start(file(`${p.id.split('/')[1]}.exe`), p.seconds);
+      const { text, session } = launcher.start(file(`${p.id.split('/')[1]}.exe`), p.seconds, p.opens);
       const log = (): string => new TextDecoder().decode(file('psx.log'));
       const failure = p.by === 'picture' ? await comparePicture(session, file('vram.png'), p.part)
         : p.by === 'log' ? compareLogs(text, log(), p.lines, p.but, p.near) : judge(text, log());

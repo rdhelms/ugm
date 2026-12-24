@@ -4,7 +4,7 @@
 import type { Design, Link } from './ir.ts';
 import { recordsWrites, type Executor, type RecordsWrites } from './executor.ts';
 import { evaluatorFor } from './interpret.ts';
-import { Analysis } from './analysis.ts';
+import { Analysis, hostWatchOf } from './analysis.ts';
 
 export type LinkDifference = { path: string; index: number | null; higher: bigint; mapped: bigint };
 
@@ -23,11 +23,10 @@ export type LinkRun = { points: number; lowerTicks: number; higherTicks: number;
 
 type Reached = { at: boolean; ticks: number };
 
-// The signals that an executor's run watches to find the ticks in which `at` is 1: the host's frame and strobe
-// signals when `at` is one of them, since an executor may run fastest watching those (compile.ts); `at` alone
+// The signals that an executor's run watches to find the ticks in which `at` is 1: those that a host watches when `at` is one of them, since an executor may run fastest watching those (compile.ts); `at` alone
 // otherwise.
 function watching(design: Design, at: number): number[] {
-  const host = [...new Set([...design.host.video.map((v) => v.frame), ...design.host.audio.map((a) => a.strobe)])];
+  const host = hostWatchOf(design);
   return host.includes(at) ? host : [at];
 }
 
@@ -60,6 +59,7 @@ export class LinkChecker {
 
   constructor(link: Link, lower: Executor, higher: Executor) {
     if (lower.design !== link.lower || higher.design !== link.higher) throw new Error('the machines are not of the link\'s Designs');
+    if ([link.lower, link.higher].some((d) => d.host.media.some((m) => m.part))) throw new Error('a link\'s machines read no medium in parts');
     this.link = link;
     this.lower = lower;
     this.higher = higher;

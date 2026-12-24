@@ -106,6 +106,7 @@ export function targetMemory(design: Design, t: Target): number {
   if ('storage' in t) {
     const s = [...design.host.media, ...design.host.save].find((x) => x.name === t.storage);
     if (!s) throw new Error(`${design.root} has no host media or save memory "${t.storage}"`);
+    if (s.part) throw new Error(`"${t.storage}" is no target: the machine reads it in parts`);
     return s.mem;
   }
   if ('memory' in t) {

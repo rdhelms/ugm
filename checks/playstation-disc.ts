@@ -3,6 +3,8 @@
 // module makes what comes before the program: the volume's descriptors, its path tables and its directory; the program
 // (a PS-X EXE file) follows at PROGRAM_AT, and its length goes to LENGTH_AT.
 
+import { sha256In, type Medium } from '../src/content.ts';
+
 const SECTOR = 2048;
 const [DESCRIPTOR, END, PATHS_LITTLE, PATHS_BIG, DIRECTORY, PROGRAM] = [16, 17, 18, 20, 22, 24]; // sectors
 export const PROGRAM_AT = PROGRAM * SECTOR;
@@ -37,7 +39,7 @@ export function programDisc(): Uint8Array {
   out[d + 6] = 1;
   text(d + 8, 'PLAYSTATION', 32);
   text(d + 40, 'UGM', 32);
-  both(d + 80, 4, 2048); // the volume's sectors: the 4 MiB that machines/playstation's disc holds
+  both(d + 80, 4, 2048); // the volume's sectors: 4 MiB, more than a program that fits the console's RAM
   both(d + 120, 2, 1);
   both(d + 124, 2, 1);
   both(d + 128, 2, SECTOR);
@@ -57,4 +59,33 @@ export function programDisc(): Uint8Array {
   at = record(at, DIRECTORY, SECTOR, true, '\x01');
   record(at, PROGRAM, 0, false, 'PSX.EXE;1');
   return out;
+}
+
+// An image of whole sectors of 2,352 bytes, as a drive that copies a disc gives them, whose first sectors hold `first`
+// and which has as many as `sectors` says; the data of each sector past those of `first` is what `rest` gives for it. It
+// is made as it is read, so an image as large as a whole disc takes no room. The bytes for finding and correcting errors
+// are 0.
+const WHOLE = 2352;
+export function wholeDisc(first: Uint8Array, sectors: number, rest: (sector: number) => Uint8Array): Medium {
+  const bcd = (n: number): number => Math.floor(n / 10) * 16 + (n % 10);
+  const sector = (n: number): Uint8Array => {
+    const out = new Uint8Array(WHOLE).fill(0xff, 1, 11);
+    const at = n + 150;
+    out.set([bcd(Math.floor(at / 4500)), bcd(Math.floor(at / 75) % 60), bcd(at % 75), 2, 0, 0, 8, 0, 0, 0, 8, 0], 12);
+    out.set(n * SECTOR < first.length ? first.subarray(n * SECTOR, (n + 1) * SECTOR) : rest(n), 24);
+    return out;
+  };
+  const m = {
+    length: sectors * WHOLE,
+    read(at: number, count: number): Uint8Array {
+      const out = new Uint8Array(Math.max(0, Math.min(count, m.length - at)));
+      for (let n = Math.floor(at / WHOLE); n * WHOLE < at + out.length; n++) {
+        const from = n * WHOLE - at;
+        out.set(sector(n).subarray(Math.max(0, -from), out.length - from), Math.max(0, from));
+      }
+      return out;
+    },
+    sha256: (): string => sha256In(m),
+  };
+  return m;
 }

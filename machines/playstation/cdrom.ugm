@@ -2,9 +2,12 @@
 // for their parameters and answers, a queue for a sector's data, and an interrupt with a number for each kind of answer
 // (1 data ready, 2 complete, 3 acknowledged, 4 end, 5 error).
 //
-// The disc is an image of sectors of 2,048 bytes: one data track, whose sectors 0, 1, 2 ... follow a pregap of 150.
-// What a disc has beside the 2,048 bytes is made here: each sector's place and its subheader. The bytes for finding
-// and correcting errors read as 0.
+// The disc is an image of one data track, whose sectors 0, 1, 2 ... follow a pregap of 150: of whole sectors of 2,352
+// bytes, the first 12 of which are the same in every sector and so tell such an image, or of the 2,048 bytes of data of
+// each. What the second kind leaves out is made here: each sector's place and its subheader. Its bytes for finding and
+// correcting errors read as 0. The host holds the image and gives the drive the sector that passes under the head.
+//
+// While there is no disc, the drive's cover is open.
 //
 // One tick is CLOCKS of the processor's clocks. A sector passes in 451,584 clocks, or in half of that at double speed;
 // a command is carried out 40,000 clocks after it is written; the time of a seek is a fit to a drive's.
@@ -15,9 +18,10 @@
 // - The drive's check of the licence data that is pressed into a PlayStation disc. No image holds that data, and this
 //   description does not pretend it is there: GetID answers that the disc has none, as the console does for such a disc.
 //   The console's drive then refuses to read the disc, and this one reads it.
-// - Sound from a disc (CD-DA and XA-ADPCM: Play answers with an error), other sessions, the drive's cover.
+// - Sound from a disc: Play answers with an error, and sectors of XA-ADPCM sound that the program sends to the sound unit
+//   pass unheard. Other tracks and other sessions.
 
-component psx_cdrom(CLOCKS: u8 = 1, DISC_BYTES: u32 = 4194304) {
+component psx_cdrom(CLOCKS: u8 = 1) {
   in read: u1;
   in write: u1;
   in address: u2;
@@ -35,8 +39,14 @@ component psx_cdrom(CLOCKS: u8 = 1, DISC_BYTES: u32 = 4194304) {
   const ACKNOWLEDGE: u3 = 3;
   const ERROR: u3 = 5;
 
-  mem disc: u8[DISC_BYTES];
-  reg disc_length: u32;
+  // The part of the image that the host gave last: sector `held` of it, from its first byte in the image on.
+  mem disc: u8[2352];
+  reg disc_length: u32;  // the image's bytes, 0 for no disc
+  wire disc_at: u32;
+  wire disc_fetch: u1;
+  reg known: u32;        // the length of the disc that the drive knows to be in
+  reg full: u1;          // the image is of whole sectors
+  reg held: u32;
 
   reg index: u2;
   reg enable: u5;
@@ -73,39 +83,52 @@ component psx_cdrom(CLOCKS: u8 = 1, DISC_BYTES: u32 = 4194304) {
   reg goal_set: u1;      // SetLoc gave it and nothing has gone there
   reg seeking: u9;       // the sectors' times until a seek ends
   reg settle: u9;        // and until it starts
+  reg starting: u1;      // the disc turns once that time is over
   reg then: u2;          // what follows it: 0 an answer, 1 reading, 2 nothing
   reg first: u1;         // no sector has been read since
   reg any_read: u1;
   reg header: u1;        // the head has read a sector's header
   reg header_lba: u32;
+  reg arrived: u1;       // the host gave a sector in the last tick that the head read
   reg phase: u20;        // the clocks since the last sector
 
-  // The sector's data that the processor reads: bytes data_at to data_end of the raw sector data_lba.
-  reg data_lba: u32;
+  // The sector's data that the processor reads: bytes data_at to data_end of the whole sector.
   reg data_at: u12;
   reg data_end: u12;
   reg asked: u1;         // the data are asked for (1803h bit 7)
 
-  fn sectors() -> u32 { return (disc_length + 2047) >> 11; }
+  fn sectors() -> u32 { return full ? disc_length / 2352 : (disc_length + 2047) >> 11; }
   fn state() -> u8 {
     return cat(1'd0, seeking != 0 && settle == 0, reading, open, unlicensed, seek_failed, motor, failed);
   }
   fn bcd(v: u32) -> u8 { return cat((v / 10)[3:0], (v % 10)[3:0]); }
   // Minutes, seconds and frames of a count of sectors, in BCD, the minutes lowest.
   fn place(n: u32) -> u24 { return cat(bcd(n % 75), bcd((n / 75) % 60), bcd(n / 4500)); }
-  fn disc_word(i: u32) -> u32 { return cat(disc[i + 3], disc[i + 2], disc[i + 1], disc[i]); }
-  // Word w of the raw sector's 588.
-  fn raw(sector: u32, w: u10) -> u32 {
-    if w >= 6 && w < 518 { return sector < sectors() ? disc_word(sector * 2048 + (zext(w, 32) - 6) * 4) : 32'd0; }
-    if w == 3 { return cat(8'd2, place(sector + 150)); }
+  fn disc_word(w: u10) -> u32 {
+    let i = cat(w, 2'd0);
+    return cat(disc[i + 3], disc[i + 2], disc[i + 1], disc[i]);
+  }
+  // Word w of the held sector's 588. (No image holds the pregap, whose sectors are those before sector 0.)
+  fn raw(w: u10) -> u32 {
+    if full && !held[31] { return disc_word(w); }
+    if w >= 6 && w < 518 { return disc_word(w - 6); }
+    if w == 3 { return cat(8'd2, place(held + 150)); }
     if w == 4 || w == 5 { return 32'h00080000; }
     return 0;
   }
 
+  // Whether the head passes the end of a sector in this tick, and whether it has read it.
+  fn passes() -> u1 { return phase + zext(CLOCKS, 20) >= (20'd451584 >> mode[7]) && disc_length == known; }
+  fn reads() -> u1 { return passes() && settle == 0 && seeking == 0 && reading; }
+  // Whether a command waits for the header of a sector that the head has only sought.
+  fn looks() -> u1 { return sent && command == 0x10 && header && held != header_lba; }
+
   comb {
+    disc_fetch = reads() || looks();
+    disc_at = (reads() ? lba : header_lba) * (full ? 32'd2352 : 32'd2048);
     irq = (flag & enable[2:0]) != 0;
     ready = asked && data_at < data_end;
-    word = data_at < data_end ? raw(data_lba, data_at[11:2]) : 32'd0;
+    word = data_at < data_end ? raw(data_at[11:2]) : 32'd0;
     rdata = register() << cat(address, 3'd0);
   }
   fn repeated(v: u8) -> u32 { return cat(v, v, v, v); }
@@ -118,7 +141,7 @@ component psx_cdrom(CLOCKS: u8 = 1, DISC_BYTES: u32 = 4194304) {
       1 => { return repeated(answer_read < 8 ? (answer >> cat(answer_read[2:0], 3'd0))[7:0] : 8'd0); }
       2 => {
         if data_at >= data_end { return 0; }
-        return (cat(raw(data_lba, data_at[11:2] + 1), raw(data_lba, data_at[11:2])) >> cat(data_at[1:0], 3'd0))[31:0];
+        return (cat(raw(data_at[11:2] + 1), raw(data_at[11:2])) >> cat(data_at[1:0], 3'd0))[31:0];
       }
       _ => { return repeated(index[0] ? cat(5'h1C, flag) : cat(3'd7, enable)); }
     }
@@ -207,7 +230,13 @@ component psx_cdrom(CLOCKS: u8 = 1, DISC_BYTES: u32 = 4194304) {
 
   proc pass_sector() {
     if seeking != 0 || reading { motor = 1; }
-    if settle != 0 { settle = settle - 1; }
+    if settle != 0 {
+      settle = settle - 1;
+      if settle == 0 && starting {
+        starting = 0;
+        motor = 1;
+      }
+    }
     else if seeking != 0 {
       seeking = seeking - 1;
       header = 0;
@@ -228,12 +257,53 @@ component psx_cdrom(CLOCKS: u8 = 1, DISC_BYTES: u32 = 4194304) {
       any_read = 1;
       header = 1;
       header_lba = lba;
-      data_lba = lba;
+      arrived = 1;
+      lba = lba + 1;
+    }
+  }
+
+  // The sector that the head has read goes to the processor, unless it is of XA-ADPCM sound (its submode's bits 2 and 6)
+  // and goes to the sound unit, or is of a sound that the filter leaves out.
+  proc deliver() {
+    let sub = raw(4);
+    let sound = raw(3)[31:24] == 2 && sub[18] && sub[22];
+    let chosen = !mode[3] || sub[15:0] == filter;
+    if !(sound && (mode[3] || mode[6] && chosen)) {
       data_at = mode[5] ? 12'd12 : 12'd24;
       data_end = mode[5] ? 12'd2352 : 12'd2072;
-      lba = lba + 1;
       respond(READY, zext(state(), 64), 1);
     }
+  }
+
+  // Another disc is in the drive, or none: the host has given the first bytes of its image.
+  proc change_disc() {
+    if disc_length == 0 {
+      // The cover was opened, which ends all that the drive was doing.
+      halt();
+      starting = 0;
+      header = 0;
+      sent = 0;
+      second = 0;
+      seek_failed = 0;
+      unlicensed = 0;
+      failed = 0;
+      open = 1;
+      later[1] = 0;
+      later[2] = 0;
+      respond(ERROR, 64'h0801, 2);
+    } else {
+      full = disc_word(0) == 32'hFFFFFF00 && disc_word(1) == 32'hFFFFFFFF && disc_word(2) == 32'h00FFFFFF;
+      lba = 0;
+      // The disc turns again some time after the cover was closed.
+      if open {
+        motor = 0;
+        starting = 1;
+        settle = 165;
+      }
+    }
+    known = disc_length;
+    held = 0;
+    arrived = 0;
   }
 
   // ------------------------------------------------------------------------------------------------------------------
@@ -334,7 +404,7 @@ component psx_cdrom(CLOCKS: u8 = 1, DISC_BYTES: u32 = 4194304) {
         0x0F => { respond(ACKNOWLEDGE, zext(cat(filter, 8'd0, mode, state()), 64), 5); }
         0x10 => {
           if seeking != 0 || !header { refuse(0x80); }
-          else { respond(ACKNOWLEDGE, cat(raw(header_lba, 4), raw(header_lba, 3)), 8); }
+          else { respond(ACKNOWLEDGE, cat(raw(4), raw(3)), 8); }
         }
         0x11 => {
           if sectors() == 0 || seek_failed { refuse(0x80); }
@@ -467,12 +537,17 @@ component psx_cdrom(CLOCKS: u8 = 1, DISC_BYTES: u32 = 4194304) {
 
     later_clocks = later_clocks > zext(CLOCKS, 16) ? later_clocks - zext(CLOCKS, 16) : 16'd0;
     if (later[0] | later[1] | later[2]) != 0 { give_later(); }
-    phase = phase + zext(CLOCKS, 20);
-    if phase >= (20'd451584 >> mode[7]) {
+    if arrived {
+      arrived = 0;
+      deliver();
+    }
+    if disc_length != known { change_disc(); }
+    if disc_fetch { held = reads() ? lba : header_lba; }
+    if passes() {
       phase = 0;
       pass_sector();
-    }
-    if sent && flag == 0 && (later[0] | later[1] | later[2]) == 0 {
+    } else { phase = phase + zext(CLOCKS, 20); }
+    if sent && !looks() && flag == 0 && (later[0] | later[1] | later[2]) == 0 {
       if sent_clocks > zext(CLOCKS, 17) { sent_clocks = sent_clocks - zext(CLOCKS, 17); }
       else {
         sent = 0;

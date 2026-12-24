@@ -5,7 +5,7 @@
     {
       "id": "matches-ps1-tests",
       "subject": "playstation",
-      "statement": "24 of the 27 programs of ps1-tests (release build-158) that checks/playstation-ps1-tests.ts runs give what their publisher expects of them, on the WebAssembly tier (src/wasm.ts), with OpenBIOS as the start-up ROM. The 10 pictures of the video memory equal every point: clipping, the cache of colour tables, quadrilaterals, rectangles, flipped, overflowing and interpolated textures, see-through drawing (in the 320 x 240 points it draws), a shaded triangle, and copies that overlap. Each test that these 5 programs judge themselves passes: the geometry unit (1,150 tests), the coprocessors, code in the devices' registers, the ordering table's DMA channel, and transfers of the sound unit's memory. The logs of the DMA control register, the drawing mode and the mask bit are equal, and so are the bytes that the picture decoder gives in 3 programs. The clocks of a read of 17 places in the memory are within 1 of the log's, the clocks of 130 DMA transfers with every kind of chopping within 11 % (whether the picture unit is still busy after a transfer, which the log also says, is not compared: 13 of the 130 differ), and the times of 14 kinds of drawing and transfer within 5 %. Three programs do not match: gpu/lines in 64 points of a line whose colour the program never sets; cpu/io-access-bitwidth in what is left on the bus where a register has no bits; and dma/chain-looping, in which a loop of the processor runs 7 clocks a turn and the log's 8. Of the picture decoder only what it gives is compared, not when.",
+      "statement": "25 of the 28 programs of ps1-tests (release build-158) that checks/playstation-ps1-tests.ts runs give what their publisher expects of them, on the WebAssembly tier (src/wasm.ts), with OpenBIOS as the start-up ROM. The 10 pictures of the video memory equal every point: clipping, the cache of colour tables, quadrilaterals, rectangles, flipped, overflowing and interpolated textures, see-through drawing (in the 320 x 240 points it draws), a shaded triangle, and copies that overlap. Each test that these 5 programs judge themselves passes: the geometry unit (1,150 tests), the coprocessors, code in the devices' registers, the ordering table's DMA channel, and transfers of the sound unit's memory. What the disc drive answers while its cover is opened and closed is what the log says. The logs of the DMA control register, the drawing mode and the mask bit are equal, and so are the bytes that the picture decoder gives in 3 programs. The clocks of a read of 17 places in the memory are within 1 of the log's, the clocks of 130 DMA transfers with every kind of chopping within 11 % (whether the picture unit is still busy after a transfer, which the log also says, is not compared: 13 of the 130 differ), and the times of 14 kinds of drawing and transfer within 5 %. Three programs do not match: gpu/lines in 64 points of a line whose colour the program never sets; cpu/io-access-bitwidth in what is left on the bus where a register has no bits; and dma/chain-looping, in which a loop of the processor runs 7 clocks a turn and the log's 8. Of the picture decoder only what it gives is compared, not when.",
       "evidence": "corpus",
       "source": {
         "name": "JaCzekanski's ps1-tests, release build-158",
@@ -20,8 +20,8 @@
       "check": "playstation-ps1-tests",
       "expect": {
         "unit": "program",
-        "total": 27,
-        "passing": 24
+        "total": 28,
+        "passing": 25
       }
     },
     {

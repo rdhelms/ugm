@@ -5,13 +5,14 @@
 
 import * as store from './store.ts';
 import { el, make } from './dom.ts';
+import { isLarge, sameBytes, type FileBytes } from './files.ts';
 import { sha256 } from '../src/sha256.ts';
 import type { HostInfo } from '../src/index.ts';
 import type { DriveStatus, ToRunner } from './protocol.ts';
 
 // original: what it held before the machine first wrote on it. added: the order of the disks that the person added.
-export type Disk = { file: string; bytes: Uint8Array; original?: Uint8Array; added?: number };
-export type DiskFile = { file: string; bytes: Uint8Array };
+export type Disk = { file: string; bytes: FileBytes; original?: FileBytes; added?: number };
+export type DiskFile = { file: string; bytes: FileBytes };
 
 // The disks of what is open. The id of the disk that a drive holds before the first tick is the name of its storage; the
 // others have ids of their own. key: where a disk is kept; others: the start of the keys of the disks that are in no drive then; own:
@@ -29,14 +30,12 @@ type Host = {
 
 const SAID_MS = 4000; // how long the page says that a disk is in
 
-export const sameBytes = (a: Uint8Array | undefined, b: Uint8Array): boolean => a?.length === b.length && b.every((x, i) => x === a[i]);
-
 // Keeps the disks that the place does not have yet, in this order.
 export async function addDisks(place: DiskPlace, files: DiskFile[]): Promise<void> {
   const have = await Promise.all(place.media.filter((m) => m.removable).map((m) => store.get<Disk>(place.key(m.name))));
   let added = Date.now();
   for (const f of files) {
-    const key = place.key(sha256(f.bytes).slice(0, 16));
+    const key = place.key((isLarge(f.bytes) ? f.bytes.sha256 : sha256(f.bytes)).slice(0, 16));
     if (have.some((d) => sameBytes(d?.original ?? d?.bytes, f.bytes)) || await store.has(key)) continue;
     await store.put(key, { ...f, added: added++ } satisfies Disk);
   }

@@ -2,6 +2,7 @@
 
 import type { Form, Found, HostInfo, Lenses, Look, Mod, Recording, Source } from '../src/index.ts';
 import type { Edge, Reason } from '../src/condition.ts';
+import type { FileBytes } from './files.ts';
 import type { Labels } from './diagram.ts';
 import type { Pos } from '../src/syntax.ts';
 import type { PixelShape } from '../src/ir.ts';
@@ -18,6 +19,8 @@ export type SaveState = {
   state: Uint8Array;
   hash: string;
   drives?: Drives; // absent: every removable medium was the one that the page loaded before the first tick
+  // The SHA-256 of the content of each medium that the machine reads in parts (src/ir.ts, Storage), which is not in the state.
+  media?: Record<string, string>;
 };
 
 // The id of the disk in each removable medium's place (host.ts, `removable`), by the storage's name; null: none, or one
@@ -101,15 +104,16 @@ export type ToRunner =
   | { t: 'speed'; factor: number | null } // null: as fast as the host can run
   | { t: 'input'; name: string; value: bigint }
   // disk: the id of a removable medium's content.
-  | { t: 'load'; name: string; bytes: Uint8Array; disk: string | null }
+  | { t: 'load'; name: string; bytes: FileBytes; disk: string | null }
   // Takes out what is in a removable medium's place, and puts a disk there (null: none). A disk that has been in the machine
   // since it opened holds what it held when it was taken out, whatever `bytes` is.
-  | { t: 'change'; name: string; disk: { id: string; bytes: Uint8Array } | null }
+  | { t: 'change'; name: string; disk: { id: string; bytes: FileBytes } | null }
   // A disk that is in no drive holds what the page says from now on (see 'change').
   | { t: 'renew'; disk: string }
   // left: the state is the one that the person leaves the game in; the answer says it again.
   | { t: 'snapshot'; left: boolean }
-  | { t: 'restore'; state: SaveState }
+  // media: the content of each medium in `state.media`, as far as the page has it.
+  | { t: 'restore'; state: SaveState; media: Record<string, FileBytes> }
   | { t: 'view'; memory: string | null; from: number; count: number }
   // Asks for the Session's log (host.ts, Recording), and answers with 'recording'.
   | { t: 'recording' }

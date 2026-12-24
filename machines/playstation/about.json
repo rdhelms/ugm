@@ -1,7 +1,7 @@
 {
   "machine": "playstation",
   "name": "PlayStation",
-  "summary": "Sony's console of 1994, UGM's first machine with a unit for 3D. UGM describes the NTSC console: the processor with its geometry unit, 2 MiB of RAM, the picture unit, the sound unit, the DMA channels, the picture decoder, the timers, two digital pads, and a disc drive that reads one data track of at most 4 MiB. Whole game discs, sound from the disc, memory cards, pads with sticks and the PAL console are not described yet.",
+  "summary": "Sony's console of 1994, UGM's first machine with a unit for 3D. UGM describes the NTSC console: the processor with its geometry unit, 2 MiB of RAM, the picture unit, the sound unit, the DMA channels, the picture decoder, the timers, two digital pads, and a disc drive that reads the data of a disc, whose disc you change as it runs. Sound from the disc, memory cards, pads with sticks and the PAL console are not described yet.",
   "parts": {
     "playstation": {
       "name": "PlayStation",
@@ -26,8 +26,7 @@
         "timer_2": "Timer 2",
         "serial": "Serial ports",
         "ram": "RAM",
-        "rom": "Start-up ROM",
-        "disc": "Disc"
+        "rom": "Start-up ROM"
       }
     },
     "psx_dma": {
@@ -40,7 +39,10 @@
     },
     "psx_cdrom": {
       "name": "Disc drive",
-      "about": "Finds and reads the sectors of the disc, and answers the processor's commands."
+      "about": "Finds and reads the sectors of the disc, and answers the processor's commands.",
+      "members": {
+        "disc": "Sector it reads"
+      }
     },
     "psx_timer": {
       "name": "Timer",

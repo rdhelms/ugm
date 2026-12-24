@@ -9,6 +9,8 @@ import { closures } from '../src/closure.ts';
 import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
 import { roots } from './roots.ts';
 import { parseRoot } from '../src/elaborate.ts';
+import { sha256Of, type Content } from '../src/content.ts';
+import { contentOf as readable, isLarge, type FileBytes } from './files.ts';
 import type { ByteAt, Drives, DriveStatus, FromRunner, SaveState, StateView, StopView, TierChoice, ToRunner, ValueAt } from './protocol.ts';
 import { ACTIVITY_LIMIT, FOUND_LISTED, tierName } from './protocol.ts';
 import { Analysis } from '../src/analysis.ts';
@@ -78,14 +80,16 @@ let queued: { name: string; value: bigint }[] = [];
 // go to it, and it sets the Session's inputs at the start of each turn.
 let together: Together | null = null;
 // The content last loaded into each media memory of the open description, which a game played together starts with.
-let mediaLoaded = new Map<string, Uint8Array>();
+let mediaLoaded = new Map<string, Content>();
+// The content that each medium that the machine reads in parts had in the state that the Session started from (host.ts, hold).
+let startMedia: ReadonlyMap<string, Content> = new Map();
 
 // The removable media (host.ts). A disk's id is the label of its load. `startDrives`: the disks in the drives in the state
 // that the Session started from. `coming`: the disk that goes into each drive once the drive has been empty long enough.
 // `taken`: what each disk held when it was last taken out, since the description opened.
 let startDrives: Drives = {};
-let coming = new Map<string, { id: string; bytes: Uint8Array }>();
-let taken = new Map<string, Uint8Array>();
+let coming = new Map<string, { id: string; bytes: Content }>();
+let taken = new Map<string, Content>();
 let drivesTold = '';
 
 // Rewind and run-ahead (src/rewind.ts). The Rewind of the Session is made when the Session first runs, and a Session
@@ -217,7 +221,7 @@ function lensesFor(d: Design, texts: string[]): { lenses: Lenses | null; error: 
 // registers and memories (state.ts `carryState`), so that an edit to a running description applies where it is.
 async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice, lensTexts: string[], labels: Labels, carry: boolean, ruled: string | null): Promise<void> {
   pause();
-  const before = carry && session ? { design: session.design, state: session.snapshot().state, tick: tick(), drives: drivesNow() } : null;
+  const before = carry && session ? { design: session.design, state: session.snapshot().state, tick: tick(), drives: drivesNow(), media: session.contents() } : null;
   let chosen = root;
   if (chosen === null) {
     const candidates = known ?? roots(sources);
@@ -256,7 +260,7 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
     // A state edit is not an input, so the carried state starts a new Session (see `write`).
     carried = carryState(before.design, before.state, session!.machine).length;
     const snap = session!.snapshot();
-    startSession({ design: designId, run, generation, tick: before.tick, logLength: snap.logLength, state: snap.state, hash: '', drives: before.drives });
+    startSession({ design: designId, run, generation, tick: before.tick, logLength: snap.logLength, state: snap.state, hash: '', drives: before.drives }, before.media);
   }
   const s = session!;
   keepMedia = true;
@@ -297,7 +301,7 @@ async function changeRules(text: string | null): Promise<void> {
   carryState(before.design, before.state, next.machine);
   for (const i of before.design.host.inputs) next.machine.setInput(before.design.signals[i].path, session!.machine.signalValue(i));
   const snap = next.snapshot();
-  startSession({ design: designId, run, generation, tick: before.tick, logLength: 0, state: snap.state, hash: '', drives: drivesNow() });
+  startSession({ design: designId, run, generation, tick: before.tick, logLength: 0, state: snap.state, hash: '', drives: drivesNow() }, session!.contents());
   // As with a mod, what the machine writes to a medium from here on is not the game's alone.
   if (text !== null) keepMedia = false;
   if (wasRunning) resume();
@@ -305,8 +309,20 @@ async function changeRules(text: string | null): Promise<void> {
   send({ t: 'ruled', error: null, at: null, text, design: designId, tier: t.name });
 }
 
-function startSession(from: SaveState | null): void {
-  session = tier ? new Session(design!, tier) : new Session(design!);
+// `media`: the content of each medium that the machine reads in parts, in the state `from`.
+function startSession(from: SaveState | null, media: ReadonlyMap<string, Content> = new Map()): void {
+  const next = tier ? new Session(design!, tier) : new Session(design!);
+  startMedia = new Map();
+  if (from) {
+    restoreState(next.machine, from.state);
+    startMedia = new Map(next.info.media.filter((m) => m.inParts && next.size(m.name) > 0).map((m) => {
+      const content = media.get(m.name);
+      if (!content || content.length !== next.size(m.name)) throw new Error(`that state needs the ${m.name.replace(/_/g, ' ')} that was in the machine, which is no longer here`);
+      return [m.name, content];
+    }));
+    for (const [name, content] of startMedia) next.hold(name, content);
+  }
+  session = next;
   changed = new Set();
   queued = [];
   latestOnly = new Set<string>([...session.info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY]), ...session.info.time.map((t) => t.input)].filter((n): n is string => n !== null));
@@ -317,11 +333,7 @@ function startSession(from: SaveState | null): void {
   coming = new Map();
   run = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   generation = 0;
-  tickBase = 0;
-  if (from) {
-    restoreState(session.machine, from.state);
-    tickBase = from.tick;
-  }
+  tickBase = from?.tick ?? 0;
   startHash = session.hash();
   forgetRewind();
 }
@@ -522,11 +534,11 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
   }
 }
 
-// The storages that the page keeps, and the memory slot of each.
+// The storages that the page keeps, and the memory slot of each. (No machine writes to a medium that it reads in parts.)
 function keptStorages(s: Session): { name: string; mem: number }[] {
   // A game played together starts with no save of the person's, and what it writes is not theirs to keep.
   if (together) return [];
-  return [...s.design.host.save, ...(keepMedia ? s.design.host.media : [])];
+  return [...s.design.host.save, ...(keepMedia ? s.design.host.media.filter((m) => m.part === null) : [])];
 }
 
 function contentOf(s: Session, x: { name: string; mem: number }, reuse?: Uint32Array | string): Uint32Array | string {
@@ -584,7 +596,7 @@ const drivesOf = (s: Session): string[] => s.info.media.filter((m) => m.removabl
 function diskIn(name: string): string | null {
   const last = session!.lastLoad(name);
   if (last) return last.label ?? null;
-  return session!.content(name).length > 0 ? startDrives[name] ?? null : null;
+  return session!.size(name) > 0 ? startDrives[name] ?? null : null;
 }
 
 const drivesNow = (): Drives => Object.fromEntries(drivesOf(session!).map((name) => [name, diskIn(name)]));
@@ -592,7 +604,7 @@ const drivesNow = (): Drives => Object.fromEntries(drivesOf(session!).map((name)
 function tellDrives(): void {
   const s = session;
   if (!s) return;
-  const drives = drivesOf(s).map((name): DriveStatus => ({ name, disk: diskIn(name), full: s.content(name).length > 0, coming: coming.get(name)?.id ?? null }));
+  const drives = drivesOf(s).map((name): DriveStatus => ({ name, disk: diskIn(name), full: s.size(name) > 0, coming: coming.get(name)?.id ?? null }));
   const text = JSON.stringify(drives);
   if (text === drivesTold) return;
   drivesTold = text;
@@ -600,24 +612,44 @@ function tellDrives(): void {
 }
 
 // Loads a storage's content, which is then what `checkSave` compares with.
-function load(name: string, bytes: Uint8Array, disk: string | null): void {
+function load(name: string, bytes: Content, disk: string | null): void {
   const s = session!;
   s.load(name, bytes, disk ?? undefined);
   const x = keptStorages(s).find((k) => k.name === name);
   if (x) kept.set(name, contentOf(s, x));
 }
 
+// The SHA-256 of a content that nothing changes, worked out once.
+const known = new WeakMap<Content, string>();
+function shaOf(c: Content): string {
+  const sha = known.get(c) ?? sha256Of(c);
+  known.set(c, sha);
+  return sha;
+}
+
+// What a medium holds, which the machine may go on to change.
+const contentIn = (s: Session, name: string): Content => s.contents().get(name) ?? s.content(name).slice();
+
+// A file that the page gave, as the content of a medium: one that the machine does not read in parts is read whole.
+function contentFor(name: string, bytes: FileBytes): Content {
+  const m = session!.info.media.find((x) => x.name === name);
+  const content = readable(bytes);
+  if (!isLarge(bytes) || m?.inParts) return content;
+  if (!m || bytes.length > m.bytes) throw new Error(`"${name}" takes at most ${m?.bytes ?? 0} bytes, and the file has ${bytes.length}`);
+  return (content as Exclude<Content, Uint8Array>).read(0, bytes.length);
+}
+
 function takeOut(name: string): void {
   const s = session!;
   coming.delete(name);
-  if (s.content(name).length === 0) return;
+  if (s.size(name) === 0) return;
   checkSave();
   const disk = diskIn(name);
-  if (disk !== null) taken.set(disk, s.content(name).slice());
+  if (disk !== null) taken.set(disk, contentIn(s, name));
   load(name, new Uint8Array(0), null);
 }
 
-function change(name: string, disk: { id: string; bytes: Uint8Array } | null): void {
+function change(name: string, disk: { id: string; bytes: Content } | null): void {
   const s = session!;
   if (replaying) throw new Error('not while replaying inputs');
   if (!drivesOf(s).includes(name)) throw new Error(`the machine has no removable medium "${name}"`);
@@ -664,9 +696,9 @@ function undoLoads(loads: Load[]): void {
   for (const [disk, e] of disks) {
     if (inside.has(disk)) continue;
     taken.set(disk, e.bytes);
-    if (keepMedia) send({ t: 'save', name: e.name, bytes: e.bytes.slice(), disk });
+    if (keepMedia && e.bytes instanceof Uint8Array && !s.info.media.some((m) => m.name === e.name && m.inParts)) send({ t: 'save', name: e.name, bytes: e.bytes.slice(), disk });
   }
-  for (const name of coming.keys()) if (s.content(name).length > 0) coming.delete(name);
+  for (const name of coming.keys()) if (s.size(name) > 0) coming.delete(name);
 }
 
 function ticksPerSecond(): number | null {
@@ -748,15 +780,15 @@ function replay(r: Recording): void {
   if (r.start.tick !== tickBase || r.start.hash !== startHash) throw new Error('those inputs start from a state other than the one this run started in');
   const files = new Map<string, Load>();
   for (const e of loadsOf(session!)) {
-    const sha = sha256(e.bytes);
+    const sha = shaOf(e.bytes);
     const same = files.get(sha);
     // The recording does not say which of two disks with the same content it loads.
     files.set(sha, same && same.label !== e.label ? { ...e, label: undefined } : e);
   }
   const events = eventsOf(r, (sha) => files.get(sha)?.bytes ?? null)
-    .map((e) => (e.kind === 'load' ? { ...e, label: files.get(sha256(e.bytes))!.label } : e));
+    .map((e) => (e.kind === 'load' ? { ...e, label: files.get(shaOf(e.bytes))!.label } : e));
   pause();
-  startSession(startFrom);
+  startSession(startFrom, startMedia);
   replaying = { events, end: r.end };
   kept = new Map();
   stepping = { session: session!, left: r.end.tick - tickBase };
@@ -790,17 +822,18 @@ function halt(): void {
 function snapshot(): SaveState {
   const s = session!;
   const snap = s.snapshot();
-  return { design: designId, run, generation, tick: tickBase + snap.tick, logLength: snap.logLength, state: snap.state, hash: s.hash(), drives: drivesNow() };
+  const media = Object.fromEntries([...s.contents()].filter(([, c]) => c.length > 0).map(([name, c]) => [name, shaOf(c)]));
+  return { design: designId, run, generation, tick: tickBase + snap.tick, logLength: snap.logLength, state: snap.state, hash: s.hash(), drives: drivesNow(), media };
 }
 
-function restore(state: SaveState): void {
+function restore(state: SaveState, media: Record<string, FileBytes>): void {
   if (state.design !== designId) throw new Error('that save state belongs to a different description');
   const wasRunning = running;
   pause();
   const s = session!;
   // A disk that is not in a drive in the state keeps what the machine wrote on it since.
   checkSave();
-  for (const [name, disk] of Object.entries(drivesNow())) if (disk !== null) taken.set(disk, s.content(name).slice());
+  for (const [name, disk] of Object.entries(drivesNow())) if (disk !== null) taken.set(disk, contentIn(s, name));
   if (state.run === run && state.generation === generation && state.logLength <= s.log.length) {
     // A state from this Session's own history: the Session returns to it, log and all.
     replaying = null;
@@ -810,7 +843,8 @@ function restore(state: SaveState): void {
     forgetRewind();
   } else {
     // Any other state of this description starts a new Session from that state.
-    startSession(state);
+    const here = [...s.contents(), ...Object.entries(media).map(([name, bytes]) => [name, readable(bytes)] as const)];
+    startSession(state, new Map(here.filter(([name, c]) => shaOf(c) === state.media?.[name])));
   }
   kept = new Map();
   checkSave();
@@ -887,15 +921,16 @@ async function start(asked: Mod | null): Promise<void> {
     const { base: named } = mod;
     try {
       // The contents that the mod names for its rules alone are compared, and not shown.
-      const more = readContents(s, Object.keys(named).filter((k) => !base.has(k)));
-      const all = applyMod(mod, new Map([...base, ...more]), lenses ?? { machine: mod.machine, root: '', content: {}, lenses: [] }).contents;
+      const media = new Map([...s.contents()].map(([name, c]) => [targetKey({ storage: name }), c]));
+      const more = readContents(s, Object.keys(named).filter((k) => !base.has(k) && !media.has(k)));
+      const all = applyMod(mod, new Map([...base, ...more]), lenses ?? { machine: mod.machine, root: '', content: {}, lenses: [] }, media).contents;
       current = new Map(keys.map((k) => [k, all.get(k)!]));
       const edited = new Set(mod.edits.map((e) => editTarget(e, lenses ?? { machine: '', root: '', content: {}, lenses: [] })));
       const written = [...all].filter(([k]) => edited.has(k));
       writeContents(s, new Map(written), diskIn);
       // As with any state edit (see `write`), a mod that writes more than storages starts a new Session from the state
       // it made, so that the Session's log, and a recording of it, start from that state.
-      if (written.some(([k]) => !k.startsWith('storage:'))) startSession(snapshot());
+      if (written.some(([k]) => !k.startsWith('storage:'))) startSession(snapshot(), s.contents());
     } catch (e) {
       modError = (e as Error).message;
       current = base;
@@ -918,7 +953,7 @@ function live(): void {
 function edit(make: (s: Session) => boolean): void {
   const wasRunning = running;
   pause();
-  if (make(session!)) startSession(snapshot());
+  if (make(session!)) startSession(snapshot(), session!.contents());
   if (wasRunning) resume();
   else status();
 }
@@ -936,6 +971,7 @@ function write(contents: Record<string, Uint8Array>): void {
 function seal(id: number, mod: Mod): void {
   const g = given!;
   const contents: Contents = new Map(baseContents);
+  const media = new Map<string, Content>();
   const base = { ...mod.base };
   const targets = new Set(mod.edits.flatMap((e) => ('target' in e ? [e.target] : [])));
   if (mod.rules !== undefined || targets.size > 0) {
@@ -943,7 +979,12 @@ function seal(id: number, mod: Mod): void {
     const { readOnly } = new Analysis(plain);
     for (const m of plain.host.media) {
       const key = `storage:${m.name}`;
-      const bytes = mediaLoaded.get(m.name);
+      const whole = mediaLoaded.get(m.name);
+      if (m.part && whole && mod.rules !== undefined && !(key in base)) {
+        media.set(key, whole);
+        base[key] = shaOf(whole);
+      }
+      const bytes = m.part ? undefined : bytesLoaded(m.name);
       if (!readOnly[m.mem] || !bytes || key in base || (mod.rules === undefined && !targets.has(key))) continue;
       if (!contents.has(key)) {
         const padded = new Uint8Array(targetBytes(plain, parseTargetKey(key)));
@@ -954,7 +995,7 @@ function seal(id: number, mod: Mod): void {
     }
   }
   const sealed: Mod = { ...mod, base };
-  send({ t: 'sealed', id, mod: sealed, problems: checkMod(sealed, contents, lenses ?? { machine: mod.machine, root: '', content: {}, lenses: [] }) });
+  send({ t: 'sealed', id, mod: sealed, problems: checkMod(sealed, contents, lenses ?? { machine: mod.machine, root: '', content: {}, lenses: [] }, media) });
 }
 
 // ----- finding and setting values --------------------------------------------------------------------------------
@@ -987,7 +1028,7 @@ function byteAt(c: Cell, byte: number): ByteAt {
   const d = design!;
   const { path, width } = d.mems[c.slot];
   // (A storage that the machine writes is no content of the game's own.)
-  const storage = new Analysis(d).readOnly[c.slot] ? [...d.host.media, ...d.host.save].find((x) => x.mem === c.slot) : undefined;
+  const storage = new Analysis(d).given[c.slot] ? [...d.host.media, ...d.host.save].find((x) => x.mem === c.slot) : undefined;
   return { path, index: c.index, width, byte, content: storage ? { target: `storage:${storage.name}`, offset: c.index * Math.ceil(width / 8) + byte } : null };
 }
 
@@ -1050,6 +1091,11 @@ function moves(id: number, of: number, edge: Edge, to: bigint): void {
   send({ t: 'moves', id, of, stops: list.map(stopView) });
 }
 
+function bytesLoaded(name: string): Uint8Array | undefined {
+  const c = mediaLoaded.get(name);
+  return c instanceof Uint8Array ? c : undefined;
+}
+
 // The fingerprint of a storage's content as the person loaded it.
 const prints = new Map<string, string>();
 function printOf(target: string): string {
@@ -1057,7 +1103,7 @@ function printOf(target: string): string {
   if (print === undefined) {
     const t = parseTargetKey(target);
     const bytes = new Uint8Array(targetBytes(design!, t));
-    if ('storage' in t) bytes.set(mediaLoaded.get(t.storage) ?? []);
+    if ('storage' in t) bytes.set(bytesLoaded(t.storage) ?? []);
     prints.set(target, print = fingerprint(baseContents.get(target) ?? bytes));
   }
   return print;
@@ -1068,7 +1114,7 @@ function patch(at: ByteAt, to: number | null): void {
   const t = parseTargetKey(target);
   const mem = 'storage' in t ? [...design!.host.media, ...design!.host.save].find((x) => x.name === t.storage)?.mem : undefined;
   if (!('storage' in t) || mem === undefined) throw new Error(`the machine has no storage ${target}`);
-  const base = mediaLoaded.get(t.storage)?.[offset] ?? 0;
+  const base = bytesLoaded(t.storage)?.[offset] ?? 0;
   const value = to ?? base;
   const per = Math.ceil(design!.mems[mem].width / 8);
   const index = Math.floor(offset / per);
@@ -1113,7 +1159,7 @@ function roomManifest(): void {
   stateDigest(s.machine);
   const digestMs = performance.now() - t0;
   if (turnTicks === null) return send({ t: 'room-manifest', manifest: null, why: 'this machine declares no clock, by which browsers keep turns', digestMs });
-  const media = s.info.media.map((m) => ({ name: m.name, sha256: mediaLoaded.has(m.name) ? sha256(mediaLoaded.get(m.name)!) : null }));
+  const media = s.info.media.map((m) => ({ name: m.name, sha256: mediaLoaded.has(m.name) ? sha256Of(mediaLoaded.get(m.name)!) : null }));
   send({ t: 'room-manifest', manifest: { description: description!, media, turnTicks }, why: null, digestMs });
 }
 
@@ -1263,11 +1309,15 @@ async function handle(m: ToRunner): Promise<void> {
         return setInput(m.name, m.value);
       case 'load':
         notTogether();
-        if (session.info.media.some((x) => x.name === m.name)) mediaLoaded.set(m.name, m.bytes.slice());
-        return load(m.name, m.bytes, m.disk);
+        if (session.info.media.some((x) => x.name === m.name)) {
+          const content = contentFor(m.name, m.bytes);
+          mediaLoaded.set(m.name, content instanceof Uint8Array ? content.slice() : content);
+          return load(m.name, content, m.disk);
+        }
+        return load(m.name, readable(m.bytes), m.disk);
       case 'change':
         notTogether();
-        return change(m.name, m.disk);
+        return change(m.name, m.disk && { id: m.disk.id, bytes: contentFor(m.name, m.disk.bytes) });
       case 'renew':
         taken.delete(m.disk);
         return;
@@ -1276,7 +1326,7 @@ async function handle(m: ToRunner): Promise<void> {
         return send({ t: 'snapshot', state: snapshot(), left: m.left });
       case 'restore':
         notTogether();
-        return restore(m.state);
+        return restore(m.state, m.media);
       case 'view':
         return send({ t: 'view', view: view(m.memory, m.from, m.count) });
       case 'replay':

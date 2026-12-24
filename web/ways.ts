@@ -1,9 +1,10 @@
 // The ways to play the files that a person opens: which setup of which machine takes them (setup.ts, `known_by`). What a
 // machine's files are like is said by its own setups.json, so nothing here knows any machine.
 
+import type { FileBytes } from './files.ts';
 import { meets, type Conditions, type FolderFile, type Setup, type Setups } from './setup.ts';
 
-export type OpenedFile = { name: string; bytes: Uint8Array }; // name: with its folders, when it came with some
+export type OpenedFile = { name: string; bytes: FileBytes }; // name: with its folders, when it came with some
 // setup: a setup of the machine. gives: the file for each of the setup's storages that a file was found for. folder:
 // whether the files together are the folder that the setup takes. checked: how many bytes of the files' content the
 // rules that found it fix, so that a rule that reads more of a file counts for more than one that reads its name.
