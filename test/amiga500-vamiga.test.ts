@@ -14,30 +14,13 @@ import { sha256 } from '../src/index.ts';
 import { BLIT_MEMORY, RUNS, VAMIGA_REVISION, media, type Run } from '../checks/amiga500-vamiga.ts';
 import { nodeEnv } from './corpus.ts';
 import { root } from './load.ts';
+import { sourcesAt } from './repository.ts';
 
 const execFile = promisify(execFileCallback);
 const DIR = join(root, '.cache', 'vamiga', VAMIGA_REVISION);
 const PICTURE = 716 * 285 * 3;
 
 const has = (tool: string) => spawnSync(tool, ['--version']).status === 0;
-
-// vAmiga's core at the revision, fetched into .cache once.
-function sources(): string {
-  const src = join(DIR, 'src');
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: src, stdio: 'pipe', encoding: 'utf8' });
-  if (!existsSync(join(src, '.git')) || spawnSync('git', ['rev-parse', 'HEAD'], { cwd: src, encoding: 'utf8' }).stdout.trim() !== VAMIGA_REVISION) {
-    rmSync(src, { recursive: true, force: true });
-    mkdirSync(src, { recursive: true });
-    git('init', '-q');
-    git('remote', 'add', 'origin', 'https://github.com/dirkwhoffmann/vAmiga.git');
-    git('sparse-checkout', 'set', '--cone', 'Core');
-    git('fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', VAMIGA_REVISION);
-    git('checkout', '-q', 'FETCH_HEAD');
-  }
-  assert.equal(git('rev-parse', 'HEAD').trim(), VAMIGA_REVISION, "vAmiga's sources are at the revision this check was written for");
-  assert.equal(git('status', '--porcelain'), '', "vAmiga's sources are unchanged");
-  return src;
-}
 
 // Every static library under a directory.
 const libraries = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
@@ -49,7 +32,7 @@ function vamiga(): string | null {
   const driver = join(root, 'test', 'amiga500-vamiga-oracle.cpp');
   const exe = join(DIR, `oracle-${sha256(readFileSync(driver)).slice(0, 16)}`);
   if (existsSync(exe)) return exe;
-  const src = sources();
+  const src = sourcesAt('https://github.com/dirkwhoffmann/vAmiga.git', VAMIGA_REVISION, ['Core'], join(DIR, 'src'));
   const build = join(DIR, 'build');
   const run = (tool: string, args: string[]) => execFileSync(tool, args, { cwd: DIR, stdio: 'pipe', maxBuffer: 1 << 28, encoding: 'utf8' });
   // Its own build makes its warnings errors, which another compiler version may give.

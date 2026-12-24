@@ -1,0 +1,29 @@
+// A CP1610 with 65,536 words of RAM, for checks of the processor alone. The lines are the root's inputs.
+
+component cp1610_bench {
+  in intr: u1;
+  in intrm: u1;
+  in busrq: u1;
+  in reset: u1;
+  in ebci: u1;
+  in vector: u16; // what the processor reads after a reset and for an interrupt
+  inst cpu: cp1610;
+  mem ram: u16[65536];
+  reg at: u16;    // the address that the RAM keeps
+
+  comb {
+    cpu.clock_enable = 1;
+    cpu.din = cpu.bus == 0b010 ? vector : ram[at];
+    cpu.intr = intr;
+    cpu.intrm = intrm;
+    cpu.busrq = busrq;
+    cpu.reset = reset;
+    cpu.ebci = ebci;
+  }
+
+  tick {
+    if cpu.bus == 0b100 || cpu.bus == 0b111 { at = cpu.dout; }
+    if cpu.bus == 0b001 { at = cpu.din; }
+    if cpu.bus == 0b110 { ram[at] = cpu.dout; }
+  }
+}

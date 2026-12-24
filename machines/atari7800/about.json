@@ -1,0 +1,63 @@
+{
+  "machine": "atari7800",
+  "name": "Atari 7800",
+  "summary": "Atari’s console of 1986, which draws whole lines of large, many-coloured objects. It starts a cartridge at once, without Atari’s start-up ROM. The High Score cartridge, light guns and the expansion module are not described yet, and Atari 2600 cartridges are for UGM’s Atari 2600.",
+  "parts": {
+    "atari7800": {
+      "name": "Atari 7800",
+      "about": "The console with its two controllers, its switches and the cartridge.",
+      "members": {
+        "cpu": "Processor (6502)",
+        "maria": "MARIA",
+        "video": "TIA (sound and buttons)",
+        "riot": "6532",
+        "cart": "Cartridge",
+        "ram": "RAM",
+        "picture": "The picture"
+      }
+    },
+    "atari7800_cartridge": {
+      "name": "Cartridge",
+      "about": "The boards that the header of a cartridge’s file names: banks of ROM, RAM, and a POKEY for more sound.",
+      "members": {
+        "file": "The cartridge’s file",
+        "ram": "RAM",
+        "pokey": "POKEY"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's Atari 7800 (a7800.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/a7800.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Dan Boris, Fabio Priuli, Mike Saarna, Robert Tuccitto",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Atari 7800 cartridges (a78_slot.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/a7800/a78_slot.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Atari 7800 cartridges (rom.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/a7800/rom.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Atari 7800 cartridges (cpuwiz.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/a7800/cpuwiz.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

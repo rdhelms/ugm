@@ -1,0 +1,410 @@
+// The General Instrument CP1610 (and the CP1600, the same processor at another speed), one tick per processor cycle.
+//
+// The 16 lines of its bus carry addresses and data in turn, and `bus` (the pins BDIR, BC2 and BC1, in that order) says
+// which: BAR and INTAK put an address on `dout`, which every device keeps; in DTB the device at the kept address puts
+// its data on `din`; DW and DWS put a word on `dout` for that device to store; in ADAR the device at the kept address
+// puts a word on `din` that every device keeps as the address in its place; in IAB `din` is the address that the
+// machine gives after a reset and for an interrupt; and in NACT nothing is on the bus. `clock_enable` 0 holds every
+// register, so that a machine with a shorter tick can run the processor.
+//
+// An instruction is BAR, NACT, DTB and NACT for its opcode, and what follows. The processor looks at the bus request
+// and then at the interrupts at the end of an instruction, except after those that no interrupt can follow: HLT, SDBD,
+// EIS, DIS, TCI, CLRC, SETC, the shifts and MVO with each addressing mode.
+//
+// Sources: Joseph Zbiciak's description of the Intellivision's hardware (http://spatula-city.org/~im14u2c/intv/tech/
+// master.html) for the cycles of the bus; the Intellivision Wiki's page of the CP1610 for what the pins do, which
+// instructions an interrupt can follow and how long each takes; and MAME's CP1610 (BSD-3-Clause; see about.json
+// derivedFrom) for what each does. Where MAME differs from the others, this description follows the others: SETC takes 4
+// cycles, SARC by 2 takes 8, and an interrupt takes 7. A subtraction of 0 leaves the carry set with and without SDBD,
+// and so does NEGR of 0. What the sources leave open: SDBD changes nothing about an instruction that it is not meant
+// for, a direct address and MVO among them; the three cycles that a pull takes beyond another indirect read come
+// before it, and the cycles that a register instruction takes beyond its opcode's four have nothing on the bus. Not
+// described: the pins STPST (which goes on after HLT), PCIT and BDRDY.
+component cp1610 {
+  in clock_enable: u1;
+  in din: u16;
+  in reset: u1;     // MSYNC
+  in intr: u1;      // the lines, each 1 at its active level; a request is a change from 0 to 1
+  in intrm: u1;     // taken only while interrupts are enabled, and dropped if the line goes back to 0 before
+  in busrq: u1;
+  in ebci: u1;      // whether BEXT branches, for the condition `ebca`
+  out bus: u3;
+  out dout: u16;
+  out ebca: u4;
+  out busak: u1;    // 1 while the processor has given the bus away
+  out halted: u1;   // 1 after HLT
+  out tci: u1;      // 1 in the last cycle of TCI
+  out sync: u1;     // 1 in the first cycle of an instruction (with SDBD before it, in SDBD's)
+
+  const NACT: u3 = 0b000;
+  const ADAR: u3 = 0b001;
+  const IAB: u3 = 0b010;
+  const DTB: u3 = 0b011;
+  const BAR: u3 = 0b100;
+  const DW: u3 = 0b101;
+  const DWS: u3 = 0b110;
+  const INTAK: u3 = 0b111;
+
+  // The cycles.
+  const OPCODE: u5 = 0;       // the opcode's address
+  const OPCODE_GAP: u5 = 1;
+  const OPCODE_IN: u5 = 2;
+  const DECODE: u5 = 3;
+  const REGISTERS: u5 = 4;    // a register instruction, for `left` more cycles
+  const ARG: u5 = 5;          // the word after the opcode: a jump's first, a branch's, or an address
+  const ARG_GAP: u5 = 6;
+  const ARG_IN: u5 = 7;
+  const ARG_END: u5 = 8;
+  const TAKEN: u5 = 9;        // a branch that is taken, for `left` more cycles
+  const JUMP: u5 = 10;        // a jump's second word
+  const JUMP_GAP: u5 = 11;
+  const JUMP_IN: u5 = 12;
+  const JUMP_END: u5 = 13;
+  const PULL: u5 = 14;        // before a pull, for `left` more cycles
+  const DATA: u5 = 15;        // the operand's address
+  const DATA_GAP: u5 = 16;
+  const DATA_IN: u5 = 17;
+  const DATA_END: u5 = 18;
+  const HIGH: u5 = 19;        // the address of the operand's high byte, after SDBD
+  const HIGH_GAP: u5 = 20;
+  const HIGH_IN: u5 = 21;
+  const STORE: u5 = 22;
+  const STORE_ON: u5 = 23;
+  const STORE_END: u5 = 24;
+  const ACCEPT: u5 = 25;      // an interrupt: the stack's address
+  const ACCEPT_GAP: u5 = 26;
+  const ACCEPT_STORE: u5 = 27;
+  const ACCEPT_ON: u5 = 28;
+  const ACCEPT_END: u5 = 29;
+  const VECTOR: u5 = 30;
+  const VECTOR_END: u5 = 31;
+
+  mem r: u16[8];       // R6 is the stack pointer and R7 the program counter
+  reg s: u1;           // sign, zero, overflow, carry
+  reg z: u1;
+  reg o: u1;
+  reg c: u1;
+  reg i: u1;           // interrupts are enabled
+  reg d: u1;           // SDBD came before this instruction
+
+  reg st: u5 = VECTOR;
+  reg stopped: u1;     // HLT
+  reg given: u1;       // the bus is given away
+  reg left: u3;
+  reg ir: u10;
+  reg word: u16;       // what the last read gave
+  reg low: u8;
+  reg intr_last: u1;
+  reg intrm_last: u1;
+  reg intr_pending: u1;
+  reg intrm_pending: u1;
+
+  wire pointer: u3;    // the register that an indirect address is in
+  wire idle: u1;
+
+  fn phase() -> u3 {
+    match st {
+      OPCODE | ARG | JUMP | DATA | HIGH => { return BAR; }
+      OPCODE_IN | JUMP_IN | DATA_IN | HIGH_IN => { return DTB; }
+      ARG_IN => { return ir[9] == 1 && ir[8:6] != 0 ? ADAR : DTB; }
+      STORE | ACCEPT_STORE => { return DW; }
+      STORE_ON | ACCEPT_ON => { return DWS; }
+      ACCEPT => { return INTAK; }
+      VECTOR => { return IAB; }
+      _ => { return NACT; }
+    }
+  }
+
+  fn lines() -> u16 {
+    match st {
+      OPCODE | ARG | JUMP | ACCEPT_STORE | ACCEPT_ON => { return r[7]; }
+      DATA | HIGH => { return r[pointer]; }
+      STORE | STORE_ON => { return r[ir[2:0]]; }
+      ACCEPT => { return r[6]; }
+      _ => { return 0; }
+    }
+  }
+
+  comb {
+    pointer = ir[5:3];
+    idle = stopped | given;
+    bus = idle ? NACT : phase();
+    dout = lines();
+    ebca = ir[3:0];
+    busak = given;
+    halted = stopped;
+    tci = st == DECODE && ir == 5;
+    sync = st == OPCODE && !idle && !d;
+  }
+
+  proc sign_zero(v: u16) {
+    s = v[15];
+    z = v == 0;
+  }
+
+  // The right shifts and SWAP take the sign from bit 7.
+  proc sign7_zero(v: u16) {
+    s = v[7];
+    z = v == 0;
+  }
+
+  // a + b + carry, with b already inverted for a subtraction, to register n where `keep` is 1.
+  proc add(n: u3, a: u16, b: u16, carry: u1, keep: u1) {
+    let sum: u17 = zext(a, 17) + zext(b, 17) + zext(carry, 17);
+    let v: u16 = sum[15:0];
+    c = sum[16];
+    o = (a[15] ^ v[15]) & (b[15] ^ v[15]);
+    sign_zero(v);
+    if keep == 1 { r[n] = v; }
+  }
+
+  // The operation `op` (bits 8..6 of the opcode, 2 to 7) with an operand on register n.
+  proc operate(op: u3, n: u3, v: u16) {
+    match op {
+      2 => { r[n] = v; }
+      3 => { add(n, r[n], v, 0, 1); }
+      4 => { add(n, r[n], ~v, 1, 1); }
+      5 => { add(n, r[n], ~v, 1, 0); }
+      6 => { let w: u16 = r[n] & v; r[n] = w; sign_zero(w); }
+      _ => { let w: u16 = r[n] ^ v; r[n] = w; sign_zero(w); }
+    }
+  }
+
+  proc shift() {
+    let n: u3 = zext(ir[1:0], 3);
+    let v: u16 = r[n];
+    let two: u1 = ir[2];
+    var w: u16 = v;
+    match ir[5:3] {
+      0 => { w = two == 1 ? cat(v[7:0], v[7:0]) : cat(v[7:0], v[15:8]); }
+      1 | 3 => { w = two == 1 ? cat(v[13:0], 2'd0) : cat(v[14:0], 1'd0); }
+      2 => { w = two == 1 ? cat(v[13:0], c, o) : cat(v[14:0], c); }
+      4 => { w = two == 1 ? cat(2'd0, v[15:2]) : cat(1'd0, v[15:1]); }
+      5 | 7 => { w = two == 1 ? cat(v[15], v[15], v[15:2]) : cat(v[15], v[15:1]); }
+      _ => { w = two == 1 ? cat(o, c, v[15:2]) : cat(c, v[15:1]); }
+    }
+    r[n] = w;
+    match ir[5:3] {
+      1 => { sign_zero(w); }
+      2 | 3 => {
+        sign_zero(w);
+        c = v[15];
+        if two == 1 { o = v[14]; }
+      }
+      6 | 7 => {
+        sign7_zero(w);
+        c = v[0];
+        if two == 1 { o = v[1]; }
+      }
+      _ => { sign7_zero(w); }
+    }
+  }
+
+  proc registers() {
+    let n: u3 = ir[2:0];
+    match ir[8:6] {
+      0 => {
+        match ir[5:3] {
+          1 => { let v: u16 = r[n] + 1; r[n] = v; sign_zero(v); }
+          2 => { let v: u16 = r[n] - 1; r[n] = v; sign_zero(v); }
+          3 => { let v: u16 = ~r[n]; r[n] = v; sign_zero(v); }
+          4 => { add(n, 0, ~r[n], 1, 1); }
+          5 => { add(n, r[n], 0, c, 1); }
+          6 => { if n[2] == 0 { r[n] = cat(s, z, o, c, 4'd0, s, z, o, c, 4'd0); } } // GSWD; else NOP and SIN
+          _ => { let v: u16 = r[n]; s = v[7]; z = v[6]; o = v[5]; c = v[4]; }       // RSWD
+        }
+      }
+      1 => { shift(); }
+      2 => { let v: u16 = r[ir[5:3]]; r[n] = v; sign_zero(v); }
+      _ => { operate(ir[8:6], n, r[ir[5:3]]); }
+    }
+  }
+
+  fn branches() -> u1 {
+    var yes: u1 = 1;
+    match ir[2:0] {
+      0 => { yes = 1; }
+      1 => { yes = c; }
+      2 => { yes = o; }
+      3 => { yes = ~s; }
+      4 => { yes = z; }
+      5 => { yes = s ^ o; }
+      6 => { yes = z | (s ^ o); }
+      _ => { yes = c ^ s; }
+    }
+    return ir[4] == 1 ? ebci : yes ^ ir[3];
+  }
+
+  // The end of an instruction that a bus request and an interrupt can follow.
+  proc finish() {
+    d = 0;
+    if busrq == 1 {
+      given = 1;
+      st = OPCODE;
+    } else {
+      go_on();
+    }
+  }
+
+  proc go_on() {
+    st = OPCODE;
+    if intr_pending == 1 {
+      intr_pending = 0;
+      st = ACCEPT;
+    } else if intrm_pending == 1 && i == 1 {
+      intrm_pending = 0;
+      st = ACCEPT;
+    }
+  }
+
+  proc finish_alone() {
+    d = 0;
+    st = OPCODE;
+  }
+
+  proc decode() {
+    if ir[9:3] == 0 {
+      finish_alone();
+      match ir[2:0] {
+        0 => { stopped = 1; }
+        1 => { d = 1; }
+        2 => { i = 1; }
+        3 => { i = 0; }
+        4 => { st = ARG; }
+        6 => { c = 0; }
+        7 => { c = 1; }
+        _ => {}
+      }
+    } else if ir[9] == 0 {
+      st = REGISTERS;
+      left = 2;
+      if ir[8:6] == 1 && ir[2] == 1 { left = 4; }          // a shift by 2
+      if ir[8:6] == 2 && ir[2:1] == 3 { left = 3; }        // MOVR to the stack pointer or the program counter
+    } else if ir[8:6] == 0 || ir[5:3] == 0 {
+      st = ARG;
+    } else if ir[5:3] == 6 && ir[8:6] != 1 {
+      r[6] = r[6] - 1;
+      st = PULL;
+      left = 3;
+    } else {
+      st = DATA;
+    }
+  }
+
+  // The pointer after a read or a write of memory through it.
+  proc advance() {
+    if pointer[2] == 1 && (pointer != 6 || ir[8:6] == 1) { r[pointer] = r[pointer] + 1; }
+  }
+
+  tick {
+    if clock_enable == 1 {
+      if intr == 1 && intr_last == 0 { intr_pending = 1; }
+      if intrm == 1 && intrm_last == 0 { intrm_pending = 1; }
+      if intrm == 0 { intrm_pending = 0; }
+      intr_last = intr;
+      intrm_last = intrm;
+      if stopped == 1 {
+      } else if given == 1 {
+        if busrq == 0 {
+          given = 0;
+          go_on();
+        }
+      } else {
+        match st {
+          OPCODE => { r[7] = r[7] + 1; st = OPCODE_GAP; }
+          OPCODE_GAP => { st = OPCODE_IN; }
+          OPCODE_IN => { ir = din[9:0]; st = DECODE; }
+          DECODE => { decode(); }
+          REGISTERS => {
+            left = left - 1;
+            if left == 0 {
+              registers();
+              if ir[8:6] == 1 { finish_alone(); } else { finish(); }
+            }
+          }
+          ARG => { r[7] = r[7] + 1; st = ARG_GAP; }
+          ARG_GAP => { st = ARG_IN; }
+          ARG_IN => {
+            word = din;
+            st = ARG_END;
+            if ir[9] == 1 && ir[8:6] == 0 {
+              if branches() == 1 {
+                st = TAKEN;
+                left = 2;
+              } else {
+                finish();
+              }
+            }
+          }
+          ARG_END => { st = ir[9] == 0 ? JUMP : ir[8:6] == 1 ? STORE : DATA_IN; }
+          TAKEN => {
+            left = left - 1;
+            if left == 0 {
+              r[7] = r[7] + (ir[5] == 1 ? ~word : word);
+              finish();
+            }
+          }
+          JUMP => { r[7] = r[7] + 1; st = JUMP_GAP; }
+          JUMP_GAP => { st = JUMP_IN; }
+          JUMP_IN => { low = din[7:0]; ir[9:8] = din[9:8]; st = JUMP_END; }
+          JUMP_END => {
+            if word[9:8] != 3 { r[cat(1'd1, word[9:8])] = r[7]; }
+            r[7] = cat(word[7:2], ir[9:8], low);
+            if word[1:0] == 1 { i = 1; }
+            if word[1:0] == 2 { i = 0; }
+            finish();
+          }
+          PULL => {
+            left = left - 1;
+            if left == 0 { st = DATA; }
+          }
+          DATA => { st = DATA_GAP; }
+          DATA_GAP => { st = ir[8:6] == 1 ? STORE : DATA_IN; }
+          DATA_IN => {
+            word = din;
+            low = din[7:0];
+            st = DATA_END;
+            if d == 1 && pointer != 0 {
+              if pointer == 6 { r[6] = r[6] - 1; } else { advance(); }
+              st = HIGH;
+            }
+          }
+          DATA_END => {
+            if pointer != 0 { advance(); }
+            operate(ir[8:6], ir[2:0], word);
+            finish();
+          }
+          HIGH => { st = HIGH_GAP; }
+          HIGH_GAP => { st = HIGH_IN; }
+          HIGH_IN => {
+            advance();
+            operate(ir[8:6], ir[2:0], cat(din[7:0], low));
+            finish();
+          }
+          STORE => { st = STORE_ON; }
+          STORE_ON => { st = STORE_END; }
+          STORE_END => {
+            if pointer != 0 { advance(); }
+            finish_alone();
+          }
+          ACCEPT => { r[6] = r[6] + 1; st = ACCEPT_GAP; }
+          ACCEPT_GAP => { st = ACCEPT_STORE; }
+          ACCEPT_STORE => { st = ACCEPT_ON; }
+          ACCEPT_ON => { st = ACCEPT_END; }
+          ACCEPT_END => { st = VECTOR; }
+          VECTOR => { r[7] = din; st = VECTOR_END; }
+          VECTOR_END => { st = OPCODE; }
+        }
+      }
+      if reset == 1 {
+        st = VECTOR;
+        stopped = 0;
+        given = 0;
+        d = 0;
+        i = 0;
+        intr_pending = 0;
+        intrm_pending = 0;
+      }
+    }
+  }
+}

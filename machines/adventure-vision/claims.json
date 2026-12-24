@@ -1,0 +1,52 @@
+{
+  "machine": "adventure-vision",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "adventure_vision",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/adventure-vision-test-card.ts, the made media of the setup \"UGM's test card\"), three programs in the place of the 8048's ROM, the COP411's and a cartridge, shows and sounds what its tables give, in 11 parts: every sample of the picture, which is there only if the program's own trials hold (that the 8048's ROM and the cartridge take turns as P12 says, and that the four blocks of memory are four), with each column as long as the program's cycles say; silence; each button and direction held alone, with its lamp, and its tone within 5 Hz and as loud as meant; and the picture and silence after that. Assumed, because no source that UGM has says it: the lamps' colour and distance. The sources differ on the mirror's speed, 14 or 15 pictures a second; here it is 15. No original console, no ROM of Entex's and no published game has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Adventure Vision",
+        "url": "checks/adventure-vision-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the AdventureVision wiki of MEGA, the Museum of Electronic Games and Art",
+          "url": "https://www.m-e-g-a.org/adventurevision-wiki/"
+        }
+      },
+      "check": "adventure-vision-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 11,
+        "passing": 11
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "adventure_vision",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), adventure_vision runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that adventure_vision uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs adventure_vision).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "adventure-vision-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

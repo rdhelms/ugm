@@ -1,0 +1,202 @@
+// The Atari 7800 ProSystem, NTSC or PAL: a 6502 (machines/mos6502), which MARIA (machines/maria) clocks and stops; MARIA,
+// which draws the picture; the TIA (machines/tia), here for its sound and the controllers' buttons; a 6532
+// (machines/mos6532) for the sticks and switches; 4 KiB of RAM; and the cartridge (cartridge.ugm).
+//
+// One tick is a cycle of MARIA's clock, half a cycle of the TIA's. The processor's cycles take 4 ticks, and 6 at the
+// addresses of the TIA and the 6532. When MARIA stops the processor, their clock goes on.
+//
+// Memory. Below 0400h by the address's bits 9 to 0: 00h to 1Fh of each page the TIA, 20h to 3Fh MARIA; the rest of pages 0
+// and 1 the RAM at 2040h to 20FFh and 2140h to 21FFh, which is also there; the upper half of pages 2 and 3 the 6532's
+// registers, and of pages 4 and 5 its RAM. 1800h to 27FFh the RAM; 4000h to FFFFh the cartridge, which may also have a
+// POKEY at 0450h. Anywhere else a read gives the byte that was last on the bus.
+//
+// Controllers with two buttons: the left and the right button of player 1 are at the TIA's inputs 1 and 0, those of
+// player 2 at 3 and 2, 1 while pressed; either also pulls input 4 (player 1) or 5 (player 2) low, unless the 6532 drives
+// its port B's bit 2 (player 1) or 4 (player 2) low, as a program does that tells the two buttons apart.
+//
+// The console's start-up ROM, which is Atari's, is not here: the cartridge's program starts at once, from its own reset
+// vector. So the choice between that ROM and the cartridge, and between MARIA and the TIA's picture (INPTCTRL), has no
+// effect, and cartridges for the Atari 2600, which the console plays too, are for UGM's Atari 2600.
+//
+// The memory, the inputs, the lines that are shown and the colours are derived from MAME's Atari 7800
+// (src/mame/atari/a7800.cpp, BSD-3-Clause). No claim rests on the colours.
+
+// MARIA's 256 colours, hue * 16 + brightness, as 0xRRGGBB.
+const MARIA_PALETTE: u24[256] = [
+  0x000000, 0x111111, 0x222222, 0x333333, 0x444444, 0x555555, 0x666666, 0x777777,
+  0x888888, 0x999999, 0xAAAAAA, 0xBBBBBB, 0xCCCCCC, 0xDDDDDD, 0xEEEEEE, 0xFFFFFF,
+  0x1A0700, 0x2B1800, 0x3C2900, 0x4D3A00, 0x5E4B00, 0x6F5C00, 0x806D00, 0x917E09,
+  0xA28F1A, 0xB3A02B, 0xC4B13C, 0xD5C24D, 0xE6D35E, 0xF7E46F, 0xFFF583, 0xFFF797,
+  0x310000, 0x420600, 0x531700, 0x642800, 0x753900, 0x864A00, 0x975B0A, 0xA86C1B,
+  0xB97D2C, 0xCA8E3D, 0xDB9F4E, 0xECB05F, 0xFDC170, 0xFFD285, 0xFFE39C, 0xFFF4B2,
+  0x3E0000, 0x4F0000, 0x600800, 0x711900, 0x822A0D, 0x933B1E, 0xA44C2F, 0xB55D40,
+  0xC66E51, 0xD77F62, 0xE89073, 0xF9A183, 0xFFB298, 0xFFC3AE, 0xFFD4C4, 0xFFE5DA,
+  0x3F0003, 0x50000F, 0x61001B, 0x720F2B, 0x83203C, 0x94314D, 0xA5425E, 0xB6536F,
+  0xC76480, 0xD87591, 0xE986A2, 0xFA97B3, 0xFFA8C8, 0xFFB9DE, 0xFFCAEF, 0xFFDBF4,
+  0x330035, 0x440041, 0x55004C, 0x660C5C, 0x771D6D, 0x882E7E, 0x993F8F, 0xAA50A0,
+  0xBB61B1, 0xCC72C2, 0xDD83D3, 0xEE94E4, 0xFFA5E4, 0xFFB6E9, 0xFFC7EE, 0xFFD8F3,
+  0x1D005C, 0x2E0068, 0x400074, 0x511084, 0x622195, 0x7332A6, 0x8443B7, 0x9554C8,
+  0xA665D9, 0xB776EA, 0xC887EB, 0xD998EB, 0xE9A9EC, 0xFBBAEB, 0xFFCBEF, 0xFFDCF4,
+  0x020071, 0x13007D, 0x240B8C, 0x351C9D, 0x462DAE, 0x573EBF, 0x684FD0, 0x7960E1,
+  0x8A71F2, 0x9B82F7, 0xAC93F7, 0xBDA4F7, 0xCEB5F7, 0xDFC6F7, 0xF0D7F7, 0xFFE8F8,
+  0x000068, 0x000A7C, 0x081B90, 0x192CA1, 0x2A3DB2, 0x3B4EC3, 0x4C5FD4, 0x5D70E5,
+  0x6E81F6, 0x7F92FF, 0x90A3FF, 0xA1B4FF, 0xB2C5FF, 0xC3D6FF, 0xD4E7FF, 0xE5F8FF,
+  0x000A4D, 0x001B63, 0x002C79, 0x023D8F, 0x134EA0, 0x245FB1, 0x3570C2, 0x4681D3,
+  0x5792E4, 0x68A3F5, 0x79B4FF, 0x8AC5FF, 0x9BD6FF, 0xACE7FF, 0xBDF8FF, 0xCEFFFF,
+  0x001A26, 0x002B3C, 0x003C52, 0x004D68, 0x065E7C, 0x176F8D, 0x28809E, 0x3991AF,
+  0x4AA2C0, 0x5BB3D1, 0x6CC4E2, 0x7DD5F3, 0x8EE6FF, 0x9FF7FF, 0xB0FFFF, 0xC1FFFF,
+  0x00240B, 0x003510, 0x004622, 0x005738, 0x05684D, 0x16795E, 0x278A6F, 0x389B80,
+  0x49AC91, 0x5ABDA2, 0x6BCEB3, 0x7CDFC4, 0x8DF0D5, 0x9EFFE5, 0xAFFFF1, 0xC0FFFD,
+  0x00270C, 0x003811, 0x004916, 0x005A1B, 0x106B1B, 0x217C2C, 0x328D3D, 0x439E4E,
+  0x54AF5F, 0x65C070, 0x76D181, 0x87E292, 0x98F3A3, 0xA9FFB3, 0xBAFFBF, 0xCBFFCB,
+  0x00230A, 0x003410, 0x044513, 0x155613, 0x266713, 0x377813, 0x488914, 0x599A25,
+  0x6AAB36, 0x7BBC47, 0x8CCD58, 0x9DDE69, 0xAEEF7A, 0xBFFF8B, 0xD0FF97, 0xE1FFA3,
+  0x001707, 0x0E2808, 0x1F3908, 0x304A08, 0x415B08, 0x526C08, 0x637D08, 0x748E0D,
+  0x859F1E, 0x96B02F, 0xA7C140, 0xB8D251, 0xC9E362, 0xDAF473, 0xEBFF82, 0xFCFF8E,
+  0x190700, 0x2A1800, 0x3B2900, 0x4C3A00, 0x5D4B00, 0x6E5C00, 0x7F6D00, 0x907E09,
+  0xA18F1A, 0xB2A02B, 0xC3B13C, 0xD4C24D, 0xE5D35E, 0xF6E46F, 0xFFF582, 0xFFFF96,
+];
+
+component atari7800(TV: u1 = 0) {
+  in pad1: u6;       // 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 the left button, 5 the right button
+  in pad2: u6;
+  in switches: u5;   // 1: held. Bit 0 Reset, 1 Select, 2 Pause, 3 the left difficulty switch at B, 4 the right one
+
+  const LINES: u9 = TV == 1 ? 313 : 263;       // of a field
+  const FROM: u9 = TV == 1 ? 35 : 27;          // the first line shown
+  const SHOWN: u9 = TV == 1 ? 260 : 224;       // the lines shown
+  const HZ: u24 = TV == 1 ? 7093788 : 7159090;
+  const PIXEL_W: u5 = TV == 1 ? 27 : 6;        // a dot's shape on the screen
+  const PIXEL_H: u5 = TV == 1 ? 26 : 7;
+
+  inst cpu: mos6502;
+  inst maria: atari_maria(LINES = LINES);
+  inst video: tia(PICTURE = 0);       // of which only the sound and the inputs are used
+  inst riot: mos6532;
+  inst cart: atari7800_cartridge;
+
+  mem ram: u8[4096];
+  mem picture: u24[320 * SHOWN];
+  reg floating: u8;    // the byte that was last on the bus
+  reg power: u3;       // the processor's cycles for which the reset line is held at power-on
+  reg half: u1;        // the TIA's clock
+  reg tick_no: u8;     // the ticks of a sample of the sound so far
+  reg sum: u18;
+  reg level: u18;
+  wire heard: u18;
+
+  wire at: u16;
+  wire bus: u8;
+  wire mine: u1;       // the cycle is the processor's
+  wire in_ram: u1;
+  wire which: u2;      // the chip at the processor's address
+  wire frame: u1;
+  wire sample: u1;
+
+  host clock main(ticks = HZ);
+  host video screen(memory = picture, width = 320, height = SHOWN, frame = frame, pixel_shape = [PIXEL_W, PIXEL_H]);
+  host audio sound(samples = HZ, seconds = 148, strobe = sample, channels = [heard]);
+  host media cartridge(memory = cart.file, length = cart.length);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Left button", "Right button"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Left button", "Right button"]);
+  host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "Pause", "Left B", "Right B"]);
+
+  // The TIA (1), MARIA (2) or the 6532 (3) at an address, or none of them (0).
+  fn chip(a: u16) -> u2 {
+    if a[15:10] == 0 && a[7:6] == 0 {
+      return a[5] == 0 ? 2'd1 : 2'd2;
+    }
+    return a[15:11] == 0 && a[7] == 1 && a[10:9] != 0 && a[10:9] != 3 ? 2'd3 : 2'd0;
+  }
+
+  fn ram_at(a: u16) -> u12 {
+    return cat(a[15:11] != 3, a[10:0]);
+  }
+
+  comb {
+    mine = maria.own;
+    at = mine == 1 ? cpu.addr : maria.addr;
+    which = mine == 1 ? chip(at) : 2'd0;
+    in_ram = at[15:9] == 0 || (at >= 0x1800 && at < 0x2800);
+    let read: u8 = which == 1 ? cat(video.db_drive[1] == 1 ? video.db_out[1] : floating[7], video.db_drive[0] == 1 ? video.db_out[0] : floating[6], floating[5:0])
+      : which == 2 ? maria.dout : which == 3 ? riot.dout
+      : cart.has == 1 ? cart.dout
+      : in_ram == 1 ? ram[ram_at(at)] : floating;
+    bus = mine == 1 && cpu.rw == 0 ? cpu.dout : read;
+
+    cpu.clock_enable = maria.cycle_end == 1 && mine == 1;
+    cpu.din = bus;
+    cpu.irq = 0;
+    cpu.nmi = maria.nmi;
+    cpu.res = power != 7;
+    cpu.rdy = maria.rdy;
+    cpu.so = 0;
+
+    maria.write = maria.cycle_end == 1 && which == 2 && cpu.rw == 0;
+    maria.rs = cpu.addr[4:0];
+    maria.din = cpu.dout;
+    maria.bus = read;
+    maria.slow = which == 1 || which == 3;
+
+    let both1: u1 = (riot.pb_oe[2] == 1 && riot.pb[2] == 0) || pad1[5:4] == 0; // input 4 is left high
+    let both2: u1 = (riot.pb_oe[4] == 1 && riot.pb[4] == 0) || pad2[5:4] == 0;
+    video.clk = half;
+    video.phi2 = maria.phi2;
+    video.rw = cpu.rw;
+    video.cs = which == 1;
+    video.addr = cpu.addr[5:0];
+    video.din = bus;
+    video.inpt = cat(both2, both1, pad2[4], pad2[5], pad1[4], pad1[5]);
+
+    riot.clock_enable = maria.cycle_end;
+    riot.cs = which == 3;
+    riot.rs = ~cpu.addr[9];
+    riot.rw = cpu.rw;
+    riot.addr = cpu.addr[6:0];
+    riot.din = bus;
+    riot.pa_in = ~cat(pad1[3], pad1[2], pad1[1], pad1[0], pad2[3], pad2[2], pad2[1], pad2[0]);
+    riot.pb_in = cat(~switches[4], ~switches[3], 2'b11, ~switches[2], 1'b1, ~switches[1], ~switches[0]);
+
+    cart.phi2_end = maria.cycle_end;
+    cart.access = mine;
+    cart.rw = cpu.rw | ~mine;
+    cart.addr = at;
+    cart.din = cpu.dout;
+
+    frame = maria.across == 0 && maria.down == FROM + SHOWN;
+    sample = tick_no == 0;
+    heard = level;
+  }
+
+  tick {
+    half = ~half;
+    if maria.cycle_end == 1 {
+      floating = bus;
+      if mine == 1 {
+        if power != 7 {
+          power = power + 1;
+        }
+        if cpu.rw == 0 && in_ram == 1 && which == 0 {
+          ram[ram_at(at)] = cpu.dout;
+        }
+      }
+    }
+    if maria.across < 320 && maria.down >= FROM && maria.down < FROM + SHOWN {
+      // The PAL console's hues are those of the NTSC console, each one place on, with the 14th before the first.
+      let hue: u4 = maria.colour[7:4];
+      let row: u4 = TV == 0 || hue == 0 ? hue : (hue == 1 ? 4'd14 : hue - 1);
+      picture[zext(maria.down - FROM, 17) * 320 + zext(maria.across, 17)] = MARIA_PALETTE[cat(row, maria.colour[3:0])];
+    }
+
+    // The sound: the TIA's two channels and the cartridge's POKEY, each at most about as loud as the other.
+    let now: u18 = zext((zext(video.aud0, 5) + zext(video.aud1, 5)), 18) * 21 + zext(POKEY_LEVEL[cart.audio], 18);
+    if tick_no == 147 {
+      tick_no = 0;
+      level = sum + now;
+      sum = 0;
+    } else {
+      tick_no = tick_no + 1;
+      sum = sum + now;
+    }
+  }
+}

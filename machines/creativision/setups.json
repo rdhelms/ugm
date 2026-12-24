@@ -1,0 +1,108 @@
+{
+  "machine": "creativision",
+  "made": {
+    "program": {
+      "name": "UGM's test card for the CreatiVision",
+      "about": "UGM's own program in the place of the console's start-up program, which tries the console's memory and shows a lamp for each line of the controllers, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/creativision-test-card.ts",
+      "export": "creativisionBios"
+    },
+    "cartridge": {
+      "name": "The test card's cartridge",
+      "about": "a cartridge that holds the test card's letters and colours, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/creativision-test-card.ts",
+      "export": "creativisionCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The CreatiVision with a cartridge whose ROM file you give (.bin or .rom). The console's own start-up program, which runs first and starts the cartridge, is Video Technology's: you give that too, once for all your cartridges. A cartridge's file does not always say that it is the CreatiVision's: when UGM does not find that, open it from this page.",
+      "roots": [
+        "creativision"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            [
+              "The European or Australian one (PAL)",
+              1
+            ],
+            [
+              "The Japanese one (NTSC)",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "given": "the console's start-up program (its BIOS, a file of 2048 bytes)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.bin or .rom)",
+          "known_by": [
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "bytes": [
+                4096,
+                6144,
+                8192,
+                10240,
+                12288,
+                16384,
+                18432
+              ],
+              "accesses": {
+                "opcodes": [
+                  140,
+                  141,
+                  142
+                ],
+                "from": 12288,
+                "to": 12289,
+                "mask": 65535,
+                "at_least": 2
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program and cartridge, which need no other file: the 16 colours, and lamps for the lines of both controllers, which light when you press a direction, a button or a key. The left controller's button 1 sounds a tone.",
+      "roots": [
+        "creativision"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            [
+              "The European or Australian one (PAL)",
+              1
+            ],
+            [
+              "The Japanese one (NTSC)",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "made": "program"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

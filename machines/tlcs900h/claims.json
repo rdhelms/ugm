@@ -1,0 +1,52 @@
+{
+  "machine": "tlcs900h",
+  "original": false,
+  "claims": [
+    {
+      "id": "instructions-match-ares",
+      "subject": "tlcs900h",
+      "statement": "On the WebAssembly tier (src/wasm.ts), for every instruction but MULA, in each of 24 cases of checks/tlcs900h-ares.ts, every transfer that the processor makes in 70 states (code or data) is the one that ares's TLCS-900/H makes: in the same state, in the same direction, of the same width, at the same address and of the same value, compared by the SHA-256 of all of the transfers of 16 instructions. A case is the instruction with registers, flags, control registers, bus settings and interrupts from a pseudo-random sequence, some of which start the micro DMA, then instructions that push registers and flags. The bus controller and the choice of the interrupt that is taken are not ares's here: the driver of the check writes them. Not compared, because UGM follows another source, or Toshiba leaves the case undefined, or C++ leaves the order of ares's accesses open: the flags after a division and after TSET, bit numbers above 15 of STCF, the last byte of a DMA channel's mode set alone, codes of word and long registers that are not multiples of their size, and MULA.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's TLCS-900/H (ares/component/processor/tlcs900h), driven by test/tlcs900h-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/tlcs900h",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's TLCS-900/H (ares/component/processor/tlcs900h) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/tlcs900h"
+        }
+      },
+      "check": "tlcs900h-ares",
+      "expect": {
+        "unit": "16 instructions",
+        "total": 128,
+        "passing": 128
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "tlcs900h_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), tlcs900h_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that tlcs900h_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs tlcs900h_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "tlcs900h-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "machine": "vc4000",
+  "made": {
+    "cartridge": {
+      "name": "UGM's test card for the Interton VC 4000",
+      "about": "UGM's own cartridge, which tries the console and shows four objects, bars and digits, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vc4000-test-card.ts",
+      "export": "vc4000Cartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The VC 4000 with a cartridge whose ROM file you give (.bin or .rom, of 2, 4 or 6 KiB). It needs no other file. Most games begin with Start or Select on the console.",
+      "roots": [
+        "vc4000"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (.bin or .rom)",
+          "known_by": [
+            {
+              "bytes": [
+                2048,
+                4096,
+                6144
+              ],
+              "holds": {
+                "hex": "cc1fc6",
+                "at_least": 1
+              }
+            },
+            {
+              "bytes": [
+                2048,
+                4096,
+                6144
+              ],
+              "holds": {
+                "hex": "cc1fc0",
+                "at_least": 1
+              }
+            },
+            {
+              "bytes": [
+                2048,
+                4096,
+                6144
+              ],
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "1f"
+                  ]
+                }
+              ],
+              "holds": {
+                "hex": "1fc6",
+                "at_least": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file. Two objects follow the sticks, each key has its number and its tone, Clear on the left is an explosion, Select a noise, and Start changes the colours.",
+      "roots": [
+        "vc4000"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

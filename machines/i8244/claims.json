@@ -1,0 +1,52 @@
+{
+  "machine": "i8244",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "i8244",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 14 units of checks/i8244-mame.ts (for the 8244 and for the 8245: the grid, characters, groups, sprites, characters that overlap, everything together, and changes while the picture is made), each of the unit's 6 frames, whose registers, patterns and accesses come from a pseudo-random sequence, has the picture (366 half dots by 243 lines), what each read gives with the interrupt and blanking pins at that moment, and the sound's level in each line that it has in MAME's 8244 or 8245, compared by the SHA-256 of all of a unit's results. The driver, not MAME, decides that a write comes after the half dot at the beam's place and a read before it. Not compared: the colours' shades, the pin CX, and what is right of the 366 half dots.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's 8244 (src/devices/video/i8244), driven by test/i8244-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/i8244.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's 8244 (src/devices/video/i8244) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/i8244.cpp"
+        }
+      },
+      "check": "i8244-mame",
+      "expect": {
+        "unit": "kind of picture",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "i8244",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i8244 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that i8244 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs i8244).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "i8244-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

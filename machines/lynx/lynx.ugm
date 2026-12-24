@@ -1,0 +1,164 @@
+// The Atari Lynx (Epyx and Atari, 1989), whose board is the same in the Lynx II: 64 KiB of RAM, which the CMOS 6502
+// (machines/wdc65c02) inside Mikey (machines/mikey), Mikey's display and Suzy (machines/suzy) take turns to use, Mikey's
+// ROM of 512 bytes, and the cartridge.
+//
+// Sources: Epyx's "Handy Specification" as 42Bastian Schick published it, and, for the header of a cartridge's file, the
+// emulator Handy (zlib; see about.json derivedFrom).
+//
+// One tick is one clock of 16 MHz. A cycle of the processor takes 5 of them; 4 when it reads an opcode from the same 256
+// bytes as the cycle before; 9 when it reads a register of Suzy's, and 15 from the cartridge. The display goes before the
+// processor, which waits meanwhile, and the processor before Suzy. Suzy has the bus only while the processor sleeps. It
+// sleeps from its write to CPUSLEEP until an interrupt is requested or Suzy is done, and not at all when Suzy wants
+// nothing.
+//
+// A cartridge's file (.lnx) has a header of 64 bytes and then the contents of the cartridge's ROMs, or no header (.lyx).
+// The cartridge has an address of 8 bits, which Mikey shifts in, for its 256 pages, and a counter within a page, which
+// every access advances. It may have two ROMs, each with its own size of page, and two more that the line AUDIN chooses.
+//
+// Not described: cartridges with an EEPROM or with memory that can be written, the cable between consoles, the refresh
+// of the RAM, and the battery.
+
+component lynx {
+  in keys: u9;             // 1 held: up, down, left, right as the console is held, A, B, option 1, option 2, pause
+
+  inst board: lynx_board;
+
+  host clock main(ticks = 16000000);
+  host video screen(memory = board.chip.picture, width = 160, height = 160, frame = board.chip.shown,
+    shown_width = board.columns, shown_height = board.rows);
+  host audio speaker(samples = 50000, strobe = board.chip.sample, channels = [board.chip.sound_left, board.chip.sound_right]);
+  host media boot(memory = board.boot);
+  host media cartridge(memory = board.file, length = board.file_length);
+  host pad player(input = keys, up = 0, right = 3, down = 1, left = 2, buttons = [4, 5, 6, 7, 8],
+    labels = ["A", "B", "Option 1", "Option 2", "Pause"]);
+
+  comb {
+    board.keys = keys;
+  }
+}
+
+component lynx_board {
+  in keys: u9;
+
+  mem ram: u8[65536];
+  mem boot: u8[512];
+  mem file: u8[2097216];
+  reg file_length: u32;
+
+  inst cpu: wdc65c02(VARIANT = 0);   // no bit instructions: Mikey's processor is older than they are
+  inst engine: suzy(ram = ram);
+  inst chip: mikey(ram = ram);
+
+  // ----- the cartridge -----
+
+  wire headed: u1;         // the file has a header
+  wire turn: u2;           // as machines/mikey has it
+  out columns: u8;
+  out rows: u8;
+  reg page: u8;            // the last 8 bits shifted in
+  reg within: u11;         // the counter
+  reg strobe_seen: u1;
+
+  // The bytes of a page of the first ROM or of the second: 0 when it is not there. A file without a header is one ROM.
+  fn page_size(second: u1) -> u12 {
+    if headed == 1 { return second == 0 ? cat(file[5][3:0], file[4]) : cat(file[7][3:0], file[6]); }
+    return second == 1 ? 0 : file_length <= 65536 ? 256 : file_length <= 131072 ? 512 : file_length <= 262144 ? 1024 : 2048;
+  }
+
+  // The file holds the first ROM, the second, and then those two that AUDIN chooses.
+  fn cartridge_byte(second: u1) -> u8 {
+    let size: u12 = page_size(second);
+    if size == 0 { return 0xFF; }
+    let other: u1 = headed & file[59][0] & chip.audin_out;
+    let both: u22 = zext(page_size(0), 22) + zext(page_size(1), 22);
+    let pages: u22 = (second == 1 ? zext(page_size(0), 22) : 0) + (other == 1 ? both : 0);
+    let at: u22 = (headed == 1 ? 22'd64 : 0) + pages * 256 + zext(page, 22) * zext(size, 22) + zext(within & (size - 1)[10:0], 22);
+    return zext(at, 32) < file_length ? file[at[20:0]] : 0xFF;
+  }
+
+  // ----- the processor's bus -----
+
+  reg map: u8;             // MAPCTL: 7 no short cycles; RAM in the place of 3 the vectors, 2 the ROM, 1 Mikey, 0 Suzy
+  reg starting: u1 = 1;    // the console was switched on: the processor's first cycle is a reset
+  reg asleep: u1;
+  reg spent: u4;           // the ticks of this cycle that have passed
+  reg last_page: u9 = 0x1FF;   // the 256 bytes of the cycle before; 1xx none
+
+  wire of_suzy: u1;
+  wire of_mikey: u1;
+  wire of_boot: u1;
+  wire of_map: u1;
+  wire ends: u1;           // the cycle's last tick
+  comb {
+    headed = file[0] == 0x4C && file[1] == 0x59 && file[2] == 0x4E && file[3] == 0x58;
+    turn = headed == 0 || file[58] > 2 ? 0 : file[58][1:0];
+    columns = turn == 0 ? 160 : 102;
+    rows = turn == 0 ? 102 : 160;
+
+    let a: u16 = cpu.addr;
+    of_suzy = a[15:8] == 0xFC && map[0] == 0;
+    of_mikey = a[15:8] == 0xFD && map[1] == 0;
+    of_map = a == 0xFFF9;
+    of_boot = a[15:9] == 0x7F && (a[8:0] < 0x1F8 ? !map[2] : a[8:0] >= 0x1FA ? !map[3] : 1'b0);
+    let of_cartridge: u1 = of_suzy == 1 && a[7:1] == 0x59;
+    let ticks: u4 = of_suzy == 1 && cpu.rw == 1 ? (of_cartridge == 1 ? 15 : 9)
+      : cpu.sync == 1 && last_page == cat(1'b0, a[15:8]) && map[7] == 0 ? 4 : 5;
+    ends = !asleep & !chip.takes & chip.powered & (spent + 1 == ticks);
+
+    cpu.clock_enable = ends;
+    cpu.irq = chip.irq;
+    cpu.nmi = 0;
+    cpu.res = starting;
+    cpu.rdy = 1;
+    cpu.din = of_suzy == 1 ? engine.answer : of_mikey == 1 ? chip.answer : of_boot == 1 ? boot[a[8:0]] : of_map == 1 ? map : ram[a];
+
+    engine.bus = asleep & !chip.takes & chip.powered;
+    engine.port = a[7:0];
+    engine.value = cpu.dout;
+    engine.reads = ends & of_suzy & cpu.rw;
+    engine.writes = ends & of_suzy & !cpu.rw;
+    engine.cartridge = of_cartridge == 1 ? cartridge_byte(a[0]) : 0xFF;
+    // The keys turn with the picture.
+    engine.keys = cat(
+      turn == 0 ? keys[0] : turn == 1 ? keys[3] : keys[2],   // up
+      turn == 0 ? keys[1] : turn == 1 ? keys[2] : keys[3],   // down
+      turn == 0 ? keys[2] : turn == 1 ? keys[0] : keys[1],   // left
+      turn == 0 ? keys[3] : turn == 1 ? keys[1] : keys[0],   // right
+      keys[6], keys[7], keys[5], keys[4]);
+    engine.pause = keys[8];
+
+    chip.turn = turn;
+    chip.port = a[7:0];
+    chip.value = cpu.dout;
+    chip.reads = ends & of_mikey & cpu.rw;
+    chip.writes = ends & of_mikey & !cpu.rw;
+    chip.audin = 1;
+  }
+
+  tick {
+    if chip.takes == 1 {
+      last_page = 0x1FF;
+    } else if asleep == 1 {
+      last_page = 0x1FF;
+      if chip.irq == 1 || engine.wants == 0 { asleep = 0; }
+    } else if chip.powered == 1 {
+      spent = ends == 1 ? 0 : spent + 1;
+    }
+    if ends == 1 {
+      starting = 0;
+      let a: u16 = cpu.addr;
+      last_page = of_suzy == 1 || of_mikey == 1 ? 9'h1FF : cat(1'b0, a[15:8]);
+      if cpu.rw == 0 {
+        if of_suzy == 0 && of_mikey == 0 && of_boot == 0 && of_map == 0 { ram[a] = cpu.dout; }
+        if of_map == 1 { map = cpu.dout; }
+        if of_mikey == 1 && a[7:0] == 0x91 && engine.wants == 1 && chip.irq == 0 { asleep = 1; }
+      }
+      if of_suzy == 1 && a[7:1] == 0x59 { within = within + 1; }
+    }
+    if chip.strobe == 1 {
+      if strobe_seen == 0 { page = cat(page[6:0], chip.data); }
+      within = 0;
+    }
+    strobe_seen = chip.strobe;
+  }
+}

@@ -3,7 +3,8 @@
 // with test/ay38910-oracle/emu.h in place of MAME's framework, to compare machines/ay38910 with it. This file is UGM's
 // own work (MIT OR Apache-2.0).
 //
-// The chip is MAME's ay8910_device (built with UGM_YM2149 defined, its ym2149_device, pin 26 high), with three outputs and
+// The chip is MAME's ay8910_device (built with UGM_YM2149 defined, its ym2149_device, pin 26
+// high; with UGM_AY8914 defined, its ay8914_device, whose own read and write take the register's number), with three outputs and
 // AY8910_DISCRETE_OUTPUT, so that each output sample is the
 // fraction of the supply that ay8910.cpp's resistor model gives the output into its load. It reads commands from
 // standard input, one per line: "a D" writes byte D (hexadecimal) to the address latch, "w D" writes it to the
@@ -28,8 +29,10 @@
 int main(int argc, char **argv) {
   const bool joined = argc > 1 && std::strcmp(argv[1], "joined") == 0;
   machine_config config;
-#ifdef UGM_YM2149
+#if defined(UGM_YM2149)
   ym2149_device chip(config, "psg", nullptr, 1789773);
+#elif defined(UGM_AY8914)
+  ay8914_device chip(config, "psg", nullptr, 1789773);
 #else
   ay8910_device chip(config, "psg", nullptr, 1789773);
 #endif
@@ -40,10 +43,22 @@ int main(int argc, char **argv) {
   std::vector<read_stream_view> inputs;
   std::vector<write_stream_view> outputs(joined ? 1 : 3);
   char line[64];
+#ifdef UGM_AY8914
+  unsigned at = 16; // the register addressed; 16 or more: none
+#endif
   while (std::fgets(line, sizeof line, stdin)) {
     unsigned d, n;
     if (std::sscanf(line, "a %x", &d) == 1) {
       chip.address_w(u8(d));
+#ifdef UGM_AY8914
+      at = d;
+#endif
+#ifdef UGM_AY8914
+    } else if (at < 16 && std::sscanf(line, "w %x", &d) == 1) {
+      chip.write(at, u8(d));
+    } else if (at < 16 && line[0] == 'r') {
+      std::fputc(chip.read(at), stdout);
+#endif
     } else if (std::sscanf(line, "w %x", &d) == 1) {
       chip.data_w(u8(d));
     } else if (line[0] == 'r') {

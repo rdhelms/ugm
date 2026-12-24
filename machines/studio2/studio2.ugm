@@ -1,0 +1,119 @@
+// The RCA Studio II (1977): a CDP1802 (machines/cdp1802) and a CDP1861 (machines/cdp1861), 2 KiB of ROM with five games,
+// 512 bytes of memory, two keypads of 10 keys, a tone that is on or off, and the cartridge.
+//
+// One tick is a machine cycle of the processor.
+//
+// Addresses: 0000-07FF the console's ROM. A cartridge takes the place of 0400-07FF, and may have more from 0A00 on.
+// 0800-09FF the memory, the picture's in its upper half; it is there again wherever A9 is 0 and nothing else answers.
+//
+// Devices: INP 1 turns the picture on and OUT 1 turns it off. OUT 2 chooses a key, whose state is EF3 for the left
+// keypad and EF4 for the right. EF1 is the CDP1861's flag. Q is the tone.
+//
+// The cartridge is a file as its makers' programs write it: with RCA2 at the beginning, 256 bytes say where each block of
+// 256 bytes that follows them belongs, from byte 64 on (.st2); without it, up to 1,024 bytes belong from 0400 on.
+//
+// Sources: MAME's studio2.cpp (BSD-3-Clause; see about.json derivedFrom) and Marcel van Tongeren's pages on the Studio II
+// (https://emma02.hobby-site.com/studio.html). The tone is a 555's, whose frequency they do not say: 300 Hz here, as in
+// MAME. Not described: the colours of the Studio III and its relatives.
+component studio2 {
+  in left_keys: u14;     // 1: held, 0 to 9; and above them 2, 8, 4 and 6 again, for a pad's directions
+  in right_keys: u14;
+  in clear: u1;
+
+  inst cpu: cdp1802;
+  inst video: cdp1861;
+
+  mem bios: u8[2048];
+  mem ram: u8[512];
+  mem cartridge: u8[16384];
+  reg cartridge_length: u15;
+  mem blocks: u7[256];   // of each 256 bytes of addresses, the block of the file, or 127
+  reg looks: u9;
+  reg ready: u1;
+
+  reg key: u4;
+  reg wave: u9;
+  reg tone: u1;
+  reg part: u2;
+
+  wire a: u16;
+  wire block: u7;
+  wire data: u8;
+  wire frame: u1;
+  wire sound: u16;
+  wire one: u1;
+
+  host clock main(ticks = 220000);
+  // Pixels of 1.76 MHz against the 6.136 MHz of square ones in a picture of half the lines.
+  host video screen(memory = video.picture, width = 64, height = 128, frame = frame, pixel_shape = [122, 35]);
+  host audio speaker(samples = 55000, strobe = one, channels = [sound]);
+  host media bios(memory = bios);
+  host media cartridge(memory = cartridge, length = cartridge_length, optional = 1);
+  host pad left(input = left_keys, up = 10, down = 11, left = 12, right = 13, buttons = [5, 0, 1, 2, 3, 4, 6, 7, 8, 9],
+    labels = ["5", "0", "1", "2", "3", "4", "6", "7", "8", "9"]);
+  host pad right(input = right_keys, up = 10, down = 11, left = 12, right = 13, buttons = [5, 0, 1, 2, 3, 4, 6, 7, 8, 9],
+    labels = ["5", "0", "1", "2", "3", "4", "6", "7", "8", "9"]);
+  host pad console(input = clear, buttons = [0], labels = ["Clear"]);
+
+  fn held(keys: u14) -> u1 {
+    let ways: u16 = cat(7'd0, keys[11], 1'd0, keys[13], 1'd0, keys[12], 1'd0, keys[10], 2'd0);
+    return ((cat(6'd0, keys[9:0]) | ways) >> key)[0];
+  }
+  fn read() -> u8 {
+    if block != 127 { return cartridge[cat(block[5:0], a[7:0])]; }
+    if a < 0x0800 { return bios[a[10:0]]; }
+    return a[9] == 0 ? ram[a[8:0]] : 0xFF;
+  }
+
+  // Before the processor starts, it is found out which block answers where.
+  proc prepare() {
+    let has_table: u1 = cartridge[0] == 0x52 && cartridge[1] == 0x43 && cartridge[2] == 0x41 && cartridge[3] == 0x32;
+    if looks < 256 {
+      let plain: u1 = has_table == 0 && looks >= 4 && looks < 8 && cat(5'd0, looks[1:0], 8'd0) < cartridge_length;
+      blocks[looks[7:0]] = plain == 1 ? zext(looks[1:0], 7) : 127;
+    } else {
+      let k: u6 = looks[5:0];
+      let place: u8 = cartridge[zext(k, 14) + 64];
+      if has_table == 1 && zext(k, 8) + 1 < cartridge[4] && place >= 4 { blocks[place] = zext(k, 7) + 1; }
+    }
+    looks = looks + 1;
+    if looks == 320 { ready = 1; }
+  }
+
+  comb {
+    a = cpu.addr;
+    block = blocks[a[15:8]];
+    data = cpu.n != 0 && cpu.wr == 1 ? 0xFF : read();
+    cpu.clock_enable = ready;
+    cpu.reset = clear | ~ready;
+    cpu.din = data;
+    cpu.irq = video.irq;
+    cpu.dma_in = 0;
+    cpu.dma_out = video.dma;
+    cpu.ef = cat(held(right_keys), held(left_keys), 1'd0, video.flag);
+    video.on = cpu.n == 1 && cpu.wr == 1;
+    video.off = cpu.n == 1 && cpu.rd == 1;
+    video.reset = clear | ~ready;
+    video.taken = cpu.state == 2;
+    video.din = data;
+    frame = video.frame;
+    one = part == 0;
+    sound = (tone & cpu.q) == 1 ? 8192 : 0;
+  }
+
+  tick {
+    if ready == 0 {
+      prepare();
+    } else {
+      if cpu.wr == 1 && block == 127 && a >= 0x0800 && a[9] == 0 { ram[a[8:0]] = cpu.dout; }
+      if cpu.n == 2 && cpu.rd == 1 { key = data[3:0]; }
+    }
+    part = part + 1;
+    if wave == 366 {
+      wave = 0;
+      tone = ~tone;
+    } else {
+      wave = wave + 1;
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "mikey",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-handy",
+      "subject": "mikey",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 60 runs of checks/lynx-handy.ts, the interrupts, the counts, the levels of both sides of the sound, the pictures and the bytes that come back on the serial port equal those of Handy's Mikey at revision bc55d46, compared by SHA-256. 24 runs are of the timers, linked and not; 24 of the four voices with their volumes on each side; 8 of a picture in either direction; 4 of the serial port. All come from pseudo-random sequences. Not compared: what checks/lynx-handy.ts lists as left out.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Handy's Mikey (lynx/mikie.cpp), driven by test/lynx-handy-oracle.cpp",
+        "url": "https://github.com/libretro/libretro-handy/blob/bc55d462f0b2d6b073ea93dc552ebd73cec60fd1/lynx/mikie.cpp",
+        "revision": "bc55d462f0b2d6b073ea93dc552ebd73cec60fd1",
+        "licence": "Zlib; the corpus and the SHA-256 of Handy's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Handy's Mikey (lynx/mikie.cpp) at revision bc55d46",
+          "url": "https://github.com/libretro/libretro-handy/blob/bc55d462f0b2d6b073ea93dc552ebd73cec60fd1/lynx/mikie.cpp"
+        }
+      },
+      "check": "mikey-handy",
+      "expect": {
+        "unit": "run",
+        "total": 60,
+        "passing": 60
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mikey",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mikey runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mikey uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mikey).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mikey-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

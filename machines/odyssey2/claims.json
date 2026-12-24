@@ -1,0 +1,52 @@
+{
+  "machine": "odyssey2",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "odyssey2",
+      "statement": "On the WebAssembly tier (src/wasm.ts), for the Odyssey² and for the Videopac (PAL = 1), UGM's test card (checks/odyssey2-test-card.ts, the made media of the setup \"UGM's test card\"), a program in the place of the BIOS with a cartridge, run from power-on, shows and sounds what its tables give, in 119 parts: every half dot of its picture (the 8 colours of the background, dark and bright, which the program changes between two lines, the grid, two lines of text, four sprites, a character that the cartridge names, and lamps), at rest, with each direction and the button of each of the two joysticks held alone, and with each of the 46 keys held alone; a tone within 1 Hz; and what each bank gives of a cartridge of 2,048, 4,096 and 8,192 bytes. Not judged: the colours themselves, which the card takes from machines/odyssey2/odyssey2.ugm, the 8244's own characters, in whose place UGM's stand, and the console with Magnavox's BIOS.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Odyssey²",
+        "url": "checks/odyssey2-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Daniel Boris's Odyssey 2 Technical Specs, version 1.1, and MAME's Odyssey² (src/mame/philips/odyssey2.cpp at revision mame0270) for the keyboard, port 1 and the cartridge",
+          "url": "https://atarihq.com/danb/files/o2doc.pdf"
+        }
+      },
+      "check": "odyssey2-test-card",
+      "expect": {
+        "unit": "part of the test card",
+        "total": 119,
+        "passing": 119
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "odyssey2",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), odyssey2 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that odyssey2 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs odyssey2).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "odyssey2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,1152 @@
+// Epson's S1C88, an 8-bit processor of Epson's microcontrollers: the core CPU as MODEL3, which has all
+// instructions and addresses of 24 bits, in its maximum mode, in which a call keeps the bank of its caller, too.
+//
+// One tick is one bus cycle, in which the processor reads or writes one byte, or neither: Epson's "cycle", 4 clocks.
+// `addr`, `rd` and `wr` hold for the whole tick, and `din` is what the machine gives for `addr` in it. The first byte
+// of an instruction is read in the last cycle of the one before (`sync`). `clock_enable` 0 holds every register, and
+// so gives the bus away.
+//
+// Interrupts are looked at when `sync` rises. `level` is the highest level that is asked for (3 to 1, or 0 for none),
+// and `vector` the address in page 0 that this request's vector is at, read in the cycle in which `iack` is 1. An
+// instruction that names SC or NB as what it changes is followed by one more instruction before that.
+//
+// Sources: Epson's S1C88 Core CPU Manual (MF657-05): sections 2 and 3 for the registers, banks and exceptions, and
+// section 4 for the code, cycles and flags of each instruction. MAME's Minx (BSD-3-Clause; see about.json derivedFrom)
+// was compared with it: where the two differ, this description follows the manual. What the manual leaves open: where
+// an instruction has more cycles than it has bytes and data, the cycles in which nothing is read or written come
+// before its data; of two operands in memory, the source is read first; a division by 0 leaves Z at 0; and a code to which the manual gives no
+// instruction does nothing, in two cycles, or three after CEH or CFH.
+//
+// Not described: the minimum mode, MODEL0 to MODEL2, and the time in which an oscillator starts after SLP.
+component s1c88 {
+  in clock_enable: u1;
+  in reset: u1;
+  in din: u8;
+  in level: u2;
+  in vector: u8;
+  in nmi: u1;       // a request is a change from 0 to 1
+  in f: u4;         // F3 to F0, which the conditions of those names look at
+  out addr: u24;
+  out rd: u1;
+  out wr: u1;
+  out dout: u8;
+  out sync: u1;     // the first byte of an instruction is read
+  out iack: u1;
+  out halted: u1;   // after HLT or SLP
+  out asleep: u1;   // after SLP
+
+  // What this cycle is.
+  const RESET_LOW: u5 = 0;
+  const RESET_HIGH: u5 = 1;
+  const FIRST: u5 = 2;      // the first byte of an instruction
+  const SECOND: u5 = 3;     // the byte after CEH or CFH
+  const LOW: u5 = 4;        // the byte of an operand, or the low one
+  const HIGH: u5 = 5;       // the second byte of the operands
+  const WAIT: u5 = 6;       // nothing on the bus, `left` cycles more
+  const SOURCE: u5 = 7;     // the source of an instruction on bytes
+  const TARGET: u5 = 8;     // what it changes, before that
+  const STORE: u5 = 9;
+  const LOAD_LOW: u5 = 10;  // a word, for register `word_to`
+  const LOAD_HIGH: u5 = 11;
+  const STORE_LOW: u5 = 12; // register `word_to`
+  const STORE_HIGH: u5 = 13;
+  const PUSH: u5 = 14;      // `item`, and on up to `item_last`
+  const POP: u5 = 15;       // `item`, and on down to `item_last`
+  const VECTOR: u5 = 16;    // an exception is taken
+  const VECTOR_LOW: u5 = 17;
+  const VECTOR_HIGH: u5 = 18;
+  const HALT: u5 = 19;
+
+  // The bytes that a push stores, in the order of PUSH ALE and of an exception. A pop loads them in the other order.
+  const ITEM_B: u4 = 0;
+  const ITEM_A: u4 = 1;
+  const ITEM_H: u4 = 2;
+  const ITEM_L: u4 = 3;
+  const ITEM_IXH: u4 = 4;
+  const ITEM_IXL: u4 = 5;
+  const ITEM_IYH: u4 = 6;
+  const ITEM_IYL: u4 = 7;
+  const ITEM_BR: u4 = 8;
+  const ITEM_EP: u4 = 9;
+  const ITEM_XP: u4 = 10;
+  const ITEM_YP: u4 = 11;
+  const ITEM_SC: u4 = 12;
+  const ITEM_CB: u4 = 13;
+  const ITEM_PCH: u4 = 14;
+  const ITEM_PCL: u4 = 15;
+
+  // The words.
+  const BA: u3 = 0;
+  const HL: u3 = 1;
+  const IX: u3 = 2;
+  const IY: u3 = 3;
+  const SP: u3 = 4;
+  const PC: u3 = 5;
+
+  // The operands of instructions on bytes: registers, the bytes of the code, and memory from [HL] on.
+  const A: u4 = 0;
+  const B: u4 = 1;
+  const L: u4 = 2;
+  const H: u4 = 3;
+  const BR: u4 = 4;
+  const FIRST_BYTE: u4 = 5;
+  const SECOND_BYTE: u4 = 6;
+  const AT_HL: u4 = 8;
+  const AT_IX: u4 = 9;
+  const AT_IY: u4 = 10;
+  const AT_IX_DD: u4 = 11;
+  const AT_IY_DD: u4 = 12;
+  const AT_IX_L: u4 = 13;
+  const AT_IY_L: u4 = 14;
+  const AT_BR: u4 = 15;   // [BR:ll] and, with `absolute`, [hhll]
+
+  // The instructions on bytes. From 16 on, bits 2 to 0 name the shift.
+  const ADD: u5 = 0;
+  const ADC: u5 = 1;
+  const SUB: u5 = 2;
+  const SBC: u5 = 3;
+  const AND: u5 = 4;
+  const OR: u5 = 5;
+  const CP: u5 = 6;
+  const XOR: u5 = 7;
+  const LD: u5 = 8;
+  const INC: u5 = 9;
+  const DEC: u5 = 10;
+  const BIT: u5 = 11;
+  const CPL: u5 = 12;
+  const NEG: u5 = 13;
+  const SWAP: u5 = 14;
+  const EX: u5 = 15;      // with A
+  const SHIFT: u5 = 16;
+
+  reg ba: u16;
+  reg hl: u16;
+  reg ix: u16;
+  reg iy: u16;
+  reg sp: u16;
+  reg pc: u16;
+  reg br: u8;
+  reg ep: u8;
+  reg xp: u8;
+  reg yp: u8;
+  reg nb: u8 = 1;
+  reg cb: u8 = 1;
+  reg i: u2 = 3;
+  reg u: u1;
+  reg d: u1;
+  reg n: u1;
+  reg v: u1;
+  reg c: u1;
+  reg z: u1;
+
+  reg st: u5 = RESET_LOW;
+  reg page: u2;       // 0, or 1 after CEH and 2 after CFH
+  reg op: u8;
+  reg low: u8;        // the bytes after the code
+  reg high: u8;
+  reg left: u4;
+  reg what: u5;       // the instruction on bytes, its source and what it changes
+  reg from: u4;
+  reg to: u4;
+  reg absolute: u1;
+  reg value: u8;
+  reg word_to: u3;
+  reg item: u4;
+  reg item_last: u4;
+  reg calling: u1;    // a push is that of a call or an exception, and `goal` or `from_vector` says to where
+  reg from_vector: u1;
+  reg goal: u16;
+  reg new_i: u2;
+  reg taking: u1;     // the byte that is read now is not used: an exception comes first
+  reg cause: u3;      // 4 NMI, 5 division by 0, 3 to 1 the level
+  reg shielded: u1;
+  reg nmi_last: u1;
+  reg nmi_pending: u1;
+  reg address: u24;
+  reg reading: u1 = 1;
+  reg writing: u1;
+  reg out_byte: u8;
+
+  comb {
+    addr = address;
+    rd = reading;
+    wr = writing;
+    dout = out_byte;
+    sync = st == FIRST;
+    iack = st == VECTOR;
+    halted = st == HALT;
+    asleep = st == HALT && op[0] == 1;
+  }
+
+  fn sc() -> u8 { return cat(i, u, d, n, v, c, z); }
+
+  proc set_sc(x: u8) {
+    i = x[7:6];
+    u = x[5];
+    d = x[4];
+    n = x[3];
+    v = x[2];
+    c = x[1];
+    z = x[0];
+  }
+
+  fn code(p: u16) -> u24 { return p[15] == 1 ? cat(1'd0, cb, p[14:0]) : zext(p, 24); }
+
+  // The next cycle reads, writes, or does neither.
+  proc read(at: u24) {
+    address = at;
+    reading = 1;
+    writing = 0;
+  }
+  proc write(at: u24, x: u8) {
+    address = at;
+    out_byte = x;
+    reading = 0;
+    writing = 1;
+  }
+  proc idle() {
+    reading = 0;
+    writing = 0;
+  }
+  proc read_code() {
+    read(code(pc));
+    pc = pc + 1;
+  }
+
+  // The end of an instruction, or of an exception: the next one's first byte is read, unless an exception comes first.
+  proc finish() {
+    st = FIRST;
+    if shielded == 1 {
+      shielded = 0;
+      read_code();
+    } else {
+      go_on();
+    }
+  }
+
+  // An exception is taken where one is asked for.
+  proc go_on() {
+    if nmi_pending == 1 {
+      nmi_pending = 0;
+      take(4);
+    } else if level > i {
+      take(zext(level, 3));
+    } else {
+      st = FIRST;
+      read_code();
+    }
+  }
+  proc take(which: u3) {
+    st = FIRST;
+    taking = 1;
+    cause = which;
+    read(code(pc));
+  }
+
+  proc branch(yes: u1, at: u16) {
+    if yes == 1 {
+      pc = at;
+      cb = nb;
+    } else {
+      nb = cb;
+    }
+    finish();
+  }
+
+  proc call(yes: u1, at: u16) {
+    if yes == 1 {
+      goal = at;
+      calling = 1;
+      from_vector = 0;
+      push(ITEM_CB, ITEM_PCL);
+    } else {
+      nb = cb;
+      finish();
+    }
+  }
+
+  fn word(which: u3) -> u16 {
+    match which {
+      BA => { return ba; }
+      HL => { return hl; }
+      IX => { return ix; }
+      IY => { return iy; }
+      SP => { return sp; }
+      _ => { return pc; }
+    }
+  }
+  proc set_word(which: u3, x: u16) {
+    match which {
+      BA => { ba = x; }
+      HL => { hl = x; }
+      IX => { ix = x; }
+      IY => { iy = x; }
+      SP => { sp = x; }
+      _ => { pc = x; }
+    }
+  }
+
+  fn item_byte(which: u4) -> u8 {
+    match which {
+      ITEM_B => { return ba[15:8]; }
+      ITEM_A => { return ba[7:0]; }
+      ITEM_H => { return hl[15:8]; }
+      ITEM_L => { return hl[7:0]; }
+      ITEM_IXH => { return ix[15:8]; }
+      ITEM_IXL => { return ix[7:0]; }
+      ITEM_IYH => { return iy[15:8]; }
+      ITEM_IYL => { return iy[7:0]; }
+      ITEM_BR => { return br; }
+      ITEM_EP => { return ep; }
+      ITEM_XP => { return xp; }
+      ITEM_YP => { return yp; }
+      ITEM_SC => { return sc(); }
+      ITEM_CB => { return cb; }
+      ITEM_PCH => { return pc[15:8]; }
+      _ => { return pc[7:0]; }
+    }
+  }
+  proc set_item(which: u4, x: u8) {
+    match which {
+      ITEM_B => { ba = cat(x, ba[7:0]); }
+      ITEM_A => { ba = cat(ba[15:8], x); }
+      ITEM_H => { hl = cat(x, hl[7:0]); }
+      ITEM_L => { hl = cat(hl[15:8], x); }
+      ITEM_IXH => { ix = cat(x, ix[7:0]); }
+      ITEM_IXL => { ix = cat(ix[15:8], x); }
+      ITEM_IYH => { iy = cat(x, iy[7:0]); }
+      ITEM_IYL => { iy = cat(iy[15:8], x); }
+      ITEM_BR => { br = x; }
+      ITEM_EP => { ep = x; }
+      ITEM_XP => { xp = x; }
+      ITEM_YP => { yp = x; }
+      ITEM_SC => { set_sc(x); }
+      ITEM_CB => { cb = x; nb = x; }
+      ITEM_PCH => { pc = cat(x, pc[7:0]); }
+      _ => { pc = cat(pc[15:8], x); }
+    }
+  }
+
+  proc push(first: u4, last: u4) {
+    item = first;
+    item_last = last;
+    st = PUSH;
+    sp = sp - 1;
+    write(zext(sp, 24), item_byte(first));
+  }
+  proc pop(first: u4, last: u4) {
+    item = first;
+    item_last = last;
+    st = POP;
+    read(zext(sp, 24));
+    sp = sp + 1;
+  }
+
+  fn operand(which: u4) -> u8 {
+    match which {
+      A => { return ba[7:0]; }
+      B => { return ba[15:8]; }
+      L => { return hl[7:0]; }
+      H => { return hl[15:8]; }
+      BR => { return br; }
+      FIRST_BYTE => { return low; }
+      _ => { return high; }
+    }
+  }
+  proc set_operand(which: u4, x: u8) {
+    match which {
+      A => { ba = cat(ba[15:8], x); }
+      B => { ba = cat(x, ba[7:0]); }
+      L => { hl = cat(hl[15:8], x); }
+      H => { hl = cat(x, hl[7:0]); }
+      _ => { br = x; }
+    }
+  }
+  fn place(which: u4) -> u24 {
+    match which {
+      AT_HL => { return cat(ep, hl); }
+      AT_IX => { return cat(xp, ix); }
+      AT_IY => { return cat(yp, iy); }
+      AT_IX_DD => { return cat(xp, ix + sext(low, 16)); }
+      AT_IY_DD => { return cat(yp, iy + sext(low, 16)); }
+      AT_IX_L => { return cat(xp, ix + sext(hl[7:0], 16)); }
+      AT_IY_L => { return cat(yp, iy + sext(hl[7:0], 16)); }
+      _ => { return cat(ep, absolute == 1 ? high : br, low); }
+    }
+  }
+
+  // Whether condition `which` of the instructions after CEH holds.
+  fn holds(which: u4) -> u1 {
+    match which {
+      0 => { return n ^ v; }
+      1 => { return z | (n ^ v); }
+      2 => { return ~(z | (n ^ v)); }
+      3 => { return ~(n ^ v); }
+      4 => { return v; }
+      5 => { return ~v; }
+      6 => { return ~n; }
+      7 => { return n; }
+      8 => { return f[0]; }
+      9 => { return f[1]; }
+      10 => { return f[2]; }
+      11 => { return f[3]; }
+      12 => { return ~f[0]; }
+      13 => { return ~f[1]; }
+      14 => { return ~f[2]; }
+      _ => { return ~f[3]; }
+    }
+  }
+  // And of those without it: C, NC, Z and NZ.
+  fn holds_short(which: u2) -> u1 {
+    let flag: u1 = which[1] == 1 ? z : c;
+    return flag ^ which[0];
+  }
+
+  // x + y + carry, with D and U: a sum of two decimal digits, of the low 4 bits, or of one decimal digit.
+  fn sum(x: u8, y: u8, carry: u1) -> u9 {
+    let ones: u5 = zext(x[3:0], 5) + zext(y[3:0], 5) + zext(carry, 5);
+    if d == 1 {
+      let over: u1 = ones > 9;
+      let digit: u5 = over == 1 ? ones + 6 : ones;
+      if u == 1 { return cat(over, 4'd0, digit[3:0]); }
+      let tens: u6 = zext(x[7:4], 6) + zext(y[7:4], 6) + zext(over, 6);
+      let high_digit: u6 = tens > 9 ? tens + 6 : tens;
+      return cat(tens > 9, high_digit[3:0], digit[3:0]);
+    }
+    if u == 1 { return cat(ones[4], 4'd0, ones[3:0]); }
+    return zext(x, 9) + zext(y, 9) + zext(carry, 9);
+  }
+  // x - y - borrow in the same ways, with the borrow in bit 8.
+  fn difference(x: u8, y: u8, borrow: u1) -> u9 {
+    let ones: u5 = zext(x[3:0], 5) - zext(y[3:0], 5) - zext(borrow, 5);
+    if d == 1 {
+      let digit: u5 = ones[4] == 1 ? ones - 6 : ones;
+      if u == 1 { return cat(ones[4], 4'd0, digit[3:0]); }
+      let tens: u5 = zext(x[7:4], 5) - zext(y[7:4], 5) - zext(ones[4], 5);
+      let high_digit: u5 = tens[4] == 1 ? tens - 6 : tens;
+      return cat(tens[4], high_digit[3:0], digit[3:0]);
+    }
+    if u == 1 { return cat(ones[4], 4'd0, ones[3:0]); }
+    return zext(x, 9) - zext(y, 9) - zext(borrow, 9);
+  }
+  // The flags of `sum` and `difference`, whose operands agree in sign where `may` has bit 7 set, or bit 3 with U.
+  proc arithmetic_flags(r: u9, x: u8, may: u8) {
+    c = r[8];
+    z = r[7:0] == 0;
+    let changed: u8 = (r[7:0] ^ x) & may;
+    n = d == 0 && (u == 1 ? r[3] : r[7]) == 1;
+    v = d == 0 && (u == 1 ? changed[3] : changed[7]) == 1;
+  }
+  proc sign_zero(r: u8) {
+    n = r[7];
+    z = r == 0;
+  }
+
+  // The bit that comes in in SLA, SLL, SRA, SRL, RL, RLC, RR and RRC.
+  fn shifted_in(x: u8) -> u1 {
+    match what[2:0] {
+      2 | 5 => { return x[7]; }
+      4 | 6 => { return c; }
+      7 => { return x[0]; }
+      _ => { return 0; }
+    }
+  }
+
+  // What the instruction `what` makes of x, which it changes, and y.
+  proc operate(x: u8, y: u8) {
+    var r: u8 = y;
+    match what {
+      ADD | ADC => {
+        let all: u9 = sum(x, y, what[0] & c);
+        arithmetic_flags(all, x, ~(x ^ y));
+        r = all[7:0];
+      }
+      SUB | SBC => {
+        let all: u9 = difference(x, y, what[0] & c);
+        arithmetic_flags(all, x, x ^ y);
+        r = all[7:0];
+      }
+      CP => {
+        let all: u9 = zext(x, 9) - zext(y, 9);
+        c = all[8];
+        z = all[7:0] == 0;
+        n = all[7];
+        v = (all[7] ^ x[7]) & (x[7] ^ y[7]);
+      }
+      AND | BIT => { r = x & y; sign_zero(r); }
+      OR => { r = x | y; sign_zero(r); }
+      XOR => { r = x ^ y; sign_zero(r); }
+      LD => {}
+      INC => { r = x + 1; z = r == 0; }
+      DEC => { r = x - 1; z = r == 0; }
+      CPL => { r = ~x; sign_zero(r); }
+      NEG => {
+        let all: u9 = difference(0, x, 0);
+        arithmetic_flags(all, 0, x);
+        r = all[7:0];
+      }
+      SWAP => { r = cat(x[3:0], x[7:4]); }
+      EX => { ba = cat(ba[15:8], x); }
+      _ => {
+        r = what[1] == 1 ? cat(shifted_in(x), x[7:1]) : cat(x[6:0], shifted_in(x));
+        c = what[1] == 1 ? x[0] : x[7];
+        sign_zero(r);
+        if what[2:0] == 0 { v = x[7] ^ x[6]; }
+        if what[2:0] == 2 { v = 0; }
+      }
+    }
+    if what == CP || what == BIT {
+      finish();
+    } else if to[3] == 1 {
+      write(place(to), r);
+      st = STORE;
+    } else {
+      set_operand(to, r);
+      finish();
+    }
+  }
+
+  // An instruction on bytes: `which`, on `target` with `source`.
+  proc bytes(which: u5, target: u4, source: u4) {
+    what = which;
+    to = target;
+    from = source;
+    if source[3] == 1 {
+      read(place(source));
+      st = SOURCE;
+    } else {
+      value = operand(source);
+      changed_too();
+    }
+  }
+  // What it changes is read, if that is in memory and the instruction uses it.
+  proc changed_too() {
+    if to[3] == 1 && what != LD {
+      read(place(to));
+      st = TARGET;
+    } else {
+      operate(operand(to), value);
+    }
+  }
+
+  // An instruction on words: 0 ADD, 1 ADC, 2 SUB, 3 SBC, and 6 CP.
+  proc words(which: u3, target: u3, y: u16) {
+    let x: u16 = word(target);
+    let carry: u17 = zext(c & which[0], 17);
+    let all: u17 = which[1] == 1 ? zext(x, 17) - zext(y, 17) - carry : zext(x, 17) + zext(y, 17) + carry;
+    let agree: u1 = which[1] == 1 ? x[15] ^ y[15] : ~(x[15] ^ y[15]);
+    c = all[16];
+    v = agree & (all[15] ^ x[15]);
+    n = all[15];
+    z = all[15:0] == 0;
+    if which != 6 { set_word(target, all[15:0]); }
+    finish();
+  }
+  proc load_word(target: u3, x: u16) {
+    set_word(target, x);
+    finish();
+  }
+  proc step_word(target: u3, by: u16) {
+    let x: u16 = word(target) + by;
+    set_word(target, x);
+    z = x == 0;
+    finish();
+  }
+  proc read_word(target: u3, at: u24) {
+    word_to = target;
+    read(at);
+    st = LOAD_LOW;
+  }
+  proc write_word(source: u3, at: u24) {
+    word_to = source;
+    write(at, word(source)[7:0]);
+    st = STORE_LOW;
+  }
+  fn after(at: u24) -> u24 { return cat(at[23:16], at[15:0] + 1); }
+
+  proc multiply() {
+    let product: u16 = zext(hl[7:0], 16) * zext(ba[7:0], 16);
+    hl = product;
+    n = product[15];
+    v = 0;
+    c = 0;
+    z = product == 0;
+    finish();
+  }
+  proc divide() {
+    let by: u8 = ba[7:0];
+    c = 0;
+    if by == 0 {
+      n = 1;
+      v = 1;
+      z = 0;
+      take(5);
+    } else {
+      let quotient: u16 = hl / zext(by, 16);
+      let rest: u16 = hl % zext(by, 16);
+      z = quotient == 0;
+      if quotient[15:8] != 0 {
+        n = 1;
+        v = 1;
+      } else {
+        n = quotient[7];
+        v = 0;
+        hl = cat(rest[7:0], quotient[7:0]);
+      }
+      finish();
+    }
+  }
+
+  // How many bytes follow the code.
+  fn operand_bytes() -> u2 {
+    match page {
+      0 => {
+        match op[7:6] {
+          0 => { return op[2:0] == 5 ? 2 : op[2:0] == 2 || op[2:0] == 4 ? 1 : 0; }
+          1 => { return op[2:0] == 4 || op[5:3] == 7 ? 1 : 0; }
+          _ => {}
+        }
+        match op {
+          0x85 | 0x8D | 0x95 | 0x96 | 0x97 | 0x9C | 0x9D | 0x9E | 0x9F => { return 1; }
+          0xD8 | 0xD9 | 0xDA | 0xDB | 0xDC | 0xDD | 0xF2 | 0xF3 | 0xFB => { return 2; }
+          0xF0 | 0xF1 | 0xF5 | 0xFC | 0xFD => { return 1; }
+          _ => {}
+        }
+        match op[7:3] {
+          0b10110 | 0b11100 => { return 1; }                               // LD of a byte, CARS and JRS
+          0b10111 | 0b11000 | 0b11010 | 0b11101 => { return 2; }           // words, CARL and JRL
+          _ => { return 0; }
+        }
+      }
+      1 => {
+        match op[7:6] {
+          0 => { return op[2:1] == 0 || op[2:0] == 5 ? 1 : 0; }
+          1 => { return op[1] == 0 && (op[5] == 0 || op[2] == 0) ? 1 : 0; }
+          2 => { return op[5:4] == 3 || (op[1:0] == 2 && op[5:3] < 5) ? 1 : 0; }
+          _ => { return op[5] == 1 || op[5:2] == 1 ? 1 : op[5:3] == 2 ? 2 : 0; }
+        }
+      }
+      _ => {
+        match op {
+          0x60 | 0x61 | 0x62 | 0x63 | 0x68 | 0x6A | 0x6C | 0x6E | 0x78 | 0x7C => { return 2; }
+          _ => { return op[7:3] == 0b01110 ? 1 : 0; }
+        }
+      }
+    }
+  }
+
+  // How many cycles have nothing on the bus.
+  fn waits() -> u4 {
+    match page {
+      0 => {
+        if op[7:6] == 0 { return op[2:1] == 0 ? 1 : 0; }
+        match op {
+          0x85 | 0x86 | 0x8D | 0x8E | 0x95 | 0x96 | 0x97 => { return 0; }
+          0xC8 | 0xC9 | 0xCA | 0xCB | 0xF5 | 0xFA => { return 2; }
+          0xCC | 0xDE | 0xDF | 0xF4 | 0xF6 | 0xFE | 0xFF => { return 1; }
+          _ => { return op[7:5] == 4 || op[7:3] == 0b10100 ? 1 : 0; }      // 80H to A7H
+        }
+      }
+      1 => {
+        match op {
+          0xD8 => { return 10; }
+          0xD9 => { return 11; }
+          0xC3 | 0xC4 | 0xCC => { return 1; }
+          _ => {}
+        }
+        match op[7:6] {
+          0 => { return op[2:1] == 1 ? 1 : 0; }
+          1 => { return op[1] == 1 || op[5:3] == 6 || (op[5] == 1 && op[2] == 1) ? 1 : 0; }
+          2 => { return op[5:4] == 3 ? 0 : op[5:3] == 5 ? 1 : op[1] == 0 ? 1 : 0; }
+          _ => { return op[5:3] == 3 ? 1 : 0; }
+        }
+      }
+      _ => {
+        match op[7:4] {
+          0 | 1 | 2 | 3 | 4 | 5 => { return 2; }
+          6 => { return (op[3] == 0 ? op[2] : op[0]) == 1 ? 1 : 0; }
+          7 => { return op[3] == 0 || op[1:0] != 0 ? 1 : 0; }
+          0xB => { return op[3:1] == 4 || op[3:1] == 5 || op[3:1] == 7 ? 1 : 0; }
+          0xE | 0xF => { return 0; }
+          _ => { return 1; }
+        }
+      }
+    }
+  }
+
+  // The instruction, with its operands' bytes in `low` and `high`.
+  proc run() {
+    match page {
+      0 => { run_short(); }
+      1 => { run_bytes(); }
+      _ => { run_words(); }
+    }
+  }
+
+  fn relative(by: u16) -> u16 { return pc - 1 + by; }
+
+  // The sources of 00H to 3FH, and of 40H to 7FH.
+  fn source_with(which: u3) -> u4 {
+    match which {
+      0 => { return A; }
+      1 => { return B; }
+      2 => { return FIRST_BYTE; }
+      3 => { return AT_HL; }
+      6 => { return AT_IX; }
+      7 => { return AT_IY; }
+      _ => { return AT_BR; }
+    }
+  }
+  fn source_of_load(which: u3) -> u4 {
+    match which {
+      4 => { return AT_BR; }
+      5 => { return AT_HL; }
+      6 => { return AT_IX; }
+      7 => { return AT_IY; }
+      _ => { return zext(which, 4); }
+    }
+  }
+  fn target_of_load(which: u3) -> u4 {
+    match which {
+      4 => { return AT_IX; }
+      5 => { return AT_HL; }
+      6 => { return AT_IY; }
+      7 => { return AT_BR; }
+      _ => { return zext(which, 4); }
+    }
+  }
+  fn counted(which: u3) -> u4 { return which < 5 ? zext(which, 4) : which == 5 ? AT_BR : AT_HL; }
+  // A pair of items: BA, HL, IX and IY.
+  fn pair(which: u2) -> u4 { return zext(which, 4) << 1; }
+
+  proc run_short() {
+    let operands: u16 = cat(high, low);
+    absolute = 0;
+    match op[7:3] {
+      0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 => {
+        absolute = op[2:0] == 5;
+        bytes(zext(op[5:3], 5), A, source_with(op[2:0]));
+      }
+      8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => { bytes(LD, target_of_load(op[5:3]), source_of_load(op[2:0])); }
+      0b10000 => { if op[2:0] == 7 { step_word(SP, 1); } else { bytes(INC, counted(op[2:0]), A); } }
+      0b10001 => { if op[2:0] == 7 { step_word(SP, 0xFFFF); } else { bytes(DEC, counted(op[2:0]), A); } }
+      0b10010 => {
+        match op[2:0] {
+          4 => { bytes(BIT, A, B); }
+          5 => { bytes(BIT, AT_HL, FIRST_BYTE); }
+          6 => { bytes(BIT, A, FIRST_BYTE); }
+          7 => { bytes(BIT, B, FIRST_BYTE); }
+          _ => { step_word(zext(op[1:0], 3), 1); }
+        }
+      }
+      0b10011 => {
+        if op[2] == 0 {
+          step_word(zext(op[1:0], 3), 0xFFFF);
+        } else {
+          match op[1:0] {
+            0 => { set_sc(sc() & low); }
+            1 => { set_sc(sc() | low); }
+            2 => { set_sc(sc() ^ low); }
+            _ => { set_sc(low); }
+          }
+          shielded = 1;
+          finish();
+        }
+      }
+      0b10100 => {
+        match op[2:0] {
+          4 => { push(ITEM_BR, ITEM_BR); }
+          5 => { push(ITEM_EP, ITEM_EP); }
+          6 => { push(ITEM_XP, ITEM_YP); }
+          7 => { push(ITEM_SC, ITEM_SC); }
+          _ => { push(pair(op[1:0]), pair(op[1:0]) + 1); }
+        }
+      }
+      0b10101 => {
+        match op[2:0] {
+          4 => { pop(ITEM_BR, ITEM_BR); }
+          5 => { pop(ITEM_EP, ITEM_EP); }
+          6 => { pop(ITEM_YP, ITEM_XP); }
+          7 => { shielded = 1; pop(ITEM_SC, ITEM_SC); }
+          _ => { pop(pair(op[1:0]) + 1, pair(op[1:0])); }
+        }
+      }
+      0b10110 => {
+        match op[2:0] {
+          5 => { bytes(LD, AT_HL, FIRST_BYTE); }
+          6 => { bytes(LD, AT_IX, FIRST_BYTE); }
+          7 => { bytes(LD, AT_IY, FIRST_BYTE); }
+          _ => { bytes(LD, zext(op[2:0], 4), FIRST_BYTE); }
+        }
+      }
+      0b10111 => {
+        if op[2] == 0 { read_word(zext(op[1:0], 3), cat(ep, operands)); } else { write_word(zext(op[1:0], 3), cat(ep, operands)); }
+      }
+      0b11000 => {
+        if op[2] == 0 { words(0, zext(op[1:0], 3), operands); } else { load_word(zext(op[1:0], 3), operands); }
+      }
+      0b11001 => {
+        if op[2] == 0 {
+          let which: u3 = zext(op[1:0], 3) + 1;
+          let kept: u16 = word(which);
+          set_word(which, ba);
+          ba = kept;
+          finish();
+        } else {
+          match op[1:0] {
+            0 => { ba = cat(ba[7:0], ba[15:8]); finish(); }
+            1 => { bytes(EX, AT_HL, A); }
+            _ => { finish(); }
+          }
+        }
+      }
+      0b11010 => { words(op[2] == 1 ? 6 : 2, zext(op[1:0], 3), operands); }
+      0b11011 => {
+        match op[2:0] {
+          0 => { bytes(AND, AT_BR, SECOND_BYTE); }
+          1 => { bytes(OR, AT_BR, SECOND_BYTE); }
+          2 => { bytes(XOR, AT_BR, SECOND_BYTE); }
+          3 => { bytes(CP, AT_BR, SECOND_BYTE); }
+          4 => { bytes(BIT, AT_BR, SECOND_BYTE); }
+          5 => { bytes(LD, AT_BR, SECOND_BYTE); }
+          6 => { ba = cat(ba[15:8], ba[11:8], ba[3:0]); finish(); }              // PACK
+          _ => { ba = cat(4'd0, ba[7:4], 4'd0, ba[3:0]); finish(); }              // UPCK
+        }
+      }
+      0b11100 => {
+        if op[2] == 0 { call(holds_short(op[1:0]), relative(sext(low, 16))); } else { branch(holds_short(op[1:0]), relative(sext(low, 16))); }
+      }
+      0b11101 => {
+        if op[2] == 0 { call(holds_short(op[1:0]), relative(operands)); } else { branch(holds_short(op[1:0]), relative(operands)); }
+      }
+      0b11110 => {
+        match op[2:0] {
+          0 => { call(1, relative(sext(low, 16))); }
+          1 => { branch(1, relative(sext(low, 16))); }
+          2 => { call(1, relative(operands)); }
+          3 => { branch(1, relative(operands)); }
+          4 => { branch(1, hl); }
+          5 => {
+            let count: u8 = ba[15:8] - 1;
+            ba = cat(count, ba[7:0]);
+            z = count == 0;
+            branch(count != 0, relative(sext(low, 16)));
+          }
+          6 => { bytes(SWAP, A, A); }
+          _ => { bytes(SWAP, AT_HL, A); }
+        }
+      }
+      _ => {
+        match op[2:0] {
+          0 | 2 => { pop(ITEM_PCL, ITEM_CB); }
+          1 => { pop(ITEM_SC, ITEM_CB); }
+          3 => {
+            calling = 1;
+            from_vector = 1;
+            goal = operands;
+            push(ITEM_CB, ITEM_PCL);
+          }
+          4 => {
+            calling = 1;
+            from_vector = 1;
+            goal = zext(low, 16);
+            new_i = i;
+            push(ITEM_CB, ITEM_SC);
+          }
+          5 => { read_word(PC, zext(low, 24)); }
+          _ => { finish(); }
+        }
+      }
+    }
+  }
+
+  // The codes after CEH.
+  proc run_bytes() {
+    absolute = op[7:3] == 0b11010;
+    match op[7:6] {
+      0 => {
+        match op[2:0] {
+          4 => { bytes(zext(op[5:3], 5), AT_HL, A); }
+          5 => { bytes(zext(op[5:3], 5), AT_HL, FIRST_BYTE); }
+          6 => { bytes(zext(op[5:3], 5), AT_HL, AT_IX); }
+          7 => { bytes(zext(op[5:3], 5), AT_HL, AT_IY); }
+          _ => { bytes(zext(op[5:3], 5), A, AT_IX_DD + zext(op[1:0], 4)); }
+        }
+      }
+      1 => {
+        let indexed: u4 = AT_IX_DD + zext(op[1:0], 4);
+        if op[5] == 0 {
+          if op[2] == 0 { bytes(LD, zext(op[4:3], 4), indexed); } else { bytes(LD, indexed, zext(op[4:3], 4)); }
+        } else if op[2] == 1 || op[4:3] == 2 {
+          finish();
+        } else {
+          bytes(LD, op[4:3] == 0 ? AT_HL : op[4:3] == 1 ? AT_IX : AT_IY, indexed);
+        }
+      }
+      2 => {
+        let changed: u4 = op[1] == 0 ? zext(op[0], 4) : op[0] == 0 ? AT_BR : AT_HL;
+        match op[5:3] {
+          0 | 1 | 2 | 3 => { bytes(cat(2'd2, op[4:2]), changed, A); }
+          4 => { bytes(op[2] == 0 ? CPL : NEG, changed, A); }
+          5 => {
+            match op[2:0] {
+              0 => { ba = sext(ba[7:0], 16); finish(); }
+              6 | 7 => { idle(); st = HALT; }
+              _ => { finish(); }
+            }
+          }
+          _ => { immediate(); }
+        }
+      }
+      _ => {
+        if op[5] == 1 {
+          if op[4] == 0 { branch(holds(op[3:0]), relative(sext(low, 16))); } else { call(holds(op[3:0]), relative(sext(low, 16))); }
+        } else if op[4] == 0 {
+          transfer();
+        } else {
+          match op[3:2] {
+            0 => { bytes(LD, zext(op[1:0], 4), AT_BR); }
+            1 => { bytes(LD, AT_BR, zext(op[1:0], 4)); }
+            _ => {
+              match op[2:0] {
+                0 => { multiply(); }
+                1 => { divide(); }
+                _ => { finish(); }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  // CEB0H to CEBFH: AND, OR, XOR and CP of B, L and H, and CP of BR.
+  proc immediate() {
+    let which: u5 = op[3:2] == 0 ? AND : op[3:2] == 1 ? OR : op[3:2] == 2 ? XOR : CP;
+    if op[1:0] == 3 && op[3:2] != 3 { finish(); } else { bytes(which, zext(op[1:0], 4) + 1, FIRST_BYTE); }
+  }
+  // CEC0H to CECFH.
+  proc transfer() {
+    let a: u8 = ba[7:0];
+    match op[3:0] {
+      0 => { ba = cat(ba[15:8], br); }
+      1 => { ba = cat(ba[15:8], sc()); }
+      2 => { br = a; }
+      3 => { set_sc(a); shielded = 1; }
+      4 => { nb = low; shielded = 1; }
+      5 => { ep = low; }
+      6 => { xp = low; }
+      7 => { yp = low; }
+      8 => { ba = cat(ba[15:8], nb); }
+      9 => { ba = cat(ba[15:8], ep); }
+      10 => { ba = cat(ba[15:8], xp); }
+      11 => { ba = cat(ba[15:8], yp); }
+      12 => { nb = a; shielded = 1; }
+      13 => { ep = a; }
+      14 => { xp = a; }
+      _ => { yp = a; }
+    }
+    finish();
+  }
+
+  // The codes after CFH.
+  proc run_words() {
+    let operands: u16 = cat(high, low);
+    let one: u3 = zext(op[1:0], 3);
+    match op[7:4] {
+      0 | 1 | 2 | 3 => {
+        if op[4:2] == 4 || op[4:2] == 5 || op[4:2] == 7 { finish(); } else { words(op[4:2], zext(op[5], 3), word(one)); }
+      }
+      4 | 5 => {
+        if op[2:1] == 3 || (op[4] == 1 && op[3:1] != 6) {
+          finish();
+        } else {
+          words(op[4] == 1 ? 6 : op[3] == 1 ? 2 : 0, IX + zext(op[2:1], 3), word(zext(op[0], 3)));
+        }
+      }
+      6 => {
+        match op[3:0] {
+          0 | 1 | 2 | 3 => { words(op[1] == 1 ? 3 : 1, zext(op[0], 3), operands); }
+          8 => { words(0, SP, operands); }
+          10 => { words(2, SP, operands); }
+          12 => { words(6, SP, operands); }
+          14 => { load_word(SP, operands); }
+          _ => { finish(); }
+        }
+      }
+      7 => {
+        let near: u24 = zext(sp + sext(low, 16), 24);
+        match op[3:0] {
+          0 | 1 | 2 | 3 => { read_word(one, near); }
+          4 | 5 | 6 | 7 => { write_word(one, near); }
+          8 => { read_word(SP, cat(ep, operands)); }
+          12 => { write_word(SP, cat(ep, operands)); }
+          _ => { finish(); }
+        }
+      }
+      0xB => {
+        let single: u4 = op[1:0] == 0 ? ITEM_A : op[1:0] == 1 ? ITEM_B : op[1:0] == 2 ? ITEM_L : ITEM_H;
+        match op[3:0] {
+          0 | 1 | 2 | 3 => { push(single, single); }
+          4 | 5 | 6 | 7 => { pop(single, single); }
+          8 => { push(ITEM_B, ITEM_BR); }
+          9 => { push(ITEM_B, ITEM_YP); }
+          12 => { pop(ITEM_BR, ITEM_B); }
+          13 => { pop(ITEM_YP, ITEM_B); }
+          _ => { finish(); }
+        }
+      }
+      0xC | 0xD => {
+        if op[4:3] == 1 {
+          finish();
+        } else {
+          let at: u24 = place(op[4] == 0 ? AT_HL : op[3] == 0 ? AT_IX : AT_IY);
+          if op[2] == 0 { read_word(one, at); } else { write_word(one, at); }
+        }
+      }
+      0xE => { load_word(zext(op[3:2], 3), word(one)); }
+      0xF => {
+        match op[3:0] {
+          0 | 1 | 2 | 3 => { sp = word(one); }
+          4 => { hl = sp; }
+          5 => { hl = pc; }
+          8 => { ba = sp; }
+          9 => { ba = pc; }
+          10 => { ix = sp; }
+          14 => { iy = sp; }
+          _ => {}
+        }
+        finish();
+      }
+      _ => { finish(); }
+    }
+  }
+
+  // The code is known: its operands are read, and then it runs.
+  proc begin(x: u8) {
+    op = x;
+    if operand_bytes() == 0 {
+      ready();
+    } else {
+      st = LOW;
+      read_code();
+    }
+  }
+  proc ready() {
+    let some: u4 = waits();
+    if some == 0 {
+      run();
+    } else {
+      left = some;
+      st = WAIT;
+      idle();
+    }
+  }
+
+  tick {
+    if reset == 1 {
+      st = RESET_LOW;
+      read(0);
+      nb = 1;
+      cb = 1;
+      ep = 0;
+      xp = 0;
+      yp = 0;
+      set_sc(0xC0);
+      calling = 0;
+      taking = 0;
+      shielded = 0;
+      nmi_pending = 0;
+      nmi_last = nmi;
+    } else if clock_enable == 1 {
+      if nmi == 1 && nmi_last == 0 { nmi_pending = 1; }
+      nmi_last = nmi;
+      match st {
+        RESET_LOW => { low = din; st = RESET_HIGH; read(1); }
+        RESET_HIGH => { pc = cat(din, low); finish(); }
+        FIRST => {
+          if taking == 1 {
+            taking = 0;
+            idle();
+            st = VECTOR;
+          } else {
+            page = din == 0xCE ? 1 : din == 0xCF ? 2 : 0;
+            if din == 0xCE || din == 0xCF {
+              st = SECOND;
+              read_code();
+            } else {
+              begin(din);
+            }
+          }
+        }
+        SECOND => { begin(din); }
+        LOW => {
+          low = din;
+          if operand_bytes() == 2 {
+            st = HIGH;
+            read_code();
+          } else {
+            ready();
+          }
+        }
+        HIGH => { high = din; ready(); }
+        WAIT => {
+          left = left - 1;
+          if left == 0 { run(); }
+        }
+        SOURCE => { value = din; changed_too(); }
+        TARGET => { operate(din, value); }
+        STORE => { finish(); }
+        LOAD_LOW => { low = din; read(after(address)); st = LOAD_HIGH; }
+        LOAD_HIGH => {
+          set_word(word_to, cat(din, low));
+          if word_to == PC { cb = nb; }
+          finish();
+        }
+        STORE_LOW => { write(after(address), word(word_to)[15:8]); st = STORE_HIGH; }
+        STORE_HIGH => { finish(); }
+        PUSH => { pushed(); }
+        POP => {
+          set_item(item, din);
+          if item == item_last {
+            if page == 0 && op == 0xFA { pc = pc + 2; }                       // RETS
+            finish();
+          } else {
+            pop(item == ITEM_SC ? ITEM_PCL : item - 1, item_last);
+          }
+        }
+        VECTOR => {
+          goal = cause == 4 ? 4 : cause == 5 ? 2 : zext(vector, 16);
+          new_i = cause >= 4 ? 3 : cause[1:0];
+          calling = 1;
+          from_vector = 1;
+          push(ITEM_CB, ITEM_SC);
+        }
+        VECTOR_LOW => { low = din; read(after(address)); st = VECTOR_HIGH; }
+        VECTOR_HIGH => {
+          pc = cat(din, low);
+          cb = nb;
+          finish();
+        }
+        _ => { if nmi_pending == 1 || level > i { go_on(); } }
+      }
+    }
+  }
+
+  // One byte is pushed: the next one follows, or where the call or the exception goes.
+  proc pushed() {
+    if item != item_last {
+      push(item == ITEM_PCL ? ITEM_SC : item + 1, item_last);
+    } else if calling == 0 {
+      finish();
+    } else {
+      calling = 0;
+      if from_vector == 1 {
+        if item_last == ITEM_SC { i = new_i; }
+        read(item_last == ITEM_SC ? zext(goal, 24) : cat(ep, goal));
+        st = VECTOR_LOW;
+      } else {
+        branch(1, goal);
+      }
+    }
+  }
+}

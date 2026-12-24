@@ -1,0 +1,40 @@
+// The picture chip with its graphics memory and the RAM that holds its cards, for checks of the chip alone. The bus is
+// the picture chip's whenever it asks. The first tick writes the byte or the word at the inputs.
+
+component stic_bench {
+  in rs: u6;
+  in din: u16;
+  in write: u1;
+  in read: u1;
+  inst chip: stic;
+  inst cards: ra39600;
+  mem graphics: u8[4096];
+  mem picture: u4[46080];
+  reg frames: u8;
+
+  comb {
+    chip.rs = rs;
+    chip.din = din;
+    chip.write = write;
+    chip.read = read;
+    chip.card = cards.card;
+    chip.pattern = graphics[chip.at];
+    cards.at = 0;
+    cards.din = 0;
+    cards.write = 0;
+    cards.accepting = 0;
+    cards.given = chip.busrq;
+    cards.intrm = chip.intrm;
+    cards.fetch = chip.fetch;
+    cards.column = chip.column;
+  }
+
+  tick {
+    if chip.drawn == 1 {
+      for k: u3 in 0..4 {
+        picture[zext(chip.down, 16) * 192 + zext(chip.across + zext(k, 8), 16)] = (chip.colours >> cat(k[1:0], 2'd0))[3:0];
+      }
+    }
+    if chip.frame == 1 { frames = frames + 1; }
+  }
+}

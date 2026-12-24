@@ -112,17 +112,17 @@ export async function boardMame(revision = MAME_REVISION): Promise<string | null
   const dir = join(root, '.cache', 'mame-board', revision);
   const exe = join(dir, 'bin', name);
   if (existsSync(exe)) return exe;
-  // Several test files use this MAME, and may run at the same time: one builds it, and the others wait for it.
+  // Several test files run it, and may run at the same time: one builds it, and the others wait for it.
   const built = await holdsIn(new URL('../.cache/test-locks/mame-board/', import.meta.url)).exclusive();
   try {
-    if (!existsSync(exe)) buildBoardMame(revision, name, dir, exe);
+    if (!existsSync(exe)) build(dir, name, revision, exe);
   } finally {
     built();
   }
   return exe;
 }
 
-function buildBoardMame(revision: string, name: string, dir: string, exe: string): void {
+function build(dir: string, name: string, revision: string, exe: string): void {
   const tree = join(dir, 'tree');
   if (!existsSync(join(tree, 'makefile'))) {
     rmSync(tree, { recursive: true, force: true });
@@ -138,7 +138,6 @@ function buildBoardMame(revision: string, name: string, dir: string, exe: string
     'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS_CXX=-Wno-template-body', ...compilers],
   { cwd: tree, stdio: ['ignore', 'ignore', 'inherit'] });
   mkdirSync(dirname(exe), { recursive: true });
-  // The file gets its name once it is whole, since a file of that name is taken to be the MAME.
   execFileSync('cp', [join(tree, name), `${exe}.part`]);
   renameSync(`${exe}.part`, exe);
 }

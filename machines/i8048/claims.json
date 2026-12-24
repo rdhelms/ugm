@@ -1,0 +1,52 @@
+{
+  "machine": "i8048",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "i8048",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 70 units of checks/i8048-mame.ts (for the 8048 and for the 8050: the opcodes in groups of eight, three instructions in turn, three instructions with interrupts, and a reset), the 256 cases of the unit, each with registers, flags, memories, timer and lines from a pseudo-random sequence, make the accesses outside and to the 8243, take the number of cycles, and leave the registers, the flags, the port latches, the timer and all of the RAM that they do in MAME's MCS-48, compared by the SHA-256 of all of a unit's results. Not compared: what ORL and ANL on BUS read, which MAME leaves to each board and test/i8048-oracle.cpp makes the byte last written there; and a line that changes during an instruction.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's MCS-48 (src/devices/cpu/mcs48), driven by test/i8048-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mcs48/mcs48.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's MCS-48 (src/devices/cpu/mcs48) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mcs48/mcs48.cpp"
+        }
+      },
+      "check": "i8048-mame",
+      "expect": {
+        "unit": "group of opcodes",
+        "total": 70,
+        "passing": 70
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "i8048",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i8048 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that i8048 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs i8048).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "i8048-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
