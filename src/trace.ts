@@ -48,15 +48,19 @@ type Form =
   | { op: 'slice'; a: Node; lo: number }
   | { op: 'zext' | 'sext' | 'not'; a: Node }
   | { op: 'cat'; a: Node; b: Node } // a above b
-  | { op: 'pick'; a: Node } // a function of a that only its value says: one of two constants, or a table's element
+  | { op: 'pick'; a: Node; how: Pick } // a function of a: one of two constants, or an element of a table
   | { op: 'lost'; leaves: readonly Node[] }
   | { op: I.BinOp; a: Node; b: Node };
+// What a pick gives for each value of `a`: the first of two constants when it is not 0 and else the second, or the element
+// with its number of a table of the description or, for one of the kinds of Trace that logic.ts makes, of a memory that the
+// machine never writes.
+export type Pick = { of: readonly [Val, Val] } | { table: number } | { mem: number };
 
 type Const = Node & { op: 'const' };
 
 const NONE: readonly Cell[] = [];
-const isC = (x: Node): x is Const => x.op === 'const';
-const constant = (w: number, v: Val, from: readonly Cell[] = NONE): Const => ({ w, v, n: 1, op: 'const', from });
+export const isC = (x: Node): x is Const => x.op === 'const';
+export const constant = (w: number, v: Val, from: readonly Cell[] = NONE): Const => ({ w, v, n: 1, op: 'const', from });
 
 function union(a: readonly Cell[], b: readonly Cell[]): readonly Cell[] {
   if (b.length === 0 || a === b) return a;
@@ -77,10 +81,10 @@ export function leavesOf(x: Node, out: Node[] = []): Node[] {
   return out;
 }
 
-const leaf = (w: number, v: Val, f: Form): Node => ({ w, v, n: 1, ...f });
+export const leaf = (w: number, v: Val, f: Form): Node => ({ w, v, n: 1, ...f });
 
 // A node computed from others, or what is left of it when it is too long.
-function made(w: number, v: Val, f: Form): Node {
+export function made(w: number, v: Val, f: Form): Node {
   const n = 1 + ('a' in f ? f.a.n : 0) + ('b' in f ? f.b.n : 0);
   const x: Node = { w, v, n, ...f };
   return n <= MOST_NODES ? x : leaf(w, v, { op: 'lost', leaves: leavesOf(x).slice(0, MOST_FROM) });
@@ -96,7 +100,7 @@ export function zext(a: Node, w: number): Node {
   return made(w, v, { op: 'zext', a });
 }
 
-function sext(a: Node, w: number): Node {
+export function sext(a: Node, w: number): Node {
   if (w === a.w) return a;
   const v = toVal(BigInt.asUintN(w, BigInt.asIntN(a.w, big(a.v))), w);
   return isC(a) ? constant(w, v, a.from) : made(w, v, { op: 'sext', a });
@@ -132,7 +136,7 @@ export function slice(a: Node, lo: number, w: number): Node {
   return made(w, v, { op: 'slice', a, lo });
 }
 
-function cat(a: Node, b: Node): Node {
+export function cat(a: Node, b: Node): Node {
   const w = a.w + b.w;
   const v = toVal((big(a.v) << BigInt(b.w)) | big(b.v), w);
   if (isC(a) && isC(b)) return constant(w, v, union(b.from, a.from));
@@ -141,7 +145,7 @@ function cat(a: Node, b: Node): Node {
   return made(w, v, { op: 'cat', a, b });
 }
 
-function not(a: Node): Node {
+export function not(a: Node): Node {
   if (a.op === 'not') return a.a;
   const v = toVal(~big(a.v) & maskB(a.w), a.w);
   return isC(a) ? constant(a.w, v, a.from) : made(a.w, v, { op: 'not', a });
@@ -149,7 +153,7 @@ function not(a: Node): Node {
 
 const COMPARES = new Set<I.BinOp>(['eq', 'ne', 'ltu', 'leu', 'lts', 'les']);
 
-function bin(op: I.BinOp, a: Node, b: Node): Node {
+export function bin(op: I.BinOp, a: Node, b: Node): Node {
   const w = COMPARES.has(op) ? 1 : a.w;
   const v = binaryVal(op, a.v, b.v, a.w, w);
   if (isC(a) && isC(b)) return constant(w, v, union(a.from, b.from));
@@ -197,22 +201,24 @@ export class Trace {
   // order in which they were last read.
   readonly reads = new Map<number, Cell>();
   private readonly leaves = new Map<number, Node>(); // what was last read at each of them
-  private readonly from: Executor;
-  private readonly given: readonly boolean[];
+  protected readonly from: Executor;
+  protected readonly given: readonly boolean[];
   private readonly parts: Parts;
-  private readonly regs: (Node | undefined)[];
-  private readonly mems: Map<number, Node>[]; // the elements written or read so far
+  protected readonly regs: (Node | undefined)[];
+  protected readonly mems: Map<number, Node>[]; // the elements written or read so far
   private readonly sigs: { at: number; node: Node }[]; // the signals, each as of the tick `at`
-  private readonly inputs = new Map<number, Node>();
+  protected readonly inputs = new Map<number, Node>();
   private readonly comb: (I.Expr | null)[];
   // The state before the tick's own writes, for the signals, which are settled before them: null when it is unchanged.
-  private readonly old = new Map<number, Node>();
+  protected readonly old = new Map<number, Node>();
   private settled = false; // whether signals are being computed
   // With `keepsLives`: every Life so far, in the order in which they were first read, and the last of each place.
   readonly lives: Life[] = [];
   private readonly living = new Map<number, Life>();
   private readonly written = new Map<number, number>(); // the tick from which on a place holds what was last written to it
   private readonly keepsLives: boolean;
+  // Whether an expression says what the value would be whatever its leaves hold, as long as the machine decides the same.
+  protected readonly exact: boolean = false;
 
   constructor(from: Executor, parts = new Parts(from.design), given: readonly boolean[] = new Analysis(from.design).given, keepsLives = false) {
     const d = from.design;
@@ -277,13 +283,13 @@ export class Trace {
     return node;
   }
 
-  private input(slot: number): Node | undefined {
+  protected input(slot: number): Node | undefined {
     const x = this.inputs.get(slot);
     if (x) this.saw(this.key(slot, INPUT), slot, INPUT, x);
     return x;
   }
 
-  private key(slot: number, index: number): number {
+  protected key(slot: number, index: number): number {
     return index === INPUT ? -1 - slot : index < 0 ? slot : (slot + 1) * 2 ** 32 + index;
   }
 
@@ -325,24 +331,34 @@ export class Trace {
     const x = this.regs[slot];
     if (x) return x;
     const w = this.design.regs[slot].width;
-    return (this.regs[slot] = leaf(w, toVal(this.from.regValue(slot), w), { op: 'cell', cell: { slot, index: -1 } }));
+    return (this.regs[slot] = this.first({ slot, index: -1 }, w, toVal(this.from.regValue(slot), w)));
   }
 
+  // What a place that the machine writes is taken to hold when it is first read, `v`.
+  protected first(cell: Cell, w: number, v: Val): Node {
+    return leaf(w, v, { op: 'cell', cell });
+  }
+
+  // A value decided what the machine did: `cond`, of one bit, in an if, a match or a mux, or as `at` the element of a memory
+  // that it read or wrote.
+  protected decided(_cond: Node): void {}
+  protected decidedAt(_at: Node): void {}
+
   // What an element holds, as it was written.
-  private element(slot: number, index: number): Node {
+  protected element(slot: number, index: number): Node {
     const old = this.before(this.key(slot, index));
     if (old) return old;
     const x = this.mems[slot].get(index);
     if (x) return x;
     const w = this.design.mems[slot].width;
     const v = toVal(this.from.memValue(slot, index), w);
-    const node: Node = this.given[slot] ? constant(w, v, [{ slot, index }]) : leaf(w, v, { op: 'cell', cell: { slot, index } });
+    const node: Node = this.given[slot] ? constant(w, v, [{ slot, index }]) : this.first({ slot, index }, w, v);
     this.mems[slot].set(index, node);
     return node;
   }
 
   // What reading an element gives.
-  private read(slot: number, at: Node): Node {
+  protected read(slot: number, at: Node): Node {
     const { size, width } = this.design.mems[slot];
     if (big(at.v) >= BigInt(size)) return constant(width, wide(width) ? 0n : 0);
     const index = Number(at.v);
@@ -388,6 +404,7 @@ export class Trace {
       return;
     }
     const at = this.expr(p.index, f);
+    if (!isC(at)) this.decidedAt(at);
     const x = this.expr(s.value, f);
     const { size, width } = this.design.mems[p.slot];
     if (big(at.v) >= BigInt(size)) return;
@@ -402,9 +419,16 @@ export class Trace {
     for (const s of body) {
       switch (s.k) {
         case 'set': this.write(s, f); break;
-        case 'if': if (this.block(isZero(this.expr(s.cond, f).v) ? s.else : s.then, f)) return true; break;
+        case 'if': {
+          const c = this.expr(s.cond, f);
+          if (!isC(c)) this.decided(c);
+          if (this.block(isZero(c.v) ? s.else : s.then, f)) return true;
+          break;
+        }
         case 'match': {
-          const arm = armOf(s, this.expr(s.subject, f).v);
+          const subject = this.expr(s.subject, f);
+          if (!isC(subject)) this.matched(s, subject);
+          const arm = armOf(s, subject.v);
           if (arm && this.block(arm.body, f)) return true;
           break;
         }
@@ -423,6 +447,17 @@ export class Trace {
       }
     }
     return false;
+  }
+
+  // The patterns that said which arm of a match ran.
+  private matched(s: I.Stmt & { k: 'match' }, x: Node): void {
+    for (const a of s.arms) for (const p of a.patterns) {
+      if (p.care === 0n) return;
+      const is = bin('eq', bin('and', x, constant(x.w, toVal(p.care, x.w))), constant(x.w, toVal(p.value, x.w)));
+      if (isC(is)) continue;
+      this.decided(is);
+      if (!isZero(is.v)) return;
+    }
   }
 
   private call(r: I.Routine, args: I.Expr[], f: Frame): Node | null {
@@ -448,7 +483,7 @@ export class Trace {
         const values = this.design.tables[e.table].values;
         const at = this.expr(e.index, f);
         const v = toVal(big(at.v) < BigInt(values.length) ? values[Number(at.v)] : 0n, e.w);
-        return isC(at) ? constant(e.w, v, at.from) : made(e.w, v, { op: 'pick', a: at });
+        return isC(at) ? constant(e.w, v, at.from) : made(e.w, v, { op: 'pick', a: at, how: { table: e.table } });
       }
       case 'slice': return slice(this.expr(e.e, f), e.lo, e.w);
       case 'not': return not(this.expr(e.e, f));
@@ -466,14 +501,15 @@ export class Trace {
         // One of two numbers of the description is a value that the condition gives, not a choice of what to compute.
         if (!isC(c) && e.t.k === 'const' && e.f.k === 'const' && e.t.v !== e.f.v) {
           if (e.w === 1 && c.w === 1) return isZero(x.v) === isZero(c.v) ? c : not(c);
-          return made(e.w, x.v, { op: 'pick', a: c });
+          return made(e.w, x.v, { op: 'pick', a: c, how: { of: [toVal(e.t.v, e.w), toVal(e.f.v, e.w)] } });
         }
+        if (!isC(c)) this.decided(c);
         return x;
       }
       case 'bin': {
         const a = this.expr(e.l, f);
         // Neither operand changes anything, so the second is needed only when the first does not decide.
-        if (e.w === 1 && ((e.op === 'and' && isZero(a.v)) || (e.op === 'or' && !isZero(a.v)))) return a;
+        if (e.w === 1 && (isC(a) || !this.exact) && ((e.op === 'and' && isZero(a.v)) || (e.op === 'or' && !isZero(a.v)))) return a;
         return bin(e.op, a, this.expr(e.r, f));
       }
       case 'call': return this.call(this.design.fns[e.fn], e.args, f)!;

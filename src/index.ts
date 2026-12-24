@@ -16,6 +16,9 @@ export { parseMod, rulesIn, withRules, RULES_FILE, applyMod, applyUndo, editTarg
 export { Search, placeValue, setFound, setPlace, expressionOf, encodeAs, valueOf, type Form, type Found, type Look } from './search.ts';
 export { lastChange, sourcesOf, stopsOf, cellsOfFound, cellsOfPlace, cellName, textOf, type Cell, type Change, type Piece, type Stop, type Write } from './cause.ts';
 export { reasonsOf, movesOf, conditionOf, edgesOf, type Edge, type Reason, type Why } from './reason.ts';
+export { Turns, type Followed, type Given } from './turns.ts';
+export { logicOf, applied, expressionsOf, placeOf, type Logic, type Rule } from './logic.ts';
+export { textOfRule, type Name, type RuleText } from './ruletext.ts';
 export { Pixels, type Bit, type Box, type Shown } from './pixels.ts';
 export { Painting } from './paint.ts';
 export { Origins, changesFor, type Dot } from './origins.ts';

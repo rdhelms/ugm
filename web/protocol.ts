@@ -4,6 +4,8 @@ import type { Alphabet, Form, Found, HostInfo, Lenses, Look, Mod, Recording, Sou
 import type { Heard } from '../src/heard.ts';
 import type { Box } from '../src/pixels.ts';
 import type { Edge, Reason } from '../src/condition.ts';
+import type { RuleText } from '../src/ruletext.ts';
+import type { Reading } from './rules.ts';
 import type { FileBytes } from './files.ts';
 import type { Labels } from './diagram.ts';
 import type { Pos } from '../src/syntax.ts';
@@ -95,6 +97,9 @@ export type ToRunner =
   // Looks for changes of one byte that move an end of the values of reason `of` of the last 'why' to `to`, and answers
   // with 'moves'.
   | { t: 'moves'; id: number; of: number; edge: Edge; to: bigint }
+  // Pauses the machine, and finds the rule by which it computes a number from one picture to the next (web/learner.ts). It
+  // answers with 'rule-work' as it goes, and with 'rule' or 'rule-failed'; with 'rule-over' when the machine goes on before.
+  | { t: 'rule'; id: number; of: ValueAt }
   // Sets bytes of what the machine keeps, all at once, as a state edit; those of the content that the person loaded may be
   // set to what their file holds (null). Answers with 'patched' for those of the content. text: what the person changed them
   // to and from, when they are a text.
@@ -227,6 +232,9 @@ export type StopView = { byte: ByteAt; was: number; now: number; value: number; 
 // a host input holds.
 export type ReasonView = { place: string; cell: Found | null; reason: Reason };
 
+// A place that the rule of a number reads; `of` asks for its own rule, null where it has none that is asked for.
+export type RuleRead = Reading & { of: ValueAt | null };
+
 // A place that the machine's rules name, and the bits that it holds.
 export type PlaceValue = { name: string; width: number; value: bigint };
 // The most places that a search lists.
@@ -257,6 +265,13 @@ export type FromRunner =
   | { t: 'stops'; id: number; stops: StopView[] }
   | { t: 'why'; id: number; reasons: ReasonView[] }
   | { t: 'moves'; id: number; of: number; stops: StopView[] }
+  // done: how much of the pictures is looked at, or of the time for finding the rule has passed, from 0 to 1.
+  | { t: 'rule-work'; id: number; part: 'turns' | 'rule'; done: number }
+  // rule: null when none was found. right: in how many of the last `turns` pictures it is right. trials: how many trials in a
+  // row came out as it says; sure: whether these are as many as were asked for.
+  | { t: 'rule'; id: number; rule: RuleText | null; reads: RuleRead[]; turns: number; right: number; trials: number; sure: boolean }
+  | { t: 'rule-failed'; id: number; why: string }
+  | { t: 'rule-over'; id: number }
   // base: what the person's own file holds there. prints: the SHA-256 fingerprint of all that it holds, by target key.
   | { t: 'patched'; bytes: { target: string; offset: number; base: number; value: number }[]; prints: Record<string, string>; text: Changed | null }
   // count: the places found; list: the first of them (at most PLACES_LISTED).

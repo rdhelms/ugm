@@ -271,6 +271,7 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
     cpu.vpa = acknowledges;
     cpu.ipl = vdp.ipl;
     cpu.br = 0;
+    cpu.berr = 0;
 
     // The Z80's side. It runs in its clock's cycles, but stops at the end of a machine cycle while the 68000 asks for
     // its bus, and waits within an access through the 68000's bus.
