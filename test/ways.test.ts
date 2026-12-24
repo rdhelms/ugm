@@ -59,6 +59,8 @@ describe('the machine for a file', () => {
       ['card.pce', pcEngineCard(), 'pc-engine'],
       ['card.ws', wonderswanCard(), 'wonderswan'],
       ['card.wsc', wonderswanColorCard(), 'wonderswan'],
+      ['game.vec', filled(8192), 'vectrex'],
+      ['game.bin', filled(8192, { 0: [0x67, 0x20, 0x47, 0x43, 0x45] }), 'vectrex'],
       ['card.neo', neoGeoCard(), 'neo-geo'],
       ['card.sfc', snesCard(), 'snes'],
       ['disk.adf', amigaDisk(), 'amiga500'],
