@@ -97,3 +97,57 @@ export function withHeld(text: string, name: string, bits: bigint | null, kind: 
   lines.splice(tick + 1, 0, `    ${name} = ${kind === 'number' ? bits : `0x${bits.toString(16)}`};${HELD}`);
   return lines.join('\n');
 }
+
+// ----- a case of the game's own rule for a number, changed (src/logic.ts) -----
+
+// A place that a rule reads: the text that names it, how many bits it has, and whether it is what the person's controls say.
+export type Reading = { text: string; width: number; control: boolean };
+
+// The lines that a changed case adds end with these. A case is set at the end of a turn, and what it reads is what the
+// machine kept when the turn began, which the rules keep in registers of their own.
+const CASE = ' // instead of what the game does';
+const BEFORE = ' // as it was a picture ago';
+const BEGUN = 'picture_seen';
+
+const beforeOf = (text: string): string => `${text.replace(/^machine\./, '').replace(/[^A-Za-z0-9]+/g, '_').replace(/_+$/, '')}_before`;
+
+// The text of an expression over what places held a picture ago.
+function asBefore(expression: string, reads: readonly Reading[]): string {
+  return reads.filter((r) => !r.control).reduce((s, r) => s.replace(new RegExp(`(?<![\\w.])${r.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.])`, 'g'), beforeOf(r.text)), expression);
+}
+
+// The conditions of a case as one.
+export const caseOf = (conds: readonly string[], reads: readonly Reading[]): string => conds.map((c) => `(${asBefore(c, reads)})`).join(' && ') || "1'd1";
+
+// The text in which the named number becomes `value` in the case that all of `conds` are so (null: what the game makes
+// it again).
+export function withCase(text: string, name: string, conds: readonly string[], value: string | null, reads: readonly Reading[]): string {
+  const start = `    if ${BEGUN} == 1 && ${caseOf(conds, reads)} { ${name} = `;
+  let lines = text.split('\n').filter((l) => !(l.startsWith(start) && l.endsWith(CASE)));
+  const isTick = (l: string): boolean => /^\s*tick\s*\{\s*$/.test(l);
+  if (!lines.some(isTick)) throw new Error('the rules have no "tick {" line to change a case after');
+  if (value !== null) {
+    let at = lines.findIndex(isTick) + 1;
+    while (lines[at].endsWith(HELD) || lines[at].endsWith(CASE)) at++;
+    lines.splice(at, 0, `${start}${asBefore(value, reads)}; }${CASE}`);
+  }
+  // Of the registers for what was a picture ago, those that the cases read.
+  const cases = lines.filter((l) => l.endsWith(CASE)).join('\n');
+  const used = (register: string): boolean => new RegExp(`\\b${register}\\b`).test(cases);
+  lines = lines.filter((l) => !l.endsWith(BEFORE) || used(/^\s*(?:reg )?(\w+)/.exec(l)![1]));
+  const add = (register: string, width: number, is: string): void => {
+    if (!used(register) || lines.some((l) => l.startsWith(`  reg ${register}:`) && l.endsWith(BEFORE))) return;
+    const tick = lines.findIndex(isTick);
+    let depth = 0;
+    const end = lines.findIndex((l, k) => k >= tick && (depth += braces(l)) === 0);
+    if (end < 0) throw new Error('the "tick {" of the rules has no end');
+    lines.splice(end, 0, `    ${register} = ${is};${BEFORE}`);
+    lines.splice(tick, 0, `  reg ${register}: u${width};${BEFORE}`);
+  };
+  for (const r of reads) if (!r.control) add(beforeOf(r.text), r.width, r.text);
+  add(BEGUN, 1, '1');
+  return lines.join('\n');
+}
+
+// By how many a line opens more braces than it closes, outside of comments.
+const braces = (line: string): number => [...line.replace(/\/\/.*$/, '')].reduce((n, c) => n + (c === '{' ? 1 : c === '}' ? -1 : 0), 0);
