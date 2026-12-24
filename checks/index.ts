@@ -65,6 +65,7 @@ import { v30mzAres } from './v30mz-ares.ts';
 import { neoGeoPocketAres } from './neo-geo-pocket-ares.ts';
 import { tlcs900hAres } from './tlcs900h-ares.ts';
 import { s1c88Manual } from './s1c88-manual.ts';
+import { s2650Manual } from './s2650-manual.ts';
 import { wdc65c02SingleStep } from './wdc65c02-singlesteptests.ts';
 import { mikeyHandy, suzyHandy } from './lynx-handy.ts';
 import { lynxHandy } from './lynx-console-handy.ts';
@@ -106,6 +107,7 @@ import { sticMame } from './stic-mame.ts';
 import { intellivisionTestCard } from './intellivision-test-card.ts';
 import { pokemonMiniTestCard } from './pokemon-mini-test-card.ts';
 import { supervisionTestCard } from './supervision-test-card.ts';
+import { vc4000TestCard } from './vc4000-test-card.ts';
 import { megaDuckTestCard } from './mega-duck-test-card.ts';
 import { myVisionTestCard } from './my-vision-test-card.ts';
 import { i8237Mame } from './i8237-mame.ts';
@@ -167,7 +169,7 @@ export const CHECKS: Check[] = [
   astrocadeTestCard,
   intellivisionTestCard,
   megaDuckTestCard,
-  supervisionTestCard,
+  supervisionTestCard, vc4000TestCard,
   pokemonMiniTestCard,
   myVisionTestCard,
   pv1000TestCard,
@@ -242,7 +244,7 @@ export const CHECKS: Check[] = [
   huc6280SingleStep,
   huc6280PsgMame,
   pcEngineAres,
-  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, neoGeoPocketAres,
+  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, neoGeoPocketAres,
   wdc65c02SingleStep,
   suzyHandy,
   mikeyHandy,

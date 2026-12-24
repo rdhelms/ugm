@@ -15,6 +15,7 @@ import { intellivisionExec } from '../checks/intellivision-test-card.ts';
 import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
 import { assembleS1C88 } from '../checks/s1c88-asm.ts';
 import { supervisionCartridge } from '../checks/supervision-test-card.ts';
+import { vc4000Cartridge } from '../checks/vc4000-test-card.ts';
 import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
 import { pv1000Cartridge } from '../checks/pv-1000-test-card.ts';
 import { odyssey2Bios } from '../checks/odyssey2-test-card.ts';
@@ -248,6 +249,7 @@ export const CONSOLES: Console[] = [
   { root: 'cgb', dir: 'cgb', frame: 70224, program: () => gameBoyProgram(true) },
   { root: 'pokemon_mini', dir: 'pokemon-mini', frame: 3 * 65 * 214, program: pokemonMiniProgram, storage: 'programs' },
   { root: 'supervision', dir: 'supervision', frame: 78720, program: supervisionCartridge },
+  { root: 'vc4000', dir: 'vc4000', frame: 227 * 312, program: vc4000Cartridge },
   { root: 'mega_duck', dir: 'mega-duck', frame: 70224, program: megaDuckCartridge },
   { root: 'master_system', dir: 'master-system', frame: 59736, program: masterSystemProgram },
   { root: 'colecovision', dir: 'colecovision', frame: 59736, program: colecoVisionProgram, storage: 'bios' },

@@ -1,0 +1,52 @@
+{
+  "machine": "s2650",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-the-manual",
+      "subject": "s2650",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 78 units of checks/s2650-manual.ts (the 75 names of instructions, which are all codes that the manual defines; the interrupt; an interrupt after HALT; and the reset), every case, with registers, flags, return addresses and memory from a pseudo-random sequence, gives the registers, the flags, the return addresses, the bytes read and written in turn, for memory and for input and output, the address of the next instruction and the number of cycles that the check's own account of Signetics' manual gives. Not compared: the codes that the manual leaves undefined, the condition code after DAR, which it calls meaningless, and in which cycle of its instruction a byte is read or written. Where the manual is silent, both the description and the check follow the same reading: an indirect address costs a branch that is not taken no cycles, and the rotations change OVF and IDC only with WC.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's cases for the 2650",
+        "url": "checks/s2650-manual.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Signetics' 2650 manual",
+          "url": "http://amigan.yatho.com/2650UM.html"
+        }
+      },
+      "check": "s2650-manual",
+      "expect": {
+        "unit": "instruction or exception",
+        "total": 78,
+        "passing": 78
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "s2650",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), s2650 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that s2650 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs s2650).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "s2650-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

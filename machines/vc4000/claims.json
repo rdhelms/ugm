@@ -1,0 +1,52 @@
+{
+  "machine": "vc4000",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "vc4000",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/vc4000-test-card.ts, the made medium of the setup \"UGM's test card\"), a cartridge run from power-on, shows and sounds what its tables give, in 10 parts: every pixel of the picture (the four objects in the four sizes with their repeats, bars of every width, and the digits, which are 00 when the card's own trials hold: the 2636's memory, the cartridge's, the picture's end as Sense and CB tell it, the times at which an object and its repeats are complete, what touches what, and the number of interrupts in a picture); silence; each of the 24 keys held alone, with its number in the digits and its tone, or the explosion; both sticks, by the pad and by the stick, to each end; and Start, Select and Reset. Not judged, because no source that UGM has says it or because the sources differ, and none has been compared with a console: how the noises sound and how loud each loudness is, how bright the dark colours are, which way the Flag chooses, and the width that a television shows.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the VC 4000",
+        "url": "checks/vc4000-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the Wikibook \"Signetics 2650 & 2636 programming\" and James Jacobs's Signetics-based Machines Coding/Gaming Guide",
+          "url": "https://en.wikibooks.org/wiki/Signetics_2650_%26_2636_programming"
+        }
+      },
+      "check": "vc4000-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 10,
+        "passing": 10
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "vc4000",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), vc4000 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that vc4000 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs vc4000).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "vc4000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
