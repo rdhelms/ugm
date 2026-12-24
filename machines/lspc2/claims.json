@@ -1,0 +1,52 @@
+{
+  "machine": "lspc2",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-lspc2",
+      "subject": "lspc2",
+      "statement": "In each of the 21 runs of checks/lspc2-mame.ts (15 written to exercise sprites of every height, width and shrinking, those that follow one another and those that repeat down the picture, 95 to 97 and more of them on one line, sprite 0 at the end of each line's list, the animation at several speeds and stopped, both palette banks with the dark bit and the shadow, both sources of fixed tiles, the registers, the line that register 3 gives, the timer's interrupt from each of its three starts, the interrupt of the picture's end, the acknowledgements, and writes between and within lines; and 6 of random video memory and random writes), every picture, every word read and every interrupt level looked at equal those of MAME's Neo Geo driver at revision mame0270, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). MAME draws each line at the end of its time from the memory as it then is, and this claim says nothing of the moment within a line at which the original chips read it. The lines that a sprite keeps when it is shrunk are given to MAME as ares states them. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's Neo Geo picture (src/mame/neogeo/neogeo_spr.cpp, neogeo_v.cpp and the interrupts in neogeo.cpp), driven by test/lspc2-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/neogeo/neogeo_spr.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's neogeo_spr.cpp, neogeo_v.cpp, neogeo.cpp and resnet.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/neogeo/neogeo_spr.cpp"
+        }
+      },
+      "check": "lspc2-mame",
+      "expect": {
+        "unit": "run",
+        "total": 21,
+        "passing": 21
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "lspc2",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), lspc2 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that lspc2 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs lspc2).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "lspc2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
