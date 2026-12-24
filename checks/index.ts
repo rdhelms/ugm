@@ -60,6 +60,7 @@ import { pcEngineAres } from './pc-engine-ares.ts';
 import { pcEngineCdAres } from './pc-engine-cd-ares.ts';
 import { v30mzAres } from './v30mz-ares.ts';
 import { wonderswanAres } from './wonderswan-ares.ts';
+import { wonderswanCpuTest, wonderswanHwTest, wonderswanTimingTest } from './wonderswan-programs.ts';
 import { gbaAresWasm } from './gba-ares.ts';
 import { gbaJsmolka } from './gba-jsmolka.ts';
 import { r3000SingleStep } from './r3000-singlesteptests.ts';
@@ -195,7 +196,7 @@ export const CHECKS: Check[] = [
   huc6280SingleStep,
   huc6280PsgMame,
   pcEngineAres, pcEngineCdAres,
-  v30mzAres, wonderswanAres,
+  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest,
   m6809Mame, vectrexTestCardCheck,
   gbaAresWasm, gbaHomebrew,
   gbaJsmolka,
