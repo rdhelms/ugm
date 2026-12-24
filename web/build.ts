@@ -173,11 +173,16 @@ function claimsOf(dir: string) {
 // that a game they make contains (app.ts, exporting a game).
 // The site's module of the descriptions: every machine, UGM's licence, and the text of each licence in licences/ that
 // a machine's derivedFrom names, by its path.
+// The module holds each source text once, however many machines use it, and gives every machine its own list of them.
 export function machinesModule(): string {
   const list = machines();
+  const sources = new Map(list.flatMap((m) => m.sources).map((s) => [s.file, s]));
+  const at = new Map([...sources.keys()].map((file, k) => [file, k]));
   const texts = Object.fromEntries([...new Set(list.flatMap((m) => m.about.derivedFrom.map((d) => d.licenceText)))].sort()
     .map((path) => [path, readFileSync(join(root, path), 'utf8')]));
-  return `export const machines = ${JSON.stringify(list, null, 1)};\nexport const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`
+  return `const sources = ${JSON.stringify([...sources.values()], null, 1)};\n`
+    + `export const machines = ${JSON.stringify(list.map((m) => ({ ...m, sources: m.sources.map((s) => at.get(s.file)) })), null, 1)};\n`
+    + `for (const m of machines) m.sources = m.sources.map((k) => sources[k]);\nexport const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`
     + `export const licenceTexts = ${JSON.stringify(texts, null, 1)};\n`;
 }
 
@@ -468,6 +473,19 @@ export async function build(out = dist, articlesDir?: string): Promise<void> {
     mkdirSync(dirname(join(out, APP, f.path)), { recursive: true });
     writeFileSync(join(out, APP, f.path), f.module ? servedModule(bytes.get(f.sha256)!) : bytes.get(f.sha256)!);
   }
+  const large = tooLarge(out);
+  if (large.length > 0) throw new Error(large.join('\n'));
+}
+
+// The most bytes that Cloudflare Pages, which serves the site, takes in one file: 25 MiB.
+export const MAX_FILE = 25 * 2 ** 20;
+
+// The files under a directory that Cloudflare Pages would refuse, so that the build fails and not the deployment.
+export function tooLarge(dir: string, most = MAX_FILE): string[] {
+  return readdirSync(dir, { recursive: true }).map(String).sort().flatMap((f) => {
+    const s = statSync(join(dir, f));
+    return s.isFile() && s.size > most ? [`${f} has ${s.size} bytes, and the site's host takes at most ${most} in one file`] : [];
+  });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await build();
