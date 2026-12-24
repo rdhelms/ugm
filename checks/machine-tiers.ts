@@ -12,6 +12,6 @@ export const MACHINES = [
   'mc6850', 'mc68901', 'mega-duck', 'microvision', 'mikey', 'mos6502', 'mos6510', 'mos6520', 'mos6522', 'mos6526', 'mos6532', 'msx', 'msx2', 'my-vision', 'namco-wsg', 'neo-geo', 'neo-geo-pocket', 'nes', 'ns16450', 'odyssey2', 'okim6295', 'pacman-board', 'paula', 'pc-engine', 'playstation', 'pocketstation',
   'pokemon-mini', 'pokey', 'postbot', 'psx-gpu', 'psx-spu', 'pv-1000', 'r3000', 'rf5c164', 'rp5c01', 'rx-78', 's1c88', 's2636', 's2650', 'sa1', 'saa5050', 'sb16', 'sdsp', 'sega-cd', 'sega315-5124', 'sega315-5313', 'serialmouse', 'sg1000', 'sid', 'sm83', 'sm8521', 'sn76489', 'snes', 'snes-ppu', 'socrates',
   'soundblaster', 'spc700', 'stic', 'studio2', 'super-cassette-vision', 'super-vision-8000', 'supergrafx', 'supervision', 'suzy', 'tabletennis', 'taito-f2', 'tape-deck', 'tia', 'tic80', 'tlcs900h', 'tms1000', 'tms9918', 'toaplan1', 'ucom87', 'upd1771', 'upd765', 'upd7725', 'uxn', 'v30mz', 'v810', 'v9938',
-  'vc4000', 'vectrex', 'vga', 'vic-ii', 'vic20', 'vic6560', 'virtual-boy', 'vmu', 'wasm4', 'wd1772', 'wdc65816', 'wdc65c02', 'webassembly', 'wonderswan', 'x86', 'ym2149', 'ym2151', 'ym2610', 'ym2612', 'ym3812', 'z80', 'zmachine', 'zx128', 'zx48', 'zx81',
+  'vc4000', 'vectrex', 'vga', 'vic-ii', 'vic20', 'vic6560', 'videobrain', 'virtual-boy', 'vmu', 'wasm4', 'wd1772', 'wdc65816', 'wdc65c02', 'webassembly', 'wonderswan', 'x86', 'ym2149', 'ym2151', 'ym2610', 'ym2612', 'ym3812', 'z80', 'zmachine', 'zx128', 'zx48', 'zx81',
 ];
 export const MACHINE_TIERS: Check[] = MACHINES.map(tierAgreement);

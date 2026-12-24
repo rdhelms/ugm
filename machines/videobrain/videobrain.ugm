@@ -1,0 +1,292 @@
+// The VideoBrain Family Computer of 1977: an F8 (machines/f8) of a 3850 and a 3853, a picture chip of its own (UV201), 4 KiB of ROM and
+// 1 KiB of RAM.
+//
+// Derived from MAME's vidbrain.cpp, uv201.cpp and its cartridges' files (BSD-3-Clause, revision mame0270); see about.json
+// derivedFrom. MAME says that its own does not yet work as it should.
+
+// The picture chip. One tick is a dot, 40 / 11 million a second; a line has 232 dots and a picture 262 lines, of which 193 dots from
+// dot 34 on and the lines from 21 on are shown.
+//
+// - The chip's 144 bytes describe 16 objects. The list, of two that command bit 6 chooses (0x50 and 0x70 if it is 1, else 0x60 and
+//   0x80), has 16 entries: the first line, whose bit 8 is bit 7 of the second byte, and in that byte's bits 3..0 which object.
+//   Of the object: 0x00 and 0x10 where its shape is, bits 12..0, and the colour: bits 7, 6 and 5 of the second byte are red, green
+//   and blue; 0x20 bits 4..0 its width in bytes, bits 6..5 the colour's strength, and bit 7 = 1 where one byte of the shape fills
+//   the whole width; 0x30 its height; 0x40 its first dot. A place under 0x0800 means the ROM at 0x2000.
+// - A shape's 1 has the object's colour, and its 0 the background's, over the entries before it. The final modifier (0xF2) is
+//   put on both by exclusive or, and not on the background beside the objects.
+// - Command (0xF7): bit 0 doubles the width and the first dot, bit 5 the height, bit 2 = 0 blanks the picture, bit 4 is an output,
+//   and bits 7, 3 and 1 are the interrupt's. The background's colour is at 0xF5.
+// - With bit 3 = 1 and bit 1 = 0 the chip asks for an interrupt as the line begins whose number is at 0xF0, with command bit 7
+//   as its bit 8, and keeps that number. With bit 1 = 1 the input `stop` makes it keep the dot and the line. 0xF8 reads the
+//   dot, 0xF9 the line's bits 7..0; 0xFA in bit 0 its bit 8, in bit 1 that of the line now drawn, and 1 in bit 7; 0xFB the
+//   line now drawn.
+//
+// A line is drawn as the registers are while it is: first the background, then the objects in the list's order, each in a
+// tick and one for each of its bytes, as far as the line lasts.
+component uv201 {
+  in wr: u1;
+  in a: u8;
+  in din: u8;
+  in data: u8;         // the memory's byte at `place`
+  in stop: u1;
+  out dout: u8;
+  out place: u14;
+  out output: u1;
+  out interrupt: u1;
+  out blank: u1;       // the beam goes back to the left
+  out frame: u1;
+
+  mem ram: u8[144];
+  mem picture: u24[46513];
+  reg command: u8;
+  reg background: u5;
+  reg modifier: u5;
+  reg line_wanted: u8;
+  reg kept_dot: u8;
+  reg kept_line: u9;
+  reg h: u8;
+  reg v: u9;
+  reg draws: u1;
+  reg entry: u4;
+  reg fetches: u1;
+  reg at: u14;
+  reg left: u5;        // the bytes of the object's line that are left
+  reg dot: u11;
+  reg color: u5;
+  reg one_byte: u1;
+
+  fn object(first: u8, n: u4) -> u8 { return ram[first + zext(n, 8)]; }
+  // Red, green and blue in bits 0 to 2. Bit 4 has the strong colours; bit 3 changes nothing here.
+  fn rgb(c: u5) -> u24 {
+    let off: u8 = c[4] == 1 ? 0xC0 : 0;
+    let on: u8 = c[4] == 1 ? 0xFF : 0xA0;
+    return cat(c[0] == 1 ? on : off, c[1] == 1 ? on : off, c[2] == 1 ? on : off);
+  }
+
+  // Finds whether the entry's object is on this line, and where its bytes for it are.
+  proc look() {
+    let high: u8 = object(command[6] == 1 ? 0x70 : 0x80, entry);
+    let first: u9 = cat(high[7], object(command[6] == 1 ? 0x50 : 0x60, entry));
+    let n: u4 = high[3:0];
+    let down: u9 = command[5] == 1 ? (v - first) >> 1 : v - first;
+    let shape: u8 = object(0x20, n);
+    let width: u5 = shape[4:0];
+    if v >= first && down < zext(object(0x30, n), 9) && width != 0 {
+      let where: u8 = object(0x10, n);
+      let start: u14 = cat(where[4:3] == 0, where[4:0], object(0, n));
+      at = start + zext(down, 14) * (shape[7] == 1 ? 14'd1 : zext(width, 14));
+      color = cat(shape[6:5], where[5], where[6], where[7]);
+      one_byte = shape[7];
+      left = width;
+      dot = zext(object(0x40, n), 11) << command[0];
+      fetches = 1;
+    } else {
+      next();
+    }
+  }
+  proc next() {
+    fetches = 0;
+    if entry == 15 { draws = 0; }
+    entry = entry + 1;
+  }
+  proc draw(byte: u8) {
+    let row: u16 = zext(v - 21, 16) * 193;
+    for n: u5 in 0..16 {
+      let x: u11 = dot + zext(n, 11);
+      let bit: u4 = command[0] == 1 ? n[4:1] : n[3:0];
+      if bit < 8 && x < 193 {
+        picture[row + zext(x, 16)] = rgb(((byte >> (7 - bit))[0] == 1 ? color : background) ^ modifier);
+      }
+    }
+    dot = dot + (command[0] == 1 ? 16 : 8);
+    if one_byte == 0 { at = at + 1; }
+    left = left - 1;
+    if left == 0 { next(); }
+  }
+
+  comb {
+    let wanted: u9 = cat(command[7], line_wanted);
+    interrupt = command[3] == 1 && command[1] == 0 && v == wanted && h < 4;
+    output = command[4];
+    blank = h >= 227 || h < 34;
+    frame = h == 0 && v == 0;
+    place = at;
+    dout = a < 0x90 ? ram[a] : a == 0xF8 ? kept_dot : a == 0xF9 ? kept_line[7:0]
+      : a == 0xFA ? cat(6'b100000, v[8], kept_line[8]) : a == 0xFB ? v[7:0] : 0xFF;
+  }
+
+  tick {
+    if interrupt == 1 && h == 0 { kept_line = v; }
+    if stop == 1 && command[1] == 1 { kept_line = v; kept_dot = h; }
+
+    if h == 0 {
+      draws = command[2] == 1 && v >= 21;
+      entry = 0;
+      fetches = 0;
+      if v >= 21 {
+        let row: u16 = zext(v - 21, 16) * 193;
+        let c: u24 = command[2] == 1 ? rgb(background) : 0;
+        for x: u8 in 0..193 { picture[row + zext(x, 16)] = c; }
+      }
+    } else if draws == 1 {
+      // A shape in the chip's own addresses has its bytes from there.
+      if fetches == 1 { draw(at[12:10] == 2 ? (at[7:0] < 0x90 ? ram[at[7:0]] : 0xFF) : data); } else { look(); }
+    }
+    if h == 231 { h = 0; v = v == 261 ? 0 : v + 1; } else { h = h + 1; }
+
+    if wr == 1 {
+      if a < 0x90 { ram[a] = din; }
+      match a {
+        0xF0 => { line_wanted = din; }
+        0xF2 => { modifier = din[4:0]; }
+        0xF5 => { background = din[4:0]; }
+        0xF7 => { command = din; }
+        _ => {}
+      }
+    }
+  }
+}
+
+// The computer. One tick is a dot of the picture; the F8's clock of 2 MHz has 11 in 20 of them.
+//
+// - Memory, of which 14 bits of the address count: 0x0000-0x07FF the first ROM and 0x2000-0x27FF the second; 0x0800-0x0BFF the picture
+//   chip, again after each 256 bytes, and 0x0C00-0x0FFF the RAM, both again 0x2000 higher; 0x1000-0x1FFF the cartridge, which repeats
+//   if it is smaller. With CARTRIDGE_RAM = 1 it has 1 KiB of RAM too, twice from 0x3800 on. Where nothing answers a read gives 0.
+// - Port 0 chooses among the keyboard's columns 0 to 7 by a 1 each, and so do the picture chip's output, by a 0, for column 8. Port 1
+//   reads the four keys of the chosen ones, and with them the joysticks' buttons.
+// - Joysticks: while bit 7 of port 1 is 0, each beginning of the beam's way back starts a timer (a 555), unless it runs. It
+//   lasts as long as the resistor of the axis says that port 0 chooses, the four sticks' x and y from bit 0 on: 47 dots and
+//   12 for each of 99 steps. As it ends, the picture chip keeps the place of the beam. (MAME starts the timer anew in every line,
+//   so that the longer times never end.)
+// - Sound: a rise of bit 4 of port 1 puts bits 1 and 0 of port 0 out as one of four levels.
+//
+// Assumed, since no source at hand says: the levels of the colours, and that a stick held one way is at the end of its way. Not
+// described: the cycles that the picture chip and the memory make the processor wait, the expander with the cassette and the
+// modem, and the cartridges of the APL/S language and for Timeshare, which need it.
+component videobrain(CARTRIDGE_RAM: u1 = 0) {
+  in keys: u36;        // 1 held: the columns 0 to 8, four keys each
+  in stick1: u5;       // up, down, left, right, the button
+  in stick2: u5;
+  in stick3: u5;
+  in stick4: u5;
+  in master: u1;       // the key MASTER CONTROL, which resets the processor
+
+  reg phase: u5;
+  wire phi: u1;
+  inst cpu: f3850 clock phi;
+  inst smi: f3853 clock phi;
+  inst uv: uv201;
+  mem rom1: u8[2048];
+  mem rom2: u8[2048];
+  mem ram: u8[1024];
+  mem cartridge: u8[4096];
+  mem cartridge_ram: u8[1024];
+  reg cartridge_size: u13;   // the cartridge's bytes, which the host sets
+  reg timer: u12;            // the dots until the 555 ends
+  reg blank_seen: u1 = 1;
+  reg click_seen: u1;
+  reg level: u2;
+  reg part: u6;
+
+  wire bus: u8;
+  wire sample: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 40000000, seconds = 11);
+  host video screen(memory = uv.picture, width = 193, height = 241, frame = uv.frame, pixel_shape = [27, 16]);
+  host audio speaker(samples = 40000000, seconds = 704, strobe = sample, channels = [sound]);
+  host media rom1(memory = rom1);
+  host media rom2(memory = rom2);
+  host media cartridge(memory = cartridge, length = cartridge_size, optional = 1);
+  host keyboard typing(input = keys, chars = VIDEOBRAIN_KEYMAP);
+  host places keyboard(input = keys, usages = VIDEOBRAIN_PLACES);
+  host pad stick1(input = stick1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Button"]);
+  host pad stick2(input = stick2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Button"]);
+  host pad stick3(input = stick3, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Button"]);
+  host pad stick4(input = stick4, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Button"]);
+  host pad console(input = master, buttons = [0], labels = ["Master control"]);
+
+  fn is_chip(a: u14) -> u1 { return a[12:10] == 2; }
+  fn is_ram(a: u14) -> u1 { return a[12:10] == 3; }
+  fn is_cartridge_ram(a: u14) -> u1 { return CARTRIDGE_RAM == 1 && a[13:11] == 7; }
+  // Every byte but the picture chip's.
+  fn peek(a: u14) -> u8 {
+    if is_ram(a) == 1 { return ram[a[9:0]]; }
+    if is_cartridge_ram(a) == 1 { return cartridge_ram[a[9:0]]; }
+    if a[13:12] == 1 { return cartridge_size == 0 ? 0 : cartridge[a[11:0] & (cartridge_size - 1)[11:0]]; }
+    if a[12:11] != 0 { return 0; }
+    return a[13] == 0 ? rom1[a[10:0]] : rom2[a[10:0]];
+  }
+
+  fn column(n: u4) -> u4 { return (keys >> (zext(n, 6) * 4))[3:0]; }
+  fn row() -> u4 {
+    var held: u4 = cat(stick4[4], stick3[4], stick2[4], stick1[4]);
+    for n: u4 in 0..8 { if (cpu.port0 >> n)[0] == 1 { held = held | column(n); } }
+    return uv.output == 1 ? held : held | column(8);
+  }
+  fn axis(less: u1, more: u1) -> u7 { return less == more ? 50 : less == 1 ? 0 : 99; }
+  fn chosen() -> u7 {
+    let p: u8 = cpu.port0;
+    return (p[0] == 1 ? axis(stick1[2], stick1[3]) : 7'd0) | (p[1] == 1 ? axis(stick1[0], stick1[1]) : 7'd0)
+      | (p[2] == 1 ? axis(stick2[2], stick2[3]) : 7'd0) | (p[3] == 1 ? axis(stick2[0], stick2[1]) : 7'd0)
+      | (p[4] == 1 ? axis(stick3[2], stick3[3]) : 7'd0) | (p[5] == 1 ? axis(stick3[0], stick3[1]) : 7'd0)
+      | (p[6] == 1 ? axis(stick4[2], stick4[3]) : 7'd0) | (p[7] == 1 ? axis(stick4[0], stick4[1]) : 7'd0);
+  }
+
+  comb {
+    phi = phase < 11;
+    bus = (cpu.drives == 1 ? cpu.dout : 0xFF) & (smi.drives == 1 ? smi.dout : 0xFF);
+    cpu.bus = bus;
+    cpu.irq = smi.irq;
+    cpu.reset = master;
+    cpu.pins0 = 0xFF;
+    cpu.pins1 = cat(4'd15, ~row());
+
+    let a: u14 = smi.address[13:0];
+    smi.romc = cpu.romc;
+    smi.ends = cpu.ends;
+    smi.bus = bus;
+    smi.answers = 1;
+    smi.din = is_chip(a) == 1 ? uv.dout : peek(a);
+    smi.external = uv.interrupt;
+    smi.first = 1;
+
+    uv.a = a[7:0];
+    uv.wr = phi == 1 && smi.wr == 1 && is_chip(a) == 1;
+    uv.din = bus;
+    uv.data = peek(uv.place);
+    uv.stop = timer == 1;
+
+    sample = part == 0;
+    sound = zext(level, 16) * 8192;
+  }
+
+  tick {
+    phase = phase >= 9 ? phase - 9 : phase + 11;
+    part = part + 1;
+
+    if timer != 0 { timer = timer - 1; }
+    else if uv.blank == 1 && blank_seen == 0 && cpu.port1[7] == 0 { timer = 47 + zext(chosen(), 12) * 12; }
+    blank_seen = uv.blank;
+    if cpu.port1[4] == 1 && click_seen == 0 { level = cpu.port0[1:0]; }
+    click_seen = cpu.port1[4];
+
+    let a: u14 = smi.address[13:0];
+    if phi == 1 && smi.wr == 1 {
+      if is_ram(a) == 1 { ram[a[9:0]] = bus; }
+      else if is_cartridge_ram(a) == 1 { cartridge_ram[a[9:0]] = bus; }
+    }
+  }
+}
+
+// The character of each key, column by column. SHIFT, which the ROM turns on and off with each press, ERASE, the space bar, and ALARM, CLOCK,
+// COLOR and TEXT are the fourth keys of the columns 2 to 8.
+const VIDEOBRAIN_KEYMAP: u8[36] = [
+  "iop;", "ukl", 39, "yjm", 0, "thn", 8, "rgb ", "efv", 0, "wdc", 0, "qsx", 0, "az?", 0,
+];
+// The place of each key on a PC keyboard, as USB HID usages: the VideoBrain's keys where a PC keyboard has keys of the same name or use
+// (TEXT, COLOR, CLOCK and ALARM at F1 to F4).
+const VIDEOBRAIN_PLACES: u8[36] = [
+  0x0C, 0x12, 0x13, 0x33, 0x18, 0x0E, 0x0F, 0x34, 0x1C, 0x0D, 0x10, 0xE1, 0x17, 0x0B, 0x11, 0x2A, 0x15, 0x0A, 0x05, 0x2C,
+  0x08, 0x09, 0x19, 0x3D, 0x1A, 0x07, 0x06, 0x3C, 0x14, 0x16, 0x1B, 0x3B, 0x04, 0x1D, 0x38, 0x3A,
+];
