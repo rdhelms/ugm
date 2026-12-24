@@ -1,0 +1,155 @@
+// The Milton Bradley Microvision (1979): a display of 16 x 16 dots with its driver, 12 buttons, a knob and a sounder. The
+// processor is in each cartridge: here a TMS1100 with 2 KiB of ROM (machines/tms1000), which all sold cartridges have,
+// but for some of the first ones, with an Intel 8021, which are not described.
+//
+// Cartridges differ in more than their ROM: CLOCK is the processor's, in kHz, set by a resistor; PLA is the table that
+// gives O0 to O3 (0: A with its bits reversed, 1: A); KNOB is 1 if the cartridge has the knob's circuit; and BUTTONS has a 1 for
+// each button that the cartridge's window leaves free, 4 for each of R8, R9 and R10, bit 0 the one at K1.
+//
+// O0 to O3 go to the display driver, whose latch pulse is R6 and whose clock is R7. R8, R9 and R10 each choose a column
+// of buttons, the right one first, which K1 to K8 read from the bottom up. R2 charges a capacitor through the knob's
+// resistor, until K8 rises. The sounder is between R1 and R0.
+//
+// Source: MAME's microvsn.cpp and hlcd0488.cpp (BSD-3-Clause; see about.json derivedFrom). Assumed, as there: the time
+// that the capacitor takes, from 0.5 to 2 milliseconds. Assumed here: the liquid crystal's colours, and that a dot
+// is fully dark when it is driven for a 32nd of the time, of which every 60th of a second counts for a quarter and those
+// before it for the rest.
+component microvision(CLOCK: u32 = 500, PLA: u1 = 0, KNOB: u1 = 1, BUTTONS: u12 = 0xFFF) {
+  in pad: u16;        // 1: held; the buttons 1 to 12
+  in knob: u7;        // by the pointer's place across the picture
+  in beside: u7;      // its place down the picture, which nothing reads
+
+  inst cpu: tms1000(MODEL = 1);
+  inst display: hlcd0488;
+
+  mem cartridge: u8[2048];
+  mem driven: u16[256];         // clocks of the processor / 6 that each dot was driven in this frame
+  mem levels: u16[256];          // 32 times `driven`, over some frames
+  mem picture: u24[16384];      // each dot 8 x 8, with a gap
+
+  // A frame's end, and its picture after it.
+  const FRAME: u32 = CLOCK * 1000 / 360;   // ticks
+  reg passed: u12;
+  reg since: u12;               // ticks since the display changed, in this frame
+  reg rows: u16;
+  reg columns: u16;
+  reg drawing: u10 = 512;       // 32 dots of the picture at a time
+  reg done: u1;
+  reg waited: u24;              // since R2 rose, in thousandths of a clock of a microsecond
+  reg odd: u1;
+
+  wire frame: u1;
+  wire sound: u16;
+  wire strobe: u1;
+
+  host clock main(ticks = CLOCK * 500, seconds = 3);
+  host video screen(memory = picture, width = 128, height = 128, frame = frame);
+  host audio sounder(samples = CLOCK * 250, seconds = 3, strobe = strobe, channels = [sound]);
+  host media cartridge(memory = cartridge);
+  host pointer knob(video = screen, x = knob, y = beside);
+  host pad buttons(input = pad, buttons = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    labels = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]);
+
+  fn keys(r: u16, charged: u1) -> u4 {
+    let held: u12 = cat(pad[0], pad[3], pad[6], pad[9], pad[1], pad[4], pad[7], pad[10], pad[2], pad[5], pad[8], pad[11]) & BUTTONS;
+    return (r[8] == 1 ? held[3:0] : 0) | (r[9] == 1 ? held[7:4] : 0) | (r[10] == 1 ? held[11:8] : 0) | cat(charged, 3'd0);
+  }
+
+  comb {
+    frame = done;
+    strobe = odd;
+    sound = cpu.r[1:0] == 2 ? 8000 : (cpu.r[1:0] == 1 ? 0xE0C0 : 0);
+
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.rom = cartridge[cpu.address];
+    cpu.micro = tms1100_micro(cpu.rom);
+    // 0.5 milliseconds, and 1.5 more over the 128 places of the knob.
+    cpu.k = keys(cpu.r, KNOB == 1 && cpu.r[2] == 1 && zext(waited, 32) * 6 > (500 + ((zext(knob, 32) * 3023) >> 8)) * CLOCK);
+
+    display.data = PLA == 1 ? cpu.o[3:0] : cat(cpu.o[0], cpu.o[1], cpu.o[2], cpu.o[3]);
+    display.latch_pulse = cpu.r[6];
+    display.clock_in = cpu.r[7];
+  }
+
+  proc draw_dots() {
+    for k: u5 in 0..32 {
+      let at: u14 = cat(drawing[8:0], k);
+      let level: u32 = zext(levels[cat(at[13:10], at[6:3])], 32);
+      let shade: u8 = level >= FRAME ? 255 : ((level * (65536 / FRAME)) >> 8)[7:0];
+      let gap: u1 = at[2:0] == 7 || at[9:7] == 7;
+      picture[at] = gap == 1 ? 0xB7BFA9 : mixed(shade);
+    }
+  }
+  fn mixed(shade: u8) -> u24 {
+    let light: u16 = zext(~shade, 16);
+    return cat((0x24 + ((light * 148) >> 8))[7:0], (0x28 + ((light * 152) >> 8))[7:0], (0x2C + ((light * 126) >> 8))[7:0]);
+  }
+
+  tick {
+    odd = ~odd;
+    waited = cpu.r[2] == 0 ? 0 : (waited[23] == 1 ? waited : waited + 1000);
+
+    // What the display was showing until now.
+    passed = passed + 1;
+    since = since + 1;
+    done = drawing == 511;
+    if drawing < 512 {
+      draw_dots();
+      drawing = drawing + 1;
+    }
+    let ends: u1 = zext(passed, 32) == FRAME;
+    if ends == 1 || rows != display.rows || columns != display.columns {
+      for y: u5 in 0..16 {
+        for x: u5 in 0..16 {
+          let at: u8 = cat(y[3:0], x[3:0]);
+          let time: u16 = driven[at] + (((rows >> (15 - y)) & (columns >> (15 - x)))[0] == 1 ? zext(since, 16) : 0);
+          driven[at] = ends == 1 ? 0 : time;
+          if ends == 1 {
+            let target: u16 = time << 5;
+            levels[at] = target > levels[at] ? levels[at] + ((target - levels[at]) >> 2) : levels[at] - ((levels[at] - target + 3) >> 2);
+          }
+        }
+      }
+      since = 0;
+      rows = display.rows;
+      columns = display.columns;
+      if ends == 1 {
+        passed = 0;
+        drawing = 0;
+      }
+    }
+  }
+}
+
+// Hughes' HLCD0488, which drives a liquid crystal of 16 x 16 dots: 8 latches of 4 bits take `data` in turn while clock_in is 0,
+// and all go to the pins at once while latch_pulse and clock_in are 1. The latches 0 to 3 are 16 rows, 4 to 7 16 columns,
+// each from the highest bit; a dot is dark where both are 1.
+component hlcd0488 {
+  in data: u4;
+  in latch_pulse: u1;
+  in clock_in: u1;
+  out rows: u16;
+  out columns: u16;
+
+  reg latches: u32;
+  reg held: u32;
+  reg place: u3;
+  reg last_clock: u1;
+
+  comb {
+    rows = held[31:16];
+    columns = held[15:0];
+  }
+
+  tick {
+    if latch_pulse == 1 { place = 0; }
+    if clock_in == 0 {
+      let shift: u5 = cat(~place, 2'd0);
+      latches = (latches & ~(32'd15 << shift)) | (zext(data, 32) << shift);
+    }
+    if clock_in == 1 && last_clock == 0 && latch_pulse == 0 { place = place + 1; }
+    if clock_in == 1 && latch_pulse == 1 { held = latches; }
+    last_clock = clock_in;
+  }
+}

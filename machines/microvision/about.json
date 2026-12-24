@@ -1,0 +1,43 @@
+{
+  "machine": "microvision",
+  "name": "Milton Bradley Microvision",
+  "summary": "An American handheld console of 1979, the first with cartridges: a display of 16 x 16 dots, 12 buttons and a knob. The processor is in each cartridge. It needs no file besides the game's.",
+  "games": [],
+  "parts": {
+    "microvision": {
+      "name": "Milton Bradley Microvision",
+      "about": "The console with a cartridge that has a TMS1100.",
+      "members": {
+        "cpu": "Cartridge's processor (TMS1100)",
+        "display": "Display driver (Hughes HLCD0488)",
+        "cartridge": "Cartridge ROM",
+        "driven": "Time that each dot was driven",
+        "levels": "Darkness of each dot",
+        "picture": "Picture"
+      }
+    },
+    "hlcd0488": {
+      "name": "Hughes HLCD0488",
+      "about": "The driver of a liquid crystal of 16 x 16 dots.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's Microvision (microvsn.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/miltonbradley/microvsn.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's HLCD0488 (hlcd0488.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/hlcd0488.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol, hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

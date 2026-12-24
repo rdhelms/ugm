@@ -1,0 +1,18 @@
+// The TMS1000 or TMS1100 for its check (checks/tms1000-mame.ts): with the usual table for its adder, or one from outside.
+component tms1000_bench(MODEL: u1 = 0) {
+  in reset: u1;
+  in rom: u8;
+  in k: u4;
+  in usual: u1;
+  in table: u16;
+
+  inst cpu: tms1000(MODEL = MODEL);
+
+  comb {
+    cpu.clock_enable = 1;
+    cpu.reset = reset;
+    cpu.rom = rom;
+    cpu.k = k;
+    cpu.micro = usual == 1 ? tms1100_micro(rom) : table;
+  }
+}

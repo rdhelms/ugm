@@ -5,6 +5,7 @@
 // save states or debugger: what registers a device's state with those does nothing.
 #pragma once
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -109,6 +110,8 @@ struct address_map {
   address_map &operator()(offs_t, offs_t) { return *this; }
   address_map &rom() { return *this; }
   address_map &ram() { return *this; }
+  address_map &mirror(offs_t) { return *this; }
+  address_map &noprw() { return *this; }
   address_map &share(const char *) { return *this; }
   address_map &view(memory_view &) { return *this; }
 };
@@ -170,6 +173,7 @@ template <typename R, typename... A> struct devcb<R(A...)> {
   R otherwise{};
   template <typename... T> devcb(device_t &, T... d) : otherwise(R(d)...) {}
   devcb &bind() { return *this; }
+  bool isunset() const { return !f; }
   R operator()(A... a) { return f ? f(a...) : otherwise; }
 };
 template <typename... A> struct devcb<void(A...)> {
@@ -187,6 +191,7 @@ struct devcb_read_line : devcb<int()> {
   using devcb<int()>::devcb;
 };
 using devcb_write16 = devcb<void(u16)>;
+using devcb_write32 = devcb<void(u32)>;
 template <typename R> struct devcb_read : devcb<R(offs_t)> {
   template <size_t Count> using array = devcb_array<devcb_read, Count>;
   using devcb<R(offs_t)>::devcb;
@@ -207,6 +212,7 @@ template <typename F> struct device_delegate : std::function<F> {
 using clock_update_delegate = device_delegate<void(u32)>;
 using devcb_read8 = devcb_read<u8>;
 using devcb_read16 = devcb_read<u16>;
+using devcb_read32 = devcb_read<u32>;
 
 struct device_state_entry {
   int m_index;
@@ -238,6 +244,7 @@ public:
   virtual void device_post_load() {}
   virtual void device_stop() {}
   virtual void device_config_complete() {}
+  virtual void device_add_mconfig(machine_config &) {}
   template <typename... T> emu_timer *timer_alloc(T &&...) { static emu_timer t; return &t; }
   u32 clock() const { return m_clock; }
 
@@ -345,4 +352,17 @@ public:
   Class *operator->() const { return m_device; }
 private:
   Class *m_device = nullptr;
+};
+
+// A device or a region of ROM that a device may have, here none.
+template <typename Class> struct optional_device {
+  optional_device(device_t &, const char *) {}
+  bool operator==(std::nullptr_t) const { return true; }
+  Class *operator->() const { return nullptr; }
+};
+struct optional_memory_region {
+  optional_memory_region(device_t &, const char *) {}
+  bool operator==(std::nullptr_t) const { return true; }
+  const optional_memory_region *operator->() const { return this; }
+  u16 &as_u16() const { static u16 none; return none; }
 };

@@ -83,6 +83,8 @@ import { cop410DataSheet } from './cop410-data-sheet.ts';
 import { ucom87DataSheet } from './ucom87-data-sheet.ts';
 import { f8Guide } from './f8-guide.ts';
 import { sm8500Mame } from './sm8500-mame.ts';
+import { microvisionCard } from './microvision-test-card.ts';
+import { tms1000Mame } from './tms1000-mame.ts';
 import { epochTv1 } from './epoch-tv1.ts';
 import { wdc65c02SingleStep } from './wdc65c02-singlesteptests.ts';
 import { mikeyHandy, suzyHandy } from './lynx-handy.ts';
@@ -301,7 +303,7 @@ export const CHECKS: Check[] = [
   huc6280SingleStep,
   huc6280PsgMame,
   pcEngineAres, pcEngineCdAres, supergrafxAres,
-  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, cdp1802Manual, cop410DataSheet, ucom87DataSheet, f8Guide, sm8500Mame, epochTv1, neoGeoPocketAres,
+  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, cdp1802Manual, cop410DataSheet, ucom87DataSheet, f8Guide, sm8500Mame, tms1000Mame, microvisionCard, epochTv1, neoGeoPocketAres,
   wdc65c02SingleStep,
   suzyHandy,
   mikeyHandy,

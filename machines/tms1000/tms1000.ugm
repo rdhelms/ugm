@@ -1,0 +1,189 @@
+// Texas Instruments' TMS1000 and TMS1100 (1974 and 1977): 4-bit microcontrollers with 1 or 2 KiB of ROM and 64 or 128
+// digits of RAM. MODEL is 0 for the TMS1000 (and the TMS1200, which has more pins), and 1 for the TMS1100 (and the
+// TMS1300).
+//
+// One tick with clock_enable = 1 is an instruction, 6 clocks. `rom` is the byte at `address`, whose ROM is outside this
+// component. The pages of the ROM have 64 bytes, through which the program counter goes in the order of a shift register.
+//
+// Two tables of the chip were made to the customer's order, and are outside this component too. One gives for each opcode
+// (`rom`) what the adder does with it: `micro`, whose bits are named below, 0 for nothing. Few customers ordered another
+// than tms1100_micro. The other gives the levels of the pins O0 to O7 for the 5 bits of `o`: the status latch and A.
+//
+// Source: MAME's TMS1000 family (BSD-3-Clause; see about.json derivedFrom).
+component tms1000(MODEL: u1 = 0) {
+  in clock_enable: u1;
+  in reset: u1;
+  in rom: u8;
+  in micro: u16;
+  in k: u4;           // the pins K1, K2, K4 and K8, bit 0 K1
+  out address: u11;
+  out o: u5;
+  out r: u16;         // the pins R0 to R15, of which a chip has as many as its package
+
+  // What `micro` puts on the adder's two sides, N and P, and what it does with the sum.
+  const N_15: u16 = 0x0001;
+  const N_A: u16 = 0x0002;
+  const TO_A: u16 = 0x0004;
+  const TO_Y: u16 = 0x0008;
+  const STATUS_CARRY: u16 = 0x0010;   // status is the sum's carry
+  const PLUS_1: u16 = 0x0020;
+  const RAM_C: u16 = 0x0040;          // C, the operand, goes to the RAM
+  const N_C: u16 = 0x0080;
+  const P_C: u16 = 0x0100;
+  const N_RAM: u16 = 0x0200;
+  const P_RAM: u16 = 0x0400;
+  const N_NOT_A: u16 = 0x0800;
+  const STATUS_DIFFERS: u16 = 0x1000; // status is whether N and P differ
+  const RAM_A: u16 = 0x2000;
+  const LATCH: u16 = 0x4000;          // status goes to the status latch too
+  const P_Y: u16 = 0x8000;
+
+  mem ram: u4[64 + 64 * MODEL];
+  reg pc: u6;
+  reg page: u4 = 15;
+  reg page_buffer: u4 = 15;
+  reg chapter: u1;
+  reg chapter_buffer: u1;
+  reg called: u1;       // inside a subroutine
+  reg return_pc: u6;
+  reg return_chapter: u1;
+  reg a: u4;
+  reg x: u3;
+  reg y: u4;
+  reg status: u1 = 1;
+  reg status_latch: u1;
+  reg port_o: u5;
+  reg port_r: u16;
+
+  wire c: u4;
+
+  fn reversed(v: u4) -> u4 { return cat(v[0], v[1], v[2], v[3]); }
+  fn after(at: u6) -> u6 {
+    let low: u1 = at == 0x1F ? 1 : (at == 0x3F ? 0 : ~(at[5] ^ at[4]));
+    return cat(at[4:0], low);
+  }
+
+  comb {
+    address = cat(chapter, page, pc);
+    o = port_o;
+    r = port_r;
+    c = rom[7:3] == 1 ? k
+      : rom[7:4] == 3 ? ~(4'd1 << cat(rom[0], rom[1]))
+      : rom[7:3] == 0 || rom[7:6] == 1 ? reversed(rom[3:0]) : 0;
+  }
+
+  tick {
+    if reset == 1 {
+      pc = 0;
+      page = 15;
+      page_buffer = 15;
+      chapter = 0;
+      chapter_buffer = 0;
+      called = 0;
+      status = 1;
+      port_o = 0;
+      port_r = 0;
+    } else if clock_enable == 1 {
+      let taken: u1 = status;
+      let next: u6 = after(pc);
+      let place: u7 = cat(x, y);
+      let old_a: u4 = a;
+      let old_y: u4 = y;
+      let old_latch: u1 = status_latch;
+      let digit: u4 = ram[place];
+
+      let n: u4 = ((micro & N_15) != 0 ? 15 : 0) | ((micro & N_A) != 0 ? a : 0) | ((micro & N_NOT_A) != 0 ? ~a : 0)
+        | ((micro & N_C) != 0 ? c : 0) | ((micro & N_RAM) != 0 ? digit : 0);
+      let p: u4 = ((micro & P_C) != 0 ? c : 0) | ((micro & P_RAM) != 0 ? digit : 0) | ((micro & P_Y) != 0 ? y : 0);
+      let sum: u5 = zext(n, 5) + zext(p, 5) + ((micro & PLUS_1) != 0 ? 1 : 0);
+      status = ((micro & STATUS_CARRY) == 0 || sum[4] == 1) && ((micro & STATUS_DIFFERS) == 0 || n != p);
+      if (micro & LATCH) != 0 { status_latch = status; }
+      if (micro & TO_A) != 0 { a = sum[3:0]; }
+      if (micro & TO_Y) != 0 { y = sum[3:0]; }
+
+      var write: u1 = (micro & (RAM_C | RAM_A)) != 0;
+      var data: u4 = (micro & RAM_A) != 0 ? old_a : ((micro & RAM_C) != 0 ? c : digit);
+
+      pc = next;
+      if rom[7] == 1 {
+        if taken == 1 {
+          pc = rom[5:0];
+          let old_page: u4 = page;
+          if called == 0 { page = page_buffer; }
+          if rom[6] == 1 {                          // CALL
+            if called == 0 {
+              return_pc = next;
+              return_chapter = chapter;
+              called = 1;
+            }
+            page_buffer = old_page;
+          }
+          chapter = chapter_buffer;
+        }
+      } else if rom[7:4] == 1 {                     // LDP
+        page_buffer = reversed(rom[3:0]);
+      } else if rom[7:4] == 3 && rom[3] == 0 {      // SBIT, RBIT
+        write = 1;
+        data = rom[2] == 0 ? data | ~c : data & c;
+      } else {
+        if MODEL == 0 && rom == 0x00 { x = x ^ 3; }                         // COMX
+        if MODEL == 1 && rom == 0x09 { x = x ^ 4; }                         // COMX
+        if MODEL == 0 && rom == 0x0B { port_o = 0; }                        // CLO
+        if MODEL == 1 && rom == 0x0B { chapter_buffer = ~chapter_buffer; }  // COMC
+        if MODEL == 0 && rom[7:2] == 0x0F { x = cat(1'd0, rom[0], rom[1]); }    // LDX
+        if MODEL == 1 && rom[7:3] == 0x05 { x = cat(rom[0], rom[1], rom[2]); }  // LDX
+        if rom == 0x0A { port_o = cat(old_latch, old_a); }      // TDO
+        if (rom == 0x0C || rom == 0x0D) && place[6] == 0 {                  // RSTR, SETR
+          let one: u16 = 16'd1 << old_y;
+          port_r = rom[0] == 1 ? port_r | one : port_r & ~one;
+        }
+        if rom == 0x0F {                                                    // RETN
+          if called == 1 {
+            pc = return_pc;
+            chapter = return_chapter;
+            called = 0;
+          }
+          page = page_buffer;
+        }
+      }
+      if write == 1 { ram[place] = data; }
+    }
+  }
+}
+
+// What the TMS1100's adder does with each opcode, as nearly every customer ordered it.
+fn tms1100_micro(opcode: u8) -> u16 {
+  match opcode[7:4] {
+    0x4 => { return 0x0108; }                             // TCY
+    0x5 => { return 0x9080; }                             // YNEC
+    0x6 => { return 0x8068; }                             // TCMIY
+    0x7 => { return opcode == 0x7F ? 0x0134 : 0x0136; }   // CLA; AnAAC, IAC, DAN
+    _ => { }
+  }
+  match opcode {
+    0x00 => { return 0x1402; }    // MNEA
+    0x01 => { return 0x0C30; }    // ALEM
+    0x02 => { return 0xD002; }    // YNEA
+    0x03 => { return 0x2404; }    // XMA
+    0x04 => { return 0x8019; }    // DYN
+    0x05 => { return 0x8038; }    // IYC
+    0x06 => { return 0x0416; }    // AMAAC
+    0x07 => { return 0x0415; }    // DMAN
+    0x08 => { return 0x0104; }    // TKA
+    0x0E => { return 0x1100; }    // KNEZ
+    0x20 => { return 0x000A; }    // TAY
+    0x21 => { return 0x0404; }    // TMA
+    0x22 => { return 0x0408; }    // TMY
+    0x23 => { return 0x8004; }    // TYA
+    0x24 => { return 0xA019; }    // TAMDYN
+    0x25 => { return 0xA038; }    // TAMIYC
+    0x26 => { return 0x2004; }    // TAMZA
+    0x27 => { return 0x2000; }    // TAM
+    0x38 | 0x39 | 0x3A | 0x3B => { return 0x1580; }  // TBIT1
+    0x3C => { return 0x0C34; }    // SAMAN
+    0x3D => { return 0x0834; }    // CPAIZ
+    0x3E => { return 0x0434; }    // IMAC
+    0x3F => { return 0x1400; }    // MNEZ
+    _ => { return 0; }
+  }
+}

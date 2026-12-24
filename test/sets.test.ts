@@ -11,7 +11,7 @@ import { CONTROL, contentOf, controlOf, formatSets, holding, nearestSet, parseSe
 import { waysToPlay } from '../web/ways.ts';
 import { setupsOf } from '../web/build.ts';
 import { root } from './load.ts';
-import { boardSets, portsOf, readDriver } from './mame-sets.ts';
+import { boardSets, LISTS, listSets, portsOf, readDriver } from './mame-sets.ts';
 import { value } from './c-text.ts';
 
 const bytes = (n: number, seed: number) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + seed * 17 + (i >> 8) * seed) & 0xff);
@@ -97,6 +97,12 @@ for (const board of BOARDS) {
   });
 }
 
-test('every sets.json is that of a board', () => {
-  assert.deepEqual(readdirSync(join(root, 'machines')).filter((d) => existsSync(join(root, 'machines', d, 'sets.json'))), BOARDS.map((b) => b.machine).sort());
+for (const machine of Object.keys(LISTS)) {
+  test(`machines/${machine}/sets.json is what MAME's software list gives`, async () => {
+    assert.equal(readFileSync(join(root, 'machines', machine, 'sets.json'), 'utf8'), formatSets(await listSets(machine)), `run node test/mame-sets.ts ${machine}`);
+  });
+}
+
+test('every sets.json is that of a board or of a software list', () => {
+  assert.deepEqual(readdirSync(join(root, 'machines')).filter((d) => existsSync(join(root, 'machines', d, 'sets.json'))), [...BOARDS.map((b) => b.machine), ...Object.keys(LISTS)].sort());
 });
