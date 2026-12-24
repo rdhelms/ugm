@@ -94,7 +94,7 @@ component mcr(CPU: u2 = 1, ORIENTATION: u3 = 0) {
   inst turned3: cabinet_turns(wiring[i] = wiring[zext(i, 7) + 64]);
   inst axes: cabinet_axes(axes[i] = turns[i]);
 
-  reg along: u23 = 59;       // 60ths of a tick within the half; from 59 on, so that a half begins in the tick in which its start falls
+  reg along: u23 = 180;      // 60ths of a tick within the half; from 180 on, because the Z80 then takes the interrupt of a half as MAME's does, three ticks sooner
   reg second: u1;            // the second half
   reg starts: u1;
   reg pulses: u2;            // of the timer's inputs 2 and 3
