@@ -438,6 +438,7 @@ component agi(VOICES: u1 = 1) {
   // The objects.
   reg oi: u9;               // the object that a mode which goes object by object does next
   reg program: u1;          // the game, not the player, moves ego
+  reg k_dir: u8;            // the direction that the player's keys chose; used before version 2.4
   reg held_walk: u1;        // ego walks only while a direction key is held (hold.key)
   reg horizon: u8 = 36;
   reg pri_base: u8 = 48;    // the row at which priority 5 begins
@@ -1323,7 +1324,7 @@ component agi(VOICES: u1 = 1) {
       0x1C => { start_picture(v0, 0); }
       0x1D => { row = 0; pri_shown = 1; after(LOGIC); after(SHOW); after(PRIKEY); mode = SHOW; }
       0x21 => { animate(a0); }
-      0x22 => { for k: u9 in 0..256 { o_fl[k[7:0]] = o_fl[k[7:0]] & ~(ANIMATED | ONSCREEN); } stale = 1; }
+      0x22 => { for k: u9 in 0..256 { o_fl[k[7:0]] = o_fl[k[7:0]] & ~(ANIMATED | ONSCREEN); } stale = 1; after(LOGIC); render(); }
       0x23 => { draw_object(a0); }
       0x24 => { erase_object(a0); }
       0x25 => { o_x[a0] = a1; o_px[a0] = a1; o_y[a0] = a2; o_py[a0] = a2; }
@@ -1367,7 +1368,7 @@ component agi(VOICES: u1 = 1) {
       0x4B => { cycle_to_end(a0, 2, a1); }
       0x4C => { o_ct[a0] = v1; o_ctc[a0] = v1; }
       0x4D => { o_dir[a0] = 0; o_mot[a0] = 0; if a0 == 0 { vars[6] = 0; program = 1; } }
-      0x4E => { o_mot[a0] = 0; if a0 == 0 { vars[6] = 0; program = 0; } }
+      0x4E => { o_mot[a0] = 0; if a0 == 0 { vars[6] = 0; k_dir = 0; program = 0; } }
       0x4F => { o_step[a0] = v1; }
       0x50 => { o_st[a0] = v1; o_stc[a0] = v1; }
       0x51 => { move_object(a0, a1, a2, a3, a4); }
@@ -1509,16 +1510,27 @@ component agi(VOICES: u1 = 1) {
       return;
     }
     if kh == kt {
-      if program == 1 { vars[6] = o_dir[0]; } else { o_dir[0] = vars[6]; }
+      if program == 1 {
+        vars[6] = o_dir[0];
+      } else if ver < 0x2400 {
+        vars[6] = k_dir;
+      } else {
+        o_dir[0] = vars[6];
+      }
+      old_score = vars[3];
+      old_sound = flags[9];
       oi = 0;
-      mode = MOTION;
+      // Before version 2.4 the objects chose their directions after logic 0.
+      mode = ver < 0x2400 ? RUN : MOTION;
       return;
     }
     let k: u17 = kq[kh];
     kh = kh + 1;
     if k[16] == 1 {
-      if program == 0 {
-        let d: u8 = zext(k[3:0], 8);
+      let d: u8 = zext(k[3:0], 8);
+      if ver < 0x2400 {
+        k_dir = k_dir == d ? 0 : d;
+      } else if program == 0 {
         o_mot[0] = 0;
         vars[6] = vars[6] == d ? 0 : d;
       }
@@ -1623,7 +1635,7 @@ component agi(VOICES: u1 = 1) {
     if text == 0 {
       oi = 0;
       any = 0;
-      mode = CELS;
+      mode = ver < 0x2400 ? MOTION : CELS;
     }
     if news == 1 && st_on == 1 && text == 0 {
       after(mode);
@@ -1792,7 +1804,7 @@ component agi(VOICES: u1 = 1) {
     flags[flag] = 0;
     o_fl[n] = o_fl[n] | UPDATE;
     if n == 0 { program = 1; }
-    move_on(n);
+    if ver >= 0x2400 { move_on(n); }
   }
 
   // An object on its way to a place turns towards it; at the place it stops, and its flag is set.
@@ -1816,12 +1828,17 @@ component agi(VOICES: u1 = 1) {
   proc motion_step() {
     let n: u8 = oi[7:0];
     if oi >= nobj {
-      old_score = vars[3];
-      old_sound = flags[9];
-      mode = RUN;
+      if ver >= 0x2400 {
+        oi = 0;
+        mode = RUN;
+      } else {
+        mode = CELS;
+      }
       return;
     }
-    if (o_fl[n] & LIVE) == LIVE && o_stc[n] == 1 {
+    // Before version 2.4 an object chose its direction and its loop in every cycle, not only before a step, and
+    // its cel went on before the next object chose.
+    if (o_fl[n] & LIVE) == LIVE && (o_stc[n] == 1 || ver < 0x2400) {
       match o_mot[n] {
         1 => { wander(n); }
         2 => { follow(n); }
@@ -1843,6 +1860,7 @@ component agi(VOICES: u1 = 1) {
       } else {
         o_fl[n] = o_fl[n] & ~BLOCKED;
       }
+      if ver < 0x2400 { cel_on(n); }
     }
     oi = oi + 1;
   }
@@ -1938,21 +1956,29 @@ component agi(VOICES: u1 = 1) {
       }
       return;
     }
-    if (o_fl[n] & LIVE) == LIVE {
-      any = 1;
-      if (o_fl[n] & FIXLOOP) == 0 && o_stc[n] == 1 && o_dir[n] < 9 {
-        let l: u3 = o_nl[n] == 2 || o_nl[n] == 3 ? LOOPS23[o_dir[n][3:0]] : o_nl[n] == 4 || (o_nl[n] > 4 && ver >= 0x3000) ? LOOPS4[o_dir[n][3:0]] : 4;
-        if l != 4 && zext(l, 8) != o_loop[n] { set_loop(n, zext(l, 8)); }
-      }
-      if (o_fl[n] & CYCLING) != 0 && o_ctc[n] != 0 {
-        o_ctc[n] = o_ctc[n] - 1;
-        if o_ctc[n] == 0 {
-          next_cel(n);
-          o_ctc[n] = o_ct[n];
-        }
+    if (o_fl[n] & LIVE) == LIVE { cel_on(n); }
+    oi = oi + 1;
+  }
+
+  // One object's loop and cel for this cycle.
+  proc cel_on(n: u8) {
+    any = 1;
+    if o_stc[n] == 1 || ver < 0x2400 { face(n); }
+    if (o_fl[n] & CYCLING) != 0 && o_ctc[n] != 0 {
+      o_ctc[n] = o_ctc[n] - 1;
+      if o_ctc[n] == 0 {
+        next_cel(n);
+        o_ctc[n] = o_ct[n];
       }
     }
-    oi = oi + 1;
+  }
+
+  // The loop that shows the direction.
+  proc face(n: u8) {
+    if (o_fl[n] & FIXLOOP) == 0 && o_dir[n] < 9 {
+      let l: u3 = o_nl[n] == 2 || o_nl[n] == 3 ? LOOPS23[o_dir[n][3:0]] : o_nl[n] == 4 ? LOOPS4[o_dir[n][3:0]] : 4;
+      if l != 4 && zext(l, 8) != o_loop[n] { set_loop(n, zext(l, 8)); }
+    }
   }
 
   proc next_cel(n: u8) {
@@ -2740,7 +2766,7 @@ component agi(VOICES: u1 = 1) {
     o_by[n] = o_y[n];
     o_bw[n] = o_w[n];
     o_bh[n] = o_h[n];
-    if o_stc[n] == o_st[n] {
+    if o_stc[n] == o_st[n] || ver < 0x2400 {
       if o_x[n] == o_px[n] && o_y[n] == o_py[n] {
         o_fl[n] = o_fl[n] | STUCK;
       } else {
