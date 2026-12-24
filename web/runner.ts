@@ -26,6 +26,7 @@ import { movesOf, reasonsOf, type Edge, type Why } from '../src/reason.ts';
 import { interpreter } from '../src/interpret.ts';
 import { turnTicksOf } from './together.ts';
 import { Painter } from './painter.ts';
+import { Tuner } from './tuner.ts';
 
 const scope = self as unknown as {
   postMessage(message: FromRunner, options?: { transfer: Transferable[] }): void;
@@ -1234,6 +1235,22 @@ const painter = new Painter({
   patch: (m) => patch(m),
 });
 
+// ----- changing notes ----------------------------------------------------------------------------------------------
+
+const tuner = new Tuner({
+  send: (m) => send(m),
+  paused: () => (running || stepping || holding ? null : session),
+  moment() {
+    if (rewindBudget === 0) throw new Error('Going back is turned off, and the notes are found by going back.');
+    halt();
+    checkSave();
+    status();
+    return { session: session!, rewind: rewinder(), tier: tier ?? interpreter };
+  },
+  targetIn: (path) => targetIn(path),
+  patch: (m) => patch(m),
+});
+
 // Goes back to a tick, and pauses there, with the picture that the machine then showed last.
 function go(to: number): void {
   pause();
@@ -1393,6 +1410,14 @@ async function handle(m: ToRunner): Promise<void> {
         return painter.undab(m.id);
       case 'paint-keep':
         return void painter.keep(m.id).catch((err: Error) => send({ t: 'paint-failed', id: m.id, why: err.message }));
+      case 'listen':
+        notTogether();
+        return void tuner.start(m);
+      case 'listen-near':
+        return tuner.near(m);
+      case 'tune':
+      case 'tune-keep':
+        return void (m.t === 'tune' ? tuner.tune(m) : tuner.keep(m)).catch((err: Error) => send({ t: 'listen-failed', id: m.id, why: err.message }));
       case 'texts':
         return texts(m.id, m.place, m.holding);
       case 'go':

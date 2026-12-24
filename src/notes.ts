@@ -27,7 +27,7 @@ export type Note = { at: number; ticks: number; pitch: number; field: Field; val
 
 const BEAT = 60; // the parts of a second in which time is looked at: most games go on with their music once in each
 const LEAD = 6; // for how many seconds before it is read what says a note is looked at, to tell it from what is read often
-const MOST = 3; // how often it may have been read in that time
+const MOST = 12; // how often it may have been read in that time
 const APART = 3; // in how many beats without a reading of it another one begins
 const SOON = 3; // within how many beats of being read a note is heard
 const LONG = 9; // for how many beats a note is listened to
@@ -45,7 +45,9 @@ const TWICE = 0.25; // how far from 2 the ratio of two bits' changes may be
 const BYTE = 8;
 const TRIED = 6; // how many bits of a byte are tried
 const NEAR = 48; // elements this near one that says a note are looked at first
-const FAR = 2 ** 40; // more than there are elements to look at
+const FAR = 2 ** 30; // more than there are elements to look at in one beat
+const LAST = 2 ** 20; // more than there are beats
+const ROW = 24; // so many elements side by side, read in one beat, are a long row
 const SMALL = 256; // a memory of at most so many elements is looked at to tell voices apart
 const SAME_VOICE = 0.4;
 
@@ -97,6 +99,9 @@ const hertz = (pitch: number): number => 440 * 2 ** ((pitch - 69) / 12);
 export const fieldValue = (element: bigint, f: Field): number => Number((element >> BigInt(f.low)) & ((1n << BigInt(f.bits)) - 1n));
 export const withField = (element: bigint, f: Field, value: number): bigint => element ^ (BigInt(fieldValue(element, f) ^ value) << BigInt(f.low));
 
+// Elements that the machine reads in one beat, in order, after so many times before.
+type Piece = { b: number; often: number; order: 'near' | 'usual' | 'last'; keys: number[] };
+
 export class Notes {
   readonly from: number;
   readonly to: number;
@@ -105,12 +110,14 @@ export class Notes {
   runs = 0;
   private readonly design: Design;
   private readonly rewind: Rewind;
-  private readonly past: Past;
+  private past: Past;
+  private readonly tier: Tier;
+  private aside: Past | null = null; // another machine, for what is asked while notes are looked for
   private readonly beat: number;
   private readonly ear: Ear;
   private readonly written: Set<number>;
   private readonly others = new Set<number>(); // the elements known to say no note
-  private readonly found: number[] = []; // those known to say one
+  private pieces: Piece[] = []; // what is still to be looked at
   private readonly voices: Set<number>[] = []; // what each voice's notes change in the machine
   private readonly small: number[];
 
@@ -121,6 +128,7 @@ export class Notes {
     this.beat = ticksIn(this.design, BEAT);
     this.from = Math.max(from, rewind.earliest);
     this.to = to;
+    this.tier = tier;
     this.past = new Past(rewind, captureBefore(rewind, this.from), tier);
     this.ear = new Ear(this.design);
     this.written = writtenMemories(this.design);
@@ -131,44 +139,57 @@ export class Notes {
   *find(): Generator<number> {
     const count = Math.max(1, Math.ceil((this.to - this.from) / this.beat));
     const reads = yield* this.reads(count);
-    const parts = reads.flatMap((of, often) => of.flatMap((keys, b) => (keys.length > 0 ? [{ b, keys, often }] : [])));
-    const all = parts.reduce((n, x) => n + x.keys.length, 0);
-    let left = all;
-    const work = (piece: number): number => 0.1 + 0.9 * (1 - (left - piece) / all);
-    while (left > 0) {
-      const next = this.next(parts);
-      if (!next) break;
+    let left = 0;
+    reads.forEach((of, often) => of.forEach((keys, b) => {
+      const rows = inRows(keys);
+      const last = (k: number): boolean => this.written.has(cellOf(k).slot) || rows.has(k);
+      this.piece(b, often, 'usual', keys.filter((k) => !last(k)));
+      this.piece(b, often, 'last', keys.filter(last));
+      left += keys.length;
+    }));
+    const all = left;
+    for (let next = this.next(); next; next = this.next()) {
       const { b, keys } = next;
-      yield* this.look(b, keys, (part) => work(part * keys.length));
-      left = parts.reduce((n, x) => n + x.keys.length, 0);
-      yield work(0);
+      const open = keys.filter((k) => !this.others.has(k));
+      const done = (part: number): number => 0.1 + 0.9 * (1 - (left - part * keys.length) / all);
+      if (open.length > 0) yield* this.look(b, open, done);
+      yield done(1);
+      left -= keys.length;
     }
   }
 
-  // Takes what is to be looked at next out of the parts: elements of one beat, near the focus if there is one. First those near an element that is known to
-  // say a note, since a tune's notes are kept together. Then those of the beat that has the fewest which were read the
-  // least before (much that is new in one beat is a new part of the program or of the picture), and last what the machine
-  // itself has written, which came from elsewhere.
-  private next(parts: { b: number; keys: number[]; often: number }[]): { b: number; keys: number[] } | null {
-    for (const x of parts) x.keys = x.keys.filter((k) => !this.others.has(k));
-    const near = (k: number): boolean => this.found.some((f) => Math.abs(f - k) <= NEAR);
-    const own = (k: number): boolean => this.written.has(cellOf(k).slot);
-    let best: { x: (typeof parts)[number]; keys: number[]; cost: number } | null = null;
-    for (const x of parts) {
-      for (const [k, of] of [near, (k: number) => !own(k), () => true].entries()) {
-        const keys = x.keys.filter(of);
-        if (keys.length === 0) continue;
-        const away = this.focus === null ? 0 : Math.floor(Math.abs(x.b - (this.focus - this.from) / this.beat + SOON / 2) / SOON);
-        const cost = keys.length * (1 + x.often) + (3 * away + k) * FAR;
-        if (!best || cost < best.cost) best = { x, keys, cost };
-        break;
-      }
+  private piece(b: number, often: number, order: Piece['order'], keys: number[]): void {
+    if (keys.length > 0) this.pieces.push({ b, often, order, keys });
+  }
+
+  // Takes what is to be looked at next out of the pieces, near the focus if there is one. First what lies near an element
+  // that is known to say a note, since a tune's notes are kept together. Then the elements of the beat that has the fewest
+  // which were read the least before: much that is new in one beat is a new part of the program or of the picture. Last
+  // what the machine itself has written, which came from elsewhere, and long rows of elements, such as recorded sounds and
+  // pictures.
+  private next(): Piece | null {
+    const cost = ({ b, keys, often, order }: Piece): number => {
+      const away = this.focus === null ? 0 : Math.floor(Math.abs(b - (this.focus - this.from) / this.beat + SOON / 2) / SOON);
+      return keys.length * (1 + often) + (order === 'near' ? 2 * away : order === 'usual' ? 2 * away + 1 : LAST + away) * FAR;
+    };
+    let best = -1;
+    let least = Infinity;
+    this.pieces.forEach((x, i) => {
+      const n = cost(x);
+      if (n < least) [best, least] = [i, n];
+    });
+    return best < 0 ? null : this.pieces.splice(best, 1)[0];
+  }
+
+  // An element says a note: those near it are looked at before others.
+  private found(key: number): void {
+    for (const x of this.pieces.filter((y) => y.order !== 'near')) {
+      const near = x.keys.filter((k) => Math.abs(k - key) <= NEAR);
+      if (near.length === 0) continue;
+      x.keys = x.keys.filter((k) => Math.abs(k - key) > NEAR);
+      this.piece(x.b, x.often, 'near', near);
     }
-    if (!best) return null;
-    const { x, keys } = best;
-    const taken = new Set(keys);
-    x.keys = x.keys.filter((k) => !taken.has(k));
-    return { b: x.b, keys: keys.sort((a, b) => a - b) };
+    this.pieces = this.pieces.filter((x) => x.keys.length > 0);
   }
 
   // The elements of memories that the machine reads in each beat of the stretch and hardly before, by how often before.
@@ -196,6 +217,7 @@ export class Notes {
     }
     const out = Array.from({ length: MOST + 1 }, () => Array.from({ length: count }, (): number[] => []));
     for (const [key, { times }] of seen) times.forEach((t, i) => { if (i <= MOST && t >= lead) out[i][t - lead].push(key); });
+    for (const of of out) for (const keys of of) keys.sort((a, b) => a - b);
     return out;
   }
 
@@ -299,6 +321,10 @@ export class Notes {
 
   // ----- changing notes -----
 
+  private other(): Past {
+    return (this.aside ??= new Past(this.rewind, captureBefore(this.rewind, this.from), this.tier));
+  }
+
   // What a note's field holds for the pitch nearest to `pitch` that it can say, and that pitch.
   valueFor(note: Note, pitch: number): { value: number; pitch: number } {
     const { step, value, field } = note;
@@ -320,6 +346,8 @@ export class Notes {
     });
     if (ways[0].value === ways[1].value) return ways[0];
     // Which of the two it is, the machine tells.
+    const looking = this.past;
+    this.past = this.other();
     const mark = this.begin(Math.round((note.at - this.from) / this.beat));
     const plain = this.hear(mark, [], LONG).heard().map((x) => spectrumOf(x, SETTLED));
     const near = ways.map(({ value: v, pitch: to }) => {
@@ -329,26 +357,33 @@ export class Notes {
         return come.clear > 0 ? come.at(hertz(to)) / come.clear : 0;
       }));
     });
+    this.past = looking;
     return ways[near[1] > near[0] ? 1 : 0];
   }
 
-  // Has the machine play the stretch, with other numbers in some notes' fields; gives the part that is done after each piece.
-  *play(changes: readonly { note: Note; value: number }[]): Generator<number, Heard[]> {
-    const { past, ear, beat, from, to } = this;
-    past.moveTo(captureBefore(this.rewind, from));
-    past.runTo(from);
+  // Has the machine play the stretch, or a part of it, with other numbers in some notes' fields; gives the part that is done
+  // after each piece.
+  *play(changes: readonly { note: Note; value: number }[], from = this.from, to = this.to): Generator<number, Heard[]> {
+    const { beat } = this;
+    const past = this.other();
+    const ear = new Ear(this.design);
     // What the machine writes itself is changed when the note begins, as it is not there before.
-    const open = changes.map((c) => ({ ...c, at: this.written.has(cellOf(c.note.field.key).slot) ? c.note.at : from })).sort((a, b) => a.at - b.at);
-    const held = changes.map(({ note }) => cellOf(note.field.key)).filter((c) => !this.written.has(c.slot)).map((cell) => ({ cell, was: read(past.machine, cell) }));
-    ear.begin();
-    for (let t = from; t < to; t = Math.min(to, t + beat)) {
-      while (open.length > 0 && open[0].at <= t) {
+    const own = (x: Note): boolean => this.written.has(cellOf(x.field.key).slot);
+    const open = changes.map((c) => ({ ...c, at: own(c.note) ? c.note.at : 0 })).sort((a, b) => a.at - b.at);
+    const start = Math.max(this.rewind.earliest, Math.min(from, ...changes.filter((c) => own(c.note)).map((c) => c.note.at)));
+    past.moveTo(captureBefore(this.rewind, start));
+    past.runTo(start);
+    const held = changes.filter((c) => !own(c.note)).map(({ note }) => cellOf(note.field.key)).map((cell) => ({ cell, was: read(past.machine, cell) }));
+    while (past.tick < to) {
+      while (open.length > 0 && open[0].at <= past.tick) {
         const { note: { field }, value } = open.shift()!;
         const cell = cellOf(field.key);
         put(past.machine, cell, withField(read(past.machine, cell), field, value));
       }
-      ear.listen(past, Math.min(to, t + beat));
-      yield (t - from) / (to - from);
+      const next = Math.min(past.tick + beat, past.tick < from ? from : to, open[0]?.at ?? Infinity);
+      if (past.tick < from) past.runTo(next);
+      else ear.listen(past, next);
+      yield (past.tick - start) / (to - start);
     }
     // Content that was changed is as it was again.
     for (const { cell, was } of held) put(past.machine, cell, was);
@@ -407,7 +442,7 @@ export class Notes {
     });
     if (best < 0) best = this.voices.push(changes) - 1;
     note.voice = best;
-    this.found.push(note.field.key);
+    this.found(note.field.key);
     // What says one note may be found twice: the note's number, and what a table that many notes share holds for it.
     const same = this.notes.findIndex((n) => n.voice === best && n.at === note.at && Math.abs(n.pitch - note.pitch) < 0.5);
     if (same < 0) this.notes.push(note);
@@ -416,6 +451,16 @@ export class Notes {
     const own = this.notes.filter((n) => n.voice === best).sort((a, b) => a.at - b.at);
     own.forEach((n, i) => { n.ticks = (own[i + 1]?.at ?? this.to) - n.at; });
   }
+}
+
+// Those of some elements, given in order, that lie in long rows of them.
+function inRows(keys: readonly number[]): Set<number> {
+  const out = new Set<number>();
+  for (let i = 0, j = 0; i < keys.length; i = j) {
+    for (j = i + 1; j < keys.length && keys[j] === keys[j - 1] + 1;) j++;
+    if (j - i >= ROW) for (let k = i; k < j; k++) out.add(keys[k]);
+  }
+  return out;
 }
 
 const alikeness = (a: ReadonlySet<number>, b: ReadonlySet<number>): number => {

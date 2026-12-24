@@ -1,8 +1,8 @@
 // "What changed it?" on the Play page: what last changed a number of the running game, as src/cause.ts finds it in the
 // worker, from which the person can go on to what changed the things that it was computed from; the changes of one byte
 // that would have stopped it; which other numbers decided that it came just then, and the changes of one byte that move
-// such a condition; and the bytes of the game that the person has changed, here, as words (words.ts) or in a picture (paint.ts), which
-// are part of their mod.
+// such a condition; and the bytes of the game that the person has changed, here, as words (words.ts), in a picture
+// (paint.ts) or in music (tune.ts), which are part of their mod.
 
 import { el, make } from './dom.ts';
 import { numberOf, type Named } from './rules.ts';
@@ -12,7 +12,7 @@ import { conditionOf, edgesOf, type Edge } from '../src/condition.ts';
 import type { Edit, Mod } from '../src/mod.ts';
 
 type Told = Extract<FromRunner, { t: 'cause' | 'stops' | 'why' | 'moves' | 'patched' }>;
-// A byte of the game's content that the person changed, and what it is now; and the text or the picture that it is a part of,
+// A byte of the game's content that the person changed, and what it is now; and the text, the picture or the music that it is a part of,
 // if they changed it as one.
 type Patch = { target: string; offset: number; value: number; text: Changed | null };
 // A question asked: of what, by the name that the person sees, and its answer when it has come.
@@ -293,8 +293,9 @@ export class Causes {
       back.onclick = () => this.putBack(all);
       const picture = p.text && 'picture' in p.text ? p.text : null;
       const text = p.text && 'now' in p.text ? p.text : null;
-      const now = picture ? 'a picture' : text ? `“${text.now}”` : all.slice(0, 8).map((x) => hex(x.value)).join(' ') + (all.length > 8 ? ' …' : '');
-      const what = picture ? `${picture.painted} ${picture.painted === 1 ? 'pixel' : 'pixels'} painted, from column ${picture.picture.x} and row ${picture.picture.y} on` : text ? `was “${text.was}”` : `${all.length > 1 ? `${all.length} bytes from ` : ''}${contentName(p)}`;
+      const notes = p.text && 'notes' in p.text ? p.text.notes : null;
+      const now = picture ? 'a picture' : notes !== null ? 'music' : text ? `“${text.now}”` : all.slice(0, 8).map((x) => hex(x.value)).join(' ') + (all.length > 8 ? ' …' : '');
+      const what = picture ? `${picture.painted} ${picture.painted === 1 ? 'pixel' : 'pixels'} painted, from column ${picture.picture.x} and row ${picture.picture.y} on` : notes !== null ? `${notes} ${notes === 1 ? 'note' : 'notes'}` : text ? `was “${text.was}”` : `${all.length > 1 ? `${all.length} bytes from ` : ''}${contentName(p)}`;
       return make('li', { dataset: { patch: String(p.offset) } }, make('span', { className: 'state-tick' }, now), make('span', { className: 'state-meta', title: what }, what), make('span', { className: 'state-actions' }, back));
     }));
   }

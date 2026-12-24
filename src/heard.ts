@@ -71,6 +71,10 @@ export class Ear {
 export const alikeHeard = (a: readonly Heard[], b: readonly Heard[]): boolean =>
   a.every((x, k) => x.channels.every((c, i) => c.length === b[k].channels[i].length && c.every((v, j) => v === b[k].channels[i][j])));
 
+// Its samples between -1 and 1.
+export const levels = (d: Design, x: readonly Heard[]): Heard[] =>
+  x.map((o, k) => ({ rate: o.rate, channels: o.channels.map((c, i) => c.map((v) => v / 2 ** (d.signals[d.host.audio[k].channels[i]].width - 1))) }));
+
 // ----- pitch -----
 
 // The Fourier transform, in place, of as many numbers as a power of two.
@@ -197,4 +201,31 @@ export class Repeats {
 export function changeOf(before: Spectrum, after: Spectrum): { come: Spectrum; gone: Spectrum } {
   const part = (sign: number): Spectrum => ({ ...before, power: before.power.map((v, i) => Math.max(0, sign * (after.power[i] - v))) });
   return { come: part(1), gone: part(-1) };
+}
+
+const SILENT = 1e-7; // the power of a semitone below which nobody hears it: a wave between -0.001 and 0.001
+// A picture of a sound: of each of `columns` equal parts of its time, how much it has of each semitone from `lowest` on
+// (0 to 255, 60 dB from the first to the last; all 0 when it is silent), column by column. The sounds are given as `levels` gives them.
+export function pictureOf(sounds: readonly Heard[], columns: number, lowest: number, semitones: number): Uint8Array {
+  const power = new Float64Array(columns * semitones);
+  // Low semitones lie close together, and are told apart only over a longer time.
+  for (const [seconds, first, last] of [[0.25, 0, Math.max(0, 60 - lowest)], [0.07, Math.max(0, 60 - lowest), semitones]] as const) {
+    for (const x of sounds) for (let c = 0; c < columns; c++) {
+      const all = x.channels[0].length;
+      const half = Math.round((seconds * x.rate) / 2);
+      const middle = Math.round(((c + 0.5) / columns) * all);
+      const part = { rate: x.rate, channels: x.channels.map((v) => v.subarray(Math.max(0, middle - half), Math.min(all, middle + half))) };
+      if (part.channels[0].length < 16) continue;
+      const s = spectrumOf(part, 0);
+      const places = s.power.length / s.rate;
+      for (let p = first; p < last; p++) {
+        const hz = (n: number): number => 440 * 2 ** ((lowest + p + n - 69) / 12);
+        let most = 0;
+        for (let i = Math.round(hz(-0.5) * places); i <= Math.min(s.power.length / 2, Math.round(hz(0.5) * places)); i++) most = Math.max(most, s.power[i]);
+        power[c * semitones + p] += most / s.length ** 2;
+      }
+    }
+  }
+  const most = power.reduce((a, b) => Math.max(a, b), 0);
+  return Uint8Array.from(power, (v) => (v > 0 && most > SILENT ? Math.max(0, Math.round(255 * (1 + Math.log10(v / most) / 6))) : 0));
 }

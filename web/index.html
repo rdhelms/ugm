@@ -197,7 +197,23 @@
       </div>
     </details>
 
-    <!-- The person's changes, made through lenses, in pictures, to single bytes and words, or as rules, as mods (src/mod.ts). -->
+    <!-- Changing the notes that the running game has just played (web/tune.ts, web/tuner.ts). -->
+    <details id="tune-panel" class="panel">
+      <summary>Change the music</summary>
+      <p class="note">Give a tune another melody, or a jump another sound. Play until you hear something that you want to change, then listen to the last seconds again. UGM finds where the game keeps each note, and you hear at once how the game itself plays what you make of them.</p>
+      <p class="row"><button id="tune-listen" class="button small primary">Listen to the last seconds</button></p>
+      <p id="tune-said" class="note" aria-live="polite"></p>
+      <div id="tune-part" hidden>
+        <p id="tune-found" class="note"></p>
+        <canvas id="tune-roll" width="1" height="1" tabindex="0" role="application" aria-label="The notes, from left to right as they are played and from low to high. The left and right arrow keys choose a note, and the up and down arrow keys move it by a semitone." aria-describedby="tune-note"></canvas>
+        <p class="note">Press a note to choose it, or a moment at which none is shown yet to have that looked at first.</p>
+        <p id="tune-note" class="note" aria-live="polite"></p>
+        <p class="row"><button id="tune-earlier" class="button small" disabled>Note before</button> <button id="tune-later" class="button small" disabled>Note after</button> <button id="tune-up" class="button small" disabled>Higher</button> <button id="tune-down" class="button small" disabled>Lower</button> <button id="tune-back" class="button small" disabled>As it was</button></p>
+        <p class="row"><button id="tune-play" class="button small">Hear it</button> <button id="tune-keep" class="button small primary" disabled>Put it in the game</button></p>
+      </div>
+    </details>
+
+    <!-- The person's changes, made through lenses, in pictures, in music, to single bytes and words, or as rules, as mods (src/mod.ts). -->
     <details id="mod-tools" class="panel">
       <summary>Mods</summary>
       <p class="row">
