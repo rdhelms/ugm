@@ -15,6 +15,11 @@ component hop {
   inst input: pad;
   inst rules: hop_rules;
 
+  join video, input;
+  join video, rules;
+  join input, rules;
+  join audio, rules;
+
   host clock main(ticks = 1635480);  // 27258 ticks per frame, 60 frames per second
   host video screen(memory = video.fb, width = 160, height = 144, frame = video.frame);
   host audio speaker(samples = 24000, strobe = audio.strobe, channels = [audio.level]);
@@ -23,34 +28,9 @@ component hop {
 
   comb {
     input.held = buttons;
-    input.frame = video.frame;
-    rules.frame = video.frame;
     rules.held = buttons;
-    rules.pressed = input.pressed;
-
-    rules.cell = video.cell;
-    rules.pattern_addr = video.pattern_addr;
-    rules.sprite_index = video.sprite_index;
-    rules.color_index = video.color_index;
-    video.tile = rules.tile;
-    video.pattern = rules.pattern;
-    video.sprite = rules.sprite;
-    video.color = rules.color;
     video.scroll_x = 0;
     video.scroll_y = 0;
-
-    audio.wave0 = rules.wave0;
-    audio.step0 = rules.step0;
-    audio.volume0 = rules.volume0;
-    audio.wave1 = rules.wave1;
-    audio.step1 = rules.step1;
-    audio.volume1 = rules.volume1;
-    audio.wave2 = rules.wave2;
-    audio.step2 = rules.step2;
-    audio.volume2 = rules.volume2;
-    audio.wave3 = rules.wave3;
-    audio.step3 = rules.step3;
-    audio.volume3 = rules.volume3;
   }
 }
 

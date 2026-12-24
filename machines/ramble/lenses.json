@@ -1,0 +1,1056 @@
+{
+  "machine": "ramble",
+  "root": "ramble",
+  "content": {
+    "content": "content.bin"
+  },
+  "lenses": [
+    {
+      "name": "colours",
+      "target": {
+        "storage": "content"
+      },
+      "at": 0,
+      "view": {
+        "array": 32,
+        "stride": 24,
+        "of": {
+          "rgb": 8
+        }
+      }
+    },
+    {
+      "name": "pictures",
+      "target": {
+        "storage": "content"
+      },
+      "at": 768,
+      "indexes": "colours",
+      "view": {
+        "array": 64,
+        "stride": 2048,
+        "of": {
+          "array": 16,
+          "stride": 128,
+          "of": {
+            "array": 16,
+            "stride": 8,
+            "of": {
+              "uint": 8
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "what each picture is",
+      "target": {
+        "storage": "content"
+      },
+      "at": 132352,
+      "one_per": "pictures",
+      "view": {
+        "array": 64,
+        "stride": 8,
+        "of": {
+          "enum": {
+            "uint": 8
+          },
+          "names": {
+            "0": "scenery",
+            "1": "solid",
+            "2": "ledge",
+            "3": "ladder",
+            "4": "treasure",
+            "5": "heart",
+            "6": "key",
+            "7": "door",
+            "8": "spring",
+            "9": "hazard",
+            "10": "checkpoint",
+            "11": "gate",
+            "12": "start",
+            "13": "walker",
+            "14": "flyer",
+            "15": "hopper"
+          }
+        }
+      }
+    },
+    {
+      "name": "pictures shown in turn from each one",
+      "target": {
+        "storage": "content"
+      },
+      "at": 131840,
+      "one_per": "pictures",
+      "view": {
+        "array": 64,
+        "stride": 8,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "levels",
+      "target": {
+        "storage": "content"
+      },
+      "at": 132864,
+      "indexes": "pictures",
+      "view": {
+        "array": 8,
+        "stride": 15360,
+        "of": {
+          "array": 20,
+          "stride": 768,
+          "of": {
+            "array": 96,
+            "stride": 8,
+            "of": {
+              "uint": 8
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "what each level has",
+      "target": {
+        "storage": "content"
+      },
+      "at": 255744,
+      "view": {
+        "array": 8,
+        "stride": 224,
+        "of": {
+          "record": [
+            {
+              "name": "name",
+              "at": 64,
+              "of": {
+                "text": 20
+              }
+            },
+            {
+              "name": "tune",
+              "at": 8,
+              "of": {
+                "enum": {
+                  "uint": 8
+                },
+                "names": {
+                  "0": "none",
+                  "1": "tune 0",
+                  "2": "tune 1",
+                  "3": "tune 2",
+                  "4": "tune 3",
+                  "5": "tune 4",
+                  "6": "tune 5"
+                }
+              }
+            },
+            {
+              "name": "backdrop",
+              "at": 0,
+              "of": {
+                "enum": {
+                  "uint": 8
+                },
+                "names": {
+                  "0": "backdrop 0",
+                  "1": "backdrop 1",
+                  "2": "backdrop 2",
+                  "3": "backdrop 3"
+                }
+              }
+            },
+            {
+              "name": "sky at the top",
+              "at": 16,
+              "of": {
+                "rgb": 8
+              }
+            },
+            {
+              "name": "sky at the bottom",
+              "at": 40,
+              "of": {
+                "rgb": 8
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "backdrops",
+      "target": {
+        "storage": "content"
+      },
+      "at": 257536,
+      "indexes": "pictures",
+      "view": {
+        "array": 4,
+        "stride": 2304,
+        "of": {
+          "array": 12,
+          "stride": 192,
+          "of": {
+            "array": 24,
+            "stride": 8,
+            "of": {
+              "uint": 8
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "player and prizes",
+      "target": {
+        "storage": "content"
+      },
+      "at": 266944,
+      "indexes": "pictures",
+      "view": {
+        "record": [
+          {
+            "name": "standing",
+            "at": 0,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "running",
+            "at": 8,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "running, other foot",
+            "at": 16,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "in the air",
+            "at": 24,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "climbing",
+            "at": 32,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "puff of a creature",
+            "at": 40,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "heart",
+            "at": 48,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "treasure",
+            "at": 56,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "key",
+            "at": 64,
+            "of": {
+              "uint": 8
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "numbers",
+      "target": {
+        "storage": "content"
+      },
+      "at": 266752,
+      "view": {
+        "record": [
+          {
+            "name": "run speed",
+            "at": 0,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "run-up",
+            "at": 8,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "jump strength",
+            "at": 16,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "gravity",
+            "at": 24,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "fall limit",
+            "at": 32,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "climbing speed",
+            "at": 40,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "hearts",
+            "at": 48,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "bounce off a creature",
+            "at": 56,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "spring strength",
+            "at": 64,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "walker speed",
+            "at": 72,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "flyer speed",
+            "at": 80,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "flyer rise in pixels",
+            "at": 88,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "hopper jump strength",
+            "at": 96,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "hopper wait in frames",
+            "at": 104,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "frames of mercy after a hurt",
+            "at": 112,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "colour of text",
+            "at": 120,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "levels in the game",
+            "at": 128,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "tune of the title",
+            "at": 136,
+            "of": {
+              "enum": {
+                "uint": 8
+              },
+              "names": {
+                "0": "none",
+                "1": "tune 0",
+                "2": "tune 1",
+                "3": "tune 2",
+                "4": "tune 3",
+                "5": "tune 4",
+                "6": "tune 5"
+              }
+            }
+          },
+          {
+            "name": "tune of the end",
+            "at": 144,
+            "of": {
+              "enum": {
+                "uint": 8
+              },
+              "names": {
+                "0": "none",
+                "1": "tune 0",
+                "2": "tune 1",
+                "3": "tune 2",
+                "4": "tune 3",
+                "5": "tune 4",
+                "6": "tune 5"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "words",
+      "target": {
+        "storage": "content"
+      },
+      "at": 267040,
+      "view": {
+        "record": [
+          {
+            "name": "name",
+            "at": 0,
+            "of": {
+              "text": 40
+            }
+          },
+          {
+            "name": "how to start",
+            "at": 320,
+            "of": {
+              "text": 40
+            }
+          },
+          {
+            "name": "how to play",
+            "at": 640,
+            "of": {
+              "text": 40
+            }
+          },
+          {
+            "name": "at the gate",
+            "at": 960,
+            "of": {
+              "text": 40
+            }
+          },
+          {
+            "name": "at the end",
+            "at": 1280,
+            "of": {
+              "text": 40
+            }
+          },
+          {
+            "name": "before the treasures found",
+            "at": 1600,
+            "of": {
+              "text": 40
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "tunes",
+      "target": {
+        "storage": "content"
+      },
+      "at": 268960,
+      "view": {
+        "array": 6,
+        "stride": 2048,
+        "of": {
+          "array": 4,
+          "stride": 512,
+          "of": {
+            "array": 64,
+            "stride": 8,
+            "of": {
+              "note": {
+                "uint": 8
+              },
+              "above": 24
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "frames for each step of a tune",
+      "target": {
+        "storage": "content"
+      },
+      "at": 281248,
+      "one_per": "tunes",
+      "view": {
+        "array": 6,
+        "stride": 8,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "voices of the tunes",
+      "target": {
+        "storage": "content"
+      },
+      "at": 281296,
+      "view": {
+        "array": 4,
+        "stride": 24,
+        "of": {
+          "record": [
+            {
+              "name": "waveform",
+              "at": 0,
+              "of": {
+                "enum": {
+                  "uint": 8
+                },
+                "names": {
+                  "0": "square",
+                  "1": "triangle",
+                  "2": "sawtooth",
+                  "3": "noise"
+                }
+              }
+            },
+            {
+              "name": "loudness, 0 to 15",
+              "at": 8,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "frames to fade by one",
+              "at": 16,
+              "of": {
+                "uint": 8
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "sounds",
+      "target": {
+        "storage": "content"
+      },
+      "at": 281392,
+      "view": {
+        "record": [
+          {
+            "name": "jump",
+            "at": 0,
+            "of": {
+              "record": [
+                {
+                  "name": "waveform",
+                  "at": 0,
+                  "of": {
+                    "enum": {
+                      "uint": 8
+                    },
+                    "names": {
+                      "0": "square",
+                      "1": "triangle",
+                      "2": "sawtooth",
+                      "3": "noise"
+                    }
+                  }
+                },
+                {
+                  "name": "starts at",
+                  "at": 8,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "slides to",
+                  "at": 16,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "frames",
+                  "at": 24,
+                  "of": {
+                    "uint": 8
+                  }
+                },
+                {
+                  "name": "loudness, 0 to 15",
+                  "at": 32,
+                  "of": {
+                    "uint": 8
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "treasure",
+            "at": 40,
+            "of": {
+              "record": [
+                {
+                  "name": "waveform",
+                  "at": 0,
+                  "of": {
+                    "enum": {
+                      "uint": 8
+                    },
+                    "names": {
+                      "0": "square",
+                      "1": "triangle",
+                      "2": "sawtooth",
+                      "3": "noise"
+                    }
+                  }
+                },
+                {
+                  "name": "starts at",
+                  "at": 8,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "slides to",
+                  "at": 16,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "frames",
+                  "at": 24,
+                  "of": {
+                    "uint": 8
+                  }
+                },
+                {
+                  "name": "loudness, 0 to 15",
+                  "at": 32,
+                  "of": {
+                    "uint": 8
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "heart or key",
+            "at": 80,
+            "of": {
+              "record": [
+                {
+                  "name": "waveform",
+                  "at": 0,
+                  "of": {
+                    "enum": {
+                      "uint": 8
+                    },
+                    "names": {
+                      "0": "square",
+                      "1": "triangle",
+                      "2": "sawtooth",
+                      "3": "noise"
+                    }
+                  }
+                },
+                {
+                  "name": "starts at",
+                  "at": 8,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "slides to",
+                  "at": 16,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "frames",
+                  "at": 24,
+                  "of": {
+                    "uint": 8
+                  }
+                },
+                {
+                  "name": "loudness, 0 to 15",
+                  "at": 32,
+                  "of": {
+                    "uint": 8
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "door",
+            "at": 120,
+            "of": {
+              "record": [
+                {
+                  "name": "waveform",
+                  "at": 0,
+                  "of": {
+                    "enum": {
+                      "uint": 8
+                    },
+                    "names": {
+                      "0": "square",
+                      "1": "triangle",
+                      "2": "sawtooth",
+                      "3": "noise"
+                    }
+                  }
+                },
+                {
+                  "name": "starts at",
+                  "at": 8,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "slides to",
+                  "at": 16,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "frames",
+                  "at": 24,
+                  "of": {
+                    "uint": 8
+                  }
+                },
+                {
+                  "name": "loudness, 0 to 15",
+                  "at": 32,
+                  "of": {
+                    "uint": 8
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "spring",
+            "at": 160,
+            "of": {
+              "record": [
+                {
+                  "name": "waveform",
+                  "at": 0,
+                  "of": {
+                    "enum": {
+                      "uint": 8
+                    },
+                    "names": {
+                      "0": "square",
+                      "1": "triangle",
+                      "2": "sawtooth",
+                      "3": "noise"
+                    }
+                  }
+                },
+                {
+                  "name": "starts at",
+                  "at": 8,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "slides to",
+                  "at": 16,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "frames",
+                  "at": 24,
+                  "of": {
+                    "uint": 8
+                  }
+                },
+                {
+                  "name": "loudness, 0 to 15",
+                  "at": 32,
+                  "of": {
+                    "uint": 8
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "creature gone",
+            "at": 200,
+            "of": {
+              "record": [
+                {
+                  "name": "waveform",
+                  "at": 0,
+                  "of": {
+                    "enum": {
+                      "uint": 8
+                    },
+                    "names": {
+                      "0": "square",
+                      "1": "triangle",
+                      "2": "sawtooth",
+                      "3": "noise"
+                    }
+                  }
+                },
+                {
+                  "name": "starts at",
+                  "at": 8,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "slides to",
+                  "at": 16,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "frames",
+                  "at": 24,
+                  "of": {
+                    "uint": 8
+                  }
+                },
+                {
+                  "name": "loudness, 0 to 15",
+                  "at": 32,
+                  "of": {
+                    "uint": 8
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "hurt",
+            "at": 240,
+            "of": {
+              "record": [
+                {
+                  "name": "waveform",
+                  "at": 0,
+                  "of": {
+                    "enum": {
+                      "uint": 8
+                    },
+                    "names": {
+                      "0": "square",
+                      "1": "triangle",
+                      "2": "sawtooth",
+                      "3": "noise"
+                    }
+                  }
+                },
+                {
+                  "name": "starts at",
+                  "at": 8,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "slides to",
+                  "at": 16,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "frames",
+                  "at": 24,
+                  "of": {
+                    "uint": 8
+                  }
+                },
+                {
+                  "name": "loudness, 0 to 15",
+                  "at": 32,
+                  "of": {
+                    "uint": 8
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "checkpoint or gate",
+            "at": 280,
+            "of": {
+              "record": [
+                {
+                  "name": "waveform",
+                  "at": 0,
+                  "of": {
+                    "enum": {
+                      "uint": 8
+                    },
+                    "names": {
+                      "0": "square",
+                      "1": "triangle",
+                      "2": "sawtooth",
+                      "3": "noise"
+                    }
+                  }
+                },
+                {
+                  "name": "starts at",
+                  "at": 8,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "slides to",
+                  "at": 16,
+                  "of": {
+                    "note": {
+                      "uint": 8
+                    },
+                    "above": 24
+                  }
+                },
+                {
+                  "name": "frames",
+                  "at": 24,
+                  "of": {
+                    "uint": 8
+                  }
+                },
+                {
+                  "name": "loudness, 0 to 15",
+                  "at": 32,
+                  "of": {
+                    "uint": 8
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

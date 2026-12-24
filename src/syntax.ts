@@ -22,6 +22,10 @@
 //                                           holds. Its signals are settled in every tick. Instances whose clocks are
 //                                           slower than the root's tick, or not a whole fraction of it, are joined
 //                                           this way in one machine)
+//              | "join" IDENT "," IDENT ";"   (two instances of this component: each input of either that has the name of an
+//                                           output of the other is driven by that output, which has its width. The
+//                                           two have at least one such input. An input that is joined is driven
+//                                           nowhere else)
 //              | "comb" block | "tick" block | fn | proc | const
 //              | "host" IDENT IDENT "(" [ hostarg { "," hostarg } ] ")" ";"
 //   hostarg    = IDENT "=" ( expr | "[" hostitem { "," hostitem } "]" )
@@ -161,6 +165,7 @@ export type Member =
   | { k: 'mem'; pos: Pos; name: string; width: Width; size: Expr; init: { s: string; pos: Pos } | null }
   | { k: 'wire'; pos: Pos; name: string; width: Width }
   | { k: 'inst'; pos: Pos; name: string; component: string; args: Setting[]; clock: { name: string; pos: Pos } | null }
+  | { k: 'join'; pos: Pos; a: { name: string; pos: Pos }; b: { name: string; pos: Pos } }
   | { k: 'comb'; pos: Pos; body: Stmt[] }
   | { k: 'tick'; pos: Pos; body: Stmt[] }
   | FnDecl
@@ -599,6 +604,14 @@ class Parser {
       }
       this.expect(';');
       return { k: 'inst', pos, name, component, args, clock };
+    }
+    if (this.peek().s === 'join') {
+      this.ident();
+      const a = this.ident();
+      this.expect(',');
+      const b = this.ident();
+      this.expect(';');
+      return { k: 'join', pos, a: { name: a.s, pos: a.pos }, b: { name: b.s, pos: b.pos } };
     }
     if (this.accept('comb')) return { k: 'comb', pos, body: this.block() };
     if (this.accept('tick')) return { k: 'tick', pos, body: this.block() };

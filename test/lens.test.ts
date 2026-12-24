@@ -5,7 +5,7 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { applyMod, decode, elaborate, encode, fingerprint, fix, generate, MOD_FORMAT, parseLenses, placedBy, targetBytes, targetKey, valueAt, withValueAt, type Layout, type Lens, type Lenses, type Mod } from '../src/index.ts';
+import { applyMod, decode, elaborate, encode, encodePart, fingerprint, fix, generate, MOD_FORMAT, noteName, noteOf, parseLenses, placedBy, targetBytes, targetKey, valueAt, withValueAt, type Layout, type Lens, type Lenses, type Mod } from '../src/index.ts';
 import { inline, machineSources, root } from './load.ts';
 
 // xorshift32: the same inputs on every host.
@@ -134,6 +134,25 @@ test('text: a string of one byte per character, padded with spaces when shorter'
   assert.throws(() => encode(t, 'G\u20ac', word), /has no code from 0 to 255/);
   assert.throws(() => encode(t, 7, word), /is not text/);
   assert.deepEqual(decode(lensOn({ record: [{ name: 'a', at: 8, of: { text: 2 } }] }), word), { a: 'OP' });
+});
+
+test('note: a note by its name, counted from the one given, and a rest', () => {
+  const l = lensOn({ array: 4, stride: 8, of: { note: { uint: 8 }, above: 24 } });
+  const tune = Uint8Array.from([0, 1, 37, 95]);
+  assert.deepEqual(decode(l, tune), ['rest', 'C#1', 'C#4', 'B8']); // MIDI note 60 is C4
+  assert.deepEqual(encode(l, ['A4', 'rest', 'C1', 'C#4'].map((n) => (n === 'C1' ? 'D1' : n)), tune), Uint8Array.from([45, 0, 2, 37]));
+  assert.throws(() => encode(l, ['H4', 'rest', 'rest', 'rest'], tune), /H4/);
+  assert.throws(() => encode(l, ['C1', 'rest', 'rest', 'rest'], tune), /C1/); // the note given is written as a rest
+  for (let n = 0; n < 128; n++) assert.equal(noteOf(noteName(n)), n);
+});
+
+test('a part of a value is written as it is written with all the rest', () => {
+  const l = lensOn({ record: [{ name: 'a', at: 0, of: { uint: 4 } }, { name: 'b', at: 8, of: { array: 3, stride: 8, of: { uint: 8 } } }] });
+  for (const [part, value] of [[['a'], 7], [['b', 2], 99], [['b'], [1, 2, 3]]] as const) {
+    assert.deepEqual(encodePart(l, [...part], value as never, bytes), encode(l, withValueAt(decode(l, bytes), [...part], value as never), bytes));
+  }
+  assert.throws(() => encodePart(l, ['b', 3], 1, bytes));
+  assert.throws(() => encodePart(l, ['a'], 16, bytes), /16 is not a 4-bit number/);
 });
 
 test('encoding rejects values the lens cannot show', () => {

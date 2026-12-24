@@ -711,10 +711,10 @@ body.making #lens-panel { order: -1; }
 .lens-brush.pictured { padding: 0 8px 0 4px; }
 .lens-brush.pictured .lens-swatch { width: 22px; height: 22px; overflow: hidden; border-radius: 3px; }
 .lens-brush-label { font-family: var(--mono); font-size: 11.5px; }
-.lens-sheet { display: grid; gap: 12px; }
+.lens-sheet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .lens-thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
-.lens-thumb { display: inline-flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted); cursor: pointer; position: relative; }
-.lens-thumb .lens-picture { width: auto; height: 32px; }
+.lens-thumb { display: inline-flex; min-width: 30px; flex-direction: column; align-items: center; gap: 2px; padding: 4px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted); cursor: pointer; position: relative; }
+.lens-thumb .lens-picture { width: auto; height: 32px; max-width: 132px; object-fit: contain; }
 .lens-thumb[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); color: var(--accent); }
 .lens-thumb.changed::after { content: ""; position: absolute; right: 3px; top: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--fg); }
 .lens-thumb-label { font: 11px var(--mono); }
@@ -911,3 +911,16 @@ textarea { font: 14px/1.45 var(--sans); color: var(--fg); background: var(--surf
 /* A licence's text, in the panel of the works a description is derived from. */
 #derived .note { white-space: pre-line; }
 .licence-text { white-space: pre-wrap; font-size: 0.8em; max-height: 20em; overflow: auto; }
+/* The lens editors' larger pieces: a board (a level larger than the screen), a roll of notes, and a choice of pictures. */
+.lens-board-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+.lens-board-bar [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.lens-board-place { font: 12px var(--mono); }
+.lens-board-frame { overflow: auto; max-height: 70vh; border: 1px solid var(--line-strong); border-radius: 6px; }
+.lens-board-picture, .lens-roll-picture { display: block; max-width: none; touch-action: none; cursor: crosshair; image-rendering: pixelated; }
+.lens-board-picture.moving { touch-action: auto; cursor: grab; }
+.lens-roll-picture { touch-action: pan-y; }
+.lens-board-note { margin: 6px 0 0; }
+.lens-roll-frame { overflow: auto; max-height: 420px; border: 1px solid var(--line-strong); border-radius: 6px; }
+.lens-board .lens-palette { max-height: 132px; overflow-y: auto; }
+.lens-pick > summary { display: inline-flex; list-style: none; }
+.lens-pick > .lens-palette { margin: 8px 0 0; max-width: 620px; }

@@ -323,6 +323,27 @@ test('an instance with a clock ticks only in the ticks in which its clock is 1, 
   rejects('component c { reg n: u1; tick { n = 1; } } component t { inst a: c clock nothing; }', /clock "nothing" is not a u1 signal/);
 });
 
+test('join drives each input of either instance that has the name of an output of the other', () => {
+  const d = inline(`
+    component source { in back: u8; out a: u8; out b: u4; out same: u1; reg n: u8; comb { a = n + 1; b = 5; same = 1; } tick { n = back; } }
+    component sink { in a: u8; in b: u4; in c: u8; out back: u8; out same: u1; comb { back = a + zext(b, 8) + c; same = 0; } }
+    component t { out o: u8; inst x: source; inst y: sink; join x, y; comb { y.c = 10; o = y.back; } }`, 't');
+  const m = new Machine(d);
+  m.settle();
+  assert.equal(m.signal('o'), 16n);
+  m.step();
+  m.settle();
+  assert.equal(m.signal('o'), 32n, 'the source took what the sink gave back');
+  const parts = 'component source { out a: u8; comb { a = 1; } } component sink { in a: u8; in b: u8; } component wide { in a: u9; } component other { in q: u8; }';
+  rejects(`${parts} component t { inst x: source; join x, y; }`, /"y" is not an instance of this component/);
+  rejects(`${parts} component t { reg r: u8; inst x: source; join x, r; }`, /"r" is not an instance of this component/);
+  rejects(`${parts} component t { inst x: source; join x, x; }`, /an instance is not joined to itself/);
+  rejects(`${parts} component t { inst x: source; inst y: wide; join x, y; }`, /"y.a" is u9 but "x.a" is u8/);
+  rejects(`${parts} component t { inst x: source; inst y: other; join x, y; comb { y.q = 0; } }`, /no input of "x" or "y" has the name of an output of the other/);
+  rejects(`${parts} component t { inst x: source; inst y: sink; join x, y; comb { y.a = 0; y.b = 0; } }`, /y.a is already driven/);
+  rejects(`${parts} component t { inst x: source; inst y: sink; join x, y; }`, /y\.b/);
+});
+
 test('a component gives its memories and registers to its instances, which then hold them in place of their own', () => {
   const d = inline(`
     component writer {
@@ -403,6 +424,24 @@ test('a memory is given element by element at the indices that an expression of 
   m.setMemValue(m.memSlot('mirror.low'), 2, 5n);
   m.settle();
   assert.equal(m.signal('r'), 5n, 'element 6 of a memory given element i % 4 of a memory of 4');
+});
+
+test('elements given in a row are reached by adding where the first one is, with no table of places', () => {
+  const d = inline(`
+    component view { in at: u3; in v: u8; out q: u8; mem m: u8[5]; comb { q = m[at]; } tick { m[at] = v; } }
+    component t { in at: u3; in v: u8; out q: u8; mem big: u8[12]; inst x: view(m[i] = big[zext(i, 4) + 6]); comb { x.at = at; x.v = v; q = x.q; } }`, 't');
+  assert.equal(d.tables.length, 0);
+  const m = new Machine(d);
+  const big = m.memSlot('big');
+  for (let i = 0; i < 12; i++) m.setMemValue(big, i, BigInt(100 + i));
+  for (let at = 0; at < 8; at++) {
+    m.setInput('at', BigInt(at));
+    m.setInput('v', BigInt(at));
+    m.settle();
+    assert.equal(m.signal('q'), at < 5 ? BigInt(106 + at) : 0n);
+    m.step();
+  }
+  assert.deepEqual(Array.from({ length: 12 }, (_, i) => Number(m.memValue(big, i))), [100, 101, 102, 103, 104, 105, 0, 1, 2, 3, 4, 111]);
 });
 
 test('elaboration rejects state given that does not fit, or that is given wrongly', () => {

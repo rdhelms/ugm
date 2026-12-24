@@ -14,7 +14,7 @@ import type { HostInfo, Recording, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
 import { claimsUrl, labelsFor, type About, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
-import { decode, encode, fix, placedBy, targetKey, withValueAt, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
+import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
 import { chooseRoot, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Setup, type Setups } from './setup.ts';
@@ -1555,7 +1555,9 @@ const slug = (name: string): string => name.trim().replace(/[^A-Za-z0-9._-]+/g, 
 
 function openWork(w: Work): void {
   work = w;
-  workFile = 0;
+  // The file that describes the game's root is the one to start reading.
+  const described = new RegExp(`^component\\s+${/^\w*/.exec(w.root ?? '')![0]}\\b`, 'm');
+  workFile = Math.max(0, w.root === null ? 0 : w.files.findIndex((f) => described.test(f.text)));
   el('make-start').hidden = true;
   el('make-work').hidden = false;
   el('make-panel').classList.add('wide');
@@ -1999,7 +2001,7 @@ function renderLens(): void {
   const set = (path: Path, v: Value) => {
     const c = shown.get(key)!;
     try {
-      const next = encode(lens, withValueAt(decode(lens, c), path, v), c);
+      const next = encodePart(lens, path, v, c);
       el('lens-error').hidden = true;
       rememberLens(lens.name, key, live, c, next);
       putLens(key, live, next);
