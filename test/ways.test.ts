@@ -15,6 +15,7 @@ import { NESTEST, NESTEST_SHA256 } from '../checks/mos6502-nestest.ts';
 import { psxExe } from '../checks/playstation-ps1-tests.ts';
 import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
 import { testCard as pcEngineCard } from '../checks/pc-engine-ares.ts';
+import { testCard as wonderswanCard, testCardColor as wonderswanColorCard } from '../checks/wonderswan-ares.ts';
 import { build, RUNS, testCard as snesCard } from '../checks/snes-ares.ts';
 import { testDisk as amigaDisk } from '../checks/amiga-test-disk.ts';
 import { testDisk as c64Disk } from '../checks/c1541-load.ts';
@@ -56,6 +57,8 @@ describe('the machine for a file', () => {
       ['game.md', filled(131072, { 0x100: ascii('SEGA') }), 'genesis'],
       ['game.bin', filled(131072, { 0x100: ascii(' SEGA') }), 'genesis'],
       ['card.pce', pcEngineCard(), 'pc-engine'],
+      ['card.ws', wonderswanCard(), 'wonderswan'],
+      ['card.wsc', wonderswanColorCard(), 'wonderswan'],
       ['card.neo', neoGeoCard(), 'neo-geo'],
       ['card.sfc', snesCard(), 'snes'],
       ['disk.adf', amigaDisk(), 'amiga500'],

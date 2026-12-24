@@ -1,0 +1,67 @@
+{
+  "machine": "wonderswan",
+  "name": "WonderSwan and WonderSwan Color",
+  "summary": "Bandai's handheld consoles of 1999 and 2000, played level or upright. UGM describes both with a cartridge: the V30MZ with the display, the sound generator, the timers, interrupts and DMA of the same chip, the RAM, the console's EEPROM, and cartridges of up to 16 MiB with RAM, an EEPROM or a clock. The cable between two consoles, the SwanCrystal, and cartridges with a flash memory or the chip KARNAK are not described yet.",
+  "parts": {
+    "wonderswan": {
+      "name": "WonderSwan",
+      "about": "The console with its keys, its display and headphones, and the cartridge; the WonderSwan Color, where its parameter COLOR is 1.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "wonderswan_board": {
+      "name": "Board",
+      "about": "The processor, the display controller, the sound generator, the memories, the ports and the cartridge, each at its place in the processor's addresses.",
+      "members": {
+        "cpu": "V30MZ",
+        "video": "Display controller",
+        "sound": "Sound generator",
+        "eeprom": "The console's EEPROM",
+        "cartridge_eeprom": "The cartridge's EEPROM",
+        "clock_chip": "The cartridge's clock",
+        "ram": "RAM",
+        "rom": "Cartridge",
+        "sram": "The cartridge's RAM",
+        "boot": "Start-up ROM"
+      }
+    },
+    "ws_video": {
+      "name": "Display controller",
+      "about": "Draws two screens of tiles and up to 32 sprites on each line of 224 dots, one dot a clock, and holds the two timers.",
+      "members": {
+        "picture": "The picture"
+      }
+    },
+    "ws_sound": {
+      "name": "Sound generator",
+      "about": "Four channels that play waves of 32 samples, one of which can give noise and one sweep its pitch, and the Color's sound DMA and sampled voices."
+    },
+    "ws_eeprom": {
+      "name": "Serial EEPROM",
+      "about": "A memory of 16-bit words that keeps its content without power, behind five ports."
+    },
+    "ws_clock": {
+      "name": "Cartridge clock",
+      "about": "Seiko's S-3511A, which tells the date and the time."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's WonderSwan",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ws",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "ares's M93LCx6 serial EEPROM",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/eeprom/m93lcx6",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

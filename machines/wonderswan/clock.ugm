@@ -1,0 +1,195 @@
+// The clock of some WonderSwan cartridges (Seiko's S-3511A behind the cartridge's ports CA, its command and state, and
+// CB, its data). It starts at the person's local time, set to 24 hours a day.
+//
+// Derived from ares's WonderSwan (ISC; see about.json derivedFrom). Not described: a time that a program set, once the
+// console is switched off, and the alarms' interrupts.
+
+component ws_clock {
+  in there: u1;
+  in port: u8;
+  in value: u16;
+  in writes: u1;
+  in both: u1;
+  in reads: u1;
+  in now: u40;             // seconds from 1970
+  out low: u8;
+  out high: u8;
+
+  // Year, month, day, day of the week, hour (24 a day, or 12 and bit 7 for the afternoon), minute and second, in
+  // decimal digits; the state; and the alarm's hour and minute.
+  mem time: u8[7];
+  reg state: u8 = 0x40;
+  mem alarm: u8[2] = ALARM;
+  const ALARM: u8[2] = [0, 0x80];
+
+  reg started: u1;
+  reg part: u22;           // of the second, in clocks of 3 072 000 Hz
+  reg command: u4;
+  reg active: u1;
+  reg ready: u1;
+  reg index: u3;
+  reg data: u8 = 0xFF;
+
+  comb {
+    low = read(port);
+    high = read(port + 1);
+  }
+
+  fn read(p: u8) -> u8 {
+    if p == 0xCA { return cat(ready, 2'd0, active, command); }
+    if p == 0xCB { return there == 1 ? data : 0xFF; }
+    return 0;
+  }
+
+  fn digits(v: u7) -> u8 { return cat((v / 10)[3:0], (v % 10)[3:0]); }
+
+  // The date and time of `now`, by counting its days from 0000-03-01.
+  proc start() {
+    let days: u40 = now / 86400 + 719468;
+    let seconds: u40 = now % 86400;
+    let era_day: u40 = days % 146097;
+    let year: u40 = (era_day - era_day / 1460 + era_day / 36524 - era_day / 146096) / 365;
+    let day: u40 = era_day - (365 * year + year / 4 - year / 100);
+    let month: u40 = (5 * day + 2) / 153;
+    time[0] = digits(((year + (month >= 10 ? 1 : 0)) % 100)[6:0]);
+    time[1] = digits((month < 10 ? month + 3 : month - 9)[6:0]);
+    time[2] = digits((day - (153 * month + 2) / 5 + 1)[6:0]);
+    time[3] = ((now / 86400 + 4) % 7)[7:0];
+    time[4] = digits((seconds / 3600)[6:0]);
+    time[5] = digits((seconds / 60 % 60)[6:0]);
+    time[6] = digits((seconds % 60)[6:0]);
+  }
+
+  fn next(v: u8) -> u8 { return v[3:0] >= 9 ? cat(v[7:4] + 1, 4'd0) : v + 1; }
+
+  fn last_day() -> u8 {
+    match time[1] {
+      0x02 => { return time[0][1:0] + cat(time[0][4], 1'b0) == 0 ? 0x29 : 0x28; }
+      0x04 | 0x06 | 0x09 | 0x11 => { return 0x30; }
+      _ => { return 0x31; }
+    }
+  }
+
+  proc next_second() {
+    time[6] = next(time[6]);
+    if time[6] >= 0x60 {
+      time[6] = 0;
+      time[5] = next(time[5]);
+      if time[5] >= 0x60 {
+        time[5] = 0;
+        time[4] = next(time[4]);
+        if (time[4] & 0x7F) >= (state[6] == 1 ? 0x24 : 0x12) {
+          time[4] = state[6] == 1 ? 0 : cat(!time[4][7], 7'd0);
+          if state[6] == 1 || time[4][7] == 0 { next_day(); }
+        }
+      }
+    }
+  }
+
+  proc next_day() {
+    time[3] = time[3] >= 6 ? 0 : time[3] + 1;
+    let last: u8 = last_day();
+    time[2] = next(time[2]);
+    if time[2] > last {
+      time[2] = 1;
+      time[1] = next(time[1]);
+      if time[1] > 0x12 {
+        time[1] = 1;
+        time[0] = next(time[0]);
+      }
+    }
+  }
+
+  // Commands, by bits 3-1: 0 resets, 1 the state, 2 the date and time, 3 the time, 4 the alarm; bit 0 is 1 to read.
+  proc fetch() {
+    data = 0;
+    match command[3:1] {
+      1 => {
+        data = state;
+        state[7] = 0;
+        active = 0;
+      }
+      2 | 3 => { data = time[command[1] == 1 ? index + 4 : index]; }
+      4 => { data = alarm[index[0]]; }
+      5 => { data = 0xFF; }
+      _ => { }
+    }
+    advance();
+  }
+
+  proc advance() {
+    index = index + 1;
+    match command[3:1] {
+      2 => { if index == 7 { active = 0; } }
+      3 => { if index == 3 { active = 0; } }
+      _ => { if index == 2 { active = 0; } }
+    }
+  }
+
+  proc store(v: u8) {
+    match command[3:1] {
+      1 => {
+        state = state & 0x95 | v & 0x6A;
+        active = 0;
+      }
+      2 | 3 => {
+        let k: u3 = command[1] == 1 ? index + 4 : index;
+        time[k] = k == 6 ? v & 0x7F : v;
+        advance();
+      }
+      4 => {
+        alarm[index[0]] = v;
+        advance();
+      }
+      5 => { advance(); }
+      _ => { active = 0; }
+    }
+  }
+
+  proc write(p: u8, v: u8) {
+    if p == 0xCA {
+      command = v[3:0];
+      active = v[4];
+      ready = 1;
+      index = 0;
+      if v[4] == 1 {
+        if v[3:1] == 0 {
+          for k: u3 in 0..7 { time[k] = k == 1 || k == 2 ? 1 : 0; }
+          state = 0;
+          alarm[0] = 0;
+          alarm[1] = 0;
+          active = 0;
+        } else if v[0] == 1 {
+          fetch();
+        } else {
+          store(data);
+        }
+      }
+    }
+    if p == 0xCB {
+      data = v;
+      if active == 0 { ready = 0; } else if command[0] == 0 { store(v); }
+    }
+  }
+
+  tick {
+    if started == 0 {
+      started = 1;
+      start();
+    }
+    if there == 1 {
+      part = part + 1;
+      if part == 3072000 {
+        part = 0;
+        next_second();
+      }
+      if writes == 1 {
+        write(port, value[7:0]);
+        if both == 1 { write(port + 1, value[15:8]); }
+      }
+      if reads == 1 && (port == 0xCB || (both == 1 && port == 0xCA)) {
+        if active == 0 { ready = 0; } else if command[0] == 1 { fetch(); }
+      }
+    }
+  }
+}

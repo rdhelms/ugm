@@ -4,6 +4,7 @@
 import { nrom, picture } from './nes-programs.ts';
 import { testCard } from '../checks/genesis-test-card.ts';
 import { testCard as pcEngineTestCard } from '../checks/pc-engine-ares.ts';
+import { Asm, mem } from '../checks/asm86.ts';
 
 // The Game Boy and Game Boy Color program: a 32 KiB ROM-only cartridge that sets the background's scroll from the line
 // being drawn, in a loop: at 0x100, jp 0x150; at 0x150, loop: ldh a, (LY); ldh (SCX), a; inc a; ldh (SCY), a;
@@ -81,6 +82,21 @@ export function sg1000Program(): Uint8Array {
   return rom;
 }
 
+// The WonderSwan's program, in place of its start-up ROM: it fills the tiles, the maps and the sprites with bytes that
+// follow a count, turns the display on, and then sets both screens' scrolls from the line being drawn, in a loop.
+export function wonderswanProgram(): Uint8Array {
+  const rom = new Uint8Array(4096);
+  const a = new Asm();
+  a.cld().xor('ax', 'ax').mov('es', 'ax').mov('ds', 'ax').mov('di', 0x0e00).mov('cx', 0x1900);
+  a.label('fill').mov('ax', 'di').mov('bx', 'di').shr('bx').add('ax', 'bx').stosw().j('loop', 'fill');
+  for (const [port, v] of [[0x04, 7], [0x06, 128], [0x07, 0x32], [0x1c, 0x20], [0x1d, 0x64], [0x1e, 0xa8], [0x1f, 0xec], [0x14, 1], [0x00, 7]]) a.mov('al', v).out(port, 'al');
+  for (let p = 0; p < 32; p++) a.mov('al', p & 1 ? 0x76 : 0x42).out(0x20 + p, 'al');
+  a.label('loop').in('al', 0x02).out(0x10, 'al').mov('ah', 'al').mov(mem('', 0x0c00), 'ax').inc('al').out(0x13, 'al').jmp('loop');
+  rom.set(a.build());
+  rom.set([0xea, 0, 0, 0, 0xff], rom.length - 16);
+  return rom;
+}
+
 // A console: the root and directory of its description, the ticks of one of its frames, the program its speed checks
 // load, and the media storage they load it into (`storage`, its cartridge when absent).
 export type Console = { root: string; dir: string; frame: number; program: () => Uint8Array; storage?: string };
@@ -97,6 +113,7 @@ export const CONSOLES: Console[] = [
   { root: 'atari2600', dir: 'atari2600', frame: 262 * 456, program: atari2600Program },
   { root: 'genesis', dir: 'genesis', frame: 127840, program: testCard },
   { root: 'pc_engine', dir: 'pc-engine', frame: 262 * 1365, program: pcEngineTestCard, storage: 'hucard' },
+  { root: 'wonderswan', dir: 'wonderswan', frame: 159 * 256, program: wonderswanProgram, storage: 'boot' },
 ];
 
 // The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in
