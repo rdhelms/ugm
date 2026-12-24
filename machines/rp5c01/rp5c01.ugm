@@ -1,0 +1,150 @@
+// Ricoh's RP5C01, a clock with a calendar and 26 nibbles of memory that a battery keeps.
+//
+// Derived from MAME's rp5c01.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Its rules of the calendar are
+// the common ones.
+//
+// - `a` is a register, `rd` and `wr` are 1 in the tick of an access; a register is a nibble. Registers 0 to 12 are those of the
+//   block that register 13's bits 1..0 choose:
+//   block 0  the time: seconds, minutes, hours (each its ones, then its tens), the day of the week, days, months, years
+//   block 1  the alarm: 2 to 5, 7 and 8 minutes, hours and days, 6 the day of the week; 10 bit 0: 24 hours a day, or 12 with
+//            2 in the hours' tens for the afternoon; 11 the years since the last leap year
+//   blocks 2 and 3  the memory (`ram`: block 2 the low nibbles, block 3 the high ones)
+// - Register 13: bit 3 lets the time go on, bit 2 lets the alarm out. Register 15 (write only): bit 0 clears the alarm's
+//   registers. Registers 14 and 15 read 0.
+// - `osc` is 1 in one tick of each cycle of the 32 768 Hz crystal.
+// - The host's local time is the time at power-on (`now`, seconds from 1970, as `host time` gives it), as though the battery had
+//   kept it. EPOCH is the year that the machine's software counts from.
+//
+// Not described: the alarm's output, with its pulses of 1 Hz and 16 Hz; the test register; the reset of the part of the second.
+component rp5c01(EPOCH: u12 = 1980) {
+  in a: u4;
+  in rd: u1;
+  in wr: u1;
+  in din: u4;
+  in osc: u1;
+  in now: u40;
+  out dout: u4;
+
+  const TIME_BITS: u4[13] = [15, 7, 15, 7, 15, 3, 7, 15, 3, 15, 1, 15, 15];
+  const ALARM_BITS: u4[13] = [0, 0, 15, 7, 15, 3, 7, 15, 3, 0, 1, 3, 0];
+  // The days of each month (1 to 12).
+  const DAYS: u8[13] = [0, 0x31, 0x28, 0x31, 0x30, 0x31, 0x30, 0x31, 0x31, 0x30, 0x31, 0x30, 0x31];
+
+  mem time: u4[13];
+  mem alarm: u4[13];
+  mem ram: u8[13];
+  reg mode: u4 = 8;
+  reg part: u15;           // of the second
+  reg started: u1;
+
+  comb {
+    dout = a == 13 ? mode : a > 13 ? 4'd0 : mode[1:0] == 0 ? time[a] : mode[1:0] == 1 ? alarm[a] : mode[0] == 0 ? ram[a][3:0] : ram[a][7:4];
+  }
+
+  proc set(k: u4, v: u7) {
+    time[k] = (v % 10)[3:0];
+    time[k + 1] = (v / 10)[3:0];
+  }
+
+  // The date and time of `now`, by counting its days from 0000-03-01.
+  proc start() {
+    let days: u40 = now / 86400 + 719468;
+    let seconds: u40 = now % 86400;
+    let era: u40 = days / 146097;
+    let era_day: u40 = days % 146097;
+    let of_era: u40 = (era_day - era_day / 1460 + era_day / 36524 - era_day / 146096) / 365;
+    let day: u40 = era_day - (365 * of_era + of_era / 4 - of_era / 100);
+    let month: u40 = (5 * day + 2) / 153;
+    let year: u40 = era * 400 + of_era + (month >= 10 ? 1 : 0);
+    set(0, (seconds % 60)[6:0]);
+    set(2, (seconds / 60 % 60)[6:0]);
+    set(4, (seconds / 3600)[6:0]);
+    time[6] = ((now / 86400 + 4) % 7)[3:0];
+    set(7, (day - (153 * month + 2) / 5 + 1)[6:0]);
+    set(9, (month < 10 ? month + 3 : month - 9)[6:0]);
+    set(11, ((year + 400 - zext(EPOCH, 40)) % 100)[6:0]);
+    alarm[10] = 1;
+    alarm[11] = zext(year[1:0], 4);
+  }
+
+  // Adds 1 to the two digits from k on, which go from `last` back to `first`; gives 1 when they did.
+  fn two(k: u4) -> u8 {
+    return cat(time[k + 1], time[k]);
+  }
+  proc count(k: u4, last: u8, first: u4) {
+    if two(k) == last {
+      time[k] = first;
+      time[k + 1] = 0;
+    } else if time[k] >= 9 {
+      time[k] = 0;
+      time[k + 1] = time[k + 1] + 1;
+    } else {
+      time[k] = time[k] + 1;
+    }
+  }
+
+  proc next_second() {
+    let minute: u1 = two(0) == 0x59;
+    let hour: u1 = minute == 1 && two(2) == 0x59;
+    let whole: u1 = alarm[10][0];
+    let noon: u1 = hour == 1 && whole == 0 && cat(time[5] & 1, time[4]) == 0x11;
+    let midnight: u1 = hour == 1 && (whole == 1 ? two(4) == 0x23 : noon == 1 && time[5][1] == 1);
+    count(0, 0x59, 0);
+    if minute == 1 {
+      count(2, 0x59, 0);
+    }
+    if noon == 1 {
+      time[4] = 0;
+      time[5] = midnight == 1 ? 4'd0 : 4'd2;
+    } else if hour == 1 {
+      count(4, 0x23, 0);
+    }
+    if midnight == 1 {
+      time[6] = time[6] == 6 ? 4'd0 : time[6] + 1;
+      let month: u8 = two(9);
+      let n: u4 = month[4] == 1 ? month[3:0] + 10 : month[3:0];
+      let last: u8 = month == 0x02 && alarm[11] == 0 ? 8'h29 : n < 13 ? DAYS[n] : 8'h31;
+      let next_month: u1 = two(7) == last;
+      count(7, last, 1);
+      if next_month == 1 {
+        count(9, 0x12, 1);
+        if month == 0x12 {
+          count(11, 0x99, 0);
+          alarm[11] = zext(alarm[11][1:0] + 2'd1, 4);
+        }
+      }
+    }
+  }
+
+  tick {
+    if started == 0 {
+      started = 1;
+      start();
+    }
+    if osc == 1 {
+      part = part + 1;
+      if part == 0 && mode[3] == 1 {
+        next_second();
+      }
+    }
+    if wr == 1 {
+      if a == 13 {
+        mode = din;
+      } else if a == 15 {
+        if din[0] == 1 {
+          for k: u4 in 2..9 {
+            alarm[k] = 0;
+          }
+        }
+      } else if a < 13 {
+        if mode[1:0] == 0 {
+          time[a] = din & TIME_BITS[a];
+        } else if mode[1:0] == 1 {
+          alarm[a] = din & ALARM_BITS[a];
+        } else {
+          ram[a] = mode[0] == 0 ? cat(ram[a][7:4], din) : cat(din, ram[a][3:0]);
+        }
+      }
+    }
+  }
+}

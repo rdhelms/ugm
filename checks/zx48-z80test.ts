@@ -25,7 +25,7 @@ import { assembleZ80 } from './z80asm.ts';
 
 const ARCHIVE = 'https://github.com/raxoft/z80test/releases/download/v1.2a/z80test-1.2a.zip';
 export const ARCHIVE_SHA256 = '7df0443d703e6b3114ea04b4cdef3e13b91421c62e37185c1036d06864cacbaf';
-export const FILES = ['machines/zx48/zx48.ugm', 'machines/z80/z80.ugm'];
+export const FILES = ['machines/zx48/zx48.ugm', 'machines/tape-deck/tape-deck.ugm', 'machines/z80/z80.ugm'];
 const FRAME = 69888;
 const MAX_FRAMES = 200_000;
 const PRINTED = 0x6000; // where RST 0x10 keeps what is printed; the address of its end is at 0x5FFE
@@ -99,7 +99,7 @@ export async function runZ80test(env: CheckEnv, program: string): Promise<Z80tes
     frames++;
     halted = m.reg('cpu.halted') === 1n && m.reg('cpu.iff1') === 0n;
   }
-  const vram = m.memSlot('ula.vram');
+  const vram = m.memSlot('vram');
   const end = Number(m.memValue(vram, 0x1ffe) | (m.memValue(vram, 0x1fff) << 8n));
   const bytes: number[] = [];
   for (let a = PRINTED; a < end && a < 0x8000; a++) {

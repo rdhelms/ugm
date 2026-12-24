@@ -1,0 +1,52 @@
+{
+  "machine": "v9938",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-v9938",
+      "subject": "v9938",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 17 runs of checks/v9938-mame.ts give exactly the bytes that MAME's v9938_device gives: every picture (243 lines of 544 dots of half a dot's width, borders included), every status and VRAM byte read, and the 128 KiB of VRAM after the commands. The runs fill VRAM with random bytes and cover the nine modes TEXT 1 to GRAPHIC 7, the borders and backdrops, both kinds of sprites with more on a line than are shown, collisions, the palette, the scroll by register 23 in the modes G2 to G7, the page and colour changes by time and by field, 192 and 212 lines, pictures of 262 and 313 lines moved by register 18, registers changed between lines, accesses through each port, and every command with random arguments in each of the four bitmap modes. checks/v9938-mame.ts lists what the runs leave out: among it, how long commands take and when in a line the line interrupt comes.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's V9938 (src/devices/video/v9938.cpp), driven by test/v9938-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/v9938.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's v9938.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/v9938.cpp"
+        }
+      },
+      "check": "v9938-mame",
+      "expect": {
+        "unit": "run",
+        "total": 17,
+        "passing": 17
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "v9938",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), v9938 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that v9938 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs v9938).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "v9938-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

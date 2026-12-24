@@ -4,9 +4,11 @@
 // Derived from MAME's sn76496.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Its variants differ only in the constants that are
 // this component's parameters; the values of each variant are MAME's: for the SN76489A (the ColecoVision's chip)
 // FEEDBACK = 0x10000, TAP1 = 0x04, TAP2 = 0x08, ZERO = 0x400, NEGATE = 0, LATCHED = 3; for the Sega PSG FEEDBACK =
-// 0x8000, TAP1 = 0x01, TAP2 = 0x08, ZERO = 0, NEGATE = 1, LATCHED = 0.
+// 0x8000, TAP1 = 0x01, TAP2 = 0x08, ZERO = 0, NEGATE = 1, LATCHED = 0; for the first SN76489 (the BBC Micro's) FEEDBACK =
+// 0x4000, TAP1 = 0x01, TAP2 = 0x02, NEGATE = 1, and the rest as for the SN76489A.
 //
-// - Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. Every 16th cycle is a step.
+// - Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. Every 16th cycle is a step: EVERY is 16,
+//   or 8 where each of those ticks has two cycles.
 // - Writes: `wr` is 1 in the tick of a write of `din`. A byte with bit 7 = 1 selects register (bits 6..4) and sets
 //   its bits 3..0 to bits 3..0 of the byte. A byte with bit 7 = 0 writes the register selected last: bits 9..4 of
 //   a tone register take bits 5..0 of the byte; any other register takes bits 3..0. Registers 0, 2 and 4 are the
@@ -29,7 +31,7 @@
 // stereo register, machines/sega315-5124).
 //
 // Not described: the READY output, which holds a writer for 32 clock cycles; the audio input.
-component sn76489(FEEDBACK: u17 = 0x10000, TAP1: u17 = 0x04, TAP2: u17 = 0x08, ZERO: u11 = 0x400, NEGATE: u1 = 0, LATCHED: u3 = 3) {
+component sn76489(FEEDBACK: u17 = 0x10000, TAP1: u17 = 0x04, TAP2: u17 = 0x08, ZERO: u11 = 0x400, NEGATE: u1 = 0, LATCHED: u3 = 3, EVERY: u5 = 16) {
   in clock: u1;
   in wr: u1;
   in din: u8;
@@ -80,7 +82,7 @@ component sn76489(FEEDBACK: u17 = 0x10000, TAP1: u17 = 0x04, TAP2: u17 = 0x08, Z
   }
 
   comb {
-    strobe = clock == 1 && prescale == 15;
+    strobe = clock == 1 && zext(prescale, 5) == EVERY - 1;
     level = NEGATE == 1 ? 0 - sum : sum;
     voice0 = out0 == 1 ? VOLUME[att0] : 16'd0;
     voice1 = out1 == 1 ? VOLUME[att1] : 16'd0;
@@ -110,7 +112,7 @@ component sn76489(FEEDBACK: u17 = 0x10000, TAP1: u17 = 0x04, TAP2: u17 = 0x08, Z
     if clock == 0 {
       return;
     }
-    prescale = prescale + 1;
+    prescale = strobe == 1 ? 0 : prescale + 1;
     if strobe == 0 {
       return;
     }

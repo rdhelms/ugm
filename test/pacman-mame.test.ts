@@ -20,9 +20,9 @@ function mame(exe: string, run: Run) {
   return hashes({ pictures, memory: got.memory, sound: got.sound.slice(0, (run.frames * 264 * 192) / 16) });
 }
 
-test('MAME\'s Pac-Man driver gives, for each run of checks/pacman-mame.ts, the hashes the check records', (t) => {
+test('MAME\'s Pac-Man driver gives, for each run of checks/pacman-mame.ts, the hashes the check records', async (t) => {
   assert.equal(MAME_REVISION, BUILT_REVISION);
-  const exe = boardMame();
+  const exe = await boardMame();
   if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');
   assert.deepEqual(RUNS.map((run) => mame(exe, run)), MAME_SEEN);
 });

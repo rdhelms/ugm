@@ -339,6 +339,7 @@ test('the library\'s shelf for a description follows from what its first root sh
   assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart', optional: false }] }, { cart: 1 }), 'ready');
   assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart', optional: false }, { name: 'disk', optional: false }] }, { cart: 1 }), 'supply');
   assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart', optional: false }, { name: 'disk', optional: true }] }, { cart: 1 }), 'ready');
+  assert.equal(shelfOf({ video: [{}], media: [{ name: 'cart', optional: true }, { name: 'disk', optional: true }] }, {}, true), 'supply');
 });
 
 test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, its parts, whether it is a template, the works it derives from, and nothing else', () => {

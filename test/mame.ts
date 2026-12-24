@@ -16,11 +16,12 @@
 // compiles GPL code among MAME's framework; that program is run on this host and is never distributed.
 
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { root } from './load.ts';
 import { nodeEnv } from './corpus.ts';
+import { holdsIn } from './part.ts';
 
 export const MAME_REVISION = 'mame0270';
 export const MAME_REPOSITORY = 'https://github.com/mamedev/mame';
@@ -109,13 +110,23 @@ export const BOARD_SOURCES = [
 
 // A MAME that holds only the drivers of BOARD_SOURCES, built once per revision; null when this host cannot build it (no
 // C++ compiler, or no SDL2 headers, which MAME's own interface needs).
-export function boardMame(revision = MAME_REVISION): string | null {
+export async function boardMame(revision = MAME_REVISION): Promise<string | null> {
   if (spawnSync('c++', ['--version']).status !== 0 || spawnSync('sdl2-config', ['--version']).status !== 0) return null;
   const name = 'boards';
   const dir = join(root, '.cache', 'mame-board', revision);
   const exe = join(dir, 'bin', name);
   if (existsSync(exe)) return exe;
-  const tree = join(dir, 'tree');
+  // Several test files use it, and may run at the same time: one builds it, and the others wait for it.
+  const built = await holdsIn(new URL(`../.cache/test-locks/mame-board-${revision}/`, import.meta.url)).exclusive();
+  try {
+    if (!existsSync(exe)) buildBoardMame(revision, join(dir, 'tree'), name, exe);
+  } finally {
+    built();
+  }
+  return exe;
+}
+
+function buildBoardMame(revision: string, tree: string, name: string, exe: string): void {
   if (!existsSync(join(tree, 'makefile'))) {
     rmSync(tree, { recursive: true, force: true });
     mkdirSync(dirname(tree), { recursive: true });
@@ -130,8 +141,9 @@ export function boardMame(revision = MAME_REVISION): string | null {
     'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS_CXX=-Wno-template-body', ...compilers],
   { cwd: tree, stdio: ['ignore', 'ignore', 'inherit'] });
   mkdirSync(dirname(exe), { recursive: true });
-  execFileSync('cp', [join(tree, name), exe]);
-  return exe;
+  // (It takes its name when it is whole: a test that finds it does not wait.)
+  copyFileSync(join(tree, name), `${exe}.part`);
+  renameSync(`${exe}.part`, exe);
 }
 
 // Runs a set of a board's MAME with the files of `roms` (by MAME's names for them, or by the SHA-1 that MAME has for them) and a Lua script, with no picture,

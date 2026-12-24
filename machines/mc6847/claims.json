@@ -1,0 +1,52 @@
+{
+  "machine": "mc6847",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-chips",
+      "subject": "mc6847_bench",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 32 runs of checks/mc6847-chips.ts give, pixel for pixel over 320 x 243, the picture that floooh/chips' MC6847 gives for them: each mode of signs, blocks and pixels with both sets of colours, signs and blocks chosen by each byte, and modes that change between lines. The pictures are compared by the colours' numbers, not by their strengths. Not compared: signs from a memory of the board's, a mode changed inside a line, the signs E, F and 3, which floooh/chips has in another form than MAME, and the colours of a television.",
+      "evidence": "corpus",
+      "source": {
+        "name": "floooh/chips' MC6847 (chips/mc6847.h), driven by test/mc6847-chips-oracle.c",
+        "url": "https://github.com/floooh/chips/blob/7ef8776f637a6424ac615da64de6b968b06de791/chips/mc6847.h",
+        "revision": "7ef8776f637a6424ac615da64de6b968b06de791",
+        "licence": "Zlib; the corpus and the SHA-256 of floooh/chips' results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "floooh/chips' mc6847.h at revision 7ef8776f637a6424ac615da64de6b968b06de791",
+          "url": "https://github.com/floooh/chips/blob/7ef8776f637a6424ac615da64de6b968b06de791/chips/mc6847.h"
+        }
+      },
+      "check": "mc6847-chips",
+      "expect": {
+        "unit": "run",
+        "total": 32,
+        "passing": 32
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mc6847",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mc6847 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mc6847 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mc6847).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mc6847-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

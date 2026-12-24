@@ -1,0 +1,497 @@
+// The Acorn Electron: a 6502 (machines/mos6502), 32 KiB of RAM, two ROMs, and Acorn's ULA, one chip that makes the picture and the
+// sound, reads the cassette and the keyboard, and gives the processor its clock.
+//
+// Sources: "The Advanced User Guide for the Acorn Electron" (Holmes and Dickens, 1984: the ULA's registers, chapters 14 and 15). What
+// it leaves open is derived from Clock Signal's Acorn Electron (MIT), from the notes on the ULA in elkgame (BSD-2-Clause), which
+// cite measurements of real ULAs, and from MAME's electron.cpp, electron_m.cpp, electron_v.cpp and fbjoy.cpp (BSD-3-Clause,
+// revision mame0270); see about.json derivedFrom. Evidence: claims.json.
+//
+// One tick is 1/2 000 000 s, in which 8 dots are shown. `h` numbers the ticks of a line, 128 of them, from the first dots on, and `v`
+// the lines of a field, by turns 312 and 313, from the first with dots on.
+//
+// - Memory: 0x0000-0x7FFF the RAM; 0x8000-0xBFFF one of 16 slots (`slot`); 0xC000-0xFFFF the operating system, but for
+//   0xFC00-0xFEFF. The slots: 2 and 3 a cartridge of up to 32 KiB; 4 sideways RAM, which an owner added; 8 and 9 the keyboard; 10
+//   and 11 BASIC. The others, and 0xFC00-0xFDFF where nothing is attached, read 0xFF.
+// - The processor's cycle lasts a tick, but at the RAM, the keyboard and 0xFC00-0xFEFF it lasts 2 or 3, so that it ends with a tick
+//   whose number `h` is even. In modes 0 to 3 it does not end at the RAM while the ULA reads the dots of a line.
+// - 0xFE00-0xFEFF, the ULA, which looks at bits 3..0 of the address:
+//     0 write  bits 6..2 let the interrupts of the same bits of the status through
+//       read   the status: 7 always 1, 6 the cassette's tone, 5 a byte may be written, 4 a byte has come, 3 the clock (line
+//              99), 2 the end of the picture, 1 power on (read once), 0 an interrupt that is let through
+//     2, 3     the address at which the picture starts: bits 8..6 in bits 7..5, and 14..9 in 5..0. Taken at the end of a field
+//     4        the cassette's byte; its use ends the status bit 4 (read) or 5 (written)
+//     5 write  bits 6..4 end the status bits 6 (6), 3 (5) and 2 (4). Bits 3..0 are the slot; from 8 to 11, only to 8 to 15
+//     6 write  the sound's period: 64 * (byte + 1) ticks
+//     7 write  bit 7 the CAPS LOCK lamp, 6 the cassette's motor, 5..3 the mode, 2..1: 0 the cassette is read, 1 sound, 2 it is
+//              written
+//     8-15     the palette (`colour_of`)
+// - The picture: modes 0, 1 and 2 have 80 bytes a line, of 8, 4 and 2 dots; 4 and 5 have 40, of 8 and 4; 3 and 6 are as 0 and 4, but
+//   each 8 lines are followed by 2 black ones, and only 250 lines are shown. The value 7 is as 4.
+//     `at` is the address of the next byte's column, whose 8 lines are 8 bytes. At the end of a row of lines it goes on, else back
+//   to `row`, which holds only its bits 14..6. Past 0x7FFF it goes on at the start of the mode's memory.
+//     In the modes of 80 bytes, one written to the ULA while it reads dots takes the place of the byte that it would show next: what is
+//   shown is the RAM at the address written, without its bit 15. This was seen on one Electron; elkgame's notes tell of it. In the
+//   others the write is in a tick in which the ULA does not read.
+// - Keyboard: each of address bits 13..0 that is 0 reads a column of 4 keys, in bits 3..0. BREAK holds the processor in reset.
+// - Cassette: the ULA tells waves of 1200 Hz (a bit 0) from those of 2400 (two are a bit 1); a byte comes as in uef_deck. Ten bits
+//   1 without a byte are the tone. What is written to the cassette is lost.
+// - Joystick: First Byte's, at 0xFCC0: bits 4..0 fire, right, left, down, up, 0 where held.
+// - UGM's port, which an Electron does not have, for UGM's own start-up ROM: 0xFCE0 reads the next byte of the cassette's image, 0xFCE1
+//   whether there is one (bit 7). A write of 0xFCE1 with bit 0 = 0 goes back to the first, and with 1 it takes the player's tape to where
+//   the reading is.
+//
+// Not described: the television's signal (the picture is what it shows, without the lines of the two fields being apart), the
+// Plus 1 and the Plus 3, whose disk drive it has.
+
+component electron(SIDEWAYS_RAM: u1 = 1, PRESSED: u1 = 1) {
+  in keys: u57;       // 1: held. Bit 4 * column + row (ELECTRON_KEYMAP); bit 56 is BREAK
+  in joy: u5;         // 1: held. Bits 0..4 up, down, left, right, fire
+  in play: u1;        // the cassette player's key
+
+  inst cpu: mos6502;
+  inst deck: uef_deck(CLOCK = 2000000, PRESSED = PRESSED);
+
+  mem ram: u8[32768];
+  mem os: u8[16384];
+  mem basic: u8[16384];
+  mem cartridge: u8[32768];
+  mem sideways: u8[16384];
+  reg cartridge_size: u16;  // one of up to 16 KiB is in both slots
+
+  reg power: u9;            // counts the first ticks, two lines, in which the processor is in reset
+  reg waited: u1;           // the processor's cycle has taken a tick already
+  reg slot: u4;
+
+  // The ULA's registers.
+  reg enabled: u7;
+  reg power_on: u1 = 1;
+  reg picture_end: u1;
+  reg clock: u1;
+  reg byte_come: u1;
+  reg byte_gone: u1;
+  reg tone: u1;
+  reg start: u9;            // bits 14..6
+  reg period: u8;
+  reg control: u8;
+  mem palette: u8[8];
+
+  // The picture.
+  reg h: u7;
+  reg v: u9;
+  reg long: u1;             // the field has 313 lines
+  reg line: u4;             // of the row
+  reg row: u9;              // bits 14..6
+  reg at: u12;              // bits 14..3
+  reg held: u8;             // in the modes of 40 bytes, the byte that the second tick shows
+  reg is_held: u1;
+  reg taken: u1;            // the ULA was written in the tick before
+  reg taken_from: u15;
+  mem picture: u24[202752]; // 704 x 288, with a border of 32 dots and 16 lines
+
+  // The sound and the cassette.
+  reg count: u14;
+  reg wave: u1;
+  reg level: u1;            // of the cassette
+  reg since: u11;           // the ticks since it changed
+  reg halves: u2;           // the half waves of this bit so far, and whether they are long
+  reg halves_long: u1;
+  reg bit: u4;              // of the byte that comes: 0 none, 1..8, 9 its end
+  reg ones: u4;             // in a row, without a byte
+  reg incoming: u8;
+  reg received: u8;
+  reg sending: u15;         // the ticks until the byte written is out
+
+  wire go: u1;              // the processor's cycle ends with the tick
+  wire reads: u8;
+  wire at_ula: u1;
+  wire frame: u1;
+  wire strobe: u1;
+  wire amplitude: u8;     // a signed value
+
+  host clock main(ticks = 2000000);
+  host video screen(memory = picture, width = 704, height = 288, frame = frame, pixel_shape = [6, 13]);
+  host audio sound(samples = 250000, strobe = strobe, channels = [amplitude]);
+  host media os(memory = os);
+  host media basic(memory = basic, optional = 1);
+  host media cartridge(memory = cartridge, length = cartridge_size, optional = 1);
+  host media tape(memory = deck.tape, length = deck.size, optional = 1, removable = 1);
+  host keyboard typing(input = keys, chars = ELECTRON_KEYMAP);
+  host keyboard shifted(input = keys, chars = ELECTRON_SHIFTED, held = [55]);
+  host places keyboard(input = keys, usages = ELECTRON_PLACES);
+  host pad joystick(input = joy, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad player(input = play, buttons = [0], labels = ["Play or stop the tape"]);
+
+  fn mode() -> u3 {
+    return control[5:3];
+  }
+  fn is_text() -> u1 {
+    return mode() == 3 || mode() == 6;
+  }
+  fn last_line() -> u1 {
+    return is_text() == 1 ? line == 9 : line[2:0] == 7;
+  }
+  // The ULA reads dots, or could in the modes of 40 bytes.
+  fn fetching() -> u1 {
+    return h < 80 && (is_text() == 1 ? v < 250 && line < 8 : v < 256);
+  }
+
+  // The keys held in the columns whose address bits are 0.
+  fn scanned(a: u14) -> u8 {
+    var r: u4 = 0;
+    for c: u4 in 0..14 {
+      if (a >> c)[0] == 0 {
+        r = r | (keys >> (zext(c, 6) << 2))[3:0];
+      }
+    }
+    return zext(r, 8);
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    let at_ram: u1 = !a[15];
+    let paged: u1 = a[15:14] == 2;
+    let at_keys: u1 = paged == 1 && slot[3:1] == 4;
+    let at_io: u1 = a[15:10] == 0x3F && a[9:8] != 3;
+    at_ula = a[15:8] == 0xFE;
+    let slow: u1 = at_ram | at_keys | at_io;
+    go = slow == 0 || (h[0] == 0 && waited == 1 && !(at_ram == 1 && mode() < 4 && fetching() == 1));
+
+    let status: u8 = cat(1'b1, tone, byte_gone, byte_come, clock, picture_end, power_on, asked());
+    let ula: u8 = a[3:0] == 0 ? status : a[3:0] == 4 ? received : 8'hFF;
+    let attached: u8 = a[8:0] == 0x0C0 ? cat(3'd7, ~joy) : a[8:0] == 0x0E0 ? deck.byte : a[8:0] == 0x0E1 ? cat(deck.more, 7'd0) : 8'hFF;
+    let half: u15 = cat(slot[0] & (cartridge_size > 0x4000), a[13:0]);
+    let rom: u8 = slot[3:1] == 5 ? basic[a[13:0]] : slot[3:1] == 1 && cartridge_size != 0 ? cartridge[half]
+      : slot == 4 && SIDEWAYS_RAM == 1 ? sideways[a[13:0]] : 8'hFF;
+    reads = at_ram == 1 ? ram[a[14:0]] : at_keys == 1 ? scanned(a[13:0]) : paged == 1 ? rom : at_ula == 1 ? ula : at_io == 1 ? attached : os[a[13:0]];
+
+    cpu.din = reads;
+    cpu.clock_enable = go;
+    cpu.irq = asked();
+    cpu.nmi = 0;
+    cpu.res = power != 256 || keys[56] == 1;
+    cpu.rdy = 1;
+    cpu.so = 0;
+
+    deck.play = play;
+    deck.motor = control[6];
+    deck.next = go == 1 && cpu.rw == 1 && a == 0xFCE0;
+    deck.first = go == 1 && cpu.rw == 0 && a == 0xFCE1 && cpu.dout[0] == 0;
+    deck.here = go == 1 && cpu.rw == 0 && a == 0xFCE1 && cpu.dout[0] == 1;
+
+    frame = v == 256 && h == 0;
+    strobe = h[2:0] == 0;
+    amplitude = control[2:1] == 1 && wave == 1 ? 8'd64 : 8'd0;
+  }
+
+  // An interrupt whose bit is let through.
+  fn asked() -> u1 {
+    return (cat(tone, byte_gone, byte_come, clock, picture_end, 2'd0) & enabled) != 0;
+  }
+
+  // The colour of the number n, bit 0 red, 1 green, 2 blue.
+  fn colour_of(n: u4) -> u3 {
+    let pair: u2 = n[2] == 0 ? (n[0] == 0 ? 2'd0 : 2'd3) : (n[0] == 0 ? 2'd1 : 2'd2);
+    let even: u8 = palette[cat(pair, 1'b0)];
+    let odd: u8 = palette[cat(pair, 1'b1)];
+    let k: u3 = cat(1'b0, n[3], n[1]);
+    let red: u1 = (odd >> k)[0];
+    let green: u1 = n[3] == 0 ? (odd >> (k + 4))[0] : (even >> k)[0];
+    let blue: u1 = (even >> (k + 4))[0];
+    return ~cat(blue, green, red);
+  }
+
+  // The colour's number of the dot n of a tick, from the byte that it shows.
+  fn number(data: u8, n: u3) -> u4 {
+    let p: u3 = mode() < 4 ? n : cat(h[0], n[2:1]);
+    match mode() {
+      1 => {
+        let d: u8 = data << p[2:1];
+        return cat(d[7], 1'b0, d[3], 1'b0);
+      }
+      5 => {
+        let d: u8 = data << p[2:1];
+        return cat(d[7], 1'b0, d[3], 1'b0);
+      }
+      2 => {
+        let d: u8 = data << p[2];
+        return cat(d[7], d[5], d[3], d[1]);
+      }
+      _ => { return cat((data << p)[7], 3'd0); }
+    }
+  }
+
+  // The bits 14..11 at which the mode's memory starts.
+  fn base() -> u4 {
+    match mode() {
+      0 => { return 6; }
+      1 => { return 6; }
+      2 => { return 6; }
+      3 => { return 8; }
+      6 => { return 12; }
+      _ => { return 11; }
+    }
+  }
+
+  proc draw() {
+    let of_40: u1 = mode() >= 4;
+    let from: u15 = taken == 1 && of_40 == 0 ? taken_from : cat(at, line[2:0]);
+    let data: u8 = of_40 == 1 && h[0] == 1 && is_held == 1 ? held : ram[from];
+    let shown: u1 = fetching();
+    if v < 256 && h < 80 {
+      let place: u18 = (zext(v, 18) + 16) * 704 + 32 + cat(8'd0, h, 3'd0);
+      for n: u4 in 0..8 {
+        let c: u3 = shown == 1 ? colour_of(number(data, n[2:0])) : 3'd0;
+        picture[place + zext(n, 18)] = cat(c[0] == 1 ? 8'hFF : 8'd0, c[1] == 1 ? 8'hFF : 8'd0, c[2] == 1 ? 8'hFF : 8'd0);
+      }
+    }
+    if h[0] == 0 {
+      held = data;
+      is_held = of_40;
+    }
+    if h < 80 && (of_40 == 0 || h[0] == 0) {
+      at = at + 1;
+      if at[11:8] == 0 {
+        at = cat(base(), at[7:0]);
+      }
+    }
+    if h[6:3] == 12 {
+      if last_line() == 1 {
+        row = at[11:3];
+      } else {
+        at = cat(row, 3'd0);
+      }
+    }
+  }
+
+  // The end of a tick for the counters, with what they start.
+  proc count_on() {
+    let last: u1 = v == (long == 1 ? 9'd312 : 9'd311);
+    if h == 104 {
+      line = last == 1 || last_line() == 1 ? 4'd0 : line + 1;
+    }
+    if is_text() == 0 {
+      line = line & 7;
+    }
+    // The events are in the ticks 96, and 126 or 62: a read that ends with these sees them.
+    if h == 95 && v == (is_text() == 1 ? 9'd249 : 9'd255) {
+      picture_end = 1;
+    }
+    if long == 0 ? (v == 98 && h == 125) : (v == 99 && h == 61) {
+      clock = 1;
+    }
+    if h == 127 {
+      if last == 1 {
+        v = 0;
+        long = !long;
+        row = start;
+        at = cat(start, 3'd0);
+      } else {
+        v = v + 1;
+      }
+    }
+    h = h + 1;
+  }
+
+  // A bit has come from the cassette.
+  proc take(b: u1) {
+    halves = 0;
+    if bit == 0 {
+      if b == 0 {
+        bit = 1;
+        ones = 0;
+      } else if ones != 10 {
+        ones = ones + 1;
+        if ones == 10 {
+          tone = 1;
+        }
+      }
+    } else if bit == 9 {
+      bit = 0;
+      if b == 1 {
+        received = incoming;
+        byte_come = 1;
+      }
+    } else {
+      incoming = cat(b, incoming[7:1]);
+      bit = bit + 1;
+    }
+  }
+
+  proc listen() {
+    if control[2:1] != 0 || control[6] == 0 {
+      bit = 0;
+      ones = 0;
+      halves = 0;
+      since = 0;
+      level = deck.signal;
+      return;
+    }
+    if deck.signal == level {
+      // No wave for longer than half a wave of 1200 Hz.
+      if since == 1300 {
+        bit = 0;
+        ones = 0;
+        halves = 0;
+      } else {
+        since = since + 1;
+      }
+      return;
+    }
+    let is_long: u1 = since > 620;
+    level = deck.signal;
+    since = 0;
+    if halves != 0 && halves_long != is_long {
+      halves = 0;
+    }
+    halves_long = is_long;
+    halves = halves + 1;
+    if is_long == 1 && halves == 2 {
+      take(0);
+    } else if is_long == 0 && halves == 0 {
+      take(1);
+    }
+  }
+
+  proc write_ula(r: u4, d: u8) {
+    match r {
+      0 => { enabled = cat(d[6:2], 2'd0); }
+      2 => { start = cat(start[8:3], d[7:5]); }
+      3 => { start = cat(d[5:0], start[2:0]); }
+      4 => {
+        byte_gone = 0;
+        sending = 16667;
+      }
+      5 => {
+        if slot[3:2] != 2 || d[3] == 1 {
+          slot = d[3:0];
+        }
+        if d[4] == 1 {
+          picture_end = 0;
+        }
+        if d[5] == 1 {
+          clock = 0;
+        }
+        if d[6] == 1 {
+          tone = 0;
+        }
+      }
+      6 => { period = d; }
+      7 => { control = d; }
+      _ => {
+        if r[3] == 1 {
+          palette[r[2:0]] = d;
+        }
+      }
+    }
+  }
+
+  tick {
+    if power != 256 {
+      power = power + 1;
+    }
+    waited = !go;
+    let a: u16 = cpu.addr;
+    let d: u8 = cpu.dout;
+    let wr: u1 = go == 1 && cpu.rw == 0;
+
+    draw();
+    count_on();
+    listen();
+    count = count + 1;
+    if count[13:5] > zext(period, 9) {
+      count = 0;
+      wave = !wave;
+    }
+    if control[2:1] != 2 {
+      sending = 0;
+    } else if sending != 0 {
+      sending = sending - 1;
+    } else {
+      byte_gone = 1;
+    }
+
+    taken = wr & at_ula;
+    taken_from = a[14:0];
+    if wr == 1 {
+      if a[15] == 0 {
+        ram[a[14:0]] = d;
+      } else if a[14] == 0 {
+        if slot == 4 && SIDEWAYS_RAM == 1 {
+          sideways[a[13:0]] = d;
+        }
+      } else if at_ula == 1 {
+        write_ula(a[3:0], d);
+      }
+    }
+    if go == 1 && cpu.rw == 1 && at_ula == 1 {
+      if a[3:0] == 0 {
+        power_on = 0;
+      }
+      if a[3:0] == 4 {
+        byte_come = 0;
+      }
+    }
+    if keys[56] == 1 || power != 256 {
+      enabled = 0;
+      control = 0;
+      slot = 0;
+    }
+  }
+}
+
+// The character of each key, column by column, from bit 0 on. Column 0: right, COPY, none, space; column 1: left, down, RETURN,
+// DELETE; column 2: -, up, :, none; the last: ESCAPE, CAPS LK with FUNC, CTRL, SHIFT; then BREAK.
+const ELECTRON_KEYMAP: u8[57] = [
+  0, 0, 0, " ",
+  0, 0, 13, 8,
+  "-", 0, ":", 0,
+  "0p;/",
+  "9ol.",
+  "8ik,",
+  "7ujm",
+  "6yhn",
+  "5tgb",
+  "4rfv",
+  "3edc",
+  "2wsx",
+  "1qaz",
+  27, 0, 0, 0,
+  0,
+];
+// The characters that those keys type with SHIFT, where they are others than capitals.
+const ELECTRON_SHIFTED: u8[57] = [
+  "|[", 0, 0,
+  "^_", 0, 0,
+  "=", 0xA3, "*", 0,
+  "@", 0, "+?",
+  ")", 0, 0, ">",
+  "(", 0, 0, "<",
+  "'", 0, 0, 0,
+  "&", 0, 0, 0,
+  "%", 0, 0, 0,
+  "$", 0, 0, 0,
+  "#", 0, 0, 0,
+  34, 0, 0, 0,
+  "!", 0, 0, 0,
+  0, 0, 0, 0,
+  0,
+];
+// The place of each key on a PC keyboard, as USB HID usages: the Electron's keys where a PC keyboard has keys of the same place, name or
+// use (COPY at End, FUNC at Tab, BREAK at F12).
+const ELECTRON_PLACES: u8[57] = [
+  0x4F, 0x4D, 0, 0x2C,
+  0x50, 0x51, 0x28, 0x2A,
+  0x2D, 0x52, 0x34, 0,
+  0x27, 0x13, 0x33, 0x38,
+  0x26, 0x12, 0x0F, 0x37,
+  0x25, 0x0C, 0x0E, 0x36,
+  0x24, 0x18, 0x0D, 0x10,
+  0x23, 0x1C, 0x0B, 0x11,
+  0x22, 0x17, 0x0A, 0x05,
+  0x21, 0x15, 0x09, 0x19,
+  0x20, 0x08, 0x07, 0x06,
+  0x1F, 0x1A, 0x16, 0x1B,
+  0x1E, 0x14, 0x04, 0x1D,
+  0x29, 0x2B, 0xE0, 0xE1,
+  0x45,
+];

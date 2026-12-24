@@ -1,0 +1,101 @@
+{
+  "machine": "bbc-micro",
+  "made": {
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own start-up ROM that draws bars in three of the computer's ways to make a picture and plays a tone, with no ROMs of the computer's own, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/bbc-micro-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A disk",
+      "about": "The computer with the disk image (.ssd or .dsd) that you give in its drive, started by its own ROMs, of which you give copies of your own computer's: they belong to Acorn. Most disks start by themselves; F12 is BREAK. Type *CAT to see the disk's files.",
+      "roots": [
+        "bbc_micro"
+      ],
+      "root_by": [
+        {
+          "root": "bbc_micro(SIDES = 2)",
+          "named": [
+            "*.dsd"
+          ]
+        },
+        {
+          "root": "bbc_micro"
+        }
+      ],
+      "parameters": {
+        "START": {
+          "label": "Start the disk",
+          "choices": [
+            [
+              "by itself",
+              1
+            ],
+            [
+              "by SHIFT and BREAK",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "os": {
+          "given": "the operating system's ROM of 16 KB (OS 1.20)",
+          "same_for_every_game": true
+        },
+        "basic": {
+          "given": "BASIC's ROM of 16 KB",
+          "same_for_every_game": true
+        },
+        "disk_rom": {
+          "given": "the disk system's ROM of 8 or 16 KB (DFS)",
+          "same_for_every_game": true
+        },
+        "disk": {
+          "given": "the disk image (.ssd or .dsd)",
+          "known_by": [
+            {
+              "named": [
+                "*.ssd",
+                "*.dsd"
+              ],
+              "at_most": 409600
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "BASIC",
+      "about": "The computer at BASIC's prompt, started by its own ROMs, of which you give copies of your own computer's: they belong to Acorn.",
+      "roots": [
+        "bbc_micro"
+      ],
+      "storages": {
+        "os": {
+          "given": "the operating system's ROM of 16 KB (OS 1.20)",
+          "same_for_every_game": true
+        },
+        "basic": {
+          "given": "BASIC's ROM of 16 KB",
+          "same_for_every_game": true
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own start-up ROM draws bars of 16 colours, of 4 and of 2, in one picture, and plays a tone, with no ROMs of the computer's own.",
+      "roots": [
+        "bbc_micro"
+      ],
+      "storages": {
+        "os": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}
