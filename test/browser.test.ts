@@ -16,6 +16,7 @@ import { screenReader } from '../checks/zmachine-czech.ts';
 import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
 import { nrom, picture } from './nes-programs.ts';
+import { numberedDisk, timesFound } from './atari-disks.ts';
 import { descriptionOf, eventsOf, fingerprint, parseMod, replay, Session, sha256, snapshot, type Recording } from '../src/index.ts';
 import { arrived, departed, newId, received, refusal, type Peer } from '../rooms/relay.ts';
 import { ROOMS } from '../web/together.ts';
@@ -891,6 +892,188 @@ describe('a game of the person\'s own, opened from the library', () => {
     await firstPicture(page);
     assert.deepEqual(errors, []);
     await context.close();
+  });
+});
+
+// Changing the disks of a game while it runs (web/disks.ts), with a program of three disks (atari-disks.ts): it shows a
+// colour for the disk that it finds in the drive, and counts on each disk how many times it has found it.
+describe('a game on several disks', () => {
+  beforeEach(start);
+
+  const file = (n: number) => `Numbers (Disk ${n} of 3).atr`;
+  const archive = { name: 'Numbers.zip', mimeType: 'application/zip', buffer: Buffer.from(zip([3, 1, 2].map((n) => ({ name: file(n), bytes: numberedDisk(n) })))) };
+  const opens = async (page: Page, act: () => Promise<unknown>): Promise<void> => {
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await act();
+    await ready(page);
+    await page.selectOption('#speed', 'max');
+  };
+  const opened = async (viewport = { width: 1200, height: 900 }) => {
+    const context = await browser.newContext({ viewport });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${server.url}play/`);
+    await page.waitForSelector('#library:not([hidden]) .card');
+    await opens(page, () => page.setInputFiles('#file', archive));
+    return { page, close: async () => { assert.deepEqual(errors, []); await context.close(); } };
+  };
+  // What this browser keeps of a disk: its bytes, and whether what it held at first is kept beside them.
+  const kept = (page: Page, name: string) => page.evaluate((name) => new Promise<{ bytes: number[]; original: boolean } | null>((resolve, reject) => {
+    const r = indexedDB.open('ugm', 1);
+    r.onerror = () => reject(r.error);
+    r.onsuccess = () => {
+      const all = r.result.transaction('kv').objectStore('kv').getAll();
+      all.onsuccess = () => {
+        r.result.close();
+        const disk = (all.result as { file?: string; bytes?: Uint8Array; original?: Uint8Array }[]).find((x) => x?.file === name && x.bytes);
+        resolve(disk ? { bytes: [...disk.bytes!], original: disk.original !== undefined } : null);
+      };
+    };
+  }), name);
+  // Waits until the program has found disk n so many times, by what this browser keeps of the disk.
+  const found = async (page: Page, n: number, times: number): Promise<void> => {
+    let now = -1;
+    for (let k = 0; k < 300 && now !== times; k++) {
+      const disk = await kept(page, file(n));
+      now = disk ? timesFound(Uint8Array.from(disk.bytes)) : -1;
+      if (now !== times) await page.waitForTimeout(100);
+    }
+    assert.equal(now, times, `disk ${n}`);
+  };
+  const colour = (page: Page) => page.$eval('#screens canvas', (c) => {
+    const { width, height } = c as HTMLCanvasElement;
+    return [...(c as HTMLCanvasElement).getContext('2d')!.getImageData(width >> 1, (height * 3) >> 2, 1, 1).data].join(' ');
+  });
+  const shows = async (page: Page, want: string): Promise<void> => {
+    for (let k = 0; k < 300 && await colour(page) !== want; k++) await page.waitForTimeout(100);
+    assert.equal(await colour(page), want);
+  };
+  const row = (n: number) => `#disks-list li:has(strong:text-is("${file(n)}"))`;
+  const press = async (page: Page, n: number, text: string): Promise<void> => {
+    if (!(await page.isVisible('#disks-dialog'))) await page.click('#disks');
+    await page.click(`${row(n)} button:text-is("${text}")`);
+  };
+  const said = (page: Page, text: string) => page.waitForFunction((t) => document.getElementById('disks-said')!.textContent === t, text);
+
+  test('a .zip of its disks opens as one game; the program finds each disk that the person puts in, and each keeps what the game wrote on it, until the person discards that', async () => {
+    const { page, close } = await opened();
+    assert.equal(await page.textContent('#name'), 'Numbers');
+    await found(page, 1, 1);
+    const first = await colour(page);
+    assert.equal(await page.textContent('#disks span'), 'Disk');
+    await page.click('#disks');
+    await page.waitForSelector(row(3));
+    assert.deepEqual(await page.$$eval('#disks-list li', (li) => li.map((x) => [x.querySelector('strong')!.textContent, (x as HTMLElement).dataset.at])), [[file(1), 'disk'], [file(2), ''], [file(3), '']]);
+    await press(page, 2, 'Put in');
+    assert.equal(await page.isVisible('#disks-dialog'), false);
+    await said(page, `${file(2)} is in the machine.`);
+    await found(page, 2, 1);
+    const second = await colour(page);
+    assert.notEqual(second, first);
+    await press(page, 1, 'Put in');
+    await found(page, 1, 2);
+    await shows(page, first);
+    // Discarded, the second disk is as it was in the archive, and is found for the first time again.
+    await press(page, 2, 'Discard what the game wrote');
+    await press(page, 2, 'Press again to discard it');
+    await page.waitForSelector(`${row(2)}:not(:has(button:text("Discard")))`);
+    assert.deepEqual(await kept(page, file(2)), { bytes: [...numberedDisk(2)], original: false });
+    await press(page, 2, 'Put in');
+    await found(page, 2, 1);
+    // Reset starts the game with its first disk, and so does the archive opened again, which is the same game.
+    await opens(page, () => page.click('#reset'));
+    await found(page, 1, 3);
+    await page.click('a.back');
+    await page.waitForSelector('#library:not([hidden]) li[data-game]');
+    await opens(page, () => page.setInputFiles('#file', archive));
+    await page.waitForSelector('#disks:not([hidden])');
+    await page.click('#disks');
+    await page.waitForSelector(row(3));
+    assert.deepEqual(await page.$$eval('#disks-list strong', (x) => x.map((y) => y.textContent)), [file(1), file(2), file(3)]);
+    assert.equal((await kept(page, file(2)))!.original, true);
+    await page.click('#disks-close');
+    await close();
+  });
+
+  test('a disk that the person takes out leaves the drive empty; one can be added, blank or from a file, and removed; a file that is no disk of the machine\'s is refused', async () => {
+    const { page, close } = await opened({ width: 390, height: 780 });
+    await found(page, 1, 1);
+    await press(page, 1, 'Take out');
+    await said(page, 'There is no disk in the machine.');
+    await page.click('#disks');
+    await page.waitForSelector(row(1));
+    assert.equal(await page.locator('#disks-list [data-at="disk"]').count(), 0);
+    await page.click('#disks-blank');
+    await page.waitForSelector('#disks-list strong:text-is("Blank disk")');
+    await page.click('#disks-blank');
+    await page.waitForSelector('#disks-list strong:text-is("Blank disk 2")');
+    const four = numberedDisk(4);
+    await page.setInputFiles('#disks-add', { name: 'Four.atr', mimeType: 'application/octet-stream', buffer: Buffer.from(four) });
+    await page.waitForSelector('#disks-list strong:text-is("Four.atr")');
+    await page.setInputFiles('#disks-add', { name: 'notes.zip', mimeType: 'application/zip', buffer: Buffer.from(zip([{ name: 'notes.txt', bytes: new Uint8Array(9) }])) });
+    await page.waitForSelector('#disks-problem:not([hidden])');
+    assert.equal(await page.textContent('#disks-problem'), 'notes.zip holds no disk that this machine takes.');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.getElementById('disks-dialog')!.getBoundingClientRect().right <= innerWidth), 'it fits a phone\'s screen');
+    const blank = '#disks-list li:has(strong:text-is("Blank disk"))';
+    await page.click(`${blank} button:text-is("Remove")`);
+    await page.click(`${blank} button:text-is("Press again to remove it")`);
+    await page.waitForSelector(blank, { state: 'detached' });
+    await page.click('#disks-list li:has(strong:text-is("Four.atr")) button:text-is("Put in")');
+    for (let k = 0; k < 300 && timesFound(Uint8Array.from((await kept(page, 'Four.atr'))!.bytes)) !== 1; k++) await page.waitForTimeout(100);
+    assert.equal(timesFound(Uint8Array.from((await kept(page, 'Four.atr'))!.bytes)), 1);
+    await close();
+  });
+
+  test('going back across a change, a save state and the page opened again each have the disk of that moment in the drive', async () => {
+    const { page, close } = await opened();
+    await found(page, 1, 1);
+    const first = await colour(page);
+    await pause(page);
+    await page.click('#snapshot');
+    await page.waitForSelector('#states li');
+    await page.click('#run');
+    await page.selectOption('#speed', '1');
+    await press(page, 2, 'Put in');
+    await found(page, 2, 1);
+    const second = await colour(page);
+    // Held until the first disk is in the drive again.
+    await page.hover('#back');
+    await page.mouse.down();
+    await said(page, `${file(1)} is in the machine.`);
+    await page.mouse.up();
+    await pause(page);
+    assert.equal(await colour(page), first);
+    assert.deepEqual(await kept(page, file(2)), { bytes: [...numberedDisk(2)], original: false }, 'the second disk was not written on yet');
+    // Its inputs, with the changes among them, replay to its state.
+    await page.click('#run');
+    await page.selectOption('#speed', 'max');
+    await press(page, 2, 'Put in');
+    await found(page, 2, 1);
+    await pause(page);
+    await openState(page);
+    const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#save-inputs')]);
+    const recording = JSON.parse(readFileSync(await saved.path(), 'utf8')) as Recording;
+    assert.equal(recording.events.filter((e) => e.kind === 'load' && e.name === 'disk').length, 3, 'the first disk, none, and the second');
+    const os = servedMedium(machines().find((m) => m.name === 'atari8bit')!.setups!, 'altirraos_xl');
+    assert.equal((await replayRecording(recording, [os, numberedDisk(1), numberedDisk(2)], 'wasm')).same, true);
+    // The save state has the first disk in the drive; the second keeps what was written on it.
+    await page.click('#states li button:text("Restore")');
+    await said(page, `${file(1)} is in the machine.`);
+    await page.click('#run');
+    await press(page, 2, 'Put in');
+    await found(page, 2, 2);
+    await shows(page, second);
+    // Left with the second disk in, the game goes on with it.
+    await page.click('a.back');
+    await page.waitForSelector('#library:not([hidden]) li[data-game]');
+    await opens(page, () => page.click('li[data-game] .card'));
+    await page.click('#disks');
+    await page.waitForSelector(`${row(2)}[data-at="disk"]`);
+    await press(page, 1, 'Put in');
+    await found(page, 1, 2);
+    await shows(page, first);
+    await close();
   });
 });
 

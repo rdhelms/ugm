@@ -9,13 +9,13 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { Session, sha256 } from '../src/index.ts';
+import { CHANGE_SECONDS, Session, sha256 } from '../src/index.ts';
 import { unzip } from '../checks/formats.ts';
 import { allFiles, blank720k, blankHardDisk, readFile, writeFile } from '../web/fat.ts';
 import { folderFiles, makeStorages, optionRom, parseSetups } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
-import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_DELAYS, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, withWait, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, cgaColour, cgaFolder, cgaPixel, mode10Colour, mode10Folder, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
+import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_DELAYS, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, withWait, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, WHICH_FOUND, whichDisk, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, cgaColour, cgaFolder, cgaPixel, mode10Colour, mode10Folder, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
 import { egaBios, svgaBios, vgaBios } from '../checks/egabios.ts';
 import { Asm, mem } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
@@ -346,6 +346,50 @@ test('a DOS program writes a file to its disk, and the machine started again wit
   assert.deepEqual(allFiles(disk).map((f) => f.path).sort(), ['KEEP.COM', 'KEPT.DAT']);
   const again = await boot(disk);
   assert.equal(again.fill, KEEP_WRITTEN, 'the second run reads back the byte the first wrote');
+});
+
+test('a DOS program reads and writes each floppy disk that a person puts in drive B while it runs', async () => {
+  const { setups, setup, supplied, served } = await dosSetup('A DOS game on floppy disks');
+  const second = 4772727;
+  const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
+  const made = await makeStorages(setups, setup, supplied, served, null, 'WHATDISK', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])), { drive_b: whichDisk(0x55) });
+  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+  const m = s.machine;
+  const shows = (byte: number, seconds: number): void => {
+    for (let i = 0; i < seconds && Number(m.memValue(m.memSlot('card.video.vram'), 0)) !== byte; i++) s.run(second);
+    s.run(second);
+    assert.equal(Number(m.memValue(m.memSlot('card.video.vram'), 0)), byte);
+    assert.deepEqual(readFile(s.content('drive_b'), 'DISK.DAT'), Uint8Array.of(byte, WHICH_FOUND));
+    assert.equal(s.content('drive_b').length, 368640);
+  };
+  shows(0x55, 30);
+  s.load('drive_b', new Uint8Array(0));
+  s.run(second * CHANGE_SECONDS);
+  s.load('drive_b', whichDisk(0xAA));
+  shows(0xAA, 30);
+});
+
+test('a PC starts a disk of each size that has its own program in its first sector, which reads the last sector of the disk', async () => {
+  const { setups, setup, supplied, served } = await dosSetup('A game that starts from its own disk');
+  for (const [size, heads, sectors] of [[163840, 1, 8], [184320, 1, 9], [327680, 2, 8], [368640, 2, 9]]) {
+    // The program reads the last sector of cylinder 39, on the last head, to 0000:8000.
+    const a = new Asm(0x7C00);
+    a.label('read').xor('ax', 'ax').mov('es', 'ax').mov('ds', 'ax').int(0x13);
+    a.mov('ax', 0x0201).mov('bx', 0x8000).mov('cx', (39 << 8) | sectors).mov('dx', (heads - 1) << 8).int(0x13).j('jc', 'read');
+    a.label('hold').jmp('hold');
+    const disk = new Uint8Array(size);
+    disk.set(a.build());
+    disk.set([0x55, 0xAA], 510);
+    disk[size - 512] = 0x12;
+    disk[size - 1] = 0x34;
+    const s = new Session(machineDesign('ibm_pc_xt', 'ibmpc'), compiled);
+    const made = await makeStorages(setups, setup, supplied, served, null, '', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])), { drive_a: disk });
+    for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+    const ram = s.machine.memSlot('board.ram');
+    const seen = () => [Number(s.machine.memValue(ram, 0x8000)), Number(s.machine.memValue(ram, 0x81FF))];
+    for (let i = 0; i < 25 && (seen()[0] !== 0x12 || seen()[1] !== 0x34); i++) s.run(4772727);
+    assert.deepEqual(seen(), [0x12, 0x34], `a disk of ${size} bytes`);
+  }
 });
 
 test('a DOS program on the hard disk writes a file to drive C, and the machine started again with that disk reads it back', async () => {

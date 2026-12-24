@@ -5,7 +5,7 @@ import { describe, test } from './part.ts';
 import assert from 'node:assert/strict';
 import { basename } from 'node:path';
 import { machines } from '../web/build.ts';
-import { commandsOf, gameName, gameStorages, ownEntries, waysToPlay, type OpenedFile } from '../web/ways.ts';
+import { asOneGame, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type Machine, type OpenedFile } from '../web/ways.ts';
 import { chooseRoot, zipFolder, type Setups } from '../web/setup.ts';
 import { unzip, zip } from '../web/zip.ts';
 import { sha256 } from '../src/index.ts';
@@ -19,9 +19,10 @@ import { build, RUNS, testCard as snesCard } from '../checks/snes-ares.ts';
 import { testDisk as amigaDisk } from '../checks/amiga-test-disk.ts';
 import { testDisk as c64Disk } from '../checks/c1541-load.ts';
 import { atari2600Program } from './consoles.ts';
+import { blankDisk } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 
-let listed: { name: string; setups: Setups | null }[] | null = null;
+let listed: Machine[] | null = null;
 const all = () => (listed ??= machines());
 const found = (...files: OpenedFile[]) => waysToPlay(files, all());
 const machinesFor = (...files: OpenedFile[]) => found(...files).map((w) => w.machine);
@@ -120,6 +121,39 @@ describe('the machine for a file', () => {
       const [way] = found(...files);
       assert.deepEqual([way.machine, way.folder], ['agi', true]);
     }
+  });
+
+  test('disk images whose names differ only in which disk they are open as one game, in the disks\' order; others are each a game, or the disks of one when the person says so', () => {
+    const adf = (name: string): OpenedFile => ({ name, bytes: amigaDisk() });
+    const names = (...given: string[]) => found(...given.map(adf)).map((w) => filesOf(w).map((f) => f.name));
+    for (const disks of [
+      ['Game (Disk 1 of 3).adf', 'Game (Disk 2 of 3).adf', 'Game (Disk 3 of 3).adf'],
+      ['Game (Disk A).adf', 'Game (Disk B).adf'],
+      ['Game - Side 1.adf', 'Game - Side 2.adf'],
+      ['game_d1.adf', 'game_d2.adf', 'game_d10.adf'],
+      ['Game Disk 1a.adf', 'Game Disk 1b.adf', 'Game Disk 2a.adf'],
+    ]) assert.deepEqual(names(...[...disks].reverse()), [disks]);
+    assert.deepEqual(names('One.adf', 'Two.adf'), [['One.adf'], ['Two.adf']]);
+    assert.deepEqual(names('Raid 1.adf', 'Raid 2.adf'), [['Raid 1.adf'], ['Raid 2.adf']], 'a number alone may be a sequel\'s');
+    assert.deepEqual(names('One (Disk 1).adf', 'Two (Disk 1).adf', 'One (Disk 2).adf'), [['One (Disk 1).adf', 'One (Disk 2).adf'], ['Two (Disk 1).adf']]);
+    const ways = found(adf('b.adf'), adf('a.adf'), adf('c.adf'));
+    assert.deepEqual(filesOf(asOneGame(ways, all())!).map((f) => f.name), ['a.adf', 'b.adf', 'c.adf']);
+    assert.equal(asOneGame(ways.slice(0, 1), all()), null);
+    const cart = (name: string): OpenedFile => ({ name, bytes: filled(24592, { 0: [...ascii('NES'), 0x1a] }) });
+    const carts = found(cart('Game (Disk 1).nes'), cart('Game (Disk 2).nes'));
+    assert.equal(carts.length, 2, 'a cartridge does not change while the machine runs');
+    assert.equal(asOneGame(carts, all()), null);
+    assert.equal(asOneGame([...ways.slice(0, 1), ...carts.slice(0, 1)], all()), null);
+    assert.deepEqual(['Some_Game (Disk 1 of 3)(1990).adf', 'x/Game - Side A.d64', 'game_d1.atr', 'Disk 1.adf'].map(gameOfDisks), ['Some Game (1990)', 'Game', 'game', 'Disk 1']);
+  });
+
+  test('a PC\'s floppy disk image that DOS formatted is started from drive B under FreeDOS, and any other from drive A by itself', () => {
+    for (const size of [163840, 184320, 327680, 368640, 737280]) {
+      const setups = (bytes: Uint8Array) => found({ name: 'GAME.IMG', bytes }).map((w) => [w.machine, w.setup.name]);
+      assert.deepEqual(setups(filled(size, { 11: [0, 2], 16: [2] })), [['ibmpc', 'A DOS game on floppy disks']]);
+      assert.deepEqual(setups(filled(size)), [['ibmpc', 'A game that starts from its own disk']]);
+    }
+    assert.deepEqual(found({ name: 'GAME.IMG', bytes: blankDisk(368640) }).map((w) => w.setup.name), ['A DOS game on floppy disks']);
   });
 
   test('every machine that takes a file of a game says how its files are known', () => {

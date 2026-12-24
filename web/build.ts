@@ -63,6 +63,7 @@ export type Machine = {
   about: About; // its about.json
   shelf: Shelf; // what a person can do with its first root (shelfOf)
   setups: Setups | null; // its setups.json (setup.ts)
+  drives: string[]; // the storages of its own components whose media a person changes while it runs (ir.ts, `removable`)
 };
 
 // Every directory of machines/ that holds .ugm files, with its sources and its original content.
@@ -95,10 +96,13 @@ export function machines(): Machine[] {
       const kept = content?.root === rootNames[0] ? content.storages : {};
       return {
         name: d, sources, roots: rootNames, content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [],
-        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept), setups: setupsOf(join(dir, d)),
+        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept), setups: setupsOf(join(dir, d)), drives: drivesOf(own),
       };
     });
 }
+
+const drivesOf = (sources: Sources): string[] => [...new Set(sources.flatMap((s) => parse(s.text, s.file)).flatMap((d) => (d.k === 'component' ? d.members : []))
+  .flatMap((x) => (x.k === 'host' && x.kind === 'media' && x.args.some((a) => a.key === 'removable') ? [x.name] : [])))];
 
 // What is wrong with the `parts` of the about.json files: each directory's about.json names every component that
 // the directory's own sources declare, and only those, and gives names only to memories and instances of them (of a

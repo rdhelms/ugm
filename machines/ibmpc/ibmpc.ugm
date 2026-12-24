@@ -440,8 +440,8 @@ component ibm_pc_xt {
   host video screen(memory = card.video.screen, width = 640, height = 200, frame = card.frame, pixel_shape = [5, 12]);
   host audio speaker(samples = 4772727, seconds = 108, strobe = board.sample, channels = [board.level]);
   host media bios(memory = board.bios);
-  host media drive_a(memory = board.fdc.disk0, optional = 1);
-  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
+  host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
   host media drive_c(memory = disk_card.disk.image, optional = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
@@ -485,8 +485,8 @@ component ibm_pc_xt_ega {
   host audio speaker(samples = 4772727, seconds = 108, strobe = board.sample, channels = [board.level]);
   host media bios(memory = board.bios);
   host media video_bios(memory = card.rom);
-  host media drive_a(memory = board.fdc.disk0, optional = 1);
-  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
+  host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
   host media drive_c(memory = disk_card.disk.image, optional = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
@@ -535,8 +535,8 @@ component ibm_pc_xt_vga {
   host audio speaker(samples = 4772727, seconds = 108, strobe = board.sample, channels = [board.level]);
   host media bios(memory = board.bios);
   host media video_bios(memory = card.rom);
-  host media drive_a(memory = board.fdc.disk0, optional = 1);
-  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
+  host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
   host media drive_c(memory = disk_card.disk.image, optional = 1);
   host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
@@ -602,8 +602,8 @@ component ibm_pc_xt_vga_adlib {
   host audio adlib(samples = 4772727, seconds = 96, strobe = sound_card.sample, channels = [sound_card.level]);
   host media bios(memory = board.bios);
   host media video_bios(memory = card.rom);
-  host media drive_a(memory = board.fdc.disk0, optional = 1);
-  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
+  host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
   host media drive_c(memory = disk_card.disk.image, optional = 1);
   host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
@@ -675,8 +675,8 @@ component ibm_pc_xt_vga_sb {
   host audio dsp(samples = 4772727, seconds = 96, strobe = sound_card.sample, channels = [sound_card.dsp_level]);
   host media bios(memory = board.bios);
   host media video_bios(memory = card.rom);
-  host media drive_a(memory = board.fdc.disk0, optional = 1);
-  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
+  host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
   host media drive_c(memory = disk_card.disk.image, optional = 1);
   host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);

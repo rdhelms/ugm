@@ -7,14 +7,38 @@ export type OpenedFile = { name: string; bytes: Uint8Array }; // name: with its 
 // setup: a setup of the machine. gives: the file for each of the setup's storages that a file was found for. folder:
 // whether the files together are the folder that the setup takes. checked: how many bytes of the files' content the
 // rules that found it fix, so that a rule that reads more of a file counts for more than one that reads its name.
-export type Way = { machine: string; setup: Setup; gives: Record<string, OpenedFile>; folder: boolean; checked: number };
-export type Machine = { name: string; setups: Setups | null };
+// disks: the game's other disks, in their order, when the file given is its first (`disksOf`).
+export type Way = { machine: string; setup: Setup; gives: Record<string, OpenedFile>; disks: OpenedFile[]; folder: boolean; checked: number };
+// drives: the names of the storages whose media a person changes while the machine runs.
+export type Machine = { name: string; setups: Setups | null; drives: string[] };
 
 const fixedBytes = (c: Conditions): number => c.at.reduce((n, p) => n + p.hex[0].length / 2, 0) + (c.holds ? c.holds.hex.length / 2 : 0);
 
 // How many bytes the rule that reads most of the file fixes, of the rules that the file meets; null when it meets none.
-const checkedBy = (rules: Conditions[], f: OpenedFile): number | null =>
+export const checkedBy = (rules: Conditions[], f: OpenedFile): number | null =>
   rules.reduce<number | null>((most, c) => (fixedBytes(c) > (most ?? -1) && meets(c, f.name, f.bytes) ? fixedBytes(c) : most), null);
+
+// The part of a file's name that says which of a game's disks it is, such as "(Disk 2 of 3)", "Side B" or "_d1": a word for
+// it, and a number, a letter or both, before the file's extension.
+const WHICH = /(?<![a-z])(?!(?<=\.)[^.]*$)(?:disk|disc|diskette|floppy|side|tape|cassette|d|s)[\s_.-]*(?:(\d{1,2})(?!\d)(?:([a-z])(?![a-z0-9]))?|([a-z])(?![a-z0-9]))(?:\s*of\s*\d{1,2})?/gi;
+const which = (name: string): string => [...name.matchAll(WHICH)].map(([, n, side, letter]) => `${(n ?? '').padStart(2, '0')}${side ?? letter ?? ''}`.toLowerCase()).join(' ');
+
+const collator = new Intl.Collator('en', { numeric: true });
+export const byName = (a: OpenedFile, b: OpenedFile): number => collator.compare(a.name, b.name);
+
+// The files in groups, each the disks of one game in their order: those whose names differ only in which disk they say they
+// are.
+function disksOf(files: OpenedFile[]): OpenedFile[][] {
+  const groups = new Map<string, OpenedFile[]>();
+  for (const f of files) {
+    const key = f.name.replace(WHICH, '#').toLowerCase();
+    groups.set(key, [...(groups.get(key) ?? []), f]);
+  }
+  return [...groups.values()].flatMap((g) => (new Set(g.map((f) => which(f.name))).size < g.length ? g.map((f) => [f]) : [g.sort((a, b) => collator.compare(which(a.name), which(b.name)))]));
+}
+
+// The files that a way takes.
+export const filesOf = (w: Way): OpenedFile[] => [...Object.values(w.gives), ...w.disks];
 
 // The setup's storages that take a file of a game's, which the person gives for each game.
 export const gameStorages = (setup: Setup): string[] => Object.entries(setup.storages).filter(([, s]) => s.given !== null && !s.sameForEveryGame).map(([name]) => name);
@@ -29,7 +53,13 @@ export function waysToPlay(files: OpenedFile[], machines: Machine[]): Way[] {
     const known = Object.entries(setup.storages).filter(([, s]) => s.given !== null && s.knownBy.length > 0);
     const found = known.map(([, s]) => files.map((file) => ({ file, checked: checkedBy(s.knownBy, file) })).filter((x): x is { file: OpenedFile; checked: number } => x.checked !== null)
       .sort((a, b) => b.checked - a.checked));
-    if (known.length === 1) for (const x of found[0]) all.push({ machine: m.name, setup, gives: { [known[0][0]]: x.file }, folder: false, checked: x.checked });
+    if (known.length === 1) {
+      const [name] = known[0];
+      const files = found[0].map((x) => x.file);
+      for (const [first, ...disks] of m.drives.includes(name) ? disksOf(files) : files.map((f) => [f])) {
+        all.push({ machine: m.name, setup, gives: { [name]: first }, disks, folder: false, checked: Math.min(...[first, ...disks].map((f) => found[0].find((x) => x.file === f)!.checked)) });
+      }
+    }
     else if (known.length > 1) {
       const gives: Record<string, OpenedFile> = {};
       let checked = 0;
@@ -37,15 +67,26 @@ export function waysToPlay(files: OpenedFile[], machines: Machine[]): Way[] {
         const x = found[i].find((y) => !Object.values(gives).includes(y.file));
         if (x) { gives[name] = x.file; checked += x.checked; }
       });
-      if (known.every(([name, s]) => name in gives || s.optional)) all.push({ machine: m.name, setup, gives, folder: false, checked });
+      if (known.every(([name, s]) => name in gives || s.optional)) all.push({ machine: m.name, setup, gives, disks: [], folder: false, checked });
     }
     const folders = Object.values(setup.storages).filter((s) => s.folder !== null).flatMap((s) => s.knownBy);
     const checked = files.map((f) => checkedBy(folders, f)).filter((n) => n !== null);
-    if (checked.length > 0) all.push({ machine: m.name, setup, gives: {}, folder: true, checked: Math.max(...checked) });
+    if (checked.length > 0) all.push({ machine: m.name, setup, gives: {}, disks: [], folder: true, checked: Math.max(...checked) });
   }
-  const share = (a: Way, b: Way) => a.folder || b.folder || Object.values(a.gives).some((f) => Object.values(b.gives).includes(f));
+  const share = (a: Way, b: Way) => a.folder || b.folder || filesOf(a).some((f) => filesOf(b).includes(f));
   const best = all.filter((w) => !all.some((x) => x.checked > w.checked && share(x, w)));
   return best.filter((w, i) => !best.slice(0, i).some((x) => x.machine === w.machine && share(x, w)));
+}
+
+// The ways that each give another disk to the same drive, as one way: all of them are the disks of one game, which starts
+// with the first by name. Null when that is not what the ways are.
+export function asOneGame(ways: Way[], machines: Machine[]): Way | null {
+  const [w] = ways;
+  if (ways.length < 2 || ways.some((x) => x.setup !== w.setup || x.folder)) return null;
+  const [name, ...more] = Object.keys(w.gives);
+  if (more.length > 0 || !machines.find((m) => m.name === w.machine)!.drives.includes(name)) return null;
+  const [first, ...disks] = ways.flatMap(filesOf).sort(byName);
+  return { ...w, gives: { [name]: first }, disks };
 }
 
 // A way for each machine that takes one file of a game, for a file that no rule knows: the machine's first setup that
@@ -53,7 +94,7 @@ export function waysToPlay(files: OpenedFile[], machines: Machine[]): Way[] {
 export function anyWays(file: OpenedFile, machines: Machine[]): Way[] {
   return machines.flatMap((m) => {
     const setup = m.setups?.setups.find((s) => gameStorages(s).length === 1);
-    return setup ? [{ machine: m.name, setup, gives: { [gameStorages(setup)[0]]: file }, folder: false, checked: 0 }] : [];
+    return setup ? [{ machine: m.name, setup, gives: { [gameStorages(setup)[0]]: file }, disks: [], folder: false, checked: 0 }] : [];
   });
 }
 
@@ -67,4 +108,10 @@ export const commandsOf = (files: FolderFile[]): string[] => files.map((f) => f.
 export const gameName = (file: string): string => {
   const own = file.split(/[/\\]/).at(-1)!;
   return own.replace(/(?<=.)\.[A-Za-z0-9]{1,6}$/, '').replace(/_/g, ' ').trim() || own;
+};
+// What to call a game of several disks, from the name of its first: also without the part that says which disk it is.
+export const gameOfDisks = (file: string): string => {
+  const own = file.split(/[/\\]/).at(-1)!;
+  const bare = own.replace(WHICH, '').replace(/\(\s*\)|\[\s*\]/g, '').replace(/[\s_,-]+(?=\.[^.]*$|$)/, '');
+  return gameName(/^(\.|$)/.test(bare) ? own : bare);
 };

@@ -2413,6 +2413,16 @@
       "export": "vgaBios"
     }
   },
+  "blank": {
+    "about": "An empty disk as DOS formats it (720 KB), for a game that asks for a disk to save on",
+    "bytes": 737280,
+    "at": [
+      {"offset": 0, "hex": "eb3c9055474d20312e30200002020100027000a005f90300090002"},
+      {"offset": 62, "hex": "cd18"},
+      {"offset": 510, "hex": "55aaf9ffff"},
+      {"offset": 2048, "hex": "f9ffff"}
+    ]
+  },
   "setups": [
     {
       "name": "A DOS game",
@@ -2587,6 +2597,103 @@
         "disk_bios": {
           "served": "xtide",
           "with": "drive_c"
+        }
+      }
+    },
+    {
+      "name": "A DOS game on floppy disks",
+      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, and FreeDOS runs your command from drive B, which holds the disk image that you give (160 KB to 720 KB). When the game asks for another disk, change the one in drive B.",
+      "roots": [
+        "ibm_pc_xt"
+      ],
+      "command": "The command that starts the game from drive B, such as the name of its .COM or .EXE file; with none, DOS waits at that drive's prompt",
+      "storages": {
+        "bios": {
+          "served": "glabios"
+        },
+        "drive_a": {
+          "served": "freedos",
+          "write": {
+            "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
+            "AUTOEXEC.BAT": "@echo off\r\nB:\r\n{command}\r\n"
+          }
+        },
+        "drive_b": {
+          "given": "the first of its disk images (.img)",
+          "known_by": [{"named": ["*.img", "*.ima", "*.flp", "*.vfd"], "bytes": [163840, 184320, 327680, 368640, 737280], "at": [{"offset": 11, "hex": ["0002"]}, {"offset": 16, "hex": ["02"]}]}]
+        }
+      }
+    },
+    {
+      "name": "A DOS game on floppy disks, in 16 colours",
+      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own EGA BIOS for the Enhanced Graphics Adapter, and FreeDOS runs your command from drive B, which holds the disk image that you give (160 KB to 720 KB). When the game asks for another disk, change the one in drive B.",
+      "roots": [
+        "ibm_pc_xt_ega"
+      ],
+      "command": "The command that starts the game from drive B, such as the name of its .COM or .EXE file; with none, DOS waits at that drive's prompt",
+      "storages": {
+        "bios": {
+          "served": "glabios"
+        },
+        "video_bios": {
+          "made": "ega_bios"
+        },
+        "drive_a": {
+          "served": "freedos",
+          "write": {
+            "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
+            "AUTOEXEC.BAT": "@echo off\r\nB:\r\n{command}\r\n"
+          }
+        },
+        "drive_b": {
+          "given": "the first of its disk images (.img)",
+          "known_by": [{"named": ["*.img", "*.ima", "*.flp", "*.vfd"], "bytes": [163840, 184320, 327680, 368640, 737280], "at": [{"offset": 11, "hex": ["0002"]}, {"offset": 16, "hex": ["02"]}]}]
+        }
+      }
+    },
+    {
+      "name": "A DOS game on floppy disks, in 256 colours",
+      "about": "GLaBIOS starts FreeDOS from its boot disk in drive A, with UGM's own VGA BIOS for the Video Graphics Array, and FreeDOS runs your command from drive B, which holds the disk image that you give (160 KB to 720 KB). When the game asks for another disk, change the one in drive B. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse, which FreeDOS loads first.",
+      "roots": [
+        "ibm_pc_xt_vga"
+      ],
+      "command": "The command that starts the game from drive B, such as the name of its .COM or .EXE file; with none, DOS waits at that drive's prompt",
+      "storages": {
+        "bios": {
+          "served": "glabios"
+        },
+        "video_bios": {
+          "made": "vga_bios"
+        },
+        "drive_a": {
+          "served": "freedos",
+          "write": {
+            "FDCONFIG.SYS": "FILES=20\r\nBUFFERS=20\r\nSHELL=\\FREEDOS\\BIN\\COMMAND.COM \\FREEDOS\\BIN /E:1024 /P=\\AUTOEXEC.BAT\r\n",
+            "AUTOEXEC.BAT": "@echo off\r\nCTMOUSE\r\nB:\r\n{command}\r\n"
+          },
+          "write_served": {
+            "CTMOUSE.EXE": "ctmouse"
+          }
+        },
+        "drive_b": {
+          "given": "the first of its disk images (.img)",
+          "known_by": [{"named": ["*.img", "*.ima", "*.flp", "*.vfd"], "bytes": [163840, 184320, 327680, 368640, 737280], "at": [{"offset": 11, "hex": ["0002"]}, {"offset": 16, "hex": ["02"]}]}]
+        }
+      }
+    },
+    {
+      "name": "A game that starts from its own disk",
+      "about": "GLaBIOS starts the disk image that you give (160 KB to 720 KB) from drive A, with no DOS but what the disk brings: many games of the first years of the PC start so. Change the disk in drive A when the game asks for another.",
+      "roots": [
+        "ibm_pc_xt"
+      ],
+      "storages": {
+        "bios": {
+          "served": "glabios"
+        },
+        "drive_a": {
+          "given": "the first of its disk images (.img)",
+          "known_by": [{"named": ["*.img", "*.ima", "*.flp", "*.vfd"], "bytes": [163840, 184320, 327680, 368640, 737280]}]
         }
       }
     }

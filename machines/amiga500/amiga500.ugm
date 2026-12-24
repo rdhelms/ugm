@@ -44,7 +44,7 @@ component amiga500(NTSC: u1 = 0) {
     channels = [board.sound_left, board.sound_right]);
   host media kickstart(memory = board.rom, length = board.rom_size);
   host media extended_rom(memory = board.ext_rom, length = board.ext_size, optional = 1);
-  host media disk(memory = board.df0.adf, length = board.df0.inserted, optional = 1);
+  host media disk(memory = board.df0.adf, length = board.df0.inserted, optional = 1, removable = 1);
   host keyboard typing(input = keys, chars = amiga_keyboard.CHARS);
   host keyboard shifted(input = keys, chars = amiga_keyboard.SHIFTED, held = [0x60]);
   host places keyboard(input = keys, usages = amiga_keyboard.PLACES);
@@ -400,9 +400,8 @@ component amiga_drive {
   out bit_out: u1;
 
   mem adf: u8[901120];
-  reg inserted: u20;  // the host sets this to the ADF's length when it inserts a disk; the drive then takes it
-  reg disk: u1;       // a disk is in the drive
-  reg changed: u1 = 1; // no step has been made since the disk came
+  reg inserted: u20;  // the ADF's length, which the host sets (0: no disk)
+  reg changed: u1 = 1; // no step has been made with a disk in the drive since there was none
   reg motor: u1;
   reg cylinder: u7;
   reg last_select: u1 = 1;
@@ -423,6 +422,8 @@ component amiga_drive {
   reg sum_low: u16;
   reg summed: u9;     // the words that are in it
 
+  wire disk: u1;      // a disk is in the drive
+
   // What is written: the words after a sync word.
   reg w_shift: u16;
   reg w_bits: u4;
@@ -432,6 +433,7 @@ component amiga_drive {
   reg w_sector: u8;
 
   comb {
+    disk = inserted != 0;
     let here: u1 = select_n == 0;
     ready_n = !(here == 1 && motor == 1 && disk == 1 && speed == SPIN_UP);
     track0_n = !(here == 1 && cylinder == 0);
@@ -505,11 +507,7 @@ component amiga_drive {
   }
 
   tick {
-    if inserted != 0 {
-      inserted = 0;
-      disk = 1;
-      changed = 1;
-    }
+    if disk == 0 { changed = 1; }
     if select_n == 0 {
       if last_select == 1 {
         motor = !motor_n;
@@ -536,7 +534,7 @@ component amiga_drive {
         summed = summed + 1;
       }
       if bit_wait == 6 {
-        if writing == 1 && select_n == 0 { write_bit(); }
+        if writing == 1 && select_n == 0 && disk == 1 { write_bit(); }
         bit = bit + 1;
         if bit != 0 {
           word = word << 1;

@@ -6,6 +6,9 @@
 //   input    the host sets the root's `in` ports with setInput; each value holds until the host changes it.
 //   storage  the host fills `host media` memories (content the person supplies) and `host save` memories
 //            (content the host keeps between sessions) with load, and reads them back with read.
+//            A host changes a `removable` medium as a person does: it loads no bytes, which takes the medium out, runs
+//            the machine for CHANGE_SECONDS or more, in which the machine can sense that there is none, and loads the
+//            other medium.
 //   pixels   each tick in which a `host video` frame signal is 1, run returns the video memory as an RGBA frame: the
 //            whole memory, or the first pixels of it that the video's shown size gives in that tick (ir.ts, Video).
 //            Each frame gives the shape in which the machine's display showed its pixels, for the host to show them
@@ -35,13 +38,17 @@ import { restore as restoreState, snapshot as snapshotState, stateHash } from '.
 import { sha256 } from './sha256.ts';
 import { hostReads } from './analysis.ts';
 
+// The time, in seconds of the machine's clock, that a removable medium is out of the machine while a host changes it: about
+// as long as a person's hands need, so that a machine that looks for a medium only now and then sees that it was out.
+export const CHANGE_SECONDS = 2;
+
 export type HostInfo = {
   clock: Rational | null; // ticks per second, as num / den
   inputs: { name: string; width: number }[];
   outputs: { name: string; width: number }[];
   video: { name: string; width: number; height: number; pixelShape: PixelShape | null }[]; // width x height: the most pixels a frame has; pixelShape: the shape of each pixel, or null when each frame gives it (ir.ts, Video)
   audio: { name: string; rate: Rational; channels: { name: string; bits: number }[] }[]; // rate: samples per second
-  media: { name: string; bytes: number; optional: boolean }[]; // bytes: the most bytes the memory holds
+  media: { name: string; bytes: number; optional: boolean; removable: boolean }[]; // bytes: the most bytes the memory holds; removable: a person changes the medium while the machine runs (ir.ts)
   save: { name: string; bytes: number }[];
   keyboard: { name: string; input: string; chars: number[]; held: number[] }[]; // chars[k]: the character of bit k of input (ir.ts)
   places: { name: string; input: string; usages: number[] }[]; // usages[k]: the place of bit k of input (ir.ts)
@@ -52,7 +59,7 @@ export type HostInfo = {
 
 export type InputEvent =
   | { tick: number; kind: 'input'; name: string; value: bigint }
-  | { tick: number; kind: 'load'; name: string; bytes: Uint8Array };
+  | { tick: number; kind: 'load'; name: string; bytes: Uint8Array; label?: string }; // label: see load
 
 export type VideoFrame = { name: string; tick: number; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array };
 export type AudioSamples = { name: string; channels: Int32Array[] }; // signed samples, one array per channel
@@ -80,7 +87,7 @@ export class Session {
       outputs: h.outputs.map(sig),
       video: h.video.map((v) => ({ name: v.name, width: v.width, height: v.height, pixelShape: 'across' in v.pixelShape ? { ...v.pixelShape } : null })),
       audio: h.audio.map((a) => ({ name: a.name, rate: a.rate, channels: a.channels.map((c) => ({ name: design.signals[c].path, bits: design.signals[c].width })) })),
-      media: h.media.map((x) => ({ ...store(x), optional: x.optional })),
+      media: h.media.map((x) => ({ ...store(x), optional: x.optional, removable: x.removable })),
       save: h.save.map(store),
       keyboard: h.keyboard.map((k) => ({ name: k.name, input: design.signals[k.input].path, chars: k.chars, held: k.held })),
       places: h.places.map((p) => ({ name: p.name, input: design.signals[p.input].path, usages: p.usages })),
@@ -107,8 +114,9 @@ export class Session {
 
   // Replaces the content of a media or save memory. Each element takes ceil(width / 8) bytes, little-endian;
   // elements past the end of `bytes` become 0. The storage's `length` register, when it has one, becomes the number of
-  // elements that `bytes` fills.
-  load(name: string, bytes: Uint8Array): void {
+  // elements that `bytes` fills. `label` is the host's own name for the content, which the log keeps with it for the host
+  // and nothing else reads.
+  load(name: string, bytes: Uint8Array, label?: string): void {
     const storage = this.storage(name);
     const slot = storage.mem;
     const mem = this.design.mems[slot];
@@ -136,7 +144,7 @@ export class Session {
       for (let i = 0; i < mem.size; i++) this.machine.setMemValue(slot, i, values[i]);
     }
     if (storage.length !== null) this.machine.setRegValue(storage.length, BigInt(bytes.length / per));
-    this.log.push({ tick: this.ticks, kind: 'load', name, bytes: bytes.slice() });
+    this.log.push({ tick: this.ticks, kind: 'load', name, bytes: bytes.slice(), ...(label === undefined ? {} : { label }) });
   }
 
   read(name: string): Uint8Array {
@@ -155,6 +163,23 @@ export class Session {
       for (let j = 0; j < per; j++) out[i * per + j] = Number((v >> BigInt(8 * j)) & 0xffn);
     }
     return out;
+  }
+
+  // What a media or save memory holds of its content: as many of its bytes as the storage's `length` says, or all of them
+  // when it has none.
+  content(name: string): Uint8Array {
+    const { mem, length } = this.storage(name);
+    const all = this.read(name);
+    return length === null ? all : all.subarray(0, Number(this.machine.regValue(length)) * Math.ceil(this.design.mems[mem].width / 8));
+  }
+
+  // The last load of a storage in the log, or null when the log has none.
+  lastLoad(name: string): Extract<InputEvent, { kind: 'load' }> | null {
+    for (let i = this.log.length - 1; i >= 0; i--) {
+      const e = this.log[i];
+      if (e.kind === 'load' && e.name === name) return e;
+    }
+    return null;
   }
 
   // The value of a root `out` port during the most recent tick.
@@ -302,11 +327,12 @@ export function recordingOf(s: Session, description: Description, start: Recordi
 
 // A recording's events as a log (InputEvent), with the bytes of each load from `file`, which gives the bytes whose
 // SHA-256 is the one named, or null when the host has none. Throws when a file is missing, or when the events are not in
-// the order of their ticks or run past the recording's end.
+// the order of their ticks or run past the recording's end. No file is needed for a load of no bytes.
+const NOTHING = sha256(new Uint8Array(0));
 export function eventsOf(r: Recording, file: (sha256: string) => Uint8Array | null): InputEvent[] {
   const events: InputEvent[] = r.events.map((e) => {
     if (e.kind === 'input') return { tick: e.tick, kind: 'input', name: e.name, value: BigInt(e.value) };
-    const bytes = file(e.sha256);
+    const bytes = e.sha256 === NOTHING ? new Uint8Array(0) : file(e.sha256);
     if (!bytes) throw new Error(`the recording loads into ${e.name} the file whose SHA-256 is ${e.sha256}, which was not given`);
     return { tick: e.tick, kind: 'load', name: e.name, bytes };
   });
@@ -324,7 +350,7 @@ export function replay(design: Design, log: readonly InputEvent[], ticks: number
     if (e.tick > ticks) break;
     s.run(e.tick - s.tick);
     if (e.kind === 'input') s.setInput(e.name, e.value);
-    else s.load(e.name, e.bytes);
+    else s.load(e.name, e.bytes, e.label);
   }
   s.run(ticks - s.tick);
   return s;

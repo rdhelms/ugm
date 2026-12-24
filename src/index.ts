@@ -6,7 +6,7 @@ export { LinkChecker, type LinkRun, type LinkDivergence, type LinkDifference } f
 export { Machine, interpreter } from './interpret.ts';
 export type { Executor, Tier } from './executor.ts';
 export { snapshot, restore, stateHash, stateDigest, encodeState, decodeState, diffStates, carryState, type Difference } from './state.ts';
-export { Session, replay, recordingOf, descriptionOf, eventsOf, type Description, type Recording, type HostInfo, type InputEvent, type VideoFrame, type AudioSamples, type RunOutput, type SessionSnapshot } from './host.ts';
+export { Session, CHANGE_SECONDS, replay, recordingOf, descriptionOf, eventsOf, type Description, type Recording, type HostInfo, type InputEvent, type VideoFrame, type AudioSamples, type RunOutput, type SessionSnapshot } from './host.ts';
 export { Rewind, runAhead, writtenMemories } from './rewind.ts';
 export { sha256 } from './sha256.ts';
 export type * from './ir.ts';
