@@ -24,6 +24,7 @@ component bus_error_bench {
     cpu.vpa = 0;
     cpu.br = 0;
     cpu.berr = cpu.as == 1 && cpu.addr[22] == 1;
+    cpu.in_reset = 0;
     cpu.din = ram[cpu.addr[14:0]];
   }
   tick {

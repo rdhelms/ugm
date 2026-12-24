@@ -52,6 +52,8 @@ import { ym2610Ymfm } from './ym2610-ymfm.ts';
 import { lspc2Mame } from './lspc2-mame.ts';
 import { atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests } from './atari-st-hatari.ts';
 import { neoGeoAres } from './neo-geo-ares.ts';
+import { neoGeoCdMame } from './neo-geo-cd-mame.ts';
+import { neoGeoCdStartRomCalls } from './neo-geo-cd-start-rom-calls.ts';
 import { neoGeoKrom } from './neo-geo-krom.ts';
 import { neoGeoStartRomCalls } from './neo-geo-start-rom-calls.ts';
 import { neoGeoTestCardCheck } from './neo-geo-test-card.ts';
@@ -61,6 +63,7 @@ import { snesAresWasm } from './snes-ares.ts';
 import { huc6280SingleStep } from './huc6280-singlesteptests.ts';
 import { huc6280PsgMame } from './huc6280-psg-mame.ts';
 import { pcEngineAres } from './pc-engine-ares.ts';
+import { pcEngineCdAres } from './pc-engine-cd-ares.ts';
 import { v30mzAres } from './v30mz-ares.ts';
 import { neoGeoPocketAres } from './neo-geo-pocket-ares.ts';
 import { tlcs900hAres } from './tlcs900h-ares.ts';
@@ -132,6 +135,7 @@ import { sega315_5313Mode4Mame } from './sega315-5313-mode4-mame.ts';
 import { genesisWiring } from './genesis-wiring.ts';
 import { genesisTestCard } from './genesis-test-card.ts';
 import { genesisAres } from './genesis-ares.ts';
+import { segaCdAres } from './sega-cd-ares.ts';
 import { genesisHomebrew } from './genesis-homebrew.ts';
 import { anticAcid800, atari5200Acid5200, atari8bitAcid800, gtiaAcid800, mos6502Acid800, mos6520Acid800, pokeyAcid800 } from './atari8bit-acid800.ts';
 import { atari8bitTestCard } from './atari8bit-test-card.ts';
@@ -185,7 +189,7 @@ export const CHECKS: Check[] = [
   sega315_5313Mode4Mame,
   genesisWiring,
   genesisTestCard,
-  genesisAres,
+  genesisAres, segaCdAres,
   genesisHomebrew,
   mos6502Acid800, anticAcid800, gtiaAcid800, pokeyAcid800, mos6520Acid800, atari8bitAcid800, atari8bitTestCard, atari5200Acid5200,
   c64TestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz, c1541Load, mos6522Viavarious, mos6522ViaSr,
@@ -236,14 +240,14 @@ export const CHECKS: Check[] = [
   ym2612YmfmWasm,
   lspc2Mame,
   atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests,
-  neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck,
+  neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck, neoGeoCdMame, neoGeoCdStartRomCalls,
   ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
   sdspSnesSpcWasm,
   snesSoundSnesSpcWasm,
   snesAresWasm,
   huc6280SingleStep,
   huc6280PsgMame,
-  pcEngineAres,
+  pcEngineAres, pcEngineCdAres,
   v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, neoGeoPocketAres,
   wdc65c02SingleStep,
   suzyHandy,

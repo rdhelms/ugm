@@ -1,0 +1,139 @@
+// A compact disc in a drive, for every machine that has one: where each of its tracks lies, and the sector that the drive
+// asks for. What a drive does with it, and when, is the machine's.
+//
+// The disc is an image that the host holds. It begins with a table of its tracks (web/cue.ts says how it is laid out), or it
+// is one track of data. A track has whole sectors of 2,352 bytes, or the 2,048 bytes of data of each. In an image without a
+// table, the first 12 bytes tell whole sectors, each of which begins with the same 12. Sectors are counted from the disc's
+// sector 0, in two's complement: the 150 before it are the gap before the first track, which no image holds.
+//
+// The machine gives `bytes` and `length`, which the host fills, and joins the host's `at` and `fetch` to `from` and `fetch`.
+// In a tick in which `fetch` is 1, `sector` is the one to read; from the next tick on, `bytes` holds it, and the outputs named
+// held say which it is. A sector that the image does not hold reads as 0s.
+
+
+fn disc_from_bcd(v: u8) -> u8 { return zext(v[7:4], 8) * 10 + zext(v[3:0], 8); }
+fn disc_bcd(v: u32) -> u8 { return cat((v / 10)[3:0], (v % 10)[3:0]); }
+// The minutes, seconds and frames of a count of sectors, in BCD, the minutes highest.
+fn disc_time(n: u32) -> u24 { return cat(disc_bcd(n / 4500), disc_bcd((n / 75) % 60), disc_bcd(n % 75)); }
+
+component compact_disc {
+  in fetch: u1;
+  in sector: u32;
+  in asked: u8;           // the number of a track that the machine asks about
+
+  out from: u32;          // the byte of the image where `sector` begins
+  out inserted: u1;       // a disc is in, and its table is read
+  out track: u7;          // the track that `sector` is of, 0 for none
+  out first: u7;          // the numbers of the disc's first and last tracks
+  out last: u7;
+  out end: u32;           // the sector after the last track, 0 without a disc
+  out asked_there: u1;    // the disc has the track asked about
+  out asked_start: u32;   // the sector where its sound or data begin, after the gap before it
+  out asked_sound: u1;
+
+  // The sector that `bytes` holds.
+  out held: u32;
+  out held_track: u7;     // 0 for none
+  out held_sound: u1;
+  out held_gap: u1;       // it is of the gap before its track's start (index 0)
+  out held_there: u24;    // the time to the track's start or since it, in BCD
+  out held_data: u5;      // where in `bytes` its 2,048 bytes of data begin
+  out header: u32;        // its header: the minute, the second and the frame in BCD, and its mode, the minute highest
+
+  mem bytes: u8[2352];
+  reg length: u32;        // the image's bytes, 0 for no disc
+
+  reg now: u32;
+  reg now_track: u7;
+  reg now_whole: u1;      // `bytes` has all 2,352 bytes of the sector, and not only its data
+  reg now_sound: u1;
+  reg now_gap: u1;
+  reg now_there: u24;
+  reg known: u32;         // the length of the image whose table was read
+  mem gap: u32[100];      // by a track's number: the sector where it begins, with the gap before it
+  mem start: u32[100];    // where its sound or data do
+  mem place: u32[100];    // the byte of the image where the gap begins
+  mem whole: u1[100];
+  mem sound: u1[100];
+  reg first_track: u7;
+  reg last_track: u7;
+  reg after: u32;
+
+  fn word(w: u10) -> u32 {
+    let i = cat(w, 2'd0);
+    return cat(bytes[i + 3], bytes[i + 2], bytes[i + 1], bytes[i]);
+  }
+  fn track_of(n: u32) -> u7 {
+    var t: u7 = 0;
+    if !slt(n, 0 - 150) && slt(n, after) {
+      t = first_track;
+      for i: u7 in 1 .. 100 { if i > first_track && i <= last_track && !slt(n, gap[i]) { t = i; } }
+    }
+    return t;
+  }
+
+  comb {
+    inserted = length == known && after != 0;
+    track = track_of(sector);
+    from = track == 0 || slt(sector, gap[track]) ? 32'hFFFFFFFF
+      : place[track] + (sector - gap[track]) * (whole[track] ? 32'd2352 : 32'd2048);
+    first = first_track;
+    last = last_track;
+    end = after;
+    asked_there = after != 0 && asked >= zext(first_track, 8) && asked <= zext(last_track, 8);
+    asked_start = asked_there ? start[asked[6:0]] : 32'd0;
+    asked_sound = asked_there && sound[asked[6:0]];
+    held = now;
+    held_track = now_track;
+    held_sound = now_sound;
+    held_gap = now_gap;
+    held_there = now_there;
+    held_data = !now_whole ? 5'd0 : bytes[15] == 2 ? 5'd24 : 5'd16;
+    header = now_whole && !now_sound ? cat(bytes[12], bytes[13], bytes[14], bytes[15]) : cat(disc_time(now + 150), 8'd1);
+  }
+
+  proc read_table() {
+    let numbers = word(2);
+    first_track = numbers[6:0];
+    last_track = numbers[14:8];
+    after = word(3);
+    for i: u7 in 1 .. 100 {
+      let at = cat(i, 2'd0);
+      gap[i] = word(zext(at, 10));
+      start[i] = word(zext(at, 10) + 1);
+      place[i] = word(zext(at, 10) + 2);
+      whole[i] = bytes[cat(i, 4'd12)][0];
+      sound[i] = bytes[cat(i, 4'd13)][0];
+    }
+  }
+  // Another disc is in the drive, or none: the host has given the first bytes of its image.
+  proc change() {
+    if length == 0 { after = 0; }
+    else if word(0) == 0x204D4755 && word(1) == 0x63736964 { read_table(); } // "UGM disc"
+    else {
+      let full = word(0) == 32'hFFFFFF00 && word(1) == 32'hFFFFFFFF && word(2) == 32'h00FFFFFF;
+      first_track = 1;
+      last_track = 1;
+      gap[1] = 0;
+      start[1] = 0;
+      place[1] = 0;
+      whole[1] = full;
+      sound[1] = 0;
+      after = full ? length / 2352 : (length + 2047) >> 11;
+    }
+    now_track = 0;
+    known = length;
+  }
+
+  tick {
+    if length != known { change(); }
+    else if fetch {
+      now = sector;
+      now_track = track;
+      now_whole = whole[track];
+      now_sound = sound[track];
+      now_gap = slt(sector, start[track]);
+      now_there = disc_time(slt(sector, start[track]) ? start[track] - sector : sector - start[track]);
+    }
+  }
+}

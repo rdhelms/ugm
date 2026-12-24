@@ -12,25 +12,30 @@
 // the display controller in the display period, and those for which a transfer keeps the display controller's memory.
 //
 // The processor's 21-bit addresses, by their bank of 8 KiB:
-// - 00-7F the HuCard. F8-FB the RAM, 4 times. Others but FF: nothing (reads give FF).
+// - 00-7F the HuCard. F8-FB the RAM, 4 times. Others but FF: nothing (reads give FF), unless a unit joined to the console
+//   answers there.
 // - FF: 0000-03FF the display controller, 0400-07FF the encoder, 0800-0BFF the sound generator, 0C00-0FFF the timer (0
 //   its period less 1, 1 its start and stop), 1000-13FF the port, 1400-17FF the interrupt control (2 the lines kept
 //   out, 3 the lines, and on a write the end of the timer's request). Reads of 0800-17FF give the last byte written to
-//   that range in the bits that have no other source, and give 0 to a block move.
+//   that range in the bits that have no other source, and give 0 to a block move. 1800-1BFF a joined unit.
 //
 // The timer counts its period down each 1024 of the processor's high speed cycles.
 //
 // The port: bits 3-0 give the pad's directions while bit 0 written last is 1, its buttons while it is 0, and 0 while
 // bit 1 is 1. Bits 5-4 read 1; bit 6 is 0, as on a TurboGrafx-16, which its games look for and the PC Engine's do not;
-// bit 7 is 1, without the CD-ROM unit.
+// bit 7 is 0 with the CD-ROM unit and 1 without.
+//
+// pc_engine_cd is the console joined to the CD-ROM unit (cdrom.ugm), with an Arcade Card Pro (cards.ugm) in the HuCard's
+// place, whose ROM the person supplies: a system card, the start-up ROM of the unit. Its cycles are 16093 in 37500 of the
+// master clock's, which is 9 216 900 Hz to within one in a million.
 //
 // The HuCard's file: the ROM, after a copier's header of 512 bytes or none; a file whose bytes have their bits in the
 // opposite order, as some of the TurboGrafx-16's have, is known by its start address, and read so. Smaller ROMs repeat
 // through the card's 1 MiB. ROMs of 384 KiB have their last 128 KiB from bank 40 on. ROMs of 2.5 MiB have one of four
 // parts of 512 KiB at banks 40-7F, chosen by the address of a write to 1FF0-1FFF. Populous, known by its name in the
-// ROM, has 32 KiB of RAM at banks 40-43.
+// ROM, has 32 KiB of RAM at banks 40-43. A system card of America is known by "VER. 3." at 29C4 of its ROM.
 //
-// Not described: the CD-ROM unit and its cards, the SuperGrafx, the multitap, and other HuCards with RAM.
+// Not described: the SuperGrafx, the multitap, and other HuCards with RAM.
 
 component pc_engine {
   in pad: u8; // 1 held: I, II, Select, Run, up, right, down, left
@@ -47,11 +52,79 @@ component pc_engine {
 
   comb {
     board.pad = pad;
+    board.joined = 0;
+    board.answers = 0;
+    board.answer = 0;
+    board.irq = 0;
   }
+}
+
+component pc_engine_cd {
+  in pad: u8; // 1 held: I, II, Select, Run, up, right, down, left
+
+  inst board: pc_engine_board;
+  wire at_cd: u1;           // the access is to the unit, or to the card's RAM
+  wire at_card: u1;
+  wire cd_step: u1;
+  wire card_step: u1;
+  inst cd: pce_cdrom(CYCLES = 16093, TICKS = 37500) clock cd_step;
+  inst card: pce_arcade_card clock card_step;
+  reg passed: u10;          // ticks since the unit's last
+
+  host clock main(ticks = 236250000, seconds = 11);
+  host video screen(memory = board.vce.screen, width = 1104, height = 240, frame = board.vce.shown, pixel_shape = [2, 7]);
+  host audio speaker(samples = 236250000, seconds = 4224, strobe = board.sampled, channels = [board.left, board.right]);
+  host audio disc_sound(samples = 44100, seconds = 1, strobe = cd.strobe, channels = [cd.left, cd.right]);
+  host audio sampled_sound(samples = 32000, seconds = 1, strobe = cd.voice_strobe, channels = [cd.voice]);
+  host media system_card(memory = board.rom, length = board.rom_length);
+  host media disc(memory = cd.bytes, length = cd.disc.length, at = cd.from, fetch = cd.fetch, optional = 1, removable = 1);
+  host save backup_ram(memory = cd.kept);
+  host pad player(input = pad, up = 4, down = 6, left = 7, right = 5, buttons = [1, 0, 2, 3],
+    labels = ["II", "I", "Select", "Run"]);
+
+  comb {
+    board.pad = pad;
+    board.joined = 1;
+    board.answers = at_cd || at_card;
+    board.answer = at_card ? card.dout : cd.dout;
+    board.irq = cd.irq;
+    cd.ticks = passed + 1;
+    cd.bank = board.bank;
+    cd.at = board.at;
+    cd.din = board.dout;
+    at_cd = board.takes ? cd.there : 1'd0;
+    cd.rd = at_cd && board.rd;
+    cd.wr = at_cd && board.wr;
+    cd_step = cd.ticks >= cd.due || at_cd;
+    card.bank = board.bank;
+    card.at = board.at;
+    card.din = board.dout;
+    card.american = board.american;
+    at_card = board.takes ? card.there : 1'd0;
+    card.rd = at_card && board.rd;
+    card.wr = at_card && board.wr;
+    card_step = card.rd || card.wr;
+  }
+
+  tick { passed = cd_step ? 0 : cd.ticks; }
 }
 
 component pc_engine_board {
   in pad: u8;
+
+  // The console's side for a unit joined to it.
+  out bank: u8;             // the access's address
+  out at: u13;
+  out takes: u1;            // it takes effect in this tick
+  out rd: u1;
+  out wr: u1;
+  out dout: u8;
+  out american: u1;         // the HuCard is the third system card, as sold in America
+  in joined: u1;            // the CD-ROM unit is there
+  in answers: u1;           // the unit has something at the address, which is `answer` for a read
+  in answer: u8;
+  in irq: u1;               // IRQ2
+
   out sampled: u1;          // `left` and `right` hold a new sample: the mean of 64 of the sound generator's
   out left: u16;            // two's complement
   out right: u16;
@@ -68,6 +141,7 @@ component pc_engine_board {
   reg reversed: u1;
   reg pages: u9;            // the ROM's length in banks, rounded up
   reg has_ram: u1;
+  reg from_america: u1;
   mem page: u9[128];        // the ROM's bank at each bank of the card
   reg part: u2;             // of a ROM of 2.5 MiB, at banks 40-7F
 
@@ -104,14 +178,11 @@ component pc_engine_board {
   reg mean_right: u16;
   reg meant: u1;
 
-  wire bank: u8;
-  wire at: u13;
   wire ends: u1;            // a cycle of the processor ends in this tick
   wire uses: u1;            // the cycle has an access
   wire held: u1;            // and the access takes a further cycle
   wire in_vdc: u1;
   wire in_vce: u1;
-  wire takes: u1;           // the access takes effect
 
   comb {
     sampled = meant;
@@ -127,6 +198,10 @@ component pc_engine_board {
     held = (paid == 0 && ((in_vdc == 1 && vdc.slow == 1) || in_vce == 1)) || (in_vdc == 1 && vdc.waits == 1);
     cpu_step = ends == 1 && held == 0;
     takes = cpu_step;
+    rd = takes == 1 && cpu.rd == 1;
+    wr = takes == 1 && cpu.wr == 1;
+    dout = cpu.dout;
+    american = from_america;
 
     vdc.address = at[1:0];
     vdc.din = cpu.dout;
@@ -149,7 +224,7 @@ component pc_engine_board {
     psg.wr = takes == 1 && cpu.wr == 1 && bank == 0xFF && at[12:10] == 2;
 
     cpu.din = cpu.rd == 1 ? read() : 0;
-    cpu.st_lines = paid == 1 ? lines_before : cat(lines[2], vdc.irq, 1'b0);
+    cpu.st_lines = paid == 1 ? lines_before : cat(lines[2], vdc.irq, irq);
   }
 
   fn card(where: u22) -> u8 {
@@ -165,6 +240,7 @@ component pc_engine_board {
   }
 
   fn read() -> u8 {
+    if answers { return answer; }
     if bank[7] == 0 { return read_card(); }
     if bank[7:2] == 0x3E { return ram[at]; }
     if bank != 0xFF { return 0xFF; }
@@ -175,7 +251,7 @@ component pc_engine_board {
       _ => {
         if cpu.block == 1 { return 0; }
         if at[12:10] == 3 { return cat(latch[7], timer); }
-        if at[12:10] == 4 { return cat(4'hB, port()); }
+        if at[12:10] == 4 { return cat(!joined, 3'd3, port()); }
         if at[12:10] == 5 && at[1:0] == 2 { return cat(latch[7:3], masked); }
         if at[12:10] == 5 && at[1:0] == 3 { return cat(latch[7:3], lines[2], vdc.irq, 1'b0); }
         return latch;
@@ -276,6 +352,8 @@ component pc_engine_board {
     } else if started == 2 {
       has_ram = card(22'h1F26) == 0x50 && card(22'h1F27) == 0x4F && card(22'h1F28) == 0x50 && card(22'h1F29) == 0x55
         && card(22'h1F2A) == 0x4C && card(22'h1F2B) == 0x4F && card(22'h1F2C) == 0x55 && card(22'h1F2D) == 0x53;
+      from_america = card(22'h29C4) == 0x56 && card(22'h29C5) == 0x45 && card(22'h29C6) == 0x52 && card(22'h29C7) == 0x2E
+        && card(22'h29C8) == 0x20 && card(22'h29C9) == 0x33 && card(22'h29CA) == 0x2E; // "VER. 3."
     } else {
       let n: u7 = (started - 3)[6:0];
       let asked: u9 = pages == 48 && n[6] == 1 ? zext(n[5:0], 9) + 32 : zext(n, 9);
@@ -284,6 +362,7 @@ component pc_engine_board {
   }
 
   tick {
+    lines[0] = irq;
     if started < START {
       find_card();
       started = started + 1;
@@ -308,7 +387,7 @@ component pc_engine_board {
       } else {
         age = 0;
         if held == 1 {
-          if paid == 0 { lines_before = cat(lines[2], vdc.irq, 1'b0); }
+          if paid == 0 { lines_before = cat(lines[2], vdc.irq, irq); }
           paid = 1;
         } else {
           paid = 0;

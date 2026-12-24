@@ -1,0 +1,392 @@
+// The Sega CD's drive, with the chip that takes the disc's data (machines/lc8951), and the disc's sound. The disc is
+// machines/compact-disc's. The unit (unit.ugm) gives it a tick, one cycle of its 12.5 MHz,
+// when it has something to do; `beat` is 1 in one of each 384 cycles.
+//
+// The registers, words at the second processor's FF8000 + 2 * r:
+//  02 bit 15 all the data are sent, bit 14 a word is there to be read, bits 10-8 for whom: 2 the Genesis reads them at A12008,
+//    3 the second processor at 04, and without a processor's help 4 the RF5C164's RAM, 5 the second processor's, 7 the
+//    memory that is handed over. Bits 4-0 which of the LC8951's registers 03 reaches: the next one after each access, but 0.
+//  05 where in that memory the next word goes, in 8ths of a byte's address.
+//  1A how loud the disc's sound is, in bits 15-6: 4000 all of it. It gets there in steps of 1 for each sample.
+//  1B bit 8 the head is on a track of data; bit 2 lets the drive speak: it interrupts then (level 4), and after each command.
+//  1C-20 the drive's answer, 10 digits of 4 bits, and 21-25 the command to it, which the last digit sends. The tenth digit
+//    is such that the sum of all ten is 15 modulo 16.
+//  34, 80-FF the subcode: a word for each two of the last sector's 96 symbols, in a ring of 64 words.
+//
+// The drive takes 75 steps in a second (one in each 434 beats), of which each is a sector of data at the head. Its answers:
+// digit 0 what it does (0 stopped, 1 playing, 2 seeking, 4 paused, 9 reading the table of tracks, 10 moving over tracks, 11 without a disc, 12 past
+// the last track), digit 1 what the others tell: 0 the head's place on the disc, 1 the time to or since its track's start, 2 the track, 3 the disc's end,
+// 4 the first and last tracks, 5 a track's start, 6 its errors, 15 nothing while the head moves. The commands: 0 none, 1 stop, 2 tell
+// the thing of digit 3, 3 play from the place in digits 2-7, 4 go there and pause, 6 pause, 7 play on, 10 move over so many
+// tracks, which here only pauses. A seek begins 3 sectors early, and takes as many steps as ares has worked out.
+//
+// The LC8951 interrupts (level 5) for each sector of data that passes and at the end of the data sent.
+component sega_cd_drive {
+  in beat: u1;
+  in sampling: u1;          // the time of a sample of the disc's sound
+  in third: u1;             // the third cycle of six, and the last: while `sends`, a word moves in the last, to the RF5C164 a byte in each
+  in sixth: u1;
+  in at: u8;
+  in rd: u1;
+  in wr: u1;
+  in upper: u1;
+  in lower: u1;
+  in din: u16;
+  in far_reads: u1;         // the Genesis reads A12008
+  in open: u1;              // the second processor's side has the memory that is handed over
+  out dout: u16;
+  out state: u16;
+  out far_data: u16;
+
+  // The word on its way to a memory, and the byte to the RF5C164's.
+  out data: u16;
+  out to: u19;
+  out ram_wr: u1;
+  out shared_wr: u1;
+  out pcm_wr: u1;
+  out pcm_at: u12;
+  out pcm_din: u8;
+
+  out interrupts: u3;       // for one tick: the drive's, the data's, the subcode's
+  out calms: u1;            // the data's interrupt no longer waits
+
+  out sends: u1;            // the LC8951 sends data
+  out busy: u1;             // the drive needs the next tick
+  out fetch: u1;            // for the host: `bytes` is the sector from here on
+  out from: u32;
+  out strobe: u1;           // a sample of the disc's sound
+  out left: u16;
+  out right: u16;
+
+  mem bytes: u8[2352];
+  inst disc: compact_disc(bytes = bytes);
+
+  // ----- the data's way -----
+  inst chip: lc8951(bytes = bytes);
+  reg data_for: u3;
+  reg place: u19;
+  reg by_hand: u1;          // a processor takes the words that are sent
+  reg sent: u1;             // all of them are
+
+  // ----- the drive -----
+  const STOPPED: u4 = 0;
+  const PLAYING: u4 = 1;
+  const SEEKING: u4 = 2;
+  const MOVING_OVER: u4 = 10;
+  const PAUSED: u4 = 4;
+  const WRONG_SUM: u4 = 6;
+  const NOT_KNOWN: u4 = 7;
+  const READING_TABLE: u4 = 9;
+  const NO_DISC: u4 = 11;
+  const PAST_END: u4 = 12;
+  mem answer: u4[10] = SUM;
+  const SUM: u4[10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 15];
+  mem command: u4[10];
+  reg doing: u4 = NO_DISC;
+  reg then: u4;             // after a seek
+  reg wait: u16;
+  reg sector: u32;
+  reg track: u7;
+  reg speaks: u1;
+  reg answered: u1;         // an answer that no interrupt has told of
+  reg step: u9;             // beats of 434
+  reg wanted: u1;           // `bytes` is to hold `sector`
+  reg drive_due: u1;
+  reg subcode_due: u1;
+
+  mem subcode: u16[64];
+  reg subcode_at: u6;
+  reg after_gap: u1;        // the sector before was of a gap
+
+  // ----- its sound -----
+  reg sample: u12;          // the next sample's first byte in the sector
+  reg loud_to: u16 = 0x4000;
+  reg loud: u16 = 0x4000;
+  reg new_sample: u1;
+  reg now_left: u16;
+  reg now_right: u16;
+
+  fn moves() -> u1 { return chip.sends && sixth && (data_for == 4 || data_for == 5 || data_for == 7 && open); }
+
+  comb {
+    let going = chip.word;
+    let ready = chip.sends && by_hand;
+    data = going;
+    to = place;
+    ram_wr = moves() && data_for == 5;
+    shared_wr = moves() && data_for == 7;
+    pcm_wr = chip.sends && data_for == 4 && (third || sixth);
+    pcm_at = cat(place[12:2], sixth);
+    pcm_din = sixth ? going[7:0] : going[15:8];
+    state = cat(sent, ready, 3'd0, data_for, 3'd0, chip.pointer);
+    far_data = ready && data_for == 2 ? going : 16'hFFFF;
+    dout = rd ? register(at) : 16'd0;
+    interrupts = cat(subcode_due, chip.changed && chip.irq, drive_due);
+    calms = chip.changed && !chip.irq;
+
+    disc.sector = sector;
+    disc.fetch = wanted && disc.inserted;
+    disc.asked = wr && command[3] == 5 ? zext(command[4], 8) * 10 + zext(command[5], 8) : zext(track, 8);
+    fetch = disc.fetch;
+    sends = chip.sends;
+    busy = chip.changed || drive_due || subcode_due || new_sample || disc.fetch;
+    from = disc.from;
+    strobe = new_sample;
+    left = now_left;
+    right = now_right;
+
+    chip.value = at == 3;
+    chip.rd = rd && !wr && lower && at == 3;
+    chip.wr = wr && lower && (at == 2 || at == 3);
+    chip.din = din[7:0];
+    chip.sector = beat && speaks && step == 433 && disc.inserted && doing == PLAYING && !disc.held_sound;
+    chip.header = disc.header;
+    chip.data_from = disc.held_data;
+    chip.taken = moves() || ready && (far_reads && data_for == 2 || rd && !wr && at == 4 && data_for == 3);
+  }
+
+  fn register(r: u8) -> u16 {
+    if r >= 0x1C && r <= 0x25 {
+      let i = (r < 0x21 ? r - 0x1C : r - 0x21)[2:0];
+      return r < 0x21 ? cat(4'd0, answer[cat(i, 1'b0)], 4'd0, answer[cat(i, 1'b1)]) : cat(4'd0, command[cat(i, 1'b0)], 4'd0, command[cat(i, 1'b1)]);
+    }
+    match r {
+      0x02 => { return state; }
+      0x03 => { return zext(chip.dout, 16); }
+      0x04 => { return chip.sends && by_hand && data_for == 3 ? data : 16'hFFFF; }
+      0x05 => { return place[18:3]; }
+      0x1B => { return cat(7'd0, disc.asked_there && !disc.asked_sound, 5'd0, speaks, 2'd0); }
+      0x34 => { return zext(cat(subcode_at, 1'b0), 16); }
+      _ => { return 0; }
+    }
+  }
+
+  // ----- the drive -----
+
+  fn root(v: u32) -> u16 {
+    var r: u16 = 0;
+    for i: u5 in 0 .. 16 {
+      let more = r | (16'h8000 >> i);
+      if zext(more, 32) * zext(more, 32) <= v { r = more; }
+    }
+    return r;
+  }
+  // How far out the head is on sector `n`, in 256ths of a step's way: the track winds from 24 mm to 58 mm.
+  fn way(n: u32) -> u16 { return root((n - 7350) * 5811 + 413286644); }
+
+  proc go(where: u32, after: u4) {
+    let a = way(sector);
+    let b = way(where);
+    step = 0;
+    doing = SEEKING;
+    then = after;
+    wait = 11 + ((a < b ? b - a : a - b) >> 8);
+    sector = where;
+    sample = 0;
+    tell(15, 0, 0);
+  }
+  proc set_doing(what: u4) {
+    if doing == SEEKING { then = what; }
+    else if doing != what { doing = what; wanted = what == PLAYING; }
+  }
+  // The answer's digits 1 to 8.
+  proc tell(what: u4, six: u24, last: u4) {
+    answer[1] = what;
+    answer[2] = six[23:20];
+    answer[3] = six[19:16];
+    answer[4] = six[15:12];
+    answer[5] = six[11:8];
+    answer[6] = six[7:4];
+    answer[7] = six[3:0];
+    answer[8] = last;
+  }
+
+  proc tell_asked() {
+    let of_data = disc.asked_there && !disc.asked_sound;
+    match command[3] {
+      0 => { tell(0, disc_time(sector + 150), cat(1'b0, of_data, 2'd0)); }
+      1 => {
+        let since = sector - disc.asked_start;
+        tell(1, disc_time(since[31] ? since + 450000 : since), cat(1'b0, of_data, 2'd0));
+      }
+      2 => { tell(2, cat(doing == PAST_END ? 8'hAA : disc_bcd(zext(track, 32)), 16'd0), 0); }
+      3 => { tell(3, disc_time(disc.end + 150), 0); }
+      4 => { tell(4, cat(disc_bcd(zext(disc.first, 32)), disc_bcd(zext(disc.last, 32)), 8'd0), 0); }
+      5 => {
+        if command[4] <= 9 && command[5] <= 9 {
+          tell(5, (disc.asked_there ? disc_time(disc.asked_start + 150) : 24'd0) | (of_data ? 24'h80 : 24'd0), command[5]);
+        }
+      }
+      6 => { tell(6, 0, 0); }
+      _ => {}
+    }
+  }
+
+  proc obey() {
+    var sum: u4 = 0;
+    for i: u4 in 0 .. 10 { sum = sum + command[i]; }
+    if sum != 15 { doing = WRONG_SUM; }
+    else {
+      let minutes: u32 = zext(command[2], 32) * 10 + zext(command[3], 32);
+      let seconds: u32 = zext(command[4], 32) * 10 + zext(command[5], 32);
+      let frames: u32 = zext(command[6], 32) * 10 + zext(command[7], 32);
+      let asked: u32 = (minutes * 60 + seconds) * 75 + frames - 153;
+      match command[0] {
+        0 => { if wait == 0 && answer[1] == 15 { answer[1] = 2; answer[2] = disc_bcd(zext(track, 32))[7:4]; answer[3] = disc_bcd(zext(track, 32))[3:0]; } }
+        1 => { doing = disc.inserted ? STOPPED : NO_DISC; tell(0, 0, 0); }
+        2 => { tell_asked(); }
+        3 => { go(asked, PLAYING); }
+        4 => { go(asked, PAUSED); }
+        6 => { set_doing(PAUSED); }
+        7 => { set_doing(PLAYING); }
+        10 => { step = 0; doing = MOVING_OVER; sample = 0; tell(15, 0, 0); }
+        _ => { doing = NOT_KNOWN; }
+      }
+    }
+    answer[0] = doing;
+    var told: u4 = 0;
+    for i: u4 in 0 .. 9 { told = told + answer[i]; }
+    answer[9] = 15 - told;
+    answered = 1;
+  }
+
+  proc next_sector() {
+    if slt(sector + 1, disc.end) {
+      sector = sector + 1;
+      sample = 0;
+      wanted = 1;
+    } else { doing = PAST_END; }
+  }
+
+  // Q's 96 bits, the first highest: what the sector is, its track and index, the time to or since the track's start, the
+  // disc's time, and a check.
+  proc take_subcode() {
+    let time = disc_time(disc.held + 150);
+    var high: u48 = cat(disc.held_sound ? 8'h01 : 8'h41, disc_bcd(zext(disc.held_track, 32)), 7'd0, !disc.held_gap, disc.held_there);
+    var low: u48 = cat(8'd0, time, 16'd0);
+    var check: u16 = 0;
+    for i: u7 in 0 .. 80 {
+      let bit = i < 48 ? (high >> (47 - i))[0] : (low >> (95 - i))[0];
+      check = (check << 1) ^ (check[15] != bit ? 16'h1021 : 16'd0);
+    }
+    low = low | zext(~check, 48);
+    let p = after_gap || !slt(disc.held - 1, disc.end - 150);
+    after_gap = disc.held_gap;
+    subcode_at = subcode_at + 49;
+    for i: u6 in 0 .. 48 {
+      subcode[subcode_at + i] = cat(p, high[47], 6'd0, p, high[46], 6'd0);
+      high = cat(high[45:0], low[47:46]);
+      low = low << 2;
+    }
+    subcode_due = 1;
+  }
+
+  proc take_step() {
+    if answered { answered = 0; drive_due = 1; }
+    if !disc.inserted { doing = NO_DISC; }
+    else if doing == NO_DISC { doing = STOPPED; }
+    match doing {
+      STOPPED => { doing = READING_TABLE; sector = 0; sample = 0; track = 0; }
+      READING_TABLE => { sector = sector + 1; doing = PAUSED; track = disc.first; }
+      MOVING_OVER => { doing = PAUSED; wanted = 1; }
+      SEEKING => {
+        if wait != 0 { wait = wait - 1; }
+        if wait == 0 { doing = then; wanted = 1; }
+      }
+      PLAYING => {
+        take_subcode();
+        if !disc.held_sound { next_sector(); }
+      }
+      _ => {}
+    }
+  }
+
+  // ----- its sound -----
+
+  fn as_loud(v: u16) -> u16 {
+    let size: u32 = zext(v[15] ? 0 - v : v, 32) * zext(loud, 32) >> 14;
+    return sar(v[15] ? 0 - size : size, 1)[15:0];
+  }
+  proc play_sample() {
+    var l: u16 = 0;
+    var r: u16 = 0;
+    if doing == PLAYING && disc.held_sound && disc.held == sector {
+      l = cat(bytes[sample + 1], bytes[sample]);
+      r = cat(bytes[sample + 3], bytes[sample + 2]);
+      sample = sample + 4;
+      if sample == 2352 { next_sector(); }
+    }
+    now_left = as_loud(l);
+    now_right = as_loud(r);
+    new_sample = 1;
+    if loud < loud_to { loud = loud + 1; } else if loud > loud_to { loud = loud - 1; }
+  }
+
+  // ----- the second processor's writes -----
+
+  proc write() {
+    match at {
+      0x00 => { if lower && !din[0] { reset(); } }
+      0x02 => {
+        if upper { data_for = din[10:8]; }
+      }
+      0x05 => { place = cat(din, 3'd0); }
+      0x1A => { loud_to = cat(din[15:6], 6'd0); }
+      0x1B => {
+        if lower {
+          if !speaks && din[2] { drive_due = 1; }
+          speaks = din[2];
+          step = 0;
+        }
+      }
+      0x21 | 0x22 | 0x23 | 0x24 | 0x25 => {
+        let i = (at - 0x21)[2:0];
+        if upper { command[cat(i, 1'b0)] = din[11:8]; }
+        if lower {
+          command[cat(i, 1'b1)] = din[3:0];
+          if i == 4 { obey(); }
+        }
+      }
+      _ => {}
+    }
+  }
+
+  proc reset() {
+    step = 0;
+    speaks = 0;
+    answered = 0;
+    loud = 0x4000;
+    loud_to = 0x4000;
+    doing = disc.inserted ? STOPPED : NO_DISC;
+    wait = 0;
+    sector = 0;
+    sample = 0;
+    track = 0;
+    for i: u4 in 0 .. 10 { command[i] = 0; answer[i] = SUM[i]; }
+  }
+
+  tick {
+    let moved = moves();
+    if drive_due { drive_due = 0; }
+    if subcode_due { subcode_due = 0; }
+    if new_sample { new_sample = 0; }
+    if disc.fetch {
+      wanted = 0;
+      if disc.track != 0 { track = disc.track; }
+    }
+
+    if wr { write(); }
+    if chip.starts { by_hand = data_for == 2 || data_for == 3; sent = 0; }
+    if chip.ends { sent = 1; }
+
+    if moved {
+      place = place + (data_for == 4 ? 4 : 2);
+    }
+
+    if beat && speaks {
+      step = step == 433 ? 0 : step + 1;
+      if step == 0 { take_step(); }
+    }
+    if sampling { play_sample(); }
+  }
+}

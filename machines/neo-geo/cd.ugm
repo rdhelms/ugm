@@ -1,0 +1,477 @@
+// The Neo Geo CDZ: the Neo Geo (neogeo_board, with CD = 1) whose cartridge is RAM that programs fill from a compact disc, and the unit that
+// does it: the drive, the chip that takes its data (machines/lc8951), the circuit that copies words by itself, and the
+// interrupts of these. The disc is machines/compact-disc's. REGION is the console's: 0 Japan, 1 the USA, 2 Europe.
+//
+// Derived from MAME's neogeocd.cpp and megacdcd.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. The registers that
+// MAME does not have are from the NeoGeo Development Wiki (https://wiki.neogeodev.org), which its authors put in the
+// public domain. Evidence: checks/neo-geo-cd-mame.ts runs UGM's own accesses on the unit and on MAME's.
+//
+// The unit's registers, in the 68000's FF0000-FF01FF; a register of one byte is at its odd address:
+// - 0002 a word: the drive interrupts while bit 4 or 6 is 1. 000F a write of 1 in bit 5, 4 or 3 acknowledges the interrupt of vector 21, 22 or 23.
+//   0181: no interrupt of these starts while it is 0. 0017 whether the disc's track is of data, for the programs' own use.
+// - 0061 a write with bit 6 = 1 starts the copying circuit. 0064-0067 its first address, 0068-006B its second, 006C the word that it fills
+//   with, 0070-0073 its count, 007E-008F its program.
+// - 0101 which register of the LC8951 0103 reaches.
+// - 0105 which RAM the 68000 reaches at E00000-EFFFFF: 0 the sprites' tiles, 1 the sampled sound, 4 the Z80's, 5 the fixed tiles; 01A1 and 01A3
+//   which MiB of the first and which half MiB of the second. The last three take bits 7..0 of each word.
+// - 0121, 0123, 0127, 0129 a write takes the RAM of the sprites, of the sampled sound, of the Z80 or of the fixed tiles away from the chip that
+//   reads it, and one to 0141, 0143, 0147, 0149 gives it back. Without its RAM the Z80 stands still, as it does from power-on, and
+//   the sprites or the fixed tiles are not in the picture.
+// - 0111 and 0115: 1 takes the sprites or the fixed tiles out of the picture; 0119: 0 all of it.
+// - 011C read: bits 9 and 8 the region, inverted, bit 12 0 the lid is closed; the others 1.
+// - 0161 read: bits 3..0 a digit of the drive's answer, bit 4 the clock. 0163 a digit of the command to it. 0165 bit 0 the clock, whose
+//   rise goes on to the next digit; the rise after the tenth with bit 1 = 1 sends the command.
+// - 016D: 0 the first 128 bytes, the exception vectors, are read from the start-up ROM, otherwise from the RAM.
+// - 0183: 0 holds the Z80 in reset, as at power-on, and silences the YM2610, which keeps its registers.
+// The others read as 1s, and writes to them reach nothing.
+//
+// Interrupts. The 68000's level 2, with vector 21 for a sector that the LC8951 has taken, and 22 for the drive, 75 times a
+// second; 23 waits for nothing described here. One that waits starts with the next event, or with a write to 000F, the highest vector
+// first. (The picture's end is level 1 with vector 26, and its timer level 3 with vector 25.)
+//
+// The drive goes by 75 sectors a second. A command and an answer are 10 digits of 4 bits, the sum of all ten 10 modulo 16. Digit 0 of
+// the answer is what the drive does (1 plays, 4 pauses, 14 stopped, 9 before all this and after a command that it does not know), and
+// digits 1 to 8 are as on the Sega CD (machines/sega-cd/drive.ugm), whose commands these are too: 1 stop, 2 tell
+// what digit 3 asks for, 3 play from a place, 4 go to a place, 6 pause, 7 play on. A command whose digit 0 is 0 does nothing.
+//
+// The copying circuit runs a program of 16 steps of 9 bits, of which nothing is published. The start-up ROMs load a few programs, whose
+// work is known; as in MAME, the program's first word tells which it is:
+//   FFDD, FFCD the word of 006C goes to each word from the first address on
+//   FE3D, FE6D each word from the first address on goes to one from the second on
+//   E2DD, F2DD likewise, the two bytes of each word to bits 7..0 of two words
+//   FEF5, CFFD to each 4 bytes, or to bits 7..0 of each 4 words, from the first address on goes that address
+//   FFC5, FC2D the data that the LC8951 sends go to the words from the first address on, or to bits 7..0 of them
+// The count is how often. While it copies the 68000 stands still, and each access takes 4 ticks, as the 68000's do; the
+// real circuit's pace is not published.
+//
+// Copy protection: some discs have damaged sectors in their files of legal text, and the CDZ's start-up ROM does not go on with a
+// disc on which these read without damage, as on a copy. UGM gives the ROM each sector as the disc's image has it, and does nothing to
+// pass this test (MAME changes a letter for it), so the ROM can refuse the image of such a disc.
+//
+// Not described: the CDZ's reading of data at twice the pace, which MAME does not have either; the time that the head takes to
+// move, winding forwards and back, the lid, the subcode, the levels of the disc's sound (0188, 018A), and the write protection of E00000 (016F).
+component neogeo_cd(REGION: u2 = 1) {
+  in pad1: u10;          // 1: held. Bits 0..9: up, down, left, right, A, B, C, D, Start, Select
+  in pad2: u10;
+
+  inst board: neogeo_board(MVS = 0, MIB = 6, CD = 1);
+  wire steps: u1;
+  inst unit: neogeo_cd_unit(REGION = REGION) clock steps;
+  reg sound_clock: u16;       // in 40000ths of the time of a sample of the disc's sound
+  reg sampling: u1;           // it is over
+  wire at_unit: u1;
+
+  host clock main(ticks = 12000000);
+  host video screen(memory = board.video.picture, width = 320, height = 224, frame = board.video.frame);
+  host audio fm(samples = 12000000, seconds = 216, strobe = board.ym.strobe, channels = [board.left, board.right]);
+  host audio ssg(samples = 12000000, seconds = 48, strobe = board.ym.ssg_strobe, channels = [board.ssg]);
+  host audio disc_sound(samples = 44100, seconds = 1, strobe = unit.strobe, channels = [unit.left, unit.right]);
+  host media bios(memory = board.bios);
+  host media disc(memory = unit.bytes, length = unit.disc.length, at = unit.disc.from, fetch = unit.disc.fetch, optional = 1, removable = 1);
+  host save memory_card(memory = board.card);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 9, 8],
+    labels = ["A", "B", "C", "D", "Select", "Start"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 9, 8],
+    labels = ["A", "B", "C", "D", "Select", "Start"]);
+
+  comb {
+    board.pad1 = pad1;
+    board.pad2 = pad2;
+    board.cabinet = 0;
+
+    at_unit = board.strobe && board.ba[23:9] == 0x7F80;
+    unit.at = at_unit ? board.ba[8:1] : 8'd0;
+    unit.rd = at_unit && !board.writes;
+    unit.wr = at_unit && board.writes;
+    unit.upper = board.upper;
+    unit.lower = board.lower;
+    unit.din = board.going;
+    unit.owns = board.released;
+    unit.read = board.word;
+    unit.told = board.told;
+    unit.sampling = sampling;
+    steps = at_unit || sampling || unit.busy || board.told;
+
+    board.unit_dout = unit.dout;
+    board.unit_ipl = unit.waits;
+    board.unit_vector = unit.vector;
+    board.master = unit.copies;
+    board.master_at = unit.copy_at;
+    board.master_strobe = unit.copy_strobe;
+    board.master_writes = unit.copy_writes;
+    board.master_data = unit.copy_data;
+    board.area = unit.area;
+    board.sprite_bank = unit.sprite_bank;
+    board.sample_bank = unit.sample_bank;
+    board.ram_vectors = unit.ram_vectors;
+    board.z80_waits = unit.z80_waits;
+    board.z80_reset = unit.z80_reset;
+    board.no_sprites = unit.no_sprites;
+    board.no_fixed = unit.no_fixed;
+    board.dark = unit.dark;
+  }
+
+  tick {
+    sound_clock = sound_clock + 147;
+    if sound_clock >= 40000 {
+      sound_clock = sound_clock - 40000;
+      sampling = 1;
+    } else if sampling { sampling = 0; }
+  }
+}
+
+// `at` is A8..A1 of an access by the 68000 (or by the copying circuit) that takes effect in this tick.
+component neogeo_cd_unit(REGION: u2 = 1) {
+  in at: u8;
+  in rd: u1;
+  in wr: u1;
+  in upper: u1;
+  in lower: u1;
+  in din: u16;
+  in owns: u1;              // the 68000 has released the bus
+  in read: u16;             // the word that the copying circuit's access reads
+  in told: u1;              // the 68000 takes the vector
+  in sampling: u1;          // the time of a sample of the disc's sound
+  out dout: u16;
+  out waits: u1;            // an interrupt does
+  out vector: u8;
+  out busy: u1;             // the unit needs the next tick
+  out copies: u1;           // it wants the bus, or has it
+  out copy_at: u24;
+  out copy_strobe: u1;      // the tick in which its access takes effect
+  out copy_writes: u1;
+  out copy_data: u16;
+  out strobe: u1;           // a sample of the disc's sound
+  out left: u16;            // two's complement, half as strong as on the disc (MAME)
+  out right: u16;
+
+  out area: u3;             // what programs have set for the board
+  out sprite_bank: u2;
+  out sample_bank: u1;
+  out ram_vectors: u1;
+  out z80_waits: u1;
+  out z80_reset: u1;
+  out no_sprites: u1;
+  out no_fixed: u1;
+  out dark: u1;
+
+  mem bytes: u8[2352];
+  inst disc: compact_disc(bytes = bytes);
+  inst chip: lc8951(bytes = bytes, ROOM = 65536, LAST = 15);
+
+  reg mask: u16;
+  reg due: u3;              // the interrupts of vectors 23, 22 and 21 that wait to be acknowledged
+  reg allowed: u1 = 1;
+  reg line: u1;
+  reg number: u8;
+  reg of_data: u8;
+  reg area_set: u3;
+  reg sprite_bank_set: u2;
+  reg sample_bank_set: u1;
+  reg taken: u4 = 0b0100;   // the RAM of the sprites, of the sampled sound, of the Z80 and of the fixed tiles is taken away
+  reg no_sprites_set: u1;
+  reg no_fixed_set: u1;
+  reg dark_set: u1;
+  reg ram_vectors_set: u1;
+  reg z80_reset_set: u1 = 1;
+
+  // ----- the copying circuit -----
+  const NONE: u3 = 0;
+  const FILL: u3 = 1;
+  const WORDS: u3 = 2;
+  const BYTES: u3 = 3;
+  const ADDRESSES: u3 = 4;
+  const ADDRESS_BYTES: u3 = 5;
+  const DISC_WORDS: u3 = 6;
+  const DISC_BYTES: u3 = 7;
+  const PARTS: u3[8] = [0, 1, 2, 3, 2, 4, 1, 2];   // the accesses for each count
+  reg program: u16;         // its first word
+  reg first: u32;
+  reg second: u32;
+  reg filler: u16;
+  reg count: u32;
+  reg work: u3;             // the one that it does, NONE while it stands still
+  reg part: u3;
+  reg phase: u2;
+  reg held: u16;
+
+  // ----- the drive -----
+  const STOPPED: u4 = 14;
+  const PLAYS: u4 = 1;
+  const PAUSED: u4 = 4;
+  const NOT_KNOWN: u4 = 9;
+  mem command: u4[10];
+  mem answer: u4[10];
+  reg digit: u4;
+  reg clocked: u1 = 1;
+  reg says: u4 = NOT_KNOWN;
+  reg told_now: u1;         // the answer is to be finished
+  reg plays: u1;
+  reg sector: u32;          // the next one
+  reg samples: u10;         // of the 588 of a sector's time, those that are over
+  reg wanted: u1;           // `bytes` is to hold `sector`
+  reg arrived: u1;          // it does, since this tick
+  reg heard: u1;            // `bytes` holds the sound of this time
+  reg now_left: u16;        // the sample of the time that ended last
+  reg now_right: u16;
+
+  fn work_of(v: u16) -> u3 {
+    match v {
+      0xFFDD | 0xFFCD => { return FILL; }
+      0xFE3D | 0xFE6D => { return WORDS; }
+      0xE2DD | 0xF2DD => { return BYTES; }
+      0xFEF5 => { return ADDRESSES; }
+      0xCFFD => { return ADDRESS_BYTES; }
+      0xFFC5 => { return DISC_WORDS; }
+      0xFC2D => { return DISC_BYTES; }
+      _ => { return NONE; }
+    }
+  }
+
+  fn copied() -> u16 {
+    let base = first - (zext(part, 32) << 1);
+    match work {
+      FILL => { return filler; }
+      WORDS => { return held; }
+      BYTES => { return part == 1 ? cat(held[7:0], held[15:8]) : held; }
+      ADDRESSES => { return part == 0 ? base[31:16] : base[15:0]; }
+      ADDRESS_BYTES => { return part == 0 ? zext(base[31:24], 16) : part == 1 ? base[31:16] : part == 2 ? base[23:8] : base[15:0]; }
+      DISC_BYTES => { return part == 0 ? cat(chip.word[7:0], chip.word[15:8]) : chip.word; }
+      _ => { return chip.word; }
+    }
+  }
+
+  fn register() -> u16 {
+    match at {
+      0x0B => { return zext(of_data, 16); }
+      0x80 => { return zext(chip.pointer, 16); }
+      0x81 => { return zext(chip.dout, 16); }
+      0x8E => { return cat(6'b111011, ~REGION, 8'hFF); }
+      0xB0 => { return cat(11'd0, clocked, digit < 10 ? answer[digit] : 4'd0); }
+      _ => { return 0xFFFF; }
+    }
+  }
+
+  comb {
+    dout = rd ? register() : 16'hFFFF;
+    waits = line;
+    vector = number;
+
+    area = area_set;
+    sprite_bank = sprite_bank_set;
+    sample_bank = sample_bank_set;
+    ram_vectors = ram_vectors_set;
+    z80_waits = taken[2];
+    z80_reset = z80_reset_set;
+    no_sprites = no_sprites_set || taken[0];
+    no_fixed = no_fixed_set || taken[3];
+    dark = dark_set;
+
+    let reads = (work == WORDS || work == BYTES) && part == 0;
+    let to_second = (work == WORDS || work == BYTES) && part != 0;
+    copies = work != NONE;
+    copy_at = cat((to_second ? second : first)[23:1], 1'b0);
+    copy_strobe = copies && owns && phase == 1;
+    copy_writes = !reads;
+    copy_data = copied();
+
+    chip.value = at == 0x81;
+    chip.rd = rd && lower && at == 0x81;
+    chip.wr = wr && lower && (at == 0x80 || at == 0x81);
+    chip.din = din[7:0];
+    chip.sector = arrived && !disc.held_sound && disc.held_track != 0;
+    chip.header = disc.header;
+    chip.data_from = disc.held_data;
+    chip.taken = (work == DISC_WORDS || work == DISC_BYTES) && owns && phase == 3 && part + 1 == PARTS[work] && chip.sends;
+
+    let asked: u8 = zext(command[4], 8) * 10 + zext(command[5], 8);
+    disc.sector = sector;
+    disc.fetch = wanted && disc.inserted;
+    disc.asked = command[3] != 5 && command[3] != 6 ? zext(disc.track, 8)
+      : asked < zext(disc.first, 8) ? zext(disc.first, 8) : asked > zext(disc.last, 8) ? zext(disc.last, 8) : asked;
+    busy = copies || told_now || chip.changed || wanted || arrived;
+    strobe = sampling;
+    left = now_left;
+    right = now_right;
+  }
+
+  // ----- the interrupts -----
+
+  proc interrupt() {
+    if allowed && due != 0 {
+      line = 1;
+      number = due[2] ? 8'd23 : due[1] ? 8'd22 : 8'd21;
+    }
+  }
+
+  // ----- the drive -----
+
+  // The answer's digits 1 to 8.
+  proc tell(what: u4, six: u24, last: u4) {
+    answer[1] = what;
+    answer[2] = six[23:20];
+    answer[3] = six[19:16];
+    answer[4] = six[15:12];
+    answer[5] = six[11:8];
+    answer[6] = six[7:4];
+    answer[7] = six[3:0];
+    answer[8] = last;
+  }
+
+  proc tell_asked() {
+    let data = disc.asked_there && !disc.asked_sound;
+    match command[3] {
+      0 => { tell(0, disc_time(sector + 150), 0); }
+      1 => {
+        let since = sector - disc.asked_start;
+        tell(1, disc_time(since[31] ? 0 - since : since), 0);
+      }
+      2 => { tell(2, cat(disc_bcd(zext(disc.track, 32)), 16'd0), 0); }
+      3 => { tell(3, disc_time(disc.end + 150), 0); }
+      4 => { tell(4, cat(disc_bcd(zext(disc.first, 32)), disc_bcd(zext(disc.last, 32)), 8'd0), 0); }
+      5 => { tell(5, disc_time(disc.asked_start + 150) | (data ? 24'h80 : 24'd0), disc_bcd(zext(disc.asked, 32))[3:0]); }
+      6 => { tell(6, data ? 24'h80 : 24'd0, data ? 4'd8 : 4'd0); }
+      _ => { answer[1] = command[3]; }
+    }
+  }
+
+  proc obey() {
+    var sum: u4 = 0;
+    for i: u4 in 0 .. 10 { sum = sum + command[i]; }
+    if command[0] == 0 || sum != 10 { return; }
+    let minutes: u32 = zext(command[2], 32) * 10 + zext(command[3], 32);
+    let seconds: u32 = zext(command[4], 32) * 10 + zext(command[5], 32);
+    let frames: u32 = zext(command[6], 32) * 10 + zext(command[7], 32);
+    let there: u32 = (minutes * 60 + seconds) * 75 + frames - 150;
+    if command[0] == 2 {
+      if disc.inserted { tell_asked(); } else { tell(command[3], 0, 0); }
+    } else if command[0] == 3 || command[0] == 7 {
+      if command[0] == 3 { sector = there; heard = 0; }
+      plays = disc.inserted;
+      if plays { says = PLAYS; }
+    } else {
+      tell(0, command[0] == 10 ? 24'h000101 : 24'd0, 0);
+      match command[0] {
+        1 => { plays = 0; says = STOPPED; }
+        4 => { plays = 0; sector = there; }
+        6 => { plays = 0; says = PAUSED; }
+        10 => { plays = 0; }
+        _ => { says = NOT_KNOWN; }
+      }
+    }
+    if !plays { heard = 0; }
+    told_now = 1;
+  }
+
+  // The answer to the command of the tick before, whose track the disc has found by now.
+  proc finish() {
+    if plays && (command[0] == 3 || command[0] == 7) { tell(2, cat(disc_bcd(zext(disc.track, 32)), 16'd0), 0); }
+    answer[0] = says;
+    var sum: u4 = 0;
+    for i: u4 in 0 .. 9 { sum = sum + answer[i]; }
+    answer[9] = 10 - sum;
+  }
+
+  // The time of a sector is over: the drive reads the next.
+  proc next_time() {
+    if (mask & 0x50) != 0 { due[1] = 1; interrupt(); }
+    heard = 0;
+    if plays {
+      if slt(sector, disc.end) { wanted = 1; } else { plays = 0; }
+    }
+  }
+
+  fn sound(i: u12) -> u16 { return heard ? sar(cat(bytes[i + 1], bytes[i]), 1) : 16'd0; }
+
+  // ----- the registers -----
+
+  fn joined(old: u32, high: u1) -> u32 { return high ? cat(din, old[15:0]) : cat(old[31:16], din); }
+
+  proc write() {
+    match at {
+      0x01 => { mask = cat(upper ? din[15:8] : mask[15:8], lower ? din[7:0] : mask[7:0]); }
+      0x30 => {
+        if lower && din[6] && count != 0 {
+          work = work_of(program);
+          if (work == DISC_WORDS || work == DISC_BYTES) && !chip.sends { work = NONE; }
+          part = 0;
+          phase = 0;
+        }
+      }
+      0x32 | 0x33 => { first = joined(first, at == 0x32); }
+      0x34 | 0x35 => { second = joined(second, at == 0x34); }
+      0x36 => { filler = din; }
+      0x38 | 0x39 => { count = joined(count, at == 0x38); }
+      0x3F => { program = din; }
+      _ => { if lower { write_low(din[7:0]); } }
+    }
+  }
+
+  proc write_low(v: u8) {
+    match at {
+      0x07 => {
+        due = due & ~cat(v[3], v[4], v[5]);
+        interrupt();
+      }
+      0x0B => { of_data = v; }
+      0x82 => { area_set = v < 8 ? v[2:0] : 3'd7; }
+      0x88 => { no_sprites_set = v[0]; }
+      0x8A => { no_fixed_set = v[0]; }
+      0x8C => { dark_set = !v[0]; }
+      0x90 | 0x91 | 0x93 | 0x94 => { taken = taken | ram_of(at[2:0]); }
+      0xA0 | 0xA1 | 0xA3 | 0xA4 => { taken = taken & ~ram_of(at[2:0]); }
+      0xB1 => { if digit < 10 { command[digit] = v[3:0]; } }
+      0xB2 => {
+        if v[0] && !clocked {
+          digit = digit == 9 ? 4'd0 : digit + 1;
+          if digit == 0 && v[1] { obey(); }
+        }
+        clocked = v[0];
+      }
+      0xB6 => { ram_vectors_set = v != 0; }
+      0xC0 => { allowed = v != 0; }
+      0xC1 => { z80_reset_set = v == 0; }
+      0xD0 => { sprite_bank_set = v[1:0]; }
+      0xD1 => { sample_bank_set = v[0]; }
+      _ => {}
+    }
+  }
+
+  fn ram_of(n: u3) -> u4 { return n == 0 ? 4'd1 : n == 1 ? 4'd2 : n == 3 ? 4'd4 : 4'd8; }
+
+  proc copy() {
+    phase = phase + 1;
+    if phase == 2 && part == 0 { held = read; }
+    if phase != 0 { return; }
+    if part != 0 && (work == WORDS || work == BYTES) { second = second + 2; } else { first = first + 2; }
+    part = part + 1;
+    if part == PARTS[work] {
+      part = 0;
+      count = count - 1;
+      if count == 0 { work = NONE; }
+    }
+  }
+
+  tick {
+    if told { line = 0; }
+    if told_now { told_now = 0; finish(); }
+    if arrived {
+      arrived = 0;
+      heard = plays && disc.held_sound;
+      if chip.takes { due[0] = 1; interrupt(); }
+      sector = sector + 1;
+    } else if wanted {
+      wanted = 0;
+      arrived = disc.inserted;
+    }
+    if copies && owns { copy(); }
+    if wr { write(); }
+    if sampling {
+      let i: u12 = cat(samples, 2'b00);
+      now_left = sound(i);
+      now_right = sound(i + 2);
+      samples = samples == 587 ? 10'd0 : samples + 1;
+      if samples == 0 { next_time(); }
+    }
+  }
+}

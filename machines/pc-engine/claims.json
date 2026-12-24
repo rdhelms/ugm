@@ -5,7 +5,7 @@
     {
       "id": "matches-ares",
       "subject": "pc_engine",
-      "statement": "In each of the 32 runs of checks/pc-engine-ares.ts, the picture of the run's last frame (1104 x 240 pixels, one each master clock cycle) and at its end the RAM, the video memory, the sprite table, the colours, the sound generator's registers and the HuCard's RAM equal those of ares's PC Engine with its accurate picture chips at revision 99a40a4, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The runs are UGM-built HuCards: backgrounds of every size of map at each dot clock, sprites of every size with their limit on a line, the memory widths of two planes, grays, frames of 262 and 263 lines, scrolls and colours changed by line interrupts, video memory and sprite table transfers, the lengths of accesses to each part of the console, the timer and its interrupts, the pad, the banks of ROMs of 256 KiB to 2.5 MiB and Populous' RAM, video memory used all through the frame, periods of the display from 8 random sequences, and UGM's test card, which Play serves. The cards do not rely on what machines/huc6270 and machines/huc6280 say that they do otherwise than ares, nor on bit 7 of the port, which here says that there is no CD-ROM unit. The sound is not compared here.",
+      "statement": "In each of the 32 runs of checks/pc-engine-ares.ts, the picture of the run's last frame (1104 x 240 pixels, one each master clock cycle) and at its end the RAM, the video memory, the sprite table, the colours, the sound generator's registers and the HuCard's RAM equal those of ares's PC Engine with its accurate picture chips at revision 99a40a4, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The runs are UGM-built HuCards: backgrounds of every size of map at each dot clock, sprites of every size with their limit on a line, the memory widths of two planes, grays, frames of 262 and 263 lines, scrolls and colours changed by line interrupts, video memory and sprite table transfers, the lengths of accesses to each part of the console, the timer and its interrupts, the pad, the banks of ROMs of 256 KiB to 2.5 MiB and Populous' RAM, video memory used all through the frame, periods of the display from 8 random sequences, and UGM's test card, which Play serves. The cards do not rely on what machines/huc6270 and machines/huc6280 say that they do otherwise than ares. The sound is not compared here.",
       "evidence": "corpus",
       "source": {
         "name": "ares's PC Engine (ares/pce: its processor, accurate picture chips, sound generator and HuCard boards), built headless with test/pc-engine-ares-oracle.cpp",
@@ -23,6 +23,29 @@
         "unit": "run",
         "total": 32,
         "passing": 32
+      }
+    },
+    {
+      "id": "cd-matches-ares",
+      "subject": "pc_engine_cd",
+      "statement": "In each of the 22 runs of checks/pc-engine-cd-ares.ts, on the WebAssembly tier (src/wasm.ts), the CD-ROM unit gives what that of ares's PC Engine gives at revision 99a40a4, compared by SHA-256. 20 runs are of the unit and the Arcade Card's RAM alone, with a disc of UGM's of sound and data: every byte that they read from its registers and memories, the samples of the disc's sound and of the sampled sound, and the times of both, in steps of the unit's clock: the drive's commands, sectors of both sizes, seeks, resets, sound that ends, repeats, pauses and fades, the sampled sound's memory and rates, the battery's RAM, and the Arcade Card's windows and number. 2 are of the whole console, with a program and a disc of UGM's, which Play serves: the picture of the last frame, the RAM but for the stack, the video memory, the sprite table, the colours, the sound generator's registers, and what the program puts in the unit's memories. Not compared: the interrupt that the unit gives the processor, which ares does not deliver and test/pc-engine-cd.test.ts tests, and the cases in which cdrom.ugm and cards.ugm say that they differ from ares.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's PC Engine with its CD-ROM unit (ares/pce), built headless with test/pc-engine-cd-ares-oracle.cpp and test/pc-engine-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/pce",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's PC Engine (ares/pce) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/pce"
+        }
+      },
+      "check": "pc-engine-cd-ares",
+      "expect": {
+        "unit": "run",
+        "total": 22,
+        "passing": 22
       }
     },
     {

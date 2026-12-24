@@ -1,0 +1,116 @@
+// Ricoh's RF5C164, the sound chip of the Sega CD: eight voices, each of which plays samples of 8 bits from the chip's own
+// 64 KiB of RAM at its own pace, as loud as its envelope and its place between left and right make it.
+//
+// A tick is one of the chip's samples (`sample` 1), which it makes every 384 cycles of its clock, or an access.
+//
+// The addresses, of 13 bits: 1000-1FFF 4 KiB of the RAM, in the bank that 7 chooses. Below that a write reaches the registers:
+//  0 the envelope, 1 how loud it is on the left (bits 3-0) and on the right (7-4), 2 and 3 the step from sample to sample in
+//    2048ths, 4 and 5 where it plays on from after its end, 6 the high byte of where it starts: of the voice that 7 chooses.
+//  7 bit 7 turns the sound on; bits 2-0 choose the voice when bit 6 is 1, and else bits 3-0 the bank.
+//  8 a bit of 0 plays the voice, a bit of 1 stops it and puts it back at its start.
+// A read of 10-1F gives where each voice is, the low byte first.
+//
+// A sample's bit 7 is its sign, 1 for more, and the others its size; FF is the end of a sound, not a sample.
+//
+// Derived from ares's Mega CD (ISC); see about.json derivedFrom. MAME's rf5c68.cpp steps on from the first sample after an end
+// at once, where ares plays it for one sample more: this follows ares.
+component rf5c164 {
+  in sample: u1;
+  in at: u13;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+  out left: u16;            // the last sample, in two's complement: 10 bits, from bit 4 up
+  out right: u16;
+
+  const LOUD: u8[8] = [0xFF ; 8];
+
+  mem ram: u8[65536];
+  mem envelope: u8[8];
+  mem pan: u8[8] = LOUD;
+  mem step: u16[8];
+  mem loop_at: u16[8];
+  mem start: u8[8];
+  mem place: u27[8];        // where in the RAM the voice is, in 2048ths
+  mem playing: u1[8];
+  reg on: u1;
+  reg bank: u4;
+  reg voice: u3;
+  reg now_left: u16;
+  reg now_right: u16;
+
+  comb {
+    dout = at[12] == 1 ? ram[cat(bank, at[11:0])] : at[11:4] == 1 ? (at[0] == 1 ? place[at[3:1]][26:19] : place[at[3:1]][18:11]) : 8'hFF;
+    left = now_left;
+    right = now_right;
+  }
+
+  // The sum of the voices as the chip gives it: held within 16 bits, of which it gives the highest 10.
+  fn given(sum: u32) -> u16 {
+    let held: u32 = slt(sum, 0 - 32768) ? 0 - 32768 : slt(32767, sum) ? 32'd32767 : sum;
+    return cat(sext(held[15:6], 12), 4'd0);
+  }
+
+  proc make_sample() {
+    var l: u32 = 0;
+    var r: u32 = 0;
+    if on {
+      for v: u4 in 0 .. 8 {
+        let i = v[2:0];
+        if playing[i] {
+          var value = ram[place[i][26:11]];
+          if value == 0xFF {
+            place[i] = cat(loop_at[i], 11'd0);
+            value = ram[loop_at[i]];
+          } else {
+            place[i] = place[i] + zext(step[i], 27);
+          }
+          if value != 0xFF {
+            let size: u32 = zext(value[6:0], 32) * zext(envelope[i], 32);
+            let on_left: u32 = size * zext(pan[i][3:0], 32);
+            let on_right: u32 = size * zext(pan[i][7:4], 32);
+            l = l + sar(value[7] ? on_left : 0 - on_left, 5);
+            r = r + sar(value[7] ? on_right : 0 - on_right, 5);
+          }
+        }
+      }
+    }
+    now_left = given(l);
+    now_right = given(r);
+  }
+
+  proc write() {
+    if at[12] == 1 { ram[cat(bank, at[11:0])] = din; }
+    else {
+      match at[11:0] {
+        0 => { envelope[voice] = din; }
+        1 => { pan[voice] = din; }
+        2 => { step[voice] = cat(step[voice][15:8], din); }
+        3 => { step[voice] = cat(din, step[voice][7:0]); }
+        4 => { loop_at[voice] = cat(loop_at[voice][15:8], din); }
+        5 => { loop_at[voice] = cat(din, loop_at[voice][7:0]); }
+        6 => {
+          start[voice] = din;
+          if !playing[voice] { place[voice] = cat(din, 19'd0); }
+        }
+        7 => {
+          on = din[7];
+          if din[6] { voice = din[2:0]; } else { bank = din[3:0]; }
+        }
+        8 => {
+          for v: u4 in 0 .. 8 {
+            let i = v[2:0];
+            playing[i] = !(din >> i)[0];
+            if !playing[i] { place[i] = cat(start[i], 19'd0); }
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+
+  tick {
+    if wr { write(); }
+    if sample { make_sample(); }
+  }
+}
