@@ -1,0 +1,198 @@
+{
+  "machine": "odyssey2",
+  "made": {
+    "program": {
+      "name": "UGM's test card for the Odyssey²",
+      "about": "UGM's own program in the place of the console's BIOS, which shows the 16 colours, the grid, text and four sprites, a lamp for each line of the joysticks and the key that is held, and holds a tone, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/odyssey2-test-card.ts",
+      "export": "odyssey2Bios"
+    },
+    "cartridge": {
+      "name": "The test card's cartridge",
+      "about": "a cartridge that names one character, which the test card shows, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/odyssey2-test-card.ts",
+      "export": "odyssey2Cartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Odyssey², or the Videopac G7000, with a cartridge whose file you give. You give the console's BIOS too, once for all your cartridges. Text and shapes are UGM's own drawings, unless you also give the characters of the console's picture chip.",
+      "roots": [
+        "odyssey2"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            [
+              "Odyssey² (60 pictures a second)",
+              0
+            ],
+            [
+              "Videopac G7000 (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "given": "the console's BIOS (a file of 1024 bytes, often called o2rom.bin)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.bin or .rom)",
+          "known_by": [
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "bytes": [
+                2048
+              ],
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "04",
+                    "24",
+                    "44",
+                    "64",
+                    "84",
+                    "a4",
+                    "c4",
+                    "e4"
+                  ]
+                },
+                {
+                  "offset": 8,
+                  "hex": [
+                    "04",
+                    "24",
+                    "44",
+                    "64",
+                    "84",
+                    "a4",
+                    "c4",
+                    "e4"
+                  ]
+                }
+              ]
+            },
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "bytes": [
+                4096
+              ],
+              "at": [
+                {
+                  "offset": 2048,
+                  "hex": [
+                    "04",
+                    "24",
+                    "44",
+                    "64",
+                    "84",
+                    "a4",
+                    "c4",
+                    "e4"
+                  ]
+                },
+                {
+                  "offset": 2056,
+                  "hex": [
+                    "04",
+                    "24",
+                    "44",
+                    "64",
+                    "84",
+                    "a4",
+                    "c4",
+                    "e4"
+                  ]
+                }
+              ]
+            },
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "bytes": [
+                8192
+              ],
+              "at": [
+                {
+                  "offset": 6144,
+                  "hex": [
+                    "04",
+                    "24",
+                    "44",
+                    "64",
+                    "84",
+                    "a4",
+                    "c4",
+                    "e4"
+                  ]
+                },
+                {
+                  "offset": 6152,
+                  "hex": [
+                    "04",
+                    "24",
+                    "44",
+                    "64",
+                    "84",
+                    "a4",
+                    "c4",
+                    "e4"
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        "characters": {
+          "given": "the characters of the picture chip (a file of 512 bytes, often called i8244.bin or i8245.bin), if you have them",
+          "optional": true,
+          "same_for_every_game": true
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program and cartridge, which need no other file: the console's 16 colours, its grid, text and four sprites, lamps that light when you move a joystick or press its button, and the key that you hold, with a steady tone.",
+      "roots": [
+        "odyssey2"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            [
+              "Odyssey² (60 pictures a second)",
+              0
+            ],
+            [
+              "Videopac G7000 (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "made": "program"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

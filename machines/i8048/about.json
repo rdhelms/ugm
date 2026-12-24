@@ -1,0 +1,54 @@
+{
+  "machine": "i8048",
+  "name": "Intel 8048 microcontroller",
+  "summary": "Intel's one-chip computer of 1976, whose one chip holds the program, 64 bytes of RAM, a timer and three ports.",
+  "partOf": [
+    "Magnavox Odyssey²",
+    "Entex Adventure Vision"
+  ],
+  "parts": {
+    "i8048": {
+      "name": "8048",
+      "about": "The registers, the flags, the ports, the timer and what each instruction does.",
+      "members": {
+        "ram": "The registers, the stack and the RAM"
+      }
+    },
+    "i8048_bench": {
+      "name": "8048 test bench",
+      "about": "The processor with 64 bytes of RAM, for running its tests.",
+      "members": {
+        "cpu": "Processor (8048)",
+        "rom": "Program memory",
+        "outside": "Memory outside"
+      }
+    },
+    "i8050_bench": {
+      "name": "8050 test bench",
+      "about": "The processor with 256 bytes of RAM, for running its tests.",
+      "members": {
+        "cpu": "Processor (8050)",
+        "rom": "Program memory",
+        "outside": "Memory outside"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's MCS-48 (mcs48.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mcs48/mcs48.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Dan Boris, Mirko Buffoni, Aaron Giles, Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's MCS-48 (mcs48.h)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mcs48/mcs48.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Dan Boris, Mirko Buffoni, Aaron Giles, Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

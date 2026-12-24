@@ -1,0 +1,533 @@
+// Suzy, the Atari Lynx's chip that draws sprites into the RAM and does arithmetic (Epyx, 1989). It also reads the keys
+// and the cartridge for the processor.
+//
+// Sources: Epyx's "Handy Specification" as 42Bastian Schick published it (its chapters on sprites, on the hardware
+// multiply and divide, and its list of addresses), and, where that says too little, the emulator Handy (zlib; see
+// about.json derivedFrom). Where the two differ this follows the specification: a boundary-shadow sprite paints pen E.
+//
+// One tick is one clock of 16 MHz. The sprite engine goes on only in ticks in which the board leaves it the bus (`bus`).
+// Each byte that it reads or writes in the RAM takes 3 clocks, between the 2 of a page mode access and the 4 of another;
+// so do the specification's averages come out. Its registers are those at FC00 to FC2F, which the arithmetic uses too,
+// at FC50 to FC6F: the specification says that the two exclude each other.
+//
+// Not described: the parallel port and the LEDs of development boards, and sizing "algorithm 3", which is broken in the
+// chip. The remainder of a division is the right one; the specification says that the chip's can be wrong, not how.
+
+component suzy {
+  mem ram: u8[65536];      // the board's
+  in bus: u1;              // the sprite engine may use the RAM in this tick
+  out wants: u1;           // it has work for which it needs the bus
+
+  // An access of the processor to FC00 + port, in the tick in which it ends.
+  in port: u8;
+  in value: u8;
+  in reads: u1;
+  in writes: u1;
+  out answer: u8;
+  in keys: u8;             // JOYSTICK with LEFTHAND set: up, down, left, right, option 1, option 2, inside (B), outside (A)
+  in pause: u1;
+  in cartridge: u8;        // what the cartridge's data lines hold
+
+  // The registers FC00 to FC2F, as words.
+  const TMPADR: u5 = 0;    // here: the next byte of the line of sprite data
+  const TILTACUM: u5 = 1;
+  const HOFF: u5 = 2;
+  const VOFF: u5 = 3;
+  const VIDBAS: u5 = 4;
+  const COLLBAS: u5 = 5;
+  const VIDADR: u5 = 6;    // the bytes that hold the pixels being drawn
+  const COLLADR: u5 = 7;
+  const SCBNEXT: u5 = 8;
+  const SPRDLINE: u5 = 9;  // CD
+  const HPOSSTRT: u5 = 10; // AB
+  const VPOSSTRT: u5 = 11; // NP
+  const SPRHSIZ: u5 = 12;
+  const SPRVSIZ: u5 = 13;
+  const STRETCH: u5 = 14;
+  const TILT: u5 = 15;
+  const SPRDOFF: u5 = 16;  // GH
+  const SPRVPOS: u5 = 17;  // EF; as the sprite engine uses it, the line of the screen
+  const COLLOFF: u5 = 18;
+  const VSIZACUM: u5 = 19;
+  const HSIZOFF: u5 = 20;
+  const VSIZOFF: u5 = 21;
+  const SCBADR: u5 = 22;   // LM
+  const PROCADR: u5 = 23;  // JK
+  const CD: u5 = 9;
+  const AB: u5 = 10;
+  const NP: u5 = 11;
+  const GH: u5 = 16;
+  const EF: u5 = 17;
+  const LM: u5 = 22;
+  const JK: u5 = 23;
+  mem r: u16[24];
+
+  reg control_0: u8;       // SPRCTL0
+  reg control_1: u8;       // SPRCTL1
+  reg collision: u8;       // SPRCOLL
+  reg system: u8;          // SPRSYS as written
+  reg bus_enabled: u1;     // SUZYBUSEN
+  reg working: u1;         // SPRGO
+  reg everon: u1;
+  reg unsafe: u1;
+
+  // ----- arithmetic -----
+
+  reg math_time: u10;      // clocks until the result counts as ready; it is there at once
+  reg math_bit: u1;        // a multiplication's accumulation overflowed, or a division was by zero
+  reg carry: u1;
+  reg minus_ab: u1;        // the number written was negative, and AB holds it negated
+  reg minus_cd: u1;
+
+  proc multiply() {
+    let signed: u1 = system[7];
+    let product: u32 = zext(r[AB], 32) * zext(r[CD], 32);
+    let result: u32 = signed == 1 && minus_ab != minus_cd ? 0 - product : product;
+    r[EF] = result[31:16];
+    r[GH] = result[15:0];
+    math_bit = 0;
+    math_time = signed == 1 && system[6] == 1 ? 54 : 44;
+    if system[6] == 1 {
+      let sum: u33 = cat(1'b0, r[JK], r[LM]) + cat(1'b0, result);
+      r[JK] = sum[31:16];
+      r[LM] = sum[15:0];
+      math_bit = sum[32];
+      carry = sum[32];
+    }
+  }
+
+  proc divide() {
+    let dividend: u32 = cat(r[EF], r[GH]);
+    let divisor: u16 = r[NP];
+    math_bit = divisor == 0;
+    math_time = 176 + 14 * zeros(divisor);
+    let quotient: u32 = divisor == 0 ? 0xFFFFFFFF : dividend / zext(divisor, 32);
+    r[LM] = divisor == 0 ? 0 : (dividend % zext(divisor, 32))[15:0];
+    r[JK] = 0;
+    r[AB] = quotient[31:16];
+    r[CD] = quotient[15:0];
+  }
+
+  // The zeros above a number's highest one.
+  fn zeros(v: u16) -> u10 {
+    var n: u10 = 16;
+    for k: u5 in 0..16 {
+      if (v >> k)[0] == 1 { n = 15 - zext(k, 10); }
+    }
+    return n;
+  }
+
+  // The chip takes 0 for a negative number, and 8000 for a positive one.
+  fn negative(v: u16) -> u1 {
+    return (v - 1)[15];
+  }
+
+  // ----- the processor's side -----
+
+  fn register(at: u8) -> u5 {
+    return at[5:1];
+  }
+
+  comb {
+    let of_words: u1 = port[7] == 0 && (port[6:4] < 3 || port[6:4] == 5 || port[6:4] == 6);
+    wants = working & bus_enabled;
+    let turned: u8 = system[3] == 1 ? keys : cat(keys[6], keys[7], keys[4], keys[5], keys[3:0]);
+    answer = of_words == 1 ? (port[0] == 1 ? r[register(port)][15:8] : r[register(port)][7:0])
+      : port == 0x88 ? 0x01
+      : port == 0x92 ? cat(math_time != 0, math_bit, carry, system[4], system[3], unsafe, system[1], working)
+      : port == 0xB0 ? turned
+      : port == 0xB1 ? cat(7'd0, pause)
+      : port == 0xB2 || port == 0xB3 ? cartridge : 0xFF;
+  }
+
+  proc write(at: u8, v: u8) {
+    if at[7] == 0 {
+      if at[6:4] < 3 || at[6:4] == 5 || at[6:4] == 6 {
+        let n: u5 = register(at);
+        // A low byte clears the high byte.
+        r[n] = at[0] == 0 ? zext(v, 16) : cat(v, r[n][7:0]);
+        if at == 0x6C { math_bit = 0; }
+        if at == 0x53 && system[7] == 1 {
+          minus_cd = negative(r[CD]);
+          if negative(r[CD]) == 1 { r[CD] = 0 - r[CD]; }
+        }
+        if at == 0x55 {
+          if system[7] == 1 {
+            minus_ab = negative(r[AB]);
+            if negative(r[AB]) == 1 { r[AB] = 0 - r[AB]; }
+          }
+          multiply();
+        }
+        if at == 0x63 { divide(); }
+      }
+      return;
+    }
+    match at {
+      0x80 => { control_0 = v; }
+      0x81 => { control_1 = v; }
+      0x82 => { collision = v; }
+      0x90 => { bus_enabled = v[0]; }
+      0x91 => {
+        if v[0] == 1 && working == 0 {
+          step = LIST;
+          rest = 0;
+        }
+        working = v[0];
+        everon = v[2];
+        system[1] = 0;
+      }
+      0x92 => {
+        system = v;
+        if v[2] == 1 { unsafe = 0; }
+      }
+      _ => { }
+    }
+  }
+
+  // ----- the sprite engine -----
+
+  const LIST: u3 = 0;      // the next sprite's control block, its first five bytes
+  const BLOCK: u3 = 1;     // the rest of it
+  const QUADRANT: u3 = 2;  // the next quarter of the sprite
+  const SOURCE: u3 = 3;    // the next line of its data
+  const LINE: u3 = 4;      // the next line of the screen that this one gives
+  const PIXEL: u3 = 5;     // the next pixel of the data
+  const DRAW: u3 = 6;      // the next pixel of the screen that this one gives
+  const END: u3 = 7;       // the sprite's results
+  reg step: u3;
+  reg rest: u7;            // clocks until the step
+  mem pens: u4[16];
+  reg quadrant: u2;        // 0 down and right, 1 up and right, 2 up and left, 3 down and left, before the flips
+  reg quadrants: u2;       // how many are done
+  reg first_left: u1;
+  reg first_up: u1;
+  reg height: u8;          // lines of the screen that the line of data gives
+  reg lines: u8;           // and how many of them are done
+  reg column: u16;         // of the screen
+  reg size: u8;            // the fraction of the horizontal size
+  reg width: u8;           // pixels of the screen still to draw
+  reg pen: u4;
+  reg entered: u1;         // the line has been on the screen
+  reg gone: u1;            // and has left it
+  reg seen: u1;            // the sprite has been on the screen
+  reg hit: u4;             // the highest number met in the collision buffer
+
+  // The direction of the quarter, on the screen.
+  fn left() -> u1 {
+    return quadrant[1] ^ control_0[5];
+  }
+
+  fn up() -> u1 {
+    return quadrant[1] ^ quadrant[0] ^ control_0[4];
+  }
+
+  proc takes(bytes: u5) {
+    rest = zext(bytes, 7) * 3 - 1;
+  }
+
+  fn word(at: u16) -> u16 {
+    return cat(ram[at + 1], ram[at]);
+  }
+
+  // The bits of the line of data.
+  const LITERAL: u2 = 0;   // pixels follow
+  const REPEATED: u2 = 1;  // one pixel, many times
+  const WHOLE: u2 = 2;     // the line is one run of pixels, without packets
+  reg packet: u2;
+  reg repeats: u11;
+  reg bits_left: u11;
+  reg shifter: u12;
+  reg held: u4;            // bits of the shifter that are still to use
+  reg got: u4;
+
+  // The next n bits, into `got`. The chip gives zeros instead of a line's last bits, whence the zero byte that makers of
+  // sprites have to add to some lines.
+  proc bits(n: u3) {
+    got = 0;
+    if bits_left <= zext(n, 11) { return; }
+    if held < zext(n, 4) {
+      shifter = cat(shifter[3:0], ram[r[TMPADR]]);
+      r[TMPADR] = r[TMPADR] + 1;
+      held = held + 8;
+      rest = rest + 3;
+    }
+    held = held - zext(n, 4);
+    bits_left = bits_left - zext(n, 11);
+    got = (shifter >> held)[3:0] & ((5'd1 << n) - 1)[3:0];
+  }
+
+  // The byte being drawn: its pixels wait here until the next byte's come.
+  reg paint: u2;           // which of its two pixels are painted: bit 1 the left one
+  reg mark: u2;            // and which are collideable
+  reg colors: u8;
+
+  fn halves(which: u2) -> u8 {
+    return cat(which[1], which[1], which[1], which[1], which[0], which[0], which[0], which[0]);
+  }
+
+  fn higher(a: u4, b: u4) -> u4 {
+    return a > b ? a : b;
+  }
+
+  proc draw_byte() {
+    let kind: u3 = control_0[2:0];
+    if paint != 0 {
+      let at: u16 = r[VIDADR];
+      let before: u8 = ram[at];
+      ram[at] = kind == 6 ? before ^ (colors & halves(paint)) : (before & ~halves(paint)) | (colors & halves(paint));
+      rest = rest + (kind < 2 && paint == 3 ? 3 : 6);
+    }
+    if mark != 0 {
+      let at: u16 = r[COLLADR];
+      let before: u8 = ram[at];
+      if kind != 0 {
+        if mark[1] == 1 { hit = higher(hit, before[7:4]); }
+        if mark[0] == 1 { hit = higher(hit, before[3:0]); }
+      }
+      ram[at] = (before & ~halves(mark)) | (cat(collision[3:0], collision[3:0]) & halves(mark));
+      rest = rest + (kind == 0 && mark == 3 ? 3 : 6);
+    }
+    paint = 0;
+    mark = 0;
+  }
+
+  proc draw_pixel() {
+    let kind: u3 = control_0[2:0];
+    let byte: u16 = zext(column[7:1], 16);
+    if line_byte != column[7:1] {
+      draw_byte();
+      line_byte = column[7:1];
+      r[VIDADR] = r[VIDBAS] + line_start + byte;
+      r[COLLADR] = r[COLLBAS] + line_start + byte;
+    }
+    let half: u2 = column[0] == 0 ? 2 : 1;
+    // 0 background-shadow, 1 background without collisions, 2 boundary-shadow, 3 boundary, 4 normal, 5 without
+    // collisions, 6 exclusive-or-shadow, 7 shadow. A shadow's pen E does not collide.
+    if (kind < 2 || pen != 0) && !((kind == 2 || kind == 3) && pen == 15) { paint = paint | half; }
+    if kind != 1 && kind != 5 && (kind == 0 || pen != 0) && (kind == 3 || kind == 4 || pen != 14) && collision[5] == 0
+        && system[5] == 0 {
+      mark = mark | half;
+    }
+    colors = column[0] == 0 ? cat(pen, colors[3:0]) : cat(colors[7:4], pen);
+  }
+  reg line_byte: u7;
+  reg line_start: u16;     // of the line of the screen, in either buffer
+
+  // The next line of the screen, with the changes to size and position that each line makes.
+  proc next_line() {
+    r[SPRVPOS] = up() == 1 ? r[SPRVPOS] - 1 : r[SPRVPOS] + 1;
+    if control_1[5] == 1 { r[SPRHSIZ] = r[SPRHSIZ] + r[STRETCH]; }
+    if control_1[5:4] == 3 { r[TILTACUM] = r[TILTACUM] + r[TILT]; }
+    lines = lines + 1;
+    step = LINE;
+  }
+
+  proc start_line() {
+    r[HPOSSTRT] = r[HPOSSTRT] + sext(r[TILTACUM][15:8], 16);
+    r[TILTACUM] = zext(r[TILTACUM][7:0], 16);
+    // The quarters that go the other way than the first start a pixel beside it.
+    column = r[HPOSSTRT] - r[HOFF] + (left() == first_left ? 0 : left() == 1 ? 16'hFFFF : 16'd1);
+    size = r[HSIZOFF][7:0];
+    line_start = r[SPRVPOS] * 80;
+    line_byte = 127;
+    entered = 0;
+    gone = 0;
+    r[TMPADR] = r[SPRDLINE] + 1;
+    let of_line: u11 = cat((r[SPRDOFF] - 1)[7:0], 3'd0);
+    bits_left = of_line;
+    held = 0;
+    packet = control_1[7] == 1 ? WHOLE : LITERAL;
+    repeats = control_1[7] == 0 ? 0 : pixels(of_line);
+    step = PIXEL;
+    takes(1);
+  }
+
+  fn pixels(count: u11) -> u11 {
+    match control_0[7:6] {
+      0 => { return count; }
+      1 => { return count >> 1; }
+      2 => { return count / 3; }
+      _ => { return count >> 2; }
+    }
+  }
+
+  proc next_pixel() {
+    let deep: u3 = zext(control_0[7:6], 3) + 1;
+    var last: u1 = 0;
+    if repeats == 0 {
+      if packet == WHOLE {
+        last = 1;
+      } else {
+        bits(1);
+        packet = got[0] == 1 ? LITERAL : REPEATED;
+        bits(4);
+        repeats = zext(got, 11) + 1;
+        if packet == REPEATED {
+          if got == 0 {
+            last = 1;
+          } else {
+            bits(deep);
+            pen = pens[got];
+          }
+        }
+      }
+    }
+    if last == 0 {
+      repeats = repeats - 1;
+      if packet != REPEATED {
+        bits(deep);
+        if packet == WHOLE && repeats == 0 && got == 0 { last = 1; }
+        pen = pens[got];
+      }
+    }
+    if last == 1 {
+      draw_byte();
+      next_line();
+      return;
+    }
+    let sum: u16 = zext(size, 16) + r[SPRHSIZ];
+    size = sum[7:0];
+    width = sum[15:8];
+    if sum[15:8] != 0 && gone == 0 { step = DRAW; }
+  }
+
+  proc run() {
+    match step {
+      LIST => {
+        let at: u16 = r[SCBNEXT];
+        if at[15:8] == 0 {
+          working = 0;
+          return;
+        }
+        r[SCBADR] = at;
+        control_0 = ram[at];
+        control_1 = ram[at + 1];
+        collision = ram[at + 2];
+        r[SCBNEXT] = word(at + 3);
+        r[TMPADR] = at + 5;
+        hit = 0;
+        seen = 0;
+        if ram[at + 1][2] == 1 { stop_if_asked(); } else { step = BLOCK; }
+        takes(5);
+      }
+      BLOCK => {
+        var at: u16 = r[TMPADR];
+        var bytes: u5 = 6;
+        r[SPRDLINE] = word(at);
+        r[HPOSSTRT] = word(at + 2);
+        r[VPOSSTRT] = word(at + 4);
+        at = at + 6;
+        let depth: u2 = control_1[5:4];
+        if depth != 0 {
+          r[SPRHSIZ] = word(at);
+          r[SPRVSIZ] = word(at + 2);
+          at = at + 4;
+          bytes = bytes + 4;
+        }
+        if depth >= 2 {
+          r[STRETCH] = word(at);
+          at = at + 2;
+          bytes = bytes + 2;
+        }
+        if depth == 3 {
+          r[TILT] = word(at);
+          at = at + 2;
+          bytes = bytes + 2;
+        }
+        if control_1[3] == 0 {
+          for k: u4 in 0..8 {
+            let two: u8 = ram[at + zext(k, 16)];
+            pens[cat(k[2:0], 1'b0)] = two[7:4];
+            pens[cat(k[2:0], 1'b1)] = two[3:0];
+          }
+          bytes = bytes + 8;
+        }
+        quadrant = control_1[0] == 1 ? (control_1[1] == 1 ? 2 : 3) : (control_1[1] == 1 ? 1 : 0);
+        quadrants = 0;
+        step = QUADRANT;
+        takes(bytes);
+      }
+      QUADRANT => {
+        if quadrants == 0 {
+          first_left = left();
+          first_up = up();
+        }
+        r[SPRVPOS] = r[VPOSSTRT] - r[VOFF] + (up() == first_up ? 0 : up() == 1 ? 16'hFFFF : 16'd1);
+        r[TILTACUM] = 0;
+        r[VSIZACUM] = up() == 1 ? 0 : r[VSIZOFF];
+        step = SOURCE;
+      }
+      SOURCE => {
+        let sum: u16 = r[VSIZACUM] + r[SPRVSIZ];
+        height = sum[15:8];
+        r[VSIZACUM] = zext(sum[7:0], 16);
+        lines = 0;
+        let offset: u8 = ram[r[SPRDLINE]];
+        r[SPRDOFF] = zext(offset, 16);
+        if offset == 0 || (offset == 1 && quadrants == 3) {
+          step = END;
+        } else if offset == 1 {
+          r[SPRDLINE] = r[SPRDLINE] + 1;
+          quadrant = quadrant + 1;
+          quadrants = quadrants + 1;
+          step = QUADRANT;
+        } else {
+          step = LINE;
+        }
+        takes(1);
+      }
+      LINE => {
+        let line: u16 = r[SPRVPOS];
+        // Once past the screen's edge, the lines of data that remain give nothing.
+        if lines == height || (up() == 1 ? line[15] == 1 : line[15] == 0 && line >= 102) {
+          if system[4] == 1 { r[SPRVSIZ] = r[SPRVSIZ] + (zext(r[STRETCH], 24) * zext(height, 24))[15:0]; }
+          r[SPRDLINE] = r[SPRDLINE] + r[SPRDOFF];
+          step = SOURCE;
+        } else if line < 102 {
+          start_line();
+        } else {
+          next_line();
+        }
+      }
+      PIXEL => { next_pixel(); }
+      DRAW => {
+        if column < 160 {
+          draw_pixel();
+          entered = 1;
+          seen = 1;
+        } else if entered == 1 {
+          gone = 1;
+        }
+        if gone == 0 { column = left() == 1 ? column - 1 : column + 1; }
+        width = width - 1;
+        if width == 0 || gone == 1 { step = PIXEL; }
+      }
+      _ => { // END
+        let kind: u3 = control_0[2:0];
+        let at: u16 = r[SCBADR] + r[COLLOFF];
+        let collides: u1 = kind != 0 && kind != 1 && kind != 5 && collision[5] == 0 && system[5] == 0;
+        let result: u8 = collides == 1 ? zext(hit, 8) : ram[at];
+        if collides == 1 || everon == 1 {
+          ram[at] = everon == 1 ? cat(!seen, result[6:0]) : result;
+          rest = collides == 1 ? 2 : 5;
+        }
+        step = LIST;
+        stop_if_asked();
+      }
+    }
+  }
+
+  proc stop_if_asked() {
+    step = LIST;
+    if system[1] == 1 { working = 0; }
+  }
+
+  tick {
+    if math_time != 0 { math_time = math_time - 1; }
+    if working == 1 && bus_enabled == 1 && bus == 1 {
+      if rest == 0 { run(); } else { rest = rest - 1; }
+    }
+    if (reads == 1 || writes == 1) && working == 1 && port < 0x84 { unsafe = 1; }
+    if writes == 1 { write(port, value); }
+  }
+}

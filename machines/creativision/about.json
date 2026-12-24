@@ -1,0 +1,46 @@
+{
+  "machine": "creativision",
+  "name": "CreatiVision",
+  "summary": "Video Technology’s home console of 1982, sold as the Wizzard, the FunVision, the Rameses and the VZ 2000 too, whose two controllers together are a typewriter’s keyboard. It needs two files that you supply: a game cartridge, and the console’s own 2 KB start-up program, which runs first and starts the game.",
+  "games": [],
+  "parts": {
+    "creativision": {
+      "name": "CreatiVision",
+      "about": "The processor, the video and sound chips, the work memory, the start-up program, the two controllers and the cartridge slot.",
+      "members": {
+        "cpu": "Processor",
+        "vdp": "Video chip (TMS9929A or TMS9918A)",
+        "psg": "Sound chip (SN76489A)",
+        "pia": "Controllers’ interface (6821)",
+        "slot": "Cartridge",
+        "bios": "Start-up program (2 KB, which you supply)",
+        "ram": "Work memory"
+      }
+    },
+    "creativision_cartridge": {
+      "name": "CreatiVision cartridge",
+      "about": "The cartridge’s memory, and where the processor finds each part of it.",
+      "members": {
+        "rom": "Cartridge"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's crvision.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/vtech/crvision.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol, Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's rom.cpp of bus/crvision",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/crvision/rom.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

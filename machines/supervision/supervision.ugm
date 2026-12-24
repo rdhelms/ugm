@@ -1,0 +1,433 @@
+// The Supervision (1992), sold by Watara and many others: a 65C02 (machines/wdc65c02) at 4 000 000 Hz on one chip with
+// the display's controller, two copiers of memory and four sound channels; 8 KiB of memory for the program and 8 KiB for
+// the picture; a display of 160 by 160 dots in 4 shades; and the cartridge, which is ROM alone.
+//
+// One tick is one clock, and one cycle of the processor.
+//
+// Addresses, as the processor has them:
+// - 0000-1FFF memory. 2000-3FFF registers. 4000-5FFF the picture's memory: 48 bytes a line, 4 dots a byte, the leftmost
+//   in bits 1..0. 6000-7FFF nothing.
+// - 8000-BFFF the 16 KiB of the cartridge that bits 7..5 of register 2026 choose. C000-FFFF its last 16 KiB.
+//
+// The picture. The controller goes over the display in 41 steps of 6 clocks a line: the first reads a byte, and each of
+// the other 40 reads one more and gives the display 4 dots, moved by the scroll's lowest 2 bits. It gives one bit of
+// each dot, the other the next time, and a dot is as dark as both together: they are kept in `planes`.
+//
+// Source: Kevin Horton's "Supervision Reverse Engineering Notes" (version 4.00, 2011,
+// http://blog.kevtris.org/blogfiles/Supervision_Tech.txt), which he measured on a console. Not in it, and assumed here:
+// that a register gives what was written to it, that the registers appear again from 2030 on, that nothing answers with
+// the last byte on the bus, that the high bit of the dots is the first after a write to 2026, that the copier of sound
+// begins its count when it is triggered, that the 7-bit noise is tapped at bits 6 and 7, and the shades' colours.
+//
+// Not described: a height below 160 lines, which shows the picture's top again below; copying with 200D to anything but
+// the picture's memory, which does nothing here; the contrast wheel, how slowly the crystals turn, and the cable between
+// two consoles, whose lines are high.
+
+component supervision {
+  in keys: u8;    // 1 held: right, left, down, up, B, A, Select, Start
+
+  inst board: supervision_board;
+
+  host clock main(ticks = 4000000);
+  host video screen(memory = board.picture, width = 160, height = 160, frame = board.shown);
+  host audio speakers(samples = 50000, strobe = board.strobe, channels = [board.left, board.right]);
+  host media cartridge(memory = board.rom, length = board.rom_length);
+  host pad player(input = keys, up = 3, down = 2, left = 1, right = 0, buttons = [5, 4, 6, 7],
+    labels = ["A", "B", "Select", "Start"]);
+
+  comb { board.keys = keys; }
+}
+
+component supervision_board {
+  in keys: u8;
+  out shown: u1;
+  out strobe: u1;
+  out left: u16;
+  out right: u16;
+
+  inst cpu: wdc65c02(VARIANT = 0);   // no bit instructions: that the chip has them is not known
+  inst right_tone: supervision_tone;
+  inst left_tone: supervision_tone;
+
+  mem ram: u8[8192];
+  mem vram: u8[8192];
+  mem rom: u8[131072];
+  reg rom_length: u32;
+  reg rom_last: u17 = 0x1FFFF;
+  mem kept: u8[64];        // the registers as written
+  reg starting: u4 = 15;
+  reg bus: u8;             // the last byte on it
+
+  reg clock: u16;          // of all clocks: each 65536 make a non-maskable interrupt and a count of the lengths
+  reg nmi: u1;
+
+  // The interrupt timer.
+  reg timer: u8;
+  reg part: u14;
+  reg timer_ended: u1;
+  reg sound_ended: u1;
+
+  // The copier of pictures.
+  reg copying: u1;
+  reg from: u16;
+  reg to: u16;
+  reg count: u13;          // bytes left
+
+  // The display.
+  mem planes: u8[6400];    // 4 dots a byte, as in the picture's memory
+  mem picture: u24[25600];
+  const SHADES: u24[4] = [0xE3EBC8, 0xA6B58C, 0x5F7358, 0x1C2B24];
+  reg clocks: u3;          // of a step
+  reg step: u6;
+  reg line: u8;
+  reg low_plane: u1;
+  reg at_line: u13;        // the address of the line's beginning
+  reg old: u8;             // the byte before
+  reg done: u1;
+
+  // The copier of sound.
+  reg sampling: u1;
+  reg sample_at: u16;
+  reg samples: u13;        // bytes left
+  reg sample_wait: u11;
+  reg low_half: u1;
+  reg sample: u8;
+  reg level: u4;
+
+  // Noise.
+  reg shift: u15;
+  reg noise_wait: u17;
+  reg noise_left: u9;      // counts until it ends
+
+  reg part_of_sound: u7;
+  reg heard_left: u11;
+  reg heard_right: u11;
+  reg out_left: u16;
+  reg out_right: u16;
+  reg ready: u1;
+
+  wire a: u16;
+  wire runs: u1;
+  wire fetches: u1;        // the copier of sound takes the bus
+  wire sample_due: u1;
+  wire writes: u1;
+
+  fn from_cartridge(at: u16, bank: u3) -> u8 {
+    return rom[cat(at[14] == 1 ? 3'd7 : bank, at[13:0]) & rom_last];
+  }
+  fn memory(at: u16) -> u8 {
+    match at[15:13] {
+      0 => { return ram[at[12:0]]; }
+      1 => { return register_at(at[5:0]); }
+      2 => { return vram[at[12:0]]; }
+      3 => { return bus; }
+      _ => { return from_cartridge(at, kept[0x26][7:5]); }
+    }
+  }
+  fn register_at(r: u6) -> u8 {
+    match r {
+      0x20 => { return ~keys; }
+      0x22 => { return cat(bus[7:4], kept[0x22][3:0] | kept[0x21][3:0]); }
+      0x23 => { return timer; }
+      0x27 => { return cat(6'd0, sound_ended, timer_ended); }
+      _ => { return kept[r]; }
+    }
+  }
+
+  fn sample_period() -> u11 {
+    match kept[0x1B][1:0] {
+      0 => { return 255; }
+      1 => { return 511; }
+      2 => { return 1023; }
+      _ => { return 2047; }
+    }
+  }
+  // Clocks between two steps of the noise, less 1.
+  fn noise_period() -> u17 {
+    let f: u4 = kept[0x28][7:4];
+    if f == 0 { return 7; }
+    return (17'd1 << (f >= 14 ? f + 2 : f + 4)) - 1;
+  }
+
+  proc write_register(r: u6, v: u8) {
+    kept[r] = v;
+    match r {
+      0x08 => { from = cat(from[15:8], v); }
+      0x09 => { from = cat(v, from[7:0]); }
+      0x0A => { to = cat(to[15:8], v); }
+      0x0B => { to = cat(v, to[7:0]); }
+      0x0C => { count = zext(v, 13) << 4; }
+      0x0D => {
+        if v[7] == 1 {
+          copying = 1;
+          if count == 0 { count = 4096; }
+        }
+      }
+      0x18 => { sample_at = cat(sample_at[15:8], v); }
+      0x19 => { sample_at = cat(v, sample_at[7:0]); }
+      0x1A => { samples = zext(v, 13) << 4; }
+      0x1C => {
+        if v[7] == 1 {
+          sampling = 1;
+          low_half = 0;
+          sample_wait = 0;
+          if samples == 0 { samples = 4096; }
+        }
+      }
+      0x23 => {
+        timer = v;
+        part = 0;
+        if v == 0 { timer_ended = 1; }
+      }
+      0x26 => {
+        clocks = 0;
+        step = 0;
+        line = 0;
+        low_plane = 0;
+        at_line = first_line();
+      }
+      0x29 => { noise_left = zext(v, 9) + 2; }
+      0x2A => { shift = 0x7FFF; }
+      _ => {}
+    }
+  }
+
+  // The address of line 0. No line begins at 1FE0, the last 32 bytes: the address goes on at 0.
+  fn first_line() -> u13 {
+    let v: u13 = zext(kept[3], 13) * 48;
+    return v == 0x1FE0 ? 0 : v;
+  }
+
+  proc show() {
+    if clocks != 5 {
+      clocks = clocks + 1;
+      return;
+    }
+    clocks = 0;
+    let byte: u8 = vram[at_line + zext(kept[2][7:2], 13) + zext(step, 13)];
+    if step != 0 && step <= 40 && line < 160 {
+      let four: u8 = (cat(byte, old) >> cat(kept[2][1:0], 1'd0))[7:0];
+      let place: u13 = zext(line, 13) * 40 + zext(step - 1, 13);
+      let mask: u8 = low_plane == 1 ? 0x55 : 0xAA;
+      let v: u8 = (planes[place] & ~mask) | (four & mask);
+      planes[place] = v;
+      for k: u3 in 0..4 {
+        picture[cat(place, k[1:0])] = SHADES[kept[0x26][3] == 1 ? (v >> cat(k[1:0], 1'd0))[1:0] : 0];
+      }
+    }
+    old = byte;
+    if step != kept[0][7:2] {
+      step = step + 1;
+      return;
+    }
+    step = 0;
+    if line + 1 != kept[1] {
+      line = line + 1;
+      let next: u13 = at_line + (kept[0] >= 0xC4 ? 96 : 48);
+      at_line = next == 0x1FE0 ? 0 : next;
+      return;
+    }
+    line = 0;
+    at_line = first_line();
+    low_plane = ~low_plane;
+    if low_plane == 0 { done = 1; }
+  }
+
+  // Up to 5 bytes in 5 clocks: one in each clock but the one in which the display's controller reads.
+  proc copy_byte() {
+    if to[15:13] == 2 { vram[to[12:0]] = memory(from); }
+    from = from + 1;
+    to = to + 1;
+    count = count - 1;
+    if count == 0 { copying = 0; }
+  }
+
+  proc play_sample() {
+    if sampling == 0 {
+      level = 0;
+      return;
+    }
+    if sample_wait != sample_period() {
+      sample_wait = sample_wait + 1;
+      return;
+    }
+    sample_wait = 0;
+    if low_half == 1 {
+      level = sample[3:0];
+      low_half = 0;
+    } else if samples == 0 {
+      sampling = 0;
+      sound_ended = 1;
+      level = 0;
+    } else {
+      sample = from_cartridge_or_memory(sample_at);
+      level = sample[7:4];
+      low_half = 1;
+      sample_at = sample_at + 1;
+      samples = samples - 1;
+    }
+  }
+  fn from_cartridge_or_memory(at: u16) -> u8 { return at[15] == 1 ? from_cartridge(at, kept[0x1B][6:4]) : memory(at); }
+
+  proc make_noise() {
+    if noise_wait >= noise_period() {
+      noise_wait = 0;
+      let bit: u1 = kept[0x2A][0] == 1 ? shift[14] ^ shift[13] : shift[6] ^ shift[5];
+      shift = cat(shift[13:0], bit);
+    } else {
+      noise_wait = noise_wait + 1;
+    }
+  }
+  fn noise() -> u4 {
+    let on: u1 = kept[0x2A][4] == 1 && (kept[0x2A][1] == 1 || noise_left != 0);
+    return on == 1 && (kept[0x2A][0] == 1 ? shift[14] : shift[6]) == 1 ? kept[0x28][3:0] : 0;
+  }
+
+  // The three sounds of one side: more than 15 is 15.
+  fn mixed(tone: u4, with_samples: u1, with_noise: u1) -> u11 {
+    let all: u6 = zext(tone, 6) + zext(with_samples == 1 ? level : 0, 6) + zext(with_noise == 1 ? noise() : 0, 6);
+    return all > 15 ? 15 : zext(all, 11);
+  }
+
+  proc hear() {
+    heard_left = heard_left + mixed(left_tone.level, kept[0x1B][3], kept[0x2A][3]);
+    heard_right = heard_right + mixed(right_tone.level, kept[0x1B][2], kept[0x2A][2]);
+    ready = 0;
+    if part_of_sound != 79 {
+      part_of_sound = part_of_sound + 1;
+    } else {
+      part_of_sound = 0;
+      ready = 1;
+      out_left = zext(heard_left, 16) * 27;
+      out_right = zext(heard_right, 16) * 27;
+      heard_left = 0;
+      heard_right = 0;
+    }
+  }
+
+  comb {
+    shown = done;
+    strobe = ready;
+    left = out_left;
+    right = out_right;
+    a = cpu.addr;
+    sample_due = sampling == 1 && sample_wait == sample_period() && low_half == 0 && samples != 0;
+    fetches = sample_due;
+    runs = fetches == 0 && (copying == 0 || clocks == 5);
+    cpu.clock_enable = runs;
+    cpu.rdy = 1;
+    cpu.res = starting != 0;
+    cpu.nmi = nmi & kept[0x26][0];
+    cpu.irq = kept[0x26][1] & (timer_ended | sound_ended);
+    cpu.din = memory(a);
+    writes = runs == 1 && cpu.rw == 0 && a[15:13] == 1 && starting == 0;
+    right_tone.write = writes == 1 && a[5:2] == 4;
+    left_tone.write = writes == 1 && a[5:2] == 5;
+    right_tone.place = a[1:0];
+    left_tone.place = a[1:0];
+    right_tone.value = cpu.dout;
+    left_tone.value = cpu.dout;
+    right_tone.counts = clock == 65535;
+    left_tone.counts = clock == 65535;
+  }
+
+  tick {
+    if starting == 15 {
+      // The cartridge's size, made up to a power of 2.
+      rom_last = 0x1FFFF;
+      for k: u5 in 0..17 {
+        let last_of: u17 = 0x1FFFF >> k;
+        if zext(last_of, 32) + 1 >= rom_length { rom_last = last_of; }
+      }
+      for r: u7 in 0..64 { kept[r[5:0]] = 0; }
+      kept[0] = 160;
+      kept[1] = 160;
+    }
+    if starting != 0 { starting = starting - 1; }
+
+    done = 0;
+    clock = clock + 1;
+    if clock == 0 {
+      nmi = 1;
+      if noise_left != 0 { noise_left = noise_left - 1; }
+    } else if clock == 16 {
+      nmi = 0;
+    }
+    part = part + 1;
+    if (kept[0x26][4] == 1 ? part == 0 : part[7:0] == 0) && timer != 0 {
+      timer = timer - 1;
+      if timer == 0 { timer_ended = 1; }
+    }
+    play_sample();
+    make_noise();
+    hear();
+    if copying == 1 && clocks != 5 { copy_byte(); }
+    show();
+
+    if runs == 1 && starting == 0 {
+      if cpu.rw == 0 {
+        bus = cpu.dout;
+        match a[15:13] {
+          0 => { ram[a[12:0]] = cpu.dout; }
+          1 => { write_register(a[5:0], cpu.dout); }
+          2 => { vram[a[12:0]] = cpu.dout; }
+          _ => {}
+        }
+      } else {
+        bus = cpu.din;
+        if a[15:13] == 1 {
+          if a[5:0] == 0x24 { timer_ended = 0; }
+          if a[5:0] == 0x25 { sound_ended = 0; }
+        }
+      }
+    }
+  }
+}
+
+// One of the two square waves.
+component supervision_tone {
+  in write: u1;
+  in place: u2;      // the period's low 8 bits and high 3; the shape and the volume; the length
+  in value: u8;
+  in counts: u1;     // each 65536 clocks
+  out level: u4;
+
+  reg period: u11;
+  reg shape: u7;     // bit 6 for ever, bits 5 and 4 the share of the time that it is loud, bits 3..0 how loud
+  reg wait: u13;
+  reg eighth: u3;
+  reg left: u9;
+
+  fn loud() -> u1 {
+    match shape[5:4] {
+      0 => { return eighth == 0; }
+      1 => { return eighth < 2; }
+      2 => { return eighth < 4; }
+      _ => { return eighth < 6; }
+    }
+  }
+
+  comb { level = loud() == 1 && (shape[6] == 1 || left != 0) ? shape[3:0] : 0; }
+
+  tick {
+    if wait >= cat(period, 2'd3) {
+      wait = 0;
+      eighth = eighth + 1;
+    } else {
+      wait = wait + 1;
+    }
+    if counts == 1 && left != 0 { left = left - 1; }
+    if write == 1 {
+      match place {
+        0 => { period = cat(period[10:8], value); }
+        1 => { period = cat(value[2:0], period[7:0]); }
+        2 => { shape = value[6:0]; }
+        _ => { left = zext(value, 9) + 2; }
+      }
+      if place < 2 {
+        wait = 0;
+        eighth = 0;
+      }
+    }
+  }
+}

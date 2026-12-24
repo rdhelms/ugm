@@ -1,0 +1,117 @@
+// The T6W28 of the Neo Geo Pocket: Texas Instruments' SN76489 with a volume for each ear, and a noise of its own rate;
+// and the console's two converters, which take its place when a program asks.
+//
+// A step is 32 clocks, 16 ticks. Derived from ares's T6W28 (ISC; see about.json derivedFrom).
+
+component t6w28 {
+  in value: u8;
+  in left_writes: u1;
+  in right_writes: u1;
+  in other: u8;            // the same from the second processor
+  in other_left: u1;
+  in other_right: u1;
+  out sample: u1;
+  out left: u16;
+  out right: u16;
+
+  reg converters: u1 = 1;  // they are heard, not the T6W28
+  mem levels: u8[2];       // the converters': left, right
+
+  // A step of volume is 2 decibels; 15 is silent.
+  const VOLUME: u16[16] = [8191, 6501, 5160, 4096, 3251, 2580, 2048, 1625, 1290, 1024, 813, 645, 512, 406, 323, 0];
+  const RATES: u10[4] = [0x10, 0x20, 0x40, 0];
+
+  mem pitch: u10[4];       // of the tones and, last, of the noise at rate 3
+  mem counts: u10[4];
+  const SILENT: u4[4] = [15; 4];
+  mem volume_left: u4[4] = SILENT;
+  mem volume_right: u4[4] = SILENT;
+  reg high: u4;            // the voices whose output is 1
+  reg half: u1;
+  reg noise: u15 = 0x4000;
+  reg rate: u2;
+  reg white: u1;
+  reg of_volume: u1;       // the register that a byte without bit 7 goes on with
+  reg voice: u2;
+  reg part: u4;
+  reg heard_left: u16;
+  reg heard_right: u16;
+  reg stepped: u1;
+
+  comb {
+    sample = stepped;
+    left = heard_left;
+    right = heard_right;
+  }
+
+  proc set_pitch(n: u2, v: u8) {
+    if v[7] == 1 { pitch[n][3:0] = v[3:0]; } else { pitch[n][9:4] = v[5:0]; }
+  }
+
+  proc write(v: u8, to_right: u1) {
+    if v[7] == 1 {
+      voice = v[6:5];
+      of_volume = v[4];
+    }
+    if of_volume == 1 {
+      if v[7] == 1 {
+        if to_right == 1 { volume_right[voice] = v[3:0]; } else { volume_left[voice] = v[3:0]; }
+      }
+    } else if to_right == 0 {
+      if voice != 3 { set_pitch(voice, v); }
+    } else if voice == 2 {
+      set_pitch(3, v);
+    } else if voice == 3 && v[7] == 1 {
+      rate = v[1:0];
+      white = v[2];
+      noise = 0x4000;
+    }
+  }
+
+  proc run() {
+    for n: u2 in 0..3 {
+      if counts[n] == 0 {
+        counts[n] = pitch[n];
+        high = high ^ (4'd1 << n);
+      } else {
+        counts[n] = counts[n] - 1;
+      }
+    }
+    if counts[3] == 0 {
+      counts[3] = rate == 3 ? pitch[3] : RATES[rate];
+      half = !half;
+      if half == 1 {
+        high = cat(!noise[0], high[2:0]);
+        noise = cat(noise[0] ^ (noise[2] & white), noise[14:1]);
+      }
+    } else {
+      counts[3] = counts[3] - 1;
+    }
+  }
+
+  tick {
+    if left_writes == 1 { write(value, 0); }
+    if right_writes == 1 { write(value, 1); }
+    if other_left == 1 { write(other, 0); }
+    if other_right == 1 { write(other, 1); }
+
+    stepped = part == 0;
+    if part == 0 {
+      if converters == 1 {
+        heard_left = cat(1'b0, levels[0], 7'd0);
+        heard_right = cat(1'b0, levels[1], 7'd0);
+      } else {
+        run();
+        heard_left = 0;
+        heard_right = 0;
+        for n: u3 in 0..4 {
+          if (high >> n)[0] == 1 {
+            heard_left = heard_left + VOLUME[volume_left[n[1:0]]];
+            heard_right = heard_right + VOLUME[volume_right[n[1:0]]];
+          }
+        }
+      }
+    }
+    part = part + 1;
+  }
+}

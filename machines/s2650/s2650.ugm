@@ -1,0 +1,373 @@
+// Signetics' 2650 and 2650A, one tick of `clock_enable` per processor cycle of 3 clocks.
+//
+// In each cycle the processor drives `addr` and reads or writes one byte, or leaves the bus alone (`rd` and `wr` 0). It
+// uses what it reads at the end of the cycle. `memory` is 1 for memory and 0 for the instructions of input and output:
+// those with an address have it in bits 7..0 of `addr` and `extended` 1; the others say with `data` whether they are
+// for data (REDD, WRTD) or control (REDC, WRTC). `opcode` is 1 as an instruction's first byte is read.
+//
+// An interrupt request (`irq`) is taken between instructions while II is 0. It takes the place of ZBSR: in the second of
+// its cycles `inta` is 1 and the device gives that instruction's second byte.
+//
+// Sources: Signetics' 2650 manual, as James Jacobs' edition for programmers has it
+// (http://amigan.yatho.com/2650UM.html), for the instructions and their cycles, and MAME's s2650.cpp (BSD-3-Clause; see
+// about.json derivedFrom) for how addresses stay in their page of 8 KiB. The manual does not say in which cycle of an
+// instruction each byte moves: here the bytes come in the order that it needs them, the instruction's own first, and a
+// cycle without a byte is the last. Nor does it say what CC is after DAR (here the result's sign, as after a load), what
+// the undefined codes do (here nothing, in 2 cycles), or the registers and the flags at the start (here 0).
+
+component s2650 {
+  in clock_enable: u1;
+  in reset: u1;
+  in din: u8;
+  in irq: u1;
+  in sense: u1;
+  out addr: u15;
+  out rd: u1;
+  out wr: u1;
+  out dout: u8;
+  out memory: u1;
+  out extended: u1;
+  out data: u1;
+  out inta: u1;
+  out flag: u1;
+  out opcode: u1;
+  out halted: u1;
+
+  const FETCH: u4 = 0;
+  const SECOND: u4 = 1;       // the instruction's second byte
+  const THIRD: u4 = 2;
+  const POINTER: u4 = 3;      // the two bytes of an indirect address
+  const POINTER_LOW: u4 = 4;
+  const OPERAND: u4 = 5;
+  const PORT: u4 = 6;
+  const INSIDE: u4 = 7;       // a cycle without the bus, and the last
+  const BEFORE: u4 = 8;       // the same, with one more to come
+  const HALTED: u4 = 9;
+  const ACCEPT: u4 = 10;      // the first cycle of an interrupt
+  const VECTOR: u4 = 11;
+
+  reg st: u4;
+  reg op: u8;
+  reg pc: u15;                // the page in bits 14..13, in which the rest counts
+  reg ea: u15;                // the address that the instruction works out
+  reg far: u7;                // an indirect address's bits 14..8
+  reg second: u8;
+  reg vectored: u1;           // the instruction is that of an interrupt
+
+  reg r0: u8;
+  mem bank: u8[6];            // R1 to R3, and R1 to R3 of the other bank
+  mem ras: u15[8];
+  reg sp: u3;
+  reg f: u1;
+  reg ii: u1;
+  reg cc: u2;
+  reg idc: u1;
+  reg rs: u1;
+  reg wc: u1;
+  reg ovf: u1;
+  reg com: u1;
+  reg c: u1;
+
+  const LOD: u3 = 0;
+  const EOR: u3 = 1;
+  const AND: u3 = 2;
+  const IOR: u3 = 3;
+  const ADD: u3 = 4;
+  const SUB: u3 = 5;
+  const STR: u3 = 6;
+  const COM: u3 = 7;
+
+  fn place(n: u2) -> u3 { return rs == 1 ? zext(n, 3) + 2 : zext(n, 3) - 1; }
+  fn get(n: u2) -> u8 { return n == 0 ? r0 : bank[place(n)]; }
+  proc set(n: u2, v: u8) { if n == 0 { r0 = v; } else { bank[place(n)] = v; } }
+  proc signs(v: u8) { cc = v[7] == 1 ? 2 : v == 0 ? 0 : 1; }
+  proc load(n: u2, v: u8) {
+    set(n, v);
+    signs(v);
+  }
+
+  fn plus(a: u15, by: u13) -> u15 { return cat(a[14:13], a[12:0] + by); }
+  fn distance(b: u8) -> u13 { return sext(b[6:0], 13); }
+
+  fn psl() -> u8 { return cat(cc, idc, rs, wc, ovf, com, c); }
+  fn psu() -> u8 { return cat(sense, f, ii, 2'd0, sp); }
+  proc set_psl(v: u8) {
+    cc = v[7:6];
+    idc = v[5];
+    rs = v[4];
+    wc = v[3];
+    ovf = v[2];
+    com = v[1];
+    c = v[0];
+  }
+  proc set_psu(v: u8) {
+    f = v[6];
+    ii = v[5];
+    sp = v[2:0];
+  }
+
+  // Register n and the operand v.
+  proc operate(what: u3, n: u2, v: u8) {
+    let x: u8 = get(n);
+    match what {
+      LOD => { load(n, v); }
+      EOR => { load(n, x ^ v); }
+      AND => { load(n, x & v); }
+      IOR => { load(n, x | v); }
+      ADD | SUB => {
+        let y: u8 = what == SUB ? ~v : v;
+        let carry: u1 = wc == 1 ? c : what == SUB ? 1 : 0;
+        let low: u5 = zext(x[3:0], 5) + zext(y[3:0], 5) + zext(carry, 5);
+        let all: u9 = zext(x, 9) + zext(y, 9) + zext(carry, 9);
+        idc = low[4];
+        c = all[8];
+        ovf = (x[7] ^ all[7]) & (y[7] ^ all[7]);
+        load(n, all[7:0]);
+      }
+      COM => {
+        let less: u1 = com == 1 ? x < v : cat(~x[7], x[6:0]) < cat(~v[7], v[6:0]);
+        cc = x == v ? 0 : less == 1 ? 2 : 1;
+      }
+      _ => {}
+    }
+  }
+
+  proc rotate(left: u1) {
+    let x: u8 = get(op[1:0]);
+    let v: u8 = left == 1 ? cat(x[6:0], wc == 1 ? c : x[7]) : cat(wc == 1 ? c : x[0], x[7:1]);
+    if wc == 1 {
+      c = left == 1 ? x[7] : x[0];
+      idc = v[5];
+      ovf = x[7] ^ v[7];
+    }
+    load(op[1:0], v);
+  }
+
+  // The branches: bits 7..5 of the code say which.
+  fn is_branch(o: u8) -> u1 { return o[4:3] == 3; }
+  fn is_call() -> u1 { return vectored == 1 || op[5] == 1 && op[7:6] != 3; }
+  fn is_zero_page() -> u1 { return vectored == 1 || op == 0x9B || op == 0xBB; }
+  fn is_indexed() -> u1 { return op == 0x9F || op == 0xBF; }
+  // Of BIR and BDR, once their register has counted.
+  fn taken() -> u1 {
+    if vectored == 1 { return 1; }
+    match op[7:6] {
+      0 => { return op[1:0] == 3 || cc == op[1:0]; }
+      2 => { return op[1:0] == 3 || cc != op[1:0]; }
+      _ => { return get(op[1:0]) != 0; }
+    }
+  }
+  proc count_register() {
+    if vectored == 0 && op[7:6] == 3 { set(op[1:0], op[5] == 1 ? get(op[1:0]) - 1 : get(op[1:0]) + 1); }
+  }
+  proc branch(to: u15) {
+    if is_call() == 1 {
+      sp = sp + 1;
+      ras[sp] = pc;
+    }
+    pc = to;
+  }
+  proc come_back() {
+    pc = ras[sp];
+    sp = sp - 1;
+  }
+
+  // Between instructions.
+  proc finish() {
+    st = irq == 1 && ii == 0 ? ACCEPT : FETCH;
+    vectored = 0;
+  }
+
+  // An instruction of one byte, or one that ends in a cycle without the bus.
+  proc end_inside() {
+    match op[7:2] {
+      0b000100 => { if op[1:0] == 2 { load(0, psu()); } else if op[1:0] == 3 { load(0, psl()); } }
+      0b000101 => { if op[1:0] == 3 || cc == op[1:0] { come_back(); } }
+      0b001101 => {
+        if op[1:0] == 3 || cc == op[1:0] {
+          come_back();
+          ii = 0;
+        }
+      }
+      0b010100 => { rotate(0); }
+      0b110100 => { rotate(1); }
+      0b011101 => {
+        match op[1:0] {
+          0 => { set_psu(psu() & ~second); }
+          1 => { set_psl(psl() & ~second); }
+          2 => { set_psu(psu() | second); }
+          _ => { set_psl(psl() | second); }
+        }
+      }
+      0b100100 => { if op[1:0] == 2 { set_psu(r0); } else if op[1:0] == 3 { set_psl(r0); } }
+      0b100101 => {
+        let x: u8 = get(op[1:0]);
+        load(op[1:0], cat(c == 1 ? x[7:4] : x[7:4] + 10, idc == 1 ? x[3:0] : x[3:0] + 10));
+      }
+      0b101101 => { if op[1] == 0 { cc = ((op[0] == 1 ? psl() : psu()) & second) == second ? 0 : 2; } }
+      0b111101 => { cc = (get(op[1:0]) & second) == second ? 0 : 2; }
+      _ => {
+        if op[4:2] == 0 {
+          if op[7:5] == STR {
+            if op[1:0] != 0 { load(op[1:0], r0); }
+          } else {
+            operate(op[7:5], 0, get(op[1:0]));
+          }
+        }
+      }
+    }
+    finish();
+  }
+
+  // The address is there: what follows, of an instruction with an operand in memory or of a branch.
+  proc at_address(a: u15) {
+    if vectored == 1 || is_branch(op) == 1 {
+      if vectored == 0 && op[2] == 1 {
+        branch(a);
+        finish();
+      } else {
+        ea = a;
+        st = INSIDE;
+      }
+    } else {
+      ea = a;
+      st = OPERAND;
+    }
+  }
+
+  // The register that indexes, and register 0 is the other operand; or neither.
+  fn indexes() -> u1 { return op[4] == 0 && op[3:2] == 3 && second[6:5] != 0; }
+  proc index_and_go(a: u15) {
+    if vectored == 0 && indexes() == 1 {
+      let x: u8 = get(op[1:0]);
+      let v: u8 = second[6:5] == 1 ? x + 1 : second[6:5] == 2 ? x - 1 : x;
+      set(op[1:0], v);
+      at_address(plus(a, zext(v, 13)));
+    } else if vectored == 0 && is_indexed() == 1 {
+      at_address(a + zext(get(3), 15));
+    } else {
+      at_address(a);
+    }
+  }
+
+  comb {
+    opcode = st == FETCH;
+    halted = st == HALTED;
+    inta = st == VECTOR;
+    flag = f;
+    memory = st != PORT;
+    extended = st == PORT && op[2] == 1;
+    data = op[6];
+    let writes: u1 = op[7:5] == STR && op[4] == 0;
+    wr = st == OPERAND && writes == 1 || st == PORT && op[7] == 1;
+    rd = st == FETCH || st == SECOND || st == THIRD || st == POINTER || st == POINTER_LOW || st == VECTOR
+      || st == OPERAND && writes == 0 || st == PORT && op[7] == 0;
+    dout = st == OPERAND && indexes() == 1 ? r0 : get(op[1:0]);
+    addr = st == POINTER || st == OPERAND ? ea : st == POINTER_LOW ? plus(ea, 1) : st == PORT ? zext(second, 15) : pc;
+  }
+
+  tick {
+    if reset == 1 {
+      st = FETCH;
+      pc = 0;
+      ii = 0;
+      sp = 0;
+      vectored = 0;
+    } else if clock_enable == 1 {
+      match st {
+        FETCH => {
+          op = din;
+          pc = plus(pc, 1);
+          if din == 0x40 {
+            st = INSIDE;
+          } else if din[4] == 0 {
+            st = din[3:2] == 0 ? INSIDE : din[7:2] == 0b110001 ? INSIDE : SECOND;
+          } else {
+            match din[3:2] {
+              0 => { st = din[5] == 1 ? PORT : INSIDE; }
+              1 => { st = din[7:2] == 0b100101 || din[7:6] == 0 ? BEFORE : din[7:1] == 0b1011011 ? INSIDE : SECOND; }
+              _ => { st = SECOND; }
+            }
+          }
+        }
+        SECOND => {
+          second = din;
+          pc = plus(pc, 1);
+          if op[3] == 0 {
+            if op[4] == 0 {
+              operate(op[7:5], op[1:0], din);
+              finish();
+            } else {
+              st = op[7:2] == 0b010101 || op[7:2] == 0b110101 ? PORT : INSIDE;
+            }
+          } else if op[2] == 1 {
+            st = THIRD;
+          } else {
+            relative(din);
+          }
+        }
+        THIRD => {
+          let page: u2 = is_branch(op) == 1 ? second[6:5] : pc[14:13];
+          let a: u15 = cat(page, second[4:0], din);
+          pc = plus(pc, 1);
+          if is_branch(op) == 1 { count_register(); }
+          if is_branch(op) == 1 && is_indexed() == 0 && taken() == 0 {
+            finish();
+          } else if second[7] == 1 {
+            ea = a;
+            st = POINTER;
+          } else {
+            index_and_go(a);
+          }
+        }
+        ACCEPT => {
+          vectored = 1;
+          ii = 1;
+          st = VECTOR;
+        }
+        VECTOR => { relative(din); }
+        POINTER => {
+          far = din[6:0];
+          st = POINTER_LOW;
+        }
+        POINTER_LOW => { index_and_go(cat(far, din)); }
+        OPERAND => {
+          if op[7:5] != STR { operate(op[7:5], indexes() == 1 ? 0 : op[1:0], din); }
+          finish();
+        }
+        PORT => {
+          if op[7] == 0 { load(op[1:0], din); }
+          finish();
+        }
+        BEFORE => { st = INSIDE; }
+        INSIDE => {
+          if vectored == 1 || op[4:2] == 6 {
+            if vectored == 1 || is_zero_page() == 1 || taken() == 1 { branch(ea); }
+            finish();
+          } else if op == 0x40 {
+            st = HALTED;
+          } else {
+            end_inside();
+          }
+        }
+        HALTED => { if irq == 1 && ii == 0 { st = ACCEPT; } }
+        _ => { st = FETCH; }
+      }
+    }
+  }
+
+  // The second byte of an instruction with a relative address is `b`.
+  proc relative(b: u8) {
+    let base: u15 = is_zero_page() == 1 ? 0 : pc;
+    let a: u15 = plus(base, distance(b));
+    if is_branch(op) == 1 { count_register(); }
+    if is_zero_page() == 0 && is_branch(op) == 1 && taken() == 0 {
+      st = INSIDE;
+    } else if b[7] == 1 {
+      ea = a;
+      st = POINTER;
+    } else {
+      at_address(a);
+    }
+  }
+}

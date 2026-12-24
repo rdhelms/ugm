@@ -1,0 +1,123 @@
+{
+  "machine": "neo-geo-pocket",
+  "made": {
+    "system": {
+      "name": "UGM's programs for the Neo Geo Pocket",
+      "about": "UGM's own programs in the place of the console's ROM: they start the cartridge and answer the calls that games make, for the clock, the font, the saves and the switch, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/neo-geo-pocket-rom.ts",
+      "export": "neoGeoPocketRom"
+    },
+    "system_color": {
+      "name": "UGM's programs for the Neo Geo Pocket Color",
+      "about": "UGM's own programs in the place of the console's ROM: they start the cartridge and answer the calls that games make, for the clock, the font, the saves and the switch, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/neo-geo-pocket-rom.ts",
+      "export": "neoGeoPocketColorRom"
+    },
+    "card": {
+      "name": "UGM's test card for the Neo Geo Pocket",
+      "about": "UGM's own cartridge that draws eight shades of gray and four patterns of dots, eight balls that go round over them, the buttons' names, which light up while they are held, and a square that the stick moves, and plays a tune on two tones, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/neo-geo-pocket-test-card.ts",
+      "export": "neoGeoPocketCard"
+    },
+    "card_color": {
+      "name": "UGM's test card for the Neo Geo Pocket Color",
+      "about": "UGM's own cartridge that draws eight colours and four ramps, eight balls that go round over them, the buttons' names, which light up while they are held, and a square that the stick moves, and plays a tune on two tones, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/neo-geo-pocket-test-card.ts",
+      "export": "neoGeoPocketColorCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A Neo Geo Pocket Color cartridge",
+      "about": "The Neo Geo Pocket Color with a cartridge whose ROM file (.ngc or .ngp) you give. The arrow keys are the console's stick. The console's own ROM is not SNK's but one that UGM writes, so SNK's opening and its questions about language and birthday are not there, and games find the language set to English.",
+      "roots": [
+        "neo_geo_pocket(COLOR = 1)"
+      ],
+      "storages": {
+        "bios": {
+          "made": "system_color"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.ngc or .ngp)",
+          "known_by": [
+            {
+              "named": [
+                "*.ngc",
+                "*.ngpc"
+              ]
+            },
+            {
+              "named": [
+                "*.ngp"
+              ],
+              "at": {
+                "offset": 35,
+                "hex": [
+                  "10"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A Neo Geo Pocket cartridge",
+      "about": "The Neo Geo Pocket, whose display has eight shades of gray, with a cartridge whose ROM file (.ngp) you give. The arrow keys are the console's stick. The console's own ROM is not SNK's but one that UGM writes, so SNK's opening and its questions about language and birthday are not there, and games find the language set to English.",
+      "roots": [
+        "neo_geo_pocket"
+      ],
+      "storages": {
+        "bios": {
+          "made": "system"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.ngp)",
+          "known_by": [
+            {
+              "named": [
+                "*.ngp"
+              ],
+              "at": {
+                "offset": 35,
+                "hex": [
+                  "00"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card on the Neo Geo Pocket Color",
+      "about": "UGM's own cartridge: eight colour bars and four ramps, eight balls that go round over them, the buttons' names, which light up while they are held, a square that the stick moves, and a tune on two tones. Its picture and memories after 60 frames are those of ares's Neo Geo Pocket Color.",
+      "roots": [
+        "neo_geo_pocket(COLOR = 1)"
+      ],
+      "storages": {
+        "bios": {
+          "made": "system_color"
+        },
+        "cartridge": {
+          "made": "card_color"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card on the Neo Geo Pocket",
+      "about": "UGM's own cartridge: eight gray bars and four patterns of dots, eight balls that go round over them, the buttons' names, which light up while they are held, a square that the stick moves, and a tune on two tones. Its picture and memories after 60 frames are those of ares's Neo Geo Pocket.",
+      "roots": [
+        "neo_geo_pocket"
+      ],
+      "storages": {
+        "bios": {
+          "made": "system"
+        },
+        "cartridge": {
+          "made": "card"
+        }
+      }
+    }
+  ]
+}

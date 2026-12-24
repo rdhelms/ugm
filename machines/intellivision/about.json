@@ -1,0 +1,68 @@
+{
+  "machine": "intellivision",
+  "name": "Intellivision",
+  "summary": "Mattel’s console of 1979, with a 16-bit processor and controllers that have a disc and twelve keys. You give its two ROMs, the EXEC and the graphics ROM. The Intellivoice, the computer and keyboard add-ons, and consoles for PAL are not described yet.",
+  "parts": {
+    "intellivision": {
+      "name": "Intellivision",
+      "about": "The console with its two controllers and the cartridge.",
+      "members": {
+        "cpu": "Processor (CP1610)",
+        "picture": "STIC",
+        "system": "System RAM",
+        "psg": "Sound chip (AY-3-8914)",
+        "cart": "Cartridge",
+        "exec": "EXEC",
+        "grom": "Graphics ROM",
+        "gram": "Graphics RAM",
+        "scratch": "RAM of 240 bytes",
+        "screen": "The picture"
+      }
+    },
+    "intellivision_cartridge": {
+      "name": "Cartridge",
+      "about": "The words of the cartridge’s file at the addresses that the file, or its configuration, gives them, with RAM and windows.",
+      "members": {
+        "file": "The cartridge’s file",
+        "config": "The configuration",
+        "words": "The cartridge’s words",
+        "may": "What is allowed at each 256 addresses",
+        "bank": "The windows’ banks"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's Intellivision (intv.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/mattel/intv.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods,Frank Palazzolo",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Intellivision (intv_m.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/mattel/intv_m.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods,Frank Palazzolo",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Intellivision (intv_v.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/mattel/intv_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods,Frank Palazzolo",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Intellivision controllers (handctrl.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/intv_ctrl/handctrl.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

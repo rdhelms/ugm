@@ -1,0 +1,52 @@
+{
+  "machine": "lynx",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-handy",
+      "subject": "lynx",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 28 runs of checks/lynx-console-handy.ts, the 64 KiB of RAM and the picture at the end equal those of the emulator Handy at revision bc55d46, compared by the SHA-256 of both. Both consoles start with UGM's own start-up program, which runs programs of UGM's from the cartridge: the test card that Play serves, stopped after 1 to 77 pictures, with each key held, and with the console turned to either side; reads of cartridges of one, two and four ROMs with pages of 256 to 2048 bytes; the addresses that MAPCTL switches; and interrupts of the display, of a timer and of the program's own. Not compared: when anything happens, and the sound that is heard.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Handy (its processor, chips, memory map and cartridge), driven by test/lynx-handy-oracle.cpp",
+        "url": "https://github.com/libretro/libretro-handy/tree/bc55d462f0b2d6b073ea93dc552ebd73cec60fd1/lynx",
+        "revision": "bc55d462f0b2d6b073ea93dc552ebd73cec60fd1",
+        "licence": "Zlib; the programs and the SHA-256 of Handy's results for them: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "Handy at revision bc55d46",
+          "url": "https://github.com/libretro/libretro-handy/tree/bc55d462f0b2d6b073ea93dc552ebd73cec60fd1/lynx"
+        }
+      },
+      "check": "lynx-handy",
+      "expect": {
+        "unit": "run",
+        "total": 28,
+        "passing": 28
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "lynx",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), lynx runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that lynx uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs lynx).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "lynx-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

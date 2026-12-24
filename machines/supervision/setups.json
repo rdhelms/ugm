@@ -1,0 +1,66 @@
+{
+  "machine": "supervision",
+  "made": {
+    "cartridge": {
+      "name": "UGM's test card for the Supervision",
+      "about": "UGM's own cartridge, which tries the timer, the interrupts, the copiers and the banks, and shows the four shades and a lamp for each button, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/supervision-test-card.ts",
+      "export": "supervisionCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Supervision with a cartridge whose ROM file you give (.sv or .bin). It needs no other file.",
+      "roots": [
+        "supervision"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (.sv or .bin)",
+          "known_by": [
+            {
+              "named": [
+                "*.sv"
+              ]
+            },
+            {
+              "named": [
+                "*.bin"
+              ],
+              "bytes": [
+                16384,
+                32768,
+                65536,
+                131072
+              ],
+              "accesses": {
+                "opcodes": [
+                  141,
+                  142,
+                  140
+                ],
+                "from": 8230,
+                "to": 8230,
+                "mask": 65535,
+                "at_least": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file: the four shades, and a lamp for each of the eight buttons. A plays a tone on the right, B one on the left, Select a noise, and Start samples from the ROM.",
+      "roots": [
+        "supervision"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

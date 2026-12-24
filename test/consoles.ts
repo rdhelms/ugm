@@ -5,7 +5,22 @@ import { nrom, picture } from './nes-programs.ts';
 import { testCard } from '../checks/genesis-test-card.ts';
 import { testCard as pcEngineTestCard } from '../checks/pc-engine-ares.ts';
 import { Asm, mem } from '../checks/asm86.ts';
+import { assemble65816 } from '../checks/asm65816.ts';
+import { assemble900 } from '../checks/asm900.ts';
 import { vectrexTestCard } from '../checks/vectrex-test-card.ts';
+import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
+import { astrocadeStartup } from '../checks/astrocade-test-card.ts';
+import { creativisionBios } from '../checks/creativision-test-card.ts';
+import { intellivisionExec } from '../checks/intellivision-test-card.ts';
+import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
+import { assembleS1C88 } from '../checks/s1c88-asm.ts';
+import { supervisionCartridge } from '../checks/supervision-test-card.ts';
+import { vc4000Cartridge } from '../checks/vc4000-test-card.ts';
+import { studio2Program } from '../checks/studio2-test-card.ts';
+import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
+import { pv1000Cartridge } from '../checks/pv-1000-test-card.ts';
+import { odyssey2Bios } from '../checks/odyssey2-test-card.ts';
+import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
 
 // The Game Boy and Game Boy Color program: a 32 KiB ROM-only cartridge that sets the background's scroll from the line
 // being drawn, in a loop: at 0x100, jp 0x150; at 0x150, loop: ldh a, (LY); ldh (SCX), a; inc a; ldh (SCY), a;
@@ -98,6 +113,133 @@ export function wonderswanProgram(): Uint8Array {
   return rom;
 }
 
+// The Neo Geo Pocket's program, in place of the console's own: it fills the characters, the maps and the sprites with
+// bytes that follow a count, starts the Z80 on NOPs, and then sets both planes' scrolls from the line being drawn, in a
+// loop.
+export function neoGeoPocketProgram(): Uint8Array {
+  const rom = new Uint8Array(65536);
+  rom.set(assemble900(`
+      org 0xff0000
+      ld.b (0x80),0
+      ld.b (0x8004),160
+      ld.b (0x8005),152
+      ld xhl,0x8800
+      ld bc,0x1c00
+fill: ld wa,bc
+      srl 1,wa
+      add wa,bc
+      ld (xhl+),wa
+      djnz bc,fill
+      ld xix,shades
+      ld xhl,0x8100
+      ld b,24
+shade: ld a,(xix+)
+      ld (xhl+),a
+      djnz b,shade
+      ld.b (0xb8),0x55
+      ld.b (0xb9),0x55
+line: ld a,(0x8009)
+      ld (0x8032),a
+      ld (0x8035),a
+      ld (0x4000),a
+      ld.b (0x6f),0x4e
+      jr line
+shades: db 0,1,3,5,0,2,4,7,0,1,3,5,0,2,4,7,0,1,3,5,0,2,4,7`).bytes);
+  rom.set([0, 0, 0xff], 0xff00);
+  return rom;
+}
+
+// The Pokémon mini's: programs in the console's ROM that draw a map and an object from that ROM's own bytes, move them
+// with each picture, sound a tone, and store a number that goes up all over the map.
+export function pokemonMiniProgram(): Uint8Array {
+  return assembleS1C88(`
+      DEFW start, start, start, drawn
+start: LD SP,#0x2000
+      LD BR,#0x20
+      LD [BR:0xFE],#0xAF
+      LD [BR:0x80],#0x0E
+      LD [BR:0x20],#0x40
+      LD [BR:0x23],#0x80
+      LD [BR:0x19],#0x30
+      LD [BR:0x1C],#0x08
+      LD [BR:0x49],#0x04
+      LD [BR:0x4B],#0x03
+      LD [BR:0x4D],#0x02
+      LD [BR:0x48],#0x86
+      LD [BR:0x71],#0x03
+      LD HL,#0x0803
+      LD [0x1302],HL
+      LD SC,#0
+again: LD IX,#0x1360
+next: LD [IX],A
+      INC A
+      INC IX
+      CP IX,#0x1420
+      JRS NZ,next
+      JRS again
+drawn: LD [BR:0x27],#0x80
+      INC [BR:0x85]
+      LD HL,#0x1300
+      INC [HL]
+      INC HL
+      INC [HL]
+      RETE
+`, 0x1000).memory;
+}
+
+// The Atari Lynx's program, in place of the console's own: it shows the RAM, starts a voice, and makes Suzy draw a block
+// of four pixels over the whole picture again and again, while it counts in the RAM between the drawings.
+export function lynxProgram(): Uint8Array {
+  const rom = new Uint8Array(512);
+  const { bytes } = assemble65816(`
+      .a8
+      .i8
+      .org $fe00
+start: SEI
+      LDX #$ff
+      TXS
+      LDY #16
+set:  LDX ports,Y
+      LDA pages,Y
+      STA 1
+      STX 0
+      LDA values,Y
+      STA (0)
+      DEY
+      BPL set
+      LDX #31
+copy: LDA block,X
+      STA $0200,X
+      DEX
+      BPL copy
+again: STZ $fc10
+      LDA #2
+      STA $fc11
+      LDA #1
+      STA $fc91
+      INC $020f
+draw: STZ $fd91
+      LDA $fc92
+      LSR A
+      BCS draw
+      LDX #0
+count: INC $0300,X
+      DEX
+      BNE count
+      BRA again
+ports: .byte $00, $01, $08, $09, $92, $95, $af, $be, $21, $24, $20, $25, $83, $28, $2a, $09, $90
+pages: .byte $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fc, $fc, $fc, $fc, $fc
+values: .byte 158, $18, 104, $1f, $0d, $a0, $0f, $f0, 1, 100, 64, $1b, $f3, $7f, $7f, $a0, 1
+block: .byte $c1, $90, $20
+      .word 0, $0218, 0, 0, 40 * 256, 102 * 256
+      .byte $01, $23, $45, $67, $89, $ab, $cd, $ef
+      .byte 0, 3, $1e, $f0, 0, 0, 0, 0
+      .org $fffa
+      .word start, start, start`);
+  for (const [at, b] of bytes) rom[at - 0xfe00] = b;
+  return rom;
+}
+
 // A console: the root and directory of its description, the ticks of one of its frames, the program its speed checks
 // load, and the media storage they load it into (`storage`, its cartridge when absent).
 export type Console = { root: string; dir: string; frame: number; program: () => Uint8Array; storage?: string };
@@ -106,8 +248,15 @@ export const CONSOLES: Console[] = [
   { root: 'nes', dir: 'nes', frame: 341 * 262, program: () => nrom(picture(11, 5)) },
   { root: 'dmg', dir: 'dmg', frame: 70224, program: () => gameBoyProgram(false) },
   { root: 'cgb', dir: 'cgb', frame: 70224, program: () => gameBoyProgram(true) },
+  { root: 'pokemon_mini', dir: 'pokemon-mini', frame: 3 * 65 * 214, program: pokemonMiniProgram, storage: 'programs' },
+  { root: 'supervision', dir: 'supervision', frame: 78720, program: supervisionCartridge },
+  { root: 'vc4000', dir: 'vc4000', frame: 227 * 312, program: vc4000Cartridge },
+  { root: 'studio2', dir: 'studio2', frame: 14 * 262, program: studio2Program, storage: 'bios' },
+  { root: 'mega_duck', dir: 'mega-duck', frame: 70224, program: megaDuckCartridge },
   { root: 'master_system', dir: 'master-system', frame: 59736, program: masterSystemProgram },
   { root: 'colecovision', dir: 'colecovision', frame: 59736, program: colecoVisionProgram, storage: 'bios' },
+  { root: 'astrocade', dir: 'astrocade', frame: 29803, program: astrocadeStartup, storage: 'startup' },
+  { root: 'creativision', dir: 'creativision', frame: 228 * 313, program: creativisionBios, storage: 'bios' },
   { root: 'msx', dir: 'msx', frame: 59736, program: msxProgram, storage: 'firmware' },
   { root: 'sg1000', dir: 'sg1000', frame: 59736, program: sg1000Program },
   { root: 'game_gear', dir: 'game-gear', frame: 59736, program: masterSystemProgram },
@@ -115,7 +264,15 @@ export const CONSOLES: Console[] = [
   { root: 'genesis', dir: 'genesis', frame: 127840, program: testCard },
   { root: 'pc_engine', dir: 'pc-engine', frame: 262 * 1365, program: pcEngineTestCard, storage: 'hucard' },
   { root: 'wonderswan', dir: 'wonderswan', frame: 159 * 256, program: wonderswanProgram, storage: 'boot' },
+  { root: 'atari7800', dir: 'atari7800', frame: 263 * 454, program: atari7800TestCard },
   { root: 'vectrex', dir: 'vectrex', frame: 30000, program: vectrexTestCard, storage: 'exec' },
+  { root: 'intellivision', dir: 'intellivision', frame: 2 * 14934, program: intellivisionExec, storage: 'exec_rom' },
+  { root: 'my_vision', dir: 'my-vision', frame: 59736, program: myVisionCartridge },
+  { root: 'pv_1000', dir: 'pv-1000', frame: 60365, program: pv1000Cartridge },
+  { root: 'odyssey2', dir: 'odyssey2', frame: 455 * 263, program: odyssey2Bios, storage: 'bios' },
+  { root: 'neo_geo_pocket', dir: 'neo-geo-pocket', frame: Math.ceil((199 * 515) / 2), program: neoGeoPocketProgram, storage: 'bios' },
+  { root: 'lynx', dir: 'lynx', frame: 159 * 105 * 16, program: lynxProgram, storage: 'boot' },
+  { root: 'virtual_boy', dir: 'virtual-boy', frame: 100000, program: virtualBoyCard },
 ];
 
 // The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in

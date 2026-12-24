@@ -1,0 +1,41 @@
+{
+  "machine": "virtual-boy",
+  "name": "Virtual Boy",
+  "summary": "Nintendo's console of 1995 that shows a picture of its own to each eye, in shades of red. UGM describes it with a cartridge: the V810 processor, the chip that draws backgrounds and objects and shows them, the sound chip, the timer and the game pad with its two sets of direction keys. You see the left eye's picture, both side by side, or both in one place for red-cyan glasses. The cable between two consoles is not described yet.",
+  "parts": {
+    "virtual_boy": {
+      "name": "Virtual Boy",
+      "about": "The console with its game pad, its two displays and speakers, and the cartridge.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "virtual_boy_board": {
+      "name": "Board",
+      "about": "The processor with the RAM and the cartridge, the picture and sound chips, the timer and the ports of the game pad and the link cable.",
+      "members": {
+        "cpu": "V810",
+        "video": "Picture chip",
+        "sound": "Sound chip",
+        "pak_ram": "The cartridge's RAM"
+      }
+    },
+    "vip": {
+      "name": "Virtual Image Processor",
+      "about": "The picture chip: it draws up to 32 worlds, each a background or a group of objects, for each eye, and shows the two pictures one after the other, 50 times a second.",
+      "members": {
+        "vram": "Picture memory",
+        "picture": "What is shown"
+      }
+    },
+    "vsu": {
+      "name": "Virtual Sound Unit",
+      "about": "The sound chip: five channels that play waves of 32 samples, and one of noise.",
+      "members": {
+        "waves": "Waves",
+        "modulation": "Table of frequencies"
+      }
+    }
+  },
+  "derivedFrom": []
+}

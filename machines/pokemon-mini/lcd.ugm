@@ -1,0 +1,153 @@
+// The Pokémon mini's liquid crystal display with its driver, which has a memory of its own: 132 columns of 65 dots, a
+// byte for 8 dots of a column with the topmost in bit 0, of which the panel shows 96 columns of 64. The console's
+// programmers found that it takes the commands of Epson's SED1565.
+//
+// `write` and `read` are accesses of one tick: with `data` 0 a write is a command. The driver goes over the panel once
+// after each `begin`, and `shown` is 1 when it has.
+//
+// Not described: the contrast, which is kept but changes nothing here, the bias and the power of the panel, and how
+// slowly the crystals turn: a dot is light or dark at once. The 65th line, for symbols, is not on the panel.
+component pokemini_lcd {
+  in write: u1;
+  in read: u1;
+  in data: u1;
+  in din: u8;
+  in copy: u1;            // the renderer writes `copied`
+  in copy_page: u4;
+  in copy_column: u8;
+  in copied: u8;
+  in begin: u1;
+  out dout: u8;
+  out shown: u1;
+
+  const LIGHT: u24 = 0xFFFB87;
+  const DARK: u24 = 0x4E4E4E;
+  const COLUMNS: u8 = 132;
+  const STEP: u4 = 12;     // ticks for 8 dots
+
+  mem dots: u8[1188];      // 9 pages of 132 columns
+  mem picture: u24[6144];
+  reg column: u8;
+  reg page: u4;
+  reg start: u6;           // the line that the panel's first row shows
+  reg contrast: u6;
+  reg taking: u1;          // the next write is the contrast
+  reg mirrored: u1;        // columns are counted from the right
+  reg all: u1;
+  reg inverse: u1;
+  reg on: u1;
+  reg upside: u1;
+  reg changing: u1;        // "read modify write": reading leaves the column
+  reg came_from: u8;       // the column at the beginning of that
+
+  reg finished: u1;
+  reg going: u1;
+  reg wait: u4;
+  reg x: u7;
+  reg row: u3;             // of 8 dots
+
+  fn place(p: u4, c: u8) -> u11 { return zext(p, 11) * 132 + zext(mirrored == 1 ? COLUMNS - 1 - c : c, 11); }
+  proc next_column() { if column != COLUMNS { column = column + 1; } }
+
+  proc command() {
+    if taking == 1 {
+      contrast = din[5:0];
+      taking = 0;
+      return;
+    }
+    match din[7:4] {
+      0 => { column = cat(column[7:4], din[3:0]); }
+      1 => { column = cat(din[3:0], column[3:0]); }
+      4 | 5 | 6 | 7 => { start = din[5:0]; }
+      8 => { if din == 0x81 { taking = 1; } }
+      0xA => {
+        match din[3:1] {
+          0 => { mirrored = din[0]; }
+          2 => { all = din[0]; }
+          3 => { inverse = din[0]; }
+          7 => { on = din[0]; }
+          _ => {}
+        }
+      }
+      0xB => { page = din[3:0]; }
+      0xC => { upside = din[3]; }
+      0xE => {
+        match din[3:0] {
+          0 => { changing = 1; came_from = column; }
+          2 => {
+            column = 0;
+            page = 0;
+            start = 0;
+            contrast = 32;
+            upside = 0;
+            changing = 0;
+          }
+          14 => { if changing == 1 { column = came_from; } changing = 0; }
+          _ => {}
+        }
+      }
+      _ => {}
+    }
+  }
+
+  // The 8 dots of the panel at x and row, the topmost in bit 0.
+  fn seen() -> u8 {
+    if on == 0 { return 0; }
+    let first: u6 = start + (upside == 1 ? 56 - cat(row, 3'd0) : cat(row, 3'd0));
+    let next: u6 = first + 8;
+    let both: u16 = cat(dots[zext(next[5:3], 11) * 132 + zext(x, 11)], dots[zext(first[5:3], 11) * 132 + zext(x, 11)]);
+    let v: u8 = (both >> first[2:0])[7:0];
+    let turned: u8 = upside == 1 ? cat(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]) : v;
+    return all == 1 ? 0xFF : inverse == 1 ? ~turned : turned;
+  }
+
+  comb {
+    shown = finished;
+    dout = page < 9 && column < COLUMNS ? dots[place(page, column)] : 0;
+  }
+
+  tick {
+    finished = 0;
+    if write == 1 {
+      if data == 0 || taking == 1 {
+        command();
+      } else {
+        if page < 9 && column < COLUMNS { dots[place(page, column)] = din; }
+        next_column();
+      }
+    } else if read == 1 && changing == 0 {
+      next_column();
+    }
+    if copy == 1 {
+      dots[place(copy_page, copy_column)] = copied;
+      page = copy_page;
+      column = copy_column + 1;
+    }
+    if begin == 1 {
+      going = 1;
+      wait = 0;
+      x = 0;
+      row = 0;
+    } else if going == 1 {
+      if wait != STEP - 1 {
+        wait = wait + 1;
+      } else {
+        wait = 0;
+        let v: u8 = seen();
+        for k: u4 in 0..8 {
+          picture[zext(cat(row, k[2:0]), 13) * 96 + zext(x, 13)] = ((v >> k) & 1) == 1 ? DARK : LIGHT;
+        }
+        if x != 95 {
+          x = x + 1;
+        } else {
+          x = 0;
+          row = row + 1;
+          if row == 0 {
+            going = 0;
+            finished = 1;
+          }
+        }
+      }
+    }
+  }
+}

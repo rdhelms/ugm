@@ -1,0 +1,24 @@
+// The Mega Duck (1993), a handheld console that Welback made and that was also sold as the Cougar Boy: the board of
+// machines/dmg/dmg.ugm with DUCK = 1, whose processor, picture and sound are a Game Boy's, reached through registers in
+// an order of their own, and whose cartridges are its own (machines/dmg/cartridge.ugm).
+//
+// Derived from MAME's gb.cpp and bus/gameboy/rom.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. MAME
+// does not know whether the work RAM is 8 or 16 KiB; here it is the Game Boy's 8, which E000-FDFF shows again. The colours
+// are MAME's.
+component mega_duck {
+  in buttons: u8; // 1: pressed. bit 0 right, 1 left, 2 up, 3 down, 4 A, 5 B, 6 select, 7 start
+
+  inst board: game_boy(DUCK = 1);
+
+  host clock main(ticks = 4194304);
+  host video screen(memory = board.ppu.screen, width = 160, height = 144, frame = board.ppu.frame);
+  host audio speaker(samples = 65536, strobe = board.apu.strobe, channels = [board.apu.left, board.apu.right]);
+  host media cartridge(memory = board.cart.rom, length = board.cart.rom_length);
+  host pad player(input = buttons, right = 0, left = 1, up = 2, down = 3, buttons = [5, 4, 6, 7], labels = ["B", "A", "Select", "Start"]);
+
+  comb {
+    board.buttons = buttons;
+    board.link_in = 1;
+    board.link_falls = 0;
+  }
+}

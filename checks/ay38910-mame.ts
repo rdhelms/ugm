@@ -10,7 +10,9 @@
 //
 // The YM2149 (machines/ym2149: machines/ay38910 with YM = 1) is checked against MAME's ym2149_device in the same file,
 // on the same runs, each with the SHA-256 of what MAME's code gives for it (MAME_HEARD_YM, which the driver gives when
-// built with UGM_YM2149 defined).
+// built with UGM_YM2149 defined). The AY-3-8914 (machines/ay38914: machines/ay38910 with AY8914 = 1) is checked against
+// MAME's ay8914_device in the same way, on the same runs with each register's number as the AY-3-8914 has it, and on a
+// run of its own for the four envelope levels (RUNS_14, MAME_HEARD_14, UGM_AY8914).
 
 import { elaborate } from '../src/elaborate.ts';
 import { Session } from '../src/host.ts';
@@ -21,6 +23,7 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 
 export const MAME_REVISION = 'mame0270';
 export const FILES = ['machines/ay38910/ay38910.ugm'];
+export const FILES_14 = ['machines/ay38914/ay38914.ugm', 'machines/ay38910/ay38910.ugm'];
 export const FILES_YM = ['machines/ym2149/ym2149.ugm', 'machines/ay38910/ay38910.ugm'];
 
 // A command: a byte written to the address latch (['a', byte]) or to the register addressed (['w', byte]), a read
@@ -98,6 +101,17 @@ export const RUNS: [string, Command[]][] = [
   ...[1, 2, 3, 4, 5, 6].map((seed): [string, Command[]] => [`random writes, seed ${seed}`, fuzz(seed)]),
 ].map(([name, commands]): [string, Command[]] => [name, [...SETUP, ...commands]]);
 
+// The runs for the AY-3-8914: those above, with the registers' numbers changed to the AY-3-8914's, and every envelope
+// shape with the channels at the envelope's quarter, half and whole level.
+const NUMBER_14 = [0, 4, 1, 5, 2, 6, 9, 8, 11, 12, 13, 3, 7, 10, 14, 15];
+const renumbered = (c: Command): Command => (typeof c !== 'number' && c[0] === 'a' && c[1] < 16 ? ['a', NUMBER_14[c[1]]!] : c);
+export const RUNS_14: [string, Command[]][] = [
+  ...RUNS,
+  ['the envelope at a quarter, half and all of its level, in each shape', [
+    ...SETUP, ...set(11, 2), ...set(8, 0x10), ...set(9, 0x2F), ...set(10, 0x30),
+    ...Array.from({ length: 16 }, (_, s): Command[] => [...set(13, s), 200]).flat(), ...set(8, 0x35), ...set(9, 0x1A), 200]] as [string, Command[]],
+].map(([name, commands]): [string, Command[]] => [name, commands.map(renumbered)]);
+
 // The SHA-256 of MAME's bytes for each run, in the order of RUNS.
 export const MAME_HEARD: string[] = [
   "09cec5a5bd8afffbb758753810a20c55ccb06a46d7bf54eda69ecd2ad645ef11",
@@ -132,6 +146,25 @@ export const MAME_HEARD_YM: string[] = [
   "4c0cefa57f740146e32af1f9602cfe41acb85fa5ce540309607634261867bb0c",
   "19308320a14e3f86cc7dc264fae62f9c5e34620b8637a153b5ef7cbbe0eaec2f",
   "8511beb8d1fbf390c31fe2f61a37b24e483cb30aed76a2c22939b3e9c225c0cb",
+];
+
+// The SHA-256 of MAME's bytes for each run from its ay8914_device, in the order of RUNS_14.
+export const MAME_HEARD_14: string[] = [
+  "09cec5a5bd8afffbb758753810a20c55ccb06a46d7bf54eda69ecd2ad645ef11",
+  "2015fc9c37c25ee72d18ac31d4b2869843042b2b34852603ef021c240da657f1",
+  "ca0082766e8148fb470e9a170833c24f29646699a406e9aa2acadc5df371b201",
+  "bd4e363c607cda91c7a679796b8c19b2840fd860095427fcbf673dd7c5284f9d",
+  "56d2207ac681ff3d42700ec092f4c488f1af5886593175d032a91e3d54e05b58",
+  "9279bb52fb5690d9c3c2d4cc2ab23e46666fd4164d8f95974dc2dc22a1f26396",
+  "5ad884adffa0d36b85d1498a3cc14c145c61d4078c94bd2b34228f11aeaa17c2",
+  "a8f86662bffe77367b4554b78dc2cbb7d71d41459c46aaf6081707d3e3366480",
+  "fd85d915144fe4bac366b016bd54483fbd4193ce05019a231dbd1e98a6792876",
+  "8eb117252b1e9690f9b9855b201e724fcbfc412a943d4496d4b30deff8c3a47d",
+  "def91aa0847e429dbe4cce6d7a5dd1c086243eac1b296962c95465344289ecf7",
+  "81d8d24b5fc839080af6e6b982d4c3ba5eb53227d43c3501ccfbd5c0913c78d7",
+  "7f5333cd241bf437eee3483bda7506f02c1343257e74436e3f8567ed92d6b71f",
+  "3e5be009eb27703d2d9901ffc7569f3c8d064a123fcb77ffdce077636af726b9",
+  "a2cbe87db70f8ff3d407417931ceb875d821e3dce027d6f9e33c1bffed95010d",
 ];
 
 // What the chip gives for a run, in the bytes test/ay38910-oracle.cpp writes: a write takes one tick without a clock
@@ -169,10 +202,10 @@ export function heard(s: Session, commands: Command[], outputs = ['out_a', 'out_
   return Uint8Array.from(out);
 }
 
-async function runAll(env: CheckEnv, tier: Tier, files: string[], root: string, hashes: string[]): Promise<ItemResult[]> {
+async function runAll(env: CheckEnv, tier: Tier, files: string[], root: string, hashes: string[], runs = RUNS): Promise<ItemResult[]> {
   const sources = await Promise.all(files.map(async (file) => ({ file, text: await env.text(file) })));
   const design = elaborate(sources, root);
-  return RUNS.map(([name, commands], k) => {
+  return runs.map(([name, commands], k) => {
     const ok = sha256(heard(new Session(design, tier), commands)) === hashes[k];
     return { id: name, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : ['the output differs from MAME\'s'] };
   });
@@ -191,5 +224,13 @@ export const ym2149Mame: Check = {
   machine: 'ym2149',
   async run(env: CheckEnv): Promise<CheckResult> {
     return { check: 'ym2149-mame', unit: 'run', items: await runAll(env, wasm, FILES_YM, 'ym2149', MAME_HEARD_YM) };
+  },
+};
+
+export const ay38914Mame: Check = {
+  id: 'ay38914-mame',
+  machine: 'ay38914',
+  async run(env: CheckEnv): Promise<CheckResult> {
+    return { check: 'ay38914-mame', unit: 'run', items: await runAll(env, wasm, FILES_14, 'ay38914', MAME_HEARD_14, RUNS_14) };
   },
 };

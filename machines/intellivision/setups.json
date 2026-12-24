@@ -1,0 +1,118 @@
+{
+  "machine": "intellivision",
+  "made": {
+    "program": {
+      "name": "UGM's test card for the Intellivision",
+      "about": "UGM's own program in the place of the console's EXEC ROM, which shows text, the 16 colours, coloured squares and eight objects, and a lamp for each line of the controllers, and holds a tone, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/intellivision-test-card.ts",
+      "export": "intellivisionExec"
+    },
+    "letters": {
+      "name": "UGM's letters for the Intellivision",
+      "about": "UGM's own letters and shapes in the place of the console's graphics ROM, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/intellivision-test-card.ts",
+      "export": "intellivisionGraphics"
+    },
+    "cartridge": {
+      "name": "The test card's cartridge",
+      "about": "a cartridge that holds one line of text, which the test card shows, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/intellivision-test-card.ts",
+      "export": "intellivisionCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Intellivision with a cartridge whose file you give: a .rom file, which says where its parts go, or .int or .bin, with its .cfg file if it has one. You give the console's own two ROMs too, once for all your cartridges.",
+      "roots": [
+        "intellivision"
+      ],
+      "storages": {
+        "exec_rom": {
+          "given": "the console's EXEC ROM (a file of 8192 bytes, often called exec.bin)",
+          "same_for_every_game": true
+        },
+        "graphics_rom": {
+          "given": "the console's graphics ROM (a file of 2048 bytes, often called grom.bin)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.rom, .int or .bin)",
+          "known_by": [
+            {
+              "named": [
+                "*.int",
+                "*.itv"
+              ]
+            },
+            {
+              "named": [
+                "*.rom",
+                "*.bin"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "a801fe",
+                  "a802fd",
+                  "a803fc",
+                  "a804fb",
+                  "a805fa",
+                  "a806f9",
+                  "a807f8",
+                  "a808f7",
+                  "a809f6",
+                  "a80af5",
+                  "a80bf4",
+                  "a80cf3",
+                  "a80df2",
+                  "a80ef1",
+                  "a80ff0",
+                  "a810ef",
+                  "a811ee",
+                  "a812ed",
+                  "a813ec",
+                  "a814eb",
+                  "a815ea",
+                  "a816e9",
+                  "a817e8",
+                  "a818e7",
+                  "a819e6",
+                  "a81ae5",
+                  "a81be4",
+                  "a81ce3",
+                  "a81de2",
+                  "a81ee1",
+                  "a81fe0",
+                  "a820df"
+                ]
+              }
+            }
+          ]
+        },
+        "configuration": {
+          "given": "the .cfg file that came with a .bin or .int file, if there is one",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program, letters and cartridge, which need no other file: text, the console's 16 colours, coloured squares, eight objects, and lamps for the controllers' lines, which light when you press the disc, a button or a key, with a steady tone.",
+      "roots": [
+        "intellivision"
+      ],
+      "storages": {
+        "exec_rom": {
+          "made": "program"
+        },
+        "graphics_rom": {
+          "made": "letters"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

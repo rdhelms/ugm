@@ -1,0 +1,49 @@
+// The General Instrument AY-3-8914, the sound generator of the Intellivision: machines/ay38910 with AY8914 = 1, its
+// registers numbered in the AY-3-8914's own order: 0..3 the fine tone periods of channels A, B and C and the
+// envelope's, 4..7 the coarse ones in the same order, 8 the mixer, 9 the noise period, 10 the envelope's shape, 11..13
+// the levels of A, B and C, 14 and 15 the ports. Everything else of the bus is machines/ay38910's.
+//
+// Derived from MAME's ay8910.cpp and ay8910.h (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+// Evidence: machines/ay38914/claims.json (checks/ay38910-mame.ts).
+
+component ay38914 {
+  in clock: u1;
+  in latch: u1;
+  in wr: u1;
+  in din: u8;
+  in pa_in: u8;
+  in pb_in: u8;
+  out dout: u8;
+  out pa: u8;
+  out pa_oe: u1;
+  out pb: u8;
+  out pb_oe: u1;
+  out strobe: u1;
+  out out_a: u16;
+  out out_b: u16;
+  out out_c: u16;
+  out level: u16;
+
+  inst psg: ay38910(AY8914 = 1);
+
+  const REGISTER: u4[16] = [0, 2, 4, 11, 1, 3, 5, 12, 7, 6, 13, 8, 9, 10, 14, 15]; // machines/ay38910's number of each
+
+  comb {
+    psg.clock = clock;
+    psg.latch = latch;
+    psg.wr = wr;
+    psg.din = latch == 1 && din[7:4] == 0 ? zext(REGISTER[din[3:0]], 8) : din;
+    psg.pa_in = pa_in;
+    psg.pb_in = pb_in;
+    dout = psg.dout;
+    pa = psg.pa;
+    pa_oe = psg.pa_oe;
+    pb = psg.pb;
+    pb_oe = psg.pb_oe;
+    strobe = psg.strobe;
+    out_a = psg.out_a;
+    out_b = psg.out_b;
+    out_c = psg.out_c;
+    level = psg.level;
+  }
+}
