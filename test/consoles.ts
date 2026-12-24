@@ -10,6 +10,7 @@ import { assemble900 } from '../checks/asm900.ts';
 import { vectrexTestCard } from '../checks/vectrex-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
 import { intellivisionExec } from '../checks/intellivision-test-card.ts';
+import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
 import { odyssey2Bios } from '../checks/odyssey2-test-card.ts';
 import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
 
@@ -213,6 +214,7 @@ export const CONSOLES: Console[] = [
   { root: 'atari7800', dir: 'atari7800', frame: 263 * 454, program: atari7800TestCard },
   { root: 'vectrex', dir: 'vectrex', frame: 30000, program: vectrexTestCard, storage: 'exec' },
   { root: 'intellivision', dir: 'intellivision', frame: 2 * 14934, program: intellivisionExec, storage: 'exec_rom' },
+  { root: 'my_vision', dir: 'my-vision', frame: 59736, program: myVisionCartridge },
   { root: 'odyssey2', dir: 'odyssey2', frame: 455 * 263, program: odyssey2Bios, storage: 'bios' },
   { root: 'neo_geo_pocket', dir: 'neo-geo-pocket', frame: Math.ceil((199 * 515) / 2), program: neoGeoPocketProgram, storage: 'bios' },
   { root: 'lynx', dir: 'lynx', frame: 159 * 105 * 16, program: lynxProgram, storage: 'boot' },

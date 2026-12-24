@@ -101,6 +101,7 @@ import { virtualBoyTestCard } from './virtual-boy-test-card.ts';
 import { odyssey2TestCard } from './odyssey2-test-card.ts';
 import { sticMame } from './stic-mame.ts';
 import { intellivisionTestCard } from './intellivision-test-card.ts';
+import { myVisionTestCard } from './my-vision-test-card.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
 import { dosPcRombiosPost, dosPcRombiosPost486, dosPcRombiosPostInstructions, i8042Rombios } from './dos-pc-rombios.ts';
@@ -156,6 +157,7 @@ export const CHECKS: Check[] = [
   v810Mame, v810Results,
   sticMame,
   intellivisionTestCard,
+  myVisionTestCard,
   ym2149Mame,
   i8237Mame,
   mc146818Mame,

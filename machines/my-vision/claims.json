@@ -1,0 +1,52 @@
+{
+  "machine": "my-vision",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "my-vision",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/my-vision-test-card.ts, the made medium of the setup \"UGM's test card\"), a cartridge run from power-on, shows and sounds what its tables give, in 24 parts: every dot of the picture (the title, the video chip's 16 colours, its own report that every byte of the RAM kept both of two values written to it, the names and lamps of the keys, and a sprite of 16 by 16 dots); and each of the console's 19 keys, held alone, lights its own lamp and no other, and either plays its note within 1 Hz (the 14 numbered keys) or moves the sprite its way by one dot a frame (A, B, C and D) or does neither (E). Not judged: the colours themselves, the clock's rate, and reads and writes of addresses and ports that hold nothing, none of which has been compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the My Vision",
+        "url": "checks/my-vision-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's myvision.cpp (BSD-3-Clause, revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nichibutsu/myvision.cpp"
+        }
+      },
+      "check": "my-vision-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 24,
+        "passing": 24
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "my-vision",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), my-vision runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that my-vision uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs my-vision).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "my-vision-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
