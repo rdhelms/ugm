@@ -9,20 +9,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from '../src/index.ts';
 import { ARES_REVISION, ARES_SAW, RUNS, build } from '../checks/pc-engine-ares.ts';
-import { aresFolder, aresOracle, type AresConsole } from './ares.ts';
-
-export const PC_ENGINE: AresConsole = {
-  name: 'pc-engine',
-  revision: ARES_REVISION,
-  folders: ['ares/pce', 'ares/component/processor/huc6280', 'ares/component/audio/msm5205', 'thirdparty/qon'],
-  units: [
-    ...['cartridge', 'controller', 'cpu', 'pcd', 'psg', 'system'].map((d) => `ares/pce/${d}/${d}.cpp`),
-    'ares/pce/vdp/vdp.cpp', 'ares/pce/vdp-performance/vdp.cpp', 'ares/component/processor/huc6280/huc6280.cpp',
-    'ares/component/audio/msm5205/msm5205.cpp', 'thirdparty/sljitAllocator.cpp', 'thirdparty/qon/qon.cpp',
-  ],
-  apart: true, // its sound generator makes no sound, and time does not pass for it, without one of ares's profiles
-  resource: '',
-};
+import { aresFolder, aresOracle } from './ares.ts';
+import { PC_ENGINE } from './pc-engine-console.ts';
 
 // ares's name for the board of a card's ROM, which its front end finds from the ROM's length and hash.
 export const board = (rom: Uint8Array): string =>

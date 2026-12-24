@@ -9,6 +9,7 @@ component m68000_bench {
     cpu.vpa = 0;
     cpu.br = 0;
     cpu.berr = 0;
+    cpu.in_reset = 0;
     cpu.din = cat(ram[cat(cpu.addr, 1'b0)], ram[cat(cpu.addr, 1'b1)]);
   }
 

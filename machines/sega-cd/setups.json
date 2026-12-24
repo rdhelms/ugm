@@ -1,0 +1,86 @@
+{
+  "machine": "sega-cd",
+  "made": {
+    "start_program": {
+      "name": "The program of UGM's test disc",
+      "about": "UGM's own program in the place of Sega's start-up ROM, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/sega-cd-disc.ts",
+      "export": "startRom"
+    },
+    "disc": {
+      "name": "UGM's test disc",
+      "about": "UGM's own disc with a picture, a tune and a bell, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/sega-cd-disc.ts",
+      "export": "disc"
+    }
+  },
+  "setups": [
+    {
+      "name": "A disc",
+      "about": "The Genesis on the Sega CD. You give the start-up ROM file of your own Sega CD or Mega-CD (its BIOS, 128 KiB), without which it starts no disc. UGM has no right to pass it on, so it is not on this site. You give the disc as a cue sheet (.cue) together with the files it names. A disc runs with the start-up ROM of the region where it was sold. Press Start at the ROM's picture to start the disc. The unit's memory for saved games is kept. The RAM cartridge is not described yet.",
+      "roots": [
+        "sega_cd"
+      ],
+      "root_by": [
+        {
+          "root": "sega_cd(PAL = 1)",
+          "on_disc": {
+            "sector": 0,
+            "offset": 496,
+            "hex": [
+              "452020",
+              "450000"
+            ]
+          }
+        },
+        {
+          "root": "sega_cd(JAPAN = 1)",
+          "on_disc": {
+            "sector": 0,
+            "offset": 496,
+            "hex": [
+              "4a2020",
+              "4a0000"
+            ]
+          }
+        }
+      ],
+      "storages": {
+        "start_rom": {
+          "given": "your Sega CD's start-up ROM file",
+          "same_for_every_game": true
+        },
+        "disc": {
+          "given": "the disc's image (.cue with its files)",
+          "known_by": [
+            {
+              "on_disc": {
+                "sector": 0,
+                "offset": 0,
+                "hex": [
+                  "534547414449534353595354454d2020",
+                  "53454741424f4f544449534320202020"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test disc",
+      "about": "UGM's own disc in the Sega CD, with a program of UGM's in place of Sega's start-up ROM: a wheel turns, grows and shrinks on a ground without end, and the disc's music plays. The pad's directions move the picture, B (the X key or a gamepad's right button) rings a bell, and C pauses the music and lets it go on. As many balls lie below as the times you have started it, up to eight. Its memories are those of ares's Mega CD.",
+      "roots": [
+        "sega_cd"
+      ],
+      "storages": {
+        "start_rom": {
+          "made": "start_program"
+        },
+        "disc": {
+          "made": "disc"
+        }
+      }
+    }
+  ]
+}

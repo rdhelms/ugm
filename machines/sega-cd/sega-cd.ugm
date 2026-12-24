@@ -1,0 +1,64 @@
+// The Sega Genesis (machines/genesis) on the Sega CD (unit.ugm), with no cartridge in its slot. PAL and JAPAN are the
+// Genesis's. The person supplies the unit's start-up ROM and the disc.
+//
+// One tick is one cycle of the unit's 12.5 MHz. The Genesis's clock is 53 693 175 / 7 Hz, or 53 203 424 / 7 Hz in Europe:
+// `beats` counts its cycles.
+component sega_cd(PAL: u1 = 0, JAPAN: u1 = 0) {
+  in pad1: u12;       // 1: held. Bits 0..11: up, down, left, right, B, C, A, Start, Z, Y, X, Mode
+  in pad2: u12;
+
+  const EACH: u24 = PAL == 1 ? 1662607 : 2147727;
+  const OF: u24 = PAL == 1 ? 2734375 : 3500000;
+
+  wire runs: u1;
+  inst board: genesis_board(PAL = PAL, JAPAN = JAPAN, UNIT = 1) clock runs;
+  inst unit: sega_cd_unit;
+  reg beats: u24;
+  reg beat: u1;
+  wire fm_strobe: u1;
+  wire psg_strobe: u1;
+  wire shown: u1;
+
+  host clock main(ticks = 12500000, seconds = 1);
+  host video screen(memory = board.vdp.screen, width = 320, height = 480, frame = shown,
+    shown_width = board.vdp.columns, shown_height = board.vdp.rows, pixel_shape = [board.vdp.across, board.vdp.down]);
+  host audio fm(samples = 53693175 - 489751 * PAL, seconds = 1008, strobe = fm_strobe, channels = [board.ym.left, board.ym.right]);
+  host audio psg(samples = 53693175 - 489751 * PAL, seconds = 240, strobe = psg_strobe, channels = [board.vdp.level]);
+  host audio samples(samples = 12500000, seconds = 384, strobe = unit.pcm_strobe, channels = [unit.pcm.left, unit.pcm.right]);
+  host audio disc_sound(samples = 44100, seconds = 1, strobe = unit.drive.strobe, channels = [unit.drive.left, unit.drive.right]);
+  host media start_rom(memory = unit.rom, length = unit.rom_length);
+  host media disc(memory = unit.drive.bytes, length = unit.drive.disc.length, at = unit.drive.from, fetch = unit.drive.fetch,
+    optional = 1, removable = 1);
+  host save backup_ram(memory = unit.kept);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [6, 4, 5, 10, 9, 8, 7, 11],
+    labels = ["A", "B", "C", "X", "Y", "Z", "Start", "Mode"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [6, 4, 5, 10, 9, 8, 7, 11],
+    labels = ["A", "B", "C", "X", "Y", "Z", "Start", "Mode"]);
+
+  comb {
+    runs = beat;
+    fm_strobe = beat && board.fm_step;
+    psg_strobe = beat && board.psg_strobe;
+    shown = beat && board.frame;
+    board.pad1 = pad1;
+    board.pad2 = pad2;
+    board.pad3 = 0;
+    board.pad4 = 0;
+    unit.at = board.bus_at;
+    unit.rd = beat && board.bus_rd;
+    unit.wr = beat && board.bus_wr;
+    unit.upper = board.bus_upper;
+    unit.lower = board.bus_lower;
+    unit.din = board.bus_dout;
+    unit.open = board.bus_open;
+    unit.transfers = board.bus_transfers;
+    board.unit_there = unit.there;
+    board.unit_dout = unit.dout;
+  }
+
+  tick {
+    beats = beats + EACH;
+    if beats >= OF { beats = beats - OF; }
+    if beat != (beats < EACH) { beat = !beat; }
+  }
+}
