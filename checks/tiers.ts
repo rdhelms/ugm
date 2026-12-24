@@ -15,14 +15,20 @@
 // case of it, and cover nothing for it. It makes a path (src/paths.ts) at the second start of a place, so that paths
 // run in the few ticks of a generated description.
 //
-// The unit is the tier. A tier's cases are the generated descriptions it ran, each agreeing in lockstep, and the
-// machine's roots, each covered (and, on the WebAssembly tier, supported).
+// Where a machine's description says that a fn computes what an instruction does ("same_as"), the WebAssembly tier uses the
+// instruction. Each such fn is compared with the reference interpreter on pairs of operands: every pair of those in EDGES,
+// and pseudo-random ones, whose exponents are near each other in half of the cases.
+//
+// The unit is the tier. A tier's cases are the generated descriptions it ran, each agreeing in lockstep, the
+// machine's roots, each covered (and, on the WebAssembly tier, supported), and the fns with "same_as" that they use.
 
 import { elaborate, formatRoot, parseRoot, type Source } from '../src/elaborate.ts';
 import type { Design, Expr, Routine, Stmt } from '../src/ir.ts';
 import type { InputEvent } from '../src/host.ts';
 import type { Tier } from '../src/executor.ts';
 import { compiled } from '../src/compile.ts';
+import { INSTRUCTIONS } from '../src/instructions.ts';
+import { interpreter } from '../src/interpret.ts';
 import { closures } from '../src/closure.ts';
 import { wasmSupport, wasmWithPaths } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
@@ -79,6 +85,49 @@ const generatedRuns = (): Map<string, TierRun> => {
   return generated;
 };
 
+// Numbers of IEEE 754 at which an operation changes how it goes: the zeros, the least and the greatest of the subnormal and the normal
+// numbers, numbers around 1 and around where all numbers are whole, infinity, and what is no number.
+const EDGES: Record<number, bigint[]> = {
+  32: [0x0n, 0x1n, 0x7fffffn, 0x800000n, 0x800001n, 0x33800000n, 0x33800001n, 0x34000000n, 0x3effffffn, 0x3f000000n, 0x3f000001n, 0x3f7fffffn, 0x3f800000n, 0x3f800001n,
+    0x3fc00000n, 0x40000000n, 0x40490fdbn, 0x4affffffn, 0x4b000000n, 0x4b000001n, 0x4b800000n, 0x7f7fffffn, 0x7f800000n, 0x7f800001n, 0x7fc00000n, 0x7fffffffn],
+  64: [0x0n, 0x1n, 0xfffffffffffffn, 0x10000000000000n, 0x10000000000001n, 0x3690000000000000n, 0x36a0000000000000n, 0x380fffffffffffffn, 0x3810000000000000n, 0x3ca0000000000000n,
+    0x3ca0000000000001n, 0x3cb0000000000000n, 0x3fdfffffffffffffn, 0x3fe0000000000000n, 0x3fe0000000000001n, 0x3fefffffffffffffn, 0x3ff0000000000000n, 0x3ff0000000000001n,
+    0x3ff0000010000000n, 0x3ff0000010000001n, 0x3ff0000030000000n, 0x3ff8000000000000n, 0x4000000000000000n, 0x432fffffffffffffn, 0x4330000000000000n, 0x4340000000000000n, 0x47efffffe0000000n, 0x47efffffefffffffn,
+    0x47effffff0000000n, 0x7fefffffffffffffn, 0x7ff0000000000000n, 0x7ff0000000000001n, 0x7ff8000000000000n, 0x7fffffffffffffffn],
+};
+const RANDOM_OPERANDS = 1000;
+
+// Whether a tier gives for a fn with "same_as" what the reference interpreter does: null, or the first difference.
+export function sameAsInstruction(tier: Tier, sources: readonly Source[], fn: Routine): string | null {
+  const { params, result } = INSTRUCTIONS.get(fn.sameAs!)!;
+  const names = ['a', 'b'].slice(0, params.length);
+  const text = `component same_as_check { ${names.map((n, i) => `in ${n}: u${params[i]};`).join(' ')} reg r: u${result}; tick { r = ${fn.name}(${names.join(', ')}); } }`;
+  const design = elaborate([...sources, { file: 'same_as.ugm', text }], 'same_as_check');
+  const [mine, reference] = [tier(design), interpreter(design)];
+  let seed = 1n;
+  const random = (w: number): bigint => {
+    seed = (seed * 6364136223846793005n + 1n) & 0xffffffffffffffffn;
+    return seed >> BigInt(64 - w);
+  };
+  const w = params[0];
+  const edges = EDGES[w].flatMap((v) => [v, v | (1n << BigInt(w - 1))]);
+  const operands = params.length === 1 ? edges.map((a) => [a]) : edges.flatMap((a) => edges.map((b) => [a, b]));
+  for (let i = 0; i < RANDOM_OPERANDS; i++) {
+    const a = random(w);
+    const near = (a & ~((1n << BigInt(w === 32 ? 22 : 51)) - 1n)) ^ random(w === 32 ? 24 : 54);
+    operands.push([a, i % 2 === 0 ? random(w) : near].slice(0, params.length));
+  }
+  for (const values of operands) {
+    const [got, right] = [mine, reference].map((m) => {
+      names.forEach((n, i) => m.setInput(n, values[i]));
+      m.step();
+      return m.reg('r');
+    });
+    if (got !== right) return `${fn.name}(${values.map((v) => `0x${v.toString(16)}`).join(', ')}) is 0x${got.toString(16)}, not 0x${right.toString(16)}`;
+  }
+  return null;
+}
+
 // The tier agreement check of the machine in machines/<dir>, whose descriptions are the Designs of its roots
 // (machineDescription).
 export function tierAgreement(dir: string): Check {
@@ -99,6 +148,13 @@ export function tierAgreement(dir: string): Check {
           if (!runsOn(tier, d)) missing.unshift(`no module: ${wasmSupport(d)}`);
           if (missing.length === 0) item.passed++;
           else item.failures.push(`${d.root} uses what no generated description that ran on the tier uses: ${missing.slice(0, 8).join(', ')}`);
+        }
+        const same = new Map(designs.flatMap((d) => d.fns.filter((f) => f.sameAs).map((f) => [f.name, f])));
+        for (const f of same.values()) {
+          item.total++;
+          const difference = sameAsInstruction(tier, sources, f);
+          if (difference === null) item.passed++;
+          else item.failures.push(difference);
         }
         return item;
       });
