@@ -70,7 +70,7 @@
   <!-- Playing: the screens, the run controls, and on touch screens the controls of the description's first pad
        (app.ts lays them out from HostInfo.pads). -->
   <div id="play" class="play">
-    <div class="stage"><section id="screens" aria-label="Video outputs"></section><p id="needs" class="needs" hidden></p><p id="disks-said" class="said" role="status" hidden></p></div>
+    <div class="stage"><section id="screens" aria-label="Video outputs"></section><p id="needs" class="needs" hidden></p><p id="said" class="said" role="status" hidden></p><p id="disks-said" class="said" role="status" hidden></p></div>
     <div id="pad-directions" class="pad-directions" hidden></div>
     <div id="pad-buttons" class="pad-buttons" hidden></div>
     <!-- Typing on a keyboard that has no keys of its own, such as a phone's: what is typed here sets the bits of the
@@ -97,12 +97,55 @@
         <button id="keyboard" class="tool" title="Keyboard" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM3 6v1.5h1.5V6zm2.5 0v1.5H7V6zM8 6v1.5h1.5V6zm2.5 0v1.5H12V6zM4.5 9v1.5h7V9z"/></svg><span>Keyboard</span></button>
         <button id="fullscreen" class="tool" aria-pressed="false" title="Full screen"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h4.5v1.5h-3v3H2zm7.5 0H14v4.5h-1.5v-3h-3zM2 9.5h1.5v3h3V14H2zm10.5 0H14V14H9.5v-1.5h3z"/></svg><span>Full screen</span></button>
       </div>
+      <div id="volume-group" class="group" role="group" aria-label="Sound" hidden>
+        <button id="mute" class="tool" aria-pressed="false" title="Mute"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3.5v11L5 10H2z"/><path class="waves" d="M11 5.2a4 4 0 0 1 0 5.6l-1-1a2.6 2.6 0 0 0 0-3.6zM12.8 3.4a6.5 6.5 0 0 1 0 9.2l-1-1a5 5 0 0 0 0-7.2z"/><path class="cross" d="M10.6 6l1-1 1.7 1.7L15 5l1 1-1.7 1.7L16 9.4l-1 1-1.7-1.7-1.7 1.7-1-1 1.7-1.7z"/></svg><span>Mute</span></button>
+        <input id="volume" type="range" min="0" max="100" value="100" aria-label="Volume">
+      </div>
       <button id="sound" class="tool accent" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3.5v11L5 10H2zM11 5.2a4 4 0 0 1 0 5.6l-1-1a2.6 2.6 0 0 0 0-3.6zM12.8 3.4a6.5 6.5 0 0 1 0 9.2l-1-1a5 5 0 0 0 0-7.2z"/></svg><span>Turn sound on</span></button>
     </section>
   </div>
+  <!-- What the person can do when their computer runs the machine slower than it should run (app.ts, noticeSpeed). -->
+  <p id="slow" class="slow" role="status" hidden></p>
   <p id="hint" class="hint" hidden></p>
 
   <div class="tools">
+    <!-- What a person who plays needs comes first; then what changes a game, and what looks into its machine. -->
+    <details open class="panel">
+      <summary>Save states</summary>
+      <ol id="states" class="states"></ol>
+      <p class="note empty-note">Saved states of this description are kept in this browser.</p>
+    </details>
+
+    <!-- The machine's setups (web/setup.ts): the files a person supplies once, the media UGM serves and makes, and the folder and command of a game. -->
+    <details open class="panel" id="setup-panel" hidden>
+      <summary>Set up to play</summary>
+      <div id="setup"></div>
+    </details>
+
+    <details open class="panel">
+      <summary>Game files</summary>
+      <p class="note">The files this machine runs, such as a game. Anything you load stays in your browser.</p>
+      <div class="scroll"><table id="content"><thead><tr><th>Kind</th><th>Name</th><th>Holds</th><th>Kept here</th><th></th></tr></thead><tbody></tbody></table></div>
+    </details>
+
+    <details class="panel">
+      <summary>Controls</summary>
+      <p class="note">Which keys and gamepad buttons do what. To change one, click it and press the key or button you want.</p>
+      <div class="scroll"><table id="bindings"><thead><tr><th>Control</th><th>Port</th><th>Bit</th><th>Key</th><th>Gamepad</th><th>Held</th></tr></thead><tbody></tbody></table></div>
+      <button id="bindings-reset" class="button small">Default bindings</button>
+    </details>
+
+    <!-- Playing together (web/together.ts, src/together.ts): browsers that run one game in lockstep, each player's
+         browser setting its own pad. -->
+    <details class="panel" id="together-panel" hidden>
+      <summary>Play together</summary>
+      <p class="note">Play this game with people at other computers. Each browser runs the whole game from the start, with its own copy of every file, and the browsers send each other only the buttons pressed. Nothing is sent anywhere until you open or join a room. Then this page talks only to UGM’s room service, which introduces the browsers in the room, and to those browsers.</p>
+      <p class="row" id="together-idle"><button id="together-open" class="button small primary">Open a room</button> <span class="row-end"><input id="together-code" class="text" placeholder="Room code" aria-label="Room code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6"> <button id="together-join" class="button small">Join</button></span></p>
+      <p class="row" id="together-room" hidden><span>Room <strong id="together-shown" class="mono"></strong></span> <a id="together-link" hidden>Link to join</a> <button id="together-start" class="button small primary" hidden>Start together</button> <button id="together-leave" class="button small">Leave</button></p>
+      <ol id="together-people" class="states"></ol>
+      <p id="together-status" class="note" aria-live="polite"></p>
+    </details>
+
     <details id="make-panel" class="panel">
       <summary>Edit the code</summary>
       <div id="make-start">
@@ -238,39 +281,10 @@
       <ol id="mods" class="states"></ol>
     </details>
 
-    <!-- Playing together (web/together.ts, src/together.ts): browsers that run one game in lockstep, each player's
-         browser setting its own pad. -->
-    <details class="panel" id="together-panel" hidden>
-      <summary>Play together</summary>
-      <p class="note">Play this game with people at other computers. Each browser runs the whole game from the start, with its own copy of every file, and the browsers send each other only the buttons pressed. Nothing is sent anywhere until you open or join a room. Then this page talks only to UGM’s room service, which introduces the browsers in the room, and to those browsers.</p>
-      <p class="row" id="together-idle"><button id="together-open" class="button small primary">Open a room</button> <span class="row-end"><input id="together-code" class="text" placeholder="Room code" aria-label="Room code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6"> <button id="together-join" class="button small">Join</button></span></p>
-      <p class="row" id="together-room" hidden><span>Room <strong id="together-shown" class="mono"></strong></span> <a id="together-link" hidden>Link to join</a> <button id="together-start" class="button small primary" hidden>Start together</button> <button id="together-leave" class="button small">Leave</button></p>
-      <ol id="together-people" class="states"></ol>
-      <p id="together-status" class="note" aria-live="polite"></p>
-    </details>
-
-    <details open class="panel">
-      <summary>Save states</summary>
-      <ol id="states" class="states"></ol>
-      <p class="note empty-note">Saved states of this description are kept in this browser.</p>
-    </details>
-
-    <!-- The machine's setups (web/setup.ts): the files a person supplies once, the media UGM serves and makes, and the folder and command of a game. -->
-    <details open class="panel" id="setup-panel" hidden>
-      <summary>Set up to play</summary>
-      <div id="setup"></div>
-    </details>
-
     <!-- The third-party works that the open descriptions are derived from (about.json derivedFrom), with their licences and notices. -->
     <details class="panel" id="derived-panel" hidden>
       <summary>Derived from</summary>
       <ul class="setup-files" id="derived"></ul>
-    </details>
-
-    <details open class="panel">
-      <summary>Game files</summary>
-      <p class="note">The files this machine runs, such as a game. Anything you load stays in your browser.</p>
-      <div class="scroll"><table id="content"><thead><tr><th>Kind</th><th>Name</th><th>Holds</th><th>Kept here</th><th></th></tr></thead><tbody></tbody></table></div>
     </details>
 
     <!-- Reporting how a game ran (app.ts, issues.ts): a GitHub issue that the person opens and sends, filled in with
@@ -291,13 +305,6 @@
       <p class="row"><label class="button small">Add other files…<input id="report-files" type="file" multiple></label> <span id="report-count" class="muted"></span></p>
       <pre id="report-prints" class="prints" hidden></pre>
       <p class="row"><a id="report-open" class="button small primary" href="#" target="_blank" rel="noopener noreferrer">Open the report on GitHub</a> <button id="report-copy" class="button small">Copy the report</button> <span id="report-status" class="muted" aria-live="polite"></span></p>
-    </details>
-
-    <details class="panel">
-      <summary>Controls</summary>
-      <p class="note">Which keys and gamepad buttons do what. To change one, click it and press the key or button you want.</p>
-      <div class="scroll"><table id="bindings"><thead><tr><th>Control</th><th>Port</th><th>Bit</th><th>Key</th><th>Gamepad</th><th>Held</th></tr></thead><tbody></tbody></table></div>
-      <button id="bindings-reset" class="button small">Default bindings</button>
     </details>
 
     <details id="drawing-panel" class="panel">

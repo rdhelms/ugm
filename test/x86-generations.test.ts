@@ -23,6 +23,10 @@
 // The pins of the six boards with a floppy disk controller were taken again when a person could change their disks while
 // they run (machines/upd765, and the boards' `removable`). With the controller and the declarations before that, each
 // canonical form is the one pinned before; no processor's pin changed.
+//
+// The pins of the three PC XTs with a serial port were taken again when that port took its machine's ticks a second as a
+// parameter, for which its crystal's count of ticks is 32 bits wide in place of 23. Nothing else in their canonical forms
+// changed.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -42,9 +46,9 @@ const PINS: [string, string, string][] = [
   ['i387', 'i387_bench', '9e75caf880696b35a9f54dd999dbbd5f3de77f994bee00208726ba3eb59c3c99'],
   ['ibmpc', 'ibm_pc_xt', '380d1ed3175adf375cbcfde8625cc0c76ea83ae755beef4f9bccbd593fdc0f8f'],
   ['ibmpc', 'ibm_pc_xt_ega', 'c540603e52fe6ee1a016ab8337a80816b084ae341197957f7fe0b48dbf97c86b'],
-  ['ibmpc', 'ibm_pc_xt_vga', '077d9105b94882d33a2e2d0a36c33685af0f0bb010a1ec694d4d6608512ff257'],
-  ['ibmpc', 'ibm_pc_xt_vga_adlib', 'de764d5fa9e1deab8088b5fb4d6d899b5a7d189ed787a26a238c8ec559e10cf3'],
-  ['ibmpc', 'ibm_pc_xt_vga_sb', '71caf433fac76a91061236dd9580513745811c0616e5bea33601c1388507f9bb'],
+  ['ibmpc', 'ibm_pc_xt_vga', '187851d4a3492655cef478e66acf9b2f2f35bfac3f1fd934d7929c2b13d62a5f'],
+  ['ibmpc', 'ibm_pc_xt_vga_adlib', 'ae242e0faa2b5f9781aff61ce75e77b84892c2b6e6f4c97557ffd024c9b5b3fa'],
+  ['ibmpc', 'ibm_pc_xt_vga_sb', '9653412490bf4da73f6c0c133a4272877293b5508db9c1447afb0840dfc64118'],
   ['dos-pc', 'dos_pc', 'd62cb184d262c3e58f9e72523ec401946542cc15a1c6c81151f2a54cc93268c6'],
 ];
 
