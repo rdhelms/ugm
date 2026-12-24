@@ -11,6 +11,9 @@
 //   { "array": N, "offsets": [o0, ...], "of": L }   N values of layout L; value k starts at offset ok
 //   { "record": [{ "name": F, "at": B, "of": L }, ...] }   named values; field F starts at offset B
 //   { "enum": L, "names": { "<code>": "<symbol>", ... } } a number of layout L, shown as its symbol where it has one
+//   { "note": L, "above": M }             a musical note: a number of layout L. Number 0 is "rest"; any other number v
+//                                         is the note v semitones above note M, both numbered as MIDI numbers notes
+//                                         (69 is A4), shown by its name: "C4", "C#4" (never as a flat), "B-1"
 //   { "rgb": B }                          a colour: a 3B-bit number (1 <= B <= 8) whose top B bits are red, middle B
 //                                         bits green and low B bits blue, as 0xRRGGBB is for B = 8
 //   { "rgb": B, "red": R, "green": G, "blue": U }   the same colour number, read from B bits from offset R for red,
@@ -47,8 +50,18 @@ export type Layout =
   | { array: number; offsets: number[]; of: Layout }
   | { record: { name: string; at: number; of: Layout }[] }
   | { enum: Layout; names: Record<string, string> }
+  | { note: Layout; above: number }
   | { rgb: number; red?: number; green?: number; blue?: number }
   | { text: number };
+
+// The name of a note (see "note" above), and the note of a name, or null for text that names none.
+const NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+export const noteName = (midi: number): string => `${NOTE_NAMES[midi % 12]}${Math.floor(midi / 12) - 1}`;
+export function noteOf(name: string): number | null {
+  const m = /^([A-G]#?)(-1|0|[1-9][0-9]*)$/.exec(name);
+  return m && NOTE_NAMES.includes(m[1]) ? NOTE_NAMES.indexOf(m[1]) + 12 * (Number(m[2]) + 1) : null;
+}
+export const REST = 'rest';
 
 export type Value = number | string | Value[] | { [field: string]: Value };
 
@@ -203,6 +216,15 @@ function parseLayout(v: unknown, what: string, measures: Measure[] = [], place: 
     }
     if (new Set(Object.values(names)).size !== Object.keys(names).length) fail(`${what}.names has a symbol twice`);
     return { enum: inner, names };
+  }
+  if ('note' in v) {
+    keysOnly(v, ['note', 'above'], what);
+    const inner = parseLayout(v.note, `${what}.note`);
+    if (!('uint' in inner) && !('bits' in inner)) fail(`${what}.note is not a number layout`);
+    if (('uint' in inner ? inner.uint : (inner as { bits: number[] }).bits.length) > 16) fail(`${what}.note is a number of more than 16 bits`);
+    const above = int(v.above, `${what}.above`);
+    if (above < 0 || above > 127) fail(`${what}.above is not a MIDI note, 0 to 127`);
+    return { note: inner, above };
   }
   return fail(`${what} is not a layout`);
 }
@@ -417,7 +439,7 @@ function leaves(l: Layout, base: number, f: (addrs: number[]) => void): void {
   else if ('text' in l) for (let k = 0; k < l.text; k++) f(Array.from({ length: 8 }, (_, j) => base + 8 * k + j));
   else if ('array' in l) for (let k = 0; k < l.array; k++) leaves(l.of, base + elementAt(l, k), f);
   else if ('record' in l) for (const fl of l.record) leaves(fl.of, base + fl.at, f);
-  else leaves(l.enum, base, f);
+  else leaves('note' in l ? l.note : l.enum, base, f);
 }
 
 const getBit = (bytes: Uint8Array, a: number): number => (bytes[a >> 3] >> (a & 7)) & 1;
@@ -450,6 +472,10 @@ function decodeAt(l: Layout, bytes: Uint8Array, base: number): Value {
   if ('text' in l) return String.fromCharCode(...Array.from({ length: l.text }, (_, k) => readNumber(bytes, numberAddrs({ uint: 8 }, base + 8 * k))));
   if ('array' in l) return Array.from({ length: l.array }, (_, k) => decodeAt(l.of, bytes, base + elementAt(l, k)));
   if ('record' in l) return Object.fromEntries(l.record.map((f) => [f.name, decodeAt(f.of, bytes, base + f.at)]));
+  if ('note' in l) {
+    const v = readNumber(bytes, numberAddrs(l.note as { uint: number } | { bits: number[] }, base));
+    return v === 0 ? REST : noteName(l.above + v);
+  }
   const code = readNumber(bytes, numberAddrs(l.enum as { uint: number } | { bits: number[] }, base));
   return l.names[String(code)] ?? code;
 }
@@ -478,6 +504,11 @@ function encodeAt(l: Layout, v: Value, bytes: Uint8Array, base: number, what: st
       if (!(f.name in v)) throw new Error(`${what} lacks field "${f.name}"`);
       encodeAt(f.of, v[f.name], bytes, base + f.at, `${what}.${f.name}`);
     }
+  } else if ('note' in l) {
+    const midi = typeof v === 'string' ? noteOf(v) : null;
+    if (v !== REST && midi === null) throw new Error(`${what}: ${JSON.stringify(v)} is not "${REST}" or the name of a note, such as "C#4"`);
+    if (midi !== null && midi <= l.above) throw new Error(`${what}: ${v} is below ${noteName(l.above + 1)}, the lowest note here`);
+    writeNumber(bytes, numberAddrs(l.note as { uint: number } | { bits: number[] }, base), midi === null ? 0 : midi - l.above, what);
   } else {
     let code: number;
     if (typeof v === 'string') {
@@ -512,6 +543,16 @@ export function encode(lens: Lens, value: Value, content: Uint8Array): Uint8Arra
   return out;
 }
 
+// `content` with the part at `path` of what `lens` shows replaced by `part`; every other bit is unchanged.
+export function encodePart(lens: Lens, path: Path, part: Value, content: Uint8Array): Uint8Array {
+  unfixed(lens);
+  const l = layoutAt(lens.view, path);
+  if (!l) throw new Error(`lens "${lens.name}" has no part ${JSON.stringify(path)}`);
+  const out = content.slice();
+  encodeAt(l, part, out, lens.at + pathOffset(lens.view, path), [lens.name, ...path].join('.'));
+  return out;
+}
+
 // A value that the lens can show, made from `next` (a source of 32-bit numbers), for checking the lens laws.
 export function generate(lens: Lens, next: () => number): Value {
   const num = (bits: number): number => {
@@ -526,6 +567,10 @@ export function generate(lens: Lens, next: () => number): Value {
     if ('text' in l) return String.fromCharCode(...Array.from({ length: l.text }, () => num(8)));
     if ('array' in l) return Array.from({ length: l.array }, () => gen(l.of));
     if ('record' in l) return Object.fromEntries(l.record.map((f) => [f.name, gen(f.of)]));
+    if ('note' in l) {
+      const v = gen(l.note) as number;
+      return v === 0 ? REST : noteName(l.above + v);
+    }
     const code = gen(l.enum) as number;
     return l.names[String(code)] ?? code;
   };

@@ -1723,13 +1723,106 @@ describe('making a new game in the browser', () => {
     await page.selectOption('#lens', 'sounds');
     const jump = page.locator('#lens-editor label:has(.lens-name:text-is("jump starts at")) select');
     assert.equal(await jump.inputValue(), 'C4');
-    assert.deepEqual((await page.$$eval('#lens-editor label:has(.lens-name:text-is("tune at the end")) select', (ss) => ss.map((x) => (x as HTMLSelectElement).value))), ['C5', 'E5', 'G5', 'C6', 'rest', 'G5', 'C6', 'rest']);
     await jump.selectOption('A4');
     await page.waitForTimeout(500);
     await page.reload();
     await ready(page);
     await page.selectOption('#lens', 'sounds');
     assert.equal(await jump.inputValue(), 'A4');
+    await context.close();
+  });
+
+  test('draws a level larger than the screen on a board, writes a tune on a roll, and picks a picture by its looks, each kept with the game', async () => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 1100 } });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${server.url}play/`);
+    await page.click('.card[data-template="ramble"]');
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    // The board: a stroke paints every cell it passes, however fast, and a box fills in one step of undo.
+    await page.selectOption('#lens', 'levels');
+    const board = page.locator('.lens-board-picture');
+    const place = page.locator('.lens-board-place');
+    const drag = async (from: [number, number], to: [number, number]) => {
+      const b = (await board.boundingBox())!;
+      const size = b.width / 96;
+      const at = ([c, r]: [number, number]) => [b.x + (c + 0.5) * size, b.y + (r + 0.5) * size] as const;
+      await page.mouse.move(...at(from));
+      await page.mouse.down();
+      await page.mouse.move(...at(to));
+      await page.mouse.up();
+    };
+    // What the cell holds: the arrow keys move to it from the one the pointer was last at.
+    const holds = async (c: number, r: number, value: number) => {
+      const [, c0, r0] = /column (\d+), row (\d+)/.exec((await place.textContent())!)!.map(Number);
+      await board.focus();
+      for (let i = c0; i !== c; i += Math.sign(c - c0)) await page.keyboard.press(c > c0 ? 'ArrowRight' : 'ArrowLeft');
+      for (let i = r0; i !== r; i += Math.sign(r - r0)) await page.keyboard.press(r > r0 ? 'ArrowDown' : 'ArrowUp');
+      assert.equal(await place.textContent(), `column ${c}, row ${r}: ${value}`);
+    };
+    await board.scrollIntoViewIfNeeded();
+    await page.click('.lens-board .lens-brush[data-value="11"]');
+    await drag([2, 11], [9, 11]);
+    for (const c of [9, 5, 2]) await holds(c, 11, 11);
+    await page.waitForTimeout(700); // changes soon after each other are one step of undo (app.ts, LENS_STROKE_MS)
+    await page.click('.lens-board button:text("Fill a box")');
+    await page.click('.lens-board .lens-brush[data-value="16"]');
+    await drag([8, 9], [3, 7]);
+    await holds(3, 7, 16);
+    await holds(6, 8, 16);
+    await holds(8, 9, 16);
+    await holds(9, 9, 0);
+    await page.click('#lens-undo');
+    await holds(6, 8, 0);
+    await holds(5, 11, 11);
+    await page.click('#lens-redo');
+    await holds(6, 8, 16);
+    // The roll: a click writes a note for the chosen voice, the arrow keys change it, and a click on a note takes it away.
+    await page.selectOption('#lens', 'tunes');
+    const roll = page.locator('.lens-roll-picture');
+    const where = page.locator('.lens-roll .muted');
+    await page.click('.lens-roll button:text("Voice 2")');
+    await roll.focus();
+    await page.keyboard.press('Delete');
+    assert.equal(await where.textContent(), 'step 1: rest');
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await where.textContent(), 'step 1: C4');
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await where.textContent(), 'step 1: C#4');
+    await page.locator('.lens-roll-frame').scrollIntoViewIfNeeded();
+    const f = (await page.locator('.lens-roll-frame').boundingBox())!;
+    const spot = [f.x + 40 + 2.5 * 12, f.y + 60] as const; // step 3; the names of the notes take 40 pixels
+    await page.mouse.click(...spot);
+    const written = /^step 3: ([A-G]#?\d)$/.exec((await where.textContent())!)![1];
+    await page.mouse.click(...spot);
+    assert.equal(await where.textContent(), 'step 3: rest');
+    await page.mouse.click(...spot);
+    assert.equal(await where.textContent(), `step 3: ${written}`);
+    // The picture of the player, picked from the pictures.
+    await page.selectOption('#lens', 'player and prizes');
+    const standing = page.locator('#lens-editor .lens-pick').first();
+    await standing.locator('summary').click();
+    await standing.locator('.lens-brush[data-value="42"]').click();
+    assert.match((await standing.locator('summary').textContent())!, /42/);
+    // Opened again, the game has them all.
+    await page.waitForTimeout(500);
+    await page.reload();
+    await ready(page);
+    await page.selectOption('#lens', 'levels');
+    await holds(5, 11, 11);
+    await holds(6, 8, 16);
+    await page.selectOption('#lens', 'tunes');
+    await page.click('.lens-roll button:text("Voice 2")');
+    assert.equal(await where.textContent(), 'step 1: C#4');
+    await roll.focus();
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await where.textContent(), `step 3: ${written}`);
+    await page.selectOption('#lens', 'player and prizes');
+    assert.match((await standing.locator('summary').textContent())!, /42/);
+    assert.deepEqual(errors, []);
     await context.close();
   });
 

@@ -1,0 +1,15 @@
+// The rules at one tick per frame (ramble_turns) as a level above the whole game (ramble): at every frame of the game,
+// the state of the rules in ramble_turns, and of the memories that they share with the scene, equals their state in
+// ramble. Evidence: test/make.test.ts runs both side by side through scripted play.
+
+link ramble_frames {
+  lower ramble;
+  higher ramble_turns;
+  at lower video.frame;
+  rules = rules;
+  content = content;
+  map = map;
+  back = back;
+  text = text;
+  sprites = sprites;
+}
