@@ -79,6 +79,9 @@ const INLINE_SIZE = 40; // the largest routine (in statements and expression nod
 // The largest routine written in place of its one call. A larger one stays a function of its own, so that no function
 // of the module grows past what an engine compiles in bounded memory (a browser's worker has less than Node).
 const ONCE_SIZE = 3000;
+// The largest tick body written into the loop that runs the machine. A larger one is called, for the same reason. It is
+// more than ONCE_SIZE because each tick runs every body: calling two bodies of 3,000 to 6,000 cost the SNES 5% of its speed.
+const TICK_SIZE = 10000;
 
 // Where the module keeps the state, for the executor.
 export type Layout = {
@@ -96,6 +99,8 @@ export type WasmProgram = { bytes: Uint8Array; layout: Layout };
 type Place = { k: 'g'; g: number[] } | { k: 'c'; v: bigint };
 
 class Generator {
+  // A routine's size once the routines written in place in it are.
+  private readonly expanded: (r: I.Routine) => number;
   private readonly d: I.Design;
   private readonly a: Analysis;
   private readonly m = new Module();
@@ -201,8 +206,7 @@ class Generator {
     };
     [...d.fns, ...d.procs, ...d.ticks].forEach((r) => countBody(r.body));
     d.comb.forEach((c) => countCalls(c.value));
-    // A routine's size once the routines written in place in it are: a routine called from one place is written in
-    // place only while that size is at most ONCE_SIZE.
+    // A routine called from one place is written in place only while its expanded size is at most ONCE_SIZE.
     const fnIn: (boolean | null)[] = d.fns.map(() => null);
     const procIn: (boolean | null)[] = d.procs.map(() => null);
     const grown = new Map<I.Routine, number>();
@@ -222,6 +226,7 @@ class Generator {
       grown.set(r, n);
       return n;
     };
+    this.expanded = expanded;
     const inPlace = (calls: number, r: I.Routine): boolean => bodySize(r.body) <= INLINE_SIZE || (calls === 1 && expanded(r) <= ONCE_SIZE);
     const fnInPlace = (i: number): boolean => (fnIn[i] ??= !this.tabled[i] && !this.remembers[i] && inPlace(fnCalls[i], d.fns[i]));
     const procInPlace = (i: number): boolean => (procIn[i] ??= inPlace(procCalls[i], d.procs[i]));
@@ -287,9 +292,9 @@ class Generator {
     this.begin(0);
     this.clock();
     m.define(fClock, this.b);
-    this.run(fRun, fSettle, fRefresh, fSettleRest);
+    this.run(fRun, fSettle, fRefresh, fSettleRest, fClock);
     this.settleHost(fSettleHost);
-    this.run(fRunHost, fSettle, fRefresh, fSettleHost);
+    this.run(fRunHost, fSettle, fRefresh, fSettleHost, fClock);
     this.refresh(fRefresh);
     this.init(fInit);
     m.pages = Math.max(1, Math.ceil(this.top / 65536));
@@ -703,7 +708,8 @@ class Generator {
 
   // run(ticks): settles each tick (only what the clock phase needs, except in the last tick), and when a frame or
   // strobe signal of the host is 1, completes the settle and calls visit(n); clocks the tick; returns the ticks run.
-  private run(f: number, fSettle: number, fRefresh: number, fRest: number): void {
+  // The clock phase is written into the loop once: the one after a visit that ends the run is a call.
+  private run(f: number, fSettle: number, fRefresh: number, fRest: number, fClock: number): void {
     this.begin(1);
     const b = this.b;
     const n = b.local(T_I32);
@@ -723,7 +729,7 @@ class Generator {
       b.if();
       b.call(fRest);
       b.get(n); b.call(this.fVisit);
-      b.if(); this.clock(); b.get(n); b.i32(1); b.op(0x6a); b.op(0x0f); b.end();
+      b.if(); b.call(fClock); b.get(n); b.i32(1); b.op(0x6a); b.op(0x0f); b.end();
       b.end();
     }
     this.clock();
@@ -735,9 +741,14 @@ class Generator {
     this.m.define(f, b);
   }
 
-  // The code of the clock phase, written into the function being generated: every tick body, in order.
+  // The code of the clock phase, written into the function being generated: every tick body, in order; one larger than
+  // TICK_SIZE is called instead.
   private clock(): void {
-    for (const t of this.d.ticks) this.inline({ name: t.instance, params: [], locals: t.locals, body: t.body }, [], null, false);
+    this.d.ticks.forEach((t, i) => {
+      const r = { name: t.instance, params: [], locals: t.locals, body: t.body };
+      if (this.expanded(r) > TICK_SIZE) this.b.call(this.tickF[i]);
+      else this.inline(r, [], null, false);
+    });
   }
 
   // Writes a routine in place of a call of it: its arguments into new locals, then its body in a block that its

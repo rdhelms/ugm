@@ -79,11 +79,11 @@ describe('the machine for a file', () => {
       ...[3, 4, 5, 8].map((v): [string, Uint8Array, string] => [`story.z${v}`, story(v), 'zmachine']),
     ];
     for (const [name, bytes, machine] of cases) assert.deepEqual(machinesFor({ name, bytes }), [machine], `${name} of ${machine}`);
-    // A PlayStation's disc, whole or as a cue sheet's image, says where it was sold.
+    // A PlayStation's disc, whole or as a cue sheet's image, says where it was sold, unless it has no licence mark.
     const discAt = (first: number, sector: number, data: number, end: string): Uint8Array => filled(first + 17 * sector, {
-      0: first > 0 ? ascii('UGM disc') : [], [first + 4 * sector + data + 32]: ascii(`Sony Computer Entertainment ${end}`), [first + 16 * sector + data + 8]: ascii('PLAYSTATION') });
+      0: first > 0 ? ascii('UGM disc') : [], [first + 4 * sector + data + 32]: end ? ascii(`Sony Computer Entertainment ${end}`) : [], [first + 16 * sector + data + 8]: ascii('PLAYSTATION') });
     for (const [first, sector, data] of [[0, 2048, 0], [0, 2352, 24], [2352, 2048, 0], [2352, 2352, 24]]) {
-      for (const [end, root] of [['Euro pe', 'playstation(PAL = 1)'], ['Amer  ica ', null]] as const) {
+      for (const [end, root] of [['Euro pe', 'playstation(PAL = 1)'], ['Amer  ica ', 'playstation'], ['', 'playstation']] as const) {
         const [way, ...others] = found({ name: 'game.bin', bytes: discAt(first, sector, data, end) });
         assert.deepEqual([way.machine, way.setup.name, others.length], ['playstation', 'A game disc', 0]);
         assert.equal(chooseRoot(way.setup, 'game.bin', discAt(first, sector, data, end)), root);
