@@ -19,7 +19,7 @@ export type AresConsole = {
   name: string;
   revision: string;
   folders: string[]; // the folders of ares's repository it needs (git's cone mode also takes the files at each folder's parents)
-  units: string[]; // ares's C++ translation units for it; libco/libco.c is its one C unit
+  units: string[]; // ares's C++ translation units for it, and its C units (named .c) beside libco/libco.c, which every console has
   include?: string[]; // folders that its sources take headers from, beside those that every console's do
   own?: string; // a folder of this project whose headers take the place of ares's of the same names
   resource: string; // the header that ares's build generates from its pictures
@@ -64,33 +64,40 @@ export async function aresOracle(c: AresConsole): Promise<string | null> {
   // Several test files build the same console, and may run at the same time: one builds it, and the others wait for it.
   const built = await holdsIn(new URL(`../.cache/test-locks/ares-${c.name}/`, import.meta.url)).exclusive();
   try {
-    if (!existsSync(exe)) await build(c, dir, driver, exe);
+    if (!existsSync(exe)) await build(c, dir, written, exe);
   } finally {
     built();
   }
   return exe;
 }
 
-async function build(c: AresConsole, dir: string, driver: string, exe: string): Promise<void> {
+async function build(c: AresConsole, dir: string, [driver, ...own]: string[], exe: string): Promise<void> {
   const src = sources(c);
   const gen = join(dir, 'gen');
   mkdirSync(join(gen, 'ares', 'resource'), { recursive: true });
   writeFileSync(join(gen, 'ares', 'resource', 'resource.hpp'), c.resource);
   const obj = join(dir, 'obj');
   mkdirSync(obj, { recursive: true });
-  const units = [...c.units, 'nall/nall/nall.cpp'];
-  const flags = ['-std=c++20', '-O1', '-w', ...(c.own ? [`-I${c.own}`] : []), `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, `-I${join(src, 'thirdparty')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
-  const jobs: [string, string[]][] = [
-    ...units.map((u, k): [string, string[]] => ['c++', [...flags, '-c', join(src, u), '-o', join(obj, `${k}.o`)]]),
-    ['c++', [...flags, '-c', driver, '-o', join(obj, 'oracle.o')]],
-    ['cc', ['-O1', '-w', '-c', join(src, 'libco', 'libco.c'), '-o', join(obj, 'libco.o')]],
-  ];
-  const queue = [...jobs];
-  await Promise.all(Array.from({ length: Math.min(availableParallelism(), jobs.length) }, async () => {
-    for (let job = queue.shift(); job; job = queue.shift()) await execFile(job[0], job[1], { maxBuffer: 1 << 26 });
+  // sljit's settings are ares's, for its C unit and for the C++ units that give it their functions.
+  const flags = ['-O1', '-w', '-DSLJIT_HAVE_CONFIG_PRE=1', '-DSLJIT_HAVE_CONFIG_POST=1', `-I${join(src, 'thirdparty')}`];
+  const cpp = ['-std=c++20', ...(c.own ? [`-I${c.own}`] : []), ...flags, `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
+  // Each unit's object is named by what it is compiled from and how, and so is kept while only the driver changes.
+  const objects: string[] = [];
+  const queue: string[][] = [];
+  for (const unit of [...[...c.units, 'nall/nall/nall.cpp', 'libco/libco.c'].map((u) => join(src, u)), driver]) {
+    const command = unit.endsWith('.c') ? ['cc', ...flags, '-c', unit] : ['c++', ...cpp, '-c', unit];
+    const object = join(obj, `${sha256(new TextEncoder().encode([c.resource, ...(unit === driver ? [driver, ...own] : own).map((f) => readFileSync(f, 'utf8')), ...command].join('\n'))).slice(0, 16)}.o`);
+    objects.push(object);
+    if (!existsSync(object)) queue.push([...command, '-o', object]);
+  }
+  await Promise.all(Array.from({ length: Math.min(availableParallelism(), queue.length) }, async () => {
+    for (let job = queue.shift(); job; job = queue.shift()) {
+      const object = job[job.length - 1];
+      await execFile(job[0], [...job.slice(1, -1), `${object}.part`], { maxBuffer: 1 << 26 });
+      renameSync(`${object}.part`, object);
+    }
   }));
-  const objects = [...units.map((_, k) => `${k}.o`), 'oracle.o', 'libco.o'].map((o) => join(obj, o));
   // The program has its name once it is whole.
-  execFileSync('c++', ['-o', `${exe}.partial`, ...objects, '-lpthread', '-ldl']);
-  renameSync(`${exe}.partial`, exe);
+  execFileSync('c++', ['-o', `${exe}.part`, ...objects, '-lpthread', '-ldl']);
+  renameSync(`${exe}.part`, exe);
 }

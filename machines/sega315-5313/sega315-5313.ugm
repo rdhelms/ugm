@@ -1,101 +1,81 @@
 // The Sega 315-5313 video display processor of the Mega Drive (Genesis), in its mode 5 and its mode 4, with the sound
 // generator built into it (sega_psg, machines/sn76489). PAL = 1 gives a PAL set's timing.
 //
-// Derived from MAME's 315_5313.cpp (BSD-3-Clause, revision mame0270), and its palette's levels from MAME's
-// 315_5124.cpp; see about.json derivedFrom. This description follows MAME's choices in what it draws and in what its
-// ports read and write, except where the list at the end says otherwise. Evidence: checks/sega315-5313-mame.ts
-// compares it with MAME's sega315_5313_device.
+// Mode 5 is derived from ares's Mega Drive (ISC), which works slot by slot, and the colours' levels and the colours of 1
+// bit from MAME's 315_5313.cpp and 315_5124.cpp (BSD-3-Clause); see about.json derivedFrom. Evidence:
+// checks/genesis-ares.ts compares it with ares within the whole console, and checks/sega315-5313-mame.ts compares it
+// alone with MAME's, which draws by whole lines and whose accesses take no time.
 //
-// Clock. One tick is one cycle of the 68000's clock, 7 cycles of the master clock. A line is 3420 cycles of the master
-// clock; `mc` counts them from the line's start, at which the H counter reads 0. `line` counts the lines of a frame,
-// 262 (313 with PAL = 1), from the first line of the picture; the picture is 224 lines, or 240 with register 1 bit 3.
+// Clock. One tick is one cycle of the 68000's clock, 7 cycles of the master clock. The chip works in slots of 16 (H40)
+// or 20 (H32) cycles of the master clock, in each of which VRAM is reached once and 2 pixels are shown; with register 12
+// bit 7, 17 slots of the horizontal sync are a little longer (SYNC). A line is 210 slots (H40) or 171 (H32), in the
+// order of BLOCK and REST: for each block of 16 pixels, the two planes' name table entries and tiles, one sprite's
+// place and one slot for others' accesses; after the picture, the next line's sprites and horizontal scrolls. While the
+// picture is off or in the vertical blanking, all slots but the refresh's are free for others' accesses.
 //
-// 68000 accesses. `a` is A4..A1 of an access to the VDP's 32 bytes; `rd` or `wr` is 1 in the one tick of the access
-// in which the 68000 takes or gives the data, with `uds` and `lds` its byte lanes. A4..A2 = 000 is the data port, 001
-// the control port, 01x the HV counter, 1xx the sound generator (written through D7..D0). `dout` is the word that a
-// read gives, from the state before the tick of the read.
-// - Control port writes: a word with bits 15..14 = 10, when no first word of a command is pending, writes bits 7..0
-//   to register bits 12..8 (24 registers; the others are not kept) and clears the code and the address. Another word
-//   is the first of a command: code bits 1..0 from its bits 15..14, address bits 13..0 from its bits 13..0; the
-//   next control write is the second: code bits 5..2 from its bits 7..4, address bits 15..14 from its bits 1..0
-//   (MAME: the first word takes code bits 5..2 and address bits 15..14 from the second word written before it). A
-//   data port access or a status read clears the pending first word. A command whose code has bit 5, with register 1
-//   bit 4 (DMA enable), starts a DMA (below).
-// - Data port: code bits 3..0 choose the target: 1 VRAM write, 3 CRAM write, 5 VSRAM write, 0 VRAM read, 4 VSRAM
-//   read, 8 CRAM read. A word written to VRAM at an odd address is written with its bytes swapped, to the word at
-//   the address less 1; CRAM keeps bits 11..9, 7..5 and 3..1 of a word, VSRAM bits 10..0; each access adds register
-//   15 to the address. A write of one byte lane writes that byte to both halves.
-// - VRAM holds 32768 words; a word's high byte is the byte at its even address. A write to VRAM within the sprite
-//   table (at register 5's address, 512 bytes, or 1024 in H40) is kept in the VDP's copy of the table too, which is
-//   not refreshed when register 5 changes (MAME: the sprites' Y, size and link come from that copy).
-// - Status (control port read): 0x3400 with bit 9 (the FIFO empty), 7 the V interrupt pending, 6 a sprite overflow,
-//   5 a sprite collision, 3 the vertical blanking (or register 1 bit 6 = 0), 2 the horizontal blanking (MAME: in its
-//   480 units of a line, beyond 400 and up to 460), 1 a DMA in progress, 0 PAL. A status read clears bits 6 and 5.
-// - HV counter: the V counter in bits 15..8 and the H counter in bits 7..0. The H counter counts the pixel pairs of
-//   the line from 0: in H32, 342 pixels of 10 cycles of the master clock, 0x00-0x93 then 0xE9-0xFF; in H40, 420
-//   pixels spread evenly over the line, 0x00-0xB6 then 0xE4-0xFF. The V counter is `line`, in NTSC 0x00-0xEA then
-//   0xE5-0xFF (240 lines: 0x00-0xFF then 0x00-0x05), and in PAL 0x00-0x102 then 0xCA-0xFF (240 lines: 0x00-0x10A
-//   then 0xD2-0xFF), each counted modulo 256.
+// 68000 accesses. `a` is A4..A1 of an access to the VDP's 32 bytes, held with `rd` or `wr` for as long as `stall` is 1;
+// it takes effect in the tick in which `stall` is 0. `uds` and `lds` are its byte lanes. A4..A2 = 000 is the data port,
+// 001 the control port, 01x the HV counter, 1xx the sound generator (written through D7..D0). `dout` is the word that
+// a read gives.
+// - Control port writes: a word with bits 15..14 = 10, when no first word of a command is pending, writes bits 7..0 to
+//   register bits 12..8. Another word is the first of a command: code bits 1..0 from its bits 15..14, address bits
+//   13..0; the next control write is the second: code bits 3..2 from its bits 5..4, address bits 16..14 from its bits
+//   2..0, and with bit 7 and register 1 bit 4 a DMA. A data port access or a status read clears the pending first word.
+// - Data port: code 1 writes VRAM, 3 CRAM, 5 VSRAM; 0 reads VRAM, 4 VSRAM, 8 CRAM and 12 a byte of VRAM. A write goes
+//   into a FIFO of four words, which holds the 68000 while it is full, and from there, once it is 2 slots old, to its
+//   place in free slots: a word of VRAM in two, one for each byte (its low byte at the address with bit 0 inverted). A
+//   command to read, and each read, fetch the next word when the FIFO is empty; a read holds the 68000 until it is
+//   there. The bits of a word that CRAM and VSRAM do not hold are those of the FIFO's next place. Each access adds
+//   register 15 to the address.
+// - VRAM's bytes written within the sprite table are kept in the VDP's copy of it too, which is not refreshed when
+//   register 5 changes: the sprites' Y, size and link come from that copy.
+// - Status (control port read): bits 15..10 of `open` (what the bus holds), 9 the FIFO is empty, 8 it is full, 7 the V
+//   interrupt is pending, 6 too many sprites on a line (which ares never sets), 5 a sprite collision, 4 the odd field in
+//   interlace, 3 the vertical blanking or the picture off, 2 the horizontal blanking, 1 a DMA waits or is in progress, 0
+//   PAL. A read clears bits 6 and 5.
+// - HV counter: the V counter in bits 15..8 and the H counter, of slots, in bits 7..0; register 0 bit 1 holds it. The H
+//   counter goes from 0xB6 to 0xE4 (H40) or 0x93 to 0xE9 (H32); the V counter steps after the picture's last block, and
+//   goes from 0x0EA to 0x1E5, in PAL from 0x102 to 0x1CA, and with 240 lines from 0x10A to 0x1D2 (in NTSC through all
+//   512 values, a frame that no set shows).
 //
-// Interrupts (MAME's timing, from each line's start). At line 224 (240) the V interrupt becomes pending and the
-// vertical blanking starts; 46 ticks (6 us) later it is raised. In lines 0..224 a counter is decremented: when it
-// was 0, it is loaded from register 10 and the H interrupt becomes pending, and is raised 8 ticks (1 us) later; in
-// the other lines it is loaded from register 10. `ipl` is 6 while the V interrupt is pending, raised and enabled
-// (register 1 bit 5), else 4 while the H interrupt is pending, raised and enabled (register 0 bit 4), else 0; an
-// acknowledge of level 6 or 4 (`iack`) clears that interrupt's pending flag. `z80_int` is 1 for line 224 (240). The
-// vertical blanking ends at line 0.
+// Interrupts. When the H counter returns to 0 in line 224 (240) the V interrupt becomes pending. When the V counter
+// steps within the picture, a counter is decremented; at 0 it is loaded from register 10 and the H interrupt becomes
+// pending; in the vertical blanking it is loaded in each line. `ipl` is 6 for the V interrupt when register 1 bit 5
+// enables it, else 4 for the H interrupt with register 0 bit 4, 2 or 3 slots after what changes them; an acknowledge
+// (`iack`) clears the pending flag of the interrupt that it takes. `z80_int` is 1 for line 224 (240).
 //
-// DMA (code bit 5, register 1 bit 4; register 23 bits 7..6 the kind):
-// - 0x or 01: from the 68000's bus to VRAM, CRAM or VSRAM (code bits 3..0 = 1, 3 or 5), registers 19..20 words
-//   (0: 65536), from the byte address that registers 21..23 give (bits 23..1); the source steps within its 128 KiB.
-//   `br` asks for the 68000's bus; while `bg` is 1, each transfer reads the word at `dma_addr` (`dma_din`) and writes
-//   it as the data port would.
-// - 10, fill (code bits 3..0 = 1, 3 or 5): the next data port write writes its low byte at the address (MAME's
-//   order), then the fill writes its high byte at the address with bit 0 inverted, adding register 15 each time,
-//   registers 19..20 + 1 times (MAME). Only VRAM is filled (MAME).
-// - 11, copy (code bit 4, or code bits 3..0 = 1): registers 19..20 bytes of VRAM (0: none, MAME) from the byte
-//   address of registers 21..22, each to the address, adding register 15 each time.
-//   Each transfer takes a slot: per line, as Charles MacDonald's table in MAME gives them, 16 (H32) or 18 (H40)
-//   transfers from the 68000 while the picture is drawn and 167 or 205 in the blanking (or with the picture off); 15
-//   or 17 and 166 or 204 fill writes; 8 or 9 and 83 or 102 copied bytes; spread evenly over the line. After a
-//   transfer from the 68000 or a fill, registers 19 and 20 are 0; after a transfer from the 68000, registers 21..22
-//   give the next source word (MAME).
+// DMA (register 23 bits 7..6 the kind), of registers 19..20 words or bytes (0: 65536):
+// - 0x or 01: from the 68000's bus to the FIFO, from the byte address that registers 21..23 give (bits 23..1); the
+//   source steps within its 128 KiB. While `dma` is 1 the chip has the bus, and `dma_din` is the word at `dma_addr`. It
+//   reads one word a slot but for the refresh's slot and that after it, and writes begin some slots later.
+// - 10, fill: the next word written to the data port is written, then its high byte at the address with bit 0 inverted
+//   as many times as the length says (CRAM and VSRAM take the word in the FIFO's next place). It waits for the FIFO.
+// - 11, copy: bytes from the byte address of registers 21..22 to the address, each in two slots.
 //
-// Picture (MAME's line renderer), drawn into `screen` (320 pixels a line) 8 ticks after the start of each line of the
-// picture: `columns` (256 in H32, 320 in H40, register 12 bit 0) by `rows` pixels, of `across` x `down`.
+// Picture, drawn into `screen` block by block: `columns` (256 in H32, 320 in H40, register 12 bit 0) by `rows` pixels, of
+// `across` x `down`; a line of the other width than the first is shown as wide as it.
 // - Planes: A at register 2 bits 5..3 * 0x2000, B at register 4 bits 2..0 * 0x2000, of 32, 64 or 128 by 32, 64 or 128
-//   tiles (register 16, as MAME's table maps the invalid sizes), each entry a word: tile (bits 10..0), flips (11, 12),
-//   palette (14..13), priority (15). A tile is 32 bytes, 4 bits a pixel, the leftmost in the high bits. Horizontal
-//   scroll from the table at register 13 bits 5..0 * 0x400, a word for A then B: one for the screen, each line's
-//   of 8 (the first 8 lines'), each 8 lines', or each line's (register 11 bits 1..0); vertical scroll from VSRAM's
-//   words 0 (A) and 1 (B), or each 16-pixel column's (register 11 bit 2). Each plane is drawn in columns of 16
-//   pixels from the screen's left: three tiles each, the first and last partly, as the scroll gives them; a column's
-//   vertical scroll is that of the column before it while the horizontal scroll's low 4 bits are not 0 (MAME).
+//   tiles (register 16), each entry a word: tile (bits 10..0), flips (11, 12), palette (14..13), priority (15). A tile is
+//   32 bytes, 4 bits a pixel, the leftmost in the high bits. Horizontal scroll from the table at register 13 bits 5..0 *
+//   0x400, a word for A then B: one for the screen, each line's of 8 (the first 8 lines'), each 8 lines', or each line's
+//   (register 11 bits 1..0); vertical scroll from VSRAM's words 0 (A) and 1 (B), or each 16-pixel column's (register 11
+//   bit 2), where the part of a column left of the screen takes words 38 and 39 together (H40) or 0 (H32).
 // - Window, in place of plane A: from register 3 bits 5..1 * 0x800 (bits 5..2 in H40), 32 or 64 tiles wide; left
-//   (register 17 bit 7 = 0) or right of column (17 bits 4..0) * 16 pixels, and every line above (18 bit 7 = 0) or
-//   from line (18 bits 4..0) * 8. Where the window is on the left, the first column of plane A after it takes the
-//   tiles of MAME's "window bug".
-// - Sprites: up to 64 (H32) or 80 (H40) entries, and one more, from entry 0 by the links, at register 5 bits 6..0 *
-//   0x200 (bits 6..1 in H40): Y (bits 8..0, + 128), size (2 bits of width, 2 of height, in tiles), link (6..0); tile
-//   (10..0), flips, palette and priority; X (8..0, + 128). A sprite's tiles are in columns. On a line, the first
-//   sprite drawn keeps a pixel, a later one there sets the collision flag; drawing stops after 256 (320) sprite
-//   pixels on the line, or at a sprite of X = 0 on the line once a sprite of X 1..63 has been on it (MAME's rule).
-// - Priority: the backdrop (register 7 bits 5..0), then low-priority B, A, sprites, then high-priority B, A,
-//   sprites, colour 0 of a layer showing what is behind it. With register 12 bit 3, shadow and highlight (MAME's
-//   rules): a pixel not of a high-priority layer is shadowed, sprites' colours 0x3E and 0x3F highlight and shadow
-//   what is behind them, and 0x0E, 0x1E and 0x2E are drawn at their normal intensity.
-// - Colours: CRAM's 3 bits each of blue (bits 11..9), green (7..5) and red (3..1), at MAME's levels (index 2c for the
-//   normal intensity of c, c shadowed, 7 + c highlighted); with register 0 bit 2 = 0 only each colour's low bit.
-//   Register 1 bit 6 = 0 or register 0 bit 0 = 1 shows the backdrop alone.
-//
-// Where this description departs from MAME's 315_5313.cpp: the H counter's and V counter's sequences (MAME derives
-// them from a line of 480 units); the status's sprite overflow (MAME: always 0; here 1 when drawing stopped at the
-// pixel limit), DMA bit (MAME: always 0) and the clearing of bits 6 and 5 and of the pending first word by a status
-// read (MAME clears the collision at the frame's start only); a DMA's timing (MAME's is instant), its lengths of 0
-// (MAME: 0x7FFF words from the 68000) and its source's wrap within 128 KiB (MAME: from 0xFFFFFF to 0xE00000 or
-// 0xFE0000); a fill ends the fill (MAME fills again at each data port write until the next control write); reads of
-// the data port in a write mode give 0 and do not add to the address (MAME: a random word); CRAM and VSRAM keep only
-// their bits.
+//   (register 17 bit 7 = 0) or right of column (17 bits 4..0) * 16 pixels, and every line above (18 bit 7 = 0) or from
+//   line (18 bits 4..0) * 8. Where it ends on the left of a scrolled plane A, that plane's first pixels are the wrong ones.
+// - Sprites: the entries of the table at register 5 bits 6..0 * 0x200 (bits 6..1 in H40), from entry 0 by the links: Y
+//   (bits 8..0, + 128), size (2 bits of width, 2 of height, in tiles), link (6..0); tile (10..0), flips, palette and
+//   priority; X (8..0, + 128). A line shows the first 16 (H32) or 20 (H40) on it, and as many of their 8-pixel columns as
+//   the line's slots fetch. The first drawn keeps a pixel; a later one there sets the collision flag. A sprite at X = 0
+//   after one at another X hides those after it.
+// - Priority: the backdrop (register 7 bits 5..0), then low-priority B, A, sprites, then high-priority B, A, sprites,
+//   colour 0 of a layer showing what is behind it. With register 12 bit 3, shadow and highlight: pixels where neither
+//   plane has priority are shadowed; sprites' colours 0x3E and 0x3F highlight and shadow what is behind them, and colour
+//   14 of the other palettes is drawn at its normal intensity.
+// - Interlace (register 12 bits 2..1): 01 shows each line in both fields, 11 a picture of twice the lines, with tiles of
+//   8 x 16 pixels. `screen` holds both fields.
+// - Colours: CRAM's 3 bits each of blue (bits 11..9), green (7..5) and red (3..1), and with register 0 bit 2 = 0 only
+//   each one's low bit. A colour written while a line is drawn shows as a dot where the line is.
 //
 // Mode 4 (register 1 bit 2 = 0, as at power-on; with it 1, mode 5) is the 315-5124's: the instance m4, machines/tms9918
 // with REVISION = 3 (MAME's sega315_5313_mode4_device, which checks/sega315-5313-mode4-mame.ts compares with it), which
@@ -108,9 +88,8 @@
 // reach VRAM by that order of their address's bits too while the VDP is in mode 4 (Charles MacDonald, "VDP odds and
 // ends", SpritesMind forum, 2013; no check judges this).
 //
-// Not described: mode 4's colours as this VDP's CRAM holds them, and the 68000's interrupts in mode 4; interlace
-// (register 12 bits 2..1); the HV counter's latch (register 0 bit 1); the FIFO and the timing of accesses to VRAM;
-// register 1 bit 0 and register 0 bit 3; the 128 KiB VRAM mode; the border.
+// Not described: mode 4's colours as this VDP's CRAM holds them, and the 68000's interrupts in mode 4; the level 2
+// interrupt of a light gun; register 0 bits 0 and 5; the 128 KiB VRAM mode; the test registers; the border.
 component sega315_5313(PAL: u1 = 0) {
   in a: u4;
   in rd: u1;
@@ -118,8 +97,8 @@ component sega315_5313(PAL: u1 = 0) {
   in uds: u1;
   in lds: u1;
   in din: u16;
-  in iack: u3;
-  in bg: u1;
+  in open: u16;       // what the 68000's bus holds
+  in iack: u3;        // the level that the 68000 acknowledges, in the tick of that access; else 0
   in dma_din: u16;
   in psg_clock: u1;   // 1 in a tick in which the sound generator's clock (the master clock / 15) has a cycle
   in io_addr: u8;     // a Z80's port accesses (as the 315-5124's ports), in ticks in which psg_clock is 1
@@ -127,116 +106,211 @@ component sega315_5313(PAL: u1 = 0) {
   in io_wr: u1;
   in io_din: u8;
   out dout: u16;
+  out stall: u1;      // the access is held
   out io_dout: u8;
   out io_hit: u1;
   out ipl: u3;
   out z80_int: u1;
-  out br: u1;
+  out dma: u1;        // the VDP has the 68000's bus
   out dma_addr: u24;
   out frame: u1;      // 1 in one tick of each frame, after the picture's last line is drawn
   out columns: u9;
   out rows: u9;
-  out across: u6;
+  out across: u7;
   out down: u6;
   out strobe: u1;     // the sound generator's
   out level: u16;
 
-  const LINE: u12 = 3420;          // cycles of the master clock in a line
-  const STEP: u12 = 7;             // cycles of the master clock in a tick
-  const LINES: u9[2] = [262, 313];
-  // MAME's levels of the palette (315_5124.cpp, sega315_5313_palette).
-  const LEVEL: u8[15] = [0, 29, 52, 70, 87, 101, 116, 130, 144, 158, 172, 187, 206, 228, 255];
-  // The planes' sizes (register 16, bits 5..4 then 1..0), as the base-2 logarithm of their tiles across and down, as
-  // MAME's table gives them.
-  const ACROSS: u3[16] = [5, 6, 6, 7, 5, 6, 6, 7, 5, 6, 6, 7, 5, 6, 6, 7];
-  const DOWN: u3[16] = [5, 5, 0, 5, 6, 6, 0, 5, 6, 6, 0, 6, 7, 6, 0, 7];
-  // DMA slots per line (Charles MacDonald's table, in MAME): by kind (68000, fill, copy), then H32 or H40, then while
-  // drawing or in the blanking.
-  const SLOTS: u8[12] = [16, 167, 18, 205, 15, 166, 17, 204, 8, 83, 9, 102];
+  // The levels of a colour's 3 bits: shadowed, normal, highlighted.
+  const LEVEL: u8[24] = [0, 29, 52, 70, 87, 101, 116, 130, 0, 52, 87, 116, 144, 172, 206, 255, 130, 144, 158, 172, 187, 206, 228, 255];
 
-  mem regs: u8[24];
+  // What a slot does. PATTERN and SCAN are the sprites'; the letters are the planes.
+  const NAMES_A: u5 = 0;        // two entries of A's name table
+  const FREE: u5 = 1;           // open to the FIFO, the read buffer, a fill or a copy
+  const REFRESH: u5 = 2;        // the VRAM's refresh: open to nothing
+  const LEFT_A: u5 = 3;         // the left one of A's two tiles
+  const RIGHT_A: u5 = 4;        // the right one
+  const NAMES_B: u5 = 5;
+  const PLACE: u5 = 6;          // a sprite's tile and X
+  const LEFT_B: u5 = 7;
+  const RIGHT_B: u5 = 8;        // ... after which the block's 16 pixels are drawn
+  const FREE_LAST: u5 = 9;      // FREE; the line's sprites have been shown
+  const PATTERN: u5 = 10;       // 8 pixels of a sprite of the next line
+  const PATTERN_SCAN: u5 = 11;  // ... and two entries of the sprite table's copy looked at
+  const PATTERN_WINDOW: u5 = 12; // ... and the window's place taken from its registers
+  const FREE_WINDOW: u5 = 13;
+  const SCROLL: u5 = 14;        // the line's horizontal scrolls
+  const PATTERN_BLOCK: u5 = 15; // PATTERN_SCAN; the block left of the screen comes next
+  const PATTERN_REFRESH: u5 = 16; // PATTERN_SCAN with the picture on, else REFRESH
+  const LEFT_A_SCAN: u5 = 17;
+  const RIGHT_A_SCAN: u5 = 18;
+  const LEFT_B_SCAN: u5 = 19;
+  const LAST: u5 = 20;          // B's right tile, a scan, and the line's end
+
+  // The slots of a block of 16 pixels; of the rest of a line, from slot 128 in H32 and from slot 160 in H40.
+  const BLOCK: u5[8] = [NAMES_A, FREE, LEFT_A, RIGHT_A, NAMES_B, PLACE, LEFT_B, RIGHT_B];
+  const REST: u5[128] = [
+    FREE, FREE_LAST, PATTERN; 4, PATTERN_SCAN; 13, FREE_WINDOW, PATTERN_SCAN; 9, FREE, SCROLL, PATTERN_SCAN; 3, PATTERN_BLOCK,
+    NAMES_A, PATTERN_REFRESH, LEFT_A_SCAN, RIGHT_A_SCAN, NAMES_B, PATTERN_SCAN, LEFT_B_SCAN, LAST; 22,
+    FREE, FREE_LAST, PATTERN; 4, PATTERN_SCAN; 19, FREE, PATTERN_SCAN; 10, PATTERN_WINDOW, SCROLL, PATTERN_SCAN; 3, PATTERN_BLOCK,
+    NAMES_A, PATTERN_REFRESH, LEFT_A_SCAN, RIGHT_A_SCAN, NAMES_B, PATTERN_SCAN, LEFT_B_SCAN, LAST; 15];
+  // The cycles of the master clock in each of the 17 slots of the horizontal sync, with register 12 bit 7.
+  const SYNC: u5[17] = [20, 20, 20, 19, 19, 20, 20, 20, 18, 20, 20, 20, 18, 20, 20, 20, 18];
+
+  mem regs: u8[24];           // the registers, as last written
   mem vram: u8[65536];        // a word's high byte at its even byte address
   mem cram: u16[64];
-  mem vsram: u16[64];
-  mem sat: u16[512];          // the VDP's copy of the sprite table
-  mem screen: u24[76800];     // 320 x 240 pixels
+  mem vsram: u11[40];
+  mem sat: u16[320];          // the VDP's copy of the sprite table: each entry's Y, and its size and link
+  mem screen: u24[153600];    // the picture, `columns` pixels a row: up to 320 x 480
 
-  mem spr_pixel: u8[512];     // the sprite layer of the line being drawn: colour, with bit 7 high priority, 6 low
-  mem spr_stamp: u32[512];    // ... valid where this holds the stamp of the line being drawn
-  mem layer: u18[320];        // MAME's line: colour, bit 17 the backdrop, 16 a sprite, 15 highlight, 14 normal, 13 shadow
-  mem high: u8[320];          // MAME's high-priority line: colour, bit 7 a high-priority tile
-  reg stamp_count: u32;
+  // The control port.
+  reg second: u1;             // the first word of a command has been written
+  reg code: u4;
+  reg address: u17;
+  reg held_hv: u16;           // the HV counter's value held (register 0 bit 1)
 
-  reg pending: u1;            // the first word of a command has been written
-  reg part1: u16;
-  reg part2: u16;
-  reg code: u6;
-  reg address: u16;
-  reg fill_pending: u1;
-  reg dma_kind: u2;           // 0 none, 1 from the 68000, 2 fill, 3 copy
-  reg dma_left: u17;
-  reg dma_src: u24;
-  reg dma_target: u4;         // the code's bits 3..0 of a transfer from the 68000
-  reg dma_data: u8;           // the fill's byte
-  reg dma_time: u16;          // the slots' accumulator: slots per line x cycles, less LINE for each slot
+  // The FIFO: four words in turn, `fifo_count` of them waiting from `fifo_first`.
+  mem fifo_data: u16[4];
+  mem fifo_address: u17[4];
+  mem fifo_code: u4[4];
+  reg fifo_first: u2;
+  reg fifo_count: u3;
+  reg fifo_young: u8;         // 2 bits for each: the slots before it may be written
+  reg fifo_half: u1;          // the low byte of the first has been written to VRAM
 
-  reg mc: u12;                // cycles of the master clock since the line's start
-  reg since: u8;              // ticks since the line's start, up to 255
-  reg line: u9;
-  reg counter: u8 = 0xFF;     // the H interrupt's counter
-  reg hint_pending: u1;
-  reg hint_line: u9;          // the line in whose start the H interrupt became pending
-  reg vint_pending: u1;
+  // The read buffer.
+  reg buffer: u16;
+  reg buffer_low: u1 = 1;     // its low byte, or a whole word, has been read
+  reg buffer_full: u1 = 1;
+
+  // The DMA.
+  reg dma_due: u1;            // code bit 5: a DMA is waiting or in progress
+  reg dma_wait: u1 = 1;       // ... and has not been started
+  reg dma_active: u1;         // a transfer from the 68000's bus is in progress
+  reg dma_source: u22;
+  reg dma_length: u16;
+  reg dma_data: u16;
+  reg dma_read: u1;           // dma_data holds a word (a byte) that has not been written
+  reg dma_delay: u3;          // slots before a transfer from the 68000's bus writes
+
+  // The place in the frame.
+  reg left: u5 = PAL == 1 ? 13 : 14;  // cycles of the master clock to the end of the slot (at reset, as ares's clocks meet: they are not whole numbers of Hz)
+  reg slot: u8;
+  reg hc: u8;                 // the H counter
+  reg vc: u9 = 511;           // the V counter; a reset is at the start of the line before the picture
+  reg top: u9 = PAL == 1 ? 9'h1CA : 9'h1E5;    // the V counter's value after `bottom`; from the vertical blanking's end, the line before the picture
+  reg bottom: u9 = PAL == 1 ? 9'h102 : 9'h0EA;
+  reg h40: u1;                // register 12 bit 0, taken at the line's start
+  reg sync: u1;               // register 12 bit 7, taken at the line's start
+  reg on: u1;                 // register 1 bit 6, once the FIFO is empty when it turns the picture on
+  reg hblank: u1;
   reg vblank: u1;
+  reg vblank_changed: u1;
+  reg field: u1;
+  reg twice: u1;              // the picture has the rows of both fields: register 12 bit 1, taken at the frame's end
+  reg tall: u1;               // the picture has 240 lines: register 1 bit 3, taken at the frame's end
+  reg wide: u1;               // the picture has 320 columns: that of its first line
+  reg frame_ends: u1;
+  reg refreshed: u1;          // the slot before was a refresh
+  reg busy: u1;               // the slot was used
+
+  // The interrupts.
+  reg counter: u8;            // the H interrupt's
+  reg hint_pending: u1;
+  reg vint_pending: u1;
+  reg int_delay: u2;          // slots until the interrupts' levels are looked at again
+  reg level6: u1;
+  reg level4: u1;
+  reg zint: u1;
+
+  // The planes.
+  reg row_start: u18;         // the pixel of `screen` at which the line starts
+  reg row_shown: u1;          // the line is one of the picture's
+  reg hscroll_a: u10;
+  reg hscroll_b: u10;
+  reg vscroll_a: u10;
+  reg vscroll_b: u10;
+  reg window_h: u6;           // registers 17 and 18, as taken once a line: the side, then the place
+  reg window_v: u6;
+  reg in_window: u1;          // the block is the window's
+  reg after_window: u1;       // the block is plane A's, and that before it the window's
+  reg base_a: u15;            // the block's name tables, plane sizes and scrolls
+  reg base_b: u15;
+  reg size: u4;
+  reg scroll_a: u10;
+  reg down_a: u10;
+  reg down_b: u10;
+  reg tile_a: u32;            // two tiles of each plane: the address of the row of each (15 bits) and its horizontal flip
+  reg tile_b: u32;
+  reg left_a: u32;            // the left tile's pixels
+  reg left_b: u32;
+  reg pixels_a: u64;          // the 16 pixels last fetched, and what each's name table entry gives: palette, priority
+  reg pixels_b: u64;
+  reg before_a: u64;          // the 16 before them
+  reg before_b: u64;
+  reg marks_a: u64;
+  reg marks_b: u64;
+  reg marks_before_a: u64;
+  reg marks_before_b: u64;
+  reg shown_a: u64;           // plane A's 16 pixels of the block, scrolled
+  reg shown_marks_a: u64;
+  reg shown_on: u1;           // the picture was on after the block's second slot
+
+  // The sprites.
+  mem found: u7[20];          // the entries on the next line, in the order of the links
+  reg found_count: u5;
+  reg found_next: u7;
+  reg found_all: u1;
+  mem place: u32[21];         // x, priority, palette, flip, address of the row, height, width
+  reg place_count: u5;
+  reg drawn: u5;              // the sprite being drawn, and its tile
+  reg drawn_tile: u2;
+  reg masking: u1;            // a sprite with X other than 0 has been drawn on the line, or was on the one before (as ares has it)
+  reg masked: u1;             // ... and then one with X = 0: the rest are not drawn
+  mem line_sprites: u8[512];  // the line's sprites: colour, with bit 6 high priority, at X
+  reg line_used: u1;
   reg collision: u1;
   reg overflow: u1;
+
+  reg dot: u1;                // a colour written to CRAM is on the bus
+  reg dot_colour: u9;
+
+  wire m5: u1;                // register 1 bit 2: mode 5, else mode 4
+  wire hv: u16;
+  wire m4_runs: u1;
 
   inst psg: sega_psg;
   // Mode 4: the 315-5124's, over this VDP's VRAM in mode 4's order of its bytes, its registers 0..10 and its screen.
   inst m4: tms9918(SEGA = 1, REVISION = 3, PAL = PAL, vram[i] = vram[cat(2'b00, i[13:10], i[8:1], i[9], i[0])],
     screen[i] = screen[i], reg0 = regs[0], reg1 = regs[1], reg2 = regs[2], reg3 = regs[3], reg4 = regs[4],
-    reg5 = regs[5], reg6 = regs[6], reg7 = regs[7], reg8 = regs[8], reg9 = regs[9], reg10 = regs[10]);
-
-  wire m5: u1;        // register 1 bit 2: mode 5, else mode 4
-  wire h40: u1;
-  wire height: u9;
-  wire hcounter: u8;
+    reg5 = regs[5], reg6 = regs[6], reg7 = regs[7], reg8 = regs[8], reg9 = regs[9], reg10 = regs[10]) clock m4_runs;
 
   comb {
     m5 = regs[1][2];
-    h40 = regs[12][0];
-    height = regs[1][3] == 1 ? 9'd240 : 9'd224;
-    // The H counter: the pixel pairs since the line's start.
-    let pair: u12 = h40 == 1 ? (zext(mc, 24) * 7 / 114)[11:0] : mc / 20;
-    hcounter = h40 == 1 ? (pair <= 0xB6 ? pair[7:0] : pair[7:0] + 0x2D) : (pair <= 0x93 ? pair[7:0] : pair[7:0] + 0x55);
-    let v: u9 = PAL == 0 ? (height == 224 && line > 0xEA ? line - 6 : line)
-      : (line > (height == 224 ? 9'h102 : 9'h10A) ? line - 0x39 : line);
-    let units: u12 = (zext(mc, 24) * 8 / 57)[11:0]; // MAME's 480 units of a line
-    let hblank: u1 = units > 400 && units <= 460;
-    let blanking: u1 = vblank == 1 || regs[1][6] == 0;
-    let status: u16 = 0x3600 | cat(8'h00, vint_pending, overflow, collision, 1'b0, blanking, hblank, dma_kind != 0, PAL);
-    let target: u4 = code[3:0];
-    let data: u16 = target == 0 ? word(place(address)[15:1]) : target == 4 ? vsram[address[6:1]]
-      : target == 8 ? cram[address[6:1]] : 16'h0000;
-    dout = a[3] == 1 ? 16'h0000 : a[2] == 1 ? cat(v[7:0], hcounter) : a[1] == 1 ? status : data;
+    let line: u9 = regs[12][1] == 0 ? vc : regs[12][2] == 1 ? cat(vc[7:0], vc[7]) : cat(vc[8:1], vc[8]);
+    hv = regs[0][1] == 1 ? held_hv : cat(line[7:0], hc);
+    let status: u16 = cat(open[15:10], fifo_count == 0, fifo_count == 4, vint_pending, overflow, collision,
+      regs[12][1] == 1 && field == 1, shown() == 0, hblank, dma_due, PAL);
+    dout = rd == 0 ? 16'd0 : a[3:1] == 0 ? buffer : a[3:1] == 1 ? status : a[3:1] == 2 ? hv : open;
+    stall = a[3:1] == 0 && ((wr == 1 && fifo_count == 4) || (rd == 1 && buffer_full == 0));
 
-    let v6: u1 = vint_pending == 1 && (line != height || since >= 46) && regs[1][5] == 1;
-    let h4: u1 = hint_pending == 1 && (line != hint_line || since >= 8) && regs[0][4] == 1;
-    ipl = v6 == 1 ? 3'd6 : h4 == 1 ? 3'd4 : 3'd0;
-    z80_int = m5 == 1 ? line == height : m4.int;
-    br = dma_kind == 1;
-    dma_addr = dma_src;
-    frame = m5 == 1 ? line == height && since == 0 : m4.frame;
-    columns = m5 == 1 && h40 == 1 ? 9'd320 : 9'd256;
-    rows = m5 == 1 ? height : 9'd192;
-    across = m5 == 1 && h40 == 1 ? 6'd32 : 6'd8;
-    down = m5 == 1 && h40 == 1 ? 6'd35 : 6'd7;
+    ipl = level6 == 1 ? 3'd6 : level4 == 1 ? 3'd4 : 3'd0;
+    z80_int = m5 == 1 ? zint : m4.int;
+    dma = dma_active;
+    dma_addr = cat(regs[23][6], dma_source, 1'b0);
+    frame = m5 == 1 ? frame_ends : m4.frame;
+    columns = m5 == 1 && wide == 1 ? 9'd320 : 9'd256;
+    rows = m5 == 0 ? 9'd192 : (tall == 1 ? 9'd240 : 9'd224) << twice;
+    across = m5 == 1 && wide == 1 ? 7'd32 << twice : 7'd8 << (m5 & twice);
+    down = m5 == 1 && wide == 1 ? 6'd35 : 6'd7;
 
     // Mode 4's ports, decoded by A7, A6 and A0 as the 315-5124 decodes them: A7, A6 = 01 reads the V counter (A0 = 0)
     // or the H counter (A0 = 1) and writes the sound generator; 10 is the data port (A0 = 0) and the control port.
     let space: u2 = io_addr[7:6];
     let io_psg: u1 = io_wr == 1 && space == 1 && psg_clock == 1;
-    m4.hold = psg_clock == 0 || m5 == 1;
+    m4_runs = psg_clock == 1 && m5 == 0;
+    m4.hold = 0;
     m4.mode = io_addr[0];
     m4.rd = io_rd == 1 && space == 2;
     m4.wr = io_wr == 1 && space == 2;
@@ -246,19 +320,22 @@ component sega315_5313(PAL: u1 = 0) {
     io_dout = space == 1 ? (io_addr[0] == 0 ? m4.vcount : m4.hcount) : m4.dout;
 
     psg.clock = psg_clock;
-    psg.wr = (wr == 1 && a[3] == 1 && lds == 1) || io_psg == 1;
+    psg.wr = (wr == 1 && a[3:2] == 2 && lds == 1) || io_psg == 1;
     psg.din = io_psg == 1 ? io_din : din[7:0];
     strobe = psg.strobe;
     level = psg.level;
   }
 
-  proc next_address() {
-    address = address + zext(regs[15], 16);
+  // The picture is on, and the line is not in the vertical blanking.
+  fn shown() -> u1 {
+    return on == 1 && vblank == 0;
   }
+
+  // ----- the memories -----
 
   // The byte of VRAM at byte address `at` of the ports and transfers: the same byte in mode 5; in mode 4, the byte at
   // the address whose bits 13..10, 9..2, 1 and 0 are bits 13..10, 8..1, 9 and 0 of `at`, and whose bits 15..14 are 0.
-  fn place(at: u16) -> u16 {
+  fn vram_place(at: u16) -> u16 {
     return regs[1][2] == 1 ? at : cat(2'b00, at[13:10], at[8:1], at[9], at[0]);
   }
 
@@ -267,524 +344,864 @@ component sega315_5313(PAL: u1 = 0) {
     return cat(vram[cat(w, 1'b0)], vram[cat(w, 1'b1)]);
   }
 
-  // A word written to VRAM at byte address `at`, as the data port writes it.
-  proc vram_word(at: u16, value: u16) {
-    let w: u16 = at[0] == 1 ? cat(value[7:0], value[15:8]) : value;
-    let p: u16 = place(at);
-    vram[cat(p[15:1], 1'b0)] = w[15:8];
-    vram[cat(p[15:1], 1'b1)] = w[7:0];
-    let base: u17 = h40 == 1 ? zext(cat(regs[5][6:1], 10'b0), 17) : zext(cat(regs[5][6:0], 9'b0), 17);
-    let size: u17 = h40 == 1 ? 17'h400 : 17'h200;
-    let at17: u17 = zext(p, 17);
-    if at17 >= base && at17 < base + size {
-      sat[((at17 - base)[9:0] >> 1)[8:0]] = w;
-    }
-  }
-
-  // The byte at byte address `at` of VRAM written.
+  // The byte at byte address `at` of VRAM written, and the VDP's copy of the sprite table with it.
   proc vram_byte(at: u16, value: u8) {
-    vram[place(at)] = value;
-  }
-
-  fn vram_read_byte(at: u16) -> u8 {
-    return vram[place(at)];
-  }
-
-  // A word written through the data port, or by a transfer from the 68000, to the target t.
-  proc store(t: u4, value: u16) {
-    match t {
-      1 => { vram_word(address, value); next_address(); }
-      3 => { cram[address[6:1]] = value & 0x0EEE; next_address(); }
-      5 => { vsram[address[6:1]] = value & 0x07FF; next_address(); }
-      _ => {}
+    let p: u16 = vram_place(at);
+    vram[p] = value;
+    let table: u16 = h40 == 1 ? cat(regs[5][6:1], 10'b0) : cat(regs[5][6:0], 9'b0);
+    let offset: u16 = p - table;
+    if offset < (h40 == 1 ? 16'd640 : 16'd512) && offset[2] == 0 {
+      sat[offset[9:1]] = word(p[15:1]);
     }
+  }
+
+  // The colour of a word written to CRAM.
+  fn colour_bits(value: u16) -> u9 {
+    return cat(value[11:9], value[7:5], value[3:1]);
+  }
+
+  proc cram_word(at: u6, value: u16) {
+    cram[at] = value & 0x0EEE;
+    dot_colour = colour_bits(value);
+    dot = 1;
+  }
+
+  proc vsram_word(at: u6, value: u16) {
+    if at < 40 {
+      vsram[at] = value[10:0];
+    }
+  }
+
+  fn vsram_read(at: u6) -> u11 {
+    return at < 40 ? vsram[at] : vsram[0];
+  }
+
+  // ----- the FIFO, the read buffer and the DMA -----
+
+  proc fifo_put(value: u16) {
+    let k: u2 = fifo_first + fifo_count[1:0];
+    fifo_data[k] = value;
+    fifo_address[k] = address;
+    fifo_code[k] = code;
+    fifo_young = fifo_young | (8'd2 << (zext(k, 4) * 2));
+    fifo_count = fifo_count + 1;
+    address = address + zext(regs[15], 17);
+  }
+
+  // The FIFO's first word has been written.
+  proc fifo_advance() {
+    if dma_due == 1 && regs[23][7:6] == 2 {
+      // A fill's word: with a target other than VRAM, that of the FIFO's next place.
+      dma_data = fifo_code[fifo_first] == 1 ? fifo_data[fifo_first] : fifo_data[fifo_first + 1];
+      dma_read = 1;
+      dma_wait = 0;
+    }
+    fifo_half = 0;
+    fifo_first = fifo_first + 1;
+    fifo_count = fifo_count - 1;
+  }
+
+  // Bytes or words of the FIFO, or else of the read buffer, in a slot open to them.
+  proc free_slot() {
+    let first_young: u2 = (fifo_young >> (zext(fifo_first, 4) * 2))[1:0];
+    if fifo_count != 0 && first_young == 0 && !(dma_active == 1 && dma_delay != 0) {
+      let at: u17 = fifo_address[fifo_first];
+      let value: u16 = fifo_data[fifo_first];
+      let target: u4 = fifo_code[fifo_first];
+      busy = 1;
+      if (target == 1 || target == 0) && fifo_half == 0 {
+        fifo_half = 1;
+        if target == 1 {
+          vram_byte(at[15:0] ^ 1, value[7:0]);
+        }
+      } else {
+        match target {
+          1 => { vram_byte(at[15:0], value[15:8]); }
+          3 => { cram_word(at[6:1], value); }
+          5 => { vsram_word(at[6:1], value); }
+          _ => {}
+        }
+        fifo_advance();
+      }
+    } else if buffer_full == 0 {
+      busy = 1;
+      let rest: u16 = fifo_data[fifo_first];
+      if code == 0 && buffer_low == 0 {
+        buffer_low = 1;
+        buffer = cat(buffer[15:8], vram[vram_place(cat(address[15:1], 1'b1))]);
+      } else {
+        match code {
+          0 => { buffer = cat(vram[vram_place(cat(address[15:1], 1'b0))], buffer[7:0]); }
+          4 => { buffer = cat(rest[15:11], vsram_read(address[6:1])); }
+          8 => { buffer = cram[address[6:1]] | (rest & 0xF111); }
+          12 => { buffer = cat(rest[15:8], vram[vram_place(address[15:0] ^ 1)]); }
+          _ => {}
+        }
+        buffer_low = 1;
+        buffer_full = 1;
+      }
+    } else {
+      busy = 0;
+    }
+  }
+
+  proc read_ahead() {
+    if code[0] == 0 {
+      buffer_low = 0;
+      buffer_full = 0;
+    }
+  }
+
+  // One transfer of the DMA has been made.
+  proc dma_next() {
+    dma_source = cat(dma_source[21:16], dma_source[15:0] + 1);
+    dma_length = dma_length - 1;
+    if dma_length == 0 {
+      dma_due = 0;
+      dma_wait = 1;
+      dma_active = 0;
+      dma_delay = 0;
+    }
+  }
+
+  // The DMA's work at the end of a slot.
+  proc dma_step() {
+    match regs[23][7:6] {
+      2 => {
+        if fifo_count == 0 && busy == 0 {
+          match code {
+            1 => { vram_byte(address[15:0] ^ 1, dma_data[15:8]); }
+            3 => { cram_word(address[6:1], dma_data); }
+            5 => { vsram_word(address[6:1], dma_data); }
+            _ => {}
+          }
+          address = address + zext(regs[15], 17);
+          dma_next();
+        }
+      }
+      3 => {
+        if busy == 0 {
+          if dma_read == 0 {
+            dma_read = 1;
+            dma_data = zext(vram[vram_place(dma_source[15:0] ^ 1)], 16);
+          } else {
+            dma_read = 0;
+            vram_byte(address[15:0] ^ 1, dma_data[7:0]);
+            address = address + zext(regs[15], 17);
+            dma_next();
+          }
+        }
+      }
+      _ => {
+        if dma_read == 1 && fifo_count != 4 {
+          dma_read = 0;
+          fifo_put(dma_data);
+          dma_next();
+        }
+      }
+    }
+  }
+
+  // ----- the ports -----
+
+  proc interrupts_changed() {
+    int_delay = h40 == 1 ? 3 : 2;
   }
 
   proc set_register(r: u5, value: u8) {
-    if r < 24 {
+    if r < 24 && (r < 11 || regs[1][2] == 1) {
+      if r == 0 && value[1] == 1 {
+        held_hv = hv;
+      }
+      let lines_change: u1 = r == 1 && regs[1][3] != value[3];
       regs[r] = value;
+      if lines_change == 1 {
+        vblank_edge();
+      }
+      match r {
+        0 => { interrupts_changed(); }
+        1 => { interrupts_changed(); }
+        19 => { dma_length = cat(dma_length[15:8], value); }
+        20 => { dma_length = cat(value, dma_length[7:0]); }
+        21 => { dma_source = cat(dma_source[21:8], value); }
+        22 => { dma_source = cat(dma_source[21:16], value, dma_source[7:0]); }
+        23 => { dma_source = cat(value[5:0], dma_source[15:0]); }
+        _ => {}
+      }
     }
   }
 
-  // A command's second word has been written with code bit 5: the DMA it starts.
-  proc start_dma() {
-    if regs[1][4] == 1 {
-      let kind: u2 = regs[23][7:6];
-      let target: u4 = code[3:0];
-      let length: u16 = cat(regs[20], regs[19]);
-      let writes: u1 = target == 1 || target == 3 || target == 5;
-      if kind[1] == 0 && writes == 1 {
-        dma_kind = 1;
-        dma_target = target;
-        dma_left = length == 0 ? 17'h10000 : zext(length, 17);
-        dma_src = cat(regs[23][6:0], regs[22], regs[21], 1'b0);
-      } else if kind == 2 && writes == 1 {
-        fill_pending = 1;
-      } else if kind == 3 && (code[4] == 1 || target == 1) {
-        if length != 0 {
-          dma_kind = 3;
-          dma_left = zext(length, 17);
-          dma_src = zext(cat(regs[22], regs[21]), 24);
+  proc control_write(value: u16) {
+    if second == 1 {
+      second = 0;
+      address = cat(value[2:0], address[13:0]);
+      code = cat(value[5:4], code[1:0]);
+      if value[7] == 1 && regs[1][4] == 1 {
+        dma_due = 1;
+      }
+      read_ahead();
+      if dma_due == 1 && regs[23][7:6] != 2 {
+        if regs[23][7] == 0 {
+          dma_delay = 7;
         }
+        dma_read = 0;
+        dma_wait = 0;
+      }
+      dma_active = dma_due == 1 && dma_wait == 0 && regs[23][7] == 0;
+    } else {
+      code = cat(code[3:2], value[15:14]);
+      if value[15:14] == 2 {
+        set_register(value[12:8], value[7:0]);
+      } else {
+        address = cat(address[16:14], value[13:0]);
+        second = 1;
       }
     }
   }
 
-  // One transfer of the DMA in progress.
-  proc dma_step() {
-    match dma_kind {
-      1 => {
-        store(dma_target, dma_din);
-        dma_src = cat(dma_src[23:17], dma_src[16:0] + 2);
-      }
-      2 => {
-        vram_byte(address ^ 1, dma_data);
-        next_address();
-      }
-      _ => {
-        vram_byte(address, vram_read_byte(dma_src[15:0]));
-        dma_src = zext(dma_src[15:0] + 1, 24);
-        next_address();
-      }
+  // ----- the lines and the interrupts -----
+
+  proc vblank_edge() {
+    let start: u9 = regs[1][3] == 1 ? 9'd240 : 9'd224;
+    if vc == start && vblank == 0 {
+      vblank = 1;
+      vblank_changed = 1;
     }
-    dma_left = dma_left - 1;
-    if dma_left == 0 {
-      if dma_kind != 3 {
-        regs[19] = 0;
-        regs[20] = 0;
-      }
-      if dma_kind == 1 {
-        regs[21] = dma_src[8:1];
-        regs[22] = dma_src[16:9];
-      }
-      dma_kind = 0;
+    if vc == 0x1FF && vblank == 1 {
+      vblank = 0;
+      vblank_changed = 1;
+      top = vc;
     }
   }
 
-  // ----- the picture -----
+  // The V counter's step, in each line after the picture's last block.
+  proc next_line() {
+    if vblank == 1 {
+      counter = regs[10];
+    } else {
+      if counter == 0 {
+        counter = regs[10];
+        hint_pending = 1;
+        interrupts_changed();
+      } else {
+        counter = counter - 1;
+      }
+    }
+    vc = vc == bottom ? top : vc + 1;
+    vblank_edge();
+  }
 
-  // Pixels start..finish - 1 of a row of a tile of a plane or of the window, from the name table's entry at word
-  // `entry`, row `vcol` of the plane, into the line from pixel `dpos`. `fg`: plane A or the window.
-  proc tile(entry: u15, vcol: u10, start: u4, finish: u4, dpos: u9, fg: u1) {
-    let t: u16 = word(entry);
-    let row: u3 = t[12] == 1 ? 7 - vcol[2:0] : vcol[2:0];
-    let at: u15 = cat(t[10:0], row, 1'b0);
-    let pixels: u32 = cat(word(at), word(at + 1));
-    for k: u4 in 0..8 {
-      if k >= start && k < finish {
-        let s: u3 = t[11] == 1 ? 7 - k[2:0] : k[2:0];
-        let dat: u4 = (pixels >> (28 - zext(s, 32) * 4))[3:0];
-        let x: u9 = dpos + zext(k - start, 9);
-        if x < 320 {
-          if t[15] == 0 {
-            if dat != 0 {
-              layer[x] = zext(cat(t[14:13], dat), 18);
-            }
-          } else if fg == 1 {
-            if dat != 0 {
-              high[x] = cat(1'b1, 1'b0, t[14:13], dat);
+  // The H counter's return to 0.
+  proc line_edge() {
+    zint = 0;
+    if vblank_changed == 1 {
+      vblank_changed = 0;
+      if vblank == 1 {
+        zint = 1;
+        vint_pending = 1;
+        interrupts_changed();
+      }
+    }
+  }
+
+  // The start of a line: what is taken from the registers for the whole of it.
+  proc begin_line() {
+    slot = 0;
+    hc = 0;
+    if vc == bottom {
+      twice = regs[12][1];
+      tall = regs[1][3];
+      field = !field;
+      if PAL == 1 {
+        top = regs[1][3] == 1 ? 9'h1D2 : 9'h1CA;
+        bottom = regs[1][3] == 1 ? 9'h10A : 9'h102;
+      } else {
+        top = regs[1][3] == 1 ? 9'h000 : 9'h1E5;
+        bottom = regs[1][3] == 1 ? 9'h1FF : 9'h0EA;
+      }
+    }
+    h40 = regs[12][0];
+    sync = regs[12][7];
+    if vc == 0 {
+      wide = regs[12][0];
+    }
+    let lines: u9 = tall == 1 ? 9'd240 : 9'd224;
+    if vc == lines && regs[1][2] == 1 {
+      frame_ends = 1;
+    }
+    row_shown = vc < lines;
+    let row: u18 = twice == 1 ? zext(cat(vc, field), 18) : zext(vc, 18);
+    row_start = wide == 1 ? row * 320 : row * 256;
+    place_count = 0;
+  }
+
+  // ----- the planes -----
+
+  // The scrolls, name tables and window of the block that comes next, from what the registers and VSRAM hold now.
+  // `block` 31 is the 16 pixels left of the screen.
+  proc begin_block(block: u5) {
+    if regs[11][2] == 1 {
+      if block == 31 {
+        let both: u10 = h40 == 1 ? vsram[38][9:0] & vsram[39][9:0] : 10'd0;
+        vscroll_a = both;
+        vscroll_b = both;
+      } else {
+        vscroll_a = vsram_read(cat(block, 1'b0))[9:0];
+        vscroll_b = vsram_read(cat(block, 1'b1))[9:0];
+      }
+    }
+    size = cat(regs[16][5:4], regs[16][1:0]);
+    base_a = cat(regs[2][5:3], 12'b0);
+    base_b = cat(regs[4][2:0], 12'b0);
+    scroll_a = hscroll_a;
+    down_a = vscroll_a;
+    down_b = vscroll_b;
+    let was: u1 = in_window;
+    if block == 31 {
+      in_window = 0;
+      after_window = 0;
+    } else {
+      in_window = ((block < window_h[4:0]) != window_h[5]) || ((vc < zext(window_v[4:0], 9) * 8) != window_v[5]);
+      after_window = was == 1 && in_window == 0;
+      if in_window == 1 {
+        base_a = h40 == 1 ? cat(regs[3][5:2], 11'b0) : cat(regs[3][5:1], 10'b0);
+        scroll_a = 0;
+        down_a = 0;
+      }
+    }
+  }
+
+  // The word address of the left one of a block's two name table entries: of a plane of the size `s` (register 16) or
+  // of the window at `base`, scrolled by `across` and at row `y` of it, in tiles.
+  fn name_at(base: u15, s: u4, windowed: u1, block: u5, scrolled: u10, y: u11) -> u15 {
+    let x: u7 = cat(block == 31, block, 1'b0) - cat(scrolled[9:4], 1'b0);
+    if windowed == 1 {
+      return base + (h40 == 1 ? zext(cat(y[4:0], x[5:0]), 15) : zext(cat(y[4:0], x[4:0]), 15));
+    }
+    let row: u7 = s[3:2] == 0 ? zext(y[4:0], 7) : s[3:2] == 3 ? y[6:0] : zext(y[5:0], 7);
+    return base + zext(plane_place(s[1:0], row, x), 15);
+  }
+
+  // The entry at row `row` and column `x` of a plane whose width is `w` (register 16 bits 1..0), within 4096 entries.
+  fn plane_place(w: u2, row: u7, x: u7) -> u12 {
+    match w {
+      0 => { return cat(row, x[4:0]); }
+      1 => { return cat(row[5:0], x[5:0]); }
+      2 => { return zext(x[4:0], 12); }
+      _ => { return cat(row[4:0], x[6:0]); }
+    }
+  }
+
+  // The row `y` of the tile of a name table entry: its flip in bit 15, and its word address.
+  fn tile_row(entry: u16, y: u4) -> u16 {
+    if regs[12][2:1] == 3 {
+      return cat(entry[11], entry[9:0], entry[12] == 1 ? ~y : y, 1'b0);
+    }
+    return cat(entry[11], entry[10:0], entry[12] == 1 ? ~y[2:0] : y[2:0], 1'b0);
+  }
+
+  // The 8 pixels of the row that tile_row gives.
+  fn tile_pixels(row: u16) -> u32 {
+    let w: u32 = cat(word(row[14:0]), word(row[14:0] | 1));
+    return row[15] == 0 ? w : cat(w[3:0], w[7:4], w[11:8], w[15:12], w[19:16], w[23:20], w[27:24], w[31:28]);
+  }
+
+  // The marks of the 16 pixels of two entries: for each, the priority and the palette.
+  fn marks(l: u16, r: u16) -> u64 {
+    return zext(l[15:13], 64) * 0x1111111100000000 | zext(r[15:13], 64) * 0x11111111;
+  }
+
+  // The line of a plane at the row of the picture that comes, with its scroll: that of the picture, twice as many in
+  // interlace mode 3.
+  fn plane_line(scrolled: u10) -> u11 {
+    return (regs[12][2:1] == 3 ? zext(cat(vc, field), 11) : zext(vc, 11)) + zext(scrolled, 11);
+  }
+
+  fn tile_line(y: u11) -> u11 {
+    return regs[12][2:1] == 3 ? y >> 4 : y >> 3;
+  }
+
+  proc names_a(block: u5) {
+    if shown() == 0 {
+      free_slot();
+    } else {
+      let y: u11 = plane_line(down_a);
+      let at: u15 = name_at(base_a, size, in_window, block, scroll_a, tile_line(y));
+      let l: u16 = word(at);
+      let r: u16 = word(at + 1);
+      tile_a = cat(tile_row(l, y[3:0]), tile_row(r, y[3:0]));
+      marks_before_a = marks_a;
+      marks_a = marks(l, r);
+    }
+  }
+
+  proc names_b(block: u5) {
+    if shown() == 0 {
+      free_slot();
+    } else {
+      let y: u11 = plane_line(down_b);
+      let at: u15 = name_at(base_b, size, 0, block, hscroll_b, tile_line(y));
+      let l: u16 = word(at);
+      let r: u16 = word(at + 1);
+      tile_b = cat(tile_row(l, y[3:0]), tile_row(r, y[3:0]));
+      marks_before_b = marks_b;
+      marks_b = marks(l, r);
+    }
+  }
+
+  // 16 of the 32 pixels of two blocks, from the one `scrolled` pixels before the second block.
+  fn scrolled_pixels(first: u64, then: u64, scrolled: u4) -> u64 {
+    return scrolled == 0 ? then : (first << (64 - zext(scrolled, 7) * 4)) | (then >> (zext(scrolled, 7) * 4));
+  }
+
+  proc right_a() {
+    if shown() == 0 {
+      free_slot();
+      shown_a = 0;
+      shown_marks_a = 0;
+    } else {
+      before_a = pixels_a;
+      pixels_a = cat(left_a, tile_pixels(tile_a[15:0]));
+      // Where the window ends and plane A is scrolled, the first pixels are those of the block itself.
+      shown_a = scrolled_pixels(after_window == 1 ? pixels_a : before_a, pixels_a, scroll_a[3:0]);
+      shown_marks_a = scrolled_pixels(after_window == 1 ? marks_a : marks_before_a, marks_a, scroll_a[3:0]);
+    }
+  }
+
+  proc right_b() {
+    if shown() == 0 {
+      free_slot();
+    } else {
+      before_b = pixels_b;
+      pixels_b = cat(left_b, tile_pixels(tile_b[15:0]));
+    }
+  }
+
+  // ----- the sprites -----
+
+  // The line that the sprites found are on, as their Y counts lines.
+  fn sprite_line() -> u10 {
+    let y: u9 = vc + 129;
+    return regs[12][2:1] == 3 ? cat(y, field) : zext(y, 10);
+  }
+
+  // The most sprites that a line shows.
+  fn most_sprites() -> u5 {
+    return h40 == 1 ? 5'd20 : 5'd16;
+  }
+
+  // Looks at two entries of the sprite table's copy.
+  proc scan() {
+    if shown() == 1 {
+      let y: u10 = sprite_line();
+      for k: u2 in 0..2 {
+        if found_all == 0 {
+          let e: u7 = found_next;
+          let size_link: u16 = sat[cat(e, 2'b01)];
+          let from: u10 = regs[12][2:1] == 3 ? sat[cat(e, 2'b00)][9:0] : zext(sat[cat(e, 2'b00)][8:0], 10);
+          let height: u7 = (zext(size_link[9:8], 7) + 1) << (regs[12][2:1] == 3 ? 3'd4 : 3'd3);
+          found_next = size_link[6:0];
+          if size_link[6:0] == 0 || size_link[6:0] >= (h40 == 1 ? 7'd80 : 7'd64) {
+            found_all = 1;
+          }
+          if y >= from && y - from < zext(height, 10) {
+            if found_count == most_sprites() {
+              overflow = 1;
+              found_all = 1;
             } else {
-              high[x] = high[x] | 0x80;
+              found[found_count] = e;
+              found_count = found_count + 1;
             }
-          } else {
-            high[x] = cat(1'b1, 1'b0, t[14:13], dat);
           }
         }
       }
     }
   }
 
-  // The name table entry of a plane at base (word index), for the row `vcol` and the tile column hcol.
-  fn plane_entry(base: u15, vcol: u10, wlog: u3, hcol: u8) -> u15 {
-    return base + (zext(vcol[9:3], 15) << wlog) + zext(hcol, 15);
+  // Reads the tile and the X of the next sprite found. The sprites found are read in the line's last slots of this kind.
+  proc place_sprite() {
+    if shown() == 0 {
+      free_slot();
+    } else if found_count < most_sprites() {
+      found_count = found_count + 1;
+    } else {
+      let e: u7 = found[place_count];
+      let table: u15 = h40 == 1 ? cat(regs[5][6:1], 9'b0) : cat(regs[5][6:0], 8'b0);
+      let at: u15 = table + zext(cat(e, 2'b10), 15);
+      let entry: u16 = word(at);
+      let x: u16 = word(at + 1);
+      let shape: u4 = sat[cat(e, 2'b01)][11:8];
+      let double: u1 = regs[12][2:1] == 3;
+      let height: u7 = (zext(shape[1:0], 7) + 1) << (double == 1 ? 3'd4 : 3'd3);
+      let from: u10 = double == 1 ? sat[cat(e, 2'b00)][9:0] : zext(sat[cat(e, 2'b00)][8:0], 10);
+      var y: u7 = (sprite_line() - from)[6:0];
+      if entry[12] == 1 {
+        y = height - 1 - y;
+      }
+      // In interlace mode 3 only 5 bits of the row count too.
+      let first: u15 = double == 1 ? cat(entry[9:0], 5'b0) : cat(entry[10:0], 4'b0);
+      let row: u15 = first + zext(cat(y[4:0], 1'b0), 15);
+      place[place_count] = cat(shape[3:2], shape[1:0], row, entry[11], entry[14:13], entry[15], x[8:0]);
+      place_count = place_count + 1;
+    }
   }
 
-  // A plane's row on line y with vertical scroll vs: the scrolled line, within the plane.
-  fn plane_row(vs: u16, y: u8, hlog: u3) -> u10 {
-    let sum: u16 = vs + zext(y, 16);
-    let mask: u16 = (16'd8 << hlog) - 1;
-    return (sum & mask)[9:0];
-  }
-
-  // The vertical scroll of the column (of 16 pixels) c of plane p (0: A, 1: B).
-  fn column_scroll(p: u1, c: u6) -> u16 {
-    return regs[11][2] == 1 ? vsram[(cat(c, p) & 0x3F)] : vsram[zext(p, 6)];
-  }
-
-  // Draws one column of 16 pixels of plane p (0: A, 1: B) from the plane at base, with horizontal scroll hs; with
-  // `bugged`, as MAME draws the first column after the window on its left.
-  proc plane_column(p: u1, base: u15, hs: u16, c: u6, y: u8, bugged: u1) {
-    let size: u4 = cat(regs[16][5:4], regs[16][1:0]);
-    let wlog: u3 = ACROSS[size];
-    let hlog: u3 = DOWN[size];
-    let hmask: u8 = (8'd1 << wlog) - 1;
-    let part: u4 = 8 - zext(hs[2:0], 4);
-    let shift: u8 = hs[10:3];
-    let first: u16 = hs[3:0] != 0 ? column_scroll(p, c - 1) : column_scroll(p, c);
-    let bug: u1 = bugged == 1 && hs[3:0] != 0;
-    let c2: u8 = zext(c, 8) * 2;
-    let dpos: u9 = zext(c, 9) * 16;
-    let fg: u1 = !p;
-    let h1: u8 = ((bug == 1 ? c2 + 1 : c2 - 1) - shift) & hmask;
-    let r1: u10 = plane_row(first, y, hlog);
-    tile(plane_entry(base, r1, wlog, h1), r1, part, 8, dpos, fg);
-    let h2: u8 = ((bug == 1 && hs[3:0] >= 8 ? c2 + 2 : c2) - shift) & hmask;
-    tile(plane_entry(base, r1, wlog, h2), r1, 0, 8, dpos + 8 - zext(part, 9), fg);
-    let h3: u8 = (c2 + 1 - shift) & hmask;
-    let r3: u10 = plane_row(column_scroll(p, c), y, hlog);
-    tile(plane_entry(base, r3, wlog, h3), r3, 0, part, dpos + 16 - zext(part, 9), fg);
-  }
-
-  // The sprites of line y into the sprite layer.
-  proc sprites(y: u8, stamp: u32) {
-    let limit: u8 = h40 == 1 ? 80 : 64;
-    var pixels: u9 = h40 == 1 ? 320 : 256;
-    let base: u15 = h40 == 1 ? cat(regs[5][6:1], 9'b0) : cat(regs[5][6:0], 8'b0);
-    var n: u7 = 0;
-    var left: u8 = limit;
-    var done: u1 = 0;
-    var mask: u2 = 0;
-    for i: u7 in 0..81 {
-      if done == 0 {
-        let e: u9 = cat(n, 2'b00);
-        let ypos: u9 = sat[e][8:0];
-        let sz: u16 = sat[e + 1];
-        let tall: u3 = zext(sz[9:8], 3) + 1;
-        let wide: u3 = zext(sz[11:10], 3) + 1;
-        let next_entry: u7 = sz[6:0];
-        let ve: u15 = base + zext(e, 15);
-        let xpos: u9 = word(ve + 3)[8:0];
-        let top: u10 = zext(ypos, 10) - 128;  // two's complement
-        let row: u10 = zext(y, 10) - top;
-        if row < zext(tall, 10) * 8 {
-          let attr: u16 = word(ve + 2);
-          if xpos == 0 {
-            mask = mask | 1;
-          }
-          if xpos > 0 && xpos < 0x40 {
-            mask = mask | 2;
-          }
-          if mask == 3 {
-            done = 1;
-          } else {
-            let ytile: u3 = row[5:3];
-            let yline: u3 = row[2:0];
-            let ycode: u3 = attr[12] == 1 ? tall - ytile - 1 : ytile;
-            let yaddr: u3 = attr[12] == 1 ? 7 - yline : yline;
-            for xt: u3 in 0..4 {
-              if xt < wide && done == 0 {
-                let xcode: u3 = attr[11] == 1 ? wide - xt - 1 : xt;
-                let code11: u11 = attr[10:0] + zext(xcode, 11) * zext(tall, 11) + zext(ycode, 11);
-                let at: u15 = cat(code11, yaddr, 1'b0);
-                let bits: u32 = cat(word(at), word(at + 1));
-                for k: u4 in 0..8 {
-                  if done == 0 {
-                    let s: u3 = attr[11] == 1 ? 7 - k[2:0] : k[2:0];
-                    let dat: u4 = (bits >> (28 - zext(s, 32) * 4))[3:0];
-                    let x: u9 = xpos + zext(xt, 9) * 8 + zext(k, 9);
-                    if dat != 0 {
-                      if spr_stamp[x] != stamp {
-                        spr_stamp[x] = stamp;
-                        spr_pixel[x] = cat(attr[15], !attr[15], attr[14:13], dat);
-                      } else {
-                        collision = 1;
-                      }
-                    }
-                    pixels = pixels - 1;
-                    if pixels == 0 {
-                      done = 1;
-                      overflow = 1;
-                    }
-                  }
+  // Draws 8 pixels of a sprite of the next line.
+  proc pattern() {
+    if shown() == 0 {
+      free_slot();
+    } else if drawn < place_count {
+      let p: u32 = place[drawn];
+      let x: u9 = p[8:0];
+      if masked == 0 {
+        if masking == 1 && x == 0 {
+          masked = 1;
+        } else {
+          let column: u2 = p[12] == 1 ? p[31:30] - drawn_tile : drawn_tile;
+          let tall_tiles: u4 = zext(p[29:28], 4) + 1;
+          let step: u15 = regs[12][2:1] == 3 ? zext(column, 15) * zext(tall_tiles, 15) * 32 : zext(column, 15) * zext(tall_tiles, 15) * 16;
+          var bits: u32 = tile_pixels(cat(p[12], p[27:13] + step));
+          var to: u9 = x + zext(cat(drawn_tile, 3'b0), 9) - 128;
+          if bits != 0 {
+            line_used = 1;
+            for k: u4 in 0..8 {
+              if bits[31:28] != 0 {
+                if line_sprites[to] != 0 {
+                  collision = 1;
+                } else {
+                  line_sprites[to] = cat(1'b0, p[9], p[11:10], bits[31:28]);
                 }
               }
+              bits = bits << 4;
+              to = to + 1;
             }
           }
-        }
-        if done == 0 {
-          if left == 0 || next_entry == 0 {
-            done = 1;
-          } else {
-            left = left - 1;
-            n = next_entry;
+          if x != 0 {
+            masking = 1;
           }
         }
       }
+      if drawn_tile == p[31:30] {
+        drawn_tile = 0;
+        drawn = drawn + 1;
+      } else {
+        drawn_tile = drawn_tile + 1;
+      }
+    } else {
+      masking = 0;
     }
   }
 
-  // The sprite layer's pixel at screen pixel x, or 0.
-  fn sprite_at(x: u9, stamp: u32) -> u8 {
-    let i: u9 = x + 128;
-    return spr_stamp[i] == stamp ? spr_pixel[i] : 8'h00;
+  // The line's sprites have been shown: those of the next line come.
+  proc end_sprites() {
+    if line_used == 1 {
+      line_used = 0;
+      for x: u10 in 0..512 {
+        line_sprites[x[8:0]] = 0;
+      }
+    }
+    found_next = 0;
+    found_count = 0;
+    found_all = 0;
+    drawn = 0;
+    drawn_tile = 0;
+    masked = 0;
   }
 
-  // The colour of CRAM entry i at intensity k (0 shadow, 1 normal, 2 highlight).
-  fn colour(i: u6, k: u2) -> u24 {
-    var c: u16 = cram[i];
+  // ----- the pixels -----
+
+  // The colour of a CRAM word's 9 bits, shadowed (k = 0), normal (1) or highlighted (2).
+  fn colour(bits: u9, k: u2) -> u24 {
     if regs[0][2] == 0 {
-      c = c & 0x0222;
+      return cat(LEVEL[cat(k, 2'b0, bits[0])], LEVEL[cat(k, 2'b0, bits[3])], LEVEL[cat(k, 2'b0, bits[6])]);
     }
-    let r: u4 = zext(c[3:1], 4);
-    let g: u4 = zext(c[7:5], 4);
-    let b: u4 = zext(c[11:9], 4);
-    let rl: u4 = k == 0 ? r : k == 1 ? r << 1 : r + 7;
-    let gl: u4 = k == 0 ? g : k == 1 ? g << 1 : g + 7;
-    let bl: u4 = k == 0 ? b : k == 1 ? b << 1 : b + 7;
-    return cat(LEVEL[rl], LEVEL[gl], LEVEL[bl]);
+    return cat(LEVEL[cat(k, bits[2:0])], LEVEL[cat(k, bits[5:3])], LEVEL[cat(k, bits[8:6])]);
   }
 
-  // Draws line y of the picture.
-  proc draw(y: u8) {
-    stamp_count = stamp_count + 1;
-    let stamp: u32 = stamp_count;
-    sprites(y, stamp);
-    let width: u9 = h40 == 1 ? 320 : 256;
-    for x: u9 in 0..320 {
-      layer[x] = zext(regs[7][5:0], 18) | 0x20000;
-      high[x] = 0;
+  // Pixel x of a line whose width is not that of the picture (the width changed within the picture): it is shown where
+  // it would be on a screen, as wide in either.
+  proc put_scaled(x: u9, c: u24) {
+    let quarter: u9 = x >> 2;
+    if wide == 1 {
+      screen[row_start + zext(x + quarter, 18)] = c;
+      if x[1:0] == 3 {
+        screen[row_start + zext(x + quarter + 1, 18)] = c;
+      }
+    } else if x % 5 != 4 {
+      screen[row_start + zext(x - x / 5, 18)] = c;
     }
-    let on: u1 = regs[1][6] == 1 && regs[0][0] == 0;
-    if on == 1 {
-      let base_a: u15 = cat(regs[2][5:3], 12'h000);
-      let base_b: u15 = cat(regs[4][2:0], 12'h000);
-      let base_w: u15 = h40 == 1 ? cat(regs[3][5:2], 11'b0) : cat(regs[3][5:1], 10'b0);
-      let wshift: u3 = h40 == 1 ? 6 : 5;
-      let cols: u9 = width / 16;
-      // The horizontal scroll.
-      let hbase: u15 = cat(regs[13][5:0], 9'b0);
-      var hline: u15 = 0;
-      match regs[11][1:0] {
-        0 => { hline = 0; }
-        1 => { hline = zext(y[2:0], 15) * 2; }
-        2 => { hline = zext(y[7:3], 15) * 16; }
-        _ => { hline = zext(y, 15) * 2; }
-      }
-      let hs_a: u16 = word(hbase + hline);
-      let hs_b: u16 = word(hbase + hline + 1);
-      // Plane B.
-      for c: u6 in 0..20 {
-        if zext(c, 9) < cols {
-          plane_column(1, base_b, hs_b, c, y, 0);
+  }
+
+  // The 16 pixels of a block, from its two planes' and the sprites'.
+  proc draw_block(block: u5) {
+    if row_shown == 1 && regs[1][2] == 1 {
+      let backdrop: u9 = colour_bits(cram[regs[7][5:0]]);
+      let same: u1 = wide == h40;
+      var pa: u64 = shown_a;
+      var ma: u64 = shown_marks_a;
+      var pb: u64 = scrolled_pixels(before_b, pixels_b, hscroll_b[3:0]);
+      var mb: u64 = scrolled_pixels(marks_before_b, marks_b, hscroll_b[3:0]);
+      var x: u9 = cat(block, 4'b0);
+      var to: u18 = row_start + zext(x, 18);
+      let shading: u1 = regs[12][3];
+      for k: u5 in 0..16 {
+        var bits: u9 = backdrop;
+        var shade: u2 = 1;
+        if shown_on == 1 {
+          let s: u8 = line_sprites[x];
+          let a_on: u1 = pa[63:60] != 0;
+          let b_on: u1 = pb[63:60] != 0;
+          let a_high: u1 = a_on == 1 && ma[62] == 1;
+          let b_high: u1 = b_on == 1 && mb[62] == 1;
+          var c: u6 = a_high == 1 || (a_on == 1 && b_high == 0) ? cat(ma[61:60], pa[63:60])
+            : b_on == 1 ? cat(mb[61:60], pb[63:60]) : regs[7][5:0];
+          shade = shading == 0 ? 2'd1 : zext(ma[62] | mb[62], 2);
+          if s != 0 && (s[6] == 1 || (a_high == 0 && b_high == 0)) {
+            if shading == 0 {
+              c = s[5:0];
+            } else if s[5:0] == 0x3E {
+              shade = shade + 1;
+            } else if s[5:0] == 0x3F {
+              shade = 0;
+            } else {
+              c = s[5:0];
+              shade = s[3:0] == 14 ? 2'd1 : shade | zext(s[6], 2);
+            }
+          }
+          bits = colour_bits(cram[c]);
         }
-      }
-      // The window and plane A, in columns of 16 pixels.
-      let right: u1 = regs[17][7];
-      let wh: u9 = zext(regs[17][4:0], 9) * 16;
-      let full: u9 = width;
-      var wfirst: u9 = 0;
-      var wlast: u9 = 0;
-      var nfirst: u9 = 0;
-      var nlast: u9 = 0;
-      var bugged: u1 = 0;
-      if right == 1 {
-        wfirst = wh > full ? full : wh;
-        wlast = full;
-        nfirst = 0;
-        nlast = wfirst;
-      } else {
-        wfirst = 0;
-        wlast = wh > full ? full : wh;
-        nfirst = wlast;
-        nlast = full;
-        bugged = wlast != 0;
-      }
-      let wv: u9 = zext(regs[18][4:0], 9) * 8;
-      var wtop: u9 = 0;
-      var wbottom: u9 = 0;
-      if regs[18][7] == 1 {
-        wtop = wv > height ? height : wv;
-        wbottom = height;
-      } else {
-        wtop = 0;
-        wbottom = wv > height ? height : wv;
-      }
-      if zext(y, 9) >= wtop && zext(y, 9) < wbottom {
-        wfirst = 0;
-        wlast = full;
-        nfirst = 0;
-        nlast = 0;
-      }
-      for c: u6 in 0..20 {
-        let c9: u9 = zext(c, 9);
-        if c9 >= wfirst / 16 && c9 < wlast / 16 {
-          let hmask: u7 = h40 == 1 ? 63 : 31;
-          let wrow: u15 = base_w + (zext(y[7:3], 15) << wshift);
-          let c2: u7 = zext(c, 7) * 2;
-          tile(wrow + zext(c2 & hmask, 15), zext(y, 10), 0, 8, c9 * 16, 1);
-          tile(wrow + zext((c2 + 1) & hmask, 15), zext(y, 10), 0, 8, c9 * 16 + 8, 1);
+        if same == 1 {
+          screen[to] = colour(bits, shade);
+        } else {
+          put_scaled(x, colour(bits, shade));
         }
-      }
-      for c: u6 in 0..20 {
-        let c9: u9 = zext(c, 9);
-        if c9 >= nfirst / 16 && c9 < nlast / 16 {
-          plane_column(0, base_a, hs_a, c, y, bugged == 1 && c9 <= nfirst / 16);
-        }
+        pa = pa << 4;
+        ma = ma << 4;
+        pb = pb << 4;
+        mb = mb << 4;
+        x = x + 1;
+        to = to + 1;
       }
     }
-    // Sprites and the high-priority tiles over the low-priority line (with the picture off, the backdrop alone),
-    // then its colours.
-    let sh: u1 = regs[12][3];
-    for x: u9 in 0..320 {
-      if x < width {
-        var v: u18 = layer[x];
-        let s: u8 = on == 1 ? sprite_at(x, stamp) : 8'h00;
-        let sc: u18 = zext(s[5:0], 18);
-        if s[6] == 1 {
-          if sh == 0 {
-            v = sc | 0x10000;
-          } else if s[5:0] == 0x0E || s[5:0] == 0x1E || s[5:0] == 0x2E {
-            v = sc | 0x14000;
-          } else if s[5:0] == 0x3E {
-            v = v | 0x8000;
-          } else if s[5:0] == 0x3F {
-            v = v | 0x2000;
-          } else {
-            v = sc | 0x10000;
-          }
-        }
-        let hd: u8 = high[x];
-        if hd[7] == 1 {
-          if hd[3:0] != 0 {
-            v = sh == 0 ? zext(hd[5:0], 18) : zext(hd[5:0], 18) | 0x4000;
-          } else if sh == 1 {
-            v = v | 0x4000;
-          }
-        }
-        if s[7] == 1 {
-          if sh == 0 {
-            v = sc | 0x10000;
-          } else if s[5:0] == 0x3E {
-            v = v | 0x8000;
-          } else if s[5:0] == 0x3F {
-            v = v | 0x2000;
-          } else {
-            v = sc | 0x14000;
-          }
-        }
-        var k: u2 = 1;
-        if sh == 1 {
-          match v[16:13] {
-            0x0 | 0x1 | 0x3 | 0x8 | 0x9 | 0xB => { k = 0; }
-            0x6 | 0xE => { k = 2; }
-            _ => { k = 1; }
-          }
-        }
-        screen[zext(y, 17) * 320 + zext(x, 17)] = colour(v[5:0], k);
+  }
+
+  // A colour on the CRAM's bus shows as one pixel, the `h`th of the line from the H counter's 0.
+  proc draw_dot(h: u9) {
+    let x: u9 = h - (h40 == 1 ? 9'd26 : 9'd24);
+    if row_shown == 1 && x < (h40 == 1 ? 9'd320 : 9'd256) && regs[1][2] == 1 {
+      if wide == h40 {
+        screen[row_start + zext(x, 18)] = colour(dot_colour, 1);
+      } else {
+        put_scaled(x, colour(dot_colour, 1));
       }
+    }
+  }
+
+  // ----- a slot -----
+
+  proc end_slot() {
+    var work: u5 = 0;
+    var block: u5 = 31;
+    if slot[7] == 0 || (h40 == 1 && slot[6:5] == 0) {
+      block = slot[7:3];
+      work = slot[4:0] == 25 ? REFRESH : BLOCK[slot[2:0]];
+    } else {
+      work = REST[h40 == 1 ? slot[6:0] + 32 : slot[6:0]];
+    }
+    let refresh: u1 = work == REFRESH || (work == PATTERN_REFRESH && shown() == 0);
+
+    hc = hc + 1;
+    if hc == 0 {
+      line_edge();
+    } else if hc == 5 {
+      hblank = 0;
+    } else if h40 == 1 {
+      if hc == 0xA5 {
+        next_line();
+      } else if hc == 0xB3 {
+        hblank = 1;
+      } else if hc == 0xB6 {
+        hc = 0xE4;
+      }
+    } else {
+      if hc == 0x85 {
+        next_line();
+      } else if hc == 0x93 {
+        hblank = 1;
+      } else if hc == 0x94 {
+        hc = 0xE9;
+      }
+    }
+
+    if int_delay != 0 {
+      int_delay = int_delay - 1;
+    } else {
+      level6 = vint_pending & regs[1][5];
+      level4 = hint_pending & regs[0][4];
+    }
+
+    if dot == 1 {
+      draw_dot(cat(hc, 1'b1));
+      let next_young: u2 = (fifo_young >> (zext(fifo_first, 4) * 2))[1:0];
+      if shown() == 1 || fifo_count == 0 || fifo_code[fifo_first] != 3 {
+        dot = 0;
+      } else {
+        if next_young > 1 || refreshed == 1 {
+          dot_colour = colour_bits(cram[regs[7][5:0]]);
+        }
+        draw_dot(cat(hc, 1'b1) + 1);
+      }
+    }
+
+    if regs[1][6] == 0 || fifo_count == 0 {
+      on = regs[1][6];
+    }
+
+    if refresh == 1 {
+      refreshed = 1;
+      if dma_active == 1 && dma_delay != 0 {
+        dma_delay = h40 == 1 ? 6 : 4;
+      }
+    } else {
+      fifo_young = (fifo_young >> 1) & 0x55;
+      if dma_active == 1 {
+        // `dma_din` answers `dma_addr` in a tick at whose start the transfer had the bus.
+        if dma == 1 && refreshed == 0 && dma_read == 0 {
+          dma_data = dma_din;
+          dma_read = 1;
+        }
+        if dma_delay != 0 {
+          dma_delay = dma_delay - 1;
+        }
+      }
+      refreshed = 0;
+    }
+    busy = 1;
+
+    slot = slot + 1;
+    if refresh == 0 {
+      match work {
+        NAMES_A => { names_a(block); }
+        FREE => { free_slot(); }
+        LEFT_A | LEFT_A_SCAN => {
+          if shown() == 0 {
+            free_slot();
+          } else {
+            left_a = tile_pixels(tile_a[31:16]);
+          }
+        }
+        RIGHT_A | RIGHT_A_SCAN => { right_a(); }
+        NAMES_B => { names_b(block); }
+        PLACE => { place_sprite(); }
+        LEFT_B | LEFT_B_SCAN => {
+          if shown() == 0 {
+            free_slot();
+          } else {
+            left_b = tile_pixels(tile_b[31:16]);
+          }
+        }
+        RIGHT_B => {
+          right_b();
+          draw_block(block);
+          if block != (h40 == 1 ? 5'd19 : 5'd15) {
+            begin_block(block + 1);
+          }
+        }
+        FREE_LAST => {
+          free_slot();
+          if regs[11][2] == 0 {
+            vscroll_a = vsram[0][9:0];
+            vscroll_b = vsram[1][9:0];
+          }
+          end_sprites();
+        }
+        FREE_WINDOW => { free_slot(); }
+        SCROLL => {
+          if shown() == 0 {
+            free_slot();
+          } else {
+            let row: u8 = regs[11][1] == 1 ? (regs[11][0] == 1 ? vc[7:0] : vc[7:0] & 0xF8) : (regs[11][0] == 1 ? vc[7:0] & 7 : 8'd0);
+            let at: u15 = cat(regs[13][5:0], 9'b0) + zext(cat(row, 1'b0), 15);
+            hscroll_a = word(at)[9:0];
+            hscroll_b = word(at + 1)[9:0];
+          }
+        }
+        LAST => { right_b(); }
+        _ => { pattern(); }
+      }
+      if work >= PATTERN_SCAN && work != FREE_WINDOW && work != SCROLL {
+        scan();
+      }
+      if work == PATTERN_WINDOW || work == FREE_WINDOW {
+        window_h = cat(regs[17][7], regs[17][4:0]);
+        window_v = cat(regs[18][7], regs[18][4:0]);
+      }
+      if work == PATTERN_BLOCK {
+        begin_block(31);
+      }
+      if work == LAST {
+        begin_line();
+        begin_block(0);
+      }
+    }
+    if block != 31 && slot[2:0] == 2 {
+      shown_on = shown();
+    }
+
+    if dma_due == 1 && dma_wait == 0 {
+      dma_step();
     }
   }
 
   tick {
-    // The 68000's accesses.
-    if rd == 1 && a[3] == 0 {
-      if a[2:1] == 0 {
-        pending = 0;
-        let t: u4 = code[3:0];
-        if t == 0 || t == 4 || t == 8 {
-          next_address();
-        }
-      } else if a[2:1] == 1 {
-        pending = 0;
-        collision = 0;
-        overflow = 0;
-      }
+    if frame_ends == 1 {
+      frame_ends = 0;
     }
-    if wr == 1 && a[3] == 0 {
-      var data: u16 = din;
-      if uds == 0 {
-        data = cat(din[7:0], din[7:0]);
-      } else if lds == 0 {
-        data = cat(din[15:8], din[15:8]);
-      }
-      if a[2:1] == 0 {
-        pending = 0;
-        if fill_pending == 1 {
-          fill_pending = 0;
-          vram_byte(address, data[7:0]);
-          dma_kind = 2;
-          dma_data = data[15:8];
-          dma_left = zext(cat(regs[20], regs[19]), 17) + 1;
-        } else {
-          store(code[3:0], data);
+
+    // The 68000's accesses.
+    if stall == 0 && a[3] == 0 {
+      if rd == 1 {
+        if a[2:1] == 0 {
+          second = 0;
+          address = address + zext(regs[15], 17);
+          read_ahead();
+        } else if a[2:1] == 1 {
+          second = 0;
+          collision = 0;
+          overflow = 0;
         }
-      } else if a[2:1] == 1 {
-        fill_pending = 0;
-        if pending == 1 {
-          pending = 0;
-          part2 = din;
-          code = cat(din[7:4], part1[15:14]);
-          address = cat(din[1:0], part1[13:0]);
-          if code[5] == 1 {
-            start_dma();
-          }
-        } else if din[15:14] == 2 {
-          set_register(din[12:8], din[7:0]);
-          code = 0;
-          address = 0;
-        } else {
-          pending = 1;
-          part1 = din;
-          code = cat(part2[7:4], din[15:14]);
-          address = cat(part2[1:0], din[13:0]);
+      } else if wr == 1 {
+        if a[2:1] == 0 {
+          second = 0;
+          fifo_put(uds == 0 ? cat(din[7:0], din[7:0]) : lds == 0 ? cat(din[15:8], din[15:8]) : din);
+        } else if a[2:1] == 1 {
+          control_write(din);
         }
       }
     }
     if iack == 6 {
-      vint_pending = 0;
+      level6 = 0;
+      if regs[1][5] == 1 {
+        vint_pending = 0;
+      }
     }
     if iack == 4 {
-      hint_pending = 0;
-    }
-
-    // The DMA in progress takes its slots.
-    if dma_kind != 0 {
-      let blank: u1 = line >= height || regs[1][6] == 0;
-      let k: u4 = cat(dma_kind == 1 ? 2'd0 : dma_kind == 2 ? 2'd1 : 2'd2, h40, blank);
-      let t: u16 = dma_time + zext(SLOTS[k], 16) * 7;
-      if t >= 3420 {
-        dma_time = t - 3420;
-        if dma_kind != 1 || bg == 1 {
-          dma_step();
-        }
+      level4 = 0;
+      if vint_pending == 1 && regs[1][5] == 1 {
+        vint_pending = 0;
       } else {
-        dma_time = t;
+        hint_pending = 0;
       }
     }
 
-    // The line's events.
-    if since == 8 && line < height && m5 == 1 {
-      draw(line[7:0]);
-    }
-    if since != 255 {
-      since = since + 1;
-    }
-    let m: u12 = mc + STEP;
-    if m >= LINE {
-      mc = m - LINE;
-      since = 0;
-      let next: u9 = line == LINES[PAL] - 1 ? 9'd0 : line + 1;
-      line = next;
-      if next == 0 {
-        vblank = 0;
-      }
-      if next == height {
-        vint_pending = 1;
-        vblank = 1;
-      }
-      if next <= 224 {
-        if counter == 0 {
-          counter = regs[10];
-          hint_pending = 1;
-          hint_line = next;
-        } else {
-          counter = counter - 1;
-        }
-      } else {
-        counter = regs[10];
-      }
+    // The slot ends within this tick, or not.
+    if left > 7 {
+      left = left - 7;
     } else {
-      mc = m;
+      end_slot();
+      let of_sync: u8 = hc - (h40 == 1 ? 8'hE6 : 8'hEC);
+      let next: u5 = sync == 1 && of_sync < 17 ? SYNC[of_sync[4:0]] : h40 == 1 ? 5'd16 : 5'd20;
+      left = left + next - 7;
     }
   }
 }

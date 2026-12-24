@@ -119,8 +119,8 @@ component nes_boards {
   wire external_step: u1;
   wire external_scl: u1;
   wire sound_step: u1;
-  inst rom_24c02: serial_eeprom(X24C01 = 0, bytes[i] = eeprom[i]) clock eeprom_step;
-  inst rom_x24c01: serial_eeprom(X24C01 = 1, bytes[i] = eeprom[zext(i, 9) + 256]) clock external_step;
+  inst rom_24c02: serial_eeprom(bytes[i] = eeprom[zext(i[7:0], 16)]) clock eeprom_step;
+  inst rom_x24c01: serial_eeprom(bytes[i] = eeprom[zext(i[7:0], 9) + 256]) clock external_step;
   inst voices: nes_board_sound clock sound_step;
 
   // The chip of a mapper number. A number that is not here has NROM's windows and no registers.
@@ -1789,11 +1789,13 @@ component nes_boards {
     eeprom_step = lines == 1 && mapper != 159 && addr[3:0] == 13;
     eeprom_scl = din[5];
     eeprom_sda = din[6];
+    rom_24c02.kind = 1;
     rom_24c02.scl = eeprom_scl;
     rom_24c02.sda = eeprom_sda;
     // Datach's second EEPROM has its clock in bit 3 of the first four CHR registers, and shares the data line.
     external_step = lines == 1 && ((mapper == 159 && addr[3:0] == 13) || (mapper == 157 && external() == 1 && (addr[3:0] == 13 || addr[3:0] < 4)));
     external_scl = mapper == 159 ? din[5] : (addr[3:0] == 13 ? rom_x24c01.scl_now : din[3]);
+    rom_x24c01.kind = 0;
     rom_x24c01.scl = external_scl;
     rom_x24c01.sda = addr[3:0] == 13 ? din[6] : rom_x24c01.sda_now;
 
