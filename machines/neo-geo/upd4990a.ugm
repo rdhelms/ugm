@@ -1,0 +1,120 @@
+// The NEC uPD4990A, the calendar of the MVS, as the board connects it: its commands come through its shift register.
+//
+// Derived from MAME's upd1990a.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// A write (`wr` = 1) sets its inputs from `din`: bit 0 the data, bit 1 the clock, bit 2 the strobe. A rise of the clock
+// shifts the data into the 4 bits of the command from the top, and the bit that leaves these into the 48 bits of the time when the last command was 1.
+// A rise of the strobe gives the command in the 4 bits:
+//   0 hold; 1 shift; 2 sets the time from the 48 bits; 3 copies the time to them; 4 to 7 the pulse at 64, 256, 2048
+//   or 4096 Hz (0: at 64 Hz); 8 to 11 the pulse once in 1, 10, 30 or 60 s; 12 to 15 nothing here
+// `data_out` is the lowest of the 48 bits after 1 and 2, and otherwise changes twice a second; `pulse` is the pulse.
+// The time, from its lowest bits: the seconds, minutes, hours and day, 8 bits each, two decimal digits; the day of the week less 1 in 4 bits, the
+// month in 4 (1 to 12), and the year, two decimal digits. It starts on Monday, 1 January 1990.
+//
+// Not described: the parallel commands and the test of the counters, which this board cannot give; the calendar's battery: the time starts anew with the machine.
+component upd4990a {
+  in wr: u1;
+  in din: u3;
+  out data_out: u1;
+  out pulse: u1;
+
+  const DAYS: u8[16] = [0x31, 0x31, 0x28, 0x31, 0x30, 0x31, 0x30, 0x31, 0x31, 0x30, 0x31, 0x30, 0x31, 0x31, 0x31, 0x31];
+
+  reg pins: u3;
+  reg entry: u4;              // the 4 bits of the command
+  reg shifted: u48;
+  reg command: u4;
+  reg time: u48 = 0x901101000000;
+  reg phase: u16;             // the ticks' part of a cycle of 32768 Hz, in 46875ths
+  reg second: u15;            // cycles of 32768 Hz since the last second
+  reg slow: u5;               // seconds, or halves of 10, towards the pulse's next change
+  reg pulsing: u1;
+  reg setting: u1;            // the time stands still since it was set
+
+  fn next(v: u8, last: u8, first: u8) -> u8 {
+    return v == last ? first : v[3:0] == 9 ? cat(v[7:4] + 4'd1, 4'd0) : v + 1;
+  }
+
+  // Half of the pulse's period in seconds, for commands 8 to 11 (for 8 it is half a second, which the cycles count).
+  fn half(c: u4) -> u5 {
+    return c == 9 ? 5'd5 : c == 10 ? 5'd15 : 5'd30;
+  }
+
+  comb {
+    data_out = command == 1 || command == 2 ? shifted[0] : second[14];
+    pulse = pulsing;
+  }
+
+  proc advance() {
+    let seconds: u8 = next(time[7:0], 0x59, 0);
+    var t: u48 = cat(time[47:8], seconds);
+    if seconds == 0 {
+      let minutes: u8 = next(time[15:8], 0x59, 0);
+      t = cat(t[47:16], minutes, t[7:0]);
+      if minutes == 0 {
+        let hours: u8 = next(time[23:16], 0x23, 0);
+        t = cat(t[47:24], hours, t[15:0]);
+        if hours == 0 {
+          let month: u4 = time[39:36];
+          let leap: u1 = (time[41:40] == 0 && time[44] == 0) || (time[41:40] == 2 && time[44] == 1);
+          let day: u8 = next(time[31:24], month == 2 && leap == 1 ? 8'h29 : DAYS[month], 1);
+          let weekday: u4 = time[35:32] == 6 ? 4'd0 : time[35:32] + 1;
+          let later: u4 = day != 1 ? month : month == 12 ? 4'd1 : month + 1;
+          let year: u8 = day == 1 && month == 12 ? next(time[47:40], 0x99, 0) : time[47:40];
+          t = cat(year, later, weekday, day, t[23:0]);
+        }
+      }
+    }
+    time = t;
+  }
+
+  tick {
+    // 12 MHz to 32768 Hz: 128 cycles in every 46875 ticks.
+    if phase >= 46875 - 128 {
+      phase = phase - (46875 - 128);
+      second = second + 1;
+      if setting == 0 && second == 0 {
+        advance();
+      }
+      let c: u4 = command;
+      if c == 0 || c == 4 ? second[7:0] == 0 : c == 5 ? second[5:0] == 0 : c == 6 ? second[2:0] == 0 : c == 7 ? second[1:0] == 0
+        : c == 8 && second[13:0] == 0 {
+        pulsing = !pulsing;
+      }
+      if c[3:2] == 2 && c != 8 && second == 0 {
+        slow = slow + 1;
+        if slow >= half(c) {
+          slow = 0;
+          pulsing = !pulsing;
+        }
+      }
+    } else {
+      phase = phase + 128;
+    }
+    if wr == 1 {
+      if din[1] == 1 && pins[1] == 0 {
+        if command == 1 {
+          shifted = cat(entry[0], shifted[47:1]);
+        }
+        entry = cat(din[0], entry[3:1]);
+      }
+      if din[2] == 1 && pins[2] == 0 {
+        command = entry;
+        if entry == 2 {
+          time = shifted;
+          setting = 1;
+          second = 0;
+        } else {
+          setting = 0;
+        }
+        if entry == 3 {
+          shifted = time;
+        }
+        if entry[3] == 1 || entry == 0 || entry[2] == 1 {
+          slow = 0;
+        }
+      }
+      pins = din;
+    }
+  }
+}

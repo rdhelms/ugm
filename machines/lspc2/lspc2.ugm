@@ -1,0 +1,380 @@
+// The picture of the Neo Geo: SNK's LSPC2-A2 (video memory, sprites, the interrupts of the picture) with the NEO-B1
+// (the fixed layer over the sprites, the palettes) and the resistors that make the colours. Up to 381 sprites, each a
+// column of tiles 16 pixels wide, are all there is behind the fixed layer of 8 x 8 tiles.
+//
+// Derived from MAME's neogeo_spr.cpp, neogeo_v.cpp and neogeo.cpp (BSD-3-Clause, revision mame0270), and the lines
+// that a sprite keeps when it is shrunk (KEPT) from ares's ng/lspc/lspc.cpp (ISC, revision 99a40a4); see about.json
+// derivedFrom. Evidence: checks/lspc2-mame.ts compares it with MAME's.
+//
+// Clock. One tick is one cycle of the 68000's clock (12 MHz), and half a pixel. A line is 384 pixels, a frame 264 lines.
+// `line` counts the lines from 0 and `along` the ticks of a line; the picture is lines 16 to 239, 320 pixels each.
+//
+// Tiles. `rom` holds the cartridge, which the board gives. A sprite tile is 128 bytes from byte sprites_at on: for each
+// of its 16 lines, 4 bytes at 64 + 4 * line for the left 8 pixels and 4 at 4 * line for the right 8; the leftmost pixel
+// is bit 0 of each byte, and bytes 0, 2, 1 and 3 give bits 0, 1, 2 and 3 of its colour. A tile of the fixed layer is 32
+// bytes, from byte fixed_at of `rom` on while fixed_from_rom is 1, and of `board_tiles` otherwise: its columns of 2
+// pixels are bytes 16-23, 24-31, 0-7 and 8-15, a byte a line, the left pixel in the low 4 bits. sprites_mask and
+// fixed_mask are the bits of a byte's place that reach the memory.
+//
+// Registers. `a` is A3..A1 of an access by the 68000; `wr` is 1 in the one tick in which it writes `din`, a word (a
+// write of the high byte alone writes it to both halves; one of the low byte alone writes nothing, and the board
+// leaves `wr` 0). `dout` is what a read gives; bit 2 of `a` does not matter to a read.
+//   0 write: the address in video memory, whose word is then read into a buffer; read: that buffer
+//   1 write: a word to that address, to which register 2 is then added (bit 15 stays), and the buffer is read again; read:
+//     the buffer
+//   2 what is added to the address
+//   3 write: bits 15..8 the frames from one step of the animation to the next, less 1; bit 3 stops the animation; bits 4 to 7
+//     control the timer (below). Read: bits 15..7 the line, counted 100-1FF and then F8-FF; bits 2..0 the animation's step
+//   4, 5 write: the timer's length, high word and low word
+//   6 write: bits 2, 1, 0 acknowledge the interrupts of levels 1, 2 and 3
+//   7 write: nothing (it stops the timer in a PAL console's borders)
+// Interrupts: `ipl` is the highest level pending: 3 since power-on; 2 the timer's; 1 the picture's end, 29 ticks after the
+// start of line 240. The timer runs for its length + 1 pixels: from a write of register 5 when bit 5 of register 3 is 1, from tick
+// 573 of line 240 when bit 6 is 1, and from its own end when bit 7 is 1. At its end it gives its interrupt when bit 4 is 1.
+//
+// Video memory, in words: 0000-6FFF 64 words for each sprite, two for each of its 32 tiles (the tile's number; then
+// bits 15..8 its palette, 7..4 the number's bits 19..16, 3 the animation's 3 bits take the place of the number's, 2 its 2
+// bits do, 1 the tile is flipped vertically, 0 horizontally); 7000-74FF the fixed layer, 32 words for each of its 40
+// columns (bits 15..12 the palette, 11..0 the tile); 8000 + sprite: bits 11..8 its width less 1, 7..0 its shrinking;
+// 8200 + sprite: bits 15..7 its line, as 496 less the line in the picture, bit 6 it follows the sprite before it, at whose
+// right edge it is drawn with that one's height, line and shrinking, bits 5..0 its height in tiles (more than 32: the shrunk sprite repeats
+// down the picture); 8400 + sprite: bits 15..7 its column; 8600 and 8680 the sprites found for even and for odd lines.
+//
+// The picture, in MAME's order: at the start of each line the line before it is drawn, from the state as it then is, and then the
+// first 96 sprites on the line that starts are found, by their numbers; the rest of the list is 0. A line is drawn as the
+// colour FFF, then the sprites of its list with one more 0 where it is not full (sprite 0 is so drawn after the others,
+// whatever its height), then the fixed layer; colour 0 of a tile shows what is behind it.
+//
+// Colours: two banks (`bank`) of 256 palettes of 16 words: bit 15 dark, 14, 13, 12 the lowest bits of red, green and blue, 11..8,
+// 7..4 and 3..0 their higher bits. `palette_a` names a word of the bank, `palette_dout` gives it, and `palette_wr` = 1
+// writes `din` to it. While `shadow` is 1 the whole picture is darker.
+//
+// Not described: the time at which each part of a line is fetched (writes during a line are seen by all of that line or none of it),
+// PAL, and the banks of fixed tiles of the last cartridges.
+component lspc2(SIZE: u32 = 0x1000000) {
+  in a: u3;
+  in wr: u1;
+  in din: u16;
+  in palette_a: u12;
+  in palette_wr: u1;
+  in bank: u1;
+  in shadow: u1;
+  in sprites_at: u28;
+  in sprites_mask: u28;
+  in fixed_from_rom: u1;
+  in fixed_at: u28;
+  in fixed_mask: u17;
+  out dout: u16;
+  out palette_dout: u16;
+  out ipl: u2;
+  out frame: u1;         // 1 in the tick that draws the picture's last line
+  out line_start: u1;    // 1 in the first tick of each line
+
+  const LINE: u10 = 768;
+  const LINES: u9 = 264;
+  const TOP: u9 = 16;
+  const BOTTOM: u9 = 240;
+  // Bit 15 - k of element w: column k of a tile is drawn when a sprite's width is w + 1.
+  const COLUMNS: u16[16] = [
+    0x0080, 0x0880, 0x0888, 0x2888, 0x288A, 0x2A8A, 0x2AAA, 0xAAAA,
+    0xAAEA, 0xBAEA, 0xBAEB, 0xBBEB, 0xBBEF, 0xFBEF, 0xFBFF, 0xFFFF,
+  ];
+  // As a sprite shrinks from 256 lines, its lines go one at a time, one of each tile in turn. RANK: the turn in which a
+  // tile's line goes is 16 less this. KEPT, 16 for each count of a tile's lines that stay (1 to 16): those lines, in order.
+  const RANK: u4[16] = [1, 9, 5, 13, 3, 11, 7, 15, 0, 8, 4, 12, 2, 10, 6, 14];
+  const KEPT: u4[256] = [
+    8, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    0, 8, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    0, 8, 12, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    0, 4, 8, 12, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    0, 4, 8, 10, 12, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    0, 2, 4, 8, 10, 12, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    0, 2, 4, 8, 10, 12, 14, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    0, 2, 4, 6, 8, 10, 12, 14, 15, 15, 15, 15, 15, 15, 15, 15,
+    0, 2, 4, 6, 8, 9, 10, 12, 14, 15, 15, 15, 15, 15, 15, 15,
+    0, 1, 2, 4, 6, 8, 9, 10, 12, 14, 15, 15, 15, 15, 15, 15,
+    0, 1, 2, 4, 6, 8, 9, 10, 12, 13, 14, 15, 15, 15, 15, 15,
+    0, 1, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14, 15, 15, 15, 15,
+    0, 1, 2, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 15, 15,
+    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 15,
+    0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13, 14, 15, 15,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  ];
+  // The level of each 5-bit colour: as it is, dark, in shadow, and both.
+  const LEVEL: u8[128] = [
+    0, 8, 14, 22, 30, 38, 44, 52, 65, 73, 79, 86, 95, 103, 109, 117, 138, 146, 152, 160, 169, 176, 182, 190, 203, 211, 217, 225, 233, 241, 247, 255,
+    0, 8, 14, 21, 30, 38, 44, 51, 64, 71, 77, 85, 94, 101, 107, 115, 136, 144, 150, 158, 166, 174, 180, 188, 200, 208, 214, 221, 230, 238, 244, 251,
+    0, 4, 8, 12, 17, 21, 25, 29, 36, 40, 44, 48, 53, 57, 61, 65, 77, 81, 85, 89, 94, 98, 102, 106, 113, 117, 121, 125, 130, 134, 138, 142,
+    0, 4, 8, 12, 17, 21, 24, 29, 36, 40, 43, 48, 53, 57, 60, 64, 76, 81, 84, 88, 93, 97, 101, 105, 112, 116, 120, 124, 129, 133, 136, 141,
+  ];
+
+  mem rom: u8[SIZE];
+  mem board_tiles: u8[131072];
+  mem vram: u16[34816];
+  mem palettes: u16[8192];
+  mem picture: u24[71680];
+  mem colours: u12[320];      // the line that is drawn, as colours of the bank
+
+  reg address: u16;
+  reg buffer: u16;
+  reg step: u16;
+  reg speed: u8;
+  reg animation_off: u1;
+  reg animation: u3;
+  reg frames: u8;             // frames until the animation's next step
+  reg control: u4;            // register 3 bits 7..4
+  reg length: u32;
+  reg running: u34;           // ticks until the timer's end; 0: it does not run
+  reg pending: u3 = 0b100;    // the interrupts of levels 3, 2 and 1
+  reg along: u10;
+  reg line: u9;
+
+  // The line of the whole sprite (16 for each tile) that is line n of it when its shrinking is y.
+  fn kept(y: u8, n: u8) -> u8 {
+    if y == 255 {
+      return n;
+    }
+    if n > y {
+      return 255;
+    }
+    var left: u8 = n;
+    for tile: u5 in 0..16 {
+      let lines: u5 = zext(y[7:4], 5) + (RANK[tile[3:0]] <= y[3:0] ? 5'd1 : 5'd0);
+      if left < zext(lines, 8) {
+        return cat(tile[3:0], KEPT[cat(lines[3:0] - 4'd1, left[3:0])]);
+      }
+      left = left - zext(lines, 8);
+    }
+    return 255;
+  }
+
+  // Whether a sprite of `rows` tiles is on the line `down` below its first.
+  fn covers(rows: u6, down: u9) -> u1 {
+    return rows >= 0x20 || down < cat(rows[4:0], 4'd0);
+  }
+
+  comb {
+    dout = a[1:0] == 3 ? cat(line[8] == 1 ? cat(6'b011111, line[2:0]) : cat(1'b1, line[7:0]), 4'b0000, animation)
+      : a[1:0] == 2 ? step : buffer;
+    palette_dout = palettes[cat(bank, palette_a)];
+    ipl = pending[2] == 1 ? 2'd3 : pending[1] == 1 ? 2'd2 : pending[0] == 1 ? 2'd1 : 2'd0;
+    line_start = along == 0;
+    frame = along == 0 && line == BOTTOM;
+  }
+
+  // Draws a sprite's 16 pixels of one line, `at` the place of the line's 8 right pixels in `rom`, from column x on.
+  proc draw_tile(at: u28, palette: u8, flip: u1, width: u4, x: u9) {
+    let l: u28 = at + 64;
+    let left: u32 = cat(rom[l + 3], rom[l + 1], rom[l + 2], rom[l]);
+    let right: u32 = cat(rom[at + 3], rom[at + 1], rom[at + 2], rom[at]);
+    if (left | right) == 0 {
+      return;
+    }
+    let bits3: u16 = cat(right[31:24], left[31:24]);
+    let bits2: u16 = cat(right[23:16], left[23:16]);
+    let bits1: u16 = cat(right[15:8], left[15:8]);
+    let bits0: u16 = cat(right[7:0], left[7:0]);
+    let columns: u16 = COLUMNS[width];
+    var to: u9 = x;
+    for k: u5 in 0..16 {
+      if (columns >> (15 - k))[0] == 1 {
+        let from: u4 = flip == 1 ? ~k[3:0] : k[3:0];
+        let colour: u4 = cat((bits3 >> from)[0], (bits2 >> from)[0], (bits1 >> from)[0], (bits0 >> from)[0]);
+        if colour != 0 && to < 320 {
+          colours[to] = cat(palette, colour);
+        }
+        to = to + 1;
+      }
+    }
+  }
+
+  proc draw_sprites(y: u9) {
+    let list: u16 = y[0] == 1 ? 16'h8680 : 16'h8600;
+    var x: u9 = 0;
+    var top: u9 = 0;
+    var rows: u6 = 0;
+    var shrinking: u8 = 0;
+    var width: u4 = 0;
+    for i: u7 in 0..96 {
+      let n: u9 = vram[list + zext(i, 16)][8:0];
+      if n == 0 && i == 1 && vram[list][8:0] == 0 {
+        return;
+      }
+      let place: u16 = vram[0x8200 + zext(n, 16)];
+      let size: u16 = vram[0x8000 + zext(n, 16)];
+      if place[6] == 1 {
+        x = x + zext(width, 9) + 1;
+      } else {
+        top = place[15:7];
+        x = vram[0x8400 + zext(n, 16)][15:7];
+        shrinking = size[7:0];
+        rows = place[5:0];
+      }
+      width = size[11:8];
+      let down: u9 = y + top;
+      if (x < 0x140 || x > 0x1F0) && (rows == 0 || covers(rows, down) == 1) {
+        var under: u1 = down[8];            // the lower 16 tiles, which are the upper 16's lines mirrored
+        var at: u8 = under == 1 ? ~down[7:0] : down[7:0];
+        if rows > 0x20 {
+          let twice: u9 = cat(shrinking, 1'b1) + 1;
+          let within: u9 = twice == 0 ? zext(at, 9) : zext(at, 9) % twice;
+          at = within[7:0];
+          if within > zext(shrinking, 9) {
+            at = (twice - 1 - within)[7:0];
+            under = !under;
+          }
+        }
+        at = kept(shrinking, at);
+        let tile: u5 = under == 1 ? cat(1'b1, ~at[7:4]) : cat(1'b0, at[7:4]);
+        let word: u16 = cat(1'b0, n, tile, 1'b0);
+        let attributes: u16 = vram[word + 1];
+        var number: u20 = cat(attributes[7:4], vram[word]);
+        if animation_off == 0 {
+          if attributes[3] == 1 {
+            number = cat(number[19:3], animation);
+          } else if attributes[2] == 1 {
+            number = cat(number[19:2], animation[1:0]);
+          }
+        }
+        let row: u4 = (under == 1 ? ~at[3:0] : at[3:0]) ^ (attributes[1] == 1 ? 4'hF : 4'h0);
+        draw_tile(sprites_at + (cat(1'b0, number, 1'b0, row, 2'b00) & sprites_mask), attributes[15:8], attributes[0], width, x);
+      }
+      if n == 0 && i != 0 {
+        return;
+      }
+    }
+  }
+
+  proc draw_fixed(y: u9) {
+    for column: u6 in 0..40 {
+      let word: u16 = vram[0x7000 + zext(cat(column, y[7:3]), 16)];
+      for pair: u3 in 0..4 {
+        let at: u17 = cat(word[11:0], pair[1:0] ^ 2'b10, y[2:0]) & fixed_mask;
+        let byte: u8 = fixed_from_rom == 1 ? rom[fixed_at + zext(at, 28)] : board_tiles[at];
+        if byte[3:0] != 0 {
+          colours[cat(column, pair[1:0], 1'b0)] = cat(4'd0, word[15:12], byte[3:0]);
+        }
+        if byte[7:4] != 0 {
+          colours[cat(column, pair[1:0], 1'b1)] = cat(4'd0, word[15:12], byte[7:4]);
+        }
+      }
+    }
+  }
+
+  proc draw_line(y: u9) {
+    for x: u9 in 0..320 {
+      colours[x] = 0xFFF;
+    }
+    draw_sprites(y);
+    draw_fixed(y);
+    let row: u17 = zext(y - TOP, 17) * 320;
+    for x: u9 in 0..320 {
+      let c: u16 = palettes[cat(bank, colours[x])];
+      let how: u2 = cat(shadow, c[15]);
+      picture[row + zext(x, 17)] = cat(LEVEL[cat(how, c[11:8], c[14])], LEVEL[cat(how, c[7:4], c[13])], LEVEL[cat(how, c[3:0], c[12])]);
+    }
+  }
+
+  proc find_sprites(y: u9) {
+    var to: u16 = y[0] == 1 ? 16'h8680 : 16'h8600;
+    let end: u16 = to + 96;
+    var top: u9 = 0;
+    var rows: u6 = 0;
+    for n: u9 in 0..381 {
+      let place: u16 = vram[0x8200 + zext(n, 16)];
+      if place[6] == 0 {
+        top = place[15:7];
+        rows = place[5:0];
+      }
+      if rows != 0 && covers(rows, y + top) == 1 && to != end {
+        vram[to] = zext(n, 16);
+        to = to + 1;
+      }
+    }
+    for i: u7 in 0..97 {
+      if to <= end {
+        vram[to] = 0;
+        to = to + 1;
+      }
+    }
+  }
+
+  proc start_timer() {
+    running = (zext(length, 34) + 1) << 1;
+  }
+
+  // The address as the chip keeps it: only 8000-87FF of the upper half.
+  proc point(to: u16) {
+    address = to[15] == 1 ? to & 0x87FF : to;
+    buffer = vram[address];
+  }
+
+  tick {
+    if along == 0 {
+      if line > TOP && line <= BOTTOM {
+        draw_line(line - 1);
+      }
+      find_sprites(line);
+      if line == 256 {
+        if frames == 0 {
+          frames = speed;
+          animation = animation + 1;
+        } else {
+          frames = frames - 1;
+        }
+      }
+    }
+    if line == BOTTOM {
+      if along == 29 {
+        pending[0] = 1;
+      }
+      if along == 573 && control[2] == 1 {
+        start_timer();
+      }
+    }
+    if running != 0 {
+      running = running - 1;
+      if running == 0 {
+        if control[0] == 1 {
+          pending[1] = 1;
+        }
+        if control[3] == 1 {
+          start_timer();
+        }
+      }
+    }
+    if wr == 1 {
+      match a {
+        0 => { point(din); }
+        1 => {
+          vram[address] = din;
+          point(cat(address[15], (address + step)[14:0]));
+        }
+        2 => { step = din; }
+        3 => {
+          speed = din[15:8];
+          animation_off = din[3];
+          control = din[7:4];
+        }
+        4 => { length = cat(din, length[15:0]); }
+        5 => {
+          length = cat(length[31:16], din);
+          if control[1] == 1 {
+            start_timer();
+          }
+        }
+        6 => { pending = pending & ~cat(din[0], din[1], din[2]); }
+        _ => {}
+      }
+    }
+    if palette_wr == 1 {
+      palettes[cat(bank, palette_a)] = din;
+    }
+    if along == LINE - 1 {
+      along = 0;
+      line = line == LINES - 1 ? 9'd0 : line + 1;
+    } else {
+      along = along + 1;
+    }
+  }
+}

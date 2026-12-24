@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -21,6 +21,7 @@ export type AresConsole = {
   folders: string[]; // the folders of ares's repository it needs (git's cone mode also takes the files at each folder's parents)
   units: string[]; // ares's C++ translation units for it, and its C units (named .c) beside libco/libco.c, which every console has
   include?: string[]; // folders that its sources take headers from, beside those that every console's do
+  own?: string; // a folder of this project whose headers take the place of ares's of the same names
   resource: string; // the header that ares's build generates from its pictures
   // Whether to build ares by its PROFILE_PERFORMANCE, which lets a cartridge's own processor run behind the console's
   // between their exchanges in place of keeping the two together at every step.
@@ -57,19 +58,20 @@ export async function aresOracle(c: AresConsole): Promise<string | null> {
   if (!has('git') || !has('c++') || !has('cc')) return null;
   const dir = aresFolder(c);
   const driver = join(root, 'test', `${c.name}-ares-oracle.cpp`);
-  const exe = join(dir, `oracle-${sha256(readFileSync(driver)).slice(0, 16)}`);
+  const written = [driver, ...(c.own ? readdirSync(c.own, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort() : [])];
+  const exe = join(dir, `oracle-${sha256(Buffer.concat(written.map((f) => readFileSync(f)))).slice(0, 16)}`);
   if (existsSync(exe)) return exe;
   // Several test files build the same console, and may run at the same time: one builds it, and the others wait for it.
   const built = await holdsIn(new URL(`../.cache/test-locks/ares-${c.name}/`, import.meta.url)).exclusive();
   try {
-    if (!existsSync(exe)) await build(c, dir, driver, exe);
+    if (!existsSync(exe)) await build(c, dir, written, exe);
   } finally {
     built();
   }
   return exe;
 }
 
-async function build(c: AresConsole, dir: string, driver: string, exe: string): Promise<void> {
+async function build(c: AresConsole, dir: string, [driver, ...own]: string[], exe: string): Promise<void> {
   const src = sources(c);
   const gen = join(dir, 'gen');
   mkdirSync(join(gen, 'ares', 'resource'), { recursive: true });
@@ -78,13 +80,13 @@ async function build(c: AresConsole, dir: string, driver: string, exe: string): 
   mkdirSync(obj, { recursive: true });
   // sljit's settings are ares's, for its C unit and for the C++ units that give it their functions.
   const flags = ['-O1', '-w', '-DSLJIT_HAVE_CONFIG_PRE=1', '-DSLJIT_HAVE_CONFIG_POST=1', `-I${join(src, 'thirdparty')}`];
-  const cpp = ['-std=c++20', ...flags, `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
+  const cpp = ['-std=c++20', ...(c.own ? [`-I${c.own}`] : []), ...flags, `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
   // Each unit's object is named by what it is compiled from and how, and so is kept while only the driver changes.
   const objects: string[] = [];
   const queue: string[][] = [];
   for (const unit of [...[...c.units, 'nall/nall/nall.cpp', 'libco/libco.c'].map((u) => join(src, u)), driver]) {
     const command = unit.endsWith('.c') ? ['cc', ...flags, '-c', unit] : ['c++', ...cpp, '-c', unit];
-    const object = join(obj, `${sha256(new TextEncoder().encode([c.resource, unit === driver ? readFileSync(driver, 'utf8') : '', ...command].join('\n'))).slice(0, 16)}.o`);
+    const object = join(obj, `${sha256(new TextEncoder().encode([c.resource, ...(unit === driver ? [driver, ...own] : own).map((f) => readFileSync(f, 'utf8')), ...command].join('\n'))).slice(0, 16)}.o`);
     objects.push(object);
     if (!existsSync(object)) queue.push([...command, '-o', object]);
   }

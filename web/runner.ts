@@ -13,7 +13,7 @@ import { sha256Of, type Content } from '../src/content.ts';
 import { contentOf as readable, isLarge, type FileBytes } from './files.ts';
 import type { ByteAt, Drives, DriveStatus, FromRunner, SaveState, StateView, StopView, TierChoice, ToRunner, ValueAt } from './protocol.ts';
 import { ACTIVITY_LIMIT, FOUND_LISTED, tierName } from './protocol.ts';
-import { Analysis } from '../src/analysis.ts';
+import { Analysis, writtenIn } from '../src/analysis.ts';
 import { viewsOf, type Labels } from './diagram.ts';
 import { figureOf } from './drawing.ts';
 import { Together, type Plan } from '../src/together.ts';
@@ -534,11 +534,19 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
   }
 }
 
-// The storages that the page keeps, and the memory slot of each. (No machine writes to a medium that it reads in parts.)
+// The memories that a description writes, worked out once.
+const writtenBy = new WeakMap<Design, Set<number>>();
+function writes(d: Design, mem: number): boolean {
+  if (!writtenBy.has(d)) writtenBy.set(d, writtenIn(d));
+  return writtenBy.get(d)!.has(mem);
+}
+
+// The storages that the page keeps, and the memory slot of each: not a medium that the machine never writes, such as a
+// cartridge's ROM or one that it reads in parts.
 function keptStorages(s: Session): { name: string; mem: number }[] {
   // A game played together starts with no save of the person's, and what it writes is not theirs to keep.
   if (together) return [];
-  return [...s.design.host.save, ...(keepMedia ? s.design.host.media.filter((m) => m.part === null) : [])];
+  return [...s.design.host.save, ...(keepMedia ? s.design.host.media.filter((m) => writes(s.design, m.mem)) : [])];
 }
 
 function contentOf(s: Session, x: { name: string; mem: number }, reuse?: Uint32Array | string): Uint32Array | string {
