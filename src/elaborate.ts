@@ -6,6 +6,7 @@ import * as S from './syntax.ts';
 import type * as I from './ir.ts';
 import { DescriptionError, parse, type Pos } from './syntax.ts';
 import { constantFunction, evaluateConstant } from './interpret.ts';
+import { INSTRUCTIONS } from './instructions.ts';
 import { writtenIn } from './analysis.ts';
 
 export type Source = { file: string; text: string };
@@ -1136,6 +1137,12 @@ class Elaborator {
     const body = this.block(decl.body, ctx, false);
     if (decl.k === 'fn' && !this.returns(body)) throw err(`fn "${decl.name}" can reach its end without "return"`, decl.pos);
     const r: I.Routine = { name: inst && inst.path !== '' ? `${inst.path}.${decl.name}` : decl.name, params, locals: ctx.locals, body };
+    if (decl.k === 'fn' && decl.sameAs !== null) {
+      const same = INSTRUCTIONS.get(decl.sameAs);
+      if (!same) throw err(`no instruction named "${decl.sameAs}"`, decl.pos);
+      if (`${params} ${ctx.ret}` !== `${same.params} ${same.result}`) throw err(`"${decl.sameAs}" takes values of ${same.params.join(' and ')} bits and gives one of ${same.result}`, decl.pos);
+      r.sameAs = decl.sameAs;
+    }
     this.routineInProgress.delete(key);
     let id: number;
     if (decl.k === 'fn') {

@@ -1,0 +1,437 @@
+// TIC-80's music and sound effects, and the four channels that they play on.
+//
+// Derived from TIC-80's own core (src/core/sound.c; MIT, revision in about.json): in each frame the channels' registers get
+// the same values as there. TIC-80 leaves it to a library how samples of 44,100 Hz are made of what the channels do in
+// between. Here each sample is the mean over its time, from which the slowest changes, below about 14 Hz, are taken away.
+
+const TIC_NOTES: u16[104] = [      // the frequencies of the notes, in Hz, each octave's 12 after those of the one below it
+  0x10, 0x11, 0x12, 0x13, 0x15, 0x16, 0x17, 0x18, 0x1A, 0x1C, 0x1D, 0x1F, 0x21, 0x23, 0x25, 0x27, 0x29, 0x2C, 0x2E, 0x31,
+  0x34, 0x37, 0x3A, 0x3E, 0x41, 0x45, 0x49, 0x4E, 0x52, 0x57, 0x5C, 0x62, 0x68, 0x6E, 0x75, 0x7B, 0x83, 0x8B, 0x93, 0x9C,
+  0xA5, 0xAF, 0xB9, 0xC4, 0xD0, 0xDC, 0xE9, 0xF7, 0x106, 0x115, 0x126, 0x137, 0x14A, 0x15D, 0x172, 0x188, 0x19F, 0x1B8,
+  0x1D2, 0x1EE, 0x20B, 0x22A, 0x24B, 0x26E, 0x293, 0x2BA, 0x2E4, 0x310, 0x33F, 0x370, 0x3A4, 0x3DC, 0x417, 0x455, 0x497,
+  0x4DD, 0x527, 0x575, 0x5C8, 0x620, 0x67D, 0x6E0, 0x749, 0x7B8, 0x82D, 0x8A9, 0x92D, 0x9B9, 0xA4D, 0xAEA, 0xB90, 0xC40,
+  0xCFA, 0xDC0, 0xE91, 0xF6F, 0x105A, 0x1153, 0x125B, 0x1372, 0x149A, 0x15D4, 0x1720, 0x1880,
+];
+const TIC_VIBRATO: u32[32] = [     // a sine, in 65536ths
+  0x0, 0x31F1, 0x61F8, 0x8E3A, 0xB505, 0xD4DB, 0xEC83, 0xFB15, 0x10000, 0xFB15, 0xEC83, 0xD4DB, 0xB505, 0x8E3A, 0x61F8,
+  0x31F1, 0x0, 0xFFFFCE0F, 0xFFFF9E08, 0xFFFF71C6, 0xFFFF4AFB, 0xFFFF2B25, 0xFFFF137D, 0xFFFF04EB, 0xFFFF0000, 0xFFFF04EB,
+  0xFFFF137D, 0xFFFF2B25, 0xFFFF4AFB, 0xFFFF71C6, 0xFFFF9E08, 0xFFFFCE0F,
+];
+
+// A quotient of numbers in two's complement, without its fraction.
+fn s32_div(a: u32, b: u32) -> u32 {
+  let q: u32 = (a[31] == 1 ? 0 - a : a) / (b[31] == 1 ? 0 - b : b);
+  return a[31] != b[31] ? 0 - q : q;
+}
+
+component tic80_sound {
+  in frame: u1;               // a frame of sound begins
+  in sample: u1;              // the next of its 735 samples is due
+  out left: u16;              // two's complement
+  out right: u16;
+
+  mem ram: u8[TIC_MEMORY];
+
+  // What is to be done: whoever holds this component writes the arguments and then this, which is NOTHING again after the tick.
+  reg task: u3;
+  const NOTHING: u3 = 0;
+  const START: u3 = 1;        // a frame of the game begins: the registers get their values
+  const FINISH: u3 = 2;       // and ends: they are what the next frame of sound plays
+  const MUSIC: u3 = 3;        // 0 track, 1 frame, 2 row, 3 whether it repeats, 4 whether notes last, 5 tempo, 6 speed
+  const EFFECT: u3 = 4;       // 0 index, 1 note, 2 octave, 3 duration, 4 channel, 5 and 6 volumes left and right, 7 speed
+  const SILENCE: u3 = 5;
+  mem given: u32[8];
+
+  // ----- what plays on the channels: 0-3 the music's notes, 4-7 the sound effects, on the same four channels ----------
+
+  mem ch_tick: u32[8];
+  mem ch_index: u32[8];       // the sound, or a negative number
+  mem ch_note: u32[8];
+  mem ch_left: u4[8];
+  mem ch_right: u4[8];
+  mem ch_speed: u3[8];        // two's complement
+  mem ch_duration: u32[8];
+
+  // The effects of a pattern's commands on each channel of the music.
+  mem chord_tick: u32[4];
+  mem chord_1: u4[4];
+  mem chord_2: u4[4];
+  mem vibrato_tick: u32[4];
+  mem vibrato_period: u4[4];
+  mem vibrato_depth: u4[4];
+  mem slide_tick: u32[4];
+  mem slide_note: u8[4];
+  mem slide_duration: u32[4];
+  mem fine_pitch: u32[4];
+  mem delay_row: u32[4];      // where the row is that waits, or 0
+  mem delay_ticks: u32[4];
+  reg jump: u1;
+  reg jump_frame: u4;
+  reg jump_beat: u4;
+  reg music_ticks: u32;
+  reg music_tempo: u32;
+  reg music_speed: u32;
+
+  proc rewind(c: u32) {
+    ch_tick[c] = 0xFFFFFFFF;
+    if c >= 4 { for i: u32 in 0..4 { ram[TIC_SFX_POSITION + (c - 4) * 4 + i] = 0xFF; } }
+  }
+  fn sound_speed(index: u32) -> u3 { return ram[TIC_SAMPLES + index * 66 + 60][6:4]; }
+  proc set_channel(c: u32, index: u32, note: u32, duration: u32, l: u4, r: u4, speed: u32) {
+    ch_left[c] = l;
+    ch_right[c] = r;
+    if index[31] == 0 { ch_speed[c] = sext(speed[2:0], 32) == speed ? speed[2:0] : sound_speed(index); }
+    ch_note[c] = note;
+    ch_duration[c] = duration;
+    ch_index[c] = index;
+    rewind(c);
+  }
+  // A channel of the music, whose sound has its own speed.
+  proc set_note(c: u32, index: u32, note: u32, l: u4, r: u4) { set_channel(c, index, note, 0xFFFFFFFF, l, r, 8); }
+  proc reset_channels(volume: u4) {
+    for c: u32 in 0..4 {
+      set_note(c, 0xFFFFFFFF, 0, volume, volume);
+      chord_tick[c] = 0;
+      chord_1[c] = 0;
+      chord_2[c] = 0;
+      vibrato_tick[c] = 0;
+      vibrato_period[c] = 0;
+      vibrato_depth[c] = 0;
+      slide_tick[c] = 0;
+      slide_note[c] = 0;
+      slide_duration[c] = 0;
+      fine_pitch[c] = 0;
+      delay_row[c] = 0;
+      delay_ticks[c] = 0;
+    }
+    jump = 0;
+    jump_frame = 0;
+    jump_beat = 0;
+  }
+
+  // Which of the 30 parts of a sound is played at position `pos`, when 4 bits each say where the part that repeats begins and how long it is.
+  fn looped(part: u8, pos: u32) -> u32 {
+    let from: u32 = zext(part[3:0], 32);
+    let size: u32 = zext(part[7:4], 32);
+    if size == 0 { return pos >= 30 ? 29 : pos; }
+    return pos < from + size ? pos : from + (pos - from) % size;
+  }
+  // Channel c plays its sound on.
+  proc play(c: u32, note: u32, pitch: u32) {
+    let lasts: u32 = ch_duration[c];
+    let after: u32 = sgt(lasts, 0) == 1 ? lasts - 1 : lasts;
+    ch_duration[c] = after;
+    if after == 0 {
+      rewind(c);
+    } else {
+      let sound: u32 = TIC_SAMPLES + ch_index[c] * 66;
+      let t: u32 = ch_tick[c] + 1;
+      ch_tick[c] = t;
+      let speed: u32 = sext(ch_speed[c], 32);
+      let pos: u32 = sgt(speed, 0) == 1 ? t * (1 + speed) : t / (1 - speed);
+      let wave_at: u32 = looped(ram[sound + 62], pos);
+      let volume_at: u32 = looped(ram[sound + 63], pos);
+      let chord_at: u32 = looped(ram[sound + 64], pos);
+      let pitch_at: u32 = looped(ram[sound + 65], pos);
+      if c >= 4 {
+        let p: u32 = TIC_SFX_POSITION + (c - 4) * 4;
+        ram[p] = wave_at[7:0];
+        ram[p + 1] = volume_at[7:0];
+        ram[p + 2] = chord_at[7:0];
+        ram[p + 3] = pitch_at[7:0];
+      }
+      let volume: u4 = 15 - ram[sound + volume_at * 2][3:0];
+      if volume != 0 {
+        let up: u32 = zext(ram[sound + chord_at * 2 + 1][3:0], 32);
+        let n: u32 = note + (ram[sound + 60][7] == 1 ? 0 - up : up);
+        let key: u32 = n[31] == 1 ? 0 : (n > 103 ? 103 : n);
+        let bend: u32 = sext(ram[sound + pitch_at * 2 + 1][7:4], 32);
+        let f: u32 = zext(TIC_NOTES[key], 32) + (ram[sound + 60][3] == 1 ? bend << 4 : bend) + pitch;
+        let r: u32 = TIC_REGISTERS + (c & 3) * 18;
+        let wave: u32 = TIC_WAVES + zext(ram[sound + wave_at * 2][7:4], 32) * 16;
+        ram[r] = f[7:0];
+        ram[r + 1] = cat(volume, f[11:8]);
+        for i: u32 in 0..16 { ram[r + 2 + i] = ram[wave + i]; }
+        ram[TIC_STEREO + (c & 3)] = cat(ram[sound + 61][5] == 1 ? 0 : ch_right[c], ram[sound + 61][4] == 1 ? 0 : ch_left[c]);
+      }
+    }
+  }
+
+  // ----- music ------------------------------------------------------------------------------------------------------
+
+  // TIC_MUSIC: the track, the frame of it, the row, each a byte in two's complement, and then in bit 0 whether the track repeats,
+  // in bits 2..1 what is played, and in bit 3 whether notes last from one frame to the next.
+  const STOPPED: u2 = 0;
+  const ONE_FRAME: u2 = 1;
+  const WHOLE: u2 = 2;
+  fn music_byte(i: u32) -> u32 { return sext(ram[TIC_MUSIC + i], 32); }
+  fn track_at(t: u32) -> u32 { return TIC_TRACKS + t * 51; }
+  fn tempo_of(track: u32) -> u32 { return music_tempo[31] == 1 ? sext(ram[track + 48], 32) + 150 : music_tempo; }
+  fn speed_of(track: u32) -> u32 { return music_speed[31] == 1 ? sext(ram[track + 50], 32) + 6 : music_speed; }
+  fn row_of(track: u32, ticks: u32) -> u32 {
+    let s: u32 = speed_of(track);
+    return s == 0 ? 0 : s32_div(s32_div(ticks * tempo_of(track) * 6, s), 900);
+  }
+  fn ticks_of(track: u32, row: u32) -> u32 {
+    let t: u32 = tempo_of(track);
+    return t == 0 ? 0 : s32_div(s32_div(row * speed_of(track) * 900, t), 6);
+  }
+  // The patterns that the channels play in a frame, 6 bits for each.
+  fn frame_patterns(track: u32, f: u32) -> u24 { return cat(ram[track + f * 3 + 2], ram[track + f * 3 + 1], ram[track + f * 3]); }
+
+  proc stop_music() {
+    ram[TIC_MUSIC] = 0xFF;
+    ram[TIC_MUSIC + 3] = cat(ram[TIC_MUSIC + 3][7:3], STOPPED, ram[TIC_MUSIC + 3][0]);
+    reset_channels(0);
+  }
+  proc start_music() {
+    let t: u32 = given[0];
+    stop_music();
+    ram[TIC_MUSIC] = t[7:0];
+    if t[31] == 0 {
+      for c: u32 in 0..4 { set_note(c, 0xFFFFFFFF, 0, 15, 15); }
+      ram[TIC_MUSIC + 1] = given[1][31] == 1 ? 0 : given[1][7:0];
+      ram[TIC_MUSIC + 2] = 0xFF;
+      ram[TIC_MUSIC + 3] = cat(ram[TIC_MUSIC + 3][7:4], given[4][0], WHOLE, given[3][0]);
+      music_tempo = given[5];
+      music_speed = given[6];
+      music_ticks = given[2][31] == 1 ? 0 : ticks_of(track_at(t), given[2]);
+    }
+  }
+
+  // A row of a pattern, 3 bytes: 3..0 a note from 4 on, or 1: silence; 7..4 and 11..8 the command's parameters, 14..12 the command, 15
+  // and 20..16 the sound, 23..21 the octave.
+  proc play_row(c: u32, row: u32) {
+    let a: u8 = ram[row];
+    let b: u8 = ram[row + 1];
+    let d: u8 = ram[row + 2];
+    let x: u4 = a[7:4];
+    let y: u4 = b[3:0];
+    let note: u4 = a[3:0];
+    if note != 0 {
+      slide_tick[c] = 0;
+      slide_note[c] = ch_note[c][7:0];
+    }
+    if note == 1 {
+      set_note(c, 0xFFFFFFFF, 0, ch_left[c], ch_right[c]);
+    } else if note >= 4 {
+      set_note(c, zext(cat(b[7], d[4:0]), 32), zext(note, 32) - 4 + zext(d[7:5], 32) * 12, ch_left[c], ch_right[c]);
+    }
+    match b[6:4] {
+      1 => { ch_left[c] = x; ch_right[c] = y; }
+      2 => { chord_tick[c] = 0; chord_1[c] = x; chord_2[c] = y; }
+      3 => { jump = 1; jump_frame = x; jump_beat = y; }
+      4 => { slide_duration[c] = zext(cat(x, y), 32); }
+      5 => { fine_pitch[c] = zext(cat(x, y), 32) - 128; }
+      6 => { vibrato_tick[c] = 0; vibrato_period[c] = x; vibrato_depth[c] = y; }
+      _ => { }
+    }
+  }
+  proc play_note(c: u32) {
+    if ch_index[c][31] == 0 {
+      let own: u32 = ch_note[c];
+      let turn: u32 = chord_tick[c] % (chord_2[c] == 0 ? 2 : 3);
+      let period: u32 = zext(vibrato_period[c], 32) << 1;
+      let depth: u32 = zext(vibrato_depth[c], 32);
+      let wave: u32 = period == 0 || depth == 0 ? 0 : sar(TIC_VIBRATO[((vibrato_tick[c] % period) * 32) / period] * depth, 16);
+      let slides: u1 = slide_tick[c] < slide_duration[c];
+      let to: u32 = zext(slide_note[c], 32);
+      let slide: u32 = slides == 1 ? s32_div((zext(TIC_NOTES[own], 32) - zext(TIC_NOTES[to], 32)) * slide_tick[c], slide_duration[c]) : 0;
+      play(c, slides == 1 ? to : own + (turn == 1 ? zext(chord_1[c], 32) : (turn == 2 ? zext(chord_2[c], 32) : 0)), wave + slide + fine_pitch[c]);
+    }
+    chord_tick[c] = chord_tick[c] + 1;
+    vibrato_tick[c] = vibrato_tick[c] + 1;
+    slide_tick[c] = slide_tick[c] + 1;
+    if delay_ticks[c] != 0 { delay_ticks[c] = delay_ticks[c] - 1; }
+  }
+  // The frame that is played has ended.
+  proc next_frame(track: u32) {
+    let repeats: u1 = ram[TIC_MUSIC + 3][0];
+    if ram[TIC_MUSIC + 3][3] == 0 { reset_channels(15); }
+    if ram[TIC_MUSIC + 3][2:1] == WHOLE {
+      let f: u32 = music_byte(1) + 1;
+      ram[TIC_MUSIC + 1] = f[7:0];
+      if sge(f, 16) == 1 || frame_patterns(track, f) == 0 {
+        if repeats == 1 { ram[TIC_MUSIC + 1] = 0; } else { stop_music(); }
+      }
+    } else if repeats == 0 {
+      stop_music();
+    }
+  }
+  proc play_music() {
+    if ram[TIC_MUSIC + 3][2:1] != STOPPED {
+      let track: u32 = track_at(music_byte(0));
+      var row: u32 = row_of(track, music_ticks);
+      if row != music_byte(2) && jump == 1 {
+        ram[TIC_MUSIC + 1] = zext(jump_frame, 8);
+        row = zext(jump_beat, 32) * 4;
+        music_ticks = ticks_of(track, row);
+        jump = 0;
+      }
+      if sge(row, 64 - zext(ram[track + 49], 32)) == 1 {
+        row = 0;
+        music_ticks = 0;
+        next_frame(track);
+      }
+      if ram[TIC_MUSIC + 3][2:1] != STOPPED {
+        if row != music_byte(2) {
+          ram[TIC_MUSIC + 2] = row[7:0];
+          for c: u32 in 0..4 {
+            let p: u32 = zext((frame_patterns(track, music_byte(1)) >> (c * 6))[5:0], 32);
+            if p != 0 {
+              let r: u32 = TIC_PATTERNS + (p - 1) * 192 + sext(row[7:0], 32) * 3;
+              let waits: u1 = ram[r + 1][6:4] == 7;
+              if waits == 1 {
+                delay_row[c] = r;
+                delay_ticks[c] = zext(cat(ram[r][7:4], ram[r + 1][3:0]), 32);
+              }
+              if delay_row[c] != 0 && delay_ticks[c] == 0 {
+                play_row(c, delay_row[c]);
+                delay_row[c] = 0;
+              } else if waits == 0 {
+                play_row(c, r);
+              }
+            }
+          }
+        }
+        for c: u32 in 0..4 { play_note(c); }
+        music_ticks = music_ticks + 1;
+      }
+    }
+  }
+
+  proc start_frame() {
+    for i: u32 in 0..72 { ram[TIC_REGISTERS + i] = 0; }
+    for i: u32 in 0..128 { ram[TIC_PCM + i] = 0; }
+    for i: u32 in 0..4 { ram[TIC_STEREO + i] = 0xFF; }
+    play_music();
+    for c: u32 in 4..8 { if ch_index[c][31] == 0 { play(c, ch_note[c], 0); } }
+  }
+
+  // ----- the sound --------------------------------------------------------------------------------------------------
+
+  // The registers as the game's last frame left them, twice: those that are played, and those that will be from the next frame of
+  // sound on.
+  mem voice: u8[512];         // 0-71 the channels, 72-75 their volumes, 128-255 the 128 values of a sound that is given whole
+  reg half: u1;               // the half that is played
+  reg newer: u1;              // the other is newer
+
+  // Times are in 735ths of a 2,088,960th of a second, of which a sample has 34816.
+  const SAMPLE: u32 = 34816;
+  mem v_rest: u32[4];         // how long the channel's value stays what it is,
+  mem v_period: u32[4];       // and how long each value does
+  mem v_phase: u32[4];        // which of the wave's 32 values it is; of noise, a shift register
+  mem v_noise: u2[4];         // 0: a wave, 2 and 3: noise
+  mem v_left: u32[4];
+  mem v_right: u32[4];
+  reg pcm_rest: u32;
+  reg pcm_at: u32;
+  reg pcm_value: u32;
+  reg mean_l: u32;            // of the last samples, in 512ths
+  reg mean_r: u32;
+  reg out_l: u32;
+  reg out_r: u32;
+
+  fn voice_at(i: u32) -> u8 { return voice[cat(half, i[7:0])]; }
+  proc change_voice() {
+    if newer == 1 {
+      half = !half;
+      newer = 0;
+    }
+    pcm_rest = 0;
+    pcm_at = 0;
+    for c: u32 in 0..4 {
+      let r: u32 = c * 18;
+      let f: u32 = zext(cat(voice_at(r + 1)[3:0], voice_at(r)), 32);
+      let first: u8 = voice_at(r + 2);
+      var flat: u1 = first == 0 || first == 0xFF;
+      for i: u32 in 0..16 { if voice_at(r + 2 + i) != first { flat = 0; } }
+      let p: u32 = f == 0 ? 4097 : 130560 / (flat == 1 ? f : f << 1);
+      v_period[c] = (p < 11 ? 10 : (p > 4096 ? 4096 : p - 1)) * 735;
+      v_noise[c] = cat(flat, first[0]);
+      if flat == 1 && v_phase[c] == 0 { v_phase[c] = 1; }
+    }
+  }
+  proc make_sample() {
+    var l: u32 = 0;
+    var r: u32 = 0;
+    for c: u32 in 0..4 {
+      var room: u32 = SAMPLE;
+      for i: u8 in 0..7 {
+        if room != 0 {
+          if v_rest[c] == 0 {
+            let volume: u32 = zext(voice_at(c * 18 + 1)[7:4], 32);
+            let sides: u8 = voice_at(72 + c);
+            let phase: u32 = v_phase[c];
+            let w: u8 = voice_at(c * 18 + 2 + zext(phase[4:1], 32));
+            let v: u32 = v_noise[c][1] == 1 ? (phase[0] == 1 ? 32767 : 0) : zext(phase[0] == 1 ? w[7:4] : w[3:0], 32) * 32767 / 15;
+            v_left[c] = v * zext(sides[3:0], 32) / 15 * volume / 75;
+            v_right[c] = v * zext(sides[7:4], 32) / 15 * volume / 75;
+            v_rest[c] = v_period[c];
+            v_phase[c] = v_noise[c][1] == 0 ? (phase + 1) & 31 : (phase >> 1) ^ (phase[0] == 0 ? 0 : (v_noise[c][0] == 1 ? 0x14 : 0x12000));
+          }
+          let t: u32 = v_rest[c] < room ? v_rest[c] : room;
+          l = l + v_left[c] * t;
+          r = r + v_right[c] * t;
+          v_rest[c] = v_rest[c] - t;
+          room = room - t;
+        }
+      }
+    }
+    var rest: u32 = SAMPLE;
+    for i: u8 in 0..2 {
+      if rest != 0 {
+        if pcm_rest == 0 {
+          pcm_value = zext(voice_at(128 + pcm_at), 32) * 32767 / 255 / 5;
+          pcm_at = (pcm_at + 1) & 127;
+          pcm_rest = 199920;
+        }
+        let t: u32 = pcm_rest < rest ? pcm_rest : rest;
+        l = l + pcm_value * t;
+        r = r + pcm_value * t;
+        pcm_rest = pcm_rest - t;
+        rest = rest - t;
+      }
+    }
+    let a: u32 = l / SAMPLE - sar(mean_l, 9);
+    let b: u32 = r / SAMPLE - sar(mean_r, 9);
+    mean_l = mean_l + a;
+    mean_r = mean_r + b;
+    out_l = a;
+    out_r = b;
+  }
+
+  comb {
+    left = out_l[15:0];
+    right = out_r[15:0];
+  }
+  tick {
+    if frame == 1 { change_voice(); }
+    if sample == 1 { make_sample(); }
+    if task != NOTHING {
+      match task {
+        START => { start_frame(); }
+        FINISH => {
+          for i: u32 in 0..76 { voice[cat(!half, i[7:0])] = ram[TIC_REGISTERS + i + (i >= 72 ? TIC_STEREO - TIC_REGISTERS - 72 : 0)]; }
+          for i: u32 in 0..128 { voice[cat(!half, 1'd1, i[6:0])] = ram[TIC_PCM + i]; }
+          newer = 1;
+        }
+        MUSIC => { start_music(); }
+        EFFECT => { set_channel(given[4] + 4, given[0], given[1] + given[2] * 12, given[3], given[5][3:0], given[6][3:0], given[7]); }
+        _ => {
+          for c: u32 in 0..8 {
+            set_channel(c, 0xFFFFFFFF, 0, 0xFFFFFFFF, 0, 0, 0);
+            ch_speed[c] = 0;
+          }
+          for i: u32 in 0..72 { ram[TIC_REGISTERS + i] = 0; }
+          for i: u32 in 0..128 { ram[TIC_PCM + i] = 0; }
+          stop_music();
+          music_ticks = 0;
+          music_tempo = 0;
+          music_speed = 0;
+        }
+      }
+      task = NOTHING;
+    }
+  }
+}
