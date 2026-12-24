@@ -1,0 +1,77 @@
+{
+  "machine": "cps1",
+  "name": "Capcom CP System",
+  "summary": "Capcom’s arcade board of 1988, on which Final Fight and Street Fighter II ran: a 68000, two custom chips that draw three scrolling layers of tiles, 256 sprites and two fields of stars, and a Z80 with FM music and sampled speech. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Ghouls ’n Ghosts",
+    "Strider",
+    "Dynasty Wars",
+    "Willow",
+    "U.N. Squadron",
+    "Final Fight",
+    "1941: Counter Attack",
+    "Mercs",
+    "Mega Twins",
+    "Magic Sword",
+    "Carrier Air Wing",
+    "Nemo",
+    "Street Fighter II: The World Warrior",
+    "Street Fighter II′: Champion Edition",
+    "Street Fighter II′ Turbo: Hyper Fighting",
+    "Varth: Operation Thunderstorm",
+    "Mega Man: The Power Battle"
+  ],
+  "parts": {
+    "cps1": {
+      "name": "CP System",
+      "about": "The 68000 with its RAM and program ROM, the CPS-A and CPS-B video chips with the video RAM, palettes and tile ROMs, and the Z80 with its RAM, FM chip and speech chip.",
+      "members": {
+        "cpu": "Processor (68000)",
+        "zcpu": "Sound processor (Z80)",
+        "ym": "FM music (YM2151)",
+        "adpcm": "Speech (MSM6295)",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring",
+        "maincpu": "Program ROM",
+        "gfx": "Tile and sprite ROM",
+        "audiocpu": "Sound program ROM",
+        "oki": "Speech ROM",
+        "mapper": "The B-board’s tile logic",
+        "custom": "The CPS-B’s model",
+        "ram": "Work memory",
+        "video_ram": "Video RAM",
+        "sound_ram": "Sound memory",
+        "a_regs": "CPS-A registers",
+        "b_regs": "CPS-B registers",
+        "sprites": "Sprite list",
+        "palette": "Palettes"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's cps1.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/cps1.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Paul Leaman",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's cps1_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/cps1_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Paul Leaman",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's cps1.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/cps1.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Paul Leaman",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

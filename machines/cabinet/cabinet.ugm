@@ -1,0 +1,37 @@
+// An arcade cabinet's wiring: the controls that a person holds, joined to 32 of the input bits of the board that the
+// cabinet houses. The board is the same in every cabinet it was sold for; which control closes which of its inputs, and
+// how the DIP switches stand, differ from game to game, so they are content: the memory `wiring`, a byte for each bit.
+// A board with more input bits has an instance for each 32 of them.
+//
+// - `p1` to `p4` are what the four players hold, 1 for each control held: bits 0 to 3 up, down, left and right, bits 4
+//   to 11 buttons 1 to 8, bit 12 start, bit 13 coin, bit 14 service (a coin of the operator's), bit 15 tilt.
+// - `switches` bit i is as wiring byte i says: bits 5..4 a player (0 the first), bits 3..0 that player's control; bit 6
+//   no control, and then the bit is 0; bit 7 the bit inverted. So 0x40 stands for an input that is always 0, 0xC0 for
+//   one that is always 1, and 0x8C for one that is 0 while player 1 holds start.
+component cabinet {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  out switches: u32;
+
+  mem wiring: u8[32];
+
+  fn held_by(k: u2) -> u16 {
+    return k == 0 ? p1 : k == 1 ? p2 : k == 2 ? p3 : p4;
+  }
+
+  fn wired() -> u32 {
+    var all: u32 = 0;
+    for i: u6 in 0..32 {
+      let w: u8 = wiring[i[4:0]];
+      let closed: u1 = w[6] == 0 && (held_by(w[5:4]) >> w[3:0])[0] == 1;
+      all = all | (zext(closed ^ w[7], 32) << i[4:0]);
+    }
+    return all;
+  }
+
+  comb {
+    switches = wired();
+  }
+}

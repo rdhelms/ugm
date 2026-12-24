@@ -20,6 +20,7 @@ import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
 import { labelsFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
 import { cArray, optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
+import { parseSets } from './sets.ts';
 import { readFile } from './fat.ts';
 import { isoFile } from './iso9660.ts';
 import { sha256 } from '../src/sha256.ts';
@@ -41,7 +42,7 @@ type Sources = { file: string; text: string }[];
 // The original content that a machine directory may hold: when its claims.json says the machine is original,
 // the files that its lenses.json names as the content of the root's storages (storage name -> file name).
 // Every other file of a machine directory besides its .ugm sources, claims.json, runs.json, lenses.json,
-// about.json, and setups.json is content that the repository must not hold (test/legal.test.ts).
+// about.json, setups.json, and sets.json is content that the repository must not hold (test/legal.test.ts).
 export function declaredContent(dir: string, sources: Sources): { root: string; files: Record<string, string> } | null {
   const claims = join(dir, 'claims.json');
   const lenses = join(dir, 'lenses.json');
@@ -152,7 +153,10 @@ export function setupsOf(dir: string): Setups | null {
     if (typeof f !== 'function') throw new Error(`${file}: ${module} has no function ${name}`);
     return f() as Uint8Array;
   };
-  const setups = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, make);
+  const setsFile = join(dir, 'sets.json');
+  const sets = existsSync(setsFile) ? parseSets(JSON.parse(readFileSync(setsFile, 'utf8')), setsFile) : null;
+  const setups = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, make, sets);
+  if (sets && sets.machine !== setups.machine) throw new Error(`${setsFile}: machine is "${sets.machine}", not the directory's name`);
   if (setups.machine !== dir.split(/[\\/]/).at(-1)) throw new Error(`${file}: machine is "${setups.machine}", not the directory's name`);
   return setups;
 }

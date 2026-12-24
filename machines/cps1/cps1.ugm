@@ -1,0 +1,479 @@
+// Capcom's CP System, the arcade board of Ghouls'n Ghosts, Final Fight and Street Fighter II: a 68000 (machines/m68000)
+// at 10 or 12 MHz, two custom video chips (CPS-A and CPS-B) that draw three scrolling layers of tiles, 256 sprites and
+// two fields of stars, and a Z80 (machines/z80) that plays a YM2151 (machines/ym2151) and an OKI MSM6295
+// (machines/okim6295).
+//
+// Derived from MAME's cps1.cpp, cps1_v.cpp and cps1.h (BSD-3-Clause, revision mame0270), its machine configurations
+// cps1_10MHz and cps1_12MHz with the memory maps main_map and sub_map; see about.json derivedFrom. The picture is
+// MAME's: MAME draws the whole picture at the start of the vertical blank from the video state then, and this board
+// draws each line from the video state at the start of that line, so the two agree for a program that changes the video
+// state only in the vertical blank.
+//
+// - Time: one tick is one cycle of the 68000's clock (CLOCK, in Hz). A line takes 64 microseconds, 512 pixels of 8 MHz,
+//   of which pixels 64 to 447 are shown; a frame is 262 lines, of which lines 16 to 239 are shown. The Z80 and the
+//   YM2151 have 3.579545 MHz, and the MSM6295 1 MHz: a cycle of theirs falls in the tick in which it is due.
+// - An access of the 68000 takes effect in the second tick in which AS is asserted. Byte addresses:
+//     000000-3FFFFF  the program, `maincpu`, the even byte of each word its high byte
+//     800000-800007  read: the 16 bits of IN1, a word
+//     800018, 1A, 1C, 1E  read: IN0, DSWA, DSWB, DSWC in bits 15..8; bits 7..0 are 1
+//     800100-80013F  written: the CPS-A's registers (below)
+//     8001x0-8001xF  the CPS-B's registers, 64 bytes, from 800140 or, where the B-board's logic has it so, from another place
+//     800180-800187  written: the byte that the Z80 reads at F008 (bits 7..0, or bits 15..8 of a write of these alone)
+//     800188-80018F  written: the byte that the Z80 reads at F00A (bits 7..0)
+//     900000-92FFFF  the video RAM
+//     FF0000-FFFFFF  the RAM
+//   Other reads give 0. Interrupt level 2, by its autovector, is raised at the start of the vertical blank and falls
+//   when the 68000 acknowledges it.
+// - The Z80's memory: 0000-7FFF the first 32 KiB of `audiocpu`; 8000-BFFF the 16 KiB of it from 10000, or from 14000
+//   when bit 0 of the byte written to F004 is 1; D000-D7FF RAM; F000 and F001 the YM2151, whose IRQ is INT; F002 the
+//   MSM6295; F006 written: bit 0 is the MSM6295's pin 7; F008 and F00A the 68000's two bytes. Other reads give 0.
+//
+// What differs from game to game besides ROMs is content too. The B-board's logic and the CPS-B's model, of which there
+// are many, are the storages `mapper` and `custom`, and the cabinet's wiring is `wiring` (machines/cabinet), whose 64
+// bits are IN0, DSWA, DSWB, DSWC (8 each), IN1 and IN2 (16 each), from bit 0 on.
+//   custom, a byte each, and FF for a register that the chip does not have; registers are named by their byte offsets:
+//     0 bits 7..0 of the CPS-B's address (8001xx)    1 the register that reads as the chip's number, 2 and 3 that number
+//     4, 5 the two factors, 6, 7 the low and high word of their product    8 the layer control
+//     9 to 12 the priority masks of tile groups 0 to 3    13 the palette control
+//     14 to 18 the bits of the layer control that enable the scroll layers 1, 2 and 3 and the stars 1 and 2
+//     19 the register that reads as IN2
+//   mapper: of each of the kinds 0 sprites, 1 to 3 the scroll layers and 4 the stars, 128 bytes: byte i says which 64
+//   KiB of `gfx` hold the tiles numbered 1024 i to 1024 i + 1023 of that kind, FF none (they are then transparent).
+//   There a tile's number counts 64 bytes: a tile of the scroll layer 1 is half of them, one of a sprite or the
+//   scroll layer 2 takes two numbers (number n of the program is 2n), and one of the scroll layer 3 eight.
+//
+// The picture. CPS-A registers, by byte offset, each base address times 256 within the video RAM:
+//   00 sprites   02, 04, 06 the scroll layers 1 to 3   08 the row scroll's table   0A the palettes
+//   0C, 0E x and y of the scroll layer 1   10, 12 of 2   14, 16 of 3   18, 1A of the stars 1   1C, 1E of the stars 2
+//   20 the first entry of the row scroll's table   22 bit 0 row scroll, 2 and 3 enable the scroll layers 2 and 3, 15 flip
+// - Tiles have 16 colours, of which 15 is transparent: 8 pixels are 4 bytes, the colour's bits 0 to 3, bit 7 the left pixel.
+// - Each scroll layer is 64 x 64 tiles of 8, 16 or 32 pixels, two words each: the tile's number (of layer 3, 14 bits), and
+//   its colours (bits 4..0), flips (5 horizontal, 6 vertical) and group (8..7). An odd column of the layer 1 shows the right half of its 64
+//   bytes. With the row scroll, each line of the layer 2 moves by its own entry of the table more.
+// - A sprite is four words: x, y, the number, and the attributes: colours and flips as a tile's, bits 11..8 and 15..12 how
+//   many more tiles of 16 x 16 it is wide and high, whose numbers go on by 1 across, within 16, and by 16 down. Attributes of FF00
+//   or more end the list. Earlier sprites are in front. The CPS-A copies the list at the start of the vertical blank, for the next picture.
+// - Order: bits 7..6, 9..8, 11..10 and 13..12 of the layer control are the layers from the back to the front, 0 the
+//   sprites. In the layer straight behind the sprites, the colours whose bits are 1 in the mask of a tile's group are
+//   in front of the sprites. Behind all are the two fields of stars, and behind them colour BFF.
+// - Palettes: 6 pages of 512 colours (sprites; the layers 1, 2 and 3; the stars 1; the stars 2), copied from the video
+//   RAM when the palettes' base is written, those pages whose bit of the palette control is 1; the pages before the first of these
+//   take no room there. A colour is 4 bits each of brightness, red, green and blue.
+//
+// The sound: each side of the YM2151 at 0.35, and the MSM6295 at 0.30, on one speaker. The MSM6295 has its own stream,
+// a value each 33 cycles, of which its samples take 4 or 5.
+//
+// TURNED = 1 is a cabinet whose monitor is turned a quarter turn counterclockwise (MAME's ROT270).
+//
+// At power-on the beam is just past the start of line 240, whose interrupt is not raised (MAME's start).
+//
+// Not described: the coin counters and locks (800030), the lamps, the dials of Forgotten Worlds, a fourth player's controls, the watchdog, and the
+// flipped stars' places, one pixel further right in MAME.
+component cps1(CLOCK: u32 = 10000000, TURNED: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+
+  const LINE: u32 = CLOCK / 15625;        // ticks of a line
+  const WIDTH: u32 = TURNED == 1 ? 224 : 384;
+  const HEIGHT: u32 = TURNED == 1 ? 384 : 224;
+  const GFX: u24 = 0x800000;
+  const SCROLL: u16[4] = [0, 0x20, 0x40, 0x60];
+
+  mem maincpu: u8[4194304];
+  mem gfx: u8[GFX];
+  mem audiocpu: u8[163840];     // of which the Z80 reaches the first 98304
+  mem oki: u8[262144];
+  mem mapper: u8[640];
+  mem custom: u8[32];
+  mem wiring: u8[64];
+
+  mem ram: u16[32768];
+  mem video_ram: u16[98304];
+  mem sound_ram: u8[2048];
+  mem a_regs: u16[32] = A_START;
+  mem b_regs: u16[32];
+  mem sprites: u16[1024];      // the CPS-A's copy
+  mem palette: u24[3072];
+  mem screen: u24[86016];
+
+  mem line_colour: u12[512];   // the line being drawn, by pixel
+  mem line_sprite: u10[512];   // bit 9 a sprite's pixel, bits 8..0 its colour
+  mem line_front: u1[512];     // the layer behind the sprites is in front of them here
+
+  const A_START: u16[32] = [0x9200, 0x9000, 0x9040, 0x9080, 0x9100, 0 ; 27];
+
+  inst cpu: m68000;
+  inst zcpu: z80;
+  inst ym: ym2151;
+  inst adpcm: okim6295(rom = oki);
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg along: u10 = 1;          // the tick of the line
+  reg line: u9 = 240;
+  reg frames: u32 = 0xFFFFFFFF;   // pictures begun, less 1
+  reg as_ticks: u2;            // ticks in which AS has been asserted, up to 2
+  reg irq: u1;
+  reg command: u8;
+  reg command2: u8;
+  reg z_due: u32;              // the parts of a cycle of the Z80's clock that have gone by, in cycles times CLOCK
+  reg oki_due: u32;
+  reg ym_cycle: u6 = 63;       // of its sample: the YM2151 makes one at once
+  reg oki_cycle: u6;
+  reg bank: u1;
+  reg pin7: u1 = 1;
+  reg oki_written: u1;
+
+  wire z_tick: u1;
+  wire oki_tick: u1;
+  wire oki_strobe: u1;
+  wire frame: u1;
+  wire ba: u24;
+  wire writes: u1;
+  wire word: u16;
+  wire b_here: u1;
+  wire fm: u16;
+  wire speech: u16;
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = screen, width = WIDTH, height = HEIGHT, frame = frame);
+  host audio fm(samples = 3579545, seconds = 64, strobe = ym.step, channels = [fm]);
+  host audio speech(samples = 1000000, seconds = 33, strobe = oki_strobe, channels = [speech]);
+  host media maincpu(memory = maincpu);
+  host media gfx(memory = gfx);
+  host media audiocpu(memory = audiocpu);
+  host media oki(memory = oki);
+  host media mapper(memory = mapper);
+  host media custom(memory = custom);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player3(input = p3, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+
+  // The CPS-B's register that byte k of `custom` names, or `absent` when the chip has none.
+  fn b_reg(k: u5, absent: u16) -> u16 {
+    let at: u8 = custom[k];
+    return at == 0xFF ? absent : b_regs[at[5:1]];
+  }
+
+  fn vram(at: u18) -> u16 {
+    return at < 0x18000 ? video_ram[at[16:0]] : 16'd0;
+  }
+
+  // The word address of the table whose base is register r, of which the bits above `within` count.
+  fn base(r: u5, within: u18) -> u18 {
+    return cat(a_regs[r][9:0], 8'd0)[17:0] >> 1 & ~within;
+  }
+
+  // Where in `gfx` tile number n (counting 64 bytes) of a kind is, bit 23 set when nowhere.
+  fn place(kind: u3, n: u17) -> u24 {
+    let block: u8 = mapper[cat(kind, n[16:10])[9:0]];
+    return cat(block, n[9:0], 6'd0);
+  }
+
+  // The 8 pixels from byte `at`: 4 bytes, the last the high bits of the colours.
+  fn eight(at: u24) -> u32 {
+    return at < GFX ? cat(gfx[at + 3], gfx[at + 2], gfx[at + 1], gfx[at]) : 32'hFFFFFFFF;
+  }
+
+  // The colour of pixel k (0 the left one) of eight.
+  fn pixel(e: u32, k: u3) -> u4 {
+    let s: u32 = e >> (7 - k);
+    return cat(s[24], s[16], s[8], s[0]);
+  }
+
+  // Draws line y of scroll layer k; with `mark`, notes its pixels in front of the sprites.
+  proc scroll(k: u2, y: u8, mark: u1) {
+    let small: u1 = k == 1;
+    let large: u1 = k == 3;
+    let moved: u16 = k == 2 && a_regs[17][0] == 1 ? vram(base(4, 18'h3FF) + zext((zext(y, 10) + a_regs[16][9:0]), 18)) : 16'd0;
+    let left: u11 = (a_regs[4 + 2 * zext(k, 5)] + moved + 64)[10:0];
+    let down: u11 = a_regs[5 + 2 * zext(k, 5)][10:0] + zext(y, 11);
+    let row: u6 = small == 1 ? down[8:3] : large == 1 ? down[10:5] : down[9:4];
+    let table: u18 = base(zext(k, 5), 18'h1FFF);
+    for g: u6 in 0..49 {
+      let px: u11 = cat(left[10:3], 3'd0) + zext(cat(g, 3'd0), 11);
+      let col: u6 = small == 1 ? px[8:3] : large == 1 ? px[10:5] : px[9:4];
+      let i: u12 = small == 1 ? cat(row[5], col, row[4:0]) : large == 1 ? cat(row[5:3], col, row[2:0]) : cat(row[5:4], col, row[3:0]);
+      let code: u16 = vram(table + zext(cat(i, 1'b0), 18));
+      let attr: u16 = vram(table + zext(cat(i, 1'b1), 18));
+      let n: u17 = small == 1 ? cat(1'b0, code) : large == 1 ? cat(code[13:0], 3'd0) : cat(code, 1'b0);
+      let part: u2 = small == 1 ? cat(1'b0, col[0]) : large == 1 ? (attr[5] == 1 ? ~px[4:3] : px[4:3]) : cat(1'b0, px[3] ^ attr[5]);
+      let in_tile: u5 = attr[6] == 1 ? ~down[4:0] : down[4:0];
+      let in_row: u11 = small == 1 ? cat(5'd0, in_tile[2:0], 3'd0) : large == 1 ? cat(2'd0, in_tile, 4'd0) : cat(4'd0, in_tile[3:0], 3'd0);
+      let e: u32 = eight(place(cat(1'b0, k), n) + zext(in_row, 24) + zext(cat(part, 2'd0), 24));
+      let front: u16 = mark == 1 ? b_reg(9 + zext(attr[8:7], 5), 16'd0) : 16'd0;
+      let at: u10 = 64 + zext(cat(g, 3'd0), 10) - zext(left[2:0], 10);
+      if e != 0xFFFFFFFF || front[15] == 1 {
+        for b: u4 in 0..8 {
+          let c: u4 = pixel(e, attr[5] == 1 ? ~b[2:0] : b[2:0]);
+          let x: u10 = at + zext(b, 10);
+          if c != 15 {
+            line_colour[x[8:0]] = cat(1'b0, k, attr[4:0], c);
+          }
+          if (front >> c)[0] == 1 {
+            line_front[x[8:0]] = 1;
+          }
+        }
+      }
+    }
+  }
+
+  // Finds the sprites' pixels of line y.
+  proc find_sprites(y: u8) {
+    for x: u10 in 0..512 {
+      line_sprite[x[8:0]] = 0;
+    }
+    var more: u1 = 1;
+    for s: u9 in 0..256 {
+      let attr: u16 = sprites[cat(s[7:0], 2'd3)];
+      if attr[15:8] == 0xFF {
+        more = 0;
+      } else if more == 1 {
+        let dy: u9 = zext(y, 9) - sprites[cat(s[7:0], 2'd1)][8:0];
+        if dy[8] == 0 && dy[7:4] <= attr[15:12] {
+          let block: u24 = place(3'd0, cat(sprites[cat(s[7:0], 2'd2)], 1'b0));
+          if block[23] == 0 {
+            let down: u4 = attr[6] == 1 ? attr[15:12] - dy[7:4] : dy[7:4];
+            let in_tile: u4 = attr[6] == 1 ? ~dy[3:0] : dy[3:0];
+            for h: u6 in 0..32 {
+              if h[4:1] <= attr[11:8] {
+                let across: u4 = attr[5] == 1 ? attr[11:8] - h[4:1] : h[4:1];
+                let tile: u24 = cat(block[23:11] + zext(down, 13), block[10:7] + across, 7'd0);
+                let e: u32 = eight(tile + zext(cat(in_tile, h[0] ^ attr[5], 2'd0), 24));
+                if e != 0xFFFFFFFF {
+                  let at: u9 = sprites[cat(s[7:0], 2'd0)][8:0] + zext(cat(h, 3'd0), 9);
+                  for b: u4 in 0..8 {
+                    let c: u4 = pixel(e, attr[5] == 1 ? ~b[2:0] : b[2:0]);
+                    let x: u9 = at + zext(b, 9);
+                    if c != 15 && line_sprite[x][9] == 0 {
+                      line_sprite[x] = cat(1'b1, attr[4:0], c);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Draws line y of a field of stars: its byte of each 8, its scroll's registers and its palettes.
+  proc stars(y: u8, byte: u3, x_reg: u5, colours: u12) {
+    let start: u24 = place(3'd4, 17'd0);
+    let row: u8 = y + a_regs[x_reg + 1][7:0];
+    for column: u5 in 0..16 {
+      let at: u24 = start + zext(cat(column[3:0], row, byte), 24);
+      let star: u8 = at < GFX ? gfx[at] : 8'h0F;
+      if star[4:0] != 15 {
+        let x: u9 = cat(column[3:0], star[4:0]) - a_regs[x_reg][8:0];
+        let time: u32 = frames >> 4;
+        let step: u32 = star[7] == 1 ? time % 15 : time % 16;
+        line_colour[x] = colours + zext(cat(star[7:5], step[3:0]), 12);
+      }
+    }
+  }
+
+  // Draws line y (16 to 239) of the picture.
+  proc draw(y: u8) {
+    let flip: u1 = a_regs[17][15];
+    let ly: u8 = flip == 1 ? ~y : y;
+    let control: u16 = b_reg(5'd8, 16'd0);
+    for x: u10 in 0..512 {
+      line_colour[x[8:0]] = 0xBFF;
+      line_front[x[8:0]] = 0;
+    }
+    if (control[7:0] & custom[17]) != 0 {
+      stars(ly, 3'd4, 5'd14, 12'hA00);
+    }
+    if (control[7:0] & custom[18]) != 0 {
+      stars(ly, 3'd0, 5'd12, 12'h800);
+    }
+    var drawn: u1 = 0;         // the sprites are
+    for place_in_order: u3 in 0..4 {
+      let layer: u2 = (control >> (6 + 2 * zext(place_in_order, 5)))[1:0];
+      let above: u2 = (control >> (8 + 2 * zext(place_in_order, 5)))[1:0];
+      if layer == 0 {
+        if drawn == 0 {
+          drawn = 1;
+          find_sprites(ly);
+          for x: u9 in 64..448 {
+            if line_sprite[x][9] == 1 && line_front[x] == 0 {
+              line_colour[x] = zext(line_sprite[x][8:0], 12);
+            }
+          }
+        }
+      } else if (control[7:0] & custom[13 + zext(layer, 5)]) != 0 && (layer == 1 || (a_regs[17] >> layer)[0] == 1) {
+        scroll(layer, ly, drawn == 0 && place_in_order < 3 && above == 0);
+      }
+    }
+    for x: u9 in 0..384 {
+      let colour: u24 = palette[line_colour[flip == 1 ? 447 - x : 64 + x]];
+      let down: u17 = zext(y - 16, 17);
+      screen[TURNED == 1 ? zext(383 - x, 17) * 224 + down : down * 384 + zext(x, 17)] = colour;
+    }
+  }
+
+  // A channel of 4 bits at a brightness of 4.
+  fn channel(level: u4, bright: u4) -> u8 {
+    return (zext(level, 16) * 17 * (15 + 2 * zext(bright, 16)) / 45)[7:0];
+  }
+
+  proc copy_palettes(from: u18, pages: u6) {
+    var at: u18 = from;
+    var begun: u1 = 0;
+    for page: u3 in 0..6 {
+      if (pages >> page)[0] == 1 {
+        begun = 1;
+        for i: u10 in 0..512 {
+          let c: u16 = vram(at + zext(i, 18));
+          palette[cat(page, i[8:0])] = cat(channel(c[11:8], c[15:12]), channel(c[7:4], c[15:12]), channel(c[3:0], c[15:12]));
+        }
+      }
+      if begun == 1 {
+        at = at + 512;
+      }
+    }
+  }
+
+  fn merged(old: u16) -> u16 {
+    return cat(cpu.uds == 1 ? cpu.data[15:8] : old[15:8], cpu.lds == 1 ? cpu.data[7:0] : old[7:0]);
+  }
+
+  comb {
+    frame = line == 240 && along == 0;
+
+    // The 68000's bus.
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    ba = cat(cpu.addr, 1'b0);
+    writes = cpu.as == 1 && as_ticks == 1 && iack == 0 && cpu.rw == 0;
+    b_here = ba[23:8] == 0x8001 && ba[7:6] == custom[0][7:6];
+    let r: u8 = zext(ba[5:0], 8);
+    let product: u32 = zext(b_reg(5'd4, 16'd0), 32) * zext(b_reg(5'd5, 16'd0), 32);
+    let from_b: u16 = r == custom[1] ? cat(custom[2], custom[3]) : r == custom[6] ? product[15:0] : r == custom[7] ? product[31:16]
+      : r == custom[19] ? panel_more.switches[31:16] : 16'hFFFF;
+    word = ba[23:22] == 0 ? cat(maincpu[cat(ba[21:1], 1'b0)], maincpu[cat(ba[21:1], 1'b1)])
+      : ba[23:16] == 0xFF ? ram[ba[15:1]]
+      : ba[23:20] == 9 ? (ba < 0x930000 ? video_ram[ba[17:1]] : 16'd0)
+      : ba[23:3] == 0x100000 ? panel_more.switches[15:0]
+      : ba[23:3] == 0x100003 ? cat((panel.switches >> zext(cat(ba[2:1], 3'd0), 6))[7:0], 8'hFF)
+      : b_here == 1 ? from_b : 16'd0;
+    cpu.din = word;
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.ipl = irq == 1 ? 3'd2 : 3'd0;
+
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = p3;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = p3;
+    panel_more.p4 = 0;
+
+    // The Z80's side.
+    let za: u16 = zcpu.addr;
+    z_tick = z_due + 3579545 >= CLOCK;
+    oki_tick = oki_due + 1000000 >= CLOCK;
+    oki_strobe = oki_tick == 1 && oki_cycle == 32;
+    zcpu.clock_enable = z_tick;
+    zcpu.reset = 0;
+    zcpu.int = ym.irq;
+    zcpu.nmi = 0;
+    zcpu.din = zcpu.iorq == 1 ? 8'h00
+      : za[15] == 0 ? audiocpu[zext(za, 17)]
+      : za[14] == 0 ? audiocpu[cat(2'b10, bank, za[13:0])]
+      : za[15:11] == 0x1A ? sound_ram[za[10:0]]
+      : za[15:1] == 0x7800 ? ym.dout
+      : za == 0xF002 ? adpcm.dout : za == 0xF008 ? command : za == 0xF00A ? command2 : 8'h00;
+    let z_writes: u1 = zcpu.mreq == 1 && zcpu.wr == 1;
+    ym.a0 = za[0];
+    ym.din = zcpu.data;
+    ym.wr = z_writes == 1 && za[15:1] == 0x7800;
+    ym.step = z_tick == 1 && ym_cycle == 63;
+    adpcm.clock = oki_tick;
+    adpcm.ss = pin7;
+    adpcm.din = zcpu.data;
+    adpcm.bank = 0;
+    adpcm.wr = z_writes == 1 && za == 0xF002 && oki_written == 0;
+    fm = ((sext(ym.left, 32) + sext(ym.right, 32)) * 22938)[31:16];
+    speech = (sext(adpcm.level, 32) * 19661)[27:12];   // 0.3 of 32768 for 2048
+  }
+
+  tick {
+    if along == 0 && line >= 16 && line < 240 {
+      draw(line[7:0]);
+    }
+    if cpu.as == 1 && cpu.fc == 7 {
+      irq = 0;
+    }
+    if frame == 1 {
+      irq = 1;
+      let list: u18 = base(5'd0, 18'h3FF);
+      for i: u11 in 0..1024 {
+        sprites[i[9:0]] = vram(list + zext(i, 18));
+      }
+    }
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+
+    if writes == 1 {
+      if ba[23:16] == 0xFF {
+        ram[ba[15:1]] = merged(ram[ba[15:1]]);
+      } else if ba[23:20] == 9 {
+        if ba < 0x930000 {
+          video_ram[ba[17:1]] = merged(video_ram[ba[17:1]]);
+        }
+      } else if b_here == 1 {
+        b_regs[ba[5:1]] = merged(b_regs[ba[5:1]]);
+      } else if ba[23:6] == 0x20004 {
+        let v: u16 = merged(a_regs[ba[5:1]]);
+        a_regs[ba[5:1]] = v;
+        if ba[5:1] == 5 {
+          copy_palettes(base(5'd5, 18'h1FF), b_reg(5'd13, 16'd0)[5:0]);
+        }
+      } else if ba[23:3] == 0x100030 {
+        command = cpu.lds == 1 ? cpu.data[7:0] : cpu.data[15:8];
+      } else if ba[23:3] == 0x100031 && cpu.lds == 1 {
+        command2 = cpu.data[7:0];
+      }
+    }
+
+    // The Z80's side.
+    let za: u16 = zcpu.addr;
+    let z_writes: u1 = zcpu.mreq == 1 && zcpu.wr == 1;
+    if z_writes == 1 {
+      if za[15:11] == 0x1A {
+        sound_ram[za[10:0]] = zcpu.data;
+      } else if za == 0xF004 {
+        bank = zcpu.data[0];
+      } else if za == 0xF006 {
+        pin7 = zcpu.data[0];
+      }
+    }
+    oki_written = z_writes;
+    z_due = z_tick == 1 ? z_due + 3579545 - CLOCK : z_due + 3579545;
+    oki_due = oki_tick == 1 ? oki_due + 1000000 - CLOCK : oki_due + 1000000;
+    if z_tick == 1 {
+      ym_cycle = ym_cycle + 1;
+    }
+    if oki_tick == 1 {
+      oki_cycle = oki_cycle == 32 ? 6'd0 : oki_cycle + 1;
+    }
+
+    if along == (LINE - 1)[9:0] {
+      along = 0;
+      if line == 15 {
+        frames = frames + 1;
+      }
+      line = line == 261 ? 9'd0 : line + 1;
+    } else {
+      along = along + 1;
+    }
+  }
+}

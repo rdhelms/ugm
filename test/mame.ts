@@ -97,11 +97,17 @@ export async function gatedClosure(starts: string[], revision = MAME_REVISION): 
   return out;
 }
 
-// A MAME that holds only the drivers of `source` (a path under src/mame), built once per revision; null when this host
-// cannot build it (no C++ compiler, or no SDL2 headers, which MAME's own interface needs).
-export function boardMame(source: string, revision = MAME_REVISION): string | null {
+// The sources (paths under src/mame) whose drivers the checks run. All are in one MAME, so that it is built once.
+export const BOARD_SOURCES = [
+  'capcom/1942', 'capcom/commando', 'capcom/cps1', 'capcom/gng', 'dataeast/dec0', 'galaxian/galaxian', 'irem/m72', 'midw8080/8080bw',
+  'namco/galaga', 'nintendo/dkong', 'nmk/nmk16', 'pacman/pacman', 'snk/snk68', 'toaplan/toaplan1',
+].map((x) => `src/mame/${x}.cpp`);
+
+// A MAME that holds only the drivers of BOARD_SOURCES, built once per revision; null when this host cannot build it (no
+// C++ compiler, or no SDL2 headers, which MAME's own interface needs).
+export function boardMame(revision = MAME_REVISION): string | null {
   if (spawnSync('c++', ['--version']).status !== 0 || spawnSync('sdl2-config', ['--version']).status !== 0) return null;
-  const name = posix.basename(source, '.cpp');
+  const name = 'boards';
   const dir = join(root, '.cache', 'mame-board', revision);
   const exe = join(dir, 'bin', name);
   if (existsSync(exe)) return exe;
@@ -116,7 +122,7 @@ export function boardMame(source: string, revision = MAME_REVISION): string | nu
   // body that cannot be valid, which the sol2 that MAME_REVISION holds has (-Wtemplate-body); earlier compilers ignore
   // the option that turns it off.
   const compilers = [...(process.env.CC ? [`OVERRIDE_CC=${process.env.CC}`] : []), ...(process.env.CXX ? [`OVERRIDE_CXX=${process.env.CXX}`] : [])];
-  execFileSync('make', [`-j${availableParallelism()}`, 'REGENIE=1', `SUBTARGET=${name}`, `SOURCES=${source}`, 'NOWERROR=1', 'USE_QTDEBUG=0',
+  execFileSync('make', [`-j${availableParallelism()}`, 'REGENIE=1', `SUBTARGET=${name}`, `SOURCES=${BOARD_SOURCES.join(',')}`, 'NOWERROR=1', 'USE_QTDEBUG=0',
     'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS_CXX=-Wno-template-body', ...compilers],
   { cwd: tree, stdio: ['ignore', 'ignore', 'inherit'] });
   mkdirSync(dirname(exe), { recursive: true });
@@ -124,14 +130,16 @@ export function boardMame(source: string, revision = MAME_REVISION): string | nu
   return exe;
 }
 
-// Runs a set of a board's MAME with the files of `roms` (by MAME's names for them) and a Lua script, with no picture,
+// Runs a set of a board's MAME with the files of `roms` (by MAME's names for them, or by the SHA-1 that MAME has for them) and a Lua script, with no picture,
 // sound or input of this host's, as fast as it runs; gives what the program wrote to standard output. MAME runs a set
-// whose files differ from the set's own, saying so: the files are UGM's own programs.
+// whose files differ from the set's own, saying so: the files are UGM's own programs. A file of the set that `roms` does
+// not name, such as the contents of a logic chip, which MAME asks for and does not use, is 0s.
 export function runBoardMame(exe: string, set: string, roms: Record<string, Uint8Array>, lua: string, args: string[] = []): string {
   const work = join(root, '.cache', 'mame-run', `${process.pid}-${set}`);
   rmSync(work, { recursive: true, force: true });
   mkdirSync(join(work, 'roms', set), { recursive: true });
-  for (const [name, bytes] of Object.entries(roms)) writeFileSync(join(work, 'roms', set, name), bytes);
+  const all = [...execFileSync(exe, ['-listxml', set], { maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore'] }).toString('latin1').matchAll(/<rom name="([^"]*)"[^>]* size="(\d+)"(?:[^>]* sha1="(\w+)")?/g)];
+  for (const [, name, size, sha1] of all) writeFileSync(join(work, 'roms', set, name), roms[sha1] ?? roms[name] ?? new Uint8Array(Number(size)));
   writeFileSync(join(work, 'run.lua'), lua);
   try {
     return execFileSync(exe, [set, '-rompath', join(work, 'roms'), '-video', 'none', '-sound', 'none', '-nothrottle', '-skip_gameinfo',
@@ -159,15 +167,14 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'sour
 // frame k (counted from 0, at the end of frame k - 1, from the callback MAME makes once it has drawn a frame), every
 // field of input port P that is not a DIP switch or a setting takes the value of its bits in inputs[P][k] (1 pressed);
 // `dips` sets fields of DIP switches and settings, by their port and mask, before the first frame. Gives each frame's
-// pixels as MAME's screen holds them (unrotated, 4 bytes a pixel: B, G, R, A), the bytes of `memory` (the program
-// space of the CPU `cpu`, from `from` to `to` inclusive) read after the last frame, and the sound that MAME writes at
+// pixels as the monitor shows them (turned as the set's monitor is, 3 bytes a pixel: red, green, blue), the bytes of each of
+// `memory` (in the program space of a CPU, from `from` to `to` inclusive) read after the last frame, and the sound that MAME writes at
 // `rate` samples a second (16-bit, left channel, as MAME scales it; MAME_REVISION writes the last sample before its
 // first sound update, at 1/50 s, twice, and the copy is left out here). Frame k starts at k frames' time, as MAME's screen
-// counts it: MAME calls back at the end of each frame, and its screen then gives the picture of the frame before (at
-// the end of frame 0 it gives none drawn), so the pictures are those of the callbacks after frames 1 to `frames`, the
-// inputs for frame k are set at the callback at the end of frame k - 1, and the memory is read at the start of frame
-// `frames`.
-export type BoardRun = { frames: number; inputs: Record<string, number[]>; dips?: { port: string; mask: number; value: number }[]; cpu: string; memory: [number, number]; screen: string; rate: number };
+// counts it. MAME calls back at the end of each frame, once it has drawn it: the picture is then that of its view for
+// snapshots (that of its screen's own bitmap is the frame before in the colours of this one), the inputs for frame k are
+// set at the end of frame k - 1, and the memory is read at the start of frame `frames`.
+export type BoardRun = { frames: number; inputs: Record<string, number[]>; dips?: { port: string; mask: number; value: number }[]; memory: { cpu: string; from: number; to: number }[]; rate: number };
 export type BoardResult = { pictures: Uint8Array[]; memory: Uint8Array; sound: Int16Array };
 
 export function recordBoard(exe: string, set: string, roms: Record<string, Uint8Array>, run: BoardRun): BoardResult {
@@ -181,8 +188,8 @@ local frames = 0
 local pics = io.open(${JSON.stringify(join(out, 'pictures.bin'))}, "wb")
 local function apply(k)
   for tag, values in pairs(inputs) do
-    local port = manager.machine.ioport.ports[tag]
-    for _, field in pairs(port.fields) do
+    local port = manager.machine.ioport.ports[tag] -- nil: a port that this set does not have
+    for _, field in pairs(port and port.fields or {}) do
       if field.type_class ~= "dipswitch" and field.type_class ~= "config" then
         field:set_value(((values[k + 1] or 0) & field.mask) ~= 0 and 1 or 0)
       end
@@ -198,17 +205,13 @@ emu.register_start(function()
   apply(0)
 end)
 emu.register_frame_done(function()
-  -- callback n comes at the end of frame n, when MAME's screen gives the picture of frame n - 1
-  if frames >= 1 and frames <= ${run.frames} then
-    local px = manager.machine.screens[${JSON.stringify(run.screen)}]:pixels()
-    pics:write(px)
-  end
+  if frames < ${run.frames} then pics:write(manager.machine.video:snapshot_pixels()) end
   if frames == ${run.frames} then pics:close() end
   if frames == ${run.frames} - 1 then
-    local space = manager.machine.devices[${JSON.stringify(run.cpu)}].spaces["program"]
     local mem = io.open(${JSON.stringify(join(out, 'memory.bin'))}, "wb")
-    for a = ${run.memory[0]}, ${run.memory[1]} do mem:write(string.char(space:read_u8(a))) end
-    mem:close()
+${run.memory.map((m) => `    local space = manager.machine.devices[${JSON.stringify(m.cpu)}].spaces["program"]
+    for a = ${m.from}, ${m.to} do mem:write(string.char(space:read_u8(a))) end
+`).join('')}    mem:close()
   end
   if frames == ${run.frames} + 2 then manager.machine:exit() end
   frames = frames + 1
@@ -216,7 +219,7 @@ emu.register_frame_done(function()
 end)
 `;
   try {
-    runBoardMame(exe, set, roms, lua, ['-samplerate', String(run.rate), '-wavwrite', join(out, 'sound.wav')]);
+    runBoardMame(exe, set, roms, lua, ['-samplerate', String(run.rate), '-wavwrite', join(out, 'sound.wav'), '-snapview', 'native', '-snapsize', 'auto', '-nosnapbilinear']);
     const pictures = readFileSync(join(out, 'pictures.bin'));
     const size = pictures.length / run.frames;
     const wav = readFileSync(join(out, 'sound.wav'));
@@ -226,7 +229,11 @@ end)
     const twice = Math.floor(run.rate / 50);
     const sound = Int16Array.from(written.length > twice ? [...written.slice(0, twice), ...written.slice(twice + 1)] : written);
     return {
-      pictures: Array.from({ length: run.frames }, (_, k) => new Uint8Array(pictures.subarray(k * size, (k + 1) * size))),
+      pictures: Array.from({ length: run.frames }, (_, k) => {
+        const rgb = new Uint8Array((size / 4) * 3); // from B, G, R, A
+        for (let i = k * size, j = 0; j < rgb.length; i += 4, j += 3) { rgb[j] = pictures[i + 2]; rgb[j + 1] = pictures[i + 1]; rgb[j + 2] = pictures[i]; }
+        return rgb;
+      }),
       memory: new Uint8Array(readFileSync(join(out, 'memory.bin'))),
       sound,
     };
