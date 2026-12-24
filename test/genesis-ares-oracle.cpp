@@ -1,5 +1,5 @@
 // The whole Mega Drive of ares (https://github.com/ares-emulator/ares, ISC), built headless, for the runs of
-// checks/genesis-ares.ts and checks/sega-cd-ares.ts and the games of checks/genesis-homebrew.ts. The tests fetch ares's sources at the check's revision
+// checks/genesis-ares.ts, checks/sega-cd-ares.ts and checks/sega-32x-ares.ts and the games of checks/genesis-homebrew.ts. The tests fetch ares's sources at the check's revision
 // (never stored here), compile them with this file, and run it.
 //
 // Arguments: the cartridge's ROM, the number of frames, then any number of name=value: `region` for ares's name of the
@@ -15,6 +15,10 @@
 // second processor's RAM, the memory that is handed over, the battery's RAM, the RAM of the LC8951 and of the RF5C164, the
 // subcode, the 68000's RAM and the video memory, and then `heard` samples of the RF5C164's sound and of the disc's, each from
 // the first that is not 0 on.
+//
+// `vectors`, `master` and `slave` are files with the three start-up ROMs of a 32X: the cartridge then stands in one, and after
+// the last frame the driver writes the last picture, the 68000's RAM, and the 32X's RAM, frame buffers, colours and eight
+// words of communication.
 //
 // The console is ares's Mega Drive without its TMSS, and with every memory 0 at power-on, as machines/genesis starts it.
 // A picture is ares's own, before its front end stretches it: two bytes for its columns and two for its rows (low byte
@@ -134,7 +138,7 @@ int main(int argc, char** argv) {
   host.gamePak->setAttribute("bootable", true);
   host.gamePak->append("program.rom", std::span<const u8>(rom.data(), rom.size()));
   std::string region = "NTSC-U", device = "Control Pad", memory, disc;
-  std::vector<u8> startRom;
+  std::vector<u8> startRom, starts[3];
   u32 size = 0, heard = 0;
   std::vector<std::pair<std::string, std::string>> attributes;
   std::vector<u8> scripted;
@@ -148,6 +152,9 @@ int main(int argc, char** argv) {
     else if(name == "pad2") host.pads[1] = atoi(value.c_str());
     else if(name == "start_rom") startRom = bytesOf(value.c_str());
     else if(name == "disc") disc = value;
+    else if(name == "vectors") starts[0] = bytesOf(value.c_str());
+    else if(name == "master") starts[1] = bytesOf(value.c_str());
+    else if(name == "slave") starts[2] = bytesOf(value.c_str());
     else if(name == "heard") heard = atoi(value.c_str());
     else if(name == "pad") scripted = bytesOf(value.c_str());
     else if(name == "ram" || name == "eeprom") memory = "save." + name, size = atoi(value.c_str());
@@ -170,8 +177,14 @@ int main(int argc, char** argv) {
     std::copy(formatted, formatted + 64, kept.end() - 64);
     host.systemPak->append("backup.ram", std::span<const u8>(kept.data(), kept.size()));
   }
+  bool mars = starts[0].size();
+  if(mars) {
+    const char* names[3] = {"vector.rom", "sh2.boot.mrom", "sh2.boot.srom"};
+    for(u32 k = 0; k < 3; k++) host.systemPak->append(names[k], std::span<const u8>(starts[k].data(), starts[k].size()));
+    host.gamePak->setAttribute("mega32x", true);
+  }
   MD::option("TMSS", "false");
-  if(!MD::load(host.root, string{"[Sega] Mega ", cd ? "CD" : "Drive", " (", region.c_str(), ")"})) { fprintf(stderr, "ares did not load its console\n"); return 1; }
+  if(!MD::load(host.root, string{"[Sega] Mega ", cd ? "CD" : mars ? "32X" : "Drive", " (", region.c_str(), ")"})) { fprintf(stderr, "ares did not load its console\n"); return 1; }
   if(cd) {
     host.discPak = std::make_shared<vfs::directory>();
     auto image = vfs::cdrom::open(string{disc.c_str()});
@@ -216,6 +229,14 @@ int main(int argc, char** argv) {
     for(u32 a = 0; a < 32768; a++) half(MD::cpu.ram[a]);
     for(u32 a = 0; a < 32768; a++) half(MD::vdp.vram.memory[a]);
     for(auto& sound : host.sounds) { sound.resize(4 * heard); out.insert(out.end(), sound.begin(), sound.end()); }
+  } else if(mars) {
+    auto& m32x = MD::m32x;
+    out = host.shown;
+    for(u32 a = 0; a < 32768; a++) half(MD::cpu.ram[a]);
+    for(u32 a = 0; a < 0x20000; a++) half(m32x.sdram[a]);
+    for(u32 a = 0; a < 0x20000; a++) half(m32x.vdp.dram[a]);
+    for(u32 a = 0; a < 256; a++) half(m32x.vdp.cram[a]);
+    for(u32 a = 0; a < 8; a++) half(m32x.communication[a]);
   } else if(scripted.empty()) {
     out = host.shown;
     for(u32 a = 0; a < 32768; a++) half(MD::cpu.ram[a]);

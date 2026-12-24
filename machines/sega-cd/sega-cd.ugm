@@ -11,7 +11,7 @@ component sega_cd(PAL: u1 = 0, JAPAN: u1 = 0) {
   const OF: u24 = PAL == 1 ? 2734375 : 3500000;
 
   wire runs: u1;
-  inst board: genesis_board(PAL = PAL, JAPAN = JAPAN, UNIT = 1) clock runs;
+  inst board: genesis_board(PAL = PAL, JAPAN = JAPAN, MEGA_CD = 1) clock runs;
   inst unit: sega_cd_unit;
   reg beats: u24;
   reg beat: u1;
@@ -54,6 +54,8 @@ component sega_cd(PAL: u1 = 0, JAPAN: u1 = 0) {
     unit.transfers = board.bus_transfers;
     board.unit_there = unit.there;
     board.unit_dout = unit.dout;
+    board.unit_holds = 0;
+    board.cart_at = board.bus_at;
   }
 
   tick {
