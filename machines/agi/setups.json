@@ -1,0 +1,47 @@
+{
+  "machine": "agi",
+  "files": {},
+  "setups": [
+    {
+      "name": "A game",
+      "about": "An adventure game that Sierra published for the IBM PC from 1984 to 1989, or one that others made with AGI since: the folder with its files, such as LOGDIR and VOL.0. UGM's own description of Sierra's interpreter runs it. The texts of most games need the file AGIDATA.OVL, which Sierra put in the same folder.",
+      "roots": [
+        "agi_game"
+      ],
+      "parameters": {
+        "VOICES": {
+          "label": "Sound",
+          "choices": [
+            [
+              "Three voices and noise, as on the PCjr and the Tandy 1000",
+              1
+            ],
+            [
+              "One voice, as on the IBM PC",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "disk": {
+          "folder": "the game's folder",
+          "known_by": [
+            {
+              "named": [
+                "VOL.0",
+                "*VOL.0"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "1234"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

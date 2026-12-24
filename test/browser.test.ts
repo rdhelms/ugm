@@ -1718,7 +1718,6 @@ describe('making in the browser', () => {
     assert.deepEqual(await names(), ['machines/square/main.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
     await page.waitForSelector('#check[data-state="ok"]');
     // The renamed file is kept: a later visit opens the work with it.
-    await page.waitForTimeout(500);
     await page.reload();
     await ready(page);
     assert.deepEqual(await names(), ['machines/square/main.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
@@ -2088,7 +2087,6 @@ describe('making a new game in the browser', () => {
     await page.waitForFunction((was) => Array.from((document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement).getContext('2d')!.getImageData(0, 0, 160, 8).data).join() !== was, before);
     // Kept with the game: opened again, the field and the screen show the new name.
     const renamed = await title();
-    await page.waitForTimeout(500);
     await page.reload();
     await ready(page);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
@@ -2109,7 +2107,6 @@ describe('making a new game in the browser', () => {
     const jump = page.locator('#lens-editor label:has(.lens-name:text-is("jump starts at")) select');
     assert.equal(await jump.inputValue(), 'C4');
     await jump.selectOption('A4');
-    await page.waitForTimeout(500);
     await page.reload();
     await ready(page);
     await page.selectOption('#lens', 'sounds');
@@ -2192,7 +2189,6 @@ describe('making a new game in the browser', () => {
     await standing.locator('.lens-brush[data-value="42"]').click();
     assert.match((await standing.locator('summary').textContent())!, /42/);
     // Opened again, the game has them all.
-    await page.waitForTimeout(500);
     await page.reload();
     await ready(page);
     await page.selectOption('#lens', 'levels');
@@ -2242,7 +2238,6 @@ describe('making a new game in the browser', () => {
     await page.keyboard.press('Control+z');
     await shows(sky);
     // What is left after the undo is what the game keeps: opened again, it shows the sky.
-    await page.waitForTimeout(500);
     await page.reload();
     await ready(page);
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);

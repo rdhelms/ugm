@@ -22,7 +22,9 @@ function open(): Promise<IDBDatabase> {
 async function request<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest): Promise<T> {
   const d = await open();
   return new Promise((resolve, reject) => {
-    const r = f(d.transaction(STORE, mode).objectStore(STORE));
+    const t = d.transaction(STORE, mode);
+    const r = f(t.objectStore(STORE));
+    t.commit(); // it is one request, which is kept even when the page is left before its answer
     r.onsuccess = () => resolve(r.result as T);
     r.onerror = () => reject(r.error);
   });

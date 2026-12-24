@@ -2020,8 +2020,21 @@ function saveWork(): void {
   const w = work;
   w.updated = Date.now();
   if (saveTimer !== null) clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => void store.put(keyOf.work(w.id), w), 250);
+  saveTimer = setTimeout(putWork, 250);
+  unsaved = w;
 }
+// Changes are kept a moment after the last of them, or at once when the person leaves or hides the page before that.
+let unsaved: Work | null = null;
+function putWork(): void {
+  if (saveTimer !== null) clearTimeout(saveTimer);
+  saveTimer = null;
+  if (unsaved) void store.put(keyOf.work(unsaved.id), unsaved);
+  unsaved = null;
+}
+addEventListener('pagehide', putWork);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) putWork();
+});
 
 // Elaborates the sources as they are now, a moment after the person stops typing.
 function checkSoon(): void {
@@ -2320,6 +2333,8 @@ el('work-delete').onclick = async () => {
     }, 4000);
     return;
   }
+  if (saveTimer !== null) clearTimeout(saveTimer);
+  unsaved = null;
   await store.remove(keyOf.work(work.id));
   location.href = location.pathname;
 };

@@ -1,0 +1,349 @@
+{
+  "machine": "agi",
+  "root": "agi_game",
+  "content": {},
+  "lenses": [
+    {
+      "name": "The interpreter's variables",
+      "target": {
+        "memory": "a.vars"
+      },
+      "at": 0,
+      "view": {
+        "record": [
+          {
+            "name": "Room",
+            "at": 0,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Room before",
+            "at": 8,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Edge that ego touches",
+            "at": 16,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Score",
+            "at": 24,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Object at an edge",
+            "at": 32,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Edge that it touches",
+            "at": 40,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Ego's direction",
+            "at": 48,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Highest score",
+            "at": 56,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Free memory",
+            "at": 64,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Unknown word",
+            "at": 72,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Delay between cycles",
+            "at": 80,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Seconds",
+            "at": 88,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Minutes",
+            "at": 96,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Hours",
+            "at": 104,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Days",
+            "at": 112,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Joystick's sensitivity",
+            "at": 120,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Ego's view",
+            "at": 128,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Error",
+            "at": 136,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Error's detail",
+            "at": 144,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Key pressed",
+            "at": 152,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Computer",
+            "at": 160,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Time that a window stays open",
+            "at": 168,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Sound device",
+            "at": 176,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Volume",
+            "at": 184,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Longest input line",
+            "at": 192,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Thing chosen",
+            "at": 200,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "Screen",
+            "at": 208,
+            "of": {
+              "uint": 8
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "All variables",
+      "target": {
+        "memory": "a.vars"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 8,
+        "start": 0,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "Flags",
+      "target": {
+        "memory": "a.flags"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 8,
+        "start": 0,
+        "of": {
+          "uint": 1
+        }
+      }
+    },
+    {
+      "name": "Strings",
+      "target": {
+        "memory": "a.strs"
+      },
+      "at": 0,
+      "view": {
+        "array": 24,
+        "stride": 320,
+        "of": {
+          "text": 40
+        }
+      }
+    },
+    {
+      "name": "Where each thing is (255: carried)",
+      "target": {
+        "memory": "a.i_room"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 8,
+        "start": 0,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "Objects' columns",
+      "target": {
+        "memory": "a.o_x"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 8,
+        "start": 0,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "Objects' rows",
+      "target": {
+        "memory": "a.o_y"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 8,
+        "start": 0,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "Objects' views",
+      "target": {
+        "memory": "a.o_view"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 8,
+        "start": 0,
+        "of": {
+          "uint": 8
+        }
+      }
+    },
+    {
+      "name": "The picture",
+      "target": {
+        "memory": "a.vis"
+      },
+      "at": 0,
+      "view": {
+        "array": 168,
+        "stride": 1280,
+        "of": {
+          "array": 160,
+          "stride": 8,
+          "start": 0,
+          "of": {
+            "uint": 4
+          }
+        }
+      }
+    },
+    {
+      "name": "The picture's priorities",
+      "target": {
+        "memory": "a.pri"
+      },
+      "at": 0,
+      "view": {
+        "array": 168,
+        "stride": 1280,
+        "of": {
+          "array": 160,
+          "stride": 8,
+          "start": 0,
+          "of": {
+            "uint": 4
+          }
+        }
+      }
+    }
+  ]
+}
