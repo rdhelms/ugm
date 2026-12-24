@@ -328,7 +328,8 @@ export function canonical(d: I.Design): unknown {
   });
   const sg = (i: number): number => sigMap.get(i)!;
   const sn = (i: number | null): number | null => (i === null ? null : sg(i));
-  const st = (m: I.Storage): I.Storage => ({ ...m, mem: memMap.get(m.mem)!, length: m.length === null ? null : regMap.get(m.length)!, part: m.part && { at: sg(m.part.at), fetch: sg(m.part.fetch) } });
+  // (A medium that the machine does not read in parts has the form that it had before one could.)
+  const st = ({ part, ...m }: I.Storage) => ({ ...m, mem: memMap.get(m.mem)!, length: m.length === null ? null : regMap.get(m.length)!, ...(part ? { part: { at: sg(part.at), fetch: sg(part.fetch) } } : {}) });
   const routine = (r: { name: string; params: number[]; locals: number[]; body: I.Stmt[] }, isFn: boolean) => {
     const used = routineLocals(r, u, isFn);
     const loc = renumber(r.locals.length + (isFn ? 1 : 0), (i) => used.has(i), () => "");
