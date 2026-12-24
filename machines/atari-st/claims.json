@@ -4,7 +4,7 @@
   "claims": [
     {
       "id": "same-bus-errors",
-      "subject": "atari-st",
+      "subject": "atari_st",
       "statement": "Hatari's programs buserr_b.tos and buserr_w.tos read every address from FF8000 to FFFFFF as a byte and as a word, and write the list of the addresses whose access ends with a bus error. On UGM's Atari ST both lists are, byte for byte, the ones that Hatari's repository holds for an Atari 1040 STF with Ricoh's chipset. The computer starts with the ROM EmuTOS 1.4 for the United Kingdom (etos192uk.img).",
       "evidence": "corpus",
       "source": {
@@ -26,7 +26,7 @@
     },
     {
       "id": "hatari-tests-pass",
-      "subject": "atari-st",
+      "subject": "atari_st",
       "statement": "Four of Hatari's test programs give the result that Hatari's repository holds for them on UGM's Atari ST: cyccheck (the cycles of 16 groups of instructions, as a file), flixfull (a picture that opens the borders, pixel for pixel in the part of it that UGM and Hatari share), mfp_ser (the text that the MC68901 sends) and midi_ser (the text that the MIDI port's MC6850 sends). The computer starts with the ROM EmuTOS 1.4 for the United Kingdom (etos192uk.img).",
       "evidence": "corpus",
       "source": {
@@ -48,7 +48,7 @@
     },
     {
       "id": "matches-hatari",
-      "subject": "atari-st",
+      "subject": "atari_st",
       "statement": "Three pictures of UGM's Atari ST are those of the emulator Hatari, by the 3 bits of red, green and blue that the ST has: EmuTOS's desktop on the colour monitor and on the monochrome monitor, and UGM's own disk (checks/atari-st-raster.ts), compared in 5 consecutive pictures, which writes a colour after each of many accesses to the RAM, the devices and the ROM and after interrupts, so that a wait that is longer or shorter by 4 cycles moves the colour. On the colour monitor, the 832 x 273 pixels that UGM and Hatari both show are compared.",
       "evidence": "corpus",
       "source": {
@@ -71,7 +71,7 @@
     },
     {
       "id": "fast-tiers-agree",
-      "subject": "atari-st",
+      "subject": "atari_st",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), atari-st runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atari-st uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atari-st).",
       "evidence": "corpus",
       "source": {
