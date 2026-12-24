@@ -2453,20 +2453,26 @@ el('work-name').onchange = () => {
 };
 el('work-run').onclick = () => runWork();
 // The file that the name in the new-file field names, beside the file shown when it names no directory; or null,
-// after saying why, when it is no name a file of the work may have or the work has a file of that name already.
+// after saying why, when it is no name a file of the work may have or the work has a file of that name already. What it
+// says stays until the name is changed, whatever the work's own check then says of its sources.
 function newFileName(w: Work): string | null {
+  const refuse = (why: string): null => {
+    el('file-refused').textContent = why;
+    el('file-refused').hidden = why === '';
+    return null;
+  };
+  refuse('');
   const name = el<HTMLInputElement>('file-new').value.trim();
   const file = name.includes('/') ? name : dirOf(w.files[workFile].file) + name;
   if (!/^[A-Za-z0-9._/-]+$/.test(name) || !(file.endsWith('.ugm') || isLensFile({ file, text: '' }))) {
-    showCheck({ error: 'A file needs a name that ends in .ugm, or the name lenses.json, made of letters, digits, ".", "_", "-" and "/".', at: null, ok: '' });
-    return null;
+    return refuse('A file needs a name that ends in .ugm, or the name lenses.json, made of letters, digits, ".", "_", "-" and "/".');
   }
   if (w.files.some((f) => f.file === file)) {
-    showCheck({ error: `There is already a file ${file}.`, at: null, ok: '' });
-    return null;
+    return refuse(`There is already a file ${file}.`);
   }
   return file;
 }
+el('file-new').oninput = () => { el('file-refused').hidden = true; };
 el('file-add').onclick = () => {
   const w = work;
   if (!w) return;

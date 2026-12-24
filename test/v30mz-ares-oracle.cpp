@@ -75,7 +75,9 @@ int main(int argc, char** argv) {
     p.base = word();
     u32 length = word();
     for(u32 k = 0; k < length; k++) p.memory[p.PS * 16 + u16(p.PC + k)] = word();
-    p.flush();
+    p.PF.flush();
+    p.PFP = p.PC;
+    p.PFW = 0;
     try {
       while(true) {
         if(p.state.poll) for(int line = 7; line >= 0; line--) {

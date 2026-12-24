@@ -9,12 +9,14 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ARES_REVISION, ARES_SAW, BASE, CLOCKS, OPCODES, bytes, cases, digest, memory, type Moved } from '../checks/v30mz-ares.ts';
 import { aresFolder, aresOracle, type AresConsole } from './ares.ts';
+import { V30MZ_CHANGES } from './v30mz-ares-changes.ts';
 
 export const V30MZ: AresConsole = {
   name: 'v30mz',
   revision: ARES_REVISION,
   folders: ['ares/component/processor/v30mz'],
   units: ['ares/component/processor/v30mz/v30mz.cpp', 'thirdparty/sljitAllocator.cpp'],
+  changes: V30MZ_CHANGES,
   apart: false,
   resource: '',
 };

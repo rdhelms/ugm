@@ -1895,8 +1895,9 @@ describe('making in the browser', () => {
     await page.selectOption('#work-file', '0');
     await page.fill('#file-new', 'extra.ugm');
     await page.click('#file-rename');
-    assert.match((await page.textContent('#check'))!, /already a file machines\/square\/extra\.ugm/);
+    assert.match((await page.textContent('#file-refused'))!, /already a file machines\/square\/extra\.ugm/);
     await page.fill('#file-new', 'main.ugm');
+    assert.equal(await page.isVisible('#file-refused'), false);
     await page.click('#file-rename');
     assert.deepEqual(await names(), ['machines/square/main.ugm', 'machines/square/lenses.json', 'machines/square/extra.ugm']);
     await page.waitForSelector('#check[data-state="ok"]');
@@ -2260,6 +2261,8 @@ describe('changing a console game in the browser', () => {
     };
     const copied = at('PRESS START', at('PRESS START') + 1);
     assert.match((await page.textContent('#words-places li:first-child .state-meta'))!, new RegExp(`^what the game shows · the cartridge · 0x${copied.toString(16).toUpperCase()} · in codes of the game’s own$`));
+    // The texts come after the places, once the machine's worker has read them.
+    await page.waitForSelector('#words-texts li');
     const row = page.locator('#words-texts li').first();
     assert.deepEqual(await page.locator('#words-texts input').evaluateAll((all) => all.map((x) => (x as HTMLInputElement).value)), ['PRESS START', 'NEW GAME', 'PRESS START']);
     // A text that has no room, or a character of no known code, is not taken; a shorter one gets spaces after it.
