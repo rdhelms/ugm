@@ -1,0 +1,775 @@
+// NEC's V810, a 32-bit processor, as Nintendo's version of it for the Virtual Boy, the NVC: with six instructions more
+// (CLI, SEI, MPYHW, REV, XB and XH), and one memory for programs, data and ports.
+//
+// Time. One tick is CLOCKS of the processor's clocks. In a tick the processor runs whole instructions, each taking its
+// own clocks, until it has used the tick's: what the last one takes beyond them is taken from the next tick. `now`
+// counts the clocks used and `until` those given.
+//
+// Memory. `ram` (5000000h to 5FFFFFFh of the 27 address lines, 64 KiB, repeated) and `rom` (7000000h to 7FFFFFFh,
+// repeated by `rom_last`) are read and written here, in the instruction that asks. Every other address is a device's:
+// the processor puts out a request for one tick, the device answers `din` in that tick, and the instruction goes on in
+// the next. With DIRECT 0 nothing is read or written here: every access, of instructions too, is a request.
+// `din` is the word that holds the address, the byte at address a on bits 8 * (a % 4) and up. `dout` is the whole
+// register that is stored, and `lanes` the bytes of the word at the address that it changes.
+//
+// Clocks. As the V810's manual gives them: most instructions take 1, a branch that is taken and a jump 3, a load 5, or 4
+// after another load, a store 1, or 4 from the third on in a row. Where the manual gives a range, for the operations
+// on floating-point numbers, the most is taken.
+//
+// Sources: Guy Perfect's Virtual Boy - Sacred Tech Scroll (May 21, 2026), for what each instruction does, and MAME's
+// V810 (BSD-3-Clause; see about.json derivedFrom).
+// Evidence: the claims in claims.json.
+//
+// Not described: the instruction cache, whose control register keeps the bit that switches it on, so that instructions
+// are always read as they are in memory; the clocks that memories and the bus of 16 bits add, and that the cache saves;
+// the load of 1 clock after a long instruction; the clocks of the bit string instructions, which here are those of
+// their loads and stores, and of accepting an interrupt, here those of TRAP; and what an operation on floating-point
+// numbers leaves in its register when it overflows, here what was there.
+
+component v810(CLOCKS: u8 = 1, DIRECT: u1 = 1, ROM_WORDS: u32 = 4194304) {
+  const STEPS: u8 = CLOCKS * 2; // the most steps in a tick: an instruction is one step, or some
+
+  const BYTE: u2 = 0;
+  const HALF: u2 = 1;
+  const WORD: u2 = 2;
+  const PSW_BITS: u32 = 0x000FF3FF;
+
+  // What an answer or a step of a long instruction goes on with.
+  const START: u4 = 0;     // a new instruction
+  const FIRST: u4 = 1;     // its first halfword is read
+  const SECOND: u4 = 2;    // its second, too
+  const LOADED: u4 = 3;    // the register's word is read
+  const STORED: u4 = 4;
+  const EXCHANGE: u4 = 5;  // CAXI's word is read
+  const SEARCH: u4 = 6;    // a word of the string searched
+  const SOURCE: u4 = 7;    // the word that holds the first bit of the source
+  const REST: u4 = 8;      // and the one after it
+  const TARGET: u4 = 9;    // the destination's word
+  const WRITTEN: u4 = 10;
+  const FATAL_1: u4 = 11;  // the words written at the end of all
+  const FATAL_2: u4 = 12;
+  const DEAD: u4 = 13;
+
+  in din: u32;
+  in irq: u1;       // a device asks for an interrupt
+  in level: u4;     // the highest level that is asked for
+  in rom_last: u22; // the last word of the ROM, whose size is a power of 2
+  in hold: u1;      // 1: the processor waits
+
+  out request: u1;
+  out rw: u1;       // 1: a write
+  out addr: u32;
+  out size: u2;
+  out lanes: u4;
+  out dout: u32;
+
+  mem ram: u32[16384];
+  mem rom: u32[ROM_WORDS];
+
+  mem r: u32[32];
+  reg pc: u32 = 0xFFFFFFF0;
+  reg psw: u32 = 0x8000; // I 19..16, NP 15, EP 14, AE 13, ID 12, FRO 9, FIV 8, FZD 7, FOV 6, FUD 5, FPR 4, CY 3, OV 2, S 1, Z 0
+  reg eipc: u32;
+  reg eipsw: u32;
+  reg fepc: u32;
+  reg fepsw: u32;
+  reg ecr: u32 = 0xFFF0;
+  reg chcw: u1;
+  reg adtre: u32;
+  reg register_29: u32;
+  reg register_31: u32;
+
+  reg stage: u4;
+  reg halted: u1;
+  reg op: u16;
+  reg imm: u16;
+  reg bus: u32;     // the word read
+  reg low: u2;      // the lowest bits of the address read
+  reg run: u1;      // the processor can go on in this tick
+  reg loads: u1;    // the last instruction was a load
+  reg stores: u2;   // how many stores in a row it ended, up to 2
+  reg source: u64;  // the words of a bit string
+
+  reg req: u1;
+  reg req_rw: u1;
+  reg req_addr: u32;
+  reg req_size: u2;
+  reg req_data: u32;
+
+  reg now: u32;     // clocks, as numbers that wrap around
+  reg until: u32;
+
+  comb {
+    request = req;
+    rw = req_rw;
+    addr = req_addr;
+    size = req_size;
+    dout = req_data;
+    lanes = req_size == BYTE ? 4'd1 << req_addr[1:0] : req_size == HALF ? (req_addr[1] ? 4'd12 : 4'd3) : 4'd15;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Memory
+
+  // Reads the word that holds the address into `bus`, or asks for it; then the next step is `then`.
+  proc read(address: u32, s: u2, then: u4) {
+    stage = then;
+    low = address[1:0];
+    if DIRECT && address[26:24] == 7 { bus = rom[address[23:2] & rom_last]; }
+    else if DIRECT && address[26:24] == 5 { bus = ram[address[15:2]]; }
+    else {
+      req = 1;
+      req_rw = 0;
+      req_addr = address;
+      req_size = s;
+      run = 0;
+    }
+  }
+  proc write(address: u32, s: u2, data: u32, then: u4) {
+    stage = then;
+    if DIRECT && address[26:24] == 7 { return; }
+    if DIRECT && address[26:24] == 5 {
+      let at = address[15:2];
+      let up = cat(address[1:0], 3'd0);
+      ram[at] = s == WORD ? data
+        : s == HALF ? (address[1] ? cat(data[15:0], ram[at][15:0]) : cat(ram[at][31:16], data[15:0]))
+        : (ram[at] & ~(32'hFF << up)) | (zext(data[7:0], 32) << up);
+    } else {
+      req = 1;
+      req_rw = 1;
+      req_addr = address;
+      req_size = s;
+      req_data = data;
+      run = 0;
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Exceptions
+
+  proc raise(code: u16, restore: u32, handler: u32) {
+    stage = START;
+    if psw[15] {
+      write(0, WORD, cat(16'hFFFF, code), FATAL_1);
+      return;
+    }
+    if psw[14] {
+      ecr = cat(code, ecr[15:0]);
+      fepsw = psw;
+      fepc = restore;
+      psw = psw | 0x8000;
+      pc = 0xFFFFFFD0;
+    } else {
+      ecr = cat(ecr[31:16], code);
+      eipsw = psw;
+      eipc = restore;
+      psw = psw | 0x4000;
+      pc = handler;
+    }
+    psw = (psw | 0x1000) & ~0x2000;
+  }
+  proc invalid() { raise(0xFF90, pc, 0xFFFFFF90); }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Results
+
+  proc set(n: u5, v: u32) { if n != 0 { r[n] = v; } }
+  proc flags(cy: u1, ov: u1, v: u32) { psw = cat(psw[31:4], cy, ov, v[31], v == 0); }
+  proc sum(n: u5, a: u32, b: u32) {
+    let s = zext(a, 33) + zext(b, 33);
+    flags(s[32], a[31] == b[31] && s[31] != a[31], s[31:0]);
+    set(n, s[31:0]);
+  }
+  proc compare(a: u32, b: u32) {
+    let d = a - b;
+    flags(a < b, a[31] != b[31] && d[31] != a[31], d);
+  }
+  proc logic(n: u5, v: u32) {
+    flags(psw[3], 0, v);
+    set(n, v);
+  }
+  // kind: 0 left, 1 right, 3 right with the sign.
+  proc shift(n: u5, kind: u2, v: u32, by: u5) {
+    let left = zext(v, 33) << by;
+    let right = kind[1] ? sar(cat(v, 1'd0), by) : cat(v, 1'd0) >> by;
+    let out_bit = kind == 0 ? left[32] : right[0];
+    let result = kind == 0 ? left[31:0] : right[32:1];
+    flags(out_bit, 0, result);
+    set(n, result);
+  }
+  fn holds(condition: u4) -> u1 {
+    let less = psw[2] ^ psw[1];
+    var h: u1 = 0;
+    match condition[2:0] {
+      0 => { h = psw[2]; }
+      1 => { h = psw[3]; }
+      2 => { h = psw[0]; }
+      3 => { h = psw[3] | psw[0]; }
+      4 => { h = psw[1]; }
+      5 => { h = 1; }
+      6 => { h = less; }
+      _ => { h = less | psw[0]; }
+    }
+    return h ^ condition[3];
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Floating-point numbers
+
+  fn reserved(v: u32) -> u1 { return v[30:23] == 255 || (v[30:23] == 0 && v[22:0] != 0); }
+  fn significand(v: u32) -> u24 { return v[30:23] == 0 ? 24'd0 : cat(1'd1, v[22:0]); }
+
+  fn leading(v: u64) -> u7 {
+    var x = v;
+    var n: u7 = 0;
+    if x[63:32] == 0 { n = n + 32; x = x << 32; }
+    if x[63:48] == 0 { n = n + 16; x = x << 16; }
+    if x[63:56] == 0 { n = n + 8; x = x << 8; }
+    if x[63:60] == 0 { n = n + 4; x = x << 4; }
+    if x[63:62] == 0 { n = n + 2; x = x << 2; }
+    if x[63] == 0 { n = n + 1; }
+    return n;
+  }
+
+  // The number of sign s and size m * 2^(e - 1023), rounded to the nearest, or of two as near to the even one, to the
+  // register, with the flags; the lowest bit of m also stands for all that is below it.
+  proc float(n: u5, s: u1, e: u12, m: u64) {
+    if m == 0 {
+      flags(s, 0, cat(s, 31'd0));
+      psw = psw | 1;
+      set(n, cat(s, 31'd0));
+      return;
+    }
+    let zeros = leading(m);
+    let x = m << zeros[5:0];
+    let lost = x[39:0] != 0;
+    let up = x[39] && (x[38:0] != 0 || x[40]);
+    let rounded = zext(x[63:40], 25) + zext(up, 25);
+    let exponent = e + 63 - zext(zeros, 12) + zext(rounded[24], 12) - 896; // of the result, in 12 bits with a sign
+    if exponent[11] || exponent == 0 {
+      psw = psw | 0x20;
+      flags(s, 0, cat(s, 31'd0));
+      psw = psw | 1;
+      set(n, cat(s, 31'd0));
+    } else if exponent >= 255 {
+      psw = psw | (lost ? 32'h50 : 32'h40);
+      raise(0xFF64, pc, 0xFFFFFF60);
+    } else {
+      let v = cat(s, exponent[7:0], rounded[24] ? rounded[23:1] : rounded[22:0]);
+      if lost { psw = psw | 0x10; }
+      flags(s, 0, v);
+      set(n, v);
+    }
+  }
+
+  proc add_floats(n: u5, a: u32, b: u32, keep: u1) {
+    let swap = b[30:0] > a[30:0];
+    let large = swap ? b : a;
+    let small = swap ? a : b;
+    let far = large[30:23] - small[30:23];
+    let l = zext(significand(large), 64) << 32;
+    let t = zext(significand(small), 64) << 32;
+    let moved = far > 55 ? 64'd0 : t >> far[5:0];
+    let below = far > 55 ? t != 0 : (moved << far[5:0]) != t;
+    let same = large[31] == small[31];
+    let m = same ? l + (moved | zext(below, 64)) : (l - moved - zext(below, 64)) | zext(below, 64);
+    let s = m == 0 ? a[31] & b[31] : large[31];
+    if keep { float(n, s, zext(large[30:23], 12) + 841, m); }
+    else {
+      let less = m != 0 && s;
+      flags(less, 0, cat(less, m == 0 ? 31'd0 : 31'd1));
+    }
+  }
+
+  // To a whole number: to the nearest, or towards 0.
+  proc whole(n: u5, v: u32, nearest: u1) {
+    let e = v[30:23];
+    if e > 158 || (e == 158 && v != 0xCF000000) {
+      psw = psw | 0x100;
+      raise(0xFF70, pc, 0xFFFFFF60);
+      return;
+    }
+    let x = e < 125 ? 64'd0 : (zext(significand(v), 64) << 40) >> (158 - e)[5:0]; // 32 bits of it below the point
+    let lost = v[30:0] != 0 && (e < 125 || x[31:0] != 0);
+    let up = nearest && x[31] && (x[30:0] != 0 || x[32]);
+    let height = x[63:32] + zext(up, 32);
+    let result = v[31] ? 0 - height : height;
+    if lost { psw = psw | 0x10; }
+    flags(psw[3], 0, result);
+    set(n, result);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Bit strings
+
+  // The bit string instruction whose words are read has done one word.
+  proc bits_done(left: u32) {
+    r[28] = left;
+    stage = START;
+    if left == 0 { pc = pc + 2; }
+  }
+
+  proc search() {
+    let down = op[0];
+    let from = r[27][4:0];
+    let word = op[1] ? bus : ~bus;
+    var most: u32 = down ? zext(from, 32) + 1 : 32 - zext(from, 32);
+    if r[28] < most { most = r[28]; }
+    var x = down ? word << (31 - from) : word >> from; // the first bit is the highest, or the lowest
+    if !down { x = reversed(x); }
+    let skipped = zext(leading(cat(x, 32'd0)), 32);
+    psw = psw | 1;
+    now = now + 4;
+    if skipped < most {
+      psw = psw & ~1;
+      r[29] = r[29] + skipped;
+      let next = down ? zext(from, 32) - skipped - 1 : zext(from, 32) + skipped + 1;
+      r[27] = zext(next[4:0], 32);
+      if next[5] { r[30] = down ? r[30] - 4 : r[30] + 4; }
+      r[28] = r[28] - skipped - 1;
+      stage = START;
+      pc = pc + 2;
+    } else {
+      r[29] = r[29] + most;
+      let next = down ? zext(from, 32) - most : zext(from, 32) + most;
+      r[27] = zext(next[4:0], 32);
+      if next[5] { r[30] = down ? r[30] - 4 : r[30] + 4; }
+      bits_done(r[28] - most);
+    }
+  }
+
+  fn count() -> u32 {
+    let room = 32 - zext(r[26][4:0], 32);
+    return r[28] < room ? r[28] : room;
+  }
+  proc combine() {
+    let n = count();
+    let ones = (n == 32 ? 32'hFFFFFFFF : (32'd1 << n[4:0]) - 1) << r[26][4:0];
+    let s = (source >> r[27][4:0])[31:0] << r[26][4:0];
+    let t = op[2] ? ~s : s;
+    var v: u32 = 0;
+    match op[1:0] {
+      0 => { v = bus | t; }
+      1 => { v = bus & t; }
+      2 => { v = bus ^ t; }
+      _ => { v = t; }
+    }
+    now = now + 1;
+    write(r[29], WORD, (bus & ~ones) | (v & ones), WRITTEN);
+  }
+  proc combined() {
+    let n = count();
+    let from = zext(r[27][4:0], 32) + n;
+    if from[5] { r[30] = r[30] + 4; }
+    if zext(r[26][4:0], 32) + n == 32 { r[29] = r[29] + 4; }
+    r[27] = zext(from[4:0], 32);
+    r[26] = zext((r[26][4:0] + n[4:0]), 32);
+    bits_done(r[28] - n);
+  }
+
+  proc bit_string() {
+    let which = op[4:0];
+    if which[4] || (which[3:2] == 1) { invalid(); return; }
+    r[30] = cat(r[30][31:2], 2'd0);
+    r[27] = zext(r[27][4:0], 32);
+    if which[3] {
+      r[29] = cat(r[29][31:2], 2'd0);
+      r[26] = zext(r[26][4:0], 32);
+    }
+    if r[28] == 0 {
+      if !which[3] { psw = psw | 1; }
+      now = now + 1;
+      stage = START;
+      pc = pc + 2;
+    } else { read(r[30], WORD, which[3] ? SOURCE : SEARCH); }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Instructions
+
+  fn reversed(v: u32) -> u32 {
+    var x = v;
+    x = ((x >> 1) & 0x55555555) | ((x & 0x55555555) << 1);
+    x = ((x >> 2) & 0x33333333) | ((x & 0x33333333) << 2);
+    x = ((x >> 4) & 0x0F0F0F0F) | ((x & 0x0F0F0F0F) << 4);
+    x = ((x >> 8) & 0x00FF00FF) | ((x & 0x00FF00FF) << 8);
+    return (x >> 16) | (x << 16);
+  }
+
+  fn system(n: u5) -> u32 {
+    match n {
+      0 => { return eipc; }
+      1 => { return eipsw; }
+      2 => { return fepc; }
+      3 => { return fepsw; }
+      4 => { return ecr; }
+      5 => { return psw; }
+      6 => { return 0x5346; }
+      7 => { return 0xE0; }
+      24 => { return zext(cat(chcw, 1'd0), 32); }
+      25 => { return adtre; }
+      29 => { return register_29; }
+      30 => { return 4; }
+      31 => { return register_31[31] ? 0 - register_31 : register_31; }
+      _ => { return 0; }
+    }
+  }
+  proc set_system(n: u5, v: u32) {
+    match n {
+      0 => { eipc = v & ~1; }
+      1 => { eipsw = v & PSW_BITS; }
+      2 => { fepc = v & ~1; }
+      3 => { fepsw = v & PSW_BITS; }
+      5 => { psw = v & PSW_BITS; }
+      24 => { chcw = v[1]; }
+      25 => { adtre = v & ~1; }
+      29 => { register_29 = v; }
+      31 => { register_31 = v; }
+      _ => {}
+    }
+  }
+
+  // The instructions with the second operation in the second halfword. a: reg1, b: reg2, n: reg2's number.
+  proc extended(a: u32, b: u32, n: u5) {
+    let which = imm[15:10];
+    let two = which == 0 || (which >= 4 && which <= 7);
+    let s = a[31] ^ b[31];
+    if (two && (reserved(a) || reserved(b))) || ((which == 3 || which == 11) && reserved(a)) {
+      psw = psw | 0x200;
+      raise(0xFF60, pc, 0xFFFFFF60);
+      return;
+    }
+    match which {
+      0 => {
+        now = now + 10;
+        add_floats(0, b, a ^ 0x80000000, 0);
+      }
+      2 => {
+        now = now + 16;
+        float(n, a[31], 1023, zext(a[31] ? 0 - a : a, 64));
+      }
+      3 => {
+        now = now + 14;
+        whole(n, a, 1);
+      }
+      4 => {
+        now = now + 28;
+        add_floats(n, b, a, 1);
+      }
+      5 => {
+        now = now + 28;
+        add_floats(n, b, a ^ 0x80000000, 1);
+      }
+      6 => {
+        now = now + 30;
+        float(n, s, zext(a[30:23], 12) + zext(b[30:23], 12) + 723, zext(significand(a), 64) * zext(significand(b), 64));
+      }
+      7 => {
+        now = now + 44;
+        if a[30:0] == 0 {
+          psw = psw | (b[30:0] == 0 ? 32'h100 : 32'h80);
+          raise(b[30:0] == 0 ? 16'hFF70 : 16'hFF68, pc, 0xFFFFFF60);
+        } else {
+          let top = zext(significand(b), 64) << 32;
+          let q = top / zext(significand(a), 64);
+          let rest = top % zext(significand(a), 64);
+          float(n, s, zext(b[30:23], 12) - zext(a[30:23], 12) + 991, q | zext(rest != 0, 64));
+        }
+      }
+      8 => {
+        now = now + 6;
+        set(n, cat(b[31:16], b[7:0], b[15:8]));
+      }
+      9 => {
+        now = now + 1;
+        set(n, cat(b[15:0], b[31:16]));
+      }
+      10 => {
+        now = now + 22;
+        set(n, reversed(a));
+      }
+      11 => {
+        now = now + 14;
+        whole(n, a, 0);
+      }
+      12 => {
+        now = now + 9;
+        set(n, b * sext(a[16:0], 32));
+      }
+      _ => { invalid(); return; }
+    }
+    if stage == SECOND {
+      stage = START;
+      pc = pc + 4;
+    }
+  }
+
+  proc multiply(a: u32, b: u32, n: u5, sign: u1) {
+    let p = (sign ? sext(a, 64) : zext(a, 64)) * (sign ? sext(b, 64) : zext(b, 64));
+    flags(psw[3], p[63:32] != (sign && p[31] ? 32'hFFFFFFFF : 32'd0), p[31:0]);
+    r[30] = p[63:32];
+    set(n, p[31:0]);
+    now = now + 13;
+  }
+  proc divide(a: u32, b: u32, n: u5, sign: u1) {
+    now = now + (sign ? 32'd38 : 32'd36);
+    if a == 0 {
+      raise(0xFF80, pc, 0xFFFFFF80);
+      return;
+    }
+    let y = sign && b[31] ? 0 - b : b;
+    let d = sign && a[31] ? 0 - a : a;
+    let q = y / d;
+    let m = y % d;
+    let result = sign && a[31] != b[31] ? 0 - q : q;
+    flags(psw[3], sign && b == 0x80000000 && a == 0xFFFFFFFF, result);
+    r[30] = sign && b[31] ? 0 - m : m;
+    set(n, result);
+    stage = START;
+    pc = pc + 2;
+  }
+
+  // The first halfword is `op`; when the stage is SECOND, the second is `imm`.
+  proc execute() {
+    let a = r[op[4:0]];
+    let n = op[9:5];
+    let b = r[n];
+    let small = sext(op[4:0], 32);
+    let long = sext(imm, 32);
+    let is_load = op[15:14] == 3 && !op[12] && op[12:10] != 2;
+    let is_store = op[15:14] == 3 && op[12] && op[12:10] != 6;
+    let after = pc + (stage == SECOND ? 32'd4 : 32'd2);
+    if !is_load { loads = 0; }
+    if !is_store { stores = 0; }
+
+    if op[15:13] == 4 {
+      if holds(op[12:9]) {
+        now = now + 3;
+        pc = (pc + sext(op[8:0], 32)) & ~1;
+      } else {
+        now = now + 1;
+        pc = after;
+      }
+      stage = START;
+      return;
+    }
+    if is_load {
+      now = now + (loads ? 32'd4 : 32'd5);
+      loads = 1;
+      read((a + long) & (op[11] ? 32'hFFFFFFFC : op[10] ? 32'hFFFFFFFE : 32'hFFFFFFFF), op[11:10] == 3 ? WORD : op[11:10], LOADED);
+      return;
+    }
+    if is_store {
+      now = now + (stores == 2 ? 32'd4 : 32'd1);
+      if stores != 2 { stores = stores + 1; }
+      write((a + long) & (op[11] ? 32'hFFFFFFFC : op[10] ? 32'hFFFFFFFE : 32'hFFFFFFFF), op[11:10] == 3 ? WORD : op[11:10], b, STORED);
+      return;
+    }
+
+    match op[15:10] {
+      0b001000 => { multiply(a, b, n, 1); }
+      0b001001 => { divide(a, b, n, 1); return; }
+      0b001010 => { multiply(a, b, n, 0); }
+      0b001011 => { divide(a, b, n, 0); return; }
+      0b011000 => {
+        now = now + 15;
+        raise(cat(11'b11111111101, op[4:0]), after, op[4] ? 32'hFFFFFFB0 : 32'hFFFFFFA0);
+        return;
+      }
+      0b011011 | 0b110010 | 0b110110 => { invalid(); return; }
+      0b011111 => { bit_string(); return; }
+      0b111010 => {
+        now = now + 26;
+        read((a + long) & ~3, WORD, EXCHANGE);
+        return;
+      }
+      0b111110 => { extended(a, b, n); return; }
+      _ => { plain(a, b, n, small, long); }
+    }
+    stage = START;
+    if op[15:10] != 0b000110 && op[15:11] != 0b10101 && op[15:10] != 0b011001 { pc = after; }
+  }
+
+  // The instructions that always end in one step.
+  proc plain(a: u32, b: u32, n: u5, small: u32, long: u32) {
+    now = now + 1;
+    match op[15:10] {
+      0b000000 => { set(n, a); }
+      0b000001 => { sum(n, b, a); }
+      0b000010 => {
+        compare(b, a);
+        set(n, b - a);
+      }
+      0b000011 => { compare(b, a); }
+      0b000100 => { shift(n, 0, b, a[4:0]); }
+      0b000101 => { shift(n, 1, b, a[4:0]); }
+      0b000110 => {
+        now = now + 2;
+        pc = a & ~1;
+      }
+      0b000111 => { shift(n, 3, b, a[4:0]); }
+      0b001100 => { logic(n, b | a); }
+      0b001101 => { logic(n, b & a); }
+      0b001110 => { logic(n, b ^ a); }
+      0b001111 => { logic(n, ~a); }
+      0b010000 => { set(n, small); }
+      0b010001 => { sum(n, b, small); }
+      0b010010 => { set(n, zext(holds(op[3:0]), 32)); }
+      0b010011 => { compare(b, small); }
+      0b010100 => { shift(n, 0, b, op[4:0]); }
+      0b010101 => { shift(n, 1, b, op[4:0]); }
+      0b010110 => {
+        now = now + 11;
+        psw = psw & ~0x1000;
+      }
+      0b010111 => { shift(n, 3, b, op[4:0]); }
+      0b011001 => {
+        now = now + 9;
+        pc = psw[15] ? fepc : eipc;
+        psw = psw[15] ? fepsw : eipsw;
+      }
+      0b011010 => { halted = 1; }
+      0b011100 => {
+        now = now + 7;
+        set_system(op[4:0], b);
+      }
+      0b011101 => {
+        now = now + 7;
+        set(n, system(op[4:0]));
+      }
+      0b011110 => {
+        now = now + 11;
+        psw = psw | 0x1000;
+      }
+      0b101000 => { set(n, a + long); }
+      0b101001 => { sum(n, a, long); }
+      0b101010 | 0b101011 => {
+        now = now + 2;
+        if op[10] { r[31] = pc + 4; }
+        pc = (pc + sext(cat(op[9:0], imm), 32)) & ~1;
+      }
+      0b101100 => { logic(n, a | zext(imm, 32)); }
+      0b101101 => { logic(n, a & zext(imm, 32)); }
+      0b101110 => { logic(n, a ^ zext(imm, 32)); }
+      0b101111 => { set(n, a + cat(imm, 16'd0)); }
+      _ => {}
+    }
+  }
+
+  // The register's value, from the word read.
+  fn loaded() -> u32 {
+    let v = bus >> cat(low, 3'd0);
+    match op[13:10] {
+      0b0000 => { return sext(v[7:0], 32); }
+      0b0001 => { return sext(v[15:0], 32); }
+      0b1000 => { return zext(v[7:0], 32); }
+      0b1001 => { return zext(v[15:0], 32); }
+      _ => { return bus; }
+    }
+  }
+
+  proc begin(line: u1) {
+    if line && psw[15:14] == 0 && !psw[12] && level >= psw[19:16] {
+      let l = level;
+      halted = 0;
+      raise(cat(8'hFE, l, 4'd0), pc, cat(24'hFFFFFE, l, 4'd0));
+      psw = cat(psw[31:20], l == 15 ? 4'd15 : l + 1, psw[15:0]);
+      now = now + 15;
+      return;
+    }
+    if halted {
+      now = until;
+      run = 0;
+      return;
+    }
+    if psw[13] && pc == adtre {
+      raise(0xFFC0, pc, 0xFFFFFFC0);
+      return;
+    }
+    read(pc, HALF, FIRST);
+  }
+
+  proc step(line: u1) {
+    if stage == START {
+      begin(line);
+      if !run || stage != FIRST { return; }
+    }
+    if stage == FIRST {
+      op = pc[1] ? bus[31:16] : bus[15:0];
+      if op[15] && op[15:13] != 4 {
+        if DIRECT && !pc[1] {
+          imm = bus[31:16];
+          stage = SECOND;
+        } else {
+          read(pc + 2, HALF, SECOND);
+          if !run { return; }
+          imm = pc[1] ? bus[15:0] : bus[31:16];
+        }
+      }
+      execute();
+      return;
+    }
+    match stage {
+      SECOND => {
+        imm = pc[1] ? bus[15:0] : bus[31:16];
+        execute();
+      }
+      LOADED => {
+        set(op[9:5], loaded());
+        stage = START;
+        pc = pc + 4;
+      }
+      STORED => {
+        stage = START;
+        pc = pc + 4;
+      }
+      EXCHANGE => {
+        let a = (r[op[4:0]] + sext(imm, 32)) & ~3;
+        let b = r[op[9:5]];
+        let put = b == bus ? r[30] : bus;
+        compare(b, bus);
+        set(op[9:5], bus);
+        write(a, WORD, put, STORED);
+      }
+      SEARCH => { search(); }
+      SOURCE => {
+        now = now + 4;
+        source = zext(bus, 64);
+        if zext(r[27][4:0], 32) + count() > 32 { read(r[30] + 4, WORD, REST); } else { read(r[29], WORD, TARGET); }
+      }
+      REST => {
+        now = now + 4;
+        source = cat(bus, source[31:0]);
+        read(r[29], WORD, TARGET);
+      }
+      TARGET => {
+        now = now + 4;
+        combine();
+      }
+      WRITTEN => { combined(); }
+      FATAL_1 => { write(4, WORD, psw, FATAL_2); }
+      FATAL_2 => { write(8, WORD, pc, DEAD); }
+      _ => {
+        now = until;
+        run = 0;
+      }
+    }
+  }
+
+  tick {
+    let written = req && req_rw; // the devices' interrupts do not yet show what the write did
+    if req {
+      req = 0;
+      if !req_rw { bus = din; }
+    }
+    until = until + zext(CLOCKS, 32);
+    run = 1;
+    if hold {
+      if slt(now, until) { now = until; }
+    } else {
+      for i: u8 in 0 .. STEPS {
+        if run && slt(now, until) { step(irq && !written); }
+      }
+    }
+  }
+}

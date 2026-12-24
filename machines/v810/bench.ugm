@@ -1,0 +1,17 @@
+// A V810 whose memory is the check's: every access, of instructions too, is a request that `data` answers in the tick in
+// which it is put out.
+
+component v810_bench {
+  in data: u32;
+  in irq: u1;
+  in level: u4;
+  inst cpu: v810(DIRECT = 0, ROM_WORDS = 4);
+
+  comb {
+    cpu.din = data;
+    cpu.irq = irq;
+    cpu.level = level;
+    cpu.rom_last = 0;
+    cpu.hold = 0;
+  }
+}

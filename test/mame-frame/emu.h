@@ -94,6 +94,13 @@ template <typename Class> struct device_type_impl : device_type_base {};
 #define DEFINE_DEVICE_TYPE(Type, Class, ShortName, FullName) const device_type_impl<Class> Type;
 
 // The driver's memory, by address space.
+inline float u2f(u32 v) { return std::bit_cast<float>(v); }
+inline u32 f2u(float v) { return std::bit_cast<u32>(v); }
+inline u16 swapendian_int16(u16 v) { return u16(v << 8 | v >> 8); }
+struct emu_fatalerror : std::runtime_error {
+  template <typename... T> emu_fatalerror(const char *text, T &&...) : std::runtime_error(text) {}
+};
+
 inline std::function<u32(int space, offs_t address)> bus_read;
 inline std::function<void(int space, offs_t address, u32 data)> bus_write;
 
@@ -150,6 +157,7 @@ struct emu_timer {
   template <typename... T> void adjust(T &&...) {}
 };
 struct running_machine {
+  void debug_break() const {}
   scheduler &scheduler() { static ::scheduler s; return s; }
   std::string describe_context() const { return ""; }
   int time() const { return 0; }

@@ -87,6 +87,8 @@ import { ay38910Mame, ay38914Mame, ym2149Mame } from './ay38910-mame.ts';
 import { cp1610Mame } from './cp1610-mame.ts';
 import { i8048Mame } from './i8048-mame.ts';
 import { i8244Mame } from './i8244-mame.ts';
+import { v810Mame } from './v810-mame.ts';
+import { v810Results } from './v810-results.ts';
 import { odyssey2TestCard } from './odyssey2-test-card.ts';
 import { sticMame } from './stic-mame.ts';
 import { intellivisionTestCard } from './intellivision-test-card.ts';
@@ -139,6 +141,7 @@ export const CHECKS: Check[] = [
   i8048Mame,
   i8244Mame,
   odyssey2TestCard,
+  v810Mame, v810Results,
   sticMame,
   intellivisionTestCard,
   ym2149Mame,
