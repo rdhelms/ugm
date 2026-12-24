@@ -36,6 +36,9 @@
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
 //             TypeScript file of this repository, by its path from the repository's root) and `export` (the name of
 //             that module's export: a function that takes no arguments and returns the medium's bytes)
+//   blank     optional: a disk with nothing on it that the machine reads and writes, for the person to add to a game's disks
+//             (disks.ts): `about` (what it is, in plain words), `bytes` (its size), and `at` (a list of {"offset": where,
+//             "hex": bytes in hexadecimal}: what the disk holds there; its other bytes are zeros)
 //   setups    each: `name`, `about` (plain words), `roots` (the root components it sets up), `command` (when the
 //             setup runs a command that the person gives: what to ask for; else absent), `root_by` (optional: how
 //             the root is chosen from the file that its `given` storage holds, below), `parameters` (optional: a
@@ -105,7 +108,8 @@ export type Conditions = { named: string[] | null; at: { offset: number; hex: st
 export type RootRule = { root: string } & Conditions;
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][] };
-export type Setups = { machine: string; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; setups: Setup[] };
+export type Blank = { about: string; bytes: number; at: { offset: number; hex: string }[] };
+export type Setups = { machine: string; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; setups: Setup[] };
 
 // The licences under which UGM serves third-party media, by their SPDX ids: each with its name in plain words, phrases
 // that its text holds (whitespace aside), and whether it asks that whoever passes the work on also give its complete
@@ -213,7 +217,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     return v as Record<string, unknown>;
   };
   const text = (v: unknown, what: string): string => (typeof v === 'string' && v.trim() !== '' ? v : fail(`${what} is not a non-empty string`));
-  const o = obj(data, 'setups.json', ['machine', 'files', 'upstream', 'served', 'made', 'setups']);
+  const o = obj(data, 'setups.json', ['machine', 'files', 'upstream', 'served', 'made', 'blank', 'setups']);
   const machine = text(o.machine, 'machine');
   const hash = (v: unknown, what: string): string => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : fail(`${what}: sha256 is not 64 lowercase hexadecimal digits`));
   const size = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) > 0 ? v as number : fail(`${what}: bytes is not a positive whole number`));
@@ -331,6 +335,20 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     }
     return { named, at: places, bytes, holds, accesses, uniform };
   };
+  let blank: Blank | null = null;
+  if (o.blank !== undefined) {
+    const x = obj(o.blank, 'blank', ['about', 'bytes', 'at']);
+    const bytes = size(x.bytes, 'blank');
+    const at = (Array.isArray(x.at) ? x.at : fail('blank: at is not a list')).map((p: unknown) => {
+      const y = obj(p, 'blank: at', ['offset', 'hex']);
+      const hex = text(y.hex, 'blank: at: hex');
+      if (!/^([0-9a-f]{2})+$/.test(hex)) fail('blank: at: hex is not bytes in lowercase hexadecimal');
+      const offset = count(y.offset, 'blank: at: offset');
+      if (offset + hex.length / 2 > bytes) fail(`blank: at: ${offset} is past its ${bytes} bytes`);
+      return { offset, hex };
+    });
+    blank = { about: text(x.about, 'blank: about'), bytes, at };
+  }
   if (!Array.isArray(o.setups) || o.setups.length === 0) fail('setups is not a non-empty list');
   const setups = (o.setups as unknown[]).map((s, i): Setup => {
     const x = obj(s, `setup ${i}`, ['name', 'about', 'roots', 'command', 'storages', 'root_by', 'parameters']);
@@ -409,7 +427,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages, rootBy, parameters };
   });
   if (new Set(setups.map((x) => x.name)).size !== setups.length) fail('two setups have the same name');
-  return { machine, files, upstream, served, made, setups };
+  return { machine, files, upstream, served, made, blank, setups };
 }
 
 // The root as the setup opens it: `root` with a value for each of the setup's parameters, from `values` where it gives
@@ -532,7 +550,6 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     if (bytes.length !== f.bytes || sha256(bytes) !== f.sha256) throw new Error(`the bytes served as ${setups.served[id].name} are not the file pinned (${f.bytes} bytes, SHA-256 ${f.sha256})`);
     return bytes;
   };
-  const placed = (file: Uint8Array, into: Into | null) => (into === null ? file : placeGiven(Uint8Array.from(atob(setups.made[into.made].base64), (ch) => ch.charCodeAt(0)), file, into));
   for (const [name, src] of Object.entries(setup.storages)) {
     if (!made(name) || (src.with !== null && !made(src.with))) continue;
     const size = sizes[name];
@@ -552,9 +569,9 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
       const file = given[name];
       if (!file && src.optional) continue;
       if (!file) throw new Error(`${src.given} is not given`);
-      bytes = placed(file, src.into);
+      bytes = placed(setups, file, src.into);
     } else if (src.served !== null) {
-      bytes = placed(await servedMedium(src.served), src.into);
+      bytes = placed(setups, await servedMedium(src.served), src.into);
     } else if (src.made !== null) {
       bytes = Uint8Array.from(atob(setups.made[src.made].base64), (ch) => ch.charCodeAt(0));
     } else {
@@ -568,6 +585,17 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
   }
   return out;
 }
+
+// A new disk with nothing on it (setups.json, `blank`).
+export function blankBytes(b: Blank): Uint8Array {
+  const out = new Uint8Array(b.bytes);
+  for (const { offset, hex } of b.at) out.set(hex.match(/../g)!.map((h) => parseInt(h, 16)), offset);
+  return out;
+}
+
+// The file as a storage of a setup takes it: placed in a made medium, where the setup says so.
+export const placed = (setups: Setups, file: Uint8Array, into: Into | null): Uint8Array =>
+  (into === null ? file : placeGiven(Uint8Array.from(atob(setups.made[into.made].base64), (ch) => ch.charCodeAt(0)), file, into));
 
 // A made medium's bytes with a given or served file placed in them, as `into` says (setups.json, `given`).
 export function placeGiven(medium: Uint8Array, given: Uint8Array, into: Into): Uint8Array {

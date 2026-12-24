@@ -560,5 +560,12 @@ test('a host pointer, a host time, a shown size and optional media are declared 
   rejects(t('host time c(input = x);'), /at least 34 bits/);
   rejects(t('host media m(memory = m, optional = 2);'), /"optional" is 1/);
   rejects(t('host save m(memory = m, optional = 1);'), /does not take "optional"/);
+  const taken = (args: string) => t(`reg n: u3 = 0; tick { n = n; } host media m(memory = m${args});`);
+  assert.equal(inline(taken(', optional = 1, length = n, removable = 1'), 't').host.media[0].removable, true);
+  assert.equal(inline(taken(', optional = 1, length = n'), 't').host.media[0].removable, false);
+  rejects(taken(', optional = 1, length = n, removable = 2'), /"removable" is 1/);
+  rejects(taken(', optional = 1, removable = 1'), /a removable medium is optional and has a "length"/);
+  rejects(taken(', length = n, removable = 1'), /a removable medium is optional and has a "length"/);
+  rejects(t('host save m(memory = m, removable = 1);'), /does not take "removable"/);
   rejects('component t { out f: u1; out w: u8; mem fb: u24[4]; comb { f = 1; w = 1; } host video v(memory = fb, width = 2, height = 2, frame = f, shown_width = w); }', /"shown_width" and "shown_height" together/);
 });

@@ -42,6 +42,16 @@
   <p class="actions"><button id="ways-close" class="button small">Cancel</button></p>
 </dialog>
 
+<!-- The open game's disks (disks.ts). -->
+<dialog id="disks-dialog" class="ways-dialog" aria-labelledby="disks-title">
+  <h2 id="disks-title"></h2>
+  <p id="disks-note" class="note"></p>
+  <ul id="disks-list" class="ways"></ul>
+  <p id="disks-none" class="note" hidden></p>
+  <p id="disks-problem" class="problems" hidden></p>
+  <p class="actions"><label class="button small">Add files…<input id="disks-add" type="file" multiple></label> <button id="disks-blank" class="button small" hidden></button> <button id="disks-close" class="button small">Done</button></p>
+</dialog>
+
 <section id="player" class="wrap" hidden>
   <header class="player-head">
     <a class="back" href="/play/">Library</a>
@@ -58,7 +68,7 @@
   <!-- Playing: the screens, the run controls, and on touch screens the controls of the description's first pad
        (app.ts lays them out from HostInfo.pads). -->
   <div id="play" class="play">
-    <div class="stage"><section id="screens" aria-label="Video outputs"></section><p id="needs" class="needs" hidden></p></div>
+    <div class="stage"><section id="screens" aria-label="Video outputs"></section><p id="needs" class="needs" hidden></p><p id="disks-said" class="said" role="status" hidden></p></div>
     <div id="pad-directions" class="pad-directions" hidden></div>
     <div id="pad-buttons" class="pad-buttons" hidden></div>
     <!-- Typing on a keyboard that has no keys of its own, such as a phone's: what is typed here sets the bits of the
@@ -79,6 +89,7 @@
       <div class="group" role="group" aria-label="Machine">
         <button id="reset" class="tool" title="Reset"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5a5.5 5.5 0 1 1-5.2 3.7l1.4.5A4 4 0 1 0 8 4v2L4.8 3.3 8 .5z"/></svg><span>Reset</span></button>
         <button id="snapshot" class="tool" title="Save state"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h8a1 1 0 0 1 1 1v12l-5-3-5 3v-12a1 1 0 0 1 1-1z"/></svg><span>Save state</span></button>
+        <button id="disks" class="tool" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 1.5h9l3 3v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM5 3v3.5h5.5V3zM4 8.5v4.5h8V8.5z"/></svg><span></span></button>
       </div>
       <div class="group" role="group" aria-label="View">
         <button id="keyboard" class="tool" title="Keyboard" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM3 6v1.5h1.5V6zm2.5 0v1.5H7V6zM8 6v1.5h1.5V6zm2.5 0v1.5H12V6zM4.5 9v1.5h7V9z"/></svg><span>Keyboard</span></button>

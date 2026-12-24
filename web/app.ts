@@ -6,6 +6,7 @@
 import * as store from './store.ts';
 import { el, make } from './dom.ts';
 import { Numbers } from './numbers.ts';
+import { addDisks, Disks, disksAt, sameBytes, type Disk, type DiskFile, type DiskPlace } from './disks.ts';
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Related } from './lensview.ts';
@@ -17,9 +18,10 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
-import { chooseRoot, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Setup, type Setups } from './setup.ts';
-import { anyWays, commandsOf, gameName, gameStorages, ownEntries, waysToPlay, type OpenedFile, type Way } from './ways.ts';
+import { blankBytes, chooseRoot, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { anyWays, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type OpenedFile, type Way } from './ways.ts';
 import { sha256 } from '../src/sha256.ts';
+import { allFiles } from './fat.ts';
 import { parseRoot } from '../src/elaborate.ts';
 import { issueLink, MAX_LINK, TITLES } from './issues.ts';
 import { printLines, printOf, printsOf, type Print } from './prints.ts';
@@ -28,7 +30,7 @@ import { mismatch, newCode, Room, TURNS_PER_SECOND, type Manifest, type PeerMess
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
-type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[]; about: About; shelf: Shelf; setups: Setups | null };
+type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[]; about: About; shelf: Shelf; setups: Setups | null; drives: string[] };
 // A game of the person's own that they opened in this browser: the machine that plays it (its directory), the setup and
 // the root that it was last played with, the SHA-256 of each of its files, and when it was last opened.
 type Game = { id: string; name: string; machine: string; setup: string; root: string; files: string[]; opened: number };
@@ -53,6 +55,8 @@ const within = (p: Place, key: string): string => (p.game ? placeOf(p.game.id) +
 const keyOf = {
   media: (o: Place & { root: string }, name: string) => within(o, `media/${o.root}/${name}`),
   save: (o: Place & { root: string }, name: string) => within(o, `save/${o.root}/${name}`),
+  // The disks of a game that are in no drive when it starts (disks.ts), whatever values the root gives its parameters.
+  disks: (o: Place & { root: string }) => within(o, `disk/${parseRoot(o.root).name}/`),
   bindings: (root: string) => `bindings/${root}`,
   states: (o: Place, design: string) => within(o, `state/${design}/`),
   work: (id: string) => `work/${id}`,
@@ -71,8 +75,9 @@ const keyOf = {
   picture: (id: string) => `${placeOf(id)}picture`,
 };
 type Given = { file: string; sha256: string };
-// gives: the file the person gave for each of the setup's storages with `given`, kept under keyOf.setupFile(sha256).
-type SetupGame = { folder: string; files: FolderFile[]; command: string; gives?: Record<string, Given> };
+// gives: the file the person gave for each of the setup's storages with `given`, kept under keyOf.setupFile(sha256). disks:
+// the game's other disks, when the file given is its first.
+type SetupGame = { folder: string; files: FolderFile[]; command: string; gives?: Record<string, Given>; disks?: DiskFile[] };
 // The content of a setup's storages, still to be made: it is, once the machine is open and says how large each is.
 type Fill = { all: Setups; setup: Setup; chosen: SetupGame; fresh: boolean };
 
@@ -144,6 +149,7 @@ function showTested(sources: Source[], game: Game | null): void {
 async function onOpened(info: HostInfo, root: string, design: string, tier: string, found: Lenses | null, lensError: string | null, turn: string | null, carried: number | null): Promise<void> {
   const lenses = found ?? { machine: parseRoot(root).name, root: parseRoot(root).name, content: {}, lenses: [] };
   const { game, fill, resume } = opening!;
+  disks.open();
   const o: Opened = { game, sources: opening!.sources, lensFiles: opening!.lensFiles, root, info, design, label: opening!.label, content: opening!.content, lenses };
   opened = o;
   showError(null);
@@ -177,11 +183,11 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   for (const m of info.media) {
     const mine = own(o, m.name)?.bytes;
     const bytes = work && mine ? mine : (await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(o, m.name)))?.bytes ?? mine;
-    if (bytes) post({ t: 'load', name: m.name, bytes });
+    if (bytes) post({ t: 'load', name: m.name, bytes, disk: m.removable ? m.name : null });
   }
   for (const s of info.save) {
     const bytes = (await store.get<Uint8Array>(keyOf.save(o, s.name))) ?? own(o, s.name)?.bytes;
-    if (bytes) post({ t: 'load', name: s.name, bytes });
+    if (bytes) post({ t: 'load', name: s.name, bytes, disk: null });
   }
   // The worker reads the base content of the lenses' targets, applies the mod, and answers with 'contents'.
   post({ t: 'start', mod: appliedTo(root) });
@@ -513,10 +519,12 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'save':
       if (opened) {
         const o = opened;
-        written = written.then(() => keepWritten(o, m.name, m.bytes)).then(renderContent)
+        written = written.then(() => keepWritten(o, m.name, m.bytes, m.disk)).then(renderContent)
           .catch((e: Error) => showError(`This browser did not keep what the game wrote to ${m.name}: ${e.message}`));
       }
       return;
+    case 'drives':
+      return disks.now(m.drives);
     case 'view':
       renderView(m.view);
       return viewBack();
@@ -543,20 +551,64 @@ function showError(message: string | null): void {
 }
 
 // What the machine wrote to a storage, kept for the next time the description runs: a save memory's content, or a
-// medium's (a disk the machine writes, say), under the name of the file it came from.
-async function keepWritten(o: Opened, name: string, bytes: Uint8Array): Promise<void> {
+// medium's (a disk the machine writes, say), under the name of the file it came from. disk: the id of a removable medium's
+// content (disks.ts), of which what it held before the machine wrote on it is kept too.
+async function keepWritten(o: Opened, name: string, bytes: Uint8Array, disk: string | null): Promise<void> {
   const save = o.info.save.some((x) => x.name === name);
-  if (!save && work && own(o, name)) return; // a game being made starts with its own content each time
-  const key = save ? keyOf.save(o, name) : keyOf.media(o, name);
-  const was = await store.get<Uint8Array | { file: string; bytes: Uint8Array }>(key);
-  const kept = was && 'file' in was ? was : { file: own(o, name)?.file ?? name, bytes: was };
-  if (kept.bytes?.length === bytes.length && kept.bytes.every((b, i) => b === bytes[i])) return;
+  if (!save && work && own(o, disk ?? name)) return; // a game being made starts with its own content each time
+  const key = save ? keyOf.save(o, name) : disk === null ? keyOf.media(o, name) : placeOfDisks(o).key(disk);
+  const was = await store.get<Uint8Array | Disk>(key);
+  const kept: Omit<Disk, 'bytes'> & { bytes?: Uint8Array } = was && 'file' in was ? was : { file: own(o, disk ?? name)?.file ?? name, bytes: was ?? own(o, disk ?? name)?.bytes };
+  if (sameBytes(kept.bytes, bytes)) return;
   // The state that the game was left in holds what was here before, which must not come back over this.
   if (o.game) await store.remove(keyOf.left(o.game));
-  return store.put(key, save ? bytes : { file: kept.file, bytes });
+  return store.put(key, save ? bytes : disk === null ? { file: kept.file, bytes } : asWritten(kept, bytes));
+}
+// The disk with what it holds now; it keeps no original once it holds that again.
+function asWritten({ original: was, ...disk }: Omit<Disk, 'bytes'> & { bytes?: Uint8Array }, bytes: Uint8Array): Disk {
+  const original = was ?? disk.bytes;
+  return { ...disk, bytes, ...(original && !sameBytes(original, bytes) ? { original } : {}) };
 }
 // What the machine wrote is kept in the order that it wrote it, and before the state that a game is left in after it.
 let written: Promise<unknown> = Promise.resolve();
+
+// ----- the disks of the open game (disks.ts) ----------------------------------------------------------------------
+
+function placeOfDisks(o: Opened): DiskPlace {
+  const others = keyOf.disks(o);
+  return { media: o.info.media, key: (id) => (o.info.media.some((m) => m.name === id) ? keyOf.media(o, id) : others + id), others, own: (storage) => own(o, storage) };
+}
+
+// The files that a drive of the machine takes, as its setups place them there: of an archive, those that its rules know.
+async function diskFiles(o: Opened, files: File[]): Promise<DiskFile[]> {
+  const drives = o.info.media.filter((m) => m.removable);
+  const storages = (setups?.setups ?? []).flatMap((s) => Object.entries(s.storages).filter(([name, st]) => st.given !== null && drives.some((d) => d.name === name)).map(([, st]) => st));
+  const out: DiskFile[] = [];
+  for (const file of files) {
+    const read = await readFile(file);
+    const zipped = /\.zip$/i.test(read.name);
+    const entries = zipped ? ownEntries((await unzip(read.bytes)).files) : [read];
+    const known = entries.sort(byName).map((f) => ({ f, st: storages.filter((s) => checkedBy(s.knownBy, f) !== null).sort((a, b) => checkedBy(b.knownBy, f)! - checkedBy(a.knownBy, f)!)[0] }))
+      .filter((x) => !zipped || x.st !== undefined || storages.length === 0);
+    if (known.length === 0) throw new Error(`${read.name} holds no ${drives.length === 1 ? drives[0].name.replace(/_/g, ' ') : 'disk'} that this machine takes.`);
+    for (const { f, st } of known) {
+      const bytes = placed(setups!, f.bytes, st?.into ?? null);
+      const most = Math.max(...drives.map((d) => d.bytes));
+      if (bytes.length === 0 || bytes.length > most) throw new Error(`${f.name} has ${f.bytes.length} bytes, and this machine takes from 1 to ${most}.`);
+      out.push({ file: f.name.split(/[/\\]/).at(-1)!, bytes });
+    }
+  }
+  return out;
+}
+
+const disks = new Disks({
+  post,
+  place: () => (opened && !together.plan ? placeOfDisks(opened) : null),
+  running: () => el('status').dataset.running === 'true',
+  read: (files) => diskFiles(opened!, files),
+  blank: () => (setups?.blank ? { about: setups.blank.about, bytes: blankBytes(setups.blank) } : null),
+  changed: () => void renderContent(),
+});
 
 // ----- status, content, save states ------------------------------------------------------------------------------
 
@@ -609,7 +661,7 @@ async function renderContent(): Promise<void> {
       if (!f) return;
       const bytes = new Uint8Array(await f.arrayBuffer());
       await store.put(keyOf.media(o, m.name), { file: f.name, bytes });
-      post({ t: 'load', name: m.name, bytes: bytes.slice() });
+      post({ t: 'load', name: m.name, bytes: bytes.slice(), disk: m.removable ? m.name : null });
       await renderContent();
     };
     const forget = make('button', { textContent: 'Forget', disabled: !kept, className: 'button small' });
@@ -643,7 +695,7 @@ async function renderContent(): Promise<void> {
       const input = make('input', { type: 'file', hidden: true });
       input.onchange = async () => {
         const f = input.files?.[0];
-        if (f) await openWay({ machine: all.machine, setup, gives: { [storage]: await readFile(f) }, folder: false, checked: 0 }, [], rootValues(o.root));
+        if (f) await openWay({ machine: all.machine, setup, gives: { [storage]: await readFile(f) }, disks: [], folder: false, checked: 0 }, [], rootValues(o.root));
       };
       needs.replaceChildren(make('span', {}, `This needs ${lacks[0]} to run. UGM doesn't include one, so load a file you own. It stays in your browser.`),
         make('label', { className: 'button small primary' }, 'Load a file…', input));
@@ -758,7 +810,7 @@ async function renderSetup(): Promise<void> {
       const f = input.files?.[0];
       if (!f) return;
       const gave = await keepGiven(all, setup, name, await readFile(f));
-      await store.put(keyOf.setupGame(o, setup.name), { ...game, gives: { ...game.gives, [name]: gave } });
+      await store.put(keyOf.setupGame(o, setup.name), { ...game, gives: { ...game.gives, [name]: gave }, disks: setup.storages[name].sameForEveryGame ? game.disks : [] });
       await renderSetup();
     };
     files.push(make('li', { dataset: { kept: String(bytes !== null), given: name } },
@@ -807,8 +859,8 @@ async function renderSetup(): Promise<void> {
     make('span', { id: 'setup-folder' }, game.files.length === 0 ? 'No folder yet.' :
       `${game.folder}: ${onDisk.length} ${onDisk.length === 1 ? 'file' : 'files'}${left.length > 0 ? `; left out, as DOS cannot name them: ${left.join(', ')}` : ''}.`))];
   const command = make('input', { id: 'setup-command', value: game.command, placeholder: 'none', autocomplete: 'off', spellcheck: false });
-  // The programs of the folder, one press each.
-  const programs = make('span', { className: 'setup-programs' }, ...commandsOf(onDisk).slice(0, 40).map((c) => {
+  // The programs of the folder, or of the disk given, one press each.
+  const programs = make('span', { className: 'setup-programs' }, ...programsOf(onDisk, Object.values(givenBytes)).slice(0, 40).map((c) => {
     const b = make('button', { className: 'button small', textContent: c });
     b.onclick = () => { command.value = c; };
     return b;
@@ -840,7 +892,8 @@ async function renderSetup(): Promise<void> {
       const place = { game: null, root };
       const other = await store.get<SetupGame>(keyOf.setupGame(place, next.name));
       const same = Object.fromEntries(Object.entries(game.gives ?? {}).filter(([name]) => next.storages[name]?.given));
-      if (o.game && Object.keys(same).length > 0) await store.put(keyOf.setupGame(place, next.name), { folder: '', files: [], command: '', ...other, gives: { ...other?.gives, ...same } });
+      const more = game.disks?.length ? { disks: game.disks } : {};
+      if (o.game && Object.keys(same).length > 0) await store.put(keyOf.setupGame(place, next.name), { folder: '', files: [], command: '', ...other, gives: { ...other?.gives, ...same }, ...more });
       if (o.game) history.replaceState(null, '', `?machine=${encodeURIComponent(all.machine)}`);
       open(o.sources, o.label, root, o.content, null, o.lensFiles);
     })();
@@ -858,6 +911,18 @@ async function renderSetup(): Promise<void> {
   el('setup').replaceChildren(...choiceRow, ...parameters.map((x) => x.row), ...folderRow, ...commandRow,
     ...(needed.length > 0 ? [make('ul', { className: 'setup-files' }, ...needed)] : []), make('p', {}, start), error, details);
   if (setupError !== null) fail(`It can't be set up: ${setupError}.`);
+}
+
+// The commands that a folder's files and the disks of files (FAT) among what is given offer.
+function programsOf(folder: FolderFile[], given: Uint8Array[]): string[] {
+  const files = given.flatMap((bytes) => {
+    try {
+      return allFiles(bytes).map(({ path }) => ({ path, bytes: new Uint8Array(0) }));
+    } catch {
+      return []; // no disk of files
+    }
+  });
+  return commandsOf([...folder, ...files]);
 }
 
 // What a setup still lacks before it can start, in plain words.
@@ -913,7 +978,7 @@ async function shelve(machine: string, setup: Setup, chosen: SetupGame, root: st
   if (gives.length === 0 && folder.length === 0) return { game: null, fresh: false };
   const id = sha256(new TextEncoder().encode(JSON.stringify([machine, gives.map((g) => [g.name, g.sha256]).sort(), folder.sort()]))).slice(0, 32);
   const was = await store.get<Game>(keyOf.game(id));
-  const game: Game = { id, name: was?.name ?? gameName(gives[0]?.file ?? chosen.folder), machine, setup: setup.name, root, files: gives.map((g) => g.sha256), opened: Date.now() };
+  const game: Game = { id, name: was?.name ?? (chosen.disks?.length ? gameOfDisks(gives[0].file) : gameName(gives[0]?.file ?? chosen.folder)), machine, setup: setup.name, root, files: gives.map((g) => g.sha256), opened: Date.now() };
   await store.put(keyOf.game(id), game);
   return { game, fresh: was === undefined };
 }
@@ -955,10 +1020,13 @@ async function fillStorages(o: Opened, { all, setup, chosen, fresh }: Fill): Pro
     const st = setup.storages[name];
     const label = st.folder ? `${chosen.folder}, ${diskSummary(bytes).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : st.given !== null ? names[name] : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
     const written = [...Object.keys(st.write), ...Object.keys(st.writeServed)];
+    // A disk that the machine wrote on keeps that when the game is started again with it.
+    if (o.info.media.some((m) => m.name === name && m.removable) && sameBytes((await store.get<Disk>(keyOf.media(o, name)))?.original, bytes)) continue;
     await store.put(keyOf.media(o, name), { file: written.length > 0 ? `${label} with ${written.join(', ')}` : label, bytes });
   }
   // A storage of the setup that it does not make this time keeps nothing from an earlier start.
   for (const name of Object.keys(setup.storages)) if (!(name in made)) await store.remove(keyOf.media(o, name));
+  if (chosen.disks?.length) await addDisks(placeOfDisks(o), chosen.disks);
   return null;
 }
 
@@ -1240,7 +1308,7 @@ function renderHeld(): void {
   }
 }
 
-const typing = (t: EventTarget | null) => t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
+const typing = (t: EventTarget | null) => (t instanceof Element && t.closest('dialog') !== null) || t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
 window.addEventListener('keydown', (e) => {
   resumeSound();
   if (typing(e.target)) return;
@@ -1296,6 +1364,7 @@ const askManifest = () => new Promise<Extract<FromRunner, { t: 'room-manifest' }
 const player = (seat: number | null) => (seat === null ? 'watching' : `player ${seat + 1}`);
 
 function renderTogether(): void {
+  disks.refresh();
   el('together-idle').hidden = room !== null;
   el('together-room').hidden = room === null;
   el('together-shown').textContent = room?.code ?? '';
@@ -1721,11 +1790,13 @@ async function openFiles(list: OpenedFile[]): Promise<void> {
 // know, any machine that takes a file.
 function askWay(name: string, ways: Way[], files: OpenedFile[]): void {
   const dialog = el<HTMLDialogElement>('ways');
-  const several = new Set(ways.flatMap((w) => Object.values(w.gives).map((f) => f.name))).size > 1;
+  const together = asOneGame(ways, machines);
+  const several = new Set(ways.map((w) => Object.values(w.gives)[0]?.name)).size > 1;
   const list = (from: Way[]) => make('ul', { className: 'ways' }, ...from.map((w) => {
     const about = listingOf(w.machine).about;
-    const file = Object.values(w.gives)[0]?.name.split('/').at(-1);
-    const b = make('button', { className: 'way', dataset: { way: w.machine } }, make('strong', {}, several && file ? file : about.name), make('span', { className: 'note' }, several && file ? about.name : about.summary));
+    const given = Object.values(w.gives)[0]?.name.split('/').at(-1);
+    const file = given && w.disks.length > 0 ? (w === together ? 'All of them, as the disks of one game' : `${gameOfDisks(given)}, ${w.disks.length + 1} disks`) : given;
+    const b = make('button', { className: 'way', dataset: { way: w.machine } }, make('strong', {}, several && file ? file : about.name), make('span', { className: 'note' }, several && file ? (w === together ? `It starts with ${given}, and you change them as you play.` : about.name) : about.summary));
     b.onclick = () => {
       dialog.close();
       void openWay(w, files);
@@ -1734,9 +1805,9 @@ function askWay(name: string, ways: Way[], files: OpenedFile[]): void {
   }));
   const others = files.length === 1 ? anyWays(files[0], machines).filter((w) => !ways.some((x) => x.machine === w.machine)) : [];
   el('ways-title').textContent = ways.length > 0 ? `What should play ${name}?` : `Which machine is ${name} for?`;
-  el('ways-note').textContent = ways.length > 0 ? (several ? 'It holds more than one game. Choose one.' : 'More than one machine can.')
+  el('ways-note').textContent = ways.length > 0 ? (several ? (together ? 'It holds several disks. Play them as one game, or choose one.' : 'It holds more than one game. Choose one.') : 'More than one machine can.')
     : others.length > 0 ? 'UGM can’t tell from the file. If you know, choose the machine, and it starts with the file.' : 'UGM knows no machine that plays these files.';
-  el('ways-list').replaceChildren(...(ways.length > 0 ? [list(ways)] : []),
+  el('ways-list').replaceChildren(...(ways.length > 0 ? [list(together ? [together, ...ways] : ways)] : []),
     ...(others.length === 0 ? [] : ways.length === 0 ? [list(others)] : [make('details', {}, make('summary', {}, 'Another machine'), list(others))]));
   dialog.showModal();
 }
@@ -1752,8 +1823,8 @@ async function openWay(way: Way, files: OpenedFile[], values: Record<string, num
   const gives: Record<string, Given> = {};
   for (const [name, f] of Object.entries(way.gives)) gives[name] = await keepGiven(all, way.setup, name, f);
   const opened = way.folder ? zipFolder(files[0].name, files) : { folder: '', files: [] };
-  const programs = commandsOf(folderFiles(opened.files).kept);
-  const chosen: SetupGame = { ...opened, command: programs.length === 1 ? programs[0] : '', gives };
+  const programs = programsOf(folderFiles(opened.files).kept, Object.values(way.gives).map((f) => f.bytes));
+  const chosen: SetupGame = { ...opened, command: programs.length === 1 ? programs[0] : '', gives, disks: way.disks.map((f) => ({ file: f.name.split(/[/\\]/).at(-1)!, bytes: f.bytes })) };
   const from = { sources: m.sources, label: m.about.name, content: m.content, lensFiles: m.lenses ? [m.lenses] : [] };
   const root = rootWith(way.setup, way.setup.roots[0], values);
   const ready = (await lacking(all, way.setup, chosen)).length === 0 && (way.setup.command === null || programs.length === 1);
@@ -2635,9 +2706,11 @@ let addedPrints: Print[] = [];
 async function keptPrints(o: Opened): Promise<Print[]> {
   const out: Print[] = [];
   for (const m of o.info.media) {
-    const kept = await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(o, m.name));
+    const kept = m.removable ? null : await store.get<{ file: string; bytes: Uint8Array }>(keyOf.media(o, m.name));
     if (kept) out.push(await printOf(kept.file, kept.bytes));
   }
+  const place = placeOfDisks(o);
+  for (const { id, disk } of await disksAt(place)) if (await store.has(place.key(id))) out.push(await printOf(disk.file, disk.original ?? disk.bytes));
   const setup = setupOf(o.root);
   if (setup && setups) {
     for (const id of new Set(Object.values(setup.storages).flatMap((st) => (st.file === null ? [] : [st.file])))) {

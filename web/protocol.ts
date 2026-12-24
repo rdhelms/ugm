@@ -17,7 +17,15 @@ export type SaveState = {
   logLength: number;
   state: Uint8Array;
   hash: string;
+  drives?: Drives; // absent: every removable medium was the one that the page loaded before the first tick
 };
+
+// The id of the disk in each removable medium's place (host.ts, `removable`), by the storage's name; null: none, or one
+// without an id. A disk is any such medium, a tape too. Its id is the page's own, and the label of its load (host.ts, load).
+export type Drives = Record<string, string | null>;
+// A drive as the page shows it: the disk in it; whether it holds one; and the one that goes in next, once the drive has
+// been empty for CHANGE_SECONDS (host.ts) of the machine's time.
+export type DriveStatus = { name: string; disk: string | null; full: boolean; coming: string | null };
 
 // 'fastest': the WebAssembly tier when the description has a module (src/wasm.ts, wasmSupport) and the browser runs
 // it; else the compiled tier when the build generated the description's program; else the closure tier.
@@ -92,7 +100,13 @@ export type ToRunner =
   | { t: 'step'; ticks: number; untilFrame: boolean }
   | { t: 'speed'; factor: number | null } // null: as fast as the host can run
   | { t: 'input'; name: string; value: bigint }
-  | { t: 'load'; name: string; bytes: Uint8Array }
+  // disk: the id of a removable medium's content.
+  | { t: 'load'; name: string; bytes: Uint8Array; disk: string | null }
+  // Takes out what is in a removable medium's place, and puts a disk there (null: none). A disk that has been in the machine
+  // since it opened holds what it held when it was taken out, whatever `bytes` is.
+  | { t: 'change'; name: string; disk: { id: string; bytes: Uint8Array } | null }
+  // A disk that is in no drive holds what the page says from now on (see 'change').
+  | { t: 'renew'; disk: string }
   // left: the state is the one that the person leaves the game in; the answer says it again.
   | { t: 'snapshot'; left: boolean }
   | { t: 'restore'; state: SaveState }
@@ -196,7 +210,9 @@ export type FromRunner =
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1
   // advancing: the machine is running or stepping, so the worker spends its time running ticks.
   | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; room: RoomStatus | null; rewind: RewindStatus | null }
-  | { t: 'save'; name: string; bytes: Uint8Array } // the machine changed the content of a save or media memory
+  // The machine changed the content of a save or media memory; disk: the id of a removable medium's content.
+  | { t: 'save'; name: string; bytes: Uint8Array; disk: string | null }
+  | { t: 'drives'; drives: DriveStatus[] } // sent when it differs from the last
   | { t: 'view'; view: StateView }
   | { t: 'recording'; recording: Recording }
   // A replay has reached the tick at which its recording ended: the state the recording ended in, and the state the

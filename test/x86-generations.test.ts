@@ -19,6 +19,10 @@
 // after the instruction that follows HLT, not before it (test/x86-halt.test.ts), and a read of the VGA's memory gave
 // what the read before it had loaded until its second tick. Without those two corrections each canonical form is the
 // one pinned before, but for the names of its tables, which name the parameter CLOCKS too.
+//
+// The pins of the six boards with a floppy disk controller were taken again when a person could change their disks while
+// they run (machines/upd765, and the boards' `removable`). With the controller and the declarations before that, each
+// canonical form is the one pinned before; no processor's pin changed.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -36,12 +40,12 @@ const PINS: [string, string, string][] = [
   ['i386', 'i386_rom_bench', 'cc16cced00d4c50869970831a8f519be317f12bab804ed40e5d06ace2e9dc982'],
   ['i387', 'i386_387', 'e68dc0bc6161d646d3a640a21c1647ffe6cd1319f2734ac15be5a81063af10e7'],
   ['i387', 'i387_bench', '9e75caf880696b35a9f54dd999dbbd5f3de77f994bee00208726ba3eb59c3c99'],
-  ['ibmpc', 'ibm_pc_xt', 'f15b99a09fddb62f8cc4366b12c923ebe874ee01d13a8fd4ab46ef4be4ea8387'],
-  ['ibmpc', 'ibm_pc_xt_ega', '03a762397f4fc5a690cd6deb402785307d0cb0b060d33b674ceb5b2489eb7d5f'],
-  ['ibmpc', 'ibm_pc_xt_vga', 'b593a11d5fa171bcef8a76174a1b5a06e1fbb10836cf35483639cb062f2cc5fe'],
-  ['ibmpc', 'ibm_pc_xt_vga_adlib', 'c47e08de91fb98883e81aae798cec1d407ce0870cd1d68f3bcc2b5740fd24402'],
-  ['ibmpc', 'ibm_pc_xt_vga_sb', 'c5bf6a9a45a24a6496163259ee0ffd46f2bf743d2a2d6fac5ed2e86410326c25'],
-  ['dos-pc', 'dos_pc', '12b8010c35d67925735efdac86867c15320567f8deb070f5ce245af9f952e6b8'],
+  ['ibmpc', 'ibm_pc_xt', '380d1ed3175adf375cbcfde8625cc0c76ea83ae755beef4f9bccbd593fdc0f8f'],
+  ['ibmpc', 'ibm_pc_xt_ega', 'c540603e52fe6ee1a016ab8337a80816b084ae341197957f7fe0b48dbf97c86b'],
+  ['ibmpc', 'ibm_pc_xt_vga', '077d9105b94882d33a2e2d0a36c33685af0f0bb010a1ec694d4d6608512ff257'],
+  ['ibmpc', 'ibm_pc_xt_vga_adlib', 'de764d5fa9e1deab8088b5fb4d6d899b5a7d189ed787a26a238c8ec559e10cf3'],
+  ['ibmpc', 'ibm_pc_xt_vga_sb', '71caf433fac76a91061236dd9580513745811c0616e5bea33601c1388507f9bb'],
+  ['dos-pc', 'dos_pc', 'd62cb184d262c3e58f9e72523ec401946542cc15a1c6c81151f2a54cc93268c6'],
 ];
 
 for (const [dir, root, pinned] of PINS) {

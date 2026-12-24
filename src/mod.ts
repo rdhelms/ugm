@@ -324,7 +324,7 @@ const fromBytes = (b: Uint8Array): bigint => b.reduceRight((v, x) => (v << 8n) |
 // Writes contents into a session: storage through the host boundary (so the input log records it), memories and
 // registers into the state directly (a state edit, which gives a new starting state rather than an input). A storage whose
 // length the machine keeps keeps it, unless its content now goes on past it.
-export function writeContents(session: Session, contents: Contents): void {
+export function writeContents(session: Session, contents: Contents, label: (storage: string) => string | null = () => null): void {
   const d = session.design;
   for (const [key, bytes] of contents) {
     const t = parseTargetKey(key);
@@ -337,7 +337,7 @@ export function writeContents(session: Session, contents: Contents): void {
         while (end > 0 && bytes[end - 1] === 0) end--;
         end = Math.max(Math.ceil(end / per), Number(session.machine.regValue(length))) * per;
       }
-      session.load(t.storage, bytes.subarray(0, end));
+      session.load(t.storage, bytes.subarray(0, end), label(t.storage) ?? undefined);
     } else if ('register' in t) {
       session.machine.setReg(t.register, fromBytes(bytes));
     } else {

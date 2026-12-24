@@ -97,7 +97,10 @@ export type Audio = { name: string; rate: Rational; strobe: number; channels: nu
 // A storage: `optional` media is content that the machine runs without, so that a host need not ask for it. `length`,
 // when not null, is a register that the host sets, each time it loads the storage, to the number of the memory's
 // elements that the content fills (the size of the medium that a person inserts, such as a cartridge's ROM).
-export type Storage = { name: string; mem: number; optional: boolean; length: number | null };
+// `removable` media is a medium that a person takes out of the machine, and puts another in its place, while the machine
+// runs, such as a disk in a drive: it is optional and has a `length`, whose 0 is how the machine senses that there is
+// none.
+export type Storage = { name: string; mem: number; optional: boolean; length: number | null; removable: boolean };
 // A keyboard: bit k of the `in` port `input` is 1 while the person holds the key that types character chars[k], a
 // Unicode code point, with 8 for backspace, 9 for tab, 13 for return, 27 for escape and 127 for delete; 0: no key of
 // the keyboard sets bit k. With `held` empty, the keys type `chars` while no bit that another keyboard of the input

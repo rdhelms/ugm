@@ -56,7 +56,7 @@ component zx48 {
   host video screen(memory = ula.screen, width = 320, height = 240, frame = ula.frame);
   host audio speaker(samples = 31250, strobe = ula.sample, channels = [ula.level]);
   host media firmware(memory = rom);
-  host media cassette(memory = tape.tap);
+  host media cassette(memory = tape.tap, length = tape.size, optional = 1, removable = 1);
   host keyboard typing(input = keys, chars = zx_ula.KEYMAP);
   host pad kempston(input = joystick, right = 0, left = 1, down = 2, up = 3, buttons = [4], labels = ["Fire"]);
 
@@ -268,7 +268,8 @@ component zx_ula {
 // block"): a pilot tone of 8063 pulses before a block whose first byte is below 128 and 3223 pulses before any
 // other, each pulse 2168 T-states; sync pulses of 667 and 735 T-states; each bit, from bit 7 of each byte, as two
 // pulses of 855 T-states (0) or 1710 T-states (1); then 1 second of silence. A block of length 0, or the end of the
-// memory, ends the tape. A rise of `play` starts the tape where it stopped, or stops it; the signal starts low.
+// memory, ends the tape. A rise of `play` starts the tape where it stopped, or stops it; the signal starts low. With no
+// cassette in it the player stands still, and a cassette put in starts at its beginning.
 component tape_deck {
   in play: u1;
   out ear: u1;
@@ -279,6 +280,7 @@ component tape_deck {
   const PAUSE: u2 = 3;
 
   mem tap: u8[262144];
+  reg size: u19;      // the tape's bytes, which the host sets (0: no cassette)
 
   reg playing: u1;
   reg play_seen: u1;
@@ -321,6 +323,17 @@ component tape_deck {
   }
 
   tick {
+    if size == 0 {
+      playing = 0;
+      play_seen = play;
+      level = 0;
+      pos = 0;
+      phase = PAUSE;
+      timer = 0;
+      bit = 0;
+      ended = 0;
+      return;
+    }
     if play == 1 && play_seen == 0 && ended == 0 {
       playing = !playing;
     }

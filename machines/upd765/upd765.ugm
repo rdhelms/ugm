@@ -2,15 +2,25 @@
 // double-density drives: the IBM PC XT's floppy disks.
 //
 // Source: the NEC uPD765A data sheet and the IBM PC XT Technical Reference (the diskette adapter). One tick is one
-// clock of the processor: CLOCK ticks a second, by default the IBM PC's 4.77 MHz. Each drive holds a disk image of 80 cylinders, 2 heads and 9 sectors of 512
-// bytes (720 KiB); an image of 40 cylinders (360 KiB) is its first half. The bytes of cylinder c, head h, sector s
-// are at ((c * 2 + h) * 9 + s - 1) * 512 of the drive's image.
+// clock of the processor: CLOCK ticks a second, by default the IBM PC's 4.77 MHz.
+//
+// Each drive holds a disk or none. The length of a disk's image, which the host sets, says how DOS formats a disk of that
+// size: 163,840 bytes, 1 head and 8 sectors a track; 184,320, 1 head and 9 sectors; 327,680, 2 heads and 8 sectors; and
+// any other, 2 heads and 9 sectors, as 368,640 (40 cylinders) and 737,280 (80 cylinders) have. A sector is 512 bytes, and
+// the bytes of cylinder c, head h, sector s are at ((c * heads + h) * sectors + s - 1) * 512 of the image. A disk of fewer
+// than 80 cylinders reads as 0 in those past its end; formatting one of them, or writing to it, makes the image as long as
+// it needs to be when the disk has 2 heads and 9 sectors, and does nothing otherwise.
+// With no disk in its drive, a command that needs one waits for the disk's turning, which never comes, until the
+// controller is reset; so the PC's BIOS sees that a drive is empty, by its own count of the time.
 //
 // Ports, at 3F0h + `a`: 3F2h the digital output register (write: bits 1..0 the drive, bit 2 0 holds the controller
 // in reset, bit 3 enables DMA and the interrupt, bits 7..4 the motors; with DOR_READS 1 it reads back, as the
 // Intel 82077AA's of later PCs does, otherwise it reads FFh, as the PC's adapter's); 3F4h the main status register (bit 7 RQM:
 // ready for a byte; bit 6 DIO: the byte goes to the processor; bit 4 CB: a command is in progress; bits 1..0 the
-// drives seeking); 3F5h the data register. The controller acts on the rise of `wr` and as `rd` falls.
+// drives seeking); 3F5h the data register; 3F7h, with DOR_READS 1, the digital input register of the IBM PC AT's
+// adapter, whose bit 7 is 1 while the selected drive's motor is on and its disk change line says that there was no disk in
+// it since its heads last moved with one (the other bits read as 1). The controller acts on the rise of `wr` and as `rd`
+// falls.
 //
 // Commands (bits 4..0 of the first byte; bit 7 MT continues a read or write on head 1): 03h SPECIFY, 04h SENSE
 // DRIVE STATUS, 05h WRITE DATA, 06h READ DATA, 07h RECALIBRATE, 08h SENSE INTERRUPT STATUS, 0Ah READ ID, 0Dh FORMAT
@@ -54,6 +64,9 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
 
   mem disk0: u8[IMAGE];
   mem disk1: u8[IMAGE];
+  reg size0: u20;          // the bytes of each drive's image, which the host sets (0: no disk)
+  reg size1: u20;
+  mem changed: u1[2];      // each drive's heads have not moved with a disk since it had none
   mem cmd: u8[9];
   mem res: u8[7];
   mem pcn: u8[2];          // each drive's cylinder
@@ -83,6 +96,8 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
   reg xformat: u1;         // FORMAT TRACK: the bytes are the sectors' IDs
   reg xfill: u8;           //   and this byte fills each sector
   reg xsc: u8;             //   sectors left
+  reg xid: u1;             // READ ID
+  reg xfind: u1;           // READ DATA and WRITE DATA: the first sector is still to be found
   mem idbuf: u8[4];
   reg wait: u16;           // ticks to the next byte
   reg asking: u1;
@@ -92,8 +107,35 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
   reg rd_last: u1;
   reg byte_in: u8;
 
-  fn offset(c: u8, h: u1, s: u8, i: u10) -> u32 {
-    return ((zext(c, 32) * 2 + zext(h, 32)) * 9 + zext(s, 32) - 1) * SECTOR_BYTES + zext(i, 32);
+  fn size(d: u1) -> u20 {
+    return d == 0 ? size0 : size1;
+  }
+
+  fn one_head(d: u1) -> u1 {
+    return size(d) == 163840 || size(d) == 184320;
+  }
+
+  fn sectors(d: u1) -> u8 {
+    return size(d) == 163840 || size(d) == 327680 ? 8'd8 : 8'd9;
+  }
+
+  // Where byte i of a sector is in the image of drive d.
+  fn offset(d: u1, c: u8, h: u1, s: u8, i: u10) -> u32 {
+    let track: u32 = one_head(d) == 1 ? zext(c, 32) : zext(c, 32) * 2 + zext(h, 32);
+    return (track * zext(sectors(d), 32) + zext(s, 32) - 1) * SECTOR_BYTES + zext(i, 32);
+  }
+
+  // Writes a byte of the sector being written.
+  proc put(at: u32, x: u8) {
+    if at < zext(size(xd), 32) || (at < IMAGE && size(xd) >= 368640) {
+      if xd == 0 {
+        disk0[at[19:0]] = x;
+        if at >= zext(size0, 32) { size0 = (at + 1)[19:0]; }
+      } else {
+        disk1[at[19:0]] = x;
+        if at >= zext(size1, 32) { size1 = (at + 1)[19:0]; }
+      }
+    }
   }
 
   fn disk_byte(d: u1, at: u32) -> u8 {
@@ -108,9 +150,11 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
     let dio: u1 = phase == RESULT;
     let cb: u1 = phase != IDLE;
     let msr: u8 = cat(rqm, dio, 1'b0, cb, 2'b00, seeking[1], seeking[0]);
-    let at: u32 = offset(xc, xh, xr, xi);
+    let at: u32 = offset(xd, xc, xh, xr, xi);
+    let selected: u1 = dor[0];
+    let motor: u1 = dor[1] == 0 && (selected == 0 ? dor[4] : dor[5]) == 1;
     dout = dack == 1 ? disk_byte(xd, at) : (a == 4 ? msr : (a == 5 && phase == RESULT ? res[ires] :
-      (a == 2 && DOR_READS == 1 ? dor : 8'hFF)));
+      (a == 2 && DOR_READS == 1 ? dor : (a == 7 && DOR_READS == 1 ? cat(motor & changed[selected], 7'h7F) : 8'hFF))));
   }
 
   // The command that a first byte names (bits 4..0), or 0 if it names none: SPECIFY, SENSE DRIVE STATUS,
@@ -198,7 +242,9 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
       xh = cmd[1][2];
       xc = pcn[d];
       xr = 1;
-      result7(cat(5'b00000, cmd[1][2], 1'b0, d), 0, 0);
+      xid = 1;
+      phase = EXEC;
+      wait = 0;
     } else if c == 0x05 || c == 0x06 {
       xd = d;
       xc = cmd[2];
@@ -209,14 +255,11 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
       xi = 0;
       xto_mem = c == 0x06;
       xformat = 0;
+      xid = 0;
       ending = 0;
-      if cmd[2] != pcn[d] || cmd[4] == 0 || cmd[4] > 9 {
-        // No sector with that cylinder or number on this track: abnormal termination, no data.
-        result7(cat(2'b01, 3'b000, cmd[3][0], 1'b0, d), 0x04, cmd[2] != pcn[d] ? 8'h10 : 8'h00);
-      } else {
-        phase = EXEC;
-        wait = BYTE_TICKS;
-      }
+      xfind = 1;
+      phase = EXEC;
+      wait = BYTE_TICKS;
     } else if c == 0x0D {
       xd = d;
       xh = cmd[1][2];
@@ -227,6 +270,8 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
       xformat = 1;
       xfill = cmd[5];
       xsc = cmd[3];
+      xid = 0;
+      xfind = 0;
       ending = 0;
       phase = EXEC;
       wait = BYTE_TICKS;
@@ -276,13 +321,10 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
       idbuf[xi[1:0]] = byte_in;
       if xi == 3 {
         let r: u8 = idbuf[2];
-        if r >= 1 && r <= 9 {
+        if r >= 1 && r <= sectors(xd) && (xh == 0 || one_head(xd) == 0) {
+          let at: u32 = offset(xd, xc, xh, r, 0);
           for k: u10 in 0..512 {
-            if xd == 0 {
-              disk0[offset(xc, xh, r, k)[19:0]] = xfill;
-            } else {
-              disk1[offset(xc, xh, r, k)[19:0]] = xfill;
-            }
+            put(at + zext(k, 32), xfill);
           }
         }
         xi = 0;
@@ -298,12 +340,7 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
       return;
     }
     if xto_mem == 0 {
-      let at: u32 = offset(xc, xh, xr, xi);
-      if xd == 0 {
-        disk0[at[19:0]] = byte_in;
-      } else {
-        disk1[at[19:0]] = byte_in;
-      }
+      put(offset(xd, xc, xh, xr, xi), byte_in);
     }
     if xi != 511 {
       xi = xi + 1;
@@ -318,6 +355,7 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
       if ending == 0 && xr == xeot && xmt == 1 && xh == 0 {
         xh = 1;
         xr = 1;
+        xfind = 1;
         wait = BYTE_TICKS;
         return;
       }
@@ -378,6 +416,9 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
       let d: u1 = i[0];
       if seeking[d] == 1 {
         if seek_left[d] == 0 {
+          if pcn[d] != target[d] && size(d) != 0 {
+            changed[d] = 0;
+          }
           if pcn[d] == target[d] {
             seeking[d] = 0;
             int_st0[zext(d, 2)] = cat(2'b00, 1'b1, 4'b0000, d);
@@ -392,8 +433,26 @@ component upd765(CLOCK: u32 = 4772727, DOR_READS: u1 = 0) {
         }
       }
     }
-    // Transfers.
-    if phase == EXEC {
+    for i: u2 in 0..2 {
+      if size(i[0]) == 0 {
+        changed[i[0]] = 1;
+      }
+    }
+    // Commands that need the disk go on only while there is one.
+    if phase == EXEC && size(xd) != 0 && xid == 1 {
+      // The other side of a disk of one head has no address mark.
+      let missing: u1 = xh == 1 && one_head(xd) == 1;
+      result7(cat(1'b0, missing, 3'b000, xh, 1'b0, xd), missing == 1 ? 8'h01 : 8'h00, 0);
+    } else if phase == EXEC && size(xd) != 0 && xfind == 1 {
+      xfind = 0;
+      if xh == 1 && one_head(xd) == 1 {
+        result7(cat(2'b01, 3'b000, xh, 1'b0, xd), 0x01, 0);
+      } else if xc != pcn[xd] || xr == 0 || xr > sectors(xd) {
+        // No sector with that cylinder or number on this track: abnormal termination, no data.
+        result7(cat(2'b01, 3'b000, xh, 1'b0, xd), 0x04, xc != pcn[xd] ? 8'h10 : 8'h00);
+      }
+    }
+    if phase == EXEC && size(xd) != 0 {
       if dma_wr == 1 && dack == 1 {
         byte_in = din;
       }

@@ -151,9 +151,10 @@ component c1541(DEVICE: u2 = 0) {
 //   83. At an odd half-track, and at a track that the disk does not have, the head reads no signal: no bit is 1.
 // - The disk turns while the spindle motor is on, at 300 turns a minute; it has no spin-up time. Bits pass the head at
 //   the rate of the density that VIA 2 chooses: 16 MHz / (4 x (16 - density)), 250 000 to 307 692 a second.
-// - A track's surface is the bytes of the 1541's format, from the D64's sectors (`d64`, 683 sectors of 256 bytes,
-//   track 1's first): the track's L bytes (7692, 7142, 6666 and 6250 for tracks 1-17, 18-24, 25-30 and 31-35: the bits
-//   of one turn at that zone's density, by 8) hold its n sectors (21, 19, 18 and 17) in order, each in floor(L / n)
+// - A track's surface is the bytes of the 1541's format, from the D64's sectors (`d64`: 683 sectors of 256 bytes for a
+//   disk of 35 tracks, or 768 for one of 40, track 1's first; any bytes after them are not used): the track's L bytes
+//   (7692, 7142, 6666 and 6250 for tracks 1-17, 18-24, 25-30 and from 31 on: the bits of one turn at that zone's
+//   density, by 8) hold its n sectors (21, 19, 18 and 17) in order, each in floor(L / n)
 //   bytes: 5 bytes FFh (a sync mark), the header block (8 bytes: 08h, the exclusive or of the next four, the sector,
 //   the track, the disk's ID's second and first characters, 0Fh, 0Fh) in 10 bytes of GCR, 9 bytes 55h, 5 bytes FFh,
 //   the data block (260 bytes: 07h, the sector's 256 bytes, their exclusive or, 00h, 00h) in 325 bytes of GCR, and
@@ -168,8 +169,11 @@ component c1541(DEVICE: u2 = 0) {
 //   writes in place of the surface's over the next 8 bits. The bytes written change the
 //   D64's sectors as the 1541's DOS reads them back: after a written sync mark (bytes FFh), the bytes of a block, by
 //   GCR; a header block gives the sector of the data blocks after it; a data block's 256 bytes become that sector's.
-//   The track's surface stays the format above, from the D64. A disk whose write protect notch is covered is not
-//   described: `protect_n` reads 1.
+//   The track's surface stays the format above, from the D64.
+// - The write protect sensor is a light on one side of the disk and an eye on the other: `protect_n` is 0 while the eye
+//   sees no light. With no disk, and at the notch of a disk in its place, it sees the light. While a disk slides in or
+//   out, the disk's jacket covers it, here for a third of a second (SLIDE): so a drive's program can tell that the disk
+//   was changed, as the 1541's DOS does. A disk whose notch is covered is not described.
 //
 // Sources: the 1541's schematic (Commodore 1540049: the bit rate's counter UE7, the sync detector, the byte counter
 // UE3 and BYTE READY); the GCR code and the format of the blocks and sectors in "Inside Commodore DOS" (Immers and
@@ -187,8 +191,12 @@ component c1541_mechanism {
   out sync_n: u1;
   out protect_n: u1;
 
-  mem d64: u8[174848];
+  mem d64: u8[197376];
   reg present: u18;  // the D64's length in bytes, which the host sets (0: no disk)
+
+  const SLIDE: u19 = 333333; // cycles
+  reg was_present: u1 = 1;   // there was a disk in the cycle before (at power-on, a disk is already in its place)
+  reg sliding: u19;          // cycles for which the disk's jacket still covers the sensor
 
   reg half_track: u7 = 34;
   reg last_phases: u2;
@@ -221,18 +229,18 @@ component c1541_mechanism {
     read_byte = shift[7:0];
     byte_ready = ready;
     sync_n = !(write_mode == 0 && shift == 0x3FF);
-    protect_n = 1;
+    protect_n = sliding == 0;
   }
 
-  // The track (1..35) under the head, or 0 where it reads no signal.
+  // The track (1..35, or 1..40 on a disk of 40) under the head, or 0 where it reads no signal.
   fn track() -> u6 {
-    if half_track[0] == 1 || present == 0 || half_track > 68 {
+    if half_track[0] == 1 || present == 0 || half_track > (present < 196608 ? 7'd68 : 7'd78) {
       return 0;
     }
     return zext(half_track[6:1], 6) + 1;
   }
 
-  // The zone of track t: 3 for tracks 1-17 .. 0 for 31-35.
+  // The zone of track t: 3 for tracks 1-17 .. 0 from track 31 on.
   fn zone(t: u6) -> u2 {
     return t <= 17 ? 2'd3 : (t <= 24 ? 2'd2 : (t <= 30 ? 2'd1 : 2'd0));
   }
@@ -396,6 +404,13 @@ component c1541_mechanism {
   }
 
   tick {
+    let there: u1 = present != 0;
+    if there != was_present {
+      sliding = SLIDE;
+    } else if sliding != 0 {
+      sliding = sliding - 1;
+    }
+    was_present = there;
     // The stepper motor.
     if phases == last_phases + 1 && half_track < 83 {
       half_track = half_track + 1;

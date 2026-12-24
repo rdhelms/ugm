@@ -909,7 +909,11 @@ class Elaborator {
             if (2 ** r.width <= this.mems[mem].size) throw err(`"length" is a register of ${r.width} bits, too narrow for the memory's ${this.mems[mem].size} elements`, lengthArg.pos);
             length = r.slot;
           }
-          this.host[m.kind].push({ name: m.name, mem, optional: flag === 1, length });
+          const outArg = m.kind === 'media' ? optional('removable') : null;
+          const removable = outArg === null ? 0 : int(outArg);
+          if (removable !== 0 && removable !== 1) throw err('"removable" is 1 (a person changes the medium while the machine runs) or 0', outArg!.pos);
+          if (removable === 1 && (flag !== 1 || length === null)) throw err('a removable medium is optional and has a "length", which is 0 while there is none', outArg!.pos);
+          this.host[m.kind].push({ name: m.name, mem, optional: flag === 1, length, removable: removable === 1 });
           break;
         }
         case 'keyboard': {

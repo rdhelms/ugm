@@ -2,7 +2,7 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { descriptionOf, elaborate, interpreter, recordingOf, Session, sha256, type Source, type Tier } from '../src/index.ts';
+import { descriptionOf, elaborate, eventsOf, interpreter, recordingOf, replay, Session, sha256, type Source, type Tier } from '../src/index.ts';
 import { zip } from '../web/zip.ts';
 import { replayRecording } from '../web/replay.ts';
 import { execFileSync } from 'node:child_process';
@@ -35,7 +35,7 @@ test('the host learns everything it needs from info', () => {
     outputs: [{ name: 'frame_count', width: 16 }],
     video: [{ name: 'screen', width: 64, height: 48, pixelShape: { across: 1, down: 1 } }],
     audio: [{ name: 'speaker', rate: { num: 15360n, den: 1n }, channels: [{ name: 'level', bits: 16 }] }],
-    media: [{ name: 'cartridge', bytes: 32, optional: false }],
+    media: [{ name: 'cartridge', bytes: 32, optional: false, removable: false }],
     save: [{ name: 'counter', bytes: 2 }],
     keyboard: [],
     places: [],
@@ -43,6 +43,34 @@ test('the host learns everything it needs from info', () => {
     pointers: [],
     time: [],
   });
+});
+
+test('the content of a medium is as long as what was loaded, and the log keeps the host\'s label of a load, which changes nothing of the machine', () => {
+  const d = elaborate([{ file: 't.ugm', text: `component t {
+    out o: u16; mem m: u16[4]; reg n: u3 = 0;
+    comb { o = n == 0 ? 0 : m[0]; } tick { n = n; }
+    host media disk(memory = m, length = n, optional = 1, removable = 1);
+  }` }], 't');
+  const s = new Session(d);
+  assert.deepEqual([...s.content('disk')], []);
+  assert.equal(s.lastLoad('disk'), null);
+  s.load('disk', Uint8Array.of(1, 2, 3, 4), 'first');
+  s.run(2);
+  assert.deepEqual([...s.content('disk')], [1, 2, 3, 4]);
+  s.load('disk', new Uint8Array(0));
+  assert.deepEqual([...s.content('disk')], []);
+  assert.deepEqual(s.log.map((e) => [e.tick, e.kind === 'load' ? e.label : null]), [[0, 'first'], [2, undefined]]);
+  s.load('disk', Uint8Array.of(5, 6), 'second');
+  assert.equal(s.lastLoad('disk')!.label, 'second');
+  const plain = new Session(d);
+  for (const e of s.log) if (e.kind === 'load') { plain.run(e.tick - plain.tick); plain.load(e.name, e.bytes); }
+  assert.equal(plain.hash(), s.hash());
+  assert.equal(replay(d, s.log, 2).lastLoad('disk')!.label, 'second');
+  // A recording of it needs the two disks' files, and none for the disk taken out.
+  const files = [Uint8Array.of(1, 2, 3, 4), Uint8Array.of(5, 6)];
+  const recording = recordingOf(s, { root: 't', sources: [] } as unknown as Parameters<typeof recordingOf>[1], { tick: 0, hash: '' });
+  const events = eventsOf(recording, (sha) => files.find((f) => sha256(f) === sha) ?? null);
+  assert.equal(replay(d, events, s.tick).hash(), s.hash());
 });
 
 // A machine whose screen of 4 x 3 pixels shows the top-left `w` x `h` of them, and whose pointer and clock inputs

@@ -73,7 +73,7 @@ component atari8bit(MODEL: u2 = 1, PAL: u1 = 0) {
   host media os(memory = os);
   host media basic(memory = basic, length = basic_size, optional = 1);
   host media cartridge(memory = cart.file, length = cart.size, optional = 1);
-  host media disk(memory = drive.image, length = drive.size, optional = 1);
+  host media disk(memory = drive.image, length = drive.size, optional = 1, removable = 1);
   host pad port1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Trigger"]);
   host pad port2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Trigger"]);
   host pad port3(input = joy3, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Trigger"]);
