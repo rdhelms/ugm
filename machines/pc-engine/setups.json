@@ -6,12 +6,24 @@
       "about": "UGM's own HuCard that draws eight colour bars and eight ramps with eight balls that go round over them and a square that the pad moves, and plays a tune on two channels, under UGM's licence (MIT or Apache 2.0)",
       "module": "checks/pc-engine-ares.ts",
       "export": "testCard"
+    },
+    "disc_program": {
+      "name": "The program of UGM's test disc",
+      "about": "UGM's own program in the place of a system card, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/pc-engine-disc.ts",
+      "export": "program"
+    },
+    "disc": {
+      "name": "UGM's test disc",
+      "about": "UGM's own disc with a picture, a tune and a bell, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/pc-engine-disc.ts",
+      "export": "disc"
     }
   },
   "setups": [
     {
       "name": "A HuCard",
-      "about": "The PC Engine or TurboGrafx-16 with a HuCard whose ROM file (.pce) you give. A copier's header of 512 bytes before the ROM is skipped, and a file whose bytes have their bits in the opposite order is read so. Games of the CD-ROM unit and the SuperGrafx, and HuCards with RAM other than Populous, are not described yet.",
+      "about": "The PC Engine or TurboGrafx-16 with a HuCard whose ROM file (.pce) you give. A copier's header of 512 bytes before the ROM is skipped, and a file whose bytes have their bits in the opposite order is read so. Games of the SuperGrafx, and HuCards with RAM other than Populous, are not described yet.",
       "roots": [
         "pc_engine"
       ],
@@ -19,6 +31,38 @@
         "hucard": {
           "given": "the HuCard's ROM file (.pce)",
           "known_by": [{"named": ["*.pce"]}]
+        }
+      }
+    },
+    {
+      "name": "A CD-ROM game",
+      "about": "The PC Engine or TurboGrafx-16 with the CD-ROM unit and an Arcade Card Pro. You give the ROM file of your own system card (.pce), without which the unit starts no disc: version 3.0 runs the most games. UGM has no right to pass it on, so it is not on this site. You give the disc as a cue sheet (.cue) together with the files it names. Press Run at the system card's picture to start the disc. The unit's memory for saved games is kept. The few games on discs that need another maker's card are not described yet.",
+      "roots": [
+        "pc_engine_cd"
+      ],
+      "storages": {
+        "system_card": {
+          "given": "the system card's ROM file (.pce)",
+          "same_for_every_game": true
+        },
+        "disc": {
+          "given": "the disc's image (.cue with its files)",
+          "known_by": [{"on_disc": {"sector": 0, "offset": 612, "hex": ["4e454320486f6d6520456c6563746f726f6e696373"]}}]
+        }
+      }
+    },
+    {
+      "name": "UGM's test disc",
+      "about": "UGM's own disc in the CD-ROM unit, with a program of UGM's in place of the system card: a disc whose colours go round is read from it, and its music plays. I (the X key or a gamepad's right button) rings a bell, and II pauses the music and starts it again. As many balls lie below as the times you have started it, up to eight. Its picture and memories are those of ares's PC Engine.",
+      "roots": [
+        "pc_engine_cd"
+      ],
+      "storages": {
+        "system_card": {
+          "made": "disc_program"
+        },
+        "disc": {
+          "made": "disc"
         }
       }
     },

@@ -7,6 +7,9 @@
 // and requires that it gives exactly these hashes. The check runs each run on the WebAssembly tier and requires the same.
 // The unit of the result is one run.
 //
+// Then UGM's disc for the console (checks/pc-engine-disc.ts) in the whole console, with the pad's buttons held from a frame on: the
+// picture of the last frame and the memories, as test/pc-engine-ares-oracle.cpp writes them from ares's.
+//
 // Not compared: the last sector of a track of sound before a track of data, for which ares gives silence; the interrupt that the unit gives the processor, which ares does not deliver; a second sampled sound after a first, and a number of
 // the Arcade Card turned by a negative count, in which UGM follows MAME (see cdrom.ugm and cards.ugm).
 
@@ -17,9 +20,11 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 import { Session } from '../src/host.ts';
 import { wasm } from '../src/wasm.ts';
 import { discImage, type Disc } from './compact-discs.ts';
+import { consoleState, FILES as CONSOLE, memory, RESET_TICKS } from './pc-engine-ares.ts';
+import { disc, FILLED, program } from './pc-engine-disc.ts';
 
 export const ARES_REVISION = '99a40a48677075c4b6b120ef69c656fe48fbed98';
-const FILES = ['machines/compact-disc/compact-disc.ugm', 'machines/pc-engine/cdrom.ugm', 'machines/pc-engine/cards.ugm'];
+const UNIT = ['machines/compact-disc/compact-disc.ugm', 'machines/pc-engine/cdrom.ugm', 'machines/pc-engine/cards.ugm'];
 
 // xorshift32, so that the disc is the same on every host.
 function random(seed: number): (n: number) => number {
@@ -172,6 +177,13 @@ export const ARES_GAVE: string[] = [
   '407404e1351469001e8a33131d76b13d48d7e2600ded3abb47cb45272707557f',
 ];
 
+// The runs of the whole console, each with the SHA-256 of what ares gives.
+export type Whole = { id: string; frames: number; buttons: number; from: number; ares: string };
+export const WHOLE: Whole[] = [
+  { id: 'UGM\'s disc is read, its music plays, and I rings the bell', frames: 90, buttons: 1, from: 80, ares: '520aae6929fa53bd622857d94e106e35051149fcfebfcc6ae31e11ce893dcd9b' },
+  { id: 'I and II ring the bell and pause the music', frames: 200, buttons: 3, from: 110, ares: 'e694ab4be72617827640fad2a3c622b15c32ee59203548cb286c2161a5a8210f' },
+];
+
 export const oracleInput = (steps: Step[]): string => steps.map((s) => s.join(' ')).join('\n') + '\n';
 
 // ----- the unit alone -----
@@ -262,19 +274,37 @@ export class UnitAlone {
   }
 }
 
+export function sawWhole(s: Session, run: Whole): Uint8Array {
+  const frame = 262 * 1365;
+  s.load('system_card', program());
+  s.load('disc', disc());
+  s.run(RESET_TICKS + run.from * frame);
+  s.setInput('pad', BigInt(run.buttons));
+  s.run((run.frames - run.from) * frame);
+  const out = Uint8Array.from([...consoleState(s), ...memory(s, 'cd.ram').slice(0, FILLED[0]), ...memory(s, 'cd.kept'), ...memory(s, 'cd.voices').slice(0, FILLED[1])]);
+  return out.fill(0, PICTURE_BYTES + 0x100, PICTURE_BYTES + 0x200); // the stack
+}
+const PICTURE_BYTES = 1104 * 240 * 3;
+
 export const pcEngineCdAres: Check = {
   id: 'pc-engine-cd-ares',
   machine: 'pc-engine',
   async run(env: CheckEnv, units): Promise<CheckResult> {
-    const files = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
-    const disc = discImage(discFiles());
+    const read = (files: string[]) => Promise.all(files.map(async (file) => ({ file, text: await env.text(file) })));
+    const unitFiles = await read(UNIT);
+    const image = discImage(discFiles());
     const items: ItemResult[] = [];
+    const give = (id: string, same: boolean): void => { items.push({ id, passed: same ? 1 : 0, total: 1, failures: same ? [] : ['what the machine gives differs from ares\'s'] }); };
     for (const [k, [id, steps]] of RUNS.entries()) {
       if (units && !units.includes(id)) continue;
-      const unit = new UnitAlone(files, disc);
+      const unit = new UnitAlone(unitFiles, image);
       for (const s of steps) unit.do(s);
-      const same = sha256(new TextEncoder().encode(unit.out.join('\n') + '\n')) === ARES_GAVE[k];
-      items.push({ id, passed: same ? 1 : 0, total: 1, failures: same ? [] : ['what the unit gives differs from ares\'s'] });
+      give(id, sha256(new TextEncoder().encode(unit.out.join('\n') + '\n')) === ARES_GAVE[k]);
+    }
+    const whole = WHOLE.filter((w) => !units || units.includes(w.id));
+    if (whole.length) {
+      const design = elaborate([...unitFiles, ...await read(CONSOLE)], 'pc_engine_cd');
+      for (const run of whole) give(run.id, sha256(sawWhole(new Session(design, wasm), run)) === run.ares);
     }
     return { check: 'pc-engine-cd-ares', unit: 'run', items };
   },

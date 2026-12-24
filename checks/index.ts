@@ -55,6 +55,7 @@ import { snesAresWasm } from './snes-ares.ts';
 import { huc6280SingleStep } from './huc6280-singlesteptests.ts';
 import { huc6280PsgMame } from './huc6280-psg-mame.ts';
 import { pcEngineAres } from './pc-engine-ares.ts';
+import { pcEngineCdAres } from './pc-engine-cd-ares.ts';
 import { v30mzAres } from './v30mz-ares.ts';
 import { wonderswanAres } from './wonderswan-ares.ts';
 import { gbaAresWasm } from './gba-ares.ts';
@@ -187,7 +188,7 @@ export const CHECKS: Check[] = [
   snesAresWasm,
   huc6280SingleStep,
   huc6280PsgMame,
-  pcEngineAres,
+  pcEngineAres, pcEngineCdAres,
   v30mzAres, wonderswanAres,
   gbaAresWasm, gbaHomebrew,
   gbaJsmolka,

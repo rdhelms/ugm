@@ -4,8 +4,8 @@
 // The disc: track 1 has data in whole sectors, 16 of a picture as the video memory holds it (a map of 32 x 32 tiles, then
 // the tiles) and 4 of a bell as the MSM5205 plays it; track 2 is music that repeats.
 //
-// The program asks the drive where the tracks are, moves the picture's bytes by the processor and the bell's by the unit
-// itself, and lets the drive play track 2 again and again. The picture is a disc whose colours go round. As many balls lie
+// The program asks the drive where the tracks are, moves the picture's bytes by the processor, to the unit's RAM and to the
+// video memory, and the bell's by the unit itself, and lets the drive play track 2 again and again. The picture is a disc whose colours go round. As many balls lie
 // below it as the program has been started, up to 8, which the battery's RAM keeps. I rings the bell; II pauses the music and lets it
 // go on from its start.
 
@@ -16,6 +16,8 @@ const SECTOR = 2352;
 const RATE = 44100;
 const PICTURE = [0, 16];    // the first sector and how many
 const BELL = [16, 4];
+// How many bytes of the unit's RAM and of the sampled sound's memory they fill.
+export const FILLED = [PICTURE[1] * 2048, BELL[1] * 2048];
 const DATA = 150;           // sectors of track 1, filled with 0s: a track has at least 2 seconds
 const GAP = 150;
 const MUSIC = 150;
@@ -113,7 +115,7 @@ export const disc = (): Uint8Array => discImage(discFiles());
 
 // ----- the program -----
 
-// The unit's registers are at 1800-180F. In the zero page: 20-21 the command's place, 22-24 a sector.
+// The unit's registers are at 1800-180F. In the zero page: 20-21 the command's place, 22-24 where a byte goes and its bank.
 export const DRIVE = `
 ; Sends the 10 bytes at ($20) as a command; ends when the drive has taken as many as it needs.
 command: lda #$81
@@ -219,7 +221,12 @@ shown: lda #5
  cli
  jsr reset_drive
 ${ask('ready')} jsr finish
- ; the picture, to the video memory
+ ; the picture, to the unit's RAM, through 8000-9FFF, and to the video memory
+ stz $22
+ lda #$80
+ sta $23
+ sta $24
+ tam #$10
  st0 #0
  st1 #0
  st2 #0
@@ -227,13 +234,24 @@ ${ask('ready')} jsr finish
 ${ask('the_picture')} ldx #${(PICTURE[1] * 2048) >> 8}
  cly
 pour: jsr byte
+ sta ($22),y
  sta $0102
+ iny
  jsr byte
+ sta ($22),y
  sta $0103
  iny
- iny
  bne pour
- dex
+ inc $23
+ lda $23
+ cmp #$a0
+ bne same_bank
+ lda #$80
+ sta $23
+ inc $24
+ lda $24
+ tam #$10
+same_bank: dex
  bne pour
  jsr finish
  ; the bell, to the unit's own memory

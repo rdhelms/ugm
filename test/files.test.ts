@@ -25,7 +25,7 @@ test('a file of more than LARGE bytes stays a Blob, with its SHA-256 and its sta
   assert.equal(sameBytes(file, bytes.map((x, i) => (i === 5 ? 1 : x))), false);
   assert.ok(await readBytes(new Blob([bytes.subarray(3)])) instanceof Uint8Array);
   // A rule reads the start and the length; it knows nothing of the rest.
-  const none = { named: null, at: [], bytes: null, atMost: null, holds: null, accesses: null, uniform: null };
+  const none = { named: null, at: [], onDisc: [], bytes: null, atMost: null, holds: null, accesses: null, uniform: null };
   assert.equal(meets({ ...none, at: [{ offset: 4099, hex: ['80'] }], bytes: [bytes.length] }, 'x', file), true);
   assert.equal(meets({ ...none, at: [{ offset: LARGE, hex: ['010203'] }] }, 'x', file), false);
   assert.equal(meets({ ...none, holds: { hex: '010203', atLeast: 1 } }, 'x', file), false);

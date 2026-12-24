@@ -681,22 +681,26 @@ export function saw(s: Session, run: Run, file: Uint8Array): Uint8Array {
   s.load('hucard', file);
   s.setInput('pad', BigInt(run.buttons ?? 0));
   s.run(RESET_TICKS + run.frames * (run.lines ?? 262) * 1365);
-  const memory = (path: string): number[] => {
-    const slot = s.machine.memSlot(path);
-    const cells = new Uint32Array(s.design.mems[slot].size);
-    s.machine.copyMemory(slot, cells);
-    return Array.from(cells);
-  };
+  return Uint8Array.from([...consoleState(s), ...memory(s, 'board.card_ram')]);
+}
+export function memory(s: Session, path: string): number[] {
+  const slot = s.machine.memSlot(path);
+  const cells = new Uint32Array(s.design.mems[slot].size);
+  s.machine.copyMemory(slot, cells);
+  return Array.from(cells);
+}
+// The part of it that does not depend on what is joined to the console: the picture and the console's own memories.
+export function consoleState(s: Session): number[] {
   const half = (v: number[]): number[] => v.flatMap((x) => [x & 0xff, x >> 8]);
-  const picture = memory('board.vce.screen').flatMap((c) => [c >> 16, (c >> 8) & 0xff, c & 0xff]);
-  const six = (path: string): number[] => memory(`board.psg.${path}`).slice(0, 6);
-  return Uint8Array.from([
-    ...picture, ...memory('board.ram'), ...half(memory('board.vdc.vram')), ...half(memory('board.vdc.satb')), ...half(memory('board.vce.colors')),
-    ...half(six('period')), ...six('control').map((v) => v & 0xdf), ...six('channel_balance'), ...memory('board.psg.wave').slice(0, 192), ...memory('board.card_ram'),
-  ]);
+  const picture = memory(s, 'board.vce.screen').flatMap((c) => [c >> 16, (c >> 8) & 0xff, c & 0xff]);
+  const six = (path: string): number[] => memory(s, `board.psg.${path}`).slice(0, 6);
+  return [
+    ...picture, ...memory(s, 'board.ram'), ...half(memory(s, 'board.vdc.vram')), ...half(memory(s, 'board.vdc.satb')), ...half(memory(s, 'board.vce.colors')),
+    ...half(six('period')), ...six('control').map((v) => v & 0xdf), ...six('channel_balance'), ...memory(s, 'board.psg.wave').slice(0, 192),
+  ];
 }
 // The ticks before the master clock cycle in which the processor starts its first instruction.
-const RESET_TICKS = 133;
+export const RESET_TICKS = 133;
 
 export const pcEngineAres: Check = {
   id: 'pc-engine-ares',

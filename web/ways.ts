@@ -13,7 +13,7 @@ export type Way = { machine: string; setup: Setup; gives: Record<string, OpenedF
 // drives: the names of the storages whose media a person changes while the machine runs.
 export type Machine = { name: string; setups: Setups | null; drives: string[] };
 
-const fixedBytes = (c: Conditions): number => c.at.reduce((n, p) => n + p.hex[0].length / 2, 0) + (c.holds ? c.holds.hex.length / 2 : 0);
+const fixedBytes = (c: Conditions): number => [...c.at, ...c.onDisc].reduce((n, p) => n + p.hex[0].length / 2, 0) + (c.holds ? c.holds.hex.length / 2 : 0);
 
 // How many bytes the rule that reads most of the file fixes, of the rules that the file meets; null when it meets none.
 export const checkedBy = (rules: Conditions[], f: OpenedFile): number | null =>
