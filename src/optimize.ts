@@ -16,6 +16,7 @@ import { tabulate } from './tabulate.ts';
 
 const UNROLL_STEPS = 16; // the most steps of a loop that is written out
 const UNROLL_SIZE = 1200; // the largest that a loop written out may be, in statements and expression nodes
+const UNROLL_CALLED = 24000; // the largest that the routines which all its steps call may be together, counted for each step
 const COPIES = 16; // the most copies of one routine
 const COPIES_SIZE = 12000; // the largest that one routine's copies may be together, in statements and expression nodes
 const SMALLER = 0.9; // the largest part of its routine's size that a copy may have
@@ -154,6 +155,7 @@ class Optimizer {
   private readonly keys = new WeakMap<I.Expr, string | null>();
   private readonly fnReads: string[][] = [];
   private readonly procWrites: string[][] = [];
+  private readonly procSizes: number[] = []; // of each and all that it calls
   private readonly known = new Map<number, bigint>(); // the signals that the comb block sets to a constant
   private routine: I.Routine = { name: '', params: [], locals: [], body: [] }; // the routine being rewritten, as given
 
@@ -165,6 +167,7 @@ class Optimizer {
     const d = this.d;
     d.fns.forEach((_, i) => { this.fnReads[i] = this.reach(d.fns, i, (r) => this.readsOf(r.body), fnCalls); });
     d.procs.forEach((_, i) => { this.procWrites[i] = this.reach(d.procs, i, (r) => [...writesOf(r.body)].filter((x) => x[0] !== 'l'), procCalls); });
+    d.procs.forEach((_, i) => { this.procSizes[i] = this.reach(d.procs, i, (r) => [`${d.procs.indexOf(r)}`], procCalls).reduce((n, c) => n + bodySize(d.procs[Number(c)].body), 0); });
     // The routines keep their numbers; copies come after them.
     d.fns.forEach((r) => this.fns.push(r));
     d.procs.forEach((r) => this.procs.push(r));
@@ -509,7 +512,7 @@ class Optimizer {
     spent.n++;
     spent.size += size;
     const at = list.push({ ...r, body }) - 1;
-    if (kind === 'f') this.fnReads[at] = this.fnReads[i]; else this.procWrites[at] = this.procWrites[i];
+    if (kind === 'f') this.fnReads[at] = this.fnReads[i]; else { this.procWrites[at] = this.procWrites[i]; this.procSizes[at] = this.procSizes[i]; }
     this.copies.set(key, at);
     return at;
   }
@@ -624,7 +627,12 @@ class Optimizer {
     const steps = s.to - s.from;
     if (steps <= 0n) return false;
     const at: I.Expr = { k: 'local', w: this.routine.locals[s.local], slot: s.local };
-    if (!s.samePath && steps <= BigInt(UNROLL_STEPS) && Number(steps) * bodySize(s.body) <= 4 * UNROLL_SIZE) {
+    // A loop is written out when its steps are small. The routines that they call count where the steps differ in nothing
+    // (they do not read which step it is): there is then little to gain, and the generator may write a routine in place of
+    // each call.
+    const alike = !localReads((f) => expressions(s.body, f)).has(s.local);
+    const called = alike ? [...procCalls({ name: '', params: [], locals: [], body: s.body })].reduce((n, c) => n + this.procSizes[c], 0) : 0;
+    if (!s.samePath && steps <= BigInt(UNROLL_STEPS) && Number(steps) * called <= UNROLL_CALLED && Number(steps) * bodySize(s.body) <= 4 * UNROLL_SIZE) {
       const inside: Facts = new Map(facts);
       const steps: I.Stmt[] = [];
       let ends = false;

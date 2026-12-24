@@ -1,0 +1,49 @@
+{
+  "machine": "tic80",
+  "name": "TIC-80",
+  "summary": "A small game console that exists only as software, made by Vadim Grigoruk (Nesbox) since 2017: 240 x 136 pixels in 16 colours, tiles, sprites and a map, four channels of sound, four gamepads, a mouse and a keyboard, and 96 KiB of memory. Its cartridges hold a program and everything the program draws and plays. People have published thousands of them. UGM's console plays those whose program is written in Lua, the language that TIC-80 began with; those in its other languages are not described yet.",
+  "games": [
+    "Grow Quickly by congusbongus",
+    "DYKER by Lena Schimmel"
+  ],
+  "parts": {
+    "tic80": {
+      "name": "TIC-80",
+      "about": "The console: it calls the cartridge's program 60 times a second, carries out what the program asks for, and shows the picture.",
+      "members": {
+        "vm": "Lua",
+        "draw": "Drawing",
+        "sound": "Sound",
+        "cartridge": "Cartridge reader",
+        "file": "Cartridge file",
+        "cart": "Cartridge's pictures, maps and sounds",
+        "program": "Programs",
+        "ram": "Memory",
+        "saved": "Saved numbers",
+        "picture": "Picture shown"
+      }
+    },
+    "tic80_draw": {
+      "name": "Drawing",
+      "about": "Draws points, lines, rectangles, circles, ellipses, triangles, tiles, the map and text."
+    },
+    "tic80_sound": {
+      "name": "Sound",
+      "about": "Plays the music and the sound effects on four channels, each with a wave of 32 steps or noise."
+    },
+    "tic80_cartridge": {
+      "name": "Cartridge reader",
+      "about": "Finds in a cartridge's file its program, pictures, maps, colours, music and sound effects."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "TIC-80 1.4.1 (src/core, src/api/luaapi.c, src/cart.c, src/tilesheet.c, src/studio/project.c and src/studio/studio.c)",
+      "url": "https://github.com/nesbox/TIC-80/tree/b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9",
+      "revision": "b3dbd597eecfe6742f64001c2fe5ba6c1afe55d9",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2017 Vadim Grigoruk",
+      "licenceText": "licences/tic80-MIT.txt"
+    }
+  ]
+}
