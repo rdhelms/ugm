@@ -5,6 +5,16 @@
       "url": "https://snapshot.debian.org/archive/debian/20151129T154038Z/pool/main/x/xfonts-shinonome/xfonts-shinonome_0.9.11.orig.tar.gz",
       "bytes": 6793398,
       "sha256": "b5527bbd77a4d8df66c938015c3c85f75da488cfd4d3d9366f6563b090b32895"
+    },
+    "ipl_rom": {
+      "url": "http://retropc.net/x68000/software/sharp/x68bios/X68BIOSE.LZH",
+      "bytes": 69030,
+      "sha256": "286564f316e1615c46a23b25536ebd403ab60979f6c4eee21d2287f005a3b309"
+    },
+    "human68k": {
+      "url": "http://retropc.net/x68000/software/sharp/human302/HUMN302I.LZH",
+      "bytes": 456077,
+      "sha256": "da68be5c5cbea871ecb5588010a4d3fe52f26c8c686401027cecc0d1a27dca1a"
     }
   },
   "served": {
@@ -51,12 +61,110 @@
           ]
         }
       ]
+    },
+    "ipl_rom": {
+      "name": "Sharp’s start-up ROM 1.0",
+      "about": "The start-up ROM (IPL ROM) of the X68000 EXPERT, which Sharp and the other owners of its copyright released free of charge",
+      "file": {
+        "path": "iplrom.dat",
+        "from": "ipl_rom",
+        "steps": [
+          {
+            "lzh": "IPLROM.DAT"
+          }
+        ],
+        "bytes": 131072,
+        "sha256": "8ead1d0f4ebb9c59a7fa118596f819e191c310442a00c56ab5ec5e9e7a189677"
+      },
+      "parts": [
+        {
+          "name": "X68000 IPL ROM 1.0",
+          "licence": "Sharp-X-Series",
+          "notice": "Its copyright stays with the companies that its terms name: Sharp, Hudson, Keisoku Giken, Access and INC. The terms, in Japanese, let you use it on Sharp’s X computers and on their emulators only, and let everyone copy it free of charge; any act for profit with it is forbidden, and whoever passes it on must add the terms. It comes with no warranty. UGM serves it unchanged. The terms forbid analysing or changing this ROM’s program.",
+          "licence_files": [
+            {
+              "path": "TERMS.txt",
+              "from": "ipl_rom",
+              "steps": [
+                {
+                  "lzh": "許諾条件.txt"
+                }
+              ],
+              "bytes": 4353,
+              "sha256": "6d8e254081388c32d748757327313aa831efd7fc785b24678d770be9efbaf00f"
+            }
+          ]
+        }
+      ]
+    },
+    "human68k": {
+      "name": "Human68k 3.02",
+      "about": "The system disk of Human68k, the X68000’s operating system, which Sharp and the other owners of its copyright released free of charge",
+      "file": {
+        "path": "human302.xdf",
+        "from": "human68k",
+        "steps": [
+          {
+            "lzh": "HUMAN302.XDF"
+          }
+        ],
+        "bytes": 1261568,
+        "sha256": "bc814dab949f517ec3fb5b5b0e71f2adb468107ae0c431ee92ec38b30b031833"
+      },
+      "parts": [
+        {
+          "name": "Human68k 3.02",
+          "licence": "Sharp-X-Series",
+          "notice": "Its copyright stays with the companies that its terms name: Sharp, Hudson, Keisoku Giken, Access and INC. The terms, in Japanese, let you use it on Sharp’s X computers and on their emulators only, and let everyone copy it free of charge; any act for profit with it is forbidden, and whoever passes it on must add the terms. It comes with no warranty. UGM serves it unchanged. Whoever passes on a changed version must pass on its source with it.",
+          "licence_files": [
+            {
+              "path": "TERMS.txt",
+              "from": "human68k",
+              "steps": [
+                {
+                  "lzh": "許諾条件.txt"
+                }
+              ],
+              "bytes": 4353,
+              "sha256": "6d8e254081388c32d748757327313aa831efd7fc785b24678d770be9efbaf00f"
+            }
+          ]
+        }
+      ]
     }
   },
   "setups": [
     {
       "name": "A disk",
-      "about": "Your start-up ROM (the X68000’s IPL ROM, 128 KiB) starts the disk image that you give in drive 0: a game that loads itself starts by itself. The characters are those of the free Shinonome fonts. Two gamepads or the keys are the joysticks, and the mouse is a mouse. You change the disks while the game runs.",
+      "about": "Sharp’s start-up ROM, which UGM serves under its terms, starts the disk image that you give in drive 0: a game that loads itself starts by itself. The characters are those of the free Shinonome fonts. Two gamepads or the keys are the joysticks, and the mouse is a mouse. You change the disks while the game runs.",
+      "roots": [
+        "x68000"
+      ],
+      "storages": {
+        "ipl": {
+          "served": "ipl_rom"
+        },
+        "characters": {
+          "served": "characters"
+        },
+        "disk": {
+          "given": "the disk image (.xdf, .hdm, .2hd or .dim)",
+          "known_by": [
+            {
+              "named": [
+                "*.xdf",
+                "*.hdm",
+                "*.2hd",
+                "*.dim"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A disk and your start-up ROM",
+      "about": "The start-up ROM that you give (the X68000’s IPL ROM, 128 KiB) starts the disk image that you give in drive 0: a game that loads itself starts by itself. The characters are those of the free Shinonome fonts. Two gamepads or the keys are the joysticks, and the mouse is a mouse. You change the disks while the game runs.",
       "roots": [
         "x68000"
       ],
@@ -80,6 +188,28 @@
               ]
             }
           ]
+        }
+      }
+    },
+    {
+      "name": "Human68k",
+      "about": "Sharp’s start-up ROM starts Human68k, the X68000’s operating system, from its system disk in drive 0; UGM serves both under their terms. Its commands are typed, such as DIR. A disk that you give is in drive 1, which Human68k calls B. The characters are those of the free Shinonome fonts. Two gamepads or the keys are the joysticks, and the mouse is a mouse. You change the disks while the machine runs.",
+      "roots": [
+        "x68000"
+      ],
+      "storages": {
+        "ipl": {
+          "served": "ipl_rom"
+        },
+        "characters": {
+          "served": "characters"
+        },
+        "disk": {
+          "served": "human68k"
+        },
+        "disk_b": {
+          "given": "a disk image for drive 1 (.xdf, .hdm, .2hd or .dim), if you have one",
+          "optional": true
         }
       }
     }

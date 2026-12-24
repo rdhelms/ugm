@@ -19,7 +19,8 @@
 //             licence, in plain words), `from` (the publisher's page where a person gets it), `bytes` and `sha256`
 //             (the file, exactly; a file that differs is refused)
 //   upstream  the files that publishers publish, from which served media and their files are taken, by an id: `url`
-//             (https), `bytes` and `sha256` (the file, exactly)
+//             (https, or http where the publisher offers no https: the SHA-256 finds a file changed on its way),
+//             `bytes` and `sha256` (the file, exactly)
 //   served    the third-party media that UGM serves, by an id: `name`, `about` (what it is, in plain words), `file` (the
 //             medium, pinned), and `parts`: each component of the medium that has its own licence, each with `name`,
 //             `licence` (an id of LICENCES), `notice` (its authors, its licence and its lack of warranty, in plain
@@ -35,7 +36,7 @@
 //             (cArray); {"option_rom":
 //             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
 //             notice states; {"gunzip": true}, the file that a gzip file holds; {"tar": a path}, the file of that path in
-//             a tar archive; {"code": {"module", "export"}}, what a function of UGM's own code returns for the
+//             a tar archive; {"lzh": a name}, the file of that name in an LHA archive; {"code": {"module", "export"}}, what a function of UGM's own code returns for the
 //             file's bytes, named as a made medium's is, a change that the part's notice states; none for the upstream
 //             file itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
@@ -110,7 +111,7 @@ import { formatRoot, parseRoot } from '../src/elaborate.ts';
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
 export type Upstream = { url: string; bytes: number; sha256: string };
-export type Step = { zip: string } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { option_rom: number } | { gunzip: true } | { tar: string } | { code: { module: string; export: string } };
+export type Step = { zip: string } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { option_rom: number } | { gunzip: true } | { tar: string } | { lzh: string } | { code: { module: string; export: string } };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
@@ -125,8 +126,9 @@ export type Parameter = { label: string; choices: [string, number][]; lighter: n
 export type Blank = { about: string; bytes: number; at: { offset: number; hex: string }[] };
 export type Setups = { machine: string; yieldsTo: string[]; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; setups: Setup[] };
 
-// The licences under which UGM serves third-party media, by their SPDX ids: each with its name in plain words, phrases
-// that its text holds (whitespace aside), and whether it asks that whoever passes the work on also give its complete
+// The licences under which UGM serves third-party media, by their SPDX ids, or by a name of UGM's own where SPDX has
+// none: each with its name in plain words, phrases that its text holds (whitespace aside), the text's character encoding
+// when it is not Latin-1, and whether it asks that whoever passes the work on also give its complete
 // source. For the GNU GPL and LGPL, UGM gives the source from the same place as the work: LGPL 2.1 section 4 ("If
 // distribution of object code is made by offering access to copy from a designated place, then offering equivalent
 // access to copy the source code from the same place satisfies the requirement to distribute the source code"), GPL
@@ -134,7 +136,7 @@ export type Setups = { machine: string; yieldsTo: string[]; files: Record<string
 // place, then offering equivalent access to copy the source code from the same place counts as distribution of the
 // source code"), and GPL 3.0 section 6(d) ("Convey the object code by offering access from a designated place ...,
 // and offer equivalent access to the Corresponding Source in the same way through the same place").
-export const LICENCES: Record<string, { name: string; phrases: string[]; source: boolean }> = {
+export const LICENCES: Record<string, { name: string; phrases: string[]; source: boolean; encoding?: string }> = {
   'GPL-1.0-or-later': { name: 'the GNU General Public License, version 1 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 1, February 1989'], source: true },
   'GPL-2.0-only': { name: 'the GNU General Public License, version 2', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
   'GPL-2.0-or-later': { name: 'the GNU General Public License, version 2 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
@@ -148,6 +150,7 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'FSFAP': { name: 'the FSF All Permissive License', phrases: ['Copying and distribution of this file, with or without modification,', 'are permitted in any medium without royalty provided the copyright', 'notice and this notice are preserved', 'without any warranty'], source: false },
   'Unlicense': { name: 'the Unlicense, which gives the work to the public domain', phrases: ['This is free and unencumbered software released into the public domain', 'compile, sell, or distribute this software, either in source code form or as a compiled binary'], source: false },
   'Public-Domain': { name: 'its authors’ statement that it is in the public domain', phrases: ['Public Domain'], source: false },
+  'Sharp-X-Series': { name: 'the terms of the Sharp Products Users Forum: free of charge, for Sharp X computers and their emulators only', phrases: ['リーズ上及びそのエミュレータ上でのみ使用できます', '営利を目的 とするいかなる行為も禁止します', '本文書の添付を必ず行って下さい'], source: false, encoding: 'shift_jis' },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },
 };
 
@@ -205,7 +208,7 @@ export function servedProblems(id: string, s: Served, read: (p: Pinned) => Uint8
   for (const part of s.parts) {
     const licence = LICENCES[part.licence];
     if (!licence) { out.push(`served ${id}: ${part.name}: UGM knows no licence "${part.licence}"`); continue; }
-    const texts = part.licenceFiles.map((p) => bytes.get(p)).filter((b) => b !== undefined).map((b) => flat(new TextDecoder('latin1').decode(b)));
+    const texts = part.licenceFiles.map((p) => bytes.get(p)).filter((b) => b !== undefined).map((b) => flat(new TextDecoder(licence.encoding ?? 'latin1').decode(b)));
     if (!texts.some((t) => licence.phrases.every((ph) => t.includes(flat(ph))))) out.push(`served ${id}: ${part.name}: no licence file holds the text of ${licence.name}`);
     if (licence.source && part.source.length === 0) out.push(`served ${id}: ${part.name}: ${licence.name} asks for its source, and none is given`);
   }
@@ -254,7 +257,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
   const upstream: Record<string, Upstream> = {};
   for (const [id, u] of Object.entries(obj(o.upstream ?? {}, 'upstream', Object.keys(o.upstream ?? {})))) {
     const x = obj(u, `upstream ${id}`, ['url', 'bytes', 'sha256']);
-    if (!/^https:\/\/[^\s]+$/.test(text(x.url, `upstream ${id}: url`))) fail(`upstream ${id}: url is not an https address`);
+    if (!/^https?:\/\/[^\s]+$/.test(text(x.url, `upstream ${id}: url`))) fail(`upstream ${id}: url is not an https or http address`);
     upstream[id] = { url: x.url as string, bytes: size(x.bytes, `upstream ${id}`), sha256: hash(x.sha256, `upstream ${id}`) };
   }
   const served: Record<string, Served> = {};
@@ -269,7 +272,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const steps = (Array.isArray(y.steps ?? []) ? (y.steps ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const KINDS = ['zip', 'iso', 'fat', 'range', 'c_array', 'option_rom', 'gunzip', 'tar', 'code'];
+        const KINDS = ['zip', 'iso', 'fat', 'range', 'c_array', 'option_rom', 'gunzip', 'tar', 'lzh', 'code'];
         const z = obj(st, `${what}: step ${i}`, KINDS);
         if (KINDS.filter((k) => z[k] !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of ${KINDS.slice(0, -1).join(', ')} and ${KINDS.at(-1)}`);
         if (z.range !== undefined) {
@@ -290,6 +293,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         }
         if (z.gunzip !== undefined) return z.gunzip === true ? { gunzip: true } : fail(`${what}: step ${i}: gunzip is not true`);
         if (z.tar !== undefined) return { tar: text(z.tar, `${what}: step ${i}: tar`) };
+        if (z.lzh !== undefined) return { lzh: text(z.lzh, `${what}: step ${i}: lzh`) };
         if (z.code !== undefined) {
           const c = obj(z.code, `${what}: step ${i}: code`, ['module', 'export']);
           return { code: { module: ownModule(c.module, `${what}: step ${i}: code: module`), export: text(c.export, `${what}: step ${i}: code: export`) } };

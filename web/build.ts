@@ -29,7 +29,7 @@ import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
 import { APP, directoryOf, ORIGIN, sitePages, type Checked, type MachineClaims, type SiteInput } from './site/pages.ts';
-import { tarFile } from '../checks/formats.ts';
+import { lzhFile, tarFile } from '../checks/formats.ts';
 import { nodeEnv } from '../test/corpus.ts';
 import { codeHash, KEPT, proofOf, type Hashes } from '../test/kept.ts';
 import { catalogProblems, parseCatalog, type Catalog } from './site/catalog.ts';
@@ -285,7 +285,7 @@ function writeAtomically(file: string, bytes: Uint8Array): void {
 
 // The bytes of an upstream file, from the cache or from its publisher (four tries), checked against its pin.
 async function upstreamBytes(u: Upstream): Promise<Uint8Array> {
-  const file = join(root, '.cache', 'fetch', u.url.replace(/^https:\/\//, ''));
+  const file = join(root, '.cache', 'fetch', u.url.replace(/^https?:\/\//, ''));
   const ok = (b: Uint8Array) => b.length === u.bytes && sha256(b) === u.sha256;
   if (existsSync(file)) {
     const b = new Uint8Array(readFileSync(file));
@@ -353,6 +353,7 @@ function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
   if ('c_array' in st) return cArray(bytes, st.c_array);
   if ('gunzip' in st) return new Uint8Array(gunzipSync(bytes));
   if ('tar' in st) return tarFile(bytes, st.tar);
+  if ('lzh' in st) return lzhFile(bytes, st.lzh);
   if ('code' in st) return exported(st.code.module, st.code.export)(bytes);
   return optionRom(bytes, st.option_rom);
 }

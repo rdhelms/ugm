@@ -2,7 +2,7 @@
 // (machines/x68000/setups.json) fills its storages, what its keyboard and its mouse say on their lines, and the shapes of the
 // disks that it reads and writes. They check this description's own behaviour; no claim rests on them.
 
-import { describe, test } from './part.ts';
+import { describe, partsOnlyTest, test } from './part.ts';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { Session } from '../src/host.ts';
@@ -13,21 +13,51 @@ import { machineDesign, root as repo } from './load.ts';
 import { servedBytes, setupsOf } from '../web/build.ts';
 import { makeStorages } from '../web/setup.ts';
 
+const CLOCK = 10_000_000;
 const board = (): Session => new Session(machineDesign('x68000', 'x68000'), wasm);
 
-test('the setup "A disk" fills the start-up ROM, the characters\' ROM and the disk', async () => {
-  const setups = setupsOf(join(repo, 'machines/x68000'))!;
-  const s = board();
-  const sizes = Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes]));
+const setups = setupsOf(join(repo, 'machines/x68000'))!;
+const served = async (id: string): Promise<Uint8Array> => (await servedBytes(setups)).get(setups.served[id]!.file.sha256)!;
+async function mediaOf(setup: string, given: Record<string, Uint8Array>): Promise<Record<string, Uint8Array>> {
+  const sizes = Object.fromEntries(board().info.media.map((m) => [m.name, m.bytes]));
+  return makeStorages(setups, setups.setups.find((x) => x.name === setup)!, () => null, served, null, '', sizes, given);
+}
+
+test('the setups fill the start-up ROM, the characters\' ROM and the disks with what UGM serves and the person gives', async () => {
   const rom = startUpRom(), disk = new Uint8Array(1261568);
-  const media = await makeStorages(setups, setups.setups[0]!, () => null, async () => (await servedBytes(setups)).get(setups.served.characters!.file.sha256)!, null, '', sizes, { ipl: rom, disk });
-  assert.deepEqual(Object.keys(media).sort(), ['characters', 'disk', 'ipl']);
-  assert.equal(sha256(media.characters!), setups.served.characters!.file.sha256);
+  const own = await mediaOf('A disk and your start-up ROM', { ipl: rom, disk });
+  assert.deepEqual(Object.keys(own).sort(), ['characters', 'disk', 'ipl']);
+  assert.equal(sha256(own.ipl!), sha256(rom));
+  assert.equal(sha256(own.characters!), setups.served.characters!.file.sha256);
+  assert.equal(sha256((await mediaOf('A disk', { disk })).ipl!), setups.served.ipl_rom!.file.sha256);
+  assert.deepEqual(Object.keys(await mediaOf('Human68k', {})).sort(), ['characters', 'disk', 'ipl']);
+  assert.deepEqual(Object.keys(await mediaOf('Human68k', { disk_b: disk })).sort(), ['characters', 'disk', 'disk_b', 'ipl']);
   // The letter A of 8 x 16 dots, at F3A800, and the first kanji (亜, JIS 3021) of 16 x 16 dots, at F05E00, have dots.
-  const dots = (at: number, bytes: number): number => media.characters!.subarray(at, at + bytes).reduce((n, b) => n + b.toString(2).replaceAll('0', '').length, 0);
+  const dots = (at: number, bytes: number): number => own.characters!.subarray(at, at + bytes).reduce((n, b) => n + b.toString(2).replaceAll('0', '').length, 0);
   assert.ok(dots(0x3a800 + 0x41 * 16, 16) > 10);
   assert.equal(dots(0x3a800 + 0x20 * 16, 16), 0);
   assert.ok(dots(0x5e00, 32) > 30);
+});
+
+partsOnlyTest('the setup "Human68k" starts Human68k, whose command that is typed writes a file to its disk', async () => {
+  const s = board();
+  for (const [name, bytes] of Object.entries(await mediaOf('Human68k', {}))) s.load(name, bytes);
+  s.run(25 * CLOCK); // its prompt is there after about 24 seconds
+  const press = (...keys: number[]): void => {
+    let held = 0n;
+    for (const k of keys) { held |= 1n << BigInt(k); s.setInput('keys', held); s.run(300000); }
+    s.setInput('keys', 0n);
+    s.run(300000);
+  };
+  // echo ugm>t, where > is SHIFT and the key of the full stop.
+  for (const k of [0x13, 0x2c, 0x23, 0x19, 0x35, 0x17, 0x22, 0x30]) press(k);
+  press(0x70, 0x32);
+  press(0x15);
+  press(0x1d);
+  const written = (): number => Buffer.from(s.read('disk')).indexOf('ugm\r\n');
+  for (let i = 0; i < 16 && written() < 0; i++) s.run(CLOCK / 2);
+  assert.ok(written() > 0);
+  assert.equal(written() % 1024, 0, 'at the start of a sector');
 });
 
 // ----- the disks ---------------------------------------------------------------------------------------------------------
