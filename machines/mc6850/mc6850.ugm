@@ -1,0 +1,192 @@
+// The Motorola MC6850 asynchronous communications interface adapter (ACIA): a serial transmitter and receiver behind two
+// registers.
+//
+// Sources: Motorola's MC6850 data sheet; where it leaves a detail open, derived from MAME's 6850acia.cpp (BSD-3-Clause,
+// revision mame0270); see about.json derivedFrom.
+//
+// - Bus: `access` is 1 in the one tick in which an access takes effect; `rs` 0 is the control register (a write) and the
+//   status register (a read), 1 the transmitter's data register (a write) and the receiver's (a read). `dout` is what a
+//   read gives.
+// - Clocks: `tx_clock` and `rx_clock` are 1 in each tick in which the transmitter's and the receiver's clock have an active
+//   edge. Control bits 1..0 divide both: by 1, 16 or 64; 3 is the master reset, which holds the chip in reset until the
+//   next write of another value, and in which it starts.
+// - Control bits 4..2 choose the frame: 7 data bits with even or odd parity and 2 or 1 stop bits (0 to 3), 8 data bits
+//   and 2 stop bits or 1 (4 and 5), or 8 data bits with even or odd parity and 1 stop bit (6 and 7). Bits 6..5: 1
+//   interrupts while the transmitter's register is empty; 2 releases RTS; 3 sends a break. Bit 7 interrupts while the
+//   receiver's register is full, after an overrun, and when the carrier is lost.
+// - Status: bit 0 the receiver's register is full; 1 the transmitter's is empty (0 while CTS is high); 2 the carrier is
+//   lost (until the status and then the data are read, and it is back); 3 CTS; 4 a frame without its stop bit; 5 an
+//   overrun, set as the last byte before it is read; 6 a parity error; 7 the interrupt.
+// - `txd` and `rxd` are the serial lines' levels: 1 while idle. `rts`, `cts` and `dcd` are the pins' levels: 0 asserts.
+component mc6850 {
+  in access: u1;
+  in rs: u1;
+  in rw: u1;
+  in din: u8;
+  in tx_clock: u1;
+  in rx_clock: u1;
+  in rxd: u1;
+  in cts: u1;
+  in dcd: u1;
+  out dout: u8;
+  out irq: u1;
+  out txd: u1;
+  out rts: u1;
+
+  reg control: u8 = 3;
+
+  // ----- the transmitter -----
+  reg tdr: u8;
+  reg empty: u1 = 1;       // its register is empty
+  reg tx_count: u6;        // clocks of the bit that is sent
+  reg tx_left: u4;         // bits left of the frame, this one with them
+  reg tx_bits: u12 = 0xFFF;
+
+  // ----- the receiver -----
+  reg rdr: u8;
+  reg full: u1;
+  reg lost: u1;            // a byte came while the register was full
+  reg overrun: u1;
+  reg framing: u1;
+  reg parity_error: u1;
+  reg rx_count: u6;
+  reg rx_left: u4;         // bits left of the frame; 0: waits for a start bit
+  reg rx_bits: u11;
+  reg carrier: u2;         // the lost carrier's interrupt: 0 none, 1 the status is to be read, 2 the data
+  reg no_carrier: u1;      // status bit 2
+
+  wire resets: u1;
+  wire status: u8;
+
+  // The clocks of a bit, less 1.
+  fn last_clock(c: u8) -> u6 { return c[1:0] == 0 ? 6'd0 : c[1:0] == 1 ? 6'd15 : 6'd63; }
+  fn data_bits(c: u8) -> u4 { return c[4] == 1 ? 4'd8 : 4'd7; }
+  fn has_parity(c: u8) -> u1 { return c[4] == 0 || c[3] == 1; }
+  // The bits of a frame after its start bit that are not data: the parity bit and the stop bits.
+  fn stop_bits(c: u8) -> u4 { return c[4:3] == 0 || c[4:2] == 4 ? 4'd2 : 4'd1; }
+  // The parity bit of data d: with it, the number of 1 bits is even, or odd when control bit 2 is 1.
+  fn parity(c: u8, d: u8) -> u1 {
+    let x: u8 = c[4] == 1 ? d : d & 0x7F;
+    return x[0] ^ x[1] ^ x[2] ^ x[3] ^ x[4] ^ x[5] ^ x[6] ^ x[7] ^ c[2];
+  }
+
+  comb {
+    resets = control[1:0] == 3;
+    irq = resets == 0 && ((control[7] == 1 && (full == 1 || overrun == 1 || carrier != 0)) || (control[6:5] == 1 && empty == 1 && cts == 0));
+    status = cat(irq, parity_error, overrun, framing, cts, no_carrier, empty == 1 && cts == 0 && resets == 0, full);
+    dout = rs == 1 ? rdr : status;
+    rts = control[6:5] == 2;
+    txd = control[6:5] == 3 ? 1'b0 : tx_left == 0 ? 1'b1 : tx_bits[0];
+  }
+
+  // The frame of the byte in the transmitter's register, its start bit in bit 0.
+  proc load() {
+    let d: u8 = control[4] == 1 ? tdr : tdr & 0x7F;
+    let n: u4 = data_bits(control);
+    var bits: u12 = cat(3'b111, d, 1'b0);
+    if control[4] == 0 { bits = cat(3'b111, parity(control, d), d[6:0], 1'b0); }
+    if control[4] == 1 && control[3] == 1 { bits = cat(2'b11, parity(control, d), d, 1'b0); }
+    tx_bits = bits;
+    tx_left = 1 + n + zext(has_parity(control), 4) + stop_bits(control);
+    tx_count = last_clock(control);
+    empty = 1;
+  }
+
+  proc transmit() {
+    if tx_left != 0 && tx_count != 0 {
+      tx_count = tx_count - 1;
+      return;
+    }
+    if tx_left != 0 {
+      tx_left = tx_left - 1;
+      tx_bits = cat(1'b1, tx_bits[11:1]);
+      tx_count = last_clock(control);
+    }
+    if tx_left == 0 && empty == 0 { load(); }
+  }
+
+  proc receive() {
+    if rx_left == 0 {
+      // The start bit counts once it has been low for half a bit.
+      if rxd == 1 {
+        rx_count = 0;
+      } else if rx_count == last_clock(control) >> 1 {
+        rx_left = data_bits(control) + zext(has_parity(control), 4) + 1;
+        rx_count = 0;
+        rx_bits = 0;
+      } else {
+        rx_count = rx_count + 1;
+      }
+      return;
+    }
+    if rx_count != last_clock(control) {
+      rx_count = rx_count + 1;
+      return;
+    }
+    rx_count = 0;
+    rx_bits = cat(rxd, rx_bits[10:1]);
+    rx_left = rx_left - 1;
+    if rx_left != 0 { return; }
+    let frame: u11 = rx_bits;
+    let kept: u10 = control[4] == 0 ? frame[10:1] >> 1 : has_parity(control) == 1 ? frame[10:1] : frame[10:1] >> 1;
+    // kept: the data from bit 0 on, then the parity bit when there is one.
+    let d: u8 = control[4] == 1 ? kept[7:0] : cat(1'b0, kept[6:0]);
+    if full == 1 {
+      lost = 1;
+      return;
+    }
+    rdr = d;
+    full = 1;
+    framing = frame[10] == 0;
+    parity_error = has_parity(control) == 1 && (control[4] == 1 ? kept[8] : kept[7]) != parity(control, d);
+  }
+
+  tick {
+    if resets == 0 {
+      if tx_clock == 1 { transmit(); }
+      if rx_clock == 1 {
+        if dcd == 1 {
+          if no_carrier == 0 { carrier = 1; }
+          no_carrier = 1;
+          rx_left = 0;
+          rx_count = 0;
+        } else {
+          if carrier == 0 { no_carrier = 0; }
+          receive();
+        }
+      }
+    }
+    if access == 1 {
+      if rw == 1 {
+        if rs == 0 {
+          if carrier == 1 { carrier = 2; }
+        } else {
+          overrun = lost;
+          if lost == 0 { full = 0; }
+          lost = 0;
+          if carrier == 2 { carrier = 0; }
+        }
+      } else if rs == 1 {
+        if resets == 0 {
+          tdr = din;
+          empty = 0;
+        }
+      } else {
+        control = din;
+        if din[1:0] == 3 {
+          tx_left = 0;
+          empty = 1;
+          full = 0;
+          lost = 0;
+          overrun = 0;
+          framing = 0;
+          parity_error = 0;
+          rx_left = 0;
+          rx_count = 0;
+          carrier = 0;
+          no_carrier = dcd;
+        }
+      }
+    }
+  }
+}

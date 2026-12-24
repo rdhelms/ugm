@@ -605,10 +605,15 @@ function sendSave(name: string): void {
   send({ t: 'save', name, bytes, disk }, [bytes.buffer]);
 }
 
+// The machine's mark (executor.ts) when its storages were last compared with those kept.
+let keptAt: { session: Session; mark: number } | null = null;
 let scratch: Uint32Array | undefined; // reused for the comparison, to spare the garbage of a copy of each disk
 function checkSave(): void {
   const s = session!;
+  const since = keptAt?.session === s ? keptAt.mark : 0;
+  keptAt = { session: s, mark: s.machine.mark?.() ?? 0 };
   for (const x of keptStorages(s)) {
+    if (kept.has(x.name) && s.machine.writtenSince?.(x.mem, since)?.length === 0) continue;
     const now = contentOf(s, x, scratch);
     if (!same(kept.get(x.name), now)) {
       const was = kept.get(x.name);

@@ -1,0 +1,143 @@
+{
+  "machine": "atari-st",
+  "name": "Atari ST",
+  "summary": "Atari’s home computer of 1985, and the STE of 1989: a 68000 at 8 MHz, 1 MiB of RAM that the picture and the processor share in turn, 16 of 512 colours (of 4096 on the STE) or a sharp black and white picture, a YM2149 for the sound, and two disk drives. The STE adds a blitter, scrolling by single pixels and sampled sound in stereo. It starts disks (.st) with the free EmuTOS, which UGM serves, or with a TOS ROM that the person supplies.",
+  "games": [
+    "Dungeon Master",
+    "Starglider",
+    "Oids",
+    "Carrier Command",
+    "Xenon 2: Megablast",
+    "Captain Blood"
+  ],
+  "parts": {
+    "atari_st": {
+      "name": "Atari ST",
+      "about": "The computer with a colour monitor, its keyboard, a mouse in port 0, a joystick in port 1 and two disk drives.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "atari_st_mono": {
+      "name": "Atari ST with the monochrome monitor",
+      "about": "The same computer with Atari’s monochrome monitor, whose picture has 640 x 400 pixels.",
+      "members": {}
+    },
+    "atari_ste": {
+      "name": "Atari 1040 STE",
+      "about": "The computer of 1989: the Atari ST with 4096 colours, scrolling by single pixels, a blitter, sampled sound in stereo and two more ports, with a colour monitor.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "atari_ste_mono": {
+      "name": "Atari 1040 STE with the monochrome monitor",
+      "about": "The STE with Atari’s monochrome monitor, whose picture has 640 x 400 pixels.",
+      "members": {}
+    },
+    "st_board": {
+      "name": "Board",
+      "about": "The processor, the chips on its bus, the memory map with its bus errors, the interrupts and the clocks.",
+      "members": {
+        "cpu": "Processor (68000)",
+        "video": "Picture (GLUE, MMU and Shifter)",
+        "dma": "DMA",
+        "fdc": "Disk controller (WD1772)",
+        "drive_a": "Drive A",
+        "drive_b": "Drive B",
+        "mfp": "MFP (MC68901)",
+        "acia_keys": "Keyboard’s ACIA",
+        "acia_midi": "MIDI’s ACIA",
+        "psg": "Sound (YM2149)",
+        "keyboard": "Keyboard",
+        "samples": "Sampled sound (STE)",
+        "blitter": "Blitter (STE)",
+        "ram": "RAM",
+        "rom": "Start-up ROM",
+        "cartridge": "Cartridge",
+        "disk_a": "Disk in drive A",
+        "disk_b": "Disk in drive B"
+      }
+    },
+    "st_video": {
+      "name": "Picture",
+      "about": "The counters that place the picture on the screen, the address that it is read from, and the shift registers and colours that make its pixels.",
+      "members": {
+        "palette": "Colours",
+        "screen": "Picture"
+      }
+    },
+    "st_dma": {
+      "name": "DMA",
+      "about": "The chip that moves the disk’s bytes into the RAM and out of it, 16 at a time, without the processor.",
+      "members": {}
+    },
+    "st_keyboard": {
+      "name": "Keyboard",
+      "about": "The keyboard’s own processor by what it says and does: it sends keys, the mouse’s motion and the joysticks to the computer, and takes the commands that choose how.",
+      "members": {}
+    },
+    "st_blitter": {
+      "name": "Blitter",
+      "about": "The STE’s chip that copies blocks of the memory without the processor, shifted by single pixels and mixed with a pattern and with what was there.",
+      "members": {
+        "pattern": "Pattern"
+      }
+    },
+    "st_samples": {
+      "name": "Sampled sound",
+      "about": "The STE’s sampled sound: it reads the samples from the RAM as each line of the picture ends, plays them on two channels, and mixes them with the YM2149’s sound at the volumes that the program sets.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's atarist.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/atarist.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder, Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's stvideo.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/stvideo.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's stmmu.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/stmmu.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder, Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's ataristb.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/ataristb.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder, Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's lmc1992.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/lmc1992.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "Clock Signal's IntelligentKeyboard",
+      "url": "https://github.com/TomHarte/CLK/blob/d80960d8623e8779d2d7eb0854098d4ddedd2656/Machines/Atari/ST/IntelligentKeyboard.cpp",
+      "revision": "d80960d8623e8779d2d7eb0854098d4ddedd2656",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2015 Thomas Harte",
+      "licenceText": "licences/clk-MIT.txt"
+    }
+  ]
+}

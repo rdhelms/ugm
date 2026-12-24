@@ -11,6 +11,10 @@
 // stream). A read writes the byte read to standard output. Each step writes, for channels A, B and C in turn, the
 // output's volume on the scale of machines/ay38910: round(10922 * (v - v0) / (v15 - v0)), where v is the sample and
 // v0 and v15 are the samples of fixed levels 0 and 15, as a 16-bit little-endian integer.
+//
+// With the argument `joined`, the chip is one whose three outputs are connected to one load (AY8910_SINGLE_OUTPUT), and
+// each step writes one volume, round(32766 * (v - v0) / (v15 - v0)), where v0 and v15 are the samples with all three
+// channels at fixed level 0 and at fixed level 15.
 
 #include "emu.h"
 #define protected public // the driver calls device_start, device_reset and sound_stream_update itself
@@ -19,20 +23,22 @@
 #undef private
 #undef protected
 #include <cmath>
+#include <cstring>
 
-int main() {
+int main(int argc, char **argv) {
+  const bool joined = argc > 1 && std::strcmp(argv[1], "joined") == 0;
   machine_config config;
 #ifdef UGM_YM2149
   ym2149_device chip(config, "psg", nullptr, 1789773);
 #else
   ay8910_device chip(config, "psg", nullptr, 1789773);
 #endif
-  chip.set_flags(AY8910_DISCRETE_OUTPUT);
+  chip.set_flags(joined ? AY8910_DISCRETE_OUTPUT | AY8910_SINGLE_OUTPUT : AY8910_DISCRETE_OUTPUT);
   chip.device_start();
   chip.device_reset();
   sound_stream stream;
   std::vector<read_stream_view> inputs;
-  std::vector<write_stream_view> outputs(3);
+  std::vector<write_stream_view> outputs(joined ? 1 : 3);
   char line[64];
   while (std::fgets(line, sizeof line, stdin)) {
     unsigned d, n;
@@ -46,9 +52,10 @@ int main() {
       for (unsigned i = 0; i < n; i++) {
         for (auto &o : outputs) o.samples_out.assign(1, 0);
         chip.sound_stream_update(stream, inputs, outputs);
-        for (int ch = 0; ch < 3; ch++) {
-          const double v0 = chip.m_vol_table[ch][0], v15 = chip.m_vol_table[ch][15];
-          const long v = std::lround(10922.0 * (double(outputs[ch].samples_out[0]) - v0) / (v15 - v0));
+        for (int ch = 0; ch < int(outputs.size()); ch++) {
+          const double v0 = joined ? chip.m_vol3d_table[0] : chip.m_vol_table[ch][0];
+          const double v15 = joined ? chip.m_vol3d_table[15 << 10 | 15 << 5 | 15] : chip.m_vol_table[ch][15];
+          const long v = std::lround((joined ? 32766.0 : 10922.0) * (double(outputs[ch].samples_out[0]) - v0) / (v15 - v0));
           std::fputc(v & 0xFF, stdout);
           std::fputc((v >> 8) & 0xFF, stdout);
         }
