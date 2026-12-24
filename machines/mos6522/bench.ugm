@@ -1,0 +1,38 @@
+// A 6522 with a 6502 and 64 KiB of RAM on one clock, for programs that test the 6522 alone: its registers are at 9110h
+// to 911Fh, nothing drives its ports or its control lines, which read 1.
+
+component mos6522_bench {
+  in res: u1;
+  inst cpu: mos6502;
+  inst via: mos6522;
+  mem ram: u8[65536];
+  wire at_via: u1;
+
+  comb {
+    at_via = cpu.addr[15:4] == 0x911;
+    cpu.din = at_via == 1 ? via.dout : ram[cpu.addr];
+    cpu.clock_enable = 1;
+    cpu.irq = 0;
+    cpu.nmi = 0;
+    cpu.res = res;
+    cpu.rdy = 1;
+    cpu.so = 1;
+    via.res = res;
+    via.access = at_via;
+    via.rs = cpu.addr[3:0];
+    via.rw = cpu.rw;
+    via.din = cpu.dout;
+    via.pa_in = 0xff;
+    via.pb_in = 0xff;
+    via.ca1 = 1;
+    via.ca2 = 1;
+    via.cb1 = 1;
+    via.cb2 = 1;
+  }
+
+  tick {
+    if cpu.rw == 0 {
+      ram[cpu.addr] = cpu.dout;
+    }
+  }
+}

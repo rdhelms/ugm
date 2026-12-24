@@ -33,7 +33,7 @@ export function captureBefore(rewind: Rewind, tick: number): number {
 }
 
 // The memories that a Design reads: not those that only the host does, such as a picture.
-function readMemories(d: Design): Set<number> {
+export function readMemories(d: Design): Set<number> {
   const out = new Set<number>();
   const look = (e: Expr): void => { if (e.k === 'mem') out.add(e.slot); forChildren(e, look); };
   for (const c of d.comb) look(c.value);
@@ -94,15 +94,15 @@ export class Past {
   }
 
   // The events of ticks before `to` are made, and those of `to` itself when it runs on from there.
-  // `visit` is called in the ticks in which a signal of `watch` is 1, as an Executor's run calls it.
+  // `visit` is called in the ticks in which a signal of `watch` is 1, as an Executor's run calls it, and ends the run after
+  // the tick in which it returns true.
   runTo(to: number, watch: readonly number[] = [], visit: () => boolean = () => false, reads?: readonly number[]): void {
-    while (this.tick < to) {
+    let ended = false;
+    while (this.tick < to && !ended) {
       this.makeEvents();
       const next = this.events[this.event]?.tick ?? Infinity;
       const n = Math.min(to, next) - this.tick;
-      const ran = this.parts.run(this.machine, n, watch, visit, reads);
-      this.tick += ran;
-      if (ran < n) return;
+      this.tick += this.parts.run(this.machine, n, watch, () => (ended = visit()), reads);
     }
   }
 

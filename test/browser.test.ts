@@ -400,9 +400,13 @@ describe('the browser host', () => {
   test('save states restore the exact state, within a visit and on a later visit', async () => {
     const context = await browser.newContext();
     const page = await openApp(context);
+    await firstPicture(page);
     const saved = await pausedState(page);
     await page.click('#snapshot');
     await page.waitForSelector('#states li');
+    // It is listed with the picture that the game showed, and how long the machine had run.
+    await page.waitForFunction(() => document.querySelector<HTMLCanvasElement>('#states li canvas')?.width === 64);
+    assert.match((await page.textContent('#states li .state-meta'))!, /\d+ s after the start$/);
     await page.click('#step-frame');
     const stepped = await tickOf(page);
     await page.click('#run');
@@ -555,8 +559,44 @@ describe('the browser host', () => {
       return data.some((x) => Math.abs(x) > 0.2);
     });
     const level = await peak();
-    await page.keyboard.up('KeyZ');
     assert.ok(Math.abs(level - 0.25) < 0.01, `peak ${level}`); // the tone is ±0x2000 of 16 bits
+    // The tone at a chosen speed, heard over 1.5 seconds: how often it crosses zero in a second, and the longest that
+    // it was silent, in seconds.
+    const heard = async (speed: string) => {
+      await page.selectOption('#speed', speed);
+      await page.waitForTimeout(500);
+      return page.evaluate(async () => {
+        const { rate, analyser } = (window as unknown as { taps: { rate: number; analyser: AnalyserNode }[] }).taps[0];
+        const data = new Float32Array(analyser.fftSize);
+        let crossings = 0, longest = 0, windows = 0;
+        for (const until = performance.now() + 1500; performance.now() < until; windows++) {
+          await new Promise((r) => setTimeout(r, 100));
+          analyser.getFloatTimeDomainData(data);
+          for (let i = 1; i < data.length; i++) if ((data[i] > 0) !== (data[i - 1] > 0)) crossings++;
+          for (let i = 0, silent = 0; i < data.length; i++) longest = Math.max(longest, silent = Math.abs(data[i]) < 0.02 ? silent + 1 : 0);
+        }
+        return { pitch: crossings / 2 / (windows * data.length / rate), silent: longest / rate };
+      });
+    };
+    const whole = await heard('1');
+    const half = await heard('0.5');
+    for (const [speed, h] of [['full', whole], ['half', half]] as const) assert.ok(h.silent < 0.003, `at ${speed} speed the tone was silent for ${h.silent} s`);
+    assert.ok(Math.abs(half.pitch / whole.pitch - 1) < 0.05, `the tone's pitch: ${whole.pitch} Hz at full speed, ${half.pitch} Hz at half`);
+    // The person's loudness reaches the speakers, and mute silences them.
+    await page.selectOption('#speed', '1');
+    const settles = (at: number) => page.waitForFunction((want) => {
+      const { analyser } = (window as unknown as { taps: { analyser: AnalyserNode }[] }).taps[0];
+      const data = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(data);
+      return Math.abs(Math.max(...data.map(Math.abs)) - want) < 0.01;
+    }, at);
+    await page.fill('#volume', '50');
+    await settles(0.0625);
+    await page.click('#mute');
+    await settles(0);
+    await page.reload();
+    await page.waitForFunction(() => document.getElementById('mute')!.getAttribute('aria-pressed') === 'true');
+    assert.equal(await page.inputValue('#volume'), '50', 'the loudness is kept');
     await context.close();
   });
 });
@@ -853,27 +893,30 @@ describe('a game of the person\'s own, opened from the library', () => {
     await context.close();
   });
 
-  test('a DOS game\'s .zip with one program starts it; with two, the person presses the one to start', async () => {
+  test('a DOS game\'s .zip with one program starts it on the DOS PC; with two, the person presses the one that starts it, or plays it on the other PC; the game has the archive\'s name where no directory names it', async () => {
     const context = await browser.newContext();
     const { page, errors } = await library(context);
     const program = Uint8Array.of(0xeb, 0xfe); // JMP to itself
-    // Two of UGM's machines run DOS; the person chooses the DOS PC each time.
-    const onDosPc = async (name: string, bytes: Uint8Array) => {
-      await page.setInputFiles('#file', upload(name, bytes));
-      await page.waitForSelector('#ways[open]');
-      await opens(page, () => page.click('#ways [data-way="dos-pc"]'));
-    };
-    await onDosPc('ALONE.ZIP', zip([{ name: 'ALONE/ALONE.COM', bytes: program }]));
+    await opens(page, () => page.setInputFiles('#file', upload('ALONE.ZIP', zip([{ name: 'ALONE/ALONE.COM', bytes: program }]))));
+    assert.match((await page.textContent('#tested'))!, /^On the DOS PC/);
     assert.equal(await page.textContent('#name'), 'ALONE');
     assert.equal(await page.inputValue('#setup-command'), 'ALONE.COM');
     await toLibrary(page);
-    await onDosPc('PAIR.ZIP', zip([{ name: 'PAIR/PLAY.COM', bytes: program }, { name: 'PAIR/SETUP.COM', bytes: program }]));
-    await page.waitForSelector('.setup-programs button');
-    assert.deepEqual(await page.$$eval('.setup-programs button', (b) => b.map((x) => x.textContent)), ['PLAY.COM', 'SETUP.COM']);
-    await page.click('.setup-programs button:text("PLAY.COM")');
-    assert.equal(await page.inputValue('#setup-command'), 'PLAY.COM');
-    await opens(page, () => page.click('#setup-start'));
-    assert.equal(await page.textContent('#name'), 'PAIR');
+    const pair = upload('A Pair.zip', zip([{ name: 'BOTH.COM', bytes: program }, { name: 'ASETUP.COM', bytes: program }]));
+    await page.setInputFiles('#file', pair);
+    await page.waitForSelector('#ways[open]');
+    assert.equal(await page.textContent('#ways-title'), 'Which program starts A Pair?');
+    assert.deepEqual(await page.$$eval('#ways [data-program]', (b) => b.map((x) => (x as HTMLElement).dataset.program)), ['BOTH.COM', 'ASETUP.COM', '']);
+    await opens(page, () => page.keyboard.press('Enter'));
+    assert.equal(await page.inputValue('#setup-command'), 'BOTH.COM');
+    assert.equal(await page.textContent('#name'), 'A Pair');
+    await toLibrary(page);
+    await page.setInputFiles('#file', pair);
+    await page.click('#ways summary');
+    await page.click('#ways [data-way="ibmpc"]');
+    await opens(page, () => page.click('#ways [data-program=""]'));
+    assert.match((await page.textContent('#tested'))!, /^On the IBM PC XT/);
+    assert.equal(await page.inputValue('#setup-command'), '');
     assert.deepEqual(errors, []);
     await context.close();
   });
@@ -1535,6 +1578,67 @@ describe('playing', () => {
     await page.waitForSelector('body:not(.immersive)');
     await context.close();
   });
+
+  test('in full screen, Escape goes to a machine that has a keyboard, and the button leaves', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    const ugm = join(scratch, 'escape.ugm');
+    writeFileSync(ugm, `
+      // Its picture turns white for good at the first press of Escape.
+      const KEYS: u8[1] = [27];
+      component escape {
+        in keys: u1;
+        reg seen: u1;
+        reg i: u4;
+        mem fb: u24[16];
+        wire f: u1;
+        host clock main(ticks = 960);
+        host video screen(memory = fb, width = 4, height = 4, frame = f);
+        host keyboard typing(input = keys, chars = KEYS);
+        comb { f = i == 0; }
+        tick { seen = seen | keys; fb[i] = seen == 1 ? 24'hFFFFFF : 0; i = i + 1; }
+      }
+    `);
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.setInputFiles('#file', ugm);
+    await ready(page);
+    await page.click('#fullscreen');
+    await page.waitForFunction(() => document.fullscreenElement !== null);
+    await page.waitForTimeout(300); // the browser gives the page the keys a moment after full screen
+    assert.equal(await canvasPixel(page, 0, 0, 0), 0);
+    await page.keyboard.press('Escape', { delay: 100 });
+    assert.equal(await canvasPixel(page, 0, 0, 0xffffff), 0xffffff, 'the machine has Escape');
+    assert.equal(await page.isVisible('body.immersive'), true);
+    await page.click('#fullscreen');
+    await page.waitForSelector('body:not(.immersive)');
+    await context.close();
+  });
+
+  test('a machine that this computer cannot run at its speed is said to run slowly, until the person hides that', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    const ugm = join(scratch, 'fast.ugm');
+    writeFileSync(ugm, `
+      // Its clock is faster than any computer runs it.
+      component fast {
+        reg i: u4;
+        mem fb: u24[16];
+        wire f: u1;
+        host clock main(ticks = 1000000000000);
+        host video screen(memory = fb, width = 4, height = 4, frame = f);
+        comb { f = i == 0; }
+        tick { i = i + 1; }
+      }
+    `);
+    assert.equal(await page.isVisible('#slow'), false);
+    await page.setInputFiles('#file', ugm);
+    await page.waitForSelector('#slow:not([hidden])');
+    assert.match((await page.textContent('#slow span'))!, /^Your computer runs this at about 0% of its speed, so the game is slower than it should be\.$/);
+    await page.click('#slow button');
+    await page.waitForTimeout(1500);
+    assert.equal(await page.isVisible('#slow'), false);
+    await context.close();
+  });
 });
 
 // The colour of pixel (x, y) of the canvas of the video `screen`, as 0xRRGGBB, once it is `want` (or after 5 s).
@@ -2026,6 +2130,59 @@ describe('changing a console game in the browser', () => {
     await page.waitForSelector('#patches li');
     await play();
     assert.equal(await total(), 0);
+    await context.close();
+  });
+
+  test('an NES game is asked for the rule of a number, and one case of it is changed, kept as a part of its rules, and put back', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=nes');
+    // The game adds 3 to a number after every picture, and from 100 on begins again at 0.
+    const rom = nrom(picture().replace('nmi:\n', 'nmi:\n  PHA\n  CLC\n  LDA $40\n  ADC #3\n  STA $40\n  CMP #100\n  BCC less\n  LDA #0\n  STA $40\nless:\n  PLA\n'));
+    await page.setInputFiles('input[data-setup-given]', { name: 'counts.nes', mimeType: 'application/octet-stream', buffer: Buffer.from(rom) });
+    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
+    await ready(page);
+    await openState(page);
+    await page.click('#numbers-panel > summary');
+    await page.click('#rules-text > summary');
+    await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place total = machine.ram[0x40];\n\n  tick {'));
+    await page.click('#rules-apply');
+    const named = page.locator('#named li[data-named="total"]');
+    await named.waitFor();
+    const plain = await page.inputValue('#rules');
+    const play = async (pictures: number): Promise<void> => {
+      const from = await tickOf(page);
+      await page.click('#run');
+      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, from + 341 * 262 * pictures);
+      await pause(page);
+    };
+    // Too little play is no play to learn from.
+    await play(3);
+    await named.locator('button:text("Its rule")').click();
+    await page.waitForFunction(() => /^The game has not run long enough/.test(document.getElementById('rule')!.textContent!));
+    await play(90);
+    await named.locator('button:text("Its rule")').click();
+    const cases = page.locator('#rule .rule-is input');
+    await cases.first().waitFor({ timeout: 90000 });
+    assert.equal(await page.textContent('#rule .rule-if > p code'), 'total >= 97');
+    assert.deepEqual(await cases.evaluateAll((all) => all.map((x) => (x as HTMLInputElement).value)), ['0', 'total + 3']);
+    // It is to go up by 5.
+    await cases.last().fill('total + 5');
+    await page.locator('#rule .rule-is button:text("Change")').last().click();
+    await page.locator('#rule .rule-is button:text("Put back")').last().waitFor();
+    assert.match(await page.inputValue('#rules'), /\(!\(total_before >= 97\)\) \{ total = total_before \+ 5; \}/);
+    const seen = async (): Promise<number> => {
+      await page.waitForTimeout(600); // (for the page to read the number again)
+      return Number(await named.locator('.state-tick').textContent());
+    };
+    await play(45);
+    // (The game itself has added its 3 since the last picture, and the rule adds 5 in the place of it at the next.)
+    assert.equal((await seen()) % 5, 3);
+    await page.locator('#rule .rule-is button:text("Put back")').last().click();
+    await page.waitForFunction((text) => (document.getElementById('rules') as HTMLTextAreaElement).value === text, plain);
+    await play(45);
+    assert.equal((await seen()) % 3, 0);
     await context.close();
   });
 
@@ -2872,11 +3029,11 @@ describe('the site', () => {
   test('on a phone, setting up the PC fits the screen, and asks for the person\'s folder before it tells what UGM provides', async () => {
     const context = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
     const { page } = await visit(context, 'play/?machine=ibmpc');
-    await page.waitForSelector('#needs:not([hidden]) button');
-    await page.click('#needs button');
+    await page.waitForSelector('#needs:not([hidden]) input[type="file"]', { state: 'attached' });
+    assert.deepEqual(await page.locator('#needs label').allTextContents(), ['Open its folder…', 'Open its .zip…']);
     await page.waitForSelector('#setup .setup-folder');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375, 'nothing is wider than the screen');
-    // Where each part is in the page, all read at one moment: Set it up scrolls the page smoothly to the panel.
+    // Where each part is in the page, all read at one moment.
     const [folder, start, details] = await page.evaluate(() => ['#setup .setup-folder', '#setup-start', '#setup .setup-details']
       .map((sel) => document.querySelector(sel)!.getBoundingClientRect().top + scrollY));
     assert.ok(folder < start, `the folder at ${folder}, Start at ${start}`);
@@ -2926,7 +3083,7 @@ const ibmpcSetups = () => machines().find((m) => m.name === 'ibmpc')!.setups!;
 async function setUp(context: BrowserContext, folder: string, files: FolderFile[], command: string, setup = 'A DOS game') {
   const page = await openApp(context, '?machine=ibmpc');
   assert.equal(await page.isVisible('#setup-panel'), true);
-  assert.match((await page.textContent('#needs span'))!, /Set it up to play a DOS game/);
+  assert.match((await page.textContent('#needs span'))!, /^Open a DOS game of your own/);
   if (setup !== (await page.inputValue('#setup-choice'))) {
     // The setup's machine opens, with its own setup panel.
     await page.evaluate(() => delete document.body.dataset.ready);
