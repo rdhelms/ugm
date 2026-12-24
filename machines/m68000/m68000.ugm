@@ -48,11 +48,19 @@
 // Bus arbitration. While `br` is 1 at the end of a bus cycle or idle period, the processor starts no other: `bg` is 1
 // and every bus output but the address is released (as, uds, lds are 0) until `br` is 0.
 //
+// Bus errors. When `berr` is 1 in the last clock of a bus cycle, no device answered the cycle: what it read is not used,
+// the instruction ends there, and the processor runs the bus error's exception (vector 2), whose frame and 50 clocks are
+// the address error's, with the address, the direction and the function code of the cycle. A system that lets the
+// processor wait for a device first holds the processor's clock in the clocks before.
+//
+// `reset` is 1 while the RESET instruction asserts the RESET pin, for 124 clocks.
+//
 // Evidence: checks/m68000-singlestep.ts runs the SingleStepTests 680x0 corpus (68000/v1) against this description
 // (claims.json), except for the order of CHK's bus cycles, which is that of photographs of a real Amiga 500 (the check
 // says which). The programs for the Amiga 500 of checks/amiga500-vamiga.ts cover when interrupts and traces are taken.
-// Not covered by any of that evidence: the reset exception and an interrupt level of 7. Not described yet: the HALT,
-// RESET (as an input) and BERR signals, the E clock (an acknowledge cycle with
+// Not covered by any of that evidence: the reset exception, an interrupt level of 7 and bus errors, whose frame
+// test/m68000.test.ts holds to the MC68000 User's Manual. Not described yet: the HALT and RESET (as an input) signals,
+// the halt after a bus or address error within the exception of another, the E clock (an acknowledge cycle with
 // `vpa` takes 4 clocks here, where the chip waits for the E clock), and DTACK (every access takes the shortest time the
 // bus allows).
 
@@ -61,6 +69,7 @@ component m68000 {
   in ipl: u3;
   in vpa: u1;
   in br: u1;
+  in berr: u1;
   out addr: u23;
   out fc: u3;
   out as: u1;
@@ -69,6 +78,7 @@ component m68000 {
   out lds: u1;
   out data: u16;
   out bg: u1;
+  out reset: u1;
 
   // ----- constants -----
 
@@ -136,6 +146,7 @@ component m68000 {
   const F_STOP: u6 = 49;
 
   // Exception vectors.
+  const V_BUS_ERROR: u8 = 2;
   const V_ADDRESS_ERROR: u8 = 3;
   const V_ILLEGAL: u8 = 4;
   const V_ZERO_DIVIDE: u8 = 5;
@@ -210,7 +221,7 @@ component m68000 {
 
   // ----- the exception in progress -----
   reg exc_vector: u8;
-  reg exc_group0: u1; // 1 for an address error, whose frame also holds the access
+  reg exc_group0: u1; // 1 for a bus or address error, whose frame also holds the access
   reg exc_pc: u32;
   reg exc_sr: u16;
   reg exc_access: u32;
@@ -237,6 +248,7 @@ component m68000 {
     uds = busy && (bus_byte == 0 || bus_addr[0] == 0);
     lds = busy && (bus_byte == 0 || bus_addr[0] == 1);
     data = bus_data;
+    reset = family == F_RESET && stage == 1 && cycle == IDLE && cycle_len == 128 && clock <= 124;
   }
 
   tick {
@@ -282,7 +294,11 @@ component m68000 {
       }
     }
     if clock == cycle_len {
-      completed();
+      if berr == 1 && cycle != IDLE {
+        bus_error();
+      } else {
+        completed();
+      }
       advance();
     }
   }
@@ -701,14 +717,26 @@ component m68000 {
   }
 
   proc address_error(at: u32, reading: u1, code: u3) {
+    access_error(V_ADDRESS_ERROR, at, reading, code);
+  }
+
+  // No device answered the bus cycle that has just ended.
+  proc bus_error() {
+    access_error(V_BUS_ERROR, bus_addr, !(cycle == WRITE), bus_fc);
+    faulted = 0;
+    family = F_EXCEPTION;
+    stage = 0;
+  }
+
+  proc access_error(vector: u8, at: u32, reading: u1, code: u3) {
     tracing = 0;
-    exception(V_ADDRESS_ERROR, prefetch_at - 4, 4);
+    exception(vector, prefetch_at - 4, 4);
     exc_group0 = 1;
     exc_access = at;
     exc_info = (opcode & 0xFFE0) | zext(cat(reading, code[1:0] == 2, code), 16); // bit 3: a program access
   }
 
-  // Frame order: PC low, SR, PC high; an address error then adds IR, access address low, information word, and
+  // Frame order: PC low, SR, PC high; a bus or address error then adds IR, access address low, information word, and
   // access address high.
   proc run_exception() {
     match stage {
