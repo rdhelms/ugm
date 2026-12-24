@@ -1,0 +1,42 @@
+{
+  "machine": "vic6560",
+  "name": "MOS 6560 VIC",
+  "summary": "The chip that makes the picture and the sound of the Commodore VIC-20: characters of 8 by 8 or 8 by 16 dots in 16 colours, three voices and noise. UGM describes the 6561 of PAL computers and the 6560 of NTSC ones; the light pen is not described.",
+  "parts": {
+    "mos6560": {
+      "name": "VIC",
+      "about": "Draws the picture from the characters' codes and forms in the board's memory, and makes the four voices.",
+      "members": {
+        "picture": "The picture",
+        "r": "Registers",
+        "counter": "The voices' counters",
+        "bits": "The voices' bits"
+      }
+    },
+    "vic6560_bench": {
+      "name": "VIC on a bench",
+      "about": "The VIC with a memory of 16 KB and a colour memory, for its checks.",
+      "members": {
+        "chip": "VIC"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "CLK's 6560.hpp",
+      "url": "https://github.com/TomHarte/CLK/blob/d80960d8623e8779d2d7eb0854098d4ddedd2656/Components/6560/6560.hpp",
+      "revision": "d80960d8623e8779d2d7eb0854098d4ddedd2656",
+      "licence": "MIT",
+      "notice": "Copyright 2016 Thomas Harte. All rights reserved.",
+      "licenceText": "licences/clk-MIT.txt"
+    },
+    {
+      "name": "MAME's mos6560.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/mos6560.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Peter Trauner",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

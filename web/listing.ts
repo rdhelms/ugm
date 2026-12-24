@@ -5,13 +5,13 @@
 // The library's shelves, by what a person can do with a description's first root: play it at once (it shows a
 // picture, and the machine's own content fills every media storage), play it with content that the person
 // supplies (it shows a picture, and at least one media storage that is not optional has no content of the machine's
-// own), or inspect it (it shows no picture).
+// own, or a setups.json says how the person sets the machine up), or inspect it (it shows no picture).
 export const SHELVES = ['ready', 'supply', 'inspect'] as const;
 export type Shelf = (typeof SHELVES)[number];
 
-export function shelfOf(host: { video: unknown[]; media: { name: string; optional: boolean }[] }, own: Record<string, unknown>): Shelf {
+export function shelfOf(host: { video: unknown[]; media: { name: string; optional: boolean }[] }, own: Record<string, unknown>, setUp = false): Shelf {
   if (host.video.length === 0) return 'inspect';
-  return host.media.every((m) => m.optional || m.name in own) ? 'ready' : 'supply';
+  return !setUp && host.media.every((m) => m.optional || m.name in own) ? 'ready' : 'supply';
 }
 
 // A machine's about.json: what the site and the app tell people about it, in plain words. It is data, read by code,

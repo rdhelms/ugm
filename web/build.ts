@@ -10,7 +10,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { inflateRawSync } from 'node:zlib';
+import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -95,9 +95,10 @@ export function machines(): Machine[] {
       const rootNames = roots(sources, own);
       const host = elaborate(sources, rootNames[0]).host;
       const kept = content?.root === rootNames[0] ? content.storages : {};
+      const setups = setupsOf(join(dir, d));
       return {
         name: d, sources, roots: rootNames, content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [],
-        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept), setups: setupsOf(join(dir, d)), drives: drivesOf(own),
+        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept, setups !== null), setups, drives: drivesOf(own),
       };
     });
 }
@@ -176,11 +177,16 @@ function claimsOf(dir: string) {
 // that a game they make contains (app.ts, exporting a game).
 // The site's module of the descriptions: every machine, UGM's licence, and the text of each licence in licences/ that
 // a machine's derivedFrom names, by its path.
+// The module holds each source text once, however many machines use it, and gives every machine its own list of them.
 export function machinesModule(): string {
   const list = machines();
+  const sources = new Map(list.flatMap((m) => m.sources).map((s) => [s.file, s]));
+  const at = new Map([...sources.keys()].map((file, k) => [file, k]));
   const texts = Object.fromEntries([...new Set(list.flatMap((m) => m.about.derivedFrom.map((d) => d.licenceText)))].sort()
     .map((path) => [path, readFileSync(join(root, path), 'utf8')]));
-  return `export const machines = ${JSON.stringify(list, null, 1)};\nexport const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`
+  return `const sources = ${JSON.stringify([...sources.values()], null, 1)};\n`
+    + `export const machines = ${JSON.stringify(list.map((m) => ({ ...m, sources: m.sources.map((s) => at.get(s.file)) })), null, 1)};\n`
+    + `for (const m of machines) m.sources = m.sources.map((k) => sources[k]);\nexport const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`
     + `export const licenceTexts = ${JSON.stringify(texts, null, 1)};\n`;
 }
 
@@ -338,9 +344,10 @@ function zipEntry(data: Uint8Array, name: string): Uint8Array {
   throw new Error(`the archive holds no ${name}`);
 }
 
-// The file that a step of a pinned file makes of the file before it (setup.ts, Step).
-function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
+// The file that a step of a pinned file makes of the file before it (setup.ts, Step); upstream(id): an upstream file.
+async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => Promise<Uint8Array>): Promise<Uint8Array> {
   if ('zip' in st) return zipEntry(bytes, st.zip);
+  if ('gzip' in st) return new Uint8Array(gunzipSync(bytes));
   if ('iso' in st) return isoFile(bytes, st.iso);
   if ('fat' in st) {
     const f = readFile(bytes, st.fat);
@@ -353,6 +360,7 @@ function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
     return bytes.slice(offset, offset + length);
   }
   if ('c_array' in st) return cArray(bytes, st.c_array);
+  if ('append' in st) return Uint8Array.from([...bytes, ...(await upstream(st.append))]);
   return optionRom(bytes, st.option_rom);
 }
 
@@ -400,7 +408,7 @@ export async function servedBytes(setups: Setups): Promise<Map<string, Uint8Arra
       let key = '';
       for (const st of p.steps) {
         const next = `${key}\u0000${JSON.stringify(st)}`;
-        if (!steps.has(next)) steps.set(next, takeStep(steps.get(key)!, st));
+        if (!steps.has(next)) steps.set(next, await takeStep(steps.get(key)!, st, (id) => upstreamBytes(setups.upstream[id])));
         key = next;
       }
       const b = steps.get(key)!;
@@ -459,6 +467,19 @@ export async function build(out = dist, articlesDir?: string): Promise<void> {
     mkdirSync(dirname(join(out, APP, f.path)), { recursive: true });
     writeFileSync(join(out, APP, f.path), f.module ? servedModule(bytes.get(f.sha256)!) : bytes.get(f.sha256)!);
   }
+  const large = tooLarge(out);
+  if (large.length > 0) throw new Error(large.join('\n'));
+}
+
+// The most bytes that Cloudflare Pages, which serves the site, takes in one file: 25 MiB.
+export const MAX_FILE = 25 * 2 ** 20;
+
+// The files under a directory that Cloudflare Pages would refuse, so that the build fails and not the deployment.
+export function tooLarge(dir: string, most = MAX_FILE): string[] {
+  return readdirSync(dir, { recursive: true }).map(String).sort().flatMap((f) => {
+    const s = statSync(join(dir, f));
+    return s.isFile() && s.size > most ? [`${f} has ${s.size} bytes, and the site's host takes at most ${most} in one file`] : [];
+  });
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await build();

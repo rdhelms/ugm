@@ -1,8 +1,8 @@
 // Files the page gives the person to save: a download of bytes, and a zip archive (stored, not compressed) of several
 // files, so that a description and its other files can be saved in one download; and the reading of such an archive
-// that a person opens, stored or deflated.
+// that a person opens, stored or deflated, and of a file that gzip compressed.
 
-import { isLarge, readBytes, type FileBytes } from './files.ts';
+import { isLarge, readBytes, startOf, type FileBytes } from './files.ts';
 
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   let c = n;
@@ -102,7 +102,17 @@ export const unzipFile = (data: FileBytes, said: (part: number) => void = () => 
   });
 };
 
-const inflated = (raw: Blob): Response => new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw')));
+const inflated = (raw: Blob, form: CompressionFormat = 'deflate-raw'): Response => new Response(raw.stream().pipeThrough(new DecompressionStream(form)));
+
+// A file that gzip compressed (RFC 1952: it begins with 1F 8B 08) stands for the file in it, under its name without ".gz";
+// any other file for itself.
+export async function ungzipped<F extends { name: string; bytes: FileBytes }>(f: F, said: (part: number) => void = () => {}): Promise<F | { name: string; bytes: FileBytes }> {
+  const [a, b, method] = startOf(f.bytes);
+  if (a !== 0x1f || b !== 0x8b || method !== 8) return f;
+  const blob = isLarge(f.bytes) ? f.bytes.blob : new Blob([f.bytes as BlobPart]);
+  const file = await inflated(blob, 'gzip').blob().catch(() => { throw new Error(`${f.name} is a damaged gzip file`); });
+  return { name: f.name.replace(/\.gz$/i, ''), bytes: await readBytes(file, said) };
+}
 
 async function entries<T extends { length: number }>(length: number, read: (at: number, count: number) => Promise<Uint8Array>, take: (at: number, count: number, stored: boolean) => Promise<T>): Promise<Archive<T>> {
   const fail = (why: string): never => { throw new Error(`not a zip archive this page can read: ${why}`); };

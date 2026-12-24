@@ -1,0 +1,75 @@
+{
+  "machine": "bbc-micro",
+  "original": false,
+  "claims": [
+    {
+      "id": "wired-as-its-sources-say",
+      "subject": "bbc_micro",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 18 programs of checks/bbc-micro-wiring.ts read and show what the computer's memory map, chips and connections give, as the check states them: the RAM, the ROMs by their number, the addresses where nothing answers, the ticks of accesses to the chips of 1 MHz, the interrupts of both 6522s, every place of the keyboard's matrix and its interrupt, BREAK, the joysticks' levels, buttons and conversion times, the picture's memory going round after its end by each of the four lengths, the cursor's widths, a teletext page woven of two fields with the dots that the SAA5050 gives, and disks of one and two sides read by the non-maskable interrupt.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The addresses, connections and times that the BBC Microcomputer's guides and MAME's description of it give, stated in the check",
+        "url": "checks/bbc-micro-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the BBC Microcomputer User Guide, its Service Manual and the Advanced User Guide for the BBC Microcomputer; for what they leave open, MAME's bbc.cpp, bbc_m.cpp, bbc_v.cpp and upd7002.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/acorn/bbc.cpp"
+        }
+      },
+      "check": "bbc-micro-wiring",
+      "expect": {
+        "unit": "case",
+        "total": 18,
+        "passing": 18
+      }
+    },
+    {
+      "id": "shows-the-test-card",
+      "subject": "bbc_micro",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/bbc-micro-test-card.ts), a start-up ROM of UGM's own, gives every dot of the 704 x 288 picture as its tables state them, with 2, 4 and 8 dots a byte in one picture, before and after the flashing colours change, and a tone within 1 Hz of 440.14 Hz.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The picture and the tone that the card's tables give by the rules of the Advanced User Guide for the BBC Microcomputer, stated in the check",
+        "url": "checks/bbc-micro-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the Advanced User Guide for the BBC Microcomputer, chapter 19 (the video ULA); the SN76489's data sheet (the tone's rate)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/acorn/bbc.cpp"
+        }
+      },
+      "check": "bbc-micro-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "bbc_micro",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), bbc-micro runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that bbc-micro uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs bbc-micro).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "bbc-micro-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "k051649",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-k051649",
+      "subject": "k051649",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 5 runs of checks/k051649-mame.ts give exactly the bytes that MAME's k051649_device gives: its output at every clock, and every byte read. The runs write the samples, periods, volumes and key bits while the chip plays, with periods from 0 to 4095, and set the test register's bits 5 to 7.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's 051649 (src/devices/sound/k051649.cpp), driven by test/k051649-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/k051649.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's k051649.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/k051649.cpp"
+        }
+      },
+      "check": "k051649-mame",
+      "expect": {
+        "unit": "run",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "k051649",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), k051649 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that k051649 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs k051649).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "k051649-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

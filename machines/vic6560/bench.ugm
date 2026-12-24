@@ -1,0 +1,26 @@
+// The Video Interface Chip (vic6560.ugm) alone, for the checks: with 16 KiB of memory at its addresses and 1 KiB of colour memory.
+
+component vic6560_bench(PAL: u1 = 1) {
+  in access: u1;
+  in rs: u4;
+  in din: u8;
+
+  inst chip: mos6560(PAL = PAL);
+
+  mem memory: u8[16384];
+  mem colors: u4[1024];
+
+  host media memory(memory = memory);
+  host media colors(memory = colors);
+
+  comb {
+    chip.access = access;
+    chip.rs = rs;
+    chip.rw = 0;
+    chip.din = din;
+    chip.data = memory[chip.addr];
+    chip.color = colors[chip.addr[9:0]];
+    chip.pot_x = 0;
+    chip.pot_y = 0;
+  }
+}

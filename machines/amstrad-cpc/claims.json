@@ -1,0 +1,52 @@
+{
+  "machine": "amstrad-cpc",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-chips",
+      "subject": "amstrad_cpc",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 12 runs of checks/amstrad-cpc-chips.ts (programs in the place of the ROMs: the four modes and the colours, changed at each interrupt and within each line; every kind of Z80 instruction in the microseconds that the gate array lets it take; the interrupts in IM 1 and IM 2, their counter cleared, and held up by DI; the CPC 6128's arrangements of RAM, the ROMs shown and hidden, and the choice of an upper ROM; the sound generator's registers and the keyboard through the 8255; registers of the 6845, but 0, 4, 5, 7, 8 and 9, changed at random within the picture; a picture made of two frames of the 6845; and UGM's test card) give at every sample, 60 004 T-states apart, the picture of 768 x 272 and the 128 KiB of RAM that the CPC 6128 with an HD6845S of floooh/chips at revision 7ef8776f637a6424ac615da64de6b968b06de791 gives, once the line of it that starts the gate array's count of T-states anew at each interrupt is left out. Not compared: the sound that is heard, the disk drive, register 5 and the interlaced pictures of the 6845, its other versions, and the CPC 464 and 664.",
+      "evidence": "corpus",
+      "source": {
+        "name": "floooh/chips' Amstrad CPC 6128 (systems/cpc.h and the chips it holds), driven by test/amstrad-cpc-chips-oracle.c",
+        "url": "https://github.com/floooh/chips/blob/7ef8776f637a6424ac615da64de6b968b06de791/systems/cpc.h",
+        "revision": "7ef8776f637a6424ac615da64de6b968b06de791",
+        "licence": "Zlib; the corpus and the SHA-256 of floooh/chips' results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "floooh/chips' cpc.h and the chips it holds at revision 7ef8776f637a6424ac615da64de6b968b06de791",
+          "url": "https://github.com/floooh/chips/blob/7ef8776f637a6424ac615da64de6b968b06de791/systems/cpc.h"
+        }
+      },
+      "check": "amstrad-cpc-chips",
+      "expect": {
+        "unit": "run",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "amstrad_cpc",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), amstrad-cpc runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that amstrad-cpc uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs amstrad-cpc). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "amstrad-cpc-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "saa5050",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-saa5050",
+      "subject": "saa5050",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 7 pages of checks/saa5050-mame.ts, of 25 rows of 40 codes drawn from every code, show exactly the dots, in exactly the colours, that MAME's saa5050_device shows with the same characters in its ROM, in each of two interlaced fields, and one of them in 104. Not compared: the characters' own dots, which are Bedstead's.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's SAA5050 (src/devices/video/saa5050.cpp), driven by test/saa5050-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/saa5050.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's saa5050.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/saa5050.cpp"
+        }
+      },
+      "check": "saa5050-mame",
+      "expect": {
+        "unit": "page",
+        "total": 7,
+        "passing": 7
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "saa5050",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), saa5050 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that saa5050 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs saa5050).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "saa5050-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

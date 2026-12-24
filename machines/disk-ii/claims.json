@@ -1,0 +1,52 @@
+{
+  "machine": "disk-ii",
+  "original": false,
+  "claims": [
+    {
+      "id": "reads-and-writes-as-its-sources-say",
+      "subject": "disk_ii",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the controller with gcr_drive, joined as checks/disk-ii-disk.ts joins them, gives the bytes, disk contents and arm's places that the check states in each of its 17 cases: every sector of images in both orders, found by their headers and decoded by the check's own decoder, sectors written, the motor's second after it is switched off, the arm by quarter tracks, a protected disk, a drive without a disk, and the tracks of WOZ images of both versions, read and written.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The switches, the form of the tracks, the 6-and-2 code and the WOZ image's form, stated in the check",
+        "url": "checks/disk-ii-disk.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Beneath Apple DOS (Worth and Lechner, 1981), chapter 3, and the WOZ Disk Image References 1.0 and 2.1 (Applesauce)",
+          "url": "https://applesaucefdc.com/woz/reference2/"
+        }
+      },
+      "check": "disk-ii-disk",
+      "expect": {
+        "unit": "case",
+        "total": 17,
+        "passing": 17
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "disk_ii",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), disk-ii runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that disk-ii uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs disk-ii).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "disk-ii-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
