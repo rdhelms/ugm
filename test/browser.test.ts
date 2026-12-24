@@ -2404,7 +2404,8 @@ describe('changing a console game in the browser', () => {
     await page.click('#rules-text > summary');
     await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place coins = machine.ram[0x40];\n  place lives = machine.ram[0x41];\n\n  tick {'));
     await page.click('#rules-apply');
-    await page.locator('#named li[data-named="lives"]').waitFor();
+    // The game runs on until its rules have been made, and what changed a number is looked for only from there on.
+    await page.waitForSelector('#rules-check[data-state="ok"]');
     const ask = async (): Promise<void> => {
       const from = await tickOf(page);
       await page.click('#run');
