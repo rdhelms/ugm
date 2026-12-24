@@ -27,7 +27,7 @@
     {
       "id": "wiring-and-interrupts",
       "subject": "msx",
-      "statement": "On the WebAssembly tier (src/wasm.ts), the wiring program of checks/msx-wiring.ts, a cartridge in slot 1 that C-BIOS 0.29a starts, reads and writes the machine as its slots and ports state: the primary slots chosen through the PPI's port A; slot 0 the firmware's main and logo ROMs, slot 1 the cartridge, slot 2 nothing; slot 3's secondary slots chosen at 0xFFFF, read inverted, with the RAM in secondary slot 0; the VDP written and read through ports 0x98 and 0x99; the PSG's registers through 0xA0-0xA2, and the joysticks through its port A; the keyboard's rows through the PPI's ports B and C; 0xFF from the other ports; the VDP's frame interrupt taken through INT in interrupt mode 1 (its handler in the RAM that page 0 shows), taken whenever INT is enabled while the VDP's interrupt output is 1 and not once its status has been read, none while the frame interrupt is disabled, and 59736 processor clocks apart; and no NMI. Not judged: the byte that the processor reads when it acknowledges an interrupt.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the wiring program of checks/msx-wiring.ts, a cartridge in slot 1 that C-BIOS 0.29a starts, reads and writes the machine as its slots and ports state: the primary slots chosen through the PPI's port A; slot 0 the firmware's main and logo ROMs, slot 1 the cartridge, slot 2 nothing; slot 3's secondary slots chosen at 0xFFFF, read inverted, with the RAM in secondary slot 0; the VDP written and read through ports 0x98 and 0x99; the PSG's registers through 0xA0-0xA2, and the joysticks through its port A; the keyboard's rows through the PPI's ports B and C; 0xFF from the other ports; the VDP's frame interrupt taken through INT in interrupt mode 1 (its handler in the RAM that page 0 shows), taken whenever INT is enabled while the VDP's interrupt output is 1 and not once its status has been read, none while the frame interrupt is disabled, and 59736 processor clocks apart; no NMI; and a clock added to each M1 cycle. Not judged: the byte that the processor reads when it acknowledges an interrupt.",
       "evidence": "corpus",
       "source": {
         "name": "The MSX1's slots, ports and interrupts, as the MSX Technical Data Book gives them and machines/msx/msx.ugm states them, and the TMS9918A's frame, as MAME's tms9928a.h gives it",
@@ -43,8 +43,31 @@
       "check": "msx-z80-wiring",
       "expect": {
         "unit": "part",
-        "total": 18,
-        "passing": 18
+        "total": 19,
+        "passing": 19
+      }
+    },
+    {
+      "id": "cartridges-as-in-mame",
+      "subject": "msx",
+      "statement": "On the WebAssembly tier (src/wasm.ts), each of the 12 cartridges of checks/msx-cartridge.ts (msx_cartridge) shows, at every address that the check reads, the bank that its maker's circuit shows there: ROMs of 8 to 64 KiB without a mapper at the address that their size and header give; Konami's mapper, with and without the SCC, whose memory answers while the third bank's number ends in 0x3F; and ASCII's of 8 and 16 KiB, with and without RAM.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The mappers' addresses, first banks and RAM, as MAME's nomapper.cpp, konami.cpp and ascii.cpp give them",
+        "url": "checks/msx-cartridge.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's nomapper.cpp, konami.cpp and ascii.cpp (BSD-3-Clause, revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/msx/cart/konami.cpp"
+        }
+      },
+      "check": "msx-cartridge",
+      "expect": {
+        "unit": "cartridge",
+        "total": 12,
+        "passing": 12
       }
     },
     {

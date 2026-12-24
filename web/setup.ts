@@ -31,12 +31,13 @@
 //             not a FAT disk has one part, with neither. A pinned file: `path` (where the site serves it, from the
 //             medium's own directory), `from` (an upstream id), `steps` (each making one file of the one before
 //             it: {"zip": an entry's name}, {"iso": a path on an ISO 9660 image} or {"fat": a path on a FAT disk image,
-//             with "/" between names}, the file it holds; {"range": [offset, length]}, the `length` bytes of the file
-//             from byte `offset`; {"c_array": a name}, the bytes of the array of that name in a C source file
-//             (cArray); {"option_rom":
+//             with "/" between names}, the file it holds; {"gzip": true}, the file that gzip compressed into it;
+//             {"range": [offset, length]}, the `length` bytes of the file from byte `offset`; {"c_array": a name}, the
+//             bytes of the array of that name in a C source file (cArray); {"append": an upstream id}, the file
+//             followed by the whole of that upstream file; {"option_rom":
 //             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
-//             notice states; {"gunzip": true}, the file that a gzip file holds; {"tar": a path}, the file of that path in
-//             a tar archive; {"lzh": a name}, the file of that name in an LHA archive; {"code": {"module", "export"}}, what a function of UGM's own code returns for the
+//             notice states; {"tar": a path}, the file of that path in a tar archive; {"lzh": a name}, the file of that
+//             name in an LHA archive; {"code": {"module", "export"}}, what a function of UGM's own code returns for the
 //             file's bytes, named as a made medium's is, a change that the part's notice states; none for the upstream
 //             file itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
@@ -98,7 +99,7 @@
 //             list of such: the file is the image of a compact disc (cue.ts), and the 2,048 bytes of data of sector n of its
 //             first track of data have one of the sequences at the offset), `disc_holds` (a path, as "/IPL.TXT": that track holds a file there, in ISO 9660), `bytes` (a list of sizes, one of which is the file's), `at_most`
 //             (a count: the file has at most that many bytes), `holds` ({"hex": a byte sequence in hexadecimal,
-//             "at_least": a count}: the file holds the sequence at least that many times), `accesses` ({"opcodes": [6502 opcodes of absolute addressing], "from": an address,
+//             "at_least": a count}: the file holds the sequence at least that many times), `accesses` ({"opcodes": [opcodes that an address follows, low byte first], "from": an address,
 //             "to": an address, "mask": a mask, "at_least": a count}: the file holds at least that many of those
 //             opcodes followed by an address whose bits under `mask` lie from `from` to `to`), and `uniform`
 //             ({"every": n, "first": k}: in each n-byte block of the file, the first k bytes are all one value).
@@ -115,7 +116,8 @@ import { formatRoot, parseRoot } from '../src/elaborate.ts';
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
 export type Upstream = { url: string; bytes: number; sha256: string };
-export type Step = { zip: string } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { option_rom: number } | { gunzip: true } | { tar: string } | { lzh: string } | { code: { module: string; export: string } };
+export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string } | { option_rom: number }
+  | { tar: string } | { lzh: string } | { code: { module: string; export: string } };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
@@ -154,6 +156,9 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'ISC': { name: 'the ISC License', phrases: ['Permission to use, copy, modify, and/or distribute this software for any', 'copyright notice and this permission notice appear in all copies'], source: false },
   'FSFAP': { name: 'the FSF All Permissive License', phrases: ['Copying and distribution of this file, with or without modification,', 'are permitted in any medium without royalty provided the copyright', 'notice and this notice are preserved', 'without any warranty'], source: false },
   'Unlicense': { name: 'the Unlicense, which gives the work to the public domain', phrases: ['This is free and unencumbered software released into the public domain', 'compile, sell, or distribute this software, either in source code form or as a compiled binary'], source: false },
+  'CC0-1.0': { name: 'the CC0 1.0 Universal dedication to the public domain', phrases: ['CC0 1.0 Universal', 'No trademark or patent rights held by Affirmer are waived'], source: false },
+  // What Amstrad allows of the ROMs of its computers and of Sinclair's, in the words of Cliff Lawson of Amstrad.
+  'Amstrad-ROMs': { name: 'Amstrad\'s permission for the ROMs of its computers', phrases: ['Amstrad are happy for emulator writers to include images of our copyrighted', 'as long as the (c)opyright messages are not altered'], source: false },
   'Public-Domain': { name: 'its authors’ statement that it is in the public domain', phrases: ['Public Domain'], source: false },
   'Sharp-X-Series': { name: 'the terms of the Sharp Products Users Forum: free of charge, for Sharp X computers and their emulators only', phrases: ['リーズ上及びそのエミュレータ上でのみ使用できます', '営利を目的 とするいかなる行為も禁止します', '本文書の添付を必ず行って下さい'], source: false, encoding: 'shift_jis' },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },
@@ -278,7 +283,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const steps = (Array.isArray(y.steps ?? []) ? (y.steps ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const KINDS = ['zip', 'iso', 'fat', 'range', 'c_array', 'option_rom', 'gunzip', 'tar', 'lzh', 'code'];
+        const KINDS = ['zip', 'gzip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom', 'tar', 'lzh', 'code'];
         const z = obj(st, `${what}: step ${i}`, KINDS);
         if (KINDS.filter((k) => z[k] !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of ${KINDS.slice(0, -1).join(', ')} and ${KINDS.at(-1)}`);
         if (z.range !== undefined) {
@@ -286,18 +291,22 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
           if (!Array.isArray(r) || r.length !== 2 || !Number.isSafeInteger(r[0]) || r[0] < 0 || !Number.isSafeInteger(r[1]) || r[1] <= 0) fail(`${what}: step ${i}: range is not [offset, length], whole numbers, the length positive`);
           return { range: [(r as number[])[0], (r as number[])[1]] };
         }
+        if (z.gzip !== undefined) return z.gzip === true ? { gzip: true } : fail(`${what}: step ${i}: gzip is not true`);
         if (z.fat !== undefined) {
           const f = text(z.fat, `${what}: step ${i}: fat`);
           if (!f.split('/').every(isDosName)) fail(`${what}: step ${i}: fat is not a path of DOS names`);
           return { fat: f };
         }
         if (z.c_array !== undefined) return { c_array: text(z.c_array, `${what}: step ${i}: c_array`) };
+        if (z.append !== undefined) {
+          if (!(text(z.append, `${what}: step ${i}: append`) in upstream)) fail(`${what}: step ${i}: no upstream "${z.append}"`);
+          return { append: z.append as string };
+        }
         if (z.option_rom !== undefined) {
           const n = z.option_rom;
           if (!Number.isSafeInteger(n) || (n as number) < 512 || (n as number) > 65536 || (n as number) % 512 !== 0) fail(`${what}: step ${i}: option_rom is not a whole number of 512-byte blocks, up to 64 KiB`);
           return { option_rom: n as number };
         }
-        if (z.gunzip !== undefined) return z.gunzip === true ? { gunzip: true } : fail(`${what}: step ${i}: gunzip is not true`);
         if (z.tar !== undefined) return { tar: text(z.tar, `${what}: step ${i}: tar`) };
         if (z.lzh !== undefined) return { lzh: text(z.lzh, `${what}: step ${i}: lzh`) };
         if (z.code !== undefined) {
@@ -500,13 +509,17 @@ export function lighterChoice(setup: Setup, root: string): { name: string; words
   return null;
 }
 
-// The setup that opens `root`, of those that list its component and offer, for each of the setup's parameters that
-// `root` gives a value, that value among the parameter's choices: the one named `chosen` when it is one of them, else
-// the first.
+// The setup that opens `root`, of those that list its component, without values for its parameters or with values that
+// `root` gives them too, and that offer, for each of the setup's parameters that `root` gives a value, that value among
+// the parameter's choices: the one named `chosen` when it is one of them, else the first.
 export function setupOfRoot(setups: Setups, root: string, chosen: string | null = null): Setup | null {
   const { name, params } = parseRoot(root);
   const offers = (x: Setup) => params.every(([k, v]) => !(k in x.parameters) || x.parameters[k].choices.some((c) => BigInt(c[1]) === v));
-  const fits = setups.setups.filter((x) => x.roots.includes(name) && offers(x));
+  const lists = (r: string) => {
+    const listed = parseRoot(r);
+    return listed.name === name && listed.params.every(([k, v]) => params.some(([l, w]) => l === k && w === v));
+  };
+  const fits = setups.setups.filter((x) => x.roots.some(lists) && offers(x));
   return fits.find((x) => x.name === chosen) ?? fits[0] ?? null;
 }
 

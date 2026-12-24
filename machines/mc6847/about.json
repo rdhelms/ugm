@@ -1,0 +1,32 @@
+{
+  "machine": "mc6847",
+  "name": "Motorola 6847 video display generator",
+  "summary": "The chip that makes the picture of the TRS-80 Color Computer and the Dragon: 32 by 16 characters, coloured blocks, or up to 256 by 192 pixels, in nine colours. UGM also describes the colours that an American television makes of its finest pixels.",
+  "parts": {
+    "mc6847": {
+      "name": "VDG",
+      "about": "Draws the picture from the bytes of the board's memory, by the mode that its pins give for each byte.",
+      "members": {
+        "picture": "The picture"
+      }
+    },
+    "mc6847_bench": {
+      "name": "VDG on a bench",
+      "about": "The VDG with a memory of 8 KB, for its checks.",
+      "members": {
+        "vdg": "VDG",
+        "memory": "Memory"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's mc6847.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/mc6847.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

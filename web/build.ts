@@ -96,9 +96,10 @@ export function machines(): Machine[] {
       const rootNames = roots(sources, own);
       const host = elaborate(sources, rootNames[0]).host;
       const kept = content?.root === rootNames[0] ? content.storages : {};
+      const setups = setupsOf(join(dir, d));
       return {
         name: d, sources, roots: rootNames, content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [],
-        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept), setups: setupsOf(join(dir, d)), drives: drivesOf(own),
+        about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept, setups !== null), setups, drives: drivesOf(own),
       };
     });
 }
@@ -341,9 +342,10 @@ function exported(module: string, name: string): (...given: Uint8Array[]) => Uin
   return f as (...given: Uint8Array[]) => Uint8Array;
 }
 
-// The file that a step of a pinned file makes of the file before it (setup.ts, Step).
-function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
+// The file that a step of a pinned file makes of the file before it (setup.ts, Step); upstream(id): an upstream file.
+async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => Promise<Uint8Array>): Promise<Uint8Array> {
   if ('zip' in st) return zipEntry(bytes, st.zip);
+  if ('gzip' in st) return new Uint8Array(gunzipSync(bytes));
   if ('iso' in st) return isoFile(bytes, st.iso);
   if ('fat' in st) {
     const f = readFile(bytes, st.fat);
@@ -356,7 +358,7 @@ function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
     return bytes.slice(offset, offset + length);
   }
   if ('c_array' in st) return cArray(bytes, st.c_array);
-  if ('gunzip' in st) return new Uint8Array(gunzipSync(bytes));
+  if ('append' in st) return Uint8Array.from([...bytes, ...(await upstream(st.append))]);
   if ('tar' in st) return tarFile(bytes, st.tar);
   if ('lzh' in st) return lzhFile(bytes, st.lzh);
   if ('code' in st) return exported(st.code.module, st.code.export)(bytes);
@@ -407,7 +409,7 @@ export async function servedBytes(setups: Setups): Promise<Map<string, Uint8Arra
       let key = '';
       for (const st of p.steps) {
         const next = `${key}\u0000${JSON.stringify(st)}`;
-        if (!steps.has(next)) steps.set(next, takeStep(steps.get(key)!, st));
+        if (!steps.has(next)) steps.set(next, await takeStep(steps.get(key)!, st, (id) => upstreamBytes(setups.upstream[id])));
         key = next;
       }
       const b = steps.get(key)!;

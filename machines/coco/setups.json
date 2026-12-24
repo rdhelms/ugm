@@ -1,0 +1,431 @@
+{
+  "machine": "coco",
+  "upstream": {
+    "brickout": {
+      "url": "https://raw.githubusercontent.com/digitalbytes/super-brickout/a91f271d9e93da9420109de2e9d97938387c78ce/BRICKOUT.BIN",
+      "bytes": 7921,
+      "sha256": "c459d0c12eea16dca16bb7c054541de6016c35491de19e8cac62de026290b72a"
+    },
+    "brickout_licence": {
+      "url": "https://raw.githubusercontent.com/digitalbytes/super-brickout/a91f271d9e93da9420109de2e9d97938387c78ce/LICENSE",
+      "bytes": 1070,
+      "sha256": "40e8d8b04f95435121a1c30e6d6bbe2a00ab2b859c4217742790f33782139828"
+    },
+    "spores": {
+      "url": "https://raw.githubusercontent.com/dshadoff/Star-Spores_CoCo/51057c0b3ec6a50bfb169a468eca2ac06bf2b4af/release/SPORES.BIN",
+      "bytes": 14837,
+      "sha256": "da5b7446b4e5448f741a63dd8415f1cab510f00dd1c17682ccf0672076162df2"
+    },
+    "spores_licence": {
+      "url": "https://raw.githubusercontent.com/dshadoff/Star-Spores_CoCo/51057c0b3ec6a50bfb169a468eca2ac06bf2b4af/LICENSE",
+      "bytes": 1082,
+      "sha256": "df50c5be7ef7294d4a7f86643193cdfa2b9051ca57a08340a6e4b5fe6bc34faa"
+    }
+  },
+  "served": {
+    "brickout": {
+      "name": "Super Brickout",
+      "about": "A free game that Owen Stenseth wrote for the Color Computer at 15, in 1987: break the bricks with the ball, and catch the letters that fall",
+      "file": {
+        "path": "brickout.bin",
+        "from": "brickout",
+        "steps": [],
+        "bytes": 7921,
+        "sha256": "c459d0c12eea16dca16bb7c054541de6016c35491de19e8cac62de026290b72a"
+      },
+      "parts": [
+        {
+          "name": "Super Brickout",
+          "licence": "MIT",
+          "notice": "Super Brickout, copyright 1987, 2021 Owen Stenseth. It is free software under the MIT License, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "brickout_licence",
+              "steps": [],
+              "bytes": 1070,
+              "sha256": "40e8d8b04f95435121a1c30e6d6bbe2a00ab2b859c4217742790f33782139828"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "spores": {
+      "name": "Star Spores",
+      "about": "A free game that David Shadoff wrote for the Color Computer in 1983 and 1984: shoot the spores that come down, before they reach your ship",
+      "file": {
+        "path": "spores.bin",
+        "from": "spores",
+        "steps": [],
+        "bytes": 14837,
+        "sha256": "da5b7446b4e5448f741a63dd8415f1cab510f00dd1c17682ccf0672076162df2"
+      },
+      "parts": [
+        {
+          "name": "Star Spores",
+          "licence": "MIT",
+          "notice": "Star Spores, copyright 1983, 1984, 2020 David Shadoff. It is free software under the MIT License, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "spores_licence",
+              "steps": [],
+              "bytes": 1082,
+              "sha256": "df50c5be7ef7294d4a7f86643193cdfa2b9051ca57a08340a6e4b5fe6bc34faa"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "made": {
+    "rom": {
+      "name": "UGM's start-up ROM",
+      "about": "UGM's own ROM that starts cartridges and programs and gives them the routines of the computers' ROMs, without BASIC, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/coco-roms.ts",
+      "export": "cocoRom"
+    },
+    "rom_at_a000": {
+      "name": "UGM's start-up ROM, its second half",
+      "about": "The half of UGM's start-up ROM that goes into the Color Computer's second socket, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/coco-roms.ts",
+      "export": "cocoRomAtA000"
+    },
+    "loader": {
+      "name": "UGM's loader",
+      "about": "UGM's own cartridge that loads a program file and starts it, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/coco-roms.ts",
+      "export": "cocoLoader"
+    }
+  },
+  "setups": [
+    {
+      "name": "A program",
+      "about": "The computer starts the machine-language program that you give, as a file of Disk BASIC, of Dragon DOS or of a tape, with a start-up ROM of UGM's own. It has no BASIC: a program that needs it says so. The arrow keys, or the mouse, move the right joystick. Esc is BREAK and Home is CLEAR.",
+      "roots": [
+        "coco"
+      ],
+      "parameters": {
+        "DRAGON": {
+          "label": "Computer",
+          "choices": [
+            [
+              "TRS-80 Color Computer",
+              0
+            ],
+            [
+              "Dragon 32",
+              1
+            ]
+          ]
+        },
+        "ARTIFACTS": {
+          "label": "Colours that an American television makes of the finest pixels (Color Computer)",
+          "choices": [
+            [
+              "one way",
+              1
+            ],
+            [
+              "the other way",
+              2
+            ],
+            [
+              "none",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "color_basic": {
+          "made": "rom_at_a000"
+        },
+        "cartridge": {
+          "made": "loader"
+        },
+        "program": {
+          "given": "the program's file (.bin or .cas)",
+          "known_by": [
+            {
+              "named": [
+                "*.bin"
+              ],
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "00"
+                  ]
+                },
+                {
+                  "offset": 3,
+                  "hex": ["04", "05", "06", "07", "08", "09", "0a", "0b", "0c", "0d", "0e", "0f", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "1a", "1b", "1c", "1d", "1e", "1f", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "2a", "2b", "2c", "2d", "2e", "2f", "30", "31", "32", "33", "34", "35", "36", "37", "38", "39", "3a", "3b", "3c", "3d", "3e", "3f", "40", "41", "42", "43", "44", "45", "46", "47", "48", "49", "4a", "4b", "4c", "4d", "4e", "4f", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "5a", "5b", "5c", "5d", "5e", "5f", "60", "61", "62", "63", "64", "65", "66", "67", "68", "69", "6a", "6b", "6c", "6d", "6e", "6f", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "7a", "7b", "7c", "7d", "7e", "7f"]
+                }
+              ],
+              "at_most": 65000
+            },
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "5502"
+                  ]
+                },
+                {
+                  "offset": 8,
+                  "hex": [
+                    "aa"
+                  ]
+                }
+              ]
+            },
+            {
+              "named": [
+                "*.cas"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "5555"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A cartridge",
+      "about": "The computer with the cartridge that you give, started by a start-up ROM of UGM's own. The arrow keys, or the mouse, move the right joystick. Esc is BREAK and Home is CLEAR.",
+      "roots": [
+        "coco"
+      ],
+      "parameters": {
+        "DRAGON": {
+          "label": "Computer",
+          "choices": [
+            [
+              "TRS-80 Color Computer",
+              0
+            ],
+            [
+              "Dragon 32",
+              1
+            ]
+          ]
+        },
+        "ARTIFACTS": {
+          "label": "Colours that an American television makes of the finest pixels (Color Computer)",
+          "choices": [
+            [
+              "one way",
+              1
+            ],
+            [
+              "the other way",
+              2
+            ],
+            [
+              "none",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "color_basic": {
+          "made": "rom_at_a000"
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.ccc or .rom)",
+          "known_by": [
+            {
+              "named": [
+                "*.ccc",
+                "*.dgn"
+              ]
+            },
+            {
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "444b"
+                ]
+              },
+              "bytes": [
+                2048,
+                4096,
+                8192,
+                16384
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "BASIC on the Color Computer",
+      "about": "The computer at BASIC's OK, with copies of your own computer's ROMs, which belong to Microsoft and Tandy, and with a cartridge if you give one.",
+      "roots": [
+        "coco"
+      ],
+      "parameters": {
+        "ARTIFACTS": {
+          "label": "Colours that an American television makes of the finest pixels (Color Computer)",
+          "choices": [
+            [
+              "one way",
+              1
+            ],
+            [
+              "the other way",
+              2
+            ],
+            [
+              "none",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "color_basic": {
+          "given": "Color BASIC's ROM of 8 KB",
+          "same_for_every_game": true
+        },
+        "rom": {
+          "given": "Extended Color BASIC's ROM of 8 KB, if your computer has it",
+          "same_for_every_game": true,
+          "optional": true
+        },
+        "cartridge": {
+          "given": "a cartridge's file",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "BASIC on the Dragon 32",
+      "about": "The computer at BASIC's OK, with a copy of your own computer's ROM, which belongs to Microsoft and Dragon Data's successors, and with a cartridge if you give one.",
+      "roots": [
+        "coco"
+      ],
+      "parameters": {
+        "DRAGON": {
+          "label": "Computer",
+          "choices": [
+            [
+              "Dragon 32",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "rom": {
+          "given": "the computer's ROM of 16 KB",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "a cartridge's file",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "Super Brickout",
+      "about": "A free game of 1987. Press a number from 0 to 9 for the level to begin with, and move the paddle with the mouse. Letters that fall help you: E makes the paddle longer, P gives one more, S slows the ball, C lets you catch it and B opens the next level.",
+      "roots": [
+        "coco"
+      ],
+      "parameters": {
+        "DRAGON": {
+          "label": "Computer",
+          "choices": [
+            [
+              "TRS-80 Color Computer",
+              0
+            ]
+          ]
+        },
+        "ARTIFACTS": {
+          "label": "Colours that an American television makes of the finest pixels (Color Computer)",
+          "choices": [
+            [
+              "none",
+              0
+            ],
+            [
+              "one way",
+              1
+            ],
+            [
+              "the other way",
+              2
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "color_basic": {
+          "made": "rom_at_a000"
+        },
+        "cartridge": {
+          "made": "loader"
+        },
+        "program": {
+          "served": "brickout"
+        }
+      }
+    },
+    {
+      "name": "Star Spores",
+      "about": "A free game of 1984. Press Enter at the coloured screen. At the question, press the space bar to play with the arrow keys, or the joystick's button to play with it.",
+      "roots": [
+        "coco"
+      ],
+      "parameters": {
+        "ARTIFACTS": {
+          "label": "Colours that an American television makes of the finest pixels (Color Computer)",
+          "choices": [
+            [
+              "the other way",
+              2
+            ],
+            [
+              "one way",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "color_basic": {
+          "made": "rom_at_a000"
+        },
+        "cartridge": {
+          "made": "loader"
+        },
+        "program": {
+          "served": "spores"
+        }
+      }
+    }
+  ]
+}

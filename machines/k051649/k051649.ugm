@@ -1,0 +1,85 @@
+// Konami's 051649 (SCC), the sound chip of its large MSX cartridges and of some of its arcade boards: 5 channels that each
+// repeat 32 samples from the chip's memory.
+//
+// Derived from MAME's k051649.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: claims.json
+// (checks/k051649-mame.ts). One tick is one clock of the chip.
+//
+// - `addr`: 0x00-0x7F the samples, two's complement: 32 bytes for each of channels 1 to 3, and 32 that channels 4 and 5
+//   share. 0x80-0x89 (and 0x90-0x99) the 12-bit periods, low byte first; 0x8A-0x8E (0x9A-0x9E) the volumes, 0 to 15;
+//   0x8F (0x9F) a bit for each channel that sounds; 0xE0-0xFF the test register. `rd` and `wr` are 1 in the tick of an
+//   access. `readable` is 1 where a read gives a byte of the chip's.
+// - A channel goes on to its next sample every period + 1 clocks, and stands still while the period is under 9. A write of its
+//   period starts the time of its sample again.
+// - The test register: bit 5 makes a write of a period also go back to the first sample; bit 6 makes the samples read-only,
+//   and gives them from the one that plays on; bit 7 does so for channels 4 and 5 alone. A read writes 0xFF to it.
+// - `level` is the sum of the channels, each its sample times its volume / 16, rounded down.
+component k051649 {
+  in addr: u8;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+  out readable: u1;
+  out level: u11;        // two's complement
+
+  mem wave: u8[128];
+  mem period: u12[5];
+  mem volume: u4[5] = LOUD;
+  const LOUD: u4[5] = [15, 15, 15, 15, 15];
+  mem clocks: u13[5];
+  mem place: u5[5];
+  mem out_: u8[5];       // each channel's part of the level
+  reg sounding: u5;
+  reg test: u8;
+
+  comb {
+    let shared: u1 = addr[6:5] == 3;
+    let from: u5 = shared == 1 && test[7:6] != 3 ? (test[6] == 1 ? place[4] : test[7] == 1 ? place[3] : 5'd0) : test[6] == 1 ? place[zext(addr[6:5], 3)] : 5'd0;
+    dout = addr[7] == 0 ? wave[cat(addr[6:5], addr[4:0] + from)] : 8'hFF;
+    readable = addr[7] == 0 || addr[7:5] == 7;
+    level = sext(out_[0], 11) + sext(out_[1], 11) + sext(out_[2], 11) + sext(out_[3], 11) + sext(out_[4], 11);
+  }
+
+  tick {
+    for k: u3 in 0..5 {
+      if period[k] > 8 {
+        clocks[k] = clocks[k] + 1;
+        if clocks[k] > zext(period[k], 13) || clocks[k] == 0 {
+          if clocks[k] != 0 {
+            place[k] = place[k] + 1;
+          }
+          clocks[k] = 0;
+          let channel: u2 = k == 4 ? 2'd3 : k[1:0];
+          let sample: u12 = (sounding >> k)[0] == 1 ? sext(wave[cat(channel, place[k])], 12) * zext(volume[k], 12) : 12'd0;
+          out_[k] = sample[11:4];
+        }
+      }
+    }
+    if wr == 1 {
+      if addr[7] == 0 {
+        if test[6] == 0 && !(test[7] == 1 && addr[6:5] == 3) {
+          wave[addr[6:0]] = din;
+        }
+      } else if addr[7:5] == 4 {
+        let n: u4 = addr[3:0];
+        if n < 10 {
+          let k: u3 = n[3:1];
+          period[k] = n[0] == 1 ? cat(din[3:0], period[k][7:0]) : cat(period[k][11:8], din);
+          if test[5] == 1 {
+            place[k] = 0;
+          }
+          clocks[k] = 0x1FFF;
+        } else if n < 15 {
+          volume[(n - 10)[2:0]] = din[3:0];
+        } else {
+          sounding = din[4:0];
+        }
+      } else if addr[7:5] == 7 {
+        test = din;
+      }
+    }
+    if rd == 1 && addr[7:5] == 7 {
+      test = 0xFF;
+    }
+  }
+}

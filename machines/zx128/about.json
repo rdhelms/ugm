@@ -1,0 +1,35 @@
+{
+  "machine": "zx128",
+  "name": "ZX Spectrum 128",
+  "summary": "The ZX Spectrums of 1985 to 1987 with 128 KB of memory and a sound chip of three voices: Sinclair's 128, and Amstrad's +2 and +2A with their built-in cassette player and +3 with its disk drive. Games load from cassette tapes or, on the +3, from disks, and the computer’s own ROMs start it. Amstrad have kindly given their permission for the redistribution of their copyrighted material but retain that copyright. A second disk drive is not described yet.",
+  "parts": {
+    "zx128": {
+      "name": "ZX Spectrum 128",
+      "about": "The board, with a cassette player and a Kempston joystick attached.",
+      "members": {
+        "board": "The board"
+      }
+    },
+    "zx_plus3": {
+      "name": "ZX Spectrum +3",
+      "about": "The +2A's board with a disk controller and a disk drive.",
+      "members": {
+        "board": "The board",
+        "fdc": "Disk controller",
+        "drive": "Disk drive"
+      }
+    },
+    "zx128_board": {
+      "name": "The board",
+      "about": "The processor, the ULA (on the +2A and the +3 Amstrad's gate array), the sound chip, the ROMs, the eight banks of RAM and the cassette player.",
+      "members": {
+        "cpu": "Processor",
+        "ula": "ULA",
+        "psg": "Sound chip (AY-3-8912)",
+        "tape": "Cassette player",
+        "rom": "ROMs",
+        "ram": "RAM"
+      }
+    }
+  }
+}
