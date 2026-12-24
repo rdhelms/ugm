@@ -322,14 +322,22 @@ export function readTarget(x: Executor, design: Design, t: Target): Uint8Array {
 const fromBytes = (b: Uint8Array): bigint => b.reduceRight((v, x) => (v << 8n) | BigInt(x), 0n);
 
 // Writes contents into a session: storage through the host boundary (so the input log records it), memories and
-// registers into the state directly (a state edit, which gives a new starting state rather than an input).
+// registers into the state directly (a state edit, which gives a new starting state rather than an input). A storage whose
+// length the machine keeps keeps it, unless its content now goes on past it.
 export function writeContents(session: Session, contents: Contents): void {
   const d = session.design;
   for (const [key, bytes] of contents) {
     const t = parseTargetKey(key);
     if (bytes.length !== targetBytes(d, t)) throw new Error(`${key} holds ${targetBytes(d, t)} bytes, not ${bytes.length}`);
     if ('storage' in t) {
-      session.load(t.storage, bytes);
+      const { mem, length } = [...d.host.media, ...d.host.save].find((x) => x.name === t.storage)!;
+      const per = Math.ceil(d.mems[mem].width / 8);
+      let end = bytes.length;
+      if (length !== null) {
+        while (end > 0 && bytes[end - 1] === 0) end--;
+        end = Math.max(Math.ceil(end / per), Number(session.machine.regValue(length))) * per;
+      }
+      session.load(t.storage, bytes.subarray(0, end));
     } else if ('register' in t) {
       session.machine.setReg(t.register, fromBytes(bytes));
     } else {
