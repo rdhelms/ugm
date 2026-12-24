@@ -1,0 +1,53 @@
+// Lua with an embedder for checks: it writes what the program prints to a memory, and gives it the time.
+
+component lua_bench {
+  in length: u32;
+  out stopped: u1;
+  out failed: u1;
+  mem program: u8[1048576];
+  mem text: u8[1048576];               // what the program has printed
+  reg text_n: u32;
+
+  mem val: u64[2097152];
+  mem tag: u8[2097152];
+  reg doing: u5;
+  reg call_at: u32;
+  reg top: u32;
+  reg answers: u16;
+  inst vm: lua(STEPS = 64, HEAP = 2097152, PROGRAM = 1048576, CODE = 262144, CONSTANTS = 131072, VARIABLES = 65536,
+    val = val, tag = tag, program = program, doing = doing, call_at = call_at, top = top, answers = answers);
+  comb {
+    vm.length = length;
+    stopped = vm.stopped;
+    failed = vm.failed;
+  }
+
+  // Host function 0 prints a string, 1 gives the ticks since the start.
+  reg printed: u32;                    // the bytes of the string so far
+  reg ticks: u64;
+  tick {
+    ticks = ticks + 1;
+    if doing == lua.HOST {
+      if val[call_at][7:0] == 1 {
+        val[call_at] = ticks;
+        tag[call_at] = lua.INT;
+        answers = 1;
+        doing = lua.DELIVER;
+      } else {
+        let s: u32 = val[call_at + 1][31:0];
+        for i: u7 in 0..64 {
+          if printed < val[s + 1][31:0] {
+            text[text_n] = (val[s + 3 + (printed >> 3)] >> cat(printed[2:0], 3'd0))[7:0];
+            text_n = text_n + 1;
+            printed = printed + 1;
+          }
+        }
+        if printed == val[s + 1][31:0] {
+          printed = 0;
+          answers = 0;
+          doing = lua.DELIVER;
+        }
+      }
+    }
+  }
+}
