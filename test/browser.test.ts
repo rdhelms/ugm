@@ -2404,6 +2404,7 @@ describe('changing a console game in the browser', () => {
     await page.click('#rules-text > summary');
     await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place coins = machine.ram[0x40];\n  place lives = machine.ram[0x41];\n\n  tick {'));
     await page.click('#rules-apply');
+    await page.locator('#named li[data-named="lives"]').waitFor();
     const ask = async (): Promise<void> => {
       const from = await tickOf(page);
       await page.click('#run');
