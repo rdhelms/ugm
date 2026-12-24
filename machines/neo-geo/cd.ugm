@@ -15,8 +15,8 @@
 // - 0105 which RAM the 68000 reaches at E00000-EFFFFF: 0 the sprites' tiles, 1 the sampled sound, 4 the Z80's, 5 the fixed tiles; 01A1 and 01A3
 //   which MiB of the first and which half MiB of the second. The last three take bits 7..0 of each word.
 // - 0121, 0123, 0127, 0129 a write takes the RAM of the sprites, of the sampled sound, of the Z80 or of the fixed tiles away from the chip that
-//   reads it, and one to 0141, 0143, 0147, 0149 gives it back. Without its RAM the Z80 stands still, and the sprites or the
-//   fixed tiles are not in the picture.
+//   reads it, and one to 0141, 0143, 0147, 0149 gives it back. Without its RAM the Z80 stands still, as it does from power-on, and
+//   the sprites or the fixed tiles are not in the picture.
 // - 0111 and 0115: 1 takes the sprites or the fixed tiles out of the picture; 0119: 0 all of it.
 // - 011C read: bits 9 and 8 the region, inverted, bit 12 0 the lid is closed; the others 1.
 // - 0161 read: bits 3..0 a digit of the drive's answer, bit 4 the clock. 0163 a digit of the command to it. 0165 bit 0 the clock, whose
@@ -168,7 +168,7 @@ component neogeo_cd_unit(REGION: u2 = 1) {
   reg area_set: u3;
   reg sprite_bank_set: u2;
   reg sample_bank_set: u1;
-  reg taken: u4;            // the RAM of the sprites, of the sampled sound, of the Z80 and of the fixed tiles is taken away
+  reg taken: u4 = 0b0100;   // the RAM of the sprites, of the sampled sound, of the Z80 and of the fixed tiles is taken away
   reg no_sprites_set: u1;
   reg no_fixed_set: u1;
   reg dark_set: u1;
@@ -352,22 +352,22 @@ component neogeo_cd_unit(REGION: u2 = 1) {
       plays = disc.inserted;
       if plays { says = PLAYS; }
     } else {
-      plays = 0;
       tell(0, command[0] == 10 ? 24'h000101 : 24'd0, 0);
       match command[0] {
-        1 => { says = STOPPED; }
-        4 => { sector = there; }
-        6 => { says = PAUSED; }
-        10 => {}
+        1 => { plays = 0; says = STOPPED; }
+        4 => { plays = 0; sector = there; }
+        6 => { plays = 0; says = PAUSED; }
+        10 => { plays = 0; }
         _ => { says = NOT_KNOWN; }
       }
     }
+    if !plays { heard = 0; }
     told_now = 1;
   }
 
   // The answer to the command of the tick before, whose track the disc has found by now.
   proc finish() {
-    if plays && command[0] != 2 { tell(2, cat(disc_bcd(zext(disc.track, 32)), 16'd0), 0); }
+    if plays && (command[0] == 3 || command[0] == 7) { tell(2, cat(disc_bcd(zext(disc.track, 32)), 16'd0), 0); }
     answer[0] = says;
     var sum: u4 = 0;
     for i: u4 in 0 .. 9 { sum = sum + answer[i]; }
@@ -443,7 +443,7 @@ component neogeo_cd_unit(REGION: u2 = 1) {
 
   proc copy() {
     phase = phase + 1;
-    if phase == 2 { held = read; }
+    if phase == 2 && part == 0 { held = read; }
     if phase != 0 { return; }
     if part != 0 && (work == WORDS || work == BYTES) { second = second + 2; } else { first = first + 2; }
     part = part + 1;
