@@ -12,6 +12,18 @@
       "about": "UGM's own cartridge that draws a field of colours, a ball that player 1 moves, shrinks and grows, and seven balls of falling size, and plays a chord with each kind of voice of the sound chip, under UGM's licence (MIT or Apache 2.0)",
       "module": "checks/neo-geo-test-card.ts",
       "export": "testCardFile"
+    },
+    "cd_start_rom": {
+      "name": "UGM's start-up ROM for the Neo Geo CD",
+      "about": "UGM's own start-up ROM, written from the public description of what SNK's does: it loads the files that a disc's IPL.TXT names, starts the program, and has the calls that load more files, play the disc's music, read the joysticks, write text and use the memory card, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/neo-geo-cd-disc.ts",
+      "export": "startRomFile"
+    },
+    "test_disc": {
+      "name": "UGM's test disc",
+      "about": "UGM's own disc with two pictures, a tune and a bell, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/neo-geo-cd-disc.ts",
+      "export": "disc"
     }
   },
   "setups": [
@@ -152,6 +164,80 @@
       }
     },
     {
+      "name": "A Neo Geo CD disc",
+      "about": "The Neo Geo CD with a disc that you give as a cue sheet (.cue) together with the files it names, and the memory for saved games. The console starts with a start-up ROM of UGM's own in place of SNK's: a light colour rises on the screen while the disc loads, at the pace of the real drive.",
+      "roots": [
+        "neogeo_cd"
+      ],
+      "parameters": {
+        "REGION": {
+          "label": "Console",
+          "choices": [
+            [
+              "North America",
+              1
+            ],
+            [
+              "Japan",
+              0
+            ],
+            [
+              "Europe",
+              2
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "made": "cd_start_rom"
+        },
+        "disc": {
+          "given": "the disc's image (.cue with its files)",
+          "known_by": [
+            {
+              "disc_holds": "/IPL.TXT"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A Neo Geo CD disc, with your console's start-up ROM",
+      "about": "The Neo Geo CD with a disc that you give as a cue sheet (.cue) together with the files it names, and the start-up ROM of your own Neo Geo CDZ. That ROM looks for the marks that SNK's own discs have and copies do not, so it can refuse the image of a disc that has them.",
+      "roots": [
+        "neogeo_cd"
+      ],
+      "parameters": {
+        "REGION": {
+          "label": "Console",
+          "choices": [
+            [
+              "North America",
+              1
+            ],
+            [
+              "Japan",
+              0
+            ],
+            [
+              "Europe",
+              2
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "given": "your Neo Geo CDZ's start-up ROM file (512 KiB, with the low byte of each 16-bit word first)",
+          "same_for_every_game": true
+        },
+        "disc": {
+          "given": "the disc's image (.cue with its files)"
+        }
+      }
+    },
+    {
       "name": "UGM's test card",
       "about": "UGM's own cartridge, for which you need no file: a field of colours, a ball that player 1 moves, shrinks and grows, seven balls of falling size, and a chord with each kind of voice of the sound chip. Its picture and memories after 60 frames are those of ares's Neo Geo.",
       "roots": [
@@ -163,6 +249,40 @@
         },
         "cartridge": {
           "made": "test_card"
+        }
+      }
+    },
+    {
+      "name": "UGM's test disc",
+      "about": "UGM's own disc in the Neo Geo CD, for which you need no file: a picture shrinks and grows while its colours go round, and the disc's music plays. A rings a bell, B pauses the music and lets it go on, and C reads another picture from the disc. As many balls lie below as the times you have started it, up to eight.",
+      "roots": [
+        "neogeo_cd"
+      ],
+      "parameters": {
+        "REGION": {
+          "label": "Console",
+          "choices": [
+            [
+              "North America",
+              1
+            ],
+            [
+              "Japan",
+              0
+            ],
+            [
+              "Europe",
+              2
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "made": "cd_start_rom"
+        },
+        "disc": {
+          "made": "test_disc"
         }
       }
     }

@@ -38,6 +38,34 @@ FILE "music.bin" BINARY
   return { sheet, files: new Map([['data.bin', data], ['music.bin', music]]) };
 }
 
+// A track of data in ISO 9660 (ECMA-119, level 1) whose only directory holds `files`, by their names in capitals, each from
+// a sector of its own on: the volume's descriptor in sector 16, the two tables of paths in 18 and 19, the directory from 20 on.
+export function filesystem(volume: string, files: Map<string, Uint8Array>): Uint8Array {
+  const both = (v: number, bytes: number): number[] => { const low = Array.from({ length: bytes }, (_, k) => (v / 256 ** k) & 0xff); return [...low, ...[...low].reverse()]; };
+  const letters = (text: string, length: number): number[] => [...text.padEnd(length)].map((c) => c.charCodeAt(0));
+  const record = (name: number[], sector: number, length: number, flags: number): number[] => {
+    const body = [0, ...both(sector, 4), ...both(length, 4), 100, 1, 1, 0, 0, 0, 0, flags, 0, 0, ...both(1, 2), name.length, ...name];
+    if (body.length % 2 === 0) body.push(0);
+    return [body.length + 1, ...body];
+  };
+  const names = [...files.keys()].sort();
+  const long = names.reduce((n, name) => n + record(letters(`${name};1`, 0), 0, 0, 0).length, 68);
+  if (long > 2048) throw new Error('the directory does not fit in a sector');
+  let end = 21;
+  const placed = names.map((name) => { const bytes = files.get(name)!; const at = end; end += Math.ceil(bytes.length / 2048); return { name, bytes, at }; });
+  const out = new Uint8Array(end * 2048);
+  const root = (name: number): number[] => record([name], 20, 2048, 2);
+  const paths = [[1, 0, 20, 0, 0, 0, 1, 0, 0, 0], [1, 0, 0, 0, 0, 20, 0, 1, 0, 0]];
+  out.set([1, ...letters('CD001', 5), 1, 0, ...letters('', 32), ...letters(volume, 32), ...Array<number>(8).fill(0), ...both(end, 4), ...Array<number>(32).fill(0),
+    ...both(1, 2), ...both(1, 2), ...both(2048, 2), ...both(10, 4), 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 0, 0, 0, 0, ...root(0), ...letters('', 623),
+    ...Array.from({ length: 4 }, () => [...letters('0'.repeat(16), 16), 0]).flat(), 1], 16 * 2048);
+  out.set([255, ...letters('CD001', 5), 1], 17 * 2048);
+  paths.forEach((p, k) => out.set(p, (18 + k) * 2048));
+  out.set([...root(0), ...root(1), ...placed.flatMap(({ name, bytes, at }) => record(letters(`${name};1`, 0), at, bytes.length, 0))], 20 * 2048);
+  for (const { bytes, at } of placed) out.set(bytes, at * 2048);
+  return out;
+}
+
 // ----- sounds -----
 
 // Eight notes over two chords in `sectors` sectors of a disc's sound, each a sum of three overtones, the left and right sides a

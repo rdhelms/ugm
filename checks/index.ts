@@ -46,6 +46,8 @@ import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
 import { ym2610Ymfm } from './ym2610-ymfm.ts';
 import { lspc2Mame } from './lspc2-mame.ts';
 import { neoGeoAres } from './neo-geo-ares.ts';
+import { neoGeoCdMame } from './neo-geo-cd-mame.ts';
+import { neoGeoCdStartRomCalls } from './neo-geo-cd-start-rom-calls.ts';
 import { neoGeoKrom } from './neo-geo-krom.ts';
 import { neoGeoStartRomCalls } from './neo-geo-start-rom-calls.ts';
 import { neoGeoTestCardCheck } from './neo-geo-test-card.ts';
@@ -185,7 +187,7 @@ export const CHECKS: Check[] = [
   ym2151YmfmWasm,
   ym2612YmfmWasm,
   lspc2Mame,
-  neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck,
+  neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck, neoGeoCdMame, neoGeoCdStartRomCalls,
   ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
   sdspSnesSpcWasm,
   snesSoundSnesSpcWasm,

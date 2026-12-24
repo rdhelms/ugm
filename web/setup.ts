@@ -89,7 +89,7 @@
 //             "hex": a list of byte sequences in hexadecimal, all of one length}, or a list of such: the file has one
 //             of the sequences at each of these places), `on_disc` ({"sector": n, "offset": where, "hex": as for `at`}, or a
 //             list of such: the file is the image of a compact disc (cue.ts), and the 2,048 bytes of data of sector n of its
-//             first track of data have one of the sequences at the offset), `bytes` (a list of sizes, one of which is the file's), `at_most`
+//             first track of data have one of the sequences at the offset), `disc_holds` (a path, as "/IPL.TXT": that track holds a file there, in ISO 9660), `bytes` (a list of sizes, one of which is the file's), `at_most`
 //             (a count: the file has at most that many bytes), `holds` ({"hex": a byte sequence in hexadecimal,
 //             "at_least": a count}: the file holds the sequence at least that many times), `accesses` ({"opcodes": [6502 opcodes of absolute addressing], "from": an address,
 //             "to": an address, "mask": a mask, "at_least": a count}: the file holds at least that many of those
@@ -99,6 +99,7 @@
 import { firstData } from './cue.ts';
 import { allFiles, blankDisk, isDosName, withBootSector, writeFiles } from './fat.ts';
 import { isLarge, startOf, whole, type FileBytes } from './files.ts';
+import { isoPlace } from './iso9660.ts';
 import { unzipFile } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
 import { formatRoot, parseRoot } from '../src/elaborate.ts';
@@ -114,7 +115,7 @@ export type Part = { name: string; licence: string; notice: string; licenceFiles
 export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
 export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
 export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; into: Into | null; optional: boolean; sameForEveryGame: boolean; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeServed: Record<string, string> };
-export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
+export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][]; lighter: number[] };
@@ -314,7 +315,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     made[id] = { name: text(x.name, `made ${id}: name`), about: text(x.about, `made ${id}: about`), module, export: name, base64: btoa(binary) };
   }
   const count = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : fail(`${what} is not a whole number`));
-  const CONDITIONS = ['named', 'at', 'on_disc', 'bytes', 'at_most', 'holds', 'accesses', 'uniform'];
+  const CONDITIONS = ['named', 'at', 'on_disc', 'disc_holds', 'bytes', 'at_most', 'holds', 'accesses', 'uniform'];
   // The conditions among the fields of a rule.
   const conditions = (y: Record<string, unknown>, at: string): Conditions => {
     const listOf = <T>(v: unknown, what: string, each: (x: unknown) => T): T[] => (Array.isArray(v) && v.length > 0 ? v.map(each) : fail(`${what} is not a non-empty list`));
@@ -330,6 +331,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         return { offset: count(z.offset, `${what}: offset`), hex, ...Object.fromEntries(more.map((k) => [k, count(z[k], `${what}: ${k}`)])) as Record<K, number> };
       });
     };
+    const discHolds = y.disc_holds === undefined ? null : /^(\/[^/]+)+$/.test(text(y.disc_holds, `${at}: disc_holds`)) ? y.disc_holds as string : fail(`${at}: disc_holds is not a path from /`);
     const bytes = y.bytes === undefined ? null : listOf(y.bytes, `${at}: bytes`, (b) => count(b, `${at}: bytes`));
     const atMost = y.at_most === undefined ? null : count(y.at_most, `${at}: at_most`);
     let holds: Conditions['holds'] = null;
@@ -349,7 +351,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       uniform = { every: count(u.every, `${at}: uniform: every`), first: count(u.first, `${at}: uniform: first`) };
       if (uniform.every === 0 || uniform.first > uniform.every) fail(`${at}: uniform's first is not within a block of every bytes`);
     }
-    return { named, at: placesOf('at', []), onDisc: placesOf('on_disc', ['sector']), bytes, atMost, holds, accesses, uniform };
+    return { named, at: placesOf('at', []), onDisc: placesOf('on_disc', ['sector']), discHolds, bytes, atMost, holds, accesses, uniform };
   };
   let blank: Blank | null = null;
   if (o.blank !== undefined) {
@@ -498,6 +500,11 @@ export function meets(c: Conditions, name: string, given: FileBytes): boolean {
   if (c.onDisc.length > 0) {
     const sectorAt = firstData(file);
     if (!c.onDisc.every(({ sector, offset, hex }) => has(sectorAt(sector) + offset, hex))) return false;
+  }
+  if (c.discHolds !== null) {
+    const sectorAt = firstData(file);
+    // Nothing is known of what lies after the start of a large file: it is read as empty.
+    try { isoPlace((n) => { const at = sectorAt(n); return at >= 0 ? file.subarray(at, at + 2048) : new Uint8Array(0); }, c.discHolds); } catch { return false; }
   }
   if (c.holds) {
     const pattern = bytesOf(c.holds.hex);

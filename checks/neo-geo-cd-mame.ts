@@ -260,7 +260,7 @@ export function seen(design: Design, image: Uint8Array, commands: Command[]): Ui
     } else {
       set('at', a >> 1);
       if (kind === 'r') { set('rd', 1); set('upper', 1); set('lower', 1); put(get('dout')); }
-      else { set('wr', 1); set('upper', kind === 'w' ? 1 : 0); set('lower', 1); set('din', kind === 'w' ? c[2] : c[2] * 0x101); }
+      else { set('wr', 1); set('upper', kind === 'w' ? 1 : 0); set('lower', 1); set('din', (c[2] ?? 0) * (kind === 'w' ? 1 : 0x101)); }
       s.run(1);
       set('rd', 0);
       set('wr', 0);

@@ -12,7 +12,7 @@ import { sha256 } from '../src/index.ts';
 import { cartridge, GAMES, type Console } from '../checks/homebrew.ts';
 import { ZEXALL_SHA256 } from '../checks/master-system-zexall.ts';
 import { NESTEST, NESTEST_SHA256 } from '../checks/mos6502-nestest.ts';
-import { dataAndMusic, discImage } from '../checks/compact-discs.ts';
+import { dataAndMusic, discImage, filesystem } from '../checks/compact-discs.ts';
 import { discTable } from '../web/cue.ts';
 import { psxExe } from '../checks/playstation-ps1-tests.ts';
 import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
@@ -108,6 +108,11 @@ describe('the machine for a file', () => {
       const [way, ...others] = found({ name: 'game.cue', bytes });
       assert.deepEqual([way.machine, way.setup.name, others.length], ['sega-cd', 'A disc', 0]);
       assert.equal(chooseRoot(way.setup, 'game.cue', bytes), root);
+    }
+    // A Neo Geo CD's disc holds IPL.TXT; another's file system does not make it one.
+    for (const [name, machines] of [['IPL.TXT', ['neo-geo']], ['README.TXT', []]] as const) {
+      const image = discImage(dataAndMusic(filesystem('GAME', new Map([['A.PRG', filled(3000)], [name, filled(100)]])), new Uint8Array(4 * 2352)));
+      assert.deepEqual(machinesFor({ name: 'game.cue', bytes: image }), machines);
     }
     for (const v of [3, 4, 5, 8]) {
       const [way] = found({ name: 'ZORK.DAT', bytes: story(v) });

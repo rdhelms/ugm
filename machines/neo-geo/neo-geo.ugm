@@ -1,6 +1,7 @@
 // The Neo Geo: the home console AES and the arcade board MVS with one slot, of one circuit: a 68000 (machines/m68000) with 64 KiB of
 // RAM, a Z80 (machines/z80) with 2 KiB of RAM and the YM2610 (machines/ym2610), the video chips (machines/lspc2), and the cartridge,
-// whose program, sound program, sampled sound and tiles all these read directly.
+// whose program, sound program, sampled sound and tiles all these read directly. The Neo Geo CD (cd.ugm) has the same circuit with RAM in the
+// cartridge's place.
 //
 // Derived from MAME's neogeo.cpp, ng_memcard.cpp and upd1990a.cpp (BSD-3-Clause, revision mame0270) and from ares's ng
 // (ISC, revision 99a40a4); see about.json derivedFrom. Evidence: checks/neo-geo-ares.ts runs UGM's own cartridges
@@ -75,7 +76,8 @@ component neogeo_aes(MIB: u32 = 16) {
   comb {
     board.pad1 = pad1;
     board.pad2 = pad2;
-    board.cabinet = 0;    board.unit_dout = 0;
+    board.cabinet = 0;
+    board.unit_dout = 0;
     board.unit_ipl = 0;
     board.unit_vector = 0;
     board.master = 0;
@@ -118,7 +120,8 @@ component neogeo_mvs(MIB: u32 = 16) {
   comb {
     board.pad1 = cat(1'b0, pad1[8:0]);
     board.pad2 = cat(1'b0, pad2[8:0]);
-    board.cabinet = cat(pad1[11:10], pad2[9], pad1[9]);    board.unit_dout = 0;
+    board.cabinet = cat(pad1[11:10], pad2[9], pad1[9]);
+    board.unit_dout = 0;
     board.unit_ipl = 0;
     board.unit_vector = 0;
     board.master = 0;
