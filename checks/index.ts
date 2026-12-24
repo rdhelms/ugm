@@ -60,6 +60,7 @@ import { neoGeoPocketAres } from './neo-geo-pocket-ares.ts';
 import { tlcs900hAres } from './tlcs900h-ares.ts';
 import { wdc65c02SingleStep } from './wdc65c02-singlesteptests.ts';
 import { mikeyHandy, suzyHandy } from './lynx-handy.ts';
+import { lynxHandy } from './lynx-console-handy.ts';
 import { wonderswanAres } from './wonderswan-ares.ts';
 import { gbaAresWasm } from './gba-ares.ts';
 import { gbaJsmolka } from './gba-jsmolka.ts';
@@ -208,6 +209,7 @@ export const CHECKS: Check[] = [
   wdc65c02SingleStep,
   suzyHandy,
   mikeyHandy,
+  lynxHandy,
   m6809Mame, vectrexTestCardCheck,
   mariaMame, atari7800TestCardCheck,
   gbaAresWasm, gbaHomebrew,

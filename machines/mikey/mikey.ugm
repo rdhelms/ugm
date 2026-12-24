@@ -17,7 +17,7 @@
 
 component mikey {
   mem ram: u8[65536];      // the board's
-  in turn: u2;             // how the console is held: 0 level, 1 its left side down, 2 its right side down
+  in turn: u2;             // how the console is held: 0 level, 1 its left side up, 2 its right side up
 
   // An access of the processor to FD00 + port, in the tick in which it ends.
   in port: u8;
@@ -33,6 +33,7 @@ component mikey {
   out strobe: u1;
   out data: u1;
   out audin_out: u1;       // 1 where the chip drives AUDIN high
+  out powered: u1;
   reg power: u1 = 1;
   reg strobe_now: u1;
   reg directions: u8;      // IODIR
@@ -99,7 +100,7 @@ component mikey {
     if k == 0 { start_line(); }
     if k == 2 {
       rows = 0;
-      shown = 1;
+      whole_picture = 1;
     }
     if k == 4 { serial_clock(); }
   }
@@ -114,7 +115,8 @@ component mikey {
   reg samples: u5;
   out sound_left: u16;
   out sound_right: u16;
-  reg sample: u1;
+  reg whole_sample: u1;
+  out sample: u1;          // the two levels are the next of 50 000 in a second
   reg heard_left: u16;
   reg heard_right: u16;
   const FULL: u8[4] = [0xFF; 4];
@@ -163,7 +165,7 @@ component mikey {
       heard_right = sum_right + (sum_right << 1);
       sum_left = 0;
       sum_right = 0;
-      sample = 1;
+      whole_sample = 1;
     } else {
       samples = samples + 1;
     }
@@ -173,7 +175,8 @@ component mikey {
 
   mem picture: u24[25600]; // 160 x 160, of which the picture has 160 x 102 or, on its side, 102 x 160
   mem colors: u12[16];     // red, green, blue
-  reg shown: u1;           // the picture is whole
+  reg whole_picture: u1;
+  out shown: u1;           // the picture is whole
   reg display: u4;         // DISPCTL: 0 on, 1 flipped, 2 sixteen pens, 3 color
   reg start: u16;          // DISPADR
   reg fetch: u16;
@@ -279,6 +282,9 @@ component mikey {
     irq = requests != 0;
     takes = taking;
     strobe = strobe_now;
+    powered = power;
+    shown = whole_picture;
+    sample = whole_sample;
     data = lines[1] & directions[1];
     audin_out = lines[4] & directions[4];
     sound_left = heard_left;
@@ -393,8 +399,8 @@ component mikey {
   tick {
     if writes == 1 { write(port, value); }
     if reads == 1 && port == 0x8D { ready = 0; }
-    shown = 0;
-    sample = 0;
+    whole_picture = 0;
+    whole_sample = 0;
     part = part + 1;
     if part != 0 { return; }
     micros = micros + 1;

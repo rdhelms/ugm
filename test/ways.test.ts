@@ -15,6 +15,7 @@ import { NESTEST, NESTEST_SHA256 } from '../checks/mos6502-nestest.ts';
 import { psxExe } from '../checks/playstation-ps1-tests.ts';
 import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
 import { testCard as pcEngineCard } from '../checks/pc-engine-ares.ts';
+import { lynxCard } from '../checks/lynx-test-card.ts';
 import { neoGeoPocketCard, neoGeoPocketColorCard } from '../checks/neo-geo-pocket-test-card.ts';
 import { testCard as wonderswanCard, testCardColor as wonderswanColorCard } from '../checks/wonderswan-ares.ts';
 import { build, RUNS, testCard as snesCard } from '../checks/snes-ares.ts';
@@ -64,6 +65,8 @@ describe('the machine for a file', () => {
       ['card.wsc', wonderswanColorCard(), 'wonderswan'],
       ['card.ngp', neoGeoPocketCard(), 'neo-geo-pocket'],
       ['card.ngc', neoGeoPocketColorCard(), 'neo-geo-pocket'],
+      ['card.o', lynxCard(), 'lynx'],
+      ['game.lnx', filled(131136, { 0: ascii('LYNX') }), 'lynx'],
       ['game.vec', filled(8192), 'vectrex'],
       ['game.bin', filled(8192, { 0: [0x67, 0x20, 0x47, 0x43, 0x45] }), 'vectrex'],
       ['card.neo', neoGeoCard(), 'neo-geo'],

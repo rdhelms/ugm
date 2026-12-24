@@ -5,6 +5,7 @@ import { nrom, picture } from './nes-programs.ts';
 import { testCard } from '../checks/genesis-test-card.ts';
 import { testCard as pcEngineTestCard } from '../checks/pc-engine-ares.ts';
 import { Asm, mem } from '../checks/asm86.ts';
+import { assemble65816 } from '../checks/asm65816.ts';
 import { assemble900 } from '../checks/asm900.ts';
 import { vectrexTestCard } from '../checks/vectrex-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
@@ -137,6 +138,59 @@ shades: db 0,1,3,5,0,2,4,7,0,1,3,5,0,2,4,7,0,1,3,5,0,2,4,7`).bytes);
   return rom;
 }
 
+// The Atari Lynx's program, in place of the console's own: it shows the RAM, starts a voice, and makes Suzy draw a block
+// of four pixels over the whole picture again and again, while it counts in the RAM between the drawings.
+export function lynxProgram(): Uint8Array {
+  const rom = new Uint8Array(512);
+  const { bytes } = assemble65816(`
+      .a8
+      .i8
+      .org $fe00
+start: SEI
+      LDX #$ff
+      TXS
+      LDY #16
+set:  LDX ports,Y
+      LDA pages,Y
+      STA 1
+      STX 0
+      LDA values,Y
+      STA (0)
+      DEY
+      BPL set
+      LDX #31
+copy: LDA block,X
+      STA $0200,X
+      DEX
+      BPL copy
+again: STZ $fc10
+      LDA #2
+      STA $fc11
+      LDA #1
+      STA $fc91
+      INC $020f
+draw: STZ $fd91
+      LDA $fc92
+      LSR A
+      BCS draw
+      LDX #0
+count: INC $0300,X
+      DEX
+      BNE count
+      BRA again
+ports: .byte $00, $01, $08, $09, $92, $95, $af, $be, $21, $24, $20, $25, $83, $28, $2a, $09, $90
+pages: .byte $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fd, $fc, $fc, $fc, $fc, $fc
+values: .byte 158, $18, 104, $1f, $0d, $a0, $0f, $f0, 1, 100, 64, $1b, $f3, $7f, $7f, $a0, 1
+block: .byte $c1, $90, $20
+      .word 0, $0218, 0, 0, 40 * 256, 102 * 256
+      .byte $01, $23, $45, $67, $89, $ab, $cd, $ef
+      .byte 0, 3, $1e, $f0, 0, 0, 0, 0
+      .org $fffa
+      .word start, start, start`);
+  for (const [at, b] of bytes) rom[at - 0xfe00] = b;
+  return rom;
+}
+
 // A console: the root and directory of its description, the ticks of one of its frames, the program its speed checks
 // load, and the media storage they load it into (`storage`, its cartridge when absent).
 export type Console = { root: string; dir: string; frame: number; program: () => Uint8Array; storage?: string };
@@ -158,6 +212,7 @@ export const CONSOLES: Console[] = [
   { root: 'vectrex', dir: 'vectrex', frame: 30000, program: vectrexTestCard, storage: 'exec' },
   { root: 'intellivision', dir: 'intellivision', frame: 2 * 14934, program: intellivisionExec, storage: 'exec_rom' },
   { root: 'neo_geo_pocket', dir: 'neo-geo-pocket', frame: Math.ceil((199 * 515) / 2), program: neoGeoPocketProgram, storage: 'bios' },
+  { root: 'lynx', dir: 'lynx', frame: 159 * 105 * 16, program: lynxProgram, storage: 'boot' },
 ];
 
 // The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in

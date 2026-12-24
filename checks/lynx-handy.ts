@@ -2,8 +2,9 @@
 // (https://github.com/libretro/libretro-handy, zlib licence), at revision HANDY_REVISION. The corpus is UGM's own: runs
 // of commands, which write registers, draw lists of sprites, let time pass, and print registers, memory, sound levels
 // and pictures. Each run has the SHA-256 of what it prints with Handy's chips, driven by test/lynx-handy-oracle.cpp;
-// test/lynx-handy.test.ts compiles them at that revision (fetched at test time, never stored here), with one line changed as that
-// test says, and requires exactly these hashes. The checks give the same commands to UGM's chips on the WebAssembly tier. The unit is one run.
+// test/lynx-handy.test.ts compiles them at that revision (fetched at test time, never stored here), with one line changed
+// as that test says, and requires exactly these hashes. The checks give the same commands to UGM's chips on the
+// WebAssembly tier. The unit is one run.
 //
 // The corpus leaves out what UGM describes otherwise than Handy, after Epyx's specification (machines/suzy/suzy.ugm,
 // machines/mikey/mikey.ugm):

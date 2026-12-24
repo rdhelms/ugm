@@ -1,6 +1,7 @@
-// Checks of the Atari Lynx's chips (machines/suzy, machines/mikey) that the evidence checks of checks/lynx-handy.ts rest
-// on and do not themselves make: Handy's Suzy and Mikey, built at test time from its sources with
-// test/lynx-handy-oracle.cpp, print for each of the checks' runs exactly the bytes whose SHA-256 the checks record.
+// Checks of the Atari Lynx (machines/lynx) and its chips (machines/suzy, machines/mikey) that the evidence checks of
+// checks/lynx-handy.ts and checks/lynx-console-handy.ts rest on and do not themselves make: Handy, built at test time from
+// its sources with test/lynx-handy-oracle.cpp, prints for each of the checks' runs exactly the bytes whose SHA-256 the
+// checks record.
 
 import { partsOnlyTest } from './part.ts';
 import assert from 'node:assert/strict';
@@ -9,6 +10,7 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from '../src/index.ts';
 import { HANDY_MIKEY_SAW, HANDY_REVISION, HANDY_SUZY_SAW, MIKEY_RUNS, SUZY_RUNS, forHandy } from '../checks/lynx-handy.ts';
+import { CONSOLE_RUNS, HANDY_CONSOLE_SAW, forHandy as consoleForHandy } from '../checks/lynx-console-handy.ts';
 import { root } from './load.ts';
 import { sourcesAt } from './repository.ts';
 
@@ -35,16 +37,20 @@ function handy(): string | null {
   const susie = join(dir, 'susie.cpp');
   writeFileSync(susie, parts.join(BOTH), 'latin1');
   const include = [own, ...['lynx', 'libretro', 'libretro-common/include'].map((d) => join(src, d))].map((d) => `-I${d}`);
-  execFileSync('c++', ['-O1', '-w', '-std=gnu++17', ...include, '-o', `${exe}.part`, driver, susie, join(src, 'lynx', 'mikie.cpp')]);
+  const units = ['cart', 'memmap', 'mikie', 'ram', 'system'].map((unit) => join(src, 'lynx', `${unit}.cpp`));
+  execFileSync('c++', ['-O1', '-w', '-std=gnu++17', '-DWANT_CRC32', ...include, '-o', `${exe}.part`, driver, susie, ...units]);
   renameSync(`${exe}.part`, exe);
   return exe;
 }
 
-partsOnlyTest("Handy's Suzy and Mikey print, for each run of checks/lynx-handy.ts, the bytes whose SHA-256 the checks record", (t) => {
+partsOnlyTest("Handy prints, for each run of checks/lynx-handy.ts and checks/lynx-console-handy.ts, the bytes whose SHA-256 the checks record", (t) => {
   const exe = handy();
   if (!exe) return t.skip('this host has no git or no C++ compiler');
+  const gives = (input: Uint8Array): string => sha256(new Uint8Array(execFileSync(exe, { input, maxBuffer: 1 << 26 })));
   for (const [runs, saw] of [[SUZY_RUNS, HANDY_SUZY_SAW], [MIKEY_RUNS, HANDY_MIKEY_SAW]] as const) {
     assert.equal(runs.length, saw.length);
-    runs.forEach((run, k) => assert.equal(sha256(new Uint8Array(execFileSync(exe, { input: forHandy(run.commands()), maxBuffer: 1 << 26 }))), saw[k], run.name));
+    runs.forEach((run, k) => assert.equal(gives(forHandy(run.commands())), saw[k], run.name));
   }
+  assert.equal(CONSOLE_RUNS.length, HANDY_CONSOLE_SAW.length);
+  CONSOLE_RUNS.forEach((run, k) => assert.equal(gives(consoleForHandy(run)), HANDY_CONSOLE_SAW[k], run.name));
 });

@@ -1,0 +1,98 @@
+{
+  "machine": "lynx",
+  "made": {
+    "start": {
+      "name": "UGM's start-up program for the Atari Lynx",
+      "about": "UGM's own program in the place of the console's start-up ROM: it starts programs in the format of the Lynx's development tools (.o), but not the cartridges that were sold, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/lynx-boot.ts",
+      "export": "lynxBoot"
+    },
+    "card": {
+      "name": "UGM's test card for the Atari Lynx",
+      "about": "UGM's own program that draws eight bars of colour and eight of gray, letters that grow, shrink and lean, eight balls that go round, the buttons' names, which light up while they are held, and a square that the direction keys move, and plays a tune on two voices, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/lynx-test-card.ts",
+      "export": "lynxCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Atari Lynx with a cartridge whose file (.lnx or .lyx) you give. The first program on a cartridge is enciphered, and only the console's own start-up ROM can read it: you give that file too, once for all your cartridges. A game that is played with the console turned is shown upright. Games that keep saves on the cartridge do not keep them here yet.",
+      "roots": [
+        "lynx"
+      ],
+      "storages": {
+        "boot": {
+          "given": "the console's start-up ROM (lynxboot.img, a file of 512 bytes)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's file (.lnx or .lyx)",
+          "known_by": [
+            {
+              "named": [
+                "*.lnx",
+                "*.lyx"
+              ]
+            },
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "4c594e58"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A program made for the Lynx",
+      "about": "The Atari Lynx with a program in the format of its development tools (.o), which starts without the console's own start-up ROM.",
+      "roots": [
+        "lynx"
+      ],
+      "storages": {
+        "boot": {
+          "made": "start"
+        },
+        "cartridge": {
+          "given": "the program's file (.o)",
+          "known_by": [
+            {
+              "named": [
+                "*.o"
+              ],
+              "at": {
+                "offset": 6,
+                "hex": [
+                  "42533933"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program, which needs no other file: eight bars of colour and eight of gray, letters that grow, shrink and lean, eight balls that go round, the buttons' names, which light up while they are held, a square that the direction keys move, and a tune on two voices. Its picture and memory are those of the emulator Handy.",
+      "roots": [
+        "lynx"
+      ],
+      "storages": {
+        "boot": {
+          "made": "start"
+        },
+        "cartridge": {
+          "made": "card"
+        }
+      }
+    }
+  ]
+}

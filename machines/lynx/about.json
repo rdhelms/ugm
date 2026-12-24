@@ -1,0 +1,36 @@
+{
+  "machine": "lynx",
+  "name": "Atari Lynx",
+  "summary": "The first handheld console with a colour display, which Epyx designed and Atari sold from 1989. UGM describes it with a cartridge: the 65C02 and Mikey, which has the timers, the sound and the display, Suzy, which draws sprites of any size into the RAM, and games that are played with the console turned. The cable between consoles and the cartridges that keep saves are not described yet.",
+  "parts": {
+    "lynx": {
+      "name": "Atari Lynx",
+      "about": "The console with its keys, its display and headphones, and the cartridge.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "lynx_board": {
+      "name": "Board",
+      "about": "The processor, the two chips and the RAM that they take turns to use, and the cartridge.",
+      "members": {
+        "cpu": "65C02",
+        "engine": "Suzy",
+        "chip": "Mikey",
+        "ram": "RAM",
+        "boot": "Mikey's start-up ROM",
+        "file": "Cartridge"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "Handy's reading of a cartridge's file",
+      "url": "https://github.com/libretro/libretro-handy/blob/bc55d462f0b2d6b073ea93dc552ebd73cec60fd1/lynx/cart.cpp",
+      "revision": "bc55d462f0b2d6b073ea93dc552ebd73cec60fd1",
+      "licence": "Zlib",
+      "notice": "Copyright (c) 1996, 1997, 2004 K. Wilkins",
+      "licenceText": "licences/handy-Zlib.txt"
+    }
+  ]
+}
