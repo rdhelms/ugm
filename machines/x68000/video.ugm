@@ -412,6 +412,11 @@ component x68_video(CLOCK: u32 = 10000000) {
     let graphic_level: u2 = vc1[9:8] == 3 ? 2'd2 : vc1[9:8];
     let start: u20 = zext(line, 20) * zext(columns, 20) + zext(x, 20);
     if sprites_on == 0 && graphic_on == 0 {
+      if (t0 | t1 | t2 | t3) == 0 {
+        let blank: u24 = light(palette[0]);
+        for i: u4 in 0..8 { screen[start + zext(i, 20)] = blank; }
+        return;
+      }
       for i: u4 in 0..8 {
         let by: u4 = 4'd7 - i;
         let n: u4 = cat((t3 >> by)[0], (t2 >> by)[0], (t1 >> by)[0], (t0 >> by)[0]);
