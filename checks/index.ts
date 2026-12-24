@@ -102,6 +102,7 @@ import { ladyBugMame } from './lady-bug-mame.ts';
 import { mcr3Mame } from './mcr3-mame.ts';
 import { mcrMame } from './mcr-mame.ts';
 import { setaMame } from './seta-mame.ts';
+import { cave68000Mame } from './cave-68000-mame.ts';
 import { namcoSystem1Mame } from './namco-system1-mame.ts';
 import { snkZ80Mame } from './snk-z80-mame.ts';
 import { snk68Mame } from './snk68-mame.ts';
@@ -207,6 +208,7 @@ export const CHECKS: Check[] = [
   mcr3Mame,
   mcrMame,
   setaMame,
+  cave68000Mame,
   namcoSystem1Mame,
   snkZ80Mame,
   snk68Mame,

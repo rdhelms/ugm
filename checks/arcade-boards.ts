@@ -107,6 +107,28 @@ const capcom8bit: Board = {
   takes: (g) => CAPCOM_8BIT[g.machine] ?? null,
 };
 
+// The root of machines/cave-68000 for each of the driver's machine configurations whose program and sprites are not encrypted.
+const CAVE: Record<string, string> = {
+  donpachi: 'cave_adpcm(TURN = 3)', ddonpach: 'cave(TURN = 3)', dfeveron: 'cave(TURN = 3)', esprade: 'cave(TURN = 3)', guwange: 'cave(TURN = 3)', uopoko: 'cave',
+  gaia: 'cave(HEIGHT = 224, SOUND = 16000000)', korokoro: 'cave(WIDTH = 318, HEIGHT = 239)', crusherm: 'cave(WIDTH = 318, HEIGHT = 239)',
+  hotdogst: 'cave_z80_ssg(TURN = 1)', metmqstr: 'cave_z80(WIDTH = 384, LEFT = 125, ACROSS = 512, SOUND1 = 2000000, SOUND2 = 2000000, FM_GAIN = 154, OKI_GAIN = 128)',
+  tekkencw: 'cave_medal', tekkenbs: 'cave_medal', tjumpman: 'cave_medal',
+  jumbogod: 'cave_medal(SOUND1 = 1055000)', pacslot: 'cave_medal(SOUND1 = 1055000)', paceight: 'cave_medal(SOUND1 = 1055000)', paccarn: 'cave_medal(SOUND1 = 1055000)',
+};
+
+const cave: Board = {
+  machine: 'cave-68000',
+  sources: ['src/mame/atlus/cave.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, sprites0: { name: 'sprites' }, layer0: { name: 'tiles' }, layer1: { name: 'tiles', at: 0x800000 }, layer2: { name: 'tiles', at: 0x1000000 },
+    ymz: { name: 'ymz' }, oki1: { name: 'oki1' }, oki2: { name: 'oki2' }, audiocpu: { name: 'audiocpu' }, eeprom: { name: 'eeprom' },
+  },
+  ports: ['IN0', 'IN1', 'DSW'].map((tag) => ({ tag, bits: 16 })),
+  made: { paccarn_bet4_r: { port: 'BET', first: 0 }, paccarn_bet8_r: { port: 'BET', first: 1 } },
+  takes: (g) => (g.init === 'init_agallet' ? 'cave_z80(TURN = 3)' : CAVE[g.machine] ?? null),
+};
+
 // The root of machines/williams-6809 for each of the driver's machine configurations.
 const WILLIAMS: Record<string, string> = {
   defender: 'williams_defender', jin: 'williams_defender(TURN = 1, WIDE = 1)', williams_b0: 'williams(BOARD = 1)', williams_b1: 'williams', joust: 'williams(BOARD = 3)', alienar: 'williams(BOARD = 3)',
@@ -398,4 +420,4 @@ const namcoSystem1: Board = {
   },
 };
 
-export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, mcr3, namcoSystem1, seta, snk68, snkZ80, tecmo, toaplan1, taitoF2, williams];
+export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cave, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, mcr3, namcoSystem1, seta, snk68, snkZ80, tecmo, toaplan1, taitoF2, williams];

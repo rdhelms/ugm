@@ -1,0 +1,254 @@
+// The Yamaha YMZ280B (PCMD8): eight voices, each a sample of a ROM in 4-bit ADPCM or in 8 or 16 bits, at 256 or 512 speeds, with a loop;
+// the sample player of arcade boards from 1994 on.
+//
+// Derived from MAME's ymz280b.cpp and ymz280b.h (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: `sample` is 1 for one tick in each 192 cycles of the chip's clock (88,200 times a second at 16.9344 MHz); the sound of that
+//   moment is in `left` and `right` from the next tick on, two's complement numbers of which 8,388,608 is a full voice.
+// - Bus, each for one tick: with `wr`, `din` is a register's number (a = 0) or what is written to it (a = 1). `dout` is, for a = 1, the status, a
+//   bit for each voice that has reached its end, which reading clears; for a = 0, while register FF's bit 6 is 1, the byte that was
+//   fetched from the ROM last, and otherwise FF. `rd` is 1 in the last tick of a read. `irq` is 1 while a status bit is 1 that FE allows and FF's bit 4 is 1.
+// - Registers of voice v, at 4v: 0 the speed; 1 bit 7 on, bits 6..5 how it is stored (1 ADPCM, 2 in 8 bits, 3 in 16 bits; 0 turns the voice
+//   off too), bit 4 it loops, bit 0 the speed's bit 8; 2 its level; 3 where it is heard, 8 the middle, 1 left, 15 right. At 20 + 4v, 40 + 4v
+//   and 60 + 4v are the high, middle and low byte of four places in the ROM: 0 where it starts, 1 and 2 where its loop starts and ends, 3 its end.
+//   84, 85 and 86 are the place in the ROM that is read through the bus, from which 86 fetches; FE; and FF, whose bit 7 lets voices play.
+// - A voice moves 1 more than its speed in 512ths of a sample each time, of ADPCM with the speed's low 8 bits only, and
+//   is heard between two samples of its own as a straight line. A half byte n of ADPCM, the high one of a byte first, changes the signal by
+//   its step times (2 (n & 7) + 1) / 8, up for n below 8, and then the step by RATIO in 256ths, from 7F to 6000.
+//
+// The ROM's `length` bytes repeat at the next power of 2; between the two it reads 0.
+//
+// Not described: the chip's DSP (80 to 82), the RAM that it can write (87), and its fall to silence after an end, which is not known.
+component ymz280b(SIZE: u32 = 4194304) {
+  in sample: u1;
+  in a: u1;
+  in wr: u1;
+  in rd: u1;
+  in din: u8;
+  in length: u25;
+  out dout: u8;
+  out irq: u1;
+  out left: u27;
+  out right: u27;
+
+  const RATIO: u10[8] = [0xE6, 0xE6, 0xE6, 0xE6, 0x133, 0x199, 0x200, 0x266];
+
+  mem rom: u8[SIZE];
+  mem on: u1[8];
+  mem playing: u1[8];
+  mem looping: u1[8];
+  mem how: u2[8];
+  mem speed: u9[8];
+  mem level: u8[8];
+  mem pan: u4[8];
+  mem places: u24[32];        // of voice v at 4v: its start, its loop's start and end, its end
+  mem place: u25[8];          // of the next sample, in half bytes
+  mem signal: u16[8];         // of the ADPCM
+  mem step: u15[8];
+  mem loop_signal: u16[8];    // and as they were where the loop starts
+  mem loop_step: u15[8];
+  mem looped: u1[8];
+  mem between: u10[8] = AT_REST; // how far the sound is from `before` to `now`, in 512ths; 512: the next sample is due
+  mem before: u16[8];
+  mem now: u16[8];
+  reg register: u8;
+  reg status: u8;
+  reg allowed: u8;
+  reg irqs: u1;
+  reg plays: u1;
+  reg reads: u1;
+  reg at: u24;
+  reg fetched: u8;
+  reg sum_left: u27;
+  reg sum_right: u27;
+
+  const AT_REST: u10[8] = [512 ; 8];
+
+  fn mask() -> u25 {
+    var m: u25 = length - 1;
+    m = m | (m >> 1);
+    m = m | (m >> 2);
+    m = m | (m >> 4);
+    m = m | (m >> 8);
+    return m | (m >> 16);
+  }
+
+  fn read(from: u24) -> u8 {
+    let p: u25 = zext(from, 25) & mask();
+    return p < length ? rom[zext(p, 32) < SIZE ? zext(p, 32) : 32'd0] : 8'd0;
+  }
+
+  // The next sample of voice v, after which it may loop or end.
+  proc next(v: u3) {
+    let kind: u2 = how[v];
+    let from: u25 = place[v];
+    var to: u25 = from + (kind == 1 ? 25'd1 : kind == 2 ? 25'd2 : 25'd4);
+    let e: u8 = read(from[24:1]);
+    let loop_start: u25 = cat(places[cat(v, 2'd1)], 1'b0);
+    var s: u16 = 0;
+    if kind == 1 {
+      let n: u4 = from[0] == 1 ? e[3:0] : e[7:4];
+      let change: u20 = ((zext(step[v], 20) * zext(cat(n[2:0], 1'b1), 20)) >> 3);
+      let sum: u20 = n[3] == 1 ? sext(signal[v], 20) - change : sext(signal[v], 20) + change;
+      s = sum[19] == 0 && sum > 32767 ? 16'h7FFF : sum[19] == 1 && sum < 0xF8000 ? 16'h8000 : sum[15:0];
+      let grown: u17 = ((zext(step[v], 25) * zext(RATIO[n[2:0]], 25)) >> 8)[16:0];
+      signal[v] = s;
+      step[v] = grown > 0x6000 ? 15'h6000 : grown < 0x7F ? 15'h7F : grown[14:0];
+      if looping[v] == 1 && to == loop_start && looped[v] == 0 {
+        loop_signal[v] = s;
+        loop_step[v] = step[v];
+      }
+    } else {
+      s = kind == 2 ? cat(e, 8'd0) : cat(read(from[24:1] + 1), e);
+    }
+    if looping[v] == 1 && on[v] == 1 && to >= cat(places[cat(v, 2'd2)], 1'b0) {
+      to = loop_start;
+      signal[v] = loop_signal[v];
+      step[v] = loop_step[v];
+      looped[v] = 1;
+    }
+    if to >= cat(places[cat(v, 2'd3)], 1'b0) {
+      playing[v] = 0;
+      status = status | (8'd1 << v);
+    }
+    place[v] = to;
+    now[v] = s;
+  }
+
+  // Goes on to the next sample of voice v if it is due.
+  proc go_on(v: u3) {
+    if between[v][9] == 1 {
+      between[v] = between[v] - 512;
+      before[v] = now[v];
+      if playing[v] == 1 && how[v] != 0 {
+        next(v);
+      } else {
+        now[v] = 0;
+      }
+    }
+  }
+
+  // A signal at a level, halved and without the fraction.
+  fn scaled(s: u16, l: u8) -> u27 {
+    let size: u27 = (zext(s[15] == 1 ? 17'h10000 - zext(s, 17) : zext(s, 17), 27) * zext(l, 27)) >> 1;
+    return s[15] == 1 ? 0 - size : size;
+  }
+
+  fn part(l: u8, sevenths: u4) -> u8 {
+    return ((zext(l, 28) * zext(sevenths, 28) * 9363) >> 16)[7:0];
+  }
+
+  fn level_left(l: u8, p: u4) -> u8 {
+    return p <= 8 ? l : part(l, 15 - p);
+  }
+  fn level_right(l: u8, p: u4) -> u8 {
+    return p >= 8 ? l : p == 0 ? 8'd0 : part(l, p - 1);
+  }
+
+  comb {
+    dout = a == 1 ? status : reads == 1 ? fetched : 8'hFF;
+    irq = irqs == 1 && (status & allowed) != 0;
+    left = sum_left;
+    right = sum_right;
+  }
+
+  proc write(value: u8) {
+    if register < 0x80 {
+      let v: u3 = register[4:2];
+      let which: u5 = register[4:0];
+      if register[6:5] == 0 {
+        match register[1:0] {
+          0 => { speed[v][7:0] = value; }
+          1 => {
+            speed[v][8] = value[0];
+            looping[v] = value[4];
+            let turned_on: u1 = value[7] == 1 && value[6:5] != 0;
+            if value[6:5] != 0 {
+              how[v] = value[6:5];
+            }
+            if on[v] == 0 && turned_on == 1 && plays == 1 {
+              playing[v] = 1;
+              place[v] = cat(places[cat(v, 2'd0)], 1'b0);
+              signal[v] = 0;
+              step[v] = 0x7F;
+              loop_signal[v] = 0;
+              loop_step[v] = 0x7F;
+              looped[v] = 0;
+            } else if on[v] == 1 && turned_on == 0 {
+              playing[v] = 0;
+            }
+            on[v] = turned_on;
+          }
+          2 => { level[v] = value; }
+          3 => { pan[v] = value[3:0]; }
+        }
+      } else if register[6:5] == 1 {
+        places[which][23:16] = value;
+      } else if register[6:5] == 2 {
+        places[which][15:8] = value;
+      } else {
+        places[which][7:0] = value;
+      }
+    } else {
+      match register {
+        0x84 => { at[23:16] = value; }
+        0x85 => { at[15:8] = value; }
+        0x86 => {
+          at[7:0] = value;
+          if reads == 1 { fetched = read(at); }
+        }
+        0xFE => { allowed = value; }
+        0xFF => {
+          reads = value[6];
+          irqs = value[4];
+          for i: u4 in 0..8 {
+            if plays == 1 && value[7] == 0 {
+              playing[i[2:0]] = 0;
+            } else if plays == 0 && value[7] == 1 && on[i[2:0]] == 1 && looping[i[2:0]] == 1 {
+              playing[i[2:0]] = 1;
+            }
+          }
+          plays = value[7];
+        }
+        _ => { }
+      }
+    }
+  }
+
+  tick {
+    if rd == 1 && a == 1 {
+      status = 0;
+    }
+    if rd == 1 && a == 0 && reads == 1 {
+      fetched = read(at);
+      at = at + 1;
+    }
+    if wr == 1 {
+      if a == 0 {
+        register = din;
+      } else {
+        write(din);
+      }
+    }
+    if sample == 1 {
+      var l: u27 = 0;
+      var r: u27 = 0;
+      for i: u4 in 0..8 {
+        let v: u3 = i[2:0];
+        if playing[v] == 0 && before[v] == 0 && now[v] == 0 {
+          between[v] = 512;
+        } else {
+          go_on(v);
+          let far: u26 = zext(between[v], 26);
+          let here: u16 = ((sext(before[v], 26) * (512 - far) + sext(now[v], 26) * far) >> 9)[15:0];
+          l = l + scaled(here, level_left(level[v], pan[v]));
+          r = r + scaled(here, level_right(level[v], pan[v]));
+          between[v] = between[v] + zext(how[v] == 1 ? zext(speed[v][7:0], 9) : speed[v], 10) + 1;
+          go_on(v);
+        }
+      }
+      sum_left = l;
+      sum_right = r;
+    }
+  }
+}

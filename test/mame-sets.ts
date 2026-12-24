@@ -16,6 +16,7 @@ import { BOARDS, type Board, type Game } from '../checks/arcade-boards.ts';
 import { controlOf, CONTROL, formatSets, INVERT, type GameSet, type Load, type Sets } from '../web/sets.ts';
 import { root } from './load.ts';
 import { capcom8bitData } from './mame-capcom-8bit.ts';
+import { caveData } from './mame-cave.ts';
 import { cps1Data } from './mame-cps1.ts';
 import { galaxianData } from './mame-galaxian.ts';
 import { taitoF2Data } from './mame-taito-f2.ts';
@@ -29,6 +30,7 @@ import { gated } from './mame.ts';
 // ROM regions; null: not a set that the board runs.
 const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, number>) => Record<string, Uint8Array> | null> = {
   'capcom-8bit': () => capcom8bitData,
+  'cave-68000': () => caveData,
   cps1: ([video]) => cps1Data(video),
   'galaxian-board': () => galaxianData,
   mcr: () => mcrData,
@@ -314,7 +316,8 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
     for (const tag of board.sticks ?? []) ports.delete(tag);
     for (const port of ports.values()) port.forEach((b, i) => {
       const how = b?.made && board.made?.[b.made.by];
-      if (typeof how === 'object') port[i] = ports.get(how.port)?.[how.first === undefined ? i : i - b!.made!.first + how.first];
+      const other = typeof how === 'object' && ports.get(how.port)?.[how.first === undefined ? i : i - b!.made!.first + how.first];
+      if (typeof how === 'object') port[i] = other ? { ...other, idle: other.idle ^ b!.idle } : undefined; // MAME inverts what such a function gives by the port's own idle bits
     });
     if (board.axes) for (const tag of ports.keys()) if (!board.ports.some((p) => p.tag === tag || p.or?.includes(tag))) ports.delete(tag); // Discs of Tron's one that MAME adds
     const turning = [...ports.values()].flat().filter((b): b is Bit => b?.turns !== undefined);
