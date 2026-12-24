@@ -1,0 +1,105 @@
+{
+  "machine": "wonderswan",
+  "made": {
+    "boot": {
+      "name": "UGM's start-up ROM for the WonderSwan",
+      "about": "UGM's own start-up ROM, in place of Bandai's: it reads from the cartridge's last bytes how its ROM is wired and starts it at once, without Bandai's opening or the owner's settings, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/wonderswan-ares.ts",
+      "export": "boot"
+    },
+    "boot_color": {
+      "name": "UGM's start-up ROM for the WonderSwan Color",
+      "about": "UGM's own start-up ROM, in place of Bandai's: it reads from the cartridge's last bytes how its ROM is wired and starts it at once, without Bandai's opening or the owner's settings, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/wonderswan-ares.ts",
+      "export": "bootColor"
+    },
+    "card": {
+      "name": "UGM's test card for the WonderSwan",
+      "about": "UGM's own cartridge that draws eight bars and ramps of gray with eight balls that go round over them and a square that the keys X1 to X4 move, and plays a tune on two channels, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/wonderswan-ares.ts",
+      "export": "testCard"
+    },
+    "card_color": {
+      "name": "UGM's test card for the WonderSwan Color",
+      "about": "UGM's own cartridge that draws eight bars and ramps of colour with eight balls that go round over them and a square that the keys X1 to X4 move, and plays a tune on two channels, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/wonderswan-ares.ts",
+      "export": "testCardColor"
+    }
+  },
+  "setups": [
+    {
+      "name": "A WonderSwan cartridge",
+      "about": "The WonderSwan with a cartridge whose ROM file (.ws) you give. The arrow keys are the console's X1 to X4, and Y1 to Y4 its other four. A game that is held upright turns the picture itself. Bandai's start-up ROM is not used, so the console's opening and its settings of name and birthday are not there.",
+      "roots": [
+        "wonderswan"
+      ],
+      "storages": {
+        "boot": {
+          "made": "boot"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.ws)",
+          "known_by": [
+            {
+              "named": [
+                "*.ws"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A WonderSwan Color cartridge",
+      "about": "The WonderSwan Color with a cartridge whose ROM file (.wsc, or .ws) you give. The arrow keys are the console's X1 to X4, and Y1 to Y4 its other four. A game that is held upright turns the picture itself. Bandai's start-up ROM is not used, so the console's opening and its settings of name and birthday are not there.",
+      "roots": [
+        "wonderswan(COLOR = 1)"
+      ],
+      "storages": {
+        "boot": {
+          "made": "boot_color"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.wsc or .ws)",
+          "known_by": [
+            {
+              "named": [
+                "*.wsc"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card on the WonderSwan",
+      "about": "UGM's own cartridge: eight gray bars and a ramp, eight balls that go round over them, a square that the keys X1 to X4 move, and a tune on two channels. Its picture and memories after 40 frames are those of ares's WonderSwan.",
+      "roots": [
+        "wonderswan"
+      ],
+      "storages": {
+        "boot": {
+          "made": "boot"
+        },
+        "cartridge": {
+          "made": "card"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card on the WonderSwan Color",
+      "about": "UGM's own cartridge: eight colour bars and eight ramps, eight balls that go round over them, a square that the keys X1 to X4 move, and a tune on two channels. Its picture and memories after 40 frames are those of ares's WonderSwan Color.",
+      "roots": [
+        "wonderswan(COLOR = 1)"
+      ],
+      "storages": {
+        "boot": {
+          "made": "boot_color"
+        },
+        "cartridge": {
+          "made": "card_color"
+        }
+      }
+    }
+  ]
+}

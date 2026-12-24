@@ -1,0 +1,33 @@
+{
+  "machine": "v30mz",
+  "name": "NEC V30MZ processor",
+  "summary": "The processor in the chip of the WonderSwan and the WonderSwan Color: the instructions of an Intel 80186 in a pipeline that does most of them in one clock. UGM describes it clock by clock, with its 8 or 16 data lines, its queue of 16 bytes of code, and its interrupts.",
+  "partOf": [
+    "WonderSwan",
+    "WonderSwan Color"
+  ],
+  "parts": {
+    "v30mz": {
+      "name": "V30MZ processor",
+      "about": "Runs the program one clock at a time, and fetches the code ahead of it whenever the bus is free."
+    },
+    "v30mz_bench": {
+      "name": "V30MZ test bench",
+      "about": "The processor with 1 MiB of RAM, parts of which have 8 data lines or take two clocks, for running its tests.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "RAM"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's V30MZ processor",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/v30mz",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

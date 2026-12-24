@@ -1,0 +1,334 @@
+// The sound generator of the WonderSwan's chips, and the sound DMA and the sampled voices of the Color's.
+//
+// Derived from ares's WonderSwan (ISC; see about.json derivedFrom).
+//
+// Four channels play waves of 32 samples of 4 bits from the RAM; channel 2 can play an 8-bit level that a program or
+// the DMA writes, channel 3 can sweep its pitch, and channel 4 can give noise. A period of 128 clocks makes one of
+// 24 000 samples a second: at its clock 0 the sum of the period before is heard, at 122 the DMA moves a byte, and from
+// 123 on the voices and the channels are added.
+//
+// `left` and `right` are two's complement, and stay at their least or highest value where a voice and loud channels
+// together would leave it. Headphones are plugged in, which the console needs for stereo and for the Color's voices, and
+// its loudspeaker is then silent.
+//
+// Not described: the loudspeaker, the test port 95, and the clocks that the sound DMA takes from the processor.
+
+component ws_sound(COLOR: u1 = 0) {
+  in port: u8;
+  in value: u16;
+  in writes: u1;
+  in both: u1;
+  out low: u8;
+  out high: u8;
+  out sample: u1;          // `left` and `right` are to be heard
+  out left: u19;
+  out right: u19;
+
+  // The sound DMA reads the RAM itself; `moved` is the byte at `source` outside it, in the clock in which `moves` is 1.
+  out moves: u1;
+  out source: u20;
+  in moved: u8;
+
+  mem ram: u16[32768];
+  reg mode: u3;
+
+  reg clock_of: u7;        // of the period
+  reg sweep_clock: u13;
+
+  mem pitch: u11[4];
+  mem volume: u8[4];       // bits 7-4 left, 3-0 right
+  mem count: u11[4];
+  mem at: u5[4];           // the sample of the wave
+  reg sweep: u8;
+  reg sweep_time: u5;
+  reg sweep_left: u5;
+  reg noise: u3;           // which bits make the noise
+  reg noise_runs: u1;
+  reg random: u15;
+  reg hiss: u1;            // the noise's last bit
+  reg base: u8;
+  reg control: u8;
+  reg output: u8;          // SND_OUTPUT
+  reg voice_sides: u4;
+  reg master: u2 = COLOR == 1 ? 3 : 2;
+  reg sum_left: u10;
+  reg sum_right: u10;
+  reg heard_left: u19;
+  reg heard_right: u19;
+  reg strobe: u1;
+
+  // The sound DMA.
+  mem from: u20[2];        // where it is, and where it began
+  mem length: u20[2];
+  reg dma: u8;             // SDMA_CTRL
+  reg dma_waits: u3;
+
+  // The Color's voices ("Hyper Voice").
+  reg voices: u8;          // SND_HYPER_CTRL
+  reg voices_mode: u2;
+  reg voices_low: u4;
+  reg voice: u1;           // the side of the next byte
+  mem given: u8[2];
+  reg fresh: u2;
+  reg voice_waits: u4;
+  mem played: u16[2];
+
+  comb {
+    low = read(port);
+    high = read(port + 1);
+    sample = strobe;
+    left = heard_left;
+    right = heard_right;
+    moves = clock_of == 122 && dma[7] == 1 && dma_waits >= dma_every() - 1;
+    source = from[0];
+  }
+
+  fn dma_every() -> u3 { return dma[1:0] == 0 ? 6 : dma[1:0] == 1 ? 4 : dma[1:0] == 2 ? 2 : 1; }
+
+  fn read(p: u8) -> u8 {
+    if p < 0x80 {
+      if mode[2] == 0 { return 0; }
+      match p {
+        0x4A => { return from[0][7:0]; }
+        0x4B => { return from[0][15:8]; }
+        0x4C => { return zext(from[0][19:16], 8); }
+        0x4E => { return length[0][7:0]; }
+        0x4F => { return length[0][15:8]; }
+        0x50 => { return zext(length[0][19:16], 8); }
+        0x52 => { return dma & 0xDF; }
+        0x6A => { return voices; }
+        0x6B => { return cat(1'b0, voices_mode, 1'b0, voices_low); }
+        _ => { return 0; }
+      }
+    }
+    if p < 0x88 { return p[0] == 0 ? pitch[p[2:1]][7:0] : zext(pitch[p[2:1]][10:8], 8); }
+    if p < 0x8C { return volume[p[1:0]]; }
+    match p {
+      0x8C => { return sweep; }
+      0x8D => { return zext(sweep_time, 8); }
+      0x8E => { return cat(3'd0, noise_runs, 1'b0, noise); }
+      0x8F => { return base; }
+      0x90 => { return control & 0xEF; }
+      0x91 => { return output & 0x0F | 0x80; }
+      0x92 => { return random[7:0]; }
+      0x93 => { return zext(random[14:8], 8); }
+      0x94 => { return zext(voice_sides, 8); }
+      0x96 => { return sum_right[7:0]; }
+      0x97 => { return zext(sum_right[9:8], 8); }
+      0x98 => { return sum_left[7:0]; }
+      0x99 => { return zext(sum_left[9:8], 8); }
+      0x9A => { return (sum_left + sum_right)[7:0]; }
+      0x9B => { return zext((zext(sum_left, 11) + zext(sum_right, 11))[10:8], 8); }
+      0x9E => { return COLOR == 1 ? zext(master, 8) : 0; }
+      _ => { return 0; }
+    }
+  }
+
+  proc write(p: u8, v: u8) {
+    if p < 0x80 {
+      if mode[2] == 1 {
+        match p {
+          0x4A | 0x4B | 0x4C => { for k: u2 in 0..2 { from[k] = with_byte(from[k], p[2:0] - 2, v); } }
+          0x4E | 0x4F | 0x50 => { for k: u2 in 0..2 { length[k] = with_byte(length[k], p[2:0] - 6, v); } }
+          0x52 => { dma = v; }
+          0x64 | 0x66 => { played[p[1]][7:0] = v; }
+          0x65 | 0x67 => { played[p[1]][15:8] = v; }
+          0x69 => {
+            give(voice, v);
+            voice = !voice;
+          }
+          0x6A => { voices = v; }
+          0x6B => {
+            voices_low = v[3:0];
+            voices_mode = v[6:5];
+          }
+          _ => { }
+        }
+      }
+    } else if p < 0x88 {
+      if p[0] == 0 { pitch[p[2:1]][7:0] = v; } else { pitch[p[2:1]][10:8] = v[2:0]; }
+    } else if p < 0x8C {
+      volume[p[1:0]] = v;
+    } else {
+      match p {
+        0x8C => { sweep = v; }
+        0x8D => { sweep_time = v[4:0]; }
+        0x8E => {
+          noise = v[2:0];
+          noise_runs = v[4];
+          if v[3] == 1 { random = 0; }
+        }
+        0x8F => { base = v; }
+        0x90 => { control = v; }
+        0x91 => { output = v; }
+        0x94 => { voice_sides = v[3:0]; }
+        0x9E => { if COLOR == 1 { master = v[1:0]; } }
+        _ => { }
+      }
+    }
+  }
+
+  // `was` with v as its byte k (0 to 2).
+  fn with_byte(was: u20, k: u3, v: u8) -> u20 {
+    return k[1:0] == 0 ? cat(was[19:8], v) : k[1:0] == 1 ? cat(was[19:16], v, was[7:0]) : cat(v[3:0], was[15:0]);
+  }
+
+  proc give(side: u1, v: u8) {
+    given[side] = v;
+    if side == 1 { fresh[1] = 1; } else { fresh[0] = 1; }
+  }
+
+  // A clock of channel k's count.
+  proc count_down(k: u2) {
+    if (control >> k)[0] == 1 {
+      let next: u11 = count[k] - 1;
+      if next == pitch[k] {
+        count[k] = 0;
+        at[k] = at[k] + 1;
+        if k == 3 && noise_runs == 1 {
+          var tap: u4 = 0;
+          match noise {
+            0 => { tap = 14; }
+            1 => { tap = 10; }
+            2 => { tap = 13; }
+            3 => { tap = 4; }
+            4 => { tap = 8; }
+            5 => { tap = 6; }
+            6 => { tap = 9; }
+            _ => { tap = 11; }
+          }
+          hiss = !(random[7] ^ (random >> tap)[0]);
+          random = cat(random[13:0], hiss);
+        }
+      } else {
+        count[k] = next;
+      }
+    }
+  }
+
+  // Adds channel k's sample to the sums.
+  proc add(k: u2) {
+    if k == 1 && control[5] == 1 {
+      let half: u10 = zext(volume[1][7:1], 10);
+      let full: u10 = zext(volume[1], 10);
+      sum_left = sum_left + (voice_sides[3] == 1 ? full : voice_sides[2] == 1 ? half : 0);
+      sum_right = sum_right + (voice_sides[1] == 1 ? full : voice_sides[0] == 1 ? half : 0);
+    } else if (control >> k)[0] == 1 {
+      let word: u16 = ram[cat(2'd0, base, k, at[k][4:2])];
+      let byte: u8 = at[k][1] == 1 ? word[15:8] : word[7:0];
+      let level: u10 = k == 3 && control[7] == 1 ? (hiss == 1 ? 15 : 0) : zext(at[k][0] == 1 ? byte[7:4] : byte[3:0], 10);
+      sum_left = sum_left + level * zext(volume[k][7:4], 10);
+      sum_right = sum_right + level * zext(volume[k][3:0], 10);
+    }
+  }
+
+  // A side's byte as the level that the voices' volume and scale make of it.
+  fn scaled(v: u8) -> u16 {
+    let quieter: u4 = 8 - zext(voices[1:0], 4);
+    if voices[1:0] == 0 || voices[3:2] == 3 { return cat(v, 8'd0); }
+    if voices[3:2] == 2 { return sext(v, 16) << quieter; }
+    let plain: u16 = zext(v, 16) << quieter;
+    return voices[3:2] == 0 ? plain : plain - (17'h10000 >> voices[1:0])[15:0];
+  }
+
+  proc play_voices() {
+    var every: u4 = 0;
+    match voices[6:4] {
+      6 => { every = 8; }
+      7 => { every = 12; }
+      _ => { every = zext(voices[6:4], 4) + 1; }
+    }
+    voice_waits = voice_waits + 1;
+    if voice_waits >= every {
+      voice_waits = 0;
+      for k: u2 in 0..2 { if (fresh >> k)[0] == 1 { played[k] = scaled(given[k]); } }
+      fresh = 0;
+    }
+  }
+
+  proc move_byte() {
+    if dma_waits < dma_every() - 1 {
+      dma_waits = dma_waits + 1;
+    } else {
+      dma_waits = 0;
+      let v: u8 = dma[2] == 1 ? 0 : from[0][19:16] != 0 ? moved : from[0][0] == 1 ? ram[from[0][15:1]][15:8] : ram[from[0][15:1]][7:0];
+      if dma[4] == 0 {
+        volume[1] = v;
+      } else {
+        match voices_mode {
+          0 => {
+            give(voice, v);
+            voice = !voice;
+          }
+          1 => {
+            give(0, v);
+            voice = 0;
+          }
+          2 => {
+            give(1, v);
+            voice = 1;
+          }
+          _ => {
+            give(0, v);
+            give(1, v);
+            voice = 1;
+          }
+        }
+      }
+      if dma[2] == 0 {
+        from[0] = dma[6] == 1 ? from[0] - 1 : from[0] + 1;
+        length[0] = length[0] - 1;
+        if length[0] == 0 {
+          if dma[3] == 1 {
+            from[0] = from[1];
+            length[0] = length[1];
+          } else {
+            dma[7] = 0;
+          }
+        }
+      }
+    }
+  }
+
+  // What is heard of a side: its sum and its voice at the master volume, whose highest value is 2 on the WonderSwan and
+  // 3 on the Color.
+  fn mixed(sum: u10, v: u16) -> u19 {
+    if output[3] == 0 { return 0; }
+    let level: u20 = cat(5'd0, sum, 5'd0) + (voices[7] == 1 ? sext(v, 20) : 0);
+    let all: u20 = level * zext(master, 20) * (COLOR == 1 ? 2 : 3);
+    return all[19] == all[18] ? all[18:0] : all[19] == 1 ? 0x40000 : 0x3FFFF;
+  }
+
+  tick {
+    if writes == 1 {
+      write(port, value[7:0]);
+      if both == 1 { write(port + 1, value[15:8]); }
+    }
+    for k: u3 in 0..3 { count_down(k[1:0]); }
+    sweep_clock = sweep_clock + 1;
+    if sweep_clock == 0 && control[6] == 1 {
+      if sweep_left == 0 {
+        sweep_left = sweep_time;
+        pitch[2] = pitch[2] + sext(sweep, 11);
+      } else {
+        sweep_left = sweep_left - 1;
+      }
+    }
+    count_down(3);
+    strobe = 0;
+    if clock_of == 0 {
+      strobe = 1;
+      heard_left = mixed(sum_left, played[0]);
+      heard_right = mixed(sum_right, played[1]);
+    } else if clock_of == 122 {
+      if dma[7] == 1 { move_byte(); }
+      sum_left = 0;
+      sum_right = 0;
+    } else if clock_of == 123 {
+      if voices[7] == 1 { play_voices(); }
+    } else if clock_of >= 124 {
+      add(clock_of[1:0]);
+    }
+    clock_of = clock_of + 1;
+  }
+}

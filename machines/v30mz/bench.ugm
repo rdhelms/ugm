@@ -1,0 +1,22 @@
+// A V30MZ with 1 MiB of RAM at every address, for checks of the processor alone. Bit 17 of an address says whether its
+// place is on 8 data lines (1) or 16 (0), and bit 18 whether a transfer there takes 2 clocks (1) or 1 (0). A port reads
+// as bits 7-0 of its number, exclusive-or 5Ah; bits 6 and 7 of its number say the same as bits 17 and 18 above.
+
+component v30mz_bench {
+  inst cpu: v30mz(SPHINX = 1);
+  mem ram: u8[1048576];
+
+  comb {
+    let port: u8 = cpu.addr[7:0];
+    cpu.narrow = cpu.io == 1 ? port[6] : cpu.addr[17];
+    cpu.slow = cpu.io == 1 ? port[7] : cpu.addr[18];
+    cpu.din = cpu.io == 1 ? cat((port + 1) ^ 0x5A, port ^ 0x5A) : cat(ram[cpu.addr + 1], ram[cpu.addr]);
+  }
+
+  tick {
+    if cpu.store == 1 && cpu.io == 0 && cpu.ends == 1 {
+      ram[cpu.addr] = cpu.dout[7:0];
+      if cpu.wide == 1 { ram[cpu.addr + 1] = cpu.dout[15:8]; }
+    }
+  }
+}

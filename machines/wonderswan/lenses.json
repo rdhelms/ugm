@@ -1,0 +1,444 @@
+{
+  "machine": "wonderswan",
+  "root": "wonderswan",
+  "lenses": [
+    {
+      "name": "the Color's colours",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": 520192,
+      "view": {
+        "array": 256,
+        "stride": 16,
+        "of": {
+          "rgb": 4
+        }
+      }
+    },
+    {
+      "name": "tiles of 4 colours (the second 512 the Color's)",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": 65536,
+      "view": {
+        "array": 1024,
+        "stride": 128,
+        "of": {
+          "array": 8,
+          "stride": 16,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "bits": [
+                0,
+                8
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "the Color's tiles of 16 colours, in four planes",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": 131072,
+      "indexes": "the Color's colours",
+      "view": {
+        "array": 1024,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "stride": -1,
+            "start": 7,
+            "of": {
+              "bits": [
+                0,
+                8,
+                16,
+                24
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "the Color's tiles of 16 colours, two dots in a byte",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": 131072,
+      "indexes": "the Color's colours",
+      "view": {
+        "array": 1024,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "offsets": [
+              4,
+              0,
+              12,
+              8,
+              20,
+              16,
+              28,
+              24
+            ],
+            "of": {
+              "uint": 4
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "screen 1 place",
+      "target": {
+        "memory": "board.video.set"
+      },
+      "at": 56,
+      "view": {
+        "uint": 4
+      }
+    },
+    {
+      "name": "screen 2 place",
+      "target": {
+        "memory": "board.video.set"
+      },
+      "at": 60,
+      "view": {
+        "uint": 4
+      }
+    },
+    {
+      "name": "screen 1, with tiles of 4 colours",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "screen 1 place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "indexes": "tiles of 4 colours (the second 512 the Color's)",
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "bits": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              13
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "screen 1, with tiles of 16 colours, in four planes",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "screen 1 place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "indexes": "the Color's tiles of 16 colours, in four planes",
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "bits": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              13
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "screen 1, with tiles of 16 colours, two dots in a byte",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "screen 1 place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "indexes": "the Color's tiles of 16 colours, two dots in a byte",
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "bits": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              13
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "screen 2, with tiles of 4 colours",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "screen 2 place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "indexes": "tiles of 4 colours (the second 512 the Color's)",
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "bits": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              13
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "screen 2, with tiles of 16 colours, in four planes",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "screen 2 place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "indexes": "the Color's tiles of 16 colours, in four planes",
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "bits": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              13
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "screen 2, with tiles of 16 colours, two dots in a byte",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "screen 2 place",
+            "path": [],
+            "times": 16384
+          }
+        ]
+      },
+      "indexes": "the Color's tiles of 16 colours, two dots in a byte",
+      "view": {
+        "array": 32,
+        "stride": 512,
+        "of": {
+          "array": 32,
+          "stride": 16,
+          "of": {
+            "bits": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              13
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "sprites place",
+      "target": {
+        "memory": "board.video.set"
+      },
+      "at": 32,
+      "view": {
+        "uint": 6
+      }
+    },
+    {
+      "name": "sprites",
+      "target": {
+        "memory": "board.ram"
+      },
+      "at": {
+        "sum": [
+          {
+            "lens": "sprites place",
+            "path": [],
+            "times": 4096
+          }
+        ]
+      },
+      "view": {
+        "array": 128,
+        "stride": 32,
+        "of": {
+          "record": [
+            {
+              "name": "tile",
+              "at": 0,
+              "of": {
+                "uint": 9
+              }
+            },
+            {
+              "name": "palette, from 8",
+              "at": 9,
+              "of": {
+                "uint": 3
+              }
+            },
+            {
+              "name": "shown outside the sprites' window",
+              "at": 12,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "in front of screen 2",
+              "at": 13,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "flip horizontally",
+              "at": 14,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "flip vertically",
+              "at": 15,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "y",
+              "at": 16,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "x",
+              "at": 24,
+              "of": {
+                "uint": 8
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

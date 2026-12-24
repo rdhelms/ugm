@@ -1,0 +1,94 @@
+// A serial EEPROM of 16-bit words (Microchip's 93LC46 to 93LC86) behind the WonderSwan's five ports for one: at PORTS
+// the word (two ports), the command (two), and what to do with them: 10 to read, 20 to write, 40 to do the command
+// alone, and 80, on the console's own EEPROM (OWN 1), to keep its words from 30 on from being written until power-off.
+//
+// A command is a 1, two bits, and the address of a word: 10 reads, 01 writes, 11 erases, and 00 with the address' two
+// highest bits 11 lets the EEPROM be written, 00 no longer, 10 erases all of it, and 01 writes the word to all of it.
+//
+// Derived from ares's WonderSwan and M93LCx6 (ISC; see about.json derivedFrom). Not described: the time that a write
+// takes, and commands whose first 1 is at another bit.
+
+component ws_eeprom(PORTS: u8 = 0xBA, OWN: u1 = 1) {
+  in there: u1;
+  in port: u8;
+  in value: u16;
+  in writes: u1;
+  in both: u1;
+  in small: u1;     // the 1024 words answer to commands for 64, as the Color's own does outside the colour mode
+  in bits: u4;      // of a word's address: 6, or 10
+  in words: u11;
+  out low: u8;
+  out high: u8;
+
+  mem data: u16[1024];
+  reg word: u16;    // to write
+  reg got: u16;     // read
+  reg command: u16;
+  reg done: u1;
+  reg open: u1;     // the EEPROM may be written
+  reg kept: u1;     // but not the words from 30 on
+
+  comb {
+    low = read(port);
+    high = read(port + 1);
+  }
+
+  fn read(p: u8) -> u8 {
+    match p - PORTS {
+      0 => { return there == 1 ? got[7:0] : 0xFF; }
+      1 => { return there == 1 ? got[15:8] : 0xFF; }
+      2 => { return there == 1 ? command[7:0] : 0xFF; }
+      3 => { return there == 1 ? command[15:8] : 0xFF; }
+      4 => { return there == 1 ? cat(kept, 5'd0, 1'b1, done) : 0xFF; }
+      _ => { return 0; }
+    }
+  }
+
+  proc act(what: u4) {
+    // The command as one for this EEPROM's length of address.
+    let asked: u16 = small == 0 ? command : command[7:6] != 0 ? cat(command[11:6], 4'd0, command[5:0]) : cat(command[11:0], 4'd0);
+    let first: u4 = bits + 2;
+    let starts: u1 = (asked >> first) == 1;
+    let doing: u2 = (asked >> bits)[1:0];
+    let how: u2 = (asked >> (bits - 2))[1:0];
+    let at: u10 = asked[9:0] & (words - 1)[9:0];
+    let locked: u1 = kept == 1 && (bits == 6 ? asked[7:6] : asked[11:10]) != 0 && (bits == 6 ? zext(asked[5:0], 10) : asked[9:0]) >= 0x30;
+    if what == 1 {
+      got = starts == 1 && doing == 2 ? data[at] : 0;
+      done = 1;
+    }
+    if what == 8 && OWN == 1 { kept = 1; }
+    if starts == 1 && (what == 1 || ((what == 2 || what == 4) && locked == 0)) {
+      match doing {
+        0 => {
+          if how == 0 { open = 0; }
+          if how == 3 { open = 1; }
+          if open == 1 && (how == 2 || (how == 1 && what == 2)) {
+            for k: u11 in 0..1024 { data[k[9:0]] = how == 2 ? 0xFFFF : word; }
+          }
+        }
+        1 => { if open == 1 && what == 2 { data[at] = word; } }
+        3 => { if open == 1 { data[at] = 0xFFFF; } }
+        _ => { }
+      }
+    }
+  }
+
+  proc write(p: u8, v: u8) {
+    match p - PORTS {
+      0 => { word[7:0] = v; }
+      1 => { word[15:8] = v; }
+      2 => { command[7:0] = v; }
+      3 => { command[15:8] = v; }
+      4 => { act(v[7:4]); }
+      _ => { }
+    }
+  }
+
+  tick {
+    if writes == 1 && there == 1 {
+      write(port, value[7:0]);
+      if both == 1 { write(port + 1, value[15:8]); }
+    }
+  }
+}

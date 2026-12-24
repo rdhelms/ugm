@@ -1,0 +1,449 @@
+// Bandai's WonderSwan (1999) and WonderSwan Color (2000): a V30MZ (machines/v30mz) on one chip with the display
+// controller (video.ugm), the sound generator (sound.ugm), the ports and the DMA; the RAM, the console's serial EEPROM
+// (eeprom.ugm), and the cartridge that the person supplies, with its RAM or EEPROM and its clock (clock.ugm).
+//
+// Derived from ares's WonderSwan (ISC; see about.json derivedFrom). Otherwise than in ares, port 60 turns no colour mode
+// on in the WonderSwan: Sebastian Mihai's Swan Driving BW, made for that console, writes those bits and draws in grays.
+//
+// One tick is one clock of 3 072 000 Hz. In a tick, in this order: the access of the processor or of the DMA that ends
+// in this clock takes effect; the processor goes on; then the display, the sound and the serial port do their part.
+//
+// The processor's addresses:
+// - 00000-0FFFF the RAM: 16 KiB on the WonderSwan; 64 KiB on the Color, of which 48 only in colour mode. Outside it
+//   reads give 90.
+// - 10000-1FFFF the cartridge's RAM, a bank of 64 KiB (port C1 or D0-D1), on 8 data lines.
+// - 20000-2FFFF and 30000-3FFFF the ROM, banks of 64 KiB (C2 or D2-D3, C3 or D4-D5); 40000-FFFFF the ROM's megabyte of
+//   port C0, from its 40000 on.
+// - The last 4 KiB (WonderSwan) or 8 KiB (Color) are the start-up ROM's until a program sets bit 0 of port A0, which
+//   stays set.
+//
+// The ROM's file ends at the end of the cartridge's addresses, whatever its length, and its last 16 bytes tell the
+// cartridge: a far jump to its program, then at 7 the colour bit, at 0B its RAM or EEPROM, at 0C whether it is held
+// upright (bit 0) and has 16 data lines (bit 2), and at 0D whether it has a clock.
+//
+// The keys: a direction pad X1 to X4 (up, right, down, left), four more keys Y1 to Y4 in the same order, A, B and Start.
+// Held upright, the console's other keys come under the same thumbs: `keys` names them by where they then are.
+//
+// Not described: SwanCrystal and Pocket Challenge V2, the cable between two consoles (what is sent goes nowhere),
+// cartridges with a flash memory or the sound chip KARNAK, and the console's switch and volume key.
+
+component wonderswan(COLOR: u1 = 0) {
+  in keys: u11;  // 1 held: X1 to X4, Y1 to Y4, A, B, Start
+  in now: u40;
+
+  inst board: wonderswan_board(COLOR = COLOR);
+
+  host clock main(ticks = 3072000);
+  host video screen(memory = board.video.picture, width = 224, height = 224, frame = board.video.shown,
+    shown_width = board.video.columns, shown_height = board.video.rows);
+  host audio speaker(samples = 24000, strobe = board.sound.sample, channels = [board.sound.left, board.sound.right]);
+  host media boot(memory = board.boot);
+  host media cartridge(memory = board.rom, length = board.rom_length);
+  host save cartridge_ram(memory = board.sram);
+  host save cartridge_eeprom(memory = board.eeprom_data);
+  host save owner(memory = board.own_data);
+  host pad player(input = keys, up = 0, right = 1, down = 2, left = 3, buttons = [9, 8, 4, 5, 6, 7, 10],
+    labels = ["B", "A", "Y1 (up)", "Y2 (right)", "Y3 (down)", "Y4 (left)", "Start"]);
+  host time clock(input = now);
+
+  comb {
+    board.keys = keys;
+    board.now = now;
+  }
+}
+
+component wonderswan_board(COLOR: u1 = 0) {
+  in keys: u11;
+  in now: u40;
+
+  const BOOT_SIZE: u32 = COLOR == 1 ? 8192 : 4096;
+  mem boot: u8[BOOT_SIZE];
+  mem rom: u8[16777216];
+  reg rom_length: u32;
+  mem sram: u8[524288];
+  mem ram: u16[32768];
+  mem eeprom_data: u16[1024] = BLANK;
+  const BLANK: u16[1024] = [0xFFFF; 1024];
+  // The console's own EEPROM as it was sold: the owner's name (WONDERSWAN or WONDERSWANCOLOR, 0B its A), and settings.
+  mem own_data: u16[1024] = SOLD;
+  const SOLD: u16[1024] = [0; 48, 0x1921, 0x0E18, 0x1C0F, 0x211D, 0x180B,
+    COLOR == 1 ? 0x190D : 0, COLOR == 1 ? 0x1916 : 0, COLOR == 1 ? 0x001C : 0, 0; 3,
+    COLOR == 1 ? 0x0101 : 0x0001, COLOR == 1 ? 0x0027 : 0x0024, 0, 0x0001, 0,
+    COLOR == 1 ? 0x0101 : 0, COLOR == 1 ? 0x0327 : 0, 0; 958];
+
+  // The cartridge, as its last bytes tell it, found in the first clock.
+  reg found: u1;
+  reg rom_mask: u24;       // the least 2^n - 1 that its ROM's addresses fit in
+  reg rom_start: u25;      // the bytes by which the ROM is shorter than that
+  reg wired_wide: u1;      // it has 16 data lines
+  reg sram_mask: u19;      // 0: no RAM
+  reg eeprom_words: u11;   // 0: no EEPROM
+  reg has_clock: u1;
+
+  // Ports.
+  reg mode: u3;            // 60, bits 7-5: 1xx the colour mode, 11x 16 colours in a tile, 111 two dots in a byte
+  reg waits: u4;           // 60, bits 3-0: 2 the cartridge's RAM is slow, 8 its ports are
+  reg cartridge_on: u1;    // A0
+  reg rom_wide: u1;
+  reg rom_slow: u1;
+  reg vectors: u8;         // B0
+  reg enabled: u8;         // B2
+  reg requests: u8;        // B4: 0 sent, 1 a key, 2 the cartridge, 3 received, 4 the line, 5 and 7 timers, 6 the blank
+  reg columns: u3;         // B5: the rows of keys that are read
+  reg keys_before: u4;
+  reg low_battery: u1;     // B7
+  reg vertical: u1;        // 15: the console is held upright
+  reg bank_rom: u16 = 0xFFFF;
+  reg bank_ram: u16 = 0xFFFF;
+  reg bank_low: u16 = 0xFFFF;
+  reg bank_high: u16 = 0xFFFF;
+  reg pins_on: u8;         // CC, CD
+  reg pins: u8;
+  reg flash_on: u1;        // CE
+  reg left: u8;            // what the cartridge's data lines held last
+
+  // The Color's DMA, which takes the bus: 5 clocks, then 2 for each word.
+  reg held: u1;
+  reg dma_wait: u3;
+  reg dma_from: u20;
+  reg dma_to: u16;
+  reg dma_length: u16;
+  reg dma_down: u1;
+
+  // The serial port, with nothing at the other end.
+  reg serial: u2;          // B3, bits 7 and 6: on, and fast
+  reg serial_full: u1;
+  reg serial_clock: u7;    // of 80
+  reg serial_part: u2;
+  reg serial_bit: u4;
+  reg serial_ready: u1;    // as the port's last clock saw it
+
+  inst cpu: v30mz(SPHINX = COLOR, requests = requests, base = vectors, held = held);
+  inst video: ws_video(COLOR = COLOR, ram = ram, mode = mode, enabled = enabled, requests = requests,
+    vertical = vertical);
+  inst sound: ws_sound(COLOR = COLOR, ram = ram, mode = mode);
+  inst eeprom: ws_eeprom(data = own_data);
+  inst cartridge_eeprom: ws_eeprom(PORTS = 0xC4, OWN = 0, data = eeprom_data);
+  inst clock_chip: ws_clock;
+
+  wire port: u8;
+  wire port_there: u1;
+  wire port_reads: u1;
+  wire port_writes: u1;
+  comb {
+    let area: u4 = cpu.addr[19:16];
+    let in_ports: u1 = cpu.io;
+    let of_cartridge: u1 = cpu.addr[15:6] == 3;
+    cpu.narrow = in_ports == 1 ? of_cartridge : area == 0 ? 0 : area == 1 ? 1 : !rom_wide;
+    cpu.slow = in_ports == 1 ? of_cartridge & (waits[3] | !COLOR) : slow(area);
+    port = cpu.addr[7:0];
+    port_there = cpu.addr[8] == 0 && (cpu.addr[15:8] == 0 || port < 0xB8);
+    port_reads = cpu.io & cpu.load & cpu.ends & port_there;
+    port_writes = cpu.io & cpu.store & cpu.ends & port_there;
+    cpu.din = in_ports == 0 ? read(cpu.addr, cpu.wide) : port_there == 0 ? cat(open_bus(), open_bus())
+      : cpu.load == 1 ? cat(read_port(port + 1, video.high, sound.high, eeprom.high, cartridge_eeprom.high, clock_chip.high),
+          read_port(port, video.low, sound.low, eeprom.low, cartridge_eeprom.low, clock_chip.low)) : 0;
+
+    video.port = port;
+    video.value = cpu.dout;
+    video.writes = port_writes;
+    video.both = cpu.wide;
+    sound.port = port;
+    sound.value = cpu.dout;
+    sound.writes = port_writes;
+    sound.both = cpu.wide;
+    sound.moved = sound.moves == 1 ? read(sound.source, 0)[7:0] : 0;
+    eeprom.port = port;
+    eeprom.value = cpu.dout;
+    eeprom.writes = port_writes;
+    eeprom.both = cpu.wide;
+    eeprom.there = 1;
+    eeprom.small = COLOR == 1 && mode[2] == 0;
+    eeprom.bits = COLOR == 1 ? 10 : 6;
+    eeprom.words = COLOR == 1 ? 1024 : 64;
+    cartridge_eeprom.port = port;
+    cartridge_eeprom.value = cpu.dout;
+    cartridge_eeprom.writes = port_writes;
+    cartridge_eeprom.both = cpu.wide;
+    cartridge_eeprom.there = eeprom_words != 0;
+    cartridge_eeprom.small = 0;
+    cartridge_eeprom.bits = eeprom_words == 64 ? 6 : 10;
+    cartridge_eeprom.words = eeprom_words;
+    clock_chip.port = port;
+    clock_chip.value = cpu.dout;
+    clock_chip.writes = port_writes;
+    clock_chip.both = cpu.wide;
+    clock_chip.reads = port_reads;
+    clock_chip.there = has_clock;
+    clock_chip.now = now;
+  }
+
+  fn slow(area: u4) -> u1 {
+    return area == 0 ? 0 : area == 1 ? waits[1] | !COLOR : rom_slow;
+  }
+
+  // ----- memory -----
+
+  fn open_bus() -> u8 { return mode[2] == 1 ? 0 : 0x90; }
+
+  fn rom_byte(a: u20) -> u8 {
+    let bank: u12 = a[19:16] == 2 ? bank_low[11:0] : a[19:16] == 3 ? bank_high[11:0] : cat(bank_rom[7:0], a[19:16]);
+    let at: u25 = zext(cat(bank[7:0], a[15:0]) & rom_mask, 25);
+    return at < rom_start ? 0xFF : rom[(at - rom_start)[23:0]];
+  }
+
+  fn cartridge_byte(a: u20) -> u8 {
+    if a[19:16] == 1 {
+      return sram_mask == 0 || flash_on == 1 ? left : sram[cat(bank_ram[2:0], a[15:0]) & sram_mask];
+    }
+    if rom_wide == wired_wide { return rom_byte(a); }
+    // A ROM's 16 lines read as 8 give their low byte; the high byte of 8 lines read as 16 is not wired.
+    return wired_wide == 1 ? rom_byte(cat(a[19:1], 1'b0)) : a[0] == 1 ? 0 : rom_byte(a);
+  }
+
+  fn read(a: u20, both: u1) -> u16 {
+    if a[19:16] == 0 {
+      if a[15:14] != 0 && mode[2] == 0 { return 0x9090; }
+      let word: u16 = ram[a[15:1]];
+      return a[0] == 0 ? word : cat(8'd0, word[15:8]);
+    }
+    if cartridge_on == 0 && zext(a, 32) >= 1048576 - BOOT_SIZE {
+      return cat(both == 1 ? boot[(zext(a, 32) + 1) & (BOOT_SIZE - 1)] : 0, boot[zext(a, 32) & (BOOT_SIZE - 1)]);
+    }
+    return cat(both == 1 ? cartridge_byte(a + 1) : 0, cartridge_byte(a));
+  }
+
+  proc write(a: u20, v: u16, both: u1) {
+    if a[19:16] == 0 {
+      if a[15:14] == 0 || mode[2] == 1 {
+        if both == 1 {
+          ram[a[15:1]] = v;
+        } else if a[0] == 1 {
+          ram[a[15:1]][15:8] = v[7:0];
+        } else {
+          ram[a[15:1]][7:0] = v[7:0];
+        }
+      }
+    } else if a[19:16] == 1 && sram_mask != 0 && flash_on == 0 {
+      sram[cat(bank_ram[2:0], a[15:0]) & sram_mask] = v[7:0];
+    }
+  }
+
+  // ----- ports -----
+
+  fn read_port(p: u8, of_video: u8, of_sound: u8, of_eeprom: u8, of_cartridge: u8, of_clock: u8) -> u8 {
+    match p[7:4] {
+      0 | 1 | 2 | 3 => { return p[7:2] == 6 ? open_bus() : of_video; }
+      4 | 5 | 6 => {
+        match p {
+          0x4A | 0x4B | 0x4C | 0x4E | 0x4F | 0x50 | 0x52 | 0x64 | 0x65 | 0x66 | 0x67 | 0x68 | 0x69 | 0x6A | 0x6B => { return of_sound; }
+          0x60 => { return cat(mode, 1'b0, waits & 0b1011); }
+          0x62 => { return COLOR == 1 ? 0 : open_bus(); }
+          0x40 | 0x41 | 0x42 | 0x44 | 0x45 | 0x46 | 0x47 | 0x48 | 0x43 | 0x49 => {
+            if mode[2] == 0 { return COLOR == 1 ? 0 : open_bus(); }
+            match p[3:0] {
+              0 => { return dma_from[7:0]; }
+              1 => { return dma_from[15:8]; }
+              2 => { return zext(dma_from[19:16], 8); }
+              4 => { return dma_to[7:0]; }
+              5 => { return dma_to[15:8]; }
+              6 => { return dma_length[7:0]; }
+              7 => { return dma_length[15:8]; }
+              8 => { return cat(7'd0, dma_down); }
+              _ => { return 0; }
+            }
+          }
+          _ => { return open_bus(); }
+        }
+      }
+      8 => { return of_sound; }
+      9 => { return p < 0x9C || p == 0x9E ? of_sound : open_bus(); }
+      0xA => {
+        if p == 0xA0 { return cat(4'b1000, rom_slow, rom_wide, COLOR, cartridge_on); }
+        return p == 0xA2 || (p >= 0xA4 && p < 0xAC) ? of_video : open_bus();
+      }
+      0xB => {
+        match p[3:0] {
+          0 => { return vectors | zext(highest(requests), 8); }
+          1 => { return 0; }
+          2 => { return enabled; }
+          3 => { return cat(serial, 3'd0, !serial_full, 2'd0); }
+          4 => { return requests; }
+          5 => { return cat(1'b0, columns, pressed()); }
+          6 => { return 0; }
+          7 => { return cat(3'd0, low_battery, 4'd0); }
+          0xA | 0xB | 0xC | 0xD | 0xE => { return of_eeprom; }
+          _ => { return open_bus(); }
+        }
+      }
+      0xC | 0xD => {
+        match p[4:0] {
+          0 | 15 => { return bank_rom[7:0]; }
+          1 | 16 => { return bank_ram[7:0]; }
+          17 => { return bank_ram[15:8]; }
+          2 | 18 => { return bank_low[7:0]; }
+          19 => { return bank_low[15:8]; }
+          3 | 20 => { return bank_high[7:0]; }
+          21 => { return bank_high[15:8]; }
+          4 | 5 | 6 | 7 | 8 => { return of_cartridge; }
+          10 | 11 => { return of_clock; }
+          12 => { return pins_on; }
+          13 => { return pins; }
+          14 => { return zext(flash_on, 8); }
+          _ => { return 0; }
+        }
+      }
+      0xE | 0xF => { return 0; }
+      _ => { return open_bus(); }
+    }
+  }
+
+  fn highest(v: u8) -> u3 {
+    return v[7] == 1 ? 7 : v[6] == 1 ? 6 : v[5] == 1 ? 5 : v[4] == 1 ? 4 : v[3] == 1 ? 3 : v[2] == 1 ? 2 : v[1] == 1 ? 1 : 0;
+  }
+
+  fn pressed() -> u4 {
+    // Held upright, what lies up, right, down and left of each thumb is the other four's second, third, fourth and first.
+    let x: u4 = vertical == 1 ? cat(keys[6:4], keys[7]) : keys[3:0];
+    let y: u4 = vertical == 1 ? cat(keys[2:0], keys[3]) : keys[7:4];
+    return (columns[0] == 1 ? y : 0) | (columns[1] == 1 ? x : 0) | (columns[2] == 1 ? cat(keys[9], keys[8], keys[10], 1'b0) : 0);
+  }
+
+  proc write_port(p: u8, v: u8) {
+    match p {
+      0x40 => { if mode[2] == 1 { dma_from[7:0] = v & 0xFE; } }
+      0x41 => { if mode[2] == 1 { dma_from[15:8] = v; } }
+      0x42 => { if mode[2] == 1 { dma_from[19:16] = v[3:0]; } }
+      0x44 => { if mode[2] == 1 { dma_to[7:0] = v & 0xFE; } }
+      0x45 => { if mode[2] == 1 { dma_to[15:8] = v; } }
+      0x46 => { if mode[2] == 1 { dma_length[7:0] = v & 0xFE; } }
+      0x47 => { if mode[2] == 1 { dma_length[15:8] = v; } }
+      0x48 => {
+        if mode[2] == 1 {
+          dma_down = v[6];
+          if v[7] == 1 && dma_length != 0 && quick(dma_from[19:16]) == 1 {
+            held = 1;
+            dma_wait = 7;
+          }
+        }
+      }
+      0x60 => {
+        if COLOR == 1 { mode = v[7:5]; }
+        waits = v[3:0];
+      }
+      0xA0 => {
+        cartridge_on = cartridge_on | v[0];
+        rom_wide = v[2];
+        rom_slow = v[3];
+      }
+      0xB0 => { vectors = v & 0xF8; }
+      0xB1 => { serial_full = 1; }
+      0xB2 => { enabled = v; }
+      0xB3 => { serial = v[7:6]; }
+      0xB5 => { columns = v[6:4]; }
+      0xB6 => { requests = requests & ~v; }
+      0xB7 => { low_battery = v[4]; }
+      0xC0 | 0xCF => { bank_rom[7:0] = v; }
+      0xC1 | 0xD0 => { bank_ram[7:0] = v; }
+      0xD1 => { bank_ram[15:8] = v; }
+      0xC2 | 0xD2 => { bank_low[7:0] = v; }
+      0xD3 => { bank_low[15:8] = v; }
+      0xC3 | 0xD4 => { bank_high[7:0] = v; }
+      0xD5 => { bank_high[15:8] = v; }
+      0xCC => { pins_on = v; }
+      0xCD => { pins = v; }
+      0xCE => { flash_on = v[0]; }
+      _ => { }
+    }
+  }
+
+  // ----- the DMA -----
+
+  // A place of 16 lines whose transfers take 1 clock, the only kind that the DMA reads.
+  fn quick(area: u4) -> u1 { return area == 0 || (area != 1 && rom_wide == 1 && rom_slow == 0); }
+
+  proc move_word() {
+    if dma_wait != 1 {
+      dma_wait = dma_wait - 1;
+    } else {
+      dma_wait = 2;
+      if quick(dma_from[19:16]) == 1 { write(zext(dma_to, 20), read(dma_from, 1), 1); }
+      dma_from = dma_down == 1 ? dma_from - 2 : dma_from + 2;
+      dma_to = dma_down == 1 ? dma_to - 2 : dma_to + 2;
+      dma_length = dma_length - 2;
+      if dma_length == 0 { held = 0; }
+    }
+  }
+
+  // ----- the cartridge -----
+
+  fn told(back: u5) -> u8 { return rom[(rom_length - zext(back, 32))[23:0]]; }
+
+  proc find_cartridge() {
+    var top: u25 = (rom_length - 1)[24:0];
+    top = top | (top >> 1);
+    top = top | (top >> 2);
+    top = top | (top >> 4);
+    top = top | (top >> 8);
+    top = top | (top >> 16);
+    rom_mask = top[23:0];
+    rom_start = top + 1 - rom_length[24:0];
+    wired_wide = told(4)[2];
+    has_clock = told(3) == 1;
+    match told(5) {
+      1 | 2 => { sram_mask = 0x7FFF; }
+      3 => { sram_mask = 0x1FFFF; }
+      4 => { sram_mask = 0x3FFFF; }
+      5 => { sram_mask = 0x7FFFF; }
+      0x10 => { eeprom_words = 64; }
+      0x20 => { eeprom_words = 1024; }
+      0x50 => { eeprom_words = 512; }
+      _ => { }
+    }
+  }
+
+  proc run_serial() {
+    serial_ready = serial[1] & !serial_full;
+    if serial[1] == 1 {
+      if serial[0] == 0 && serial_part != 3 {
+        serial_part = serial_part + 1;
+      } else {
+        serial_part = 0;
+        if serial_full == 1 {
+          serial_bit = serial_bit == 8 ? 0 : serial_bit + 1;
+          if serial_bit == 0 { serial_full = 0; }
+        }
+      }
+    }
+  }
+
+  tick {
+    if found == 0 {
+      found = 1;
+      find_cartridge();
+    }
+    if held == 1 {
+      move_word();
+    } else if cpu.ends == 1 || cpu.code == 1 {
+      if cpu.store == 1 && cpu.io == 0 { write(cpu.addr, cpu.dout, cpu.wide); }
+      if port_writes == 1 {
+        write_port(port, cpu.dout[7:0]);
+        if cpu.wide == 1 { write_port(port + 1, cpu.dout[15:8]); }
+      }
+      if cpu.io == 1 ? port[7:6] == 3 && port_there == 1 : cpu.addr[19:16] != 0 && (rom_wide == 0 || cpu.addr[0] == 0) {
+        left = cpu.store == 1 ? cpu.dout[7:0] : cpu.din[7:0];
+      }
+    }
+    if found == 1 {
+      requests[0] = requests[0] | (serial_ready & enabled[0]);
+      if serial_clock == 0 {
+        // Keys are looked at now and then: a press asks for an interrupt.
+        let keys_now: u4 = pressed();
+        if (keys_now & ~keys_before) != 0 && enabled[1] == 1 { requests[1] = 1; }
+        keys_before = keys_now;
+      }
+      serial_clock = serial_clock == 79 ? 0 : serial_clock + 1;
+      if serial_clock == 0 { run_serial(); }
+    }
+  }
+}

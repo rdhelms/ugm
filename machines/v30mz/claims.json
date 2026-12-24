@@ -1,0 +1,52 @@
+{
+  "machine": "v30mz",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-ares",
+      "subject": "v30mz",
+      "statement": "On the WebAssembly tier (src/wasm.ts), for every one of the 256 opcodes but F1, in each of 96 cases of checks/v30mz-ares.ts, every byte that the processor moves in 120 clocks (code, data or ports) is the one that ares's V30MZ moves, at the same clock, in the same direction and at the same address, compared by the SHA-256 of all of an opcode's bytes. A case is the opcode with registers, flags, interrupt requests, prefixes and operands from a pseudo-random sequence, then instructions that push every register, in a memory of other instructions, parts of which have 8 data lines or take two clocks. Not compared, because UGM follows another source or C++ leaves the order of ares's accesses open: the flags after a division, after AAM and after opcode 82, and what follows an interrupt in a case of one of them; far calls and jumps whose operand is a register; and opcodes 69 and 6B with an operand in memory.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's V30MZ (ares/component/processor/v30mz), driven by test/v30mz-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/v30mz",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's V30MZ (ares/component/processor/v30mz) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/processor/v30mz"
+        }
+      },
+      "check": "v30mz-ares",
+      "expect": {
+        "unit": "opcode",
+        "total": 255,
+        "passing": 255
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "v30mz_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), v30mz_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that v30mz_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs v30mz_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "v30mz-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
