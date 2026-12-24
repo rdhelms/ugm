@@ -136,9 +136,10 @@ ${[0xa000, 0xb000].map((at) => `        ld a, (0x9001)\n        and 7\n        l
 `;
 // As much of the Turbo Cheap Squeak's: it keeps the four bits that come with each edge that it asked for, and gives back samples.
 const SQUEAK_BUS = `
-        .org $8000
+        .org $e000
 start:  LDS #$07fe
-        LDX #$0010
+        LDX #$0000
+        STX $07fa
         LDA #$ff
         STA $4000
         LDA #$f0
@@ -148,9 +149,10 @@ start:  LDS #$07fe
         LDA #$04
         STA $4003
         ANDCC #$ef
-wait:   INC $0001
+wait:   INC $07f8
         BRA wait
-order:  LDA $4000
+order:  LDX $07fa
+        LDA $4000
         STA ,X+
         LDA $4001
         STA ,X+
@@ -159,6 +161,7 @@ order:  LDA $4000
         STA $7ffd
         LDA $4001
         STA ,X+
+        STX $07fa
         RTI
         .org $fff8
         .word order, 0, 0, start
@@ -293,7 +296,7 @@ export const MCR: BoardCheck = {
   memory: (set) => {
     const { ram: [at] } = PLACES[cpuOf(set)];
     return [{ storage: 'ram', bytes: 1, cpu: ':maincpu', from: at, to: at + 0x7ef },
-      squeaks(set) ? { storage: 'speech.sound_ram', bytes: 1, cpu: ':tcs:cpu', from: 0x10, to: 0x7ef } : { storage: 'sound.sound_ram', bytes: 1, cpu: ':ssio:cpu', from: 0x8000, to: 0x83ef }];
+      squeaks(set) ? { storage: 'speech.sound_ram', bytes: 1, cpu: ':tcs:cpu', from: 0, to: 0x7ef } : { storage: 'sound.sound_ram', bytes: 1, cpu: ':ssio:cpu', from: 0x8000, to: 0x83ef }];
   },
   // MAME's samples of the AY-3-8910s are eight times as many as these, of which its recording takes the mean of each sixteen.
   sound: (_, right) => {
@@ -333,7 +336,7 @@ export const MCR: BoardCheck = {
     { pictures: '6167227817a9d5fc278374597d0cf57b1edefdeb77dfde4190645c4044547376', memory: '105129c44badf93c9c405fa28cf6be6f9747fce74eb04be73b71773ac0552502' },
     { pictures: '6167227817a9d5fc278374597d0cf57b1edefdeb77dfde4190645c4044547376', memory: 'cff506a6965451865b396dcc672347db552d57ce2bd030d2310ea5c2277cfd50' },
     { pictures: '6167227817a9d5fc278374597d0cf57b1edefdeb77dfde4190645c4044547376', memory: '9ddbe387061eb1039ec5be897d3a580363881813107edd6a14ea7092b583a329' },
-    { pictures: '6167227817a9d5fc278374597d0cf57b1edefdeb77dfde4190645c4044547376', memory: '1a3e0829be16c631109415542c18580d24ec29cb22bd8f3bd931c69cd5105cbd' },
+    { pictures: '6167227817a9d5fc278374597d0cf57b1edefdeb77dfde4190645c4044547376', memory: '832ddc9baeff612ef92b6a02dc76cfe16501de9e6cb390d79da3d0ca17d5bf57' },
     { pictures: 'defe5059e4a7b5c797a007fa8428d93cf7586359b5d78c6c9c1a4a8586ea7a2a', memory: '2a5b9ad88e1e3383247174bb2af46cb003de82930fc7983f610f567388b256dd', sound: 'd0952f5f7bc5e502a3208355232ca5c7f8874663acb4f435c02f0f2c016d8772' },
     { pictures: 'defe5059e4a7b5c797a007fa8428d93cf7586359b5d78c6c9c1a4a8586ea7a2a', memory: '2a5b9ad88e1e3383247174bb2af46cb003de82930fc7983f610f567388b256dd', sound: 'f96feb2c9a3cf5bcca23a953160951537411672c55fd2e6b4795508b8f6a9d52' },
   ],
