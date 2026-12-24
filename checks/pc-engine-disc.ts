@@ -18,8 +18,7 @@ const PICTURE = [0, 16];    // the first sector and how many
 const BELL = [16, 4];
 // How many bytes of the unit's RAM and of the sampled sound's memory they fill.
 export const FILLED = [PICTURE[1] * 2048, BELL[1] * 2048];
-const DATA = 150;           // sectors of track 1, filled with 0s: a track has at least 2 seconds
-const GAP = 150;
+const DATA = 20;            // sectors of track 1, and of track 2 (a disc that is pressed has longer tracks, and a gap between)
 const MUSIC = 150;
 
 // ----- the picture -----
@@ -106,7 +105,6 @@ export function discFiles(): Disc {
     INDEX 01 00:00:00
 FILE "music.bin" BINARY
   TRACK 02 AUDIO
-    PREGAP 00:0${GAP / 75}:00
     INDEX 01 00:00:00
 `;
   return { sheet, files: new Map([['data.bin', data], ['music.bin', music()]]) };

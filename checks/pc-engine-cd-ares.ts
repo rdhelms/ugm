@@ -180,8 +180,8 @@ export const ARES_GAVE: string[] = [
 // The runs of the whole console, each with the SHA-256 of what ares gives.
 export type Whole = { id: string; frames: number; buttons: number; from: number; ares: string };
 export const WHOLE: Whole[] = [
-  { id: 'UGM\'s disc is read, its music plays, and I rings the bell', frames: 90, buttons: 1, from: 80, ares: '520aae6929fa53bd622857d94e106e35051149fcfebfcc6ae31e11ce893dcd9b' },
-  { id: 'I and II ring the bell and pause the music', frames: 200, buttons: 3, from: 110, ares: 'e694ab4be72617827640fad2a3c622b15c32ee59203548cb286c2161a5a8210f' },
+  { id: 'UGM\'s disc is read, its music plays, and I rings the bell', frames: 90, buttons: 1, from: 80, ares: 'a4eaa73b990e5b3e9d8e74ddb540e740a63a7acc4e8b4050368aab3ae6ab5f5e' },
+  { id: 'I and II ring the bell and pause the music', frames: 200, buttons: 3, from: 110, ares: 'e3dae0f936636b185a6c51935f205cdb1c784bc956c945aaeeee848620cee14d' },
 ];
 
 export const oracleInput = (steps: Step[]): string => steps.map((s) => s.join(' ')).join('\n') + '\n';
