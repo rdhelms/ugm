@@ -1,0 +1,79 @@
+{
+  "machine": "pokemon-mini",
+  "made": {
+    "programs": {
+      "name": "UGM's programs for the Pokémon mini",
+      "about": "UGM's own programs in the place of the console's ROM: they start the cartridge, send it its interrupts and answer the calls that games make, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/pokemon-mini-rom.ts",
+      "export": "pokemonMiniPrograms"
+    },
+    "cartridge": {
+      "name": "UGM's test card for the Pokémon mini",
+      "about": "UGM's own cartridge, which tries the timers, the interrupts and the EEPROM, and shows objects over a map and a lamp for each button, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/pokemon-mini-test-card.ts",
+      "export": "pokemonMiniCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Pokémon mini with a cartridge whose ROM file you give (.min). The arrow keys are its direction buttons. The console's own programs are not Nintendo's but ones that UGM writes, so Nintendo's opening is not there.",
+      "roots": [
+        "pokemon_mini"
+      ],
+      "storages": {
+        "programs": {
+          "made": "programs"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.min)",
+          "known_by": [
+            {
+              "named": [
+                "*.min"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A cartridge with Nintendo's own programs",
+      "about": "The same, with the ROM of a Pokémon mini, which you give once for all your cartridges.",
+      "roots": [
+        "pokemon_mini"
+      ],
+      "storages": {
+        "programs": {
+          "given": "the console's own programs (its BIOS, a file of 4096 bytes)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.min)",
+          "known_by": [
+            {
+              "named": [
+                "*.min"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file: objects over a moved map, and a lamp for each button. A, B and C each play a tone.",
+      "roots": [
+        "pokemon_mini"
+      ],
+      "storages": {
+        "programs": {
+          "made": "programs"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

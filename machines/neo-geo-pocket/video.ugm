@@ -1,0 +1,244 @@
+// The display controller of the Neo Geo Pocket (K1GE, grays) and of the Neo Geo Pocket Color (K2GE): two planes of 32
+// by 32 characters that scroll, 64 sprites, a window outside which one colour shows, and 512 characters of 8 by 8 dots
+// of 2 bits.
+//
+// A line is 515 clocks, of which a tick has two: a dot in every third of the first 480, then the horizontal blank. A
+// picture is `last` + 1 lines (199 when the console starts), of which 152 show.
+//
+// Derived from ares's KGE (ISC; see about.json derivedFrom). The sprites of a line are put together at its start, all
+// 64 if need be. Not described: the mark "character over" that a chip sets when a program keeps it from its memory, and
+// the console's light.
+
+component kge(COLOR: u1 = 0) {
+  in addr: u14;            // from 8000 on
+  in value: u16;
+  in writes: u1;
+  in both: u1;             // the value's two bytes
+  in of_system: u1;        // the program that writes is the console's own
+  out low: u8;
+  out high: u8;
+  out shown: u1;           // the picture is whole
+
+  // Lines to the processor's chip, 0 while they ask: TI0 in the horizontal blank, INT4 in the vertical one.
+  reg line_blank: u1;
+  reg frame_blank: u1;
+
+  mem characters: u16[4096];  // a row each, its left dot in bits 15-14
+  mem maps: u16[2048];        // bits 8-0 the character, 12-9 its colours, 13 its shades, 14 upside down, 15 mirrored
+  mem things: u16[128];       // two for each sprite: as a map's, but 12-11 its depth and 10-9 whether it follows; place
+  mem codes: u4[64];          // the sprites' colours
+  mem shades: u3[24];         // of the sprites, plane 1 and plane 2: two sets of 4
+  mem colors: u12[256];
+  mem line: u9[256];          // the line's sprites: depth, colours, shades, dot
+  mem picture: u24[24320];
+
+  reg dot: u8;                // the next to give, of the line
+  reg clock: u10;             // of the line
+  reg y: u8;
+  reg last: u8 = 0xC6;
+  reg asks_line: u1 = 1;
+  reg asks_frame: u1 = 1;
+  reg in_frame_blank: u1;
+  reg second_in_front: u1;
+  mem window: u8[4];          // left, top, width, height
+  reg outside: u3;            // the colour outside it
+  reg negative: u1;
+  reg old_colors: u1;         // the Color shows a program for the older console
+  reg behind: u8;             // 8118
+  mem scroll: u8[6];          // the sprites', plane 1's and plane 2's: across, down
+  mem light: u8[2] = LIGHT;
+  const LIGHT: u8[2] = [0x07, 0x80];
+  reg ready: u1;
+
+  comb {
+    low = read(addr);
+    high = read(addr | 1);
+    shown = ready;
+  }
+
+  // ----- the processor's side -----
+
+  fn half(v: u16, second: u1) -> u8 { return second == 1 ? v[15:8] : v[7:0]; }
+
+  fn read(a: u14) -> u8 {
+    if a[13] == 1 { return half(characters[a[12:1]], a[0]); }
+    if a[12] == 1 { return half(maps[a[11:1]], a[0]); }
+    if a[11:8] == 8 { return half(things[a[7:1]], a[0]); }
+    if COLOR == 1 && a[11:6] == 0b110000 { return zext(codes[a[5:0]], 8); }
+    if COLOR == 1 && a[11:9] == 1 { return half(zext(colors[a[8:1]], 16), a[0]); }
+    if a[11:0] >= 0x100 && a[11:0] < 0x118 { return zext(shades[a[4:0]], 8); }
+    match a[11:0] {
+      0x000 => { return cat(asks_frame, asks_line, 6'd0); }
+      0x002 | 0x003 | 0x004 | 0x005 => { return window[a[1:0] + 2]; }
+      0x006 => { return last; }
+      0x008 => { return y >= 152 ? 0 : ((zext(dot, 10) * 3) >> 2)[7:0]; }
+      0x009 => { return y; }
+      0x010 => { return cat(1'b0, in_frame_blank, 6'd0); }
+      0x012 => { return cat(negative, 4'd0, outside); }
+      0x020 | 0x021 => { return scroll[zext(a[0], 3)]; }
+      0x030 => { return cat(second_in_front, 7'd0); }
+      0x032 | 0x033 | 0x034 | 0x035 => { return scroll[a[2:0]]; }
+      0x118 => { return COLOR == 1 ? behind : 0; }
+      0x400 => { return light[0]; }
+      0x402 => { return light[1]; }
+      0x7E2 => { return cat(old_colors, 7'd0); }
+      0x7FE => { return 0x3F; }
+      _ => { return 0; }
+    }
+  }
+
+  proc write(a: u14, v: u8) {
+    if a[13] == 1 {
+      if a[0] == 1 { characters[a[12:1]][15:8] = v; } else { characters[a[12:1]][7:0] = v; }
+    } else if a[12] == 1 {
+      if a[0] == 1 { maps[a[11:1]][15:8] = v; } else { maps[a[11:1]][7:0] = v; }
+    } else if a[11:8] == 8 {
+      if a[0] == 1 { things[a[7:1]][15:8] = v; } else { things[a[7:1]][7:0] = v; }
+    } else if a[11:8] == 12 {
+      codes[a[5:0]] = v[3:0];
+    } else if a[11:9] == 1 {
+      if a[0] == 1 { colors[a[8:1]][11:8] = v[3:0]; } else { colors[a[8:1]][7:0] = v; }
+    } else if a[11:0] >= 0x100 && a[11:0] < 0x118 {
+      if a[1:0] != 0 { shades[a[4:0]] = v[2:0]; }
+    } else {
+      match a[11:0] {
+        0x000 => {
+          asks_frame = v[7];
+          asks_line = v[6];
+        }
+        0x002 | 0x003 | 0x004 | 0x005 => { window[a[1:0] + 2] = v; }
+        0x006 => { last = v < 152 ? 152 : v; }
+        0x012 => {
+          negative = v[7];
+          outside = v[2:0];
+        }
+        0x020 | 0x021 => { scroll[zext(a[0], 3)] = v; }
+        0x030 => { second_in_front = v[7]; }
+        0x032 | 0x033 | 0x034 | 0x035 => { scroll[a[2:0]] = v; }
+        0x118 => { behind = v; }
+        0x400 => { light[0] = cat(v[7:3], light[0][2:0]); }
+        0x402 => { light[1] = v; }
+        0x7E0 => {
+          if v == 0x52 {
+            last = 0xC6;
+            asks_line = 1;
+            asks_frame = 1;
+            second_in_front = 0;
+          }
+        }
+        0x7E2 => { if COLOR == 1 && of_system == 1 { old_colors = v[7]; } }
+        _ => { }
+      }
+    }
+  }
+
+  // ----- the picture -----
+
+  fn dot_of(row: u16, x: u3) -> u2 { return (row >> cat(~x, 1'b0))[1:0]; }
+
+  proc gather_sprites() {
+    var left: u8 = 0;
+    var top: u8 = 0;
+    for k: u7 in 0..64 {
+      let kind: u16 = things[cat(k[5:0], 1'b0)];
+      let place: u16 = things[cat(k[5:0], 1'b1)];
+      left = place[7:0] + (kind[10] == 1 ? left : 0);
+      top = place[15:8] + (kind[9] == 1 ? top : 0);
+      let down: u8 = y - (top + scroll[1]);
+      if kind[12:11] != 0 && down < 8 {
+        let row: u16 = characters[cat(kind[8:0], kind[14] == 1 ? ~down[2:0] : down[2:0])];
+        if row != 0 {
+          for i: u4 in 0..8 {
+            let at: u8 = left + scroll[0] + zext(i, 8);
+            let d: u2 = dot_of(row, kind[15] == 1 ? ~i[2:0] : i[2:0]);
+            if d != 0 && at < 160 && line[at] == 0 { line[at] = cat(kind[12:11], codes[k[5:0]], kind[13], d); }
+          }
+        }
+      }
+    }
+  }
+
+  // Where the Color finds a dot's colour; the shade that the older console gives it is in `shades`.
+  fn color_at(set: u2, code: u4, shade: u1, d: u2) -> u8 {
+    let gray: u3 = shades[cat(set, shade, d)];
+    if COLOR == 0 { return zext(gray, 8); }
+    return old_colors == 1 ? 0xC0 + cat(2'd0, set, shade, gray) : cat(set, code, d);
+  }
+
+  const GRAYS: u8[8] = [255, 219, 182, 146, 109, 73, 36, 0];
+
+  proc give_dot() {
+    let sprite: u9 = line[dot];
+    line[dot] = 0;
+    let first_row: u8 = y + scroll[3];
+    let first_across: u8 = dot + scroll[2];
+    let first: u16 = maps[cat(1'b0, first_row[7:3], first_across[7:3])];
+    let first_dot: u2 = dot_of(characters[cat(first[8:0], first[14] == 1 ? ~first_row[2:0] : first_row[2:0])],
+      first[15] == 1 ? ~first_across[2:0] : first_across[2:0]);
+    let second_row: u8 = y + scroll[5];
+    let second_across: u8 = dot + scroll[4];
+    let second: u16 = maps[cat(1'b1, second_row[7:3], second_across[7:3])];
+    let second_dot: u2 = dot_of(characters[cat(second[8:0], second[14] == 1 ? ~second_row[2:0] : second_row[2:0])],
+      second[15] == 1 ? ~second_across[2:0] : second_across[2:0]);
+    let front_shows: u1 = (second_in_front == 1 ? second_dot : first_dot) != 0;
+    let back_shows: u1 = (second_in_front == 1 ? first_dot : second_dot) != 0;
+
+    var color: u8 = zext(behind[2:0], 8) + (COLOR == 1 ? 0xF0 : 0);
+    var none: u1 = behind[6];
+    let in_window: u1 = dot >= window[0] && y >= window[1] && zext(dot, 9) < zext(window[0], 9) + zext(window[2], 9)
+      && zext(y, 9) < zext(window[1], 9) + zext(window[3], 9);
+    if in_window == 0 {
+      color = zext(outside, 8) + (COLOR == 1 ? 0xF8 : 0);
+      none = 0;
+    } else if sprite != 0 && (sprite[8:7] == 3 || (front_shows == 0 && (sprite[8:7] == 2 || back_shows == 0))) {
+      color = color_at(0, sprite[6:3], sprite[2], sprite[1:0]);
+      none = 0;
+    } else if first_dot != 0 && (second_in_front == 0 || second_dot == 0) {
+      color = color_at(1, first[12:9], first[13], first_dot);
+      none = 0;
+    } else if second_dot != 0 {
+      color = color_at(2, second[12:9], second[13], second_dot);
+      none = 0;
+    }
+    let at: u15 = (zext(y, 15) * 160 + zext(dot, 15));
+    if COLOR == 1 {
+      let c: u12 = none == 1 ? 0 : colors[color];
+      picture[at] = cat(c[3:0], c[3:0], c[7:4], c[7:4], c[11:8], c[11:8]);
+    } else {
+      let gray: u8 = GRAYS[(none == 1 ? 0 : color[2:0]) ^ (negative == 1 ? 7 : 0)];
+      picture[at] = cat(gray, gray, gray);
+    }
+    dot = dot + 1;
+  }
+
+  tick {
+    if writes == 1 {
+      write(addr, value[7:0]);
+      if both == 1 { write(addr | 1, value[15:8]); }
+    }
+
+    ready = 0;
+    let ends: u1 = clock >= 514;                    // the line, in this tick
+    let after: u10 = clock + 2 - (ends == 1 ? 515 : 0);
+    if ends == 1 {
+      dot = 0;
+      line_blank = 1;
+      y = y + 1;
+      if y == 152 {
+        in_frame_blank = 1;
+        frame_blank = !asks_frame;
+        ready = 1;
+      }
+      if y == last { line_blank = !asks_line; }
+      if y > last {
+        y = 0;
+        in_frame_blank = 0;
+        frame_blank = 1;
+      }
+      if y < 152 { gather_sprites(); }
+    }
+    if y < 152 && dot < 160 && zext(dot, 10) * 3 < after { give_dot(); }
+    if y < 151 && clock <= 480 && after > 480 { line_blank = !asks_line; }
+    clock = after;
+  }
+}

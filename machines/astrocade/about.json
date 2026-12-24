@@ -1,0 +1,78 @@
+{
+  "machine": "astrocade",
+  "name": "Bally Astrocade",
+  "summary": "Bally’s home console of 1978, first called the Bally Professional Arcade, with 24 keys and up to four hand controllers. It needs its start-up ROM and a game cartridge, which you supply.",
+  "games": [],
+  "parts": {
+    "astrocade": {
+      "name": "Bally Astrocade",
+      "about": "The processor, the picture and sound chips, the keys, the hand controllers, the start-up ROM and the cartridge slot.",
+      "members": {
+        "cpu": "Processor",
+        "picture": "Picture chips",
+        "sound": "Sound chip",
+        "startup": "Start-up ROM",
+        "rom": "Cartridge"
+      }
+    },
+    "bally_picture": {
+      "name": "Picture chips",
+      "about": "They show the picture’s memory, write to it in many ways, and interrupt the processor at a line.",
+      "members": {
+        "ram": "Picture memory",
+        "screen": "Picture",
+        "colours": "Colours"
+      }
+    },
+    "bally_sound": {
+      "name": "Sound chip",
+      "about": "Three tones and a noise, all counted from one oscillator.",
+      "members": {
+        "held": "Registers",
+        "count": "Tones"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's astrohome.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/astrohome.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Mike Coates, Frank Palazzolo, Aaron Giles, Dirk Best",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's astrocde_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/astrocde_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Mike Coates, Frank Palazzolo, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's sound/astrocde.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/astrocde.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles,Frank Palazzolo",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's bus/astrocde/rom.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/astrocde/rom.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's bus/astrocde/joy.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/astrocde/joy.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ryan Holtz",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

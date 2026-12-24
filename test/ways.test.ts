@@ -19,12 +19,24 @@ import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
 import { testCard as jaguarCard } from '../checks/jaguar-test-card.ts';
 import { testCard as sega32xCard } from '../checks/sega-32x-test-card.ts';
 import { testCard as pcEngineCard } from '../checks/pc-engine-ares.ts';
+import { lynxCard } from '../checks/lynx-test-card.ts';
+import { neoGeoPocketCard, neoGeoPocketColorCard } from '../checks/neo-geo-pocket-test-card.ts';
 import { testCard as wonderswanCard, testCardColor as wonderswanColorCard } from '../checks/wonderswan-ares.ts';
 import { build, RUNS, testCard as snesCard } from '../checks/snes-ares.ts';
 import { rasterDisk as atariStDisk } from '../checks/atari-st-raster.ts';
 import { testDisk as amigaDisk } from '../checks/amiga-test-disk.ts';
 import { testDisk as c64Disk } from '../checks/c1541-load.ts';
 import { testCardFile as neoGeoCard } from '../checks/neo-geo-test-card.ts';
+import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
+import { intellivisionCartridge } from '../checks/intellivision-test-card.ts';
+import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
+import { pokemonMiniCartridge } from '../checks/pokemon-mini-test-card.ts';
+import { supervisionCartridge } from '../checks/supervision-test-card.ts';
+import { vc4000Cartridge } from '../checks/vc4000-test-card.ts';
+import { studio2Cartridge } from '../checks/studio2-test-card.ts';
+import { adventureVisionCartridge } from '../checks/adventure-vision-test-card.ts';
+import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
+import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
 import { atari2600Program } from './consoles.ts';
 import { blankDisk } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
@@ -75,6 +87,10 @@ describe('the machine for a file', () => {
       ['card.pce', pcEngineCard(), 'pc-engine'],
       ['card.ws', wonderswanCard(), 'wonderswan'],
       ['card.wsc', wonderswanColorCard(), 'wonderswan'],
+      ['card.ngp', neoGeoPocketCard(), 'neo-geo-pocket'],
+      ['card.ngc', neoGeoPocketColorCard(), 'neo-geo-pocket'],
+      ['card.o', lynxCard(), 'lynx'],
+      ['game.lnx', filled(131136, { 0: ascii('LYNX') }), 'lynx'],
       ['game.vec', filled(8192), 'vectrex'],
       ['game.bin', filled(8192, { 0: [0x67, 0x20, 0x47, 0x43, 0x45] }), 'vectrex'],
       ['card.neo', neoGeoCard(), 'neo-geo'],
@@ -82,10 +98,25 @@ describe('the machine for a file', () => {
       ['disk.adf', amigaDisk(), 'amiga500'],
       ['disk.st', atariStDisk(), 'atari-st'],
       ['disk.d64', c64Disk(), 'c64'],
+      ['card.a78', atari7800TestCard(), 'atari7800'],
+      ['card.rom', intellivisionCartridge(), 'intellivision'],
+      ['card.duck', megaDuckCartridge(), 'mega-duck'],
+      ['card.bin', supervisionCartridge(), 'supervision'],
+      ['card.bin', vc4000Cartridge(), 'vc4000'],
+      ['card.st2', studio2Cartridge(), 'studio2'],
+      ['card.bin', adventureVisionCartridge(), 'adventure-vision'],
+      ['card.min', pokemonMiniCartridge(), 'pokemon-mini'],
+      ['card.bin', myVisionCartridge(), 'my-vision'],
+      ['card.bin', filled(8192, { 0x100: [0xdb, 0xfd, 0xdb, 0xfd] }), 'pv-1000'],
+      ['game.int', filled(8192), 'intellivision'],
+      ['game.bin', filled(4096, { 2048: [0x84, 0x10, 0, 0, 0, 0, 0, 0, 0x04, 0x20] }), 'odyssey2'],
+      ['card.vb', virtualBoyCard(), 'virtual-boy'],
       ['game.a26', atari2600Program(), 'atari2600'],
       ['program.exe', psxExe(new Uint8Array(64), 0x80010000), 'playstation'],
       ['game.gg', filled(32768, { 0x7ff0: ascii('TMR SEGA') }), 'game-gear'],
       ['game.sg', filled(8192), 'sg1000'],
+      ['game.bin', filled(4096, { 0: [0x55, 0x18, 0x02] }), 'astrocade'],
+      ['game.bin', filled(18432, { 0x100: [0x8d, 0x01, 0x30, 0x8d, 0x00, 0x30] }), 'creativision'],
       ['game.col', filled(8192), 'colecovision'],
       ['game.rom', filled(8192, { 0: [0xaa, 0x55] }), 'colecovision'],
       ['game.mx1', filled(8192, { 0: ascii('AB') }), 'msx'],

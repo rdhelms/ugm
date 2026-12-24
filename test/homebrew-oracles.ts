@@ -15,6 +15,7 @@ import { aresFolder, aresOracle, type AresConsole } from './ares.ts';
 import { root } from './load.ts';
 import { NES } from './nes-ares.ts';
 import { ntscColor } from './nes-palette.ts';
+import { sourcesAt } from './repository.ts';
 
 const execFile = promisify(execFileCallback);
 const has = (tool: string) => spawnSync(tool, ['--version']).status === 0;
@@ -39,16 +40,7 @@ function sameboyOracle(): string | null {
   const driver = join(root, 'test', 'homebrew-sameboy-oracle.c');
   const exe = join(folder, `oracle-${sha256(readFileSync(driver)).slice(0, 16)}`);
   if (existsSync(exe)) return exe;
-  const src = join(folder, 'src');
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: src, stdio: 'pipe', encoding: 'utf8' });
-  rmSync(src, { recursive: true, force: true });
-  mkdirSync(src, { recursive: true });
-  git('init', '-q');
-  git('remote', 'add', 'origin', 'https://github.com/LIJI32/SameBoy.git');
-  git('sparse-checkout', 'set', '--cone', 'Core');
-  git('fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', SAMEBOY_REVISION);
-  git('checkout', '-q', 'FETCH_HEAD');
-  assert.equal(git('rev-parse', 'HEAD').trim(), SAMEBOY_REVISION, "SameBoy's sources are at the revision the check was written for");
+  const src = sourcesAt('https://github.com/LIJI32/SameBoy.git', SAMEBOY_REVISION, ['Core'], join(folder, 'src'));
   const without = ['TIMEKEEPING', 'REWIND', 'DEBUGGER', 'CHEATS', 'CHEAT_SEARCH'].map((d) => `-DGB_DISABLE_${d}`);
   execFileSync('cc', ['-O2', '-w', '-std=gnu11', '-D_GNU_SOURCE', '-DGB_INTERNAL', '-DGB_VERSION="0"', '-DGB_COPYRIGHT_YEAR="0"', ...without, `-I${src}`, '-o', exe, driver, ...UNITS.map((u) => join(src, 'Core', `${u}.c`)), '-lm']);
   return exe;

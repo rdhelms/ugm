@@ -1,0 +1,52 @@
+{
+  "machine": "maria",
+  "original": false,
+  "claims": [
+    {
+      "id": "lines-match-mame",
+      "subject": "atari_maria",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of 15 units of checks/maria-mame.ts (MARIA's six modes, both write modes in one list, the Kangaroo mode, characters one and two bytes wide, holes, lists longer than a line, no colour burst, the reads turned off and on, and registers changed in the picture), in each of 16 cases, the 242 lines of a field in which MARIA reads have the colours of all 320 dots, the time that MARIA holds the processor, in cycles of the processor, and the interrupts that MAME's MARIA gives, compared by the SHA-256 of all of a unit's bytes. A case is a memory with display lists, and writes to the registers, from a pseudo-random sequence. Not compared: characters whose graphics are in a hole, whose number MAME reads in no time.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's MARIA (src/mame/atari/maria.cpp), driven by test/maria-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/maria.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's MARIA (src/mame/atari/maria.cpp) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/maria.cpp"
+        }
+      },
+      "check": "maria-mame",
+      "expect": {
+        "unit": "group of cases",
+        "total": 15,
+        "passing": 15
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "maria_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), maria_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that maria_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs maria_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "maria-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

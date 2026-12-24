@@ -1,0 +1,78 @@
+{
+  "machine": "neo-geo-pocket",
+  "name": "Neo Geo Pocket and Neo Geo Pocket Color",
+  "summary": "SNK's handheld consoles of 1998 and 1999. UGM describes both with a cartridge: the TLCS-900/H with the timers, the clock and the ports of its chip, the display controller, the Z80 and the sound generator, and cartridges of one or two flash memories, which also keep the games' saves. The cable between two consoles is not described yet.",
+  "parts": {
+    "neo_geo_pocket": {
+      "name": "Neo Geo Pocket",
+      "about": "The console with its keys and power switch, its display and headphones, and the cartridge; the Neo Geo Pocket Color, where its parameter COLOR is 1.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "neo_geo_pocket_board": {
+      "name": "Board",
+      "about": "The two processors, the display controller, the sound generator, the memories and the cartridge, each at its place in the processors' addresses.",
+      "members": {
+        "cpu": "TLCS-900/H",
+        "controls": "Bus and interrupt controls",
+        "timers": "Timers and ports",
+        "clock_chip": "Clock",
+        "video": "Display controller",
+        "sound": "Sound generator",
+        "second": "Z80",
+        "chip_0": "The cartridge's first flash memory",
+        "chip_1": "The cartridge's second flash memory",
+        "ram": "RAM",
+        "sound_ram": "The Z80's RAM",
+        "rom": "Cartridge",
+        "bios": "The console's programs"
+      }
+    },
+    "ngp_controls": {
+      "name": "Bus and interrupt controls",
+      "about": "The registers that place the cartridge in the processor's addresses, give each interrupt its level, and start the micro DMA."
+    },
+    "ngp_timers": {
+      "name": "Timers and ports",
+      "about": "Four timers of 8 bits and two of 16, the watchdog, the converter that measures the battery, and the console's keys, switch and lines to the Z80."
+    },
+    "ngp_clock": {
+      "name": "Clock",
+      "about": "Tells the date and the time."
+    },
+    "kge": {
+      "name": "Display controller",
+      "about": "Draws two planes of characters and 64 sprites in a window, in 8 shades or in 4096 colours.",
+      "members": {
+        "picture": "The picture"
+      }
+    },
+    "t6w28": {
+      "name": "Sound generator",
+      "about": "Three tones and a noise, each with a level for the left and one for the right, or two bytes that a program gives as the sound."
+    },
+    "ngp_flash": {
+      "name": "Flash memory",
+      "about": "Holds the game and, in blocks that the game erases and writes, its saves."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's Neo Geo Pocket",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ngp",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "ares's T6W28 sound generator",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/component/audio/t6w28",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

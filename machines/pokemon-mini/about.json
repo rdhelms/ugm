@@ -1,0 +1,52 @@
+{
+  "machine": "pokemon-mini",
+  "name": "Pokémon mini",
+  "summary": "Nintendo’s smallest handheld console with cartridges, of 2001: a display of 96 by 64 dots, each on or off, a speaker, seven buttons, and a sensor that feels when it is shaken. It needs a game cartridge that you supply, and no other file.",
+  "games": [],
+  "parts": {
+    "pokemon_mini": {
+      "name": "Pokémon mini",
+      "about": "The console with its buttons, its speaker and a cartridge.",
+      "members": {
+        "board": "Pokémon mini board"
+      }
+    },
+    "pokemini_board": {
+      "name": "Pokémon mini board",
+      "about": "Joins the processor with 4 KiB of memory, the interrupts, the clocks and the renderer, which draws a map of tiles and 24 objects and copies the picture into the display.",
+      "members": {
+        "cpu": "S1C88 processor",
+        "lcd": "Pokémon mini display",
+        "timer1": "Timer 1",
+        "timer2": "Timer 2",
+        "timer3": "Timer 3, which sounds the speaker",
+        "eeprom": "Serial EEPROM for the saves",
+        "programs": "The console's own programs",
+        "ram": "Memory",
+        "rom": "Cartridge ROM"
+      }
+    },
+    "pokemini_lcd": {
+      "name": "Pokémon mini display",
+      "about": "The liquid crystal display with its driver, which keeps the picture and takes commands.",
+      "members": {
+        "dots": "The driver's memory",
+        "picture": "The picture"
+      }
+    },
+    "pokemini_timer": {
+      "name": "Pokémon mini timer",
+      "about": "Counts down 16 bits, or twice 8 bits, and tells when it ends and when it passes its pivot."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's pokemini.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nintendo/pokemini.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

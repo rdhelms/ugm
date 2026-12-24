@@ -1,0 +1,70 @@
+{
+  "machine": "atari7800",
+  "made": {
+    "card": {
+      "name": "UGM's test card for the Atari 7800",
+      "about": "UGM's own cartridge, which shows its title, objects in each of the console's picture modes, and a lamp for each direction, button and switch held, and holds a tone, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/atari7800-test-card.ts",
+      "export": "atari7800TestCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Atari 7800 with a cartridge whose file you give (.a78, whose header says what the cartridge has and whether it is for NTSC or PAL). It needs no other file.",
+      "roots": [
+        "atari7800"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's file (.a78)",
+          "known_by": [
+            {
+              "named": [
+                "*.a78"
+              ]
+            },
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "at": {
+                "offset": 1,
+                "hex": [
+                  "415441524937383030"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "root_by": [
+        {
+          "root": "atari7800(TV = 1)",
+          "at": {
+            "offset": 57,
+            "hex": [
+              "01"
+            ]
+          }
+        },
+        {
+          "root": "atari7800"
+        }
+      ]
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file: a title, objects in each of the console's six picture modes, squares from each bank of its ROM, and a lamp for each direction, button and switch that you hold, with a steady tone. Hold Select for the tone of the cartridge's own sound chip.",
+      "roots": [
+        "atari7800"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "card"
+        }
+      }
+    }
+  ]
+}

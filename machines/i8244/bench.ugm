@@ -1,0 +1,40 @@
+// The chip with a memory for its picture, for checks of the chip alone: i8244_bench has the 8244, and i8245_bench the
+// 8245. The access that the inputs ask for is made in each tick.
+
+component i8244_bench {
+  in address: u8;
+  in din: u8;
+  in read: u1;
+  in write: u1;
+  mem characters: u8[512];
+  mem picture: u4[88938];
+  inst chip: i8244(PAL = 0, characters = characters);
+
+  comb {
+    chip.address = address;
+    chip.din = din;
+    chip.read = read;
+    chip.write = write;
+  }
+
+  tick { if chip.shown { picture[zext(chip.y, 17) * 366 + zext(chip.x, 17)] = chip.colour; } }
+}
+
+component i8245_bench {
+  in address: u8;
+  in din: u8;
+  in read: u1;
+  in write: u1;
+  mem characters: u8[512];
+  mem picture: u4[88938];
+  inst chip: i8244(PAL = 1, characters = characters);
+
+  comb {
+    chip.address = address;
+    chip.din = din;
+    chip.read = read;
+    chip.write = write;
+  }
+
+  tick { if chip.shown { picture[zext(chip.y, 17) * 366 + zext(chip.x, 17)] = chip.colour; } }
+}

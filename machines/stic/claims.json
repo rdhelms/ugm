@@ -1,0 +1,52 @@
+{
+  "machine": "stic",
+  "original": false,
+  "claims": [
+    {
+      "id": "frames-match-mame",
+      "subject": "stic",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 12 units of checks/stic-mame.ts (cards with a background of their own and on the colour stack, coloured squares, objects over and under the cards, of every size, mirrored, close together and hidden, the delays, a covered row and column, and a frame without cards), in each of 12 cases, the frame has the colours of all 189 by 240 dots, and the objects have touched what they do, in MAME's STIC, compared by the SHA-256 of all of a unit's bytes. A case is a screen of cards, a graphics memory and registers from a pseudo-random sequence. Not compared: objects that go below the last card or beyond the picture's right side; the ROM's patterns from 64 on for objects while each card has a background of its own; and objects two patterns high whose first pattern is an odd one.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's STIC (src/mame/mattel/stic.cpp), driven by test/stic-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/mattel/stic.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's STIC (src/mame/mattel/stic.cpp) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/mattel/stic.cpp"
+        }
+      },
+      "check": "stic-mame",
+      "expect": {
+        "unit": "group of cases",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "stic_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), stic_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that stic_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs stic_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "stic-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

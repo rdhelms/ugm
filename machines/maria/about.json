@@ -1,0 +1,37 @@
+{
+  "machine": "maria",
+  "name": "Atari MARIA",
+  "summary": "The picture chip of the Atari 7800, which stops the processor in each line, reads the objects of the next one from memory by lists that the program keeps there, and also makes the processor’s clock.",
+  "partOf": [
+    "Atari 7800"
+  ],
+  "parts": {
+    "atari_maria": {
+      "name": "MARIA",
+      "about": "The processor’s clock, the reads of the lists and graphics, the two line buffers, the palettes and the registers.",
+      "members": {
+        "cells": "The two line buffers",
+        "palette": "The colours"
+      }
+    },
+    "maria_bench": {
+      "name": "MARIA test bench",
+      "about": "MARIA with 64 KiB of memory and no processor, for running its tests.",
+      "members": {
+        "maria": "MARIA",
+        "ram": "Memory",
+        "picture": "The picture"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's MARIA (maria.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/maria.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Dan Boris, Fabio Priuli, Mike Saarna, Robert Tuccitto",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -9,10 +9,11 @@ import { processorOracle, type Processor } from './mame-processor.ts';
 
 const TOM: Processor = {
   name: 'jaguar-tom',
+  under: 'src/mame',
   files: [
-    ['mame/atari/jagblit.h', 'dd2a0bf6addaf93d6861c2e0ae313c88135e9b1f5b851085d69fed42d6a191a8'],
-    ['mame/atari/jagblit.ipp', '7ad0b51d748506ed2cd5e1ea74cad2911223e32d9367e66e51dd520e6c6e48cc'],
-    ['mame/atari/jagobj.ipp', '46b2e00d6315282f02c21dd0d359d2fc872aeb9e6411364216a33bc5fe4b69c4'],
+    ['atari/jagblit.h', 'dd2a0bf6addaf93d6861c2e0ae313c88135e9b1f5b851085d69fed42d6a191a8'],
+    ['atari/jagblit.ipp', '7ad0b51d748506ed2cd5e1ea74cad2911223e32d9367e66e51dd520e6c6e48cc'],
+    ['atari/jagobj.ipp', '46b2e00d6315282f02c21dd0d359d2fc872aeb9e6411364216a33bc5fe4b69c4'],
   ],
 };
 

@@ -1,0 +1,52 @@
+{
+  "machine": "pokemon-mini",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "pokemon_mini",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/pokemon-mini-test-card.ts, the made medium of the setup \"UGM's test card\"), a cartridge run from power-on with UGM's own programs in the console's ROM, shows and sounds what its tables give, and two chips alone do what that file's own accounts of them say, in 23 parts: every dot of the picture (the title; the card's own report that its trials of two timers against the clock of 256 Hz, of two interrupts with different levels, of the EEPROM and of the calls to the console's programs succeed; six objects, turned over, inverted and cut off, over a map moved by 5 and 11 dots; and the lamps); each of the seven buttons, Power and a shake, held alone, lights its own lamp and no other, and A, B and C each sound a tone that repeats after the number of samples and spans the range that its registers give; a timer alone agrees in every tick of 120000 with an account of it, for pseudo-random settings; and the display alone shows the 96 by 64 dots that nine series of commands ask for. Not judged: the time that drawing takes, the colours, the loudness of the volumes, and the state at power-on, none of which has been compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Pokémon mini",
+        "url": "checks/pokemon-mini-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the description of the console by its programmers (pm-dev-docs: the pages on its registers, timers, renderer, display, interrupts and cartridges), and Epson's S1C88 Core CPU Manual for the instructions of the cartridge",
+          "url": "https://github.com/pokemon-mini/pm-dev-docs/wiki"
+        }
+      },
+      "check": "pokemon-mini-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 23,
+        "passing": 23
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "pokemon_mini",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), pokemon-mini runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that pokemon-mini uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs pokemon-mini).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "pokemon-mini-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

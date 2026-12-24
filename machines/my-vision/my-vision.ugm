@@ -1,0 +1,74 @@
+// The My Vision, Nichibutsu's console of 1983 for board and card games: a Z80 (machines/z80), a TMS9918A video display
+// processor (machines/tms9918) and an AY-3-8910 sound generator (machines/ay38910), 2 KiB of RAM, a cartridge, and a
+// row of 14 numbered keys with five lettered ones on the console itself. It has no start-up program: the cartridge runs
+// from power-on.
+//
+// Derived from MAME's myvision.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. MAME says that the
+// clock's crystal, the kinds of the video and sound chips and the size of the video memory were not verified on a
+// console.
+//
+// - Memory: 0x0000-0x5FFF the cartridge; 0xA000-0xA7FF the RAM; 0xE000 the VDP's data port and 0xE002 its control
+//   port. Every other read gives 0xFF, and every other write changes nothing.
+// - Ports, by A7..A0: a write to 0x00 chooses the sound generator's register, a write to 0x01 writes it, and a read
+//   of 0x02 reads it.
+// - Keys: bits 7..4 of the sound generator's port B choose columns of keys, those whose bit is 0, and port A gives the
+//   keys of those columns, 0 for one that is held; its bits 2..0 read 1.
+// - Interrupts: the VDP's interrupt output drives INT; NMI is not driven.
+
+component my_vision {
+  in keys: u19;       // 1: held. Bits 0..4 B (up), C (down), A (left), D (right) and E; 5..18 the keys 1 to 14
+
+  inst cpu: z80;
+  inst vdp: tms9918;
+  inst psg: ay38910;
+  mem rom: u8[24576];
+  mem ram: u8[2048];
+  reg rom_length: u32;
+
+  reg half: u1;       // the sound generator's clock: every other tick
+
+  host clock main(ticks = 3579545);
+  host video screen(memory = vdp.screen, width = 256, height = 192, frame = vdp.frame, pixel_shape = [8, 7]);
+  host audio sound(samples = 3579545, seconds = 16, strobe = psg.strobe, channels = [psg.level]);
+  host media cartridge(memory = rom, length = rom_length);
+  host pad player(input = keys, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+    labels = ["E", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14"]);
+
+  // Port A's bits 7..3 for each column: its keys 1, 5, 9, C, 13; 4, 8, 12, none, B; 2, 6, 10, D, 14; 3, 7, 11, E, A.
+  fn held(columns: u4) -> u5 {
+    let key: u14 = keys[18:5];
+    return (columns[3] == 0 ? cat(key[0], key[4], key[8], keys[1], key[12]) : 5'd0)
+      | (columns[2] == 0 ? cat(key[3], key[7], key[11], 1'b0, keys[0]) : 5'd0)
+      | (columns[1] == 0 ? cat(key[1], key[5], key[9], keys[3], key[13]) : 5'd0)
+      | (columns[0] == 0 ? cat(key[2], key[6], key[10], keys[4], keys[2]) : 5'd0);
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
+    let video: u1 = cpu.mreq == 1 && (a == 0xE000 || a == 0xE002);
+    vdp.hold = 0;
+    vdp.mode = a[1];
+    vdp.rd = video && cpu.rd;
+    vdp.wr = video && cpu.wr;
+    vdp.din = cpu.data;
+    vdp.th = 0;
+    psg.clock = half;
+    psg.latch = io && cpu.wr && a[7:0] == 0;
+    psg.wr = io && cpu.wr && a[7:0] == 1;
+    psg.din = cpu.data;
+    psg.pa_in = cat(~held(psg.pb_oe == 1 ? psg.pb[7:4] : 4'hF), 3'b111);
+    psg.pb_in = 0xFF;
+    cpu.int = vdp.int;
+    cpu.nmi = 0;
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    let memory: u8 = zext(a, 32) < rom_length && a < 0x6000 ? rom[a[14:0]] : a[15:11] == 5'h14 ? ram[a[10:0]] : vdp.rd == 1 ? vdp.dout : 8'hFF;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 0 && a[7:0] == 2 ? psg.dout : 8'hFF) : memory;
+  }
+
+  tick {
+    half = !half;
+    if cpu.mreq == 1 && cpu.wr == 1 && cpu.addr[15:11] == 5'h14 { ram[cpu.addr[10:0]] = cpu.data; }
+  }
+}

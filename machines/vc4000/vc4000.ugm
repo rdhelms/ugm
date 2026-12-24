@@ -1,0 +1,197 @@
+// The Interton VC 4000 (1978): a 2650 (machines/s2650) and a 2636 (machines/s2636), whose spare registers are all of the
+// console's memory; a circuit that makes noises; two controllers, each with a stick and 12 keys; and the cartridge. Many
+// consoles are the same but for the shape of their cartridges, among them the Acetronic MPU-1000, the Radofin 1292, the
+// Voltmace Database and the Fountain 1392.
+//
+// One tick is a pixel, of which a cycle of the processor has 12. A line has 227 of them and a picture 312 lines.
+//
+// Addresses, of which the console has 13 lines:
+// - 0000-0FFF the cartridge. 1000-1FFF too, but for 1E00-1FFF and 1600-17FF, which are the same: the console's own.
+//   Cartridges of 4 KiB may have 1 KiB of memory from 1000 on, and those of 6 KiB from 1800 on.
+// - 1E80-1EFF: a write sets the latch of the noises: bits 1 and 0 how loud, bit 2 the 2636's sound, bit 3 a noise, bit 4
+//   an explosion, bit 5 the bars and the rest of the picture in the objects' way of colours. A read gives the keys.
+// - 1F00-1FFF the 2636.
+//
+// The processor's Sense is the time between two pictures; its Flag chooses which way of the two sticks the 2636 measures.
+//
+// Sources: the two books named in machines/s2636/s2636.ugm; MAME's cartridges for this console (BSD-3-Clause; see
+// about.json derivedFrom). They do not say, and it is assumed here: which bit of the latch is the noise and which the
+// loudness, the order of the four loudnesses, how both noises sound, that bit 5 also makes the colours bright, and how
+// bright the dark colours are. Not described: the hobby module, whose memory takes a program from a cassette.
+component vc4000 {
+  in left_keys: u16;    // 1: held. The stick up, down, left, right; 1, 4, 7, Clear; 2, 5, 8, 0; 3, 6, 9, Enter
+  in right_keys: u16;
+  in left_across: u8;   // sticks, 128 at rest, to the right and down
+  in left_down: u8;
+  in right_across: u8;
+  in right_down: u8;
+  in console_keys: u3;  // Start, Select, Reset
+
+  inst cpu: s2650;
+  inst video: s2636;
+
+  mem rom: u8[6144];
+  reg rom_length: u13;
+  mem ram: u8[1024];
+  mem picture: u24[49496];
+
+  reg phase: u4;
+  reg across: u8;       // from the beginning of HRST, which has 43 pixels
+  reg down: u9;         // from the beginning of VRST, which has 43 lines
+  reg at: u16;
+  reg done: u1;
+  reg starting: u1 = 1;
+  reg latch: u6;
+  mem sticks: u8[4];    // where the hands have them: left across and down, right across and down
+
+  reg shift: u17 = 1;
+  reg blast: u16;       // how loud the explosion still is, in 256ths
+  reg out_sound: u16;
+  reg part: u6;
+  reg ready: u1;
+
+  wire a: u13;
+  wire own: u1;         // the console answers, not the cartridge
+  wire cycle: u1;
+  wire uses: u1;
+  wire between_lines: u1;
+  wire between_pictures: u1;
+  wire shown: u1;
+  wire strobe: u1;
+  wire sound: u16;
+
+  // The crystal of 8.867238 MHz, divided by 2.5.
+  host clock main(ticks = 17734476, seconds = 5);
+  // Pixels of 3.5469 MHz against the 7.375 MHz of square ones in a picture of half the lines.
+  host video display(memory = picture, width = 184, height = 269, frame = shown, pixel_shape = [52, 25]);
+  host audio speaker(samples = 17734476, seconds = 320, strobe = strobe, channels = [sound]);
+  host media cartridge(memory = rom, length = rom_length);
+  host pad left(input = left_keys, up = 0, down = 1, left = 2, right = 3, buttons = [15, 4, 8, 12, 5, 9, 13, 6, 10, 14, 7, 11],
+    labels = ["Enter", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Clear", "0"], sticks = [left_across, left_down]);
+  host pad right(input = right_keys, up = 0, down = 1, left = 2, right = 3, buttons = [15, 4, 8, 12, 5, 9, 13, 6, 10, 14, 7, 11],
+    labels = ["Enter", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Clear", "0"], sticks = [right_across, right_down]);
+  host pad console(input = console_keys, buttons = [0, 1, 2], labels = ["Start", "Select", "Reset"]);
+
+  fn from_cartridge() -> u8 {
+    if a[12] == 0 { return zext(a, 13) < rom_length ? rom[a] : 0xFF; }
+    if rom_length > 4096 {
+      let place: u13 = cat(3'd4, a[9:0]) | cat(2'd0, a[10], 10'd0);
+      if a[11] == 0 { return place < rom_length ? rom[place] : 0xFF; }
+    }
+    return rom_length > 2048 ? ram[a[9:0]] : 0xFF;
+  }
+  // The keys of one controller's column: 1, 4, 7 and Clear, and so on.
+  fn column(keys: u16, c: u2) -> u4 {
+    let four: u4 = (keys >> cat(c + 2'd1, 2'd0))[3:0];
+    return cat(four[0], four[1], four[2], four[3]);
+  }
+  fn keys_at(r: u4) -> u8 {
+    if r[3] == 0 || r[2:0] == 7 { return 0xFF; }
+    if r[2:0] == 3 { return cat(console_keys[1], console_keys[0], 6'h0F); }
+    return cat(column(r[2] == 1 ? right_keys : left_keys, r[1:0]), 4'hF);
+  }
+  fn from_console() -> u8 {
+    if a[8] == 1 { return video.dout; }
+    return a[7] == 1 ? keys_at(a[3:0]) : 0xFF;
+  }
+
+  // The digits 0 to 255 of a stick's way, of which 128 is the middle, as the 2636 measures them: about 0, 70h, FEh.
+  fn measured(s: u8) -> u8 { return s < 128 ? s - (s >> 3) : (s - 16) + ((s - 128) >> 3); }
+
+  // A hand moves a stick from one end to the other in 8 pictures.
+  proc move(k: u2, less: u1, more: u1, stick: u8) {
+    let goal: u8 = less == 1 ? 0 : more == 1 ? 255 : stick;
+    let now: u8 = sticks[k];
+    if goal > now { sticks[k] = goal - now > 32 ? now + 32 : goal; }
+    else { sticks[k] = now - goal > 32 ? now - 32 : goal; }
+  }
+
+  fn lit(c: u3, bright: u1) -> u24 {
+    let full: u8 = bright == 1 ? 0xFF : 0x80;
+    return cat(c[2] == 1 ? full : 8'd0, c[1] == 1 ? full : 8'd0, c[0] == 1 ? full : 8'd0);
+  }
+
+  proc show() {
+    if between_lines == 0 && between_pictures == 0 {
+      let as_object: u1 = video.object | latch[5];
+      picture[at] = lit(as_object == 1 ? ~video.colour : video.colour, as_object);
+      at = at + 1;
+    }
+    if across != 226 {
+      across = across + 1;
+      return;
+    }
+    across = 0;
+    if down != 311 {
+      down = down + 1;
+      return;
+    }
+    down = 0;
+    at = 0;
+    done = 1;
+    move(0, left_keys[2], left_keys[3], left_across);
+    move(1, left_keys[0], left_keys[1], left_down);
+    move(2, right_keys[2], right_keys[3], right_across);
+    move(3, right_keys[0], right_keys[1], right_down);
+  }
+
+  proc hear() {
+    ready = 0;
+    part = part + 1;
+    if part != 0 { return; }
+    ready = 1;
+    shift = cat(shift[15:0], shift[16] ^ shift[13]);
+    if blast != 0 { blast = blast - zext(blast[15:13], 16) - 1; }
+    let voices: u10 = (latch[2] & video.sound) == 1 ? 256 : 0;
+    let hiss: u10 = (latch[3] & shift[0]) == 1 ? 256 : 0;
+    let burst: u10 = shift[3] == 1 ? zext(blast[15:8], 10) : 0;
+    out_sound = zext(voices + hiss + burst, 16) * (zext(latch[1:0], 16) + 1) * 16;
+  }
+
+  comb {
+    shown = done;
+    strobe = ready;
+    sound = out_sound;
+    cycle = phase == 11;
+    a = cpu.addr[12:0];
+    own = a[12] == 1 && a[10:9] == 3;
+    uses = cycle == 1 && cpu.memory == 1 && own == 1;
+    between_lines = across < 43;
+    between_pictures = down < 43;
+    cpu.clock_enable = cycle;
+    cpu.reset = starting | console_keys[2];
+    cpu.irq = video.irq;
+    cpu.sense = between_pictures;
+    cpu.din = cpu.inta == 1 ? 3 : cpu.memory == 0 ? 0xFF : own == 1 ? from_console() : from_cartridge();
+    video.hrst = between_lines;
+    video.vrst = between_pictures;
+    video.address = a[7:0];
+    video.read = uses == 1 && a[8] == 1 && cpu.rd == 1;
+    video.write = uses == 1 && a[8] == 1 && cpu.wr == 1;
+    video.din = cpu.dout;
+    video.intack = cycle == 1 && cpu.inta == 1;
+    video.stick_1 = measured(sticks[cat(1'd0, ~cpu.flag)]);
+    video.stick_2 = measured(sticks[cat(1'd1, ~cpu.flag)]);
+  }
+
+  tick {
+    done = 0;
+    phase = cycle == 1 ? 0 : phase + 1;
+    if starting == 1 {
+      for k: u3 in 0..4 { sticks[k[1:0]] = 128; }
+    }
+    if cycle == 1 {
+      starting = 0;
+      if cpu.memory == 1 && cpu.wr == 1 {
+        if own == 0 {
+          if a[12] == 1 && (rom_length <= 4096 || a[11] == 1) { ram[a[9:0]] = cpu.dout; }
+        } else if a[8:7] == 1 {
+          if cpu.dout[4] == 1 && latch[4] == 0 { blast = 0xFFFF; }
+          latch = cpu.dout[5:0];
+        }
+      }
+    }
+    show();
+    hear();
+  }
+}

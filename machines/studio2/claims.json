@@ -1,0 +1,52 @@
+{
+  "machine": "studio2",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "studio2",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/studio2-test-card.ts, the made media of the setup \"UGM's test card\"), a program in the place of the console's ROM, shows and sounds what its tables give, in 7 parts: every pixel of the picture, which says OK when the program's own trials hold (that the picture and its interrupts stop and begin when told, that the memory is there again at 0C00 and 1000, and that the ROM keeps its bytes); silence; each of the ten keys of both keypads, and the four directions of a pad, held alone, with the tone; Clear; and a cartridge with a table of its blocks and one without. Assumed, because no source that UGM has says it: the tone's 300 Hz, which is MAME's. No original console, no ROM of RCA's and no published game has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Studio II",
+        "url": "checks/studio2-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Marcel van Tongeren's pages on the Studio II",
+          "url": "https://emma02.hobby-site.com/studio.html"
+        }
+      },
+      "check": "studio2-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 7,
+        "passing": 7
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "studio2",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), studio2 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that studio2 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs studio2).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "studio2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

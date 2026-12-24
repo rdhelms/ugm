@@ -74,6 +74,12 @@
 //   HBlank DMA is active, and bits 6..0 = the blocks left minus 1 (0x7F when none are).
 // - SC (FF02) bit 1 in CGB mode: the fast serial clock, from bit 3 of the system counter instead of bit 8.
 // - FF72, FF73 (read and written), FF74 (in CGB mode) and FF75 bits 6..4: registers with no known function.
+//
+// DUCK = 1 gives the Mega Duck (machines/mega-duck), whose chips are a DMG's as far as is known, by MAME's gb.cpp and
+// gb_lcd.cpp (BSD-3-Clause, revision mame0270): its program starts at 0x0000 with everything off, it has no boot
+// program and no logo, the PPU's and the APU's registers are at addresses of their own, LCDC has its bits in an order
+// of its own, and four of the APU's registers have their halves in each other's place (duck_addr, duck_halves,
+// duck_written and duck_read, below).
 
 // The DMG.
 component dmg {
@@ -126,20 +132,23 @@ component dmg_link {
   }
 }
 
-component game_boy(COLOR: u1 = 0) {
+component game_boy(COLOR: u1 = 0, DUCK: u1 = 0) {
   in buttons: u8; // 1: pressed. bit 0 right, 1 left, 2 up, 3 down, 4 A, 5 B, 6 select, 7 start
   in link_in: u1; // the link port's SI
   in link_falls: u1; // 1 in a tick in which the link port's clock, driven by the other end, falls
   out link_out: u1; // the link port's SO
   out link_clock_falls: u1; // 1 in a tick in which this Game Boy's internal clock falls during a transfer it clocks
 
-  // The CGB's registers at power-on are not known; BOOT sets those it leaves.
-  inst cpu: sm83(INIT_AF = COLOR == 1 ? 0 : 0x01B0, INIT_BC = COLOR == 1 ? 0 : 0x0013, INIT_DE = COLOR == 1 ? 0 : 0x00D8,
-    INIT_HL = COLOR == 1 ? 0 : 0x014D, INIT_SP = COLOR == 1 ? 0 : 0xFFFE, INIT_PC = COLOR == 1 ? 0 : 0x0100);
-  inst ppu: dmg_ppu(COLOR = COLOR);
+  // The processor starts as the DMG's boot program leaves it. The CGB's and the Mega Duck's registers at power-on are not
+  // known; the CGB's BOOT sets those it leaves.
+  const LEFT: u1 = COLOR == 0 && DUCK == 0;
+  inst cpu: sm83(INIT_AF = LEFT == 1 ? 0x01B0 : 0, INIT_BC = LEFT == 1 ? 0x0013 : 0, INIT_DE = LEFT == 1 ? 0x00D8 : 0,
+    INIT_HL = LEFT == 1 ? 0x014D : 0, INIT_SP = LEFT == 1 ? 0xFFFE : 0, INIT_PC = LEFT == 1 ? 0x0100 : 0);
+  inst ppu: dmg_ppu(COLOR = COLOR, COLD = DUCK, SHADE_0 = DUCK == 1 ? 0x6BA64A : 0xFFFFFF, SHADE_1 = DUCK == 1 ? 0x437A63 : 0xAAAAAA,
+    SHADE_2 = DUCK == 1 ? 0x255955 : 0x555555, SHADE_3 = DUCK == 1 ? 0x12424C : 0x000000);
   inst timer: dmg_timer(INIT_COUNTER = COLOR == 1 ? 0x21F2 : 0xABCA);
-  inst apu: dmg_apu(COLOR = COLOR);
-  inst cart: dmg_cartridge;
+  inst apu: dmg_apu(COLOR = COLOR, COLD = DUCK);
+  inst cart: dmg_cartridge(DUCK = DUCK);
 
   // The CGB's boot program of this description (see above), in SM83 machine code.
   const BOOT: u8[256] = [
@@ -232,7 +241,7 @@ component game_boy(COLOR: u1 = 0) {
   mem hram: u8[127];
 
   reg phase: u2 = 1; // the dot of the machine cycle
-  reg iflag: u5 = 0x01; // IF
+  reg iflag: u5 = DUCK == 1 ? 0 : 0x01; // IF
   reg ie: u8; // IE
   reg joypad_select: u2; // P1 bits 5..4
   reg joypad_lines: u4 = 0xF; // P1 bits 3..0 in the last tick
@@ -247,7 +256,7 @@ component game_boy(COLOR: u1 = 0) {
   reg dma_index: u8;
   reg stop_seen: u1; // cpu.stop in the last tick
   reg stop_cycles: u2 = 3; // the machine cycles completed since STOP's, while STOP clears the system counter; 3: none
-  reg logo_left: u4 = 12; // the groups of 4 logo bytes still to reach VRAM (see the PPU's logo inputs)
+  reg logo_left: u4 = DUCK == 1 ? 0 : 12; // the groups of 4 logo bytes still to reach VRAM (see the PPU's logo inputs)
 
   // COLOR = 1
   reg boot_mapped: u1 = COLOR; // the boot program is mapped at 0x0000-0x00FF
@@ -279,6 +288,8 @@ component game_boy(COLOR: u1 = 0) {
   reg reg74: u8;
   reg reg75: u3;
 
+  wire bus_addr: u16; // the processor's address and the byte that it writes, as the Game Boy has them (see DUCK)
+  wire bus_data: u8;
   wire ce: u1;
   wire cpu_write: u1;
   wire dma_addr: u16;
@@ -296,6 +307,8 @@ component game_boy(COLOR: u1 = 0) {
   wire all_hold: u1; // STOP keeps the whole DMG stopped
 
   comb {
+    bus_addr = DUCK == 1 ? duck_addr(cpu.addr) : cpu.addr;
+    bus_data = DUCK == 1 ? duck_written(cpu.addr, cpu.data) : cpu.data;
     link_out = serial_data[7];
     link_clock_falls = serial_start == 1 && serial_internal == 1 && serial_edge() == 1;
     cgb_mode = COLOR == 1 && key0[2] == 0;
@@ -320,19 +333,19 @@ component game_boy(COLOR: u1 = 0) {
     cpu.ie = ie[4:0];
     cpu.requested = iflag;
     cpu.halt_irq = halt_irq;
-    cpu.din = read_value();
+    cpu.din = DUCK == 1 ? duck_read(cpu.addr, read_value()) : read_value();
     cpu.wake = speed_stop == 1 ? (wake == 1 || (cpu.stopped == 1 && (ie[4:0] & iflag) != 0)) : lines != 0xF;
 
-    cart.addr = copying == 1 ? hdma_source : (dma_cart == 1 ? dma_addr : cpu.addr);
-    cart.wdata = cpu.data;
-    cart.write = cpu_write == 1 && dma_cart == 0 && (cpu.addr[15] == 0 || cpu.addr[15:13] == 5);
+    cart.addr = copying == 1 ? hdma_source : (dma_cart == 1 ? dma_addr : bus_addr);
+    cart.wdata = bus_data;
+    cart.write = cpu_write == 1 && dma_cart == 0 && (bus_addr[15] == 0 || bus_addr[15:13] == 5);
 
-    ppu.addr = cpu.addr;
-    ppu.wdata = cpu.data;
+    ppu.addr = bus_addr;
+    ppu.wdata = bus_data;
     // a write to the PPU's registers reaches the PPU in phase 1 (in double speed, whose machine cycle has phases 3 and
     // 0 only, in phase 3), and the PPU applies it after its latencies; a write to VRAM or OAM in phase 3
-    ppu.write = cpu.wr == 1 && copying == 0 && ((phase == 3 && (cpu.addr[15:13] == 4 || cpu.addr[15:8] == 0xFE))
-      || (phase == (double_speed == 1 ? 3 : 1) && ppu_register(cpu.addr) == 1));
+    ppu.write = cpu.wr == 1 && copying == 0 && ((phase == 3 && (bus_addr[15:13] == 4 || bus_addr[15:8] == 0xFE))
+      || (phase == (double_speed == 1 ? 3 : 1) && ppu_register(bus_addr) == 1));
     ppu.hold = held_dots != 0 || all_hold == 1;
     ppu.double_speed = double_speed;
     ppu.dma_active = dma_active;
@@ -350,18 +363,51 @@ component game_boy(COLOR: u1 = 0) {
     ppu.logo_bytes = cart.peek_data;
     cart.peek = 0x104 + zext(12 - logo_left, 15) * 4;
 
-    timer.addr = cpu.addr;
-    timer.wdata = cpu.data;
-    timer.write = cpu_write == 1 && cpu.addr[15:2] == 0x3FC1 && cpu.addr[1:0] != 0 || (cpu_write == 1 && cpu.addr == 0xFF04);
+    timer.addr = bus_addr;
+    timer.wdata = bus_data;
+    timer.write = cpu_write == 1 && bus_addr[15:2] == 0x3FC1 && bus_addr[1:0] != 0 || (cpu_write == 1 && bus_addr == 0xFF04);
     timer.double_speed = double_speed;
     timer.clear = cat(stop_cycles == 1 || stop_cycles == 2 || stop_hold == 1, stop_cycles == 2 || stop_hold == 1);
 
-    apu.addr = cpu.addr;
-    apu.wdata = zext(cpu.data, 32);
-    apu.write = zext(cpu_write == 1 && cpu.addr >= 0xFF10 && cpu.addr <= 0xFF3F, 4);
+    apu.addr = bus_addr;
+    apu.wdata = zext(bus_data, 32);
+    apu.write = zext(cpu_write == 1 && bus_addr >= 0xFF10 && bus_addr <= 0xFF3F, 4);
     apu.step = 1;
     apu.hold = all_hold;
     apu.counter = double_speed == 1 ? timer.counter_bits >> 1 : timer.counter_bits;
+  }
+
+  // DUCK = 1: the Game Boy's address of the register that the Mega Duck has at a. FF10-FF1B are the PPU's (LCDC, STAT, SCY,
+  // SCX, OBP0, OBP1, WY, WX, LY, LYC, DMA and BGP), FF20-FF2F the APU's from FF10 on, and FF40-FF46 its from FF20 on,
+  // each 16 of the APU's with the second and third, and the sixth and seventh, in each other's place.
+  fn duck_addr(a: u16) -> u16 {
+    let low: u8 = a[7:0];
+    let swapped: u4 = low[3] == 0 && (low[1:0] == 1 || low[1:0] == 2) ? low[3:0] ^ 3 : low[3:0];
+    if a[15:8] != 0xFF {
+      return a;
+    }
+    match low[7:4] {
+      1 => { return cat(12'hFF4, low[3:2] == 1 || low[3:2] == 2 ? low[3:0] ^ 4'hC : low[3:0]); }
+      2 => { return cat(12'hFF1, swapped); }
+      4 => { return low[3:0] <= 6 ? cat(12'hFF2, swapped) : 0xFF7F; }
+      5 | 6 | 7 => { return 0xFF7F; }
+      _ => { return a; }
+    }
+  }
+
+  // DUCK = 1: whether the register at a, one of the APU's, has its two halves in each other's place: NR12, NR22, NR42, NR43.
+  fn duck_halves(a: u16) -> u1 {
+    return a == 0xFF21 || a == 0xFF27 || a == 0xFF41 || a == 0xFF42;
+  }
+
+  // DUCK = 1: the byte that the Game Boy's register takes for v written at a, and what a read at a gives for the
+  // Game Boy's v. LCDC's bits 0, 1, 2, 3 and 6 are the Game Boy's 1, 2, 3, 6 and 0.
+  fn duck_written(a: u16, v: u8) -> u8 {
+    return a == 0xFF10 ? cat(v[7], v[3], v[5:4], v[2:0], v[6]) : duck_halves(a) == 1 ? cat(v[3:0], v[7:4]) : v;
+  }
+
+  fn duck_read(a: u16, v: u8) -> u8 {
+    return a == 0xFF10 ? cat(v[7], v[0], v[5:4], v[6], v[3:1]) : duck_halves(a) == 1 ? cat(v[3:0], v[7:4]) : v;
   }
 
   // The PPU's registers: FF40-FF4B but FF46, and with COLOR = 1 also FF4F and FF68-FF6C.
@@ -386,7 +432,7 @@ component game_boy(COLOR: u1 = 0) {
   // still drives its bus: on the DMG the two bytes meet there and give their AND, and the CGB's DMA keeps WRAM's byte.
   // An access to the CGB's VRAM leaves 0. (Gambatte's oamdma_*_busypush* and oamdma_*_busypop* tests.)
   fn dma_stored() -> u8 {
-    if cpu.addr[15:9] == 7'h7F || dma_holds(cpu.addr) == 0 {
+    if bus_addr[15:9] == 7'h7F || dma_holds(bus_addr) == 0 {
       return dma_data;
     }
     if COLOR == 1 && dma_vram == 1 && (cpu.wr == 1 || cpu.rd == 1) {
@@ -396,12 +442,12 @@ component game_boy(COLOR: u1 = 0) {
       return dma_data;
     }
     if dma_vram == 1 {
-      return cpu.data;
+      return bus_data;
     }
     if dma_addr[15:13] == 6 {
-      return COLOR == 1 ? dma_data : dma_data & cpu.data;
+      return COLOR == 1 ? dma_data : dma_data & bus_data;
     }
-    return cpu.data;
+    return bus_data;
   }
 
   // The address at which WRAM sees the processor's address a: while the CGB's DMA reads the cartridge's bus, bit 12 is
@@ -417,7 +463,7 @@ component game_boy(COLOR: u1 = 0) {
 
   // What the processor's machine cycle does to OAM, for the OAM corruption bug (see ppu.oam_bug).
   fn oam_bug_kind() -> u2 {
-    let in_oam: u1 = cpu.addr[15:8] == 0xFE;
+    let in_oam: u1 = bus_addr[15:8] == 0xFE;
     let idu_in_oam: u1 = cpu.idu == 1 && cpu.idu_addr[15:8] == 0xFE;
     if cpu.rd == 1 && in_oam == 1 {
       return idu_in_oam == 1 ? 3 : 2;
@@ -425,9 +471,9 @@ component game_boy(COLOR: u1 = 0) {
     return (cpu.wr == 1 && in_oam == 1) || idu_in_oam == 1 ? 1 : 0;
   }
 
-  // What a processor read of cpu.addr gives.
+  // What a processor read of bus_addr gives.
   fn read_value() -> u8 {
-    let a: u16 = cpu.addr;
+    let a: u16 = bus_addr;
     if a[15:8] == 0xFF {
       if a >= 0xFF80 && a != 0xFFFF {
         return hram[a[6:0]];
@@ -495,7 +541,7 @@ component game_boy(COLOR: u1 = 0) {
     // dispatch (as SameBoy gives it, and as Gambatte's *_late_retrigger tests measure); a write to IF wins over a request
     // in its tick (as Gambatte's *_ifw tests measure)
     let requests: u5 = cat(lines_fell(), serial_done(), timer.irq, ppu.stat_irq, ppu.vblank_irq);
-    iflag = cpu_write == 1 && cpu.addr == 0xFF0F ? cpu.data[4:0] : (phase == 3 ? iflag & ~cpu.ack : iflag) | requests;
+    iflag = cpu_write == 1 && bus_addr == 0xFF0F ? bus_data[4:0] : (phase == 3 ? iflag & ~cpu.ack : iflag) | requests;
     joypad_lines = lines;
 
     // the serial port
@@ -548,8 +594,8 @@ component game_boy(COLOR: u1 = 0) {
     }
 
     if cpu_write == 1 {
-      let a: u16 = cpu.addr;
-      let v: u8 = cpu.data;
+      let a: u16 = bus_addr;
+      let v: u8 = bus_data;
       if (a[15:13] == 6 || a[15:13] == 7) && a[15:8] != 0xFE && a[15:8] != 0xFF && dma_holds(a) == 0 {
         wram[wram_at(on_wram(a))] = v;
       } else if a >= 0xFF80 && a != 0xFFFF {
