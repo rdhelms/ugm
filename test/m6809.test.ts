@@ -13,16 +13,16 @@ import { processorOracle, type Processor } from './mame-processor.ts';
 const M6809: Processor = {
   name: 'm6809',
   files: [
-    ['cpu/m6809/m6809.h', 'c59a3e8cd042e8ee79029a2a4439369422410c524dee517739f46794fd64d2c9'],
-    ['cpu/m6809/m6809.cpp', '87fe1cd1b1f14e174101ec40f34db5e73c906d7bb661cb8bbf64765472f34333'],
-    ['cpu/m6809/m6809inl.h', '91ca26d1bee69674406a1b5bd0045842dd905f2000dff092cb28f6c9d406d1c1'],
-    ['cpu/m6809/m6809.lst', 'e382a8c379a9058bfd87479dd03d16d1599ec6dd6fdec362b579c248b9fad7a7'],
-    ['cpu/m6809/base6x09.lst', '1b71b73e97333ec01532e7b94196e879cc492c9004f9b12d12e0a1c49a5c2721'],
-    ['cpu/m6809/m6809make.py', '4c64da3f52075a7cbe292d8fbf51ca04f29e02fece04fc24b68e75dd0d66e547'],
+    ['devices/cpu/m6809/m6809.h', 'c59a3e8cd042e8ee79029a2a4439369422410c524dee517739f46794fd64d2c9'],
+    ['devices/cpu/m6809/m6809.cpp', '87fe1cd1b1f14e174101ec40f34db5e73c906d7bb661cb8bbf64765472f34333'],
+    ['devices/cpu/m6809/m6809inl.h', '91ca26d1bee69674406a1b5bd0045842dd905f2000dff092cb28f6c9d406d1c1'],
+    ['devices/cpu/m6809/m6809.lst', 'e382a8c379a9058bfd87479dd03d16d1599ec6dd6fdec362b579c248b9fad7a7'],
+    ['devices/cpu/m6809/base6x09.lst', '1b71b73e97333ec01532e7b94196e879cc492c9004f9b12d12e0a1c49a5c2721'],
+    ['devices/cpu/m6809/m6809make.py', '4c64da3f52075a7cbe292d8fbf51ca04f29e02fece04fc24b68e75dd0d66e547'],
   ],
   // MAME's build makes the instructions' code from their lists, by its own program; the disassembler is left out.
   make: (dir) => {
-    const at = join(dir, 'cpu', 'm6809');
+    const at = join(dir, 'devices', 'cpu', 'm6809');
     writeFileSync(join(at, 'm6809.hxx'), execFileSync('python3', ['-I', join(at, 'm6809make.py'), join(at, 'm6809.lst')], { maxBuffer: 1 << 26 }));
     writeFileSync(join(at, '6x09dasm.h'), 'struct m6809_disassembler : util::disasm_interface {};\n');
   },

@@ -1,4 +1,4 @@
-// Builds a processor of MAME's on its own, for the tests that compare a machine with it: MAME's sources at
+// Builds a chip of MAME's on its own, for the tests that compare a machine with it: MAME's sources at
 // MAME_REVISION (test/mame.ts), each fetched at test time, held to its SHA-256, to state BSD-3-Clause as its licence
 // (docs/legal/BSD-3-Clause is that licence's text), and never stored in this repository, compiled with a driver of UGM's
 // and with test/mame-frame/ in place of MAME's framework. A signed sum or product that does not fit wraps around.
@@ -14,8 +14,8 @@ import { GATE_LICENCE, MAME_REVISION } from './mame.ts';
 
 export type Processor = {
   name: string; // the driver is test/<name>-oracle.cpp
-  files: [path: string, sha256: string][]; // under MAME's src/devices; each .cpp is compiled
-  make?: (dir: string) => void; // makes sources that MAME's build makes, in the folder that stands for src/devices
+  files: [path: string, sha256: string][]; // under MAME's src; each .cpp is compiled
+  make?: (dir: string) => void; // makes sources that MAME's build makes, in the folder that stands for src
 };
 
 const stated = (text: string): boolean => new RegExp(`^(?:#|//) license:${GATE_LICENCE}\\s*$`, 'm').test(text.split('\n').slice(0, 5).join('\n'));
@@ -28,7 +28,7 @@ export async function processorOracle(p: Processor): Promise<string | null> {
   const exe = join(dir, 'oracle');
   if (existsSync(exe)) return exe;
   for (const [path, hash] of p.files) {
-    const bytes = await nodeEnv.fetch(`https://raw.githubusercontent.com/mamedev/mame/${MAME_REVISION}/src/devices/${path}`);
+    const bytes = await nodeEnv.fetch(`https://raw.githubusercontent.com/mamedev/mame/${MAME_REVISION}/src/${path}`);
     assert.equal(sha256(bytes), hash, `MAME's ${path} at the revision this check was written for`);
     assert.ok(stated(new TextDecoder().decode(bytes)), `MAME's ${path} states ${GATE_LICENCE}`);
     mkdirSync(dirname(join(dir, path)), { recursive: true });
@@ -36,7 +36,7 @@ export async function processorOracle(p: Processor): Promise<string | null> {
   }
   p.make?.(dir);
   const units = p.files.map(([path]) => path).filter((path) => path.endsWith('.cpp')).map((path) => join(dir, path));
-  execFileSync('c++', ['-O2', '-fwrapv', '-std=c++20', '-w', `-I${join(root, 'test', 'mame-frame')}`, `-I${dir}`, '-o', `${exe}.new`, driver, ...units]);
+  execFileSync('c++', ['-O2', '-fwrapv', '-std=c++20', '-w', `-I${join(root, 'test', 'mame-frame')}`, `-I${join(dir, 'devices')}`, `-I${join(dir, 'mame')}`, '-o', `${exe}.new`, driver, ...units]);
   renameSync(`${exe}.new`, exe);
   return exe;
 }

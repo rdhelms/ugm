@@ -10,11 +10,11 @@ import { processorOracle, type Processor } from './mame-processor.ts';
 const JAGUAR: Processor = {
   name: 'jaguar-risc',
   files: [
-    ['cpu/jaguar/jaguar.h', '12c84f497df01df45ac4839d825159e7163a6228af7116983135cac4b61995f0'],
-    ['cpu/jaguar/jaguar.cpp', '166444c623f2dc2b4cd79d4417d3aff389a69174897293cfe1a1cf774dcf832e'],
+    ['devices/cpu/jaguar/jaguar.h', '12c84f497df01df45ac4839d825159e7163a6228af7116983135cac4b61995f0'],
+    ['devices/cpu/jaguar/jaguar.cpp', '166444c623f2dc2b4cd79d4417d3aff389a69174897293cfe1a1cf774dcf832e'],
   ],
   // The disassembler is left out.
-  make: (dir) => writeFileSync(join(dir, 'cpu', 'jaguar', 'jagdasm.h'),
+  make: (dir) => writeFileSync(join(dir, 'devices', 'cpu', 'jaguar', 'jagdasm.h'),
     'struct jaguar_disassembler : util::disasm_interface { enum class variant { GPU, DSP }; jaguar_disassembler(variant) {} };\n'),
 };
 

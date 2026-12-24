@@ -1,0 +1,584 @@
+// The Blitter of the Atari Jaguar's Tom, which fills and copies blocks of pixels. Two address generators, A1 and A2, walk
+// over windows of pixels: A1 is the destination and A2 the source, or the other way round. The inner loop goes along a
+// line, by pixels or by phrases (8 bytes), and the outer loop adds the step to the pointers between lines.
+//
+// One pass of the inner loop, for a pixel or for as many pixels as lie in the destination's phrase: read the source, its Z,
+// the destination, its Z, as the command says; choose the data to write; write them and their Z. All of a pass is done
+// in one tick, but that the passes wait for the bus as long as its accesses take; a pass that reaches a device (`request`)
+// waits for each answer. Time is counted as in risc.ugm: `bus_at` is when the bus is free, and `until` the clocks given.
+// An access takes 2 clocks in the row of the RAM that was used last, or 5; `rom_time` for the cartridge; and a write
+// after a read 1 more.
+//
+// The data path. In phrases, a pixel stays in its place in the phrase, the first in the highest bits, and the source's
+// two last phrases are shifted so that they fit the destination. By pixels, each is in the lowest bits; so data
+// that are not read come from their register's lowest bits.
+//
+// Sources: Atari's Software Reference Manual for Tom and Jerry (version 10, 1995), as github.com/asterick/jag-docs has
+// it, and its successor's (the Midsummer manual, revision 6); and MAME's Jaguar blitter (jagblit.ipp, BSD-3-Clause, by
+// Aaron Giles) for what they leave open: the mask is applied to A2's pointer when it moves, and the comparator inhibits
+// where the data are equal. Where MAME differs from the manual, the manual is followed: the pitch multiplies the whole
+// address, clipping looks at A1 also when it is the source, a sum of source and destination takes the source as signed
+// offsets, inhibited pixels of a phrase are written with the destination register, the Z of a shaded polygon is
+// computed, and all pixels of a phrase are shaded on, also those outside the line.
+// Evidence: the claims in claims.json; the clocks, the bit comparator and the computed Z have none but the manual.
+//
+// Not settled by these sources: which bits the bit comparator takes. Here it is the pixel itself when the source has 1
+// bit a pixel, and otherwise the source's lowest 8 bits, the highest first, from the first again at each line.
+// Not described: that pixels right of A1's window are clipped although CLIP_A1 is 0 when the window's width is no
+// whole number of phrases, the diagnostic bits of the status, and the faults that the manual lists of pixels of 2 bits.
+
+component jaguar_blitter {
+  in poke: u1;
+  in poke_at: u6;     // a register's address, less F02200h, divided by 4
+  in poke_data: u32;
+  in hold: u1;        // the bus belongs to the object processor
+  in din: u64;
+  in io_time: u8;
+  in ready: u1;
+  in rom_time: u8;
+
+  out request: u1;    // the phrase at `addr`, of which `lanes` says the bytes (bit 7: the first)
+  out rw: u1;
+  out addr: u24;
+  out lanes: u8;
+  out dout: u64;
+  out done: u1;       // the blit has ended in the tick before
+  out status: u32;
+  out pixel1: u32;    // A1's pointer
+  out fraction1: u32;
+  out pixel2: u32;
+
+  mem ram: u32[524288];
+  mem rom: u32[1572864];
+  mem own: u32[1024]; // the graphics processor's
+  reg bus_at: u32;
+  reg ram_row: u13;
+
+  reg base1: u24;
+  reg flags1: u21;
+  reg clip: u32;
+  reg x1: u32;        // 16 bits before the point and 16 behind it
+  reg y1: u32;
+  reg step1: u32;
+  reg part1: u32;
+  reg inc1: u32;
+  reg inc_part1: u32;
+  reg base2: u24;
+  reg flags2: u21;
+  reg mask2: u32;
+  reg x2: u32;
+  reg y2: u32;
+  reg step2: u32;
+  reg cmd: u31;
+  reg width: u16;
+  reg srcd: u64;      // the source, or what is behind the point of the intensities
+  reg old_srcd: u64;  // the source's phrase before
+  reg dstd: u64;
+  reg dstz: u64;
+  reg srcz1: u64;     // the source's Z, or that of computed Z before the point
+  reg srcz2: u64;     // the source's Z's phrase before, or that of computed Z behind the point
+  reg patd: u64;
+  reg iinc: u32;
+  reg zinc: u32;
+  reg stops: u1;
+
+  reg running: u1;
+  reg stopped: u1;
+  reg inner: u17;
+  reg outer: u17;
+  reg fresh: u1;      // the inner loop begins
+  reg shift: u6;      // of the source, in bits
+  reg count: u3;      // of the bit comparator
+  reg over: u1;
+  reg phase: u4;
+  reg going: u1;
+  reg have: u1;       // `got` is what was read
+  reg got: u64;
+  reg turned: u1;     // the last access was a read
+  reg will: u64;      // the data to write, the bits of them that are written, and those of Z
+  reg which: u64;
+  reg ask: u1;
+  reg ask_rw: u1;
+  reg ask_at: u24;
+  reg ask_lanes: u8;
+  reg until: u32;
+
+  wire dst2: u1;      // A2 is the destination
+  wire to: u21;       // the destination's flags
+  wire from: u21;
+  wire phrases: u1;
+  wire to_x: u16;
+  wire from_x: u16;
+  wire size: u3;      // the logarithm of the destination's bits a pixel
+  wire bits: u7;
+  wire here: u6;      // the bits before the pixel in its phrase
+
+  comb {
+    dst2 = cmd[11];
+    to = dst2 ? flags2 : flags1;
+    from = dst2 ? flags1 : flags2;
+    phrases = to[17:16] == 0;
+    to_x = dst2 ? x2[31:16] : x1[31:16];
+    from_x = dst2 ? x1[31:16] : x2[31:16];
+    size = to[5:3];
+    bits = 7'd1 << size;
+    here = (zext(to_x[5:0], 6) << size)[5:0];
+
+    request = ask;
+    rw = ask_rw;
+    addr = ask_at;
+    lanes = ask_lanes;
+    dout = got;
+    done = over;
+    status = cat(inner[15:0], 14'd0, stopped, !running);
+    pixel1 = cat(y1[31:16], x1[31:16]);
+    fraction1 = cat(y1[15:0], x1[15:0]);
+    pixel2 = cat(y2[31:16], x2[31:16]);
+  }
+
+  fn swap(v: u32) -> u32 { return cat(v[7:0], v[15:8], v[23:16], v[31:24]); }
+  // Whether time a comes before time b, also when the count has begun again from 0 between them.
+  fn precedes(a: u32, b: u32) -> u1 { return (a - b)[31]; }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Memory
+
+  // The address of the phrase of a window in which pixel (x, y) is.
+  fn place(base: u24, flags: u21, x: u16, y: u16) -> u24 {
+    let across: u32 = (zext(cat(1'd1, flags[10:9]), 32) << flags[14:11]) >> 2;
+    let pixel = zext(y[11:0], 32) * across + zext(x, 32);
+    let phrase = (pixel >> (3'd6 - flags[5:3]))[20:0];
+    let apart = flags[1:0] == 0 ? phrase : flags[1:0] == 1 ? cat(phrase[19:0], 1'd0) : flags[1:0] == 2 ? cat(phrase[18:0], 2'd0) : phrase + cat(phrase[19:0], 1'd0);
+    return cat(base[23:3], 3'd0) + cat(apart, 3'd0);
+  }
+  fn target(z: u1) -> u24 {
+    return (dst2 ? place(base2, flags2, x2[31:16], y2[31:16]) : place(base1, flags1, x1[31:16], y1[31:16])) + (z ? zext(cat(to[8:6], 3'd0), 24) : 24'd0);
+  }
+  fn source(z: u1) -> u24 {
+    return (dst2 ? place(base1, flags1, x1[31:16], y1[31:16]) : place(base2, flags2, x2[31:16], y2[31:16])) + (z ? zext(cat(from[8:6], 3'd0), 24) : 24'd0);
+  }
+
+  fn in_ram(a: u24) -> u1 { return a[23:22] == 0; }
+  fn in_rom(a: u24) -> u1 { return a[23] && a[22:21] != 3; }
+  // The graphics processor's memory, which can also be written 8000h higher, 32 bits at a time.
+  fn in_own(a: u24) -> u1 { return a[23:12] == 12'hF03; }
+  fn in_fast(a: u24) -> u1 { return a[23:12] == 12'hF0B; }
+
+  proc reach(a: u24) {
+    let start = precedes(bus_at, until - 2) ? until - 2 : bus_at;
+    bus_at = start + (in_ram(a) ? (a[23:11] == ram_row ? 32'd2 : 32'd5) : in_rom(a) ? zext(rom_time, 32) : in_own(a) ? 32'd8 : 32'd4);
+    if in_ram(a) { ram_row = a[23:11]; }
+  }
+  proc ask_for(a: u24, write: u1, bytes: u8) {
+    ask = 1;
+    ask_rw = write;
+    ask_at = a;
+    ask_lanes = bytes;
+    going = 0;
+  }
+  proc load(a: u24) {
+    turned = 1;
+    if !have {
+      if in_ram(a) { got = cat(ram[cat(a[20:3], 1'd0)], ram[cat(a[20:3], 1'd1)]); }
+      else if in_rom(a) { got = cat(swap(rom[cat(a[22:3], 1'd0)]), swap(rom[cat(a[22:3], 1'd1)])); }
+      else if in_own(a) { got = cat(own[cat(a[11:3], 1'd0)], own[cat(a[11:3], 1'd1)]); }
+      if in_ram(a) || in_rom(a) || in_own(a) {
+        reach(a);
+        have = 1;
+      } else { ask_for(a, 0, 0xFF); }
+    }
+  }
+  proc store(a: u24, v: u64, m: u64) {
+    if turned { bus_at = bus_at + 1; }
+    turned = 0;
+    if in_ram(a) {
+      let first = cat(a[20:3], 1'd0);
+      let second = cat(a[20:3], 1'd1);
+      if m[63:32] != 0 { ram[first] = (ram[first] & ~m[63:32]) | (v[63:32] & m[63:32]); }
+      if m[31:0] != 0 { ram[second] = (ram[second] & ~m[31:0]) | (v[31:0] & m[31:0]); }
+      reach(a);
+    } else if in_own(a) || in_fast(a) {
+      let first = cat(a[11:3], 1'd0);
+      let second = cat(a[11:3], 1'd1);
+      own[first] = (own[first] & ~m[63:32]) | (v[63:32] & m[63:32]);
+      own[second] = (own[second] & ~m[31:0]) | (v[31:0] & m[31:0]);
+      reach(a);
+    } else if !in_rom(a) {
+      got = v;
+      ask_for(a, 1, cat(m[63:56] != 0, m[55:48] != 0, m[47:40] != 0, m[39:32] != 0, m[31:24] != 0, m[23:16] != 0, m[15:8] != 0, m[7:0] != 0));
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Data
+
+  fn lane(v: u64, i: u3) -> u16 { return (v >> cat(2'd3 - i[1:0], 4'd0))[15:0]; }
+
+  // A sum of 16 bits, of which the lowest 8 are held at 0 or FFh, and pass no carry on but where the command says so.
+  fn plus(d: u16, s: u16, carry: u1) -> u16 {
+    let low: u9 = zext(d[7:0], 9) + zext(s[7:0], 9) + zext(carry, 9);
+    let beyond = low[8] != s[7];
+    let middle: u5 = zext(d[11:8], 5) + zext(s[11:8], 5) + zext(cmd[14] && low[8], 5);
+    let high = d[15:12] + s[15:12] + zext(cmd[15] && middle[4], 4);
+    let whole = cat(high, middle[3:0], low[7:0]);
+    if cmd[14] && cmd[15] {
+      let all: u17 = zext(d, 17) + zext(s, 17) + zext(carry, 17);
+      return all[16] != s[15] ? (s[15] ? 16'd0 : 16'hFFFF) : whole;
+    }
+    return beyond && !cmd[14] ? cat(high, middle[3:0], s[7] ? 8'd0 : 8'hFF) : whole;
+  }
+  // The source's pixels where the destination's are: `now` is the last phrase read, and `before` the one before it.
+  fn aligned(before: u64, last: u64) -> u64 {
+    if !phrases { return last >> (~(zext(from_x[5:0], 6) << from[5:3])[5:0] & ~((6'd1 << from[5:3]) - 6'd1)); }
+    return shift == 0 ? last : (last >> shift) | (before << (6'd0 - shift));
+  }
+
+  // The data and the bits that are written, from what was read.
+  proc choose() {
+    let s = cmd[0] ? aligned(old_srcd, srcd) : srcd;
+    let zs = cmd[0] && cmd[1] && !cmd[13] ? aligned(srcz2, srcz1) : srcz1;
+    let down: u6 = phrases ? 6'd0 : ~here & ~(bits - 7'd1)[5:0];
+    let d = cmd[3] ? dstd >> down : dstd;
+    let zd = cmd[4] ? dstz >> down : dstz;
+
+    var sum: u64 = 0;
+    var shaded: u64 = 0;
+    var halts: u64 = 0;           // the bits of the pixels that a comparator inhibits
+    for i: u3 in 0 .. 4 {
+      let si = lane(s, i);
+      let di = lane(d, i);
+      let zi = lane(zs, i);
+      let wi = lane(zd, i);
+      sum = cat(sum[47:0], plus(di, si, 0));
+      let light: u9 = zext(si[7:0], 9) + zext(iinc[23:16], 9);
+      shaded = cat(shaded[47:0], si[15:8], light[8] == iinc[23] ? light[7:0] : iinc[23] ? 8'd0 : 8'hFF);
+      let no = (cmd[18] && zi < wi) || (cmd[19] && zi == wi) || (cmd[20] && zi > wi);
+      halts = cat(halts[47:0], no ? 16'hFFFF : 16'd0);
+    }
+    if size != 4 { halts = 0; }
+    if cmd[27] {
+      let x = (cmd[25] ? d : s) ^ patd;
+      for i: u4 in 0 .. 8 {
+        let same = size == 4 ? (x >> cat(~i[2:1], 4'd0))[15:0] == 0 : size == 3 && (x >> cat(~i[2:0], 3'd0))[7:0] == 0;
+        if same { halts = halts | (64'hFF << cat(~i[2:0], 3'd0)); }
+      }
+    }
+    if cmd[26] {
+      if phrases {
+        for i: u4 in 0 .. 8 {
+          let k = size == 4 ? count + zext(i[2:1], 3) : i[2:0];
+          if !(s[7:0] >> ~k)[0] { halts = halts | (64'hFF << cat(~i[2:0], 3'd0)); }
+        }
+      } else if !(cmd[0] && from[5:3] == 0 ? s[0] : (s[7:0] >> ~count)[0]) { halts = 64'hFFFFFFFFFFFFFFFF; }
+    }
+
+    var v = cmd[16] ? patd : cmd[17] ? sum
+      : (cmd[21] ? ~s & ~d : 64'd0) | (cmd[22] ? ~s & d : 64'd0) | (cmd[23] ? s & ~d : 64'd0) | (cmd[24] ? s & d : 64'd0);
+    if cmd[30] && cmd[13] { v = shaded; }
+
+    // The pixels of the line.
+    let all = 64'hFFFFFFFFFFFFFFFF;
+    let end = zext(here, 24) + (zext(inner, 24) << size);
+    var line = phrases ? (all >> here) & (end >= 64 ? all : ~(all >> end[5:0])) : (64'd1 << bits) - 1;
+    // Those inside A1's window.
+    let x = x1[31:16];
+    let y = y1[31:16];
+    if cmd[6] {
+      let wide = zext(clip[14:0], 17);
+      if y[15] || x[15] || y >= zext(clip[30:16], 16) { line = 0; }
+      else if phrases && !dst2 {
+        let first = zext(x - (zext(here, 16) >> size), 17);
+        if first >= wide { line = 0; }
+        else {
+          let room = zext(wide - first, 24) << size;
+          if room < 64 { line = line & ~(all >> room[5:0]); }
+        }
+      } else if zext(x, 17) >= wide { line = 0; }
+    }
+    if phrases { which = line; }
+    else { which = halts != 0 && !cmd[28] ? 64'd0 : line; }
+    // By pixels, a pixel outside the window is written with BKGWREN at 1 too.
+    if !phrases && line == 0 && cmd[28] {
+      which = (64'd1 << bits) - 1;
+      halts = all;
+    }
+    will = (v & ~halts) | (d & halts);
+    let depths = (zs & ~halts) | (zd & halts);
+    if !phrases {
+      if halts[0] && stops && !cmd[28] && to[17:16] == 1 && line != 0 { stopped = 1; }
+      will = will << down;
+      which = which << down;
+      got = depths << down;
+    } else { got = depths; }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The loops
+
+  // A pointer's x after a pass that goes on by pixels or to the next phrase.
+  fn onward(x: u32, flags: u21) -> u32 {
+    if flags[17:16] == 0 {
+      let last = (16'd1 << (3'd6 - flags[5:3])) - 16'd1;
+      return cat((x[31:16] | last) + 16'd1, x[15:0]);
+    }
+    return flags[17:16] == 2 ? x : flags[19] ? x - 0x10000 : x + 0x10000;
+  }
+  fn up_or_down(y: u32, flags: u21) -> u32 { return !flags1[18] ? y : flags[20] ? y - 0x10000 : y + 0x10000; }
+  proc move1() {
+    if flags1[17:16] == 3 {
+      x1 = x1 + cat(inc1[15:0], inc_part1[15:0]);
+      y1 = y1 + cat(inc1[31:16], inc_part1[31:16]);
+    } else {
+      x1 = onward(x1, flags1);
+      y1 = up_or_down(y1, flags1);
+    }
+  }
+  proc move2() {
+    let x = onward(x2, flags2);
+    let y = up_or_down(y2, flags2);
+    x2 = flags2[15] ? x & cat(mask2[15:0], 16'hFFFF) : x;
+    y2 = flags2[15] ? y & cat(mask2[31:16], 16'hFFFF) : y;
+  }
+
+  proc shade() {
+    if cmd[12] {
+      var whole: u64 = 0;
+      var behind: u64 = 0;
+      for i: u3 in 0 .. 4 {
+        let f: u17 = zext(lane(srcd, i), 17) + zext(iinc[15:0], 17);
+        behind = cat(behind[47:0], f[15:0]);
+        whole = cat(whole[47:0], plus(lane(patd, i), iinc[31:16], f[16]));
+      }
+      patd = whole;
+      srcd = behind;
+    }
+    if cmd[13] {
+      var whole: u64 = 0;
+      var behind: u64 = 0;
+      for i: u3 in 0 .. 4 {
+        let sum: u33 = zext(cat(lane(srcz1, i), lane(srcz2, i)), 33) + zext(zinc, 33);
+        let v = sum[32] == zinc[31] ? sum[31:0] : zinc[31] ? 32'd0 : 32'hFFFFFFFF;
+        whole = cat(whole[47:0], v[31:16]);
+        behind = cat(behind[47:0], v[15:0]);
+      }
+      srcz1 = whole;
+      srcz2 = behind;
+    }
+  }
+
+  proc pass_done() {
+    let here_done = zext((7'd64 - zext(here, 7)) >> size, 17);
+    let n = phrases ? (here_done < inner ? here_done : inner) : 17'd1;
+    count = count + (phrases ? (size == 4 ? 3'd4 : 3'd0) : 3'd1);
+    inner = inner - n;
+    shade();
+    // In phrases, the source has moved when it was read.
+    if dst2 {
+      move2();
+      if !phrases || !cmd[0] { move1(); }
+    } else {
+      move1();
+      if !phrases || !cmd[0] { move2(); }
+    }
+    phase = 2;
+    if inner == 0 {
+      phase = 0;
+      inner = cat(width == 0, width);
+      outer = outer - 1;
+      x1 = x1 + cat(cmd[9] ? step1[15:0] : 16'd0, cmd[8] ? part1[15:0] : 16'd0);
+      y1 = y1 + cat(cmd[9] ? step1[31:16] : 16'd0, cmd[8] ? part1[31:16] : 16'd0);
+      if cmd[10] {
+        x2 = x2 + cat(step2[15:0], 16'd0);
+        y2 = y2 + cat(step2[31:16], 16'd0);
+      }
+      bus_at = bus_at + zext(cmd[8], 32) + zext(cmd[9], 32) + zext(cmd[10], 32);
+      if outer == 0 {
+        running = 0;
+        over = 1;
+      }
+    }
+    going = 0;
+  }
+
+  proc pass() {
+    if phase == 0 {
+      // The first pass of a line.
+      shift = (here - (zext(from_x[5:0], 6) << from[5:3])[5:0]) & 6'h38;
+      count = 0;
+      if cmd[0] && cmd[2] {
+        load(source(0));
+        if have {
+          old_srcd = srcd;
+          srcd = got;
+        }
+      } else { have = 1; }
+      if have { have = 0; phase = 1; }
+    }
+    if going && phase == 1 {
+      if cmd[0] && cmd[2] && cmd[1] {
+        load(source(1));
+        if have {
+          srcz2 = srcz1;
+          srcz1 = got;
+        }
+      } else { have = 1; }
+      if have {
+        have = 0;
+        if cmd[0] && cmd[2] && phrases { if dst2 { move1(); } else { move2(); } }
+        phase = 2;
+      }
+    }
+    if going && phase == 2 {
+      if cmd[0] {
+        load(source(0));
+        if have {
+          old_srcd = srcd;
+          srcd = got;
+        }
+      } else { have = 1; }
+      if have { have = 0; phase = 3; }
+    }
+    if going && phase == 3 {
+      if cmd[0] && cmd[1] {
+        load(source(1));
+        if have {
+          if !cmd[13] { srcz2 = srcz1; }
+          srcz1 = got;
+        }
+      } else { have = 1; }
+      if have {
+        have = 0;
+        phase = 4;
+      }
+    }
+    if going && phase == 4 {
+      if cmd[3] {
+        load(target(0));
+        if have { dstd = got; }
+      } else { have = 1; }
+      if have { have = 0; phase = 5; }
+    }
+    if going && phase == 5 {
+      if cmd[4] {
+        load(target(1));
+        if have { dstz = got; }
+      } else { have = 1; }
+      if have { have = 0; phase = 6; }
+    }
+    if going && phase == 6 {
+      choose();
+      dstz = cmd[5] ? got : dstz; // the Z to write waits there
+      phase = 7;
+      if which != 0 { store(target(0), will, which); }
+    }
+    if going && phase == 7 {
+      phase = 8;
+      if cmd[5] && which != 0 { store(target(1), dstz, which); }
+    }
+    if going && phase == 8 && !stopped {
+      if cmd[0] && phrases { if dst2 { move1(); } else { move2(); } }
+      pass_done();
+    }
+  }
+
+  fn with_lane(v: u64, i: u2, new: u16) -> u64 {
+    let by = cat(i, 4'd0);
+    return (v & ~(64'hFFFF << by)) | (zext(new, 64) << by);
+  }
+  proc set_register() {
+    let v = poke_data;
+    match poke_at {
+      0 => { base1 = v[23:0]; }
+      1 => { flags1 = v[20:0]; }
+      2 => { clip = v; }
+      3 => {
+        x1 = cat(v[15:0], x1[15:0]);
+        y1 = cat(v[31:16], y1[15:0]);
+      }
+      4 => { step1 = v; }
+      5 => { part1 = v; }
+      6 => {
+        x1 = cat(x1[31:16], v[15:0]);
+        y1 = cat(y1[31:16], v[31:16]);
+      }
+      7 => { inc1 = v; }
+      8 => { inc_part1 = v; }
+      9 => { base2 = v[23:0]; }
+      10 => { flags2 = v[20:0]; }
+      11 => { mask2 = v; }
+      12 => {
+        x2 = cat(v[15:0], 16'd0);
+        y2 = cat(v[31:16], 16'd0);
+      }
+      13 => { step2 = v; }
+      14 => {
+        cmd = v[30:0];
+        if !v[7] {
+          running = 1;
+          stopped = 0;
+          phase = 0;
+          have = 0;
+          inner = cat(width == 0, width);
+        }
+      }
+      15 => {
+        width = v[15:0];
+        outer = cat(v[31:16] == 0, v[31:16]);
+      }
+      16 => { srcd = cat(v, srcd[31:0]); }
+      17 => { srcd = cat(srcd[63:32], v); }
+      18 => { dstd = cat(v, dstd[31:0]); }
+      19 => { dstd = cat(dstd[63:32], v); }
+      20 => { dstz = cat(v, dstz[31:0]); }
+      21 => { dstz = cat(dstz[63:32], v); }
+      22 => { srcz1 = cat(v, srcz1[31:0]); }
+      23 => { srcz1 = cat(srcz1[63:32], v); }
+      24 => { srcz2 = cat(v, srcz2[31:0]); }
+      25 => { srcz2 = cat(srcz2[63:32], v); }
+      26 => { patd = cat(v, patd[31:0]); }
+      27 => { patd = cat(patd[63:32], v); }
+      28 => { iinc = v; }
+      29 => { zinc = v; }
+      30 => {
+        stops = v[2];
+        if stopped && (v[0] || v[1]) {
+          stopped = 0;
+          if v[1] {
+            running = 0;
+            over = 1;
+          }
+        }
+      }
+      31 | 32 | 33 | 34 => {
+        let i = 2'd2 - poke_at[1:0];
+        patd = with_lane(patd, i, cat((patd >> cat(i, 4'd0))[15:8], v[23:16]));
+        srcd = with_lane(srcd, i, v[15:0]);
+      }
+      35 | 36 | 37 | 38 => {
+        let i = 2'd2 - poke_at[1:0];
+        srcz1 = with_lane(srcz1, i, v[31:16]);
+        srcz2 = with_lane(srcz2, i, v[15:0]);
+      }
+      _ => {}
+    }
+  }
+
+  tick {
+    until = until + 2;
+    over = 0;
+    going = 0;
+    if ask {
+      if ready {
+        ask = 0;
+        bus_at = (precedes(bus_at, until) ? until : bus_at) + zext(io_time, 32);
+        if !ask_rw {
+          got = din;
+          have = 1;
+        }
+        going = 1;
+      }
+    } else if running && !stopped && !hold && precedes(bus_at, until) { going = 1; }
+    if going { pass(); }
+    if poke { set_register(); }
+  }
+}

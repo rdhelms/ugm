@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { wasm } from '../src/wasm.ts';
 import { design } from './load.ts';
 
-// The bench of each, the instructions that its memory answers with (each adds 1 to register 1), where they begin, and
+// The bench of each, the instructions that its memory answers with (or, for the Jaguar's, holds) (each adds 1 to register 1), where they begin, and
 // the registers that hold times.
 const PROCESSORS = [
   {
@@ -17,6 +17,10 @@ const PROCESSORS = [
     root: 'r3000_bench', dir: 'machines/r3000', data: 0x24210001n, pc: 0x1000n,
     times: ['now', 'until', 'unit_at', 'gte_at', 'bus_at', 'queue_at', 'use_at'],
   },
+  {
+    root: 'jaguar_risc_bench', dir: 'machines/jaguar-tom', data: 0n, pc: 0xf03000n,
+    times: ['now', 'until', 'bus_at', 'outside_at', 'div_at', 'load_at'],
+  },
 ];
 
 for (const p of PROCESSORS) {
@@ -26,6 +30,11 @@ for (const p of PROCESSORS) {
       const m = wasm(bench);
       m.setInput('data', p.data);
       if (p.root === 'sh2_bench') m.setReg('cpu.started', 1n); // it is past its reset
+      if (p.root === 'jaguar_risc_bench') {
+        const own = m.memSlot('cpu.own');
+        for (let i = 0; i < 1024; i++) m.setMemValue(own, i, 0x08210821n); // ADDQ #1,R1, twice
+        m.setReg('cpu.go', 1n);
+      }
       m.setReg('cpu.pc', p.pc);
       for (let i = 0; i < 64; i++) m.step();
       const by = BigInt.asUintN(32, BigInt(from) - m.reg('cpu.until'));

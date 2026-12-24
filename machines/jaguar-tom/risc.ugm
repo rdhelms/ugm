@@ -131,7 +131,9 @@ component jaguar_risc(DSP: u1 = 0, CLOCKS: u8 = 2) {
   }
 
   fn swap(v: u32) -> u32 { return cat(v[7:0], v[15:8], v[23:16], v[31:24]); }
-  fn later(a: u32, b: u32) -> u32 { return slt(a, b) ? b : a; }
+  // Whether time a comes before time b, also when the count has begun again from 0 between them.
+  fn precedes(a: u32, b: u32) -> u1 { return (a - b)[31]; }
+  fn later(a: u32, b: u32) -> u32 { return precedes(a, b) ? b : a; }
   fn quick(v: u5) -> u32 { return v == 0 ? 32'd32 : zext(v, 32); } // the numbers from 1 to 32
 
   // ------------------------------------------------------------------------------------------------------------------
@@ -330,7 +332,7 @@ component jaguar_risc(DSP: u1 = 0, CLOCKS: u8 = 2) {
         now = now + 2;
       } else { now = now + (last_flags && uses[4] ? 32'd2 : 32'd1); }
       if busy {
-        if !slt(now, div_at) && !slt(now, load_at) { busy = 0; }
+        if !precedes(now, div_at) && !precedes(now, load_at) { busy = 0; }
         else {
           if (uses[0] && ir[9:5] == div_reg) || (uses[1] && ir[4:0] == div_reg) { now = later(now, div_at); }
           if (uses[0] && ir[9:5] == load_reg) || (uses[1] && ir[4:0] == load_reg) || (uses[2] && load_reg == 14) || (uses[3] && load_reg == 15) {
@@ -518,15 +520,15 @@ component jaguar_risc(DSP: u1 = 0, CLOCKS: u8 = 2) {
         } else { now = until; }
       }
       for i: u8 in 0 .. CLOCKS same_path(pc, slot, bank, held) {
-        if go && !ask && slt(now, until) { step(); }
+        if go && !ask && precedes(now, until) { step(); }
       }
-      // A time long gone by is brought near, so that it stays behind as `now` wraps around.
-      if until[19:0] < zext(CLOCKS, 20) {
-        bus_at = later(bus_at, until - 1);
-        outside_at = later(outside_at, until - 1);
-        div_at = later(div_at, until - 1);
-        load_at = later(load_at, until - 1);
-      }
+    }
+    // A time long gone by is brought near, so that it stays behind as `now` wraps around.
+    if until[19:0] < zext(CLOCKS, 20) {
+      bus_at = later(bus_at, until - 1);
+      outside_at = later(outside_at, until - 1);
+      div_at = later(div_at, until - 1);
+      load_at = later(load_at, until - 1);
     }
   }
 }

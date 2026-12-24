@@ -17,3 +17,50 @@ component jaguar_risc_bench(DSP: u1 = 0) {
     cpu.rom_time = 10;
   }
 }
+
+// The Blitter with the RAM and a cartridge; a device's phrase is the check's.
+component jaguar_blitter_bench {
+  in poke: u1;
+  in poke_at: u6;
+  in poke_data: u32;
+  in data: u64;
+  inst blitter: jaguar_blitter;
+
+  comb {
+    blitter.poke = poke;
+    blitter.poke_at = poke_at;
+    blitter.poke_data = poke_data;
+    blitter.hold = 0;
+    blitter.din = data;
+    blitter.io_time = 2;
+    blitter.ready = 1;
+    blitter.rom_time = 10;
+  }
+}
+
+// The object processor with the RAM and a cartridge.
+component jaguar_objects_bench {
+  in start: u1;
+  in half: u1;
+  in line: u11;
+  in interlaced: u1;
+  in list: u24;
+  in clear: u1;
+  in back: u16;
+  in flag: u1;
+  in resume: u1;
+  inst objects: jaguar_objects;
+
+  comb {
+    objects.start = start;
+    objects.half = half;
+    objects.line = line;
+    objects.interlaced = interlaced;
+    objects.list = list;
+    objects.clear = clear;
+    objects.back = back;
+    objects.flag = flag;
+    objects.resume = resume;
+    objects.rom_time = 10;
+  }
+}
