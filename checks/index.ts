@@ -30,6 +30,7 @@ import { sharedComponentCheck } from './shared-component.ts';
 import { msxWiring } from './msx-wiring.ts';
 import { sg1000Wiring } from './sg1000-wiring.ts';
 import { colecovisionWiring } from './colecovision-wiring.ts';
+import { creativisionTestCard } from './creativision-test-card.ts';
 import { gameGearWiring, masterSystemWiring } from './sega-8bit-board-wiring.ts';
 import { wasm4Runtime } from './wasm4-runtime.ts';
 import { wasm4Sound } from './wasm4-sound.ts';
@@ -158,6 +159,7 @@ export const CHECKS: Check[] = [
   virtualBoyTestCard,
   v810Mame, v810Results,
   sticMame,
+  creativisionTestCard,
   intellivisionTestCard,
   megaDuckTestCard,
   myVisionTestCard,

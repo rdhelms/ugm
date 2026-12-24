@@ -90,6 +90,7 @@ describe('the machine for a file', () => {
       ['program.exe', psxExe(new Uint8Array(64), 0x80010000), 'playstation'],
       ['game.gg', filled(32768, { 0x7ff0: ascii('TMR SEGA') }), 'game-gear'],
       ['game.sg', filled(8192), 'sg1000'],
+      ['game.bin', filled(18432, { 0x100: [0x8d, 0x01, 0x30, 0x8d, 0x00, 0x30] }), 'creativision'],
       ['game.col', filled(8192), 'colecovision'],
       ['game.rom', filled(8192, { 0: [0xaa, 0x55] }), 'colecovision'],
       ['game.rom', filled(8192, { 0: ascii('AB') }), 'msx'],

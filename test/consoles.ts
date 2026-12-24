@@ -9,6 +9,7 @@ import { assemble65816 } from '../checks/asm65816.ts';
 import { assemble900 } from '../checks/asm900.ts';
 import { vectrexTestCard } from '../checks/vectrex-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
+import { creativisionBios } from '../checks/creativision-test-card.ts';
 import { intellivisionExec } from '../checks/intellivision-test-card.ts';
 import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
 import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
@@ -207,6 +208,7 @@ export const CONSOLES: Console[] = [
   { root: 'mega_duck', dir: 'mega-duck', frame: 70224, program: megaDuckCartridge },
   { root: 'master_system', dir: 'master-system', frame: 59736, program: masterSystemProgram },
   { root: 'colecovision', dir: 'colecovision', frame: 59736, program: colecoVisionProgram, storage: 'bios' },
+  { root: 'creativision', dir: 'creativision', frame: 228 * 313, program: creativisionBios, storage: 'bios' },
   { root: 'msx', dir: 'msx', frame: 59736, program: msxProgram, storage: 'firmware' },
   { root: 'sg1000', dir: 'sg1000', frame: 59736, program: sg1000Program },
   { root: 'game_gear', dir: 'game-gear', frame: 59736, program: masterSystemProgram },

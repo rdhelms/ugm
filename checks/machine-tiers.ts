@@ -6,10 +6,10 @@ import type { Check } from '../src/evidence.ts';
 import { tierAgreement } from './tiers.ts';
 
 export const MACHINES = [
-  'adlib', 'agi', 'agnus', 'amiga500', 'antic', 'arm7tdmi', 'ata', 'atari-st', 'atari2600', 'atari5200', 'atari7800', 'atari8bit', 'ay38910', 'ay38914', 'c1541', 'c64', 'cga', 'cgb', 'chip8', 'colecovision', 'cp1610', 'denise', 'dmg', 'dos-pc', 'dpc', 'ega', 'game-gear', 'gba', 'genesis', 'gsu', 'gtia',
-  'huc6260', 'huc6270', 'huc6280', 'i386', 'i387', 'i486', 'i8042', 'i8048', 'i8088', 'i8237', 'i8244', 'i8253', 'i8255', 'i8259', 'ibmpc', 'intellivision', 'lspc2', 'lua', 'lynx', 'm68000', 'm6809', 'maria', 'master-system', 'mc146818', 'mc6850', 'mc68901', 'mega-duck', 'mikey', 'mos6502', 'mos6510',
-  'mos6520', 'mos6522', 'mos6526', 'mos6532', 'msx', 'my-vision', 'namco-wsg', 'neo-geo', 'neo-geo-pocket', 'nes', 'ns16450', 'odyssey2', 'pacman-board', 'paula', 'pc-engine', 'playstation', 'pokey', 'postbot', 'psx-gpu', 'psx-spu', 'pv-1000', 'r3000', 'sa1', 'sb16', 'sdsp', 'sega315-5124', 'sega315-5313',
-  'serialmouse', 'sg1000', 'sid', 'sm83', 'sn76489', 'snes', 'snes-ppu', 'soundblaster', 'spc700', 'stic', 'suzy', 'tabletennis', 'tia', 'tic80', 'tlcs900h', 'tms9918', 'upd765', 'upd7725', 'uxn', 'v30mz', 'v810', 'vectrex', 'vga', 'vic-ii', 'virtual-boy', 'wasm4', 'wd1772', 'wdc65816', 'wdc65c02', 'webassembly',
-  'wonderswan', 'x86', 'ym2149', 'ym2151', 'ym2610', 'ym2612', 'ym3812', 'z80', 'zmachine', 'zx48',
+  'adlib', 'agi', 'agnus', 'amiga500', 'antic', 'arm7tdmi', 'ata', 'atari-st', 'atari2600', 'atari5200', 'atari7800', 'atari8bit', 'ay38910', 'ay38914', 'c1541', 'c64', 'cga', 'cgb', 'chip8', 'colecovision', 'cp1610', 'creativision', 'denise', 'dmg', 'dos-pc', 'dpc', 'ega', 'game-gear', 'gba', 'genesis',
+  'gsu', 'gtia', 'huc6260', 'huc6270', 'huc6280', 'i386', 'i387', 'i486', 'i8042', 'i8048', 'i8088', 'i8237', 'i8244', 'i8253', 'i8255', 'i8259', 'ibmpc', 'intellivision', 'lspc2', 'lua', 'lynx', 'm68000', 'm6809', 'maria', 'master-system', 'mc146818', 'mc6850', 'mc68901', 'mega-duck', 'mikey', 'mos6502',
+  'mos6510', 'mos6520', 'mos6522', 'mos6526', 'mos6532', 'msx', 'my-vision', 'namco-wsg', 'neo-geo', 'neo-geo-pocket', 'nes', 'ns16450', 'odyssey2', 'pacman-board', 'paula', 'pc-engine', 'playstation', 'pokey', 'postbot', 'psx-gpu', 'psx-spu', 'pv-1000', 'r3000', 'sa1', 'sb16', 'sdsp', 'sega315-5124',
+  'sega315-5313', 'serialmouse', 'sg1000', 'sid', 'sm83', 'sn76489', 'snes', 'snes-ppu', 'soundblaster', 'spc700', 'stic', 'suzy', 'tabletennis', 'tia', 'tic80', 'tlcs900h', 'tms9918', 'upd765', 'upd7725', 'uxn', 'v30mz', 'v810', 'vectrex', 'vga', 'vic-ii', 'virtual-boy', 'wasm4', 'wd1772', 'wdc65816',
+  'wdc65c02', 'webassembly', 'wonderswan', 'x86', 'ym2149', 'ym2151', 'ym2610', 'ym2612', 'ym3812', 'z80', 'zmachine', 'zx48',
 ];
 export const MACHINE_TIERS: Check[] = MACHINES.map(tierAgreement);
