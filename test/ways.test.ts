@@ -77,6 +77,8 @@ describe('the machine for a file', () => {
       ['game.a52', filled(16384), 'atari5200'],
       ['game.cdt', filled(512, { 0: [...ascii('ZXTape!'), 0x1a, 1, 20] }), 'amstrad-cpc'],
       ['game.dsk', filled(143360), 'apple2'],
+      ['game.dsk', filled(194816, { 0: ascii('EXTENDED'), 282: [0xc1] }), 'amstrad-cpc'],
+      ['game.dsk', filled(194816, { 0: ascii('MV - CPCEMU'), 282: [1] }), 'zx128'],
       ['game.woz', filled(230000, { 0: ascii('WOZ2') }), 'apple2'],
       ['game.ssd', filled(102400), 'bbc-micro'],
       ['game.dsd', filled(204800), 'bbc-micro'],

@@ -23,7 +23,7 @@ function started(root: string, program: string): Session {
   return s;
 }
 const ram = (s: Session): Uint32Array => {
-  const slot = s.machine.memSlot('ram');
+  const slot = s.machine.memSlot('board.ram');
   const out = new Uint32Array(s.design.mems[slot].size);
   s.machine.copyMemory(slot, out);
   return out;

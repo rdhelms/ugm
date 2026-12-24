@@ -47,6 +47,28 @@
       }
     },
     {
+      "id": "fusetest-plus3-passes",
+      "subject": "zx_plus3",
+      "statement": "On the compiled tier (src/compile.ts), fusetest at revision 4115 of Fuse's repository, assembled and run as checks/zx48-fusetest.ts describes, on the +3 (root zx_plus3) measures a frame of 70 908 T-states (it prints 0x8000 + 0x94fc), takes the machine for a +3, and reports each of the 9 tests that it runs on a +3 as passed: BIT n,(IX+d), DAA, OUTI, LDIR (across the start of contended memory), Contended IN, Contended memory, High port contention 1, High port contention 2 and 0xbffd read. It skips the Floating bus, 0x3ffd read and 0x7ffd read tests, which are for other models.",
+      "evidence": "corpus",
+      "source": {
+        "name": "fusetest (the Fuse emulator's regression tests)",
+        "url": "https://sourceforge.net/p/fuse-emulator/code/4115/tree/trunk/fusetest/",
+        "revision": "4115",
+        "licence": "GPL-2.0",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://svn.code.sf.net/p/fuse-emulator/code/!svn/bc/4115/trunk/fusetest/README"
+        }
+      },
+      "check": "zx128-fusetest-plus3",
+      "expect": {
+        "unit": "test",
+        "total": 11,
+        "passing": 11
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "zx128",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), zx128 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that zx128 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs zx128). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",

@@ -1,17 +1,17 @@
 // Runs fusetest (the regression tests of the Fuse emulator, by Philip Kendall, GPL-2) on each ZX Spectrum (MODELS:
-// machines/zx48, root zx48; machines/zx128, roots zx128 and zx128(PLUS2A = 1)) on the compiled tier. Its source is fetched at a fixed revision of Fuse's repository
-// and assembled here (z80asm.ts). Sinclair's ROM is not used: fusetest needs of it only RST 0x10, which prints the
-// character in A, so the ROM here is a program of this check's own (HARNESS) that copies fusetest to 0xA000 (where
-// its BASIC loader puts it), calls it with the stack below 0xA000 (where its loader's CLEAR puts it), keeps what
-// RST 0x10 prints, and halts with interrupts disabled when fusetest returns. On the 128 and the +2A it first writes 0x10
-// to port 0x7FFD and to 0x5B5C, where the 128's own ROM keeps what it last wrote there and fusetest looks for it: bank 0
-// at 0xC000, as BASIC has it. Every ROM of these two holds the harness, since fusetest changes which is shown.
-//
-// fusetest prints the frame length, the machine type it guesses and the contention offset it measures, then one
-// line for each of its tests: "passed", "failed (0x..)", "incomplete (B=0x..)" or "skipped". The items are the
-// frame length (passing when it is that of the model's frame: 69 888 T-states on the 48K, 0x8000 + 0x9100; 70 908 on the
-// others, 0x8000 + 0x94fc), the machine type (passing when it is the model's), and each test that fusetest runs on the
-// machine that it takes it for (passing when it passed).
+// machines/zx48, root zx48; machines/zx128, roots zx128, zx128(PLUS2A = 1) and zx_plus3) on the compiled tier. Its
+// source is fetched at a fixed revision of Fuse's repository and assembled here (z80asm.ts). Sinclair's ROM is not
+// used: fusetest needs of it only RST 0x10, which prints the character in A, so the ROM here is a program of this
+// check's own (HARNESS) that copies fusetest to 0xA000 (where its BASIC loader puts it), calls it with the stack
+// below 0xA000 (where its loader's CLEAR puts it), keeps what RST 0x10 prints, and halts with interrupts disabled
+// when fusetest returns. On the 128 and the +2A it first writes 0x10 to port 0x7FFD and to 0x5B5C, where the 128's
+// own ROM keeps what it last wrote there and fusetest looks for it: bank 0 at 0xC000, as BASIC has it. Every ROM of
+// these two holds the harness, since fusetest changes which is shown.  fusetest prints the frame length, the machine
+// type it guesses and the contention offset it measures, then one line for each of its tests: "passed", "failed
+// (0x..)", "incomplete (B=0x..)" or "skipped". The items are the frame length (passing when it is that of the model's
+// frame: 69 888 T-states on the 48K, 0x8000 + 0x9100; 70 908 on the others, 0x8000 + 0x94fc), the machine type
+// (passing when it is the model's), and each test that fusetest runs on the machine that it takes it for (passing
+// when it passed).
 
 import { elaborate } from '../src/elaborate.ts';
 import { Session } from '../src/host.ts';
@@ -27,6 +27,7 @@ export const MODELS: Model[] = [
   { id: 'zx48-fusetest', machine: 'zx48', root: 'zx48', files: ['zx48/zx48', 'tape-deck/tape-deck', 'z80/z80'], frame: 69888, length: '9100', type: '48K' },
   { id: 'zx128-fusetest', machine: 'zx128', root: 'zx128', files: ['zx128/zx128', 'zx48/zx48', 'tape-deck/tape-deck', 'z80/z80', 'ay38910/ay38910'], frame: 70908, length: '94fc', type: '128K' },
   { id: 'zx128-fusetest-plus2a', machine: 'zx128', root: 'zx128(PLUS2A = 1)', files: ['zx128/zx128', 'zx48/zx48', 'tape-deck/tape-deck', 'z80/z80', 'ay38910/ay38910'], frame: 70908, length: '94fc', type: '+3' },
+  { id: 'zx128-fusetest-plus3', machine: 'zx128', root: 'zx_plus3', files: ['zx128/zx128', 'zx48/zx48', 'tape-deck/tape-deck', 'z80/z80', 'ay38910/ay38910', 'upd765/upd765a'], frame: 70908, length: '94fc', type: '+3' },
 ];
 const MAX_FRAMES = 2000;
 const PROGRAM = 0x1000; // where HARNESS keeps fusetest in its ROM
@@ -81,7 +82,8 @@ export async function runFusetest(env: CheckEnv, model: Model): Promise<Fusetest
 
   const design = elaborate(await Promise.all(model.files.map(async (f) => ({ file: `machines/${f}.ugm`, text: await env.text(`machines/${f}.ugm`) }))), model.root);
   const s = new Session(design, compiled);
-  const firmware = new Uint8Array(design.mems.find((m) => m.path === 'rom')!.size);
+  const board = model.machine === 'zx48' ? '' : 'board.';
+  const firmware = new Uint8Array(design.mems.find((m) => m.path === `${board}rom`)!.size);
   for (let at = 0; at < firmware.length; at += rom.length) firmware.set(rom, at);
   s.load('firmware', firmware);
   const m = s.machine;
@@ -90,9 +92,9 @@ export async function runFusetest(env: CheckEnv, model: Model): Promise<Fusetest
   while (frames < MAX_FRAMES && !halted) {
     s.run(model.frame);
     frames++;
-    halted = m.reg('cpu.halted') === 1n && m.reg('cpu.iff1') === 0n;
+    halted = m.reg(`${board}cpu.halted`) === 1n && m.reg(`${board}cpu.iff1`) === 0n;
   }
-  const ram = m.memSlot('ram');
+  const ram = m.memSlot(`${board}ram`);
   // Where the RAM holds address `a`, 0x8000-0xBFFF: on the 128 and the +2A, in bank 2.
   const at = (a: number): number => (model.machine === 'zx48' ? a - 0x8000 : a);
   const end = Number(m.memValue(ram, at(0x8ffe)) | (m.memValue(ram, at(0x8fff)) << 8n));

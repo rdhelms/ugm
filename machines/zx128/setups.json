@@ -83,7 +83,7 @@
       ]
     },
     "rom_of_plus2a": {
-      "name": "The ZX Spectrum +2A's ROMs",
+      "name": "The ZX Spectrum +2A's and +3's ROMs",
       "about": "The four ROMs of Amstrad's ZX Spectrum +2A and +3, as Amstrad lets emulators include them",
       "file": {
         "path": "plus3.rom",
@@ -206,6 +206,40 @@
             }
           ],
           "optional": true
+        }
+      }
+    },
+    {
+      "name": "A disk on the +3",
+      "about": "The ZX Spectrum +3 with the disk image (.dsk) that you give in its drive. Choose Loader with Enter to start the disk. Amstrad's own ROMs, which it lets emulators include, start the computer.",
+      "roots": [
+        "zx_plus3"
+      ],
+      "storages": {
+        "firmware": {
+          "served": "rom_of_plus2a"
+        },
+        "disk": {
+          "given": "the disk image (.dsk)",
+          "known_by": [
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "4d56202d20435043",
+                    "455854454e444544"
+                  ]
+                },
+                {
+                  "offset": 282,
+                  "hex": [
+                    "01"
+                  ]
+                }
+              ]
+            }
+          ]
         }
       }
     }

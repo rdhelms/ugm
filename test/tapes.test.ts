@@ -47,7 +47,7 @@ for (const [root, dir, rom, image, second] of [
     s.run(second / 2);
     s.setInput('play', 1n);
     s.run(11 * second);
-    const memory = s.machine.memSlot(dir === 'zx48' ? 'vram' : 'ram');
+    const memory = s.machine.memSlot(dir === 'zx48' ? 'vram' : 'board.ram');
     const at = (a: number): number => Number(s.machine.memValue(memory, a - 0x4000 + (dir === 'zx48' ? 0 : 5 * 16384)));
     const program = at(0x5c53) + 256 * at(0x5c54); // PROG
     assert.deepEqual(Array.from({ length: PROGRAM.length }, (_, k) => at(program + k)), PROGRAM);
