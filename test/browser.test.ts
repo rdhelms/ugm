@@ -1427,13 +1427,23 @@ describe('playing together', () => {
     return sockets;
   };
 
-  test('a browser whose first try at connecting to the room\'s other browser comes to nothing tries again', async () => {
+  test('two browsers connect once their connections have their certificates', async () => {
     const contexts = [await browser.newContext(), await browser.newContext()];
     await Promise.all(contexts.map(withRooms));
-    await contexts[1].addInitScript(() => {
-      const make = RTCPeerConnection.prototype.setLocalDescription;
-      let calls = 0;
-      RTCPeerConnection.prototype.setLocalDescription = function (this: RTCPeerConnection): Promise<void> { return calls++ === 0 ? new Promise<void>(() => {}) : (make as () => Promise<void>).call(this); };
+    // What Chromium does now and then (web/together.ts, `connection`), every time: a connection that has not been made
+    // with a certificate, or has not answered getStats() yet, fails to connect.
+    for (const c of contexts) await c.addInitScript(() => {
+      const { setLocalDescription, getStats } = RTCPeerConnection.prototype;
+      const answered = new WeakSet<RTCPeerConnection>();
+      RTCPeerConnection.prototype.getStats = async function (this: RTCPeerConnection) {
+        const stats = await getStats.call(this);
+        if (this.getConfiguration().certificates?.length) answered.add(this);
+        return stats;
+      };
+      RTCPeerConnection.prototype.setLocalDescription = async function (this: RTCPeerConnection) {
+        if (!answered.has(this)) throw new Error('Fingerprint provided but no identity available.');
+        await (setLocalDescription as () => Promise<void>).call(this);
+      };
     });
     const a = await openApp(contexts[0], '?machine=nes');
     await a.click('#together-panel summary');
