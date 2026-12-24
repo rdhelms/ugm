@@ -274,7 +274,9 @@ component sh2(CLOCKS: u8 = 3, DIRECT: u1 = 1, RAM_WORDS: u32 = 65536) {
   }
   fn spread(v: u32, z: u2) -> u32 { return z == BYTE ? cat(v[7:0], v[7:0], v[7:0], v[7:0]) : z == HALF ? cat(v[15:0], v[15:0]) : v; }
 
-  fn later(a: u32, b: u32) -> u32 { return slt(a, b) ? b : a; }
+  // Whether time a comes before time b, also when the count has begun again from 0 between them.
+  fn precedes(a: u32, b: u32) -> u1 { return (a - b)[31]; }
+  fn later(a: u32, b: u32) -> u32 { return precedes(a, b) ? b : a; }
 
   proc read_takes(clocks: u32) {
     now = later(now, bus_at) + clocks;
@@ -493,7 +495,7 @@ component sh2(CLOCKS: u8 = 3, DIRECT: u1 = 1, RAM_WORDS: u32 = 65536) {
       }
       wtcnt = wtcnt + n[7:0];
       let w = ((x >> kw) + 256 - zext(wtcnt, 32)) << kw;
-      if slt(w, timer_at) { timer_at = w; }
+      if precedes(w, timer_at) { timer_at = w; }
     }
     wdt_at = x;
   }
@@ -1423,11 +1425,11 @@ component sh2(CLOCKS: u8 = 3, DIRECT: u1 = 1, RAM_WORDS: u32 = 65536) {
         if ready { answer(); }
         else if ask { now = until; }
       }
-      if !slt(until, timer_at) {
+      if !precedes(until, timer_at) {
         count(until);
         choose();
       }
-      if sending && !slt(until, sent_at) {
+      if sending && !precedes(until, sent_at) {
         sending = 0;
         sent = 1;
         if small[SSR][7] { small[SSR] = small[SSR] | 4; }
@@ -1466,16 +1468,16 @@ component sh2(CLOCKS: u8 = 3, DIRECT: u1 = 1, RAM_WORDS: u32 = 65536) {
       if dma_on || dma_busy {
         dma_edges = dma_edges | (dreq & ~dreq_was);
         for i: u8 in 0 .. STEPS {
-          if (dma_on || dma_busy) && !want && slt(dma_at, until) {
+          if (dma_on || dma_busy) && !want && precedes(dma_at, until) {
             if dma_write { dma_end(); } else { dma_begin(); }
           }
         }
       }
-      if !want && slt(dma_at, until) && !dma_busy { dma_at = until; }
+      if !want && precedes(dma_at, until) && !dma_busy { dma_at = until; }
       dreq_was = dreq;
       run = !ask;
       for i: u8 in 0 .. STEPS same_path(pc, ir, state, got, have, slot, held, asleep, after, line_ok, line, line_way) {
-        if run && slt(now, until) { step(); }
+        if run && precedes(now, until) { step(); }
       }
       // Times long gone by are brought near, so that they stay behind as `now` wraps around.
       if until[19:0] < zext(CLOCKS, 20) {
