@@ -2177,9 +2177,13 @@ describe('changing a console game in the browser', () => {
       await page.waitForTimeout(600); // (for the page to read the number again)
       return Number(await named.locator('.state-tick').textContent());
     };
-    await play(45);
-    // (The game itself has added its 3 since the last picture, and the rule adds 5 in the place of it at the next.)
-    assert.equal((await seen()) % 5, 3);
+    // The game itself adds its 3 a little after each picture, and the rule makes 5 of it at the next, so the number is a
+    // multiple of 5 where the game stopped between a picture and that, and 3 more anywhere else.
+    for (let k = 0; k < 3; k++) {
+      await play(15);
+      const total = await seen();
+      assert.ok([0, 3].includes(total % 5), `${total}`);
+    }
     await page.locator('#rule .rule-is button:text("Put back")').last().click();
     await page.waitForFunction((text) => (document.getElementById('rules') as HTMLTextAreaElement).value === text, plain);
     await play(45);
