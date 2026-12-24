@@ -1,50 +1,122 @@
-// AGI, Sierra's Adventure Game Interpreter, version 2: the virtual machine that King's Quest I to III, Space Quest I
-// and II, and Sierra's other adventure games of 1984 to 1989 run on. A game is a set of files that the person
-// supplies: the directories LOGDIR, PICDIR, VIEWDIR and SNDDIR, which give where each resource is, and the volumes
-// VOL.0 to VOL.3, which hold the resources.
+// AGI, Sierra's Adventure Game Interpreter, versions 2 and 3: the virtual machine that King's Quest I to III, Space
+// Quest I and II, Leisure Suit Larry, Police Quest and Sierra's other adventure games of 1984 to 1989 run on. A game
+// is a folder of files that the person supplies, which the machine reads from a disk: the directories LOGDIR, PICDIR,
+// VIEWDIR and SNDDIR, which say where each resource is, and the volumes VOL.0 to VOL.15, which hold the resources
+// (version 3: one directory file, such as GRDIR, and volumes such as GRVOL.0); OBJECT, the things that can be carried;
+// and WORDS.TOK, the words that the player can type.
 //
 // Sources: the file formats and the meaning of each command as the AGI community has documented them ("The AGI
-// Specifications", Peter Kelly and others), and the games' own files. Its claims compare the pictures it draws with
-// those that Sierra's own interpreter draws on the IBM PC XT (machines/ibmpc, checks/agi-sierra.ts).
+// Specifications", Peter Kelly, Lance Ewing and others), and the behaviour of Sierra's own interpreter, observed as it
+// runs on UGM's IBM PCs. Its claims compare the two: the pictures (checks/agi-sierra.ts) and whole games, cycle by
+// cycle (checks/agi-cycles.ts).
 //
-// Every tick does one step: it runs one command or tests one condition of a logic, takes one step of drawing a
-// picture (one byte of its commands, one pixel of a line, or one pixel of a fill), or copies one row of the picture.
-// Between interpreter cycles the machine waits for the delay that variable 10 sets, in twentieths of a second.
+// The texts of a game are scrambled with a word that Sierra's interpreter holds in its file AGIDATA.OVL. The machine
+// reads that word from the person's own copy of the file; without the file it cannot read the texts, and says so.
 //
-// Described: resources read from the volumes (version 2: uncompressed); pictures (commands F0 to FA and FF); logics: the conditions on variables and flags, the commands on variables and
-// flags, call, return, new.room, random, the multiplication and division commands, and draw.pic, overlay.pic and
-// show.pic; the interpreter cycle and the clock in variables 11 to 14.
+// Every tick does one step of the mode that `mode` names. A mode that ends goes on to the mode on top of the stack
+// `stk`, so that a command that needs several steps puts them on the stack in the reverse of their order.
 //
-// Not described yet, so their commands are passed over by their numbers of arguments and their conditions are false:
-// views and animated objects, motion, the text of messages, windows, menus, the parser and said, the inventory,
-// sound, saving and restoring, and the keyboard. The screen shows the picture alone.
+// What the machine says in its own words (the texts of SAY), and the layout of a saved game, are this project's own.
+//
+// Not described: the joystick, the mouse commands of the Amiga's version 3, printing, the debugger (trace.on,
+// obj.status.v, show.mem) and log, whose commands are passed over.
 
-component agi {
+component agi(VOICES: u1 = 1) {
   in entropy: u16;   // a seed for the random generator
+  in keys: u83;      // the keys held: bit k is the key of code k + 1 of the IBM PC's 83-key keyboard
   out frame: u1;     // 1 in the first tick of each frame
+  out psg_wr: u1;    // 1 in each tick that writes psg_din to the sound generator
+  out psg_din: u8;
 
-  const CLOCK: u32 = 1200000;       // ticks in a second
-  const FRAME_TICKS: u32 = 20000;   // 60 frames a second
-  const TWENTIETH: u32 = 60000;     // ticks in a twentieth of a second, the unit of variable 10
-  const VOLUME: u32 = 524288;       // the most bytes of a volume file
+  const CLOCK: u32 = 1193182;       // ticks in a second: the clock of the IBM PC's timer
+  const FRAME_TICKS: u32 = 19886;   // 60 frames a second
+  const TWENTIETH: u32 = 59659;     // ticks in a twentieth of a second, the unit of variable 10
+  const DISK: u32 = 10653696;       // a hard disk of 306 cylinders, 4 heads and 17 sectors of 512 bytes
+  const HEAP: u32 = 1048576;
+  const SLOTS: u8 = 12;             // the places for saved games
+  const SLOT: u32 = 36864;          // the bytes of each
 
   // The modes of the machine.
-  const WAIT: u3 = 0;     // between interpreter cycles
-  const LOGIC: u3 = 1;    // running a logic's commands
-  const COND: u3 = 2;     // testing the conditions of an if
-  const CLEAR: u3 = 3;    // clearing the picture before draw.pic draws
-  const PIC: u3 = 4;      // drawing a picture
-  const SHOW: u3 = 5;     // copying the picture to the screen
-  const HALT: u3 = 7;     // stopped by a command this machine does not know
+  const WAIT: u7 = 0;          // between interpreter cycles
+  const LOGIC: u7 = 1;         // running a logic's commands
+  const COND: u7 = 2;          // testing the conditions of an if
+  const CLEAR: u7 = 3;         // clearing the picture before draw.pic draws
+  const PIC: u7 = 4;           // drawing a picture
+  const SHOW: u7 = 5;          // copying the picture, with its objects, to the screen
+  const HALT: u7 = 7;          // stopped
+  const PART: u7 = 8;          // reading the disk's partition table and its volume's parameters
+  const DIRENT: u7 = 9;        // reading one entry of a directory of the disk
+  const CHAIN: u7 = 10;        // checking that a file's clusters follow one another
+  const OPEN: u7 = 11;         // finding the resource directories in the files
+  const SCAN: u7 = 12;         // searching AGIDATA.OVL for the word and the version
+  const THINGS: u7 = 13;       // reading OBJECT
+  const START: u7 = 14;        // starting the game
+  const RESOLVE: u7 = 15;      // finding where a resource is
+  const UNNIB: u7 = 16;        // unpacking a picture of version 3
+  const LZW: u7 = 17;          // unpacking another resource of version 3
+  const KEYS: u7 = 18;         // the keys pressed since the last cycle
+  const MOTION: u7 = 19;       // the direction of each object that moves by itself
+  const AFTER: u7 = 20;        // after logic 0
+  const CELS: u7 = 21;         // the next cel of each object
+  const MOVE: u7 = 22;         // the next place of each object
+  const ROOM: u7 = 23;         // new.room
+  const FIND: u7 = 24;         // finding a free place for an object near its own
+  const BASE: u7 = 25;         // the picture to `mid`
+  const COPY: u7 = 26;         // `mid` to `cur`
+  const SORT: u7 = 27;         // choosing the next object to draw
+  const CEL: u7 = 28;          // drawing a cel
+  const BLIT: u7 = 29;         // copying a part of `cur` to the screen
+  const BLITS: u7 = 30;        // copying to the screen where each moving object is and was
+  const MARGIN: u7 = 31;       // add.to.pic's rectangle on the priority screen
+  const RECTS: u7 = 32;        // filling rectangles
+  const FMT: u7 = 33;          // making a message's text
+  const FMTEND: u7 = 34;       // measuring it
+  const PUTS: u7 = 35;         // drawing it
+  const FRAMED: u7 = 36;       // drawing the window around it
+  const HOLD: u7 = 37;         // waiting for the player to answer a window
+  const CLOSE: u7 = 38;        // closing the window
+  const STATUS: u7 = 39;       // drawing the status line
+  const LINE: u7 = 40;         // drawing the input line
+  const PARSE: u7 = 41;        // cleaning the line to be parsed
+  const LOOKUP: u7 = 42;       // finding its next word in WORDS.TOK
+  const EDIT: u7 = 43;         // get.string, get.num and the name of a saved game
+  const EDITED: u7 = 44;       // what they do with the text
+  const MENU: u7 = 45;         // drawing the menu's headings
+  const MENUBOX: u7 = 46;      // drawing the chosen heading's items
+  const MENUKEY: u7 = 47;      // waiting for a key in the menu
+  const CARRY: u7 = 48;        // drawing the names of what is carried
+  const CARRYKEY: u7 = 49;     // waiting for a key there
+  const SCREEN: u7 = 50;       // giving the screen back to the picture
+  const SAVES: u7 = 51;     // drawing the list of saved games
+  const PLACEKEY: u7 = 52;     // waiting for a key there
+  const KEEP: u7 = 53;         // writing a saved game
+  const TAKE: u7 = 54;         // reading one
+  const VIEWS: u7 = 55;        // finding the cels of the objects of a saved game
+  const SHAKE: u7 = 56;        // shake.screen
+  const SAYING: u7 = 57;       // finding one of this machine's own texts
+  const ANSWER: u7 = 58;       // what the answer to a window does
+  const TITLE: u7 = 59;        // saying that the texts cannot be read
+  const DRAWN: u7 = 60;        // after the picture and the objects of `cur` are drawn
+  const RUN: u7 = 61;          // starting logic 0
+  const FORGET: u7 = 62;       // forgetting the resources unpacked for the last room
+  const ERASED: u7 = 63;       // showing where an object was
+  const STATLINE: u7 = 64;     // the right half of the status line
+  const TOPIC: u7 = 65;        // show.obj
+  const UNTOPIC: u7 = 66;      // taking it off the screen
+  const CARRYEND: u7 = 67;      // the rest of its page
+  const CARRYFOOT: u7 = 68;     // and what its keys do
+  const NAMED: u7 = 69;         // the saved game that set.simple's string names
+  const REDRAW: u7 = 71;        // drawing the picture and the objects again
+  const PRIKEY: u7 = 72;        // waiting for a key at the priority screen
 
-  // The number of argument bytes of each command, 0 to 182, for interpreters of version 2.9xx.
+  // The number of argument bytes of each command, 0 to 182, as the interpreter of version 3.002.149 holds them.
   const ARGS: u8[183] = [
     0, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 1, 1, 1,   // 0x00: return .. reset.v
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 0, 1, 1,   // 0x10: toggle.v .. load.view.v
     1, 1, 0, 1, 1, 3, 3, 3, 3, 2, 2, 2, 2, 1, 1, 2,   // 0x20: discard.view .. set.cel
-    2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 1, 1, 1, 1, 1, 1,   // 0x30: set.cel.v .. object.on.water
-    1, 1, 1, 1, 3, 1, 1, 1, 2, 1, 2, 2, 1, 1, 2, 2,   // 0x40: object.on.land .. step.time
-    5, 5, 3, 1, 1, 2, 2, 1, 1, 4, 0, 1, 1, 1, 1, 2,   // 0x50: move.obj .. put
+    2, 2, 2, 2, 2, 2, 2, 2, 1, 2, 1, 1, 1, 1, 1, 1,   // 0x30: set.cel.v .. observe.horizon
+    1, 1, 1, 1, 1, 3, 1, 1, 1, 2, 1, 2, 2, 1, 1, 2,   // 0x40: object.on.water .. step.size
+    2, 5, 5, 3, 1, 1, 2, 2, 1, 1, 4, 0, 1, 1, 1, 2,   // 0x50: step.time .. put
     2, 2, 1, 2, 0, 1, 1, 3, 3, 3, 0, 0, 1, 2, 1, 3,   // 0x60: put.v .. configure.screen
     0, 0, 2, 5, 2, 1, 2, 0, 0, 3, 7, 7, 0, 0, 0, 0,   // 0x70: status.line.on .. init.disk
     0, 1, 3, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1,   // 0x80: restart.game .. set.game.id
@@ -62,54 +134,275 @@ component agi {
     0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
   ];
 
+  // What the machine says in its own words, each text ended by 0, in the order of the constants that name them.
+  const NO_GAME: u5 = 0;
+  const NOT_WHOLE: u5 = 1;
+  const NO_WORD: u5 = 2;
+  const NO_COMMAND: u5 = 3;
+  const NO_ROOM: u5 = 4;
+  const SCORE: u5 = 5;
+  const SOUND_ON: u5 = 6;
+  const SOUND_OFF: u5 = 7;
+  const PAUSED: u5 = 8;
+  const RESTART: u5 = 9;
+  const QUIT: u5 = 10;
+  const ENDED: u5 = 11;
+  const VERSION: u5 = 12;
+  const CARRYING: u5 = 13;
+  const NOTHING: u5 = 14;
+  const ANY_KEY: u5 = 15;
+  const CHOOSE: u5 = 16;
+  const SAVING: u5 = 17;
+  const RESTORING: u5 = 18;
+  const NAMING: u5 = 19;
+  const SAY: u8[1078] = [
+    "Open a folder that holds an AGI game: the files LOGDIR, PICDIR, VIEWDIR and VOL.0, or, for version ",
+    "3, files such as GRDIR and GRVOL.0.", 0,
+    "The files of this game are not each in one piece on the disk, so this machine cannot read them.", 0,
+    "This game has no AGIDATA.OVL, the file with the word that its texts are scrambled with, so its ",
+    "texts cannot be read.", 10, 10, "Press Enter to play it without them.", 0,
+    "The game has a command that this machine does not know, and cannot go on.", 0,
+    "This room of the game needs more memory than this machine has.", 0,
+    " Score:%v3 of %v7", 0,
+    "Sound:on", 0,
+    "Sound:off", 0,
+    "The game is paused.", 10, "Press Enter to go on.", 0,
+    "Press Enter to start the game again, or Esc to go on with it.", 0,
+    "Press Enter to leave the game, or Esc to go on with it.", 0,
+    "The game has ended.", 10, 10, "Press Enter to start it again.", 0,
+    "AGI, as UGM describes it", 0,
+    "You are carrying:", 0,
+    "nothing", 0,
+    "Press a key to go back to the game", 0,
+    "Enter chooses, Esc goes back", 0,
+    "Save the game", 10, "Choose a place with the arrow keys, then press Enter. Esc goes back.", 0,
+    "Go back to a saved game", 10, "Choose it with the arrow keys, then press Enter. Esc goes back.", 0,
+    "Type a name for it:", 0,
+  ];
+
+  // The bits of an object's flags.
+  const ONSCREEN: u16 = 0x0001;      // it is on the screen
+  const IGNBLOCK: u16 = 0x0002;    // it ignores blocks and the control lines of priority 1
+  const FIXPRI: u16 = 0x0004;      // its priority is set by the game
+  const IGNHOR: u16 = 0x0008;      // it ignores the horizon
+  const UPDATE: u16 = 0x0010;      // it is updated in every cycle
+  const CYCLING: u16 = 0x0020;     // its cels change
+  const ANIMATED: u16 = 0x0040;    // the game controls it
+  const BLOCKED: u16 = 0x0080;     // a block stopped it
+  const ONWATER: u16 = 0x0100;     // it stays on water
+  const IGNOBJ: u16 = 0x0200;      // it ignores other objects
+  const PLACED: u16 = 0x0400;      // it was put at its place, and does not move in this cycle
+  const ONLAND: u16 = 0x0800;      // it stays on land
+  const SKIP: u16 = 0x1000;        // its cel does not change in this cycle
+  const FIXLOOP: u16 = 0x2000;     // its loop is set by the game
+  const STUCK: u16 = 0x4000;       // it did not move in its last step
+  const LIVE: u16 = 0x0051;        // ONSCREEN, UPDATE and ANIMATED
+
+  // The loop that shows each direction, for views of 2 or 3 loops and of 4: 4 keeps the loop.
+  const LOOPS23: u3[9] = [4, 4, 0, 0, 0, 4, 1, 1, 1];
+  const LOOPS4: u3[9] = [4, 3, 0, 0, 0, 2, 1, 1, 1];
+  // The direction towards a place: by whether it is left, near or right (0, 1, 2), and 3 times whether it is above,
+  // near or below.
+  const TOWARDS: u4[9] = [8, 1, 2, 7, 0, 3, 6, 5, 4];
+
+  // The keyboard: the character that each key types, without and with a shift key held, and its place, as its usage ID
+  // in the USB HID Keyboard/Keypad page. The keys are those of the IBM PC's 83-key keyboard, in the order of their
+  // codes: Esc, 1 .. =, Backspace, Tab, Q .. ], Enter, Ctrl, A .. `, the left shift, \ .. /, the right shift, the
+  // keypad's *, Alt, the space bar, Caps Lock, F1 .. F10, Num Lock, Scroll Lock, and the keypad: 7 8 9 - 4 5 6 + 1 2 3
+  // 0 and the point. ENHANCED: the places of the keys that later keyboards added with the same codes.
+  const KEYCHARS: u8[57] = [
+    27, "1234567890-=", 8, 9, "qwertyuiop[]", 13, 0, "asdfghjkl;'`", 0, 92, "zxcvbnm,./", 0, "*", 0, " ",
+  ];
+  const SHIFTCHARS: u8[57] = [
+    27, "!@#$%^&*()_+", 8, 0, "QWERTYUIOP{}", 13, 0, "ASDFGHJKL:", 34, "~", 0, "|", "ZXCVBNM<>?", 0, 0, 0, " ",
+  ];
+  const PLACES: u8[83] = [
+    0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x2A, 0x2B,
+    0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x28, 0xE0,
+    0x04, 0x16, 0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x35, 0xE1, 0x31,
+    0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11, 0x10, 0x36, 0x37, 0x38, 0xE5, 0x55, 0xE2, 0x2C, 0x39,
+    0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x53, 0x47,
+    0x5F, 0x60, 0x61, 0x56, 0x5C, 0x5D, 0x5E, 0x57, 0x59, 0x5A, 0x5B, 0x62, 0x63,
+  ];
+  const ENHANCED: u8[83] = [
+    0; 27, 0x58, 0xE4, 0; 23, 0x54, 0, 0, 0xE6, 0; 14,
+    0x4A, 0x52, 0x4B, 0, 0x50, 0, 0x4F, 0, 0x4D, 0x51, 0x4E, 0x49, 0x4C,
+  ];
+  // The direction of each key of the keypad from 7 to 3; 15 for - and +, which have none; 0 stops.
+  const HEADINGS: u4[11] = [8, 1, 2, 15, 7, 0, 3, 15, 6, 5, 4];
+
   // ----- state ----------------------------------------------------------------------------------------------------
 
-  mem logdir: u8[768];      // LOGDIR: 3 bytes for each logic
-  mem picdir: u8[768];      // PICDIR
-  mem viewdir: u8[768];     // VIEWDIR
-  mem snddir: u8[768];      // SNDDIR
-  mem vol0: u8[VOLUME];     // VOL.0
-  mem vol1: u8[VOLUME];     // VOL.1
-  mem vol2: u8[VOLUME];     // VOL.2
-  mem vol3: u8[VOLUME];     // VOL.3
+  mem disk: u8[DISK];       // the disk with the game's files
+  mem heap: u8[HEAP];       // the resources of version 3 unpacked for the present room
+  mem saved: u8[442368];    // the saved games: SLOTS places of SLOT bytes each
 
   mem vars: u8[256];
   mem flags: u1[256];
   mem vis: u4[26880];       // the picture's visual screen, 160 x 168
   mem pri: u4[26880];       // its priority screen
-  mem fb: u24[64000];       // the screen, 320 x 200: each pixel of the picture is two pixels wide, from row 8
+  mem mid: u8[26880];       // the picture with the objects that stand still: priority in bits 7..4, colour in 3..0
+  mem cur: u8[26880];       // the same with every object
+  mem fb: u24[64000];       // the screen, 320 x 200: each pixel of the picture is two pixels wide
 
-  // The logics that called the running one: each one's volume, where it continues, and its number.
-  mem cs_vol: u2[32];
-  mem cs_pc: u20[32];
+  // The logics that called the running one: where each continues, and its number.
+  mem cs_pc: u25[32];
   mem cs_ln: u8[32];
+  mem scan: u16[256];       // where each logic starts, from the start of its code (set.scan.start)
 
   // The pixels that a fill has still to visit, each as y * 160 + x.
   mem fstack: u15[131072];
 
+  // The files found on the disk: 0 to 3 the directories of logics, pictures, views and sounds, 4 OBJECT, 5 WORDS.TOK,
+  // 6 AGIDATA.OVL, 7 the directory of version 3; 8 to 23 the volumes of version 2, and 24 to 39 those of version 3.
+  mem f_on: u1[40];
+  mem f_at: u24[40];
+  mem f_len: u24[40];
+  mem dirq: u16[256];       // the folders still to search, by their first cluster
+  mem word: u8[16];         // the word that scrambles the texts
+
+  // The resources, by kind (0 logic, 1 picture, 2 view, 3 sound) * 256 + number.
+  mem r_st: u2[1024];       // 0 not looked for, 1 found, 2 absent
+  mem r_at: u25[1024];      // where its data begins: a place on the disk, or with bit 24 set in `heap`
+  mem r_open: u1[1024];     // its texts are not scrambled (a logic that version 3 packs)
+
+  // The animated objects.
+  mem o_fl: u16[256];       // flags
+  mem o_x: u8[256];         // the left column and the bottom row
+  mem o_y: u8[256];
+  mem o_px: u8[256];        // the same before the last step
+  mem o_py: u8[256];
+  mem o_view: u8[256];
+  mem o_loop: u8[256];
+  mem o_cel: u8[256];
+  mem o_nl: u8[256];        // the loops of its view, and the cels of its loop
+  mem o_nc: u8[256];
+  mem o_at: u25[256];       // where its cel's data is
+  mem o_w: u8[256];
+  mem o_h: u8[256];
+  mem o_pri: u8[256];
+  mem o_dir: u8[256];
+  mem o_step: u8[256];      // pixels a step
+  mem o_st: u8[256];        // cycles a step, and those still to come
+  mem o_stc: u8[256];
+  mem o_ct: u8[256];        // cycles a cel, and those still to come
+  mem o_ctc: u8[256];
+  mem o_mot: u2[256];       // how it moves: 0 as told, 1 wandering, 2 following ego, 3 to a place
+  mem o_cyc: u2[256];       // how its cels change: 0 forwards, 1 to the last, 2 to the first, 3 backwards
+  mem o_p1: u8[256];        // what the motion keeps
+  mem o_p2: u8[256];
+  mem o_p3: u8[256];
+  mem o_p4: u8[256];
+  mem o_end: u8[256];       // the flag that is set when its cels have come to their end
+  mem o_bx: u8[256];        // where it was last drawn, and that cel's size
+  mem o_by: u8[256];
+  mem o_bw: u8[256];
+  mem o_bh: u8[256];
+
+  mem i_room: u8[256];      // where each thing that can be carried is: 255 with the player
+  mem i_name: u16[256];     // where its name is in OBJECT
+  mem strs: u8[960];        // 24 strings of 40 characters
+  mem ctl: u1[256];         // the controllers that the player has used in this cycle
+  mem k_key: u16[64];       // the keys of set.key, and the controller of each
+  mem k_ctl: u8[64];
+
+  // The menu: the headings, and the items under each.
+  mem mh_col: u8[16];
+  mem mh_len: u8[16];
+  mem mh_first: u8[17];     // its first item; the next heading's first item ends it
+  mem mi_len: u8[64];
+  mem mi_ctl: u8[64];
+  mem mi_off: u1[64];
+  mem mh_text: u8[640];     // 40 characters each
+  mem mi_text: u8[2560];
+
+  mem stk: u7[16];          // the modes to go on to
+  mem kq: u17[16];          // keys pressed and not yet read: bit 16 a direction, else its code and its character
+  mem tb: u8[2048];         // a message's text, made
+  mem s_kind: u3[8];        // the texts being read, one inside another
+  mem s_at: u25[8];
+  mem s_j: u4[8];
+  mem num: u8[4];           // a number's digits
+  mem ib: u8[48];           // the input line
+  mem last: u8[48];         // the line entered last
+  mem pb: u8[48];           // the line being parsed
+  mem wtx: u8[64];          // the words found in it, each ended by 0
+  mem w_at: u6[10];         // where each begins in wtx
+  mem w_num: u16[10];       // its number in WORDS.TOK
+  mem gb: u8[48];           // the text being typed for get.string and get.num
+  mem line: u24[320];       // a row of the screen (shake.screen)
+  mem rq: u40[8];           // rectangles to fill: x, y, width, height and colour
+
+  mem lz_pre: u11[2048];    // the codes of version 3's packing: each code's prefix and last byte
+  mem lz_suf: u8[2048];
+  mem lz_stk: u8[2048];
+
+  // The voices of a sound.
+  mem v_at: u25[4];
+  mem v_left: u16[4];
+  mem v_on: u1[4];
+  mem pq: u8[32];           // bytes to write to the sound generator
+
   reg booted: u1;
-  reg mode: u3;
+  reg fresh: u1 = 1;        // the game starts for the first time, not by restart.game
+  reg mode: u7 = PART;
+  reg sp: u4;
   reg slot: u15;            // the tick within the frame
   reg since: u32;           // ticks since the interpreter cycle began
   reg second: u32;          // ticks since the clock in variables 11 to 14 last counted a second
-  reg rnd: u32;             // xorshift generator
+  reg rnd: u16;             // the random generator
+
+  // Reading the disk.
+  reg fat_at: u24;
+  reg data_at: u24;
+  reg clus: u24;            // bytes in a cluster
+  reg d_at: u24;            // the next directory entry
+  reg d_left: u24;          // the bytes of the directory's present part still to read
+  reg d_clus: u16;          // the directory's present cluster; 0: the root directory
+  reg dqh: u8;
+  reg dqt: u8;
+  reg c_n: u16;             // the cluster being checked, and the clusters still to check
+  reg c_left: u24;
+  reg whole: u1;            // each file found is in one piece
+  reg v3: u1;               // a game of version 3
+  mem rd_at: u24[4];        // the resource directories
+  mem rd_len: u24[4];
+  reg wlen: u4;             // the length of `word`; 0: not known
+  reg ver: u16;             // the interpreter's version: 0x2917 for 2.917
+  reg i_open: u1;           // OBJECT is not scrambled
+  reg things: u9;
+  reg nobj: u9;             // the objects that can be animated
+
+  // Finding a resource.
+  reg rk: u10;
+  reg hp: u21;              // the first free byte of `heap`
+  reg lz_in: u24;           // the packed data, by bits or nibbles
+  reg lz_bit: u20;
+  reg lz_left: u17;         // the bytes still to make
+  reg lz_w: u4;
+  reg lz_next: u12;
+  reg lz_old: u11;
+  reg lz_last: u8;
+  reg lz_n: u12;            // the bytes on lz_stk
+  reg lz_code: u11;
+  reg lz_walk: u1;
+  reg lz_new: u1;
+  reg lz_whole: u11;        // the code being unpacked
 
   // The running logic.
   reg ln: u8;               // its number
-  reg lvol: u2;             // its volume
-  reg pc: u20;              // where its next command is in that volume
+  reg pc: u25;              // where its next command is
   reg depth: u6;            // the logics that called it
 
   // Testing the conditions of an if.
-  reg cp: u20;              // the next condition
-  reg c_all: u1;            // every condition so far is true
+  reg cp: u25;              // the next condition
   reg c_in_or: u1;          // inside a group of conditions joined by "or"
-  reg c_any: u1;            //   one of the group's conditions is true
   reg c_not: u1;            // the next condition is negated
+  reg c_skip: u2;           // passing over conditions: 1 to the end of the group, 2 to the end of the if
+  reg r_ok: u1;             // what a procedure found
 
   // Drawing a picture.
-  reg pvol: u2;             // the volume of its commands
-  reg pp: u20;              // the next byte of its commands
+  reg pp: u25;              // the next byte of its commands
   reg pcmd: u8;             // the command whose coordinates follow
   reg pstage: u2;           // which byte of the command's coordinates is next
   reg pnx: u8;              // a coordinate read and not yet used
@@ -123,8 +416,9 @@ component agi {
   reg pri_on: u1;
   reg vcol: u4;
   reg pcol: u4;
-  reg row: u8;              // the row that CLEAR or SHOW does next
-  reg then_pic: u1;         // CLEAR is followed by drawing
+  reg row: u8;              // the row that a mode which goes row by row does next
+  reg shown: u1;            // the picture is on the screen
+  reg pri_shown: u1;        // its priorities are
 
   // A line being drawn (drawn in the way the community's specifications describe for Sierra's interpreter).
   reg lx: u8;
@@ -140,256 +434,1777 @@ component agi {
 
   reg fsp: u18;             // the pixels in fstack
 
+  // The objects.
+  reg oi: u9;               // the object that a mode which goes object by object does next
+  reg program: u1;          // the game, not the player, moves ego
+  reg held_walk: u1;        // ego walks only while a direction key is held (hold.key)
+  reg horizon: u8 = 36;
+  reg pri_base: u8 = 48;    // the row at which priority 5 begins
+  reg block: u1;            // a block is set: its corners
+  reg bx1: u8;
+  reg by1: u8;
+  reg bx2: u8;
+  reg by2: u8;
+  reg any: u1;              // an object was live in this cycle
+  reg room: u8;             // the room that new.room goes to
+  reg fi: u8;               // the object whose place FIND looks for
+  reg f_dir: u2;
+  reg f_left: u9;
+  reg f_size: u9;
+  reg stale: u1;            // `mid` does not show the picture and the objects that stand still
+  reg s_list: u1;           // SORT's objects: 0 those that stand still, into mid; 1 those that move, into cur
+  reg s_from: u16;          // the least order that is still to draw, as sorting row * 256 + number
+  reg s_best: u17;
+  reg s_i: u9;
+  reg b_i: u9;              // the object that BLITS does next
+  // Drawing a cel.
+  reg e_to: u2;             // into: 0 the picture, 1 mid, 2 cur
+  reg e_at: u25;            // its next byte
+  reg e_x: u8;
+  reg e_top: u8;
+  reg e_w: u8;
+  reg e_left: u8;           // the rows still to draw
+  reg e_col: u8;            // the next column
+  reg e_run: u4;            // the pixels of the present colour still to draw
+  reg e_c: u4;
+  reg e_clear: u4;          // the colour that is not drawn
+  reg e_pri: u4;
+  reg e_flip: u1;
+  reg e_ego: u1;
+  reg e_any: u1;            // a pixel of it was drawn
+  reg e_look: u8;           // looking down from a control line for the priority: the row; 0: not looking
+  // Copying to the screen.
+  reg x0: u8;
+  reg y0: u8;
+  reg x1: u8;               // the last column and row
+  reg y1: u8;
+  // add.to.pic
+  reg m_box: u8;
+  reg m_h: u8;
+  reg m_y: u8;
+  reg m_w: u8;
+
+  // Text.
+  reg text: u1;             // the text screen is shown (text.screen)
+  reg t_fg: u4 = 15;        // the colours of display, get.string and get.num
+  reg t_bg: u4;
+  reg a_fg: u4 = 15;        // the colours that the game asked for
+  reg a_bg: u4;
+  reg pic_top: u5;          // the text row at which the picture begins
+  reg in_row: u5 = 23;      // the row of the input line
+  reg st_row: u5 = 21;      // the row of the status line
+  reg st_on: u1;
+  reg in_on: u1;            // the player can type
+  reg cursor: u8;
+  reg in_n: u6;             // the characters in ib
+  reg last_n: u6;
+  reg m_at: u25;            // a message, and where the word stands at its first character
+  reg m_j: u4;
+  reg f_lvl: u4;            // the texts being read
+  reg f_lit: u1;            // the next character stands for itself
+  reg f_st: u2;             // reading a %: 1 its letter, 2 its number, 3 its number of digits
+  reg f_let: u8;
+  reg f_num: u8;
+  reg f_dig: u8;
+  reg f_w: u6;              // the longest line
+  reg t_n: u11;             // the characters in tb
+  reg t_i: u11;
+  reg t_col: u6;            // the characters in the present line
+  reg t_gap: u12;           // the last space in it, plus 1; 0: none
+  reg t_max: u6;            // the longest line, and the lines
+  reg t_lines: u6;
+  reg p_row: u5;            // where PUTS draws
+  reg p_col: u6;
+  reg p_left: u6;           // the column where it goes on after a line
+  reg p_fg: u4;
+  reg p_bg: u4;
+  reg say: u5;
+  reg say_at: u11;
+  reg rqn: u4;
+  reg rqi: u4;
+  reg rq_y: u8;
+
+  // The window.
+  reg win: u1;              // one is open: its pixels
+  reg wx0: u9;
+  reg wy0: u8;
+  reg wx1: u9;
+  reg wy1: u8;
+  reg w_row: u5;            // its text's first row and column; 31: in the middle
+  reg w_col: u6;
+  reg w_left: u32;          // the ticks after which it closes by itself; 0: it does not
+  reg asked: u4;            // what the window asks: ANSWER
+  reg ans: u1;              // the player pressed Enter, not Esc
+  reg missed: u1;           // the machine has said that the texts cannot be read
+
+  // The parser.
+  reg p_n: u6;              // the characters in pb
+  reg p_i: u6;
+  reg p_src: u6;
+  reg w_n: u4;              // the words found
+  reg wtn: u6;
+  reg d_p: u24;             // the next byte of the word list
+  reg d_m: u6;              // how much of its present word matches
+  reg d_n: u6;              // the length of its present word
+  reg d_st: u2;
+  reg d_best: u6;
+  reg d_num: u16;
+  reg d_hi: u8;
+  reg d_hi_in: u1;
+  reg by_line: u1;          // the text parsed is what the player typed, not a string
+
+  // Typing.
+  reg g_row: u5;
+  reg g_col: u6;
+  reg g_max: u6;
+  reg g_n: u6;
+  reg g_i: u6;
+  reg g_for: u2;            // for: 0 a string, 1 a number, 2 the name of a saved game
+  reg g_to: u8;
+  reg g_new: u1;
+  reg g_end: u1;
+
+  // The keyboard.
+  reg kh: u4;               // the first and the next free place of kq
+  reg kt: u4;
+  reg was: u83;             // the keys held, as last seen
+  reg ki: u7;               // the key looked at in this tick
+  reg k_rep: u7;            // the key pressed last, and the ticks until it repeats
+  reg k_time: u32;
+
+  // The menu, what is carried, and the list of saved games.
+  reg mh: u5;
+  reg mi: u7;
+  reg menu_done: u1;        // submit.menu
+  reg menu_ask: u1;         // menu.input
+  reg menu_lock: u1;        // allow.menu(0)
+  reg mhi: u4;              // the heading and the item chosen
+  reg mii: u7;
+  reg cn: u8;               // the things carried
+  reg ci: u8;
+  reg cc: u6;
+  reg pick: u8;
+  reg c_long: u1;           // the length of the name being drawn is known
+  reg c_col: u6;            // the column where it begins
+  reg c_who: u8;            // the thing chosen
+  reg m_col: u8;            // the column of the menu's items
+  reg place: u4;            // the saved game chosen
+  reg storing: u1;          // to save, not to restore
+  reg kp: u16;              // the byte of it being copied
+  reg simple: u8;           // the string that names the saved game (set.simple); 255: none
+
+  reg shakes: u8;
+  reg sh_wait: u17;
+  reg sh_n: u2;
+  reg s_flag: u8;           // the flag that the sound sets when it ends
+  reg playing: u1;
+  reg old_score: u8;
+  reg old_sound: u1;
+  reg pqh: u5;
+  reg pqt: u5;
+  reg topic: u8;
+
   comb {
     frame = slot == 0;
+    psg_wr = pqh != pqt;
+    psg_din = pq[pqh];
+  }
+
+  // ----- modes ----------------------------------------------------------------------------------------------------
+
+  proc after(m: u7) {
+    stk[sp] = m;
+    sp = sp + 1;
+  }
+
+  proc done() {
+    sp = sp - 1;
+    mode = stk[sp];
+  }
+
+  // The machine stops, and says why.
+  proc stop(why: u5) {
+    sp = 0;
+    after(HALT);
+    ask(why, why == ENDED ? 4 : 5);
+  }
+
+  // ----- the disk -------------------------------------------------------------------------------------------------
+
+  // A place: on the disk, or with bit 24 set in `heap`.
+  fn rd(a: u25) -> u8 {
+    if a[24] == 1 {
+      return heap[a[19:0]];
+    }
+    return disk[a[23:0]];
+  }
+
+  fn rd16(a: u25) -> u16 {
+    return cat(rd(a + 1), rd(a));
+  }
+
+  fn dw(a: u24) -> u16 {
+    return cat(disk[a + 1], disk[a]);
+  }
+
+  fn cluster_at(c: u16) -> u24 {
+    return data_at + (zext(c, 24) - 2) * clus;
+  }
+
+  // The disk is a hard disk whose first partition holds a FAT16 volume. Source: the layout of the BIOS parameter
+  // block and of a directory entry, as the FAT specification gives them.
+  proc read_partition() {
+    let part: u24 = cat(dw(454)[14:0], 9'd0);
+    if dw(510) != 0xAA55 || disk[450] == 0 || dw(part + 11) != 512 || disk[part + 13] == 0 {
+      stop(NO_GAME);
+      return;
+    }
+    let fat: u24 = part + zext(dw(part + 14), 24) * 512;
+    let root: u24 = fat + zext(dw(part + 22), 24) * 512 * zext(disk[part + 16], 24);
+    let size: u24 = zext(dw(part + 17), 24) * 32;
+    fat_at = fat;
+    data_at = root + size;
+    clus = zext(disk[part + 13], 24) * 512;
+    d_at = root;
+    d_left = size;
+    d_clus = 0;
+    whole = 1;
+    mode = DIRENT;
+  }
+
+  // Which file of a game a directory entry names, by its name and extension: its place in f_on; 63: none.
+  fn file_kind(name: u64, ext: u24) -> u6 {
+    if ext == 0x202020 {
+      match name {
+        0x4C4F474449522020 => { return 0; }   // LOGDIR
+        0x5049434449522020 => { return 1; }   // PICDIR
+        0x5649455744495220 => { return 2; }   // VIEWDIR
+        0x534E444449522020 => { return 3; }   // SNDDIR
+        0x4F424A4543542020 => { return 4; }   // OBJECT
+        _ => {}
+      }
+    }
+    if name == 0x574F524453202020 && ext == 0x544F4B { return 5; }   // WORDS.TOK
+    if name == 0x4147494441544120 && ext == 0x4F564C { return 6; }   // AGIDATA.OVL
+    var number: u8 = 255;
+    if ext[23:20] == 3 && ext[7:0] == 0x20 {
+      number = ext[15:8] == 0x20 ? zext(ext[19:16], 8)
+        : ext[15:12] == 3 ? zext(ext[19:16], 8) * 10 + zext(ext[11:8], 8) : 255;
+    }
+    // A name that ends in DIR or VOL, with nothing but spaces after it.
+    for k: u7 in 0..6 {
+      let end: u64 = name >> (k * 8);
+      if (end << (k * 8) | (0x2020202020202020 & ((64'd1 << (k * 8)) - 1))) == name {
+        if end[23:0] == 0x444952 && ext == 0x202020 { return 7; }
+        if end[23:0] == 0x564F4C && number < 16 { return (number + (k == 5 ? 8 : 24))[5:0]; }
+      }
+    }
+    return 63;
+  }
+
+  proc read_entry() {
+    if d_left == 0 {
+      if d_clus != 0 {
+        let next: u16 = dw(fat_at + zext(d_clus, 24) * 2);
+        if next < 0xFFF0 && next > 1 {
+          d_clus = next;
+          d_at = cluster_at(next);
+          d_left = clus;
+          return;
+        }
+      }
+      end_directory();
+      return;
+    }
+    let a: u24 = d_at;
+    let first: u8 = disk[a];
+    let attr: u8 = disk[a + 11];
+    let start: u16 = dw(a + 26);
+    d_at = d_at + 32;
+    d_left = d_left - 32;
+    if first == 0 {
+      end_directory();
+    } else if first != 0xE5 && attr[3] == 0 {
+      if attr[4] == 1 {
+        if first != 0x2E && dqt != 255 {
+          dirq[dqt] = start;
+          dqt = dqt + 1;
+        }
+      } else {
+        let name: u64 = cat(first, disk[a + 1], disk[a + 2], disk[a + 3], disk[a + 4], disk[a + 5], disk[a + 6], disk[a + 7]);
+        let k: u6 = file_kind(name, cat(disk[a + 8], disk[a + 9], disk[a + 10]));
+        let size: u24 = cat(disk[a + 30], disk[a + 29], disk[a + 28]);
+        if k != 63 && size != 0 {
+          f_on[k] = 1;
+          f_at[k] = cluster_at(start);
+          f_len[k] = size;
+          c_n = start;
+          c_left = (size - 1) / clus;
+          mode = CHAIN;
+        }
+      }
+    }
+  }
+
+  proc check_chain() {
+    if c_left == 0 {
+      mode = DIRENT;
+      return;
+    }
+    if dw(fat_at + zext(c_n, 24) * 2) != c_n + 1 {
+      whole = 0;
+    }
+    c_n = c_n + 1;
+    c_left = c_left - 1;
+  }
+
+  // The end of a folder: the game is the first folder that holds the files of one.
+  proc end_directory() {
+    var old: u1 = 0;
+    var new: u1 = 0;
+    for k: u6 in 0..16 {
+      old = old | f_on[k + 8];
+      new = new | f_on[k + 24];
+    }
+    old = old & f_on[0] & f_on[1] & f_on[2];
+    new = new & f_on[7];
+    if old == 1 || new == 1 {
+      if whole == 0 {
+        stop(NOT_WHOLE);
+        return;
+      }
+      v3 = ~old;
+      ver = old == 1 ? 0x2917 : 0x3002;
+      mode = OPEN;
+      return;
+    }
+    for k: u6 in 0..40 { f_on[k] = 0; }
+    whole = 1;
+    if dqh == dqt {
+      stop(NO_GAME);
+      return;
+    }
+    d_clus = dirq[dqh];
+    d_at = cluster_at(dirq[dqh]);
+    d_left = clus;
+    dqh = dqh + 1;
+    mode = DIRENT;
+  }
+
+  proc open_game() {
+    for k: u3 in 0..4 {
+      if v3 == 0 {
+        rd_at[k[1:0]] = f_at[k];
+        rd_len[k[1:0]] = f_on[k] == 1 ? f_len[k] : 0;
+      } else {
+        let from: u16 = dw(f_at[7] + zext(k, 24) * 2);
+        let to: u16 = dw(f_at[7] + zext(k, 24) * 2 + 2);
+        rd_at[k[1:0]] = f_at[7] + zext(from, 24);
+        rd_len[k[1:0]] = k == 3 ? f_len[7] - zext(from, 24) : zext(to - from, 24);
+      }
+    }
+    d_at = f_at[6];
+    d_left = f_on[6] == 1 ? f_len[6] : 0;
+    mode = SCAN;
+  }
+
+  // AGIDATA.OVL holds the tables of the loop for each direction, 4 and 4 before each of the two, and after them the
+  // word that the game's texts are scrambled with, ended by 0. It also holds the text "Version " and the version.
+  proc scan_step() {
+    if d_left < 32 {
+      mode = THINGS;
+      oi = 0;
+      return;
+    }
+    let a: u24 = d_at;
+    if dw(a) == 0x0404 && dw(a + 10) == 0x0304 {
+      var same: u1 = 1;
+      for k: u4 in 0..9 {
+        same = same & (disk[a + 1 + zext(k, 24)] == zext(k == 0 ? 3'd4 : LOOPS23[k], 8));
+        same = same & (disk[a + 10 + zext(k, 24)] == zext(LOOPS4[k], 8));
+      }
+      if disk[a] == 4 && disk[a + 1] == 4 && disk[a + 2] == 0 {
+        var n: u4 = 0;
+        for k: u5 in 0..15 {
+          let c: u8 = disk[a + 20 + zext(k, 24)];
+          if c != 0 && n == k[3:0] {
+            word[k[3:0]] = c;
+            n = n + 1;
+          }
+        }
+        wlen = n;
+      }
+    }
+    if dw(a) == 0x6556 && dw(a + 2) == 0x7372 && dw(a + 4) == 0x6F69 && dw(a + 6) == 0x206E && disk[a + 9] == 0x2E {
+      ver = cat(disk[a + 8][3:0], disk[a + 10][3:0], disk[a + 11][3:0], disk[a + 12][3:0]);
+    }
+    d_at = d_at + 1;
+    d_left = d_left - 1;
+  }
+
+  // Byte i of OBJECT, which every interpreter from 2.4 scrambles whole.
+  fn thing_byte(i: u16) -> u8 {
+    let b: u8 = disk[f_at[4] + zext(i, 24)];
+    return i_open == 1 || wlen == 0 ? b : b ^ word[(i % zext(wlen, 16))[3:0]];
+  }
+
+  // One entry of OBJECT: where the thing's name is, and the room it is in.
+  proc read_thing() {
+    if f_on[4] == 0 {
+      nobj = 32;
+      mode = START;
+      return;
+    }
+    if oi == 0 {
+      i_open = zext(dw(f_at[4]), 24) < f_len[4];
+    }
+    let list: u16 = cat(thing_byte(1), thing_byte(0));
+    nobj = zext(thing_byte(2), 9) + 1;
+    if oi == 256 || zext(oi, 16) * 3 >= list {
+      things = oi;
+      mode = START;
+      return;
+    }
+    let e: u16 = zext(oi, 16) * 3 + 3;
+    i_name[oi[7:0]] = cat(thing_byte(e + 1), thing_byte(e)) + 3;
+    i_room[oi[7:0]] = thing_byte(e + 2);
+    oi = oi + 1;
   }
 
   // ----- resources ------------------------------------------------------------------------------------------------
 
-  fn vol_byte(v: u2, a: u20) -> u8 {
-    let i: u19 = a[18:0];
-    match v {
-      0 => { return vol0[i]; }
-      1 => { return vol1[i]; }
-      2 => { return vol2[i]; }
-      _ => { return vol3[i]; }
+  // Whether resource n of kind k has been found; a command that needs one asks first, and find() has it run again when
+  // it has.
+  fn found(k: u2, n: u8) -> u1 { return r_st[cat(k, n)] == 1; }
+  fn sought(k: u2, n: u8) -> u1 { return r_st[cat(k, n)] != 0; }
+
+  proc find(k: u2, n: u8) {
+    rk = cat(k, n);
+    after(mode);
+    mode = RESOLVE;
+  }
+
+  proc resolve() {
+    let k: u2 = rk[9:8];
+    let e: u24 = zext(rk[7:0], 24) * 3;
+    let d: u24 = rd_at[k] + e;
+    let entry: u24 = cat(disk[d], disk[d + 1], disk[d + 2]);
+    let f: u6 = zext(entry[23:20], 6) + (v3 == 1 ? 24 : 8);
+    let at: u24 = f_at[f] + zext(entry[19:0], 24);
+    let head: u24 = v3 == 1 ? 7 : 5;
+    if e + 2 >= rd_len[k] || entry == 0xFFFFFF || f_on[f] == 0 || zext(entry[19:0], 24) + head >= f_len[f]
+      || dw(at) != 0x3412 {
+      r_st[rk] = 2;
+      done();
+      return;
+    }
+    let size: u16 = dw(at + 3);
+    r_st[rk] = 1;
+    if v3 == 0 || (disk[at + 2][7] == 0 && size == dw(at + 5)) {
+      r_at[rk] = zext(at + head, 25);
+      r_open[rk] = 0;
+      done();
+      return;
+    }
+    if zext(hp, 24) + zext(size, 24) > HEAP[23:0] {
+      stop(NO_ROOM);
+      return;
+    }
+    r_at[rk] = cat(5'b10000, hp[19:0]);
+    r_open[rk] = 1;
+    lz_in = at + 7;
+    lz_bit = 0;
+    lz_left = zext(size, 17);
+    if disk[at + 2][7] == 1 {
+      pcmd = 0;
+      mode = UNNIB;
+    } else {
+      lz_w = 9;
+      lz_next = 258;
+      lz_n = 0;
+      lz_walk = 0;
+      lz_new = 1;
+      mode = LZW;
     }
   }
 
-  // The 3 bytes of a directory entry: the volume in the top 4 bits, then the offset of the resource's header in it.
-  // 0xFFFFFF: there is no such resource.
-  fn entry(dir: u2, n: u8) -> u24 {
-    let i: u10 = zext(n, 10) * 3;
-    match dir {
-      0 => { return cat(logdir[i], logdir[i + 1], logdir[i + 2]); }
-      1 => { return cat(picdir[i], picdir[i + 1], picdir[i + 2]); }
-      2 => { return cat(viewdir[i], viewdir[i + 1], viewdir[i + 2]); }
-      _ => { return cat(snddir[i], snddir[i + 1], snddir[i + 2]); }
+  proc give(b: u8) {
+    if lz_left != 0 {
+      heap[hp[19:0]] = b;
+      hp = hp + 1;
+      lz_left = lz_left - 1;
     }
   }
 
-  // A resource's data begins after its 5-byte header: 0x12, 0x34, its volume and its length.
-  fn data_at(e: u24) -> u20 {
-    return e[19:0] + 5;
+  // A picture of version 3: the colour that follows F0 or F2 takes half a byte. lz_bit counts halves.
+  proc unnib_step() {
+    let a: u24 = lz_in + zext(lz_bit[19:1], 24);
+    let high: u8 = disk[a];
+    let b: u8 = lz_bit[0] == 0 ? high : cat(high[3:0], disk[a + 1][7:4]);
+    if lz_left == 0 {
+      done();
+    } else if pcmd == 0xF0 || pcmd == 0xF2 {
+      give(zext(lz_bit[0] == 0 ? high[7:4] : high[3:0], 8));
+      pcmd = 0;
+      lz_bit = lz_bit + 1;
+    } else {
+      give(b);
+      pcmd = b;
+      lz_bit = lz_bit + 2;
+      if b == 0xFF { lz_left = 0; }
+    }
+  }
+
+  // The other resources of version 3: LZW with codes of 9 to 11 bits, least significant bit first; code 256 starts
+  // the table again, and 257 ends the resource.
+  proc lzw_step() {
+    if lz_walk == 1 {
+      // One byte of a code, from its last to its first.
+      if lz_code > 257 {
+        lz_stk[lz_n[10:0]] = lz_suf[lz_code];
+        lz_n = lz_n + 1;
+        lz_code = lz_pre[lz_code];
+      } else {
+        give(lz_code[7:0]);
+        if lz_new == 0 && lz_next < 2048 {
+          lz_pre[lz_next[10:0]] = lz_old;
+          lz_suf[lz_next[10:0]] = lz_code[7:0];
+          lz_next = lz_next + 1;
+          if lz_next == 512 || lz_next == 1024 { lz_w = lz_w + 1; }
+        }
+        lz_new = 0;
+        lz_last = lz_code[7:0];
+        lz_old = lz_whole;
+        lz_walk = 0;
+      }
+      return;
+    }
+    if lz_n != 0 {
+      lz_n = lz_n - 1;
+      give(lz_stk[(lz_n)[10:0]]);
+      return;
+    }
+    if lz_left == 0 {
+      done();
+      return;
+    }
+    let a: u24 = lz_in + zext(lz_bit[19:3], 24);
+    let bits: u24 = cat(disk[a + 2], disk[a + 1], disk[a]) >> lz_bit[2:0];
+    let code: u11 = lz_w == 9 ? zext(bits[8:0], 11) : lz_w == 10 ? zext(bits[9:0], 11) : bits[10:0];
+    lz_bit = lz_bit + zext(lz_w, 20);
+    if code == 256 {
+      lz_w = 9;
+      lz_next = 258;
+      lz_new = 1;
+    } else if code == 257 {
+      lz_left = 0;
+    } else {
+      lz_whole = code;
+      lz_walk = 1;
+      if zext(code, 12) >= lz_next {
+        // The code that this step makes: the code before it, and its first byte again.
+        lz_stk[0] = lz_last;
+        lz_n = 1;
+        lz_code = lz_old;
+      } else {
+        lz_code = code;
+      }
+    }
   }
 
   // ----- variables, flags and the random generator -----------------------------------------------------------------
 
-  proc set_var(v: u8, x: u8) {
-    vars[v] = x;
+  fn random_byte() -> u8 {
+    let n: u16 = rnd * 0x7C4D + 1;
+    return n[7:0] ^ n[15:8];
   }
 
+  // After random_byte() has been used.
   proc next_random() {
-    var x: u32 = rnd;
-    x = x ^ (x << 13);
-    x = x ^ (x >> 17);
-    x = x ^ (x << 5);
-    rnd = x;
+    rnd = rnd * 0x7C4D + 1;
   }
 
   // ----- logics ---------------------------------------------------------------------------------------------------
 
-  fn code(a: u20) -> u8 {
-    return vol_byte(lvol, a);
-  }
-
   fn arg(k: u3) -> u8 {
-    return code(pc + 1 + zext(k, 20));
+    return rd(pc + 1 + zext(k, 25));
   }
 
-  // call: logic n runs, and the running logic continues after the call when it returns. A logic that has no entry
-  // is not run.
+  // call: logic n runs, and the running logic continues after the call when it returns. A logic that is absent is not
+  // run.
   proc call(n: u8) {
-    let e: u24 = entry(0, n);
-    if e == 0xFFFFFF || depth == 31 {
+    if found(0, n) == 0 || depth == 31 {
       return;
     }
-    cs_vol[depth[4:0]] = lvol;
     cs_pc[depth[4:0]] = pc;
     cs_ln[depth[4:0]] = ln;
     depth = depth + 1;
+    enter(n);
+  }
+
+  // A logic's code follows the 2-byte offset of its messages.
+  proc enter(n: u8) {
     ln = n;
-    lvol = e[21:20];
-    // A logic's code follows the 2-byte offset of its messages.
-    pc = data_at(e) + 2;
+    pc = r_at[cat(2'd0, n)] + 2 + zext(scan[n], 25);
+    mode = LOGIC;
   }
 
   proc ret() {
     if depth == 0 {
-      end_cycle();
+      mode = AFTER;
       return;
     }
     depth = depth - 1;
-    lvol = cs_vol[depth[4:0]];
     pc = cs_pc[depth[4:0]];
     ln = cs_ln[depth[4:0]];
   }
 
-  // The start of an interpreter cycle: logic 0 runs.
-  proc start_cycle() {
-    since = 0;
+  proc run_logic_0() {
     depth = 0;
-    let e: u24 = entry(0, 0);
-    if e == 0xFFFFFF {
-      mode = HALT;
-      return;
+    if sought(0, 0) == 0 {
+      find(0, 0);
+    } else if found(0, 0) == 0 {
+      stop(NO_GAME);
+    } else {
+      enter(0);
     }
-    ln = 0;
-    lvol = e[21:20];
-    pc = data_at(e) + 2;
-    mode = LOGIC;
   }
 
-  // The end of a cycle, when logic 0 returns: the flags that last for one cycle are reset.
-  proc end_cycle() {
-    flags[2] = 0;   // the player has entered a command
-    flags[4] = 0;   // said has accepted the command
-    flags[5] = 0;   // a new room has just been entered
-    flags[11] = 0;  // logic 0 is running for the first time
-    mode = WAIT;
+  // Message n of logic l: m_at and m_j; r_ok 0 when there is none.
+  proc message(l: u8, n: u8) {
+    let base: u25 = r_at[cat(2'd0, l)];
+    let at: u25 = base + 2 + zext(rd16(base), 25);
+    let count: u8 = rd(at);
+    let off: u16 = rd16(at + 1 + zext(n, 25) * 2);
+    let texts: u25 = at + 3 + zext(count, 25) * 2;
+    let a: u25 = at + 1 + zext(off, 25);
+    r_ok = found(0, l) == 1 && n != 0 && n <= count && off != 0;
+    m_at = a;
+    m_j = wlen == 0 || r_open[cat(2'd0, l)] == 1 ? 15 : ((a - texts) % zext(wlen, 25))[3:0];
   }
 
-  // new.room: the variables of the room are set, and logic 0 runs again at once, in the same cycle.
-  proc new_room(n: u8) {
-    vars[1] = vars[0];   // the previous room
-    vars[0] = n;
-    vars[4] = 0;
-    vars[5] = 0;
-    vars[9] = 0;
-    vars[2] = 0;
-    flags[2] = 0;
-    flags[5] = 1;
-    start_cycle();
+  // The character at a, when the word stands at its letter j there; j 15: the text is not scrambled.
+  fn plain(a: u25, j: u4) -> u8 {
+    return j == 15 ? rd(a) : rd(a) ^ word[j];
   }
 
-  // One condition: its code is b and its arguments start at a.
-  fn test(b: u8, a: u20) -> u1 {
-    let x: u8 = code(a);
-    let y: u8 = code(a + 1);
-    match b {
-      1 => { return vars[x] == y; }
-      2 => { return vars[x] == vars[y]; }
-      3 => { return vars[x] < y; }
-      4 => { return vars[x] < vars[y]; }
-      5 => { return vars[x] > y; }
-      6 => { return vars[x] > vars[y]; }
-      7 => { return flags[x]; }
-      8 => { return flags[vars[x]]; }
+  fn next_j(j: u4) -> u4 {
+    return j == 15 ? 15 : j + 1 == wlen ? 0 : j + 1;
+  }
+
+  // String s takes a message as it stands, without its % codes.
+  proc set_string(s: u8, l: u8, n: u8) {
+    message(l, n);
+    var a: u25 = m_at;
+    var j: u4 = m_j;
+    var on: u1 = r_ok;
+    for k: u6 in 0..40 {
+      let c: u8 = on == 1 && k != 39 ? plain(a, j) : 0;
+      if c == 0 { on = 0; }
+      if s < 24 { strs[str_at(s) + zext(k, 10)] = c; }
+      a = a + 1;
+      j = next_j(j);
+    }
+  }
+
+  fn str_at(s: u8) -> u10 { return zext(s[4:0], 10) * 40; }
+
+  // ----- the conditions of an if ----------------------------------------------------------------------------------
+
+  fn within(n: u8, x: u8, a: u25) -> u1 {
+    return x >= rd(a + 1) && x <= rd(a + 3) && o_y[n] >= rd(a + 2) && o_y[n] <= rd(a + 4);
+  }
+
+  // said: the words that the player typed are the words of its arguments; word 1 is any word, and 9999 the rest.
+  proc said(a: u25) {
+    let count: u8 = rd(a);
+    var ok: u1 = flags[2] == 1 && flags[4] == 0;
+    var rest: u1 = 0;
+    for k: u5 in 0..10 {
+      let want: u16 = rd16(a + 1 + zext(k, 25) * 2);
+      if zext(k, 8) < count && rest == 0 {
+        if want == 9999 {
+          rest = 1;
+        } else if k[3:0] >= w_n || (want != 1 && want != w_num[k[3:0]]) {
+          ok = 0;
+          rest = 1;
+        }
+      }
+    }
+    if rest == 0 && count != zext(w_n, 8) { ok = 0; }
+    if ok == 1 { flags[4] = 1; }
+    r_ok = ok;
+  }
+
+  // compare.strings: the same letters and digits, whatever the case.
+  proc compare_strings(s: u8, t: u8) {
+    var i: u6 = 0;
+    var j: u6 = 0;
+    var ok: u1 = 1;
+    var on: u1 = 1;
+    for k: u7 in 0..80 {
+      if on == 1 {
+        let a: u8 = i < 40 ? strs[str_at(s) + zext(i, 10)] : 0;
+        let b: u8 = j < 40 ? strs[str_at(t) + zext(j, 10)] : 0;
+        if passed(a) == 1 {
+          i = i + 1;
+        } else if passed(b) == 1 {
+          j = j + 1;
+        } else if lower(a) != lower(b) {
+          ok = 0;
+          on = 0;
+        } else if a == 0 {
+          on = 0;
+        } else {
+          i = i + 1;
+          j = j + 1;
+        }
+      }
+    }
+    r_ok = ok;
+  }
+
+  // The characters that compare.strings passes over.
+  fn passed(c: u8) -> u1 {
+    match c {
+      0x20 | 0x09 | 0x2E | 0x2C | 0x3B | 0x3A | 0x27 | 0x21 | 0x2D => { return 1; }
       _ => { return 0; }
     }
   }
 
-  proc cond_step() {
-    let b: u8 = code(cp);
-    if b == 0xFF {
-      let after: u20 = cp + 3;
-      let off: u16 = cat(code(cp + 2), code(cp + 1));
-      pc = c_all == 1 ? after : after + zext(off, 20);
-      mode = LOGIC;
-    } else if b == 0xFD {
-      c_not = ~c_not;
-      cp = cp + 1;
-    } else if b == 0xFC {
-      if c_in_or == 0 {
-        c_in_or = 1;
-        c_any = 0;
-      } else {
-        c_in_or = 0;
-        c_all = c_all & c_any;
+  fn lower(c: u8) -> u8 { return c >= 0x41 && c <= 0x5A ? c + 32 : c; }
+
+  // One condition: its code is b and its arguments start at a. The answer is r_ok.
+  proc test(b: u8, a: u25) {
+    let x: u8 = rd(a);
+    let y: u8 = rd(a + 1);
+    r_ok = 0;
+    match b {
+      1 => { r_ok = vars[x] == y; }
+      2 => { r_ok = vars[x] == vars[y]; }
+      3 => { r_ok = vars[x] < y; }
+      4 => { r_ok = vars[x] < vars[y]; }
+      5 => { r_ok = vars[x] > y; }
+      6 => { r_ok = vars[x] > vars[y]; }
+      7 => { r_ok = flags[x]; }
+      8 => { r_ok = flags[vars[x]]; }
+      9 => { r_ok = i_room[x] == 255; }
+      10 => { r_ok = i_room[x] == vars[y]; }
+      11 => { r_ok = within(x, o_x[x], a); }
+      12 => { r_ok = ctl[x]; }
+      13 => {
+        if vars[19] == 0 && kh != kt {
+          let k: u17 = kq[kh];
+          kh = kh + 1;
+          if k[16] == 0 { vars[19] = k[7:0]; }
+        }
+        r_ok = vars[19] != 0;
       }
-      cp = cp + 1;
-    } else {
-      let v: u1 = test(b, cp + 1) ^ c_not;
-      c_not = 0;
-      if c_in_or == 1 {
-        c_any = c_any | v;
-      } else {
-        c_all = c_all & v;
-      }
-      if b == 14 {
-        cp = cp + 2 + zext(code(cp + 1), 20) * 2;
-      } else if b < 19 {
-        cp = cp + 1 + zext(COND_ARGS[b[4:0]], 20);
-      } else {
-        mode = HALT;
-      }
+      14 => { said(a); }
+      15 => { compare_strings(x, y); }
+      16 => { r_ok = within(x, o_x[x], a) == 1 && within(x, o_x[x] + o_w[x] - 1, a) == 1; }
+      17 => { r_ok = within(x, o_x[x] + (o_w[x] >> 1), a); }
+      18 => { r_ok = within(x, o_x[x] + o_w[x] - 1, a); }
+      _ => {}
     }
   }
 
+  // The conditions are tested in their order, and no more of them than decide the if: said and have.key change what
+  // they test.
+  proc cond_step() {
+    let b: u8 = rd(cp);
+    if b == 0xFF {
+      let past: u25 = cp + 3;
+      pc = c_skip == 2 ? past + zext(rd16(cp + 1), 25) : past;
+      mode = LOGIC;
+      return;
+    }
+    if b == 0xFD {
+      c_not = ~c_not;
+      cp = cp + 1;
+      return;
+    }
+    if b == 0xFC {
+      if c_skip == 1 {
+        c_skip = 0;            // one of the group was true
+        c_in_or = 0;
+      } else if c_skip == 0 {
+        if c_in_or == 1 { c_skip = 2; }
+        c_in_or = ~c_in_or;
+      }
+      cp = cp + 1;
+      return;
+    }
+    if b > 18 {
+      stop(NO_COMMAND);
+      return;
+    }
+    if c_skip == 0 {
+      test(b, cp + 1);
+      if (r_ok ^ c_not) == 1 {
+        if c_in_or == 1 { c_skip = 1; }
+      } else if c_in_or == 0 {
+        c_skip = 2;
+      }
+    }
+    c_not = 0;
+    cp = cp + 1 + (b == 14 ? 1 + zext(rd(cp + 1), 25) * 2 : zext(COND_ARGS[b], 25));
+  }
+
+  // ----- the commands ---------------------------------------------------------------------------------------------
+
   proc logic_step() {
-    let op: u8 = code(pc);
+    let op: u8 = rd(pc);
     if op == 0xFF {
       cp = pc + 1;
-      c_all = 1;
       c_in_or = 0;
-      c_any = 0;
       c_not = 0;
+      c_skip = 0;
       mode = COND;
       return;
     }
     if op == 0xFE {
-      let off: u16 = cat(code(pc + 2), code(pc + 1));
-      pc = pc + 3 + sext(off, 20);
+      pc = pc + 3 + sext(rd16(pc + 1), 25);
       return;
     }
     if op > 182 {
-      mode = HALT;
+      stop(NO_COMMAND);
       return;
     }
     let a0: u8 = arg(0);
     let a1: u8 = arg(1);
     let a2: u8 = arg(2);
-    let next: u20 = pc + 1 + zext(ARGS[op], 20);
-    pc = next;
+    let a3: u8 = arg(3);
+    let a4: u8 = arg(4);
+    let a5: u8 = arg(5);
+    let a6: u8 = arg(6);
+    let v0: u8 = vars[a0];
+    let v1: u8 = vars[a1];
+    let v2: u8 = vars[a2];
+    // The resource that the command needs is found first; then the command runs.
+    match op {
+      0x16 => { if sought(0, a0) == 0 { find(0, a0); return; } }
+      0x17 => { if sought(0, v0) == 0 { find(0, v0); return; } }
+      0x19 | 0x1C => { if sought(1, v0) == 0 { find(1, v0); return; } }
+      0x29 => { if sought(2, a1) == 0 { find(2, a1); return; } }
+      0x2A => { if sought(2, v1) == 0 { find(2, v1); return; } }
+      0x63 => { if sought(3, a0) == 0 { find(3, a0); return; } }
+      0x7A | 0x81 => { if sought(2, a0) == 0 { find(2, a0); return; } }
+      0x7B | 0xA2 => { if sought(2, v0) == 0 { find(2, v0); return; } }
+      _ => {}
+    }
+    // Versions before 2.4 have no width in print.at and print.at.v.
+    pc = pc + 1 + zext((op == 0x97 || op == 0x98) && ver < 0x2400 ? 8'd3 : ARGS[op], 25);
     match op {
       0x00 => { ret(); }
-      0x01 => { if vars[a0] != 255 { vars[a0] = vars[a0] + 1; } }
-      0x02 => { if vars[a0] != 0 { vars[a0] = vars[a0] - 1; } }
+      0x01 => { if v0 != 255 { vars[a0] = v0 + 1; } }
+      0x02 => { if v0 != 0 { vars[a0] = v0 - 1; } }
       0x03 => { vars[a0] = a1; }
-      0x04 => { vars[a0] = vars[a1]; }
-      0x05 => { vars[a0] = vars[a0] + a1; }
-      0x06 => { vars[a0] = vars[a0] + vars[a1]; }
-      0x07 => { vars[a0] = vars[a0] - a1; }
-      0x08 => { vars[a0] = vars[a0] - vars[a1]; }
-      0x09 => { vars[vars[a0]] = vars[a1]; }
-      0x0A => { vars[a0] = vars[vars[a1]]; }
-      0x0B => { vars[vars[a0]] = a1; }
+      0x04 => { vars[a0] = v1; }
+      0x05 => { vars[a0] = v0 + a1; }
+      0x06 => { vars[a0] = v0 + v1; }
+      0x07 => { vars[a0] = v0 - a1; }
+      0x08 => { vars[a0] = v0 - v1; }
+      0x09 => { vars[v0] = v1; }
+      0x0A => { vars[a0] = vars[v1]; }
+      0x0B => { vars[v0] = a1; }
       0x0C => { flags[a0] = 1; }
       0x0D => { flags[a0] = 0; }
       0x0E => { flags[a0] = ~flags[a0]; }
-      0x0F => { flags[vars[a0]] = 1; }
-      0x10 => { flags[vars[a0]] = 0; }
-      0x11 => { flags[vars[a0]] = ~flags[vars[a0]]; }
+      0x0F => { flags[v0] = 1; }
+      0x10 => { flags[v0] = 0; }
+      0x11 => { flags[v0] = ~flags[v0]; }
       0x12 => { new_room(a0); }
-      0x13 => { new_room(vars[a0]); }
+      0x13 => { new_room(v0); }
       0x16 => { call(a0); }
-      0x17 => { call(vars[a0]); }
-      0x19 => { start_picture(vars[a0], 1); }
-      0x1A => { row = 0; mode = SHOW; }
-      0x1C => { start_picture(vars[a0], 0); }
-      0x82 => {
-        next_random();
-        let span: u16 = zext(a1, 16) - zext(a0, 16) + 1;
-        vars[a2] = a0 + (span == 0 ? 0 : (rnd[15:0] % span)[7:0]);
+      0x17 => { call(v0); }
+      0x19 => { start_picture(v0, 1); }
+      0x1A => { flags[15] = 0; row = 0; shown = 1; after(LOGIC); after(SHOW); mode = CLOSE; }
+      0x1C => { start_picture(v0, 0); }
+      0x1D => { row = 0; pri_shown = 1; after(LOGIC); after(SHOW); after(PRIKEY); mode = SHOW; }
+      0x21 => { animate(a0); }
+      0x22 => { for k: u9 in 0..256 { o_fl[k[7:0]] = o_fl[k[7:0]] & ~(ANIMATED | ONSCREEN); } stale = 1; }
+      0x23 => { draw_object(a0); }
+      0x24 => { erase_object(a0); }
+      0x25 => { o_x[a0] = a1; o_px[a0] = a1; o_y[a0] = a2; o_py[a0] = a2; }
+      0x26 => { o_x[a0] = v1; o_px[a0] = v1; o_y[a0] = v2; o_py[a0] = v2; }
+      0x27 => { vars[a1] = o_x[a0]; vars[a2] = o_y[a0]; }
+      0x28 => { reposition(a0, v1, v2); }
+      0x29 => { set_view(a0, a1); }
+      0x2A => { set_view(a0, v1); }
+      0x2B => { set_loop(a0, a1); }
+      0x2C => { set_loop(a0, v1); }
+      0x2D => { o_fl[a0] = o_fl[a0] | FIXLOOP; }
+      0x2E => { o_fl[a0] = o_fl[a0] & ~FIXLOOP; }
+      0x2F => { set_cel(a0, a1); o_fl[a0] = o_fl[a0] & ~SKIP; }
+      0x30 => { set_cel(a0, v1); o_fl[a0] = o_fl[a0] & ~SKIP; }
+      0x31 => { vars[a1] = o_nc[a0] - 1; }
+      0x32 => { vars[a1] = o_cel[a0]; }
+      0x33 => { vars[a1] = o_loop[a0]; }
+      0x34 => { vars[a1] = o_view[a0]; }
+      0x35 => { vars[a1] = o_nl[a0]; }
+      0x36 => { o_fl[a0] = o_fl[a0] | FIXPRI; o_pri[a0] = a1; }
+      0x37 => { o_fl[a0] = o_fl[a0] | FIXPRI; o_pri[a0] = v1; }
+      0x38 => { o_fl[a0] = o_fl[a0] & ~FIXPRI; }
+      0x39 => { vars[a1] = o_pri[a0]; }
+      0x3A => { set_update(a0, 0); }
+      0x3B => { set_update(a0, 1); }
+      0x3C => { stale = 1; after(LOGIC); after(BLITS); render(); }
+      0x3D => { o_fl[a0] = o_fl[a0] | IGNHOR; }
+      0x3E => { o_fl[a0] = o_fl[a0] & ~IGNHOR; }
+      0x3F => { horizon = a0; }
+      0x40 => { o_fl[a0] = o_fl[a0] | ONWATER; }
+      0x41 => { o_fl[a0] = o_fl[a0] | ONLAND; }
+      0x42 => { o_fl[a0] = o_fl[a0] & ~(ONWATER | ONLAND); }
+      0x43 => { o_fl[a0] = o_fl[a0] | IGNOBJ; }
+      0x44 => { o_fl[a0] = o_fl[a0] & ~IGNOBJ; }
+      0x45 => { vars[a2] = distance(a0, a1); }
+      0x46 => { o_fl[a0] = o_fl[a0] & ~CYCLING; }
+      0x47 => { o_fl[a0] = o_fl[a0] | CYCLING; }
+      0x48 => { o_cyc[a0] = 0; o_fl[a0] = o_fl[a0] | CYCLING; }
+      0x49 => { cycle_to_end(a0, 1, a1); }
+      0x4A => { o_cyc[a0] = 3; o_fl[a0] = o_fl[a0] | CYCLING; }
+      0x4B => { cycle_to_end(a0, 2, a1); }
+      0x4C => { o_ct[a0] = v1; o_ctc[a0] = v1; }
+      0x4D => { o_dir[a0] = 0; o_mot[a0] = 0; if a0 == 0 { vars[6] = 0; program = 1; } }
+      0x4E => { o_mot[a0] = 0; if a0 == 0 { vars[6] = 0; program = 0; } }
+      0x4F => { o_step[a0] = v1; }
+      0x50 => { o_st[a0] = v1; o_stc[a0] = v1; }
+      0x51 => { move_object(a0, a1, a2, a3, a4); }
+      0x52 => { move_object(a0, v1, v2, vars[a3], a4); }
+      0x53 => {
+        o_mot[a0] = 2;
+        o_p1[a0] = a1 <= o_step[a0] ? o_step[a0] : a1;
+        o_p2[a0] = a2;
+        o_p3[a0] = 255;
+        flags[a2] = 0;
+        o_fl[a0] = o_fl[a0] | UPDATE;
       }
-      0xA5 => { vars[a0] = vars[a0] * a1; }
-      0xA6 => { vars[a0] = vars[a0] * vars[a1]; }
-      0xA7 => { if a1 != 0 { vars[a0] = vars[a0] / a1; } }
-      0xA8 => { if vars[a1] != 0 { vars[a0] = vars[a0] / vars[a1]; } }
+      0x54 => { if a0 == 0 { program = 1; } o_mot[a0] = 1; o_fl[a0] = o_fl[a0] | UPDATE; }
+      0x55 => { o_mot[a0] = 0; }
+      0x56 => { o_dir[a0] = v1; }
+      0x57 => { vars[a1] = o_dir[a0]; }
+      0x58 => { o_fl[a0] = o_fl[a0] | IGNBLOCK; }
+      0x59 => { o_fl[a0] = o_fl[a0] & ~IGNBLOCK; }
+      0x5A => { block = 1; bx1 = a0; by1 = a1; bx2 = a2; by2 = a3; }
+      0x5B => { block = 0; }
+      0x5C => { i_room[a0] = 255; }
+      0x5D => { i_room[v0] = 255; }
+      0x5E => { i_room[a0] = 0; }
+      0x5F => { i_room[a0] = a1; }
+      0x60 => { i_room[v0] = v1; }
+      0x61 => { vars[a1] = i_room[v0]; }
+      0x63 => { start_sound(a0, a1); }
+      0x64 => { stop_sound(); }
+      0x65 => { print(a0, 31, 31, 30); }
+      0x66 => { print(v0, 31, 31, 30); }
+      0x67 => { display(a0, a1, a2); }
+      0x68 => { display(v0, v1, v2); }
+      0x69 => { clear_text(a0, 0, a1, 39, a2); }
+      0x6A => { text = 1; colours(a_fg, a_bg); rect(0, 0, 320, 200, 0); after(LOGIC); mode = RECTS; }
+      0x6B => { after(LOGIC); graphics(); }
+      0x6C => { message(ln, a0); if r_ok == 1 { cursor = plain(m_at, m_j); } }
+      0x6D => { colours(a0[3:0], a1[3:0]); }
+      0x6E => { shakes = a0 << 1; row = 0; after(LOGIC); mode = SHAKE; }
+      0x6F => { pic_top = a0[4:0]; in_row = a1[4:0]; st_row = a2[4:0]; }
+      0x70 => { st_on = 1; after(LOGIC); mode = STATUS; }
+      0x71 => { st_on = 0; clear_text(zext(st_row, 8), 0, zext(st_row, 8), 39, 0); }
+      0x72 => { set_string(a0, ln, a1); }
+      0x73 => {
+        g_for = 0;
+        g_to = a0;
+        g_max = a4 > 40 ? 40 : a4[5:0];
+        g_new = 1;
+        after(LOGIC);
+        after(EDIT);
+        put(a1, a2 < 25 ? a2[4:0] : 24, a3 < 40 ? a3[5:0] : 0);
+      }
+      0x74 => { word_to_string(a0, a1); }
+      0x75 => { flags[2] = 0; flags[4] = 0; if a0 < 24 { by_line = 0; g_to = a0; p_n = 0; p_src = 0; after(LOGIC); mode = PARSE; } }
+      0x76 => {
+        g_for = 1;
+        g_to = a1;
+        g_max = 4;
+        g_new = 1;
+        after(LOGIC);
+        after(EDIT);
+        put(a0, in_row, 0);
+        after(mode);
+        rect(0, zext(in_row, 8) * 8, 320, 8, 0);
+        mode = RECTS;
+      }
+      0x77 => { in_on = 0; clear_text(zext(in_row, 8), 0, zext(in_row, 8), 39, 0); }
+      0x78 => { in_on = 1; after(LOGIC); g_i = 0; mode = LINE; }
+      0x79 => { set_key(cat(a1, a0), a2); }
+      0x7A => { add_to_picture(a0, a1, a2, a3, a4, a5, a6); }
+      0x7B => { add_to_picture(v0, v1, v2, vars[a3], vars[a4], vars[a5], vars[a6]); }
+      0x7C => { after(LOGIC); cn = 0; ci = 0; cc = 0; pick = 0; oi = 0; text = 1; rect(0, 0, 320, 200, 15); after(CARRY); mode = RECTS; }
+      0x7D => { after(LOGIC); storing = 1; list_places(); }
+      0x7E => { after(LOGIC); storing = 0; list_places(); }
+      0x80 => { stop_sound(); if flags[16] == 1 { restart(); } else { after(LOGIC); ask(RESTART, 2); } }
+      0x81 => { show_thing(a0); }
+      0x82 => {
+        let span: u8 = a1 - a0 + 1;
+        vars[a2] = a0 + (span == 0 ? random_byte() : random_byte() % span);
+        next_random();
+      }
+      0x83 => { program = 1; }
+      0x84 => { program = 0; o_mot[0] = 0; }
+      0x86 => { stop_sound(); if a0 == 1 { stop(ENDED); } else { after(LOGIC); ask(QUIT, 3); } }
+      0x88 => { stop_sound(); after(LOGIC); ask(PAUSED, 1); }
+      0x89 => { echo_line(); }
+      0x8A => { in_n = 0; if in_on == 1 { after(LOGIC); g_i = 0; mode = LINE; } }
+      0x8D => { after(LOGIC); ask(VERSION, 1); }
+      0x91 => { scan[ln] = (pc - r_at[cat(2'd0, ln)] - 2)[15:0]; }
+      0x92 => { scan[ln] = 0; }
+      0x93 => { put_object(a0, a1, a2); }
+      0x94 => { put_object(a0, v1, v2); }
+      0x97 => { print(a0, a1, a2, ver < 0x2400 ? 30 : a3); }
+      0x98 => { print(v0, a1, a2, ver < 0x2400 ? 30 : a3); }
+      0x9A => { clear_text(a0, a1, a2, a3, a4); }
+      0x9C => { set_menu(a0); }
+      0x9D => { set_menu_item(a0, a1); }
+      0x9E => { menu_done = 1; }
+      0x9F => { menu_item_on(a0, 1); }
+      0xA0 => { menu_item_on(a0, 0); }
+      0xA1 => { if flags[14] == 1 && menu_lock == 0 { menu_ask = 1; } }
+      0xA2 => { show_thing(v0); }
+      0xA5 => { vars[a0] = v0 * a1; }
+      0xA6 => { vars[a0] = v0 * v1; }
+      0xA7 => { if a1 != 0 { vars[a0] = v0 / a1; } }
+      0xA8 => { if v1 != 0 { vars[a0] = v0 / v1; } }
+      0xA9 => { after(LOGIC); mode = CLOSE; }
+      0xAA => { simple = a0; }
+      0xAD => { held_walk = 1; }
+      0xAE => { pri_base = a0; }
+      0xB1 => { menu_lock = a0 == 0; }
+      0xB5 => { held_walk = 0; }
+      0xB6 => {}
       _ => {}
     }
   }
 
-  // ----- pictures -------------------------------------------------------------------------------------------------
+  // ----- the interpreter cycle ------------------------------------------------------------------------------------
 
-  // draw.pic (clear 1) or overlay.pic (clear 0) of picture n; a picture that has no entry is not drawn.
-  proc start_picture(n: u8, clear: u1) {
-    let e: u24 = entry(1, n);
-    if e == 0xFFFFFF {
+  // A cycle begins: the player's keys, the motion of the objects, logic 0, then the objects' cels and places.
+  proc start_cycle() {
+    since = 0;
+    flags[2] = 0;
+    flags[4] = 0;
+    vars[19] = 0;
+    for k: u9 in 0..256 { ctl[k[7:0]] = 0; }
+    mode = KEYS;
+  }
+
+  // One key. The first controller that set.key gave it to is used; else it goes to the input line.
+  proc keys_step() {
+    if menu_ask == 1 {
+      menu_ask = 0;
+      if mh != 0 {
+        after(KEYS);
+        mhi = 0;
+        mii = 0;
+        open_menu();
+      }
       return;
     }
-    pvol = e[21:20];
-    pp = data_at(e);
+    if kh == kt {
+      if program == 1 { o_dir[0] = vars[6]; } else { vars[6] = o_dir[0]; }
+      oi = 0;
+      mode = MOTION;
+      return;
+    }
+    let k: u17 = kq[kh];
+    kh = kh + 1;
+    if k[16] == 1 {
+      if program == 0 {
+        let d: u8 = zext(k[3:0], 8);
+        o_mot[0] = 0;
+        o_dir[0] = o_dir[0] == d ? 0 : d;
+      }
+      return;
+    }
+    var used: u1 = 0;
+    for i: u7 in 0..64 {
+      let key: u16 = k_key[i[5:0]];
+      // A key with a character is known by it, and any other by its code.
+      if used == 0 && key != 0 && (key == zext(k[7:0], 16) || (k[7:0] == 0 && key == cat(k[15:8], 8'd0))) {
+        used = 1;
+        ctl[k_ctl[i[5:0]]] = 1;
+      }
+    }
+    if used == 0 {
+      let c: u8 = k[7:0];
+      vars[19] = c;
+      if in_on == 1 && c != 0 {
+        type_key(c);
+      }
+    }
+  }
+
+  // The longest line that the player can type: what variable 24 and the prompt leave of the row.
+  fn line_room() -> u6 {
+    let prompt: u8 = zext(prompt_length(), 8);
+    let most: u8 = vars[24] > 40 ? 40 : vars[24];
+    return most > prompt ? (most - prompt)[5:0] : 0;
+  }
+
+  fn prompt_length() -> u6 {
+    var n: u6 = 0;
+    for k: u6 in 0..39 { if strs[zext(k, 10)] != 0 && n == k { n = n + 1; } }
+    return n;
+  }
+
+  proc type_key(c: u8) {
+    if c == 13 {
+      if in_n != 0 {
+        for k: u6 in 0..48 { last[k] = k < in_n ? ib[k] : 0; }
+        last_n = in_n;
+        after(KEYS);
+        in_n = 0;
+        g_i = 0;
+        after(LINE);
+        by_line = 1;
+        p_n = 0;
+        p_src = 0;
+        mode = PARSE;
+      }
+    } else if c == 8 {
+      if in_n != 0 {
+        in_n = in_n - 1;
+        after(KEYS);
+        g_i = 0;
+        mode = LINE;
+      }
+    } else if c >= 0x20 && c < 0x7F && in_n < line_room() {
+      ib[in_n] = c;
+      in_n = in_n + 1;
+      after(KEYS);
+      g_i = 0;
+      mode = LINE;
+    }
+  }
+
+  proc echo_line() {
+    if in_n < last_n {
+      for k: u6 in 0..48 { if k >= in_n { ib[k] = last[k]; } }
+      in_n = last_n;
+      if in_on == 1 { after(LOGIC); g_i = 0; mode = LINE; }
+    }
+  }
+
+  proc set_key(key: u16, c: u8) {
+    var set: u1 = 0;
+    for i: u7 in 0..64 {
+      if set == 0 && (k_key[i[5:0]] == 0 || (k_key[i[5:0]] == key && k_ctl[i[5:0]] == c)) {
+        k_key[i[5:0]] = key;
+        k_ctl[i[5:0]] = c;
+        set = 1;
+      }
+    }
+  }
+
+  // After logic 0: the status line when the score or the sound changed, then the objects.
+  proc after_logic() {
+    o_dir[0] = vars[6];
+    vars[4] = 0;
+    vars[5] = 0;
+    flags[5] = 0;
+    flags[6] = 0;
+    flags[12] = 0;
+    let news: u1 = vars[3] != old_score || flags[9] != old_sound;
+    old_score = vars[3];
+    old_sound = flags[9];
+    mode = WAIT;
+    if text == 0 {
+      oi = 0;
+      any = 0;
+      mode = CELS;
+    }
+    if news == 1 && st_on == 1 && text == 0 {
+      after(mode);
+      mode = STATUS;
+    }
+  }
+
+  // new.room: the objects are taken off the screen, the room's variables are set, and logic 0 runs again at once.
+  proc new_room(n: u8) {
+    room = n;
+    sp = 0;
+    stop_sound();
+    oi = 0;
+    mode = ROOM;
+  }
+
+  proc room_step() {
+    let n: u8 = oi[7:0];
+    if oi < 256 {
+      o_fl[n] = o_fl[n] & ~(ANIMATED | ONSCREEN) | UPDATE;
+      o_st[n] = 1;
+      o_stc[n] = 1;
+      o_ct[n] = 1;
+      o_ctc[n] = 1;
+      o_step[n] = 1;
+      oi = oi + 1;
+      return;
+    }
+    stale = 1;
+    program = 0;
+    block = 0;
+    horizon = 36;
+    vars[1] = vars[0];
+    vars[0] = room;
+    vars[4] = 0;
+    vars[5] = 0;
+    vars[9] = 0;
+    vars[8] = 100;            // the free memory, in pages of 256 bytes: there is always enough
+    vars[16] = o_view[0];
+    match vars[2] {
+      1 => { o_y[0] = 167; }
+      2 => { o_x[0] = 0; }
+      3 => { o_y[0] = 37; }
+      4 => { o_x[0] = 160 - o_w[0]; }
+      _ => {}
+    }
+    vars[2] = 0;
+    flags[2] = 0;
+    flags[5] = 1;
+    for k: u9 in 0..256 { ctl[k[7:0]] = 0; }
+    kh = kt;
+    rk = 0;
+    mode = v3 == 1 ? FORGET : RUN;
+  }
+
+  proc forget_step() {
+    if r_at[rk][24] == 1 { r_st[rk] = 0; }
+    if rk == 1023 {
+      hp = 0;
+      mode = RUN;
+    }
+    rk = rk + 1;
+  }
+
+  // ----- the animated objects -------------------------------------------------------------------------------------
+
+  // The priority of row y: 4 above the row where priority 5 begins, and from there ten bands down to the bottom.
+  fn band(y: u8) -> u8 {
+    if y < pri_base { return 4; }
+    return ((zext(y - pri_base, 12) * 10) / zext(168 - pri_base, 12))[7:0] + 5;
+  }
+
+  // The row by which an object is sorted: its own, or the first row of the priority that the game set.
+  fn sort_row(n: u8) -> u8 {
+    if (o_fl[n] & FIXPRI) == 0 { return o_y[n]; }
+    if o_pri[n] < 5 { return 0; }
+    let r: u16 = zext(pri_base, 16) + (zext(o_pri[n] - 5, 16) * zext(168 - pri_base, 16)) / 10;
+    return r > 255 ? 255 : r[7:0];
+  }
+
+  proc animate(n: u8) {
+    if (o_fl[n] & ANIMATED) == 0 {
+      o_fl[n] = ANIMATED | UPDATE | CYCLING;
+      o_mot[n] = 0;
+      o_cyc[n] = 0;
+      o_dir[n] = 0;
+    }
+  }
+
+  proc set_view(n: u8, v: u8) {
+    if found(2, v) == 0 { return; }
+    let at: u25 = r_at[cat(2'd2, v)];
+    let loops: u8 = rd(at + 2);
+    o_view[n] = v;
+    o_nl[n] = loops;
+    set_loop(n, o_loop[n] >= loops ? 0 : o_loop[n]);
+  }
+
+  fn loop_at(v: u8, l: u8) -> u25 {
+    let at: u25 = r_at[cat(2'd2, v)];
+    return at + zext(rd16(at + 5 + zext(l, 25) * 2), 25);
+  }
+
+  proc set_loop(n: u8, l: u8) {
+    if l >= o_nl[n] { return; }
+    let cels: u8 = rd(loop_at(o_view[n], l));
+    o_loop[n] = l;
+    o_nc[n] = cels;
+    set_cel(n, o_cel[n] >= cels ? 0 : o_cel[n]);
+  }
+
+  // A cel that does not fit where the object is moves it.
+  proc set_cel(n: u8, c: u8) {
+    if c >= o_nc[n] { return; }
+    let l: u25 = loop_at(o_view[n], o_loop[n]);
+    let at: u25 = l + zext(rd16(l + 1 + zext(c, 25) * 2), 25);
+    let w: u8 = rd(at);
+    let h: u8 = rd(at + 1);
+    o_cel[n] = c;
+    o_at[n] = at;
+    o_w[n] = w;
+    o_h[n] = h;
+    if zext(o_x[n], 9) + zext(w, 9) > 160 {
+      o_fl[n] = o_fl[n] | PLACED;
+      o_x[n] = 160 - w;
+    }
+    if zext(o_y[n], 9) + 1 < zext(h, 9) {
+      o_fl[n] = o_fl[n] | PLACED;
+      o_y[n] = h - 1;
+      if o_y[n] <= horizon && (o_fl[n] & IGNHOR) == 0 {
+        o_y[n] = horizon + 1;
+      }
+    }
+  }
+
+  proc cycle_to_end(n: u8, how: u2, flag: u8) {
+    o_cyc[n] = how;
+    o_fl[n] = o_fl[n] | SKIP | UPDATE | CYCLING;
+    o_end[n] = flag;
+    flags[flag] = 0;
+  }
+
+  fn distance(a: u8, b: u8) -> u8 {
+    if (o_fl[a] & o_fl[b] & ONSCREEN) == 0 { return 255; }
+    let xa: u9 = zext(o_x[a], 9) + zext(o_w[a] >> 1, 9);
+    let xb: u9 = zext(o_x[b], 9) + zext(o_w[b] >> 1, 9);
+    let dx: u9 = xa < xb ? xb - xa : xa - xb;
+    let dy: u8 = o_y[a] < o_y[b] ? o_y[b] - o_y[a] : o_y[a] - o_y[b];
+    let d: u10 = zext(dx, 10) + zext(dy, 10);
+    return d > 254 ? 254 : d[7:0];
+  }
+
+  // The direction from (x, y) to (tx, ty) for steps of s pixels.
+  fn towards(x: u8, y: u8, tx: u8, ty: u8, s: u8) -> u8 {
+    let h: u4 = tx < x ? (x - tx >= s ? 0 : 1) : tx - x >= s ? 2 : 1;
+    let v: u4 = ty < y ? (y - ty >= s ? 0 : 1) : ty - y >= s ? 2 : 1;
+    return zext(TOWARDS[h + v * 3], 8);
+  }
+
+  proc move_object(n: u8, x: u8, y: u8, step: u8, flag: u8) {
+    o_mot[n] = 3;
+    o_p1[n] = x;
+    o_p2[n] = y;
+    o_p3[n] = o_step[n];
+    o_p4[n] = flag;
+    if step != 0 { o_step[n] = step; }
+    flags[flag] = 0;
+    o_fl[n] = o_fl[n] | UPDATE;
+    if n == 0 { program = 1; }
+    move_on(n);
+  }
+
+  // An object on its way to a place turns towards it; at the place it stops, and its flag is set.
+  proc move_on(n: u8) {
+    let d: u8 = towards(o_x[n], o_y[n], o_p1[n], o_p2[n], o_step[n]);
+    o_dir[n] = d;
+    if n == 0 { vars[6] = d; }
+    if d == 0 { arrived(n); }
+  }
+
+  proc arrived(n: u8) {
+    o_step[n] = o_p3[n];
+    flags[o_p4[n]] = 1;
+    o_mot[n] = 0;
+    if n == 0 {
+      program = 0;
+      vars[6] = 0;
+    }
+  }
+
+  proc motion_step() {
+    let n: u8 = oi[7:0];
+    if oi >= nobj {
+      old_score = vars[3];
+      old_sound = flags[9];
+      mode = RUN;
+      return;
+    }
+    if (o_fl[n] & LIVE) == LIVE && o_stc[n] == 1 {
+      match o_mot[n] {
+        1 => { wander(n); }
+        2 => { follow(n); }
+        3 => { move_on(n); }
+        _ => {}
+      }
+      if block == 1 && (o_fl[n] & IGNBLOCK) == 0 && o_dir[n] != 0 {
+        let here: u1 = inside(o_x[n], o_y[n]);
+        let there: u1 = inside(o_x[n] + across(o_dir[n], o_step[n]), o_y[n] + down(o_dir[n], o_step[n]));
+        if here == there {
+          o_fl[n] = o_fl[n] & ~BLOCKED;
+        } else {
+          o_fl[n] = o_fl[n] | BLOCKED;
+          o_dir[n] = 0;
+          if n == 0 { vars[6] = 0; }
+        }
+      } else {
+        o_fl[n] = o_fl[n] & ~BLOCKED;
+      }
+    }
+    oi = oi + 1;
+  }
+
+  fn inside(x: u8, y: u8) -> u1 {
+    return x > bx1 && x < bx2 && y > by1 && y < by2;
+  }
+
+  // What a step in direction d adds to x and to y.
+  fn across(d: u8, s: u8) -> u8 {
+    return d >= 2 && d <= 4 ? s : d >= 6 && d <= 8 ? 0 - s : 0;
+  }
+  fn down(d: u8, s: u8) -> u8 {
+    return d >= 4 && d <= 6 ? s : d == 8 || d == 1 || d == 2 ? 0 - s : 0;
+  }
+
+  proc wander(n: u8) {
+    let left: u8 = o_p1[n];
+    o_p1[n] = left - 1;
+    if left == 0 || (o_fl[n] & STUCK) != 0 {
+      let d: u8 = random_byte() % 9;
+      next_random();
+      o_dir[n] = d;
+      if n == 0 { vars[6] = d; }
+      var t: u8 = o_p1[n];
+      for k: u5 in 0..16 {
+        if t < 6 || k == 0 {
+          t = random_byte() % 51;
+          next_random();
+        }
+      }
+      o_p1[n] = t;
+    }
+  }
+
+  // An object that follows ego: when it is stuck, it goes some steps in a direction drawn by lot.
+  proc follow(n: u8) {
+    let ex: u8 = o_x[0] + (o_w[0] >> 1);
+    let ox: u8 = o_x[n] + (o_w[n] >> 1);
+    let d: u8 = towards(ox, o_y[n], ex, o_y[0], o_p1[n]);
+    if d == 0 {
+      o_dir[n] = 0;
+      o_mot[n] = 0;
+      flags[o_p2[n]] = 1;
+      return;
+    }
+    if o_p3[n] == 255 {
+      o_p3[n] = 0;
+    } else if (o_fl[n] & STUCK) != 0 {
+      var r: u8 = 0;
+      for k: u5 in 0..16 {
+        if r == 0 {
+          r = random_byte() % 9;
+          next_random();
+        }
+      }
+      o_dir[n] = r;
+      let far: u9 = (zext(ox < ex ? ex - ox : ox - ex, 9) + zext(o_y[n] < o_y[0] ? o_y[0] - o_y[n] : o_y[n] - o_y[0], 9)) >> 1;
+      let most: u8 = far[7:0] + 1;
+      if most <= o_step[n] {
+        o_p3[n] = o_step[n];
+      } else {
+        var t: u8 = 0;
+        for k: u6 in 0..32 {
+          if t < o_step[n] || k == 0 {
+            t = random_byte() % most;
+            next_random();
+          }
+        }
+        o_p3[n] = t < o_step[n] ? o_step[n] : t;
+      }
+      return;
+    }
+    if o_p3[n] != 0 {
+      o_p3[n] = o_p3[n] < o_step[n] ? 0 : o_p3[n] - o_step[n];
+    } else {
+      o_dir[n] = d;
+    }
+  }
+
+  // The loop that an object's direction shows, and its next cel.
+  proc cels_step() {
+    let n: u8 = oi[7:0];
+    if oi >= nobj {
+      if any == 0 {
+        mode = WAIT;
+      } else {
+        oi = 0;
+        vars[2] = 0;
+        vars[4] = 0;
+        vars[5] = 0;
+        mode = MOVE;
+      }
+      return;
+    }
+    if (o_fl[n] & LIVE) == LIVE {
+      any = 1;
+      if (o_fl[n] & FIXLOOP) == 0 && o_stc[n] == 1 && o_dir[n] < 9 {
+        let l: u3 = o_nl[n] == 2 || o_nl[n] == 3 ? LOOPS23[o_dir[n][3:0]] : o_nl[n] == 4 || (o_nl[n] > 4 && ver >= 0x3000) ? LOOPS4[o_dir[n][3:0]] : 4;
+        if l != 4 && zext(l, 8) != o_loop[n] { set_loop(n, zext(l, 8)); }
+      }
+      if (o_fl[n] & CYCLING) != 0 && o_ctc[n] != 0 {
+        o_ctc[n] = o_ctc[n] - 1;
+        if o_ctc[n] == 0 {
+          next_cel(n);
+          o_ctc[n] = o_ct[n];
+        }
+      }
+    }
+    oi = oi + 1;
+  }
+
+  proc next_cel(n: u8) {
+    if (o_fl[n] & SKIP) != 0 {
+      o_fl[n] = o_fl[n] & ~SKIP;
+      return;
+    }
+    let c: u8 = o_cel[n];
+    let end: u8 = o_nc[n] - 1;
+    var to: u8 = c;
+    var over: u1 = 0;
+    match o_cyc[n] {
+      0 => { to = c >= end ? 0 : c + 1; }
+      1 => { if c < end { to = c + 1; } over = to >= end; }
+      2 => { if c != 0 { to = c - 1; } over = to == 0; }
+      _ => { to = c == 0 ? end : c - 1; }
+    }
+    if over == 1 {
+      flags[o_end[n]] = 1;
+      o_fl[n] = o_fl[n] & ~CYCLING;
+      o_dir[n] = 0;
+      o_cyc[n] = 0;
+    }
+    set_cel(n, to);
+  }
+
+  // One step of each object that moves: to the edges of the picture and the horizon, and not onto other objects or
+  // where the picture's control lines keep it out.
+  proc move_step() {
+    let n: u8 = oi[7:0];
+    if oi >= nobj {
+      o_fl[0] = o_fl[0] & ~(ONWATER | ONLAND);
+      oi = 0;
+      after(WAIT);
+      after(BLITS);
+      render();
+      return;
+    }
+    oi = oi + 1;
+    if (o_fl[n] & LIVE) != LIVE { return; }
+    if o_stc[n] > 1 {
+      o_stc[n] = o_stc[n] - 1;
+      return;
+    }
+    o_stc[n] = o_st[n];
+    let x: u8 = o_x[n];
+    let y: u8 = o_y[n];
+    let still: u1 = (o_fl[n] & PLACED) != 0;
+    // Both are kept 256 above their value, so that a place left of the picture or above it is a number too.
+    let nx: u10 = 256 + zext(x, 10) + (still == 1 ? 0 : sext(across(o_dir[n], o_step[n]), 10));
+    var ny: u10 = 256 + zext(y, 10) + (still == 1 ? 0 : sext(down(o_dir[n], o_step[n]), 10));
+    var edge: u8 = 0;
+    var tx: u8 = nx[7:0];
+    if nx < 256 {
+      tx = 0;
+      edge = 4;
+    } else if nx + zext(o_w[n], 10) > 416 {
+      tx = 160 - o_w[n];
+      edge = 2;
+    }
+    if ny + 1 < 256 + zext(o_h[n], 10) {
+      ny = 255 + zext(o_h[n], 10);
+      edge = 1;
+    } else if ny > 423 {
+      ny = 423;
+      edge = 3;
+    } else if (o_fl[n] & IGNHOR) == 0 && ny <= 256 + zext(horizon, 10) {
+      ny = 257 + zext(horizon, 10);
+      edge = 1;
+    }
+    o_x[n] = tx;
+    o_y[n] = ny[7:0];
+    o_fl[n] = o_fl[n] & ~PLACED;
+    let clear: u1 = touches(n) == 0;
+    if clear == 1 { ground(n); }
+    if clear == 0 || r_ok == 0 {
+      o_x[n] = x;
+      o_y[n] = y;
+      edge = 0;
+      start_find(n);
+    }
+    if edge != 0 {
+      if n == 0 {
+        vars[2] = edge;
+      } else {
+        vars[4] = n;
+        vars[5] = edge;
+      }
+      if o_mot[n] == 3 { arrived(n); }
+    }
+  }
+
+  // Whether object n, where it is now, is on another object: their base lines meet, or crossed since the last step.
+  fn touches(n: u8) -> u1 {
+    if (o_fl[n] & IGNOBJ) != 0 { return 0; }
+    var hit: u1 = 0;
+    for k: u9 in 0..256 {
+      if k < nobj {
+        let m: u8 = k[7:0];
+        if m != n && (o_fl[m] & (ONSCREEN | ANIMATED | IGNOBJ)) == (ONSCREEN | ANIMATED)
+          && zext(o_x[n], 9) + zext(o_w[n], 9) >= zext(o_x[m], 9) && zext(o_x[n], 9) <= zext(o_x[m], 9) + zext(o_w[m], 9) {
+          if o_y[n] == o_y[m] || (o_y[n] > o_y[m] && o_py[n] < o_py[m]) || (o_y[n] < o_y[m] && o_py[n] > o_py[m]) {
+            hit = 1;
+          }
+        }
+      }
+    }
+    return hit;
+  }
+
+  // Whether the picture lets object n stand where it is (r_ok), by the priorities under its base line: 0 stops every
+  // object, 1 those that do not ignore blocks, 2 tells the game that ego is on it, and 3 is water.
+  proc ground(n: u8) {
+    if (o_fl[n] & FIXPRI) == 0 { o_pri[n] = band(o_y[n]); }
+    var ok: u1 = 1;
+    var water: u1 = 0;
+    var alarm: u1 = 0;
+    if o_pri[n] != 15 {
+      water = 1;
+      let i: u15 = pixel(o_x[n], o_y[n]);
+      for k: u8 in 0..160 {
+        if k < o_w[n] && ok == 1 {
+          let p: u4 = mid[i + zext(k, 15)][7:4];
+          if p != 3 {
+            water = 0;
+            if p == 0 || (p == 1 && (o_fl[n] & IGNBLOCK) == 0) {
+              ok = 0;
+            } else if p == 2 {
+              alarm = 1;
+            }
+          }
+        }
+      }
+      if ok == 1 && ((water == 0 && (o_fl[n] & ONWATER) != 0) || (water == 1 && (o_fl[n] & ONLAND) != 0)) { ok = 0; }
+    }
+    if n == 0 {
+      flags[3] = alarm;
+      flags[0] = water;
+    }
+    r_ok = ok;
+  }
+
+  // FIND: the first free place on a spiral from where the object is: left, down, right, up.
+  proc start_find(n: u8) {
+    if o_y[n] <= horizon && (o_fl[n] & IGNHOR) == 0 { o_y[n] = horizon + 1; }
+    fi = n;
+    f_dir = 0;
+    f_left = 1;
+    f_size = 1;
+    after(mode);
+    mode = FIND;
+  }
+
+  proc find_step() {
+    let n: u8 = fi;
+    let x: u8 = o_x[n];
+    let y: u8 = o_y[n];
+    if zext(x, 9) + zext(o_w[n], 9) <= 160 && y <= 167 && zext(y, 9) + 1 >= zext(o_h[n], 9)
+      && ((o_fl[n] & IGNHOR) != 0 || y > horizon) && touches(n) == 0 {
+      ground(n);
+      if r_ok == 1 {
+        done();
+        return;
+      }
+    }
+    if f_size == 511 {
+      done();
+      return;
+    }
+    match f_dir {
+      0 => { o_x[n] = x - 1; }
+      1 => { o_y[n] = y + 1; }
+      2 => { o_x[n] = x + 1; }
+      _ => { o_y[n] = y - 1; }
+    }
+    f_left = f_left - 1;
+    if f_left == 0 {
+      if f_dir[0] == 1 { f_size = f_size + 1; }
+      f_left = f_size;
+      f_dir = f_dir + 1;
+    }
+  }
+
+  proc draw_object(n: u8) {
+    if o_nc[n] == 0 || (o_fl[n] & ONSCREEN) != 0 { return; }
+    o_fl[n] = (o_fl[n] | ONSCREEN | UPDATE) & ~SKIP;
+    after(LOGIC);
+    mode = DRAWN;
+    start_find(n);
+  }
+
+  // After an object has been put on the screen at a free place.
+  proc drawn_step() {
+    let n: u8 = fi;
+    o_px[n] = o_x[n];
+    o_py[n] = o_y[n];
+    o_bx[n] = o_x[n];
+    o_by[n] = o_y[n];
+    o_bw[n] = o_w[n];
+    o_bh[n] = o_h[n];
+    if (o_fl[n] & FIXPRI) == 0 { o_pri[n] = band(o_y[n]); }
+    y0 = o_h[n] > o_y[n] ? 0 : o_y[n] + 1 - o_h[n];
+    y1 = o_y[n];
+    x0 = o_x[n];
+    x1 = o_x[n] + o_w[n] - 1;
+    after(BLIT);
+    render();
+  }
+
+  proc erase_object(n: u8) {
+    if (o_fl[n] & ONSCREEN) == 0 { return; }
+    o_fl[n] = o_fl[n] & ~ONSCREEN;
+    stale = stale | ((o_fl[n] & UPDATE) == 0);
+    fi = n;
+    after(LOGIC);
+    after(ERASED);
+    render();
+  }
+
+  proc erased_step() {
+    blit(o_bx[fi], o_by[fi], o_bw[fi], o_bh[fi]);
+  }
+
+  proc set_update(n: u8, on: u1) {
+    if ((o_fl[n] & UPDATE) != 0) == on { return; }
+    o_fl[n] = on == 1 ? o_fl[n] | UPDATE : o_fl[n] & ~UPDATE;
+    stale = 1;
+    if (o_fl[n] & ONSCREEN) != 0 {
+      after(LOGIC);
+      after(BLITS);
+      render();
+    }
+  }
+
+  proc reposition(n: u8, dx: u8, dy: u8) {
+    o_fl[n] = o_fl[n] | PLACED;
+    o_x[n] = dx[7] == 1 && o_x[n] < 0 - dx ? 0 : o_x[n] + dx;
+    o_y[n] = dy[7] == 1 && o_y[n] < 0 - dy ? 0 : o_y[n] + dy;
+    start_find(n);
+  }
+
+  proc put_object(n: u8, x: u8, y: u8) {
+    o_x[n] = x;
+    o_y[n] = y;
+    o_fl[n] = o_fl[n] | PLACED;
+    start_find(n);
+  }
+
+  // ----- pictures -------------------------------------------------------------------------------------------------
+
+  // draw.pic (clear 1) or overlay.pic (clear 0) of picture n; a picture that is absent is not drawn. The objects are
+  // drawn over it again, and show.pic puts both on the screen.
+  proc start_picture(n: u8, clear: u1) {
+    if found(1, n) == 0 {
+      return;
+    }
+    pp = r_at[cat(2'd1, n)];
     pcmd = 0;
     vis_on = 0;
     pri_on = 0;
@@ -399,16 +2214,23 @@ component agi {
     li = 0;
     fsp = 0;
     row = 0;
-    then_pic = 1;
-    mode = clear == 1 ? CLEAR : PIC;
+    shown = 0;
+    after(LOGIC);
+    after(REDRAW);
+    if clear == 1 {
+      after(PIC);
+      mode = CLEAR;
+    } else {
+      mode = PIC;
+    }
   }
 
-  fn at(x: u8, y: u8) -> u15 {
+  fn pixel(x: u8, y: u8) -> u15 {
     return zext(y, 15) * 160 + zext(x, 15);
   }
 
   proc plot(x: u8, y: u8) {
-    let i: u15 = at(x, y);
+    let i: u15 = pixel(x, y);
     if vis_on == 1 { vis[i] = vcol; }
     if pri_on == 1 { pri[i] = pcol; }
   }
@@ -612,7 +2434,7 @@ component agi {
         pnx = cx(b);
         pstage = 1;
       } else {
-        let i: u15 = at(pnx, cy(b));
+        let i: u15 = pixel(pnx, cy(b));
         if (vis_on == 1 || pri_on == 1) && fillable(i) == 1 {
           push(i);
         }
@@ -644,7 +2466,7 @@ component agi {
       fill_step();
       return;
     }
-    let b: u8 = vol_byte(pvol, pp);
+    let b: u8 = rd(pp);
     pp = pp + 1;
     if b < 0xF0 {
       pic_data(b);
@@ -653,129 +2475,1919 @@ component agi {
     pcmd = b;
     pstage = 0;
     pfirst = 1;
-    let c: u8 = vol_byte(pvol, pp);
+    let c: u8 = rd(pp);
     match b {
       0xF0 => { vcol = c[3:0]; vis_on = 1; pp = pp + 1; pcmd = 0; }
       0xF1 => { vis_on = 0; pcmd = 0; }
       0xF2 => { pcol = c[3:0]; pri_on = 1; pp = pp + 1; pcmd = 0; }
       0xF3 => { pri_on = 0; pcmd = 0; }
       0xF9 => { pen = c; pp = pp + 1; pcmd = 0; }
-      0xFF => { mode = LOGIC; }
+      0xFF => { done(); }
       _ => {}
     }
   }
 
-  // One row of CLEAR (the visual screen white, the priority screen red) or of SHOW (the picture to the screen).
+  // One row of CLEAR (the visual screen white, the priority screen red) or of SHOW (the picture to the screen; its
+  // priorities as colours for show.pri.screen).
   proc clear_row() {
     let base: u15 = zext(row, 15) * 160;
     for x: u8 in 0..160 {
       vis[base + zext(x, 15)] = 15;
       pri[base + zext(x, 15)] = 4;
     }
-    if row == 167 {
-      mode = then_pic == 1 ? PIC : LOGIC;
-    }
+    if row == 167 { done(); }
     row = row + 1;
   }
 
   proc show_row() {
     let base: u15 = zext(row, 15) * 160;
-    let dst: u16 = (zext(row, 16) + 8) * 320;
+    let to: u16 = (zext(row, 16) + zext(pic_top, 16) * 8) * 320;
     for x: u9 in 0..160 {
-      let c: u24 = EGA[vis[base + zext(x, 15)]];
-      fb[dst + zext(x, 16) * 2] = c;
-      fb[dst + zext(x, 16) * 2 + 1] = c;
+      let b: u8 = cur[base + zext(x, 15)];
+      let c: u24 = EGA[pri_shown == 1 ? b[7:4] : b[3:0]];
+      fb[to + zext(x, 16) * 2] = c;
+      fb[to + zext(x, 16) * 2 + 1] = c;
     }
-    if row == 167 {
-      mode = LOGIC;
-    }
+    if row == 167 { done(); }
     row = row + 1;
+  }
+
+  // ----- drawing the objects --------------------------------------------------------------------------------------
+
+  // Makes `cur`: the picture and the objects that stand still (in `mid`, made again when one of them changed), and
+  // over them the objects that move; each list from the back to the front.
+  proc render() {
+    row = 0;
+    if stale == 1 {
+      stale = 0;
+      mode = BASE;
+    } else {
+      mode = COPY;
+    }
+  }
+
+  proc base_row() {
+    let base: u15 = pixel(0, row);
+    for x: u8 in 0..160 {
+      let i: u15 = base + zext(x, 15);
+      mid[i] = cat(pri[i], vis[i]);
+    }
+    if row == 167 { start_sort(0); }
+    row = row + 1;
+  }
+
+  proc copy_row() {
+    let base: u15 = pixel(0, row);
+    for x: u8 in 0..160 {
+      let i: u15 = base + zext(x, 15);
+      cur[i] = mid[i];
+    }
+    if row == 167 { start_sort(1); }
+    row = row + 1;
+  }
+
+  proc start_sort(list: u1) {
+    s_list = list;
+    s_from = 0;
+    s_i = 0;
+    s_best = 0x1FFFF;
+    mode = SORT;
+  }
+
+  proc sort_step() {
+    if s_i < nobj {
+      let n: u8 = s_i[7:0];
+      if (o_fl[n] & (ONSCREEN | ANIMATED)) == (ONSCREEN | ANIMATED) && ((o_fl[n] & UPDATE) != 0) == s_list {
+        let order: u16 = cat(sort_row(n), n);
+        if order >= s_from && zext(order, 17) < s_best { s_best = zext(order, 17); }
+      }
+      s_i = s_i + 1;
+      return;
+    }
+    if s_best == 0x1FFFF {
+      if s_list == 0 {
+        row = 0;
+        mode = COPY;
+      } else {
+        done();
+      }
+      return;
+    }
+    let n: u8 = s_best[7:0];
+    s_from = s_best[15:0] + 1;
+    s_best = 0x1FFFF;
+    s_i = 0;
+    start_cel(o_at[n], o_loop[n], o_x[n], o_y[n], o_pri[n][3:0], s_list == 0 ? 1 : 2);
+    e_ego = n == 0;
+    after(SORT);
+    mode = CEL;
+  }
+
+  // A cel: its width, its height, and a byte whose bits 3..0 are the colour that is not drawn, bit 7 says that the
+  // cel is mirrored in every loop but the one that bits 6..4 name; then its rows, each a list of bytes (colour,
+  // count) ended by 0.
+  proc start_cel(a: u25, l: u8, x: u8, y: u8, p: u4, to: u2) {
+    let info: u8 = rd(a + 2);
+    e_to = to;
+    e_at = a + 3;
+    e_w = rd(a);
+    e_left = rd(a + 1);
+    e_top = y + 1 - rd(a + 1);
+    e_x = x;
+    e_col = 0;
+    e_run = 0;
+    e_clear = info[3:0];
+    e_flip = info[7] == 1 && zext(info[6:4], 8) != l;
+    e_pri = p;
+    e_ego = 0;
+    e_any = 0;
+    e_look = 0;
+  }
+
+  fn canvas(i: u15) -> u8 {
+    return e_to == 0 ? cat(pri[i], vis[i]) : e_to == 1 ? mid[i] : cur[i];
+  }
+
+  proc paint(i: u15, b: u8) {
+    if e_to == 0 {
+      pri[i] = b[7:4];
+      vis[i] = b[3:0];
+    } else if e_to == 1 {
+      mid[i] = b;
+    } else {
+      cur[i] = b;
+    }
+    e_any = 1;
+  }
+
+  fn cel_x(c: u8) -> u8 { return e_flip == 1 ? e_x + e_w - 1 - c : e_x + c; }
+
+  // A pixel is drawn where the priority there is not above the cel's. On a control line (0 to 2) the priority is that
+  // of the first pixel below that is on none, and the line stays.
+  proc cel_step() {
+    if e_look != 0 {
+      let i: u15 = pixel(cel_x(e_col), e_look);
+      let p: u4 = canvas(i)[7:4];
+      if p > 2 || e_look >= 167 {
+        if p <= e_pri {
+          let here: u15 = pixel(cel_x(e_col), e_top);
+          paint(here, cat(canvas(here)[7:4], e_c));
+        }
+        e_look = 0;
+        e_col = e_col + 1;
+        e_run = e_run - 1;
+      } else {
+        e_look = e_look + 1;
+      }
+      return;
+    }
+    if e_left == 0 {
+      if e_ego == 1 { flags[1] = ~e_any; }
+      done();
+      return;
+    }
+    if e_run == 0 {
+      let b: u8 = rd(e_at);
+      e_at = e_at + 1;
+      if b == 0 {
+        e_left = e_left - 1;
+        e_top = e_top + 1;
+        e_col = 0;
+        return;
+      }
+      if b[7:4] == e_clear {
+        e_col = e_col + zext(b[3:0], 8);
+        return;
+      }
+      e_c = b[7:4];
+      e_run = b[3:0];
+    }
+    for k: u4 in 0..15 {
+      if e_run != 0 && e_look == 0 {
+        let x: u8 = cel_x(e_col);
+        let i: u15 = pixel(x, e_top);
+        let p: u4 = canvas(i)[7:4];
+        if x < 160 && e_top < 168 && p <= 2 && e_top != 167 {
+          e_look = e_top + 1;
+        } else {
+          if x < 160 && e_top < 168 && p <= e_pri {
+            paint(i, cat(p <= 2 ? p : e_pri, e_c));
+          }
+          e_col = e_col + 1;
+          e_run = e_run - 1;
+        }
+      }
+    }
+  }
+
+  // Copies the picture's columns x0 to x1 and rows y0 to y1 of `cur` to the screen.
+  proc blit(x: u8, y: u8, w: u8, h: u8) {
+    x0 = x;
+    x1 = x + w - 1;
+    y0 = h > y ? 0 : y + 1 - h;
+    y1 = y;
+    mode = BLIT;
+  }
+
+  proc blit_row() {
+    if y0 > y1 || y0 > 167 || shown == 0 || text == 1 {
+      done();
+      return;
+    }
+    let from: u15 = pixel(0, y0);
+    let to: u16 = (zext(y0, 16) + zext(pic_top, 16) * 8) * 320;
+    for x: u8 in 0..160 {
+      if x >= x0 && x <= x1 {
+        let c: u24 = EGA[cur[from + zext(x, 15)][3:0]];
+        fb[to + zext(x, 16) * 2] = c;
+        fb[to + zext(x, 16) * 2 + 1] = c;
+      }
+    }
+    y0 = y0 + 1;
+  }
+
+  // For each object on the screen, the part of the screen where it is or was; and whether it moved in its step.
+  proc blits_step() {
+    let n: u8 = b_i[7:0];
+    if b_i >= nobj {
+      b_i = 0;
+      done();
+      return;
+    }
+    b_i = b_i + 1;
+    if (o_fl[n] & ONSCREEN) == 0 { return; }
+    let left: u8 = o_x[n] < o_bx[n] ? o_x[n] : o_bx[n];
+    let ra: u9 = zext(o_x[n], 9) + zext(o_w[n], 9);
+    let rb: u9 = zext(o_bx[n], 9) + zext(o_bw[n], 9);
+    let right: u9 = ra > rb ? ra : rb;
+    let ta: u9 = 256 + zext(o_y[n], 9) - zext(o_h[n], 9);
+    let tb_: u9 = 256 + zext(o_by[n], 9) - zext(o_bh[n], 9);
+    let high: u9 = ta < tb_ ? ta : tb_;
+    let low: u8 = o_y[n] > o_by[n] ? o_y[n] : o_by[n];
+    after(BLITS);
+    x0 = left;
+    x1 = right[7:0] - 1;
+    y0 = high < 255 ? 0 : (high - 255)[7:0];
+    y1 = low;
+    mode = BLIT;
+    o_bx[n] = o_x[n];
+    o_by[n] = o_y[n];
+    o_bw[n] = o_w[n];
+    o_bh[n] = o_h[n];
+    if o_stc[n] == o_st[n] {
+      if o_x[n] == o_px[n] && o_y[n] == o_py[n] {
+        o_fl[n] = o_fl[n] | STUCK;
+      } else {
+        o_px[n] = o_x[n];
+        o_py[n] = o_y[n];
+        o_fl[n] = o_fl[n] & ~STUCK;
+      }
+    }
+  }
+
+  // add.to.pic: a cel becomes part of the picture; with a margin of 0 to 3, a rectangle of that control line around
+  // its base, as high as the cel's part in the priority band of its base line.
+  proc add_to_picture(v: u8, l: u8, c: u8, x: u8, y: u8, p: u8, m: u8) {
+    if found(2, v) == 0 { return; }
+    let la: u25 = loop_at(v, l);
+    let a: u25 = la + zext(rd16(la + 1 + zext(c, 25) * 2), 25);
+    start_cel(a, l, x, y, p[3:0] == 0 ? band(y)[3:0] : p[3:0], 0);
+    m_box = m;
+    m_y = y;
+    m_h = rd(a + 1);
+    m_w = rd(a);
+    x0 = x;
+    x1 = x + rd(a) - 1;
+    y0 = y + 1 - rd(a + 1);
+    y1 = y;
+    after(LOGIC);
+    after(BLIT);
+    after(REDRAW);
+    after(MARGIN);
+    row = y;
+    mode = CEL;
+  }
+
+  proc margin_step() {
+    let last_: u1 = m_h <= 1 || row == 0 || band(row - 1) != band(m_y);
+    if m_box < 4 {
+      for k: u8 in 0..160 {
+        if k < m_w && zext(e_x, 9) + zext(k, 9) < 160 && row < 168 && (row == m_y || last_ == 1 || k == 0 || k == m_w - 1) {
+          pri[pixel(e_x + k, row)] = m_box[3:0];
+        }
+      }
+    }
+    row = row - 1;
+    m_h = m_h - 1;
+    if last_ == 1 || m_box >= 4 { done(); }
+  }
+
+  // show.obj: a view's first cel over the picture, and its text in a window, until the player answers.
+  proc show_thing(v: u8) {
+    if found(2, v) == 0 { return; }
+    let base: u25 = r_at[cat(2'd2, v)];
+    let a: u25 = loop_at(v, 0) + zext(rd16(loop_at(v, 0) + 1), 25);
+    let x: u8 = (159 - rd(a)) >> 1;
+    start_cel(a, 0, x, 167, 15, 2);
+    topic = v;
+    x0 = x;
+    x1 = x + rd(a) - 1;
+    y0 = 168 - rd(a + 1);
+    y1 = 167;
+    after(LOGIC);
+    after(UNTOPIC);
+    after(TOPIC);
+    after(BLIT);
+    mode = CEL;
+  }
+
+  proc topic_step() {
+    let base: u25 = r_at[cat(2'd2, topic)];
+    m_at = base + zext(rd16(base + 3), 25);
+    m_j = 15;
+    r_ok = rd16(base + 3) != 0;
+    open_window(31, 31, 30, 1);
+  }
+
+  proc untopic_step() {
+    let a: u25 = loop_at(topic, 0) + zext(rd16(loop_at(topic, 0) + 1), 25);
+    x0 = (159 - rd(a)) >> 1;
+    x1 = x0 + rd(a) - 1;
+    y0 = 168 - rd(a + 1);
+    y1 = 167;
+    after(BLIT);
+    render();
+  }
+
+  // ----- the screen -----------------------------------------------------------------------------------------------
+
+  // One character: 8 x 8 pixels at text row r and column c. dim: every other pixel of it is drawn (a menu's item
+  // that cannot be chosen).
+  proc glyph(r: u5, c: u6, ch: u8, fg: u4, bg: u4, dim: u1) {
+    if r < 25 && c < 40 {
+      let at_: u16 = zext(r, 16) * 2560 + zext(c, 16) * 8;
+      for y: u4 in 0..8 {
+        let bits: u8 = ch < 0x20 || ch > 0x7E ? 0 : FONT[(zext(ch - 0x20, 10) * 8 + zext(y, 10))];
+        for x: u4 in 0..8 {
+          let on: u1 = (bits >> (7 - x[2:0]))[0] & ~(dim & (x[0] ^ y[0]));
+          fb[at_ + zext(y, 16) * 320 + zext(x, 16)] = EGA[on == 1 ? fg : bg];
+        }
+      }
+    }
+  }
+
+  proc rect(x: u9, y: u8, w: u9, h: u8, c: u4) {
+    rq[rqn[2:0]] = zext(cat(x, y, w, h, c), 40);
+    rqn = rqn + 1;
+  }
+
+  proc rects_step() {
+    if rqi == rqn {
+      rqi = 0;
+      rqn = 0;
+      rq_y = 0;
+      done();
+      return;
+    }
+    let r: u40 = rq[rqi[2:0]];
+    let x: u9 = r[37:29];
+    let w: u9 = r[20:12];
+    let y: u8 = r[28:21] + rq_y;
+    let c: u24 = EGA[r[3:0]];
+    if y < 200 {
+      for k: u9 in 0..320 {
+        if k >= x && zext(k, 10) < zext(x, 10) + zext(w, 10) { fb[zext(y, 16) * 320 + zext(k, 16)] = c; }
+      }
+    }
+    if rq_y + 1 >= r[11:4] {
+      rq_y = 0;
+      rqi = rqi + 1;
+    } else {
+      rq_y = rq_y + 1;
+    }
+  }
+
+  // The colours of text, as the interpreter gives them on the graphics screen: any background but black is white,
+  // under black characters.
+  proc colours(fg: u4, bg: u4) {
+    a_fg = fg;
+    a_bg = bg;
+    t_fg = text == 0 && bg != 0 ? 0 : fg;
+    t_bg = text == 1 ? bg : bg != 0 ? 15 : 0;
+  }
+
+  // Text rows r0 to r1, columns c0 to c1, in black, or in white for any other colour.
+  proc clear_text(r0: u8, c0: u8, r1: u8, c1: u8, c: u8) {
+    after(LOGIC);
+    if r0 < 25 && c0 < 40 && r1 >= r0 && c1 >= c0 {
+      let rows: u8 = r1 > 24 ? 25 - r0 : r1 - r0 + 1;
+      let cols: u8 = c1 > 39 ? 40 - c0 : c1 - c0 + 1;
+      rect(zext(c0, 9) * 8, r0 * 8, zext(cols, 9) * 8, rows * 8, c != 0 && text == 0 ? 15 : 0);
+    }
+    mode = RECTS;
+  }
+
+  // The screen is the picture's again, with the status line and the input line.
+  proc graphics() {
+    text = 0;
+    colours(a_fg, 0);
+    win = 0;
+    mode = SCREEN;
+  }
+
+  proc screen_step() {
+    rect(0, 0, 320, 200, 0);
+    g_i = 0;
+    row = 0;
+    after(LINE);
+    after(STATUS);
+    if shown == 1 { after(SHOW); }
+    mode = RECTS;
+  }
+
+  proc status_step() {
+    if st_on == 0 || text == 1 {
+      done();
+      return;
+    }
+    rect(0, zext(st_row, 8) * 8, 320, 8, 15);
+    after(STATLINE);
+    speak(SCORE, st_row, 0);
+    after(mode);
+    mode = RECTS;
+  }
+
+  proc status_sound() {
+    speak(flags[9] == 1 ? SOUND_ON : SOUND_OFF, st_row, 30);
+  }
+
+  // One of the machine's own texts, in black on white.
+  proc speak(t: u5, r: u5, c: u6) {
+    say = t;
+    p_row = r;
+    p_col = c;
+    p_left = c;
+    p_fg = 0;
+    p_bg = 15;
+    f_w = 40;
+    after(PUTS);
+    say_at = 0;
+    mode = SAYING;
+  }
+
+  proc input_step() {
+    if in_on == 0 || g_i == 40 {
+      done();
+      return;
+    }
+    let p: u6 = prompt_length();
+    let k: u6 = g_i - p;
+    let c: u8 = g_i < p ? strs[zext(g_i, 10)] : k < in_n ? ib[k] : k == in_n ? cursor : 0x20;
+    glyph(in_row, g_i, c, t_fg, t_bg, 0);
+    g_i = g_i + 1;
+  }
+
+  // shake.screen: the rows of the screen go down by 4 and up again, `shakes` times in all. row counts the rows moved.
+  proc shake_step() {
+    if shakes == 0 {
+      done();
+      return;
+    }
+    if sh_wait != 0 {
+      sh_wait = sh_wait - 1;
+      return;
+    }
+    let up: u1 = shakes[0];
+    let k: u8 = row % 201;
+    if k == 200 {
+      for x: u9 in 0..320 { fb[(up == 1 ? 63680 : 0) + zext(x, 16)] = line[x]; }
+    } else {
+      let to: u8 = up == 1 ? k : 199 - k;
+      let from: u8 = up == 1 ? k + 1 : 198 - k;
+      for x: u9 in 0..320 {
+        let old: u24 = fb[zext(to, 16) * 320 + zext(x, 16)];
+        if k == 0 { line[x] = old; }
+        if k != 199 { fb[zext(to, 16) * 320 + zext(x, 16)] = fb[zext(from, 16) * 320 + zext(x, 16)]; }
+      }
+    }
+    row = k == 200 ? 0 : row + 1;
+    if k == 200 {
+      sh_n = sh_n + 1;
+      if sh_n == 3 {
+        shakes = shakes - 1;
+        sh_wait = TWENTIETH[16:0];
+      }
+    }
+  }
+
+  // ----- text -----------------------------------------------------------------------------------------------------
+
+  // Starts FMT on the message at m_at, when r_ok says that there is one.
+  proc format(w: u6) {
+    f_w = w;
+    s_kind[0] = 0;
+    s_at[0] = m_at;
+    s_j[0] = m_j;
+    f_lvl = zext(r_ok, 4);
+    begin_text();
+  }
+
+  proc begin_text() {
+    f_lit = 0;
+    f_st = 0;
+    t_n = 0;
+    t_col = 0;
+    t_gap = 0;
+    mode = FMT;
+  }
+
+  // Finds text `say` of SAY: the text after as many zeros.
+  proc saying_step() {
+    if say == 0 {
+      s_kind[0] = 4;
+      s_at[0] = zext(say_at, 25);
+      f_lvl = 1;
+      begin_text();
+      return;
+    }
+    if SAY[say_at] == 0 { say = say - 1; }
+    say_at = say_at + 1;
+  }
+
+  // The next character of the text being read: 0 a message or a view's text, 1 a string, 2 a word that the player
+  // typed, 3 the name of a thing, 4 the machine's own, 5 a number.
+  fn text_char(l: u3) -> u8 {
+    let a: u25 = s_at[l];
+    match s_kind[l] {
+      0 => { return plain(a, s_j[l]); }
+      1 => { return strs[a[9:0]]; }
+      2 => { return wtx[a[5:0]]; }
+      3 => { return thing_byte(a[15:0]); }
+      4 => { return SAY[a[10:0]]; }
+      _ => { return num[a[3:0]]; }
+    }
+  }
+
+  proc inner(kind: u3, a: u25, j: u4) {
+    if f_lvl < 8 {
+      s_kind[f_lvl[2:0]] = kind;
+      s_at[f_lvl[2:0]] = a;
+      s_j[f_lvl[2:0]] = j;
+      f_lvl = f_lvl + 1;
+    }
+  }
+
+  // A code: %v3 variable 3 (%v3|5 in at least 5 digits), %m3 message 3, %g3 message 3 of logic 0, %s3 string 3, %w3
+  // the third word that the player typed, %03 the name of thing 2.
+  proc text_code() {
+    let n: u8 = f_num;
+    f_st = 0;
+    match f_let {
+      0x76 => {
+        let v: u8 = vars[n];
+        let least: u8 = f_dig == 0 ? 1 : f_dig > 12 ? 12 : f_dig;
+        let digits: u8 = v > 99 ? 3 : v > 9 ? 2 : 1;
+        let all: u8 = digits > least ? digits : least;
+        for k: u4 in 0..15 {
+          let from_end: u8 = all - 1 - zext(k, 8);
+          num[k] = zext(k, 8) >= all ? 0
+            : from_end == 0 ? 0x30 + v % 10 : from_end == 1 ? 0x30 + (v / 10) % 10 : from_end == 2 ? 0x30 + v / 100 : 0x30;
+        }
+        inner(5, 0, 15);
+      }
+      0x6D => { message(ln, n); if r_ok == 1 { inner(0, m_at, m_j); } }
+      0x67 => { message(0, n); if r_ok == 1 { inner(0, m_at, m_j); } }
+      0x73 => { if n < 24 { inner(1, zext(str_at(n), 25), 15); } }
+      0x77 => { if n != 0 && n <= zext(w_n, 8) { inner(2, zext(w_at[(n - 1)[3:0]], 25), 15); } }
+      0x30 => { if n != 0 && zext(n, 9) <= things { inner(3, zext(i_name[n - 1], 25), 15); } }
+      _ => {}
+    }
+  }
+
+  fn digit(c: u8) -> u1 { return c >= 0x30 && c <= 0x39; }
+
+  proc fmt_step() {
+    if f_lvl == 0 {
+      t_i = 0;
+      t_col = 0;
+      t_max = 0;
+      t_lines = 1;
+      mode = FMTEND;
+      return;
+    }
+    let l: u3 = (f_lvl - 1)[2:0];
+    let c: u8 = text_char(l);
+    if f_st >= 2 && digit(c) == 0 {
+      if f_st == 2 && c == 0x7C && f_let == 0x76 {
+        f_st = 3;
+        f_dig = 0;
+      } else {
+        text_code();
+        return;
+      }
+    } else if f_st == 2 {
+      f_num = f_num * 10 + zext(c[3:0], 8);
+    } else if f_st == 3 {
+      f_dig = f_dig * 10 + zext(c[3:0], 8);
+    } else if c == 0 {
+      f_lvl = f_lvl - 1;
+      f_st = 0;
+      f_lit = 0;
+      return;
+    } else if f_st == 1 {
+      f_let = c;
+      f_num = 0;
+      f_dig = 0;
+      f_st = 2;
+    } else if f_lit == 0 && c == 0x5C {
+      f_lit = 1;
+    } else if f_lit == 0 && c == 0x25 {
+      f_st = 1;
+    } else {
+      f_lit = 0;
+      emit(c);
+    }
+    s_at[l] = s_at[l] + 1;
+    s_j[l] = next_j(s_j[l]);
+  }
+
+  // One character of the text made. A line longer than f_w ends at its last space, or where it is when it has none.
+  proc emit(c: u8) {
+    if t_n > 2040 { return; }
+    if c == 0x0A || (t_col == f_w && c == 0x20) {
+      tb[t_n] = 0x0A;
+      t_n = t_n + 1;
+      t_col = 0;
+      t_gap = 0;
+      return;
+    }
+    if t_col == f_w {
+      if t_gap != 0 {
+        tb[(t_gap - 1)[10:0]] = 0x0A;
+        t_col = (zext(t_n, 12) - t_gap)[5:0];
+        t_gap = 0;
+      } else {
+        tb[t_n] = 0x0A;
+        t_n = t_n + 1;
+        t_col = 0;
+      }
+    }
+    tb[t_n] = c;
+    t_n = t_n + 1;
+    t_col = t_col + 1;
+    if c == 0x20 { t_gap = zext(t_n, 12); }
+  }
+
+  proc measure_step() {
+    if t_i == t_n {
+      if t_col > t_max { t_max = t_col; }
+      t_i = 0;
+      done();
+      return;
+    }
+    if tb[t_i] == 0x0A {
+      if t_col > t_max { t_max = t_col; }
+      t_col = 0;
+      t_lines = t_lines + 1;
+    } else {
+      t_col = t_col + 1;
+    }
+    t_i = t_i + 1;
+  }
+
+  proc puts_step() {
+    if t_i == t_n {
+      done();
+      return;
+    }
+    let c: u8 = tb[t_i];
+    t_i = t_i + 1;
+    if c == 0x0A {
+      p_row = p_row + 1;
+      p_col = p_left;
+    } else {
+      glyph(p_row, p_col, c, p_fg, p_bg, 0);
+      if p_col == 39 {
+        p_col = 0;
+        p_row = p_row + 1;
+      } else {
+        p_col = p_col + 1;
+      }
+    }
+  }
+
+  // Message n of the running logic at a row and a column, without a window; after its lines it goes on at column 0.
+  proc put(n: u8, r: u5, c: u6) {
+    message(ln, n);
+    p_row = r;
+    p_col = c;
+    p_left = 0;
+    p_fg = t_fg;
+    p_bg = t_bg;
+    after(PUTS);
+    format(40);
+  }
+
+  proc display(r: u8, c: u8, n: u8) {
+    if r < 25 && c < 40 {
+      after(LOGIC);
+      put(n, r[4:0], c[5:0]);
+    }
+  }
+
+  // ----- windows --------------------------------------------------------------------------------------------------
+
+  // print and print.at: row and column 31 put the window in the middle.
+  proc print(n: u8, r: u8, c: u8, w: u8) {
+    message(ln, n);
+    if r_ok == 1 {
+      after(LOGIC);
+      open_window(r[4:0], c > 39 ? 39 : c[5:0], w == 0 || w > 38 ? 30 : w[5:0], ~flags[15]);
+    }
+  }
+
+  // Opens a window with the message at m_at, after closing the one that is open. hold: it stays until the player
+  // presses Enter or Esc, or for as many half seconds as variable 21 says; else it stays and the game goes on.
+  proc open_window(r: u5, c: u6, w: u6, hold: u1) {
+    asked = 0;
+    w_row = r;
+    w_col = c;
+    if hold == 1 {
+      after(CLOSE);
+      after(HOLD);
+      w_left = zext(vars[21], 32) * (TWENTIETH * 10);
+    }
+    after(FRAMED);
+    format(w);
+    after(FMT);
+    mode = CLOSE;
+  }
+
+  // A window with one of the machine's own texts, and what its answer does.
+  proc ask(t: u5, what: u4) {
+    asked = what;
+    w_row = 31;
+    w_col = 31;
+    w_left = 0;
+    f_w = 30;
+    after(ANSWER);
+    after(CLOSE);
+    after(HOLD);
+    after(FRAMED);
+    say = t;
+    say_at = 0;
+    after(SAYING);
+    mode = CLOSE;
+  }
+
+  proc framed_step() {
+    let r: u5 = w_row == 31 ? ((21 - t_lines) >> 1)[4:0] + pic_top : w_row;
+    let c: u6 = w_col == 31 ? (40 - t_max) >> 1 : w_col;
+    let x: u9 = zext(c, 9) * 8 - (c == 0 ? 0 : 10);
+    let y: u8 = zext(r, 8) * 8 - (r == 0 ? 0 : 5);
+    let w: u9 = zext(t_max, 9) * 8 + 20;
+    let h: u8 = zext(t_lines, 8) * 8 + 10;
+    p_row = r;
+    p_col = c;
+    p_left = c;
+    p_fg = 0;
+    p_bg = 15;
+    win = 1;
+    wx0 = x;
+    wy0 = y;
+    wx1 = x + w - 1;
+    wy1 = y + h - 1;
+    rect(x, y, w, h, 15);
+    rect(x + 2, y + 1, w - 4, h - 2, 4);
+    rect(x + 4, y + 2, w - 8, h - 4, 15);
+    after(PUTS);
+    mode = RECTS;
+  }
+
+  proc hold_step() {
+    if asked == 5 { return; }
+    if w_left != 0 {
+      w_left = w_left - 1;
+      if w_left == 0 {
+        vars[21] = 0;
+        done();
+        return;
+      }
+    }
+    if kh != kt {
+      let k: u17 = kq[kh];
+      kh = kh + 1;
+      if k[7:0] == 13 || k[7:0] == 27 {
+        ans = k[7:0] == 13;
+        done();
+      }
+    }
+  }
+
+  // The window's part of the screen is the picture's again, row by row.
+  proc close_step() {
+    if win == 0 {
+      done();
+      return;
+    }
+    let y: u8 = wy0 - zext(pic_top, 8) * 8;
+    for k: u9 in 0..320 {
+      if k >= wx0 && k <= wx1 && wy0 < 200 {
+        fb[zext(wy0, 16) * 320 + zext(k, 16)] = y < 168 && shown == 1 && text == 0 ? EGA[cur[pixel(k[8:1], y)][3:0]] : 0;
+      }
+    }
+    if wy0 == wy1 { win = 0; }
+    wy0 = wy0 + 1;
+  }
+
+  // What the answer to the machine's own windows does: 2 start again, 3 leave the game, 4 the game has ended.
+  proc answer_step() {
+    if asked == 2 && ans == 1 {
+      restart();
+    } else if asked == 3 && ans == 1 {
+      stop(ENDED);
+    } else if asked == 4 {
+      flags[6] = 0;
+      missed = 1;
+      mode = THINGS;
+      oi = 0;
+      fresh = 1;
+      sp = 0;
+    } else {
+      done();
+    }
+  }
+
+  // ----- typing ---------------------------------------------------------------------------------------------------
+
+  proc edit_step() {
+    if g_new == 1 {
+      g_new = 0;
+      g_n = 0;
+      g_i = 0;
+      if g_for != 2 {
+        g_row = p_row;
+        g_col = p_col;
+      }
+      return;
+    }
+    if g_i <= g_max {
+      let c: u8 = g_i < g_n ? gb[g_i] : g_i == g_n && g_end == 0 ? (cursor == 0 ? 0x5F : cursor) : 0x20;
+      if g_end == 0 || g_i == g_n {
+        glyph(g_row, g_col + g_i, c, g_for == 2 ? 0 : t_fg, g_for == 2 ? 15 : t_bg, 0);
+      }
+      g_i = g_i + 1;
+      return;
+    }
+    if g_end == 1 {
+      g_end = 0;
+      mode = EDITED;
+      return;
+    }
+    if kh != kt {
+      let c: u8 = kq[kh][7:0];
+      kh = kh + 1;
+      if c == 13 || c == 27 {
+        if c == 27 { g_n = 0; }
+        ans = c == 13;
+        g_end = 1;
+        g_i = 0;
+      } else if c == 8 && g_n != 0 {
+        g_n = g_n - 1;
+        g_i = 0;
+      } else if c >= 0x20 && c < 0x7F && g_n < g_max {
+        gb[g_n] = c;
+        g_n = g_n + 1;
+        g_i = 0;
+      }
+    }
+  }
+
+  proc edited_step() {
+    if g_for == 0 {
+      for k: u6 in 0..40 {
+        if g_to < 24 { strs[str_at(g_to) + zext(k, 10)] = k < g_n && k != 39 ? gb[k] : 0; }
+      }
+      done();
+    } else if g_for == 1 {
+      var n: u8 = 0;
+      var on: u1 = 1;
+      for k: u6 in 0..4 {
+        if k < g_n && digit(gb[k]) == 1 && on == 1 { n = n * 10 + zext(gb[k][3:0], 8); } else { on = 0; }
+      }
+      vars[g_to] = n;
+      g_i = 0;
+      rect(0, zext(in_row, 8) * 8, 320, 8, 0);
+      after(LINE);
+      mode = RECTS;
+    } else {
+      if ans == 1 {
+        kp = 0;
+        mode = KEEP;
+      } else {
+        mode = SCREEN;
+      }
+    }
+  }
+
+  // ----- the parser -----------------------------------------------------------------------------------------------
+
+  // The characters that separate words, and those that the parser takes out.
+  fn separates(c: u8) -> u1 {
+    match c {
+      0x20 | 0x2C | 0x2E | 0x3F | 0x21 | 0x28 | 0x29 | 0x3B | 0x3A | 0x5B | 0x5D | 0x7B | 0x7D => { return 1; }
+      _ => { return 0; }
+    }
+  }
+  fn vanishes(c: u8) -> u1 {
+    match c {
+      0x27 | 0x60 | 0x2D | 0x22 => { return 1; }
+      _ => { return 0; }
+    }
+  }
+
+  // The line in small letters, with one space between its words, into pb.
+  proc parse_step() {
+    let c: u8 = p_src > 40 ? 0 : by_line == 1 ? (p_src < last_n ? last[p_src] : 0) : p_src < 40 ? strs[str_at(g_to) + zext(p_src, 10)] : 0;
+    p_src = p_src + 1;
+    if c == 0 {
+      if p_n != 0 && pb[p_n - 1] == 0x20 { p_n = p_n - 1; }
+      p_i = 0;
+      w_n = 0;
+      wtn = 0;
+      vars[9] = 0;
+      d_p = 0;
+      mode = LOOKUP;
+    } else if separates(c) == 1 {
+      if p_n != 0 && pb[p_n - 1] != 0x20 {
+        pb[p_n] = 0x20;
+        p_n = p_n + 1;
+      }
+    } else if vanishes(c) == 0 {
+      pb[p_n] = lower(c);
+      p_n = p_n + 1;
+    }
+  }
+
+  // The longest entry of WORDS.TOK that stands at p_i and ends where a word ends. The file: 26 offsets, one for each
+  // first letter, high byte first; then the entries: how many characters are those of the entry before, the other
+  // characters with their bits 6..0 inverted, bit 7 set in the last, and the word's number, high byte first. Number
+  // 0 is a word that said passes over.
+  proc lookup_step() {
+    if d_p == 0 {
+      if p_i >= p_n || w_n == 10 {
+        if w_n != 0 { flags[2] = 1; }
+        flags[4] = 0;
+        done();
+        return;
+      }
+      let c: u8 = pb[p_i];
+      let off: u16 = c >= 0x61 && c <= 0x7A && f_on[5] == 1
+        ? cat(disk[f_at[5] + zext(c - 0x61, 24) * 2], disk[f_at[5] + zext(c - 0x61, 24) * 2 + 1]) : 0;
+      d_best = 0;
+      d_m = 0;
+      d_n = 0;
+      if off == 0 {
+        d_st = 3;
+        d_p = 1;
+      } else {
+        d_st = 0;
+        d_p = f_at[5] + zext(off, 24);
+      }
+      return;
+    }
+    if d_st == 3 {
+      end_word();
+      return;
+    }
+    let b: u8 = disk[d_p];
+    d_p = d_p + 1;
+    if d_p >= f_at[5] + f_len[5] {
+      d_st = 3;
+    } else if d_st == 0 {
+      // An entry of the next letter shares nothing with the one before it.
+      if b == 0 && d_n != 0 && (disk[d_p][6:0] ^ 0x7F) != pb[p_i][6:0] {
+        d_st = 3;
+        return;
+      }
+      if b < zext(d_m, 8) { d_m = b[5:0]; }
+      d_n = b[5:0];
+      d_st = 1;
+    } else if d_st == 1 {
+      if d_m == d_n && p_i + d_n < p_n && pb[p_i + d_n][6:0] == (b[6:0] ^ 0x7F) { d_m = d_m + 1; }
+      d_n = d_n + 1;
+      if b[7] == 1 { d_st = 2; }
+    } else if d_hi_in == 0 {
+      d_hi = b;
+      d_hi_in = 1;
+    } else {
+      d_hi_in = 0;
+      d_st = 0;
+      if d_m == d_n && d_n > d_best && (p_i + d_n == p_n || pb[p_i + d_n] == 0x20) {
+        d_best = d_n;
+        d_num = cat(d_hi, b);
+      }
+    }
+  }
+
+  // The word at p_i, known or not; a word that the list does not hold ends the parsing, and variable 9 is its place.
+  proc end_word() {
+    var n: u6 = d_best;
+    if n == 0 {
+      var on: u1 = 1;
+      for k: u6 in 0..48 {
+        if on == 1 && p_i + k < p_n && pb[p_i + k] != 0x20 { n = n + 1; } else { on = 0; }
+      }
+    }
+    if d_best == 0 || d_num != 0 {
+      w_at[w_n] = wtn;
+      w_num[w_n] = d_best == 0 ? 0 : d_num;
+      for k: u6 in 0..48 {
+        if k <= n { wtx[wtn + k] = k == n ? 0 : pb[p_i + k]; }
+      }
+      wtn = wtn + n + 1;
+      w_n = w_n + 1;
+    }
+    if d_best == 0 {
+      vars[9] = zext(w_n, 8);
+      p_i = p_n;
+    } else {
+      p_i = p_i + n + 1;
+    }
+    d_p = 0;
+  }
+
+  // word.to.string: word n that the player typed, counted from 0.
+  proc word_to_string(s: u8, n: u8) {
+    var on: u1 = n < zext(w_n, 8);
+    let from: u6 = w_at[n[3:0]];
+    for k: u6 in 0..40 {
+      let c: u8 = on == 1 ? wtx[from + k] : 0;
+      if c == 0 { on = 0; }
+      if s < 24 { strs[str_at(s) + zext(k, 10)] = c; }
+    }
+  }
+
+  // ----- the menu -------------------------------------------------------------------------------------------------
+
+  fn after_menus() -> u8 { return mh == 0 ? 1 : mh_col[(mh - 1)[3:0]] + mh_len[(mh - 1)[3:0]] + 1; }
+
+  proc set_menu(n: u8) {
+    if menu_done == 1 || mh == 16 { return; }
+    message(ln, n);
+    var a: u25 = m_at;
+    var j: u4 = m_j;
+    var on: u1 = r_ok;
+    var len: u8 = 0;
+    for k: u6 in 0..40 {
+      let c: u8 = on == 1 ? plain(a, j) : 0;
+      if c == 0 { on = 0; } else { len = len + 1; }
+      mh_text[zext(mh[3:0], 10) * 40 + zext(k, 10)] = c;
+      a = a + 1;
+      j = next_j(j);
+    }
+    mh_col[mh[3:0]] = after_menus();
+    mh_len[mh[3:0]] = len;
+    mh_first[mh] = zext(mi, 8);
+    mh_first[mh + 1] = zext(mi, 8);
+    mh = mh + 1;
+  }
+
+  proc set_menu_item(n: u8, c: u8) {
+    if menu_done == 1 || mh == 0 || mi == 64 { return; }
+    message(ln, n);
+    var a: u25 = m_at;
+    var j: u4 = m_j;
+    var on: u1 = r_ok;
+    var len: u8 = 0;
+    for k: u6 in 0..40 {
+      let x: u8 = on == 1 ? plain(a, j) : 0;
+      if x == 0 { on = 0; } else { len = len + 1; }
+      mi_text[zext(mi[5:0], 12) * 40 + zext(k, 12)] = x;
+      a = a + 1;
+      j = next_j(j);
+    }
+    mi_len[mi[5:0]] = len;
+    mi_ctl[mi[5:0]] = c;
+    mi_off[mi[5:0]] = 0;
+    mi = mi + 1;
+    mh_first[mh] = zext(mi, 8);
+  }
+
+  proc menu_item_on(c: u8, on: u1) {
+    for k: u7 in 0..64 {
+      if k < mi && mi_ctl[k[5:0]] == c { mi_off[k[5:0]] = ~on; }
+    }
+  }
+
+  proc open_menu() {
+    cn = 0;
+    cc = 0;
+    rect(0, 0, 320, 8, 15);
+    after(MENU);
+    after(RECTS);
+    mode = CLOSE;
+  }
+
+  // The headings, one character a tick; then the box of the items of the one chosen.
+  proc menu_step() {
+    let h: u4 = cn[3:0];
+    if cn == zext(mh, 8) {
+      let first: u8 = mh_first[zext(mhi, 5)];
+      let end: u8 = mh_first[zext(mhi, 5) + 1];
+      var wide: u8 = 0;
+      for k: u7 in 0..64 {
+        if zext(k, 8) >= first && zext(k, 8) < end && mi_len[k[5:0]] > wide { wide = mi_len[k[5:0]]; }
+      }
+      let col: u8 = mh_col[mhi] + wide > 39 ? 39 - wide : mh_col[mhi];
+      let x: u9 = zext(col - 1, 9) * 8;
+      let w: u9 = zext(wide + 2, 9) * 8;
+      let rows: u8 = (end - first + 2) * 8;
+      win = 1;
+      wx0 = x;
+      wx1 = x + w - 1;
+      wy0 = 8;
+      wy1 = 7 + rows;
+      rect(x, 8, w, rows, 15);
+      rect(x + 2, 9, w - 4, rows - 2, 0);
+      rect(x + 4, 10, w - 8, rows - 4, 15);
+      m_col = col;
+      cn = first;
+      cc = 0;
+      after(MENUBOX);
+      mode = RECTS;
+      return;
+    }
+    if zext(cc, 8) == mh_len[h] {
+      cn = cn + 1;
+      cc = 0;
+      return;
+    }
+    let lit: u1 = h == mhi;
+    glyph(0, mh_col[h][5:0] + cc, mh_text[zext(h, 10) * 40 + zext(cc, 10)], lit == 1 ? 15 : 0, lit == 1 ? 0 : 15, 0);
+    cc = cc + 1;
+  }
+
+  proc menu_box_step() {
+    let first: u8 = mh_first[zext(mhi, 5)];
+    let end: u8 = mh_first[zext(mhi, 5) + 1];
+    if cn == end {
+      mode = MENUKEY;
+      return;
+    }
+    if zext(cc, 8) == mi_len[cn[5:0]] {
+      cn = cn + 1;
+      cc = 0;
+      return;
+    }
+    let lit: u1 = cn - first == zext(mii, 8);
+    glyph((cn - first + 2)[4:0], m_col[5:0] + cc, mi_text[zext(cn[5:0], 12) * 40 + zext(cc, 12)], lit == 1 ? 15 : 0, lit == 1 ? 0 : 15, mi_off[cn[5:0]]);
+    cc = cc + 1;
+  }
+
+  proc menu_key_step() {
+    if kh == kt { return; }
+    let k: u17 = kq[kh];
+    kh = kh + 1;
+    let first: u8 = mh_first[zext(mhi, 5)];
+    let count: u7 = (mh_first[zext(mhi, 5) + 1] - first)[6:0];
+    let c: u8 = k[7:0];
+    if k[16] == 0 {
+      let item: u6 = (first + zext(mii, 8))[5:0];
+      if c == 27 || (c == 13 && count != 0 && mi_off[item] == 0) {
+        if c == 13 { ctl[mi_ctl[item]] = 1; }
+        rect(0, 0, 320, 8, 0);
+        if pic_top == 0 {
+          win = 0;
+          mode = SCREEN;
+        } else {
+          after(STATUS);
+          after(RECTS);
+          mode = CLOSE;
+        }
+      }
+      return;
+    }
+    match k[3:0] {
+      1 => { mii = mii == 0 ? (count == 0 ? 0 : count - 1) : mii - 1; }
+      5 => { mii = mii + 1 >= count ? 0 : mii + 1; }
+      2 => { mii = 0; }
+      4 => { mii = count == 0 ? 0 : count - 1; }
+      3 => { mhi = zext(mhi, 5) + 1 == mh ? 0 : mhi + 1; mii = 0; }
+      7 => { mhi = mhi == 0 ? (mh - 1)[3:0] : mhi - 1; mii = 0; }
+      8 => { mhi = 0; mii = 0; }
+      6 => { mhi = (mh - 1)[3:0]; mii = 0; }
+      _ => { return; }
+    }
+    open_menu();
+  }
+
+  // ----- what the player carries ----------------------------------------------------------------------------------
+
+  // status: the names of the things in room 255, two to a row. With flag 13 the player chooses one of them.
+  proc carry_step() {
+    let n: u8 = oi[7:0];
+    if oi >= things {
+      after(CARRYKEY);
+      if cn == 0 {
+        after(CARRYEND);
+        speak(NOTHING, 2, 16);
+      } else {
+        mode = CARRYEND;
+      }
+      return;
+    }
+    if i_room[n] != 255 {
+      oi = oi + 1;
+      return;
+    }
+    let a: u16 = i_name[n] + zext(cc, 16);
+    let c: u8 = thing_byte(a);
+    if c_long == 0 {
+      // The name's length says where a name of the right column begins.
+      if c == 0 || cc == 38 {
+        c_col = cn[0] == 0 ? 1 : 39 - cc;
+        c_long = 1;
+        cc = 0;
+        if cn == pick { c_who = n; }
+      } else {
+        cc = cc + 1;
+      }
+      return;
+    }
+    if c == 0 || c_col + cc >= 39 {
+      c_long = 0;
+      cc = 0;
+      cn = cn + 1;
+      oi = oi + 1;
+      return;
+    }
+    let lit: u1 = flags[13] == 1 && cn == pick;
+    glyph(2 + (cn >> 1)[4:0], c_col + cc, c, lit == 1 ? 15 : 0, lit == 1 ? 0 : 15, 0);
+    cc = cc + 1;
+  }
+
+  proc carry_end() {
+    after(CARRYFOOT);
+    speak(CARRYING, 0, 11);
+  }
+
+  proc carry_foot() {
+    if flags[13] == 1 { speak(CHOOSE, 24, 6); } else { speak(ANY_KEY, 24, 3); }
+  }
+
+  proc carry_key_step() {
+    if kh == kt { return; }
+    let k: u17 = kq[kh];
+    kh = kh + 1;
+    if flags[13] == 1 && k[7:0] != 27 && k[7:0] != 13 {
+      if k[16] == 1 && cn != 0 {
+        match k[3:0] {
+          1 => { if pick > 1 { pick = pick - 2; } }
+          3 => { if pick + 1 < cn { pick = pick + 1; } }
+          5 => { if pick + 2 < cn { pick = pick + 2; } }
+          7 => { if pick != 0 { pick = pick - 1; } }
+          _ => {}
+        }
+        cn = 0;
+        cc = 0;
+        oi = 0;
+        mode = CARRY;
+      }
+      return;
+    }
+    if flags[13] == 1 { vars[25] = k[7:0] == 13 && cn != 0 ? c_who : 255; }
+    graphics();
+  }
+
+  // ----- saved games ----------------------------------------------------------------------------------------------
+
+  // The bytes of a saved game, in order: 1 when the place is used, and 63 characters of its name; the variables; the
+  // flags; the strings; where the things are; where each logic starts; the keys of set.key; 32 registers; 24 bytes of
+  // each object; and the picture, priority in bits 7..4 and colour in bits 3..0.
+  const AT_VARS: u16 = 64;
+  const AT_FLAGS: u16 = 320;
+  const AT_STRS: u16 = 576;
+  const AT_THINGS: u16 = 1536;
+  const AT_SCAN: u16 = 1792;
+  const AT_KEYS: u16 = 2304;
+  const AT_REGS: u16 = 2496;
+  const AT_OBJECTS: u16 = 2560;
+  const AT_PICTURE: u16 = 8704;
+  const AT_END: u16 = 35584;
+
+  fn place_at(p: u4) -> u19 { return zext(p, 19) * SLOT[18:0]; }
+
+  proc list_places() {
+    place = 0;
+    stop_sound();
+    kp = 0;
+    cn = 0;
+    cc = 0;
+    if simple < 24 && strs[str_at(simple)] != 0 {
+      mode = NAMED;                 // set.simple names the saved game: no list
+      return;
+    }
+    rect(20, 14, 280, 172, 15);
+    rect(22, 15, 276, 170, 4);
+    rect(24, 16, 272, 168, 15);
+    after(SAVES);
+    speak(storing == 1 ? SAVING : RESTORING, 3, 4);
+    f_w = 32;
+    after(mode);
+    after(RECTS);
+    mode = CLOSE;
+  }
+
+  // The names, one character a tick.
+  proc places_step() {
+    if cn == zext(SLOTS, 8) {
+      mode = PLACEKEY;
+      return;
+    }
+    let a: u19 = place_at(cn[3:0]);
+    let c: u8 = saved[a] == 1 ? saved[a + 1 + zext(cc, 19)] : cc == 0 ? 0x2D : 0;
+    let lit: u1 = cn == zext(place, 8);
+    glyph(8 + cn[4:0], 4 + cc, c == 0 ? 0x20 : c, lit == 1 ? 15 : 0, lit == 1 ? 0 : 15, 0);
+    cc = cc + 1;
+    if cc == 31 {
+      cc = 0;
+      cn = cn + 1;
+    }
+  }
+
+  proc place_key_step() {
+    if kh == kt { return; }
+    let k: u17 = kq[kh];
+    kh = kh + 1;
+    if k[16] == 1 {
+      if k[3:0] == 1 { place = place == 0 ? SLOTS[3:0] - 1 : place - 1; }
+      if k[3:0] == 5 { place = place == SLOTS[3:0] - 1 ? 0 : place + 1; }
+      cn = 0;
+      mode = SAVES;
+    } else if k[7:0] == 27 {
+      mode = SCREEN;
+    } else if k[7:0] == 13 {
+      if storing == 1 {
+        g_for = 2;
+        g_row = 21;
+        g_col = 4;
+        g_max = 30;
+        g_new = 1;
+        after(EDIT);
+        speak(NAMING, 20, 4);
+      } else if saved[place_at(place)] == 1 {
+        kp = 64;
+        mode = TAKE;
+      }
+    }
+  }
+
+  // set.simple's string names the saved game: its place is the one with that name, or else the first that is free,
+  // or else the first.
+  proc named_step() {
+    let a: u19 = place_at(place);
+    let s: u10 = str_at(simple);
+    var same: u1 = saved[a] == 1;
+    for k: u6 in 0..30 {
+      if saved[a + 1 + zext(k, 19)] != strs[s + zext(k, 10)] { same = 0; }
+      gb[k] = strs[s + zext(k, 10)];
+    }
+    g_n = 0;
+    for k: u6 in 0..30 { if g_n == k && strs[s + zext(k, 10)] != 0 { g_n = k + 1; } }
+    if saved[a] != 1 && cn == 0 { cn = zext(place, 8) + 1; }
+    if same == 1 || place == SLOTS[3:0] - 1 {
+      if same == 0 {
+        if storing == 0 {
+          done();
+          return;
+        }
+        place = cn == 0 ? 0 : (cn - 1)[3:0];
+      }
+      kp = storing == 1 ? 0 : 64;
+      mode = storing == 1 ? KEEP : TAKE;
+    } else {
+      place = place + 1;
+    }
+  }
+
+  // Byte i of the saved game that is made now.
+  fn kept(i: u16) -> u8 {
+    if i < AT_VARS { return i == 0 ? 1 : i <= zext(g_n, 16) ? gb[(i - 1)[5:0]] : 0; }
+    if i < AT_FLAGS { return vars[(i - AT_VARS)[7:0]]; }
+    if i < AT_STRS { return zext(flags[(i - AT_FLAGS)[7:0]], 8); }
+    if i < AT_THINGS { return strs[(i - AT_STRS)[9:0]]; }
+    if i < AT_SCAN { return i_room[(i - AT_THINGS)[7:0]]; }
+    if i < AT_KEYS {
+      let s: u16 = scan[(i - AT_SCAN)[8:1]];
+      return i[0] == 0 ? s[7:0] : s[15:8];
+    }
+    if i < AT_REGS {
+      let k: u8 = (i - AT_KEYS)[7:0];
+      return k < 64 ? k_key[k[5:0]][7:0] : k < 128 ? k_key[k[5:0]][15:8] : k_ctl[k[5:0]];
+    }
+    if i < AT_OBJECTS {
+      match (i - AT_REGS)[5:0] {
+        0 => { return zext(program, 8); }
+        1 => { return zext(held_walk, 8); }
+        2 => { return horizon; }
+        3 => { return pri_base; }
+        4 => { return zext(block, 8); }
+        5 => { return bx1; }
+        6 => { return by1; }
+        7 => { return bx2; }
+        8 => { return by2; }
+        9 => { return zext(pic_top, 8); }
+        10 => { return zext(in_row, 8); }
+        11 => { return zext(st_row, 8); }
+        12 => { return zext(st_on, 8); }
+        13 => { return zext(in_on, 8); }
+        14 => { return cursor; }
+        15 => { return cat(a_fg, a_bg); }
+        16 => { return simple; }
+        17 => { return zext(menu_lock, 8); }
+        _ => { return 0; }
+      }
+    }
+    if i < AT_PICTURE {
+      let o: u16 = i - AT_OBJECTS;
+      let n: u8 = (o / 24)[7:0];
+      match (o % 24)[4:0] {
+        0 => { return o_fl[n][7:0]; }
+        1 => { return o_fl[n][15:8]; }
+        2 => { return o_x[n]; }
+        3 => { return o_y[n]; }
+        4 => { return o_px[n]; }
+        5 => { return o_py[n]; }
+        6 => { return o_view[n]; }
+        7 => { return o_loop[n]; }
+        8 => { return o_cel[n]; }
+        9 => { return o_pri[n]; }
+        10 => { return o_dir[n]; }
+        11 => { return o_step[n]; }
+        12 => { return o_st[n]; }
+        13 => { return o_stc[n]; }
+        14 => { return o_ct[n]; }
+        15 => { return o_ctc[n]; }
+        16 => { return cat(4'd0, o_cyc[n], o_mot[n]); }
+        17 => { return o_p1[n]; }
+        18 => { return o_p2[n]; }
+        19 => { return o_p3[n]; }
+        20 => { return o_p4[n]; }
+        21 => { return o_end[n]; }
+        22 => { return o_nc[n] == 0 ? 0 : 1; }
+        _ => { return 0; }
+      }
+    }
+    let p: u15 = (i - AT_PICTURE)[14:0];
+    return cat(pri[p], vis[p]);
+  }
+
+  proc keep_step() {
+    saved[place_at(place) + zext(kp, 19)] = kept(kp);
+    if kp == AT_END - 1 { mode = SCREEN; }
+    kp = kp + 1;
+  }
+
+  // The same bytes, back to where they were.
+  proc take_step() {
+    let b: u8 = saved[place_at(place) + zext(kp, 19)];
+    let i: u16 = kp;
+    if i < AT_FLAGS {
+      vars[(i - AT_VARS)[7:0]] = b;
+    } else if i < AT_STRS {
+      flags[(i - AT_FLAGS)[7:0]] = b[0];
+    } else if i < AT_THINGS {
+      strs[(i - AT_STRS)[9:0]] = b;
+    } else if i < AT_SCAN {
+      i_room[(i - AT_THINGS)[7:0]] = b;
+    } else if i < AT_KEYS {
+      let k: u8 = (i - AT_SCAN)[8:1];
+      scan[k] = i[0] == 0 ? cat(scan[k][15:8], b) : cat(b, scan[k][7:0]);
+    } else if i < AT_REGS {
+      let k: u8 = (i - AT_KEYS)[7:0];
+      if k < 64 {
+        k_key[k[5:0]] = cat(k_key[k[5:0]][15:8], b);
+      } else if k < 128 {
+        k_key[k[5:0]] = cat(b, k_key[k[5:0]][7:0]);
+      } else {
+        k_ctl[k[5:0]] = b;
+      }
+    } else if i < AT_OBJECTS {
+      match (i - AT_REGS)[5:0] {
+        0 => { program = b[0]; }
+        1 => { held_walk = b[0]; }
+        2 => { horizon = b; }
+        3 => { pri_base = b; }
+        4 => { block = b[0]; }
+        5 => { bx1 = b; }
+        6 => { by1 = b; }
+        7 => { bx2 = b; }
+        8 => { by2 = b; }
+        9 => { pic_top = b[4:0]; }
+        10 => { in_row = b[4:0]; }
+        11 => { st_row = b[4:0]; }
+        12 => { st_on = b[0]; }
+        13 => { in_on = b[0]; }
+        14 => { cursor = b; }
+        15 => { a_fg = b[7:4]; a_bg = b[3:0]; }
+        16 => { simple = b; }
+        17 => { menu_lock = b[0]; }
+        _ => {}
+      }
+    } else if i < AT_PICTURE {
+      let o: u16 = i - AT_OBJECTS;
+      let n: u8 = (o / 24)[7:0];
+      match (o % 24)[4:0] {
+        0 => { o_fl[n] = zext(b, 16); }
+        1 => { o_fl[n] = cat(b, o_fl[n][7:0]); }
+        2 => { o_x[n] = b; }
+        3 => { o_y[n] = b; }
+        4 => { o_px[n] = b; }
+        5 => { o_py[n] = b; }
+        6 => { o_view[n] = b; }
+        7 => { o_loop[n] = b; }
+        8 => { o_cel[n] = b; }
+        9 => { o_pri[n] = b; }
+        10 => { o_dir[n] = b; }
+        11 => { o_step[n] = b; }
+        12 => { o_st[n] = b; }
+        13 => { o_stc[n] = b; }
+        14 => { o_ct[n] = b; }
+        15 => { o_ctc[n] = b; }
+        16 => { o_mot[n] = b[1:0]; o_cyc[n] = b[3:2]; }
+        17 => { o_p1[n] = b; }
+        18 => { o_p2[n] = b; }
+        19 => { o_p3[n] = b; }
+        20 => { o_p4[n] = b; }
+        21 => { o_end[n] = b; }
+        22 => { o_nc[n] = b; }
+        _ => {}
+      }
+    } else {
+      let p: u15 = (i - AT_PICTURE)[14:0];
+      pri[p] = b[7:4];
+      vis[p] = b[3:0];
+    }
+    if kp == AT_END - 1 {
+      oi = 0;
+      mode = VIEWS;
+    }
+    kp = kp + 1;
+  }
+
+  // After a restored game's bytes: the cels of its objects are found again, everything is drawn, flag 12 says that a
+  // game was restored, and logic 0 runs from its start.
+  proc views_step() {
+    let n: u8 = oi[7:0];
+    if oi == 256 {
+      flags[12] = 1;
+      shown = 1;
+      stale = 1;
+      sp = 0;
+      in_n = 0;
+      depth = 0;
+      win = 0;
+      text = 0;
+      kh = kt;
+      old_score = vars[3];
+      old_sound = flags[9];
+      colours(a_fg, a_bg);
+      after(RUN);
+      after(SCREEN);
+      render();
+      return;
+    }
+    if o_nc[n] != 0 {
+      if sought(2, o_view[n]) == 0 {
+        find(2, o_view[n]);
+        return;
+      }
+      set_view(n, o_view[n]);
+    }
+    oi = oi + 1;
+  }
+
+  // ----- sound ----------------------------------------------------------------------------------------------------
+
+  // Each of the four voices of a sound is a list of notes: how many 60ths of a second (2 bytes; 0xFFFF ends the
+  // list), then the bytes for the sound generator, which are those of its own registers: bits 9..4 of the divisor,
+  // the register and bits 3..0, and the attenuation. The first voice is the only one that the IBM PC's speaker plays.
+  proc start_sound(n: u8, flag: u8) {
+    stop_sound();
+    s_flag = flag;
+    flags[flag] = 0;
+    if found(3, n) == 0 {
+      flags[flag] = 1;
+      return;
+    }
+    let a: u25 = r_at[cat(2'd3, n)];
+    for k: u3 in 0..4 {
+      v_at[k[1:0]] = a + zext(rd16(a + zext(k, 25) * 2), 25);
+      v_left[k[1:0]] = 0;
+      v_on[k[1:0]] = VOICES == 1 || k == 0;
+    }
+    playing = 1;
+  }
+
+  proc stop_sound() {
+    if playing == 1 {
+      playing = 0;
+      flags[s_flag] = 1;
+      for k: u3 in 0..4 { pq[pqt + zext(k, 5)] = cat(1'b1, k[1:0], 5'b11111); }
+      pqt = pqt + 4;
+    }
+  }
+
+  // One voice, k, in one of the first ticks of each frame.
+  proc voice_step(k: u2) {
+    if v_on[k] == 1 {
+      if v_left[k] != 0 {
+        v_left[k] = v_left[k] - 1;
+      }
+      if v_left[k] == 0 {
+        let a: u25 = v_at[k];
+        let len: u16 = rd16(a);
+        if len == 0xFFFF {
+          v_on[k] = 0;
+          pq[pqt] = cat(1'b1, k, 5'b11111);
+          pqt = pqt + 1;
+        } else {
+          let quiet: u8 = zext(rd(a + 4)[3:0], 8) + (VOICES == 1 && vars[23] < 15 ? 15 - vars[23] : 0);
+          v_left[k] = len;
+          v_at[k] = a + 5;
+          pq[pqt] = cat(1'b1, k, 1'b0, rd(a + 3)[3:0]);
+          pq[pqt + 1] = k == 3 ? cat(1'b1, k, 1'b0, rd(a + 3)[3:0]) : cat(2'b00, rd(a + 2)[5:0]);
+          pq[pqt + 2] = cat(1'b1, k, 1'b1, flags[9] == 0 || quiet > 15 || rd(a + 4)[3:0] == 15 ? 4'd15 : VOICES == 1 ? quiet[3:0] : 4'd0);
+          pqt = pqt + 3;
+        }
+      }
+    }
+    if k == 3 && (v_on[0] | v_on[1] | v_on[2] | v_on[3]) == 0 { stop_sound(); }
+  }
+
+  // ----- the keyboard ---------------------------------------------------------------------------------------------
+
+  proc press(k: u7) {
+    let shift: u1 = keys[41] | keys[53];
+    let ctrl: u1 = keys[28];
+    let alt: u1 = keys[55];
+    let code_: u8 = zext(k, 8) + 1;
+    if k >= 70 && k <= 80 && HEADINGS[k - 70] != 15 {
+      kq[kt] = cat(1'b1, 12'd0, HEADINGS[k - 70]);
+      kt = kt + 1;
+      return;
+    }
+    var c: u8 = k == 73 ? 0x2D : k == 77 ? 0x2B : k >= 57 ? 0 : shift == 1 ? SHIFTCHARS[k] : KEYCHARS[k];
+    if alt == 1 { c = 0; }
+    if ctrl == 1 && c >= 0x61 && c <= 0x7A { c = c & 0x1F; }
+    if c != 0 || alt == 1 || (k >= 58 && k <= 67) {
+      kq[kt] = cat(1'b0, code_, c);
+      kt = kt + 1;
+    }
+  }
+
+  // Looks at one key in each tick. A key held for half a second types again, 11 times a second, once the game has
+  // read what it typed; a direction key does not.
+  proc keyboard_step() {
+    let k: u7 = ki;
+    let now: u1 = (keys >> k)[0];
+    let before: u1 = (was >> k)[0];
+    if now != before {
+      was = was ^ (83'd1 << k);
+      if now == 1 {
+        if kt + 1 != kh { press(k); }
+        k_rep = k;
+        k_time = CLOCK / 2;
+      } else if held_walk == 1 && program == 0 && k >= 70 && k <= 80 && o_mot[0] == 0 {
+        o_dir[0] = 0;
+        vars[6] = 0;
+      }
+    }
+    ki = ki == 82 ? 0 : ki + 1;
+    if (keys >> k_rep)[0] == 1 && (k_rep < 70 || k_rep > 80) {
+      if k_time == 0 {
+        if kh == kt { press(k_rep); }
+        k_time = CLOCK / 11;
+      } else {
+        k_time = k_time - 1;
+      }
+    }
   }
 
   // ----- the machine ----------------------------------------------------------------------------------------------
 
-  proc boot() {
-    rnd = cat(entropy, entropy) | 1;
-    vars[20] = 0;    // the computer: an IBM PC
-    vars[22] = 1;    // the sound: the PC's speaker
-    vars[23] = 15;   // the volume
-    vars[24] = 41;   // the longest line of input
-    vars[26] = 3;    // the monitor: EGA
-    flags[11] = 1;   // logic 0 runs for the first time
+  // The start of a game: every variable, flag and string is 0, and logic 0 runs in room 0.
+  proc start_game() {
+    if wlen == 0 && missed == 0 {
+      missed = 1;
+      after(START);
+      ask(NO_WORD, 1);
+      return;
+    }
+    let sound: u1 = fresh == 1 ? 1 : flags[9];
+    for k: u9 in 0..256 {
+      let n: u8 = k[7:0];
+      vars[n] = 0;
+      flags[n] = 0;
+      ctl[n] = 0;
+      scan[n] = 0;
+      o_fl[n] = 0;
+      o_x[n] = 0;
+      o_y[n] = 0;
+      o_nc[n] = 0;
+      o_loop[n] = 0;
+      o_cel[n] = 0;
+      o_dir[n] = 0;
+    }
+    for k: u10 in 0..960 { strs[k] = 0; }
+    if fresh == 1 {
+      rnd = entropy;
+      mh = 0;
+      mi = 0;
+      menu_done = 0;
+      simple = 255;
+      for k: u7 in 0..64 { k_key[k[5:0]] = 0; }
+    }
+    vars[20] = 0;                       // the computer: an IBM PC
+    vars[22] = VOICES == 1 ? 3 : 1;     // the sound: three voices, or the PC's speaker
+    vars[23] = 15;                      // the volume
+    vars[24] = 41;                      // the longest line of input
+    vars[26] = 3;                       // the monitor: EGA
+    flags[9] = sound;
+    flags[11] = fresh;                  // logic 0 runs for the first time
+    flags[6] = ~fresh;                  // the game was started again
+    fresh = 0;
     booted = 1;
-    new_room(0);
+    st_on = 0;
+    in_on = 0;
+    in_n = 0;
+    w_n = 0;
+    text = 0;
+    shown = 0;
+    win = 0;
+    stale = 1;
+    pri_base = 48;
+    held_walk = 0;
+    menu_lock = 0;
+    colours(15, 0);
+    sp = 0;
+    rect(0, 0, 320, 200, 0);
+    room = 0;
+    oi = 0;
+    after(ROOM);
+    mode = RECTS;
+  }
+
+  proc restart() {
+    stop_sound();
+    fresh = 0;
+    sp = 0;
+    oi = 0;
+    mode = THINGS;
   }
 
   proc clock() {
-    if second == CLOCK - 1 {
-      second = 0;
-      if vars[11] == 59 {
-        vars[11] = 0;
-        if vars[12] == 59 {
-          vars[12] = 0;
-          if vars[13] == 23 {
-            vars[13] = 0;
-            vars[14] = vars[14] + 1;
-          } else {
-            vars[13] = vars[13] + 1;
-          }
-        } else {
-          vars[12] = vars[12] + 1;
-        }
-      } else {
-        vars[11] = vars[11] + 1;
-      }
-    } else {
+    if second != CLOCK - 1 {
       second = second + 1;
+      return;
+    }
+    second = 0;
+    vars[11] = vars[11] + 1;
+    if vars[11] >= 60 {
+      vars[11] = 0;
+      vars[12] = vars[12] + 1;
+      if vars[12] >= 60 {
+        vars[12] = 0;
+        vars[13] = vars[13] + 1;
+        if vars[13] >= 24 {
+          vars[13] = 0;
+          vars[14] = vars[14] + 1;
+        }
+      }
     }
   }
 
   tick {
-    if booted == 0 {
-      boot();
-    } else if mode == WAIT {
-      if since >= zext(vars[10], 32) * TWENTIETH {
-        start_cycle();
+    if pqh != pqt { pqh = pqh + 1; }
+    if booted == 1 { clock(); }
+    if playing == 1 && slot < 4 { voice_step(slot[1:0]); }
+    keyboard_step();
+    match mode {
+      WAIT => {
+        // Also with a delay of 0, a cycle takes at least one frame.
+        if since >= zext(vars[10], 32) * TWENTIETH && since >= FRAME_TICKS { start_cycle(); }
       }
-    } else if mode == LOGIC {
-      logic_step();
-    } else if mode == COND {
-      cond_step();
-    } else if mode == PIC {
-      pic_step();
-    } else if mode == CLEAR {
-      clear_row();
-    } else if mode == SHOW {
-      show_row();
-    }
-    if booted == 1 {
-      clock();
+      LOGIC => { logic_step(); }
+      COND => { cond_step(); }
+      CLEAR => { clear_row(); }
+      PIC => { pic_step(); }
+      SHOW => { show_row(); }
+      PART => { read_partition(); }
+      DIRENT => { read_entry(); }
+      CHAIN => { check_chain(); }
+      OPEN => { open_game(); }
+      SCAN => { scan_step(); }
+      THINGS => { read_thing(); }
+      START => { start_game(); }
+      RESOLVE => { resolve(); }
+      UNNIB => { unnib_step(); }
+      LZW => { lzw_step(); }
+      KEYS => { keys_step(); }
+      MOTION => { motion_step(); }
+      AFTER => { after_logic(); }
+      CELS => { cels_step(); }
+      MOVE => { move_step(); }
+      ROOM => { room_step(); }
+      FORGET => { forget_step(); }
+      RUN => { run_logic_0(); }
+      FIND => { find_step(); }
+      DRAWN => { drawn_step(); }
+      ERASED => { erased_step(); }
+      REDRAW => { stale = 1; render(); }
+      BASE => { base_row(); }
+      COPY => { copy_row(); }
+      SORT => { sort_step(); }
+      CEL => { cel_step(); }
+      BLIT => { blit_row(); }
+      BLITS => { blits_step(); }
+      MARGIN => { margin_step(); }
+      TOPIC => { topic_step(); }
+      UNTOPIC => { untopic_step(); }
+      RECTS => { rects_step(); }
+      SAYING => { saying_step(); }
+      FMT => { fmt_step(); }
+      FMTEND => { measure_step(); }
+      PUTS => { puts_step(); }
+      FRAMED => { framed_step(); }
+      HOLD => { hold_step(); }
+      CLOSE => { close_step(); }
+      ANSWER => { answer_step(); }
+      STATUS => { status_step(); }
+      STATLINE => { status_sound(); }
+      LINE => { input_step(); }
+      SCREEN => { screen_step(); }
+      SHAKE => { shake_step(); }
+      PRIKEY => { if kh != kt { kh = kh + 1; pri_shown = 0; row = 0; done(); } }
+      PARSE => { parse_step(); }
+      LOOKUP => { lookup_step(); }
+      EDIT => { edit_step(); }
+      EDITED => { edited_step(); }
+      MENU => { menu_step(); }
+      MENUBOX => { menu_box_step(); }
+      MENUKEY => { menu_key_step(); }
+      CARRY => { carry_step(); }
+      CARRYEND => { carry_end(); }
+      CARRYFOOT => { carry_foot(); }
+      CARRYKEY => { carry_key_step(); }
+      SAVES => { places_step(); }
+      PLACEKEY => { place_key_step(); }
+      NAMED => { named_step(); }
+      KEEP => { keep_step(); }
+      TAKE => { take_step(); }
+      VIEWS => { views_step(); }
+      _ => {}
     }
     since = since + 1;
     slot = slot == FRAME_TICKS[14:0] - 1 ? 0 : slot + 1;
   }
 }
 
-// An AGI game of version 2, from the files the person supplies.
-component agi_v2 {
+// An AGI game, from the folder that the person supplies. The sound generator is the one of the IBM PCjr and the Tandy
+// 1000, whose clock (3579545 Hz) is this root's tick; the interpreter takes every third tick. VOICES 0: the sound of
+// the IBM PC's speaker, the first voice alone at one volume.
+component agi_game(VOICES: u1 = 1) {
   in entropy: u16;
-  inst a: agi;
+  in keys: u83;
+  inst a: agi(VOICES = VOICES) clock third;
+  inst psg: sn76489;
+  wire third: u1;
+  reg phase: u2;
 
-  host clock main(ticks = 1200000);
+  host clock main(ticks = 3579545);
   // On the PC, the interpreter's 320 x 200 screen was shown 1 wide for every 1.2 tall (5:6), filling a 4:3 picture:
   // the pixel aspect ratio of 320 x 200 that the Wikipedia articles "Color Graphics Adapter" and "Enhanced Graphics
   // Adapter" give.
-  host video screen(memory = a.fb, width = 320, height = 200, frame = a.frame, pixel_shape = [5, 6]);
-  host media logdir(memory = a.logdir);
-  host media picdir(memory = a.picdir);
-  host media viewdir(memory = a.viewdir);
-  host media snddir(memory = a.snddir);
-  host media vol0(memory = a.vol0);
-  host media vol1(memory = a.vol1);
-  host media vol2(memory = a.vol2);
-  host media vol3(memory = a.vol3, optional = 1);
+  host video screen(memory = a.fb, width = 320, height = 200, frame = shown, pixel_shape = [5, 6]);
+  host audio sound(samples = 3579545, seconds = 16, strobe = psg.strobe, channels = [psg.level]);
+  host media disk(memory = a.disk);
+  host save saved(memory = a.saved);
+  host keyboard typing(input = keys, chars = agi.KEYCHARS);
+  host keyboard shifted(input = keys, chars = agi.SHIFTCHARS, held = [41, 53]);
+  host places keyboard83(input = keys, usages = agi.PLACES);
+  host places enhanced(input = keys, usages = agi.ENHANCED);
+  host pad arrows(input = keys, up = 71, left = 74, right = 76, down = 79);
+  wire shown: u1;
 
   comb {
+    third = phase == 0;
+    shown = third & a.frame;
     a.entropy = entropy;
+    a.keys = keys;
+    psg.clock = 1;
+    psg.wr = third & a.psg_wr;
+    psg.din = a.psg_din;
   }
+
+  tick { phase = phase == 2 ? 0 : phase + 1; }
 }

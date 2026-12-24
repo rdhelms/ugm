@@ -828,7 +828,18 @@ function videoBios(vga: boolean, cirrus = false): Uint8Array {
   a.jmp('paldone');
   a.label('pal3');
   a.cmp('ah', 0x03).j('jne', 'paldone');
-  a.mov('al', 0x10).out('dx', 'al').mov('al', 'bl').and('al', 1).shl('al').shl('al').shl('al').out('dx', 'al');
+  // Register 10h (mode control) keeps all but its bit 3. The VGA's is read back at 3C1h; the EGA's cannot be read, and
+  // in the modes this BIOS sets, all of it but bit 3 is bit 0, which is 1 in the graphics modes.
+  a.shl('bl').shl('bl').shl('bl').and('bl', 8);
+  a.mov('al', 0x10).out('dx', 'al');
+  if (vga) {
+    a.inc('dx').in('al', 'dx').and('al', 0xF7).or('al', 'bl').dec('dx');
+  } else {
+    a.push('ds').xor('ax', 'ax').mov('ds', 'ax').mov('ah', mem('', 0x449)).pop('ds');
+    a.mov('al', 'bl').cmp('ah', 4).j('jb', 'pal3out').or('al', 1);
+    a.label('pal3out');
+  }
+  a.out('dx', 'al');
   a.label('paldone');
   a.mov('al', 0x20).out('dx', 'al');
   a.pop('si').pop('dx').pop('cx').pop('bx').pop('ax');
