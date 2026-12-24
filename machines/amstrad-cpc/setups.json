@@ -1,0 +1,114 @@
+{
+  "machine": "amstrad-cpc",
+  "made": {
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own start-up ROM that draws bars in three of the computer's modes and plays a tone, with no ROMs of the computer's own, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/amstrad-cpc-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A disk",
+      "about": "The computer with the disk image (.dsk) that you give in its drive, started by its own ROMs, of which you give copies of your own computer's: they belong to Amstrad and Locomotive Software. Type CAT to see the disk's files, and RUN\" and a file's name to run it.",
+      "roots": [
+        "amstrad_cpc"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "CPC 6128 (128 KB)",
+              2
+            ],
+            [
+              "CPC 664 (64 KB)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "firmware": {
+          "given": "the computer's ROM of 32 KB, with the firmware and BASIC",
+          "same_for_every_game": true
+        },
+        "disk_rom": {
+          "given": "the disk drive's ROM of 16 KB (AMSDOS)",
+          "same_for_every_game": true
+        },
+        "disk": {
+          "given": "the disk image (.dsk)",
+          "known_by": [
+            {
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "4d56202d20435043",
+                  "455854454e444544"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "BASIC",
+      "about": "The computer at BASIC's Ready prompt, started by its own ROM, of which you give a copy of your own computer's: it belongs to Amstrad and Locomotive Software.",
+      "roots": [
+        "amstrad_cpc"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "CPC 6128 (128 KB)",
+              2
+            ],
+            [
+              "CPC 664 (64 KB)",
+              1
+            ],
+            [
+              "CPC 464 (64 KB)",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "firmware": {
+          "given": "the computer's ROM of 32 KB, with the firmware and BASIC",
+          "same_for_every_game": true
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own start-up ROM draws bars of 16 colours, of 4 and of 2, in three of the computer's modes, and plays a tone, with no ROMs of the computer's own.",
+      "roots": [
+        "amstrad_cpc"
+      ],
+      "parameters": {
+        "MODEL": {
+          "label": "Computer",
+          "choices": [
+            [
+              "CPC 6128 (128 KB)",
+              2
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "firmware": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

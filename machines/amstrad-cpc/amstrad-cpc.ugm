@@ -1,0 +1,427 @@
+// The Amstrad CPC computers: the CPC 464 (root amstrad_cpc with MODEL = 0), the CPC 664 (MODEL = 1) and the CPC 6128
+// (MODEL = 2): a Z80 (machines/z80) at 4 MHz, Amstrad's gate array (gate_array), a 6845 (machines/mc6845), an 8255
+// (machines/i8255) and an AY-3-8912 sound generator (machines/ay38910) at 1 MHz.
+//
+// Sources: Amstrad's "CPC464/664/6128 Firmware" guide (SOFT968; the keyboard, the joysticks) and the CPC 6128's service
+// manual (which address lines select which chip). What they leave open is derived from cpc.h and am40010.h of
+// floooh/chips (zlib); see about.json derivedFrom. Evidence: claims.json.
+//
+// One tick is one T-state: 4 000 000 a second.
+//
+// - Memory: the lower ROM (the firmware's) shows at 0x0000-0x3FFF and an upper one at 0xC000-0xFFFF while the gate array
+//   enables them; a write goes to the RAM beneath. The last byte put out with A13 = 0 numbers the upper ROM: 7 is that of
+//   the disks (AMSDOS) where there is a drive, any other BASIC. The CPC 6128 has a second 64 KiB of RAM, whose 16 KiB
+//   pages 4 to 7 the gate array's port (as its PAL reads it: data bits 7..6 = 11, bits 2..0 the arrangement) puts in
+//   the place of others (RAM_PAGES). The picture always shows pages 0 to 3.
+// - Ports, each chosen by a 0 in one address line, so that one access can reach several chips: A15 = 0 with A14 = 1 the
+//   gate array, which takes the data bus in an input too; A14 = 0 the 6845, A8 its RS and A9 = 1 a read; A13 = 0 the
+//   number of the upper ROM; A11 = 0 the 8255, A9 and A8 its address.
+// - The 8255: port A is the sound generator's data bus; port B reads the 6845's `vsync` (bit 0), Amstrad's number 7 (bits
+//   3..1), 1 for 50 Hz (bit 4), 1 as nothing is attached to the expansion port (bit 5) and the printer port (bit 6), and
+//   the cassette's signal (bit 7); port C numbers the row of the keyboard (bits 3..0), runs the cassette's motor (bit 4), is
+//   its signal to record (bit 5), and drives BC1 (bit 6) and BDIR (bit 7) of the sound generator: 01 reads, 10 writes
+//   and 11 chooses a register.
+// - Keyboard: 10 rows of 8 keys (CPC_KEYMAP), read through the sound generator's port A, 0 meaning held. Row 9 is
+//   joystick 1 beside DEL; joystick 2 holds keys of row 6.
+// - Sound: the generator's channel A on the left, C on the right, and B on both at half its loudness.
+//
+// The processor's outputs reach the chips at their second T-state, before the T-states in which the gate array makes it
+// wait, as in cpc.h.
+
+component amstrad_cpc(MODEL: u2 = 2) {
+  in keys: u80;       // 1: held. Bit 8 * row + bit (CPC_KEYMAP)
+  in joy1: u6;        // 1: held. Bits 0..5 up, down, left, right, fire 2, fire 1
+  in joy2: u6;
+
+  // The page of RAM at each quarter of the address space, in each arrangement.
+  const RAM_PAGES: u3[32] = [0, 1, 2, 3,  0, 1, 2, 7,  4, 5, 6, 7,  0, 3, 2, 7,  0, 4, 2, 3,  0, 5, 2, 3,  0, 6, 2, 3,  0, 7, 2, 3];
+
+  inst cpu: z80;
+  inst ga: gate_array;
+  inst crtc: mc6845;
+  inst ppi: i8255;
+  inst psg: ay38910;
+  inst fdc: upd765a(UNIT = 8000);
+  inst drive: disk_drive;
+  mem firmware: u8[32768];  // the lower ROM, then BASIC
+  mem disk_rom: u8[16384];  // AMSDOS
+  mem ram: u8[131072];      // page n at 16384 * n
+
+  reg motor: u1;            // the disk drive's
+  reg upper: u8;            // the number of the upper ROM
+  reg pages: u3;            // the arrangement of the RAM
+  reg psg_last: u10;        // port A and the control lines of the sound generator, a tick ago
+
+  wire page: u3;
+  wire is_rom: u1;
+  wire output: u1;          // 1: an output's port and data reach the chips
+  wire input: u1;           // 1: the processor reads a port
+
+  host clock main(ticks = 4000000);
+  host video screen(memory = ga.picture, width = 768, height = 272, frame = ga.frame, pixel_shape = [6, 13]);
+  host audio sound(samples = 4000000, seconds = 32, strobe = psg.strobe, channels = [left, right]);
+  host media firmware(memory = firmware);
+  host media disk_rom(memory = disk_rom, optional = 1);
+  host media disk(memory = drive.disk, length = drive.size, optional = 1, removable = 1);
+  host keyboard typing(input = keys, chars = CPC_KEYMAP);
+  host keyboard shifted(input = keys, chars = CPC_SHIFTED, held = [21]);
+  host places keyboard(input = keys, usages = CPC_PLACES);
+  host pad joystick1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [5, 4], labels = ["Fire 1", "Fire 2"]);
+  host pad joystick2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [5, 4], labels = ["Fire 1", "Fire 2"]);
+
+  wire left: u16;
+  wire right: u16;
+
+  comb {
+    let a: u16 = cpu.addr;
+    output = cpu.cycle_kind == z80.OUT && cpu.cycle_tstate == 1;
+    input = cpu.iorq == 1 && cpu.m1 == 0 && cpu.rd == 1;
+    let access: u1 = output | input;
+
+    // Memory.
+    page = RAM_PAGES[cat(MODEL == 2 ? pages : 3'd0, a[15:14])];
+    is_rom = (a[15:14] == 0 && ga.lower_off == 0) || (a[15:14] == 3 && ga.upper_off == 0);
+    let rom: u8 = a[15] == 0 ? firmware[cat(1'b0, a[13:0])]
+      : MODEL != 0 && upper == 7 ? disk_rom[a[13:0]] : firmware[cat(1'b1, a[13:0])];
+
+    // The 6845.
+    crtc.clock = ga.character;
+    crtc.rs = a[8];
+    crtc.wr = access == 1 && a[14] == 0 && a[9] == 0;
+    crtc.rd = input == 1 && a[14] == 0 && a[9] == 1;
+    crtc.din = output == 1 ? cpu.cycle_data : 8'hFF;
+    crtc.light_pen = 0;
+
+    // The 8255, the sound generator and the keyboard.
+    ppi.a = a[9:8];
+    ppi.rd = input == 1 && a[11] == 0;
+    ppi.wr = output == 1 && a[11] == 0;
+    ppi.din = cpu.cycle_data;
+    ppi.pb_in = cat(7'b0111111, crtc.vsync);
+    ppi.pc_in = 0xFF;
+    let control: u2 = ppi.pc[7:6];
+    let bus: u8 = ppi.pa_oe == 1 ? ppi.pa : 8'hFF;
+    let changed: u1 = cat(control, bus) != psg_last;
+    psg.clock = ga.character;
+    psg.latch = control == 3 && changed == 1;
+    psg.wr = control == 2 && changed == 1;
+    psg.din = bus;
+    ppi.pa_in = control == 1 ? psg.dout : 8'hFF;
+    let row: u4 = ppi.pc[3:0];
+    let stick: u80 = (zext(joy1, 80) << 72) | (zext(joy2, 80) << 48);
+    let held: u80 = keys | stick;
+    psg.pa_in = row < 10 ? ~(held >> cat(row, 3'b000))[7:0] : 8'hFF;
+    psg.pb_in = 0xFF;
+    left = psg.out_a + (psg.out_b >> 1);
+    right = psg.out_c + (psg.out_b >> 1);
+
+    // The disk drive.
+    let to_fdc: u1 = MODEL != 0 && a[10] == 0 && a[8:7] == 2;
+    fdc.reset = 0;
+    fdc.a = a[0];
+    fdc.rd = input == 1 && to_fdc == 1;
+    fdc.wr = output == 1 && to_fdc == 1;
+    fdc.din = cpu.cycle_data;
+    fdc.dack = 0;
+    fdc.tc = 0;
+    fdc.ready = zext(drive.ready, 4);
+    fdc.track0 = zext(drive.track0, 4);
+    fdc.protected = 0;
+    fdc.one_side = 0xF;
+    fdc.index = drive.index;
+    fdc.cell = drive.cell;
+    fdc.byte = drive.byte;
+    fdc.mark = drive.mark;
+    fdc.bad = drive.bad;
+    drive.motor = motor;
+    drive.side = fdc.side;
+    drive.step = fdc.step[0];
+    drive.inward = fdc.inward;
+    drive.write = fdc.write == 1 && fdc.unit == 0;
+    drive.wbyte = fdc.wbyte;
+    drive.wmark = fdc.wmark;
+
+    // The gate array.
+    let io: u8 = (fdc.rd == 1 ? fdc.dout : 8'hFF) & (ppi.rd == 1 ? ppi.dout : 8'hFF) & (crtc.rd == 1 ? crtc.dout : 8'hFF);
+    ga.wr = access == 1 && a[15:14] == 1;
+    ga.din = output == 1 ? cpu.cycle_data : io;
+    ga.hsync = crtc.hsync;
+    ga.vsync = crtc.vsync;
+    ga.de = crtc.de;
+    ga.ma = crtc.ma;
+    ga.ra = crtc.ra;
+    ga.acknowledge = cpu.iorq == 1 && cpu.m1 == 1;
+    ga.fetched = ram[cat(1'b0, ga.fetch)];
+
+    // The processor waits for the gate array in the second T-state of a memory cycle, the third of an input or output and
+    // the fourth of an interrupt acknowledge.
+    let k: u3 = cpu.cycle_kind;
+    let t: u3 = cpu.cycle_tstate;
+    let asks: u1 = cpu.cycle_ends == 0 && (((k == z80.FETCH || k == z80.READ || k == z80.WRITE) && t == 1)
+      || ((k == z80.IN || k == z80.OUT) && t == 2) || (k == z80.IACK && t == 3));
+    cpu.clock_enable = !(asks & ga.wait);
+    cpu.reset = 0;
+    cpu.int = ga.int;
+    cpu.nmi = 0;
+    cpu.din = cpu.iorq == 1 ? io : is_rom == 1 ? rom : ram[cat(page, a[13:0])];
+  }
+
+  tick {
+    psg_last = cat(ppi.pc[7:6], ppi.pa_oe == 1 ? ppi.pa : 8'hFF);
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      ram[cat(page, cpu.addr[13:0])] = cpu.data;
+    }
+    if output == 1 && cpu.addr[10] == 0 && cpu.addr[8:7] == 0 {
+      motor = cpu.cycle_data[0];
+    }
+    if output == 1 && cpu.addr[13] == 0 {
+      upper = cpu.cycle_data;
+    }
+    if output == 1 && cpu.addr[15] == 0 && cpu.cycle_data[7:6] == 3 {
+      pages = cpu.cycle_data[2:0];
+    }
+  }
+}
+
+// Amstrad's 40010 gate array: it divides the 16 MHz clock for the other chips and makes the processor wait for its turn at
+// the RAM, makes the colours from the bytes that the 6845 addresses, and the picture's sync and the processor's interrupts
+// from the 6845's sync pulses. With it is the monitor, whose beam the sync moves.
+//
+// Derived from am40010.h of floooh/chips (zlib), whose behaviour this description follows but for one thing: there an
+// interrupt acknowledge starts the four T-states of a character anew.
+//
+// - Clock: a tick is a quarter of a character (1 us), counted by `quarter`. `wait` is 0 in one of the four, so that every
+//   machine cycle of the processor that asks falls in the same place of a character. `character` is 1 in the tick that
+//   ends a character of the 6845.
+// - Register (`wr`, `din`): bits 7..6 = 00: bits 4..0 choose the colour to set (0 to 15, 16 and above the border); 01: its
+//   hardware colour (bits 4..0, RGB); 10: bits 1..0 the mode, from the next line on; bit 2 = 1 `lower_off` and bit 3 = 1
+//   `upper_off`, that the ROMs do not show; bit 4 = 1 clears the count of lines and the interrupt.
+// - Picture: the byte pair at `fetch`, from the 6845's address and scan line: MA13..MA12, RA2..RA0, MA9..MA0 and which of
+//   the two. A byte is 2 pixels of 16 colours (mode 0), 4 of 4 (mode 1), 8 of 2 (mode 2) or 2 of 4 (mode 3).
+// - Interrupt: the falls of `hsync` count to 52, which asks for an interrupt and counts anew. The second after a rise of
+//   `vsync` ends the count too, and asks when it was 32 or more. An acknowledge ends the request and clears bit 5 of the
+//   count.
+// - Sync: `hsync` moves the beam from its third character on, for four at most; `vsync` for four lines.
+// - Monitor: the beam goes right by a character each 1 us. It starts a line 7 characters after the sync rises, or after
+//   64 without one, and the picture anew 3 lines after a sync of more than 64, or after 312 lines. `picture` is 48
+//   characters of 272 lines, at 16 pixels a character (0xRRGGBB).
+//
+// Not described: where in a character the change of a colour or a mode shows (here it shows from the character's start);
+// the rate at which a real monitor catches the sync.
+component gate_array {
+  in wr: u1;
+  in din: u8;
+  in hsync: u1;
+  in vsync: u1;
+  in de: u1;
+  in ma: u14;
+  in ra: u5;
+  in acknowledge: u1;  // 1: the processor acknowledges an interrupt
+  in fetched: u8;      // the byte of the RAM at fetch
+  out fetch: u16;
+  out wait: u1;
+  out character: u1;
+  out int: u1;
+  out lower_off: u1;
+  out upper_off: u1;
+  out frame: u1;       // 1 in one tick of each picture, after its last line
+
+  // The colour of each hardware colour, as measured on a CPC (am40010.h's table).
+  const RGB: u24[32] = [
+    0x6E7D6B, 0x6E7D6D, 0x00F36B, 0xF3F36D, 0x00026B, 0xF00268, 0x007868, 0xF37D6B,
+    0xF30268, 0xF3F36B, 0xF3F30D, 0xFFF3F9, 0xF30506, 0xF302F4, 0xF37D0D, 0xFA80F9,
+    0x000268, 0x02F36B, 0x02F001, 0x0FF3F2, 0x000201, 0x0C02F4, 0x027801, 0x0C7BF4,
+    0x690268, 0x71F36B, 0x71F504, 0x71F3F4, 0x6C0201, 0x6C02F2, 0x6E7B01, 0x6E7BF6,
+  ];
+
+  mem picture: u24[208896]; // 768 x 272
+  mem ink: u5[17];          // the hardware colours; 16 the border's
+  reg chosen: u5;
+  reg config: u4;           // the mode's bits, lower_off, upper_off
+  reg mode: u2;             // the mode shown
+
+  reg quarter: u2;
+  reg hsync_last: u1;
+  reg vsync_last: u1;
+  reg lines: u6;            // the falls of hsync since the last interrupt
+  reg after_vsync: u3;      // those since vsync rose, or 4 if more
+  reg asked: u1;            // an interrupt is asked for
+  reg sync_for: u4;         // the characters of this hsync
+  reg sync: u1;
+  reg first: u8;            // the first byte of the pair
+
+  // The beam.
+  reg x: u6;                // the character of the line
+  reg y: u9;                // the line
+  reg sync_last: u1;
+  reg sync_length: u7;
+  reg to_line: u3;          // the characters until a line starts
+  reg to_top: u2;           // the lines until the picture starts anew
+  reg drawn: u1;            // lines have been drawn since frame was last 1
+
+  wire falls: u1;
+  wire ends: u1;            // the second fall after vsync's rise
+  wire asks: u1;
+
+  comb {
+    wait = quarter != 0;
+    character = quarter == 2;
+    fetch = cat(ma[13:12], ra[2:0], ma[9:0], quarter != 3);
+    lower_off = config[2];
+    upper_off = config[3];
+    falls = quarter == 3 && hsync == 0 && hsync_last == 1;
+    let since: u3 = vsync == 1 && vsync_last == 0 ? 3'd0 : after_vsync;
+    ends = falls == 1 && since == 1;
+    asks = (ends == 1 && lines >= 31) || (falls == 1 && ends == 0 && lines == 51);
+    int = asked | asks;
+    frame = quarter == 0 && drawn == 1 && (y < 32 || y >= 304);
+  }
+
+  // The number of the colour of pixel n (0 to 7) of byte b.
+  fn pixel(b: u8, n: u3) -> u4 {
+    let four: u8 = b << n[2:1];
+    let two: u8 = b << n[2];
+    match mode {
+      0 => { return cat(two[1], two[5], two[3], two[7]); }
+      1 => { return cat(2'b00, four[3], four[7]); }
+      2 => { return cat(3'b000, (b << n)[7]); }
+      _ => { return cat(2'b00, two[3], two[7]); }
+    }
+  }
+
+  tick {
+    if quarter == 3 {
+      // The 6845 is at a new character.
+      if vsync == 1 && vsync_last == 0 {
+        after_vsync = 0;
+      }
+      if falls == 1 {
+        if after_vsync != 4 {
+          after_vsync = after_vsync + 1;
+        }
+        lines = ends == 1 || lines == 51 ? 0 : lines + 1;
+        if asks == 1 {
+          asked = 1;
+        }
+      }
+      if sync_for == 7 {
+        mode = config[1:0];
+      }
+      sync_for = hsync == 0 ? 0 : sync_for < 8 ? sync_for + 1 : sync_for;
+      sync = (sync_for > 2 && sync_for < 7) || after_vsync < 4;
+      hsync_last = hsync;
+      vsync_last = vsync;
+      first = fetched;
+
+      // The beam.
+      var line: u1 = 0;
+      if sync == 1 && sync_length != 127 {
+        sync_length = sync_length + 1;
+      }
+      if sync == 1 && sync_last == 0 {
+        to_line = 7;
+        sync_length = 0;
+      }
+      sync_last = sync;
+      if sync_length == 64 {
+        to_top = 3;
+      }
+      line = x == 63;
+      x = x + 1;
+      if to_line != 0 {
+        to_line = to_line - 1;
+        if to_line == 0 {
+          line = 1;
+        }
+      }
+      if line == 1 {
+        x = 0;
+        y = y + 1;
+        var top: u1 = y == 312;
+        if to_top != 0 {
+          to_top = to_top - 1;
+          if to_top == 0 {
+            top = 1;
+          }
+        }
+        if top == 1 {
+          y = 0;
+        }
+      }
+    }
+
+    if wr == 1 {
+      match din[7:6] {
+        0 => { chosen = din[4:0]; }
+        1 => { ink[chosen[4] == 1 ? 5'd16 : chosen] = din[4:0]; }
+        2 => {
+          config = din[3:0];
+          if din[4] == 1 {
+            lines = 0;
+            asked = 0;
+          }
+        }
+        _ => {}
+      }
+    }
+    if acknowledge == 1 && asked == 1 {
+      lines[5] = 0;
+      asked = 0;
+    }
+
+    if frame == 1 {
+      drawn = 0;
+    }
+    if quarter == 2 && x >= 6 && x < 54 && y >= 32 && y < 304 {
+      drawn = 1;
+      let at: u18 = zext(y - 32, 18) * 768 + zext(x - 6, 18) * 16;
+      let blank: u24 = sync == 1 ? 24'd0 : RGB[ink[16]];
+      for n: u5 in 0..16 {
+        picture[at + zext(n, 18)] = de == 1 ? RGB[ink[zext(pixel(n[3] == 0 ? first : fetched, n[2:0]), 5)]] : blank;
+      }
+    }
+    quarter = quarter + 1;
+  }
+}
+
+// The character of each key, row by row. Row 0: the cursor keys up, right and down, F9, F6, F3, the small ENTER, F.; row 1:
+// cursor left, COPY, F7, F8, F5, F1, F2, F0; row 2: CLR, [, RETURN, ], F4, SHIFT, \, CTRL; row 9: the joystick and DEL.
+const CPC_KEYMAP: u8[80] = [
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, "[", 13, "]", 0, 0, 92, 0,
+  "^-@p;:/.",
+  "09oilkm,",
+  "87uyhjn ",
+  "65rtgfbv",
+  "43ewsdcx",
+  "12", 27, "q", 9, "a", 0, "z",
+  0, 0, 0, 0, 0, 0, 0, 8,
+];
+// The characters that those keys type with SHIFT, where they are others than capitals.
+const CPC_SHIFTED: u8[80] = [
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+  0, "{", 0, "}", 0, 0, "`", 0,
+  0xA3, "=|", 0, "+*?>",
+  "_)", 0, 0, 0, 0, 0, "<",
+  "('", 0, 0, 0, 0, 0, 0,
+  "&%", 0, 0, 0, 0, 0, 0,
+  "$#", 0, 0, 0, 0, 0, 0,
+  "!", 34, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+];
+// The place of each key on a PC keyboard, as USB HID usages: the CPC's keys where a PC keyboard has keys of the same place
+// or use (COPY at the left Alt, CLR at Delete, the F keys at the numeric keypad).
+const CPC_PLACES: u8[80] = [
+  0x52, 0x4F, 0x51, 0x61, 0x5E, 0x5B, 0x58, 0x63,
+  0x50, 0xE2, 0x5F, 0x60, 0x5D, 0x59, 0x5A, 0x62,
+  0x4C, 0x30, 0x28, 0x31, 0x5C, 0xE1, 0x35, 0xE0,
+  0x2E, 0x2D, 0x2F, 0x13, 0x34, 0x33, 0x38, 0x37,
+  0x27, 0x26, 0x12, 0x0C, 0x0F, 0x0E, 0x10, 0x36,
+  0x25, 0x24, 0x18, 0x1C, 0x0B, 0x0D, 0x11, 0x2C,
+  0x23, 0x22, 0x15, 0x17, 0x0A, 0x09, 0x05, 0x19,
+  0x21, 0x20, 0x08, 0x1A, 0x16, 0x07, 0x06, 0x1B,
+  0x1E, 0x1F, 0x29, 0x14, 0x2B, 0x04, 0x39, 0x1D,
+  0, 0, 0, 0, 0, 0, 0, 0x2A,
+];

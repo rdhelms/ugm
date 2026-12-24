@@ -1,0 +1,49 @@
+{
+  "machine": "amstrad-cpc",
+  "name": "Amstrad CPC",
+  "summary": "Amstrad's home computers of 1984 and 1985, with a picture of up to 16 of 27 colours and three voices in stereo. UGM describes the CPC 464, the CPC 664 and the CPC 6128, the last two with their disk drive. The computer's own ROMs start it; they belong to Amstrad and Locomotive Software, and you give a copy of your own computer's. The cassette, a second drive and the printer are not described yet.",
+  "parts": {
+    "amstrad_cpc": {
+      "name": "Amstrad CPC",
+      "about": "The processor, the gate array, the 6845, the 8255, the sound generator, the disk controller, the ROMs and the RAM on one board, with the disk drive, the keyboard and two joysticks attached.",
+      "members": {
+        "cpu": "Processor",
+        "ga": "Gate array",
+        "crtc": "6845",
+        "ppi": "8255",
+        "psg": "Sound generator (AY-3-8912)",
+        "fdc": "Disk controller",
+        "drive": "Disk drive",
+        "firmware": "Firmware and BASIC",
+        "disk_rom": "Disk ROM (AMSDOS)",
+        "ram": "RAM"
+      }
+    },
+    "gate_array": {
+      "name": "Gate array",
+      "about": "Makes the picture from the bytes that the 6845 points at, in one of four modes, shows and hides the ROMs, asks for an interrupt every 52 lines, and lets the processor at the RAM once in each microsecond.",
+      "members": {
+        "picture": "The picture",
+        "ink": "Colours"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "floooh/chips' Amstrad CPC",
+      "url": "https://github.com/floooh/chips/tree/7ef8776f637a6424ac615da64de6b968b06de791/systems/cpc.h",
+      "revision": "7ef8776f637a6424ac615da64de6b968b06de791",
+      "licence": "Zlib",
+      "notice": "Copyright (c) 2018 Andre Weissflog",
+      "licenceText": "licences/chips-Zlib.txt"
+    },
+    {
+      "name": "floooh/chips' Amstrad gate array",
+      "url": "https://github.com/floooh/chips/tree/7ef8776f637a6424ac615da64de6b968b06de791/chips/am40010.h",
+      "revision": "7ef8776f637a6424ac615da64de6b968b06de791",
+      "licence": "Zlib",
+      "notice": "Copyright (c) 2018 Andre Weissflog",
+      "licenceText": "licences/chips-Zlib.txt"
+    }
+  ]
+}

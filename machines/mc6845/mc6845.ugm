@@ -1,0 +1,260 @@
+// The 6845 cathode ray tube controller, in three versions that differ in more than their speed: it counts characters,
+// scan lines and rows, and gives the memory address and the scan line of the character being drawn, whether it is
+// displayed, the cursor, and the sync pulses.
+//
+// TYPE names the version, numbered as the Amstrad CPC's programmers number them: 0 Hitachi's HD6845S (HD46505S) and UMC's
+// UM6845; 1 UMC's UM6845R; 2 Motorola's MC6845.
+//
+// Sources: Motorola's MC6845 and Hitachi's HD46505S data sheets. The behaviour they leave open, and the differences
+// between the versions, are derived from MAME's mc6845.cpp (BSD-3-Clause) and from the mc6845.h of floooh/chips (zlib);
+// see about.json derivedFrom. Evidence: claims.json, and TYPE 0's in machines/amstrad-cpc.
+//
+// - Clock: a tick in which `clock` is 1 is the last tick of a character: the next tick is in the next character. The
+//   outputs hold through a character.
+// - Registers: `rs` = 0: a write (`wr`, with `din`) takes the number of a register (bits 4..0), and a read is the status:
+//   0, or with TYPE 1 bit 5 = 1 while no row is displayed, bit 6 = 1 once the light pen has latched an address. `rs` = 1:
+//   a write sets the register numbered, a read gives it. Registers 0 to 15 are written: 0 the characters of a line less
+//   1; 1 those displayed; 2 the character at which `hsync` starts; 3 the widths of the sync pulses: bits 3..0 of `hsync`
+//   in characters (0: none, with TYPE 2 16), and with TYPE 0 bits 7..4 of `vsync` in lines (0: 16; the other types always
+//   16); 4 the rows of a frame less 1; 5 the lines that follow them; 6 the rows displayed; 7 the row at which `vsync`
+//   starts; 8 bits 1..0 interlace, and with TYPE 0 bits 5..4 and 7..6 by how many characters `de` and `cursor` are late (3:
+//   never 1); 9 the lines of a row less 1; 10 the cursor's first line (bits 4..0) and whether it is steady (bits 6..5 =
+//   0), absent (1), or blinks in 16 (2) or 32 (3) fields; 11 its last line; 12 and 13 the address of the first character;
+//   14 and 15 the cursor's; 16 and 17, which are only read, the light pen's. The numbers that can be read are 14 to 17,
+//   with TYPE 0 12 and 13 too, and with TYPE 1 31, which reads 0xFF. Any other reads 0.
+// - Lines: the character count `h` starts again at 0 after it equals register 0. The address counts on through the line
+//   from the address of the row; that of the next row is what it has reached at the end of the displayed characters of the
+//   row's last line, so that a row whose line never comes to that character is drawn again. TYPE 1 takes the first
+//   character's address anew in each line of row 0.
+// - Frames: a row ends after the line that equals register 9, and a frame after the row that equals register 4 and register
+//   5's lines. TYPE 0 decides in the line's first two characters whether the frame's rows end with it, and whether lines
+//   follow; the others when the line ends.
+// - `vsync` starts as the row comes to equal register 7, and the display ends as the row equals register 6.
+// - Interlace (register 8, bit 0 = 1): in every second field `vsync` starts and ends half a line later, and the field is
+//   one line longer. With bit 1 = 1 too, each field shows every second line of a row: `ra` counts by 2, from 0 or from 1.
+//   Register 9 is then the row's last even line.
+//
+// Not described: the RESET and TSC inputs; an interlaced row with an odd number of lines; what TYPE 2 does with register 9
+// in interlaced fields.
+component mc6845(TYPE: u2 = 0) {
+  in clock: u1;
+  in rs: u1;
+  in wr: u1;
+  in rd: u1;          // reading registers 16 and 17 lets the light pen latch again
+  in din: u8;
+  in light_pen: u1;   // a rise latches the address of the character
+  out dout: u8;
+  out ma: u14;
+  out ra: u5;
+  out de: u1;
+  out cursor: u1;
+  out hsync: u1;
+  out vsync: u1;
+
+  // The bits that each register holds.
+  const HELD: u8[16] = [0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x1F, 0x7F, 0x7F, 0xFF, 0x1F, 0x7F, 0x1F, 0x3F, 0xFF, 0x3F, 0xFF];
+
+  mem r: u8[16];       // the registers written
+  reg number: u5;      // the register numbered
+  reg pen: u14;
+  reg pen_latched: u1;
+  reg pen_last: u1;
+
+  reg h: u8;           // the character of the line
+  reg line: u5;        // the line of the row
+  reg row: u7;
+  reg here: u14;       // the address of this character
+  reg row_ma: u14;     // the address of the row's first character
+  reg next_ma: u14;    // that of the next row's
+  reg across: u1;      // the characters displayed of the line are not over
+  reg down: u1;        // the rows displayed are not over
+  reg hs: u1;
+  reg hs_count: u5;
+  reg vs: u1;
+  reg vs_count: u5;
+  reg vs_half: u1;     // vs, half a line later
+  reg vs_met: u1;      // the row has equalled register 7 since it last did not
+  reg adjusting: u1;   // the lines of register 5 are being counted, by line
+  reg over: u1;        // TYPE 0: the frame's rows end with this line
+  reg more: u1;        // TYPE 0: lines of register 5 follow this line
+  reg extra: u1;       // the line that makes an interlaced field longer
+  reg odd: u1;         // the field whose vsync is half a line later
+  reg fields: u5;
+  reg de_1: u1;        // what de and the cursor would be, 1 and 2 characters ago
+  reg de_2: u1;
+  reg cursor_1: u1;
+  reg cursor_2: u1;
+
+  wire de_now: u1;
+  wire cursor_now: u1;
+  wire both: u1;       // interlaced fields of every second line
+  wire last_line: u1;  // the row's last
+
+  comb {
+    both = r[8][1:0] == 3;
+    last_line = both == 1 ? line == cat(r[9][4:1], 1'b0) : line == r[9][4:0];
+    ma = here;
+    ra = both == 1 && adjusting == 0 ? cat(line[4:1], odd) : line;
+    de_now = across & down;
+    let first: u5 = r[10][4:0];
+    let last: u5 = r[11][4:0];
+    // A TYPE 0 cursor whose last line is before its first is absent; the others' is there in both parts of the row.
+    let in_lines: u1 = first <= last ? ra >= first && ra <= last : TYPE != 0 && (ra >= first || ra <= last);
+    let lit: u1 = r[10][6] == 0 ? !r[10][5] : r[10][5] == 0 ? !fields[3] : !fields[4];
+    cursor_now = de_now == 1 && here == cat(r[14][5:0], r[15]) && in_lines == 1 && lit == 1;
+    let skew: u8 = TYPE == 0 ? r[8] : 8'd0;
+    de = skew[5:4] == 0 ? de_now : skew[5:4] == 1 ? de_1 : skew[5:4] == 2 ? de_2 : 1'b0;
+    cursor = skew[7:6] == 0 ? cursor_now : skew[7:6] == 1 ? cursor_1 : skew[7:6] == 2 ? cursor_2 : 1'b0;
+    hsync = hs;
+    vsync = r[8][0] == 1 && odd == 1 ? vs_half : vs;
+
+    let status: u8 = TYPE == 1 ? cat(1'b0, pen_latched, !down, 5'd0) : 8'd0;
+    let n: u5 = number;
+    let value: u8 = n == 16 ? zext(pen[13:8], 8) : n == 17 ? pen[7:0]
+      : n == 14 || n == 15 || (TYPE == 0 && (n == 12 || n == 13)) ? r[n[3:0]]
+      : TYPE == 1 && n == 31 ? 8'hFF : 8'd0;
+    dout = rs == 0 ? status : value;
+  }
+
+  // The start of a frame.
+  proc start() {
+    row = 0;
+    line = 0;
+    adjusting = 0;
+    extra = 0;
+    over = 0;
+    more = 0;
+    down = 1;
+    row_ma = cat(r[12][5:0], r[13]);
+    next_ma = cat(r[12][5:0], r[13]);
+    fields = fields + 1;
+    odd = r[8][0] == 1 ? !odd : 1'b0;
+  }
+
+  // The end of a line.
+  proc next_line() {
+    if vs == 1 {
+      vs_count = vs_count + 1;
+      let width: u4 = TYPE == 0 ? r[3][7:4] : 4'd0;
+      if vs_count[3:0] == width {
+        vs = 0;
+      }
+    }
+    let ending: u1 = TYPE == 0 ? over : last_line == 1 && row == r[4][6:0];
+    let following: u1 = TYPE == 0 ? more : r[5][4:0] != 0;
+    let longer: u1 = r[8][0] == 1 && odd == 1;
+    if extra == 1 {
+      start();
+    } else if adjusting == 1 {
+      if line + 1 >= r[5][4:0] {
+        if longer == 1 {
+          extra = 1;
+          line = line + 1;
+        } else {
+          start();
+        }
+      } else {
+        line = line + 1;
+      }
+    } else if ending == 1 {
+      if following == 1 {
+        adjusting = 1;
+        line = 0;
+        row = row + 1;
+        row_ma = next_ma;
+      } else if longer == 1 {
+        extra = 1;
+        line = 0;
+        row = row + 1;
+        row_ma = next_ma;
+      } else {
+        start();
+      }
+    } else if last_line == 1 {
+      line = 0;
+      row = row + 1;
+      row_ma = next_ma;
+    } else {
+      line = both == 1 ? line + 2 : line + 1;
+    }
+    if TYPE == 1 && row == 0 {
+      row_ma = cat(r[12][5:0], r[13]);
+      next_ma = row_ma;
+    }
+    over = 0;
+    more = 0;
+  }
+
+  tick {
+    if wr == 1 {
+      if rs == 0 {
+        number = din[4:0];
+      } else if number < 16 {
+        r[number[3:0]] = din & HELD[number[3:0]];
+      }
+    }
+    if rd == 1 && rs == 1 && number[4:1] == 8 {
+      pen_latched = 0;
+    }
+    if light_pen == 1 && pen_last == 0 {
+      pen = here;
+      pen_latched = 1;
+    }
+    pen_last = light_pen;
+
+    if clock == 1 {
+      de_2 = de_1;
+      de_1 = de_now;
+      cursor_2 = cursor_1;
+      cursor_1 = cursor_now;
+      if TYPE == 0 && adjusting == 0 {
+        if h == 0 {
+          over = last_line == 1 && row == r[4][6:0];
+        } else if h == 1 {
+          more = over == 1 && r[5][4:0] != 0;
+        }
+      }
+      if hs == 1 {
+        hs_count = hs_count + 1;
+        if hs_count[3:0] == r[3][3:0] {
+          hs = 0;
+        }
+      }
+      if h == r[0] {
+        next_line();
+        h = 0;
+        here = row_ma;
+        across = 1;
+      } else {
+        h = h + 1;
+        here = here + 1;
+      }
+      if h == r[1] {
+        across = 0;
+        if last_line == 1 {
+          next_ma = here;
+        }
+      }
+      if h == r[2] && hs == 0 && (TYPE == 2 || r[3][3:0] != 0) {
+        hs = 1;
+        hs_count = 0;
+      }
+      if h == r[0] >> 1 {
+        vs_half = vs;
+      }
+    }
+    // The comparisons of the row, which a write to a register can meet within a row.
+    if row == r[6][6:0] {
+      down = 0;
+    }
+    if row == r[7][6:0] {
+      if vs_met == 0 && vs == 0 {
+        vs = 1;
+        vs_count = 0;
+      }
+      vs_met = 1;
+    } else {
+      vs_met = 0;
+    }
+  }
+}

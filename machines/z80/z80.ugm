@@ -46,7 +46,8 @@
 // keep their values, as when a board holds the CLK input. `cycle_kind`, `cycle_tstate` and `cycle_ends` are not
 // pins: they give the machine cycle in progress, the T-states of it completed, and whether it has ended, which the
 // pins show only at half-T-state resolution (MREQ and IORQ change at falling clock edges), so that a board that
-// stops the clock can tell which T-state comes next.
+// stops the clock can tell which T-state comes next. Nor is `cycle_data` a pin: in a memory write or an output it is, from
+// t1, the byte that the cycle writes, which the chip drives from the middle of its first T-state.
 //
 // Reset. While `reset` is 1 (in a tick whose clock is enabled), the processor is held in the state that RESET gives
 // it: PC, I and R are 0, IFF1 and IFF2 are 0, the interrupt mode is 0, no NMI is pending, and no machine cycle is in
@@ -213,6 +214,7 @@ component z80 {
   out cycle_kind: u3;
   out cycle_tstate: u3;
   out cycle_ends: u1;
+  out cycle_data: u8;
 
   // ----- the programmer's registers -----
   reg pc: u16;
@@ -278,6 +280,7 @@ component z80 {
     cycle_kind = cycle;
     cycle_tstate = tstate;
     cycle_ends = tstate == cycle_len;
+    cycle_data = next_data;
   }
 
   tick {

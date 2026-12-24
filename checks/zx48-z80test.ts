@@ -99,7 +99,7 @@ export async function runZ80test(env: CheckEnv, program: string): Promise<Z80tes
     frames++;
     halted = m.reg('cpu.halted') === 1n && m.reg('cpu.iff1') === 0n;
   }
-  const vram = m.memSlot('ula.vram');
+  const vram = m.memSlot('vram');
   const end = Number(m.memValue(vram, 0x1ffe) | (m.memValue(vram, 0x1fff) << 8n));
   const bytes: number[] = [];
   for (let a = PRINTED; a < end && a < 0x8000; a++) {

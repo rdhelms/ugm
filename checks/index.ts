@@ -91,6 +91,7 @@ import { i486Host } from './i486-host.ts';
 import { i486Link } from './i486-link.ts';
 import { DOS_PROGRAM_CHECKS } from './dos-pc-programs.ts';
 import { vbeCheck, vbeInstructions } from './dos-pc-vbe.ts';
+import { amstradCpcChips } from './amstrad-cpc-chips.ts';
 import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
@@ -122,6 +123,7 @@ export const CHECKS: Check[] = [
   i8237Mame,
   mc146818Mame,
   upd765Mame,
+  amstradCpcChips,
   serialmouseMame,
   ataMame,
   tms9918Mame,
