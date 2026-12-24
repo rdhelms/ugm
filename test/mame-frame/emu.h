@@ -84,9 +84,23 @@ template <typename Class> struct device_type_impl : device_type_base {};
 inline std::function<u32(int space, offs_t address)> bus_read;
 inline std::function<void(int space, offs_t address, u32 data)> bus_write;
 
-struct address_map {};
+struct memory_view;
+struct address_map {
+  address_map &operator()(offs_t, offs_t) { return *this; }
+  address_map &rom() { return *this; }
+  address_map &ram() { return *this; }
+  address_map &share(const char *) { return *this; }
+  address_map &view(memory_view &) { return *this; }
+};
 struct address_map_constructor {
   template <typename... T> address_map_constructor(T &&...) {}
+};
+struct memory_view {
+  template <typename... T> memory_view(T &&...) {}
+  address_map &operator[](int) { static address_map m; return m; }
+  bool exists() const { return false; }
+  void select(int) {}
+  void disable() {}
 };
 struct address_space_config {
   template <typename... T> address_space_config(T &&...) {}
@@ -111,8 +125,13 @@ template <int Highbits, int Width, int Shift, endianness_t Endian> struct memory
 class device_t;
 struct tiny_rom_entry {};
 class screen_device;
+#define TIMER_CALLBACK_MEMBER(name) void name(s32 param)
+struct timer_expired_delegate {
+  template <typename... T> timer_expired_delegate(T &&...) {}
+};
 struct scheduler {
   void trigger(int) {}
+  void synchronize(timer_expired_delegate, int = 0) {}
 };
 struct running_machine {
   scheduler &scheduler() { static ::scheduler s; return s; }
@@ -135,13 +154,33 @@ template <typename... A> struct devcb<void(A...)> {
   devcb &bind() { return *this; }
   void operator()(A... a) { if (f) f(a...); }
 };
+template <typename Callback, size_t Count> struct devcb_array : std::vector<Callback> {
+  template <typename... T> devcb_array(device_t &d, T... otherwise) : std::vector<Callback>(Count, Callback(d, otherwise...)) {}
+};
 using devcb_write_line = devcb<void(int)>;
-using devcb_read_line = devcb<int()>;
+struct devcb_read_line : devcb<int()> {
+  template <size_t Count> using array = devcb_array<devcb_read_line, Count>;
+  using devcb<int()>::devcb;
+};
 using devcb_write16 = devcb<void(u16)>;
 template <typename R> struct devcb_read : devcb<R(offs_t)> {
+  template <size_t Count> using array = devcb_array<devcb_read, Count>;
   using devcb<R(offs_t)>::devcb;
   R operator()(offs_t a = 0) { return devcb<R(offs_t)>::operator()(a); }
 };
+struct devcb_write8 : devcb<void(u8)> {
+  template <size_t Count> using array = devcb_array<devcb_write8, Count>;
+  using devcb<void(u8)>::devcb;
+  using devcb<void(u8)>::operator();
+  void operator()(offs_t, u8 d, u8 mask) { if (mask) (*this)(d); }
+};
+template <typename F> struct device_delegate : std::function<F> {
+  device_delegate(device_t &) {}
+  bool isnull() const { return !*this; }
+  void resolve() {}
+  template <typename... T> void set(T &&...) {}
+};
+using clock_update_delegate = device_delegate<void(u32)>;
 using devcb_read8 = devcb_read<u8>;
 using devcb_read16 = devcb_read<u16>;
 
@@ -161,7 +200,7 @@ namespace util { struct disasm_interface { virtual ~disasm_interface() {} }; }
 
 class device_t {
 public:
-  device_t(const machine_config &, device_type, const char *, device_t *, u32) {}
+  device_t(const machine_config &, device_type, const char *, device_t *, u32 clock) : m_clock(clock) {}
   virtual ~device_t() {}
   running_machine &machine() const { static running_machine m; return m; }
   template <typename... T> void save_item(T &&...) {}
@@ -173,6 +212,11 @@ public:
   virtual void device_pre_save() {}
   virtual void device_post_load() {}
   virtual void device_stop() {}
+  virtual void device_config_complete() {}
+  u32 clock() const { return m_clock; }
+
+protected:
+  u32 m_clock;
 };
 
 class device_video_interface {
@@ -225,6 +269,13 @@ public:
   virtual void state_string_export(const device_state_entry &, std::string &) const {}
 };
 using device_memory_interface = cpu_device;
+
+// Memory that MAME's address map shares with the device, which the driver gives.
+template <typename T> struct required_shared_ptr {
+  T *m_bytes = nullptr;
+  required_shared_ptr(device_t &, const char *) {}
+  T &operator[](int k) const { return m_bytes[k]; }
+};
 
 // A chip's own ROM, whose bytes the driver gives.
 #define ROM_START(name) static const tiny_rom_entry rom_##name[] = {{}
