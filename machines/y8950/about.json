@@ -1,0 +1,41 @@
+{
+  "machine": "y8950",
+  "name": "Yamaha Y8950 (MSX-AUDIO)",
+  "summary": "The FM sound chip of the MSX's audio cartridges and of SNK's arcade boards: nine voices of two operators each, or six voices and five drums, two timers, and one channel of sampled sound at any rate.",
+  "partOf": [
+    "SNK boards with three Z80s, 1983 to 1988"
+  ],
+  "parts": {
+    "y8950": {
+      "name": "Y8950",
+      "about": "The YM3526's FM voices and timers, which the YM3812 also has, with a channel of sampled sound that plays from a memory of its own.",
+      "members": {
+        "fm": "FM voices",
+        "voice": "Sampled sound"
+      }
+    },
+    "adpcm_b": {
+      "name": "ADPCM-B",
+      "about": "One channel of sampled sound at any rate, each sample 4 bits that say how far the sound moves. The YM2610 has it too.",
+      "members": {
+        "regs": "Registers",
+        "place": "Where it reads",
+        "value": "What it gives"
+      }
+    },
+    "y8950_bench": {
+      "name": "Y8950 with a bus",
+      "about": "The chip with a memory for its samples, for the runs that compare it with ymfm."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ymfm (src/ymfm_adpcm.cpp, src/ymfm_opl.cpp, src/ymfm_fm.ipp)",
+      "url": "https://github.com/aaronsgiles/ymfm/tree/81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "licence": "BSD-3-Clause",
+      "notice": "Copyright (c) 2021, Aaron Giles\nAll rights reserved.",
+      "licenceText": "licences/ymfm-BSD-3-Clause.txt"
+    }
+  ]
+}

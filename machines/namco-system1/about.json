@@ -1,0 +1,183 @@
+{
+  "machine": "namco-system1",
+  "name": "Namco System 1",
+  "summary": "The arcade board of Pac-Mania, Splatterhouse and Galaga '88: two MC6809Es that run the game together through an address space of 8 MiB, a third for the sound, a microcontroller that reads the controls and plays samples, six layers of tiles and up to 127 sprites. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Shadowland",
+    "Dragon Spirit",
+    "Blazer",
+    "Quester",
+    "Pac-Mania",
+    "Galaga '88",
+    "Pro Yakyuu World Stadium",
+    "Berabowman",
+    "Marchen Maze",
+    "Bakutotsu Kijuutei",
+    "World Court",
+    "Splatterhouse",
+    "Face Off",
+    "Rompers",
+    "Blast Off",
+    "Pro Yakyuu World Stadium '89",
+    "Dangerous Seed",
+    "Pro Yakyuu World Stadium '90",
+    "Pistol Daimyo no Bouken",
+    "Boxy Boy",
+    "Tank Force"
+  ],
+  "parts": {
+    "namco_system1": {
+      "name": "Namco System 1 board",
+      "about": "The whole board, with the key chip and the controls of each game.",
+      "members": {
+        "first": "First processor (MC6809E)",
+        "second": "Second processor (MC6809E)",
+        "third": "Sound processor (MC6809E)",
+        "fourth": "Microcontroller (HD63701)",
+        "ym": "FM chip (YM2151)",
+        "waves": "Wave sound (C30)",
+        "panel1": "Cabinet wiring, inputs 0 to 3",
+        "panel2": "Cabinet wiring, inputs 4 to 7",
+        "turned2": "Dials, inputs 4 to 7",
+        "axes": "Dials",
+        "maincpu": "The game's program and data ROMs",
+        "audiocpu": "Sound program ROM",
+        "mcu": "Microcontroller's program ROM",
+        "voices": "Sample ROM",
+        "mask": "Which pixels of the tiles are drawn (ROM)",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "wiring": "Which control is which switch",
+        "turns": "How the dials turn",
+        "colours": "Colours",
+        "window": "Colour chip's registers: the part of the picture that is shown",
+        "layers": "Tile maps",
+        "layer_registers": "Where the layers are, their order and their colours",
+        "objects": "Sprite memory",
+        "shared": "Memory that all four processors share",
+        "ram": "Work memory of the game's processors",
+        "sound_ram": "Work memory of the sound processor",
+        "kept": "Memory that a battery keeps",
+        "banks": "What each window of the game's two processors shows",
+        "key": "Key chip's registers",
+        "screen": "Picture",
+        "line_colour": "The line that is drawn: its colours",
+        "line_place": "The line that is drawn: which layers and sprites are where"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's namcos1.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos1.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ernesto Corvi",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namcos1.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos1.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ernesto Corvi",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namcos1_m.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos1_m.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ernesto Corvi",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namcos1_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos1_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ernesto Corvi",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's c117.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/c117.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Alex W. Jackson",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namco_c116.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namco_c116.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Alex W. Jackson",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namco_c123tmap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namco_c123tmap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Haywood, Phil Stroffolino",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namco.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/namco.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria,Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namco.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/namco.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria,Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's dac.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/dac.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:smf",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's dac.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/dac.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:smf",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's drawgfx.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/drawgfx.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's drawgfxt.ipp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/drawgfxt.ipp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tilemap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/tilemap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,144 @@
+{
+  "machine": "cave-68000",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-cave-68000",
+      "subject": "cave",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 49 runs of checks/cave-68000-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, after the last frame 20 KiB of the 68000's memory and, where there is a Z80, all of its memory but the last 64 bytes, and, in the runs of the sound, every sample from the first, second or third on. 14 draw 20 states of random sprites, zoomed, turned round, and as large as they can be, random tiles, lines, colours, scrolling and order, on boards of every kind. 14 play random voices on the YMZ280B, on each MSM6295 with every part of its ROM, on the YM2151 and on the YM2203. 21, one for each game and one for Dangun Feveron, whose board Fever SOS has, write and read at random addresses in every memory that the 68000 reaches, read, write and erase the EEPROM, take the interrupts, exchange commands and answers with the Z80, and read controls that change with every frame. Not compared: the sounds together, the watchdogs, the coin counters and the lamps.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/atlus/cave.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atlus/cave.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's cave.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atlus/cave.cpp"
+        }
+      },
+      "check": "cave-68000-mame",
+      "expect": {
+        "unit": "run",
+        "total": 49,
+        "passing": 49
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "cave",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), cave runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that cave uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs cave). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "cave-68000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-cave-adpcm",
+      "subject": "cave_adpcm",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), cave_adpcm runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that cave_adpcm uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs cave_adpcm). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "cave-68000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-cave-medal",
+      "subject": "cave_medal",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), cave_medal runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that cave_medal uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs cave_medal). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "cave-68000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-cave-z80",
+      "subject": "cave_z80",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), cave_z80 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that cave_z80 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs cave_z80). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "cave-68000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-cave-z80-ssg",
+      "subject": "cave_z80_ssg",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), cave_z80_ssg runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that cave_z80_ssg uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs cave_z80_ssg). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "cave-68000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

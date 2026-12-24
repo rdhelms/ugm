@@ -1,0 +1,52 @@
+{
+  "machine": "namco-system1",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-namco-system1",
+      "subject": "namco_system1",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 25 runs of checks/namco-system1-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for this board gives for them: every frame's picture as the monitor shows it, after the last frame the first 16 KiB of the game's two processors' memory, the memory that all four processors share, the sound processor's but its last 256 bytes, and the battery's, and, in the runs of the sound, every sample from the first or the fifth on. 4, one for each way to mount the monitor, draw 21 states of random tiles, sprites, shadows, colours, scrolling, order, shown part, upright and turned around. 15, one for each key chip and each kind of controls, have all four processors write and read at random addresses through random windows, the key chip among them, take their interrupts, be reset, and read controls that change with every frame, but for Quester's dials, which stay at rest. 2 play random voices on the YM2151, 2 random waveforms and noise on the C30, and 2 random levels on the two converters. Not compared: the noise of the key chips that give one, which MAME takes from its own random numbers, and the sounds together.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for this board (src/mame/namco/namcos1.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos1.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's namcos1.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos1.cpp"
+        }
+      },
+      "check": "namco-system1-mame",
+      "expect": {
+        "unit": "run",
+        "total": 25,
+        "passing": 25
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "namco_system1",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), namco_system1 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that namco_system1 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs namco_system1). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "namco-system1-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

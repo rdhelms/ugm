@@ -5,7 +5,7 @@
     {
       "id": "every-opcode-matches-mame",
       "subject": "m6800",
-      "statement": "On the WebAssembly tier (src/wasm.ts), for each of 419 units of checks/m6800-mame.ts (197 opcodes of the MC6800 and 220 of the MC6801's processor, which are those that Motorola defines, and each one's reset), in each of 64 cases of 60 cycles, every instruction starts in the cycle in which it starts in MAME's 6800, with the same registers, and writes the same bytes to the same addresses, compared by the SHA-256 of all that a unit's cases give. A case is the opcode with registers, condition codes, operands and interrupt lines from a pseudo-random sequence, then other instructions. The place of each read and write within its instruction is not compared, because MAME's 6800 has no bus cycles.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), for each of 676 units of checks/m6800-mame.ts (197 opcodes of the MC6800 and 220 of the MC6801's processor, which are those that Motorola defines, all 256 of the HD6301's processor, whose undefined ones interrupt, and each one's reset), in each of 64 cases of 60 cycles, every instruction starts in the cycle in which it starts in MAME's 6800, with the same registers, and writes the same bytes to the same addresses, compared by the SHA-256 of all that a unit's cases give. A case is the opcode with registers, condition codes, operands and interrupt lines from a pseudo-random sequence, then other instructions. The place of each read and write within its instruction is not compared, because MAME's 6800 has no bus cycles.",
       "evidence": "corpus",
       "source": {
         "name": "MAME's 6800 (src/devices/cpu/m6800), driven by test/m6800-oracle.cpp",
@@ -21,8 +21,8 @@
       "check": "m6800-mame",
       "expect": {
         "unit": "opcode",
-        "total": 419,
-        "passing": 419
+        "total": 676,
+        "passing": 676
       }
     },
     {

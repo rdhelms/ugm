@@ -1,9 +1,9 @@
-// MAME's 6800 and 6803 (src/devices/cpu/m6800, BSD-3-Clause) alone, for the cases of checks/m6800-mame.ts.
+// MAME's 6800, 6803 and HD63701 (src/devices/cpu/m6800, BSD-3-Clause) alone, for the cases of checks/m6800-mame.ts.
 // test/m6800.test.ts compiles them at test time with MAME's own sources at the check's revision, fetched then and never stored
 // in this repository, and with test/mame-frame/ in place of MAME's framework. This file is UGM's own work (MIT OR
 // Apache-2.0).
 //
-// Arguments: a file and the number of cycles. The file holds the memory's 64 KiB, for each of the two
+// Arguments: a file and the number of cycles. The file holds the memory's 64 KiB, for each of the three
 // processors 256 bytes that say which opcodes are defined (DEFINED), then for each case the bytes that
 // checks/m6800-mame.ts gives (caseBytes). For each case it writes the length of what follows (two bytes, the low one
 // first), and then what that check's Runner gives: each start of an instruction and each write, in turn.
@@ -13,10 +13,17 @@
 #define private public
 #include "cpu/m6800/m6800.h"
 
-// MAME's tables of the 6803 (its m6801.cpp), which test/m6800.test.ts takes out of that file.
+// MAME's tables of the 6803 and the HD63701 (its m6801.cpp), which test/m6800.test.ts takes out of that file.
 #include "cpu/m6800/m6803-tables.h"
 #undef private
 #undef protected
+
+// The one other difference of its HD63701: the interrupt of an undefined opcode, as MAME's hd6301_cpu_device has it.
+class hd63701 : public m6800_cpu_device {
+public:
+  hd63701(const machine_config &config) : m6800_cpu_device(config, M6800, "cpu", nullptr, 1, hd63701_insn, cycles_63701, address_map_constructor()) {}
+  virtual void take_trap() override { enter_interrupt("TRAP", 0xffee); }
+};
 
 int main(int argc, char **argv) {
   if (argc != 3) return 2;
@@ -30,7 +37,7 @@ int main(int argc, char **argv) {
   const u8 *defined = nullptr;
   std::vector<std::pair<u16, u8>> undo;
   size_t whole = 0; // how much of `events` is of instructions before the last that has started
-  int cycle = 0, given = 0, inner = 0;
+  int cycle = 0, given = 0, inner = 0, kind = 0;
   bool over = false;
   int codes = -1; // where RTI reads the condition codes
   m6800_cpu_device *cpu = nullptr;
@@ -40,8 +47,8 @@ int main(int argc, char **argv) {
     if (cpu && a == cpu->m_pc.w.l && cpu->m_ppc.w.l == cpu->m_pc.w.l && !over) {
       cpu->m_cc |= 0xc0; // Motorola's data sheet has these two bits 1; MAME lets TAP and RTI change them
       codes = memory[a] == 0x3b ? (cpu->m_s.w.l + 1) & 0xffff : -1;
-      // An instruction's first byte. MAME runs the one after a TAP or CLI inside of that, whose 2 cycles it counts last.
-      int at = cycle + given - cpu->m_icount + 2 * inner++;
+      // An instruction's first byte. MAME runs the one after a TAP or CLI inside of that, whose cycles, 2 or on the HD6301 1, it counts last.
+      int at = cycle + given - cpu->m_icount + (kind == 2 ? 1 : 2) * inner++;
       if (at >= cycles) over = true;
       else {
         for (int b : {0, at, int(cpu->m_pc.b.l), int(cpu->m_pc.b.h), int(cpu->m_d.b.h), int(cpu->m_d.b.l), int(cpu->m_x.b.l), int(cpu->m_x.b.h), int(cpu->m_s.b.l), int(cpu->m_s.b.h), int(cpu->m_cc)}) events.push_back(b);
@@ -58,13 +65,14 @@ int main(int argc, char **argv) {
     if (!over) for (int b : {1, int(a & 0xff), int(a >> 8), int(d & 0xff)}) events.push_back(b);
   };
   machine_config config;
-  for (size_t at = 0x10200; at < file.size();) {
+  for (size_t at = 0x10300; at < file.size();) {
     auto byte = [&] { return file[at++]; };
     auto word = [&] { u16 lo = byte(); return u16(lo | byte() << 8); };
     std::unique_ptr<m6800_cpu_device> made;
-    const int mc6801 = byte();
-    defined = &file[0x10000 + 256 * mc6801];
-    if (mc6801) made.reset(new m6800_cpu_device(config, M6800, "cpu", nullptr, 1, m6803_insn, cycles_6803, address_map_constructor()));
+    kind = byte();
+    defined = &file[0x10000 + 256 * kind];
+    if (kind == 2) made.reset(new hd63701(config));
+    else if (kind == 1) made.reset(new m6800_cpu_device(config, M6800, "cpu", nullptr, 1, m6803_insn, cycles_6803, address_map_constructor()));
     else made.reset(new m6800_cpu_device(config, "cpu", nullptr, 1));
     made->m_ea.d = 0; // as MAME clears a device before it makes it
     made->device_start();

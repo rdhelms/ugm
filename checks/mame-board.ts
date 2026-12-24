@@ -23,8 +23,8 @@ export type BoardRun = {
   frames: number;
   held: number[][]; // held[k][p]: what player p + 1 holds before frame k (machines/cabinet)
   // The samples of the left speaker, or the right one: all of MAME's at `rate`, or, for a chip whose samples MAME gives several times over,
-  // one from each `every`, the first the one numbered `at`; `skip`: without so many of the first.
-  sound?: { rate: number; samples: number; right?: true; every?: number; at?: number; skip?: number };
+  // one from each `every`, the first the one numbered `at`; `skip`: without so many of the first; `of`: whose they are, if the rate does not say it.
+  sound?: { of?: string; rate: number; samples: number; right?: true; every?: number; at?: number; skip?: number };
 };
 
 export type Seen = { pictures: string; memory: string; sound?: string };
@@ -36,11 +36,11 @@ export type BoardCheck = {
   ports: Port[];
   frameTicks: (root: string) => number; // from the start of one vertical blank to the next
   // What to compare after the last frame of a run of a set: a range that MAME's processor `cpu` reads, and the board's memory
-  // for it, with `bytes` in each element, the first the highest.
-  memory: (set: GameSet, all: Sets) => { storage: string; bytes: 1 | 2; cpu: string; from: number; to: number }[];
+  // for it, from its byte `at` (or 0) on, with `bytes` in each element, the first the highest.
+  memory: (set: GameSet, all: Sets) => { storage: string; at?: number; bytes: 1 | 2; cpu: string; from: number; to: number }[];
   // A sample as MAME writes it, from the board's signals in the ticks in which `strobe` is 1, of which the one numbered
   // `first` (from 0) is MAME's first; with `each`, only one of so many ticks counts.
-  sound?: (rate: number, right: boolean | undefined, set: GameSet) => { first: number; each?: number; strobe: string; signals: string[]; mix: (values: number[]) => number | null };
+  sound?: (rate: number, right: boolean | undefined, set: GameSet, of?: string) => { first: number; each?: number; strobe: string; signals: string[]; mix: (values: number[]) => number | null };
   runs: (all: Sets) => BoardRun[];
   seen: Seen[];
 };
@@ -103,7 +103,7 @@ export function boardGives(board: BoardCheck, sources: { file: string; text: str
   const pads = s.design.signals.filter((x) => x.role === 'input').map((x) => x.path);
   const hold = (k: number) => { for (const p of [1, 2, 3, 4]) if (pads.includes(`p${p}`)) s.setInput(`p${p}`, BigInt(run.held[k]?.[p - 1] ?? 0)); };
   const ticks = board.frameTicks(set.root);
-  const made = run.sound && board.sound!(run.sound.rate, run.sound.right, set);
+  const made = run.sound && board.sound!(run.sound.rate, run.sound.right, set, run.sound.of);
   const sound: number[] = [];
   const m = s.machine;
   const slots = made?.signals.map((p) => ({ slot: m.signalSlot(p), shift: 32 - s.design.signals[m.signalSlot(p)].width })) ?? [];
@@ -119,9 +119,9 @@ export function boardGives(board: BoardCheck, sources: { file: string; text: str
     pictures.push(rgb);
     if (k < run.frames) hold(k);
   }
-  const memory = concat(board.memory(set, all).map(({ storage, bytes, from, to }) => {
+  const memory = concat(board.memory(set, all).map(({ storage, at = 0, bytes, from, to }) => {
     const slot = m.memSlot(storage);
-    return Uint8Array.from({ length: to - from + 1 }, (_, i) => (bytes === 1 ? Number(m.memValue(slot, i)) : (Number(m.memValue(slot, i >> 1)) >> (i % 2 === 0 ? 8 : 0)) & 0xff));
+    return Uint8Array.from({ length: to - from + 1 }, (_, n) => { const i = at + n; return bytes === 1 ? Number(m.memValue(slot, i)) : (Number(m.memValue(slot, i >> 1)) >> (i % 2 === 0 ? 8 : 0)) & 0xff; });
   }));
   return { pictures, memory, sound: run.sound ? Int16Array.from(sound.slice(made!.first + (run.sound.skip ?? 0), made!.first + run.sound.samples + (run.sound.skip ?? 0))) : null };
 }

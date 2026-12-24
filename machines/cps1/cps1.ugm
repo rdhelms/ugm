@@ -402,7 +402,7 @@ component cps1(CLOCK: u32 = 10000000, TURNED: u1 = 0) {
     adpcm.clock = oki_tick;
     adpcm.ss = pin7;
     adpcm.din = zcpu.data;
-    adpcm.bank = 0;
+    adpcm.pages = 0x03020100;
     adpcm.wr = z_writes == 1 && za == 0xF002 && oki_written == 0;
     fm = ((sext(ym.left, 32) + sext(ym.right, 32)) * 22938)[31:16];
     speech = (sext(adpcm.level, 32) * 19661)[27:12];   // 0.3 of 32768 for 2048

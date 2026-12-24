@@ -1,10 +1,10 @@
-// A 6800, or an MC6801's processor, with 64 KiB of RAM, for checks of the processor alone. The lines are the root's inputs.
+// A 6800, or an MC6801's or HD6301's processor, with 64 KiB of RAM, for checks of the processor alone. The lines are the root's inputs.
 
-component m6800_bench(MC6801: u1 = 0) {
+component m6800_bench(MC6801: u1 = 0, HD6301: u1 = 0) {
   in nmi: u1;
   in irq: u1;
   in res: u1;
-  inst cpu: m6800(MC6801 = MC6801);
+  inst cpu: m6800(MC6801 = MC6801, HD6301 = HD6301);
   mem ram: u8[65536];
 
   comb {

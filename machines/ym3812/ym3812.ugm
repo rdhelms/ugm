@@ -7,6 +7,7 @@
 // tables of the chip's ROMs are the published formulas' values (FM_LOGSIN, FM_EXP), which test/ym3812.test.ts recomputes.
 //
 // WAVEFORMS = 0 is the YM3526 (OPL), the chip before it, whose operators have the first waveform alone.
+// HELD = 1: a timer that overflows while its flag is masked does not set it (the Y8950, machines/y8950).
 //
 // Bus: on the rise of `wr`, `din` is written to the address register (a0 = 0) or to the register it names (a0 = 1);
 // `reset` = 1 is the chip's IC pin: every register becomes 0 and every operator silent.
@@ -141,7 +142,28 @@ fn fm_envelope(att: u10, r: u6, n: u30, attack: u1, ssg: u1) -> u10 {
   return x >= 0x400 ? 10'h3FF : x[9:0];
 }
 
-component ym3812(WAVEFORMS: u1 = 1) {
+// What the YM3014, the converter behind Yamaha's OPL chips, gives for the sum of their channels: for one beyond 16 bits
+// the nearest 16-bit value; of any other it keeps the 10 bits from the highest bit that differs from the sign down
+// (its mantissa).
+fn ym3014(x: u18) -> u16 {
+  if slt(x, 18'h38000) {
+    return 0x8000;
+  }
+  if sgt(x, 18'h07FFF) {
+    return 0x7FFF;
+  }
+  let v: u16 = x[15:0];
+  let m: u15 = v[15] == 1 ? ~v[14:0] : v[14:0];
+  var drop: u3 = 0;
+  for i: u4 in 9..15 {
+    if (m >> i)[0] == 1 {
+      drop = i[2:0] - 0;
+    }
+  }
+  return v & ~((16'd1 << drop) - 1);
+}
+
+component ym3812(WAVEFORMS: u1 = 1, HELD: u1 = 0) {
   in a0: u1;
   in wr: u1;
   in din: u8;
@@ -150,6 +172,7 @@ component ym3812(WAVEFORMS: u1 = 1) {
   out dout: u8;
   out irq: u1;
   out level: u16;
+  out whole: u18;          // the channels' sum, which `level` is as the YM3014 gives it
 
   // The frequency multiple, twice over (0 is one half), by the register's value.
   const MUL2: u5[16] = [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 20, 24, 24, 30, 30];
@@ -194,12 +217,14 @@ component ym3812(WAVEFORMS: u1 = 1) {
   reg t2_on: u1;
   reg t2_left: u13;
   reg sampled: u16;
+  reg summed: u18;
 
   comb {
     let vis: u2 = flags & ~cat(regs[4][6], regs[4][5]);
     irq = vis != 0;
     dout = cat(irq, vis, 5'b00110);
     level = sampled;
+    whole = summed;
   }
 
   fn oreg(base: u8, op: u5) -> u8 {
@@ -346,26 +371,6 @@ component ym3812(WAVEFORMS: u1 = 1) {
     return sext(sar(v, 1), 18);
   }
 
-  // The sum of the channels, as the YM3014 DAC gives it: a sum beyond 16 bits is the nearest 16-bit value; any other
-  // keeps the 10 bits from the highest bit that differs from the sign down (the DAC's mantissa).
-  fn dac(x: u18) -> u16 {
-    if slt(x, 18'h38000) {
-      return 0x8000;
-    }
-    if sgt(x, 18'h07FFF) {
-      return 0x7FFF;
-    }
-    let v: u16 = x[15:0];
-    let m: u15 = v[15] == 1 ? ~v[14:0] : v[14:0];
-    var drop: u3 = 0;
-    for i: u4 in 9..15 {
-      if (m >> i)[0] == 1 {
-        drop = i[2:0] - 0;
-      }
-    }
-    return v & ~((16'd1 << drop) - 1);
-  }
-
   proc write(x: u8) {
     if a0 == 0 {
       address = x;
@@ -403,7 +408,7 @@ component ym3812(WAVEFORMS: u1 = 1) {
     if t1_on == 1 {
       t1_left = t1_left - 1;
       if t1_left == 0 {
-        flags = flags | 2;
+        flags = flags | cat(HELD == 0 || regs[4][6] == 0, 1'b0);
         if regs[0x08][7] == 1 {
           csm_key = 1;
         }
@@ -413,7 +418,7 @@ component ym3812(WAVEFORMS: u1 = 1) {
     if t2_on == 1 {
       t2_left = t2_left - 1;
       if t2_left == 0 {
-        flags = flags | 1;
+        flags = flags | cat(1'b0, HELD == 0 || regs[4][5] == 0);
         t2_left = cat(9'd256 - zext(regs[3], 9), 4'b0000);
       }
     }
@@ -461,7 +466,7 @@ component ym3812(WAVEFORMS: u1 = 1) {
     }
     // The channels' outputs. The second operator is modulated by the first's output of the sample before.
     let rhythm: u1 = regs[0xBD][5];
-    var sum: u18 = 0;
+    var all: u18 = 0;
     for c: u4 in 0..9 {
       let o1: u5 = OP1[c];
       let o2: u5 = OP2[c];
@@ -472,9 +477,9 @@ component ym3812(WAVEFORMS: u1 = 1) {
         let m1: u14 = volume(o1, p1 + feedback(c));
         fb_in[c] = m1;
         if alg == 0 {
-          sum = sum + half(volume(o2, p2 + sar(fb_last[c], 1)[9:0]));
+          all = all + half(volume(o2, p2 + sar(fb_last[c], 1)[9:0]));
         } else {
-          sum = sum + half(fb_last[c]) + half(volume(o2, p2));
+          all = all + half(fb_last[c]) + half(volume(o2, p2));
         }
       }
     }
@@ -494,9 +499,10 @@ component ym3812(WAVEFORMS: u1 = 1) {
       // The tom (operator 14) and the top cymbal (operator 17's envelope).
       let tt: u18 = half(volume(14, phase[14][19:10]));
       let tc: u18 = half(volume(17, cat(sel, 9'h100)));
-      sum = sum + (bd << 1) + ((hh + sd) << 1) + ((tt + tc) << 1);
+      all = all + (bd << 1) + ((hh + sd) << 1) + ((tt + tc) << 1);
     }
-    sampled = dac(sum);
+    sampled = ym3014(all);
+    summed = all;
   }
 
   tick {
