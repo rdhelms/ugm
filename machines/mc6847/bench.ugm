@@ -1,0 +1,23 @@
+// The MC6847 with a memory of 8 KiB, for checks/mc6847-chips.ts. The mode pins are the bits of `mode`: 0 css, 1 to 3 gm, 4 ag, 5 intext, 6 as_
+// and 7 inv; with `wired` = 1, as_ is bit 7 of the byte read and inv its bit 6, as the boards of the Color Computer have them.
+component mc6847_bench(ARTIFACTS: u2 = 0) {
+  in mode: u8;
+  in wired: u1;
+
+  inst vdg: mc6847(ARTIFACTS = ARTIFACTS);
+  mem memory: u8[8192];
+  host clock main(ticks = 14318181, seconds = 8);
+  host video screen(memory = vdg.picture, width = 320, height = 243, frame = vdg.frame, pixel_shape = [10, 11]);
+
+  comb {
+    let byte: u8 = memory[vdg.addr];
+    vdg.enable = 1;
+    vdg.data = byte;
+    vdg.css = mode[0];
+    vdg.gm = mode[3:1];
+    vdg.ag = mode[4];
+    vdg.intext = mode[5];
+    vdg.as_ = wired == 1 ? byte[7] : mode[6];
+    vdg.inv = wired == 1 ? byte[6] : mode[7];
+  }
+}
