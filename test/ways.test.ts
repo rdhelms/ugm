@@ -68,6 +68,8 @@ describe('the machine for a file', () => {
       ['card.sfc', snesCard(), 'snes'],
       ['disk.adf', amigaDisk(), 'amiga500'],
       ['disk.st', atariStDisk(), 'atari-st'],
+      ['disk.xdf', filled(1261568), 'x68000'],
+      ['disk.dim', filled(1261824), 'x68000'],
       ['disk.d64', c64Disk(), 'c64'],
       ['game.a26', atari2600Program(), 'atari2600'],
       ['program.exe', psxExe(new Uint8Array(64), 0x80010000), 'playstation'],

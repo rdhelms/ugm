@@ -1,0 +1,87 @@
+{
+  "machine": "x68000",
+  "upstream": {
+    "shinonome": {
+      "url": "https://snapshot.debian.org/archive/debian/20151129T154038Z/pool/main/x/xfonts-shinonome/xfonts-shinonome_0.9.11.orig.tar.gz",
+      "bytes": 6793398,
+      "sha256": "b5527bbd77a4d8df66c938015c3c85f75da488cfd4d3d9366f6563b090b32895"
+    }
+  },
+  "served": {
+    "characters": {
+      "name": "Characters from the Shinonome fonts",
+      "about": "The Latin and Japanese characters of the Shinonome fonts, arranged as the X68000’s characters’ ROM, in place of Sharp’s",
+      "file": {
+        "path": "characters.bin",
+        "from": "shinonome",
+        "steps": [
+          {
+            "gunzip": true
+          },
+          {
+            "code": {
+              "module": "checks/x68000-characters.ts",
+              "export": "charactersRom"
+            }
+          }
+        ],
+        "bytes": 786432,
+        "sha256": "d125560d4ededb8a153a283bd1438df02fffdce995785af9ef9b7f1716dd84ab"
+      },
+      "parts": [
+        {
+          "name": "Shinonome fonts 0.9.11",
+          "licence": "Public-Domain",
+          "notice": "The Shinonome fonts, by the authors that The Electronic Font Open Laboratory (2001) names, who offer them as Public Domain and declare that they will not exercise their rights; the fonts may be changed, converted, built in and passed on, and come with no warranty. UGM’s own code (checks/x68000-characters.ts) changed them: it arranged their characters as the X68000’s ROM has them and doubled the dots of the ones for the larger sizes.",
+          "licence_files": [
+            {
+              "path": "LICENSE.txt",
+              "from": "shinonome",
+              "steps": [
+                {
+                  "gunzip": true
+                },
+                {
+                  "tar": "xfonts-shinonome-0.9.11/LICENSE"
+                }
+              ],
+              "bytes": 659,
+              "sha256": "86fbc28a39b01c4c0368e60b5234508353e860aeb10786057bf8ceb9b280afda"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "setups": [
+    {
+      "name": "A disk",
+      "about": "Your start-up ROM (the X68000’s IPL ROM, 128 KiB) starts the disk image that you give in drive 0: a game that loads itself starts by itself. The characters are those of the free Shinonome fonts. Two gamepads or the keys are the joysticks, and the mouse is a mouse. You change the disks while the game runs.",
+      "roots": [
+        "x68000"
+      ],
+      "storages": {
+        "ipl": {
+          "given": "your start-up ROM file (the X68000’s IPL ROM)",
+          "same_for_every_game": true
+        },
+        "characters": {
+          "served": "characters"
+        },
+        "disk": {
+          "given": "the disk image (.xdf, .hdm, .2hd or .dim)",
+          "known_by": [
+            {
+              "named": [
+                "*.xdf",
+                "*.hdm",
+                "*.2hd",
+                "*.dim"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

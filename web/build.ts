@@ -10,7 +10,7 @@
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { inflateRawSync } from 'node:zlib';
+import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,6 +29,7 @@ import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
 import { APP, directoryOf, ORIGIN, sitePages, type Checked, type MachineClaims, type SiteInput } from './site/pages.ts';
+import { tarFile } from '../checks/formats.ts';
 import { nodeEnv } from '../test/corpus.ts';
 import { codeHash, KEPT, proofOf, type Hashes } from '../test/kept.ts';
 import { catalogProblems, parseCatalog, type Catalog } from './site/catalog.ts';
@@ -147,12 +148,7 @@ export function setupsOf(dir: string): Setups | null {
   const file = join(dir, 'setups.json');
   if (!existsSync(file)) return null;
   // A made medium's module runs here, in Node, when the site is built; the page gets the bytes it returns.
-  const make = (module: string, name: string): Uint8Array => {
-    const f = (createRequire(import.meta.url)(join(root, module)) as Record<string, unknown>)[name];
-    if (typeof f !== 'function') throw new Error(`${file}: ${module} has no function ${name}`);
-    return f() as Uint8Array;
-  };
-  const setups = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, make);
+  const setups = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, (module, name) => exported(module, name)());
   if (setups.machine !== dir.split(/[\\/]/).at(-1)) throw new Error(`${file}: machine is "${setups.machine}", not the directory's name`);
   return setups;
 }
@@ -333,6 +329,13 @@ function zipEntry(data: Uint8Array, name: string): Uint8Array {
   throw new Error(`the archive holds no ${name}`);
 }
 
+// The function that a module of this repository exports by a name.
+function exported(module: string, name: string): (...given: Uint8Array[]) => Uint8Array {
+  const f = (createRequire(import.meta.url)(join(root, module)) as Record<string, unknown>)[name];
+  if (typeof f !== 'function') throw new Error(`${module} has no function ${name}`);
+  return f as (...given: Uint8Array[]) => Uint8Array;
+}
+
 // The file that a step of a pinned file makes of the file before it (setup.ts, Step).
 function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
   if ('zip' in st) return zipEntry(bytes, st.zip);
@@ -348,6 +351,9 @@ function takeStep(bytes: Uint8Array, st: Step): Uint8Array {
     return bytes.slice(offset, offset + length);
   }
   if ('c_array' in st) return cArray(bytes, st.c_array);
+  if ('gunzip' in st) return new Uint8Array(gunzipSync(bytes));
+  if ('tar' in st) return tarFile(bytes, st.tar);
+  if ('code' in st) return exported(st.code.module, st.code.export)(bytes);
   return optionRom(bytes, st.option_rom);
 }
 

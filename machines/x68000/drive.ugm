@@ -1,0 +1,172 @@
+// A floppy disk drive of the Sharp X68000, at the level of the bytes that turn past the head (as machines/upd765's upd765a
+// takes them), with the disk of an image that holds the bytes of its sectors and nothing else, or none.
+//
+// Derived from MAME's xdf_dsk.cpp and dim_dsk.cpp (BSD-3-Clause, revision mame0270), which give the shapes; see about.json
+// derivedFrom.
+//
+// - An image is known by its length: 77 cylinders of 2 sides with 8 sectors of 1024 bytes (1 261 568 bytes; .xdf, .hdm,
+//   .2hd), 80 of 15 sectors of 512 (1 228 800), 80 of 18 (1 474 560), and at the lower density 80 of 9 (737 280) and of 8
+//   (655 360). A .dim image has 256 bytes before them, whose first says the shape, and "DIFC HEADER" at the byte AB.
+// - The disk turns 360 times a minute, or 300 with 18 sectors. Its bits come at 500 000 a second, or, while `slow` is 1, at
+//   300 000, as the lower density's do at this speed; the other rate finds no marks.
+// - A turn is 146 bytes before the first sector, the sectors with their marks, IDs, CRCs and gaps, and a gap that fills it.
+// - A sector that is written puts its bytes in the place of the ones that pass. A track that is formatted keeps the shape
+//   that the image has: a sector of another length or number is not kept.
+component x68_drive(CLOCK: u32 = 10000000, BYTES: u32 = 1474816, CYLINDERS: u8 = 84) {
+  mem disk: u8[BYTES];
+  reg size: u21;       // the bytes of the image, which the host sets (0: no disk)
+  in motor: u1;
+  in slow: u1;
+  in side: u1;
+  in step: u1;
+  in inward: u1;
+  in write: u1;
+  in wbyte: u8;
+  in wmark: u2;
+  out ready: u1;
+  out track0: u1;
+  out index: u1;
+  out cell: u1;
+  out byte: u8;
+  out mark: u2;
+
+  // The shape of the disk, taken when its length changes.
+  reg known: u21;
+  reg header: u9;           // the bytes before the first sector
+  reg sectors: u5 = 8;
+  reg code: u2 = 3;         // the sectors' length: 128 bytes doubled so many times
+  reg tracks: u7 = 77;
+  reg low: u1;
+  reg late: u1;             // the sectors after the first track's first are numbered from 10 on
+  reg turn: u14 = 10416;    // the bytes of a turn
+  reg gap: u8 = 0x74;
+
+  reg cylinder: u8;
+  reg clock: u32;
+  reg turned: u14;          // the bytes since the index
+  reg sector: u5;           // the sector that passes, from 0
+  reg at: u14;              // its bytes that have passed, or those before the first one
+  reg started: u1;
+
+  // What is written: the bytes since the last mark, and the ID, or the place, that they belong to.
+  reg wrote: u14;
+  reg wrote_id: u1;
+  reg formats: u1;
+  reg fits: u1;             // the sector that is formatted is one of the image's
+  reg numbered: u8;
+
+  wire length: u14;
+  wire over: u1;
+  wire known_track: u1;
+
+  comb {
+    length = 14'd128 << code;
+    over = sector >= sectors;
+    known_track = cylinder < zext(tracks, 8) && slow == low;
+    ready = motor == 1 && size != 0;
+    track0 = cylinder == 0;
+    let bytes: u32 = slow == 1 ? 32'd37500 : 32'd62500;
+    cell = ready == 1 && clock + bytes >= CLOCK;
+    index = cell == 1 && turned >= turn - 1;
+    let here: u1 = cell == 1 && started == 1 && over == 0 && known_track == 1;
+    mark = here == 0 ? 2'd0 : at == 15 ? 2'd1 : at == 59 ? 2'd2 : 2'd0;
+    byte = here == 0 ? 8'h4E : at >= 60 && at < 60 + length ? disk[place(sector, at - 60)] : at == 15 ? 8'hFE : at == 59 ? 8'hFB
+      : at == 16 ? cylinder : at == 17 ? zext(side, 8) : at == 18 ? number(sector) : at == 19 ? zext(code, 8)
+      : at < 12 || (at >= 44 && at < 56) ? 8'h00 : 8'h4E;
+  }
+
+  fn number(s: u5) -> u8 {
+    return zext(s, 8) + (late == 1 && (s != 0 || cylinder != 0) ? 8'd10 : 8'd1);
+  }
+
+  // Where a byte of a sector of the track under the head is in the image.
+  fn place(s: u5, i: u14) -> u32 {
+    let before: u32 = (zext(cylinder, 32) * 2 + zext(side, 32)) * zext(sectors, 32) + zext(s, 32);
+    return zext(header, 32) + (before << (zext(code, 6) + 7)) + zext(i, 32);
+  }
+
+  proc keep(s: u5, i: u14) {
+    let to: u32 = place(s, i);
+    if to < zext(size, 32) && known_track == 1 { disk[to] = wbyte; }
+  }
+
+  proc put() {
+    if wmark == 1 {
+      formats = 1;
+      wrote = 0;
+      wrote_id = 1;
+      fits = 1;
+    } else if wmark == 2 || wmark == 3 {
+      wrote = 0;
+      wrote_id = 0;
+    } else if formats == 1 {
+      if wrote_id == 1 {
+        if wrote == 0 && wbyte != cylinder { fits = 0; }
+        if wrote == 1 && wbyte != zext(side, 8) { fits = 0; }
+        if wrote == 2 {
+          numbered = wbyte - number(late == 1 ? 5'd1 : 5'd0) + (late == 1 ? 8'd1 : 8'd0);
+        }
+        if wrote == 3 && wbyte != zext(code, 8) { fits = 0; }
+      } else if wrote < length && fits == 1 && numbered < zext(sectors, 8) {
+        keep(numbered[4:0], wrote);
+      }
+      if wrote != 0x3FFF { wrote = wrote + 1; }
+    } else if started == 1 && over == 0 && at >= 60 && at < 60 + length {
+      keep(sector, at - 60);
+    }
+  }
+
+  proc shape() {
+    known = size;
+    let first: u8 = disk[0];
+    let is_dim: u1 = disk[0xAB] == 0x44 && disk[0xAC] == 0x49 && disk[0xAD] == 0x46 && disk[0xAE] == 0x43;
+    header = is_dim == 1 ? 9'd256 : 9'd0;
+    let hc: u1 = is_dim == 1 ? first == 2 : size == 1228800;
+    let hq: u1 = is_dim == 1 ? first == 9 : size == 1474560;
+    let nine: u1 = is_dim == 1 && (first == 1 || first == 3);
+    let dd: u1 = is_dim == 0 && (size == 737280 || size == 655360);
+    low = dd;
+    late = is_dim == 1 && first == 1;
+    code = hc == 1 || hq == 1 || dd == 1 ? 2'd2 : 2'd3;
+    sectors = hc == 1 ? 5'd15 : hq == 1 ? 5'd18 : nine == 1 || (dd == 1 && size == 737280) ? 5'd9 : 5'd8;
+    tracks = is_dim == 0 && (hc == 1 || hq == 1 || dd == 1) ? 7'd80 : 7'd77;
+    turn = hq == 1 ? 14'd12500 : dd == 1 ? 14'd6250 : 14'd10416;
+    gap = nine == 1 ? 8'h39 : hc == 1 || hq == 1 || dd == 1 ? 8'h54 : 8'h74;
+  }
+
+  tick {
+    if known != size { shape(); }
+    if step == 1 {
+      if inward == 1 {
+        if cylinder != CYLINDERS - 1 { cylinder = cylinder + 1; }
+      } else if cylinder != 0 {
+        cylinder = cylinder - 1;
+      }
+    }
+    if ready == 1 {
+      clock = clock + (slow == 1 ? 32'd37500 : 32'd62500);
+      if cell == 1 {
+        clock = clock - CLOCK;
+        if write == 1 { put(); } else { formats = 0; }
+        if index == 1 {
+          turned = 0;
+          at = 0;
+          sector = 0;
+          started = 0;
+        } else {
+          turned = turned + 1;
+          at = at + 1;
+          if started == 0 {
+            if at == 146 {
+              started = 1;
+              at = 0;
+            }
+          } else if over == 0 && at == length + 62 + zext(gap, 14) {
+            at = 0;
+            sector = sector + 1;
+          }
+        }
+      }
+    }
+  }
+}

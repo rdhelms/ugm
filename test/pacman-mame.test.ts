@@ -5,7 +5,7 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { MAME_REVISION, MAME_SEEN, MAME_SET, MAME_SOURCE, RUNS, SET_FILES, hashes, type Run } from '../checks/pacman-mame.ts';
+import { MAME_REVISION, MAME_SEEN, MAME_SET, RUNS, SET_FILES, hashes, type Run } from '../checks/pacman-mame.ts';
 import { MAME_REVISION as BUILT_REVISION, boardMame, recordBoard } from './mame.ts';
 
 // MAME's results for a run, as the check takes the board's: its pictures turned as its screen's ROT90 turns them, the
@@ -31,7 +31,7 @@ function mame(exe: string, run: Run) {
 
 test('MAME\'s Pac-Man driver gives, for each run of checks/pacman-mame.ts, the hashes the check records', (t) => {
   assert.equal(MAME_REVISION, BUILT_REVISION);
-  const exe = boardMame(MAME_SOURCE);
+  const exe = boardMame();
   if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');
   assert.deepEqual(RUNS.map((run) => mame(exe, run)), MAME_SEEN);
 });

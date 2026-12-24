@@ -1,0 +1,514 @@
+// The picture circuits of the Sharp X68000: the CRT controller, which places the picture and reads the graphic and the
+// text memory; the sprite controller, with its two backgrounds; and the video controller, with its palettes, which lays
+// the three screens over each other.
+//
+// Sources: the X68000 pages of the GameSX wiki (the registers' bits, the structure of the memories and the colours of the
+// 65536 colour mode); derived from MAME's x68k_crtc.cpp, x68k_v.cpp and x68k.cpp (BSD-3-Clause, revision mame0270), which
+// give the clocks, the sprites, what is transparent and what lies over what; see about.json derivedFrom.
+//
+// - `access` is 1 in the one tick in which an access of the processor or of the DMA controller takes effect, and `area`
+//   says to what: 0 the graphic memory (C00000), 1 the text memory (E00000), 2 the CRT controller (E80000), 3 the video
+//   controller (E82000), 4 the sprite controller (EB0000). `at` is the word's number within it. `dout` is what a read gives.
+// - Time goes by characters of 8 dots of the dot clock, which is one of the two oscillators divided as register 20 of the
+//   CRT controller says. A raster has register 0 + 1 characters, and a picture register 4 + 1 rasters. The dots are shown
+//   from character register 2 + 5 up to register 3 + 5, in the rasters from register 6 + 1 to register 7; the raster's
+//   number changes as its dots end.
+// - `vdisp` is 1 in the rasters that are shown; `hdisp` is 1 while the dots of a raster are shown; `raster_irq` is 1 in the
+//   raster of register 9.
+// - A picture of 256 lines at 31 kHz shows each line in two rasters; one of 1024 lines at 31 kHz, or 512 at 15 kHz, shows
+//   each second line in one picture and the others in the next.
+// - The text memory holds four planes; a dot's number in its palette has a bit of each. The planes follow each other in
+//   `text`.
+// - The graphic memory holds 512 x 512 words of 16 bits: four pages of 16 colours, two of 256, one of 65536, or one page of
+//   1024 x 1024 dots of 16 colours.
+// - A screen's dot is transparent when its number is 0, or its colour. The screens lie as the priority register says, and
+//   under all of them is the background's or the text's colour 0.
+// - `screen` is the picture without a border, `rows` lines of `columns` dots that follow each other.
+//
+// Not described: the picture taken from a video input and laid over it, the bits 7 and 13..15 of the video controller's
+// register 2, translucency with the text's colour 0, and the mode of 50 MHz of later models.
+
+component x68_video(CLOCK: u32 = 10000000) {
+  in reset: u1;
+  in access: u1;
+  in area: u3;
+  in at: u20;
+  in rw: u1;
+  in uds: u1;
+  in lds: u1;
+  in din: u16;
+  in contrast: u4;
+  in high_dots: u1;       // the system port's bit for the other divisions of the dot clock
+  out dout: u16;
+  out vdisp: u1;
+  out hdisp: u1;
+  out raster_irq: u1;
+  out frame: u1;          // a picture is whole in this tick
+  out columns: u11;
+  out rows: u11;
+  out across: u7;         // the shape of a dot: its width,
+  out down: u7;           // and its height
+
+  mem graphic: u16[262144];
+  mem text: u16[262144]; // the plane in bits 17..16 of the place
+  mem graphic_palette: u16[256];
+  mem palette: u16[256];  // the text's and the sprites'
+  mem patterns: u16[16384];
+  mem sprites: u16[512];
+  mem screen: u24[1048576];
+
+  // ----- registers -----
+  mem crtc: u16[24] = AT_FIRST;
+  // The picture of 768 x 512 dots at 31 kHz.
+  const AT_FIRST: u16[24] = [137, 14, 28, 124, 567, 5, 40, 552, 27, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x16, 0, 0, 0];
+  mem background: u16[9]; // EB0800: the scrolling of the two, control, total, and the places and size of the sprites' screen
+  reg vc0: u16;
+  reg vc1: u16;
+  reg vc2: u16;
+  reg copying: u1;        // the text's lines are copied in each raster
+  reg clearing: u2;       // the graphic memory's fast clear: 1 it waits for the picture, 2 it goes on
+
+  // ----- time -----
+  const FAST: u32 = 69551990;
+  const SLOW: u32 = 38863630;
+  reg phase: u32;         // the oscillator's cycles, times CLOCK, since the character's start
+  reg column: u8;         // the character of the raster
+  reg raster: u10;
+  reg field: u1;
+  reg shown: u1;          // the raster is one of the picture
+  reg first: u10;         // the picture's first raster, as it was at the picture's start
+  reg whole: u1;
+  wire character: u1;     // a character ends in this tick
+  wire cycles: u32;       // the oscillator's cycles, times CLOCK, in a tick
+  wire length: u32;       // and in a character
+  wire doubled: u1;
+  wire interlaced: u1;
+  wire line: u10;         // the line of the picture that this raster shows
+  wire width: u8;         // in characters
+
+  // ----- the sprites of a raster -----
+  mem dots: u10[1024];    // by the dot of the sprites' screen: the colour's number and, in bits 9..8, the priority
+  wire sprite_line: u10;
+
+  fn divisor(mode: u5, other: u1) -> u4 {
+    let slow: u1 = mode[4] == 0 || other == 1;
+    return mode[1:0] == 0 ? (slow == 1 ? 4'd8 : 4'd6) : mode[1:0] == 1 ? (slow == 1 ? 4'd4 : 4'd3) : 4'd2;
+  }
+
+  comb {
+    let mode: u16 = crtc[20];
+    cycles = mode[4] == 1 ? FAST : SLOW;
+    length = CLOCK * (zext(divisor(mode[4:0], high_dots), 32) << 3);
+    character = phase + cycles >= length;
+    doubled = mode[4] == 1 && mode[3:2] == 0;
+    interlaced = mode[4] == 1 ? mode[3] == 1 : mode[3:2] != 0;
+    let since: u10 = raster - crtc[6][9:0] - 1;
+    line = doubled == 1 ? since >> 1 : interlaced == 1 ? cat(since[8:0], field) : since;
+    width = crtc[3][7:0] - crtc[2][7:0];
+    sprite_line = sprite_row();
+
+    vdisp = shown;
+    hdisp = column >= crtc[2][7:0] + 5 && column < crtc[3][7:0] + 5;
+    raster_irq = raster == crtc[9][9:0];
+    frame = whole;
+    columns = cat(width, 3'd0);
+    let height: u10 = crtc[7][9:0] - crtc[6][9:0];
+    rows = doubled == 1 ? zext(height >> 1, 11) : interlaced == 1 ? cat(height, 1'b0) : zext(height, 11);
+    // At 31 kHz the picture of 768 x 512 dots fills a screen of 4 by 3; at 15 kHz one of 256 x 240 does.
+    let dot: u7 = zext(divisor(mode[4:0], high_dots), 7);
+    across = mode[4] == 1 ? dot << 2 : dot * 5;
+    down = mode[4] == 1 ? (doubled == 1 ? 7'd18 : interlaced == 1 ? 7'd5 : 7'd9) : interlaced == 1 ? 7'd16 : 7'd32;
+
+    // ----- reads -----
+    dout = area == 0 ? graphic_read(at) : area == 1 ? text[at[17:0]]
+      : area == 2 ? (at[9] == 1 ? cat(12'd0, copying, 1'b0, clearing != 0, 1'b0)
+        : at[8:0] == 20 || at[8:0] == 21 ? crtc[at[4:0]] : 16'd0)
+      : area == 3 ? (at[9:8] == 0 ? graphic_palette[at[7:0]] : at[9:8] == 1 ? palette[at[7:0]]
+        : at[9:7] == 4 ? vc0 : at[9:7] == 5 ? vc1 : at[9:7] == 6 ? vc2 : 16'd0)
+      : at[14] == 1 ? patterns[at[13:0]] : at[13:0] < 512 ? sprites[at[8:0]]
+      : at[13:0] >= 1024 && at[13:0] < 1033 ? background[at[3:0]] & (at[3:0] < 4 ? 16'h03FF : 16'hFFFF) : 16'hFFFF;
+  }
+
+  // ----- the memories, as the processor sees them -----
+  // The way in which the processor reaches the graphic memory: 0 pages of 16 colours, 1 of 256, 3 whole words, 4 the page
+  // of 1024 x 1024 dots.
+  fn graphic_mode() -> u3 {
+    let mode: u16 = crtc[20];
+    return mode[11] == 1 ? 3'd3 : mode[10] == 1 ? 3'd4 : zext(mode[9:8], 3);
+  }
+
+  fn graphic_read(a: u20) -> u16 {
+    match graphic_mode() {
+      0 => { return (graphic[a[17:0]] >> (zext(a[19:18], 4) << 2)) & 15; }
+      1 => { return a[19] == 1 ? 16'hFFFF : a[18] == 1 ? graphic[a[17:0]] >> 8 : graphic[a[17:0]] & 255; }
+      4 => { return (graphic[cat(a[18:10], a[8:0])] >> (zext(cat(a[19], a[9]), 4) << 2)) & 15; }
+      _ => { return a[19:18] == 0 ? graphic[a[17:0]] : 16'hFFFF; }
+    }
+  }
+
+  proc graphic_write(a: u20, lanes: u16) {
+    match graphic_mode() {
+      0 => {
+        let by: u4 = zext(a[19:18], 4) << 2;
+        let mask: u16 = (lanes & 15) << by;
+        graphic[a[17:0]] = (graphic[a[17:0]] & ~mask) | ((din << by) & mask);
+      }
+      1 => {
+        if a[19] == 0 {
+          let by: u4 = a[18] == 1 ? 4'd8 : 4'd0;
+          let mask: u16 = (lanes & 255) << by;
+          graphic[a[17:0]] = (graphic[a[17:0]] & ~mask) | ((din << by) & mask);
+        }
+      }
+      4 => {
+        let where: u18 = cat(a[18:10], a[8:0]);
+        let by: u4 = zext(cat(a[19], a[9]), 4) << 2;
+        let mask: u16 = (lanes & 15) << by;
+        graphic[where] = (graphic[where] & ~mask) | ((din << by) & mask);
+      }
+      _ => {
+        if a[19:18] == 0 { graphic[a[17:0]] = (graphic[a[17:0]] & ~lanes) | (din & lanes); }
+      }
+    }
+  }
+
+  proc text_write(a: u18, lanes: u16) {
+    let kept: u16 = crtc[21][9] == 1 ? lanes & ~crtc[23] : lanes;
+    let chosen: u4 = crtc[21][8] == 1 ? crtc[21][7:4] : 4'd1 << a[17:16];
+    for p: u3 in 0..4 {
+      if (chosen >> p)[0] == 1 {
+        let to: u18 = cat(p[1:0], a[15:0]);
+        text[to] = (text[to] & ~kept) | (din & kept);
+      }
+    }
+  }
+
+  proc write() {
+    let lanes: u16 = cat(uds == 1 ? 8'hFF : 8'd0, lds == 1 ? 8'hFF : 8'd0);
+    match area {
+      0 => { graphic_write(at, lanes); }
+      1 => { text_write(at[17:0], lanes); }
+      2 => {
+        if at[9] == 1 {
+          if lds == 1 {
+            copying = din[3];
+            if din[1] == 1 && clearing == 0 { clearing = 1; }
+            if din[1] == 0 { clearing = 0; }
+          }
+        } else if at[8:0] < 24 {
+          crtc[at[4:0]] = (crtc[at[4:0]] & ~lanes) | (din & lanes);
+        }
+      }
+      3 => {
+        let n: u8 = at[7:0];
+        if at[9:8] == 0 {
+          graphic_palette[n] = (graphic_palette[n] & ~lanes) | (din & lanes);
+        } else if at[9:8] == 1 {
+          palette[n] = (palette[n] & ~lanes) | (din & lanes);
+        } else if at[9:7] == 4 {
+          vc0 = (vc0 & ~lanes) | (din & lanes);
+        } else if at[9:7] == 5 {
+          vc1 = (vc1 & ~lanes) | (din & lanes);
+        } else if at[9:7] == 6 {
+          vc2 = (vc2 & ~lanes) | (din & lanes);
+        }
+      }
+      _ => {
+        if at[14] == 1 {
+          patterns[at[13:0]] = (patterns[at[13:0]] & ~lanes) | (din & lanes);
+        } else if at[13:0] < 512 {
+          sprites[at[8:0]] = (sprites[at[8:0]] & ~lanes) | (din & lanes);
+        } else if at[13:0] >= 1024 && at[13:0] < 1033 {
+          background[at[3:0]] = (background[at[3:0]] & ~lanes) | (din & lanes);
+        }
+      }
+    }
+  }
+
+  // ----- the sprites and the backgrounds -----
+
+  // Eight dots of four bits in the other order.
+  fn mirrored(d: u32) -> u32 {
+    return cat(d[3:0], d[7:4], d[11:8], d[15:12], d[19:16], d[23:20], d[27:24], d[31:28]);
+  }
+
+  // Eight dots of a pattern: `half` is the half of a pattern of 16 dots, `y` the line, and `word` gives the number, the
+  // colours and the mirroring. The first dot is in bits 31..28.
+  fn dots_of(word: u16, big: u1, half: u1, y: u4) -> u32 {
+    let line_of: u4 = word[15] == 1 ? ~y : y;
+    let side: u1 = half ^ word[14];
+    let place: u14 = big == 1 ? cat(word[7:0], side, line_of, 1'b0) : cat(2'd0, word[7:0], line_of[2:0], 1'b0);
+    let d: u32 = cat(patterns[place], patterns[place | 1]);
+    return word[14] == 1 ? mirrored(d) : d;
+  }
+
+  // The line of the sprites' screen that the raster shows.
+  fn sprite_row() -> u10 {
+    let since: u10 = raster - background[7][9:0] - 1;
+    return background[8][3:2] == 0 && background[8][4] == 1 ? since >> 1 : since;
+  }
+
+  // Draws the sprites of the raster into `dots`, the first of them on top, 32 at most.
+  proc find_sprites() {
+    let row_now: u10 = sprite_row();
+    var found: u6 = 0;
+    for i: u8 in 0..128 {
+      let level: u2 = sprites[cat(i[6:0], 2'd3)][1:0];
+      if level != 0 {
+        let y: u10 = row_now + 16 - sprites[cat(i[6:0], 2'd1)][9:0];
+        if y < 16 && found < 32 {
+          found = found + 1;
+          let word: u16 = sprites[cat(i[6:0], 2'd2)];
+          let x: u10 = sprites[cat(i[6:0], 2'd0)][9:0] - 16;
+          for half: u2 in 0..2 {
+            let row: u32 = dots_of(word, 1, half[0], y[3:0]);
+            if row != 0 {
+              for k: u4 in 0..8 {
+                let dot: u4 = (row >> ((5'd7 - zext(k, 5)) << 2))[3:0];
+                let to: u10 = x + zext(half, 10) * 8 + zext(k, 10);
+                if dot != 0 && dots[to] == 0 { dots[to] = cat(level, word[11:8], dot); }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // The word that names the pattern of background n at the dot (x, y) of its plane.
+  fn tile(n: u1, x: u10, y: u10) -> u16 {
+    let control: u16 = background[4];
+    let place: u2 = n == 0 ? control[2:1] : control[5:4];
+    let big: u1 = background[8][0];
+    let square: u12 = big == 1 ? cat(y[9:4], x[9:4]) : cat(y[8:3], x[8:3]);
+    return patterns[cat(1'b1, place == 1, square)];
+  }
+
+  // Eight dots of background n, a byte each with the colours' group, the first in bits 63..56.
+  fn background_dots(n: u1, from: u10) -> u64 {
+    let big: u1 = background[8][0];
+    let x: u10 = from + background[n == 1 ? 4'd2 : 4'd0][9:0];
+    let y: u10 = sprite_line + background[n == 1 ? 4'd3 : 4'd1][9:0];
+    let one: u16 = tile(n, x, y);
+    let two: u16 = tile(n, x + 8, y);
+    let a: u32 = dots_of(one, big, x[3], y[3:0]);
+    let b: u32 = dots_of(two, big, !x[3], y[3:0]);
+    let by: u6 = zext(x[2:0], 6) << 2;
+    let row: u32 = (cat(a, b) << by)[63:32];
+    let groups: u32 = (cat(all_of(one[11:8]), all_of(two[11:8])) << by)[63:32];
+    return cat(groups[31:28], row[31:28], groups[27:24], row[27:24], groups[23:20], row[23:20], groups[19:16], row[19:16],
+      groups[15:12], row[15:12], groups[11:8], row[11:8], groups[7:4], row[7:4], groups[3:0], row[3:0]);
+  }
+  fn all_of(n: u4) -> u32 { return cat(n, n, n, n, n, n, n, n); }
+
+  // ----- the graphic screen -----
+
+  // The colours of 65536 colour mode: the word's bytes are looked up one by one.
+  fn looked_up(word: u16) -> u16 {
+    let h: u8 = word[15:8];
+    let l: u8 = word[7:0];
+    let upper: u16 = graphic_palette[h | 1];
+    let lower: u16 = graphic_palette[l & 0xFE];
+    return cat(h[0] == 0 ? upper[15:8] : upper[7:0], l[0] == 0 ? lower[15:8] : lower[7:0]);
+  }
+
+  fn cell(page: u2, x: u10) -> u16 {
+    let across_it: u9 = x[8:0] + crtc[cat(2'b01, page, 1'b0) + 5'd4][8:0];
+    let down_it: u9 = line[8:0] + crtc[cat(2'b01, page, 1'b1) + 5'd4][8:0];
+    return graphic[cat(down_it, across_it)];
+  }
+
+  // A dot of the graphic screen's page with the priority p: its number in the palette, 0 where it is transparent.
+  fn page_dot(p: u2, x: u10) -> u8 {
+    let page: u2 = (vc1[7:0] >> (zext(p, 3) << 1))[1:0];
+    if (vc2 >> p)[0] == 0 { return 0; }
+    if vc0[1:0] == 0 { return zext((cell(page, x) >> (zext(page, 4) << 2))[3:0], 8); }
+    if page[0] == 1 { return 0; }
+    let by: u4 = cat(page[1], 3'd0);
+    return cat((cell(page | 1, x) >> by)[7:4], (cell(page, x) >> by)[3:0]);
+  }
+
+  fn between(a: u16, b: u16) -> u16 { return ((a >> 1) & 0x7BDE) + ((b >> 1) & 0x7BDE); }
+
+  // A dot of the graphic screen: its colour, in bit 16 that it is one that shows what is under it, and in bit 17 that it
+  // lies over every screen.
+  fn graphic_dot(x: u10) -> u18 {
+    if vc0[2] == 1 {
+      if vc2[4] == 0 { return 0; }
+      let across_it: u10 = x + crtc[12][9:0];
+      let down_it: u10 = line + crtc[13][9:0];
+      let n: u4 = (graphic[cat(down_it[8:0], across_it[8:0])] >> (zext(cat(down_it[9], across_it[9]), 4) << 2))[3:0];
+      return zext(graphic_palette[n], 18);
+    }
+    if vc0[1:0] == 3 {
+      if vc2[3:0] == 0 { return 0; }
+      return zext(looked_up(cell(0, x)), 18);
+    }
+    // The first page that is on is the base page, whose odd dots are special when bit 12 of register 2 is on.
+    let base: u3 = vc2[0] == 1 ? 3'd0 : vc2[1] == 1 ? 3'd1 : vc2[2] == 1 ? 3'd2 : 3'd3;
+    if vc2[3:0] == 0 { return 0; }
+    let first_dot: u8 = page_dot(base[1:0], x);
+    if vc2[12] == 0 || first_dot[0] == 0 {
+      let n: u8 = first_dot != 0 ? first_dot : page_under(base, x);
+      return zext(graphic_palette[n], 18);
+    }
+    let colour: u16 = graphic_palette[first_dot & 0xFE];
+    let n: u8 = page_under(base, x);
+    // A dot of number 1 is not there.
+    if first_dot == 1 { return zext(graphic_palette[n], 18); }
+    if vc2[11] == 0 { return cat(2'b10, colour); }
+    return cat(1'b0, vc2[8], vc2[9] == 1 && n != 0 ? between(colour, graphic_palette[n]) : colour);
+  }
+
+  // The first dot that is not transparent of the pages after the one of priority p.
+  fn page_under(p: u3, x: u10) -> u8 {
+    for i: u3 in 1..4 {
+      if i > p {
+        let n: u8 = page_dot(i[1:0], x);
+        if n != 0 { return n; }
+      }
+    }
+    return 0;
+  }
+
+  // ----- the screens over each other -----
+  fn spread(c: u5, i: u1) -> u8 {
+    let six: u6 = cat(c, i);
+    let eight: u8 = cat(six, six[5:4]);
+    return contrast == 15 ? eight : (zext(eight, 12) * zext(contrast, 12) / 15)[7:0];
+  }
+
+  fn light(colour: u16) -> u24 {
+    return cat(spread(colour[10:6], colour[0]), spread(colour[15:11], colour[0]), spread(colour[5:1], colour[0]));
+  }
+
+  // Eight dots of a plane of the text, the first in bit 7.
+  fn text_dots(plane: u2, x: u10, y: u10) -> u8 {
+    let word: u16 = text[cat(plane, y, x[9:4])];
+    if x[3:0] == 0 { return word[15:8]; }
+    let more: u10 = x + 8;
+    return (cat(word, text[cat(plane, y, more[9:4])]) >> (5'd24 - zext(x[3:0], 5)))[7:0];
+  }
+
+  // The eight dots of the character that ends.
+  proc show(place: u8) {
+    let x: u10 = cat(place[6:0], 3'd0);
+    // The text's dots, four bits each, the first in bits 31..28.
+    let text_on: u1 = vc2[5] == 1 && crtc[20][12] == 0;
+    let across_text: u10 = x + crtc[10][9:0];
+    let down_text: u10 = line + crtc[11][9:0];
+    let t0: u8 = text_on == 0 ? 8'd0 : text_dots(0, across_text, down_text);
+    let t1: u8 = text_on == 0 ? 8'd0 : text_dots(1, across_text, down_text);
+    let t2: u8 = text_on == 0 ? 8'd0 : text_dots(2, across_text, down_text);
+    let t3: u8 = text_on == 0 ? 8'd0 : text_dots(3, across_text, down_text);
+
+    let sprites_on: u1 = vc2[6] == 1 && background[4][9] == 1;
+    let from: u10 = x + ((crtc[2][9:0] + 4 - background[6][9:0]) << 3);
+    let near: u64 = sprites_on == 1 && background[4][0] == 1 ? background_dots(0, from) : 0;
+    let far: u64 = sprites_on == 1 && background[4][3] == 1 && background[8][1:0] == 0 ? background_dots(1, from) : 0;
+    let graphic_on: u1 = crtc[20][11] == 0 && vc2[4:0] != 0;
+    let text_level: u2 = vc1[11:10] == 3 ? 2'd2 : vc1[11:10];
+    let sprite_level: u2 = vc1[13:12] == 3 ? 2'd2 : vc1[13:12];
+    let graphic_level: u2 = vc1[9:8] == 3 ? 2'd2 : vc1[9:8];
+    let start: u20 = zext(line, 20) * zext(columns, 20) + zext(x, 20);
+    if sprites_on == 0 && graphic_on == 0 {
+      for i: u4 in 0..8 {
+        let by: u4 = 4'd7 - i;
+        let n: u4 = cat((t3 >> by)[0], (t2 >> by)[0], (t1 >> by)[0], (t0 >> by)[0]);
+        screen[start + zext(i, 20)] = light(n != 0 && palette[n] != 0 ? palette[n] : palette[0]);
+      }
+      return;
+    }
+    for i: u4 in 0..8 {
+      let by: u4 = 4'd7 - i;
+      let text_dot: u8 = zext(cat((t3 >> by)[0], (t2 >> by)[0], (t1 >> by)[0], (t0 >> by)[0]), 8);
+      var sprite_dot: u8 = 0;
+      var under: u16 = palette[0];
+      if sprites_on == 1 {
+        let a: u8 = (near >> ((6'd7 - zext(i, 6)) << 3))[7:0];
+        let b: u8 = (far >> ((6'd7 - zext(i, 6)) << 3))[7:0];
+        let s: u10 = dots[from + zext(i, 10)];
+        dots[from + zext(i, 10)] = 0;
+        let back: u8 = a[3:0] != 0 && s[9:8] != 3 ? a : b[3:0] != 0 && s[9:8] < 2 ? b : 8'd0;
+        sprite_dot = back != 0 ? back : s[7:0];
+        if background[4][3] == 1 { under = palette[b]; } else if background[4][0] == 1 { under = palette[a]; }
+      }
+      let g: u18 = graphic_on == 1 ? graphic_dot(x + zext(i, 10)) : 0;
+      // Of the text's and the sprites' dots, the upper one that is not transparent.
+      let text_first: u1 = text_level <= sprite_level;
+      let number: u8 = text_first == 1 ? (text_dot != 0 ? text_dot : sprite_dot) : sprite_dot[3:0] != 0 ? sprite_dot : text_dot;
+      let of_text: u1 = text_first == 1 ? text_dot != 0 : sprite_dot[3:0] == 0 && text_dot != 0;
+      // Where the sprites' screen lies under the text's and neither has a dot, the background's colour 0 is the dot.
+      let bare: u1 = number[3:0] == 0 && sprites_on == 1 && text_on == 1 && text_first == 1;
+      let front: u16 = number[3:0] != 0 ? palette[number] : bare == 1 ? under : 16'd0;
+      let level: u2 = of_text == 1 ? text_level : sprite_level;
+      let over: u1 = g[17] == 1 || (g[15:0] != 0 && (front == 0 || graphic_level < level));
+      let colour: u16 = over == 1 ? (g[16] == 1 && front != 0 ? between(g[15:0], front) : g[16] == 1 && under != 0 ? between(g[15:0], under)
+        : g[15:0]) : front != 0 ? front : under;
+      screen[start + zext(i, 20)] = light(colour);
+    }
+  }
+
+  // Clears the line that was shown, in the pages that register 21 names.
+  proc clear_line() {
+    let keep: u16 = ~cat(crtc[21][3] == 1 ? 4'hF : 4'd0, crtc[21][2] == 1 ? 4'hF : 4'd0, crtc[21][1] == 1 ? 4'hF : 4'd0,
+      crtc[21][0] == 1 ? 4'hF : 4'd0);
+    let y: u9 = line[8:0] + crtc[13][8:0];
+    for i: u10 in 0..512 {
+      if crtc[20][10] == 1 || i < cat(width[6:0], 3'd0) {
+        let to: u18 = cat(y, i[8:0] + crtc[12][8:0]);
+        graphic[to] = graphic[to] & keep;
+      }
+    }
+  }
+
+  // Copies the four lines of the text that register 22 names.
+  proc copy_text() {
+    for p: u3 in 0..4 {
+      if (crtc[21] >> p)[0] == 1 {
+        for i: u9 in 0..256 {
+          text[cat(p[1:0], crtc[22][7:0], i[7:0])] = text[cat(p[1:0], crtc[22][15:8], i[7:0])];
+        }
+      }
+    }
+  }
+
+  tick {
+    if whole == 1 { whole = 0; }
+    if access == 1 && rw == 0 { write(); }
+    if character == 0 {
+      phase = phase + cycles;
+    } else {
+      phase = phase + cycles - length;
+      let here: u8 = column;
+      column = here >= crtc[0][7:0] ? 8'd0 : here + 1;
+      if shown == 1 && hdisp == 1 { show(here - crtc[2][7:0] - 5); }
+      if here == crtc[3][7:0] + 4 || (here >= crtc[0][7:0] && crtc[3][7:0] + 4 > crtc[0][7:0]) {
+        // The raster's dots end.
+        if shown == 1 && clearing == 2 { clear_line(); }
+        if copying == 1 { copy_text(); }
+        if raster >= crtc[4][9:0] {
+          raster = 0;
+          field = !field;
+        } else {
+          raster = raster + 1;
+        }
+        if raster == crtc[7][9:0] + 1 && shown == 1 {
+          shown = 0;
+          whole = 1;
+          if clearing == 2 { clearing = 0; }
+        }
+        if raster == crtc[6][9:0] + 1 {
+          shown = 1;
+          if clearing == 1 { clearing = 2; }
+        }
+        if shown == 1 && vc2[6] == 1 && background[4][9] == 1 { find_sprites(); }
+      }
+    }
+    if reset == 1 {
+      for i: u5 in 0..24 { crtc[i] = AT_FIRST[i]; }
+      copying = 0;
+      clearing = 0;
+    }
+  }
+}

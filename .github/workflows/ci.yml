@@ -310,7 +310,7 @@ jobs:
       # The headers that MAME's own interface needs (SDL2, SDL2_ttf, fontconfig) and GCC 14, whose headers still give
       # what the MAME revision of test/mame.ts takes from them (the runner's own GCC is later), from Ubuntu's archive,
       # so that test/mame.ts can build MAME's own drivers for the tests that compare a board with them
-      # (test/pacman-mame.test.ts), with CC and CXX naming GCC 14; retried with backoff, 4 attempts in all, as the
+      # (those that call boardMame), with CC and CXX naming GCC 14; retried with backoff, 4 attempts in all, as the
       # browser's packages are. A MAME it builds is kept in the cache, by the revision and the build that test/mame.ts
       # names, and never committed.
       - run: |

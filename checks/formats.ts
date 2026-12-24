@@ -1,5 +1,5 @@
 // Readers, for checks, of the file formats in which test programs and their expected results are published: ZIP
-// archives (stored, deflated, imploded or shrunk entries) and PNG images (non-interlaced, grey or RGB(A), 1 to 8 bits per sample).
+// archives (stored, deflated, imploded or shrunk entries), tar archives, and PNG images (non-interlaced, grey or RGB(A), 1 to 8 bits per sample).
 // They use only what every JavaScript host has (DecompressionStream), so that checks stay host-neutral.
 
 async function inflate(data: Uint8Array, format: 'deflate' | 'deflate-raw'): Promise<Uint8Array> {
@@ -139,6 +139,18 @@ export async function unzip(zip: Uint8Array): Promise<Map<string, Uint8Array>> {
     else throw new Error(`${name}: ZIP compression method ${method} is not read`);
   }
   return files;
+}
+
+// The file at a path in a tar archive (POSIX.1-1988's format, ustar, or the one before it).
+export function tarFile(tar: Uint8Array, path: string): Uint8Array {
+  const field = (at: number, length: number): string => new TextDecoder('latin1').decode(tar.subarray(at, at + length)).replace(/\0.*$/s, '');
+  for (let at = 0; at + 512 <= tar.length && tar[at] !== 0;) {
+    const size = parseInt(field(at + 124, 12).trim(), 8);
+    const prefix = field(at + 257, 5) === 'ustar' ? field(at + 345, 155) : '';
+    if ((prefix === '' ? '' : `${prefix}/`) + field(at, 100) === path) return tar.slice(at + 512, at + 512 + size);
+    at += 512 + Math.ceil(size / 512) * 512;
+  }
+  throw new Error(`the tar archive holds no ${path}`);
 }
 
 export type Image = { width: number; height: number; channels: number; depth: number; samples: Uint16Array };

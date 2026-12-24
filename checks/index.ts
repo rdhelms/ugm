@@ -86,7 +86,9 @@ import { mos6532Mame } from './mos6532-mame.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 import { sn76489Mame } from './sn76489-mame.ts';
+import { msm6258Mame } from './msm6258-mame.ts';
 import { pacmanMame } from './pacman-mame.ts';
+import { x68000Mame } from './x68000-mame.ts';
 import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
@@ -194,6 +196,7 @@ export const CHECKS: Check[] = [
   ym2612YmfmWasm,
   lspc2Mame,
   atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests,
+  msm6258Mame, x68000Mame,
   neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck, neoGeoCdMame, neoGeoCdStartRomCalls,
   ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
   sdspSnesSpcWasm,

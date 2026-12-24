@@ -12,7 +12,7 @@
 // that every driver includes (src/emu, src/lib, src/osd) is not followed: a description takes nothing from it.
 //
 // The whole-board reference. `boardMame` builds, from MAME's whole source tree at the revision, a MAME that holds only
-// the drivers of one source file (MAME's own `SOURCES=` build), into .cache/mame-board/<revision>/<name>. Building it
+// the drivers of BOARD_SOURCES (MAME's own `SOURCES=` build), into .cache/mame-board/<revision>. Building it
 // compiles GPL code among MAME's framework; that program is run on this host and is never distributed.
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -97,11 +97,14 @@ export async function gatedClosure(starts: string[], revision = MAME_REVISION): 
   return out;
 }
 
-// A MAME that holds only the drivers of `source` (a path under src/mame), built once per revision; null when this host
-// cannot build it (no C++ compiler, or no SDL2 headers, which MAME's own interface needs).
-export function boardMame(source: string, revision = MAME_REVISION): string | null {
+// The sources (paths under src/mame) whose drivers the checks run. All are in one MAME, so that it is built once.
+export const BOARD_SOURCES = ['pacman/pacman', 'sharp/x68k'].map((x) => `src/mame/${x}.cpp`);
+
+// A MAME that holds only the drivers of BOARD_SOURCES, built once per revision; null when this host cannot build it (no
+// C++ compiler, or no SDL2 headers, which MAME's own interface needs).
+export function boardMame(revision = MAME_REVISION): string | null {
   if (spawnSync('c++', ['--version']).status !== 0 || spawnSync('sdl2-config', ['--version']).status !== 0) return null;
-  const name = posix.basename(source, '.cpp');
+  const name = 'boards';
   const dir = join(root, '.cache', 'mame-board', revision);
   const exe = join(dir, 'bin', name);
   if (existsSync(exe)) return exe;
@@ -116,7 +119,7 @@ export function boardMame(source: string, revision = MAME_REVISION): string | nu
   // body that cannot be valid, which the sol2 that MAME_REVISION holds has (-Wtemplate-body); earlier compilers ignore
   // the option that turns it off.
   const compilers = [...(process.env.CC ? [`OVERRIDE_CC=${process.env.CC}`] : []), ...(process.env.CXX ? [`OVERRIDE_CXX=${process.env.CXX}`] : [])];
-  execFileSync('make', [`-j${availableParallelism()}`, 'REGENIE=1', `SUBTARGET=${name}`, `SOURCES=${source}`, 'NOWERROR=1', 'USE_QTDEBUG=0',
+  execFileSync('make', [`-j${availableParallelism()}`, 'REGENIE=1', `SUBTARGET=${name}`, `SOURCES=${BOARD_SOURCES.join(',')}`, 'NOWERROR=1', 'USE_QTDEBUG=0',
     'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS_CXX=-Wno-template-body', ...compilers],
   { cwd: tree, stdio: ['ignore', 'ignore', 'inherit'] });
   mkdirSync(dirname(exe), { recursive: true });
