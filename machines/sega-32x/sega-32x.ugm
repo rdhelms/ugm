@@ -1,0 +1,52 @@
+// The Sega Genesis (machines/genesis) with the Sega 32X (unit.ugm) in its cartridge slot. PAL, JAPAN and SIX are the Genesis's.
+// The person supplies the cartridge and the three start-up ROMs. One tick is one cycle of the Genesis's 68000.
+component sega_32x(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1) {
+  in pad1: u12;       // 1: held. Bits 0..11: up, down, left, right, B, C, A, Start, Z, Y, X, Mode
+  in pad2: u12;
+
+  mem rom: u8[8388608];
+  mem screen: u24[153600];
+  mem bare: u16[20];
+  inst board: genesis_board(PAL = PAL, JAPAN = JAPAN, SIX = SIX, rom = rom, screen = screen, bare = bare);
+  inst unit: sega_32x_unit(PAL = PAL, rom = rom, screen = screen, bare = bare);
+
+  host clock main(ticks = 53693175 - 489751 * PAL, seconds = 7);
+  host video picture(memory = unit.picture, width = 320, height = 480, frame = board.frame, shown_width = unit.columns,
+    shown_height = board.vdp.rows, pixel_shape = [unit.across, unit.down]);
+  host audio fm(samples = 53693175 - 489751 * PAL, seconds = 1008, strobe = board.fm_step, channels = [board.ym.left, board.ym.right]);
+  host audio psg(samples = 53693175 - 489751 * PAL, seconds = 240, strobe = board.psg_strobe, channels = [board.vdp.level]);
+  host audio pulses(samples = 53693175 - 489751 * PAL, seconds = 1008, strobe = unit.sound, channels = [unit.left, unit.right]);
+  host media cartridge(memory = rom, length = board.cart.rom_length);
+  host media vectors(memory = unit.vectors);
+  host media master_rom(memory = unit.master_rom);
+  host media slave_rom(memory = unit.slave_rom);
+  host save cartridge_ram(memory = board.cart.ram);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [6, 4, 5, 10, 9, 8, 7, 11],
+    labels = ["A", "B", "C", "X", "Y", "Z", "Start", "Mode"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [6, 4, 5, 10, 9, 8, 7, 11],
+    labels = ["A", "B", "C", "X", "Y", "Z", "Start", "Mode"]);
+
+  comb {
+    board.pad1 = pad1;
+    board.pad2 = pad2;
+    board.pad3 = 0;
+    board.pad4 = 0;
+    unit.at = board.bus_at;
+    unit.wr = board.bus_wr;
+    unit.upper = board.bus_upper;
+    unit.lower = board.bus_lower;
+    unit.din = board.bus_dout;
+    unit.open = board.bus_open;
+    unit.line_done = board.line_done;
+    unit.line_from = board.line_from;
+    unit.line_columns = board.line_columns;
+    unit.twice = board.twice;
+    unit.hblank = board.in_hblank;
+    unit.vblank = board.in_vblank;
+    unit.refreshing = board.refreshing;
+    board.unit_there = unit.there;
+    board.unit_dout = unit.dout;
+    board.unit_holds = unit.holds;
+    board.cart_at = unit.cart_at;
+  }
+}

@@ -16,6 +16,8 @@ import { dataAndMusic, discImage, filesystem } from '../checks/compact-discs.ts'
 import { discTable } from '../web/cue.ts';
 import { psxExe } from '../checks/playstation-ps1-tests.ts';
 import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
+import { testCard as jaguarCard } from '../checks/jaguar-test-card.ts';
+import { testCard as sega32xCard } from '../checks/sega-32x-test-card.ts';
 import { testCard as pcEngineCard } from '../checks/pc-engine-ares.ts';
 import { supergrafxTestCard } from '../checks/supergrafx-ares.ts';
 import { lynxCard } from '../checks/lynx-test-card.ts';
@@ -86,6 +88,11 @@ describe('the machine for a file', () => {
       ['card.gen', genesisCard(), 'genesis'],
       ['game.md', filled(131072, { 0x100: ascii('SEGA') }), 'genesis'],
       ['game.bin', filled(131072, { 0x100: ascii(' SEGA') }), 'genesis'],
+      ['game.32x', filled(131072), 'sega-32x'],
+      ['game.bin', sega32xCard(), 'sega-32x'],
+      ['game.bin', filled(131072, { 0x100: ascii('SEGA GENESIS'), 0x3c0: ascii('MARS') }), 'sega-32x'],
+      ['game.j64', filled(131072), 'jaguar'],
+      ['game.rom', jaguarCard(), 'jaguar'],
       ['card.pce', pcEngineCard(), 'pc-engine'],
       ['card.sgx', supergrafxTestCard(), 'supergrafx'],
       ['card.ws', wonderswanCard(), 'wonderswan'],

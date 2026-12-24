@@ -1,0 +1,75 @@
+{
+  "machine": "jaguar",
+  "original": false,
+  "claims": [
+    {
+      "id": "board-follows-its-sources",
+      "subject": "jaguar",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 120 cases of checks/jaguar-board.ts, cartridges of UGM's started by UGM's own start-up ROM, the console does what its sources say: each of the 21 buttons of both pads reads in its place of the matrix, and no other; the cartridge's EEPROM keeps, erases, refuses and gives words, and holds them while the console is off; what the 68000, the graphics processor and the signal processor each write to the RAM and to the memories in Tom and Jerry, all three read, and the cartridge and the start-up ROM; a line of pixels has the colours of the manual's tables and bits in each of 4 ways to show them, at each of 8 widths; and each of the 3 timers interrupts the 68000 as often as its dividers say, within 1 in 1,000,000 ticks. Not judged: how long an access of the bus takes.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's cartridges and what the console's sources say of them",
+        "url": "checks/jaguar-board.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Atari's Technical and Software Reference Manuals (version 10, 1995), STMicroelectronics' data sheet of the M93C46, and MAME's jaguar.cpp for the addresses of the EEPROM",
+          "url": "https://github.com/asterick/jag-docs"
+        }
+      },
+      "check": "jaguar-board",
+      "expect": {
+        "unit": "kind of case",
+        "total": 6,
+        "passing": 6
+      }
+    },
+    {
+      "id": "test-card",
+      "subject": "jaguar",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/jaguar-test-card.ts, the made medium of the setup \"UGM's test card\"), run from power-on with UGM's own start-up ROM and tables, on the NTSC and on the PAL console: the picture after 90 frames is, dot for dot, the one that its tables give, a ground that the Blitter shades, a disc that it turns and scales by the numbers that the graphics processor says it used, and the ball and the text of the object processor; over the 60 frames after it, the sound carries a tone of 440 Hz on the left and one of 660 Hz on the right, each within 1 Hz. Not judged: whether the disc turns as fast as it does on a console, and the tones' levels.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's Atari Jaguar test card and the picture and tones that its tables give",
+        "url": "checks/jaguar-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Atari's Software Reference Manual for Tom and Jerry (version 10, 1995)",
+          "url": "https://github.com/asterick/jag-docs"
+        }
+      },
+      "check": "jaguar-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 6,
+        "passing": 6
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "jaguar",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), jaguar and jaguar(PAL = 1) run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "jaguar-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

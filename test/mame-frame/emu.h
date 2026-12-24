@@ -63,6 +63,9 @@ union PAIR {
   s32 sd;
 };
 
+#define COMBINE_DATA(varptr) (*(varptr) = (*(varptr) & ~mem_mask) | (data & mem_mask))
+inline u32 rotr_32(u32 v, int by) { by &= 31; return by ? v >> by | v << (32 - by) : v; }
+
 [[noreturn]] inline void fatalerror(const char *text, ...) {
   fputs(text, stderr);
   exit(3);
@@ -95,7 +98,6 @@ template <typename Class> struct device_type_impl : device_type_base {};
 #define DECLARE_DEVICE_TYPE(Type, Class) class Class; extern const device_type_impl<Class> Type;
 #define DEFINE_DEVICE_TYPE(Type, Class, ShortName, FullName) const device_type_impl<Class> Type;
 
-// The driver's memory, by address space.
 inline float u2f(u32 v) { return std::bit_cast<float>(v); }
 inline u32 f2u(float v) { return std::bit_cast<u32>(v); }
 inline u16 swapendian_int16(u16 v) { return u16(v << 8 | v >> 8); }
@@ -103,12 +105,17 @@ struct emu_fatalerror : std::runtime_error {
   template <typename... T> emu_fatalerror(const char *text, T &&...) : std::runtime_error(text) {}
 };
 
+// The driver's memory, by address space; `bus_bytes` is the width of the access.
+inline int bus_bytes = 0;
 inline std::function<u32(int space, offs_t address)> bus_read;
 inline std::function<void(int space, offs_t address, u32 data)> bus_write;
 
 struct memory_view;
 struct address_map {
   address_map &operator()(offs_t, offs_t) { return *this; }
+  template <typename... T> address_map &r(T &&...) { return *this; }
+  template <typename... T> address_map &w(T &&...) { return *this; }
+  template <typename... T> address_map &rw(T &&...) { return *this; }
   address_map &rom() { return *this; }
   address_map &ram() { return *this; }
   address_map &mirror(offs_t) { return *this; }
@@ -133,12 +140,14 @@ struct address_space_config {
 
 struct address_space {
   int number = 0;
-  u8 read_byte(offs_t a) const { return bus_read(number, a); }
-  u16 read_word(offs_t a) const { return bus_read(number, a); }
-  u32 read_dword(offs_t a) const { return bus_read(number, a); }
-  void write_byte(offs_t a, u8 d) const { bus_write(number, a, d); }
-  void write_word(offs_t a, u16 d) const { bus_write(number, a, d); }
-  void write_dword(offs_t a, u32 d) const { bus_write(number, a, d); }
+  u8 read_byte(offs_t a) const { bus_bytes = 1; return bus_read(number, a); }
+  u16 read_word(offs_t a) const { bus_bytes = 2; return bus_read(number, a); }
+  u32 read_dword(offs_t a) const { bus_bytes = 4; return bus_read(number, a); }
+  void write_byte(offs_t a, u8 d) const { bus_bytes = 1; bus_write(number, a, d); }
+  void write_word(offs_t a, u16 d) const { bus_bytes = 2; bus_write(number, a, d); }
+  void write_dword(offs_t a, u32 d) const { bus_bytes = 4; bus_write(number, a, d); }
+  u32 read_dword(offs_t a, u32) const { return read_dword(a); }
+  void write_dword(offs_t a, u32 d, u32) const { write_dword(a, d); }
   template <typename T> void cache(T &t) const { t.number = number; }
   template <typename T> void specific(T &t) const { t.number = number; }
 };
@@ -306,6 +315,9 @@ public:
     return e;
   }
   void set_icountptr(int &) {}
+  void set_input_line(int, int) {}
+  void yield() {}
+  const char *tag() const { return ""; }
   // What a chip that stops the processor or interrupts it tells the driver.
   std::function<void(int cycles)> on_stop; // -1: until the chip's trigger
   std::function<void(int line)> on_pulse;

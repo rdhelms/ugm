@@ -158,7 +158,7 @@ export function testCardPicture(): Uint32Array {
 }
 
 // A tone's frequency: the rising crossings of the samples' mean, over the time from the first to the last.
-function frequency(samples: Int32Array, rate: number): { hz: number; span: number } {
+export function frequency(samples: Int32Array, rate: number): { hz: number; span: number } {
   let mean = 0;
   for (const s of samples) mean += s;
   mean /= samples.length;

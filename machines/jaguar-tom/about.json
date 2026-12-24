@@ -1,0 +1,92 @@
+{
+  "machine": "jaguar-tom",
+  "name": "Atari Jaguar Tom",
+  "summary": "The Atari Jaguar's graphics chip of 1993: a RISC processor, a chip that copies and shades blocks of pixels, a processor that draws lists of objects line by line, the picture's times and the way of all of them to the memory.",
+  "partOf": [
+    "Atari Jaguar"
+  ],
+  "parts": {
+    "jaguar_tom": {
+      "name": "Tom",
+      "about": "The whole chip: its registers, the graphics processor, the Blitter, the object processor, the picture, a timer, and the 68000's interrupts.",
+      "members": {
+        "gpu": "Graphics processor",
+        "blitter": "Blitter",
+        "objects": "Object processor",
+        "own": "The graphics processor's memory",
+        "clut": "Table of colours",
+        "lines": "Line buffers",
+        "picture": "Picture"
+      }
+    },
+    "jaguar_risc": {
+      "name": "RISC processor",
+      "about": "The processor that Tom and Jerry each have, with a few instructions exchanged: 64 registers in two banks, and its own memory.",
+      "members": {
+        "r": "Registers",
+        "own": "Its own memory"
+      }
+    },
+    "jaguar_blitter": {
+      "name": "Blitter",
+      "about": "Fills, copies, turns and shades blocks of pixels, one pixel or 8 bytes at a time."
+    },
+    "jaguar_objects": {
+      "name": "Object processor",
+      "about": "Goes through a list of objects for each line of the picture and draws their pixels into a line buffer.",
+      "members": {
+        "lines": "Line buffers",
+        "clut": "Table of colours"
+      }
+    },
+    "jaguar_risc_bench": {
+      "name": "RISC processor test bench",
+      "about": "The processor with a memory of its own to reach, for running its tests.",
+      "members": {}
+    },
+    "jaguar_blitter_bench": {
+      "name": "Blitter test bench",
+      "about": "The Blitter with a memory to work in, for running its tests.",
+      "members": {}
+    },
+    "jaguar_objects_bench": {
+      "name": "Object processor test bench",
+      "about": "The object processor with a memory to work in, for running its tests.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's Jaguar processors (jaguar.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/jaguar/jaguar.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Jaguar blitter (jagblit.ipp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/jagblit.ipp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Jaguar object processor (jagobj.ipp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/jagobj.ipp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Jaguar video (jaguar_v.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/jaguar_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

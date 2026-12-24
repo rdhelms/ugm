@@ -23,11 +23,11 @@ import { assembleZ80 } from './z80asm.ts';
 // ----- the picture -----
 
 const list = <T>(n: number, f: (k: number) => T): T[] => Array.from({ length: n }, (_, k) => f(k));
-const FONT: Record<string, string> = { // 7 rows of 5 pixels, a row a character: its 5 bits, and 64
+export const FONT: Record<string, string> = { // 7 rows of 5 pixels, a row a character: its 5 bits, and 64
   A: 'NQQ_QQQ', B: '^QQ^QQ^', C: 'NQPPPQN', D: '^QQQQQ^', E: '_PP^PP_', G: 'NQPSQQO', H: 'QQQ_QQQ', I: 'NDDDDDN', J: 'GBBBBRL', K: 'QRTXTRQ',
   M: 'Q[UUQQQ', N: 'QYYUSSQ', O: 'NQQQQQN', R: '^QQ^TRQ', S: 'OPPNAA^', T: '_DDDDDD', U: 'QQQQQQN', V: 'QQQQQJD', W: 'QQQUUUJ', Y: 'QQJDDDD', ' ': '@@@@@@@',
 };
-const glyph = (rows: string): number[][] => list(8, (y) => list(8, (x) => (y < 7 && x < 5 && ((rows.charCodeAt(y) >> (4 - x)) & 1) ? 1 : 2)));
+export const glyph = (rows: string): number[][] => list(8, (y) => list(8, (x) => (y < 7 && x < 5 && ((rows.charCodeAt(y) >> (4 - x)) & 1) ? 1 : 2)));
 const LETTERS = Object.keys(FONT);
 // Tile 0x20 covers the picture's edge columns, and tile 0xFF is empty, as the call FIX_CLEAR has them.
 export const FIXED = (): Uint8Array => {
