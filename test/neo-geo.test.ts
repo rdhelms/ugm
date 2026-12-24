@@ -1,14 +1,18 @@
 // Checks of what machines/neo-geo does and the comparison with ares's Neo Geo leaves out (checks/neo-geo-ares.ts): the arcade
-// board's own fixed tiles and sound program and the latch that puts the cartridge's in their place, and the memory card's lock.
+// board's own fixed tiles and sound program and the latch that puts the cartridge's in their place, and the memory card's lock;
+// and that its setups give a cartridge's file a memory that holds it.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Session } from '../src/index.ts';
 import { wasm } from '../src/wasm.ts';
 import { abs, d, imm, type Asm68k } from '../checks/asm68k.ts';
 import { soundOf, startRom } from '../checks/neo-geo-ares.ts';
 import { latchAt, LSPC, neoFile, PALETTES, program, RAM, shown, sized, swapped, WATCHDOG } from '../checks/neo-geo-cartridge.ts';
-import { machineDesign } from './load.ts';
+import { chooseRoot, parseSetups } from '../web/setup.ts';
+import { machineDesign, root } from './load.ts';
 
 const FRAME = 264 * 768;
 const cartridge = (code: (a: Asm68k) => void, fixed: Uint8Array = new Uint8Array(0x20000), sound: Uint8Array = new Uint8Array(0x20000)): Uint8Array => neoFile({
@@ -73,4 +77,17 @@ test('the memory card takes what is written only while it is unlocked, and keeps
   s.run(4 * FRAME);
   assert.deepEqual([...memory(s, 'board.ram').subarray(0, 2)], [0xffff, 0xff5a], 'what is read before and after the latch gives the card\'s data');
   assert.deepEqual([...s.read('memory_card').subarray(0, 6)], [0, 0, 0x33, 0x5a, 0, 0]);
+});
+
+test('every setup that takes a cartridge opens the root with the least memory that holds its file, up to 128 MiB', () => {
+  const file = join(root, 'machines', 'neo-geo', 'setups.json');
+  const { setups } = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, () => new Uint8Array(1));
+  const taking = setups.filter((s) => s.storages.cartridge.given !== null);
+  assert.deepEqual(taking.map((s) => s.roots), [['neogeo_aes'], ['neogeo_aes'], ['neogeo_mvs']]);
+  const MIB = 2 ** 20;
+  const sizes: [number, number | null][] = [[1, 16], [16 * MIB, 16], [16 * MIB + 1, 32], [33 * MIB, 64], [65 * MIB, 96], [97 * MIB, 128], [128 * MIB, 128], [128 * MIB + 1, null]];
+  for (const s of taking) for (const [length, mib] of sizes) {
+    const given = { length, sha256: '', head: new Uint8Array(0), blob: new Blob([]) };
+    assert.equal(chooseRoot(s, 'game.neo', given), mib === null ? null : `${s.roots[0]}(MIB = ${mib})`, `${length} bytes`);
+  }
 });
