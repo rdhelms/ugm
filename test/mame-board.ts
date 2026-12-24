@@ -15,7 +15,8 @@ export function mameGives(exe: string, board: BoardCheck, all: Sets, run: BoardR
   const got = recordBoard(exe, run.set, filesOf(all, set, run.storages), {
     frames: run.frames,
     inputs: Object.fromEntries(Object.keys(pressed[0]).map((tag) => [`:${tag}`, pressed.map((p) => p[tag])])),
-    memory: board.memory(set, all), rate: run.sound?.rate ?? 48000,
+    memory: board.memory(set, all), rate: run.sound?.rate ?? 48000, right: run.sound?.right,
   });
-  return { pictures: got.pictures, memory: got.memory, sound: run.sound ? got.sound.slice(0, run.sound.samples) : null };
+  const { every = 1, at = 0 } = run.sound ?? {};
+  return { pictures: got.pictures, memory: got.memory, sound: run.sound ? got.sound.filter((_, i) => i % every === at).slice(0, run.sound.samples) : null };
 }

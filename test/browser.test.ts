@@ -13,6 +13,7 @@ import { machines, servedMedium } from '../web/build.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
 import { CPS1 } from '../checks/cps1-mame.ts';
 import { GALAXIAN } from '../checks/galaxian-mame.ts';
+import { TAITO_F2 } from '../checks/taito-f2-mame.ts';
 import { TOAPLAN1 } from '../checks/toaplan1-mame.ts';
 import { filesOf as romsOf, setOf } from '../checks/mame-board.ts';
 import { build, RUNS } from '../checks/snes-ares.ts';
@@ -818,7 +819,7 @@ describe('a game of the person\'s own, opened from the library', () => {
     await page.waitForSelector('#library:not([hidden]) li[data-game]');
   };
 
-  for (const [board, k] of [[CPS1, 3], [GALAXIAN, 7], [TOAPLAN1, 3]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
+  for (const [board, k] of [[CPS1, 3], [GALAXIAN, 7], [TOAPLAN1, 3], [TAITO_F2, 6]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
     // UGM's own program, tiles and palettes in place of a game's: the page's list of sets has their SHA-1s in place of that game's.
     const all = setsFor(board);
     const run = board.runs(all)[k];

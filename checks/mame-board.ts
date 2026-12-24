@@ -22,7 +22,9 @@ export type BoardRun = {
   storages: Record<string, Uint8Array>; // the ROMs; what else the board holds is the set's
   frames: number;
   held: number[][]; // held[k][p]: what player p + 1 holds before frame k (machines/cabinet)
-  sound?: { rate: number; samples: number };
+  // The samples of the left speaker, or the right one: all of MAME's at `rate`, or, for a chip whose samples MAME gives several times over,
+  // one from each `every`, the first the one numbered `at`.
+  sound?: { rate: number; samples: number; right?: true; every?: number; at?: number };
 };
 
 export type Seen = { pictures: string; memory: string; sound?: string };
@@ -38,7 +40,7 @@ export type BoardCheck = {
   memory: (set: GameSet, all: Sets) => { storage: string; bytes: 1 | 2; cpu: string; from: number; to: number }[];
   // A sample as MAME writes it, from the board's signals in the ticks in which `strobe` is 1, of which the one numbered
   // `first` (from 0) is MAME's first.
-  sound?: (rate: number) => { first: number; strobe: string; signals: string[]; mix: (values: number[]) => number };
+  sound?: (rate: number, right?: boolean) => { first: number; strobe: string; signals: string[]; mix: (values: number[]) => number };
   runs: (all: Sets) => BoardRun[];
   seen: Seen[];
 };
@@ -100,7 +102,7 @@ export function boardGives(board: BoardCheck, sources: { file: string; text: str
   const pads = s.design.signals.filter((x) => x.role === 'input').map((x) => x.path);
   const hold = (k: number) => { for (const p of [1, 2, 3, 4]) if (pads.includes(`p${p}`)) s.setInput(`p${p}`, BigInt(run.held[k]?.[p - 1] ?? 0)); };
   const ticks = board.frameTicks(set.root);
-  const made = run.sound && board.sound!(run.sound.rate);
+  const made = run.sound && board.sound!(run.sound.rate, run.sound.right);
   const sound: number[] = [];
   const m = s.machine;
   const slots = made?.signals.map((p) => ({ slot: m.signalSlot(p), shift: 32 - s.design.signals[m.signalSlot(p)].width })) ?? [];

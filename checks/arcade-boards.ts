@@ -72,4 +72,23 @@ const toaplan1: Board = {
   takes: (g) => (['rallybik', 'truxton', 'hellfire', 'zerowing', 'outzone', 'outzonecv'].includes(g.machine) ? (g.monitor === 'ROT270' ? 'toaplan1(TURNED = 1)' : 'toaplan1') : null),
 };
 
-export const BOARDS: Board[] = [pacman, cps1, galaxian, toaplan1];
+// The boards with one TC0100SCN and no processor or chip that taito-f2.ugm does not describe.
+const TAITO_F2 = [
+  'finalb', 'dondokod', 'qtorimon', 'liquidk', 'quizhq', 'ssi', 'gunfront', 'growl', 'koshien', 'yuyugogo', 'ninjak', 'solfigtr', 'qzquest', 'pulirula', 'qzchikyu', 'dinorex',
+  'qjinsei', 'qcrayon', 'qcrayon2',
+];
+
+const taitoF2: Board = {
+  machine: 'taito-f2',
+  sources: ['src/mame/taito/taito_f2.cpp'],
+  macros: ['src/mame/taito/taitoipt.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, extra: { name: 'extra' }, tc0100scn_1: { name: 'tiles' }, sprites: { name: 'sprites' }, sprites_hi: { name: 'sprites_hi' },
+    tc0280grd: { name: 'turned' }, tc0430grw: { name: 'turned' }, audiocpu: { name: 'audiocpu' }, 'ymsnd:adpcma': { name: 'adpcma' }, 'ymsnd:adpcmb': { name: 'adpcmb' },
+  },
+  ports: [...['DSWA', 'DSWB', 'IN0', 'IN1', 'IN2'].map((tag) => ({ tag, bits: 8 })), { tag: 'IN3', bits: 16 }, { tag: 'IN4', bits: 8 }],
+  takes: (g) => (TAITO_F2.includes(g.machine) ? (g.monitor === 'ROT270' ? 'taito_f2(TURNED = 1)' : 'taito_f2') : null),
+};
+
+export const BOARDS: Board[] = [pacman, cps1, galaxian, toaplan1, taitoF2];

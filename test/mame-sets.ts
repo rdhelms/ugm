@@ -17,6 +17,7 @@ import { controlOf, CONTROL, formatSets, INVERT, type GameSet, type Load, type S
 import { root } from './load.ts';
 import { cps1Data } from './mame-cps1.ts';
 import { galaxianData } from './mame-galaxian.ts';
+import { taitoF2Data } from './mame-taito-f2.ts';
 import { toaplan1Data } from './mame-toaplan1.ts';
 import { string, value } from './c-text.ts';
 import { gated } from './mame.ts';
@@ -26,6 +27,7 @@ import { gated } from './mame.ts';
 const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, number>) => Record<string, Uint8Array> | null> = {
   cps1: ([video]) => cps1Data(video),
   'galaxian-board': () => galaxianData,
+  'taito-f2': () => taitoF2Data,
   toaplan1: () => toaplan1Data,
 };
 
@@ -198,7 +200,7 @@ export function setsOf(board: Board, texts: string[], others: string[] = []): Se
     const has = own ? own(game, new Map(regions.map((r) => [r.name, r.bytes]))) : {};
     if (has === null) continue;
     const loads: Load[] = [];
-    const fill: Record<string, number> = {};
+    const fill: GameSet['fill'] = {};
     let lacks = false;
     for (const r of regions) {
       const storage = board.storages[r.name];
@@ -206,7 +208,7 @@ export function setsOf(board: Board, texts: string[], others: string[] = []): Se
       if (files.some((x) => x.region === r.name && x.sha1 === null)) { lacks = true; break; }
       if (!r.plain) throw new Error(`${game.name}: region ${r.name} is filled in a way that this does not read`);
       if (r.invert) throw new Error(`${game.name}: region ${r.name} is inverted`);
-      if (r.fill) fill[storage.name] = r.fill;
+      if (r.fill) fill[storage.name] = [r.fill, (storage.at ?? 0) + r.bytes];
       for (const f of files.filter((x) => x.region === r.name && x.bios <= 1)) {
         const sha1 = f.sha1!;
         if (!roms.has(sha1)) { roms.set(sha1, list.length); list.push([f.name, f.bytes, sha1]); }

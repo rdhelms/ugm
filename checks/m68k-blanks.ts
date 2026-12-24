@@ -17,20 +17,23 @@ export function random(seed: number): (below: number) => number {
 export type Words = { at: number; words: number[]; stays?: boolean }; // to be put into memory from an address on, or all at it
 export type Write = [address: number, word: number];
 
-// A program that puts `first` into memory with interrupts off, does what `more` adds, and then in each vertical blank
+// A program that puts `first` into memory with interrupts off, does what `more` adds (what is `before` that, before it), and then in each vertical blank
 // writes the next of `blanks`, one word after another, and then puts the words that it reads at `reads` into the RAM from
-// 1000 hexadecimal past `ram`, on from the last. `level` is that of the board's interrupt, by its autovector.
+// 1000 hexadecimal past `ram`, on from the last. `level` is that of the board's interrupt, by its autovector; interrupts of the
+// level `counted`, for a board that has another, are counted in the word 10 hexadecimal past `ram`.
 export function blanksProgram(
-  board: { ram: number; stack: number; level: number }, first: Words[], blanks: Write[][], reads: number[] = [],
-  more: { code: (a: Asm68k) => void; data: (a: Asm68k) => void } = { code: () => {}, data: () => {} },
+  board: { ram: number; stack: number; level: number; counted?: number }, first: Words[], blanks: Write[][], reads: number[] = [],
+  more: { before?: (a: Asm68k) => void; code: (a: Asm68k) => void; data: (a: Asm68k) => void } = { code: () => {}, data: () => {} },
 ): Uint8Array {
-  const { ram, stack, level } = board;
+  const { ram, stack, level, counted } = board;
   const a = new Asm68k(0);
   a.dcl(stack, 'start');
-  for (let v = 2; v < 64; v++) a.dcl(v === 24 + level ? 'blank' : 'stuck');
+  for (let v = 2; v < 64; v++) a.dcl(v === 24 + level ? 'blank' : counted && v === 24 + counted ? 'count' : 'stuck');
   a.label('stuck').b('ra', 'stuck');
+  if (counted) a.label('count').addq('w', 1, abs(ram + 0x10)).rte();
   a.label('start').moveToSr(imm(0x2700));
   a.move('l', imm('blanks'), abs(ram)).move('l', imm(ram + 0x1000), abs(ram + 4));
+  more.before?.(a);
   first.forEach((w, k) => {
     a.lea(abs(`first${k}`), 0).lea(abs(w.at), 1).move('w', imm(w.words.length - 1), d(0));
     a.label(`copy${k}`).move('w', post(0), w.stays ? ind(1) : post(1)).db('f', 0, `copy${k}`);

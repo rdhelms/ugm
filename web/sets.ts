@@ -12,7 +12,7 @@
 //             [the storage that takes them, the bytes in hexadecimal]
 //   sets      each: `name` (MAME's, which an archive of the set bears), `title`, `year`, `maker`, `parent` (optional: the
 //             name of the set whose ROMs this one shares), `root` (the machine's root for it), `wiring`, `data` (optional: places in `data`), `fill` (optional:
-//             the byte that a storage holds where no ROM goes, by the storage's name; else 0), and `loads`: each [a ROM's
+//             by a storage's name, the byte that it holds where no ROM goes, else 0, and its size in bytes), and `loads`: each [a ROM's
 //             place in `roms`, a storage, where in it the first byte goes, the first byte taken of the ROM, how many
 //             bytes, and, when they are not one after another in their order, how many go together, how many bytes are
 //             skipped after each such group, and 1 when each group's bytes go in the reverse order]
@@ -26,7 +26,7 @@
 import { isLarge, startOf, type FileBytes } from './files.ts';
 
 export type Load = [rom: number, storage: string, at: number, from: number, count: number, group?: number, skip?: number, reverse?: number];
-export type GameSet = { name: string; title: string; year: string; maker: string; parent: string | null; root: string; wiring: number[]; data: number[]; fill: Record<string, number>; loads: Load[] };
+export type GameSet = { name: string; title: string; year: string; maker: string; parent: string | null; root: string; wiring: number[]; data: number[]; fill: Record<string, [byte: number, bytes: number]>; loads: Load[] };
 export type Sets = { machine: string; wiring: string; roms: [name: string, bytes: number, sha1: string][]; data: [storage: string, bytes: number[]][]; sets: GameSet[] };
 
 export const CONTROLS = ['up', 'down', 'left', 'right', 'button 1', 'button 2', 'button 3', 'button 4', 'button 5', 'button 6', 'button 7', 'button 8', 'start', 'coin', 'service', 'tilt'];
@@ -79,7 +79,7 @@ export function parseSets(data: unknown, file: string): Sets {
     });
     return {
       name, title: text(s.title, `${name}: title`), year: text(s.year, `${name}: year`), maker: text(s.maker, `${name}: maker`), parent: s.parent === undefined ? null : text(s.parent, `${name}: parent`),
-      root: text(s.root, `${name}: root`), wiring: bytes(s.wiring, `${name}: wiring`), data: uses, fill: (s.fill ?? {}) as Record<string, number>, loads,
+      root: text(s.root, `${name}: root`), wiring: bytes(s.wiring, `${name}: wiring`), data: uses, fill: (s.fill ?? {}) as GameSet['fill'], loads,
     };
   });
   if (new Set(sets.map((s) => s.name)).size !== sets.length) fail('two sets have the same name');
@@ -175,8 +175,9 @@ export function nearestSet(all: Sets, files: File[]): { set: GameSet; lacks: str
 export function storagesOf(all: Sets, set: GameSet, rom: (index: number) => Uint8Array): Record<string, Uint8Array> {
   const size = new Map<string, number>();
   for (const [, storage, at, , count, group = 1, skip = 0] of set.loads) size.set(storage, Math.max(size.get(storage) ?? 0, at + Math.ceil(count / group) * (group + skip) - skip));
+  for (const [storage, [, n]] of Object.entries(set.fill)) size.set(storage, Math.max(size.get(storage) ?? 0, n));
   const out: Record<string, Uint8Array> = { [all.wiring]: Uint8Array.from(set.wiring), ...Object.fromEntries(set.data.map((i) => [all.data[i][0], Uint8Array.from(all.data[i][1])])) };
-  for (const [storage, n] of size) out[storage] = new Uint8Array(n).fill(set.fill[storage] ?? 0);
+  for (const [storage, n] of size) out[storage] = new Uint8Array(n).fill(set.fill[storage]?.[0] ?? 0);
   for (const [index, storage, at, from, count, group = 1, skip = 0, reverse = 0] of set.loads) {
     const file = rom(index), to = out[storage];
     if (group === 1 && skip === 0) { to.set(file.subarray(from, from + count), at); continue; }

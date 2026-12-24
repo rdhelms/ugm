@@ -1,0 +1,52 @@
+{
+  "machine": "taito-f2",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-taito-f2",
+      "subject": "taito_f2",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 39 runs of checks/taito-f2-mame.ts, UGM's own programs, tiles and colours run from power-on as the files of the games' sets, give exactly what MAME's own Taito F2 driver gives for them: every frame's picture as the monitor shows it, the 68000's RAM after the last frame and the Z80's (each without the processor's stack), and, in the four runs for it, every sample of the YM2610's FM channels and sampled sound on one side. On the boards of 16 of the 19 games, the pictures cover the TC0100SCN's three layers with their scroll by line and by column, the scaled, joined and moved sprites with each way of numbering and delaying them, the turned layer, the TC0360PRI's order and mixing, and the picture turned half round; on the boards of all 19, the runs of the bus cover the inputs, read each frame as they change, the DIP switches at their factory settings, the chips' registers and tables as the 68000 reads them back, the TE7750, the link between the 68000 and the Z80 with its NMI and its reset, and the YM2610's timer and interrupt. The programs change the video state only in the vertical blank. Not compared: the loudness of the YM2610's square waves and noise, whose levels UGM takes from MAME's ay8910.cpp (machines/ay38910) and this driver of MAME from ymfm. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's Taito F2 driver (src/mame/taito/taito_f2.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taito_f2.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's taito_f2.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taito_f2.cpp"
+        }
+      },
+      "check": "taito-f2-mame",
+      "expect": {
+        "unit": "run",
+        "total": 39,
+        "passing": 39
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "taito_f2",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), taito_f2 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that taito_f2 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs taito_f2). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "taito-f2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -100,7 +100,7 @@ export async function gatedClosure(starts: string[], revision = MAME_REVISION): 
 // The sources (paths under src/mame) whose drivers the checks run. All are in one MAME, so that it is built once.
 export const BOARD_SOURCES = [
   'capcom/1942', 'capcom/commando', 'capcom/cps1', 'capcom/gng', 'dataeast/dec0', 'galaxian/galaxian', 'irem/m72', 'midw8080/8080bw',
-  'namco/galaga', 'nintendo/dkong', 'nmk/nmk16', 'pacman/pacman', 'snk/snk68', 'toaplan/toaplan1',
+  'namco/galaga', 'nintendo/dkong', 'nmk/nmk16', 'pacman/pacman', 'snk/snk68', 'taito/taito_f2', 'toaplan/toaplan1',
 ].map((x) => `src/mame/${x}.cpp`);
 
 // A MAME that holds only the drivers of BOARD_SOURCES, built once per revision; null when this host cannot build it (no
@@ -169,12 +169,12 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'sour
 // `dips` sets fields of DIP switches and settings, by their port and mask, before the first frame. Gives each frame's
 // pixels as the monitor shows them (turned as the set's monitor is, 3 bytes a pixel: red, green, blue), the bytes of each of
 // `memory` (in the program space of a CPU, from `from` to `to` inclusive) read after the last frame, and the sound that MAME writes at
-// `rate` samples a second (16-bit, left channel, as MAME scales it; MAME_REVISION writes the last sample before its
+// `rate` samples a second (16-bit, left channel, or with `right` the right one, as MAME scales it; MAME_REVISION writes the last sample before its
 // first sound update, at 1/50 s, twice, and the copy is left out here). Frame k starts at k frames' time, as MAME's screen
 // counts it. MAME calls back at the end of each frame, once it has drawn it: the picture is then that of its view for
 // snapshots (that of its screen's own bitmap is the frame before in the colours of this one), the inputs for frame k are
 // set at the end of frame k - 1, and the memory is read at the start of frame `frames`.
-export type BoardRun = { frames: number; inputs: Record<string, number[]>; dips?: { port: string; mask: number; value: number }[]; memory: { cpu: string; from: number; to: number }[]; rate: number };
+export type BoardRun = { frames: number; inputs: Record<string, number[]>; dips?: { port: string; mask: number; value: number }[]; memory: { cpu: string; from: number; to: number }[]; rate: number; right?: boolean };
 export type BoardResult = { pictures: Uint8Array[]; memory: Uint8Array; sound: Int16Array };
 
 export function recordBoard(exe: string, set: string, roms: Record<string, Uint8Array>, run: BoardRun): BoardResult {
@@ -225,7 +225,7 @@ end)
     const wav = readFileSync(join(out, 'sound.wav'));
     const data = wav.indexOf('data', 12);
     const pcm = wav.subarray(data + 8);
-    const written = Array.from({ length: pcm.length / 4 }, (_, i) => pcm.readInt16LE(4 * i));
+    const written = Array.from({ length: pcm.length / 4 }, (_, i) => pcm.readInt16LE(4 * i + (run.right ? 2 : 0)));
     const twice = Math.floor(run.rate / 50);
     const sound = Int16Array.from(written.length > twice ? [...written.slice(0, twice), ...written.slice(twice + 1)] : written);
     return {

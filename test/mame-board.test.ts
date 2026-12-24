@@ -9,6 +9,7 @@ import { BOARDS } from '../checks/arcade-boards.ts';
 import { hashesOf } from '../checks/mame-board.ts';
 import { CPS1 } from '../checks/cps1-mame.ts';
 import { GALAXIAN } from '../checks/galaxian-mame.ts';
+import { TAITO_F2 } from '../checks/taito-f2-mame.ts';
 import { TOAPLAN1 } from '../checks/toaplan1-mame.ts';
 import { GALAXIAN_SOUND, HEARD, heard } from '../checks/galaxian-sound-mame.ts';
 import { BOARD_SOURCES, boardMame } from './mame.ts';
@@ -18,7 +19,7 @@ test('the MAME that the board checks are compared with holds every board\'s driv
   assert.deepEqual(BOARDS.flatMap((b) => b.sources).filter((s) => !BOARD_SOURCES.includes(s)), []);
 });
 
-for (const board of [CPS1, GALAXIAN, TOAPLAN1]) {
+for (const board of [CPS1, GALAXIAN, TOAPLAN1, TAITO_F2]) {
   test(`MAME gives, for each run of the check ${board.id}, the hashes that it records`, (t) => {
     const exe = boardMame();
     if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');

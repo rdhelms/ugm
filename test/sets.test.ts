@@ -25,7 +25,7 @@ const A = bytes(8, 1), B = bytes(8, 2), C = bytes(8, 3);
 const made: Sets = {
   machine: 'pacman-board', wiring: 'wiring', roms: [['a', 8, sha1(A)], ['b', 8, sha1(B)], ['c', 8, sha1(C)]], data: [['logic', [...bytes(4, 4)]]],
   sets: [
-    { name: 'first', title: 'First', year: '1980', maker: 'M', parent: null, root: 'pacman', wiring: [0x80, 0x9c, 0x40], data: [], fill: { gfx1: 255 }, loads: [[0, 'maincpu', 0, 0, 8, 1, 1, 0], [1, 'maincpu', 1, 0, 8, 1, 1, 0], [1, 'gfx1', 4, 2, 4, 2, 2, 1]] },
+    { name: 'first', title: 'First', year: '1980', maker: 'M', parent: null, root: 'pacman', wiring: [0x80, 0x9c, 0x40], data: [], fill: { gfx1: [255, 12] }, loads: [[0, 'maincpu', 0, 0, 8, 1, 1, 0], [1, 'maincpu', 1, 0, 8, 1, 1, 0], [1, 'gfx1', 4, 2, 4, 2, 2, 1]] },
     { name: 'clone', title: 'Clone', year: '1981', maker: 'M', parent: 'first', root: 'pacman(A15 = 1)', wiring: [], data: [0], fill: {}, loads: [[2, 'maincpu', 0, 0, 8, 1, 0, 0], [1, 'gfx1', 0, 0, 8, 1, 0, 0]] },
   ],
 };
@@ -47,7 +47,7 @@ test('a set\'s ROMs go where its loads say', () => {
   const [first] = setsIn(made, [file('x', A), file('y', B)]);
   const got = contentOf(made, first);
   assert.deepEqual([...got.maincpu], [...A].flatMap((a, i) => [a, B[i]]));
-  assert.deepEqual([...got.gfx1], [255, 255, 255, 255, B[3], B[2], 255, 255, B[5], B[4]]);
+  assert.deepEqual([...got.gfx1], [255, 255, 255, 255, B[3], B[2], 255, 255, B[5], B[4], 255, 255]);
   assert.deepEqual([...got.wiring], [0x80, 0x9c, 0x40]);
   assert.deepEqual(holding(made.sets[0].wiring, 0b111), [1, 1 << 12, 0, 0]);
   assert.deepEqual(parseSets(JSON.parse(formatSets(made)), 'made'), made);
