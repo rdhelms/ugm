@@ -30,8 +30,8 @@
 // Interrupts. An instruction ends in its last T-state; a DD, FD, CB or ED prefix is not an instruction that ends.
 // In the last T-state of an instruction the processor samples its interrupt inputs, and the next machine cycle
 // responds to the first of these that holds:
-//   - an NMI is pending: a rise of `nmi` (the fall of the pin) has been seen in any T-state since the last NMI was
-//     accepted. In the first T-state of the response IFF1 becomes 0; IFF2 keeps its value. An opcode fetch at PC
+//   - an NMI is pending: a rise of `nmi` (the fall of the pin) has been seen in any tick, also one whose clock is
+//     stopped, since the last NMI was accepted. In the first T-state of the response IFF1 becomes 0; IFF2 keeps its value. An opcode fetch at PC
 //     that does not advance PC and whose byte is unused, 1 T-state, and two memory writes push PC; PC becomes
 //     0x0066 (11 T-states).
 //   - `int` is 1, IFF1 is 1, and the instruction is not EI. In the first T-state of the response IFF1 and IFF2
@@ -42,8 +42,8 @@
 //     instruction is LD A,I or LD A,R, the P/V flag that it set becomes 0.
 // Either response leaves HALT. `halt` is 1 from the end of HALT until an interrupt is accepted.
 //
-// Clock. `clock_enable` = 0 stops the clock for one tick: the processor does nothing in that tick, and its outputs
-// keep their values, as when a board holds the CLK input. `cycle_kind`, `cycle_tstate` and `cycle_ends` are not
+// Clock. `clock_enable` = 0 stops the clock for one tick: the processor does nothing in that tick but see a rise of
+// `nmi`, and its outputs keep their values, as when a board holds the CLK input. `cycle_kind`, `cycle_tstate` and `cycle_ends` are not
 // pins: they give the machine cycle in progress, the T-states of it completed, and whether it has ended, which the
 // pins show only at half-T-state resolution (MREQ and IORQ change at falling clock edges), so that a board that
 // stops the clock can tell which T-state comes next. Nor is `cycle_data` a pin: in a memory write or an output it is, from
@@ -242,7 +242,7 @@ component z80 {
   reg after_ei: u1; // 1 when the instruction that ended last is EI
   reg after_ld_a_ir: u1; // 1 when the instruction that ended last is LD A,I or LD A,R
   reg halted: u1; // 1 after HALT: opcode fetches then read at PC, do not advance PC, and run as NOP
-  reg nmi_seen: u1; // `nmi` in the T-state before
+  reg nmi_seen: u1; // `nmi` in the tick before
   reg nmi_pending: u1; // a rise of `nmi` has been seen since the last NMI was accepted
   reg respond: u2 = NO_RESPONSE; // the interrupt being responded to
 
@@ -284,6 +284,10 @@ component z80 {
   }
 
   tick {
+    if nmi == 1 && nmi_seen == 0 {
+      nmi_pending = 1;
+    }
+    nmi_seen = nmi;
     if clock_enable == 0 {
       return;
     }
@@ -322,10 +326,6 @@ component z80 {
         r[6:0] = r[6:0] + 1;
       }
     }
-    if nmi == 1 && nmi_seen == 0 {
-      nmi_pending = 1;
-    }
-    nmi_seen = nmi;
     if tstate == cycle_len {
       advance();
       // An instruction has ended when the next cycle fetches an opcode with no prefix before it.

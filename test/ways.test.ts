@@ -97,6 +97,7 @@ describe('the machine for a file', () => {
       ['game.prg', filled(512, { 0: [0x00, 0x12, 0x00, 0x0b, 0x12] }), 'vic20'],
       ['game.prg', filled(8194, { 0: [0x00, 0xa0], 6: [0x41, 0x30, 0xc3, 0xc2, 0xcd] }), 'vic20'],
       ['game.bin', filled(8192, { 4: [0x41, 0x30, 0xc3, 0xc2, 0xcd] }), 'vic20'],
+      ['game.p', filled(900), 'zx81'],
       ['game.bin', filled(8192, { 0: [0, 2, 0, 0x0e, 0] }), 'coco'],
       ['game.bin', filled(8192, { 0: [0x55, 2, 0x20, 0, 0, 0x80, 0x20, 0, 0xaa] }), 'coco'],
       ['game.cas', filled(512, { 0: [0x55, 0x55] }), 'coco'],

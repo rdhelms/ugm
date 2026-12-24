@@ -1,0 +1,246 @@
+{
+  "machine": "zx81",
+  "upstream": {
+    "knights": {
+      "url": "https://raw.githubusercontent.com/TheDysk/ZX81-Knights-Quest-Game/87fc847da0f9397bbbfafbee8e697aaa7b6cc91f/ZX81-KnightsQuest-V1.0.p",
+      "bytes": 10065,
+      "sha256": "eb47e2e36e9918f5305fc2a9be4c907fbc6c9dba99d9a68451d69eac2732dc08"
+    },
+    "knights_licence": {
+      "url": "https://raw.githubusercontent.com/TheDysk/ZX81-Knights-Quest-Game/87fc847da0f9397bbbfafbee8e697aaa7b6cc91f/LICENSE",
+      "bytes": 1068,
+      "sha256": "5d47a6ea7cecb36d6f4ee8a1a3d65e43ebf30c2a80e787a63975374a06ab5a32"
+    },
+    "pirates": {
+      "url": "https://raw.githubusercontent.com/AdrianPilko/zx81-pirate-invaders/1a037430b6324a8f930e058e52f6324eddedc99f/pivaders.p",
+      "bytes": 4450,
+      "sha256": "9d4b1b8f3b7d8cfcef26d07d95d8065ff12e2e3562c83e8b8f9b3905ebe6b66c"
+    },
+    "pirates_licence": {
+      "url": "https://raw.githubusercontent.com/AdrianPilko/zx81-pirate-invaders/1a037430b6324a8f930e058e52f6324eddedc99f/LICENSE",
+      "bytes": 1068,
+      "sha256": "0a1bdb967234f647529a660e434489b04a75a88f611f5b640aaee4187caaec81"
+    }
+  },
+  "served": {
+    "knights": {
+      "name": "Knights Quest",
+      "about": "A free adventure by Simon Round: roam a kingdom of 80 by 80 places, fight, bribe or flee its monsters, and free the princess from the Wizard's castle",
+      "file": {
+        "path": "knights.p",
+        "from": "knights",
+        "steps": [],
+        "bytes": 10065,
+        "sha256": "eb47e2e36e9918f5305fc2a9be4c907fbc6c9dba99d9a68451d69eac2732dc08"
+      },
+      "parts": [
+        {
+          "name": "Knights Quest",
+          "licence": "MIT",
+          "notice": "Knights Quest, copyright 2026 Simon Round. It is free software under the MIT License, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "knights_licence",
+              "steps": [],
+              "bytes": 1068,
+              "sha256": "5d47a6ea7cecb36d6f4ee8a1a3d65e43ebf30c2a80e787a63975374a06ab5a32"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "pirates": {
+      "name": "Pirate Invaders",
+      "about": "A free game by AdrianPilko: from your ship, shoot the pirates before they come down to you",
+      "file": {
+        "path": "pirates.p",
+        "from": "pirates",
+        "steps": [],
+        "bytes": 4450,
+        "sha256": "9d4b1b8f3b7d8cfcef26d07d95d8065ff12e2e3562c83e8b8f9b3905ebe6b66c"
+      },
+      "parts": [
+        {
+          "name": "Pirate Invaders",
+          "licence": "MIT",
+          "notice": "Pirate Invaders, copyright 2024 AdrianPilko. It is free software under the MIT License, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "pirates_licence",
+              "steps": [],
+              "bytes": 1068,
+              "sha256": "0a1bdb967234f647529a660e434489b04a75a88f611f5b640aaee4187caaec81"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "made": {
+    "rom": {
+      "name": "UGM's start-up ROM",
+      "about": "UGM's own ROM that starts machine-code programs, shows the picture and gives programs the routines of the ZX81's ROM, without BASIC, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/zx81-roms.ts",
+      "export": "zx81Rom"
+    }
+  },
+  "setups": [
+    {
+      "name": "A program",
+      "about": "The computer starts the machine-code program that you give, with a ROM of UGM's own. It has no BASIC: a program that needs it says so. The computer's keys are where a PC keyboard has them; the joystick acts as the keys 5 to 8, and 0 to fire.",
+      "roots": [
+        "zx81"
+      ],
+      "parameters": {
+        "MEMORY": {
+          "label": "Memory",
+          "choices": [
+            [
+              "16 KB",
+              1
+            ],
+            [
+              "1 KB",
+              0
+            ]
+          ]
+        },
+        "HERTZ_60": {
+          "label": "Television",
+          "choices": [
+            [
+              "50 Hz (Europe)",
+              0
+            ],
+            [
+              "60 Hz (America)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "program": {
+          "given": "the program's file (.p)",
+          "known_by": [
+            {
+              "named": [
+                "*.p",
+                "*.81"
+              ],
+              "at_most": 16384
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "BASIC",
+      "about": "The computer at BASIC's K, with a copy of your own computer's ROM, which belongs to Sinclair's successors.",
+      "roots": [
+        "zx81"
+      ],
+      "parameters": {
+        "MEMORY": {
+          "label": "Memory",
+          "choices": [
+            [
+              "16 KB",
+              1
+            ],
+            [
+              "1 KB",
+              0
+            ]
+          ]
+        },
+        "HERTZ_60": {
+          "label": "Television",
+          "choices": [
+            [
+              "50 Hz (Europe)",
+              0
+            ],
+            [
+              "60 Hz (America)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "rom": {
+          "given": "the computer's ROM of 8 KB",
+          "same_for_every_game": true
+        }
+      }
+    },
+    {
+      "name": "Knights Quest",
+      "about": "A free adventure of 2026. Press any key to begin. W, S, A and D move the knight; when you meet a monster, press F to fight it, R to run or B to bribe it.",
+      "roots": [
+        "zx81"
+      ],
+      "parameters": {
+        "HERTZ_60": {
+          "label": "Television",
+          "choices": [
+            [
+              "50 Hz (Europe)",
+              0
+            ],
+            [
+              "60 Hz (America)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "program": {
+          "served": "knights"
+        }
+      }
+    },
+    {
+      "name": "Pirate Invaders",
+      "about": "A free game of 2024. Press S to start. O and P move your ship, and Z or the space bar shoots.",
+      "roots": [
+        "zx81"
+      ],
+      "parameters": {
+        "HERTZ_60": {
+          "label": "Television",
+          "choices": [
+            [
+              "50 Hz (Europe)",
+              0
+            ],
+            [
+              "60 Hz (America)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "program": {
+          "served": "pirates"
+        }
+      }
+    }
+  ]
+}

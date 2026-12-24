@@ -12,6 +12,6 @@ export const MACHINES = [
   'msx2', 'namco-wsg', 'neo-geo', 'nes', 'ns16450', 'pacman-board', 'paula', 'pc-engine', 'playstation', 'pokey', 'postbot', 'psx-gpu', 'psx-spu', 'r3000', 'rp5c01', 'sa1', 'saa5050', 'sb16', 'sdsp',
   'sega315-5124', 'sega315-5313', 'serialmouse', 'sg1000', 'sid', 'sm83', 'sn76489', 'snes', 'snes-ppu', 'soundblaster', 'spc700', 'tabletennis', 'tape-deck', 'tia', 'tic80', 'tms9918', 'upd765', 'upd7725',
   'uxn', 'v30mz', 'v9938', 'vectrex', 'vga', 'vic-ii', 'vic20', 'vic6560', 'wasm4', 'wdc65816', 'webassembly', 'wonderswan', 'x86', 'ym2149', 'ym2151', 'ym2610', 'ym2612', 'ym3812', 'z80', 'zmachine', 'zx128',
-  'zx48',
+  'zx48', 'zx81',
 ];
 export const MACHINE_TIERS: Check[] = MACHINES.map(tierAgreement);
