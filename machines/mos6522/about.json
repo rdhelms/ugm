@@ -12,8 +12,17 @@
   "parts": {
     "mos6522": {
       "name": "6522",
-      "about": "Ports A and B with data direction registers and input latching, the CA1, CA2, CB1 and CB2 lines with their handshakes, timer 1 (one-shot or free-running, with its output on PB7), timer 2 (one-shot or counting PB6), the shift register’s storage, and the interrupt flags and enables.",
+      "about": "Ports A and B with data direction registers and input latching, the CA1, CA2, CB1 and CB2 lines with their handshakes, timer 1 (one-shot or free-running, with its output on PB7), timer 2 (one-shot or counting PB6), the shift register in its eight modes, and the interrupt flags and enables.",
       "members": {}
+    },
+    "mos6522_bench": {
+      "name": "6522 test bench",
+      "about": "The 6522 with a 6502 and 64 KiB of RAM, for running programs that test it.",
+      "members": {
+        "cpu": "6502",
+        "via": "6522",
+        "ram": "RAM"
+      }
     }
   }
 }

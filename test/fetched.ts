@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { sha256 } from '../src/sha256.ts';
 import { nodeEnv } from './corpus.ts';
 import { REFERENCE } from '../checks/i386-test386.ts';
+import { PROGRAMS as VIA_SR_PROGRAMS } from '../checks/mos6522-via-sr.ts';
 import { DISK as VIAVARIOUS_DISK } from '../checks/mos6522-viavarious.ts';
 
 // name: what the file is; licence: the terms under which its publisher publishes it.
@@ -39,6 +40,10 @@ export const OPEN_ROMS: Fetched[] = [
 // their sources state a licence.
 export const VIAVARIOUS: Fetched = { name: "VICE's viavarious disk", url: VIAVARIOUS_DISK.url, sha256: VIAVARIOUS_DISK.sha256, licence: 'none stated' };
 
+// VICE's tests of the 6522's shift register, which checks/mos6522-via-sr.ts runs. Neither their readme.txt nor their
+// source states a licence.
+export const VIA_SR: Fetched[] = VIA_SR_PROGRAMS.map((p) => ({ name: `VICE's ${p.name}`, url: p.url, sha256: p.sha256, licence: 'none stated' }));
+
 // AROS' start-up ROM and extended ROM for the Amiga, which a setup of machines/amiga500 asks the person to supply and
 // test/amiga500.test.ts runs. Its authors publish it under the AROS Public License, whose conditions for passing on a
 // build include its source; this build is the one that vAmiga's repository holds.
@@ -48,7 +53,7 @@ export const AROS: Fetched[] = [
   { name: "AROS' extended ROM", url: `${AROS_AT}/aros-20260820-ext.dataset/aros-20260820-ext.bin`, sha256: '5f078fa9be00f395d4ab2fdfb35d3fce0fd7a0312767d611664635fd10c14901', licence: 'AROS Public License' },
 ];
 
-export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS, TEST386_REFERENCE, ...OPEN_ROMS, VIAVARIOUS, ...AROS];
+export const NEVER_HELD: Fetched[] = [...SIM2600_NETLISTS, TEST386_REFERENCE, ...OPEN_ROMS, VIAVARIOUS, ...VIA_SR, ...AROS];
 
 // The file's bytes, fetched (or read from .cache) and held to its pin.
 export async function fetched(f: Fetched): Promise<Uint8Array> {

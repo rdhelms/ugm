@@ -15,10 +15,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from '../src/sha256.ts';
 import { blankHardDisk, BOOT_ACTIVE, readFile, volumeStart } from '../web/fat.ts';
-import { makeStorages, parseSetups, rootWith, zipFolder } from '../web/setup.ts';
+import { lighterChoice, makeStorages, parseSetups, rootWith, zipFolder } from '../web/setup.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { cacheStartRom, ROMBIOS_SHA256 } from '../checks/dos-pc-rombios.ts';
 import { hardDiskFirst } from '../checks/dos-pc-media.ts';
+import { mouseFolder, MOUSE_RESET, MOUSE_STATE } from './ibmpc.ts';
 
 // The controller and the keyboard, wired as the board wires them.
 const BENCH = `
@@ -513,8 +514,35 @@ test('the PC\'s setups make, from a folder, a drive C that FreeDOS starts from, 
     assert.deepEqual(readFile(c, 'DATA/LEVEL1.DAT'), Uint8Array.of(1, 2, 3));
     const text = (path: string) => new TextDecoder().decode(readFile(c, path)!);
     assert.match(text('FDCONFIG.SYS'), /^DEVICE=C:\\FREEDOS\\JEMMEX\.EXE\r$/m);
-    assert.match(text('FREEDOS/AUTOEXEC.BAT'), /\r\nC:\r\nGAME\r\n$/);
+    assert.match(text('FREEDOS/AUTOEXEC.BAT'), /\r\nLH C:\\FREEDOS\\CTMOUSE\r\n[^]*C:\r\nGAME\r\n$/);
+    assert.deepEqual(readFile(c, 'FREEDOS/CTMOUSE.EXE'), await served('ctmouse'));
   }
+});
+
+// The mouse of the PC's setups: a program that DOS starts reads it by CuteMouse's INT 33h (MOUSE.COM, ibmpc.ts).
+test('a DOS program on the 80486 reads the mouse on COM1 through the CuteMouse that the setup loads: it finds the driver, and the position and the buttons follow the host\'s', async () => {
+  const setups = setupsOf(join(root, 'machines', 'dos-pc'))!;
+  await servedBytes(setups);
+  const [setup] = setups.setups;
+  const s = new Session(machineDesign(rootWith(setup, setup.roots[0]), 'dos-pc'), compiled);
+  const made = await makeStorages(setups, setup, () => null, async (id) => servedMedium(setups, id), mouseFolder(), 'MOUSE', Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
+  for (const [name, bytes] of Object.entries(made)) s.load(name, bytes);
+  const second = Number(s.info.clock!.num) / Number(s.info.clock!.den);
+  const ram = s.machine.memSlot('board.ram');
+  const words = (at: number, n: number) => Array.from({ length: n }, (_, i) => Number(s.machine.memValue(ram, at + 2 * i)) | (Number(s.machine.memValue(ram, at + 2 * i + 1)) << 8));
+  for (let t = 0; t < 20 && words(MOUSE_STATE, 3)[1] !== 320; t++) s.run(Math.round(second));
+  assert.deepEqual(words(MOUSE_RESET, 2), [0xFFFF, 2], 'INT 33h AX=0: the driver, with two buttons');
+  assert.deepEqual(words(MOUSE_STATE, 3), [0, 320, 100], 'the middle of the 640 x 200 screen');
+  for (let x = 2; x <= 40; x += 2) { // at most 2 counts a report, which CuteMouse moves its position by one for one
+    s.setInput('mouse_x', BigInt(x));
+    s.run(Math.round(second / 30));
+  }
+  s.setInput('mouse_buttons', 1n);
+  s.run(Math.round(second / 5));
+  assert.deepEqual(words(MOUSE_STATE, 3), [1, 360, 100], '40 counts to the right, and the primary button held');
+  s.setInput('mouse_buttons', 0n);
+  s.run(Math.round(second / 5));
+  assert.equal(words(MOUSE_STATE, 1)[0], 0);
 });
 
 test('a setup\'s pinned file may be a file of a FAT disk or a range of a file, and a folder\'s disk may take a served boot sector', () => {
@@ -535,6 +563,14 @@ test('a setup\'s pinned file may be a file of a FAT disk or a range of a file, a
   assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { append: 'nothing' }; }), /no upstream "nothing"/);
   assert.throws(() => parse((x) => { x.setups[0].storages.bios.boot = 'freedos_boot'; }), /storage bios: boot without folder/);
   assert.throws(() => parse((x) => { x.setups[0].storages.drive_c.boot = 'nothing'; }), /no served medium "nothing"/);
+  assert.throws(() => parse((x) => { x.setups[0].parameters.CLOCKS.lighter = [5]; }), /lighter: 5 is not the value of a choice after the first/);
+  assert.throws(() => parse((x) => { x.yields_to = 'ibmpc'; }), /yields_to is not a list/);
+});
+
+test('a computer too slow for the PC is offered its lighter processors, one after the other, and none for the most accurate one, which the person chose', () => {
+  const [setup] = setupsOf(join(root, 'machines', 'dos-pc'))!.setups;
+  const next = (values: Record<string, number>) => lighterChoice(setup, rootWith(setup, setup.roots[0], values))?.value ?? null;
+  assert.deepEqual([next({}), next({ CLOCKS: 12 }), next({ CLOCKS: 6 }), next({ CLOCKS: 4 }), next({ CLOCKS: 0 })], [6, 6, 4, null, null]);
 });
 
 test('a .zip of a game\'s files stands for its folder, named by the one directory that holds them all, or by the archive', () => {

@@ -70,7 +70,28 @@ let slice = 256; // ticks per call to run, adapted so that each call is short
 let kept = new Map<string, Uint32Array | string>();
 let keepMedia = true;
 let measured = { wall: 0, tick: 0, rate: 0 };
+// What the worker does next: after a time (`timer`), or, when it has more to run than it had time for, as soon as it has
+// taken the messages that wait (`soon`). A browser makes a timer that a timer sets wait 4 ms, a quarter of the time of a
+// machine that this computer cannot run at its speed.
 let timer: ReturnType<typeof setTimeout> | null = null;
+let next: (() => void) | null = null;
+const turns = new MessageChannel();
+turns.port1.onmessage = () => {
+  const f = next;
+  next = null;
+  f?.();
+};
+function soon(f: () => void): void {
+  next = f;
+  turns.port2.postMessage(null);
+}
+function stopTimer(): void {
+  next = null;
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+}
+// Where the samples of each audio output of the open description go: the page's speaker of it (speaker.ts).
+let speakers = new Map<string, MessagePort>();
 // A step of a number of ticks that is still running: it runs in turns of at most BUDGET_MS, yielding to messages
 // between them, until it has run them all or something else stops it (pause, run, or another session).
 let stepping: { session: Session; left: number } | null = null;
@@ -225,6 +246,7 @@ function lensesFor(d: Design, texts: string[]): { lenses: Lenses | null; error: 
 // registers and memories (state.ts `carryState`), so that an edit to a running description applies where it is.
 async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice, lensTexts: string[], labels: Labels, carry: boolean, ruled: string | null): Promise<void> {
   pause();
+  speakers = new Map();
   const before = carry && session ? { design: session.design, state: session.snapshot().state, tick: tick(), drives: drivesNow(), media: session.contents() } : null;
   let chosen = root;
   if (chosen === null) {
@@ -534,7 +556,7 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
         for (const p of parts) for (const v of p) out[n++] = v / scale;
         return out;
       });
-      if (channels[0].length > 0) send({ t: 'audio', name: a.name, channels }, channels.map((c) => c.buffer));
+      if (channels[0].length > 0) speakers.get(a.name)?.postMessage(channels, channels.map((c) => c.buffer));
     });
   }
 }
@@ -745,7 +767,9 @@ function pace(): void {
     checkSave();
     status();
   }
-  timer = setTimeout(pace, rate === null ? 0 : 4);
+  // A thousandth of a second's ticks still to run, once the time for this turn is over: the machine is behind.
+  if (rate === null || paceTick + ((performance.now() - paceWall) / 1000) * rate - session.tick > rate / 1000 && performance.now() - now >= BUDGET_MS) soon(pace);
+  else timer = setTimeout(pace, 4);
 }
 
 function stepMore(): void {
@@ -759,7 +783,7 @@ function stepMore(): void {
   advance(st.left, false, false);
   st.left -= st.session.tick - before;
   if (st.left > 0) {
-    timer = setTimeout(stepMore, 0);
+    soon(stepMore);
     return status();
   }
   stepping = null;
@@ -770,8 +794,7 @@ function stepMore(): void {
 function resume(): void {
   if (stepping) {
     stepping = null;
-    if (timer !== null) clearTimeout(timer);
-    timer = null;
+    stopTimer();
   }
   if (running || !session) return;
   settleBack();
@@ -827,8 +850,7 @@ function pause(): void {
 function halt(): void {
   running = false;
   stepping = null;
-  if (timer !== null) clearTimeout(timer);
-  timer = null;
+  stopTimer();
   measured.rate = 0;
 }
 
@@ -1461,6 +1483,9 @@ async function handle(m: ToRunner): Promise<void> {
         }
         stepping = { session: session!, left: m.ticks };
         return stepMore();
+      case 'speaker':
+        speakers.set(m.name, m.port);
+        return;
       case 'speed':
         speed = m.factor;
         paceWall = performance.now();
