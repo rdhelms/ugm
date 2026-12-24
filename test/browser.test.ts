@@ -2068,6 +2068,8 @@ describe('changing a console game in the browser', () => {
     };
     const copied = at('PRESS START', at('PRESS START') + 1);
     assert.match((await page.textContent('#words-places li:first-child .state-meta'))!, new RegExp(`^what the game shows · the cartridge · 0x${copied.toString(16).toUpperCase()} · in codes of the game’s own$`));
+    // The texts come after the places, once the machine's worker has read them.
+    await page.waitForSelector('#words-texts li');
     const row = page.locator('#words-texts li').first();
     assert.deepEqual(await page.locator('#words-texts input').evaluateAll((all) => all.map((x) => (x as HTMLInputElement).value)), ['PRESS START', 'NEW GAME', 'PRESS START']);
     // A text that has no room, or a character of no known code, is not taken; a shorter one gets spaces after it.
