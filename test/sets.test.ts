@@ -6,12 +6,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { BOARDS } from '../checks/arcade-boards.ts';
 import { CONTROL, contentOf, controlOf, formatSets, holding, nearestSet, parseSets, setsIn, sha1, type Sets } from '../web/sets.ts';
 import { waysToPlay } from '../web/ways.ts';
 import { setupsOf } from '../web/build.ts';
 import { root } from './load.ts';
-import { boardSets, LISTS, listSets, portsOf, readDriver } from './mame-sets.ts';
+import { portsOf, readDriver, SETS } from './mame-sets.ts';
 import { value } from './c-text.ts';
 
 const bytes = (n: number, seed: number) => Uint8Array.from({ length: n }, (_, i) => (i * 31 + seed * 17 + (i >> 8) * seed) & 0xff);
@@ -91,18 +90,12 @@ GAME( 1984, g, 0, m, b, s_state, empty_init, ROT0, "Maker", "Title, (World)", MA
   assert.deepEqual([controlOf('IPT_BUTTON2', 2), controlOf('IPT_UNKNOWN', null), CONTROL.none], [21, null, 0x40]);
 });
 
-for (const board of BOARDS) {
-  test(`machines/${board.machine}/sets.json is what MAME's drivers give`, async () => {
-    assert.equal(readFileSync(join(root, 'machines', board.machine, 'sets.json'), 'utf8'), formatSets(await boardSets(board)), `run node test/mame-sets.ts ${board.machine}`);
+for (const machine of Object.keys(SETS)) {
+  test(`machines/${machine}/sets.json is what MAME's drivers and software lists give`, async () => {
+    assert.equal(readFileSync(join(root, 'machines', machine, 'sets.json'), 'utf8'), formatSets(await SETS[machine]()), `run node test/mame-sets.ts ${machine}`);
   });
 }
 
-for (const machine of Object.keys(LISTS)) {
-  test(`machines/${machine}/sets.json is what MAME's software list gives`, async () => {
-    assert.equal(readFileSync(join(root, 'machines', machine, 'sets.json'), 'utf8'), formatSets(await listSets(machine)), `run node test/mame-sets.ts ${machine}`);
-  });
-}
-
-test('every sets.json is that of a board or of a software list', () => {
-  assert.deepEqual(readdirSync(join(root, 'machines')).filter((d) => existsSync(join(root, 'machines', d, 'sets.json'))), [...BOARDS.map((b) => b.machine), ...Object.keys(LISTS)].sort());
+test('every sets.json is that of a machine of SETS', () => {
+  assert.deepEqual(readdirSync(join(root, 'machines')).filter((d) => existsSync(join(root, 'machines', d, 'sets.json'))), Object.keys(SETS).sort());
 });

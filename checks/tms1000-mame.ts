@@ -1,5 +1,5 @@
-// The TMS1000 and TMS1100 (machines/tms1000, root tms1000_bench) against MAME's (src/devices/cpu/tms1000, BSD-3-Clause) at
-// MAME_REVISION. The corpus is UGM's own: this file makes it from a pseudo-random sequence. A unit is one of the two chips
+// The TMS1000, TMS1100 and TMS1400 (machines/tms1000, root tms1000_bench) against MAME's (src/devices/cpu/tms1000, BSD-3-Clause) at
+// MAME_REVISION. The corpus is UGM's own: this file makes it from a pseudo-random sequence. A unit is one of the three chips
 // and the 16 opcodes of one high digit. It runs twice from a reset, with other digits in the RAM: once with the usual
 // table of what the adder does with each opcode, and once with a table of the sequence's own. Each run gives the
 // processor STEPS instructions, whatever the address, every second one of the unit's opcodes, and other levels of the pins K.
@@ -18,7 +18,7 @@ import { wasm } from '../src/wasm.ts';
 const FILES = ['machines/tms1000/bench.ugm', 'machines/tms1000/tms1000.ugm'];
 export const STEPS = 3000;
 export const SIZE = 9 * STEPS + 128; // the bytes of a run's result
-const CHIPS = ['TMS1000', 'TMS1100'];
+const CHIPS = ['TMS1000', 'TMS1100', 'TMS1400'];
 const UNITS = CHIPS.flatMap((chip, model) => Array.from({ length: 16 }, (_, high) => ({ id: `${chip}, ${high.toString(16).toUpperCase()}0 to ${high.toString(16).toUpperCase()}F`, model, high })));
 
 function sequence(seed: number): (n: number) => number {
@@ -48,7 +48,9 @@ export const MAME_SAW: readonly string[] = [
   'b2ac2f5d24161242', 'c24b5bc94700d82f', '14328bd36e80bca8', 'e364cc00fa3b1285', 'e17e2e03e1b59939', '85550ffc86f925b2',
   'e25f428add1c8470', '751fc2f6eeff4608', '76007aab76de55ed', '9ca45fcfc5f5fc64', '452d4905c17e8dab', '461febd2b71c9cd9',
   '50b3be3efe24b485', '79e32f71e2863bcf', 'cff6b43a589a98f1', '3c3d4a765b634773', '462f903d56d40178', '66c0f3455acaec42',
-  '25594e244ce7a9c3', '7c5da30d20b2ab50',
+  '25594e244ce7a9c3', '7c5da30d20b2ab50', 'd704489bdec65b62', 'd730ca9585b03ba7', 'efd41f7339821c71', '51f5d3451acdeb6f',
+  'd93b0c1b494b52fc', 'd18fef5d77fd88df', '3190ecf5b8c2f78d', '7167d0dee2f321a1', '0bbf0b0c9ea90e5f', '27caa2cac5006769',
+  '6883ea9810117b22', 'c913a567784ea0d7', '4e123d6ed1d2c2cb', '25d5c9af1ea3b18b', '386b8df98819466c', 'c6c4d551d4bef574',
 ];
 export const digests = (results: Uint8Array): string[] => UNITS.map((_, k) => sha256(results.subarray(2 * k * SIZE, 2 * (k + 1) * SIZE)).slice(0, 16));
 
@@ -57,11 +59,11 @@ export const tms1000Mame: Check = {
   machine: 'tms1000',
   async run(env: CheckEnv): Promise<CheckResult> {
     const sources = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
-    const chips = [0, 1].map((model) => wasm(elaborate(sources, `tms1000_bench(MODEL = ${model})`)));
+    const chips = [0, 1, 2].map((model) => wasm(elaborate(sources, `tms1000_bench(MODEL = ${model})`)));
     const results = new Uint8Array(runs.length * SIZE);
     runs.forEach((run, k) => {
       const m = chips[run.model];
-      const digits = 64 + 64 * run.model;
+      const digits = run.model === 0 ? 64 : 128;
       m.design.regs.forEach((r, i) => m.setRegValue(i, r.init));
       m.writeMemory(m.memSlot('cpu.ram'), Uint32Array.from(run.ram.slice(0, digits)));
       m.setInput('usual', run.table ? 0n : 1n);

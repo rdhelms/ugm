@@ -1,0 +1,88 @@
+{
+  "machine": "tms1000-games",
+  "made": {
+    "rom": {
+      "name": "UGM's own electronic game",
+      "about": "UGM's own program for a TMS1100, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/tms1000-games-test-card.ts",
+      "export": "tms1000GamesRom"
+    },
+    "micro": {
+      "name": "The game's table for the adder",
+      "about": "UGM's own text of the usual table, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/tms1000-games-test-card.ts",
+      "export": "tms1000GamesMicro"
+    },
+    "output": {
+      "name": "The game's table for the pins O",
+      "about": "UGM's own table, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/tms1000-games-test-card.ts",
+      "export": "tms1000GamesOutput"
+    },
+    "board": {
+      "name": "The game's board",
+      "about": "What UGM's own game is wired to, and its front, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/tms1000-games-test-card.ts",
+      "export": "tms1000GamesBoard"
+    },
+    "wiring": {
+      "name": "The game's keys",
+      "about": "Which keys of UGM's own game the pads hold, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/tms1000-games-test-card.ts",
+      "export": "tms1000GamesWiring"
+    }
+  },
+  "setups": [
+    {
+      "name": "A game's ROMs",
+      "about": "A game with its chip's own ROMs, which you give as the .zip that holds them, with the two tables of the chip (.pla files). UGM knows the game by its ROMs. Below its lamps are all of its keys and switches, which you press with the pointer; the pads hold the ones that a pad has, too.",
+      "roots": [
+        "tms1000_game"
+      ],
+      "storages": {
+        "rom": {
+          "set": "a game's ROMs (a .zip)"
+        },
+        "micro": {
+          "set": "a game's ROMs (a .zip)"
+        },
+        "output": {
+          "set": "a game's ROMs (a .zip)"
+        },
+        "levels": {
+          "set": "a game's ROMs (a .zip)"
+        },
+        "board": {
+          "set": "a game's ROMs (a .zip)"
+        },
+        "wiring": {
+          "set": "a game's ROMs (a .zip)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own game, which needs no other file. It shows the contacts that its keys close as five rows of lamps. The first key at the bottom sounds a tone; the sixth to the eighth are switches.",
+      "roots": [
+        "tms1000_game"
+      ],
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "micro": {
+          "made": "micro"
+        },
+        "output": {
+          "made": "output"
+        },
+        "board": {
+          "made": "board"
+        },
+        "wiring": {
+          "made": "wiring"
+        }
+      }
+    }
+  ]
+}

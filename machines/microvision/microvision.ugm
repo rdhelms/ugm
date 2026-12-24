@@ -62,7 +62,7 @@ component microvision(CLOCK: u32 = 500, PLA: u1 = 0, KNOB: u1 = 1, BUTTONS: u12 
 
     cpu.clock_enable = 1;
     cpu.reset = 0;
-    cpu.rom = cartridge[cpu.address];
+    cpu.rom = cartridge[cpu.address[10:0]];
     cpu.micro = tms1100_micro(cpu.rom);
     // 0.5 milliseconds, and 1.5 more over the 128 places of the knob.
     cpu.k = keys(cpu.r, KNOB == 1 && cpu.r[2] == 1 && zext(waited, 32) * 6 > (500 + ((zext(knob, 32) * 3023) >> 8)) * CLOCK);

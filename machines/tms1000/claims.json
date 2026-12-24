@@ -5,7 +5,7 @@
     {
       "id": "matches-mame",
       "subject": "tms1000_bench",
-      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 32 units of checks/tms1000-mame.ts (the TMS1000 and the TMS1100, and the opcodes in groups of 16), 6,000 instructions of a pseudo-random sequence, half of them of the unit's opcodes, with other levels of the pins K at each, leave after each one the address of the next, A, X, Y, the status, the status latch and the pins R and O as they are in MAME's TMS1000 and TMS1100, and at the end the RAM, compared by the SHA-256 of all of a unit's results. Half of the instructions have the usual table of what the adder does, as MAME's Microvision has it, and half a table of the sequence's own.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 48 units of checks/tms1000-mame.ts (the TMS1000, the TMS1100 and the TMS1400, and the opcodes in groups of 16), 6,000 instructions of a pseudo-random sequence, half of them of the unit's opcodes, with other levels of the pins K at each, leave after each one the address of the next, A, X, Y, the status, the status latch and the pins R and O as they are in MAME's TMS1000, TMS1100 and TMS1400, and at the end the RAM, compared by the SHA-256 of all of a unit's results. Half of the instructions have the usual table of what the adder does, as MAME's Microvision has it, and half a table of the sequence's own.",
       "evidence": "corpus",
       "source": {
         "name": "MAME's TMS1000 family (src/devices/cpu/tms1000), driven by test/tms1000-oracle.cpp",
@@ -21,8 +21,8 @@
       "check": "tms1000-mame",
       "expect": {
         "unit": "group of opcodes",
-        "total": 32,
-        "passing": 32
+        "total": 48,
+        "passing": 48
       }
     },
     {
