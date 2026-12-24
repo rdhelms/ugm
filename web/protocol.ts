@@ -1,6 +1,6 @@
 // The messages between the page (app.ts) and the worker that runs the Session (runner.ts).
 
-import type { Form, Found, HostInfo, Lenses, Look, Mod, Recording, Source } from '../src/index.ts';
+import type { Alphabet, Form, Found, HostInfo, Lenses, Look, Mod, Recording, Source, Text, WordPlace } from '../src/index.ts';
 import type { Edge, Reason } from '../src/condition.ts';
 import type { FileBytes } from './files.ts';
 import type { Labels } from './diagram.ts';
@@ -93,9 +93,15 @@ export type ToRunner =
   // Looks for changes of one byte that move an end of the values of reason `of` of the last 'why' to `to`, and answers
   // with 'moves'.
   | { t: 'moves'; id: number; of: number; edge: Edge; to: bigint }
-  // Sets one byte of the content that the person loaded (null: to what their file holds) in the running machine, as a
-  // state edit, and answers with 'patched'.
-  | { t: 'patch'; byte: ByteAt; value: number | null }
+  // Sets bytes of what the machine keeps, all at once, as a state edit; those of the content that the person loaded may be
+  // set to what their file holds (null). Answers with 'patched' for those of the content. text: what the person changed them
+  // to and from, when they are a text.
+  | { t: 'patch'; bytes: { byte: ByteAt; value: number | null }[]; text: Rewritten | null }
+  // Looks for words in all that the running machine keeps (src/words.ts), `known` being an alphabet found already, and
+  // answers with 'worded'.
+  | { t: 'words'; words: string; known: Alphabet | null }
+  // Asks for the texts in the memory of a place that are written in its alphabet and hold `holding`, and answers with 'texts'.
+  | { t: 'texts'; id: number; place: WordPlace; holding: string }
   // Goes back to a tick that the rewind keeps, and pauses there.
   | { t: 'go'; tick: number }
   | { t: 'run' }
@@ -163,6 +169,16 @@ export type ValueAt = { found: Found } | { name: string };
 // A byte of what the machine keeps at an element of a memory (0: its lowest). `content` names it in the content that the
 // person loaded, by its target key (src/lens.ts) and its place there; null when the machine itself writes that memory.
 export type ByteAt = { path: string; index: number; width: number; byte: number; content: { target: string; offset: number } | null };
+// A text of the game that the person changed: what it was, and what it is now.
+export type Rewritten = { was: string; now: string };
+// A place where words were found: the text before them, they, and the text after them; the width of its memory's elements;
+// the key of the content that the person loaded which it is in, if any; and whether the words that the game shows were seen
+// to come from there.
+export type WordsView = { place: WordPlace; around: [string, string, string]; width: number; target: string | null; shown: boolean };
+// The most texts, and places of words, that the page lists.
+export const TEXTS_LISTED = 200;
+export const PLACES_LISTED = 12;
+
 // A piece of a formula (src/cause.ts, Piece), whose cell the page can ask about in turn, and the bytes of content that a
 // number came from, with what they hold.
 export type FormulaPiece = { text: string; cell: Found | null; from: (ByteAt & { value: number })[] };
@@ -206,9 +222,12 @@ export type FromRunner =
   | { t: 'stops'; id: number; stops: StopView[] }
   | { t: 'why'; id: number; reasons: ReasonView[] }
   | { t: 'moves'; id: number; of: number; stops: StopView[] }
-  // base: what the person's own file holds there.
-  // print: the SHA-256 fingerprint of all that it holds.
-  | { t: 'patched'; byte: ByteAt; base: number; print: string; value: number }
+  // base: what the person's own file holds there. prints: the SHA-256 fingerprint of all that it holds, by target key.
+  | { t: 'patched'; bytes: { target: string; offset: number; base: number; value: number }[]; prints: Record<string, string>; text: Rewritten | null }
+  // count: the places found; list: the first of them (at most PLACES_LISTED).
+  | { t: 'worded'; count: number; list: WordsView[] }
+  // count: how many texts there are; list: those nearest to the place (at most TEXTS_LISTED).
+  | { t: 'texts'; id: number; count: number; list: Text[] }
   | { t: 'checked'; id: number; roots: string[]; root: string | null; error: string | null; at: Pos | null; ms: number }
   | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1

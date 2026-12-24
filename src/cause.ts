@@ -77,6 +77,12 @@ const PARTS = 16; // into how many parts a stretch is cut to find the part in wh
 // The last change that a machine made to a value, whose bits are what it keeps at `cells`, before tick `until` (by default,
 // before now); null when the value was then what it was at the earliest tick that the Rewind reaches.
 export function lastChange(rewind: Rewind, cells: readonly Cell[], tier: Tier, until = rewind.session.tick): Change | null {
+  const last = lastTick(rewind, cells, tier, until);
+  return last && trace(rewind, cells, last.tick, last.now, tier);
+}
+
+// The tick of that change, and what the cells held after it.
+function lastTick(rewind: Rewind, cells: readonly Cell[], tier: Tier, until: number): { tick: number; now: bigint[] } | null {
   rewind.capture();
   if (until < rewind.earliest) return null;
   let k = captureBefore(rewind, until);
@@ -105,7 +111,34 @@ export function lastChange(rewind: Rewind, cells: readonly Cell[], tier: Tier, u
     lo = last;
     hi = Math.min(last + step, hi);
   }
-  return trace(rewind, cells, lo, now, tier);
+  return { tick: lo, now };
+}
+
+// Of `candidates`, elements of the game's content, those that the machine took what it last wrote at `cell` from: it lives
+// through the stretch before that write again with each of them changed, and keeps those with which it writes something
+// else. It goes back a twentieth of a second, and then half a second when that finds none, for about `ms` milliseconds.
+export function sourcesOf(rewind: Rewind, cell: Cell, candidates: readonly Cell[], tier: Tier, ms = Infinity): Cell[] {
+  const end = performance.now() + ms;
+  const last = lastTick(rewind, [cell], tier, rewind.session.tick);
+  if (!last) return [];
+  for (const part of [20, 2]) {
+    const from = Math.max(rewind.earliest, last.tick - ticksIn(rewind.session.design, part));
+    const past = new Past(rewind, captureBefore(rewind, from), tier);
+    past.runTo(from);
+    const start = past.mark();
+    const found: Cell[] = [];
+    for (const c of candidates) {
+      if (performance.now() > end) return found;
+      past.back(start);
+      const old = read(past.machine, c);
+      put(past.machine, c, old ^ 1n);
+      past.runTo(last.tick + 1);
+      if (read(past.machine, cell) !== last.now[0]) found.push(c);
+      put(past.machine, c, old);
+    }
+    if (found.length > 0 || from === rewind.earliest) return found;
+  }
+  return [];
 }
 
 // Traces the ticks up to and with tick `tick`: more and more of them, until the formulas are made of what the machine
