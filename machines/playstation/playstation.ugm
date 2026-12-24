@@ -1,5 +1,6 @@
-// The PlayStation (SCPH-1001 family, NTSC): the CW33300 processor with its geometry unit (machines/r3000), 2 MiB of RAM,
-// 512 KiB of start-up ROM, the picture unit with 1 MiB of its own memory (machines/psx-gpu), the sound unit with 512 KiB
+// The PlayStation (SCPH-1001 family, or with PAL = 1 the console sold where television is PAL, whose picture unit has a
+// clock of its own): the CW33300 processor with its geometry unit (machines/r3000), 2 MiB of RAM, 512 KiB of start-up ROM,
+// the picture unit with 1 MiB of its own memory (machines/psx-gpu), the sound unit with 512 KiB
 // (machines/psx-spu), and on the processor's own chip the DMA controller (dma.ugm), the picture decoder (mdec.ugm),
 // three timers (timers.ugm), two serial ports with the pads (serial.ugm), the interrupt controller and the bus
 // controller; and the disc drive (cdrom.ugm).
@@ -23,7 +24,7 @@
 // those of the log of ps1-tests's access-time program.
 // Evidence: the claims in claims.json.
 
-component playstation {
+component playstation(PAL: u1 = 0) {
   in keys_1: u17;    // the first pad's buttons and sticks (pads.ugm)
   in left_x_1: u8;
   in left_y_1: u8;
@@ -35,7 +36,7 @@ component playstation {
   in right_x_2: u8;
   in right_y_2: u8;
 
-  inst board: playstation_board(CLOCKS = 8);
+  inst board: playstation_board(CLOCKS = 8, PAL = PAL);
 
   host clock main(ticks = 4233600);
   host video screen(memory = board.gpu.screen, width = 640, height = 512, frame = board.gpu.frame,
@@ -62,7 +63,7 @@ component playstation {
   }
 }
 
-component playstation_board(CLOCKS: u8 = 8) {
+component playstation_board(CLOCKS: u8 = 8, PAL: u1 = 0) {
   in keys_1: u17;    // each pad's buttons
   in keys_2: u17;
   in sticks_1: u32;  // each pad's sticks: the left one's x (bits 7..0) and y, and the right one's
@@ -104,8 +105,8 @@ component playstation_board(CLOCKS: u8 = 8) {
     sent = gpu_out, sent_first = gpu_out_first, sent_count = gpu_out_count, sound = sound, sound_first = sound_first,
     sound_count = sound_count, coded = coded, coded_first = coded_first, coded_count = coded_count, decoded = decoded,
     decoded_first = decoded_first, decoded_count = decoded_count, decoded_word = decoded_word);
-  inst drive: psx_cdrom(CLOCKS = CLOCKS);
-  inst gpu: psx_gpu(CLOCKS = CLOCKS, fifo = gpu_in, fifo_first = gpu_in_first, fifo_count = gpu_in_count, sent = gpu_out,
+  inst drive: psx_cdrom(CLOCKS = CLOCKS, PAL = PAL);
+  inst gpu: psx_gpu(CLOCKS = CLOCKS, PAL = PAL, fifo = gpu_in, fifo_first = gpu_in_first, fifo_count = gpu_in_count, sent = gpu_out,
     sent_first = gpu_out_first, sent_count = gpu_out_count);
   inst mdec: psx_mdec(CLOCKS = CLOCKS, coded = coded, coded_first = coded_first, coded_count = coded_count,
     decoded = decoded, decoded_first = decoded_first, decoded_count = decoded_count, decoded_word = decoded_word);

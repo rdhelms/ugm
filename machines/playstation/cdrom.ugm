@@ -30,7 +30,7 @@
 //   The console's drive then refuses to read the disc, and this one reads it.
 // - Other sessions. Sound that the program itself gives the drive to decode. What a track's own codes say beside its place.
 
-component psx_cdrom(CLOCKS: u8 = 1) {
+component psx_cdrom(CLOCKS: u8 = 1, PAL: u1 = 0) {
   in read: u1;
   in write: u1;
   in address: u2;
@@ -78,7 +78,7 @@ component psx_cdrom(CLOCKS: u8 = 1) {
   reg flag: u3;          // the interrupt's number, 0 for none
   mem parameter: u8[16];
   reg parameters: u5;
-  reg answer: u64;       // the first byte lowest
+  reg answer: u64;       // the first byte lowest; the one answer of 10 bytes, "for Europe", ends with "pe"
   reg answer_length: u4;
   reg answer_read: u4;
   // Answers that wait until the last one is acknowledged, by the order in which they go out: 0 the number 3, 4 or 5,
@@ -222,7 +222,8 @@ component psx_cdrom(CLOCKS: u8 = 1) {
         return repeated(cat(sent, asked && data_at < data_end, answer_read != answer_length, parameters != 16,
           parameters == 0, xa_units != 0 || xa_sample != 28, index));
       }
-      1 => { return repeated(answer_read < 8 ? (answer >> cat(answer_read[2:0], 3'd0))[7:0] : 8'd0); }
+      1 => { return repeated(answer_read < 8 ? (answer >> cat(answer_read[2:0], 3'd0))[7:0]
+        : answer_length != 10 ? 8'd0 : answer_read == 8 ? 8'h70 : answer_read == 9 ? 8'h65 : 8'd0); }
       2 => {
         if data_at >= data_end { return 0; }
         return (cat(data[data_at[11:2] + 1], data[data_at[11:2]]) >> cat(data_at[1:0], 3'd0))[31:0];
@@ -850,7 +851,9 @@ component psx_cdrom(CLOCKS: u8 = 1) {
         0x05 => { respond(ACKNOWLEDGE, 0, 2); }
         0x20 => { respond(ACKNOWLEDGE, 64'hC1160595, 4); } // the controller's version: 16 May 1995, C1h
         0x21 => { respond(ACKNOWLEDGE, zext(cat(open, !motor), 64), 1); }
-        0x22 => { respond(ACKNOWLEDGE, 64'h432F5520726F66, 7); } // "for U/C"
+        0x22 => { // "for Europe" or "for U/C"
+          if PAL { respond(ACKNOWLEDGE, 64'h6F72754520726F66, 10); } else { respond(ACKNOWLEDGE, 64'h432F5520726F66, 7); }
+        }
         0x23 => { respond(ACKNOWLEDGE, 64'h5135343532445843, 8); } // "CXD2545Q"
         0x24 => { respond(ACKNOWLEDGE, 64'h5130313532445843, 8); } // "CXD2510Q"
         0x25 => { respond(ACKNOWLEDGE, 64'h5135313831445843, 8); } // "CXD1815Q"

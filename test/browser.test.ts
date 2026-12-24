@@ -1121,7 +1121,7 @@ describe('a game on several full-size discs', () => {
       closeSync(f);
       return disc.sha256();
     });
-    writeFileSync(path('Colours.cue'), `FILE "${NAMES[0]}" BINARY\n`);
+    writeFileSync(path('Colours.cue'), `FILE "${NAMES[0]}" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n`);
     const context = await browser.newContext();
     const page = await context.newPage();
     const errors: string[] = [];

@@ -13,10 +13,14 @@ import { wholeDisc } from '../checks/playstation-disc.ts';
 import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { makeStorages } from '../web/setup.ts';
 import { testCard } from '../checks/playstation-test-card.ts';
+import { DriveAlone } from '../checks/playstation-drive-ares.ts';
 import { discOf, psxExe } from '../checks/playstation-ps1-tests.ts';
 import { assembleR3000 } from './asmr3000.ts';
+import { KEPT, musicDisc } from './playstation-discs.ts';
+import { joinDiscs } from '../web/cue.ts';
 
 const FRAME = 70765; // ticks
+const PAL_FRAME = 71416; // on the PAL console, whose picture unit's clock is slower by 6530 of 715909 parts
 
 test('the PlayStation\'s test card draws cubes that turn, plays a tune, and turns the cubes otherwise while the pad\'s right is held', () => {
   const card = testCard();
@@ -61,19 +65,63 @@ stay:   j stay
   assert.equal(written(), 0x55474d);
 });
 
+test('the PlayStation sold where television is PAL makes its picture by a clock of its own', () => {
+  for (const [root, ticks] of [['playstation', FRAME], ['playstation(PAL = 1)', PAL_FRAME]] as const) {
+    const s = new Session(machineDesign(root, 'playstation'), wasm);
+    s.load('bios', testCard());
+    s.run(20 * FRAME);
+    const at = s.run(11 * PAL_FRAME).frames.map((f) => f.tick);
+    assert.ok(Math.abs((at[10] - at[0]) / 10 - ticks) < 1, `${root}: a picture takes ${(at[10] - at[0]) / 10} ticks`);
+  }
+});
+
+test('a disc given as a cue sheet and its files starts, its sound track is heard, and what its program writes on the memory card is there the next time', async () => {
+  const setups = setupsOf(join(repo, 'machines/playstation'))!;
+  await servedBytes(setups);
+  const [disc, ...none] = await joinDiscs(musicDisc().map(({ name, bytes }) => ({ name, blob: new Blob([bytes as BlobPart]) })));
+  assert.equal(none.length, 0);
+  const image = new Uint8Array(await disc.blob.arrayBuffer());
+  let card: Uint8Array | null = null;
+  for (const colour of [[255, 0, 0], [0, 255, 0]]) {
+    const s = new Session(machineDesign('playstation', 'playstation'), wasm);
+    const bios = await servedMedium(setups, 'openbios');
+    s.load('bios', bios);
+    s.load('disc', image);
+    if (card) s.load('card_1', card);
+    let shown = '';
+    let heard: Int32Array[] = [];
+    for (let i = 0; i < 60 && (shown !== colour.map((c) => c & 0xf8).join(' ') || heard.length === 0); i++) {
+      const r = s.run(15 * FRAME);
+      const f = r.frames.at(-1)!;
+      shown = [...f.rgba.subarray(4 * (100 * f.width + 100), 4 * (100 * f.width + 100) + 3)].map((c) => c & 0xf8).join(' ');
+      if (r.audio[0].channels[0].some((v) => Math.abs(v) > 2000)) heard = r.audio[0].channels;
+    }
+    assert.equal(shown, colour.map((c) => c & 0xf8).join(' '));
+    // The tone's height, by how often it passes 0 upwards: 441 times a second on the left, and twice as often on the right.
+    const rises = heard.map((c) => c.filter((v, i) => i > 0 && c[i - 1] < 0 && v >= 0).length * 44100 / c.length);
+    assert.ok(Math.abs(rises[0] - 441) < 10 && Math.abs(rises[1] - 882) < 15, `the tones pass 0 ${rises.map(Math.round).join(' and ')} times a second`);
+    s.run(30 * FRAME);
+    card = s.read('card_1');
+    assert.deepEqual([...card.subarray(KEPT.at, KEPT.at + 128)], KEPT.bytes);
+  }
+});
+
 // The drive alone, with its registers at the root's ports.
-const DRIVE = `component alone {
+const DRIVE = (pal: number) => `component alone {
   in read: u1; in write: u1; in address: u2; in size: u2; in wdata: u32;
   out rdata: u32;
-  inst drive: psx_cdrom(CLOCKS = 200);
+  inst drive: psx_cdrom(CLOCKS = 200, PAL = ${pal});
   comb { drive.read = read; drive.write = write; drive.address = address; drive.size = size; drive.wdata = wdata; drive.take = 0; rdata = drive.rdata; }
   host media disc(memory = drive.disc, length = drive.disc_length, at = drive.disc_at, fetch = drive.disc_fetch, optional = 1, removable = 1);
 }`;
-const driveDesign = () => elaborate([['machines/playstation/cdrom.ugm', readFileSync(join(repo, 'machines/playstation/cdrom.ugm'), 'utf8')], ['alone.ugm', DRIVE]].map(([file, text]) => ({ file, text })), 'alone');
+const driveDesign = (pal: number) => elaborate([['machines/playstation/cdrom.ugm', readFileSync(join(repo, 'machines/playstation/cdrom.ugm'), 'utf8')], ['alone.ugm', DRIVE(pal)]].map(([file, text]) => ({ file, text })), 'alone');
 
 class Drive {
-  readonly s = new Session(driveDesign(), wasm);
-  constructor(disc: Content) { this.s.load('disc', disc); }
+  readonly s: Session;
+  constructor(disc: Content, pal = 0) {
+    this.s = new Session(driveDesign(pal), wasm);
+    this.s.load('disc', disc);
+  }
   write(address: number, value: number): void {
     for (const [k, v] of [['address', address], ['wdata', value * 2 ** (8 * address)], ['write', 1]] as const) this.s.setInput(k, BigInt(v));
     this.s.run(1);
@@ -186,4 +234,31 @@ test('the PlayStation\'s drive says that its cover is open while there is no dis
   d.command(READ);
   assert.deepEqual(d.answer(), [1, 0x22]);
   assert.deepEqual(d.data(3), [2, 2, 2]);
+});
+
+test('the PlayStation\'s drive says where the console was sold', () => {
+  const says = (pal: number) => String.fromCharCode(...new Drive(new Uint8Array(500 * 2048), pal).command(0x19, 0x22).slice(1));
+  assert.deepEqual([says(0), says(1)], ['for U/C', 'for Europe']);
+});
+
+test('the PlayStation\'s drive keeps the sides of XA-ADPCM sound apart at half the rate', () => {
+  // Every sector is of sound for two sides at 18,900 samples a second, with nothing on the left. A byte holds a sample of
+  // 4 bits of each side, the left one's lower.
+  const plain = wholeDisc(new Uint8Array(0), 1000, () => new Uint8Array(2048));
+  const read = (at: number, count: number): Uint8Array => {
+    const out = plain.read(at, count);
+    if (count < 2352) return out;
+    out.set([1, 1, 0x64, 5, 1, 1, 0x64, 5], 16);
+    for (let g = 0; g < 18; g++) out.fill(0, 24 + 128 * g, 40 + 128 * g).fill(0x50, 40 + 128 * g, 152 + 128 * g);
+    return out;
+  };
+  const file = 'machines/playstation/cdrom.ugm';
+  const d = new DriveAlone([{ file, text: readFileSync(join(repo, file), 'utf8') }], { length: plain.length, read, sha256: plain.sha256 });
+  d.do(['c', SETMODE, 0xc0]);
+  d.do(['c', SETLOC, ...placeOf(100)]);
+  d.do(['c', READ]);
+  d.do(['s', 5000]);
+  const samples = new Int16Array(Uint8Array.from(Buffer.from(d.lines.at(-1)!.split(' ')[2], 'hex')).buffer);
+  assert.equal(samples.length, 10000);
+  assert.ok(samples.every((v, i) => (i % 2 === 0 ? v === 0 : i < 200 || v > 15000)), 'the left is silent and the right is not');
 });

@@ -10,6 +10,7 @@
 
 import { elaborate } from '../src/elaborate.ts';
 import { sha256 } from '../src/sha256.ts';
+import type { Content } from '../src/content.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { Session } from '../src/host.ts';
 import { wasm } from '../src/wasm.ts';
@@ -214,7 +215,7 @@ const PATIENCE = 6 * 44100; // samples' time
 export class DriveAlone {
   readonly s: Session;
   lines: string[] = [];
-  constructor(drive: { file: string; text: string }[], disc: Uint8Array) {
+  constructor(drive: { file: string; text: string }[], disc: Content) {
     this.s = new Session(elaborate([...drive, { file: 'alone.ugm', text: ALONE }], 'alone'), wasm);
     this.s.load('disc', disc);
     this.s.run(960);
