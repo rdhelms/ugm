@@ -8,6 +8,7 @@
 // and UTF-8 bytes, the width as a u32, the element count as a u32, and each element in ceil(width / 8) bytes.
 
 import type { Design } from './ir.ts';
+import { BLOCK } from './content.ts';
 import type { Executor } from './executor.ts';
 import { sha256 } from './sha256.ts';
 
@@ -31,9 +32,17 @@ function valueAt(m: Executor, e: Slot, i: number): bigint {
 // by copying their bytes, not one by one.
 const LITTLE = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
-// Scratch arrays for encodeState, kept between calls so that a large memory does not allocate anew each time.
-let cells32 = new Uint32Array(0);
-let cells16 = new Uint16Array(0);
+// Calls `visit` with the elements of a memory of at most 32 bits, a block at a time and in order, so that a large memory
+// does not take several times its size beside it. The array is the same one each time.
+const cells32 = new Uint32Array(BLOCK);
+const cells16 = new Uint16Array(BLOCK);
+function eachBlock(m: Executor, e: Slot, visit: (cells: Uint32Array, at: number) => void): void {
+  for (let at = 0; at < e.size; at += BLOCK) {
+    const cells = cells32.subarray(0, Math.min(BLOCK, e.size - at));
+    m.copyMemory(e.slot, cells, at);
+    visit(cells, at);
+  }
+}
 
 export function encodeState(m: Executor): Uint8Array {
   const enc = new TextEncoder();
@@ -50,18 +59,17 @@ export function encodeState(m: Executor): Uint8Array {
     u32(e.width);
     u32(e.size);
     if (e.kind === 2 && e.width <= 32) {
-      if (cells32.length < e.size) cells32 = new Uint32Array(e.size);
-      const cells = cells32.subarray(0, e.size);
-      m.copyMemory(e.slot, cells);
-      // Each element fits in `bytes` bytes, so converting it to a narrower array keeps its value.
-      if (bytes === 1) out.set(cells, n);
-      else if (bytes === 2 && LITTLE) {
-        if (cells16.length < e.size) cells16 = new Uint16Array(e.size);
-        const narrow = cells16.subarray(0, e.size);
-        narrow.set(cells);
-        out.set(new Uint8Array(narrow.buffer, 0, 2 * e.size), n);
-      } else if (bytes === 4 && LITTLE) out.set(new Uint8Array(cells.buffer, 0, 4 * e.size), n);
-      else for (let i = 0, q = n; i < e.size; i++) { const x = cells[i]; for (let j = 0; j < bytes; j++) out[q++] = (x >>> (8 * j)) & 0xff; }
+      eachBlock(m, e, (cells, at) => {
+        const to = n + at * bytes;
+        // Each element fits in `bytes` bytes, so converting it to a narrower array keeps its value.
+        if (bytes === 1) out.set(cells, to);
+        else if (bytes === 2 && LITTLE) {
+          const narrow = cells16.subarray(0, cells.length);
+          narrow.set(cells);
+          out.set(new Uint8Array(narrow.buffer, 0, 2 * cells.length), to);
+        } else if (bytes === 4 && LITTLE) out.set(new Uint8Array(cells.buffer, 0, 4 * cells.length), to);
+        else for (let i = 0, q = to; i < cells.length; i++) { const x = cells[i]; for (let j = 0; j < bytes; j++) out[q++] = (x >>> (8 * j)) & 0xff; }
+      });
       n += e.size * bytes;
     } else {
       for (let i = 0; i < e.size; i++) {
@@ -76,17 +84,25 @@ export function encodeState(m: Executor): Uint8Array {
   return out;
 }
 
+// The elements of a memory of at most 32 bits, as numbers: a view of the encoded state where each takes a byte there.
+type Cells = Uint32Array | Uint8Array;
+const isCells = (v: bigint[] | Cells): v is Cells => !Array.isArray(v);
+function writeCells(m: Executor, slot: number, cells: Cells): void {
+  if (cells instanceof Uint32Array) m.writeMemory(slot, cells);
+  else for (let at = 0; at < cells.length; at += BLOCK) m.writeMemory(slot, Uint32Array.from(cells.subarray(at, at + BLOCK)), at);
+}
+
 // Reads an encoded state, checking that it has exactly the layout of the Design: each slot's values, a memory of at
 // most 32 bits as numbers. With `window`, each memory gives only its elements from `from` to `from + count - 1` (as
 // many of them as it has); every element is still checked to fit its width.
-function parseState(design: Design, data: Uint8Array, window?: { from: number; count: number }): (bigint[] | Uint32Array)[] {
+function parseState(design: Design, data: Uint8Array, window?: { from: number; count: number }): (bigint[] | Cells)[] {
   let p = 0;
   const fail = (why: string): never => { throw new Error(`not a state of ${design.root}: ${why}`); };
   const u8 = (): number => (p < data.length ? data[p++] : fail('truncated'));
   const u32 = (): number => { let v = 0; for (let i = 0; i < 4; i++) v += u8() * 2 ** (8 * i); return v; };
   for (const b of MAGIC) if (u8() !== b) fail('bad header');
   const dec = new TextDecoder();
-  const out: (bigint[] | Uint32Array)[] = [];
+  const out: (bigint[] | Cells)[] = [];
   for (const slot of layout(design)) {
     const kind = u8();
     const len = u32();
@@ -102,12 +118,12 @@ function parseState(design: Design, data: Uint8Array, window?: { from: number; c
     const to = window && kind === 2 ? Math.min(size, window.from + window.count) : size;
     if (kind === 2 && width <= 32) {
       const limit = 2 ** width - 1;
-      const values = new Uint32Array(to - from);
+      const values = bytes === 1 ? data.subarray(p + from, p + to) : new Uint32Array(to - from);
       let wide = false;
       for (let i = 0, q = p; i < size; i++, q += bytes) {
         const v = bytes === 1 ? data[q] : bytes === 2 ? data[q] | (data[q + 1] << 8) : (data[q] | (data[q + 1] << 8) | (data[q + 2] << 16) | ((bytes === 4 ? data[q + 3] : 0) << 24)) >>> 0;
         if (v > limit) wide = true;
-        if (i >= from && i < to) values[i - from] = v;
+        if (bytes > 1 && i >= from && i < to) values[i - from] = v;
       }
       if (wide) fail(`${path} holds a value wider than u${width}`);
       out.push(values);
@@ -132,7 +148,7 @@ function parseState(design: Design, data: Uint8Array, window?: { from: number; c
 // each memory gives only its elements from `from` to `from + count - 1` (as many of them as it has), so that a tool
 // that shows part of a large memory turns only that part into values.
 export function decodeState(design: Design, data: Uint8Array, window?: { from: number; count: number }): bigint[][] {
-  return parseState(design, data, window).map((v) => (v instanceof Uint32Array ? Array.from(v, (x) => BigInt(x)) : v));
+  return parseState(design, data, window).map((v) => (isCells(v) ? Array.from(v, (x) => BigInt(x)) : v));
 }
 
 export function snapshot(m: Executor): Uint8Array {
@@ -144,7 +160,7 @@ export function restore(m: Executor, data: Uint8Array): void {
   const values = parseState(m.design, data);
   layout(m.design).forEach((e, k) => {
     const v = values[k];
-    if (v instanceof Uint32Array) m.writeMemory(e.slot, v);
+    if (isCells(v)) writeCells(m, e.slot, v);
     else if (e.kind === 1) m.setRegValue(e.slot, v[0]);
     else if (e.kind === 2) for (let i = 0; i < v.length; i++) m.setMemValue(e.slot, i, v[i]);
     else m.setSignalValue(e.slot, v[0]);
@@ -175,10 +191,7 @@ export function stateDigest(m: Executor): string {
   for (const e of layout(m.design)) {
     mix(e.size);
     if (e.kind === 2 && e.width <= 32) {
-      if (cells32.length < e.size) cells32 = new Uint32Array(e.size);
-      const cells = cells32.subarray(0, e.size);
-      m.copyMemory(e.slot, cells);
-      [a, b] = digestCells(cells, a, b);
+      eachBlock(m, e, (cells) => { [a, b] = digestCells(cells, a, b); });
     } else for (let i = 0; i < e.size; i++) big(valueAt(m, e, i), e.width);
   }
   a = Math.imul(a ^ (a >>> 16), 0x85ebca6b) ^ b;
@@ -225,7 +238,7 @@ export function carryState(from: Design, data: Uint8Array, m: Executor): string[
     if (e.kind === 3) continue;
     const o = old.get(`${e.kind} ${e.path}`);
     if (!o || o.e.width !== e.width || o.e.size !== e.size) continue;
-    if (o.v instanceof Uint32Array) m.writeMemory(e.slot, o.v);
+    if (isCells(o.v)) writeCells(m, e.slot, o.v);
     else if (e.kind === 1) m.setRegValue(e.slot, o.v[0]);
     else for (let i = 0; i < o.v.length; i++) m.setMemValue(e.slot, i, o.v[i]);
     carried.push(e.path);

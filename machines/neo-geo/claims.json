@@ -1,0 +1,121 @@
+{
+  "machine": "neo-geo",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ares",
+      "subject": "neogeo_board",
+      "statement": "In each of the 20 runs of checks/neo-geo-ares.ts on the home console and the arcade board, the picture of the run's last frame (320 x 224 pixels) and at its end the 68000's RAM (its first 60 KiB), the video memory (its first 34304 words), the palettes, the Z80's RAM (its first 1792 bytes) and, on the arcade board, the backup RAM equal those of ares's Neo Geo at revision 99a40a4, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The runs are UGM-built cartridges: the memories and their mirrors with programs of 512 KiB to 8 MiB, the ports with buttons, coins and switches held, the commands between the processors and the banks of the Z80, the latches, the calendar, the interrupts, pictures of random sprites and fixed tiles on both roots, and UGM's start-up ROM with its test card, which Play serves. What the checks leave out, because ares and MAME differ there, is listed at the top of checks/neo-geo-ares.ts. The sound is not compared here.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Neo Geo (ares/ng, with UGM's own reader of cartridge files, test/neo-geo-ares-oracle), built headless with test/neo-geo-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ng",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Neo Geo (ares/ng) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ng"
+        }
+      },
+      "check": "neo-geo-ares",
+      "expect": {
+        "unit": "run",
+        "total": 20,
+        "passing": 20
+      }
+    },
+    {
+      "id": "krom-programs",
+      "subject": "neogeo_aes",
+      "statement": "Five programs for the Neo Geo by Peter Lemon (GreenSpace, HelloWorld and the three of LSPC), started by UGM's own start-up ROM, draw after 90 frames, on the WebAssembly tier (src/wasm.ts), the picture (320 x 224 pixels) that ares's Neo Geo at revision 99a40a4 draws with the same start-up ROM, compared by its SHA-256. The two other programs of that repository are left out, for the reasons that checks/neo-geo-krom.ts gives.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Peter Lemon's NEO-GEO, and ares's Neo Geo (ares/ng), built headless with test/neo-geo-ares-oracle.cpp",
+        "url": "https://github.com/PeterLemon/NEO-GEO/tree/fb8e4c6c7593db7645c09a78c74e9bf788ba95fe",
+        "revision": "fb8e4c6c7593db7645c09a78c74e9bf788ba95fe",
+        "licence": "the programs: none stated, so they are fetched at test time and never stored; ares: ISC; the SHA-256 of ares's results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Neo Geo (ares/ng) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ng"
+        }
+      },
+      "check": "neo-geo-krom",
+      "expect": {
+        "unit": "program",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
+      "id": "start-up-rom",
+      "subject": "neogeo_aes",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's own start-up ROM for the home console (checks/neo-geo-start-rom.ts, which Play puts in place of SNK's) does for a cartridge, in the seven subjects of checks/neo-geo-start-rom-calls.ts, what the NeoGeo Development Wiki says that SNK's does: the requests that it makes of a cartridge with a logo of its own and of one without; the game's options and the kind of console in RAM; the calls that clear the fixed layer and the sprites; MESS_OUT with each of its commands; the joysticks' states, presses and repeats, and the start of a player; and the memory card's commands with their answers and the card's contents. What the wiki does not describe, and what this ROM leaves out (the calendar, the coins and the logo), is not claimed.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's cartridges of checks/neo-geo-start-rom-calls.ts",
+        "url": "checks/neo-geo-start-rom-calls.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the NeoGeo Development Wiki (in the public domain)",
+          "url": "https://wiki.neogeodev.org"
+        }
+      },
+      "check": "neo-geo-start-rom-calls",
+      "expect": {
+        "unit": "subject",
+        "total": 7,
+        "passing": 7
+      }
+    },
+    {
+      "id": "test-card",
+      "subject": "neogeo_aes",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/neo-geo-test-card.ts, the made medium of the setup \"UGM's test card\") holds four tones, in half a second from its 60th frame on: the strongest frequency from 40 Hz below to 40 Hz above the one expected is, to the nearest hertz, 440 Hz on both sides for channel 1 of the YM2610's FM part, 658 Hz for channel A of its SSG, and the frequency of the wave sampled for each of ADPCM-A, on the left alone, and ADPCM-B, on the right alone.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card (checks/neo-geo-test-card.ts)",
+        "url": "checks/neo-geo-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the NeoGeo Development Wiki's pages on the YM2610 (in the public domain)",
+          "url": "https://wiki.neogeodev.org"
+        }
+      },
+      "check": "neo-geo-test-card",
+      "expect": {
+        "unit": "tone",
+        "total": 4,
+        "passing": 4
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "neogeo_aes",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), neogeo_aes runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that neogeo_aes uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs neogeo_aes).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "neo-geo-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -18,6 +18,7 @@ import { testCard as pcEngineCard } from '../checks/pc-engine-ares.ts';
 import { build, RUNS, testCard as snesCard } from '../checks/snes-ares.ts';
 import { testDisk as amigaDisk } from '../checks/amiga-test-disk.ts';
 import { testDisk as c64Disk } from '../checks/c1541-load.ts';
+import { testCardFile as neoGeoCard } from '../checks/neo-geo-test-card.ts';
 import { atari2600Program } from './consoles.ts';
 import { blankDisk } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
@@ -55,6 +56,7 @@ describe('the machine for a file', () => {
       ['game.md', filled(131072, { 0x100: ascii('SEGA') }), 'genesis'],
       ['game.bin', filled(131072, { 0x100: ascii(' SEGA') }), 'genesis'],
       ['card.pce', pcEngineCard(), 'pc-engine'],
+      ['card.neo', neoGeoCard(), 'neo-geo'],
       ['card.sfc', snesCard(), 'snes'],
       ['disk.adf', amigaDisk(), 'amiga500'],
       ['disk.d64', c64Disk(), 'c64'],

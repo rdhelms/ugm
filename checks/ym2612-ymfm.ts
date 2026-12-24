@@ -23,7 +23,7 @@ export type Command = [number, number, number] | number;
 
 // A channel's instrument (channel 0-5): for each operator in the order 1, 2, 3, 4, its registers [30, 40, 50, 60,
 // 70, 80, 90]; then B0 (feedback, algorithm) and B4 (outputs, AM and PM sensitivity).
-function voice(ch: number, ops: number[][], b0: number, b4 = 0xC0): Command[] {
+export function voice(ch: number, ops: number[][], b0: number, b4 = 0xC0): Command[] {
   const part = ch >= 3 ? 1 : 0;
   const c = ch % 3;
   const out: Command[] = [];

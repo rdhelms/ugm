@@ -14,7 +14,7 @@ export const partOf = (c: Content, at: number, count: number): Uint8Array => (c 
 export const sha256Of = (c: Content): string => (c instanceof Uint8Array ? sha256(c) : c.sha256());
 
 // The SHA-256 of what `read` gives, read in blocks.
-const BLOCK = 2 ** 20;
+export const BLOCK = 2 ** 20;
 export function sha256In(m: Pick<Medium, 'length' | 'read'>): string {
   const h = new Sha256();
   for (let at = 0; at < m.length; at += BLOCK) h.update(m.read(at, BLOCK));
@@ -27,14 +27,22 @@ export function fillMemory(m: Executor, slot: number, bytes: Uint8Array, name: s
   const mem = m.design.mems[slot];
   const per = Math.ceil(mem.width / 8);
   if (mem.width <= 32) {
-    const values = new Uint32Array(mem.size);
-    for (let i = 0; i * per < bytes.length; i++) {
+    const cell = (i: number): number => {
       let v = 0;
       for (let j = 0; j < per; j++) v += (bytes[i * per + j] ?? 0) * 2 ** (8 * j);
-      if (v >= 2 ** mem.width) checkFits(BigInt(v), mem.width, `${name}[${i}]`);
-      values[i] = v;
+      return v;
+    };
+    if (mem.width % 8 !== 0) for (let i = 0; i * per < bytes.length; i++) if (cell(i) >= 2 ** mem.width) checkFits(BigInt(cell(i)), mem.width, `${name}[${i}]`);
+    // A block at a time, so that a large memory does not take several times its size beside it.
+    const values = new Uint32Array(Math.min(BLOCK, mem.size));
+    for (let at = 0; at < mem.size; at += BLOCK) {
+      const count = Math.min(BLOCK, mem.size - at);
+      const given = Math.max(0, Math.min(count, Math.ceil(bytes.length / per) - at));
+      if (per === 1) values.set(bytes.subarray(at, at + given));
+      else for (let i = 0; i < given; i++) values[i] = cell(at + i);
+      values.fill(0, given);
+      m.writeMemory(slot, values.subarray(0, count), at);
     }
-    m.writeMemory(slot, values);
     return;
   }
   const values = new Array<bigint>(mem.size);

@@ -1,0 +1,61 @@
+{
+  "machine": "lspc2",
+  "name": "SNK LSPC2-A2 and NEO-B1",
+  "summary": "The two chips that make the Neo Geo's picture: up to 381 sprites, each a column of tiles up to 32 tall that can be shrunk both ways, 96 of them on a line, with one layer of fixed tiles in front and 4096 colours at a time.",
+  "partOf": [
+    "Neo Geo (AES and MVS)"
+  ],
+  "parts": {
+    "lspc2": {
+      "name": "LSPC2-A2 and NEO-B1",
+      "about": "Finds the sprites on each line, draws them in the order of their numbers with the fixed layer over them, and counts the lines and pixels to the 68000's interrupts.",
+      "members": {
+        "vram": "Video memory",
+        "palettes": "Palettes",
+        "picture": "Picture"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's neogeo_spr.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/neogeo/neogeo_spr.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Bryan McPhail,Ernesto Corvi,Andrew Prime,Zsolt Vasvari",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's neogeo_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/neogeo/neogeo_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Bryan McPhail,Ernesto Corvi,Andrew Prime,Zsolt Vasvari",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's neogeo.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/neogeo/neogeo.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Bryan McPhail,Ernesto Corvi,Andrew Prime,Zsolt Vasvari",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's resnet.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/video/resnet.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "ares's Neo Geo (ng/lspc/lspc.cpp: the lines that a shrunk sprite keeps)",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ng",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

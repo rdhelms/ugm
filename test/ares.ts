@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { execFile as execFileCallback, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -21,6 +21,7 @@ export type AresConsole = {
   folders: string[]; // the folders of ares's repository it needs (git's cone mode also takes the files at each folder's parents)
   units: string[]; // ares's C++ translation units for it; libco/libco.c is its one C unit
   include?: string[]; // folders that its sources take headers from, beside those that every console's do
+  own?: string; // a folder of this project whose headers take the place of ares's of the same names
   resource: string; // the header that ares's build generates from its pictures
   // Whether to build ares by its PROFILE_PERFORMANCE, which lets a cartridge's own processor run behind the console's
   // between their exchanges in place of keeping the two together at every step.
@@ -57,7 +58,8 @@ export async function aresOracle(c: AresConsole): Promise<string | null> {
   if (!has('git') || !has('c++') || !has('cc')) return null;
   const dir = aresFolder(c);
   const driver = join(root, 'test', `${c.name}-ares-oracle.cpp`);
-  const exe = join(dir, `oracle-${sha256(readFileSync(driver)).slice(0, 16)}`);
+  const written = [driver, ...(c.own ? readdirSync(c.own, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort() : [])];
+  const exe = join(dir, `oracle-${sha256(Buffer.concat(written.map((f) => readFileSync(f)))).slice(0, 16)}`);
   if (existsSync(exe)) return exe;
   // Several test files build the same console, and may run at the same time: one builds it, and the others wait for it.
   const built = await holdsIn(new URL(`../.cache/test-locks/ares-${c.name}/`, import.meta.url)).exclusive();
@@ -77,7 +79,7 @@ async function build(c: AresConsole, dir: string, driver: string, exe: string): 
   const obj = join(dir, 'obj');
   mkdirSync(obj, { recursive: true });
   const units = [...c.units, 'nall/nall/nall.cpp'];
-  const flags = ['-std=c++20', '-O1', '-w', `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, `-I${join(src, 'thirdparty')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
+  const flags = ['-std=c++20', '-O1', '-w', ...(c.own ? [`-I${c.own}`] : []), `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, `-I${join(src, 'thirdparty')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
   const jobs: [string, string[]][] = [
     ...units.map((u, k): [string, string[]] => ['c++', [...flags, '-c', join(src, u), '-o', join(obj, `${k}.o`)]]),
     ['c++', [...flags, '-c', driver, '-o', join(obj, 'oracle.o')]],
