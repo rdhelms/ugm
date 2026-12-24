@@ -325,8 +325,8 @@ test('the 2600\'s setup takes a cartridge the person gives, and chooses its bank
     [ROOT.dpc, dpcCart()],
     [ROOT['3f'], fix3F({ 0: store(0xF000, 0x30), 1: store(0xF000, 0x31), 2: store(0xF000, 0x32), 3: reset('  LDA #1\n  STA $3F\n  LDA #2\n  STA $3F\n  JMP $F000') })],
   ];
-  for (const [want, cart] of carts) assert.equal(chooseRoot(setup, cart), want, `a cartridge of ${cart.length} bytes`);
-  assert.equal(chooseRoot(setup, new Uint8Array(3000)), null, 'no scheme has 3000 bytes');
+  for (const [want, cart] of carts) assert.equal(chooseRoot(setup, 'cartridge.a26', cart), want, `a cartridge of ${cart.length} bytes`);
+  assert.equal(chooseRoot(setup, 'cartridge.a26', new Uint8Array(3000)), null, 'no scheme has 3000 bytes');
   const made = await makeStorages(setups, setup, () => null, async () => new Uint8Array(0), null, '', { cartridge: 32768 }, { cartridge: carts[2][1] });
   assert.deepEqual(made.cartridge, carts[2][1]);
 });

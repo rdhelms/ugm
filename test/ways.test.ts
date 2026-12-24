@@ -1,0 +1,126 @@
+// The files that a person opens, and the machine that UGM finds for them (web/ways.ts), by what each machine's own
+// setups.json says of its files.
+
+import { describe, test } from './part.ts';
+import assert from 'node:assert/strict';
+import { basename } from 'node:path';
+import { machines } from '../web/build.ts';
+import { commandsOf, gameName, gameStorages, ownEntries, waysToPlay, type OpenedFile } from '../web/ways.ts';
+import { chooseRoot, zipFolder, type Setups } from '../web/setup.ts';
+import { unzip, zip } from '../web/zip.ts';
+import { sha256 } from '../src/index.ts';
+import { cartridge, GAMES, type Console } from '../checks/homebrew.ts';
+import { ZEXALL_SHA256 } from '../checks/master-system-zexall.ts';
+import { NESTEST, NESTEST_SHA256 } from '../checks/mos6502-nestest.ts';
+import { psxExe } from '../checks/playstation-ps1-tests.ts';
+import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
+import { testCard as pcEngineCard } from '../checks/pc-engine-ares.ts';
+import { build, RUNS, testCard as snesCard } from '../checks/snes-ares.ts';
+import { testDisk as amigaDisk } from '../checks/amiga-test-disk.ts';
+import { testDisk as c64Disk } from '../checks/c1541-load.ts';
+import { atari2600Program } from './consoles.ts';
+import { nodeEnv } from './corpus.ts';
+
+let listed: { name: string; setups: Setups | null }[] | null = null;
+const all = () => (listed ??= machines());
+const found = (...files: OpenedFile[]) => waysToPlay(files, all());
+const machinesFor = (...files: OpenedFile[]) => found(...files).map((w) => w.machine);
+const filled = (bytes: number, at: Record<number, number[]> = {}): Uint8Array => {
+  const out = new Uint8Array(bytes).fill(0xea);
+  for (const [k, v] of Object.entries(at)) out.set(v, Number(k));
+  return out;
+};
+const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
+
+describe('the machine for a file', () => {
+  for (const on of Object.keys(GAMES) as Console[]) {
+    test(`every game that the Homebrew Hub publishes for the ${on} and the checks play is found to be the ${on}'s`, async () => {
+      for (const g of GAMES[on]) assert.deepEqual(machinesFor({ name: basename(g.file), bytes: await cartridge(nodeEnv, on, g) }), [on], g.file);
+    });
+  }
+
+  test('programs that others publish, and UGM\'s own, are found to be their machines\'', async () => {
+    const pinned = async (url: string, sha: string) => {
+      const bytes = await nodeEnv.fetch(url);
+      assert.equal(sha256(bytes), sha, url);
+      return bytes;
+    };
+    const zexall = (await unzip(await nodeEnv.fetch('https://github.com/maxim-zhao/zexall-sms/releases/download/v0.20/ZEXALL-SMS-0.20.zip'))).files.find((f) => sha256(f.bytes) === ZEXALL_SHA256)!;
+    const story = (version: number) => filled(1024, { 0: [version] });
+    const cases: [string, Uint8Array, string][] = [
+      ['nestest.nes', await pinned(NESTEST, NESTEST_SHA256), 'nes'],
+      [zexall.name, zexall.bytes, 'master-system'],
+      ['card.gen', genesisCard(), 'genesis'],
+      ['game.md', filled(131072, { 0x100: ascii('SEGA') }), 'genesis'],
+      ['game.bin', filled(131072, { 0x100: ascii(' SEGA') }), 'genesis'],
+      ['card.pce', pcEngineCard(), 'pc-engine'],
+      ['card.sfc', snesCard(), 'snes'],
+      ['disk.adf', amigaDisk(), 'amiga500'],
+      ['disk.d64', c64Disk(), 'c64'],
+      ['game.a26', atari2600Program(), 'atari2600'],
+      ['program.exe', psxExe(new Uint8Array(64), 0x80010000), 'playstation'],
+      ['game.gg', filled(32768, { 0x7ff0: ascii('TMR SEGA') }), 'game-gear'],
+      ['game.sg', filled(8192), 'sg1000'],
+      ['game.col', filled(8192), 'colecovision'],
+      ['game.rom', filled(8192, { 0: [0xaa, 0x55] }), 'colecovision'],
+      ['game.rom', filled(8192, { 0: ascii('AB') }), 'msx'],
+      ['game.a52', filled(16384), 'atari5200'],
+      ['game.car', filled(16400, { 0: [...ascii('CART'), 0, 0, 0, 16] }), 'atari5200'],
+      ['game.car', filled(8208, { 0: [...ascii('CART'), 0, 0, 0, 1] }), 'atari8bit'],
+      ['game.atr', filled(92176, { 0: [0x96, 0x02] }), 'atari8bit'],
+      ['game.xex', filled(512, { 0: [0xff, 0xff] }), 'atari8bit'],
+      ['GAME.PRG', filled(512), 'c64'],
+      ['game.tap', filled(512, { 0: [0x13, 0, 0] }), 'zx48'],
+      ['game.ch8', filled(64), 'chip8'],
+      ['game.wasm', filled(64, { 0: [0, 0x61, 0x73, 0x6d] }), 'wasm4'],
+      ...[3, 4, 5, 8].map((v): [string, Uint8Array, string] => [`story.z${v}`, story(v), 'zmachine']),
+    ];
+    for (const [name, bytes, machine] of cases) assert.deepEqual(machinesFor({ name, bytes }), [machine], `${name} of ${machine}`);
+    for (const v of [3, 4, 5, 8]) {
+      const [way] = found({ name: 'ZORK.DAT', bytes: story(v) });
+      assert.equal(chooseRoot(way.setup, 'ZORK.DAT', story(v)), `zmachine_v${v}`);
+    }
+  });
+
+  test('a Super Nintendo cartridge with a DSP is found to need the chip\'s program, unless its file ends with it', () => {
+    const file = build(RUNS.find((r) => r.name.startsWith('the uPD7725 with HiROM and 8 KiB of RAM'))!.cartridge());
+    const padded = filled(524288);
+    padded.set(file.slice(0, -8192));
+    assert.deepEqual(found({ name: 'game.sfc', bytes: padded }).map((w) => w.setup.name), ['A cartridge with a DSP']);
+    assert.deepEqual(found({ name: 'game.sfc', bytes: file }).map((w) => w.setup.name), ['A cartridge']);
+  });
+
+  test('a file that several machines may take equally is theirs to choose from, and one that no rule knows is no machine\'s', () => {
+    assert.deepEqual(machinesFor({ name: 'game.rom', bytes: filled(8192) }), ['atari2600', 'atari8bit', 'uxn']);
+    assert.deepEqual(machinesFor({ name: 'README.md', bytes: Uint8Array.from(ascii('# Read me')) }), []);
+    assert.deepEqual(machinesFor({ name: 'notes.txt', bytes: new Uint8Array(10) }), []);
+  });
+
+  test('an archive gives each game in it, a folder of DOS programs is the PCs\', and a program beside a cartridge does not hide it', async () => {
+    const nes = { name: 'A game/game.nes', bytes: filled(24592, { 0: [...ascii('NES'), 0x1a] }) };
+    const second = { name: 'A game/other.nes', bytes: nes.bytes };
+    const text = { name: 'A game/readme.txt', bytes: new Uint8Array(4) };
+    const mac = { name: '__MACOSX/A game/._game.nes', bytes: nes.bytes };
+    const opened = ownEntries((await unzip(zip([nes, text, mac]))).files);
+    assert.deepEqual(opened.map((f) => f.name), [nes.name, text.name]);
+    assert.deepEqual(machinesFor(...opened), ['nes']);
+    assert.deepEqual(found(nes, second).map((w) => Object.values(w.gives)[0].name), [nes.name, second.name]);
+    const dos = [{ name: 'GAME/GAME.EXE', bytes: Uint8Array.from(ascii('MZ')) }, { name: 'GAME/SETUP.EXE', bytes: Uint8Array.from(ascii('MZ')) }, { name: 'GAME/DATA/LEVEL.DAT', bytes: filled(9) }];
+    assert.deepEqual(found(...dos).map((w) => [w.machine, w.folder]), [['dos-pc', true], ['ibmpc', true]]);
+    assert.deepEqual(machinesFor(nes, ...dos), ['nes']);
+    const { folder, files } = zipFolder('GAME.ZIP', dos);
+    assert.equal(folder, 'GAME');
+    assert.deepEqual(commandsOf(files), ['GAME.EXE', 'SETUP.EXE']);
+  });
+
+  test('every machine that takes a file of a game says how its files are known', () => {
+    for (const m of all()) for (const s of m.setups?.setups ?? []) {
+      if (gameStorages(s).length === 0 && !Object.values(s.storages).some((x) => x.folder)) continue;
+      assert.ok(m.setups!.setups.some((x) => Object.values(x.storages).some((y) => y.knownBy.length > 0)), m.name);
+    }
+  });
+
+  test('a game is named after its file', () => {
+    assert.deepEqual(['roms/Some_Game (World).nes', 'Dr. Who.z5', 'GAME', '.hidden'].map(gameName), ['Some Game (World)', 'Dr. Who', 'GAME', '.hidden']);
+  });
+});

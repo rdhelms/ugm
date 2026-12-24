@@ -44,11 +44,12 @@
   "setups": [
     {
       "name": "A cartridge",
-      "about": "C-BIOS, a free MSX BIOS that UGM serves with its licence, starts the cartridge that you load; with none, it says that it found no cartridge.",
+      "about": "C-BIOS, a free MSX BIOS that UGM serves with its licence, starts the cartridge that you give; with none, it says that it found no cartridge.",
       "roots": ["msx"],
       "storages": {
         "firmware": { "served": "cbios_main_msx1" },
-        "logo": { "served": "cbios_logo_msx1" }
+        "logo": { "served": "cbios_logo_msx1" },
+        "cartridge": { "given": "the cartridge's ROM file (.rom)", "optional": true, "known_by": [{ "named": ["*.rom", "*.mx1"], "at": { "offset": 0, "hex": ["4142"] } }, { "named": ["*.rom", "*.mx1"], "at": { "offset": 16384, "hex": ["4142"] } }] }
       }
     }
   ]
