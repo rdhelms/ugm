@@ -15,8 +15,8 @@
 //
 // Sources: Atari's Software Reference Manual for Tom and Jerry (version 10, 1995), as github.com/asterick/jag-docs has
 // it, and its successor's (the Midsummer manual, revision 6); and MAME's Jaguar blitter (jagblit.ipp, BSD-3-Clause, by
-// Aaron Giles) for what they leave open: the mask is applied to A2's pointer when it moves, and the comparator inhibits
-// where the data are equal. Where MAME differs from the manual, the manual is followed: the pitch multiplies the whole
+// Aaron Giles) for what they leave open: the mask is applied to A2's pointer when it moves, the comparator inhibits where
+// the data are equal, and a source's pixel that is smaller than the destination's has 0 above it. Where MAME differs from the manual, the manual is followed: the pitch multiplies the whole
 // address, clipping looks at A1 also when it is the source, a sum of source and destination takes the source as signed
 // offsets, inhibited pixels of a phrase are written with the destination register, the Z of a shaded polygon is
 // computed, and all pixels of a phrase are shaded on, also those outside the line.
@@ -229,7 +229,10 @@ component jaguar_blitter {
   }
   // The source's pixels where the destination's are: `now` is the last phrase read, and `before` the one before it.
   fn aligned(before: u64, last: u64) -> u64 {
-    if !phrases { return last >> (~(zext(from_x[5:0], 6) << from[5:3])[5:0] & ~((6'd1 << from[5:3]) - 6'd1)); }
+    if !phrases {
+      let v = last >> (~(zext(from_x[5:0], 6) << from[5:3])[5:0] & ~((6'd1 << from[5:3]) - 6'd1));
+      return v & ((64'd1 << (7'd1 << from[5:3])) - 1);
+    }
     return shift == 0 ? last : (last >> shift) | (before << (6'd0 - shift));
   }
 
@@ -271,6 +274,8 @@ component jaguar_blitter {
         }
       } else if !(cmd[0] && from[5:3] == 0 ? s[0] : (s[7:0] >> ~count)[0]) { halts = 64'hFFFFFFFFFFFFFFFF; }
     }
+
+    if !phrases { halts = halts & ((64'd1 << bits) - 1); }
 
     var v = cmd[16] ? patd : cmd[17] ? sum
       : (cmd[21] ? ~s & ~d : 64'd0) | (cmd[22] ? ~s & d : 64'd0) | (cmd[23] ? s & ~d : 64'd0) | (cmd[24] ? s & d : 64'd0);
