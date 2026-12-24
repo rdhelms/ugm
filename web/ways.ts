@@ -1,16 +1,20 @@
 // The ways to play the files that a person opens: which setup of which machine takes them (setup.ts, `known_by`). What a
 // machine's files are like is said by its own setups.json, so nothing here knows any machine.
 
+import { parseRoot } from '../src/elaborate.ts';
 import type { FileBytes } from './files.ts';
+import { bears, setsIn, type Sets, type SetFound } from './sets.ts';
 import { meets, type Conditions, type FolderFile, type Setup, type Setups } from './setup.ts';
 
-export type OpenedFile = { name: string; bytes: FileBytes }; // name: with its folders, when it came with some
+// name: with its folders, when it came with some. archive: the name of the archive that it came in.
+export type OpenedFile = { name: string; bytes: FileBytes; archive?: string };
 // setup: a setup of the machine. gives: the file for each of the setup's storages that a file was found for. folder:
 // whether the files together are the folder that the setup takes. checked: how many bytes of the files' content the
 // rules that found it fix, so that a rule that reads more of a file counts for more than one that reads its name.
 // disks: the game's other disks, in their order, when the file given is its first (`disksOf`). instead: the ways of the
-// machines that yield to this one (setup.ts, `yields_to`).
-export type Way = { machine: string; setup: Setup; gives: Record<string, OpenedFile>; disks: OpenedFile[]; folder: boolean; checked: number; instead: Way[] };
+// machines that yield to this one (setup.ts, `yields_to`). set: the set of the machine's sets.json that the files are,
+// whose ROMs fill the storages when the way is taken (sets.ts, contentOf).
+export type Way = { machine: string; setup: Setup; gives: Record<string, OpenedFile>; disks: OpenedFile[]; folder: boolean; checked: number; instead: Way[]; set?: { all: Sets; found: SetFound } };
 // drives: the names of the storages whose media a person changes while the machine runs.
 export type Machine = { name: string; setups: Setups | null; drives: string[] };
 
@@ -40,7 +44,7 @@ function disksOf(files: OpenedFile[]): OpenedFile[][] {
 }
 
 // The files that a way takes.
-export const filesOf = (w: Way): OpenedFile[] => [...Object.values(w.gives), ...w.disks];
+export const filesOf = (w: Way): OpenedFile[] => [...(w.set?.found.files ?? []), ...Object.values(w.gives), ...w.disks];
 
 // The setup's storages that take a file of a game's, which the person gives for each game.
 export const gameStorages = (setup: Setup): string[] => Object.entries(setup.storages).filter(([, s]) => s.given !== null && !s.sameForEveryGame).map(([name]) => name);
@@ -49,10 +53,16 @@ export const gameStorages = (setup: Setup): string[] => Object.entries(setup.sto
 // them. A setup with several takes a file for each: all of them must be found, except for the optional ones. Where two
 // ways take the same file, only the one whose rules fix more of it is a way, and both are when they fix equally much; of
 // the setups of one machine that take the same files equally, the first is, and of two machines of which one yields to
-// the other, the other's is, with the yielding one's beside it (`instead`).
+// the other, the other's is, with the yielding one's beside it (`instead`). The sets of one machine that the files are
+// (setsIn) are each a way, of the setup that has the set's root, and a set takes every file of an archive that bears its
+// name.
 export function waysToPlay(files: OpenedFile[], machines: Machine[]): Way[] {
   const all: Way[] = [];
   for (const m of machines) for (const setup of m.setups?.setups ?? []) {
+    if (Object.values(setup.storages).some((s) => s.ofSet)) {
+      const sets = m.setups!.sets!;
+      for (const found of setsIn(sets, files)) if (setup.roots.includes(parseRoot(found.set.root).name)) all.push({ machine: m.name, setup, gives: {}, disks: [], folder: false, checked: found.checked, instead: [], set: { all: sets, found } });
+    }
     const known = Object.entries(setup.storages).filter(([, s]) => s.given !== null && s.knownBy.length > 0);
     const found = known.map(([, s]) => files.map((file) => ({ file, checked: checkedBy(s.knownBy, file) })).filter((x): x is { file: OpenedFile; checked: number } => x.checked !== null)
       .sort((a, b) => b.checked - a.checked));
@@ -76,7 +86,8 @@ export function waysToPlay(files: OpenedFile[], machines: Machine[]): Way[] {
     const checked = files.map((f) => checkedBy(folders, f)).filter((n) => n !== null);
     if (checked.length > 0) all.push({ machine: m.name, setup, gives: {}, disks: [], folder: true, checked: Math.max(...checked), instead: [] });
   }
-  const share = (a: Way, b: Way) => a.folder || b.folder || filesOf(a).some((f) => filesOf(b).includes(f));
+  const inside = (a: Way, b: Way) => a.set !== undefined && filesOf(b).some((f) => bears(f) === a.set!.found.set.name);
+  const share = (a: Way, b: Way) => !(a.set && b.set && a.machine === b.machine) && (a.folder || b.folder || inside(a, b) || inside(b, a) || filesOf(a).some((f) => filesOf(b).includes(f)));
   const best = all.filter((w) => !all.some((x) => x.checked > w.checked && share(x, w)));
   const first = best.filter((w, i) => !best.slice(0, i).some((x) => x.machine === w.machine && share(x, w)));
   const yields = (w: Way, to: Way) => machines.find((m) => m.name === w.machine)!.setups!.yieldsTo.includes(to.machine) && share(w, to);
@@ -87,7 +98,7 @@ export function waysToPlay(files: OpenedFile[], machines: Machine[]): Way[] {
 // with the first by name. Null when that is not what the ways are.
 export function asOneGame(ways: Way[], machines: Machine[]): Way | null {
   const [w] = ways;
-  if (ways.length < 2 || ways.some((x) => x.setup !== w.setup || x.folder)) return null;
+  if (ways.length < 2 || ways.some((x) => x.setup !== w.setup || x.folder || x.set)) return null;
   const [name, ...more] = Object.keys(w.gives);
   if (more.length > 0 || !machines.find((m) => m.name === w.machine)!.drives.includes(name)) return null;
   const [first, ...disks] = ways.flatMap(filesOf).sort(byName);

@@ -1,0 +1,144 @@
+{
+  "machine": "galaxian-board",
+  "name": "Galaxian boards",
+  "summary": "Namco’s arcade board of 1979, which drew moving sprites in colour over a field of stars, and the boards that Nichibutsu, Irem, Konami, Stern and others built after it: a Z80, tiles, eight sprites and eight shots, and either Galaxian’s own sound circuit or Konami’s second Z80 with two sound chips. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Galaxian",
+    "Moon Cresta",
+    "UniWar S",
+    "Pisces",
+    "The End",
+    "Scramble",
+    "Battle of Atlantis",
+    "Super Cobra",
+    "Armored Car",
+    "Tazz-Mania",
+    "Turtles",
+    "Amidar",
+    "Calipso"
+  ],
+  "parts": {
+    "galaxian": {
+      "name": "Galaxian board",
+      "about": "The Z80 with its RAM and program ROM, the circuits that draw the tiles, the sprites, the shots and the stars, and Galaxian’s sound circuit.",
+      "members": {
+        "board": "Main board",
+        "panel": "Cabinet wiring",
+        "voice": "Sound circuit",
+        "wiring": "Which control is which switch"
+      }
+    },
+    "galaxian_konami": {
+      "name": "Konami’s board",
+      "about": "The same main board, with two 8255 chips that read the controls and pass orders to a second Z80, which plays two AY-3-8910 sound chips.",
+      "members": {
+        "board": "Main board",
+        "panel": "Cabinet wiring",
+        "controls": "Controls (8255)",
+        "orders": "Orders to the sound processor (8255)",
+        "sound_cpu": "Sound processor (Z80)",
+        "psg1": "Sound chip 1 (AY-3-8910)",
+        "psg2": "Sound chip 2 (AY-3-8910)",
+        "audiocpu": "Sound program ROM",
+        "sound_ram": "Sound memory",
+        "wiring": "Which control is which switch"
+      }
+    },
+    "galaxian_core": {
+      "name": "Main board",
+      "about": "The Z80 with its RAM and program ROM, the latches, and the circuits that draw the tiles, the sprites, the shots and the stars.",
+      "members": {
+        "cpu": "Processor (Z80)",
+        "maincpu": "Program ROM",
+        "gfx1": "Tile and sprite ROM",
+        "proms": "Colours",
+        "logic": "How the game’s board is wired",
+        "ram": "Work memory",
+        "tiles": "Tile memory",
+        "objects": "Scroll, sprites and shots",
+        "screen": "Picture"
+      }
+    },
+    "galaxian_sound": {
+      "name": "Sound circuit",
+      "about": "Galaxian’s analogue circuit: a counter for the notes, 555 timers for the background and the shot, and noise for the hit.",
+      "members": {
+        "timers": "The timers’ capacitors"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's galaxian.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/galaxian/galaxian.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles, Couriersud, Stephane Humbert, Robbbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's galaxian.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/galaxian/galaxian.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles, Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's galaxian_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/galaxian/galaxian_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles, Couriersud, Robbbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's galaxian_a.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/galaxian/galaxian_a.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's resnet.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/video/resnet.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's disc_dev.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_dev.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins,Derrick Renaud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's disc_flt.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_flt.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's disc_mth.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_mth.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins,Derrick Renaud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's disc_wav.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_wav.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

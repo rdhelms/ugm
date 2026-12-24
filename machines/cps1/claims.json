@@ -1,0 +1,52 @@
+{
+  "machine": "cps1",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-cps1",
+      "subject": "cps1",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 13 runs of checks/cps1-mame.ts, UGM's own programs, tiles and samples run from power-on as the files of Capcom's game sets, give exactly what MAME's own CP System driver gives for them: every frame's picture as the monitor shows it, the 68000's and the Z80's RAM after the last frame, and, in the runs of the sound chips, every sample. The runs cover the three scroll layers, the sprites, the stars, the priorities, the row scroll, the flipped picture and the palettes at random, on the boards of Street Fighter II, its Champion Edition, Strider, Mercs, Daimakaimura and Mega Man: The Power Battle; the YM2151 and the MSM6295 as the Z80 plays them; and the inputs, read each frame as they change, the DIP switches at their factory settings, the CPS-B's registers and multiplier, the bytes that the 68000 gives the Z80, and reads where nothing is. The programs change the video state only in the vertical blank, where MAME's way of drawing differs from the board's in no pixel, and no sprite goes on past the last tile. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's CP System driver (src/mame/capcom/cps1.cpp), built by test/mame.ts and run as Capcom's sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/cps1.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's cps1.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/cps1.cpp"
+        }
+      },
+      "check": "cps1-mame",
+      "expect": {
+        "unit": "run",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "cps1",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), cps1 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that cps1 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs cps1). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "cps1-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

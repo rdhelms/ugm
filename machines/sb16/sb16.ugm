@@ -96,6 +96,7 @@ component sound_blaster_16(CLOCK: u32 = 33000000) {
     opl.wr = iow == 1 && fm;
     opl.din = data[7:0];
     opl.step = fm_time + FM_STEP >= FM_SPAN;
+    opl.reset = 0;
     dsp.a = p[3:0];
     dsp.rd = ior == 1 && dsp_port;
     dsp.wr = iow == 1 && dsp_port;
