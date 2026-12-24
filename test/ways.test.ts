@@ -76,6 +76,7 @@ describe('the machine for a file', () => {
       ['card.a78', atari7800TestCard(), 'atari7800'],
       ['card.rom', intellivisionCartridge(), 'intellivision'],
       ['game.int', filled(8192), 'intellivision'],
+      ['game.bin', filled(4096, { 2048: [0x84, 0x10, 0, 0, 0, 0, 0, 0, 0x04, 0x20] }), 'odyssey2'],
       ['game.a26', atari2600Program(), 'atari2600'],
       ['program.exe', psxExe(new Uint8Array(64), 0x80010000), 'playstation'],
       ['game.gg', filled(32768, { 0x7ff0: ascii('TMR SEGA') }), 'game-gear'],
