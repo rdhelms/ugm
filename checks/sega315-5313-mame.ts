@@ -1,18 +1,23 @@
 // The Sega 315-5313 (machines/sega315-5313) against MAME's 315-5313 (src/devices/video/315_5313.cpp, BSD-3-Clause, at
-// revision MAME_REVISION), whose behaviour the description follows. The corpus is UGM's own: the runs below (word
+// revision MAME_REVISION), which is not the source of its timing. The corpus is UGM's own: the runs below (word
 // writes and reads of the VDP's ports, words of the 68000's memory for transfers to read, frames, and pictures taken),
 // each with the SHA-256 of what MAME's code gives for it, driven by test/sega315-5313-oracle.cpp: each word read (high
 // byte first, with the bits of its mask) and each picture as its lines of its pixels of 3 bytes (red, green, blue).
 // test/sega315-5313.test.ts compiles MAME's files at that revision (fetched at test time, never stored here) and
-// requires that they give exactly these hashes. The runs avoid what the description says it does otherwise than MAME
-// (machines/sega315-5313): the status's sprite overflow bit is not compared, no status or HV counter is read but at a
-// frame's end, VSRAM's words are compared in their 11 bits, each transfer stays within its source's 128 KiB, and each
-// run sets register 1 bit 2 (mode 5) before it accesses VRAM or runs a frame (with that bit 0 the chip is in mode 4,
-// which checks/sega315-5313-mode4-mame.ts judges and MAME's sega315_5313_device does not have). A run takes pictures
-// only of frames drawn wholly after its writes. Where the chip makes a transfer from the 68000's memory, it is granted the bus at once; and before
-// each access the run waits for a transfer, fill or copy in progress to end, as a program waits on the status's DMA
-// bit. The check runs each run on the WebAssembly tier, the fastest tier on it as measured (the other tiers agree
-// with it by the machine's tier agreement check, checks/tiers.ts). The unit of the result is one run.
+// requires that they give exactly these hashes.
+//
+// Where MAME and ares differ, the description follows ares (checks/genesis-ares.ts), and the runs stay out of it: the
+// status is compared without its sprite overflow and horizontal blanking bits, and read at a frame's end; CRAM's and
+// VSRAM's words are compared in the bits that those memories hold; lines with their own horizontal scroll have
+// multiples of 16 pixels where columns have their own vertical scroll; no plane has an invalid size code; sprites come
+// from tables that do not start again at an entry; a fill's first word is not read back. Each transfer stays within
+// its source's 128 KiB, and each run sets register 1 bit 2 (mode 5) before it accesses VRAM or runs a frame (with that
+// bit 0 the chip is in mode 4, which checks/sega315-5313-mode4-mame.ts judges and MAME's sega315_5313_device does not
+// have). A run takes pictures only of frames drawn wholly after its writes. MAME's accesses and transfers take no
+// time; here each access takes the 4 ticks of a 68000's bus cycle, and as many more as the chip holds it, and before a
+// command or a read the run waits for a transfer, fill or copy in progress to end, as a program waits on the status's
+// DMA bit. The check runs each run on the WebAssembly tier (the other tiers agree with it by the machine's tier
+// agreement check, checks/tiers.ts). The unit of the result is one run.
 
 import { elaborate } from '../src/elaborate.ts';
 import { Session } from '../src/host.ts';
@@ -42,7 +47,8 @@ function random(seed: number): (n: number) => number {
 
 const DATA = 0;
 const CONTROL = 2;
-const STATUS_BUT_OVERFLOW = 0xFFBF;
+const STATUS = 0xFFBB; // but for the sprite overflow and the horizontal blanking
+const CRAM_BITS = 0x0EEE, VSRAM_BITS = 0x07FF; // the bits that those memories hold
 // The targets of the control port's commands: the code's bits 3..0.
 const VRAM_WRITE = 1, CRAM_WRITE = 3, VSRAM_WRITE = 5, VRAM_READ = 0, VSRAM_READ = 4, CRAM_READ = 8, DMA = 0x20;
 
@@ -64,8 +70,8 @@ function scene(seed: number, regs: [number, number][], vram?: (int: (n: number) 
   return [
     ...regs.map(([r, x]) => reg(r, x)),
     reg(15, 2), ...words(VRAM_WRITE, 0, v), ...words(CRAM_WRITE, 0, cram), ...words(VSRAM_WRITE, 0, vsram),
-    'f', ['r', CONTROL, 0], 'f', 's', ['r', CONTROL, STATUS_BUT_OVERFLOW],
-    reg(15, 2), ...reads(VRAM_READ, 0x1234, 4), ...reads(CRAM_READ, 0x0010, 4), ...reads(VSRAM_READ, 0x0004, 4),
+    'f', ['r', CONTROL, 0], 'f', 's', ['r', CONTROL, STATUS],
+    reg(15, 2), ...reads(VRAM_READ, 0x1234, 4), ...reads(CRAM_READ, 0x0010, 4, CRAM_BITS), ...reads(VSRAM_READ, 0x0004, 4, VSRAM_BITS),
   ];
 }
 
@@ -109,21 +115,21 @@ function transfer(code: number, address: number, source: number, ws: number[]): 
 }
 
 const SCENES: [string, Command[]][] = [
-  ['H40, planes of 64 x 32 tiles, random tiles, colours, sprite table and scrolls', scene(1, mode5(true, []))],
+  ['H40, planes of 64 x 32 tiles, random tiles, colours, sprite table and scrolls', scene(1, mode5(true, []), sprites(0xA800, 40))],
   ['H32, planes of 32 x 32 tiles, the screen scrolled as a whole', scene(2, mode5(false, [[16, 0x00], [11, 0x00]]))],
-  ['H40, each line scrolled, each column of 16 pixels scrolled vertically', scene(3, mode5(true, [[11, 0x07]]))],
+  ['H40, each line scrolled by a multiple of 16 pixels, each column of 16 pixels scrolled vertically', scene(3, mode5(true, [[11, 0x07]]), (int) => sprites(0xA800, 40)(int).map((w, k) => (k >= 0x5600 && k < 0x5800 ? w & 0xFFF0 : w)))],
   ['H32, each 8 lines scrolled, planes of 128 x 32 and 32 x 128 tiles', scene(4, mode5(false, [[11, 0x02], [16, 0x03]]))],
-  ['H40, planes of 32 x 128 tiles, invalid plane size codes', scene(5, mode5(true, [[16, 0x32], [11, 0x03]]))],
-  ['H40, the window on the left and at the top, plane A scrolled', scene(6, mode5(true, [[17, 0x05], [18, 0x07], [11, 0x00]]))],
+  ['H40, planes of 32 x 128 tiles', scene(5, mode5(true, [[16, 0x30], [11, 0x03]]), sprites(0xA800, 40))],
+  ['H40, the window on the left and at the top, plane A scrolled', scene(6, mode5(true, [[17, 0x05], [18, 0x07], [11, 0x00]]), sprites(0xA800, 40))],
   ['H32, the window on the right and at the bottom', scene(7, mode5(false, [[17, 0x88], [18, 0x93]]))],
-  ['H40, the window on the left with plane A scrolled by amounts whose low 4 bits are not 0', scene(8, mode5(true, [[17, 0x03], [11, 0x03]]))],
-  ['H40, shadow and highlight', scene(9, mode5(true, [[12, 0x89]]))],
+  ['H40, the window on the left with plane A scrolled by amounts whose low 4 bits are not 0', scene(8, mode5(true, [[17, 0x03], [11, 0x03]]), sprites(0xA800, 40))],
+  ['H40, shadow and highlight', scene(9, mode5(true, [[12, 0x89]]), sprites(0xA800, 40))],
   ['H32, shadow and highlight, sprites crowded on some lines', scene(10, mode5(false, [[12, 0x08]]), sprites(0xA800, 64))],
   ['H40, sprites crowded on some lines, overlapping, with collisions', scene(11, mode5(true, []), sprites(0xA800, 80))],
   ['H40, a sprite at X = 0 masking the sprites after it', scene(12, mode5(true, []), sprites(0xA800, 40, 0))],
-  ['H40, 240 lines', scene(13, mode5(true, [[1, 0x4C]]))],
-  ['H40, colours of 1 bit each (register 0 bit 2 = 0)', scene(14, mode5(true, [[0, 0x00]]))],
-  ['H40, the picture off, the backdrop colour 0x2A', scene(15, mode5(true, [[1, 0x04], [7, 0x2A]]))],
+  ['H40, 240 lines', scene(13, mode5(true, [[1, 0x4C]]), sprites(0xA800, 40))],
+  ['H40, colours of 1 bit each (register 0 bit 2 = 0)', scene(14, mode5(true, [[0, 0x00]]), sprites(0xA800, 40))],
+  ['H40, the picture off, the backdrop colour 0x2A', scene(15, mode5(true, [[1, 0x04], [7, 0x2A]]), sprites(0xA800, 1))],
   ['H40, the sprite table moved after it was written (the VDP\'s copy of it)', [...scene(16, mode5(true, []), sprites(0xA800, 30)),
     reg(5, 0x50), 'f', 'f', 's', reg(5, 0x54), 'f', 'f', 's']],
   ['transfers from the 68000\'s memory to VRAM, CRAM and VSRAM, then a fill and a copy', (() => {
@@ -140,18 +146,18 @@ const SCENES: [string, Command[]][] = [
       ...transfer(VSRAM_WRITE, 0x0000, 0xFF8000, [0x0011, 0x0022, 0x0003, 0x0104]),
       reg(19, 0xFF), reg(20, 0x01), reg(23, 0x80), ...at(VRAM_WRITE | DMA, 0xC101), ['w', DATA, 0x5AA5],
       reg(15, 1), reg(19, 0x00), reg(20, 0x02), reg(21, 0x00), reg(22, 0x00), reg(23, 0xC0), ...at(0x10 | DMA, 0xE400),
-      reg(15, 2), reg(1, 0x54), 'f', ['r', CONTROL, 0], 'f', 's', ['r', CONTROL, STATUS_BUT_OVERFLOW],
-      ...reads(VRAM_READ, 0xC0FE, 6), ...reads(VRAM_READ, 0xE3FE, 6), ...reads(CRAM_READ, 0x0000, 4), ...reads(VSRAM_READ, 0x0000, 4),
+      reg(15, 2), reg(1, 0x54), 'f', ['r', CONTROL, 0], 'f', 's', ['r', CONTROL, STATUS],
+      ...reads(VRAM_READ, 0xC102, 5), ...reads(VRAM_READ, 0xE3FE, 6), ...reads(CRAM_READ, 0x0000, 4, CRAM_BITS), ...reads(VSRAM_READ, 0x0000, 4, VSRAM_BITS),
     ];
   })()],
   ['port accesses: commands, auto-increments, reads of each memory, writes at odd addresses, register writes', [
     reg(1, 0x04), reg(15, 2), ...words(VRAM_WRITE, 0x1000, [0x1122, 0x3344, 0x5566]), ...words(VRAM_WRITE, 0x1007, [0x7788, 0x99AA]),
     ...reads(VRAM_READ, 0x1000, 6), reg(15, 4), ...reads(VRAM_READ, 0x1000, 3), reg(15, 2),
-    ...words(CRAM_WRITE, 0x007E, [0x0ACE, 0x0246]), ...reads(CRAM_READ, 0x007E, 2), ...reads(CRAM_READ, 0x0000, 1),
-    ...words(VSRAM_WRITE, 0x004E, [0x0123, 0x0456]), ...reads(VSRAM_READ, 0x004E, 2),
-    ['w', CONTROL, 0x5000], ['w', CONTROL, 0x0010], ['w', DATA, 0xBEEF], ...reads(VRAM_READ, 0x1000, 1), ...reads(VSRAM_READ, 0x0000, 2, 0x07FF),
+    ...words(CRAM_WRITE, 0x007E, [0x0ACE, 0x0246]), ...reads(CRAM_READ, 0x007E, 2, CRAM_BITS), ...reads(CRAM_READ, 0x0000, 1, CRAM_BITS),
+    ...words(VSRAM_WRITE, 0x004E, [0x0123]), ...reads(VSRAM_READ, 0x004E, 1, VSRAM_BITS),
+    ['w', CONTROL, 0x5000], ['w', CONTROL, 0x0010], ['w', DATA, 0xBEEF], ...reads(VRAM_READ, 0x1000, 1), ...reads(VSRAM_READ, 0x0000, 2, VSRAM_BITS),
     ['w', CONTROL, 0x4000], reg(15, 2), ['w', CONTROL, 0x5000], ['w', CONTROL, 0x0000], ['w', DATA, 0xCAFE], ...reads(VRAM_READ, 0x1000, 1),
-    'f', ['r', CONTROL, STATUS_BUT_OVERFLOW]]],
+    'f', ['r', CONTROL, STATUS]]],
 ];
 
 // Every run of the corpus, by name.
@@ -159,49 +165,63 @@ export const RUNS: [string, Command[]][] = SCENES;
 
 // The SHA-256 of MAME's bytes for each run, in the order of RUNS.
 export const MAME_SEEN: string[] = [
-  "6beafa45ea66554b2609807584612d0badc4fdace836a8795bbeea19b9c7c15a",
+  "546928f59168a5e549cb843f122b3d3cfb4fcfb75be7eaa058b5c68c6f9fefcc",
   "0dc98d09bad07e6c01b8575fabb973f801cf230f7b3343c65c5db0182d931106",
-  "30ae8bfdc3d686ed340f1695e43b769b05b1a75587ea6c9ef4a28c5a165c77d6",
+  "072d414858be6c757546e78912149de0594ba81ef7e68e3e76c68bb37ce296b5",
   "28c4c8a5945afaace688a3920c5a7d7f473e3d55b44f6352aa466fce5e2d1e92",
-  "8b5ab84ee8ce554224ffc97bb4c02f7e15acaa2505839108baa2f8c524f63e60",
-  "22fa1e6af84d00102dbfad72cbd39f190184894d1aabf44a3485d995f2b87870",
+  "9081b0f740fe3354ac768f878cf4b53c79f77f40d03d7407f0879f49b6313ebf",
+  "d69b2d35d843a2d7f7408cd1eee3eea42f0037488ada5402eb423dbd5a948ba0",
   "5eb3c7824d63bfe4bb4de19dfa24f034f26da73513fd5edb6942b4d921074b23",
-  "99a7520441923987cf3966dac6113fd19c9ba67c521566b2fba08442d5564cc8",
-  "d4dcb6d67542da5315070869cad61c4cc8ac94f4832bdf534b6b5c73176e3afe",
+  "7d67c88169f986875de4a81d66247bff56d2ebfc4f2a283265fb52d3eb67025e",
+  "51fbcf79b4a3f8a803e0e70bfc3a1b4da52ea97c56a3dccedb2f6772dfa2799f",
   "0a5269d5a824c6b7c6ba263f54f5ba262024c08642ac632dc886aa03a2d5f033",
   "0593678b54d45dbf7b7bbeb9b4c551925df0d6bb8c5ce6310c82fadb5da30711",
   "381e04d5567df32d34d7bbb81f30751490af8312f19e6883abbff5e135a2e8ba",
-  "36ead3d09db4f2744fa52dcf3e5b43642b3609995b9ca170396052db6cd29900",
-  "1dbde91c3b18e8e8d202c162476ed0e7ddac17bdd207ac9ec1012c49b6b9961a",
-  "423748dc30570541e7feb304d63a259d5dbe353b84e54370663b8b2ae47d8059",
+  "2c687532cabdfd86160b2fa48915a1784c95eef60c734d129449104210018201",
+  "b6e2cfb91b83aac97812229f03bcef90b7d14f4b28f103c2fb6d03457be19811",
+  "4bb04703cf1717544d2acf81ee742520cbfcc432a371756498e17589acddcf97",
   "e6bbde7f787b48fa3a54a4c86bac029ae7f0260c29ee8bef12f4c327d18a021d",
-  "4b86ec8ad4f4991b075fd24eb52208442ba45f2be4736db9e540086b46b1c5a6",
-  "e8c34bf6ebbffa63700ea420d0906002a9a69fa2c05eeda83f3b14a58336b395",
+  "e54a50d521f060b1a75bf33f690161dc9bd5a4aa3033e4e81c5707597cefeb20",
+  "68315a0a77d326752e795daf5fd78456c4be76ebaf49cbabbd735c75c0cb867d",
 ];
 
-// What the chip gives for a run, in the bytes test/sega315-5313-oracle.cpp writes: a port access takes one tick; a
+// What the chip gives for a run, in the bytes test/sega315-5313-oracle.cpp writes: a
 // frame runs until the tick after the start of the line at which the V interrupt becomes pending (`frame` is 1).
 export function seen(s: Session, commands: Command[]): Uint8Array {
   const out: number[] = [];
   const m = s.machine;
   const screen = m.memSlot('screen');
   const memory = new Map<number, number>();
-  // One tick, with the 68000's bus granted at once to a transfer that asks for it.
+  s.setInput('open', 0x3400n); // the status's bits that the chip does not drive, as MAME gives them
+  // One tick, with the word at the address that a transfer reads.
   const step = () => {
     m.settle();
-    const br = m.signal('br');
-    s.setInput('bg', br);
-    if (br === 1n) s.setInput('dma_din', BigInt(memory.get(Number(m.signal('dma_addr')) & 0xFFFFFE) ?? 0));
+    if (m.signal('dma') === 1n) s.setInput('dma_din', BigInt(memory.get(Number(m.signal('dma_addr')) & 0xFFFFFE) ?? 0));
     s.run(1);
   };
-  // Until the status's DMA bit is 0.
-  const idle = () => {
-    s.setInput('a', BigInt(CONTROL));
+  // The ticks for which the chip holds an access.
+  const held = () => {
     m.settle();
-    while ((m.signal('dout') & 2n) !== 0n) {
+    while (m.signal('stall') === 1n) {
       step();
       m.settle();
     }
+  };
+  // The rest of the 68000's bus cycle, of 4 ticks.
+  const between = () => {
+    for (let k = 0; k < 3; k++) step();
+  };
+  // Until the status's DMA bit is 0: looked at between ticks, and so not read.
+  const busy = () => {
+    s.setInput('a', BigInt(CONTROL));
+    s.setInput('rd', 1n);
+    m.settle();
+    const status = m.signal('dout');
+    s.setInput('rd', 0n);
+    return (status & 2n) !== 0n;
+  };
+  const idle = () => {
+    while (busy()) step();
   };
   for (const c of commands) {
     if (c === 'f') {
@@ -218,7 +238,7 @@ export function seen(s: Session, commands: Command[]): Uint8Array {
       const columns = Number(m.signal('columns'));
       for (let y = 0; y < rows; y++) {
         for (let x = 0; x < columns; x++) {
-          const v = Number(m.memValue(screen, y * 320 + x));
+          const v = Number(m.memValue(screen, y * columns + x));
           out.push((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF);
         }
       }
@@ -228,20 +248,23 @@ export function seen(s: Session, commands: Command[]): Uint8Array {
       idle();
       s.setInput('a', BigInt(c[1]));
       s.setInput('rd', 1n);
-      m.settle();
+      held();
       const v = Number(m.signal('dout')) & c[2];
       out.push(v >> 8, v & 0xFF);
       step();
       s.setInput('rd', 0n);
+      between();
     } else {
-      idle();
+      if (c[1] === CONTROL) idle(); // a fill waits for the word written after its command
       s.setInput('a', BigInt(c[1]));
       s.setInput('din', BigInt(c[2]));
       s.setInput('uds', 1n);
       s.setInput('lds', 1n);
       s.setInput('wr', 1n);
+      held();
       step();
       s.setInput('wr', 0n);
+      between();
     }
   }
   return Uint8Array.from(out);

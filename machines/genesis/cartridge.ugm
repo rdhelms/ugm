@@ -1,0 +1,223 @@
+// The Genesis's cartridges: a ROM of up to 8 MiB and what the boards of published games have beside it. The board follows
+// from the ROM's own header (the text at 0x100, and its serial number at 0x183), as MAME's md_slot.cpp and ares's
+// mega-drive.cpp find it.
+//
+// - The ROM is in 000000-3FFFFF in eight windows of 512 KiB, window k showing bank k of the ROM; a byte written to
+//   A130F3 + 2 * (k - 1) puts another bank in window k (1 to 7). In 400000-7FFFFF the ROM is read as it is. Past the
+//   ROM's end, and where nothing else answers, the bus keeps what it held (`open`).
+// - Battery RAM, or a ferroelectric or an electrically erasable one in its place: of a header with "RA" at 0x1B0, from the
+//   address at 0x1B4 to that at 0x1B8 (of a lock-on of Sonic 3 to Sonic & Knuckles, those of the second header, at
+//   0x200000), on the even bytes, the odd bytes or both, as the two addresses are. A read of RAM on one lane gives its
+//   byte on both. Where those two addresses cannot be right, 64 KiB at 200000. It is read where the ROM does not reach, or
+//   while bit 0 of A130F1 is 1; it is written unless bit 1 of A130F1 is 1. Byte i of `ram` is the byte at the address
+//   whose low 16 bits are i.
+// - A serial EEPROM (machines/nes/serial-eeprom.ugm) on data lines of one word: Sega's boards, Electronic Arts's, NBA
+//   Jam's, Acclaim's (on which a word written there chooses between the ROM, bit 0 = 1, and the EEPROM) and
+//   Codemasters's.
+// - Codemasters's J-Cart: two more sockets for pads, read together at 38FFFE, with TH set by bit 0 of a write there.
+// - Triple Play's: the last MiB of its 3 MiB is at 300000, over its RAM at 200000.
+// - Realtec's: 8 KiB at 0x7E000 of the ROM everywhere until bit 8 is written to 400000, then a window whose bank and size
+//   the writes to 400000, 402000 and 404000 set (ares: the size's meaning is a guess).
+//
+// Not described: Virtua Racing's processor; boards that are no part of the header: of QuackShot's revision A, and the
+// EEPROMs and RAMs of games whose header names none and that MAME's list does not name; boards that copy protection is part of
+// (unlicensed games'), which UGM does not get around; the flash memory of homebrew games' cartridges; the SMD format.
+component genesis_cartridge(SIX: u1 = 1) {
+  in addr: u24;
+  in upper: u1;
+  in lower: u1;
+  in din: u16;
+  in open: u16;       // what the bus holds
+  in write: u1;       // 1 in the tick in which a write takes effect
+  in pad3: u12;       // the pads on a J-Cart
+  in pad4: u12;
+  out dout: u16;
+
+  // How a serial EEPROM is wired.
+  const NONE: u3 = 0;
+  const SEGA: u3 = 1;         // clock bit 1, data bit 0, read at bit 0
+  const EA: u3 = 2;           // 6, 7, 7
+  const NBA_JAM: u3 = 3;      // 1, 0, 1
+  const ACCLAIM: u3 = 4;      // 8, 0, 0
+  const CODEMASTERS: u3 = 5;  // 1, 0, 7, written at 300000 and read at 380000
+  const BRIAN_LARA: u3 = 6;   // 1, 0, 7, both at 380000
+
+  const BANKS: u6[8] = [0, 1, 2, 3, 4, 5, 6, 7];
+
+  mem rom: u8[8388608];
+  reg rom_length: u32;
+  mem ram: u8[65536];         // the battery RAM's bytes, or the EEPROM's
+
+  mem bank: u6[8] = BANKS;
+  reg ram_on: u1;
+  reg ram_locked: u1;
+  reg eeprom_on: u1;
+  reg realtec_bank: u4;
+  reg realtec_size: u2;
+  reg realtec_on: u1;
+  reg th: u1 = 1;
+
+  // What the header tells, taken from it in the first tick with a cartridge.
+  reg header_of: u32;         // the length of the ROM whose header it was
+  reg wiring: u3;
+  reg eeprom_kind: u3;
+  reg realtec: u1;
+  reg triple_play: u1;
+  reg jcart: u1;
+  reg has_ram: u1;
+  reg ram_from: u24;
+  reg ram_to: u24;
+  reg ram_even: u1;           // the RAM has the even bytes
+  reg ram_odd: u1;
+
+  wire sockets: u1;
+  wire at_ram: u1;
+  wire at_eeprom: u1;
+  wire eeprom_step: u1;
+  inst eeprom: serial_eeprom(bytes[i] = ram[zext(i, 16)]) clock eeprom_step;
+  inst pad_c: genesis_pad(SIX = SIX) clock sockets;
+  inst pad_d: genesis_pad(SIX = SIX) clock sockets;
+
+  fn long(at: u23) -> u32 {
+    return cat(rom[at], rom[at + 1], rom[at + 2], rom[at + 3]);
+  }
+
+  // The 8 characters of the serial number after "GM ", or "MK ".
+  fn serial() -> u64 {
+    return cat(long(0x183), long(0x187));
+  }
+
+  // The ROM's word at `at`, or what the bus holds past its end.
+  fn rom_word(at: u25) -> u16 {
+    return zext(at, 32) < rom_length && at < 0x800000 ? cat(rom[cat(at[22:1], 1'b0)], rom[cat(at[22:1], 1'b1)]) : open;
+  }
+
+  // The ROM has a byte at the start of the window that holds `at`.
+  fn rom_reaches(at: u24) -> u1 {
+    return zext(cat(bank[at[21:19]], 19'b0), 32) < rom_length;
+  }
+
+  fn realtec_read(at: u24) -> u16 {
+    if realtec_on == 0 {
+      return rom_word(zext(at[12:0], 25) + 0x7E000);
+    }
+    let within: u25 = zext(at, 25) & ((25'h20000 << realtec_size) - 1);
+    return rom_word(within + (zext(realtec_bank, 25) << (5'd17 + zext(realtec_size, 5))));
+  }
+
+  // The two pads of a J-Cart, and TH.
+  fn pads_read() -> u16 {
+    return cat(open[15], 1'b0, pad_d.pins, open[7], th, pad_c.pins);
+  }
+
+  fn eeprom_read() -> u16 {
+    let d: u1 = eeprom.data;
+    return wiring == NBA_JAM ? cat(open[15:2], d, open[0]) : wiring >= CODEMASTERS || wiring == EA ? cat(open[15:8], d, open[6:0])
+      : cat(open[15:1], d);
+  }
+
+  fn ram_read() -> u16 {
+    let even: u8 = ram[cat(addr[15:1], 1'b0)];
+    let odd: u8 = ram[cat(addr[15:1], 1'b1)];
+    return cat(ram_even == 1 ? even : odd, ram_odd == 1 ? odd : even);
+  }
+
+  proc read_header() {
+    let s: u64 = serial();
+    let sonic: u23 = s == 0x4D4B2D3135363320 && rom_length == 0x400000 ? 23'h200000 : 23'd0;    // "MK-1563 "
+    let named: u1 = rom[sonic + 0x1B0] == 0x52 && rom[sonic + 0x1B1] == 0x41;     // "RA"
+    let from: u32 = long(sonic + 0x1B4);
+    let to: u32 = long(sonic + 0x1B8);
+    let serial_kind: u1 = named == 1 && to - from < 2;
+    let codemasters: u1 = s[63:24] == 0x542D313230;                 // "T-120"
+    wiring = s[63:8] == 0x542D3530333936 || s[63:8] == 0x542D3530313736 ? EA            // "T-50396", "T-50176": NHLPA Hockey '93, Rings of Power
+      : s == 0x542D303831333236 ? NBA_JAM                                                // "T-081326"
+      : s[63:8] == 0x542D3831343036 || s == 0x542D303831323736 || s == 0x542D303831353836
+        || s == 0x542D303831353736 || s[63:8] == 0x542D3831343736 ? ACCLAIM              // "T-81406", "T-081276", "T-081586", "T-081576", "T-81476"
+      : s == 0x542D313230313436 ? BRIAN_LARA                                             // "T-120146"
+      : codemasters == 1 ? CODEMASTERS
+      : s[63:8] == 0x4D4B2D31323135 || s[63:16] == 0x472D34303630 || s == 0x3030303031323131 || s[63:8] == 0x4D4B2D31323238
+        || s[63:8] == 0x542D3132303436 || (s[63:8] == 0x542D3132303533 && cat(rom[0x18E], rom[0x18F]) == 0xEA80) ? SEGA   // "MK-1215", "G-4060", "00001211", "MK-1228", "T-12046", "T-12053"
+      : serial_kind == 1 ? (s[63:32] == 0x542D3530 ? EA : SEGA)                          // "T-50": Electronic Arts
+      : NONE;
+    eeprom_kind = wiring == SEGA || wiring == EA ? 3'd0
+      : wiring == NBA_JAM || s == 0x542D303831323736 ? 3'd1
+      : s[63:8] == 0x542D3831343036 ? 3'd2
+      : wiring == BRIAN_LARA || s == 0x542D303831353736 || s[63:8] == 0x542D3831343736 ? 3'd4 : 3'd3;
+    jcart = codemasters == 1 && wiring != BRIAN_LARA;
+    realtec = rom_length == 0x80000 && (long(0x7E30E) == 0x53454741 || long(0x7E100) == 0x53454741 || long(0x7E1E6) == 0x53454741);  // "SEGA"
+    triple_play = s == 0x542D313732303236 || s == 0x542D313732313136;                    // "T-172026", "T-172116"
+    let sound: u1 = from >= 0x200000 && from < 0x400000 && to > from && to < 0x400000;
+    has_ram = named == 1 && wiring == NONE;
+    ram_from = sound == 1 ? cat(from[23:1], 1'b0) : 24'h200000;
+    ram_to = sound == 1 ? to[23:0] : 24'h20FFFF;
+    ram_even = sound == 0 || from[0] == 0 || to[0] == 0;
+    ram_odd = sound == 0 || from[0] == 1 || to[0] == 1;
+  }
+
+  comb {
+    // The addresses.
+    at_ram = has_ram == 1 && addr >= ram_from && addr <= ram_to;
+    at_eeprom = wiring != NONE && cat(addr[23:1], 1'b0) == (wiring < CODEMASTERS ? 24'h200000 : wiring == CODEMASTERS && write == 1 ? 24'h300000 : 24'h380000);
+    eeprom_step = write == 1 && at_eeprom == 1 && !(wiring == ACCLAIM && upper == 1 && lower == 1);
+    eeprom.kind = eeprom_kind;
+    eeprom.scl = wiring == ACCLAIM ? (upper == 1 ? din[8] : eeprom.scl_now) : wiring == EA ? din[6] : din[1];
+    eeprom.sda = wiring == ACCLAIM ? (lower == 1 ? din[0] : eeprom.sda_now) : wiring == EA ? din[7] : din[0];
+    sockets = jcart;
+    pad_c.held = pad3;
+    pad_c.th = th;
+    pad_d.held = pad4;
+    pad_d.th = th;
+
+    let banked: u25 = cat(bank[addr[21:19]], addr[18:0]);
+    dout = realtec == 1 ? realtec_read(addr)
+      : addr[23:21] == 0 ? rom_word(banked)     // nothing but the ROM is below 200000
+      : addr[23:22] != 0 ? rom_word(zext(addr, 25))
+      : at_ram == 1 && (ram_on == 1 || triple_play == 1 || rom_reaches(addr) == 0) ? ram_read()
+      : at_eeprom == 1 && (eeprom_on == 1 || wiring != ACCLAIM || rom_reaches(addr) == 0) ? eeprom_read()
+      : jcart == 1 && addr[23:1] == 0x1C7FFF ? pads_read()
+      : triple_play == 1 && addr[21:20] == 3 && rom_length == 0x300000 ? rom_word(zext(addr, 25) - 0x100000)
+      : rom_word(banked);
+  }
+
+  tick {
+    if rom_length != header_of {
+      header_of = rom_length;
+      read_header();
+    }
+    if write == 1 {
+      if addr[23:8] == 0xA130 && lower == 1 && addr[7:4] == 0xF {
+        if addr[3:1] == 0 {
+          ram_on = din[0];
+          ram_locked = din[1];
+        } else {
+          bank[addr[3:1]] = din[5:0];
+        }
+      }
+      if at_ram == 1 && ram_locked == 0 {
+        if upper == 1 && ram_even == 1 {
+          ram[cat(addr[15:1], 1'b0)] = din[15:8];
+        }
+        if lower == 1 && ram_odd == 1 {
+          ram[cat(addr[15:1], 1'b1)] = din[7:0];
+        }
+      }
+      if at_eeprom == 1 && wiring == ACCLAIM && upper == 1 && lower == 1 {
+        eeprom_on = !din[0];
+      }
+      if jcart == 1 && addr[23:1] == 0x1C7FFF {
+        th = din[0];
+      }
+      if realtec == 1 && upper == 1 {
+        if addr[23:1] == 0x200000 {
+          realtec_bank[3:2] = din[10:9];
+          realtec_on = din[8];
+        } else if addr[23:1] == 0x201000 {
+          realtec_size = din[10:9];
+        } else if addr[23:1] == 0x202000 {
+          realtec_bank[1:0] = din[10:9];
+        }
+      }
+    }
+  }
+}

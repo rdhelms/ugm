@@ -1,7 +1,7 @@
 {
   "machine": "genesis",
   "name": "Sega Genesis (Mega Drive)",
-  "summary": "Sega’s 16-bit home console of 1988 (the North American model 1, without the TMSS): a 68000 and a Z80, Sega’s video chip, and FM and square-wave sound, with games on cartridges that the person supplies.",
+  "summary": "Sega’s 16-bit home console of 1988 (the model 1, without the TMSS, as sold in North America, Europe or Japan): a 68000 and a Z80, Sega’s video chip, and FM and square-wave sound, with games on cartridges that the person supplies.",
   "games": [
     "Sonic the Hedgehog",
     "Streets of Rage 2",
@@ -13,7 +13,7 @@
   "parts": {
     "genesis": {
       "name": "Genesis",
-      "about": "The console with two 3-button pads.",
+      "about": "The console with two pads, and two more on the cartridges that have sockets for them.",
       "members": {
         "board": "Board"
       }
@@ -26,10 +26,28 @@
         "zcpu": "Z80",
         "vdp": "Video chip",
         "ym": "FM sound chip",
-        "rom": "Cartridge",
+        "cart": "Cartridge",
         "ram": "Work memory",
-        "zram": "Z80 memory"
+        "zram": "Z80 memory",
+        "pad_a": "First pad",
+        "pad_b": "Second pad"
       }
+    },
+    "genesis_cartridge": {
+      "name": "Cartridge",
+      "about": "The game’s ROM, and what its board has beside it: the switching of banks, memory that keeps what the game saves, and on some two more sockets for pads.",
+      "members": {
+        "rom": "ROM",
+        "ram": "Memory for saves",
+        "bank": "Banks shown",
+        "eeprom": "Serial EEPROM",
+        "pad_c": "Third pad",
+        "pad_d": "Fourth pad"
+      }
+    },
+    "genesis_pad": {
+      "name": "Pad",
+      "about": "A pad’s buttons as the console reads them, of 3 or of 6 buttons."
     }
   },
   "derivedFrom": [
@@ -48,6 +66,22 @@
       "licence": "BSD-3-Clause",
       "notice": "license:BSD-3-Clause\ncopyright-holders:Vas Crabb",
       "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's md_slot.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/megadrive/md_slot.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli,Cowering",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "ares's Mega Drive",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/md",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
     }
   ]
 }

@@ -1,12 +1,15 @@
-// A serial EEPROM as Bandai's boards have: a 24C02 of 256 bytes, or an X24C01 of 128 bytes, on a clock line and a data line
-// that the board's register sets. A fall of the data line while the clock is high starts a transfer, a rise ends it; every
-// rise of the clock takes a bit, or gives one, the first the highest, and the ninth of each eight is the
-// acknowledgement (0). The 24C02 takes a device byte (bits 7..4 = 1010, bit 0 1: read), then an address, then bytes to
-// store; to read from an address, a start again, and a device byte with bit 0 1. The X24C01 takes a byte with the
-// address in bits 7..1 and in bit 0 1: read. An address goes up after each byte; the X24C01 stores what it was given when
-// the transfer ends, within the four bytes of a page.
-// Not described: the time that a store takes, and the 24C02's pages of 8 bytes.
-component serial_eeprom(X24C01: u1 = 0) {
+// A serial EEPROM as cartridge boards have, on a clock line and a data line that the board sets. `kind` tells which: 0, an
+// X24C01 of 128 bytes; 1, a 24C02 of 256; 2, a 24C04 of 512; 3, a 24C16 of 2048; 4, a 24C65 of 8192. A fall of the data
+// line while the clock is high starts a transfer, a rise ends it; every rise of the clock takes a bit, or gives one, the
+// first the highest, and the ninth of each eight is the acknowledgement (0). All but the X24C01 take a device byte (bits
+// 7..4 = 1010, bit 0 1: read), then an address (the 24C65 two bytes of it, the high one first), then bytes to store; to
+// read from an address, a start again, and a device byte with bit 0 1. Bits 3..1 of the device byte are the address's
+// bits 10..8 in the 24C16, and bit 1 its bit 8 in the 24C04. The X24C01 takes a byte with the address in bits 7..1 and in
+// bit 0 1: read. An address goes up after each byte, within 256 bytes but for the 24C65; the X24C01 stores what it was
+// given when the transfer ends, within the four bytes of a page.
+// Not described: the time that a store takes, and the pages of all but the X24C01.
+component serial_eeprom {
+  in kind: u3;
   in scl: u1;
   in sda: u1;
   out data: u1;    // the data line as the EEPROM lets it be read
@@ -18,20 +21,34 @@ component serial_eeprom(X24C01: u1 = 0) {
   const ADDRESS: u3 = 2;
   const READ: u3 = 3;
   const WRITE: u3 = 4;
+  const ADDRESS_HIGH: u3 = 5;
 
-  mem bytes: u8[256];
+  const X24C01: u3 = 0;
+  const K24C04: u3 = 2;
+  const K24C16: u3 = 3;
+  const K24C65: u3 = 4;
+
+  mem bytes: u8[8192];
   reg scl_high: u1 = 1;
   reg sda_high: u1 = 1;
   reg state: u3;
   reg bits: u4;        // clocks in this byte, up to 9
   reg shift: u8;
-  reg address: u8;     // the X24C01's with its bit 0
+  reg block: u5;       // the address's bits 12..8
+  reg address: u8;     // its bits 7..0; the X24C01's with its bit 0
   reg answer: u1;
   mem page: u8[4];
   reg given: u4;       // the bytes of the page that this transfer gave
 
-  fn place() -> u8 {
-    return X24C01 == 1 ? address >> 1 : address;
+  fn place() -> u13 {
+    return kind == X24C01 ? zext(address[7:1], 13) : cat(block, address);
+  }
+
+  proc next_address() {
+    address = address + 1;
+    if address == 0 && kind == K24C65 {
+      block = block + 1;
+    }
   }
 
   proc clock_bit() {
@@ -48,21 +65,29 @@ component serial_eeprom(X24C01: u1 = 0) {
     match state {
       DEVICE => {
         answer = 0;
+        if kind != K24C65 {
+          block = kind == K24C16 ? zext(shift[3:1], 5) : kind == K24C04 ? zext(shift[1], 5) : 5'd0;
+        }
         if shift[7:4] != 0xA {
           state = STANDBY;
         } else if shift[0] == 1 {
           state = READ;
           shift = bytes[place()];
         } else {
-          state = ADDRESS;
+          state = kind == K24C65 ? ADDRESS_HIGH : ADDRESS;
         }
+      }
+      ADDRESS_HIGH => {
+        answer = 0;
+        block = shift[4:0];
+        state = ADDRESS;
       }
       ADDRESS => {
         answer = 0;
         address = shift;
-        if X24C01 == 1 && shift[0] == 1 {
+        if kind == X24C01 && shift[0] == 1 {
           state = READ;
-          shift = bytes[address >> 1];
+          shift = bytes[place()];
         } else {
           state = WRITE;
         }
@@ -70,7 +95,11 @@ component serial_eeprom(X24C01: u1 = 0) {
       READ => {
         if sda == 0 {
           answer = 0;
-          address = address + (X24C01 == 1 ? 2 : 1);
+          if kind == X24C01 {
+            address = address + 2;
+          } else {
+            next_address();
+          }
           shift = bytes[place()];
         } else {
           state = STANDBY;
@@ -78,13 +107,13 @@ component serial_eeprom(X24C01: u1 = 0) {
       }
       WRITE => {
         answer = 0;
-        if X24C01 == 1 {
+        if kind == X24C01 {
           page[address[2:1]] = shift;
           given = given | (4'd1 << address[2:1]);
           address[2:1] = address[2:1] + 1;
         } else {
-          bytes[address] = shift;
-          address = address + 1;
+          bytes[place()] = shift;
+          next_address();
         }
       }
       _ => {}
@@ -102,13 +131,13 @@ component serial_eeprom(X24C01: u1 = 0) {
       if sda == 0 && sda_high == 1 {
         given = 0;
         bits = 0;
-        state = X24C01 == 1 ? ADDRESS : DEVICE;
+        state = kind == X24C01 ? ADDRESS : DEVICE;
       }
       if sda == 1 && sda_high == 0 {
-        if X24C01 == 1 {
+        if kind == X24C01 {
           for k: u2 in 0..4 {
             if ((given >> k) & 1) == 1 {
-              bytes[cat(1'b0, address[7:3], k)] = page[k];
+              bytes[zext(cat(address[7:3], k), 13)] = page[k];
             }
           }
           given = 0;

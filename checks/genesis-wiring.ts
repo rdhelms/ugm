@@ -13,8 +13,8 @@
 //   back; A10013 port A's serial control (bits 7..3 read back); A10011 its receive register, 0;
 // - A11100 bit 8: 1 while the Z80 has its bus or is reset (at power-on it is reset); a write of 1 asks for its bus;
 //   A11200 bit 8: 0 resets the Z80. A00000-A01FFF the Z80's RAM while the 68000 holds the Z80's bus and the Z80 is not
-//   reset: byte writes and reads, a word write writes its high byte at the even address, a word read gives the bytes at
-//   the even and odd addresses; A04000-A04003 the YM2612 likewise;
+//   reset: byte writes and reads, a word write writes its high byte at the even address, a word read gives the byte at
+//   the even address in both halves (as ares has it); A04000-A04003 the YM2612 likewise;
 // - the Z80: 0000-1FFF its RAM, mirrored at 2000-3FFF; 4000-4003 the YM2612 (4000 its status, bit 0 timer A's flag,
 //   bit 1 timer B's); 6000 the bank register, which a write shifts down taking bit 0 of the byte as bit 23; 8000-FFFF
 //   the 68000's bus at the bank; INT from the VDP for its line 224, taken in interrupt mode 1 (once: the handler
@@ -30,7 +30,7 @@ import { abs, an, Asm68k, d, disp, imm, ind, post } from './asm68k.ts';
 import { assembleZ80 } from './z80asm.ts';
 import { DONE, runWiring, type Expected } from './wiring.ts';
 
-export const FILES = ['machines/genesis/genesis.ugm', 'machines/m68000/m68000.ugm', 'machines/z80/z80.ugm', 'machines/ym2612/ym2612.ugm',
+export const FILES = ['machines/genesis/genesis.ugm', 'machines/genesis/cartridge.ugm', 'machines/nes/serial-eeprom.ugm', 'machines/m68000/m68000.ugm', 'machines/z80/z80.ugm', 'machines/ym2612/ym2612.ugm',
   'machines/sega315-5313/sega315-5313.ugm', 'machines/tms9918/tms9918.ugm', 'machines/sn76489/sn76489.ugm', 'machines/sn76489/sega-psg.ugm', 'machines/ym3812/ym3812.ugm'];
 
 const RECORD = 0xff8000;
@@ -262,7 +262,7 @@ export function wiringCartridge(): Uint8Array {
 // The pad's pins for its buttons (1: held; up, down, left, right, B, C, A, Start) and TH, active low.
 function pins(held: number, th: number): number {
   const b = (n: number) => (held >> n) & 1;
-  return th ? ~held & 0x3f : ~((b(7) << 5) | (b(6) << 4) | (b(1) << 1) | b(0)) & 0x3f;
+  return th ? ~held & 0x3f : ~((b(7) << 5) | (b(6) << 4) | 0b1100 | (b(1) << 1) | b(0)) & 0x3f;
 }
 
 export function expected(): Expected[] {
@@ -274,18 +274,18 @@ export function expected(): Expected[] {
     { id: 'the RAM at E00000-FFFFFF, mirrored every 64 KiB, written by byte lanes', at: 6, bytes: [0x5a, 0x12, 0x34, 0x12, 0x77] },
     { id: 'the version register at A10001: an overseas NTSC model without the TMSS, in both bytes of its word', at: 11, bytes: [0xa0, 0xa0, 0xa0] },
     { id: 'port A with a 3-button pad and TH an output: TH = 1 gives C, B, right, left, down, up; TH = 0 Start, A, 0, 0, down, up', at: 14, bytes: [0x40 | pins(Number(PAD1), 1), pins(Number(PAD1), 0)] },
-    { id: 'port B with TH an input (1), its data register\'s bit 7 as at power-on; port C with nothing attached', at: 16, bytes: [0xc0 | pins(Number(PAD2), 1), 0xff] },
+    { id: 'port B with TH an input (1), its data register\'s bit 7 as at power-on; port C with nothing attached', at: 16, bytes: [0x40 | pins(Number(PAD2), 1), 0x7f] },
     { id: 'port A\'s control, transmit and serial control registers read back, its receive register 0', at: 18, bytes: [0x40, 0x5a, 0x00, 0xf8] },
     { id: 'A11100: the Z80 reset at power-on, then its bus taken by the 68000', at: 22, bytes: [1, 0] },
-    { id: 'the Z80\'s RAM at A00000 while the 68000 holds its bus: bytes, a word write of the high byte, a word read, the mirror at A02000', at: 24, bytes: [0xf3, 0xed, 0xab, 0x00, 0x00, 0x11] },
+    { id: 'the Z80\'s RAM at A00000 while the 68000 holds its bus: bytes, a word write of the high byte, a word read, which gives the even address\'s byte twice, the mirror at A02000', at: 24, bytes: [0xf3, 0xed, 0xab, 0xab, 0x00, 0x00] },
     { id: 'the YM2612 at A04000 from the 68000: its flags reset, then timer B\'s flag', at: 30, bytes: [0, 2] },
     { id: 'A11100 while the Z80 runs: it has its bus', at: 32, bytes: [1] },
     { id: 'the Z80: the bank window on the cartridge at 0x018000, its RAM\'s mirror, the YM2612\'s flags reset and timer A\'s flag at 4000, and the VDP\'s interrupt at INT', at: 33, bytes: [pattern(0x18010), pattern(0x18011), pattern(0x1ffff), 0x3c, 0x3c, 0, 1, 1] },
     { id: 'the VDP\'s data and control ports at C00000 and C00004: VRAM written and read', at: 41, bytes: [0x12, 0x34, 0xab, 0xcd] },
     { id: 'a transfer of 64 words from the cartridge at 0x10000 to VRAM (the sum of the words read back)', at: 45, bytes: [sum >> 8, sum & 0xff] },
     { id: 'a transfer of 4 words from the RAM at FF0100 to CRAM', at: 47, bytes: [0x02, 0x22, 0x04, 0x44, 0x06, 0x66, 0x08, 0x88] },
-    { id: 'the V interrupt at level 6 through autovector 30: pending from the frame before, then in line 224 (V counter 0xE0)', at: 55, bytes: [0x00, 0xe0, 0xe0, 0xe0] },
-    { id: 'the H interrupt at level 4 through autovector 28: pending from the frame before, then in lines 0x3F, 0x7F and 0xBF', at: 59, bytes: [0x00, 0x3f, 0x7f, 0xbf] },
+    { id: 'the V interrupt at level 6 through autovector 30: pending from the frame before, in the line before the picture, then in line 224 (V counter 0xE0)', at: 55, bytes: [0xff, 0xe0, 0xe0, 0xe0] },
+    { id: 'the H interrupt at level 4 through autovector 28: pending from the frame before, in the line before the picture, then in lines 0x3F, 0x7F and 0xBF', at: 59, bytes: [0xff, 0x3f, 0x7f, 0xbf] },
   ];
 }
 
@@ -293,7 +293,7 @@ export const genesisWiring: Check = {
   id: 'genesis-wiring',
   machine: 'genesis',
   async run(env: CheckEnv): Promise<CheckResult> {
-    const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'genesis');
+    const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'genesis(SIX = 0)');
     const items = runWiring(design, {
       media: [['cartridge', wiringCartridge()]],
       inputs: [['pad1', PAD1], ['pad2', PAD2]],
