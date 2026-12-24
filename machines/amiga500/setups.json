@@ -30,10 +30,22 @@
       "export": "testDisk"
     }
   },
+  "blank": {
+    "about": "An empty disk as AmigaDOS formats it (880 KiB), for a game that asks for a disk to save on",
+    "bytes": 901120,
+    "at": [
+      {"offset": 0, "hex": "444f5300"},
+      {"offset": 450560, "hex": "00000002000000000000000000000048000000008c528fe4"},
+      {"offset": 450872, "hex": "ffffffff00000371"},
+      {"offset": 450992, "hex": "05426c616e6b"},
+      {"offset": 451068, "hex": "00000001"},
+      {"offset": 451072, "hex": "c000c037ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3fffffff"}
+    ]
+  },
   "setups": [
     {
       "name": "A disk that loads itself",
-      "about": "UGM's own start-up ROM runs the boot block of the disk image (.adf) that you give. Many games load the rest of their disk by themselves from there, and need no Kickstart. A disk that starts the Workbench or AmigaDOS needs a Kickstart, and stays dark here. The mouse is in port 1; port 2's joystick is a gamepad or the keys. There is one drive.",
+      "about": "UGM's own start-up ROM runs the boot block of the disk image (.adf) that you give. Many games load the rest of their disk by themselves from there, and need no Kickstart. A disk that starts the Workbench or AmigaDOS needs a Kickstart, and stays dark here. The mouse is in port 1; port 2's joystick is a gamepad or the keys. There is one drive, whose disk you change while the game runs.",
       "roots": [
         "amiga500"
       ],
@@ -64,7 +76,7 @@
     },
     {
       "name": "A disk and your Kickstart",
-      "about": "The Kickstart ROM that you give (256 or 512 KiB), Commodore's start-up ROM, starts the computer with the disk image (.adf) that you give. Games for the Amiga 500 expect Kickstart 1.2 or 1.3. There is one drive.",
+      "about": "The Kickstart ROM that you give (256 or 512 KiB), Commodore's start-up ROM, starts the computer with the disk image (.adf) that you give. Games for the Amiga 500 expect Kickstart 1.2 or 1.3. There is one drive, whose disk you change while the game runs.",
       "roots": [
         "amiga500"
       ],

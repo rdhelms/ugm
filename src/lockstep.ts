@@ -35,7 +35,7 @@ type Point = { a: SessionSnapshot; b: SessionSnapshot; tick: number; events: rea
 
 function apply(s: Session, e: InputEvent): void {
   if (e.kind === 'input') s.setInput(e.name, e.value);
-  else s.load(e.name, e.bytes);
+  else s.load(e.name, e.bytes, e.label);
 }
 
 export function lockstep(design: Design, candidate: Tier, log: readonly InputEvent[], ticks: number, options: LockstepOptions = {}): Divergence | null {

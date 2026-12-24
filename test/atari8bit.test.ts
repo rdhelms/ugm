@@ -6,13 +6,14 @@
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { Session } from '../src/index.ts';
+import { CHANGE_SECONDS, Session } from '../src/index.ts';
 import { wasm } from '../src/wasm.ts';
 import { screenText } from '../checks/atari8bit-acid800.ts';
 import { cArray, makeStorages } from '../web/setup.ts';
 import { servedBytes, setupsOf } from '../web/build.ts';
 import { assemble, image } from './asm6502.ts';
 import { machineDesign, root as repo } from './load.ts';
+import { numberedDisk, timesFound } from './atari-disks.ts';
 
 const FRAME = 114 * 262;
 const SDLST = 0x230;
@@ -94,6 +95,28 @@ test('BASIC with the keyboard, a joystick and the paddles', async () => {
   s.machine.setInput('paddle_y', 239n); // one knob turned fully left, the other fully right
   typed('? PADDLE(0);" ";PADDLE(1)\r');
   assert.ok(screenText(s, SDLST).some((l) => l.trim() === '228 1'), screenText(s, SDLST).join('\n'));
+});
+
+test('a program reads and writes the disk that a person puts in while it runs', async () => {
+  const s = await session('atari8bit', 'A disk', 'atari8bit', { disk: numberedDisk(1) });
+  const shown = () => peek(s, 0x3200);
+  s.run(FRAME * 600);
+  assert.equal(shown(), 1);
+  const first = s.content('disk').slice();
+  assert.equal(timesFound(first), 1);
+  s.load('disk', new Uint8Array(0));
+  s.run(FRAME * 60 * CHANGE_SECONDS);
+  assert.equal(shown(), 1);
+  s.load('disk', numberedDisk(2));
+  s.run(FRAME * 600);
+  assert.equal(shown(), 2);
+  assert.equal(timesFound(s.content('disk')), 1);
+  s.load('disk', new Uint8Array(0));
+  s.run(FRAME * 60 * CHANGE_SECONDS);
+  s.load('disk', first);
+  s.run(FRAME * 600);
+  assert.equal(shown(), 1);
+  assert.equal(timesFound(s.content('disk')), 2);
 });
 
 test('the disk drive writes a sector and reads it back, and refuses one that the disk does not have', async () => {

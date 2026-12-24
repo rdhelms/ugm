@@ -567,8 +567,8 @@ component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 
   host media cmos(memory = board.rtc.ram);
   host media video_bios(memory = card.rom);
   host media option_rom(memory = rom_card.rom, length = rom_card.size, optional = 1);
-  host media drive_a(memory = board.fdc.disk0, optional = 1);
-  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
+  host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media drive_c(memory = disk_card.disk.image, optional = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
@@ -638,8 +638,8 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
   host media cmos(memory = board.rtc.ram);
   host media video_bios(memory = card.rom);
   host media option_rom(memory = rom_card.rom, length = rom_card.size, optional = 1);
-  host media drive_a(memory = board.fdc.disk0, optional = 1);
-  host media drive_b(memory = board.fdc.disk1, optional = 1);
+  host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
+  host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media drive_c(memory = disk_card.disk.image, optional = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);

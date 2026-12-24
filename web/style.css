@@ -959,3 +959,13 @@ li[data-game] h3 { overflow-wrap: anywhere; }
 .lens-board .lens-palette { max-height: 132px; overflow-y: auto; }
 .lens-pick > summary { display: inline-flex; list-style: none; }
 .lens-pick > .lens-palette { margin: 8px 0 0; max-width: 620px; }
+
+/* The disks of the open game (disks.ts), and what goes into a drive, said over the screens. */
+#disks-list { grid-template-columns: 1fr; }
+#disks-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; padding: 10px 14px; border: 1px solid var(--line-strong); border-radius: 10px; }
+#disks-list li:not([data-at=""]) { border-color: var(--accent); }
+.disk-name { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.disk-name .note { margin: 0; }
+.disk-name .note:empty { display: none; }
+#disks-list .state-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.said { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px); margin: 0; padding: 8px 14px; border-radius: 10px; background: rgb(0 0 0 / 0.78); color: #fff; font-size: 14px; text-align: center; pointer-events: none; }

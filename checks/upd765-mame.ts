@@ -63,14 +63,14 @@ const cmd = (bytes: number[], x: { tc?: number; seed?: number; data?: number[] }
 const sis: Command = cmd([0x08]);
 const specify: Command = cmd([0x03, 0xDF, 0x02]);
 const status = (d: number, h = 0): Command => cmd([0x04, (h << 2) | d]);
-const recal = (d: number): Command[] => [cmd([0x07, d]), ['i'], sis];
-const seek = (d: number, c: number, h = 0): Command[] => [cmd([0x0F, (h << 2) | d, c]), ['m'], ['i'], sis, ['m']];
+export const recal = (d: number): Command[] => [cmd([0x07, d]), ['i'], sis];
+export const seek = (d: number, c: number, h = 0): Command[] => [cmd([0x0F, (h << 2) | d, c]), ['m'], ['i'], sis, ['m']];
 // READ DATA (MFM, with MT if mt) of sectors r.. eot of cylinder c, head h of drive d.
-const read = (d: number, c: number, h: number, r: number, eot: number, tc = 0, mt = false): Command =>
+export const read = (d: number, c: number, h: number, r: number, eot: number, tc = 0, mt = false): Command =>
   cmd([mt ? 0xC6 : 0x46, (h << 2) | d, c, h, r, 2, eot, 0x2A, 0xFF], { tc });
 const write = (d: number, c: number, h: number, r: number, eot: number, tc: number, seed: number, mt = false): Command =>
   cmd([mt ? 0xC5 : 0x45, (h << 2) | d, c, h, r, 2, eot, 0x2A, 0xFF], { tc, seed });
-const readId = (d: number, h = 0): Command => cmd([0x4A, (h << 2) | d]);
+export const readId = (d: number, h = 0): Command => cmd([0x4A, (h << 2) | d]);
 // FORMAT TRACK of head h of drive d with sectors of the IDs given, each sector filled with `fill`.
 const format = (d: number, h: number, ids: [number, number, number, number][], fill: number, tc = 0): Command =>
   cmd([0x4D, (h << 2) | d, 2, ids.length, 0x50, fill], { data: ids.flat(), tc });
@@ -78,7 +78,7 @@ const ids = (c: number, h: number, order = [1, 2, 3, 4, 5, 6, 7, 8, 9]): [number
 
 // Each run begins with the controller reset by the digital output register, its four interrupts (one for each
 // drive's ready line) sensed, and SPECIFY.
-const SETUP: Command[] = [['o', 0x00], DOR(0), ['m'], ['i'], sis, sis, sis, sis, specify];
+export const SETUP: Command[] = [['o', 0x00], DOR(0), ['m'], ['i'], sis, sis, sis, sis, specify];
 
 const SCENARIOS: [string, Command[]][] = [
   ['after the reset: the main status register, SENSE DRIVE STATUS, SENSE INTERRUPT STATUS with no interrupt owed, and invalid commands', [
@@ -289,6 +289,7 @@ export function session(sources: { file: string; text: string }[], tier: Tier): 
     const values = new Uint32Array(IMAGE);
     for (let i = 0; i < IMAGE; i++) values[i] = pattern(d, i);
     s.machine.writeMemory(s.machine.memSlot(`disk${d}`), values);
+    s.machine.setReg(`size${d}`, BigInt(IMAGE));
   }
   return s;
 }

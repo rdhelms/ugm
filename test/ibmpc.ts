@@ -6,6 +6,7 @@
 import { Asm, byte, mem, word } from '../checks/asm86.ts';
 import type { OwnFile } from '../src/evidence.ts';
 import type { FolderFile } from '../web/setup.ts';
+import { blankDisk, writeFiles } from '../web/fat.ts';
 
 export { GLABIOS, GLABIOS_SHA256 } from '../checks/ibmpc-glabios.ts';
 
@@ -127,6 +128,31 @@ export function keepProgram(): Uint8Array {
   return a.build();
 }
 export const keepFolder = (): FolderFile[] => [{ path: 'KEEP.COM', bytes: keepProgram() }];
+
+// WHATDISK.COM: finds which disk is in the drive that it was started from, again and again: it reads the first byte of
+// DISK.DAT there, and each time that it finds another one than before, it writes WHICH_FOUND over the file's second byte and
+// fills the even lines' half of the CGA's video memory in its 320 x 200 four-colour mode with the first. What DOS fails for
+// want of a disk (its critical error, INT 24h) it tries again.
+export const WHICH_FOUND = 0x5A;
+export function whichProgram(): Uint8Array {
+  const a = new Asm(0x100);
+  a.mov('ax', 0x2524).db(0xBA).dwLabel('failed').int(0x21);
+  a.mov('ax', 0x0004).int(0x10);
+  a.label('again').mov('ax', 0x3D02).db(0xBA).dwLabel('name').int(0x21).j('jc', 'again'); // open it to read and write
+  a.mov('bx', 'ax').mov('ah', 0x3F).mov('cx', 1).db(0xBA).dwLabel('byte').int(0x21).j('jc', 'close'); // read 1 byte
+  a.db(0xBE).dwLabel('byte').lodsb().db(0x3A, 0x04).j('jz', 'close'); // compare it with the byte after it, the last found
+  a.db(0x88, 0x04); // which it becomes
+  a.db(0x50).mov('ah', 0x40).mov('cx', 1).db(0xBA).dwLabel('found').int(0x21).db(0x58); // write 1 byte
+  a.mov('dx', 0xB800).mov('es', 'dx').xor('di', 'di').mov('cx', 8000).cld().rep().stosb();
+  a.label('close').mov('ah', 0x3E).int(0x21).jmp('again');
+  a.label('failed').db(0xB0, 0x03, 0xCF); // the critical error handler: fail the call
+  a.label('name').db(...new TextEncoder().encode('DISK.DAT'), 0);
+  a.label('found').db(WHICH_FOUND);
+  a.label('byte').db(0, 0);
+  return a.build();
+}
+// A 360 KB disk with WHATDISK.COM whose DISK.DAT starts with `byte`.
+export const whichDisk = (byte: number): Uint8Array => writeFiles(blankDisk(368640), [{ path: 'WHATDISK.COM', bytes: whichProgram() }, { path: 'DISK.DAT', bytes: Uint8Array.of(byte, 0) }]);
 
 // DRAW.COM: keeps the processor busy and the video card drawing, as a game does: it sets the CGA's 320 x 200
 // four-colour mode through the BIOS, then fills the even lines' half of video memory with one byte after another,

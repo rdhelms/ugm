@@ -109,7 +109,7 @@ component c64_1541(CART: u3 = 0) {
   host media chargen(memory = board.chargen);
   host media cartridge(memory = board.cart.rom, optional = 1);
   host media dos(memory = drive.rom);
-  host media disk(memory = drive.mech.d64, length = drive.mech.present, optional = 1);
+  host media disk(memory = drive.mech.d64, length = drive.mech.present, optional = 1, removable = 1);
   host keyboard typing(input = keys, chars = C64_KEYMAP);
   host keyboard shifted(input = keys, chars = C64_SHIFTED, held = [15]);
   host places keyboard(input = keys, usages = C64_PLACES);
