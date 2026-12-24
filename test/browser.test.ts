@@ -819,8 +819,9 @@ describe('a game of the person\'s own, opened from the library', () => {
     await page.waitForSelector('#library:not([hidden]) li[data-game]');
   };
 
-  for (const [board, k] of [[CPS1, 3], [GALAXIAN, 7], [TOAPLAN1, 3], [TAITO_F2, 6]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
-    // UGM's own program, tiles and palettes in place of a game's: the page's list of sets has their SHA-1s in place of that game's.
+  for (const [board, k] of [[CPS1, 3], [GALAXIAN, 7], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
+    // UGM's own program, tiles and palettes in place of a game's: the page's list of sets has their SHA-1s in place of that game's, and lists none twice, so no two of
+    // the run's files may be alike.
     const all = setsFor(board);
     const run = board.runs(all)[k];
     const set = setOf(all, run.set);

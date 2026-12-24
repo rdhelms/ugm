@@ -2087,7 +2087,8 @@ async function playWay(way: Way, opened: { folder: string; files: FolderFile[] }
   const gives: Record<string, Given> = {};
   const set = way.set?.found.set;
   const content = way.set ? contentOf(way.set.all, way.set.found) : {};
-  const given = { ...way.gives, ...Object.fromEntries(Object.keys(way.setup.storages).filter((s) => content[s]).map((s) => [s, { name: `${set!.name} ${s}`, bytes: content[s] }])) };
+  // A storage that this set fills with nothing is given empty.
+  const given = { ...way.gives, ...(set ? Object.fromEntries(Object.entries(way.setup.storages).filter(([, st]) => st.ofSet).map(([s]) => [s, { name: `${set.name} ${s}`, bytes: content[s] ?? new Uint8Array(0) }])) : {}) };
   for (const [name, f] of Object.entries(given)) gives[name] = await keepGiven(all, way.setup, name, f);
   const chosen: SetupGame = { ...(set ? { name: set.title } : {}), ...opened, command: command ?? '', gives, disks: way.disks.map((f) => ({ file: f.name.split(/[/\\]/).at(-1)!, bytes: f.bytes })) };
   const from = { sources: m.sources, label: m.about.name, content: m.content, lensFiles: m.lenses ? [m.lenses] : [] };
