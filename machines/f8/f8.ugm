@@ -1,0 +1,536 @@
+// Fairchild's F8 (1975): a processor of several chips. The 3850 calculates and has 64 bytes of memory and two ports. It
+// has no address lines: every other chip keeps the addresses for itself, and the 3850 tells them all by five lines
+// (ROMC) what to do with them in each cycle. Here are the 3850, the 3851 (the program storage unit: 1 KiB of ROM, two
+// ports, a timer and an interrupt) and the 3853 (the static memory interface: address lines, a timer and an interrupt).
+//
+// One tick is one clock of the chips. A cycle is 4 clocks, or 6 when it is long; in its last one (`ends`) the byte on the
+// data lines is taken. The container joins the data lines: `bus` is what the one chip whose `drives` is 1 has in `dout`.
+//
+// ROMC: 00, 03 the byte at PC0, which goes on; 01 the byte at PC0 is added to it; 02 the byte at DC0, which goes on; 04 PC1
+// to PC0; 05 the bus to memory at DC0, which goes on; 06, 09 DC0 to the bus, high and low; 07, 0B PC1 to the bus; 08 PC0 to
+// PC1, and the bus, 0, to both halves of PC0; 0A the bus is added to DC0; 0C the byte at PC0 to its low half; 0D PC0 + 1 to
+// PC1; 0E, 11 the byte at PC0 to DC0, low and high; 0F PC0 to PC1, and an interrupt's address, low, to PC0; 13 its high
+// half; 10 the chips settle whose interrupt is first; 12 PC0 to PC1, and the bus to PC0, low; 14, 17 the bus to PC0, high
+// and low; 15, 18 to PC1; 16, 19 to DC0; 1A, 1B the bus to and from the port whose number was on the bus in the cycle
+// before; 1C nothing; 1D DC0 and DC1 change places, in the chips that have DC1 (not the 3851); 1E, 1F PC0 to the bus.
+//
+// The sources are Fairchild's "Guide to Programming the Fairchild F8 Microcomputer" (1976) and MAME's f8.cpp and
+// f3853.cpp (BSD-3-Clause; see about.json derivedFrom). Not in them, and assumed here: an instruction that does not exist
+// does nothing, and the ports and the timer begin as after a reset, with 0 and stopped.
+
+component f3850 {
+  in bus: u8;
+  in irq: u1;               // INT REQ, 1: asked for
+  in reset: u1;
+  in pins0: u8;             // what other chips let the ports' pins be, 1: high. A pin is high when its bit of the port is
+  in pins1: u8;             // 0 and no chip pulls it low, and a high pin reads as 0
+  out romc: u5;
+  out ends: u1;
+  out drives: u1;
+  out dout: u8;
+  out port0: u8;            // the ports' bits
+  out port1: u8;
+
+  reg a: u8;
+  reg w: u5;                // interrupts on, overflow, zero, carry, not negative
+  reg is: u6;               // the place in the 64 bytes that S, I and D name
+  mem r: u8[64];
+  reg latch0: u8;
+  reg latch1: u8;
+
+  reg state: u2 = 3;        // 0 fetches an instruction, 1 carries one out, 2 takes an interrupt, 3 was reset
+  reg step: u3;             // the cycles of it that are done
+  reg op: u8;
+  reg order: u5 = 8;        // ROMC
+  reg left: u3 = 6;         // clocks of the cycle that are left
+  reg gives: u1 = 1;
+  reg byte: u8;
+
+  proc cycle(what: u5, long: u1) {
+    order = what;
+    left = long == 1 ? 6 : 4;
+    gives = 0;
+  }
+  proc give(what: u5, value: u8) {
+    order = what;
+    left = 6;
+    gives = 1;
+    byte = value;
+  }
+  // The instruction is done. The next is fetched, in a long cycle after DS, unless an interrupt comes first, which it does
+  // not after a privileged instruction.
+  proc done(privileged: u1) {
+    step = 0;
+    if privileged == 0 && w[4] == 1 && irq == 1 {
+      state = 2;
+      cycle(0x10, 1);
+    } else {
+      state = 0;
+      cycle(0, op[7:4] == 3);
+    }
+  }
+  proc more() {
+    state = 1;
+    step = step + 1;
+  }
+
+  proc logic(value: u8) {
+    a = value;
+    w = cat(w[4], 1'd0, value == 0, 1'd0, ~value[7]);
+  }
+  fn sum(x: u8, y: u8, c: u1) -> u9 { return zext(x, 9) + zext(y, 9) + zext(c, 9); }
+  proc add_flags(x: u8, y: u8, s: u9) {
+    w = cat(w[4], (x[7] ^ s[7]) & (y[7] ^ s[7]), s[7:0] == 0, s[8], ~s[7]);
+  }
+  proc add(y: u8) {
+    let s: u9 = sum(a, y, 0);
+    add_flags(a, y, s);
+    a = s[7:0];
+  }
+  proc compare(y: u8) { add_flags(~a, y, sum(~a, y, 1)); }
+  // To a number to which 66 has been added; the flags are those of the sum before 6 is taken from the digits without carry.
+  proc add_decimal(y: u8) {
+    let s: u9 = sum(a, y, 0);
+    let low: u5 = zext(a[3:0], 5) + zext(y[3:0], 5);
+    add_flags(a, y, s);
+    a = cat(s[8] == 1 ? s[7:4] : s[7:4] + 10, low[4] == 1 ? s[3:0] : s[3:0] + 10);
+  }
+
+  fn place(n: u4) -> u6 { return n < 12 ? zext(n, 6) : is; }
+  proc used(n: u4) {
+    if n == 13 { is[2:0] = is[2:0] + 1; }
+    if n == 14 { is[2:0] = is[2:0] - 1; }
+  }
+
+  proc begin(i: u8) {
+    let n: u4 = i[3:0];
+    let value: u8 = r[place(n)];
+    match i {
+      0x00 | 0x01 | 0x02 | 0x03 => { a = r[zext(i[1:0], 6) + 12]; done(0); }
+      0x04 | 0x05 | 0x06 | 0x07 => { r[zext(i[1:0], 6) + 12] = a; done(0); }
+      0x08 => { cycle(0x07, 1); more(); }
+      0x09 => { give(0x15, r[12]); more(); }
+      0x0A => { a = zext(is, 8); done(0); }
+      0x0B => { is = a[5:0]; done(0); }
+      0x0C => { give(0x12, r[13]); more(); }
+      0x0D => { give(0x17, r[15]); more(); }
+      0x0E | 0x11 => { cycle(0x06, 1); more(); }
+      0x0F => { give(0x16, r[14]); more(); }
+      0x10 => { give(0x16, r[10]); more(); }
+      0x12 => { logic(a >> 1); done(0); }
+      0x13 => { logic(a << 1); done(0); }
+      0x14 => { logic(a >> 4); done(0); }
+      0x15 => { logic(a << 4); done(0); }
+      0x17 => { give(0x05, a); more(); }
+      0x18 => { logic(~a); done(0); }
+      0x19 => { add(zext(w[1], 8)); done(0); }
+      0x1A | 0x1B | 0x1D => { cycle(0x1C, 0); more(); }
+      0x1C => { cycle(0x04, 0); more(); }
+      0x1E => { r[9] = zext(w, 8); done(0); }
+      0x1F => { add(1); done(0); }
+      0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x27 | 0x28 | 0x29 => { cycle(0x03, 1); more(); }
+      0x2A => { cycle(0x11, 1); more(); }
+      0x2C => { cycle(0x1D, 0); more(); }
+      0x3? => {
+        if n != 15 {
+          let s: u9 = sum(value, 0xFF, 0);
+          r[place(n)] = s[7:0];
+          add_flags(value, 0xFF, s);
+          used(n);
+        }
+        done(0);
+      }
+      0x4? => { if n != 15 { a = value; used(n); } done(0); }
+      0x5? => { if n != 15 { r[place(n)] = a; used(n); } done(0); }
+      0x6? => { if n[3] == 0 { is[5:3] = n[2:0]; } else { is[2:0] = n[2:0]; } done(0); }
+      0x7? => { a = zext(n, 8); done(0); }
+      0x80 | 0x81 | 0x82 | 0x83 | 0x84 | 0x85 | 0x86 | 0x87 | 0x9? => { cycle(0x1C, 0); more(); }
+      0x16 | 0x88 | 0x89 | 0x8A | 0x8B | 0x8C | 0x8D => { cycle(0x02, 1); more(); }
+      0x8E => { give(0x0A, a); more(); }
+      0x8F => { cycle(is[2:0] == 7 ? 0x03 : 0x01, is[2:0] != 7); more(); }
+      0xA? | 0xB? => {
+        if n < 2 { cycle(0x1C, 0); } else { give(0x1C, zext(n, 8)); }
+        more();
+      }
+      0xC? => { if n != 15 { add(value); used(n); } done(0); }
+      0xD? => { cycle(0x1C, 0); more(); }
+      0xE? => { if n != 15 { logic(a ^ value); used(n); } done(0); }
+      0xF? => { if n != 15 { logic(a & value); used(n); } done(0); }
+      _ => { done(0); }
+    }
+  }
+
+  // The instruction's cycle number `step` is over, and `bus` was on the data lines.
+  proc go_on() {
+    let n: u4 = op[3:0];
+    let first: u1 = step == 1;
+    match op {
+      0x08 => { let k: u6 = first == 1 ? 12 : 13; r[k] = bus; if first == 1 { cycle(0x0B, 1); more(); } else { done(0); } }
+      0x09 => { if first == 1 { give(0x18, r[13]); more(); } else { done(0); } }
+      0x0C => { if first == 1 { give(0x14, r[12]); more(); } else { done(1); } }
+      0x0D => { if first == 1 { give(0x14, r[14]); more(); } else { done(0); } }
+      0x0E | 0x11 => {
+        let k: u6 = (op == 0x0E ? 14 : 10) + (first == 1 ? 0 : 1);
+        r[k] = bus;
+        if first == 1 { cycle(0x09, 1); more(); } else { done(0); }
+      }
+      0x0F => { if first == 1 { give(0x19, r[15]); more(); } else { done(0); } }
+      0x10 => { if first == 1 { give(0x19, r[11]); more(); } else { done(0); } }
+      0x16 | 0x20 => { a = bus; done(0); }
+      0x1A => { w[4] = 0; done(0); }
+      0x1B => { w[4] = 1; done(1); }
+      0x1C => { done(1); }
+      0x1D => { w = r[9][4:0]; done(1); }
+      0x21 | 0x8A => { logic(a & bus); done(0); }
+      0x22 | 0x8B => { logic(a | bus); done(0); }
+      0x23 | 0x8C => { logic(a ^ bus); done(0); }
+      0x24 | 0x88 => { add(bus); done(0); }
+      0x25 | 0x8D => { compare(bus); done(0); }
+      0x89 => { add_decimal(bus); done(0); }
+      0x26 => { if first == 1 { cycle(0x1B, 1); more(); } else { logic(bus); done(0); } }
+      0x27 => { if first == 1 { give(0x1A, a); more(); } else { done(1); } }
+      0x28 => {
+        match step {
+          1 => { a = bus; cycle(0x0D, 0); more(); }
+          2 => { cycle(0x0C, 1); more(); }
+          3 => { give(0x14, a); more(); }
+          _ => { done(1); }
+        }
+      }
+      0x29 => {
+        match step {
+          1 => { a = bus; cycle(0x0C, 1); more(); }
+          2 => { give(0x14, a); more(); }
+          _ => { done(1); }
+        }
+      }
+      0x2A => {
+        match step {
+          1 | 3 => { cycle(0x03, 0); more(); }
+          2 => { cycle(0x0E, 1); more(); }
+          _ => { done(0); }
+        }
+      }
+      0x80 | 0x81 | 0x82 | 0x83 | 0x84 | 0x85 | 0x86 | 0x87 | 0x9? => {
+        if first == 1 {
+          let met: u1 = op[4] == 0 ? (w[2:0] & n[2:0]) != 0 : (w[3:0] & n) == 0;
+          cycle(met == 1 ? 0x01 : 0x03, met);
+          more();
+        } else {
+          done(0);
+        }
+      }
+      0xA? => {
+        if n < 2 {
+          logic(n == 0 ? port0_reads() : port1_reads());
+          done(0);
+        } else if first == 1 {
+          cycle(0x1B, 1);
+          more();
+        } else {
+          logic(bus);
+          done(0);
+        }
+      }
+      0xB? => {
+        if n < 2 {
+          if n == 0 { latch0 = a; } else { latch1 = a; }
+          done(0);
+        } else if first == 1 {
+          give(0x1A, a);
+          more();
+        } else {
+          done(1);
+        }
+      }
+      0xD? => { if n != 15 { add_decimal(r[place(n)]); used(n); } done(0); }
+      _ => { done(0); }
+    }
+  }
+
+  fn port0_reads() -> u8 { return latch0 | ~pins0; }
+  fn port1_reads() -> u8 { return latch1 | ~pins1; }
+
+  comb {
+    romc = order;
+    ends = left == 1;
+    drives = gives;
+    dout = byte;
+    port0 = latch0;
+    port1 = latch1;
+  }
+
+  tick {
+    if reset == 1 {
+      state = 3;
+      give(0x08, 0);
+    } else if left != 1 {
+      left = left - 1;
+    } else {
+      match state {
+        0 => {
+          op = bus;
+          begin(bus);
+        }
+        1 => { go_on(); }
+        2 => {
+          step = step + 1;
+          match step {
+            1 => { cycle(0x1C, 1); }
+            2 => { cycle(0x0F, 1); }
+            3 => { cycle(0x13, 1); }
+            _ => { op = 0x2B; w[4] = 0; done(1); }
+          }
+        }
+        3 => { op = 0x2B; w[4] = 0; done(1); }
+      }
+    }
+  }
+}
+
+// The addresses that a chip of the F8 keeps, and what it does with them.
+component f8_addresses(HAS_DC1: u1 = 0) {
+  in romc: u5;
+  in ends: u1;
+  in bus: u8;
+  out at: u16;              // the address that says which chip this cycle is for
+  out fetches: u1;          // the byte there goes on the bus,
+  out gives: u1;            // or `half`, one of the address's halves
+  out half: u8;
+
+  reg pc0: u16;
+  reg pc1: u16;
+  reg dc0: u16;
+  reg dc1: u16;
+
+  comb {
+    at = romc == 2 || romc == 5 || romc == 6 || romc == 9 ? dc0 : romc == 7 || romc == 0x0B ? pc1 : pc0;
+    fetches = romc <= 3 || romc == 0x0C || romc == 0x0E || romc == 0x11;
+    gives = romc == 6 || romc == 7 || romc == 9 || romc == 0x0B || romc == 0x1E || romc == 0x1F;
+    half = romc == 6 || romc == 7 || romc == 0x1F ? at[15:8] : at[7:0];
+  }
+
+  tick {
+    if ends == 1 {
+      match romc {
+        0x00 | 0x03 => { pc0 = pc0 + 1; }
+        0x01 => { pc0 = pc0 + sext(bus, 16); }
+        0x02 | 0x05 => { dc0 = dc0 + 1; }
+        0x04 => { pc0 = pc1; }
+        0x08 => { pc1 = pc0; pc0 = cat(bus, bus); }
+        0x0A => { dc0 = dc0 + sext(bus, 16); }
+        0x0C | 0x17 => { pc0[7:0] = bus; }
+        0x0D => { pc1 = pc0 + 1; }
+        0x0E | 0x19 => { dc0[7:0] = bus; }
+        0x0F | 0x12 => { pc1 = pc0; pc0[7:0] = bus; }
+        0x11 | 0x16 => { dc0[15:8] = bus; }
+        0x13 | 0x14 => { pc0[15:8] = bus; }
+        0x15 => { pc1[15:8] = bus; }
+        0x18 => { pc1[7:0] = bus; }
+        0x1D => {
+          if HAS_DC1 == 1 {
+            let was: u16 = dc0;
+            dc0 = dc1;
+            dc1 = was;
+          }
+        }
+        _ => { }
+      }
+    }
+  }
+}
+
+// The timer and the interrupt of a 3851 or a 3853. The timer shifts every 31 clocks, unless it holds FF, and asks for an
+// interrupt when it comes to 7F, 255 shifts after it was there before.
+component f8_interrupt {
+  in set_control: u1;       // `bus` goes to the interrupt control: 1 for an external interrupt, 3 for the timer's
+  in set_timer: u1;
+  in bus: u8;
+  in external: u1;          // EXT INT, 1: low; its beginning asks for an interrupt
+  in first: u1;             // PRI IN, 1: no chip before this one asks
+  in taken: u1;             // the processor has the address
+  out asks: u1;
+  out from_external: u1;
+
+  reg control: u2;
+  reg timer: u8 = 0xFF;
+  reg clocks: u5;
+  reg asked: u1;
+  reg external_before: u1;
+
+  comb {
+    asks = asked & first & control[0];
+    from_external = control == 1;
+  }
+
+  tick {
+    if taken == 1 && asks == 1 { asked = 0; }
+    if clocks == 30 {
+      clocks = 0;
+      if timer != 0xFF {
+        timer = cat(timer[6:0], ~(timer[7] ^ timer[5] ^ timer[4] ^ timer[3]));
+        if timer == 0x7F && control == 3 { asked = 1; }
+      }
+    } else {
+      clocks = clocks + 1;
+    }
+    if external == 1 && external_before == 0 && control == 1 { asked = 1; }
+    external_before = external;
+    if set_control == 1 {
+      control = bus[1:0];
+      if bus[1:0] == 3 { asked = 0; }
+    }
+    if set_timer == 1 {
+      timer = bus;
+      clocks = 0;
+      asked = 0;
+    }
+  }
+}
+
+// Its ROM's bytes are at the 1,024 addresses from PAGE x 400, and its ports, interrupt control and timer at PORTS x 4 on.
+// These and the interrupt's address, whose bit 7 says that it is the external one, are made with the ROM.
+component f3851(PAGE: u6 = 0, PORTS: u6 = 1, VECTOR: u16 = 0) {
+  in romc: u5;
+  in ends: u1;
+  in bus: u8;
+  in rom: u8;               // the ROM's byte at `place`
+  in pins_a: u8;            // as the 3850's pins
+  in pins_b: u8;
+  in external: u1;
+  in first: u1;
+  out place: u10;
+  out drives: u1;
+  out dout: u8;
+  out port_a: u8;
+  out port_b: u8;
+  out irq: u1;
+
+  inst addresses: f8_addresses;
+  inst interrupt: f8_interrupt;
+  reg latch_a: u8;
+  reg latch_b: u8;
+  reg port: u8;             // what was on the bus in the cycle before
+  wire mine: u1;
+
+  comb {
+    addresses.romc = romc;
+    addresses.ends = ends;
+    addresses.bus = bus;
+    mine = port[7:2] == PORTS;
+    interrupt.set_control = ends == 1 && romc == 0x1A && mine == 1 && port[1:0] == 2;
+    interrupt.set_timer = ends == 1 && romc == 0x1A && mine == 1 && port[1:0] == 3;
+    interrupt.bus = bus;
+    interrupt.external = external;
+    interrupt.first = first;
+    interrupt.taken = ends == 1 && romc == 0x13;
+    irq = interrupt.asks;
+    place = addresses.at[9:0];
+    let vector: u16 = cat(VECTOR[15:8], interrupt.from_external, VECTOR[6:0]);
+    let here: u1 = addresses.at[15:10] == PAGE;
+    drives = (here == 1 && (addresses.fetches == 1 || addresses.gives == 1)) || (romc == 0x1B && mine == 1)
+      || (interrupt.asks == 1 && (romc == 0x0F || romc == 0x13));
+    dout = romc == 0x1B ? (port[1:0] == 0 ? latch_a | ~pins_a : port[1:0] == 1 ? latch_b | ~pins_b : 0)
+      : romc == 0x0F ? vector[7:0] : romc == 0x13 ? vector[15:8] : addresses.gives == 1 ? addresses.half : rom;
+    port_a = latch_a;
+    port_b = latch_b;
+  }
+
+  tick {
+    if ends == 1 {
+      if romc == 0x1A && mine == 1 {
+        if port[1:0] == 0 { latch_a = bus; }
+        if port[1:0] == 1 { latch_b = bus; }
+      }
+      port = bus;
+    }
+  }
+}
+
+// The memory at its address lines is the container's: `answers` says that there is any at `address`. Ports: 0C and 0D the
+// interrupt's address, high and low, whose bit 7 says that it is the external one, 0E the interrupt control, 0F the timer.
+component f3853 {
+  in romc: u5;
+  in ends: u1;
+  in bus: u8;
+  in din: u8;
+  in answers: u1;
+  in external: u1;
+  in first: u1;
+  out address: u16;
+  out wr: u1;               // `bus` goes to `address`
+  out drives: u1;
+  out dout: u8;
+  out irq: u1;
+
+  inst addresses: f8_addresses(HAS_DC1 = 1);
+  inst interrupt: f8_interrupt;
+  reg vector: u16;
+  reg port: u8;
+  wire writes: u1;
+
+  comb {
+    addresses.romc = romc;
+    addresses.ends = ends;
+    addresses.bus = bus;
+    writes = ends == 1 && romc == 0x1A && port[7:2] == 3;
+    interrupt.set_control = writes == 1 && port[1:0] == 2;
+    interrupt.set_timer = writes == 1 && port[1:0] == 3;
+    interrupt.bus = bus;
+    interrupt.external = external;
+    interrupt.first = first;
+    interrupt.taken = ends == 1 && romc == 0x13;
+    irq = interrupt.asks;
+    address = addresses.at;
+    wr = ends == 1 && romc == 5;
+    let from: u16 = cat(vector[15:8], interrupt.from_external, vector[6:0]);
+    drives = (answers == 1 && (addresses.fetches == 1 || addresses.gives == 1)) || (romc == 0x1B && port[7:2] == 3)
+      || (interrupt.asks == 1 && (romc == 0x0F || romc == 0x13));
+    dout = romc == 0x1B ? (port[1:0] == 0 ? vector[15:8] : port[1:0] == 1 ? vector[7:0] : 0)
+      : romc == 0x0F ? from[7:0] : romc == 0x13 ? from[15:8] : addresses.gives == 1 ? addresses.half : din;
+  }
+
+  tick {
+    if ends == 1 {
+      if writes == 1 && port[1:0] == 0 { vector[15:8] = bus; }
+      if writes == 1 && port[1:0] == 1 { vector[7:0] = bus; }
+      port = bus;
+    }
+  }
+}
+
+// The smallest F8 with 64 KiB of memory: a 3850 and a 3853.
+component f8 {
+  in reset: u1;
+  in external: u1;
+  in pins0: u8;
+  in pins1: u8;
+  out bus: u8;
+  out port0: u8;
+  out port1: u8;
+  mem memory: u8[65536];
+  inst cpu: f3850;
+  inst smi: f3853;
+
+  comb {
+    cpu.bus = bus;
+    cpu.irq = smi.irq;
+    cpu.reset = reset;
+    cpu.pins0 = pins0;
+    cpu.pins1 = pins1;
+    port0 = cpu.port0;
+    port1 = cpu.port1;
+    smi.romc = cpu.romc;
+    smi.ends = cpu.ends;
+    smi.bus = bus;
+    smi.din = memory[smi.address];
+    smi.answers = 1;
+    smi.external = external;
+    smi.first = 1;
+    bus = cpu.drives == 1 ? cpu.dout : smi.drives == 1 ? smi.dout : 0xFF;
+  }
+
+  tick {
+    if smi.wr == 1 { memory[smi.address] = bus; }
+  }
+}

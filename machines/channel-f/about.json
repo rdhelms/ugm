@@ -1,0 +1,58 @@
+{
+  "machine": "channel-f",
+  "name": "Fairchild Channel F",
+  "summary": "An American console of 1976, the first with cartridges that hold programs. Its hand controllers move in eight ways, and it has two ball games inside. It needs the console's two ROM files, which you supply once.",
+  "games": [],
+  "parts": {
+    "channel_f": {
+      "name": "Fairchild Channel F",
+      "about": "The console with its two hand controllers, five buttons, three tones and a cartridge.",
+      "members": {
+        "cpu": "3850 processor",
+        "psu1": "First 3851",
+        "psu2": "Second 3851",
+        "smi": "Cartridge's 3853",
+        "picture": "Picture",
+        "program1": "First ROM",
+        "program2": "Second ROM",
+        "cartridge": "Cartridge ROM",
+        "ram": "Cartridge's memory",
+        "bits": "Cartridge's 1,024 bits"
+      }
+    },
+    "channel_f_picture": {
+      "name": "Picture",
+      "about": "Counts the lines and dots, takes the program's dots, and gives the picture its colours.",
+      "members": {
+        "dots": "Dots",
+        "screen": "Picture on the screen"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's F8 processor (f8.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/f8/f8.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Juergen Buchmueller",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's F3853 (f3853.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/f3853.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol, hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Channel F cartridges (bus/chanf/rom.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/chanf/rom.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Fabio Priuli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

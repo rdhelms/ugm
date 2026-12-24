@@ -1,0 +1,52 @@
+{
+  "machine": "channel-f",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "channel_f",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/channel-f-test-card.ts, the made media of the setup \"UGM's test card\"), two programs in the place of the console's ROMs and a cartridge, shows and sounds what its tables give, in 13 parts: every pixel of the picture, with each dot on each background and the lamp of the cartridge's own trials (that the ROM keeps its bytes, and that the cartridge's timer interrupts in time); silence; the eight ways to move each hand controller; the four buttons, with the number of waves of the three tones and how they fade; Reset, held and after; and cartridges with 2 KiB of memory, and with 1,024 bits at each of the two pairs of ports. Assumed, because the circuit diagram does not say it: how fast a tone fades. The colours follow from the diagram's resistors, and no television has been compared. No original console, no ROM of Fairchild's and no published game has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Channel F",
+        "url": "checks/channel-f-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Fairchild's circuit diagram of the FVE100 (drawing 06-9002, 1976 and 1977), as redrawn at channelf.se",
+          "url": "https://channelf.se/veswiki/index.php?title=Schematics"
+        }
+      },
+      "check": "channel-f-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "channel_f",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), channel_f runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that channel_f uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs channel_f).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "channel-f-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
