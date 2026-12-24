@@ -37,8 +37,8 @@ export class Numbers {
   private asking = false; // whether the numbers were asked for, and their answer has not come
   private waiting: ((ok: boolean) => void)[] = [];
 
-  // own: changes a byte of content in the game that the person is making (Causes).
-  constructor(post: (m: ToRunner) => void, changed: () => void, own: (target: string, offset: number, value: number) => boolean) {
+  // own: changes bytes of a content in the game that the person is making (Causes).
+  constructor(post: (m: ToRunner) => void, changed: () => void, own: (target: string, bytes: { offset: number; value: number }[]) => boolean) {
     this.post = post;
     this.changed = changed;
     this.causes = new Causes({

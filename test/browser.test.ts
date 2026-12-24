@@ -1987,6 +1987,86 @@ describe('changing a console game in the browser', () => {
     await context.close();
   });
 
+  test('the words of an NES game are found in codes of its own where the words shown come from, and changed in it, and kept as a mod', async () => {
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await openApp(context, '?machine=nes');
+    // The game writes PRESS START into its RAM after every picture, in codes of its own: A is 10 and a space is 36. Its
+    // cartridge holds the words a second time, which it never reads, and another text.
+    const code = (text: string): string => [...text].map((c) => (c === ' ' ? 36 : c.charCodeAt(0) - 55)).join(', ');
+    const words = ['PRESS START', 'NEW GAME', 'PRESS START'].map((text, i) => `text${i}:\n  .byte 255, ${code(text)}, 255\n`).join('');
+    const rom = nrom(picture().replace('colours:\n', `${words}colours:\n`).replace('nmi:\n', 'nmi:\n  PHA\n  TXA\n  PHA\n  LDX #11\ncopy:\n  LDA text2,X\n  STA $0300,X\n  DEX\n  BNE copy\n  PLA\n  TAX\n  PLA\n'));
+    await page.setInputFiles('input[data-setup-given]', { name: 'words.nes', mimeType: 'application/octet-stream', buffer: Buffer.from(rom) });
+    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
+    const again = async (act: () => Promise<unknown>): Promise<void> => {
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await act();
+      await ready(page);
+    };
+    await again(() => page.click('#setup-start'));
+    const play = async (): Promise<void> => {
+      const from = await tickOf(page);
+      await page.click('#run');
+      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, from + 341 * 262 * 6);
+      await pause(page);
+    };
+    const find = async (text: string): Promise<number> => {
+      await page.$eval('#words-count', (e) => delete e.dataset.count);
+      await page.fill('#words-value', text);
+      await page.press('#words-value', 'Enter');
+      await page.waitForSelector('#words-count[data-count]');
+      return Number(await page.getAttribute('#words-count', 'data-count'));
+    };
+    await play();
+    await page.click('#words-panel > summary');
+    assert.equal(await find('PRESS START'), 3);
+    // Of the two in the cartridge, the first told is the one that the game copies.
+    const at = (text: string, from = 0): number => {
+      const codes = [...text].map((c) => (c === ' ' ? 36 : c.charCodeAt(0) - 55));
+      return rom.findIndex((_, i) => i >= from && codes.every((c, k) => rom[i + k] === c));
+    };
+    const copied = at('PRESS START', at('PRESS START') + 1);
+    assert.match((await page.textContent('#words-places li:first-child .state-meta'))!, new RegExp(`^what the game shows · the cartridge · 0x${copied.toString(16).toUpperCase()} · in codes of the game’s own$`));
+    const row = page.locator('#words-texts li').first();
+    assert.deepEqual(await page.locator('#words-texts input').evaluateAll((all) => all.map((x) => (x as HTMLInputElement).value)), ['PRESS START', 'NEW GAME', 'PRESS START']);
+    // A text that has no room, or a character of no known code, is not taken; a shorter one gets spaces after it.
+    await row.locator('input').fill('PRESS ANY BUTTON');
+    assert.match((await row.locator('.words-said').textContent())!, /room for 11 characters, and that has 16/);
+    assert.ok(await row.locator('button').isDisabled());
+    await row.locator('input').fill('START!');
+    assert.match((await row.locator('.words-said').textContent())!, /“!” is not known yet/);
+    await row.locator('input').fill('HIT START');
+    await row.locator('button').click();
+    await page.waitForSelector(`#patches li[data-patch="${copied}"]`);
+    assert.match((await page.textContent('#patches li'))!, /“HIT START”was “PRESS START”/);
+    await play();
+    assert.equal(await find('HIT START'), 2); // in the cartridge, and where the game writes it
+    // Kept as a mod, it holds the new letters alone, and the game starts with it.
+    await page.fill('#mod-name', 'hit');
+    await page.click('#mod-save');
+    const kept = page.locator('#mods li[data-mod="hit"]');
+    await kept.waitFor();
+    const [saved] = await Promise.all([page.waitForEvent('download'), kept.locator('button:text("Export")').click()]);
+    const mod = parseMod(JSON.parse(readFileSync((await saved.path())!, 'utf8')));
+    assert.deepEqual(Object.keys(mod.base), ['storage:cartridge']);
+    const edited = rom.slice();
+    for (const e of mod.edits) if ('target' in e) edited.set(Buffer.from(e.bytes, 'hex'), e.offset);
+    const wanted = rom.slice();
+    wanted.set([...'HIT START  '].map((c) => (c === ' ' ? 36 : c.charCodeAt(0) - 55)), copied);
+    assert.deepEqual(edited, wanted);
+    await again(() => page.click('#mod-running .link'));
+    await play();
+    assert.equal(await find('HIT START'), 0);
+    await again(() => kept.locator('button:text("Apply")').click());
+    await play();
+    assert.equal(await find('HIT START'), 2);
+    // Put back, the game has its own words again.
+    await page.locator('#edits-discard').click();
+    await page.waitForSelector('#patches-part', { state: 'hidden' });
+    await play();
+    assert.equal(await find('PRESS START'), 3);
+    await context.close();
+  });
+
   test('an NES game is asked why a number changed just then, and is changed so that it comes at another number', async () => {
     const context = await browser.newContext();
     const page = await openApp(context, '?machine=nes');
