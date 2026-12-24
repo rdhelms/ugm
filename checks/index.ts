@@ -178,6 +178,7 @@ import { genesisHomebrew } from './genesis-homebrew.ts';
 import { anticAcid800, atari5200Acid5200, atari8bitAcid800, gtiaAcid800, mos6502Acid800, mos6520Acid800, pokeyAcid800 } from './atari8bit-acid800.ts';
 import { atari8bitTestCard } from './atari8bit-test-card.ts';
 import { c64TestCard } from './c64-test-card.ts';
+import { maxMachineTestCard } from './max-machine-test-card.ts';
 import { c64Lorenz, mos6510Lorenz, mos6526Lorenz } from './c64-lorenz.ts';
 import { c1541Load } from './c1541-load.ts';
 import { mos6522ViaSr } from './mos6522-via-sr.ts';
@@ -238,7 +239,7 @@ export const CHECKS: Check[] = [
   genesisAres, segaCdAres,
   genesisHomebrew,
   mos6502Acid800, anticAcid800, gtiaAcid800, pokeyAcid800, mos6520Acid800, atari8bitAcid800, atari8bitTestCard, atari5200Acid5200,
-  c64TestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz, c1541Load, mos6522Viavarious, mos6522ViaSr,
+  c64TestCard, maxMachineTestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz, c1541Load, mos6522Viavarious, mos6522ViaSr,
   cga86box,
   ega86box,
   vga86box,

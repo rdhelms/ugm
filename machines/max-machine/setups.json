@@ -1,0 +1,70 @@
+{
+  "machine": "max-machine",
+  "made": {
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge that draws colour bars, a checkerboard and eight sprites and plays a tone, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/c64-test-card.ts",
+      "export": "testCardFile"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The MAX Machine with the cartridge whose .crt file you give. It needs no other file. Joysticks go into either port, and your keyboard's keys are the console's.",
+      "roots": [
+        "max_machine"
+      ],
+      "parameters": {
+        "RAM": {
+          "label": "RAM in the cartridge",
+          "choices": [
+            [
+              "2 KiB, which some cartridges have",
+              1
+            ],
+            [
+              "None",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's .crt file",
+          "known_by": [
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "43363420434152545249444745202020"
+                  ]
+                },
+                {
+                  "offset": 22,
+                  "hex": [
+                    "00000100"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own test cartridge draws colour bars, a checkerboard and eight sprites and plays a tone.",
+      "roots": [
+        "max_machine"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

@@ -1,9 +1,9 @@
-// The Commodore 64, PAL: a 6510 (machines/mos6510), a 6569 VIC-II (machines/vic-ii), a 6581 SID (machines/sid), two
+// The Commodore 64, PAL or with NTSC = 1 NTSC: a 6510 (machines/mos6510), a VIC-II (machines/vic-ii), a 6581 SID (machines/sid), two
 // 6526 CIAs (machines/mos6526), 64 KiB of RAM, 1 KiB of 4-bit colour RAM, the KERNAL, BASIC and character ROMs that
 // the person supplies, the keyboard, two joystick ports, and the expansion port with the cartridge that the setup
 // names (c64_cartridge).
 //
-// One tick is one cycle of the system clock phi2: 17 734 475 / 18 Hz. In each cycle the VIC-II reads memory in the
+// One tick is one cycle of the system clock phi2: 17 734 475 / 18 Hz, with NTSC 45 000 000 / 44 Hz. In each cycle the VIC-II reads memory in the
 // first phase, and the processor in the second unless the VIC-II has taken the bus (its `aec2`); the processor's RDY is
 // the VIC-II's BA.
 //
@@ -29,7 +29,8 @@
 //   the VIC-II's light pen input.
 // - CIA 2's port A: bits 3-5 drive the serial bus's ATN, CLK and DATA lines through inverters, and bits 6 and 7 read
 //   the CLK and DATA lines, which the devices on the bus also pull low (`serial_clk`, `serial_data`). Port B (the user port) and the CIAs' FLAG, CNT and SP pins
-//   have nothing attached and read high. Both CIAs' time-of-day inputs count a 50 Hz mains clock, every 19 705 cycles.
+//   have nothing attached and read high. Both CIAs' time-of-day inputs count a 50 Hz mains clock, every 19 705 cycles,
+//   or with NTSC one of 60 Hz, every 17 045.
 // - The 6510's port where the port does not drive it: bits 0-2 and the cassette's sense line (bit 4) read high (no
 //   button held), and the cassette motor's line (bit 5) reads low. Bits 3, 6 and 7, which nothing else drives, keep
 //   the level that the port last drove on them (low from power-on, a choice of this description); the slow loss of
@@ -38,24 +39,35 @@
 //   the first 8 cycles.
 // - Sound: the SID's output, every 20 cycles.
 //
+// The same board describes the Commodore MAX Machine (machines/max-machine), whose memory is always as with an Ultimax
+// cartridge: it has only 2 KiB of RAM, no ROMs and no CIA 2, whose place CIA 1 takes, as it does that of I/O 1 and 2
+// (MAME's vic10.cpp; see machines/max-machine/about.json).
+//
 // Sources: Christian Bauer's "The MOS 6567/6569 video controller (VIC-II) and its application in the Commodore 64"
 // (1996), sections 2 and 4; the Commodore 64 Programmer's Reference Guide (memory management, the keyboard's matrix,
 // the expansion port); the C64's schematic (251469); for the 6510 port's undriven bits, what Wolfgang Lorenz's test
 // suite (version 2.15, test cpuport) reads on a Commodore 64.
 
 // The Commodore 64 alone: nothing on its serial bus.
-component c64(CART: u3 = 0) {
+component c64(CART: u3 = 0, NTSC: u1 = 0) {
   in keys: u64;        // 1: held. Bit 8 * c + r: the key on column c and row r (C64_KEYMAP)
   in restore: u1;      // 1: the RESTORE key is held
   in joy1: u5;         // 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 fire
   in joy2: u5;
   in reset_button: u1;
 
-  inst board: c64_board(CART = CART);
+  const TICKS: u26 = NTSC == 1 ? 45000000 : 17734475;
+  const SECONDS: u10 = NTSC == 1 ? 44 : 18;
+  const HEIGHT: u9 = NTSC == 1 ? 235 : 272;
+  const ACROSS: u5 = NTSC == 1 ? 3 : 15; // a pixel's shape
+  const DOWN: u5 = NTSC == 1 ? 4 : 16;
 
-  host clock main(ticks = 17734475, seconds = 18);
-  host video screen(memory = board.vic.picture, width = 384, height = 272, frame = board.vic.frame, pixel_shape = [15, 16]);
-  host audio sound(samples = 17734475, seconds = 360, strobe = board.sample, channels = [board.sid.audio]);
+  inst board: c64_board(CART = CART, MODEL = zext(NTSC, 2));
+
+  host clock main(ticks = TICKS, seconds = SECONDS);
+  host video screen(memory = board.vic.picture, width = 384, height = HEIGHT, frame = board.vic.frame,
+    pixel_shape = [ACROSS, DOWN]);
+  host audio sound(samples = TICKS, seconds = SECONDS * 20, strobe = board.sample, channels = [board.sid.audio]);
   host media kernal(memory = board.kernal);
   host media basic(memory = board.basic);
   host media chargen(memory = board.chargen);
@@ -176,7 +188,8 @@ const C64_PLACES: u8[64] = [
   0x1E, 0x35, 0x2B, 0x1F, 0x2C, 0xE0, 0x14, 0x29,
 ];
 
-component c64_board(CART: u3 = 0) {
+// MODEL: 0 the C64 with PAL, 1 with NTSC, 2 the MAX Machine, 3 the MAX Machine with a cartridge that has 2 KiB of RAM.
+component c64_board(CART: u3 = 0, MODEL: u2 = 0) {
   in keys: u64;        // 1: held. Bit 8 * c + r: the key on column c and row r (C64_KEYMAP)
   in restore: u1;      // 1: the RESTORE key is held
   in joy1: u5;         // 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 fire
@@ -193,7 +206,7 @@ component c64_board(CART: u3 = 0) {
   out sample: u1;      // 1: the SID's output is a sample in this cycle (every 20 cycles)
 
   inst cpu: mos6510;
-  inst vic: mos6569;
+  inst vic: vic_ii(NTSC = MODEL != 0);
   inst sid: mos6581;
   inst cia1: mos6526;
   inst cia2: mos6526;
@@ -237,7 +250,7 @@ component c64_board(CART: u3 = 0) {
     let exrom: u1 = cart.exrom;
     let game: u1 = cart.game;
     match a[15:12] {
-      0 => { return AREA_RAM; }
+      0 => { return MODEL >= 2 && a >= (MODEL == 3 ? 0x1000 : 0x0800) ? AREA_NONE : AREA_RAM; }
       8 | 9 => {
         if ultimax == 1 || (exrom == 0 && loram == 1 && hiram == 1) {
           return AREA_ROML;
@@ -288,8 +301,8 @@ component c64_board(CART: u3 = 0) {
           4 | 5 | 6 | 7 => { return sid.dout; }
           8 | 9 | 10 | 11 => { return cat(open[7:4], color[a[9:0]]); }
           12 => { return cia1.dout; }
-          13 => { return cia2.dout; }
-          _ => { return cart.io_drive == 1 ? cart.io_dout : open; }
+          13 => { return MODEL >= 2 ? cia1.dout : cia2.dout; }
+          _ => { return MODEL >= 2 ? cia1.dout : cart.io_drive == 1 ? cart.io_dout : open; }
         }
       }
       _ => { return ram[a]; }
@@ -301,6 +314,9 @@ component c64_board(CART: u3 = 0) {
     let bank: u2 = ~pa2[1:0];
     if ultimax == 1 && va[13:12] == 3 {
       return romh;
+    }
+    if MODEL >= 2 {
+      return va < (MODEL == 3 ? 0x1000 : 0x0800) ? ram[va] : 0xFF;
     }
     if va[13:12] == 1 && bank[0] == 0 {
       return chargen[va[11:0]];
@@ -332,7 +348,7 @@ component c64_board(CART: u3 = 0) {
   comb {
     res = power != 8 || reset_button == 1;
     port = (cpu.port_out & cpu.port_dir) | ((8'h17 | (kept & 8'hC8)) & ~cpu.port_dir);
-    ultimax = cart.game == 0 && cart.exrom == 1;
+    ultimax = MODEL >= 2 || (cart.game == 0 && cart.exrom == 1);
     area = area_of(cpu.addr);
     cpu_bus = vic.aec2 == 0;
     io = cpu_bus == 1 && area == AREA_IO && cpu.internal == 0;
@@ -376,7 +392,7 @@ component c64_board(CART: u3 = 0) {
     sid.din = cpu.dout;
 
     cia1.res = res;
-    cia1.access = io == 1 && cpu.addr[11:8] == 12;
+    cia1.access = io == 1 && (MODEL >= 2 ? cpu.addr[11:10] == 3 : cpu.addr[11:8] == 12);
     cia1.rs = cpu.addr[3:0];
     cia1.rw = cpu.rw;
     cia1.din = cpu.dout;
@@ -388,7 +404,7 @@ component c64_board(CART: u3 = 0) {
     cia1.tod = tod_count == 0;
 
     cia2.res = res;
-    cia2.access = io == 1 && cpu.addr[11:8] == 13;
+    cia2.access = MODEL < 2 && io == 1 && cpu.addr[11:8] == 13;
     cia2.rs = cpu.addr[3:0];
     cia2.rw = cpu.rw;
     cia2.din = cpu.dout;
@@ -415,7 +431,7 @@ component c64_board(CART: u3 = 0) {
     if power != 8 {
       power = power + 1;
     }
-    tod_count = tod_count == 19704 ? 15'd0 : tod_count + 1;
+    tod_count = tod_count == (MODEL == 0 ? 19704 : 17044) ? 15'd0 : tod_count + 1;
     sample_count = sample_count == 19 ? 5'd0 : sample_count + 1;
     kept = port;
     if res == 1 || cpu_bus == 0 || cpu.rw == 1 {
@@ -451,6 +467,11 @@ component c64_board(CART: u3 = 0) {
 // - 4: Magic Desk's banks: /EXROM low and ROML the 8 KiB bank that a write of I/O 1 ($DE00-$DEFF) chooses by its bits
 //   6..0 (bank 0 after a reset); a write with bit 7 = 1 sets /EXROM high, which leaves the C64 without the cartridge's
 //   ROM until a reset.
+// - 5: the `cartridge` is a .crt file, as MAME's cbm_crt.cpp describes it (see about.json): 64 bytes,
+//   of which byte $17 names the kind and bytes $18 and $19 the levels of /EXROM and /GAME, and then each chip's bytes
+//   after 16 of its own, with its address in bytes 12 and 13 and its size in 14 and 15. Kind 0 has one chip or two that
+//   stay where they are; 5 (Ocean) banks of 8 KiB, one after another, of which a write of I/O 1 chooses one by its bits
+//   5..0; and 19 is Magic Desk's, as above.
 component c64_cartridge(KIND: u3 = 0) {
   in res: u1;
   in addr: u16;       // the processor's address
@@ -468,16 +489,35 @@ component c64_cartridge(KIND: u3 = 0) {
   out io_drive: u1;   // the cartridge drives the data bus in a read of I/O 1 or I/O 2
   out io_dout: u8;
 
-  mem rom: u8[131072];
+  mem rom: u8[525376];
   reg bank: u8;
+  wire file: u1;      // a .crt file
+  wire banked: u1;    // whose chips are banks
+
+  // The byte that a .crt file's chips have at address a.
+  fn crt(a: u16) -> u8 {
+    if banked == 1 {
+      return rom[cat(1'b0, bank[5:0], 13'd0) + zext(cat(bank[5:0], 4'd0), 20) + zext(a[12:0], 20) + 0x50];
+    }
+    let first: u16 = a - cat(rom[0x4C], rom[0x4D]);
+    let size: u16 = cat(rom[0x4E], rom[0x4F]);
+    if first < size {
+      return rom[zext(first, 20) + 0x50];
+    }
+    let next: u20 = zext(size, 20) + 0x50;
+    let second: u16 = a - cat(rom[next + 12], rom[next + 13]);
+    return second < cat(rom[next + 14], rom[next + 15]) ? rom[next + 16 + zext(second, 20)] : 0xFF;
+  }
 
   comb {
-    exrom = KIND == 0 || KIND == 3 || (KIND == 4 && bank[7] == 1);
-    game = KIND != 2 && KIND != 3;
-    roml = rom[cat(KIND == 4 ? bank[3:0] : 4'd0, addr[12:0])];
-    romh = rom[cat(4'd1, addr[12:0])];
-    romh_vic1 = rom[cat(5'b00011, vic_addr1[11:0])];
-    romh_vic2 = rom[cat(5'b00011, vic_addr2[11:0])];
+    file = KIND == 5;
+    banked = KIND == 5 && (rom[0x17] == 5 || rom[0x17] == 19);
+    exrom = file == 1 ? rom[0x18][0] | (rom[0x17] == 19 && bank[7] == 1) : KIND == 0 || KIND == 3 || (KIND == 4 && bank[7] == 1);
+    game = file == 1 ? rom[0x19][0] : KIND != 2 && KIND != 3;
+    roml = file == 1 ? crt(cat(3'd4, addr[12:0])) : rom[cat(KIND == 4 ? bank[3:0] : 4'd0, addr[12:0])];
+    romh = file == 1 ? crt(addr) : rom[cat(4'd1, addr[12:0])];
+    romh_vic1 = file == 1 ? crt(cat(4'hF, vic_addr1[11:0])) : rom[cat(5'b00011, vic_addr1[11:0])];
+    romh_vic2 = file == 1 ? crt(cat(4'hF, vic_addr2[11:0])) : rom[cat(5'b00011, vic_addr2[11:0])];
     io_drive = 0;
     io_dout = 0;
   }
@@ -487,7 +527,7 @@ component c64_cartridge(KIND: u3 = 0) {
       bank = 0;
       return;
     }
-    if KIND == 4 && io_write == 1 && addr[8] == 0 {
+    if (KIND == 4 || banked == 1) && io_write == 1 && addr[8] == 0 {
       bank = din;
     }
   }

@@ -1,5 +1,6 @@
 {
   "machine": "c64",
+  "yields_to": ["max-machine"],
   "files": {
     "open_roms_kernal": {
       "name": "kernal_generic.rom",
@@ -55,13 +56,32 @@
       "about": "Open ROMs, a free KERNAL, BASIC and character set that you download from their publisher, start the computer, and UGM's own loader cartridge loads the program file (.prg) that you give and types RUN for a BASIC program, or SYS and its address for one that loads elsewhere.",
       "roots": ["c64"],
       "parameters": {
-        "CART": { "label": "Expansion port", "choices": [["UGM's loader cartridge", 4]] }
+        "CART": { "label": "Expansion port", "choices": [["UGM's loader cartridge", 4]] },
+        "NTSC": { "label": "Television", "choices": [["PAL (Europe and Australia)", 0], ["NTSC (North America and Japan)", 1]] }
       },
       "storages": {
         "kernal": { "file": "open_roms_kernal" },
         "basic": { "file": "open_roms_basic" },
         "chargen": { "file": "open_roms_chargen" },
         "cartridge": { "given": "the program's .prg file", "known_by": [{"named": ["*.prg"]}], "into": { "made": "prg_loader", "at": 8192, "length_at": 9, "length_bytes": 2 } }
+      }
+    },
+    {
+      "name": "A cartridge",
+      "about": "A cartridge's .crt file that you give, in the computer's expansion port: one of 8 or 16 KiB, an Ultimax cartridge, or one with banks of the kinds that Ocean's games and Magic Desk have. Open ROMs, a free KERNAL, BASIC and character set that you download from their publisher, take the place of the computer's own ROMs.",
+      "roots": ["c64"],
+      "parameters": {
+        "CART": { "label": "Expansion port", "choices": [["The cartridge", 5]] },
+        "NTSC": { "label": "Television", "choices": [["PAL (Europe and Australia)", 0], ["NTSC (North America and Japan)", 1]] }
+      },
+      "storages": {
+        "kernal": { "file": "open_roms_kernal" },
+        "basic": { "file": "open_roms_basic" },
+        "chargen": { "file": "open_roms_chargen" },
+        "cartridge": { "given": "the cartridge's .crt file", "known_by": [
+          {"at": [{"offset": 0, "hex": ["43363420434152545249444745202020"]}, {"offset": 22, "hex": ["0000", "0005", "0013"]}]},
+          {"at": [{"offset": 0, "hex": ["43363420434152545249444745202020"]}, {"offset": 22, "hex": ["00000100"]}]}
+        ] }
       }
     },
     {
@@ -99,7 +119,8 @@
       "about": "Open ROMs, a free KERNAL, BASIC and character set that you download from their publisher, start the computer at BASIC's READY prompt.",
       "roots": ["c64"],
       "parameters": {
-        "CART": { "label": "Expansion port", "choices": [["Nothing", 0]] }
+        "CART": { "label": "Expansion port", "choices": [["Nothing", 0]] },
+        "NTSC": { "label": "Television", "choices": [["PAL (Europe and Australia)", 0], ["NTSC (North America and Japan)", 1]] }
       },
       "storages": {
         "kernal": { "file": "open_roms_kernal" },
@@ -112,7 +133,8 @@
       "about": "UGM's own test cartridge draws colour bars, a checkerboard and eight sprites and plays a tone, with no ROMs of the computer's own.",
       "roots": ["c64"],
       "parameters": {
-        "CART": { "label": "Expansion port", "choices": [["UGM's test card (Ultimax)", 3]] }
+        "CART": { "label": "Expansion port", "choices": [["UGM's test card (Ultimax)", 3]] },
+        "NTSC": { "label": "Television", "choices": [["PAL (Europe and Australia)", 0], ["NTSC (North America and Japan)", 1]] }
       },
       "storages": {
         "cartridge": { "made": "test_card" }

@@ -27,7 +27,7 @@
     {
       "id": "test-card",
       "subject": "c64",
-      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/c64-test-card.ts, the made medium of the setup \"UGM's test card\"), run from power-on as an Ultimax cartridge with no other ROM: its 20th frame is, pixel for pixel over 384 x 272, the picture that its tables give by the rules of the Commodore 64 Programmer's Reference Guide (sixteen colour bars of a solid character and a checkerboard from the screen and colour memory, eight sprites over the checkerboard, one twice as wide, one twice as tall, one in multicolour, one behind the checkerboard's white), with the display window of Christian Bauer's VIC-II article and the colours of machines/vic-ii's palette; over the 60 frames after it, the SID's output carries voice 1's triangle wave at 439.97 Hz within 1 Hz (frequency number 7492, with the clock 17 734 475 / 18 Hz). Not judged: the tone's level and waveform.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/c64-test-card.ts, the made medium of the setup \"UGM's test card\"), run from power-on as an Ultimax cartridge with no other ROM: its 20th frame is, pixel for pixel over 384 x 272, the picture that its tables give by the rules of the Commodore 64 Programmer's Reference Guide (sixteen colour bars of a solid character and a checkerboard from the screen and colour memory, eight sprites over the checkerboard, one twice as wide, one twice as tall, one in multicolour, one behind the checkerboard's white), with the display window of Christian Bauer's VIC-II article and the colours of machines/vic-ii's palette; over the 60 frames after it, the SID's output carries voice 1's triangle wave at 439.97 Hz within 1 Hz (frequency number 7492, with the clock 17 734 475 / 18 Hz). The same two parts hold with NTSC (root c64 with NTSC = 1), with the 384 x 235 pixels of its picture and a tone of 456.72 Hz (the clock 45 000 000 / 44 Hz), and with PAL from a .crt file that holds the card (CART = 5). Each of the 64 banks of 8 KiB of a .crt file of kind 5 (Ocean) and of one of kind 19 (Magic Desk) comes to $8000 when a program chooses it by a write of $DE00. Not judged: the tone's level and waveform.",
       "evidence": "corpus",
       "source": {
         "name": "UGM's Commodore 64 test card and the picture and tone that its tables give",
@@ -43,8 +43,8 @@
       "check": "c64-test-card",
       "expect": {
         "unit": "part",
-        "total": 2,
-        "passing": 2
+        "total": 8,
+        "passing": 8
       }
     },
     {
