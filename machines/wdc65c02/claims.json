@@ -1,0 +1,51 @@
+{
+  "machine": "wdc65c02",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-singlesteptests",
+      "subject": "wdc65c02",
+      "statement": "On the compiled tier (src/compile.ts), the CMOS 6502 matches every case of SingleStepTests 65x02 that checks/wdc65c02-singlesteptests.ts runs, in the address, data and direction of every bus cycle and in the final registers and RAM: with VARIANT = 2, all 253 opcodes that the corpus has for WDC's (none for 42, WAI and STP); with VARIANT = 1 and VARIANT = 0, the opcodes that this description runs differently on Rockwell's 65C02 (CB and DB) and on the 65SC02 (also those whose second digit is 7 or F). Not compared: the address of the cycle that decimal mode adds to ADC and SBC with an immediate operand, for which the corpus gives one address for all cases of a file.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 65x02",
+        "url": "https://github.com/SingleStepTests/65x02",
+        "revision": "2f6980a2d95757486c7bee24355c360e40e2a224",
+        "licence": "MIT",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "url": "https://github.com/SingleStepTests/65x02/blob/2f6980a2d95757486c7bee24355c360e40e2a224/README.md"
+        }
+      },
+      "check": "wdc65c02-singlesteptests",
+      "expect": {
+        "unit": "opcode of a variant",
+        "total": 289,
+        "passing": 289
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "wdc65c02_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), wdc65c02_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that wdc65c02_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs wdc65c02_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "wdc65c02-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

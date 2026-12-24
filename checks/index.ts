@@ -58,6 +58,7 @@ import { pcEngineAres } from './pc-engine-ares.ts';
 import { v30mzAres } from './v30mz-ares.ts';
 import { neoGeoPocketAres } from './neo-geo-pocket-ares.ts';
 import { tlcs900hAres } from './tlcs900h-ares.ts';
+import { wdc65c02SingleStep } from './wdc65c02-singlesteptests.ts';
 import { wonderswanAres } from './wonderswan-ares.ts';
 import { gbaAresWasm } from './gba-ares.ts';
 import { gbaJsmolka } from './gba-jsmolka.ts';
@@ -203,6 +204,7 @@ export const CHECKS: Check[] = [
   huc6280PsgMame,
   pcEngineAres,
   v30mzAres, wonderswanAres, tlcs900hAres, neoGeoPocketAres,
+  wdc65c02SingleStep,
   m6809Mame, vectrexTestCardCheck,
   mariaMame, atari7800TestCardCheck,
   gbaAresWasm, gbaHomebrew,
