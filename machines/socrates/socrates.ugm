@@ -1,0 +1,271 @@
+// VTech's Socrates of 1988, a console for learning with a wireless keyboard: a Z80 (machines/z80), a chip of VTech's own that makes the
+// picture and the sound, 256 KiB of ROM and 64 KiB of RAM.
+//
+// Derived from MAME's socrates.cpp and socrates_a.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// One tick is a cycle of the 21 477 272 Hz clock divided by 6. A line of the picture is 228 ticks, and a picture has 262 lines.
+//
+// - Memory: 0x0000-0x3FFF the first 16 KiB of the ROM; 0x4000-0x7FFF 16 KiB that port 0x00 chooses: with bit 4 = 0 and bit 5 = 0 of the
+//   ROM, with bit 4 = 1 of the cartridge, by bits 3..0; 0x8000-0xBFFF and 0xC000-0xFFFF each 16 KiB of the RAM, by bits 1..0 and
+//   3..2 of port 0x08. Where nothing answers, a read gives 0xF3. A cartridge smaller than 256 KiB repeats.
+// - Ports, each of which answers at 8 or 16 numbers in a row: 0x00 and 0x08 as above, and their reads give the byte written; 0x10
+//   to 0x14 the sound; 0x20 and 0x21 the picture's first row, of 9 bits; 0x30 a write empties the keyboard's queue; 0x40 the state, and
+//   the speech cartridge's commands; 0x50 and 0x51 the keyboard. Other reads give 0xF3.
+// - Picture: 228 rows of 256 dots, two in a byte, the left one in bits 3..0, and after them 8 more of the last dot's colour. The
+//   RAM has 480 rows of 128 bytes, and after the last comes the first. The numbers 0 to 7 have colours of their own (FIXED);
+//   the colour of number n from 8 on is in the RAM at 0xF000 + 256 n + the row's number, so that each row can have others.
+// - Interrupts: one after the picture's last row, for 44 cycles of the processor.
+// - State (port 0x40): bit 4 is 0 while the beam goes back to the left, bit 5 is 0 below the picture, bit 6 is 1. Bits 3..0 are what
+//   the last command wrote there, and 0 where it asked the speech cartridge for a byte.
+// - Sound: two square waves. In each of 3 579 545 / 128 steps a second, a channel that is on counts down, and at 0 turns its
+//   output around and begins again at its period. Ports 0x10 and 0x11 are the periods, 0x12 and 0x13 have the
+//   loudness (LOUD) in bits 3..0 and a 1 in bit 4 while the channel is on. The first channel is the louder one.
+// - Keyboard: its receiver looks at the keys at each 3000th cycle of the processor and puts a new one into a queue of 8. A key that is
+//   still held comes again after 32 looks, and then at each second one, each time with a 0 after it. After a write to port
+//   0x50 the receiver hands over the next: bits 15..8 at port 0x50; at port 0x51 bit 7 = 1, and bits 3..0.
+//
+// Assumed, since MAME calls them guesses or has no measured value: that the processor does 9 cycles of 20, instead of the waits that the
+// console gives it for its memory, whose times are not known; how long the interrupt is; the receiver's times; the angles
+// of the colours' hues; where in a line the picture begins.
+//
+// Not described: the speech cartridge (the console finds none), the mouse, the touch pad, the sound chip's third channel (port
+// 0x14), whose use is not known, and the consoles for PAL, whose clock is another.
+component socrates {
+  in keys: u51;        // 1 held: five rows of ten keys, from the lowest on, and SHIFT
+  in left_pad: u5;     // right, up, left, down, the red button
+  in right_pad: u5;    // down, left, up, right, the red button
+
+  inst cpu: z80;
+  mem rom: u8[262144];
+  mem cartridge: u8[262144];
+  mem ram: u8[65536];
+  mem picture: u24[60192];
+  mem queue: u13[8];         // the keys that the receiver has seen, and bit 12 = 1 for one that is still held
+
+  reg cartridge_size: u19;   // the cartridge's bytes, which the host sets
+  reg rom_bank: u8;
+  reg ram_banks: u8;
+  reg first_row: u9;
+  reg command: u8;           // the last write to port 0x40
+  reg h: u8;
+  reg v: u9;
+  reg share: u5;             // of 20 ticks, those in which the processor stands still
+  reg interrupt: u6;         // the cycles that the interrupt still lasts
+
+  reg period: u16 = 0xFFFF;  // of the two channels, the second in bits 15..8
+  reg loud: u8 = 0x77;
+  reg on: u2 = 3;
+  reg count1: u8 = 0xFF;
+  reg count2: u8 = 0xFF;
+  reg level1: u1;
+  reg level2: u1;
+  reg prescale: u7;
+
+  reg look: u12;             // the cycles since the receiver last looked
+  reg head: u3;
+  reg waiting: u4;           // the keys in the queue
+  reg asked: u1 = 1;
+  reg answer: u16 = 0xFF8F;
+  reg last_key: u12;
+  reg patience: u5 = 31;     // the looks until a held key comes again
+
+  wire runs: u1;
+  wire step: u1;
+  wire ended: u1;
+  wire sum: u16;
+
+  host clock main(ticks = 3579545);
+  host video screen(memory = picture, width = 264, height = 228, frame = ended, pixel_shape = [8, 7]);
+  host audio sound(samples = 3579545, seconds = 128, strobe = step, channels = [sum]);
+  host media rom(memory = rom);
+  host media cartridge(memory = cartridge, length = cartridge_size, optional = 1);
+  host keyboard typing(input = keys, chars = SOCRATES_KEYMAP);
+  host places keyboard(input = keys, usages = SOCRATES_PLACES);
+  host pad left(input = left_pad, right = 0, up = 1, left = 2, down = 3, buttons = [4], labels = ["Red button"]);
+  host pad right(input = right_pad, down = 0, left = 1, up = 2, right = 3, buttons = [4], labels = ["Red button"]);
+
+  const FIXED: u8[8] = [0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0xF7];
+  // How far each loudness moves the first channel and the second: MAME's measured numbers.
+  const LOUD1: u12[16] = [0, 573, 940, 1240, 1485, 1720, 1889, 2049, 2190, 2274, 2378, 2397, 2350, 2256, 2105, 1983];
+  const LOUD2: u12[16] = [0, 244, 400, 528, 632, 732, 804, 872, 932, 968, 1012, 1020, 1000, 960, 896, 844];
+  // The colours by their numbers, whose bits 3..0 are the hue: MAME's computation from the levels that it measured.
+  const COLORS: u24[256] = [
+    0x656565, 0x9C64C5, 0x5AA186, 0x6580CD, 0x659D23, 0xA35D7C, 0xAE7442, 0x908C00,
+    0x4C8FB5, 0x439B8C, 0x4DA05A, 0x829300, 0x9C840A, 0xAE61A5, 0x8270D3, 0x9D9D9D,
+    0x363636, 0xB63CFF, 0x1EC68E, 0x3E7DFF, 0x3FB800, 0xC52275, 0xD96400, 0x9F9700,
+    0x009DE5, 0x00B497, 0x00BE1C, 0x83A500, 0xB78700, 0xD932C7, 0x8159FF, 0xBCBCBC,
+    0x464646, 0xAF49F2, 0x32BA8B, 0x4A7EFF, 0x4BB100, 0xBC3777, 0xCD6800, 0x9B9400,
+    0x0999D8, 0x00AD94, 0x0BB532, 0x83A000, 0xB08600, 0xCD41BE, 0x8160FF, 0xB2B2B2,
+    0x000000, 0xC717FF, 0x00DE93, 0x1B7BFF, 0x1EC900, 0xDE0071, 0xF35800, 0xA89E00,
+    0x00A6FF, 0x00C49E, 0x00D000, 0x83B000, 0xC88900, 0xF300DD, 0x8149FF, 0xD0D0D0,
+    0x8A8A8A, 0xBB89E1, 0x82C1A8, 0x8AA2E9, 0x8BBC58, 0xC1849F, 0xCC976E, 0xB0AD41,
+    0x76B0D2, 0x6EBAAD, 0x76BF81, 0xA4B341, 0xBCA64A, 0xCC87C3, 0xA394EE, 0xBDBDBD,
+    0x656565, 0xD369FF, 0x54E2AF, 0x6A9FFF, 0x6CD500, 0xE15798, 0xF48917, 0xBEB700,
+    0x34BCFF, 0x18D1B7, 0x35DA53, 0xA4C400, 0xD4A800, 0xF462E3, 0xA380FF, 0xD9D9D9,
+    0x717171, 0xCD73FF, 0x62D8AC, 0x74A0FF, 0x75CE00, 0xD8669A, 0xE98D37, 0xBAB400,
+    0x4AB9F3, 0x38CBB4, 0x4BD262, 0xA4BF00, 0xCDA800, 0xE86DDA, 0xA386FF, 0xD0D0D0,
+    0x464646, 0xE350FF, 0x27F8B3, 0x539EFF, 0x54E500, 0xF82E94, 0xFF7F00, 0xC7BD00,
+    0x00C4FF, 0x00E0BD, 0x00EC2D, 0xA5CE00, 0xE4AA00, 0xFF45F7, 0xA373FF, 0xECECEC,
+    0x7F7F7F, 0xB27ED8, 0x76B79E, 0x7F97E0, 0x7FB34A, 0xB87995, 0xC38D61, 0xA7A330,
+    0x6AA6C9, 0x62B1A3, 0x6AB575, 0x9AA930, 0xB29C3B, 0xC37BBA, 0x9989E6, 0xB3B3B3,
+    0x585858, 0xCB5CFF, 0x46DAA5, 0x5E95FF, 0x5FCD00, 0xD9498E, 0xEC7E00, 0xB5AD00,
+    0x21B3F8, 0x00C8AD, 0x22D245, 0x9ABA00, 0xCC9E00, 0xEB54DB, 0x9975FF, 0xD0D0D0,
+    0x656565, 0xC467FF, 0x56D0A3, 0x6896FF, 0x69C500, 0xD05990, 0xE08224, 0xB1AA00,
+    0x3AAFEA, 0x25C2AA, 0x3BCA54, 0x9AB600, 0xC49E00, 0xE060D2, 0x997BFF, 0xC8C8C8,
+    0x363636, 0xDA41FF, 0x12F1AA, 0x4493FF, 0x46DD00, 0xED0B85, 0xFF7400, 0xBDB400,
+    0x00BBFF, 0x00D7B4, 0x00E317, 0x9AC500, 0xDBA000, 0xFF35EF, 0x9967FF, 0xE4E4E4,
+    0xA2A2A2, 0xD0A1F4, 0x9AD5BE, 0xA2B8FB, 0xA2D174, 0xD69CB5, 0xE0AE88, 0xC6C261,
+    0x8FC5E5, 0x88CFC2, 0x8FD399, 0xBAC861, 0xD0BC69, 0xDF9ED7, 0xB9AAFF, 0xD0D0D0,
+    0x7F7F7F, 0xE783FF, 0x71F5C4, 0x85B5FF, 0x86E900, 0xF473AE, 0xFFA142, 0xD2CC00,
+    0x57D1FF, 0x43E5CC, 0x58ED71, 0xBAD800, 0xE8BE00, 0xFF7DF6, 0xB999FF, 0xECECEC,
+    0x8A8A8A, 0xE08CFF, 0x7EEBC2, 0x8DB6FF, 0x8EE228, 0xEC81B1, 0xFBA559, 0xCFC900,
+    0x69CDFF, 0x5ADFC9, 0x69E67D, 0xBAD300, 0xE1BD00, 0xFB87ED, 0xB99EFF, 0xE4E4E4,
+    0x656565, 0xF66EFF, 0x4DFFC8, 0x70B4FF, 0x71F800, 0xFF52AB, 0xFF9800, 0xDBD200,
+    0x24D9FF, 0x00F3D2, 0x25FE51, 0xBAE200, 0xF7BF00, 0xFF64FF, 0xB98DFF, 0xFFFFFF,
+  ];
+
+  // The key that is held, as the receiver tells it; 0 for none.
+  fn key() -> u12 {
+    let pads: u10 = cat(right_pad[4], left_pad[4], right_pad[3:0], left_pad[3:0]);
+    if pads != 0 { return zext(pads, 12); }
+    var found: u12 = keys[50] == 1 ? 0x500 : 0;
+    for row: u3 in 0..5 {
+      for n: u4 in 0..10 {
+        if (keys >> (zext(row, 6) * 10 + zext(n, 6)))[0] == 1 { found = cat(3'd2, keys[50], 1'd0, row, n); }
+      }
+    }
+    return found;
+  }
+
+  proc put(k: u13) {
+    if waiting < 8 { queue[head + waiting[2:0]] = k; waiting = waiting + 1; }
+  }
+
+  // The receiver looks at the keys, and hands the first of the queue over if it was asked to.
+  proc receive() {
+    let k: u12 = key();
+    if k != last_key || k == 0 {
+      if k != 0 { put(cat(1'd0, k)); }
+      patience = 31;
+      last_key = k;
+    } else if patience != 0 { patience = patience - 1; }
+    else { put(cat(1'd1, k)); patience = 1; }
+    if asked == 1 && waiting != 0 {
+      let first: u13 = queue[head];
+      asked = 0;
+      answer = cat(first[11:4], 4'd8, first[3:0]);
+      if first[12] == 1 { queue[head] = 0; }
+      else { head = head + 1; waiting = waiting - 1; }
+    }
+  }
+
+  // Two dots: byte `n` of the row, of which 128 to 131 repeat the last dot.
+  proc draw(n: u8, y: u8) {
+    let row: u10 = zext(first_row, 10) + zext(y, 10);
+    let line: u9 = (row >= 480 ? row - 480 : row)[8:0];
+    let byte: u8 = ram[cat(line, n[7] == 1 ? 7'd127 : n[6:0])];
+    let at: u16 = zext(y, 16) * 264 + zext(n, 16) * 2;
+    picture[at] = COLORS[color(n[7] == 1 ? byte[7:4] : byte[3:0], row[7:0])];
+    picture[at + 1] = COLORS[color(byte[7:4], row[7:0])];
+  }
+  fn color(n: u4, row: u8) -> u8 { return n[3] == 1 ? ram[cat(4'hF, n, row)] : FIXED[n[2:0]]; }
+
+  fn banked(at: u14) -> u8 {
+    if rom_bank[4] == 1 {
+      return cartridge_size == 0 ? 0xF3 : cartridge[cat(rom_bank[3:0], at) & (cartridge_size - 1)[17:0]];
+    }
+    return rom_bank[5] == 1 ? 0xF3 : rom[cat(rom_bank[3:0], at)];
+  }
+  fn state() -> u8 {
+    return cat(2'b01, v < 228, h < 176, command[6:4] == 6 ? 4'd0 : command[3:0]);
+  }
+  fn port(a: u8) -> u8 {
+    match a[7:3] {
+      0 => { return rom_bank; }
+      1 => { return ram_banks; }
+      8 => { return state(); }
+      9 => { return state(); }
+      10 => { return a[0] == 1 ? answer[7:0] : answer[15:8]; }
+      11 => { return a[0] == 1 ? answer[7:0] : answer[15:8]; }
+      _ => { return 0xF3; }
+    }
+  }
+  proc write_port(a: u8, value: u8) {
+    match a[7:4] {
+      0 => { if a[3] == 0 { rom_bank = value; } else { ram_banks = value; } }
+      1 => {
+        match a[2:0] {
+          0 => { period[7:0] = value; }
+          1 => { period[15:8] = value; }
+          2 => { loud[3:0] = value[3:0]; on[0] = value[4]; }
+          3 => { loud[7:4] = value[3:0]; on[1] = value[4]; }
+          _ => {}
+        }
+      }
+      2 => { if a[0] == 0 { first_row[7:0] = value; } else { first_row[8] = value[0]; } }
+      3 => { head = 0; waiting = 0; }
+      4 => { command = value; }
+      5 => { asked = 1; answer = 1; }
+      6 => { command[7:4] = 0; }
+      _ => {}
+    }
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    runs = share >= 11;
+    step = prescale == 127;
+    ended = h == 0 && v == 228;
+    sum = zext(level1 == 1 ? LOUD1[loud[3:0]] : 0, 16) * 8 + zext(level2 == 1 ? LOUD2[loud[7:4]] : 0, 16) * 8;
+
+    cpu.int = interrupt != 0;
+    cpu.nmi = 0;
+    cpu.clock_enable = runs;
+    cpu.reset = 0;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 0xFF : port(a[7:0]))
+      : a[15] == 1 ? ram[cat(a[14] == 1 ? ram_banks[3:2] : ram_banks[1:0], a[13:0])]
+      : a[14] == 1 ? banked(a[13:0]) : rom[cat(4'd0, a[13:0])];
+  }
+
+  tick {
+    share = share >= 11 ? share - 11 : share + 9;
+    if h == 227 { h = 0; v = v == 261 ? 0 : v + 1; } else { h = h + 1; }
+    let quarters: u10 = zext(h, 10) * 3;   // the beam's place, in quarters of a byte
+    if quarters[1:0] != 3 && quarters < 528 && v < 228 { draw(quarters[9:2], v[7:0]); }
+
+    prescale = prescale + 1;
+    if step == 1 {
+      if on[0] == 0 { count1 = 0; level1 = 0; }
+      else if count1 == 0 { count1 = period[7:0]; level1 = ~level1; }
+      else { count1 = count1 - 1; }
+      if on[1] == 0 { count2 = 0; level2 = 0; }
+      else if count2 == 0 { count2 = period[15:8]; level2 = ~level2; }
+      else { count2 = count2 - 1; }
+    }
+
+    if ended == 1 { interrupt = 44; }
+    if runs == 1 {
+      if interrupt != 0 && ended == 0 { interrupt = interrupt - 1; }
+      if look == 2999 { look = 0; receive(); } else { look = look + 1; }
+      let a: u16 = cpu.addr;
+      if cpu.wr == 1 && cpu.iorq == 1 { write_port(a[7:0], cpu.data); }
+      else if cpu.wr == 1 && cpu.mreq == 1 && a[15] == 1 { ram[cat(a[14] == 1 ? ram_banks[3:2] : ram_banks[1:0], a[13:0])] = cpu.data; }
+    }
+  }
+}
+
+// The character of each key, row by row from the lowest one and from the right end of each on. Row 0 begins with two places without a key;
+// row 1 ends with K; row 2 has the key of point and hyphen after A; row 4 has plus, no key, ENTER, MENU, ANSWER, HELP, ERASE, and
+// the signs for division, multiplication and minus. The last is SHIFT.
+const SOCRATES_KEYMAP: u8[51] = [
+  0, 0, " zyxwvut", "jsrqponmlk", "a.ihgfedcb", "1098765432", "+", 0, 13, 0, 0, 0, 8, "/*-", 0,
+];
+// The place of each key on a PC keyboard, as USB HID usages: the Socrates' keys where a PC keyboard has keys of the same name or use
+// (plus at the key of =, multiplication at the keypad's, MENU at Home, ANSWER at Page Up, HELP at Page Down).
+const SOCRATES_PLACES: u8[51] = [
+  0, 0, 0x2C, 0x1D, 0x1C, 0x1B, 0x1A, 0x19, 0x18, 0x17,
+  0x0D, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, 0x10, 0x0F, 0x0E,
+  0x04, 0x37, 0x0C, 0x0B, 0x0A, 0x09, 0x08, 0x07, 0x06, 0x05,
+  0x1E, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21, 0x20, 0x1F,
+  0x2E, 0, 0x28, 0x4A, 0x4B, 0x4E, 0x2A, 0x38, 0x55, 0x2D, 0xE1,
+];

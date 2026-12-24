@@ -272,6 +272,7 @@ export const LISTS: Record<string, { list: string; storage: string; root: (featu
   },
   // BASIC's cartridge has a second one with it.
   'rx-78': { list: 'rx78_cart', storage: 'cartridge', root: () => 'rx_78' },
+  socrates: { list: 'socrates', storage: 'cartridge', root: () => 'socrates' },
   'super-vision-8000': { list: 'sv8000', storage: 'cartridge', root: () => 'super_vision_8000' },
 };
 
