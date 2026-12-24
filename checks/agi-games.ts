@@ -52,7 +52,7 @@ const word = (n: number) => [lo(n), hi(n)];
 const chars = (s: string) => [...s].map((c) => c.charCodeAt(0));
 
 // The word that scrambles texts: in AGIDATA.OVL, it follows this table.
-const BEFORE_WORD = [4, 4, 0, 0, 0, 4, 1, 1, 1, 0, 4, 3, 0, 0, 0, 2, 1, 1, 1, 0];
+export const BEFORE_WORD = [4, 4, 0, 0, 0, 4, 1, 1, 1, 0, 4, 3, 0, 0, 0, 2, 1, 1, 1, 0];
 export function scrambler(files: Files): { at: number; word: number[] } {
   const data = files.get('AGIDATA.OVL')!;
   const at = data.findIndex((_, i) => BEFORE_WORD.every((v, k) => data[i + k] === v)) + BEFORE_WORD.length;

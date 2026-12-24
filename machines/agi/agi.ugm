@@ -1330,8 +1330,8 @@ component agi(VOICES: u1 = 1) {
       0x22 => { for k: u9 in 0..256 { o_fl[k[7:0]] = o_fl[k[7:0]] & ~(ANIMATED | ONSCREEN); } stale = 1; after(LOGIC); render(); }
       0x23 => { draw_object(a0); }
       0x24 => { erase_object(a0); }
-      0x25 => { o_x[a0] = a1; o_px[a0] = a1; o_y[a0] = a2; o_py[a0] = a2; }
-      0x26 => { o_x[a0] = v1; o_px[a0] = v1; o_y[a0] = v2; o_py[a0] = v2; }
+      0x25 => { position(a0, a1, a2); }
+      0x26 => { position(a0, v1, v2); }
       0x27 => { vars[a1] = o_x[a0]; vars[a2] = o_y[a0]; }
       0x28 => { reposition(a0, v1, v2); }
       0x29 => { set_view(a0, a1); }
@@ -1827,6 +1827,7 @@ component agi(VOICES: u1 = 1) {
     if n == 0 {
       program = 0;
       vars[6] = 0;
+      k_dir = 0;
     }
   }
 
@@ -2719,6 +2720,16 @@ component agi(VOICES: u1 = 1) {
         }
       }
     }
+  }
+
+  // position: an object that is on the screen leaves what it showed there, which nothing draws over until later.
+  proc position(n: u8, x: u8, y: u8) {
+    o_x[n] = x;
+    o_px[n] = x;
+    o_bx[n] = x;
+    o_y[n] = y;
+    o_py[n] = y;
+    o_by[n] = y;
   }
 
   // Copies the picture's columns x0 to x1 and rows y0 to y1 of `cur` to the screen.

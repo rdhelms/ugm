@@ -113,6 +113,15 @@ describe('the machine for a file', () => {
     assert.deepEqual(commandsOf(files), ['GAME.EXE', 'SETUP.EXE']);
   });
 
+  test('the folder of an AGI game, of version 2 or 3, is AGI\'s before it is a DOS program\'s', () => {
+    const program = { name: 'GAME/AGI.EXE', bytes: Uint8Array.from(ascii('MZ')) };
+    const volume = (name: string) => ({ name: `GAME/${name}`, bytes: filled(64, { 0: [0x12, 0x34, 0] }) });
+    for (const files of [[program, volume('VOL.0'), volume('VOL.1')], [program, volume('KQ4VOL.0')]]) {
+      const [way] = found(...files);
+      assert.deepEqual([way.machine, way.folder], ['agi', true]);
+    }
+  });
+
   test('every machine that takes a file of a game says how its files are known', () => {
     for (const m of all()) for (const s of m.setups?.setups ?? []) {
       if (gameStorages(s).length === 0 && !Object.values(s.storages).some((x) => x.folder)) continue;

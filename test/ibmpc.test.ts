@@ -17,7 +17,7 @@ import { servedBytes, servedMedium, setupsOf } from '../web/build.ts';
 import { join } from 'node:path';
 import { FREEDOS, FREEDOS_SHA256, GLABIOS, GLABIOS_SHA256, HARD_DISK_SECONDS, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_DELAYS, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, withWait, SQ3, SQ3_KEYS, SQ3_ROOM_1, SQ3_SECONDS, KEEP_CREATED, KEEP_WRITTEN, keepFolder, keepHardDiskFolder, keepProgram, TONE_FILL, TONE_SECONDS, toneFolder, toneProgram, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, cgaColour, cgaFolder, cgaPixel, mode10Colour, mode10Folder, adlibFolder, sbFolder, CARD_SECONDS, FOUND, SB_IRQ_COUNT, HEARD, KQ4_FIRST_TIME, KQ4_MUSIC, SQ3_MUSIC, mouseFolder, mouseLogProgram, MOUSE_RESET, MOUSE_SECONDS, MOUSE_STATE, MOUSELOG_SEGMENT, MOUSELOG_TABLE, SQ3_MOUSE_KEYS, SQ3_MOUSE_SECONDS, KQ4_MOUSE_SECONDS } from './ibmpc.ts';
 import { egaBios, svgaBios, vgaBios } from '../checks/egabios.ts';
-import { Asm } from '../checks/asm86.ts';
+import { Asm, mem } from '../checks/asm86.ts';
 import { compiled } from '../src/compile.ts';
 import { nodeEnv } from './corpus.ts';
 import { machineDesign, root } from './load.ts';
@@ -108,6 +108,30 @@ test('UGM\'s EGA BIOS and VGA BIOSes are option ROMs: their signature, their len
   for (const rom of [egaBios(), vgaBios(), svgaBios()]) {
     assert.deepEqual([rom[0], rom[1], rom[2] * 512], [0x55, 0xAA, rom.length]);
     assert.equal(rom.reduce((s, b) => (s + b) & 0xFF, 0), 0);
+  }
+});
+
+test('INT 10h, AX 1003h, of UGM\'s EGA and VGA BIOS chooses blinking or 16 backgrounds, and changes nothing else of the mode', () => {
+  for (const [machine, rom, modeControl] of [['ibm_pc_xt_ega', egaBios(), 0x01], ['ibm_pc_xt_vga', vgaBios(), 0x01]] as const) {
+    // A ROM in place of a BIOS: it starts the video BIOS, sets mode 0Dh (320 x 200 in 16 colours), asks for blinking or
+    // for no blinking, and waits.
+    const after = (blink: number): number => {
+      const a = new Asm(0xE000);
+      a.jmp('start').label('old').iret().label('start');
+      a.xor('ax', 'ax').mov('ss', 'ax').mov('ds', 'ax').mov('sp', 0x7C00);
+      a.mov('bx', 0xE003).mov(mem('', 0x40), 'bx').mov(mem('', 0x42), 'cs'); // the INT 10h of the ROM BIOS: 'old'
+      a.db(0x9A, 0x03, 0x00, 0x00, 0xC0); // call C000:0003
+      a.mov('ax', 0x000D).int(0x10).mov('ax', 0x1003).mov('bx', blink).int(0x10).label('wait').jmp('wait');
+      const bios = new Uint8Array(8192);
+      bios.set(a.build());
+      bios.set([0xEA, 0x00, 0xE0, 0x00, 0xF0], 0x1FF0); // at FFFF:0000, jump to F000:E000
+      const s = new Session(machineDesign(machine, 'ibmpc'), compiled);
+      s.load('bios', bios);
+      s.load('video_bios', rom);
+      s.run(4772727);
+      return Number(s.machine.memValue(s.machine.memSlot('card.attr'), 16));
+    };
+    assert.deepEqual([after(0), after(1)], [modeControl, modeControl | 8], machine);
   }
 });
 

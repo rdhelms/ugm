@@ -271,6 +271,7 @@ function scene(seed: number): { game: Game; keys: Record<number, string> } {
     () => [0x5A, r(80), 30 + r(60), 80 + r(80), 90 + r(70)], () => [0x5B],       // block, unblock
     () => [0x7A, 1 + r(LOOPS.length), 0, r(3), r(120), 40 + r(110), r(4) ? 4 + r(12) : 0, r(6)], // add.to.pic
     () => [0x84], () => [0x84], () => [0x83], () => [0x03, 6, r(9)],             // player.control, program.control, ego's direction
+    (o) => [0x25, o, x(), y()], (o) => [...v(0, x()), ...v(1, y()), 0x26, o, 210, 211], // position, position.v
     (o) => [0x93, o, x(), y()], (o) => [...v(0, x()), ...v(1, y()), 0x94, o, 210, 211], // reposition.to, reposition.to.v
     () => { if (r(4)) return []; animated.fill(false); on.fill(false); return [0x22, 0x1A]; }, // unanimate.all, show.pic
   ];
