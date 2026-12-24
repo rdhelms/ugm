@@ -39,7 +39,7 @@ test('the host learns everything it needs from info', () => {
     save: [{ name: 'counter', bytes: 2 }],
     keyboard: [],
     places: [],
-    pads: [{ name: 'player', input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Tone' }] }],
+    pads: [{ name: 'player', input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Tone' }], sticks: [] }],
     pointers: [],
     time: [],
   });
