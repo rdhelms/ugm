@@ -36,6 +36,7 @@ import { wasm } from '../src/wasm.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import type { Design } from '../src/ir.ts';
 import type { Executor } from '../src/executor.ts';
+import { secondsOf } from './calendar.ts';
 import { unzip } from './formats.ts';
 import { assembleZ80 } from './z80asm.ts';
 import { DONE, frameInterruptParts, frameInterrupts, interruptRoutines, interruptVars, ROUTINES, runWiring, sum16, type Expected, type Vdp } from './wiring.ts';
@@ -73,7 +74,7 @@ const KEYS = (1n << 1n) | (1n << 64n) | (1n << 71n); // "1" (row 0), SPACE and t
 // Primary slot register values: page 0, 2 and 3 slot 3, page 1 slot 1, and page 2 (or page 0) slot n.
 const SLOTS = (page2: number, page0 = 3): number => 0xc0 | (page2 << 4) | 0x04 | page0;
 
-const NOW = BigInt(Date.parse('2026-12-24T18:30:00Z') / 1000);
+const NOW = BigInt(secondsOf('2026-12-24T18:30:00'));
 
 // The value of the secondary slot register that shows secondary slot n in every page.
 const EVERY = (n: number): number => n * 0x55;

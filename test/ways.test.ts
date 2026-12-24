@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { basename } from 'node:path';
 import { machines } from '../web/build.ts';
 import { asOneGame, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type Machine, type OpenedFile } from '../web/ways.ts';
-import { chooseRoot, zipFolder, type Setups } from '../web/setup.ts';
+import { chooseRoot, rootWith, setupOfRoot, zipFolder, type Setups } from '../web/setup.ts';
 import { unzip, zip } from '../web/zip.ts';
 import { sha256 } from '../src/index.ts';
 import { cartridge, GAMES, type Console } from '../checks/homebrew.ts';
@@ -34,6 +34,12 @@ const filled = (bytes: number, at: Record<number, number[]> = {}): Uint8Array =>
   return out;
 };
 const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
+
+test('each setup of each machine is the one that its roots open once a person has chosen it', () => {
+  for (const { setups } of all()) {
+    if (setups) for (const setup of setups.setups) for (const root of setup.roots) assert.equal(setupOfRoot(setups, rootWith(setup, root), setup.name), setup, `${setups.machine}: ${setup.name}`);
+  }
+});
 
 describe('the machine for a file', () => {
   for (const on of Object.keys(GAMES) as Console[]) {

@@ -471,13 +471,17 @@ export function lighterChoice(setup: Setup, root: string): { name: string; words
   return null;
 }
 
-// The setup that opens `root`, of those that list its component and offer, for each of the setup's parameters that
-// `root` gives a value, that value among the parameter's choices: the one named `chosen` when it is one of them, else
-// the first.
+// The setup that opens `root`, of those that list its component, without values for its parameters or with values that
+// `root` gives them too, and that offer, for each of the setup's parameters that `root` gives a value, that value among
+// the parameter's choices: the one named `chosen` when it is one of them, else the first.
 export function setupOfRoot(setups: Setups, root: string, chosen: string | null = null): Setup | null {
   const { name, params } = parseRoot(root);
   const offers = (x: Setup) => params.every(([k, v]) => !(k in x.parameters) || x.parameters[k].choices.some((c) => BigInt(c[1]) === v));
-  const fits = setups.setups.filter((x) => x.roots.includes(name) && offers(x));
+  const lists = (r: string) => {
+    const listed = parseRoot(r);
+    return listed.name === name && listed.params.every(([k, v]) => params.some(([l, w]) => l === k && w === v));
+  };
+  const fits = setups.setups.filter((x) => x.roots.some(lists) && offers(x));
   return fits.find((x) => x.name === chosen) ?? fits[0] ?? null;
 }
 
