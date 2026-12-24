@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sha256 } from '../src/index.ts';
 import { nodeEnv } from './corpus.ts';
@@ -21,11 +21,11 @@ export type Processor = {
 
 const stated = (text: string): boolean => new RegExp(`^(?:#|//) license:${GATE_LICENCE}\\s*$`, 'm').test(text.split('\n').slice(0, 5).join('\n'));
 
-// The program, built into .cache once; null when the host has no C++ compiler.
+// The program, built into .cache once for each driver and `make`; null when the host has no C++ compiler.
 export async function processorOracle(p: Processor): Promise<string | null> {
   if (spawnSync('c++', ['--version']).status !== 0) return null;
   const driver = join(root, 'test', `${p.name}-oracle.cpp`);
-  const dir = join(root, '.cache', `mame-${p.name}`, MAME_REVISION);
+  const dir = join(root, '.cache', `mame-${p.name}`, MAME_REVISION, sha256(new TextEncoder().encode(`${readFileSync(driver, 'utf8')}${p.make}`)).slice(0, 16));
   const exe = join(dir, 'oracle');
   if (existsSync(exe)) return exe;
   for (const [path, hash] of p.files) {

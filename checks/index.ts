@@ -58,6 +58,7 @@ import { ym2151YmfmWasm } from './ym2151-ymfm.ts';
 import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
 import { ym2203Ymfm } from './ym2203-ymfm.ts';
 import { ym2610Ymfm } from './ym2610-ymfm.ts';
+import { y8950Ymfm } from './y8950-ymfm.ts';
 import { lspc2Mame } from './lspc2-mame.ts';
 import { atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests } from './atari-st-hatari.ts';
 import { neoGeoAres } from './neo-geo-ares.ts';
@@ -136,8 +137,12 @@ import { iremM52Mame } from './irem-m52-mame.ts';
 import { iremM62Mame } from './irem-m62-mame.ts';
 import { williamsMame } from './williams-6809-mame.ts';
 import { ladyBugMame } from './lady-bug-mame.ts';
+import { mcr3Mame } from './mcr3-mame.ts';
 import { mcrMame } from './mcr-mame.ts';
 import { setaMame } from './seta-mame.ts';
+import { cave68000Mame } from './cave-68000-mame.ts';
+import { namcoSystem1Mame } from './namco-system1-mame.ts';
+import { snkZ80Mame } from './snk-z80-mame.ts';
 import { snk68Mame } from './snk68-mame.ts';
 import { tecmoBoardMame } from './tecmo-board-mame.ts';
 import { toaplan1Mame } from './toaplan1-mame.ts';
@@ -278,8 +283,12 @@ export const CHECKS: Check[] = [
   capcom1984Mame,
   capcom8bitMame,
   ladyBugMame,
+  mcr3Mame,
   mcrMame,
   setaMame,
+  cave68000Mame,
+  namcoSystem1Mame,
+  snkZ80Mame,
   snk68Mame,
   tecmoBoardMame,
   toaplan1Mame,
@@ -306,7 +315,7 @@ export const CHECKS: Check[] = [
   atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests,
   neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck, neoGeoCdMame, neoGeoCdStartRomCalls,
   ym2203Ymfm, sharedComponentCheck('ym2203-ay38910-of-ym2149', 'ym2203', 'ym2149', 'ay38910'),
-  ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
+  y8950Ymfm, ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
   sdspSnesSpcWasm,
   snesSoundSnesSpcWasm,
   snesAresWasm,

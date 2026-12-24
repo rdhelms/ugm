@@ -1,5 +1,5 @@
 // The Motorola MC6803: the MC6801's processor (machines/m6800, MC6801 = 1) with 128 bytes of RAM, a timer and two ports in one
-// chip, and a bus to a ROM outside. One tick with `clock_enable` = 1 is one cycle of E.
+// chip, and a bus to a ROM outside. HD6301 = 1 gives Hitachi's HD6301 and HD63701, which have their own processor. One tick with `clock_enable` = 1 is one cycle of E.
 //
 // - Addresses 0000-001F are its registers and 0080-00FF its RAM, where `outside` is 0; every other address is on the bus.
 // - 0000 and 0001: which pins of port 1 (8) and port 2 (5) are outputs (1). They read FF. 0002 and 0003: the ports; a read
@@ -10,10 +10,12 @@
 //   value of 000B (high) and 000C, bit 6 of 0008 becomes 1, and the pin 1 of port 2, if it is an output, becomes bit 0 of 0008. When it
 //   comes to FFFF, bit 5 becomes 1. Bits 3 and 2 let bits 6 and 5 interrupt. A read of 0008 and then a write to 000B or 000C
 //   clears bit 6, or a read of 0009 bit 5.
+// - 0014 keeps the two high bits written to it; bit 6, which turns the RAM on, is 1 after a reset, but the RAM is always on here.
 //
 // Derived from MAME's m6801.cpp (BSD-3-Clause; see about.json derivedFrom). Not described: the serial port (0010-0013), the timer's
-// input capture (bits 7, 4 and 1 of 0008, 000D and 000E), and the RAM's standby supply (0014), all of which read FF or 0.
-component m6803 {
+// input capture (bits 7, 4 and 1 of 0008, 000D and 000E), and the ports 3 and 4 and the ROM of a chip that has them (its board gives the ROM,
+// at the addresses where the chip has it): all of these read FF or 0.
+component m6803(HD6301: u1 = 0) {
   in clock_enable: u1;
   in din: u8;
   in p1_in: u8;
@@ -28,7 +30,7 @@ component m6803 {
   out p1: u8;
   out p2: u5;
 
-  inst cpu: m6800(MC6801 = 1);
+  inst cpu: m6800(MC6801 = 1, HD6301 = HD6301);
   mem ram: u8[128];
 
   reg p1_data: u8;
@@ -44,6 +46,7 @@ component m6803 {
   reg passed: u1;
   reg matched_seen: u1;    // 0008 has been read since
   reg passed_seen: u1;
+  reg ram_control: u2 = 1;
 
   wire own: u1;            // the cycle is one of the registers'
 
@@ -57,6 +60,7 @@ component m6803 {
       11 => { return compare[15:8]; }
       12 => { return compare[7:0]; }
       13 | 14 => { return 0; }
+      20 => { return cat(ram_control, 6'h3F); }
       _ => { return 0xFF; }
     }
   }
@@ -120,6 +124,7 @@ component m6803 {
                 matched = 0;
               }
             }
+            20 => { ram_control = d[7:6]; }
             _ => { }
           }
         }
@@ -144,6 +149,7 @@ component m6803 {
         control = 0;
         matched = 0;
         passed = 0;
+        ram_control = ram_control | 1;
       }
     }
   }

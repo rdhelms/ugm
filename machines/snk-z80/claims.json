@@ -1,0 +1,52 @@
+{
+  "machine": "snk-z80",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-snk-z80",
+      "subject": "snk_z80",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 47 runs of checks/snk-z80-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, after the last frame 1984 bytes of the memory that the game's two processors share and the first 2000 of the sound processor's, and, in the runs of the sound, every sample from the third on. 15, one for each kind of board, draw 110 frames of random tiles, sprites, characters and colours, scrolled, upright and turned around, which both processors write. 20 have the two processors write and read the memories that they share, raise each other's NMI, read the inputs and the DIP switches, whose sticks and balls that turn stay at rest, and, on the boards of Ikari Warriors, Bermuda Triangle and Psycho Soldier, the flags of the sprites that are near a place; the first gives orders to the sound processor, which keeps them and counts its interrupts. In 12 the sound processor plays random tones on the AY-3-8910s, random music on the FM chips and random samples on the Y8950, and random waves on SNK's wave generator, of which the first 1100 samples are not compared; the envelopes of the AY-3-8910s are not used. The programs write what the picture shows only in the vertical blank. The levels compared are the chips', each at MAME's volume for it. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/snk/snk.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/snk/snk.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's snk.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/snk/snk.cpp"
+        }
+      },
+      "check": "snk-z80-mame",
+      "expect": {
+        "unit": "run",
+        "total": 47,
+        "passing": 47
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "snk_z80",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), snk_z80 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that snk_z80 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs snk_z80). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "snk-z80-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

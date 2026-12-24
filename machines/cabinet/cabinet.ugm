@@ -36,7 +36,7 @@ component cabinet {
   }
 }
 
-// The controls of a cabinet that are no switches: dials, trackballs, steering wheels, sticks and pedals that a board reads as numbers. Each
+// The controls of a cabinet that are no switches: dials, trackballs, steering wheels, sticks and pedals that a board reads as numbers, and levers that stay where they are put. Each
 // is an axis, or two, whose count of 8 bits rises and falls as a person turns it; `values` has axis k's in its byte k. A person turns one with the
 // controls of a pad, by a fixed step each time that `step` is 1, or with a mouse, whose motion so far is `motion_x` and `motion_y`.
 //
@@ -46,7 +46,7 @@ component cabinet {
 //   4, 5      how far it goes back to its rest at each step while neither is held, after one turned it (0: it stays)
 //   6, 7      how far a count of the mouse turns it, in two's complement
 //   8         bit 0: the mouse's motion down counts, else to the right; bit 1: it has ends, else it goes round;
-//             bit 2: it goes round from one of its ends to the other
+//             bit 2: it goes round from one of its ends to the other; bit 3: a control turns it at the step at which it begins to be held, and not again
 //   9, 10     its ends    11 its rest, where it is at power-on
 // In `wiring` a byte 60 to 7F (E0 to FF inverted) is for a bit of these: 60 + 8 x the axis + the bit. `cabinet_turns` gives the bits of `values`
 // that 32 input bits are, and 0 for the others; the board's input is those XOR the `switches` of an instance of `cabinet` with the same `wiring`.
@@ -64,6 +64,7 @@ component cabinet_axes {
 
   mem place: u24[4];     // from its rest, in 256ths, two's complement
   mem by_pad: u1[4];
+  mem was_held: u2[4];
   reg seen_x: u16;
   reg seen_y: u16;
 
@@ -90,6 +91,8 @@ component cabinet_axes {
       let how: u8 = axes[row + 8];
       let back: u1 = held(axes[row]);
       let on: u1 = held(axes[row + 1]);
+      let again: u1 = how[3] == 1 && was_held[k] == cat(back, on);
+      was_held[k] = cat(back, on);
       let turn: u24 = zext(cat(axes[row + 2], axes[row + 3]), 24);
       let pull: u24 = zext(cat(axes[row + 4], axes[row + 5]), 24);
       let moved: u16 = how[0] == 1 ? motion_y - seen_y : motion_x - seen_x;
@@ -97,7 +100,7 @@ component cabinet_axes {
       if moved != 0 {
         by_pad[k] = 0;
       }
-      if back == 1 || on == 1 {
+      if again == 0 && (back == 1 || on == 1) {
         by_pad[k] = 1;
         at = at + (on == 1 ? turn : 24'd0) - (back == 1 ? turn : 24'd0);
       } else if by_pad[k] == 1 && pull != 0 {

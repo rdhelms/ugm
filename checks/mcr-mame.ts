@@ -8,10 +8,10 @@ import { assembleZ80 } from './z80asm.ts';
 import { CONTROL, type GameSet, type Sets } from '../web/sets.ts';
 
 const cpuOf = (set: GameSet): number => Number(/CPU = (\d)/.exec(set.root)?.[1] ?? 1);
-const z80 = (source: string): Uint8Array => assembleZ80(new Map([['p.asm', source]]), 'p.asm').memory;
-const bytes = (r: (below: number) => number, count: number): Uint8Array => Uint8Array.from({ length: count }, () => r(256));
+export const z80 = (source: string): Uint8Array => assembleZ80(new Map([['p.asm', source]]), 'p.asm').memory;
+export const bytes = (r: (below: number) => number, count: number): Uint8Array => Uint8Array.from({ length: count }, () => r(256));
 
-type Range = [at: number, length: number];
+export type Range = [at: number, length: number];
 // Where each of the boards with the Z80 has its RAM, sprites, tiles, and the colours that it cannot read; and the bits of an address that its smaller memories leave out.
 const PLACES: { ram: Range; sprites: Range; tiles: Range; colours: Range[]; mirrors: { ram: number; sprites: number; tiles: number } }[] = [
   { ram: [0x7000, 0x800], sprites: [0xf000, 0x200], tiles: [0xfc00, 0x400], colours: [[0xf400, 32], [0xf800, 32]], mirrors: { ram: 0x800, sprites: 0x200, tiles: 0 } },
@@ -22,7 +22,8 @@ const PLACES: { ram: Range; sprites: Range; tiles: Range; colours: Range[]; mirr
 
 // `start` once, and `turn` at each interrupt but the first, with HL at the next of the random bytes. The interrupt is that of the timer's channel 3
 // at the start of each picture, or, with `halves`, after the first that of channel 2 at the start of each half: MAME leaves out the one within the first picture.
-const program = (ram: number, start: string, turn: string, halves = false): Uint8Array => z80(`
+// The port `watchdog` keeps the board from being reset.
+export const program = (ram: number, start: string, turn: string, halves = false, watchdog = 0xe0): Uint8Array => z80(`
         org 0
         di
         im 2
@@ -55,17 +56,17 @@ ${halves ? `        di
         out (0xf2), a
         ei
 ` : ''}wait    halt
-        out (0xe0), a
+        out (${watchdog}), a
 ${turn}
         jp wait
 `).slice(0, 0x600);
 
-const next = (then: string): string => `        ld a, (hl)\n        inc hl\n${then}`;
-const to = (address: number): string => next(`        ld (${address}), a\n`);
-const out = (port: number, mask = 0xff): string => next(`${mask === 0xff ? '' : `        and ${mask}\n`}        out (${port}), a\n`);
-const fill = ([at, length]: Range, from: number): string => `        ld hl, ${from}\n        ld de, ${at}\n        ld bc, ${length}\n        ldir\n`;
+export const next = (then: string): string => `        ld a, (hl)\n        inc hl\n${then}`;
+export const to = (address: number): string => next(`        ld (${address}), a\n`);
+export const out = (port: number, mask = 0xff): string => next(`${mask === 0xff ? '' : `        and ${mask}\n`}        out (${port}), a\n`);
+export const fill = ([at, length]: Range, from: number): string => `        ld hl, ${from}\n        ld de, ${at}\n        ld bc, ${length}\n        ldir\n`;
 // 64 bytes to a random place of the memory.
-const copy = ([at, length]: Range): string => `
+export const copy = ([at, length]: Range): string => `
 ${next(`        and ${(length - 1) >> 8}\n        add a, ${at >> 8}\n        ld d, a\n`)}
 ${next('        and 0xc0\n        ld e, a\n')}
         ld bc, 64
@@ -73,7 +74,7 @@ ${next('        and 0xc0\n        ld e, a\n')}
 `;
 
 // The picture ROMs: of the 8 x 8 pictures some are empty, some of one colour here and there, some random.
-function pictures(r: (below: number) => number, count: number): Uint8Array {
+export function pictures(r: (below: number) => number, count: number): Uint8Array {
   const all = new Uint8Array(count);
   for (let i = 0; i < count; i += 16) {
     const how = r(8), one = r(256);
@@ -98,7 +99,7 @@ function pictureRun(all: Sets, name: string, seed: number): BoardRun {
 
 // The sound board's program keeps each new byte of the first latch with the other three and what a register of each AY-3-8910 gives after it is written,
 // gives their sum as its status, and counts its interrupts, whose counter it sets back.
-const SOUND_BUS = `
+export const SOUND_BUS = `
         org 0
         di
         im 1
@@ -135,7 +136,7 @@ ${[0xa000, 0xb000].map((at) => `        ld a, (0x9001)\n        and 7\n        l
         jr seek
 `;
 // As much of the Turbo Cheap Squeak's: it keeps the four bits that come with each edge that it asked for, and gives back samples.
-const SQUEAK_BUS = `
+export const SQUEAK_BUS = `
         .org $e000
 start:  LDS #$07fe
         LDX #$0000
@@ -170,7 +171,7 @@ order:  LDX $07fa
 const squeaks = (set: GameSet): boolean => set.loads.some((l) => l[1] === 'squeak');
 
 // The controls that turn the cabinet's axes, for each player: in MAME a dial stays where it is.
-function turners(all: Sets, set: GameSet): number[] {
+export function turners(all: Sets, set: GameSet): number[] {
   const out = [0, 0, 0, 0];
   const turns = set.data.map((i) => all.data[i]).find(([storage]) => storage === 'turns')![1];
   for (let k = 0; k < 48; k += 12) for (const w of turns.slice(k, k + 2)) if ((w & CONTROL.none) === 0) out[(w >> 4) & 3] |= 1 << (w & 15);
@@ -222,7 +223,7 @@ ${squeak ? '' : `${[0x1d, 0x1e, 0x1f].map((q) => out(q)).join('')}        ld a, 
 // the program writes first, because MAME changes a loudness only every 20 ms, and then for the time before too: the first 100 samples are left out. The program writes a table's bytes: each row is a register, a value, and how many
 // times 32 cycles to wait before the next, so that each write falls at the same point between two samples. The runs begin after 26 ms of silence: MAME's recording
 // gives one sample twice 20 ms after power-on.
-function soundRun(all: Sets, name: string, seed: number, frames: number, right: boolean): BoardRun {
+export function soundRun(all: Sets, name: string, seed: number, frames: number, right: boolean, ram = PLACES[cpuOf(setOf(all, name))].ram[0], watchdog = 0xe0): BoardRun {
   const r = random(seed);
   const rows: [register: number, value: number, wait: number][] = [];
   for (let k = 0; k < 14; k++) rows.push([k, k === 7 ? 0xc0 | r(64) : k >= 8 && k < 11 ? r(16) : k === 13 ? 0 : k < 6 && k % 2 ? r(4) : r(256), 1]);
@@ -270,7 +271,7 @@ wait    dec bc
   rows.forEach((row, i) => ssio.set(row, 0x400 + 3 * i));
   const set = setOf(all, name);
   const maincpu = new Uint8Array(extent(set, 'maincpu'));
-  maincpu.set(program(PLACES[cpuOf(set)].ram[0], '', ''));
+  maincpu.set(program(ram, '', '', false, watchdog));
   return { name: `the sound, ${right ? 'right' : 'left'}, ${name}`, set: name, storages: { maincpu, ssio, proms: bytes(r, 32) }, frames, held: [], sound: { rate: 125000, samples: Math.floor((125000 * frames) / 30) - 100, skip: 100, ...(right ? { right: true } : {}) } };
 }
 
@@ -279,6 +280,23 @@ const RESISTANCES = [15950, 15350, 15090, 14760, 14275, 13620, 12890, 11370, 106
 const VOLUMES = [0, 148, 193, 252, 343, 476, 639, 1040, 1283, 2101, 2909, 3863, 5161, 6539, 8656, 10922];
 const share = RESISTANCES.map((ohms, level) => { const up = 1 / ohms + (level ? 1 / 800000 : 0); return up / (up + 1 / 8000000 + 1 / 1000); });
 const LEVELS = new Map(VOLUMES.map((v, level) => [v, Math.fround(((share[level] - share[0]) / (share[15] - share[0]) - 0.25) * 0.5)]));
+
+// MAME's samples of the AY-3-8910s are eight times as many as these, of which its recording takes the mean of each sixteen.
+export const heard: NonNullable<BoardCheck['sound']> = (_, right) => {
+  const psg = right ? 'sound.psg2' : 'sound.psg1';
+  let before: number[] | null = null;
+  return {
+    first: 0, strobe: 'sound.strobe', signals: [...['out_a', 'out_b', 'out_c'].map((o) => `${psg}.${o}`), right ? 'sound.right_loud' : 'sound.left_loud'],
+    mix: ([a, b, c, loud]) => {
+      const gains = [0, 7, 14].map((k) => Math.fround(((loud >> k) & 127) / 100));
+      const now = [a, b, c].map((v) => LEVELS.get(v)!);
+      if (!before) { before = now; return null; }
+      const parts = now.map((v, k) => Math.fround(Math.fround(Math.fround((v + before![k]) / 2) * gains[k]) * Math.fround(0.33)));
+      before = null;
+      return Math.trunc(parts.reduce((n, v) => Math.fround(n + v), 0) * 32767);
+    },
+  };
+};
 
 const PICTURES = ['solarfox', 'kick', 'kickc', 'tron', 'domino', 'twotiger', 'journey', 'tapper', 'dotron', 'demoderb'];
 const BUSES = ['solarfox', 'kickc', 'tron', 'wacko', 'twotiger', 'kroozr', 'journey', 'timber', 'dotron', 'demoderb'];
@@ -298,22 +316,7 @@ export const MCR: BoardCheck = {
     return [{ storage: 'ram', bytes: 1, cpu: ':maincpu', from: at, to: at + 0x7ef },
       squeaks(set) ? { storage: 'speech.sound_ram', bytes: 1, cpu: ':tcs:cpu', from: 0, to: 0x7ef } : { storage: 'sound.sound_ram', bytes: 1, cpu: ':ssio:cpu', from: 0x8000, to: 0x83ef }];
   },
-  // MAME's samples of the AY-3-8910s are eight times as many as these, of which its recording takes the mean of each sixteen.
-  sound: (_, right) => {
-    const psg = right ? 'sound.psg2' : 'sound.psg1';
-    let before: number[] | null = null;
-    return {
-      first: 0, strobe: 'sound.strobe', signals: [...['out_a', 'out_b', 'out_c'].map((o) => `${psg}.${o}`), right ? 'sound.right_loud' : 'sound.left_loud'],
-      mix: ([a, b, c, loud]) => {
-        const gains = [0, 7, 14].map((k) => Math.fround(((loud >> k) & 127) / 100));
-        const now = [a, b, c].map((v) => LEVELS.get(v)!);
-        if (!before) { before = now; return null; }
-        const parts = now.map((v, k) => Math.fround(Math.fround(Math.fround((v + before![k]) / 2) * gains[k]) * Math.fround(0.33)));
-        before = null;
-        return Math.trunc(parts.reduce((n, v) => Math.fround(n + v), 0) * 32767);
-      },
-    };
-  },
+  sound: heard,
   runs: (all) => [...PICTURES.map((name, k) => pictureRun(all, name, 201 + k)), ...BUSES.map((name, k) => busRun(all, name, 221 + k, 30)),
     soundRun(all, 'tron', 241, 20, false), soundRun(all, 'tapper', 242, 20, true)],
   seen: [

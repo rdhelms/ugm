@@ -16,8 +16,12 @@ import { IREM_M52 } from '../checks/irem-m52-mame.ts';
 import { IREM_M62 } from '../checks/irem-m62-mame.ts';
 import { WILLIAMS } from '../checks/williams-6809-mame.ts';
 import { LADY_BUG_BOARD } from '../checks/lady-bug-mame.ts';
+import { MCR3 } from '../checks/mcr3-mame.ts';
 import { MCR } from '../checks/mcr-mame.ts';
 import { SETA } from '../checks/seta-mame.ts';
+import { CAVE_68000 } from '../checks/cave-68000-mame.ts';
+import { NAMCO_SYSTEM1 } from '../checks/namco-system1-mame.ts';
+import { SNK_Z80 } from '../checks/snk-z80-mame.ts';
 import { SNK68 } from '../checks/snk68-mame.ts';
 import { TECMO_BOARD } from '../checks/tecmo-board-mame.ts';
 import { TOAPLAN1 } from '../checks/toaplan1-mame.ts';
@@ -29,7 +33,7 @@ test('the MAME that the board checks are compared with holds every board\'s driv
   assert.deepEqual(BOARDS.flatMap((b) => b.sources).filter((s) => !BOARD_SOURCES.includes(s)), []);
 });
 
-for (const board of [CAPCOM_1984, CAPCOM_8BIT, CPS1, GALAXIAN, IREM_M52, IREM_M62, LADY_BUG_BOARD, MCR, SETA, SNK68, TECMO_BOARD, TOAPLAN1, WILLIAMS, TAITO_F2]) {
+for (const board of [CAPCOM_1984, CAPCOM_8BIT, CAVE_68000, CPS1, GALAXIAN, IREM_M52, IREM_M62, LADY_BUG_BOARD, MCR, MCR3, NAMCO_SYSTEM1, SETA, SNK68, SNK_Z80, TECMO_BOARD, TOAPLAN1, WILLIAMS, TAITO_F2]) {
   test(`MAME gives, for each run of the check ${board.id}, the hashes that it records`, async (t) => {
     const exe = await boardMame();
     if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');

@@ -1,0 +1,52 @@
+{
+  "machine": "mcr3",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-mcr3",
+      "subject": "mcr3",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 14 runs of checks/mcr3-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, after the last frame the processor's work memory and that of the sound boards', but for the last bytes of each (16, and 48 on the boards with a 68000), and, in the runs of the sound, every sample but the first 100. Five draw 40 frames of random tiles, sprites, colours and characters, which scroll on Spy Hunter's and Crater Raider's board and turn round on the others, on the boards of five games. Seven, one for each of the seven games, write the memories and the timer and read them back, read the controls and the switches, and give each sound board that the game has orders, which its processor keeps and answers; the dials, wheels, pedals and gear levers stay at rest in them, and Spy Hunter's converter measures its wheel and its pedal. Two play random tones and noise on Crater Raider's Super Sound I/O, one on each loudspeaker, at loudnesses that a PROM of random bytes gives; their programs set the loudness only once, because MAME changes one only every 20 ms, and leave out the envelopes. The sound of the Turbo Cheap Squeak, the Sounds Good and the Cheap Squeak Deluxe is not compared: MAME filters the first two, and this does not. The programs read the timer at no moment at which its count steps, because MAME rounds that one now up, now down. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/midway/mcr3.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/mcr3.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's mcr3.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/mcr3.cpp"
+        }
+      },
+      "check": "mcr3-mame",
+      "expect": {
+        "unit": "run",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mcr3",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mcr3 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mcr3 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mcr3). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mcr3-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

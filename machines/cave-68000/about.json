@@ -1,0 +1,178 @@
+{
+  "machine": "cave-68000",
+  "name": "Cave 68000 boards",
+  "summary": "The arcade boards of DonPachi, DoDonPachi, ESP Ra.De., Guwange, Air Gallet and others, 1995 to 2001: a 68000, a chip that draws a thousand sprites of any size, zoomed, up to three layers of tiles, and a YMZ280B, two speech chips, or a Z80 with an FM chip for the sound. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Jumbo Godzilla",
+    "DonPachi",
+    "Metamoqester",
+    "Air Gallet",
+    "Hotdog Storm",
+    "Pac-Slot",
+    "Pac-Eight",
+    "Pac-Carnival",
+    "Tekken Card World",
+    "Tekken Battle Scratch",
+    "DoDonPachi",
+    "Fever SOS",
+    "ESP Ra.De.",
+    "Puzzle Uo Poko",
+    "Guwange",
+    "Gaia Crusaders",
+    "Koro Koro Quest",
+    "Crusher Makochan",
+    "Tobikose! Jumpman",
+    "Thunder Heroes"
+  ],
+  "parts": {
+    "cave_board": {
+      "name": "The 68000's side",
+      "about": "The 68000, the sprites, the layers, the colours, the inputs and the settings memory, which all the boards have.",
+      "members": {
+        "maincpu": "68000's program ROM",
+        "tiles": "Tile ROMs of the three layers",
+        "sprites": "Sprite ROM",
+        "eeprom": "The EEPROM's words",
+        "pages": "What each 16 KiB of the 68000's addresses is",
+        "board": "The facts that differ from board to board",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "other_ram": "Other memory in the 68000's addresses",
+        "sprite_ram": "Sprite memory",
+        "layer_ram": "Tile maps",
+        "layer_regs": "The layers' places and order",
+        "palette": "Colours",
+        "regs": "Sprite chip's registers",
+        "plane": "The sprites as drawn",
+        "screen": "Picture",
+        "line_colour": "The line that is drawn: its colours",
+        "line_rank": "The line that is drawn: which tiles are in front",
+        "cpu": "Main processor (68000)",
+        "settings": "Settings memory (93C46)",
+        "panel": "Cabinet wiring, the first 32 switches",
+        "panel_more": "Cabinet wiring, the other switches"
+      }
+    },
+    "cave": {
+      "name": "Board with a YMZ280B",
+      "about": "DoDonPachi's, ESP Ra.De.'s, Guwange's and others'.",
+      "members": {
+        "board": "What all the boards have",
+        "ymz": "Sample player (YMZ280B)"
+      }
+    },
+    "cave_adpcm": {
+      "name": "Board with two MSM6295",
+      "about": "DonPachi's, with the chip that chooses parts of the sample ROMs.",
+      "members": {
+        "board": "What all the boards have",
+        "oki1": "First speech chip (MSM6295)",
+        "oki2": "Second speech chip (MSM6295)",
+        "quarter": "Which part of the ROM each quarter of a speech chip's addresses is"
+      }
+    },
+    "cave_medal": {
+      "name": "Medal game board",
+      "about": "Pac-Slot's and others' of Namco, with a battery.",
+      "members": {
+        "board": "What all the boards have",
+        "oki1": "First speech chip (MSM6295)",
+        "oki2": "Second speech chip (MSM6295)"
+      }
+    },
+    "cave_z80": {
+      "name": "Board with a Z80 and a YM2151",
+      "about": "Air Gallet's and Metamoqester's.",
+      "members": {
+        "board": "What all the boards have",
+        "cpu": "Sound processor (Z80)",
+        "fm": "FM chip (YM2151)",
+        "oki1": "First speech chip (MSM6295)",
+        "oki2": "Second speech chip (MSM6295)",
+        "audiocpu": "Sound program ROM",
+        "ram": "Work memory of the sound processor",
+        "answer": "The sound processor's answers"
+      }
+    },
+    "cave_z80_ssg": {
+      "name": "Board with a Z80 and a YM2203",
+      "about": "Hotdog Storm's.",
+      "members": {
+        "board": "What all the boards have",
+        "cpu": "Sound processor (Z80)",
+        "fm": "FM and tone chip (YM2203)",
+        "oki1": "First speech chip (MSM6295)",
+        "oki2": "Second speech chip (MSM6295)",
+        "audiocpu": "Sound program ROM",
+        "ram": "Work memory of the sound processor",
+        "answer": "The sound processor's answers"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's cave.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atlus/cave.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's cave.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atlus/cave.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's cave_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atlus/cave_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tmap038.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tmap038.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia, Paul Priest, David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tmap038.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/tmap038.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia, Paul Priest, David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's nmk112.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/nmk112.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Alex W. Jackson",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's gen_latch.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/gen_latch.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Miodrag Milanovic",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tilemap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/tilemap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -16,10 +16,11 @@ import { BOARDS, type Board, type Game } from '../checks/arcade-boards.ts';
 import { controlOf, CONTROL, formatSets, INVERT, type GameSet, type Load, type Sets } from '../web/sets.ts';
 import { root } from './load.ts';
 import { capcom8bitData } from './mame-capcom-8bit.ts';
+import { caveData } from './mame-cave.ts';
 import { cps1Data } from './mame-cps1.ts';
 import { galaxianData } from './mame-galaxian.ts';
 import { taitoF2Data } from './mame-taito-f2.ts';
-import { mcrData } from './mame-mcr.ts';
+import { mcr3Data, mcrData } from './mame-mcr.ts';
 import { setaData } from './mame-seta.ts';
 import { toaplan1Data } from './mame-toaplan1.ts';
 import { string, value } from './c-text.ts';
@@ -29,9 +30,11 @@ import { gated } from './mame.ts';
 // ROM regions; null: not a set that the board runs.
 const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, number>) => Record<string, Uint8Array> | null> = {
   'capcom-8bit': () => capcom8bitData,
+  'cave-68000': () => caveData,
   cps1: ([video]) => cps1Data(video),
   'galaxian-board': () => galaxianData,
   mcr: () => mcrData,
+  mcr3: () => mcr3Data,
   seta: () => setaData,
   'taito-f2': () => taitoF2Data,
   toaplan1: () => toaplan1Data,
@@ -93,6 +96,10 @@ ${LOADS.map(([n, f]) => `#define ${n}(name, offset, length, hash) @@LOAD(name, o
 #define PORT_MINMAX(a, b) @@TURNS(low, a) @@TURNS(high, b)
 #define PORT_RESET @@TURNS(motion, 1)
 #define PORT_POSITIONS(n) @@TURNS(positions, n)
+#define PORT_TOGGLE @@TOGGLE()
+#define PORT_CUSTOM_MEMBER(...) @@MADE(__VA_ARGS__)
+#define PORT_READ_LINE_MEMBER(...) @@MADE(__VA_ARGS__)
+#define PORT_READ_LINE_DEVICE_MEMBER(...) @@MADE(__VA_ARGS__)
 #define PORT_DIPNAME(mask, value, name) @@BIT(mask, value, SETTING)
 #define PORT_CONFNAME(mask, value, name) @@BIT(mask, value, SETTING)
 #define PORT_DIPUNUSED(mask, value) @@BIT(mask, value, SETTING)
@@ -132,7 +139,7 @@ export function said(text: string): Said[] {
 }
 
 export type Rom = { name: string; sha1: string | null; bytes: number; region: string; loads: { at: number; from: number; count: number; group: number; skip: number; reverse: boolean; bits: number; shift: number }[]; bios: number };
-export type Region = { name: string; bytes: number; fill: number; invert: boolean; plain: boolean; copies: Copy[] }; // plain: nothing but ROMs' loads, its own or copied, fills it
+export type Region = { name: string; bytes: number; fill: number; invert: boolean; plain: boolean; filled: number; rest: number; copies: Copy[] }; // plain: nothing but ROMs' loads, its own or copied, fills it up to the byte `filled`, and bytes `rest` from there on
 export type Copy = { region: string; from: number; at: number; count: number };
 export type Driver = { games: Game[]; roms: Map<string, { roms: Rom[]; regions: Region[] }>; ports: Map<string, Said[]> };
 
@@ -154,7 +161,7 @@ export function readDriver(texts: string[]): Driver {
       } else if (name === 'ROMS') out.roms.set(args[0], set = { roms: [], regions: [] });
       else if (name === 'REGION') {
         const flags = value(args[2].replace(/ROMREGION_\w+/g, '0'));
-        set!.regions.push({ name: string(args[1]), bytes: value(args[0]), fill: (flags >> 16) & 0xff, invert: (flags & 0x800) !== 0, plain: true, copies: [] });
+        set!.regions.push({ name: string(args[1]), bytes: value(args[0]), fill: (flags >> 16) & 0xff, invert: (flags & 0x800) !== 0, plain: true, filled: value(args[0]), rest: 0, copies: [] });
       } else if (name === 'LOAD') {
         const flags = value(args[4].replace(/ROM_OPTIONAL/g, '0'));
         const sha1 = string(args[3]);
@@ -166,7 +173,7 @@ export function readDriver(texts: string[]): Driver {
       } else if (name === 'CONTINUE') { rom!.loads.push({ ...rom!.loads.at(-1)!, at: value(args[0]), from: read, count: value(args[1]) }); read += value(args[1]); rom!.bytes = Math.max(rom!.bytes, read); }
       else if (name === 'IGNORE') { read += value(args[0]); rom!.bytes = Math.max(rom!.bytes, read); }
       else if (name === 'RELOAD') { rom!.loads.push({ ...rom!.loads.at(-1)!, at: value(args[0]), from: 0, count: value(args[1]) }); read = value(args[1]); }
-      else if (name === 'FILL') region().plain = false;
+      else if (name === 'FILL') { const r = region(); if (value(args[0]) + value(args[1]) === r.bytes) { r.filled = value(args[0]); r.rest = value(args[2]); } else r.plain = false; }
       else if (name === 'COPY') region().copies.push({ region: string(args[0]), from: value(args[1]), at: value(args[2]), count: value(args[3]) });
       else if (name === 'PORTS') out.ports.set(args[0], ports = []);
       else ports?.push(s);
@@ -178,9 +185,9 @@ export function readDriver(texts: string[]): Driver {
 // Controls that are no switches: a game with one is left out unless the board has machines/cabinet's axes for them (Board `axes`).
 const TURNS = /^IPT_(DIAL|PADDLE|PEDAL|POSITIONAL|TRACKBALL|AD_STICK|LIGHTGUN|MOUSE)/;
 
-// What the bits of such a control hold: a count, whose lowest bit is `first`, and `mask` moved down to it, and MAME's words for how it turns.
+// What the bits of such a control, or of a lever that stays where it is put, hold: a count, whose lowest bit is `first`, and `mask` moved down to it, and MAME's words for how it turns.
 export type Turns = { mask: number; first: number; rest: number; [word: string]: number };
-export type Bit = { type: string; player: number | null; idle: number; turns?: Turns }; // idle: what the board reads while nothing is pressed
+export type Bit = { type: string; player: number | null; idle: number; turns?: Turns; made?: { by: string; first: number } }; // idle: what the board reads while nothing is pressed; made: by which function of the driver, and where the first of these bits is
 
 // The bits of each input port of an input description, by the port's tag, least significant first.
 export function portsOf(driver: Driver, name: string): Map<string, (Bit | undefined)[]> {
@@ -205,6 +212,9 @@ export function portsOf(driver: Driver, name: string): Map<string, (Bit | undefi
           for (const b of last) b.turns = turns;
         }
       } else if (s.name === 'TURNS') { for (const b of last.slice(0, 1)) if (b.turns) b.turns[s.args[0]] = value(s.args[1]);
+      } else if (s.name === 'TOGGLE') {
+        if (last.length === 1 && /^IPT_BUTTON/.test(last[0].type)) last[0].turns = { mask: 1, first: Math.log2(mask), rest: last[0].idle, lever: 1 };
+      } else if (s.name === 'MADE') { for (const b of last) b.made = { by: s.args.at(-1)!, first: Math.log2(mask & -mask) };
       } else if (s.name === 'PLAYER') for (const b of last) b.player = value(s.args[0]);
       else if (s.name === 'CONDITION') before.forEach((b, i) => { if (b && Math.floor(mask / 2 ** i) % 2 === 1) port[i] = b; }); // the first that a condition chooses among
     }
@@ -225,7 +235,7 @@ function copiedLoad(l: Rom['loads'][number], c: Copy): Rom['loads'] {
 }
 
 // The storage `axes` of machines/cabinet for a game's controls that turn, by MAME's words for each, whose steps are those of a frame. A
-// person turns it with the pad's directions, when no switch and no other control has them, else with the first buttons that are free.
+// person turns it with the pad's directions, when no switch and no other control has them, else with the first buttons that are free, and a lever with its button.
 function axesOf(bits: Bit[], taken: Set<number>): Uint8Array {
   const out = new Uint8Array(48).fill(0);
   for (let k = 0; k < 4; k++) out.set([CONTROL.none, CONTROL.none], 12 * k);
@@ -236,6 +246,7 @@ function axesOf(bits: Bit[], taken: Set<number>): Uint8Array {
   for (const { b, k } of order) {
     const t = b.turns!, pad = 16 * ((b.player ?? 1) - 1);
     const upright = /(_V|_Y)$/.test(b.type), pedal = /PEDAL/.test(b.type), centred = /AD_STICK|PADDLE|PEDAL/.test(b.type), ends = centred || /LIGHTGUN/.test(b.type);
+    if (t.lever) { out.set([CONTROL.none, controlOf(b.type, b.player)!, 1, 0, 0, 0, 0, 0, 12, 0, 1, t.rest], 12 * k); continue; }
     if (t.motion) throw new Error('a control that gives its motion alone');
     const free = (list: number[]) => list.every((c) => !taken.has(pad + c));
     const buttons = [4, 5, 6, 7, 8, 9, 10, 11].filter((c) => free([c]));
@@ -281,9 +292,13 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
       if (!storage) continue;
       const names = [r.name, ...r.copies.map((c) => c.region)];
       if (files.some((x) => names.includes(x.region) && x.sha1 === null)) { lacks = true; break; }
-      if (!r.plain) throw new Error(`${game.name}: region ${r.name} is filled in a way that this does not read`);
+      // Where its ROMs leave nothing open below them, those last bytes are what the region holds before its ROMs are loaded.
+      const whole = r.filled < r.bytes && r.filled !== storage.used && files.filter((x) => x.region === r.name && x.bios <= 1).flatMap((x) => x.loads).filter((l) => l.skip === 0).sort((a, b) => a.at - b.at)
+        .reduce((to, l) => (l.at <= to ? Math.max(to, l.at + l.count) : to), 0) >= r.filled;
+      if (!r.plain || (r.filled !== r.bytes && r.filled !== storage.used && !whole)) throw new Error(`${game.name}: region ${r.name} is filled in a way that this does not read`);
       if (r.invert && !storage.inverted) throw new Error(`${game.name}: region ${r.name} is inverted`);
-      if (r.fill) fill[storage.name] = [r.fill, (storage.at ?? 0) + r.bytes];
+      const first = whole ? r.rest : r.fill;
+      if (first) fill[storage.name] = [first, (storage.at ?? 0) + r.bytes];
       const own = files.filter((x) => x.region === r.name && x.bios <= 1).map((f) => ({ f, loads: f.loads }));
       const copied = r.copies.flatMap((c) => files.filter((x) => x.region === c.region && x.bios <= 1).map((f) => ({ f, loads: f.loads.flatMap((l) => copiedLoad(l, c)) })));
       for (const { f, loads: parts } of [...own, ...copied]) {
@@ -299,11 +314,18 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
     if (lacks) continue; // a ROM that nobody has read out, or read out wrongly
     const ports = portsOf(driver, game.input);
     for (const tag of board.sticks ?? []) ports.delete(tag);
+    for (const port of ports.values()) port.forEach((b, i) => {
+      const how = b?.made && board.made?.[b.made.by];
+      const other = typeof how === 'object' && ports.get(how.port)?.[how.first === undefined ? i : i - b!.made!.first + how.first];
+      if (typeof how === 'object') port[i] = other ? { ...other, idle: other.idle ^ b!.idle } : undefined; // MAME inverts what such a function gives by the port's own idle bits
+    });
     if (board.axes) for (const tag of ports.keys()) if (!board.ports.some((p) => p.tag === tag || p.or?.includes(tag))) ports.delete(tag); // Discs of Tron's one that MAME adds
     const turning = [...ports.values()].flat().filter((b): b is Bit => b?.turns !== undefined);
     if (turning.length > 0 && !board.axes) continue;
     const axes = [...new Set(turning.map((b) => b.turns!))];
     const controlFor = (b: Bit): number => {
+      const how = b.made && board.made?.[b.made.by];
+      if (typeof how === 'number') return how;
       const own = board.controls?.[b.type];
       return own === undefined ? controlOf(b.type, b.player) ?? CONTROL.none : own < 16 ? 16 * ((b.player ?? 1) - 1) + own : own;
     };
@@ -317,7 +339,7 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
         else wiring.push(!b ? CONTROL.none : controlFor(b) | (b.idle ? INVERT : 0));
       }
     }
-    if (board.axes) has[board.axes] = axesOf(turning, new Set(wiring.filter((w) => (w & CONTROL.none) === 0).map((w) => w & 0x3f)));
+    if (board.axes) has[board.axes] = axesOf(turning, new Set([...wiring.filter((w) => (w & CONTROL.none) === 0).map((w) => w & 0x3f), ...turning.filter((b) => b.turns!.lever).map((b) => controlOf(b.type, b.player)!)]));
     const uses = Object.entries(has).map(([storage, bytes]) => {
       const key = `${storage} ${bytes}`;
       if (!dataAt.has(key)) { dataAt.set(key, data.length); data.push([storage, [...bytes]]); }

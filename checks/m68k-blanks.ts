@@ -21,10 +21,11 @@ export type Write = [address: number, word: number];
 // writes the next of `blanks`, one word after another, and then puts the words that it reads at `reads` into the RAM from
 // 1000 hexadecimal past `ram`, on from the last. `level` is that of the board's interrupt, by its autovector; interrupts of the
 // level `counted`, for a board that has another, are counted in the word 10 hexadecimal past `ram`. An interrupt of a level that
-// `falls` has falls when 0 is written to the address there.
+// `falls` has falls when 0 is written to the address there; `enter` of `more` is what the program does first in a vertical blank, and may branch to
+// `done`, when the interrupt was not that one.
 export function blanksProgram(
   board: { ram: number; stack: number; level: number; counted?: number; falls?: Partial<Record<number, number>> }, first: Words[], blanks: Write[][], reads: number[] = [],
-  more: { before?: (a: Asm68k) => void; code: (a: Asm68k) => void; data: (a: Asm68k) => void } = { code: () => {}, data: () => {} },
+  more: { before?: (a: Asm68k) => void; enter?: (a: Asm68k) => void; code: (a: Asm68k) => void; data: (a: Asm68k) => void } = { code: () => {}, data: () => {} },
 ): Uint8Array {
   const { ram, stack, level, counted, falls = {} } = board;
   const acknowledge = (a: Asm68k, at: number | undefined): Asm68k => (at === undefined ? a : a.move('w', imm(0), abs(at)));
@@ -43,6 +44,7 @@ export function blanksProgram(
   more.code(a);
   a.label('wait').stop(0x2000).b('ra', 'wait');
   acknowledge(a.label('blank').push(), falls[level]);
+  more.enter?.(a);
   a.move('l', abs(ram), an(0)).move('w', post(0), d(0)).b('eq', 'done').subq('w', 1, d(0));
   a.label('next').move('l', post(0), an(1)).move('w', post(0), post(1)).db('f', 0, 'next');
   a.move('l', an(0), abs(ram));

@@ -9,7 +9,7 @@ import { CONTROL } from '../web/sets.ts';
 
 export type Game = { year: string; name: string; parent: string | null; machine: string; input: string; cls: string; init: string; monitor: string; maker: string; title: string; flags: string };
 export type Port = { tag: string; or?: string[]; bits: number; from?: number }; // `or`: its names in the rest of the board's drivers, of which a set has the first that it finds
-export type Place = { name: string; at?: number; only?: string[]; inverted?: true };
+export type Place = { name: string; at?: number; only?: string[]; inverted?: true; used?: number };
 export type Board = {
   machine: string;
   sources: string[]; // paths in MAME's tree, each under the BSD 3-Clause License: those that hold the sets
@@ -19,11 +19,14 @@ export type Board = {
   wiring: string; // the storage that takes the wiring (web/sets.ts)
   // MAME's region -> the board's storage, and where in it; `only`: in these of the drivers' machine configurations. Of several, the first for the set's.
   // `inverted`: the board knows by another storage when MAME gives the region's ROMs inverted.
+  // `used`: the board reads nothing from this byte of the region on, over whose ROMs MAME puts bytes of its own.
   storages: Record<string, Place | Place[]>;
   ports: Port[]; // the board's input bits, from bit 0 on
   axes?: string; // the storage that takes the cabinet's dials, trackballs and other controls that are no switches (machines/cabinet)
   sticks?: string[]; // ports of a stick that the root takes from the pad itself
   controls?: Record<string, number>; // MAME's types of input that are another control here (web/sets.ts) than elsewhere: below 16, the player's own
+  // Bits that MAME's driver makes in a function of its own, by that function's name: a byte of the wiring (web/sets.ts), or the bits of another port, whose bit 0 is the first of them or, without `first`, that have the same places.
+  made?: Record<string, number | { port: string; first?: number }>;
   takes: (g: Game) => string | null; // the root for a set; null: not a set that this board runs
 };
 
@@ -102,6 +105,28 @@ const capcom8bit: Board = {
   },
   ports: ['SYSTEM', 'P1', 'P2', 'DSW1', 'DSW2', 'SERVICE', 'DSWA', 'DSWB'].map((tag) => ({ tag, bits: 8 })),
   takes: (g) => CAPCOM_8BIT[g.machine] ?? null,
+};
+
+// The root of machines/cave-68000 for each of the driver's machine configurations whose program and sprites are not encrypted.
+const CAVE: Record<string, string> = {
+  donpachi: 'cave_adpcm(TURN = 3)', ddonpach: 'cave(TURN = 3)', dfeveron: 'cave(TURN = 3)', esprade: 'cave(TURN = 3)', guwange: 'cave(TURN = 3)', uopoko: 'cave',
+  gaia: 'cave(HEIGHT = 224, SOUND = 16000000)', korokoro: 'cave(WIDTH = 318, HEIGHT = 239)', crusherm: 'cave(WIDTH = 318, HEIGHT = 239)',
+  hotdogst: 'cave_z80_ssg(TURN = 1)', metmqstr: 'cave_z80(WIDTH = 384, LEFT = 125, ACROSS = 512, SOUND1 = 2000000, SOUND2 = 2000000, FM_GAIN = 154, OKI_GAIN = 128)',
+  tekkencw: 'cave_medal', tekkenbs: 'cave_medal', tjumpman: 'cave_medal',
+  jumbogod: 'cave_medal(SOUND1 = 1055000)', pacslot: 'cave_medal(SOUND1 = 1055000)', paceight: 'cave_medal(SOUND1 = 1055000)', paccarn: 'cave_medal(SOUND1 = 1055000)',
+};
+
+const cave: Board = {
+  machine: 'cave-68000',
+  sources: ['src/mame/atlus/cave.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, sprites0: { name: 'sprites' }, layer0: { name: 'tiles' }, layer1: { name: 'tiles', at: 0x800000 }, layer2: { name: 'tiles', at: 0x1000000 },
+    ymz: { name: 'ymz' }, oki1: { name: 'oki1' }, oki2: { name: 'oki2' }, audiocpu: { name: 'audiocpu' }, eeprom: { name: 'eeprom' },
+  },
+  ports: ['IN0', 'IN1', 'DSW'].map((tag) => ({ tag, bits: 16 })),
+  made: { paccarn_bet4_r: { port: 'BET', first: 0 }, paccarn_bet8_r: { port: 'BET', first: 1 } },
+  takes: (g) => (g.init === 'init_agallet' ? 'cave_z80(TURN = 3)' : CAVE[g.machine] ?? null),
 };
 
 // The root of machines/williams-6809 for each of the driver's machine configurations.
@@ -296,6 +321,32 @@ const ladyBug: Board = {
   },
 };
 
+const MCR3: Record<string, number> = { mono_tcs: 0, mono_sg: 0, spyhunt: 1, mcrscroll: 1 };
+
+// Left out: Max RPM, whose gear shift MAME's own words call a hack, and Turbo Tag, a prototype with a bad ROM.
+const mcr3: Board = {
+  machine: 'mcr3',
+  sources: ['src/mame/midway/mcr3.cpp'],
+  devices: [{ source: 'src/mame/midway/midway.cpp', roms: 'midway_ssio', as: 'ssio' }],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu', used: 0xe000 }, gfx1: { name: 'tiles', inverted: true }, gfx2: { name: 'sprites' }, gfx3: { name: 'characters' }, 'ssio:cpu': { name: 'ssio' }, 'tcs:cpu': { name: 'squeak', at: -0x8000 },
+    'sg:cpu': { name: 'samples' }, 'csd:cpu': { name: 'samples' }, 'ssio:proms': { name: 'proms', only: ['spyhunt', 'mcrscroll'] },
+  },
+  ports: [
+    ...[0, 1, 2, 3, 4].map((k) => ({ tag: `MONO.IP${k}`, or: [`ssio:IP${k}`], bits: 8 })),
+    { tag: 'MONO.IP1.ALT1', or: ['MONO.IP0.ALT', 'ssio:IP2.ALT'], bits: 8 }, { tag: 'MONO.IP1.ALT2', bits: 8 }, { tag: 'MONO.IP2.ALT1', bits: 8 }, { tag: 'MONO.IP2.ALT2', bits: 8 }, { tag: 'nothing', bits: 24 },
+  ],
+  axes: 'turns',
+  takes: (g) => {
+    const board = MCR3[g.machine];
+    if (board === undefined) return null;
+    const turn = [/ROT90|SWAP_XY/, /ROT90|FLIP_X/, /FLIP_Y/].reduce((n, how, k) => n + (how.test(g.monitor) ? 1 << k : 0), 0);
+    const set = [...(board ? [`BOARD = ${board}`] : []), ...(turn ? [`ORIENTATION = ${turn}`] : [])];
+    return `mcr3${set.length ? `(${set.join(', ')})` : ''}`;
+  },
+};
+
 const SNK68: Record<string, number> = { pow: 0, streetsm: 1, searchar: 2 };
 
 const snk68: Board = {
@@ -311,4 +362,62 @@ const snk68: Board = {
   },
 };
 
-export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, seta, snk68, tecmo, toaplan1, taitoF2, williams];
+// The roots' BOARD and SOUND for each of the driver's machine configurations.
+const SNK_Z80: Record<string, [board: number, sound: number]> = {
+  marvins: [0, 0], vangrd2: [1, 0], jcross: [2, 1], sgladiat: [3, 1], hal21: [4, 2], aso: [5, 3], tnk3: [6, 4], athena: [7, 5], fitegolf: [7, 6], countryc: [7, 6], ikari: [8, 5], victroad: [8, 7],
+  bermudat: [9, 7], chopper1: [9, 8], psychos: [10, 7], gwar: [11, 7], gwara: [12, 7], choppera: [13, 8], tdfever: [14, 7], tdfever2: [14, 9],
+};
+const BONUS = { port: 'BONUS' };
+
+// Left out: Mad Crusher, whose board differs, and the second set of version 2 of Fighting Golf, whose sprites MAME moves by a pixel without knowing why.
+const snkZ80: Board = {
+  machine: 'snk-z80',
+  sources: ['src/mame/snk/snk.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, sub: { name: 'sub' }, audiocpu: { name: 'soundcpu' }, ym2: { name: 'samples' }, tx_tiles: { name: 'characters' }, fg_tiles: { name: 'front_tiles' }, bg_tiles: { name: 'tiles' },
+    sp16_tiles: { name: 'small_sprites' }, sp32_tiles: { name: 'large_sprites' }, proms: { name: 'proms' },
+  },
+  ports: [
+    ...['IN0', 'IN1', 'IN2', 'IN3', 'IN4', 'IN5'].map((tag) => ({ tag, bits: 8 })), { tag: 'IN6', or: ['TRACKBALLX1'], bits: 8 }, { tag: 'IN7', or: ['TRACKBALLY1'], bits: 8 }, { tag: 'IN8', or: ['TRACKBALLX2'], bits: 8 },
+    { tag: 'IN9', or: ['TRACKBALLY2'], bits: 8 }, { tag: 'DSW1', bits: 8 }, { tag: 'DSW2', bits: 8 },
+  ],
+  axes: 'turns',
+  made: {
+    sound_busy_r: 0x50, pending_r: 0x50, 'snk_bonus_r<0xc0>': BONUS, 'snk_bonus_r<0x01>': BONUS, 'snk_bonus_r<0x04>': BONUS, 'snk_bonus_r<0x30>': BONUS, 'gwar_rotary<0>': { port: 'P1ROT', first: 0 }, 'gwar_rotary<1>': { port: 'P2ROT', first: 0 },
+    countryc_trackball_x: 0x40, countryc_trackball_y: 0x40,
+  },
+  takes: (g) => {
+    const of = SNK_Z80[g.machine];
+    return of && `snk_z80(BOARD = ${of[0]}, SOUND = ${of[1]}${g.monitor === 'ROT90' ? ', TURN = 1' : g.monitor === 'ROT270' ? ', TURN = 3' : ''})` || null;
+  },
+};
+
+// By the driver's init function: the key chip of the game's board, and how its controls reach the HD63701.
+const NAMCO_KEYS: Record<string, string[]> = {
+  shadowld: [], quester: ['CONTROLS = 1'], berabohm: ['CONTROLS = 2'], faceoff: ['CONTROLS = 3'],
+  dspirit: ['KEY = 1', 'ID = 54'], wldcourt: ['KEY = 1', 'ID = 53'], blazer: ['KEY = 1', 'ID = 19'], puzlclub: ['KEY = 1', 'ID = 53'],
+  pacmania: ['KEY = 2', 'ID = 18'], alice: ['KEY = 2', 'ID = 37'], galaga88: ['KEY = 2', 'ID = 49'], ws: ['KEY = 2', 'ID = 7'], bakutotu: ['KEY = 2', 'ID = 34'],
+  splatter: ['KEY = 3', 'ID = 181', 'READS = 3', 'NOISE = 4'], rompers: ['KEY = 3', 'ID = 182', 'READS = 7'], blastoff: ['KEY = 3', 'ID = 183', 'READS = 0', 'NOISE = 7', 'KEEPS = 3', 'SWAPS = 5'],
+  ws89: ['KEY = 3', 'ID = 184', 'READS = 2'], tankfrce: ['KEY = 3', 'ID = 185', 'READS = 5', 'KEEPS = 1', 'LOW = 2'], tankfrc4: ['KEY = 3', 'ID = 185', 'READS = 5', 'KEEPS = 1', 'LOW = 2', 'CONTROLS = 3'],
+  dangseed: ['KEY = 3', 'ID = 52', 'READS = 6', 'KEEPS = 5', 'LOW = 0', 'HIGH = 4'], pistoldm: ['KEY = 3', 'ID = 53', 'READS = 1', 'NOISE = 2', 'KEEPS = 0', 'LOW = 4'],
+  ws90: ['KEY = 3', 'ID = 54', 'READS = 4', 'KEEPS = 7', 'LOW = 3'], soukobdx: ['KEY = 3', 'ID = 55', 'READS = 2', 'NOISE = 3', 'KEEPS = 0', 'LOW = 4'],
+};
+
+const namcoSystem1: Board = {
+  machine: 'namco-system1',
+  sources: ['src/mame/namco/namcos1.cpp'],
+  wiring: 'wiring',
+  storages: {
+    user1: { name: 'maincpu' }, audiocpu: { name: 'audiocpu' }, mcu: { name: 'mcu' }, voice: { name: 'voices' }, 'c123tmap:mask': { name: 'mask' }, c123tmap: { name: 'tiles' }, sprite: { name: 'sprites' },
+  },
+  ports: [...['CONTROL0', 'CONTROL1', 'COIN', 'DIPSW'].map((tag) => ({ tag, bits: 8 })), { tag: 'IN0', or: ['PADDLE0'], bits: 8 }, { tag: 'IN1', or: ['PADDLE1'], bits: 8 }, ...['IN2', 'IN3'].map((tag) => ({ tag, bits: 8 }))],
+  axes: 'turns',
+  takes: (g) => {
+    const turn = ['ROT0', 'ROT90', 'ROT180', 'ROT270'].indexOf(g.monitor);
+    const params = [...NAMCO_KEYS[g.init.replace('init_', '')], ...(turn ? [`TURN = ${turn}`] : [])];
+    return `namco_system1${params.length ? `(${params.join(', ')})` : ''}`;
+  },
+};
+
+export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cave, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, mcr3, namcoSystem1, seta, snk68, snkZ80, tecmo, toaplan1, taitoF2, williams];
