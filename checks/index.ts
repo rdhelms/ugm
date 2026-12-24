@@ -105,6 +105,7 @@ import { pv1000TestCard } from './pv-1000-test-card.ts';
 import { sticMame } from './stic-mame.ts';
 import { intellivisionTestCard } from './intellivision-test-card.ts';
 import { pokemonMiniTestCard } from './pokemon-mini-test-card.ts';
+import { supervisionTestCard } from './supervision-test-card.ts';
 import { megaDuckTestCard } from './mega-duck-test-card.ts';
 import { myVisionTestCard } from './my-vision-test-card.ts';
 import { i8237Mame } from './i8237-mame.ts';
@@ -166,6 +167,7 @@ export const CHECKS: Check[] = [
   astrocadeTestCard,
   intellivisionTestCard,
   megaDuckTestCard,
+  supervisionTestCard,
   pokemonMiniTestCard,
   myVisionTestCard,
   pv1000TestCard,
