@@ -5,7 +5,7 @@
     {
       "id": "viavarious",
       "subject": "mos6522",
-      "statement": "All 158 sub-tests of VICE's viavarious VIA tests (the 14 programs VIA1 to VIA21 on viavarious.d64: timer 1's and timer 2's counters and latches, their interrupt flags in one-shot and free-running modes, timer 2 counting PB6 and timed for the shift register, and timer 1's output on PB7 read back through port B), each run on a 6522 of the 1541 of machines/c1541 joined to the Commodore 64 of machines/c64 (root c64_1541) on the WebAssembly tier from the state of a power-on and 3,000,000 cycles later (Open ROMs' KERNAL, BASIC and character set at commit ad178dbe4d48cd6a317737a8e0e7e662f7e33d32, and UGM's DOS for the drive), measure the 256 bytes of the reference data that the program holds for the sub-test. Each sub-test's frame of drive code, with the sub-test in it, is written to the drive with M-W commands and started with M-E by a program of UGM's own on the computer, in place of the test program's own computer side, which writes its commands with the KERNAL's CIOUT, which in Open ROMs at that commit sends the wrong byte. The other tiers give what the WebAssembly tier gives by the tier agreement claims of machines/mos6522, machines/c1541 and machines/c64. Not tested: the shift register's shifting, input latching, and the handshake lines.",
+      "statement": "All 158 sub-tests of VICE's viavarious VIA tests (the 14 programs VIA1 to VIA21 on viavarious.d64: timer 1's and timer 2's counters and latches, their interrupt flags in one-shot and free-running modes, timer 2 counting PB6 and timed for the shift register, and timer 1's output on PB7 read back through port B), each run on a 6522 of the 1541 of machines/c1541 joined to the Commodore 64 of machines/c64 (root c64_1541) on the WebAssembly tier from the state of a power-on and 3,000,000 cycles later (Open ROMs' KERNAL, BASIC and character set at commit ad178dbe4d48cd6a317737a8e0e7e662f7e33d32, and UGM's DOS for the drive), measure the 256 bytes of the reference data that the program holds for the sub-test. Each sub-test's frame of drive code, with the sub-test in it, is written to the drive with M-W commands and started with M-E by a program of UGM's own on the computer, in place of the test program's own computer side, which writes its commands with the KERNAL's CIOUT, which in Open ROMs at that commit sends the wrong byte. The other tiers give what the WebAssembly tier gives by the tier agreement claims of machines/mos6522, machines/c1541 and machines/c64. Not tested: input latching and the handshake lines.",
       "evidence": "corpus",
       "source": {
         "name": "VICE's viavarious tests for the 1541's VIAs (testprogs/drive/viavarious/viavarious.d64), whose readme.txt states \"reference data comes from my 1541C and is also checked against my 1541-II\"",
@@ -22,6 +22,28 @@
         "unit": "sub-test",
         "total": 158,
         "passing": 158
+      }
+    },
+    {
+      "id": "via-sr",
+      "subject": "mos6522",
+      "statement": "Each of the 16 programs viasrNNexp and viasrNNiex of VICE's via_sr tests (NN the mode of the shift register in ACR: 00 to 1C in steps of 4) finds, on a 6522 with a 6502 and RAM (root mos6522_bench) on the WebAssembly tier, the bytes that it expects in 384 reads: of the shift register, from 01h, in each of its eight modes with timer 2's latch at 7 and with CB2 high (viasrNNexp), and of the interrupt flags (viasrNNiex). Not tested: the levels of CB1 and CB2, pulses that a board gives on CB1, and flag 2.",
+      "evidence": "corpus",
+      "source": {
+        "name": "VICE's via_sr tests (testprogs/VIC20/via_sr), whose readme.txt says what they expect and not where it comes from",
+        "url": "https://sourceforge.net/p/vice-emu/code/46550/tree/testprogs/VIC20/via_sr/",
+        "revision": "VICE's Subversion revision 46550",
+        "licence": "none stated (neither the tests' readme.txt nor their source states one)",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://sourceforge.net/p/vice-emu/code/46550/tree/testprogs/VIC20/via_sr/readme.txt"
+        }
+      },
+      "check": "mos6522-via-sr",
+      "expect": {
+        "unit": "program",
+        "total": 16,
+        "passing": 16
       }
     },
     {

@@ -1,0 +1,55 @@
+{
+  "machine": "vectrex",
+  "name": "Vectrex",
+  "summary": "The console of 1982 with its own screen, on which a beam draws lines instead of rows of dots. UGM describes it cycle by cycle: the processor sets how fast the beam goes up and to the right, and for how long, and the picture is what the beam leaves behind. Cartridges with RAM, the 3-D Imager and the light pen are not described yet.",
+  "parts": {
+    "vectrex": {
+      "name": "Vectrex",
+      "about": "The console with its two controllers, its vector screen, its speaker, its start-up ROM and the cartridge.",
+      "members": {
+        "cpu": "6809",
+        "via": "6522",
+        "psg": "AY-3-8912",
+        "beam": "Beam",
+        "exec": "Start-up ROM",
+        "cartridge": "Cartridge",
+        "ram": "RAM"
+      }
+    },
+    "vectrex_beam": {
+      "name": "Beam",
+      "about": "Turns the levels that the processor sets into the beam’s way across the screen, and keeps the light that it leaves there for as long as it glows.",
+      "members": {
+        "picture": "The picture",
+        "glow": "Light on each pixel",
+        "trail": "Where the beam was"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's Vectrex (vectrex.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/miltonbradley/vectrex.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Mathis Rosenhauer",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Vectrex (vectrex_v.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/miltonbradley/vectrex_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Mathis Rosenhauer",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Vectrex (vectrex_m.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/miltonbradley/vectrex_m.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Mathis Rosenhauer",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}
