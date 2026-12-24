@@ -11,6 +11,7 @@ import { vectrexTestCard } from '../checks/vectrex-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
 import { intellivisionExec } from '../checks/intellivision-test-card.ts';
 import { odyssey2Bios } from '../checks/odyssey2-test-card.ts';
+import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
 
 // The Game Boy and Game Boy Color program: a 32 KiB ROM-only cartridge that sets the background's scroll from the line
 // being drawn, in a loop: at 0x100, jp 0x150; at 0x150, loop: ldh a, (LY); ldh (SCX), a; inc a; ldh (SCY), a;
@@ -215,6 +216,7 @@ export const CONSOLES: Console[] = [
   { root: 'odyssey2', dir: 'odyssey2', frame: 455 * 263, program: odyssey2Bios, storage: 'bios' },
   { root: 'neo_geo_pocket', dir: 'neo-geo-pocket', frame: Math.ceil((199 * 515) / 2), program: neoGeoPocketProgram, storage: 'bios' },
   { root: 'lynx', dir: 'lynx', frame: 159 * 105 * 16, program: lynxProgram, storage: 'boot' },
+  { root: 'virtual_boy', dir: 'virtual-boy', frame: 100000, program: virtualBoyCard },
 ];
 
 // The least speed, as a fraction of real time, that a speed check accepts on the machine that runs it, measured in

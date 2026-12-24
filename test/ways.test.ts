@@ -24,6 +24,7 @@ import { testDisk as c64Disk } from '../checks/c1541-load.ts';
 import { testCardFile as neoGeoCard } from '../checks/neo-geo-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
 import { intellivisionCartridge } from '../checks/intellivision-test-card.ts';
+import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
 import { atari2600Program } from './consoles.ts';
 import { blankDisk } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
@@ -77,6 +78,7 @@ describe('the machine for a file', () => {
       ['card.rom', intellivisionCartridge(), 'intellivision'],
       ['game.int', filled(8192), 'intellivision'],
       ['game.bin', filled(4096, { 2048: [0x84, 0x10, 0, 0, 0, 0, 0, 0, 0x04, 0x20] }), 'odyssey2'],
+      ['card.vb', virtualBoyCard(), 'virtual-boy'],
       ['game.a26', atari2600Program(), 'atari2600'],
       ['program.exe', psxExe(new Uint8Array(64), 0x80010000), 'playstation'],
       ['game.gg', filled(32768, { 0x7ff0: ascii('TMR SEGA') }), 'game-gear'],

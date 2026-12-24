@@ -1,0 +1,510 @@
+// The Virtual Image Processor of the Virtual Boy: it draws worlds and objects of characters into the frame buffers, for
+// each eye, and shows them.
+//
+// One tick is 200 ns, 4 of the processor's clocks. The processor's request is answered in the tick in which it is made.
+//
+// Memory (`vram`, by halfwords): 00000h to 1FFFFh the four frame buffers with, behind each, 512 characters; 20000h to
+// 3FFFFh the background maps, the worlds' parameters, the worlds, the column tables and the objects. The characters are
+// also at 78000h in one piece. The registers are at 5F800h; all is repeated each 80000h.
+//
+// Showing. A display frame is 20 ms. FCLK is 1 for its first half; the left frame buffer is shown from 3 to 8 ms, and
+// the right one from 13 to 18 ms, a column at a time. How bright a point is, is how long its light shines: the
+// durations of the registers BRTA, BRTB and BRTC, times the repeats of the column table's entry, up to 128, from which
+// on it looks no brighter. The picture's numbers are those of sRGB for that amount of light.
+//
+// Drawing. Each FRMCYC + 1 display frames, when XPEN is 1, the buffer that is not shown is drawn, in 28 bands of 8 lines
+// from the top; the buffers change places when a drawing begins.
+//
+// VIEW: 0 the left eye's picture, in the display's red; 1 both, the left one at the left; 2 both in one place, the left
+// one in red and the right one in cyan, for red-cyan glasses.
+//
+// Source: Guy Perfect's Virtual Boy - Sacred Tech Scroll (May 21, 2026).
+// Evidence: the claims in claims.json.
+//
+// Not described: how long a drawing really takes (here each band takes 100 us, which is what an empty one takes, or as
+// long as this description needs for it); what the chip writes into the unused halfwords of worlds and parameters; the
+// mirrors' servo, so that the column tables are always read from AFh; that a column that asks for more light than it has
+// time for gets less; and the loss of memory without its refresh.
+
+component vip(VIEW: u2 = 0) {
+  const FRAME: u17 = 100000;     // ticks in a display frame
+  const BAND: u10 = 500;         // the least ticks for a band
+  const COLUMN: u7 = 65;         // the ticks of a column that is shown
+  const WIDE: u10 = VIEW == 1 ? 768 : 384;
+  const POINTS: u32 = VIEW == 1 ? 172032 : 86016;
+  const HEADS: u17 = 0x1EC00;    // the worlds, by halfwords
+  const TABLES: u17 = 0x1EE00;   // the column tables
+  const OBJECTS: u17 = 0x1F000;
+
+  // The bits of the interrupt registers.
+  const TIMEERR: u16 = 0x8000;
+  const XPEND: u16 = 0x4000;
+  const SBHIT: u16 = 0x2000;
+  const FRAMESTART: u16 = 0x10;
+  const GAMESTART: u16 = 0x08;
+  const RFBEND: u16 = 0x04;
+  const LFBEND: u16 = 0x02;
+  const SCANERR: u16 = 0x01;
+
+  // sRGB's number for an amount of light, in 128ths of the most.
+  const GLOW: u8[129] = [
+    0, 22, 34, 42, 49, 56, 61, 66, 71, 75, 79, 83, 86, 90, 93, 96, 99, 102, 105, 107, 110, 113,
+    115, 118, 120, 122, 124, 127, 129, 131, 133, 135, 137, 139, 141, 143, 145, 146, 148, 150, 152, 153, 155, 157,
+    158, 160, 162, 163, 165, 166, 168, 169, 171, 172, 174, 175, 177, 178, 179, 181, 182, 184, 185, 186, 188, 189,
+    190, 191, 193, 194, 195, 196, 198, 199, 200, 201, 202, 204, 205, 206, 207, 208, 209, 211, 212, 213, 214, 215,
+    216, 217, 218, 219, 220, 221, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238,
+    239, 239, 240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 251, 252, 253, 254, 255,
+  ];
+
+  const IDLE: u3 = 0;
+  const WORLD: u3 = 1;   // the next world is looked at
+  const LINES: u3 = 2;   // a world's lines are drawn, one in a tick, for one eye and then for the other
+  const GROUP: u3 = 3;   // a group of objects, 8 in a tick
+  const STORE: u3 = 4;   // the band goes to the frame buffer
+  const REST: u3 = 5;    // the band's time has not passed
+
+  in select: u1;    // the processor's request
+  in rw: u1;
+  in address: u19;
+  in size: u2;      // 0 a byte, 1 a halfword, 2 a word
+  in data: u32;     // the register that is stored
+
+  out din: u32;
+  out irq: u1;
+  out frame: u1;    // the picture is complete
+
+  mem vram: u16[131072];
+  mem picture: u24[POINTS];
+  mem band: u16[1024];  // the band being drawn, 8 points in a halfword: the eye, the line, and the place / 8 + 1
+
+  // Registers.
+  reg pending: u16;
+  reg enabled: u16;
+  reg lock: u1;
+  reg synce: u1;
+  reg refresh: u1;
+  reg disp: u1;
+  mem bright: u8[4];    // BRTA, BRTB, BRTC, REST
+  reg frmcyc: u4;
+  reg xpen: u1;
+  reg sbcmp: u5;
+  reg overtime: u1;
+  mem spt: u10[4];
+  mem palette: u8[8];   // GPLT0 to 3, JPLT0 to 3
+  reg bkcol: u2;
+  reg back: u2;         // the background colour in use: a new one is, from the second band of the next drawing on
+
+  // Showing.
+  reg clock: u17;
+  reg games: u4;        // display frames until the next drawing
+  reg column: u9;       // the column shown next; 384: none
+  reg eye: u1;
+  reg wait: u7;
+  reg shown: u1;        // the buffer that is shown
+
+  // Drawing.
+  reg stage: u3;
+  reg row: u5;          // the band
+  reg spent: u10;       // its ticks
+  reg world: u5;
+  reg objects: u2;      // the group of objects next to be drawn
+  reg number: u10;      // the object
+  reg line: u3;
+  reg side: u1;
+  reg part: u3;
+  // The world's attributes.
+  reg head: u16;
+  reg gx: u32;
+  reg gp: u32;
+  reg gy: u32;
+  reg mx: u32;
+  reg mp: u32;
+  reg my: u32;
+  reg right: u32;       // the width - 1, or below 0
+  reg bottom: u32;      // the height - 1
+  reg params: u16;
+  reg beyond: u16;
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The processor's side
+
+  fn status() -> u16 {
+    let showing = column != 384;
+    return cat(5'd0, lock, synce, refresh, clock < FRAME >> 1, 1'd1,
+      showing && eye && shown, showing && !eye && shown, showing && eye && !shown, showing && !eye && !shown, disp, 1'd0);
+  }
+  fn drawing_status() -> u16 {
+    let busy = stage != IDLE;
+    return cat(busy && spent < 280, 2'd0, busy ? row : 5'd0, 3'd0, overtime, busy && !shown, busy && shown, xpen, 1'd0);
+  }
+  fn register(a: u7) -> u16 {
+    match a {
+      0x00 => { return pending; }
+      0x02 => { return enabled; }
+      0x20 => { return status(); }
+      0x24 | 0x26 | 0x28 | 0x2A => { return zext(bright[(a - 0x24)[2:1]], 16); }
+      0x2E => { return zext(frmcyc, 16); }
+      0x30 => { return 0xAFAF; }
+      0x40 => { return drawing_status(); }
+      0x44 => { return 2; }
+      0x48 | 0x4A | 0x4C | 0x4E => { return zext(spt[a[2:1]], 16); }
+      0x60 | 0x62 | 0x64 | 0x66 | 0x68 | 0x6A | 0x6C | 0x6E => { return zext(palette[a[3:1]], 16); }
+      0x70 => { return zext(bkcol, 16); }
+      _ => { return 0; }
+    }
+  }
+  fn place(a: u19) -> u17 { return a[18] ? cat(1'd0, a[14:13], 2'd3, a[12:1]) : a[17:1]; } // of memory, in vram
+  fn is_memory(a: u19) -> u1 { return !a[18] || a[17:15] == 7; }
+  fn is_register(a: u19) -> u1 { return a[18:11] == 0xBF && a[10:7] == 0; }
+  fn half(a: u19) -> u16 {
+    return is_memory(a) ? vram[place(a)] : is_register(a) ? register(cat(a[6:1], 1'd0)) : 16'd0;
+  }
+
+  proc set(a: u7, v: u16) {
+    match a {
+      0x02 => { enabled = v & 0xE01F; }
+      0x04 => { pending = pending & ~v; }
+      0x22 => {
+        lock = v[10];
+        synce = v[9];
+        refresh = v[8];
+        disp = v[1];
+        if v[0] {
+          enabled = enabled & (XPEND | SBHIT);
+          pending = pending & (XPEND | SBHIT);
+        }
+      }
+      0x24 | 0x26 | 0x28 | 0x2A => { bright[(a - 0x24)[2:1]] = v[7:0]; }
+      0x2E => { frmcyc = v[3:0]; }
+      0x42 => {
+        sbcmp = v[12:8];
+        xpen = v[1] && !v[0];
+        if v[0] {
+          stage = IDLE;
+          overtime = 0;
+          enabled = enabled & ~(TIMEERR | XPEND | SBHIT);
+          pending = pending & ~(TIMEERR | XPEND | SBHIT);
+        }
+      }
+      0x48 | 0x4A | 0x4C | 0x4E => { spt[a[2:1]] = v[9:0]; }
+      0x60 | 0x62 | 0x64 | 0x66 | 0x68 | 0x6A | 0x6C | 0x6E => { palette[a[3:1]] = v[7:0]; }
+      0x70 => { bkcol = v[1:0]; }
+      _ => {}
+    }
+  }
+  proc write_half(a: u19, v: u16, low: u1, high: u1) {
+    if is_memory(a) {
+      let at = place(a);
+      vram[at] = low && high ? v : low ? cat(vram[at][15:8], v[7:0]) : cat(v[15:8], vram[at][7:0]);
+    } else if is_register(a) { set(cat(a[6:1], 1'd0), v); }
+  }
+  proc access() {
+    let even = address & 0x7FFFE;
+    match size {
+      // A register takes a whole halfword of the processor's, also when a byte is stored.
+      0 => { write_half(even, address[0] ? cat(data[7:0], 8'd0) : data[15:0], !address[0], address[0]); }
+      1 => { write_half(even, data[15:0], 1, 1); }
+      _ => {
+        write_half(even, data[15:0], 1, 1);
+        write_half(even | 2, data[31:16], 1, 1);
+      }
+    }
+  }
+
+  comb {
+    din = select && !rw ? cat(half(address | 2), half(address & 0x7FFFD)) : 32'd0;
+    irq = (pending & enabled) != 0;
+    frame = clock == (VIEW == 0 ? 17'd40000 : 17'd90000);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Showing
+
+  proc show_column() {
+    let entry = vram[TABLES + cat(8'd0, eye, 8'hAF - cat(1'd0, column[8:2]))];
+    let times = zext(entry[15:8], 20) + 1;
+    let a = zext(bright[0], 20);
+    let b = zext(bright[1], 20);
+    let c = a + b + zext(bright[2], 20);
+    let on = disp && synce;
+    let light_a = GLOW[on ? (a * times > 128 ? 8'd128 : (a * times)[7:0]) : 8'd0];
+    let light_b = GLOW[on ? (b * times > 128 ? 8'd128 : (b * times)[7:0]) : 8'd0];
+    let light_c = GLOW[on ? (c * times > 128 ? 8'd128 : (c * times)[7:0]) : 8'd0];
+    let glow = cat(light_c, light_b, light_a, 8'd0);
+    let from = cat(1'd0, eye, shown, column, 5'd0);
+    let to = zext(column, 32) + (VIEW == 1 && eye ? 32'd384 : 32'd0);
+    var points: u16 = 0;
+    for y: u8 in 0 .. 224 {
+      if y[2:0] == 0 { points = vram[from + zext(y[7:3], 17)]; }
+      let v = (glow >> cat(points[1:0], 3'd0))[7:0];
+      points = points >> 2;
+      let at = zext(y, 32) * zext(WIDE, 32) + to;
+      if VIEW == 2 { picture[at] = eye ? cat(picture[at][23:16], v, v) : cat(v, picture[at][15:0]); }
+      else if VIEW == 1 || !eye { picture[at] = cat(v, 16'd0); }
+    }
+  }
+
+  proc show() {
+    if clock == 0 {
+      pending = pending | FRAMESTART;
+      if games == 0 {
+        games = frmcyc;
+        if stage != IDLE {
+          overtime = 1;
+          pending = pending | TIMEERR;
+        } else if xpen {
+          pending = pending | GAMESTART;
+          overtime = 0;
+          shown = !shown;
+          stage = WORLD;
+          row = 0;
+          begin_band();
+        }
+      } else { games = games - 1; }
+    }
+    if clock == 15000 || clock == 65000 {
+      eye = clock == 65000;
+      column = 0;
+      wait = 0;
+    }
+    if column != 384 {
+      if wait == 0 {
+        show_column();
+        wait = COLUMN;
+        column = column + 1;
+        if column == 384 { pending = pending | (eye ? RFBEND : LFBEND); }
+      }
+      wait = wait - 1;
+    }
+    clock = clock == FRAME - 1 ? 17'd0 : clock + 1;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Drawing
+
+  proc begin_band() {
+    if row == sbcmp { pending = pending | SBHIT; }
+    spent = 0;
+    world = 31;
+    objects = 3;
+    let fill = cat(back, back, back, back, back, back, back, back);
+    for k: u11 in 0 .. 1024 { band[k[9:0]] = fill; }
+    back = bkcol;
+    stage = WORLD;
+  }
+
+  fn turned(v: u16) -> u16 {
+    let x = cat(v[7:0], v[15:8]);
+    let z = ((x >> 4) & 0x0F0F) | ((x & 0x0F0F) << 4);
+    return ((z >> 2) & 0x3333) | ((z & 0x3333) << 2);
+  }
+  // The 8 points of a line of a character.
+  fn points_of(character: u11, y: u3, flip_x: u1, flip_y: u1) -> u16 {
+    let v = vram[cat(1'd0, character[10:9], 2'd3, character[8:0], flip_y ? ~y : y)];
+    return flip_x ? turned(v) : v;
+  }
+
+  // Puts 8 points of a character over the band, the first at x, on the line at `at` (the eye and the line), of them those
+  // from `from` to `to`.
+  proc put(at: u4, x: u32, from: u32, to: u32, points: u16, colours: u8) {
+    let l = points & 0x5555;
+    let h = (points >> 1) & 0x5555;
+    if points != 0 {
+      let c = (l & ~h) * zext(colours[3:2], 16) | (h & ~l) * zext(colours[5:4], 16) | (l & h) * zext(colours[7:6], 16);
+      var m: u16 = (l | h) * 3;
+      if slt(x, from) { m = m & (16'hFFFF << cat((from - x)[2:0], 1'd0)); }
+      if slt(to, x + 7) { m = m & (16'hFFFF >> cat((x + 7 - to)[2:0], 1'd0)); }
+      let up = cat(x[2:0], 1'd0);
+      let k = (x + 8)[8:3];
+      let mask = zext(m, 32) << up;
+      let v = zext(c & m, 32) << up;
+      let one = cat(at, k);
+      let two = one + 1;
+      band[one] = (band[one] & ~mask[15:0]) | v[15:0];
+      if mask[31:16] != 0 { band[two] = (band[two] & ~mask[31:16]) | v[31:16]; }
+    }
+  }
+
+  // The cell of the world's background, by its place in cells.
+  fn cell(x: u32, y: u32) -> u16 {
+    let scx = head[11:10];
+    let scy = head[9:8];
+    if head[7] && ((x >> (6 + zext(scx, 4))) != 0 || (y >> (6 + zext(scy, 4))) != 0) { return vram[cat(1'd1, beyond)]; }
+    let many = zext(scx, 3) + zext(scy, 3) > 3;
+    let wide = many ? 2'd3 - scy : scx;      // of 8 maps at most, repeated beyond
+    let across = x[8:6] & ~(3'd7 << wide);
+    let down = (y[8:6] & ~(3'd7 << scy)) << wide;
+    let maps = many ? 3'd7 : ~(3'd7 << (zext(scx, 3) + zext(scy, 3)));
+    let map = cat(head[3], (head[2:0] & ~maps) | across | down);
+    return vram[cat(1'd1, map, y[5:0], x[5:0])];
+  }
+
+  fn param(k: u16) -> u16 { return vram[cat(1'd1, k)]; }
+
+  proc background_line(y: u32) {
+    let down = y - gy;
+    let left = side ? gx + gp : gx - gp;
+    let end = left + right;
+    let from = left[31] ? 32'd0 : left;
+    let to = slt(end, 383) ? end : 32'd383;
+    if slt(to, from) { return; }
+    let at = cat(side, line);
+    if head[13] { // affine
+      let e = params + cat(down[12:0], 3'd0);
+      let shift = sext(param(e | 1), 32);
+      let off = shift[31] ? (side ? 32'd0 : 0 - shift) : (side ? shift : 32'd0);
+      let dx = sext(param(e | 3), 32);
+      let dy = sext(param(e | 4), 32);
+      var sx = (sext(param(e), 32) << 6) + dx * (from - left + off);
+      var sy = (sext(param(e | 2), 32) << 6) + dy * (from - left + off);
+      for k: u9 in 0 .. 384 {
+        let x = zext(k, 32);
+        if x >= from && x <= to {
+          let c = cell(sar(sx, 12), sar(sy, 12));
+          let v = points_of(c[10:0], sy[11:9], c[13], c[12]);
+          put(at, x, x, x, (v >> cat(sx[11:9], 1'd0)) & 3, palette[cat(1'd0, c[15:14])]);
+          sx = sx + dx;
+          sy = sy + dy;
+        }
+      }
+      return;
+    }
+    let bias = params + cat(down[14:0], 1'd0);
+    let moved = head[12] ? sext(param(side ? bias | 1 : bias)[12:0], 32) : 32'd0;
+    let sx = (side ? mx + mp : mx - mp) + moved + from - left;
+    let sy = my + down;
+    var x = from - zext(sx[2:0], 32);
+    var column_of = sar(sx, 3);
+    for k: u6 in 0 .. 49 {
+      if !slt(to, x) {
+        let c = cell(column_of, sar(sy, 3));
+        put(at, x, from, to, points_of(c[10:0], sy[2:0], c[13], c[12]), palette[cat(1'd0, c[15:14])]);
+        x = x + 8;
+        column_of = column_of + 1;
+      }
+    }
+  }
+
+  proc object(n: u10) {
+    let at = OBJECTS + cat(5'd0, n, 2'd0);
+    let jy = vram[at + 2][7:0];
+    let top = zext(row, 8) << 3;
+    let first = top - jy; // the object's line on the band's first, or more than 248 when it begins in the band
+    if first < 8 || first > 248 {
+      let look = vram[at + 1];
+      let what = vram[at + 3];
+      let x = sext(vram[at][9:0], 32);
+      let away = sext(look[9:0], 32);
+      for k: u4 in 0 .. 8 {
+        let l = first + zext(k, 8);
+        if l < 8 {
+          let points = points_of(what[10:0], l[2:0], what[13], what[12]);
+          let colours = palette[cat(1'd1, what[15:14])];
+          let xl = x - away;
+          let xr = x + away;
+          if look[15] && slt(xl, 384) && slt(-8, xl) { put(cat(1'd0, k[2:0]), xl, 0, 383, points, colours); }
+          if look[14] && slt(xr, 384) && slt(-8, xr) { put(cat(1'd1, k[2:0]), xr, 0, 383, points, colours); }
+        }
+      }
+    }
+  }
+
+  proc next_world() {
+    stage = world == 0 ? STORE : WORLD;
+    world = world - 1;
+    part = 0;
+  }
+
+  proc inspect() {
+    let at = HEADS + cat(8'd0, world, 4'd0);
+    head = vram[at];
+    part = 0;
+    if head[6] { stage = STORE; }
+    else if head[15:14] == 0 { next_world(); }
+    else if head[13:12] == 3 {
+      number = spt[objects];
+      stage = GROUP;
+    } else {
+      gx = sext(vram[at + 1][9:0], 32);
+      gp = sext(vram[at + 2][9:0], 32);
+      gy = sext(vram[at + 3], 32);
+      mx = sext(vram[at + 4][12:0], 32);
+      mp = sext(vram[at + 5][14:0], 32);
+      my = sext(vram[at + 6][12:0], 32);
+      right = head[13] ? zext(vram[at + 7][9:0], 32) : sext(vram[at + 7][12:0], 32);
+      let h = sext(vram[at + 8], 32);
+      bottom = !head[13] && h < 7 ? 32'd7 : h;
+      params = vram[at + 9];
+      beyond = vram[at + 10];
+      let top = cat(24'd0, row, 3'd0);
+      side = !head[15];
+      line = 0;
+      if slt(top + 7, gy) || slt(gy + bottom, top) { next_world(); } else { stage = LINES; }
+    }
+  }
+
+  proc lines() {
+    let y = cat(24'd0, row, line);
+    if !slt(y, gy) && !slt(gy + bottom, y) { background_line(y); }
+    line = line + 1;
+    if line == 0 {
+      if side || !head[14] { next_world(); } else { side = 1; }
+    }
+  }
+
+  proc group() {
+    let first = objects == 0 ? 10'd0 : spt[objects - 1] + 1;
+    for k: u4 in 0 .. 8 {
+      if stage == GROUP {
+        object(number);
+        if number == first {
+          objects = objects - 1;
+          next_world();
+        } else { number = number - 1; }
+      }
+    }
+  }
+
+  // Turns 128 points of each of the 8 lines, for one eye, into halfwords of 8 points of a column.
+  proc store() {
+    for k: u5 in 0 .. 16 {
+      let c = cat(part[1:0], k[3:0]);
+      for x: u4 in 0 .. 8 {
+        var v: u16 = 0;
+        for y: u4 in 0 .. 8 {
+          v = cat((band[cat(part[2], y[2:0], c + 1)] >> cat(x[2:0], 1'd0))[1:0], v[15:2]);
+        }
+        vram[cat(1'd0, part[2], !shown, c, x[2:0], row)] = v;
+      }
+    }
+    part = part[1:0] == 2 ? (part[2] ? 3'd7 : 3'd4) : part + 1;
+    if part == 7 { stage = REST; }
+  }
+
+  proc draw() {
+    spent = spent == 1023 ? spent : spent + 1;
+    match stage {
+      WORLD => { inspect(); }
+      LINES => { lines(); }
+      GROUP => { group(); }
+      STORE => { store(); }
+      _ => {
+        if spent >= BAND {
+          if row == 27 {
+            stage = IDLE;
+            pending = pending | XPEND;
+          } else {
+            row = row + 1;
+            begin_band();
+          }
+        }
+      }
+    }
+  }
+
+  tick {
+    if select && rw { access(); }
+    if stage != IDLE { draw(); }
+    show();
+  }
+}
