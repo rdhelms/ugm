@@ -1,0 +1,97 @@
+// A serial EEPROM of 64 words of 16 bits (National's 93C46) on a Jaguar cartridge, as the console reaches it: an access of F14800
+// is a clock, with bit 0 of what is written as the data in; one of F15000 lets the chip go and selects it again; and its data
+// out is bit 0 of F14000.
+//
+// A command is a 1, two bits, and the number of a word: 10 reads, 01 writes, 11 erases, and 00 with the number's two highest
+// bits 11 lets the EEPROM be written, 00 no longer, 10 erases all of it, and 01 writes one word to all of it. A read gives
+// a 0 and then the words from that one on, the highest bit first.
+//
+// Sources: MAME's Jaguar (board.cpp, BSD-3-Clause, by Aaron Giles) for the addresses, and the chip's data sheet. Not described:
+// the time that a write takes; the chip is ready at once.
+
+const JAGUAR_BLANK_EEPROM: u16[64] = [0xFFFF; 64];
+
+component jaguar_eeprom {
+  in reached: u1;
+  in which: u2;     // 0: F14800, 1: F15000
+  in bit: u1;
+  out q: u1;
+
+  const START: u2 = 0;
+  const COMMAND: u2 = 1;
+  const READ: u2 = 2;
+  const WRITE: u2 = 3;
+
+  mem data: u16[64] = JAGUAR_BLANK_EEPROM;
+  reg state: u2;
+  reg taken: u5;    // the bits of the command, or of the word
+  reg command: u8;
+  reg word: u16;
+  reg open: u1;     // it may be written
+  reg level: u1 = 1;
+
+  comb { q = level; }
+
+  tick {
+    if reached && which == 1 {
+      state = START;
+      level = 1;
+    }
+    if reached && which == 0 {
+      match state {
+        START => {
+          if bit {
+            state = COMMAND;
+            taken = 0;
+          }
+        }
+        COMMAND => {
+          command = cat(command[6:0], bit);
+          taken = taken + 1;
+          if taken == 8 {
+            taken = 0;
+            state = START;
+            match command[7:6] {
+              0b10 => {
+                state = READ;
+                word = data[command[5:0]];
+                level = 0;
+              }
+              0b01 => { state = WRITE; }
+              0b11 => { if open { data[command[5:0]] = 0xFFFF; } }
+              _ => {
+                match command[5:4] {
+                  0b11 => { open = 1; }
+                  0b00 => { open = 0; }
+                  0b01 => { state = WRITE; }
+                  _ => { if open { for i: u7 in 0 .. 64 { data[i[5:0]] = 0xFFFF; } } }
+                }
+              }
+            }
+          }
+        }
+        READ => {
+          level = word[15];
+          word = cat(word[14:0], 1'd0);
+          taken = taken + 1;
+          if taken == 16 {
+            taken = 0;
+            command = cat(command[7:6], command[5:0] + 1);
+            word = data[command[5:0]];
+          }
+        }
+        _ => {
+          word = cat(word[14:0], bit);
+          taken = taken + 1;
+          if taken == 16 {
+            state = START;
+            if open {
+              if command[7:6] == 1 { data[command[5:0]] = word; }
+              else { for i: u7 in 0 .. 64 { data[i[5:0]] = word; } }
+            }
+          }
+        }
+      }
+    }
+  }
+}

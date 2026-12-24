@@ -1,0 +1,221 @@
+// The Atari Jaguar of 1993: a 68000, 2 MiB of RAM, Tom (machines/jaguar-tom) with the picture, Jerry (machines/jaguar-jerry) with
+// the sound, two pads and a cartridge, which the person supplies. PAL is 1 for the console sold in Europe. The person
+// supplies the start-up ROM too, or UGM's own takes its place (checks/jaguar-start-rom.ts).
+//
+// One tick is a cycle of the 68000, and 2 of Tom's and Jerry's clocks.
+//
+// Addresses: 000000-1FFFFF the RAM, repeated at 200000; 800000-DFFFFF the cartridge; E00000-E1FFFF the start-up ROM, which is also
+// at 000000 until MEMCON1 is written; F00000-F0FFFF Tom, F10000-F1FFFF Jerry.
+//
+// The bus. Tom's processors, Jerry's and the 68000 reach the RAM and the cartridge, each for itself, when `bus_at` says that the
+// bus is free. For every other address one of them is chosen, Tom before Jerry before the 68000: the device acts in that
+// tick, and its answer is there in the next. A register of 16 bits takes 2 clocks in Tom and what MEMCON1 says in Jerry;
+// what they take on the console is in none of the sources.
+//
+// Sources: Atari's Software Reference Manual for Tom and Jerry (version 10, 1995), as github.com/asterick/jag-docs has
+// it, and MAME's Jaguar (board.cpp, BSD-3-Clause, by Aaron Giles) for the pads, the cartridge's EEPROM, the 68000's interrupt,
+// which has level 2 and vector 64, and the clocks' frequencies.
+// Evidence: the claims in claims.json; the clocks of the bus have none but the manual.
+//
+// Not described: the Jaguar CD, larger pad adapters, the network, the diagnostic port, a second bank of RAM.
+
+component jaguar(PAL: u1 = 0) {
+  // 1: held. Bits 0..20: up, down, left, right, A, B, C, Option, Pause, 0 to 9, *, #
+  in pad1: u21;
+  in pad2: u21;
+
+  mem ram: u32[524288];
+  mem rom: u32[1572864];   // the cartridge, each word's first byte on bits 7..0, and so the two below
+  mem boot: u16[65536];
+  mem wave: u32[1024];     // Jerry's tables
+  reg bus_at: u32;
+  reg ram_row: u13;
+
+  wire cpu_runs: u1;
+  inst cpu: m68000 clock cpu_runs;
+  inst tom: jaguar_tom(ram = ram, rom = rom, bus_at = bus_at, ram_row = ram_row);
+  inst jerry: jaguar_jerry(ram = ram, rom = rom, wave = wave, bus_at = bus_at, ram_row = ram_row);
+  inst eeprom: jaguar_eeprom;
+
+  host clock main(ticks = 13295453 + 1497 * PAL, seconds = 1);
+  host video picture(memory = tom.picture, width = 768, height = 288, frame = tom.frame, shown_width = tom.columns, shown_height = tom.rows,
+    pixel_shape = [across, down]);
+  host audio sound(samples = 13295453 + 1497 * PAL, seconds = 128, strobe = sample, channels = [jerry.left, jerry.right]);
+  host media cartridge(memory = rom);
+  host media start_rom(memory = boot);
+  host media tables(memory = wave);
+  host save cartridge_memory(memory = eeprom.data);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+    labels = ["A", "B", "C", "Option", "Pause", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20],
+    labels = ["A", "B", "C", "Option", "Pause", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#"]);
+
+  reg until: u32;
+  reg seen: u1;            // the 68000's access is not in its first tick
+  reg done: u1;            // it is answered
+  reg was_read: u1;
+  reg fetched: u1;
+  reg there_at: u32;       // when what is fetched is there
+  reg cpu_din: u16;
+  reg waiting: u1;         // the device has acted
+  reg owner: u2;           // 0: Tom, 1: Jerry, 2: the 68000
+  reg target: u2;          // 0: Tom, 1: Jerry, 2: the start-up ROM, 3: nothing
+  reg took: u8;
+  reg from_boot: u64;
+  reg sound_clock: u7;
+
+  wire across: u4;
+  wire down: u5;
+  wire sample: u1;
+  wire at: u24;            // the 68000's address
+  wire active: u1;
+  wire acknowledge: u1;
+  wire inside: u1;         // it is Tom's or Jerry's
+  wire who: u2;
+  wire call: u1;
+  wire call_at: u24;
+  wire call_rw: u1;
+  wire call_lanes: u8;
+  wire call_data: u64;
+  wire din: u64;
+
+  comb {
+    at = cat(cpu.addr, 1'd0);
+    active = cpu.as && (cpu.uds || cpu.lds) && !(done && was_read == cpu.rw);
+    acknowledge = active && cpu.fc == 7;
+    cpu_runs = !(active && seen);
+    cpu.din = cpu_din;
+    cpu.ipl = tom.cpu_irq ? 3'd2 : 3'd0;
+    cpu.vpa = 0;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = 0;
+    inside = active && !acknowledge && at[23:20] == 15;
+
+    who = waiting ? owner : tom.request ? 2'd0 : jerry.request ? 2'd1 : 2'd2;
+    call = !waiting && (tom.request || jerry.request || (inside && !tom.busy));
+    call_at = who == 0 ? tom.addr : who == 1 ? jerry.addr : at;
+    call_rw = who == 0 ? tom.rw : who == 1 ? jerry.rw : !cpu.rw;
+    call_lanes = who == 0 ? tom.lanes : who == 1 ? jerry.lanes : 8'hC0 >> cat(at[2:1], 1'd0);
+    call_data = who == 0 ? tom.dout : who == 1 ? jerry.dout : cat(cpu.data, cpu.data, cpu.data, cpu.data);
+    din = target == 0 ? tom.answer : target == 1 ? jerry.answer : target == 2 ? from_boot : 64'd0;
+
+    tom.call = call && call_at[23:16] == 8'hF0;
+    tom.call_rw = call_rw;
+    tom.call_at = call_at;
+    tom.call_lanes = call_lanes;
+    tom.call_data = call_data;
+    tom.ready = waiting && owner == 0;
+    tom.din = din;
+    tom.io_time = took;
+    tom.jerry = jerry.irq;
+    tom.cpu_wants = active;
+    tom.cpu_taken = acknowledge;
+
+    jerry.call = call && call_at[23:16] == 8'hF1;
+    jerry.call_rw = call_rw;
+    jerry.call_at = call_at;
+    jerry.call_lanes = call_lanes;
+    jerry.call_data = call_data;
+    jerry.ready = waiting && owner == 1;
+    jerry.din = din;
+    jerry.io_time = took;
+    jerry.rom_time = tom.rom_time;
+    let c = jerry.columns;
+    let first = (c[0] ? 6'd0 : pins(pad1, 0)) | (c[1] ? 6'd0 : pins(pad1, 1)) | (c[2] ? 6'd0 : pins(pad1, 2)) | (c[3] ? 6'd0 : pins(pad1, 3));
+    let second = (c[7] ? 6'd0 : pins(pad2, 0)) | (c[6] ? 6'd0 : pins(pad2, 1)) | (c[5] ? 6'd0 : pins(pad2, 2)) | (c[4] ? 6'd0 : pins(pad2, 3));
+    jerry.sticks = cat(~second[3:0], ~first[3:0], 7'h7F, eeprom.q);
+    jerry.buttons = ~cat(second[5:4], first[5:4]);
+    jerry.ntsc = !PAL;
+
+    eeprom.reached = jerry.io;
+    eeprom.which = jerry.io_which;
+    eeprom.bit = jerry.io_rw && jerry.io_bit;
+
+    // 2 clocks of the picture are 12/13 of a square dot across for NTSC, 10/9 for PAL, and a line is 2 dots down.
+    across = PAL ? 4'd5 : 4'd6;
+    down = PAL ? 5'd9 : 5'd13;
+    sample = sound_clock == 0;
+  }
+
+  // What a pad gives in one of its four columns: bit 5 a button (A, B, C, Option), 4 Pause, 3..0 the keys.
+  fn pins(p: u21, column: u2) -> u6 {
+    match column {
+      0 => { return cat(p[4], p[8], p[3], p[2], p[1], p[0]); }
+      1 => { return cat(p[5], 1'd0, p[10], p[13], p[16], p[19]); }
+      2 => { return cat(p[6], 1'd0, p[11], p[14], p[17], p[9]); }
+      _ => { return cat(p[7], 1'd0, p[12], p[15], p[18], p[20]); }
+    }
+  }
+
+  fn swap(v: u32) -> u32 { return cat(v[7:0], v[15:8], v[23:16], v[31:24]); }
+  // Whether time `one` comes before time `other`, also when the count has begun again from 0 between them.
+  fn precedes(one: u32, other: u32) -> u1 { return (one - other)[31]; }
+  fn boot_word(place: u16) -> u16 { let w = boot[place]; return cat(w[7:0], w[15:8]); }
+
+  proc fetch() {
+    let start = precedes(bus_at, until - 2) ? until - 2 : bus_at;
+    let in_boot = at[23:20] == 14 || !tom.configured;
+    let in_ram = !in_boot && at[23:22] == 0;
+    bus_at = start + (in_ram ? (at[23:11] == ram_row ? 32'd2 : 32'd5) : zext(tom.rom_time, 32));
+    there_at = bus_at;
+    fetched = 1;
+    if in_ram {
+      ram_row = at[23:11];
+      let w = ram[at[20:2]];
+      if cpu.rw { cpu_din = at[1] ? w[15:0] : w[31:16]; }
+      else {
+        let bits = cat(cpu.uds ? 8'hFF : 8'd0, cpu.lds ? 8'hFF : 8'd0);
+        let mask = at[1] ? zext(bits, 32) : cat(bits, 16'd0);
+        ram[at[20:2]] = (w & ~mask) | (cat(cpu.data, cpu.data) & mask);
+      }
+    } else if in_boot { cpu_din = boot_word(at[16:1]); }
+    else if at[23] {
+      let w = swap(rom[at[22:2]]);
+      cpu_din = at[1] ? w[15:0] : w[31:16];
+    } else { cpu_din = 0xFFFF; }
+  }
+
+  tick {
+    until = until + 2;
+    sound_clock = sound_clock + 1;
+
+    let answered = waiting && owner == 2;
+    if waiting { waiting = 0; }
+    else if call {
+      waiting = 1;
+      owner = who;
+      let words = zext(call_lanes[7:6] != 0, 8) + zext(call_lanes[5:4] != 0, 8) + zext(call_lanes[3:2] != 0, 8) + zext(call_lanes[1:0] != 0, 8);
+      let page = call_at[23:16];
+      target = page == 8'hF0 ? 2'd0 : page == 8'hF1 ? 2'd1 : page[7:4] == 14 ? 2'd2 : 2'd3;
+      took = page == 8'hF0 ? (call_rw && call_at[15] ? words : words << 1) : page == 8'hF1 ? words * tom.peripheral_time : tom.rom_time;
+      if page[7:4] == 14 {
+        let place = call_at[16:3];
+        from_boot = cat(boot_word(cat(place, 2'd0)), boot_word(cat(place, 2'd1)), boot_word(cat(place, 2'd2)), boot_word(cat(place, 2'd3)));
+      }
+    }
+
+    if !cpu.as {
+      done = 0;
+      seen = 0;
+      fetched = 0;
+    } else if active {
+      if acknowledge {
+        cpu_din = 0x40;
+        done = 1;
+      } else if inside {
+        if answered {
+          cpu_din = (din >> cat(~at[2:1], 4'd0))[15:0];
+          bus_at = (precedes(bus_at, until) ? until : bus_at) + zext(took, 32);
+          done = 1;
+        }
+      } else {
+        if !fetched && !tom.busy && precedes(bus_at, until) { fetch(); }
+        if fetched && !precedes(until + 2, there_at) { done = 1; }
+      }
+      was_read = cpu.rw;
+      seen = !done;
+      if done { fetched = 0; }
+    }
+  }
+}

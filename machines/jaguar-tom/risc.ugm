@@ -67,7 +67,7 @@ component jaguar_risc(DSP: u1 = 0, CLOCKS: u8 = 2) {
   mem ram: u32[524288];
   mem rom: u32[1572864]; // the cartridge, each word's first byte on bits 7..0
   mem own: u32[WORDS];
-  mem wave: u32[1024];   // the DSP's tables
+  mem wave: u32[1024];   // the DSP's tables, as `rom`
   reg bus_at: u32;
   reg ram_row: u13;
 
@@ -215,7 +215,7 @@ component jaguar_risc(DSP: u1 = 0, CLOCKS: u8 = 2) {
       load_at = outside_at;
       busy = 1;
     } else if is_registers(a) { r[cat(bank, to)] = own_register(a[5:2]); last = cat(1'd1, to); }
-    else if DSP && a[23:12] == 12'hF1D { r[cat(bank, to)] = wave[a[11:2]]; last = cat(1'd1, to); }
+    else if DSP && a[23:12] == 12'hF1D { r[cat(bank, to)] = swap(wave[a[11:2]]); last = cat(1'd1, to); }
     else { device(a, wide, 0, 0, to); }
   }
   proc store(a: u24, wide: u2, v: u32) {
