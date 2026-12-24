@@ -1,6 +1,7 @@
 // The messages between the page (app.ts) and the worker that runs the Session (runner.ts).
 
 import type { Form, Found, HostInfo, Lenses, Look, Mod, Recording, Source } from '../src/index.ts';
+import type { Edge, Reason } from '../src/condition.ts';
 import type { Labels } from './diagram.ts';
 import type { Pos } from '../src/syntax.ts';
 import type { PixelShape } from '../src/ir.ts';
@@ -75,6 +76,12 @@ export type ToRunner =
   // Looks for changes of one byte that keep the machine from making the change that the last 'cause' found, and answers
   // with 'stops'.
   | { t: 'stops'; id: number }
+  // Asks which of the other numbers that the machine keeps decided that the change that the last 'cause' found came when
+  // it did (src/reason.ts), and answers with 'why'.
+  | { t: 'why'; id: number }
+  // Looks for changes of one byte that move an end of the values of reason `of` of the last 'why' to `to`, and answers
+  // with 'moves'.
+  | { t: 'moves'; id: number; of: number; edge: Edge; to: bigint }
   // Sets one byte of the content that the person loaded (null: to what their file holds) in the running machine, as a
   // state edit, and answers with 'patched'.
   | { t: 'patch'; byte: ByteAt; value: number | null }
@@ -147,6 +154,10 @@ export type CauseView = { tick: number; ago: number | null; width: number; was: 
 // A change of one byte that stops it (src/cause.ts, Stop).
 export type StopView = { byte: ByteAt; was: number; now: number; value: number; others: number };
 
+// A number that decided it (src/condition.ts, Reason): `place` is the expression of where it is, and `cell` is null for what
+// a host input holds.
+export type ReasonView = { place: string; cell: Found | null; reason: Reason };
+
 // A place that the machine's rules name, and the bits that it holds.
 export type PlaceValue = { name: string; width: number; value: bigint };
 // The most places that a search lists.
@@ -175,6 +186,8 @@ export type FromRunner =
   // cause: null when there is none, and why.
   | { t: 'cause'; id: number; cause: CauseView | null; why: string }
   | { t: 'stops'; id: number; stops: StopView[] }
+  | { t: 'why'; id: number; reasons: ReasonView[] }
+  | { t: 'moves'; id: number; of: number; stops: StopView[] }
   // base: what the person's own file holds there.
   // print: the SHA-256 fingerprint of all that it holds.
   | { t: 'patched'; byte: ByteAt; base: number; print: string; value: number }

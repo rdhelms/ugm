@@ -1,11 +1,10 @@
 // What changed a value: when a running machine last changed a number that it keeps, what the new value was computed from,
 // and which one change to the game's own content would keep the machine from making that change.
 //
-// A Rewind (rewind.ts) keeps the recent past of a Session, and a Design is deterministic, so a second machine of the same
-// Design can live through any stretch of that past again: it takes the state of a capture, and then the events that the
-// Session's log holds. lastChange finds the tick that last changed the value in that way, and has the ticks before it
-// traced (trace.ts), which gives the value as an expression over what the machine kept, such as `machine.ram[0x32] - 1`,
-// and says which elements of the game's content the numbers in it came from.
+// lastChange finds the tick that last changed the value, by having another machine live through the recent past again
+// (past.ts), and has the ticks before it traced (trace.ts), which gives the value as an expression over what the machine
+// kept, such as `machine.ram[0x32] - 1`, and says which elements of the game's content the numbers in it came from. (Why
+// the machine made the change at that moment is what reason.ts finds.)
 //
 // stopsOf tries changes to the content: it lives through the stretch before the change again with one byte that the
 // machine read in it changed, and keeps those with which the value does not change. Of these it puts first the ones that
@@ -14,18 +13,18 @@
 //
 // Neither changes the Session, but for a capture that its Rewind makes of the state that it is in.
 
-import type { Design, Expr, NamedPlace } from './ir.ts';
+import type { Design, NamedPlace } from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
-import { Session, type InputEvent } from './host.ts';
-import { Analysis, forChildren } from './analysis.ts';
-import { expressions } from './optimize.ts';
+import { Analysis } from './analysis.ts';
 import { evaluatorFor } from './interpret.ts';
-import { writtenMemories, type Rewind } from './rewind.ts';
+import { captureBefore, cellName, differences, equal, Past, put, read, same, ticksIn, widthOf, type Mark } from './past.ts';
+import type { Rewind } from './rewind.ts';
 import type { Found } from './search.ts';
 import { leavesOf, PASSING, Trace, type Cell, type Node } from './trace.ts';
 import { big } from './values.ts';
 
 export type { Cell } from './trace.ts';
+export { cellName } from './past.ts';
 
 // A piece of a formula's text. With `cell`, the text names what the machine keeps there; with `from`, it is a number that
 // was computed from those elements of memories that the machine never writes.
@@ -69,113 +68,11 @@ export function cellsOfPlace(m: Executor, p: NamedPlace): Cell[] {
   return out.filter((c, i) => out.findIndex((x) => same(x, c)) === i);
 }
 
-const same = (a: Cell, b: Cell): boolean => a.slot === b.slot && a.index === b.index;
-const read = (m: Executor, c: Cell): bigint => (c.index < 0 ? m.regValue(c.slot) : m.memValue(c.slot, c.index));
-const equal = (a: readonly bigint[], b: readonly bigint[]): boolean => a.every((v, i) => v === b[i]);
-
-// The name of a cell, as rules name it.
-export const cellName = (d: Design, c: Cell): string =>
-  c.index < 0 ? `machine.${d.regs[c.slot].path}` : `machine.${d.mems[c.slot].path}[0x${c.index.toString(16).toUpperCase()}]`;
-
-// ----- living through the past again -----
-
-// The memories that a Design reads: not those that only the host does, such as a picture.
-function readMemories(d: Design): Set<number> {
-  const out = new Set<number>();
-  const look = (e: Expr): void => { if (e.k === 'mem') out.add(e.slot); forChildren(e, look); };
-  for (const c of d.comb) look(c.value);
-  for (const r of [...d.ticks, ...d.procs, ...d.fns]) expressions(r.body, look);
-  return out;
-}
-
-// The state of a machine at one time, but for the memories that nothing changes or that only the host reads.
-type Mark = { tick: number; event: number; regs: bigint[]; inputs: bigint[]; mems: (Uint32Array | bigint[] | null)[] };
-
-class Past {
-  readonly machine: Executor;
-  tick: number;
-  private event = 0; // how many of the events it has made
-  private readonly session: Session;
-  private readonly events: InputEvent[];
-  private readonly changing: boolean[]; // the memories that a mark holds: those that change and that the machine reads
-
-  // From capture k of a Rewind on, to the end of the Session's log.
-  constructor(rewind: Rewind, k: number, tier: Tier) {
-    const d = rewind.session.design;
-    const { tick, logLength } = rewind.kept[k];
-    this.session = new Session(d, tier);
-    this.machine = this.session.machine;
-    this.tick = tick;
-    this.events = rewind.session.log.slice(logLength);
-    const written = writtenMemories(d);
-    for (const e of this.events) if (e.kind === 'load') for (const x of [...d.host.media, ...d.host.save]) if (x.name === e.name) written.add(x.mem);
-    const read = readMemories(d);
-    this.changing = d.mems.map((_, i) => written.has(i) && read.has(i));
-    rewind.copyTo(k, this.machine);
-  }
-
-  // The events of ticks before `to` are made, and those of `to` itself when it runs on from there.
-  runTo(to: number): void {
-    while (this.tick < to) {
-      this.makeEvents();
-      const next = this.events[this.event]?.tick ?? Infinity;
-      const n = Math.min(to, next) - this.tick;
-      this.machine.run(n, [], () => false);
-      this.tick += n;
-    }
-  }
-
-  // Makes the events of the tick that it is at, and tells `input` of each input.
-  makeEvents(input: (signal: number, value: bigint) => void = () => {}): void {
-    for (; this.event < this.events.length && this.events[this.event].tick <= this.tick; this.event++) {
-      const e = this.events[this.event];
-      if (e.kind === 'load') this.session.load(e.name, e.bytes);
-      else {
-        this.machine.setInput(e.name, e.value);
-        input(this.machine.signalSlot(e.name), e.value);
-      }
-    }
-  }
-
-  mark(): Mark {
-    const m = this.machine;
-    const d = m.design;
-    return {
-      tick: this.tick,
-      event: this.event,
-      regs: d.regs.map((_, i) => m.regValue(i)),
-      inputs: d.host.inputs.map((s) => m.signalValue(s)),
-      mems: d.mems.map((x, i) => {
-        if (!this.changing[i]) return null;
-        if (x.width > 32) return Array.from({ length: x.size }, (_, k) => m.memValue(i, k));
-        const cells = new Uint32Array(x.size);
-        m.copyMemory(i, cells);
-        return cells;
-      }),
-    };
-  }
-
-  back(to: Mark): void {
-    const m = this.machine;
-    this.tick = to.tick;
-    this.event = to.event;
-    to.regs.forEach((v, i) => m.setRegValue(i, v));
-    to.inputs.forEach((v, i) => m.setSignalValue(m.design.host.inputs[i], v));
-    to.mems.forEach((cells, i) => {
-      if (cells instanceof Uint32Array) m.writeMemory(i, cells);
-      else cells?.forEach((v, k) => m.setMemValue(i, k, v));
-    });
-  }
-}
-
 // ----- finding the change -----
 
 // How long a Trace may take in all, in milliseconds, before a longer one is not tried.
 const TRACE_MS = 1500;
 const PARTS = 16; // into how many parts a stretch is cut to find the part in which the value changed
-
-// The ticks in one part in `n` of a second, or as many as a machine without a clock is given for it.
-const ticksIn = (d: Design, n: number): number => (d.host.clock ? Math.max(1, Math.round(Number(d.host.clock.num) / Number(d.host.clock.den) / n)) : Math.round(60000 / n));
 
 // The last change that a machine made to a value, whose bits are what it keeps at `cells`, before tick `until` (by default,
 // before now); null when the value was then what it was at the earliest tick that the Rewind reaches.
@@ -209,13 +106,6 @@ export function lastChange(rewind: Rewind, cells: readonly Cell[], tier: Tier, u
     hi = Math.min(last + step, hi);
   }
   return trace(rewind, cells, lo, now, tier);
-}
-
-// The latest capture at or before a tick, or the earliest.
-function captureBefore(rewind: Rewind, tick: number): number {
-  let k = rewind.count - 1;
-  while (k > 0 && rewind.kept[k].tick > tick) k--;
-  return k;
 }
 
 // Traces the ticks up to and with tick `tick`: more and more of them, until the formulas are made of what the machine
@@ -376,18 +266,6 @@ export function stopsOf(rewind: Rewind, cells: readonly Cell[], change: Change, 
   const stays = equal(value(), after);
   const late = past.mark();
 
-  const differences = (a: Mark, b: Mark, patched: Cell): number => {
-    let n = 0;
-    const counts = (c: Cell): boolean => !same(c, patched) && !cells.some((x) => same(x, c));
-    a.regs.forEach((v, slot) => { if (v !== b.regs[slot] && counts({ slot, index: -1 })) n++; });
-    a.mems.forEach((x, slot) => {
-      const y = b.mems[slot];
-      if (x === null || y === null) return;
-      for (let i = 0; i < x.length; i++) if (x[i] !== y[i] && counts({ slot, index: i })) n++;
-    });
-    return n;
-  };
-
   // What the machine reads there, in the order in which it is worth trying: the numbers of the formula, then what the
   // machine never writes, then what it has not written for as long as the Rewind goes back (a program that it loaded).
   const constants = change.writes.flatMap((w) => w.formula.flatMap((p) => p.from ?? []));
@@ -428,7 +306,7 @@ export function stopsOf(rewind: Rewind, cells: readonly Cell[], change: Change, 
           past.runTo(soon);
           if (settled && !equal(value(), was)) return;
           const mark = past.mark();
-          stops.push({ cell: c, byte, was: held, now: x, value: v, others: differences(mark, early, c), kept: readOnly[c.slot], mark });
+          stops.push({ cell: c, byte, was: held, now: x, value: v, others: differences(mark, early, [c, ...cells]), kept: readOnly[c.slot], mark });
         });
       }
     }
@@ -439,9 +317,8 @@ export function stopsOf(rewind: Rewind, cells: readonly Cell[], change: Change, 
   // 0 as it is. So other values are put in its place, near the one that it was, of which the machine changes each when
   // its content is as it was.
   const lowest = cells[0];
-  const bits = lowest.index < 0 ? d.regs[lowest.slot].width : d.mems[lowest.slot].width;
-  const put = (v: bigint): void => (lowest.index < 0 ? m.setRegValue(lowest.slot, v) : m.setMemValue(lowest.slot, lowest.index, v));
-  const stands = (v: bigint): boolean => { put(v); past.runTo(soon); return read(m, lowest) === v; };
+  const bits = widthOf(d, lowest);
+  const stands = (v: bigint): boolean => { put(m, lowest, v); past.runTo(soon); return read(m, lowest) === v; };
   const near = [1n, 2n, -1n].map((n) => BigInt.asUintN(bits, was[0] + n)).filter((v, i, all) => v !== was[0] && all.indexOf(v) === i)
     .filter((v) => { past.back(start); return !stands(v); });
 
@@ -455,7 +332,7 @@ export function stopsOf(rewind: Rewind, cells: readonly Cell[], change: Change, 
       past.back(mark);
       past.runTo(later);
       if (stays && !equal(value(), was)) return;
-      const others = differences(past.mark(), late, s.cell);
+      const others = differences(past.mark(), late, [s.cell, ...cells]);
       if (others <= MOST_OTHERS) compared.push({ ...s, others });
     });
   }
