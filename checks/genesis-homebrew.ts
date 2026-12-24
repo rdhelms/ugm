@@ -123,8 +123,10 @@ export const genesisHomebrew: Check = {
     const items: ItemResult[] = [];
     for (const game of GAMES) {
       const got = secondsOf(pictures(new Session(design, wasm), await cartridge(env, game)));
-      const other = got.flatMap((x, k) => (x === game.seen[k] ? [] : [k + 1]));
-      items.push({ id: game.name, passed: got.length - other.length, total: got.length, failures: other.map((k) => `second ${k} has a picture that ares's has not`) });
+      got.forEach((x, k) => {
+        const same = x === game.seen[k];
+        items.push({ id: `${game.name}, second ${k + 1}`, passed: Number(same), total: 1, failures: same ? [] : ['a picture that ares\'s has not'] });
+      });
     }
     return { check: this.id, unit: 'second', items };
   },
