@@ -12,6 +12,11 @@ import { serve } from '../web/serve.ts';
 import { machines, servedMedium } from '../web/build.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
 import { amigaBootRom } from '../checks/amiga-boot.ts';
+import { CPS1 } from '../checks/cps1-mame.ts';
+import { GALAXIAN } from '../checks/galaxian-mame.ts';
+import { TAITO_F2 } from '../checks/taito-f2-mame.ts';
+import { TOAPLAN1 } from '../checks/toaplan1-mame.ts';
+import { filesOf as romsOf, setOf } from '../checks/mame-board.ts';
 import { build, RUNS } from '../checks/snes-ares.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
@@ -24,6 +29,7 @@ import { arrived, departed, newId, received, refusal, type Peer } from '../rooms
 import { ROOMS } from '../web/together.ts';
 import { replayRecording } from '../web/replay.ts';
 import { compiled } from '../src/compile.ts';
+import { wasm } from '../src/wasm.ts';
 import { makeStorages, rootWith, zipFolder, type FolderFile } from '../web/setup.ts';
 import { unzip as unzipEntries, zip } from '../web/zip.ts';
 import { defaultBindings } from '../web/controls.ts';
@@ -32,6 +38,8 @@ import { nodeEnv } from './corpus.ts';
 import { pdfGreys, readTable } from './manual.ts';
 import { sci0ScreenLines } from '../checks/sci.ts';
 import { machineDesign, machineSources, root } from './load.ts';
+import { setsFor } from './mame-board.ts';
+import { sha1, storagesOf } from '../web/sets.ts';
 import { HARD_DISK_SECONDS, KEEP_CREATED, KEEP_WRITTEN, KQ1, KQ1_EGA_ROOM_1, KQ1_ROOM_1, KQ3, KQ3_EGA_ROOM_1, KQ3_KEYS, KQ3_SECONDS, KQ4, KQ4_ASKED, KQ4_CARD, KQ4_KEY_CELLS, KQ4_PAST, KQ4_PAST_AFTER, kq4Answer, kq4Key, kq4Question, keepHardDiskFolder, TONE_SECONDS, toneFolder, VGA_SECONDS, vgaColour, vgaFolder, vgaPixel, sbFolder, CARD_SECONDS, PC_SPEED, PC_LEAST_SPEED, mouseFolder, MOUSE_SECONDS, MOUSE_STATE } from './ibmpc.ts';
 
 const dist = join(root, 'dist');
@@ -811,6 +819,34 @@ describe('a game of the person\'s own, opened from the library', () => {
     await page.click('a.back');
     await page.waitForSelector('#library:not([hidden]) li[data-game]');
   };
+
+  for (const [board, k] of [[CPS1, 3], [GALAXIAN, 7], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
+    // UGM's own program, tiles and palettes in place of a game's: the page's list of sets has their SHA-1s in place of that game's, and lists none twice, so no two of
+    // the run's files may be alike.
+    const all = setsFor(board);
+    const run = board.runs(all)[k];
+    const set = setOf(all, run.set);
+    const files = Object.entries(romsOf(all, set, run.storages));
+    const context = await browser.newContext();
+    await context.route('**/play/machines.js', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: files.reduce((text, [name, bytes]) => text.replaceAll(name, sha1(bytes)), await response.text()) });
+    });
+    const { page, errors } = await library(context);
+    await opens(page, () => page.setInputFiles('#file', upload(`${set.name}.zip`, zip(files.map(([, bytes], n) => ({ name: `${n}.bin`, bytes }))))));
+    assert.equal(await page.textContent('#name'), set.title);
+    await firstPicture(page);
+    await pause(page);
+    const at = await tickOf(page);
+    const { hash } = await stateAt(page, at);
+    const s = new Session(machineDesign(set.root, board.machine), wasm);
+    const roms = Object.fromEntries(files);
+    for (const [name, bytes] of Object.entries(storagesOf(all, set, (rom) => roms[all.roms[rom][2]]))) s.load(name, bytes);
+    s.run(at);
+    assert.equal(hash, s.hash());
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
 
   test('a cartridge in a .zip opens on its machine, runs as Node runs it, and has its place on the shelf, where it goes on from the tick it was left at until the person removes it', async () => {
     const context = await browser.newContext();
