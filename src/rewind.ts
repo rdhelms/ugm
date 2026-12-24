@@ -24,6 +24,7 @@
 // written any other way needs a new Rewind.
 
 import type { Design, Stmt } from './ir.ts';
+import type { Executor } from './executor.ts';
 import type { Session, VideoFrame } from './host.ts';
 
 // The elements of a memory compared, kept and set as one.
@@ -74,7 +75,7 @@ export class Rewind {
   private readonly written: Set<number>;
   private readonly storageMem: Map<string, number>;
   private scratch = new Uint32Array(BLOCK);
-  private kept = 0;
+  private keptBytes = 0;
   // How long the last capture took, in milliseconds.
   lastCaptureMs = 0;
 
@@ -114,7 +115,7 @@ export class Rewind {
 
   // The bytes that the kept differences take.
   get bytes(): number {
-    return this.kept;
+    return this.keptBytes;
   }
 
   // The bytes that the shadow takes: about the size of the machine's state.
@@ -167,11 +168,54 @@ export class Rewind {
     return frames;
   }
 
+  // The captures kept, the oldest first: the tick of each, and how many events the Session's log held then.
+  get kept(): { tick: number; logLength: number }[] {
+    return this.captures.map(({ tick, logLength }) => ({ tick, logLength }));
+  }
+
+  // The values that some registers (index -1) and elements of memories had in each capture, the oldest first.
+  history(cells: readonly { slot: number; index: number }[]): bigint[][] {
+    const now = cells.map(({ slot, index }) => (index < 0 ? this.shadowRegs[slot] : BigInt(this.shadowMems[slot][index])));
+    const out = [now];
+    for (let k = this.captures.length - 2; k >= 0; k--) {
+      const back = this.captures[k].back!;
+      out.unshift(cells.map(({ slot, index }, i) => {
+        if (index < 0) return back.regs.get(slot) ?? out[0][i];
+        const at = index - (index % CHUNK);
+        const chunk = back.chunks.get(chunkKey(slot, at));
+        return chunk ? BigInt(chunk.values[index - at]) : out[0][i];
+      }));
+    }
+    return out;
+  }
+
+  // Gives another machine of the same Design the state of capture k. The Session and the captures stay as they are.
+  copyTo(k: number, into: Executor): void {
+    const d = this.session.design;
+    const regs = [...this.shadowRegs];
+    const inputs = [...this.shadowInputs];
+    const chunks = new Map<number, Chunk>();
+    for (let i = this.captures.length - 2; i >= k; i--) {
+      const back = this.captures[i].back!;
+      for (const [r, v] of back.regs) regs[r] = v;
+      for (const [r, v] of back.inputs) inputs[r] = v;
+      for (const [key, c] of back.chunks) chunks.set(key, c);
+    }
+    regs.forEach((v, r) => into.setRegValue(r, v));
+    inputs.forEach((v, r) => into.setSignalValue(d.host.inputs[r], v));
+    const put = (slot: number, at: number, values: Cells | bigint[]): void => {
+      if (Array.isArray(values)) values.forEach((v, i) => into.setMemValue(slot, at + i, v));
+      else for (let i = 0; i < values.length; i += BLOCK) into.writeMemory(slot, Uint32Array.from(values.subarray(i, i + BLOCK)), at + i);
+    };
+    this.shadowMems.forEach((values, slot) => put(slot, 0, values));
+    for (const c of chunks.values()) put(c.mem, c.at, c.values);
+  }
+
   // Drops every capture: the Rewind keeps only a capture of the Session's state as it is now.
   forget(): void {
     this.take(false);
     this.captures.splice(0, this.captures.length - 1);
-    this.kept = 0;
+    this.keptBytes = 0;
   }
 
   // Makes the newest capture of the Session's state as it is now, when it has run or logged anything since the newest
@@ -184,14 +228,14 @@ export class Rewind {
     const t0 = performance.now();
     const back = this.differences(last.logLength);
     last.back = back;
-    this.kept += back.bytes;
+    this.keptBytes += back.bytes;
     this.captures.push({ tick: s.tick, logLength: s.log.length, back: null });
     const n = this.captures.length;
     if (join && n >= 3 && this.captures[n - 2].tick - this.captures[n - 3].tick < this.spacing) {
       const older = this.captures[n - 3];
-      this.kept -= older.back!.bytes + back.bytes;
+      this.keptBytes -= older.back!.bytes + back.bytes;
       older.back = joined(older.back!, back);
-      this.kept += older.back.bytes;
+      this.keptBytes += older.back.bytes;
       this.captures.splice(n - 2, 1);
     }
     this.lastCaptureMs = performance.now() - t0;
@@ -199,8 +243,8 @@ export class Rewind {
 
   // Drops the oldest captures while the kept differences take more than the budget.
   private trim(): void {
-    while (this.kept > this.budget && this.captures.length > 1) {
-      this.kept -= this.captures.shift()!.back!.bytes;
+    while (this.keptBytes > this.budget && this.captures.length > 1) {
+      this.keptBytes -= this.captures.shift()!.back!.bytes;
     }
   }
 
@@ -275,7 +319,7 @@ export class Rewind {
         else shadow.set(c.values as Cells, c.at);
         chunks.set(key, { mem: c.mem, at: c.at });
       }
-      this.kept -= back.bytes;
+      this.keptBytes -= back.bytes;
       this.captures[i].back = null;
     }
     this.captures.length = k + 1;

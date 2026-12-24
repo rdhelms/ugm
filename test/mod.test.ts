@@ -183,3 +183,25 @@ test('a mod made through a console lens: an NES game\'s CHR-ROM tile, repainted,
   writeContents(modded, new Map([[CART, contents.get(CART)!]]));
   assert.equal(leftColour(modded), ntscColor(0x2a));
 });
+
+test('written into a machine that keeps the length of a storage, changed content has the length that it had, unless it goes on past it', () => {
+  const d = elaborate([{ file: 'keeps.ugm', text: `component keeps {
+  mem rom: u8[16];
+  reg size: u8;
+  reg last: u8;
+  host media program(memory = rom, length = size);
+  tick { last = rom[0]; }
+}` }], 'keeps');
+  const written = (at: number, value: number): bigint => {
+    const s = new Session(d);
+    s.load('program', Uint8Array.of(1, 2, 0, 0));
+    const c = readContents(s, ['storage:program']);
+    c.get('storage:program')![at] = value;
+    writeContents(s, c);
+    assert.equal(s.machine.memValue(s.machine.memSlot('rom'), at), BigInt(value));
+    return s.machine.reg('size');
+  };
+  assert.equal(written(1, 9), 4n);
+  assert.equal(written(1, 0), 4n);
+  assert.equal(written(6, 5), 7n);
+});

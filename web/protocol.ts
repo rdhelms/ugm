@@ -1,6 +1,6 @@
 // The messages between the page (app.ts) and the worker that runs the Session (runner.ts).
 
-import type { Found, HostInfo, Lenses, Look, Mod, Recording, Source } from '../src/index.ts';
+import type { Form, Found, HostInfo, Lenses, Look, Mod, Recording, Source } from '../src/index.ts';
 import type { Labels } from './diagram.ts';
 import type { Pos } from '../src/syntax.ts';
 import type { PixelShape } from '../src/ir.ts';
@@ -70,6 +70,16 @@ export type ToRunner =
   // Sets what the machine keeps at a found place, or at a place that the rules name, as a state edit (see 'write').
   | { t: 'set-found'; found: Found; value: number }
   | { t: 'set-place'; name: string; value: bigint }
+  // Asks what last changed a value (src/cause.ts), before tick `until` when it is given, and answers with 'cause'.
+  | { t: 'cause'; id: number; of: ValueAt; until: number | null }
+  // Looks for changes of one byte that keep the machine from making the change that the last 'cause' found, and answers
+  // with 'stops'.
+  | { t: 'stops'; id: number }
+  // Sets one byte of the content that the person loaded (null: to what their file holds) in the running machine, as a
+  // state edit, and answers with 'patched'.
+  | { t: 'patch'; byte: ByteAt; value: number | null }
+  // Goes back to a tick that the rewind keeps, and pauses there.
+  | { t: 'go'; tick: number }
   | { t: 'run' }
   | { t: 'pause' }
   | { t: 'step'; ticks: number; untilFrame: boolean }
@@ -123,6 +133,20 @@ export type StateView = {
   window: { path: string; width: number; from: number; values: bigint[] } | null;
 };
 
+// A value that the machine keeps: at a found place, or at one that the rules name.
+export type ValueAt = { found: Found } | { name: string };
+// A byte of what the machine keeps at an element of a memory (0: its lowest). `content` names it in the content that the
+// person loaded, by its target key (src/lens.ts) and its place there; null when the machine itself writes that memory.
+export type ByteAt = { path: string; index: number; width: number; byte: number; content: { target: string; offset: number } | null };
+// A piece of a formula (src/cause.ts, Piece), whose cell the page can ask about in turn, and the bytes of content that a
+// number came from, with what they hold.
+export type FormulaPiece = { text: string; cell: Found | null; from: (ByteAt & { value: number })[] };
+// What last changed a value: the tick; how long before now, in seconds of the machine's clock (null without one); the
+// bits that the value held before and after, of `width` bits; and of each part of it that changed, its place and formula.
+export type CauseView = { tick: number; ago: number | null; width: number; was: bigint; now: bigint; form: Form | null; writes: { place: string; formula: FormulaPiece[] }[] };
+// A change of one byte that stops it (src/cause.ts, Stop).
+export type StopView = { byte: ByteAt; was: number; now: number; value: number; others: number };
+
 // A place that the machine's rules name, and the bits that it holds.
 export type PlaceValue = { name: string; width: number; value: bigint };
 // The most places that a search lists.
@@ -148,6 +172,12 @@ export type FromRunner =
   // count: the places left; list: the first of them (at most FOUND_LISTED).
   | { t: 'found'; count: number; list: Found[] }
   | { t: 'numbers'; list: Found[]; places: PlaceValue[] }
+  // cause: null when there is none, and why.
+  | { t: 'cause'; id: number; cause: CauseView | null; why: string }
+  | { t: 'stops'; id: number; stops: StopView[] }
+  // base: what the person's own file holds there.
+  // print: the SHA-256 fingerprint of all that it holds.
+  | { t: 'patched'; byte: ByteAt; base: number; print: string; value: number }
   | { t: 'checked'; id: number; roots: string[]; root: string | null; error: string | null; at: Pos | null; ms: number }
   | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1

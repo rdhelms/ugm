@@ -135,7 +135,7 @@
          and rules that run beside the machine's own (src/syntax.ts, rules; web/rules.ts). -->
     <details id="numbers-panel" class="panel">
       <summary>Find and change a number</summary>
-      <p class="note">Find where a running game keeps a number, such as its lives, its score or the time left. Type the number that the game shows and choose Look. Play until it changes, then look again. A few looks usually leave one place.</p>
+      <p class="note">Find where a running game keeps a number, such as its lives, its score or the time left. Type the number that the game shows and choose Look. Play until it changes, then look again. A few looks usually leave one place. Then ask what changed it: you see what the game computed it from, and can find a change to the game that stops it.</p>
       <p class="row"><label class="field">The number is now <input id="find-value" class="text number" type="text" inputmode="numeric" autocomplete="off"></label> <button id="find-look" class="button small primary">Look</button> <button id="find-unknown" class="button small">It is not shown as a number</button></p>
       <p id="find-more" class="row" hidden><span class="muted">Since the last look it</span> <button class="button small" data-now="more">went up</button> <button class="button small" data-now="less">went down</button> <button class="button small" data-now="changed">changed</button> <button class="button small" data-now="same">stayed the same</button> <button id="find-over" class="button small quiet">Start over</button></p>
       <p id="find-count" class="note" aria-live="polite"></p>
@@ -149,6 +149,12 @@
           <textarea id="rules" class="mono" rows="14" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Rules"></textarea>
           <p class="row"><button id="rules-apply" class="button small" title="Ctrl+Enter">Apply to the running game</button></p>
         </details>
+      </div>
+      <!-- What last changed a number, and the bytes that the person changed to change that (causes.ts). -->
+      <ol id="causes" aria-live="polite" aria-label="What changed it"></ol>
+      <div id="patches-part" hidden>
+        <p class="note">You changed these bytes of the game. They are changed in the running game, and are part of your changes under Mods.</p>
+        <ol id="patches" class="states" aria-label="Changed bytes"></ol>
       </div>
     </details>
 

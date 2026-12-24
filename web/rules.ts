@@ -4,8 +4,8 @@
 
 import { encodeAs, expressionOf, valueOf, type Form, type Found } from '../src/search.ts';
 
-// A place that the text names: how its bits are a number, and whether the text holds it at one.
-export type Named = { name: string; parts: number; kind: Form['kind']; held: boolean };
+// A place that the text names: the expression that it is (`at`), how its bits are a number, and whether the text holds it at one.
+export type Named = { name: string; at: string; parts: number; kind: Form['kind']; held: boolean };
 
 // How the line that names a place says that its bits are decimal digits and not a binary number.
 const KINDS: Record<Form['kind'], string> = { number: '', decimal: ' // binary-coded decimal', digits: ' // a decimal digit in each element' };
@@ -47,7 +47,7 @@ export function namedIn(text: string): Named[] {
     if (!m) return [];
     const parts = partsIn(m[2]);
     const kind = (['decimal', 'digits'] as const).find((k) => ` ${m[3] ?? ''}`.trimEnd() === KINDS[k]) ?? 'number';
-    return [{ name: m[1], parts, kind, held: lines.some((l) => heldLine(m[1]).test(l)) }];
+    return [{ name: m[1], at: m[2], parts, kind, held: lines.some((l) => heldLine(m[1]).test(l)) }];
   });
 }
 

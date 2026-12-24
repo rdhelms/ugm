@@ -5,8 +5,9 @@
 
 import { el, make } from './dom.ts';
 import { bitsOf, emptyRules, nameFrom, namedIn, numberOf, withHeld, withoutPlace, withPlace } from './rules.ts';
+import { Causes } from './causes.ts';
 import { FOUND_LISTED, type PlaceValue, type ToRunner } from './protocol.ts';
-import type { Found, Look } from '../src/search.ts';
+import { expressionOf, type Found, type Look } from '../src/search.ts';
 import type { Pos } from '../src/syntax.ts';
 
 const POLL_MS = 250; // how often the numbers shown are read again
@@ -22,6 +23,7 @@ const shown = (v: number | null): string => (v === null ? '–' : String(v));
 
 export class Numbers {
   rules: string | null = null; // the text of the rules that the machine runs with, if any
+  readonly causes: Causes; // what changed a number
   private readonly post: (m: ToRunner) => void;
   private readonly changed: () => void; // called when the person's rules, not a mod's, start to run
   private empty = ''; // the text shown for no rules
@@ -35,9 +37,18 @@ export class Numbers {
   private asking = false; // whether the numbers were asked for, and their answer has not come
   private waiting: ((ok: boolean) => void)[] = [];
 
-  constructor(post: (m: ToRunner) => void, changed: () => void) {
+  // own: changes a byte of content in the game that the person is making (Causes).
+  constructor(post: (m: ToRunner) => void, changed: () => void, own: (target: string, offset: number, value: number) => boolean) {
     this.post = post;
     this.changed = changed;
+    this.causes = new Causes({
+      post,
+      nameOf: (at) => namedIn(this.rules ?? '').find((n) => n.at === at)?.name ?? null,
+      hold: (f, value) => this.holdPlace(f, value),
+      canHold: () => this.canRule,
+      own,
+      changed,
+    });
     const value = el<HTMLInputElement>('find-value');
     el('find-look').onclick = () => {
       const is = whole(value);
@@ -161,7 +172,7 @@ export class Numbers {
     el('found').replaceChildren(...this.list.map((f, k) => {
       const set = this.setter((value) => this.post({ t: 'set-found', found: f, value }));
       const li = make('li', { dataset: { place: placeText(f) } }, make('span', { className: 'state-tick' }, shown(f.value < 0 ? null : f.value)), make('span', { className: 'state-meta', title: placeText(f) }, placeText(f)));
-      const actions = make('span', { className: 'state-actions row' }, ...set);
+      const actions = make('span', { className: 'state-actions row' }, ...set, this.asker(() => this.causes.ask({ found: f }, placeText(f))));
       if (this.canRule) {
         const name = make('input', { className: 'text name', placeholder: 'a name', ariaLabel: 'Name of this number' });
         const go = make('button', { className: 'button small' }, 'Name it');
@@ -183,6 +194,27 @@ export class Numbers {
     } catch (e) {
       this.showDraft((e as Error).message);
     }
+  }
+
+  // Names a place that the game keeps a part of itself in, and holds it at a value.
+  private holdPlace(f: Found, value: bigint): void {
+    const taken = namedIn(this.text.value);
+    const at = expressionOf(f);
+    let name = taken.find((n) => n.at === at)?.name ?? '';
+    for (let k = 1; name === ''; k++) if (!taken.some((n) => n.name === `code_${k}`)) name = `code_${k}`;
+    try {
+      const text = taken.some((n) => n.at === at) ? this.text.value : withPlace(this.text.value, name, f);
+      void this.change(withHeld(text, name, value));
+    } catch (e) {
+      this.showDraft((e as Error).message);
+    }
+  }
+
+  // The button that asks what last changed a number.
+  private asker(ask: () => void): HTMLElement {
+    const b = make('button', { className: 'button small', title: 'What the game last computed it from' }, 'What changed it?');
+    b.onclick = ask;
+    return b;
   }
 
   // A field for a number and the button that sets it.
@@ -238,7 +270,7 @@ export class Numbers {
       const remove = make('button', { className: 'button small quiet' }, 'Remove');
       remove.onclick = () => edit((t) => withoutPlace(t, n.name));
       return make('li', { dataset: { named: n.name, held: String(n.held) } }, make('span', { className: 'state-tick' }, '–'), make('span', { className: 'state-meta', title: n.name }, n.held ? `${n.name} · held` : n.name),
-        make('span', { className: 'state-actions row' }, ...set, hold, remove));
+        make('span', { className: 'state-actions row' }, ...set, hold, this.asker(() => this.causes.ask({ name: n.name }, n.name, n)), remove));
     }));
     this.showValues();
   }
