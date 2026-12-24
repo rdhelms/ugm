@@ -209,6 +209,9 @@ export class Paint {
       return b;
     }));
     el('paint-any-field').hidden = !any;
+    el('paint-on-field').hidden = m.fronts === 0;
+    el('paint-on').replaceChildren(...Array.from({ length: m.fronts + 1 }, (_, on) => make('option', { value: String(on) },
+      on === 0 ? 'what shows there' : on === 1 ? 'what lies in front of that and shows nothing yet' : `what lies ${on} layers in front of that and shows nothing yet`)));
     // The first colour to paint with is the likeliest that is not the commonest in the picture.
     const seen = (c: number): number => m.pixels.reduce((n, v) => n + Number(v === c), 0);
     const [most] = [...colours].sort((a, b) => seen(b) - seen(a));
@@ -289,7 +292,7 @@ export class Paint {
     canvas.onpointerup = canvas.onpointercancel = () => {
       if (!last) return;
       last = null;
-      if (this.canvas && stroke.size > 0) this.post({ t: 'dab', id: this.id, places: [...stroke], colour: this.colour });
+      if (this.canvas && stroke.size > 0) this.post({ t: 'dab', id: this.id, places: [...stroke], colour: this.colour, on: Number(el<HTMLSelectElement>('paint-on').value) });
     };
   }
 

@@ -13,46 +13,54 @@ const SEEN = 3; // at how many pixels each thing is then tried
 const MOST = 8; // up to this many, for the pixels of the box together, which take their colours from one palette
 
 type Ways = Map<number, readonly Bit[]>; // for each colour that a pixel can have, the bits to change
+type Laid = { place: number; depth: number; layer: Bit[] };
 
 export class Painting {
   readonly pixels: Pixels;
-  readonly ways: Ways[]; // of each place of the box
+  readonly ways: Ways[]; // of each place of the box, on the layer that shows now if that one can have the colour
+  readonly front: Ways[][]; // of each place, on each layer that lies in front of that one and shows nothing now, nearest first
   private readonly own: { layer: Bit[]; deltas: number[] }[] = []; // of each place, where the bits say the colour by themselves
   private readonly flipped = new Set<Bit>();
+  private common: Bit[] = []; // the bits of one layer, in the shape that most of them have
 
   constructor(pixels: Pixels) {
     this.pixels = pixels;
     this.ways = pixels.bits.map((_, i) => new Map([[pixels.colour(i), []]]));
+    this.front = pixels.bits.map(() => []);
   }
 
   // Finds the colours, a row at a time, once the bits are found.
   *learn(): Generator<number> {
-    const { pixels, ways } = this;
+    const { pixels } = this;
     const { width, height } = pixels.box;
     for (let r = 0; r < height; r++) this.leavePalettes(r);
     this.complete();
-    const pool = new Map<number, { place: number; layer: Bit[] }[]>(); // by how many bits
+    const pool = new Map<number, Laid[]>(); // by how many bits
     for (let r = 0; r < height; r++) {
       const layers = this.layers(r);
       const asks: Ask[] = [];
-      const add = (place: number, flips: readonly Bit[]): void => void asks.push({ column: place - r * width, bits: pixels.bits[place], flips });
+      const depths: number[] = []; // of the layer that each ask is about
+      const add = (place: number, depth: number, flips: readonly Bit[]): void => {
+        asks.push({ column: place - r * width, bits: pixels.bits[place], flips });
+        depths.push(depth);
+      };
       const single: { place: number; layer: Bit[]; first: number }[] = [];
       layers.forEach((of, column) => {
         const place = r * width + column;
-        for (const layer of of) {
-          if (layer.length <= EACH) for (let v = 1; v < 2 ** layer.length; v++) add(place, layer.filter((_, i) => (v >> i) & 1));
-          else if (layer.length <= MOST) pool.set(layer.length, [...(pool.get(layer.length) ?? []), { place, layer }]);
+        for (const [depth, layer] of of.entries()) {
+          if (layer.length <= EACH) for (let v = 1; v < 2 ** layer.length; v++) add(place, depth, layer.filter((_, i) => (v >> i) & 1));
+          else if (layer.length <= MOST) pool.set(layer.length, [...(pool.get(layer.length) ?? []), { place, depth, layer }]);
           else if (!this.own[place]) {
             this.own[place] = { layer, deltas: [] };
             single.push({ place, layer, first: asks.length });
-            for (const b of layer) add(place, [b]);
+            for (const b of layer) add(place, depth, [b]);
           }
         }
       });
       const colours = pixels.colours(r, asks);
       const singles = new Set(single.flatMap((s) => s.layer.map((_, i) => s.first + i)));
       asks.forEach(({ column, flips }, i) => {
-        if (!singles.has(i) && !ways[r * width + column].has(colours[i])) ways[r * width + column].set(colours[i], flips);
+        if (!singles.has(i)) this.offer(r * width + column, depths[i], colours[i], flips);
       });
       for (const s of single) this.own[s.place].deltas = s.layer.map((_, i) => colours[s.first + i]);
       yield r + 1;
@@ -60,9 +68,21 @@ export class Painting {
     for (const of of pool.values()) this.together(of);
   }
 
-  // The bits to change for a colour at a place, or null if the pixel cannot have it.
-  flips(place: number, colour: number): readonly Bit[] | null {
-    const way = this.ways[place].get(colour);
+  // Takes a colour that a layer of a pixel can show, 0 being the depth of the layer that shows now.
+  private offer(place: number, depth: number, colour: number, flips: readonly Bit[]): void {
+    if (colour === this.pixels.colour(place)) return;
+    const [ways, front] = [this.ways[place], this.front[place]];
+    const way = ways.get(colour);
+    if (!way || (depth === 0 && front.some((f) => f?.get(colour) === way))) ways.set(colour, flips);
+    if (depth === 0) return;
+    const on = (front[depth - 1] ??= new Map());
+    if (!on.has(colour)) on.set(colour, flips);
+  }
+
+  // The bits to change for a colour at a place, or null if the pixel cannot have it. on: how many layers in front of the one
+  // that shows, or as far in front as one of the pixel's can have it.
+  flips(place: number, colour: number, on = 0): readonly Bit[] | null {
+    const way = this.front[place].slice(0, on).filter((w) => w?.has(colour)).at(-1)?.get(colour) ?? this.ways[place].get(colour);
     if (way) return way;
     const own = this.own[place];
     if (!own) return null;
@@ -85,9 +105,9 @@ export class Painting {
     return this.own[place] !== undefined;
   }
 
-  // Paints a pixel; false if it cannot have the colour. Painting also changes the pixels that the same bits say elsewhere.
-  paint(place: number, colour: number): boolean {
-    const flips = this.flips(place, colour);
+  // Paints a pixel (see flips); false if it cannot have the colour. Painting also changes the pixels that the same bits say elsewhere.
+  paint(place: number, colour: number, on = 0): boolean {
+    const flips = this.flips(place, colour, on);
     if (!flips) return false;
     for (const b of this.pixels.bits[place]) this.flipped.delete(b);
     for (const b of flips) this.flipped.add(b);
@@ -118,6 +138,7 @@ export class Painting {
     }
     const common = [...shapes.values()].sort((a, b) => b.count - a.count)[0];
     if (!common) return;
+    this.common = common.of;
     const memory = (b: Bit): number => Math.floor(keyOf(b) / 2 ** 32);
     bits.forEach((all, place) => {
       const more = near(all).flatMap((g) => {
@@ -171,11 +192,25 @@ export class Painting {
     if (gone.size > 0) pixels.bits.forEach((bits, i) => { if (bits.some((b) => gone.has(keyOf(b)))) pixels.bits[i] = bits.filter((b) => !gone.has(keyOf(b))); });
   }
 
+  // Bits that lie near each other, as the layers of the common shape that they are made up of, if they are.
+  private copies(g: Bit[]): Bit[][] {
+    const { common } = this;
+    const out: Bit[][] = [];
+    const left = new Set(g);
+    for (const first of g) {
+      if (!left.has(first)) continue;
+      const copy = common.map((b) => first + b - common[0]);
+      if (!copy.every((b) => left.delete(b))) return [g];
+      out.push(copy);
+    }
+    return out;
+  }
+
   // The layers of each pixel of a row, the one that shows first, then those in front of it that show nothing now.
   private layers(r: number): Bit[][][] {
     const { pixels } = this;
     const { width } = pixels.box;
-    const out = pixels.bits.slice(r * width, (r + 1) * width).map(near);
+    const out = pixels.bits.slice(r * width, (r + 1) * width).map((bits) => near(bits).flatMap((g) => this.copies(g)));
     const asks: Ask[] = [];
     const pairs: { column: number; a: number; b: number; first: number }[] = [];
     out.forEach((of, column) => {
@@ -204,8 +239,8 @@ export class Painting {
   }
 
   // Tries everything that layers of as many bits can hold, each at some of the pixels.
-  private together(of: readonly { place: number; layer: Bit[] }[]): void {
-    const { pixels, ways } = this;
+  private together(of: readonly Laid[]): void {
+    const { pixels } = this;
     const { width, height } = pixels.box;
     const count = 2 ** of[0].layer.length;
     const now = of.map(({ layer }) => pixels.held(layer));
@@ -221,7 +256,7 @@ export class Painting {
     }
     asks.forEach((row, r) => pixels.colours(r, row.map((x) => x.ask)).forEach((c, i) => see(row[i].v, c)));
     // What shows other colours at other pixels lets what is behind it through.
-    of.forEach(({ place }, i) => { for (const [v, [c, ...more]] of found) if (more.length === 0 && !ways[place].has(c)) ways[place].set(c, flips(i, v)); });
+    of.forEach(({ place, depth }, i) => { for (const [v, [c, ...more]] of found) if (more.length === 0) this.offer(place, depth, c, flips(i, v)); });
   }
 }
 

@@ -165,6 +165,39 @@ for (const [name, tier] of [['reference interpreter', interpreter], ['WebAssembl
   });
 }
 
+test('a colour that both a sprite and what shows through it can have is painted on either', () => {
+  // The sprite's first colour is one of the map's.
+  const design = elaborate([{ file: 'tiled.ugm', text: TILED.replace('0xFF0000', '0x405060') }], 'tiled');
+  const rom = tiledCartridge(MAP);
+  const game = play(design, wasm, { cartridge: rom }, 4);
+  const box = { x: 4, y: 2, width: 24, height: 12 };
+  const painting = paintingOn(game, wasm, box);
+  const slot = game.session.machine.memSlot('vram');
+  const holds = (bits: [number, number][]): string => bits.map(([at, bit]) => (rom[TILES + at] >> bit) & 1).join('');
+  let both = 0;
+  for (let place = 0; place < box.width * box.height; place++) {
+    const [x, y] = [box.x + (place % box.width), box.y + Math.floor(place / box.width)];
+    const front = inFront(x, y);
+    if (front.length === 0 || holds(front) !== '00' || holds(backAt(MAP, x, y)) === '10') {
+      assert.equal(painting.front[place].some((w) => w.has(0x405060)), false, `(${x}, ${y})`);
+      continue;
+    }
+    both++;
+    // Pixel (x, y) of the sprite now holds 1, or the map's tile does.
+    const [index, bit] = front[0];
+    assert.deepEqual(painting.flips(place, 0x405060, 1), [bitOf({ slot, index }, bit)], `(${x}, ${y})`);
+    const under = new Set(backAt(MAP, x, y).map(([index, bit]) => bitOf({ slot, index }, bit)));
+    const flips = painting.flips(place, 0x405060)!;
+    assert.ok(flips.length > 0 && flips.every((b) => under.has(b)), `(${x}, ${y})`);
+    for (const on of [0, 1]) {
+      painting.painted = [];
+      assert.ok(painting.paint(place, 0x405060, on));
+      assert.equal(painting.pixels.with(painting.painted)[y * WIDTH + x], 0x405060, `(${x}, ${y})`);
+    }
+  }
+  assert.ok(both > 0);
+});
+
 test('a picture whose copying lies before what the rewind keeps is found in the cartridge by the bytes around it', () => {
   const design = elaborate([{ file: 'tiled.ugm', text: TILED }], 'tiled');
   const rom = tiledCartridge(MAP);

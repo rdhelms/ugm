@@ -93,18 +93,19 @@ export class Painter {
         pixels: Uint32Array.from(painting.ways, (_, i) => pixels.colour(i)),
         ways: painting.ways.map((w) => Uint32Array.from(w.keys())),
         any: painting.ways.map((_, i) => painting.any(i)),
+        fronts: Math.max(...painting.front.map((f) => f.length)),
       });
     } catch (e) {
       if (id === this.id) this.host.send({ t: 'paint-failed', id, why: (e as Error).message });
     }
   }
 
-  dab({ id, places, colour }: Extract<ToRunner, { t: 'dab' }>): void {
+  dab({ id, places, colour, on }: Extract<ToRunner, { t: 'dab' }>): void {
     if (id !== this.id || !this.painting) return;
     if (!this.still) return this.over(id);
     this.undo.push(this.painting.painted);
     let refused = 0;
-    for (const p of places) if (!this.painting.paint(p, colour)) refused++;
+    for (const p of places) if (!this.painting.paint(p, colour, on)) refused++;
     this.show(id, refused);
   }
 

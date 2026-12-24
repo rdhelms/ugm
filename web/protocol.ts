@@ -105,12 +105,12 @@ export type ToRunner =
   | { t: 'texts'; id: number; place: WordPlace; holding: string }
   // Painting on the picture (web/painter.ts). 'paint' pauses the machine and finds which colours the pixels of a box of the
   // picture last shown, of a video of `width` by `height` pixels, can have: it answers with 'paint-work' as it goes, and
-  // with 'canvas'. 'dab' paints pixels, by their places in the box, and 'undab' takes the last dab back; both answer with
-  // 'painted'. 'paint-keep' puts what is painted in the running machine, and in the content that the person
+  // with 'canvas'. 'dab' paints pixels, by their places in the box, on what shows or on one of the things that lie in front
+  // of it and let it through (`on` in Painting.flips, src/paint.ts). 'undab' takes the last dab back; both answer with 'painted'. 'paint-keep' puts what is painted in the running machine, and in the content that the person
   // loaded (see 'patch'), and answers with 'paint-kept'. id: of the 'paint' that they are about. Any of them may be
   // answered with 'paint-over': the machine has gone on from the picture.
   | { t: 'paint'; id: number; video: string; width: number; height: number; box: Box }
-  | { t: 'dab'; id: number; places: number[]; colour: number }
+  | { t: 'dab'; id: number; places: number[]; colour: number; on: number }
   | { t: 'undab'; id: number }
   | { t: 'paint-keep'; id: number }
   // Goes back to a tick that the rewind keeps, and pauses there.
@@ -245,8 +245,9 @@ export type FromRunner =
   // done: how much of the pixels, or of the colours, is found, from 0 to 1.
   | { t: 'paint-work'; id: number; part: 'pixels' | 'colours' | 'origins'; done: number }
   // Of each pixel of the box, row by row: its colour (0xRRGGBB), the colours that it can have, and whether it can have about
-  // any other.
-  | { t: 'canvas'; id: number; box: Box; pixels: Uint32Array; ways: Uint32Array[]; any: boolean[] }
+  // any other. fronts: how many things lie in front of what shows and let it through, at the pixel with
+  // the most.
+  | { t: 'canvas'; id: number; box: Box; pixels: Uint32Array; ways: Uint32Array[]; any: boolean[]; fronts: number }
   // The box as the machine shows it now, how many of the pixels painted last cannot have that colour, how many dabs can be
   // taken back, and the whole picture as RGBA bytes.
   | { t: 'painted'; id: number; pixels: Uint32Array; refused: number; undo: number; picture: Uint8Array }
