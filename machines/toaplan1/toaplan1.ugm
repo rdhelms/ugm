@@ -1,0 +1,446 @@
+// Toaplan's arcade boards of 1988 to 1990, those of Truxton, Hellfire, Zero Wing, Out Zone and Rally Bike: a 68000
+// (machines/m68000) at 10 MHz, a chip that draws four scrolling layers of tiles, a chip that draws 256 sprites, and a Z80
+// (machines/z80) that reads the controls and plays a YM3812 (machines/ym3812).
+//
+// Derived from MAME's toaplan1.cpp, toaplan1_v.cpp, toaplan1_m.cpp, toaplan1.h and toaplan_scu.cpp (BSD-3-Clause, revision
+// mame0270), and of MAME's own tilemap.cpp and drawgfxt.ipp, by which these place and order what they draw; see about.json
+// derivedFrom. The picture is MAME's: MAME draws the whole picture at the start of the vertical blank from the video
+// state then, and this board draws each line from the video state at the start of that line, so the two agree for a
+// program that changes the video state only in the vertical blank.
+//
+// - Time: one tick is one cycle of the 68000's clock. A pixel is a cycle of 7 MHz, a line 450 pixels, of which 320 are
+//   shown, and of a frame's lines the first 240 are shown. The Z80 and the YM3812 have 3.5 MHz: a cycle of theirs falls in the
+//   tick in which it is due.
+// - An access of the 68000 takes effect in the second tick in which AS is asserted. What it reaches is what `pages`
+//   says of the 16 KiB in which its address is, by the numbers below; other reads give 0. Interrupt level 4, by its
+//   autovector, is raised at the start of the vertical blank while it is enabled, and falls when the 68000 acknowledges it.
+// - The Z80's memory: 0000-7FFF `audiocpu`, 8000-87FF the RAM that it shares with the 68000. Its ports are what
+//   `ports` says of each port's low 8 bits, by the numbers below; other reads give 0. The YM3812's IRQ is its INT.
+//
+// What differs from game to game besides ROMs is content too: the cabinet's wiring is `wiring` (machines/cabinet), whose
+// first 48 bits are P1, P2, SYSTEM, DSWA, DSWB and TJUMP (the jumpers of the territory), 8 each, from bit 0 on, and
+//   pages, a byte for each 16 KiB of the 68000's addresses, which says what is there, by the offset in it:
+//     1 the program, `maincpu`, at the same address, the even byte of each word its high byte
+//     2 the RAM, 32 KiB
+//     3 the sprites themselves, 0-FFF
+//     4 the tiles' chip: 1 written, bit 0: the picture of the tiles is turned half round    2 the place in the tables of tiles
+//       4 and 6 the two words of the tile there    10 to 1F the scroll, x and then y of each layer
+//     5 the interrupt: 0 read: bit 0 is 1 in the vertical blank    3 written: the interrupt is enabled, if not 0
+//     6 the palettes: 0-7FF the tiles', 2000-27FF the sprites'
+//     7 the RAM that is shared with the Z80, a byte in the low half of each word, 0-FFF
+//     8 the sprites' chip: 0 read: as 5's    2 the place in the tables of sprites and of sizes    4 the word there of the
+//       sprites, 6 of the sizes; a write of either moves the place on by 1
+//     9 0 and 2 written: what is added to the x and the y of all layers    6 written, bit 15: the picture of the
+//       sprites is turned half round    8 as 10's
+//     10 0 written, bits 7..0: 0 resets the Z80 and the YM3812
+//   ports, a byte for each of the Z80's ports: 1 to 6 read P1, P2, SYSTEM, DSWA, DSWB, TJUMP; 7 the YM3812, a0 the port's bit 0
+//   board: 0 how many lines a frame has more than 256    1 how far down in the picture of the layers the first line is
+//     2 bit 0 the sprites' chip is Rally Bike's; bit 1 `gfx1` has 32768 tiles, not 16384; bit 2 the 68000's RESET
+//       instruction resets the Z80 and the YM3812
+//
+// The picture:
+// - Tiles have 8 x 8 pixels of 16 colours, of which 0 is transparent: 16 bytes in each half of a ROM, two a row, bit 7
+//   the left pixel; the colour's bits 0 and 1 are from the first half and 2 and 3 from the second.
+// - Each layer is 64 x 64 tiles, two words each: first the priority (bits 15..12) and the colours (5..0), then the tile's
+//   number (14..0) and bit 15, hidden. The layers are drawn over the layer 0's, whose tiles are drawn first, all and with
+//   their colour 0. Then by priority, from 1 to 15, and in each from layer 3 to layer 0. Tiles of priority 0 and hidden
+//   ones are not drawn there.
+// - A sprite is four words: the number of its first tile (14..0) and bit 15, hidden; the priority, a place in the
+//   table of sizes (11..6) and the colours; x and y in bits 15..7. A size is the width (3..0) and the height (7..4) in tiles, which
+//   follow one another row by row. It is drawn over the tiles whose priority is lower than its own. Of two sprites the
+//   later one is in front, and hides the other also where it is behind a tile itself.
+// - Rally Bike's chip has 512 sprites of 16 x 16 pixels, whose ROM is four parts, one for each bit of a colour, the first the
+//   highest: the number (10..0); the priority (11..10; of 0, the sprite is not drawn), flips (8 horizontal, 9 vertical)
+//   and colours; x and y. It is drawn over the tiles whose priority is at most four times its own.
+// - The sprites are copied at the start of the vertical blank, for the next picture. A colour is 5 bits each of blue, green and red.
+//
+// TURNED = 1 is a cabinet whose monitor is turned a quarter turn counterclockwise (MAME's ROT270).
+//
+// At power-on the beam is just past the start of the vertical blank, whose interrupt is not raised (MAME's start).
+//
+// Not described: the coin counters and locks, and the registers of the frame's size, which MAME does not know either.
+component toaplan1(TURNED: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  const WIDTH: u32 = TURNED == 1 ? 240 : 320;
+  const HEIGHT: u32 = TURNED == 1 ? 320 : 240;
+
+  mem maincpu: u8[524288];
+  mem audiocpu: u8[32768];
+  mem gfx1: u8[1048576];
+  mem gfx2: u8[524288];
+  mem pages: u8[1024];
+  mem ports: u8[256];
+  mem board: u8[4];
+  mem wiring: u8[64];
+
+  mem ram: u16[16384];
+  mem shared: u8[2048];
+  mem tiles: u16[32768];       // the layers' tables, one after another
+  mem scroll: u16[8];
+  mem sprites: u16[2048];
+  mem sizes: u16[64];
+  mem palette: u16[2048];
+  mem drawn_sprites: u16[2048];   // the copies
+  mem drawn_sizes: u16[64];
+  mem screen: u24[76800];
+
+  mem line_colour: u11[320];   // the line being drawn, by pixel
+  mem line_priority: u4[320];  // of the tile there
+  mem line_claimed: u1[320];   // a sprite has the pixel
+
+  inst cpu: m68000;
+  inst zcpu: z80;
+  inst fm: ym3812;
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg along: u13 = 7;          // how far the line is, in tenths of a pixel
+  reg line: u9 = 240;          // from the first that is shown
+  reg as_ticks: u2;            // ticks in which AS has been asserted, up to 2
+  reg irq: u1;
+  reg enabled: u1;             // the interrupt
+  reg tile_place: u16;
+  reg sprite_place: u16;
+  reg tiles_x: u16;
+  reg tiles_y: u16;
+  reg tiles_turned: u1;
+  reg sprites_turned: u1;
+  reg quiet: u1;               // the Z80 and the YM3812 are to be reset
+  reg z_due: u5;               // the part of a cycle of the Z80's clock that has gone by, in twentieths
+  reg fm_cycle: u7 = 71;       // of its sample: the YM3812 makes one at once
+
+  wire z_tick: u1;
+  wire strobe: u1;
+  wire frame: u1;
+  wire blank: u1;
+  wire at: u14;                // the 68000's address in its page
+  wire kind: u8;
+  wire writes: u1;
+  wire quiets: u1;
+
+  host clock main(ticks = 10000000);
+  host video screen(memory = screen, width = WIDTH, height = HEIGHT, frame = frame);
+  host audio fm(samples = 3500000, seconds = 72, strobe = strobe, channels = [fm.level]);
+  host media maincpu(memory = maincpu);
+  host media audiocpu(memory = audiocpu);
+  host media gfx1(memory = gfx1);
+  host media gfx2(memory = gfx2);
+  host media pages(memory = pages);
+  host media ports(memory = ports);
+  host media board(memory = board);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+
+  // Rally Bike's chip draws the sprites.
+  fn rally() -> u1 {
+    return board[2][0];
+  }
+
+  // Pixel k (0 the left one) of 8 whose bits are the bytes of e, the colour's bit 0 lowest.
+  fn pixel(e: u32, k: u3) -> u4 {
+    let s: u32 = e >> (7 - k);
+    return cat(s[24], s[16], s[8], s[0]);
+  }
+
+  // The 8 pixels of row y of a tile of the layers, and of a sprite's.
+  fn tile_row(n: u15, y: u3) -> u32 {
+    let big: u1 = board[2][1];
+    let low: u20 = cat(1'b0, big & n[14], n[13:0], y, 1'b0);
+    let high: u20 = big == 1 ? low | 0x80000 : low | 0x40000;
+    return cat(gfx1[high | 1], gfx1[high], gfx1[low | 1], gfx1[low]);
+  }
+  fn sprite_row(n: u14, y: u3) -> u32 {
+    let low: u19 = cat(1'b0, n, y, 1'b0);
+    return cat(gfx2[low | 0x40001], gfx2[low | 0x40000], gfx2[low | 1], gfx2[low]);
+  }
+
+  // Draws line y of a layer: with `under`, all its tiles; else those whose priority is at least that of what is there.
+  proc layer(k: u2, y: u8, under: u1) {
+    let k2: u9 = zext(cat(k, 1'b0), 9);
+    let dx: u9 = rally() == 1 ? (tiles_turned == 1 ? 9'h07A + k2 : 9'h013 - k2) : (tiles_turned == 1 ? 9'h00B + k2 : 9'h1F5 - k2);
+    let dy: u9 = rally() == 1 ? (tiles_turned == 1 ? 9'h1F8 : 9'h111) : (tiles_turned == 1 ? 9'h0FF : 9'h101);
+    // The lines and the pixels of a turned picture are counted from the other end.
+    let row: u9 = (tiles_turned == 1 ? 239 + zext(board[1], 9) - zext(y, 9) : zext(y, 9)) + (tiles_turned == 1 ? 9'd0 : zext(board[1], 9));
+    let down: u9 = row + scroll[cat(k, 1'b1)][15:7] - tiles_y[8:0] + dy;
+    let left: u9 = scroll[cat(k, 1'b0)][15:7] - tiles_x[8:0] + dx;
+    for g: u6 in 0..41 {
+      let column: u6 = left[8:3] + g;
+      let place: u15 = cat(k, down[8:3], column, 1'b0);
+      let attr: u16 = tiles[place];
+      let code: u16 = tiles[place | 1];
+      let priority: u4 = code[15] == 1 ? 4'd0 : attr[15:12];
+      if under == 1 || priority != 0 {
+        let e: u32 = tile_row(code[14:0], down[2:0]);
+        if under == 1 || e != 0 {
+          let from: u10 = cat(1'b0, g, 3'd0) - zext(left[2:0], 10);
+          for b: u4 in 0..8 {
+            let c: u4 = pixel(e, b[2:0]);
+            let p: u10 = from + zext(b, 10);
+            if p < 320 && (under == 1 || c != 0) {
+              let x: u9 = tiles_turned == 1 ? 319 - p[8:0] : p[8:0];
+              if under == 1 {
+                line_colour[x] = cat(1'b0, attr[5:0], c);
+              } else if priority >= line_priority[x] {
+                line_colour[x] = cat(1'b0, attr[5:0], c);
+                line_priority[x] = priority;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // A sprite's pixel at x: the first drawn there has it.
+  proc claim(x: u9, colour: u10, over: u5) {
+    if line_claimed[x] == 0 {
+      line_claimed[x] = 1;
+      if zext(line_priority[x], 5) < over {
+        line_colour[x] = cat(1'b1, colour);
+      }
+    }
+  }
+
+  // Draws the sprites of line y.
+  proc draw_sprites(y: u8) {
+    let first: u10 = zext(board[1], 10);
+    let row: u10 = sprites_turned == 1 ? 239 + first - zext(y, 10) : first + zext(y, 10);
+    for s: u9 in 0..256 {
+      let n: u8 = ~s[7:0];
+      let word: u16 = drawn_sprites[cat(1'b0, n, 2'd0)];
+      if word[15] == 0 {
+        let attr: u16 = drawn_sprites[cat(1'b0, n, 2'd1)];
+        let size: u16 = drawn_sizes[attr[11:6]];
+        let sy: u9 = drawn_sprites[cat(1'b0, n, 2'd3)][15:7];
+        let dy: u10 = row - cat(sy[8] & sy[7], sy);
+        if dy < zext(cat(size[7:4], 3'd0), 10) {
+          let sx: u9 = drawn_sprites[cat(1'b0, n, 2'd2)][15:7];
+          let start: u14 = word[13:0] + zext(dy[6:3], 14) * zext(size[3:0], 14);
+          for t: u5 in 0..15 {
+            if t[3:0] < size[3:0] {
+              let e: u32 = sprite_row(start + zext(t, 14), dy[2:0]);
+              if e != 0 {
+                for b: u4 in 0..8 {
+                  let c: u4 = pixel(e, b[2:0]);
+                  let p: u10 = cat(sx[8] & sx[7], sx) + zext(cat(t[3:0], b[2:0]), 10);
+                  if c != 0 && p < 320 {
+                    claim(sprites_turned == 1 ? 319 - p[8:0] : p[8:0], cat(attr[5:0], c), zext(attr[15:12], 5));
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Draws those of Rally Bike's chip.
+  proc draw_rally_sprites(y: u8) {
+    for s: u10 in 0..512 {
+      let n: u9 = ~s[8:0];
+      let attr: u16 = drawn_sprites[cat(n, 2'd1)];
+      let sy: u9 = drawn_sprites[cat(n, 2'd3)][15:7];
+      let dy: u10 = zext(y, 10) + zext(board[1], 10) + 16 - zext(sy, 10);
+      if attr[11:10] != 0 && sy != 0x100 && dy < 16 {
+        let in_sprite: u4 = attr[9] == 1 ? ~dy[3:0] : dy[3:0];
+        let number: u11 = drawn_sprites[cat(n, 2'd0)][10:0];
+        let sx: u10 = zext(drawn_sprites[cat(n, 2'd2)][15:7], 10) - (attr[8] == 1 ? 10'd46 : 10'd31);
+        for half: u2 in 0..2 {
+          let i: u19 = zext(cat(number, in_sprite, half[0] ^ attr[8]), 19);
+          let e: u32 = cat(gfx2[i], gfx2[i | 0x10000], gfx2[i | 0x20000], gfx2[i | 0x30000]);
+          for b: u4 in 0..8 {
+            let c: u4 = pixel(e, attr[8] == 1 ? ~b[2:0] : b[2:0]);
+            let p: u10 = sx + zext(cat(half[0], b[2:0]), 10);
+            if c != 0 && p < 320 {
+              claim(p[8:0], cat(attr[5:0], c), cat(1'b0, attr[11:10], 2'd1));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fn five(v: u5) -> u8 {
+    return cat(v, v[4:2]);
+  }
+
+  // Draws line y (0 to 239) of the picture.
+  proc draw(y: u8) {
+    for x: u9 in 0..320 {
+      line_priority[x] = 0;
+      line_claimed[x] = 0;
+    }
+    layer(2'd0, y, 1);
+    layer(2'd3, y, 0);
+    layer(2'd2, y, 0);
+    layer(2'd1, y, 0);
+    layer(2'd0, y, 0);
+    if rally() == 1 {
+      draw_rally_sprites(y);
+    } else {
+      draw_sprites(y);
+    }
+    for x: u9 in 0..320 {
+      let c: u16 = palette[line_colour[x]];
+      let to: u17 = TURNED == 1 ? zext(319 - x, 17) * 240 + zext(y, 17) : zext(y, 17) * 320 + zext(x, 17);
+      screen[to] = cat(five(c[4:0]), five(c[9:5]), five(c[14:10]));
+    }
+  }
+
+  fn merged(old: u16) -> u16 {
+    return cat(cpu.uds == 1 ? cpu.data[15:8] : old[15:8], cpu.lds == 1 ? cpu.data[7:0] : old[7:0]);
+  }
+
+  // Where the word of the tables of tiles is that the 68000 reaches: bit 15 set when nowhere.
+  fn tile_word() -> u16 {
+    return cat(tile_place[15:14] != 0, tile_place[13:0], at[1]);
+  }
+
+  comb {
+    frame = line == 240 && along < 7;
+    blank = line >= 240;
+
+    // The 68000's bus.
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    let ba: u24 = cat(cpu.addr, 1'b0);
+    at = ba[13:0];
+    kind = pages[ba[23:14]];
+    writes = cpu.as == 1 && as_ticks == 1 && iack == 0 && cpu.rw == 0;
+    let tile: u16 = tile_word()[15] == 1 ? 16'd0 : tiles[tile_word()[14:0]];
+    let stuck: u16 = rally() == 1 && at[1] == 0 ? zext(cat(tile[15:12], 8'd0), 16) | zext(cat(tile[5:4], 6'd0), 16) : 16'd0;
+    cpu.din = kind == 1 ? cat(maincpu[cat(ba[18:1], 1'b0)], maincpu[cat(ba[18:1], 1'b1)])
+      : kind == 2 ? ram[ba[14:1]]
+      : kind == 3 ? (at[13:12] == 0 ? sprites[at[11:1]] : 16'd0)
+      : kind == 4 ? (at[13:5] != 0 ? 16'd0 : at[4] == 1 ? scroll[at[3:1]] : at[3:1] == 1 ? tile_place : at[3:2] == 1 ? tile | stuck : 16'd0)
+      : kind == 5 ? (at[13:1] == 0 ? zext(blank, 16) : 16'd0)
+      : kind == 6 ? (at[12:11] == 0 ? palette[cat(at[13], at[10:1])] : 16'd0)
+      : kind == 7 ? (at[13:12] == 0 ? zext(shared[at[11:1]], 16) : 16'd0)
+      : kind == 8 ? (at[13:3] != 0 ? 16'd0 : at[2:1] == 0 ? zext(blank, 16) : at[2:1] == 1 ? sprite_place
+        : at[2:1] == 2 ? sprites[cat(1'b0, sprite_place[9:0])] : sizes[sprite_place[5:0]])
+      : 16'd0;
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.ipl = irq == 1 ? 3'd4 : 3'd0;
+    quiets = (cpu.reset == 1 && board[2][2] == 1) || (writes == 1 && cpu.lds == 1 && cpu.data[7:0] == 0
+      && ((kind == 9 && at[13:1] == 4) || (kind == 10 && at[13:1] == 0)));
+
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+
+    // The Z80's side.
+    let za: u16 = zcpu.addr;
+    let port: u8 = ports[za[7:0]];
+    let switches: u64 = cat(panel_more.switches, panel.switches);
+    z_tick = z_due >= 13;
+    strobe = z_tick == 1 && fm_cycle == 71;
+    zcpu.clock_enable = z_tick;
+    zcpu.reset = quiet;
+    zcpu.int = fm.irq;
+    zcpu.nmi = 0;
+    zcpu.din = zcpu.iorq == 1 ? (zcpu.m1 == 1 ? 8'hFF : port == 7 ? fm.dout : port != 0 && port < 7 ? (switches >> cat(port[2:0] - 1, 3'd0))[7:0] : 8'h00)
+      : za[15] == 0 ? audiocpu[za[14:0]]
+      : za[14:11] == 0 ? shared[za[10:0]] : 8'h00;
+    fm.a0 = za[0];
+    fm.din = zcpu.data;
+    fm.wr = zcpu.iorq == 1 && zcpu.wr == 1 && port == 7;
+    fm.step = strobe;
+    fm.reset = quiet;
+  }
+
+  tick {
+    if along < 7 && line < 240 {
+      draw(line[7:0]);
+    }
+    if cpu.as == 1 && cpu.fc == 7 {
+      irq = 0;
+    }
+    if frame == 1 {
+      irq = irq | enabled;
+      for i: u12 in 0..2048 {
+        drawn_sprites[i[10:0]] = sprites[i[10:0]];
+      }
+      for i: u7 in 0..64 {
+        drawn_sizes[i[5:0]] = sizes[i[5:0]];
+      }
+    }
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+
+    // The Z80's writes, and then the 68000's.
+    if zcpu.mreq == 1 && zcpu.wr == 1 && zcpu.addr[15:11] == 0x10 {
+      shared[zcpu.addr[10:0]] = zcpu.data;
+    }
+    if writes == 1 {
+      let low: u1 = cpu.lds;
+      if kind == 2 {
+        ram[cpu.addr[13:0]] = merged(ram[cpu.addr[13:0]]);
+      } else if kind == 3 && at[13:12] == 0 {
+        sprites[at[11:1]] = merged(sprites[at[11:1]]);
+      } else if kind == 4 && at[13:5] == 0 {
+        if at[4] == 1 {
+          scroll[at[3:1]] = merged(scroll[at[3:1]]);
+        } else if at[3:1] == 0 {
+          if low == 1 {
+            tiles_turned = cpu.data[0];
+          }
+        } else if at[3:1] == 1 {
+          tile_place = merged(tile_place);
+        } else if at[3:2] == 1 && tile_word()[15] == 0 {
+          tiles[tile_word()[14:0]] = merged(tiles[tile_word()[14:0]]);
+        }
+      } else if kind == 5 && at[13:1] == 1 && low == 1 {
+        enabled = cpu.data[7:0] != 0;
+      } else if kind == 6 && at[12:11] == 0 {
+        palette[cat(at[13], at[10:1])] = merged(palette[cat(at[13], at[10:1])]);
+      } else if kind == 7 && at[13:12] == 0 && low == 1 {
+        shared[at[11:1]] = cpu.data[7:0];
+      } else if kind == 8 && at[13:3] == 0 {
+        if at[2:1] == 1 {
+          sprite_place = merged(sprite_place);
+        } else if at[2:1] == 2 {
+          sprites[cat(1'b0, sprite_place[9:0])] = merged(sprites[cat(1'b0, sprite_place[9:0])]);
+          sprite_place = sprite_place + 1;
+        } else if at[2:1] == 3 {
+          sizes[sprite_place[5:0]] = merged(sizes[sprite_place[5:0]]);
+          sprite_place = sprite_place + 1;
+        }
+      } else if kind == 9 && at[13:3] == 0 {
+        if at[2:1] == 0 {
+          tiles_x = merged(tiles_x);
+        } else if at[2:1] == 1 {
+          tiles_y = merged(tiles_y);
+        } else if at[2:1] == 3 && cpu.uds == 1 {
+          sprites_turned = cpu.data[15];
+        }
+      }
+    }
+
+    if z_tick == 1 {
+      quiet = 0;
+      fm_cycle = fm_cycle == 71 ? 7'd0 : fm_cycle + 1;
+    }
+    if quiets == 1 {
+      quiet = 1;
+    }
+    z_due = z_tick == 1 ? z_due - 13 : z_due + 7;
+
+    if along >= 4493 {
+      along = along - 4493;
+      line = line == 255 + zext(board[0], 9) ? 9'd0 : line + 1;
+    } else {
+      along = along + 7;
+    }
+  }
+}

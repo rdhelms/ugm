@@ -10,6 +10,7 @@ export type Port = { tag: string; bits: number; from?: number };
 export type Board = {
   machine: string;
   sources: string[]; // paths in MAME's tree, each under the BSD 3-Clause License: those that hold the sets
+  macros?: string[]; // the headers whose macros those use
   others?: string[]; // and those that say what else differs from game to game
   wiring: string; // the storage that takes the wiring (web/sets.ts)
   storages: Record<string, { name: string; at?: number }>; // MAME's region -> the board's storage, and where in it
@@ -60,4 +61,15 @@ const galaxian: Board = {
   },
 };
 
-export const BOARDS: Board[] = [pacman, cps1, galaxian];
+const toaplan1: Board = {
+  machine: 'toaplan1',
+  sources: ['src/mame/toaplan/toaplan1.cpp'],
+  macros: ['src/mame/toaplan/toaplipt.h'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, audiocpu: { name: 'audiocpu' }, gfx1: { name: 'gfx1' }, gfx2: { name: 'gfx2' }, scu: { name: 'gfx2' } },
+  ports: ['P1', 'P2', 'SYSTEM', 'DSWA', 'DSWB', 'TJUMP'].map((tag) => ({ tag, bits: 8 })),
+  // The boards whose sound processor is a Z80, without the one that has a signal processor beside it (MAME's demonwld).
+  takes: (g) => (['rallybik', 'truxton', 'hellfire', 'zerowing', 'outzone', 'outzonecv'].includes(g.machine) ? (g.monitor === 'ROT270' ? 'toaplan1(TURNED = 1)' : 'toaplan1') : null),
+};
+
+export const BOARDS: Board[] = [pacman, cps1, galaxian, toaplan1];

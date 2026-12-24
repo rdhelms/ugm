@@ -5,55 +5,12 @@
 // end) and the board's (each line at its start) draw the same pictures. They read no register of the CPS-B at offset 0 that
 // the chip does not have, which MAME takes for each of those that its tables leave out.
 
-import { abs, an, Asm68k, d, imm, post } from './asm68k.ts';
 import { assembleZ80 } from './z80asm.ts';
 import { checkOf, extent, setOf, type BoardCheck, type BoardRun } from './mame-board.ts';
+import { blanksProgram, random, type Words, type Write } from './m68k-blanks.ts';
 import type { Sets } from '../web/sets.ts';
 
-// xorshift32, so that every host makes the same numbers.
-function random(seed: number): (below: number) => number {
-  let x = seed >>> 0 || 1;
-  return (below) => {
-    x ^= x << 13; x >>>= 0;
-    x ^= x >>> 17;
-    x ^= x << 5; x >>>= 0;
-    return x % below;
-  };
-}
-
-type Words = { at: number; words: number[] }; // to be put into memory at an address
-
-// A program that puts `first` into memory with interrupts off, and then in each vertical blank the next of `blanks`: its
-// words, one after another, and then the words that it reads at `reads` into the RAM from FF1000 on, on from the last.
-function program(first: Words[], blanks: [address: number, word: number][][], reads: number[] = []): Uint8Array {
-  const a = new Asm68k(0);
-  a.dcl(0xffff00, 'start');
-  for (let v = 2; v < 64; v++) a.dcl(v === 26 ? 'blank' : 'stuck');
-  a.label('stuck').b('ra', 'stuck');
-  a.label('start').moveToSr(imm(0x2700));
-  a.move('l', imm('blanks'), abs(0xff0000)).move('l', imm(0xff1000), abs(0xff0004));
-  first.forEach((w, k) => {
-    a.lea(abs(`first${k}`), 0).lea(abs(w.at), 1).move('w', imm(w.words.length - 1), d(0));
-    a.label(`copy${k}`).move('w', post(0), post(1)).db('f', 0, `copy${k}`);
-  });
-  a.label('wait').stop(0x2000).b('ra', 'wait');
-  a.label('blank').push();
-  a.move('l', abs(0xff0000), an(0)).move('w', post(0), d(0)).b('eq', 'done').subq('w', 1, d(0));
-  a.label('next').move('l', post(0), an(1)).move('w', post(0), post(1)).db('f', 0, 'next');
-  a.move('l', an(0), abs(0xff0000));
-  if (reads.length > 0) {
-    a.lea(abs('reads'), 0).move('l', abs(0xff0004), an(2)).move('w', imm(reads.length - 1), d(0));
-    a.label('read').move('l', post(0), an(1)).move('w', post(1), post(2)).db('f', 0, 'read');
-    a.move('l', an(2), abs(0xff0004));
-  }
-  a.label('done').pop().rte();
-  a.label('reads').dcl(...reads);
-  a.label('blanks');
-  for (const b of [[[0xff0008, 0] as [number, number]], ...blanks]) { a.dcw(b.length); for (const [at, word] of b) a.dcl(at).dcw(word); }
-  a.dcw(0);
-  first.forEach((w, k) => a.label(`first${k}`).dcw(...w.words));
-  return a.bytes();
-}
+const program = (first: Words[], blanks: Write[][], reads: number[] = []): Uint8Array => blanksProgram({ ram: 0xff0000, stack: 0xffff00, level: 2 }, first, blanks, reads);
 
 const z80 = (source: string): Uint8Array => assembleZ80(new Map([['p.asm', source]]), 'p.asm').memory.slice(0, 0x8000);
 const SILENT = z80('        org 0\n        di\nhere    jr here\n');

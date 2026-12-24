@@ -17,6 +17,7 @@ import { controlOf, CONTROL, formatSets, INVERT, type GameSet, type Load, type S
 import { root } from './load.ts';
 import { cps1Data } from './mame-cps1.ts';
 import { galaxianData } from './mame-galaxian.ts';
+import { toaplan1Data } from './mame-toaplan1.ts';
 import { string, value } from './c-text.ts';
 import { gated } from './mame.ts';
 
@@ -25,6 +26,7 @@ import { gated } from './mame.ts';
 const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, number>) => Record<string, Uint8Array> | null> = {
   cps1: ([video]) => cps1Data(video),
   'galaxian-board': () => galaxianData,
+  toaplan1: () => toaplan1Data,
 };
 
 const LOADS: [string, string][] = [
@@ -241,7 +243,8 @@ export async function boardSets(board: Board): Promise<Sets> {
     if (g.text === null) throw new Error(`${path} is under ${g.licence}`);
     return g.text;
   }));
-  return setsOf(board, await read(board.sources), await read(board.others ?? []));
+  const macros = (await read(board.macros ?? [])).join('\n');
+  return setsOf(board, (await read(board.sources)).map((text) => `${macros}\n${text}`), await read(board.others ?? []));
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -35,7 +35,7 @@ export type BoardCheck = {
   frameTicks: (root: string) => number; // from the start of one vertical blank to the next
   // What to compare after the last frame of a run of a set: a range that MAME's processor `cpu` reads, and the board's memory
   // for it, with `bytes` in each element, the first the highest.
-  memory: (set: GameSet) => { storage: string; bytes: 1 | 2; cpu: string; from: number; to: number }[];
+  memory: (set: GameSet, all: Sets) => { storage: string; bytes: 1 | 2; cpu: string; from: number; to: number }[];
   // A sample as MAME writes it, from the board's signals in the ticks in which `strobe` is 1, of which the one numbered
   // `first` (from 0) is MAME's first.
   sound?: (rate: number) => { first: number; strobe: string; signals: string[]; mix: (values: number[]) => number };
@@ -115,7 +115,7 @@ export function boardGives(board: BoardCheck, sources: { file: string; text: str
     pictures.push(rgb);
     if (k < run.frames) hold(k);
   }
-  const memory = concat(board.memory(set).map(({ storage, bytes, from, to }) => {
+  const memory = concat(board.memory(set, all).map(({ storage, bytes, from, to }) => {
     const slot = m.memSlot(storage);
     return Uint8Array.from({ length: to - from + 1 }, (_, i) => (bytes === 1 ? Number(m.memValue(slot, i)) : (Number(m.memValue(slot, i >> 1)) >> (i % 2 === 0 ? 8 : 0)) & 0xff));
   }));

@@ -81,6 +81,7 @@ import { pacmanMame } from './pacman-mame.ts';
 import { cps1Mame } from './cps1-mame.ts';
 import { galaxianMame } from './galaxian-mame.ts';
 import { galaxianSoundMame } from './galaxian-sound-mame.ts';
+import { toaplan1Mame } from './toaplan1-mame.ts';
 import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
@@ -172,6 +173,7 @@ export const CHECKS: Check[] = [
   cps1Mame,
   galaxianMame,
   galaxianSoundMame,
+  toaplan1Mame,
   pacmanMame, sharedComponentCheck('pacman-board-z80-of-master-system', 'pacman-board', 'master-system', 'z80'),
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
