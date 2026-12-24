@@ -151,6 +151,11 @@ export function runBoardMame(exe: string, set: string, roms: Record<string, Uint
   }
 }
 
+// node test/mame.ts build: builds the MAME of BOARD_SOURCES where this host lacks it (CI's mame job).
+if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'build') {
+  if ((await boardMame()) === null) throw new Error('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');
+}
+
 // node test/mame.ts sources PATH...: stages the gated files for reading, and lists those refused.
 if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'sources') {
   const files = await gatedClosure(process.argv.slice(3));
