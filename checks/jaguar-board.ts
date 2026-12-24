@@ -253,6 +253,6 @@ export const jaguarBoard: Check = {
     const sources = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
     const design = elaborate(sources, 'jaguar');
     const cry = colours(sources.find((x) => x.file.endsWith('tom.ugm'))!.text);
-    return { check: this.id, unit: 'case', items: [pads(design), ...eeprom(design), bus(design), pixels(design, cry), timers(design)] };
+    return { check: this.id, unit: 'kind of case', items: [pads(design), ...eeprom(design), bus(design), pixels(design, cry), timers(design)] };
   },
 };
