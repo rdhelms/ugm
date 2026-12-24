@@ -400,9 +400,13 @@ describe('the browser host', () => {
   test('save states restore the exact state, within a visit and on a later visit', async () => {
     const context = await browser.newContext();
     const page = await openApp(context);
+    await firstPicture(page);
     const saved = await pausedState(page);
     await page.click('#snapshot');
     await page.waitForSelector('#states li');
+    // It is listed with the picture that the game showed, and how long the machine had run.
+    await page.waitForFunction(() => document.querySelector<HTMLCanvasElement>('#states li canvas')?.width === 64);
+    assert.match((await page.textContent('#states li .state-meta'))!, /\d+ s after the start$/);
     await page.click('#step-frame');
     const stepped = await tickOf(page);
     await page.click('#run');
@@ -889,27 +893,30 @@ describe('a game of the person\'s own, opened from the library', () => {
     await context.close();
   });
 
-  test('a DOS game\'s .zip with one program starts it; with two, the person presses the one to start', async () => {
+  test('a DOS game\'s .zip with one program starts it on the DOS PC; with two, the person presses the one that starts it, or plays it on the other PC; the game has the archive\'s name where no directory names it', async () => {
     const context = await browser.newContext();
     const { page, errors } = await library(context);
     const program = Uint8Array.of(0xeb, 0xfe); // JMP to itself
-    // Two of UGM's machines run DOS; the person chooses the DOS PC each time.
-    const onDosPc = async (name: string, bytes: Uint8Array) => {
-      await page.setInputFiles('#file', upload(name, bytes));
-      await page.waitForSelector('#ways[open]');
-      await opens(page, () => page.click('#ways [data-way="dos-pc"]'));
-    };
-    await onDosPc('ALONE.ZIP', zip([{ name: 'ALONE/ALONE.COM', bytes: program }]));
+    await opens(page, () => page.setInputFiles('#file', upload('ALONE.ZIP', zip([{ name: 'ALONE/ALONE.COM', bytes: program }]))));
+    assert.match((await page.textContent('#tested'))!, /^On the DOS PC/);
     assert.equal(await page.textContent('#name'), 'ALONE');
     assert.equal(await page.inputValue('#setup-command'), 'ALONE.COM');
     await toLibrary(page);
-    await onDosPc('PAIR.ZIP', zip([{ name: 'PAIR/PLAY.COM', bytes: program }, { name: 'PAIR/SETUP.COM', bytes: program }]));
-    await page.waitForSelector('.setup-programs button');
-    assert.deepEqual(await page.$$eval('.setup-programs button', (b) => b.map((x) => x.textContent)), ['PLAY.COM', 'SETUP.COM']);
-    await page.click('.setup-programs button:text("PLAY.COM")');
-    assert.equal(await page.inputValue('#setup-command'), 'PLAY.COM');
-    await opens(page, () => page.click('#setup-start'));
-    assert.equal(await page.textContent('#name'), 'PAIR');
+    const pair = upload('A Pair.zip', zip([{ name: 'BOTH.COM', bytes: program }, { name: 'ASETUP.COM', bytes: program }]));
+    await page.setInputFiles('#file', pair);
+    await page.waitForSelector('#ways[open]');
+    assert.equal(await page.textContent('#ways-title'), 'Which program starts A Pair?');
+    assert.deepEqual(await page.$$eval('#ways [data-program]', (b) => b.map((x) => (x as HTMLElement).dataset.program)), ['BOTH.COM', 'ASETUP.COM', '']);
+    await opens(page, () => page.keyboard.press('Enter'));
+    assert.equal(await page.inputValue('#setup-command'), 'BOTH.COM');
+    assert.equal(await page.textContent('#name'), 'A Pair');
+    await toLibrary(page);
+    await page.setInputFiles('#file', pair);
+    await page.click('#ways summary');
+    await page.click('#ways [data-way="ibmpc"]');
+    await opens(page, () => page.click('#ways [data-program=""]'));
+    assert.match((await page.textContent('#tested'))!, /^On the IBM PC XT/);
+    assert.equal(await page.inputValue('#setup-command'), '');
     assert.deepEqual(errors, []);
     await context.close();
   });
@@ -1569,6 +1576,67 @@ describe('playing', () => {
     assert.equal((await width()) % 160, 0); // a whole number of pixels per pixel
     await page.keyboard.press('Escape');
     await page.waitForSelector('body:not(.immersive)');
+    await context.close();
+  });
+
+  test('in full screen, Escape goes to a machine that has a keyboard, and the button leaves', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    const ugm = join(scratch, 'escape.ugm');
+    writeFileSync(ugm, `
+      // Its picture turns white for good at the first press of Escape.
+      const KEYS: u8[1] = [27];
+      component escape {
+        in keys: u1;
+        reg seen: u1;
+        reg i: u4;
+        mem fb: u24[16];
+        wire f: u1;
+        host clock main(ticks = 960);
+        host video screen(memory = fb, width = 4, height = 4, frame = f);
+        host keyboard typing(input = keys, chars = KEYS);
+        comb { f = i == 0; }
+        tick { seen = seen | keys; fb[i] = seen == 1 ? 24'hFFFFFF : 0; i = i + 1; }
+      }
+    `);
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.setInputFiles('#file', ugm);
+    await ready(page);
+    await page.click('#fullscreen');
+    await page.waitForFunction(() => document.fullscreenElement !== null);
+    await page.waitForTimeout(300); // the browser gives the page the keys a moment after full screen
+    assert.equal(await canvasPixel(page, 0, 0, 0), 0);
+    await page.keyboard.press('Escape', { delay: 100 });
+    assert.equal(await canvasPixel(page, 0, 0, 0xffffff), 0xffffff, 'the machine has Escape');
+    assert.equal(await page.isVisible('body.immersive'), true);
+    await page.click('#fullscreen');
+    await page.waitForSelector('body:not(.immersive)');
+    await context.close();
+  });
+
+  test('a machine that this computer cannot run at its speed is said to run slowly, until the person hides that', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    const ugm = join(scratch, 'fast.ugm');
+    writeFileSync(ugm, `
+      // Its clock is faster than any computer runs it.
+      component fast {
+        reg i: u4;
+        mem fb: u24[16];
+        wire f: u1;
+        host clock main(ticks = 1000000000000);
+        host video screen(memory = fb, width = 4, height = 4, frame = f);
+        comb { f = i == 0; }
+        tick { i = i + 1; }
+      }
+    `);
+    assert.equal(await page.isVisible('#slow'), false);
+    await page.setInputFiles('#file', ugm);
+    await page.waitForSelector('#slow:not([hidden])');
+    assert.match((await page.textContent('#slow span'))!, /^Your computer runs this at about 0% of its speed, so the game is slower than it should be\.$/);
+    await page.click('#slow button');
+    await page.waitForTimeout(1500);
+    assert.equal(await page.isVisible('#slow'), false);
     await context.close();
   });
 });
@@ -2908,11 +2976,11 @@ describe('the site', () => {
   test('on a phone, setting up the PC fits the screen, and asks for the person\'s folder before it tells what UGM provides', async () => {
     const context = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
     const { page } = await visit(context, 'play/?machine=ibmpc');
-    await page.waitForSelector('#needs:not([hidden]) button');
-    await page.click('#needs button');
+    await page.waitForSelector('#needs:not([hidden]) input[type="file"]', { state: 'attached' });
+    assert.deepEqual(await page.locator('#needs label').allTextContents(), ['Open its folder…', 'Open its .zip…']);
     await page.waitForSelector('#setup .setup-folder');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375, 'nothing is wider than the screen');
-    // Where each part is in the page, all read at one moment: Set it up scrolls the page smoothly to the panel.
+    // Where each part is in the page, all read at one moment.
     const [folder, start, details] = await page.evaluate(() => ['#setup .setup-folder', '#setup-start', '#setup .setup-details']
       .map((sel) => document.querySelector(sel)!.getBoundingClientRect().top + scrollY));
     assert.ok(folder < start, `the folder at ${folder}, Start at ${start}`);
@@ -2962,7 +3030,7 @@ const ibmpcSetups = () => machines().find((m) => m.name === 'ibmpc')!.setups!;
 async function setUp(context: BrowserContext, folder: string, files: FolderFile[], command: string, setup = 'A DOS game') {
   const page = await openApp(context, '?machine=ibmpc');
   assert.equal(await page.isVisible('#setup-panel'), true);
-  assert.match((await page.textContent('#needs span'))!, /Set it up to play a DOS game/);
+  assert.match((await page.textContent('#needs span'))!, /^Open a DOS game of your own/);
   if (setup !== (await page.inputValue('#setup-choice'))) {
     // The setup's machine opens, with its own setup panel.
     await page.evaluate(() => delete document.body.dataset.ready);

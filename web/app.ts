@@ -23,7 +23,7 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
-import { blankBytes, chooseRoot, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Setup, type Setups } from './setup.ts';
 import { anyWays, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type OpenedFile, type Way } from './ways.ts';
 import { sha256 } from '../src/sha256.ts';
 import { allFiles } from './fat.ts';
@@ -46,7 +46,7 @@ type Opened = { game: Game | null; sources: Source[]; lensFiles: Source[]; root:
 // files), the root to open, and the original content it came with.
 type Work = { id: string; name: string; files: Source[]; root: string | null; content: Content; updated: number };
 type KeptMod = { name: string; saved: number; mod: Mod };
-type Kept = { saved: number; state: SaveState };
+type Kept = { saved: number; state: SaveState; picture?: Picture };
 
 const worker = new Worker(new URL('./runner.js', import.meta.url), { type: 'module' });
 const post = (m: ToRunner, transfer: Transferable[] = []): void => worker.postMessage(m, transfer);
@@ -157,6 +157,8 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   disks.open();
   const o: Opened = { game, sources: opening!.sources, lensFiles: opening!.lensFiles, root, info, design, label: opening!.label, content: opening!.content, lenses };
   opened = o;
+  slowFor = 0;
+  el('slow').hidden = true;
   showError(null);
   if (work && work.root !== root) {
     work.root = root;
@@ -571,6 +573,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       together.status = m.room;
       renderTogether();
       renderRewind(m.tick, m.rewind);
+      noticeSpeed(m.running, m.ticksPerSecond);
       return renderStatus(m.tick, m.running, m.ticksPerSecond);
     case 'room-manifest':
       together.manifestAsked.shift()?.(m);
@@ -601,7 +604,11 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       return;
     case 'snapshot':
       if (m.left) return void keepLeft(m.state);
-      if (opened) void store.put(`${keyOf.states(opened, m.state.design)}${String(Date.now()).padStart(16, '0')}`, { saved: Date.now(), state: m.state } satisfies Kept).then(renderStates);
+      if (opened) {
+        const key = `${keyOf.states(opened, m.state.design)}${String(Date.now()).padStart(16, '0')}`;
+        void pictureNow().then((picture) => store.put(key, { saved: Date.now(), state: m.state, ...(picture ? { picture } : {}) } satisfies Kept))
+          .then(() => { say('Saved. It is under Save states.'); return renderStates(); }).catch((e: Error) => showError(notOpened(e)));
+      }
       return;
   }
 };
@@ -700,6 +707,45 @@ function renderStatus(tick: number, running: boolean, ticksPerSecond: number): v
   requestView();
 }
 
+// Says so when this computer runs the machine slower than it should run, for some seconds, and offers the choice of its
+// setup that is less work, if there is one (setup.ts, `lighter`).
+const SLOW = { below: 0.9, statuses: 12 }; // the runner tells its speed twice a second
+let slowFor = 0;
+let slowSaid: string | null = null; // the root whose slowness the person has read of
+function noticeSpeed(running: boolean, ticksPerSecond: number): void {
+  const clock = opened?.info.clock;
+  const factor = speedFactor();
+  if (!opened || !clock || !running || factor === null || factor > 1 || document.hidden) return void (slowFor = 0);
+  const part = ticksPerSecond / ((Number(clock.num) / Number(clock.den)) * factor);
+  slowFor = part < SLOW.below ? slowFor + 1 : 0;
+  const line = el('slow');
+  if (slowFor === 0 && part > 0.97) line.hidden = true;
+  if (slowFor < SLOW.statuses || slowSaid === opened.root || !line.hidden) return;
+  const o = opened;
+  const setup = setupOf(o.root);
+  const lighter = setup && lighterChoice(setup, o.root);
+  const hide = make('button', { className: 'button small quiet', textContent: 'Hide' });
+  hide.onclick = () => { slowSaid = o.root; line.hidden = true; };
+  const change = make('button', { className: 'button small' }, 'Start again with it');
+  change.onclick = () => void (async () => {
+    const chosen = await store.get<SetupGame>(keyOf.setupGame(o, setup!.name));
+    const why = await startSetup(o, setups!, setup!, chosen ?? { folder: '', files: [], command: '' }, o.root, { ...rootValues(o.root), [lighter!.name]: lighter!.value });
+    if (why !== null) showError(`It can't be set up: ${why}.`);
+  })();
+  line.replaceChildren(make('span', {}, `Your computer runs this at about ${Math.round(part * 100)}% of its speed, so the game is slower than it should be.${lighter ? ` This may run better: ${lighter.words}.` : ''}`),
+    ...(lighter ? [change] : []), hide);
+  line.hidden = false;
+}
+
+// A line over the picture for a moment.
+let saidTimer: ReturnType<typeof setTimeout> | null = null;
+function say(text: string): void {
+  el('said').textContent = text;
+  el('said').hidden = false;
+  if (saidTimer !== null) clearTimeout(saidTimer);
+  saidTimer = setTimeout(() => { el('said').hidden = true; }, 2500);
+}
+
 // How far back the rewind reaches, and what it costs.
 function renderRewind(tick: number, r: RewindStatus | null): void {
   const line = el('rewind-status');
@@ -757,19 +803,41 @@ async function renderContent(): Promise<void> {
   needs.hidden = missing.length === 0;
   const setup = setupOf(o.root);
   if (setup && setups && missing.length > 0) {
-    // A setup that waits for one file alone starts with it.
+    // A setup that waits for one file alone, or for a game's folder alone, starts with it.
     const all = setups;
+    const kept = await store.get<SetupGame>(keyOf.setupGame(o, setup.name));
     const chosen: SetupGame = { folder: '', files: [], command: '' };
+    const way: Way = { machine: all.machine, setup, gives: {}, disks: [], folder: false, checked: 0, instead: [] };
     const lacks = await lacking(all, setup, chosen);
     const [storage] = gameStorages(setup);
     if (lacks.length === 1 && storage !== undefined && lacks[0] === setup.storages[storage].given) {
       const input = make('input', { type: 'file', hidden: true, multiple: true });
       input.onchange = async () => {
         const f = await chosenOne(input);
-        if (f) await openWay({ machine: all.machine, setup, gives: { [storage]: f }, disks: [], folder: false, checked: 0 }, [], rootValues(o.root));
+        if (f) await openWay({ ...way, gives: { [storage]: f } }, [], f.name, rootValues(o.root));
       };
       needs.replaceChildren(make('span', {}, `This needs ${lacks[0]} to run. UGM doesn't include one, so load a file you own. It stays in your browser.`),
         make('label', { className: 'button small primary' }, 'Load a file…', input));
+      return;
+    }
+    if (lacks.length === 1 && Object.values(setup.storages).some((st) => st.folder)) {
+      const opens = (words: string, input: HTMLInputElement, read: () => Promise<OpenedFile[]>) => {
+        input.onchange = () => void (async () => {
+          const name = input.files![0].webkitRelativePath.split('/')[0] || input.files![0].name;
+          await openWay({ ...way, folder: true }, await read(), name, rootValues(o.root));
+        })().catch((e: Error) => showError(notOpened(e)));
+        return make('label', { className: 'button small primary' }, words, input);
+      };
+      const folder = make('input', { type: 'file', hidden: true, multiple: true });
+      folder.setAttribute('webkitdirectory', '');
+      const archive = make('input', { type: 'file', hidden: true, accept: '.zip,application/zip' });
+      const buttons = [opens('Open its folder…', folder, () => readFiles(chosenFiles(folder))),
+        opens('Open its .zip…', archive, async () => ownEntries((await unpacked(await readFile(archive.files![0]))).files))];
+      const programs = kept && setup.command !== null ? programsOf(folderFiles(kept.files).kept, [], kept.folder) : [];
+      const again = make('button', { className: 'button small primary', textContent: `Start ${kept?.folder}…` });
+      again.onclick = () => askProgram(gameName(kept!.folder), programs, (command) => void playWay({ ...way, folder: true }, kept!, command, rootValues(o.root)));
+      needs.replaceChildren(make('span', {}, `Open ${setup.name.replace(/^(An?) /, (a) => a.toLowerCase())} of your own. UGM doesn't include one, and yours stays in your browser.`),
+        make('span', { className: 'row' }, ...(programs.length > 0 ? [again] : []), ...buttons));
       return;
     }
     const go = make('button', { className: 'button small primary', textContent: 'Set it up…' });
@@ -931,7 +999,7 @@ async function renderSetup(): Promise<void> {
       `${game.folder}: ${onDisk.length} ${onDisk.length === 1 ? 'file' : 'files'}${left.length > 0 ? `; left out, as DOS cannot name them: ${left.join(', ')}` : ''}.`))];
   const command = make('input', { id: 'setup-command', value: game.command, placeholder: 'none', autocomplete: 'off', spellcheck: false });
   // The programs of the folder, or of the disk given, one press each.
-  const programs = make('span', { className: 'setup-programs' }, ...programsOf(onDisk, Object.values(givenBytes)).slice(0, 40).map((c) => {
+  const programs = make('span', { className: 'setup-programs' }, ...programsOf(onDisk, Object.values(givenBytes), game.folder).slice(0, 40).map((c) => {
     const b = make('button', { className: 'button small', textContent: c });
     b.onclick = () => { command.value = c; };
     return b;
@@ -985,7 +1053,7 @@ async function renderSetup(): Promise<void> {
 }
 
 // The commands that a folder's files and the disks of files (FAT) among what is given offer.
-function programsOf(folder: FolderFile[], given: FileBytes[]): string[] {
+function programsOf(folder: FolderFile[], given: FileBytes[], game: string): string[] {
   const files = given.flatMap((bytes) => {
     if (isLarge(bytes)) return [];
     try {
@@ -994,7 +1062,7 @@ function programsOf(folder: FolderFile[], given: FileBytes[]): string[] {
       return []; // no disk of files
     }
   });
-  return commandsOf([...folder, ...files]);
+  return commandsOf([...folder, ...files], game);
 }
 
 // What a setup still lacks before it can start, in plain words.
@@ -1107,22 +1175,31 @@ function series(items: string[]): string {
   return items.length < 3 ? items.join(' and ') : `${items.slice(0, -1).join(', ')}, and ${items.at(-1)}`;
 }
 
+// A time of the machine's, from its start.
+const machineTime = (tick: number, clock: { num: bigint; den: bigint }): string => {
+  const s = Math.floor((tick * Number(clock.den)) / Number(clock.num));
+  return `${Math.floor(s / 3600) > 0 ? `${Math.floor(s / 3600)} h ` : ''}${s >= 60 ? `${Math.floor(s / 60) % 60} min ` : ''}${s % 60} s`;
+};
 async function renderStates(): Promise<void> {
   const o = opened;
   if (!o) return;
   const prefix = keyOf.states(o, o.design);
   const list = el('states');
   const items: HTMLLIElement[] = [];
-  for (const k of await store.keys(prefix)) {
+  // The newest first.
+  for (const k of (await store.keys(prefix)).sort().reverse()) {
     const kept = await store.get<Kept>(k);
     if (!kept) continue;
     const restore = make('button', { textContent: 'Restore', className: 'button small' });
     restore.onclick = async () => post({ t: 'restore', state: kept.state, media: await mediaOf(o, kept.state) });
     const remove = make('button', { textContent: 'Delete', className: 'button small quiet' });
     remove.onclick = () => void store.remove(k).then(renderStates);
-    items.push(make('li', {},
-      make('span', { className: 'state-tick' }, `tick ${kept.state.tick}`),
-      make('span', { className: 'state-meta' }, `${kept.state.hash.slice(0, 12)}… · ${new Date(kept.saved).toLocaleString()}`),
+    const picture = make('canvas', { width: 0, height: 0 });
+    if (kept.picture) void showPicture(picture, kept.picture);
+    const clock = o.info.clock;
+    items.push(make('li', { title: `tick ${kept.state.tick}, state ${kept.state.hash}` }, picture,
+      make('span', { className: 'state-meta' }, make('strong', { className: 'state-tick' }, new Date(kept.saved).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })), make('br', {}),
+        clock ? `${machineTime(kept.state.tick, clock)} after the start` : `tick ${kept.state.tick}`),
       make('span', { className: 'state-actions' }, restore, ' ', remove)));
   }
   list.replaceChildren(...items);
@@ -1307,12 +1384,24 @@ el('screens').addEventListener('click', () => {
 
 // ----- full screen -------------------------------------------------------------------------------------------------
 
+let allKeys = false; // whether the browser gives the page every key (the Keyboard Lock API, which not every browser has)
+const keysOf = (n: Navigator) => (n as Navigator & { keyboard?: { lock(): Promise<void>; unlock(): void } }).keyboard;
+
 // Full screen is the play area alone, filling the window; where the browser can, the window fills the display too.
 function setFullScreen(on: boolean): void {
   document.body.classList.toggle('immersive', on);
   el('fullscreen').setAttribute('aria-pressed', String(on));
   const play = el('play');
-  if (on && !document.fullscreenElement && play.requestFullscreen) play.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+  // On a machine that has a keyboard, Escape and the other keys that a browser takes for itself go to the machine, where
+  // the browser can do that; holding Escape then leaves full screen.
+  if (on && !document.fullscreenElement && play.requestFullscreen) {
+    play.requestFullscreen({ navigationUI: 'hide' })
+      .then(async () => { if (opened && opened.info.keyboard.length > 0) { await keysOf(navigator)?.lock(); allKeys = document.fullscreenElement !== null; } }).catch(() => {});
+  }
+  if (!on) {
+    allKeys = false;
+    keysOf(navigator)?.unlock();
+  }
   if (!on && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
   refit();
 }
@@ -1321,7 +1410,7 @@ document.addEventListener('fullscreenchange', () => {
   if (!document.fullscreenElement && document.body.classList.contains('immersive')) setFullScreen(false);
 });
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && document.body.classList.contains('immersive')) setFullScreen(false);
+  if (e.key === 'Escape' && !allKeys && document.body.classList.contains('immersive')) setFullScreen(false);
 });
 
 // ----- keys --------------------------------------------------------------------------------------------------------
@@ -1341,6 +1430,8 @@ function renderHint(): void {
   const items: HTMLElement[] = [];
   if (moves.length > 0) items.push(make('span', {}, ...moves.map((b) => kbd(b.key!)), ' Move'));
   for (const b of presses) items.push(make('span', {}, kbd(b.key!), ` ${b.label}`));
+  // A mouse of the machine's own takes the page's (buildPointers).
+  if (opened?.info.pointers.some((p) => p.x === null)) items.push(make('span', {}, 'Click the picture to use the mouse,'), make('span', {}, kbd('Escape'), ' to let it go'));
   hint.replaceChildren(...items);
   hint.hidden = items.length === 0;
 }
@@ -1889,13 +1980,15 @@ async function openFiles(given: Named[]): Promise<void> {
   }
   if (files.length === 0) return showError('There is no file in it.');
   const ways = waysToPlay(files, machines);
-  if (ways.length === 1) return openWay(ways[0], files);
-  askWay(list.length === 1 ? list[0].name.split(/[/\\]/).at(-1)! : files[0].name.includes('/') ? files[0].name.split('/')[0] : `${files.length} files`, ways, files);
+  const name = list.length === 1 ? list[0].name.split(/[/\\]/).at(-1)! : files[0].name.includes('/') ? files[0].name.split('/')[0] : null;
+  if (ways.length === 1) return openWay(ways[0], files, name ?? files[0].name);
+  askWay(name, ways, files);
 }
 
 // Asks the person which machine is to play the files: one of the ways found, or, for a file that no machine's rules
 // know, any machine that takes a file.
-function askWay(name: string, ways: Way[], files: OpenedFile[]): void {
+function askWay(called: string | null, ways: Way[], files: OpenedFile[]): void {
+  const name = called ?? `${files.length} files`;
   const dialog = el<HTMLDialogElement>('ways');
   const together = asOneGame(ways, machines);
   const several = new Set(ways.map((w) => Object.values(w.gives)[0]?.name)).size > 1;
@@ -1903,10 +1996,10 @@ function askWay(name: string, ways: Way[], files: OpenedFile[]): void {
     const about = listingOf(w.machine).about;
     const given = Object.values(w.gives)[0]?.name.split('/').at(-1);
     const file = given && w.disks.length > 0 ? (w === together ? 'All of them, as the disks of one game' : `${gameOfDisks(given)}, ${w.disks.length + 1} disks`) : given;
-    const b = make('button', { className: 'way', dataset: { way: w.machine } }, make('strong', {}, several && file ? file : about.name), make('span', { className: 'note' }, several && file ? (w === together ? `It starts with ${given}, and you change them as you play.` : about.name) : about.summary));
+    const b = make('button', { className: 'way', dataset: { way: w.machine } }, make('strong', {}, several && file ? file : about.name), make('span', { className: 'note' }, several && file ? (w === together ? `It starts with ${given}, and you change them as you play.` : about.name) : firstSentence(about.summary)));
     b.onclick = () => {
       dialog.close();
-      void openWay(w, files);
+      void openWay(w, files, called ?? files[0].name);
     };
     return make('li', {}, b);
   }));
@@ -1919,22 +2012,54 @@ function askWay(name: string, ways: Way[], files: OpenedFile[]): void {
   dialog.showModal();
 }
 el('ways-close').onclick = () => el<HTMLDialogElement>('ways').close();
+const firstSentence = (text: string): string => /^.*?[.!?](?=\s|$)/s.exec(text)?.[0] ?? text;
 
-// Plays the files in the way given: starts the setup when it lacks nothing, and otherwise opens the machine with what
-// was found given, for the person to give or choose the rest.
-async function openWay(way: Way, files: OpenedFile[], values: Record<string, number> = {}): Promise<void> {
+// Asks the person which of a game's programs starts it, and starts it with that one: "" when they want none. `instead`:
+// the ways that other machines play the same game, each with what it does.
+function askProgram(name: string, programs: string[], start: (command: string) => void, instead: { machine: string; play: () => void }[] = []): void {
+  const dialog = el<HTMLDialogElement>('ways');
+  const item = (words: string, note: string, then: () => void, dataset: Record<string, string>) => {
+    const b = make('button', { className: 'way', dataset }, make('strong', {}, words), ...(note === '' ? [] : [make('span', { className: 'note' }, note)]));
+    b.onclick = () => {
+      dialog.close();
+      then();
+    };
+    return make('li', {}, b);
+  };
+  el('ways-title').textContent = `Which program starts ${name}?`;
+  el('ways-note').textContent = 'The likeliest comes first, going by their names.';
+  el('ways-list').replaceChildren(
+    make('ul', { className: 'ways programs' }, ...programs.map((p) => item(p, '', () => start(p), { program: p }))),
+    make('ul', { className: 'ways' }, item('None of them', 'The machine starts, and you go on from there.', () => start(''), { program: '' })),
+    ...(instead.length === 0 ? [] : [make('details', {}, make('summary', {}, 'Play it on another machine'),
+      make('ul', { className: 'ways' }, ...instead.map((x) => item(listingOf(x.machine).about.name, firstSentence(listingOf(x.machine).about.summary), x.play, { way: x.machine }))))]));
+  dialog.showModal();
+  dialog.querySelector<HTMLElement>('.programs button')!.focus();
+}
+
+// Plays the files, which came as `name` (an archive, a folder or a file), in the way given: starts the setup when it
+// lacks nothing, once the person has chosen the program that starts the game where there are several, and otherwise opens
+// the machine with what was found given, for the person to give or choose the rest.
+async function openWay(way: Way, files: OpenedFile[], name: string, values: Record<string, number> = {}): Promise<void> {
+  const opened = way.folder ? await folderOf(name, files) : { folder: '', files: [] };
+  const called = opened.folder || Object.values(way.gives)[0]?.name || name;
+  const programs = way.setup.command === null ? [] : programsOf(folderFiles(opened.files).kept, Object.values(way.gives).map((f) => f.bytes), called);
+  const play = (command: string | null) => playWay(way, opened, command, values);
+  if (programs.length < 2) return play(way.setup.command === null ? '' : programs[0] ?? null);
+  askProgram(gameName(called), programs, (command) => void play(command), way.instead.map((x) => ({ machine: x.machine, play: () => void openWay(x, files, name) })));
+}
+// command: the one that starts the game, "" for none, and null when the person is still to say.
+async function playWay(way: Way, opened: { folder: string; files: FolderFile[] }, command: string | null, values: Record<string, number>): Promise<void> {
   const m = listingOf(way.machine);
   const all = m.setups!;
   leaveWork();
   applied = null;
   const gives: Record<string, Given> = {};
   for (const [name, f] of Object.entries(way.gives)) gives[name] = await keepGiven(all, way.setup, name, f);
-  const opened = way.folder ? await folderOf(files[0].name, files) : { folder: '', files: [] };
-  const programs = programsOf(folderFiles(opened.files).kept, Object.values(way.gives).map((f) => f.bytes));
-  const chosen: SetupGame = { ...opened, command: programs.length === 1 ? programs[0] : '', gives, disks: way.disks.map((f) => ({ file: f.name.split(/[/\\]/).at(-1)!, bytes: f.bytes })) };
+  const chosen: SetupGame = { ...opened, command: command ?? '', gives, disks: way.disks.map((f) => ({ file: f.name.split(/[/\\]/).at(-1)!, bytes: f.bytes })) };
   const from = { sources: m.sources, label: m.about.name, content: m.content, lensFiles: m.lenses ? [m.lenses] : [] };
   const root = rootWith(way.setup, way.setup.roots[0], values);
-  const ready = (await lacking(all, way.setup, chosen)).length === 0 && (way.setup.command === null || programs.length === 1);
+  const ready = (await lacking(all, way.setup, chosen)).length === 0 && command !== null;
   const why = ready ? await startSetup(from, all, way.setup, chosen, root, values) : null;
   if (ready && why === null) return;
   await store.put(keyOf.setupGame({ game: null, root }, way.setup.name), chosen);
@@ -2010,15 +2135,26 @@ async function keepLeft(state: SaveState): Promise<void> {
   then?.();
 }
 // The game's picture, as its first screen shows it, unless that is all of one colour.
-function keepPicture(): void {
-  const game = opened?.game;
+async function pictureNow(): Promise<Picture | null> {
   const [ctx] = screens.values();
-  if (!game || !ctx) return;
+  if (!ctx) return null;
   const { width, height } = ctx.canvas;
   const pixels = new Uint32Array(ctx.getImageData(0, 0, width, height).data.buffer);
-  if (pixels.every((p) => p === pixels[0])) return;
+  if (pixels.every((p) => p === pixels[0])) return null;
   const shape = { across: Number(ctx.canvas.dataset.across), down: Number(ctx.canvas.dataset.down) };
-  ctx.canvas.toBlob((image) => image && void store.put(keyOf.picture(game.id), { image, ...shape } satisfies Picture));
+  const image = await new Promise<Blob | null>((resolve) => ctx.canvas.toBlob(resolve));
+  return image && { image, ...shape };
+}
+// Shows a kept picture on a canvas, in the shape of its pixels.
+async function showPicture(canvas: HTMLCanvasElement, p: Picture): Promise<void> {
+  const image = await createImageBitmap(p.image);
+  Object.assign(canvas, { width: image.width, height: image.height });
+  canvas.style.aspectRatio = `${image.width * p.across} / ${image.height * p.down}`;
+  canvas.getContext('2d')!.drawImage(image, 0, 0);
+}
+function keepPicture(): void {
+  const game = opened?.game;
+  if (game) void pictureNow().then((picture) => picture && store.put(keyOf.picture(game.id), picture));
 }
 type Picture = { image: Blob; across: number; down: number };
 const PICTURE_MS = 10_000;
@@ -2954,13 +3090,7 @@ const SHELF_TEXT: Record<Shelf, { title: string; note: string }> = {
 // A card for a game of the person's own: its picture when it was last played, and the machine that plays it.
 function gameCard(g: Game): HTMLLIElement {
   const picture = make('canvas', { className: 'card-picture', width: 0, height: 0 });
-  void store.get<Picture>(keyOf.picture(g.id)).then(async (p) => {
-    if (!p) return;
-    const image = await createImageBitmap(p.image);
-    Object.assign(picture, { width: image.width, height: image.height });
-    picture.style.aspectRatio = `${image.width * p.across} / ${image.height * p.down}`;
-    picture.getContext('2d')!.drawImage(image, 0, 0);
-  });
+  void store.get<Picture>(keyOf.picture(g.id)).then((p) => p && showPicture(picture, p));
   const remove = make('button', { className: 'button small quiet card-remove', textContent: 'Remove', title: 'Forget this game, its file and its saves in this browser' });
   remove.onclick = async () => {
     if (remove.dataset.confirm !== 'yes') {
