@@ -30,6 +30,9 @@ test('each pad with a seat is set by that seat, and every other bit by seat 0', 
   // The second pad's input has a bit (3) that is no control of the pad: seat 0 sets it.
   assert.deepEqual(seatsOf(info, 2), new Map([['one', [15n, 0n]], ['two', [8n, 7n]], ['other', [7n, 0n]]]));
   assert.deepEqual(seatsOf(info, 3), new Map([['one', [15n, 0n, 0n]], ['two', [8n, 7n, 0n]], ['other', [7n, 0n, 0n]]]));
+  // A stick's ports are its pad's.
+  const sticks = new Session(inline('component t { in b: u1; in c: u1; in x: u8; in y: u4; host pad p(input = b, buttons = [0], labels = ["X"]); host pad q(input = c, sticks = [x, y]); }', 't')).info;
+  assert.deepEqual(seatsOf(sticks, 2), new Map([['b', [1n, 0n]], ['c', [1n, 0n]], ['x', [0n, 255n]], ['y', [0n, 15n]]]));
 });
 
 type Host = { together: Together; session: Session; inbox: { at: number; m: Message }[] };

@@ -1,0 +1,161 @@
+// The image of a compact disc whose tracks are files of their own, as a cue sheet (.cue) lists them: one content, which a
+// machine with a disc drive reads in parts (src/content.ts) as it reads any other image.
+//
+// The image begins with a table of 2,352 bytes, and the sectors of the tracks follow, one after another. Numbers are of 32
+// bits, least significant byte first; sectors are counted from the disc's sector 0, the first after the gap of 150 sectors
+// before the first track, which no image holds.
+//   0   the 8 characters "UGM disc"
+//   8   the number of the first track, a byte, and at 9 that of the last
+//   12  the sector after the last track
+//   16k for track k (1 to 99), 16 bytes: the sector where it begins, with the gap before it (index 0); the sector where its
+//       sound or data begin (index 1); the byte of the image where the first of these sectors is; a byte that is 1 when its
+//       sectors are whole, 2,352 bytes each, and 0 when they are the 2,048 bytes of data of each; and a byte that is 1 for
+//       a track of sound: 588 samples a sector, each 16 bits for the left and 16 for the right
+
+export const TABLE_BYTES = 2352;
+const MARK = 'UGM disc';
+
+export type Track = { number: number; sound: boolean; sectorBytes: 2048 | 2352; gap: number; start: number; at: number };
+// A part of the image: bytes of one of the files that the sheet names, or zeros.
+export type Piece = { file: string; at: number; count: number } | { zeros: number };
+export type Sheet = { tracks: Track[]; end: number; pieces: Piece[] };
+
+export function discTable({ tracks, end }: Pick<Sheet, 'tracks' | 'end'>): Uint8Array {
+  const out = new Uint8Array(TABLE_BYTES);
+  const v = new DataView(out.buffer);
+  out.set(new TextEncoder().encode(MARK));
+  out[8] = tracks[0].number;
+  out[9] = tracks.at(-1)!.number;
+  v.setUint32(12, end, true);
+  for (const t of tracks) {
+    const k = 16 * t.number;
+    [t.gap, t.start, t.at].forEach((x, i) => v.setUint32(k + 4 * i, x, true));
+    out[k + 12] = t.sectorBytes === 2352 ? 1 : 0;
+    out[k + 13] = t.sound ? 1 : 0;
+  }
+  return out;
+}
+
+const KINDS: Record<string, { sound: boolean; sectorBytes: 2048 | 2352 }> = {
+  AUDIO: { sound: true, sectorBytes: 2352 },
+  'MODE1/2048': { sound: false, sectorBytes: 2048 },
+  'MODE1/2352': { sound: false, sectorBytes: 2352 },
+  'MODE2/2048': { sound: false, sectorBytes: 2048 },
+  'MODE2/2352': { sound: false, sectorBytes: 2352 },
+};
+
+const sectorsOf = (time: string | undefined): number => {
+  const m = /^(\d+):(\d\d):(\d\d)$/.exec(time ?? '');
+  if (!m || Number(m[2]) > 59 || Number(m[3]) > 74) throw new Error(`the cue sheet gives "${time ?? ''}" for a time`);
+  return (Number(m[1]) * 60 + Number(m[2])) * 75 + Number(m[3]);
+};
+
+// Where the samples of a WAV file (RIFF, 44,100 samples a second of 16 bits for two sides) are, from its first bytes.
+function samplesOf(name: string, head: Uint8Array, length: number): { at: number; count: number } {
+  const v = new DataView(head.buffer, head.byteOffset, head.length);
+  const id = (at: number): string => String.fromCharCode(...head.subarray(at, at + 4));
+  let fits = false;
+  if (head.length >= 12 && id(0) === 'RIFF' && id(8) === 'WAVE') {
+    for (let at = 12; at + 8 <= head.length;) {
+      const size = v.getUint32(at + 4, true);
+      if (id(at) === 'fmt ' && at + 24 <= head.length) fits = v.getUint16(at + 8, true) === 1 && v.getUint16(at + 10, true) === 2 && v.getUint32(at + 12, true) === 44100 && v.getUint16(at + 22, true) === 16;
+      if (id(at) === 'data' && fits) return { at: at + 8, count: Math.min(size, length - at - 8) };
+      at += 8 + size + (size % 2);
+    }
+  }
+  throw new Error(`"${name}" is not a WAV file with a disc's sound: 44,100 samples a second of 16 bits, for two sides`);
+}
+
+// The disc that a cue sheet describes. file(name): the length and the first bytes of a file that the sheet names, or null
+// when it is not at hand.
+export function readSheet(text: string, file: (name: string) => { length: number; head: Uint8Array } | null): Sheet {
+  type Listed = { number: number; kind: string; before: number; after: number; index0: number | null; index1: number | null };
+  const files: { name: string; type: string; tracks: Listed[] }[] = [];
+  let track: Listed | null = null;
+  for (const line of text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/)) {
+    const words = [...line.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]);
+    switch (words[0]?.toUpperCase()) {
+      case 'FILE':
+        files.push({ name: words.slice(1, Math.max(2, words.length - 1)).join(' '), type: (words.length > 2 ? words.at(-1)! : 'BINARY').toUpperCase(), tracks: [] });
+        break;
+      case 'TRACK':
+        if (files.length === 0) throw new Error('the cue sheet has a track before its first file');
+        track = { number: Number(words[1]), kind: (words[2] ?? '').toUpperCase(), before: 0, after: 0, index0: null, index1: null };
+        files.at(-1)!.tracks.push(track);
+        break;
+      case 'PREGAP': if (track) track.before = sectorsOf(words[1]); break;
+      case 'POSTGAP': if (track) track.after = sectorsOf(words[1]); break;
+      case 'INDEX':
+        if (track && Number(words[1]) === 0) track.index0 = sectorsOf(words[2]);
+        if (track && Number(words[1]) === 1) track.index1 = sectorsOf(words[2]);
+        break;
+    }
+  }
+
+  const tracks: Track[] = [];
+  const pieces: Piece[] = [];
+  let sector = 0;
+  let at = TABLE_BYTES;
+  for (const f of files) {
+    if (f.tracks.length === 0) continue;
+    const found = file(f.name);
+    if (!found) throw new Error(`the cue sheet names "${f.name}", which is not among the files: give it together with all the files it names`);
+    if (f.type !== 'BINARY' && f.type !== 'WAVE') throw new Error(`"${f.name}" is of the kind ${f.type}, which UGM does not read: a disc's tracks are BINARY or WAVE files`);
+    const samples = f.type === 'WAVE' ? samplesOf(f.name, found.head, found.length) : { at: 0, count: found.length };
+    let from = samples.at; // the byte of the file where the track begins
+    f.tracks.forEach((t, k) => {
+      const kind = KINDS[t.kind];
+      if (!kind) throw new Error(`track ${t.number} is of the kind ${t.kind}, which UGM does not read`);
+      if (t.index1 === null || !(t.number >= 1 && t.number <= 99) || (tracks.length > 0 && t.number !== tracks.at(-1)!.number + 1)) throw new Error('the cue sheet does not say where each track begins, in order');
+      const first = t.index0 ?? t.index1;
+      const next = f.tracks[k + 1];
+      if (k === 0) from += first * kind.sectorBytes;
+      const left = samples.at + samples.count - from;
+      const sectors = next ? (next.index0 ?? next.index1 ?? first) - first : Math.floor(left / kind.sectorBytes);
+      if (sectors < 0 || sectors * kind.sectorBytes > left || t.index1 - first > sectors) throw new Error(`"${f.name}" is shorter than the cue sheet says`);
+      tracks.push({ number: t.number, ...kind, gap: sector, start: sector + t.before + t.index1 - first, at });
+      const runs: Piece[] = [{ zeros: t.before * kind.sectorBytes }, { file: f.name, at: from, count: sectors * kind.sectorBytes }, { zeros: t.after * kind.sectorBytes }];
+      for (const piece of runs) {
+        const count = 'zeros' in piece ? piece.zeros : piece.count;
+        if (count > 0) pieces.push(piece);
+        at += count;
+      }
+      sector += t.before + sectors + t.after;
+      from += sectors * kind.sectorBytes;
+    });
+  }
+  if (tracks.length === 0) throw new Error('the cue sheet lists no track');
+  return { tracks, end: sector, pieces };
+}
+
+// ----- the files that a person opens ----------------------------------------------------------------------------------
+
+export type Named = { name: string; blob: Blob }; // name: with its folders, when it came with some
+const HEAD = 2 ** 16;
+const parts = (name: string): string[] => name.toLowerCase().split(/[/\\]/);
+
+// The files, with the disc's image in the place of each cue sheet and of the files that it names. A disc that is one file
+// with one track of data stays that file, which is an image already, and a sheet that names none of the files stays too,
+// unless it is the only file.
+export async function joinDiscs(files: Named[]): Promise<Named[]> {
+  const discs: Named[] = [];
+  const used = new Set<Named>();
+  for (const sheet of files.filter((f) => /\.cue$/i.test(f.name))) {
+    const text = await sheet.blob.text();
+    // The file of a name that the sheet gives: the one in the sheet's own folder, or else one in any.
+    const named = (name: string): Named | undefined => {
+      const same = files.filter((f) => f !== sheet && parts(f.name).at(-1) === parts(name).at(-1));
+      return same.find((f) => parts(f.name).slice(0, -1).join('/') === parts(sheet.name).slice(0, -1).join('/')) ?? same[0];
+    };
+    const names = [...text.matchAll(/^\s*FILE\s+(?:"([^"]*)"|(.*\S)\s+\S+\s*$)/gim)].map((m) => m[1] ?? m[2]);
+    if (files.length > 1 && !names.some(named)) continue;
+    const heads = new Map<string, Uint8Array>();
+    for (const n of names) if (named(n)) heads.set(n, new Uint8Array(await named(n)!.blob.slice(0, HEAD).arrayBuffer()));
+    const { tracks, end, pieces } = readSheet(text, (n) => (heads.has(n) ? { length: named(n)!.blob.size, head: heads.get(n)! } : null));
+    for (const f of [sheet, ...names.map((n) => named(n)!)]) used.add(f);
+    const [only] = pieces;
+    discs.push(tracks.length === 1 && pieces.length === 1 && 'file' in only && !tracks[0].sound ? named(only.file)!
+      : { name: sheet.name, blob: new Blob([discTable({ tracks, end }) as BlobPart, ...pieces.map((p): BlobPart => ('zeros' in p ? new Uint8Array(p.zeros) : named(p.file)!.blob.slice(p.at, p.at + p.count)))]) });
+  }
+  return [...files.filter((f) => !used.has(f)), ...discs];
+}

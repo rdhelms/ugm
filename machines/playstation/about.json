@@ -1,11 +1,11 @@
 {
   "machine": "playstation",
   "name": "PlayStation",
-  "summary": "Sony's console of 1994, UGM's first machine with a unit for 3D. UGM describes the NTSC console: the processor with its geometry unit, 2 MiB of RAM, the picture unit, the sound unit, the DMA channels, the picture decoder, the timers, two digital pads, and a disc drive that reads the data of a disc, whose disc you change as it runs. Sound from the disc, memory cards, pads with sticks and the PAL console are not described yet.",
+  "summary": "Sony's console of 1994, UGM's first machine with a unit for 3D. UGM describes the console, as sold in America and in Europe: the processor with its geometry unit, 2 MiB of RAM, the picture unit, the sound unit, the DMA channels, the picture decoder, the timers, two pads with sticks, two memory cards, and a disc drive that reads the data and plays the sound of a disc, which you change as the console runs.",
   "parts": {
     "playstation": {
       "name": "PlayStation",
-      "about": "The console with two digital pads, its start-up ROM and a disc.",
+      "about": "The console with two pads, two memory cards, its start-up ROM and a disc.",
       "members": {
         "board": "Board"
       }
@@ -39,7 +39,7 @@
     },
     "psx_cdrom": {
       "name": "Disc drive",
-      "about": "Finds and reads the sectors of the disc, and answers the processor's commands.",
+      "about": "Finds and reads the sectors of the disc, plays its sound, and answers the processor's commands.",
       "members": {
         "disc": "Sector it reads"
       }
@@ -50,12 +50,29 @@
     },
     "psx_serial": {
       "name": "Serial ports",
-      "about": "Exchange bytes with the pads."
+      "about": "Exchange bytes with the pads and the memory cards.",
+      "members": {
+        "pad_1": "Pad 1",
+        "pad_2": "Pad 2",
+        "card_1": "Memory card 1",
+        "card_2": "Memory card 2"
+      }
+    },
+    "psx_pad": {
+      "name": "Pad",
+      "about": "The pad with two sticks (DualShock): directions, buttons, and a button that turns the sticks on."
+    },
+    "psx_memory_card": {
+      "name": "Memory card",
+      "about": "Keeps 128 KiB of games' saves.",
+      "members": {
+        "card": "Card's memory"
+      }
     }
   },
   "derivedFrom": [
     {
-      "name": "ares's PlayStation (its DMA controller, picture decoder, disc drive, timers, serial ports, bus and interrupt controllers)",
+      "name": "ares's PlayStation (its DMA controller, picture decoder, disc drive, timers, serial ports, pad, memory card, bus and interrupt controllers)",
       "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/ps1",
       "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
       "licence": "ISC",

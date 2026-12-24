@@ -264,6 +264,7 @@ export function canonical(d: I.Design): unknown {
   for (const a of d.host.audio) { hostSigs.add(a.strobe); a.channels.forEach((c) => hostSigs.add(c)); }
   for (const s of [...d.host.media, ...d.host.save]) hostMems.add(s.mem);
   for (const k of [...d.host.keyboard, ...d.host.places, ...d.host.pads, ...d.host.time]) hostSigs.add(k.input);
+  for (const p of d.host.pads) for (const s of p.sticks) { hostSigs.add(s.x); hostSigs.add(s.y); }
   for (const p of d.host.pointers) for (const x of [p.x, p.y, p.motionX, p.motionY, p.buttons, p.wheelX, p.wheelY]) if (x !== null) hostSigs.add(x);
   for (const s of [...d.host.media, ...d.host.save]) { if (s.length !== null) hostRegs.add(s.length); if (s.part) { hostSigs.add(s.part.at); hostSigs.add(s.part.fetch); } }
   let u: Uses;
@@ -359,7 +360,7 @@ export function canonical(d: I.Design): unknown {
       media: d.host.media.map(st), save: d.host.save.map(st),
       keyboard: d.host.keyboard.map((k) => ({ ...k, input: sg(k.input) })),
       places: d.host.places.map((k) => ({ ...k, input: sg(k.input) })),
-      pads: d.host.pads.map((k) => ({ ...k, input: sg(k.input) })),
+      pads: d.host.pads.map(({ sticks, ...k }) => ({ ...k, input: sg(k.input), ...(sticks.length > 0 ? { sticks: sticks.map((s) => ({ x: sg(s.x), y: sg(s.y) })) } : {}) })),
       time: d.host.time.map((k) => ({ ...k, input: sg(k.input) })),
       pointers: d.host.pointers.map((p) => ({ ...p, x: sn(p.x), y: sn(p.y), motionX: sn(p.motionX), motionY: sn(p.motionY), buttons: sn(p.buttons), wheelX: sn(p.wheelX), wheelY: sn(p.wheelY) })),
     },

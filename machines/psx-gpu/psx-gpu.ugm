@@ -3,7 +3,7 @@
 // VRAM as a television picture.
 //
 // Time. One tick is CLOCKS of the processor's clocks (33,868,800 Hz), and 715909 / 451584 of this chip's clocks fall
-// in each of those (53,693,175 Hz). The drawing engine has that many clocks a tick to spend: `work` holds them, in
+// in each of those (53,693,175 Hz); in the console sold in the PAL countries (PAL = 1), 709379 / 451584 (53,203,425 Hz). The drawing engine has that many clocks a tick to spend: `work` holds them, in
 // 256ths, and every row, point and load costs its own. What a command costs is a fit to measurements of a console
 // that ares's authors made; the order in which its points are written is that of the rows and columns.
 //
@@ -27,7 +27,7 @@
 // Not described: the difference between commands that wait in the FIFO and those that pass it, and the clocks of the
 // display's own reads of VRAM.
 
-component psx_gpu(CLOCKS: u8 = 1) {
+component psx_gpu(CLOCKS: u8 = 1, PAL: u1 = 0) {
   const STEPS: u8 = CLOCKS + 16; // the most steps of the drawing engine in a tick
 
   // What the drawing engine does.
@@ -1098,7 +1098,7 @@ component psx_gpu(CLOCKS: u8 = 1) {
     if sent_count == 0 && state != SEND { sent_first = 0; }
     if control_write { control(control_data); }
     if reset { control(0); }
-    let sum = zext(fraction, 32) + 32'd715909 * zext(CLOCKS, 32);
+    let sum = zext(fraction, 32) + (PAL ? 32'd709379 : 32'd715909) * zext(CLOCKS, 32);
     let clocks = sum / 451584;
     fraction = (sum % 451584)[19:0];
     display(clocks[4:0]);

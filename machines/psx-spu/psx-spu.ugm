@@ -16,7 +16,7 @@
 // differs: the echo's volumes (1F801D84h, 1F801D86h) are signed here, as every other volume is, and not in ares.
 // Evidence: the claims in claims.json.
 //
-// Not described: sound from the disc or from outside, the clocks between a write of SPUCNT and its bits in SPUSTAT,
+// Not described: sound from outside, the clocks between a write of SPUCNT and its bits in SPUSTAT,
 // and the clocks at which each voice reads the memory.
 
 component psx_spu(CLOCKS: u8 = 1) {
@@ -25,6 +25,8 @@ component psx_spu(CLOCKS: u8 = 1) {
   in address: u10;
   in lanes: u4;
   in wdata: u32;
+  in disc_left: u16;  // the sound of the disc
+  in disc_right: u16;
 
   out rdata: u32;
   out irq: u1;
@@ -40,6 +42,7 @@ component psx_spu(CLOCKS: u8 = 1) {
   const MODULATE: u9 = 0x0C8;
   const NOISE: u9 = 0x0CA;
   const ECHOED: u9 = 0x0CC;
+  const DISC: u9 = 0x0D8; // the disc's volumes, left and right
   const WORK: u9 = 0x0D1;
   const WATCH: u9 = 0x0D2;
   const TRANSFER: u9 = 0x0D3;
@@ -512,8 +515,18 @@ component psx_spu(CLOCKS: u8 = 1) {
     }
     step_noise();
     clock = clock + 1;
-    put_capture(0, 0);
-    put_capture(1, 0);
+    put_capture(0, disc_left);
+    put_capture(1, disc_right);
+    if c[0] {
+      let l = scaled(signed(disc_left), signed(regs[DISC]));
+      let r = scaled(signed(disc_right), signed(regs[DISC + 1]));
+      sum_left = sum_left + l;
+      sum_right = sum_right + r;
+      if c[2] {
+        echo_left = echo_left + l;
+        echo_right = echo_right + r;
+      }
+    }
     down[cat(1'd0, place)] = clamped(echo_left)[15:0];
     down[cat(1'd1, place)] = clamped(echo_right)[15:0];
   }

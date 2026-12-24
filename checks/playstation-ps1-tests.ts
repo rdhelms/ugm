@@ -49,7 +49,7 @@ export const OPENBIOS = {
 export const FILES = [
   'machines/r3000/r3000.ugm', 'machines/r3000/gte.ugm', 'machines/psx-gpu/psx-gpu.ugm', 'machines/psx-spu/psx-spu.ugm',
   'machines/playstation/playstation.ugm', 'machines/playstation/dma.ugm', 'machines/playstation/timers.ugm',
-  'machines/playstation/serial.ugm', 'machines/playstation/cdrom.ugm', 'machines/playstation/mdec.ugm',
+  'machines/playstation/serial.ugm', 'machines/playstation/pads.ugm', 'machines/playstation/cdrom.ugm', 'machines/playstation/mdec.ugm',
 ];
 
 // Each program: what is compared, the seconds that the console runs it, and the part of the picture that it draws (x,

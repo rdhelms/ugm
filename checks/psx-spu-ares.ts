@@ -17,8 +17,8 @@ export const ARES_REVISION = '99a40a48677075c4b6b120ef69c656fe48fbed98';
 export const FILES = ['machines/psx-spu/psx-spu.ugm'];
 
 // A run: bytes written to the memory from an address, a halfword written to a register (1F801C00h + its number), or a
-// number of samples.
-export type Command = ['m', number, number[]] | ['w', number, number] | number;
+// number of samples; or the sound of the disc from then on, left and right.
+export type Command = ['m', number, number[]] | ['w', number, number] | ['d', number, number] | number;
 
 const w = (r: number, v: number): Command => ['w', r, v & 0xFFFF];
 const both = (r: number, v: number): Command[] => [w(r, v), w(r + 2, v >>> 16)];
@@ -104,6 +104,12 @@ const SCENARIOS: [string, Command[]][] = [
     w(0x180, 0x4000), w(0x182, 0x3FFF), 200, w(CONTROL, 0x8000), 100, w(CONTROL, 0x4000), 100, w(CONTROL, 0xC000), 100]],
 ];
 
+// A new sample of the disc's sound for each sample.
+const disc = (seed: number, samples: number): Command[] => {
+  const int = random(seed);
+  return Array.from({ length: samples }, (): Command[] => [['d', int(0x10000), int(0x10000)], 1]).flat();
+};
+
 // Random writes to every register but those of the transfers, among runs of samples, after random bytes in the memory
 // and all voices keyed on. The echo's two volumes stay positive: machines/psx-spu says where it leaves ares there.
 function fuzz(seed: number): Command[] {
@@ -130,6 +136,11 @@ function fuzz(seed: number): Command[] {
 export const RUNS: [string, Command[]][] = [
   ...SCENARIOS,
   ...[1, 2, 3, 4].map((seed): [string, Command[]] => [`random writes to the registers, seed ${seed}`, fuzz(seed)]),
+  ['the sound of the disc: captured, at its volumes, alone and among voices, and with an echo', [
+    ...START, ...hall(0x60000), w(0x184, 0x3000), w(0x186, 0x2800), ...disc(5, 600),
+    w(0x1B0, 0x7FFF), w(0x1B2, 0x4000), w(CONTROL, 0xC001), ...disc(6, 600), w(0x1B0, 0x9000), w(0x1B2, 0x2345), ...disc(7, 200),
+    ...VOICES.flatMap((v) => voice(v, { from: v % 2 ? SHAPES : SINE, pitch: 0x0500 + 0x123 * v })), ...both(KEY_ON, 0xFFFFFF), ...disc(8, 300),
+    w(CONTROL, 0xC085), ...disc(9, 1500), w(CONTROL, 0xC084), ...disc(10, 600)]],
 ];
 
 // The SHA-256 of ares's bytes for each run, in the order of RUNS.
@@ -147,6 +158,7 @@ export const ARES_HEARD: string[] = [
   '28df6f63faaf5b4f705c79cd982f071c78e796c13f5e781d873db3da26cd0d1a',
   '8f6bb3ad42cecf5a21b2fb5524524318df1df326e0637d5c97d4e0d230af8dcd',
   '19e04a8de260317b7a95c3dabe18f9ac6ea82e563276f9be14e5474ffbdd8da8',
+  'ada94bbe0de78b03189c0627e602f9f14b1afa1bfc325ba0510c78a6891d6d28',
 ];
 
 // The unit makes a sample every 768 ticks (of one clock each), in the first 28 of them. Each sample here starts at the
@@ -181,6 +193,9 @@ export function heard(machine: Executor, commands: Command[]): Uint8Array {
     } else if (c[0] === 'm') {
       const halves = Uint32Array.from({ length: c[2].length / 2 }, (_, i) => c[2][2 * i]! | (c[2][2 * i + 1]! << 8));
       machine.writeMemory(memory, halves, c[1] / 2);
+    } else if (c[0] === 'd') {
+      machine.setInput('disc_left', BigInt(c[1]));
+      machine.setInput('disc_right', BigInt(c[2]));
     } else {
       const high = c[1] >> 1 & 1;
       machine.setInput('address', BigInt(c[1] & ~3));
@@ -208,7 +223,7 @@ export function heard(machine: Executor, commands: Command[]): Uint8Array {
 // The commands of a run as test/psx-spu-ares-oracle.cpp reads them.
 export function oracleInput(commands: Command[]): string {
   const hex = (n: number, d = 2) => n.toString(16).padStart(d, '0');
-  return commands.map((c) => (typeof c === 'number' ? `s ${c}` : c[0] === 'm' ? `m ${hex(c[1], 5)} ${c[2].map((b) => hex(b)).join('')}` : `w ${hex(c[1], 3)} ${hex(c[2], 4)}`)).join('\n') + '\n';
+  return commands.map((c) => (typeof c === 'number' ? `s ${c}` : c[0] === 'm' ? `m ${hex(c[1], 5)} ${c[2].map((b) => hex(b)).join('')}` : `${c[0]} ${hex(c[1], 3)} ${hex(c[2], 4)}`)).join('\n') + '\n';
 }
 
 export function psxSpuAres(id: string, tier?: Tier): Check {

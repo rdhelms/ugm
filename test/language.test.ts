@@ -513,16 +513,24 @@ test('elaboration rejects descriptions whose meaning is not fully determined', (
 test('a host pad names the directions and buttons that set the bits of an input, and is rejected when it is ambiguous', () => {
   const pad = (decl: string) => `component t { in b: u4; out o: u4; comb { o = b; } ${decl} }`;
   const d = inline(pad('host pad p(input = b, left = 0, right = 1, buttons = [3, 2], labels = ["Jump", "A b"]);'), 't');
-  assert.deepEqual(d.host.pads, [{ name: 'p', input: d.signals.findIndex((s) => s.path === 'b'), directions: { up: null, down: null, left: 0, right: 1 }, buttons: [{ bit: 3, label: 'Jump' }, { bit: 2, label: 'A b' }] }]);
+  assert.deepEqual(d.host.pads, [{ name: 'p', input: d.signals.findIndex((s) => s.path === 'b'), directions: { up: null, down: null, left: 0, right: 1 }, buttons: [{ bit: 3, label: 'Jump' }, { bit: 2, label: 'A b' }], sticks: [] }]);
   rejects(pad('host pad p(input = b, left = 4);'), /bit 4 is not a bit of the input, which has 4 bits/);
   rejects(pad('host pad p(input = b, left = 0, buttons = [0], labels = ["X"]);'), /bit 0 of the input is already a control of a pad/);
   rejects(pad('host pad p(input = b, left = 0); host pad q(input = b, buttons = [0], labels = ["X"]);'), /already a control of a pad/);
   rejects(pad('host pad p(input = b, buttons = [0, 1], labels = ["X"]);'), /gives 1 labels for 2 buttons/);
   rejects(pad('host pad p(input = b, buttons = [0], labels = [7]);'), /a label is a text/);
   rejects(pad('host pad p(input = b, buttons = ["X"], labels = ["X"]);'), /lists values, not text/);
-  rejects(pad('host pad p(input = b);'), /a direction pad, buttons, or both/);
+  rejects(pad('host pad p(input = b);'), /a direction pad, buttons or sticks/);
   rejects(pad('host pad p(input = o, left = 0);'), /an "in" port of the root/);
   rejects(pad('host pad p(input = b, left = 0, middle = 1);'), /does not take "middle"/);
+  const sticks = (decl: string) => `component t { in b: u1; in x: u8; in y: u8; in z: u1; out o: u8; comb { o = x + y; } ${decl} }`;
+  const at = (name: string) => inline(sticks('host pad p(input = b, sticks = [x, y]);'), 't').signals.findIndex((s) => s.path === name);
+  assert.deepEqual(inline(sticks('host pad p(input = b, sticks = [x, y]);'), 't').host.pads[0].sticks, [{ x: at('x'), y: at('y') }]);
+  rejects(sticks('host pad p(input = b, sticks = [x]);'), /two ports for each stick/);
+  rejects(sticks('host pad p(input = b, sticks = [x, x]);'), /set by that stick alone/);
+  rejects(sticks('host pad p(input = b, sticks = [x, y]); host pad q(input = z, sticks = [y, x]);'), /set by that stick alone/);
+  rejects(sticks('host pad p(input = b, sticks = [x, z]);'), /of 2 to 32 bits/);
+  rejects(sticks('host pad p(input = b, sticks = [x, o]);'), /"in" ports of the root/);
 });
 
 test('a host video gives the shape of its pixels, in lowest terms, square when it gives none; a wrong shape is rejected', () => {

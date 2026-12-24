@@ -27,9 +27,9 @@ export type Message =
   | { t: 'digest'; seat: number; turn: number; digest: string };
 
 // The bits of each input that each seat sets: masks[seat]. Seat k sets the bits of the root's k-th `host pad` (its
-// directions and buttons), for each pad that has a seat; seat 0, the seat of the host that opened the game, sets every
-// other bit of every input (the pads beyond the seats, keyboards, pointers, the time). A bit of two pads is set by the
-// seat of the first.
+// directions, buttons and sticks), for each pad that has a seat; seat 0, the seat of the host that opened the
+// game, sets every other bit of every input (the pads beyond the seats, keyboards, pointers, the time). A bit of two pads
+// is set by the seat of the first.
 export function seatsOf(info: HostInfo, seats: number): Map<string, bigint[]> {
   if (!Number.isInteger(seats) || seats < 1) throw new Error('a game played together has at least one seat');
   const masks = new Map(info.inputs.map((i) => [i.name, Array.from({ length: seats }, () => 0n)]));
@@ -42,6 +42,11 @@ export function seatsOf(info: HostInfo, seats: number): Map<string, bigint[]> {
       if ((taken.get(p.input)! & b) !== 0n) continue;
       taken.set(p.input, taken.get(p.input)! | b);
       masks.get(p.input)![k] |= b;
+    }
+    for (const port of p.sticks.flatMap((s) => [s.x, s.y])) {
+      const all = (1n << BigInt(info.inputs.find((i) => i.name === port)!.width)) - 1n;
+      taken.set(port, all);
+      masks.get(port)![k] = all;
     }
   });
   for (const i of info.inputs) masks.get(i.name)![0] |= ((1n << BigInt(i.width)) - 1n) & ~taken.get(i.name)!;

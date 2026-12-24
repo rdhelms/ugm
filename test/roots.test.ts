@@ -4,6 +4,10 @@
 // then agrees with the reference interpreter too). It is the quick check of each description and each tier: a
 // description that no longer elaborates, or a tier that compiles or runs one wrongly, fails here in seconds. The roots
 // run with each value that a setup (setups.json) lets a person choose for a parameter, too.
+//
+// No function of a root's WebAssembly module is larger than LARGEST: a browser optimises each function whole, in memory
+// that grows faster than its size. A PlayStation whose loop was one function of 457,610 bytes took more than 5 GB in
+// Chromium, which ended the page.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -12,7 +16,7 @@ import { join } from 'node:path';
 import { elaborate } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
-import { wasm, wasmSupport } from '../src/wasm.ts';
+import { wasm, wasmProgram, wasmSupport } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import { keptTest } from './kept-test.ts';
 import { machineSources, root, sources } from './load.ts';
@@ -20,6 +24,32 @@ import { roots } from '../web/roots.ts';
 import { parseSetups, rootWith } from '../web/setup.ts';
 
 const TICKS = 2000;
+const LARGEST = 200_000; // bytes
+
+// The size in bytes of the largest function of a WebAssembly module.
+function largestFunction(module: Uint8Array): number {
+  let at = 8;
+  const number = (): number => {
+    let n = 0;
+    for (let shift = 0; ; shift += 7) {
+      const b = module[at++];
+      n += (b & 0x7f) * 2 ** shift;
+      if (b < 0x80) return n;
+    }
+  };
+  for (;;) {
+    const section = module[at++];
+    const size = number();
+    if (section !== 10) { at += size; continue; }
+    let largest = 0;
+    for (let left = number(); left > 0; left--) {
+      const n = number();
+      largest = Math.max(largest, n);
+      at += n;
+    }
+    return largest;
+  }
+}
 
 // The roots of a machine's setups with each value offered for a parameter, the others at their first choice.
 function setupRoots(dir: string): string[] {
@@ -46,6 +76,8 @@ for (const dir of dirs) {
       if (w) assert.fail(`${name}, closure tier (a: compiled, b: closure): ${describe(w)}`);
       const unsupported = wasmSupport(d);
       if (unsupported === null) {
+        const largest = largestFunction(wasmProgram(d).bytes);
+        assert.ok(largest <= LARGEST, `${name}: a function of its WebAssembly module has ${largest} bytes`);
         const x = lockstep(d, wasm, [], TICKS, { every: TICKS, tiers: [compiled, wasm] });
         if (x) assert.fail(`${name}, WebAssembly tier (a: compiled, b: wasm): ${describe(x)}`);
       }

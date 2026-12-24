@@ -4,7 +4,8 @@
 //
 // The unit starts as after power-on, with its memory all 0. It reads commands from standard input, one per line:
 // "m A B" writes the bytes B (hexadecimal digits, two a byte) to the memory from address A (hexadecimal) on; "w R D"
-// writes the halfword D to register R (1F801C00h + R, both hexadecimal); "s N" makes N samples. After each sample it
+// writes the halfword D to register R (1F801C00h + R, both hexadecimal); "d L R" sets the sound of the disc (hexadecimal);
+// "s N" makes N samples. After each sample it
 // writes each voice's envelope, the voices that have reached their end (4 bytes) and the interrupt's flag (a byte). At
 // the end of the input it writes the samples, left and right, but for the last, which ares's audio stream still
 // holds (its first two are none of the unit's), and then the memory. Halfwords are little-endian.
@@ -77,6 +78,9 @@ int main() {
       }
     } else if(sscanf(line, "w %x %x", &a, &d) == 2) {
       spu.writeHalf(0x1f801c00 + a, d);
+    } else if(sscanf(line, "d %x %x", &a, &d) == 2) {
+      PS1::disc.cdda.sample.left = a;
+      PS1::disc.cdda.sample.right = d;
     } else if(sscanf(line, "s %u", &d) == 1) {
       for(u32 i = 0; i < d; i++) {
         spu.sample();

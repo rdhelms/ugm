@@ -17,7 +17,7 @@ import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
 import { nrom, picture } from './nes-programs.ts';
 import { numberedDisk, timesFound } from './atari-disks.ts';
-import { colourDisc } from './playstation-discs.ts';
+import { colourDisc, musicDisc } from './playstation-discs.ts';
 import { descriptionOf, eventsOf, fingerprint, parseMod, replay, Session, sha256, sha256Of, snapshot, type Recording } from '../src/index.ts';
 import { arrived, departed, newId, received, refusal, type Peer } from '../rooms/relay.ts';
 import { ROOMS } from '../web/together.ts';
@@ -1121,7 +1121,7 @@ describe('a game on several full-size discs', () => {
       closeSync(f);
       return disc.sha256();
     });
-    writeFileSync(path('Colours.cue'), `FILE "${NAMES[0]}" BINARY\n`);
+    writeFileSync(path('Colours.cue'), `FILE "${NAMES[0]}" BINARY\n  TRACK 01 MODE2/2352\n    INDEX 01 00:00:00\n`);
     const context = await browser.newContext();
     const page = await context.newPage();
     const errors: string[] = [];
@@ -1158,6 +1158,48 @@ describe('a game on several full-size discs', () => {
     await page.click('li[data-game] .card-remove:text("Remove it and its saves")');
     await page.waitForSelector('li[data-game]', { state: 'detached' });
     assert.deepEqual(await large(page), []);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+});
+
+// A PlayStation disc as people have it (playstation-discs.ts): a cue sheet and a file for each track.
+describe('a game on a disc with a track of sound', () => {
+  beforeEach(start);
+
+  test('its cue sheet and files open as one game, whose save on the memory card is there after a reset; and a gamepad\'s sticks lean the pad\'s', async () => {
+    const files = musicDisc().map(({ name, bytes }) => {
+      writeFileSync(join(scratch, name), bytes);
+      return join(scratch, name);
+    });
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript(() => { navigator.getGamepads = () => [{ axes: [0, -1, 1, 0], buttons: [] } as unknown as Gamepad]; });
+    await page.goto(`${server.url}play/`);
+    await page.waitForSelector('#library:not([hidden]) .card');
+    // The sheet alone is no disc.
+    await page.setInputFiles('#file', files[0]);
+    await page.waitForFunction(() => document.querySelector('#error')!.textContent!.includes('names "Tune (Track 1).bin", which is not among the files'));
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.setInputFiles('#file', files);
+    await ready(page);
+    assert.equal(await page.textContent('#name'), 'Tune');
+    await page.selectOption('#speed', 'max');
+    const shows = (want: string) => page.waitForFunction((want) => {
+      const c = document.querySelector<HTMLCanvasElement>('#screens canvas')!;
+      return c.width === 320 && [...c.getContext('2d')!.getImageData(100, 100, 1, 1).data].slice(0, 3).join(' ') === want;
+    }, want, { timeout: 60_000 });
+    await shows('255 0 0');
+    await openState(page);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#save-inputs')]);
+    const { events } = JSON.parse(readFileSync(await download.path(), 'utf8')) as { events: { kind: string; name: string; value?: string }[] };
+    const last = (name: string) => events.filter((e) => e.kind === 'input' && e.name === name).at(-1)?.value;
+    assert.deepEqual(['left_x_1', 'left_y_1', 'right_x_1', 'right_y_1', 'left_y_2'].map(last), [undefined, '128', '127', undefined, undefined]);
+    await page.waitForTimeout(2000); // the page keeps what the machine saves about once a second
+    await page.click('#reset');
+    await shows('0 255 0');
     assert.deepEqual(errors, []);
     await context.close();
   });

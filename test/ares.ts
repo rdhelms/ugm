@@ -28,6 +28,21 @@ export type AresConsole = {
   apart: boolean;
 };
 
+// ares's PlayStation, for the driver test/<name>-ares-oracle.cpp.
+export const aresPlayStation = (name: string, revision: string): AresConsole => ({
+  name,
+  revision,
+  folders: ['ares/ps1', 'ares/component', 'thirdparty'],
+  units: [
+    ...['memory', 'system', 'expansion', 'disc', 'cpu', 'gpu', 'spu', 'mdec', 'interrupt', 'peripheral', 'dma', 'timer'].map((d) => `ares/ps1/${d}/${d}.cpp`),
+    // The parts of the arcade boards that ares's PlayStation also describes.
+    ...['processor/m68hc05/m68hc05', 'eeprom/parallel-flash/parallel-flash', 'eeprom/m93lcx6/m93lcx6', 'scsi/scsi', 'scsi/ncr53cf96/ncr53cf96',
+      'scsi/cdrom/cdrom', 'io/upd4701/upd4701', 'flash/lh28f400/lh28f400', 'flash/mbm29f016a/mbm29f016a'].map((f) => `ares/component/${f}.cpp`),
+  ],
+  apart: false,
+  resource: 'namespace Resource::Sprite::SuperFamicom { inline const unsigned char CrosshairGreen[1] = {}, CrosshairRed[1] = {}; }',
+});
+
 const has = (tool: string) => spawnSync(tool, ['--version']).status === 0;
 
 // Where a console's sources and build are, in .cache.

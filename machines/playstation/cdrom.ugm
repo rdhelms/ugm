@@ -2,26 +2,35 @@
 // for their parameters and answers, a queue for a sector's data, and an interrupt with a number for each kind of answer
 // (1 data ready, 2 complete, 3 acknowledged, 4 end, 5 error).
 //
-// The disc is an image of one data track, whose sectors 0, 1, 2 ... follow a pregap of 150: of whole sectors of 2,352
-// bytes, the first 12 of which are the same in every sector and so tell such an image, or of the 2,048 bytes of data of
-// each. What the second kind leaves out is made here: each sector's place and its subheader. Its bytes for finding and
-// correcting errors read as 0. The host holds the image and gives the drive the sector that passes under the head.
+// The disc is an image that the host holds; it gives the drive the sector that passes under the head. Sector 0 follows a
+// gap of 150 sectors, which no image holds. An image begins with a table of its tracks (web/cue.ts says how it is laid
+// out), or it is one track of data. A track has whole sectors of 2,352 bytes, or the 2,048 bytes of data of each. What the
+// second kind leaves out is made here: each sector's place and its subheader. Its bytes for finding and correcting errors
+// read as 0. In an image without a table, the first 12 bytes tell whole sectors, each of which begins with the same 12.
+//
+// Sound comes from the disc in two ways, and goes to the sound unit as 44,100 samples a second for each side, at the four
+// volumes that the program sets (each of the disc's two sides to each of the sound unit's):
+// - Play plays a track of sound, whose sectors are 588 samples for each side.
+// - Sectors of XA-ADPCM sound among the data: 18 groups, each of 8 units of 28 samples of 4 bits, or 4 units of 8 bits,
+//   for one side or two, at 37,800 or 18,900 samples a second. A filter of 29 samples makes 7 samples of every 6.
 //
 // While there is no disc, the drive's cover is open.
 //
 // One tick is CLOCKS of the processor's clocks. A sector passes in 451,584 clocks, or in half of that at double speed;
 // a command is carried out 40,000 clocks after it is written; the time of a seek is a fit to a drive's.
 //
-// Derived from ares's PlayStation core (ISC).
+// Derived from ares's PlayStation core (ISC). It differs in this: of XA-ADPCM sound for two sides at 18,900 samples a
+// second, each pair of samples is given twice here, and in ares each sample is, which gives one side's to both; the time
+// that the drive reports in the gap before a track counts down here, as the disc's own codes do, and in ares it does not;
+// and after a seek ares plays what is left of the last sector before the first new one.
 //
 // Not described:
 // - The drive's check of the licence data that is pressed into a PlayStation disc. No image holds that data, and this
 //   description does not pretend it is there: GetID answers that the disc has none, as the console does for such a disc.
 //   The console's drive then refuses to read the disc, and this one reads it.
-// - Sound from a disc: Play answers with an error, and sectors of XA-ADPCM sound that the program sends to the sound unit
-//   pass unheard. Other tracks and other sessions.
+// - Other sessions. Sound that the program itself gives the drive to decode. What a track's own codes say beside its place.
 
-component psx_cdrom(CLOCKS: u8 = 1) {
+component psx_cdrom(CLOCKS: u8 = 1, PAL: u1 = 0) {
   in read: u1;
   in write: u1;
   in address: u2;
@@ -33,27 +42,43 @@ component psx_cdrom(CLOCKS: u8 = 1) {
   out irq: u1;
   out ready: u1;         // DMA channel 3's request
   out word: u32;
+  out left: u16;         // the sound now
+  out right: u16;
 
   const READY: u3 = 1;
   const COMPLETE: u3 = 2;
   const ACKNOWLEDGE: u3 = 3;
+  const END: u3 = 4;
+  const AS_RECORDED: u8[4] = [0x80, 0, 0, 0x80];
   const ERROR: u3 = 5;
 
-  // The part of the image that the host gave last: sector `held` of it, from its first byte in the image on.
+  // The part of the image that the host gave last: sector `held` of the disc, from its first byte in the image on.
   mem disc: u8[2352];
   reg disc_length: u32;  // the image's bytes, 0 for no disc
   wire disc_at: u32;
   wire disc_fetch: u1;
   reg known: u32;        // the length of the disc that the drive knows to be in
-  reg full: u1;          // the image is of whole sectors
   reg held: u32;
+  reg held_full: u1;     // it is a whole sector
+  reg came: u1;          // the host gave it in the last tick
+
+  // The disc's tracks, by their numbers: the sectors where each begins, with the gap before it, and where its sound or
+  // data do; the byte of the image where the gap begins; whether it has whole sectors, and whether it is of sound.
+  mem gap: u32[100];
+  mem start: u32[100];
+  mem from: u32[100];
+  mem uncut: u1[100];
+  mem of_sound: u1[100];
+  reg first_track: u7;
+  reg last_track: u7;
+  reg end: u32;          // the sector after the last track, 0 without a disc
 
   reg index: u2;
   reg enable: u5;
   reg flag: u3;          // the interrupt's number, 0 for none
   mem parameter: u8[16];
   reg parameters: u5;
-  reg answer: u64;       // the first byte lowest
+  reg answer: u64;       // the first byte lowest; the one answer of 10 bytes, "for Europe", ends with "pe"
   reg answer_length: u4;
   reg answer_read: u4;
   // Answers that wait until the last one is acknowledged, by the order in which they go out: 0 the number 3, 4 or 5,
@@ -79,27 +104,81 @@ component psx_cdrom(CLOCKS: u8 = 1) {
   reg mode: u8;
   reg filter: u16;
   reg lba: u32;
+  reg track: u7;         // the track that sector lba is of
   reg goal: u32;
   reg goal_set: u1;      // SetLoc gave it and nothing has gone there
   reg seeking: u9;       // the sectors' times until a seek ends
   reg settle: u9;        // and until it starts
   reg starting: u1;      // the disc turns once that time is over
-  reg then: u2;          // what follows it: 0 an answer, 1 reading, 2 nothing
+  reg then: u2;          // what follows it: 0 an answer, 1 reading, 2 nothing, 3 playing
+  reg anywhere: u1;      // the seek may end on a track of sound
+  reg tries: u9;         // the times that it found no header of a sector of data
   reg first: u1;         // no sector has been read since
   reg any_read: u1;
   reg header: u1;        // the head has read a sector's header
   reg header_lba: u32;
+  reg head: u64;         // the header and the subheader of sector `held`
   reg arrived: u1;       // the host gave a sector in the last tick that the head read
   reg phase: u20;        // the clocks since the last sector
 
-  // The sector's data that the processor reads: bytes data_at to data_end of the whole sector.
+  // The place that the disc's own codes gave last, and the track that they are of.
+  reg code_lba: u32;
+  reg code_track: u7;
+
+  // The sector that the processor reads, and what is left of it to read: bytes data_at to data_end.
+  mem data: u32[588];
   reg data_at: u12;
   reg data_end: u12;
   reg asked: u1;         // the data are asked for (1803h bit 7)
 
-  fn sectors() -> u32 { return full ? disc_length / 2352 : (disc_length + 2047) >> 11; }
+  // Sound.
+  mem volume: u8[4] = AS_RECORDED;     // left to left, left to right, right to left, right to right; 80h: as loud as on the disc
+  mem next_volume: u8[4] = AS_RECORDED;
+  reg muted: u1;
+  reg xa_muted: u1;
+  reg sounding: u1;      // the clocks below go by
+  reg sample_clock: u10; // the clocks since the last sample for the sound unit
+  reg out_left: u16;
+  reg out_right: u16;
+
+  reg playing: u1;       // the sectors that the head reads are played (`reading` is 1 too)
+  reg pace: u2;          // 0 as recorded, 1 forward, 2 backward
+  reg sample: u10;       // the next sample of the sector, 588 when it has no more
+  reg peak: u16;         // the loudest since the last report
+  reg report_clocks: u25;
+
+  mem xa: u32[576];      // the sector's groups
+  reg xa_coding: u8;     // its subheader's last byte: bit 0 two sides, 2 half the rate, 4 units of 8 bits
+  reg xa_units: u8;      // the units, or for two sides the pairs of units, that are still to be decoded
+  reg xa_unit: u8;       // the next one
+  mem xa_samples: u16[56]; // the samples of the last one: 28 a side
+  reg xa_sample: u5 = 28; // the next of them
+  reg xa_again: u1;      // it has been given once, at half the rate
+  mem xa_before: u16[4]; // the last two samples of each side
+  reg xa_file: u8;       // the file and the channel whose sectors are heard
+  reg xa_channel: u8;
+  reg xa_chosen: u1;     // they are chosen
+  reg xa_on: u1;
+  reg xa_quiet: u7;      // the samples of silence since the last sector
+  reg xa_clock: u10;     // the clocks since the last sample
+  mem ring_left: u16[32]; // the last samples, before the filter
+  mem ring_right: u16[32];
+  reg ring_at: u5;
+  reg ring_phase: u3 = 6; // the samples until the filter makes 7
+  mem made_left: u16[32];
+  mem made_right: u16[32];
+  reg made_first: u5;
+  reg made_count: u6;
+
+  // Whether sector n, counted from the disc's sector 0, comes before sector m.
+  fn before(n: u32, m: u32) -> u1 { return slt(n, m); }
+  fn track_of(n: u32) -> u7 {
+    var t = first_track;
+    for i: u7 in 1 .. 100 { if i > first_track && i <= last_track && !before(n, gap[i]) { t = i; } }
+    return t;
+  }
   fn state() -> u8 {
-    return cat(1'd0, seeking != 0 && settle == 0, reading, open, unlicensed, seek_failed, motor, failed);
+    return cat(playing, seeking != 0 && settle == 0, reading && !playing, open, unlicensed, seek_failed, motor, failed);
   }
   fn bcd(v: u32) -> u8 { return cat((v / 10)[3:0], (v % 10)[3:0]); }
   // Minutes, seconds and frames of a count of sectors, in BCD, the minutes lowest.
@@ -110,25 +189,30 @@ component psx_cdrom(CLOCKS: u8 = 1) {
   }
   // Word w of the held sector's 588. (No image holds the pregap, whose sectors are those before sector 0.)
   fn raw(w: u10) -> u32 {
-    if full && !held[31] { return disc_word(w); }
+    if held_full && !held[31] { return disc_word(w); }
     if w >= 6 && w < 518 { return disc_word(w - 6); }
     if w == 3 { return cat(8'd2, place(held + 150)); }
     if w == 4 || w == 5 { return 32'h00080000; }
     return 0;
   }
 
+  // The byte of the image where sector lba begins.
+  fn where() -> u32 { return from[track] + (lba - gap[track]) * (uncut[track] ? 32'd2352 : 32'd2048); }
+
   // Whether the head passes the end of a sector in this tick, and whether it has read it.
   fn passes() -> u1 { return phase + zext(CLOCKS, 20) >= (20'd451584 >> mode[7]) && disc_length == known; }
   fn reads() -> u1 { return passes() && settle == 0 && seeking == 0 && reading; }
-  // Whether a command waits for the header of a sector that the head has only sought.
+  // Whether a command waits for the header of a sector that the head has only sought, which is sector lba.
   fn looks() -> u1 { return sent && command == 0x10 && header && held != header_lba; }
 
   comb {
     disc_fetch = reads() || looks();
-    disc_at = (reads() ? lba : header_lba) * (full ? 32'd2352 : 32'd2048);
+    disc_at = where();
     irq = (flag & enable[2:0]) != 0;
     ready = asked && data_at < data_end;
-    word = data_at < data_end ? raw(data_at[11:2]) : 32'd0;
+    word = data_at < data_end ? data[data_at[11:2]] : 32'd0;
+    left = out_left;
+    right = out_right;
     rdata = register() << cat(address, 3'd0);
   }
   fn repeated(v: u8) -> u32 { return cat(v, v, v, v); }
@@ -136,12 +220,13 @@ component psx_cdrom(CLOCKS: u8 = 1) {
     match address {
       0 => {
         return repeated(cat(sent, asked && data_at < data_end, answer_read != answer_length, parameters != 16,
-          parameters == 0, 1'd0, index));
+          parameters == 0, xa_units != 0 || xa_sample != 28, index));
       }
-      1 => { return repeated(answer_read < 8 ? (answer >> cat(answer_read[2:0], 3'd0))[7:0] : 8'd0); }
+      1 => { return repeated(answer_read < 8 ? (answer >> cat(answer_read[2:0], 3'd0))[7:0]
+        : answer_length != 10 ? 8'd0 : answer_read == 8 ? 8'h70 : answer_read == 9 ? 8'h65 : 8'd0); }
       2 => {
         if data_at >= data_end { return 0; }
-        return (cat(raw(data_at[11:2] + 1), raw(data_at[11:2])) >> cat(data_at[1:0], 3'd0))[31:0];
+        return (cat(data[data_at[11:2] + 1], data[data_at[11:2]]) >> cat(data_at[1:0], 3'd0))[31:0];
       }
       _ => { return repeated(index[0] ? cat(5'h1C, flag) : cat(3'd7, enable)); }
     }
@@ -212,10 +297,14 @@ component psx_cdrom(CLOCKS: u8 = 1) {
     let whole: u9 = t < 1 ? 1 : t > 150 ? 9'd150 : t[8:0];
     return whole << mode[7];
   }
-  proc seek(after: u2) {
+  // Goes to `goal`, a sector of data unless `physical` is 1, and does then what `then` says.
+  proc seek(after: u2, physical: u1) {
     reading = 0;
-    first = after == 1;
+    playing = 0;
+    first = after != 0;
     then = after;
+    anywhere = physical;
+    tries = 0;
     seeking = distance();
     let least: u9 = (motor ? 9'd3 : 9'd165) << mode[7];
     if settle < least { settle = least; }
@@ -228,6 +317,44 @@ component psx_cdrom(CLOCKS: u8 = 1) {
     reading = 0;
   }
 
+  // The disc's codes at sector n say which track it is of; at the end of the track that is played, playing may stop.
+  proc read_codes(n: u32) {
+    let t: u7 = before(n, end) ? track_of(n) : 100;
+    if playing && mode[1] && seeking == 0 && code_track != 0 && t != code_track { end_playing(); }
+    else {
+      code_lba = n;
+      code_track = t;
+    }
+  }
+  proc end_playing() {
+    reading = 0;
+    playing = 0;
+    later[2] = 0;
+    respond(END, zext(state(), 64), 1);
+  }
+  proc go_to(n: u32) {
+    lba = n;
+    track = track_of(n);
+  }
+
+  proc arrive() {
+    go_to(goal);
+    read_codes(lba);
+    if !anywhere {
+      header = 1;
+      header_lba = lba;
+    }
+    if then == 1 || then == 3 {
+      reading = 1;
+      playing = then == 3;
+      if playing {
+        pace = 0;
+        sample = 588;
+        sounding = 1;
+      }
+    }
+    if then == 0 { respond(COMPLETE, zext(state(), 64), 1); }
+  }
   proc pass_sector() {
     if seeking != 0 || reading { motor = 1; }
     if settle != 0 {
@@ -236,42 +363,244 @@ component psx_cdrom(CLOCKS: u8 = 1) {
         starting = 0;
         motor = 1;
       }
-    }
-    else if seeking != 0 {
-      seeking = seeking - 1;
-      header = 0;
-      if seeking == 0 {
-        if slt(goal, 0 - 150) || slt(sectors() + 6750, goal) || !slt(goal, sectors()) {
-          seek_failed = 1;
-          respond(ERROR, zext(cat(slt(goal, sectors() + 6751) ? 8'h04 : 8'h10, state()), 64), 2);
-        } else {
-          lba = goal;
-          header = 1;
+    } else {
+      read_codes(reading && seeking == 0 ? lba + 2 : lba);
+      if seeking != 0 {
+        seeking = seeking - 1;
+        header = 0;
+        if seeking == 0 {
+          let beyond = before(goal, 0 - 150) || before(end + 6750, goal);
+          if !beyond && (anywhere || before(goal, end) && !of_sound[track_of(goal)]) { arrive(); }
+          else {
+            // The head finds no sector of data there, and looks again.
+            tries = tries + 1;
+            if tries > (beyond ? 9'd1 : 9'd300) {
+              seek_failed = 1;
+              respond(ERROR, zext(cat(beyond ? 8'h10 : 8'h04, state()), 64), 2);
+            } else { seeking = 9'd1 << mode[7]; }
+          }
+        }
+      } else if reading {
+        if playing && !before(lba, end) { end_playing(); }
+        else {
+          first = 0;
+          any_read = 1;
+          header = !playing;
           header_lba = lba;
-          if then == 1 { reading = 1; }
-          if then == 0 { respond(COMPLETE, zext(state(), 64), 1); }
+          arrived = !playing;
+          if playing { sample = of_sound[track] && !lba[31] ? 10'd0 : 10'd588; }
+          var next = lba + 1;
+          if playing && pace == 1 {
+            let last = (track == last_track ? end : gap[track + 1]) - 1;
+            next = before(last, next + 10) ? last : next + 10;
+          }
+          if playing && pace == 2 { next = before(next - 10, start[track]) ? start[track] : next - 10; }
+          go_to(next);
         }
       }
-    } else if reading {
-      first = 0;
-      any_read = 1;
-      header = 1;
-      header_lba = lba;
-      arrived = 1;
-      lba = lba + 1;
     }
   }
 
   // The sector that the head has read goes to the processor, unless it is of XA-ADPCM sound (its submode's bits 2 and 6)
   // and goes to the sound unit, or is of a sound that the filter leaves out.
   proc deliver() {
-    let sub = raw(4);
-    let sound = raw(3)[31:24] == 2 && sub[18] && sub[22];
+    let sub = head[63:32];
+    let sound = head[31:24] == 2 && sub[18] && sub[22];
     let chosen = !mode[3] || sub[15:0] == filter;
+    if sound && chosen && mode[6] { hear_xa(sub); }
     if !(sound && (mode[3] || mode[6] && chosen)) {
+      for i: u10 in 0 .. 588 { data[i] = raw(i); }
       data_at = mode[5] ? 12'd12 : 12'd24;
       data_end = mode[5] ? 12'd2352 : 12'd2072;
       respond(READY, zext(state(), 64), 1);
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Sound
+
+  fn signed(v: u16) -> u32 { return sext(v, 32); }
+  fn within(v: u32, most: u32) -> u32 { return slt(v, 0 - most) ? 0 - most : slt(most, v) ? most : v; }
+
+  // What the sound unit gets of a sample of the disc's two sides.
+  fn mixed(l: u32, r: u32, side: u1) -> u32 {
+    return sar(l * zext(volume[cat(1'd0, side)], 32), 7) + sar(r * zext(volume[cat(1'd1, side)], 32), 7);
+  }
+
+  proc forget_xa() {
+    xa_chosen = 0;
+    xa_units = 0;
+    xa_sample = 28;
+    xa_on = 0;
+    for i: u3 in 0 .. 4 { xa_before[i[1:0]] = 0; }
+    for i: u6 in 0 .. 32 {
+      ring_left[i[4:0]] = 0;
+      ring_right[i[4:0]] = 0;
+    }
+    ring_phase = 6;
+    made_count = 0;
+  }
+
+  // A sector of XA-ADPCM sound, whose subheader is `sub`. One that comes while the last is still heard is lost.
+  proc hear_xa(sub: u32) {
+    let no_channel = sub[15:8] == 0xFF && (!mode[3] || filter[15:8] != 0xFF);
+    if xa_chosen ? sub[7:0] == xa_file && sub[15:8] == xa_channel : !no_channel {
+      xa_chosen = !sub[23]; // the file's last sector
+      xa_file = sub[7:0];
+      xa_channel = sub[15:8];
+      if xa_units == 0 && xa_sample == 28 {
+        for i: u10 in 0 .. 576 { xa[i] = raw(i + 6); }
+        xa_coding = sub[31:24];
+        xa_unit = 0;
+        xa_units = sub[24] ? (sub[28] ? 8'd36 : 8'd72) : sub[28] ? 8'd72 : 8'd144;
+        xa_again = 0;
+        xa_quiet = 0;
+        xa_on = 1;
+        sounding = 1;
+      }
+    }
+  }
+
+  const XA_PLUS: u7[4] = [0, 60, 115, 98];
+  const XA_MINUS: u7[4] = [0, 0, 52, 55];
+
+  // Decodes a unit for one side.
+  proc decode(unit: u8, side: u1) {
+    let eight = xa_coding[4];
+    let group: u10 = eight ? cat(unit[6:2], 5'd0) : cat(unit[7:3], 5'd0);
+    let k: u3 = eight ? cat(1'd0, unit[1:0]) : unit[2:0];
+    let how = (xa[group + 1 + zext(k[2], 10)] >> cat(k[1:0], 3'd0))[7:0];
+    let shift: u4 = how[3:0] > 12 ? 4'd9 : how[3:0];
+    let plus = zext(XA_PLUS[how[5:4]], 32);
+    let minus = zext(XA_MINUS[how[5:4]], 32);
+    var one = signed(xa_before[cat(side, 1'd0)]);
+    var two = signed(xa_before[cat(side, 1'd1)]);
+    for i: u5 in 0 .. 28 {
+      let w = xa[group + 4 + zext(i, 10)];
+      let v: u16 = eight ? cat((w >> cat(k[1:0], 3'd0))[7:0], 8'd0) : cat((w >> cat(k, 2'd0))[3:0], 12'd0);
+      let sum = one * plus - two * minus + 32;
+      let next = signed(v);
+      let s = sar(next, shift) + sar(sum[31] ? sum + 63 : sum, 6);
+      two = one;
+      one = slt(s, 0 - 32768) ? 0 - 32768 : slt(32767, s) ? 32'd32767 : s;
+      xa_samples[side ? zext(i, 6) + 28 : zext(i, 6)] = one[15:0];
+    }
+    xa_before[cat(side, 1'd0)] = one[15:0];
+    xa_before[cat(side, 1'd1)] = two[15:0];
+  }
+
+  // Seven samples of each side, of the last 29 before the filter.
+  proc filter_xa() {
+    for t: u3 in 0 .. 7 {
+      if made_count != 32 {
+        var l: u32 = 0;
+        var r: u32 = 0;
+        for i: u5 in 0 .. 29 {
+          let by = signed(ZIGZAG[zext(i, 8) * 7 + zext(t, 8)]);
+          l = l + sar(signed(ring_left[ring_at - 1 - i]) * by, 15);
+          r = r + sar(signed(ring_right[ring_at - 1 - i]) * by, 15);
+        }
+        made_left[made_first + made_count[4:0]] = within(l, 32767)[15:0];
+        made_right[made_first + made_count[4:0]] = within(r, 32767)[15:0];
+        made_count = made_count + 1;
+      }
+    }
+  }
+
+  // The next sample of the XA-ADPCM sound, 37,800 times a second.
+  proc step_xa() {
+    let two = xa_coding[0];
+    var l: u16 = 0;
+    var r: u16 = 0;
+    if xa_sample == 28 && xa_units != 0 {
+      if two {
+        decode(cat(xa_unit[6:0], 1'd0), 0);
+        decode(cat(xa_unit[6:0], 1'd1), 1);
+      } else { decode(xa_unit, 0); }
+      xa_unit = xa_unit + 1;
+      xa_units = xa_units - 1;
+      xa_sample = 0;
+    }
+    if xa_sample != 28 {
+      l = xa_samples[zext(xa_sample, 6)];
+      r = two ? xa_samples[zext(xa_sample, 6) + 28] : l;
+      if xa_coding[2] && !xa_again { xa_again = 1; }
+      else {
+        xa_again = 0;
+        xa_sample = xa_sample + 1;
+      }
+      xa_quiet = 0;
+    } else { xa_quiet = xa_quiet + 1; }
+    ring_left[ring_at] = muted || xa_muted ? 16'd0 : l;
+    ring_right[ring_at] = muted || xa_muted ? 16'd0 : r;
+    ring_at = ring_at + 1;
+    ring_phase = ring_phase - 1;
+    if ring_phase == 0 {
+      ring_phase = 6;
+      filter_xa();
+      if xa_quiet >= 40 { xa_on = 0; } // all that the filter holds is silence
+    }
+  }
+
+  // The next sample for the sound unit, 44,100 times a second.
+  proc step_sound() {
+    var l: u32 = 0;
+    var r: u32 = 0;
+    if playing && reading && sample != 588 {
+      let at = cat(sample, 2'd0);
+      l = signed(cat(disc[at + 1], disc[at]));
+      r = signed(cat(disc[at + 3], disc[at + 2]));
+      sample = sample + 1;
+      let a = l[31] ? 0 - l : l;
+      let b = r[31] ? 0 - r : r;
+      let most = a > b ? a : b;
+      if most > zext(peak, 32) { peak = most[15:0]; }
+    }
+    let track_left = muted ? 32'd0 : within(sar(mixed(l, r, 0) * 30294, 15), 31900);
+    let track_right = muted ? 32'd0 : within(sar(mixed(l, r, 1) * 30294, 15), 31900);
+    var xa_left: u32 = 0;
+    var xa_right: u32 = 0;
+    if made_count != 0 {
+      let a = signed(made_left[made_first]);
+      let b = signed(made_right[made_first]);
+      xa_left = within(mixed(a, b, 0), 31900);
+      xa_right = within(mixed(a, b, 1), 31900);
+      made_first = made_first + 1;
+      made_count = made_count - 1;
+    }
+    out_left = (track_left + xa_left)[15:0];
+    out_right = (track_right + xa_right)[15:0];
+    if !playing && !xa_on && made_count == 0 && out_left == 0 && out_right == 0 { sounding = 0; }
+  }
+
+  // While it plays, the drive tells the processor where the head is, every tenth sector: in turn on the disc and in the
+  // track.
+  proc report() {
+    let loudest: u15 = peak[15] ? 15'h7FFF : peak[14:0];
+    peak = 0;
+    let frame = bcd((lba + 150) % 75);
+    if mode[2] && frame[3:0] == 0 {
+      let inside = frame[4];
+      let t = track_of(lba);
+      let early = before(lba, start[t]);
+      let p = place(!inside ? lba + 150 : early ? start[t] - lba : lba - start[t]);
+      respond(READY, cat(inside, loudest, p[23:16], p[15:8] | cat(inside, 7'd0), p[7:0], early ? 8'd0 : 8'd1,
+        bcd(zext(t, 32)), state()), 8);
+    }
+  }
+
+  proc read_table() {
+    let numbers = disc_word(2);
+    first_track = numbers[6:0];
+    last_track = numbers[14:8];
+    end = disc_word(3);
+    for i: u7 in 1 .. 100 {
+      let at = cat(i, 2'd0);
+      gap[i] = disc_word(zext(at, 10));
+      start[i] = disc_word(zext(at, 10) + 1);
+      from[i] = disc_word(zext(at, 10) + 2);
+      uncut[i] = disc[cat(i, 4'd12)][0];
+      of_sound[i] = disc[cat(i, 4'd13)][0];
     }
   }
 
@@ -280,8 +609,11 @@ component psx_cdrom(CLOCKS: u8 = 1) {
     if disc_length == 0 {
       // The cover was opened, which ends all that the drive was doing.
       halt();
+      playing = 0;
+      forget_xa();
       starting = 0;
       header = 0;
+      end = 0;
       sent = 0;
       second = 0;
       seek_failed = 0;
@@ -292,8 +624,19 @@ component psx_cdrom(CLOCKS: u8 = 1) {
       later[2] = 0;
       respond(ERROR, 64'h0801, 2);
     } else {
-      full = disc_word(0) == 32'hFFFFFF00 && disc_word(1) == 32'hFFFFFFFF && disc_word(2) == 32'h00FFFFFF;
-      lba = 0;
+      if disc_word(0) == 0x204D4755 && disc_word(1) == 0x63736964 { read_table(); } // "UGM disc"
+      else {
+        let full = disc_word(0) == 32'hFFFFFF00 && disc_word(1) == 32'hFFFFFFFF && disc_word(2) == 32'h00FFFFFF;
+        first_track = 1;
+        last_track = 1;
+        gap[1] = 0;
+        start[1] = 0;
+        from[1] = 0;
+        uncut[1] = full;
+        of_sound[1] = 0;
+        end = full ? disc_length / 2352 : (disc_length + 2047) >> 11;
+      }
+      go_to(0);
       // The disc turns again some time after the cover was closed.
       if open {
         motor = 0;
@@ -303,7 +646,9 @@ component psx_cdrom(CLOCKS: u8 = 1) {
     }
     known = disc_length;
     held = 0;
+    held_full = uncut[track];
     arrived = 0;
+    code_track = 0;
   }
 
   // ------------------------------------------------------------------------------------------------------------------
@@ -318,10 +663,35 @@ component psx_cdrom(CLOCKS: u8 = 1) {
   }
   proc start_reading() {
     acknowledge();
-    if goal_set || !(reading || (seeking != 0 && then == 1)) {
+    if goal_set || !(reading && !playing || (seeking != 0 && then == 1)) {
       if !goal_set && seeking == 0 { goal = lba; }
       any_read = 0;
-      seek(1);
+      forget_xa();
+      seek(1, 0);
+    }
+  }
+  // Plays track p, or, when p is 0, from where SetLoc said or the head is.
+  proc play(p: u8) {
+    let t = from_bcd(p);
+    if end == 0 { refuse(0x80); }
+    else if t != 0 && (before(t, zext(first_track, 32)) || before(zext(last_track, 32), t)) { refuse(0x10); }
+    else {
+      report_clocks = (25'd451584 >> mode[7]) * 60;
+      if t != 0 || goal_set {
+        if t != 0 { goal = start[t[6:0]]; }
+        seek(3, 1);
+        acknowledge();
+      } else {
+        let was = reading;
+        if !was { acknowledge(); }
+        if !reading || !playing { first = 1; }
+        reading = 1;
+        playing = 1;
+        pace = 0;
+        sample = 588;
+        sounding = 1;
+        if was { acknowledge(); }
+      }
     }
   }
 
@@ -336,7 +706,7 @@ component psx_cdrom(CLOCKS: u8 = 1) {
       match command {
         0x01 => {
           acknowledge();
-          open = sectors() == 0;
+          open = end == 0;
         }
         0x02 => {
           let m = from_bcd(p);
@@ -349,7 +719,14 @@ component psx_cdrom(CLOCKS: u8 = 1) {
             goal_set = 1;
           }
         }
-        0x03 | 0x04 | 0x05 => { refuse(0x80); }
+        0x03 => { if parameters > 1 { refuse(0x20); } else { play(parameters == 0 ? 8'd0 : p); } }
+        0x04 | 0x05 => {
+          if !playing { refuse(0x80); }
+          else {
+            pace = command == 0x04 ? 1 : 2;
+            acknowledge();
+          }
+        }
         0x06 | 0x1B => { start_reading(); }
         0x07 => {
           if motor { refuse(0x20); }
@@ -372,6 +749,7 @@ component psx_cdrom(CLOCKS: u8 = 1) {
             // The drive goes back to where it was: some revolutions of the disc.
             later_answer_of(0x09, reading ? (mode[7] ? 28'd1290000 : 28'd2580000) : mode[7] ? 28'd1185408 : 28'd2370816);
             reading = 0;
+            playing = 0;
           }
         }
         0x0A => {
@@ -379,21 +757,27 @@ component psx_cdrom(CLOCKS: u8 = 1) {
             later_answer_of(0x0A, !motor ? 28'd80000000 : mode[7] ? 28'd20000000 : 28'd4000000);
             acknowledge();
             mode = 0x20;
-            lba = 0;
+            go_to(0);
             goal = 0;
             goal_set = 0;
             halt();
+            playing = 0;
+            forget_xa();
             header = 1;
             header_lba = 0;
             later[1] = 0;
             later[2] = 0;
-            motor = sectors() != 0;
-            open = sectors() == 0;
+            motor = end != 0;
+            open = end == 0;
           }
         }
-        0x0B | 0x0C => { acknowledge(); }
+        0x0B | 0x0C => {
+          muted = command == 0x0B;
+          acknowledge();
+        }
         0x0D => {
           filter = cat(parameter[1], p);
+          xa_chosen = 0;
           acknowledge();
         }
         0x0E => {
@@ -404,13 +788,16 @@ component psx_cdrom(CLOCKS: u8 = 1) {
         0x0F => { respond(ACKNOWLEDGE, zext(cat(filter, 8'd0, mode, state()), 64), 5); }
         0x10 => {
           if seeking != 0 || !header { refuse(0x80); }
-          else { respond(ACKNOWLEDGE, cat(raw(4), raw(3)), 8); }
+          else { respond(ACKNOWLEDGE, head, 8); }
         }
         0x11 => {
-          if sectors() == 0 || seek_failed { refuse(0x80); }
+          if end == 0 || seek_failed { refuse(0x80); }
           else {
-            let early = lba[31];
-            respond(ACKNOWLEDGE, cat(place(lba + 150), place(early ? 0 - lba : lba), early ? 8'd0 : 8'd1, 8'd1), 8);
+            let t: u7 = code_track == 0 ? first_track : code_track;
+            let origin = t == 100 ? end : start[t];
+            let early = before(code_lba, origin);
+            respond(ACKNOWLEDGE, cat(place(code_lba + 150), place(early ? origin - code_lba : code_lba - origin), early ? 8'd0 : 8'd1,
+              t == 100 ? 8'hAA : bcd(zext(t, 32))), 8);
           }
         }
         0x12 => {
@@ -420,14 +807,15 @@ component psx_cdrom(CLOCKS: u8 = 1) {
             acknowledge();
           }
         }
-        0x13 => { respond(ACKNOWLEDGE, zext(cat(16'h0101, state()), 64), 3); }
+        0x13 => { respond(ACKNOWLEDGE, zext(cat(bcd(zext(last_track, 32)), bcd(zext(first_track, 32)), state()), 64), 3); }
         0x14 => {
-          if !decimal(p) || p > 1 { refuse(0x10); }
-          else { respond(ACKNOWLEDGE, zext(cat(place(p == 0 ? sectors() + 150 : 32'd150)[15:0], state()), 64), 3); }
+          let t = from_bcd(p);
+          if !decimal(p) || t != 0 && (before(t, zext(first_track, 32)) || before(zext(last_track, 32), t)) { refuse(0x10); }
+          else { respond(ACKNOWLEDGE, zext(cat(place((t == 0 ? end : start[t[6:0]]) + 150)[15:0], state()), 64), 3); }
         }
         0x15 | 0x16 => {
           acknowledge();
-          seek(0);
+          seek(0, command == 0x16);
         }
         0x19 => { test(p); }
         0x1A => {
@@ -438,6 +826,8 @@ component psx_cdrom(CLOCKS: u8 = 1) {
           acknowledge();
           mode = 0x20;
           halt();
+          playing = 0;
+          forget_xa();
           open = 1;
         }
         0x1E => {
@@ -461,7 +851,9 @@ component psx_cdrom(CLOCKS: u8 = 1) {
         0x05 => { respond(ACKNOWLEDGE, 0, 2); }
         0x20 => { respond(ACKNOWLEDGE, 64'hC1160595, 4); } // the controller's version: 16 May 1995, C1h
         0x21 => { respond(ACKNOWLEDGE, zext(cat(open, !motor), 64), 1); }
-        0x22 => { respond(ACKNOWLEDGE, 64'h432F5520726F66, 7); } // "for U/C"
+        0x22 => { // "for Europe" or "for U/C"
+          if PAL { respond(ACKNOWLEDGE, 64'h6F72754520726F66, 10); } else { respond(ACKNOWLEDGE, 64'h432F5520726F66, 7); }
+        }
         0x23 => { respond(ACKNOWLEDGE, 64'h5135343532445843, 8); } // "CXD2545Q"
         0x24 => { respond(ACKNOWLEDGE, 64'h5130313532445843, 8); } // "CXD2510Q"
         0x25 => { respond(ACKNOWLEDGE, 64'h5135313831445843, 8); } // "CXD1815Q"
@@ -475,7 +867,8 @@ component psx_cdrom(CLOCKS: u8 = 1) {
       0x07 => { motor = 1; }
       0x08 => {
         motor = 0;
-        lba = 0;
+        playing = 0;
+        go_to(0);
         header = 0;
       }
       0x52 => { seek_failed = 1; }
@@ -483,7 +876,7 @@ component psx_cdrom(CLOCKS: u8 = 1) {
       _ => {}
     }
     if second == 0x52 { respond(ERROR, zext(cat(8'h20, state()), 64), 2); }
-    else if second == 0x1A { respond(ERROR, zext(cat(sectors() == 0 ? 16'h0040 : 16'h2080, state()), 64), 8); }
+    else if second == 0x1A { respond(ERROR, zext(cat(end == 0 ? 16'h0040 : 16'h2080, state()), 64), 8); }
     else { respond(COMPLETE, zext(state(), 64), 1); }
     second = 0;
   }
@@ -507,6 +900,14 @@ component psx_cdrom(CLOCKS: u8 = 1) {
         }
       }
       3 => { asked = d[7]; }
+      10 => { next_volume[0] = d; }
+      11 => { next_volume[1] = d; }
+      13 => { next_volume[3] = d; }
+      14 => { next_volume[2] = d; }
+      15 => {
+        xa_muted = d[0];
+        if d[5] { for i: u3 in 0 .. 4 { volume[i[1:0]] = next_volume[i[1:0]]; } }
+      }
       6 => { enable = d[4:0]; }
       7 => {
         let was = flag;
@@ -537,12 +938,20 @@ component psx_cdrom(CLOCKS: u8 = 1) {
 
     later_clocks = later_clocks > zext(CLOCKS, 16) ? later_clocks - zext(CLOCKS, 16) : 16'd0;
     if (later[0] | later[1] | later[2]) != 0 { give_later(); }
+    if came {
+      came = 0;
+      head = cat(raw(4), raw(3));
+    }
     if arrived {
       arrived = 0;
       deliver();
     }
     if disc_length != known { change_disc(); }
-    if disc_fetch { held = reads() ? lba : header_lba; }
+    if disc_fetch {
+      came = 1;
+      held = lba;
+      held_full = uncut[track];
+    }
     if passes() {
       phase = 0;
       pass_sector();
@@ -557,5 +966,45 @@ component psx_cdrom(CLOCKS: u8 = 1) {
     if second != 0 {
       if second_clocks > zext(CLOCKS, 28) { second_clocks = second_clocks - zext(CLOCKS, 28); } else { answer_again(); }
     }
+    if playing {
+      if report_clocks > zext(CLOCKS, 25) { report_clocks = report_clocks - zext(CLOCKS, 25); }
+      else {
+        report_clocks = report_clocks + 25'd451584 - zext(CLOCKS, 25);
+        report();
+      }
+    }
+    if xa_on {
+      xa_clock = xa_clock + zext(CLOCKS, 10);
+      if xa_clock >= 896 {
+        xa_clock = xa_clock - 896;
+        step_xa();
+      }
+    }
+    if sounding {
+      sample_clock = sample_clock + zext(CLOCKS, 10);
+      if sample_clock >= 768 {
+        sample_clock = sample_clock - 768;
+        step_sound();
+      }
+    }
   }
+
+  // The weights of 29 samples, the last first, in each of the 7 samples that the filter makes.
+  const ZIGZAG: u16[203] = [
+    0, 0, 0, 0, 0xFFFF, 2, 0xFFFB, 0, 0, 0, 0xFFFF, 3, 0xFFF8, 0x0011,
+    0, 0, 0xFFFF, 3, 0xFFF8, 0x0010, 0xFFDD, 0, 0xFFFE, 3, 0xFFF8, 0x0011, 0xFFDD, 0x0046,
+    0, 0, 0xFFFE, 6, 0xFFF0, 0x002B, 0xFFE9, 0xFFFE, 3, 0xFFFB, 5, 0x000A, 0x001A, 0xFFBC,
+    0x000A, 0xFFED, 0x001F, 0xFFE5, 0x006B, 0xFF15, 0x015B, 0xFFDE, 0x003C, 0xFFB6, 0x00A6, 0xFE93, 0x027B, 0xFCB9,
+    0x0041, 0xFFB5, 0x00B3, 0xFE58, 0x0350, 0xFAB8, 0x080E, 0xFFAC, 0x00A2, 0xFE6E, 0x0372, 0xF9DD, 0x0AFA, 0xEDB7,
+    0x0034, 0xFF1D, 0x02B1, 0xFA41, 0x0BCD, 0xE906, 0x3C07, 9, 0x0132, 0xFC62, 0x09B8, 0xE880, 0x53E0, 0x53E0,
+    0xFEF6, 0xFFBD, 0x04F8, 0xEE4C, 0x6794, 0x3C07, 0xE906, 0x0400, 0xFD99, 0xFA5A, 0x74BB, 0x234C, 0xEDB7, 0x0AFA,
+    0xF588, 0x0C9D, 0x7939, 0x0C9D, 0xF588, 0x080E, 0xFAB8, 0x234C, 0x74BB, 0xFA5A, 0xFD99, 0x0400, 0xFCB9, 0x027B,
+    0x6794, 0xEE4C, 0x04F8, 0xFFBD, 0xFEF6, 0x015B, 0xFF15, 0xE880, 0x09B8, 0xFC62, 0x0132, 9, 0xFFBC, 0x001A,
+    0x0BCD, 0xFA41, 0x02B1, 0xFF1D, 0x0034, 0xFFE9, 0x002B, 0xF9DD, 0x0372, 0xFE6E, 0x00A2, 0xFFAC, 0x0046, 0xFFDD,
+    0x0350, 0xFE58, 0x00B3, 0xFFB5, 0x0041, 0xFFDD, 0x0010, 0xFE93, 0x00A6, 0xFFB6, 0x003C, 0xFFDE, 0x0011, 0xFFF8,
+    0x006B, 0xFFE5, 0x001F, 0xFFED, 0x000A, 0xFFFB, 2, 0x000A, 5, 0xFFFB, 3, 0xFFFF, 0, 0,
+    0xFFF0, 6, 0xFFFE, 0, 0, 0, 0, 0x0011, 0xFFF8, 3, 0xFFFE, 1, 0, 0,
+    0xFFF8, 3, 0xFFFF, 0, 0, 0, 0, 3, 0xFFFF, 0, 0, 0, 0, 0,
+    0xFFFF, 0, 0, 0, 0, 0, 0
+  ];
 }

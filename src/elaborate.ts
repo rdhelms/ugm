@@ -975,6 +975,7 @@ class Elaborator {
           const width = this.signals[input].width;
           const used = new Set(this.host.pads.filter((p) => p.input === input).flatMap((p) => [...Object.values(p.directions ?? {}), ...p.buttons.map((b) => b.bit)]));
           used.delete(null);
+          const sticksTaken = new Set(this.host.pads.flatMap((p) => p.sticks.flatMap((s) => [s.x, s.y])));
           const bit = (a: S.HostArg, e: S.Expr = single(a)): number => {
             const b = this.intConst(e, root.scope);
             if (b >= width) throw err(`bit ${b} is not a bit of the input, which has ${width} bits`, e.pos);
@@ -998,8 +999,19 @@ class Elaborator {
             if (l.k !== 'text' || l.s.trim() === '') throw err('a label is a text, such as "Start"', l.pos);
             return { bit: b, label: l.s };
           });
-          if (directions === null && buttons.length === 0) throw err('a pad has a direction pad, buttons, or both', m.pos);
-          this.host.pads.push({ name: m.name, input, directions, buttons });
+          const sticksArg = optional('sticks');
+          const ports = sticksArg === null ? [] : exprs(sticksArg).map((e) => {
+            const s = this.hostSignal(e, root, null);
+            if (this.signals[s].role !== 'input') throw err('"sticks" lists "in" ports of the root', e.pos);
+            if (this.signals[s].width < 2 || this.signals[s].width > 32) throw err('a stick sets ports of 2 to 32 bits', e.pos);
+            if (sticksTaken.has(s) || s === input) throw err('a port of a stick is set by that stick alone', e.pos);
+            sticksTaken.add(s);
+            return s;
+          });
+          if (ports.length % 2 !== 0) throw err('"sticks" lists two ports for each stick, for the right and for down', sticksArg!.pos);
+          const sticks = Array.from({ length: ports.length / 2 }, (_, k) => ({ x: ports[2 * k], y: ports[2 * k + 1] }));
+          if (directions === null && buttons.length === 0 && sticks.length === 0) throw err('a pad has a direction pad, buttons or sticks', m.pos);
+          this.host.pads.push({ name: m.name, input, directions, buttons, sticks });
           break;
         }
         case 'pointer': {
