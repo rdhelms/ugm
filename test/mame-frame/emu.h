@@ -112,6 +112,7 @@ struct address_map {
   address_map &ram() { return *this; }
   address_map &mirror(offs_t) { return *this; }
   address_map &noprw() { return *this; }
+  template <typename... T> address_map &rw(T &&...) { return *this; }
   address_map &share(const char *) { return *this; }
   address_map &view(memory_view &) { return *this; }
 };
@@ -204,6 +205,7 @@ struct devcb_write8 : devcb<void(u8)> {
   void operator()(offs_t, u8 d, u8 mask) { if (mask) (*this)(d); }
 };
 template <typename F> struct device_delegate : std::function<F> {
+  void resolve_safe(int) {}
   device_delegate(device_t &) {}
   bool isnull() const { return !*this; }
   void resolve() {}
@@ -247,6 +249,8 @@ public:
   virtual void device_add_mconfig(machine_config &) {}
   template <typename... T> emu_timer *timer_alloc(T &&...) { static emu_timer t; return &t; }
   u32 clock() const { return m_clock; }
+  void set_unscaled_clock(u32 clock) { m_clock = clock; }
+  void set_clock_scale(double) {}
 
 protected:
   u32 m_clock;
@@ -344,7 +348,14 @@ template <typename T> struct required_region_ptr {
 
 // A device that another uses, which the driver names with set_tag.
 struct finder_base { static constexpr int DUMMY_TAG = 0; };
-namespace attotime { inline constexpr int zero = 0; }
+namespace attotime {
+inline constexpr int zero = 0;
+inline int from_hz(u32) { return 0; }
+}
+struct XTAL {
+  u32 hz;
+  u32 value() const { return hz; }
+};
 template <typename Class> class required_device {
 public:
   required_device(device_t &, int) {}

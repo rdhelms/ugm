@@ -1,0 +1,714 @@
+// Sanyo's LC86K87, of its LC8670 family, as the Dreamcast's Visual Memory Unit has it: an 8-bit processor with 64 KiB of ROM,
+// 128 KiB of flash memory, 512 bytes of RAM and as many of work RAM, the memory of a liquid crystal display, three timers
+// and interrupts, in one chip.
+//
+// The sources are Marcus Comstedt's pages (http://mc.pp.se/dc/vms/), libevmu (MIT), for the timers, the interrupts and
+// what registers read, and MAME's lc8670.cpp (BSD-3-Clause); see about.json derivedFrom.
+//
+// A tick with `cycle` is one cycle of the processor, 6 or 12 periods of the oscillator that OCR selects; one with `crystal`
+// is one period of the crystal of 32,768 Hz. An instruction does all that it does in its last cycle, after the timers have
+// counted that cycle; which interrupt follows it is decided before.
+//
+// Assumed: a page of the flash memory is written at once. Pins 0 and 1 of port 7 are looked at once in each instruction.
+//
+// Not described: the serial ports; the Maple bus; the pins 2 and 3 of port 7 (external interrupts 2 and 3, and timer 0
+// counting them); the signals of port 1 but its bit 7; STAD, CNR, TDR and the display's rate; which cycle of an instruction
+// reads a timer.
+component lc8670 {
+  in cycle: u1;
+  in crystal: u1;
+  in port_3: u8;       // the pins, 0 where a key is held
+  in port_7: u4;       // the pins: bit 0 is 1 with 5 volts from outside, bit 1 with a good battery
+  out clock: u3;       // OCR bits 7, 5 and 4: 1 xx divides by 6, else by 12; x1 the resonator of 6 MHz, 10 the crystal, 00 the RC oscillator
+  out pulse: u1;       // bit 7 of port 1
+  out shows: u1;       // the display is on
+  in look: u9;         // a place in the display's memory
+  out dots: u8;        // and what is there
+
+  mem rom: u8[65536];
+  mem flash: u8[131072];
+  mem ram: u8[512];
+  mem work: u8[512];
+  mem xram: u8[512];   // by XBNK's bank and the address: 00 the display's upper half, 01 the lower, 10 its signs
+
+  reg pc: u16;
+  reg page: u2;        // the program is in: 0 the ROM, 1 and 2 the flash memory's halves
+
+  // The special function registers, by Sanyo's names.
+  reg a: u8;
+  reg psw: u8;         // bit 0 is 0 here
+  reg b: u8;
+  reg c: u8;
+  reg trl: u8;
+  reg trh: u8;
+  reg sp: u8 = 0x7F;
+  reg pcon: u2;
+  reg ie: u8;
+  reg ip: u8;
+  reg ext: u4;
+  reg ocr: u8;
+  reg t0cnt: u8;
+  reg t0prr: u8;
+  reg t0l: u8;
+  reg t0lr: u8;
+  reg t0h: u8;
+  reg t0hr: u8;
+  reg t1cnt: u8;
+  reg t1lc: u8;
+  reg t1l: u8;
+  reg t1lr: u8;
+  reg t1hc: u8;
+  reg t1h: u8;
+  reg t1hr: u8;
+  reg mcr: u8;
+  reg xbnk: u2;
+  reg vccr: u8;
+  reg p1: u8;
+  reg p1ddr: u8;
+  reg p1fcr: u8 = 0xBF;
+  reg p3: u8 = 0xFF;
+  reg p3ddr: u8;
+  reg p3int: u8 = 0xFD;
+  reg fpr: u8;
+  reg i01cr: u8;
+  reg isl: u8 = 0xC0;
+  reg vsel: u8 = 0xFC;
+  reg vrmad: u9;
+  reg btcr: u8 = 0x41;
+  mem other: u8[128];  // those that only keep what is written
+
+  reg prescale: u8;    // the cycles since timer 0 last counted
+  reg base: u14;       // the base timer
+  reg fresh: u8;       // the bits of BTCR that it has set in this cycle
+  reg compare: u8;     // what timer 1's lower half is compared with
+
+  reg left: u3;        // the cycles left of an instruction, or of the call of an interrupt's program
+  reg calling: u1;
+  reg accept: u1 = 1;  // 0: the last instruction lets no interrupt follow it
+  reg chosen: u4;      // the interrupt that comes after this instruction, 0 for none
+  reg level: u2;       // and its level: 2 cannot be masked, 1 high, 0 low
+  reg serving: u3;     // the levels whose programs run
+  reg last_7: u4 = 2;
+
+  reg unlocking: u2;   // the writes made of the three that let the flash memory be written
+  reg writes: u8;      // the bytes that it still takes
+
+  reg value: u8;       // what an instruction reads
+
+  comb {
+    clock = cat(ocr[7], ocr[5:4]);
+    pulse = (p1[7] | (p1fcr[7] & ~t1cnt[5] & (t1l >= compare))) & p1ddr[7];
+    shows = vccr[7] & mcr[3];
+    dots = xram[look];
+  }
+
+  fn code(at: u16) -> u8 { return page == 0 ? rom[at] : flash[cat(page[1], at)]; }
+  fn parity() -> u1 { return a[0] ^ a[1] ^ a[2] ^ a[3] ^ a[4] ^ a[5] ^ a[6] ^ a[7]; }
+  fn keys() -> u8 { return (port_3 | ~p3) & ~p3ddr | p3 & p3ddr; }
+
+  // The display's memory has gaps.
+  fn in_xram(at: u7) -> u1 {
+    match xbnk {
+      2 => { return at[6] == 0 && (at[5] == 0 ? at[3:2] != 3 : at[3:2] == 0); }
+      3 => { return 0; }
+      _ => { return at[3:2] != 3; }
+    }
+  }
+
+  fn special(at: u7) -> u8 {
+    match at {
+      0x00 => { return a; }
+      0x01 => { return cat(psw[7:1], parity()); }
+      0x02 => { return b; }
+      0x03 => { return c; }
+      0x04 => { return trl; }
+      0x05 => { return trh; }
+      0x06 => { return sp; }
+      0x07 => { return cat(6'h3F, pcon); }
+      0x08 => { return ie; }
+      0x09 => { return ip; }
+      0x0D => { return cat(4'hF, ext); }
+      0x0E => { return ocr | 0x4C; }
+      0x10 => { return t0cnt; }
+      0x11 => { return t0prr; }
+      0x12 => { return t0l; }
+      0x13 => { return t0lr; }
+      0x14 => { return t0h; }
+      0x15 => { return t0hr; }
+      0x18 => { return t1cnt; }
+      0x1A => { return t1lc; }
+      0x1B => { return t1l; }
+      0x1C => { return t1hc; }
+      0x1D => { return t1h; }
+      0x16 | 0x17 | 0x19 | 0x1E | 0x1F => { return 0xFF; }
+      0x20 | 0x23 | 0x24 | 0x27 | 0x45 | 0x46 | 0x4D => { return 0xFF; } // these can only be written
+      0x25 => { return cat(6'h3F, xbnk); }
+      0x44 => { return p1 & p1ddr; }
+      0x4C => { return keys(); }
+      0x4E => { return p3int; }
+      0x54 => { return fpr; }
+      0x5C => { return cat(4'hF, port_7); }
+      0x5D => { return i01cr; }
+      0x5F => { return isl; }
+      0x63 => { return vsel; }
+      0x64 => { return vrmad[7:0]; }
+      0x65 => { return cat(7'h7F, vrmad[8]); }
+      0x66 => { return work[vrmad]; }
+      0x7F => { return btcr; }
+      _ => { return other[at]; }
+    }
+  }
+  fn get(at: u9) -> u8 {
+    if at[8] == 0 { return ram[cat(psw[1], at[7:0])]; }
+    if at[7] == 0 { return special(at[6:0]); }
+    return vccr[6] == 0 && in_xram(at[6:0]) == 1 ? xram[cat(xbnk, at[6:0])] : 0xFF;
+  }
+  // An instruction that changes a byte or a bit where it is reads what was last written, not the pins or a timer.
+  fn written(at: u9) -> u8 {
+    match at {
+      0x11B => { return t1lr; }
+      0x11D => { return t1hr; }
+      0x144 => { return p1; }
+      0x14C => { return p3; }
+      _ => { return get(at); }
+    }
+  }
+
+  proc load(at: u9) {
+    value = get(at);
+    if at == 0x166 { next_work(); }
+  }
+  proc next_work() { if vsel[4] == 1 { vrmad = vrmad + 1; } }
+
+  proc put(at: u9, v: u8) {
+    if at[8] == 0 {
+      ram[cat(psw[1], at[7:0])] = v;
+    } else if at[7] == 1 {
+      if vccr[6] == 0 && in_xram(at[6:0]) == 1 { xram[cat(xbnk, at[6:0])] = v; }
+    } else {
+      put_special(at[6:0], v);
+    }
+  }
+  proc put_special(at: u7, v: u8) {
+    match at {
+      0x00 => { a = v; }
+      0x01 => { psw = v & 0xFE; }
+      0x02 => { b = v; }
+      0x03 => { c = v; }
+      0x04 => { trl = v; }
+      0x05 => { trh = v; }
+      0x06 => { sp = v; }
+      0x07 => {
+        pcon = v[1:0];
+        accept = 0;
+      }
+      0x08 => {
+        ie = v;
+        accept = 0;
+      }
+      0x09 => {
+        ip = v;
+        accept = 0;
+      }
+      0x0D => { ext = v[3:0]; }
+      0x0E => { ocr = v; }
+      0x10 => {
+        t0cnt = v;
+        if v[6] == 0 { t0l = t0lr; }
+        if v[7] == 0 { t0h = t0hr; }
+      }
+      0x11 => {
+        t0prr = v;
+        prescale = 0;
+      }
+      0x12 => { if t0cnt[6] == 0 { t0l = v; } }
+      0x13 => {
+        t0lr = v;
+        if t0cnt[6] == 0 { t0l = v; }
+      }
+      0x14 => { if t0cnt[7] == 0 { t0h = v; } }
+      0x15 => {
+        t0hr = v;
+        if t0cnt[7] == 0 { t0h = v; }
+      }
+      0x18 => {
+        if v[6] != t1cnt[6] { compare = t1lc; }
+        t1cnt = v;
+        if v[6] == 0 { t1l = t1lr; }
+        if upper_counts() == 0 { t1h = t1hr; }
+      }
+      0x1A => { t1lc = v; }
+      0x1B => {
+        t1lr = v;
+        if t1cnt[6] == 0 { t1l = v; }
+      }
+      0x1C => { t1hc = v; }
+      0x1D => {
+        t1hr = v;
+        if upper_counts() == 0 { t1h = v; }
+      }
+      0x20 => { mcr = v; }
+      0x25 => { xbnk = v[1:0]; }
+      0x27 => { vccr = v; }
+      0x44 => { p1 = v; }
+      0x45 => { p1ddr = v; }
+      0x46 => { p1fcr = v; }
+      0x4C => { p3 = v; }
+      0x4D => { p3ddr = v; }
+      0x4E => { p3int = v; }
+      0x54 => { fpr = v; }
+      0x5D => { i01cr = v; }
+      0x5F => { isl = v; }
+      0x63 => { vsel = v; }
+      0x64 => { vrmad = cat(vrmad[8], v); }
+      0x65 => { vrmad = cat(v[0], vrmad[7:0]); }
+      0x66 => {
+        work[vrmad] = v;
+        next_work();
+      }
+      0x7F => {
+        // The bit of the timer that sets bit 3 when it falls can also fall because another is selected.
+        let falls: u1 = (base & tap(btcr)) != 0 && (base & tap(v)) == 0;
+        if v[6] == 0 { base = 0; }
+        btcr = v | (v[6] == 1 && btcr[6] == 1 ? cat(4'd0, falls, 3'd0) | fresh : 0);
+      }
+      _ => { other[at] = v; }
+    }
+  }
+
+  // The timers.
+  fn tap(control: u8) -> u14 {
+    match cat(control[7], control[5:4]) {
+      0 | 4 => { return 0x10; }
+      1 | 5 => { return 0x40; }
+      2 => { return 0x100; }
+      3 => { return 0x400; }
+      6 => { return 1; }
+      _ => { return 4; }
+    }
+  }
+  proc count_base() {
+    if btcr[6] == 1 {
+      let next: u14 = base + 1;
+      let set: u8 = cat(4'd0, (base & tap(btcr)) != 0 && (next & tap(btcr)) == 0, 1'd0, (btcr[7] == 1 ? next & 0x3F : next) == 0, 1'd0);
+      btcr = btcr | set;
+      fresh = fresh | set;
+      base = next;
+    }
+  }
+  proc count_timer_0() {
+    let both: u1 = t0cnt[5];
+    if both == 1 && t0cnt[7] == 1 {
+      if t0cnt[6] == 1 && t0cnt[4] == 0 {
+        if t0l == 0xFF && t0h == 0xFF {
+          t0l = t0lr;
+          t0h = t0hr;
+          t0cnt = t0cnt | 0x0A;
+        } else {
+          if t0l == 0xFF { t0h = t0h + 1; }
+          t0l = t0l + 1;
+        }
+      }
+    } else {
+      if t0cnt[6] == 1 && t0cnt[4] == 0 {
+        if t0l == 0xFF && (both == 0 || t0h == 0xFF) {
+          t0l = t0lr;
+          t0cnt = t0cnt | 0x02;
+        } else {
+          t0l = t0l + 1;
+        }
+      }
+      if t0cnt[7] == 1 {
+        if t0h == 0xFF {
+          t0h = t0hr;
+          t0cnt = t0cnt | 0x08;
+        } else {
+          t0h = t0h + 1;
+        }
+      }
+    }
+  }
+  fn upper_counts() -> u1 { return t1cnt[5] == 1 ? t1cnt[6] : t1cnt[7]; }
+  proc count_upper_1() {
+    if t1h == 0xFF {
+      t1h = t1hr;
+      t1cnt = t1cnt | 0x08;
+    } else {
+      t1h = t1h + 1;
+    }
+  }
+  proc count_lower_1() {
+    if t1l == 0xFF {
+      t1l = t1lr;
+      t1cnt = t1cnt | 0x02;
+      if t1cnt[4] == 1 { compare = t1lc; }
+      if t1cnt[5] == 1 { count_upper_1(); }
+    } else {
+      t1l = t1l + 1;
+    }
+  }
+  proc count_cycle() {
+    let ticks: u1 = zext(prescale, 9) + 1 >= 256 - zext(t0prr, 9);
+    prescale = ticks == 1 ? 0 : prescale + 1;
+    if isl[4] == 1 && (isl[5] == 0 || ticks == 1) { count_base(); }
+    if ticks == 1 { count_timer_0(); }
+    if t1cnt[6] == 1 {
+      count_lower_1();
+      if t1cnt[5] == 1 && t1cnt[7] == 0 { count_lower_1(); }
+    }
+    if t1cnt[7] == 1 && t1cnt[5] == 0 { count_upper_1(); }
+  }
+
+  // The interrupts: 1 and 2 are the pins 0 and 1 of port 7, 3 timer 0's lower half, 4 the base timer, 5 timer 0's upper half,
+  // 6 timer 1 and 10 port 3.
+  fn vector(n: u4) -> u16 { return zext(n, 16) * 8 - 5; }
+  fn pin_asks(mode: u2, now: u1, before: u1) -> u1 { return now == mode[1] && (mode[0] == 1 || now != before); }
+  proc look_at_pins() {
+    if pin_asks(i01cr[3:2], port_7[0], last_7[0]) == 1 { i01cr = i01cr | 0x02; }
+    if pin_asks(i01cr[7:6], port_7[1], last_7[1]) == 1 { i01cr = i01cr | 0x20; }
+    last_7 = port_7;
+    if p3int[2] == 1 && keys() != 0xFF {
+      p3int = p3int | 0x02;
+      pcon = cat(1'd0, pcon[0]);
+    }
+  }
+  fn asks() -> u11 {
+    return cat(p3int[1] & p3int[0], 3'd0, t1cnt[1] & t1cnt[0] | t1cnt[3] & t1cnt[2], t0cnt[3] & t0cnt[2],
+      btcr[1] & btcr[0] | btcr[3] & btcr[2], t0cnt[1] & t0cnt[0], i01cr[5] & i01cr[4], i01cr[1] & i01cr[0], 1'd0);
+  }
+  proc choose_interrupt() {
+    look_at_pins();
+    let all: u11 = asks();
+    let high: u11 = cat(ip, 3'd0);
+    let unmasked: u11 = cat(8'd0, ~(ie[0] | ie[1]), ~ie[0], 1'd0);
+    chosen = 0;
+    if all != 0 && serving[2] == 0 {
+      if (all & unmasked) != 0 {
+        choose(all & unmasked, 2);
+      } else if ie[7] == 1 && serving[1] == 0 {
+        if (all & high) != 0 { choose(all & high, 1); }
+        else if serving[0] == 0 { choose(all, 0); }
+      }
+    }
+  }
+  proc choose(those: u11, at: u2) {
+    level = at;
+    for k: u4 in 0..11 {
+      if (those >> (10 - k))[0] == 1 { chosen = 10 - k; }
+    }
+  }
+  proc serve_interrupt() {
+    if accept == 0 {
+      accept = 1;
+    } else if chosen != 0 {
+      serving = serving | (3'd1 << level);
+      push(pc[7:0]);
+      push(pc[15:8]);
+      pcon = 0;
+      pc = vector(chosen);
+      calling = 1;
+      left = 2;
+    }
+  }
+
+  // The instructions.
+  proc push(v: u8) {
+    sp = sp + 1;
+    ram[cat(1'd0, sp)] = v;
+  }
+  proc pull() {
+    value = ram[cat(1'd0, sp)];
+    sp = sp - 1;
+  }
+  proc pull_pc() {
+    pull();
+    pc = cat(value, pc[7:0]);
+    pull();
+    pc = cat(pc[15:8], value);
+  }
+  fn pointed(n: u2) -> u9 { return cat(n[1], ram[cat(psw[1], 4'd0, psw[4:3], n)]); }
+  fn page_of(e: u4) -> u2 { return e[0] == 1 ? 1 : e[3] == 1 ? 0 : 2; }
+
+  fn cycles(op: u8) -> u3 {
+    let high: u4 = op[7:4];
+    if op[3] == 1 { return op[7] == 0 || op[7:5] == 4 ? 2 : 1; }
+    if op[2:0] == 0 {
+      match high {
+        0 | 12 | 13 | 14 | 15 => { return 1; }
+        1 => { return 4; }
+        3 | 4 => { return 7; }
+        _ => { return 2; }
+      }
+    }
+    if op[2:0] == 1 {
+      match high {
+        1 => { return 4; }
+        0 | 2 | 3 | 4 | 5 | 6 | 7 | 12 => { return 2; }
+        _ => { return 1; }
+      }
+    }
+    return high == 3 || high == 4 || high == 5 || (high == 2 && op[2] == 0) ? 2 : 1;
+  }
+
+  proc branch(taken: u1, by: u8) { if taken == 1 { pc = pc + cat(by[7] == 1 ? 8'hFF : 8'd0, by); } }
+  proc set_carry(v: u1) { psw = cat(v, psw[6:0]); }
+  proc set_overflow_only(v: u1) { psw = cat(1'd0, psw[6:3], v, psw[1:0]); }
+  proc add(y: u8, more: u1) {
+    let sum: u9 = zext(a, 9) + zext(y, 9) + zext(more, 9);
+    let half: u5 = zext(a[3:0], 5) + zext(y[3:0], 5) + zext(more, 5);
+    psw = cat(sum[8], half[4], psw[5:3], (a[7] ^ sum[7]) & (y[7] ^ sum[7]), psw[1:0]);
+    a = sum[7:0];
+  }
+  proc subtract(y: u8, more: u1) {
+    let rest: u9 = zext(a, 9) - zext(y, 9) - zext(more, 9);
+    let half: u5 = zext(a[3:0], 5) - zext(y[3:0], 5) - zext(more, 5);
+    psw = cat(rest[8], half[4], psw[5:3], (a[7] ^ y[7]) & (a[7] ^ rest[7]), psw[1:0]);
+    a = rest[7:0];
+  }
+  proc multiply() {
+    let product: u24 = zext(b, 24) * zext(cat(a, c), 24);
+    b = product[23:16];
+    a = product[15:8];
+    c = product[7:0];
+    set_overflow_only(product[23:16] != 0);
+  }
+  proc divide() {
+    let by: u8 = b;
+    if by == 0 {
+      a = 0xFF;
+    } else {
+      let whole: u16 = cat(a, c);
+      let times: u16 = whole / zext(by, 16);
+      let rest: u16 = whole - times * zext(by, 16);
+      a = times[15:8];
+      c = times[7:0];
+      b = rest[7:0];
+    }
+    set_overflow_only(by == 0);
+  }
+  // The flash memory takes 128 bytes after AA at 5555, 55 at 2AAA and A0 at 5555, which are written with bit 1 of FPR.
+  proc write_flash() {
+    let at: u16 = cat(trh, trl);
+    if fpr[1] == 1 {
+      if unlocking == 0 && at == 0x5555 && a == 0xAA { unlocking = 1; }
+      else if unlocking == 1 && at == 0x2AAA && a == 0x55 { unlocking = 2; }
+      else {
+        writes = unlocking == 2 && at == 0x5555 && a == 0xA0 ? 128 : 0;
+        unlocking = 0;
+      }
+    } else if writes != 0 {
+      flash[cat(fpr[0], at)] = a;
+      writes = writes - 1;
+    }
+  }
+
+  proc without_operand(high: u4, next: u8) {
+    match high {
+      0 => { }
+      1 => {
+        let to: u16 = pc + cat(code(pc + 1), next);
+        call(2);
+        pc = to + 1;
+      }
+      2 => {
+        let to: u16 = cat(next, code(pc + 1));
+        call(2);
+        pc = to;
+      }
+      3 => { multiply(); }
+      4 => { divide(); }
+      5 => { a = flash[cat(fpr[0], trh, trl)]; }
+      6 => {
+        pc = pc + 1;
+        load(cat(1'd0, next));
+        push(value);
+      }
+      7 => {
+        pc = pc + 1;
+        pull();
+        put(cat(1'd0, next), value);
+      }
+      8 => {
+        pc = pc + 1;
+        branch(a == 0, next);
+      }
+      9 => {
+        pc = pc + 1;
+        branch(a != 0, next);
+      }
+      10 => { pull_pc(); }
+      11 => {
+        pull_pc();
+        accept = 0;
+        serving = serving[2] == 1 ? serving & 3 : serving & 1 & (serving >> 1);
+      }
+      12 => { a = cat(a[0], a[7:1]); }
+      13 => {
+        let old: u8 = a;
+        a = cat(psw[7], old[7:1]);
+        set_carry(old[0]);
+      }
+      14 => { a = cat(a[6:0], a[7]); }
+      _ => {
+        let old: u8 = a;
+        a = cat(old[6:0], psw[7]);
+        set_carry(old[7]);
+      }
+    }
+  }
+  proc call(rest: u16) {
+    let back: u16 = pc + rest;
+    push(back[7:0]);
+    push(back[15:8]);
+  }
+
+  // A bit of a byte, or a place in the same 4 KiB.
+  proc with_bit(op: u8, next: u8) {
+    let at: u9 = cat(op[4], next);
+    let mask: u8 = 8'd1 << op[2:0];
+    pc = pc + 1;
+    match op[7:5] {
+      0 | 1 => {
+        if op[5] == 0 { call(0); }
+        pc = cat(pc[15:12], op[4], op[2:0], next);
+      }
+      2 => {
+        let v: u8 = written(at);
+        pc = pc + 1;
+        let by: u8 = code(pc - 1);
+        if (v & mask) != 0 {
+          put(at, v & ~mask);
+          branch(1, by);
+        }
+      }
+      3 | 4 => {
+        load(at);
+        pc = pc + 1;
+        branch(((value & mask) != 0) == op[6], code(pc - 1));
+      }
+      5 => { put(at, written(at) ^ mask); }
+      6 => { put(at, written(at) & ~mask); }
+      _ => { put(at, written(at) | mask); }
+    }
+  }
+
+  proc with_operand(op: u8, next: u8) {
+    let high: u4 = op[7:4];
+    let direct: u1 = op[2] == 0;
+    let at: u9 = direct == 1 ? cat(op[0], next) : pointed(op[1:0]);
+    if direct == 1 { pc = pc + 1; }
+    match high {
+      1 => { put(at, a); }
+      2 => {
+        pc = pc + 1;
+        put(at, code(pc - 1));
+      }
+      5 => {
+        let v: u8 = written(at) - 1;
+        pc = pc + 1;
+        let by: u8 = code(pc - 1);
+        put(at, v);
+        branch(v != 0, by);
+      }
+      6 => { put(at, written(at) + 1); }
+      7 => { put(at, written(at) - 1); }
+      _ => {
+        if op[2:0] == 1 { value = next; }
+        else { load(at); }
+        match high {
+          3 | 4 => {
+            let x: u8 = direct == 1 ? a : value;
+            let y: u8 = direct == 1 ? value : next;
+            pc = pc + (direct == 1 ? 1 : 2);
+            set_carry(x < y);
+            branch((x == y) == (high == 3), code(pc - 1));
+          }
+          8 => { add(value, 0); }
+          9 => { add(value, psw[7]); }
+          10 => { subtract(value, 0); }
+          11 => { subtract(value, psw[7]); }
+          12 => {
+            put(at, a);
+            a = value;
+          }
+          13 => { a = a | value; }
+          14 => { a = a & value; }
+          15 => { a = a ^ value; }
+          _ => { a = value; }
+        }
+      }
+    }
+  }
+
+  proc execute() {
+    let op: u8 = code(pc);
+    let next: u8 = code(pc + 1);
+    pc = pc + 1;
+    if op[3] == 1 {
+      with_bit(op, next);
+    } else if op[2:0] == 0 {
+      without_operand(op[7:4], next);
+    } else {
+      match op {
+        0x01 => {
+          pc = pc + 1;
+          branch(1, next);
+        }
+        0x11 => { pc = pc + 1 + cat(code(pc + 1), next); }
+        0x21 => {
+          pc = cat(next, code(pc + 1));
+          page = page_of(ext);
+        }
+        0x51 => { write_flash(); }
+        0x61 => {
+          pc = pc + 1;
+          load(cat(1'd1, next));
+          push(value);
+        }
+        0x71 => {
+          pc = pc + 1;
+          pull();
+          put(cat(1'd1, next), value);
+        }
+        0xC1 => { a = code(cat(trh, trl) + zext(a, 16)); }
+        _ => { with_operand(op, next); }
+      }
+    }
+  }
+
+  proc run_cycle() {
+    if pcon[1] == 1 {
+      look_at_pins();
+    } else if calling == 1 {
+      count_cycle();
+      left = left - 1;
+      if left == 1 {
+        choose_interrupt();
+      } else {
+        calling = 0;
+        serve_interrupt();
+      }
+    } else if pcon[0] == 1 {
+      choose_interrupt();
+      count_cycle();
+      serve_interrupt();
+    } else {
+      if left == 0 { left = cycles(code(pc)); }
+      left = left - 1;
+      if left == 0 {
+        choose_interrupt();
+        count_cycle();
+        execute();
+        serve_interrupt();
+      } else {
+        count_cycle();
+      }
+    }
+    fresh = 0;
+  }
+
+  tick {
+    if crystal == 1 && pcon[1] == 0 && isl[4] == 0 { count_base(); }
+    if cycle == 1 { run_cycle(); }
+  }
+}

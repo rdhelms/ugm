@@ -26,6 +26,7 @@ import { rasterDisk as atariStDisk } from '../checks/atari-st-raster.ts';
 import { testDisk as amigaDisk } from '../checks/amiga-test-disk.ts';
 import { testDisk as c64Disk } from '../checks/c1541-load.ts';
 import { crtFile, testCardFile } from '../checks/c64-test-card.ts';
+import { testCard as vmuCard, vmuGame } from '../checks/vmu-test-card.ts';
 import { pocketstationProgram, testCard as pocketstationCard } from '../checks/pocketstation-test-card.ts';
 import { testCardFile as neoGeoCard } from '../checks/neo-geo-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
@@ -104,6 +105,8 @@ describe('the machine for a file', () => {
       ['card.mcr', pocketstationCard(), 'pocketstation'],
       ['card.gme', new Uint8Array([...filled(3904, { 0: ascii('123-456-STD') }), ...pocketstationCard()]), 'pocketstation'],
       ['card.bin', pocketstationProgram(), 'pocketstation'],
+      ['card.bin', vmuCard(), 'vmu'],
+      ['GAME.VMS', vmuGame(), 'vmu'],
       ['game.crt', crtFile(5, 0, 1, [[0x8000, new Uint8Array(8192)]]), 'c64'],
       ['card.rom', intellivisionCartridge(), 'intellivision'],
       ['card.duck', megaDuckCartridge(), 'mega-duck'],
