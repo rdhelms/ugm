@@ -46,8 +46,9 @@ function program(): Uint8Array {
   a.label('bar').move('l', post(1), post(0)).db('f', 1, 'bar');
   a.db('f', 0, 'band');
 
+  // The second level 4 from here on is at a picture's end: the first may have waited since before the program began.
   a.clr('w', abs('begun')).moveToSr(imm(0x2300));
-  a.label('wait').tst('w', abs('begun')).b('eq', 'wait');
+  a.label('wait').cmpi('w', 2, abs('begun')).b('ne', 'wait');
   a.label('picture').moveToSr(imm(0x2700));
   a.clr('b', mfp(0x19)).clr('b', mfp(0x1b)).clr('b', mfp(0x07)).clr('b', mfp(0x0b));
 
