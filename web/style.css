@@ -606,7 +606,21 @@ input.text {
 .lens-cell.changed::after { content: ""; position: absolute; right: 2px; top: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--fg); box-shadow: 0 0 0 1px var(--surface); }
 #edit-count { font-size: 13px; margin-right: auto; font-variant-numeric: tabular-nums; }
 #mods:empty { display: none; }
-#rules-tools > .states { margin: 0; }
+#rules-tools > .states, #numbers-panel .stops, #patches { margin: 0; }
+.stops .state-meta { white-space: normal; }
+#causes { list-style: none; padding: 0; }
+#causes:empty { display: none; }
+#causes > li { padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-small); font-size: 13px; }
+/* Each change came from the one below it. */
+#causes > li + li { margin-top: 8px; }
+#causes > li > * { margin: 0; }
+#causes > li > * + * { margin-top: 10px; }
+#reasons { list-style: none; padding: 0; margin: 10px 0 0; }
+#reasons > li + li { margin-top: 14px; }
+#reasons > li > * { margin: 0; }
+#reasons > li > * + * { margin-top: 8px; }
+.cause-formula { display: block; font: 13px/1.6 var(--mono); background: var(--surface-2); border-radius: var(--radius-small); padding: 8px 12px; overflow-wrap: anywhere; }
+.cause-number { font-weight: 600; }
 #rules-text > summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 :is(#rules-tools, #rules-text) > * + *, #numbers-panel > .states + div { margin-top: 12px; }
 input.text.number { flex: 0 1 6.5em; width: 6.5em; }
@@ -614,12 +628,9 @@ input.text.name { flex: 0 1 8em; width: 8em; }
 input.text.invalid { border-color: var(--danger); }
 #rules { display: block; width: 100%; box-sizing: border-box; font: 12.5px/1.6 var(--mono); color: var(--fg); background: var(--surface-2); border: 1px solid var(--line-strong); border-radius: var(--radius-small); padding: 12px; tab-size: 2; resize: vertical; }
 :is(#found, #named) .state-tick { min-width: 3em; }
-:is(#found, #named) .state-actions { justify-content: flex-end; }
-@media (max-width: 720px) {
-  :is(#found, #named) li { grid-template-columns: auto 1fr; }
-  :is(#found, #named) .state-meta { grid-column: 2; grid-row: 1; }
-  :is(#found, #named) .state-actions { grid-column: 1 / -1; justify-content: flex-start; }
-}
+:is(#found, #named) li { grid-template-columns: auto 1fr; }
+:is(#found, #named) .state-meta { grid-column: 2; grid-row: 1; }
+:is(#found, #named) .state-actions { grid-column: 1 / -1; }
 .panel > #mods { margin-left: 20px; margin-right: 20px; }
 
 @media (prefers-reduced-motion: reduce) {

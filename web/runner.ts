@@ -3,13 +3,13 @@
 // machine makes to a storage (a `host save` memory, or a `host media` memory such as a disk it writes), for the page
 // to keep. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { applyMod, carryState, checkMod, fingerprint, parseTargetKey, placeValue, RULES_FILE, Search, setFound, setPlace, targetBytes, withRules, descriptionOf, eventsOf, recordingOf, type Description, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Contents, type Design, type Lenses, type Look, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
+import { applyMod, carryState, editTarget, checkMod, fingerprint, parseTargetKey, placeValue, RULES_FILE, Search, expressionOf, setFound, setPlace, targetBytes, withRules, descriptionOf, eventsOf, recordingOf, type Description, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Contents, type Design, type Lenses, type Look, type Found, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
 import { roots } from './roots.ts';
 import { parseRoot } from '../src/elaborate.ts';
-import type { FromRunner, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
+import type { ByteAt, FromRunner, SaveState, StateView, StopView, TierChoice, ToRunner, ValueAt } from './protocol.ts';
 import { ACTIVITY_LIMIT, FOUND_LISTED, tierName } from './protocol.ts';
 import { Analysis } from '../src/analysis.ts';
 import { viewsOf, type Labels } from './diagram.ts';
@@ -17,6 +17,11 @@ import { figureOf } from './drawing.ts';
 import { Together, type Plan } from '../src/together.ts';
 import { stateDigest } from '../src/state.ts';
 import { Rewind, runAhead } from '../src/rewind.ts';
+import { cellsOfFound, cellsOfPlace, lastChange, stopsOf, textOf, type Cell, type Change, type Piece, type Stop } from '../src/cause.ts';
+import { cellName } from '../src/past.ts';
+import { INPUT } from '../src/trace.ts';
+import { movesOf, reasonsOf, type Edge, type Why } from '../src/reason.ts';
+import { interpreter } from '../src/interpret.ts';
 import { turnTicksOf } from './together.ts';
 
 const scope = self as unknown as {
@@ -745,6 +750,7 @@ async function start(asked: Mod | null): Promise<void> {
   const keys = [...new Set((lenses?.lenses ?? []).map((l) => targetKey(l.target)))];
   const base = readContents(s, keys);
   baseContents = base;
+  prints.clear();
   let current = base;
   let mod = rulesError === null ? asked : null;
   let modError = rulesError;
@@ -755,7 +761,8 @@ async function start(asked: Mod | null): Promise<void> {
       const more = readContents(s, Object.keys(named).filter((k) => !base.has(k)));
       const all = applyMod(mod, new Map([...base, ...more]), lenses ?? { machine: mod.machine, root: '', content: {}, lenses: [] }).contents;
       current = new Map(keys.map((k) => [k, all.get(k)!]));
-      const written = [...current].filter(([k]) => k in named);
+      const edited = new Set(mod.edits.map((e) => editTarget(e, lenses ?? { machine: '', root: '', content: {}, lenses: [] })));
+      const written = [...all].filter(([k]) => edited.has(k));
       writeContents(s, new Map(written));
       // As with any state edit (see `write`), a mod that writes more than storages starts a new Session from the state
       // it made, so that the Session's log, and a recording of it, start from that state.
@@ -796,18 +803,19 @@ function write(contents: Record<string, Uint8Array>): void {
 }
 
 // The mod with the fingerprint of each medium that the person loaded and the machine itself never writes, such as a
-// cartridge, when it has rules; and why it may not be shared, if so.
+// cartridge, when it has rules, or changes bytes of the medium; and why it may not be shared, if so.
 function seal(id: number, mod: Mod): void {
   const g = given!;
   const contents: Contents = new Map(baseContents);
   const base = { ...mod.base };
-  if (mod.rules !== undefined) {
+  const targets = new Set(mod.edits.flatMap((e) => ('target' in e ? [e.target] : [])));
+  if (mod.rules !== undefined || targets.size > 0) {
     const plain = elaborate(g.sources, g.root);
     const { readOnly } = new Analysis(plain);
     for (const m of plain.host.media) {
       const key = `storage:${m.name}`;
       const bytes = mediaLoaded.get(m.name);
-      if (!readOnly[m.mem] || !bytes || key in base) continue;
+      if (!readOnly[m.mem] || !bytes || key in base || (mod.rules === undefined && !targets.has(key))) continue;
       if (!contents.has(key)) {
         const padded = new Uint8Array(targetBytes(plain, parseTargetKey(key)));
         padded.set(bytes);
@@ -839,6 +847,125 @@ function numbers(): void {
     list: search ? search.list(m, FOUND_LISTED) : [],
     places: (design!.places ?? []).map((p) => ({ name: p.name, width: p.width, value: placeValue(m, p) })),
   });
+}
+
+// ----- what changed a value ----------------------------------------------------------------------------------------
+
+const STOPS_MS = 4000; // about how long the worker looks for changes that stop one, for what decided it, or for changes that move that
+let asked: { cells: Cell[]; change: Change; session: Session; why: Why | null } | null = null; // the last cause told
+
+function byteAt(c: Cell, byte: number): ByteAt {
+  const d = design!;
+  const { path, width } = d.mems[c.slot];
+  // (A storage that the machine writes is no content of the game's own.)
+  const storage = new Analysis(d).readOnly[c.slot] ? [...d.host.media, ...d.host.save].find((x) => x.mem === c.slot) : undefined;
+  return { path, index: c.index, width, byte, content: storage ? { target: `storage:${storage.name}`, offset: c.index * Math.ceil(width / 8) + byte } : null };
+}
+
+const foundAt = (c: Cell): Found => {
+  const of = c.index < 0 ? design!.regs[c.slot] : design!.mems[c.slot];
+  return { path: of.path, index: c.index < 0 ? null : c.index, width: of.width, form: { kind: 'number', parts: 1, low: true }, value: 0 };
+};
+
+function cause(id: number, of: ValueAt, until: number | null): void {
+  const s = session!;
+  const d = design!;
+  const none = (why: string): void => send({ t: 'cause', id, cause: null, why });
+  asked = null;
+  if (rewindBudget === 0) return none('Going back is turned off, and what changed a number is found by going back.');
+  const place = 'name' in of ? d.places?.find((p) => p.name === of.name) : null;
+  if (place === undefined) return none('The rules no longer name that number.');
+  const cells = 'found' in of ? cellsOfFound(d, of.found) : cellsOfPlace(s.machine, place!);
+  const r = rewinder();
+  const change = lastChange(r, cells, tier ?? interpreter, until === null ? undefined : until - tickBase);
+  const rate = s.info.clock && Number(s.info.clock.num) / Number(s.info.clock.den);
+  const seconds = (ticks: number): string => (rate ? `the ${(ticks / rate).toFixed(1)} seconds` : `the ${ticks} ticks`);
+  if (!change) return none(`Nothing changed it in ${seconds((until === null ? s.tick : until - tickBase) - r.earliest)} that the machine can go back through.`);
+  asked = { cells, change, session: s, why: null };
+  const pieces = (p: Piece[]) => p.map((x) => ({
+    text: x.text,
+    cell: x.cell ? foundAt(x.cell) : null,
+    from: (x.from ?? []).map((c) => ({ ...byteAt(c, 0), value: Number(s.machine.memValue(c.slot, c.index) & 0xffn) })),
+  }));
+  // The bits of the whole value: of a named place as its rules put them together, and otherwise of its elements in a row.
+  const width = cells.map((c) => (c.index < 0 ? d.regs[c.slot].width : d.mems[c.slot].width));
+  const whole = (v: bigint[]): bigint => v.reduceRight((all, x, i) => (all << BigInt(width[i])) | x, 0n);
+  send({ t: 'cause', id, why: '', cause: {
+    tick: tickBase + change.tick,
+    ago: rate ? (s.tick - change.tick) / rate : null,
+    width: width.reduce((n, w) => n + w, 0),
+    was: whole(change.was),
+    now: whole(change.now),
+    form: 'found' in of ? of.found.form : null,
+    writes: change.writes.map((w) => ({ place: textOf([{ text: expressionOf(foundAt(w.cell)) }]), formula: pieces(w.formula) })),
+  } });
+}
+
+function stops(id: number): void {
+  if (!asked || asked.session !== session) return send({ t: 'stops', id, stops: [] });
+  const list = stopsOf(rewinder(), asked.cells, asked.change, tier ?? interpreter, 3, STOPS_MS);
+  send({ t: 'stops', id, stops: list.map(stopView) });
+}
+
+const stopView = (x: Stop): StopView => ({ byte: byteAt(x.cell, x.byte), was: x.was, now: x.now, value: Number(x.value), others: x.others });
+
+function why(id: number): void {
+  if (!asked || asked.session !== session) return send({ t: 'why', id, reasons: [] });
+  asked.why = reasonsOf(rewinder(), asked.cells, asked.change, tier ?? interpreter, STOPS_MS);
+  send({ t: 'why', id, reasons: asked.why.reasons.map((r) => ({ place: cellName(design!, r.cell), cell: r.cell.index === INPUT ? null : foundAt(r.cell), reason: r })) });
+}
+
+function moves(id: number, of: number, edge: Edge, to: bigint): void {
+  const r = asked && asked.session === session ? asked.why?.reasons[of] : undefined;
+  const list = r ? movesOf(rewinder(), asked!.cells, asked!.change, asked!.why!, r, edge, to, tier ?? interpreter, 3, STOPS_MS) : [];
+  send({ t: 'moves', id, of, stops: list.map(stopView) });
+}
+
+// The fingerprint of a storage's content as the person loaded it.
+const prints = new Map<string, string>();
+function printOf(target: string): string {
+  let print = prints.get(target);
+  if (print === undefined) {
+    const t = parseTargetKey(target);
+    const bytes = new Uint8Array(targetBytes(design!, t));
+    if ('storage' in t) bytes.set(mediaLoaded.get(t.storage) ?? []);
+    prints.set(target, print = fingerprint(baseContents.get(target) ?? bytes));
+  }
+  return print;
+}
+
+function patch(at: ByteAt, to: number | null): void {
+  const { target, offset } = at.content!;
+  const t = parseTargetKey(target);
+  const mem = 'storage' in t ? [...design!.host.media, ...design!.host.save].find((x) => x.name === t.storage)?.mem : undefined;
+  if (!('storage' in t) || mem === undefined) throw new Error(`the machine has no storage ${target}`);
+  const base = mediaLoaded.get(t.storage)?.[offset] ?? 0;
+  const value = to ?? base;
+  const per = Math.ceil(design!.mems[mem].width / 8);
+  const index = Math.floor(offset / per);
+  const shift = BigInt(8 * (offset % per));
+  edit((s) => {
+    const old = s.machine.memValue(mem, index);
+    s.machine.setMemValue(mem, index, old ^ ((((old >> shift) & 0xffn) ^ BigInt(value)) << shift));
+    return true;
+  });
+  // What the machine now has in the storage is no longer the game's alone (see changeRules).
+  keepMedia = false;
+  send({ t: 'patched', byte: at, base, print: printOf(target), value });
+}
+
+// Goes back to a tick, and pauses there, with the picture that the machine then showed last.
+function go(to: number): void {
+  pause();
+  const r = rewinder();
+  const at = Math.max(r.earliest, Math.min(to - tickBase, session!.tick));
+  const shown = frameTicks.filter((f) => f < at).at(-1);
+  const frames = r.seek(at, shown !== undefined && shown >= r.earliest ? shown : at, undefined, Math.max(1, session!.info.video.length));
+  frameTicks = frameTicks.filter((f) => f < at);
+  for (const f of frames) send({ t: 'frame', name: f.name, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba.slice() }, []);
+  wentBack = true;
+  checkSave();
+  status();
 }
 
 // Sends the other browsers the messages of the lockstep; when the browsers' states have diverged, the game stops.
@@ -958,6 +1085,24 @@ async function handle(m: ToRunner): Promise<void> {
         });
         return numbers();
       }
+      case 'cause':
+        try {
+          return cause(m.id, m.of, m.until);
+        } catch (err) {
+          return send({ t: 'cause', id: m.id, cause: null, why: (err as Error).message });
+        }
+      case 'stops':
+        return stops(m.id);
+      case 'why':
+        return why(m.id);
+      case 'moves':
+        return moves(m.id, m.of, m.edge, m.to);
+      case 'patch':
+        notTogether();
+        return patch(m.byte, m.value);
+      case 'go':
+        notTogether();
+        return go(m.tick);
       case 'read':
         return live();
       case 'write':

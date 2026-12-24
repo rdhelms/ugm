@@ -231,7 +231,7 @@ test('the page\'s tools name, hold and let go of a number by changing only their
   const lives: Found = { path: 'lives', index: null, width: 4, form: { kind: 'number', parts: 1, low: true }, value: 3 };
   const named = withPlace(withPlace(empty, 'score', score), 'lives', lives);
   assert.match(named, /\n  place score = cat\(machine\.ram\[0x4\], machine\.ram\[0x5\], machine\.ram\[0x6\]\); \/\/ a decimal digit in each element\n  place lives = machine\.lives;\n\n  tick \{\n/);
-  assert.deepEqual(namedIn(named), [{ name: 'score', parts: 3, kind: 'digits', held: false }, { name: 'lives', parts: 1, kind: 'number', held: false }]);
+  assert.deepEqual(namedIn(named), [{ name: 'score', at: 'cat(machine.ram[0x4], machine.ram[0x5], machine.ram[0x6])', parts: 3, kind: 'digits', held: false }, { name: 'lives', at: 'machine.lives', parts: 1, kind: 'number', held: false }]);
   const [n] = namedIn(named);
   assert.equal(bitsOf(n, 24, 407), 0x040007n);
   assert.equal(numberOf(n, 24, 0x040007n), 407);

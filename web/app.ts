@@ -455,6 +455,12 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       return numbers.found(m.count, m.list);
     case 'numbers':
       return numbers.now(m.list, m.places);
+    case 'cause':
+    case 'stops':
+    case 'why':
+    case 'moves':
+    case 'patched':
+      return numbers.causes.told(m);
     case 'checked':
       if (m.id !== checkId) return;
       // With "Apply as I type", sources that elaborate run at once, from where the running game is.
@@ -2270,6 +2276,9 @@ function onContents(base: Record<string, Uint8Array>, current: Record<string, Ui
     forgetLensHistory();
   }
   if (mod === null) applied = null;
+  // The bytes that the mod changes by themselves are no changes made through a lens.
+  for (const e of mod?.edits ?? []) if ('target' in e) lensState.edited.get(e.target)?.set(lensState.base.get(e.target)!.subarray(e.offset, e.offset + e.bytes.length / 2), e.offset);
+  numbers.causes.started(mod);
   numbers.running(mod?.rules ?? null, modError === null);
   const problems = el('mod-problems');
   problems.hidden = modError === null;
@@ -2426,7 +2435,8 @@ el('lens-panel').addEventListener('keydown', (e) => {
   travelLens(k === 'y' || e.shiftKey ? 1 : -1);
 });
 
-// The person's changes, as a mod: one lens edit for each number or symbol that differs from the base content. (Where
+// The person's changes, as a mod: one lens edit for each number or symbol that differs from the base content, and one
+// raw edit for each byte that they changed by itself. (Where
 // two lenses show the same bits, a change shows through both, and the mod holds both edits, which write the same.)
 function changes(): Mod | null {
   const st = lensState;
@@ -2448,7 +2458,9 @@ function changes(): Mod | null {
     if (found.length > 0) for (const k of [key, ...placedBy(spec, st.lenses)]) base[k] = fingerprint(st.base.get(k)!);
     edits.push(...found);
   }
-  return { format: MOD_FORMAT, machine: st.lenses.machine, base, edits, ...(numbers.rules === null ? {} : { rules: numbers.rules }) };
+  // A byte of the content that the person changed by itself (causes.ts) holds what they put there, whatever a lens shows.
+  edits.push(...numbers.causes.edits);
+  return { format: MOD_FORMAT, machine: st.lenses.machine, base: { ...base, ...numbers.causes.base }, edits, ...(numbers.rules === null ? {} : { rules: numbers.rules }) };
 }
 // How many changes a mod makes: its edits, and its rules as one.
 const sizeOf = (mod: Mod | null): number => (mod?.edits.length ?? 0) + (mod?.rules === undefined ? 0 : 1);
@@ -2527,6 +2539,7 @@ el('edits-discard').onclick = async () => {
   if (!st) return;
   st.edited = new Map([...st.base].map(([k, v]) => [k, v.slice()]));
   forgetLensHistory();
+  numbers.causes.discard();
   await numbers.change(null);
   renderLens();
   renderEditCount();
@@ -2556,14 +2569,26 @@ const seal = (mod: Mod): Promise<Sealed> => new Promise((done) => {
   post({ t: 'seal', id: sealed, mod });
 });
 
-// Rules that the person changes run in the machine at once, where it is; from then on it also starts with them.
+// Rules and single bytes that the person changes are changed in the machine at once, where it is; from then on it also
+// starts with them.
 const numbers = new Numbers(post, () => {
   const { rules: _, ...rest }: Mod = appliedTo(opened!.root) ?? { format: MOD_FORMAT, machine: opened!.lenses.machine, base: {}, edits: [] };
-  const mod: Mod = numbers.rules === null ? rest : { ...rest, rules: numbers.rules };
+  const mod: Mod = { ...rest, base: { ...rest.base, ...numbers.causes.base }, edits: [...rest.edits.filter((e) => 'lens' in e), ...numbers.causes.edits], ...(numbers.rules === null ? {} : { rules: numbers.rules }) };
   if (sizeOf(mod) > 0) startWith('your changes', mod);
   else applied = null;
   renderEditCount();
   renderRunning();
+}, (target, offset, value) => {
+  const mine = ownTarget(target);
+  if (!mine) return false;
+  const bytes = fromBase64(mine.base64);
+  if (offset >= bytes.length) return false;
+  bytes[offset] = value;
+  mine.base64 = toBase64(bytes);
+  saveWork();
+  for (const contents of [lensState?.base, lensState?.edited]) contents?.get(target)?.fill(value, offset, offset + 1);
+  renderLens();
+  return true;
 });
 
 function onRuled(error: string | null, at: Pos | null, text: string | null, design: string, tier: string): void {

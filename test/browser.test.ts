@@ -1638,6 +1638,124 @@ describe('finding a number and changing a game\'s rules in the browser', () => {
 describe('changing a console game in the browser', () => {
   beforeEach(start);
 
+  test('an NES game is asked what changes a number, and the bytes of its program that answer are changed in it, and kept as a mod', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=nes');
+    // The game adds 3 to a number after every picture.
+    const rom = nrom(picture().replace('nmi:\n', 'nmi:\n  PHA\n  CLC\n  LDA $40\n  ADC #3\n  STA $40\n  PLA\n'));
+    await page.setInputFiles('input[data-setup-given]', { name: 'adds.nes', mimeType: 'application/octet-stream', buffer: Buffer.from(rom) });
+    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
+    const again = async (act: () => Promise<unknown>): Promise<void> => {
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await act();
+      await ready(page);
+    };
+    await again(() => page.click('#setup-start'));
+    await openState(page);
+    await page.click('#numbers-panel > summary');
+    await page.click('#rules-text > summary');
+    await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place total = machine.ram[0x40];\n\n  tick {'));
+    await page.click('#rules-apply');
+    const named = page.locator('#named li[data-named="total"]');
+    await named.waitFor();
+    const total = async (): Promise<number> => {
+      await page.waitForTimeout(600); // (for the page to read the number again)
+      return Number(await named.locator('.state-tick').textContent());
+    };
+    const play = async (): Promise<void> => {
+      const from = await tickOf(page);
+      await page.click('#run');
+      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, from + 341 * 262 * 6);
+      await pause(page);
+    };
+    const formula = page.locator('#causes .cause-formula');
+    await play();
+    await named.locator('button:text("What changed it?")').click();
+    await formula.waitFor();
+    assert.equal(await formula.textContent(), 'total = total + 3');
+    const [, was, now] = /^total went from (\d+) to (\d+)/.exec((await page.textContent('#causes li p'))!)!.map(Number);
+    assert.equal(now, (was + 3) % 256);
+    // The formula's number is asked on: what it held came from the change before.
+    await formula.locator('button').click();
+    await page.waitForFunction(() => document.querySelectorAll('#causes .cause-formula').length === 2);
+    assert.match((await page.textContent('#causes > li:last-child p'))!, new RegExp(`^total went from ${(was + 253) % 256} to ${was}\\b`));
+    // The 3 is a byte of the cartridge, which is changed in the running game.
+    const offset = rom.findIndex((b, i) => b === 0x69 && rom[i + 1] === 3) + 1;
+    const number = page.locator('#causes > li').first().locator('.row', { hasText: `Byte 0x${offset.toString(16).toUpperCase()} of the cartridge holds 3.` });
+    await number.locator('input').fill('5');
+    await number.locator('button').click();
+    await page.waitForSelector(`#patches li[data-patch="${offset}"]`);
+    await play();
+    await named.locator('button:text("What changed it?")').click();
+    await page.waitForFunction(() => document.querySelector('#causes .cause-formula')?.textContent === 'total = total + 5');
+    await page.locator('#patches button').click();
+    await page.waitForSelector('#patches-part', { state: 'hidden' });
+    // A byte that stops it is found and used: the number stays as it is, and the rest of the game goes on.
+    await play();
+    await named.locator('button:text("What changed it?")').click();
+    await page.click('#find-stops');
+    await page.locator('#stops button').first().click();
+    await page.waitForSelector('#patches li');
+    const held = await total();
+    await play();
+    assert.equal(await total(), held);
+    // The game starts with it, and it is kept as a mod with the fingerprint of the cartridge.
+    await page.waitForSelector('#edit-count[data-count="2"]'); // the byte, and the rules that name the number
+    await again(() => page.click('#edits-run'));
+    assert.equal(await page.isHidden('#mod-problems'), true);
+    await page.waitForSelector('#patches li');
+    await play();
+    assert.equal(await total(), 0);
+    await page.fill('#mod-name', 'stays');
+    await page.click('#mod-save');
+    await page.waitForSelector('#mods li[data-mod="stays"]');
+    // Without it, the number changes again; applied, it does not.
+    await again(() => page.click('#mod-running .link'));
+    await page.waitForSelector('#patches-part', { state: 'hidden' });
+    await again(() => page.click('#mods li[data-mod="stays"] button:text("Apply")'));
+    await page.waitForSelector('#patches li');
+    await play();
+    assert.equal(await total(), 0);
+    await context.close();
+  });
+
+  test('an NES game is asked why a number changed just then, and is changed so that it comes at another number', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=nes');
+    // The game adds 1 to its coins after every picture, and at 40 coins gives a life and begins again.
+    const rom = nrom(picture().replace('nmi:\n', 'nmi:\n  PHA\n  INC $40\n  LDA $40\n  CMP #40\n  BCC few\n  LDA #0\n  STA $40\n  INC $41\nfew:\n  PLA\n'));
+    await page.setInputFiles('input[data-setup-given]', { name: 'coins.nes', mimeType: 'application/octet-stream', buffer: Buffer.from(rom) });
+    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#setup-start');
+    await ready(page);
+    await openState(page);
+    await page.click('#numbers-panel > summary');
+    await page.click('#rules-text > summary');
+    await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place coins = machine.ram[0x40];\n  place lives = machine.ram[0x41];\n\n  tick {'));
+    await page.click('#rules-apply');
+    const ask = async (): Promise<void> => {
+      const from = await tickOf(page);
+      await page.click('#run');
+      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, from + 341 * 262 * 45);
+      await pause(page);
+      await page.locator('#named li[data-named="lives"] button:text("What changed it?")').click();
+      await page.click('#find-why');
+      await page.waitForSelector('#reasons li');
+    };
+    await ask();
+    const coins = page.locator('#reasons li[data-reason="coins"]');
+    assert.equal(await coins.locator('.cause-formula').textContent(), 'coins >= 40');
+    await coins.locator('input').first().fill('20');
+    await coins.locator('button:text("Find how")').first().click();
+    await coins.locator('#moves button').first().click();
+    const offset = rom.findIndex((b, i) => b === 0xc9 && rom[i + 1] === 40) + 1;
+    await page.waitForSelector(`#patches li[data-patch="${offset}"]`);
+    await ask();
+    assert.equal(await coins.locator('.cause-formula').textContent(), 'coins >= 20');
+    await context.close();
+  });
+
   test('an NES game\'s CHR-ROM, placed by its header, is a sheet of tile pictures that a mod repaints', async () => {
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await openApp(context, '?machine=nes');
