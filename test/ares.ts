@@ -3,15 +3,15 @@
 // revision's hashes), never stored in this repository, and compiled with a driver of this project's
 // (test/<name>-ares-oracle.cpp) by the host's C and C++ compilers.
 
-import assert from 'node:assert/strict';
 import { execFile as execFileCallback, execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { sha256 } from '../src/index.ts';
 import { root } from './load.ts';
 import { holdsIn } from './part.ts';
+import { sourcesAt } from './repository.ts';
 
 const execFile = promisify(execFileCallback);
 
@@ -48,24 +48,8 @@ const has = (tool: string) => spawnSync(tool, ['--version']).status === 0;
 // Where a console's sources and build are, in .cache.
 export const aresFolder = (c: AresConsole): string => join(root, '.cache', 'ares', c.revision, c.name);
 
-// ares's sources at the revision, fetched into .cache once.
-function sources(c: AresConsole): string {
-  const src = join(aresFolder(c), 'src');
-  const at = () => spawnSync('git', ['rev-parse', 'HEAD'], { cwd: src, encoding: 'utf8' }).stdout.trim();
-  if (!existsSync(join(src, '.git')) || at() !== c.revision) {
-    rmSync(src, { recursive: true, force: true });
-    mkdirSync(src, { recursive: true });
-    const git = (...args: string[]) => execFileSync('git', args, { cwd: src, stdio: 'pipe' });
-    git('init', '-q');
-    git('remote', 'add', 'origin', 'https://github.com/ares-emulator/ares.git');
-    git('sparse-checkout', 'set', '--cone', 'ares/ares', 'libco', 'nall/nall', 'thirdparty/sljit', ...c.folders);
-    git('fetch', '-q', '--depth', '1', '--filter=blob:none', 'origin', c.revision);
-    git('checkout', '-q', 'FETCH_HEAD');
-  }
-  assert.equal(at(), c.revision, "ares's sources are at the revision this check was written for");
-  assert.equal(spawnSync('git', ['status', '--porcelain'], { cwd: src, encoding: 'utf8' }).stdout, '', "ares's sources are unchanged");
-  return src;
-}
+const sources = (c: AresConsole): string =>
+  sourcesAt('https://github.com/ares-emulator/ares.git', c.revision, ['ares/ares', 'libco', 'nall/nall', 'thirdparty/sljit', ...c.folders], join(aresFolder(c), 'src'));
 
 // ares's whole console with its driver, built into .cache once per revision and driver; null when the host lacks git
 // or a compiler.
