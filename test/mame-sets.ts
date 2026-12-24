@@ -225,7 +225,7 @@ export function setsOf(board: Board, texts: string[], others: string[] = []): Se
     }
     const uses = Object.entries(has).map(([storage, bytes]) => {
       const key = `${storage} ${bytes}`;
-      if (!dataAt.has(key)) { dataAt.set(key, data.length); data.push([storage, bytes]); }
+      if (!dataAt.has(key)) { dataAt.set(key, data.length); data.push([storage, [...bytes]]); }
       return dataAt.get(key)!;
     });
     sets.push({ name: game.name, title: game.title, year: game.year, maker: game.maker, parent: game.parent, root, wiring, data: uses, loads, fill });

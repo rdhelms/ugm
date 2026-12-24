@@ -60,8 +60,8 @@ const SILENT = z80('        org 0\n        di\nhere    jr here\n');
 
 const CPS_B = 0x800100;
 const reg = (at: number): number => 0x800100 + at; // of the CPS-A
-const custom = (all: Sets, set: string): number[] => [...all.data[setOf(all, set).data.find((i) => all.data[i][0] === 'custom')!][1]];
-const mapper = (all: Sets, set: string): Uint8Array => all.data[setOf(all, set).data.find((i) => all.data[i][0] === 'mapper')!][1];
+const custom = (all: Sets, set: string): number[] => all.data[setOf(all, set).data.find((i) => all.data[i][0] === 'custom')!][1];
+const mapper = (all: Sets, set: string): number[] => all.data[setOf(all, set).data.find((i) => all.data[i][0] === 'mapper')!][1];
 
 // The picture: tables of tiles, sprites, row scroll and palettes at random, and in each vertical blank random registers.
 function pictureRun(all: Sets, set: string, seed: number, frames: number): BoardRun {

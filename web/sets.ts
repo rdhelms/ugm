@@ -27,7 +27,7 @@ import { isLarge, startOf, type FileBytes } from './files.ts';
 
 export type Load = [rom: number, storage: string, at: number, from: number, count: number, group?: number, skip?: number, reverse?: number];
 export type GameSet = { name: string; title: string; year: string; maker: string; parent: string | null; root: string; wiring: number[]; data: number[]; fill: Record<string, number>; loads: Load[] };
-export type Sets = { machine: string; wiring: string; roms: [name: string, bytes: number, sha1: string][]; data: [storage: string, bytes: Uint8Array][]; sets: GameSet[] };
+export type Sets = { machine: string; wiring: string; roms: [name: string, bytes: number, sha1: string][]; data: [storage: string, bytes: number[]][]; sets: GameSet[] };
 
 export const CONTROLS = ['up', 'down', 'left', 'right', 'button 1', 'button 2', 'button 3', 'button 4', 'button 5', 'button 6', 'button 7', 'button 8', 'start', 'coin', 'service', 'tilt'];
 export const CONTROL = { none: 0x40 };
@@ -64,7 +64,7 @@ export function parseSets(data: unknown, file: string): Sets {
     return [text(r[0], `ROM ${i}: name`), whole(r[1], `ROM ${i}: bytes`), r[2] as string];
   });
   if (new Set(roms.map((r) => r[2])).size !== roms.length) fail('a ROM is listed twice');
-  const own = (d.data ?? []).map((x, i): Sets['data'][0] => [text(x[0], `data ${i}: storage`), Uint8Array.from(bytes(x[1], `data ${i}`))]);
+  const own = (d.data ?? []).map((x, i): Sets['data'][0] => [text(x[0], `data ${i}: storage`), bytes(x[1], `data ${i}`)]);
   const sets = d.sets.map((s): GameSet => {
     const name = text(s.name, 'a set: name');
     for (const k of Object.keys(s)) if (!['name', 'title', 'year', 'maker', 'parent', 'root', 'wiring', 'data', 'fill', 'loads'].includes(k)) fail(`${name}: unknown field "${k}"`);
@@ -175,7 +175,7 @@ export function nearestSet(all: Sets, files: File[]): { set: GameSet; lacks: str
 export function storagesOf(all: Sets, set: GameSet, rom: (index: number) => Uint8Array): Record<string, Uint8Array> {
   const size = new Map<string, number>();
   for (const [, storage, at, , count, group = 1, skip = 0] of set.loads) size.set(storage, Math.max(size.get(storage) ?? 0, at + Math.ceil(count / group) * (group + skip) - skip));
-  const out: Record<string, Uint8Array> = { [all.wiring]: Uint8Array.from(set.wiring), ...Object.fromEntries(set.data.map((i) => all.data[i])) };
+  const out: Record<string, Uint8Array> = { [all.wiring]: Uint8Array.from(set.wiring), ...Object.fromEntries(set.data.map((i) => [all.data[i][0], Uint8Array.from(all.data[i][1])])) };
   for (const [storage, n] of size) out[storage] = new Uint8Array(n).fill(set.fill[storage] ?? 0);
   for (const [index, storage, at, from, count, group = 1, skip = 0, reverse = 0] of set.loads) {
     const file = rom(index), to = out[storage];
