@@ -182,7 +182,21 @@
       </div>
     </details>
 
-    <!-- The person's changes, made through lenses, to single bytes and words, or as rules, as mods (src/mod.ts). -->
+    <!-- Painting on a part of the running game's picture (web/paint.ts, web/painter.ts). -->
+    <details id="paint-panel" class="panel">
+      <summary>Change the pictures</summary>
+      <p class="note">Draw a new hat for the hero, or another sign on a door. Choose a part of the picture that the game shows now, and paint on it. UGM finds where the game keeps each pixel, and shows at once how the game itself draws what you paint: wherever it uses the same picture, it changes too.</p>
+      <p class="row"><button id="paint-choose" class="button small primary" aria-pressed="false">Choose a part of the picture</button></p>
+      <p id="paint-said" class="note" aria-live="polite"></p>
+      <div id="paint-part" hidden>
+        <div id="paint-colours" class="lens-palette" role="radiogroup" aria-label="Colours that the game can show here"></div>
+        <p id="paint-any-field" class="row" hidden><label class="field">Any colour <input id="paint-any" type="color"></label></p>
+        <canvas id="paint-canvas" width="1" height="1" aria-label="The part of the picture, to paint on"></canvas>
+        <p class="row"><button id="paint-undo" class="button small" disabled>Undo</button> <button id="paint-keep" class="button small primary" disabled>Put it in the game</button></p>
+      </div>
+    </details>
+
+    <!-- The person's changes, made through lenses, in pictures, to single bytes and words, or as rules, as mods (src/mod.ts). -->
     <details id="mod-tools" class="panel">
       <summary>Mods</summary>
       <p class="row">
@@ -196,10 +210,10 @@
         <label class="button small">Import mod…<input id="mod-file" type="file" accept=".json"></label>
       </p>
       <p id="mod-problems" class="problems" hidden></p>
-      <!-- The bytes and the texts of the game that the person changed (causes.ts). -->
+      <!-- The bytes, the texts and the pictures of the game that the person changed (causes.ts). -->
       <div id="patches-part" hidden>
-        <p class="note">You changed these texts and bytes of the game. They are changed in the running game, and are part of your changes.</p>
-        <ol id="patches" class="states" aria-label="Changed texts and bytes"></ol>
+        <p class="note">You changed these texts, pictures and bytes of the game. They are changed in the running game, and are part of your changes.</p>
+        <ol id="patches" class="states" aria-label="Changed texts, pictures and bytes"></ol>
       </div>
       <p id="mod-running" class="note"></p>
       <ol id="mods" class="states"></ol>

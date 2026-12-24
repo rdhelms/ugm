@@ -43,6 +43,16 @@ function cells(width: number, size: number): Cells {
   return new Array<bigint>(size).fill(0n);
 }
 
+// What reads as some cells do, and tells `saw` of each element read.
+const seeing = (c: Cells, saw: (index: number) => void): Cells => new Proxy(c, {
+  get(_, key) {
+    if (key === 'length') return c.length;
+    const index = Number(key as string);
+    saw(index);
+    return c[index];
+  },
+});
+
 // Where a register, signal or local is kept: element `i` of the number array, or of the bigint array.
 type Home = { num: boolean; i: number };
 
@@ -80,6 +90,7 @@ class Builder {
   readonly regHome: Home[];
   readonly sigHome: Home[];
   readonly M: Cells[];
+  private readonly read: Cells[]; // as the machine reads them
   readonly T: Cells[];
   private readonly fnFrames: Frame[];
   private readonly procFrames: Frame[];
@@ -104,7 +115,7 @@ class Builder {
   private readonly markLists = new Map<string, Int32Array>();
   private readonly own: boolean[]; // the signals that a settle computes from their own comb assignments
 
-  constructor(d: I.Design) {
+  constructor(d: I.Design, saw?: Saw) {
     this.d = d;
     this.a = new Analysis(d);
     const r = homes(d.regs.map((x) => x.width));
@@ -139,6 +150,7 @@ class Builder {
     this.S = new Float64Array(s.n);
     this.SB = new Array<bigint>(s.b).fill(0n);
     this.M = d.mems.map((m) => cells(m.width, m.size));
+    this.read = saw ? this.M.map((c, slot) => seeing(c, (index) => saw(slot, index))) : this.M;
     this.T = d.tables.map((t) => {
       const c = cells(t.width, t.values.length);
       t.values.forEach((v, i) => { c[i] = (isNumber(t.width) ? Number(v) : v) as never; });
@@ -885,7 +897,7 @@ class Builder {
       const x = this.leaf(e.index);
       if (!x) return null;
       const { A, i } = x;
-      const c = (e.k === 'mem' ? this.M[e.slot] : this.T[e.table]) as Uint8Array | Uint16Array | Uint32Array;
+      const c = (e.k === 'mem' ? this.read[e.slot] : this.T[e.table]) as Uint8Array | Uint16Array | Uint32Array;
       const size = c.length;
       if (2 ** e.index.w <= size) return () => c[A[i]];
       return () => { const k = A[i]; return k < size ? c[k] : 0; };
@@ -1081,7 +1093,7 @@ class Builder {
       }
       case 'mem':
       case 'table': {
-        const c = (e.k === 'mem' ? this.M[e.slot] : this.T[e.table]) as Uint8Array | Uint16Array | Uint32Array;
+        const c = (e.k === 'mem' ? this.read[e.slot] : this.T[e.table]) as Uint8Array | Uint16Array | Uint32Array;
         const size = c.length;
         // An index past the end reads 0.
         if (e.index.k === 'const') {
@@ -1382,7 +1394,7 @@ class Builder {
       }
       case 'mem':
       case 'table': {
-        const c = (e.k === 'mem' ? this.M[e.slot] : this.T[e.table]) as bigint[];
+        const c = (e.k === 'mem' ? this.read[e.slot] : this.T[e.table]) as bigint[];
         const size = BigInt(c.length);
         const i = this.big(e.index);
         return () => { const k = i(); return k < size ? c[Number(k)] : 0n; };
@@ -1481,6 +1493,8 @@ function slotOf(list: { path: string }[], path: string, what: string): number {
 }
 
 // An executor that runs the closures of a Design.
+export type Saw = (slot: number, index: number) => void;
+
 export class ClosureMachine implements Executor {
   readonly design: I.Design;
   readonly settle: () => void;
@@ -1489,9 +1503,10 @@ export class ClosureMachine implements Executor {
   private stale = true; // a memory was written from outside: the fixed values need computing
   private dirty = true; // a register or signal was written from outside: every signal needs computing
 
-  constructor(design: I.Design) {
+  // `saw` is told of each element of a memory that the machine reads, as it reads it.
+  constructor(design: I.Design, saw?: Saw) {
     this.design = design;
-    const b = new Builder(design);
+    const b = new Builder(design, saw);
     this.b = b;
     const { signals, updates } = b.needed();
     const count = signals.length;
@@ -1645,3 +1660,4 @@ function sequence(fs: (() => unknown)[]): () => void {
 
 // The tier of closure trees.
 export const closures: Tier = (design) => new ClosureMachine(design);
+export const closuresSeen = (saw: Saw): Tier => (design) => new ClosureMachine(design, saw);

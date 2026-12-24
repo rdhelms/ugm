@@ -2067,6 +2067,91 @@ describe('changing a console game in the browser', () => {
     await context.close();
   });
 
+  test('a part of an NES game\'s picture is painted on, and what is painted is put in its cartridge and kept as a mod', async () => {
+    const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1200, height: 1100 } });
+    const page = await openApp(context, '?machine=nes');
+    const rom = nrom(picture());
+    await page.setInputFiles('input[data-setup-given]', { name: 'picture.nes', mimeType: 'application/octet-stream', buffer: Buffer.from(rom) });
+    await page.waitForSelector('#setup li[data-given="cartridge"][data-kept="true"]');
+    const again = async (act: () => Promise<unknown>): Promise<void> => {
+      await page.evaluate(() => delete document.body.dataset.ready);
+      await act();
+      await ready(page);
+    };
+    await again(() => page.click('#setup-start'));
+    const play = async (): Promise<void> => {
+      const from = await tickOf(page);
+      await page.click('#run');
+      await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, from + 341 * 262 * 6);
+      await pause(page);
+    };
+    const pixel = (id: string, x: number, y: number): Promise<string> => page.$eval(id, (c, [x, y]) =>
+      '#' + [...(c as HTMLCanvasElement).getContext('2d')!.getImageData(x, y, 1, 1).data].slice(0, 3).map((v) => v.toString(16).padStart(2, '0')).join(''), [x, y] as const);
+    // Drags from the middle of one pixel of a canvas to that of another.
+    const drag = async (id: string, from: [number, number], to: [number, number]): Promise<void> => {
+      const box = (await page.locator(id).boundingBox())!;
+      const [width, height] = await page.$eval(id, (c) => [(c as HTMLCanvasElement).width, (c as HTMLCanvasElement).height]);
+      const at = ([x, y]: [number, number]): [number, number] => [box.x + ((x + 0.5) * box.width) / width, box.y + ((y + 0.5) * box.height) / height];
+      await page.mouse.move(...at(from));
+      await page.mouse.down();
+      await page.mouse.move(...at(to), { steps: 3 });
+      await page.mouse.up();
+    };
+    await play();
+    await page.click('#paint-panel > summary');
+    await page.click('#paint-choose');
+    // The box is of 16 x 8 pixels, two of the tiles of the picture.
+    await drag('#screens canvas', [64, 160], [79, 167]);
+    await page.waitForSelector('#paint-part:not([hidden])');
+    assert.deepEqual(await page.$eval('#paint-canvas', (c) => [(c as HTMLCanvasElement).width, (c as HTMLCanvasElement).height]), [16, 8]);
+    const colours = await page.locator('#paint-colours button').evaluateAll((all) => all.map((b) => (b as HTMLElement).dataset.colour!));
+    assert.equal(colours.length, 4, colours.join(' ')); // the background's palette
+    const row = (id: string, x: number, y: number): Promise<string[]> => Promise.all([0, 1, 2, 3].map((k) => pixel(id, x + k, y)));
+    const before = await row('#screens canvas', 66, 163);
+    const chosen = colours.find((c) => !before.includes(c))!;
+    await page.click(`#paint-colours button[data-colour="${chosen}"]`);
+    const stroke = async (): Promise<void> => {
+      await drag('#paint-canvas', [2, 3], [5, 3]);
+      await page.waitForSelector('#paint-undo:not([disabled])');
+    };
+    await stroke();
+    // The game draws the tile in other places too, 32 pixels on among them, and shows it there as well.
+    for (const x of [66, 98]) assert.deepEqual(await row('#screens canvas', x, 163), Array(4).fill(chosen));
+    await page.click('#paint-undo');
+    await page.waitForSelector('#paint-undo[disabled]');
+    assert.deepEqual(await row('#screens canvas', 66, 163), before);
+    await stroke();
+    await page.click('#paint-keep');
+    await page.waitForFunction(() => document.getElementById('paint-said')!.textContent!.startsWith('Done'));
+    assert.match((await page.textContent('#paint-said'))!, /^Done: 4 pixels changed in the game’s own file/);
+    assert.match((await page.textContent('#patches li'))!, /^a picture4 pixels painted, from column 64 and row 160 on/);
+    await play();
+    assert.equal(await page.isHidden('#paint-part'), true); // the game has gone on from that picture
+    assert.deepEqual(await row('#screens canvas', 66, 163), Array(4).fill(chosen));
+    // Kept as a mod, it holds the tile's changed bytes alone, and the game starts with it.
+    await page.fill('#mod-name', 'painted');
+    await page.click('#mod-save');
+    const kept = page.locator('#mods li[data-mod="painted"]');
+    await kept.waitFor();
+    const [saved] = await Promise.all([page.waitForEvent('download'), kept.locator('button:text("Export")').click()]);
+    const mod = parseMod(JSON.parse(readFileSync((await saved.path())!, 'utf8')));
+    assert.deepEqual(Object.keys(mod.base), ['storage:cartridge']);
+    const bytes = mod.edits.flatMap((e) => ('target' in e ? Array.from({ length: e.bytes.length / 2 }, (_, k) => e.offset + k) : [0]));
+    assert.ok(bytes.length >= 1 && bytes.length <= 2 && bytes.every((b) => b >= 16 + rom[4] * 0x4000), bytes.join(' ')); // in its pictures
+    await again(() => page.click('#mod-running .link'));
+    await play();
+    assert.deepEqual(await row('#screens canvas', 66, 163), before);
+    await again(() => kept.locator('button:text("Apply")').click());
+    await play();
+    assert.deepEqual(await row('#screens canvas', 66, 163), Array(4).fill(chosen));
+    // Put back, the game has its own picture again.
+    await page.click('#edits-discard');
+    await page.waitForSelector('#patches-part', { state: 'hidden' });
+    await play();
+    assert.deepEqual(await row('#screens canvas', 66, 163), before);
+    await context.close();
+  });
+
   test('an NES game is asked why a number changed just then, and is changed so that it comes at another number', async () => {
     const context = await browser.newContext();
     const page = await openApp(context, '?machine=nes');

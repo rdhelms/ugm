@@ -59,22 +59,32 @@ export function differences(a: Mark, b: Mark, without: readonly Cell[]): number 
 
 export class Past {
   readonly machine: Executor;
-  tick: number;
+  tick = 0;
   readonly parts: Parts;
   private event = 0; // how many of the events it has made
+  private readonly rewind: Rewind;
   private readonly session: Session;
-  private readonly events: InputEvent[];
-  private readonly changing: boolean[]; // the memories that a mark holds: those that change and that the machine reads
+  private events: InputEvent[] = [];
+  private changing: boolean[] = []; // the memories that a mark holds: those that change and that the machine reads
 
   // From capture k of a Rewind on, to the end of the Session's log.
   constructor(rewind: Rewind, k: number, tier: Tier) {
     const d = rewind.session.design;
-    const { tick, logLength } = rewind.kept[k];
+    this.rewind = rewind;
     this.session = new Session(d, tier);
     this.machine = this.session.machine;
-    this.tick = tick;
-    this.events = rewind.session.log.slice(logLength);
     this.parts = new Parts(d);
+    this.moveTo(k);
+  }
+
+  // Goes to capture k of the Rewind. (A mark is one of the capture that the machine came from.)
+  moveTo(k: number): void {
+    const { rewind } = this;
+    const d = rewind.session.design;
+    const { tick, logLength } = rewind.kept[k];
+    this.tick = tick;
+    this.event = 0;
+    this.events = rewind.session.log.slice(logLength);
     this.parts.contents = rewind.session.contents(logLength);
     const written = writtenMemories(d);
     for (const e of this.events) if (e.kind === 'load') for (const x of [...d.host.media, ...d.host.save]) if (x.name === e.name) written.add(x.mem);
