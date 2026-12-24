@@ -2,6 +2,8 @@
 
 import { amiga500VAmiga, amiga500VAmigaDiffers } from './amiga500-vamiga.ts';
 import type { Check } from '../src/evidence.ts';
+import { vic20Wiring } from './vic20-wiring.ts';
+import { vic6560Chips } from './vic6560-chips.ts';
 import { MACHINE_TIERS } from './machine-tiers.ts';
 import { arm7tdmiSingleStep } from './arm7tdmi-singlesteptests.ts';
 import { wdc65816SingleStep } from './wdc65816-singlesteptests.ts';
@@ -221,6 +223,7 @@ export const CHECKS: Check[] = [
   playstationPs1Tests, playstationDriveAres, playstationSocketsAres,
   amiga500VAmiga, amiga500VAmigaDiffers,
   i8253Arduino,
+  vic20Wiring, vic6560Chips,
   ibmpcGlabiosPost,
   dosPcRombiosPost,
   dosPcFreedos,

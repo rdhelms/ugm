@@ -1,0 +1,52 @@
+{
+  "machine": "vic6560",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-chips",
+      "subject": "vic6560_bench",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 21 runs of checks/vic6560-chips.ts give, pixel for pixel over 232 x 272, the third frame that floooh/chips' 6561 gives for them, which is compared 3 cycles later in the line and with twice register 1's value: 22 columns and 23 rows, reversed, characters of 16 lines, a picture as large as the screen, none and one column and row, rows that go on past the frame, the colours, the places of the codes and the forms and the first column changed inside the picture, and random registers. Not compared: registers 3 and 4 as read, columns that do not end in the line, numbers of rows and columns or the characters' height changed inside the rows, the 6560, and the sound.",
+      "evidence": "corpus",
+      "source": {
+        "name": "floooh/chips' MOS 6561 (chips/m6561.h), driven by test/vic6560-chips-oracle.c",
+        "url": "https://github.com/floooh/chips/blob/7ef8776f637a6424ac615da64de6b968b06de791/chips/m6561.h",
+        "revision": "7ef8776f637a6424ac615da64de6b968b06de791",
+        "licence": "Zlib; the corpus and the SHA-256 of floooh/chips' results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "floooh/chips' m6561.h at revision 7ef8776f637a6424ac615da64de6b968b06de791",
+          "url": "https://github.com/floooh/chips/blob/7ef8776f637a6424ac615da64de6b968b06de791/chips/m6561.h"
+        }
+      },
+      "check": "vic6560-chips",
+      "expect": {
+        "unit": "run",
+        "total": 21,
+        "passing": 21
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "vic6560",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), vic6560 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that vic6560 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs vic6560).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "vic6560-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

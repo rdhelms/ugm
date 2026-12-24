@@ -1,0 +1,52 @@
+{
+  "machine": "vic20",
+  "original": false,
+  "claims": [
+    {
+      "id": "wired-as-its-guide-says",
+      "subject": "vic20",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 18 cases of checks/vic20-wiring.ts give what the VIC-20 Programmer's Reference Guide and the check's own text say: the memory map with each place of the expansion port filled and empty, cartridges at several addresses, reads of nothing, the memory that the VIC reads, the frames of the PAL and the NTSC computer, each of the 64 keys read by columns and by rows, the joystick, the serial bus's lines, the interrupts, the reset button and UGM's program port; and UGM's own start-up ROM: programs at each address that BASIC has and machine code, cartridges by their signature, the screen, each key's character, a line typed, the clock on both computers, and other routines of the KERNAL's table.",
+      "evidence": "corpus",
+      "source": {
+        "name": "What the VIC-20 Programmer's Reference Guide says, stated in the check",
+        "url": "checks/vic20-wiring.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "the VIC-20 Programmer's Reference Guide (Commodore); for what it leaves open, MAME's vic20.cpp at revision mame0270",
+          "url": "https://archive.org/details/VIC-20_Programmers_Reference_Guide_1983_Commodore_fourth_printing"
+        }
+      },
+      "check": "vic20-wiring",
+      "expect": {
+        "unit": "case",
+        "total": 18,
+        "passing": 18
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "vic20",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), vic20 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that vic20 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs vic20).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "vic20-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -717,7 +717,7 @@ const GLYPHS = [
   '00001e11111e101000000f11110f010100000b0c0808080000000f100e011e0004040e04040402000000111111110f00000011110a0a04000000111115150a00',
   '0000110a040a110000001111110f010e00001f0204081f000304040804040300040404040404040018040402040418000000081502000000150a150a150a1500',
 ].join('');
-const glyph = (c: number, line: number): number => parseInt(GLYPHS.substr((c - 32) * 16 + line * 2, 2), 16);
+export const glyph = (c: number, line: number): number => parseInt(GLYPHS.substr((c - 32) * 16 + line * 2, 2), 16);
 const capital = (c: number): number => (c & 0x3f) < 0x20 ? (c & 0x3f) | 0x40 : c & 0x3f;
 
 // The II Plus's character ROM: the 64 signs four times over; bit 6 is the leftmost dot, 1 lit, with a blank one on each side.

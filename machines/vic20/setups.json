@@ -1,0 +1,376 @@
+{
+  "machine": "vic20",
+  "upstream": {
+    "snakes": {
+      "url": "https://raw.githubusercontent.com/tomzox/vic20_games/b8ccf922b7879f5fac3b41f581bdc1accba3f0e5/prg/snakes.prg",
+      "bytes": 4632,
+      "sha256": "f6065fa9bc92c428f8c16b8ae459f1028eb05c94eb1889b4af48cea350cde004"
+    },
+    "snakes_licence": {
+      "url": "https://raw.githubusercontent.com/tomzox/vic20_games/b8ccf922b7879f5fac3b41f581bdc1accba3f0e5/LICENSE",
+      "bytes": 1351,
+      "sha256": "33ea98d7c5b20ef6c590374f235ff5a7a21f96dc3663c7d22e1d0678eab5b2c3"
+    }
+  },
+  "served": {
+    "snakes": {
+      "name": "Snakes",
+      "about": "A free game by T. Zoerner, who wrote it for the VIC-20 between 1982 and 1984, aged 15: pick up the letters in their order, and keep away from the snakes' heads",
+      "file": {
+        "path": "snakes.prg",
+        "from": "snakes",
+        "steps": [],
+        "bytes": 4632,
+        "sha256": "f6065fa9bc92c428f8c16b8ae459f1028eb05c94eb1889b4af48cea350cde004"
+      },
+      "parts": [
+        {
+          "name": "Snakes",
+          "licence": "BSD-2-Clause",
+          "notice": "Snakes, copyright 1982-1984, 2019 by T. Zoerner. It is free software under the BSD 2-Clause License, and it comes with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "snakes_licence",
+              "steps": [],
+              "bytes": 1351,
+              "sha256": "33ea98d7c5b20ef6c590374f235ff5a7a21f96dc3663c7d22e1d0678eab5b2c3"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "made": {
+    "kernal": {
+      "name": "UGM's start-up ROM",
+      "about": "UGM's own ROM that starts cartridges and programs and gives them the routines of the KERNAL, without BASIC, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vic20-roms.ts",
+      "export": "vic20Kernal"
+    },
+    "characters": {
+      "name": "UGM's characters",
+      "about": "A character ROM with letters whose dots are those of the Bedstead font (CC0) and graphic signs drawn by UGM, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vic20-roms.ts",
+      "export": "vic20Characters"
+    }
+  },
+  "setups": [
+    {
+      "name": "A program",
+      "about": "The computer starts the program file (.prg) that you give, with a start-up ROM of UGM's own. It has no BASIC: a program that needs it says so. F1 to F4 are the function keys, Esc is RUN/STOP.",
+      "roots": [
+        "vic20"
+      ],
+      "parameters": {
+        "MEMORY": {
+          "label": "Memory added",
+          "choices": [
+            [
+              "all 35 KB",
+              31
+            ],
+            [
+              "none: 5 KB, as sold",
+              0
+            ],
+            [
+              "3 KB",
+              1
+            ],
+            [
+              "8 KB",
+              2
+            ],
+            [
+              "16 KB",
+              6
+            ],
+            [
+              "24 KB",
+              14
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "PAL (Europe), 50 pictures a second",
+              1
+            ],
+            [
+              "NTSC (America), 60 pictures a second",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "kernal": {
+          "made": "kernal"
+        },
+        "chargen": {
+          "made": "characters"
+        },
+        "program": {
+          "given": "the program's .prg file",
+          "known_by": [
+            {
+              "named": [
+                "*.prg"
+              ],
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "0110",
+                    "0112",
+                    "0104"
+                  ]
+                },
+                {
+                  "offset": 3,
+                  "hex": [
+                    "10",
+                    "12",
+                    "04"
+                  ]
+                }
+              ]
+            },
+            {
+              "named": [
+                "*.prg"
+              ],
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "0010",
+                    "0012",
+                    "0004"
+                  ]
+                },
+                {
+                  "offset": 2,
+                  "hex": [
+                    "00"
+                  ]
+                },
+                {
+                  "offset": 4,
+                  "hex": [
+                    "10",
+                    "12",
+                    "04"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A cartridge",
+      "about": "The computer with the cartridge that you give, started by a start-up ROM of UGM's own. A cartridge that comes as two files starts with both. F1 to F4 are the function keys.",
+      "roots": [
+        "vic20"
+      ],
+      "parameters": {
+        "MEMORY": {
+          "label": "Memory added",
+          "choices": [
+            [
+              "none: 5 KB, as sold",
+              0
+            ],
+            [
+              "3 KB",
+              1
+            ],
+            [
+              "8 KB",
+              2
+            ],
+            [
+              "16 KB",
+              6
+            ],
+            [
+              "24 KB",
+              14
+            ],
+            [
+              "all 35 KB",
+              31
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "PAL (Europe), 50 pictures a second",
+              1
+            ],
+            [
+              "NTSC (America), 60 pictures a second",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "kernal": {
+          "made": "kernal"
+        },
+        "chargen": {
+          "made": "characters"
+        },
+        "cartridge": {
+          "given": "the cartridge's file",
+          "known_by": [
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "00a0"
+                  ]
+                },
+                {
+                  "offset": 6,
+                  "hex": [
+                    "4130c3c2cd"
+                  ]
+                }
+              ]
+            },
+            {
+              "at": {
+                "offset": 4,
+                "hex": [
+                  "4130c3c2cd"
+                ]
+              },
+              "bytes": [
+                2048,
+                4096,
+                8192
+              ]
+            }
+          ]
+        },
+        "cartridge_2": {
+          "given": "the cartridge's second file, if it has one",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "BASIC",
+      "about": "The computer at BASIC's READY, with copies of your own computer's ROMs, which belong to Commodore's successors, and with a cartridge if you give one.",
+      "roots": [
+        "vic20"
+      ],
+      "parameters": {
+        "MEMORY": {
+          "label": "Memory added",
+          "choices": [
+            [
+              "none: 5 KB, as sold",
+              0
+            ],
+            [
+              "3 KB",
+              1
+            ],
+            [
+              "8 KB",
+              2
+            ],
+            [
+              "16 KB",
+              6
+            ],
+            [
+              "24 KB",
+              14
+            ],
+            [
+              "all 35 KB",
+              31
+            ]
+          ]
+        },
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "PAL (Europe), 50 pictures a second",
+              1
+            ],
+            [
+              "NTSC (America), 60 pictures a second",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "kernal": {
+          "given": "the KERNAL's ROM of 8 KB",
+          "same_for_every_game": true
+        },
+        "basic": {
+          "given": "BASIC's ROM of 8 KB",
+          "same_for_every_game": true
+        },
+        "chargen": {
+          "given": "the character ROM of 4 KB",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "a cartridge's file",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "Snakes",
+      "about": "A free game of 1984. Move with the arrow keys, or with W, Z, A and S; hold the joystick's button, or Shift, to cross a field that a snake has eaten empty. First reach the black circle, then pick up the letters in the order that the bottom line shows. F1 gives up.",
+      "roots": [
+        "vic20(MEMORY = 31)"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Television",
+          "choices": [
+            [
+              "PAL (Europe), 50 pictures a second",
+              1
+            ],
+            [
+              "NTSC (America), 60 pictures a second",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "kernal": {
+          "made": "kernal"
+        },
+        "chargen": {
+          "made": "characters"
+        },
+        "program": {
+          "served": "snakes"
+        }
+      }
+    }
+  ]
+}
