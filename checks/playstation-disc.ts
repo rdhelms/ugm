@@ -3,8 +3,7 @@
 // module makes what comes before the program: the volume's descriptors, its path tables and its directory; the program
 // (a PS-X EXE file) follows at PROGRAM_AT, and its length goes to LENGTH_AT.
 
-import type { Medium } from '../src/content.ts';
-import { sha256In } from '../src/content.ts';
+import { sha256In, type Medium } from '../src/content.ts';
 
 const SECTOR = 2048;
 const [DESCRIPTOR, END, PATHS_LITTLE, PATHS_BIG, DIRECTORY, PROGRAM] = [16, 17, 18, 20, 22, 24]; // sectors
@@ -40,7 +39,7 @@ export function programDisc(): Uint8Array {
   out[d + 6] = 1;
   text(d + 8, 'PLAYSTATION', 32);
   text(d + 40, 'UGM', 32);
-  both(d + 80, 4, 2048); // the volume's sectors: the 4 MiB that machines/playstation's disc holds
+  both(d + 80, 4, 2048); // the volume's sectors: 4 MiB, more than a program that fits the console's RAM
   both(d + 120, 2, 1);
   both(d + 124, 2, 1);
   both(d + 128, 2, SECTOR);

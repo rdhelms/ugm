@@ -2,6 +2,8 @@
 // files, so that a description and its other files can be saved in one download; and the reading of such an archive
 // that a person opens, stored or deflated.
 
+import { isLarge, readBytes, type FileBytes } from './files.ts';
+
 const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
   let c = n;
   for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -87,40 +89,51 @@ export function download(name: string, data: Uint8Array | string, type: string):
 
 // The files of a zip archive, and its comment. Entries that are stored or deflated are read; any other is an error.
 // Directory entries are left out.
-export async function unzip(data: Uint8Array): Promise<{ files: { name: string; bytes: Uint8Array }[]; comment: string }> {
+type Archive<T> = { files: { name: string; bytes: T }[]; comment: string };
+export const unzip = (data: Uint8Array): Promise<Archive<Uint8Array>> =>
+  entries(data.length, async (at, count) => data.subarray(at, at + count), async (at, count, stored) => (stored ? data.slice(at, at + count) : new Uint8Array(await inflated(new Blob([data.subarray(at, at + count) as BlobPart])).arrayBuffer())));
+
+// As unzip, of an archive that may be large or hold a large file (files.ts), neither of which is read into memory whole.
+export const unzipFile = (data: FileBytes, said: (part: number) => void = () => {}): Promise<Archive<FileBytes>> => {
+  const blob = isLarge(data) ? data.blob : new Blob([data as BlobPart]);
+  return entries(blob.size, async (at, count) => new Uint8Array(await blob.slice(at, at + count).arrayBuffer()), async (at, count, stored) => {
+    const raw = blob.slice(at, at + count);
+    return readBytes(stored ? raw : await inflated(raw).blob(), said);
+  });
+};
+
+const inflated = (raw: Blob): Response => new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw')));
+
+async function entries<T extends { length: number }>(length: number, read: (at: number, count: number) => Promise<Uint8Array>, take: (at: number, count: number, stored: boolean) => Promise<T>): Promise<Archive<T>> {
   const fail = (why: string): never => { throw new Error(`not a zip archive this page can read: ${why}`); };
-  const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  let end = -1;
-  for (let i = data.length - 22; i >= Math.max(0, data.length - 22 - 0xffff); i--) {
-    if (v.getUint32(i, true) === 0x06054b50) {
-      end = i;
-      break;
-    }
-  }
+  const view = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const tail = await read(Math.max(0, length - 22 - 0xffff), 22 + 0xffff);
+  const t = view(tail);
+  let end = tail.length - 22;
+  while (end >= 0 && t.getUint32(end, true) !== 0x06054b50) end--;
   if (end < 0) fail('it has no end of central directory');
   const dec = new TextDecoder();
-  const count = v.getUint16(end + 10, true);
-  let at = v.getUint32(end + 16, true);
-  const comment = dec.decode(data.subarray(end + 22, end + 22 + v.getUint16(end + 20, true)));
-  const files: { name: string; bytes: Uint8Array }[] = [];
-  for (let k = 0; k < count; k++) {
-    if (at + 46 > data.length || v.getUint32(at, true) !== 0x02014b50) fail('its central directory is damaged');
+  const comment = dec.decode(tail.subarray(end + 22, end + 22 + t.getUint16(end + 20, true)));
+  const directory = await read(t.getUint32(end + 16, true), t.getUint32(end + 12, true));
+  const v = view(directory);
+  const files: { name: string; bytes: T }[] = [];
+  let at = 0;
+  for (let left = t.getUint16(end + 10, true); left > 0; left--) {
+    if (at + 46 > directory.length || v.getUint32(at, true) !== 0x02014b50) fail('its central directory is damaged');
     const method = v.getUint16(at + 10, true);
     const packed = v.getUint32(at + 20, true);
     const size = v.getUint32(at + 24, true);
     const nameLength = v.getUint16(at + 28, true);
     const local = v.getUint32(at + 42, true);
-    const name = dec.decode(data.subarray(at + 46, at + 46 + nameLength));
+    const name = dec.decode(directory.subarray(at + 46, at + 46 + nameLength));
     at += 46 + nameLength + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
     if (name.endsWith('/')) continue;
-    if (local + 30 > data.length || v.getUint32(local, true) !== 0x04034b50) fail(`the entry ${name} is damaged`);
-    const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
-    const raw = data.subarray(start, start + packed);
-    if (raw.length !== packed) fail(`the entry ${name} is cut short`);
-    let bytes: Uint8Array;
-    if (method === 0) bytes = raw.slice();
-    else if (method === 8) bytes = new Uint8Array(await new Response(new Blob([raw as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
-    else return fail(`the entry ${name} is packed in a way this page does not read (method ${method})`);
+    const head = await read(local, 30);
+    if (head.length < 30 || view(head).getUint32(0, true) !== 0x04034b50) fail(`the entry ${name} is damaged`);
+    const start = local + 30 + view(head).getUint16(26, true) + view(head).getUint16(28, true);
+    if (start + packed > length) fail(`the entry ${name} is cut short`);
+    if (method !== 0 && method !== 8) fail(`the entry ${name} is packed in a way this page does not read (method ${method})`);
+    const bytes = await take(start, packed, method === 0);
     if (bytes.length !== size) fail(`the entry ${name} does not have its stated size`);
     files.push({ name, bytes });
   }
