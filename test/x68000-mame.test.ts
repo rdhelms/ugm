@@ -53,9 +53,9 @@ end)
   }
 }
 
-partsOnlyTest('MAME\'s X68000 driver gives, for each run of checks/x68000-mame.ts, the hashes that the check records', (t) => {
+partsOnlyTest('MAME\'s X68000 driver gives, for each run of checks/x68000-mame.ts, the hashes that the check records', async (t) => {
   assert.equal(MAME_REVISION, BUILT_REVISION);
-  const exe = boardMame();
+  const exe = await boardMame();
   if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');
   assert.deepEqual(RUNS.map((run) => mame(exe, run)), MAME_SEEN);
 });

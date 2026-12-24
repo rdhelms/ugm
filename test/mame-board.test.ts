@@ -20,16 +20,16 @@ test('the MAME that the board checks are compared with holds every board\'s driv
 });
 
 for (const board of [CPS1, GALAXIAN, TOAPLAN1, TAITO_F2]) {
-  test(`MAME gives, for each run of the check ${board.id}, the hashes that it records`, (t) => {
-    const exe = boardMame();
+  test(`MAME gives, for each run of the check ${board.id}, the hashes that it records`, async (t) => {
+    const exe = await boardMame();
     if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');
     const all = setsFor(board);
     assert.deepEqual(board.runs(all).map((run) => hashesOf(mameGives(exe, board, all, run))), board.seen);
   });
 }
 
-test(`MAME's sounds are, for each run of the check ${GALAXIAN_SOUND.id}, as loud and as bright as it records`, (t) => {
-  const exe = boardMame();
+test(`MAME's sounds are, for each run of the check ${GALAXIAN_SOUND.id}, as loud and as bright as it records`, async (t) => {
+  const exe = await boardMame();
   if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');
   const all = setsFor(GALAXIAN_SOUND);
   assert.deepEqual(GALAXIAN_SOUND.runs(all).map((run) => heard(mameGives(exe, GALAXIAN_SOUND, all, run).sound!, 32767)), HEARD);
