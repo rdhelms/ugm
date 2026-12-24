@@ -14,16 +14,20 @@
 //
 // An instruction runs in phases: its opcode from the queue; the clocks of WAITS; its ModR/M byte and displacement; the
 // operand in memory; the immediate values; and then EXEC, whose steps `step` counts. Phases that need no clock follow
-// each other in one tick. A byte leaves the queue only when it holds two or more.
+// each other in one tick. A byte leaves the queue as soon as it is there.
 //
 // SPHINX is 1 for the processor in the WonderSwan Color's chip, 0 for that in the WonderSwan's: an unsigned
 // multiplication sets the zero flag on the first and clears it on the second.
 //
-// Derived from ares's V30MZ (ISC; see about.json derivedFrom): the clocks, the queue, and what undefined opcodes and
-// forms do. From the text of WSCpuTest's README, which says what its author's consoles did: the flags of divisions, of
-// AAM and of unsigned multiplications, the signed division of the least number by 0, and far jumps and calls whose
-// operand is a register. Not described: the non-maskable interrupt, the bus lock, the zero flag after a division that
-// is interrupt 0 (it is cleared here), and opcode F1 (it does nothing here).
+// The clocks are those that WSTimingTest measures on its author's WonderSwan Color, which are also those of the WSdev
+// Wiki's table of instructions (https://ws.nesdev.org/wiki/NEC_V30MZ_instruction_set): the table's for each instruction,
+// and beside them those of a jump to an odd address (`jump`), of calculating an address (`take_modrm`), of the third
+// instruction after a jump (`advance`), of a repeated instruction (`REPEATS`), of an interrupt and of the end of a halt.
+//
+// Derived from ares's V30MZ (ISC; see about.json derivedFrom): the queue's size and how it fills, and what undefined
+// opcodes and forms do. From the text of WSCpuTest's README: the flags of divisions, of AAM and of unsigned
+// multiplications, the signed division of the least number by 0, and far jumps and calls whose operand is a register.
+// Not described: the non-maskable interrupt, the bus lock, and opcode F1 (it does nothing here).
 
 component v30mz(SPHINX: u1 = 0) {
   in din: u16;
@@ -61,15 +65,23 @@ component v30mz(SPHINX: u1 = 0) {
     0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  0,  // 5x
     1,  1,  12, 1,  1,  1,  1,  1,  0,  3,  0,  3,  3,  3,  3,  3,  // 6x
     1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  // 7x
-    1,  1,  1,  1,  1,  1,  3,  3,  0,  0,  0,  0,  1,  1,  2,  1,  // 8x
+    1,  1,  1,  1,  1,  1,  3,  3,  0,  0,  0,  0,  1,  1,  2,  0,  // 8x
     1,  3,  3,  3,  3,  3,  3,  3,  1,  1,  6,  10, 1,  2,  4,  2,  // 9x
     0,  0,  0,  0,  3,  3,  4,  4,  1,  1,  2,  2,  2,  2,  3,  3,  // Ax
     1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  1,  // Bx
     3,  3,  4,  4,  4,  4,  0,  0,  7,  2,  6,  5,  9,  10, 6,  6,  // Cx
     1,  1,  3,  3,  16, 6,  8,  4,  1,  1,  1,  1,  1,  1,  1,  1,  // Dx
-    2,  2,  1,  1,  5,  5,  6,  6,  2,  3,  6,  3,  4,  4,  5,  5,  // Ex
-    0,  1,  4,  4,  9,  4,  0,  0,  4,  4,  4,  4,  4,  4,  0,  0,  // Fx
+    2,  2,  1,  1,  5,  5,  6,  6,  3,  3,  6,  3,  3,  3,  4,  4,  // Ex
+    0,  1,  0,  0,  9,  4,  0,  0,  4,  4,  4,  4,  4,  4,  0,  0,  // Fx
   ];
+
+  // The further clocks of each element of a string instruction that a prefix repeats, for opcode Ax (INS and OUTS, 6x,
+  // have the clock of opcodes A0-A3); and those of its start.
+  const REPEATS: u3[16] = [1, 1, 1, 1, 2, 2, 4, 4, 0, 0, 3, 3, 3, 3, 5, 5];
+  const REPEAT_START: u6 = 5;
+
+  // The clocks between an interrupt instruction, which has its own, and the reading of the interrupt's vector.
+  const VECTOR: u6 = 26;
 
   // What follows the opcode: a ModR/M byte (M), whose operand is read (L), and immediate values of a byte (B) or a word (W).
   const NONE: u6 = 0;
@@ -143,6 +155,8 @@ component v30mz(SPHINX: u1 = 0) {
   reg count: u5;
   reg fetch_at: u16;     // the offset in CS of the next code to fetch
   reg fetched: u2;       // clocks that the fetch in progress has had
+  reg begun: u2;         // the instructions begun since the last jump, up to 3
+  reg elapsed: u2;       // the clocks since the first of them began, up to 3; 3 too once the processor accesses data
 
   // The access in progress.
   const NO_ACCESS: u3 = 0;
@@ -168,6 +182,7 @@ component v30mz(SPHINX: u1 = 0) {
   reg halted: u1;
   reg quiet: u1;         // no interrupt after this instruction
   reg again: u1;         // the prefixes stay: this was a prefix, or a repeated instruction goes on
+  reg going: u1;         // a repeated instruction goes on
   reg trap: u1;          // TF, as the instruction began
   reg enabled: u1;       // IF, as it began
   reg op: u8;
@@ -188,6 +203,14 @@ component v30mz(SPHINX: u1 = 0) {
   reg nested: u5;
   reg vector: u8;
   reg after: u4;         // the phase that follows an interrupt's sequence
+  reg was_bx: u16;       // BX, BP, SI and DI as the instruction before this one began
+  reg was_bp: u16;
+  reg was_si: u16;
+  reg was_di: u16;
+  reg old_bx: u16;       // and as this one began
+  reg old_bp: u16;
+  reg old_si: u16;
+  reg old_di: u16;
 
   fn reads_program() -> u1 { return access == NO_ACCESS && held == 0 && was_held == 0 && started == 1; }
 
@@ -236,17 +259,21 @@ component v30mz(SPHINX: u1 = 0) {
     ip = ip + zext(n, 16);
   }
 
-  // Goes on at offset `to` in CS, with an empty queue.
-  proc jump(to: u16) {
+  // Goes on at offset `to` in CS with an empty queue, which fills for `clocks` clocks before the next instruction, and a
+  // clock more for an odd offset.
+  proc jump(to: u16, clocks: u6) {
     ip = to;
     fetch_at = to;
     count = 0;
     fetched = 0;
+    begun = 0;
+    waits = clocks + zext(to[0], 6);
   }
 
   // Puts the opcode back in front of the queue, so that a repeated instruction runs again.
   proc repeat_opcode() {
     again = 1;
+    going = 1;
     ip = ip - 1;
     head = head - 1;
     q[head] = op;
@@ -264,6 +291,7 @@ component v30mz(SPHINX: u1 = 0) {
     word = w;
     second = 0;
     aged = 0;
+    elapsed = 3;
   }
 
   proc read(seg: u16, off: u16, w: u1) {
@@ -492,7 +520,26 @@ component v30mz(SPHINX: u1 = 0) {
     }
   }
 
-  // Divides DX:AX or AX. A quotient that does not fit is interrupt 0.
+  // The zero flag after a division of x by y whose quotient does not fit.
+  fn no_quotient(w: u1, signed: u1, x: u32, y: u32) -> u1 {
+    if signed == 0 {
+      let seen: u32 = w == 1 ? 32'hFFFFC000 : 32'hFFC0;
+      let less: u32 = w == 1 ? (32'h10000 - y) << 14 : (32'h100 - y) << 6;
+      if y == 0 { return (x & (w == 1 ? 32'h3FFFC000 : 32'h3FC0)) == 0; }
+      return ((x + less) & seen) == 0 || ((x + less * 3) & seen) == 0;
+    }
+    if y == 0 { return (x & (w == 1 ? 32'h0FFFF000 : 32'h0FF0)) == 0; }
+    var is: u1 = 0;
+    for k: u32 in 0..4 {
+      let odd: u32 = 9 + (k << 1);
+      let left: u32 = w == 1 ? (x & 32'hFFFFF000) - ((odd * y) << 12) : (x & 32'hFFF0) - ((odd * y) << 4);
+      if left == 0 || left == (w == 1 ? (16 - odd) << 28 : (16 - odd) << 12) { is = 1; }
+    }
+    return is;
+  }
+
+  // Divides DX:AX or AX, and waits the clocks of it. A quotient that does not fit is interrupt 0; so is a signed one of
+  // -80h (-8000h for words).
   proc divide(w: u1, signed: u1, by: u16) {
     let dividend: u32 = w == 1 ? cat(r[DX], r[AX]) : signed == 1 ? sext(r[AX], 32) : zext(r[AX], 32);
     let divisor: u32 = w == 1 ? (signed == 1 ? sext(by, 32) : zext(by, 32)) : signed == 1 ? sext(by[7:0], 32) : zext(by[7:0], 32);
@@ -502,25 +549,21 @@ component v30mz(SPHINX: u1 = 0) {
     let y: u32 = divides_minus == 1 ? -divisor : divisor;
     let q_size: u32 = y == 0 ? 0 : x / y;
     let left: u32 = y == 0 ? 0 : x % y;
-    let most: u32 = signed == 0 ? (w == 1 ? 32'hFFFF : 32'hFF) : (w == 1 ? 32'h7FFF : 32'h7F) + zext(minus ^ divides_minus, 32);
+    let most: u32 = signed == 0 ? (w == 1 ? 32'hFFFF : 32'hFF) : (w == 1 ? 32'h7FFF : 32'h7F);
     af = 0;
     pf = 0;
     sf = 0;
     cf = w == 1 ? high16 : high8;
     vf = w == 1 ? high16 : high8;
-    if y == 0 && signed == 1 && dividend == (w == 1 ? 32'h80000000 : 32'hFFFF8000) {
-      if w == 1 {
-        r[AX] = 0x8001;
-        r[DX] = 0;
-      } else {
-        r[AX] = 0x0081;
-      }
-      zf = 0;
-    } else if y == 0 || q_size > most {
-      zf = 0;
-      interrupt(0, 25, END);
+    // The least number divided by 0 gives a quotient all the same.
+    let least: u1 = y == 0 && signed == 1 && x == (w == 1 ? 32'h80000000 : 32'h8000);
+    if least == 0 && (y == 0 || q_size > most) {
+      zf = no_quotient(w, signed, x, y);
+      // As long as with a dividend of 16 bits.
+      interrupt(0, (signed == 1 ? 19 : 16) + VECTOR, END);
     } else {
-      let quotient: u32 = (minus ^ divides_minus) == 1 ? -q_size : q_size;
+      waits = (signed == 1 ? 17 : 15) + (w == 0 ? 0 : signed == 1 ? 7 : 8);
+      let quotient: u32 = least == 1 ? (w == 1 ? 32'h8001 : 32'h81) : (minus ^ divides_minus) == 1 ? -q_size : q_size;
       let remainder: u32 = minus == 1 ? -left : left;
       if w == 1 {
         r[AX] = quotient[15:0];
@@ -591,6 +634,7 @@ component v30mz(SPHINX: u1 = 0) {
         // A repeated instruction that is not done begins again with its first prefix.
         if again == 1 { ip = ip - prefixes; }
         again = 0;
+        going = 0;
         prefixes = 0;
         repeat = 0;
         overrides = 0;
@@ -613,7 +657,7 @@ component v30mz(SPHINX: u1 = 0) {
         push(ip);
       }
       _ => {
-        jump(kept);
+        jump(kept, 1);
         phase = after;
       }
     }
@@ -624,10 +668,13 @@ component v30mz(SPHINX: u1 = 0) {
     phase = SHAPE[op][1:0] == 0 ? EXEC : IMM1;
   }
 
+  // The clocks of calculating an address: 2 for one from two registers, but 1 for LEA, LDS, LES and POP; 1 for one from
+  // one register that the instruction before changed, but none for those four.
   proc take_modrm() {
     let b: u8 = next_byte();
-    // LEA, LDS, LES, and far calls and jumps take a register's number as a further way to address memory.
-    let far: u1 = op == 0x8D || op[7:1] == 0x62 || (op[7:1] == 0x7F && (b[5:3] == 3 || b[5:3] == 5));
+    let light: u1 = op == 0x8D || op[7:1] == 0x62 || op == 0x8F;
+    // LEA, LDS, LES, BOUND, and far calls and jumps take a register's number as a further way to address memory.
+    let far: u1 = op == 0x8D || op == 0x62 || op[7:1] == 0x62 || (op[7:1] == 0x7F && (b[5:3] == 3 || b[5:3] == 5));
     mod = b[7:6];
     field = b[5:3];
     rm = b[2:0];
@@ -635,7 +682,6 @@ component v30mz(SPHINX: u1 = 0) {
     phase = OPERAND;
     if b[7:6] == 3 {
       if far == 1 {
-        waits = 1;
         ea_segment = segment(b[2:0] == 2 || b[2:0] == 3 || b[2:0] == 6 ? SS : DS);
         match b[2:0] {
           0 => { ea = r[BX] + r[AX]; }
@@ -651,7 +697,18 @@ component v30mz(SPHINX: u1 = 0) {
         waits = 1; // MOV between registers
       }
     } else {
-      if b[2] == 0 { waits = 1; }
+      if b[2] == 0 {
+        waits = light == 1 ? 1 : 2;
+      } else if light == 0 {
+        var changed: u1 = 0;
+        match b[1:0] {
+          0 => { changed = r[SI] != was_si; }
+          1 => { changed = r[DI] != was_di; }
+          2 => { changed = b[7:6] != 0 && r[BP] != was_bp; }
+          _ => { changed = r[BX] != was_bx; }
+        }
+        waits = zext(changed, 6);
+      }
       ea_segment = segment(b[2:1] == 1 || (b[2:0] == 6 && b[7:6] != 0) ? SS : DS);
       match b[2:0] {
         0 => { ea = r[BX] + r[SI]; }
@@ -675,6 +732,7 @@ component v30mz(SPHINX: u1 = 0) {
           prefixes = 0;
           repeat = 0;
           overrides = 0;
+          going = 0;
         }
         phase = POLL;
         if quiet == 0 && trap == 1 { interrupt(1, 25, POLL); }
@@ -682,8 +740,11 @@ component v30mz(SPHINX: u1 = 0) {
       POLL => {
         phase = START;
         if quiet == 0 && requests != 0 {
+          // The end of a halt takes 3 clocks.
+          let ending: u6 = halted == 1 ? 3 : 0;
           halted = 0;
-          if enabled == 1 && if_ == 1 { interrupt(cat(base[7:3], highest(requests)), 32, START); }
+          waits = ending;
+          if enabled == 1 && if_ == 1 { interrupt(cat(base[7:3], highest(requests)), 32 + ending, START); }
         }
       }
       START => {
@@ -694,17 +755,37 @@ component v30mz(SPHINX: u1 = 0) {
           phase = POLL;
         } else {
           trap = tf;
+          if again == 0 {
+            was_bx = old_bx;
+            was_bp = old_bp;
+            was_si = old_si;
+            was_di = old_di;
+            old_bx = r[BX];
+            old_bp = r[BP];
+            old_si = r[SI];
+            old_di = r[DI];
+          }
           again = 0;
           phase = OPCODE;
         }
       }
       OPCODE => {
-        if count < 2 {
+        if count == 0 {
           starved = 1;
+        } else if begun == 2 && elapsed == 2 {
+          // The third instruction after a jump begins no sooner than 3 clocks after the first, unless one of the two
+          // before it accesses data. (The console's loops show it; its cause is not described.)
+          waits = 1;
         } else {
           let b: u8 = next_byte();
           op = b;
           waits = zext(WAITS[b], 6);
+          if begun == 0 { elapsed = 0; }
+          if begun != 3 { begun = begun + 1; }
+          if repeat != 0 && (b[7:2] == 0x1B || (b[7:4] == 0xA && b[3:0] >= 4 && b[3:1] != 4)) {
+            if r[CX] == 0 { waits = 0; } else { waits = waits + zext(REPEATS[b[7] == 1 ? b[3:0] : 0], 6); }
+            if going == 0 { waits = waits + REPEAT_START; }
+          }
           step = 0;
           drop(1);
           if b == 0xF0 || b[7:1] == 0x79 || (b[7:5] == 1 && b[2:0] == 6) {
@@ -723,10 +804,10 @@ component v30mz(SPHINX: u1 = 0) {
         }
       }
       MODRM => {
-        if count < 2 { starved = 1; } else { take_modrm(); }
+        if count == 0 { starved = 1; } else { take_modrm(); }
       }
       DISP => {
-        if count < 2 {
+        if count < (mod == 1 ? 1 : 2) {
           starved = 1;
         } else {
           phase = OPERAND;
@@ -747,7 +828,7 @@ component v30mz(SPHINX: u1 = 0) {
         }
       }
       IMM1 => {
-        if count < 2 {
+        if count < (SHAPE[op][0] == 1 ? 1 : 2) {
           starved = 1;
         } else {
           phase = SHAPE[op][3:2] == 0 ? EXEC : IMM2;
@@ -761,7 +842,7 @@ component v30mz(SPHINX: u1 = 0) {
         }
       }
       IMM2 => {
-        if count < 2 {
+        if count < (SHAPE[op][2] == 1 ? 1 : 2) {
           starved = 1;
         } else {
           phase = EXEC;
@@ -883,15 +964,17 @@ component v30mz(SPHINX: u1 = 0) {
       step = 1;
       match field {
         4 | 5 => { waits = 3; }
-        6 => { waits = w == 1 ? 23 : 15; }
-        7 => { waits = w == 1 ? 24 : 17; }
+        6 | 7 => {
+          phase = END;
+          divide(w, field[0], data);
+        }
         _ => { waits = 1; }
       }
     } else {
       phase = END;
       match field {
         0 => {
-          if count < 2 {
+          if count < (w == 1 ? 2 : 1) {
             starved = 1;
             phase = EXEC;
           } else {
@@ -905,8 +988,7 @@ component v30mz(SPHINX: u1 = 0) {
           subtract(w, 0, data, 0);
           put(w, val);
         }
-        4 | 5 => { multiply(w, field[0], data); }
-        _ => { divide(w, field[0], data); }
+        _ => { multiply(w, field[0], data); }
       }
     }
   }
@@ -934,14 +1016,14 @@ component v30mz(SPHINX: u1 = 0) {
           1 => { if field == 2 { push(ip); } }
           2 => { if memory == 1 { read(ea_segment, ea, 1); } else { data = r[rm]; } }
           _ => {
-            jump(data);
+            jump(data, 1);
             phase = END;
           }
         }
       }
       3 | 5 => {
         match now {
-          0 => { waits = field == 3 ? 7 : 9; }
+          0 => { waits = field == 3 ? 6 : 7; }
           1 => { if field == 3 { push(s[CS]); } }
           2 => { if field == 3 { push(ip); } }
           3 => { read(ea_segment, ea, 1); }
@@ -951,7 +1033,7 @@ component v30mz(SPHINX: u1 = 0) {
           }
           _ => {
             s[CS] = data;
-            jump(kept);
+            jump(kept, field == 3 ? 2 : 1);
             phase = END;
           }
         }
@@ -1095,7 +1177,7 @@ component v30mz(SPHINX: u1 = 0) {
           }
           _ => {
             phase = END;
-            if slt(r[field], kept) || sgt(r[field], data) { interrupt(5, 25, END); }
+            if slt(r[field], kept) || sgt(r[field], data) { interrupt(5, 7 + VECTOR, END); }
           }
         }
       }
@@ -1154,12 +1236,15 @@ component v30mz(SPHINX: u1 = 0) {
         phase = END;
       }
       0x8F => {
-        if step == 0 {
-          pop();
-          step = 1;
-        } else {
-          put(1, data);
-          phase = END;
+        let now: u4 = step;
+        step = now + 1;
+        match now {
+          0 => { waits = zext(memory, 6); }
+          1 => { pop(); }
+          _ => {
+            put(1, data);
+            phase = END;
+          }
         }
       }
       0b10010??? => {
@@ -1184,7 +1269,7 @@ component v30mz(SPHINX: u1 = 0) {
           1 => { push(ip); }
           _ => {
             s[CS] = imm2;
-            jump(imm);
+            jump(imm, 2);
             phase = END;
           }
         }
@@ -1242,7 +1327,7 @@ component v30mz(SPHINX: u1 = 0) {
           step = 1;
         } else {
           if w == 0 { r[SP] = r[SP] + imm; }
-          jump(data);
+          jump(data, 1);
           phase = END;
         }
       }
@@ -1294,16 +1379,16 @@ component v30mz(SPHINX: u1 = 0) {
               if op == 0xCA { r[SP] = r[SP] + imm; }
               if op == 0xCF { set_flags(data); }
               s[CS] = op == 0xCF ? imm2 : data;
-              jump(kept);
+              jump(kept, 1);
               phase = END;
             }
           }
         }
       }
-      0xCC => { interrupt(3, 25, END); }
-      0xCD => { interrupt(imm[7:0], 25, END); }
+      0xCC => { interrupt(3, VECTOR, END); }
+      0xCD => { interrupt(imm[7:0], VECTOR, END); }
       0xCE => {
-        if vf == 0 { phase = END; } else { interrupt(4, 32, END); }
+        if vf == 0 { phase = END; } else { interrupt(4, 7 + VECTOR, END); }
       }
       0xD4 => {
         if imm[7:0] == 0 {
@@ -1312,8 +1397,8 @@ component v30mz(SPHINX: u1 = 0) {
           sf = 0;
           cf = high8;
           vf = high8;
-          zf = r[AX][7:6] != 0;
-          interrupt(0, 25, END);
+          zf = r[AX][7:6] == 0;
+          interrupt(0, VECTOR, END);
         } else {
           let left: u8 = r[AX][7:0] % imm[7:0];
           r[AX] = cat(r[AX][7:0] / imm[7:0], left);
@@ -1370,17 +1455,17 @@ component v30mz(SPHINX: u1 = 0) {
           push(ip);
           step = 1;
         } else {
-          jump(ip + imm);
+          jump(ip + imm, 1);
           phase = END;
         }
       }
       0xE9 | 0xEB => {
-        jump(ip + imm);
+        jump(ip + imm, 1);
         phase = END;
       }
       0xEA => {
         s[CS] = imm2;
-        jump(imm);
+        jump(imm, 1);
         phase = END;
       }
       0xF4 => {
@@ -1424,7 +1509,7 @@ component v30mz(SPHINX: u1 = 0) {
       waits = clocks;
       step = 1;
     } else {
-      jump(ip + imm);
+      jump(ip + imm, 1);
       phase = END;
     }
   }
@@ -1435,6 +1520,7 @@ component v30mz(SPHINX: u1 = 0) {
         transfer();
       } else {
         prefetch();
+        if elapsed != 3 { elapsed = elapsed + 1; }
         if waits != 0 { waits = waits - 1; }
       }
     }

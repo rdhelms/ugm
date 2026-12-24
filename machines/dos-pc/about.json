@@ -1,7 +1,7 @@
 {
   "machine": "dos-pc",
   "name": "DOS PCs with a 386, 486 or Pentium",
-  "summary": "The PCs on which DOS and its games of the 1990s ran, all built as IBM built the PC AT. Described so far: one with an 80386 or an 80486DX, two of each of the PC's DMA and interrupt controllers, the AT's keyboard controller and clock, 16 MiB of memory, and the 16-bit expansion bus with an IDE hard disk on it, and a video card that is either a VGA or a Cirrus Logic CL-GD5422 SVGA with the VESA BIOS Extension in UGM's own BIOS, and a Sound Blaster 16.",
+  "summary": "The PCs on which DOS and its games of the 1990s ran, all built as IBM built the PC AT. Described so far: one with an 80386 or an 80486DX, two of each of the PC's DMA and interrupt controllers, the AT's keyboard controller and clock, 16 MiB of memory, and the 16-bit expansion bus with an IDE hard disk on it, and a video card that is either a VGA or a Cirrus Logic CL-GD5422 SVGA with the VESA BIOS Extension in UGM's own BIOS, a Sound Blaster 16, and a serial mouse.",
   "partOf": [],
   "parts": {
     "dos_pc": {
@@ -36,35 +36,41 @@
     },
     "dos_pc_sb16": {
       "name": "The PC with a Sound Blaster 16",
-      "about": "The PC with a Sound Blaster 16 (machines/sb16) in one more slot, set as its guide's BLASTER setting gives it (220h, interrupt 5, DMA channels 1 and 5, the MPU-401 at 330h), with a joystick on its port: the same board and cards otherwise.",
+      "about": "The PC with a Sound Blaster 16 (machines/sb16) in one more slot, set as its guide's BLASTER setting gives it (220h, interrupt 5, DMA channels 1 and 5, the MPU-401 at 330h), with a joystick on its port, and a mouse on the PC's serial port: the same board and cards otherwise.",
       "members": {
         "board": "System board",
         "card": "Video Graphics Array",
         "disk_card": "IDE card",
         "rom_card": "Option ROM socket",
-        "blaster": "Sound Blaster 16"
+        "blaster": "Sound Blaster 16",
+        "serial": "Serial port",
+        "serial_mouse": "Mouse"
       }
     },
     "dos_pc_486_sb16": {
       "name": "The PC with an 80486DX and a Sound Blaster 16",
-      "about": "The PC with an 80486DX of dos_pc_486, with the Sound Blaster 16 and its joystick.",
+      "about": "The PC with an 80486DX of dos_pc_486, with the Sound Blaster 16, its joystick, and the mouse.",
       "members": {
         "board": "System board",
         "card": "Video Graphics Array",
         "disk_card": "IDE card",
         "rom_card": "Option ROM socket",
-        "blaster": "Sound Blaster 16"
+        "blaster": "Sound Blaster 16",
+        "serial": "Serial port",
+        "serial_mouse": "Mouse"
       }
     },
     "dos_pc_486_svga_sb16": {
       "name": "The PC with an 80486DX, SVGA and a Sound Blaster 16",
-      "about": "The PC with an 80486DX and the CL-GD5422 of dos_pc_486_svga, with the Sound Blaster 16 and its joystick.",
+      "about": "The PC with an 80486DX and the CL-GD5422 of dos_pc_486_svga, with the Sound Blaster 16, its joystick, and the mouse.",
       "members": {
         "board": "System board",
         "card": "Cirrus Logic CL-GD5422",
         "disk_card": "IDE card",
         "rom_card": "Option ROM socket",
-        "blaster": "Sound Blaster 16"
+        "blaster": "Sound Blaster 16",
+        "serial": "Serial port",
+        "serial_mouse": "Mouse"
       }
     },
     "at_board": {
