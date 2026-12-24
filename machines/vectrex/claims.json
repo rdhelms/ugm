@@ -1,0 +1,52 @@
+{
+  "machine": "vectrex",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "vectrex",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/vectrex-test-card.ts, the made medium of the setup \"UGM's test card\"), run from power-on as the start-up ROM, draws and sounds what its tables give, in 24 parts: each of its nine paths of lines, lit from end to end within a pixel of the places that follow from the converter's levels, the integrators' rate and timer 1's count; the row of dots that the shift register makes, dark between them; the square, in five places of the stick, and nothing lit elsewhere on the screen; the dot of each of the eight buttons while it is held, and nothing lit elsewhere; and the tone within 1 Hz. The integrators' rate, their delay and the console's wiring are those of MAME's vectrex.cpp, vectrex_v.cpp and vectrex_m.cpp. Not judged: the brightness of what is lit, and the delay.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Vectrex",
+        "url": "checks/vectrex-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's Vectrex (src/mame/miltonbradley/vectrex.cpp, vectrex_v.cpp and vectrex_m.cpp at revision mame0270)",
+          "url": "https://github.com/mamedev/mame/tree/mame0270/src/mame/miltonbradley"
+        }
+      },
+      "check": "vectrex-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 24,
+        "passing": 24
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "vectrex",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), vectrex runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that vectrex uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs vectrex).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "vectrex-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

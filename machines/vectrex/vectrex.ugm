@@ -1,0 +1,138 @@
+// The Vectrex (General Consumer Electronics, 1982), the console with its own vector screen: a 6809 (machines/m6809) with
+// 1 KiB of RAM, its start-up ROM (the exec ROM, which holds the game Mine Storm), a cartridge, a 6522
+// (machines/mos6522) whose ports and shift register steer the beam (beam.ugm), and an AY-3-8912 sound generator
+// (machines/ay38910 with one port).
+//
+// Derived from MAME's Vectrex (BSD-3-Clause; see about.json derivedFrom).
+//
+// One tick is one bus cycle, of 1.5 MHz.
+//
+// The processor's addresses:
+//   0000h-7FFFh  the cartridge; a cartridge of 64 KiB shows its second half while PB6 is high. FFh beyond its end
+//   C800h-CFFFh  the RAM, twice
+//   D000h-D7FFh  the 6522, by the lowest four address lines
+//   E000h-FFFFh  the exec ROM
+// Reads elsewhere give FFh here.
+//
+// The 6522: port A is the bus of the converter and of the sound generator. Port B: bit 0 (1) keeps the four held levels
+// from the converter; bits 2..1 select one of them and one of the controllers' axes; bits 4 and 3 are the sound
+// generator's BDIR and BC1; bit 5 reads 1 while the selected axis is above the converter's level; bit 6 goes to the
+// cartridge; bit 7, timer 1's, runs the integrators while it is low. CA2 low discharges the integrators, and CB2, the
+// shift register's, lights the beam. Its interrupt goes to the processor's IRQ. CA1 is the second controller's button 4.
+//
+// The RAM starts with zeros but for the two bytes from which Mine Storm makes its random numbers, whose values a
+// console's own RAM leaves to chance: with both 0 its first mines would stand in a row.
+//
+// Not described: cartridges with RAM, the 3-D Imager and the light pen.
+
+component vectrex {
+  in keys_1: u8;   // 1 held: the buttons 1 to 4, then up, down, left and right
+  in keys_2: u8;
+  in across_1: u8; // the sticks, 128 at rest, to the right and down
+  in down_1: u8;
+  in across_2: u8;
+  in down_2: u8;
+  in reset: u1;
+
+  inst cpu: m6809;
+  inst via: mos6522;
+  inst psg: ay38910;
+  inst beam: vectrex_beam;
+  mem exec: u8[8192];
+  mem cartridge: u8[65536];
+  reg cartridge_length: u32;
+  mem ram: u8[1024] = START;
+  const START: u8[1024] = [0; 126, 0x5A, 0xC3, 0; 896];
+
+  wire res: u1;
+  wire bus: u8;    // the levels of port A
+  wire pb: u8;     // the levels of port B
+  reg power: u4 = 8;
+  reg wait: u15 = 29999; // the cycles until the next frame for the host, at 50 a second
+  wire frame: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 1500000);
+  host video screen(memory = beam.picture, width = 600, height = 800, frame = frame);
+  host audio speaker(samples = 1500000, seconds = 8, strobe = psg.strobe, channels = [sound]);
+  host media exec(memory = exec);
+  host media cartridge(memory = cartridge, length = cartridge_length, optional = 1);
+  host pad controller_1(input = keys_1, up = 4, down = 5, left = 6, right = 7, buttons = [0, 1, 2, 3],
+    labels = ["1", "2", "3", "4"], sticks = [across_1, down_1]);
+  host pad controller_2(input = keys_2, up = 4, down = 5, left = 6, right = 7, buttons = [0, 1, 2, 3],
+    labels = ["1", "2", "3", "4"], sticks = [across_2, down_2]);
+  host pad console(input = reset, buttons = [0], labels = ["Reset"]);
+
+  // A controller's level across (0) or up (1), two's complement, from its stick or its direction keys.
+  fn axis_of(up: u1, across: u8, down: u8, keys: u8) -> u8 {
+    let low: u1 = up == 1 ? keys[5] : keys[6];
+    let high: u1 = up == 1 ? keys[4] : keys[7];
+    return low == high ? (up == 1 ? ~down : across) ^ 0x80 : (low == 1 ? 0x81 : 0x7F);
+  }
+
+  comb {
+    res = power != 0 || reset == 1;
+    let a: u16 = cpu.addr;
+    let via_at: u1 = cpu.valid == 1 && a[15:11] == 0b11010;
+
+    // The 6522's ports.
+    let read_psg: u1 = via.pb_dir[4:3] == 0b11 && via.pb_out[4:3] == 0b01;
+    bus = (via.pa_out & via.pa_dir) | (~via.pa_dir & (read_psg == 1 ? psg.dout : 0xFF));
+    pb = (via.pb_out & via.pb_dir) | (~via.pb_dir & 0xDF);
+    let pot: u8 = pb[2] == 0 ? axis_of(pb[1], across_1, down_1, keys_1) : axis_of(pb[1], across_2, down_2, keys_2);
+    let above: u1 = (pot ^ 0x80) > (bus ^ 0x80);
+    via.pa_in = bus;
+    via.pb_in = cat(pb[7:6], above, pb[4:0]);
+    via.ca1 = ~keys_2[3];
+    via.ca2 = 1;
+    via.cb1 = 1;
+    via.cb2 = 1;
+    via.res = res;
+    via.access = via_at;
+    via.rs = a[3:0];
+    via.rw = cpu.rw;
+    via.din = cpu.dout;
+
+    psg.clock = 1;
+    psg.latch = pb[4:3] == 0b11;
+    psg.wr = pb[4:3] == 0b10;
+    psg.din = bus;
+    psg.pa_in = ~cat(keys_2[3:0], keys_1[3:0]);
+    psg.pb_in = 0xFF;
+
+    beam.level = bus;
+    beam.hold = pb[0];
+    beam.select = pb[2:1];
+    beam.ramp = ~pb[7];
+    beam.zero = ~via.ca2_out;
+    beam.light = via.cb2_out;
+
+    let cart_at: u16 = cartridge_length > 32768 ? cat(pb[6], a[14:0]) : a;
+    cpu.din = cpu.valid == 0 ? 0xFF
+      : a[15] == 0 ? (zext(cart_at, 32) < cartridge_length ? cartridge[cart_at] : 0xFF)
+      : a[15:13] == 0b111 ? exec[a[12:0]]
+      : a[15:11] == 0b11001 ? ram[a[9:0]]
+      : via_at == 1 ? via.dout : 0xFF;
+    cpu.clock_enable = 1;
+    cpu.nmi = 0;
+    cpu.firq = 0;
+    cpu.irq = via.irq;
+    cpu.res = res;
+
+    frame = wait == 0;
+
+    // The sound generator with all three channels loudest is 0.6 of MAME's full level, and the converter 0.25 to each
+    // side.
+    sound = (psg.level >> 1) + sext(beam.speaker, 16) * 53;
+  }
+
+  tick {
+    if power != 0 {
+      power = power - 1;
+    }
+    if cpu.rw == 0 && cpu.valid == 1 && cpu.addr[15:11] == 0b11001 {
+      ram[cpu.addr[9:0]] = cpu.dout;
+    }
+    wait = wait == 0 ? 15'd29999 : wait - 1;
+  }
+}

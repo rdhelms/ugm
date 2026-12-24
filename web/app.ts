@@ -478,6 +478,11 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'why':
     case 'moves':
       return numbers.causes.told(m);
+    case 'rule-work':
+    case 'rule':
+    case 'rule-failed':
+    case 'rule-over':
+      return numbers.rule.told(m);
     case 'patched':
       numbers.causes.told(m);
       return words.patched();
@@ -2474,6 +2479,7 @@ function onContents(base: Record<string, Uint8Array>, current: Record<string, Ui
   // The bytes that the mod changes by themselves are no changes made through a lens.
   for (const e of mod?.edits ?? []) if ('target' in e) lensState.edited.get(e.target)?.set(lensState.base.get(e.target)!.subarray(e.offset, e.offset + e.bytes.length / 2), e.offset);
   numbers.causes.started(mod);
+  numbers.rule.forget();
   words.patched();
   numbers.running(mod?.rules ?? null, modError === null);
   const problems = el('mod-problems');
