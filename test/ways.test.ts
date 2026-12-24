@@ -31,6 +31,7 @@ import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
 import { pokemonMiniCartridge } from '../checks/pokemon-mini-test-card.ts';
 import { supervisionCartridge } from '../checks/supervision-test-card.ts';
 import { vc4000Cartridge } from '../checks/vc4000-test-card.ts';
+import { studio2Cartridge } from '../checks/studio2-test-card.ts';
 import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
 import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
 import { atari2600Program } from './consoles.ts';
@@ -88,6 +89,7 @@ describe('the machine for a file', () => {
       ['card.duck', megaDuckCartridge(), 'mega-duck'],
       ['card.bin', supervisionCartridge(), 'supervision'],
       ['card.bin', vc4000Cartridge(), 'vc4000'],
+      ['card.st2', studio2Cartridge(), 'studio2'],
       ['card.min', pokemonMiniCartridge(), 'pokemon-mini'],
       ['card.bin', myVisionCartridge(), 'my-vision'],
       ['card.bin', filled(8192, { 0x100: [0xdb, 0xfd, 0xdb, 0xfd] }), 'pv-1000'],
