@@ -128,7 +128,7 @@ const hashOf = (f: File): string => {
 
 const romsOf = (s: GameSet): number[] => [...new Set(s.loads.map((l) => l[0]))];
 // The name of a set that an archive bears.
-const bears = (f: File): string | null => f.archive?.split(/[/\\]/).at(-1)!.replace(/\.zip$/i, '').toLowerCase() ?? null;
+export const bears = (f: File): string | null => f.archive?.split(/[/\\]/).at(-1)!.replace(/\.zip$/i, '').toLowerCase() ?? null;
 
 // The files that are ROMs of the sets, by each ROM's place in the list.
 function found(all: Sets, files: File[]): Map<number, File> {

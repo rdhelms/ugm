@@ -219,7 +219,7 @@ ${run.memory.map((m) => `    local space = manager.machine.devices[${JSON.string
 end)
 `;
   try {
-    runBoardMame(exe, set, roms, lua, ['-samplerate', String(run.rate), '-wavwrite', join(out, 'sound.wav'), '-snapview', 'native', '-snapsize', 'auto', '-nosnapbilinear']);
+    runBoardMame(exe, set, roms, lua, ['-nocompressor', '-samplerate', String(run.rate), '-wavwrite', join(out, 'sound.wav'), '-snapview', 'native', '-snapsize', 'auto', '-nosnapbilinear']);
     const pictures = readFileSync(join(out, 'pictures.bin'));
     const size = pictures.length / run.frames;
     const wav = readFileSync(join(out, 'sound.wav'));

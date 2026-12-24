@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import { BOARDS } from '../checks/arcade-boards.ts';
 import { hashesOf } from '../checks/mame-board.ts';
 import { CPS1 } from '../checks/cps1-mame.ts';
+import { GALAXIAN } from '../checks/galaxian-mame.ts';
+import { GALAXIAN_SOUND, HEARD, heard } from '../checks/galaxian-sound-mame.ts';
 import { BOARD_SOURCES, boardMame } from './mame.ts';
 import { mameGives, setsFor } from './mame-board.ts';
 
@@ -15,7 +17,7 @@ test('the MAME that the board checks are compared with holds every board\'s driv
   assert.deepEqual(BOARDS.flatMap((b) => b.sources).filter((s) => !BOARD_SOURCES.includes(s)), []);
 });
 
-for (const board of [CPS1]) {
+for (const board of [CPS1, GALAXIAN]) {
   test(`MAME gives, for each run of the check ${board.id}, the hashes that it records`, (t) => {
     const exe = boardMame();
     if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');
@@ -23,3 +25,10 @@ for (const board of [CPS1]) {
     assert.deepEqual(board.runs(all).map((run) => hashesOf(mameGives(exe, board, all, run))), board.seen);
   });
 }
+
+test(`MAME's sounds are, for each run of the check ${GALAXIAN_SOUND.id}, as loud and as bright as it records`, (t) => {
+  const exe = boardMame();
+  if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');
+  const all = setsFor(GALAXIAN_SOUND);
+  assert.deepEqual(GALAXIAN_SOUND.runs(all).map((run) => heard(mameGives(exe, GALAXIAN_SOUND, all, run).sound!, 32767)), HEARD);
+});

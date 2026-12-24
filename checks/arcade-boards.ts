@@ -42,4 +42,22 @@ const cps1: Board = {
   },
 };
 
-export const BOARDS: Board[] = [pacman, cps1];
+// Which of the driver's machine configurations each root of the board stands for, and which of its init functions change
+// nothing but what the storage `logic` says (test/mame-galaxian.ts). The others change the program or the graphics.
+const GALAXIAN_ROOTS: Record<string, string> = { galaxian: 'galaxian', pisces: 'galaxian', mooncrst: 'galaxian', eagle: 'galaxian', scobra: 'galaxian_konami', turtles: 'galaxian_konami' };
+const GALAXIAN_INITS = ['galaxian', 'nolock', 'azurian', 'mooncrsu', 'pisces', 'scobra', 'calipso', 'turtles'];
+
+const galaxian: Board = {
+  machine: 'galaxian-board',
+  sources: ['src/mame/galaxian/galaxian.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, gfx1: { name: 'gfx1' }, proms: { name: 'proms' }, audiocpu: { name: 'audiocpu' } },
+  ports: ['IN0', 'IN1', 'IN2', 'IN3'].map((tag) => ({ tag, bits: 8 })),
+  takes: (g) => {
+    const root = GALAXIAN_ROOTS[g.machine];
+    if (!root || !GALAXIAN_INITS.includes(g.init.replace('init_', '')) || !['ROT90', 'ROT270'].includes(g.monitor)) return null;
+    return g.monitor === 'ROT270' ? `${root}(TURNED = 1)` : root;
+  },
+};
+
+export const BOARDS: Board[] = [pacman, cps1, galaxian];

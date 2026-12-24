@@ -1,0 +1,75 @@
+{
+  "machine": "galaxian-board",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-galaxian",
+      "subject": "galaxian-board",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 15 runs of checks/galaxian-mame.ts, UGM's own programs, tiles and colours run from power-on as the files of the games' sets, give exactly what MAME's own Galaxian driver gives for them: every frame's picture as the monitor shows it, the Z80's RAM after the last frame and, on Konami's boards, the sound Z80's. The runs cover the tiles, the columns' scroll, the sprites, the three kinds of shots, the flips, the three kinds of background with the stars that move and that blink, and the ways of numbering the graphics, on the boards of Galaxian, Orbitron, Azurian Attack, Pisces, Moon Cresta, Eagle, Turtles, Super Cobra and Calipso; and the inputs, read each frame as they change, the DIP switches at their factory settings, the 8255s, the orders to the sound Z80, what it reads of the two AY-3-8910s and the count that it keeps time by. The programs change the video state only in the vertical blank, and turn the stars off in the pictures in which they come to another state of their blinking. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's Galaxian driver (src/mame/galaxian/galaxian.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/galaxian/galaxian.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's galaxian.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/galaxian/galaxian.cpp"
+        }
+      },
+      "check": "galaxian-mame",
+      "expect": {
+        "unit": "run",
+        "total": 15,
+        "passing": 15
+      }
+    },
+    {
+      "id": "sounds-like-mame-galaxian",
+      "subject": "galaxian-board",
+      "statement": "On the WebAssembly tier (src/wasm.ts), each of the 14 sounds of checks/galaxian-sound-mame.ts that Galaxian's sound circuit makes (the notes, the background's timers one by one and together, the hit and the shot, held and let go, through the mixers of Galaxian and of Moon Cresta) has, from 0.1 s to 2 s after power-on, a loudness and a brightness within 10% of those of the same sound in MAME's own Galaxian driver. The check defines both measures. The samples are not equal to MAME's: the circuit is analogue, and MAME computes it in floating-point numbers. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's Galaxian driver (src/mame/galaxian/galaxian.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/galaxian/galaxian.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the measures of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's galaxian.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/galaxian/galaxian.cpp"
+        }
+      },
+      "check": "galaxian-sound-mame",
+      "expect": {
+        "unit": "sound",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "galaxian-board",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), galaxian-board runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that galaxian-board uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs galaxian-board). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "galaxian-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

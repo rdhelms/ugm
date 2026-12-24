@@ -246,7 +246,7 @@ export const CPS1: BoardCheck = {
   files: ['cps1/cps1', 'm68000/m68000', 'z80/z80', 'ym2151/ym2151', 'ym3812/ym3812', 'okim6295/okim6295', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
   ports: [...['IN0', 'DSWA', 'DSWB', 'DSWC'].map((tag) => ({ tag, bits: 8 })), { tag: 'IN1', bits: 16 }, { tag: 'IN2', bits: 16 }],
   frameTicks: (root) => (262 * picture(root)) / 15625,
-  memory: [{ storage: 'ram', bytes: 2, cpu: ':maincpu', from: 0xff0000, to: 0xffffff }, { storage: 'sound_ram', bytes: 1, cpu: ':audiocpu', from: 0xd000, to: 0xd7ff }],
+  memory: () => [{ storage: 'ram', bytes: 2, cpu: ':maincpu', from: 0xff0000, to: 0xffffff }, { storage: 'sound_ram', bytes: 1, cpu: ':audiocpu', from: 0xd000, to: 0xd7ff }],
   sound: (rate) => (rate < 10000
     ? { first: 0, strobe: 'adpcm.strobe', signals: ['adpcm.level'], mix: ([v]) => Math.trunc((v / 2048) * 0.3 * 32767) }
     : { first: 1, strobe: 'ym.step', signals: ['ym.left', 'ym.right'], mix: ([l, x]) => Math.trunc(((l + x) / 32768) * 0.35 * 32767) }),

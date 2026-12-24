@@ -14,7 +14,7 @@ import { inflateRawSync } from 'node:zlib';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { elaborate, parseLenses } from '../src/index.ts';
+import { elaborate, parseLenses, parseRoot } from '../src/index.ts';
 import { judge, parseClaims, parseRuns, recordedResult, runBasis, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
@@ -157,6 +157,7 @@ export function setupsOf(dir: string): Setups | null {
   const sets = existsSync(setsFile) ? parseSets(JSON.parse(readFileSync(setsFile, 'utf8')), setsFile) : null;
   const setups = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, make, sets);
   if (sets && sets.machine !== setups.machine) throw new Error(`${setsFile}: machine is "${sets.machine}", not the directory's name`);
+  for (const x of sets?.sets ?? []) if (!setups.setups.some((y) => y.roots.includes(parseRoot(x.root).name) && Object.values(y.storages).some((z) => z.ofSet))) throw new Error(`${file}: no setup for the set ${x.name}, whose root is ${x.root}`);
   if (setups.machine !== dir.split(/[\\/]/).at(-1)) throw new Error(`${file}: machine is "${setups.machine}", not the directory's name`);
   return setups;
 }

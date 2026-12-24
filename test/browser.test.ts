@@ -12,6 +12,7 @@ import { serve } from '../web/serve.ts';
 import { machines, servedMedium } from '../web/build.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
 import { CPS1 } from '../checks/cps1-mame.ts';
+import { GALAXIAN } from '../checks/galaxian-mame.ts';
 import { filesOf as romsOf, setOf } from '../checks/mame-board.ts';
 import { build, RUNS } from '../checks/snes-ares.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
@@ -776,10 +777,10 @@ describe('a game of the person\'s own, opened from the library', () => {
     await page.waitForSelector('#library:not([hidden]) li[data-game]');
   };
 
-  test('an arcade game\'s ROMs in a .zip, whatever their names, open on its board, wired as the game has it, and run as Node runs them', async () => {
+  for (const [board, k] of [[CPS1, 3], [GALAXIAN, 7]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
     // UGM's own program, tiles and palettes in place of a game's: the page's list of sets has their SHA-1s in place of that game's.
-    const all = setsFor(CPS1);
-    const run = CPS1.runs(all)[3];
+    const all = setsFor(board);
+    const run = board.runs(all)[k];
     const set = setOf(all, run.set);
     const files = Object.entries(romsOf(all, set, run.storages));
     const context = await browser.newContext();
@@ -788,13 +789,13 @@ describe('a game of the person\'s own, opened from the library', () => {
       await route.fulfill({ response, body: files.reduce((text, [name, bytes]) => text.replaceAll(name, sha1(bytes)), await response.text()) });
     });
     const { page, errors } = await library(context);
-    await opens(page, () => page.setInputFiles('#file', upload('mercs.zip', zip(files.map(([, bytes], k) => ({ name: `${k}.bin`, bytes }))))));
+    await opens(page, () => page.setInputFiles('#file', upload(`${set.name}.zip`, zip(files.map(([, bytes], n) => ({ name: `${n}.bin`, bytes }))))));
     assert.equal(await page.textContent('#name'), set.title);
     await firstPicture(page);
     await pause(page);
     const at = await tickOf(page);
     const { hash } = await stateAt(page, at);
-    const s = new Session(machineDesign(set.root, 'cps1'), wasm);
+    const s = new Session(machineDesign(set.root, board.machine), wasm);
     const roms = Object.fromEntries(files);
     for (const [name, bytes] of Object.entries(storagesOf(all, set, (rom) => roms[all.roms[rom][2]]))) s.load(name, bytes);
     s.run(at);

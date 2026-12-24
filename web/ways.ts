@@ -1,8 +1,9 @@
 // The ways to play the files that a person opens: which setup of which machine takes them (setup.ts, `known_by`). What a
 // machine's files are like is said by its own setups.json, so nothing here knows any machine.
 
+import { parseRoot } from '../src/elaborate.ts';
 import type { FileBytes } from './files.ts';
-import { setsIn, type Sets, type SetFound } from './sets.ts';
+import { bears, setsIn, type Sets, type SetFound } from './sets.ts';
 import { meets, type Conditions, type FolderFile, type Setup, type Setups } from './setup.ts';
 
 // name: with its folders, when it came with some. archive: the name of the archive that it came in.
@@ -51,13 +52,14 @@ export const gameStorages = (setup: Setup): string[] => Object.entries(setup.sto
 // them. A setup with several takes a file for each: all of them must be found, except for the optional ones. Where two
 // ways take the same file, only the one whose rules fix more of it is a way, and both are when they fix equally much; of
 // the setups of one machine that take the same files equally, the first is. The sets of one machine that the files are
-// (setsIn) are each a way.
+// (setsIn) are each a way, of the setup that has the set's root, and a set takes every file of an archive that bears its
+// name.
 export function waysToPlay(files: OpenedFile[], machines: Machine[]): Way[] {
   const all: Way[] = [];
   for (const m of machines) for (const setup of m.setups?.setups ?? []) {
     if (Object.values(setup.storages).some((s) => s.ofSet)) {
       const sets = m.setups!.sets!;
-      for (const found of setsIn(sets, files)) all.push({ machine: m.name, setup, gives: {}, disks: [], folder: false, checked: found.checked, set: { all: sets, found } });
+      for (const found of setsIn(sets, files)) if (setup.roots.includes(parseRoot(found.set.root).name)) all.push({ machine: m.name, setup, gives: {}, disks: [], folder: false, checked: found.checked, set: { all: sets, found } });
     }
     const known = Object.entries(setup.storages).filter(([, s]) => s.given !== null && s.knownBy.length > 0);
     const found = known.map(([, s]) => files.map((file) => ({ file, checked: checkedBy(s.knownBy, file) })).filter((x): x is { file: OpenedFile; checked: number } => x.checked !== null)
@@ -82,7 +84,8 @@ export function waysToPlay(files: OpenedFile[], machines: Machine[]): Way[] {
     const checked = files.map((f) => checkedBy(folders, f)).filter((n) => n !== null);
     if (checked.length > 0) all.push({ machine: m.name, setup, gives: {}, disks: [], folder: true, checked: Math.max(...checked) });
   }
-  const share = (a: Way, b: Way) => !(a.set && b.set && a.machine === b.machine) && (a.folder || b.folder || filesOf(a).some((f) => filesOf(b).includes(f)));
+  const inside = (a: Way, b: Way) => a.set !== undefined && filesOf(b).some((f) => bears(f) === a.set!.found.set.name);
+  const share = (a: Way, b: Way) => !(a.set && b.set && a.machine === b.machine) && (a.folder || b.folder || inside(a, b) || inside(b, a) || filesOf(a).some((f) => filesOf(b).includes(f)));
   const best = all.filter((w) => !all.some((x) => x.checked > w.checked && share(x, w)));
   return best.filter((w, i) => !best.slice(0, i).some((x) => x.machine === w.machine && share(x, w)));
 }

@@ -1,0 +1,663 @@
+// Namco's Galaxian board and those that others derived from it: a Z80 (machines/z80) at 3.072 MHz, a tile layer of 32 x 32
+// tiles whose 32 columns scroll one by one, eight sprites of 16 x 16 pixels, eight shots, a generator of stars and 32
+// colours from a PROM, on a monitor turned on its side. Two root components:
+//
+//   galaxian         the board with Galaxian's own sound circuit (galaxian_sound): Galaxian, Moon Cresta, UniWar S
+//   galaxian_konami  Konami's and Stern's boards, whose controls and sound go through two 8255 PPIs (machines/i8255), with
+//                    a second Z80 and two AY-3-8910 sound generators (machines/ay38910): Super Cobra, Turtles, Amidar
+//
+// What else differs from game to game is content, in the storage `logic` (below): where in the processor's addresses each
+// thing is, what each output of the latches does, and how the picture's circuits were altered.
+//
+// Derived from MAME's galaxian.cpp, galaxian_v.cpp, galaxian_a.cpp and galaxian.h, and from its resnet.cpp for the
+// colours' levels (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the Z80's clock, 18.432 MHz / 6, in which the beam passes two pixels. A line is 192
+//   ticks, of which pixels 0..255 are shown; a frame is 264 lines, of which lines 16..239 are shown. Line 240 starts the
+//   vertical blank. The picture here has three dots to a pixel, 768 to a line, since a star lasts one or two thirds of one.
+// - `logic`, 64 bytes:
+//     0..31   what is in each 2 KiB of the Z80's addresses (byte A15..A11): 0 nothing (a read gives 0xFF); 1 the
+//             ROM `maincpu`, from address 0 on; 2 RAM of 1 KiB, 3 RAM of 2 KiB; 4 the tile RAM (1 KiB); 5 the object RAM (256
+//             bytes); 6, 7, 8 a read gives the input bits 0..7, 8..15, 16..23 (IN0, IN1, IN2), a write goes to the latch 0, 1, 2; 9 a write
+//             goes to the latch 0, and a read gives 0xFF; 10 a write sets the sound's pitch, a read gives 0xFF; 11, 12 PPI 0, PPI 1; 13 PPI 0 where A8
+//             is 1 and PPI 1 where A9 is 1 (both, for a read: the AND of the two)
+//     32..55  what output n of latch k does, in byte 32 + 8k + n (a write sets output n to D0): 0 nothing (or a coin counter,
+//             a lamp or a coin lock, which this board does not describe); 1 enables the interrupt; 2 enables the stars; 3 and 4 flip
+//             the picture's x and y; 5, 6, 7 the graphics bank's bits 0, 1, 2; 8, 9, 10 the background's blue, red, green;
+//             12..15 bits 0..3 of the background sound's speed; 16..23 the sound outputs 0..7 (FS1, FS2, FS3, HIT, none,
+//             FIRE, VOL1, VOL2)
+//     56      the number of the address bit that is a latch output's lowest (3 bits from it on); 57 the same for the PPIs' (2 bits)
+//     58      the shots: 0 4 pixels long, white, and the last one yellow; 1 2 pixels long, all yellow; 2 as 0 but magenta in place of yellow
+//     59      the background: 0 black, with stars that move; 1 black, or blue while its blue is 1, with stars that
+//             blink; 2 its red, green and blue, without stars
+//     60      the graphics' numbers: 0 as they are; 1 Moon Cresta's bank; 2 Pisces's bank; 3 the bits that would flip a sprite are bits 7 and 6 of its number
+//     61      1: the monitor's red shows the green of the tiles and sprites, its green their blue, and its blue their red
+//     62      how many times 256 bytes one bit plane of `gfx1` has: 8, 16 or 32
+//     63      the mixer of Galaxian's sound circuit: 0 Galaxian's own, 1 Moon Cresta's
+// - Interrupt: at the start of line 240, while the interrupt is enabled, NMI is raised; it stays until the
+//   program writes 0 to the enable.
+// - Tiles: byte 32 * r + c of the tile RAM is the number of the tile in column c of row r. For column c, byte 2c of the
+//   object RAM is how far the column is scrolled up, and bits 2..0 of byte 2c + 1 are its colour. Tile t's row y is byte 8t + y of
+//   the first bit plane of `gfx1` (the high bits of the pixels) and of the second, bit 7 its left pixel.
+// - Sprites: sprite s (0..7) is bytes 64 + 4s of the object RAM: its place y, then its number (bits 5..0) with its flips in x
+//   (bit 6) and y (bit 7), then its colour (bits 2..0), then its place x. Its top left pixel is at (x + 1, 240 - y), one
+//   line lower for sprites 0..2; with the picture flipped, at 240 minus these. It is drawn in pixels 17..255 only (0..238 with
+//   the x flip). Sprite n's four tiles are 4n (top left), 4n + 1 (top right), 4n + 2, 4n + 3. Sprite 0 is in front.
+// - Shots: shot s (0..7) is at line 255 - byte 97 + 4s of the object RAM (one line lower for shots 0..2), and ends at pixel 255 - byte 99 +
+//   4s. Of several among shots 0..6 on a line only the last is drawn; shot 7 is drawn as well.
+// - Colours: value p (1..3; 0 is not drawn) of colour c is byte 4c + p of `proms`: bits 2..0 red, 5..3 green, 7..6 blue,
+//   through resistors of 1 kOhm, 470 Ohm and 220 Ohm (blue 470 and 220) with 470 Ohm to ground, whose levels are MAME's.
+// - Stars: a shift register of 17 bits, whose new bit is bit 12 XOR NOT bit 0, turns twice in each pixel. While its bits
+//   16..9 are 1 and bit 0 is 0, a star shines in the colour of the complement of its bits 8..3, in pixels where bit 3 of x differs from bit 0 of y.
+//   It turns 512 times for each line and starts from 0 when the stars are enabled; from one picture to the next, it falls
+//   one turn behind, or one ahead with the x flip. The stars that blink start each picture from 0 instead; a 555
+//   timer of 0.8316 s chooses in turn those of some red, those of some green, all on every other pair of lines, all.
+// - The screen: the monitor is turned a quarter turn clockwise (MAME's ROT90); with TURNED = 1, counterclockwise.
+// - Konami's sound: PPI 0's ports A, B and C read the input bits 0..23; PPI 1's port A is the byte that the sound Z80 reads at the
+//   first AY-3-8910's port A, a fall of its port B's bit 3 raises that Z80's INT until it is taken, bit 4 of port B silences the board, and port
+//   C reads the input bits 24..31. The sound Z80 and the AY-3-8910s run at 14.318181 MHz / 8. Its addresses: 0000-1FFF the ROM `audiocpu`, 8000-83FF
+//   RAM where A12 is 0 (A14, A13, A11, A10 are not decoded). Its ports: a write with A4 = 1 chooses a register of the
+//   second AY-3-8910, else with A5 = 1 writes it; A6 and A7 the same for the first; a read with A5 = 1 reads the second, with A7
+//   = 1 the first (both: the AND). The first one's port B gives a count of the 14.318181 MHz clock, divided by 4096 (bit 4),
+//   by 16384 (bits 6..5, 0 to 2 with its next bit), and by 40960 (bit 7).
+//
+// At power-on the beam is at the start of line 240, whose interrupt is not raised.
+//
+// Not described: the watchdog, coin counters, lamps and coin locks; on Konami's boards the switched filters between the
+// AY-3-8910s and the amplifier (the writes to 9000-9FFF choose them), so that the sound is brighter than theirs.
+
+// The processor, the picture and the latches, which both boards have.
+component galaxian_core(TURNED: u1 = 0) {
+  out note: u8;        // for Galaxian's sound circuit: the byte that sets the pitch, the background's speed, the
+  out speed: u4;       // sound outputs and which mixer
+  out sounds: u8;
+  out mixer: u1;
+  in switches: u32;
+  in ppi0: u8;             // what PPI 0 and PPI 1 give for a read
+  in ppi1: u8;
+  out ppi_select: u2;      // bit k: the Z80 reads or writes PPI k
+  out ppi_a: u2;
+  out rd: u1;
+  out wr: u1;
+  out data: u8;
+  out frame: u1;
+
+  // The levels of 3 and 2 bits through the resistors, and of a star's 2 bits: MAME's, rounded.
+  const LEVEL3: u8[8] = [0, 29, 62, 91, 133, 162, 195, 224];
+  const LEVEL2: u8[4] = [0, 69, 148, 217];
+  const STAR: u8[4] = [0, 194, 214, 255];
+
+  // For each k, 18 values: the shift register of the stars after 2^k turns from 0, and then for each bit i what changes in
+  // that when bit i of the register is 1 before them.
+  const TURNS: u17[306] = [
+    0x10000, 0x10000, 0x00001, 0x00002, 0x00004, 0x00008, 0x00010, 0x00020, 0x00040, 0x00080, 0x00100, 0x00200, 0x00400, 0x10800, 0x01000, 0x02000, 0x04000, 0x08000,
+    0x18000, 0x08000, 0x10000, 0x00001, 0x00002, 0x00004, 0x00008, 0x00010, 0x00020, 0x00040, 0x00080, 0x00100, 0x00200, 0x08400, 0x10800, 0x01000, 0x02000, 0x04000,
+    0x1E000, 0x02000, 0x04000, 0x08000, 0x10000, 0x00001, 0x00002, 0x00004, 0x00008, 0x00010, 0x00020, 0x00040, 0x00080, 0x02100, 0x04200, 0x08400, 0x10800, 0x01000,
+    0x03E00, 0x04200, 0x08400, 0x10800, 0x01000, 0x02000, 0x04000, 0x08000, 0x10000, 0x00001, 0x00002, 0x00004, 0x00008, 0x04210, 0x08420, 0x10840, 0x01080, 0x02100,
+    0x0F83E, 0x10842, 0x01084, 0x02108, 0x04210, 0x08420, 0x10840, 0x01080, 0x02100, 0x04200, 0x08400, 0x10800, 0x01000, 0x12842, 0x05084, 0x0A108, 0x14210, 0x08421,
+    0x18C1C, 0x09425, 0x1284A, 0x05094, 0x0A128, 0x14250, 0x084A1, 0x10942, 0x01284, 0x02508, 0x04A10, 0x09421, 0x12842, 0x0C4A1, 0x18942, 0x11284, 0x02509, 0x04A12,
+    0x1EC88, 0x03599, 0x06B32, 0x0D665, 0x1ACCA, 0x15994, 0x0B328, 0x16650, 0x0CCA1, 0x19943, 0x13286, 0x0650D, 0x0CA1A, 0x1A1AC, 0x14359, 0x086B3, 0x10D66, 0x01ACC,
+    0x0F1B4, 0x112DD, 0x025BB, 0x04B76, 0x096ED, 0x12DDA, 0x05BB4, 0x0B769, 0x16ED2, 0x0DDA4, 0x1BB49, 0x17692, 0x0ED25, 0x0C896, 0x1912D, 0x1225B, 0x044B7, 0x0896E,
+    0x0408D, 0x0C196, 0x1832C, 0x10659, 0x00CB3, 0x01967, 0x032CF, 0x0659E, 0x0CB3C, 0x19679, 0x12CF3, 0x059E6, 0x0B3CD, 0x1A60C, 0x14C19, 0x09832, 0x13065, 0x060CB,
+    0x1D8FF, 0x06900, 0x0D201, 0x1A402, 0x14805, 0x0900A, 0x12014, 0x04029, 0x08052, 0x100A4, 0x00149, 0x00292, 0x00524, 0x06348, 0x0C690, 0x18D20, 0x11A40, 0x03480,
+    0x03A10, 0x04E30, 0x09C61, 0x138C3, 0x07186, 0x0E30C, 0x1C618, 0x18C31, 0x11862, 0x030C4, 0x06188, 0x0C310, 0x18620, 0x14271, 0x084E3, 0x109C6, 0x0138C, 0x02718,
+    0x0F826, 0x1086A, 0x010D4, 0x021A8, 0x04350, 0x086A0, 0x10D40, 0x01A80, 0x03501, 0x06A02, 0x0D405, 0x1A80A, 0x15014, 0x1A843, 0x15086, 0x0A10D, 0x1421A, 0x08435,
+    0x18FDC, 0x09065, 0x120CA, 0x04195, 0x0832A, 0x10654, 0x00CA9, 0x01953, 0x032A7, 0x0654E, 0x0CA9C, 0x19539, 0x12A73, 0x0C483, 0x18906, 0x1120C, 0x02419, 0x04832,
+    0x01C70, 0x02490, 0x04920, 0x09241, 0x12482, 0x04905, 0x0920B, 0x12416, 0x0482D, 0x0905B, 0x120B6, 0x0416D, 0x082DA, 0x12124, 0x04249, 0x08492, 0x10924, 0x01248,
+    0x001FB, 0x0020C, 0x00418, 0x00830, 0x01061, 0x020C2, 0x04184, 0x08308, 0x10610, 0x00C21, 0x01843, 0x03087, 0x0610E, 0x0C010, 0x18020, 0x10041, 0x00083, 0x00106,
+    0x1FFF1, 0x00012, 0x00024, 0x00048, 0x00090, 0x00120, 0x00240, 0x00480, 0x00900, 0x01201, 0x02402, 0x04804, 0x09009, 0x12000, 0x04001, 0x08002, 0x10004, 0x00009,
+    0x1FF03, 0x00104, 0x00208, 0x00410, 0x00820, 0x01041, 0x02082, 0x04104, 0x08208, 0x10410, 0x00821, 0x01043, 0x02086, 0x04008, 0x08010, 0x10020, 0x00041, 0x00082,
+  ];
+
+  mem maincpu: u8[32768];
+  mem gfx1: u8[16384];
+  mem proms: u8[32];
+  mem logic: u8[64];
+  inst cpu: z80;
+  mem ram: u8[2048];
+  mem tiles: u8[1024];
+  mem objects: u8[256];
+  mem screen: u24[172032]; // 224 x 768
+
+  reg hc: u8;              // the tick of the line, 0..191
+  reg line: u9 = 240;      // 0..263
+  reg nmi: u1;
+  reg functions: u24;      // bit n: what function n of the latches' (logic bytes 32..55) was last set to
+  reg pitch: u8;
+  reg star_turns: u17;     // the turns of the stars' register from 0 to the start of line 0, below 131071
+  reg blink: u2;
+  reg blink_due: u22;      // the ticks to the next step of `blink`
+
+  fn lookup(k: u5) -> u24 {
+    let b: u8 = proms[k];
+    let r: u8 = LEVEL3[b[2:0]];
+    let g: u8 = LEVEL3[b[5:3]];
+    let l: u8 = LEVEL2[b[7:6]];
+    return logic[61] == 1 ? cat(g, l, r) : cat(r, g, l);
+  }
+
+  // The stars' register after n turns from 0.
+  fn turned(n: u17) -> u17 {
+    var s: u17 = 0;
+    for k: u5 in 0..17 {
+      if (n >> k)[0] == 1 {
+        let row: u9 = zext(k, 9) * 18;
+        var t: u17 = TURNS[row];
+        for i: u5 in 0..17 {
+          if (s >> i)[0] == 1 {
+            t = t ^ TURNS[row + 1 + zext(i, 9)];
+          }
+        }
+        s = t;
+      }
+    }
+    return s;
+  }
+
+  fn turn(s: u17) -> u17 {
+    return cat(s[12] ^ !s[0], s[16:1]);
+  }
+
+  // x + y turns, below 131071 as both are.
+  fn sum(x: u17, y: u17) -> u17 {
+    let s: u18 = zext(x, 18) + zext(y, 18);
+    return (s >= 131071 ? s - 131071 : s)[16:0];
+  }
+
+  proc dot(x: u10, y: u8, c: u24) {
+    let down: u18 = zext(y - 16, 18);
+    screen[TURNED == 1 ? zext(767 - x, 18) * 224 + down : zext(x, 18) * 224 + 223 - down] = c;
+  }
+
+  proc pixel(x: u8, y: u8, c: u24) {
+    let at: u10 = zext(x, 10) * 3;
+    dot(at, y, c);
+    dot(at + 1, y, c);
+    dot(at + 2, y, c);
+  }
+
+  // The dots of a star, if there is one in the register, over the background.
+  fn star(s: u17, mask: u6, ground: u24) -> u24 {
+    let c: u6 = ~s[8:3];
+    return s[16:9] == 0xFF && s[0] == 0 && (mask == 0x3F || (c & mask) != 0) ? cat(STAR[cat(c[4], c[5])], STAR[cat(c[2], c[3])], STAR[cat(c[0], c[1])]) : ground;
+  }
+
+  // Draws line y of the picture.
+  proc draw(y: u8) {
+    let flip_x: u1 = functions[3];
+    let flip_y: u1 = functions[4];
+    let half: u14 = cat(logic[62][5:0], 8'h00);
+    let bank: u3 = functions[7:5];
+    let numbers: u2 = logic[60][1:0];
+    let ground: u24 = logic[59] == 2 ? cat(functions[9] == 1 ? 8'h55 : 8'h00, functions[10] == 1 ? 8'h47 : 8'h00, functions[8] == 1 ? 8'h55 : 8'h00)
+      : logic[59] == 1 && functions[8] == 1 ? 24'h000056 : 24'h000000;
+    let stars: u1 = functions[2] == 1 && logic[59] != 2 && (logic[59] == 0 || blink != 2 || y[1] == 1);
+    let mask: u6 = logic[59] == 0 || blink[1] == 1 ? 6'h3F : blink[0] == 0 ? 6'h20 : 6'h08;
+    var s: u17 = turned(sum(logic[59] == 0 ? star_turns : 17'd0, cat(y, 9'd0)));
+    for x9: u9 in 0..256 {
+      let x: u8 = x9[7:0];
+      let tx: u8 = flip_x == 1 ? 255 - x : x;
+      let column: u8 = zext(tx[7:3], 8);
+      let ty: u8 = (flip_y == 1 ? 255 - y : y) + objects[column << 1];
+      let t: u8 = tiles[cat(ty[7:3], tx[7:3])];
+      let number: u10 = numbers == 1 && bank[2] == 1 && t[7:6] == 2 ? cat(2'b01, bank[1:0], t[5:0]) : cat(1'b0, numbers == 2 ? bank[0] : 1'b0, t);
+      let at: u14 = zext(cat(number, ty[2:0]), 14) & (half - 1);
+      let p: u2 = cat((gfx1[at] >> (7 - tx[2:0]))[0], (gfx1[at | half] >> (7 - tx[2:0]))[0]);
+      let s2: u17 = turn(s);
+      if p != 0 {
+        pixel(x, y, lookup(cat(objects[(column << 1) + 1][2:0], p)));
+      } else if stars == 1 && (x[3] ^ y[0]) == 1 {
+        let left: u10 = zext(x, 10) * 3;
+        let second: u24 = star(s2, mask, ground);
+        dot(left, y, star(s, mask, ground));
+        dot(left + 1, y, second);
+        dot(left + 2, y, second);
+      } else {
+        pixel(x, y, ground);
+      }
+      s = turn(s2);
+    }
+    for k: u4 in 0..8 {
+      let n: u3 = (7 - k)[2:0];
+      let base: u8 = cat(3'b010, n, 2'b00);
+      let what: u8 = objects[base + 1];
+      let top: u8 = 240 - objects[base] + (n < 3 ? 8'd1 : 8'd0);
+      let left: u8 = objects[base + 3] + 1;
+      let sy: u8 = flip_y == 1 ? 240 - top : top;
+      let sx: u8 = flip_x == 1 ? 240 - left : left;
+      let dy: u8 = y - sy;
+      if y >= sy && dy < 16 {
+        let py: u4 = (what[7] == 1 && numbers != 3) ^ flip_y == 1 ? 15 - dy[3:0] : dy[3:0];
+        let mirror: u1 = (what[6] == 1 && numbers != 3) ^ flip_x;
+        let number: u8 = numbers == 3 ? what : numbers == 1 && bank[2] == 1 && what[5:4] == 2 ? cat(2'b01, bank[1:0], what[3:0])
+          : cat(1'b0, numbers == 2 ? bank[0] : 1'b0, what[5:0]);
+        for i: u5 in 0..16 {
+          let px: u4 = mirror == 1 ? 15 - i[3:0] : i[3:0];
+          let at: u14 = zext(cat(number, py[3], px[3], py[2:0]), 14) & (half - 1);
+          let p: u2 = cat((gfx1[at] >> (7 - px[2:0]))[0], (gfx1[at | half] >> (7 - px[2:0]))[0]);
+          let x: u9 = zext(sx, 9) + zext(i, 9);
+          if p != 0 && (flip_x == 1 ? x < 239 : x >= 17 && x < 256) {
+            pixel(x[7:0], y, lookup(cat(objects[base + 2][2:0], p)));
+          }
+        }
+      }
+    }
+    var shell: u4 = 8;
+    var missile: u1 = 0;
+    let row: u8 = flip_y == 1 ? 255 - y : y;
+    let row_before: u8 = flip_y == 1 ? 255 - (y - 1) : y - 1;
+    for n: u4 in 0..8 {
+      if objects[cat(3'b011, n[2:0], 2'b01)] + (n < 3 ? row_before : row) == 0xFF {
+        if n == 7 {
+          missile = 1;
+        } else {
+          shell = n;
+        }
+      }
+    }
+    if shell != 8 {
+      shot(255 - objects[cat(3'b011, shell[2:0], 2'b11)], y, logic[58] == 1 ? 24'hFFFF00 : 24'hFFFFFF);
+    }
+    if missile == 1 {
+      shot(255 - objects[127], y, logic[58] == 2 ? 24'hFF00FF : 24'hFFFF00);
+    }
+  }
+
+  proc shot(end: u8, y: u8, c: u24) {
+    for i: u3 in 1..5 {
+      let back: u8 = logic[58] == 1 ? zext(i, 8) + 4 : zext(i, 8);
+      if (logic[58] != 1 || i <= 2) && end >= back {
+        pixel(end - back, y, c);
+      }
+    }
+  }
+
+  // What is at the Z80's address.
+  wire here: u4;
+
+  comb {
+    note = pitch;
+    speed = functions[15:12];
+    sounds = functions[23:16];
+    mixer = logic[63][0];
+    let a: u16 = cpu.addr;
+    here = logic[zext(a[15:11], 6)][3:0];
+    let access: u1 = cpu.mreq == 1 && cpu.rfsh == 0;
+    frame = line == 240 && hc == 0;
+    cpu.int = 0;
+    cpu.nmi = nmi;
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    ppi_select = access == 0 ? 2'b00 : here == 11 ? 2'b01 : here == 12 ? 2'b10 : here == 13 ? a[9:8] : 2'b00;
+    ppi_a = (a >> logic[57][3:0])[1:0];
+    rd = cpu.rd;
+    wr = cpu.wr;
+    data = cpu.data;
+    cpu.din = cpu.iorq == 1 ? 8'hFF
+      : here == 1 ? maincpu[a[14:0]] : here == 2 ? ram[zext(a[9:0], 11)] : here == 3 ? ram[a[10:0]] : here == 4 ? tiles[a[9:0]] : here == 5 ? objects[a[7:0]]
+      : here == 6 ? switches[7:0] : here == 7 ? switches[15:8] : here == 8 ? switches[23:16]
+      : (ppi_select[0] == 1 ? ppi0 : 8'hFF) & (ppi_select[1] == 1 ? ppi1 : 8'hFF);
+  }
+
+  tick {
+    let a: u16 = cpu.addr;
+    let d: u8 = cpu.data;
+    if hc == 0 && line >= 16 && line < 240 {
+      if line == 16 {
+        star_turns = sum(star_turns, functions[3] == 1 ? 17'd1 : 17'd131070);
+      }
+      draw(line[7:0]);
+    }
+    if hc == 0 && line == 240 && functions[1] == 1 {
+      nmi = 1;
+    }
+    if blink_due == 0 {
+      blink = blink + 1;
+      blink_due = 2554675;   // 0.693 * (100 kOhm + 2 * 10 kOhm) * 10 uF
+    } else {
+      blink_due = blink_due - 1;
+    }
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      match here {
+        2 => { ram[zext(a[9:0], 11)] = d; }
+        3 => { ram[a[10:0]] = d; }
+        4 => { tiles[a[9:0]] = d; }
+        5 => { objects[a[7:0]] = d; }
+        6 | 7 | 8 | 9 => {
+          let latch: u6 = here == 7 ? 6'd40 : here == 8 ? 6'd48 : 6'd32;
+          let f: u5 = logic[latch + zext((a >> logic[56][3:0])[2:0], 6)][4:0];
+          let bit: u24 = 24'd1 << f;
+          if f == 2 && d[0] == 1 && functions[2] == 0 {
+            // MAME counts the turns since the start of line 0 as 512 for each line and one for each dot of the time at which its
+            // Z80 writes, 2 ticks before WR.
+            let at: u9 = hc >= 2 ? line : line == 0 ? 9'd263 : line - 1;
+            let since: u18 = (zext(at, 18) << 9) + zext(hc >= 2 ? hc - 2 : hc + 190, 18) * 6;
+            star_turns = since == 0 ? 17'd0 : ((since > 131071 ? 18'd262142 : 18'd131071) - since)[16:0];
+          }
+          if f != 0 {
+            functions = d[0] == 1 ? functions | bit : functions & ~bit;
+          }
+          if f == 1 && d[0] == 0 {
+            nmi = 0;
+          }
+        }
+        10 => { pitch = d; }
+        _ => { }
+      }
+    }
+    if hc == 191 {
+      hc = 0;
+      line = line == 263 ? 9'd0 : line + 1;
+    } else {
+      hc = hc + 1;
+    }
+  }
+}
+
+// Galaxian's sound circuit, whose parts' values galaxian_a.cpp gives. Its voltages are computed 192,000 times a second, as
+// numbers of 1/2^24 V in two's complement. MAME computes the same circuit in floating point at another rate, so the two
+// sounds are alike and not equal: checks/galaxian-sound-mame.ts measures how far apart they are.
+//
+// - The note: a counter of 1.536 MHz counts from `pitch` to 255 and starts again (while `pitch` is 255 it stands); each
+//   time a counter of 4 bits, whose bits 0, 2 and 3 are heard, goes on by one.
+// - The background: `speed` sets the current that charges a capacitor from 5/3 V to 10/3 V, at which it starts
+//   again. Its voltage moves the pitch of three 555 timers, which `outputs` 0, 1 and 2 let run.
+// - The noise: a shift register of 17 bits, latched every other line.
+// - The hit, outputs[3]: the noise, let through by a capacitor that the output charges and that empties in 0.4 s, through
+//   a filter around 168 Hz.
+// - The shot, outputs[5]: a 555 timer whose pitch falls while the output is 1, and which the noise shakes; its sound
+//   fades in 0.1 s after the output is 0.
+// - The mixer: Galaxian's, or with `mixer` = 1 Moon Cresta's, whose background is quieter. outputs[6] and [7] make the
+//   note's bits 2 and 3 louder.
+component galaxian_sound {
+  in pitch: u8;
+  in speed: u4;
+  in outputs: u8;
+  in mixer: u1;
+  out strobe: u1;
+  out level: u16;            // two's complement, 16384 for 1 V
+
+  reg phase: u4;             // ticks since the last sample
+  reg note: u8;
+  reg octaves: u4;
+  reg low: u4;               // how many of the sample's 8 counts bit 0 of `octaves` was 1, bit 2, bit 3
+  reg middle: u4;
+  reg high: u4;
+  reg ramp: u32;             // the voltages of the capacitors: the background's current source,
+  mem timers: u32[4];        //   the background's three 555 timers and the shot's,
+  reg charging: u4 = 0xF;    //   (bit n: timer n charges its own, and its output is high)
+  reg hum: u32;              //   behind the background's timers,
+  reg hit: u32;              //   the hit's, and the two of its filter,
+  reg band: u32;
+  reg bass: u32;
+  reg shot: u32;             //   the shot's,
+  reg fall: u32;             //   what makes the shot's pitch fall,
+  reg edge: u32;             //   behind the shot,
+  reg rest: u32;             //   and behind the mixer
+  reg sound: u32;
+  reg shifter: u17;
+  reg shifter_ticks: u5;
+  reg noise: u1;
+  reg noise_ticks: u9;
+
+  const VOLT: u32 = 16777216;
+  // How far the background's capacitor charges in a sample, for each `speed`.
+  const RAMP: u16[16] = [824, 784, 739, 699, 642, 602, 557, 517, 424, 384, 339, 299, 242, 202, 157, 117];
+  // What part (of 2^32) of the way to 5 V each timer's capacitor charges in a sample, and to 0 V discharges.
+  const CHARGE: u32[4] = [3922703, 5199088, 6984821, 69339252];
+  const DISCHARGE: u32[4] = [4756858, 6773327, 10155983, 100485939];
+  // The mixer's weights (of 2^16) of the note's three bits, the background, the hit and the shot, for each outputs[7:6]
+  // of Galaxian and then of Moon Cresta.
+  const WEIGHTS: u16[48] = [
+    950, 1425, 0, 6146, 32919, 19751,
+    694, 3333, 0, 4493, 32919, 19751,
+    763, 1144, 1678, 4935, 32919, 19751,
+    589, 2826, 1295, 3810, 32919, 19751,
+    1466, 2199, 0, 3225, 36653, 21992,
+    1365, 6554, 0, 3004, 34133, 20480,
+    1397, 2096, 3074, 3074, 34934, 20960,
+    1305, 6266, 2872, 2872, 32637, 19582];
+
+  fn part_of(v: u32, part: u32) -> u32 {
+    return sar(sext(v, 64) * zext(part, 64), 32)[31:0];
+  }
+  // `v` after a sample in which it goes `part` / 2^32 of the way to `to`.
+  fn toward(v: u32, to: u32, part: u32) -> u32 {
+    return v + part_of(to - v, part);
+  }
+  fn weighted(v: u32, weight: u16) -> u32 {
+    return sar(sext(v, 64) * zext(weight, 64), 16)[31:0];
+  }
+  // The capacitor of a hit or a shot, which `on` charges to 3.3 V, and which otherwise empties while `through` is 1.
+  fn fading(v: u32, on: u1, through: u1, part: u32) -> u32 {
+    return on == 1 ? 55364813 : through == 1 ? toward(v, 0, part) : v;
+  }
+
+  // Timer n runs for a sample with the control voltage `control`. Below 0.25 V it stands.
+  proc run(n: u2, control: u32) {
+    if control[31] == 0 && control >= VOLT >> 2 {
+      let v: u32 = timers[n];
+      var up: u1 = v >= control ? 1'd0 : v <= control >> 1 ? 1'd1 : (charging >> n)[0];
+      let next: u32 = up == 1 ? toward(v, 5 * VOLT, CHARGE[n]) : toward(v, 0, DISCHARGE[n]);
+      if up == 1 && next >= control {
+        up = 0;
+      } else if up == 0 && next <= control >> 1 {
+        up = 1;
+      }
+      timers[n] = next;
+      charging = up == 1 ? charging | 4'd1 << n : charging & ~(4'd1 << n);
+    }
+  }
+
+  comb {
+    strobe = phase == 15;
+    let size: u32 = sar(sound, 10);
+    level = size + 32768 < 65536 ? size[15:0] : size[31] == 1 ? 16'h8000 : 16'h7FFF;
+  }
+
+  tick {
+    if phase[0] == 1 {
+      if pitch != 255 {
+        if note == 255 {
+          note = pitch;
+          octaves = octaves + 1;
+        } else {
+          note = note + 1;
+        }
+      }
+      low = low + zext(octaves[0], 4);
+      middle = middle + zext(octaves[2], 4);
+      high = high + zext(octaves[3], 4);
+    }
+    if shifter_ticks == 24 {
+      shifter_ticks = 0;
+      shifter = cat(shifter[15:0], ~(shifter[16] ^ shifter[4]));
+    } else {
+      shifter_ticks = shifter_ticks + 1;
+    }
+    if noise_ticks == 383 {
+      noise_ticks = 0;
+      noise = ~(shifter[16] ^ shifter[4]);
+    } else {
+      noise_ticks = noise_ticks + 1;
+    }
+    if phase == 15 {
+      ramp = ramp >= 55924053 ? 32'd27962027 : ramp + zext(RAMP[speed], 32);
+      let control: u32 = (zext(ramp, 64) * 93424 >> 16)[31:0] - 17848102;
+      var running: u32 = 0;
+      for n: u2 in 0..3 {
+        if (outputs >> n)[0] == 1 {
+          run(n, control);
+          running = (charging >> n)[0] == 1 ? running + VOLT + (VOLT >> 1) : running;
+        } else {
+          timers[n] = 0;
+          charging = charging | 4'd1 << n;
+        }
+      }
+      hum = toward(hum, running, 66587296);
+
+      hit = fading(hit, outputs[3], noise, 59116);
+      band = band + part_of((noise == 1 ? hit : 0) - bass - weighted(band, 26482), 23556836);
+      bass = bass + part_of(band, 23556836);
+      let passed: u32 = 2 * VOLT - weighted(band, 41489);
+      let heard: u32 = passed[31] == 1 ? 0 : passed > 58720256 ? 32'd58720256 : passed;     // the amplifier's limits, 0 and 3.5 V
+
+      fall = toward(fall, outputs[5] == 1 ? 0 : 4 * VOLT, 216335);
+      let shaken: u32 = weighted(fall, 53718) + (noise == 1 ? 32'd12101598 : 32'd0);
+      run(3, shaken);
+      shot = fading(shot, outputs[5], charging[3], 223690);
+      let bang: u32 = charging[3] == 1 ? shot : 0;
+      edge = toward(edge, bang, mixer == 1 ? 905402560 : 1077423786);
+
+      let w: u6 = zext(cat(mixer, outputs[7:6]), 6) * 6;
+      let mixed: u32 = weighted(zext(low, 32) << 23, WEIGHTS[w]) + weighted(zext(middle, 32) << 23, WEIGHTS[w + 1]) + weighted(zext(high, 32) << 23, WEIGHTS[w + 2])
+        + weighted(hum, WEIGHTS[w + 3]) + weighted(heard, WEIGHTS[w + 4]) + weighted(bang - edge, WEIGHTS[w + 5]);
+      rest = toward(rest, mixed, 2236380);
+      sound = mixed - rest;
+      low = 0;
+      middle = 0;
+      high = 0;
+    }
+    phase = phase + 1;
+  }
+}
+
+component galaxian(TURNED: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  mem wiring: u8[32];
+  inst board: galaxian_core(TURNED = TURNED);
+  inst panel: cabinet(wiring = wiring);
+  inst voice: galaxian_sound;
+
+  host clock main(ticks = 3072000);
+  host video screen(memory = board.screen, width = 224, height = 768, frame = board.frame, pixel_shape = [3, 1]);
+  host audio sound(samples = 192000, seconds = 1, strobe = voice.strobe, channels = [voice.level]);
+  host media maincpu(memory = board.maincpu);
+  host media gfx1(memory = board.gfx1);
+  host media proms(memory = board.proms);
+  host media logic(memory = board.logic);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  comb {
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    board.switches = panel.switches;
+    board.ppi0 = 0xFF;
+    board.ppi1 = 0xFF;
+    voice.pitch = board.note;
+    voice.speed = board.speed;
+    voice.outputs = board.sounds;
+    voice.mixer = board.mixer;
+  }
+}
+
+component galaxian_konami(TURNED: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  mem wiring: u8[32];
+  inst board: galaxian_core(TURNED = TURNED);
+  inst panel: cabinet(wiring = wiring);
+  inst controls: i8255;
+  inst orders: i8255;
+  mem audiocpu: u8[8192];
+  inst sound_cpu: z80;
+  mem sound_ram: u8[1024];
+  inst psg1: ay38910;
+  inst psg2: ay38910;
+
+  reg due: u26;            // 14318181 for each tick, modulo 8 * 3072000
+  reg count: u13 = 5116;   // the sound Z80's cycles, modulo 5120, as MAME's Z80 reads them: 4 before the end of the reading cycle
+  reg order_last: u1 = 1;  // bit 3 of `order` in the tick before
+  reg sound_int: u1;
+
+  host clock main(ticks = 3072000);
+  host video screen(memory = board.screen, width = 224, height = 768, frame = board.frame, pixel_shape = [3, 1]);
+  host audio sound(samples = 14318181, seconds = 64, strobe = psg1.strobe, channels = [level]);
+  host media maincpu(memory = board.maincpu);
+  host media gfx1(memory = board.gfx1);
+  host media proms(memory = board.proms);
+  host media audiocpu(memory = audiocpu);
+  host media logic(memory = board.logic);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  wire level: u16;         // two's complement
+  wire step: u1;
+  wire order: u8;          // what the main Z80 orders at PPI 1's port B, which floats high while it is an input
+
+  comb {
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    board.switches = panel.switches;
+    controls.a = board.ppi_a;
+    controls.din = board.data;
+    controls.rd = board.ppi_select[0] == 1 && board.rd == 1;
+    controls.wr = board.ppi_select[0] == 1 && board.wr == 1;
+    controls.pa_in = panel.switches[7:0];
+    controls.pb_in = panel.switches[15:8];
+    controls.pc_in = panel.switches[23:16];
+    orders.a = board.ppi_a;
+    orders.din = board.data;
+    orders.rd = board.ppi_select[1] == 1 && board.rd == 1;
+    orders.wr = board.ppi_select[1] == 1 && board.wr == 1;
+    orders.pa_in = 0xFF;
+    orders.pb_in = 0xFF;
+    orders.pc_in = panel.switches[31:24];
+    board.ppi0 = controls.dout;
+    board.ppi1 = orders.dout;
+    order = orders.pb_oe == 1 ? orders.pb : 8'hFF;
+
+    step = due + 14318181 >= 24576000;
+    let a: u16 = sound_cpu.addr;
+    let io: u1 = sound_cpu.iorq == 1 && sound_cpu.m1 == 0;
+    sound_cpu.clock_enable = step;
+    sound_cpu.reset = 0;
+    sound_cpu.nmi = 0;
+    sound_cpu.int = sound_int;
+    sound_cpu.din = sound_cpu.iorq == 1 ? (io == 1 ? (a[5] == 1 ? psg2.dout : 8'hFF) & (a[7] == 1 ? psg1.dout : 8'hFF) : 8'hFF)
+      : a[15:13] == 0 ? audiocpu[a[12:0]] : a[15] == 1 && a[12] == 0 ? sound_ram[a[9:0]] : 8'h00;
+    psg1.clock = step;
+    psg1.din = sound_cpu.data;
+    psg1.latch = io == 1 && sound_cpu.wr == 1 && a[6] == 1;
+    psg1.wr = io == 1 && sound_cpu.wr == 1 && a[7:6] == 2;
+    psg1.pa_in = orders.pa_oe == 1 ? orders.pa : 8'hFF;
+    let late: u1 = count >= 2560;
+    let part: u13 = late == 1 ? count - 2560 : count;
+    psg1.pb_in = cat(late, part[11:10], part[8], 4'b1110);
+    psg2.clock = step;
+    psg2.din = sound_cpu.data;
+    psg2.latch = io == 1 && sound_cpu.wr == 1 && a[4] == 1;
+    psg2.wr = io == 1 && sound_cpu.wr == 1 && a[5:4] == 2;
+    psg2.pa_in = 0xFF;
+    psg2.pb_in = 0xFF;
+    let both: u17 = cat(psg1.level[15], psg1.level) + cat(psg2.level[15], psg2.level);
+    level = order[4] == 1 ? 16'h0000 : both[16:1];
+  }
+
+  tick {
+    due = step == 1 ? due + 14318181 - 24576000 : due + 14318181;
+    if step == 1 {
+      count = count == 5119 ? 13'd0 : count + 1;
+    }
+    let a: u16 = sound_cpu.addr;
+    if sound_cpu.mreq == 1 && sound_cpu.wr == 1 && a[15] == 1 && a[12] == 0 {
+      sound_ram[a[9:0]] = sound_cpu.data;
+    }
+    if sound_cpu.iorq == 1 && sound_cpu.m1 == 1 {
+      sound_int = 0;
+    } else if order_last == 1 && order[3] == 0 {
+      sound_int = 1;
+    }
+    order_last = order[3];
+  }
+}

@@ -57,6 +57,11 @@ test('the files of a set are a way to play them on its board', () => {
   const setups = { ...setupsOf(join(root, 'machines', 'pacman-board'))!, sets: made };
   const ways = waysToPlay([file('x', A), file('y', B), file('z', C)], [{ name: 'pacman-board', setups, drives: [] }]);
   assert.deepEqual(ways.map((w) => w.set?.found.set.name), ['first', 'clone']);
+  // A file that a rule of another machine knows is that machine's, unless its archive bears the set's name.
+  const machines = [{ name: 'pacman-board', setups, drives: [] }, { name: 'atari2600', setups: setupsOf(join(root, 'machines', 'atari2600'))!, drives: [] }];
+  const opened = (archive: string) => waysToPlay([file('x', A, archive), file('y', B, archive), file('other.bin', bytes(4096, 5), archive)], machines).map((w) => w.set?.found.set.name ?? w.machine);
+  assert.deepEqual(opened('mine.zip').sort(), ['atari2600', 'first']);
+  assert.deepEqual(opened('first.zip'), ['first']);
 });
 
 test('a driver\'s text is read as the C preprocessor and MAME\'s macros give it', () => {

@@ -16,6 +16,7 @@ import { BOARDS, type Board, type Game } from '../checks/arcade-boards.ts';
 import { controlOf, CONTROL, formatSets, INVERT, type GameSet, type Load, type Sets } from '../web/sets.ts';
 import { root } from './load.ts';
 import { cps1Data } from './mame-cps1.ts';
+import { galaxianData } from './mame-galaxian.ts';
 import { string, value } from './c-text.ts';
 import { gated } from './mame.ts';
 
@@ -23,6 +24,7 @@ import { gated } from './mame.ts';
 // ROM regions; null: not a set that the board runs.
 const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, number>) => Record<string, Uint8Array> | null> = {
   cps1: ([video]) => cps1Data(video),
+  'galaxian-board': () => galaxianData,
 };
 
 const LOADS: [string, string][] = [
