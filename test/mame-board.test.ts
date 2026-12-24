@@ -10,6 +10,16 @@ import { hashesOf } from '../checks/mame-board.ts';
 import { CPS1 } from '../checks/cps1-mame.ts';
 import { GALAXIAN } from '../checks/galaxian-mame.ts';
 import { TAITO_F2 } from '../checks/taito-f2-mame.ts';
+import { CAPCOM_1984 } from '../checks/capcom-1984-mame.ts';
+import { CAPCOM_8BIT } from '../checks/capcom-8bit-mame.ts';
+import { IREM_M52 } from '../checks/irem-m52-mame.ts';
+import { IREM_M62 } from '../checks/irem-m62-mame.ts';
+import { WILLIAMS } from '../checks/williams-6809-mame.ts';
+import { LADY_BUG_BOARD } from '../checks/lady-bug-mame.ts';
+import { MCR } from '../checks/mcr-mame.ts';
+import { SETA } from '../checks/seta-mame.ts';
+import { SNK68 } from '../checks/snk68-mame.ts';
+import { TECMO_BOARD } from '../checks/tecmo-board-mame.ts';
 import { TOAPLAN1 } from '../checks/toaplan1-mame.ts';
 import { GALAXIAN_SOUND, HEARD, heard } from '../checks/galaxian-sound-mame.ts';
 import { BOARD_SOURCES, boardMame } from './mame.ts';
@@ -19,7 +29,7 @@ test('the MAME that the board checks are compared with holds every board\'s driv
   assert.deepEqual(BOARDS.flatMap((b) => b.sources).filter((s) => !BOARD_SOURCES.includes(s)), []);
 });
 
-for (const board of [CPS1, GALAXIAN, TOAPLAN1, TAITO_F2]) {
+for (const board of [CAPCOM_1984, CAPCOM_8BIT, CPS1, GALAXIAN, IREM_M52, IREM_M62, LADY_BUG_BOARD, MCR, SETA, SNK68, TECMO_BOARD, TOAPLAN1, WILLIAMS, TAITO_F2]) {
   test(`MAME gives, for each run of the check ${board.id}, the hashes that it records`, (t) => {
     const exe = boardMame();
     if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');

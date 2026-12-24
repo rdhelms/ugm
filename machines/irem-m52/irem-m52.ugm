@@ -1,0 +1,378 @@
+// Irem's arcade boards of 1982 and 1983: a Z80 (machines/z80), a layer of tiles, 24 to 128 sprites, and Irem's sound board
+// (machines/irem-m62/irem-sound.ugm). BOARD says which one of the boards with a game's own tile circuits:
+//
+//   0 Moon Patrol (M52)   1 Tropical Angel (M57)   2 10-Yard Fight (M58)   3 Traverse USA
+//
+// Derived from MAME's m52.cpp, m57.cpp, m58.cpp and travrusa.cpp, and from its resnet.cpp for the colours' levels (BSD-3-Clause,
+// revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the Z80's clock, 18.432 MHz / 6. A line is 192 ticks, two pixels in each, and a frame is 282 lines.
+//   Places below are MAME's pixels x and lines y, of which these are shown:
+//                    x           y           INT
+//     BOARD 0    136..375     22..273    from line 274 until it is taken
+//     BOARD 1      8..247      8..247    from line 248 until it is taken
+//     BOARD 2      0..255     42..265    from line 266 until it is taken
+//     BOARD 3      8..247      0..255    during the lines 256 to 281
+//   MAME gives BOARD 1 a frame of 1/57 s, and says that a Moon Patrol board's was measured at 1/56.75 s, which is that of 282 lines.
+// - Addresses: the ROM from 0000 on; E000-EFFF RAM (BOARD 0 and 1: E000-E7FF); D000-D7FF: a read gives by A2..A0 = 0..4 the input
+//   bits 0..39, 8 at each; a write by A1..A0 = 0 the sound board's order, and = 1 which way up: bit 0 is 1 while the picture
+//   stands upright (the DIP switch that is input bit 32 inverts it).
+//     BOARD 0   8000-83FF the tiles' numbers, 8400-87FF their attributes; 8800-8FFF the check chip: how many of bits 6..0 of
+//               the last write to port 40 are 1, exclusive or bit 7; C800-CFFF the sprites (A10 is not decoded).
+//               Ports, by A7..A5: 0 the scroll, 2 and 3 the near scenery's x and y, 4 and 5 the far one's, 6 which scenery is shown.
+//     BOARD 1   8000-87FF the tiles, attribute first; 9000-91FF the scroll of each line; C820-C8FF the sprites.
+//     BOARD 2   8000-8FFF the tiles, number first; 9000-9FFF the panel's pixels (written only); A000 and A200 the scroll in x, A400 in
+//               y, A800 other than 0 hides the panel; C820-C87F the sprites.
+//     BOARD 3   8000-8FFF the tiles, number first; 9000 and A000 the scroll in x; C800-C9FF the sprites.
+// - Tiles: 8 x 8 pixels of 2 bits on BOARD 0 and 3 on the others, the first plane the lowest. `tile_at` has where a pixel's tile is, and what
+//   its attribute's bits are. On BOARD 0 the first 7 rows are drawn over the scenery with all their pixels, and the others without value 0.
+//   On BOARD 3 the values 6 and 7 of colour 15 stand in front of the sprites.
+// - BOARD 1: on lines 128 to 247 the picture's pixels are moved left by a number of 16 bits, whose low byte is at 9000 + line and high byte
+//   at 9100 + line; beyond the picture's edge is the edge's pixel.
+// - BOARD 0's sceneries are pictures of 256 x 64, 4 pixels in a byte, that repeat across; the 192 lines below one are of its value 3. Bit 5 of port C0 hides them all, 4
+//   the far one (4 KiB of `scenery`), 1 the hills (the next 4 KiB), and 2 the city (the next), which is shown only without the hills.
+// - Sprites, 4 bytes each: y; colour (bits 4..0; BOARD 0 and 3: 3..0), flips in x (6) and y (7); number; x. The first is in front;
+//   on BOARD 0 the first of each 16, of which the last 16 are in front. They are 16 x 16 pixels, and 16 x 32 on BOARD 1 and 2.
+// - BOARD 2's panel is 56 x 256 pixels of 2 bits at the right, over everything: bytes 1 to 14 of each 16 are a line's, the low bits in 3..0.
+// - Colours, in `proms`: 000-1FF the tiles', a byte each on BOARD 0 and 3 and two halves of 4 bits, 100 apart, on the others; 200-21F the
+//   sprites', which 220-31F choose by colour and value; at 320 BOARD 0's sceneries' and BOARD 2's panel's (two halves, 100 apart).
+//   A byte is 7..6 red, 5..3 green, 2..0 blue, and on BOARD 0's tiles and sceneries 7..6 blue, 5..3 green, 2..0 red.
+//
+// Not described: the drums (irem-sound.ugm) and the coin counters.
+component irem_m52(BOARD: u2 = 0, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  const FIRST_X: u9 = BOARD == 0 ? 136 : BOARD == 2 ? 0 : 8;
+  const FIRST_Y: u9 = BOARD == 0 ? 22 : BOARD == 1 ? 8 : BOARD == 2 ? 42 : 0;
+  const END_Y: u9 = BOARD == 0 ? 274 : BOARD == 1 ? 248 : BOARD == 2 ? 266 : 256;
+  const WIDTH: u16 = BOARD == 2 ? 256 : 240;
+  const LINES: u16 = BOARD == 0 ? 252 : BOARD == 1 ? 240 : BOARD == 2 ? 224 : 256;
+  const PIXELS: u32 = BOARD == 0 ? 60480 : BOARD == 1 ? 57600 : BOARD == 2 ? 57344 : 61440;
+  const ACROSS: u16 = TURN == 0 ? WIDTH : LINES;
+  const HIGH: u16 = TURN == 0 ? LINES : WIDTH;
+  const TILE_PLANE: u15 = BOARD == 0 ? 0x1000 : 0x2000;
+  const SPRITE_PLANE: u16 = BOARD == 0 ? 0x1000 : BOARD == 3 ? 0x2000 : 0x4000;
+  const SPRITES: u8 = BOARD == 0 ? 64 : BOARD == 1 ? 56 : BOARD == 2 ? 24 : 128;
+  const SPRITES_AT: u10 = BOARD == 1 || BOARD == 2 ? 0x20 : 0;
+  const LEVEL3: u8[8] = [0, 33, 71, 104, 151, 184, 222, 255];
+  const LEVEL2: u8[4] = [0, BOARD[0] == 1 ? 71 : 81, BOARD[0] == 1 ? 151 : 174, BOARD[0] == 1 ? 222 : 255];
+  const SPRITE3: u8[8] = [0, BOARD[0] == 1 ? 33 : 26, BOARD[0] == 1 ? 71 : 55, BOARD[0] == 1 ? 104 : 81, BOARD[0] == 1 ? 151 : 118, BOARD[0] == 1 ? 184 : 144, BOARD[0] == 1 ? 222 : 174, BOARD[0] == 1 ? 255 : 200];
+  const SPRITE2: u8[4] = [0, BOARD[0] == 1 ? 71 : 62, BOARD[0] == 1 ? 151 : 132, BOARD[0] == 1 ? 222 : 193];
+
+  mem maincpu: u8[32768];
+  mem tiles: u8[24576];
+  mem sprites: u8[49152];
+  mem scenery: u8[16384];
+  mem proms: u8[1312];
+  mem wiring: u8[64];
+
+  mem ram: u8[4096];
+  mem tile_ram: u8[4096];
+  mem more_ram: u8[4096];      // BOARD 1: the scroll; BOARD 2: the panel
+  mem sprite_ram: u8[1024];
+  mem screen: u24[PIXELS];
+  mem line_colour: u24[256];   // of the line that is drawn
+  mem line_front: u1[256];
+  mem moved: u24[256];
+
+  inst cpu: z80;
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst sounds: irem_sound(CLOCK = 3072000, KIND = BOARD == 2 ? 2 : 1);
+
+  reg along: u8;
+  reg line: u9 = END_Y;
+  reg starts: u1;
+  reg pending: u1;
+  reg turned: u1;              // the picture is upside down
+  reg scroll_x: u16;
+  reg scroll_y: u8;
+  reg hides: u8;               // BOARD 0: port C0; BOARD 2: A800
+  reg near_x: u8;
+  reg near_y: u8;
+  reg far_x: u8;
+  reg far_y: u8;
+
+  host clock main(ticks = 3072000);
+  host video screen(memory = screen, width = ACROSS, height = HIGH, frame = frame);
+  host audio sound(samples = 48000, seconds = 1, strobe = sounds.strobe, channels = [sounds.level]);
+  host media maincpu(memory = maincpu);
+  host media soundcpu(memory = sounds.soundcpu);
+  host media tiles(memory = tiles);
+  host media sprites(memory = sprites);
+  host media scenery(memory = scenery);
+  host media proms(memory = proms);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  fn colour_of(b: u8) -> u24 {
+    return cat(LEVEL2[b[7:6]], LEVEL3[b[5:3]], LEVEL3[b[2:0]]);
+  }
+
+  // The same with red and blue the other way round.
+  fn turned_colour_of(b: u8) -> u24 {
+    return cat(LEVEL3[b[2:0]], LEVEL3[b[5:3]], LEVEL2[b[7:6]]);
+  }
+
+  // Two PROMs of 4 bits as one of 8, the low half at `at`.
+  fn halves(at: u11) -> u8 {
+    return cat(proms[at + 0x100][3:0], proms[at][3:0]);
+  }
+
+  // What the tile at (column, row) of the layer is: its number (10 bits), flips in y and x, and colour (7 bits).
+  fn tile_at(column: u6, row: u5) -> u19 {
+    let place: u12 = BOARD == 0 ? zext(cat(row, column[4:0]), 12) : cat(BOARD == 2 ? column[5] : 1'b0, row, column[4:0], 1'b0);
+    let plain: u12 = BOARD == 3 ? cat(row, column, 1'b0) : place;
+    let first: u8 = tile_ram[plain];
+    let second: u8 = tile_ram[BOARD == 0 ? plain | 0x400 : plain | 1];
+    let what: u8 = BOARD == 1 ? first : second;
+    let low: u8 = BOARD == 1 ? second : first;
+    return cat(BOARD == 0 ? cat(1'b0, what[7]) : what[7:6], low, BOARD == 1 || BOARD == 3 ? cat(what[4], what[5]) : BOARD == 2 ? cat(1'b0, what[5]) : 2'd0,
+      BOARD == 0 ? what[6:0] : BOARD == 2 ? zext(what[4:0], 7) : zext(what[3:0], 7));
+  }
+
+  proc draw_scenery(y: u9, which: u2, at_x: u8, at_y: u8) {
+    let down: u8 = (y - 16)[7:0] - at_y;
+    if y - 16 >= zext(at_y, 9) && y - 16 < zext(at_y, 9) + 256 {
+      for p: u9 in 0..240 {
+        let x: u8 = (p + 136 - 124)[7:0] - at_x;
+        let b: u8 = down >= 64 ? 8'hFF : scenery[cat(which, down[5:0], x[7:2])];
+        let v: u2 = cat((b >> (3 - zext(x[1:0], 3)))[0], (b >> (7 - zext(x[1:0], 3)))[0]);
+        if v != 0 {
+          let c: u5 = which == 0 ? cat(1'b0, v, 2'd0) : cat(which[1], 2'd0, v);
+          line_colour[p[7:0]] = turned_colour_of(proms[11'h320 + zext(c, 11)]);
+        }
+      }
+    }
+  }
+
+  proc draw_tiles(y: u9) {
+    let map_y: u8 = BOARD == 0 ? (y - 16)[7:0] : BOARD == 2 ? (y - 26)[7:0] + scroll_y : y[7:0];
+    let from: u9 = FIRST_X + (BOARD == 0 ? (map_y[7:6] == 3 ? 9'd128 - zext(scroll_x[7:0], 9) : 9'd128)
+      : BOARD == 1 ? (map_y[7:6] == 1 ? zext(more_ram[0x40], 9) : 9'd0)
+      : BOARD == 3 && map_y[7:6] == 3 ? 9'd0 : scroll_x[8:0]);
+    for n: u6 in 0..33 {
+      let t: u19 = tile_at(from[8:3] + n, map_y[7:3]);
+      let at: u15 = zext(cat(t[18:9], t[8] == 1 ? ~map_y[2:0] : map_y[2:0]), 15) & (TILE_PLANE - 1);
+      let b0: u8 = tiles[at];
+      let b1: u8 = tiles[at + TILE_PLANE];
+      let b2: u8 = BOARD == 0 ? 8'd0 : tiles[at + 2 * TILE_PLANE];
+      for i: u4 in 0..8 {
+        let p: u9 = cat(n, i[2:0]) - zext(from[2:0], 9);
+        if p < WIDTH[8:0] {
+          let k: u3 = t[7] == 1 ? i[2:0] : ~i[2:0];
+          let v: u3 = cat((b2 >> k)[0], (b1 >> k)[0], (b0 >> k)[0]);
+          let c: u11 = BOARD == 0 ? zext(cat(t[6:0], v[1:0]), 11) : zext(cat(t[4:0], v), 11);
+          if BOARD != 0 || v != 0 || map_y[7:3] < 7 {
+            line_colour[p[7:0]] = BOARD == 0 ? turned_colour_of(proms[c]) : BOARD == 3 ? colour_of(proms[c]) : colour_of(halves(c));
+          }
+          line_front[p[7:0]] = BOARD == 3 && t[3:0] == 15 && v >= 6;
+        }
+      }
+    }
+  }
+
+  // Tropical Angel's lines that lean: `y` is the line as it is shown.
+  proc move(y: u8) {
+    let by: u16 = cat(more_ram[zext(y, 12) + 0x100], more_ram[zext(y, 12)]);
+    for p: u9 in 0..240 {
+      moved[p[7:0]] = line_colour[p[7:0]];
+    }
+    for p: u9 in 0..240 {
+      let shown: u9 = turned == 1 ? 239 - p : p;
+      let from: u17 = zext(shown, 17) + sext(by, 17);
+      let source: u8 = from[16] == 1 ? 8'd0 : from > 239 ? 8'd239 : from[7:0];
+      line_colour[p[7:0]] = moved[turned == 1 ? 239 - source : source];
+    }
+  }
+
+  proc draw_sprites(y: u9) {
+    for n: u8 in 0..SPRITES {
+      let s: u7 = BOARD == 0 ? zext(cat(n[5:4], ~n[3:0]), 7) : (SPRITES - 1 - n)[6:0];
+      let base: u10 = SPRITES_AT + zext(cat(s, 2'd0), 10);
+      let at_y: u8 = sprite_ram[base];
+      let what: u8 = sprite_ram[base + 1];
+      let number: u8 = sprite_ram[base + 2];
+      let at_x: u8 = sprite_ram[base + 3];
+      // With the picture upside down, Moon Patrol's sprites are 2 lines from where the rest would have them.
+      let top: u9 = BOARD == 0 ? 257 - zext(at_y, 9) - (turned == 1 ? 9'd2 : 9'd0) : BOARD == 1 ? zext(8'd192 - at_y, 9) + 32 : BOARD == 2 ? 252 - zext(at_y, 9) : 240 - zext(at_y, 9);
+      let left: u9 = BOARD == 0 ? zext(at_x, 9) + 129 : BOARD == 3 ? zext(at_x + 8, 9) - 8 : zext(at_x, 9);
+      let dy: u9 = y - top;
+      if dy < (BOARD == 1 || BOARD == 2 ? 9'd32 : 9'd16) && (BOARD != 3 || y < 192) {
+        let row: u5 = what[7] == 1 ? ~dy[4:0] : dy[4:0];
+        let which: u11 = BOARD == 0 ? zext(number[6:0], 11) : BOARD == 1 ? cat(2'd0, what[5], number[7], row[4], number[5:0]) : BOARD == 2 ? cat(2'd0, what[5], number[7], row[4], number[5:0]) : zext(number, 11);
+        for i: u5 in 0..16 {
+          let p: u9 = left + zext(i, 9) - FIRST_X;
+          if p < WIDTH[8:0] {
+            let c: u4 = what[6] == 1 ? ~i[3:0] : i[3:0];
+            let at: u16 = cat(which, c[3], row[3:0]);
+            let k: u3 = ~c[2:0];
+            let a0: u1 = (sprites[at] >> k)[0];
+            let a1: u1 = (sprites[at + SPRITE_PLANE] >> k)[0];
+            let a2: u1 = (sprites[at + 2 * SPRITE_PLANE] >> k)[0];
+            let v: u3 = BOARD == 0 ? cat(a2, a0, a1) : BOARD == 1 ? cat(a0, a1, a2) : cat(a2, a1, a0);
+            let chosen: u8 = proms[11'h220 + zext(cat(BOARD == 1 || BOARD == 2 ? what[4:0] : zext(what[3:0], 5), v), 11)];
+            let colour: u5 = BOARD == 0 ? chosen[4:0] : BOARD == 1 ? zext(~chosen[3:0], 5) : zext(chosen[3:0], 5);
+            let shows: u1 = BOARD == 1 ? chosen[3:0] != 0 : BOARD == 3 ? v != 0 : BOARD == 0 ? chosen != 0 : chosen[3:0] != 0;
+            if shows == 1 && line_front[p[7:0]] == 0 {
+              let b: u8 = proms[11'h200 + zext(colour, 11)];
+              line_colour[p[7:0]] = cat(SPRITE2[b[7:6]], SPRITE3[b[5:3]], SPRITE3[b[2:0]]);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 10-Yard Fight's panel. `y` is the line as it is shown; upside down, the panel is a line and 8 pixels from where the rest would have it.
+  proc draw_panel(y: u9) {
+    let row: u8 = turned == 1 ? (282 - y)[7:0] : (y - 26)[7:0];
+    for i: u6 in 0..48 {
+      let c: u6 = turned == 1 ? i : i + 8;
+      let b: u8 = more_ram[cat(row, c[5:2] + 1)];
+      let v: u2 = cat((b >> (4 + zext(c[1:0], 3)))[0], (b >> zext(c[1:0], 3))[0]);
+      line_colour[208 + zext(i, 8)] = colour_of(halves(11'h320 + zext(cat(row[7:2], v), 11)));
+    }
+  }
+
+  proc draw(shown: u9) {
+    let y: u9 = turned == 1 ? FIRST_Y + END_Y - 1 - shown : shown;
+    if BOARD == 0 {
+      for p: u9 in 0..240 {
+        line_colour[p[7:0]] = cat(SPRITE2[proms[0x200 + zext(proms[0x220][4:0], 11)][7:6]], SPRITE3[proms[0x200 + zext(proms[0x220][4:0], 11)][5:3]], SPRITE3[proms[0x200 + zext(proms[0x220][4:0], 11)][2:0]]);
+      }
+      if hides[5] == 0 {
+        if hides[4] == 0 {
+          draw_scenery(y, 0, far_x, far_y);
+        }
+        if hides[1] == 0 {
+          draw_scenery(y, 1, near_x, near_y);
+        } else if hides[2] == 0 {
+          draw_scenery(y, 2, near_x, near_y);
+        }
+      }
+    }
+    draw_tiles(y);
+    if BOARD == 1 && shown >= 128 {
+      move(shown[7:0]);
+    }
+    draw_sprites(y);
+    if BOARD == 2 && hides == 0 {
+      draw_panel(shown);
+    }
+    let down: u16 = zext(shown - FIRST_Y, 16);
+    for x: u16 in 0..WIDTH {
+      let across: u16 = WIDTH - 1 - x;
+      screen[TURN == 0 ? down * WIDTH + x : across * LINES + down] = line_colour[turned == 1 ? across[7:0] : x[7:0]];
+    }
+  }
+
+  // What is at an address: 0 nothing, 1 the ROM, 2 RAM, 3 the tiles, 4 more RAM, 5 the sprites, 6 the ports and the sound.
+  fn place_of(a: u16) -> u3 {
+    let page: u4 = a[15:12];
+    return page < (BOARD == 0 ? 4'd4 : BOARD == 2 ? 4'd6 : 4'd8) ? 3'd1
+      : page == 14 && (BOARD >= 2 || a[11] == 0) ? 3'd2
+      : page == 8 && (BOARD >= 2 || a[11] == 0) ? 3'd3
+      : page == 9 && (BOARD == 2 || (BOARD == 1 && a[11:9] == 0)) ? 3'd4
+      : page == 12 && (BOARD == 0 ? a[11] == 1 : BOARD == 3 ? a[11:9] == 4 : a[11:8] == 8 && a[7:5] != 0 && (BOARD == 1 || a[7] == 0)) ? 3'd5
+      : page == 13 && a[11] == 0 ? 3'd6 : 3'd0;
+  }
+
+  wire frame: u1;
+  wire port: u1;
+
+  comb {
+    frame = starts;
+    let a: u16 = cpu.addr;
+    port = cpu.iorq == 1 && cpu.m1 == 0;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    let place: u3 = place_of(a);
+    let inputs: u40 = cat(panel_more.switches[7:0], panel.switches);
+    let ones: u3 = zext(near_x[0], 3) + zext(near_x[1], 3) + zext(near_x[2], 3) + zext(near_x[3], 3) + zext(near_x[4], 3) + zext(near_x[5], 3) + zext(near_x[6], 3);
+    let register: u8 = a[11:9] == 0 ? scroll_x[7:0] : a[11:9] == 1 ? scroll_x[15:8] : a[11:9] == 2 ? scroll_y : hides;
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.nmi = 0;
+    cpu.int = pending;
+    cpu.din = cpu.iorq == 1 ? 8'hFF : place == 1 ? maincpu[a[14:0]] : place == 2 ? ram[a[11:0]] : place == 3 ? tile_ram[a[11:0]] : place == 4 && BOARD == 1 ? more_ram[a[11:0]]
+      : place == 5 && BOARD == 2 ? sprite_ram[a[9:0]] : place == 6 && a[2:0] < 5 ? (inputs >> cat(a[2:0], 3'd0))[7:0]
+      : BOARD == 0 && a[15:11] == 0x11 ? cat(5'd0, ones) ^ zext(near_x[7], 8) : BOARD == 2 && a[15:12] == 10 ? register : 8'hFF;
+    sounds.given = cpu.mreq == 1 && cpu.wr == 1 && place == 6 && a[1:0] == 0;
+    sounds.order = cpu.data;
+  }
+
+  // At power-on the beam is at the start of the vertical blank, whose interrupt is not raised.
+  tick {
+    let a: u16 = cpu.addr;
+    let d: u8 = cpu.data;
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      match place_of(a) {
+        2 => { ram[a[11:0]] = d; }
+        3 => { tile_ram[a[11:0]] = d; }
+        4 => { more_ram[a[11:0]] = d; }
+        5 => { sprite_ram[a[9:0]] = d; }
+        6 => {
+          if a[1:0] == 1 {
+            turned = d[0] ^ !panel_more.switches[0];
+          }
+        }
+        _ => { }
+      }
+      if BOARD == 2 && a[15:12] == 10 {
+        match a[11:9] {
+          0 => { scroll_x = cat(scroll_x[15:8], d); }
+          1 => { scroll_x = cat(d, scroll_x[7:0]); }
+          2 => { scroll_y = d; }
+          4 => { hides = d; }
+          _ => { }
+        }
+      }
+      if BOARD == 3 && a == 0x9000 {
+        scroll_x = cat(scroll_x[15:8], d);
+      }
+      if BOARD == 3 && a == 0xA000 {
+        scroll_x = cat(d, scroll_x[7:0]);
+      }
+    }
+    if BOARD == 0 && port == 1 && cpu.wr == 1 {
+      match a[7:5] {
+        0 => { scroll_x = zext(d, 16); }
+        2 => { near_x = d; }
+        3 => { near_y = d; }
+        4 => { far_x = d; }
+        5 => { far_y = d; }
+        6 => { hides = d; }
+        _ => { }
+      }
+    }
+    if BOARD != 3 && cpu.iorq == 1 && cpu.m1 == 1 {
+      pending = 0;
+    }
+    starts = 0;
+    if along == 191 {
+      along = 0;
+      line = line == 281 ? 9'd0 : line + 1;
+      if line >= FIRST_Y && line < END_Y {
+        draw(line);
+      }
+      starts = line == END_Y;
+      if line == END_Y {
+        pending = 1;
+      }
+      if BOARD == 3 && line == 0 {
+        pending = 0;
+      }
+    } else {
+      along = along + 1;
+    }
+  }
+}

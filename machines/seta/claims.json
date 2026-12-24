@@ -1,0 +1,52 @@
+{
+  "machine": "seta",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-seta",
+      "subject": "seta",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 41 runs of checks/seta-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, after the last frame the first 16 KiB of the processor's work memory, but for the last 256 bytes, and, in the runs of the sound, every sample. Thirteen draw 30 or 40 frames on the boards of thirteen games, one for each way in which these boards draw, with random sprites, columns, tiles, scrolls, registers, turns and colours. Five play random samples and waves with random envelopes on the X1-010, with the 68000 at 16 MHz and at 8 MHz, with and without banks of samples, for one loudspeaker and for two; their programs change its registers only at the start of each 20 ms, because MAME reads them only once in that time. Twenty-three, one for each memory map, write the chips and read them back, read the controls and the switches, and count the interrupts, among them the timer's, but leave out coins, and for Athena no Hatena? all controls. The programs change the video state long before the vertical blank at whose start both draw the picture. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/seta/seta.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/seta/seta.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's seta.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/seta/seta.cpp"
+        }
+      },
+      "check": "seta-mame",
+      "expect": {
+        "unit": "run",
+        "total": 41,
+        "passing": 41
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "seta",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), seta runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that seta uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs seta). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "seta-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -5,16 +5,25 @@
 // Never a set: a bootleg or an altered copy (test/mame-sets.ts leaves those out by MAME's own words for them), and a game
 // whose program is encrypted (issue 47).
 
+import { CONTROL } from '../web/sets.ts';
+
 export type Game = { year: string; name: string; parent: string | null; machine: string; input: string; cls: string; init: string; monitor: string; maker: string; title: string; flags: string };
-export type Port = { tag: string; bits: number; from?: number };
+export type Port = { tag: string; or?: string[]; bits: number; from?: number }; // `or`: its names in the rest of the board's drivers, of which a set has the first that it finds
+export type Place = { name: string; at?: number; only?: string[]; inverted?: true };
 export type Board = {
   machine: string;
   sources: string[]; // paths in MAME's tree, each under the BSD 3-Clause License: those that hold the sets
   macros?: string[]; // the headers whose macros those use
+  devices?: { source: string; roms: string; as: string }[]; // boards of the games with ROMs of their own: the source and the name of those, whose regions are here called `as`:region
   others?: string[]; // and those that say what else differs from game to game
   wiring: string; // the storage that takes the wiring (web/sets.ts)
-  storages: Record<string, { name: string; at?: number }>; // MAME's region -> the board's storage, and where in it
+  // MAME's region -> the board's storage, and where in it; `only`: in these of the drivers' machine configurations. Of several, the first for the set's.
+  // `inverted`: the board knows by another storage when MAME gives the region's ROMs inverted.
+  storages: Record<string, Place | Place[]>;
   ports: Port[]; // the board's input bits, from bit 0 on
+  axes?: string; // the storage that takes the cabinet's dials, trackballs and other controls that are no switches (machines/cabinet)
+  sticks?: string[]; // ports of a stick that the root takes from the pad itself
+  controls?: Record<string, number>; // MAME's types of input that are another control here (web/sets.ts) than elsewhere: below 16, the player's own
   takes: (g: Game) => string | null; // the root for a set; null: not a set that this board runs
 };
 
@@ -78,6 +87,44 @@ const TAITO_F2 = [
   'qjinsei', 'qcrayon', 'qcrayon2',
 ];
 
+// The root of machines/capcom-8bit for each of the drivers' machine configurations.
+const CAPCOM_8BIT: Record<string, string> = { gunsmoke: 'capcom_z80(BOARD = 0, TURN = 3)', gng: 'capcom_6809', lwings: 'capcom_z80(TURN = 1)', sectionz: 'capcom_z80', trojan: 'capcom_speech' };
+
+const capcom8bit: Board = {
+  machine: 'capcom-8bit',
+  sources: ['src/mame/capcom/gng.cpp', 'src/mame/capcom/gunsmoke.cpp', 'src/mame/capcom/lwings.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, audiocpu: { name: 'soundcpu' }, soundcpu: { name: 'soundcpu' }, adpcmcpu: { name: 'speechcpu' },
+    chars: { name: 'characters' }, gfx1: { name: 'characters' }, tiles: { name: 'tiles' }, gfx2: { name: 'tiles' }, sprites: { name: 'sprites' }, gfx3: { name: 'sprites' },
+    gfx4: { name: 'far_tiles' }, bgtiles: { name: 'map' }, gfx5: { name: 'map' },
+    proms: { name: 'proms', only: ['gunsmoke'] }, // the others' PROMs time and order what capcom-8bit.ugm says in words
+  },
+  ports: ['SYSTEM', 'P1', 'P2', 'DSW1', 'DSW2', 'SERVICE', 'DSWA', 'DSWB'].map((tag) => ({ tag, bits: 8 })),
+  takes: (g) => CAPCOM_8BIT[g.machine] ?? null,
+};
+
+// The root of machines/williams-6809 for each of the driver's machine configurations.
+const WILLIAMS: Record<string, string> = {
+  defender: 'williams_defender', jin: 'williams_defender(TURN = 1, WIDE = 1)', williams_b0: 'williams(BOARD = 1)', williams_b1: 'williams', joust: 'williams(BOARD = 3)', alienar: 'williams(BOARD = 3)',
+  splat: 'williams(BOARD = 4)', bubbles: 'williams(BOARD = 5)', sinistar_upright: 'williams_speech',
+};
+
+const williams: Board = {
+  machine: 'williams-6809',
+  sources: ['src/mame/midway/williams.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, banked: { name: 'maincpu', at: 0x3000 }, soundcpu: { name: 'soundcpu' } },
+  ports: [...['IN0', 'IN1', 'IN2'].map((tag) => ({ tag, bits: 8 })), ...['INP1', 'INP1A', 'INP2', 'INP2A'].map((tag) => ({ tag, bits: 4 }))],
+  sticks: ['49WAYX', '49WAYY'],
+  controls: { IPT_SERVICE: 14, IPT_SERVICE1: CONTROL.none }, // the button that steps through the settings, and the switch that says which way
+  takes: (g) => {
+    const root = WILLIAMS[g.machine];
+    if (!root || g.init !== 'empty_init' || g.cls === 'conquest_state') return null;
+    return g.machine === 'defender' && g.monitor === 'ROT270' ? 'williams_defender(TURN = 3)' : root;
+  },
+};
+
 const taitoF2: Board = {
   machine: 'taito-f2',
   sources: ['src/mame/taito/taito_f2.cpp'],
@@ -91,4 +138,177 @@ const taitoF2: Board = {
   takes: (g) => (TAITO_F2.includes(g.machine) ? (g.monitor === 'ROT270' ? 'taito_f2(TURNED = 1)' : 'taito_f2') : null),
 };
 
-export const BOARDS: Board[] = [pacman, cps1, galaxian, toaplan1, taitoF2];
+// What BOARD is in machines/irem-m62 for each of the driver's machine configurations; Lode Runner III's Japanese set has fewer sprites, and is 12.
+const IREM_M62: Record<string, number> = { kungfum: 0, battroad: 1, ldrun: 2, ldrun4: 3, lotlot: 4, kidniki: 5, spelunkr: 6, spelunk2: 7, youjyudn: 8, horizon: 9, ldrun2: 10, ldrun3: 11 };
+
+const iremM62: Board = {
+  machine: 'irem-m62',
+  sources: ['src/mame/irem/m62.cpp'],
+  macros: ['src/mame/irem/iremipt.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, 'irem_audio:iremsound': { name: 'soundcpu' }, gfx1: { name: 'tiles' }, gfx2: { name: 'sprites' }, gfx3: { name: 'characters' },
+    chr_color_proms: { name: 'proms' }, spr_color_proms: { name: 'proms', at: 0x400 }, fg_color_proms: { name: 'proms', at: 0x700 }, spr_height_prom: { name: 'proms', at: 0xa00 },
+  },
+  ports: ['SYSTEM', 'P1', 'P2', 'DSW1', 'DSW2'].map((tag) => ({ tag, bits: 8 })),
+  takes: (g) => {
+    const board = g.name === 'ldrun3j' ? 12 : IREM_M62[g.machine];
+    if (board === undefined) return null;
+    const set = [...(board ? [`BOARD = ${board}`] : []), ...({ ROT0: [], ROT90: ['TURN = 1'], ROT270: ['TURN = 3'] }[g.monitor] ?? [])];
+    return `irem_m62${set.length ? `(${set.join(', ')})` : ''}`;
+  },
+};
+
+// The value of BOARD for each of the drivers' machine configurations but Son Son's.
+const CAPCOM_1984: Record<string, number> = { _1942: 0, vulgus: 1, exedexes: 2, higemaru: 3 };
+
+const capcom1984: Board = {
+  machine: 'capcom-1984',
+  sources: ['1942', 'vulgus', 'exedexes', 'higemaru', 'sonson'].map((name) => `src/mame/capcom/${name}.cpp`),
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, audiocpu: { name: 'soundcpu' }, sprites: { name: 'sprites' }, chars: { name: 'characters' }, tiles: { name: 'tiles' },
+    '32x32tiles': { name: 'tiles' }, '16x16tiles': { name: 'near_tiles' }, tilerom: { name: 'maps' }, proms: { name: 'proms', only: ['vulgus', 'exedexes', 'higemaru', 'sonson'] },
+    gfx1: { name: 'characters' }, gfx2: { name: 'tiles' }, gfx3: { name: 'sprites' },
+    palproms: { name: 'proms' }, charprom: { name: 'proms', at: 0x300 }, sprprom: { name: 'proms', at: 0x400 }, tileprom: { name: 'proms', at: 0x500 },
+  },
+  ports: [...['SYSTEM', 'P1', 'P2'].map((tag) => ({ tag, bits: 8 })), { tag: 'DSWA', or: ['DSW0', 'DSW1'], bits: 8 }, { tag: 'DSWB', or: ['DSW2', 'DSW1'], bits: 8 }],
+  takes: (g) => {
+    if (g.machine === 'sonson') return 'son_son';
+    const board = CAPCOM_1984[g.machine];
+    if (board === undefined) return null;
+    const set = [...(board ? [`BOARD = ${board}`] : []), ...({ ROT0: [], ROT90: ['TURN = 1'], ROT270: ['TURN = 3'] }[g.monitor] ?? [])];
+    return `capcom_1984${set.length ? `(${set.join(', ')})` : ''}`;
+  },
+};
+
+// The value of BOARD for each of the drivers' machine configurations.
+const IREM_M52: Record<string, number> = { m52: 0, m57: 1, yard: 2, travrusa: 3 };
+
+const iremM52: Board = {
+  machine: 'irem-m52',
+  sources: ['m52', 'm57', 'm58', 'travrusa'].map((name) => `src/mame/irem/${name}.cpp`),
+  macros: ['src/mame/irem/iremipt.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, 'irem_audio:iremsound': { name: 'soundcpu' }, tiles: { name: 'tiles' }, sprites: { name: 'sprites' }, proms: { name: 'proms' },
+    tx: { name: 'tiles' }, sp: { name: 'sprites' }, bg0: { name: 'scenery' }, bg1: { name: 'scenery', at: 0x1000 }, bg2: { name: 'scenery', at: 0x2000 },
+    tx_pal: { name: 'proms' }, spr_pal: { name: 'proms', at: 0x200 }, spr_clut: { name: 'proms', at: 0x220 }, bg_pal: { name: 'proms', at: 0x320 },
+  },
+  ports: [{ tag: 'IN0', or: ['SYSTEM'], bits: 8 }, { tag: 'IN1', or: ['P1'], bits: 8 }, { tag: 'IN2', or: ['P2'], bits: 8 }, { tag: 'DSW1', bits: 8 }, { tag: 'DSW2', bits: 8 }],
+  takes: (g) => {
+    const board = IREM_M52[g.machine];
+    if (board === undefined || g.init !== 'empty_init') return null; // MotoRace USA's program is encrypted
+    const set = [...(board ? [`BOARD = ${board}`] : []), ...(g.monitor === 'ROT270' ? ['TURN = 3'] : [])];
+    return `irem_m52${set.length ? `(${set.join(', ')})` : ''}`;
+  },
+};
+
+// The value of BOARD for each of the driver's machine configurations.
+const TECMO: Record<string, number> = { rygar: 0, gemini: 1, silkworm: 2, silkwormp: 3 };
+
+const tecmo: Board = {
+  machine: 'tecmo-board',
+  sources: ['src/mame/tecmo/tecmo.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, soundcpu: { name: 'soundcpu' }, txtiles: { name: 'characters' }, sprites: { name: 'sprites' }, fgtiles: { name: 'near_tiles' }, bgtiles: { name: 'far_tiles' },
+    adpcm: { name: 'adpcm' },
+  },
+  ports: [...['JOY1', 'BUTTONS1', 'JOY2', 'BUTTONS2', 'SYS_0', 'SYS_1', 'SYS_2', 'SYS_3'].map((tag) => ({ tag, bits: 4 })), { tag: 'DSWA', bits: 8 }, { tag: 'DSWB', bits: 8 }],
+  takes: (g) => {
+    const board = TECMO[g.machine];
+    if (board === undefined) return null;
+    const set = [...(board ? [`BOARD = ${board}`] : []), ...(g.monitor === 'ROT90' ? ['TURN = 1'] : [])];
+    return `tecmo${set.length ? `(${set.join(', ')})` : ''}`;
+  },
+};
+
+// The root's parameters, where they are not its own values, for each of the driver's machine configurations: those of one 68000
+// and an X1-010. Left out: the games whose board has a chip that their program checks, and those with a trackball or a gun.
+export const SETA: Record<string, { CLOCK?: number; WIDTH?: number; HEIGHT?: number }> = {
+  atehate: {}, blandia: {}, blockcar: { CLOCK: 8000000 }, daioh: {}, drgnunit: { CLOCK: 8000000 }, stg: { CLOCK: 8000000 }, qzkklogy: { CLOCK: 8000000 }, qzkklgy2: {},
+  eightfrc: { HEIGHT: 224 }, extdwnhl: { WIDTH: 320 }, gundhara: {}, jjsquawk: {}, kamenrid: {}, madshark: { HEIGHT: 224 }, magspeed: {}, msgundam: {}, oisipuzl: { WIDTH: 320, HEIGHT: 224 },
+  orbs: { CLOCK: 7159090, WIDTH: 304 }, rezon: {}, umanclub: {}, wits: { CLOCK: 8000000 }, wrofaero: {}, zingzip: {},
+};
+
+const seta: Board = {
+  machine: 'seta',
+  sources: ['src/mame/seta/seta.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, gfx1: { name: 'gfx1', inverted: true }, gfx2: { name: 'gfx2' }, gfx3: { name: 'gfx3' }, x1snd: { name: 'x1snd' } },
+  ports: [...['P1', 'P2', 'COINS', 'EXTRA', 'P3', 'P4'].map((tag) => ({ tag, bits: 8 })), { tag: 'DSW', bits: 16 }],
+  takes: (g) => {
+    const has = SETA[g.machine];
+    if (!has) return null;
+    const turn = { ROT90: 1, ROT270: 3 }[g.monitor];
+    const set = Object.entries({ ...has, ...(turn ? { TURN: turn } : {}) }).map(([name, value]) => `${name} = ${value}`);
+    return `seta${set.length ? `(${set.join(', ')})` : ''}`;
+  },
+};
+
+// The value of CPU for each of the driver's machine configurations. Left out: the environmental Discs of Tron and NFL Football, for their
+// further sound boards, and Draw Poker.
+const MCR: Record<string, number> = { mcr_90009: 0, mcr_90010: 1, mcr_90010_tt: 1, mcr_91475: 2, mcr_91490: 3, mcr_91490_tcs: 3 };
+
+const mcr: Board = {
+  machine: 'mcr',
+  sources: ['src/mame/midway/mcr.cpp'],
+  devices: [{ source: 'src/mame/midway/midway.cpp', roms: 'midway_ssio', as: 'ssio' }],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, gfx1: { name: 'tiles' }, gfx2: { name: 'sprites' }, 'ssio:cpu': { name: 'ssio' }, 'tcs:cpu': { name: 'squeak', at: -0x8000 },
+    'ssio:proms': { name: 'proms', only: Object.keys(MCR).filter((x) => x !== 'mcr_91490_tcs') },
+  },
+  ports: [
+    ...['ssio:IP0', 'ssio:IP1', 'ssio:IP2', 'ssio:IP3', 'ssio:IP4'].map((tag) => ({ tag, bits: 8 })),
+    { tag: 'ssio:IP1.ALT', or: ['ssio:IP1.ALT1', 'DIAL', 'DIAL2'], bits: 8 }, { tag: 'ssio:IP2.ALT', or: ['ssio:IP2.ALT1'], bits: 8 },
+    { tag: 'ssio:IP1.ALT2', bits: 8 }, { tag: 'ssio:IP2.ALT2', bits: 8 }, { tag: 'nothing', bits: 24 },
+  ],
+  axes: 'turns',
+  takes: (g) => {
+    const cpu = MCR[g.machine];
+    if (cpu === undefined) return null;
+    const turn = [/ROT90|SWAP_XY/, /ROT90|FLIP_X/, /FLIP_Y/].reduce((n, how, k) => n + (how.test(g.monitor) ? 1 << k : 0), 0);
+    const set = [...(cpu === 1 ? [] : [`CPU = ${cpu}`]), ...(turn ? [`ORIENTATION = ${turn}`] : [])];
+    return `mcr${set.length ? `(${set.join(', ')})` : ''}`;
+  },
+};
+
+// Mr. Do! in the sets whose PAL MAME describes: Taito's. For the others MAME gives the answer that the program looks for, not what the PAL
+// makes. Dorodon, on Lady Bug's board, is encrypted.
+const ladyBug: Board = {
+  machine: 'lady-bug',
+  sources: ['src/mame/universal/ladybug.cpp', 'src/mame/universal/mrdo.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, gfx1: { name: 'tiles' }, gfx2: [{ name: 'sprites', only: ['ladybug'] }, { name: 'tiles', at: 0x2000 }], gfx3: { name: 'sprites' }, proms: { name: 'proms' },
+  },
+  ports: [
+    // Lady Bug's cabinet has one stick for both players
+    { tag: 'CONTP1', or: ['IN0', 'P1'], bits: 5 }, { tag: 'IN0', or: ['P1'], bits: 3, from: 5 }, { tag: 'CONTP1', or: ['IN1', 'P2'], bits: 5 }, { tag: 'IN1', or: ['P2'], bits: 3, from: 5 },
+    { tag: 'DSW0', or: ['DSW1'], bits: 8 }, { tag: 'DSW2', or: ['DSW1'], bits: 8 }, { tag: 'IN2', bits: 8 }, { tag: 'COIN', bits: 2 },
+  ],
+  takes: (g) => {
+    if (!['ladybug_state', 'mrdot_state'].includes(g.cls)) return null;
+    const set = [...(g.machine === 'mrdo' ? ['BOARD = 1'] : []), ...(g.monitor === 'ROT270' ? ['TURN = 3'] : [])];
+    return `lady_bug${set.length ? `(${set.join(', ')})` : ''}`;
+  },
+};
+
+const SNK68: Record<string, number> = { pow: 0, streetsm: 1, searchar: 2 };
+
+const snk68: Board = {
+  machine: 'snk68',
+  sources: ['src/mame/snk/snk68.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, soundcpu: { name: 'soundcpu' }, tiles: { name: 'characters' }, sprites: { name: 'sprites' }, upd: { name: 'samples' } },
+  ports: [...['P1', 'P2', 'SYSTEM'].map((tag) => ({ tag, bits: 8 })), ...['DSW1', 'DSW2'].map((tag) => ({ tag, bits: 8, from: 8 })), ...['ROT1', 'ROT2'].map((tag) => ({ tag, bits: 4 }))],
+  axes: 'turns',
+  takes: (g) => {
+    const board = SNK68[g.machine];
+    return board === undefined ? null : `snk68(BOARD = ${board}${g.monitor === 'ROT90' ? ', TURN = 1' : ''})`;
+  },
+};
+
+export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, seta, snk68, tecmo, toaplan1, taitoF2, williams];

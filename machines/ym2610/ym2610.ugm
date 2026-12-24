@@ -117,6 +117,7 @@ component ym2610 {
     fm.wr = wr;
     fm.din = din;
     fm.step = clock == 1 && cycles == 0;
+    fm.reset = 0;
     strobe = fm.step;
     ssg_strobe = psg.strobe;
     psg.clock = clock == 1 && ssg_cycles == 0;

@@ -1,0 +1,121 @@
+// The Yamaha YM2203 (OPN): three channels of four-operator FM synthesis, the square waves and noise of the YM2149 with
+// its two ports, and two timers; the sound chip of many arcade boards of the 1980s and of NEC's PC-8801 and PC-9801.
+//
+// Sources: the YM2203's application manual (registers, ports and prescalers). The operation of its FM part is derived
+// from ymfm's src/ymfm_opn.cpp and src/ymfm_fm.ipp (BSD-3-Clause, revision 81aec25; see about.json derivedFrom),
+// against which checks/ym2203-ymfm.ts checks this description sample by sample. The FM part is the YM2612's
+// (machines/ym2612, with OPN = 1) and the square waves are the YM2149's (machines/ay38910, with YM = 1).
+//
+// Clock: `clock` is 1 in each tick in which the chip's clock input has a cycle. The prescaler divides it by 6 at power-on;
+// a write of the address 2D makes it 6, of 2E makes 6 into 3, and of 2F makes it 2. A sample is 12 x the prescaler's
+// cycles, and starts in the tick in which `strobe` is 1, which has its first; the square waves' clock is the chip's
+// divided by 4, 2 or 1.
+//
+// Bus: on the rise of `wr`, `din` is written to the address register (a = 0) or to the register that it names (a = 1):
+// 00-0F are the YM2149's, the others those of machines/ym2612's part I, less the LFO's, the DAC's and B4-B6, which this
+// chip does not have. `dout`, with a = 0, is the status: bit 7 the chip is busy (for 32 x the prescaler's cycles after a
+// write to a register), bits 1 and 0 the timers' flags; with a = 1, the YM2149's register, or 0 where the address is not
+// one of them. `irq` is set while either flag is. The ports are those of machines/ay38910. `reset` = 1, for 32
+// ticks or more, is the chip's IC pin: every register becomes 0 and every operator silent.
+//
+// Output: `fm` is the last sample's sum of the three channels, held between -32768 and 32767, as the chip gives it to
+// its converter (the YM3014): a sign and 9 bits below it, times a power of 2 from 1 to 64, the lower bits lost; a sum past
+// either limit is given as the limit. The square waves have three outputs of their own on the chip; `ssg` is their sum as
+// machines/ay38910 gives it.
+
+component ym2203 {
+  in clock: u1;
+  in a: u1;
+  in wr: u1;
+  in din: u8;
+  in pa_in: u8;
+  in pb_in: u8;
+  in reset: u1;
+  out dout: u8;
+  out irq: u1;
+  out pa: u8;
+  out pa_oe: u1;
+  out pb: u8;
+  out pb_oe: u1;
+  out strobe: u1;
+  out fm: u16;        // two's complement
+  out ssg_strobe: u1;
+  out ssg: u16;       // two's complement
+
+  inst opn: ym2612(OPN = 1);
+  inst psg: ay38910(YM = 1);
+
+  reg address: u8;
+  reg wr_last: u1;
+  reg prescale: u3 = 6;
+  reg busy: u8;       // cycles that the busy flag stays
+  reg cycles: u7;     // cycles since the last sample started
+  reg clearing: u5;   // the square waves' register that `reset` sets to 0 next, and whether it is chosen
+
+  // A sum as the converter's 10 bits and power of 2 hold it.
+  fn converted(sum: u18) -> u16 {
+    if sgt(sum, 18'h07FFF) {
+      return 16'h7FFF;
+    }
+    if slt(sum, 18'h38000) {
+      return 16'h8000;
+    }
+    let v: u16 = sum[15:0];
+    let m: u15 = v[15] == 1 ? ~v[14:0] : v[14:0];
+    let lost: u3 = m[14] == 1 ? 3'd6 : m[13] == 1 ? 3'd5 : m[12] == 1 ? 3'd4 : m[11] == 1 ? 3'd3 : m[10] == 1 ? 3'd2 : m[9] == 1 ? 3'd1 : 3'd0;
+    return (v >> lost) << lost;
+  }
+
+  comb {
+    let written: u1 = wr == 1 && wr_last == 0;
+    opn.a = cat(1'b0, a);
+    opn.wr = wr;
+    opn.din = din;
+    opn.step = clock == 1 && cycles == 0;
+    opn.reset = reset;
+    strobe = opn.step;
+    psg.clock = clock == 1 && (prescale == 6 ? cycles[1:0] == 0 : prescale == 3 ? cycles[0] == 0 : 1'b1);
+    psg.latch = reset == 1 ? !clearing[0] : written == 1 && a == 0;
+    psg.din = reset == 0 ? din : clearing[0] == 0 ? cat(4'd0, clearing[4:1]) : 8'd0;
+    psg.wr = reset == 1 ? clearing[0] : written == 1 && a == 1 && address < 0x10;
+    psg.pa_in = pa_in;
+    psg.pb_in = pb_in;
+    ssg_strobe = psg.strobe;
+    ssg = psg.level;
+    pa = psg.pa;
+    pa_oe = psg.pa_oe;
+    pb = psg.pb;
+    pb_oe = psg.pb_oe;
+    irq = opn.irq;
+    fm = converted(opn.left);
+    dout = a == 0 ? cat(busy != 0, 5'b00000, opn.dout[1:0]) : address < 0x10 ? psg.dout : 8'h00;
+  }
+
+  tick {
+    clearing = reset == 1 ? clearing + 1 : 5'd0;
+    if clock == 1 {
+      if busy != 0 {
+        busy = busy - 1;
+      }
+      let length: u7 = prescale == 6 ? 7'd72 : prescale == 3 ? 7'd36 : 7'd24;
+      cycles = cycles + 1 >= length ? 7'd0 : cycles + 1;
+    }
+    if reset == 1 {
+      busy = 0;
+    } else if wr == 1 && wr_last == 0 {
+      if a == 0 {
+        address = din;
+        if din == 0x2D {
+          prescale = 6;
+        } else if din == 0x2E && prescale == 6 {
+          prescale = 3;
+        } else if din == 0x2F {
+          prescale = 2;
+        }
+      } else {
+        busy = zext(prescale, 8) << 5;
+      }
+    }
+    wr_last = wr;
+  }
+}

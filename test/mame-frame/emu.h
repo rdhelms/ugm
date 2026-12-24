@@ -69,7 +69,10 @@ template <typename Class> struct device_type_impl : device_type_base {};
 inline std::function<u32(int space, offs_t address)> bus_read;
 inline std::function<void(int space, offs_t address, u32 data)> bus_write;
 
-struct address_map {};
+struct address_map_entry { address_map_entry &ram() { return *this; } };
+struct address_map { address_map_entry operator()(offs_t, offs_t) { return {}; } };
+struct validity_checker {};
+template <typename... T> void osd_printf_error(T &&...) {}
 struct address_map_constructor {
   template <typename... T> address_map_constructor(T &&...) {}
 };
@@ -139,6 +142,8 @@ public:
   template <typename... T> void save_item(T &&...) {}
   template <typename... T> void logerror(T &&...) const {}
   template <typename T> u64 attotime_to_clocks(T) const { return 0; }
+  bool configured() const { return false; }
+  virtual void device_validity_check(validity_checker &) const {}
   virtual void device_start() {}
   virtual void device_reset() {}
   virtual void device_pre_save() {}

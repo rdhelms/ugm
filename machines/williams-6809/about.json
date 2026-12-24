@@ -1,0 +1,95 @@
+{
+  "machine": "williams-6809",
+  "name": "Williams 6809 board",
+  "summary": "The arcade boards of Defender, Stargate, Robotron, Joust, Bubbles, Splat! and Sinistar: a 6809 that draws into a picture of 16 colours, on most of them with a circuit that copies rectangles, and a 6800 that makes the sound. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Defender",
+    "Stargate",
+    "Robotron: 2084",
+    "Joust",
+    "Sinistar",
+    "Bubbles",
+    "Splat!"
+  ],
+  "parts": {
+    "williams_defender": {
+      "name": "Defender's board",
+      "about": "The first board, whose ROMs and registers take turns at the same addresses.",
+      "members": {
+        "board": "The rest of the board"
+      }
+    },
+    "williams": {
+      "name": "Williams board",
+      "about": "The board of Stargate, Robotron, Joust, Bubbles and Splat!.",
+      "members": {
+        "board": "The rest of the board"
+      }
+    },
+    "williams_speech": {
+      "name": "Williams board with speech",
+      "about": "Sinistar's board, with a speech chip on its sound board.",
+      "members": {
+        "board": "The rest of the board",
+        "voice": "Speech chip (HC-55516)"
+      }
+    },
+    "williams_board": {
+      "name": "Board without its loudspeaker",
+      "about": "The two processors, the memories, the picture and the circuit that copies rectangles.",
+      "members": {
+        "cpu": "Processor (6809)",
+        "scpu": "Sound processor (6800)",
+        "controls": "Controls' port chip (6821)",
+        "service": "Service switches' port chip (6821)",
+        "sounds": "Sound board's port chip (6821)",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "maincpu": "Program ROM",
+        "soundcpu": "Sound program ROM",
+        "wiring": "Which control is which switch",
+        "ram": "Memory: picture and work",
+        "more_ram": "Further work memory",
+        "kept": "Battery-kept memory: settings and high scores",
+        "colours": "Colours",
+        "blitter": "Rectangle copier's registers",
+        "sound_ram": "Sound processor's memory",
+        "screen": "Picture"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's williams.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/williams.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's williams.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/williams.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's williams_m.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/williams_m.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's williams_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/williams_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

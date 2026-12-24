@@ -1,0 +1,375 @@
+// Bally Midway's MCR boards, of its arcade games of 1981 to 1984: Kick, Tron, Satan's Hollow, Tapper, Discs of Tron and others. A set of
+// three boards: one with a Z80 (machines/z80) and its timer (machines/z80ctc), the tiles and the colours; one that draws the sprites; and one for the
+// sound (machines/midway-ssio). Demolition Derby has the Turbo Cheap Squeak (machines/turbo-cheap-squeak) for the last.
+//
+// Derived from MAME's mcr.cpp, mcr.h, mcr_v.cpp, mcr_m.cpp and midway.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// CPU says which board has the Z80, by Midway's number: 0 90009 (Kick, Solar Fox), 1 90010 (Tron and most others), 2 91475 (Journey), 3
+// 91490 (Tapper, Timber, Discs of Tron, Demolition Derby). The first two go with the sprites of the board 91399, the others with those of 91464.
+//
+// - Time: one tick is one cycle of the Z80, 2.496 MHz, and with CPU = 3 5 MHz. There are 30 pictures a second, each of 480 lines in two halves
+//   between which the beam goes back. As in MAME, a picture is drawn whole at the start of its first half.
+// - The Z80's addresses, where a block that is smaller than its range repeats:
+//     CPU = 0       0000-6FFF the ROM `maincpu`    7000-7FFF RAM, 2 KiB    F000-F3FF the sprites, 512 bytes    F400-F7FF and F800-FBFF the
+//                   colours' low and high bytes, 32 each, only written    FC00-FFFF the tiles, 1 KiB
+//     CPU = 1, 2    0000-BFFF the ROM    C000-DFFF RAM, 2 KiB    E000-E1FF, and with bits 12, 10 and 9 set or not, the sprites    E800-EFFF and
+//                   F800-FFFF the tiles, 2 KiB, whose last 128 bytes are also the colours'
+//     CPU = 3       0000-DFFF the ROM    E000-E7FF RAM    E800-EBFF the sprites    F000-F7FF the tiles    F800-FFFF the colours, 128 bytes, only
+//                   written
+//   The RAM keeps its content without power. What is not listed gives 0xFF.
+// - Its ports, by the address's low byte: 00-04, 08-0C, 10-14 and 18-1C read the controls; 07, 0F, 17 and 1F read the sound board's status; 00-03 written,
+//   bit 6 turns the picture round; 04-07 go to what is beside the board (below); 1C-1F the sound board's four latches; F0-F3 the timer. The
+//   interrupts are the timer's: its input 2 has a pulse at the start of each half, its input 3 at the start of the first, and its input 1 is its output 0.
+// - Tiles: 32 x 30, each 8 x 8 pixels of 4 bits, each pixel shown as 2 x 2. CPU = 0: a byte each, the number. Else two: the first the number's
+//   low 8 bits, the second (CPU = 1, 2) bit 0 the number's bit 8, 1 and 2 turned in x and y, 4..3 the colours, 7..6 the sprites' colours over it; or (CPU
+//   = 3) bits 1..0 the number's bits 9..8, 2 and 3 turned in x and y, 5..4 the colours.
+// - Sprites: 128, each 32 x 32 pixels of 4 bits, 4 bytes each.
+//   CPU = 0, 1: y, then the number (5..0) turned in x (6) and y (7), then x. A sprite's pixels are ORed with those before it. CPU = 2, 3: y; bits 1..0 the colours,
+//   inverted, 3 the number's bit 8, 4 and 5 turned in x and y; the number's low 8 bits; x. A later sprite's pixel is over an earlier one's.
+//   A pixel of colour 0 or 8 shows the tiles, but with CPU = 2, 3 one of 8 also hides the sprites below it.
+// - A colour is 9 bits: red 8..6, blue 5..3, green 2..0, of which bit 8 is the address's bit 0; with CPU = 0, 12: red 11..8, blue 7..4, green 3..0.
+//   Journey's odd colours 31 to 3F are a little brighter in the sprites.
+//
+// What else differs from game to game is content too: the cabinet's wiring is `wiring` (machines/cabinet), whose first 40 bits are the ports 0 to 4,
+// 8 each, then 32 for second ways to read the ports 1, 2, 1 and 2; `turns` its dials and trackballs (`cabinet_axes`); and `board`, whose bytes are
+//     0 and 1 the tiles' upper two bits, and each further two pixels of the sprites, are 2 to this power bytes on in `tiles` and `sprites`
+//     2 and 3 how far to the right the sprites are, and are when the picture is turned round
+//     4 how the ports are read, and what the ports 04-07 do: 0 as they are, nothing    1 port 0's bits 2 and 4 are 1's bits 3 and
+//       2's bit 0, and port 1's low half its high one, unless the picture is turned round; bit 3 of port 0 and the high half of port 1 are 1 (Solar
+//       Fox)    2 port 1's high half is the second way's low one (Kick)    3 bit 0 chooses the second way for ports 1 and 2 (Wacko)    4 port 1's bit 6 is
+//       the second way's bit 7, and bits 2..0 its bits 6..4 (Kozmik Kroozr)    5 port 1's and 2's bits 7..2 are bits 5..0 of the second way or, after a write with
+//       bit 6 until one with bit 7, of the third; and the byte goes to the Turbo Cheap Squeak (Demolition Derby)
+//     5 the tiles' and colours' memory has its address's bit 10 as its bit 0, and the others one higher (Two Tigers)
+//
+// ORIENTATION is how the cabinet's monitor and mirror show the picture: bit 0 its columns as rows, then bit 1 left for right and bit 2 top for bottom.
+//
+// At power-on the beam is at the start of a first half, of which the timer has no pulse and which is not drawn (MAME's start).
+//
+// Not described: the tapes that play Journey's and Two Tigers' music, the lamps, the coin counters, and the watchdog, which resets a board that does not
+// write the port E0 for half a second.
+component mcr(CPU: u2 = 1, ORIENTATION: u3 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  const CLOCK: u23 = CPU == 3 ? 5000000 : 2496000;
+  const SQUEAK: u1 = CPU == 3;
+  const WIDE: u16 = ORIENTATION[0] == 1 ? 480 : 512;
+  const HIGH: u16 = ORIENTATION[0] == 1 ? 512 : 480;
+  const ALONG: u1 = ORIENTATION[0] == 1 ? ORIENTATION[2] : ORIENTATION[1];   // the board's lines run the other way,
+  const ACROSS: u1 = ORIENTATION[0] == 1 ? ORIENTATION[1] : ORIENTATION[2];  // and are in the other order
+  const PIXELS: u32 = 245760;
+  const KEPT: u8[2048] = [0xFF ; 2048];
+
+  mem maincpu: u8[65536];
+  mem tiles: u8[32768];
+  mem sprites: u8[262144];
+  mem ssio: u8[16384];
+  mem proms: u8[32];
+  mem squeak: u8[32768];
+  mem wiring: u8[96];
+  mem turns: u8[48];
+  mem board: u8[8];
+
+  mem ram: u8[2048] = KEPT;
+  mem sprite_ram: u8[512];
+  mem tile_ram: u8[2048];
+  mem colours: u12[64];
+  mem screen: u24[PIXELS];
+  mem line_tile: u6[512];    // of the line that is drawn: the tiles' colours,
+  mem line_sprite: u8[512];  // and the sprites': bits 5..0 the colour, 7 no further sprite
+
+  inst cpu: z80;
+  inst ctc: z80ctc;
+  inst sound: midway_ssio(soundcpu[i] = ssio[i], proms[i] = proms[i]);
+  inst speech: turbo_cheap_squeak(soundcpu[i] = squeak[i]);
+  inst panel1: cabinet(wiring[i] = wiring[zext(i, 7)]);
+  inst panel2: cabinet(wiring[i] = wiring[zext(i, 7) + 32]);
+  inst panel3: cabinet(wiring[i] = wiring[zext(i, 7) + 64]);
+  inst turned1: cabinet_turns(wiring[i] = wiring[zext(i, 7)]);
+  inst turned2: cabinet_turns(wiring[i] = wiring[zext(i, 7) + 32]);
+  inst turned3: cabinet_turns(wiring[i] = wiring[zext(i, 7) + 64]);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+
+  reg along: u23 = 59;       // 60ths of a tick within the half; from 59 on, so that a half begins in the tick in which its start falls
+  reg second: u1;            // the second half
+  reg starts: u1;
+  reg pulses: u2;            // of the timer's inputs 2 and 3
+  reg drawn: u1;
+  reg inverted: u1;
+  reg way: u1;
+  reg sound_due: u23;
+  reg last_opcode: u8;
+  reg fetched: u1;
+
+  wire frame: u1;
+  wire left: u16;
+  wire right: u16;
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = screen, width = WIDE, height = HIGH, frame = frame);
+  host audio sound(samples = 250000, seconds = 1, strobe = sound.strobe, channels = [left, right]);
+  host save battery(memory = ram);
+  host media maincpu(memory = maincpu);
+  host media tiles(memory = tiles);
+  host media sprites(memory = sprites);
+  host media ssio(memory = ssio);
+  host media proms(memory = proms);
+  host media squeak(memory = squeak);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host media board(memory = board);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player3(input = p3, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player4(input = p4, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+
+  // What is at an address: 1 the ROM, 2 the RAM, 3 the sprites, 4 the tiles, 5 the colours, 0 nothing.
+  fn what_at(a: u16) -> u3 {
+    if CPU == 0 {
+      return a < 0x7000 ? 3'd1 : a < 0x8000 ? 3'd2 : a < 0xF000 ? 3'd0 : a < 0xF400 ? 3'd3 : a < 0xFC00 ? 3'd5 : 3'd4;
+    }
+    if CPU == 3 {
+      return a < 0xE000 ? 3'd1 : a < 0xE800 ? 3'd2 : a < 0xEC00 ? 3'd3 : a < 0xF000 ? 3'd0 : a < 0xF800 ? 3'd4 : 3'd5;
+    }
+    return a < 0xC000 ? 3'd1 : a < 0xE000 ? 3'd2 : a[11] == 0 ? 3'd3 : 3'd4;
+  }
+
+  fn tile_at(a: u16) -> u11 {
+    return CPU == 0 ? zext(a[9:0], 11) : CPU == 1 && board[5] == 1 ? cat(a[9:0], a[10]) : a[10:0];
+  }
+
+  // The controls and switches that port k reads.
+  fn port(k: u3) -> u8 {
+    let first: u32 = panel1.switches ^ turned1.switches;
+    let more: u32 = panel2.switches ^ turned2.switches;
+    let last: u32 = panel3.switches ^ turned3.switches;
+    let plain: u8 = k == 4 ? more[7:0] : (first >> cat(k[1:0], 3'd0))[7:0];
+    let how: u8 = board[4];
+    if how == 1 && k == 0 {
+      return (inverted == 1 ? plain : cat(plain[7:5], first[16], plain[3], plain[3], plain[1:0])) | 8;
+    }
+    if how == 1 && k == 1 {
+      return cat(4'hF, inverted == 1 ? plain[3:0] : plain[7:4]);
+    }
+    if how == 2 && k == 1 {
+      return cat(more[11:8], plain[3:0]);
+    }
+    if how == 3 && way == 1 && (k == 1 || k == 2) {
+      return k == 1 ? more[15:8] : more[23:16];
+    }
+    if how == 4 && k == 1 {
+      return cat(plain[7], more[15], plain[5:3], more[14:12]);
+    }
+    if how == 5 && (k == 1 || k == 2) {
+      let wheel: u8 = way == 0 ? (k == 1 ? more[15:8] : more[23:16]) : k == 1 ? more[31:24] : last[7:0];
+      return cat(wheel[5:0], plain[1:0]);
+    }
+    return plain;
+  }
+
+  // The brightness of a level of 3 or 4 bits.
+  fn bright(v: u4) -> u8 {
+    return CPU == 0 ? cat(v, v) : CPU == 2 ? cat(v[2:0], 1'b0, v[2:0], 1'b0) : cat(v[2:0], v[2:0], v[2:1]);
+  }
+  fn shown(k: u6, of_sprite: u1) -> u24 {
+    let c: u12 = colours[k];
+    let rgb: u24 = CPU == 0 ? cat(bright(c[11:8]), bright(c[3:0]), bright(c[7:4])) : cat(bright(zext(c[8:6], 4)), bright(zext(c[2:0], 4)), bright(zext(c[5:3], 4)));
+    return CPU == 2 && of_sprite == 1 && (k & 0x31) == 0x31 ? rgb | 0x111111 : rgb;
+  }
+
+  proc draw_tiles(y: u9) {
+    let up: u9 = inverted == 1 ? 479 - y : y;
+    for n: u6 in 0..32 {
+      let place: u10 = cat(up[8:4], inverted == 1 ? ~n[4:0] : n[4:0]);
+      let low: u8 = CPU == 0 ? tile_ram[zext(place, 11)] : tile_ram[cat(place, 1'b0)];
+      let what: u8 = CPU == 0 ? 8'd0 : tile_ram[cat(place, 1'b1)];
+      let number: u10 = CPU == 3 ? cat(what[1:0], low) : zext(cat(what[0], low), 10);
+      let flips: u2 = CPU == 3 ? what[3:2] : what[2:1];
+      let colour: u2 = CPU == 0 ? 2'd0 : CPU == 3 ? what[5:4] : what[4:3];
+      let row: u3 = flips[1] == 1 ? ~up[3:1] : up[3:1];
+      let at: u15 = zext(cat(number, row, 1'b0), 15) & ((15'd1 << board[0][3:0]) - 1);
+      let lows: u16 = cat(tiles[at], tiles[at + 1]);
+      let above: u15 = at + (15'd1 << board[0][3:0]);
+      let highs: u16 = cat(tiles[above], tiles[above + 1]);
+      for i: u4 in 0..8 {
+        let h: u3 = i[2:0] ^ (flips[0] ^ inverted == 1 ? 3'd7 : 3'd0);
+        let v: u4 = cat((highs >> cat(~h, 1'b0))[1:0], (lows >> cat(~h, 1'b0))[1:0]);
+        let x: u9 = cat(n[4:0], i[2:0], 1'b0);
+        line_tile[x] = cat(colour, v);
+        line_tile[x + 1] = cat(colour, v);
+        let over: u8 = CPU == 0 ? 8'h10 : CPU == 3 ? 8'h00 : CPU == 2 ? 8'h00 : cat(2'b00, what[7:6], 4'h0);
+        line_sprite[x] = over;
+        line_sprite[x + 1] = over;
+      }
+    }
+  }
+
+  proc draw_sprites(y: u9) {
+    for k: u8 in 0..128 {
+      let n: u7 = CPU < 2 ? k[6:0] : ~k[6:0];
+      let top: u9 = cat(CPU < 2 ? 8'd240 - sprite_ram[cat(n, 2'd0)] : 8'd241 - sprite_ram[cat(n, 2'd0)], 1'b0);
+      let dy: u9 = y - (inverted == 1 ? (CPU < 2 ? 9'd450 : 9'd452) - top : top);
+      if dy < 32 && (CPU < 2 || y >= 2) {
+        let what: u8 = sprite_ram[cat(n, 2'd1)];
+        let number: u9 = CPU < 2 ? zext(what[5:0], 9) : cat(what[3], sprite_ram[cat(n, 2'd2)]);
+        let flips: u2 = (CPU < 2 ? what[7:6] : what[5:4]) ^ cat(inverted, inverted);
+        let place: u9 = CPU < 2 ? cat(sprite_ram[cat(n, 2'd2)] - 4, 1'b0) : cat(sprite_ram[cat(n, 2'd3)] - 3, 1'b0);
+        let x: u9 = inverted == 1 ? (CPU < 2 ? 9'd466 + sext(board[3], 9) : 9'd480) - place : place + (CPU < 2 ? sext(board[2], 9) : 9'd0);
+        let row: u5 = flips[1] == 1 ? ~dy[4:0] : dy[4:0];
+        let part: u18 = 18'd1 << board[1][4:0];
+        let at: u18 = zext(cat(number, row, 2'd0), 18) & (part - 1);
+        let colour: u8 = CPU < 2 ? 8'd0 : cat(2'b00, ~what[1:0], 4'd0);
+        for i: u6 in 0..32 {
+          let h: u5 = flips[0] == 1 ? ~i[4:0] : i[4:0];
+          let b: u8 = sprites[at + zext(h[4:3], 18) + (h[2] == 1 ? part << 1 : 18'd0) + (h[1] == 1 ? part : 18'd0)];
+          let v: u4 = h[0] == 1 ? b[3:0] : b[7:4];
+          let to: u9 = x + zext(i, 9);
+          if v != 0 {
+            if CPU < 2 {
+              line_sprite[to] = line_sprite[to] | zext(v, 8);
+            } else if line_sprite[to][7] == 0 {
+              line_sprite[to] = cat(1'b1, colour[6:4], v);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  proc draw() {
+    for j: u9 in 0..480 {
+      draw_tiles(j);
+      draw_sprites(j);
+      let across: u9 = ACROSS == 1 ? 479 - j : j;
+      for i: u10 in 0..512 {
+        let x: u9 = i[8:0];
+        let s: u8 = line_sprite[x];
+        let c: u24 = s[2:0] != 0 ? shown(s[5:0], 1) : shown(line_tile[x], 0);
+        let along_it: u9 = ALONG == 1 ? ~x : x;
+        screen[ORIENTATION[0] == 1 ? zext(along_it, 18) * 480 + zext(across, 18) : cat(across, along_it)] = c;
+      }
+    }
+  }
+
+  comb {
+    panel1.p1 = p1;
+    panel1.p2 = p2;
+    panel1.p3 = p3;
+    panel1.p4 = p4;
+    panel2.p1 = p1;
+    panel2.p2 = p2;
+    panel2.p3 = p3;
+    panel2.p4 = p4;
+    panel3.p1 = p1;
+    panel3.p2 = p2;
+    panel3.p3 = p3;
+    panel3.p4 = p4;
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = p3;
+    axes.p4 = p4;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = starts & ~second;
+    turned1.values = axes.values;
+    turned2.values = axes.values;
+    turned3.values = axes.values;
+    frame = drawn;
+
+    let a: u16 = cpu.addr;
+    let q: u8 = a[7:0];
+    let what: u3 = what_at(a);
+    let puts: u1 = cpu.iorq == 1 && cpu.wr == 1;
+    ctc.a = a[1:0];
+    ctc.wr = puts == 1 && q[7:2] == 0x3C;
+    ctc.din = cpu.data;
+    ctc.trg = cat(pulses, ctc.zc[0], 1'b0);
+    ctc.iack = cpu.iorq == 1 && cpu.m1 == 1;
+    // The byte of an instruction is on the bus while it is refreshed.
+    ctc.reti = cpu.rfsh == 1 && fetched == 1 && last_opcode == 0xED && cpu.data == 0x4D;
+
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.nmi = 0;
+    cpu.int = ctc.int;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? ctc.vector : q[7:2] == 0x3C ? ctc.dout : q[7:5] != 0 ? 8'hFF : q[2:0] == 7 ? sound.status : q[2:0] < 5 ? port(q[2:0]) : 8'hFF)
+      : what == 1 ? maincpu[a] : what == 2 ? ram[a[10:0]] : what == 3 ? sprite_ram[a[8:0]] : what == 4 ? tile_ram[tile_at(a)] : 8'hFF;
+
+    let next: u23 = sound_due + 2000000;
+    sound.clock_enable = next >= CLOCK && !(SQUEAK == 1 && board[4] == 5);
+    sound.wr = puts == 1 && q[7:2] == 7;
+    sound.a = a[1:0];
+    sound.din = cpu.data;
+    speech.clock_enable = next >= CLOCK && SQUEAK == 1 && board[4] == 5;
+    speech.wr = puts == 1 && q[7:2] == 1;
+    speech.din = cpu.data;
+    let said: u16 = cat(1'b0, speech.level, 5'd0) - 0x4000;
+    left = SQUEAK == 1 && board[4] == 5 ? said : sound.left;
+    right = SQUEAK == 1 && board[4] == 5 ? said : sound.right;
+  }
+
+  tick {
+    let a: u16 = cpu.addr;
+    let d: u8 = cpu.data;
+    let q: u8 = a[7:0];
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      match what_at(a) {
+        2 => { ram[a[10:0]] = d; }
+        3 => { sprite_ram[a[8:0]] = d; }
+        4 => {
+          let at: u11 = tile_at(a);
+          tile_ram[at] = d;
+          if (CPU == 1 || CPU == 2) && at[10:7] == 15 {
+            colours[board[5] == 1 ? cat(a[10], a[5:1]) : at[6:1]] = zext(cat(a[0], d), 12);
+          }
+        }
+        5 => {
+          if CPU == 3 {
+            colours[a[6:1]] = zext(cat(a[0], d), 12);
+          } else {
+            let k: u6 = zext(a[4:0], 6);
+            colours[k] = a[11] == 0 ? cat(colours[k][11:8], d) : cat(d[3:0], colours[k][7:0]);
+          }
+        }
+        _ => { }
+      }
+    }
+    if cpu.iorq == 1 && cpu.wr == 1 {
+      if q[7:2] == 0 {
+        inverted = d[6];
+      }
+      if q[7:2] == 1 {
+        way = board[4] == 5 ? (d[7] == 1 ? 1'b0 : d[6] == 1 ? 1'b1 : way) : d[0];
+      }
+    }
+    if cpu.rfsh == 1 && fetched == 1 {
+      last_opcode = cpu.data;
+    }
+    fetched = cpu.m1 == 1 && cpu.mreq == 1;
+
+    let next: u23 = sound_due + 2000000;
+    sound_due = next >= CLOCK ? next - CLOCK : next;
+
+    starts = 0;
+    pulses = 0;
+    drawn = 0;
+    let far: u23 = along + 60;
+    if far >= CLOCK {
+      along = far - CLOCK;
+      second = ~second;
+      starts = 1;
+      pulses = cat(second == 0, 1'b1);
+      if second == 0 {
+        draw();
+        drawn = 1;
+      }
+    } else {
+      along = far;
+    }
+  }
+}

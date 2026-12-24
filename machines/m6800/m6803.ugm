@@ -1,0 +1,150 @@
+// The Motorola MC6803: the MC6801's processor (machines/m6800, MC6801 = 1) with 128 bytes of RAM, a timer and two ports in one
+// chip, and a bus to a ROM outside. One tick with `clock_enable` = 1 is one cycle of E.
+//
+// - Addresses 0000-001F are its registers and 0080-00FF its RAM, where `outside` is 0; every other address is on the bus.
+// - 0000 and 0001: which pins of port 1 (8) and port 2 (5) are outputs (1). They read FF. 0002 and 0003: the ports; a read
+//   gives an output's pin as it was written, and any other as it is outside (`p1_in`, `p2_in`). `p1` and `p2` are the ports'
+//   pins, 1 where a pin is no output.
+// - The timer: a counter of 16 bits, 0009 (high) and 000A, counts every cycle. A read of the high byte keeps the low one for the
+//   next read. A write to 0009 sets it to FFF8 and keeps its byte, and one to 000A sets it to that byte and its own. When it comes to the
+//   value of 000B (high) and 000C, bit 6 of 0008 becomes 1, and the pin 1 of port 2, if it is an output, becomes bit 0 of 0008. When it
+//   comes to FFFF, bit 5 becomes 1. Bits 3 and 2 let bits 6 and 5 interrupt. A read of 0008 and then a write to 000B or 000C
+//   clears bit 6, or a read of 0009 bit 5.
+//
+// Derived from MAME's m6801.cpp (BSD-3-Clause; see about.json derivedFrom). Not described: the serial port (0010-0013), the timer's
+// input capture (bits 7, 4 and 1 of 0008, 000D and 000E), and the RAM's standby supply (0014), all of which read FF or 0.
+component m6803 {
+  in clock_enable: u1;
+  in din: u8;
+  in p1_in: u8;
+  in p2_in: u5;
+  in nmi: u1;
+  in irq: u1;
+  in res: u1;
+  out addr: u16;
+  out dout: u8;
+  out rw: u1;       // 1: read, 0: write
+  out outside: u1;  // the cycle uses the bus
+  out p1: u8;
+  out p2: u5;
+
+  inst cpu: m6800(MC6801 = 1);
+  mem ram: u8[128];
+
+  reg p1_data: u8;
+  reg p2_data: u5;
+  reg p1_out: u8;          // 1: the pin is an output
+  reg p2_out: u5;
+  reg count: u16;
+  reg low: u8;             // the counter's low byte, as the last read of its high byte left it
+  reg first: u8;           // the last byte written to 0009
+  reg compare: u16 = 0xFFFF;
+  reg control: u5;         // 0008's bits 4..0
+  reg matched: u1;
+  reg passed: u1;
+  reg matched_seen: u1;    // 0008 has been read since
+  reg passed_seen: u1;
+
+  wire own: u1;            // the cycle is one of the registers'
+
+  fn register(n: u5) -> u8 {
+    match n {
+      2 => { return p1_data & p1_out | p1_in & ~p1_out; }
+      3 => { return cat(3'd0, p2_data & p2_out | p2_in & ~p2_out); }
+      8 => { return cat(1'b0, matched, passed, control); }
+      9 => { return count[15:8]; }
+      10 => { return low; }
+      11 => { return compare[15:8]; }
+      12 => { return compare[7:0]; }
+      13 | 14 => { return 0; }
+      _ => { return 0xFF; }
+    }
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    addr = a;
+    dout = cpu.dout;
+    rw = cpu.rw;
+    own = cpu.valid == 1 && a < 0x20;
+    let in_ram: u1 = a[15:7] == 1;
+    outside = cpu.valid == 1 && own == 0 && in_ram == 0;
+    p1 = p1_data | ~p1_out;
+    p2 = p2_data | ~p2_out;
+    cpu.clock_enable = clock_enable;
+    cpu.nmi = nmi;
+    cpu.irq = irq;
+    cpu.res = res;
+    cpu.within = cat(1'b0, matched & control[3], passed & control[2], 1'b0);
+    cpu.din = own == 1 ? register(a[4:0]) : in_ram == 1 ? ram[a[6:0]] : din;
+  }
+
+  tick {
+    if clock_enable == 1 {
+      count = count + 1;
+      if count == compare {
+        matched = 1;
+        matched_seen = 0;
+        if p2_out[1] == 1 {
+          p2_data = cat(p2_data[4:2], control[0], p2_data[0]);
+        }
+      }
+      if count == 0xFFFF {
+        passed = 1;
+        passed_seen = 0;
+      }
+      let a: u16 = cpu.addr;
+      let d: u8 = cpu.dout;
+      if cpu.valid == 1 && cpu.rw == 0 {
+        if a[15:7] == 1 {
+          ram[a[6:0]] = d;
+        }
+        if own == 1 {
+          match a[4:0] {
+            0 => { p1_out = d; }
+            1 => { p2_out = d[4:0]; }
+            2 => { p1_data = d; }
+            3 => { p2_data = d[4:0]; }
+            8 => { control = d[4:0]; }
+            9 => { count = 0xFFF8; first = d; }
+            10 => { count = cat(first, d); }
+            11 => {
+              compare = cat(d, compare[7:0]);
+              if matched_seen == 1 {
+                matched = 0;
+              }
+            }
+            12 => {
+              compare = cat(compare[15:8], d);
+              if matched_seen == 1 {
+                matched = 0;
+              }
+            }
+            _ => { }
+          }
+        }
+      }
+      if own == 1 && cpu.rw == 1 {
+        if a[4:0] == 8 {
+          matched_seen = matched;
+          passed_seen = passed;
+        }
+        if a[4:0] == 9 {
+          low = count[7:0] - 1;
+          if passed_seen == 1 {
+            passed = 0;
+          }
+        }
+      }
+      if res == 1 {
+        p1_out = 0;
+        p2_out = 0;
+        count = 0;
+        compare = 0xFFFF;
+        control = 0;
+        matched = 0;
+        passed = 0;
+      }
+    }
+  }
+}

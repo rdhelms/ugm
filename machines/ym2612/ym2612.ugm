@@ -34,7 +34,8 @@
 //   A8-AA and AC-AE: the frequencies of operators 3, 1 and 2 of the third channel, held likewise
 //   B0+c feedback, algorithm    B4+c left, right, AM sensitivity (bits 5..4), PM sensitivity (bits 2..0)
 //
-// At power-on every register is 0 except B4-B6 of each part, which are C0 (both outputs on), as ymfm resets them.
+// At power-on every register is 0 except B4-B6 of each part, which are C0 (both outputs on), as ymfm resets them. `reset`
+// = 1 is the chip's IC pin: the registers are so again, and every operator silent.
 //
 // OPNB = 1 gives the FM part of Yamaha's YM2610 (machines/ym2610), as ymfm gives it: the same operators, envelopes, LFO
 // and timers. It has no DAC to take a channel's place (2A-2C hold nothing), channels 0 and 3 give nothing, and part I's
@@ -42,18 +43,27 @@
 // Each operator's output is shifted right 1, not 5, before the sum, no sum is clipped, and `left` and `right` hold the
 // sum of the channels as two's complement. `env_step` is 1 when the next sample steps the envelopes.
 //
+// OPN = 1 gives the FM part of Yamaha's YM2203 (machines/ym2203), as ymfm gives it: part I's three channels alone, with no
+// LFO, no DAC and no B4-B6 (every channel is heard, and `left` and `right` are the same), bit 2 of register 28 unused,
+// part I's registers below 10 belonging to the chip's square waves, and each operator's output summed whole. A sample is 72
+// cycles of that chip's clock while its prescaler is 6.
+//
 // Not described: the chip's busy time, the status's busy bit, and the test registers (21, 2C bits other than 3).
 
-component ym2612(OPNB: u1 = 0) {
-  // The bits of the output, and of one channel's, and how far each operator's output is shifted right in it.
-  const SUM: u8 = OPNB == 1 ? 18 : 12;
-  const ONE: u8 = OPNB == 1 ? 16 : 10;
-  const SHIFT: u4 = OPNB == 1 ? 1 : 5;
+component ym2612(OPNB: u1 = 0, OPN: u1 = 0) {
+  // The bits of the output, and of one channel's; the chip's channels and operators; and how far each operator's output is
+  // shifted right in its channel's.
+  const SUM: u8 = OPNB == 1 || OPN == 1 ? 18 : 12;
+  const ONE: u8 = OPNB == 1 || OPN == 1 ? 16 : 10;
+  const CHANNELS: u3 = OPN == 1 ? 3 : 6;
+  const OPERATORS: u5 = OPN == 1 ? 12 : 24;
+  const SHIFT: u4 = OPN == 1 ? 0 : OPNB == 1 ? 1 : 5;
 
   in a: u2;
   in wr: u1;
   in din: u8;
   in step: u1;
+  in reset: u1;
   out dout: u8;
   out irq: u1;
   out left: u(SUM);
@@ -119,6 +129,7 @@ component ym2612(OPNB: u1 = 0) {
   mem regs: u8[512] = OUTPUTS_ON;
   reg address: u9;
   reg wr_last: u1;
+  reg reset_last: u1;
   reg latch_ch: u6;          // A4-A6's last write, held for A0-A2
   reg latch_3ch: u6;         // AC-AE's last write, held for A8-AA
   reg dac_data: u9;          // two's complement
@@ -360,7 +371,7 @@ component ym2612(OPNB: u1 = 0) {
 
   // A value as 9 bits, beyond which it is held (-257 to 256, as ymfm clips it).
   fn clip(v: u16) -> u16 {
-    if OPNB == 1 {
+    if OPNB == 1 || OPN == 1 {
       return v;
     }
     if slt(v, 16'hFEFF) {
@@ -374,7 +385,7 @@ component ym2612(OPNB: u1 = 0) {
 
   // The DAC's value for a channel's 9-bit output: one step larger away from 0.
   fn dac(v: u(ONE)) -> u(SUM) {
-    if OPNB == 1 {
+    if OPNB == 1 || OPN == 1 {
       return sext(v, SUM);
     }
     return v[ONE - 1] == 1 ? sext(v, SUM) - 3 : sext(v, SUM) + 4;
@@ -424,7 +435,7 @@ component ym2612(OPNB: u1 = 0) {
     }
     regs[r] = x;
     if r == 0x28 && x[1:0] != 3 {
-      let ch: u3 = zext(x[1:0], 3) + (x[2] == 1 ? 3'd3 : 3'd0);
+      let ch: u3 = zext(x[1:0], 3) + (x[2] == 1 && OPN == 0 ? 3'd3 : 3'd0);
       key_on[OP1[ch]] = x[4];
       key_on[OP2[ch]] = x[5];
       key_on[OP3[ch]] = x[6];
@@ -438,6 +449,14 @@ component ym2612(OPNB: u1 = 0) {
       return;
     }
     if address[8] != a[1] {
+      return;
+    }
+    if OPN == 1 {
+      if address >= 0x10 && address != 0x22 && address < 0xB4 {
+        write_register(address, x);
+      } else if address >= 0x10 {
+        changed = 1;
+      }
       return;
     }
     if OPNB == 1 {
@@ -566,7 +585,7 @@ component ym2612(OPNB: u1 = 0) {
     // The keys are taken, and the channels' sounding marked, in a sample after a register is written, and once in
     // every 4097 samples otherwise, as for the YM2151 (machines/ym2151).
     if changed == 1 || idle >= 4096 {
-      for k: u5 in 0..24 {
+      for k: u5 in 0..OPERATORS {
         let s: u5 = k;
         let key: u1 = key_on[s] | key_csm[s];
         if key != keyed[s] {
@@ -579,7 +598,7 @@ component ym2612(OPNB: u1 = 0) {
         }
         key_csm[s] = 0;
       }
-      for c: u3 in 0..6 {
+      for c: u3 in 0..CHANNELS {
         let on: u1 = state[OP1[c]] != RELEASE || att[OP1[c]] < 0x380 || state[OP2[c]] != RELEASE || att[OP2[c]] < 0x380
           || state[OP3[c]] != RELEASE || att[OP3[c]] < 0x380 || state[OP4[c]] != RELEASE || att[OP4[c]] < 0x380;
         active[c] = on;
@@ -594,11 +613,11 @@ component ym2612(OPNB: u1 = 0) {
       env_count = env_count + 1;
     }
     lfo();
-    for c: u3 in 0..6 {
+    for c: u3 in 0..CHANNELS {
       fb[c] = fb_last[c];
       fb_last[c] = fb_in[c];
     }
-    for k: u5 in 0..24 {
+    for k: u5 in 0..OPERATORS {
       // The YM2610's channels 0 and 3, whose operators are the multiples of 3, are never heard.
       if OPNB == 0 || k % 3 != 0 {
         ssg(k);
@@ -612,7 +631,7 @@ component ym2612(OPNB: u1 = 0) {
     // value where channel 5's left or right output is on, and 0 where it is off.
     var l: u(SUM) = 0;
     var r: u(SUM) = 0;
-    for c: u3 in 0..6 {
+    for c: u3 in 0..CHANNELS {
       var vl: u(ONE) = 0;
       var vr: u(ONE) = 0;
       if c == 5 && dac_on == 1 {
@@ -631,10 +650,37 @@ component ym2612(OPNB: u1 = 0) {
   }
 
   tick {
-    if wr == 1 && wr_last == 0 {
+    if reset == 1 && reset_last == 0 {
+      for i: u10 in 0..512 {
+        regs[i[8:0]] = OUTPUTS_ON[i[8:0]];
+      }
+      for k: u5 in 0..24 {
+        phase[k] = 0;
+        att[k] = 0x3FF;
+        state[k] = RELEASE;
+        inverted[k] = 0;
+        keyed[k] = 0;
+        key_on[k] = 0;
+        key_csm[k] = 0;
+      }
+      for c: u3 in 0..6 {
+        fb[c] = 0;
+        fb_last[c] = 0;
+        fb_in[c] = 0;
+      }
+      latch_ch = 0;
+      latch_3ch = 0;
+      dac_data = 0;
+      dac_on = 0;
+      flags = 0;
+      ta_on = 0;
+      tb_on = 0;
+      changed = 1;
+    } else if reset == 0 && wr == 1 && wr_last == 0 {
       write(din);
     }
     wr_last = wr;
+    reset_last = reset;
     if step == 1 {
       timers();
       sample();

@@ -1,0 +1,52 @@
+{
+  "machine": "mcr",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-mcr",
+      "subject": "mcr",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 22 runs of checks/mcr-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, after the last frame the processor's work memory and that of the sound board's, but for the last 16 bytes of each and, on the Turbo Cheap Squeak, the first 16, and, in the runs of the sound, every sample but the first 100. Ten draw 40 frames of random tiles, sprites, colours and turns of the picture, on the boards of ten games, among them each processor board and each size of the picture ROMs. Ten write the memories and the timer and read them back, read the controls and the switches, give the sound board bytes and, but on Demolition Derby, read its status and its AY-3-8910s' registers; the dials, trackballs, sticks and wheels stay at rest in them. Two play random tones and noise on the Super Sound I/O, one on each loudspeaker, at loudnesses that a PROM of random bytes gives; their programs set the loudness only once, because MAME changes one only every 20 ms, and leave out the envelopes. The sound of the Turbo Cheap Squeak is not compared, because MAME filters it and this does not. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/midway/mcr.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/mcr.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's mcr.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/mcr.cpp"
+        }
+      },
+      "check": "mcr-mame",
+      "expect": {
+        "unit": "run",
+        "total": 22,
+        "passing": 22
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mcr",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mcr runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mcr uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mcr). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mcr-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "irem-m52",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-irem-m52",
+      "subject": "irem_m52",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 8 runs of checks/irem-m52-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own drivers for these boards give for them: every frame's picture as the monitor shows it, and, after the last frame, the game's processor's RAM from E000h to E7EFh and the sound processor's from 80h to DFh. The runs are two for each of four boards: Moon Patrol's, Tropical Angel's, 10-Yard Fight's and Traverse USA's. One draws 110 frames whose tiles, sprites, scroll, colours and what else the board draws from are random bytes, upright and upside down. The other has the controls, read each frame as they change, the memories and registers that the game's processor reads back, Moon Patrol's check chip, and the orders to the sound processor, its interrupts from the sample player and from its own timer, and the reading and writing of its two AY-3-8910s; on Tropical Angel's board, whose frame MAME makes 0.5% shorter than UGM does, the sound processor only waits. The programs change the video state only in the vertical blank. The sound itself is not compared, because MAME's comes out of a model of the board's transistors, and the drums, which are such circuits, are not described. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's drivers for these boards, the first of which is m52.cpp (src/mame/irem/m52.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/irem/m52.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's m52.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/irem/m52.cpp"
+        }
+      },
+      "check": "irem-m52-mame",
+      "expect": {
+        "unit": "run",
+        "total": 8,
+        "passing": 8
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "irem_m52",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), irem_m52 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that irem_m52 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs irem_m52). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "irem-m52-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

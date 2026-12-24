@@ -1,0 +1,347 @@
+// SNK's arcade boards of 1988 and 1989, before the Neo Geo: a 68000 (machines/m68000), 96 columns of sprites from which the whole picture is made, a layer
+// of characters in front of them, and a Z80 (machines/z80) that plays a YM3812 (machines/ym3812) and a uPD7759 (machines/upd7759). BOARD says which:
+//
+//   0 P.O.W.   1 the same board with twice the sprites' ROMs, for Street Smart's second version   2 Street Smart, Ikari III, SAR
+//
+// Derived from MAME's snk68.cpp, snk68_spr.cpp and alpha68k_palette.cpp, and from its resnet.cpp for the colours' levels (BSD-3-Clause, revision
+// mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the 68000's clock, 9 MHz. A line is 384 pixels of 6 MHz, of which 256 are shown; a frame is 264 lines, of which 16 to
+//   239 are shown. Line 240 starts the vertical blank, which raises the 68000's interrupt 1 until it is taken. The Z80 and the YM3812 have 4 MHz, the
+//   uPD7759 640 kHz: a cycle of theirs falls in the tick in which it is due.
+// - An access of the 68000 takes effect in the second tick in which AS is asserted. Its addresses; where those of BOARD 2 differ, they are in the second column:
+//     000000-03FFFF  the ROM `maincpu`, and from 300000 on its second half, on BOARD 2
+//     040000-043FFF  RAM
+//     080000         read: player 2, and player 1 in the low byte
+//                                                                 080001, 080003, 080005 read: player 1, player 2, the coins, all inverted after a 07 was
+//                                                                 written to 080007: the answer for which the games check
+//     080000         written: the sound's latch, with an NMI for the Z80
+//     0C0001         read: the coins                              0C0000, 0C8000 read: how the first and the second player's stick is turned: 1 in all bits
+//                                                                 but that of its place, 0 to 7; 0D0000 read: the same for the places 8 to 11, the first
+//                                                                 player's in bits 11..8, the second's in 15..12
+//     0C0001         written: bit 3 turns the picture around; bit 2 says which way sprites are flipped on BOARD 1 and 2; bits 6..4 the characters' bank on 0 and 1
+//     0F0000, 0F0008 read: the DIP switches in the high byte      0F8000 read: what the Z80 last wrote for the 68000, in the high byte
+//     100000-101FFF  the characters (twice 4 KiB)                 200000-201FFF
+//     200000-207FFF  the sprites                                  100000-107FFF
+//     400000-400FFF  the 2048 colours
+//   What is not listed gives 0.
+// - The Z80: 0000-EFFF its ROM, F000-F7FF RAM, F800 the latch, and written the one for the 68000. Ports: 00 the YM3812's address and status, 20 its data,
+//   40 a number for the uPD7759, which starts it, 80 bit 7 = 0 stops that. The YM3812's timers give its interrupt. Else FF.
+// - Characters: 32 columns of 32, each 8 x 8 pixels of 4 bits, of which 0 is not drawn. BOARD 0 and 1: two words each, the low byte of the first the
+//   number, bits 2..0 of the second the colour. BOARD 2: the same place for each, of whose first word bits 10..0 are the number, 14..12 the colour, and
+//   15 draws the 0 too.
+// - Sprites: three groups of 32 columns, each of 32 pictures of 16 x 16 pixels of 4 bits, of which 0 is not drawn, so that a column is 512 lines high and
+//   goes round. In the sprites' RAM column c has at 80 x c (hexadecimal), for group g the words 2g and 2g + 1: bits 7..0 of the first and 15..12 of the second are x,
+//   8..0 of the second how far up from the top line the column begins. At 1000 x g + 80 x c its pictures: a word whose bits 6..0 are the colours, then one of the number: on
+//   BOARD 0 bits 13..0, with the flips in x (14) and y (15); else bits 14..0, and 15 flips it, in y when bit 2 of 0C0001 is 1, else in x. Group 2 is
+//   behind group 3, and that behind group 1; in a group the first column is behind.
+// - ROMs of pictures: `characters` has 2 planes in each of its halves, `sprites` in each half of what the board has room for.
+// - Colours: bit 15 makes a colour a little darker; red is bits 11..8 and 14, green 7..4 and 13, blue 3..0 and 12, through resistors. The last is
+//   what is behind all sprites.
+//
+// Not described: what a colour 0 that is not black does to the others, which MAME guesses, and the watchdog.
+component snk68(BOARD: u2 = 2, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  const SPRITE_PLANE: u22 = BOARD == 0 ? 0x100000 : 0x200000;
+  const WIDTH: u32 = TURN == 0 ? 256 : 224;
+  const HEIGHT: u32 = TURN == 0 ? 224 : 256;
+  const PIXELS: u32 = 57344;
+
+  mem maincpu: u8[524288];
+  mem soundcpu: u8[65536];
+  mem characters: u8[65536];
+  mem sprites: u8[4194304];
+  mem samples: u8[131072];
+  mem wiring: u8[64];
+  mem turns: u8[48];
+
+  mem ram: u16[8192];
+  mem character_ram: u16[2048];
+  mem sprite_ram: u16[16384];
+  mem colours: u16[2048];
+  mem sound_ram: u8[2048];
+  mem screen: u24[PIXELS];
+  mem line_colour: u11[256]; // the line that is drawn
+
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst turned: cabinet_turns(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+  inst cpu: m68000;
+  inst scpu: z80;
+  inst fm: ym3812;
+  inst voice: upd7759;
+
+  reg along: u10;
+  reg line: u9 = 240;
+  reg as_ticks: u2;            // ticks in which AS has been asserted, up to 2
+  reg irq: u1;
+  reg control: u8;             // what was last written to 0C0001
+  reg inverts: u1;             // the controls, on BOARD 2
+  reg latch: u8;
+  reg answer: u8;
+  reg called: u1;              // the Z80's NMI, until it has seen it
+  reg z_due: u4;               // the part of a cycle of the Z80's clock that has gone by, in ninths
+  reg fm_cycle: u7 = 71;       // of its sample: the YM3812 makes one at once
+  reg voice_due: u8;           // of a cycle of the uPD7759's clock, in 225ths
+  reg silenced: u1;            // the uPD7759
+  reg starts: u1;
+
+  wire frame: u1;
+  wire strobe: u1;
+  wire z_tick: u1;
+  wire voice_tick: u1;
+  wire writes: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 9000000);
+  host video screen(memory = screen, width = WIDTH, height = HEIGHT, frame = frame);
+  host audio sound(samples = 500000, seconds = 9, strobe = strobe, channels = [sound]);
+  host media maincpu(memory = maincpu);
+  host media soundcpu(memory = soundcpu);
+  host media characters(memory = characters);
+  host media sprites(memory = sprites);
+  host media samples(memory = samples);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+
+  // The levels of 5 bits through 3900, 2200, 1000, 470 and 220 Ohm, without and with 8200 Ohm to ground, the brightest 255.
+  const LEVELS: u8[64] = [
+    0, 8, 14, 22, 30, 38, 44, 52, 65, 73, 79, 86, 95, 103, 109, 117, 138, 146, 152, 160, 169, 176, 182, 190, 203, 211, 217, 225, 233, 241, 247, 255,
+    0, 8, 14, 21, 30, 38, 44, 51, 64, 71, 77, 85, 94, 101, 107, 115, 136, 144, 150, 158, 166, 174, 180, 188, 200, 208, 214, 221, 230, 238, 244, 251,
+  ];
+  fn shown(c: u16) -> u24 {
+    return cat(LEVELS[cat(c[15], c[11:8], c[14])], LEVELS[cat(c[15], c[7:4], c[13])], LEVELS[cat(c[15], c[3:0], c[12])]);
+  }
+
+  // Draws the sprites of group g at line y, as the picture lies before it is turned around.
+  proc draw_group(g: u2, y: u8) {
+    for c: u6 in 0..32 {
+      let column: u11 = cat(c[4:0], 3'd0, g, 1'b0);
+      let first: u16 = sprite_ram[cat(3'd0, column)];
+      let second: u16 = sprite_ram[cat(3'd0, column) + 1];
+      let left: u9 = cat(first[4:0], second[15:12]); // of 512, from which the last 16 stand for those before 0
+      let down: u9 = zext(y, 9) + second[8:0];
+      let place: u14 = cat(1'b0, g, c[4:0], down[8:4], 1'b0);
+      let what: u16 = sprite_ram[place | 1];
+      let colour: u7 = sprite_ram[place][6:0];
+      let flip_x: u1 = BOARD == 0 ? what[14] : what[15] & ~control[2];
+      let flip_y: u1 = BOARD == 0 ? what[15] : what[15] & control[2];
+      let row: u4 = flip_y == 1 ? ~down[3:0] : down[3:0];
+      if left < 256 || left >= 496 {
+        for half: u2 in 0..2 {
+          let at: u22 = zext(cat(BOARD == 0 ? 1'b0 : what[14], what[13:0], ~(half[0] ^ flip_x), row, 1'b0), 22);
+          let p: u32 = cat(sprites[at], sprites[at | 1], sprites[at | SPRITE_PLANE], sprites[at | SPRITE_PLANE | 1]);
+          if p != 0 {
+            for i: u4 in 0..8 {
+              let k: u3 = flip_x == 1 ? ~i[2:0] : i[2:0];
+              let v: u4 = cat((p[31:24] >> k)[0], (p[23:16] >> k)[0], (p[15:8] >> k)[0], (p[7:0] >> k)[0]);
+              let x: u9 = left + zext(cat(half[0], i[2:0]), 9);
+              if v != 0 && x < 256 {
+                line_colour[x[7:0]] = cat(colour, v);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  proc draw_characters(y: u8) {
+    for n: u6 in 0..32 {
+      let place: u11 = cat(n[4:0], y[7:3], 1'b0);
+      let what: u16 = character_ram[place];
+      let number: u11 = BOARD == 2 ? what[10:0] : cat(control[6:4], what[7:0]);
+      let colour: u3 = BOARD == 2 ? what[14:12] : character_ram[place | 1][2:0];
+      for i: u4 in 0..8 {
+        let at: u16 = cat(1'b0, number, ~i[2], y[2:0]);
+        let low: u8 = characters[at];
+        let high: u8 = characters[at | 0x8000];
+        let v: u4 = cat((low >> cat(1'b1, i[1:0]))[0], (low >> i[1:0])[0], (high >> cat(1'b1, i[1:0]))[0], (high >> i[1:0])[0]);
+        if v != 0 || (BOARD == 2 && what[15] == 1) {
+          line_colour[cat(n[4:0], i[2:0])] = cat(4'd0, colour, v);
+        }
+      }
+    }
+  }
+
+  // Draws line `down` of the picture.
+  proc draw(down: u8) {
+    let y: u8 = control[3] == 1 ? 239 - down : down + 16;
+    for x: u9 in 0..256 {
+      line_colour[x[7:0]] = 2047;
+    }
+    draw_group(2, y);
+    draw_group(3, y);
+    draw_group(1, y);
+    draw_characters(y);
+    for x: u9 in 0..256 {
+      let to: u16 = TURN == 1 ? cat(8'd0, x[7:0]) * 224 + zext(8'd223 - down, 16) : TURN == 3 ? zext(255 - x, 16) * 224 + zext(down, 16) : cat(down, x[7:0]);
+      screen[to] = shown(colours[line_colour[control[3] == 1 ? ~x[7:0] : x[7:0]]]);
+    }
+  }
+
+  fn merged(old: u16) -> u16 {
+    return cat(cpu.uds == 1 ? cpu.data[15:8] : old[15:8], cpu.lds == 1 ? cpu.data[7:0] : old[7:0]);
+  }
+
+  // What is at an address of the 68000: 1 the ROM, 2 its second half, 3 the RAM, 4 the characters, 5 the sprites, 6 the colours, 7 the rest; 0 nothing.
+  fn place_of(a: u24) -> u3 {
+    let character: u1 = a[23:13] == (BOARD == 2 ? 11'h100 : 11'h080);
+    let sprite: u1 = a[23:15] == (BOARD == 2 ? 9'h020 : 9'h040);
+    return a[23:18] == 0 ? 3'd1 : BOARD == 2 && a[23:18] == 12 ? 3'd2 : a[23:14] == 0x10 ? 3'd3 : character == 1 ? 3'd4 : sprite == 1 ? 3'd5
+      : a[23:12] == 0x400 ? 3'd6 : a[23:20] == 0 && a[19] == 1 ? 3'd7 : 3'd0;
+  }
+
+  // The bits of 1 for each place of a stick but its own.
+  fn turned_to(place: u4) -> u16 {
+    return ~(16'd1 << place);
+  }
+
+  comb {
+    frame = starts;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = starts;
+    turned.values = axes.values;
+
+    // MAME's ports P1, P2, SYSTEM, DSW1; DSW2, ROT1 and ROT2
+    let switches: u32 = panel.switches;
+    let more: u32 = panel_more.switches ^ turned.switches;
+    let first_stick: u16 = turned_to(more[11:8]);
+    let second_stick: u16 = turned_to(more[15:12]);
+    let a: u24 = cat(cpu.addr, 1'b0);
+    let place: u3 = place_of(a);
+    let inverted: u8 = inverts == 1 ? 8'hFF : 8'h00;
+    let control_2: u16 = a[23:1] == 0x40000 ? zext(switches[7:0] ^ inverted, 16) : a[23:1] == 0x40001 ? zext(switches[15:8] ^ inverted, 16)
+      : a[23:1] == 0x40002 ? zext(switches[23:16] ^ inverted, 16) : a[23:1] == 0x60000 ? cat(first_stick[7:0], 8'd0) : a[23:1] == 0x64000 ? cat(second_stick[7:0], 8'd0)
+      : a[23:1] == 0x68000 ? cat(second_stick[11:8], first_stick[11:8], 8'd0) : a[23:1] == 0x7C000 ? cat(answer, 8'd0) : 16'd0;
+    let control_0: u16 = a[23:1] == 0x40000 ? switches[15:0] : a[23:1] == 0x60000 ? zext(switches[23:16], 16) : 16'd0;
+    let ports: u16 = a[23:1] == 0x78000 ? cat(switches[31:24], 8'hFF) : a[23:1] == 0x78004 ? cat(more[7:0], 8'hFF) : BOARD == 2 ? control_2 : control_0;
+    writes = cpu.as == 1 && as_ticks == 1 && cpu.fc != 7 && cpu.rw == 0;
+    cpu.din = place == 1 || place == 2 ? cat(maincpu[cat(place == 2, a[17:1], 1'b0)], maincpu[cat(place == 2, a[17:1], 1'b1)])
+      : place == 3 ? ram[a[13:1]]
+      : place == 4 ? character_ram[a[11:1]] | (BOARD == 2 ? 16'd0 : 16'hFF00)
+      : place == 5 ? sprite_ram[a[14:1]] | (a[1] == 0 ? 16'hFF00 : 16'd0)
+      : place == 6 ? colours[a[11:1]]
+      : place == 7 ? ports : 16'd0;
+    cpu.vpa = cpu.as == 1 && cpu.fc == 7;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = 0;
+    cpu.ipl = irq == 1 ? 3'd1 : 3'd0;
+
+    // The Z80's side.
+    let za: u16 = scpu.addr;
+    let port: u8 = za[7:0];
+    let gives: u1 = scpu.iorq == 1 && scpu.wr == 1;
+    z_tick = z_due >= 5;
+    voice_tick = voice_due >= 209;
+    strobe = z_tick == 1 && fm_cycle == 71;
+    scpu.clock_enable = z_tick;
+    scpu.reset = 0;
+    scpu.int = fm.irq;
+    scpu.nmi = called;
+    scpu.din = scpu.iorq == 1 ? (scpu.m1 == 0 && port == 0 ? fm.dout : 8'hFF)
+      : za < 0xF000 ? soundcpu[za] : za[15:11] == 0x1E ? sound_ram[za[10:0]] : za == 0xF800 ? latch : 8'hFF;
+    fm.a0 = port[5];
+    fm.din = scpu.data;
+    fm.wr = gives == 1 && (port == 0 || port == 0x20);
+    fm.step = strobe;
+    fm.reset = 0;
+    voice.clock = voice_tick;
+    voice.wr = gives == 1 && port == 0x40;
+    voice.start = gives == 1 && port == 0x40;
+    voice.din = scpu.data;
+    voice.reset = silenced;
+    voice.data = samples[voice.addr];
+    // MAME's volumes: the YM3812 whole, and half of the uPD7759, whose 9 bits are the whole there
+    let both: u24 = sext(fm.level, 24) + (sext(voice.level, 24) << 6);
+    sound = both[23] == 0 && both[22:15] != 0 ? 16'h7FFF : both[23] == 1 && both[22:15] != 0xFF ? 16'h8000 : both[15:0];
+  }
+
+  // At power-on the beam is at the start of the vertical blank, whose interrupt is not raised.
+  tick {
+    if cpu.as == 1 && cpu.fc == 7 {
+      irq = 0;
+    }
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+    if z_tick == 1 {
+      called = 0;
+      if scpu.mreq == 1 && scpu.wr == 1 {
+        if scpu.addr[15:11] == 0x1E {
+          sound_ram[scpu.addr[10:0]] = scpu.data;
+        }
+        if scpu.addr == 0xF800 {
+          answer = scpu.data;
+        }
+      }
+      if scpu.iorq == 1 && scpu.wr == 1 && scpu.addr[7:0] == 0x80 {
+        silenced = ~scpu.data[7];
+      }
+    }
+    if writes == 1 {
+      let a: u24 = cat(cpu.addr, 1'b0);
+      let word: u14 = a[14:1];
+      match place_of(a) {
+        3 => { ram[word[12:0]] = merged(ram[word[12:0]]); }
+        4 => { character_ram[word[10:0]] = merged(character_ram[word[10:0]]); }
+        5 => { sprite_ram[word] = merged(sprite_ram[word]); }
+        6 => { colours[word[10:0]] = merged(colours[word[10:0]]); }
+        7 => {
+          if a[18:1] == 0 && cpu.uds == 1 {
+            latch = cpu.data[15:8];
+            called = 1;
+          }
+          if BOARD == 2 && a[18:1] == 3 && cpu.lds == 1 {
+            inverts = cpu.data[7:0] == 7;
+          }
+          if a[18:1] == 0x20000 && cpu.lds == 1 {
+            control = cpu.data[7:0];
+          }
+        }
+        _ => { }
+      }
+    }
+
+    z_due = z_tick == 1 ? z_due - 5 : z_due + 4;
+    voice_due = voice_tick == 1 ? voice_due - 209 : voice_due + 16;
+    if z_tick == 1 {
+      fm_cycle = fm_cycle == 71 ? 7'd0 : fm_cycle + 1;
+    }
+
+    starts = 0;
+    if along == 575 {
+      along = 0;
+      line = line == 263 ? 9'd0 : line + 1;
+      if line >= 16 && line < 240 {
+        draw((line - 16)[7:0]);
+      }
+      starts = line == 240;
+      if line == 240 {
+        irq = 1;
+      }
+    } else {
+      along = along + 1;
+    }
+  }
+}

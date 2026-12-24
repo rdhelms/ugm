@@ -1,0 +1,24 @@
+// A 6800, or an MC6801's processor, with 64 KiB of RAM, for checks of the processor alone. The lines are the root's inputs.
+
+component m6800_bench(MC6801: u1 = 0) {
+  in nmi: u1;
+  in irq: u1;
+  in res: u1;
+  inst cpu: m6800(MC6801 = MC6801);
+  mem ram: u8[65536];
+
+  comb {
+    cpu.clock_enable = 1;
+    cpu.din = ram[cpu.addr];
+    cpu.nmi = nmi;
+    cpu.irq = irq;
+    cpu.within = 0;
+    cpu.res = res;
+  }
+
+  tick {
+    if cpu.rw == 0 {
+      ram[cpu.addr] = cpu.dout;
+    }
+  }
+}

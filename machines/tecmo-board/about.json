@@ -1,0 +1,85 @@
+{
+  "machine": "tecmo-board",
+  "name": "Tecmo boards, 1986 to 1988",
+  "summary": "The arcade boards of Rygar, Gemini Wing and Silk Worm: two Z80s, two scrolling layers of tiles, a layer of characters, sprites up to 64 pixels square, FM sound and samples. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Rygar",
+    "Gemini Wing",
+    "Silk Worm"
+  ],
+  "parts": {
+    "tecmo": {
+      "name": "Tecmo board",
+      "about": "The processors, the memories, the layers, the sprites and the sound, in the version of each game.",
+      "members": {
+        "cpu": "Processor (Z80)",
+        "scpu": "Sound processor (Z80)",
+        "fm": "FM sound chip (YM3526 or YM3812)",
+        "voice": "Sample player (MSM5205)",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "maincpu": "Program ROM",
+        "soundcpu": "Sound program ROM",
+        "characters": "Character ROM",
+        "sprites": "Sprite ROM",
+        "near_tiles": "Near tiles' ROM",
+        "far_tiles": "Far tiles' ROM",
+        "adpcm": "Sample ROM",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "character_ram": "Character memory",
+        "near_ram": "Near tile memory",
+        "far_ram": "Far tile memory",
+        "sprite_ram": "Sprite memory",
+        "colour_ram": "Colours",
+        "sound_ram": "Sound work memory",
+        "more_sound_ram": "Sound work memory, a further 128 bytes",
+        "screen": "Picture",
+        "line_colour": "The line that is drawn: its colours",
+        "line_hides": "The line that is drawn: which sprites it hides"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's tecmo.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/tecmo/tecmo.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tecmo_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/tecmo/tecmo_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tecmo_spr.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/shared/tecmo_spr.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's generic.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/video/generic.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tilemap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/tilemap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

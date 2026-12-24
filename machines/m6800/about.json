@@ -1,0 +1,66 @@
+{
+  "machine": "m6800",
+  "name": "Motorola 6800 processor",
+  "summary": "Motorola's first 8-bit processor, of 1974, with two accumulators and one index register. Many arcade machines and pinball tables have one on their sound board, and the 6803, which contains its later form, runs the sound of others.",
+  "partOf": [
+    "Williams 6809 board",
+    "Irem boards, 1982 and 1983",
+    "Irem M62 boards"
+  ],
+  "parts": {
+    "m6800": {
+      "name": "6800 processor",
+      "about": "Runs the program one bus cycle at a time and takes its interrupts at the end of an instruction. It can also be the processor inside the 6801 and the 6803."
+    },
+    "m6800_bench": {
+      "name": "6800 test bench",
+      "about": "The processor with 64 KiB of RAM and its interrupt lines, for running its tests.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "RAM"
+      }
+    },
+    "m6803": {
+      "name": "6803 microcontroller",
+      "about": "The processor of the 6801 with 128 bytes of RAM, a timer and two ports in one chip.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "RAM"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's m6800.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/m6800/m6800.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's m6800.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/m6800/m6800.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 6800ops.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/m6800/6800ops.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's m6801.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/m6800/m6801.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

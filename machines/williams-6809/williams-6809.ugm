@@ -1,0 +1,406 @@
+// Williams' arcade boards of 1980 to 1985: an MC6809E that draws into a picture of 16 colours, on all but the first two games' boards
+// with a circuit that copies rectangles (the blitter), and a sound board, on which an MC6808 (machines/m6800) writes the
+// sound's level to a converter. Three root components:
+//
+//   williams_defender  Defender's board, whose ROMs and registers share 4 KiB of addresses
+//   williams           Stargate (BOARD = 1), Robotron: 2084 (BOARD = 2), Joust (BOARD = 3), Splat! (BOARD = 4) and Bubbles (BOARD = 5)
+//   williams_speech    Sinistar (BOARD = 6): the sound board has an HC-55516 (machines/hc55516) for speech
+//
+// Derived from MAME's williams.cpp, williams_m.cpp and williams_v.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the MC6809E's E, 1 MHz, in which the beam passes 8 pixels. A line is 64 ticks and a frame 260
+//   lines, of which 7 to 246 are shown. The MC6808 runs 3579545 cycles in 4000000 ticks.
+// - The picture: a byte of RAM is two pixels, the left one its high half. The pixels x and x + 1 of line y are in the byte
+//   at 256 (x / 2) + y. The colours are 16 bytes: bits 2..0 red, 5..3 green, 7..6 blue.
+// - Addresses 0000-BFFF are RAM. On BOARD 1 and above a read of 0000-8FFF gives the ROM while bit 0 of the register at
+//   C900 is 1. The ROM from D000 on is always there, but BOARD 6 has RAM at D000-DFFF.
+// - BOARD 1 and above: C000-C3FF the colours (written only), C804-C807 and C80C-C80F the two PIAs (machines/mos6520), C900 the
+//   register, CA00-CA07 the blitter, CB00-CBFF the number of the beam's line, in steps of 4 and at most FC, CC00-CFFF the
+//   battery's RAM, of 4 bits a byte (BOARD 5: 8).
+// - BOARD 0: a write to D000-DFFF chooses what is at C000-CFFF: 1 to 9 a ROM of 4 KiB, which `maincpu` has from 3000 on,
+//   after the ROM that is always there; 0 the colours at C000, the battery's RAM at C400, the beam's line at C800 and the PIAs at CC00 (the second) and CC04.
+// - The first PIA's ports are the controls. On BOARD 3 and 4 its CB2 chooses the player whose controls some of the lines are.
+//   On BOARD 6 port A is the stick, which has seven places each way; here it goes to the end that the player holds.
+// - The second PIA: CA1 is 1 in the lines from 240 on, CB1 is bit 5 of the line; its interrupts are the processor's IRQ. Port A is the
+//   service switches; port B the sound's number, which reaches port B of the sound board's PIA, whose CB1 is 0 while it is FF.
+// - The blitter: a write to its register 0 starts it, and it holds the processor. Registers 2 and 3 are the source, 4 and 5 the
+//   destination, 6 the width and 7 the height; its first version, on all but BOARD 4, takes these two with bit 2 inverted.
+//   It copies a byte in a tick, or in two when bit 2 of register 0 is 1. The other bits: 0 and 1 the source's and the destination's
+//   bytes are 256 apart in a row, 3 a pixel 0 is not copied, 4 register 1 is written in place of what is copied, 5 the
+//   rectangle is moved right by a pixel, 6 and 7 the right and the left pixel of each byte are not written (and with bit 3, are
+//   where they would not be). On BOARD 6 bit 2 of the register at C900 keeps it from writing at 7400-BFFF.
+//
+// Not described: the watchdog, and the bit that turns the picture around in a table for two, which MAME does not do either.
+
+component williams_board(BOARD: u3, TURN: u2 = 0, WIDE: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+  out frame: u1;
+  out strobe: u1;       // a sample of `level`, 62500 a second
+  out level: u16;       // of the converter: 0 to FF80, the mean of its byte times 256
+  out digit: u1;        // the sound PIA's CA2 and CB2
+  out clocked: u1;
+
+  const WIDTH: u16 = WIDE == 1 ? 316 : 292;
+  const LEFT: u16 = WIDE == 1 ? 0 : BOARD == 0 ? 12 : 6;
+  const PIXELS: u32 = WIDE == 1 ? 75840 : 70080;
+  const MORE: u32 = BOARD == 6 ? 4096 : 1;
+  const MUXED: u1 = BOARD == 3 || BOARD == 4;
+  // The levels of 3 bits through 1200, 560 and 330 ohms, and of 2 bits through 560 and 330.
+  const THREE: u8[8] = [0, 38, 81, 118, 137, 174, 217, 255];
+  const TWO: u8[4] = [0, 95, 160, 255];
+
+  mem maincpu: u8[65536];
+  mem soundcpu: u8[65536];
+  mem wiring: u8[64];
+  mem ram: u8[49152];
+  mem more_ram: u8[MORE];
+  mem kept: u8[1024];      // the battery's RAM
+  mem colours: u8[16];
+  mem blitter: u8[8];
+  mem sound_ram: u8[256];
+  mem screen: u24[PIXELS];
+
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst cpu: m6809;
+  inst scpu: m6800;
+  inst controls: mos6520;
+  inst service: mos6520;
+  inst sounds: mos6520;
+
+  reg beat: u6;            // of the line
+  reg line: u9 = 247;      // the vertical blank starts at power-on
+  reg starts: u1;          // the vertical blank starts in this tick
+  reg bank: u4;            // BOARD 0: what is at C000. Others: bit 0 the ROM is read, bit 2 the blitter's window
+  reg phase: u22;          // of the MC6808's clock, in 1/4000000 of its cycle
+  reg cycle: u4;
+  reg total: u12;          // of the converter's bytes in the last ticks
+  reg mean: u12;
+
+  reg blits: u1;
+  reg waits: u2;
+  reg second: u1;          // of the two ticks of a byte
+  reg source: u16;
+  reg target: u16;
+  reg row_source: u16;
+  reg row_target: u16;
+  reg columns: u8;         // less one
+  reg column: u8;
+  reg rows: u8;            // still to come, with this one, less one
+  reg moved: u4;           // the last byte's right pixel
+
+  fn memory_at(a: u16) -> u8 {
+    if a < 0xC000 {
+      return BOARD != 0 && bank[0] == 1 && a < 0x9000 ? maincpu[a] : ram[a];
+    }
+    if a[15:12] == 0xC {
+      if BOARD == 0 {
+        return bank == 0 ? (a[11:10] == 1 ? kept[zext(a[7:0], 10)] : 8'hFF) : bank < 10 ? maincpu[cat(bank + 2, a[11:0])] : 8'hFF;
+      }
+      return a[11:10] == 3 ? kept[a[9:0]] : 8'hFF;
+    }
+    return BOARD == 6 && a[15:12] == 0xD ? more_ram[zext(a[11:0], 32)] : maincpu[BOARD == 0 ? a - 0xD000 : a];
+  }
+
+  proc store(a: u16, d: u8) {
+    if a < 0xC000 {
+      ram[a] = d;
+    } else if a[15:12] == 0xC {
+      if BOARD == 0 {
+        if bank == 0 && a[11:10] == 0 && a[4] == 0 {
+          colours[a[3:0]] = d;
+        }
+        if bank == 0 && a[11:10] == 1 {
+          kept[zext(a[7:0], 10)] = d | 0xF0;
+        }
+      } else if a[11:10] == 0 {
+        colours[a[3:0]] = d;
+      } else if a[11:10] == 3 {
+        kept[a[9:0]] = BOARD == 5 ? d : d | 0xF0;
+      }
+    } else if BOARD == 6 && a[15:12] == 0xD {
+      more_ram[zext(a[11:0], 32)] = d;
+    }
+  }
+
+  // One byte of the blitter's.
+  proc copy() {
+    let how: u8 = blitter[0];
+    let got: u8 = memory_at(source);
+    let d: u8 = how[5] == 1 ? cat(moved, got[7:4]) : got;
+    moved = got[3:0];
+    let left: u1 = how[7] ^ (how[3] == 0 || d[7:4] != 0);
+    let right: u1 = how[6] ^ (how[3] == 0 || d[3:0] != 0);
+    let old: u8 = target < 0xC000 ? ram[target] : memory_at(target);
+    let new: u8 = how[4] == 1 ? blitter[1] : d;
+    if BOARD != 6 || bank[2] == 0 || target < 0x7400 || target >= 0xC000 {
+      store(target, cat(left == 1 ? new[7:4] : old[7:4], right == 1 ? new[3:0] : old[3:0]));
+    }
+    if column != columns {
+      column = column + 1;
+      source = source + (how[0] == 1 ? 16'h100 : 16'd1);
+      target = target + (how[1] == 1 ? 16'h100 : 16'd1);
+    } else {
+      column = 0;
+      row_source = how[0] == 1 ? cat(row_source[15:8], row_source[7:0] + 1) : row_source + zext(columns, 16) + 1;
+      row_target = how[1] == 1 ? cat(row_target[15:8], row_target[7:0] + 1) : row_target + zext(columns, 16) + 1;
+      source = row_source;
+      target = row_target;
+      blits = rows != 0;
+      rows = rows - 1;
+    }
+  }
+
+  // The 8 pixels that the beam passes in this tick.
+  proc draw() {
+    let down: u16 = zext(line, 16) - 7;
+    for i: u3 in 0..4 {
+      let b: u8 = ram[cat(beat, i[1:0], line[7:0])];
+      for right: u2 in 0..2 {
+        let x: u16 = zext(cat(beat, i[1:0], right[0]), 16) - LEFT;
+        if x < WIDTH {
+          let c: u8 = colours[right == 1 ? b[3:0] : b[7:4]];
+          let to: u32 = TURN == 0 ? zext(down, 32) * zext(WIDTH, 32) + zext(x, 32)
+            : TURN == 1 ? zext(x, 32) * 240 + zext(239 - down, 32) : zext(WIDTH - 1 - x, 32) * 240 + zext(down, 32);
+          screen[to] = cat(THREE[c[2:0]], THREE[c[5:3]], TWO[c[7:6]]);
+        }
+      }
+    }
+  }
+
+  // Where the stick is that is held one way (4 bits): 0, the middle or the other end.
+  fn stick(low: u1, high: u1) -> u4 {
+    return low == high ? 4'h7 : low == 1 ? 4'h0 : 4'h8;
+  }
+
+  wire uses: u1;           // the MC6809E uses the bus in this tick
+  wire registers: u1;      // and its registers' addresses, C000-CFFF
+
+  comb {
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    frame = starts;
+
+    let a: u16 = cpu.addr;
+    uses = blits == 0 && cpu.valid == 1;
+    registers = uses == 1 && a[15:12] == 0xC && (BOARD != 0 || bank == 0);
+    let of_controls: u1 = registers == 1 && (BOARD == 0 ? a[11:10] == 3 && a[4:2] == 1 : a[11:8] == 8 && a[3:2] == 1);
+    let of_service: u1 = registers == 1 && (BOARD == 0 ? a[11:10] == 3 && a[4:2] == 0 : a[11:8] == 8 && a[3:2] == 3);
+    let of_line: u1 = registers == 1 && (BOARD == 0 ? a[11:10] == 2 : a[11:8] == 0xB);
+    cpu.clock_enable = blits == 0;
+    cpu.res = 0;
+    cpu.nmi = 0;
+    cpu.firq = 0;
+    cpu.irq = service.irqa | service.irqb;
+    cpu.din = of_controls == 1 ? controls.dout : of_service == 1 ? service.dout : of_line == 1 ? (line[8] == 1 ? 8'hFC : cat(line[7:2], 2'd0)) : memory_at(a);
+
+    // The controls: bits 0..23 MAME's ports IN0, IN1 and IN2, and for each player the 8 lines of BOARD 3 and 4.
+    let all: u32 = panel.switches;
+    let mine: u8 = controls.cb2 == 1 ? all[31:24] : panel_more.switches[7:0];
+    controls.res = 0;
+    controls.access = of_controls;
+    controls.rw = cpu.rw;
+    controls.rs = a[1:0];
+    controls.din = cpu.dout;
+    controls.pa_in = BOARD == 6 ? cat(stick(p1[2], p1[3]), stick(p1[1], p1[0])) : MUXED == 1 ? cat(mine[5:4], all[5:4], mine[3:0]) : all[7:0];
+    controls.pb_in = MUXED == 1 ? cat(all[15:10], mine[7:6]) : all[15:8];
+    controls.ca1 = 1;
+    controls.ca2_in = 1;
+    controls.cb1 = 1;
+    controls.cb2_in = 1;
+    service.res = 0;
+    service.access = of_service;
+    service.rw = cpu.rw;
+    service.rs = a[1:0];
+    service.din = cpu.dout;
+    service.pa_in = all[23:16];
+    service.pb_in = 0xFF;
+    service.ca1 = line >= 240;
+    service.ca2_in = 1;
+    service.cb1 = line[5] | line[8];
+    service.cb2_in = 1;
+
+    let turns: u1 = phase >= 420455;
+    let sa: u16 = scpu.addr;
+    let of_sounds: u1 = sa[14:2] == 0x100;
+    scpu.clock_enable = turns;
+    scpu.res = 0;
+    scpu.nmi = 0;
+    scpu.irq = sounds.irqa | sounds.irqb;
+    scpu.within = 0;
+    scpu.din = of_sounds == 1 ? sounds.dout : sa >= 0xB000 ? soundcpu[sa] : sa < (BOARD == 0 ? 16'h80 : 16'h100) ? sound_ram[sa[7:0]] : 8'hFF;
+    sounds.res = 0;
+    sounds.access = turns == 1 && scpu.valid == 1 && of_sounds == 1;
+    sounds.rw = scpu.rw;
+    sounds.rs = sa[1:0];
+    sounds.din = scpu.dout;
+    sounds.pa_in = 0xFF;
+    sounds.pb_in = service.pb_out | 0xC0;
+    sounds.ca1 = 1;
+    sounds.ca2_in = 1;
+    sounds.cb1 = service.pb_out[5:0] != 0x3F;
+    sounds.cb2_in = 1;
+    digit = sounds.ca2;
+    clocked = sounds.cb2;
+    strobe = cycle == 0;
+    level = cat(mean, 4'd0);
+  }
+
+  tick {
+    if line >= 7 && line < 247 && beat < 40 {
+      draw();
+    }
+    starts = 0;
+    beat = beat + 1;
+    if beat == 0 {
+      line = line == 259 ? 9'd0 : line + 1;
+      starts = line == 247;
+    }
+
+    if blits == 1 {
+      if waits != 0 {
+        waits = waits - 1;
+      } else if blitter[0][2] == 1 && second == 0 {
+        second = 1;
+      } else {
+        second = 0;
+        copy();
+      }
+    }
+    if uses == 1 && cpu.rw == 0 {
+      let a: u16 = cpu.addr;
+      let d: u8 = cpu.dout;
+      store(a, d);
+      if BOARD == 0 {
+        if a[15:12] == 0xD {
+          bank = d[3:0];
+        }
+      } else if a[15:8] == 0xC9 {
+        bank = d[3:0];
+      } else if BOARD >= 2 && a[15:8] == 0xCA {
+        blitter[a[2:0]] = d;
+        if a[2:0] == 0 {
+          let flips: u8 = BOARD == 4 ? 0 : 4;
+          let wide: u8 = blitter[6] ^ flips;
+          let high: u8 = blitter[7] ^ flips;
+          blits = 1;
+          waits = 3;
+          second = 0;
+          moved = 0;
+          row_source = cat(blitter[2], blitter[3]);
+          row_target = cat(blitter[4], blitter[5]);
+          source = row_source;
+          target = row_target;
+          column = 0;
+          columns = wide == 0 ? 8'd0 : wide - 1;
+          rows = high == 0 ? 8'd0 : high - 1;
+        }
+      }
+    }
+
+    // The sound board.
+    if phase >= 420455 {
+      phase = phase - 420455;
+      if scpu.valid == 1 && scpu.rw == 0 && scpu.addr < (BOARD == 0 ? 16'h80 : 16'h100) {
+        sound_ram[scpu.addr[7:0]] = scpu.dout;
+      }
+    } else {
+      phase = phase + 3579545;
+    }
+    if cycle == 0 {
+      mean = total;
+      total = 0;
+    }
+    total = total + zext(sounds.pa_out, 12);
+    cycle = cycle + 1;
+  }
+}
+
+component williams_defender(TURN: u2 = 0, WIDE: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  const ACROSS: u16 = WIDE == 1 ? 316 : 292;
+  const WIDTH: u16 = TURN == 0 ? ACROSS : 240;
+  const HEIGHT: u16 = TURN == 0 ? 240 : ACROSS;
+
+  inst board: williams_board(BOARD = 0, TURN = TURN, WIDE = WIDE);
+  wire sound: u16;
+
+  host clock main(ticks = 1000000);
+  host video screen(memory = board.screen, width = WIDTH, height = HEIGHT, frame = board.frame);
+  host audio sound(samples = 62500, seconds = 1, strobe = board.strobe, channels = [sound]);
+  host media maincpu(memory = board.maincpu);
+  host media soundcpu(memory = board.soundcpu);
+  host media wiring(memory = board.wiring);
+  host save battery(memory = board.kept);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13, 14], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin", "Advance (service)"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    sound = sar(board.level ^ 0x8000, 2);
+  }
+}
+
+component williams(BOARD: u3 = 2) {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: williams_board(BOARD = BOARD);
+  wire sound: u16;
+
+  host clock main(ticks = 1000000);
+  host video screen(memory = board.screen, width = 292, height = 240, frame = board.frame);
+  host audio sound(samples = 62500, seconds = 1, strobe = board.strobe, channels = [sound]);
+  host media maincpu(memory = board.maincpu);
+  host media soundcpu(memory = board.soundcpu);
+  host media wiring(memory = board.wiring);
+  host save battery(memory = board.kept);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13, 14], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin", "Advance (service)"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    sound = sar(board.level ^ 0x8000, 2);
+  }
+}
+
+component williams_speech {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: williams_board(BOARD = 6, TURN = 3);
+  inst voice: hc55516;
+  wire sound: u16;
+
+  host clock main(ticks = 1000000);
+  host video screen(memory = board.screen, width = 240, height = 292, frame = board.frame);
+  host audio sound(samples = 62500, seconds = 1, strobe = board.strobe, channels = [sound]);
+  host media maincpu(memory = board.maincpu);
+  host media soundcpu(memory = board.soundcpu);
+  host media wiring(memory = board.wiring);
+  host save battery(memory = board.kept);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13, 14], labels = ["Button 1", "Button 2", "Start", "Coin", "Advance (service)"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    voice.digit = board.digit;
+    voice.clock = board.clocked;
+    // MAME's volumes: a quarter of the converter's range, and 0.8 of the speech's.
+    let all: u28 = sext(board.level ^ 0x8000, 28) * 64 + sext(voice.level, 28) * 205;
+    let both: u20 = sar(all, 8)[19:0];
+    sound = sgt(both, 20'h07FFF) ? 16'h7FFF : slt(both, 20'hF8000) ? 16'h8000 : both[15:0];
+  }
+}

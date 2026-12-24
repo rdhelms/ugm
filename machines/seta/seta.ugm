@@ -1,0 +1,488 @@
+// Seta's arcade boards of 1989 to 1995 with one processor, those of Dragon Unit, Strike Gunner, Blandia, Daioh, Mad
+// Shark, Gundhara and about twenty other games: a 68000 (machines/m68000), the X1-001 and X1-002, which draw 512 sprites and up to 16
+// columns of tiles, up to two X1-012, each a layer of tiles, and an X1-010 that makes the sound (machines/x1-010).
+//
+// Derived from MAME's seta.cpp, x1_001.cpp, x1_001.h, x1_012.cpp and x1_012.h (BSD-3-Clause, revision mame0270), and of
+// MAME's own tilemap.cpp, drawgfxt.ipp and screen.cpp, by which these place, order and time what they draw; see about.json
+// derivedFrom.
+//
+// - Time: one tick is one cycle of the 68000's clock, CLOCK a second. A frame has 256 lines, of which line 8 or 16 is the first
+//   that is shown, HEIGHT of them. The whole picture is drawn, as MAME draws it, from the video state at the start of the vertical
+//   blank, which is the line after the last that is shown. (MAME's authors found that drawing each line from
+//   the state at its own time gives wrong pictures, because the times of these boards' interrupts are not known well enough.)
+// - An access of the 68000 takes effect in the second tick in which AS is asserted. What it reaches is what `pages`
+//   says of the 16 KiB in which its address is, by the numbers below; other reads give 0. The interrupts are those that `board`
+//   names, by their autovectors.
+//
+// What differs from game to game besides ROMs is content too: the cabinet's wiring is `wiring` (machines/cabinet), whose
+// first 64 bits are P1, P2, COINS, EXTRA, P3 and P4, 8 each, and DSW, 16, from bit 0 on, and
+//   pages, a byte for each 16 KiB of the 68000's addresses, which says what is there, by the offset in it:
+//     1 the program, `maincpu`, at the same address, the even byte of each word its high byte
+//     2 the sprites and the columns    3 their y and scroll, a byte in the low half of each word, 0-5FF; 600-607 the X1-001's registers
+//     4 and 5 the first and the second layer's tiles    6 and 7 their registers, 0-5
+//     8 and 9 the palettes' first and second 16 KiB    10 the X1-010, its registers in the low halves of the words; the high halves are RAM
+//     11 the timer, an 8254 (machines/i8253) at a sixteenth of the clock, whose counter 0 raises interrupt level 4
+//     16 to 23 what `ports` says of the group 0 to 7 of 16 words there
+//     128 to 159 the RAM's 16 KiB 0 to 31
+//   ports, a byte for each word of the groups:
+//     bits 3..0 what a read gives: 1 to 6 P1, P2, COINS, EXTRA, P3, P4    7 and 8 DSW's high and low byte    9 all bits 1
+//       10 zeros, and the interrupt of level 2 falls
+//     bits 7..4 what a write does: 1 the video register (bit 0 the second layer lies under the first, 1 the sprites
+//       under the upper layer, 2 the upper layer's last colours change what is under them, 5..3 the samples' bank)    2 to 4 the interrupt of
+//       level 2, 4 or 3 falls, the last only if bit 0 written is 0
+//   board, whose bytes are
+//     0 and 1 (the high byte first) how much of a line goes by in a tick, in units of which 2 to 4 is how many a line is
+//     5 how many layers there are    6 bit 0 the first, and bit 1 the second, layer's tiles have 6 bits a pixel
+//     7 where the colours of such a layer are: 0 a tile's colours go on in steps of 16; 1 in steps of 64; 2 in steps of 16 of
+//       which a pixel's bits 3..0 choose one, or, by the layer's register, the first 64 for every tile
+//     8 the first palette is at 0 or, 1, at 400    9 how far to the right the sprites are, 10 the same with the
+//       picture turned, 11 and 12 how far to the left the layers are, two's complement
+//     13 bit 0 the sprites are copied to their other half at the vertical blank, bit 1 and this is before the picture is drawn, bit 2 the
+//       X1-010 finds one of eight banks of samples in its last 256 KiB, bit 3 the layers are turned when the sprites are not, bit
+//       4 left and right are two loudspeakers, bit 5 `gfx1` holds each bit inverted
+//     14 the interrupt's level at the vertical blank, 15 at line 240, 16 at line 112    17 bit n: level n falls by itself when
+//       the 68000 acknowledges it
+//     18 to 20 the number of sprites, and of tiles of each layer, is 2 to this power
+//
+// The picture:
+// - A sprite has 16 x 16 pixels of 16 colours, of which 0 is transparent, two bits of a colour in each half of `gfx1`. Sprite
+//   n is word n of the sprites' memory, its number (13..0) and flips (15 horizontal, 14 vertical), and word 200 + n, its colours
+//   (15..11), two more bits of the number (10..9) and x (8..0); its y is byte n of page 3. Sprite 0 is in front.
+// - Behind them are the columns, each two sprites wide and 16 high: words 400 + 20 x column have the numbers and 600 + the same the
+//   colours; bytes 200 + 10 x column are its y and 4 on its x, whose bit 8 is in the registers 2 and 3.
+// - Registers 0 and 1: 0 bits 1..0 the first column, a fourth of 16 each, bit 6 turns the picture half round; 1 bits 3..0 how
+//   many columns (1 is 16), bits 6 and 5 which half of the memory is drawn (1000 words on when they are equal) and copied.
+// - A layer is 64 x 32 tiles of 16 x 16 pixels, two tables of them: words 0-7FF the numbers and flips, 800-FFF the colours, and 1000 on
+//   the second. Its registers are its scroll x and y, and bit 3 which table, bit 4 which colours (see `board` 7).
+//   The lower layer is drawn with its colour 0. A colour is 5 bits each of red, green and blue.
+//
+// WIDTH and HEIGHT are what is shown; of 304 pixels the first is the ninth. TURN = 1 and 3 are cabinets whose monitor is
+// turned a quarter turn, clockwise and counterclockwise (MAME's ROT90 and ROT270).
+//
+// At power-on the beam is just past the start of the vertical blank, whose interrupt is not raised (MAME's start).
+//
+// Not described: the coin counters and locks, lamps, the watchdog, and register 4 of the X1-001, whose use is not known. Where
+// MAME has nothing beside a page's palettes, sprites or tiles, this board has memory.
+component seta(CLOCK: u32 = 16000000, WIDTH: u32 = 384, HEIGHT: u32 = 240, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+
+  const PIXELS: u32 = WIDTH * HEIGHT;
+  const WIDE: u32 = TURN == 0 ? WIDTH : HEIGHT;
+  const HIGH: u32 = TURN == 0 ? HEIGHT : WIDTH;
+  const LEFT: u9 = WIDTH == 304 ? 8 : 0;      // the first pixel that is shown
+  const TOP: u8 = HEIGHT == 240 ? 8 : 16;     // and the first line
+  const BLANK: u8 = HEIGHT == 240 ? 248 : 240;
+  const CYCLES: u32 = CLOCK > 8000000 ? 512 : 256;   // of the 68000 in a sample of the X1-010
+  const ONES: u16[8192] = [0xFFFF ; 8192];
+  const ONES_LOW: u8[768] = [0xFF ; 768];
+  const ONES_FOUR: u8[4] = [0xFF ; 4];
+
+  mem maincpu: u8[2097152];
+  mem gfx1: u8[8388608];
+  mem gfx2: u8[4194304];
+  mem gfx3: u8[4194304];
+  mem x1snd: u8[2097152];
+  mem pages: u8[1024];
+  mem ports: u8[128];
+  mem board: u8[32];
+  mem wiring: u8[64];
+
+  mem ram: u16[262144];
+  mem sprites: u16[8192] = ONES;
+  mem sprites_y: u8[768] = ONES_LOW;
+  mem sprites_control: u8[4] = ONES_FOUR;
+  mem tiles1: u16[8192];
+  mem tiles2: u16[8192];
+  mem layers_control: u16[8];  // 0 to 2 the first layer's, 4 to 6 the second's
+  mem palette: u16[16384];
+  mem sound_high: u8[8192];
+  // The picture's pixels before the palette: bits 8..0 are a sprite's colour, or with bits 13..12 1 or 2 a layer's pixel in 5..0, its tile's
+  // colour in 10..6 and which colours in 11; bit 14: the second palette's.
+  mem plane: u15[PIXELS];
+  mem screen: u24[PIXELS];
+
+  inst cpu: m68000;
+  inst sound: x1_010(SIZE = 2097152, rom[i] = x1snd[i]);
+  inst timer: i8253;
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg along: u24;              // how much of the line has gone by
+  reg line: u8 = BLANK;
+  reg begins: u1;              // the line begins in this tick
+  reg drawn: u1;               // the picture was drawn in the last tick
+  reg as_ticks: u2;            // ticks in which AS has been asserted, up to 2
+  reg pending: u5;             // interrupts, by level
+  reg video: u8;               // the video register
+  reg cycle: u9;               // of the X1-010's sample
+  reg timer_out: u1 = 1;
+
+  wire frame: u1;
+  wire ends: u1;               // the last line that is shown is over
+  wire strobe: u1;
+  wire kind: u8;
+  wire at: u14;                // the 68000's address in its page
+  wire port: u8;
+  wire writes: u1;
+  wire level_left: u16;
+  wire level_right: u16;
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = screen, width = WIDE, height = HIGH, frame = frame);
+  host audio sound(samples = CLOCK, seconds = CYCLES, strobe = strobe, channels = [level_left, level_right]);
+  host media maincpu(memory = maincpu);
+  host media gfx1(memory = gfx1);
+  host media gfx2(memory = gfx2);
+  host media gfx3(memory = gfx3);
+  host media x1snd(memory = x1snd);
+  host media pages(memory = pages);
+  host media ports(memory = ports);
+  host media board(memory = board);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player3(input = p3, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player4(input = p4, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  // Bit 6 of register 0.
+  fn turned() -> u1 {
+    return sprites_control[0][6];
+  }
+
+  // Draws a sprite: its number, colours and flips, and where its first pixel is, x of 512 and y of 256 lines.
+  proc sprite(number: u16, colour: u5, flip_x: u1, flip_y: u1, x: u9, y: u8) {
+    let power: u5 = board[18][4:0];
+    let n: u23 = zext(number & ((16'd1 << power) - 1), 23);
+    let half: u23 = 23'd64 << power;
+    let turn: u8 = board[13][5] == 1 ? 8'hFF : 8'h00;
+    for j: u5 in 0..16 {
+      let to_y: u8 = y + zext(j, 8) - TOP;
+      if to_y < HEIGHT[7:0] {
+        let row: u4 = flip_y == 1 ? ~j[3:0] : j[3:0];
+        for h: u2 in 0..2 {
+          let from: u23 = (n << 6) + zext(cat(row[3], h[0] ^ flip_x, row[2:0], 1'b0), 23);
+          let b0: u8 = gfx1[from] ^ turn;
+          let b1: u8 = gfx1[from | 1] ^ turn;
+          let b2: u8 = gfx1[from | half] ^ turn;
+          let b3: u8 = gfx1[from | half | 1] ^ turn;
+          if (b0 | b1 | b2 | b3) != 0 {
+            for i: u4 in 0..8 {
+              let k: u3 = flip_x == 1 ? i[2:0] : ~i[2:0];
+              let p: u4 = cat((b3 >> k)[0], (b2 >> k)[0], (b1 >> k)[0], (b0 >> k)[0]);
+              let to_x: u9 = x + zext(cat(h[0], i[2:0]), 9) - LEFT;
+              if p != 0 && to_x < WIDTH[8:0] {
+                plane[zext(to_y, 17) * WIDTH[16:0] + zext(to_x, 17)] = cat(6'd0, colour, p);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Draws the columns, and then the sprites.
+  proc draw_sprites() {
+    let r0: u8 = sprites_control[0];
+    let r1: u8 = sprites_control[1];
+    let half: u1 = r1[6] ^ ~r1[5];
+    let high: u16 = cat(sprites_control[3], sprites_control[2]);
+    let columns: u5 = r1[3:0] == 1 ? 5'd16 : zext(r1[3:0], 5);
+    for c: u5 in 0..16 {
+      if c < columns {
+        let x: u9 = cat((high >> c[3:0])[0], sprites_y[cat(2'd2, c[3:0], 4'd4)]);
+        let y: u8 = sprites_y[cat(2'd2, c[3:0], 4'd0)];
+        for k: u6 in 0..32 {
+          let i: u9 = cat(c[3:0] + cat(r0[1:0], 2'd0), k[4:0]);
+          let code: u16 = sprites[cat(half, 3'd2, i)];
+          let down: u8 = cat(k[4:1], 4'd0);
+          sprite(zext(code[13:0], 16), sprites[cat(half, 3'd3, i)][15:11], code[15] ^ turned(), code[14] ^ turned(), x + cat(4'd0, k[0], 4'd0), turned() == 1 ? 8'hF1 + y - down : 8'h01 - y + down);
+        }
+      }
+    }
+    for s: u10 in 0..512 {
+      let i: u9 = ~s[8:0];
+      let code: u16 = sprites[cat(half, 3'd0, i)];
+      let more: u16 = sprites[cat(half, 3'd1, i)];
+      let y: u8 = sprites_y[cat(1'b0, i)];
+      sprite(cat(more[10:9], code[13:0]), more[15:11], code[15] ^ turned(), code[14] ^ turned(), more[8:0] + sext(board[turned() == 1 ? 5'd10 : 5'd9], 9),
+        turned() == 1 ? 8'h12 + y - TOP : 8'hF2 - y);
+    }
+  }
+
+  // Draws a layer: with `under`, its colour 0 too; with `changes`, the last of its colours change what is under them.
+  proc layer(k: u1, under: u1, changes: u1) {
+    let turns: u1 = turned() ^ board[13][3];
+    let mode: u1 = layers_control[cat(k, 2'd2)][4];
+    let table: u1 = layers_control[cat(k, 2'd2)][3];
+    let six: u1 = (board[6] >> k)[0];
+    let x0: u10 = layers_control[cat(k, 2'd0)][9:0] + 16 - sext(board[turns == 1 ? 5'd12 : 5'd11], 10);
+    let y0: u9 = layers_control[cat(k, 2'd1)][8:0] - zext(TOP, 9);
+    let first_x: u10 = turns == 1 ? WIDTH[9:0] - 513 - x0 : x0;
+    let numbers: u16 = ((16'd1 << board[k == 1 ? 5'd20 : 5'd19][4:0]) - 1) & 0x3FFF;
+    for j: u8 in 0..HEIGHT {
+      let line_y: u9 = zext(j, 9) + zext(TOP, 9);
+      let y: u9 = turns == 1 ? 255 - line_y + y0 - HEIGHT[8:0] : line_y + y0;
+      let start: u17 = zext(j, 17) * WIDTH[16:0];
+      // The pixels left to right, a tile's 16 at a time; the first tile begins up to 15 pixels before the first.
+      for g: u5 in 0..25 {
+        let g16: u10 = cat(1'b0, g, 4'd0);
+        let column: u10 = turns == 1 ? first_x - g16 : first_x + g16;
+        let code: u16 = k == 1 ? tiles2[cat(table, 1'b0, y[8:4], column[9:4])] : tiles1[cat(table, 1'b0, y[8:4], column[9:4])];
+        let colour: u5 = (k == 1 ? tiles2[cat(table, 1'b1, y[8:4], column[9:4])] : tiles1[cat(table, 1'b1, y[8:4], column[9:4])])[4:0];
+        let row: u4 = code[14] == 1 ? ~y[3:0] : y[3:0];
+        let n: u22 = zext(code & numbers, 22);
+        let head: u15 = cat(2'd0, k == 1 ? 2'd2 : 2'd1, 11'd0);
+        // Where in the picture the tile's logical pixel 0 is.
+        let origin: u10 = turns == 1 ? g16 + zext(column[3:0], 10) : g16 - zext(column[3:0], 10);
+        for q: u3 in 0..4 {
+          let from: u22 = six == 1 ? n * 192 + (row[3] == 1 ? 22'd96 : 22'd0) + zext(~q[1:0], 22) * 24 + zext(row[2:0], 22) * 3
+            : n * 128 + (row[3] == 1 ? 22'd64 : 22'd0) + zext(~q[1:0], 22) * 16 + zext(row[2:0], 22) * 2;
+          let b0: u8 = k == 1 ? gfx3[from] : gfx2[from];
+          let b1: u8 = k == 1 ? gfx3[from + 1] : gfx2[from + 1];
+          let b2: u8 = six == 0 ? 8'd0 : k == 1 ? gfx3[from + 2] : gfx2[from + 2];
+          if under == 1 || (b0 | b1 | b2) != 0 {
+            for b: u3 in 0..4 {
+              let s: u3 = cat(1'b0, ~b[1:0]);
+              let high: u4 = cat((b0 >> (s | 4))[0], (b0 >> s)[0], (b1 >> (s | 4))[0], (b1 >> s)[0]);
+              let p: u6 = six == 1 ? cat(high, (b2 >> (s | 4))[0], (b2 >> s)[0]) : cat(2'd0, high);
+              let along_tile: u4 = code[15] == 1 ? ~cat(q[1:0], b[1:0]) : cat(q[1:0], b[1:0]);
+              let to_x: u10 = turns == 1 ? origin - zext(along_tile, 10) : origin + zext(along_tile, 10);
+              if to_x < WIDTH[9:0] && (under == 1 || p != 0) {
+                let to: u17 = start + zext(to_x, 17);
+                if changes == 1 && colour == 31 {
+                  plane[to] = plane[to] | 0x4000;
+                } else {
+                  plane[to] = cat(1'b0, k == 1 ? 2'd2 : 2'd1, mode, colour, p);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Which word of the palettes a pixel of `plane` is.
+  fn colour_of(p: u15) -> u14 {
+    let first: u14 = board[8][0] == 1 ? 14'h200 : 14'h000;
+    if p[14] == 1 {
+      return 14'h1E00 + zext(p[8:0], 14);
+    }
+    if p[13:12] == 0 {
+      return first + zext(p[8:0], 14);
+    }
+    let base: u14 = first + (board[5] == 1 ? 14'd0 : p[12] == 1 ? 14'h400 : 14'h200);
+    let c: u5 = p[10:6];
+    if (board[6] >> p[13])[0] == 0 {
+      return base + zext(cat(c, p[3:0]), 14);
+    }
+    if board[7] == 2 {
+      return base + (p[11] == 1 ? zext(p[5:0], 14) : zext(cat(c, p[3:0]), 14));
+    }
+    let step: u9 = cat(c[4:2], board[7] == 1 ? 2'd0 : c[1:0], 4'd0);
+    return base + zext(step + zext(p[5:0], 9), 14);
+  }
+
+  fn five(v: u5) -> u8 {
+    return cat(v, v[4:2]);
+  }
+
+  proc draw() {
+    if board[5] == 0 {
+      for i: u17 in 0..PIXELS {
+        plane[i] = 0x1F0;
+      }
+      draw_sprites();
+    } else {
+      let two: u1 = board[5] == 2;
+      let swapped: u1 = two & video[0];
+      let changes: u1 = two & video[2] & ~video[0] & (board[7] == 2);
+      layer(swapped, 1, 0);
+      if (two & video[1]) == 1 {
+        draw_sprites();
+      }
+      if two == 1 {
+        layer(~swapped, 0, changes);
+      }
+      if (two & video[1]) == 0 {
+        draw_sprites();
+      }
+    }
+    for y: u8 in 0..HEIGHT {
+      for x: u9 in 0..WIDTH {
+        let from: u17 = zext(y, 17) * WIDTH[16:0] + zext(x, 17);
+        let c: u16 = palette[colour_of(plane[from])];
+        let to: u17 = TURN == 1 ? zext(x, 17) * HEIGHT[16:0] + HEIGHT[16:0] - 1 - zext(y, 17)
+          : TURN == 3 ? (WIDTH[16:0] - 1 - zext(x, 17)) * HEIGHT[16:0] + zext(y, 17) : from;
+        screen[to] = cat(five(c[14:10]), five(c[9:5]), five(c[4:0]));
+      }
+    }
+  }
+
+  // Copies the half of the sprites' memory that register 1 names to the other.
+  proc copy_sprites() {
+    let r1: u8 = sprites_control[1];
+    if r1[5] == 0 {
+      for i: u12 in 0..2048 {
+        sprites[cat(~r1[6], 1'b0, i[10:0])] = sprites[cat(r1[6], 1'b0, i[10:0])];
+      }
+    }
+  }
+
+  fn merged(old: u16) -> u16 {
+    return cat(cpu.uds == 1 ? cpu.data[15:8] : old[15:8], cpu.lds == 1 ? cpu.data[7:0] : old[7:0]);
+  }
+
+  // How loud a sum of the X1-010's voices is: MAME's scale, by which it is full at half of the most that they can be.
+  fn loud(v: u16) -> u16 {
+    let w: u26 = sext(v, 26) * 546;
+    let x: u18 = w[25:8];
+    return x[17:15] == 0 || x[17:15] == 7 ? x[15:0] : x[17] == 1 ? 16'h8000 : 16'h7FFF;
+  }
+
+  comb {
+    frame = drawn;
+    ends = begins == 1 && line == BLANK;
+
+    // The 68000's bus.
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    let ba: u24 = cat(cpu.addr, 1'b0);
+    let acts: u1 = cpu.as == 1 && as_ticks == 1 && iack == 0;
+    at = ba[13:0];
+    kind = pages[ba[23:14]];
+    port = kind[7:3] == 2 && at[13:5] == 0 ? ports[cat(kind[2:0], at[4:1])] : 8'd0;
+    writes = acts == 1 && cpu.rw == 0;
+    let switches: u64 = cat(panel_more.switches, panel.switches);
+    let read: u4 = port[3:0];
+    let from_port: u16 = read == 0 || read == 10 ? 16'd0 : read == 9 ? 16'hFFFF : zext((switches >> cat(read == 7 ? 3'd7 : read == 8 ? 3'd6 : read[2:0] - 1, 3'd0))[7:0], 16);
+    cpu.din = kind[7] == 1 ? ram[cat(kind[4:0], at[13:1])]
+      : kind == 1 ? cat(maincpu[cat(ba[20:1], 1'b0)], maincpu[cat(ba[20:1], 1'b1)])
+      : kind[7:3] == 2 ? from_port
+      : kind == 2 ? sprites[at[13:1]]
+      : kind == 3 ? (at[13:11] != 0 ? 16'd0 : at[10:9] != 3 ? zext(sprites_y[at[10:1]], 16) : at[8:3] == 0 ? zext(sprites_control[at[2:1]], 16) : 16'd0)
+      : kind == 4 ? tiles1[at[13:1]]
+      : kind == 5 ? tiles2[at[13:1]]
+      : kind == 6 || kind == 7 ? (at[13:3] == 0 && at[2:1] != 3 ? layers_control[cat(kind[0], at[2:1])] : 16'd0)
+      : kind == 8 || kind == 9 ? palette[cat(kind[0], at[13:1])]
+      : kind == 10 ? cat(sound_high[at[13:1]], sound.dout)
+      : kind == 11 ? (at[13:3] == 0 ? zext(timer.dout, 16) : 16'd0)
+      : 16'd0;
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = 0;
+    cpu.ipl = pending[4] == 1 ? 3'd4 : pending[3] == 1 ? 3'd3 : pending[2] == 1 ? 3'd2 : pending[1] == 1 ? 3'd1 : 3'd0;
+
+    timer.a = at[2:1];
+    timer.wr = writes == 1 && kind == 11 && at[13:3] == 0 && cpu.lds == 1;
+    timer.rd = cpu.as == 1 && iack == 0 && cpu.rw == 1 && kind == 11 && at[13:3] == 0 && cpu.lds == 1;
+    timer.din = cpu.data[7:0];
+    timer.clk = cat(2'd0, cycle[3:0] == 15);
+    timer.gate = 7;
+
+    strobe = zext(cycle, 32) % CYCLES == CYCLES - 1;
+    sound.step = strobe;
+    sound.a = at[13:1];
+    sound.bank = board[13][2] == 1 ? video[5:3] : 3'd3;
+    sound.din = cpu.data[7:0];
+    sound.wr = writes == 1 && kind == 10 && cpu.lds == 1;
+    let l: u16 = loud(sound.left);
+    let r: u16 = loud(sound.right);
+    let both: u17 = sext(l, 17) + sext(r, 17);
+    level_left = board[13][4] == 1 ? l : both[16:1];
+    level_right = board[13][4] == 1 ? r : both[16:1];
+
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = p3;
+    panel.p4 = p4;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = p3;
+    panel_more.p4 = p4;
+  }
+
+  tick {
+    // What the 68000 does.
+    if cpu.as == 1 && cpu.fc == 7 && as_ticks == 1 && (board[17] >> cpu.addr[2:0])[0] == 1 {
+      pending = pending & ~(5'd1 << cpu.addr[2:0]);
+    }
+    if cpu.as == 1 && as_ticks == 1 && cpu.rw == 1 && cpu.fc != 7 && port[3:0] == 10 {
+      pending = pending & 0x1B;
+    }
+    if writes == 1 {
+      if kind[7] == 1 {
+        ram[cat(kind[4:0], at[13:1])] = merged(ram[cat(kind[4:0], at[13:1])]);
+      } else if kind == 2 {
+        sprites[at[13:1]] = merged(sprites[at[13:1]]);
+      } else if kind == 3 && at[13:11] == 0 && cpu.lds == 1 {
+        if at[10:9] != 3 {
+          sprites_y[at[10:1]] = cpu.data[7:0];
+        } else if at[8:3] == 0 {
+          sprites_control[at[2:1]] = cpu.data[7:0];
+        }
+      } else if kind == 4 {
+        tiles1[at[13:1]] = merged(tiles1[at[13:1]]);
+      } else if kind == 5 {
+        tiles2[at[13:1]] = merged(tiles2[at[13:1]]);
+      } else if (kind == 6 || kind == 7) && at[13:3] == 0 && at[2:1] != 3 {
+        layers_control[cat(kind[0], at[2:1])] = merged(layers_control[cat(kind[0], at[2:1])]);
+      } else if kind == 8 || kind == 9 {
+        palette[cat(kind[0], at[13:1])] = merged(palette[cat(kind[0], at[13:1])]);
+      } else if kind == 10 && cpu.uds == 1 {
+        sound_high[at[13:1]] = cpu.data[15:8];
+      }
+      let does: u4 = port[7:4];
+      if does == 1 && cpu.lds == 1 {
+        video = cpu.data[7:0];
+      } else if does == 2 {
+        pending = pending & 0x1B;
+      } else if does == 3 {
+        pending = pending & 0x0F;
+      } else if does == 4 && cpu.lds == 1 && cpu.data[0] == 0 {
+        pending = pending & 0x17;
+      }
+    }
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+
+    // The picture, and the interrupts; level 0 is none.
+    drawn = ends;
+    if ends == 1 {
+      if board[13][1:0] == 3 {
+        copy_sprites();
+      }
+      draw();
+      if board[13][1:0] == 1 {
+        copy_sprites();
+      }
+      pending = pending | 5'd1 << board[14][2:0];
+    }
+    if begins == 1 && line == 240 {
+      pending = pending | 5'd1 << board[15][2:0];
+    }
+    if begins == 1 && line == 112 {
+      pending = pending | 5'd1 << board[16][2:0];
+    }
+    if timer.outs[0] == 1 && timer_out == 0 {
+      pending = pending | 0x10;
+    }
+    timer_out = timer.outs[0];
+    pending = pending & 0x1E;
+
+    cycle = cycle + 1;
+    let gone: u24 = along + zext(cat(board[0], board[1]), 24);
+    let length: u24 = cat(board[2], board[3], board[4]);
+    begins = gone >= length;
+    if gone >= length {
+      along = gone - length;
+      line = line + 1;
+    } else {
+      along = gone;
+    }
+  }
+}

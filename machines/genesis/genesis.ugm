@@ -221,6 +221,7 @@ component genesis_board(PAL: u1 = 0, JAPAN: u1 = 0, SIX: u1 = 1, UNIT: u1 = 0) {
     vdp.io_din = 0;
     fm_step = fm_due;
     ym.step = fm_due;
+    ym.reset = 0;
 
     // Who drives the 68000's bus in this tick: the VDP's transfer, else the Z80, else the 68000, else nothing.
     by_z80 = z_turn == 1 && vdp.dma == 0;

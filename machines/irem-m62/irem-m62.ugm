@@ -1,0 +1,460 @@
+// Irem's M62 arcade boards of 1984 to 1987: a Z80 (machines/z80), a scrolling layer of tiles, on most a layer of characters,
+// 32 or 64 sprites, and Irem's sound board (irem-sound.ugm). BOARD says which one of the boards with a game's own tile circuits:
+//
+//   0 Kung-Fu Master   1 The Battle-Road   2 Lode Runner   3 Lode Runner IV   4 Lot Lot   5 Kid Niki   6 Spelunker
+//   7 Spelunker II     8 Youjyuden         9 Horizon       10 Lode Runner II   11 Lode Runner III   12 Lode Runner III in Japan
+//
+// Derived from MAME's m62.cpp and m62_v.cpp, and from its resnet.cpp for the colours' levels (BSD-3-Clause, revision
+// mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the Z80's clock: 18.432 MHz / 6 on BOARD 0, 1 and 8, and 24 MHz / 6 on the others. A line
+//   is 192 ticks there, 256 on the others and 250 on BOARD 9; a frame is 284 lines, of which 0 to 255 are shown. Line 256 starts the vertical blank,
+//   which raises INT until it is taken. A line has the pixels 128 to 383, or 64 to 447 on BOARD 2 to 7 and 10 to 12.
+// - The Z80's addresses: the ROM from 0000 on; C000-C0FF the sprites (written only; BOARD 9: C000-C1FF); E000-EFFF RAM.
+//                   the tiles    the characters   the ROM's bank
+//     BOARD 0..4    D000-DFFF    1: C800-CFFF     1: A000-BFFF of 8 KiB; 3: 8000-BFFF of 16 KiB
+//                                4: A000-AFFF
+//     BOARD 5       A000-AFFF    D000-DFFF        8000-9FFF of 8 KiB
+//     BOARD 6, 7    A000-BFFF    C800-CFFF        8000-9FFF, 6: of 8 KiB; 7: two of 4 KiB, the first's from 20000 on
+//     BOARD 8       D000-D7FF    C800-CFFF        8000-BFFF of 16 KiB
+//     BOARD 9       D000-DFFF    none             none; C800-C83F how far each row of tiles is scrolled
+//     BOARD 10      D000-DFFF    none             8000-9FFF of 8 KiB
+//     BOARD 11, 12  D000-DFFF    none             none
+//   Banks are from 10000 on in the storage `maincpu`.
+// - Two boards have a circuit whose answers their games check. BOARD 10's gives the bank of a level (1 to 30, port 80 written) by `LEVEL_BANKS`, and, after a 0D
+//   to port 81 while the level is 1, bank 1 with the second read of port 80, which gives 0. BOARD 11's and 12's gives 5 at C800, and 7 at CC00 and CFFF.
+// - Ports 0 to 4 read the input bits 0..39, 8 at each. Port 0 written is the sound board's order; bit 0 of port 1 is 1 while the picture stands
+//   upright, and 0 for the player on the other side of a table (the DIP switch that is input bit 32 inverts it). `register_of` has the scroll and bank registers.
+// - Tiles and characters are a byte of number and one of attribute, side by side (BOARD 0: 2 KiB apart); `tile_of` and
+//   `character_of` have what the attribute's bits are. The value 0 of a character is not drawn. On BOARD 1, 2, 5 and 8 to 12 some tiles
+//   (`front_of`) stand in front of the sprites with their values 1 to 7, and on BOARD 0 with all.
+// - Sprites, 8 bytes each: the colour (bits 4..0; on BOARD 1, 2 and 10 to 12 bits 3..0, and bit 4 puts it in front of all tiles), none, y and its bit 8, the
+//   number and its bits 10..8 with the flips in y (bit 7) and x (bit 6), x and its bit 8. The PROM `proms` A00-A1F says by bits 9..5 of the
+//   number whether a sprite is 1, 2 or 4 pictures of 16 x 16 high. The last sprite is in front.
+// - ROMs of pictures: three planes of one bit, of `TILE_PLANE`, `SPRITE_PLANE` and `TEXT_PLANE` bytes. The first plane is the lowest bit
+//   of a tile and of a sprite, and the highest of a character and of Lot Lot's tiles.
+// - Colours, 4 bits each of red, green and blue in `proms`: 000, 100, 200 of the tiles (and characters), 400, 500, 600 of
+//   the sprites, 700, 800, 900 of BOARD 4's characters; at 700 BOARD 1's characters', in one byte: 7..6 red, 5..3 green, 2..0 blue. On BOARD 7,
+//   000-1FF have red and green (bits 7..4), and 200-3FF blue. Through resistors of 2200, 1000, 470 and 220 Ohm with 470 Ohm to ground,
+//   which is dark; the levels here are those with the brightest at 255, as MAME turns up a game's brightest colour. BOARD 1's characters' are as they are.
+//
+// Not described: the drums (irem-sound.ugm), the watchdog and the coin counters.
+component irem_m62(BOARD: u4 = 0, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  const SLOW: u1 = BOARD <= 1 || BOARD == 8;
+  const CLOCK: u32 = SLOW == 1 ? 3072000 : 4000000;
+  const LINE: u9 = SLOW == 1 ? 192 : BOARD == 9 ? 250 : 256;
+  const LAST_SPRITE: u7 = BOARD == 9 ? 63 : 31;
+  const WIDE: u1 = (BOARD >= 2 && BOARD <= 7) || BOARD >= 10;
+  const WIDTH: u16 = WIDE == 1 ? 384 : 256;
+  const ACROSS: u16 = TURN == 0 ? WIDTH : 256;
+  const HIGH: u16 = TURN == 0 ? 256 : WIDTH;
+  const SAMPLES: u32 = SLOW == 1 ? 48000 : 62500;
+  const LEFT: u9 = WIDE == 1 ? 64 : 128;
+  const PIXELS: u32 = WIDE == 1 ? 98304 : 65536;
+  const TILE_PLANE: u18 = BOARD == 3 || BOARD == 8 || BOARD >= 11 ? 0x4000 : BOARD >= 5 && BOARD <= 7 ? 0x8000 : 0x2000;
+  const SPRITE_PLANE: u18 = BOARD == 1 || BOARD == 10 || BOARD == 12 ? 0x4000 : BOARD == 2 || BOARD == 4 ? 0x2000 : BOARD == 5 ? 0x10000 : 0x8000;
+  const TEXT_PLANE: u16 = BOARD == 1 || BOARD == 4 ? 0x2000 : 0x4000;
+  const TWO_PASSES: u1 = BOARD == 1 || BOARD == 2 || BOARD >= 10;
+  const LEVEL_BANKS: u30 = 30'b11_1111_1101_0000_1111_1000_1010_0000; // BOARD 10: bit k the bank of the level k + 1
+
+  const LEVEL: u8[16] = [3, 17, 34, 49, 65, 80, 98, 112, 132, 148, 166, 183, 204, 220, 240, 255];
+  const LEVEL3: u8[8] = [2, 28, 54, 81, 112, 141, 174, 204];
+  const LEVEL2: u8[4] = [2, 62, 130, 204];
+
+  mem maincpu: u8[196608];
+  mem tiles: u8[98304];
+  mem sprites: u8[196608];
+  mem characters: u8[49152];
+  mem proms: u8[2592];
+  mem wiring: u8[64];
+
+  mem ram: u8[4096];
+  mem tile_ram: u8[8192];
+  mem text_ram: u8[4096];
+  mem sprite_ram: u8[512];
+  mem scroll_ram: u8[64];
+  mem screen: u24[PIXELS];
+  mem line_colour: u11[512];   // of the line that is drawn: tiles 000-1FF, sprites 200-2FF, characters 300-3FF (4 more on BOARD 1)
+  mem line_front: u1[512];
+
+  inst cpu: z80;
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst sounds: irem_sound(CLOCK = CLOCK);
+
+  reg along: u9;
+  reg line: u9 = 256;
+  reg starts: u1;
+  reg pending: u1;
+  reg turned: u1;              // the picture is upside down
+  reg scroll_x: u16;
+  reg scroll_y: u16;
+  reg text_y: u16;
+  reg tile_bank: u1;
+  reg colour_bank: u2;
+  reg bank: u4;
+  reg bank_low: u2;            // BOARD 7: at 8000
+  reg level: u8;               // BOARD 10: the last one written,
+  reg reads_left: u2;          // and how many reads of port 80 are left until bank 1 is there
+  reg edges_dark: u1;          // BOARD 11, 12: the first and the last 8 lines are black
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = screen, width = ACROSS, height = HIGH, frame = frame);
+  host audio sound(samples = SAMPLES, seconds = 1, strobe = sounds.strobe, channels = [sounds.level]);
+  host media maincpu(memory = maincpu);
+  host media soundcpu(memory = sounds.soundcpu);
+  host media tiles(memory = tiles);
+  host media sprites(memory = sprites);
+  host media characters(memory = characters);
+  host media proms(memory = proms);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  // What a write does: 1 scrolls x low, 2 x high, 3 y low, 4 y high, 5 the ROM's bank, 6 the characters' y low, 7 its high, 8 the
+  // tiles' bank, 9 the colours' bank, 10 BOARD 7's three high bits, 11 its two banks; 12 the sound's order, 13 which way up; BOARD 10: 14 the level, 15 its check;
+  // 16 whether the edges are dark; 0 nothing.
+  fn register_of(io: u1, a: u16) -> u5 {
+    let n: u8 = a[7:0];
+    if io == 1 {
+      if n < 2 {
+        return n == 0 ? 5'd12 : 5'd13;
+      }
+      if BOARD == 1 {
+        return n == 0x80 ? 5'd3 : n == 0x81 ? 5'd2 : n == 0x82 ? 5'd1 : n == 0x83 ? 5'd5 : 5'd0;
+      }
+      if BOARD == 3 {
+        return n == 0x82 ? 5'd2 : n == 0x83 ? 5'd1 : 5'd0;
+      }
+      if BOARD == 5 {
+        return n == 0x80 ? 5'd1 : n == 0x81 ? 5'd2 : n == 0x82 ? 5'd6 : n == 0x83 ? 5'd7 : n == 0x84 ? 5'd8 : n == 0x85 ? 5'd5 : 5'd0;
+      }
+      if BOARD == 8 {
+        return n == 0x80 ? 5'd2 : n == 0x81 ? 5'd1 : n == 0x83 ? 5'd5 : 5'd0;
+      }
+      if BOARD == 10 {
+        return n == 0x80 ? 5'd14 : n == 0x81 ? 5'd15 : 5'd0;
+      }
+      if BOARD >= 11 {
+        return n == 0x80 ? 5'd3 : n == 0x81 ? 5'd16 : 5'd0;
+      }
+      return 0;
+    }
+    if BOARD == 0 {
+      return a == 0xA000 ? 5'd1 : a == 0xB000 ? 5'd2 : 5'd0;
+    }
+    if BOARD == 3 {
+      return a == 0xC800 ? 5'd5 : 5'd0;
+    }
+    if BOARD == 6 {
+      return a == 0xD000 ? 5'd3 : a == 0xD001 ? 5'd4 : a == 0xD002 ? 5'd1 : a == 0xD003 ? 5'd2 : a == 0xD004 ? 5'd5 : a == 0xD005 ? 5'd9 : 5'd0;
+    }
+    if BOARD == 7 {
+      return a == 0xD000 ? 5'd3 : a == 0xD001 ? 5'd1 : a == 0xD002 ? 5'd10 : a == 0xD003 ? 5'd11 : 5'd0;
+    }
+    return 0;
+  }
+
+  // What is at an address: 0 nothing, 1 the ROM, 2 RAM, 3 the tiles, 4 the characters, 5 the sprites, 6 the rows' scroll.
+  fn place_of(a: u16) -> u3 {
+    let page: u4 = a[15:12];
+    if page == 14 {
+      return 2;
+    }
+    if page < 8 || ((BOARD == 9 || BOARD >= 11) && page < 12) || (BOARD == 1 && page[3:1] == 5) || ((BOARD == 3 || BOARD == 8) && page < 12) || (((BOARD >= 5 && BOARD <= 7) || BOARD == 10) && page < 10) {
+      return 1;
+    }
+    if page == 12 {
+      return a[11:8] == 0 || (BOARD == 9 && a[11:8] == 1) ? 3'd5 : a[11] == 1 && (BOARD == 1 || (BOARD >= 6 && BOARD <= 8)) ? 3'd4 : BOARD == 9 && a[11:6] == 0x20 ? 3'd6 : 3'd0;
+    }
+    if page == 13 {
+      return BOARD == 5 ? 3'd4 : BOARD == 6 || BOARD == 7 || (BOARD == 8 && a[11] == 1) ? 3'd0 : 3'd3;
+    }
+    if page == 10 {
+      return BOARD == 4 ? 3'd4 : BOARD >= 5 && BOARD <= 7 ? 3'd3 : 3'd0;
+    }
+    return page == 11 && (BOARD == 6 || BOARD == 7) ? 3'd3 : 3'd0;
+  }
+
+  fn rom_place(a: u16) -> u18 {
+    if a[15] == 0 || BOARD == 9 || BOARD >= 11 {
+      return zext(a, 18);
+    }
+    if BOARD == 7 {
+      return a[12] == 0 ? cat(4'b1000, bank_low, a[11:0]) : cat(2'b01, bank, a[11:0]);
+    }
+    return 18'h10000 + (BOARD == 3 || BOARD == 8 ? zext(cat(bank[0], a[13:0]), 18) : BOARD == 6 ? zext(cat(bank[1:0], a[12:0]), 18) : zext(cat(bank, a[12:0]), 18));
+  }
+
+  // The number of a tile (12 bits) and its colour (6 bits), from its attribute and the byte of its number.
+  fn tile_of(what: u8, low: u8) -> u18 {
+    let high: u4 = BOARD == 1 ? cat(2'b00, what[6], what[4])
+      : BOARD == 3 || BOARD == 9 ? cat(1'b0, what[5], what[7:6])
+      : BOARD == 5 ? cat(tile_bank, what[7:5])
+      : BOARD == 6 ? cat(what[5], what[7:6], what[4])
+      : BOARD == 7 ? what[7:4]
+      : BOARD == 8 ? cat(2'b00, what[6:5]) : cat(2'b00, what[7:6]);
+    let colour: u6 = BOARD == 1 ? zext(what[3:0], 6) : BOARD == 6 ? cat(1'b0, colour_bank[0], what[3:0]) : BOARD == 7 ? cat(colour_bank, what[3:0]) : zext(what[4:0], 6);
+    return cat(high, low, colour);
+  }
+
+  // Whether a tile in this row stands in front of the sprites.
+  fn front_of(what: u8, row: u6) -> u1 {
+    let c: u4 = what[4:1];
+    return BOARD == 0 ? row < 6 || c > 12 : BOARD == 1 || BOARD >= 10 ? c >= 4 : BOARD == 2 ? c >= 12 : BOARD == 5 ? what[7:5] == 7 : BOARD >= 8 ? c >= 8 : 1'b0;
+  }
+
+  // Three bits of a tile's or a sprite's planes, the first plane the lowest.
+  fn three(low: u8, middle: u8, high: u8, k: u3) -> u3 {
+    return cat((high >> k)[0], (middle >> k)[0], (low >> k)[0]);
+  }
+
+  proc draw_tiles(y: u8) {
+    let map_y: u9 = BOARD == 1 || BOARD >= 11 ? zext(y, 9) + scroll_y[8:0] : BOARD == 6 || BOARD == 7 ? zext(y, 9) + scroll_y[8:0] + 128 : zext(y, 9);
+    let row: u6 = BOARD == 6 || BOARD == 7 ? map_y[8:3] : BOARD == 8 ? zext(map_y[7:4], 6) : zext(map_y[7:3], 6);
+    let own: u6 = zext(row[4:0], 6) << 1;
+    let x: u9 = BOARD == 0 ? (row < 6 ? 9'd0 : scroll_x[8:0]) : BOARD == 9 ? cat(scroll_ram[own | 1][0], scroll_ram[own]) : BOARD == 3 ? scroll_x[8:0] - 2 : BOARD == 7 ? scroll_x[8:0] - 1 : scroll_x[8:0];
+    let from: u9 = LEFT + x;
+    for n: u6 in 0..WIDTH / 8 + 1 {
+      let column: u6 = from[8:3] + n;
+      let place: u12 = cat(row, column);
+      let what: u8 = BOARD == 0 ? tile_ram[cat(2'b01, place[10:0])] : tile_ram[cat(place, 1'b1)];
+      let t: u18 = tile_of(what, BOARD == 0 ? tile_ram[cat(2'b00, place[10:0])] : tile_ram[cat(place, 1'b0)]);
+      let front: u1 = front_of(what, row);
+      let at: u18 = (BOARD == 8 ? zext(cat(t[17:6], map_y[3:0]), 18) : zext(cat(t[17:6], map_y[2:0]), 18)) & (TILE_PLANE - 1);
+      let b0: u8 = tiles[at[16:0]];
+      let b1: u8 = tiles[(at + TILE_PLANE)[16:0]];
+      let b2: u8 = tiles[(at + 2 * TILE_PLANE)[16:0]];
+      let mirror: u1 = BOARD <= 2 || BOARD >= 10 ? what[5] : 1'b0;
+      for i: u4 in 0..8 {
+        let p: u10 = zext(cat(n, i[2:0]), 10) - zext(from[2:0], 10);
+        if p < 384 {
+          let v: u3 = three(b0, b1, b2, mirror == 1 ? i[2:0] : ~i[2:0]);
+          line_colour[p[8:0]] = cat(2'b00, t[5:0], v);
+          line_front[p[8:0]] = BOARD == 0 ? front : front == 1 && v != 0;
+        }
+      }
+    }
+  }
+
+  // The layers whose pictures are 12 pixels wide, 32 of them across: the characters, and Lot Lot's tiles (`far`).
+  proc draw_wide(y: u8, far: u1) {
+    let map_y: u10 = BOARD == 4 ? zext(y, 10) + 32 : BOARD == 5 ? zext(y, 10) + zext(text_y[8:0], 10) + 128 : zext(y, 10);
+    let row: u6 = BOARD == 4 ? (map_y / 10)[5:0] : BOARD == 5 ? map_y[8:3] : zext(map_y[7:3], 6);
+    let within: u4 = BOARD == 4 ? (map_y % 10)[3:0] : zext(map_y[2:0], 4);
+    for n: u6 in 0..32 {
+      let place: u12 = cat(row, n[4:0], 1'b1);
+      let what: u8 = far == 1 ? tile_ram[zext(place, 13)] : text_ram[place];
+      let low: u8 = far == 1 ? tile_ram[zext(place - 1, 13)] : text_ram[place - 1];
+      let at: u16 = (BOARD == 4 ? cat(3'd0, low, 1'b0, within) : BOARD == 6 || BOARD == 7 ? zext(cat(what[4], low, within[2:0]), 16) : cat(2'd0, what[7:6], low, 1'b0, within[2:0]));
+      let more: u16 = BOARD == 4 ? 16 : BOARD == 6 || BOARD == 7 ? 0x2000 : 8;
+      let colour: u8 = far == 1 || BOARD == 4 || BOARD == 5 ? cat(what[4:0], 3'd0) : BOARD == 8 ? cat(1'b1, what[3:0], 3'd0) : cat(colour_bank[0], what[3:0], 3'd0);
+      for i: u4 in 0..12 {
+        let j: u4 = far == 1 && what[5] == 1 ? 11 - i : i;
+        let c: u16 = at + (j >= 4 ? more : 16'd0);
+        let k: u3 = j >= 4 ? 3 - j[2:0] : 7 - j[2:0];
+        let v: u3 = far == 1 ? three(tiles[zext(c, 17) + 0x4000], tiles[zext(c, 17) + 0x2000], tiles[zext(c, 17)], k)
+          : three(characters[c + 2 * TEXT_PLANE], characters[c + TEXT_PLANE], characters[c], k);
+        let p: u9 = zext(n, 9) * 12 + zext(i, 9) + (BOARD == 7 ? 9'd1 : 9'd0);
+        let to: u9 = p == 384 ? 9'd0 : BOARD == 8 ? p - 64 : p;
+        if BOARD == 8 ? to < 256 : to < 384 {
+          if far == 1 {
+            line_colour[to] = cat(3'b000, colour | zext(v, 8));
+            line_front[to] = 0;
+          } else if v != 0 {
+            line_colour[to] = BOARD == 4 ? cat(3'b011, colour | zext(v, 8)) : BOARD == 8 ? cat(3'b000, colour | zext(v, 8)) : cat(2'b00, colour_bank[1], colour | zext(v, 8));
+          }
+        }
+      }
+    }
+  }
+
+  // The Battle-Road's characters: 8 pixels wide, 2 bits each.
+  proc draw_small(y: u8) {
+    for n: u6 in 0..32 {
+      let place: u12 = cat(1'b0, y[7:3], n[4:0], 1'b1);
+      let what: u8 = text_ram[place];
+      let at: u16 = zext(cat(what[6], what[4], text_ram[place - 1], y[2:0]), 16);
+      for i: u4 in 0..8 {
+        let k: u3 = ~i[2:0];
+        let v: u2 = cat((characters[at] >> k)[0], (characters[at + 0x2000] >> k)[0]);
+        if v != 0 {
+          line_colour[zext(cat(n[4:0], i[2:0]), 9)] = zext(cat(3'b011, 3'd0, what[2:0], v), 11);
+        }
+      }
+    }
+  }
+
+  proc draw_sprites(y: u8, last: u1) {
+    for s: u7 in 0..LAST_SPRITE + 1 {
+      let base: u9 = cat(s[5:0], 3'd0);
+      let look: u8 = sprite_ram[base];
+      if TWO_PASSES == 0 || look[4] == last {
+        let more: u8 = sprite_ram[base + 5];
+        let number: u11 = cat(more[2:0], sprite_ram[base + 4]);
+        let tall: u2 = proms[0xA00 + zext(number[9:5], 12)][1:0];
+        let last_row: u2 = tall == 2 ? 2'd3 : tall;
+        let up: u10 = tall == 1 ? 10'd16 : tall == 2 ? 10'd48 : 10'd0;
+        let upright: u10 = 369 - cat(1'b0, sprite_ram[base + 3][0], sprite_ram[base + 2]) - up;
+        // With the picture upside down, the sprites are 2 lines from where the rest would have them.
+        let top: u10 = turned == 1 ? upright - 2 : upright;
+        let dy: u10 = zext(y, 10) - top;
+        if dy < cat(4'd0, last_row, 4'd0) + 16 {
+          let first: u11 = tall == 1 ? cat(number[10:1], 1'b0) : tall == 2 ? cat(number[10:2], 2'b00) : number;
+          let which: u11 = first + zext(more[7] == 1 ? last_row - dy[5:4] : dy[5:4], 11);
+          let row: u4 = more[7] == 1 ? ~dy[3:0] : dy[3:0];
+          let left: u10 = zext(cat(sprite_ram[base + 7][0], sprite_ram[base + 6]), 10) - zext(LEFT, 10);
+          let colour: u5 = TWO_PASSES == 1 ? zext(look[3:0], 5) : look[4:0];
+          for i: u5 in 0..16 {
+            let p: u10 = left + zext(i, 10);
+            if p < zext(WIDTH[8:0], 10) {
+              let c: u4 = more[6] == 1 ? ~i[3:0] : i[3:0];
+              let at: u18 = zext(cat(which, c[3], row), 18) & (SPRITE_PLANE - 1);
+              let v: u3 = three(sprites[at], sprites[at + SPRITE_PLANE], sprites[at + 2 * SPRITE_PLANE], ~c[2:0]);
+              if v != 0 && (last == 1 || line_front[p[8:0]] == 0) {
+                line_colour[p[8:0]] = cat(3'b010, colour, v);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fn colour_at(c: u11) -> u24 {
+    let n: u12 = zext(c[8:0], 12);
+    if c[9:8] == 3 && BOARD == 1 {
+      let b: u8 = proms[0x700 + zext(c[4:0], 12)];
+      return cat(LEVEL2[b[7:6]], LEVEL3[b[5:3]], LEVEL3[b[2:0]]);
+    }
+    if BOARD == 7 && c[9] == 0 {
+      return cat(LEVEL[proms[n][3:0]], LEVEL[proms[n][7:4]], LEVEL[proms[0x200 + n][3:0]]);
+    }
+    let from: u12 = (c[9] == 0 ? 12'h000 : c[8] == 0 ? 12'h400 : 12'h700) + zext(c[7:0], 12);
+    return cat(LEVEL[proms[from][3:0]], LEVEL[proms[from + 0x100][3:0]], LEVEL[proms[from + 0x200][3:0]]);
+  }
+
+  // Draws line `down` of the picture.
+  proc draw(down: u8) {
+    let y: u8 = turned == 1 ? ~down : down;
+    if BOARD == 4 {
+      draw_wide(y, 1);
+      draw_wide(y, 0);
+    } else {
+      draw_tiles(y);
+    }
+    draw_sprites(y, 0);
+    if TWO_PASSES == 1 {
+      draw_sprites(y, 1);
+    }
+    if BOARD == 1 {
+      draw_small(y);
+    } else if BOARD >= 5 && BOARD <= 8 {
+      draw_wide(y, 0);
+    }
+    for x: u16 in 0..WIDTH {
+      let across: u16 = WIDTH - 1 - x;
+      let to: u32 = TURN == 0 ? zext(down, 32) * zext(WIDTH, 32) + zext(x, 32) : TURN == 1 ? zext(cat(x[8:0], ~down), 32) : zext(cat(across[8:0], down), 32);
+      screen[to] = edges_dark == 1 && (down < 8 || down >= 248) ? 24'd0 : colour_at(line_colour[turned == 1 ? across[8:0] : x[8:0]]);
+    }
+  }
+
+  wire writes: u5;
+  wire frame: u1;
+
+  comb {
+    frame = starts;
+    let a: u16 = cpu.addr;
+    let port: u1 = cpu.iorq == 1 && cpu.m1 == 0;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    writes = cpu.wr == 1 && (cpu.mreq == 1 || port == 1) ? register_of(port, a) : 5'd0;
+    let place: u3 = place_of(a);
+    let inputs: u40 = cat(panel_more.switches[7:0], panel.switches);
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.nmi = 0;
+    cpu.int = pending;
+    cpu.din = cpu.iorq == 1 ? (port == 1 && a[7:0] < 5 ? (inputs >> cat(a[2:0], 3'd0))[7:0] : BOARD == 10 && a[7:0] == 0x80 ? 8'd0 : 8'hFF)
+      : BOARD >= 11 && a == 0xC800 ? 8'd5 : BOARD >= 11 && (a == 0xCC00 || a == 0xCFFF) ? 8'd7
+      : place == 1 ? maincpu[rom_place(a)] : place == 2 ? ram[a[11:0]] : place == 3 ? tile_ram[zext(a[11:0], 13) | (BOARD == 6 || BOARD == 7 ? zext(a[12], 13) << 12 : 13'd0)]
+      : place == 4 ? text_ram[BOARD == 4 || BOARD == 5 ? a[11:0] : zext(a[10:0], 12)] : place == 5 && BOARD == 9 ? sprite_ram[a[8:0]] : place == 6 ? scroll_ram[a[5:0]] : 8'hFF;
+    sounds.given = writes == 12;
+    sounds.order = cpu.data;
+  }
+
+  // At power-on the beam is at the start of the vertical blank, whose interrupt is not raised.
+  tick {
+    let a: u16 = cpu.addr;
+    let d: u8 = cpu.data;
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      match place_of(a) {
+        2 => { ram[a[11:0]] = d; }
+        3 => { tile_ram[zext(a[11:0], 13) | (BOARD == 6 || BOARD == 7 ? zext(a[12], 13) << 12 : 13'd0)] = d; }
+        4 => { text_ram[BOARD == 4 || BOARD == 5 ? a[11:0] : zext(a[10:0], 12)] = d; }
+        5 => { sprite_ram[a[8:0]] = d; }
+        6 => { scroll_ram[a[5:0]] = d; }
+        _ => { }
+      }
+    }
+    match writes {
+      1 => { scroll_x = cat(scroll_x[15:8], d); }
+      2 => { scroll_x = cat(d, scroll_x[7:0]); }
+      3 => { scroll_y = cat(scroll_y[15:8], d); }
+      4 => { scroll_y = cat(d, scroll_y[7:0]); }
+      5 => { bank = d[3:0]; }
+      6 => { text_y = cat(text_y[15:8], d); }
+      7 => { text_y = cat(d, text_y[7:0]); }
+      8 => { tile_bank = d[0]; }
+      9 => { colour_bank = zext(d[0], 2); }
+      10 => {
+        scroll_x = cat(7'd0, d[1], scroll_x[7:0]);
+        scroll_y = cat(7'd0, d[0], scroll_y[7:0]);
+        colour_bank = d[3:2];
+      }
+      11 => { bank_low = d[7:6]; bank = d[5:2]; }
+      13 => { turned = d[0] ^ !panel_more.switches[0]; }
+      14 => {
+        level = d;
+        if d >= 1 && d <= 30 {
+          bank = zext((LEVEL_BANKS >> (d - 1)[4:0])[0], 4);
+        }
+      }
+      15 => { reads_left = level == 1 && d == 0x0D ? 2'd2 : 2'd0; }
+      16 => { edges_dark = d[0]; }
+      _ => { }
+    }
+    if BOARD == 10 && cpu.iorq == 1 && cpu.rd == 1 && a[7:0] == 0x80 && reads_left != 0 {
+      reads_left = reads_left - 1;
+      if reads_left == 0 {
+        bank = 1;
+      }
+    }
+    if cpu.iorq == 1 && cpu.m1 == 1 {
+      pending = 0;
+    }
+    starts = 0;
+    if along + 1 == LINE {
+      along = 0;
+      line = line == 283 ? 9'd0 : line + 1;
+      if line < 256 {
+        draw(line[7:0]);
+      }
+      starts = line == 256;
+      if line == 256 {
+        pending = 1;
+      }
+    } else {
+      along = along + 1;
+    }
+  }
+}

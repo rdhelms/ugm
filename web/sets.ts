@@ -35,7 +35,9 @@ export const INVERT = 0x80;
 
 // The control that MAME calls by this type for this player (null: the type's own), or null when it is none of a pad's.
 export function controlOf(type: string, player: number | null): number | null {
-  const m = /^IPT_(?:JOYSTICK_(UP|DOWN|LEFT|RIGHT)|BUTTON([1-8])|(START|COIN|SERVICE)([1-4])|(START))$/.exec(type);
+  const m = /^IPT_(?:JOYSTICK(?:LEFT)?_(UP|DOWN|LEFT|RIGHT)|BUTTON([1-8])|(START|COIN|SERVICE)([1-4])|(START))$/.exec(type);
+  const right = /^IPT_JOYSTICKRIGHT_(DOWN|RIGHT|LEFT|UP)$/.exec(type);
+  if (right) return 16 * ((player ?? 1) - 1) + 4 + ['DOWN', 'RIGHT', 'LEFT', 'UP'].indexOf(right[1]); // buttons 1 to 4, where a game pad has them
   if (!m) return null;
   const at = m[1] ? CONTROLS.indexOf(m[1].toLowerCase()) : m[2] ? 3 + Number(m[2]) : CONTROLS.indexOf((m[3] ?? m[5]).toLowerCase());
   return 16 * ((m[4] ? Number(m[4]) : player ?? 1) - 1) + at;

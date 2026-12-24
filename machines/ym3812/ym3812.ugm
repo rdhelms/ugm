@@ -6,6 +6,8 @@
 // give it from the work of those who read the chip's die, against which checks/ym3812-ymfm.ts checks this description sample by sample. The two
 // tables of the chip's ROMs are the published formulas' values (FM_LOGSIN, FM_EXP), which test/ym3812.test.ts recomputes.
 //
+// WAVEFORMS = 0 is the YM3526 (OPL), the chip before it, whose operators have the first waveform alone.
+//
 // Bus: on the rise of `wr`, `din` is written to the address register (a0 = 0) or to the register it names (a0 = 1);
 // `reset` = 1 is the chip's IC pin: every register becomes 0 and every operator silent.
 // `dout` is the status (bit 7 an unmasked timer flag is set, bit 6 timer 1's flag, bit 5 timer 2's; bits 2 and 1 read 1).
@@ -139,7 +141,7 @@ fn fm_envelope(att: u10, r: u6, n: u30, attack: u1, ssg: u1) -> u10 {
   return x >= 0x400 ? 10'h3FF : x[9:0];
 }
 
-component ym3812 {
+component ym3812(WAVEFORMS: u1 = 1) {
   in a0: u1;
   in wr: u1;
   in din: u8;
@@ -295,7 +297,7 @@ component ym3812 {
     if a > 0x380 {
       return 0;
     }
-    let ws: u2 = regs[0x01][5] == 1 ? oreg(0xE0, op)[1:0] : 2'd0;
+    let ws: u2 = WAVEFORMS == 1 && regs[0x01][5] == 1 ? oreg(0xE0, op)[1:0] : 2'd0;
     var s: u12 = fm_log_sin(p[8:0]);
     var neg: u1 = p[9];
     if ws == 1 && p[9] == 1 {

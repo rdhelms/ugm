@@ -47,6 +47,7 @@ import { i386Test386 } from './i386-test386.ts';
 import { adlibYmfm, soundBlasterYmfm, ym3812YmfmWasm } from './ym3812-ymfm.ts';
 import { ym2151YmfmWasm } from './ym2151-ymfm.ts';
 import { ym2612YmfmWasm } from './ym2612-ymfm.ts';
+import { ym2203Ymfm } from './ym2203-ymfm.ts';
 import { ym2610Ymfm } from './ym2610-ymfm.ts';
 import { lspc2Mame } from './lspc2-mame.ts';
 import { atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests } from './atari-st-hatari.ts';
@@ -91,6 +92,16 @@ import { cps1Mame } from './cps1-mame.ts';
 import { galaxianMame } from './galaxian-mame.ts';
 import { galaxianSoundMame } from './galaxian-sound-mame.ts';
 import { taitoF2Mame } from './taito-f2-mame.ts';
+import { capcom1984Mame } from './capcom-1984-mame.ts';
+import { capcom8bitMame } from './capcom-8bit-mame.ts';
+import { iremM52Mame } from './irem-m52-mame.ts';
+import { iremM62Mame } from './irem-m62-mame.ts';
+import { williamsMame } from './williams-6809-mame.ts';
+import { ladyBugMame } from './lady-bug-mame.ts';
+import { mcrMame } from './mcr-mame.ts';
+import { setaMame } from './seta-mame.ts';
+import { snk68Mame } from './snk68-mame.ts';
+import { tecmoBoardMame } from './tecmo-board-mame.ts';
 import { toaplan1Mame } from './toaplan1-mame.ts';
 import { ay38910Mame, ym2149Mame } from './ay38910-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
@@ -124,6 +135,7 @@ import { c64Lorenz, mos6510Lorenz, mos6526Lorenz } from './c64-lorenz.ts';
 import { c1541Load } from './c1541-load.ts';
 import { mos6522ViaSr } from './mos6522-via-sr.ts';
 import { mos6522Viavarious } from './mos6522-viavarious.ts';
+import { m6800Mame } from './m6800-mame.ts';
 import { m6809Mame } from './m6809-mame.ts';
 import { vectrexTestCardCheck } from './vectrex-test-card.ts';
 import { cga86box } from './cga-86box.ts';
@@ -185,7 +197,17 @@ export const CHECKS: Check[] = [
   galaxianMame,
   galaxianSoundMame,
   taitoF2Mame,
+  capcom1984Mame,
+  capcom8bitMame,
+  ladyBugMame,
+  mcrMame,
+  setaMame,
+  snk68Mame,
+  tecmoBoardMame,
   toaplan1Mame,
+  williamsMame,
+  iremM52Mame,
+  iremM62Mame,
   pacmanMame, sharedComponentCheck('pacman-board-z80-of-master-system', 'pacman-board', 'master-system', 'z80'),
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
@@ -205,6 +227,7 @@ export const CHECKS: Check[] = [
   lspc2Mame,
   atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests,
   neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck, neoGeoCdMame, neoGeoCdStartRomCalls,
+  ym2203Ymfm, sharedComponentCheck('ym2203-ay38910-of-ym2149', 'ym2203', 'ym2149', 'ay38910'),
   ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),
   sdspSnesSpcWasm,
   snesSoundSnesSpcWasm,
@@ -213,7 +236,7 @@ export const CHECKS: Check[] = [
   huc6280PsgMame,
   pcEngineAres, pcEngineCdAres,
   v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest,
-  m6809Mame, vectrexTestCardCheck,
+  m6800Mame, m6809Mame, vectrexTestCardCheck,
   gbaAresWasm, gbaHomebrew,
   gbaJsmolka,
   r3000SingleStep,
