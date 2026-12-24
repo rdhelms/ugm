@@ -18,12 +18,14 @@
 // it had at that tick, and the log holds what it held then.
 //
 // A memory that no tick body writes changes only when the host loads it (Session.load, which the log records), so a
-// capture compares such a memory only when the log has a load of it since the capture before.
+// capture compares such a memory only when the log has a load of it since the capture before. (The memory of a medium that
+// the machine reads in parts changes as the machine runs, and is compared each time.)
 //
 // Only a Rewind changes the Session's state, tick and log backwards while the Rewind keeps it: a Session restored or
 // written any other way needs a new Rewind.
 
-import type { Design, Stmt } from './ir.ts';
+import { writtenIn } from './analysis.ts';
+import type { Design } from './ir.ts';
 import type { Executor } from './executor.ts';
 import type { Session, VideoFrame } from './host.ts';
 
@@ -46,21 +48,8 @@ const chunkKey = (mem: number, at: number): number => mem * 2 ** 32 + at;
 const cellsFor = (width: number, size: number): Cells => (width <= 8 ? new Uint8Array(size) : width <= 16 ? new Uint16Array(size) : new Uint32Array(size));
 const chunkBytes = (c: Chunk): number => CHUNK_COST + (Array.isArray(c.values) ? c.values.length * 16 : c.values.byteLength);
 
-// The memories that a tick body, a procedure or a function writes.
-export function writtenMemories(d: Design): Set<number> {
-  const out = new Set<number>();
-  const walk = (body: Stmt[]): void => {
-    for (const s of body) {
-      if (s.k === 'set' && s.place.k === 'mem') out.add(s.place.slot);
-      else if (s.k === 'if') { walk(s.then); walk(s.else); }
-      else if (s.k === 'match') for (const a of s.arms) walk(a.body);
-      else if (s.k === 'for') walk(s.body);
-    }
-  };
-  for (const t of d.ticks) walk(t.body);
-  for (const p of [...d.procs, ...d.fns]) walk(p.body);
-  return out;
-}
+// The memories that change while the Design runs: those that it writes, and those of media that it reads in parts.
+export const writtenMemories = (d: Design): Set<number> => new Set([...writtenIn(d), ...d.host.media.flatMap((m) => (m.part ? [m.mem] : []))]);
 
 export class Rewind {
   readonly session: Session;

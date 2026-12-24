@@ -265,7 +265,7 @@ export function canonical(d: I.Design): unknown {
   for (const s of [...d.host.media, ...d.host.save]) hostMems.add(s.mem);
   for (const k of [...d.host.keyboard, ...d.host.places, ...d.host.pads, ...d.host.time]) hostSigs.add(k.input);
   for (const p of d.host.pointers) for (const x of [p.x, p.y, p.motionX, p.motionY, p.buttons, p.wheelX, p.wheelY]) if (x !== null) hostSigs.add(x);
-  for (const s of [...d.host.media, ...d.host.save]) if (s.length !== null) hostRegs.add(s.length);
+  for (const s of [...d.host.media, ...d.host.save]) { if (s.length !== null) hostRegs.add(s.length); if (s.part) { hostSigs.add(s.part.at); hostSigs.add(s.part.fetch); } }
   let u: Uses;
   for (;;) {
     // What is read, from the tick bodies and the combinational assignments, through the routines they call.
@@ -328,7 +328,7 @@ export function canonical(d: I.Design): unknown {
   });
   const sg = (i: number): number => sigMap.get(i)!;
   const sn = (i: number | null): number | null => (i === null ? null : sg(i));
-  const st = (m: I.Storage): I.Storage => ({ ...m, mem: memMap.get(m.mem)!, length: m.length === null ? null : regMap.get(m.length)! });
+  const st = (m: I.Storage): I.Storage => ({ ...m, mem: memMap.get(m.mem)!, length: m.length === null ? null : regMap.get(m.length)!, part: m.part && { at: sg(m.part.at), fetch: sg(m.part.fetch) } });
   const routine = (r: { name: string; params: number[]; locals: number[]; body: I.Stmt[] }, isFn: boolean) => {
     const used = routineLocals(r, u, isFn);
     const loc = renumber(r.locals.length + (isFn ? 1 : 0), (i) => used.has(i), () => "");

@@ -23,18 +23,19 @@
 // those of the log of ps1-tests's access-time program.
 // Evidence: the claims in claims.json.
 
-component playstation(DISC_BYTES: u32 = 4194304) {
+component playstation {
   in keys_1: u16;
   in keys_2: u16;
 
-  inst board: playstation_board(CLOCKS = 8, DISC_BYTES = DISC_BYTES);
+  inst board: playstation_board(CLOCKS = 8);
 
   host clock main(ticks = 4233600);
   host video screen(memory = board.gpu.screen, width = 640, height = 512, frame = board.gpu.frame,
     shown_width = board.gpu.columns, shown_height = board.gpu.rows, pixel_shape = [board.gpu.across, board.gpu.down]);
   host audio speaker(samples = 44100, seconds = 1, strobe = board.spu.strobe, channels = [board.spu.left, board.spu.right]);
   host media bios(memory = board.rom);
-  host media disc(memory = board.disc, length = board.drive.disc_length);
+  host media disc(memory = board.drive.disc, length = board.drive.disc_length, at = board.drive.disc_at,
+    fetch = board.drive.disc_fetch, optional = 1, removable = 1);
   host pad player_1(input = keys_1, up = 4, down = 6, left = 7, right = 5, buttons = [14, 13, 15, 12, 10, 11, 8, 9, 0, 3],
     labels = ["Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2", "Select", "Start"]);
   host pad player_2(input = keys_2, up = 4, down = 6, left = 7, right = 5, buttons = [14, 13, 15, 12, 10, 11, 8, 9, 0, 3],
@@ -45,7 +46,7 @@ component playstation(DISC_BYTES: u32 = 4194304) {
   }
 }
 
-component playstation_board(CLOCKS: u8 = 8, DISC_BYTES: u32 = 4194304) {
+component playstation_board(CLOCKS: u8 = 8) {
   in keys: u32; // both pads' buttons, 1: held
 
   out post: u1;       // a byte is written to 1F802041h in this tick
@@ -54,7 +55,6 @@ component playstation_board(CLOCKS: u8 = 8, DISC_BYTES: u32 = 4194304) {
 
   mem ram: u32[524288];
   mem rom: u32[131072];
-  mem disc: u8[DISC_BYTES];
 
   // The queues between the DMA controller and the devices.
   mem gpu_in: u32[64];
@@ -85,7 +85,7 @@ component playstation_board(CLOCKS: u8 = 8, DISC_BYTES: u32 = 4194304) {
     sent = gpu_out, sent_first = gpu_out_first, sent_count = gpu_out_count, sound = sound, sound_first = sound_first,
     sound_count = sound_count, coded = coded, coded_first = coded_first, coded_count = coded_count, decoded = decoded,
     decoded_first = decoded_first, decoded_count = decoded_count, decoded_word = decoded_word);
-  inst drive: psx_cdrom(CLOCKS = CLOCKS, DISC_BYTES = DISC_BYTES, disc = disc);
+  inst drive: psx_cdrom(CLOCKS = CLOCKS);
   inst gpu: psx_gpu(CLOCKS = CLOCKS, fifo = gpu_in, fifo_first = gpu_in_first, fifo_count = gpu_in_count, sent = gpu_out,
     sent_first = gpu_out_first, sent_count = gpu_out_count);
   inst mdec: psx_mdec(CLOCKS = CLOCKS, coded = coded, coded_first = coded_first, coded_count = coded_count,

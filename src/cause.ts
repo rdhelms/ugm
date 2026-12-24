@@ -113,7 +113,7 @@ export function lastChange(rewind: Rewind, cells: readonly Cell[], tier: Tier, u
 // ticks, all of which are traced.)
 function trace(rewind: Rewind, cells: readonly Cell[], tick: number, now: bigint[], tier: Tier): Change {
   const d = rewind.session.design;
-  const { readOnly } = new Analysis(d);
+  const { given } = new Analysis(d);
   const longest = Math.min(ticksIn(d, 60), tick - rewind.earliest + 1);
   const past = new Past(rewind, captureBefore(rewind, tick + 1 - longest), tier);
   past.runTo(tick + 1 - longest);
@@ -128,7 +128,7 @@ function trace(rewind: Rewind, cells: readonly Cell[], tick: number, now: bigint
     past.runTo(tick + 1 - n);
     past.makeEvents();
     const first = cells.map((c) => read(past.machine, c));
-    const t = new Trace(past.machine, readOnly);
+    const t = new Trace(past.machine, past.parts, given);
     while (past.tick <= tick) {
       past.makeEvents((s, v) => t.setInput(s, v));
       t.step();
@@ -246,7 +246,7 @@ export function stopsOf(rewind: Rewind, cells: readonly Cell[], change: Change, 
   const end = began + ms;
   const enough = began + (2 * ms) / 3; // when it stops trying changes, and compares those that it found
   const d = rewind.session.design;
-  const { readOnly } = new Analysis(d);
+  const { given } = new Analysis(d);
   const past = new Past(rewind, captureBefore(rewind, change.start), tier);
   const m = past.machine;
   past.runTo(change.start);
@@ -271,9 +271,9 @@ export function stopsOf(rewind: Rewind, cells: readonly Cell[], change: Change, 
   const constants = change.writes.flatMap((w) => w.formula.flatMap((p) => p.from ?? []));
   const lasting = (c: Cell): boolean => { const h = rewind.history([c]); return h.every((v) => v[0] === h[0][0]); };
   const reads = change.reads.filter((c) => !cells.some((x) => same(x, c)));
-  const kept = reads.filter((c) => readOnly[c.slot]).slice(0, MOST_READS);
+  const kept = reads.filter((c) => given[c.slot]).slice(0, MOST_READS);
   const candidates = [...constants, ...kept];
-  if (candidates.length < MOST_READS) candidates.push(...reads.filter((c) => !readOnly[c.slot] && lasting(c)).slice(0, MOST_READS - candidates.length));
+  if (candidates.length < MOST_READS) candidates.push(...reads.filter((c) => !given[c.slot] && lasting(c)).slice(0, MOST_READS - candidates.length));
 
   const stops: (Stop & { mark: Mark })[] = [];
   const tried: Cell[] = [];
@@ -306,7 +306,7 @@ export function stopsOf(rewind: Rewind, cells: readonly Cell[], change: Change, 
           past.runTo(soon);
           if (settled && !equal(value(), was)) return;
           const mark = past.mark();
-          stops.push({ cell: c, byte, was: held, now: x, value: v, others: differences(mark, early, [c, ...cells]), kept: readOnly[c.slot], mark });
+          stops.push({ cell: c, byte, was: held, now: x, value: v, others: differences(mark, early, [c, ...cells]), kept: given[c.slot], mark });
         });
       }
     }

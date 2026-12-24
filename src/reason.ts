@@ -96,7 +96,7 @@ export function reasonsOf(rewind: Rewind, cells: readonly Cell[], change: Change
   if (change.writes.length === 0) return { reasons: [], reads: [] };
   const began = performance.now();
   const d = rewind.session.design;
-  const { readOnly } = new Analysis(d);
+  const { given } = new Analysis(d);
   const longest = Math.min(ticksIn(d, 60), change.tick - rewind.earliest + 1);
 
   // As many ticks are traced as a quarter of the time is enough for.
@@ -107,7 +107,7 @@ export function reasonsOf(rewind: Rewind, cells: readonly Cell[], change: Change
     past.back(first);
     past.runTo(change.tick + 1 - n);
     past.makeEvents();
-    const t = new Trace(past.machine, readOnly, true);
+    const t = new Trace(past.machine, past.parts, given, true);
     while (past.tick <= change.tick) {
       past.makeEvents((s, v) => t.setInput(s, v));
       t.step();
@@ -265,7 +265,7 @@ export function movesOf(rewind: Rewind, cells: readonly Cell[], change: Change, 
   const from = edgesOf(r).find((e) => e.edge === edge)?.at;
   const [lo, hi] = r.comes[0];
   if (from === undefined || to < 0n || to > max || to === from || (edge === 'first' && to > hi) || (edge === 'last' && to < lo)) return [];
-  const { readOnly } = new Analysis(d);
+  const { given } = new Analysis(d);
   const trials = new Trials(rewind, cells, change, tier, r.tick);
   const at = trials.at(r.tick);
   const m = trials.past.machine;
@@ -293,22 +293,22 @@ export function movesOf(rewind: Rewind, cells: readonly Cell[], change: Change, 
     if (now === was) return;
     const value = old ^ (BigInt(was ^ now) << BigInt(8 * byte));
     // (The machine may write a memory that a mark holds, so the byte is set again after each time that it goes back.)
-    const changed: Mark = readOnly[c.slot] ? at : withElement(at, c, value);
-    if (readOnly[c.slot]) m.setMemValue(c.slot, c.index, value);
+    const changed: Mark = given[c.slot] ? at : withElement(at, c, value);
+    if (given[c.slot]) m.setMemValue(c.slot, c.index, value);
     if (wanted.every(([v, comes]) => trials.comes(changed, r.tick, r.cell, v) === comes)) {
       let others = 0;
       if (alike && usual) {
         trials.comes(changed, r.tick, r.cell, alike[0]);
         others = differences(goOn(), usual, [c, r.cell, ...cells]);
       }
-      out.push({ cell: c, byte, was, now, value, others, kept: readOnly[c.slot] });
+      out.push({ cell: c, byte, was, now, value, others, kept: given[c.slot] });
     }
     trials.past.back(at);
     m.setMemValue(c.slot, c.index, old);
   };
 
   trials.past.back(at);
-  const lasting = (c: Cell): boolean => readOnly[c.slot] || rewind.history([c]).every((v, _, all) => v[0] === all[0][0]);
+  const lasting = (c: Cell): boolean => given[c.slot] || rewind.history([c]).every((v, _, all) => v[0] === all[0][0]);
   const bytes = why.reads.filter((c) => !same(c, r.cell) && !cells.some((x) => same(x, c)) && lasting(c)).flatMap((cell) => {
     const w = widthOf(d, cell);
     const v = m.memValue(cell.slot, cell.index);

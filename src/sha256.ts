@@ -11,22 +11,45 @@ const K = new Uint32Array([
   0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
-// The message is read in place, 64 bytes at a time; only its last one or two blocks, which hold the padding, are
-// copied.
-export function sha256(data: Uint8Array): string {
-  const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
-  const w = new Uint32Array(64);
-  const whole = data.length - (data.length % 64);
-  for (let off = 0; off < whole; off += 64) block(h, w, data, off);
-  const tail = new Uint8Array(data.length % 64 < 56 ? 64 : 128);
-  tail.set(data.subarray(whole));
-  tail[data.length - whole] = 0x80;
-  const bitLen = data.length * 8;
-  const view = new DataView(tail.buffer);
-  view.setUint32(tail.length - 8, Math.floor(bitLen / 0x100000000));
-  view.setUint32(tail.length - 4, bitLen >>> 0);
-  for (let off = 0; off < tail.length; off += 64) block(h, w, tail, off);
-  return Array.from(h, (x) => x.toString(16).padStart(8, '0')).join('');
+export const sha256 = (data: Uint8Array): string => new Sha256().update(data).digest();
+
+// The hash of a message that comes in pieces. The message is read in place, 64 bytes at a time; only what is left of a
+// piece after its whole blocks is copied.
+export class Sha256 {
+  private readonly h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
+  private readonly w = new Uint32Array(64);
+  private readonly rest = new Uint8Array(64);
+  private length = 0;
+
+  update(data: Uint8Array): this {
+    const held = this.length % 64;
+    this.length += data.length;
+    let off = 0;
+    if (held > 0) {
+      off = Math.min(64 - held, data.length);
+      this.rest.set(data.subarray(0, off), held);
+      if (held + off < 64) return this;
+      block(this.h, this.w, this.rest, 0);
+    }
+    const end = data.length - ((data.length - off) % 64);
+    for (; off < end; off += 64) block(this.h, this.w, data, off);
+    this.rest.set(data.subarray(end));
+    return this;
+  }
+
+  // The hash of the whole message, which ends here.
+  digest(): string {
+    const held = this.length % 64;
+    const tail = new Uint8Array(held < 56 ? 64 : 128);
+    tail.set(this.rest.subarray(0, held));
+    tail[held] = 0x80;
+    const bitLen = this.length * 8;
+    const view = new DataView(tail.buffer);
+    view.setUint32(tail.length - 8, Math.floor(bitLen / 0x100000000));
+    view.setUint32(tail.length - 4, bitLen >>> 0);
+    for (let off = 0; off < tail.length; off += 64) block(this.h, this.w, tail, off);
+    return Array.from(this.h, (x) => x.toString(16).padStart(8, '0')).join('');
+  }
 }
 
 // One 64-byte block of `bytes` at `off` into the hash `h`, with `w` as the message schedule.

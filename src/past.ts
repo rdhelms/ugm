@@ -6,6 +6,7 @@
 import type { Design, Expr } from './ir.ts';
 import type { Executor, Tier } from './executor.ts';
 import { Session, type InputEvent } from './host.ts';
+import { Parts, type Content } from './content.ts';
 import { forChildren } from './analysis.ts';
 import { expressions } from './optimize.ts';
 import { writtenMemories, type Rewind } from './rewind.ts';
@@ -41,7 +42,7 @@ function readMemories(d: Design): Set<number> {
 }
 
 // The state of a machine at one time, but for the memories that nothing changes or that only the host reads.
-export type Mark = { tick: number; event: number; regs: bigint[]; inputs: bigint[]; mems: (Uint32Array | bigint[] | null)[] };
+export type Mark = { tick: number; event: number; contents: ReadonlyMap<string, Content>; regs: bigint[]; inputs: bigint[]; mems: (Uint32Array | bigint[] | null)[] };
 
 // How many registers and elements of memories hold something else in one mark than in another, but for `without`.
 export function differences(a: Mark, b: Mark, without: readonly Cell[]): number {
@@ -59,6 +60,7 @@ export function differences(a: Mark, b: Mark, without: readonly Cell[]): number 
 export class Past {
   readonly machine: Executor;
   tick: number;
+  readonly parts: Parts;
   private event = 0; // how many of the events it has made
   private readonly session: Session;
   private readonly events: InputEvent[];
@@ -72,6 +74,8 @@ export class Past {
     this.machine = this.session.machine;
     this.tick = tick;
     this.events = rewind.session.log.slice(logLength);
+    this.parts = new Parts(d);
+    this.parts.contents = rewind.session.contents(logLength);
     const written = writtenMemories(d);
     for (const e of this.events) if (e.kind === 'load') for (const x of [...d.host.media, ...d.host.save]) if (x.name === e.name) written.add(x.mem);
     const read = readMemories(d);
@@ -85,7 +89,7 @@ export class Past {
       this.makeEvents();
       const next = this.events[this.event]?.tick ?? Infinity;
       const n = Math.min(to, next) - this.tick;
-      this.machine.run(n, [], () => false);
+      this.parts.run(this.machine, n, [], () => false);
       this.tick += n;
     }
   }
@@ -94,8 +98,10 @@ export class Past {
   makeEvents(input: (signal: number, value: bigint) => void = () => {}): void {
     for (; this.event < this.events.length && this.events[this.event].tick <= this.tick; this.event++) {
       const e = this.events[this.event];
-      if (e.kind === 'load') this.session.load(e.name, e.bytes);
-      else {
+      if (e.kind === 'load') {
+        this.session.load(e.name, e.bytes);
+        this.parts.contents = new Map([...this.parts.contents, [e.name, e.bytes]]);
+      } else {
         this.machine.setInput(e.name, e.value);
         input(this.machine.signalSlot(e.name), e.value);
       }
@@ -108,6 +114,7 @@ export class Past {
     return {
       tick: this.tick,
       event: this.event,
+      contents: this.parts.contents,
       regs: d.regs.map((_, i) => m.regValue(i)),
       inputs: d.host.inputs.map((s) => m.signalValue(s)),
       mems: d.mems.map((x, i) => {
@@ -124,6 +131,7 @@ export class Past {
     const m = this.machine;
     this.tick = to.tick;
     this.event = to.event;
+    this.parts.contents = to.contents;
     to.regs.forEach((v, i) => m.setRegValue(i, v));
     to.inputs.forEach((v, i) => m.setSignalValue(m.design.host.inputs[i], v));
     to.mems.forEach((cells, i) => {

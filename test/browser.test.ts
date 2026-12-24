@@ -17,7 +17,7 @@ import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
 import { paintProgram } from './uxn-programs.ts';
 import { nrom, picture } from './nes-programs.ts';
 import { numberedDisk, timesFound } from './atari-disks.ts';
-import { descriptionOf, eventsOf, fingerprint, parseMod, replay, Session, sha256, snapshot, type Recording } from '../src/index.ts';
+import { descriptionOf, eventsOf, fingerprint, parseMod, replay, Session, sha256, sha256Of, snapshot, type Recording } from '../src/index.ts';
 import { arrived, departed, newId, received, refusal, type Peer } from '../rooms/relay.ts';
 import { ROOMS } from '../web/together.ts';
 import { replayRecording } from '../web/replay.ts';
@@ -3260,7 +3260,7 @@ describe('a DOS game with the mouse, set up in the page', () => {
       const log = recording.events;
       assert.equal(recording.start.tick, 0);
       if (made === 0) {
-        const loads = s.log.filter((e) => e.kind === 'load').map((e) => ({ tick: e.tick, kind: e.kind, name: e.name, sha256: sha256(e.bytes) }));
+        const loads = s.log.filter((e) => e.kind === 'load').map((e) => ({ tick: e.tick, kind: e.kind, name: e.name, sha256: sha256Of(e.bytes) }));
         assert.deepEqual(log.filter((e) => e.kind === 'load'), loads, 'the page loaded the files that Node loaded');
       }
       for (const e of log.slice(made)) {

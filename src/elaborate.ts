@@ -6,6 +6,7 @@ import * as S from './syntax.ts';
 import type * as I from './ir.ts';
 import { DescriptionError, parse, type Pos } from './syntax.ts';
 import { constantFunction, evaluateConstant } from './interpret.ts';
+import { writtenIn } from './analysis.ts';
 
 export type Source = { file: string; text: string };
 
@@ -913,7 +914,18 @@ class Elaborator {
           const removable = outArg === null ? 0 : int(outArg);
           if (removable !== 0 && removable !== 1) throw err('"removable" is 1 (a person changes the medium while the machine runs) or 0', outArg!.pos);
           if (removable === 1 && (flag !== 1 || length === null)) throw err('a removable medium is optional and has a "length", which is 0 while there is none', outArg!.pos);
-          this.host[m.kind].push({ name: m.name, mem, optional: flag === 1, length, removable: removable === 1 });
+          const at = m.kind === 'media' ? optional('at') : null;
+          const fetch = m.kind === 'media' ? optional('fetch') : null;
+          if ((at === null) !== (fetch === null)) throw err('a medium that the machine reads in parts has both "at" and "fetch"', m.pos);
+          let part: I.Part | null = null;
+          if (at && fetch) {
+            part = { at: this.hostSignal(single(at), root, null), fetch: this.hostSignal(single(fetch), root, 1) };
+            if (this.signals[part.at].width > 32) throw err('"at" is at most 32 bits wide', at.pos);
+            if (length === null) throw err('a medium that the machine reads in parts has a "length", of the whole of it', m.pos);
+            if (this.host.media.some((x) => x.mem === mem)) throw err('a medium that the machine reads in parts has a memory of its own', m.pos);
+            if (writtenIn({ ticks: this.ticks, procs: this.procs, fns: this.fns }).has(mem)) throw err('no tick body writes the memory of a medium that the machine reads in parts: the host fills it', m.pos);
+          }
+          this.host[m.kind].push({ name: m.name, mem, optional: flag === 1, length, removable: removable === 1, part });
           break;
         }
         case 'keyboard': {
