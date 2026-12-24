@@ -1,0 +1,512 @@
+// Nintendo's Pokémon mini (2001): an S1C88 (machines/s1c88) at 4 000 000 Hz on one chip with 4 KiB of RAM, three timers,
+// a clock and the picture's renderer; a display of 96 by 64 dots with its own memory (lcd.ugm); a serial EEPROM of
+// 8 KiB for all games' saves (machines/nes/serial-eeprom.ugm); and the cartridge, which is ROM alone.
+//
+// One tick is one bus cycle of the processor, 4 clocks.
+//
+// Addresses:
+// - 000000-000FFF the console's own programs: the vectors, and what games call by INT.
+// - 001000-001FFF RAM: the picture at 1000 (96 columns of 8 pages, bit 0 topmost), 24 objects at 1300 (x, y, tile,
+//   flags), the map from 1360 on.
+// - 002000-0020FF registers.
+// - 002100 on: the cartridge, which appears again at each 200000, and again within that if it is smaller. A cartridge's
+//   file holds its first 2100h bytes, too, which only the copies show.
+//
+// The renderer. A picture takes 65 steps of 214 ticks (`step`, register 8A, from 1 on). After each 2, 3, 4, 6, 8, 9 or
+// 12 of them (register 81) one is drawn: from step 18h on the map and the objects, where register 80 asks for one of
+// them, and from step 39h on the copy of RAM's picture into the display, 3 ticks for each byte. The processor waits
+// for both. Interrupt 4 comes at step 39h, and 3 after the copy.
+//
+// Sources: MAME's pokemini.cpp (BSD-3-Clause; see about.json derivedFrom), and the description of the console that its
+// programmers wrote (https://github.com/pokemon-mini/pm-dev-docs/wiki) for the registers, the sizes of the map, how
+// far it moves, the renderer's steps, the timers and the sound. What they leave open: how many ticks each byte that the
+// renderer reads takes, here such that it draws within the measured steps; that the clocks divided for the timers run
+// free; and what the unknown registers do, which here keep what is written.
+//
+// Not described: the infrared port, which sees no light, the motor that shakes the console, the battery running low, the
+// cartridge's interrupts, and the second counter's going on while the machine does not run.
+
+component pokemon_mini {
+  in keys: u9;    // 1 held: A, B, C, up, down, left, right, power, and the console being shaken
+
+  inst board: pokemini_board;
+
+  host clock main(ticks = 1000000);
+  host video screen(memory = board.lcd.picture, width = 96, height = 64, frame = board.lcd.shown);
+  host audio speaker(samples = 50000, strobe = board.strobe, channels = [board.sound]);
+  host media programs(memory = board.programs);
+  host media cartridge(memory = board.rom, length = board.rom_length);
+  host save eeprom(memory = board.eeprom.bytes);
+  host pad player(input = keys, up = 3, down = 4, left = 5, right = 6, buttons = [0, 1, 2, 7, 8],
+    labels = ["A", "B", "C", "Power", "Shake"]);
+
+  comb { board.keys = keys; }
+}
+
+component pokemini_board {
+  in keys: u9;
+  out strobe: u1;
+  out sound: u16;
+
+  inst cpu: s1c88;
+  inst lcd: pokemini_lcd;
+  inst timer1: pokemini_timer;
+  inst timer2: pokemini_timer;
+  inst timer3: pokemini_timer;
+  inst eeprom: serial_eeprom;
+
+  mem programs: u8[4096];
+  mem ram: u8[4096];
+  mem rom: u8[2097152];
+  reg rom_length: u32;
+  mem kept: u8[256];       // the registers that only keep what is written
+
+  reg rom_last: u21 = 0x1FFFFF;
+  reg started: u1;
+  reg last: u8;            // the last byte on the bus
+  reg held: u9;
+
+  // Interrupts, by their numbers.
+  reg wanted: u32;
+  reg enabled: u32;
+  reg priorities: u18;     // 2 bits a group: 3 and 4, 5 and 6, 7 and 8, 9 and 10, 11 to 14, 19 and 20, 21 to 28, 29 to 31, 15 and 16
+
+  // Clocks.
+  reg ticks: u10;
+  reg phase: u14;          // of 15625, which 512 a tick make 32 768 a second
+  reg beat: u1;
+  reg beats: u7;
+  reg second_part: u8;     // of 256
+  reg second_on: u1;
+  reg seconds: u24;
+  reg quick_on: u1;        // the timer of 256 Hz
+  reg quick: u8;
+
+  // The renderer.
+  const STEP_TICKS: u8 = 214;
+  const STEPS: u7 = 65;
+  const DRAW_AT: u7 = 0x18;
+  const COPY_AT: u7 = 0x39;
+  reg within: u8;
+  reg step: u7 = 1;
+  reg mode: u6;
+  reg rate: u4;
+  reg turn: u4;
+  reg map_tiles: u21;
+  reg object_tiles: u21;
+  reg scroll_y: u7;
+  reg scroll_x: u7;
+  reg from_y: u7;          // the scroll that is used: one that the map has room for
+  reg from_x: u7;
+  reg drawing: u1;
+  reg drawn: u13;
+  reg copying: u1;
+  reg copied: u10;
+  reg copy_part: u2;
+
+  // Sound: what the last 20 ticks add up to.
+  reg volume: u3;
+  reg mute: u2;
+  reg heard: u7;
+  reg heard_ticks: u5;
+  reg sample: u16;
+  reg ready: u1;
+
+  reg io_out: u8;
+  reg io: u8;
+
+  wire at: u24;
+  wire is_register: u1;
+  wire works: u1;
+  wire place: u8;
+  wire copy_now: u1;
+
+  fn memory(a: u24) -> u8 {
+    if a < 0x1000 { return programs[a[11:0]]; }
+    if a < 0x2000 { return ram[a[11:0]]; }
+    return rom[a[20:0] & rom_last];
+  }
+
+  fn reversed(v: u8) -> u8 { return cat(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]); }
+
+  // The registers 23 to 26 and 27 to 2A show interrupt 3 in bit 7 of the first, and so on.
+  fn flags(all: u32, which: u2) -> u8 {
+    match which {
+      3 => { return reversed(all[10:3]); }
+      0 => { return cat(2'd0, all[11], all[12], all[13], all[14], all[19], all[20]); }
+      1 => { return reversed(all[28:21]); }
+      _ => { return cat(all[15], all[16], all[17], all[18], 1'd0, all[29], all[30], all[31]); }
+    }
+  }
+  fn numbers(v: u8, which: u2) -> u32 {
+    match which {
+      3 => { return zext(reversed(v), 32) << 3; }
+      0 => { return cat(11'd0, v[0], v[1], 4'd0, v[2], v[3], v[4], v[5], 11'd0); }
+      1 => { return zext(reversed(v), 32) << 21; }
+      _ => { return cat(v[0], v[1], v[2], 10'd0, v[4], v[5], v[6], v[7], 15'd0); }
+    }
+  }
+  const ALL_3: u32 = 0x000007F8;
+  const ALL_0: u32 = 0x00187800;
+  const ALL_1: u32 = 0x1FE00000;
+  const ALL_2: u32 = 0xE0078000;
+  fn all_of(which: u2) -> u32 { return which == 3 ? ALL_3 : which == 0 ? ALL_0 : which == 1 ? ALL_1 : ALL_2; }
+
+  // The level and the number of the interrupt that comes first: of the highest level, the lowest number.
+  fn best(now: u7, which: u32, level: u2) -> u7 {
+    if which == 0 || level <= now[6:5] { return now; }
+    var number: u5 = 0;
+    for k: u6 in 0..32 {
+      let n: u6 = 31 - k;
+      if ((which >> n) & 1) == 1 { number = n[4:0]; }
+    }
+    return cat(level, number);
+  }
+  fn request() -> u7 {
+    let all: u32 = wanted & enabled;
+    if all == 0 { return 0; }
+    var r: u7 = 0;
+    r = best(r, all & 0x00000018, priorities[17:16]);
+    r = best(r, all & 0x00000060, priorities[15:14]);
+    r = best(r, all & 0x00000180, priorities[13:12]);
+    r = best(r, all & 0x00000600, priorities[11:10]);
+    r = best(r, all & 0x00007800, priorities[9:8]);
+    r = best(r, all & 0x00018000, priorities[1:0]);
+    r = best(r, all & 0x00180000, priorities[7:6]);
+    r = best(r, all & 0x1FE00000, priorities[5:4]);
+    r = best(r, all & 0xE0000000, priorities[3:2]);
+    return r;
+  }
+
+  fn register_at(a: u8) -> u8 {
+    match a[7:3] {
+      0b00110 => { return timer1.dout; }
+      0b00111 => { return timer2.dout; }
+      0b01001 => { return timer3.dout; }
+      _ => {}
+    }
+    match a {
+      0x08 => { return zext(second_on, 8); }
+      0x09 => { return seconds[7:0]; }
+      0x0A => { return seconds[15:8]; }
+      0x0B => { return seconds[23:16]; }
+      0x10 => { return kept[a] & 0x1F; }
+      0x20 => { return priorities[17:10]; }
+      0x21 => { return priorities[9:2]; }
+      0x22 => { return zext(priorities[1:0], 8); }
+      0x23 | 0x24 | 0x25 | 0x26 => { return flags(enabled, a[1:0]); }
+      0x27 | 0x28 | 0x29 | 0x2A => { return flags(wanted, a[1:0]); }
+      0x40 => { return zext(quick_on, 8); }
+      0x41 => { return quick; }
+      0x52 => { return ~keys[7:0]; }
+      0x53 => { return 0; }
+      0x60 => { return io_out; }
+      0x61 => { return (io & io_out) | (cat(4'd4, 1'd1, eeprom.data, 2'd0) & ~io_out); }
+      0x70 => { return zext(mute, 8); }
+      0x71 => { return zext(volume, 8); }
+      0x80 => { return zext(mode, 8); }
+      0x81 => { return cat(turn, rate); }
+      0x82 => { return map_tiles[7:0]; }
+      0x83 => { return map_tiles[15:8]; }
+      0x84 => { return zext(map_tiles[20:16], 8); }
+      0x85 => { return zext(scroll_y, 8); }
+      0x86 => { return zext(scroll_x, 8); }
+      0x87 => { return object_tiles[7:0]; }
+      0x88 => { return object_tiles[15:8]; }
+      0x89 => { return zext(object_tiles[20:16], 8); }
+      0x8A => { return zext(step, 8); }
+      0x8B | 0x8C | 0x8D | 0x8E | 0x8F | 0xF0 | 0xF1 | 0xF2 | 0xF3 | 0xF4 | 0xF5 | 0xF6 | 0xF7 => { return 0; }
+      0xFE | 0xFF => { return lcd.dout; }
+      0x00 | 0x01 | 0x02 | 0x18 | 0x19 | 0x1A | 0x1B | 0x1C | 0x1D | 0x44 | 0x45 | 0x46 | 0x47 | 0x50 | 0x51 | 0x54 | 0x55 | 0x62 => { return kept[a]; }
+      _ => { return last; }
+    }
+  }
+
+  // The most that a map can move, across and down.
+  fn room_x() -> u7 { return mode[5:4] == 0 ? 0 : mode[5:4] == 1 ? 32 : 96; }
+  fn room_y() -> u7 { return mode[5:4] == 0 ? 64 : mode[5:4] == 1 ? 32 : mode[5:4] == 2 ? 0 : 64; }
+
+  proc write_register(a: u8, v: u8) {
+    match a {
+      0x08 => {
+        second_on = v[0];
+        if v[1] == 1 { seconds = 0; }
+      }
+      0x20 => { priorities = cat(v, priorities[9:0]); }
+      0x21 => { priorities = cat(priorities[17:10], v, priorities[1:0]); }
+      0x22 => { priorities = cat(priorities[17:2], v[1:0]); }
+      0x23 | 0x24 | 0x25 | 0x26 => { enabled = (enabled & ~all_of(a[1:0])) | numbers(v, a[1:0]); }
+      0x27 | 0x28 | 0x29 | 0x2A => { wanted = wanted & ~numbers(v, a[1:0]); }
+      0x40 => {
+        quick_on = v[0];
+        if v[1] == 1 { quick = 0; }
+      }
+      0x60 => { io_out = v; }
+      0x61 => { io = v; }
+      0x70 => { mute = v[1:0]; }
+      0x71 => { volume = v[2:0]; }
+      0x80 => { mode = v[5:0]; }
+      0x81 => { rate = v[3:0]; }
+      0x82 => { map_tiles = cat(map_tiles[20:8], v[7:3], 3'd0); }
+      0x83 => { map_tiles = cat(map_tiles[20:16], v, map_tiles[7:0]); }
+      0x84 => { map_tiles = cat(v[4:0], map_tiles[15:0]); }
+      0x85 => {
+        scroll_y = v[6:0];
+        if v[6:0] <= room_y() { from_y = v[6:0]; }
+      }
+      0x86 => {
+        scroll_x = v[6:0];
+        if v[6:0] <= room_x() { from_x = v[6:0]; }
+      }
+      0x87 => { object_tiles = cat(object_tiles[20:8], v[7:6], 6'd0); }
+      0x88 => { object_tiles = cat(object_tiles[20:16], v, object_tiles[7:0]); }
+      0x89 => { object_tiles = cat(v[4:0], object_tiles[15:0]); }
+      _ => { kept[a] = v; }
+    }
+  }
+
+  fn last_turn() -> u4 {
+    match rate[3:1] {
+      0 => { return 2; }
+      1 => { return 5; }
+      2 => { return 8; }
+      3 => { return 11; }
+      4 => { return 1; }
+      5 => { return 3; }
+      6 => { return 5; }
+      _ => { return 7; }
+    }
+  }
+
+  // A byte of the map's tiles, at x and y of the map.
+  fn map_byte(x: u8, y: u8) -> u8 {
+    let across: u12 = mode[5:4] == 0 ? 12 : mode[5:4] == 1 ? 16 : 24;
+    let tile: u8 = ram[0x360 + zext(y[7:3], 12) * across + zext(x[7:3], 12)];
+    return memory(zext(map_tiles, 24) + zext(cat(tile, x[2:0]), 24));
+  }
+  // 8 dots of the map in the picture's column x and page p.
+  proc draw_map(x: u7, p: u3) {
+    let mx: u8 = zext(x, 8) + zext(from_x, 8);
+    let my: u8 = zext(cat(p, 3'd0), 8) + zext(from_y, 8);
+    let lower: u8 = my[2:0] == 0 ? 0 : map_byte(mx, my + 8);
+    let v: u8 = (cat(lower, map_byte(mx, my)) >> my[2:0])[7:0];
+    ram[zext(p, 12) * 96 + zext(x, 12)] = mode[0] == 1 ? ~v : v;
+  }
+
+  // Column i of object n, in the first, second or third page that it touches. An object is 16 by 16 dots: 64 bytes, for
+  // each half of 8 columns 2 pages of mask, whose 1 leaves the picture, and 2 of dots.
+  proc draw_object(n: u5, i: u4, part: u2) {
+    let entry: u12 = 0x300 + zext(cat(n, 2'd0), 12);
+    let flags_of: u8 = ram[entry + 3];
+    let x: u8 = zext(ram[entry][6:0], 8) + zext(i, 8);
+    let y: u7 = ram[entry + 1][6:0];
+    let p: u5 = zext(y[6:3], 5) + zext(part, 5);
+    if flags_of[3] == 1 && x >= 16 && x < 112 && p >= 2 && p < 10 {
+      let c: u4 = flags_of[0] == 1 ? 15 - i : i;
+      let from: u24 = zext(object_tiles, 24) + zext(cat(ram[entry + 2], c[3], 2'd0, c[2:0]), 24);
+      let mask: u16 = cat(memory(from + 8), memory(from));
+      let tile: u16 = cat(memory(from + 24), memory(from + 16));
+      let shape: u16 = flags_of[1] == 1 ? cat(reversed(mask[7:0]), reversed(mask[15:8])) : mask;
+      let colour: u16 = flags_of[1] == 1 ? cat(reversed(tile[7:0]), reversed(tile[15:8])) : tile;
+      let covers: u24 = zext(~shape, 24) << y[2:0];
+      let dots: u24 = zext(flags_of[2] == 1 ? ~colour : colour, 24) << y[2:0];
+      let down: u5 = zext(part, 5) << 3;
+      let covered: u8 = (covers >> down)[7:0];
+      let to: u12 = zext(p - 2, 12) * 96 + zext(x - 16, 12);
+      ram[to] = (ram[to] & ~covered) | ((dots >> down)[7:0] & covered);
+    }
+  }
+
+  // One tick of drawing: 768 bytes of the map in 4 ticks each, and then 24 objects, the last first, with 16 columns in
+  // 8 ticks each.
+  proc draw() {
+    if drawn < 3072 {
+      if mode[1] == 1 && drawn[1:0] == 0 {
+        let byte: u10 = drawn[11:2];
+        let p: u10 = byte / 96;
+        let x: u10 = byte % 96;
+        draw_map(x[6:0], p[2:0]);
+      }
+    } else if drawn < 6144 {
+      let k: u13 = drawn - 3072;
+      if mode[2] == 1 && k[2:0] < 3 { draw_object(23 - k[11:7], k[6:3], k[1:0]); }
+    }
+    drawn = drawn + 1;
+  }
+
+  proc want(number: u5) { wanted = wanted | (32'd1 << number); }
+
+  proc render() {
+    if within != STEP_TICKS - 1 {
+      within = within + 1;
+    } else {
+      within = 0;
+      step = step == STEPS ? 1 : step + 1;
+      if step == 1 { turn = turn >= last_turn() ? 0 : turn + 1; }
+      if turn == last_turn() {
+        if step == DRAW_AT && (mode[1] | mode[2]) == 1 {
+          drawing = 1;
+          drawn = 0;
+        }
+        if step == COPY_AT {
+          drawing = 0;
+          want(4);
+          if mode[3] == 1 {
+            copying = 1;
+            copied = 0;
+            copy_part = 0;
+          }
+        }
+      }
+    }
+    if drawing == 1 { draw(); }
+    if copying == 1 {
+      if copy_part != 2 {
+        copy_part = copy_part + 1;
+      } else {
+        copy_part = 0;
+        copied = copied + 1;
+        if copied == 768 {
+          copying = 0;
+          want(3);
+        }
+      }
+    }
+  }
+
+  proc clocks() {
+    ticks = ticks + 1;
+    beat = 0;
+    phase = phase + 512;
+    if phase >= 15625 {
+      phase = phase - 15625;
+      beat = 1;
+      beats = beats + 1;
+      if beats == 0 {
+        if quick_on == 1 {
+          quick = quick + 1;
+          if quick[2:0] == 0 { want(11); }
+          if quick[4:0] == 0 { want(12); }
+          if quick[6:0] == 0 { want(13); }
+          if quick == 0 { want(14); }
+        }
+        if second_on == 1 {
+          second_part = second_part + 1;
+          if second_part == 0 { seconds = seconds + 1; }
+        }
+      }
+    }
+  }
+
+  proc hear() {
+    let loudness: u4 = mute != 0 || volume[1:0] == 0 ? 0 : volume[1:0] == 3 ? zext(timer3.loud, 4) << 1 : zext(timer3.loud, 4);
+    heard = heard + zext(loudness, 7);
+    ready = 0;
+    heard_ticks = heard_ticks + 1;
+    if heard_ticks == 20 {
+      heard_ticks = 0;
+      sample = zext(heard, 16) * 200;
+      heard = 0;
+      ready = 1;
+    }
+  }
+
+  comb {
+    strobe = ready;
+    sound = sample;
+    works = drawing == 0 && copying == 0;
+    at = cpu.addr;
+    place = at[7:0];
+    is_register = at[23:8] == 0x0020;
+    cpu.clock_enable = works & started;
+    cpu.reset = 0;
+    cpu.nmi = 0;
+    cpu.f = 0;
+    cpu.din = is_register == 1 ? register_at(place) : memory(at);
+    let first: u7 = request();
+    cpu.level = first[6:5];
+    cpu.vector = zext(first[4:0], 8) << 1;
+
+    let write: u1 = cpu.wr & works & started & is_register;
+    timer1.write = write == 1 && place[7:3] == 0b00110;
+    timer2.write = write == 1 && place[7:3] == 0b00111;
+    timer3.write = write == 1 && place[7:3] == 0b01001;
+    timer1.place = place[2:0];
+    timer2.place = place[2:0];
+    timer3.place = place[2:0];
+    timer1.din = cpu.dout;
+    timer2.din = cpu.dout;
+    timer3.din = cpu.dout;
+    timer1.scale = kept[0x18];
+    timer2.scale = kept[0x1A];
+    timer3.scale = kept[0x1C];
+    timer1.second = kept[0x19][1:0];
+    timer2.second = kept[0x1B][1:0];
+    timer3.second = kept[0x1D][1:0];
+    let on: u8 = kept[0x19];
+    timer1.main_on = on[5];
+    timer2.main_on = on[5];
+    timer3.main_on = on[5];
+    timer1.second_on = on[4];
+    timer2.second_on = on[4];
+    timer3.second_on = on[4];
+    timer1.ticks = ticks;
+    timer2.ticks = ticks;
+    timer3.ticks = ticks;
+    timer1.beat = beat;
+    timer2.beat = beat;
+    timer3.beat = beat;
+    timer1.beats = beats;
+    timer2.beats = beats;
+    timer3.beats = beats;
+
+    copy_now = copying == 1 && copy_part == 2;
+    let of_lcd: u1 = is_register == 1 && place[7:1] == 0x7F && works == 1 && started == 1;
+    lcd.write = of_lcd & cpu.wr;
+    lcd.read = of_lcd & cpu.rd & place[0];
+    lcd.data = place[0];
+    lcd.din = cpu.dout;
+    lcd.copy = copy_now;
+    lcd.copy_page = zext((copied / 96)[2:0], 4);
+    lcd.copy_column = zext((copied % 96)[6:0], 8);
+    lcd.copied = ram[zext(copied, 12)];
+    lcd.begin = step == 4 && within == 0;
+
+    eeprom.kind = 4;
+    eeprom.scl = io_out[3] == 1 ? io[3] : 1;
+    eeprom.sda = io_out[2] == 1 ? io[2] : 1;
+  }
+
+  tick {
+    if started == 0 {
+      // The cartridge's size, made up to a power of 2.
+      started = 1;
+      rom_last = 0x1FFFFF;
+      for k: u5 in 0..21 {
+        let last_of: u21 = 0x1FFFFF >> k;
+        if zext(last_of, 32) + 1 >= rom_length { rom_last = last_of; }
+      }
+    } else {
+      clocks();
+      if works == 1 {
+        if cpu.wr == 1 {
+          last = cpu.dout;
+          if is_register == 1 { write_register(place, cpu.dout); } else if at[23:12] == 1 { ram[at[11:0]] = cpu.dout; }
+        } else if cpu.rd == 1 {
+          last = cpu.din;
+        }
+      }
+      if timer1.high_ends == 1 { want(7); }
+      if timer1.low_ends == 1 { want(8); }
+      if timer2.high_ends == 1 { want(5); }
+      if timer2.low_ends == 1 { want(6); }
+      if timer3.high_ends == 1 { want(9); }
+      if timer3.reaches == 1 { want(10); }
+      let pressed: u9 = keys & ~held;
+      held = keys;
+      if pressed != 0 { wanted = wanted | (zext(reversed(pressed[7:0]), 32) << 21) | (zext(pressed[8], 32) << 16); }
+      render();
+      hear();
+    }
+  }
+}

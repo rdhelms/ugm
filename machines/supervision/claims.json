@@ -1,0 +1,52 @@
+{
+  "machine": "supervision",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "supervision",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/supervision-test-card.ts, the made medium of the setup \"UGM's test card\"), a cartridge run from power-on, shows and sounds what its tables give, in 13 parts: every dot of the picture (the title; the four shades; the card's own report that the timer, both interrupts, the time that 32 bytes of samples take and the banks of the ROM are as Kevin Horton's notes say; the lamps; and a pattern to the last line), which the copier of pictures brings and which is moved by 5 and 3 dots; and each of the eight buttons, held alone, lights its own lamp and no other, and A, B, Select and Start each sound the right square wave, the left one, the short noise and the samples, on the sides, with the repetition and over the range that their registers give. Not judged: the shades' colours, a width or a height other than 160, the first shade shown after a write to 2026, and the state at power-on, none of which has been compared with a console.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Supervision",
+        "url": "checks/supervision-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Kevin Horton's Supervision Reverse Engineering Notes, version 4.00 of 2011",
+          "url": "http://blog.kevtris.org/blogfiles/Supervision_Tech.txt"
+        }
+      },
+      "check": "supervision-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "supervision",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), supervision runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that supervision uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs supervision).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "supervision-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "machine": "v810",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "v810",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 65 units of checks/v810-mame.ts (64 instructions, and a MOV before which each of the 16 levels may ask for an interrupt), the 256 cases of the unit, each one instruction with registers, status and memory from a pseudo-random sequence, make the store, and leave the registers, the program counter, the status, the registers that save them, and the memory, that they do in MAME's V810, compared by the SHA-256 of all of a unit's results. Not compared: the clocks, and the flags and instructions that the check names, which MAME does not give or gives in another way than the Sacred Tech Scroll.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's V810 (src/devices/cpu/v810), driven by test/v810-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/v810/v810.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's V810 (src/devices/cpu/v810) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/v810/v810.cpp"
+        }
+      },
+      "check": "v810-mame",
+      "expect": {
+        "unit": "instruction",
+        "total": 65,
+        "passing": 65
+      }
+    },
+    {
+      "id": "matches-the-scroll",
+      "subject": "v810",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 24 units of checks/v810-results.ts (the operations on floating-point numbers, multiplication, division, MPYHW, REV, the four searches in bit strings, CAXI, LDSR, STSR, TRAP, and what is no instruction), the 512 cases of the unit, each one instruction with registers, status and memory from a pseudo-random sequence, give the stores, the registers, the program counter, the status and the registers that save them that the check's own account of the Sacred Tech Scroll gives, with every exception that they raise, also during another exception. The numbers are JavaScript's: whole ones of any size, and floating-point ones of IEEE 754's double precision rounded to single. Not compared: the clocks, and the flag of lost precision after an overflow. Not checked: HALT and the address trap.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's cases for the V810",
+        "url": "checks/v810-results.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Guy Perfect's Virtual Boy - Sacred Tech Scroll (May 21, 2026), its chapter on the processor",
+          "url": "https://files.virtual-boy.com/download/978651/stsvb.html"
+        }
+      },
+      "check": "v810-results",
+      "expect": {
+        "unit": "unit",
+        "total": 24,
+        "passing": 24
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "v810",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), v810 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that v810 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs v810).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "v810-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

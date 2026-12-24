@@ -1,0 +1,78 @@
+{
+  "machine": "adventure-vision",
+  "made": {
+    "firmware": {
+      "name": "The test card's program for the 8048's ROM",
+      "about": "UGM's own program that shows the picture, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/adventure-vision-test-card.ts",
+      "export": "adventureVisionFirmware"
+    },
+    "sounds": {
+      "name": "The test card's program for the COP411's ROM",
+      "about": "UGM's own program that sounds the tones, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/adventure-vision-test-card.ts",
+      "export": "adventureVisionSounds"
+    },
+    "cartridge": {
+      "name": "UGM's test card for the Adventure Vision",
+      "about": "UGM's own cartridge, which tries the console and shows its buttons, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/adventure-vision-test-card.ts",
+      "export": "adventureVisionCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Adventure Vision with a cartridge whose ROM file you give (4096 bytes). The programs inside its two chips are Entex's: you give those files too, once for all your cartridges. UGM knows a cartridge's file by its size and by a call of the routine that shows the picture; where it finds neither, open the file from this page.",
+      "roots": [
+        "adventure_vision"
+      ],
+      "storages": {
+        "firmware": {
+          "given": "the ROM of the console's 8048 (a file of 1024 bytes)",
+          "same_for_every_game": true
+        },
+        "sounds": {
+          "given": "the ROM of the console's COP411 (a file of 512 bytes)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (4096 bytes)",
+          "known_by": [
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "bytes": [
+                4096
+              ],
+              "holds": {
+                "hex": "1403",
+                "at_least": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own three programs, which need no other file: a lamp for each button and direction, which fills while you hold it, with a tone, a quieter one for the directions.",
+      "roots": [
+        "adventure_vision"
+      ],
+      "storages": {
+        "firmware": {
+          "made": "firmware"
+        },
+        "sounds": {
+          "made": "sounds"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

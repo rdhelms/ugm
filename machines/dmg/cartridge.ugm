@@ -29,7 +29,11 @@
 // cartridge is taken as wired as MBC1M when its ROM is 1 MiB and the second game's header (at 0x40000) holds the
 // same 48-byte logo (0x104-0x133) as the first's.
 
-component dmg_cartridge {
+//
+// DUCK = 1 gives the Mega Duck's cartridges, by MAME's rom.cpp of bus/gameboy (BSD-3-Clause, revision mame0270): ROM
+// alone, with no header and no RAM. A write to 0x0001 chooses the 16 KiB at 4000-7FFF, and a write to 0xB000 the 32 KiB
+// at 0000-7FFF; a cartridge has one or the other, or neither, and nothing in its file says which.
+component dmg_cartridge(DUCK: u1 = 0) {
   in addr: u16;
   in wdata: u8;
   in write: u1; // a processor write to addr takes effect in this tick (addresses 0000-7FFF and A000-BFFF)
@@ -46,10 +50,12 @@ component dmg_cartridge {
   const MBC2: u3 = 2;
   const MBC3: u3 = 3;
   const MBC5: u3 = 4;
+  const WELBACK: u3 = 5; // the Mega Duck's
 
   reg ram_enable: u1;
   reg bank1: u9 = 1; // the ROM bank register(s): MBC1 BANK1 (5 bits), MBC2 ROMB (4 bits), MBC3 (7 bits), MBC5 (9 bits); 1 after reset
   reg bank2: u4; // MBC1 BANK2 (2 bits), the MBC3 RAM bank or clock register, the MBC5 RAM bank
+  reg low_bank: u8; // the Mega Duck's 32 KiB bank, whose first half 0000-3FFF shows
   reg mbc1_mode: u1;
   mem clock: u8[5]; // MBC3: seconds, minutes, hours, day low, day high
   mem latched: u8[5]; // MBC3: the clock registers as last latched
@@ -63,6 +69,7 @@ component dmg_cartridge {
   }
 
   fn board() -> u3 {
+    if DUCK == 1 { return WELBACK; }
     let t: u8 = rom[0x147];
     if t >= 0x01 && t <= 0x03 { return MBC1; }
     if t == 0x05 || t == 0x06 { return MBC2; }
@@ -85,6 +92,9 @@ component dmg_cartridge {
   fn ram_size() -> u18 {
     if board() == MBC2 {
       return 512;
+    }
+    if board() == WELBACK {
+      return 0;
     }
     match rom[0x149] {
       1 => { return 2048; }
@@ -137,6 +147,7 @@ component dmg_cartridge {
         return bank1[6:0] == 0 ? 1 : zext(bank1[6:0], 9);
       }
       MBC5 => { return low == 1 ? 0 : bank1; }
+      WELBACK => { return low == 1 ? cat(low_bank, 1'b0) : bank1; }
       _ => { return low == 1 ? 0 : 1; }
     }
   }
@@ -187,7 +198,14 @@ component dmg_cartridge {
       }
     }
     if write == 1 {
-      if addr[15] == 0 {
+      if board() == WELBACK {
+        if addr == 0x0001 {
+          bank1 = zext(wdata, 9);
+        } else if addr == 0xB000 {
+          low_bank = wdata;
+          bank1 = cat(wdata, 1'b1);
+        }
+      } else if addr[15] == 0 {
         write_register();
       } else if board() == MBC3 && ram_enable == 1 && bank2[3] == 1 {
         if bank2[2:0] <= 4 {

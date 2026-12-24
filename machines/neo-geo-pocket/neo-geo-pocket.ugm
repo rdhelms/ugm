@@ -1,0 +1,248 @@
+// SNK's Neo Geo Pocket (1998) and Neo Geo Pocket Color (1999): a TLCS-900/H (machines/tlcs900h) on one chip with its
+// timers and ports (chip.ugm) and a clock (clock.ugm); the display controller (video.ugm); a Z80 (machines/z80) for the
+// sound (sound.ugm); the console's 64 KiB of programs; and the cartridge, which is flash memory (flash.ugm).
+//
+// Derived from ares's Neo Geo Pocket (ISC; see about.json derivedFrom), and compared with it.
+//
+// One tick is two clocks of 6 144 000 Hz: a state of the main processor and a clock of the Z80. In a tick, in this
+// order: the accesses of both processors that end now take effect; the main processor goes on, then the display, the
+// timers, the sound and the Z80 have their two clocks.
+//
+// The main processor's addresses:
+// - 000000-0000FF the chip's own registers and the console's ports.
+// - 004000-006FFF RAM, which a battery keeps; 007000-007FFF the sound's RAM, which is the Z80's 0000-0FFF.
+// - 008000-00BFFF the display controller.
+// - FF0000-FFFFFF the console's programs.
+// - The cartridge's one or two chips are where a program puts chip selects 0 and 1: games expect 200000 and 800000.
+//
+// The battery that keeps the RAM and the clock is always there. The console starts at its program's reset vector or, if
+// the RAM shows that it has run before, at the one for switching off, as that program cleans up. Then it halts, until
+// the person presses the power switch; at first, this description presses it for half a second.
+//
+// Not described: the cable between two consoles, the infrared port, and the console's light.
+
+component neo_geo_pocket(COLOR: u1 = 0) {
+  in keys: u8;             // 1 held: up, down, left, right, A, B, option, power
+  in now: u40;
+
+  inst board: neo_geo_pocket_board(COLOR = COLOR);
+
+  host clock main(ticks = 3072000);
+  host video screen(memory = board.video.picture, width = 160, height = 152, frame = board.video.shown);
+  host audio speaker(samples = 192000, strobe = board.sound.sample, channels = [board.sound.left, board.sound.right]);
+  host media bios(memory = board.bios);
+  host media cartridge(memory = board.rom, length = board.rom_length);
+  host save ram(memory = board.ram);
+  host pad player(input = keys, up = 0, right = 3, down = 1, left = 2, buttons = [4, 5, 6, 7],
+    labels = ["A", "B", "Option", "Power"]);
+  host time clock(input = now);
+
+  comb {
+    board.keys = keys;
+    board.now = now;
+  }
+}
+
+component neo_geo_pocket_board(COLOR: u1 = 0) {
+  in keys: u8;
+  in now: u40;
+
+  mem bios: u8[65536];
+  mem rom: u8[4194304];
+  reg rom_length: u32;
+  mem ram: u8[12288];
+  mem sound_ram: u8[4096];
+
+  // What the main processor shares with the chip around it (machines/tlcs900h).
+  mem places: u4[5];
+  const TOPS: u8[4] = [0xFF; 4];
+  mem starts: u8[4] = TOPS;
+  const ALL: u24[4] = [0x1FFFFF, 0x3FFFFF, 0x7FFFFF, 0x7FFFFF];
+  mem masks: u24[4] = ALL;
+  reg everywhere: u1 = 1;
+  reg pending: u33;
+  reg enabled: u33 = 33'h1FFFFFEFF;
+  mem levels: u3[33];
+  mem dma_starts: u8[4];
+  reg look: u1;
+  reg started: u1;
+  reg pc: u32;
+  mem x: u32[20];
+  reg halted: u1;
+  reg gear: u3 = 4;        // the main processor's clock is divided by 2^gear: register 80
+  reg rest: u7;            // ticks until the processor's next state
+
+  reg line_blank: u1;
+  reg frame_blank: u1;
+  reg sound_on: u1;
+  reg sound_reset: u1;
+  reg sound_int: u1;
+  reg sound_nmi: u1;
+  reg message: u8;
+  reg converters: u1 = 1;
+  mem converted: u8[2];
+
+  // The power switch: who holds it, and what the processor has seen of it.
+  reg switch_held: u1;
+  reg switch_seen: u1;
+  reg pressed_once: u1;
+  reg press: u21;          // the ticks for which the description still holds it
+  reg int5_line: u1;
+
+  inst controls: ngp_controls(places = places, starts = starts, masks = masks, everywhere = everywhere, pending = pending,
+    enabled = enabled, levels = levels, dma_starts = dma_starts, look = look);
+  inst cpu: tlcs900h(places = places, starts = starts, masks = masks, everywhere = everywhere, pending = pending,
+    enabled = enabled, levels = levels, dma_starts = dma_starts, look = look, pc = pc, x = x, halted = halted) clock goes;
+  inst video: kge(COLOR = COLOR, line_blank = line_blank, frame_blank = frame_blank);
+  inst timers: ngp_timers(pending = pending, enabled = enabled, look = look, line_blank = line_blank,
+    frame_blank = frame_blank, sound_on = sound_on, sound_reset = sound_reset, sound_int = sound_int, sound_nmi = sound_nmi,
+    message = message, converters = converters, converted = converted, gear = gear, switch_held = switch_held);
+  inst clock_chip: ngp_clock;
+  inst sound: t6w28(converters = converters, levels = converted);
+  inst second: z80 clock second_goes;
+  inst chip_0: ngp_flash(CHIP = 0, data = rom, length = rom_length);
+  inst chip_1: ngp_flash(CHIP = 1, data = rom, length = rom_length);
+
+  // Where an address leads.
+  const NOWHERE: u3 = 0;
+  const PORTS: u3 = 1;
+  const RAM: u3 = 2;
+  const SOUND_RAM: u3 = 3;
+  const VIDEO: u3 = 4;
+  const FLASH_0: u3 = 5;
+  const FLASH_1: u3 = 6;
+  const BIOS: u3 = 7;
+
+  wire goes: u1;
+  wire area: u3;
+  wire loads: u1;
+  wire stores: u1;
+  wire second_goes: u1;
+  wire second_stores: u1;
+  comb {
+    goes = rest == 0;
+    let a: u24 = cpu.addr;
+    area = a[23:8] == 0 ? PORTS : a[23:16] == 0xFF ? BIOS : a[23:16] == 0 && a[15:14] == 2 ? VIDEO
+      : a[23:16] == 0 && a[15:12] == 7 ? SOUND_RAM : a[23:16] == 0 && a[15:14] == 1 ? RAM
+      : cpu.select == 0 ? FLASH_0 : cpu.select == 1 ? FLASH_1 : NOWHERE;
+    loads = goes & cpu.load & cpu.ends;
+    stores = goes & cpu.store & cpu.ends;
+    cpu.din = area == PORTS ? zext(controls.there == 1 ? controls.answer : clock_chip.there == 1 ? clock_chip.answer : timers.answer, 16)
+      : area == VIDEO ? cat(video.high, video.low)
+      : area == FLASH_0 ? cat(chip_0.high, chip_0.low)
+      : area == FLASH_1 ? cat(chip_1.high, chip_1.low)
+      : cat(read(area, a | 1), read(area, a));
+
+    controls.port = a[7:0];
+    controls.value = cpu.dout[7:0];
+    controls.reads = loads == 1 && area == PORTS;
+    controls.writes = stores == 1 && area == PORTS;
+    timers.port = a[7:0];
+    timers.value = cpu.dout[7:0];
+    timers.reads = loads == 1 && area == PORTS;
+    timers.writes = stores == 1 && area == PORTS;
+    timers.keys = cat(1'b0, keys[6:0]);
+    clock_chip.port = a[7:0];
+    clock_chip.value = cpu.dout[7:0];
+    clock_chip.writes = stores == 1 && area == PORTS;
+    clock_chip.now = now;
+    video.addr = a[13:0];
+    video.value = cpu.dout;
+    video.both = cpu.wide;
+    video.writes = stores == 1 && area == VIDEO;
+    video.of_system = pc[23:16] == 0xFF;
+    chip_0.addr = a[20:0];
+    chip_0.value = cpu.dout;
+    chip_0.both = cpu.wide;
+    chip_0.reads = loads == 1 && area == FLASH_0;
+    chip_0.writes = stores == 1 && area == FLASH_0;
+    chip_1.addr = a[20:0];
+    chip_1.value = cpu.dout;
+    chip_1.both = cpu.wide;
+    chip_1.reads = loads == 1 && area == FLASH_1;
+    chip_1.writes = stores == 1 && area == FLASH_1;
+
+    // The Z80 waits for its RAM while the main processor has it.
+    let b: u16 = second.addr;
+    let of_ram: u1 = second.mreq == 1 && b[15:12] == 0;
+    second_goes = sound_on == 1 && !(of_ram == 1 && area == SOUND_RAM && (cpu.load == 1 || cpu.store == 1));
+    second_stores = second_goes & second.mreq & second.wr;
+    second.clock_enable = 1;
+    second.reset = sound_reset;
+    second.int = sound_int;
+    second.nmi = sound_nmi;
+    second.din = second.iorq == 1 ? (second.m1 == 1 ? 0xFF : 0) : b[15:12] == 0 ? sound_ram[b[11:0]] : b == 0x8000 ? message : 0;
+
+    sound.value = cpu.dout[7:0];
+    sound.right_writes = stores == 1 && area == PORTS && a[7:0] == 0xA0;
+    sound.left_writes = stores == 1 && area == PORTS && a[7:0] == 0xA1;
+    sound.other = second.data;
+    sound.other_right = second_stores == 1 && b == 0x4000;
+    sound.other_left = second_stores == 1 && b == 0x4001;
+  }
+
+  fn read(place: u3, a: u24) -> u8 {
+    return place == BIOS ? bios[a[15:0]] : place == RAM ? ram[a[13:0]] : place == SOUND_RAM ? sound_ram[a[11:0]] : 0;
+  }
+
+  proc write(place: u3, a: u24, v: u8) {
+    if place == RAM { ram[a[13:0]] = v; }
+    if place == SOUND_RAM { sound_ram[a[11:0]] = v; }
+  }
+
+  // INT5, the Z80's line, asks when it rises.
+  proc set_int5(v: u1) {
+    if int5_line == 0 && v == 1 {
+      pending[12] = 1;
+      look = 1;
+    }
+    int5_line = v;
+  }
+
+  tick {
+    if started == 0 {
+      started = 1;
+      let ran_before: u1 = ram[0x2C7A] != 0;
+      let vector: u16 = ran_before == 1 ? 0xFE00 : 0xFF00;
+      pc = cat(8'd0, bios[vector + 2], bios[vector + 1], bios[vector]);
+      x[19] = ran_before == 1 ? 0x6C00 : 0x100;
+    }
+
+    if stores == 1 {
+      write(area, cpu.addr, cpu.dout[7:0]);
+      if cpu.wide == 1 { write(area, cpu.addr | 1, cpu.dout[15:8]); }
+    }
+
+    sound_reset = 0;
+    sound_nmi = 0;
+    if second_stores == 1 {
+      if second.addr[15:12] == 0 { sound_ram[second.addr[11:0]] = second.data; }
+      if second.addr == 0x8000 { message = second.data; }
+      if second.addr == 0xC000 { set_int5(1); }
+    }
+    if second_goes == 1 && second.iorq == 1 && second.wr == 1 && second.addr[7:0] == 0xFF {
+      sound_int = 0;
+      set_int5(0);
+    }
+
+    // The power switch asks for the interrupt that nothing masks, at its press or, with IIMC's bit 0, at both. Once a
+    // cartridge's program has run, a halt in the console's programs is one that the person asked for.
+    if pc[23:16] >= 0x20 && pc[23:16] != 0xFF { pressed_once = 1; }
+    if halted == 1 && pc[23:16] == 0xFF && pressed_once == 0 {
+      pressed_once = 1;
+      press = 1572864;
+    }
+    if press != 0 { press = press - 1; }
+    switch_held = keys[7] | (press != 0);
+    if enabled[8] == 1 && switch_held != switch_seen {
+      switch_seen = switch_held;
+      if switch_held == 1 {
+        pending[8] = 1;
+        look = 1;
+      }
+    }
+
+    if stores == 1 && cpu.addr == 0x80 { gear = cpu.dout[2:0]; }
+    rest = rest == 0 ? ((8'd1 << gear) - 1)[6:0] : rest - 1;
+  }
+}

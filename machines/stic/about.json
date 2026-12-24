@@ -1,0 +1,57 @@
+{
+  "machine": "stic",
+  "name": "General Instrument STIC",
+  "summary": "The picture chip of the Intellivision, the AY-3-8900, which draws 20 by 12 cards and eight movable objects and notes what each object touches, with the RAM chip that hands it the cards.",
+  "partOf": [
+    "Intellivision"
+  ],
+  "parts": {
+    "stic": {
+      "name": "STIC",
+      "about": "The lines and cycles of a frame, the registers, the cards, the objects and what they touch.",
+      "members": {
+        "x": "The objects’ places across",
+        "y": "The objects’ places down",
+        "look": "The objects’ patterns and colours",
+        "touched": "What the objects touch",
+        "stack": "The colour stack"
+      }
+    },
+    "ra39600": {
+      "name": "System RAM (RA-3-9600)",
+      "about": "The 352 words that hold the cards, and the buffer of a row of them.",
+      "members": {
+        "words": "Memory",
+        "row": "The buffer"
+      }
+    },
+    "stic_bench": {
+      "name": "STIC test bench",
+      "about": "The picture chip with its graphics memory and the System RAM, for running its tests.",
+      "members": {
+        "chip": "STIC",
+        "cards": "System RAM",
+        "graphics": "Graphics memory",
+        "picture": "The picture"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's STIC (stic.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/mattel/stic.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods,Frank Palazzolo",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's STIC (stic.h)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/mattel/stic.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods,Frank Palazzolo",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,423 @@
+// What the Neo Geo Pocket's main chip has beside its processor, at 00 to BF, but for the clock (clock.ugm): the timers,
+// the watchdog, the converter that measures the battery, the controls of the bus, of the interrupts and of the micro
+// DMA, which are those of Toshiba's TMP95C061, and the console's own ports.
+//
+// Time here is the chip's clock, two in a tick. The prescaler counts it for the timers: T1 comes every 128 clocks, T4
+// every 512, T16 every 2048 and T256 every 32768.
+//
+// Derived from ares's Neo Geo Pocket (ISC; see about.json derivedFrom). Otherwise than there, the watchdog runs out
+// after the time that Toshiba gives, 2^16 to 2^22 clocks. Not described: the pattern generators; the serial ports, whose
+// bytes go nowhere; the inputs of the timers other than TI0, and the outputs TO4 to TO6, which the console does not wire.
+
+// The registers that tell the processor how to work. They act before it goes on in the same tick.
+component ngp_controls {
+  in port: u8;
+  in value: u8;
+  in reads: u1;
+  in writes: u1;
+  out there: u1;
+  out answer: u8;
+
+  // What the processor shares (machines/tlcs900h).
+  mem places: u4[5];
+  mem starts: u8[4];
+  mem masks: u24[4];
+  reg everywhere: u1;
+  reg pending: u33;
+  reg enabled: u33;
+  mem levels: u3[33];
+  mem dma_starts: u8[4];
+  reg look: u1;
+
+  // The interrupt whose level is in the low (0) or high (1) digit of register 70 + n.
+  fn asker(n: u4, digit: u1) -> u6 {
+    match n {
+      0 => { return digit == 1 ? 28 : 10; }
+      1 | 2 => { return 9 + zext(n, 6) * 2 + zext(digit, 6); }
+      _ => { return (n >= 9 ? 11 : 10) + zext(n, 6) * 2 + zext(digit, 6); }
+    }
+  }
+
+  comb {
+    there = port[7:4] == 7 && port[3:0] <= 10;
+    answer = cat((pending >> asker(port[3:0], 1))[0], 3'd0, (pending >> asker(port[3:0], 0))[0], 3'd0);
+  }
+
+  proc set_level(n: u6, digit: u4) {
+    levels[n] = digit[2:0];
+    if digit[3] == 0 { pending = pending & ~(33'd1 << n); }
+    look = 1;
+  }
+
+  // Four or eight address bits of a chip select's mask; those below 8 and between are its last bits.
+  fn mask(n: u2, v: u8) -> u24 {
+    match n {
+      0 => { return cat(3'd0, v[7:2], v[1], v[1], v[1], v[1], v[1], v[1], v[0], 8'hFF); }
+      1 => { return cat(2'd0, v[7:2], v[1], v[1], v[1], v[1], v[1], v[1], v[1], v[0], 8'hFF); }
+      _ => { return cat(1'b0, v, 15'h7FFF); }
+    }
+  }
+
+  tick {
+    if reads == 1 && port[7:3] == 0b01100 && port[0] == 1 {
+      pending = pending & ~(33'd1 << 28);  // the converter's
+      look = 1;
+    }
+    if writes == 1 {
+      match port {
+        0x3C => { starts[0] = value; }
+        0x3D => { masks[0] = mask(0, value); }
+        0x3E => { starts[1] = value; }
+        0x3F => { masks[1] = mask(1, value); }
+        0x5C => { starts[2] = value; }
+        0x5D => { masks[2] = mask(2, value); }
+        0x5E => { starts[3] = value; }
+        0x5F => { masks[3] = mask(3, value); }
+        0x68 | 0x69 | 0x6A | 0x6B => {
+          places[zext(port[1:0], 3)] = cat(value[4], value[2:0]);
+          if port[1:0] == 2 { everywhere = !value[3]; }
+        }
+        0x6C => { places[4] = value[3:0]; }
+        0x70 | 0x71 | 0x72 | 0x73 | 0x74 | 0x75 | 0x76 | 0x77 | 0x78 | 0x79 | 0x7A => {
+          set_level(asker(port[3:0], 0), value[3:0]);
+          set_level(asker(port[3:0], 1), value[7:4]);
+        }
+        0x7B => {
+          enabled[10] = value[2];
+          look = 1;
+        }
+        0x7C | 0x7D | 0x7E | 0x7F => {
+          dma_starts[port[1:0]] = cat(1'b0, value[4:0], 2'd0);
+          look = 1;
+        }
+        0xB3 => {
+          enabled[8] = value[2];
+          look = 1;
+        }
+        _ => { }
+      }
+    }
+  }
+}
+
+// The timers and the ports.
+component ngp_timers {
+  in port: u8;
+  in value: u8;
+  in reads: u1;
+  in writes: u1;
+  in keys: u8;             // up, down, left, right, A, B, option, and one of the makers' own consoles
+  out answer: u8;
+
+  // What the processor shares (machines/tlcs900h).
+  reg pending: u33;
+  reg enabled: u33;
+  reg look: u1;
+
+  // Lines from the display controller, and to the second processor and the sound.
+  reg line_blank: u1;
+  reg frame_blank: u1;
+  reg sound_on: u1;
+  reg sound_reset: u1;
+  reg sound_int: u1;
+  reg sound_nmi: u1;
+  reg message: u8;         // between the processors
+  reg converters: u1;
+  mem converted: u8[2];
+  reg gear: u3;
+  reg switch_held: u1;     // the console's power switch
+
+  // The interrupts, by the number of their vector.
+  const WATCHDOG: u6 = 9;
+  const INT4: u6 = 11;
+  const T0: u6 = 16;
+  const TR4: u6 = 20;
+  const AD: u6 = 28;
+
+  // Registers that only keep what is written: the bits that read back, those that read as 1, and the values at first.
+  mem kept: u8[128] = AT_FIRST;
+  const AT_FIRST: u8[128] = [
+    0; 6, 0xFF, 0; 6, 0x3C, 0; 4, 0x3F, 0xFF, 0; 4, 0x3F, 0x0F, 0; 4, 0x0E, 0xFF,
+    0; 13, 0x0C, 0; 14, 0xFF, 0xFF, 0xFF, 0xFF, 0; 28, 0xFF, 0xFF, 0xFF, 0xFF,
+    0; 27, 0x04, 0; 4];
+  const BACK: u8[128] = [
+    0, 0xFF, 0; 4, 0xFF, 0; 6, 0x3D, 0; 4, 0x3F, 0xFF, 0; 4, 0x3F, 0x0F, 0; 4, 0x0F, 0xFF,
+    0xBF, 0; 3, 0xFF, 0x33, 0, 0, 0xFF, 0x03, 0; 14, 0xDF, 0x3C, 0x0F, 0, 0xFF, 0xFF, 0xFF, 0xFF,
+    0; 8, 0x1F, 0x3C, 0, 0, 0x0F, 0x0F, 0xFF, 0, 0xFF, 0x63, 0xFF, 0x3F, 0xFF, 0x63, 0xBF, 0x3F, 0x03, 0, 0xFF, 0x3F, 0xFF, 0xFF, 0xFF, 0xFF,
+    0; 14, 0xFF, 0, 0; 11, 0x07, 0; 4];
+  const ONES: u8[128] = [
+    0; 37, 0xCC, 0; 18, 0x20, 0xC3, 0; 14, 0x20, 0xC3, 0; 54];
+
+  // The timers 0 to 3, of 8 bits, and 4 and 5, of 16.
+  reg prescaler: u15;
+  mem count: u8[4];
+  mem limit: u8[4];
+  mem buffer: u8[2];       // for timers 0 and 2
+  reg flip: u2;            // TO1 and TO3
+  reg line_before: u1;
+  mem long_count: u16[2];
+  mem long_limit: u16[4];  // of timer 4 two, of timer 5 two
+  mem long_buffer: u16[2];
+  mem captures: u16[4];
+
+  reg measuring: u1;
+  reg measured: u1;
+  reg measure_time: u10;
+  reg known: u4;           // the channels measured since the start
+  reg guard: u23;          // the watchdog's count
+
+  mem others: u8[4];       // B4 to B7
+  reg no_rts: u1;
+
+  reg int4_line: u1;
+
+  comb { answer = read(port); }
+
+  fn read(p: u8) -> u8 {
+    if p[7] == 0 {
+      match p[6:0] {
+        0x1E => { return cat(kept[0x1E][7:2], line_before, kept[0x1E][0]) & 0x0F; }
+        0x34 | 0x35 | 0x36 | 0x37 | 0x44 | 0x45 | 0x46 | 0x47 => {
+          let c: u16 = captures[cat(p[6], p[1])];
+          return p[0] == 1 ? c[15:8] : c[7:0];
+        }
+        0x60 | 0x62 | 0x64 | 0x66 => { return (known >> p[2:1])[0] == 1 ? 0xFF : 0x3F; }
+        0x61 | 0x63 | 0x65 | 0x67 => { return (known >> p[2:1])[0] == 1 ? 0xFF : 0; }
+        0x6D => { return cat(measured, measuring, kept[0x6D][5:3], 1'b0, kept[0x6D][1:0]); }
+        _ => { return (kept[p[6:0]] & BACK[p[6:0]]) | ONES[p[6:0]]; }
+      }
+    }
+    match p[6:0] {
+      0x00 => { return zext(gear, 8); }
+      0x30 => { return keys; }
+      0x31 => { return cat(7'd3, !switch_held); }
+      0x32 => { return zext(no_rts, 8); }
+      0x33 => { return cat(5'd0, enabled[8], 2'd0); }
+      0x34 | 0x35 | 0x36 | 0x37 => { return others[p[1:0]]; }
+      0x3C => { return message; }
+      _ => { return 0; }
+    }
+  }
+
+  fn bit(v: u8, n: u3) -> u1 { return (v >> n)[0]; }
+
+  proc ask(n: u6) {
+    pending = pending | (33'd1 << n);
+    look = 1;
+  }
+
+  proc set_flip(n: u1, v: u1) {
+    if n == 1 && flip[1] == 0 && v == 1 { sound_int = 1; }
+    if n == 0 && flip[0] != v && kept[0x38][4:3] == 3 { captures[cat(1'b0, !v)] = long_count[0]; }
+    if n == 1 { flip[1] = v; } else { flip[0] = v; }
+  }
+
+  proc order_flip(n: u1, how: u2) {
+    if how != 3 { set_flip(n, how == 0 ? !bit(zext(flip, 8), zext(n, 3)) : how[0]); }
+  }
+
+  proc write_low(p: u7, v: u8) {
+    if p != 0x19 && p != 0x1E && p != 0x1F { kept[p] = v; }
+    match p {
+      0x1E => { kept[p] = kept[0x2D][2] == 0 ? v : cat(kept[p][7:2], v[1:0]); }
+      0x1F => { kept[p] = cat(kept[p][7:2], v[1:0]); }
+      0x20 => {
+        for n: u3 in 0..4 { if bit(v, n) == 0 { count[n[1:0]] = 0; } }
+        if v[4] == 0 { long_count[0] = 0; }
+        if v[5] == 0 { long_count[1] = 0; }
+        if v[7] == 0 { prescaler = 0; }
+      }
+      0x22 | 0x26 => {
+        if bit(kept[0x29], zext(p[2], 3)) == 0 { limit[cat(p[2], 1'b0)] = v; }
+        buffer[p[2]] = v;
+      }
+      0x23 | 0x27 => { limit[cat(p[2], 1'b1)] = v; }
+      0x25 => {
+        order_flip(0, v[3:2]);
+        order_flip(1, v[7:6]);
+      }
+      0x30 | 0x31 | 0x40 | 0x41 => {
+        let n: u1 = p[6];
+        if bit(kept[0x3A], zext(n, 3)) == 0 {
+          if p[0] == 1 { long_limit[cat(n, 1'b0)][15:8] = v; } else { long_limit[cat(n, 1'b0)][7:0] = v; }
+        }
+        if p[0] == 1 { long_buffer[n][15:8] = v; } else { long_buffer[n][7:0] = v; }
+      }
+      0x32 | 0x33 | 0x42 | 0x43 => {
+        if p[0] == 1 { long_limit[cat(p[6], 1'b1)][15:8] = v; } else { long_limit[cat(p[6], 1'b1)][7:0] = v; }
+      }
+      0x38 | 0x48 => { if v[5] == 0 { captures[cat(p[6], 1'b0)] = long_count[p[6]]; } }
+      0x6D => {
+        if measuring == 0 && v[2] == 1 {
+          measuring = 1;
+          measure_time = 0;
+        }
+      }
+      0x6E => { if v[7] == 1 { guard = 0; } }
+      0x6F => {
+        if v == 0x4E { guard = 0; }
+        if v == 0xB1 { kept[0x6E][7] = 0; }
+      }
+      _ => { }
+    }
+  }
+
+  proc write_high(p: u7, v: u8) {
+    match p {
+      0x22 => { converted[1] = v; }
+      0x23 => { converted[0] = v; }
+      0x32 => { no_rts = v[0]; }
+      0x34 | 0x35 | 0x36 | 0x37 => { others[p[1:0]] = v; }
+      0x38 => { if v == 0x55 { converters = 0; } else if v == 0xAA { converters = 1; } }
+      0x39 => {
+        if v == 0x55 {
+          sound_on = 1;
+          sound_reset = 1;
+          sound_int = 0;
+          sound_nmi = 0;
+        } else if v == 0xAA {
+          sound_on = 0;
+        }
+      }
+      0x3A => { sound_nmi = 1; }
+      0x3C => { message = v; }
+      _ => { }
+    }
+  }
+
+  // ----- the timers -----
+
+  // A clock of timer 0 or 2 (the first of pair n), and of timer 1 or 3.
+  proc run_first(n: u1) {
+    let a: u2 = cat(n, 1'b0);
+    let b: u2 = cat(n, 1'b1);
+    let mode: u8 = kept[n == 1 ? 7'h28 : 7'h24];
+    let turns: u1 = bit(kept[0x25], n == 1 ? 5 : 1);
+    let from_second: u1 = bit(kept[0x25], n == 1 ? 4 : 0);
+    let buffered: u1 = bit(kept[0x29], zext(n, 3));
+    if bit(kept[0x20], zext(a, 3)) == 0 { return; }
+    let next: u8 = count[a] + 1;
+    count[a] = next;
+    match mode[7:6] {
+      0 => {
+        if next == limit[a] {
+          ask(T0 + zext(a, 6));
+          count[a] = 0;
+          if turns == 1 && from_second == 0 { set_flip(n, !bit(zext(flip, 8), zext(n, 3))); }
+          if mode[3:2] == 0 { run_second(n); }
+        }
+      }
+      1 => {
+        if next == 0 { count[b] = count[b] + 1; }
+        if next == limit[a] && count[b] == limit[b] {
+          ask(T0 + zext(b, 6));
+          count[a] = 0;
+          count[b] = 0;
+          if turns == 1 { set_flip(n, !bit(zext(flip, 8), zext(n, 3))); }
+        }
+      }
+      2 => {
+        if (next == limit[a] || next == limit[b]) && turns == 1 { set_flip(n, !bit(zext(flip, 8), zext(n, 3))); }
+        if next == limit[a] { ask(T0 + zext(a, 6)); }
+        if next == limit[b] {
+          ask(T0 + zext(b, 6));
+          count[a] = 0;
+          if buffered == 1 { limit[a] = buffer[n]; }
+        }
+      }
+      3 => {
+        let width: u8 = mode[5:4] == 1 ? 0x3F : mode[5:4] == 2 ? 0x7F : 0xFF;
+        count[a] = next & width;
+        if (next & width) == limit[a] || (next & width) == 0 {
+          ask(T0 + zext(a, 6));
+          count[a] = 0;
+          if buffered == 1 { limit[a] = buffer[n]; }
+          if turns == 1 { set_flip(n, !bit(zext(flip, 8), zext(n, 3))); }
+        }
+      }
+    }
+  }
+
+  proc run_second(n: u1) {
+    let b: u2 = cat(n, 1'b1);
+    let mode: u8 = kept[n == 1 ? 7'h28 : 7'h24];
+    if bit(kept[0x20], zext(b, 3)) == 1 && (mode[7:6] == 0 || mode[7:6] == 3) {
+      count[b] = count[b] + 1;
+      if count[b] == limit[b] {
+        ask(T0 + zext(b, 6));
+        count[b] = 0;
+        if bit(kept[0x25], n == 1 ? 5 : 1) == 1 && bit(kept[0x25], n == 1 ? 4 : 0) == 1 { set_flip(n, !bit(zext(flip, 8), zext(n, 3))); }
+      }
+    }
+  }
+
+  proc run_long(n: u1) {
+    if bit(kept[0x20], n == 1 ? 5 : 4) == 1 {
+      let next: u16 = long_count[n] + 1;
+      long_count[n] = next;
+      if next == long_limit[cat(n, 1'b0)] { ask(TR4 + zext(n, 6) * 2); }
+      if next == long_limit[cat(n, 1'b1)] {
+        ask(TR4 + 1 + zext(n, 6) * 2);
+        if bit(kept[0x3A], zext(n, 3)) == 1 { long_limit[cat(n, 1'b0)] = long_buffer[n]; }
+        if kept[n == 1 ? 7'h48 : 7'h38][2] == 1 { long_count[n] = 0; }
+      }
+    }
+  }
+
+  // The clocks of the timers whose source is that of the prescaler: 1 T1, 2 T4, 3 T16 and, for timers 1 and 3, T256.
+  proc clock_timers() {
+    let t4: u1 = prescaler[8:7] == 0;
+    let t16: u1 = prescaler[10:7] == 0;
+    let t256: u1 = prescaler[14:7] == 0;
+    for n: u2 in 0..2 {
+      let pair: u8 = kept[n == 1 ? 7'h28 : 7'h24];
+      if pair[1:0] == 1 || (pair[1:0] == 2 && t4 == 1) || (pair[1:0] == 3 && t16 == 1) { run_first(n[0]); }
+      if pair[3:2] == 1 || (pair[3:2] == 2 && t16 == 1) || (pair[3:2] == 3 && t256 == 1) { run_second(n[0]); }
+    }
+    for n: u2 in 0..2 {
+      let source: u2 = kept[n == 1 ? 7'h48 : 7'h38][1:0];
+      if source == 1 || (source == 2 && t4 == 1) || (source == 3 && t16 == 1) { run_long(n[0]); }
+    }
+  }
+
+  tick {
+    if reads == 1 && port[7:3] == 0b01100 { measured = 0; }
+    if writes == 1 {
+      if port[7] == 1 { write_high(port[6:0], value); } else { write_low(port[6:0], value); }
+    }
+
+    // Lines of the display controller. INT4 asks at the rise of its line or, when timer 4 captures by both, at its fall.
+    if frame_blank != int4_line {
+      if frame_blank == (kept[0x38][4:3] == 2 ? 0 : 1) { ask(INT4); }
+      int4_line = frame_blank;
+    }
+    if line_blank != line_before {
+      if line_blank == 1 && kept[0x24][1:0] == 0 { run_first(0); }
+      line_before = line_blank;
+    }
+
+    if kept[0x20][7] == 1 {
+      prescaler = prescaler + 2;
+      if prescaler[6:0] == 0 { clock_timers(); }
+    }
+
+    if measuring == 1 {
+      measure_time = measure_time + 2;
+      if measure_time >= (kept[0x6D][3] == 1 ? 320 : 160) {
+        measure_time = 0;
+        measuring = kept[0x6D][5];
+        known = known | (4'd1 << kept[0x6D][1:0]);
+        measured = 1;
+        ask(AD);
+      }
+    }
+
+    if kept[0x6E][7] == 1 {
+      guard = guard + 2;
+      if (guard >> (16 + zext(kept[0x6E][6:5], 5) * 2))[0] == 1 {
+        guard = 0;
+        ask(WATCHDOG);
+      }
+    }
+  }
+}

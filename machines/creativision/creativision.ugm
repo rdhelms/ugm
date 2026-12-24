@@ -1,0 +1,184 @@
+// The CreatiVision, Video Technology's console of 1982 (sold as the Wizzard, the FunVision, the Hanimex Rameses and the VZ 2000 too),
+// whose two hand controllers together are a typewriter's keyboard: a 6502 (machines/mos6502), a TMS9929A or TMS9918A
+// video display processor (machines/tms9918), an SN76489A sound generator (machines/sn76489), a 6821 interface adapter
+// (machines/mos6520, which works alike), 1 KiB of RAM, a start-up program of 2 KiB, and a cartridge.
+//
+// Derived from MAME's crvision.cpp and bus/crvision/rom.cpp (BSD-3-Clause, revision mame0270); see about.json
+// derivedFrom.
+//
+// - Clocks: a tick is a cycle of the video chip's clock, 3 579 545 a second. The processor's and the sound generator's
+//   clock has 2 000 000 cycles a second, each in the tick in which it falls due. PAL = 1 gives a picture of 313 lines, and PAL = 0 one of 262.
+// - Memory: 0x0000-0x0FFF the RAM, four times over; 0x1000-0x1FFF the adapter, by A1..A0; 0x2000-0x2FFF read and
+//   0x3000-0x3FFF written, the video chip, its data port at even addresses and its control port at odd ones;
+//   0x4000-0xBFFF the cartridge (component creativision_cartridge); 0xF800-0xFFFF the start-up program. Every other
+//   read gives 0xFF, and every other write changes nothing.
+// - Interrupts: the video chip's output drives IRQ, and the console's Reset key NMI.
+// - Sound: a byte written to the adapter's port B while its direction register is not chosen is written to the sound
+//   generator, which is ready again 32 cycles later: CB1 is 0 until then.
+// - Controllers: the adapter's port A bits 0 to 3 choose, by a 0, the left controller's stick, its keys, the right one's
+//   stick, and its keys; port B reads the lines that they pull to 0. A direction or a key pulls down one or two of
+//   lines 0 to 6: the keys of each controller are the 21 pairs of them, in the order of KEYMAP. Line 7 is a button's.
+//
+// Not described: the cassette recorder, the printer, the 16 KiB of further RAM, and a stick between two of its eight
+// directions.
+component creativision(PAL: u1 = 1) {
+  in stick1: u7;      // 1: held. Bits 0..3 up, down, left, right, 4 and 5 the buttons 1 and 2, 6 the console's Reset key
+  in stick2: u6;
+  in keys: u48;       // 1: held, by KEYMAP
+
+  // The character of each key: 21 of the left controller, 21 of the right one, the four that are elsewhere (1 and the
+  // space beside the sticks, - and the arrow to the right as the right controller's buttons), and SHIFT (46) and CTRL, the left one's.
+  const KEYMAP: u8[48] = ["fg", 8, "asdbzxcvwertq45263", "uy", 13, "poi7:098lkjh;,m/n.", "1 -", 9, 0, 0];
+  const SHIFTED: u8[48] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "$%", 34, "&#",
+    0, 0, 0, 0, 0, 0, 39, "*@)(", 0, 0, 0, 0, "+<", 0, "?", 0, ">", 0, 0, "=", 0, 0, 0];
+  // The lines of each of the 21 pairs.
+  const PAIRS: u7[21] = [0x03, 0x05, 0x09, 0x11, 0x21, 0x41, 0x06, 0x0A, 0x12, 0x22, 0x42, 0x0C, 0x14, 0x24, 0x44, 0x18, 0x28, 0x48, 0x30, 0x50, 0x60];
+
+  inst cpu: mos6502 clock cpu_runs;
+  inst vdp: tms9918(PAL = PAL);
+  inst psg: sn76489;
+  inst pia: mos6520 clock cpu_runs;
+  inst slot: creativision_cartridge;
+  mem bios: u8[2048];
+  mem ram: u8[1024];
+
+  reg due: u20;       // the processor's cycles due, in 715909ths
+  reg power: u2;      // the processor's cycles since power-on, up to 2: until then it is held in reset
+  reg waiting: u6;    // cycles until the sound generator is ready
+  reg port_b: u1;     // the adapter's port B is written, and not its direction register: bit 2 of its control register
+  wire cpu_runs: u1;
+
+  host clock main(ticks = 3579545);
+  host video screen(memory = vdp.screen, width = 256, height = 192, frame = vdp.frame, pixel_shape = [8, 7]);
+  host audio sound(samples = 125000, seconds = 1, strobe = psg.strobe, channels = [psg.level]);
+  host media bios(memory = bios);
+  host media cartridge(memory = slot.rom, length = slot.rom_length, optional = 1);
+  host keyboard typing(input = keys, chars = creativision.KEYMAP);
+  host keyboard shifted(input = keys, chars = creativision.SHIFTED, held = [46]);
+  host pad left(input = stick1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6], labels = ["1", "2", "Reset"]);
+  host pad right(input = stick2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+
+  // The lines that a stick's direction pulls down.
+  fn direction(s: u4) -> u7 {
+    match s {
+      0b0001 => { return 0x08; }  // up
+      0b1001 => { return 0x44; }  // up and right
+      0b1000 => { return 0x04; }  // right
+      0b1010 => { return 0x03; }  // down and right
+      0b0010 => { return 0x02; }  // down
+      0b0110 => { return 0x60; }  // down and left
+      0b0100 => { return 0x20; }  // left
+      0b0101 => { return 0x18; }  // up and left
+      _ => { return 0; }
+    }
+  }
+
+  fn paired(held: u21) -> u7 {
+    var lines: u7 = 0;
+    for k: u5 in 0..21 {
+      if (held >> k)[0] == 1 {
+        lines = lines | PAIRS[k];
+      }
+    }
+    return lines;
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    cpu_runs = due >= 315909;
+    cpu.clock_enable = 1;
+    cpu.irq = vdp.int;
+    cpu.nmi = stick1[6];
+    cpu.res = power != 2;
+    cpu.rdy = 1;
+    cpu.so = 0;
+
+    vdp.hold = 0;
+    vdp.mode = a[0];
+    vdp.rd = cpu_runs == 1 && cpu.rw == 1 && a[15:12] == 2;
+    vdp.wr = cpu_runs == 1 && cpu.rw == 0 && a[15:12] == 3;
+    vdp.din = cpu.dout;
+    vdp.th = 0;
+
+    pia.res = power != 2;
+    pia.access = a[15:12] == 1;
+    pia.rw = cpu.rw;
+    pia.rs = a[1:0];
+    pia.din = cpu.dout;
+    pia.pa_in = 0xFF;
+    pia.ca1 = 1;
+    pia.ca2_in = 1;
+    pia.cb1 = waiting == 0;
+    pia.cb2_in = 1;
+    let chosen: u4 = ~pia.pa_out[3:0];
+    pia.pb_in = ~((chosen[0] == 1 ? cat(stick1[5] | keys[47], direction(stick1[3:0]) | (keys[42] == 1 ? 7'h0C : 7'd0)) : 8'd0)
+      | (chosen[1] == 1 ? cat(stick1[4] | keys[46], paired(keys[20:0])) : 8'd0)
+      | (chosen[2] == 1 ? cat(stick2[5] | keys[45], direction(stick2[3:0]) | (keys[43] == 1 ? 7'h0C : 7'd0)) : 8'd0)
+      | (chosen[3] == 1 ? cat(stick2[4] | keys[44], paired(keys[41:21])) : 8'd0));
+
+    psg.clock = cpu_runs;
+    psg.wr = cpu_runs == 1 && cpu.rw == 0 && a[15:12] == 1 && a[1:0] == 2 && port_b == 1;
+    psg.din = cpu.dout;
+
+    slot.at = a;
+    cpu.din = a[15:12] == 0 ? ram[a[9:0]] : a[15:12] == 1 ? pia.dout : a[15:12] == 2 ? vdp.dout
+      : a[15:11] == 5'h1F ? bios[a[10:0]] : slot.dout;
+  }
+
+  tick {
+    due = cpu_runs == 1 ? due - 315909 : due + 400000;
+    if cpu_runs == 1 {
+      if power != 2 {
+        power = power + 1;
+      }
+      if psg.wr == 1 {
+        waiting = 32;
+      } else if waiting != 0 {
+        waiting = waiting - 1;
+      }
+      if cpu.rw == 0 && cpu.addr[15:12] == 1 && cpu.addr[1:0] == 3 {
+        port_b = cpu.dout[2];
+      }
+      if cpu.rw == 0 && cpu.addr[15:12] == 0 {
+        ram[cpu.addr[9:0]] = cpu.dout;
+      }
+    }
+  }
+}
+
+// A CreatiVision's cartridge: where a file of each size that was sold is found. Files of 8 KiB and more hold the 8 KiB
+// that 0xA000-0xBFFF shows first; 0x8000-0x9FFF shows the same, or the second 8 KiB of a file that has them. What is
+// left over shows at 0x4000-0x7FFF, again and again. A file of 4 or 6 KiB shows its first 4 at 0x9000 and at 0xB000, and
+// the 2 left over before them. Elsewhere a read gives 0xFF.
+component creativision_cartridge {
+  in at: u16;
+  out dout: u8;
+
+  mem rom: u8[18432];
+  reg rom_length: u32;
+
+  fn found() -> u16 { // the byte's place in the file; 0xFFFF: none
+    if at[15:14] == 1 {
+      match rom_length {
+        10240 => { return cat(5'b00100, at[10:0]); }
+        12288 => { return cat(4'b0010, at[11:0]); }
+        18432 => { return cat(5'b01000, at[10:0]); }
+        _ => { return 0xFFFF; }
+      }
+    }
+    if at[15:14] != 2 {
+      return 0xFFFF;
+    }
+    match rom_length {
+      4096 => { return at[12] == 1 ? cat(4'd0, at[11:0]) : 0xFFFF; }
+      6144 => { return at[12] == 1 ? cat(4'd0, at[11:0]) : cat(5'b00010, at[10:0]); }
+      8192 | 10240 | 12288 => { return cat(3'd0, at[12:0]); }
+      16384 | 18432 => { return cat(2'd0, ~at[13], at[12:0]); }
+      _ => { return 0xFFFF; }
+    }
+  }
+
+  comb {
+    dout = found() == 0xFFFF ? 0xFF : rom[found()[14:0]];
+  }
+}

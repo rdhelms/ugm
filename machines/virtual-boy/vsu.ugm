@@ -1,0 +1,276 @@
+// The Virtual Sound Unit of the Virtual Boy: five channels that play waves of 32 samples of 6 bits, the fifth with a
+// frequency that slides or follows a table, and a sixth of noise.
+//
+// One tick is 200 ns, the clock that the channels' frequencies count. The chip gives a sample each 120 ticks (41,667 in a
+// second; the chip's own rate is given as 41,700). The channels are brought up to date for each sample and before each
+// write, which gives the same as doing it in each tick.
+//
+// The processor can only write it, in bytes: `address` is bits 10..2 of the address.
+//
+// Source: Guy Perfect's Virtual Boy - Sacred Tech Scroll (May 21, 2026).
+// Evidence: the claims in claims.json.
+//
+// Not described: the silence of 5 to 10 ms that the source tells of when a channel starts with its envelope moving; and
+// the speakers. The sweep's next frequency, which stops the channel when it is over 2047, is looked at all the time and
+// not only at the start of its interval. When an envelope's interval becomes shorter than the time that has passed, the
+// envelope moves at once: the source does not say what the chip does.
+
+component vsu {
+  const SAMPLE: u7 = 120;
+  const INTERVAL: u20 = 19200;  // 3.84 ms
+  const ENVELOPE: u20 = 76800;  // 15.36 ms
+  const TAPS: u4[8] = [14, 10, 13, 4, 8, 6, 9, 11];
+
+  in select: u1;       // the processor writes
+  in address: u9;
+  in data: u8;
+
+  out strobe: u1;      // a new sample
+  out sound_left: u16; // signed
+  out sound_right: u16;
+
+  mem waves: u6[160];
+  mem modulation: u8[32];
+
+  // The channels; the sixth, 5, is the noise.
+  mem enabled: u1[6];
+  mem auto: u1[6];
+  mem interval: u5[6];
+  mem levels: u8[6];
+  mem written: u11[6];   // the frequency last written
+  mem frequency: u11[6]; // and the one in use
+  mem envelope: u4[6];
+  mem first: u4[6];      // the envelope's value that is loaded again
+  mem grows: u1[6];
+  mem every: u3[6];
+  mem moves: u1[6];
+  mem repeats: u1[6];
+  mem wave: u3[6];
+
+  mem played: u20[6];    // the ticks since the channel began
+  mem held: u20[6];      // since the envelope moved
+  mem delay: u15[6];     // until the next sample
+  mem place: u5[6];      // in the wave
+
+  // The fifth channel's changes of frequency.
+  reg changes: u1;
+  reg cycles: u1;        // the table is read again from its start
+  reg table: u1;         // 1 the table, 0 a sweep
+  reg slow: u1;
+  reg step: u3;          // the interval
+  reg up: u1;
+  reg shift: u3;
+  reg last_change: u19;
+  reg change_after: u19; // the interval in use
+  reg entry: u6;         // of the table; 32 when it has ended
+
+  reg tap: u3;
+  reg noise: u15;
+  reg bit: u1;           // the noise's sample
+
+  reg ticks: u7;
+  reg done: u7;          // the ticks up to which the channels are
+
+  reg left: u16;
+  reg right: u16;
+  reg ready: u1;
+  reg bias_left: u32;    // the level that the output's capacitor has, in 65536ths
+  reg bias_right: u32;
+
+  comb {
+    strobe = ready;
+    sound_left = left;
+    sound_right = right;
+  }
+
+  fn period(c: u3) -> u15 {
+    let n = zext(12'd2048 - zext(frequency[c], 12), 15);
+    return c == 5 ? n * 10 : n;
+  }
+  fn swept() -> u12 {
+    let f = zext(frequency[4], 12);
+    return up ? f + (f >> shift) : f - (f >> shift);
+  }
+  fn change_interval() -> u19 { return zext(step, 19) * (slow ? 19'd38400 : 19'd4800); }
+  fn envelope_time(c: u3) -> u20 { return (zext(every[c], 20) + 1) * ENVELOPE; }
+  fn silent() -> u1 {
+    return !(enabled[0] || enabled[1] || enabled[2] || enabled[3] || enabled[4] || enabled[5]);
+  }
+
+  // Goes on by n ticks with the channel's samples.
+  proc play(c: u3, n: u7) {
+    var rest: u15 = zext(n, 15);
+    if delay[c] > rest { delay[c] = delay[c] - rest; }
+    else {
+      rest = rest - delay[c];
+      let p = period(c);
+      let steps = rest / p;
+      delay[c] = p - (rest - steps * p);
+      place[c] = place[c] + steps[4:0] + 1;
+      if c == 5 {
+        for k: u4 in 0 .. 13 {
+          if zext(k, 15) <= steps {
+            bit = !(noise[7] ^ (noise >> TAPS[tap])[0]);
+            noise = cat(noise[13:0], bit);
+          }
+        }
+      }
+    }
+  }
+  proc change() {
+    if changes {
+      if !table { frequency[4] = swept()[10:0]; }
+      else if entry != 32 {
+        frequency[4] = written[4] + sext(modulation[entry[4:0]], 11);
+        entry = entry == 31 && cycles ? 6'd0 : entry + 1;
+      }
+    }
+  }
+
+  proc advance(n: u7) {
+    for c: u3 in 0 .. 6 {
+      if enabled[c] && n != 0 {
+        if c == 4 && step != 0 && last_change + zext(n, 19) >= change_after {
+          let before = (change_after - last_change)[6:0];
+          play(4, before);
+          change();
+          last_change = zext(n - before, 19);
+          change_after = change_interval();
+          play(4, n - before);
+        } else {
+          if c == 4 { last_change = step == 0 ? 19'd0 : last_change + zext(n, 19); }
+          play(c, n);
+        }
+        if c == 4 && !table && swept() > 2047 { enabled[4] = 0; }
+        held[c] = held[c] + zext(n, 20);
+        let limit = envelope_time(c);
+        if held[c] >= limit {
+          held[c] = held[c] - limit;
+          if moves[c] {
+            if !grows[c] && envelope[c] != 0 { envelope[c] = envelope[c] - 1; }
+            else if grows[c] && envelope[c] != 15 { envelope[c] = envelope[c] + 1; }
+            else if repeats[c] { envelope[c] = first[c]; }
+          }
+        }
+        played[c] = played[c] + zext(n, 20);
+        if auto[c] && played[c] >= (zext(interval[c], 20) + 1) * INTERVAL { enabled[c] = 0; }
+      }
+    }
+  }
+
+  // The part of a difference that the capacitor takes in a sample: 1 / (1 + 0.022 s * 41,667 Hz), 4571 in 4194304.
+  fn follow(d: u32) -> u32 { return sar(sar(d, 12) * 4571, 10); }
+
+  proc mix() {
+    var l: u14 = 0;
+    var r: u14 = 0;
+    for c: u3 in 0 .. 6 {
+      if enabled[c] {
+        let s = c == 5 ? (bit ? 6'd63 : 6'd0) : wave[c] > 4 ? 6'd0 : waves[cat(wave[c], place[c])];
+        let e = zext(envelope[c], 8);
+        let a = zext(levels[c][7:4], 8);
+        let b = zext(levels[c][3:0], 8);
+        if e != 0 && a != 0 { l = l + zext(s, 14) * (zext((e * a)[7:3], 14) + 1); }
+        if e != 0 && b != 0 { r = r + zext(s, 14) * (zext((e * b)[7:3], 14) + 1); }
+      }
+    }
+    // The output's capacitor of 220 uF, with 100 ohms, takes the constant part away.
+    let x = (cat(18'd0, l) >> 4) << 16;
+    let y = (cat(18'd0, r) >> 4) << 16;
+    bias_left = bias_left + follow(x - bias_left);
+    bias_right = bias_right + follow(y - bias_right);
+    left = sar(x - bias_left, 11)[15:0];
+    right = sar(y - bias_right, 11)[15:0];
+  }
+
+  proc write(a: u9, v: u8) {
+    if !a[8] {
+      if a[7:5] < 5 {
+        if silent() { waves[a[7:0]] = v[5:0]; }
+      } else if a[7:5] == 5 && !enabled[4] { modulation[a[4:0]] = v; }
+    } else if a[7:0] == 0x60 {
+      if v[0] { for c: u3 in 0 .. 6 { enabled[c] = 0; } }
+    } else if a[7:4] < 6 {
+      let c = a[6:4];
+      match a[3:0] {
+        0 => {
+          enabled[c] = v[7];
+          auto[c] = v[5];
+          interval[c] = v[4:0];
+          played[c] = 0;
+          held[c] = 0;
+          place[c] = 0;
+          delay[c] = period(c);
+          if c == 4 {
+            last_change = 0;
+            change_after = change_interval();
+            entry = 0;
+            if !table && swept() > 2047 { enabled[4] = 0; }
+          }
+          if c == 5 {
+            noise = 0;
+            bit = 0;
+          }
+        }
+        1 => { levels[c] = v; }
+        2 => {
+          written[c] = cat(written[c][10:8], v);
+          frequency[c] = cat(frequency[c][10:8], v);
+        }
+        3 => {
+          written[c] = cat(v[2:0], written[c][7:0]);
+          frequency[c] = cat(v[2:0], frequency[c][7:0]);
+        }
+        4 => {
+          envelope[c] = v[7:4];
+          first[c] = v[7:4];
+          grows[c] = v[3];
+          every[c] = v[2:0];
+          if held[c] >= envelope_time(c) { held[c] = envelope_time(c) - 1; } // the shorter time has passed already
+        }
+        5 => {
+          moves[c] = v[0];
+          repeats[c] = v[1];
+          if c == 4 {
+            changes = v[6];
+            cycles = v[5];
+            table = v[4];
+          }
+          if c == 5 {
+            tap = v[6:4];
+            noise = 0;
+            bit = 0;
+          }
+        }
+        6 => { wave[c] = v[2:0]; }
+        7 => {
+          if c == 4 {
+            slow = v[7];
+            step = v[6:4];
+            up = v[3];
+            shift = v[2:0];
+            if change_interval() > last_change { change_after = change_interval(); }
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+
+  tick {
+    ready = 0;
+    if select {
+      advance(ticks - done);
+      done = ticks;
+      write(address, data);
+    }
+    ticks = ticks + 1;
+    if ticks == SAMPLE {
+      advance(SAMPLE - done);
+      ticks = 0;
+      done = 0;
+      mix();
+      ready = 1;
+    }
+  }
+}

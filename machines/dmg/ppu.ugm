@@ -68,7 +68,9 @@
 // OPRI (FF6C) bit 0 chooses how objects that overlap take priority: 0, by OAM position; 1, as on the DMG, by X and
 // then by OAM position. It is open to the processor in CGB mode only.
 
-component dmg_ppu(COLOR: u1 = 0) {
+// COLD = 1 (with COLOR = 0): the PPU starts with the LCD off and its registers 0, and not as a boot program leaves it.
+// SHADE_0 to SHADE_3: the four shades of the DMG's screen, from the lightest to the darkest, 0xRRGGBB.
+component dmg_ppu(COLOR: u1 = 0, COLD: u1 = 0, SHADE_0: u24 = 0xFFFFFF, SHADE_1: u24 = 0xAAAAAA, SHADE_2: u24 = 0x555555, SHADE_3: u24 = 0x000000) {
   in addr: u16;
   in wdata: u8;
   in write: u1;
@@ -124,12 +126,12 @@ component dmg_ppu(COLOR: u1 = 0) {
   mem wq_data: u8[8];
   const LATENCY_DMG: u4[8] = [5, 4, 4, 5, 5, 5, 6, 6];
   const LATENCY_CGB: u4[8] = [6, 6, 6, 5, 5, 5, 7, 7];
-  reg v_lcdc: u8 = COLOR == 1 ? 0x11 : 0x91;
+  reg v_lcdc: u8 = COLD == 1 ? 0x00 : COLOR == 1 ? 0x11 : 0x91;
   reg v_scy: u8;
   reg v_scx: u8;
-  reg v_bgp: u8 = 0xFC;
-  reg v_obp0: u8 = COLOR == 1 ? 0x00 : 0xFF;
-  reg v_obp1: u8 = COLOR == 1 ? 0x00 : 0xFF;
+  reg v_bgp: u8 = COLD == 1 ? 0x00 : 0xFC;
+  reg v_obp0: u8 = COLOR == 1 || COLD == 1 ? 0x00 : 0xFF;
+  reg v_obp1: u8 = COLOR == 1 || COLD == 1 ? 0x00 : 0xFF;
   reg v_wy: u8;
   reg wy_before: u8; // v_wy in the dot before
   reg v_wx: u8;
@@ -162,7 +164,7 @@ component dmg_ppu(COLOR: u1 = 0) {
   mem screen: u24[23040]; // 160 x 144 pixels, 0xRRGGBB
 
   // The four shades of the DMG's screen, from lightest (0) to darkest (3).
-  const SHADES: u24[4] = [0xFFFFFF, 0xAAAAAA, 0x555555, 0x000000];
+  const SHADES: u24[4] = [SHADE_0, SHADE_1, SHADE_2, SHADE_3];
 
   const HBLANK: u2 = 0;
   const VBLANK: u2 = 1;
@@ -170,16 +172,16 @@ component dmg_ppu(COLOR: u1 = 0) {
   const DRAW: u2 = 3;
 
   // ----- registers -----
-  reg lcdc: u8 = COLOR == 1 ? 0x11 : 0x91; // initial values: the state the DMG's boot program leaves (the CGB's: see game_boy)
+  reg lcdc: u8 = COLD == 1 ? 0x00 : COLOR == 1 ? 0x11 : 0x91; // initial values: the state the DMG's boot program leaves (the CGB's: see game_boy)
   reg stat_select: u4; // STAT bits 6..3: interrupt on LY = LYC, mode 2, mode 1, mode 0
   reg scy: u8;
   reg scx: u8;
   reg lyc: u8;
-  reg bgp: u8 = 0xFC;
+  reg bgp: u8 = COLD == 1 ? 0x00 : 0xFC;
   // The DMG's boot program writes neither OBP0 nor OBP1, which then read 0xFF (as GBMicrotest's poweron_obp0_000 and
   // poweron_obp1_000 measure).
-  reg obp0: u8 = COLOR == 1 ? 0x00 : 0xFF;
-  reg obp1: u8 = COLOR == 1 ? 0x00 : 0xFF;
+  reg obp0: u8 = COLOR == 1 || COLD == 1 ? 0x00 : 0xFF;
+  reg obp1: u8 = COLOR == 1 || COLD == 1 ? 0x00 : 0xFF;
   reg wy: u8;
   reg wx: u8;
   reg vbk: u1; // COLOR = 1: the VRAM bank that the processor reaches
@@ -190,9 +192,9 @@ component dmg_ppu(COLOR: u1 = 0) {
   // ----- timing -----
   // The DMG starts where its boot program leaves the PPU: in line 153, dot 396 (as GBMicrotest's poweron_stat and
   // poweron_ly tests measure); the CGB's starts with the LCD off (see game_boy).
-  reg line: u8 = COLOR == 1 ? 0 : 153; // the line being processed, 0..153
-  reg dot: u9 = COLOR == 1 ? 0 : 396; // the dot of the line, 0..455
-  reg mode: u2 = COLOR == 1 ? SCAN : VBLANK;
+  reg line: u8 = COLOR == 1 || COLD == 1 ? 0 : 153; // the line being processed, 0..153
+  reg dot: u9 = COLOR == 1 || COLD == 1 ? 0 : 396; // the dot of the line, 0..455
+  reg mode: u2 = COLOR == 1 || COLD == 1 ? SCAN : VBLANK;
   reg drawn: u3; // dots left in which STAT or its interrupt line still sees mode 3 after drawing has ended
   reg ly: u8; // what LY reads: `line`, except in the last 4 dots of lines 0..152, where it is `line` + 1, and from dot
               // LY0_DOT of line 153, where it is 0

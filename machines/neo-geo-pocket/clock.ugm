@@ -1,0 +1,88 @@
+// The clock in the Neo Geo Pocket, at 90 to 97, which a battery of its own keeps: a bit that lets it run, then year,
+// month, day, hour, minute and second in decimal digits, and the day of the week. It starts at the person's local time.
+//
+// Derived from ares's Neo Geo Pocket (ISC; see about.json derivedFrom), but for the length of a month, which there goes
+// by the day. Not described: its alarm.
+
+component ngp_clock {
+  in port: u8;
+  in value: u8;
+  in writes: u1;
+  in now: u40;             // seconds from 1970, 0 if not known
+  out there: u1;
+  out answer: u8;
+
+  mem time: u8[7];
+  reg time_runs: u1;
+  reg part: u22;           // of the second, in ticks
+  reg started: u1;
+
+  comb {
+    there = port[7:3] == 0b10010;
+    answer = port[2:0] == 0 ? zext(time_runs, 8) : port[2:0] == 7 ? cat(2'd0, time[0][1:0], time[6][3:0]) : time[port[2:0] - 1];
+  }
+
+  fn digits(v: u7) -> u8 { return cat((v / 10)[3:0], (v % 10)[3:0]); }
+  fn after(v: u8) -> u8 { return v[3:0] >= 9 ? v + 7 : v + 1; }
+
+  // The date and time of `now`, by counting its days from 0000-03-01.
+  proc set_time() {
+    let days: u40 = now / 86400 + 719468;
+    let seconds: u40 = now % 86400;
+    let era_day: u40 = days % 146097;
+    let year: u40 = (era_day - era_day / 1460 + era_day / 36524 - era_day / 146096) / 365;
+    let day: u40 = era_day - (365 * year + year / 4 - year / 100);
+    let month: u40 = (5 * day + 2) / 153;
+    time[0] = digits(((year + (month >= 10 ? 1 : 0)) % 100)[6:0]);
+    time[1] = digits((month < 10 ? month + 3 : month - 9)[6:0]);
+    time[2] = digits((day - (153 * month + 2) / 5 + 1)[6:0]);
+    time[3] = digits((seconds / 3600)[6:0]);
+    time[4] = digits((seconds / 60 % 60)[6:0]);
+    time[5] = digits((seconds % 60)[6:0]);
+    time[6] = ((now / 86400 + 4) % 7)[7:0];
+    time_runs = 1;
+  }
+
+  fn days_of(month: u8, year: u8) -> u8 {
+    match month {
+      4 | 6 | 9 | 0x11 => { return 0x30; }
+      2 => { return year[1:0] == (year[4] == 1 ? 2 : 0) ? 0x29 : 0x28; }  // tens count 2 more than a multiple of 4
+      _ => { return 0x31; }
+    }
+  }
+
+  proc run_time() {
+    time[5] = after(time[5]);
+    if time[5] < 0x60 { return; }
+    time[5] = 0;
+    time[4] = after(time[4]);
+    if time[4] < 0x60 { return; }
+    time[4] = 0;
+    time[3] = after(time[3]);
+    if time[3] < 0x24 { return; }
+    time[3] = 0;
+    time[6] = time[6] >= 6 ? 0 : time[6] + 1;
+    time[2] = after(time[2]);
+    if time[2] <= days_of(time[1], time[0]) { return; }
+    time[2] = 1;
+    time[1] = after(time[1]);
+    if time[1] <= 0x12 { return; }
+    time[1] = 1;
+    time[0] = time[0] == 0x99 ? 0 : after(time[0]);
+  }
+
+  tick {
+    if started == 0 {
+      started = 1;
+      if now != 0 { set_time(); }
+    }
+    if writes == 1 && there == 1 {
+      if port[2:0] == 0 { time_runs = value[0]; } else { time[port[2:0] - 1] = port[2:0] == 7 ? value & 0x0F : value; }
+    }
+    part = part + 1;
+    if part == 3072000 {
+      part = 0;
+      if time_runs == 1 { run_time(); }
+    }
+  }
+}

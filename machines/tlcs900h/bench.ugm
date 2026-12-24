@@ -1,0 +1,18 @@
+// A TLCS-900/H with 64 KiB of RAM, which each 64 KiB of its addresses show, for checks of the processor alone.
+
+component tlcs900h_bench {
+  inst cpu: tlcs900h;
+  mem ram: u8[65536];
+
+  comb {
+    let a: u16 = cpu.addr[15:0];
+    cpu.din = cat(ram[a + 1], ram[a]);
+  }
+
+  tick {
+    if cpu.store == 1 && cpu.ends == 1 {
+      ram[cpu.addr[15:0]] = cpu.dout[7:0];
+      if cpu.wide == 1 { ram[cpu.addr[15:0] + 1] = cpu.dout[15:8]; }
+    }
+  }
+}

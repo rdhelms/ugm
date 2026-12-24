@@ -1,0 +1,52 @@
+{
+  "machine": "cop410",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-the-data-sheet",
+      "subject": "cop410",
+      "statement": "On the WebAssembly tier (src/wasm.ts), for each of the 40 instructions of the data sheet, in 400 cases of checks/cop410-data-sheet.ts, that instruction and the seven after it, with ROM, memory, registers and pins from a pseudo-random sequence, give after every cycle the address of the next byte, the registers and the ports that the check's own account of National Semiconductor's data sheet gives, and at the end its memory. Where the data sheet is silent, the description and the check follow the same reading: what INL and ING read while the chip drives those pins. Not compared: the codes that the data sheet does not define, and the reset. No original chip has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's cases for the COP410L",
+        "url": "checks/cop410-data-sheet.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "National Semiconductor's data sheet of the COP410L and COP411L (TL/DD/6919)",
+          "url": "https://pccomponents.com/datasheets/NATI-COP411L.PDF"
+        }
+      },
+      "check": "cop410-data-sheet",
+      "expect": {
+        "unit": "instruction",
+        "total": 40,
+        "passing": 40
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "cop410",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), cop410 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that cop410 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs cop410).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "cop410-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

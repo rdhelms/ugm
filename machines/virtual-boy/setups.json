@@ -1,0 +1,83 @@
+{
+  "machine": "virtual-boy",
+  "made": {
+    "card": {
+      "name": "UGM's test card for the Virtual Boy",
+      "about": "UGM's own cartridge, which shows a grid far away, the four shades, a name that turns, eight balls that go round and the buttons' names, which light up while they are held, and plays a tune, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/virtual-boy-test-card.ts",
+      "export": "virtualBoyCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Virtual Boy with a cartridge whose file (.vb) you give. It needs no other file. The second set of direction keys is on four keys of its own, or on a gamepad's right stick. A cartridge that keeps saves keeps them here.",
+      "roots": [
+        "virtual_boy"
+      ],
+      "parameters": {
+        "VIEW": {
+          "label": "Picture",
+          "choices": [
+            [
+              "The left eye's",
+              0
+            ],
+            [
+              "Both eyes', side by side",
+              1
+            ],
+            [
+              "Both eyes', for red-cyan glasses",
+              2
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's file (.vb)",
+          "known_by": [
+            {
+              "named": [
+                "*.vb",
+                "*.vboy"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file: a grid far away, a band of the four shades whose lines swing, a name that turns and grows, eight balls that go round, near and far, the names of the 14 buttons, which light up while they are held, and a tune.",
+      "roots": [
+        "virtual_boy"
+      ],
+      "parameters": {
+        "VIEW": {
+          "label": "Picture",
+          "choices": [
+            [
+              "The left eye's",
+              0
+            ],
+            [
+              "Both eyes', side by side",
+              1
+            ],
+            [
+              "Both eyes', for red-cyan glasses",
+              2
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "cartridge": {
+          "made": "card"
+        }
+      }
+    }
+  ]
+}

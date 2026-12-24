@@ -1,0 +1,56 @@
+// An 8048 with 4,096 bytes of program memory and 256 bytes outside, for checks of the processor alone. The lines are the
+// root's inputs. i8048_bench has the 8048's 64 bytes of RAM, and i8050_bench the 8050's 256.
+
+component i8048_bench {
+  in res: u1;
+  in int: u1;
+  in t0: u1;
+  in t1: u1;
+  in bus_in: u8;      // what INS A,BUS reads
+  in p1_in: u8;
+  in p2_in: u8;
+  inst cpu: i8048(RAM = 64);
+  mem rom: u8[4096];
+  mem outside: u8[256];
+
+  comb {
+    cpu.clock_enable = 1;
+    cpu.res = res;
+    cpu.int = int;
+    cpu.t0 = t0;
+    cpu.t1 = t1;
+    cpu.program = rom[cpu.pc_out];
+    cpu.bus_in = cpu.movx ? outside[cpu.address] : bus_in;
+    cpu.p1_in = p1_in;
+    cpu.p2_in = p2_in;
+  }
+
+  tick { if cpu.write { outside[cpu.address] = cpu.data; } }
+}
+
+component i8050_bench {
+  in res: u1;
+  in int: u1;
+  in t0: u1;
+  in t1: u1;
+  in bus_in: u8;
+  in p1_in: u8;
+  in p2_in: u8;
+  inst cpu: i8048(RAM = 256);
+  mem rom: u8[4096];
+  mem outside: u8[256];
+
+  comb {
+    cpu.clock_enable = 1;
+    cpu.res = res;
+    cpu.int = int;
+    cpu.t0 = t0;
+    cpu.t1 = t1;
+    cpu.program = rom[cpu.pc_out];
+    cpu.bus_in = cpu.movx ? outside[cpu.address] : bus_in;
+    cpu.p1_in = p1_in;
+    cpu.p2_in = p2_in;
+  }
+
+  tick { if cpu.write { outside[cpu.address] = cpu.data; } }
+}

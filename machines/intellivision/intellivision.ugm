@@ -1,0 +1,187 @@
+// The Intellivision (Mattel, 1979), for NTSC: a CP1610 (machines/cp1610), the picture chip and the System RAM that
+// passes it the cards (machines/stic), an AY-3-8914 (machines/ay38914) for the sound and the controllers, 240 bytes and
+// 512 bytes of RAM, two ROMs, and the cartridge (cartridge.ugm).
+//
+// One tick is a cycle of the sound chip's clock, 3,579,545 / 2 a second; the processor and the picture chip have a cycle
+// every second tick.
+//
+// Memory, in words. 0000h to 003Fh the picture chip's registers, while they are open; 0100h to 01EFh the RAM of 240
+// bytes; 01F0h to 01FFh the sound chip; 0200h to 035Fh the System RAM; 1000h to 1FFFh the EXEC, the console's own
+// programs; 3000h to 37FFh the graphics ROM and 3800h to 3FFFh the graphics RAM, 512 bytes four times, while the
+// System RAM passes them on. A write reaches the picture chip's registers and the graphics RAM at 4000h, 8000h and
+// C000h above these too, as does a read of register 21h, which does nothing but set the chip. Elsewhere the cartridge
+// answers, or nothing does and a read gives FFFFh. The parts of 8 bits give 0 in the upper byte, except the graphics
+// ROM, which gives FFh there.
+//
+// The EXEC gives the processor its start, 1000h, after a reset, and 1004h for the picture chip's interrupt.
+//
+// Controllers: each has 12 keys, a button on one side for the upper action and two on the other for the lower ones, and
+// a disc with 16 directions, and pulls lines of one of the sound chip's ports low: the left one of port B, the right one
+// of port A.
+//
+// Sources: Joseph Zbiciak's description of the Intellivision's hardware (http://spatula-city.org/~im14u2c/intv/tech/
+// master.html), the Intellivision Wiki's pages Memory Map, System RAM, PSG and Hand Controller, and MAME's
+// Intellivision (BSD-3-Clause; see about.json derivedFrom), which the codes of the controllers, the colours and the
+// parts' upper bytes are from. No claim rests on the colours.
+//
+// Not described: the Entertainment Computer System, the Intellivoice, the Keyboard Component, the consoles for PAL, and
+// the Intellivision II's further ROM.
+
+component intellivision {
+  // 1: held. Bits 0 to 3 up, down, left, right; 4 the upper action button; 5, 6 the lower left and right ones; 7 to 15
+  // the keys 1 to 9, 16 Clear, 17 the key 0, 18 Enter.
+  in hand_left: u19;
+  in hand_right: u19;
+  in left_across: u8;  // sticks, 128 at rest, to the right and down
+  in left_down: u8;
+  in right_across: u8;
+  in right_down: u8;
+  in reset: u1;
+
+  wire cycle: u1;      // the processor's cycle ends in this tick
+  inst cpu: cp1610;
+  inst picture: stic clock cycle;
+  inst system: ra39600 clock cycle;
+  inst psg: ay38914;
+  inst cart: intellivision_cartridge clock cycle;
+
+  mem exec: u8[8192];
+  mem grom: u8[2048];
+  mem gram: u8[512];
+  mem scratch: u8[240];
+  mem screen: u24[46080];
+
+  reg phase: u1;
+  reg power: u4 = 8;   // cycles for which the reset is still held
+  reg started: u1;     // the processor has had its start
+  reg at: u16;         // the address that every part keeps
+
+  wire data: u16;
+  wire keeps: u1;      // an address is on the bus
+  wire address: u16;
+  wire writes: u1;
+  wire copy: u1;       // the graphics memory can be reached
+  wire frame: u1;
+
+  host clock main(ticks = 3579545, seconds = 2);
+  host video display(memory = screen, width = 192, height = 240, frame = frame, pixel_shape = [12, 7]);
+  host audio speaker(samples = 3579545, seconds = 16, strobe = psg.strobe, channels = [psg.level]);
+  host media exec_rom(memory = exec);
+  host media graphics_rom(memory = grom);
+  host media cartridge(memory = cart.file, length = cart.length, optional = 1);
+  host media configuration(memory = cart.config, length = cart.config_length, optional = 1);
+  host pad left(input = hand_left, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+    labels = ["Upper button", "Lower left button", "Lower right button", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Clear", "0", "Enter"],
+    sticks = [left_across, left_down]);
+  host pad right(input = hand_right, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+    labels = ["Upper button", "Lower left button", "Lower right button", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Clear", "0", "Enter"],
+    sticks = [right_across, right_down]);
+  host pad console(input = reset, buttons = [0], labels = ["Reset"]);
+
+  // The colours, as MAME has them.
+  const COLOURS: u24[16] = [
+    0x000000, 0x002DFF, 0xFF3D10, 0xC9CFAB, 0x386B3F, 0x00A756, 0xFAEA50, 0xFFFCFF,
+    0xBDACC8, 0x24B8FF, 0xFFB41F, 0x546E00, 0xFF4E57, 0xA496FF, 0x75CC80, 0xB51A58,
+  ];
+
+  // What a controller pulls low for the buttons and keys, in the order of its bits from 4 on, and for the disc's 16
+  // directions, clockwise from up.
+  const KEYS: u8[15] = [0x5F, 0x9F, 0x3F, 0x7E, 0xBE, 0xDE, 0x7D, 0xBD, 0xDD, 0x7B, 0xBB, 0xDB, 0x77, 0xB7, 0xD7];
+  const DISC: u8[16] = [0xFB, 0xEB, 0xE9, 0xF9, 0xFD, 0xED, 0xEC, 0xFC, 0xFE, 0xEE, 0xE6, 0xF6, 0xF7, 0xE7, 0xE3, 0xF3];
+
+  // The disc's direction for a stick away from its rest by `x` to the right and `y` down: sixteenths of a turn.
+  fn direction(x: u9, y: u9) -> u4 {
+    let ax: u12 = zext(x[8] == 1 ? 0 - x : x, 12);
+    let ay: u12 = zext(y[8] == 1 ? 0 - y : y, 12);
+    // From up or down towards the side: 0 to 4.
+    let turn: u4 = ax * 5 < ay ? 4'd0 : ax * 3 < ay * 2 ? 4'd1 : ay * 5 < ax ? 4'd4 : ay * 3 < ax * 2 ? 4'd3 : 4'd2;
+    return y[8] == 1 || y == 0 ? (x[8] == 1 ? 0 - turn : turn) : x[8] == 1 ? 8 + turn : 8 - turn;
+  }
+
+  fn controller(held: u19, across: u8, down: u8) -> u8 {
+    var lines: u8 = 0xFF;
+    for k: u4 in 0..15 {
+      if (held >> (zext(k, 5) + 4))[0] == 1 { lines = lines & KEYS[k]; }
+    }
+    let keys_x: u9 = held[2] == held[3] ? 9'd0 : held[3] == 1 ? 9'd127 : 9'h181;
+    let keys_y: u9 = held[0] == held[1] ? 9'd0 : held[1] == 1 ? 9'd127 : 9'h181;
+    let still: u1 = keys_x == 0 && keys_y == 0;
+    let x: u9 = still == 1 ? zext(across, 9) - 128 : keys_x;
+    let y: u9 = still == 1 ? zext(down, 9) - 128 : keys_y;
+    let far: u1 = x + 48 > 96 || y + 48 > 96;   // the disc is pressed
+    return far == 1 ? lines & DISC[direction(x, y)] : lines;
+  }
+
+  comb {
+    cycle = phase;
+    copy = system.copy;
+    writes = cpu.bus == 0b110;
+
+    data = cpu.bus == 0b010 ? (started == 1 ? 16'h1004 : 16'h1000)
+      : at[15:6] == 0 ? (copy == 1 && picture.open == 1 ? picture.dout : 16'hFFFF)
+      : at[15:8] == 1 ? (at[7:4] == 15 ? zext(psg.dout, 16) : zext(scratch[at[7:0]], 16))
+      : at >= 0x200 && at < 0x360 ? system.dout
+      : at[15:12] == 1 ? cat(exec[cat(at[11:0], 1'd0)], exec[cat(at[11:0], 1'd1)])
+      : at[15:12] == 3 ? (copy == 0 ? 16'hFFFF : at[11] == 0 ? cat(8'hFF, grom[at[10:0]]) : zext(gram[at[8:0]], 16))
+      : cart.has == 1 ? cart.dout : 16'hFFFF;
+
+    keeps = cpu.bus == 0b100 || cpu.bus == 0b111 || cpu.bus == 0b001;
+    address = cpu.bus == 0b001 ? data : cpu.dout;
+
+    cpu.clock_enable = phase;
+    cpu.din = data;
+    cpu.reset = reset == 1 || power != 0 || cart.ready == 0;
+    cpu.intr = 0;
+    cpu.intrm = picture.intrm;
+    cpu.busrq = picture.busrq;
+    cpu.ebci = 0;
+
+    picture.rs = at[5:0];
+    picture.din = cpu.dout;
+    picture.write = writes == 1 && at[13:6] == 0 && copy == 1;
+    picture.read = cpu.bus == 0b011 && at[13:6] == 0 && copy == 1;
+    picture.card = system.card;
+    picture.pattern = picture.at[11] == 0 ? grom[picture.at[10:0]] : gram[picture.at[8:0]];
+
+    system.at = at[8:0];
+    system.din = cpu.dout;
+    system.write = writes == 1 && at >= 0x200 && at < 0x360;
+    system.accepting = cpu.bus == 0b111;
+    system.given = cpu.busak;
+    system.intrm = picture.intrm;
+    system.fetch = picture.fetch;
+    system.column = picture.column;
+
+    psg.clock = 1;
+    psg.latch = phase == 1 && keeps == 1;
+    psg.wr = phase == 1 && writes == 1;
+    psg.din = keeps == 0 ? cpu.dout[7:0] : address[15:4] == 0x01F ? zext(address[3:0], 8) : 8'hF0;
+    psg.pa_in = controller(hand_right, right_across, right_down);
+    psg.pb_in = controller(hand_left, left_across, left_down);
+
+    cart.at = at;
+    cart.din = cpu.dout;
+    cart.write = writes;
+
+    frame = phase == 1 && picture.frame == 1;
+  }
+
+  tick {
+    phase = ~phase;
+    if cycle == 0 {
+      return;
+    }
+    if power != 0 { power = power - 1; }
+    if cpu.reset == 1 { started = 0; } else if cpu.bus == 0b010 { started = 1; }
+    if keeps == 1 { at = address; }
+    if writes == 1 {
+      if at >= 0x100 && at < 0x1F0 { scratch[at[7:0]] = cpu.dout[7:0]; }
+      if at[13:11] == 0b111 && copy == 1 { gram[at[8:0]] = cpu.dout[7:0]; }
+    }
+    if picture.drawn == 1 {
+      for k: u3 in 0..4 {
+        screen[zext(picture.down, 16) * 192 + zext(picture.across + zext(k, 8), 16)] = COLOURS[(picture.colours >> cat(k[1:0], 2'd0))[3:0]];
+      }
+    }
+  }
+}

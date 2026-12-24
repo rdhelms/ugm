@@ -1,0 +1,58 @@
+// The RCA CDP1861, "Pixie": a picture of 64 pixels by 128 lines in black and white, which a CDP1802 brings it 8 bytes a
+// line through its own bus.
+//
+// One tick is a machine cycle of the processor, which is 8 pixels. A line has 14 of them and a picture 262 lines. The
+// chip asks for an interrupt during the two lines before the picture, and in each of its lines for bytes from cycle 2 to
+// cycle 9, so that the processor gives them in cycles 3 to 10 if the program keeps in step with the lines. `flag` is 1
+// for the four lines before the picture and for its last four.
+//
+// Source: MAME's cdp1861.cpp (BSD-3-Clause; see about.json derivedFrom).
+component cdp1861 {
+  in on: u1;          // for one tick, as the next
+  in off: u1;
+  in reset: u1;
+  in taken: u1;       // the processor gives a byte: its state is 2
+  in din: u8;
+  out dma: u1;
+  out irq: u1;
+  out flag: u1;
+  out frame: u1;
+
+  mem picture: u24[8192];
+
+  reg cycle: u4;
+  reg line: u9;
+  reg shows: u1;
+  reg done: u1;
+
+  wire inside: u1;    // a line of the picture
+
+  proc put(place: u10, v: u8) {
+    for k: u4 in 0..8 {
+      picture[cat(place, k[2:0])] = (v >> (~(k[2:0])))[0] == 1 ? 0xFFFFFF : 0;
+    }
+  }
+
+  comb {
+    inside = line >= 80 && line < 208;
+    dma = shows == 1 && inside == 1 && cycle >= 2 && cycle < 10;
+    irq = shows == 1 && line >= 78 && line < 80;
+    flag = (line >= 76 && line < 80) || (line >= 204 && line < 208);
+    frame = done;
+  }
+
+  tick {
+    done = 0;
+    if inside == 1 && cycle >= 3 && cycle < 11 {
+      put(cat((line - 80)[6:0], (cycle - 3)[2:0]), shows == 1 && taken == 1 ? din : 0);
+    }
+    if reset == 1 || off == 1 { shows = 0; } else if on == 1 { shows = 1; }
+    if cycle != 13 {
+      cycle = cycle + 1;
+    } else {
+      cycle = 0;
+      line = line == 261 ? 0 : line + 1;
+      done = line == 208;
+    }
+  }
+}

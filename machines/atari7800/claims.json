@@ -1,0 +1,52 @@
+{
+  "machine": "atari7800",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "atari7800",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/atari7800-test-card.ts, the made medium of the setup \"UGM's test card\"), run from power-on, shows and sounds what its tables give, in 31 parts: every dot of its title, of its objects in MARIA's six modes, of its objects that overlap and cross the edges, of eight squares copied from the ROM's eight banks to the cartridge's RAM, of its lamps and of the lines between; the lamps with each of the controllers' twelve directions and buttons and the console's five switches held, alone; a button held while the program tells two buttons apart; and a tone of the TIA and one of the POKEY, each within 1 Hz. The wiring is that of MAME's a7800.cpp. Not judged: the colours themselves, which the card takes from machines/atari7800/atari7800.ugm.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Atari 7800",
+        "url": "checks/atari7800-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's Atari 7800 (src/mame/atari/a7800.cpp and maria.cpp, src/devices/bus/a7800 at revision mame0270)",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/a7800.cpp"
+        }
+      },
+      "check": "atari7800-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 31,
+        "passing": 31
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "atari7800",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), atari7800 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atari7800 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atari7800).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "atari7800-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

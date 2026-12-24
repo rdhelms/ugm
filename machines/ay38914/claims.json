@@ -1,0 +1,52 @@
+{
+  "machine": "ay38914",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-ay8914",
+      "subject": "ay38914",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 15 runs of checks/ay38910-mame.ts for this chip (the 14 runs of the AY-3-8910 with each register at the AY-3-8914's number for it: tones, every fixed level, the noise, every envelope shape, reads of every register but the ports', the chip deselected, and random writes; and every envelope shape with the channels at a quarter, half and all of the envelope's level) give, after every step, exactly the volume of each of the three outputs that MAME's ay8914_device gives for them, and give every byte read as MAME's gives it.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's AY-3-8914 (src/devices/sound/ay8910.cpp), driven by test/ay38910-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/ay8910.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's ay8910.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/ay8910.cpp"
+        }
+      },
+      "check": "ay38914-mame",
+      "expect": {
+        "unit": "run",
+        "total": 15,
+        "passing": 15
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "ay38914",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ay38914 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ay38914 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ay38914).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "ay38914-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

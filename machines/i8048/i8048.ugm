@@ -1,0 +1,402 @@
+// Intel's 8048 microcontroller and its relatives with the same instructions (8035, 8039, 8040, 8049, 8050, 8648, 8748
+// and 8749), one tick per machine cycle, which is 15 periods of the crystal. They differ in the bytes of RAM, which is
+// the parameter RAM, and in the ROM, which is outside this component: `pc_out` is the address of the program memory
+// that the cycle reads, and `program` the byte at it, from the chip's own ROM or from outside.
+//
+// An instruction takes one cycle or two. The first reads the opcode, the second the byte after it where there is one,
+// and an instruction does all that it does in its last cycle: `movx` with `read` or `write` is 1 there for the 256 bytes
+// outside, whose address is `address`, `bus_read` for INS A,BUS, and `expand` for the instructions of the 8243, which
+// get the operation and the port in `expand_to` (PROG's fall) and the data in `expand_data` (its rise). At the end of
+// an instruction the processor looks at the interrupts, and one takes two cycles.
+//
+// `clock_enable` 0 holds every register, so that a machine with a shorter tick can run the processor.
+//
+// Derived from MAME's MCS-48 (BSD-3-Clause; see about.json derivedFrom). MAME makes JNI jump again if an interrupt
+// comes right after it; here one look at the line in the last cycle decides both, so there is no such case. What the
+// source leaves open: the opcodes that Intel does not describe do nothing for one cycle, as in MAME; ORL and ANL on BUS
+// work on what was last written there; and MOVX leaves that as it was. Not described: single step, and programming.
+component i8048(RAM: u32 = 64) {
+  in clock_enable: u1;
+  in res: u1;         // the lines, each 1 at its active level
+  in int: u1;
+  in t0: u1;
+  in t1: u1;
+  in program: u8;
+  in bus_in: u8;
+  in p1_in: u8;       // the pins as others drive them, 1 where nothing pulls one down
+  in p2_in: u8;
+  out pc_out: u12;
+  out address: u8;
+  out movx: u1;
+  out read: u1;
+  out write: u1;
+  out data: u8;       // what MOVX writes
+  out bus_read: u1;
+  out bus: u8;        // the latches
+  out p1: u8;
+  out p2: u8;
+  out expand: u1;
+  out expand_to: u4;  // the operation (0 read, 1 write, 2 OR, 3 AND) and the port less 4
+  out expand_data: u4;
+  out t0_clock: u1;   // 1 after ENT0 CLK: T0 gives the crystal's frequency divided by 3
+  out sync: u1;       // 1 in the first cycle of an instruction
+
+  mem ram: u8[RAM];   // R0 to R7, the stack from 8 on, and the other bank's R0 to R7 from 24 on
+  reg a: u8;
+  reg c: u1;          // the program status word: carry, auxiliary carry, F0, bank, stack pointer
+  reg ac: u1;
+  reg f0: u1;
+  reg bs: u1;
+  reg sp: u3;
+  reg f1: u1;
+  reg pc: u12;
+  reg mb: u1;         // SEL MB: bit 11 of the next jump or call
+  reg latch: u8 = 0xff;
+  reg port1: u8 = 0xff;
+  reg port2: u8 = 0xff;
+  reg timer: u8;
+  reg prescaler: u5;
+  reg timing: u1;     // STRT T
+  reg counting: u1;   // STRT CNT
+  reg t1_last: u1;
+  reg flag: u1;       // JTF's
+  reg overflow: u1;   // the timer's interrupt is waiting
+  reg int_enabled: u1;
+  reg timer_enabled: u1;
+  reg serving: u1;    // from an interrupt to RETR
+  reg clocked: u1;
+
+  reg second: u1;
+  reg taking: u2;     // the interrupt that the next two cycles take: 1 the line's, 2 the timer's
+  reg ir: u8;
+
+  wire op: u8;        // the instruction that is run
+  wire last: u1;      // its last cycle
+  wire pointer: u8;   // the byte that R0 or R1 holds
+  wire at: u8;        // the RAM's address that it uses
+
+  fn two(o: u8) -> u1 {
+    match o[3:0] {
+      0 | 1 => { return o[7:4] == 8 || o[7:4] == 9 || o[7:4] == 0xb; }
+      2 => { return o[4] == 1 || o[7:4] == 0; }
+      3 => { return !(o[7:4] == 3 || o[7:4] == 6 || o[7:4] == 7 || o[7:4] == 0xc || o[7:4] == 0xf); }
+      4 => { return 1; }
+      5 | 7 => { return 0; }
+      6 => { return !(o[7:4] == 0 || o[7:4] == 6 || o[7:4] == 0xa || o[7:4] == 0xd); }
+      _ => {
+        match o[7:4] {
+          0 | 8 | 9 => { return o[3:0] != 0xb; }
+          3 => { return o[3:0] != 0xb && o[3:0] != 8; }
+          0xb | 0xe => { return 1; }
+          _ => { return 0; }
+        }
+      }
+    }
+  }
+
+  // The byte that the second cycle reads: the one after the opcode, or for MOVP, MOVP3 and JMPP a table's.
+  fn second_address() -> u12 {
+    match ir {
+      0xa3 | 0xb3 => { return cat(pc[11:8], a); }
+      0xe3 => { return cat(4'd3, a); }
+      _ => { return pc; }
+    }
+  }
+
+  fn stack(high: u1) -> u8 { return 8 + cat(4'd0, sp, high); }
+  fn masked(v: u8) -> u8 { return v & (RAM - 1)[7:0]; }
+  fn word() -> u8 { return cat(c, ac, f0, bs, 1'd1, sp); }
+
+  fn condition() -> u1 {
+    match op[7:4] {
+      1 => { return flag; }
+      2 => { return !t0; }
+      3 => { return t0; }
+      4 => { return !t1; }
+      5 => { return t1; }
+      7 => { return f1; }
+      8 => { return int; }
+      9 => { return a != 0; }
+      0xb => { return f0; }
+      0xc => { return a == 0; }
+      0xe => { return !c; }
+      _ => { return c; }
+    }
+  }
+
+  comb {
+    op = second ? ir : program;
+    last = taking == 0 && !res && second == two(op);
+    pointer = ram[cat(bs, bs, 2'd0, op[0])];
+    at = op[3] ? cat(3'd0, bs, bs, op[2:0]) : masked(pointer);
+    pc_out = second ? second_address() : pc;
+    movx = last && op[7:5] == 0b100 && op[3:1] == 0;
+    read = movx && op[4] == 0;
+    write = movx && op[4] == 1;
+    address = pointer;
+    data = a;
+    bus_read = last && op == 0x08;
+    bus = latch;
+    p1 = port1;
+    p2 = port2;
+    expand = last && op[3:2] == 3 && (op[7:4] == 0 || op[7:4] == 3 || op[7:5] == 0b100);
+    expand_to = cat(op[7] ? cat(1'd1, op[4]) : cat(1'd0, op[4]), op[1:0]);
+    expand_data = a[3:0];
+    t0_clock = clocked;
+    sync = second == 0 && taking == 0;
+  }
+
+  proc add(v: u8, carry: u1) {
+    let sum: u9 = cat(1'd0, a) + cat(1'd0, v) + cat(8'd0, carry);
+    let half: u5 = cat(1'd0, a[3:0]) + cat(1'd0, v[3:0]) + cat(4'd0, carry);
+    a = sum[7:0];
+    c = sum[8];
+    ac = half[4];
+  }
+
+  // The operations with A, by the row of the opcodes that use a register.
+  proc operate(row: u4, v: u8) {
+    match row {
+      4 => { a = a | v; }
+      5 => { a = a & v; }
+      6 => { add(v, 0); }
+      7 => { add(v, c); }
+      0xd => { a = a ^ v; }
+      _ => { a = v; }
+    }
+  }
+
+  proc adjust() {
+    if a[3:0] > 9 || ac {
+      if a > 0xf9 { c = 1; }
+      a = a + 6;
+    }
+    if a[7:4] > 9 || c {
+      a = a + 0x60;
+      c = 1;
+    }
+  }
+
+  proc after() { pc[10:0] = pc[10:0] + 1; }
+
+  proc push() {
+    ram[stack(0)] = pc[7:0];
+    ram[stack(1)] = cat(c, ac, f0, bs, pc[11:8]);
+    sp = sp + 1;
+  }
+
+  proc pull(status: u1) {
+    sp = sp - 1;
+    let high: u8 = ram[stack(1)];
+    pc = cat(high[3] && !serving, high[2:0], ram[stack(0)]);
+    if status { c = high[7]; ac = high[6]; f0 = high[5]; bs = high[4]; }
+  }
+
+  proc jump_if(taken: u1) {
+    if taken { pc[7:0] = program; } else { after(); }
+  }
+
+  // The rows whose operand is in the RAM, at `at`.
+  proc with_ram() {
+    let v: u8 = ram[at];
+    match op[7:4] {
+      0 | 8 | 9 | 0xc | 0xe => {}
+      1 => { ram[at] = v + 1; }
+      2 => { ram[at] = a; a = v; }
+      3 => { ram[at] = cat(v[7:4], a[3:0]); a[3:0] = v[3:0]; }
+      0xa => { ram[at] = a; }
+      0xb => { ram[at] = program; after(); }
+      _ => { operate(op[7:4], v); }
+    }
+  }
+
+  proc with_register() {
+    match op[7:4] {
+      0xc => { ram[at] = ram[at] - 1; }
+      0xe => {
+        let v: u8 = ram[at] - 1;
+        ram[at] = v;
+        jump_if(v != 0);
+      }
+      _ => { with_ram(); }
+    }
+  }
+
+  proc ports() {
+    if op[2] == 1 {
+      if expand_to[3:2] == 0 {
+        port2 = port2 | 0x0f;
+        a = cat(4'd0, p2_in[3:0]);
+      } else {
+        port2[3:0] = a[3:0];
+      }
+      return;
+    }
+    match op {
+      0x08 => { a = bus_in; }
+      0x09 => { a = p1_in & port1; }
+      0x0a => { a = p2_in & port2; }
+      0x39 => { port1 = a; }
+      0x3a => { port2 = a; }
+      0x88 => { latch = latch | program; after(); }
+      0x89 => { port1 = port1 | program; after(); }
+      0x8a => { port2 = port2 | program; after(); }
+      0x98 => { latch = latch & program; after(); }
+      0x99 => { port1 = port1 & program; after(); }
+      0x9a => { port2 = port2 & program; after(); }
+      _ => {}
+    }
+  }
+
+  proc immediate() {
+    match op[7:4] {
+      0 => { add(program, 0); after(); }
+      1 => { add(program, c); after(); }
+      2 | 4 | 5 | 0xd => { operate(op[7:4], program); after(); }
+      8 => { pull(0); }
+      9 => { serving = 0; pull(1); }
+      0xa | 0xe => { a = program; }
+      0xb => { pc[7:0] = program; }
+      _ => {}
+    }
+  }
+
+  proc control() {
+    match op[7:4] {
+      0 => { int_enabled = 1; }
+      1 => { int_enabled = 0; }
+      2 => { timer_enabled = 1; }
+      3 => { timer_enabled = 0; overflow = 0; }
+      4 => {
+        if !counting { t1_last = t1; }
+        counting = 1;
+        timing = 0;
+      }
+      5 => { timing = 1; counting = 0; prescaler = 0; }
+      6 => { timing = 0; counting = 0; }
+      7 => { clocked = 1; }
+      8 => { f0 = 0; }
+      9 => { f0 = ~f0; }
+      0xa => { f1 = 0; }
+      0xb => { f1 = ~f1; }
+      0xc => { bs = 0; }
+      0xd => { bs = 1; }
+      0xe => { mb = 0; }
+      _ => { mb = 1; }
+    }
+  }
+
+  proc accumulator() {
+    match op[7:4] {
+      0 => { a = a - 1; }
+      1 => { a = a + 1; }
+      2 => { a = 0; }
+      3 => { a = ~a; }
+      4 => { a = cat(a[3:0], a[7:4]); }
+      5 => { adjust(); }
+      6 => { let low: u1 = a[0]; a = cat(c, a[7:1]); c = low; }
+      7 => { a = cat(a[0], a[7:1]); }
+      9 => { c = 0; }
+      0xa => { c = ~c; }
+      0xc => { a = word(); }
+      0xd => { c = a[7]; ac = a[6]; f0 = a[5]; bs = a[4]; sp = a[2:0]; }
+      0xe => { a = cat(a[6:0], a[7]); }
+      0xf => { let high: u1 = a[7]; a = cat(a[6:0], c); c = high; }
+      _ => {}
+    }
+  }
+
+  proc execute() {
+    match op[3:0] {
+      0 | 1 => { if movx { if read { a = bus_in; } } else { with_ram(); } }
+      2 => {
+        if op[4] == 1 { jump_if((a >> op[7:5])[0]); }
+        else {
+          match op[7:5] {
+            0 => { latch = a; }
+            2 => { a = timer; }
+            3 => { timer = a; }
+            _ => {}
+          }
+        }
+      }
+      3 => { immediate(); }
+      4 => {
+        after();
+        if op[4] == 1 { push(); }
+        pc = cat(mb && !serving, op[7:5], program);
+      }
+      5 => { control(); }
+      6 => {
+        if two(op) {
+          jump_if(condition());
+          if op[7:4] == 1 { flag = 0; }
+        }
+      }
+      7 => { accumulator(); }
+      _ => {
+        match op[7:4] {
+          0 | 3 | 8 | 9 => { ports(); }
+          _ => { with_register(); }
+        }
+      }
+    }
+  }
+
+  proc count() {
+    var step: u1 = 0;
+    if timing {
+      step = prescaler == 31;
+      prescaler = prescaler + 1;
+    }
+    if counting {
+      step = t1_last && !t1;
+      t1_last = t1;
+    }
+    if step {
+      timer = timer + 1;
+      if timer == 0 {
+        flag = 1;
+        if timer_enabled { overflow = 1; }
+      }
+    }
+  }
+
+  proc reset() {
+    pc = 0;
+    f0 = 0; bs = 0; sp = 0; f1 = 0; mb = 0;
+    int_enabled = 0; timer_enabled = 0; timing = 0; counting = 0; flag = 0; overflow = 0; serving = 0;
+    clocked = 0;
+    latch = 0xff; port1 = 0xff; port2 = 0xff;
+    second = 0; taking = 0;
+  }
+
+  tick {
+    if clock_enable {
+      if res { reset(); return; }
+      count();
+      if taking != 0 {
+        if second {
+          push();
+          pc = taking == 1 ? 12'd3 : 12'd7;
+          serving = 1;
+          if taking == 2 { overflow = 0; }
+          taking = 0;
+        }
+        second = ~second;
+      } else {
+        if !second { ir = program; after(); }
+        if last {
+          execute();
+          second = 0;
+          if !serving {
+            if int && int_enabled { taking = 1; }
+            else if overflow && timer_enabled { taking = 2; }
+          }
+        } else {
+          second = 1;
+        }
+      }
+    }
+  }
+}

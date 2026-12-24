@@ -1,0 +1,318 @@
+// The Standard Television Interface Chip of the Intellivision, the General Instrument AY-3-8900, one tick per cycle of
+// the Intellivision's processor, in which the chip draws four dots. A line is 57 cycles and a frame 262 lines.
+//
+// It draws 20 by 12 cards of 8 by 8 dots, each dot two lines high, of which the last column of dots stays covered, and
+// 8 movable objects over them, whose dots can be one line high. The cards are words of the machine's RAM, which gives
+// the chip one row of 20 at a time: `fetch` asks for the word of card `column` of the next row, and in the other lines
+// of a row the machine gives the same words again. The cards' and the objects' patterns come from the graphics memory,
+// a byte in a cycle: `at` is its address, 0 to 7FFh in the ROM and 800h to 9FFh in the RAM.
+//
+// Lines are counted from the change of `intrm` to 1, just after the last line of cards. The cards are in lines 70 to 261,
+// lower by the vertical delay. In a frame in which the program wrote register 20h, the chip asks for the bus (`busrq`) in
+// cycle 3790 for 42 cycles, and for each row of cards for 110 cycles from the line but one before its first; in other
+// frames it asks for nothing and draws the border's colour alone. The registers are open for 2900 cycles from the
+// start of a frame, and while the program has not written register 20h.
+//
+// Registers (`rs`): 00h to 07h an object's place across (bits 7..0; 0 hides it and stops its collisions), whether it
+// takes part in collisions (8), shows (9) and is twice as wide (10); 08h to 0Fh its place down (6..0), whether it is two
+// patterns high (7), the height of a dot (8 and 9: 1, 2, 4 or 8 lines), and whether it is mirrored across (10) and down
+// (11); 10h to 17h its colour (2..0 and 12), pattern (10..3), whether that is in the RAM (11), and whether the cards'
+// set dots cover it (13); 18h to 1Fh what it has touched: the objects 0 to 7, a card's set dot (8) and the border (9);
+// 20h, written: this frame shows cards; 21h: written, cards have a background colour each; read, the colour stack gives
+// it; 28h to 2Bh the colour stack; 2Ch the border's colour; 30h and 31h the delays across and down; 32h: the border
+// covers the first column (0) and the first row (1) of cards.
+//
+// Sources: Joseph Zbiciak's description of the Intellivision's hardware (http://spatula-city.org/~im14u2c/intv/tech/
+// master.html) for the times of the lines and rows; the Intellivision Wiki's pages STIC and VBlank Period 1 for when
+// the registers are open and for the 64 patterns of the ROM that cards and objects can have while each card has a
+// background colour; and MAME's STIC (BSD-3-Clause; see about.json derivedFrom) for the registers and the picture.
+// What they leave open: where in a line and in the frame the picture starts (here 13 dots and 24 lines of border come
+// before the first card, and the picture has 24 lines after the last, as MAME has them). An object touches the border
+// in the 16 lines above the first card's and in the line below the last card's, and objects touch each other in the
+// picture. (MAME counts the lines and dots further away too.)
+component stic {
+  in rs: u6;
+  in din: u16;
+  in write: u1;
+  in read: u1;
+  out dout: u16;
+  out open: u1;
+  in card: u16;
+  out column: u5;
+  out fetch: u1;
+  out at: u12;
+  in pattern: u8;
+  out intrm: u1;
+  out busrq: u1;
+  out colours: u16; // of four dots, the first in bits 3..0, for the picture (192 by 240) at `across` and `down`
+  out across: u8;
+  out down: u8;
+  out drawn: u1;    // 1 while there are such dots
+  out frame: u1;
+
+  const TOP: u9 = 70;      // the first line of cards
+  const LAST: u9 = 261;
+  const LEFT: u9 = 13;     // the first dot of the cards in the picture
+  const RIGHT: u9 = 171;   // the last
+
+  mem x: u11[8];
+  mem y: u12[8];
+  mem look: u14[8];
+  mem touched: u10[8];
+  mem stack: u4[4];
+  reg border: u4;
+  reg delay_across: u3;
+  reg delay_down: u3;
+  reg cover_column: u1;
+  reg cover_row: u1;
+  reg stacked: u1;         // the colour stack gives the backgrounds
+  reg enabled: u1;         // register 20h was written in this frame
+  reg showing: u1;
+
+  reg line: u9;
+  reg h: u6;
+  reg cycle: u14;
+  reg row_stack: u2;       // the place in the colour stack at the start of this row
+  reg place: u2;           // and at this card
+  mem over: u8[192];       // which objects have a set dot at each dot of the line
+  mem dots: u8[20];        // of the line's cards: the set dots, their colour in each half, and the background
+  mem colour_left: u4[20];
+  mem colour_right: u4[20];
+  mem back: u4[20];
+  reg group: u16;
+  reg group_across: u8;
+  reg group_down: u8;
+  reg group_drawn: u1;
+  reg new_frame: u1;
+
+  // The step of the line: an object's byte (cycles 0 to 7), a card's (8 to 27), and, in the last line, the bytes of the
+  // line below it (28 to 35).
+  wire objects: u1;
+  wire below: u1;
+  wire cards: u1;
+  wire n: u3;              // the object
+  wire object_row: u10;    // how far the line is below the object's first, two's complement
+  wire object_here: u1;
+  wire card_line: u9;      // the line, from the first line of the cards
+  wire square: u1;         // the card has four coloured squares
+
+  comb {
+    below = line == LAST && h >= 28 && h < 36;
+    objects = showing && (below || (h < 8 && line >= TOP - 16));
+    n = below ? h[2:0] - 3'd4 : h[2:0];
+    object_row = zext(line, 10) - zext(TOP - 16, 10) + zext(below, 10)
+      - cat(2'd0, zext(y[n][6:0], 8) + zext(delay_down, 8)) * 2;
+    object_here = object_row >> (zext(y[n][7], 3) + zext(y[n][9:8], 3) + 3'd3) == 0;
+    card_line = line - TOP - zext(delay_down, 9) * 2;
+    column = (h - 8)[4:0];
+    cards = showing && h >= 8 && h < 28 && line >= TOP + zext(delay_down, 9) * 2;
+    fetch = cards && card_line[3:0] == 0;
+    square = stacked && card[12:11] == 0b10;
+    at = objects ? object_address(look[n], y[n], object_row) : card_address(card, card_line[3:1]);
+    intrm = cycle < 3790;
+    busrq = showing && ((cycle >= 3790 && cycle < 3832) || row_request());
+    open = cycle < 2900 || !enabled;
+    dout = value(rs);
+    colours = group;
+    across = group_across;
+    down = group_down;
+    drawn = group_drawn;
+    frame = new_frame;
+  }
+
+  // The rows' requests: 110 cycles from the line before each row's first, and the start of a thirteenth's.
+  fn row_request() -> u1 {
+    let since: u9 = line + 1 - TOP - zext(delay_down, 9) * 2;
+    return line + 1 >= TOP + zext(delay_down, 9) * 2 && (since[3:0] == 0 || (since[3:0] == 1 && h < 53));
+  }
+
+  fn object_address(a: u14, p: u12, r: u10) -> u12 {
+    let row: u4 = (r >> p[9:8])[3:0];
+    let turned: u4 = p[11] == 0 ? row : p[7] == 1 ? ~row : cat(1'd0, ~row[2:0]);
+    if a[11] == 1 {
+      return cat(3'b100, cat(a[8:3], 3'd0) + zext(turned, 9));
+    }
+    return cat(1'd0, cat(stacked == 1 ? a[10:9] : 2'd0, a[8:3], 3'd0) + zext(turned, 11));
+  }
+
+  fn card_address(w: u16, r: u3) -> u12 {
+    return w[11] == 1 ? cat(3'b100, w[8:3], r) : cat(1'd0, stacked == 1 ? w[10:9] : 2'd0, w[8:3], r);
+  }
+
+  fn value(r: u6) -> u16 {
+    if r[5] == 0 {
+      match r[4:3] {
+        0 => { return cat(5'b00111, x[r[2:0]]); }
+        1 => { return cat(4'b0011, y[r[2:0]]); }
+        2 => { return cat(2'b00, look[r[2:0]]); }
+        _ => { return cat(6'b001111, touched[r[2:0]]); }
+      }
+    }
+    match r[4:0] {
+      8 | 9 | 10 | 11 => { return cat(12'h3FF, stack[r[1:0]]); }
+      12 => { return cat(12'h3FF, border); }
+      16 => { return cat(13'h7FF, delay_across); }
+      17 => { return cat(13'h7FF, delay_down); }
+      18 => { return cat(14'hFFF, cover_row, cover_column); }
+      _ => { return 0x3FFF; }
+    }
+  }
+
+  proc store() {
+    if rs[5] == 0 {
+      match rs[4:3] {
+        0 => { x[rs[2:0]] = din[10:0]; }
+        1 => { y[rs[2:0]] = din[11:0]; }
+        2 => { look[rs[2:0]] = din[13:0]; }
+        _ => { touched[rs[2:0]] = din[9:0] & ~(10'd1 << rs[2:0]); }
+      }
+      return;
+    }
+    match rs[4:0] {
+      0 => { enabled = 1; }
+      1 => { stacked = 0; }
+      8 | 9 | 10 | 11 => { stack[rs[1:0]] = din[3:0]; }
+      12 => { border = din[3:0]; }
+      16 => { delay_across = din[2:0]; }
+      17 => { delay_down = din[2:0]; }
+      18 => { cover_column = din[0]; cover_row = din[1]; }
+      _ => {}
+    }
+  }
+
+  // An object's dots in this line, from the byte that the graphics memory gives.
+  proc object() {
+    let p: u11 = x[n];
+    if p[7:0] == 0 || p[9:8] == 0 || !object_here || pattern == 0 {
+      return;
+    }
+    if below == 1 || line < TOP + (cover_row == 1 ? 9'd16 : 9'd0) {
+      if p[8] == 1 { touched[n] = touched[n] | 0x200; }
+    }
+    if below == 1 {
+      return;
+    }
+    let first: u9 = zext(p[7:0], 9) + zext(delay_across, 9) + LEFT - 8;
+    let width: u5 = p[10] == 1 ? 5'd16 : 5'd8;
+    var met: u8 = 0;       // the objects that this one's dots meet
+    for k: u5 in 0..16 {
+      let bit: u3 = p[10] == 1 ? k[3:1] : k[2:0];
+      if k < width && (pattern >> (y[n][10] == 1 ? bit : ~bit))[0] == 1 {
+        let dot: u9 = first + zext(k, 9);
+        if dot < 192 {
+          met = met | over[dot[7:0]];
+          over[dot[7:0]] = over[dot[7:0]] | (8'd1 << n);
+        }
+        if p[8] == 1 && (dot < LEFT + (cover_column == 1 ? 9'd8 : 9'd0) || dot > RIGHT) {
+          touched[n] = touched[n] | 0x200;
+        }
+      }
+    }
+    if p[8] == 1 && met != 0 {
+      for k: u4 in 0..8 {
+        if (met >> k)[0] == 1 && x[k[2:0]][8] == 1 {
+          touched[n] = touched[n] | (10'd1 << k);
+          touched[k[2:0]] = touched[k[2:0]] | (10'd1 << n);
+        }
+      }
+    }
+  }
+
+  proc card_dots() {
+    let advances: u1 = stacked && card[13] && !square;
+    let now: u2 = place + zext(advances, 2);
+    place = now;
+    if column == 19 && card_line[3:0] == 15 { row_stack = now; }
+    back[column] = stacked == 1 ? stack[now] : cat(card[12], card[13], card[10:9]);
+    if square == 1 {
+      let left: u3 = card_line[3] == 0 ? card[2:0] : card[8:6];
+      let right: u3 = card_line[3] == 0 ? card[5:3] : cat(card[13], card[10:9]);
+      dots[column] = cat(left == 7 ? 4'd0 : 4'd15, right == 7 ? 4'd0 : 4'd15);
+      colour_left[column] = zext(left, 4);
+      colour_right[column] = zext(right, 4);
+    } else {
+      let c: u4 = cat(stacked & card[12], card[2:0]);
+      dots[column] = pattern;
+      colour_left[column] = c;
+      colour_right[column] = c;
+    }
+  }
+
+  // Four dots of the picture.
+  proc draw() {
+    let base: u8 = cat((h - 9)[5:0], 2'd0);
+    let start: u9 = LEFT + (cover_column == 1 ? 9'd8 : zext(delay_across, 9));
+    let in_lines: u1 = showing && line >= TOP;
+    let shown: u1 = in_lines && line >= TOP + (cover_row == 1 ? 9'd16 : zext(delay_down, 9) * 2);
+    let touching: u1 = in_lines && line >= TOP + (cover_row == 1 ? 9'd16 : 9'd0);
+    var out_: u16 = 0;
+    for k: u3 in 0..4 {
+      let dot: u8 = base + zext(k, 8);
+      let wide: u9 = zext(dot, 9);
+      var c: u4 = border;
+      if in_lines == 1 && wide >= LEFT && wide <= RIGHT {
+        let place_: u9 = wide - LEFT - zext(delay_across, 9);
+        let j: u5 = place_[7:3];
+        let in_cards: u1 = place_[8] == 0 && card_line[8] == 0;
+        let set: u1 = in_cards == 1 ? (dots[j] >> ~place_[2:0])[0] : 1'd0;
+        c = in_cards == 0 ? border : set == 0 ? back[j] : place_[2] == 0 ? colour_left[j] : colour_right[j];
+        let who: u8 = over[dot];
+        if who != 0 {
+          over[dot] = 0;
+          var found: u1 = 0;
+          for m: u4 in 0..8 {
+            if (who >> m)[0] == 1 {
+              if set == 1 && touching == 1 && x[m[2:0]][8] == 1 && (cover_column == 0 || wide >= LEFT + 8) {
+                touched[m[2:0]] = touched[m[2:0]] | 0x100;
+              }
+              if found == 0 && x[m[2:0]][9] == 1 && (set == 0 || look[m[2:0]][13] == 0) {
+                found = 1;
+                c = cat(look[m[2:0]][12], look[m[2:0]][2:0]);
+              }
+            }
+          }
+        }
+        if shown == 0 || wide < start { c = border; }
+      } else {
+        over[dot] = 0;
+      }
+      out_ = out_ | (zext(c, 16) << cat(k[1:0], 2'd0));
+    }
+    group = out_;
+    group_across = base;
+  }
+
+  tick {
+    if objects == 1 { object(); }
+    if h == 7 { place = row_stack; }
+    if cards == 1 && card_line[8:6] != 3 { card_dots(); }
+    group_drawn = 0;
+    if h >= 9 && (line >= 46 || line < 24) {
+      draw();
+      group_down = line >= 46 ? (line - 46)[7:0] : (line + 216)[7:0];
+      group_drawn = 1;
+    }
+    new_frame = line == 24 && h == 0;
+    if open == 1 {
+      if write == 1 { store(); }
+      if read == 1 && rs == 0x21 { stacked = 1; }
+    }
+    cycle = cycle + 1;
+    h = h + 1;
+    if h == 57 {
+      h = 0;
+      line = line + 1;
+      if line == TOP - 16 {
+        showing = enabled;
+        row_stack = 0;
+        for i: u8 in 0..192 { over[i] = 0; }
+      }
+      if line == LAST + 1 {
+        line = 0;
+        cycle = 0;
+        enabled = 0;
+        showing = 0;
+      }
+    }
+  }
+}

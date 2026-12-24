@@ -1,0 +1,20 @@
+// The CMOS 6502 on a bus with 64 KiB of RAM at every address: the machine that the SingleStepTests corpus assumes. Its
+// interrupt and control inputs are held at their inactive levels.
+
+component wdc65c02_bench(VARIANT: u2 = 2) {
+  inst cpu: wdc65c02(VARIANT = VARIANT);
+  mem m: u8[65536];
+
+  comb {
+    cpu.din = cpu.rw == 1 ? m[cpu.addr] : cpu.dout;
+    cpu.clock_enable = 1;
+    cpu.irq = 0;
+    cpu.nmi = 0;
+    cpu.res = 0;
+    cpu.rdy = 1;
+  }
+
+  tick {
+    if cpu.rw == 0 { m[cpu.addr] = cpu.dout; }
+  }
+}
