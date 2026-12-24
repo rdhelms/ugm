@@ -289,11 +289,10 @@ component agi(VOICES: u1 = 1) {
   mem o_ctc: u8[256];
   mem o_mot: u2[256];       // how it moves: 0 as told, 1 wandering, 2 following ego, 3 to a place
   mem o_cyc: u2[256];       // how its cels change: 0 forwards, 1 to the last, 2 to the first, 3 backwards
-  mem o_p1: u8[256];        // what the motion keeps
+  mem o_p1: u8[256];        // what the motion keeps. For cels that stop, the first is the flag set then
   mem o_p2: u8[256];
   mem o_p3: u8[256];
   mem o_p4: u8[256];
-  mem o_end: u8[256];       // the flag that is set when its cels have come to their end
   mem o_bx: u8[256];        // where it was last drawn, and that cel's size
   mem o_by: u8[256];
   mem o_bw: u8[256];
@@ -309,6 +308,7 @@ component agi(VOICES: u1 = 1) {
   // The menu: the headings, and the items under each.
   mem mh_col: u8[16];
   mem mh_len: u8[16];
+  mem mh_item: u7[16];      // the item chosen under it
   mem mh_first: u8[17];     // its first item; the next heading's first item ends it
   mem mi_len: u8[64];
   mem mi_ctl: u8[64];
@@ -318,11 +318,12 @@ component agi(VOICES: u1 = 1) {
 
   mem stk: u7[16];          // the modes to go on to
   mem kq: u17[16];          // keys pressed and not yet read: bit 16 a direction, else its code and its character
+  mem was: u1[83];          // the keys held, as last seen
   mem tb: u8[2048];         // a message's text, made
   mem s_kind: u3[8];        // the texts being read, one inside another
   mem s_at: u25[8];
   mem s_j: u4[8];
-  mem num: u8[4];           // a number's digits
+  mem num: u8[16];          // a number's digits
   mem ib: u8[48];           // the input line
   mem last: u8[48];         // the line entered last
   mem pb: u8[48];           // the line being parsed
@@ -456,6 +457,7 @@ component agi(VOICES: u1 = 1) {
   reg s_from: u16;          // the least order that is still to draw, as sorting row * 256 + number
   reg s_best: u17;
   reg s_i: u9;
+  reg moving: u1;           // whether BLITS is for the objects with UPDATE only
   reg b_i: u9;              // the object that BLITS does next
   // Drawing a cel.
   reg e_to: u2;             // into: 0 the picture, 1 mid, 2 cur
@@ -480,6 +482,8 @@ component agi(VOICES: u1 = 1) {
   reg y1: u8;
   // add.to.pic
   reg m_box: u8;
+  reg m_to: u15;            // the rest of its top line
+  reg m_left: u15;
   reg m_h: u8;
   reg m_y: u8;
   reg m_w: u8;
@@ -487,7 +491,7 @@ component agi(VOICES: u1 = 1) {
   // Text.
   reg text: u1;             // the text screen is shown (text.screen)
   reg t_fg: u4 = 15;        // the colours of display, get.string and get.num
-  reg t_bg: u4;
+  reg t_bg: u5;
   reg a_fg: u4 = 15;        // the colours that the game asked for
   reg a_bg: u4;
   reg pic_top: u5;          // the text row at which the picture begins
@@ -517,7 +521,7 @@ component agi(VOICES: u1 = 1) {
   reg p_col: u6;
   reg p_left: u6;           // the column where it goes on after a line
   reg p_fg: u4;
-  reg p_bg: u4;
+  reg p_bg: u5;
   reg say: u5;
   reg say_at: u11;
   reg rqn: u4;
@@ -558,19 +562,16 @@ component agi(VOICES: u1 = 1) {
   reg g_col: u6;
   reg g_max: u6;
   reg g_n: u6;
-  reg g_i: u6;
+  reg g_i: u6;              // the column of the input line that is drawn next
   reg g_for: u2;            // for: 0 a string, 1 a number, 2 the name of a saved game
   reg g_to: u8;
   reg g_new: u1;
-  reg g_end: u1;
 
   // The keyboard.
   reg kh: u4;               // the first and the next free place of kq
   reg kt: u4;
-  reg was: u83;             // the keys held, as last seen
-  reg ki: u7;               // the key looked at in this tick
-  reg k_rep: u7;            // the key pressed last, and the ticks until it repeats
-  reg k_time: u32;
+  reg k_rep: u7;            // the key pressed last, and the frames until it repeats
+  reg k_time: u5;
 
   // The menu, what is carried, and the list of saved games.
   reg mh: u5;
@@ -578,8 +579,7 @@ component agi(VOICES: u1 = 1) {
   reg menu_done: u1;        // submit.menu
   reg menu_ask: u1;         // menu.input
   reg menu_lock: u1;        // allow.menu(0)
-  reg mhi: u4;              // the heading and the item chosen
-  reg mii: u7;
+  reg mhi: u4;              // the heading chosen
   reg cn: u8;               // the things carried
   reg ci: u8;
   reg cc: u6;
@@ -1294,7 +1294,7 @@ component agi(VOICES: u1 = 1) {
       _ => {}
     }
     // Versions before 2.4 have no width in print.at and print.at.v.
-    pc = pc + 1 + zext((op == 0x97 || op == 0x98) && ver < 0x2400 ? 8'd3 : ARGS[op], 25);
+    pc = pc + 1 + zext((op == 0x97 || op == 0x98) && ver < 0x2272 ? 8'd3 : ARGS[op], 25);
     match op {
       0x00 => { ret(); }
       0x01 => { if v0 != 255 { vars[a0] = v0 + 1; } }
@@ -1349,7 +1349,7 @@ component agi(VOICES: u1 = 1) {
       0x39 => { vars[a1] = o_pri[a0]; }
       0x3A => { set_update(a0, 0); }
       0x3B => { set_update(a0, 1); }
-      0x3C => { stale = 1; after(LOGIC); after(BLITS); render(); }
+      0x3C => { stale = 1; moving = 0; after(LOGIC); after(BLITS); render(); }
       0x3D => { o_fl[a0] = o_fl[a0] | IGNHOR; }
       0x3E => { o_fl[a0] = o_fl[a0] & ~IGNHOR; }
       0x3F => { horizon = a0; }
@@ -1415,6 +1415,7 @@ component agi(VOICES: u1 = 1) {
         g_to = a0;
         g_max = a4 > 40 ? 40 : a4[5:0];
         g_new = 1;
+        input_cursor_away();
         after(LOGIC);
         after(EDIT);
         put(a1, a2 < 25 ? a2[4:0] : 24, a3 < 40 ? a3[5:0] : 0);
@@ -1426,6 +1427,7 @@ component agi(VOICES: u1 = 1) {
         g_to = a1;
         g_max = 4;
         g_new = 1;
+        input_cursor_away();
         after(LOGIC);
         after(EDIT);
         put(a0, in_row, 0);
@@ -1459,8 +1461,8 @@ component agi(VOICES: u1 = 1) {
       0x92 => { scan[ln] = 0; }
       0x93 => { put_object(a0, a1, a2); }
       0x94 => { put_object(a0, v1, v2); }
-      0x97 => { print(a0, a1, a2, ver < 0x2400 ? 30 : a3); }
-      0x98 => { print(v0, a1, a2, ver < 0x2400 ? 30 : a3); }
+      0x97 => { print(a0, a1, a2, ver < 0x2272 ? 30 : a3); }
+      0x98 => { print(v0, a1, a2, ver < 0x2272 ? 30 : a3); }
       0x9A => { clear_text(a0, a1, a2, a3, a4); }
       0x9C => { set_menu(a0); }
       0x9D => { set_menu_item(a0, a1); }
@@ -1502,14 +1504,12 @@ component agi(VOICES: u1 = 1) {
       menu_ask = 0;
       if mh != 0 {
         after(KEYS);
-        mhi = 0;
-        mii = 0;
         open_menu();
       }
       return;
     }
     if kh == kt {
-      if program == 1 { o_dir[0] = vars[6]; } else { vars[6] = o_dir[0]; }
+      if program == 1 { vars[6] = o_dir[0]; } else { o_dir[0] = vars[6]; }
       oi = 0;
       mode = MOTION;
       return;
@@ -1520,7 +1520,7 @@ component agi(VOICES: u1 = 1) {
       if program == 0 {
         let d: u8 = zext(k[3:0], 8);
         o_mot[0] = 0;
-        o_dir[0] = o_dir[0] == d ? 0 : d;
+        vars[6] = vars[6] == d ? 0 : d;
       }
       return;
     }
@@ -1553,6 +1553,10 @@ component agi(VOICES: u1 = 1) {
     var n: u6 = 0;
     for k: u6 in 0..39 { if strs[zext(k, 10)] != 0 && n == k { n = n + 1; } }
     return n;
+  }
+
+  proc input_cursor_away() {
+    if in_on == 1 { glyph(in_row, prompt_length() + in_n, 0x20, t_fg, t_bg, 0); }
   }
 
   proc type_key(c: u8) {
@@ -1657,7 +1661,6 @@ component agi(VOICES: u1 = 1) {
     vars[4] = 0;
     vars[5] = 0;
     vars[9] = 0;
-    vars[8] = 100;            // the free memory, in pages of 256 bytes: there is always enough
     vars[16] = o_view[0];
     match vars[2] {
       1 => { o_y[0] = 167; }
@@ -1758,7 +1761,7 @@ component agi(VOICES: u1 = 1) {
   proc cycle_to_end(n: u8, how: u2, flag: u8) {
     o_cyc[n] = how;
     o_fl[n] = o_fl[n] | SKIP | UPDATE | CYCLING;
-    o_end[n] = flag;
+    o_p1[n] = flag;
     flags[flag] = 0;
   }
 
@@ -1825,7 +1828,8 @@ component agi(VOICES: u1 = 1) {
         3 => { move_on(n); }
         _ => {}
       }
-      if block == 1 && (o_fl[n] & IGNBLOCK) == 0 && o_dir[n] != 0 {
+      if block == 1 {
+       if (o_fl[n] & IGNBLOCK) == 0 && o_dir[n] != 0 {
         let here: u1 = inside(o_x[n], o_y[n]);
         let there: u1 = inside(o_x[n] + across(o_dir[n], o_step[n]), o_y[n] + down(o_dir[n], o_step[n]));
         if here == there {
@@ -1835,6 +1839,7 @@ component agi(VOICES: u1 = 1) {
           o_dir[n] = 0;
           if n == 0 { vars[6] = 0; }
         }
+       }
       } else {
         o_fl[n] = o_fl[n] & ~BLOCKED;
       }
@@ -1864,7 +1869,7 @@ component agi(VOICES: u1 = 1) {
       if n == 0 { vars[6] = d; }
       var t: u8 = o_p1[n];
       for k: u5 in 0..16 {
-        if t < 6 || k == 0 {
+        if t < 6 {
           t = random_byte() % 51;
           next_random();
         }
@@ -1966,7 +1971,7 @@ component agi(VOICES: u1 = 1) {
       _ => { to = c == 0 ? end : c - 1; }
     }
     if over == 1 {
-      flags[o_end[n]] = 1;
+      flags[o_p1[n]] = 1;
       o_fl[n] = o_fl[n] & ~CYCLING;
       o_dir[n] = 0;
       o_cyc[n] = 0;
@@ -1983,6 +1988,7 @@ component agi(VOICES: u1 = 1) {
       oi = 0;
       after(WAIT);
       after(BLITS);
+      moving = 1;
       render();
       return;
     }
@@ -2177,8 +2183,7 @@ component agi(VOICES: u1 = 1) {
     stale = 1;
     if (o_fl[n] & ONSCREEN) != 0 {
       after(LOGIC);
-      after(BLITS);
-      render();
+      render();                // the screen itself keeps what it shows
     }
   }
 
@@ -2711,11 +2716,12 @@ component agi(VOICES: u1 = 1) {
     let n: u8 = b_i[7:0];
     if b_i >= nobj {
       b_i = 0;
+      moving = 0;
       done();
       return;
     }
     b_i = b_i + 1;
-    if (o_fl[n] & ONSCREEN) == 0 { return; }
+    if (o_fl[n] & ONSCREEN) == 0 || (moving == 1 && (o_fl[n] & UPDATE) == 0) { return; }
     let left: u8 = o_x[n] < o_bx[n] ? o_x[n] : o_bx[n];
     let ra: u9 = zext(o_x[n], 9) + zext(o_w[n], 9);
     let rb: u9 = zext(o_bx[n], 9) + zext(o_bw[n], 9);
@@ -2752,10 +2758,14 @@ component agi(VOICES: u1 = 1) {
     let la: u25 = loop_at(v, l);
     let a: u25 = la + zext(rd16(la + 1 + zext(c, 25) * 2), 25);
     start_cel(a, l, x, y, p[3:0] == 0 ? band(y)[3:0] : p[3:0], 0);
+    e_ego = 1;
     m_box = m;
     m_y = y;
     m_h = rd(a + 1);
     m_w = rd(a);
+    // Sierra's interpreter treats the cel as object 0, so ego's flags are about the cel until ego moves.
+    flags[0] = 0;
+    flags[3] = 0;
     x0 = x;
     x1 = x + rd(a) - 1;
     y0 = y + 1 - rd(a + 1);
@@ -2769,12 +2779,31 @@ component agi(VOICES: u1 = 1) {
   }
 
   proc margin_step() {
+    if m_left != 0 {
+      // The top line, 160 pixels a tick, goes on from row to row and from the end of the screen to its start.
+      for k: u8 in 0..160 {
+        if zext(k, 15) < m_left {
+          let i: u16 = zext(m_to, 16) + zext(k, 16);
+          pri[(i < 26880 ? i : i - 26880)[14:0]] = m_box[3:0];
+        }
+      }
+      m_to = m_to + 160 >= 26880 ? m_to + 160 - 26880 : m_to + 160;
+      m_left = m_left <= 160 ? 0 : m_left - 160;
+      if m_left == 0 { done(); }
+      return;
+    }
     let last_: u1 = m_h <= 1 || row == 0 || band(row - 1) != band(m_y);
     if m_box < 4 {
       for k: u8 in 0..160 {
-        if k < m_w && zext(e_x, 9) + zext(k, 9) < 160 && row < 168 && (row == m_y || last_ == 1 || k == 0 || k == m_w - 1) {
+        if k < m_w && zext(e_x, 9) + zext(k, 9) < 160 && row < 168 && (row == m_y || k == 0 || k == m_w - 1) {
           pri[pixel(e_x + k, row)] = m_box[3:0];
         }
+      }
+      if last_ == 1 && row != m_y {
+        // The top line without its corners: m_w - 2 pixels in 8 bits, and a 0 fills the whole screen.
+        m_to = pixel(e_x + 1, row);
+        m_left = m_w == 2 ? 26880 : zext(m_w - 2, 15);
+        return;
       }
     }
     row = row - 1;
@@ -2821,25 +2850,35 @@ component agi(VOICES: u1 = 1) {
 
   // ----- the screen -----------------------------------------------------------------------------------------------
 
+  const TURNED: u5 = 16;
+
   // One character: 8 x 8 pixels at text row r and column c. dim: every other pixel of it is drawn (a menu's item
-  // that cannot be chosen).
-  proc glyph(r: u5, c: u6, ch: u8, fg: u4, bg: u4, dim: u1) {
+  // that cannot be chosen). A background of TURNED: the character's pixels turn to the opposite colour (15 minus it),
+  // and the others stay.
+  proc glyph(r: u5, c: u6, ch: u8, fg: u4, bg: u5, dim: u1) {
     if r < 25 && c < 40 {
       let at_: u16 = zext(r, 16) * 2560 + zext(c, 16) * 8;
       for y: u4 in 0..8 {
         let bits: u8 = ch < 0x20 || ch > 0x7E ? 0 : FONT[(zext(ch - 0x20, 10) * 8 + zext(y, 10))];
         for x: u4 in 0..8 {
           let on: u1 = (bits >> (7 - x[2:0]))[0] & ~(dim & (x[0] ^ y[0]));
-          fb[at_ + zext(y, 16) * 320 + zext(x, 16)] = EGA[on == 1 ? fg : bg];
+          let there: u16 = at_ + zext(y, 16) * 320 + zext(x, 16);
+          if bg != TURNED {
+            fb[there] = EGA[on == 1 ? fg : bg[3:0]];
+          } else if on == 1 {
+            fb[there] = fb[there] == EGA[6] ? EGA[9] : fb[there] == EGA[9] ? EGA[6] : ~fb[there];
+          }
         }
       }
     }
   }
 
-  proc rect(x: u9, y: u8, w: u9, h: u8, c: u4) {
+  // Fills a rectangle: from column x - 16 and row y - 16, so that it can begin beside the screen.
+  proc rect16(x: u9, y: u8, w: u9, h: u8, c: u4) {
     rq[rqn[2:0]] = zext(cat(x, y, w, h, c), 40);
     rqn = rqn + 1;
   }
+  proc rect(x: u9, y: u8, w: u9, h: u8, c: u4) { rect16(x + 16, y + 16, w, h, c); }
 
   proc rects_step() {
     if rqi == rqn {
@@ -2852,11 +2891,11 @@ component agi(VOICES: u1 = 1) {
     let r: u40 = rq[rqi[2:0]];
     let x: u9 = r[37:29];
     let w: u9 = r[20:12];
-    let y: u8 = r[28:21] + rq_y;
+    let y: u8 = r[28:21] + rq_y - 16;
     let c: u24 = EGA[r[3:0]];
     if y < 200 {
       for k: u9 in 0..320 {
-        if k >= x && zext(k, 10) < zext(x, 10) + zext(w, 10) { fb[zext(y, 16) * 320 + zext(k, 16)] = c; }
+        if k + 16 >= x && zext(k, 10) + 16 < zext(x, 10) + zext(w, 10) { fb[zext(y, 16) * 320 + zext(k, 16)] = c; }
       }
     }
     if rq_y + 1 >= r[11:4] {
@@ -2868,12 +2907,12 @@ component agi(VOICES: u1 = 1) {
   }
 
   // The colours of text, as the interpreter gives them on the graphics screen: any background but black is white,
-  // under black characters.
+  // under black characters. Before version 2.4 it turned the characters' pixels instead.
   proc colours(fg: u4, bg: u4) {
     a_fg = fg;
     a_bg = bg;
     t_fg = text == 0 && bg != 0 ? 0 : fg;
-    t_bg = text == 1 ? bg : bg != 0 ? 15 : 0;
+    t_bg = text == 1 ? zext(bg, 5) : bg == 0 ? 0 : ver < 0x2400 ? TURNED : 15;
   }
 
   // Text rows r0 to r1, columns c0 to c1, in black, or in white for any other colour.
@@ -3038,7 +3077,7 @@ component agi(VOICES: u1 = 1) {
   }
 
   // A code: %v3 variable 3 (%v3|5 in at least 5 digits), %m3 message 3, %g3 message 3 of logic 0, %s3 string 3, %w3
-  // the third word that the player typed, %03 the name of thing 2.
+  // the third word that the player typed, %o3 the name of thing 2.
   proc text_code() {
     let n: u8 = f_num;
     f_st = 0;
@@ -3059,7 +3098,7 @@ component agi(VOICES: u1 = 1) {
       0x67 => { message(0, n); if r_ok == 1 { inner(0, m_at, m_j); } }
       0x73 => { if n < 24 { inner(1, zext(str_at(n), 25), 15); } }
       0x77 => { if n != 0 && n <= zext(w_n, 8) { inner(2, zext(w_at[(n - 1)[3:0]], 25), 15); } }
-      0x30 => { if n != 0 && zext(n, 9) <= things { inner(3, zext(i_name[n - 1], 25), 15); } }
+      0x6F => { if n != 0 && zext(n, 9) <= things { inner(3, zext(i_name[n - 1], 25), 15); } }
       _ => {}
     }
   }
@@ -3089,7 +3128,7 @@ component agi(VOICES: u1 = 1) {
       f_num = f_num * 10 + zext(c[3:0], 8);
     } else if f_st == 3 {
       f_dig = f_dig * 10 + zext(c[3:0], 8);
-    } else if c == 0 {
+    } else if c == 0 && f_st == 0 {
       f_lvl = f_lvl - 1;
       f_st = 0;
       f_lit = 0;
@@ -3098,7 +3137,7 @@ component agi(VOICES: u1 = 1) {
       f_let = c;
       f_num = 0;
       f_dig = 0;
-      f_st = 2;
+      f_st = c == 0x76 || c == 0x6D || c == 0x67 || c == 0x73 || c == 0x77 || c == 0x6F ? 2 : 0;
     } else if f_lit == 0 && c == 0x5C {
       f_lit = 1;
     } else if f_lit == 0 && c == 0x25 {
@@ -3111,17 +3150,18 @@ component agi(VOICES: u1 = 1) {
     s_j[l] = next_j(s_j[l]);
   }
 
-  // One character of the text made. A line longer than f_w ends at its last space, or where it is when it has none.
+  // One character of the text made. A line of f_w characters ends at once: at its last space, which goes away, or
+  // after its last character when it has no space.
   proc emit(c: u8) {
     if t_n > 2040 { return; }
-    if c == 0x0A || (t_col == f_w && c == 0x20) {
-      tb[t_n] = 0x0A;
-      t_n = t_n + 1;
+    if c == 0x20 { t_gap = zext(t_n, 12) + 1; }
+    tb[t_n] = c;
+    t_n = t_n + 1;
+    t_col = t_col + 1;
+    if c == 0x0A {
       t_col = 0;
       t_gap = 0;
-      return;
-    }
-    if t_col == f_w {
+    } else if t_col >= f_w {
       if t_gap != 0 {
         tb[(t_gap - 1)[10:0]] = 0x0A;
         t_col = (zext(t_n, 12) - t_gap)[5:0];
@@ -3132,10 +3172,6 @@ component agi(VOICES: u1 = 1) {
         t_col = 0;
       }
     }
-    tb[t_n] = c;
-    t_n = t_n + 1;
-    t_col = t_col + 1;
-    if c == 0x20 { t_gap = zext(t_n, 12); }
   }
 
   proc measure_step() {
@@ -3243,8 +3279,10 @@ component agi(VOICES: u1 = 1) {
   proc framed_step() {
     let r: u5 = w_row == 31 ? ((21 - t_lines) >> 1)[4:0] + pic_top : w_row;
     let c: u6 = w_col == 31 ? (40 - t_max) >> 1 : w_col;
-    let x: u9 = zext(c, 9) * 8 - (c == 0 ? 0 : 10);
-    let y: u8 = zext(r, 8) * 8 - (r == 0 ? 0 : 5);
+    // Sierra's interpreter keeps the frame's left edge in 8 bits, in the picture's 160 columns. An edge to the left of
+    // the screen therefore comes out 256 columns further, which is the next row's column 96.
+    let x: u9 = zext(c, 9) * 8 + (c < 2 ? 198 : 6);
+    let y: u8 = zext(r, 8) * 8 + (c < 2 ? 12 : 11);
     let w: u9 = zext(t_max, 9) * 8 + 20;
     let h: u8 = zext(t_lines, 8) * 8 + 10;
     p_row = r;
@@ -3253,13 +3291,15 @@ component agi(VOICES: u1 = 1) {
     p_fg = 0;
     p_bg = 15;
     win = 1;
-    wx0 = x;
-    wy0 = y;
-    wx1 = x + w - 1;
-    wy1 = y + h - 1;
-    rect(x, y, w, h, 15);
-    rect(x + 2, y + 1, w - 4, h - 2, 4);
-    rect(x + 4, y + 2, w - 8, h - 4, 15);
+    wx0 = x - 16;
+    wy0 = y < 16 ? 0 : y - 16;
+    wx1 = x + w - 17;
+    wy1 = y + h - 17;
+    rect16(x, y, w, h, 15);
+    rect16(x + 2, y + 1, w - 4, 1, 4);
+    rect16(x + 2, y + h - 2, w - 4, 1, 4);
+    rect16(x + 2, y + 1, 2, h - 2, 4);
+    rect16(zext(c, 9) * 8 + 2 + w, zext(r, 8) * 8 + 12, 2, h - 2, 4);
     after(PUTS);
     mode = RECTS;
   }
@@ -3320,46 +3360,41 @@ component agi(VOICES: u1 = 1) {
 
   // ----- typing ---------------------------------------------------------------------------------------------------
 
+  // The place of the cursor while the player types, and what stands there.
+  proc type_at(n: u6, c: u8) {
+    glyph(g_row, g_col + n, c, g_for == 2 ? 0 : t_fg, g_for == 2 ? 15 : t_bg, 0);
+  }
+
+  fn cursor_or_line() -> u8 { return cursor == 0 ? 0x5F : cursor; }
+
   proc edit_step() {
     if g_new == 1 {
       g_new = 0;
       g_n = 0;
-      g_i = 0;
       if g_for != 2 {
         g_row = p_row;
         g_col = p_col;
       }
+      type_at(0, cursor_or_line());
       return;
     }
-    if g_i <= g_max {
-      let c: u8 = g_i < g_n ? gb[g_i] : g_i == g_n && g_end == 0 ? (cursor == 0 ? 0x5F : cursor) : 0x20;
-      if g_end == 0 || g_i == g_n {
-        glyph(g_row, g_col + g_i, c, g_for == 2 ? 0 : t_fg, g_for == 2 ? 15 : t_bg, 0);
-      }
-      g_i = g_i + 1;
-      return;
-    }
-    if g_end == 1 {
-      g_end = 0;
+    if kh == kt { return; }
+    let c: u8 = kq[kh][7:0];
+    kh = kh + 1;
+    if c == 13 || c == 27 {
+      type_at(g_n, 0x20);
+      if c == 27 { g_n = 0; }
+      ans = c == 13;
       mode = EDITED;
-      return;
-    }
-    if kh != kt {
-      let c: u8 = kq[kh][7:0];
-      kh = kh + 1;
-      if c == 13 || c == 27 {
-        if c == 27 { g_n = 0; }
-        ans = c == 13;
-        g_end = 1;
-        g_i = 0;
-      } else if c == 8 && g_n != 0 {
-        g_n = g_n - 1;
-        g_i = 0;
-      } else if c >= 0x20 && c < 0x7F && g_n < g_max {
-        gb[g_n] = c;
-        g_n = g_n + 1;
-        g_i = 0;
-      }
+    } else if c == 8 && g_n != 0 {
+      type_at(g_n, 0x20);
+      g_n = g_n - 1;
+      type_at(g_n, cursor_or_line());
+    } else if c >= 0x20 && c < 0x7F && g_n < g_max {
+      type_at(g_n, c);
+      gb[g_n] = c;
+      g_n = g_n + 1;
+      type_at(g_n, cursor_or_line());
     }
   }
 
@@ -3368,7 +3403,8 @@ component agi(VOICES: u1 = 1) {
       for k: u6 in 0..40 {
         if g_to < 24 { strs[str_at(g_to) + zext(k, 10)] = k < g_n && k != 39 ? gb[k] : 0; }
       }
-      done();
+      g_i = 0;
+      mode = LINE;
     } else if g_for == 1 {
       var n: u8 = 0;
       var on: u1 = 1;
@@ -3548,6 +3584,8 @@ component agi(VOICES: u1 = 1) {
     }
     mh_col[mh[3:0]] = after_menus();
     mh_len[mh[3:0]] = len;
+    mh_item[mh[3:0]] = 0;
+    mhi = 0;
     mh_first[mh] = zext(mi, 8);
     mh_first[mh + 1] = zext(mi, 8);
     mh = mh + 1;
@@ -3640,7 +3678,7 @@ component agi(VOICES: u1 = 1) {
       cc = 0;
       return;
     }
-    let lit: u1 = cn - first == zext(mii, 8);
+    let lit: u1 = cn - first == zext(mh_item[mhi], 8);
     glyph((cn - first + 2)[4:0], m_col[5:0] + cc, mi_text[zext(cn[5:0], 12) * 40 + zext(cc, 12)], lit == 1 ? 15 : 0, lit == 1 ? 0 : 15, mi_off[cn[5:0]]);
     cc = cc + 1;
   }
@@ -3652,6 +3690,7 @@ component agi(VOICES: u1 = 1) {
     let first: u8 = mh_first[zext(mhi, 5)];
     let count: u7 = (mh_first[zext(mhi, 5) + 1] - first)[6:0];
     let c: u8 = k[7:0];
+    let mii: u7 = mh_item[mhi];
     if k[16] == 0 {
       let item: u6 = (first + zext(mii, 8))[5:0];
       if c == 27 || (c == 13 && count != 0 && mi_off[item] == 0) {
@@ -3669,14 +3708,14 @@ component agi(VOICES: u1 = 1) {
       return;
     }
     match k[3:0] {
-      1 => { mii = mii == 0 ? (count == 0 ? 0 : count - 1) : mii - 1; }
-      5 => { mii = mii + 1 >= count ? 0 : mii + 1; }
-      2 => { mii = 0; }
-      4 => { mii = count == 0 ? 0 : count - 1; }
-      3 => { mhi = zext(mhi, 5) + 1 == mh ? 0 : mhi + 1; mii = 0; }
-      7 => { mhi = mhi == 0 ? (mh - 1)[3:0] : mhi - 1; mii = 0; }
-      8 => { mhi = 0; mii = 0; }
-      6 => { mhi = (mh - 1)[3:0]; mii = 0; }
+      1 => { mh_item[mhi] = mii == 0 ? (count == 0 ? 0 : count - 1) : mii - 1; }
+      5 => { mh_item[mhi] = mii + 1 >= count ? 0 : mii + 1; }
+      2 => { mh_item[mhi] = 0; }
+      4 => { mh_item[mhi] = count == 0 ? 0 : count - 1; }
+      3 => { mhi = zext(mhi, 5) + 1 == mh ? 0 : mhi + 1; }
+      7 => { mhi = mhi == 0 ? (mh - 1)[3:0] : mhi - 1; }
+      8 => { mhi = 0; }
+      6 => { mhi = (mh - 1)[3:0]; }
       _ => { return; }
     }
     open_menu();
@@ -3934,8 +3973,7 @@ component agi(VOICES: u1 = 1) {
         18 => { return o_p2[n]; }
         19 => { return o_p3[n]; }
         20 => { return o_p4[n]; }
-        21 => { return o_end[n]; }
-        22 => { return o_nc[n] == 0 ? 0 : 1; }
+        21 => { return o_nc[n] == 0 ? 0 : 1; }
         _ => { return 0; }
       }
     }
@@ -4020,8 +4058,7 @@ component agi(VOICES: u1 = 1) {
         18 => { o_p2[n] = b; }
         19 => { o_p3[n] = b; }
         20 => { o_p4[n] = b; }
-        21 => { o_end[n] = b; }
-        22 => { o_nc[n] = b; }
+        21 => { o_nc[n] = b; }
         _ => {}
       }
     } else {
@@ -4147,31 +4184,30 @@ component agi(VOICES: u1 = 1) {
     }
   }
 
-  // Looks at one key in each tick. A key held for half a second types again, 11 times a second, once the game has
-  // read what it typed; a direction key does not.
-  proc keyboard_step() {
-    let k: u7 = ki;
+  // Looks at key k, once in each frame.
+  proc look_at_key(k: u7) {
     let now: u1 = (keys >> k)[0];
-    let before: u1 = (was >> k)[0];
-    if now != before {
-      was = was ^ (83'd1 << k);
-      if now == 1 {
-        if kt + 1 != kh { press(k); }
-        k_rep = k;
-        k_time = CLOCK / 2;
-      } else if held_walk == 1 && program == 0 && k >= 70 && k <= 80 && o_mot[0] == 0 {
-        o_dir[0] = 0;
-        vars[6] = 0;
-      }
+    if now == was[k] { return; }
+    was[k] = now;
+    if now == 1 {
+      if kt + 1 != kh { press(k); }
+      k_rep = k;
+      k_time = 30;
+    } else if held_walk == 1 && program == 0 && k >= 70 && k <= 80 && o_mot[0] == 0 {
+      o_dir[0] = 0;
+      vars[6] = 0;
     }
-    ki = ki == 82 ? 0 : ki + 1;
-    if (keys >> k_rep)[0] == 1 && (k_rep < 70 || k_rep > 80) {
-      if k_time == 0 {
-        if kh == kt { press(k_rep); }
-        k_time = CLOCK / 11;
-      } else {
-        k_time = k_time - 1;
-      }
+  }
+
+  // Once in each frame: a key held for half a second types again, every tenth of a second, once the game has read
+  // what it typed. A direction key does not.
+  proc repeat_key() {
+    if was[k_rep] == 0 || (k_rep >= 70 && k_rep <= 80) { return; }
+    if k_time != 0 {
+      k_time = k_time - 1;
+    } else {
+      if kh == kt { press(k_rep); }
+      k_time = 5;
     }
   }
 
@@ -4199,6 +4235,18 @@ component agi(VOICES: u1 = 1) {
       o_loop[n] = 0;
       o_cel[n] = 0;
       o_dir[n] = 0;
+      o_st[n] = 0;
+      o_stc[n] = 0;
+      o_ct[n] = 0;
+      o_ctc[n] = 0;
+      o_step[n] = 0;
+      o_mot[n] = 0;
+      o_cyc[n] = 0;
+      o_view[n] = 0;
+      o_nl[n] = 0;
+      o_w[n] = 0;
+      o_h[n] = 0;
+      o_pri[n] = 0;
     }
     for k: u10 in 0..960 { strs[k] = 0; }
     if fresh == 1 {
@@ -4210,12 +4258,12 @@ component agi(VOICES: u1 = 1) {
       for k: u7 in 0..64 { k_key[k[5:0]] = 0; }
     }
     vars[20] = 0;                       // the computer: an IBM PC
-    vars[22] = VOICES == 1 ? 3 : 1;     // the sound: three voices, or the PC's speaker
-    vars[23] = 15;                      // the volume
+    vars[22] = VOICES == 1 || ver < 0x2400 ? 3 : 1; // the sound: three voices, or the PC's speaker
     vars[24] = 41;                      // the longest line of input
-    vars[26] = 3;                       // the monitor: EGA
+    vars[8] = 211;                      // the free memory, in pages of 256 bytes: there is always enough
+    if ver >= 0x2400 { vars[26] = 3; }  // the monitor: EGA
     flags[9] = sound;
-    flags[11] = fresh;                  // logic 0 runs for the first time
+    flags[11] = fresh & (ver < 0x2400); // logic 0 runs for the first time
     flags[6] = ~fresh;                  // the game was started again
     fresh = 0;
     booted = 1;
@@ -4234,7 +4282,7 @@ component agi(VOICES: u1 = 1) {
     sp = 0;
     rect(0, 0, 320, 200, 0);
     room = 0;
-    oi = 0;
+    oi = 256;
     after(ROOM);
     mode = RECTS;
   }
@@ -4272,7 +4320,8 @@ component agi(VOICES: u1 = 1) {
     if pqh != pqt { pqh = pqh + 1; }
     if booted == 1 { clock(); }
     if playing == 1 && slot < 4 { voice_step(slot[1:0]); }
-    keyboard_step();
+    if slot < 83 { look_at_key(slot[6:0]); }
+    if slot == 83 { repeat_key(); }
     match mode {
       WAIT => {
         // Also with a delay of 0, a cycle takes at least one frame.
