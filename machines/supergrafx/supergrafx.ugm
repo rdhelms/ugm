@@ -1,0 +1,61 @@
+// NEC's SuperGrafx (1989): a PC Engine (machines/pc-engine, whose first comment says how time and the addresses go) with
+// 32 KiB of RAM, a second HuC6270 with video memory of its own, and the HuC6202 (machines/huc6202), which puts the two
+// pictures over each other. It plays the PC Engine's HuCards too.
+//
+// The bank FF at 0000-03FF, over and over each 20: 00-07 the first display controller, 08-0F the HuC6202, 10-17 the
+// second display controller, 18-1F nothing (reads give FF).
+//
+// Derived from ares's SuperGrafx (ISC; see about.json derivedFrom).
+
+component supergrafx {
+  in pad: u8; // 1 held: I, II, Select, Run, up, right, down, left
+
+  reg second: u9;           // the second controller's dot and interrupt line
+  reg second_irq: u1;
+  wire vdc_step: u1;
+  inst vdc_2: huc6270(irq_seen = second_irq, pixel = second) clock vdc_step;
+  inst vpc: huc6202;
+  inst board: pc_engine_board(SUPERGRAFX = 1, second = second, second_irq = second_irq);
+
+  host clock main(ticks = 236250000, seconds = 11);
+  host video screen(memory = board.vce.screen, width = 1104, height = 240, frame = board.vce.shown, pixel_shape = [2, 7]);
+  host audio speaker(samples = 236250000, seconds = 4224, strobe = board.sampled, channels = [board.left, board.right]);
+  host media hucard(memory = board.rom, length = board.rom_length);
+  host save card_ram(memory = board.card_ram);
+  host pad player(input = pad, up = 4, down = 6, left = 7, right = 5, buttons = [1, 0, 2, 3],
+    labels = ["II", "I", "Select", "Run"]);
+
+  comb {
+    let there: u1 = board.bank == 0xFF && board.at[12:10] == 0;
+    let in_vpc: u1 = there == 1 && board.st == 0 && board.at[4:3] == 1;
+    let in_second: u1 = there == 1 && (board.st == 1 ? vpc.selected : board.at[4:3] == 2);
+
+    vdc_step = board.vdc_ticks;
+    vdc_2.address = board.at[1:0];
+    vdc_2.din = board.dout;
+    vdc_2.writing = board.writing;
+    vdc_2.rd = in_second == 1 && board.rd == 1;
+    vdc_2.wr = in_second == 1 && (board.wr == 1 || (board.takes == 1 && board.st == 1));
+    vdc_2.dot = board.dot;
+    vdc_2.line = board.line;
+    vdc_2.frame = board.frame;
+    vdc_2.clocks = board.clocks;
+
+    vpc.address = board.at[2:0];
+    vpc.din = board.dout;
+    vpc.wr = in_vpc == 1 && board.wr == 1;
+    vpc.cycle = board.line_cycle;
+
+    board.pad = pad;
+    board.joined = 0;
+    board.answers = 0;
+    board.answer = 0;
+    board.irq = 0;
+    board.other_irq = vdc_2.irq;
+    board.other_slow = vdc_2.slow;
+    board.other_waits = vdc_2.waits;
+    board.other_dout = board.at[4:3] == 1 ? vpc.dout : board.at[4:3] == 2 ? vdc_2.dout : 0xFF;
+    board.selected = vpc.selected;
+    board.setting = vpc.setting;
+  }
+}

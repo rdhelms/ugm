@@ -17,6 +17,7 @@ import { discTable } from '../web/cue.ts';
 import { psxExe } from '../checks/playstation-ps1-tests.ts';
 import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
 import { testCard as pcEngineCard } from '../checks/pc-engine-ares.ts';
+import { supergrafxTestCard } from '../checks/supergrafx-ares.ts';
 import { lynxCard } from '../checks/lynx-test-card.ts';
 import { neoGeoPocketCard, neoGeoPocketColorCard } from '../checks/neo-geo-pocket-test-card.ts';
 import { testCard as wonderswanCard, testCardColor as wonderswanColorCard } from '../checks/wonderswan-ares.ts';
@@ -80,6 +81,7 @@ describe('the machine for a file', () => {
       ['game.md', filled(131072, { 0x100: ascii('SEGA') }), 'genesis'],
       ['game.bin', filled(131072, { 0x100: ascii(' SEGA') }), 'genesis'],
       ['card.pce', pcEngineCard(), 'pc-engine'],
+      ['card.sgx', supergrafxTestCard(), 'supergrafx'],
       ['card.ws', wonderswanCard(), 'wonderswan'],
       ['card.wsc', wonderswanColorCard(), 'wonderswan'],
       ['card.ngp', neoGeoPocketCard(), 'neo-geo-pocket'],

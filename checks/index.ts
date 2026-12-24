@@ -72,6 +72,7 @@ import { huc6280SingleStep } from './huc6280-singlesteptests.ts';
 import { huc6280PsgMame } from './huc6280-psg-mame.ts';
 import { pcEngineAres } from './pc-engine-ares.ts';
 import { pcEngineCdAres } from './pc-engine-cd-ares.ts';
+import { supergrafxAres } from './supergrafx-ares.ts';
 import { v30mzAres } from './v30mz-ares.ts';
 import { neoGeoPocketAres } from './neo-geo-pocket-ares.ts';
 import { tlcs900hAres } from './tlcs900h-ares.ts';
@@ -293,7 +294,7 @@ export const CHECKS: Check[] = [
   snesAresWasm,
   huc6280SingleStep,
   huc6280PsgMame,
-  pcEngineAres, pcEngineCdAres,
+  pcEngineAres, pcEngineCdAres, supergrafxAres,
   v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, cdp1802Manual, cop410DataSheet, ucom87DataSheet, epochTv1, neoGeoPocketAres,
   wdc65c02SingleStep,
   suzyHandy,
