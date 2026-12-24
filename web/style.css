@@ -608,7 +608,17 @@ input.text {
 .lens-cell.changed::after { content: ""; position: absolute; right: 2px; top: 2px; width: 5px; height: 5px; border-radius: 50%; background: var(--fg); box-shadow: 0 0 0 1px var(--surface); }
 #edit-count { font-size: 13px; margin-right: auto; font-variant-numeric: tabular-nums; }
 #mods:empty { display: none; }
-#rules-tools > .states, #numbers-panel .stops, #patches { margin: 0; }
+#rules-tools > .states, #numbers-panel .stops, #words-part > .states { margin: 0; }
+#words-part { margin: 12px 20px 0; }
+#words-part > * { margin-left: 0; margin-right: 0; }
+#words-places .words-around { color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
+#words-places strong { color: var(--fg); }
+#words-places .button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+#words-places li { grid-template-columns: 1fr auto; }
+#words-places .state-meta { grid-column: 1 / -1; grid-row: 2; }
+#words-texts { max-height: 26em; overflow-y: auto; }
+#words-texts li { display: flex; flex-wrap: wrap; }
+input.text.words { flex: 1 1 14em; min-width: 0; }
 .stops .state-meta { white-space: normal; }
 #causes { list-style: none; padding: 0; }
 #causes:empty { display: none; }

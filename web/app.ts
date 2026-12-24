@@ -6,6 +6,7 @@
 import * as store from './store.ts';
 import { el, make } from './dom.ts';
 import { Numbers } from './numbers.ts';
+import { Words } from './words.ts';
 import { isLarge, readBytes, sameBytes, whole, type FileBytes } from './files.ts';
 import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } from './disks.ts';
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
@@ -163,6 +164,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   el('lens-error').hidden = lensError === null;
   el('lens-error').textContent = lensError ?? '';
   // Rules run after each picture. In a game that the person is making, its own source is where its rules are.
+  words.open();
   numbers.open(parseRoot(root).name, turn, work === null && turn !== null);
   el('name').textContent = game?.name ?? o.label;
   if (game && el<HTMLInputElement>('report-game').value === '') el<HTMLInputElement>('report-game').value = game.name;
@@ -466,8 +468,14 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'stops':
     case 'why':
     case 'moves':
-    case 'patched':
       return numbers.causes.told(m);
+    case 'patched':
+      numbers.causes.told(m);
+      return words.patched();
+    case 'worded':
+      return words.found(m.count, m.list);
+    case 'texts':
+      return words.listed(m.id, m.count, m.list);
     case 'checked':
       if (m.id !== checkId) return;
       // With "Apply as I type", sources that elaborate run at once, from where the running game is.
@@ -2393,6 +2401,7 @@ function onContents(base: Record<string, Uint8Array>, current: Record<string, Ui
   // The bytes that the mod changes by themselves are no changes made through a lens.
   for (const e of mod?.edits ?? []) if ('target' in e) lensState.edited.get(e.target)?.set(lensState.base.get(e.target)!.subarray(e.offset, e.offset + e.bytes.length / 2), e.offset);
   numbers.causes.started(mod);
+  words.patched();
   numbers.running(mod?.rules ?? null, modError === null);
   const problems = el('mod-problems');
   problems.hidden = modError === null;
@@ -2683,7 +2692,7 @@ const seal = (mod: Mod): Promise<Sealed> => new Promise((done) => {
   post({ t: 'seal', id: sealed, mod });
 });
 
-// Rules and single bytes that the person changes are changed in the machine at once, where it is; from then on it also
+// Rules, single bytes and words that the person changes are changed in the machine at once, where it is; from then on it also
 // starts with them.
 const numbers = new Numbers(post, () => {
   const { rules: _, ...rest }: Mod = appliedTo(opened!.root) ?? { format: MOD_FORMAT, machine: opened!.lenses.machine, base: {}, edits: [] };
@@ -2692,17 +2701,25 @@ const numbers = new Numbers(post, () => {
   else applied = null;
   renderEditCount();
   renderRunning();
-}, (target, offset, value) => {
+}, (target, changes) => {
   const mine = ownTarget(target);
   if (!mine) return false;
   const bytes = fromBase64(mine.base64);
-  if (offset >= bytes.length) return false;
-  bytes[offset] = value;
+  if (changes.some((c) => c.offset >= bytes.length)) return false;
+  for (const { offset, value } of changes) {
+    bytes[offset] = value;
+    for (const contents of [lensState?.base, lensState?.edited]) contents?.get(target)?.fill(value, offset, offset + 1);
+  }
   mine.base64 = toBase64(bytes);
   saveWork();
-  for (const contents of [lensState?.base, lensState?.edited]) contents?.get(target)?.fill(value, offset, offset + 1);
   renderLens();
   return true;
+});
+
+const words = new Words(post, (found, name) => {
+  el<HTMLDetailsElement>('numbers-panel').open = true;
+  numbers.causes.ask({ found }, name);
+  el('causes').scrollIntoView({ block: 'nearest' });
 });
 
 function onRuled(error: string | null, at: Pos | null, text: string | null, design: string, tier: string): void {

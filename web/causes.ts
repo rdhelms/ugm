@@ -1,24 +1,27 @@
 // "What changed it?" on the Play page: what last changed a number of the running game, as src/cause.ts finds it in the
 // worker, from which the person can go on to what changed the things that it was computed from; the changes of one byte
 // that would have stopped it; which other numbers decided that it came just then, and the changes of one byte that move
-// such a condition; and the bytes that the person has changed, which are part of their mod.
+// such a condition; and the bytes of the game that the person has changed, here or as words (words.ts), which are part of their
+// mod.
 
 import { el, make } from './dom.ts';
 import { numberOf, type Named } from './rules.ts';
-import type { ByteAt, CauseView, FormulaPiece, FromRunner, ReasonView, StopView, ToRunner, ValueAt } from './protocol.ts';
+import type { ByteAt, CauseView, FormulaPiece, FromRunner, ReasonView, Rewritten, StopView, ToRunner, ValueAt } from './protocol.ts';
 import { expressionOf, valueOf, type Found } from '../src/search.ts';
 import { conditionOf, edgesOf, type Edge } from '../src/condition.ts';
 import type { Edit, Mod } from '../src/mod.ts';
 
 type Told = Extract<FromRunner, { t: 'cause' | 'stops' | 'why' | 'moves' | 'patched' }>;
-// A byte of the game's content that the person changed, and what it is now.
-type Patch = { target: string; offset: number; value: number };
+// A byte of the game's content that the person changed, and what it is now; and the text that it is a part of, if they changed
+// it as one.
+type Patch = { target: string; offset: number; value: number; text: Rewritten | null };
 // A question asked: of what, by the name that the person sees, and its answer when it has come.
 type Step = { of: ValueAt; name: string; named: Named | null; cause: CauseView | null; why: string | null };
 
 const hex = (v: number, digits = 2): string => `0x${v.toString(16).toUpperCase().padStart(digits, '0')}`;
 const byteName = (b: ByteAt): string => (b.content ? contentName(b.content) : `${b.path}[${hex(b.index, 1)}]${b.width > 8 ? `, byte ${b.byte}` : ''}`);
-const contentName = (c: { target: string; offset: number }): string => `byte ${hex(c.offset, 1)} of ${c.target.replace(/^storage:/, 'the ').replace(/_/g, ' ')}`;
+export const targetName = (target: string): string => target.replace(/^storage:/, 'the ').replace(/_/g, ' ');
+const contentName = (c: { target: string; offset: number }): string => `byte ${hex(c.offset, 1)} of ${targetName(c.target)}`;
 const secondsAgo = (s: number): string => (s < 0.05 ? 'just now' : `${s < 10 ? s.toFixed(1) : Math.round(s)} seconds ago`);
 
 export type CauseHost = {
@@ -28,8 +31,8 @@ export type CauseHost = {
   // Holds what the machine keeps at a place at a value, by a rule; and whether rules can be written here.
   hold: (f: Found, value: bigint) => void;
   canHold: () => boolean;
-  // Changes a byte of content in the game that the person is making; false when it is not in such a game.
-  own: (target: string, offset: number, value: number) => boolean;
+  // Changes bytes of a content in the game that the person is making; false when it is not in such a game.
+  own: (target: string, bytes: { offset: number; value: number }[]) => boolean;
   // The person's changed bytes are others now.
   changed: () => void;
 };
@@ -61,7 +64,9 @@ export class Causes {
   // The machine started, with this mod.
   started(mod: Mod | null): void {
     this.prints = { ...mod?.base };
-    this.patches = (mod?.edits ?? []).flatMap((e) => ('target' in e ? e.bytes.match(/../g)!.map((b, i) => ({ target: e.target, offset: e.offset + i, value: parseInt(b, 16) })) : []));
+    // The mod says nothing of texts, but the bytes that it holds may be those of texts that the person changed just now.
+    const texts = new Map(this.patches.map((p) => [`${p.target} ${p.offset} ${p.value}`, p.text]));
+    this.patches = (mod?.edits ?? []).flatMap((e) => ('target' in e ? e.bytes.match(/../g)!.map((b, i) => ({ target: e.target, offset: e.offset + i, value: parseInt(b, 16), text: texts.get(`${e.target} ${e.offset + i} ${parseInt(b, 16)}`) ?? null })) : []));
     this.forget();
     this.renderPatches();
   }
@@ -83,11 +88,17 @@ export class Causes {
 
   told(m: Told): void {
     if (m.t === 'patched') {
-      const c = m.byte.content;
-      if (!c || this.host.own(c.target, c.offset, m.value)) return;
-      this.prints[c.target] = m.print;
-      this.patches = this.patches.filter((p) => p.target !== c.target || p.offset !== c.offset);
-      if (m.value !== m.base) this.patches.push({ ...c, value: m.value });
+      for (const target of new Set(m.bytes.map((b) => b.target))) {
+        const bytes = m.bytes.filter((b) => b.target === target);
+        if (this.host.own(target, bytes)) continue;
+        this.prints[target] = m.prints[target];
+        const of = new Set(bytes.map((b) => b.offset));
+        // A text that is changed again is told from what it was first.
+        const before = m.text && this.patches.find((p) => p.target === target && of.has(p.offset) && p.text?.now === m.text!.was)?.text;
+        const text = m.text && { was: before?.was ?? m.text.was, now: m.text.now };
+        this.patches = this.patches.filter((p) => p.target !== target || !of.has(p.offset));
+        for (const { offset, value, base } of bytes) if (value !== base) this.patches.push({ target, offset, value, text });
+      }
       this.renderPatches();
       return this.host.changed();
     }
@@ -101,16 +112,16 @@ export class Causes {
 
   // Puts every changed byte back in the running machine.
   discard(): void {
-    for (const p of this.patches) this.putBack(p);
+    if (this.patches.length > 0) this.putBack(this.patches);
   }
 
-  private putBack(p: Patch): void {
-    this.host.post({ t: 'patch', byte: { path: '', index: 0, width: 8, byte: 0, content: { target: p.target, offset: p.offset } }, value: null });
+  private putBack(patches: Patch[]): void {
+    this.host.post({ t: 'patch', text: null, bytes: patches.map((p) => ({ byte: { path: '', index: 0, width: 8, byte: 0, content: { target: p.target, offset: p.offset } }, value: null })) });
   }
 
   private set(byte: ByteAt, value: number, whole: bigint): void {
     const c = byte.content;
-    if (c) return this.host.post({ t: 'patch', byte, value });
+    if (c) return this.host.post({ t: 'patch', bytes: [{ byte, value }], text: null });
     // What the machine itself writes would be written again when the game starts, so a rule holds it.
     this.host.hold({ path: byte.path, index: byte.index, width: byte.width, form: { kind: 'number', parts: 1, low: true }, value: 0 }, whole);
   }
@@ -266,12 +277,22 @@ export class Causes {
     return make('p', { className: 'row' }, make('span', { className: 'muted' }, { first: 'Make it come from', last: 'Make it come up to', only: 'Make it come at' }[edge]), field, make('span', { className: 'muted' }, `instead of ${at}`), button);
   }
 
+  // The changed bytes, those that follow each other, or that are of one text, as one change.
   private renderPatches(): void {
     el('patches-part').hidden = this.patches.length === 0;
-    el('patches').replaceChildren(...this.patches.map((p) => {
+    const together: Patch[][] = [];
+    for (const p of [...this.patches].sort((a, b) => (a.target < b.target ? -1 : a.target > b.target ? 1 : a.offset - b.offset))) {
+      const last = together.at(-1)?.at(-1);
+      if (last && last.target === p.target && last.text === p.text && (p.text !== null || last.offset + 1 === p.offset)) together.at(-1)!.push(p);
+      else together.push([p]);
+    }
+    el('patches').replaceChildren(...together.map((all) => {
+      const [p] = all;
       const back = make('button', { className: 'button small' }, 'Put back');
-      back.onclick = () => this.putBack(p);
-      return make('li', { dataset: { patch: String(p.offset) } }, make('span', { className: 'state-tick' }, hex(p.value)), make('span', { className: 'state-meta' }, contentName(p)), make('span', { className: 'state-actions' }, back));
+      back.onclick = () => this.putBack(all);
+      const now = p.text ? `“${p.text.now}”` : all.slice(0, 8).map((x) => hex(x.value)).join(' ') + (all.length > 8 ? ' …' : '');
+      const what = p.text ? `was “${p.text.was}”` : `${all.length > 1 ? `${all.length} bytes from ` : ''}${contentName(p)}`;
+      return make('li', { dataset: { patch: String(p.offset) } }, make('span', { className: 'state-tick' }, now), make('span', { className: 'state-meta', title: what }, what), make('span', { className: 'state-actions' }, back));
     }));
   }
 }

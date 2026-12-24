@@ -3,7 +3,7 @@
 // machine makes to a storage (a `host save` memory, or a `host media` memory such as a disk it writes), for the page
 // to keep. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
-import { CHANGE_SECONDS, applyMod, carryState, editTarget, checkMod, fingerprint, parseTargetKey, placeValue, RULES_FILE, Search, expressionOf, setFound, setPlace, targetBytes, withRules, descriptionOf, eventsOf, recordingOf, type Description, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Contents, type Design, type Lenses, type Look, type Found, type Mod, type Source, type Tier, type VideoFrame } from '../src/index.ts';
+import { CHANGE_SECONDS, applyMod, carryState, editTarget, checkMod, fingerprint, parseTargetKey, placeValue, RULES_FILE, Search, expressionOf, byteOf, findWords, memoryBytes, readText, textsIn, setFound, setPlace, targetBytes, withRules, descriptionOf, eventsOf, recordingOf, type Description, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Contents, type Design, type Lenses, type Look, type Alphabet, type Found, type Mod, type Source, type Tier, type VideoFrame, type WordPlace } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
@@ -11,15 +11,15 @@ import { roots } from './roots.ts';
 import { parseRoot } from '../src/elaborate.ts';
 import { sha256Of, type Content } from '../src/content.ts';
 import { contentOf as readable, isLarge, type FileBytes } from './files.ts';
-import type { ByteAt, Drives, DriveStatus, FromRunner, SaveState, StateView, StopView, TierChoice, ToRunner, ValueAt } from './protocol.ts';
-import { ACTIVITY_LIMIT, FOUND_LISTED, tierName } from './protocol.ts';
+import type { ByteAt, Drives, DriveStatus, FromRunner, SaveState, StateView, StopView, TierChoice, ToRunner, ValueAt, WordsView } from './protocol.ts';
+import { ACTIVITY_LIMIT, FOUND_LISTED, PLACES_LISTED, TEXTS_LISTED, tierName } from './protocol.ts';
 import { Analysis, writtenIn } from '../src/analysis.ts';
 import { viewsOf, type Labels } from './diagram.ts';
 import { figureOf } from './drawing.ts';
 import { Together, type Plan } from '../src/together.ts';
 import { stateDigest } from '../src/state.ts';
 import { Rewind, runAhead } from '../src/rewind.ts';
-import { cellsOfFound, cellsOfPlace, lastChange, stopsOf, textOf, type Cell, type Change, type Piece, type Stop } from '../src/cause.ts';
+import { cellsOfFound, cellsOfPlace, lastChange, sourcesOf, stopsOf, textOf, type Cell, type Change, type Piece, type Stop } from '../src/cause.ts';
 import { cellName } from '../src/past.ts';
 import { INPUT } from '../src/trace.ts';
 import { movesOf, reasonsOf, type Edge, type Why } from '../src/reason.ts';
@@ -81,6 +81,7 @@ let queued: { name: string; value: bigint }[] = [];
 let together: Together | null = null;
 // The content last loaded into each media memory of the open description, which a game played together starts with.
 let mediaLoaded = new Map<string, Content>();
+let loadedDisk = new Map<string, string | null>(); // and the id of the disk that it was, if any
 // The content that each medium that the machine reads in parts had in the state that the Session started from (host.ts, hold).
 let startMedia: ReadonlyMap<string, Content> = new Map();
 
@@ -247,6 +248,7 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
   baseContents = new Map();
   together = null;
   mediaLoaded = new Map();
+  loadedDisk = new Map();
   taken = new Map();
   drivesTold = '';
   const l = lensesFor(d, lensTexts);
@@ -974,8 +976,8 @@ function write(contents: Record<string, Uint8Array>): void {
   live();
 }
 
-// The mod with the fingerprint of each medium that the person loaded and the machine itself never writes, such as a
-// cartridge, when it has rules, or changes bytes of the medium; and why it may not be shared, if so.
+// The mod with the fingerprint of each medium that the person loaded and that it changes bytes of, and, when it has rules, of
+// each that the machine itself never writes, such as a cartridge; and why it may not be shared, if so.
 function seal(id: number, mod: Mod): void {
   const g = given!;
   const contents: Contents = new Map(baseContents);
@@ -993,13 +995,14 @@ function seal(id: number, mod: Mod): void {
         base[key] = shaOf(whole);
       }
       const bytes = m.part ? undefined : bytesLoaded(m.name);
-      if (!readOnly[m.mem] || !bytes || key in base || (mod.rules === undefined && !targets.has(key))) continue;
+      const changes = targets.has(key);
+      if (!bytes || !(changes || (readOnly[m.mem] && mod.rules !== undefined))) continue;
       if (!contents.has(key)) {
         const padded = new Uint8Array(targetBytes(plain, parseTargetKey(key)));
         padded.set(bytes);
         contents.set(key, padded);
       }
-      base[key] = fingerprint(contents.get(key)!);
+      base[key] ??= fingerprint(contents.get(key)!);
     }
   }
   const sealed: Mod = { ...mod, base };
@@ -1117,24 +1120,89 @@ function printOf(target: string): string {
   return print;
 }
 
-function patch(at: ByteAt, to: number | null): void {
-  const { target, offset } = at.content!;
-  const t = parseTargetKey(target);
-  const mem = 'storage' in t ? [...design!.host.media, ...design!.host.save].find((x) => x.name === t.storage)?.mem : undefined;
-  if (!('storage' in t) || mem === undefined) throw new Error(`the machine has no storage ${target}`);
-  const base = bytesLoaded(t.storage)?.[offset] ?? 0;
-  const value = to ?? base;
-  const per = Math.ceil(design!.mems[mem].width / 8);
-  const index = Math.floor(offset / per);
-  const shift = BigInt(8 * (offset % per));
+function patch({ bytes, text }: Extract<ToRunner, { t: 'patch' }>): void {
+  const d = design!;
+  const told: Extract<FromRunner, { t: 'patched' }>['bytes'] = [];
+  const sets = bytes.map(({ byte, value }) => {
+    if (!byte.content) {
+      const mem = d.mems.findIndex((x) => x.path === byte.path);
+      if (mem < 0 || value === null) throw new Error(`the machine has no memory ${byte.path} to set`);
+      return { mem, index: byte.index, shift: BigInt(8 * byte.byte), value };
+    }
+    const { target, offset } = byte.content;
+    const t = parseTargetKey(target);
+    const mem = 'storage' in t ? [...d.host.media, ...d.host.save].find((x) => x.name === t.storage)?.mem : undefined;
+    if (!('storage' in t) || mem === undefined) throw new Error(`the machine has no storage ${target}`);
+    const base = bytesLoaded(t.storage)?.[offset] ?? 0;
+    const per = Math.ceil(d.mems[mem].width / 8);
+    told.push({ target, offset, base, value: value ?? base });
+    return { mem, index: Math.floor(offset / per), shift: BigInt(8 * (offset % per)), value: value ?? base };
+  });
   edit((s) => {
-    const old = s.machine.memValue(mem, index);
-    s.machine.setMemValue(mem, index, old ^ ((((old >> shift) & 0xffn) ^ BigInt(value)) << shift));
+    for (const { mem, index, shift, value } of sets) {
+      const old = s.machine.memValue(mem, index);
+      s.machine.setMemValue(mem, index, old ^ ((((old >> shift) & 0xffn) ^ BigInt(value)) << shift));
+    }
     return true;
   });
+  if (told.length === 0) return;
   // What the machine now has in the storage is no longer the game's alone (see changeRules).
   keepMedia = false;
-  send({ t: 'patched', byte: at, base, print: printOf(target), value });
+  send({ t: 'patched', bytes: told, prints: Object.fromEntries([...new Set(told.map((x) => x.target))].map((k) => [k, printOf(k)])), text });
+}
+
+// ----- finding and changing words ----------------------------------------------------------------------------------
+
+// The target key of the content that the person loaded into a memory and can change in a mod: a medium that the machine does
+// not read in parts, and, of a drive's, the disk that the machine started with, which a mod is applied to.
+function targetIn(path: string): string | null {
+  const d = design!;
+  const medium = d.host.media.find((x) => d.mems[x.mem].path === path);
+  if (!medium || medium.part || !mediaLoaded.has(medium.name)) return null;
+  if (medium.removable && diskIn(medium.name) !== loadedDisk.get(medium.name)) return null;
+  return `storage:${medium.name}`;
+}
+
+function words(text: string, known: Alphabet | null): void {
+  const d = design!;
+  const m = session!.machine;
+  const own = parseRoot(d.root).rules;
+  const places = findWords(d, m, text, known, (path) => !own.some((o) => path.startsWith(`${o}.`)));
+  const count = [...text].length;
+  const list = places.slice(0, PLACES_LISTED).map((place): WordsView => {
+    const bytes = memoryBytes(d, m, place.path);
+    const { step } = place.alphabet;
+    const from = Math.max(place.at % step, place.at - AROUND * step);
+    const part = (at: number, length: number): string => readText(bytes, place.alphabet, at, length);
+    return {
+      place,
+      around: [part(from, (place.at - from) / step), part(place.at, count), part(place.at + count * step, AROUND)],
+      width: d.mems.find((x) => x.path === place.path)!.width,
+      target: targetIn(place.path),
+      shown: false,
+    };
+  });
+  // Of several places in the content, the one that the words which the machine wrote came from goes first.
+  const cell = ({ place, width }: WordsView): Cell => ({ slot: d.mems.findIndex((x) => x.path === place.path), index: Math.floor(byteOf(place.alphabet, place.at) / Math.ceil(width / 8)) });
+  const kept = list.filter((x) => x.target !== null);
+  if (kept.length > 1 && rewindBudget > 0) {
+    const end = performance.now() + SOURCES_MS;
+    for (const x of list.slice()) {
+      if (x.target !== null || performance.now() > end) continue;
+      const from = sourcesOf(rewinder(), cell(x), kept.map(cell), tier ?? interpreter, end - performance.now());
+      for (const y of kept) y.shown = from.some((c) => c.slot === cell(y).slot && c.index === cell(y).index);
+      if (from.length > 0) break;
+    }
+    list.sort((x, y) => Number(y.shown) - Number(x.shown));
+  }
+  send({ t: 'worded', count: places.length, list });
+}
+const AROUND = 12; // how many characters before and after the words found the page shows
+const SOURCES_MS = 3000; // about how long the worker looks for the place that the words shown came from
+
+function texts(id: number, place: WordPlace, holding: string): void {
+  const { count, texts: list } = textsIn(memoryBytes(design!, session!.machine, place.path), place.alphabet, place.at, holding, TEXTS_LISTED);
+  send({ t: 'texts', id, count, list });
 }
 
 // Goes back to a tick, and pauses there, with the picture that the machine then showed last.
@@ -1232,7 +1300,7 @@ async function handle(m: ToRunner): Promise<void> {
     }
     // While holding back, the views of the state that each status asks for show the machine where it is; anything else
     // ends the hold, and goes first to the place shown.
-    const looks = m.t === 'view' || m.t === 'activity' || m.t === 'read' || m.t === 'numbers';
+    const looks = m.t === 'texts' || m.t === 'view' || m.t === 'activity' || m.t === 'read' || m.t === 'numbers';
     if (holding && !looks) hold(false);
     if (!holding) settleBack();
     switch (m.t) {
@@ -1284,7 +1352,11 @@ async function handle(m: ToRunner): Promise<void> {
         return moves(m.id, m.of, m.edge, m.to);
       case 'patch':
         notTogether();
-        return patch(m.byte, m.value);
+        return patch(m);
+      case 'words':
+        return words(m.words, m.known);
+      case 'texts':
+        return texts(m.id, m.place, m.holding);
       case 'go':
         notTogether();
         return go(m.tick);
@@ -1320,6 +1392,7 @@ async function handle(m: ToRunner): Promise<void> {
         if (session.info.media.some((x) => x.name === m.name)) {
           const content = contentFor(m.name, m.bytes);
           mediaLoaded.set(m.name, content instanceof Uint8Array ? content.slice() : content);
+          loadedDisk.set(m.name, m.disk);
           return load(m.name, content, m.disk);
         }
         return load(m.name, readable(m.bytes), m.disk);
