@@ -194,7 +194,7 @@ test('the built site can send nothing anywhere but to UGM\'s rooms service, and 
   assert.deepEqual([...together.matchAll(/\b(https?|wss?):\/\/[^'"`\s]*/g)].map((a) => a[0]), [ROOMS]);
   assert.deepEqual([...new Set([...together.matchAll(/\b(fetch\s*\(|XMLHttpRequest|WebSocket|WebTransport|EventSource|sendBeacon|RTCPeerConnection|importScripts)/g)].map((a) => a[0]))].sort(), ['RTCPeerConnection', 'WebSocket']);
   const withoutRepository = (f: string) => { const t = readFileSync(f, 'utf8'); return relative(dist, f).split(sep).join('/') === ISSUES ? t.replace(`'${REPOSITORY}'`, "''") : t; };
-  // machines.js is exempt: the check above holds it to the module built from the descriptions' texts; and so
+  // machines.js is exempt: the check above holds it to exactly the module of the description texts; and so
   // are the modules of served media, each held to exactly one exported string of base64.
   const code = files(dist).filter((f) => f.endsWith('.js') && relative(dist, f) !== MACHINES && relative(dist, f).split(sep).join('/') !== TOGETHER && !isServed(f));
   assert.ok(code.length > 0);
