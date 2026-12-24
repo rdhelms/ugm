@@ -83,7 +83,7 @@ Agnus/Copper/Skip copskip1:8b7fbf29d8b2d1d6 copskip2:1c479d02e16e10bb copskip3:4
 Agnus/Copper/Wait copwait1:0e542c3c53d45701 copwait2:c37e1c5362b3ac52 copwait3:7f8598560f913703
  copwait4:294c2e4e3d53b4ca copwait5:a71521f35bc2d919 copwait6:31b57d3eb2091357 copwait7:bf172cdb34602e7c
  copwait8:93b902f147cdd251 copwait9:2a91df4c3a360f86 waitblt1:1429129d09dcdc09 waitblt2:a744a219a6361ab5
- waitblt3:7a39dac70ccb0f74 waitblt4:ee0a7f78c51841bb waitblt5:d71e8fe1d5cbedd7
+ waitblt3:7a39dac70ccb0f74 waitblt4:ee0a7f78c51841bb waitblt5:8db8b2b82e9682c8
 Agnus/Copper/copbpl copbpl1:996252304a99cfb1 !copbpl1h:500b11472ff17d35 copbpl2:530f54b965ef3a7a
  !copbpl2h:9929a95703aac943 copbpl3:ba0019d615109d46
 Agnus/Copper/coprace coprace1:ff651a4bd8859a8e coprace2:9f46959205f7d7a1 coprace3:1300effdaf47042c
@@ -391,7 +391,7 @@ Denise/DIW/DIWH diwsub:8c5bb7e12f3d4833 diwsub2:55fbf36617594d8f diwswitch1:53b5
 Denise/Misc/Id agacheck:47c723b8d1ea9793 !deniseid:1f2a8415991589e3
 Denise/Modes/ham ham8:6f1b1b42624fd63b ham8_a:a24dfdcaa2ec58d1 ham8_b:f34d5e6f555b2c58 ham8hires:f8b49dde3369d729
  ham8hires_a:f8b49dde3369d729 ham8hires_b:f8b49dde3369d729
-Denise/Modes/superhires ddf1sh:499b99e0b9a7063e ddf2sh:499b99e0b9a7063e
+Denise/Modes/superhires ddf1sh:99e5f9adccb5fae0 ddf2sh:99e5f9adccb5fae0
 Denise/Registers/BPL0DAT bpl0dat1:c61fadb4568bdafa bpl0dat2:b5f1f27b4f49f9a6 bpl0dat3:9a7ba2e414543d3f
  bpl0dat4:f1d9c5a8bc081378
 Denise/Registers/BPLCON0 block0:4c0f7702f7416cf4 block0m:4c0f7702f7416cf4 block1:4c0f7702f7416cf4
@@ -415,8 +415,8 @@ Denise/Registers/BPLCON2 dualpf1:0752ce646d2ca17d dualpf10:c1da8224f3548d7c dual
 Denise/Registers/COLOR colorlag:bb4ea4be71f3456f rdram:717ed8d1898b48bf rdram2:c68f54d7c8f695d7
  rulevern:29ad6fab153b8d2f rulevern2:ace00f090e3241fc
 Denise/Sprites/align !spralign:cee621b0a91f8ca4
-Denise/Sprites/attached attached1:633f51f65d3d683c attached2:efc8832aba50f3e4 attached3:8c2653bb31093e45
- attached4:8c2653bb31093e45 attached5:7d3a695220b4f7f2 attached6:c3bbfedc5077e834
+Denise/Sprites/attached attached1:633f51f65d3d683c attached2:efc8832aba50f3e4 attached3:d8fabed08a4c5cc8
+ attached4:d8fabed08a4c5cc8 attached5:7d3a695220b4f7f2 attached6:c3bbfedc5077e834
 Denise/Sprites/blocked blocked1:19a3091042b78c20 blocked2:19a3091042b78c20 blocked3:da55e959673ed482
  blocked4:377f70c73ddc2f45
 Denise/Sprites/clip clip1:4c0f7702f7416cf4 clip1h:4c0f7702f7416cf4 clip2:4c0f7702f7416cf4 clip2h:4c0f7702f7416cf4
@@ -455,8 +455,8 @@ Denise/Sprites/timing oldsprtimdat:a788d736daaf1953 oldsprtimpos:67f2cf538371bab
  sprtimpos1:a6588f2a2ea9cc71
 Mainboard/Ports/JOYxDAT joy0dat:aed741d4109147ce joy1dat:aed741d4109147ce joytest1:0ab7c38fc473b312
 Mainboard/Ports/Keyboard noack1:3117af1d45b78b1a
-Mainboard/Ports/POT !cmp0hi:e4abe62631eb2760 !cmp0lo:b908174edf475f2f !cmp1hi:e4abe62631eb2760
- !cmp1lo:b908174edf475f2f pot0dat1:63ff440ab0b977ce pot0dat2:aed741d4109147ce pot0dat3:ea9bcf5ae31c2606
+Mainboard/Ports/POT !cmp0hi:7b88845a9baa7314 !cmp0lo:71e3fb55b2638297 !cmp1hi:7b88845a9baa7314
+ !cmp1lo:71e3fb55b2638297 pot0dat1:63ff440ab0b977ce pot0dat2:aed741d4109147ce pot0dat3:ea9bcf5ae31c2606
  pot0dat4:ebc3971c5a8eca0d pot0dat5:aed741d4109147ce pot0dat6:96bdce58f257d465 !pot1dat1:bf38b80ebd1dcc8a
  potgo0:aed741d4109147ce potgo1:aed741d4109147ce potgo2:aed741d4109147ce potgo3:aed741d4109147ce
  potgo4:a8fccd379c9bc2eb potgo5:aed741d4109147ce potgo6:aed741d4109147ce potgo7:aed741d4109147ce
@@ -477,30 +477,30 @@ Memory/Ram/uninit !uninit1:4395704d95b05cc6 !uninit2:5a67980fc95689f6
 Memory/Rom/mirror custC:05ece972082a5a68 custD:648c7d05f68a39fc custE:f60e252b8858469c customC1:f0ffe274d7580246
  customC2:304cddaa59bfd9d6 customD1:304cddaa59bfd9d6 customD2:f50814826ff153bc customE1:f0ffe274d7580246
  customE2:f0ffe274d7580246 kickmirror/kickmirror1:3e042ba08c82c598
-Misc/Init/Registers !showcia1:de569c0620cfd268 !showcia2:638750334cf0556b showocs:e785ddb224f664c7
+Misc/Init/Registers !showcia1:de569c0620cfd268 !showcia2:638750334cf0556b showocs:23714e322afad8f6
 Paula/Audio/modulation dmamod1:4c0f7702f7416cf4 dmamod2:4c0f7702f7416cf4 dmamod3:4c0f7702f7416cf4
- dmamod4:4c0f7702f7416cf4 irqmod1:9614fb45f2186e5b irqmod2:3f91f0a382eb354f irqmod3:7a179362f416bfb4
- irqmod4:7a179362f416bfb4
+ dmamod4:4c0f7702f7416cf4 irqmod1:15f766e2be242d37 irqmod2:09e93579ab62c89b irqmod3:78aa6fa993bd770a
+ irqmod4:78aa6fa993bd770a
 Paula/Audio/simple !dmaaud1:5a0b6b6330312211 !dmaaud2:5a0b6b6330312211 dmaonoff1:db97bc1503c5574f
- dmaonoff2:a17d60830e1c987b irqaud1:1515c79e0d74c1c2 !pertimer1:aa0144d5e40b3ba1
+ dmaonoff2:a17d60830e1c987b irqaud1:ad3673e96a11fee5 !pertimer1:aa0144d5e40b3ba1
 Paula/Audio/timing audtim1:fe3d159b325f2396 audtim2:b57fd6cb4f5a1f91 audtim3:b1a1b4cf0612ecf5
  audtim4:f9e6be7ff8d27681 audtim5:fe3d159b325f2396 audtim6:80cafba9efebc9e6 audtim7:80cafba9efebc9e6
  dmalen0:ed57a1d3fa410422 dmatim1:aad2a4eb7caecaf9 !dmatim2:cb47ebe5c335f3df dmatim3:e4ec2006442759d4
  dmatim4:c2046742bd9746a6 dmatim5:b2e9476fb3a2fc36 !dmatim6:d8ab3c80b5d7ddcb dmatim7:076b3becf6fdf2e3
  dmatim8:87f6a242d88c4016
 Paula/Drive/drivereg drivereg1:c47891c9a9534be2 drivereg2:c47891c9a9534be2
-Paula/Drive/index !index1:1e489f4422a1ef0d index2:4c0f7702f7416cf4
+Paula/Drive/index !index1:f487d9c51d242d1f index2:4c0f7702f7416cf4
 Paula/Drive/read read1:7cf4373f86e63d97 read2:7cf4373f86e63d97 !read3:16ba0371e8600cf0 !read4:16ba0371e8600cf0
  read5:7cf4373f86e63d97 !read6:38327fc6815990c4 read7:7cf4373f86e63d97 !read8:38327fc6815990c4
 Paula/Drive/step step1:cbf16cc0b2b37157 step2:41de3a7baf34d541 !step3:6ea94c2519dce208 !step4:6ea94c2519dce208
  step5:cbf16cc0b2b37157
-Paula/Drive/sync sync1:4c0f7702f7416cf4 !sync2:3b43bae4d6e0be82
+Paula/Drive/sync sync1:4c0f7702f7416cf4 !sync2:6372ef33d8c32cf9
 Paula/Interrupts/basicint basicint1:84a4da612dfce0d0 basicint2:3333c137beb64a4c basicint3:93234d3d208c9bcc
  basicint4:6cda117eee0a2d69 basicint5:9dfbce1da9a91445 basicint6:6448d4bfaa0719bd basicint7:d045f00773055dd7
 Paula/Interrupts/ciaack ciaack/ciaack1:c937ebe930d972ab
 Paula/Interrupts/int int1:13bd5d645279eacf int1b:aa482d4a68bc7c10 int2:2a7591fd9ab5913b int3:e7885fd957420e0f
  int4:f7feec864e77deb6
-Paula/Interrupts/intreg flicker:262f0e6ecc09b1a4 flicker2:e785ddb224f664c7 intreg1:d8e71fac3a2879ff
+Paula/Interrupts/intreg flicker:262f0e6ecc09b1a4 flicker2:4bda4131920ad5a7 intreg1:d8e71fac3a2879ff
  intreg1b:964733bd95373bf0 intreg1c:c295878ac53a6830 intreg1d:bb5bfa863f0fe787 intreg2:b04aab9eae0b5434
 Paula/Interrupts/intreq intreqcia0:bcc15e9e3f87ff33 intreqcia1:217c44f78c61a3f4 intreqcia2:217c44f78c61a3f4
  intreqcia3:217c44f78c61a3f4 intreqcia4:217c44f78c61a3f4 intreqcia5:217c44f78c61a3f4 intreqvertb1:4bda4131920ad5a7

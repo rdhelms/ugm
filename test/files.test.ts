@@ -28,7 +28,7 @@ test('a file of more than LARGE bytes stays a Blob, with its SHA-256 and its sta
   const none = { named: null, at: [], bytes: null, atMost: null, holds: null, accesses: null, uniform: null };
   assert.equal(meets({ ...none, at: [{ offset: 4099, hex: ['80'] }], bytes: [bytes.length] }, 'x', file), true);
   assert.equal(meets({ ...none, at: [{ offset: LARGE, hex: ['010203'] }] }, 'x', file), false);
-  assert.equal(meets({ ...none, holds: { hex: '010203', atLeast: 1 } }, 'x', file), false);
+  assert.equal(meets({ ...none, holds: { hex: '010203', atLeast: 1, range: null } }, 'x', file), false);
 });
 
 test('a large file in an archive, stored or deflated, comes out of it as one', async () => {

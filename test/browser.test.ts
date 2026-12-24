@@ -11,6 +11,7 @@ import { chromium, devices, type Browser, type BrowserContext, type Page } from 
 import { serve } from '../web/serve.ts';
 import { machines, servedMedium } from '../web/build.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
+import { amigaBootRom } from '../checks/amiga-boot.ts';
 import { build, RUNS } from '../checks/snes-ares.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
@@ -849,6 +850,42 @@ describe('a game of the person\'s own, opened from the library', () => {
       };
     }));
     assert.deepEqual(left.filter((k) => /^(game|games|setup-file)\//.test(k)), [], 'nothing of the game is kept');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('a file chosen before the page has loaded its machines opens once it has', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    let go = (): void => {};
+    const held = new Promise<void>((resolve) => (go = resolve));
+    await page.route('**/machines.js', async (route) => { await held; await route.continue(); });
+    await page.goto(`${server.url}play/`, { waitUntil: 'commit' });
+    await page.waitForFunction(() => (document.getElementById('file') as HTMLInputElement | null)?.onchange);
+    await page.setInputFiles('#file', upload('one.nes', counting(1)));
+    go();
+    await ready(page);
+    assert.equal(await page.textContent('#name'), 'one');
+    assert.equal(await page.isHidden('#error'), true);
+    await context.close();
+  });
+
+  test('of the setups that take a disk equally, the one whose other files the person has given plays it', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    const disk = new Uint8Array(901120);
+    disk.set([...'DOS\0'].map((c) => c.charCodeAt(0)));
+    disk.set([...'dos.library'].map((c) => c.charCodeAt(0)), 100);
+    await opens(page, () => page.setInputFiles('#file', upload('one.adf', disk)));
+    assert.equal(await page.inputValue('#setup-choice'), 'A disk with AROS');
+    await page.selectOption('#setup-choice', 'A disk and your Kickstart');
+    await page.setInputFiles('input[data-setup-given="kickstart"]', upload('kick.rom', amigaBootRom()));
+    await page.waitForSelector('li[data-given="kickstart"][data-kept="true"]');
+    await page.goto(`${server.url}play/`);
+    await page.waitForSelector('#library:not([hidden]) .card');
+    await opens(page, () => page.setInputFiles('#file', upload('two.adf', disk)));
+    assert.equal(await page.textContent('#name'), 'two');
+    assert.equal(await page.inputValue('#setup-choice'), 'A disk and your Kickstart');
     assert.deepEqual(errors, []);
     await context.close();
   });
