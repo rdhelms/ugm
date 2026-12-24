@@ -9,6 +9,7 @@ import { Numbers } from './numbers.ts';
 import { joinDiscs, type Named } from './cue.ts';
 import { Words } from './words.ts';
 import { Paint } from './paint.ts';
+import { Tune } from './tune.ts';
 import { isLarge, readBytes, sameBytes, whole, type FileBytes } from './files.ts';
 import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } from './disks.ts';
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
@@ -168,6 +169,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   // Rules run after each picture. In a game that the person is making, its own source is where its rules are.
   words.open();
   paint.open();
+  tune.open();
   numbers.open(parseRoot(root).name, turn, work === null && turn !== null);
   el('name').textContent = game?.name ?? o.label;
   if (game && el<HTMLInputElement>('report-game').value === '') el<HTMLInputElement>('report-game').value = game.name;
@@ -484,6 +486,14 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'paint-failed':
     case 'paint-over':
       return paint.told(m);
+    case 'listen-work':
+    case 'heard':
+    case 'notes':
+    case 'tuned':
+    case 'tune-kept':
+    case 'listen-failed':
+    case 'listen-over':
+      return tune.told(m);
     case 'worded':
       return words.found(m.count, m.list);
     case 'texts':
@@ -528,6 +538,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       advancing = m.advancing;
       el('status').dataset.advancing = String(m.advancing);
       paint.running(m.advancing);
+      tune.running(m.advancing);
       together.status = m.room;
       renderTogether();
       renderRewind(m.tick, m.rewind);
@@ -2757,6 +2768,7 @@ const words = new Words(post, (found, name) => {
 });
 
 const paint = new Paint(post, screens);
+const tune = new Tune(post);
 
 function onRuled(error: string | null, at: Pos | null, text: string | null, design: string, tier: string): void {
   if (error === null && opened) {

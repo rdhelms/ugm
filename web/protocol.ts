@@ -1,6 +1,7 @@
 // The messages between the page (app.ts) and the worker that runs the Session (runner.ts).
 
 import type { Alphabet, Form, Found, HostInfo, Lenses, Look, Mod, Recording, Source, Text, WordPlace } from '../src/index.ts';
+import type { Heard } from '../src/heard.ts';
 import type { Box } from '../src/pixels.ts';
 import type { Edge, Reason } from '../src/condition.ts';
 import type { FileBytes } from './files.ts';
@@ -113,6 +114,16 @@ export type ToRunner =
   | { t: 'dab'; id: number; places: number[]; colour: number; on: number }
   | { t: 'undab'; id: number }
   | { t: 'paint-keep'; id: number }
+  // Changing notes (web/tuner.ts). 'listen' pauses the machine and hears the last seconds of it again: it answers with
+  // 'listen-work' as it goes, with 'heard', and then with 'notes' as it finds them, near the time `at` first once
+  // 'listen-near' names one. 'tune' has the machine play a part of those seconds with other notes, and answers with 'tuned'.
+  // 'tune-keep' puts the notes in the running machine, and in the content that the person loaded (see 'patch'), and answers
+  // with 'tune-kept'. Times are in seconds from the first one heard. id: of the 'listen' that they are about. Any of them may
+  // be answered with 'listen-over': the machine has gone on.
+  | { t: 'listen'; id: number; seconds: number }
+  | { t: 'listen-near'; id: number; at: number }
+  | { t: 'tune'; id: number; wanted: NoteWanted[]; from: number; to: number }
+  | { t: 'tune-keep'; id: number; wanted: NoteWanted[] }
   // Goes back to a tick that the rewind keeps, and pauses there.
   | { t: 'go'; tick: number }
   | { t: 'run' }
@@ -184,7 +195,17 @@ export type ByteAt = { path: string; index: number; width: number; byte: number;
 export type Rewritten = { was: string; now: string };
 // A part of a picture that they painted on: where, and how many pixels of it they painted.
 export type Repainted = { picture: Box; painted: number };
-export type Changed = Rewritten | Repainted;
+// Notes of its music that they changed: how many.
+export type Retuned = { notes: number };
+export type Changed = Rewritten | Repainted | Retuned;
+// A note heard: when, for how long, its pitch in semitones (69: A of 440 Hz), its voice, the name of what says it (notes with
+// the same one change together), and whether that says it by whole semitones.
+export type NoteView = { at: number; seconds: number; pitch: number; voice: number; field: string; whole: boolean };
+// The pitch that a person wants for a note, by its place in the last 'notes'.
+export type NoteWanted = { note: number; pitch: number };
+// The semitones that the picture of a sound shows: the lowest, and how many.
+export const LOWEST_NOTE = 24;
+export const NOTES_SHOWN = 84;
 // A place where words were found: the text before them, they, and the text after them; the width of its memory's elements;
 // the key of the content that the person loaded which it is in, if any; and whether the words that the game shows were seen
 // to come from there.
@@ -255,6 +276,17 @@ export type FromRunner =
   | { t: 'paint-kept'; id: number; painted: number; passing: number }
   | { t: 'paint-failed'; id: number; why: string }
   | { t: 'paint-over'; id: number }
+  | { t: 'listen-work'; id: number; part: 'sound' | 'notes' | 'change' | 'origins'; done: number }
+  // The sounds of the machine's outputs, between -1 and 1, and a picture of them (src/heard.ts, pictureOf).
+  | { t: 'heard'; id: number; seconds: number; sounds: Heard[]; columns: number; picture: Uint8Array }
+  // All the notes found so far; those told before keep their places.
+  | { t: 'notes'; id: number; notes: NoteView[] }
+  // The sounds from the time `from` on, and the pitches that the notes have in them: the nearest that the game can say.
+  | { t: 'tuned'; id: number; wanted: NoteWanted[]; from: number; sounds: Heard[] }
+  // notes: how many are put in the machine; passing: how many of them only until the machine makes them anew.
+  | { t: 'tune-kept'; id: number; notes: number; passing: number }
+  | { t: 'listen-failed'; id: number; why: string }
+  | { t: 'listen-over'; id: number }
   | { t: 'checked'; id: number; roots: string[]; root: string | null; error: string | null; at: Pos | null; ms: number }
   | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
   | { t: 'audio'; name: string; channels: Float32Array[] } // samples scaled to -1 .. 1

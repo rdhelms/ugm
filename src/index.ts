@@ -19,4 +19,6 @@ export { reasonsOf, movesOf, conditionOf, edgesOf, type Edge, type Reason, type 
 export { Pixels, type Bit, type Box, type Shown } from './pixels.ts';
 export { Painting } from './paint.ts';
 export { Origins, changesFor, type Dot } from './origins.ts';
+export { Notes, type Field, type Note } from './notes.ts';
+export { Ear, levels, pictureOf, type Heard } from './heard.ts';
 export { findWords, findIn, textsIn, readText, codesFor, joinAlphabets, byteOf, isAscii, memoryBytes, type Alphabet, type Text, type WordPlace } from './words.ts';

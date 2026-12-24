@@ -18,7 +18,7 @@ import { paintProgram } from './uxn-programs.ts';
 import { nrom, picture } from './nes-programs.ts';
 import { numberedDisk, timesFound } from './atari-disks.ts';
 import { colourDisc, musicDisc } from './playstation-discs.ts';
-import { descriptionOf, eventsOf, fingerprint, parseMod, replay, Session, sha256, sha256Of, snapshot, type Recording } from '../src/index.ts';
+import { descriptionOf, eventsOf, fingerprint, noteName, noteOf, parseMod, replay, Session, sha256, sha256Of, snapshot, type Recording } from '../src/index.ts';
 import { arrived, departed, newId, received, refusal, type Peer } from '../rooms/relay.ts';
 import { ROOMS } from '../web/together.ts';
 import { replayRecording } from '../web/replay.ts';
@@ -2191,6 +2191,41 @@ describe('changing a console game in the browser', () => {
     await page.waitForSelector('#patches-part', { state: 'hidden' });
     await play();
     assert.deepEqual(await row('#screens canvas', 66, 163), before);
+    await context.close();
+  });
+
+  test('a note of a game\'s tune is moved, heard, and put in the game\'s content and kept as a mod', async () => {
+    const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1200, height: 1100 } });
+    const page = await openApp(context, '?machine=ramble');
+    const from = await tickOf(page);
+    if (await page.isVisible('#run')) await page.click('#run');
+    await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, from + 7 * 48000, { timeout: 60000 });
+    await page.click('#tune-panel > summary');
+    await page.click('#tune-listen');
+    await page.waitForSelector('#tune-part:not([hidden])', { timeout: 60000 });
+    await page.waitForSelector('#tune-later:not([disabled])', { timeout: 60000 });
+    await page.click('#tune-later');
+    const note = async (): Promise<string> => (await page.textContent('#tune-note'))!;
+    const [, was] = /^([A-G]#?-?\d), /.exec(await note())!;
+    for (let k = 1; k <= 2; k++) {
+      await page.click('#tune-up:not([disabled])');
+      await page.waitForFunction((name) => document.getElementById('tune-note')!.textContent!.includes(`, now ${name}, `) && !(document.getElementById('tune-up') as HTMLButtonElement).disabled, noteName(noteOf(was)! + k));
+    }
+    await page.click('#tune-keep');
+    await page.waitForFunction(() => document.getElementById('tune-said')!.textContent!.startsWith('Done'));
+    assert.match((await page.textContent('#patches li'))!, /^music1 note/);
+    await page.fill('#mod-name', 'retuned');
+    await page.click('#mod-save');
+    const kept = page.locator('#mods li[data-mod="retuned"]');
+    await kept.waitFor();
+    const [saved] = await Promise.all([page.waitForEvent('download'), kept.locator('button:text("Export")').click()]);
+    const mod = parseMod(JSON.parse(readFileSync((await saved.path())!, 'utf8')));
+    const content = readFileSync(new URL('../machines/ramble/content.bin', import.meta.url));
+    const changed = mod.edits.flatMap((e) => ('target' in e ? Array.from({ length: e.bytes.length / 2 }, (_, k) => parseInt(e.bytes.slice(2 * k, 2 * k + 2), 16) - content[e.offset + k]) : [NaN]));
+    assert.deepEqual(changed, [2]);
+    // Once the game goes on, its last seconds are others.
+    await page.click('#run');
+    await page.waitForSelector('#tune-part', { state: 'hidden' });
     await context.close();
   });
 

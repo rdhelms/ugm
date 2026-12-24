@@ -23,6 +23,8 @@ import { checkFits } from './interpret.ts';
 import { Bytes, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, type Path, type PathHost, type PathLoop } from './paths.ts';
 import { bodySize, expressions, optimize, statements } from './optimize.ts';
 import { Body, LOAD, Module, STORE, T_I32, T_I64, Unsupported, alignOf, bytesOf, kindOf, maskOf, s32, s64, typesOf, type Kind } from './wasmcode.ts';
+import { PASSING } from './trace.ts';
+import type { Saw } from './closure.ts';
 import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
 
 // ----- the operations on pairs that the host computes ----------------------------------------------------------
@@ -89,6 +91,7 @@ export type Layout = {
   sigs: (string[] | bigint)[]; // each signal's globals (those of the signal it equals), or its constant value
   mems: { at: number; bytes: number }[]; // each memory's address and the bytes of each element
   stale: string; // the global that is 1 when the host has written a memory since the last settle
+  round: string | null; // the global that counts the rounds of a module that tells what it reads (wasmSeen); null: it does not
   changed: string; // the global whose bits the host sets when it writes a register, a memory or an input (Changes)
   hostWatch: number[];
   paths: PathHost | null; // what its paths need (paths.ts); null: no loop of it has any
@@ -145,8 +148,13 @@ class Generator {
   private readonly fRecord: number;
   private readonly inlineFn: boolean[];
   private readonly inlineProc: boolean[];
+  // In a module that tells what it reads: for each memory of more elements than it is asked to leave out, the address of
+  // one byte for each element, which holds the round in which it was last told; and the global that holds the round.
+  private readonly toldAt: (number | null)[] = [];
+  private readonly round: number = 0;
+  private readonly fSaw: number = 0;
 
-  constructor(d: I.Design) {
+  constructor(d: I.Design, seenOver: number | null) {
     this.d = d;
     const a = new Analysis(d);
     this.a = a;
@@ -157,6 +165,7 @@ class Generator {
     this.fWideTest = m.import('env', 'wide_test', [T_I32, T_I64, T_I64, T_I64, T_I64, T_I32], [T_I32]);
     this.fVisit = m.import('env', 'visit', [T_I32], [T_I32]);
     this.fRecord = m.import('env', 'record', [T_I32, T_I32, T_I32], []);
+    if (seenOver !== null) this.fSaw = m.import('env', 'saw', [T_I32, T_I32], []);
     this.pathType = m.type([T_I32], [T_I32]);
     const globals = (w: number, prefix: string): number[] => typesOf(kindOf(w)).map((t, j) => m.global(t, `${prefix}${j ? 'h' : ''}`));
     const own: (number[] | null)[] = d.signals.map((s, k) => (a.ownValue(k) || !d.comb.some((c) => c.signal === k) ? globals(s.width, `s${k}`) : null));
@@ -171,12 +180,14 @@ class Generator {
     this.E = m.global(T_I64, null);
     this.stale = m.global(T_I32, 'stale');
     this.changed = m.global(T_I64, 'changed');
+    if (seenOver !== null) this.round = m.global(T_I32, 'round');
     this.changes = new Changes(a);
     // The linear memory: registers, memories, tables, dispatch tables and the tables of tabled fns, each aligned to 8 bytes.
     d.regs.forEach((x, i) => { if (x.width <= 32) { this.regAt[i] = this.top; this.top += 4; } });
     this.alloc(0);
     d.regs.forEach((x, i) => { if (x.width > 32) this.regAt[i] = this.alloc(x.width <= 64 ? 8 : 16); });
     for (const x of d.mems) this.memAt.push(this.alloc(bytesOf(x.width) * x.size));
+    if (seenOver !== null) for (const x of d.mems) this.toldAt.push(x.size > seenOver ? this.alloc(x.size) : null);
     for (const t of d.tables) {
       const b = bytesOf(t.width);
       const at = this.alloc(b * t.values.length);
@@ -306,6 +317,7 @@ class Generator {
         sigs: this.sigPlace.map((p) => (p.k === 'c' ? p.v : p.g.map(exportName))),
         mems: d.mems.map((x, i) => ({ at: this.memAt[i], bytes: bytesOf(x.width) })),
         stale: 'stale',
+        round: this.round ? 'round' : null,
         changed: 'changed',
         hostWatch: this.a.hostWatch,
         paths: this.loops.length === 0 ? null : {
@@ -840,7 +852,7 @@ class Generator {
         b.get(counter);
         b.set(this.localIdx[s.local][0]);
         let body = s.body;
-        if (k === 'i32' && s.samePath && this.hasPaths(s, s.samePath)) {
+        if (k === 'i32' && s.samePath && !this.round && this.hasPaths(s, s.samePath)) {
           // What returns before the step does anything comes before its paths.
           const first = body.findIndex((x) => !(x.k === 'if' && x.else.length === 0 && x.then.length === 1 && x.then[0].k === 'return'));
           const ends = body.slice(0, first < 0 ? body.length : first);
@@ -1320,7 +1332,7 @@ class Generator {
       case 'reg': this.loadReg(e.slot); return;
       case 'sig': this.sigValue(e.slot); return;
       case 'local': this.localIdx[e.slot].forEach((x) => b.get(x)); return;
-      case 'mem': this.read(this.memAt[e.slot], this.d.mems[e.slot].size, bytesOf(this.d.mems[e.slot].width), kindOf(this.d.mems[e.slot].width), k, e.index); return;
+      case 'mem': this.read(this.memAt[e.slot], this.d.mems[e.slot].size, bytesOf(this.d.mems[e.slot].width), kindOf(this.d.mems[e.slot].width), k, e.index, e.slot); return;
       case 'table': this.read(this.tabAt[e.table], this.d.tables[e.table].values.length, bytesOf(this.d.tables[e.table].width), kindOf(this.d.tables[e.table].width), k, e.index); return;
       case 'slice': {
         const sw = e.e.w;
@@ -1414,10 +1426,21 @@ class Generator {
   }
 
   // A read of a memory or table; an index past the end reads 0.
-  private read(at: number, size: number, eb: number, ek: Kind, k: Kind, index: I.Expr): void {
+  private read(at: number, size: number, eb: number, ek: Kind, k: Kind, index: I.Expr, slot = -1): void {
     const b = this.b;
     const addr = b.local(T_I32);
     this.index(index, size, eb, addr, () => {
+      const told = this.toldAt[slot] ?? null;
+      if (told !== null) {
+        const element = b.local(T_I32);
+        b.get(addr); b.i32(alignOf(eb)); b.op(0x76); b.tee(element);
+        b.mem(LOAD['1i32'], 0, told);
+        b.gget(this.round); b.op(0x47);
+        b.if();
+        b.get(element); b.gget(this.round); b.mem(STORE['1i32'], 0, told);
+        b.i32(slot); b.get(element); b.call(this.fSaw);
+        b.end();
+      }
       b.get(addr);
       b.mem(LOAD[`${eb}${ek}`], alignOf(eb), at);
       this.convert(ek, k);
@@ -1765,18 +1788,21 @@ function nodes(e: I.Expr): number {
 }
 
 const programs = new WeakMap<I.Design, WasmProgram | Unsupported>();
+const seeingPrograms = new WeakMap<I.Design, WasmProgram | Unsupported>();
 
-// The module of a Design, made once per Design; throws Unsupported when the Design has none.
-export function wasmProgram(d: I.Design): WasmProgram {
-  let p = programs.get(d);
+// The module of a Design, made once per Design; throws Unsupported when the Design has none. One with `seeing` tells
+// which elements of memories it reads (wasmSeen).
+export function wasmProgram(d: I.Design, seeing = false): WasmProgram {
+  const made = seeing ? seeingPrograms : programs;
+  let p = made.get(d);
   if (!p) {
     try {
-      p = new Generator(optimize(d)).program();
+      p = new Generator(optimize(d), seeing ? PASSING : null).program();
     } catch (e) {
       if (!(e instanceof Unsupported)) throw e;
       p = e;
     }
-    programs.set(d, p);
+    made.set(d, p);
   }
   if (p instanceof Unsupported) throw p;
   return p;
@@ -1889,12 +1915,15 @@ export class WasmMachine implements Executor {
   private visit: (n: number) => boolean = () => false;
   private readonly paths: Paths | null = null;
 
-  constructor(design: I.Design, module: WebAssembly.Module, layout: Layout, often = OFTEN) {
+  private readonly round: WebAssembly.Global | null;
+
+  constructor(design: I.Design, module: WebAssembly.Module, layout: Layout, often = OFTEN, saw: Saw = () => {}) {
     this.design = design;
     const instance = new WebAssembly.Instance(module, { env: {
       wide,
       wide_test: wideTest,
       visit: (n: number) => (this.visit(n) ? 1 : 0),
+      saw,
       record: (loop: number, entry: number, step: number) => this.paths!.record(loop, entry, step),
     } });
     this.ex = instance.exports as Exports;
@@ -1902,6 +1931,7 @@ export class WasmMachine implements Executor {
     this.sigs = layout.sigs.map((x) => (typeof x === 'bigint' ? x : x.map(g)));
     this.stale = g(layout.stale);
     this.changed = g(layout.changed);
+    this.round = layout.round === null ? null : g(layout.round);
     this.hostWatch = new Set(layout.hostWatch);
     this.hostReads = new Set(hostReads(design));
     const buffer = this.ex.memory.buffer;
@@ -1910,6 +1940,7 @@ export class WasmMachine implements Executor {
       const { at, bytes } = layout.mems[i];
       return bytes === 1 ? new Uint8Array(buffer, at, m.size) : bytes === 2 ? new Uint16Array(buffer, at, m.size) : bytes === 4 ? new Uint32Array(buffer, at, m.size) : new BigUint64Array(buffer, at, m.size);
     });
+    if (this.round) this.round.value = 1;
     this.ex.init();
     design.regs.forEach((r, i) => this.setRegValue(i, r.init));
     design.mems.forEach((m, i) => { if (m.init !== null) design.tables[m.init].values.forEach((v, k) => this.setMemValue(i, k, v)); });
@@ -1923,6 +1954,11 @@ export class WasmMachine implements Executor {
 
   // How many paths (paths.ts) have been made so far.
   get pathsMade(): number { return this.paths?.count ?? 0; }
+
+  // Begins another round of a machine that tells what it reads: it tells of each element again.
+  again(): void {
+    if (this.round) this.round.value = (this.round.value as number) % 255 + 1;
+  }
 
   settle(): void { this.ex.settle(); }
   clock(): void { this.ex.clock(); }
@@ -2042,6 +2078,7 @@ export class WasmMachine implements Executor {
 }
 
 const modules = new WeakMap<I.Design, WebAssembly.Module>();
+const seeingModules = new WeakMap<I.Design, WebAssembly.Module>();
 
 // The tier of WebAssembly modules, which it makes and compiles when it first runs a Design. A Design that has no
 // module (wasmSupport) throws Unsupported.
@@ -2050,6 +2087,15 @@ export const wasm: Tier = (design) => machineOf(design);
 // The same tier, making a path (paths.ts) for each place at which `often` steps have started: for checks, which run a
 // machine for far fewer ticks than a person does.
 export const wasmWithPaths = (often: number) => (design: I.Design): WasmMachine => machineOf(design, often);
+
+// The same tier, telling `saw` of the elements of memories of more than PASSING elements that the machine reads: of each
+// once in a round, at about half of the tier's speed (WasmMachine.again).
+export const wasmSeen = (saw: Saw) => (design: I.Design): WasmMachine => {
+  const p = wasmProgram(design, true);
+  let module = seeingModules.get(design);
+  if (!module) seeingModules.set(design, module = new WebAssembly.Module(p.bytes as BufferSource));
+  return new WasmMachine(design, module, p.layout, undefined, saw);
+};
 
 function machineOf(design: I.Design, often?: number): WasmMachine {
   const p = wasmProgram(design);
