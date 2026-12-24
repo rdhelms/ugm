@@ -13,6 +13,7 @@ import { astrocadeStartup } from '../checks/astrocade-test-card.ts';
 import { creativisionBios } from '../checks/creativision-test-card.ts';
 import { intellivisionExec } from '../checks/intellivision-test-card.ts';
 import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
+import { assembleS1C88 } from '../checks/s1c88-asm.ts';
 import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
 import { pv1000Cartridge } from '../checks/pv-1000-test-card.ts';
 import { odyssey2Bios } from '../checks/odyssey2-test-card.ts';
@@ -145,6 +146,44 @@ shades: db 0,1,3,5,0,2,4,7,0,1,3,5,0,2,4,7,0,1,3,5,0,2,4,7`).bytes);
   return rom;
 }
 
+// The Pokémon mini's: programs in the console's ROM that draw a map and an object from that ROM's own bytes, move them
+// with each picture, sound a tone, and store a number that goes up all over the map.
+export function pokemonMiniProgram(): Uint8Array {
+  return assembleS1C88(`
+      DEFW start, start, start, drawn
+start: LD SP,#0x2000
+      LD BR,#0x20
+      LD [BR:0xFE],#0xAF
+      LD [BR:0x80],#0x0E
+      LD [BR:0x20],#0x40
+      LD [BR:0x23],#0x80
+      LD [BR:0x19],#0x30
+      LD [BR:0x1C],#0x08
+      LD [BR:0x49],#0x04
+      LD [BR:0x4B],#0x03
+      LD [BR:0x4D],#0x02
+      LD [BR:0x48],#0x86
+      LD [BR:0x71],#0x03
+      LD HL,#0x0803
+      LD [0x1302],HL
+      LD SC,#0
+again: LD IX,#0x1360
+next: LD [IX],A
+      INC A
+      INC IX
+      CP IX,#0x1420
+      JRS NZ,next
+      JRS again
+drawn: LD [BR:0x27],#0x80
+      INC [BR:0x85]
+      LD HL,#0x1300
+      INC [HL]
+      INC HL
+      INC [HL]
+      RETE
+`, 0x1000).memory;
+}
+
 // The Atari Lynx's program, in place of the console's own: it shows the RAM, starts a voice, and makes Suzy draw a block
 // of four pixels over the whole picture again and again, while it counts in the RAM between the drawings.
 export function lynxProgram(): Uint8Array {
@@ -206,6 +245,7 @@ export const CONSOLES: Console[] = [
   { root: 'nes', dir: 'nes', frame: 341 * 262, program: () => nrom(picture(11, 5)) },
   { root: 'dmg', dir: 'dmg', frame: 70224, program: () => gameBoyProgram(false) },
   { root: 'cgb', dir: 'cgb', frame: 70224, program: () => gameBoyProgram(true) },
+  { root: 'pokemon_mini', dir: 'pokemon-mini', frame: 3 * 65 * 214, program: pokemonMiniProgram, storage: 'programs' },
   { root: 'mega_duck', dir: 'mega-duck', frame: 70224, program: megaDuckCartridge },
   { root: 'master_system', dir: 'master-system', frame: 59736, program: masterSystemProgram },
   { root: 'colecovision', dir: 'colecovision', frame: 59736, program: colecoVisionProgram, storage: 'bios' },

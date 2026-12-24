@@ -26,6 +26,7 @@ import { testCardFile as neoGeoCard } from '../checks/neo-geo-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
 import { intellivisionCartridge } from '../checks/intellivision-test-card.ts';
 import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
+import { pokemonMiniCartridge } from '../checks/pokemon-mini-test-card.ts';
 import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
 import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
 import { atari2600Program } from './consoles.ts';
@@ -81,6 +82,7 @@ describe('the machine for a file', () => {
       ['card.a78', atari7800TestCard(), 'atari7800'],
       ['card.rom', intellivisionCartridge(), 'intellivision'],
       ['card.duck', megaDuckCartridge(), 'mega-duck'],
+      ['card.min', pokemonMiniCartridge(), 'pokemon-mini'],
       ['card.bin', myVisionCartridge(), 'my-vision'],
       ['card.bin', filled(8192, { 0x100: [0xdb, 0xfd, 0xdb, 0xfd] }), 'pv-1000'],
       ['game.int', filled(8192), 'intellivision'],
