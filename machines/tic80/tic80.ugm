@@ -1,0 +1,1029 @@
+// TIC-80, the fantasy console by Vadim Grigoruk (nesbox): a picture of 240 x 136 pixels in 16 colours with a border around it, in
+// two banks of which one lies over the other; 256 tiles, 256 sprites and a map of them; four channels of sound; four gamepads,
+// a mouse and a keyboard; and 96 KiB of memory, in which all of these are, beside a program, the cartridge's, written in
+// Lua (machines/lua).
+//
+// Derived from TIC-80 1.4.1 (src/core/core.c, src/core/io.c, src/api/luaapi.c and src/studio/studio.c; MIT, revision in
+// about.json). Evidence: the claims in claims.json.
+//
+// Time. A frame is FRAME ticks, 60 frames a second. In each the console writes to memory what is pressed, plays the music on,
+// calls the program's function TIC, and shows the picture, row by row, between which it calls the functions BDR and SCN if the
+// program has them. TIC-80 does not say how fast a program runs: here a tick runs up to 8 of its instructions, 63 million a
+// second, or a function of the console's own, of which one that draws much takes more ticks. A frame that takes longer
+// delays the next. The program's clock, `time`, is that of these ticks, and `tstamp` gives the local date and time.
+//
+// The parts: draw.ugm draws, sound.ugm has the music and the sound effects, cartridge.ugm reads the cartridge's file, and program.ugm is
+// a program in Lua that surrounds the cartridge's own. That calls the functions of this component by their numbers, F_CLS and so on.
+//
+// Where TIC-80 has a studio around the console, this has none. A program that fails shows what Lua says about it, and one
+// that calls `exit` begins anew. The mouse has a pointer only where the program gives it one of its own sprites.
+//
+// Not described: cartridges in the other languages of TIC-80, which say so when they are started; what fft and vqt
+// find in sound that is recorded; the game's menu (MENU); and what `trace` writes, which goes nowhere. `print`, `font` and
+// `trace` take a string as it is, also where the program has replaced `tostring`.
+
+const TIC_CODE_AT: u32 = 65536;        // where the cartridge's program is, after the one of program.ugm
+
+// The places of the keys on a keyboard, as USB numbers them: the key with TIC-80's number k + 1 is bit k. And, of
+// those that a keyboard has twice, the places of the others.
+const TIC_KEY_PLACES: u8[94] = [
+  0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17,
+  0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D,                             // A-Z
+  0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26,     // 0-9
+  0x2D, 0x2E, 0x2F, 0x30, 0x31, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
+  0x2C, 0x2B, 0x28, 0x2A, 0x4C, 0x49, 0x4B, 0x4E, 0x4A, 0x4D,     // space, tab, return, backspace, delete, insert, page up and down, home, end
+  0x52, 0x51, 0x50, 0x4F, 0x39, 0xE0, 0xE1, 0xE2, 0x29,           // up, down, left, right, caps lock, control, shift, alt, escape
+  0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45,
+  0x62, 0x59, 0x5A, 0x5B, 0x5C, 0x5D, 0x5E, 0x5F, 0x60, 0x61,     // the number pad
+  0x57, 0x56, 0x55, 0x54, 0x58, 0x63,
+];
+const TIC_KEY_TWINS: u8[94] = [0; 62, 0xE4, 0xE5, 0xE6, 0; 29];
+
+component tic80(FRAME: u32 = 131072) {
+  in pad1: u8;
+  in pad2: u8;
+  in pad3: u8;
+  in pad4: u8;
+  in keys: u94;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_dx: u16;
+  in mouse_dy: u16;
+  in wheel_x: u16;
+  in wheel_y: u16;
+  in mouse_buttons: u3;
+  in now: u40;
+
+  mem file: u8[1310720];      // the cartridge's file
+  reg size: u32;
+  mem saved: u8[1024];        // the 256 numbers that the program keeps with `pmem`
+  mem picture: u24[36864];    // 256 x 144
+
+  mem ram: u8[TIC_MEMORY];    // see draw.ugm
+  reg bank: u1;               // the picture bank that the program has chosen
+  mem cart: u8[TIC_BANKS * TIC_RAM];
+  mem program: u8[TIC_CODE_AT + TIC_CODE_BYTES];
+  reg code_n: u32;
+  reg language: u8;
+  reg bad: u1;
+
+  // What the console reads and writes of the program's machine.
+  mem val: u64[1048576];
+  mem tag: u8[1048576];
+  reg doing: u5;
+  reg call_at: u32;
+  reg top: u32;
+  reg answers: u16;
+
+  // And of its parts.
+  reg drawing: u5;
+  reg fresh: u1;
+  mem arg: u32[20];
+  reg clear_inks: u16;
+  reg text: u32;
+  reg text_width: u32;
+  reg clip_l: u32;
+  reg clip_t: u32;
+  reg clip_r: u32;
+  reg clip_b: u32;
+  reg fill_rows: u32;
+  reg tile_on: u1;
+  reg line_on: u1;
+  reg task: u3;
+  mem given: u32[8];
+
+  inst draw: tic80_draw(ram = ram, bank = bank, val = val, drawing = drawing, fresh = fresh, arg = arg, clear_inks = clear_inks, text = text,
+    text_width = text_width, clip_l = clip_l, clip_t = clip_t, clip_r = clip_r, clip_b = clip_b, fill_rows = fill_rows, tile_on = tile_on,
+    line_on = line_on);
+  inst sound: tic80_sound(ram = ram, task = task, given = given);
+  inst cartridge: tic80_cartridge(PROGRAM = TIC_CODE_AT + TIC_CODE_BYTES, CODE_AT = TIC_CODE_AT, file = file, cart = cart, program = program,
+    code_n = code_n, language = language, bad = bad);
+  inst vm: lua(STEPS = 8, HEAP = 1048576, PROGRAM = TIC_CODE_AT + TIC_CODE_BYTES, val = val, tag = tag, program = program, doing = doing,
+    call_at = call_at, top = top, answers = answers);
+
+  host clock main(ticks = FRAME * 60);
+  host video screen(memory = picture, width = 256, height = 144, frame = visible);
+  host audio speakers(samples = 44100, strobe = due, channels = [sound.left, sound.right]);
+  host media slot(memory = file, length = size);
+  host save persistent(memory = saved);
+  host pad player_1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7], labels = ["A", "B", "X", "Y"]);
+  host pad player_2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7], labels = ["A", "B", "X", "Y"]);
+  host pad player_3(input = pad3, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7], labels = ["A", "B", "X", "Y"]);
+  host pad player_4(input = pad4, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7], labels = ["A", "B", "X", "Y"]);
+  host places keyboard(input = keys, usages = TIC_KEY_PLACES);
+  host places twins(input = keys, usages = TIC_KEY_TWINS);
+  host pointer mouse(video = screen, x = mouse_x, y = mouse_y, motion_x = mouse_dx, motion_y = mouse_dy, buttons = mouse_buttons, wheel_x = wheel_x,
+    wheel_y = wheel_y);
+  host time clock(input = now);
+
+  reg acc: u32;               // when the next sample of sound is due
+  reg tick_n: u32;            // the tick within the frame
+  reg ticks: u64;             // since the start
+  reg program_at: u32;        // how much of program.ugm is in its place
+  reg shown: u1;
+  reg told: u1;               // the program has just been told the time,
+  reg told_ticks: u64;        // which was this
+  wire due: u1;
+  wire visible: u1;
+  wire timed: u1;
+  comb {
+    due = acc >= FRAME - 735;
+    visible = shown;
+    timed = told;
+    sound.sample = due;
+    sound.frame = tick_n == 0;
+    cartridge.length = size;
+    vm.length = program_at == TIC_PROGRAM_BYTES ? TIC_PROGRAM_BYTES : 0;
+  }
+
+  // ----- memory -----------------------------------------------------------------------------------------------------
+
+  // The place of a byte of the program's memory.
+  fn at_bank(a: u32) -> u32 { return a < TIC_VRAM && bank == 1 ? a + TIC_RAM : a; }
+  // What is `bits` wide and the a-th of its kind, or 0 if that is outside.
+  fn peek(a: u32, bits: u32) -> u8 {
+    let l: u32 = bits == 1 ? 3 : (bits == 2 ? 2 : (bits == 4 ? 1 : 0));
+    if (bits != 8 && l == 0) || a >= TIC_RAM << l { return 0; }
+    let b: u8 = ram[at_bank(a >> l)];
+    return match_bits(b >> ((a & ((1 << l) - 1)) * bits), bits);
+  }
+  fn match_bits(b: u8, bits: u32) -> u8 { return b & (0xFF >> (8 - bits)); }
+  proc poke(a: u32, v: u8, bits: u32) {
+    let l: u32 = bits == 1 ? 3 : (bits == 2 ? 2 : (bits == 4 ? 1 : 0));
+    if (bits == 8 || l != 0) && a < TIC_RAM << l {
+      let p: u32 = at_bank(a >> l);
+      let s: u32 = (a & ((1 << l) - 1)) * bits;
+      ram[p] = (ram[p] & ~(match_bits(0xFF, bits) << s)) | (match_bits(v, bits) << s);
+    }
+  }
+  fn word(a: u32) -> u32 { return cat(ram[a + 3], ram[a + 2], ram[a + 1], ram[a]); }
+  proc put_word(a: u32, v: u32) {
+    ram[a] = v[7:0];
+    ram[a + 1] = v[15:8];
+    ram[a + 2] = v[23:16];
+    ram[a + 3] = v[31:24];
+  }
+
+  // ----- what the console is doing -----------------------------------------------------------------------------------
+
+  reg busy: u4;
+  const FREE: u4 = 0;         // nothing: the program runs, or calls
+  const DRAW: u4 = 1;         // draws
+  const COPY: u4 = 2;         // copies in memory, or fills it
+  const SYNC: u4 = 3;         // copies between memory and the cartridge
+  const REST: u4 = 4;         // waits for the next frame
+  const KEYS: u4 = 5;         // looks at what is pressed
+  const CLEAN: u4 = 6;        // the console is reset
+  const FONTS: u4 = 7;        // the fonts are written to memory
+  const LOOK: u4 = 8;         // whether the cartridge has a picture to begin with
+  const SAVE: u4 = 9;         // copies the numbers that are kept, to `saved`
+  const RECALL: u4 = 10;      // or from it
+  const ROWS: u4 = 11;        // makes the picture
+  reg at: u32;                // how far it is
+  reg frame_due: u1;
+  reg initialized: u1;        // the game runs
+  reg settled: u1;            // the console has been reset for it
+  reg cleaning: u1;           // the reset is not for a game
+  reg beginning: u1;          // it is being made ready
+  reg started: u64;           // when the game began
+
+  // ----- the arguments of a function --------------------------------------------------------------------------------
+
+  mem w: u32[17];             // as C's type int, or the first FLOATS as C's type float
+  reg odd: u1;                // the program in Lua has to look at them first
+  fn number_at(a: u32) -> u64 {
+    return tag[a] == lua.FLT ? val[a] : (tag[a] == lua.INT ? f64_from_int(val[a][63], val[a][63] == 1 ? 0 - val[a] : val[a]) : 0);
+  }
+  fn real_at(a: u32) -> u32 { return f32_from_f64(number_at(a)); }
+  fn whole_at(a: u32) -> u32 {
+    let v: u64 = val[a];
+    if tag[a] == lua.INT { return sext(v[31:0], 64) == v ? v[31:0] : 0x80000000; }
+    return tag[a] == lua.FLT ? s32_from_f64(v) : 0;
+  }
+  // A number without a fraction as it is, or 0.
+  fn exact_at(a: u32) -> u32 {
+    let v: u64 = val[a];
+    if tag[a] == lua.INT { return v[31:0]; }
+    if tag[a] != lua.FLT || f64_eq(f64_whole(v, 2), v) == 0 || f64_fits(v, 1, 1) == 0 { return 0; }
+    return v[63] == 1 ? 0 - f64_int(v)[31:0] : f64_int(v)[31:0];
+  }
+  // Argument i, from 0 on, is given and neither nil nor false.
+  fn is_true(i: u32) -> u1 { return call_at + 1 + i < top && (tag[call_at + 1 + i] > lua.BOOL || val[call_at + 1 + i] != 0); }
+  fn is_table(i: u32) -> u1 { return call_at + 1 + i < top && tag[call_at + 1 + i] == lua.TABLE; }
+
+  // The colours that are not drawn: argument i is one, or a table of up to 16.
+  proc clear_from(i: u32, count: u32) {
+    var inks: u16 = 0;
+    if is_table(i) == 1 {
+      let t: u32 = val[call_at + 1 + i][31:0];
+      let n: u32 = zext(val[t + 4][23:0], 32);
+      var ends: u1 = 0;
+      for k: u32 in 1..17 {
+        if ends == 0 {
+          if k > n {
+            ends = 1;
+            if val[t + 3][31:0] != 0 { odd = 1; }
+          } else {
+            let e: u32 = val[t + 2][31:0] + k;
+            if tag[e] == lua.INT || tag[e] == lua.FLT {
+              let c: u32 = whole_at(e) & 255;
+              if c < 16 { inks = inks | (16'd1 << c); }
+            } else {
+              ends = 1;
+              if tag[e] == lua.STR || tag[e] == lua.LSTR { odd = 1; }
+            }
+          }
+        }
+      }
+    } else if i < count && (w[i] & 255) < 16 {
+      inks = 16'd1 << (w[i] & 15);
+    }
+    clear_inks = inks;
+  }
+
+  proc give(t: u8, v: u64) {
+    val[call_at] = v;
+    tag[call_at] = t;
+    answers = 1;
+    doing = lua.DELIVER;
+  }
+  proc give_bit(v: u1) { give(lua.BOOL, zext(v, 64)); }
+  proc nothing() {
+    answers = 0;
+    doing = lua.DELIVER;
+  }
+  proc start(f: u5) {
+    drawing = f;
+    fresh = 1;
+    busy = DRAW;
+  }
+
+  // ----- the functions ----------------------------------------------------------------------------------------------
+
+  const F_CLS: u8 = 1;
+  const F_PIX: u8 = 2;
+  const F_LINE: u8 = 3;
+  const F_RECT: u8 = 4;
+  const F_RECTB: u8 = 5;
+  const F_RRECT: u8 = 6;
+  const F_RRECTB: u8 = 7;
+  const F_CIRC: u8 = 8;
+  const F_CIRCB: u8 = 9;
+  const F_ELLI: u8 = 10;
+  const F_ELLIB: u8 = 11;
+  const F_TRI: u8 = 12;
+  const F_TRIB: u8 = 13;
+  const F_TEXTRI: u8 = 14;
+  const F_TTRI: u8 = 15;
+  const F_PAINT: u8 = 16;
+  const F_SPR: u8 = 17;
+  const F_MAP: u8 = 18;
+  const F_PRINT: u8 = 19;
+  const F_FONT: u8 = 20;
+  const F_CLIP: u8 = 21;
+  const F_BTN: u8 = 22;
+  const F_BTNP: u8 = 23;
+  const F_BTNR: u8 = 24;
+  const F_KEY: u8 = 25;
+  const F_KEYP: u8 = 26;
+  const F_KEYR: u8 = 27;
+  const F_MOUSE: u8 = 28;
+  const F_PEEK: u8 = 29;
+  const F_POKE: u8 = 30;
+  const F_PEEK1: u8 = 31;
+  const F_POKE1: u8 = 32;
+  const F_PEEK2: u8 = 33;
+  const F_POKE2: u8 = 34;
+  const F_PEEK4: u8 = 35;
+  const F_POKE4: u8 = 36;
+  const F_MEMCPY: u8 = 37;
+  const F_MEMSET: u8 = 38;
+  const F_MGET: u8 = 39;
+  const F_MSET: u8 = 40;
+  const F_FGET: u8 = 41;
+  const F_FSET: u8 = 42;
+  const F_PMEM: u8 = 43;
+  const F_TIME: u8 = 44;
+  const F_TSTAMP: u8 = 45;
+  const F_SFX: u8 = 46;
+  const F_MUSIC: u8 = 47;
+  const F_SYNC: u8 = 48;
+  const F_VBANK: u8 = 49;
+  const F_RESET: u8 = 50;
+  const F_EXIT: u8 = 51;
+  const F_TRACE: u8 = 52;
+  const F_PLAY: u8 = 53;      // a sound effect of which everything is given
+  const F_OWN: u8 = 54;       // the note and the speed that a sound effect has of its own
+  const F_TILE: u8 = 60;      // a tile of a map
+  const F_FRAME: u8 = 61;     // waits for the next frame, and tells whether the game begins
+  const F_FINISH: u8 = 62;    // the frame's program has run; and tells whether the game still runs
+  const F_SHOW: u8 = 63;      // makes a row of the picture, or all of it; the same
+  const F_CARTRIDGE: u8 = 64; // the length of the cartridge's program, or nil, and its language
+  const F_USES: u8 = 65;      // whether the game uses the mouse
+  const F_CLEAN: u8 = 66;     // resets the console for a message
+  const F_OVERLAY: u8 = 67;   // chooses the picture bank for OVR
+
+  // How few and how many arguments each takes; 255: any number.
+  const LEAST: u8[68] = [0, 0, 2, 5, 5, 5, 5, 5, 4, 4, 5, 5, 7, 7, 0, 12, 3, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 1, 2, 1, 2, 1, 2, 3, 3, 2, 3, 2, 3, 1,
+    0, 0, 1, 0, 0, 0, 0, 0, 1, 0; 15];
+  const MOST: u8[68] = [0, 255, 255, 5, 5, 5, 7, 7, 4, 4, 5, 5, 7, 7, 255, 255, 4, 255, 255, 255, 255, 4, 1, 3, 1, 1, 3, 1, 255, 255, 255, 1, 2, 1, 2, 1, 2, 3, 3,
+    2, 3, 255, 255, 255; 25];
+
+  proc serve() {
+    let f: u8 = val[call_at][7:0];
+    let count: u32 = top - call_at - 1;
+    let floats: u32 = f == F_LINE ? 4 : (f == F_TRI || f == F_TRIB ? 6 : (f == F_TTRI || f == F_TEXTRI ? 12 : 0));
+    let has_text: u1 = f == F_PRINT || f == F_FONT || f == F_TRACE;
+    odd = count < zext(LEAST[f], 32) || (MOST[f] != 255 && count > zext(MOST[f], 32));
+    for i: u32 in 0..17 {
+      if i < count {
+        let a: u32 = call_at + 1 + i;
+        let is_string: u1 = tag[a][7:1] == 8;
+        w[i] = i < floats ? real_at(a) : whole_at(a);
+        if is_string != (has_text == 1 && i == 0) { odd = 1; }
+      } else {
+        w[i] = 0;
+      }
+    }
+    if odd == 1 {
+      doing = lua.OTHER;
+      return;
+    }
+    if f < F_CLIP { draw_call(f, count); } else if f < F_PEEK { input_call(f, count); } else if f < F_TIME { memory_call(f, count); } else { other_call(f, count); }
+    if odd == 1 {
+      busy = FREE;
+      drawing = 0;
+      fresh = 0;
+      doing = lua.OTHER;
+    }
+  }
+
+  proc draw_call(f: u8, count: u32) {
+    for i: u32 in 0..12 { arg[i] = w[i]; }
+    match f {
+      F_CLS => {
+        if count != 1 { arg[0] = 0; }
+        start(tic80_draw.CLEAR);
+      }
+      F_PIX => {
+        let x: u32 = w[0];
+        let y: u32 = w[1];
+        if count >= 3 {
+          let k: u32 = w[2] & 15;
+          if sge(x, clip_l) == 1 && sge(y, clip_t) == 1 && slt(x, clip_r) == 1 && slt(y, clip_b) == 1 {
+            poke(y * 240 + x, peek((TIC_INKS << 1) + k, 4), 4);
+          }
+          nothing();
+        } else {
+          give(lua.INT, x < 240 && y < 136 ? zext(peek(y * 240 + x, 4), 64) : 0);
+        }
+      }
+      F_LINE => { start(tic80_draw.LINE); }
+      F_RECT => { start(tic80_draw.RECT); }
+      F_RECTB => { start(tic80_draw.FRAME); }
+      F_RRECT | F_RRECTB => {
+        if count < 6 { arg[5] = 0xFFFFFFFF; }
+        arg[6] = count < 7 ? 0x40000000 : real_at(call_at + 7);
+        start(f == F_RRECT ? tic80_draw.ROUND : tic80_draw.ROUND_FRAME);
+      }
+      F_CIRC | F_CIRCB => {
+        arg[3] = w[2];
+        arg[4] = w[3];
+        start(f == F_CIRC ? tic80_draw.ELLIPSE : tic80_draw.ELLIPSE_FRAME);
+      }
+      F_ELLI => { start(tic80_draw.ELLIPSE); }
+      F_ELLIB => { start(tic80_draw.ELLIPSE_FRAME); }
+      F_TRI => { start(tic80_draw.TRIANGLE); }
+      F_TRIB => { start(tic80_draw.TRIANGLE_FRAME); }
+      F_TEXTRI => {
+        arg[12] = zext(is_true(12), 32);
+        clear_from(13, count);
+        if count >= 12 { start(tic80_draw.OLD_TEXTURE); } else { nothing(); }
+      }
+      F_TTRI => {
+        let source: u32 = count < 13 ? 0 : (tag[call_at + 13] == lua.BOOL ? val[call_at + 13][31:0] : exact_at(call_at + 13));
+        arg[12] = source;
+        for i: u32 in 13..16 { arg[i] = count == 17 ? real_at(call_at + 2 + i) : 0; }
+        arg[16] = count == 17 ? 1 : 0;
+        clear_from(13, count);
+        if source < 3 { start(tic80_draw.TEXTURE); } else { nothing(); }
+      }
+      F_PAINT => {
+        arg[2] = w[2] & 255;
+        arg[3] = count < 4 ? 255 : w[3] & 255;
+        start(tic80_draw.PAINT);
+      }
+      F_SPR => {
+        if count < 3 {
+          arg[1] = 0;
+          arg[2] = 0;
+        }
+        arg[3] = count < 5 ? 1 : w[4];
+        arg[4] = w[5];
+        arg[5] = w[6];
+        arg[6] = count < 9 ? 1 : w[7];
+        arg[7] = count < 9 ? 1 : w[8];
+        clear_from(3, count);
+        start(tic80_draw.SPRITE);
+      }
+      F_MAP => {
+        if count < 2 {
+          arg[0] = 0;
+          arg[1] = 0;
+        }
+        if count < 4 {
+          arg[2] = 30;
+          arg[3] = 17;
+        }
+        if count < 6 {
+          arg[4] = 0;
+          arg[5] = 0;
+        }
+        arg[6] = count < 8 ? 1 : w[7];
+        clear_from(6, count);
+        if count >= 9 && (tag[call_at + 9] == lua.FUNC || tag[call_at + 9] == lua.CLOSURE) { odd = 1; }
+        start(tic80_draw.MAP);
+      }
+      F_PRINT => {
+        let alt: u1 = is_true(6);
+        let font: u32 = TIC_FONT + (alt == 1 ? 2040 : 1016);
+        let c: u32 = w[3];
+        text = val[call_at + 1][31:0];
+        arg[0] = count < 3 ? 0 : w[1];
+        arg[1] = count < 3 ? 0 : w[2];
+        arg[2] = zext(ram[font], 32) - (is_true(4) == 1 ? 0 : 2);
+        arg[3] = zext(ram[font + 1], 32);
+        arg[4] = count < 6 ? 1 : w[5];
+        arg[5] = zext(is_true(4), 32);
+        arg[6] = zext(alt, 32);
+        arg[7] = count < 4 ? 15 : (c[31] == 1 ? 0 - ((0 - c) & 15) : c & 15) & 255;
+        if count >= 6 && w[5] == 0 { give(lua.INT, 0); } else { start(tic80_draw.TEXT); }
+      }
+      _ => {                  // F_FONT
+        text = val[call_at + 1][31:0];
+        arg[0] = count < 3 ? 0 : w[1];
+        arg[1] = count < 3 ? 0 : w[2];
+        arg[2] = count < 6 ? 8 : w[4];
+        arg[3] = count < 6 ? 8 : w[5];
+        arg[4] = count < 8 ? 1 : w[7];
+        arg[5] = zext(is_true(6), 32);
+        arg[6] = zext(is_true(8), 32);
+        arg[7] = 256;
+        clear_inks = (w[3] & 255) < 16 ? 16'd1 << (w[3] & 15) : 0;
+        if count >= 8 && w[7] == 0 { give(lua.INT, 0); } else { start(tic80_draw.TEXT); }
+      }
+    }
+  }
+
+  // ----- what is pressed --------------------------------------------------------------------------------------------
+
+  // The gamepads and the 4 keys, as they were when this frame began, and one frame earlier.
+  reg pads_now: u32;
+  reg pads_before: u32;
+  reg keys_now: u32;
+  reg keys_before: u32;
+  mem pads_held: u32[32];     // for how many frames
+  mem keys_held: u32[95];
+  reg uses_mouse: u1;
+  reg mouse_seen: u1;         // it has been over the picture
+  reg last_dx: u16;
+  reg last_dy: u16;
+  reg last_wheel_x: u16;
+  reg last_wheel_y: u16;
+  reg still: u16;             // for how many frames the mouse has not been used
+  reg last_mouse: u32;
+  fn among(list: u32, k: u32) -> u1 { return k == zext(list[7:0], 32) || k == zext(list[15:8], 32) || k == zext(list[23:16], 32) || k == zext(list[31:24], 32); }
+  // Whether one of the keys of a list is not in another.
+  fn some_not(list: u32, other: u32) -> u1 {
+    var some: u1 = 0;
+    for i: u32 in 0..4 {
+      let k: u32 = (list >> (i << 3)) & 255;
+      if k != 0 && among(other, k) == 0 { some = 1; }
+    }
+    return some;
+  }
+  // The least and the most that fit in n bits, in two's complement.
+  fn within(v: u16, n: u32) -> u32 {
+    let most: u32 = (1 << (n - 1)) - 1;
+    return s32_most(0 - most - 1, s32_least(most, sext(v, 32)));
+  }
+
+  proc input_call(f: u8, count: u32) {
+    let bit: u32 = 32'd1 << (w[0] & 31);
+    let pads: u32 = word(TIC_GAMEPADS);
+    let held: u32 = word(TIC_KEYS);
+    let k: u32 = f == F_BTNP || f == F_CLIP ? w[0] : w[0] & 255;
+    if (f >= F_KEY && f <= F_KEYR && k >= 95) || ((f == F_BTNP || f == F_KEYP) && count == 2) || (f == F_CLIP && count != 0 && count != 4) {
+      odd = 1;
+      return;
+    }
+    // A press counts again when it has lasted `hold` frames, and then after each `period`.
+    let hold: u32 = w[1];
+    let period: u32 = w[2];
+    let lasts: u32 = f == F_BTNP ? pads_held[k & 31] : keys_held[k];
+    let again: u1 = count == 3 && hold[31] == 0 && period[31] == 0 && lasts >= hold && (period == 0 || lasts % period == 0);
+    match f {
+      F_CLIP => {
+        if count == 0 {
+          whole_clip();
+        } else {
+          clip_l = s32_most(w[0], 0);
+          clip_t = s32_most(w[1], 0);
+          clip_r = s32_least(w[0] + w[2], 240);
+          clip_b = s32_least(w[1] + w[3], 136);
+        }
+        nothing();
+      }
+      F_BTN => { if count == 0 { give(lua.INT, zext(pads, 64)); } else { give_bit((pads & bit) != 0); } }
+      F_BTNP => {
+        if count == 0 { give(lua.INT, zext(~pads_before & pads, 64)); } else { give_bit((pads & bit) != 0 && (again == 1 || (pads_before & bit) == 0)); }
+      }
+      F_BTNR => {
+        let released: u32 = pads_before & ~pads;
+        if count == 0 { give(lua.INT, zext(released, 64)); } else { give_bit((released & bit) != 0); }
+      }
+      F_KEY => { give_bit(k == 0 ? held != 0 : among(held, k)); }
+      F_KEYP => { give_bit(k == 0 ? some_not(held, keys_before) : among(held, k) == 1 && (again == 1 || among(keys_before, k) == 0)); }
+      F_KEYR => { give_bit(k == 0 ? some_not(keys_before, held) : among(keys_before, k) == 1 && among(held, k) == 0); }
+      _ => {                  // F_MOUSE
+        let m: u32 = word(TIC_MOUSE);
+        give(lua.INT, m[31] == 1 ? sext(m[7:0], 64) : zext(m[7:0], 64) - 8);
+        val[call_at + 1] = m[31] == 1 ? sext(m[15:8], 64) : zext(m[15:8], 64) - 4;
+        tag[call_at + 1] = lua.INT;
+        for i: u32 in 0..3 {
+          val[call_at + 2 + i] = zext((m >> (16 + i))[0], 64);
+          tag[call_at + 2 + i] = lua.BOOL;
+        }
+        val[call_at + 5] = sext(m[24:19], 64);
+        tag[call_at + 5] = lua.INT;
+        val[call_at + 6] = sext(m[30:25], 64);
+        tag[call_at + 6] = lua.INT;
+        answers = 7;
+      }
+    }
+  }
+  proc whole_clip() {
+    clip_l = 0;
+    clip_t = 0;
+    clip_r = 240;
+    clip_b = 136;
+  }
+
+  const BUTTON_KEYS: u8[8] = [58, 59, 60, 61, 26, 24, 1, 19];   // the arrows, Z, X, A and S
+  // A frame begins: what is pressed is written to memory, and the keys press the buttons that are given in TIC_KEY_MAP.
+  proc write_input() {
+    var list: u32 = 0;
+    var n: u32 = 0;
+    for k: u32 in 0..94 {
+      if (keys >> k)[0] == 1 && n < 4 {
+        list = list | ((k + 1) << (n << 3));
+        n = n + 1;
+      }
+    }
+    var pads: u32 = cat(pad4, pad3, pad2, pad1);
+    for i: u32 in 0..32 { ram[TIC_KEY_MAP + i] = i < 8 ? BUTTON_KEYS[i] : 0; }
+    put_word(TIC_KEYS, list);
+    put_word(TIC_GAMEPADS, pads);
+    let relative: u1 = ram[TIC_MOUSE + 3][7];
+    let seen: u1 = mouse_seen == 1 || mouse_x != 0 || mouse_y != 0 || mouse_buttons != 0;
+    let x: u8 = relative == 1 ? within(mouse_dx - last_dx, 8)[7:0] : (seen == 1 ? mouse_x[7:0] : 255);
+    let y: u8 = relative == 1 ? within(mouse_dy - last_dy, 8)[7:0] : (seen == 1 ? mouse_y[7:0] : 255);
+    let across: u32 = within(last_wheel_x - wheel_x, 6);
+    let down: u32 = within(last_wheel_y - wheel_y, 6);
+    let mouse: u32 = cat(relative, down[5:0], across[5:0], mouse_buttons[1], mouse_buttons[2], mouse_buttons[0], y, x);
+    put_word(TIC_MOUSE, mouse);
+    mouse_seen = seen;
+    last_dx = mouse_dx;
+    last_dy = mouse_dy;
+    last_wheel_x = wheel_x;
+    last_wheel_y = wheel_y;
+    still = mouse != last_mouse || mouse_buttons != 0 ? 0 : (still == 600 ? 600 : still + 1);
+    last_mouse = mouse;
+  }
+  proc count_input() {
+    let held: u32 = word(TIC_KEYS);
+    var pads: u32 = word(TIC_GAMEPADS);
+    for i: u32 in 0..32 {
+      let k: u32 = zext(ram[TIC_KEY_MAP + i], 32);
+      if k != 0 && among(held, k) == 1 { pads = pads | (32'd1 << i); }
+    }
+    put_word(TIC_GAMEPADS, pads);
+    for i: u32 in 0..32 { pads_held[i] = ((pads & pads_before) >> i)[0] == 1 ? pads_held[i] + 1 : 0; }
+    for k: u32 in 0..95 { keys_held[k] = among(held, k) == 1 && among(keys_before, k) == 1 ? keys_held[k] + 1 : 0; }
+    pads_now = pads;
+    keys_now = held;
+  }
+
+  // ----- memory -----------------------------------------------------------------------------------------------------
+
+  reg copy_from: u32;
+  reg copy_to: u32;
+  reg copy_n: u32;
+  reg copy_fills: u1;
+  reg copy_fill: u8;
+  proc memory_call(f: u8, count: u32) {
+    let a: u32 = w[0];
+    let bits: u32 = f == F_PEEK1 || f == F_POKE1 ? 1 : (f == F_PEEK2 || f == F_POKE2 ? 2 : (f == F_PEEK4 || f == F_POKE4 ? 4
+      : (f == F_PEEK && count == 2 ? w[1] : (f == F_POKE && count == 3 ? w[2] : 8))));
+    let cell: u32 = TIC_MAP + w[1] * 240 + w[0];
+    let on_map: u1 = w[0] < 240 && w[1] < 136;
+    let has_flag: u1 = a < 512 && (w[1] & 255) < 8;
+    let flag: u8 = 8'd1 << (w[1] & 7);
+    match f {
+      F_PEEK | F_PEEK1 | F_PEEK2 | F_PEEK4 => { give(lua.INT, zext(peek(a, bits), 64)); }
+      F_POKE | F_POKE1 | F_POKE2 | F_POKE4 => {
+        poke(a, w[1][7:0], bits);
+        nothing();
+      }
+      F_MEMCPY | F_MEMSET => {
+        let n: u32 = w[2];
+        if n <= TIC_RAM && a <= TIC_RAM - n && (f == F_MEMSET || w[1] <= TIC_RAM - n) {
+          copy_to = a;
+          copy_from = w[1];
+          copy_n = n;
+          copy_fills = f == F_MEMSET;
+          copy_fill = w[1][7:0];
+          busy = COPY;
+        } else {
+          nothing();
+        }
+      }
+      F_MGET => { give(lua.INT, on_map == 1 ? zext(ram[cell], 64) : 0); }
+      F_MSET => {
+        if on_map == 1 { ram[cell] = w[2][7:0]; }
+        nothing();
+      }
+      F_FGET => { give_bit(has_flag == 1 && (ram[TIC_FLAGS + a] & flag) != 0); }
+      F_FSET => {
+        if has_flag == 1 { ram[TIC_FLAGS + a] = is_true(2) == 1 ? ram[TIC_FLAGS + a] | flag : ram[TIC_FLAGS + a] & ~flag; }
+        nothing();
+      }
+      _ => {                  // F_PMEM
+        let p: u32 = TIC_SAVED + (a << 2);
+        if a >= 256 { odd = 1; }
+        if odd == 0 {
+          let new: u32 = exact_at(call_at + 2);
+          give(lua.INT, zext(word(p), 64));
+          if count >= 2 { put_word(p, new); }
+        }
+      }
+    }
+  }
+  // 64 bytes; from the end on, if what is copied goes to higher addresses.
+  proc copy_step() {
+    let up: u1 = copy_from < copy_to;
+    let n: u32 = copy_n < 64 ? copy_n : 64;
+    for i: u32 in 0..64 {
+      if i < n {
+        let k: u32 = up == 1 ? copy_n - 1 - i : i;
+        ram[at_bank(copy_to + k)] = copy_fills == 1 ? copy_fill : ram[at_bank(copy_from + k)];
+      }
+    }
+    if up == 0 {
+      copy_from = copy_from + n;
+      copy_to = copy_to + n;
+    }
+    copy_n = copy_n - n;
+    if copy_n == 0 { done(); }
+  }
+  proc done() {
+    busy = FREE;
+    nothing();
+  }
+
+  // ----- sync -------------------------------------------------------------------------------------------------------
+
+  const PART_BYTES: u32[8] = [8192, 8192, 32640, 4480, 11928, 48, 512, 16320];
+  const PART_PLACES: u32[8] = [TIC_TILES, TIC_TILES + 8192, TIC_MAP, TIC_WAVES, TIC_PATTERNS, TIC_PALETTE, TIC_FLAGS, TIC_SCREEN];
+  reg synced: u8;             // the parts that have been copied in this frame
+  reg parts: u8;              // those that are still to be copied
+  reg part: u3;
+  reg sync_bank: u32;
+  reg sync_out: u1;           // to the cartridge
+  proc sync(mask: u8, b: u32, to_cart: u1) {
+    let m: u8 = mask & ~synced;
+    parts = m;
+    synced = synced | m;
+    sync_bank = b * TIC_RAM;
+    sync_out = to_cart;
+    part = 0;
+    at = 0;
+    busy = SYNC;
+  }
+  proc move(a: u32, c: u32) { if sync_out == 1 { cart[c] = ram[a]; } else { ram[a] = cart[c]; } }
+  proc sync_step() {
+    let p: u32 = PART_PLACES[part];
+    if (parts >> part)[0] == 1 {
+      if part == 5 {
+        var second: u1 = 0;
+        for i: u32 in 0..48 {
+          move(p + i, sync_bank + p + i);
+          if cart[sync_bank + TIC_CART_COLOURS_1 + i] != 0 { second = 1; }
+        }
+        if second == 1 { for i: u32 in 0..48 { move(TIC_RAM + p + i, sync_bank + TIC_CART_COLOURS_1 + i); } }
+      } else {
+        for i: u32 in 0..64 { if at + i < PART_BYTES[part] { move(at_bank(p + at + i), sync_bank + p + at + i); } }
+      }
+    }
+    if (parts >> part)[0] == 1 && at + 64 < PART_BYTES[part] {
+      at = at + 64;
+    } else {
+      at = 0;
+      part = part + 1;
+      if part == 0 {
+        if beginning == 0 {
+          done();
+        } else {
+          beginning = 0;
+          synced = 0;
+          initialized = 1;
+          started = ticks;
+          busy = FREE;
+          give_bit(1);
+        }
+      }
+    }
+  }
+
+  // ----- the other functions ----------------------------------------------------------------------------------------
+
+  proc other_call(f: u8, count: u32) {
+    match f {
+      F_TIME => {
+        told = 1;
+        told_ticks = ticks - started;
+        give(lua.FLT, f64_div(f64_mul(f64_from_int(0, ticks - started), 0x408F400000000000), f64_from_int(0, zext(FRAME * 60, 64))));
+      }
+      F_TSTAMP => { give(lua.FLT, f64_from_i32(now[31:0])); }
+      F_SFX | F_PLAY => {
+        let i: u32 = w[0];
+        let s: u32 = TIC_SAMPLES + i * 66;
+        let own: u1 = i[31] == 0;
+        let kind: u8 = count < 2 ? lua.NIL : tag[call_at + 2];
+        given[0] = i;
+        given[1] = kind == lua.INT ? w[1] : (own == 1 ? zext(ram[s + 61][3:0], 32) + zext(ram[s + 60][2:0], 32) * 12 : 0xFFFFFFF3);
+        given[2] = 0;
+        given[3] = count < 3 ? 0xFFFFFFFF : w[2];
+        given[4] = w[3];
+        given[5] = count < 5 ? 15 : w[4];
+        given[6] = f == F_PLAY ? w[5] : (count < 5 ? 15 : w[4]);
+        given[7] = f == F_PLAY ? w[6] : (count < 6 ? (own == 1 ? sext(ram[s + 60][6:4], 32) : 8) : w[5]);
+        if sgt(i, 63) == 1 || kind == lua.FLT || w[3] > 3 || is_table(4) == 1 { odd = 1; }
+        if odd == 0 { task = tic80_sound.EFFECT; }
+        nothing();
+      }
+      F_OWN => {
+        let s: u32 = TIC_SAMPLES + w[0] * 66;
+        give(lua.INT, zext(ram[s + 61][3:0], 64) + zext(ram[s + 60][2:0], 64) * 12);
+        val[call_at + 1] = sext(ram[s + 60][6:4], 64);
+        tag[call_at + 1] = lua.INT;
+        answers = 2;
+      }
+      F_MUSIC => {
+        given[0] = count < 1 ? 0xFFFFFFFF : w[0];
+        given[1] = count < 2 ? 0xFFFFFFFF : w[1];
+        given[2] = count < 3 ? 0xFFFFFFFF : w[2];
+        given[3] = count == 0 || (count >= 4 && is_true(3) == 0) ? 0 : 1;
+        given[4] = zext(is_true(4), 32);
+        given[5] = count < 6 ? 0xFFFFFFFF : w[5];
+        given[6] = count < 7 ? 0xFFFFFFFF : w[6];
+        if sgt(w[0], 7) == 1 { odd = 1; }
+        if odd == 0 { task = tic80_sound.MUSIC; }
+        nothing();
+      }
+      F_SYNC => {
+        if w[1] > 7 { odd = 1; }
+        if odd == 0 { sync(w[0] == 0 ? 255 : w[0][7:0], w[1], is_true(2)); }
+      }
+      F_VBANK => {
+        give(lua.INT, zext(bank, 64));
+        if count == 1 && w[0] < 2 { bank = w[0][0]; }
+      }
+      F_RESET => {
+        initialized = 0;
+        nothing();
+      }
+      F_EXIT => {
+        initialized = 0;
+        settled = 0;
+        nothing();
+      }
+      F_TILE => {
+        for i: u32 in 0..3 { arg[i] = w[i]; }
+        clear_from(3, 7);
+        arg[3] = w[4];
+        arg[4] = w[5];
+        arg[5] = w[6];
+        start(tic80_draw.TILE);
+      }
+      F_FRAME => { busy = REST; }
+      F_FINISH => {
+        pads_before = pads_now;
+        keys_before = keys_now;
+        task = tic80_sound.FINISH;
+        at = 0;
+        busy = SAVE;
+      }
+      F_SHOW => {
+        at = count == 0 ? 0 : w[0] << 8;
+        rows_end = count == 0 ? 36864 : (w[0] + 1) << 8;
+        busy = ROWS;
+      }
+      F_CARTRIDGE => {
+        if cartridge.ready == 1 {
+          at = 0;
+          busy = RECALL;
+        }
+      }
+      F_USES => {
+        uses_mouse = is_true(0);
+        nothing();
+      }
+      F_CLEAN => {
+        cleaning = 1;
+        initialized = 1;
+        at = 0;
+        busy = CLEAN;
+      }
+      F_OVERLAY => {
+        let to: u1 = w[0][0];
+        let mine: u32 = TIC_CURSOR + (to == 1 ? TIC_RAM : 0);
+        ram[mine] = ram[TIC_CURSOR + (to == 1 ? 0 : TIC_RAM)];
+        bank = to;
+        if count == 2 {
+          arg[0] = 0;
+          start(tic80_draw.CLEAR);
+        } else {
+          nothing();
+        }
+      }
+      _ => { nothing(); }     // F_TRACE
+    }
+  }
+
+  // ----- the start of a game ----------------------------------------------------------------------------------------
+
+  // 128 bytes of both picture banks a tick, and then the values that they begin with.
+  proc clean_step() {
+    for i: u32 in 0..64 {
+      ram[at + i] = 0;
+      ram[TIC_RAM + at + i] = 0;
+    }
+    at = at + 64;
+    if at == TIC_VRAM {
+      for b: u32 in 0..2 {
+        for i: u32 in 0..48 { ram[b * TIC_RAM + TIC_PALETTE + i] = cleaning == 1 ? TIC_SWEETIE_16[i] : cart[TIC_PALETTE + i]; }
+        for i: u32 in 0..8 { ram[b * TIC_RAM + TIC_INKS + i] = i[7:0] * 0x22 + 0x10; }
+        ram[b * TIC_RAM + TIC_SHEET] = 2;
+      }
+      ram[TIC_CURSOR] = 0x80;
+      ram[TIC_MOUSE + 3] = ram[TIC_MOUSE + 3] & 0x7F;
+      bank = 0;
+      for i: u32 in 0..32 { pads_held[i] = 0; }
+      for i: u32 in 0..95 { keys_held[i] = 0; }
+      whole_clip();
+      task = tic80_sound.SILENCE;
+      settled = 1;
+      at = 0;
+      busy = FONTS;
+    }
+  }
+  reg has_picture: u1;
+
+  // ----- the picture ------------------------------------------------------------------------------------------------
+
+  reg rows_end: u32;
+  fn colour(b: u32, c: u4) -> u24 {
+    let p: u32 = b * TIC_RAM + TIC_PALETTE + zext(c, 32) * 3;
+    return cat(ram[p], ram[p + 1], ram[p + 2]);
+  }
+  // Pixel (x, y) of a bank, moved by its offset.
+  fn pixel(b: u32, x: u32, y: u32) -> u4 {
+    let v: u32 = b * TIC_RAM;
+    let i: u32 = (y + 136 + sext(ram[v + TIC_OFFSET_Y], 32)) % 136 * 240 + (x + 240 + sext(ram[v + TIC_OFFSET_X], 32)) % 240;
+    let c: u8 = ram[v + (i >> 1)];
+    return i[0] == 1 ? c[7:4] : c[3:0];
+  }
+  proc rows_step() {
+    let row: u32 = at >> 8;
+    for k: u32 in 0..32 {
+      let x: u32 = (at & 255) + k;
+      if row < 4 || row >= 140 || x < 8 || x >= 248 {
+        picture[at + k] = colour(0, ram[TIC_BORDER][3:0]);
+      } else {
+        let over: u4 = pixel(1, x - 8, row - 4);
+        picture[at + k] = over == ram[TIC_RAM + TIC_BORDER][3:0] ? colour(0, pixel(0, x - 8, row - 4)) : colour(1, over);
+      }
+    }
+    at = at + 32;
+    if at == rows_end {
+      if rows_end == 36864 {
+        draw_cursor();
+        shown = 1;
+      }
+      busy = FREE;
+      give_bit(initialized);
+    }
+  }
+  // The mouse's pointer, a sprite of the cartridge, until the mouse has not been used for 10 seconds.
+  proc draw_cursor() {
+    let m: u32 = word(TIC_MOUSE);
+    let v: u8 = ram[at_bank(TIC_CURSOR)];
+    if still < 600 && uses_mouse == 1 && m[31] == 0 && m[15:8] < 144 && v[7] == 0 && v != 0 {
+      for i: u32 in 0..64 {
+        let b: u8 = cart[TIC_TILES + 8192 + zext(v, 32) * 32 + (i >> 1)];
+        let c: u32 = zext(i[0] == 1 ? b[7:4] : b[3:0], 32);
+        let x: u32 = zext(m[7:0], 32) + (i & 7);
+        let y: u32 = zext(m[15:8], 32) + (i >> 3);
+        if c != 0 && x < 256 && y < 144 {
+          picture[(y << 8) + x] = cat(cart[TIC_PALETTE + c * 3], cart[TIC_PALETTE + c * 3 + 1], cart[TIC_PALETTE + c * 3 + 2]);
+        }
+      }
+    }
+  }
+
+  // ----- the ticks --------------------------------------------------------------------------------------------------
+
+  tick {
+    shown = 0;
+    told = 0;
+    if tick_n == 0 { frame_due = 1; }
+    if program_at != TIC_PROGRAM_BYTES {
+      program[program_at] = TIC_PROGRAM[program_at];
+      program_at = program_at + 1;
+    }
+    match busy {
+      FREE => { if doing == lua.HOST { serve(); } }
+      DRAW => {
+        if drawing == tic80_draw.NOTHING && fill_rows == 0 && tile_on == 0 && line_on == 0 {
+          busy = FREE;
+          nothing();
+          if val[call_at][7:0] == F_PRINT || val[call_at][7:0] == F_FONT { give(lua.INT, sext(text_width, 64)); }
+        }
+      }
+      COPY => { copy_step(); }
+      SYNC => { sync_step(); }
+      REST => {
+        if frame_due == 1 {
+          frame_due = 0;
+          write_input();
+          task = tic80_sound.START;
+          busy = KEYS;
+        }
+      }
+      KEYS => {
+        count_input();
+        synced = 0;
+        at = 0;
+        if initialized == 1 {
+          busy = FREE;
+          give_bit(0);
+        } else {
+          cleaning = 0;
+          beginning = 1;
+          busy = settled == 1 ? FONTS : CLEAN;
+        }
+      }
+      CLEAN => { clean_step(); }
+      FONTS => {
+        for i: u32 in 0..64 { ram[TIC_FONT + at + i] = TIC_FONTS[at + i]; }
+        at = at + 64;
+        if at == 2048 {
+          at = 0;
+          has_picture = 0;
+          busy = cleaning == 1 ? FREE : LOOK;
+          if cleaning == 1 { nothing(); }
+        }
+      }
+      LOOK => {
+        for i: u32 in 0..64 { if cart[at + i] != 0 { has_picture = 1; } }
+        at = at + 64;
+        if at == TIC_SCREEN_BYTES { sync(has_picture == 1 ? 0xFF : 0x7F, 0, 0); }
+      }
+      SAVE => {
+        for i: u32 in 0..64 { saved[at + i] = ram[TIC_SAVED + at + i]; }
+        at = at + 64;
+        if at == 1024 {
+          busy = FREE;
+          give_bit(initialized);
+        }
+      }
+      RECALL => {
+        for i: u32 in 0..64 { ram[TIC_SAVED + at + i] = saved[at + i]; }
+        at = at + 64;
+        if at == 1024 {
+          busy = FREE;
+          if bad == 1 { give(lua.NIL, 0); } else { give(lua.INT, zext(code_n, 64)); }
+          val[call_at + 1] = zext(language, 64);
+          tag[call_at + 1] = lua.INT;
+          answers = 2;
+        }
+      }
+      ROWS => { rows_step(); }
+      _ => { }
+    }
+    acc = due == 1 ? acc + 735 - FRAME : acc + 735;
+    tick_n = tick_n == FRAME - 1 ? 0 : tick_n + 1;
+    ticks = ticks + 1;
+  }
+}

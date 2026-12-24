@@ -1,6 +1,6 @@
 // The part of the library that is written in Lua.
 
-const LIBRARY_BYTES: u32 = 86989;
+const LIBRARY_BYTES: u32 = 87005;
 const LIBRARY: u8[LIBRARY_BYTES] = [
   "local native = ...", 10,
   "local type, next, rawget, rawset = native('type'), native('next'), native('rawget'), native('rawset')", 10,
@@ -2520,6 +2520,6 @@ const LIBRARY: u8[LIBRARY_BYTES] = [
   "  end)", 10,
   "  local f, message = compiled(text, '=program')", 10,
   "  if not f then raise(message) end", 10,
-  "  return f(host)", 10,
+  "  return f(host, native('text'))", 10,
   "end", 10,
 ];
