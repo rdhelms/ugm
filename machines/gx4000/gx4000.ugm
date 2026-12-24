@@ -1,0 +1,513 @@
+// Amstrad's GX4000 of 1990, the console of the CPC computers' "plus" range: a Z80 (machines/z80) at 4 MHz, 64 KiB of RAM, an
+// AY-3-8912 sound generator (machines/ay38910) at 1 MHz, a cartridge, and the ASIC, one chip that has the CPC's gate array (gate_array
+// of machines/amstrad-cpc), 6845 (machines/mc6845) and 8255 (machines/i8255) in it, and what the console adds to them.
+//
+// Source: Amstrad's 'Arnold "V" Specification', issue 1.4 of 12 March 1990, which Cliff Lawson of Amstrad put on his site; its
+// section numbers are given below. The parts that are the CPC's follow machines/amstrad-cpc. Evidence: claims.json.
+//
+// One tick is one T-state: 4 000 000 a second.
+//
+// - Cartridge (2.8): up to 32 pages of 16 KiB. The low ROM, one of pages 0 to 7, shows at 0x0000, 0x4000 or 0x8000, the high one at
+//   0xC000, both while the gate array enables them. The last byte put out with A13 = 0 numbers the high page: from 128 on its bits 4..0; 7 is
+//   page 3, any other page 1. A cartridge's file is its pages one after another, or a .cpr file: a RIFF file of the type "AMS!"
+//   whose chunk "cbNN" is page NN. Its pages are looked up before the processor starts. A page that is not there reads 0xFF.
+// - Lock (2.11): the ASIC's registers and RMR2 are not there until the 6845's register number (A14 = 0, A9..A8 = 0) has been given a byte
+//   other than 0, 0, the 13 bytes of KEY and 0xCD; another last byte locks them again. This order is not in Amstrad's text; it is
+//   that of CPCWiki's page "Programming:Unlocking ASIC".
+// - RMR2 (2.8): put out as the gate array's register with data bits 7..5 = 101: bits 2..0 the low page, bits 4..3 its place, 0 to 2, or
+//   3: at 0x0000, and the registers show at 0x4000-0x7FFF.
+// - Registers: 0x4000-0x4FFF the 16 sprites' pixels (2.1), 0x6000-0x607F their places and sizes, 0x6400-0x643F the 32 colours (2.2),
+//   0x6800-0x6805 the line of the raster interrupt (2.4), of the split and the address after it (2.3), the scroll (2.5) and the
+//   interrupts' vector (2.7), 0x6C00-0x6C0F the sound lists (2.6). Others read 0; so do the analogue inputs, 0x6808-0x680F (2.9), to which nothing
+//   is attached.
+// - Sprites: a pixel is as in mode 2. A sprite's place is that of its first pixel from the first one displayed; lines are counted
+//   by the 6845's rows and lines, 8 a row. Sprite 0 is before 1, and so on; all are before the picture and behind the border.
+// - Sound lists: three channels, each of which takes an instruction from the RAM in each line, after the start of `hsync`: 1 us for
+//   nothing, 1 us for each channel that runs, and 1 us for each instruction, or 8 for one that writes to the sound generator, in which the processor
+//   waits when it uses the 8255. Then the sound generator has the register's number again that the processor gave.
+// - Interrupts: the raster's, as in the CPC or, with 0x6800 set, as `hsync` ends in that line; then those of the sound channels 2 to 0.
+// - Pad: the CPC's joysticks, and Pause, which is the CPC's key P.
+//
+// Assumed: the raster interrupt's place in its line; the middle of the CPC's three levels of a colour, 6 of 15; and a 6845 of the
+// machines/mc6845's type 0. Not described: the chip in each cartridge that the ASIC asks for, the analogue sticks, the light gun, and that a sprite is
+// not shown while the processor reads or writes its pixels.
+component gx4000 {
+  in joy1: u6;        // 1: held. Bits 0..5 up, down, left, right, fire 2, fire 1
+  in joy2: u6;
+  in pause: u1;
+
+  const KEY: u8[13] = [0xFF, 0x77, 0xB3, 0x51, 0xA8, 0xD4, 0x62, 0x39, 0x9C, 0x46, 0x2B, 0x15, 0x8A];
+  // The gate array's 32 colours, 4 bits each of green, red and blue.
+  const CPC_COLORS: u12[32] = [
+    0x666, 0x666, 0xF06, 0xFF6, 0x006, 0x0F6, 0x606, 0x6F6, 0x0F6, 0xFF6, 0xFF0, 0xFFF, 0x0F0, 0x0FF, 0x6F0, 0x6FF,
+    0x006, 0xF06, 0xF00, 0xF0F, 0x000, 0x00F, 0x600, 0x60F, 0x066, 0xF66, 0xF60, 0xF6F, 0x060, 0x06F, 0x660, 0x66F,
+  ];
+
+  inst cpu: z80;
+  inst ga: gate_array(PAINTS = 0);
+  inst crtc: mc6845;
+  inst ppi: i8255;
+  inst psg: ay38910;
+  mem cartridge: u8[525312];
+  mem ram: u8[65536];
+  mem picture: u24[208896];   // 768 x 272
+
+  // The cartridge's pages: where each starts, and its bytes.
+  mem page_at: u20[32];
+  mem page_size: u15[32];
+  reg size: u20;
+  reg ready: u1;
+  reg looked: u20;            // the place of the next chunk, or the page
+  reg is_cpr: u1;
+
+  reg upper: u8;              // the number of the high page
+  reg rmr2: u5;
+  reg unlocked: u1;
+  reg lock_step: u4;
+  reg number: u5;             // the 6845's register numbered
+  reg width: u8;              // its register 1
+
+  // The ASIC's registers.
+  mem sprites: u4[4096];
+  mem sprite_x: u10[16];
+  mem sprite_y: u9[16];
+  mem sprite_size: u4[16];
+  mem colors: u12[32];        // green, red, blue; 16 the border's, 17 to 31 the sprites'
+  reg pen: u5;
+  reg raster_line: u8;
+  reg split_line: u8;
+  reg split_to: u14;
+  reg scroll: u8;
+  reg vector: u8 = 1;
+  mem list: u16[3];           // the sound channels' addresses
+  mem prescaler: u8[3];
+  reg enabled: u3;
+  reg list_int: u3;           // bit n: channel n's interrupt
+
+  reg column_last: u8;
+  reg split_on: u1;
+  reg split_from: u14;        // the 6845's address where the split began
+  reg before: u64;            // the numbers of the pixels of the character before
+  reg hsync_last: u1;
+
+  // The sound channels at work.
+  mem instruction: u16[3];
+  mem pause_left: u12[3];
+  mem prescaled: u8[3];
+  mem repeats: u12[3];
+  mem repeat_from: u16[3];
+  reg running: u3;
+  reg phase: u2;              // 0 none, 1 the first microsecond, 2 the instructions are fetched, 3 they are done
+  reg channel: u2;
+  reg left_over: u3;          // the microseconds still to go of an instruction
+  reg psg_step: u2;           // of a write to the sound generator
+  reg psg_number: u8;         // the register's number that the processor gave
+  reg psg_last: u10;
+
+  // The interrupts.
+  reg raster_asked: u1;
+  reg raster_was: u1;         // the last one acknowledged was the raster's
+  reg acknowledged: u1;
+  reg vector_held: u8;
+
+  wire output: u1;
+  wire input: u1;
+  wire is_registers: u1;
+  wire place: u20;
+  wire page: u5;
+  wire is_rom: u1;
+  wire line: u8;
+  wire splits: u1;
+  wire raster: u1;
+  wire acknowledges: u1;
+  wire register: u8;          // the ASIC's register that the processor reads
+  wire left: u16;
+  wire right: u16;
+  wire frame: u1;
+  wire strobe: u1;
+
+  host clock main(ticks = 4000000);
+  host video screen(memory = picture, width = 768, height = 272, frame = frame, pixel_shape = [6, 13]);
+  host audio sound(samples = 4000000, seconds = 32, strobe = strobe, channels = [left, right]);
+  host media cartridge(memory = cartridge, length = size);
+  host pad joystick1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [5, 4], labels = ["Fire 1", "Fire 2"]);
+  host pad joystick2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [5, 4], labels = ["Fire 1", "Fire 2"]);
+  host pad console(input = pause, buttons = [0], labels = ["Pause"]);
+
+  fn held(row: u4) -> u8 {
+    match row {
+      3 => { return cat(4'd0, pause, 3'd0); }
+      6 => { return zext(joy2, 8); }
+      9 => { return zext(joy1, 8); }
+      _ => { return 0; }
+    }
+  }
+
+  fn sprite_register(a: u14) -> u8 {
+    let s: u4 = a[6:3];
+    let x: u10 = sprite_x[s];
+    let y: u9 = sprite_y[s];
+    match a[2:0] {
+      0 => { return x[7:0]; }
+      1 => { return x[9:8] == 3 ? 8'hFF : zext(x[9:8], 8); }
+      2 => { return y[7:0]; }
+      3 => { return y[8] == 1 ? 8'hFF : 8'd0; }
+      _ => { return 0; }
+    }
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    output = cpu.cycle_kind == z80.OUT && cpu.cycle_tstate == 1;
+    input = cpu.iorq == 1 && cpu.m1 == 0 && cpu.rd == 1;
+
+    // Memory.
+    is_registers = rmr2[4:3] == 3 && a[15:14] == 1;
+    let is_low: u1 = ga.lower_off == 0 && a[15:14] == (rmr2[4:3] == 3 ? 2'd0 : rmr2[4:3]);
+    is_rom = is_low == 1 || (a[15:14] == 3 && ga.upper_off == 0);
+    page = is_low == 1 ? zext(rmr2[2:0], 5) : upper[7] == 1 ? upper[4:0] : upper == 7 ? 5'd3 : 5'd1;
+    place = page_at[page] + zext(a[13:0], 20);
+    let rom: u8 = zext(a[13:0], 15) < page_size[page] ? cartridge[place] : 8'hFF;
+    register = a[13:12] == 0 ? zext(sprites[a[11:0]], 8)
+      : a[13:7] == 0x40 ? sprite_register(a[13:0])
+      : a[13:6] == 0x90 ? (a[0] == 0 ? colors[a[5:1]][7:0] : zext(colors[a[5:1]][11:8], 8))
+      : a[13:0] == 0x2C0F ? cat(raster_was, list_int[0], list_int[1], list_int[2], 1'd0, enabled) : 8'd0;
+
+    // The 6845.
+    crtc.clock = ga.character;
+    crtc.rs = a[8];
+    crtc.wr = output == 1 && a[14] == 0 && a[9] == 0;
+    crtc.rd = input == 1 && a[14] == 0 && a[9] == 1;
+    crtc.din = cpu.cycle_data;
+    crtc.light_pen = 0;
+    line = cat(crtc.rows[4:0], crtc.ra[2:0]);
+    splits = crtc.column == 0 && column_last != 0 && split_line != 0 && line == split_line + 1;
+
+    // The 8255, the sound generator and the pads.
+    ppi.a = a[9:8];
+    ppi.rd = input == 1 && a[11] == 0;
+    ppi.wr = output == 1 && a[11] == 0;
+    ppi.din = cpu.cycle_data;
+    ppi.pb_in = cat(7'b0111111, crtc.vsync);
+    ppi.pc_in = 0xFF;
+    let control: u2 = ppi.pc[7:6];
+    let bus: u8 = ppi.pa_oe == 1 ? ppi.pa : 8'hFF;
+    let changed: u1 = psg_step == 0 && cat(control, bus) != psg_last;
+    psg.clock = ga.character;
+    psg.latch = (control == 3 && changed == 1) || psg_step == 1 || psg_step == 3;
+    psg.wr = (control == 2 && changed == 1) || psg_step == 2;
+    let load: u16 = instruction[channel];
+    psg.din = psg_step == 0 ? bus : psg_step == 1 ? zext(load[11:8], 8) : psg_step == 2 ? load[7:0] : psg_number;
+    ppi.pa_in = control == 1 ? psg.dout : 8'hFF;
+    psg.pa_in = ~held(ppi.pc[3:0]);
+    psg.pb_in = 0xFF;
+    left = psg.out_a + (psg.out_b >> 1);
+    right = psg.out_c + (psg.out_b >> 1);
+    strobe = psg.strobe;
+
+    // The gate array.
+    let io: u8 = (ppi.rd == 1 ? ppi.dout : 8'hFF) & (crtc.rd == 1 ? crtc.dout : 8'hFF);
+    ga.hold = raster_line != 0;
+    ga.wr = output == 1 && a[15:14] == 1 && !(unlocked == 1 && cpu.cycle_data[7:5] == 5);
+    ga.din = cpu.cycle_data;
+    ga.hsync = crtc.hsync;
+    ga.vsync = crtc.vsync;
+    ga.de = crtc.de;
+    // The lines after the split, and those that the scroll moves up from the next row.
+    let split: u14 = splits == 1 ? split_to : split_on == 1 ? split_to + (crtc.ma - split_from) : crtc.ma;
+    let lines: u4 = zext(crtc.ra[2:0], 4) + zext(scroll[6:4], 4);
+    ga.ma = split + (lines[3] == 1 ? zext(width, 14) : 14'd0);
+    ga.ra = cat(crtc.ra[4:3], lines[2:0]);
+    ga.fetched = ram[ga.fetch];
+    frame = ga.frame;
+
+    // The interrupts.
+    raster = raster_line == 0 ? ga.int : raster_asked;
+    acknowledges = cpu.iorq == 1 && cpu.m1 == 1;
+    ga.acknowledge = acknowledges == 1 && acknowledged == 0 && raster_line == 0;
+    let source: u2 = raster == 1 ? 2'd3 : list_int[2] == 1 ? 2'd0 : list_int[1] == 1 ? 2'd1 : 2'd2;
+
+    // The processor waits as in the CPC, and at an access of the 8255 while a sound channel uses it.
+    let k: u3 = cpu.cycle_kind;
+    let t: u3 = cpu.cycle_tstate;
+    let asks: u1 = cpu.cycle_ends == 0 && (((k == z80.FETCH || k == z80.READ || k == z80.WRITE) && t == 1)
+      || ((k == z80.IN || k == z80.OUT) && t == 2) || (k == z80.IACK && t == 3));
+    let uses: u1 = (k == z80.IN || k == z80.OUT) && t == 0 && a[11] == 0 && phase == 3 && load[14:12] == 0;
+    cpu.clock_enable = !(asks & ga.wait) & !uses;
+    cpu.reset = !ready;
+    cpu.int = raster == 1 || list_int != 0;
+    cpu.nmi = 0;
+    cpu.din = acknowledges == 1 ? (acknowledged == 1 ? vector_held : cat(vector[7:3], source, 1'd0))
+      : cpu.iorq == 1 ? io : is_registers == 1 ? register : is_rom == 1 ? rom : ram[a];
+  }
+
+  // Looks for the cartridge's pages, one step in a tick.
+  proc look() {
+    let at: u20 = looked;
+    if at == 0 && is_cpr == 0 && cat(cartridge[0], cartridge[1], cartridge[2], cartridge[3]) == 0x52494646 && cat(cartridge[8], cartridge[9], cartridge[10], cartridge[11]) == 0x414D5321 {
+      is_cpr = 1;
+      looked = 12;
+    } else if is_cpr == 1 {
+      if zext(at, 21) + 8 > zext(size, 21) {
+        ready = 1;
+        return;
+      }
+      let bytes: u20 = cat(cartridge[at + 6][3:0], cartridge[at + 5], cartridge[at + 4]);
+      if cartridge[at] == 0x63 && cartridge[at + 1] == 0x62 {
+        let n: u8 = (cartridge[at + 2] - 48) * 10 + (cartridge[at + 3] - 48);
+        if n < 32 {
+          page_at[n[4:0]] = at + 8;
+          page_size[n[4:0]] = bytes > 16384 ? 15'd16384 : bytes[14:0];
+        }
+      }
+      looked = at + 8 + bytes + zext(bytes[0], 20);
+      if bytes > 524288 { ready = 1; }
+    } else {
+      let start: u20 = cat(1'd0, at[4:0], 14'd0);
+      page_at[at[4:0]] = start;
+      page_size[at[4:0]] = size <= start ? 15'd0 : size - start > 16384 ? 15'd16384 : (size - start)[14:0];
+      looked = at + 1;
+      if at == 31 { ready = 1; }
+    }
+  }
+
+  // A byte for the 6845's register number, as the lock sees it.
+  proc turn(byte: u8) {
+    if lock_step == 15 {
+      unlocked = byte == 0xCD;
+      lock_step = byte != 0 ? 1 : 0;
+    } else if lock_step >= 2 && byte == KEY[lock_step - 2] {
+      lock_step = lock_step + 1;
+    } else {
+      lock_step = byte != 0 ? 1 : lock_step != 0 && lock_step != 2 ? 2 : 0;
+    }
+  }
+
+  // The processor writes to one of the ASIC's registers.
+  proc set_register(a: u14, byte: u8) {
+    if a[13:12] == 0 {
+      sprites[a[11:0]] = byte[3:0];
+    } else if a[13:7] == 0x40 {
+      let s: u4 = a[6:3];
+      match a[2:0] {
+        0 => { sprite_x[s] = cat(sprite_x[s][9:8], byte); }
+        1 => { sprite_x[s] = cat(byte[1:0], sprite_x[s][7:0]); }
+        2 => { sprite_y[s] = cat(sprite_y[s][8], byte); }
+        3 => { sprite_y[s] = cat(byte[0], sprite_y[s][7:0]); }
+        4 => { sprite_size[s] = byte[3:0]; }
+        _ => {}
+      }
+    } else if a[13:6] == 0x90 {
+      let n: u5 = a[5:1];
+      if a[0] == 0 { colors[n] = cat(colors[n][11:8], byte); } else { colors[n] = cat(byte[3:0], colors[n][7:0]); }
+    } else if a[13:3] == 0x500 {
+      match a[2:0] {
+        0 => { raster_line = byte; }
+        1 => { split_line = byte; }
+        2 => { split_to = cat(byte[5:0], split_to[7:0]); }
+        3 => { split_to = cat(split_to[13:8], byte); }
+        4 => { scroll = byte; }
+        5 => { vector = byte; }
+        _ => {}
+      }
+    } else if a[13:4] == 0x2C0 {
+      if a[3:0] == 15 {
+        enabled = byte[2:0];
+        list_int = list_int & ~cat(byte[4], byte[5], byte[6]);
+      } else if a[3:2] != 3 {
+        let n: u2 = a[3:2];
+        match a[1:0] {
+          0 => { list[n] = cat(list[n][15:8], byte[7:1], 1'd0); }
+          1 => { list[n] = cat(byte, list[n][7:0]); }
+          2 => { prescaler[n] = byte; }
+          _ => {}
+        }
+      }
+    }
+  }
+
+  // The next channel that runs, from n on, or 3.
+  fn next_running(n: u2) -> u2 {
+    return n == 0 && running[0] == 1 ? 2'd0 : n <= 1 && running[1] == 1 ? 2'd1 : n <= 2 && running[2] == 1 ? 2'd2 : 2'd3;
+  }
+
+  // The instruction of channel n is done.
+  proc done(n: u2) {
+    let i: u16 = instruction[n];
+    match i[14:12] {
+      1 => {
+        pause_left[n] = i[11:0];
+        prescaled[n] = prescaler[n];
+      }
+      2 => {
+        if i[11:0] != 0 {
+          repeats[n] = i[11:0];
+          repeat_from[n] = list[n];
+        }
+      }
+      4 => {
+        if i[0] == 1 && repeats[n] != 0 {
+          repeats[n] = repeats[n] - 1;
+          list[n] = repeat_from[n];
+        }
+        if i[4] == 1 { list_int = list_int | (3'd1 << n); }
+        if i[5] == 1 { enabled = enabled & ~(3'd1 << n); }
+      }
+      _ => {}
+    }
+  }
+
+  // The sound channels' next microsecond.
+  proc sound_lists(starts: u1) {
+    if starts == 1 {
+      running = 0;
+      for n: u2 in 0..3 {
+        if pause_left[n] != 0 && (enabled >> n)[0] == 1 {
+          if prescaled[n] == 0 {
+            pause_left[n] = pause_left[n] - 1;
+            prescaled[n] = prescaler[n];
+          } else {
+            prescaled[n] = prescaled[n] - 1;
+          }
+        }
+        if pause_left[n] == 0 && (enabled >> n)[0] == 1 { running = running | (3'd1 << n); }
+      }
+      phase = 1;
+    } else if phase == 1 {
+      channel = next_running(0);
+      phase = channel == 3 ? 0 : 2;
+    } else if phase == 2 {
+      let at: u16 = list[channel];
+      instruction[channel] = cat(ram[at | 1], ram[at]);
+      list[channel] = at + 2;
+      channel = channel == 2 ? 2'd3 : next_running(channel + 1);
+      if channel == 3 {
+        phase = 3;
+        start_of(next_running(0));
+      }
+    } else if phase == 3 {
+      if left_over != 0 {
+        left_over = left_over - 1;
+      } else {
+        done(channel);
+        start_of(channel == 2 ? 2'd3 : next_running(channel + 1));
+        if channel == 3 { phase = 0; }
+      }
+    }
+  }
+  proc start_of(n: u2) {
+    channel = n;
+    if n != 3 {
+      let writes: u1 = instruction[n][14:12] == 0;
+      left_over = writes == 1 ? 7 : 0;
+      psg_step = writes == 1 ? 1 : 0;
+    }
+  }
+
+  // The 16 pixels of a character.
+  proc paint() {
+    var over: u64 = 0;   // the sprites' pixels
+    for k: u5 in 0..16 {
+      let s: u4 = ~k[3:0];
+      let across: u2 = sprite_size[s][3:2];
+      let down: u2 = sprite_size[s][1:0];
+      let y: u9 = zext(line, 9) - sprite_y[s];
+      if across != 0 && down != 0 && y < 9'd8 << down {
+        let x: u10 = cat(crtc.column[5:0], 4'd0) - sprite_x[s];
+        let wide: u10 = 10'd8 << across;
+        if x < wide || x > 1008 {
+          for n: u5 in 0..16 {
+            let at: u10 = x + zext(n, 10);
+            if at < wide {
+              let c: u4 = sprites[cat(s, (y >> (down - 1))[3:0], (at >> (across - 1))[3:0])];
+              if c != 0 {
+                let shift: u6 = cat(~n[3:0], 2'd0);
+                over = (over & ~(64'hF << shift)) | (zext(c, 64) << shift);
+              }
+            }
+          }
+        }
+      }
+    }
+    let late: u6 = cat(scroll[3:0], 2'd0);
+    let main: u64 = late == 0 ? ga.numbers : (ga.numbers >> late) | (before << (6'd0 - late));
+    let shown: u1 = crtc.de == 1 && !(scroll[7] == 1 && crtc.column == 0);
+    for n: u5 in 0..16 {
+      let shift: u6 = cat(~n[3:0], 2'd0);
+      let sprite: u4 = (over >> shift)[3:0];
+      let c: u12 = colors[shown == 0 ? 5'd16 : sprite != 0 ? cat(1'd1, sprite) : zext((main >> shift)[3:0], 5)];
+      picture[ga.place + zext(n, 18)] = shown == 0 && ga.blank == 1 ? 24'd0 : cat(c[7:4], c[7:4], c[11:8], c[11:8], c[3:0], c[3:0]);
+    }
+  }
+
+  tick {
+    if ready == 0 {
+      look();
+    }
+
+    // What the picture is made of now.
+    if splits == 1 {
+      split_on = 1;
+      split_from = crtc.ma;
+    } else if crtc.column == 0 && line == 0 {
+      split_on = 0;
+    }
+    column_last = crtc.column;
+    if ga.paint == 1 {
+      paint();
+    }
+
+    // The sound lists and the raster interrupt.
+    if psg_step != 0 {
+      psg_step = psg_step + 1;
+    } else {
+      let bus: u8 = ppi.pa_oe == 1 ? ppi.pa : 8'hFF;
+      if ppi.pc[7:6] == 3 { psg_number = bus; }
+      psg_last = cat(ppi.pc[7:6], bus);
+    }
+    if ga.character == 1 {
+      before = ga.numbers;
+      sound_lists(crtc.hsync == 1 && hsync_last == 0);
+      if raster_line != 0 && crtc.hsync == 0 && hsync_last == 1 && line == raster_line {
+        raster_asked = 1;
+      }
+      hsync_last = crtc.hsync;
+    }
+    if acknowledges == 1 && acknowledged == 0 {
+      vector_held = cpu.din;
+      raster_was = raster;
+      if raster == 1 { raster_asked = 0; }
+      else if vector[0] == 0 { list_int = list_int[2] == 1 ? list_int & 3 : list_int[1] == 1 ? list_int & 1 : 0; }
+    }
+    acknowledged = acknowledges;
+
+    // The processor's writes.
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      if is_registers == 1 { set_register(cpu.addr[13:0], cpu.data); } else { ram[cpu.addr] = cpu.data; }
+    }
+    if output == 1 {
+      let a: u16 = cpu.addr;
+      let byte: u8 = cpu.cycle_data;
+      if a[15:14] == 1 {
+        match byte[7:5] {
+          0 | 1 => { pen = byte[4] == 1 ? 5'd16 : byte[4:0]; }
+          2 | 3 => { colors[pen] = CPC_COLORS[byte[4:0]]; }
+          4 | 5 => {
+            if byte[5] == 1 && unlocked == 1 { rmr2 = byte[4:0]; }
+            else if byte[4] == 1 { raster_asked = 0; }
+          }
+          _ => {}
+        }
+      }
+      if a[14] == 0 && a[9] == 0 {
+        if a[8] == 0 {
+          number = byte[4:0];
+          turn(byte);
+        } else if number == 1 {
+          width = byte;
+        }
+      }
+      if a[13] == 0 { upper = byte; }
+    }
+  }
+}

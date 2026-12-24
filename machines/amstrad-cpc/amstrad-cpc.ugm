@@ -162,6 +162,7 @@ component amstrad_cpc(MODEL: u2 = 2) {
 
     // The gate array.
     let io: u8 = (fdc.rd == 1 ? fdc.dout : 8'hFF) & (ppi.rd == 1 ? ppi.dout : 8'hFF) & (crtc.rd == 1 ? crtc.dout : 8'hFF);
+    ga.hold = 0;
     ga.wr = access == 1 && a[15:14] == 1;
     ga.din = output == 1 ? cpu.cycle_data : io;
     ga.hsync = crtc.hsync;
@@ -225,9 +226,13 @@ component amstrad_cpc(MODEL: u2 = 2) {
 //   64 without one, and the picture anew 3 lines after a sync of more than 64, or after 312 lines. `picture` is 48
 //   characters of 272 lines, at 16 pixels a character (0xRRGGBB).
 //
+// PAINTS = 0 leaves out `picture`, for a chip that has this one's parts and makes its colours itself: in a tick with `paint` = 1 it
+// puts 16 pixels from `place` on, whose numbers are `numbers`, the first in bits 63..60, black with `blank` = 1. `numbers` is there in
+// each tick with `character` = 1. `hold` = 1 forgets each interrupt.
+//
 // Not described: where in a character the change of a colour or a mode shows (here it shows from the character's start);
 // the rate at which a real monitor catches the sync.
-component gate_array {
+component gate_array(PAINTS: u1 = 1) {
   in wr: u1;
   in din: u8;
   in hsync: u1;
@@ -237,6 +242,7 @@ component gate_array {
   in ra: u5;
   in acknowledge: u1;  // 1: the processor acknowledges an interrupt
   in fetched: u8;      // the byte of the RAM at fetch
+  in hold: u1;
   out fetch: u16;
   out wait: u1;
   out character: u1;
@@ -244,6 +250,10 @@ component gate_array {
   out lower_off: u1;
   out upper_off: u1;
   out frame: u1;       // 1 in one tick of each picture, after its last line
+  out paint: u1;
+  out place: u18;
+  out numbers: u64;
+  out blank: u1;
 
   // The colour of each hardware colour, as measured on a CPC (am40010.h's table).
   const RGB: u24[32] = [
@@ -253,7 +263,7 @@ component gate_array {
     0x690268, 0x71F36B, 0x71F504, 0x71F3F4, 0x6C0201, 0x6C02F2, 0x6E7B01, 0x6E7BF6,
   ];
 
-  mem picture: u24[208896]; // 768 x 272
+  mem picture: u24[208896 * PAINTS + 1 - PAINTS]; // 768 x 272
   mem ink: u5[17];          // the hardware colours; 16 the border's
   reg chosen: u5;
   reg config: u4;           // the mode's bits, lower_off, upper_off
@@ -292,8 +302,12 @@ component gate_array {
     let since: u3 = vsync == 1 && vsync_last == 0 ? 3'd0 : after_vsync;
     ends = falls == 1 && since == 1;
     asks = (ends == 1 && lines >= 31) || (falls == 1 && ends == 0 && lines == 51);
-    int = asked | asks;
+    int = (asked | asks) & !hold;
     frame = quarter == 0 && drawn == 1 && (y < 32 || y >= 304);
+    paint = quarter == 2 && x >= 6 && x < 54 && y >= 32 && y < 304;
+    place = zext(y - 32, 18) * 768 + zext(x - 6, 18) * 16;
+    blank = sync;
+    numbers = PAINTS == 1 ? 64'd0 : cat(eight(first), eight(fetched));
   }
 
   // The number of the colour of pixel n (0 to 7) of byte b.
@@ -306,6 +320,10 @@ component gate_array {
       2 => { return cat(3'b000, (b << n)[7]); }
       _ => { return cat(2'b00, two[3], two[7]); }
     }
+  }
+
+  fn eight(b: u8) -> u32 {
+    return cat(pixel(b, 0), pixel(b, 1), pixel(b, 2), pixel(b, 3), pixel(b, 4), pixel(b, 5), pixel(b, 6), pixel(b, 7));
   }
 
   tick {
@@ -387,16 +405,20 @@ component gate_array {
       lines[5] = 0;
       asked = 0;
     }
+    if hold == 1 {
+      asked = 0;
+    }
 
     if frame == 1 {
       drawn = 0;
     }
-    if quarter == 2 && x >= 6 && x < 54 && y >= 32 && y < 304 {
+    if paint == 1 {
       drawn = 1;
-      let at: u18 = zext(y - 32, 18) * 768 + zext(x - 6, 18) * 16;
-      let blank: u24 = sync == 1 ? 24'd0 : RGB[ink[16]];
-      for n: u5 in 0..16 {
-        picture[at + zext(n, 18)] = de == 1 ? RGB[ink[zext(pixel(n[3] == 0 ? first : fetched, n[2:0]), 5)]] : blank;
+      if PAINTS == 1 {
+        let around: u24 = blank == 1 ? 24'd0 : RGB[ink[16]];
+        for n: u5 in 0..16 {
+          picture[place + zext(n, 18)] = de == 1 ? RGB[ink[zext(pixel(n[3] == 0 ? first : fetched, n[2:0]), 5)]] : around;
+        }
       }
     }
     quarter = quarter + 1;

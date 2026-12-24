@@ -38,6 +38,7 @@ import { vc4000Cartridge } from '../checks/vc4000-test-card.ts';
 import { studio2Cartridge } from '../checks/studio2-test-card.ts';
 import { adventureVisionCartridge } from '../checks/adventure-vision-test-card.ts';
 import { gamePocketCartridge } from '../checks/game-pocket-test-card.ts';
+import { gx4000Cartridge } from '../checks/gx4000-test-card.ts';
 import { channelFCartridge } from '../checks/channel-f-test-card.ts';
 import { gameComCartridge } from '../checks/game-com-test-card.ts';
 import { scvCartridge } from '../checks/super-cassette-vision-test-card.ts';
@@ -120,6 +121,7 @@ describe('the machine for a file', () => {
       ['game.int', filled(8192), 'intellivision'],
       ['game.bin', filled(4096, { 2048: [0x84, 0x10, 0, 0, 0, 0, 0, 0, 0x04, 0x20] }), 'odyssey2'],
       ['card.vb', virtualBoyCard(), 'virtual-boy'],
+      ['card.cpr', gx4000Cartridge(), 'gx4000'],
       ['game.a26', atari2600Program(), 'atari2600'],
       ['program.exe', psxExe(new Uint8Array(64), 0x80010000), 'playstation'],
       ['game.gg', filled(32768, { 0x7ff0: ascii('TMR SEGA') }), 'game-gear'],

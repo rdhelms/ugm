@@ -1,0 +1,52 @@
+{
+  "machine": "gx4000",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "gx4000",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test cartridge (checks/gx4000-test-card.ts) finds, shows and sounds in 27 parts what Amstrad's specification of the console says: the lock of the added registers, opened and closed; the cartridge's pages at the four places of the memory, and the RAM under them; the registers that read back; a sound channel's interrupt, in the status and with its vector; one raster interrupt in each picture, at the line asked for; every dot of a picture of 16 colours with 16 sprites of nine sizes, in front of each other and across the edges, also scrolled to the right with and without the wider border, scrolled up, and split; a tone and a train of pulses played by sound lists; and each input of the pads. It does so from a .cpr file and from a file of pages. Not judged: where in a line the raster interrupt comes, the order of the lock's bytes, which Amstrad's text leaves out, the middle one of the CPC's levels of a colour, and the time that the processor waits for a sound list. No original console and no published game has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test cartridge for the GX4000",
+        "url": "checks/gx4000-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Amstrad's 'Arnold \"V\" Specification', issue 1.4",
+          "url": "https://shot.org/mirrors/amstrad_nc/websites/web.ukonline.co.uk/cliff.lawson/arnold5.htm"
+        }
+      },
+      "check": "gx4000-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 27,
+        "passing": 27
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "gx4000",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), gx4000 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that gx4000 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs gx4000).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "gx4000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
