@@ -120,7 +120,6 @@ struct address_map {
   address_map &ram() { return *this; }
   address_map &mirror(offs_t) { return *this; }
   address_map &noprw() { return *this; }
-  template <typename... T> address_map &rw(T &&...) { return *this; }
   address_map &share(const char *) { return *this; }
   address_map &view(memory_view &) { return *this; }
 };
