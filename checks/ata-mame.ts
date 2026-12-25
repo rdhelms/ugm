@@ -181,7 +181,16 @@ export const MAME_SAW: string[] = [
 export function seen(s: Session, commands: Command[]): string {
   const out: string[] = [];
   const m = s.machine;
-  const image = m.memSlot('image');
+  // A sector filled is one that the drive has a record of, as if it had been written (machines/ata/ata.ugm, `written`).
+  const written = m.memSlot('written');
+  const fill = (lba: number): void => {
+    const used = Number(m.reg('used'));
+    let at = 0;
+    while (at < used && Number(m.memValue(written, at)) + 65536 * Number(m.memValue(written, at + 1)) !== lba) at += 258;
+    const words = [lba % 65536, lba >>> 16, ...Array.from({ length: 256 }, (_, j) => pattern(lba, 2 * j) | (pattern(lba, 2 * j + 1) << 8))];
+    words.forEach((x, j) => m.setMemValue(written, at + j, BigInt(x)));
+    m.setReg('used', BigInt(Math.max(used, at + 258)));
+  };
   const read = (cs: number, a: number): number => {
     s.setInput('cs', BigInt(cs));
     s.setInput('a', BigInt(a));
@@ -195,7 +204,7 @@ export function seen(s: Session, commands: Command[]): string {
   };
   for (const c of commands) {
     if (c[0] === 'f') {
-      for (let j = 0; j < 256; j++) m.setMemValue(image, c[1] * 256 + j, BigInt(pattern(c[1], 2 * j) | (pattern(c[1], 2 * j + 1) << 8)));
+      fill(c[1]);
     } else if (c[0] === 'w') {
       s.setInput('cs', BigInt(c[1]));
       s.setInput('a', BigInt(c[2]));

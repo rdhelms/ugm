@@ -1,0 +1,22 @@
+{
+  "machine": "atapi",
+  "name": "ATAPI CD-ROM drive",
+  "summary": "The CD-ROM drive that almost every PC had from the middle of the 1990s, on the same IDE interface as its hard disk: it takes commands in packets, and gives the data of a disc or plays its music.",
+  "partOf": [
+    "DOS PCs with a 386, 486 or Pentium"
+  ],
+  "parts": {
+    "atapi_cdrom": {
+      "name": "CD-ROM drive",
+      "about": "Takes each packet through the data register, finds and gives what it asks for a block at a time, and plays the disc's sound.",
+      "members": {
+        "disc": "Disc",
+        "bytes": "The sector read from the disc",
+        "packet": "The packet",
+        "answer": "The answer",
+        "port": "The channels of each side",
+        "volume": "The volume of each side"
+      }
+    }
+  }
+}

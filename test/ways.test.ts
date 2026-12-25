@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { basename } from 'node:path';
 import { machines } from '../web/build.ts';
 import { asOneGame, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type Machine, type OpenedFile } from '../web/ways.ts';
-import { chooseRoot, rootWith, setupOfRoot, zipFolder, type Setups } from '../web/setup.ts';
+import { chooseRoot, commandLines, rootWith, setupOfRoot, zipFolder, type Setups } from '../web/setup.ts';
 import { unzip, zip } from '../web/zip.ts';
 import { sha256 } from '../src/index.ts';
 import { cartridge, GAMES, type Console } from '../checks/homebrew.ts';
@@ -208,8 +208,8 @@ describe('the machine for a file', () => {
       assert.deepEqual([way.machine, way.setup.name, others.length], ['sega-cd', 'A disc', 0]);
       assert.equal(chooseRoot(way.setup, 'game.cue', bytes), root);
     }
-    // A Neo Geo CD's disc holds IPL.TXT; another's file system does not make it one.
-    for (const [name, machines] of [['IPL.TXT', ['neo-geo']], ['README.TXT', []]] as const) {
+    // A Neo Geo CD's disc holds IPL.TXT; another with a file system of its kind is for the PC.
+    for (const [name, machines] of [['IPL.TXT', ['neo-geo']], ['README.TXT', ['dos-pc']]] as const) {
       const image = discImage(dataAndMusic(filesystem('GAME', new Map([['A.PRG', filled(3000)], [name, filled(100)]])), new Uint8Array(4 * 2352)));
       assert.deepEqual(machinesFor({ name: 'game.cue', bytes: image }), machines);
     }
@@ -266,6 +266,21 @@ describe('the machine for a file', () => {
     assert.deepEqual(commandsOf(files), ['GAME.EXE', 'SETUP.EXE']);
   });
 
+  test('a DOS game\'s folder is opened with the disc images in it as its CDs, and a disc alone with the programs on it', () => {
+    const cd = (n: number) => filesystem('GAME', new Map([['INSTALL.EXE', filled(100)], [`DISC${n}.DAT`, filled(9)]]));
+    const files = [{ name: 'game/PLAY.EXE', bytes: filled(50) }, { name: 'game/cd2.iso', bytes: cd(2) }, { name: 'game/cd1.iso', bytes: cd(1) }];
+    const [way, ...others] = found(...files);
+    assert.deepEqual([way.machine, way.folder, way.gives.disc.name, way.disks.map((d) => d.name), others.length], ['dos-pc', true, 'game/cd1.iso', ['game/cd2.iso'], 0]);
+    const [alone] = found({ name: 'cd1.iso', bytes: cd(1) });
+    assert.deepEqual([alone.machine, alone.folder, alone.gives.disc.name], ['dos-pc', false, 'cd1.iso']);
+    assert.deepEqual(commandsOf([{ path: 'GAME/README.EXE' }, { path: 'SETUP.EXE' }, { path: 'D:/INSTALL.EXE' }]), ['D:\\INSTALL.EXE', 'SETUP.EXE', 'GAME\\README.EXE']);
+    assert.deepEqual(commandsOf([{ path: 'GAME.EXE' }, { path: 'D:/INSTALL.EXE' }, { path: 'D:/DOS/X.EXE' }]), ['GAME.EXE', 'D:\\INSTALL.EXE']);
+    assert.equal(commandLines('D:\\INSTALL.EXE /Q'), 'D:\r\nCD \\\r\nINSTALL.EXE /Q');
+    assert.equal(commandLines('D:\\DOS\\X.EXE'), 'D:\r\nCD \\DOS\r\nX.EXE');
+    assert.equal(commandLines('GAMES\\X.EXE'), 'CD \\GAMES\r\nX.EXE');
+    assert.equal(commandLines('X.EXE'), 'X.EXE');
+  });
+
   test('a folder\'s programs come with the likeliest to start the game first, by their names', () => {
     const order = (game: string, ...names: string[]) => commandsOf(names.map((path) => ({ path, bytes: new Uint8Array(0) })), game);
     assert.deepEqual(order('', 'SETUP.EXE', 'INSTALL.EXE', 'README.COM', 'ZORRO.EXE'), ['ZORRO.EXE', 'INSTALL.EXE', 'README.COM', 'SETUP.EXE']);
@@ -273,7 +288,8 @@ describe('the machine for a file', () => {
     assert.deepEqual(order('', 'AAA.EXE', 'DEMO.BAT', 'BBB.BAT', 'KQDEMO.BAT'), ['DEMO.BAT', 'KQDEMO.BAT', 'BBB.BAT', 'AAA.EXE']);
     assert.deepEqual(order('maze-escape.zip', 'AAA.EXE', 'BBB.BAT', 'MAZE.EXE'), ['MAZE.EXE', 'BBB.BAT', 'AAA.EXE']);
     assert.deepEqual(order('Mouse Trap.zip', 'AAA.EXE', 'MOUSE.COM'), ['MOUSE.COM', 'AAA.EXE'], 'a program called as the game is');
-    assert.deepEqual(order('', 'DATA/TOOL.EXE', 'NOTES.TXT'), []);
+    assert.deepEqual(order('', 'GAME.EXE', 'DATA/TOOL.EXE', 'NOTES.TXT'), ['GAME.EXE']);
+    assert.deepEqual(order('', 'INSTALL.EXE', 'SKY/SETUP.EXE', 'SKY/SKY.EXE', 'SKY/DATA.DAT'), ['INSTALL.EXE', 'SKY\\SKY.EXE', 'SKY\\SETUP.EXE'], 'the programs of its folders, when none at its top is to play');
   });
 
   test('the folder of an AGI game, of version 2 or 3, is AGI\'s before it is a DOS program\'s', () => {

@@ -224,6 +224,7 @@ import { amstradCpcChips } from './amstrad-cpc-chips.ts';
 import { upd765Mame } from './upd765-mame.ts';
 import { serialmouseMame } from './serialmouse-mame.ts';
 import { ataMame } from './ata-mame.ts';
+import { atapiMame } from './atapi-mame.ts';
 import { tms9918Mame } from './tms9918-mame.ts';
 import { v9938Mame } from './v9938-mame.ts';
 import { k051649Mame } from './k051649-mame.ts';
@@ -306,6 +307,7 @@ export const CHECKS: Check[] = [
   amstradCpcChips,
   serialmouseMame,
   ataMame,
+  atapiMame,
   tms9918Mame,
   v9938Mame,
   k051649Mame,

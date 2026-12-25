@@ -920,13 +920,28 @@ class Elaborator {
           if ((at === null) !== (fetch === null)) throw err('a medium that the machine reads in parts has both "at" and "fetch"', m.pos);
           let part: I.Part | null = null;
           if (at && fetch) {
-            part = { at: this.hostSignal(single(at), root, null), fetch: this.hostSignal(single(fetch), root, 1) };
-            if (this.signals[part.at].width > 32) throw err('"at" is at most 32 bits wide', at.pos);
             if (length === null) throw err('a medium that the machine reads in parts has a "length", of the whole of it', m.pos);
+            const mostArg = optional('most');
+            const { width } = this.regs[length];
+            const most = mostArg === null ? 2 ** width - 1 : int(mostArg);
+            if (most < 1 || most >= 2 ** width) throw err(`"most" is from 1 to ${2 ** width - 1}, which "length" can count`, mostArg!.pos);
+            part = { at: this.hostSignal(single(at), root, null), fetch: this.hostSignal(single(fetch), root, 1), most };
+            if (this.signals[part.at].width > 32) throw err('"at" is at most 32 bits wide', at.pos);
             if (this.host.media.some((x) => x.mem === mem)) throw err('a medium that the machine reads in parts has a memory of its own', m.pos);
             if (writtenIn({ ticks: this.ticks, procs: this.procs, fns: this.fns }).has(mem)) throw err('no tick body writes the memory of a medium that the machine reads in parts: the host fills it', m.pos);
           }
-          this.host[m.kind].push({ name: m.name, mem, optional: flag === 1, length, removable: removable === 1, part });
+          const changesArg = m.kind === 'save' ? optional('changes') : null;
+          let changes: string | null = null;
+          if (changesArg) {
+            const of = single(changesArg);
+            const medium = of.k === 'name' ? this.host.media.find((x) => x.name === of.name) : undefined;
+            if (!medium?.part) throw err('"changes" names a host media declared before the save, which the machine reads in parts', changesArg.pos);
+            if (this.mems[medium.mem].width !== this.mems[mem].width) throw err(`the changes of "${medium.name}" are of elements as wide as its own, ${this.mems[medium.mem].width} bits`, changesArg.pos);
+            if (![8, 16, 32].includes(this.mems[mem].width)) throw err('a save of changes is of elements of 8, 16 or 32 bits', changesArg.pos);
+            if (length === null) throw err('a save of changes has a "length", of the records in it', changesArg.pos);
+            changes = medium.name;
+          }
+          this.host[m.kind].push({ name: m.name, mem, optional: flag === 1, length, removable: removable === 1, part, changes });
           break;
         }
         case 'keyboard': {

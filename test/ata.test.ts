@@ -3,16 +3,27 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { Session } from '../src/index.ts';
+import { changesFrom, elaborate, Session, withChanges, type Design } from '../src/index.ts';
 import { compiled } from '../src/compile.ts';
-import { machineDesign } from './load.ts';
+import { machineSources } from './load.ts';
 
-const design = machineDesign('ata_disk', 'ata'); // 615 cylinders, 4 heads, 17 sectors
-const TOTAL = 615 * 4 * 17;
+// The drive with nothing else, and its disk as a machine gives it to the host; it has room for `written` sectors.
+const alone = (written: number): Design => elaborate([...machineSources('ata'), { file: 'alone.ugm', text: `component alone {
+  in a: u3; in cs: u1; in rd: u1; in wr: u1; in din: u16;
+  out dout: u16;
+  inst disk: ata_disk(WRITTEN = ${written});
+  comb {
+    disk.a = a; disk.cs = cs; disk.rd = rd; disk.wr = wr; disk.din = din;
+    dout = disk.dout;
+  }
+  host media drive(memory = disk.part, length = disk.length, at = disk.from, fetch = disk.fetch, most = 615 * 4 * 17 * 256, optional = 1);
+  host save drive_changes(memory = disk.written, length = disk.used, changes = drive);
+}` }], 'alone');
+const TOTAL = 615 * 4 * 17; // 615 cylinders, 4 heads, 17 sectors
+const design = alone(TOTAL);
 
-function drive() {
-  const s = new Session(design, compiled);
-  const m = (s as unknown as { machine: import('../src/executor.ts').Executor }).machine;
+function drive(s = new Session(design, compiled)) {
+  const m = s.machine;
   const write = (cs: number, a: number, x: number): void => {
     s.setInput('cs', BigInt(cs));
     s.setInput('a', BigInt(a));
@@ -52,7 +63,7 @@ function drive() {
   };
   const words = (n: number) => Array.from({ length: n }, () => read(0, 0));
   // Byte i of the medium: the low byte of word i / 2 first.
-  const byte = (i: number) => (Number(m.memValue(m.memSlot('image'), i >> 1)) >> ((i & 1) * 8)) & 255;
+  const byte = (i: number) => s.content('drive')[i];
   return { s, write, read, status, command, chs, lba, words, byte };
 }
 
@@ -191,4 +202,116 @@ test('INITIALIZE DEVICE PARAMETERS sets the geometry of CHS addresses; READ MULT
   d.lba(TOTAL - 2, 4);
   d.command(0x40);
   assert.deepEqual([d.status(), d.read(0, 1), d.read(0, 2)], [0x51, 0x10, 2], 'the last two sectors verified, two not on the disk');
+});
+
+const RECORDS = { elements: 256, bytes: 2 }; // the records of a drive's changes
+// The words of a sector whose every word follows from its number.
+const sector = (n: number): number[] => Array.from({ length: 256 }, (_, i) => (n * 509 + i * 3 + 1) & 0xFFFF);
+const contentOf = (sectors: number): Uint8Array => new Uint8Array(Uint16Array.from(Array.from({ length: sectors }, (_, n) => sector(n)).flat()).buffer);
+
+test('the drive reads its disk a sector at a time, each there when its first word is read, and holds 0s past the content\'s end', () => {
+  const d = drive();
+  d.s.load('drive', contentOf(40));
+  d.lba(36, 6);
+  d.command(0x20);
+  assert.deepEqual(d.words(6 * 256), [36, 37, 38, 39].flatMap(sector).concat(new Array(512).fill(0)));
+  assert.equal(d.status(), 0x50);
+  // Another sector's words after a transfer that was not read to its end, and byte by byte.
+  d.lba(3, 2);
+  d.command(0x20);
+  assert.deepEqual(d.words(100), sector(3).slice(0, 100));
+  d.write(0, 1, 0x01);
+  d.command(0xEF);
+  d.lba(7, 2);
+  d.command(0x20);
+  assert.deepEqual(d.words(1024), [7, 8].flatMap(sector).flatMap((w) => [w & 255, w >> 8]));
+});
+
+test('what is written is kept beside the content, a record a sector, and is there again in a drive given both', () => {
+  const content = contentOf(40);
+  const d = drive();
+  d.s.load('drive', content);
+  const put = (n: number, words: number[]) => { d.lba(n, 1); d.command(0x30); for (const w of words) d.write(0, 0, w); };
+  const get = (x: ReturnType<typeof drive>, n: number, count = 1) => { x.lba(n, count); x.command(0x20); return x.words(256 * count); };
+  put(5, sector(100));
+  put(9, sector(101));
+  put(TOTAL - 1, sector(102));
+  put(9, sector(103)); // the same sector again: no other record
+  assert.deepEqual(get(d, 4, 6), [4, 100, 6, 7, 8, 103].flatMap(sector));
+  // A sector reaches the disk whole: one whose words do not all come leaves it as it was.
+  d.lba(20, 1);
+  d.command(0x30);
+  for (let i = 0; i < 255; i++) d.write(0, 0, 0xFFFF);
+  d.write(1, 6, 0x04);
+  d.write(1, 6, 0x00);
+  assert.deepEqual(get(d, 20), sector(20));
+  assert.equal(d.s.size('drive_changes'), 3 * 258 * 2);
+  assert.deepEqual(d.s.contents().get('drive'), content);
+  const now = d.s.content('drive');
+  assert.equal(now.length, TOTAL * 512);
+  assert.deepEqual([...new Uint16Array(now.slice(5 * 512, 6 * 512).buffer)], sector(100));
+  // The changes that make it of the content are the same, but for the order of the records.
+  assert.deepEqual(withChanges(content, changesFrom(content, now, RECORDS), RECORDS), now);
+  assert.equal(changesFrom(content, now, RECORDS).length, 3 * 258 * 2);
+  assert.equal(changesFrom(now, now, RECORDS).length, 0);
+  const next = drive();
+  next.s.load('drive', content);
+  next.s.load('drive_changes', d.s.content('drive_changes'));
+  assert.deepEqual(get(next, 4, 6), [4, 100, 6, 7, 8, 103].flatMap(sector));
+  assert.deepEqual(get(next, TOTAL - 1), sector(102));
+});
+
+// The DOS PC gives its disk no tick in which it has nothing to do (machines/dos-pc, at_ata_card).
+test('a tick in which the ATA disk is not busy changes none of its registers', () => {
+  const d = drive();
+  const m = d.s.machine;
+  const run = d.s.run.bind(d.s);
+  let rested = 0;
+  const one = (): ReturnType<typeof run> => {
+    run(0); // what the host gave is there
+    m.settle();
+    const rests = Number(m.signal('disk.busy')) === 0;
+    const before = rests ? design.regs.map((_, slot) => m.regValue(slot)) : [];
+    const out = run(1);
+    if (rests) rested++;
+    before.forEach((v, slot) => assert.equal(m.regValue(slot), v, design.regs[slot].path));
+    return out;
+  };
+  d.s.run = (n) => {
+    for (let k = 1; k < n; k++) one();
+    return one();
+  };
+  d.s.load('drive', new Uint8Array(TOTAL * 512).fill(7));
+  d.lba(5, 2);
+  d.command(0x20);
+  assert.equal(d.words(512).every((w) => w === 0x0707), true);
+  d.s.run(5);
+  d.lba(5, 1);
+  d.command(0x30);
+  for (let k = 0; k < 256; k++) d.write(0, 0, k);
+  d.s.run(5);
+  const changes = d.s.content('drive_changes');
+  d.s.load('drive_changes', new Uint8Array(0));
+  d.s.run(5);
+  d.s.load('drive_changes', changes);
+  d.s.run(5);
+  d.lba(5, 1);
+  d.command(0x20);
+  assert.deepEqual(d.words(256), Array.from({ length: 256 }, (_, k) => k));
+  assert.ok(rested > 10, `it rested in ${rested} ticks`);
+});
+
+test('a drive without room for another written sector ends the write with a device fault, and still writes those it has', () => {
+  const d = drive(new Session(alone(2), compiled));
+  d.lba(10, 3);
+  d.command(0x30);
+  for (let i = 0; i < 3 * 256; i++) d.write(0, 0, i);
+  assert.deepEqual([d.status(), d.read(0, 1), d.read(0, 2), d.read(0, 3)], [0x71, 0x04, 1, 12], 'DF, ERR; ABRT; one sector left, sector 12');
+  d.lba(11, 1);
+  d.command(0x30);
+  for (let i = 0; i < 256; i++) d.write(0, 0, 7);
+  assert.equal(d.status(), 0x50);
+  d.lba(10, 3);
+  d.command(0x20);
+  assert.deepEqual(d.words(768), [...Array.from({ length: 256 }, (_, i) => i), ...new Array(256).fill(7), ...new Array(256).fill(0)]);
 });

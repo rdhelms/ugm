@@ -55,6 +55,11 @@
       "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/mouse/1.9/ctmous19.zip",
       "bytes": 247503,
       "sha256": "fd54371ea41be20ef092f29c68abe112324a074a2e09e57289988869236f57bf"
+    },
+    "xcdrom_2_2_zip": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/cdrom/xcdrom/xcdrom22.zip",
+      "bytes": 39605,
+      "sha256": "16d0b22bb687012bb48e098da2479ff5ee0d9a7643d4cb9ecd73b8502d2b0ddc"
     }
   },
   "served": {
@@ -441,6 +446,49 @@
           ]
         }
       ]
+    },
+    "xcdrom": {
+      "name": "XCDROM 2.2",
+      "about": "XCDROM 2.2 (XCDROM.SYS), a free device driver for DOS that runs an ATAPI CD-ROM drive, made by Jack R. Ellis",
+      "file": {
+        "path": "XCDROM.SYS",
+        "from": "xcdrom_2_2_zip",
+        "steps": [
+          {
+            "zip": "XCDROM.SYS"
+          }
+        ],
+        "bytes": 3745,
+        "sha256": "5844fe7693be8659582d8829e60bc93bbf0b9fd32d97e150dccddaf8d0dfdb3d"
+      },
+      "parts": [
+        {
+          "name": "XCDROM 2.2",
+          "licence": "GPL-2.0-or-later",
+          "notice": "XCDROM, written in 2006 by Jack R. Ellis. It is free software under the GNU General Public License, version 2 or (at your option) any later version, and it comes with no warranty. The source (XCDROM.ASM and XCDMSGS.ENG) is in the release's archive, as its publisher publishes it.",
+          "licence_files": [
+            {
+              "path": "GNU_GPL.TXT",
+              "from": "xcdrom_2_2_zip",
+              "steps": [
+                {
+                  "zip": "GNU_GPL.TXT"
+                }
+              ],
+              "bytes": 19524,
+              "sha256": "26f36970642c0d6c17dfaeb81b4e0739b563b36d45158ad1c5c5ec6240f23b55"
+            }
+          ],
+          "source": [
+            {
+              "path": "xcdrom22.zip",
+              "from": "xcdrom_2_2_zip",
+              "bytes": 39605,
+              "sha256": "16d0b22bb687012bb48e098da2479ff5ee0d9a7643d4cb9ecd73b8502d2b0ddc"
+            }
+          ]
+        }
+      ]
     }
   },
   "made": {
@@ -467,12 +515,18 @@
       "about": "UGM's own BIOS for the Cirrus Logic CL-GD5422, with the VESA BIOS Extension's modes of 640 x 400 and 640 x 480 in 256 colours, under UGM's licence (MIT or Apache 2.0)",
       "module": "checks/egabios.ts",
       "export": "svgaBios"
+    },
+    "cd_files": {
+      "name": "UGM's CDFILES.COM",
+      "about": "UGM's own program for DOS that gives the CD-ROM drive its drive letter, as Microsoft's MSCDEX does, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/dos-cd-files.ts",
+      "export": "cdFiles"
     }
   },
   "setups": [
     {
       "name": "A DOS game",
-      "about": "The PC with an 80486DX, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse, which FreeDOS loads first, into upper memory. Then FreeDOS runs your command from drive C.",
+      "about": "The PC with an 80486DX, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (504 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse. The CD-ROM drive is drive D: it holds the game's CD when you give one, with its music, through the driver XCDROM and UGM's own CDFILES. FreeDOS loads these into upper memory. Then FreeDOS runs your command from drive C, or from drive D when it starts with D:.",
       "roots": [
         "dos_pc_486_sb16"
       ],
@@ -500,7 +554,7 @@
           ]
         }
       },
-      "command": "The command that starts the game from drive C, such as the name of its .EXE file; with none, DOS waits at drive C's prompt",
+      "command": "The command that starts the game, such as the name of its .EXE file on drive C, or D:\\INSTALL.EXE on its CD; with none, DOS waits at drive C's prompt",
       "storages": {
         "bios": {
           "served": "rombios"
@@ -519,21 +573,29 @@
           "known_by": [{"named": ["*.exe", "*.com", "*.bat"]}],
           "boot": "freedos_boot",
           "write": {
-            "FDCONFIG.SYS": "DOS=HIGH,UMB\r\nDEVICE=C:\\FREEDOS\\JEMMEX.EXE\r\nFILES=40\r\nBUFFERS=20\r\nSHELL=C:\\FREEDOS\\COMMAND.COM C:\\FREEDOS /E:1024 /P=C:\\FREEDOS\\AUTOEXEC.BAT\r\n",
-            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\nLH C:\\FREEDOS\\CTMOUSE\r\n{folder}\r\n{command}\r\n"
+            "FDCONFIG.SYS": "DOS=HIGH,UMB\r\nDEVICE=C:\\FREEDOS\\JEMMEX.EXE\r\nDEVICEHIGH=C:\\FREEDOS\\XCDROM.SYS /D:UGMCD001 /SM\r\nLASTDRIVE=Z\r\nFILES=40\r\nBUFFERS=20\r\nSHELL=C:\\FREEDOS\\COMMAND.COM C:\\FREEDOS /E:1024 /P=C:\\FREEDOS\\AUTOEXEC.BAT\r\n",
+            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\nLH C:\\FREEDOS\\CTMOUSE\r\nLH C:\\FREEDOS\\CDFILES\r\n{folder}\r\n{command}\r\n"
           },
-          "write_served": {
+          "write_media": {
             "KERNEL.SYS": "freedos_kernel",
             "FREEDOS/COMMAND.COM": "freecom",
             "FREEDOS/JEMMEX.EXE": "jemmex",
-            "FREEDOS/CTMOUSE.EXE": "ctmouse"
+            "FREEDOS/CTMOUSE.EXE": "ctmouse",
+            "FREEDOS/XCDROM.SYS": "xcdrom",
+            "FREEDOS/CDFILES.COM": "cd_files"
           }
+        },
+        "disc": {
+          "given": "the game's CD (.iso, or .cue with its files)",
+          "optional": true,
+          "drive": "D:",
+          "known_by": [{"on_disc": {"sector": 16, "offset": 0, "hex": ["014344303031"]}}]
         }
       }
     },
     {
       "name": "A DOS game with SVGA",
-      "about": "The PC with an 80486DX, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (20 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse, which FreeDOS loads first, into upper memory. Then FreeDOS runs your command from drive C.",
+      "about": "The PC with an 80486DX, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (504 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse. The CD-ROM drive is drive D: it holds the game's CD when you give one, with its music, through the driver XCDROM and UGM's own CDFILES. FreeDOS loads these into upper memory. Then FreeDOS runs your command from drive C, or from drive D when it starts with D:.",
       "roots": [
         "dos_pc_486_svga_sb16"
       ],
@@ -561,7 +623,7 @@
           ]
         }
       },
-      "command": "The command that starts the game from drive C, such as the name of its .EXE file; with none, DOS waits at drive C's prompt",
+      "command": "The command that starts the game, such as the name of its .EXE file on drive C, or D:\\INSTALL.EXE on its CD; with none, DOS waits at drive C's prompt",
       "storages": {
         "bios": {
           "served": "rombios"
@@ -580,15 +642,23 @@
           "known_by": [{"named": ["*.exe", "*.com", "*.bat"]}],
           "boot": "freedos_boot",
           "write": {
-            "FDCONFIG.SYS": "DOS=HIGH,UMB\r\nDEVICE=C:\\FREEDOS\\JEMMEX.EXE\r\nFILES=40\r\nBUFFERS=20\r\nSHELL=C:\\FREEDOS\\COMMAND.COM C:\\FREEDOS /E:1024 /P=C:\\FREEDOS\\AUTOEXEC.BAT\r\n",
-            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\nLH C:\\FREEDOS\\CTMOUSE\r\n{folder}\r\n{command}\r\n"
+            "FDCONFIG.SYS": "DOS=HIGH,UMB\r\nDEVICE=C:\\FREEDOS\\JEMMEX.EXE\r\nDEVICEHIGH=C:\\FREEDOS\\XCDROM.SYS /D:UGMCD001 /SM\r\nLASTDRIVE=Z\r\nFILES=40\r\nBUFFERS=20\r\nSHELL=C:\\FREEDOS\\COMMAND.COM C:\\FREEDOS /E:1024 /P=C:\\FREEDOS\\AUTOEXEC.BAT\r\n",
+            "FREEDOS/AUTOEXEC.BAT": "@echo off\r\nPATH C:\\FREEDOS\r\nSET BLASTER=A220 I5 D1 H5 P330 T6\r\nLH C:\\FREEDOS\\CTMOUSE\r\nLH C:\\FREEDOS\\CDFILES\r\n{folder}\r\n{command}\r\n"
           },
-          "write_served": {
+          "write_media": {
             "KERNEL.SYS": "freedos_kernel",
             "FREEDOS/COMMAND.COM": "freecom",
             "FREEDOS/JEMMEX.EXE": "jemmex",
-            "FREEDOS/CTMOUSE.EXE": "ctmouse"
+            "FREEDOS/CTMOUSE.EXE": "ctmouse",
+            "FREEDOS/XCDROM.SYS": "xcdrom",
+            "FREEDOS/CDFILES.COM": "cd_files"
           }
+        },
+        "disc": {
+          "given": "the game's CD (.iso, or .cue with its files)",
+          "optional": true,
+          "drive": "D:",
+          "known_by": [{"on_disc": {"sector": 16, "offset": 0, "hex": ["014344303031"]}}]
         }
       }
     }

@@ -14,6 +14,7 @@ These are the kinds of files to look for:
 
 - **Cartridge consoles and handhelds:** the cartridge's ROM file, such as `.nes`, `.sfc`, `.md`, `.gb`, `.gba` or `.pce`.
 - **Consoles with discs:** a `.cue` file together with the files that it names. The PlayStation also takes `.bin`, `.img` and `.iso`.
+- **DOS games:** the game's folder or a .zip of it, up to 500 MB, and its CD, as an `.iso` file or a `.cue` file together with the files that it names. The CD is drive D of the PC, and its music plays.
 - **Home computers:** a disk or tape image, such as `.adf` for the Amiga, `.st` for the Atari ST, `.d64` for the Commodore 64, or `.tap` and `.tzx` for the ZX Spectrum.
 - **Arcade boards:** a .zip of the game's ROMs. UGM recognises the ROMs by their content, so the names of the files do not matter.
 - **Adventure games:** the folder of a Sierra AGI game, or an Infocom story file such as `.z3` or `.z5`.
@@ -54,7 +55,6 @@ The games made in UGM, such as [Hollow](/play/?machine=hollow) and [Ramble](/pla
 - **Copy protection.** UGM does not circumvent it. A game that depends on a protection chip that UGM does not describe will not start, and some disc images will be refused.
 - **Some cartridges with extra chips**, such as the S-DD1 and the SPC7110 of the Super Nintendo, the chip in the Genesis's Virtua Racing, and the encryption chips of later Neo Geo cartridges.
 - **Some file formats.** Compressed disc images (`.chd`), `.7z` archives, and copy-protected disk formats such as `.ipf` and `.stx` cannot be opened.
-- **Large DOS games.** Drive C of the DOS PC holds 20 MB.
 - **Games that nobody has tried.** On many machines, no published game has been run in UGM so far. Yours may be the first.
 
 That last point is where you can help. When you have played a game, open **Report how it ran** below it. The page prepares a report that names your files only by their SHA-256, and you send it yourself on GitHub. A report that a game fails is as useful as one that it plays.

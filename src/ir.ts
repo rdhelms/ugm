@@ -104,10 +104,15 @@ export type Audio = { name: string; rate: Rational; strobe: number; channels: nu
 // A medium with a `part` is one that the machine reads in parts, such as a disc that a memory of the machine's could not
 // hold. Its memory holds a part of the content: the first elements of it once the host has loaded it, and, after each tick
 // in which the signal `fetch` is 1, its elements from the one on whose number the signal `at` has in that tick (0 past
-// its end). Its `length` counts the elements of the whole content, and says by its width how many there can be. No tick
-// body writes the memory. The content is no state of the machine, as an input is none.
-export type Part = { at: number; fetch: number }; // signal slots
-export type Storage = { name: string; mem: number; optional: boolean; length: number | null; removable: boolean; part: Part | null };
+// its end). Its `length` counts the elements of the whole content, and `most` is how many there can be. No tick body writes
+// the memory. The content is no state of the machine, as an input is none.
+// A machine that writes on such a medium does so in a save whose `changes` is the medium's name, and the medium then holds
+// what the save says over the content. The save is a list of records, of which its `length` counts the elements. A record
+// is the number of a part of the content, in as many elements as make 32 bits, the lowest first, and then the part's
+// elements: part n has the elements from n x S on, where S is the size of the medium's memory. No two records are of the
+// same part.
+export type Part = { at: number; fetch: number; most: number }; // at, fetch: signal slots
+export type Storage = { name: string; mem: number; optional: boolean; length: number | null; removable: boolean; part: Part | null; changes: string | null };
 // A keyboard: bit k of the `in` port `input` is 1 while the person holds the key that types character chars[k], a
 // Unicode code point, with 8 for backspace, 9 for tab, 13 for return, 27 for escape and 127 for delete; 0: no key of
 // the keyboard sets bit k. With `held` empty, the keys type `chars` while no bit that another keyboard of the input

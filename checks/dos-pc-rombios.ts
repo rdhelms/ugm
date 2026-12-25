@@ -22,7 +22,7 @@
 //   no BIOS panic              nothing was written to port 400h or 401h
 //   booting reported           the BIOS's port 402h shows "Booting from 0000:7c00"
 //   hard disk identified       its port 402h shows the IDE card's disk as it reads it with IDENTIFY DEVICE (256 words
-//                              of the data register, read with REP INSW: 16-bit transfers), "ata0-0: PCHS=615/4/17"
+//                              of the data register, read with REP INSW: 16-bit transfers), "ata0-0: PCHS=1024/16/63"
 //   INT 15h AH=88h             gives 3C00h (15,360 KiB)
 //   INT 15h AX=E801h           gives AX = 3C00h, BX = 0
 //   INT 15h AH=87h             both copies return AH = 0, and the 512 bytes come back equal
@@ -269,7 +269,7 @@ export const rombiosPostCheck = (root: string): Check => ({
         item('boot sector reached', w(0x500) === 0x4755, `no mark after ${p.ticks} ticks: ${p.info}`),
         item('no BIOS panic', !p.panicked, p.info),
         item('booting reported', p.info.includes('Booting from 0000:7c00'), p.info),
-        item('hard disk identified', p.info.includes('ata0-0: PCHS=615/4/17'), p.info),
+        item('hard disk identified', p.info.includes('ata0-0: PCHS=1024/16/63'), p.info),
         item('INT 15h AH=88h', w(0x502) === 0x3C00, `AX = ${hex(w(0x502))}h`),
         item('INT 15h AX=E801h', w(0x504) === 0x3C00 && w(0x506) === 0, `AX = ${hex(w(0x504))}h, BX = ${hex(w(0x506))}h`),
         item('INT 15h AH=87h', w(0x508) === 0 && w(0x50A) === 512, `AH = ${hex(w(0x508) & 0xFF)}h and ${hex(w(0x508) >> 8)}h, ${w(0x50A)} bytes equal`),

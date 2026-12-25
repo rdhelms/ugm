@@ -1,0 +1,875 @@
+// A CD-ROM drive on the ATA (IDE) interface, as the ATA Packet Interface for CD-ROMs specifies it (SFF-8020i revision 2.6,
+// 1996; the interface itself also as ATA/ATAPI-4, ANSI NCITS 317-1998, clause 9, has it): the host writes a command packet
+// of 12 bytes through the data register, and takes the answer from it. The packets are those of SFF-8020i, with those that
+// the Multimedia Commands (MMC, ANSI X3.304-1997) add for the same uses. The drive is device 0 of its cable, and no device
+// 1 is attached. The disc is a compact_disc (machines/compact-disc): the machine that has the drive gives the host `bytes`
+// and `disc.length`, and joins the host's `at` and `fetch` to `from` and `fetch`.
+//
+// Registers, by `a` with `cs` 0 (the command block): 0 data (16 bits, the byte that comes first in the low half), 1 error
+// (read) and features (write), 2 the interrupt reason (bit 0 CoD: a packet, not data; bit 1 IO: to the host), 4 and 5 the
+// byte count (low and high: written with the command PACKET, the most bytes that the host takes at once; read, the bytes
+// of the block that waits), 6 device select (bit 4), 7 status (read) and command (write). With `cs` 1 (the control
+// block): 6 the alternate status (read) and the device control (write: bit 2 SRST, bit 1 nIEN). The drive acts on the rise
+// of `wr` and as `rd` falls, as machines/ata does.
+//
+// Status: bit 7 BSY, 6 DRDY, 3 DRQ (a block waits for the data register), 0 CHK: the command failed, and the error
+// register's bits 7..4 are its sense key, which REQUEST SENSE tells with more. As ATA/ATAPI-4 has it, DRDY is 0 from
+// power-on or a reset until the first command, so that a host does not take the drive for a disk. With device 1 selected
+// every register but the device select reads 00h, so that a host does not take the drive's signature for a second drive's.
+//
+// Commands: A0h PACKET; A1h IDENTIFY PACKET DEVICE; 08h DEVICE RESET; 90h EXECUTE DEVICE DIAGNOSTIC; EFh SET FEATURES (03h
+// with a PIO mode; 02h, 82h, 66h, CCh accepted, changing nothing); E0h-E3h, E5h, E6h the power commands, which change
+// nothing. ECh IDENTIFY DEVICE and 20h READ SECTORS are aborted (ABRT) with the drive's signature, EB14h in the byte
+// count, by which a host knows it; any other command is aborted.
+//
+// Packets: 00h TEST UNIT READY, 03h REQUEST SENSE, 12h INQUIRY, 1Bh START/STOP UNIT, 1Eh PREVENT/ALLOW MEDIUM REMOVAL, 25h
+// READ CAPACITY, 28h and A8h READ(10) and (12), 2Bh SEEK, 42h READ SUB-CHANNEL, 43h READ TOC (formats 0, 1 and 2), 44h READ
+// HEADER, 45h and A5h PLAY AUDIO(10) and (12), 47h PLAY AUDIO MSF, 4Bh PAUSE/RESUME, 4Eh STOP PLAY, 55h and 5Ah MODE
+// SELECT and MODE SENSE(10) (pages 01h, 0Dh, 0Eh and 2Ah), B9h and BEh READ CD MSF and READ CD, BBh SET CD SPEED, BDh
+// MECHANISM STATUS. Any other packet, or a field that the drive does not know, is an ILLEGAL REQUEST.
+//
+// A sector of the disc is a block of its own on the data register, or several blocks when the host takes fewer bytes at
+// once. An answer is as long as the packet's allocation length lets it be.
+//
+// The disc's sound: `due` is 1 for a tick 44,100 times a second; `strobe` says that `left` and `right` hold a new sample.
+// It plays through the ports and volumes of mode page 0Eh. What reads the disc's data ends it.
+//
+// Timing: an answer is ready a few ticks after its packet, in which the status is BSY. A real drive takes milliseconds to
+// move its head and to read. Not described yet: that time; DMA and overlapped commands; the tray, which no command opens; the
+// subcode of the disc but for the position in it; the error correction codes of a sector whose image leaves them out (they
+// read as 0s); discs with more than one session.
+//
+// Evidence: machines/atapi/claims.json (checks/atapi-mame.ts, against MAME's ATAPI CD-ROM drive).
+
+component atapi_cdrom {
+  in a: u3;
+  in cs: u1;               // 0: the command block; 1: the control block
+  in rd: u1;
+  in wr: u1;
+  in din: u16;
+  in due: u1;              // 44,100 times a second, for a tick
+  out dout: u16;
+  out irq: u1;
+  out from: u32;           // the byte of the disc's image where the sector that the drive asks for begins
+  out fetch: u1;           // the drive asks for it in this tick, and has it in `bytes` in the next
+  out strobe: u1;
+  out left: u16;
+  out right: u16;
+  out plays: u1;           // the disc's sound plays: while it does not, each sample is silence
+  out busy: u1;            // a tick changes the drive, whatever `due` is; with neither, the drive needs no tick
+
+  // The names that it gives: two characters to a word of IDENTIFY PACKET DEVICE, the first in its high byte.
+  const MODEL: u8[40] = "UGM ATAPI CD-ROM                        ";
+  const SERIAL: u8[20] = "0000000000000000UGM2";
+  const FIRMWARE: u8[8] = "1.0     ";
+  // Bytes 8 to 35 of INQUIRY's answer: the maker, the product and its revision.
+  const PRODUCT: u8[28] = "UGM     ATAPI CD-ROM    1.0 ";
+
+  mem bytes: u8[2352];     // the sector read from the disc
+  inst disc: compact_disc(bytes = bytes);
+
+  // ----- the task file -----
+  reg error: u8 = 0x01;
+  reg features: u8;
+  reg reason: u8 = 1;      // the interrupt reason
+  reg number: u8 = 1;      // register 3, which no packet uses
+  reg count: u16 = 0xEB14; // the byte count, which holds the drive's signature after a reset
+  reg select: u8;
+  reg status: u8;
+  reg srst: u1;
+  reg nien: u1;
+  reg asks: u1;            // the drive asks for an interrupt
+  reg rd_last: u1;
+  reg wr_last: u1;
+
+  const DRDY: u8 = 0x40;
+  const DRQ: u8 = 0x08;
+  const CHK: u8 = 0x01;
+  const BSY: u8 = 0x80;
+
+  // ----- the command -----
+  mem packet: u8[12];
+  mem answer: u8[1152];    // what a packet's answer holds, and what MODE SELECT sends
+  reg length: u11;         // its bytes
+  // What the data register moves: nothing, a packet, the parameters of MODE SELECT, the answer, the drive's
+  // identification, or a sector.
+  const NOTHING: u3 = 0;
+  const PACKET: u3 = 1;
+  const PARAMETERS: u3 = 2;
+  const ANSWER: u3 = 3;
+  const IDENTITY: u3 = 4;
+  const SECTOR: u3 = 5;
+  reg moves: u3;
+  reg at: u12;             // the next byte of it
+  reg until: u12;          // the byte after its last
+  reg block: u16;          // the bytes left of the block that waits
+  reg most: u16;           // the most bytes of a block
+  // What the drive does in the next tick, while its status is BSY.
+  const REST: u4 = 0;
+  const OBEY: u4 = 1;      // the packet is there
+  const FETCH: u4 = 2;     // a sector is to be read into `bytes`
+  const LOOK: u4 = 3;      // it is there
+  const NEXT: u4 = 4;      // the next block
+  const TABLE: u4 = 5;     // a line of the table of contents
+  const WHERE: u4 = 6;     // the track of `position`
+  const START: u4 = 7;     // that track's start and kind
+  reg does: u4;
+  reg sector: u32;         // the sector to read
+  reg sectors: u32;        // those left, with it
+  reg line: u8;            // the line of the table of contents
+  reg track: u8;           // the track that a packet asks about
+
+  // ----- the sense data -----
+  reg key: u4;
+  reg code: u8;
+  reg qualifier: u8;
+  reg attention: u8 = 0x29; // what the host is to hear of first: 28h another disc, 29h power on; 0 nothing
+  reg had_disc: u1;
+
+  const NOT_READY: u4 = 2;
+  const ILLEGAL: u4 = 5;
+  const ATTENTION: u4 = 6;
+
+  // ----- its sound -----
+  const SILENT: u8 = 0x15;
+  const PLAYING: u8 = 0x11;
+  const PAUSED: u8 = 0x12;
+  const ENDED: u8 = 0x13;
+  const FAILED: u8 = 0x14;
+  reg sounds: u8 = SILENT; // as READ SUB-CHANNEL tells it
+  reg told: u1 = 1;        // REQUEST SENSE has told of its end
+  reg position: u32;       // the sector where the head is
+  reg stop: u32;           // the sector where the sound ends
+  reg wanted: u1;          // `bytes` is to hold the sector at `position`
+  reg sample: u12;         // the next sample's first byte in it
+  mem port: u4[2] = PORTS; // mode page 0Eh: the channels that each side gives (bit 0 the left, bit 1 the right)
+  mem volume: u8[2] = LOUD;
+  const PORTS: u4[2] = [1, 2];
+  const LOUD: u8[2] = [0xFF, 0xFF];
+  reg new_sample: u1;
+  reg now_left: u16;
+  reg now_right: u16;
+
+  // ----- what the registers and the packet say -----
+
+  // Word w of IDENTIFY PACKET DEVICE's answer (ATA/ATAPI-4, 8.13).
+  fn identity(w: u8) -> u16 {
+    if w >= 10 && w <= 19 {
+      return cat(SERIAL[(w - 10) * 2], SERIAL[(w - 10) * 2 + 1]);
+    }
+    if w >= 23 && w <= 26 {
+      return cat(FIRMWARE[(w - 23) * 2], FIRMWARE[(w - 23) * 2 + 1]);
+    }
+    if w >= 27 && w <= 46 {
+      return cat(MODEL[(w - 27) * 2], MODEL[(w - 27) * 2 + 1]);
+    }
+    match w {
+      0 => { return 0x85C0; }  // a CD-ROM drive with a removable disc, packets of 12 bytes, for which it waits at once
+      49 => { return 0x0200; } // LBA, and no DMA
+      51 => { return 0x0200; } // PIO mode 2
+      80 => { return 0x0010; } // ATA/ATAPI-4
+      82 => { return 0x0210; } // PACKET and DEVICE RESET
+      83 => { return 0x4000; }
+      84 => { return 0x4000; }
+      85 => { return 0x0210; }
+      87 => { return 0x4000; }
+      _ => { return 0; }
+    }
+  }
+
+  fn long(i: u4) -> u32 { return cat(packet[i], packet[i + 1], packet[i + 2], packet[i + 3]); }
+  fn short(i: u4) -> u16 { return cat(packet[i], packet[i + 1]); }
+  // The sector that a time names, of which byte i of the packet is the minute.
+  fn at_time(i: u4) -> u32 { return zext(packet[i], 32) * 4500 + zext(packet[i + 1], 32) * 75 + zext(packet[i + 2], 32) - 150; }
+  // A count of sectors as a time: 0, the minutes, the seconds and the frames.
+  fn as_time(n: u32) -> u32 { return cat(8'd0, (n / 4500)[7:0], ((n / 75) % 60)[7:0], (n % 75)[7:0]); }
+  // The sector n as the packet asks for it (byte 1, bit 1): its time, or its number.
+  fn place_of(n: u32) -> u32 { return packet[1][1] ? as_time(n + 150) : n; }
+  // A track's ADR (1: the subcode tells the position) and control (4: data).
+  fn kind(of_sound: u1) -> u8 { return of_sound ? 8'h10 : 8'h14; }
+
+  // READ TOC's format, which older packets have in byte 9.
+  fn format() -> u4 { return packet[2][3:0] != 0 ? packet[2][3:0] : zext(packet[9][7:6], 4); }
+
+  // The track that line `line` of the table tells of; past the last, the end of the disc, which is of the last's kind.
+  fn line_track() -> u8 {
+    if format() == 0 { return packet[6] > zext(disc.first, 8) ? packet[6] + line : zext(disc.first, 8) + line; }
+    if format() == 1 || line == 0 { return zext(disc.first, 8); }
+    return line < 3 ? zext(disc.last, 8) : zext(disc.first, 8) + line - 3;
+  }
+
+  // Byte i of the sector in `bytes` as the disc has it: where the image leaves out all but the data, what is known of it.
+  fn raw(i: u12) -> u8 {
+    if disc.held_data != 0 { return bytes[i]; }
+    if i < 12 { return i == 0 || i == 11 ? 8'h00 : 8'hFF; }
+    if i < 16 { return i == 12 ? disc.header[31:24] : i == 13 ? disc.header[23:16] : i == 14 ? disc.header[15:8] : disc.header[7:0]; }
+    return i < 2064 ? bytes[i - 16] : 8'h00;
+  }
+
+  fn byte_out(i: u12) -> u8 {
+    match moves {
+      ANSWER => { return answer[i[10:0]]; }
+      IDENTITY => { let w = identity(i[8:1]); return i[0] ? w[15:8] : w[7:0]; }
+      _ => { return raw(i); }
+    }
+  }
+
+  fn register() -> u16 {
+    if select[4] { return a == 6 && cs == 0 ? zext(select, 16) : 0; }
+    if cs == 1 { return a == 6 ? zext(status, 16) : 0xFF; }
+    match a {
+      0 => { return status[3] == 1 && moves >= ANSWER ? cat(byte_out(at + 1), byte_out(at)) : 0xFFFF; }
+      1 => { return zext(error, 16); }
+      2 => { return zext(reason, 16); }
+      3 => { return zext(number, 16); }
+      4 => { return zext(count[7:0], 16); }
+      5 => { return zext(count[15:8], 16); }
+      6 => { return zext(select, 16); }
+      _ => { return zext(status, 16); }
+    }
+  }
+
+  comb {
+    dout = register();
+    irq = asks && !nien && !select[4];
+    disc.sector = does == FETCH ? sector : position;
+    disc.fetch = (does == FETCH || wanted) && disc.inserted;
+    disc.asked = does != TABLE ? track : line_track() > zext(disc.last, 8) ? zext(disc.last, 8) : line_track();
+    fetch = disc.fetch;
+    from = disc.from;
+    strobe = new_sample;
+    left = now_left;
+    right = now_right;
+    plays = sounds == PLAYING;
+    busy = does != REST || wanted || disc.other || disc.inserted != had_disc || new_sample || rd != rd_last || wr != wr_last;
+  }
+
+  // ----- how a command ends -----
+
+  proc end() {
+    moves = NOTHING;
+    does = REST;
+    reason = 3;
+    status = DRDY;
+    asks = 1;
+  }
+  // The packet failed: its sense data.
+  proc fail(k: u4, c: u8, q: u8) {
+    end();
+    key = k;
+    code = c;
+    qualifier = q;
+    error = cat(k, 1'b0, k == ILLEGAL, 2'd0);
+    status = DRDY | CHK;
+  }
+  proc abort() {
+    status = DRDY | CHK;
+    error = 0x04;
+    asks = 1;
+  }
+
+  // The next block of what moves waits for the host.
+  proc offer() {
+    let left_of_it: u16 = zext(until - at, 16);
+    block = left_of_it < most ? left_of_it : most;
+    count = block;
+    reason = moves == PARAMETERS ? 0 : 2;
+    does = REST;
+    status = DRDY | DRQ;
+    asks = 1;
+  }
+  // The answer is made, and is to be as long as the packet allows.
+  proc reply(allowed: u16) {
+    until = zext(length, 16) < allowed ? zext(length, 12) : allowed[11:0];
+    at = 0;
+    moves = ANSWER;
+    if until == 0 { end(); } else { offer(); }
+  }
+
+  proc say(v: u8) {
+    answer[length] = v;
+    length = length + 1;
+  }
+  proc say_short(v: u16) {
+    say(v[15:8]);
+    say(v[7:0]);
+  }
+  proc say_long(v: u32) {
+    say_short(v[31:16]);
+    say_short(v[15:0]);
+  }
+
+  // Reads n sectors from `first` on, if the disc has them all.
+  proc read(first: u32, n: u32) {
+    if first >= disc.end || n > disc.end - first {
+      fail(ILLEGAL, 0x21, 0);
+    } else if n == 0 {
+      end();
+    } else {
+      quiet();
+      sector = first;
+      sectors = n;
+      does = FETCH;
+    }
+  }
+
+  proc quiet() {
+    if sounds == PLAYING || sounds == PAUSED {
+      sounds = SILENT;
+      wanted = 0;
+    }
+  }
+
+  // Plays from the sector `first` to before the sector `last`.
+  proc play(first: u32, last: u32) {
+    let from_here: u32 = slt(last, first) ? 0 : last - first;
+    if slt(first, 0 - 150) || !slt(first, disc.end) {
+      fail(ILLEGAL, 0x21, 0);
+    } else if from_here == 0 {
+      end();
+    } else {
+      quiet();
+      position = first;
+      stop = slt(disc.end, last) ? disc.end : last;
+      does = WHERE;
+    }
+  }
+
+  // ----- the packets -----
+
+  // The packets that need a disc.
+  fn of_disc(c: u8) -> u1 {
+    match c {
+      0x00 | 0x25 | 0x28 | 0xA8 | 0x2B | 0x42 | 0x43 | 0x44 | 0x45 | 0xA5 | 0x47 | 0x4B | 0xB9 | 0xBE => { return 1; }
+      _ => { return 0; }
+    }
+  }
+
+  proc obey() {
+    let c: u8 = packet[0];
+    length = 0;
+    line = 0;
+    if attention != 0 && c != 0x12 && c != 0x03 {
+      let what: u8 = attention;
+      attention = 0;
+      fail(ATTENTION, what, 0);
+      return;
+    }
+    if c == 0x03 {
+      sense();
+      return;
+    }
+    key = 0;
+    code = 0;
+    qualifier = 0;
+    if of_disc(c) && !disc.inserted {
+      fail(NOT_READY, 0x3A, 0);
+      return;
+    }
+    match c {
+      0x00 | 0x1E | 0xBB => { end(); }
+      0x12 => {
+        say_long(32'h05800021);
+        say_long(32'h1F000000);
+        for i: u5 in 0 .. 28 { say(PRODUCT[i]); }
+        reply(zext(packet[4], 16));
+      }
+      0x1B => {
+        if packet[4][1] { fail(ILLEGAL, 0x24, 0); }   // to open or close the tray
+        else {
+          if !packet[4][0] { quiet(); }
+          end();
+        }
+      }
+      0x25 => {
+        say_long(disc.end - 1);
+        say_long(2048);
+        reply(8);
+      }
+      0x28 => { read(long(2), zext(short(7), 32)); }
+      0xA8 => { read(long(2), long(6)); }
+      0xBE => { read(long(2), zext(cat(packet[6], packet[7], packet[8]), 32)); }
+      0xB9 => {
+        if slt(at_time(6), at_time(3)) { fail(ILLEGAL, 0x24, 0); } else { read(at_time(3), at_time(6) - at_time(3)); }
+      }
+      0x44 => { read(long(2), 1); }
+      0x2B => {
+        if long(2) >= disc.end { fail(ILLEGAL, 0x21, 0); }
+        else {
+          quiet();
+          position = long(2);
+          end();
+        }
+      }
+      0x42 => {
+        if !packet[2][6] {
+          say_long(cat(8'd0, sounds, 16'd0));
+          reply(short(7));
+        } else if packet[3] == 0 || packet[3] > 3 { fail(ILLEGAL, 0x24, 0); }
+        else { does = WHERE; }
+      }
+      0x43 => {
+        if format() > 2 || format() == 0 && packet[6] > zext(disc.last, 8) && packet[6] != 0xAA { fail(ILLEGAL, 0x24, 0); }
+        else {
+          say_long(0);
+          does = TABLE;
+        }
+      }
+      0x45 => { play(long(2) == 32'hFFFFFFFF ? position : long(2), (long(2) == 32'hFFFFFFFF ? position : long(2)) + zext(short(7), 32)); }
+      0xA5 => { play(long(2) == 32'hFFFFFFFF ? position : long(2), (long(2) == 32'hFFFFFFFF ? position : long(2)) + long(6)); }
+      0x47 => {
+        let first: u32 = packet[3] == 0xFF && packet[4] == 0xFF && packet[5] == 0xFF ? position : at_time(3);
+        if slt(at_time(6), first) { fail(ILLEGAL, 0x24, 0); } else { play(first, at_time(6)); }
+      }
+      0x4B => {
+        if packet[8][0] && sounds == PAUSED { sounds = PLAYING; }
+        else if !packet[8][0] && sounds == PLAYING { sounds = PAUSED; }
+        end();
+      }
+      0x4E => {
+        quiet();
+        end();
+      }
+      0x55 => {
+        until = short(7) > 1152 ? 1152 : short(7)[11:0];
+        at = 0;
+        moves = PARAMETERS;
+        if until == 0 { end(); } else { offer(); }
+      }
+      0x5A => { tell_mode(); }
+      0xBD => {
+        say_short(sounds == PLAYING ? 16'h0020 : 16'h0000);
+        say_short(position[23:8]);
+        say_long(cat(position[7:0], 24'd0));
+        reply(short(8));
+      }
+      _ => { fail(ILLEGAL, 0x20, 0); }
+    }
+  }
+
+  proc sense() {
+    if attention != 0 {
+      key = ATTENTION;
+      code = attention;
+      qualifier = 0;
+      attention = 0;
+    } else if key == 0 && (sounds == PLAYING || sounds == PAUSED || !told) {
+      code = 0;
+      qualifier = sounds;
+      told = sounds != PLAYING && sounds != PAUSED;
+    }
+    say_long(cat(16'h7000, 4'd0, key, 8'd0));
+    say_long(10);
+    say_long(0);
+    say_long(cat(code, qualifier, 16'd0));
+    say_short(0);
+    key = 0;
+    code = 0;
+    qualifier = 0;
+    reply(zext(packet[4], 16));
+  }
+
+  // MODE SENSE: a header of 8 bytes, and the pages.
+  proc tell_mode() {
+    let page: u6 = packet[2][5:0];
+    let all: u1 = page == 0x3F;
+    if !all && page != 0x01 && page != 0x0D && page != 0x0E && page != 0x2A {
+      fail(ILLEGAL, 0x24, 0);
+      return;
+    }
+    if packet[2][7:6] == 3 {
+      fail(ILLEGAL, 0x39, 0);                          // no saved pages
+      return;
+    }
+    say_short(0);
+    say(disc.inserted ? 8'h00 : 8'h70);
+    say(0);
+    say_long(0);
+    if all || page == 0x01 {                           // errors: none are reported as corrected
+      say_long(32'h01060000);
+      say_long(0);
+    }
+    if all || page == 0x0D {                           // 60 seconds to a minute, 75 frames to a second
+      say_long(32'h0D060000);
+      say_long(32'h003C004B);
+    }
+    if all || page == 0x0E {
+      let kept: u1 = packet[2][7:6] == 0;              // the pages as they are; else what may change, or the defaults
+      let may: u1 = packet[2][7:6] == 1;
+      say_long(may ? 32'h0E0E0000 : 32'h0E0E0400);
+      say_long(0);
+      for i: u2 in 0 .. 2 {
+        say(may ? 8'h0F : zext(kept ? port[i[0:0]] : PORTS[i[0:0]], 8));
+        say(kept ? volume[i[0:0]] : 8'hFF);
+      }
+      say_long(0);
+    }
+    if all || page == 0x2A {
+      // What it can do: play sound; sectors of mode 2, forms 1 and 2; READ CD of sound, exactly; a tray; a volume for each side.
+      say_long(32'h2A120000);
+      say_long(32'h31032003);
+      say_short(706);                                  // KB a second, four times the first drives'
+      say_short(256);                                  // volumes
+      say_short(2);                                    // KB of buffer
+      say_short(706);
+      say_long(0);
+    }
+    answer[1] = (length - 2)[7:0];
+    reply(short(7));
+  }
+
+  // MODE SELECT's parameters are there: a header of 8 bytes, and pages.
+  proc take_mode() {
+    var i: u12 = 8;
+    for k: u4 in 0 .. 8 {
+      if i + 1 < until {
+        let page: u6 = answer[i[10:0]][5:0];
+        if page == 0x0E && i + 11 < until {
+          for side: u2 in 0 .. 2 {
+            port[side[0:0]] = answer[(i + 8 + zext(side, 12) * 2)[10:0]][3:0];
+            volume[side[0:0]] = answer[(i + 9 + zext(side, 12) * 2)[10:0]];
+          }
+        }
+        i = i + 2 + zext(answer[(i + 1)[10:0]], 12);
+      }
+    }
+    end();
+  }
+
+  // ----- what a packet does tick by tick -----
+
+  // A line of the table of contents.
+  proc add_line() {
+    let t: u8 = line_track();
+    let f: u4 = format();
+    var last_line: u1 = 0;
+    if f == 0 {
+      let out_line: u1 = packet[6] == 0xAA || t > zext(disc.last, 8);
+      say_short(cat(8'd0, kind(disc.asked_sound)));
+      say_short(cat(out_line ? 8'hAA : t, 8'd0));
+      say_long(place_of(out_line ? disc.end : disc.asked_start));
+      last_line = out_line;
+    } else if f == 1 {
+      say_short(cat(8'd0, kind(disc.asked_sound)));
+      say_short(cat(t, 8'd0));
+      say_long(place_of(disc.asked_start));
+      last_line = 1;
+    } else {
+      say_short(cat(8'd1, kind(disc.asked_sound)));
+      say_short(cat(8'd0, line < 3 ? 8'hA0 + line : t));
+      say_short(0);
+      say_short(0);
+      let time: u32 = as_time((line == 2 ? disc.end : disc.asked_start) + 150);
+      if line < 2 {
+        say(t);
+        say_short(0);
+      } else {
+        say(time[23:16]);
+        say_short(time[15:0]);
+      }
+      last_line = line >= 3 && t == zext(disc.last, 8);
+    }
+    line = line + 1;
+    if last_line {
+      answer[0] = zext((length - 2)[10:8], 8);
+      answer[1] = (length - 2)[7:0];
+      answer[2] = f == 0 ? zext(disc.first, 8) : 8'd1;
+      answer[3] = f == 0 ? zext(disc.last, 8) : 8'd1;
+      reply(short(7));
+    }
+  }
+
+  // The position's track is known: READ SUB-CHANNEL's answer, or the start of the sound.
+  proc start() {
+    if packet[0] != 0x42 {
+      if !disc.asked_sound {
+        fail(ILLEGAL, 0x64, 0);
+        return;
+      }
+      sounds = PLAYING;
+      told = 0;
+      wanted = 1;
+      sample = 0;
+      end();
+      return;
+    }
+    if packet[3] == 1 {
+      let gap: u1 = slt(position, disc.asked_start);
+      let since: u32 = gap ? disc.asked_start - position : position - disc.asked_start;
+      say_long(cat(8'd0, sounds, 16'd12));
+      say_short(cat(8'd1, kind(disc.asked_sound)));
+      say_short(cat(track, gap ? 8'd0 : 8'd1));
+      say_long(place_of(position));
+      say_long(packet[1][1] ? as_time(since) : since);
+    } else {
+      // The disc's catalogue number, or a track's recording code: the image tells of none.
+      say_long(cat(8'd0, sounds, 16'd20));
+      say_long(cat(packet[3], packet[3] == 3 ? kind(disc.asked_sound) : 8'd0, packet[3] == 3 ? packet[6] : 8'd0, 8'd0));
+      say_long(0);
+      say_long(0);
+      say_long(0);
+      say_long(0);
+    }
+    reply(short(7));
+  }
+
+  // The sector that a read wants is in `bytes`: which of its bytes the packet asks for.
+  proc look() {
+    let c: u8 = packet[0];
+    let mode_2: u1 = disc.header[7:0] == 2;
+    let form_2: u1 = mode_2 && bytes[18][5];
+    if c == 0x44 {
+      if disc.held_sound {
+        fail(ILLEGAL, 0x64, 0);
+        return;
+      }
+      say_long(cat(disc.header[7:0], 24'd0));
+      say_long(place_of(sector));
+      reply(short(7));
+      return;
+    }
+    // The fields of the sector, each a bit: 0 the sync, 1 the header, 2 the subheader, 3 the data, 4 the codes after it.
+    var fields: u5 = 0;
+    var ends: u12 = 2064;                              // where its data end
+    if c == 0x28 || c == 0xA8 {
+      if disc.held_sound || form_2 {
+        fail(ILLEGAL, 0x64, 0);
+        return;
+      }
+      fields = 5'b01000;
+    } else {
+      let asked: u3 = packet[1][4:2];
+      if asked == 1 && !disc.held_sound || asked == 2 && (disc.held_sound || mode_2) || asked >= 3 && (disc.held_sound || !mode_2)
+        || asked == 4 && form_2 || asked == 5 && !form_2 {
+        fail(ILLEGAL, 0x64, 0);
+        return;
+      }
+      if packet[9][2:1] != 0 || packet[10][2:0] != 0 {   // the bytes in error, or the subcode
+        fail(ILLEGAL, 0x24, 0);
+        return;
+      }
+      fields = cat(packet[9][3], packet[9][4], packet[9][6], packet[9][5], packet[9][7]);
+    }
+    let data_at: u12 = mode_2 ? 24 : 16;
+    ends = form_2 ? 2352 : data_at + 2048;
+    if disc.held_sound { fields = fields == 0 ? 0 : 5'b11111; }
+    else if form_2 { fields = fields & 5'b01111; }
+    else if !mode_2 && fields != 5'b00100 && fields[2] { fields = fields & 5'b11011; }
+    // The bytes asked for are those from the first field's start to the last one's end, and no field between is left out.
+    var first: u12 = 0;
+    var last: u12 = 0;
+    var gap: u1 = 0;
+    for i: u3 in 0 .. 5 {
+      if (fields >> i)[0] {
+        let field_at: u12 = i == 0 ? 0 : i == 1 ? 12 : i == 2 ? 16 : i == 3 ? data_at : ends;
+        if last == 0 { first = field_at; } else if field_at != last { gap = 1; }
+        last = i == 0 ? 12 : i == 1 ? 16 : i == 2 ? data_at : i == 3 ? ends : 2352;
+      }
+    }
+    if gap {
+      fail(ILLEGAL, 0x24, 0);
+      return;
+    }
+    position = sector + 1;
+    sector = sector + 1;
+    sectors = sectors - 1;
+    moves = SECTOR;
+    at = first;
+    until = last;
+    if first == last {
+      if sectors == 0 { end(); } else { does = FETCH; status = BSY; }
+    } else { offer(); }
+  }
+
+  // The host has taken or given a word of the block.
+  proc moved() {
+    at = at + 2 > until ? until : at + 2;
+    block = block > 2 ? block - 2 : 0;
+    if block == 0 {
+      status = BSY;
+      if moves == PACKET { does = OBEY; }
+      else if moves == IDENTITY {
+        moves = NOTHING;
+        status = DRDY;
+      } else if at < until || moves == PARAMETERS { does = NEXT; }
+      else if moves == SECTOR && sectors != 0 { does = FETCH; }
+      else { end(); }
+    }
+  }
+
+  // ----- the commands -----
+
+  // The drive's signature in the task file, by which a host knows it.
+  proc signature() {
+    reason = 1;
+    number = 1;
+    count = 0xEB14;
+    select = select & 0x10;
+  }
+  proc reset() {
+    signature();
+    moves = NOTHING;
+    does = REST;
+    error = 0x01;
+    status = 0;
+    asks = 0;
+  }
+
+  proc command(c: u8) {
+    if c == 0x90 {
+      reset();
+      asks = 1;
+      return;
+    }
+    if select[4] { return; }                           // device 1, which is not there
+    if c == 0x08 {
+      quiet();
+      reset();
+      return;
+    }
+    asks = 0;
+    error = 0;
+    moves = NOTHING;
+    does = REST;
+    match c {
+      0xA0 => {
+        if features[1:0] != 0 { abort(); return; }     // DMA, or overlapped
+        // An odd number of bytes is one less, but in the last block.
+        most = count < 2 ? 0xFFFE : count & 0xFFFE;
+        moves = PACKET;
+        at = 0;
+        until = 12;
+        block = 12;
+        reason = 1;
+        status = DRDY | DRQ;
+      }
+      0xA1 => {
+        moves = IDENTITY;
+        at = 0;
+        until = 512;
+        most = 512;
+        offer();
+      }
+      0xEC | 0x20 | 0x21 => {
+        signature();
+        abort();
+      }
+      0xE0 | 0xE1 | 0xE2 | 0xE3 | 0xE5 | 0xE6 => {
+        if c == 0xE5 { reason = 0xFF; }                // active
+        status = DRDY;
+        asks = 1;
+      }
+      0xEF => {
+        if features == 0x03 && reason[7:4] == 0 || features == 0x02 || features == 0x82 || features == 0x66 || features == 0xCC {
+          status = DRDY;
+          asks = 1;
+        } else { abort(); }
+      }
+      _ => { abort(); }
+    }
+  }
+
+  // ----- its sound -----
+
+  // A side's sound: the channels that its port gives, at its volume.
+  fn as_loud(p: u4, v: u8, l: u16, r: u16) -> u16 {
+    let both: u17 = (p[0] ? sext(l, 17) : 17'd0) + (p[1] ? sext(r, 17) : 17'd0);
+    let one: u16 = p[1:0] == 3 ? both[16:1] : both[15:0];
+    return v == 0xFF ? one : sar(sext(one, 24) * zext(v, 24), 8)[15:0];
+  }
+  proc play_sample() {
+    var l: u16 = 0;
+    var r: u16 = 0;
+    if sounds == PLAYING && !wanted && disc.held == position {
+      if !disc.held_sound {
+        sounds = FAILED;
+      } else {
+        l = cat(bytes[sample + 1], bytes[sample]);
+        r = cat(bytes[sample + 3], bytes[sample + 2]);
+        sample = sample + 4;
+        if sample == 2352 {
+          sample = 0;
+          position = position + 1;
+          if position == stop { sounds = ENDED; } else { wanted = 1; }
+        }
+      }
+    }
+    now_left = as_loud(port[0], volume[0], l, r);
+    now_right = as_loud(port[1], volume[1], l, r);
+  }
+
+  tick {
+    new_sample = due;
+    if wanted && disc.inserted && does != FETCH { wanted = 0; }
+    else if due { play_sample(); }
+
+    if disc.inserted != had_disc {
+      had_disc = disc.inserted;
+      if disc.inserted { attention = 0x28; } else { quiet(); }
+      position = 0;
+    }
+
+    match does {
+      OBEY => { obey(); }
+      FETCH => {
+        if disc.inserted { does = LOOK; } else { fail(NOT_READY, 0x3A, 0); }
+      }
+      LOOK => { look(); }
+      NEXT => {
+        if moves == PARAMETERS && at == until { take_mode(); } else { offer(); }
+      }
+      TABLE => { add_line(); }
+      WHERE => {
+        track = zext(disc.track, 8);
+        if packet[0] == 0x42 && packet[3] == 3 { track = packet[6]; }
+        does = START;
+      }
+      START => { start(); }
+      _ => {}
+    }
+
+    if wr && !wr_last {
+      if cs == 1 {
+        if a == 6 {
+          if din[2] {
+            srst = 1;
+            status = BSY;
+            asks = 0;
+            does = REST;
+          } else if srst {
+            srst = 0;
+            reset();
+          }
+          nien = din[1];
+        }
+      } else if !srst && a == 7 {
+        if status[7] == 0 || din[7:0] == 0x08 { command(din[7:0]); }
+      } else if !srst && status[7] == 0 {
+        match a {
+          0 => {
+            if status[3] && (moves == PACKET || moves == PARAMETERS) {
+              if moves == PACKET {
+                packet[at[3:0]] = din[7:0];
+                packet[at[3:0] + 1] = din[15:8];
+              } else {
+                answer[at[10:0]] = din[7:0];
+                if at + 1 < until { answer[(at + 1)[10:0]] = din[15:8]; }
+              }
+              moved();
+            }
+          }
+          1 => { features = din[7:0]; }
+          2 => { reason = din[7:0]; }
+          3 => { number = din[7:0]; }
+          4 => { count = cat(count[15:8], din[7:0]); }
+          5 => { count = cat(din[7:0], count[7:0]); }
+          _ => { select = din[7:0]; }
+        }
+      }
+    }
+    wr_last = wr;
+    if !rd && rd_last && cs == 0 && a == 0 && status[3] && moves >= ANSWER && !srst { moved(); }
+    if !rd && rd_last && cs == 0 && a == 7 && !select[4] { asks = 0; }
+    rd_last = rd;
+  }
+}

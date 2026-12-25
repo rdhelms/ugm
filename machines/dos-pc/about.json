@@ -1,16 +1,17 @@
 {
   "machine": "dos-pc",
   "name": "DOS PCs with a 386, 486 or Pentium",
-  "summary": "The PCs on which DOS and its games of the 1990s ran, all built as IBM built the PC AT. Described so far: one with an 80386 or an 80486DX, two of each of the PC's DMA and interrupt controllers, the AT's keyboard controller and clock, 16 MiB of memory, and the 16-bit expansion bus with an IDE hard disk on it, and a video card that is either a VGA or a Cirrus Logic CL-GD5422 SVGA with the VESA BIOS Extension in UGM's own BIOS, a Sound Blaster 16, and a serial mouse.",
+  "summary": "The PCs on which DOS and its games of the 1990s ran, all built as IBM built the PC AT. Described so far: one with an 80386 or an 80486DX, two of each of the PC's DMA and interrupt controllers, the AT's keyboard controller and clock, 16 MiB of memory, and the 16-bit expansion bus with an IDE hard disk and an ATAPI CD-ROM drive on it, and a video card that is either a VGA or a Cirrus Logic CL-GD5422 SVGA with the VESA BIOS Extension in UGM's own BIOS, a Sound Blaster 16, and a serial mouse.",
   "partOf": [],
   "parts": {
     "dos_pc": {
       "name": "The PC",
-      "about": "The system board with a Video Graphics Array card, two floppy drives, an IDE hard disk and a socket for an option ROM.",
+      "about": "The system board with a Video Graphics Array card, two floppy drives, an IDE hard disk, a CD-ROM drive and a socket for an option ROM.",
       "members": {
         "board": "System board",
         "card": "Video Graphics Array",
         "disk_card": "IDE card",
+        "cd_card": "CD-ROM card",
         "rom_card": "Option ROM socket"
       }
     },
@@ -21,6 +22,7 @@
         "board": "System board",
         "card": "Video Graphics Array",
         "disk_card": "IDE card",
+        "cd_card": "CD-ROM card",
         "rom_card": "Option ROM socket"
       }
     },
@@ -31,6 +33,7 @@
         "board": "System board",
         "card": "Cirrus Logic CL-GD5422",
         "disk_card": "IDE card",
+        "cd_card": "CD-ROM card",
         "rom_card": "Option ROM socket"
       }
     },
@@ -41,6 +44,7 @@
         "board": "System board",
         "card": "Video Graphics Array",
         "disk_card": "IDE card",
+        "cd_card": "CD-ROM card",
         "rom_card": "Option ROM socket",
         "blaster": "Sound Blaster 16",
         "serial": "Serial port",
@@ -54,6 +58,7 @@
         "board": "System board",
         "card": "Video Graphics Array",
         "disk_card": "IDE card",
+        "cd_card": "CD-ROM card",
         "rom_card": "Option ROM socket",
         "blaster": "Sound Blaster 16",
         "serial": "Serial port",
@@ -67,6 +72,7 @@
         "board": "System board",
         "card": "Cirrus Logic CL-GD5422",
         "disk_card": "IDE card",
+        "cd_card": "CD-ROM card",
         "rom_card": "Option ROM socket",
         "blaster": "Sound Blaster 16",
         "serial": "Serial port",
@@ -104,6 +110,13 @@
       "about": "The 16-bit card that puts an ATA hard disk at the PC AT's fixed disk ports, its data register 16 bits wide.",
       "members": {
         "disk": "ATA disk"
+      }
+    },
+    "at_cd_card": {
+      "name": "CD-ROM card",
+      "about": "The PC's second IDE channel, at ports 170h to 177h on interrupt 15, with a CD-ROM drive on it.",
+      "members": {
+        "drive": "CD-ROM drive"
       }
     },
     "at_rom_card": {

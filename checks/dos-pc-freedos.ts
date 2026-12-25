@@ -8,7 +8,7 @@
 // no track of a floppy disk but the first. The hard disk is read through rombios's ATA driver, by 16-bit transfers of
 // the IDE card's data register.
 //
-// The hard disk (hardDisk()) is the IDE card's 21 MB disk (615 cylinders, 4 heads, 17 sectors): a master boot record of
+// The hard disk (hardDisk()) is the IDE card's disk (1,024 cylinders, 16 heads, 63 sectors): a master boot record of
 // this check's own, which loads the active partition's first sector by INT 13h and runs it with DL = 80h; one active
 // partition of type 01h (FAT12) from the second track, 16,320 sectors, whose boot sector is the one of FreeDOS's boot
 // disk (the FAT12 boot sector that FreeDOS's SYS writes) with this volume's BIOS parameter block; and the files
@@ -36,10 +36,9 @@ export const FREEDOS_SHA256 = '45b1fa7c52dd996c3bfa5e352ffcd410781b952a6ad629f15
 const RUN_SECONDS = 20;
 export const ECHOED = 'UGM: FreeDOS runs on the PC AT with an 80386';
 
-const BYTES = 21411840;
-const HEADS = 4;
-const SPT = 17;
-const START = 17;
+const HEADS = 16;
+const SPT = 63;
+const START = 63;
 const SECTORS = 16320;
 const SPC = 4;
 const ROOT = 512;
@@ -76,7 +75,7 @@ function chs(lba: number): number[] {
 
 // The hard disk (see above), from FreeDOS's 720 KB boot disk, with AUTOEXEC.BAT's commands and other files.
 export function hardDisk(boot: Uint8Array, autoexec = `echo ${ECHOED}\n`, more: { path: string; bytes: Uint8Array }[] = []): Uint8Array {
-  const img = new Uint8Array(BYTES);
+  const img = new Uint8Array((START + SECTORS) * 512);
   img.set(masterBootRecord(), 0);
   img.set([0x80, ...chs(START), 0x01, ...chs(START + SECTORS - 1)], 446);
   const dv = new DataView(img.buffer);
