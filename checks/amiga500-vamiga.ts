@@ -35,7 +35,7 @@ import { Asm68k, abs, d, disp, imm, post } from './asm68k.ts';
 export const VAMIGA_REVISION = '6691bdd8687f3762bad7cab25feca662964dfb01';
 export const VAMIGATS_REVISION = '119af0adc097a93ce5b6d3bfd30f72efd44f0fa8';
 export const FILES = [
-  'machines/amiga500/amiga500.ugm', 'machines/agnus/agnus.ugm', 'machines/denise/denise.ugm', 'machines/paula/paula.ugm',
+  'machines/amiga500/amiga500.ugm', 'machines/amiga500/fastram.ugm', 'machines/agnus/agnus.ugm', 'machines/denise/denise.ugm', 'machines/paula/paula.ugm',
   'machines/mos6526/mos6526.ugm', 'machines/m68000/m68000.ugm',
 ];
 export const FRAMES = 12;

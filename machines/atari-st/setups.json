@@ -130,10 +130,33 @@
   "setups": [
     {
       "name": "A disk",
-      "about": "EmuTOS, a free start-up ROM that UGM serves under its licence, starts the disk image (.st) that you give, on a colour monitor: a game that loads itself starts by itself, and from any other disk you start a program on EmuTOS’s desktop, with a double click on drive A and one on the program. A few games need Atari’s own TOS. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "about": "EmuTOS, a free start-up ROM that UGM serves under its licence, starts the disk image (.st) that you give, on a colour monitor: a game that loads itself starts by itself, and from any other disk you start a program on EmuTOS’s desktop, with a double click on drive A and one on the program. A game that ends at once may need more memory, and a few games need Atari’s own TOS. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
       "roots": [
         "atari_st"
       ],
+      "parameters": {
+        "KIB": {
+          "label": "Memory",
+          "choices": [
+            [
+              "1 MiB",
+              1024
+            ],
+            [
+              "2.5 MiB",
+              2560
+            ],
+            [
+              "4 MiB",
+              4096
+            ],
+            [
+              "512 KiB",
+              512
+            ]
+          ]
+        }
+      },
       "storages": {
         "tos": {
           "served": "emutos"
@@ -152,10 +175,33 @@
     },
     {
       "name": "A disk with the monochrome monitor",
-      "about": "EmuTOS starts the disk image (.st) that you give, on Atari’s monochrome monitor of 640 x 400 pixels, for the programs that need it. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "about": "EmuTOS starts the disk image (.st) that you give, on Atari’s monochrome monitor of 640 x 400 pixels, for the programs that need it. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. A game that ends at once may need more memory. You change the disk in drive A while the game runs.",
       "roots": [
         "atari_st_mono"
       ],
+      "parameters": {
+        "KIB": {
+          "label": "Memory",
+          "choices": [
+            [
+              "1 MiB",
+              1024
+            ],
+            [
+              "2.5 MiB",
+              2560
+            ],
+            [
+              "4 MiB",
+              4096
+            ],
+            [
+              "512 KiB",
+              512
+            ]
+          ]
+        }
+      },
       "storages": {
         "tos": {
           "served": "emutos"
@@ -174,10 +220,33 @@
     },
     {
       "name": "A disk and your TOS",
-      "about": "The TOS ROM that you give, Atari’s own start-up ROM (192 KiB, as TOS 1.00 to 1.04), starts the disk image (.st) that you give, on a colour monitor. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "about": "The TOS ROM that you give, Atari’s own start-up ROM (192 KiB, as TOS 1.00 to 1.04), starts the disk image (.st) that you give, on a colour monitor. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. A game that ends at once may need more memory. You change the disk in drive A while the game runs.",
       "roots": [
         "atari_st"
       ],
+      "parameters": {
+        "KIB": {
+          "label": "Memory",
+          "choices": [
+            [
+              "1 MiB",
+              1024
+            ],
+            [
+              "2.5 MiB",
+              2560
+            ],
+            [
+              "4 MiB",
+              4096
+            ],
+            [
+              "512 KiB",
+              512
+            ]
+          ]
+        }
+      },
       "storages": {
         "tos": {
           "given": "your TOS ROM file",
@@ -201,6 +270,29 @@
       "roots": [
         "atari_st"
       ],
+      "parameters": {
+        "KIB": {
+          "label": "Memory",
+          "choices": [
+            [
+              "1 MiB",
+              1024
+            ],
+            [
+              "2.5 MiB",
+              2560
+            ],
+            [
+              "4 MiB",
+              4096
+            ],
+            [
+              "512 KiB",
+              512
+            ]
+          ]
+        }
+      },
       "storages": {
         "tos": {
           "served": "emutos"
@@ -209,10 +301,33 @@
     },
     {
       "name": "A disk in the STE",
-      "about": "EmuTOS starts the disk image (.st) that you give, on an Atari 1040 STE with a colour monitor, for the games that use what the STE adds: more colours, scrolling, the blitter and sampled sound. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "about": "EmuTOS starts the disk image (.st) that you give, on an Atari 1040 STE with a colour monitor, for the games that use what the STE adds: more colours, scrolling, the blitter and sampled sound. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. A game that ends at once may need more memory. You change the disk in drive A while the game runs.",
       "roots": [
         "atari_ste"
       ],
+      "parameters": {
+        "KIB": {
+          "label": "Memory",
+          "choices": [
+            [
+              "1 MiB",
+              1024
+            ],
+            [
+              "2.5 MiB",
+              2560
+            ],
+            [
+              "4 MiB",
+              4096
+            ],
+            [
+              "512 KiB",
+              512
+            ]
+          ]
+        }
+      },
       "storages": {
         "tos": {
           "served": "emutos_ste"
@@ -231,10 +346,33 @@
     },
     {
       "name": "A disk in the STE with the monochrome monitor",
-      "about": "EmuTOS starts the disk image (.st) that you give, on an Atari 1040 STE with Atari’s monochrome monitor of 640 x 400 pixels. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "about": "EmuTOS starts the disk image (.st) that you give, on an Atari 1040 STE with Atari’s monochrome monitor of 640 x 400 pixels. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. A game that ends at once may need more memory. You change the disk in drive A while the game runs.",
       "roots": [
         "atari_ste_mono"
       ],
+      "parameters": {
+        "KIB": {
+          "label": "Memory",
+          "choices": [
+            [
+              "1 MiB",
+              1024
+            ],
+            [
+              "2.5 MiB",
+              2560
+            ],
+            [
+              "4 MiB",
+              4096
+            ],
+            [
+              "512 KiB",
+              512
+            ]
+          ]
+        }
+      },
       "storages": {
         "tos": {
           "served": "emutos_ste"
@@ -253,10 +391,33 @@
     },
     {
       "name": "A disk in the STE and your TOS",
-      "about": "The TOS ROM that you give, Atari’s own start-up ROM for the STE (256 KiB, as TOS 1.06 and 1.62), starts the disk image (.st) that you give, on an Atari 1040 STE with a colour monitor. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. You change the disk in drive A while the game runs.",
+      "about": "The TOS ROM that you give, Atari’s own start-up ROM for the STE (256 KiB, as TOS 1.06 and 1.62), starts the disk image (.st) that you give, on an Atari 1040 STE with a colour monitor. The mouse is in port 0; port 1’s joystick is a gamepad or the keys. A game that ends at once may need more memory. You change the disk in drive A while the game runs.",
       "roots": [
         "atari_ste"
       ],
+      "parameters": {
+        "KIB": {
+          "label": "Memory",
+          "choices": [
+            [
+              "1 MiB",
+              1024
+            ],
+            [
+              "2.5 MiB",
+              2560
+            ],
+            [
+              "4 MiB",
+              4096
+            ],
+            [
+              "512 KiB",
+              512
+            ]
+          ]
+        }
+      },
       "storages": {
         "tos": {
           "given": "your TOS ROM file for the STE",
