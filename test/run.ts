@@ -13,6 +13,8 @@
 // depends on the host. With UGM_RERUN=all every test runs, as in each night's full run, which so checks the kept passes.
 // UGM_AFFECTED, when set, is a list of parts, separated by commas, that run in place of UGM_PART's and share the host's
 // processors, and a pass made on any host then counts, so that a pass of CI's spares a run elsewhere (affected.ts).
+// A run that failed only because a host would not serve a file to this one (unserved) is then named and does not count as
+// failed: the full run in CI, which the merge waits for, still makes it.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -81,6 +83,19 @@ export function keepPass(dir: string, pass: Pass): void {
   renameSync(partial, file);
 }
 
+// The hosts that would not serve a file (status 429, or 500 and above, after every retry of corpus.ts), when that alone is
+// why each failed test in this TAP output failed; otherwise null.
+export function unserved(tap: string): string[] | null {
+  const hosts = new Set<string>();
+  for (const block of tap.split(/^(?= *not ok \d+ - )/m)) {
+    if (!/^ *not ok /.test(block) || /^ *not ok .* # (?:SKIP|TODO)/.test(block) || /^ *failureType: 'subtestsFailed'$/m.test(block)) continue;
+    const refused = /^ *error: '?https?:\/\/([^/\s]+)\/\S*: HTTP (?:429|5\d\d)'?$/m.exec(block.split(/^ *\.\.\.$/m)[0]);
+    if (!refused) return null;
+    hosts.add(refused[1]);
+  }
+  return hosts.size > 0 && /^# cancelled 0$/m.test(tap) ? [...hosts] : null;
+}
+
 async function main(): Promise<void> {
   const { UGM_AFFECTED: affected, ...environment } = process.env;
   const parts = (affected ?? process.env.UGM_PART ?? '').split(',').map((part) => ({ part, selected: selectedPart(part) }));
@@ -129,10 +144,11 @@ async function main(): Promise<void> {
   };
   const totals = new Map<string, number>();
   const failures: string[] = [];
+  const notServed: string[] = [];
   let n = 0;
   const run = (u: Unit, trace = traced): Promise<void> => new Promise((done) => {
     const id = join(work, String(n++));
-    const node = [process.execPath, '--use-env-proxy', `--test-reporter=${process.stdout.isTTY ? 'spec' : 'tap'}`, join(root, 'test', u.file)];
+    const node = [process.execPath, '--use-env-proxy', `--test-reporter=${process.stdout.isTTY && affected === undefined ? 'spec' : 'tap'}`, join(root, 'test', u.file)];
     // A process that is traced cannot trace another, so the file that checks the tracing runs untraced.
     const tracing = trace && !readFileSync(join(root, 'test', u.file), 'utf8').includes('straceArguments(');
     const command = tracing ? ['strace', ...straceArguments(join(id, 't')), ...node] : node;
@@ -156,7 +172,8 @@ async function main(): Promise<void> {
       if (code !== 0 || !/^(?:#|ℹ) tests 0$/m.test(text)) console.log(`# file test/${u.file} (lane ${u.lane}, ${((Date.now() - start) / 1000).toFixed(1)} s; ${u.why})\n${text}`);
       if (code !== 0) {
         const named = text.split('\n').filter((l) => /^\s*(?:not ok \d+ - |✖ )/.test(l) && !/# (?:SKIP|TODO)/.test(l)).map((l) => l.trim());
-        failures.push(`test/${u.file} (${parts.length > 1 ? `part ${u.part}, ` : ''}${signal ?? `exit code ${code}`})${[...new Set(named)].map((l) => `\n#   ${l}`).join('')}`);
+        const hosts = affected !== undefined && code === 1 ? unserved(text) : null;
+        (hosts ? notServed : failures).push(`test/${u.file} (${parts.length > 1 ? `part ${u.part}, ` : ''}${hosts?.join(', ') ?? signal ?? `exit code ${code}`})${[...new Set(named)].map((l) => `\n#   ${l}`).join('')}`);
       } else if (tracing) {
         const seen = read(id);
         if (typeof seen !== 'string') {
@@ -178,6 +195,7 @@ async function main(): Promise<void> {
   rmSync(work, { recursive: true, force: true });
   for (const [what, count] of totals) console.log(`# ${what} ${count}`);
   console.log(`# duration_ms ${Date.now() - start}`);
+  if (notServed.length > 0) console.log(`# not run here, since a host would not serve a file that they need, and left to CI's full run:\n${notServed.map((f) => `# ${f}`).join('\n')}`);
   if (failures.length > 0) {
     console.log(`# failed:\n${failures.map((f) => `# ${f}`).join('\n')}`);
     process.exitCode = 1;
