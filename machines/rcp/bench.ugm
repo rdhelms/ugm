@@ -1,0 +1,17 @@
+// A signal processor beside a small main memory, for its tests.
+
+component rsp_bench {
+  inst chip: rsp(CLOCKS = 1, RDRAM_WORDS = 4096);
+  comb {
+    chip.go = 0;
+    chip.write = 0;
+    chip.offset = 0;
+    chip.value = 0;
+  }
+}
+
+// A drawing chip beside a small main memory.
+component rdp_bench {
+  inst chip: rdp(RDRAM_WORDS = 32768);
+  comb { chip.quiet = 0; }
+}

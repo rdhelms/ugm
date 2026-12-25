@@ -1,0 +1,14 @@
+// The Nintendo 64's video interface beside a main memory of 2 MiB, for its tests: the test sets the registers and the memory itself.
+
+component n64_video_bench(PAL: u1 = 0) {
+  in go: u1;
+  in which: u4;
+  in value: u32;
+  inst video: n64_video(PAL = PAL, RDRAM_WORDS = 524288);
+  comb {
+    video.go = go;
+    video.write = 1;
+    video.which = which;
+    video.value = value;
+  }
+}

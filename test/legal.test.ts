@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machinesModule, servedSite, siteInput, type CheckedRecord } from '../web/build.ts';
-import { LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
+import { flat, LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
 import type { Derived } from '../web/listing.ts';
 import { blankFloppy, writeFile } from '../web/fat.ts';
 import { sha256 } from '../src/sha256.ts';
@@ -267,7 +267,7 @@ function derivedProblems(machine: string, comments: string, derived: Derived[], 
     if (!licence) { out.push(`${machine}: ${d.name}: UGM knows no licence "${d.licence}"`); continue; }
     const text = d.licenceText.startsWith('licences/') ? read(d.licenceText) : null;
     if (text === null) out.push(`${machine}: ${d.name}: ${d.licenceText} is not a file under licences/`);
-    else if (!licence.phrases.every((p) => text.includes(p))) out.push(`${machine}: ${d.name}: ${d.licenceText} does not hold the text of ${licence.name}`);
+    else if (!licence.phrases.every((p) => flat(text).includes(flat(p)))) out.push(`${machine}: ${d.name}: ${d.licenceText} does not hold the text of ${licence.name}`);
   }
   return out;
 }
