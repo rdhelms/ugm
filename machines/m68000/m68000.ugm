@@ -461,38 +461,8 @@ component m68000 {
 
   // ----- values -----
 
-  fn szmask(sz: u2) -> u32 {
-    match sz {
-      0 => { return 0xFF; }
-      1 => { return 0xFFFF; }
-      _ => { return 0xFFFFFFFF; }
-    }
-  }
-
-  fn msb(v: u32, sz: u2) -> u1 {
-    match sz {
-      0 => { return v[7]; }
-      1 => { return v[15]; }
-      _ => { return v[31]; }
-    }
-  }
-
-  fn sx(v: u32, sz: u2) -> u32 {
-    match sz {
-      0 => { return sext(v[7:0], 32); }
-      1 => { return sext(v[15:0], 32); }
-      _ => { return v; }
-    }
-  }
-
-  // v of size sz written into the low bits of old, keeping the bits above.
-  fn merge(old: u32, v: u32, sz: u2) -> u32 {
-    let m: u32 = szmask(sz);
-    return (old & ~m) | (v & m);
-  }
-
   proc set_d(n: u3, sz: u2, v: u32) {
-    d[n] = merge(d[n], v, sz);
+    d[n] = m68k_merge(d[n], v, sz);
   }
 
   // The step that (An)+ and -(An) add or subtract: a byte access through A7 moves it by 2.
@@ -511,20 +481,6 @@ component m68000 {
     return base + sext(ext[7:0], 32) + xv;
   }
 
-  // x + y + cin (sub = 0) or x - y - cin (sub = 1) at size sz. Returns cat(carry, overflow, result).
-  fn addsub(sub: u1, x: u32, y: u32, cin: u1, sz: u2) -> u34 {
-    let xm: u32 = x & szmask(sz);
-    let ym: u32 = y & szmask(sz);
-    let s: u33 = sub == 1 ? zext(xm, 33) - zext(ym, 33) - zext(cin, 33) : zext(xm, 33) + zext(ym, 33) + zext(cin, 33);
-    let r: u32 = s[31:0] & szmask(sz);
-    let carry: u1 = sz == 0 ? s[8] : (sz == 1 ? s[16] : s[32]);
-    let xs: u1 = msb(xm, sz);
-    let ys: u1 = msb(ym, sz);
-    let rs: u1 = msb(r, sz);
-    let ov: u1 = sub == 1 ? (xs != ys && rs != xs) : (xs == ys && rs != xs);
-    return cat(carry, ov, r);
-  }
-
   // The condition codes: X N Z V C are sr[4:0].
   proc set_nzvc(n: u1, z: u1, v: u1, c: u1) {
     sr[3:0] = cat(n, z, v, c);
@@ -532,18 +488,18 @@ component m68000 {
 
   // N and Z from v; V and C cleared; X kept.
   proc logic_flags(v: u32, sz: u2) {
-    set_nzvc(msb(v, sz), (v & szmask(sz)) == 0, 0, 0);
+    set_nzvc(m68k_msb(v, sz), (v & m68k_mask(sz)) == 0, 0, 0);
   }
 
   // ADD, SUB (and NEG): every flag; CMP leaves X. Returns the result.
   fn arith(sub: u1, x: u32, y: u32, sz: u2) -> u32 {
-    return addsub(sub, x, y, 0, sz)[31:0];
+    return m68k_addsub(sub, x, y, 0, sz)[31:0];
   }
 
   proc arith_flags(sub: u1, x: u32, y: u32, cin: u1, sz: u2, keep_x: u1, sticky_z: u1) {
-    let r: u34 = addsub(sub, x, y, cin, sz);
+    let r: u34 = m68k_addsub(sub, x, y, cin, sz);
     let z: u1 = r[31:0] == 0;
-    sr[3:0] = cat(msb(r[31:0], sz), sticky_z == 1 ? (z && sr[2] == 1) : z, r[32], r[33]);
+    sr[3:0] = cat(m68k_msb(r[31:0], sz), sticky_z == 1 ? (z && sr[2] == 1) : z, r[32], r[33]);
     if keep_x == 0 {
       sr[4] = r[33];
     }
@@ -1193,7 +1149,7 @@ component m68000 {
       1 => {
         ea_step(1, 1);
         if edone == 1 {
-          src = ev & szmask(size);
+          src = ev & m68k_mask(size);
           stage = 2;
         }
       }
@@ -1201,7 +1157,7 @@ component m68000 {
         ea_start(dmode, dreg, size);
         match dmode {
           0 => { set_d(dreg, size, src); logic_flags(src, size); np(); stage = 15; }
-          1 => { a[dreg] = sx(src, size); np(); stage = 15; }
+          1 => { a[dreg] = m68k_sx(src, size); np(); stage = 15; }
           2 => { ea = a[dreg]; stage = 5; }
           3 => { ea = a[dreg]; stage = 5; } // An advances once the write is done
           4 => {
@@ -1336,7 +1292,7 @@ component m68000 {
       1 => {
         ea_step(1, 1);
         if edone == 1 {
-          let v: u32 = sx(ev, size);
+          let v: u32 = m68k_sx(ev, size);
           match kind {
             0 => { a[dreg] = a[dreg] + v; }
             1 => { a[dreg] = a[dreg] - v; }
@@ -1464,13 +1420,13 @@ component m68000 {
       F_TST => { res = x; logic_flags(x, size); }
       F_SCC => { res = cond(kind) == 1 ? 0xFF : 0; }
       F_NBCD => {
-        let r: u10 = bcd(1, 0, x[7:0]);
+        let r: u10 = m68k_bcd(1, 0, x[7:0], sr[4]);
         res = zext(r[7:0], 32);
         bcd_flags(r);
       }
       _ => {
         match kind {
-          0 => { res = addsub(1, 0, x, sr[4], size)[31:0]; arith_flags(1, 0, x, sr[4], size, 0, 1); }
+          0 => { res = m68k_addsub(1, 0, x, sr[4], size)[31:0]; arith_flags(1, 0, x, sr[4], size, 0, 1); }
           1 => { res = 0; set_nzvc(0, 1, 0, 0); }
           2 => { res = arith(1, 0, x, size); arith_flags(1, 0, x, 0, size, 0, 0); }
           _ => { res = ~x; logic_flags(res, size); }
@@ -1521,29 +1477,7 @@ component m68000 {
     }
   }
 
-  // ABCD (sub = 0) and SBCD (sub = 1) of y into x, with X; NBCD is SBCD from 0. Returns cat(carry, overflow,
-  // result). The decimal correction adds (or subtracts) 6 when the low digit is not decimal or carries (borrows),
-  // and 0x60 when the high digit is not decimal or carries (borrows). V is set when the correction changes bit 7
-  // from 0 to 1 (ABCD) or from 1 to 0 (SBCD).
-  fn bcd(sub: u1, x: u8, y: u8) -> u10 {
-    let xin: u1 = sr[4];
-    if sub == 0 {
-      let b: u10 = zext(x, 10) + zext(y, 10) + zext(xin, 10);
-      let low: u5 = zext(x[3:0], 5) + zext(y[3:0], 5) + zext(xin, 5);
-      let r1: u10 = b + ((b[3:0] > 9 || low > 15) ? 6 : 0);
-      let carry: u1 = r1 >= 0xA0;
-      let r: u10 = carry == 1 ? r1 + 0x60 : r1;
-      return cat(carry, b[7] == 0 && r[7] == 1, r[7:0]);
-    }
-    let b: u10 = zext(x, 10) - zext(y, 10) - zext(xin, 10);
-    let low: u6 = zext(x[3:0], 6) - zext(y[3:0], 6) - zext(xin, 6);
-    let low_fix: u10 = low[5] == 1 ? 6 : 0;
-    let r: u10 = b - low_fix - (b[9] == 1 ? 0x60 : 0);
-    let carry: u1 = (b - low_fix)[9];
-    return cat(carry, b[7] == 1 && r[7] == 0, r[7:0]);
-  }
-
-  // The flags of ABCD SBCD NBCD from bcd(): X and C from the carry, N from the result, Z cleared when the result
+  // The flags of ABCD SBCD NBCD from m68k_bcd(): X and C from the carry, N from the result, Z cleared when the result
   // is not zero, V from the correction.
   proc bcd_flags(r: u10) {
     sr[4:0] = cat(r[9], r[7], r[7:0] == 0 && sr[2] == 1, r[8], r[9]);
@@ -1608,10 +1542,10 @@ component m68000 {
   // ADDX SUBX ABCD SBCD of y into x. Sets res and the flags.
   proc xop(x: u32, y: u32) {
     if family == F_X {
-      res = addsub(kind[0], x, y, sr[4], size)[31:0];
+      res = m68k_addsub(kind[0], x, y, sr[4], size)[31:0];
       arith_flags(kind[0], x, y, sr[4], size, 0, 1);
     } else {
-      let r: u10 = bcd(kind[0], x[7:0], y[7:0]);
+      let r: u10 = m68k_bcd(kind[0], x[7:0], y[7:0], sr[4]);
       res = zext(r[7:0], 32);
       bcd_flags(r);
     }
@@ -1934,47 +1868,13 @@ component m68000 {
 
   // ----- shifts and rotates -----
 
-  // One shift or rotate of x by one bit: type 0 AS, 1 LS, 2 ROX, 3 RO; left 1 or 0. Returns cat(out bit, result),
-  // and sets ov when the sign bit changes (for ASL).
-  fn shift1(t: u2, left: u1, x: u32, sz: u2, xin: u1) -> u33 {
-    let top: u1 = msb(x, sz);
-    let m: u32 = szmask(sz);
-    if left == 1 {
-      let in_bit: u1 = t == 2 ? xin : (t == 3 ? top : 0);
-      return cat(top, ((x << 1) | zext(in_bit, 32)) & m);
-    }
-    let in_top: u1 = t == 0 ? top : (t == 2 ? xin : (t == 3 ? x[0] : 0));
-    let shifted: u32 = (x & m) >> 1;
-    let topbit: u32 = sz == 0 ? 0x80 : (sz == 1 ? 0x8000 : 0x80000000);
-    return cat(x[0], in_top == 1 ? shifted | topbit : shifted);
-  }
-
   // Shifts x n times; sets res and the flags.
   proc shift(t: u2, left: u1, x: u32, n: u8, sz: u2) {
-    var v: u32 = x & szmask(sz);
-    var last: u1 = 0;
-    var xb: u1 = sr[4];
-    var ov: u1 = 0;
-    let width: u8 = sz == 0 ? 8 : (sz == 1 ? 16 : 32);
-    for k: u7 in 0..64 {
-      if zext(k, 8) < n {
-        let r: u33 = shift1(t, left, v, sz, xb);
-        if msb(r[31:0], sz) != msb(v, sz) {
-          ov = 1;
-        }
-        v = r[31:0];
-        // ASR: once every bit of the operand has been shifted out, the bit shifted out is 0
-        last = t == 0 && left == 0 && zext(k, 8) >= width ? 0 : r[32];
-        if t != 3 {
-          xb = last;
-        }
-      }
-    }
-    res = v;
-    let c: u1 = n == 0 ? (t == 2 ? sr[4] : 0) : last;
-    set_nzvc(msb(v, sz), v == 0, t == 0 && left == 1 ? ov : 0, c);
+    let r: u34 = m68k_shift(t, left, x, n[5:0], sz, sr[4]);
+    res = r[31:0];
+    set_nzvc(m68k_msb(r[31:0], sz), r[31:0] == 0, r[33], n == 0 ? t == 2 && sr[4] == 1 : r[32]);
     if n != 0 && t != 3 {
-      sr[4] = last;
+      sr[4] = r[32];
     }
   }
 
@@ -2474,6 +2374,114 @@ component m68000 {
         stage = 5;
       }
       _ => { finish(); }
+    }
+  }
+}
+
+// ----- the arithmetic of the 68000 family -----
+//
+// Its processors share these functions. `sz` is an operand's size: 0 a byte, 1 a word, 2 a long word.
+
+fn m68k_mask(sz: u2) -> u32 {
+  match sz {
+    0 => { return 0xFF; }
+    1 => { return 0xFFFF; }
+    _ => { return 0xFFFFFFFF; }
+  }
+}
+
+fn m68k_msb(v: u32, sz: u2) -> u1 {
+  match sz {
+    0 => { return v[7]; }
+    1 => { return v[15]; }
+    _ => { return v[31]; }
+  }
+}
+
+fn m68k_sx(v: u32, sz: u2) -> u32 {
+  match sz {
+    0 => { return sext(v[7:0], 32); }
+    1 => { return sext(v[15:0], 32); }
+    _ => { return v; }
+  }
+}
+
+// v of size sz written into the low bits of old, keeping the bits above.
+fn m68k_merge(old: u32, v: u32, sz: u2) -> u32 {
+  let m: u32 = m68k_mask(sz);
+  return (old & ~m) | (v & m);
+}
+
+// x + y + cin (sub = 0) or x - y - cin (sub = 1) at size sz. Returns cat(carry, overflow, result).
+fn m68k_addsub(sub: u1, x: u32, y: u32, cin: u1, sz: u2) -> u34 {
+  let xm: u32 = x & m68k_mask(sz);
+  let ym: u32 = y & m68k_mask(sz);
+  let s: u33 = sub == 1 ? zext(xm, 33) - zext(ym, 33) - zext(cin, 33) : zext(xm, 33) + zext(ym, 33) + zext(cin, 33);
+  let r: u32 = s[31:0] & m68k_mask(sz);
+  let carry: u1 = sz == 0 ? s[8] : (sz == 1 ? s[16] : s[32]);
+  let xs: u1 = m68k_msb(xm, sz);
+  let ys: u1 = m68k_msb(ym, sz);
+  let rs: u1 = m68k_msb(r, sz);
+  let ov: u1 = sub == 1 ? (xs != ys && rs != xs) : (xs == ys && rs != xs);
+  return cat(carry, ov, r);
+}
+
+// ABCD (sub = 0) and SBCD (sub = 1) of y into x, with X in xin; NBCD is SBCD from 0. Returns cat(carry, overflow,
+// result). The decimal correction adds (or subtracts) 6 when the low digit is not decimal or carries (borrows),
+// and 0x60 when the high digit is not decimal or carries (borrows). V is set when the correction changes bit 7
+// from 0 to 1 (ABCD) or from 1 to 0 (SBCD).
+fn m68k_bcd(sub: u1, x: u8, y: u8, xin: u1) -> u10 {
+  if sub == 0 {
+    let b: u10 = zext(x, 10) + zext(y, 10) + zext(xin, 10);
+    let low: u5 = zext(x[3:0], 5) + zext(y[3:0], 5) + zext(xin, 5);
+    let r1: u10 = b + ((b[3:0] > 9 || low > 15) ? 6 : 0);
+    let carry: u1 = r1 >= 0xA0;
+    let r: u10 = carry == 1 ? r1 + 0x60 : r1;
+    return cat(carry, b[7] == 0 && r[7] == 1, r[7:0]);
+  }
+  let b: u10 = zext(x, 10) - zext(y, 10) - zext(xin, 10);
+  let low: u6 = zext(x[3:0], 6) - zext(y[3:0], 6) - zext(xin, 6);
+  let low_fix: u10 = low[5] == 1 ? 6 : 0;
+  let r: u10 = b - low_fix - (b[9] == 1 ? 0x60 : 0);
+  let carry: u1 = (b - low_fix)[9];
+  return cat(carry, b[7] == 1 && r[7] == 0, r[7:0]);
+}
+
+// x shifted or rotated by n bits: type 0 AS, 1 LS, 2 ROX, 3 RO; left 1 or 0; X in xin. Returns cat(overflow, the last
+// bit shifted out, result). The overflow, of ASL alone, says that the sign bit changed on the way. The last bit is 0
+// when n is 0 or, for AS and LS, more than the operand's bits; it is xin when ROX goes round whole.
+fn m68k_shift(t: u2, left: u1, x: u32, n: u6, sz: u2, xin: u1) -> u34 {
+  let width: u6 = sz == 0 ? 8 : sz == 1 ? 16 : 32;
+  let m: u32 = m68k_mask(sz);
+  let v: u32 = x & m;
+  if n == 0 { return cat(2'b00, v); }
+  match t {
+    2 => {
+      let k: u6 = n % (width + 1);
+      if k == 0 { return cat(1'b0, xin, v); }
+      let by: u6 = left == 1 ? k : width + 1 - k;
+      let ring: u64 = zext(v, 64) | (zext(xin, 64) << width);
+      let turned: u64 = (ring << by) | (ring >> (width + 1 - by));
+      return cat(1'b0, (turned >> width)[0], turned[31:0] & m);
+    }
+    3 => {
+      let k: u6 = n & (width - 1);
+      let by: u6 = left == 1 ? k : width - k;
+      let r: u32 = ((zext(v, 64) << by) | (zext(v, 64) >> (width - by)))[31:0] & m;
+      return cat(1'b0, left == 1 ? r[0] : m68k_msb(r, sz), r);
+    }
+    _ => {
+      if left == 1 {
+        let up: u64 = n > width ? 64'd0 : zext(v, 64) << n;
+        // The bits that pass through the sign's place are all alike when there is no overflow.
+        let low: u32 = n >= width ? 32'd0 : m >> n;
+        let passed: u32 = n >= width ? v : v & ~(low >> 1);
+        let alike: u1 = passed == 0 || (n < width && passed == (m & ~(low >> 1)));
+        return cat(t == 0 && alike == 0, (up >> width)[0], up[31:0] & m);
+      }
+      let extended: u32 = t == 0 ? m68k_sx(v, sz) : v;
+      let r: u32 = n >= width ? (t == 0 && m68k_msb(v, sz) == 1 ? m : 32'd0) : (t == 0 ? sar(extended, n) : extended >> n) & m;
+      return cat(1'b0, n > width ? 1'b0 : (v >> (n - 1))[0], r);
     }
   }
 }

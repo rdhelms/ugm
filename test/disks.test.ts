@@ -164,7 +164,7 @@ describe('a disk changed in a drive', () => {
 describe('a blank disk', () => {
   test('each machine\'s fits its drives, and is empty as its system formats it', () => {
     const all = machines().filter((m) => m.setups?.blank);
-    assert.deepEqual(all.map((m) => m.name), ['amiga500', 'apple2', 'atari-st', 'atari8bit', 'ibmpc', 'ql']);
+    assert.deepEqual(all.map((m) => m.name), ['amiga1200', 'amiga500', 'apple2', 'atari-st', 'atari8bit', 'ibmpc', 'ql']);
     for (const m of all) assert.ok(m.drives.length > 0, m.name);
     const blank = Object.fromEntries(all.map((m) => [m.name, blankBytes(m.setups!.blank!)]));
     assert.deepEqual(blank.ibmpc, blankDisk(737280));
@@ -183,6 +183,7 @@ describe('a blank disk', () => {
     assert.equal([...sector(0).subarray(0x38, 0x38 + 35 * 4)].reduce((n, b) => n + b.toString(2).replaceAll('0', '').length, 0), 33 * 16);
     // AmigaDOS: the 32-bit words of the root block and of the map of free blocks each add up to 0, and all blocks but the
     // two of them and the two that start the disk are free.
+    assert.deepEqual(blank.amiga1200, blank.amiga500);
     const view = new DataView(blank.amiga500.buffer);
     const words = (block: number): number[] => Array.from({ length: 128 }, (_, i) => view.getUint32(block * 512 + i * 4));
     for (const b of [880, 881]) assert.equal(words(b).reduce((a, w) => (a + w) >>> 0, 0), 0);

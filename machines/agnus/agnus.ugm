@@ -6,9 +6,26 @@
 // writes, whoever makes it: Agnus gives the address for its own channels (`slot_rga`), and the board gives the
 // processor's when `owner` is NONE. `bus` is the word on the chip data bus. A write takes effect at the end of its slot.
 //
-// Sources: the Amiga Hardware Reference Manual (Commodore, 1985-1991).
+// Two chips have this description: the 8371 of the first Amigas, and with AGA = 1 Alice (8374), the Agnus of the Amiga
+// 1200 and 4000, which besides
+// - addresses 2 MiB, and gives the bit planes and the sprites 1, 2 or 4 words in a slot, as FMODE says (`words`): the
+//   words at the addresses `address` OR 0, 1, 2 and 3, so that a pointer that is not a multiple of the fetch gives some
+//   words twice; or with FMODE's BPAGEM or SPAGEM alone the word at `address` twice (`same`). A wide fetch unit of the bit
+//   planes makes its fetches in its first 8 slots
+// - has 8 bit planes, and those of super-high resolution
+// - can repeat each line of the bit planes and of a sprite (FMODE's BSCAN2 and SSCAN2)
+// - has the registers DIWHIGH, BLTCON0L, BLTSIZV and BLTSIZH, and BEAMCON0's choice between PAL and NTSC.
+// Not described of it: the beam with a programmed length (BEAMCON0's VARBEAMEN and the registers from HTOTAL on), and the
+// pointers of the ultra-high resolution planes.
+//
+// Sources: the Amiga Hardware Reference Manual (Commodore, 1985-1991); for Alice, Commodore's specification of the AA
+// chip set (1992), and where that is open what checks/amiga1200-puae.ts compares with.
 
-component agnus_8371(NTSC: u1 = 0) {
+component agnus_8371 = amiga_agnus(AGA = 0);
+component alice_8374 = amiga_agnus(AGA = 1);
+
+component amiga_agnus(AGA: u1 = 0, NTSC: u1 = 0) {
+  const A: u5 = AGA == 1 ? 20 : 18;     // the bits of a word's address
   in rga: u8;           // the register that this slot's access names
   in access: u1;        // 1: the slot accesses a register, whether it reads or writes it
   in wr: u1;            // 1: `bus` goes into the register
@@ -20,7 +37,9 @@ component agnus_8371(NTSC: u1 = 0) {
   in cpu_wants: u1;     // the processor waits for a slot
   out owner: u4;
   out slot_rga: u8;     // the register that Agnus's own access names
-  out address: u18;     // the word of the chip RAM that it reads or writes
+  out address: u(A);    // the word of the chip RAM that it reads or writes
+  out words: u3;        // how many words the slot gives
+  out same: u1;         // they are one and the same
   out ram_wr: u1;       // 1: it writes the memory
   out blit_out: u16;    // the word that the blitter writes
   out dout: u16;        // what a read of `rga` gives, if the register is Agnus's (`mine`)
@@ -31,6 +50,7 @@ component agnus_8371(NTSC: u1 = 0) {
   out field: u1;        // 1 in the field's first slot
   out long_field: u1;
   out laced: u1;
+  out ntsc_lines: u1;   // the field has the lines of NTSC, 262 or 263
   out audio_on: u4;     // the audio channels' DMA runs
   out disk_on: u1;
   out int_blit: u1;     // 1: the blitter has finished
@@ -49,8 +69,10 @@ component agnus_8371(NTSC: u1 = 0) {
                             // sprite's just after its DMA has been stopped
 
   // ----- the beam -----
-  const LINES: u9 = NTSC == 1 ? 263 : 313;       // of a long field; a short one has one less
-  const BLANK_END: u9 = NTSC == 1 ? 20 : 25;     // the line in which the sprites' DMA starts
+  reg pal: u1 = !NTSC;                           // BEAMCON0's, which the 8371 does not have
+  fn ntsc() -> u1 { return AGA == 1 ? !pal : NTSC; }
+  fn lines() -> u9 { return ntsc() == 1 ? 263 : 313; }     // of a long field; a short one has one less
+  fn blank_end() -> u9 { return ntsc() == 1 ? 20 : 25; }   // the line in which the sprites' DMA starts
   const LAST: u9 = 226;                          // the last slot of a line (NTSC: 227 in every other line)
   reg h: u9;
   reg v: u9;
@@ -69,8 +91,9 @@ component agnus_8371(NTSC: u1 = 0) {
   reg sprites_on: u3;    // the same for the sprites'
   reg ddfstrt: u8;
   reg ddfstop: u8;
-  reg diwstrt: u8;       // the first line of the display window
-  reg diwstop: u8;       // the line after its last one, without bit 8, which is the complement of bit 7
+  reg diwstrt: u11;      // the first line of the display window
+  reg diwstop: u11;      // the line after its last one
+  reg fmode: u16;        // Alice's FMODE
   reg window_before: u1; // it was so in the slot before
   reg window: u1;        // the beam is in the lines of the display window
 
@@ -80,25 +103,26 @@ component agnus_8371(NTSC: u1 = 0) {
   reg late_bus: u64;
 
   // ----- the bit planes -----
-  mem bplpt: u18[8];     // the last two are not used
+  mem bplpt: u(A)[8];   // the 8371 does not use the last two
   reg bpl1mod: u16;
   reg bpl2mod: u16;
   reg fetching: u1;
-  reg cycle: u3;         // the slot of the fetch unit
+  reg cycle: u5;         // the slot of the fetch unit
   reg may_start: u1;     // set at 18; the end of the line's fetches clears it
   reg stopping: u1;      // DDFSTOP has passed: the next unit is the last
   reg last_unit: u1;
 
   // ----- the sprites -----
-  mem sprpt: u18[8];
-  mem spr_start: u9[8];
-  mem spr_stop: u9[8];
+  mem sprpt: u(A)[8];
+  mem spr_start: u10[8];
+  mem spr_stop: u10[8];
   mem spr_on: u1[8];     // the sprite's lines are being fetched
+  mem spr_twice: u1[8];  // with FMODE's SSCAN2, only every second line is
 
   // ----- audio and disk -----
-  mem audlc: u18[4];
-  mem audpt: u18[4];
-  reg dskpt: u18;
+  mem audlc: u(A)[4];
+  mem audpt: u(A)[4];
+  reg dskpt: u(A);
 
   // ----- the copper -----
   const C_JUMP: u4 = 0;     // the slot before the first fetch after a jump
@@ -110,9 +134,9 @@ component agnus_8371(NTSC: u1 = 0) {
   const C_FIELD: u4 = 6;    // the start of a field: a jump to COP1LC whose slot is taken from the bus
   const C_ENTER: u4 = 7;    // the slot after a wait's or skip's second word, before the first comparison
   const C_LEAVE: u4 = 8;    // the slot that the copper takes from the bus after its own move to COPJMP
-  reg cop1lc: u18;
-  reg cop2lc: u18;
-  reg coppc: u18;
+  reg cop1lc: u(A);
+  reg cop2lc: u(A);
+  reg coppc: u(A);
   reg cop_state: u4 = C_STOP;
   reg cop_ir1: u16;
   reg cop_ir2: u16;
@@ -126,13 +150,13 @@ component agnus_8371(NTSC: u1 = 0) {
   reg bltcon1: u16;
   reg afwm: u16;
   reg alwm: u16;
-  mem bltpt: u18[4];        // C, B, A, D, in the order of their registers
+  mem bltpt: u(A)[4];        // C, B, A, D, in the order of their registers
   mem bltmod: u15[4];       // C, B, A, D, in words
   reg adat: u16;
   reg bdat: u16;
   reg cdat: u16;
-  reg size_w: u6;
-  reg size_h: u10;
+  reg size_w: u11;
+  reg size_h: u15;
   const B_IDLE: u2 = 0;
   const B_START: u2 = 1;    // the slots between the start and the first word
   const B_RUN: u2 = 2;
@@ -140,8 +164,8 @@ component agnus_8371(NTSC: u1 = 0) {
   reg blit: u2;
   reg blit_wait: u2;        // slots left of B_START or B_END
   reg blit_step: u3;        // the slot of the word
-  reg col: u6;              // words left of the row
-  reg row: u10;             // rows left
+  reg col: u11;             // words left of the row
+  reg row: u15;             // rows left
   reg first_col: u1;
   reg a_before: u16;        // the words before, for the shifts
   reg b_before: u16;
@@ -183,13 +207,15 @@ component agnus_8371(NTSC: u1 = 0) {
   ];
   const LENGTH: u3[16] = [2, 2, 2, 3, 3, 3, 3, 4, 2, 2, 2, 3, 3, 3, 3, 4];
 
-  // The bit plane that each slot of a fetch unit fetches (1..6, 0 none), in low and in high resolution.
-  const LOW_UNIT: u3[8] = [0, 4, 6, 2, 0, 3, 5, 1];
-  const HIGH_UNIT: u3[4] = [4, 2, 3, 1];
+  // The bit plane that each slot of a fetch unit fetches, where it has 8 slots or more, 4 (in high resolution), and 2 (in
+  // super-high).
+  const LONG_UNIT: u4[8] = [8, 4, 6, 2, 7, 3, 5, 1];
+  const SHORT_UNIT: u4[4] = [4, 2, 3, 1];
+  const PAIR_UNIT: u4[2] = [2, 1];
 
   wire even: u1;
   wire copper_slot: u1;     // the copper may use this slot: the even ones, but for the line's last E1 in place of E0
-  wire plane: u3;           // the plane that this slot fetches, or 0
+  wire plane: u4;           // the plane that this slot fetches, or 0
   wire sprite: u3;          // the sprite whose slot this is
   wire sprite_slot: u1;
   wire sprite_word: u1;     // its second slot
@@ -199,13 +225,23 @@ component agnus_8371(NTSC: u1 = 0) {
   wire step: u3;            // the blitter's channel in this slot
   wire blit_slot: u1;       // the blitter may use this slot
 
-  // The number of planes whose DMA runs (BPU, of which 7 acts as 4; at most 4 in high resolution).
-  fn planes(c: u16) -> u3 {
-    let bpu: u3 = c[14:12];
-    if c[15] == 1 {
-      return bpu > 4 ? 3'd0 : bpu;
-    }
-    return bpu == 7 ? 3'd4 : bpu;
+  // The slots in which one word, or the 2 or 4 of a wide fetch, of each plane is fetched.
+  fn unit_slots() -> u6 {
+    let one: u6 = AGA == 1 && con0[6] == 1 ? 2 : con0[15] == 1 ? 4 : 8;
+    return one << plane_wide();
+  }
+  // The fetches start and end every 8 slots, or with a longer unit's.
+  fn block_slots() -> u6 { return unit_slots() < 8 ? 6'd8 : unit_slots(); }
+
+  // The words of a fetch of the planes and of the sprites: 1 << n.
+  fn plane_wide() -> u2 { return AGA == 0 || fmode[1:0] == 0 ? 2'd0 : fmode[1:0] == 3 ? 2'd2 : 2'd1; }
+  fn sprite_wide() -> u2 { return AGA == 0 || fmode[3:2] == 0 ? 2'd0 : fmode[3:2] == 3 ? 2'd2 : 2'd1; }
+
+  // The number of planes whose DMA runs (BPU, of which 7 acts as 4 on the 8371; none where the unit is too short).
+  fn planes(c: u16) -> u4 {
+    let bpu: u4 = cat(AGA & c[4], c[14:12]);
+    let slots: u6 = unit_slots();
+    return AGA == 0 && c[15] == 0 && bpu == 7 ? 4'd4 : bpu > 8 || zext(bpu, 6) > slots ? 4'd0 : bpu;
   }
 
   comb {
@@ -217,22 +253,24 @@ component agnus_8371(NTSC: u1 = 0) {
     field = h == 0 && v == 0;
     long_field = lof;
     laced = con0[2];
+    ntsc_lines = ntsc();
     audio_on = dma[9] == 1 ? dma[3:0] : 4'd0;
     disk_on = dma[9] & dma[4];
     int_blit = blit_done;
-    int_blank = h == LAST + zext(lol & NTSC, 9) && v == LINES - 1 - zext(!lof, 9);
+    int_blank = h == LAST + zext(lol & ntsc(), 9) && v == lines() - 1 - zext(!lof, 9);
 
     let refresh: u1 = h == LAST || h == 1 || h == 3 || h == 5;
     let disk: u1 = (h == 7 || h == 9 || h == 11) && disk_wants == 1 && dma[9] == 1 && dma[4] == 1;
     channel = (h - 13)[2:1];
     let audio: u1 = h >= 13 && h <= 19 && even == 0 && dma[9] == 1 && (audio_wants >> channel)[0] == 1;
-    let unit: u3 = fetching == 0 ? 3'd0 : con0[15] == 1 ? HIGH_UNIT[cycle[1:0]] : LOW_UNIT[cycle];
-    plane = unit != 0 && unit <= planes(con0) && planes_on[3] == 1 ? unit : 3'd0;
+    let slots: u6 = unit_slots();
+    let unit: u4 = fetching == 0 || cycle >= 8 && slots > 8 ? 4'd0 : slots == 2 ? PAIR_UNIT[cycle[0]] : slots == 4 ? SHORT_UNIT[cycle[1:0]] : LONG_UNIT[cycle[2:0]];
+    plane = unit != 0 && unit <= planes(con0) && planes_on[3] == 1 ? unit : 4'd0;
     sprite = (h - 21)[4:2];
     sprite_word = (h - 21)[1];
-    let sprite_taken: u1 = h >= 21 && h < 53 && even == 0 && sprites_on[2] == 1 && fetching == 0 && fetch_starts(h[7:0] + 1) == 0
-      && v >= BLANK_END && v != LINES - 1 - zext(!lof, 9)
-      && (spr_on[sprite] == 1 || sprite_control() == 1);
+    let sprite_taken: u1 = h >= 21 && h < 53 && even == 0 && sprites_on[2] == 1 && fetching == 0 && (AGA == 1 || fetch_starts(h[7:0] + 1) == 0)
+      && v >= blank_end() && v != lines() - 1 - zext(!lof, 9)
+      && (sprite_control() == 1 || (spr_on[sprite] == 1 && !(AGA == 1 && fmode[15] == 1 && spr_twice[sprite] == 1 && v[0] != spr_start[sprite][0])));
     sprite_slot = sprite_taken == 1 && dma[9] == 1 && dma[5] == 1;
     free = refresh == 0 && disk == 0 && audio == 0 && plane == 0 && sprite_taken == 0;
 
@@ -249,21 +287,24 @@ component agnus_8371(NTSC: u1 = 0) {
     owner = refresh == 1 ? REFRESH : disk == 1 ? DISK : audio == 1 ? AUDIO : plane != 0 ? PLANE : sprite_slot == 1 ? SPRITE : sprite_taken == 1 ? BLOCKED
       : copper == 1 ? (h == 0xE0 ? BLOCKED : COPPER) : blitter == 1 ? BLITTER : NONE;
     blit_out = d_hold;
+    let wide: u2 = owner == PLANE ? plane_wide() : owner == SPRITE ? sprite_wide() : 2'd0;
+    words = 3'd1 << wide;
+    same = wide == 0 || (owner == PLANE ? fmode[0] == 0 : fmode[2] == 0);
     address = slot_address(owner);
     slot_rga = slot_register(owner);
     ram_wr = (owner == DISK && disk_writes == 0) || (owner == BLITTER && step == P_D);
 
     mine = rga == 0x01 || rga == 0x02 || rga == 0x03;
     dout = rga == 0x01 ? cat(1'b0, blit_busy & !blit_ends(), blit_zero, 2'b00, dmacon)
-      : rga == 0x02 ? cat(lof, NTSC == 1 ? 7'h10 : 7'h00, lol & NTSC, 6'd0, read_v()[8])
+      : rga == 0x02 ? cat(lof, NTSC == 1 ? (AGA == 1 ? 7'h33 : 7'h10) : (AGA == 1 ? 7'h23 : 7'h00), lol & ntsc(), 6'd0, read_v()[8])
       : cat(read_v()[7:0], read_h());
   }
 
-  fn slot_address(by: u4) -> u18 {
+  fn slot_address(by: u4) -> u(A) {
     match by {
       DISK => { return dskpt; }
       AUDIO => { return audpt[channel]; }
-      PLANE => { return bplpt[plane - 1]; }
+      PLANE => { return bplpt[(plane - 1)[2:0]]; }
       SPRITE => { return sprpt[sprite]; }
       COPPER => { return coppc; }
       BLITTER => { return bltpt[step[1:0]]; }
@@ -273,7 +314,7 @@ component agnus_8371(NTSC: u1 = 0) {
 
   fn slot_register(by: u4) -> u8 {
     match by {
-      REFRESH => { return h != 1 ? 8'hFF : v < BLANK_END ? 8'h1D : 8'h1E; }
+      REFRESH => { return h != 1 ? 8'hFF : v < blank_end() ? 8'h1D : 8'h1E; }
       DISK => { return disk_writes == 1 ? 8'h13 : 8'h04; }
       AUDIO => { return 0x55 + zext(channel, 8) * 8; }
       PLANE => { return 0x87 + zext(plane, 8); }
@@ -286,7 +327,7 @@ component agnus_8371(NTSC: u1 = 0) {
 
   // Whether the sprite's slots of this line fetch its control words.
   fn sprite_control() -> u1 {
-    return v == spr_stop[sprite] || v == BLANK_END;
+    return zext(v, 10) == spr_stop[sprite] || v == blank_end();
   }
 
   // The position that a read of VHPOSR in this slot gives.
@@ -296,12 +337,12 @@ component agnus_8371(NTSC: u1 = 0) {
 
   // The line that a read of VPOSR or VHPOSR gives: the next one from the position 2 on.
   fn read_v() -> u9 {
-    return h + 5 <= LAST + 2 ? v : v + 1 == LINES - zext(!lof, 9) ? 9'd0 : v + 1;
+    return h + 5 <= LAST + 2 ? v : v + 1 == lines() - zext(!lof, 9) ? 9'd0 : v + 1;
   }
 
   // Whether the copper may write the register that an instruction's first word names.
   fn may_write(ir: u16) -> u1 {
-    return ir[8:7] != 0 || (cop_danger == 1 && ir[8:6] != 0);
+    return ir[8:7] != 0 || (cop_danger == 1 && (AGA == 1 || ir[8:6] != 0));
   }
 
   // Whether the beam is at or after the position in the copper's instruction, as its masks have it.
@@ -379,7 +420,7 @@ component agnus_8371(NTSC: u1 = 0) {
     d_hold = w;
   }
 
-  proc blit_begin(w: u6, n: u10) {
+  proc blit_begin(w: u11, n: u15) {
     size_w = w;
     size_h = n;
     col = w;
@@ -420,7 +461,7 @@ component agnus_8371(NTSC: u1 = 0) {
     if col == 1 {
       for k: u2 in 0..3 {
         if (bltcon0 >> (zext(k, 5) + 9))[0] == 1 {
-          bltpt[k] = down == 1 ? bltpt[k] - sext(bltmod[k], 18) : bltpt[k] + sext(bltmod[k], 18);
+          bltpt[k] = down == 1 ? bltpt[k] - sext(bltmod[k], A) : bltpt[k] + sext(bltmod[k], A);
         }
       }
       col = size_w;
@@ -451,8 +492,8 @@ component agnus_8371(NTSC: u1 = 0) {
     }
     line_dot = dy == 0;
     // Without channel C the shift moves, but the address stays.
-    var at: u18 = bltpt[0];
-    if dy != 0 { at = dy == 1 ? at + sext(bltmod[0], 18) : at - sext(bltmod[0], 18); }
+    var at: u(A) = bltpt[0];
+    if dy != 0 { at = dy == 1 ? at + sext(bltmod[0], A) : at - sext(bltmod[0], A); }
     if dx == 1 {
       if bltcon0[15:12] == 15 { at = at + 1; }
       bltcon0[15:12] = bltcon0[15:12] + 1;
@@ -463,7 +504,7 @@ component agnus_8371(NTSC: u1 = 0) {
     if bltcon0[9] == 1 { bltpt[0] = at; }
     bltpt[3] = bltpt[0];
     if bltcon0[11] == 1 {
-      bltpt[2] = bltpt[2] + sext(bltcon1[6] == 1 ? bltmod[1] : bltmod[2], 18);
+      bltpt[2] = bltpt[2] + sext(bltcon1[6] == 1 ? bltmod[1] : bltmod[2], A);
     }
     bltcon1[6] = bltpt[2][14];
     bltcon1[15:12] = bltcon1[15:12] - 1;
@@ -499,7 +540,7 @@ component agnus_8371(NTSC: u1 = 0) {
       if step == P_B {
         bdat = bus;
         // The same word twice: the address moves on once for each dot.
-        if blit_step == 4 { bltpt[1] = bltpt[1] + sext(bltmod[1], 18); }
+        if blit_step == 4 { bltpt[1] = bltpt[1] + sext(bltmod[1], A); }
       }
       if step == P_C { cdat = bus; }
       if blit_step == (bltcon0[10] == 1 ? 3'd4 : 3'd2) {
@@ -534,7 +575,7 @@ component agnus_8371(NTSC: u1 = 0) {
 
   proc blit_wrote() {
     let down: u1 = bltcon1[1];
-    let by: u18 = 1 + (d_last == 1 ? sext(bltmod[3], 18) : 18'd0);
+    let by: u(A) = d_last == 1 ? sext(bltmod[3], A) + 1 : 1;
     bltpt[3] = down == 1 ? bltpt[3] - by : bltpt[3] + by;
     d_full = 0;
   }
@@ -603,10 +644,15 @@ component agnus_8371(NTSC: u1 = 0) {
 
   proc plane_tick() {
     if plane != 0 {
-      let p: u3 = plane - 1;
-      var next: u18 = bplpt[p] + 1;
-      if last_unit == 1 && (con0[15] == 0 || cycle >= 4) {
-        next = next + sext((p[0] == 0 ? bpl1mod : bpl2mod)[15:1], 18);
+      let p: u3 = (plane - 1)[2:0];
+      var next: u(A) = bplpt[p] + (1 << plane_wide());
+      if last_unit == 1 && zext(cycle, 6) + unit_slots() >= block_slots() {
+        // With BSCAN2 the first modulus is for the lines of the window's first one's parity, the second for the others.
+        let second: u1 = AGA == 1 && fmode[14] == 1 ? v[0] ^ diwstrt[0] : p[0];
+        let by: u(A) = sext((second == 0 ? bpl1mod : bpl2mod)[15:1], A);
+        // In a wide fetch the bits below its size do not carry into the others.
+        let low: u(A) = (1 << plane_wide()) - 1;
+        next = (((next & ~low) + (by & ~low)) & ~low) | ((next + by) & low);
       }
       bplpt[p] = next;
     }
@@ -617,31 +663,31 @@ component agnus_8371(NTSC: u1 = 0) {
     let r: u8 = late_rga[7:0];
     let d: u16 = late_bus[15:0];
     let k: u3 = r[3:1];
-    if r[7:4] == 0b0111 && plane != k + 1 {
-      if r[0] == 0 { bplpt[k][17:15] = d[2:0]; } else { bplpt[k][14:0] = d[15:1]; }
+    if r[7:4] == 0b0111 && plane != zext(k, 4) + 1 {
+      if r[0] == 0 { bplpt[k][A - 1:15] = d[A - 16:0]; } else { bplpt[k][14:0] = d[15:1]; }
     }
     if r[7:4] == 0b1001 && (owner != SPRITE || sprite != k) {
-      if r[0] == 0 { sprpt[k][17:15] = d[2:0]; } else { sprpt[k][14:0] = d[15:1]; }
+      if r[0] == 0 { sprpt[k][A - 1:15] = d[A - 16:0]; } else { sprpt[k][14:0] = d[15:1]; }
     }
   }
 
   proc sprite_tick() {
     if owner == SPRITE {
-      sprpt[sprite] = sprpt[sprite] + 1;
+      sprpt[sprite] = sprpt[sprite] + (1 << sprite_wide());
     }
   }
 
   // Compares line v with a sprite's first line and the line after its last one, as Agnus does all the time: it only
   // changes something when the line or the sprite's position does.
   proc sprite_line(k: u3) {
-    if v == spr_start[k] { spr_on[k] = 1; }
-    if v == spr_stop[k] || v == BLANK_END { spr_on[k] = 0; }
+    if zext(v, 10) == spr_start[k] { spr_on[k] = 1; }
+    if zext(v, 10) == spr_stop[k] || v == blank_end() { spr_on[k] = 0; }
   }
 
   // The display window's lines. It is closed in the last line of a field.
   proc window_line(now: u9) {
-    if now == zext(diwstrt, 9) { window = 1; }
-    if now == cat(!diwstop[7], diwstop) || now == LINES - 1 - zext(!lof, 9) { window = 0; }
+    if zext(now, 11) == diwstrt { window = 1; }
+    if zext(now, 11) == diwstop || now == lines() - 1 - zext(!lof, 9) { window = 0; }
   }
 
   // Whether the bit planes' fetches start at slot q.
@@ -658,7 +704,7 @@ component agnus_8371(NTSC: u1 = 0) {
       fetching = 0;
       last_unit = 0;
     } else if fetching == 1 {
-      cycle = cycle + 1;
+      cycle = zext(cycle, 6) + 1 == block_slots() ? 5'd0 : cycle + 1;
       if q == (ddfstop & 0xFC) || q == 0xD8 { stopping = 1; }
       if cycle == 0 {
         if last_unit == 1 {
@@ -682,8 +728,9 @@ component agnus_8371(NTSC: u1 = 0) {
     if late_rga[7:0] == 0x85 { bpl2mod = late_bus[15:0]; }
     if late_rga[31:24] == 0x49 { ddfstrt = late_bus[55:48]; }
     if late_rga[31:24] == 0x4A { ddfstop = late_bus[55:48]; }
-    if late_rga[31:24] == 0x47 { diwstrt = late_bus[63:56]; }
-    if late_rga[31:24] == 0x48 { diwstop = late_bus[63:56]; }
+    if late_rga[31:24] == 0x47 { diwstrt = zext(late_bus[63:56], 11); }
+    if late_rga[31:24] == 0x48 { diwstop = zext(cat(!late_bus[63], late_bus[63:56]), 11); }
+    if AGA == 1 && late_rga[31:24] == 0xF2 { diwstrt[10:8] = late_bus[50:48]; diwstop[10:8] = late_bus[58:56]; }
     sprite_write(late_rga[15:8], late_bus[31:16]);
   }
 
@@ -692,9 +739,10 @@ component agnus_8371(NTSC: u1 = 0) {
     if r[7:5] == 0b101 && r[1] == 0 {
       if r[0] == 0 {
         spr_start[r[4:2]][7:0] = d[15:8];
+        if AGA == 1 { spr_twice[r[4:2]] = d[7]; }
       } else {
-        spr_stop[r[4:2]] = cat(d[1], d[15:8]);
-        spr_start[r[4:2]][8] = d[2];
+        spr_stop[r[4:2]] = cat(AGA & d[5], d[1], d[15:8]);
+        spr_start[r[4:2]][9:8] = cat(AGA & d[6], d[2]);
       }
       sprite_line(r[4:2]);
     }
@@ -702,7 +750,7 @@ component agnus_8371(NTSC: u1 = 0) {
 
   proc write() {
     match rga {
-      0x10 => { dskpt[17:15] = bus[2:0]; }
+      0x10 => { dskpt[A - 1:15] = bus[A - 16:0]; }
       0x11 => { dskpt[14:0] = bus[15:1]; }
       0x15 => { lof = bus[15]; lol = bus[7]; v[8] = bus[0]; }
       0x16 => { v[7:0] = bus[15:8]; h = zext(bus[7:0], 9); }
@@ -711,21 +759,26 @@ component agnus_8371(NTSC: u1 = 0) {
       0x21 => { bltcon1 = bus; }
       0x22 => { afwm = bus; }
       0x23 => { alwm = bus; }
-      0x24 | 0x26 | 0x28 | 0x2A => { bltpt[rga[2:1] - 2][17:15] = bus[2:0]; }
+      0x24 | 0x26 | 0x28 | 0x2A => { bltpt[rga[2:1] - 2][A - 1:15] = bus[A - 16:0]; }
       0x25 | 0x27 | 0x29 | 0x2B => { bltpt[rga[2:1] - 2][14:0] = bus[15:1]; }
-      0x2C => { blit_begin(bus[5:0], bus[15:6]); }
+      0x2C => { blit_begin(zext(cat(bus[5:0] == 0, bus[5:0]), 11), zext(cat(bus[15:6] == 0, bus[15:6]), 15)); }
+      0x2D => { if AGA == 1 { bltcon0[7:0] = bus[7:0]; } }
+      0x2E => { if AGA == 1 { size_h = bus[14:0]; } }
+      0x2F => { if AGA == 1 { blit_begin(bus[10:0], size_h); } }
       0x30 | 0x31 | 0x32 | 0x33 => { bltmod[rga[1:0]] = bus[15:1]; }
       0x38 => { cdat = bus; }
       0x39 => { set_b(bus); }
       0x3A => { adat = bus; }
-      0x40 => { cop1lc[17:15] = bus[2:0]; }
+      0x40 => { cop1lc[A - 1:15] = bus[A - 16:0]; }
       0x41 => { cop1lc[14:0] = bus[15:1]; }
-      0x42 => { cop2lc[17:15] = bus[2:0]; }
+      0x42 => { cop2lc[A - 1:15] = bus[A - 16:0]; }
       0x43 => { cop2lc[14:0] = bus[15:1]; }
       0x4B => { dmacon = bus[15] == 1 ? dmacon | bus[10:0] : dmacon & ~bus[10:0]; }
-      0x50 | 0x58 | 0x60 | 0x68 => { audlc[(rga[5:3] - 2)[1:0]][17:15] = bus[2:0]; }
+      0x50 | 0x58 | 0x60 | 0x68 => { audlc[(rga[5:3] - 2)[1:0]][A - 1:15] = bus[A - 16:0]; }
       0x51 | 0x59 | 0x61 | 0x69 => { audlc[(rga[5:3] - 2)[1:0]][14:0] = bus[15:1]; }
       0x80 => { con0_last = bus; }
+      0xEE => { if AGA == 1 { pal = bus[5]; } }
+      0xFE => { if AGA == 1 { fmode = bus; } }
       _ => { }
     }
   }
@@ -757,11 +810,11 @@ component agnus_8371(NTSC: u1 = 0) {
     con0 = con0_next;
     con0_next = con0_after;
     con0_after = con0_last;
-    let at_end: u1 = h == LAST + zext(lol & NTSC, 9);
+    let at_end: u1 = h == LAST + zext(lol & ntsc(), 9);
     if at_end == 1 {
       h = 0;
-      lol = !lol & NTSC;
-      if v + 1 == LINES - zext(!lof, 9) {
+      lol = !lol & ntsc();
+      if v + 1 == lines() - zext(!lof, 9) {
         v = 0;
         if con0[2] == 1 { lof = !lof; }
         copper_jump(0);

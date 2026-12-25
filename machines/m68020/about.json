@@ -1,0 +1,40 @@
+{
+  "machine": "m68020",
+  "name": "Motorola 68020 processor",
+  "summary": "The 32-bit successor of the 68000, of 1984: a bus of 32 bits, a cache of 256 bytes for instructions, and new instructions and addressing modes. The 68EC020 of the Amiga 1200 is the same with 24 address pins.",
+  "partOf": [
+    "Apple Macintosh II",
+    "Amiga 1200",
+    "Amiga CD32",
+    "Arcade boards of the 1990s"
+  ],
+  "parts": {
+    "m68020": {
+      "name": "68020 processor",
+      "about": "Runs 68020 machine code: 16 registers of 32 bits, on a bus whose devices answer with 8, 16 or 32 bits at a time.",
+      "members": {
+        "d": "Data registers",
+        "a": "Address registers",
+        "cache": "Instruction cache"
+      }
+    },
+    "m68020_bench": {
+      "name": "68020 test bench",
+      "about": "A 68EC020 with 2 MiB of memory and a start-up ROM, for running its tests.",
+      "members": {
+        "cpu": "Processor",
+        "ram": "Memory",
+        "rom": "Start-up ROM"
+      }
+    },
+    "m68ec020": {
+      "name": "68EC020 processor",
+      "about": "The 68020 with 24 address pins, which reach 16 MiB.",
+      "members": {
+        "d": "Data registers",
+        "a": "Address registers",
+        "cache": "Instruction cache"
+      }
+    }
+  }
+}

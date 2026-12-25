@@ -89,6 +89,7 @@ const BLITS = 220; // in a list
 const SOURCE = 0x8000; // the pattern that the blits read
 const RESULTS = 0x10000; // 2 KiB for each blit's output
 const FLAGS = 0x4000; // DMACONR after each blit, a word each
+export const ECS_BASE = 0x100000; // what is added to these addresses for the chips after the Amiga 500's
 const LISTS: [BlitKind, number, string][] = [
   ['copy', 1, '148c1559f3b25baf'],
   ['copy', 2, '5f51de0acf2d9f34'],
@@ -103,8 +104,11 @@ const LISTS: [BlitKind, number, string][] = [
 
 // A ROM that fills the chip RAM at SOURCE with a pattern and runs a list of blits, each after the one before has ended.
 // Two kinds of blit on which vAmiga is known to depart from the chip or from itself are left out: those that use none of
-// the four channels, and fills that use all four.
-export function blitRom(kind: BlitKind, seed: number): Uint8Array {
+// the four channels, and fills that use all four. With `ecs` the blits use what the chips after the Amiga 500's have
+// besides: the registers that hold the size in two words and the minterm alone, and the second MiB of the chip RAM, which
+// the program first clears. Left out there are the lines that use channel C without A or together with B: PUAE, which
+// checks/amiga1200-puae.ts compares with, and vAmiga draw them differently.
+export function blitRom(kind: BlitKind, seed: number, ecs = false): Uint8Array {
   let s = (seed * 2654435761 + 12345) >>> 0;
   const random = (n: number): number => {
     s ^= s << 13; s >>>= 0;
@@ -114,7 +118,8 @@ export function blitRom(kind: BlitKind, seed: number): Uint8Array {
   };
   const line = kind === 'line';
   const modulo = (): number => 2 * (random(20) - 10);
-  const source = (): number => SOURCE + 0x1000 + 2 * random(0x400);
+  const high = ecs ? ECS_BASE : 0;
+  const source = (): number => high + SOURCE + 0x1000 + 2 * random(0x400);
   const words: number[] = [];
   const long = (v: number): void => void words.push((v >>> 16) & 0xffff, v & 0xffff);
   for (let k = 0; k < BLITS; k++) {
@@ -122,11 +127,12 @@ export function blitRom(kind: BlitKind, seed: number): Uint8Array {
     const height = line ? 2 + random(40) : 1 + random(8);
     let channels = line && random(4) ? 0b1011 : 1 + random(15);
     if (kind === 'fill' && channels === 15) channels = 0b1011;
+    if (ecs && line && (channels & 2) && (channels & 12) !== 8) channels = 0b1011;
     const minterm = random(4) ? random(256) : line ? 0xca : 0xf0;
     const mode = line ? (random(2) << 6) | (random(8) << 2) | (random(2) << 1) | 1
       : ((kind === 'fill' ? 1 + random(3) : 0) << 3) | (random(2) << 2) | (random(2) << 1);
-    const out = RESULTS + k * 0x800 + 0x400;
-    words.push((random(16) << 12) | (channels << 8) | minterm, (random(16) << 12) | mode);
+    const out = high + RESULTS + k * 0x800 + 0x400;
+    words.push((random(16) << 12) | (channels << 8) | (ecs ? random(256) : minterm), (random(16) << 12) | mode);
     words.push(random(2) ? 0xffff : random(65536), random(2) ? 0xffff : random(65536)); // the first and last word's masks
     long(line && random(4) ? out : source()); // C
     long(source()); // B
@@ -134,18 +140,20 @@ export function blitRom(kind: BlitKind, seed: number): Uint8Array {
     long(out); // D
     words.push(...(line ? [20, 2 * random(60), -2 * random(60), 20] : [modulo(), modulo(), modulo(), modulo()]).map((v) => v & 0xffff)); // C, B, A, D
     words.push(random(65536), random(65536), line && random(4) ? 0x8000 : random(65536)); // C, B, A
-    words.push((height << 6) | width);
+    if (ecs) words.push((random(256) << 8) | minterm, height, width);
+    else words.push((height << 6) | width);
   }
   const at = (register: number) => abs(0xdff000 + register);
   const LIST = 0xfc8000;
   const a = new Asm68k(0xfc0000);
   a.dcl(0xc08000, 'start').label('start');
   a.move('w', imm(0x7fff), at(0x9a)).move('w', imm(0x7fff), at(0x96)).move('b', imm(3), abs(0xbfe201)).move('b', imm(0), abs(0xbfe001)).move('w', imm(0x8240), at(0x96));
-  a.lea(abs(SOURCE), 0).move('l', imm(0x12345678), d(1)).move('w', imm(0xfff), d(0));
+  if (ecs) a.lea(abs(high), 0).move('l', imm((RESULTS + BLITS * 0x800) / 4), d(0)).label('clear').clr('l', post(0)).subq('l', 1, d(0)).b('ne', 'clear');
+  a.lea(abs(high + SOURCE), 0).move('l', imm(0x12345678), d(1)).move('w', imm(0xfff), d(0));
   a.label('fill').move('l', d(1), d(2)).lsl('l', 5, 2).add('l', d(1), 2).addi('l', 0x3c6ef35f, d(2)).move('l', d(2), d(1)).swap(2).move('w', d(2), post(0)).db('f', 0, 'fill');
-  a.lea(abs(LIST), 1).lea(abs(FLAGS), 2).move('w', imm(BLITS - 1), d(7));
+  a.lea(abs(LIST), 1).lea(abs(high + FLAGS), 2).move('w', imm(BLITS - 1), d(7));
   a.label('next').lea(at(0), 0);
-  for (const r of [0x40, 0x42, 0x44, 0x46, 0x48, 0x4a, 0x4c, 0x4e, 0x50, 0x52, 0x54, 0x56, 0x60, 0x62, 0x64, 0x66, 0x70, 0x72, 0x74, 0x58]) a.move('w', post(1), disp(r, 0));
+  for (const r of [0x40, 0x42, 0x44, 0x46, 0x48, 0x4a, 0x4c, 0x4e, 0x50, 0x52, 0x54, 0x56, 0x60, 0x62, 0x64, 0x66, 0x70, 0x72, 0x74, ...(ecs ? [0x5a, 0x5c, 0x5e] : [0x58])]) a.move('w', post(1), disp(r, 0));
   a.label('busy').move('w', disp(2, 0), d(0)).andi('w', 0x4000, d(0)).b('ne', 'busy').nop().nop().nop().nop().move('w', disp(2, 0), post(2)).db('f', 7, 'next');
   a.label('end').b('ra', 'end');
   const rom = new Uint8Array(0x40000);

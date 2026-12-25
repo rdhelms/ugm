@@ -661,6 +661,30 @@ describe('the consoles in the browser', () => {
   }
 });
 
+// A machine that takes more than half of the worker's time, as every machine does at the speed "fastest", goes on in a
+// module made for what it does (web/fitter.ts).
+describe('a machine that runs as fast as it can', () => {
+  beforeEach(start);
+
+  test('the page fits its module to what the machine does while it runs, and the machine runs on as Node runs it', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    await page.selectOption('#speed', 'max');
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.fitted) > 0, undefined, { timeout: 60_000 });
+    const at = await tickOf(page);
+    await page.waitForFunction((at) => Number(document.getElementById('status')!.dataset.tick) > at, at);
+    await pause(page);
+    const tick = await tickOf(page);
+    assert.ok(tick > at);
+    const { hash } = await stateAt(page, tick);
+    const s = new Session(machineDesign('square', 'square'), wasm);
+    s.load('cartridge', readFileSync(join(root, 'machines/square/cartridge.bin')));
+    s.run(tick);
+    assert.equal(hash, s.hash());
+    await context.close();
+  });
+});
+
 // The Atari 2600 through its setup "A cartridge" (machines/atari2600/setups.json): the person gives a cartridge's ROM
 // file and chooses the television standard; the page chooses the bank-switching root from the file's size and content,
 // opens it with the standard as its parameter TV and the file, and runs it as Node runs it. The cartridge is two

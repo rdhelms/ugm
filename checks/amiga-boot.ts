@@ -1,35 +1,39 @@
-// UGM's own start-up ROM for the Amiga 500 (machines/amiga500), in place of Commodore's Kickstart: it starts the
-// machine, reads the boot block of the disk in drive DF0 through the disk controller, and runs it as Kickstart does,
-// in user mode with the exec library's base in A6 and a disk request in A1. It offers only what a boot block needs to
-// load a program that then takes the machine over: DoIO's reads and motor command for the disk, OpenLibrary, which
-// always gives one graphics library, its OpenFont, which always gives UGM's own font, Supervisor, and AllocMem, AllocAbs
-// and FreeMem for the chip RAM and the slow RAM. Every other function of the two libraries returns at once. Interfaces: the Amiga ROM
-// Kernel Reference Manual (exec.library, trackdisk.device, graphics.library), and the Amiga Hardware Reference Manual
-// for the disk controller and the format of a track (appendix C). No part of it derives from Commodore's ROM.
+// UGM's own start-up ROMs for the Amiga 500 (machines/amiga500) and the Amiga 1200 (machines/amiga1200), in place of
+// Commodore's Kickstart. Such a ROM starts the machine, reads the boot block of the disk in drive DF0 through the disk
+// controller, and runs it as Kickstart does, in user mode with the exec library's base in A6 and a disk request in A1. It
+// offers only what a boot block needs to load a program that then takes the machine over: DoIO's reads and motor command
+// for the disk, OpenLibrary, which always gives one graphics library, its OpenFont, which always gives UGM's own font,
+// Supervisor, and AllocMem, AllocAbs and FreeMem for the RAM. Every other function of the two libraries returns at once.
+// Interfaces: the Amiga ROM Kernel Reference Manual (exec.library, trackdisk.device, graphics.library), and the Amiga
+// Hardware Reference Manual for the disk controller and the format of a track (appendix C). No part of it derives from
+// Commodore's ROM.
 
 import { Asm68k, abs, an, d, disp, imm, ind, post, pre, type Ea } from './asm68k.ts';
 
 const ORIGIN = 0xfc0000;
 const SIZE = 0x40000;
-// Where it keeps its own state: the slow RAM, which leaves the chip RAM but for the track's buffer to the program.
-const EXEC = 0xc01000; // the exec library's base; the vectors of its functions lie below it
-const GFX = 0xc02000;
-const REQUEST = 0xc03000;
-const FREE = 0xc030f8; // the address of the first free piece of memory, then a 0 in the place of a piece's size
-const TRACK_NOW = 0xc03104; // the track that `sectors` holds (cylinder * 2 + side), or -1
-const CYLINDER = 0xc03106; // the cylinder where the drive's heads are
-const FOUND = 0xc03108; // the sectors found, a bit each
-const SECTORS = 0xc04000; // the 11 sectors of a track
-const USER_STACK = 0xc0a000;
-const SUPER_STACK = 0xc0c000;
 const RAW = 0x1000; // the track as the disk controller gives it
 const RAW_WORDS = 0x1b00; // a turn of the disk and more than one sector
 const BOOT = 0x6000;
-// The memory that programs are given: the chip RAM after the boot block, and the slow RAM after the ROM's own state.
-const CHIP_FREE = 0x6400;
-const CHIP_END = 0x80000;
-const SLOW_FREE = 0xc10000;
-const SLOW_END = 0xc80000;
+const CHIP_FREE = 0x6400; // the start of the memory that programs are given
+
+// What differs between the machines.
+type Machine = {
+  state: number; // 64 KiB for the ROM's own state
+  chipEnd: number; // where the chip RAM that programs are given ends
+  other: [from: number, to: number] | null; // the other RAM that they are given
+  settle: number; // turns of a loop that last at least 3 ms, for a step of the drive's heads
+  facts: ['b' | 'w', number, number][]; // what programs read to know the machine: offsets in the exec library's base
+  graphics: ['b' | 'w', number, number][]; // and in the graphics library's
+};
+// The Amiga 500's state is in its slow RAM, which leaves the chip RAM but for the track's buffer to the program.
+const AMIGA_500: Machine = { state: 0xc00000, chipEnd: 0x80000, other: [0xc10000, 0xc80000], settle: 3000, facts: [], graphics: [] };
+// The Amiga 1200 has chip RAM alone. AttnFlags says 68010 and 68020, VBlankFrequency 50; DisplayFlags says PAL, and
+// ChipRevBits0 the AA chips.
+const AMIGA_1200: Machine = {
+  state: 0x1f0000, chipEnd: 0x1f0000, other: null, settle: 10000,
+  facts: [['w', 0x128, 3], ['b', 0x212, 50]], graphics: [['w', 0xce, 4], ['b', 0xec, 0x0f]],
+};
 
 // UGM's own font: for each character from space to underscore, 3 columns of 5 rows, a bit each from the top left. The
 // lower case has the forms of the upper case. In the ROM it is a picture of 192 characters side by side.
@@ -52,7 +56,20 @@ const CIAB_DDRB = abs(0xbfd300);
 export const DISK_IN_ROM = 0x30000;
 const ROM_DISK = 0xfd0000;
 
-export function amigaBootRom(disk?: Uint8Array): Uint8Array {
+export const amigaBootRom = (disk?: Uint8Array): Uint8Array => bootRom(AMIGA_500, disk);
+export const amiga1200BootRom = (disk?: Uint8Array): Uint8Array => bootRom(AMIGA_1200, disk);
+
+function bootRom(machine: Machine, disk?: Uint8Array): Uint8Array {
+  const EXEC = machine.state + 0x1000; // the exec library's base; the vectors of its functions lie below it
+  const GFX = machine.state + 0x2000;
+  const REQUEST = machine.state + 0x3000;
+  const FREE = machine.state + 0x30f8; // the address of the first free piece of memory, then a 0 in the place of a piece's size
+  const TRACK_NOW = machine.state + 0x3104; // the track that SECTORS holds (cylinder * 2 + side), or -1
+  const CYLINDER = machine.state + 0x3106; // the cylinder where the drive's heads are
+  const FOUND = machine.state + 0x3108; // the sectors found, a bit each
+  const SECTORS = machine.state + 0x4000; // the 11 sectors of a track
+  const USER_STACK = machine.state + 0xa000;
+  const SUPER_STACK = machine.state + 0xc000;
   const a = new Asm68k(ORIGIN);
   // The reset exception reads the stack pointer and the program counter here, where the overlay shows the ROM at 0.
   a.dcl(SUPER_STACK, 'start');
@@ -75,11 +92,16 @@ export function amigaBootRom(disk?: Uint8Array): Uint8Array {
   }
   for (const [offset, name] of [[30, 'supervisor'], [198, 'alloc'], [204, 'reserve'], [210, 'free'], [408, 'open'], [456, 'doio'], [552, 'open']] as [number, string][]) a.move('l', imm(name), abs(EXEC - offset + 2));
   a.move('l', imm('font'), abs(GFX - 72 + 2));
+  for (const [size, offset, value] of machine.facts) a.move(size, imm(value), abs(EXEC + offset));
+  for (const [size, offset, value] of machine.graphics) a.move(size, imm(value), abs(GFX + offset));
   a.move('l', imm(EXEC), abs(4)).move('w', imm(0xffff), abs(TRACK_NOW)).clr('w', abs(CYLINDER));
   // The free memory: each piece starts with the address of the next one, which lies higher (0: none), and its own size.
   a.move('l', imm(CHIP_FREE), abs(FREE)).clr('l', abs(FREE + 4));
-  a.move('l', imm(SLOW_FREE), abs(CHIP_FREE)).move('l', imm(CHIP_END - CHIP_FREE), abs(CHIP_FREE + 4));
-  a.clr('l', abs(SLOW_FREE)).move('l', imm(SLOW_END - SLOW_FREE), abs(SLOW_FREE + 4));
+  const [other, otherEnd] = machine.other ?? [0, 0];
+  if (machine.other) a.move('l', imm(other), abs(CHIP_FREE));
+  else a.clr('l', abs(CHIP_FREE));
+  a.move('l', imm(machine.chipEnd - CHIP_FREE), abs(CHIP_FREE + 4));
+  if (machine.other) a.clr('l', abs(other)).move('l', imm(otherEnd - other), abs(other + 4));
   a.move('l', imm('copper_end'), abs(GFX + 0x26)).move('l', imm('copper_end'), abs(GFX + 0x32));
 
   // The drive: selected with its motor on, then its heads moved out to cylinder 0.
@@ -113,11 +135,11 @@ export function amigaBootRom(disk?: Uint8Array): Uint8Array {
   // lowest address that will do.
   a.label('alloc').dcw(0x48e7, 0x3000); // MOVEM.L D2-D3,-(SP)
   a.move('l', d(1), d(2)).addq('l', 7, d(0)).andi('l', 0xfffffff8, d(0)).b('eq', 'refused');
-  a.moveq(0, 1).btst(1, d(2)).b('ne', 'pieces').move('l', imm(CHIP_END), d(1));
+  a.moveq(0, 1).btst(1, d(2)).b('ne', 'pieces').move('l', imm(machine.chipEnd), d(1));
   a.label('pieces').lea(abs(FREE), 1);
   a.label('piece').move('l', ind(1), d(3)).b('eq', 'no_piece').move('l', d(3), an(1));
   a.cmp('l', d(1), 3).b('cs', 'piece').cmp('l', disp(4, 1), 0).b('hi', 'piece');
-  a.btst(1, d(2)).b('eq', 'fits').cmpi('l', CHIP_END, d(3)).b('cc', 'refused');
+  a.btst(1, d(2)).b('eq', 'fits').cmpi('l', machine.chipEnd, d(3)).b('cc', 'refused');
   a.label('fits').move('l', d(0), d(3)).b('sr', 'reserve').btst(16, d(2)).b('eq', 'given');
   a.move('l', d(0), an(1)).label('zero').clr('l', post(1)).subq('l', 4, d(3)).b('ne', 'zero').b('ra', 'given');
   a.label('no_piece').btst(2, d(2)).b('ne', 'refused').tst('l', d(1)).b('eq', 'refused').moveq(0, 1).b('ra', 'pieces');
@@ -150,7 +172,7 @@ export function amigaBootRom(disk?: Uint8Array): Uint8Array {
 
   // A step of the heads, D1 being the byte that selects the drive, its motor and the direction; 4 ms and more.
   a.label('step').move('b', d(1), CIAB_PRB).move('l', d(1), d(0)).andi('b', 0xfe, d(0)).move('b', d(0), CIAB_PRB).move('b', d(1), CIAB_PRB)
-    .move('w', imm(3000), d(0)).label('settle').db('f', 0, 'settle').rts();
+    .move('w', imm(machine.settle), d(0)).label('settle').db('f', 0, 'settle').rts();
 
   // DoIO: A1's command (2 reads whole sectors: length at 24, memory at 28, offset on the disk at 2C); other commands do nothing.
   a.label('doio').dcw(0x48e7, 0x7ffe); // MOVEM.L D1-D7/A0-A6,-(SP)
