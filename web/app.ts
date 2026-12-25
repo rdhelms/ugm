@@ -2174,19 +2174,19 @@ window.addEventListener('drop', (e) => {
 // A game of the person's own is left when they go to another page or hide this one. The state it is in then is kept, with
 // its picture, and the game goes on from there when it is opened again. A game played with others, or with a mod, is not
 // kept so.
-let leaving: (() => void) | null = null;
+let leaving: { then: () => void; pictureKept: Promise<void> } | null = null;
 function leaveGame(then: () => void = () => {}): void {
   if (!opened?.game || Number(el('status').dataset.tick ?? 0) === 0 || together.plan || applied) return then();
-  leaving = then;
-  keepPicture();
+  leaving = { then, pictureKept: keepPicture() };
   post({ t: 'snapshot', left: true });
 }
 async function keepLeft(state: SaveState): Promise<void> {
-  const then = leaving;
+  const left = leaving;
   leaving = null;
   await written;
   if (opened?.game && opened.design === state.design) await store.put(keyOf.left(opened.game), { saved: Date.now(), state } satisfies Kept);
-  then?.();
+  await left?.pictureKept;
+  left?.then();
 }
 // The game's picture, as its first screen shows it, unless that is all of one colour.
 async function pictureNow(): Promise<Picture | null> {
@@ -2206,19 +2206,20 @@ async function showPicture(canvas: HTMLCanvasElement, p: Picture): Promise<void>
   canvas.style.aspectRatio = `${image.width * p.across} / ${image.height * p.down}`;
   canvas.getContext('2d')!.drawImage(image, 0, 0);
 }
-function keepPicture(): void {
+async function keepPicture(): Promise<void> {
   const game = opened?.game;
-  if (game) void pictureNow().then((picture) => picture && store.put(keyOf.picture(game.id), picture));
+  const picture = game && await pictureNow();
+  if (picture) await store.put(keyOf.picture(game.id), picture);
 }
 type Picture = { image: Blob; across: number; down: number };
 const PICTURE_MS = 10_000;
 setInterval(() => {
-  if (advancing && !document.hidden) keepPicture();
+  if (advancing && !document.hidden) void keepPicture();
 }, PICTURE_MS);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) leaveGame();
 });
-const LEAVE_MS = 2000; // the longest that leaving waits for the state to be kept
+const LEAVE_MS = 2000; // the longest that leaving waits for the state and the picture to be kept
 for (const a of document.querySelectorAll<HTMLAnchorElement>('a.back')) a.onclick = (e) => {
   if (!opened?.game || e.ctrlKey || e.metaKey || e.shiftKey) return;
   e.preventDefault();

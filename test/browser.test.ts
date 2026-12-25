@@ -874,6 +874,11 @@ describe('a game of the person\'s own, opened from the library', () => {
 
   test('a cartridge in a .zip opens on its machine, runs as Node runs it, and has its place on the shelf, where it goes on from the tick it was left at until the person removes it', async () => {
     const context = await browser.newContext();
+    // A browser that takes long to encode a picture, which leaving the game has to wait for.
+    await context.addInitScript(() => {
+      const encode = HTMLCanvasElement.prototype.toBlob;
+      HTMLCanvasElement.prototype.toBlob = function (...args) { setTimeout(() => encode.apply(this, args), 500); };
+    });
     const { page, errors } = await library(context);
     const cart = nrom(picture());
     await opens(page, () => page.setInputFiles('#file', upload('Four Colours (World).zip', zip([{ name: 'Four Colours (World).nes', bytes: cart }, { name: 'read me.txt', bytes: new Uint8Array(4) }]))));
