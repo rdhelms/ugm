@@ -1,0 +1,23 @@
+{
+  "machine": "z8530",
+  "name": "Zilog Z8530 serial communications controller",
+  "summary": "The serial communications controller (SCC): two serial channels with a clock generator each. The Sharp X68000’s mouse is on one.",
+  "partOf": [
+    "Sharp X68000"
+  ],
+  "parts": {
+    "z8530": {
+      "name": "SCC",
+      "about": "The bus of the processor, the interrupts and the two channels.",
+      "members": {
+        "a": "Channel A",
+        "b": "Channel B"
+      }
+    },
+    "scc_channel": {
+      "name": "Channel",
+      "about": "A receiver, a transmitter and a clock generator, with their registers.",
+      "members": {}
+    }
+  }
+}

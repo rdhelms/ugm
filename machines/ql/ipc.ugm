@@ -1,0 +1,272 @@
+// The second processor of the Sinclair QL, an 8049 with a program of Sinclair's, which reads the keyboard and the serial
+// ports and makes the sound: here described by what it says and does, because its program is not free to hand out.
+//
+// Sources: Sinclair's "QL Technical Guide", sections 10.4 and 18.12 and the trap MT.IPCOM; the commands and the form of
+// their answers are described in the comments of Minerva's file inc/ipcmd (L. Reeves, GPL-2.0), of which this has the facts
+// and no code; the keys' places and the joysticks' are derived from MAME's ql.cpp (BSD-3-Clause, revision mame0270); see
+// about.json derivedFrom.
+//
+// - The other side writes one bit at a time, and reads one for each bit 1 it writes while an answer is due. Everything goes
+//   the highest bit first. How long the processor takes for a bit is not in the sources: here it is 40 microseconds.
+// - The commands: 1 what waits (bit 0 keys, or one is held, 1 the sound plays, 2 Shift, Ctrl or Alt changed while a key is
+//   held, 3 a key is held); 6 and 7 the serial ports' bytes, of which there are none; 8 the keys since the last time; 9 the
+//   eight keys of a row; A begins a sound, B ends it; C, D have one digit, which does nothing here; E a random number of 16
+//   bits; F gives its byte back.
+// - A key is told once, as it goes down, by its place: 7 less its row, then its bit in the row. Up to 7 wait, and the last
+//   one says when more were lost.
+// - The sound: a tone whose half period is, by the formula of D. Walker's "Relationship of BEEP pitches to musical
+//   notes", (pitch + 9.6) x 43.7 microseconds; the pitch here is 1 more than the number in BASIC's BEEP, for which
+//   his formula is written. Times are counted in 72 microseconds. After each interval, the pitch goes a step from the first
+//   pitch towards the second. Past an end it begins again at the other end, as often as `wrap` says (15: always), and
+//   then turns round. How far the two kinds of chance move the pitch is not in the sources: here it is by up to 1 for
+//   8, and twice as far and 1 more for each more.
+// - Ctrl, Alt and 7 make an interrupt of level 7 and end a command.
+component ql_ipc {
+  in keys: u64;        // 1: held. Bit 8r + b: bit b of the row r
+  in tells: u1;
+  in start: u1;        // 0: a bit comes; 1: the line rests, and a command ends
+  in bit: u1;
+  out busy: u1;
+  out answer: u1;
+  out took: u1;
+  out stop: u1;        // the interrupt of level 7
+  out speaker: u1;
+
+  const BIT: u9 = 300;
+
+  reg waiting: u1;
+  reg time: u9;
+  reg heard: u1;
+  reg line: u1 = 1;
+  reg command: u4;
+  reg has_command: u1;
+  reg left: u7 = 4;    // bits of the command's data that are still to come
+  reg data: u64;
+  reg reply: u88;
+  reg reply_left: u7;
+
+  mem queue: u10[7];   // the key's place, then Shift, Ctrl and Alt
+  reg waiting_keys: u3;
+  reg lost: u1;
+  reg down: u64;
+  reg scan: u6;
+  reg scan_time: u10;
+  reg last: u6;        // the key told last
+  reg held: u1;
+  reg shifts: u3;      // as they were with it
+  reg chance: u16 = 1;
+
+  reg plays: u1;
+  reg first: u8;
+  reg second: u8;
+  reg interval: u16;
+  reg duration: u16;
+  reg step: u4;
+  reg wrap: u4;
+  reg random: u4;
+  reg fuzz: u4;
+  reg pitch: u8;
+  reg back: u1;        // the steps go the other way
+  reg wraps: u4;
+  reg moved: u8;       // the pitch with its chance
+  reg unit: u10;
+  reg to_step: u16;
+  reg to_end: u16;
+  reg half: u18;
+  reg level: u1;
+
+  wire now_shifts: u3;
+
+  comb {
+    now_shifts = cat(keys[56], keys[57], keys[58]);
+    busy = waiting;
+    answer = line;
+    took = waiting == 1 && time == 0;
+    stop = keys[57] & keys[58] & keys[7];
+    speaker = level & plays;
+  }
+
+  fn far(n: u4, c: u16) -> u8 {
+    return n[3] == 0 ? 8'd0 : c[7:0] & ((9'd2 << zext(n[2:0], 4)) - 1)[7:0];
+  }
+  fn half_period(p: u9) -> u18 {
+    return zext(p, 18) * 328 + 3145;
+  }
+
+  // The keys that wait, as the answer to command 8: how many, then a digit and a byte for each.
+  fn told(sum: u88, k: u3, count: u3, key: u10, more: u1) -> u88 {
+    if k >= count { return sum; }
+    let entry: u12 = cat(k == count - 1 ? more : 1'b0, key[2:0], 2'd0, key[8:3]);
+    return sum | (zext(entry, 88) << (7'd72 - zext(k, 7) * 12));
+  }
+
+  proc say(value: u88, bits: u7) {
+    reply = value;
+    reply_left = bits;
+  }
+
+  proc act() {
+    has_command = 0;
+    match command {
+      1 => {
+        say(cat(4'd0, held, held & (now_shifts != shifts), plays, held | (waiting_keys != 0), 80'd0), 8);
+      }
+      6 => { say(88'd0, 8); }
+      7 => { say(88'd0, 8); }
+      8 => {
+        let none: u88 = cat(held, waiting_keys, 84'd0);
+        let a: u88 = told(none, 0, waiting_keys, queue[0], lost);
+        let b: u88 = told(a, 1, waiting_keys, queue[1], lost);
+        let c: u88 = told(b, 2, waiting_keys, queue[2], lost);
+        let d: u88 = told(c, 3, waiting_keys, queue[3], lost);
+        let e: u88 = told(d, 4, waiting_keys, queue[4], lost);
+        let f: u88 = told(e, 5, waiting_keys, queue[5], lost);
+        say(told(f, 6, waiting_keys, queue[6], lost), 7'd4 + zext(waiting_keys, 7) * 12);
+        waiting_keys = 0;
+        lost = 0;
+      }
+      9 => { say(cat((keys >> cat(data[2:0], 3'd0))[7:0], 80'd0), 8); }
+      10 => {
+        first = data[63:56];
+        second = data[55:48];
+        interval = cat(data[39:32], data[47:40]);
+        duration = cat(data[23:16], data[31:24]);
+        step = data[15:12];
+        wrap = data[11:8];
+        random = data[7:4];
+        fuzz = data[3:0];
+        pitch = data[63:56];
+        moved = data[63:56];
+        back = 0;
+        wraps = data[11:8];
+        unit = 0;
+        to_step = cat(data[39:32], data[47:40]);
+        to_end = cat(data[23:16], data[31:24]);
+        half = 0;
+        plays = 1;
+      }
+      11 => { plays = 0; }
+      14 => { say(cat(chance, 72'd0), 16); }
+      15 => { say(cat(data[7:0], 80'd0), 8); }
+      _ => {}
+    }
+  }
+
+  proc next_pitch() {
+    // A step of 8 to 15 is 8 less 16 to 15 less 16.
+    let by: u10 = cat(step[3], step[3], step[3], step[3], step[3], step[3], step);
+    let to: u10 = back == 1 ? zext(pitch, 10) - by : zext(pitch, 10) + by;
+    if second > first && step != 0 {
+      if to[9] == 1 || to < zext(first, 10) || to > zext(second, 10) {
+        let over: u1 = to[9] == 0 && to > zext(second, 10);
+        if wraps != 0 {
+          pitch = over == 1 ? first : second;
+          if wrap != 15 { wraps = wraps - 1; }
+        } else {
+          pitch = over == 1 ? second : first;
+          back = !back;
+          wraps = wrap;
+        }
+      } else {
+        pitch = to[7:0];
+      }
+    }
+    moved = pitch + far(random, chance);
+  }
+
+  tick {
+    chance = cat(chance[14:0], chance[15] ^ chance[14] ^ chance[12] ^ chance[3]);
+
+    // ----- the bits from the other side -----
+    if waiting == 1 {
+      if time == 0 {
+        waiting = 0;
+        if reply_left != 0 {
+          line = reply[87] & heard;
+          reply = reply << 1;
+          reply_left = reply_left - 1;
+        } else {
+          line = heard;
+          data = cat(data[62:0], heard);
+          left = left - 1;
+          if left == 0 {
+            if has_command == 0 {
+              command = data[3:0];
+              has_command = 1;
+              left = command == 9 || command == 12 || command == 13 ? 7'd4 : command == 10 ? 7'd64 : command == 15 ? 7'd8 : 7'd0;
+            }
+            if left == 0 {
+              act();
+              left = 4;
+            }
+          }
+        }
+      } else {
+        time = time - 1;
+      }
+    }
+    if tells == 1 {
+      if start == 0 {
+        waiting = 1;
+        heard = bit;
+        time = BIT - 1;
+      } else {
+        waiting = 0;
+        line = 1;
+        has_command = 0;
+        left = 4;
+        reply_left = 0;
+      }
+    }
+    if stop == 1 {
+      has_command = 0;
+      left = 4;
+      reply_left = 0;
+    }
+
+    // ----- the keyboard -----
+    scan_time = scan_time + 1;
+    if scan_time == 0 {
+      if held == 1 && (keys >> last)[0] == 0 { held = 0; }
+      let now: u1 = (keys >> scan)[0];
+      if now != (down >> scan)[0] {
+        down = down ^ (64'd1 << scan);
+        // Shift, Ctrl and Alt are keys of row 7 that are not told alone.
+        if now == 1 && scan != 56 && scan != 57 && scan != 58 {
+          if waiting_keys == 7 {
+            lost = 1;
+          } else {
+            queue[waiting_keys] = cat(1'b0, ~scan[5:3], scan[2:0], now_shifts);
+            waiting_keys = waiting_keys + 1;
+            last = scan;
+            shifts = now_shifts;
+            held = 1;
+          }
+        }
+      }
+      scan = scan + 1;
+    }
+
+    // ----- the sound -----
+    if plays == 1 {
+      if half == 0 {
+        level = !level;
+        half = half_period(zext(moved, 9) + zext(far(fuzz, chance), 9));
+      } else {
+        half = half - 1;
+      }
+      if unit == 539 {
+        unit = 0;
+        to_step = to_step - 1;
+        if to_step == 0 {
+          to_step = interval;
+          next_pitch();
+        }
+        to_end = to_end - 1;
+        if to_end == 0 && duration != 0 { plays = 0; }
+      } else {
+        unit = unit + 1;
+      }
+    }
+  }
+}

@@ -1,0 +1,338 @@
+// The Macintosh's 3.5-inch disk drive with a disk that holds the bytes of its sectors: it gives the flux changes of tracks in
+// Apple's format round those bytes, and takes the sectors back out of the flux changes that are written.
+//
+// Sources: Apple's "Inside Macintosh", Volume III, "The Macintosh Hardware", which gives the registers. The format of a
+// track, the speeds, and the registers of a drive with two heads that the book does not tell of are derived from MAME's
+// flopimg.cpp, floppy.cpp, ap_dsk35.cpp and mac128.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - SIDES 1: the drive for disks of 400 KiB, whose speed the computer sets (`speed`, in tenths of a turn a minute). SIDES 2:
+//   the one for 400 and 800 KiB, which sets its own.
+// - `place` (CA2, CA1, CA0) and `sel` choose a register, whose bit is `sense` while the drive is on (`select`). A rise of
+//   `strobe` writes: 0 with `sel` 0 the direction of a step (`place` 4 for outwards), 1 a step, 2 the motor on (6 off), 7
+//   puts the disk out, and with `sel` 1, 4 forgets that the disk has been changed.
+// - `flux` is 1 in each tick in which the flux under the head changes. While `writing` is 1, `bit` is written in each tick in
+//   which `wrote` is 1.
+// - The disk: 80 cylinders, of 12 sectors for the first 16, 11 for the next 16, and so on to 8. `disk` holds the sectors of
+//   512 bytes, cylinder by cylinder, in each the lower head's first, and in the order of their numbers. Its length
+//   `inserted`, which the host sets, says how many sides it has. A file of Apple's Disk Copy 4.2 is taken too: 84 bytes go
+//   before the sectors, and the 12 bytes of each sector's tag may come after them.
+// - A sector of a track is 6418 bits, each 2 microseconds long at the zone's speed: 59 bytes FF of 10 bits, D5 AA 96, the
+//   cylinder, the sector, the side, the format, their sum, DE AA FF, 6 bytes FF of 10 bits, D5 AA AD, the sector, 699 bytes that
+//   hold the tag and the data, 4 that hold their sum, and DE AA FF.
+// - A sector that is written is kept at the number that its own first byte gives. What is written between the sectors is not
+//   kept, nor a sum that does not fit, nor a tag when the file has none. The sums in the head of a Disk Copy file are left
+//   as they are.
+// - A tick is a cycle of the processor's clock. The drive has nothing to do while `awake` is 0.
+component mac_drive(SIDES: u2 = 2, BYTES: u32 = 838484) {
+  in select: u1;
+  in place: u3;
+  in sel: u1;
+  in strobe: u1;
+  in speed: u14;
+  in writing: u1;
+  in wrote: u1;
+  in bit: u1;
+  out sense: u1;
+  out flux: u1;
+  out awake: u1;
+
+  mem disk: u8[BYTES];
+  reg inserted: u20;
+
+  const STEP: u22 = 94003;     // 12 ms
+  const STARTS: u22 = 2350080; // the motor's start, 0.3 s
+
+  // ----- the disk -----
+  reg known: u20;              // the length whose shape is known
+  reg ejected: u1;             // the disk is out, until the host puts one in
+  reg changed: u1;
+  reg base: u7;                // where the sectors begin
+  reg tagged: u1;
+  reg double: u1;
+  reg format: u8;
+
+  // ----- the drive -----
+  reg cylinder: u7;
+  reg outwards: u1;
+  reg motor: u1;
+  reg strobed: u1;
+  reg stepping: u22;
+  reg starting: u22;
+  reg pulse: u26;              // the turn since the last change of the tachometer's level
+  reg tach: u1;
+
+  // ----- the track as it passes -----
+  reg part: u17;               // the turn since the last bit
+  reg passing: u10;            // bits, the next one in bit 9
+  reg left: u4;
+  reg record: u4;              // the sector's place in the track, and the place of the next byte in the sector
+  reg at: u10;
+  reg a: u8;                   // the sums of the data
+  reg b: u8;
+  reg c: u8;
+  reg group: u24;              // the next three of four bytes that hold three
+
+  // ----- what is written -----
+  reg w_shift: u8;
+  reg w_last: u16;             // the last two bytes
+  reg w_at: u10;               // the place in the data, 0 for the sector's number; 1023: none
+  reg w_record: u4;
+  reg w_group: u18;
+  reg w_a: u8;
+  reg w_b: u8;
+  reg w_c: u8;
+
+  wire present: u1;
+  wire head: u1;
+  wire sectors: u4;            // on a track under the head
+  wire turns: u14;             // tenths of a turn a minute that make a bit 2 microseconds long
+  wire own: u14;               // the speed
+
+  // The 64 bytes that a disk holds, in the order of the 6 bits that they stand for.
+  const CODES: u8[64] = [
+    0x96, 0x97, 0x9A, 0x9B, 0x9D, 0x9E, 0x9F, 0xA6, 0xA7, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB2, 0xB3,
+    0xB4, 0xB5, 0xB6, 0xB7, 0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xCB, 0xCD, 0xCE, 0xCF, 0xD3,
+    0xD6, 0xD7, 0xD9, 0xDA, 0xDB, 0xDC, 0xDD, 0xDE, 0xDF, 0xE5, 0xE6, 0xE7, 0xE9, 0xEA, 0xEB, 0xEC,
+    0xED, 0xEE, 0xEF, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0xF9, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF,
+  ];
+  fn code(v: u6) -> u8 { return CODES[v]; }
+  fn value(d: u8) -> u6 {
+    for i: u6 in 0..63 { if CODES[i] == d { return i; } }
+    return 63;
+  }
+
+  // The number of a sector on the disk.
+  fn number(r: u4) -> u11 {
+    let zone: u3 = cylinder[6:4];
+    let start: u10 = zone == 0 ? 10'd0 : zone == 1 ? 10'd192 : zone == 2 ? 10'd368 : zone == 3 ? 10'd528 : 10'd672;
+    let track: u10 = start + zext(cylinder[3:0], 10) * zext(sectors, 10);
+    return double == 0 ? zext(track, 11) + zext(r, 11) : cat(track, 1'b0) + (head == 1 ? zext(sectors, 11) : 11'd0) + zext(r, 11);
+  }
+  // Where a byte of a sector is, its tag's first (0 to 11).
+  fn byte_at(n: u11, i: u10) -> u20 {
+    return zext(base, 20) + (i >= 12 ? zext(cat(n, 9'd0), 20) + zext(i, 20) - 12
+      : (double == 1 ? 20'd819200 : 20'd409600) + zext(n, 20) * 12 + zext(i, 20));
+  }
+  fn read(n: u11, i: u10) -> u8 { return i < 12 && tagged == 0 ? 8'd0 : disk[byte_at(n, i)]; }
+
+  comb {
+    present = inserted != 0 && ejected == 0 && known == inserted;
+    head = SIDES == 2 && sel == 1;
+    let zone: u3 = cylinder[6:4];
+    sectors = 4'd12 - zext(zone, 4);
+    turns = zone == 0 ? 14'd3940 : zone == 1 ? 14'd4290 : zone == 2 ? 14'd4720 : zone == 3 ? 14'd5250 : 14'd5900;
+    own = SIDES == 2 ? turns : speed;
+    let r: u4 = cat(sel, place);
+    sense = select == 0 || (r == 0 ? outwards == 1
+      : r == 1 ? stepping == 0
+      : r == 2 ? motor == 0
+      : r == 3 ? changed == 1
+      : r == 6 ? SIDES == 2
+      : r == 8 ? present == 0
+      : r == 9 ? 1'b1
+      : r == 10 ? cylinder != 0
+      : r == 11 ? motor == 1 && tach == 1
+      : r == 14 ? SIDES == 2 && (motor == 0 || starting != 0)
+      : r == 15 && SIDES == 2);
+    flux = select == 1 && motor == 1 && writing == 0 && passing[9] == 1 && zext(part, 18) + zext(own, 18) >= zext(turns[13:1], 18) * 31
+      && (head == 0 || double == 1);
+    awake = select == 1 || motor == 1 || stepping != 0 || inserted != known || ejected == 1;
+  }
+
+  // The next byte of the track.
+  proc next_byte() {
+    var d: u8 = 0xFF;
+    left = 8;
+    let r: u4 = record[0] == 0 ? record >> 1 : (record >> 1) + ((sectors + 1) >> 1);
+    let side: u6 = cat(head, 4'd0, cylinder[6]);
+    if at < 59 || (at >= 70 && at < 76) {
+      left = 10;
+    } else if at < 80 {
+      match at {
+        59 | 76 => { d = 0xD5; }
+        60 | 68 | 77 => { d = 0xAA; }
+        61 => { d = 0x96; }
+        62 => { d = code(cylinder[5:0]); }
+        63 | 79 => { d = code(zext(r, 6)); }
+        64 => { d = code(side); }
+        65 => { d = code(format[5:0]); }
+        66 => { d = code(cylinder[5:0] ^ zext(r, 6) ^ side ^ format[5:0]); }
+        67 => { d = 0xDE; }
+        78 => { d = 0xAD; }
+        _ => {}
+      }
+      a = 0;
+      b = 0;
+      c = 0;
+    } else if at < 783 {
+      let i: u10 = at - 80;
+      if at < 779 ? i[1:0] == 0 : at == 779 {
+        var x: u8 = a;
+        var y: u8 = b;
+        var z: u8 = c;
+        if at < 779 {
+          let k: u10 = (i >> 2) * 3;
+          let n: u11 = number(r);
+          let last: u1 = k == 522;
+          c = cat(c[6:0], c[7]);
+          x = read(n, k);
+          let first: u9 = zext(a, 9) + zext(x, 9) + zext(c[0], 9);
+          a = first[7:0];
+          x = x ^ c;
+          y = read(n, k + 1);
+          let second: u9 = zext(b, 9) + zext(y, 9) + zext(first[8], 9);
+          b = second[7:0];
+          y = y ^ a;
+          z = last == 1 ? 8'd0 : read(n, k + 2);
+          if last == 0 { c = c + z + zext(second[8], 8); }
+          z = z ^ b;
+        }
+        d = code(cat(x[7:6], y[7:6], z[7:6]));
+        group = cat(code(x[5:0]), code(y[5:0]), code(z[5:0]));
+      } else {
+        d = group[23:16];
+        group = group << 8;
+      }
+    } else {
+      d = at == 783 ? 8'hDE : at == 784 ? 8'hAA : 8'hFF;
+    }
+    passing = cat(d, 2'd0);
+    if at == 785 {
+      at = 0;
+      record = record + 1 >= sectors ? 4'd0 : record + 1;
+    } else {
+      at = at + 1;
+    }
+  }
+
+  proc keep(i: u10, d: u8) {
+    if i >= 12 || tagged == 1 { disk[byte_at(number(w_record), i)] = d; }
+  }
+
+  // A byte that was written.
+  proc written(d: u8) {
+    if w_last == 0xD5AA && d == 0xAD {
+      w_at = 0;
+      w_a = 0;
+      w_b = 0;
+      w_c = 0;
+    } else if w_last == 0xD5AA {
+      w_at = 1023;
+    } else if w_at == 0 {
+      w_record = value(d)[3:0];
+      w_at = value(d) < zext(sectors, 6) && (head == 0 || double == 1) ? 10'd1 : 10'd1023;
+    } else if w_at < 700 {
+      let i: u10 = w_at - 1;
+      let v: u6 = value(d);
+      if i[1:0] == 3 || w_at == 699 {
+        let k: u10 = (i >> 2) * 3;
+        let last: u1 = w_at == 699;
+        let g: u24 = last == 1 ? cat(w_group[11:0], v, 6'd0) : cat(w_group, v);
+        w_c = cat(w_c[6:0], w_c[7]);
+        let x: u8 = cat(g[23:22], g[17:12]) ^ w_c;
+        let first: u9 = zext(w_a, 9) + zext(x, 9) + zext(w_c[0], 9);
+        w_a = first[7:0];
+        let y: u8 = cat(g[21:20], g[11:6]) ^ w_a;
+        let second: u9 = zext(w_b, 9) + zext(y, 9) + zext(first[8], 9);
+        w_b = second[7:0];
+        keep(k, x);
+        keep(k + 1, y);
+        if last == 0 {
+          let z: u8 = cat(g[19:18], g[5:0]) ^ w_b;
+          w_c = w_c + z + zext(second[8], 8);
+          keep(k + 2, z);
+        }
+      }
+      w_group = cat(w_group[11:0], v);
+      w_at = w_at + 1;
+    }
+    w_last = cat(w_last[7:0], d);
+  }
+
+  proc command() {
+    match cat(sel, place) {
+      0 => { outwards = 0; }
+      4 => { outwards = 1; }
+      1 => {
+        if outwards == 0 {
+          if cylinder != 79 { cylinder = cylinder + 1; }
+        } else if cylinder != 0 {
+          cylinder = cylinder - 1;
+        }
+        stepping = STEP;
+      }
+      2 => {
+        if motor == 0 && present == 1 {
+          motor = 1;
+          starting = STARTS;
+        }
+      }
+      6 => { motor = 0; }
+      7 => {
+        if present == 1 {
+          ejected = 1;
+          changed = 1;
+          motor = 0;
+        }
+      }
+      12 => { changed = 0; }
+      _ => {}
+    }
+  }
+
+  tick {
+    if inserted != known {
+      known = inserted;
+      ejected = 0;
+      if inserted == 0 {
+        changed = 1;
+        motor = 0;
+      } else {
+        let copied: u1 = disk[0x52] == 1 && disk[0x53] == 0 && inserted >= 409684 && inserted != 819200;
+        base = copied == 1 ? 7'd84 : 7'd0;
+        double = copied == 1 ? disk[0x41] == 0x0C : inserted > 409600;
+        tagged = copied == 1 && cat(disk[0x44], disk[0x45], disk[0x46], disk[0x47]) != 0;
+        format = copied == 1 ? disk[0x51] : inserted > 409600 ? 8'h22 : 8'h02;
+      }
+    }
+    if ejected == 1 && inserted == 0 { ejected = 0; }
+    if stepping != 0 { stepping = stepping - 1; }
+    if strobe == 1 && strobed == 0 && select == 1 { command(); }
+    strobed = strobe == 1 && select == 1;
+
+    if motor == 1 {
+      if starting != 0 { starting = starting - 1; }
+      let turned: u26 = pulse + zext(own, 26);
+      if turned >= 39168000 {
+        pulse = turned - 39168000;
+        tach = !tach;
+      } else {
+        pulse = turned;
+      }
+      if select == 1 {
+        let need: u18 = zext(turns[13:1], 18) * 31;
+        let gone: u18 = zext(part, 18) + zext(own, 18);
+        if gone >= need {
+          part = (gone - need)[16:0];
+          if left <= 1 {
+            next_byte();
+          } else {
+            passing = passing << 1;
+            left = left - 1;
+          }
+        } else {
+          part = gone[16:0];
+        }
+        if writing == 0 {
+          w_at = 1023;
+          w_last = 0;
+          w_shift = 0;
+        } else if wrote == 1 {
+          let all: u8 = cat(w_shift[6:0], bit);
+          if all[7] == 1 { written(all); }
+          w_shift = all[7] == 1 ? 8'd0 : all;
+        }
+      }
+    }
+  }
+}

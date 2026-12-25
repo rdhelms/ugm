@@ -53,6 +53,8 @@
 //     100: shifts out under timer 2 without end and without flag 2.
 //     011, 111: shifts in (011) or out (111) by the pulses that the board gives on CB1. The eighth pulse after a read or
 //     write of the register, and each eighth after it, sets flag 2.
+//     In mode 111, CB2 has the level of bit 7 from the write of the register or of ACR on, before the first pulse: the
+//     Macintosh, whose program begins to talk to its keyboard so, needs CB2 low then (Apple's "Inside Macintosh", Volume III).
 //   A shift in takes the level of CB2 at the rise of CB1. A shift out puts bit 7 on CB2 at the fall, and in bit 0 of the
 //   register; CB2 keeps the level of the last bit shifted out, and the modes that shift out (bit 4 of ACR = 1) take CB2
 //   from its PCR field. Under phi2 an edge comes at the end of every cycle from the one after the access on, so that the
@@ -384,6 +386,7 @@ component mos6522 {
           flags = flags & ~F_SR;
           if write == 1 {
             sr = din;
+            if mode == 0b111 { sr_out = din[7]; }
           }
           if from_board == 1 {
             edges = cb1 == 1 ? 5'd16 : 5'd17;
@@ -398,6 +401,7 @@ component mos6522 {
             if din[4:2] != mode {
               shifting = 0;
               cb1_level = 1;
+              if din[4:2] == 0b111 { sr_out = sr[7]; }
             }
           }
         }

@@ -30,6 +30,7 @@ import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
 import { APP, directoryOf, ORIGIN, sitePages, type Checked, type MachineClaims, type SiteInput } from './site/pages.ts';
+import { lzhFile, tarFile } from '../checks/formats.ts';
 import { nodeEnv } from '../test/corpus.ts';
 import { codeHash, KEPT, proofOf, type Hashes } from '../test/kept.ts';
 import { catalogProblems, parseCatalog, type Catalog } from './site/catalog.ts';
@@ -149,14 +150,9 @@ export function setupsOf(dir: string): Setups | null {
   const file = join(dir, 'setups.json');
   if (!existsSync(file)) return null;
   // A made medium's module runs here, in Node, when the site is built; the page gets the bytes it returns.
-  const make = (module: string, name: string): Uint8Array => {
-    const f = (createRequire(import.meta.url)(join(root, module)) as Record<string, unknown>)[name];
-    if (typeof f !== 'function') throw new Error(`${file}: ${module} has no function ${name}`);
-    return f() as Uint8Array;
-  };
   const setsFile = join(dir, 'sets.json');
   const sets = existsSync(setsFile) ? parseSets(JSON.parse(readFileSync(setsFile, 'utf8')), setsFile) : null;
-  const setups = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, make, sets);
+  const setups = parseSetups(JSON.parse(readFileSync(file, 'utf8')), file, (module, name) => exported(module, name)(), sets);
   if (sets && sets.machine !== setups.machine) throw new Error(`${setsFile}: machine is "${sets.machine}", not the directory's name`);
   for (const x of sets?.sets ?? []) if (!setups.setups.some((y) => y.roots.includes(parseRoot(x.root).name) && Object.values(y.storages).some((z) => z.ofSet))) throw new Error(`${file}: no setup for the set ${x.name}, whose root is ${x.root}`);
   if (setups.machine !== dir.split(/[\\/]/).at(-1)) throw new Error(`${file}: machine is "${setups.machine}", not the directory's name`);
@@ -300,7 +296,7 @@ function writeAtomically(file: string, bytes: Uint8Array): void {
 
 // The bytes of an upstream file, from the cache or from its publisher (four tries), checked against its pin.
 async function upstreamBytes(u: Upstream): Promise<Uint8Array> {
-  const file = join(root, '.cache', 'fetch', u.url.replace(/^https:\/\//, ''));
+  const file = join(root, '.cache', 'fetch', u.url.replace(/^https?:\/\//, ''));
   const ok = (b: Uint8Array) => b.length === u.bytes && sha256(b) === u.sha256;
   if (existsSync(file)) {
     const b = new Uint8Array(readFileSync(file));
@@ -344,6 +340,13 @@ function zipEntry(data: Uint8Array, name: string): Uint8Array {
   throw new Error(`the archive holds no ${name}`);
 }
 
+// The function that a module of this repository exports by a name.
+function exported(module: string, name: string): (...given: Uint8Array[]) => Uint8Array {
+  const f = (createRequire(import.meta.url)(join(root, module)) as Record<string, unknown>)[name];
+  if (typeof f !== 'function') throw new Error(`${module} has no function ${name}`);
+  return f as (...given: Uint8Array[]) => Uint8Array;
+}
+
 // The file that a step of a pinned file makes of the file before it (setup.ts, Step); upstream(id): an upstream file.
 async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => Promise<Uint8Array>): Promise<Uint8Array> {
   if ('zip' in st) return zipEntry(bytes, st.zip);
@@ -361,6 +364,9 @@ async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => P
   }
   if ('c_array' in st) return cArray(bytes, st.c_array);
   if ('append' in st) return Uint8Array.from([...bytes, ...(await upstream(st.append))]);
+  if ('tar' in st) return tarFile(bytes, st.tar);
+  if ('lzh' in st) return lzhFile(bytes, st.lzh);
+  if ('code' in st) return exported(st.code.module, st.code.export)(bytes);
   return optionRom(bytes, st.option_rom);
 }
 
