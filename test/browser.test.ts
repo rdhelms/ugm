@@ -3232,7 +3232,7 @@ describe('the site', () => {
     const { page, errors } = await visit(context, 'play/');
     await page.waitForSelector('#library:not([hidden]) .card');
     const listed = machines();
-    const cards = await page.$$eval('.card h3', (hs) => hs.map((h) => h.textContent));
+    const cards = await page.$$eval('.card:not([target]) h3', (hs) => hs.map((h) => h.textContent));
     assert.deepEqual([...cards].sort(), listed.map((m) => m.about.name).sort());
     assert.equal(await page.locator('.kicker.original').count(), listed.filter((m) => m.original).length);
     await page.click('.card:has(h3:text-is("Square"))');
