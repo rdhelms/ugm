@@ -1,0 +1,1375 @@
+// The drawing chip of the Nintendo 64's Reality Coprocessor (RDP): it takes a list of commands from the main memory, or
+// from the signal processor's, and draws triangles and rectangles, coloured, textured and hidden behind one another,
+// into pictures in the main memory. Textures are drawn from 4 KiB of memory of its own, which commands fill.
+//
+// Each byte of the main memory has a ninth bit, which this chip alone sees. A pixel of 16 bits keeps in the two of its
+// bytes a part of how much of it is covered, and a depth a part of its slope. `spare` holds them, four for each word,
+// those of its first byte uppermost.
+//
+// A picture's edges are walked on four lines within each of the picture's, and each of those has two samples of a pixel:
+// the coverage of a pixel is the number of the eight that lie within.
+//
+// Time. One tick is CLOCKS of the chip's clocks. A pixel takes one, or two where the colours are combined in two cycles;
+// a clock fills 8 bytes, copies 4 pixels of 16 bits, loads 8 bytes of a texture, or takes 8 bytes of a command. The waits
+// for the main memory are not described: on the console drawing takes longer.
+//
+// Derived from paraLLEl-RDP in ares (MIT, Copyright (c) 2020 Themaister; ares/n64/vulkan/parallel-rdp) and from MAME's
+// drawing chip (BSD-3-Clause, Copyright Ryan Holtz; src/mame/nintendo/n64_v.cpp, rdpblend.cpp and rdptpipe.cpp).
+// Evidence: the claims in claims.json.
+//
+// Not described: colours made transparent by a key (commands 2Ah and 2Bh set only what the combiner takes), and what the
+// chip does where a command makes it stop. The noise is of UGM's own making.
+
+component rdp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
+  in quiet: u1; // ends the interrupt
+  out irq: u1;
+
+  mem rdram: u32[RDRAM_WORDS];
+  mem spare: u4[RDRAM_WORDS];
+  // The signal processor's memory, and the registers of the command list (rsp.ugm).
+  mem dmem: u64[512];
+  reg dp_end: u24;
+  reg dp_current: u24;
+  reg dp_status: u11 = 0x080;
+
+  // The texture memory, in halves of 16 bits.
+  mem tmem: u16[2048];
+
+  reg done_irq: u1;
+
+  // What the chip is at: taking a command, or one of what a command starts.
+  const TAKE: u3 = 0;
+  const LINE: u3 = 1;
+  const PIXELS: u3 = 2;
+  const FILL: u3 = 3;
+  const COPY: u3 = 4;
+  const LOAD: u3 = 5;
+  reg stage: u3;
+  reg taken: u5; // the words of the command that are in `command`
+  mem command: u64[32];
+  reg clocks: u8; // those that the last step took
+  reg debt: u8;   // the clocks that the last tick ran beyond its own
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // What commands set
+
+  // The pictures: of colours, of depths, and that which textures are loaded from.
+  reg colour_at: u24;
+  reg colour_size: u2; // a pixel has 4, 8, 16 or 32 bits
+  reg colour_grey: u1; // pixels of 16 bits are a grey and an alpha of 8 bits
+  reg colour_width: u11;
+  reg depth_at: u24;
+  reg image_at: u24;
+  reg image_size: u2;
+  reg image_width: u11;
+
+  // The rectangle that is drawn in, in quarters of a pixel, and which lines of it.
+  reg clip_left: u12;
+  reg clip_top: u12;
+  reg clip_right: u12;
+  reg clip_bottom: u12;
+  reg one_field: u1;
+  reg odd_field: u1;
+
+  reg cycle: u2;
+  const ONE_CYCLE: u2 = 0;
+  const TWO_CYCLES: u2 = 1;
+  const COPIES: u2 = 2;
+  const FILLS: u2 = 3;
+  reg perspective: u1;
+  reg detail: u1;
+  reg sharpen: u1;
+  reg levels: u1; // the size of a texture's pixels on the picture chooses the tile
+  reg palette: u1;
+  reg palette_grey: u1;
+  reg wide: u1;    // a pixel is made of up to four of the texture's
+  reg middle: u1;  // of all four, where it is right between them
+  reg filter: u2;  // for each cycle: mixes them; otherwise turns a colour from YUV to RGB
+  reg turn_first: u1; // the second cycle turns the colour of the first
+  reg dither_colour: u2;
+  reg dither_alpha: u2;
+  reg blend: u16;
+  reg always_blend: u1;
+  reg alpha_is_cover: u1;
+  reg cover_by_alpha: u1;
+  reg depth_mode: u2;
+  reg cover_mode: u2;
+  reg colour_if_full: u1;
+  reg reads_picture: u1;
+  reg writes_depth: u1;
+  reg tests_depth: u1;
+  reg smooth: u1;
+  reg own_depth: u1; // the depth is that of command 2Eh
+  reg alpha_noise: u1;
+  reg tests_alpha: u1;
+
+  reg depth_set: u16;
+  reg slope_set: u16;
+  reg fog: u32;
+  reg blend_colour: u32;
+  reg fill: u32;
+  reg least_level: u5;
+  mem factors: u9[4]; // from YUV to RGB
+
+  // The eight tiles: how a part of the texture memory is a texture, as command 35h gives it, and its edges.
+  mem tile: u56[8];
+  mem extent: u48[8];
+
+  // What the combiner takes its four numbers from: (a - b) * c + d, for red, green, blue and alpha. `source` has four
+  // values for each of the sources below, and `pick` is the place in it of each number: for each cycle, channel and of
+  // a, b, c and d.
+  const COMBINED: u5 = 0;
+  const TEXEL0: u5 = 1;
+  const TEXEL1: u5 = 2;
+  const PRIMITIVE: u5 = 3;
+  const SHADE: u5 = 4;
+  const ENVIRONMENT: u5 = 5;
+  const ONE: u5 = 6;
+  const NOISE: u5 = 7;
+  const NOTHING: u5 = 8;
+  const KEY_CENTRE: u5 = 9;
+  const KEY_SCALE: u5 = 10;
+  const K4: u5 = 11;
+  const K5: u5 = 12;
+  const LEVEL: u5 = 13;
+  const PRIMITIVE_LEVEL: u5 = 14;
+  mem source: u9[128];
+  mem pick: u7[32];
+  reg combine: u56;
+  reg needs_texel0: u1;
+  reg needs_texel1: u1; // in one cycle it is that of the next pixel
+  reg needs_level: u1;
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // What is being drawn
+
+  reg from_left: u1; // the line of the edge xh is on the left
+  reg late: u1;      // colours are those of the last of a line's four, not of the first
+  reg top: u32;      // in quarters of a line, with a sign
+  reg turn: u32;     // where the edge xm ends and xl starts
+  reg bottom: u32;
+  reg xh: u32; // in 1/32768 of a pixel
+  reg xm: u32;
+  reg xl: u32;
+  reg slope_h: u32; // for a quarter of a line
+  reg slope_m: u32;
+  reg slope_l: u32;
+  reg tile_used: u3;
+  reg level_most: u3;
+  reg slope: u16; // of the depth, and that as a power of 2
+  reg slope_log: u4;
+
+  // Red, green, blue, alpha, s, t, w and depth: at the top, and the changes along x, along the edge xh and along y.
+  mem value: u32[8];
+  mem along_x: u32[8];
+  mem along_edge: u32[8];
+  mem along_y: u32[8];
+
+  // The current line and the next. The edges are those of its four lines, in 1/8 of a pixel.
+  reg y: u12;
+  reg last_y: u12;
+  reg ahead: u1; // the next line has been worked out
+  mem next_value: u32[8];
+  reg next_left: u64;
+  reg next_right: u64;
+  reg next_from: u13;
+  reg next_to: u13;
+  reg next_base: u32;
+  reg next_drawn: u1;
+  mem now: u32[8]; // at the current pixel
+  mem start: u32[8];
+  reg left: u64;
+  reg right: u64;
+  reg from: u13;
+  reg to: u13;
+  reg whole_from: u13; // the pixels that are covered whole
+  reg whole_to: u13;
+  reg long: u1;
+  reg row: u24; // the pixels before the line
+  reg x: u13;
+
+  // A load: 8 bytes in each step.
+  reg load_kind: u2; // 0 a tile, 1 a block, 2 a palette
+  reg load_tile: u3;
+  reg load_at: u13;  // the pixels of the line that are loaded
+  reg load_width: u13;
+  reg load_line: u13;
+  reg load_lines: u13;
+  reg load_step: u11;
+  reg load_from: u24;
+
+  reg noise: u16 = 0xACE1;
+
+  // 2^20 / (64 + i), rounded, but for the seventh, which the chip has as 0x3A83.
+  const RECIPROCAL: u16[65] = [
+    0x4000, 0x3F04, 0x3E10, 0x3D22, 0x3C3C, 0x3B5D, 0x3A83, 0x39B1, 0x38E4, 0x381C, 0x375A, 0x369D, 0x35E5,
+    0x3532, 0x3483, 0x33D9, 0x3333, 0x3291, 0x31F4, 0x3159, 0x30C3, 0x3030, 0x2FA1, 0x2F15, 0x2E8C, 0x2E06,
+    0x2D83, 0x2D03, 0x2C86, 0x2C0B, 0x2B93, 0x2B1E, 0x2AAB, 0x2A3A, 0x29CC, 0x2960, 0x28F6, 0x288E, 0x2828,
+    0x27C4, 0x2762, 0x2702, 0x26A4, 0x2648, 0x25ED, 0x2594, 0x253D, 0x24E7, 0x2492, 0x243F, 0x23EE, 0x239E,
+    0x234F, 0x2302, 0x22B6, 0x226C, 0x2222, 0x21DA, 0x2193, 0x214D, 0x2108, 0x20C5, 0x2082, 0x2041, 0x2000,
+  ];
+  // For each of 4 lines and 4 columns, two ways to spread what is rounded off.
+  const DITHER: u3[32] = [0, 6, 1, 7, 4, 2, 5, 3, 3, 5, 2, 4, 7, 1, 6, 0, 0, 4, 1, 5, 4, 0, 5, 1, 3, 7, 2, 6, 7, 3, 6, 2];
+
+  comb { irq = done_irq; }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Numbers
+
+  fn signed_less(a: u32, b: u32) -> u32 { return slt(a, b) ? a : b; }
+  fn signed_more(a: u32, b: u32) -> u32 { return slt(a, b) ? b : a; }
+  // The place of the highest bit that is 1; 0 for 0.
+  fn log2(v: u18) -> u5 {
+    var m = v;
+    var n: u5 = 0;
+    if m[17:16] != 0 { m = m >> 16; n = 16; }
+    if m[15:8] != 0 { m = m >> 8; n = n | 8; }
+    if m[7:4] != 0 { m = m >> 4; n = n | 4; }
+    if m[3:2] != 0 { m = m >> 2; n = n | 2; }
+    return n | zext(m[1], 5);
+  }
+  // 9 bits hold what may have gone a little below 0 or above 255.
+  fn within(v: u9) -> u8 { return v[8] ? (v[7] ? 8'd0 : 8'hFF) : v[7:0]; }
+  fn within_depth(v: u19) -> u18 { return v[18] ? (v[17] ? 18'd0 : 18'h3FFFF) : v[17:0]; }
+
+  // A depth is kept in 14 bits, the nearer to the far end the finer: 3 say how many of the 18 bits' first are 1.
+  fn depth_wide(d: u14) -> u18 {
+    let e = d[13:11];
+    return ((zext(d[10:0], 19) << (e < 6 ? 6 - e : 3'd0)) + 0x40000 - (19'h40000 >> e))[17:0];
+  }
+  fn depth_narrow(z: u18) -> u14 {
+    let first = 5'd17 - log2(~z);
+    let e = first > 7 ? 3'd7 : first[2:0];
+    return cat(e, (z >> (e < 6 ? 6 - e : 3'd0))[10:0]);
+  }
+
+  // s and t over w, each of 17 bits with a sign; the bit above them is 1 where one of them is too large.
+  fn over_w(s: u16, t: u16, w: u16) -> u35 {
+    if w[15] || w == 0 { return cat(1'd1, 17'h07FFF, 17'h07FFF); }
+    let up = 4'd14 - log2(zext(w, 18))[3:0];
+    let n = (w << up)[13:0];
+    let point = RECIPROCAL[zext(n[13:8], 7)];
+    let drop = (zext(point - RECIPROCAL[zext(n[13:8], 7) + 1], 24) * zext(n[7:0], 24) + 255) >> 8;
+    let r = zext(point, 32) - zext(drop, 32);
+    let a = scaled(sext(s, 32) * r, up);
+    let b = scaled(sext(t, 32) * r, up);
+    return cat(a[17] | b[17], a[16:0], b[16:0]);
+  }
+  fn scaled(p: u32, up: u4) -> u18 {
+    let above = p & 0x3FFFFFFF & (0 - (32'h20000000 >> up));
+    let moved = up == 14 ? p << 1 : sar(p, 4'd13 - up);
+    if above != 0 && above != (32'h3FFFFFFF & (0 - (32'h20000000 >> up))) {
+      return cat(1'd1, (up == 14 ? p[29] : moved[29]) ? 17'h18000 : 17'h07FFF);
+    }
+    return cat(1'd0, moved[16:0]);
+  }
+  fn place(s: u32, t: u32, w: u32) -> u35 {
+    if perspective { return over_w(s[31:16], t[31:16], w[31:16]); }
+    return cat(1'd0, sext(s[31:16], 17), sext(t[31:16], 17));
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The memories
+
+  fn ram_word(i: u22) -> u32 { return zext(i, 32) < RDRAM_WORDS ? rdram[i] : 0; }
+  fn ram_half(i: u23) -> u16 { return i[0] ? ram_word(i[22:1])[15:0] : ram_word(i[22:1])[31:16]; }
+  fn ram_ninth(i: u23) -> u2 { return zext(i[22:1], 32) < RDRAM_WORDS ? (i[0] ? spare[i[22:1]][1:0] : spare[i[22:1]][3:2]) : 0; }
+  proc set_word(i: u22, d: u32, ninth: u4) {
+    if zext(i, 32) < RDRAM_WORDS {
+      rdram[i] = d;
+      spare[i] = ninth;
+    }
+  }
+  proc set_half(i: u23, d: u16, ninth: u2) {
+    let k = i[22:1];
+    if zext(k, 32) < RDRAM_WORDS {
+      if i[0] {
+        rdram[k] = cat(rdram[k][31:16], d);
+        spare[k] = cat(spare[k][3:2], ninth);
+      } else {
+        rdram[k] = cat(d, rdram[k][15:0]);
+        spare[k] = cat(ninth, spare[k][1:0]);
+      }
+    }
+  }
+  // A byte: the second of a pair sets the ninth bits of both.
+  proc set_byte(i: u24, d: u8) {
+    let old = ram_half(i[23:1]);
+    set_half(i[23:1], i[0] ? cat(old[15:8], d) : cat(d, old[7:0]), i[0] ? cat(d[0], d[0]) : ram_ninth(i[23:1]));
+  }
+  // 8 bytes from any address on.
+  fn ram_eight(a: u24) -> u64 {
+    let i = a[23:2];
+    let two = cat(ram_word(i), ram_word(i + 1));
+    return a[1:0] == 0 ? two : (two << cat(a[1:0], 3'd0)) | zext(ram_word(i + 2) >> (6'd32 - zext(cat(a[1:0], 3'd0), 6)), 64);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Textures
+
+  // Where along a texture a place is, in 1/32 of its pixels: moved by the tile's shift and start, and kept within it.
+  fn along(v: u17, keep: u1, low: u12, high: u12, by: u4) -> u32 {
+    let c = v[16:15] == 2'b01 ? 32'h7FFF : v[16:15] == 2'b10 ? 32'hFFFF8000 : sext(v[15:0], 32);
+    let m = by < 11 ? sar(c, by) : sext((c << (5'd16 - zext(by, 5)))[15:0], 32);
+    if keep && sge(sar(m, 2'd3), zext(high, 32)) { return zext(cat(high[11:2] - low[11:2], 5'd0), 32); }
+    let d = m - zext(cat(low, 3'd0), 32);
+    return keep && d[31] ? 0 : d;
+  }
+  // A texture repeats after 2^most pixels, every second time turned round if `mirror` is 1.
+  fn repeated(c: u32, most: u4, mirror: u1) -> u32 {
+    if most == 0 { return c; }
+    let one = 32'd1 << most;
+    return (mirror && (c & one) != 0 ? ~c : c) & (one - 1);
+  }
+  fn spread5(v: u5) -> u8 { return cat(v, v[4:2]); }
+  fn colour_16(h: u16, grey: u1) -> u32 {
+    return grey ? cat(h[15:8], h[15:8], h[15:8], h[7:0]) : cat(spread5(h[15:11]), spread5(h[10:6]), spread5(h[5:1]), h[0] ? 8'hFF : 8'd0);
+  }
+  fn of_tmem(a: u12) -> u8 { return a[0] ? tmem[a[11:1]][7:0] : tmem[a[11:1]][15:8]; }
+
+  // One pixel of a texture: red, green, blue and alpha. Every colour of a palette is there four times, for the four
+  // pixels that are mixed: `bank` is which.
+  fn texel(w: u56, s: u32, t: u32, bank: u2, upper: u1) -> u32 {
+    let line = cat(w[40:32], 3'd0) + (zext(w[49:41], 12) << 3) * t[11:0];
+    let swap = cat(t[0], 2'd0);
+    let half_size = palette || (w[52:51] == 3 && w[55:53] == 0) ? 12'h7FF : 12'hFFF;
+    let shape = w[55:53];
+    if w[52:51] == 0 {
+      let two = of_tmem((line + s[12:1]) & half_size ^ zext(swap, 12));
+      let n = s[0] ? two[3:0] : two[7:4];
+      if palette { return colour_16(looked_up(cat(w[23:20], n), bank, upper), palette_grey); }
+      if shape == 2 { return cat(w[23:20], n, w[23:20], n, w[23:20], n, w[23:20], n); }
+      if shape == 3 {
+        let i = cat(n[3:1], n[3:1], n[3:2]);
+        return cat(i, i, i, n[0] ? 8'hFF : 8'd0);
+      }
+      return cat(n, n, n, n, n, n, n, n);
+    }
+    if w[52:51] == 1 {
+      let b = of_tmem((line + s[11:0]) & half_size ^ zext(swap, 12));
+      if palette { return colour_16(looked_up(b, bank, upper), palette_grey); }
+      if shape == 3 { return cat(b[7:4], b[7:4], b[7:4], b[7:4], b[7:4], b[7:4], b[3:0], b[3:0]); }
+      return cat(b, b, b, b);
+    }
+    let at = ((line + cat(s[10:0], 1'd0)) & half_size)[11:1] ^ zext(swap[2:1], 11);
+    let h = tmem[at];
+    if palette { return colour_16(looked_up(h[15:8], bank, upper), palette_grey); }
+    if shape == 0 && w[51] { return cat(h, tmem[at | 0x400]); }
+    if shape == 0 { return colour_16(h, 0); }
+    if shape == 3 && !w[51] { return colour_16(h, 1); }
+    return cat(h, h);
+  }
+  fn looked_up(i: u8, bank: u2, upper: u1) -> u16 { return tmem[cat(1'd1, i, upper ? ~bank : bank)]; }
+  // One of a texture in YUV: U, V, Y and Y. Two pixels share their U and V, which are those of pair `pair`.
+  fn texel_yuv(w: u56, s: u32, t: u32, pair: u32) -> u32 {
+    let line = cat(w[40:32], 3'd0) + (zext(w[49:41], 12) << 3) * t[11:0];
+    let y_at = (line + s[11:0]) & 0x7FF ^ zext(cat(t[0], 2'd0), 12);
+    let uv_at = ((line + cat(pair[10:0], 1'd0)) & 0x7FF)[11:1] ^ zext(cat(t[0], 1'd0), 11);
+    let b = of_tmem(y_at | 0x800);
+    return cat(tmem[uv_at], b, b);
+  }
+
+  // One channel out of four pixels. p10 is that to the right of p00, p01 that below. Of the square between them the half
+  // that a place is in counts: the three pixels at its corners are mixed. `by_colour`: they are mixed by the red and
+  // green of a colour, and its blue is added.
+  fn mixed(p00: u8, p10: u8, p01: u8, p11: u8, fs: u5, ft: u5, mixes: u1, by_colour: u1, r: u9, g: u9, b: u9) -> u9 {
+    let upper = zext(fs, 6) + zext(ft, 6) >= 32;
+    let four = mixes && middle && fs == 16 && ft == 16;
+    let base = zext(four || !upper ? p00 : p11, 32);
+    let right_of = zext(p10, 32) - base;
+    let below = zext(p01, 32) - base;
+    if by_colour {
+      let k = sext(upper ? g : r, 32);
+      let l = sext(upper ? r : g, 32);
+      if four {
+        let far = zext(p11, 32);
+        let sum = sext(r, 32) * (zext(p01, 32) - far) + sext(g, 32) * (zext(p10, 32) - far) + ((base - far) << 6) + 0x80;
+        return b + sum[16:8];
+      }
+      return b + (k * right_of + l * below + 0x80)[16:8];
+    }
+    if !mixes { return base[8:0]; }
+    if four { return ((zext(p00, 10) + zext(p10, 10) + zext(p01, 10) + zext(p11, 10) + 2) >> 2)[8:0]; }
+    let u = upper ? 6'd32 - zext(ft, 6) : zext(fs, 6);
+    let v = upper ? 6'd32 - zext(fs, 6) : zext(ft, 6);
+    return (base + ((right_of * zext(u, 32) + below * zext(v, 32) + 16) >> 5))[8:0];
+  }
+  // Out of YUV, by the factors of command 2Ch.
+  fn turned(c: u36) -> u36 {
+    let u = sext(c[35:27], 32);
+    let v = sext(c[26:18], 32);
+    let l = c[17:9];
+    let r = l + (factor(0) * v + 0x80)[16:8];
+    let g = l + (factor(1) * u + factor(2) * v + 0x80)[16:8];
+    let b = l + (factor(3) * u + 0x80)[16:8];
+    return cat(r, g, b, l);
+  }
+  fn factor(i: u2) -> u32 { return cat(sext(factors[i], 31), 1'd1); }
+
+  // The colour of a texture at a place, 9 bits for each channel. `mixes` and `by_colour` are the cycle's, `first` is the
+  // colour that the first cycle has made.
+  fn sampled(n: u3, where: u34, mixes: u1, by_colour: u1, first: u36) -> u36 {
+    if by_colour && !wide { return cat(first[17:9], first[17:9], first[17:9], first[17:9]); }
+    let w = tile[n];
+    let e = extent[n];
+    let s = along(where[33:17], w[9], e[47:36], e[23:12], w[3:0]);
+    let t = along(where[16:0], w[19], e[35:24], e[11:0], w[13:10]);
+    let fine = wide || palette;
+    let fs = fine ? s[4:0] : 5'd0;
+    let ft = fine ? t[4:0] : 5'd0;
+    let s0 = repeated(sar(s, 3'd5), w[7:4], w[8]);
+    let t0 = repeated(sar(t, 3'd5), w[17:14], w[18]);
+    let t2 = zext(t0[7:0], 32);
+    let upper = zext(fs, 6) + zext(ft, 6) >= 32;
+    let four = mixes && middle && fs == 16 && ft == 16;
+    let yuv = w[55:53] == 1 && !palette;
+    var a: u32 = 0;
+    var b: u32 = 0;
+    var c: u32 = 0;
+    var d: u32 = 0;
+    var fc = fs;
+    if !yuv && (fs | ft) == 0 && !by_colour { a = texel(w, s0, t2, 0, 0); }
+    else {
+      let s1 = wide ? repeated(sar(s, 3'd5) + 1, w[7:4], w[8]) : s0;
+      let below = wide ? repeated(sar(t, 3'd5) + 1, w[17:14], w[18]) : t0;
+      let apart = below - t0;
+      let t1 = t2 + (slt(apart, 32'hFFFFFF01) ? 32'hFFFFFF01 : apart);
+      if yuv {
+        let pair0 = s0 >> 1;
+        let pair1 = (s1 + s1 - s0) >> 1;
+        fc = cat(s0[0], fs[4:1]);
+        a = texel_yuv(w, s0, t2, pair0);
+        if fine {
+          b = texel_yuv(w, s1, t2, pair1);
+          c = texel_yuv(w, s0, t1, pair0);
+          d = texel_yuv(w, s1, t1, pair1);
+        }
+      } else {
+        if four || !upper { a = texel(w, s0, t2, 0, upper); }
+        if four || upper { d = texel(w, s1, t1, 3, upper); }
+        if mixes || by_colour {
+          b = texel(w, s1, t2, 1, upper);
+          c = texel(w, s0, t1, 2, upper);
+        }
+      }
+    }
+    if !fine { fc = 0; }
+    let r0 = first[35:27];
+    let g0 = first[26:18];
+    let b0 = first[17:9];
+    let off: u9 = yuv && !by_colour ? 9'h180 : 9'd0;
+    let made = !yuv && (fs | ft) == 0 && !by_colour ? cat(1'd0, a[31:24], 1'd0, a[23:16], 1'd0, a[15:8], 1'd0, a[7:0])
+      : cat(mixed(a[31:24], b[31:24], c[31:24], d[31:24], fc, ft, mixes, by_colour, r0, g0, b0) + off,
+            mixed(a[23:16], b[23:16], c[23:16], d[23:16], fc, ft, mixes, by_colour, r0, g0, b0) + off,
+            mixed(a[15:8], b[15:8], c[15:8], d[15:8], fs, ft, mixes, by_colour, r0, g0, b0),
+            mixed(a[7:0], b[7:0], c[7:0], d[7:0], fs, ft, mixes, by_colour, r0, g0, b0));
+    return mixes || by_colour ? made : turned(made);
+  }
+  // Which tiles the two cycles take, and how far between them the place is (9 bits): by how far apart the places of this
+  // pixel, of the next and of the one below are.
+  fn level(here: u35, next: u35, under: u35) -> u15 {
+    let over = here[34] | next[34] | under[34];
+    let d = largest(largest(distance(next[33:17], here[33:17]), distance(under[33:17], here[33:17])), largest(distance(next[16:0], here[16:0]), distance(under[16:0], here[16:0])));
+    let plain = !sharpen && !detail;
+    var far: u1 = 0;
+    var near: u1 = 0;
+    var part: u9 = 0xFF;
+    var up: u3 = 0;
+    if over || d >= 0x4000 {
+      far = 1;
+    } else if d < 32 {
+      far = level_most == 0;
+      near = 1;
+      if plain { part = far ? 9'hFF : 9'd0; }
+      else { part = (zext(d[8:0] > zext(least_level, 9) ? d[8:0] : zext(least_level, 9), 9) << 3) + (sharpen ? 9'h100 : 9'd0); }
+    } else {
+      let n = log2(zext(d[17:5], 18));
+      far = n >= zext(level_most, 5);
+      if !(far && plain) {
+        part = zext(((zext(d, 21) << 3) >> n)[7:0], 9);
+        up = n[2:0];
+      }
+    }
+    if !levels { return cat(tile_used, tile_used + 1, part); }
+    if far { up = level_most; }
+    if !detail {
+      let one = tile_used + up;
+      return cat(one, far || (!sharpen && near) ? one : one + 1, part);
+    }
+    return cat(tile_used + up + (near ? 3'd0 : 3'd1), tile_used + up + (far || near ? 3'd1 : 3'd2), part);
+  }
+  // The distance, less 1 if it is below 0.
+  fn distance(a: u17, b: u17) -> u18 {
+    let d = sext(a, 18) - sext(b, 18);
+    return d[17] ? ~d : d;
+  }
+  fn largest(a: u18, b: u18) -> u18 { return a > b ? a : b; }
+
+  // A half out of a texture for the copying of four at once: that at a place or up to three after it. Of a texture whose
+  // pixels have 4 or 8 bits and no palette, the first two halves are made of two pixels each.
+  fn copied(w: u56, s: u32, t: u32, k: u2) -> u16 {
+    let line = cat(cat(w[40:32], 3'd0) + (zext(w[49:41], 12) << 3) * t[11:0], 1'd0);
+    let shift = w[52] ? 2'd2 : w[52:51];
+    let most = palette || w[52:51] == 3 ? 11'h3FF : 11'h7FF;
+    let swap = cat(t[0], 3'd0);
+    if !k[1] && w[52:51] != 2 && !palette {
+      let a = repeated(s + zext(cat(k, 1'd0), 32), w[7:4], w[8]);
+      let b = repeated(s + zext(cat(k, 1'd1), 32), w[7:4], w[8]);
+      return cat(eighth(w[52:51], line + (a[12:0] << shift) ^ zext(swap, 13), most), eighth(w[52:51], line + (b[12:0] << shift) ^ zext(swap, 13), most));
+    }
+    let one = repeated(s + zext(k, 32), w[7:4], w[8]);
+    let at = line + (one[12:0] << shift) ^ zext(swap, 13);
+    let h = tmem[at[12:2] & most];
+    if !palette { return h; }
+    let i = w[52:51] == 0 ? cat(w[23:20], (h >> (4'd12 - cat(at[1:0], 2'd0)))[3:0]) : at[1] ? h[7:0] : h[15:8];
+    return tmem[cat(1'd1, i, k)];
+  }
+  fn eighth(size: u2, at: u13, most: u11) -> u8 {
+    let h = tmem[at[12:2] & most];
+    if size == 1 { return at[1] ? h[7:0] : h[15:8]; }
+    if size == 0 {
+      let n = (h >> (4'd12 - cat(at[1:0], 2'd0)))[3:0];
+      return cat(n, n);
+    }
+    return h[15:8];
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The combiner
+
+  proc set_source(i: u5, r: u9, g: u9, b: u9, a: u9) {
+    source[cat(i, 2'd0)] = r;
+    source[cat(i, 2'd1)] = g;
+    source[cat(i, 2'd2)] = b;
+    source[cat(i, 2'd3)] = a;
+  }
+  proc set_bytes(i: u5, c: u32) { set_source(i, zext(c[31:24], 9), zext(c[23:16], 9), zext(c[15:8], 9), zext(c[7:0], 9)); }
+  // The source that a number in command 3Ch names, and in bit 5 whether its alpha is for all channels.
+  fn source_a(n: u4) -> u5 { return n < 8 ? zext(n, 5) : NOTHING; }
+  fn source_b(n: u4) -> u5 { return n < 6 ? zext(n, 5) : n == 6 ? KEY_CENTRE : n == 7 ? K4 : NOTHING; }
+  fn source_c(n: u5) -> u6 {
+    match n {
+      0 | 1 | 2 | 3 | 4 | 5 => { return zext(n, 6); }
+      6 => { return cat(1'd0, KEY_SCALE); }
+      7 | 8 | 9 | 10 | 11 | 12 => { return cat(1'd1, n - 7); }
+      13 => { return cat(1'd0, LEVEL); }
+      14 => { return cat(1'd0, PRIMITIVE_LEVEL); }
+      15 => { return cat(1'd0, K5); }
+      _ => { return cat(1'd0, NOTHING); }
+    }
+  }
+  fn source_d(n: u3) -> u5 { return n == 7 ? NOTHING : zext(n, 5); }
+  fn source_alpha(n: u3) -> u5 { return n == 0 ? LEVEL : n == 6 ? PRIMITIVE_LEVEL : source_d(n); }
+  // The colour of the texture that the first cycle calls the second is what the second cycle calls the first.
+  fn exchanged(i: u5, second: u1) -> u5 { return second && cycle == TWO_CYCLES && (i == TEXEL0 || i == TEXEL1) ? i ^ 3 : i; }
+  proc choose() {
+    needs_texel0 = 0;
+    needs_texel1 = 0;
+    needs_level = levels;
+    for n: u2 in 0 .. 2 {
+      let second = n[0];
+      let c = combine;
+      let a = exchanged(source_a(second ? c[40:37] : c[55:52]), second);
+      let b = exchanged(source_b(second ? c[27:24] : c[31:28]), second);
+      let m = source_c(second ? c[36:32] : c[51:47]);
+      let by = exchanged(m[4:0], second);
+      let d = exchanged(source_d(second ? c[8:6] : c[17:15]), second);
+      let aa = exchanged(source_d(second ? c[23:21] : c[46:44]), second);
+      let ab = exchanged(source_d(second ? c[5:3] : c[14:12]), second);
+      let am = exchanged(source_alpha(second ? c[20:18] : c[43:41]), second);
+      let ad = exchanged(source_d(second ? c[2:0] : c[11:9]), second);
+      for k: u3 in 0 .. 3 {
+        pick[cat(second, k[1:0], 2'd0)] = cat(a, k[1:0]);
+        pick[cat(second, k[1:0], 2'd1)] = cat(b, k[1:0]);
+        pick[cat(second, k[1:0], 2'd2)] = cat(by, m[5] ? 2'd3 : k[1:0]);
+        pick[cat(second, k[1:0], 2'd3)] = cat(d, k[1:0]);
+      }
+      pick[cat(second, 4'd12)] = cat(aa, 2'd3);
+      pick[cat(second, 4'd13)] = cat(ab, 2'd3);
+      pick[cat(second, 4'd14)] = cat(am, 2'd3);
+      pick[cat(second, 4'd15)] = cat(ad, 2'd3);
+      if second || cycle == TWO_CYCLES {
+        if a == TEXEL0 || b == TEXEL0 || by == TEXEL0 || d == TEXEL0 || aa == TEXEL0 || ab == TEXEL0 || am == TEXEL0 || ad == TEXEL0 { needs_texel0 = 1; }
+        if a == TEXEL1 || b == TEXEL1 || by == TEXEL1 || d == TEXEL1 || aa == TEXEL1 || ab == TEXEL1 || am == TEXEL1 || ad == TEXEL1 { needs_texel1 = 1; }
+        if by == LEVEL || am == LEVEL { needs_level = 1; }
+      }
+    }
+  }
+  // Of 9 bits the uppermost quarter stands for numbers below 0.
+  fn opened(v: u9) -> u32 { return sext(cat(v[8] & v[7], v), 32); }
+  fn combined(i: u3) -> u9 {
+    let product = (opened(source[pick[cat(i, 2'd0)]]) - opened(source[pick[cat(i, 2'd1)]])) * sext(source[pick[cat(i, 2'd2)]], 32) + 0x80;
+    return product[16:8] + source[pick[cat(i, 2'd3)]];
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The blender
+
+  // 8 bits of a quotient, by a circuit whose remainder has 4 bits: where that is too few the result is what comes of it.
+  fn quotient(n: u11, d: u4) -> u8 {
+    var rest = zext(n[10:8], 4) - d;
+    var took: u1 = 0;
+    var q = n[7:0];
+    for i: u4 in 0 .. 8 {
+      let next = cat(rest[2:0], q[7]);
+      let sum = zext(next, 5) + (took ? zext(~d, 5) + 1 : zext(d, 5));
+      took = sum[4];
+      rest = sum[3:0];
+      q = cat(q[6:0], took);
+    }
+    return q;
+  }
+  // A cycle: p * a + m * b of two colours, by how their four are chosen. `last`: the only cycle or the second.
+  fn blended(modes: u8, last: u1, colour: u24, alpha: u8, picture: u24, cover: u8, shade_alpha: u8, blends: u1, full: u1, less_a: u3, less_b: u3) -> u24 {
+    let m = one_of(modes[3:2], colour, picture);
+    if last && colour_if_full && !full { return m; }
+    let p = one_of(modes[7:6], colour, picture);
+    if last && (!blends || (modes[5:4] == 0 && modes[1:0] == 0 && alpha == 0xFF)) { return p; }
+    let a8 = modes[5:4] == 0 ? alpha : modes[5:4] == 1 ? fog[7:0] : modes[5:4] == 2 ? shade_alpha : 8'd0;
+    var a = a8[7:3];
+    var b = modes[1:0] == 0 ? ~a8[7:3] : modes[1:0] == 1 ? cover[7:3] : modes[1:0] == 2 ? 5'd31 : 5'd0;
+    if modes[1:0] == 1 {
+      a = (a >> less_a) & 0x1C;
+      b = (b >> less_b) | 3;
+    }
+    let r = zext(p[23:16], 14) * zext(a, 14) + zext(m[23:16], 14) * (zext(b, 14) + 1);
+    let g = zext(p[15:8], 14) * zext(a, 14) + zext(m[15:8], 14) * (zext(b, 14) + 1);
+    let l = zext(p[7:0], 14) * zext(a, 14) + zext(m[7:0], 14) * (zext(b, 14) + 1);
+    if !last || always_blend { return cat(r[12:5], g[12:5], l[12:5]); }
+    let whole = zext(a[4:2], 4) + zext(b[4:2], 4) + 1;
+    return cat(quotient(r[12:2], whole), quotient(g[12:2], whole), quotient(l[12:2], whole));
+  }
+  fn one_of(n: u2, colour: u24, picture: u24) -> u24 { return n == 0 ? colour : n == 1 ? picture : n == 2 ? blend_colour[31:8] : fog[31:8]; }
+  fn dithered(v: u8, d: u3) -> u8 { return d < v[2:0] ? (v > 247 ? 8'hFF : cat(v[7:3] + 1, 3'd0)) : v; }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // A pixel
+
+  // Which of a pixel's eight samples lie within the edges: bit 0 is at the upper left; each of the four lines has two,
+  // half a pixel apart, those of the second and the fourth a quarter to the right.
+  fn covered(at: u13) -> u8 {
+    var c: u8 = 0;
+    for i: u3 in 0 .. 4 {
+      let a = cat(at, 3'd0) + (i[0] ? 16'd2 : 16'd0);
+      let l = (left >> cat(i[1:0], 4'd0))[15:0];
+      let r = (right >> cat(i[1:0], 4'd0))[15:0];
+      c = c | (cat(6'd0, a + 4 >= l && a + 4 < r, a >= l && a < r) << cat(i[1:0], 1'd0));
+    }
+    return c;
+  }
+  fn bits_of(c: u8) -> u4 {
+    let a = (c & 0x55) + ((c >> 1) & 0x55);
+    let b = (a & 0x33) + ((a >> 2) & 0x33);
+    return (b[3:0] + b[7:4]);
+  }
+  // A colour's channel where the first covered sample is.
+  fn shade_of(i: u3, right_by: u2, down_by: u2) -> u8 {
+    if (right_by | down_by) == 0 { return within(now[i][24:16]); }
+    let v = (now[i][29:14] << 2) + zext(right_by, 16) * along_x[i][29:14] + zext(down_by, 16) * along_y[i][29:14];
+    return within(v[12:4]);
+  }
+  fn depth_of(right_by: u2, down_by: u2) -> u18 {
+    let v = (sar(now[7], 4'd10) << 2) + zext(right_by, 32) * sar(along_x[7], 4'd10) + zext(down_by, 32) * sar(along_y[7], 4'd10);
+    return within_depth(v[23:5]);
+  }
+
+  proc pixel() {
+    let samples = x >= whole_from && x < whole_to ? 8'hFF : covered(x);
+    if samples == 0 || (!smooth && !samples[0]) { return; }
+    noise = cat(noise[14:0], noise[15] ^ noise[13] ^ noise[12] ^ noise[10]);
+    var cover = bits_of(samples);
+    let first = samples[0] ? 3'd0 : samples[1] ? 3'd1 : samples[2] ? 3'd2 : samples[3] ? 3'd3 : samples[4] ? 3'd4 : samples[5] ? 3'd5 : samples[6] ? 3'd6 : 3'd7;
+    let down_by = first[2:1];
+    let right_by = cat(first[0], first[1]);
+    let shade_alpha = shade_of(3, right_by, down_by);
+    set_source(SHADE, zext(shade_of(0, right_by, down_by), 9), zext(shade_of(1, right_by, down_by), 9), zext(shade_of(2, right_by, down_by), 9), zext(shade_alpha, 9));
+
+    if needs_texel0 || needs_texel1 || needs_level {
+      let here = place(now[4], now[5], now[6]);
+      var one = tile_used;
+      var two = tile_used + 1;
+      if needs_level {
+        let next = place(now[4] + start[4], now[5] + start[5], now[6] + start[6]);
+        let under = place(now[4] + (along_y[4] & 0xFFFF8000), now[5] + (along_y[5] & 0xFFFF8000), now[6] + (along_y[6] & 0xFFFF8000));
+        let l = level(here, next, under);
+        one = l[14:12];
+        two = l[11:9];
+        set_source(LEVEL, l[8:0], l[8:0], l[8:0], l[8:0]);
+      }
+      var t0: u36 = 0;
+      if needs_texel0 || (needs_texel1 && turn_first) {
+        t0 = sampled(one, here[33:0], filter[0], 0, 0);
+        set_source(TEXEL0, t0[35:27], t0[26:18], t0[17:9], t0[8:0]);
+      }
+      if needs_texel1 {
+        var where = here;
+        if cycle == ONE_CYCLE {
+          // The second colour is the next pixel's; at the end of a line, that of the next line's first.
+          two = one;
+          where = x == (from_left ? to : from) && long && next_drawn ? place(next_value[4], next_value[5], next_value[6])
+            : place(now[4] + start[4], now[5] + start[5], now[6] + start[6]);
+        }
+        let t1 = turn_first && !filter[1] ? turned(t0) : sampled(two, where[33:0], filter[1], turn_first, t0);
+        set_source(TEXEL1, t1[35:27], t1[26:18], t1[17:9], t1[8:0]);
+      }
+    }
+
+    // What is added to round, for red, green, blue and for alpha.
+    let line = one_field ? y >> 1 : y;
+    let spread = zext(cat(line[1:0], x[1:0]), 5);
+    let regular = DITHER[spread | (dither_colour[0] ? 5'd16 : 5'd0)];
+    let by_colour = !dither_colour[1] ? cat(regular, regular, regular) : dither_colour[0] ? 9'd0 : noise[8:0];
+    let by_alpha = dither_alpha == 3 ? 3'd0 : dither_alpha == 2 ? noise[11:9] : dither_alpha == 1 ? ~regular : regular;
+
+    set_source(COMBINED, 0, 0, 0, 0);
+    let speckle = cat(noise[2:0], 6'h20);
+    set_source(NOISE, speckle, speckle, speckle, 0);
+    var judged: u8 = 0; // the alpha that is compared
+    if cycle == TWO_CYCLES {
+      let a = combined(3);
+      let r = combined(0);
+      let g = combined(1);
+      let b = combined(2);
+      set_source(COMBINED, r, g, b, a);
+      let a8 = within(a);
+      let full = zext(a8, 9) + (a8 == 0xFF ? 9'd1 : 9'd0);
+      let sum = alpha_is_cover ? (cover_by_alpha ? ((zext(full, 13) * zext(cover, 13) + 4) >> 3)[8:0] : cat(cover, 5'd0)) : full + zext(by_alpha, 9);
+      judged = sum[8] ? 8'hFF : sum[7:0];
+    }
+    let a8 = within(combined(7));
+    let colour = cat(within(combined(4)), within(combined(5)), within(combined(6)));
+    let full = zext(a8, 9) + (a8 == 0xFF ? 9'd1 : 9'd0);
+    var part = cat(cover, 5'd0);
+    if cover_by_alpha {
+      part = ((zext(full, 13) * zext(cover, 13) + 4) >> 3)[8:0];
+      cover = part[8:5];
+    }
+    let sum = alpha_is_cover ? part : full + zext(by_alpha, 9);
+    let alpha = sum[8] ? 8'hFF : sum[7:0];
+    if cycle != TWO_CYCLES { judged = alpha; }
+    if smooth && cover == 0 { return; }
+    if tests_alpha && judged < (alpha_noise ? noise[7:0] : blend_colour[7:0]) { return; }
+    let shaded = zext(shade_alpha, 9) + zext(by_alpha, 9);
+
+    // What the picture has there.
+    let place_of = row + zext(x, 24);
+    var there: u24 = 0;
+    var old: u3 = 7;
+    match colour_size {
+      0 => {}
+      1 => {
+        let a = colour_at + place_of;
+        let h = ram_half(a[23:1]);
+        let b = a[0] ? h[7:0] : h[15:8];
+        there = cat(b, b, b);
+      }
+      2 => {
+        let a = colour_at[23:1] + place_of[22:0];
+        let h = ram_half(a);
+        there = colour_grey ? cat(h[15:8], h[15:8], h[15:8]) : cat(h[15:11], 3'd0, h[10:6], 3'd0, h[5:1], 3'd0);
+        if reads_picture { old = colour_grey ? h[7:5] : cat(h[0], ram_ninth(a)); }
+      }
+      3 => {
+        let w = ram_word(colour_at[23:2] + place_of[21:0]);
+        there = w[31:8];
+        if reads_picture { old = w[7:5]; }
+      }
+    }
+
+    // Whether the pixel is in front of what is there.
+    let depth_place = depth_at[23:1] + place_of[22:0];
+    let z = tests_depth || writes_depth ? depth_of(right_by, down_by) : 18'd0;
+    let over = zext(cover, 5) + zext(old, 5) >= 8;
+    var blends = always_blend || (!over && smooth);
+    var less_a: u3 = 0;
+    var less_b: u3 = slope_log < 11 ? 3'd4 : 3'd7 - slope_log[2:0];
+    if tests_depth {
+      let kept = ram_half(depth_place);
+      let old_log = cat(kept[1:0], ram_ninth(depth_place));
+      let old_z = zext(depth_wide(kept[15:2]), 32);
+      let level_of = kept[15:13];
+      let zz = zext(z, 32);
+      less_a = slope_log <= old_log ? 3'd0 : slope_log - old_log > 4 ? 3'd4 : (slope_log - old_log)[2:0];
+      less_b = old_log <= slope_log ? 3'd0 : old_log - slope_log > 4 ? 3'd4 : (old_log - slope_log)[2:0];
+      var old_slope = zext(16'd1 << old_log, 17);
+      var level_with: u1 = 0;
+      if level_of < 3 {
+        if old_log == 15 {
+          level_with = 1;
+          old_slope = 0xFFFF;
+        } else {
+          let least = 17'd16 >> level_of;
+          old_slope = old_slope << 1;
+          if old_slope < least { old_slope = least; }
+        }
+      }
+      let widest = log2(zext(zext(slope, 17) | old_slope, 18));
+      let reach = 32'd8 << widest;
+      let behind = level_with || zz + reach >= old_z;
+      let before = level_with || sle(zz - reach, old_z);
+      let front = zz < old_z;
+      let empty = old_z == 0x3FFFF;
+      blends = always_blend || (!over && smooth && behind);
+      var passes: u1 = empty || (over ? front : before);
+      if depth_mode == 1 && front && behind && over {
+        let by = widest > 15 ? 5'd0 : widest;
+        let share = (((old_z >> by) - (zz >> by))[3:0]);
+        let less = (zext(share, 8) * zext(cover, 8)) >> 3;
+        cover = less > 8 ? 4'd8 : less[3:0];
+        passes = 1;
+      }
+      if depth_mode == 2 { passes = front || empty; }
+      if depth_mode == 3 { passes = behind && before && !empty; }
+      if !passes || (smooth && cover == 0) { return; }
+    }
+
+    // Colours and what is written.
+    let shade8 = shaded[8] ? 8'hFF : shaded[7:0];
+    var c = colour;
+    if cycle == TWO_CYCLES { c = blended(cat(blend[15:14], blend[11:10], blend[7:6], blend[3:2]), 0, c, alpha, there, cat(old, 5'd0), shade8, blends, over, less_a, less_b); }
+    c = blended(cycle == TWO_CYCLES ? cat(blend[13:12], blend[9:8], blend[5:4], blend[1:0]) : cat(blend[15:14], blend[11:10], blend[7:6], blend[3:2]),
+      1, c, alpha, there, cat(old, 5'd0), shade8, blends, over, less_a, less_b);
+    if dither_colour != 3 { c = cat(dithered(c[23:16], by_colour[2:0]), dithered(c[15:8], by_colour[5:3]), dithered(c[7:0], by_colour[8:6])); }
+    var new: u3 = 7;
+    match cover_mode {
+      0 => {
+        if blends {
+          let both = zext(old, 5) + zext(cover, 5);
+          new = both > 7 ? 3'd7 : both[2:0];
+        } else { new = cover[2:0] - 1; }
+      }
+      1 => { new = cover[2:0] + old; }
+      2 => {}
+      3 => { new = old; }
+    }
+    match colour_size {
+      0 => { clear_byte(colour_at + place_of); }
+      1 => { set_byte(colour_at + place_of, (colour_at[0] ^ place_of[0]) ? c[15:8] : c[23:16]); }
+      2 => {
+        let a = colour_at[23:1] + place_of[22:0];
+        if colour_grey { set_half(a, cat(c[23:16], new, 5'd0), 0); }
+        else { set_half(a, cat(c[23:19], c[15:11], c[7:3], new[2]), new[1:0]); }
+      }
+      3 => { set_word(colour_at[23:2] + place_of[21:0], cat(c, new, 5'd0), cat(c[8], c[8], 2'd0)); }
+    }
+    if writes_depth { set_half(depth_place, cat(depth_narrow(z), slope_log[3:2]), slope_log[1:0]); }
+  }
+  // A picture of 4 bits for each pixel cannot be drawn in: the byte becomes 0, and its ninth bit stays.
+  proc clear_byte(a: u24) {
+    let h = ram_half(a[23:1]);
+    set_half(a[23:1], a[0] ? cat(h[15:8], 8'd0) : cat(8'd0, h[7:0]), ram_ninth(a[23:1]));
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Lines
+
+  // Works out a line: the edges of its four lines, and the colours and so on where the edge xh is.
+  proc work_out(line: u13) {
+    let down = zext(line, 32) - sar(top, 2'd2);
+    let edge = xh + down * (slope_h << 2) + (late ? slope_h * 3 : 32'd0);
+    let part = cycle == COPIES ? 8'd0 : edge[14:7];
+    next_base = sar(edge, 4'd15);
+    for i: u4 in 0 .. 8 {
+      let k = i[2:0];
+      let e = along_edge[k] & 0xFFFFFE00;
+      let d = along_y[k] & 0xFFFFFE00;
+      let more = late ? e - sar(e, 2'd2) - d + sar(d, 2'd2) : 32'd0;
+      next_value[k] = (((value[k] + along_edge[k] * down) & 0xFFFFFE00) + more - (sar(along_x[k], 4'd8) & 0xFFFFFFFE) * zext(part, 32)) & 0xFFFFFC00;
+    }
+    let first = zext(line, 32) << 2;
+    let high = signed_more(top, zext(clip_top, 32));
+    let low = signed_less(bottom, zext(clip_bottom, 32));
+    let near = zext(cat(clip_left, 1'd0), 32);
+    let far = zext(cat(clip_right, 1'd0), 32);
+    var lefts: u64 = 0;
+    var rights: u64 = 0;
+    var least: u16 = 0xFFFF;
+    var most: u16 = 0;
+    var any: u1 = 0;
+    var beyond: u1 = 1;
+    var below: u1 = 1;
+    for i: u3 in 0 .. 4 {
+      let at = first + zext(i, 32);
+      let steps = at - (top & 0xFFFFFFFC);
+      let a = snapped(xh + steps * slope_h);
+      let b = snapped(slt(at, turn) ? xm + steps * slope_m : xl + (at - turn) * slope_l);
+      let l = from_left ? a : b;
+      let r = from_left ? b : a;
+      if slt(signed_less(l, r), far) { beyond = 0; }
+      if sge(signed_more(l, r), near) { below = 0; }
+      let out_of_it = sgt(sar(l, 1'd1), sar(r, 1'd1)) || slt(at, high) || sge(at, low);
+      let ll = out_of_it ? 16'hFFFF : signed_less(signed_more(l, near), far)[15:0];
+      let rr = out_of_it ? 16'd0 : signed_less(signed_more(r, near), far)[15:0];
+      if !out_of_it { any = 1; }
+      if ll < least { least = ll; }
+      if rr > most { most = rr; }
+      lefts = lefts | (zext(ll, 64) << cat(i[1:0], 4'd0));
+      rights = rights | (zext(rr, 64) << cat(i[1:0], 4'd0));
+    }
+    next_left = lefts;
+    next_right = rights;
+    next_from = least[15:3];
+    next_to = most[15:3];
+    next_drawn = any && !beyond && !below && !(one_field && line[0] != odd_field);
+  }
+  // An edge in 1/8 of a pixel, the lowest bit 1 if anything of it is lost. It has 27 bits.
+  fn snapped(v: u32) -> u32 { return cat(sext(v[26:12], 32)[31:1], v[12] | (v[11:0] != 0)); }
+
+  proc begin_line() {
+    if !ahead { work_out(zext(y, 13)); }
+    left = next_left;
+    right = next_right;
+    from = next_from;
+    to = next_to;
+    let base = next_base;
+    let drawn = next_drawn;
+    let first = zext(from_left ? next_from : next_to, 32) - base;
+    for i: u4 in 0 .. 8 { now[i[2:0]] = next_value[i[2:0]] + (cycle == COPIES ? 32'd0 : along_x[i[2:0]] * first); }
+    let length = from_left ? zext(next_to, 32) - base : base - zext(next_from, 32);
+    long = sge(length, 32'd8);
+    var least: u16 = 0xFFFF;
+    var most: u16 = 0;
+    for i: u3 in 0 .. 4 {
+      let l = (next_left >> cat(i[1:0], 4'd0))[15:0];
+      let r = (next_right >> cat(i[1:0], 4'd0))[15:0];
+      if l > most { most = l; }
+      if r < least { least = r; }
+    }
+    whole_from = most > 0xFFF8 ? 13'h1FFF : (most + 7)[15:3];
+    whole_to = (least + 1)[15:3];
+    row = zext(y, 24) * zext(colour_width, 24);
+    if cycle == ONE_CYCLE && needs_texel1 || !drawn {
+      work_out(zext(y, 13) + 1);
+      ahead = 1;
+    } else { ahead = 0; }
+    if drawn && from <= to {
+      x = cycle == FILLS || from_left ? from : to;
+      stage = cycle == FILLS ? FILL : cycle == COPIES ? COPY : PIXELS;
+    } else { end_line(); }
+  }
+  proc end_line() {
+    if y == last_y { stage = TAKE; }
+    else {
+      y = y + 1;
+      stage = LINE;
+    }
+  }
+
+  proc draw_pixel() {
+    clocks = cycle == TWO_CYCLES ? 8'd2 : 8'd1;
+    pixel();
+    if x == (from_left ? to : from) { end_line(); }
+    else {
+      x = from_left ? x + 1 : x - 1;
+      for i: u4 in 0 .. 8 { now[i[2:0]] = now[i[2:0]] + start[i[2:0]]; }
+    }
+  }
+
+  proc fill_some() {
+    for i: u2 in 0 .. 2 {
+      if stage == FILL {
+        let p = row + zext(x, 24);
+        var n: u13 = 1;
+        match colour_size {
+          0 => {}
+          1 => {
+            let a = colour_at + p;
+            if a[1:0] == 0 && x + 3 <= to {
+              set_word(a[23:2], fill, cat(fill[16], fill[16], fill[0], fill[0]));
+              n = 4;
+            } else { set_byte(a, (fill >> cat(~a[1:0], 3'd0))[7:0]); }
+          }
+          2 => {
+            let a = colour_at[23:1] + p[22:0];
+            if !a[0] && x + 1 <= to {
+              set_word(a[22:1], fill, cat(fill[16], fill[16], fill[0], fill[0]));
+              n = 2;
+            } else {
+              let h = a[0] ? fill[15:0] : fill[31:16];
+              set_half(a, h, cat(h[0], h[0]));
+            }
+          }
+          3 => { set_word(colour_at[23:2] + p[21:0], fill, cat(fill[16], fill[16], fill[0], fill[0])); }
+        }
+        if x + n > to { end_line(); } else { x = x + n; }
+      }
+    }
+  }
+
+  proc copy_some() {
+    let w = tile[tile_used];
+    let e = extent[tile_used];
+    let where = place(now[4], now[5], now[6]);
+    let s = sar(along(where[33:17], 0, e[47:36], 0, w[3:0]), 3'd5);
+    let t = repeated(sar(along(where[16:0], 0, e[35:24], 0, w[13:10]), 3'd5), w[17:14], w[18]);
+    let count: u4 = colour_size == 1 ? 4'd8 : 4'd4;
+    for k: u4 in 0 .. 8 {
+      if k < count && (from_left ? x + zext(k, 13) <= to : zext(from, 14) + zext(k, 14) <= zext(x, 14)) {
+        let p = row + zext(from_left ? x + zext(k, 13) : x - zext(k, 13), 24);
+        match colour_size {
+          0 => { clear_byte(colour_at + p); }
+          1 => {
+            let h = copied(w, s, t, k[2:1]);
+            set_byte(colour_at + p, k[0] ? h[7:0] : h[15:8]);
+          }
+          2 => {
+            let h = copied(w, s, t, k[1:0]);
+            if !tests_alpha || h[0] { set_half(colour_at[23:1] + p[22:0], h, cat(h[0], h[0])); }
+          }
+          3 => {}
+        }
+      }
+    }
+    if from_left ? zext(x, 14) + zext(count, 14) > zext(to, 14) : zext(from, 14) + zext(count, 14) > zext(x, 14) { end_line(); }
+    else {
+      x = from_left ? x + zext(count, 13) : x - zext(count, 13);
+      for i: u3 in 4 .. 7 { now[i] = now[i] + start[i]; }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Loading textures
+
+  proc begin_load(kind: u2) {
+    let c = command[0];
+    let low_s = c[55:44];
+    let low_t = c[43:32];
+    let high_s = c[23:12];
+    let high_t = c[11:0];
+    let block = kind == 1;
+    let width: u12 = block ? high_s - low_s + 1 : zext(high_s[11:2], 12) - zext(low_s[11:2], 12) + 1;
+    if (block ? width > 2048 : high_t[11:2] < low_t[11:2]) || width == 0 || image_size == 0 { return; }
+    extent[c[26:24]] = cat(low_s, low_t, high_s, high_t);
+    load_kind = kind;
+    load_tile = c[26:24];
+    load_at = 0;
+    load_width = zext(width, 13);
+    load_line = 0;
+    load_lines = block ? 13'd1 : zext(high_t[11:2], 13) - zext(low_t[11:2], 13) + 1;
+    load_step = 0;
+    let first = (block ? zext(low_t, 24) : zext(low_t[11:2], 24)) * zext(image_width, 24) + (block ? zext(low_s, 24) : zext(low_s[11:2], 24));
+    load_from = image_at + ((first << image_size) >> 1);
+    stage = LOAD;
+  }
+  proc load_some() {
+    let w = tile[load_tile];
+    let size = w[52:51];
+    let at = zext(load_at, 24);
+    let a = load_from + ((at << image_size) >> 1);
+    if load_kind == 2 {
+      // Each colour of a palette is put into four halves in a row.
+      let h = ram_half(a[23:1]);
+      let i = zext(w[40:32], 13) + (((image_size == 2 ? load_at << 2 : load_at) << size) >> 2);
+      for k: u3 in 0 .. 4 { tmem[cat(i[8:0], k[1:0])] = h; }
+    } else {
+      let d = ram_eight(a);
+      let t = load_kind == 1 ? ((zext(load_step, 23) * zext(command[0][11:0], 23)) >> 11)[11:0] : load_line[11:0];
+      let line = w[49:41] * t[8:0] + w[40:32];
+      if size == 3 || w[55:53] == 1 {
+        // Halves of the texture memory's two parts: red and green in the first, or U and V.
+        let grey = w[55:53] == 1;
+        let i = cat(line[7:0], 2'd0) + (size == 3 ? load_at[9:0] : load_at[10:1]) ^ zext(cat(t[0], 1'd0), 10);
+        tmem[cat(1'd0, i)] = grey ? cat(d[63:56], d[47:40]) : d[63:48];
+        tmem[cat(1'd0, i ^ 1)] = grey ? cat(d[31:24], d[15:8]) : d[31:16];
+        tmem[cat(1'd1, i)] = grey ? cat(d[55:48], d[39:32]) : d[47:32];
+        tmem[cat(1'd1, i ^ 1)] = grey ? cat(d[23:16], d[7:0]) : d[15:0];
+      } else {
+        let i = line + ((zext(load_at, 16) << size) >> 4)[8:0];
+        for k: u3 in 0 .. 4 { tmem[cat(i, k[1] ^ t[0], k[0])] = (d >> cat(~k[1:0], 4'd0))[15:0]; }
+      }
+    }
+    load_step = load_step + 1;
+    load_at = load_at + (load_kind == 2 && image_size == 2 ? 13'd1 : 13'd16 >> image_size);
+    if load_at >= load_width {
+      load_at = 0;
+      load_line = load_line + 1;
+      load_from = load_from + ((zext(image_width, 24) << image_size) >> 1);
+      if load_line == load_lines { stage = TAKE; }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Commands
+
+  fn length_of(c: u6) -> u5 {
+    if c[5:3] == 1 { return 4 + (c[2] ? 5'd8 : 5'd0) + (c[1] ? 5'd8 : 5'd0) + (c[0] ? 5'd2 : 5'd0); }
+    return c == 0x24 || c == 0x25 ? 5'd2 : 5'd1;
+  }
+  proc set_four(m: u2, at: u5, first: u3) {
+    let whole = command[at];
+    let part = command[at + 2];
+    for k: u3 in 0 .. 4 {
+      let by = cat(~k[1:0], 4'd0);
+      let v = cat((whole >> by)[15:0], (part >> by)[15:0]);
+      set_change(m, first + k, v);
+    }
+  }
+  proc set_change(m: u2, i: u3, v: u32) {
+    match m {
+      0 => { value[i] = v; }
+      1 => { along_x[i] = i == 7 ? v : v & 0xFFFFFFE0; }
+      2 => { along_edge[i] = v; }
+      3 => { along_y[i] = v; }
+    }
+  }
+  proc clear_changes() {
+    for i: u4 in 0 .. 8 {
+      value[i[2:0]] = 0;
+      along_x[i[2:0]] = 0;
+      along_edge[i[2:0]] = 0;
+      along_y[i[2:0]] = 0;
+    }
+  }
+  proc triangle() {
+    let c = command[0];
+    clear_changes();
+    from_left = c[55];
+    level_most = c[53:51];
+    tile_used = c[50:48];
+    bottom = sext(c[45:32], 32);
+    turn = sext(c[29:16], 32);
+    top = sext(c[13:0], 32);
+    xl = sar(sext(command[1][59:32], 32), 1'd1);
+    xh = sar(sext(command[2][59:32], 32), 1'd1);
+    xm = sar(sext(command[3][59:32], 32), 1'd1);
+    slope_l = sar(sext(command[1][29:2], 32), 1'd1);
+    slope_h = sar(sext(command[2][29:2], 32), 1'd1);
+    slope_m = sar(sext(command[3][29:2], 32), 1'd1);
+    late = c[55] == command[2][31];
+    var at: u5 = 4;
+    if c[58] {
+      set_four(0, at, 0);
+      set_four(1, at + 1, 0);
+      set_four(2, at + 4, 0);
+      set_four(3, at + 5, 0);
+      at = at + 8;
+    }
+    if c[57] {
+      set_four(0, at, 4);
+      set_four(1, at + 1, 4);
+      set_four(2, at + 4, 4);
+      set_four(3, at + 5, 4);
+      at = at + 8;
+    }
+    set_change(0, 7, 0);
+    set_change(1, 7, 0);
+    set_change(2, 7, 0);
+    set_change(3, 7, 0);
+    if c[56] {
+      set_change(0, 7, command[at][63:32]);
+      set_change(1, 7, command[at][31:0]);
+      set_change(2, 7, command[at + 1][63:32]);
+      set_change(3, 7, command[at + 1][31:0]);
+    }
+    draw();
+  }
+  proc rectangle() {
+    let c = command[0];
+    clear_changes();
+    from_left = 1;
+    late = 0;
+    level_most = 0;
+    tile_used = c[26:24];
+    top = zext(c[11:0], 32);
+    bottom = zext(cycle[1] ? c[43:32] | 3 : c[43:32], 32);
+    turn = bottom;
+    xh = zext(c[23:12], 32) << 13;
+    xl = zext(c[55:44], 32) << 13;
+    xm = xl;
+    slope_h = 0;
+    slope_m = 0;
+    slope_l = 0;
+    if c[61:57] == 5'b10010 {
+      let d = command[1];
+      value[4] = cat(d[63:48], 16'd0);
+      value[5] = cat(d[47:32], 16'd0);
+      let s = sext(d[31:16], 32) << 11;
+      let t = sext(d[15:0], 32) << 11;
+      if c[56] {
+        // s goes down the lines, and t along them.
+        along_x[5] = t;
+        along_edge[4] = s;
+        along_y[4] = s;
+      } else {
+        along_x[4] = s;
+        along_edge[5] = t;
+        along_y[5] = t;
+      }
+    } else { tile_used = 0; }
+    draw();
+  }
+  proc draw() {
+    if own_depth {
+      value[7] = cat(1'd0, depth_set[14:0], 16'd0);
+      along_x[7] = 0;
+      along_edge[7] = 0;
+      along_y[7] = 0;
+      slope = slope_set;
+      slope_log = cat((slope_set & 0xFF00) != 0, (slope_set & 0xF0F0) != 0, (slope_set & 0xCCCC) != 0, (slope_set & 0xAAAA) != 0);
+    } else {
+      let a = along_x[7][31:16];
+      let b = along_y[7][31:16];
+      let sum = zext(a[15] ? ~a & 0x7FFF : a, 17) + zext(b[15] ? ~b & 0x7FFF : b, 17);
+      let log = sum[16:15] != 0 ? 4'd15 : sum == 0 ? 4'd0 : (log2(zext(sum, 18)) + 1)[3:0];
+      slope = 16'd1 << log;
+      slope_log = log;
+    }
+    if slt(turn, top & 0xFFFFFFFC) { turn = 0x7FFF; }
+    for i: u4 in 0 .. 8 { start[i[2:0]] = from_left ? along_x[i[2:0]] : 0 - along_x[i[2:0]]; }
+    let first = sar(signed_more(top, zext(clip_top, 32)), 2'd2);
+    let last = sar(signed_less(bottom, zext(clip_bottom, 32)) - 1, 2'd2);
+    if slt(last, first) { return; }
+    y = first[11:0];
+    last_y = last[11:0];
+    ahead = 0;
+    stage = LINE;
+  }
+
+  proc obey() {
+    let c = command[0];
+    match c[61:56] {
+      0x08 | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x0E | 0x0F => { triangle(); }
+      0x24 | 0x25 | 0x36 => { rectangle(); }
+      0x29 => {
+        done_irq = 1;
+        dp_status = dp_status & ~11'h028;
+      }
+      0x2A => {
+        source[cat(KEY_CENTRE, 2'd1)] = zext(c[31:24], 9);
+        source[cat(KEY_SCALE, 2'd1)] = zext(c[23:16], 9);
+        source[cat(KEY_CENTRE, 2'd2)] = zext(c[15:8], 9);
+        source[cat(KEY_SCALE, 2'd2)] = zext(c[7:0], 9);
+      }
+      0x2B => {
+        source[cat(KEY_CENTRE, 2'd0)] = zext(c[15:8], 9);
+        source[cat(KEY_SCALE, 2'd0)] = zext(c[7:0], 9);
+      }
+      0x2C => {
+        factors[0] = c[53:45];
+        factors[1] = c[44:36];
+        factors[2] = c[35:27];
+        factors[3] = c[26:18];
+        set_source(K4, c[17:9], c[17:9], c[17:9], 0);
+        set_source(K5, c[8:0], c[8:0], c[8:0], 0);
+      }
+      0x2D => {
+        clip_left = c[55:44];
+        clip_top = c[43:32];
+        one_field = c[25];
+        odd_field = c[24];
+        clip_right = c[23:12];
+        clip_bottom = c[11:0];
+      }
+      0x2E => {
+        depth_set = c[31:16];
+        slope_set = c[15:0];
+      }
+      0x2F => {
+        cycle = c[53:52];
+        perspective = c[51];
+        detail = c[50];
+        sharpen = c[49];
+        levels = c[48];
+        palette = c[47];
+        palette_grey = c[46];
+        wide = c[45];
+        middle = c[44];
+        filter = cat(c[42], c[43]);
+        turn_first = c[41];
+        dither_colour = c[39:38];
+        dither_alpha = c[37:36];
+        blend = c[31:16];
+        always_blend = c[14];
+        alpha_is_cover = c[13];
+        cover_by_alpha = c[12];
+        depth_mode = c[11:10];
+        cover_mode = c[9:8];
+        colour_if_full = c[7];
+        reads_picture = c[6];
+        writes_depth = c[5];
+        tests_depth = c[4];
+        smooth = c[3];
+        own_depth = c[2];
+        alpha_noise = c[1];
+        tests_alpha = c[0];
+        choose();
+      }
+      0x30 => { begin_load(2); }
+      0x32 => { extent[c[26:24]] = cat(c[55:32], c[23:0]); }
+      0x33 => { begin_load(1); }
+      0x34 => { begin_load(0); }
+      0x35 => {
+        // A texture of more than 1024 pixels repeats after that many; one that does not repeat is kept within its edges.
+        let most_s = c[7:4] > 10 ? 4'd10 : c[7:4];
+        let most_t = c[17:14] > 10 ? 4'd10 : c[17:14];
+        tile[c[26:24]] = cat(c[55:20], c[19] || most_t == 0, c[18], most_t, c[13:10], c[9] || most_s == 0, c[8], most_s, c[3:0]);
+      }
+      0x37 => { fill = c[31:0]; }
+      0x38 => { fog = c[31:0]; }
+      0x39 => { blend_colour = c[31:0]; }
+      0x3A => {
+        set_bytes(PRIMITIVE, c[31:0]);
+        least_level = c[44:40];
+        let part = zext(c[39:32], 9);
+        set_source(PRIMITIVE_LEVEL, part, part, part, part);
+      }
+      0x3B => { set_bytes(ENVIRONMENT, c[31:0]); }
+      0x3C => {
+        combine = c[55:0];
+        set_source(ONE, 0x100, 0x100, 0x100, 0x100);
+        choose();
+      }
+      0x3D => {
+        image_size = c[52:51];
+        image_width = zext(c[41:32], 11) + 1;
+        image_at = c[23:0];
+      }
+      0x3E => { depth_at = c[23:0]; }
+      0x3F => {
+        colour_grey = c[55:53] != 0;
+        colour_size = c[52:51];
+        colour_width = zext(c[41:32], 11) + 1;
+        colour_at = c[23:0];
+      }
+      _ => {}
+    }
+  }
+  proc take() {
+    let w = dp_status[0] ? dmem[dp_current[11:3]] : cat(ram_word(dp_current[23:2]), ram_word(dp_current[23:2] + 1));
+    command[taken] = w;
+    dp_current = dp_current + 8;
+    if taken + 1 == length_of(taken == 0 ? w[61:56] : command[0][61:56]) {
+      taken = 0;
+      obey();
+    } else { taken = taken + 1; }
+  }
+
+  proc step() {
+    clocks = 1;
+    match stage {
+      TAKE => { take(); }
+      LINE => { begin_line(); }
+      PIXELS => { draw_pixel(); }
+      FILL => { fill_some(); }
+      COPY => { copy_some(); }
+      _ => { load_some(); }
+    }
+  }
+
+  tick {
+    if quiet { done_irq = 0; }
+    var used = debt;
+    for i: u8 in 0 .. CLOCKS {
+      if used < CLOCKS && (stage != TAKE || (dp_current < dp_end && !dp_status[1])) {
+        if stage == TAKE { dp_status = dp_status | 0x068; }
+        step();
+        used = used + clocks;
+      }
+    }
+    if used < CLOCKS {
+      used = CLOCKS;
+      if !dp_status[1] { dp_status = dp_status & ~11'h040; }
+    }
+    debt = used - CLOCKS;
+  }
+}

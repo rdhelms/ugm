@@ -1,0 +1,193 @@
+// The Nintendo 64 of 1996: a VR4300 (machines/vr4300), 8 MiB of memory (4 of them the Expansion Pak's), the Reality Coprocessor's
+// two processors (machines/rcp) and its interfaces, which this folder describes: the picture (video.ugm), the sound
+// (sound.ugm), the cartridge (cartridge.ugm), and the pads (serial.ugm). PAL is 1 for the console sold in Europe.
+//
+// The person supplies the cartridge. The start-up ROM is UGM's own (checks/n64-start-rom.ts), since the console's is Nintendo's.
+//
+// One tick is 48 clocks of the processor (93.75 MHz), which are 32 of the Reality Coprocessor's (62.5 MHz): 1953125 ticks a
+// second. The processor runs its instructions up to the tick's end, and reaches one device a tick at most; the
+// coprocessor's parts run their own clocks of the tick after it.
+//
+// Physical addresses: 00000000 the main memory; 03F00000 the memory chips' registers; 04000000-040BFFFF the signal processor, 04100000
+// the drawing chip's list, 04300000 the coprocessor's own registers (MI), 04400000 the picture, 04500000 the sound, 04600000 the
+// cartridge's interface, 04700000 the memory's (RI), 04800000 the pads'; 1FC00000 the start-up ROM and its chip; what lies
+// between 05000000 and 7FFFFFFF beside it the cartridge's bus.
+//
+// Derived from ares's Nintendo 64 core (ISC). Evidence: the claims in claims.json.
+//
+// Not described: the waits for the main memory, which its parts share; the memory chips' registers, which read 0, and writes
+// repeated over a stretch of memory (MI_MODE bit 7), both of which the console's start-up uses; the reset button; and
+// that a program that reads where nothing is stops the console.
+
+// What a pad says: on the upper half A, B, Z, Start, the cross (up, down, left, right), 0, 0, L, R, and the four yellow
+// buttons (up, down, left, right); then where the stick is, to the right and up, signed, about 85 at its end.
+fn n64_pad(held: u18, x: u8, y: u8, x2: u8, y2: u8) -> u32 {
+  // Without a stick at hand, the first four of what is held push it.
+  let across = held[2] ? 8'd176 : held[3] ? 8'd80 : n64_stick(x);
+  let up = held[1] ? 8'd176 : held[0] ? 8'd80 : 0 - n64_stick(y);
+  // A second stick stands for the yellow buttons.
+  let c_up = held[14] || sgt(8'hD0, y2);
+  let c_down = held[15] || sgt(y2, 8'h30);
+  let c_left = held[16] || sgt(8'hD0, x2);
+  let c_right = held[17] || sgt(x2, 8'h30);
+  // L, R and Start together tell the pad that its stick rests where it is now: it says so in place of Start.
+  let rests = held[7] && held[8] && held[9];
+  return cat(held[4], held[5], held[6], held[7] && !rests, held[10] && !held[11], held[11] && !held[10], held[12] && !held[13], held[13] && !held[12],
+    rests, 1'd0, held[8], held[9], c_up, c_down, c_left, c_right, rests ? 8'd0 : across, rests ? 8'd0 : up);
+}
+fn n64_stick(v: u8) -> u8 {
+  let wide = sext(v, 16) * 85;
+  return wide[14:7];
+}
+
+component n64(PAL: u1 = 0) {
+  const WORDS: u32 = 2097152;
+
+  // What is held, 1: held: 0..3 the stick pushed up, down, left, right; 4 A, 5 B, 6 Z, 7 Start, 8 L, 9 R; 10..13 the cross and 14..17
+  // the yellow buttons, up, down, left, right. Sticks are signed, to the right and down.
+  in keys1: u18;
+  in keys2: u18;
+  in keys3: u18;
+  in keys4: u18;
+  in x1: u8;
+  in y1: u8;
+  in cx1: u8;
+  in cy1: u8;
+  in x2: u8;
+  in y2: u8;
+  in cx2: u8;
+  in cy2: u8;
+  in x3: u8;
+  in y3: u8;
+  in cx3: u8;
+  in cy3: u8;
+  in x4: u8;
+  in y4: u8;
+  in cx4: u8;
+  in cy4: u8;
+
+  mem rdram: u32[WORDS];
+  mem spare: u4[WORDS];
+  mem dmem: u64[512];
+  reg dp_end: u24;
+  reg dp_current: u24;
+  reg dp_status: u11 = 0x080;
+
+  inst cpu: vr4300(CLOCKS = 48, RDRAM_WORDS = WORDS, rdram = rdram, spare = spare);
+  inst signal: rsp(CLOCKS = 32, RDRAM_WORDS = WORDS, rdram = rdram, spare = spare, dmem = dmem, dp_end = dp_end, dp_current = dp_current,
+    dp_status = dp_status);
+  inst drawing: rdp(CLOCKS = 32, RDRAM_WORDS = WORDS, rdram = rdram, spare = spare, dmem = dmem, dp_end = dp_end, dp_current = dp_current,
+    dp_status = dp_status);
+  inst video: n64_video(PAL = PAL, RDRAM_WORDS = WORDS, rdram = rdram, spare = spare);
+  inst sound: n64_sound(PAL = PAL, RDRAM_WORDS = WORDS, rdram = rdram);
+  inst cartridge: n64_cartridge(RDRAM_WORDS = WORDS, rdram = rdram, spare = spare);
+  inst serial: n64_serial(RDRAM_WORDS = WORDS, rdram = rdram, spare = spare);
+
+  host clock main(ticks = 1953125, seconds = 1);
+  host video picture(memory = video.picture, width = 640, height = 576, frame = video.frame, shown_height = video.rows, shown_width = columns,
+    pixel_shape = [video.across, video.down]);
+  host audio speaker(samples = 1953125, seconds = 20, strobe = sample, channels = [sound.left, sound.right]);
+  host media cartridge(memory = cartridge.page, length = cartridge.words, at = cartridge.page_at, fetch = cartridge.page_fetch);
+  host media start_rom(memory = serial.boot);
+  host save eeprom(memory = serial.eeprom);
+  host save cartridge_memory(memory = cartridge.saved);
+  host save controller_pak(memory = serial.pak);
+  host pad player1(input = keys1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 14, 15, 16, 17, 10, 11, 12, 13],
+    labels = ["A", "B", "Z", "Start", "L", "R", "C up", "C down", "C left", "C right", "Cross up", "Cross down", "Cross left", "Cross right"],
+    sticks = [x1, y1, cx1, cy1]);
+  host pad player2(input = keys2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 14, 15, 16, 17, 10, 11, 12, 13],
+    labels = ["A", "B", "Z", "Start", "L", "R", "C up", "C down", "C left", "C right", "Cross up", "Cross down", "Cross left", "Cross right"],
+    sticks = [x2, y2, cx2, cy2]);
+  host pad player3(input = keys3, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 14, 15, 16, 17, 10, 11, 12, 13],
+    labels = ["A", "B", "Z", "Start", "L", "R", "C up", "C down", "C left", "C right", "Cross up", "Cross down", "Cross left", "Cross right"],
+    sticks = [x3, y3, cx3, cy3]);
+  host pad player4(input = keys4, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 14, 15, 16, 17, 10, 11, 12, 13],
+    labels = ["A", "B", "Z", "Start", "L", "R", "C up", "C down", "C left", "C right", "Cross up", "Cross down", "Cross left", "Cross right"],
+    sticks = [x4, y4, cx4, cy4]);
+
+  // The coprocessor's own registers: which parts may call the processor, and bits that only read back.
+  reg allowed: u6;
+  reg mode: u10;          // the length of a repeated write, whether it is on, and two modes for tests
+  mem memory_registers: u32[8];
+  reg sound_clock: u5;
+
+  wire sample: u1;
+  wire columns: u10;
+  wire place: u12;        // the address's bits 31..20
+  wire reach: u1;
+  wire calls: u6;         // signal processor, pads, sound, picture, cartridge, drawing chip
+
+  comb {
+    place = cpu.addr[31:20];
+    reach = cpu.request;
+    calls = cat(drawing.irq, cartridge.irq, video.irq, sound.irq, serial.irq, signal.irq);
+    cpu.rcp_irq = (calls & allowed) != 0;
+    cpu.cart_irq = 0;
+
+    signal.go = reach && (place == 12'h040 ? cpu.addr[19:18] != 3 : place == 12'h041 || place == 12'h042);
+    signal.write = cpu.rw;
+    signal.offset = cpu.addr[23:0];
+    signal.value = cpu.dout;
+    drawing.quiet = reach && cpu.rw && place == 12'h043 && cpu.addr[3:2] == 0 && cpu.dout[11];
+
+    video.go = reach && place == 12'h044;
+    video.write = cpu.rw;
+    video.which = cpu.addr[5:2];
+    video.value = cpu.dout;
+
+    sound.go = reach && place == 12'h045;
+    sound.write = cpu.rw;
+    sound.which = cpu.addr[4:2];
+    sound.value = cpu.dout;
+
+    let start_chip = place == 12'h1FC;
+    cartridge.go = reach && !cpu.addr[31] && (place == 12'h046 || (place >= 12'h050 && !start_chip));
+    cartridge.write = cpu.rw;
+    cartridge.address = cpu.addr;
+    cartridge.value = cpu.dout;
+    cpu.wait = cartridge.go && cartridge.wait;
+
+    serial.go = reach && (place == 12'h048 || start_chip);
+    serial.write = cpu.rw;
+    serial.address = cpu.addr;
+    serial.value = cpu.dout;
+    serial.pad1 = n64_pad(keys1, x1, y1, cx1, cy1);
+    serial.pad2 = n64_pad(keys2, x2, y2, cx2, cy2);
+    serial.pad3 = n64_pad(keys3, x3, y3, cx3, cy3);
+    serial.pad4 = n64_pad(keys4, x4, y4, cx4, cy4);
+    serial.large = cartridge.large;
+
+    cpu.din = signal.go ? signal.read : video.go ? video.read : sound.go ? sound.read : cartridge.go ? cartridge.read : serial.go ? serial.read
+      : place == 12'h043 ? own_register(cpu.addr[3:2]) : place == 12'h047 ? memory_register(cpu.addr[4:2]) : 32'd0;
+    cpu.io_time = cartridge.go ? cartridge.took : 8'd20;
+
+    sample = sound_clock == 0;
+    columns = 640;
+  }
+
+  fn own_register(k: u2) -> u32 {
+    return k == 0 ? zext(mode, 32) : k == 1 ? 32'h02020102 : k == 2 ? zext(calls, 32) : zext(allowed, 32);
+  }
+  fn memory_register(k: u3) -> u32 {
+    return k == 2 ? zext(cat(memory_registers[3][4], memory_registers[0][3], 3'b110 | zext(memory_registers[6][0], 3)), 32) : memory_registers[k];
+  }
+
+  tick {
+    sound_clock = sound_clock == 19 ? 5'd0 : sound_clock + 1;
+    if reach && cpu.rw {
+      let v = cpu.dout;
+      if place == 12'h043 && cpu.addr[3:2] == 0 {
+        mode = cat(v[13] ? 1'd1 : v[12] ? 1'd0 : mode[9], v[10] ? 1'd1 : v[9] ? 1'd0 : mode[8], v[8] ? 1'd1 : v[7] ? 1'd0 : mode[7], v[6:0]);
+      }
+      if place == 12'h043 && cpu.addr[3:2] == 3 {
+        let on = cat(v[11], v[9], v[7], v[5], v[3], v[1]);
+        let off = cat(v[10], v[8], v[6], v[4], v[2], v[0]);
+        allowed = (allowed & ~off) | on;
+      }
+      if place == 12'h047 {
+        let k = cpu.addr[4:2];
+        memory_registers[k] = k == 6 ? 32'd0 : k == 7 ? 32'hFF : v;
+      }
+    }
+  }
+}

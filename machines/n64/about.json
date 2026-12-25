@@ -1,0 +1,91 @@
+{
+  "machine": "n64",
+  "name": "Nintendo 64",
+  "summary": "Nintendo's 64-bit console of 1996: a VR4300 processor beside a coprocessor of two processors, one that turns lists into sound and drawing commands and one that draws them, with textures, depth and smooth edges. The person supplies the cartridges.",
+  "games": [
+    "Super Mario 64",
+    "The Legend of Zelda: Ocarina of Time",
+    "GoldenEye 007",
+    "Mario Kart 64",
+    "Banjo-Kazooie",
+    "Star Fox 64",
+    "Wave Race 64"
+  ],
+  "parts": {
+    "n64": {
+      "name": "Nintendo 64",
+      "about": "The console with 8 MiB of memory, a cartridge and four pads, of which the first holds a Controller Pak.",
+      "members": {
+        "cpu": "VR4300 processor",
+        "signal": "Signal processor",
+        "drawing": "Drawing chip",
+        "video": "Video interface",
+        "sound": "Audio interface",
+        "cartridge": "Cartridge",
+        "serial": "Pads, EEPROM and start-up ROM",
+        "rdram": "Main memory",
+        "dmem": "Signal processor's memory for data"
+      }
+    },
+    "n64_video": {
+      "name": "Video interface",
+      "about": "Reads a picture from the main memory, smooths its edges and stretches it to the 640 dots of a television's line.",
+      "members": {
+        "picture": "Picture",
+        "rdram": "Main memory"
+      }
+    },
+    "n64_sound": {
+      "name": "Audio interface",
+      "about": "Reads pairs of samples from the main memory at the rate that the program sets, one stretch of memory after another.",
+      "members": {
+        "rdram": "Main memory"
+      }
+    },
+    "n64_cartridge": {
+      "name": "Cartridge and its interface",
+      "about": "The cartridge's ROM and its memory for saved games, battery-kept RAM or flash memory, and the interface that moves blocks between them and the main memory.",
+      "members": {
+        "page": "The page of the ROM at hand",
+        "saved": "Saved games",
+        "rdram": "Main memory"
+      }
+    },
+    "n64_serial": {
+      "name": "Pads, EEPROM and start-up ROM",
+      "about": "The interface and the chip that carry messages to the four pads, the Controller Pak and the cartridge's EEPROM, and that chip's start-up ROM.",
+      "members": {
+        "boot": "Start-up ROM",
+        "chip": "The chip's 64 bytes of memory",
+        "eeprom": "The cartridge's EEPROM",
+        "pak": "Controller Pak",
+        "rdram": "Main memory"
+      }
+    },
+    "n64_video_bench": {
+      "name": "Video interface test bench",
+      "about": "The video interface beside a small main memory, for running its tests.",
+      "members": {
+        "video": "Video interface"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's Nintendo 64",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "paraLLEl-RDP, the drawing chip and the video interface's picture of ares's Nintendo 64",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/vulkan/parallel-rdp",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2020 Themaister",
+      "licenceText": "licences/parallel-rdp-MIT.txt"
+    }
+  ]
+}

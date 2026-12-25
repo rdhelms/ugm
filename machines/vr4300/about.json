@@ -1,0 +1,36 @@
+{
+  "machine": "vr4300",
+  "name": "NEC VR4300 processor",
+  "summary": "The main processor of the Nintendo 64: a MIPS processor of 1995 that works on 64 bits, with a table of memory pages, two caches and a floating-point unit.",
+  "partOf": [
+    "Nintendo 64"
+  ],
+  "parts": {
+    "vr4300": {
+      "name": "VR4300 processor",
+      "about": "Runs whole instructions, each taking its own clocks, with its table of pages, its two caches, its floating-point unit, its exceptions and its clock register, and the main memory beside it.",
+      "members": {
+        "r": "Registers",
+        "f": "Floating-point registers",
+        "rdram": "Main memory"
+      }
+    },
+    "vr4300_bench": {
+      "name": "VR4300 test bench",
+      "about": "The processor with every answer of a device given to it from outside, for running its tests.",
+      "members": {
+        "cpu": "Processor"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's Nintendo 64 processor",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/cpu",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    }
+  ]
+}

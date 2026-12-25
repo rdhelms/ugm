@@ -1,0 +1,1338 @@
+// The processor of the Nintendo 64: NEC's VR4300, a MIPS III processor of 64 bits with a table of 32 pairs of pages, an
+// instruction cache of 16 KiB, a data cache of 8 KiB that writes back, and a floating-point unit.
+//
+// Time. One tick is CLOCKS of the processor's clocks. In a tick the processor runs whole instructions, each taking its
+// own clocks, until it has used the tick's: what the last one takes beyond them is taken from the next tick. `now`
+// counts the clocks used and `until` those given, so an instruction's place in time is known to the clock.
+//
+// Memory. The main memory (RDRAM, from physical address 0) is read and written here, in the instruction that asks. Every
+// other address is a device's: the processor puts out a request (`request`, `rw`, `addr`, `size`, `dout`) for one tick, or for
+// as long as the device sets `wait`; the device answers `din` in the last of them, and the instruction ends in the next
+// tick, `io_time` clocks after the request, or as many more as it takes to come to that tick. A device sees one
+// word of 32 bits: for a byte or a halfword, `dout` carries the register moved to that place, and of a doubleword the
+// upper word. An access by way of the cache to a device, or a read of a doubleword of one, stops the processor for good.
+//   `spare` holds the bits that the memory chips have beside the 8 of each byte, 2 for each halfword; the processor
+//   writes into both the lowest bit of the halfword.
+// A word of memory has the byte at the lowest address in bits 31..24.
+//
+// Clocks. An instruction takes 1; what follows is added.
+//   an instruction not in its cache   48
+//   data in its cache 1, not in it 40, and 40 more when changed data must first be written back
+//   MULT, MULTU 4; DMULT, DMULTU 7; DIV, DIVU 36; DDIV, DDIVU 68
+//   floating point: add, subtract 2; multiply 4 or 7 (single or double); divide, square root 28 or 57; conversions to
+//   and from whole numbers 4; double to single 1
+//   main memory past the caches 0; a device what `io_time` says
+//
+// Derived from ares's Nintendo 64 core (ISC): these clocks, the exceptions, the bits of the registers of coprocessor 0,
+// and what MULT, DIV and SRA make of numbers that are not of 32 bits.
+// Evidence: the claims in claims.json.
+//
+// Not described: reading and writing bytes in the other order (Status bit 25, Config bit 15), the traps on a watched
+// address, the reset interrupts, which entry of the table wins when two match, and the clocks for which one instruction
+// waits for another's result. The Random register is a count of the clocks.
+
+component vr4300(CLOCKS: u8 = 1, RDRAM_WORDS: u32 = 1048576) {
+  // Exceptions.
+  const INTERRUPT: u5 = 0;
+  const MODIFIED: u5 = 1;
+  const LOAD_MISS: u5 = 2;
+  const STORE_MISS: u5 = 3;
+  const LOAD_ADDRESS: u5 = 4;
+  const STORE_ADDRESS: u5 = 5;
+  const SYSCALL: u5 = 8;
+  const BREAK: u5 = 9;
+  const RESERVED: u5 = 10;
+  const UNUSABLE: u5 = 11;
+  const OVERFLOW: u5 = 12;
+  const TRAP: u5 = 13;
+  const FLOAT: u5 = 15;
+
+  // Sizes: the number of bytes less 1.
+  const BYTE: u3 = 0;
+  const HALF: u3 = 1;
+  const WORD: u3 = 3;
+  const DUAL: u3 = 7;
+
+  in din: u32;
+  in io_time: u8;
+  in wait: u1;
+  in rcp_irq: u1;  // interrupt lines 2 and 3
+  in cart_irq: u1;
+
+  out request: u1;
+  out rw: u1;      // 1: a write
+  out addr: u32;   // the physical address
+  out size: u3;
+  out dout: u32;
+
+  mem rdram: u32[RDRAM_WORDS];
+  mem spare: u4[RDRAM_WORDS];
+
+  mem r: u64[32];
+  reg hi: u64;
+  reg lo: u64;
+  reg pc: u64 = 0xFFFFFFFFBFC00000;  // the address of the next instruction
+  reg npc: u64 = 0xFFFFFFFFBFC00004; // the address of the one after it
+  reg slot: u1; // the next instruction is in a branch's delay slot
+
+  // Coprocessor 0.
+  reg index: u32;
+  reg entry_lo0: u32;
+  reg entry_lo1: u32;
+  reg page_table: u41;   // Context bits 63..23
+  reg page_mask: u32;
+  reg wired: u6;
+  reg bad: u64;
+  reg entry_hi: u64;
+  reg compare: u32;
+  reg status: u32 = 0x3450FF04;
+  reg code: u5;          // Cause: the last exception, the coprocessor that it is about, whether in a delay slot, and
+  reg about: u2;         // the software interrupts
+  reg delayed: u1;
+  reg software: u2;
+  reg timer: u1;         // and the timer's
+  reg epc: u64;
+  reg config: u32 = 0x7006E460;
+  reg linked: u32;       // LLAddr
+  reg holding: u1;
+  reg watch_lo: u32;
+  reg watch_hi: u4;
+  reg xpage_table: u31;  // XContext bits 63..33
+  reg parity: u8;
+  reg tag_lo: u32;
+  reg error_epc: u64;
+  reg latch: u64;        // the last value written to a register of coprocessor 0, which those that do not exist show
+  reg latch2: u64;       // and the one written to coprocessor 2, which has no others
+
+  // The table of pages: the two addresses' upper bits (63..62, 39..13) with bit 12 the global bit and bits 7..0 the
+  // address space; the bits that lie inside a pair of pages; and for each page of the pair its EntryLo.
+  mem tlb_hi: u64[32];
+  mem tlb_mask: u32[32] = ALL_SMALL;
+  mem tlb_lo: u32[64];
+  reg tlb_code: u5; // the entries that the last instruction and the last data were found by
+  reg tlb_data: u5;
+  const ALL_SMALL: u32[32] = [0x1FFF; 32];
+
+  // The caches. A tag is the physical address's bits 31..12, with bit 0: valid, bit 1: changed.
+  mem itag: u32[512];
+  mem icode: u32[4096];
+  mem dtag: u32[512];
+  mem dline: u64[1024];
+
+  // The instruction being run, and what it asks of memory.
+  reg at: u64;
+  reg in_slot: u1;
+  reg fault: u1;   // it took an exception
+  reg pa: u32;     // the physical address that an address stands for
+  reg cached: u1;
+  reg bus: u64;    // the doubleword read
+  reg stopped: u1;
+
+  // The request.
+  reg req: u1;
+  reg req_rw: u1;
+  reg req_code: u1; // it reads an instruction
+  reg req_addr: u32;
+  reg req_size: u3;
+  reg req_data: u32;
+  reg req_op: u6;
+  reg req_rt: u5;
+  reg got: u1;      // an instruction has been read and not yet run
+  reg ir: u32;      // the instruction
+  reg run: u1;      // the processor can go on in this tick
+
+  // Time, in clocks.
+  reg now: u64;
+  reg until: u64;
+  reg count_from: u64;                // Count is half of now + count_from
+  reg timer_at: u64 = 0x200000000;    // when Count next comes to Compare
+
+  // Floating point.
+  mem f: u64[32];
+  reg fcsr: u32;
+  reg fv: u64; // a result
+  reg fx: u6;  // what went wrong: unimplemented, invalid, divided by zero, overflow, underflow, inexact
+
+  comb {
+    request = req;
+    rw = req_rw;
+    addr = req_addr;
+    size = req_size;
+    dout = req_data;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Modes and exceptions
+
+  fn kernel() -> u1 { return status[4:3] == 0 || status[2:1] != 0; }
+  fn wide() -> u1 { return kernel() ? status[7] : status[4:3] == 1 ? status[6] : status[5]; }
+  // Whether instructions on 64 bits may run.
+  fn may64() -> u1 { return kernel() || wide(); }
+
+  proc trap(number: u5, coprocessor: u2, miss: u1) {
+    fault = 1;
+    let offset: u12 = miss && !status[1] ? (wide() ? 12'h080 : 12'h000) : 12'h180;
+    if !status[1] {
+      epc = in_slot ? at - 4 : at;
+      delayed = in_slot;
+    }
+    status = status | 2;
+    code = number;
+    about = coprocessor;
+    let to = sext((status[22] ? 32'hBFC00200 : 32'h80000000) + zext(offset, 32), 64);
+    pc = to;
+    npc = to + 4;
+    slot = 0;
+  }
+  proc trap_address(number: u5, address: u64, miss: u1) {
+    bad = address;
+    entry_hi = cat(address[63:62], 22'd0, address[39:13], entry_hi[12:0]);
+    trap(number, 0, miss);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Addresses
+
+  fn matches(entry: u5, address: u64) -> u1 {
+    let e = tlb_hi[entry];
+    return ((address ^ e) & (64'hC00000FFFFFFFFFF ^ zext(tlb_mask[entry], 64))) == 0 && (e[12] || e[7:0] == entry_hi[7:0]);
+  }
+  proc by_table(address: u64, is_write: u1, is_code: u1) {
+    var e = is_code ? tlb_code : tlb_data;
+    var found = matches(e, address);
+    if !found {
+      for i: u6 in 0 .. 32 {
+        if !found && matches(i[4:0], address) {
+          found = 1;
+          e = i[4:0];
+        }
+      }
+      if found {
+        if is_code { tlb_code = e; } else { tlb_data = e; }
+      }
+    }
+    let inside = tlb_mask[e] >> 1;
+    let page = tlb_lo[cat(e, (address[31:0] & (inside + 1)) != 0)];
+    let absent = is_write ? STORE_MISS : LOAD_MISS;
+    if !found { trap_address(absent, address, 1); }
+    else if !page[1] { trap_address(absent, address, 0); }
+    else if is_write && !page[2] { trap_address(MODIFIED, address, 0); }
+    else {
+      pa = cat(page[25:6], 12'd0) + (address[31:0] & inside);
+      cached = page[5:3] != 2;
+    }
+  }
+  proc elsewhere(address: u64, is_write: u1, is_code: u1) {
+    let k = kernel();
+    let s = !k && status[4:3] == 1;
+    let top = address[63:32];
+    if wide() {
+      if address[63:40] == 0 || (address[63:40] == 0x400000 && (k || s))
+        || (k && address[63:40] == 0xC00000 && address[39:0] <= 0xFF7FFFFFFF)
+        || (top == 0xFFFFFFFF && address[31:30] == 3 && (k || (s && !address[29]))) {
+        by_table(address, is_write, is_code);
+      } else if k && address[63:62] == 2 && address[58:32] == 0 {
+        pa = address[31:0];
+        cached = address[61:59] != 2;
+      } else { trap_address(is_write ? STORE_ADDRESS : LOAD_ADDRESS, address, 0); }
+    } else if !address[31] || (address[30] && (k || (s && !address[29]))) {
+      by_table(address, is_write, is_code);
+    } else { trap_address(is_write ? STORE_ADDRESS : LOAD_ADDRESS, address, 0); }
+  }
+  // Sets `pa` and `cached` for an access of a size, or takes an exception.
+  proc translate(address: u64, z: u3, is_write: u1, is_code: u1) {
+    if (address[2:0] & z) != 0 || (!wide() && address != sext(address[31:0], 64)) {
+      now = now + 1;
+      trap_address(is_write ? STORE_ADDRESS : LOAD_ADDRESS, address, 0);
+    } else if address[63:30] == 0x3FFFFFFFE && kernel() {
+      pa = zext(address[28:0], 32);
+      cached = !address[29];
+    } else { elsewhere(address, is_write, is_code); }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Memory
+
+  fn in_rdram(address: u32) -> u1 { return address < 0x03F00000; }
+  fn word_at(address: u32) -> u32 {
+    return zext(address[25:2], 32) < RDRAM_WORDS ? rdram[address[25:2]] : 0;
+  }
+  proc put_word(address: u32, data: u32) {
+    if zext(address[25:2], 32) < RDRAM_WORDS {
+      rdram[address[25:2]] = data;
+      spare[address[25:2]] = cat(data[16], data[16], data[0], data[0]);
+    }
+  }
+
+  // Puts out a request; the processor goes on in the next tick.
+  proc ask(is_write: u1, is_code: u1, z: u3, data: u32) {
+    req = 1;
+    req_rw = is_write;
+    req_code = is_code;
+    req_addr = pa;
+    req_size = z;
+    req_data = data;
+    run = 0;
+  }
+
+  proc write_back(line: u9) {
+    let to = cat(dtag[line][31:12], line[7:0], 4'd0);
+    let a = dline[cat(line, 1'd0)];
+    let b = dline[cat(line, 1'd1)];
+    now = now + 40;
+    put_word(to, a[63:32]);
+    put_word(to + 4, a[31:0]);
+    put_word(to + 8, b[63:32]);
+    put_word(to + 12, b[31:0]);
+  }
+  // Brings the line that holds `pa` into the data cache.
+  proc bring(line: u9) {
+    let old = dtag[line];
+    if old[31:12] == pa[31:12] && old[0] { now = now + 1; }
+    else {
+      if old[1:0] == 3 { write_back(line); }
+      now = now + 40;
+      if !in_rdram(pa) {
+        stopped = 1;
+        run = 0;
+        dtag[line] = cat(pa[31:12], 12'd0);
+      } else {
+        let from = cat(pa[31:12], line[7:0], 4'd0);
+        dtag[line] = cat(pa[31:12], 12'd1);
+        dline[cat(line, 1'd0)] = cat(word_at(from), word_at(from + 4));
+        dline[cat(line, 1'd1)] = cat(word_at(from + 8), word_at(from + 12));
+      }
+    }
+  }
+
+  // Reads the doubleword that holds the address into `bus`, or asks for a word, or takes an exception.
+  proc read(address: u64, z: u3) {
+    translate(address, z, 0, 0);
+    if !fault {
+      if cached {
+        bring(address[12:4]);
+        bus = dline[address[12:3]];
+      } else if in_rdram(pa) {
+        bus = cat(word_at(cat(pa[31:3], 3'd0)), word_at(cat(pa[31:3], 3'd4)));
+      } else if z == DUAL {
+        stopped = 1;
+        run = 0;
+      } else { ask(0, 0, z, 0); }
+    }
+  }
+  // Writes the bytes of `data` whose bits are 1 in `bytes` to the doubleword that holds the address.
+  proc write(address: u64, z: u3, data: u64, bytes: u64) {
+    translate(address, z, 1, 0);
+    put(address, z, data, bytes);
+  }
+  // The same for a part of a word or doubleword, at any address in it.
+  proc write_part(address: u64, z: u3, data: u64, bytes: u64) {
+    translate(address, BYTE, 1, 0);
+    pa = pa & ~zext(z, 32);
+    put(address, z, data, bytes);
+  }
+  proc put(address: u64, z: u3, data: u64, bytes: u64) {
+    if !fault {
+      if cached {
+        let line = address[12:4];
+        bring(line);
+        if !stopped {
+          dline[address[12:3]] = (dline[address[12:3]] & ~bytes) | (data & bytes);
+          dtag[line] = dtag[line] | 2;
+        }
+      } else if in_rdram(pa) {
+        let to = cat(pa[31:3], 3'd0);
+        if bytes[63:32] != 0 { put_part(to, data[63:32], bytes[63:32]); }
+        if bytes[31:0] != 0 { put_part(to + 4, data[31:0], bytes[31:0]); }
+      } else { ask(1, 0, z, z == DUAL || !pa[2] ? data[63:32] : data[31:0]); }
+    }
+  }
+  proc put_part(address: u32, data: u32, bytes: u32) {
+    if bytes == 0xFFFFFFFF { put_word(address, data); }
+    else if zext(address[25:2], 32) < RDRAM_WORDS {
+      let i = address[25:2];
+      let v = (rdram[i] & ~bytes) | (data & bytes);
+      let s = spare[i];
+      rdram[i] = v;
+      // Each byte has a bit of its own: that of a byte at an even address becomes 0 when the byte alone is written.
+      let upper: u2 = cat(bytes[31] ? bytes[16] & v[16] : s[3], bytes[16] ? v[16] : s[2]);
+      let lower: u2 = cat(bytes[15] ? bytes[0] & v[0] : s[1], bytes[0] ? v[0] : s[0]);
+      spare[i] = cat(upper, lower);
+    }
+  }
+
+  // Reads the instruction at pc into `ir`, or asks for it, or takes an exception.
+  proc fetch() {
+    translate(pc, WORD, 0, 1);
+    if !fault {
+      now = now + 1;
+      if cached {
+        let line = pc[13:5];
+        if itag[line] != cat(pa[31:12], 12'd1) { fill(line); }
+        ir = icode[pc[13:2]];
+        got = !stopped;
+      } else if in_rdram(pa) {
+        ir = word_at(pa);
+        got = 1;
+      } else { ask(0, 1, WORD, 0); }
+    }
+  }
+  proc fill(line: u9) {
+    now = now + 48;
+    itag[line] = cat(pa[31:12], 12'd1);
+    let from = cat(pa[31:12], line[6:0], 5'd0);
+    for i: u4 in 0 .. 8 { icode[cat(line, i[2:0])] = word_at(from + zext(cat(i, 2'd0), 32)); }
+    if !in_rdram(pa) {
+      stopped = 1;
+      run = 0;
+    }
+  }
+
+  // The CACHE instruction.
+  proc cache(operation: u5, address: u64) {
+    translate(address, WORD, 0, 0);
+    if !fault {
+      let i = address[13:5];
+      let d = address[12:4];
+      let it = itag[i];
+      let dt = dtag[d];
+      let ihit = it == cat(pa[31:12], 12'd1);
+      let dhit = dt[0] && dt[31:12] == pa[31:12];
+      match operation {
+        0x00 => { itag[i] = cat(pa[31:12], 12'd0); }
+        0x04 => { tag_lo = cat(4'd0, it[31:12], it[0], 7'd0); }
+        0x08 => { itag[i] = cat(tag_lo[27:8], 11'd0, tag_lo[7]); }
+        0x10 => { if ihit { itag[i] = cat(it[31:12], 12'd0); } }
+        0x14 => { fill(i); }
+        0x18 => {
+          if ihit {
+            now = now + 48;
+            for k: u4 in 0 .. 8 { put_word(cat(pa[31:12], i[6:0], k[2:0], 2'd0), icode[cat(i, k[2:0])]); }
+          }
+        }
+        0x01 => {
+          if dt[1:0] == 3 { write_back(d); }
+          if dt[0] { dtag[d] = cat(pa[31:12], 10'd0, dt[1], 1'd0); }
+        }
+        0x05 => { tag_lo = cat(4'd0, dt[31:12], dt[0], dt[0], 6'd0); }
+        0x09 => { dtag[d] = cat(tag_lo[27:8], 10'd0, dt[1], tag_lo[7]); }
+        0x0D => {
+          if !dhit && dt[1:0] == 3 { write_back(d); }
+          dtag[d] = cat(pa[31:12], 10'd0, dhit && dt[1], 1'd1);
+        }
+        0x11 => { if dhit { dtag[d] = dt & 0xFFFFFFFE; } }
+        0x15 => {
+          if dhit {
+            if dt[1] { write_back(d); }
+            dtag[d] = dt & 0xFFFFFFFE;
+          }
+        }
+        0x19 => {
+          if dhit && dt[1] {
+            write_back(d);
+            dtag[d] = dt & 0xFFFFFFFD;
+          }
+        }
+        _ => {}
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Coprocessor 0
+
+  fn random() -> u6 { return 31 - (now[5:0] % (wired < 32 ? 6'd32 - wired : 6'd32)); }
+  // While a device takes a word, the line still shows what was before that word, which may be what ends the call.
+  fn pending() -> u8 { return cat(timer, 3'd0, cart_irq && !(request && rw), rcp_irq && !(request && rw), software); }
+  fn count() -> u32 { return (now + count_from)[32:1]; }
+  proc set_timer() {
+    let left: u33 = cat(compare, 1'd0) - (now + count_from)[32:0];
+    timer_at = now + (left == 0 ? 64'h200000000 : zext(left, 64));
+  }
+
+  fn cop0_read(i: u5) -> u64 {
+    match i {
+      0 => { return zext(index, 64); }
+      1 => { return zext(random(), 64); }
+      2 => { return zext(entry_lo0, 64); }
+      3 => { return zext(entry_lo1, 64); }
+      4 => { return cat(page_table, bad[31:13], 4'd0); }
+      5 => { return zext(page_mask, 64); }
+      6 => { return zext(wired, 64); }
+      8 => { return bad; }
+      9 => { return zext(count(), 64); }
+      10 => { return entry_hi & 0xC00000FFFFFFE0FF; }
+      11 => { return zext(compare, 64); }
+      12 => { return zext(status, 64); }
+      13 => { return zext(cat(delayed, 1'd0, about, 12'd0, pending(), 1'd0, code, 2'd0), 64); }
+      14 => { return epc; }
+      15 => { return 0xB22; }
+      16 => { return zext(config, 64); }
+      17 => { return zext(linked, 64); }
+      18 => { return zext(watch_lo, 64); }
+      19 => { return zext(watch_hi, 64); }
+      20 => { return cat(xpage_table, bad[63:62], bad[39:13], 4'd0); }
+      26 => { return zext(parity, 64); }
+      27 | 29 => { return 0; }
+      28 => { return zext(tag_lo, 64); }
+      30 => { return error_epc; }
+      _ => { return latch; }
+    }
+  }
+  proc cop0_write(i: u5, v: u64) {
+    latch = v;
+    match i {
+      0 => { index = v[31:0] & 0x8000003F; }
+      2 => { entry_lo0 = v[31:0] & 0x3FFFFFFF; }
+      3 => { entry_lo1 = v[31:0] & 0x3FFFFFFF; }
+      4 => { page_table = v[63:23]; }
+      5 => { page_mask = v[31:0] & 0x01FFE000; }
+      6 => { wired = v[5:0]; }
+      9 => {
+        if now >= timer_at { timer = 1; }
+        count_from = zext(cat(v[31:0], 1'd0), 64) - now;
+        set_timer();
+      }
+      10 => { entry_hi = v & 0xC00000FFFFFFE0FF; }
+      11 => {
+        compare = v[31:0];
+        timer = 0;
+        set_timer();
+      }
+      12 => { status = v[31:0] & 0xFF57FFFF; }
+      13 => { software = v[9:8]; }
+      14 => { epc = v; }
+      16 => { config = (config & 0xF0FF7FF0) | (v[31:0] & 0x0F00800F); }
+      17 => { linked = v[31:0]; }
+      18 => { watch_lo = v[31:0] & 0xFFFFFFFB; }
+      19 => { watch_hi = v[3:0]; }
+      20 => { xpage_table = v[63:33]; }
+      26 => { parity = v[7:0]; }
+      28 => { tag_lo = v[31:0]; }
+      30 => { error_epc = v; }
+      _ => {}
+    }
+  }
+
+  proc tlb_write(e: u5) {
+    let marks = page_mask & 0x01554000; // of each two bits the upper one counts for both
+    let mask = marks | (marks >> 1) | 32'h1FFF;
+    let g = entry_lo0[0] && entry_lo1[0];
+    tlb_mask[e] = mask;
+    tlb_hi[e] = (entry_hi & 0xC00000FFFFFFE0FF & ~zext(cat(mask[31:13], 13'd0), 64)) | zext(cat(g, 12'd0), 64);
+    tlb_lo[cat(e, 1'd0)] = (entry_lo0 & 0x03FFFFFE) | zext(g, 32);
+    tlb_lo[cat(e, 1'd1)] = (entry_lo1 & 0x03FFFFFE) | zext(g, 32);
+  }
+
+  proc cop0(b: u64) {
+    let rd = ir[15:11];
+    let rt = ir[20:16];
+    if !kernel() && !status[28] { trap(UNUSABLE, 0, 0); }
+    else {
+      match ir[25:21] {
+        0 => { r[rt] = sext(cop0_read(rd)[31:0], 64); }
+        1 => { if may64() { r[rt] = cop0_read(rd); } else { trap(RESERVED, 0, 0); } }
+        4 => { cop0_write(rd, b); }
+        5 => { if may64() { cop0_write(rd, b); } else { trap(RESERVED, 0, 0); } }
+        2 | 6 | 8 => {}
+        3 | 7 | 9 | 10 | 11 | 12 | 13 | 14 | 15 => { trap(RESERVED, 0, 0); }
+        _ => {
+          match ir[5:0] {
+            0x01 => { // TLBR
+              if index[5:0] < 32 {
+                let e = tlb_hi[index[4:0]];
+                entry_hi = e & 0xC00000FFFFFFE0FF;
+                page_mask = tlb_mask[index[4:0]] & 0x01FFE000;
+                entry_lo0 = tlb_lo[cat(index[4:0], 1'd0)];
+                entry_lo1 = tlb_lo[cat(index[4:0], 1'd1)];
+              }
+            }
+            0x02 => { if index[5:0] < 32 { tlb_write(index[4:0]); } }
+            0x06 => { if random() < 32 { tlb_write(random()[4:0]); } }
+            0x08 => { // TLBP
+              index = 0x80000000;
+              for i: u6 in 0 .. 32 {
+                if index[31] && matches(i[4:0], entry_hi) { index = zext(i, 32); }
+              }
+            }
+            0x10 => { trap(RESERVED, 0, 0); }
+            0x18 => { // ERET
+              let to = status[2] ? error_epc : epc;
+              pc = to;
+              npc = to + 4;
+              slot = 0;
+              status = status[2] ? status & 0xFFFFFFFB : status & 0xFFFFFFFD;
+              holding = 0;
+            }
+            _ => {}
+          }
+        }
+      }
+    }
+  }
+
+  proc cop2(b: u64) {
+    if !status[30] { trap(UNUSABLE, 2, 0); }
+    else {
+      match ir[25:21] {
+        0 | 2 => { r[ir[20:16]] = sext(latch2[31:0], 64); }
+        1 => { r[ir[20:16]] = latch2; }
+        4 | 5 | 6 => { latch2 = b; }
+        _ => { trap(RESERVED, 2, 0); }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Instructions
+
+  proc branch(take: u1, address: u64) {
+    slot = 1;
+    if take { npc = address; }
+  }
+  // A branch whose delay slot runs only when it is taken.
+  proc branch_likely(take: u1, address: u64) {
+    if take {
+      slot = 1;
+      npc = address;
+    } else {
+      pc = pc + 4;
+      npc = pc + 4;
+    }
+  }
+
+  proc multiply(a: u64, b: u64, sign: u1) {
+    let ll = zext(a[31:0], 64) * zext(b[31:0], 64);
+    let lh = zext(a[31:0], 64) * zext(b[63:32], 64);
+    let hl = zext(a[63:32], 64) * zext(b[31:0], 64);
+    let hh = zext(a[63:32], 64) * zext(b[63:32], 64);
+    let mid = zext(ll[63:32], 64) + zext(lh[31:0], 64) + zext(hl[31:0], 64);
+    let up = hh + zext(lh[63:32], 64) + zext(hl[63:32], 64) + zext(mid[63:32], 64);
+    lo = cat(mid[31:0], ll[31:0]);
+    hi = sign ? up - (a[63] ? b : 0) - (b[63] ? a : 0) : up;
+  }
+  // For a divisor of 0 the quotient is all ones, or 1 for a signed dividend below 0, and the rest is the dividend.
+  proc divide(a: u64, b: u64, sign: u1) {
+    let na = sign && a[63];
+    let nb = sign && b[63];
+    let n = na ? 0 - a : a;
+    let d = nb ? 0 - b : b;
+    let q = n / d;
+    let m = n % d;
+    lo = na != nb ? 0 - q : q;
+    hi = na ? 0 - m : m;
+  }
+  proc halves() {
+    lo = sext(lo[31:0], 64);
+    hi = sext(hi[31:0], 64);
+  }
+
+  proc special(a: u64, b: u64) {
+    let rd = ir[15:11];
+    let sa = ir[10:6];
+    let op = ir[5:0];
+    // DSLLV, DSRLV, DSRAV, DMULT to DDIVU, DADD to DSUBU, and DSLL to DSRA32
+    if !may64() && ((op[5:2] == 5 && op[1:0] != 1) || op[5:2] == 7 || op[5:2] == 11 || (op[5:3] == 7 && op[1:0] != 1)) { trap(RESERVED, 0, 0); }
+    else {
+      match op {
+        0x00 => { r[rd] = sext(b[31:0] << sa, 64); }
+        0x02 => { r[rd] = sext(b[31:0] >> sa, 64); }
+        0x03 => { r[rd] = sext(sar(b, sa)[31:0], 64); }
+        0x04 => { r[rd] = sext(b[31:0] << a[4:0], 64); }
+        0x06 => { r[rd] = sext(b[31:0] >> a[4:0], 64); }
+        0x07 => { r[rd] = sext(sar(b, a[4:0])[31:0], 64); }
+        0x08 => { branch(1, a); }
+        0x09 => {
+          r[rd] = pc + 4;
+          branch(1, a);
+        }
+        0x0C => { trap(SYSCALL, 0, 0); }
+        0x0D => { trap(BREAK, 0, 0); }
+        0x0F => {}
+        0x10 => { r[rd] = hi; }
+        0x11 => { hi = a; }
+        0x12 => { r[rd] = lo; }
+        0x13 => { lo = a; }
+        0x14 => { r[rd] = b << a[5:0]; }
+        0x16 => { r[rd] = b >> a[5:0]; }
+        0x17 => { r[rd] = sar(b, a[5:0]); }
+        0x18 => {
+          let p = a * sext(b[34:0], 64);
+          lo = sext(p[31:0], 64);
+          hi = sext(p[63:32], 64);
+          now = now + 4;
+        }
+        0x19 => {
+          let p = zext(a[31:0], 64) * zext(b[31:0], 64);
+          lo = sext(p[31:0], 64);
+          hi = sext(p[63:32], 64);
+          now = now + 4;
+        }
+        0x1A => {
+          divide(sext(a[31:0], 64), b, 1);
+          halves();
+          now = now + 36;
+        }
+        0x1B => {
+          divide(zext(a[31:0], 64), zext(b[31:0], 64), 0);
+          halves();
+          now = now + 36;
+        }
+        0x1C => {
+          multiply(a, b, 1);
+          now = now + 7;
+        }
+        0x1D => {
+          multiply(a, b, 0);
+          now = now + 7;
+        }
+        0x1E => {
+          divide(a, b, 1);
+          now = now + 68;
+        }
+        0x1F => {
+          divide(a, b, 0);
+          now = now + 68;
+        }
+        0x20 | 0x21 => {
+          let s = a[31:0] + b[31:0];
+          if !op[0] && a[31] == b[31] && s[31] != a[31] { trap(OVERFLOW, 0, 0); } else { r[rd] = sext(s, 64); }
+        }
+        0x22 | 0x23 => {
+          let s = a[31:0] - b[31:0];
+          if !op[0] && a[31] != b[31] && s[31] != a[31] { trap(OVERFLOW, 0, 0); } else { r[rd] = sext(s, 64); }
+        }
+        0x24 => { r[rd] = a & b; }
+        0x25 => { r[rd] = a | b; }
+        0x26 => { r[rd] = a ^ b; }
+        0x27 => { r[rd] = ~(a | b); }
+        0x2A => { r[rd] = zext(slt(a, b), 64); }
+        0x2B => { r[rd] = zext(a < b, 64); }
+        0x2C | 0x2D => {
+          let s = a + b;
+          if !op[0] && a[63] == b[63] && s[63] != a[63] { trap(OVERFLOW, 0, 0); } else { r[rd] = s; }
+        }
+        0x2E | 0x2F => {
+          let s = a - b;
+          if !op[0] && a[63] != b[63] && s[63] != a[63] { trap(OVERFLOW, 0, 0); } else { r[rd] = s; }
+        }
+        0x30 => { if !slt(a, b) { trap(TRAP, 0, 0); } }
+        0x31 => { if a >= b { trap(TRAP, 0, 0); } }
+        0x32 => { if slt(a, b) { trap(TRAP, 0, 0); } }
+        0x33 => { if a < b { trap(TRAP, 0, 0); } }
+        0x34 => { if a == b { trap(TRAP, 0, 0); } }
+        0x36 => { if a != b { trap(TRAP, 0, 0); } }
+        0x38 => { r[rd] = b << sa; }
+        0x3A => { r[rd] = b >> sa; }
+        0x3B => { r[rd] = sar(b, sa); }
+        0x3C => { r[rd] = b << cat(1'd1, sa); }
+        0x3E => { r[rd] = b >> cat(1'd1, sa); }
+        0x3F => { r[rd] = sar(b, cat(1'd1, sa)); }
+        _ => { trap(RESERVED, 0, 0); }
+      }
+    }
+  }
+
+  proc regimm(a: u64, imm: u64) {
+    let to = pc + (imm << 2);
+    match ir[20:16] {
+      0x00 | 0x01 => { branch(a[63] != ir[16], to); }
+      0x02 | 0x03 => { branch_likely(a[63] != ir[16], to); }
+      0x08 => { if !slt(a, imm) { trap(TRAP, 0, 0); } }
+      0x09 => { if a >= imm { trap(TRAP, 0, 0); } }
+      0x0A => { if slt(a, imm) { trap(TRAP, 0, 0); } }
+      0x0B => { if a < imm { trap(TRAP, 0, 0); } }
+      0x0C => { if a == imm { trap(TRAP, 0, 0); } }
+      0x0E => { if a != imm { trap(TRAP, 0, 0); } }
+      0x10 | 0x11 => {
+        r[31] = sext((pc + 4)[31:0], 64);
+        branch(a[63] != ir[16], to);
+      }
+      0x12 | 0x13 => {
+        r[31] = sext((pc + 4)[31:0], 64);
+        branch_likely(a[63] != ir[16], to);
+      }
+      _ => { trap(RESERVED, 0, 0); }
+    }
+  }
+
+  // What a load of operation op at an address brings, from the doubleword read and the register's value before.
+  fn shaped(op: u6, low: u3, d: u64, old: u64) -> u64 {
+    let w = low[2] ? d[31:0] : d[63:32];
+    match op {
+      0x20 | 0x24 => {
+        let v = (w >> cat(~low[1:0], 3'd0))[7:0];
+        return op[2] ? zext(v, 64) : sext(v, 64);
+      }
+      0x21 | 0x25 => {
+        let v = low[1] ? w[15:0] : w[31:16];
+        return op[2] ? zext(v, 64) : sext(v, 64);
+      }
+      0x27 => { return zext(w, 64); }
+      0x22 => { // LWL
+        let up = cat(low[1:0], 3'd0);
+        return sext((w << up) | (old[31:0] & ~(32'hFFFFFFFF << up)), 64);
+      }
+      0x26 => { // LWR
+        let down = cat(~low[1:0], 3'd0);
+        let v = (w >> down) | (old[31:0] & ~(32'hFFFFFFFF >> down));
+        return low[1:0] == 3 ? sext(v, 64) : cat(old[63:32], v);
+      }
+      0x1A => { // LDL
+        let up = cat(low, 3'd0);
+        return (d << up) | (old & ~(64'hFFFFFFFFFFFFFFFF << up));
+      }
+      0x1B => { // LDR
+        let down = cat(~low, 3'd0);
+        return (d >> down) | (old & ~(64'hFFFFFFFFFFFFFFFF >> down));
+      }
+      0x37 | 0x34 => { return d; }
+      _ => { return sext(w, 64); }
+    }
+  }
+
+  proc load(ea: u64, z: u3) {
+    let rt = ir[20:16];
+    req_op = ir[31:26];
+    req_rt = rt;
+    read(ea, z);
+    if !fault && run { r[rt] = shaped(ir[31:26], ea[2:0], bus, r[rt]); }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Floating point. A number is unpacked to its sign, its exponent as it is stored (in two's complement), and its
+  // significand with the leading 1 at bit 62; bits below the result's last place are kept, and the lowest of them is
+  // also 1 when any bit below it was. A number that would need a leading 0 (a subnormal one) is none that this unit
+  // takes or gives: it makes the "unimplemented" exception, or 0 in its place where Control says so (bit 24).
+
+  // The number of a register that LWC1, SWC1, MTC1 and MFC1 name: with Status bit 26 at 0 there are 16 registers of 64
+  // bits, and an odd number names the upper half of the one before.
+  fn float_read(i: u5) -> u32 {
+    if status[26] { return f[i][31:0]; }
+    let v = f[cat(i[4:1], 1'd0)];
+    return i[0] ? v[63:32] : v[31:0];
+  }
+  proc float_word(i: u5, v: u32) {
+    let k = cat(i[4:1], i[0] & status[26]);
+    if i[0] && !status[26] { f[k] = cat(v, f[k][31:0]); } else { f[k] = cat(f[k][63:32], v); }
+  }
+
+  const UNIMPLEMENTED: u6 = 0x20;
+  const INVALID: u6 = 0x10;
+  const BY_ZERO: u6 = 0x08;
+  const TOO_LARGE: u6 = 0x04;
+  const TOO_SMALL: u6 = 0x02;
+  const INEXACT: u6 = 0x01;
+
+  fn leading(v: u64) -> u7 {
+    var n: u7 = 0;
+    var x: u64 = v;
+    if x[63:32] == 0 { n = n + 32; x = x << 32; }
+    if x[63:48] == 0 { n = n + 16; x = x << 16; }
+    if x[63:56] == 0 { n = n + 8; x = x << 8; }
+    if x[63:60] == 0 { n = n + 4; x = x << 4; }
+    if x[63:62] == 0 { n = n + 2; x = x << 2; }
+    return x[63] ? n : n + 1;
+  }
+  fn jam(v: u64, n: u16) -> u64 {
+    if n == 0 { return v; }
+    if n >= 64 { return zext(v != 0, 64); }
+    return (v >> n) | zext((v << (64 - n)) != 0, 64);
+  }
+  // Of a number in its register: the exponent, whether that is the largest (infinity, or no number), the fraction at
+  // the upper end of 52 bits.
+  fn exponent(d: u1, v: u64) -> u16 { return d ? zext(v[62:52], 16) : zext(v[30:23], 16); }
+  fn most(d: u1) -> u16 { return d ? 16'd2047 : 16'd255; }
+  fn fraction(d: u1, v: u64) -> u52 { return d ? v[51:0] : cat(v[22:0], 29'd0); }
+  fn sign_of(d: u1, v: u64) -> u1 { return d ? v[63] : v[31]; }
+  fn significand(d: u1, v: u64) -> u64 { return cat(2'd1, fraction(d, v), 10'd0); }
+  fn packed(d: u1, s: u1, e: u16, m: u52) -> u64 {
+    return d ? cat(s, e[10:0], m) : cat(32'd0, s, e[7:0], m[51:29]);
+  }
+  fn none(d: u1) -> u64 { return d ? 64'h7FF7FFFFFFFFFFFF : 64'h7FBFFFFF; }
+  fn infinity(d: u1, s: u1) -> u64 { return packed(d, s, most(d), 0); }
+  fn zero(d: u1, s: u1) -> u64 { return packed(d, s, 0, 0); }
+  // What an operand makes go wrong: this unit does not take a subnormal number, nor what is no number with the upper bit
+  // of the fraction at 0.
+  fn refused(d: u1, v: u64) -> u6 {
+    let e = exponent(d, v);
+    let m = fraction(d, v);
+    if m == 0 || (e != 0 && e != most(d)) { return 0; }
+    return e != 0 && m[51] ? INVALID : UNIMPLEMENTED;
+  }
+  // Whether to round up, by Control's mode: to nearest and ties to even, toward 0, up, down.
+  fn away(s: u1, odd: u1, half: u1, below: u1) -> u1 {
+    match fcsr[1:0] {
+      0 => { return half && (below || odd); }
+      1 => { return 0; }
+      2 => { return !s && (half || below); }
+      _ => { return s && (half || below); }
+    }
+  }
+  // Rounds an unpacked number whose leading 1 is at bit 62 into `fv`.
+  proc round(d: u1, s: u1, e: u16, m: u64) {
+    let last: u64 = d ? 64'h400 : 64'h8000000000;
+    let rest = m & (last - 1);
+    let half = (m & (last >> 1)) != 0;
+    let up = away(s, (m & last) != 0, half, (rest & ((last >> 1) - 1)) != 0);
+    let v = m - rest + (up ? last : 0);
+    let x = v[63] ? e + 1 : e;
+    fv = packed(d, s, x, v[63] ? 0 : v[61:10]);
+    if rest != 0 { fx = fx | INEXACT; }
+    if sle(x, 0) {
+      fx = fx | TOO_SMALL | INEXACT;
+      fv = fcsr[1:0] >= 2 && fcsr[0] == s ? packed(d, s, 1, 0) : zero(d, s);
+    } else if sge(x, most(d)) {
+      fx = fx | TOO_LARGE | INEXACT;
+      let largest = fcsr[1:0] == 1 || (fcsr[1:0] >= 2 && fcsr[0] != s);
+      fv = largest ? packed(d, s, most(d) - 1, 52'hFFFFFFFFFFFFF) : infinity(d, s);
+    }
+  }
+  // The same, of a number other than 0 whose leading 1 is anywhere.
+  proc normalise(d: u1, s: u1, e: u16, m: u64) {
+    if m[63] { round(d, s, e + 1, jam(m, 1)); }
+    else {
+      let n = zext(leading(m), 16) - 1;
+      round(d, s, e - n, m << n);
+    }
+  }
+
+  proc add(d: u1, p: u64, q: u64) {
+    let small = d ? 64'h7FFFFFFFFFFFFFFF : 64'h7FFFFFFF;
+    let swap = (q & small) > (p & small);
+    let a = swap ? q : p;
+    let b = swap ? p : q;
+    let sa = sign_of(d, a);
+    let sb = sign_of(d, b);
+    let ea = exponent(d, a);
+    let eb = exponent(d, b);
+    if ea == most(d) {
+      if eb == ea && sa != sb {
+        fx = fx | INVALID;
+        fv = none(d);
+      } else { fv = a; }
+    } else if eb == 0 {
+      if ea == 0 { fv = zero(d, sa == sb ? sa : fcsr[1:0] == 3); } else { fv = a; }
+    } else {
+      let ma = significand(d, a);
+      let mb = jam(significand(d, b), ea - eb);
+      let sum = sa == sb ? ma + mb : ma - mb;
+      if sum == 0 { fv = zero(d, fcsr[1:0] == 3); } else { normalise(d, sa, ea, sum); }
+    }
+  }
+  proc times(d: u1, a: u64, b: u64) {
+    let s = sign_of(d, a) ^ sign_of(d, b);
+    let ea = exponent(d, a);
+    let eb = exponent(d, b);
+    if ea == most(d) || eb == most(d) {
+      if ea == 0 || eb == 0 {
+        fx = fx | INVALID;
+        fv = none(d);
+      } else { fv = infinity(d, s); }
+    } else if ea == 0 || eb == 0 { fv = zero(d, s); }
+    else {
+      let x = significand(d, a) << 1;
+      let y = significand(d, b) << 1;
+      let ll = zext(x[31:0], 64) * zext(y[31:0], 64);
+      let lh = zext(x[31:0], 64) * zext(y[63:32], 64);
+      let hl = zext(x[63:32], 64) * zext(y[31:0], 64);
+      let hh = zext(x[63:32], 64) * zext(y[63:32], 64);
+      let mid = zext(ll[63:32], 64) + zext(lh[31:0], 64) + zext(hl[31:0], 64);
+      let up = hh + zext(lh[63:32], 64) + zext(hl[63:32], 64) + zext(mid[63:32], 64);
+      normalise(d, s, ea + eb - (d ? 16'd1023 : 16'd127), up | zext(mid[31:0] != 0 || ll[31:0] != 0, 64));
+    }
+  }
+  proc over(d: u1, a: u64, b: u64) {
+    let s = sign_of(d, a) ^ sign_of(d, b);
+    let ea = exponent(d, a);
+    let eb = exponent(d, b);
+    if (ea == most(d) && eb == most(d)) || (ea == 0 && eb == 0) {
+      fx = fx | INVALID;
+      fv = none(d);
+    } else if ea == most(d) { fv = infinity(d, s); }
+    else if eb == most(d) || ea == 0 { fv = zero(d, s); }
+    else if eb == 0 {
+      fx = fx | BY_ZERO;
+      fv = infinity(d, s);
+    } else {
+      let x = significand(d, a);
+      let y = significand(d, b);
+      let e = ea - eb + (d ? 16'd1023 : 16'd127);
+      if d {
+        // The quotient's bit of weight 1, then 55 more, 11 at a time.
+        let by = y >> 10;
+        var left = x >> 10;
+        var quotient = zext(left >= by, 64);
+        if left >= by { left = left - by; }
+        for i: u3 in 0 .. 5 {
+          let digit = (left << 11) / by;
+          left = (left << 11) - digit * by;
+          quotient = (quotient << 11) | digit;
+        }
+        normalise(d, s, e, (quotient << 7) | zext(left != 0, 64));
+      } else {
+        let by = y >> 39;
+        let all = (x >> 39) << 38;
+        let quotient = all / by;
+        normalise(d, s, e, (quotient << 24) | zext(quotient * by != all, 64));
+      }
+    }
+  }
+  // A bit at a time: the root of the number's first pairs of bits, and what is left of them.
+  proc root(d: u1, a: u64) {
+    let ea = exponent(d, a);
+    if ea == 0 || (ea == most(d) && !sign_of(d, a)) { fv = a; }
+    else if sign_of(d, a) {
+      fx = fx | INVALID;
+      fv = none(d);
+    } else {
+      let bias = d ? 16'd1023 : 16'd127;
+      let e = ea - bias;
+      var x = significand(d, a) << (e[0] ? 2'd1 : 2'd0);
+      var quotient: u64 = 0;
+      var left: u64 = 0;
+      for i: u6 in 0 .. 55 {
+        if d || i < 27 {
+          left = cat(left[61:0], x[63:62]);
+          x = x << 2;
+          let try = cat(quotient[61:0], 2'd1);
+          quotient = cat(quotient[62:0], left >= try);
+          if quotient[0] { left = left - try; }
+        }
+      }
+      round(d, 0, sar(e, 1) + bias, (quotient << (d ? 6'd8 : 6'd36)) | zext(left != 0, 64));
+    }
+  }
+  // To a whole number of 32 or (w) 64 bits; m: the way to round, as Control's.
+  proc to_whole(d: u1, a: u64, w: u1, m: u2) {
+    let e = exponent(d, a) - (d ? 16'd1023 : 16'd127);
+    let s = sign_of(d, a);
+    if exponent(d, a) == 0 && fraction(d, a) == 0 { fv = 0; }
+    else if exponent(d, a) == 0 || sge(e, w ? 16'd53 : 16'd32) { fx = UNIMPLEMENTED; }
+    else {
+      let v = significand(d, a);
+      let far = slt(e, 0 - 16'd1); // below a half
+      let down = 16'd62 - e;
+      let whole = far || down > 62 ? 64'd0 : v >> down;
+      let half = !far && (v >> (down - 1))[0];
+      let below = far || (v << (65 - down)) != 0;
+      let up = m == 0 ? half && (below || whole[0]) : m == 2 ? !s && (half || below) : m == 3 && s && (half || below);
+      let n = whole + zext(up, 64);
+      if !w && (n > 0x80000000 || (n == 0x80000000 && !s) || (whole == 0x80000000 && (half || below))) { fx = UNIMPLEMENTED; }
+      else {
+        if half || below { fx = fx | INEXACT; }
+        fv = s ? 0 - n : n;
+        if !w { fv = zext(fv[31:0], 64); }
+      }
+    }
+  }
+  proc from_whole(d: u1, v: u64) {
+    if v == 0 { fv = 0; } else { normalise(d, v[63], d ? 16'd1085 : 16'd189, v[63] ? 0 - v : v); }
+  }
+
+  // Ends an instruction that has a result and takes `clocks` more: it writes the result or takes an exception.
+  proc settle(fd: u5, clocks: u8) {
+    let stops = cat(1'd1, fcsr[11:7]);
+    if fx[1] && (!fcsr[24] || fcsr[8] || fcsr[7]) { fx = UNIMPLEMENTED; }
+    fcsr = fcsr | cat(14'd0, fx, 12'd0) | cat(25'd0, fx[5] ? 5'd0 : fx[4:0] & ~stops[4:0], 2'd0);
+    if (fx & stops) != 0 { trap(FLOAT, 0, 0); }
+    else {
+      f[fd] = fv;
+      now = now + zext(clocks, 64);
+    }
+  }
+
+  proc arithmetic(d: u1, p: u64, q: u64) {
+    let op = ir[5:0];
+    let fd = ir[10:6];
+    let a = d ? p : zext(p[31:0], 64);
+    let b = d ? q : zext(q[31:0], 64);
+    let wrong = refused(d, a) | (op < 4 ? refused(d, b) : 0);
+    if op == 6 { f[fd] = p; }
+    else if op < 6 || op == 7 || op == 0x20 || op == 0x21 {
+      if wrong[5] || (op[5] && op[0] == d) { fx = UNIMPLEMENTED; }
+      else if wrong[4] {
+        fx = INVALID;
+        fv = none(op[5] ? op[0] : d);
+      } else {
+        match op {
+          0 => { add(d, a, b); }
+          1 => { add(d, a, d ? b ^ 64'h8000000000000000 : b ^ 64'h80000000); }
+          2 => { times(d, a, b); }
+          3 => { over(d, a, b); }
+          4 => { root(d, a); }
+          5 => { fv = d ? cat(1'd0, a[62:0]) : zext(a[30:0], 64); }
+          7 => { fv = d ? a ^ 64'h8000000000000000 : a ^ 64'h80000000; }
+          _ => {
+            let s = sign_of(d, a);
+            if exponent(d, a) == 0 { fv = zero(!d, s); }
+            else if exponent(d, a) == most(d) { fv = infinity(!d, s); }
+            else { round(!d, s, d ? exponent(d, a) - 896 : exponent(d, a) + 896, significand(d, a)); }
+          }
+        }
+      }
+      settle(fd, op < 2 ? 8'd2 : op == 2 ? (d ? 8'd7 : 8'd4) : op < 5 ? (d ? 8'd57 : 8'd28) : op == 0x20 ? 8'd1 : 8'd0);
+    } else if op[5:3] == 1 || op[5:1] == 0x12 {
+      to_whole(d, a, op[5] ? op[0] : !op[2], op[5] ? fcsr[1:0] : op[1:0]);
+      settle(fd, 4);
+    } else if op[5:4] == 3 { compares(d, a, b); }
+    else {
+      fx = UNIMPLEMENTED;
+      settle(fd, 0);
+    }
+  }
+  proc compares(d: u1, a: u64, b: u64) {
+    let na = exponent(d, a) == most(d) && fraction(d, a) != 0;
+    let nb = exponent(d, b) == most(d) && fraction(d, b) != 0;
+    if na || nb {
+      if ir[3] || (na && fraction(d, a)[51]) || (nb && fraction(d, b)[51]) { fx = INVALID; }
+      fcsr = fcsr | cat(14'd0, fx, 12'd0) | (fcsr[11] ? 32'd0 : cat(25'd0, fx[4:0], 2'd0));
+      if fx != 0 && fcsr[11] { trap(FLOAT, 0, 0); }
+      else { fcsr = cat(fcsr[31:24], ir[0], fcsr[22:0]); }
+    } else {
+      let sa = sign_of(d, a);
+      let sb = sign_of(d, b);
+      let x = d ? cat(1'd0, a[62:0]) : zext(a[30:0], 64);
+      let y = d ? cat(1'd0, b[62:0]) : zext(b[30:0], 64);
+      let equal = (x == y && sa == sb) || (x == 0 && y == 0);
+      let less = !equal && (sa != sb ? sa : sa ? y < x : x < y);
+      fcsr = cat(fcsr[31:24], (ir[1] && equal) || (ir[2] && less), fcsr[22:0]);
+    }
+  }
+
+  proc cop1(b: u64, to: u64) {
+    let fs = ir[15:11];
+    let rt = ir[20:16];
+    let a = f[cat(fs[4:1], fs[0] & status[26])];
+    if !status[29] { trap(UNUSABLE, 1, 0); }
+    else {
+      fx = 0;
+      match ir[25:21] {
+        0 => { r[rt] = sext(float_read(fs), 64); }
+        1 => { r[rt] = a; }
+        2 => { r[rt] = fs == 31 ? sext(fcsr, 64) : fs == 0 ? 64'hA00 : 64'd0; }
+        4 => { float_word(fs, b[31:0]); }
+        5 => { f[cat(fs[4:1], fs[0] & status[26])] = b; }
+        6 => {
+          if fs == 31 {
+            fcsr = b[31:0] & 0x0183FFFF;
+            if (b[17:12] & cat(1'd1, b[11:7])) != 0 { trap(FLOAT, 0, 0); }
+          }
+        }
+        _ => {
+          if ir[25:21] >= 16 && ir[5:0] == 6 && ir[25:22] == 8 { f[ir[10:6]] = a; }
+          else {
+            fcsr = fcsr & 0xFFFC0FFF;
+            match ir[25:21] {
+              8 => {
+                if rt >= 4 {
+                  fx = UNIMPLEMENTED;
+                  settle(0, 0);
+                } else if rt[1] { branch_likely(fcsr[23] == rt[0], to); }
+                else { branch(fcsr[23] == rt[0], to); }
+              }
+              16 | 17 => { arithmetic(ir[21], a, f[rt]); }
+              20 | 21 => {
+                let v = ir[21] ? a : sext(a[31:0], 64);
+                let far = v[63:55] != 0 && v[63:55] != 0x1FF;
+                if ir[5:1] != 0x10 || far { fx = UNIMPLEMENTED; } else { from_whole(ir[0], v); }
+                settle(ir[10:6], 4);
+              }
+              _ => {
+                fx = UNIMPLEMENTED;
+                settle(0, 0);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+
+  proc step() {
+    fault = 0;
+    if !got {
+      if now >= timer_at {
+        timer = 1;
+        timer_at = timer_at + 0x200000000;
+      }
+      at = pc;
+      in_slot = slot;
+      if (pending() & status[15:8]) != 0 && status[2:0] == 1 {
+        now = now + 1;
+        trap(INTERRUPT, 0, 0);
+      } else { fetch(); }
+    }
+    if got && !fault {
+      got = 0;
+      pc = npc;
+      npc = npc + 4;
+      slot = 0;
+      execute();
+      r[0] = 0;
+    }
+  }
+
+  proc execute() {
+    let op = ir[31:26];
+    let rt = ir[20:16];
+    let a = r[ir[25:21]];
+    let b = r[rt];
+    let imm = sext(ir[15:0], 64);
+    let ea = a + imm;
+    let to = pc + (imm << 2);
+    match op {
+      0x00 => { special(a, b); }
+      0x01 => { regimm(a, imm); }
+      0x02 => { branch(1, cat(pc[63:28], ir[25:0], 2'd0)); }
+      0x03 => {
+        r[31] = pc + 4;
+        branch(1, cat(pc[63:28], ir[25:0], 2'd0));
+      }
+      0x04 => { branch(a == b, to); }
+      0x05 => { branch(a != b, to); }
+      0x06 => { branch(a[63] || a == 0, to); }
+      0x07 => { branch(!a[63] && a != 0, to); }
+      0x14 => { branch_likely(a == b, to); }
+      0x15 => { branch_likely(a != b, to); }
+      0x16 => { branch_likely(a[63] || a == 0, to); }
+      0x17 => { branch_likely(!a[63] && a != 0, to); }
+      0x08 => {
+        let s = a[31:0] + imm[31:0];
+        if a[31] == imm[31] && s[31] != a[31] { trap(OVERFLOW, 0, 0); } else { r[rt] = sext(s, 64); }
+      }
+      0x09 => { r[rt] = sext(ea[31:0], 64); }
+      0x0A => { r[rt] = zext(slt(a, imm), 64); }
+      0x0B => { r[rt] = zext(a < imm, 64); }
+      0x0C => { r[rt] = a & zext(ir[15:0], 64); }
+      0x0D => { r[rt] = a | zext(ir[15:0], 64); }
+      0x0E => { r[rt] = a ^ zext(ir[15:0], 64); }
+      0x0F => { r[rt] = sext(cat(ir[15:0], 16'd0), 64); }
+      0x10 => { cop0(b); }
+      0x11 => { cop1(b, to); }
+      0x12 | 0x32 | 0x36 | 0x3A | 0x3E => { cop2(b); }
+      0x18 => {
+        if !may64() { trap(RESERVED, 0, 0); }
+        else if a[63] == imm[63] && ea[63] != a[63] { trap(OVERFLOW, 0, 0); }
+        else { r[rt] = ea; }
+      }
+      0x19 => { if may64() { r[rt] = ea; } else { trap(RESERVED, 0, 0); } }
+      0x20 | 0x24 => { load(ea, BYTE); }
+      0x21 | 0x25 => { load(ea, HALF); }
+      0x23 | 0x27 => { load(ea, WORD); }
+      0x22 | 0x26 => { load_part(cat(ea[63:2], 2'd0), ea[2:0], WORD); }
+      0x1A | 0x1B => { if may64() { load_part(cat(ea[63:3], 3'd0), ea[2:0], DUAL); } else { trap(RESERVED, 0, 0); } }
+      0x37 => { if may64() { load(ea, DUAL); } else { trap(RESERVED, 0, 0); } }
+      0x30 => {
+        load(ea, WORD);
+        if !fault { linked = zext(pa[31:4], 32); holding = 1; }
+      }
+      0x34 => {
+        if may64() {
+          load(ea, DUAL);
+          if !fault { linked = zext(pa[31:4], 32); holding = 1; }
+        } else { trap(RESERVED, 0, 0); }
+      }
+      0x28 => {
+        let up = cat(~ea[2:0], 3'd0);
+        let v = b[31:0] << up[4:0];
+        write(ea, BYTE, cat(v, v), 64'hFF << up);
+      }
+      0x29 => {
+        let up = cat(~ea[2:1], 4'd0);
+        let v = b[31:0] << up[4:0];
+        write(ea, HALF, cat(v, v), 64'hFFFF << up);
+      }
+      0x2B => { store_word(ea, b[31:0]); }
+      0x3F => { if may64() { write(ea, DUAL, b, 64'hFFFFFFFFFFFFFFFF); } else { trap(RESERVED, 0, 0); } }
+      0x38 => {
+        if holding { store_word(ea, b[31:0]); }
+        if !fault { r[rt] = zext(holding, 64); }
+      }
+      0x3C => {
+        if !may64() { trap(RESERVED, 0, 0); }
+        else {
+          if holding { write(ea, DUAL, b, 64'hFFFFFFFFFFFFFFFF); }
+          if !fault { r[rt] = zext(holding, 64); }
+        }
+      }
+      0x2A => { // SWL
+        let down = cat(ea[1:0], 3'd0);
+        let bytes = 32'hFFFFFFFF >> down;
+        let v = b[31:0] >> down;
+        write_part(ea, WORD, cat(v, v), ea[2] ? zext(bytes, 64) : cat(bytes, 32'd0));
+      }
+      0x2E => { // SWR
+        let up = cat(~ea[1:0], 3'd0);
+        let bytes = 32'hFFFFFFFF << up;
+        let v = b[31:0] << up;
+        write_part(ea, WORD, cat(v, v), ea[2] ? zext(bytes, 64) : cat(bytes, 32'd0));
+      }
+      0x2C => { // SDL
+        let down = cat(ea[2:0], 3'd0);
+        if may64() { write_part(ea, DUAL, b >> down, 64'hFFFFFFFFFFFFFFFF >> down); } else { trap(RESERVED, 0, 0); }
+      }
+      0x2D => { // SDR
+        let up = cat(~ea[2:0], 3'd0);
+        if may64() { write_part(ea, DUAL, b << up, 64'hFFFFFFFFFFFFFFFF << up); } else { trap(RESERVED, 0, 0); }
+      }
+      0x2F => { cache(rt, ea); }
+      0x31 | 0x35 => { // LWC1, LDC1
+        if !status[29] { trap(UNUSABLE, 1, 0); }
+        else {
+          req_op = op;
+          req_rt = rt;
+          read(ea, op[2] ? DUAL : WORD);
+          if !fault && run {
+            if op[2] { f[cat(rt[4:1], rt[0] & status[26])] = bus; }
+            else { float_word(rt, ea[2] ? bus[31:0] : bus[63:32]); }
+          }
+        }
+      }
+      0x39 => { if status[29] { store_word(ea, float_read(rt)); } else { trap(UNUSABLE, 1, 0); } }
+      0x3D => {
+        if status[29] { write(ea, DUAL, f[cat(rt[4:1], rt[0] & status[26])], 64'hFFFFFFFFFFFFFFFF); } else { trap(UNUSABLE, 1, 0); }
+      }
+      _ => { trap(RESERVED, 0, 0); }
+    }
+  }
+  proc store_word(ea: u64, v: u32) {
+    write(ea, WORD, cat(v, v), ea[2] ? 64'h00000000FFFFFFFF : 64'hFFFFFFFF00000000);
+  }
+  proc load_part(ea: u64, low: u3, z: u3) {
+    let rt = ir[20:16];
+    req_op = ir[31:26];
+    req_rt = rt;
+    read(ea, z);
+    req_addr = cat(req_addr[31:2], low[1:0]);
+    if !fault && run { r[rt] = shaped(ir[31:26], low, bus, r[rt]); }
+  }
+
+  // The request is answered.
+  proc answer() {
+    req = 0;
+    let then = now + zext(io_time, 64);
+    let first = until - zext(CLOCKS, 64);
+    now = then < first ? first : then;
+    if req_code {
+      ir = din;
+      got = 1;
+    } else if !req_rw {
+      if req_op == 0x31 { float_word(req_rt, din); }
+      else { r[req_rt] = shaped(req_op, req_addr[2:0], cat(din, din), r[req_rt]); }
+      r[0] = 0;
+    }
+  }
+
+  tick {
+    until = until + zext(CLOCKS, 64);
+    if req && !wait { answer(); }
+    run = !stopped && !req;
+    for i: u8 in 0 .. CLOCKS {
+      if run && now < until { step(); }
+    }
+    if stopped { now = until; }
+  }
+}

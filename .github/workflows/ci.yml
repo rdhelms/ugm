@@ -333,12 +333,13 @@ jobs:
       # so that test/mame.ts can build MAME's own drivers for the tests that compare a board with them
       # (those that call boardMame), with CC and CXX naming GCC 14; retried with backoff, 4 attempts in all, as the
       # browser's packages are. A MAME it builds is kept in the cache, by the revision and the build that test/mame.ts
-      # names, and never committed.
+      # names, and never committed. With them, a Vulkan driver that needs no graphics card, by which ares draws in
+      # the tests of the Nintendo 64 (test/rdp-ares.ts).
       - run: &mame-tools |
           echo "CC=gcc-14" >> "$GITHUB_ENV"
           echo "CXX=g++-14" >> "$GITHUB_ENV"
           for attempt in 1 2 3 4; do
-            if sudo apt-get install -y --no-install-recommends gcc-14 g++-14 libsdl2-dev libsdl2-ttf-dev libfontconfig1-dev; then exit 0; fi
+            if sudo apt-get install -y --no-install-recommends gcc-14 g++-14 libsdl2-dev libsdl2-ttf-dev libfontconfig1-dev libvulkan1 mesa-vulkan-drivers; then exit 0; fi
             if [ "$attempt" -lt 4 ]; then echo "::warning::MAME's headers install attempt $attempt failed; retrying."; sleep $((attempt * 30)); fi
           done
           exit 1
