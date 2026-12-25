@@ -1,0 +1,109 @@
+{
+  "machine": "n64",
+  "made": {
+    "start_rom": {
+      "name": "UGM's start-up program",
+      "about": "UGM's own program that sets the console up and starts the cartridge, written from libdragon's description of its cartridges, which is in the public domain, and holding nothing of Nintendo's, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/n64-start-rom.ts",
+      "export": "startRom"
+    },
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, in which every part of the console has a share: two textured cubes turn over a floor under a line of text, with two tones, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/n64-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Nintendo 64 with a cartridge whose ROM file you give, in any of the three orders of bytes that such files have (.z64, .v64 or .n64). It starts with UGM's own start-up program in place of Nintendo's. That program does not run the one that a cartridge has for its own start, and knows nothing of copy protection, so a game that needs either does not start or stops. A cartridge sold in Europe or Australia gets the console sold there, whose games show 50 pictures a second. What a game saves in the cartridge, or in the Controller Pak in the first pad, is kept.",
+      "roots": ["n64"],
+      "root_by": [
+        {
+          "root": "n64(PAL = 1)",
+          "at": [
+            {
+              "offset": 0,
+              "hex": ["80371240"]
+            },
+            {
+              "offset": 62,
+              "hex": ["44", "46", "48", "49", "50", "53", "55", "57", "58", "59"]
+            }
+          ]
+        },
+        {
+          "root": "n64(PAL = 1)",
+          "at": [
+            {
+              "offset": 0,
+              "hex": ["37804012"]
+            },
+            {
+              "offset": 63,
+              "hex": ["44", "46", "48", "49", "50", "53", "55", "57", "58", "59"]
+            }
+          ]
+        },
+        {
+          "root": "n64(PAL = 1)",
+          "at": [
+            {
+              "offset": 0,
+              "hex": ["40123780"]
+            },
+            {
+              "offset": 61,
+              "hex": ["44", "46", "48", "49", "50", "53", "55", "57", "58", "59"]
+            }
+          ]
+        },
+        {
+          "root": "n64"
+        }
+      ],
+      "storages": {
+        "start_rom": {
+          "made": "start_rom"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.z64, .v64 or .n64)",
+          "known_by": [
+            {
+              "named": ["*.z64", "*.v64", "*.n64"]
+            },
+            {
+              "at": {
+                "offset": 0,
+                "hex": ["80371240", "37804012", "40123780"]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, for which you need no file: two textured cubes turn over a floor in perspective, and two tones play. The first pad's stick moves the cubes, A turns them faster and B turns them back.",
+      "roots": ["n64"],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            ["The one sold in North America and Japan (60 Hz)", 0],
+            ["The one sold in Europe and Australia (50 Hz)", 1]
+          ]
+        }
+      },
+      "storages": {
+        "start_rom": {
+          "made": "start_rom"
+        },
+        "cartridge": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

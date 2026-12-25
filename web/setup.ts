@@ -166,6 +166,8 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'Sharp-X-Series': { name: 'the terms of the Sharp Products Users Forum: free of charge, for Sharp X computers and their emulators only', phrases: ['リーズ上及びそのエミュレータ上でのみ使用できます', '営利を目的 とするいかなる行為も禁止します', '本文書の添付を必ず行って下さい'], source: false, encoding: 'shift_jis' },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },
 };
+// A licence's text as its phrases are looked for in it, wherever its lines break.
+export const flat = (t: string): string => t.replace(/\s+/g, ' ');
 
 // The bytes of the array `name` in a C source file, whose elements are written as whole numbers, each a decimal number or
 // a hexadecimal one after 0x. Throws when the file defines no such array or an element is not such a number up to 255.
@@ -217,7 +219,6 @@ export function servedProblems(id: string, s: Served, read: (p: Pinned) => Uint8
     else if (b.length !== p.bytes || sha256(b) !== p.sha256) out.push(`served ${id}: ${p.path} is not the file pinned (${p.bytes} bytes, SHA-256 ${p.sha256})`);
     else bytes.set(p, b);
   }
-  const flat = (t: string) => t.replace(/\s+/g, ' ');
   for (const part of s.parts) {
     const licence = LICENCES[part.licence];
     if (!licence) { out.push(`served ${id}: ${part.name}: UGM knows no licence "${part.licence}"`); continue; }

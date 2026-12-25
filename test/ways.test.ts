@@ -15,6 +15,7 @@ import { NESTEST, NESTEST_SHA256 } from '../checks/mos6502-nestest.ts';
 import { dataAndMusic, discImage, filesystem } from '../checks/compact-discs.ts';
 import { discTable } from '../web/cue.ts';
 import { psxExe } from '../checks/playstation-ps1-tests.ts';
+import { testCard as n64Card } from '../checks/n64-test-card.ts';
 import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
 import { testCard as jaguarCard } from '../checks/jaguar-test-card.ts';
 import { testCard as sega32xCard } from '../checks/sega-32x-test-card.ts';
@@ -94,6 +95,10 @@ describe('the machine for a file', () => {
       ['game.bin', filled(131072, { 0x100: ascii('SEGA GENESIS'), 0x3c0: ascii('MARS') }), 'sega-32x'],
       ['game.j64', filled(131072), 'jaguar'],
       ['game.rom', jaguarCard(), 'jaguar'],
+      ['card.z64', n64Card(), 'n64'],
+      ['game.bin', n64Card(), 'n64'],
+      ['game.rom', n64Card().map((_, k, all) => all[k ^ 1]), 'n64'],
+      ['game.bin', n64Card().map((_, k, all) => all[k ^ 3]), 'n64'],
       ['card.pce', pcEngineCard(), 'pc-engine'],
       ['card.sgx', supergrafxTestCard(), 'supergrafx'],
       ['card.ws', wonderswanCard(), 'wonderswan'],

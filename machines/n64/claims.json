@@ -1,0 +1,98 @@
+{
+  "machine": "n64",
+  "original": false,
+  "claims": [
+    {
+      "id": "console-matches-ares",
+      "subject": "n64",
+      "statement": "On the WebAssembly tier (src/wasm.ts), each of the 17 cartridges of checks/n64-ares.ts, which are UGM's own and which UGM's own start-up program starts in both, leaves the log that ares's whole Nintendo 64 leaves at revision 99a40a4, compared by SHA-256, and takes the times that it takes there, within 1 % and 60 clocks of the processor's counter (1.28 microseconds). The logs have what the start-up leaves and the coprocessor's registers, the calls of the processor by each part, blocks and words from the cartridge and the pace of its bus, the flash memory, the battery-kept RAM, the EEPROM of 512 bytes and of 2 KiB, the pads, the Controller Pak, two stretches of sound one behind the other, the signal processor as the processor reaches it, and a cartridge with an ELF file whose bytes are in each of the three orders that files have. Not judged: whether ares does what a console does, the waits for the main memory, and what the drawing chip and the picture's output do, which other claims have.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's whole Nintendo 64 (ares/n64), driven by test/n64-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's whole Nintendo 64 (ares/n64) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64"
+        }
+      },
+      "check": "n64-ares",
+      "expect": {
+        "unit": "run",
+        "total": 17,
+        "passing": 17
+      }
+    },
+    {
+      "id": "picture-matches-ares",
+      "subject": "n64_video_bench",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the video interface makes the picture that ares's makes (paraLLEl-RDP) at revision 99a40a4, dot for dot, compared by SHA-256, for each of the 14 kinds of picture of checks/n64-picture-ares.ts, 6 cases each, with registers from a pseudo-random sequence over a main memory of noise or of gradients with edges that are not wholly covered: pixels of 16 and of 32 bits, each way to smooth and to mix them, lone dots removed, the drawing chip's noise taken back, brightness by the square root, stretched pictures, parts of the screen, halves that take turns, and the consoles of both standards. Not judged: the noise that the interface can add, registers that change while the picture is drawn, an interface that is switched off, and whether ares's picture is a console's.",
+      "evidence": "corpus",
+      "source": {
+        "name": "paraLLEl-RDP in ares (ares/n64/vulkan/parallel-rdp), driven by test/n64-picture-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/vulkan/parallel-rdp",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "MIT; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "paraLLEl-RDP in ares (ares/n64/vulkan/parallel-rdp) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/vulkan/parallel-rdp"
+        }
+      },
+      "check": "n64-picture-ares",
+      "expect": {
+        "unit": "kind of picture",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "test-card",
+      "subject": "n64",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/n64-test-card.ts, the made medium of the setup \"UGM's test card\"), run from power-on with UGM's own start-up program, on the NTSC and on the PAL console: the card's picture 100, two textured cubes over a floor in perspective, a sky and two lines of text, is, dot for dot, compared by SHA-256, the one that ares's whole Nintendo 64 shows at revision 99a40a4 with its drawing chip (paraLLEl-RDP); and over the second after it, the sound carries a tone of 440 Hz on the left and one of 660 Hz on the right, each within 1 Hz. Not judged: the time at which the picture comes, the tones' levels, and whether ares's picture is a console's.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's whole Nintendo 64 with paraLLEl-RDP (ares/n64), driven by test/n64-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC and MIT; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's whole Nintendo 64 with paraLLEl-RDP (ares/n64) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64"
+        }
+      },
+      "check": "n64-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 6,
+        "passing": 6
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "n64",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), n64, n64(PAL = 1), n64_video_bench and n64_video_bench(PAL = 1) run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "n64-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
