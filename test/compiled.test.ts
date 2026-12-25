@@ -3,6 +3,7 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { elaborate, interpreter, parse, restore, Session, snapshot, stateHash, type Design, type Executor, type InputEvent, type Tier } from '../src/index.ts';
@@ -503,7 +504,7 @@ for (const dir of readdirSync(join(root, 'machines')).sort()) {
           const s = new Session(d, tier);
           if (seed > 0) restore(s.machine, randomState(d, seed));
           const out = s.run(150_000);
-          return JSON.stringify({ ticks: out.ticks, frames: out.frames.map((f) => [f.tick, f.width, f.height, f.pixelShape, Buffer.from(f.rgba).toString('base64')]), audio: out.audio.map((a) => a.channels.map((c) => Buffer.from(c.buffer).toString('base64'))), hash: s.hash() });
+          return JSON.stringify({ ticks: out.ticks, frames: out.frames.map((f) => [f.tick, f.width, f.height, f.pixelShape, createHash('sha256').update(f.rgba).digest('hex')]), audio: out.audio.map((a) => a.channels.map((c) => Buffer.from(c.buffer).toString('base64'))), hash: s.hash() });
         };
         assert.ok(outputs(wasm) === outputs(settlingAll), `machines/${dir} ${name}, from ${seed ? `random state ${seed}` : 'power-on'}`);
       }

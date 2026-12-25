@@ -54,7 +54,7 @@ component apf_mp1000(CART_RAM: u1 = 0, LOWER: u13 = 0x400) {
   reg high: u6;
   reg level: u6;
   wire strobe: u1;
-  wire heard: u6;
+  wire heard: u7;     // from 0 to 32
 
   // What a hand's keys give to port A in each column.
   fn column(hand: u16, n: u2) -> u4 {
@@ -108,7 +108,7 @@ component apf_mp1000(CART_RAM: u1 = 0, LOWER: u13 = 0x400) {
     vdg.inv = byte[6];
     vdg.css = vdg.read == 0 ? css : vdg.ag == 1 ? chosen[6] : pia.ca2 == 1 ? byte[6] : css;
     strobe = count == 31;
-    heard = level;
+    heard = zext(level, 7);
   }
 
   tick {

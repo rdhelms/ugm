@@ -1,0 +1,64 @@
+{
+  "machine": "lcd-games",
+  "made": {
+    "rom": {
+      "name": "UGM's own handheld game",
+      "about": "UGM's own program for an SM510, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/lcd-games-test-card.ts",
+      "export": "lcdGamesRom"
+    },
+    "board": {
+      "name": "The game's wiring",
+      "about": "How the buttons and the sounder of UGM's own game are wired, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/lcd-games-test-card.ts",
+      "export": "lcdGamesBoard"
+    },
+    "glass": {
+      "name": "The game's display",
+      "about": "The glass of UGM's own game, from its own drawing, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/lcd-games-test-card.ts",
+      "export": "lcdGamesGlass"
+    }
+  },
+  "setups": [
+    {
+      "name": "A game's ROMs",
+      "about": "A game with its chip's own ROM and the drawing of its display's figures (.svg), which you give as the .zip that holds them. UGM knows the game by its files. The picture has the figures alone, not the scene that is printed behind them. A Game & Watch starts with Game A or Game B.",
+      "roots": [
+        "lcd_game"
+      ],
+      "storages": {
+        "rom": {
+          "set": "a game's ROMs and drawings (a .zip)"
+        },
+        "melody": {
+          "set": "a game's ROMs and drawings (a .zip)"
+        },
+        "board": {
+          "set": "a game's ROMs and drawings (a .zip)"
+        },
+        "glass": {
+          "set": "a game's ROMs and drawings (a .zip)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own game, which needs no other file: each button darkens one or two figures, and the first sounds a tone.",
+      "roots": [
+        "lcd_game"
+      ],
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "board": {
+          "made": "board"
+        },
+        "glass": {
+          "made": "glass"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "unsp",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-veesem",
+      "subject": "unsp",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of 16 runs of checks/unsp-veesem.ts, one for each value of an instruction's upper four bits, 6,000 instructions of a pseudo-random sequence, with interrupts among them, take after each one the cycles, and leave the registers, the bits that were shifted out and the state of the interrupts, and make the accesses to the memory in their order with their places and values, that they do in veesem's processor, compared by the SHA-256 of all of a run's results. The codes at which veesem ends its run are left out, and no original chip has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "veesem's µ'nSP, driven by test/unsp-oracle.cpp",
+        "url": "https://github.com/sp1187/veesem/tree/42fb8f07e7418f16ccfb7364127aef2217dda641/src/core/spg200",
+        "revision": "42fb8f07e7418f16ccfb7364127aef2217dda641",
+        "licence": "ISC; the programs and the sums of what veesem gives for them: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "veesem (src/core/spg200) at revision 42fb8f07e7418f16ccfb7364127aef2217dda641",
+          "url": "https://github.com/sp1187/veesem/tree/42fb8f07e7418f16ccfb7364127aef2217dda641/src/core/spg200"
+        }
+      },
+      "check": "unsp-veesem",
+      "expect": {
+        "unit": "group of instructions",
+        "total": 16,
+        "passing": 16
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "unsp",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), unsp runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that unsp uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs unsp).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "unsp-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

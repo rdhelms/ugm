@@ -1,0 +1,103 @@
+// VTech's V.Smile (2004), a console for children: the chip SPG200 with a cartridge of up to 4M words, a ROM of its own and two controllers.
+//
+// The processor begins in the cartridge. The console's own ROM is VTech's: its opening and its pictures and sounds, some of which games show. Four jumpers tell the
+// language of the console. The buttons On, Off and Restart are the program's to look at: here the power is on from the first tick, and stays so.
+//
+// The second controller is plugged in from its first use on, as a game may ask for as many players as there are controllers.
+//
+// PAL: 1 for the consoles that make 50 pictures a second. REGION: the jumpers: F English of the United States, E of the United Kingdom, D French, C Spanish, B
+// German, 2 Italian, 8 Portuguese, 9 Dutch, 7 Chinese. DRAWING: 1 when the cartridge has 128K words of memory with a battery at its third enable, as V.Smile
+// Art Studio has.
+//
+// Source: veesem (ISC; see about.json derivedFrom). Not described: the controllers' lights as a picture, the Smart Keyboard, the V.Smile Baby and the V.Smile
+// Motion's own controllers.
+component vsmile(PAL: u1 = 0, REGION: u4 = 15, DRAWING: u1 = 0) {
+  in left_keys: u12;
+  in right_keys: u12;
+  in left_x: u8;         // signed: right and down are more than 0
+  in left_y: u8;
+  in right_x: u8;
+  in right_y: u8;
+  in console_keys: u3;
+
+  inst chip: spg200;
+  inst left: vsmile_controller;
+  inst right: vsmile_controller;
+
+  reg plugged: u1;
+  reg may_left: u1;
+  reg may_right: u1;
+  reg asked_left: u1;
+  reg asked_right: u1;
+  reg age: u2;            // of the console, in ticks, up to 2
+
+  wire left_sound: u16;
+  wire right_sound: u16;
+
+  host clock main(ticks = 13500000);
+  host video screen(memory = chip.picture, width = 320, height = 240, frame = chip.frame);
+  host audio speaker(samples = 281250, strobe = chip.strobe, channels = [left_sound, right_sound]);
+  host media cartridge(memory = chip.rom);
+  host media system_rom(memory = chip.system_rom);
+  host save drawing(memory = chip.extra);
+  host pad controller_1(input = left_keys, up = 0, down = 1, left = 2, right = 3, buttons = [8, 7, 5, 4, 6, 9, 10, 11],
+    labels = ["OK", "Red", "Blue", "Green", "Yellow", "Quit", "Help", "ABC"], sticks = [left_x, left_y]);
+  host pad controller_2(input = right_keys, up = 0, down = 1, left = 2, right = 3, buttons = [8, 7, 5, 4, 6, 9, 10, 11],
+    labels = ["OK", "Red", "Blue", "Green", "Yellow", "Quit", "Help", "ABC"], sticks = [right_x, right_y]);
+  host pad console(input = console_keys, buttons = [0, 1, 2], labels = ["Restart", "On", "Off"]);
+
+  // How far a stick is, as a controller tells it: five steps on each side.
+  fn steps(v: u8, more: u1, less: u1) -> u4 {
+    if more == 1 { return 5; }
+    if less == 1 { return 13; }
+    let far: u8 = v[7] == 1 ? 0 - v : v;
+    let n: u4 = far < 24 ? 0 : far >= 120 ? 5 : (far / 24)[3:0];
+    return n == 0 ? 0 : cat(v[7], n[2:0]);
+  }
+
+  comb {
+    chip.pal = PAL;
+    chip.third_ram = DRAWING;
+    chip.held = 0;
+    chip.pins_a = 0;
+    chip.pins_b = cat(8'd0, ~console_keys[2], ~console_keys[1], 2'd0, ~console_keys[0], 3'd0);
+    chip.pins_c = cat(3'd3, ~(right.asks & plugged), 1'd0, ~left.asks, may_right, may_left, 3'd1, 1'd1, REGION);
+    chip.volts_0 = 0;
+    chip.volts_1 = 0x3FF;  // the batteries are full
+    chip.volts_2 = 0;
+    chip.volts_3 = 0;
+    chip.asks_1 = age == 1 || (left.asks == 1 && asked_left == 0);
+    chip.asks_2 = age == 1 || (right.asks == 1 && plugged == 1 && asked_right == 0);
+    chip.sent = left.says | (right.says & plugged);
+    chip.sent_byte = left.says == 1 ? left.byte : right.byte;
+    left.passed = chip.passed;
+    left.across = steps(left_x, left_keys[3], left_keys[2]);
+    left.down = steps(0 - left_y, left_keys[0], left_keys[1]);
+    left.colours = left_keys[7:4];
+    left.others = left_keys[11:8];
+    left.may_speak = may_left;
+    left.heard = chip.gives;
+    left.heard_byte = chip.gives_byte;
+    left.arrived = chip.arrived;
+    right.passed = plugged == 1 ? chip.passed : 0;
+    right.across = steps(right_x, right_keys[3], right_keys[2]);
+    right.down = steps(0 - right_y, right_keys[0], right_keys[1]);
+    right.colours = right_keys[7:4];
+    right.others = right_keys[11:8];
+    right.may_speak = may_right;
+    right.heard = chip.gives;
+    right.heard_byte = chip.gives_byte;
+    right.arrived = chip.arrived;
+    left_sound = chip.left_sound ^ 0x8000;
+    right_sound = chip.right_sound ^ 0x8000;
+  }
+
+  tick {
+    if age != 2 { age = age + 1; }
+    if right_keys != 0 || steps(right_x, 0, 0) != 0 || steps(right_y, 0, 0) != 0 { plugged = 1; }
+    if chip.drives_c[8] == 1 { may_left = chip.gives_c[8]; }
+    if chip.drives_c[9] == 1 { may_right = chip.gives_c[9]; }
+    asked_left = left.asks;
+    asked_right = right.asks & plugged;
+  }
+}

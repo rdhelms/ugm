@@ -1,0 +1,117 @@
+{
+  "machine": "sega-pico",
+  "made": {
+    "cartridge": {
+      "name": "UGM's test card for the Sega Pico",
+      "about": "UGM's own cartridge, which shows the pen, the buttons and the pages, and plays a tone and a sample, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/sega-pico-test-card.ts",
+      "export": "segaPicoCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Sega Pico with a cartridge whose ROM file you give. The mouse is the pen on the drawing pad; while the last button is held, it is the pen on the open page of the book. Two buttons turn the pages. The book itself is paper, and you need it, or a picture of it, to see what the pen points at. A game sold only in Europe or only in Japan gets the console sold there.",
+      "roots": [
+        "sega_pico"
+      ],
+      "root_by": [
+        {
+          "root": "sega_pico(PAL = 1)",
+          "at": {
+            "offset": 496,
+            "hex": [
+              "452020",
+              "450000",
+              "382020",
+              "380000"
+            ]
+          }
+        },
+        {
+          "root": "sega_pico(JAPAN = 1)",
+          "at": {
+            "offset": 496,
+            "hex": [
+              "4a2020",
+              "4a0000",
+              "312020",
+              "310000"
+            ]
+          }
+        }
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (.md or .bin)",
+          "known_by": [
+            {
+              "named": [
+                "*.md",
+                "*.gen",
+                "*.bin"
+              ],
+              "at": {
+                "offset": 256,
+                "hex": [
+                  "53454741205049434f"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.md",
+                "*.gen",
+                "*.bin"
+              ],
+              "at": {
+                "offset": 256,
+                "hex": [
+                  "53454741544f5953205049434f"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.md",
+                "*.gen",
+                "*.bin"
+              ],
+              "at": {
+                "offset": 256,
+                "hex": [
+                  "5345474120544f5953205049434f"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.md",
+                "*.gen",
+                "*.bin"
+              ],
+              "at": {
+                "offset": 256,
+                "hex": [
+                  "5345474120494143"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file. The mouse moves the ring, up is a tone and the red button plays a sample.",
+      "roots": [
+        "sega_pico"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

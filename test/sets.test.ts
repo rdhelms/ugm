@@ -52,6 +52,31 @@ test('a set\'s ROMs go where its loads say', () => {
   assert.deepEqual(parseSets(JSON.parse(formatSets(made)), 'made'), made);
 });
 
+test('the drawings of a set make its display\'s glass', () => {
+  const svg = new TextEncoder().encode('<svg width="4" height="2"><rect width="2" height="2" fill="red"><title>1.2.3</title></rect></svg>');
+  const game: Sets = {
+    machine: 'lcd-games', wiring: null, glass: 'glass', roms: [['a', 8, sha1(A)], ['a.svg', svg.length, sha1(svg)]], data: [],
+    sets: [{ name: 'game', title: 'Game', year: '1981', maker: 'M', parent: null, root: 'lcd_game', wiring: [], data: [], fill: {}, loads: [[0, 'rom', 0, 0, 8, 1, 0, 0]], glass: { columns: 5, rows: 4, number: [100, 16, 1], drawings: [[1, 1, 2, 4, 2]],
+      coats: [{ red: 100, green: 0, blue: 0, covers: false, x: 2, y: 0, width: 3, height: 4 }, { red: 1, green: 2, blue: 3, covers: true, x: 0, y: 3, width: 2, height: 1 }] } }],
+  };
+  assert.deepEqual(parseSets(JSON.parse(formatSets(game)), 'game'), game);
+  assert.deepEqual(setsIn(game, [file('a', A)]), []);
+  const [found] = setsIn(game, [file('b', svg), file('a', A)]);
+  const { rom, glass } = contentOf(game, found);
+  assert.deepEqual([...rom], [...A]);
+  assert.deepEqual([...glass.subarray(0, 4), ...glass.subarray(8, 24)], [5, 0, 4, 0, 135, 0, 255, 0, 0, 0, 0, 0, 135, 0, 100, 0, 0, 0, 0, 0]);
+  const dots = (k: number): number[] => Array.from({ length: 20 }, (_, dot) => glass[8192 + 8 * dot + k]);
+  assert.deepEqual(dots(3), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0, 0]); // the ink, and then how much it covers
+  assert.deepEqual(dots(4), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0, 255, 0, 0]);
+  assert.deepEqual(dots(2), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 3, 0, 0, 0]);
+  // The same drawing in the list itself: the set then needs its other ROM alone.
+  const own: Sets = { ...game, roms: game.roms.slice(0, 1), drawings: [new TextDecoder().decode(svg)] };
+  assert.deepEqual(parseSets(JSON.parse(formatSets(own)), 'own'), own);
+  const [alone] = setsIn(own, [file('a', A)]);
+  assert.deepEqual(alone.files.length, 1);
+  assert.deepEqual(contentOf(own, alone).glass, glass);
+});
+
 test('the files of a set are a way to play them on its board', () => {
   const setups = { ...setupsOf(join(root, 'machines', 'pacman-board'))!, sets: made };
   const ways = waysToPlay([file('x', A), file('y', B), file('z', C)], [{ name: 'pacman-board', setups, drives: [] }]);

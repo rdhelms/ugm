@@ -1,0 +1,427 @@
+// Sunplus's µ'nSP ("unSP"), the 16-bit processor in that maker's sound and picture controllers: the V.Smile and many games that plug into
+// a television have one. Registers: SP, R1 to R4, BP, SR and PC. SR holds, from its highest bit on, the data segment (6 bits), the flags N, Z, S
+// and C, and the code segment (6 bits); a segment is the upper part of a 22-bit address of a 16-bit word.
+//
+// One tick is at most one access of the bus: `address` is the word that is wanted, `data` is that word in the same tick, and with `write` 1
+// `value` goes there. An instruction does its work in as few ticks as it has accesses, and `cycles` tells in the last of them how many cycles of
+// the clock it takes on the chip. Whatever is around the processor then waits for as long with `go` 0 before the next instruction.
+//
+// Source: veesem's cpu.cc (ISC; see about.json derivedFrom), whose instructions and cycles these are. Codes that it does not know do nothing here
+// in two cycles; what the chip does with them is not known.
+component unsp {
+  in reset: u1;
+  in go: u1;           // an instruction may begin in this tick
+  in data: u16;
+  in irq: u8;          // the interrupts IRQ0 to IRQ7, the lowest first in rank
+  in fiq: u1;
+  in set_segment: u1;  // the data segment is set to `segment` in this tick
+  in segment: u6;
+  out address: u22;
+  out write: u1;
+  out value: u16;
+  out cycles: u8;      // of the instruction that ends in this tick, else 0
+  out data_segment: u6;
+
+  const SP: u3 = 0;
+  const R3: u3 = 3;
+  const R4: u3 = 4;
+  const BP: u3 = 5;
+  const SR: u3 = 6;
+  const PC: u3 = 7;
+
+  // What a tick does.
+  const BEGIN: u4 = 0;     // the instruction's first word, or an interrupt
+  const OPERAND: u4 = 1;   // its second word
+  const READ: u4 = 2;
+  const WRITE: u4 = 3;
+  const PUSH: u4 = 4;
+  const POP: u4 = 5;
+  const VECTOR: u4 = 6;    // where an interrupt, a break or the reset goes on
+  const FIRST: u4 = 7;     // a factor of a sum of products, and the other
+  const SECOND: u4 = 8;
+  const MOVE: u4 = 9;      // the first factor before moves up by one word
+
+  // The operations, by the upper four bits.
+  const SUBTRACT: u4 = 2;
+  const LOAD: u4 = 9;
+  const TEST: u4 = 12;
+  const STORE: u4 = 13;
+
+  mem r: u16[8];
+  reg state: u4 = 6;
+  reg op: u16;
+  reg at: u22;
+  reg held: u16;           // the register rs before the second word was read, or what is to be written
+  reg vector: u4 = 7;      // the place of the vector from FFF0 on
+  reg starting: u1 = 1;
+  reg calls: u1;           // after the two pushes: a call, else VECTOR
+  reg takes: u5;           // cycles of an interrupt or a break
+  reg which: u3;           // the register to be pushed or popped next
+  reg left: u5;
+  reg shifted: u12;        // the four bits that were shifted out last, of each of the levels: none, IRQ and FIQ
+  reg in_irq: u1;
+  reg in_fiq: u1;
+  reg irq_on: u1;
+  reg fiq_on: u1;
+  reg moving: u1 = 1;      // sums of products move their first factors
+  reg one: u16;
+  reg before: u16;
+  reg moved: u1;           // a first factor was read before this one
+  reg sum: u32;
+
+  fn taken(kind: u4, sr: u16) -> u1 {
+    let n: u1 = sr[9];
+    let z: u1 = sr[8];
+    let s: u1 = sr[7];
+    let c: u1 = sr[6];
+    match kind {
+      0 => { return ~c; }
+      1 => { return c; }
+      2 => { return ~s; }
+      3 => { return s; }
+      4 => { return ~z; }
+      5 => { return z; }
+      6 => { return ~n; }
+      7 => { return n; }
+      8 => { return z | ~c; }
+      9 => { return ~z & c; }
+      10 => { return z | s; }
+      11 => { return ~(z | s); }
+      12 => { return n == s; }
+      13 => { return n != s; }
+      _ => { return 1; }
+    }
+  }
+  fn products(code: u16) -> u1 { return code[15:12] == 15 && code[11:9] != PC && code[2:0] != PC && (code[8:6] == 2 || code[8:6] == 3 || code[8:7] == 3); }
+  fn factors(code: u16) -> u5 { return code[6:3] == 0 ? 5'd16 : zext(code[6:3], 5); }
+  fn breaks(code: u16) -> u1 { return code[8:6] == 5 && code[5] == 1 && code[2:0] == 0; }
+  // Whether an instruction ends in the tick of its first word, and the cycles of each.
+  fn is_short(code: u16) -> u1 {
+    if code[15:12] == 15 { return products(code) == 0 && code[8:6] != 1 && !(code[8:6] == 2 && code[11:9] == PC) && breaks(code) == 0; }
+    if code[11:9] == PC && code[8:7] == 0 { return 1; }
+    if code[8:6] == 0 || code[8:6] == 3 || code[8:6] == 7 { return 0; }
+    if code[8:6] == 2 { return registers(code) == 0; }
+    if code[8:6] == 4 && (code[5:3] == 1 || code[5:3] == 2 || code[5:3] == 3) { return 0; }
+    return 1;
+  }
+  // How many registers an instruction pushes or pops.
+  fn returns(code: u16) -> u1 { return code[15:12] == LOAD && code[11:9] == BP && code[5:3] == 3 && code[2:0] == SP; }
+  fn asked(code: u16) -> u3 { return returns(code) == 1 ? 3'd2 : code[5:3]; }
+  fn registers(code: u16) -> u3 {
+    let n: u3 = asked(code);
+    if code[15:12] == LOAD { return n > 7 - code[11:9] ? 7 - code[11:9] : n; }
+    if code[15:12] == STORE { return n > code[11:9] && code[11:9] != 7 ? code[11:9] + 1 : n; }
+    return 0;
+  }
+  fn length(code: u16, sr: u16) -> u8 {
+    let pc: u1 = code[11:9] == PC;
+    if code[15:12] == 15 {
+      if products(code) == 1 { return zext(factors(code), 8) * 10 + 6; }
+      match code[8:6] {
+        0 | 4 => { return pc == 0 && code[2:0] != PC && code[5:3] == 1 ? 12 : 2; }
+        1 => { return 9; }
+        2 => { return pc == 1 ? 5 : 2; }
+        5 => { return breaks(code) == 1 ? 10 : 2; }
+        _ => { return 2; }
+      }
+    }
+    match code[8:6] {
+      0 | 1 => { return pc == 1 ? (taken(code[15:12], sr) == 1 ? 4 : 2) : (code[6] == 1 ? 2 : 6); }
+      2 => { return zext(cat(asked(code), 1'd0), 8) + 4; }
+      3 => { return pc == 1 ? 7 : 6; }
+      4 => {
+        if code[5:3] == 0 { return pc == 1 ? 5 : 3; }
+        if code[5:3] == 1 { return pc == 1 ? 5 : 4; }
+        if code[5:4] == 1 { return pc == 1 ? 8 : 7; }
+        return pc == 1 ? 5 : 3;
+      }
+      5 | 6 => { return pc == 1 ? 5 : 3; }
+      _ => { return pc == 1 ? 6 : 5; }
+    }
+  }
+
+  fn place() -> u22 {
+    match state {
+      READ | WRITE => { return at; }
+      PUSH => { return zext(r[stack()], 22); }
+      POP => { return zext(r[op[2:0]] + 1, 22); }
+      VECTOR => { return zext(cat(12'hFFF, vector), 22); }
+      FIRST | MOVE => { return zext(r[op[11:9]], 22); }
+      SECOND => { return zext(r[op[2:0]], 22); }
+      _ => { return cat(r[SR][5:0], r[PC]); }
+    }
+  }
+  fn stack() -> u3 { return calls == 1 || takes != 0 ? SP : op[2:0]; }
+  fn is_last() -> u1 {
+    match state {
+      BEGIN => { return go == 1 && interrupts == 0 ? is_short(data) : 0; }
+      OPERAND => { return (op[15:12] == 15 && op[8:6] == 2) || (op[15:12] != 15 && op[5:3] == 1); }
+      READ | WRITE => { return 1; }
+      PUSH => { return left == 1 && (calls == 1 || takes == 0); }
+      POP => { return left == 1; }
+      SECOND => { return left == 1 && (moving == 0 || moved == 0); }
+      MOVE => { return left == 1; }
+      _ => { return 0; }
+    }
+  }
+
+  wire current: u16;
+  wire interrupts: u2;     // 2 FIQ, 1 IRQ
+  wire ends: u1;
+  comb {
+    current = state == BEGIN ? data : op;
+    interrupts = fiq == 1 && in_fiq == 0 && fiq_on == 1 ? 2 : (irq != 0 && in_irq == 0 && irq_on == 1 ? 1 : 0);
+    address = place();
+    write = state == WRITE || state == PUSH || state == MOVE;
+    value = state == PUSH ? r[which] : (state == MOVE ? before : held);
+    ends = is_last();
+    cycles = state == VECTOR ? zext(takes, 8) : (ends == 1 ? length(current, r[SR]) : 8'd0);
+    data_segment = r[SR][15:10];
+  }
+
+  proc flags(result: u17, less: u1, all: u1) {
+    let sr: u16 = r[SR];
+    r[SR] = cat(sr[15:10], result[15], result[15:0] == 0 ? 1'd1 : 1'd0, all == 1 ? cat(less, result[16]) : sr[7:6], sr[5:0]);
+  }
+  // Works out `kind` of two values, and gives the result to `held` and, where it is one, to the register rd. The flags stay when rd is PC.
+  proc work(kind: u4, rd: u3, x: u16, y: u16, keep: u1) {
+    let old: u1 = r[SR][6];
+    let second: u16 = kind == 2 || kind == 3 || kind == 4 ? ~y : y;
+    let carry: u1 = kind == 1 || kind == 3 ? old : (kind == 0 ? 1'd0 : 1'd1);
+    let total: u17 = zext(x, 17) + zext(second, 17) + zext(carry, 17);
+    let exact: u18 = sext(x, 18) + sext(second, 18) + zext(carry, 18);
+    var result: u17 = total;
+    if kind == 6 { result = zext(~y + 1, 17); }
+    if kind == 8 { result = zext(x ^ y, 17); }
+    if kind == 9 { result = zext(y, 17); }
+    if kind == 10 { result = zext(x | y, 17); }
+    if kind == 11 || kind == 12 { result = zext(x & y, 17); }
+    if kind != 5 && kind != 7 {
+      if rd != PC { flags(result, exact[17], kind < 5); }
+      held = kind == 4 || kind == TEST ? 16'd0 : result[15:0];
+      if keep == 1 && kind != 4 && kind != TEST { r[rd] = result[15:0]; }
+    }
+  }
+  fn level() -> u4 { return in_fiq == 1 ? 8 : (in_irq == 1 ? 4 : 0); }
+  // A value that is shifted or rotated by 1 to 4 bits, with the four bits that were shifted out last on its open side; and then these four.
+  fn turned(kind: u3, n: u2, x: u16) -> u20 {
+    let last: u4 = (shifted >> level())[3:0];
+    let by: u3 = zext(n, 3) + 1;
+    let low: u20 = cat(x, last);
+    let high: u20 = cat(last, x);
+    var to: u20 = 0;
+    match kind {
+      0 => { to = (sext(low, 24) >> by)[19:0]; }
+      1 => { to = high << by; }
+      2 => { to = low >> by; }
+      3 => { to = high << by | high >> (5'd20 - zext(by, 5)); }
+      _ => { to = low >> by | low << (5'd20 - zext(by, 5)); }
+    }
+    return kind == 1 || kind == 3 ? cat(to[15:0], to[19:16]) : to;
+  }
+  proc go_to(to: u22) {
+    r[PC] = to[15:0];
+    r[SR] = cat(r[SR][15:6], to[21:16]);
+  }
+  proc interrupt(to: u4) {
+    takes = 10;
+    vector = to;
+    calls = 0;
+    which = PC;
+    left = 2;
+    state = PUSH;
+  }
+  proc add_product(x: u16, y: u16, both: u1) {
+    sum = sum + (both == 1 ? sext(x, 32) : zext(x, 32)) * sext(y, 32);
+  }
+  proc give_sum() {
+    r[R3] = sum[15:0];
+    r[R4] = sum[31:16];
+  }
+  // After a pair of factors, and what it moved.
+  proc next_pair() {
+    before = one;
+    moved = 1;
+    r[op[11:9]] = r[op[11:9]] + 1;
+    r[op[2:0]] = r[op[2:0]] + 1;
+    left = left - 1;
+    state = left == 0 ? BEGIN : FIRST;
+    if left == 0 { give_sum(); }
+  }
+
+  proc begin(c: u16) {
+    let kind: u4 = c[15:12];
+    let rd: u3 = c[11:9];
+    let rs: u3 = c[2:0];
+    let here: u22 = cat(r[SR][5:0], r[PC]) + 1;
+    let imm: u16 = zext(c[5:0], 16);
+    go_to(here);
+    op = c;
+    takes = 0;
+    calls = 0;
+    held = r[rs];
+    if kind == 15 {
+      match c[8:6] {
+        0 | 4 => {
+          if rd != PC && rs != PC && c[5:3] == 1 {
+            sum = 0;
+            add_product(r[rd], r[rs], c[8]);
+            give_sum();
+          }
+        }
+        1 => { state = OPERAND; }
+        2 | 3 | 6 | 7 => {
+          if c[8:6] == 2 && rd == PC { state = OPERAND; }
+          else if products(c) == 1 {
+            sum = 0;
+            left = factors(c);
+            moved = 0;
+            state = FIRST;
+          }
+        }
+        _ => {
+          if c[5:2] == 0 { irq_on = c[0]; fiq_on = c[1]; }
+          if c[5:1] == 2 { moving = ~c[0]; }
+          if c[5:1] == 4 { irq_on = c[0]; }
+          if c[5:2] == 3 && c[0] == 0 { fiq_on = c[1]; }
+          if breaks(c) == 1 { interrupt(5); }
+        }
+      }
+    } else {
+      match c[8:6] {
+        0 | 1 => {
+          if rd == PC {
+            if taken(kind, r[SR]) == 1 { go_to(c[6] == 0 ? here + zext(c[5:0], 22) : here - zext(c[5:0], 22)); }
+          } else if c[6] == 0 {
+            at = zext(r[BP], 22) + zext(imm, 22);
+            held = r[rd];
+            state = kind == STORE ? WRITE : READ;
+          } else if kind != STORE { work(kind, rd, r[rd], imm, 1); }
+        }
+        2 => {
+          if returns(c) == 1 { if in_fiq == 1 { in_fiq = 0; } else { in_irq = 0; } }
+          left = zext(registers(c), 5);
+          which = kind == LOAD ? rd + 1 : rd;
+          if registers(c) != 0 { state = kind == LOAD ? POP : PUSH; }
+        }
+        3 => {
+          let wide: u1 = c[5];
+          if c[4:3] == 3 {
+            r[rs] = r[rs] + 1;
+            if wide == 1 && r[rs] == 0 { r[SR] = cat(r[SR][15:10] + 1, r[SR][9:0]); }
+          }
+          at = cat(wide == 1 ? r[SR][15:10] : 6'd0, r[rs]);
+          if c[4:3] == 1 {
+            r[rs] = r[rs] - 1;
+            if wide == 1 && r[rs] == 0xFFFF { r[SR] = cat(r[SR][15:10] - 1, r[SR][9:0]); }
+          }
+          if c[4:3] == 2 {
+            r[rs] = r[rs] + 1;
+            if wide == 1 && r[rs] == 0 { r[SR] = cat(r[SR][15:10] + 1, r[SR][9:0]); }
+          }
+          held = r[rd];
+          state = kind == STORE ? WRITE : READ;
+        }
+        4 | 5 | 6 => {
+          if c[8:6] == 4 && c[5:3] == 0 { if kind != STORE { work(kind, rd, r[rd], r[rs], 1); } }
+          else if c[8:6] == 4 && c[5] == 0 {
+            one = r[rd];
+            state = OPERAND;
+          } else {
+            let how: u3 = cat(c[7:6], c[5]) - 1;   // 100 1nn, 101 0nn, 101 1nn, 110 0nn and 110 1nn
+            let y: u20 = turned(how, c[4:3], r[rs]);
+            shifted = shifted & ~(12'd15 << level()) | (zext(y[3:0], 12) << level());
+            if kind != STORE { work(kind, rd, r[rd], y[19:4], 1); }
+          }
+        }
+        _ => {
+          at = zext(c[5:0], 22);
+          held = r[rd];
+          state = kind == STORE ? WRITE : READ;
+        }
+      }
+    }
+  }
+
+  tick {
+    if reset == 1 {
+      for n: u4 in 0..8 { r[n[2:0]] = 0; }
+      shifted = 0;
+      in_irq = 0;
+      in_fiq = 0;
+      irq_on = 0;
+      fiq_on = 0;
+      moving = 1;
+      vector = 7;
+      takes = 0;
+      calls = 0;
+      state = VECTOR;
+    } else {
+      match state {
+        BEGIN => {
+          if go == 1 {
+            if interrupts == 2 { in_fiq = 1; interrupt(6); }
+            else if interrupts == 1 {
+              in_irq = 1;
+              var to: u4 = 15;
+              for n: u4 in 0..8 { if (irq >> (7 - n))[0] == 1 { to = 15 - n; } }
+              interrupt(to);
+            } else { begin(data); }
+          }
+        }
+        OPERAND => {
+          go_to(cat(r[SR][5:0], r[PC]) + 1);
+          state = BEGIN;
+          if op[15:12] == 15 {
+            at = cat(op[5:0], data);
+            if op[8:6] == 1 { calls = 1; which = PC; left = 2; state = PUSH; }
+            else { go_to(at); }
+          } else if op[5:3] == 1 {
+            if op[15:12] != STORE { work(op[15:12], op[11:9], held, data, 1); }
+          } else {
+            at = zext(data, 22);
+            state = READ;
+            if op[5:3] == 3 {
+              if op[15:12] != STORE { work(op[15:12], op[11:9], held, one, 0); }
+              state = WRITE;
+            }
+          }
+        }
+        READ => {
+          state = BEGIN;
+          if op[15:12] != STORE { work(op[15:12], op[11:9], op[8:3] == 34 ? held : r[op[11:9]], data, 1); }
+        }
+        WRITE => { state = BEGIN; }
+        PUSH => {
+          r[stack()] = r[stack()] - 1;
+          which = which - 1;
+          left = left - 1;
+          if left == 0 {
+            state = BEGIN;
+            if calls == 1 { go_to(at); }
+            if takes != 0 { state = VECTOR; }
+          }
+        }
+        POP => {
+          r[op[2:0]] = r[op[2:0]] + 1;
+          r[which] = data;
+          which = which + 1;
+          left = left - 1;
+          if left == 0 { state = BEGIN; }
+        }
+        VECTOR => {
+          r[PC] = data;
+          r[SR] = 0;
+          state = BEGIN;
+        }
+        FIRST => { one = data; state = SECOND; }
+        SECOND => {
+          add_product(one, data, op[8]);
+          if moving == 1 && moved == 1 { state = MOVE; } else { next_pair(); }
+        }
+        _ => { next_pair(); }
+      }
+      if set_segment == 1 { r[SR] = cat(segment, r[SR][9:0]); }
+    }
+  }
+}

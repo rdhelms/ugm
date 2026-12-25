@@ -4,7 +4,8 @@
   "summary": "The microcontrollers, among the first on sale, that were in many calculators, toys and electronic games from 1974 on: 4 bits, 1, 2 or 4 KiB of ROM, and 64 or 128 digits of RAM.",
   "partOf": [
     "Milton Bradley Microvision",
-    "Electronic games with a TMS1000"
+    "Electronic games with a TMS1000",
+    "Tabletop games with a fluorescent display"
   ],
   "parts": {
     "tms1000": {
@@ -20,6 +21,21 @@
       "members": {
         "cpu": "Processor"
       }
+    },
+    "tms1000_tables": {
+      "name": "The tables that the customer ordered",
+      "about": "What the adder does for each opcode, and the levels of the pins O, from the texts that describe them.",
+      "members": {
+        "micro_table": "Table of what the adder does",
+        "output_table": "Table of the pins O"
+      }
+    },
+    "logic_array": {
+      "name": "Programmable logic array",
+      "about": "Holds a table that the customer ordered, read from the text that describes it.",
+      "members": {
+        "table": "Table"
+      }
     }
   },
   "derivedFrom": [
@@ -29,6 +45,14 @@
       "revision": "mame0270",
       "licence": "BSD-3-Clause",
       "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol, hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Reader of logic array files (plaparse.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/util/plaparse.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles, Curt Coder, hap",
       "licenceText": "licences/mame-BSD-3-Clause.txt"
     }
   ]

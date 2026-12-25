@@ -1,0 +1,20 @@
+// The processor alone for its check (checks/hmcs40-mame.ts), which gives it its instructions one by one.
+component hmcs40_bench(MODEL: u2 = 1) {
+  in reset: u1;
+  in rom: u10;
+  in r_in: u32;
+  in d_in: u16;
+  in int0: u1;
+  in int1: u1;
+
+  inst cpu: hmcs40(MODEL = MODEL);
+
+  comb {
+    cpu.reset = reset;
+    cpu.rom = rom;
+    cpu.r_in = r_in;
+    cpu.d_in = d_in;
+    cpu.int0 = int0;
+    cpu.int1 = int1;
+  }
+}

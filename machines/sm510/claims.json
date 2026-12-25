@@ -1,0 +1,52 @@
+{
+  "machine": "sm510",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "sm510_bench",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 64 units of checks/sm510-mame.ts (the SM510, the SM511, the SM512 and the SM5A, and the opcodes in groups of 16), 6,000 instructions of a pseudo-random sequence, half of them of the unit's opcodes, with other levels of the pins K, BA and B at each, leave after each one the address of the next, the stack, the registers and flags, the pins S and R, the divider and 16 of the segments as they are in MAME's, and at the end the RAM, compared by the SHA-256 of all of a unit's results. The divider is compared at the instruction's last byte: MAME does an instruction's work as it begins, and lets the divider go on after it.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's SM510 family (src/devices/cpu/sm510), driven by test/sm510-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/sm510/sm510base.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's SM510 family (src/devices/cpu/sm510) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/sm510/sm510base.cpp"
+        }
+      },
+      "check": "sm510-mame",
+      "expect": {
+        "unit": "group of opcodes",
+        "total": 64,
+        "passing": 64
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sm510",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sm510 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sm510 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sm510).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sm510-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+// The chip alone, with the bytes that it reads, its pins and the segments that it is asked for given from outside.
+component sm510_bench(MODEL: u2 = 0) {
+  in reset: u1;
+  in rom: u8;
+  in k: u4;
+  in ba: u1;
+  in b: u1;
+  in direct: u1;
+  in note: u6;
+  in asked: u4;
+  inst cpu: sm510(MODEL = MODEL);
+  comb {
+    cpu.reset = reset;
+    cpu.rom = rom;
+    cpu.k = k;
+    cpu.ba = ba;
+    cpu.b = b;
+    cpu.direct = direct;
+    cpu.note = note;
+    cpu.asked = asked;
+  }
+}
