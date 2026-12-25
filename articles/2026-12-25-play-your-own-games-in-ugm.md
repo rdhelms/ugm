@@ -31,7 +31,7 @@ Some machines ran a program of their maker's before any game. For many of them, 
 - **Run-ahead**, in the **State** panel, shows the picture that is up to four frames ahead, so that the game seems to answer your buttons sooner. It costs your computer more work.
 - **Play together** is there for games on machines with two or more controllers. You open a room and give its code to a friend. Each of you needs your own copy of the game, because the browsers send each other only the buttons that you press.
 
-If your computer cannot run a machine at full speed, the page says so and gives the speed as a percentage. For some machines, it then offers a lighter choice, such as a slower processor for the DOS PC. The machines most likely to run slowly are the newest and largest: the Nintendo 64, the PlayStation, the 32X, the Sega CD, the X68000, and the DOS PC in demanding games. On the cloud server where we measure, the free shareware version of Doom ran at about 60% of full speed in a browser.
+If your computer cannot run a machine at full speed, the page says so and gives the speed as a percentage. For some machines, it then offers a lighter choice, such as a slower processor for the DOS PC. While a slow machine runs, the page also makes that machine's code again to fit what the game does, so a game can become faster after some seconds. The machines most likely to run slowly are the Nintendo 64, the X68000, the 32X, the Sega CD, the Jaguar, and the DOS PC in demanding games.
 
 ## If you have no game at hand
 

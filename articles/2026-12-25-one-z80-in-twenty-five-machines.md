@@ -19,7 +19,7 @@ A mistake that is corrected is corrected everywhere, too. In December we wrote a
 
 ## What was added
 
-On 14 December the list was short: the Atari 2600, the ColecoVision, the SG-1000, the Master System, the NES, the Game Boy, the Game Boy Color, the Game Gear, the IBM PC XT, the MSX and the ZX Spectrum 48K. These are the counts on both days. Every count for 25 December in this article was made at [commit 51d1f72](https://github.com/rdhelms/ugm/tree/51d1f72). Machines are still being added, and the [progress page](/progress/) has the current counts.
+On 14 December the list was short: the Atari 2600, the ColecoVision, the SG-1000, the Master System, the NES, the Game Boy, the Game Boy Color, the Game Gear, the IBM PC XT, the MSX and the ZX Spectrum 48K. These are the counts on both days. Every count for 25 December in this article was made at [commit 51d1f72](https://github.com/rdhelms/ugm/tree/51d1f72). Machines are still being added (the Amiga 1200 followed later that day), and the [progress page](/progress/) has the current counts.
 
 - **Consoles: 5 then, 34 now.** The additions include the Super Nintendo, the Genesis, the PC Engine, the Neo Geo, the PlayStation, the Nintendo 64 and the Atari Jaguar, and rarer ones such as the Vectrex, the Fairchild Channel F and the RCA Studio II.
 - **Computers: 3 then, 22 now.** Among them are the Commodore 64, the Amiga 500, the Atari ST, the Apple II, the BBC Micro, the early Macintosh, the Sharp X68000, and DOS PCs with a 386 or 486.
@@ -61,6 +61,6 @@ A machine that passes its tests can still fail on a game. Here is how far games 
 - **By hand.** We have played free games on the Amiga 500, the Atari ST, the Atari 7800, the Neo Geo Pocket, the Pokémon mini, the GX4000 and the X68000, and shareware and demos on the DOS PC.
 - **Not at all.** We have not yet run a published game on the PlayStation, the Nintendo 64, the Neo Geo, the Jaguar, the 32X, the Sega CD or any of the arcade boards. They run test programs and test cards. On the early Macintosh, no Macintosh program has been started, because we do not have Apple's ROM.
 
-Speed is the other limit. On the cloud server where we measure, the newest and largest machines run below full speed: the Nintendo 64's test card ran at about half speed in a browser, and the X68000 also runs at about half. Your own computer may do better or worse. The page tells you when it cannot keep up.
+Speed is the other limit. On 25 December, the Play page learned to watch how a slow machine runs and to make that machine's code again to fit it. On the cloud server with four cores where we measure, that took the Super Nintendo and the PlayStation from about 80% of full speed in Chromium to more than 100%. The Jaguar reached 79%, the Sega CD 59% and the 32X 47%. The Nintendo 64 and the X68000 ran at about half speed before that change, and we have not measured them since. Your own computer may do better or worse. The page tells you when it cannot keep up.
 
 If you own one of these machines, or a game for one, a report of how it runs is worth more to us now than another description. **Report how it ran**, on the Play page, prepares one, and the [contribute page](/contribute/) says what else helps.
