@@ -1,28 +1,13 @@
 #!/bin/sh
-# Before a push, checks what would make every CI job of each pushed commit fail within a minute or two: that the commit's
-# types are right, and that every machine's description and its about.json, claims and setups can be read (what
-# web/build.ts makes the site's pages from). `npm ci` turns this hook on (package.json, "prepare"). It checks the commit
-# itself, in a checkout of its own, so that a file left out of the commit is noticed. `npm run check` checks more, and
-# `git push --no-verify` pushes without this.
+# Lets a commit be pushed once `node test/affected.ts` (test/affected.ts) has passed on exactly its files, so that what CI
+# would find is found before. `npm ci` turns this hook on (package.json, "prepare"). It also lets through a commit that
+# the remote already holds.
 root=$(git rev-parse --show-toplevel) || exit 1
-unset $(git rev-parse --local-env-vars) # git names this repository to its hooks, and each command below names its own
-[ -d "$root/node_modules" ] || { echo 'pre-push: no node_modules, so nothing is checked (npm ci installs them).' >&2; exit 0; }
-dir=$(mktemp -d) || exit 1
-trap 'cd "$root"; git -C "$root" worktree remove --force "$dir/commit" 2>/dev/null; rm -rf "$dir"' EXIT
-trap 'exit 1' HUP INT TERM
 while read -r _ commit _ _; do
   case $commit in *[!0]*) ;; *) continue ;; esac # a branch that is deleted has no commit
-  git -C "$root" worktree add --quiet --detach "$dir/commit" "$commit" || exit 1
-  ln -s "$root/node_modules" "$dir/commit/node_modules"
-  cd "$dir/commit" || exit 1
-  node node_modules/typescript/bin/tsc -p . & types=$!
-  node --input-type=module -e "(await import('./web/build.ts')).siteInput();" & descriptions=$!
-  wait $types; a=$?
-  wait $descriptions; b=$?
-  if [ $a != 0 ] || [ $b != 0 ]; then
-    echo "pre-push: $commit does not build, so it is not pushed. Every check on GitHub would fail." >&2
-    exit 1
-  fi
-  cd "$root" && git worktree remove --force "$dir/commit"
+  if [ -n "$(git branch --remotes --contains "$commit")" ]; then continue; fi
+  if [ -e "$root/.cache/affected/$(git rev-parse "$commit^{tree}")" ]; then continue; fi
+  echo "pre-push: \`node test/affected.ts\` has not passed on $commit, so it is not pushed. Run it with everything committed: it" >&2
+  echo 'runs the tests that the change affects, which can take longer than 10 minutes, so run it in the background.' >&2
+  exit 1
 done
-exit 0

@@ -70,8 +70,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow checks --commit "$GITHUB_SHA" --event workflow_dispatch \
-            --json databaseId,status,conclusion --jq '[.[] | select(.status != "completed" or .conclusion == "success")][0].databaseId // empty' || true)
+          # A full run started right after the push is listed some seconds later.
+          for wait in 0 20 40; do
+            sleep "$wait"
+            run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow checks --commit "$GITHUB_SHA" --event workflow_dispatch \
+              --json databaseId,status,conclusion --jq '[.[] | select(.status != "completed" or .conclusion == "success")][0].databaseId // empty' || true)
+            if [ -n "$run" ]; then break; fi
+          done
           echo "run=$run" >> "$GITHUB_OUTPUT"
           if [ -n "$run" ]; then echo "::notice::The full run $run checks this commit."; fi
       - id: find

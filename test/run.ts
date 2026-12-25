@@ -11,6 +11,8 @@
 // inputs left out (settled) are those that cannot change the result. A pass is kept only where strace can trace the
 // tests; elsewhere the tests run and nothing is kept. Tests that measure speed always run, untraced, since their result
 // depends on the host. With UGM_RERUN=all every test runs, as in each night's full run, which so checks the kept passes.
+// UGM_AFFECTED, when set, is a list of parts, separated by commas, that run in place of UGM_PART's and share the host's
+// processors, and a pass made on any host then counts, so that a pass of CI's spares a run elsewhere (affected.ts).
 
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -48,8 +50,13 @@ function setting(file: string, lane: string, env: Record<string, string | undefi
     env.GITHUB_ACTIONS === 'true' ? text('.github/workflows/ci.yml') : null, file, lane, variables])).digest('hex');
 }
 
+// Whether an input is the host's and not the change's: a file outside the checkout, git's own, or one that the tests keep
+// in .cache, such as a compiled reference model, whose source and version the test's own files name.
+const isHosts = (path: string): boolean => /^(?:\.\.|\.git|\.cache)(?:\/|$)/.test(path) && !under(USES, path);
+
 // Why a file must run: null when one of its kept passes in `dir` has this setting and inputs that are all as they were.
-export function whyRun(dir: string, wanted: string, state: (path: string, seen: Seen) => string): string | null {
+// For the setting null, a pass made with any setting counts, and the host's own inputs do not.
+export function whyRun(dir: string, wanted: string | null, state: (path: string, seen: Seen) => string): string | null {
   let why = 'it has no kept pass';
   for (const f of existsSync(dir) ? readdirSync(dir).filter((x) => x.endsWith('.json')) : []) {
     let pass: Pass;
@@ -58,8 +65,8 @@ export function whyRun(dir: string, wanted: string, state: (path: string, seen: 
     } catch {
       continue; // a file cut off
     }
-    if (pass.setting !== wanted) continue;
-    const changed = pass.inputs.filter(([path, seen, was]) => state(path, seen) !== was).map(([path]) => path);
+    if (wanted !== null && pass.setting !== wanted) continue;
+    const changed = pass.inputs.filter(([path, seen, was]) => !(wanted === null && isHosts(path)) && state(path, seen) !== was).map(([path]) => path);
     if (changed.length === 0) return null;
     why = `changed: ${changed.slice(0, 3).join(', ')}${changed.length > 3 ? ` and ${changed.length - 3} more` : ''}`;
   }
@@ -75,9 +82,10 @@ export function keepPass(dir: string, pass: Pass): void {
 }
 
 async function main(): Promise<void> {
-  const part = process.env.UGM_PART ?? '';
-  const selected = selectedPart(part);
-  const measured = selected === 'measured';
+  const { UGM_AFFECTED: affected, ...environment } = process.env;
+  const parts = (affected ?? process.env.UGM_PART ?? '').split(',').map((part) => ({ part, selected: selectedPart(part) }));
+  const measured = parts.some((p) => p.selected === 'measured');
+  if (measured && parts.length > 1) throw new Error('the tests that measure speed run with no other part');
   const wanted = process.argv.slice(2).map((f) => f.split(/[\\/]/).at(-1));
   const files = readdirSync(join(root, 'test')).filter((f) => f.endsWith('.test.ts') && (wanted.length === 0 || wanted.includes(f))).sort();
   if (files.length === 0) throw new Error(`no test file is named ${wanted.join(', ')}`);
@@ -96,18 +104,18 @@ async function main(): Promise<void> {
     return s;
   };
 
-  type Unit = { file: string; lane: string; seconds: number; dir: string; setting: string; why: string };
+  type Unit = { part: string; file: string; lane: string; seconds: number; dir: string; setting: string; why: string };
   const units: Unit[] = [];
   let kept = 0;
-  for (const file of files) {
+  for (const { part, selected } of parts) for (const file of files) {
     const { lanes, seconds } = lanesOf(file, selected, width);
     for (let l = 1; l <= lanes; l++) {
       const lane = `${l}/${lanes}`;
-      const s = setting(file, lane);
+      const s = setting(file, lane, { ...environment, UGM_PART: part || undefined });
       const dir = join(KEPT, `tests ${part} ${file} ${lane}`.replaceAll(/[ /:]+/g, '-'));
-      const why = measured || forced('all') ? 'every test runs' : whyRun(dir, s, state);
+      const why = measured || forced('all') ? 'every test runs' : whyRun(dir, affected === undefined ? s : null, state);
       if (why === null) kept++;
-      else units.push({ file, lane, seconds: seconds / lanes, dir, setting: s, why });
+      else units.push({ part, file, lane, seconds: seconds / lanes, dir, setting: s, why });
     }
   }
   units.sort((a, b) => b.seconds - a.seconds);
@@ -131,7 +139,7 @@ async function main(): Promise<void> {
     mkdirSync(id);
     const start = Date.now();
     // UV_USE_IO_URING=0: Node reads files by system calls that strace sees.
-    const child = spawn(command[0], command.slice(1), { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, UGM_LANE: u.lane, UGM_USES: USES, UV_USE_IO_URING: '0' } });
+    const child = spawn(command[0], command.slice(1), { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...environment, UGM_PART: u.part, UGM_LANE: u.lane, UGM_USES: USES, UV_USE_IO_URING: '0' } });
     const out: Buffer[] = [];
     child.stdout.on('data', (b: Buffer) => out.push(b));
     child.stderr.on('data', (b: Buffer) => out.push(b));
@@ -148,7 +156,7 @@ async function main(): Promise<void> {
       if (code !== 0 || !/^(?:#|ℹ) tests 0$/m.test(text)) console.log(`# file test/${u.file} (lane ${u.lane}, ${((Date.now() - start) / 1000).toFixed(1)} s; ${u.why})\n${text}`);
       if (code !== 0) {
         const named = text.split('\n').filter((l) => /^\s*(?:not ok \d+ - |✖ )/.test(l) && !/# (?:SKIP|TODO)/.test(l)).map((l) => l.trim());
-        failures.push(`test/${u.file} (${signal ?? `exit code ${code}`})${[...new Set(named)].map((l) => `\n#   ${l}`).join('')}`);
+        failures.push(`test/${u.file} (${parts.length > 1 ? `part ${u.part}, ` : ''}${signal ?? `exit code ${code}`})${[...new Set(named)].map((l) => `\n#   ${l}`).join('')}`);
       } else if (tracing) {
         const seen = read(id);
         if (typeof seen !== 'string') {
