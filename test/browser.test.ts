@@ -3182,12 +3182,15 @@ describe('the site', () => {
     const shelves = await page.$$eval('.shelf', (ss) => ss.map((s) => [s.querySelector('h2')!.textContent, [...s.querySelectorAll('.card h3')].map((h) => h.textContent)]));
     const listed = machines();
     const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
-    // What plays at once comes first; then the templates (listing.ts `About.template`) together under Make a game;
+    // What plays at once comes first; then the games that their owners let anyone download (setup.ts, `offered`), each a link to
+    // the owners' page; then the templates (listing.ts `About.template`) together under Make a game;
     // then the other shelves.
     const onShelf = (k: keyof typeof titles) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name)] as [string, string[]];
-    const expected = [onShelf('ready'), ['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
+    const offered: [string, string[]] = ['Free to download', listed.flatMap((m) => m.setups?.offered ?? []).map((g) => g.name)];
+    const expected = [onShelf('ready'), offered, ['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
       ...(['supply', 'inspect'] as const).map(onShelf)].filter(([, names]) => names.length > 0);
     assert.deepEqual(shelves, expected);
+    assert.deepEqual(await page.$$eval('.card[target="_blank"]', (cs) => cs.map((c) => (c as HTMLAnchorElement).href)), listed.flatMap((m) => m.setups?.offered ?? []).map((g) => g.from));
     // In the first view of a phone, a game to play is in sight.
     const phone = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
     const small = (await visit(phone, 'play/')).page;

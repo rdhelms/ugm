@@ -314,7 +314,7 @@ component exidy_board(GAME: u3, ROM: u32, SPRITES: u32, WATCHED: u5, INVERTED: u
 }
 
 // The boards without a sound board. TARG: the tone's numbers come from a PROM. CLOCK: the tone's clock, in kHz.
-component exidy_tones(GAME: u3 = 1, SPRITES: u32 = 1024, COLORS: u24, TARG: u1 = 0) {
+component exidy_tones(GAME: u3 = 1, SPRITES: u32 = 1024, COLORS: u24 = 0xdaee61, TARG: u1 = 0) {
   const CLOCK: u32 = TARG == 1 ? 125000 : 525000;
   const WAVE: u16[32] = [
     0x0F0F, 0x0F0F, 0x0F0F, 0x0606, 0x0606, 0x0909, 0x0909, 0x0606, 0x0606, 0x0909, 0x0606, 0x0D0D, 0x0F0F, 0x0F0F, 0x0D0D, 0x0000,
@@ -492,7 +492,7 @@ component exidy_pair(GAME: u3, ROM: u32, WATCHED: u5, INVERTED: u5, DIAL: u1 = 0
   }
 }
 
-component exidy_music(GAME: u3 = 2, ROM: u32 = 32768, WATCHED: u5, INVERTED: u5 = 4) {
+component exidy_music(GAME: u3 = 2, ROM: u32 = 32768, WATCHED: u5 = 4, INVERTED: u5 = 4) {
   in p1: u16;
   in p2: u16;
 

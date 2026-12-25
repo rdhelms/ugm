@@ -566,6 +566,10 @@ test('a setup\'s pinned file may be a file of a FAT disk or a range of a file, a
   assert.throws(() => parse((x) => { x.setups[0].storages.drive_c.boot = 'nothing'; }), /no served medium "nothing"/);
   assert.throws(() => parse((x) => { x.setups[0].parameters.CLOCKS.lighter = [5]; }), /lighter: 5 is not the value of a choice after the first/);
   assert.throws(() => parse((x) => { x.yields_to = 'ibmpc'; }), /yields_to is not a list/);
+  const offered = { name: 'A game', about: 'What it is.', terms: 'Free', from: 'https://example.org/game' };
+  assert.deepEqual(parse((x) => { x.offered = [offered]; }).offered, [offered]);
+  assert.throws(() => parse((x) => { x.offered = [{ ...offered, from: 'http://example.org/game' }]; }), /offered 0: from is not an https address/);
+  assert.throws(() => parse((x) => { x.offered = [{ ...offered, terms: '' }]; }), /offered 0: terms is not a non-empty string/);
 });
 
 test('a computer too slow for the PC is offered its lighter processors, one after the other, and none for the most accurate one, which the person chose', () => {

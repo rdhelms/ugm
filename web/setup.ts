@@ -46,6 +46,10 @@
 //   blank     optional: a disk with nothing on it that the machine reads and writes, for the person to add to a game's disks
 //             (disks.ts): `about` (what it is, in plain words), `bytes` (its size), and `at` (a list of {"offset": where,
 //             "hex": bytes in hexadecimal}: what the disk holds there; its other bytes are zeros)
+//   offered   optional: games for the machine that their owners let anyone download from a page, a list of: `name` (one of the
+//             games of the machine's about.json), `about` (what the game is, in plain words), `terms` (what its owners let a
+//             person do with it, in a few plain words) and `from` (the page, https). UGM serves nothing of them: the library
+//             shows the page (app.ts)
 //   setups    each: `name`, `about` (plain words), `roots` (the root components it sets up), `command` (when the
 //             setup runs a command that the person gives: what to ask for; else absent), `root_by` (optional: how
 //             the root is chosen from the file that its `given` storage holds, below), `parameters` (optional: a
@@ -131,10 +135,11 @@ export type Into = { made: string; at: number; lengthAt: number; lengthBytes: nu
 export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; ofSet: boolean; into: Into | null; optional: boolean; sameForEveryGame: boolean; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeServed: Record<string, string> };
 export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
+export type Offered = { name: string; about: string; terms: string; from: string };
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][]; lighter: number[] };
 export type Blank = { about: string; bytes: number; at: { offset: number; hex: string }[] };
-export type Setups = { machine: string; yieldsTo: string[]; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; setups: Setup[]; sets: Sets | null };
+export type Setups = { machine: string; yieldsTo: string[]; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; offered: Offered[]; setups: Setup[]; sets: Sets | null };
 
 // The licences under which UGM serves third-party media, by their SPDX ids, or by a name of UGM's own where SPDX has
 // none: each with its name in plain words, phrases that its text holds (whitespace aside), the text's character encoding
@@ -250,7 +255,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     return v as Record<string, unknown>;
   };
   const text = (v: unknown, what: string): string => (typeof v === 'string' && v.trim() !== '' ? v : fail(`${what} is not a non-empty string`));
-  const o = obj(data, 'setups.json', ['machine', 'yields_to', 'files', 'upstream', 'served', 'made', 'blank', 'setups']);
+  const o = obj(data, 'setups.json', ['machine', 'yields_to', 'files', 'upstream', 'served', 'made', 'blank', 'offered', 'setups']);
   const machine = text(o.machine, 'machine');
   const yieldsTo = (Array.isArray(o.yields_to ?? []) ? (o.yields_to ?? []) as unknown[] : fail('yields_to is not a list')).map((m) => text(m, 'yields_to: a machine'));
   const hash = (v: unknown, what: string): string => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : fail(`${what}: sha256 is not 64 lowercase hexadecimal digits`));
@@ -269,6 +274,12 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     if (!/^[A-Za-z0-9_-]+(\/[A-Za-z0-9_.-]+)*\.ts$/.test(module) || module.split('/').some((p) => p === '..' || p === 'node_modules')) fail(`${what} is not a path of a TypeScript file of this repository`);
     return module;
   };
+  const offered = (Array.isArray(o.offered ?? []) ? (o.offered ?? []) as unknown[] : fail('offered is not a list')).map((g, i): Offered => {
+    const x = obj(g, `offered ${i}`, ['name', 'about', 'terms', 'from']);
+    const [name, about, terms, from] = ['name', 'about', 'terms', 'from'].map((k) => text(x[k], `offered ${i}: ${k}`));
+    if (!/^https:\/\//.test(from)) fail(`offered ${i}: from is not an https address`);
+    return { name, about, terms, from };
+  });
   const upstream: Record<string, Upstream> = {};
   for (const [id, u] of Object.entries(obj(o.upstream ?? {}, 'upstream', Object.keys(o.upstream ?? {})))) {
     const x = obj(u, `upstream ${id}`, ['url', 'bytes', 'sha256']);
@@ -487,7 +498,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages, rootBy, parameters };
   });
   if (new Set(setups.map((x) => x.name)).size !== setups.length) fail('two setups have the same name');
-  return { machine, yieldsTo, files, upstream, served, made, blank, setups, sets };
+  return { machine, yieldsTo, files, upstream, served, made, blank, offered, setups, sets };
 }
 
 // The root as the setup opens it: `root` with a value for each of the setup's parameters, from `values` where it gives
