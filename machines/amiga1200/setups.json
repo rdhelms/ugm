@@ -1,0 +1,208 @@
+{
+  "machine": "amiga1200",
+  "yields_to": ["amiga500"],
+  "files": {
+    "aros_rom": {
+      "name": "aros-20260820-rom.bin",
+      "about": "The start-up ROM of AROS, a free operating system that runs Amiga programs, made by the AROS Development Team under the AROS Public License, in the build of 20 August 2026 that vAmiga’s repository holds",
+      "from": "https://github.com/dirkwhoffmann/vAmiga/raw/6691bdd8687f3762bad7cab25feca662964dfb01/Resources/Assets.xcassets/Binary/aros-20260820-rom.dataset/aros-20260820-rom.bin",
+      "bytes": 524288,
+      "sha256": "fe97599321ed9a665637a9f57ec7be7b21498bd17b4c7a32b8bf1a95ae9588a4"
+    },
+    "aros_ext": {
+      "name": "aros-20260820-ext.bin",
+      "about": "The extended ROM of AROS, a free operating system that runs Amiga programs, made by the AROS Development Team under the AROS Public License, in the build of 20 August 2026 that vAmiga’s repository holds",
+      "from": "https://github.com/dirkwhoffmann/vAmiga/raw/6691bdd8687f3762bad7cab25feca662964dfb01/Resources/Assets.xcassets/Binary/aros-20260820-ext.dataset/aros-20260820-ext.bin",
+      "bytes": 524288,
+      "sha256": "5f078fa9be00f395d4ab2fdfb35d3fce0fd7a0312767d611664635fd10c14901"
+    }
+  },
+  "made": {
+    "boot_rom": {
+      "name": "UGM's start-up ROM",
+      "about": "UGM's own start-up ROM for the Amiga 1200, which loads a disk's boot block and runs it, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/amiga-boot.ts",
+      "export": "amiga1200BootRom"
+    },
+    "test_disk": {
+      "name": "UGM's test disk",
+      "about": "UGM's own disk with a picture in 24-bit colours, two balls, 256 colours side by side and a tune, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/amiga1200-test-disk.ts",
+      "export": "amiga1200TestDisk"
+    }
+  },
+  "blank": {
+    "about": "An empty disk as AmigaDOS formats it (880 KiB), for a game that asks for a disk to save on",
+    "bytes": 901120,
+    "at": [
+      {"offset": 0, "hex": "444f5300"},
+      {"offset": 450560, "hex": "00000002000000000000000000000048000000008c528fe4"},
+      {"offset": 450872, "hex": "ffffffff00000371"},
+      {"offset": 450992, "hex": "05426c616e6b"},
+      {"offset": 451068, "hex": "00000001"},
+      {"offset": 451072, "hex": "c000c037ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff3fffffff"}
+    ]
+  },
+  "setups": [
+    {
+      "name": "A disk that loads itself",
+      "about": "UGM's own start-up ROM runs the boot block of the disk image (.adf) that you give. Many games load the rest of their disk by themselves from there, and need no Kickstart. A disk that starts the Workbench or AmigaDOS needs a Kickstart or AROS, and stays dark here. The mouse is in port 1; port 2's joystick is a gamepad or the keys. There is one drive, whose disk you change while the game runs.",
+      "roots": [
+        "amiga1200"
+      ],
+      "parameters": {
+        "NTSC": {
+          "label": "Television",
+          "choices": [
+            [
+              "PAL (Europe), 50 pictures a second",
+              0
+            ],
+            [
+              "NTSC (North America), 60 pictures a second",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "kickstart": {
+          "made": "boot_rom"
+        },
+        "disk": {
+          "given": "the disk image (.adf)",
+          "known_by": [{"named": ["*.adf"]}]
+        }
+      }
+    },
+    {
+      "name": "A disk with AROS",
+      "about": "AROS, a free system in place of Commodore's Kickstart, whose two ROM files you download from the repository that holds them, starts the disk image (.adf) that you give. It uses more memory than Kickstart does, so the computer has a memory expansion here.",
+      "roots": [
+        "amiga1200"
+      ],
+      "parameters": {
+        "NTSC": {
+          "label": "Television",
+          "choices": [
+            [
+              "PAL (Europe), 50 pictures a second",
+              0
+            ],
+            [
+              "NTSC (North America), 60 pictures a second",
+              1
+            ]
+          ]
+        },
+        "FAST": {
+          "label": "Memory expansion",
+          "choices": [
+            [
+              "4 MiB",
+              4
+            ],
+            [
+              "None: the computer’s own 2 MiB",
+              0
+            ],
+            [
+              "2 MiB",
+              2
+            ],
+            [
+              "8 MiB",
+              8
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "kickstart": {
+          "file": "aros_rom"
+        },
+        "extended_rom": {
+          "file": "aros_ext"
+        },
+        "disk": {
+          "given": "the disk image (.adf)",
+          "known_by": [
+            {"named": ["*.adf"]},
+            {"at": {"offset": 0, "hex": ["444f53"]}, "holds": {"hex": "646f732e6c696272617279", "at_least": 1, "range": [0, 1024]}}
+          ]
+        }
+      }
+    },
+    {
+      "name": "A disk and your Kickstart",
+      "about": "The Kickstart ROM that you give (512 KiB), Commodore's start-up ROM, starts the computer with the disk image (.adf) that you give. The Amiga 1200 was sold with Kickstart 3.0 and 3.1. UGM's Amiga 1200 has not been tried with either. There is one drive, whose disk you change while the game runs.",
+      "roots": [
+        "amiga1200"
+      ],
+      "parameters": {
+        "NTSC": {
+          "label": "Television",
+          "choices": [
+            [
+              "PAL (Europe), 50 pictures a second",
+              0
+            ],
+            [
+              "NTSC (North America), 60 pictures a second",
+              1
+            ]
+          ]
+        },
+        "FAST": {
+          "label": "Memory expansion",
+          "choices": [
+            [
+              "None: the computer’s own 2 MiB",
+              0
+            ],
+            [
+              "2 MiB",
+              2
+            ],
+            [
+              "4 MiB",
+              4
+            ],
+            [
+              "8 MiB",
+              8
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "kickstart": {
+          "given": "your Kickstart ROM file",
+          "same_for_every_game": true
+        },
+        "disk": {
+          "given": "the disk image (.adf)",
+          "known_by": [
+            {"named": ["*.adf"]},
+            {"at": {"offset": 0, "hex": ["444f53"]}, "holds": {"hex": "646f732e6c696272617279", "at_least": 1, "range": [0, 1024]}}
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test disk",
+      "about": "UGM's own start-up ROM loads UGM's own test disk: mirror balls on a chequered floor in 24-bit colours, two balls of sprites that move over them, 256 colours of the palette side by side, a tune, and an arrow that the mouse moves.",
+      "roots": [
+        "amiga1200"
+      ],
+      "storages": {
+        "kickstart": {
+          "made": "boot_rom"
+        },
+        "disk": {
+          "made": "test_disk"
+        }
+      }
+    }
+  ]
+}

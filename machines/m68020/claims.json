@@ -1,0 +1,52 @@
+{
+  "machine": "m68020",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-puae",
+      "subject": "m68020_bench",
+      "statement": "In each of 9 programs of checks/m68020-instructions.ts, the processor leaves what the 68EC020 of the emulator PUAE leaves at revision cf9ae8b: 8 lists of 9,000 pseudo-random instructions each, whose operands, flags and memory are pseudo-random too, are compared after each instruction in all the registers, the condition codes, the memory that the instructions use and the exceptions' frames; and one program that runs every opcode, but for those that it names, in user mode and in supervisor mode, is compared in which exception each raises. Left out of the comparison: how many clocks an instruction takes, the internal words of an address error's frame, and what Motorola's manual calls reserved. The lists run on the WebAssembly tier (src/wasm.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own programs, and what PUAE gives for them, built with test/amiga1200-puae-oracle.cpp",
+        "url": "https://github.com/libretro/libretro-uae/tree/cf9ae8b26fdb9a8c81f49cb4cc2345df9e758c53",
+        "revision": "PUAE cf9ae8b26fdb9a8c81f49cb4cc2345df9e758c53",
+        "licence": "PUAE: GPL-2.0; it is fetched when a test runs and never stored here. UGM's programs and the SHA-256 of PUAE's results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "PUAE at revision cf9ae8b",
+          "url": "https://github.com/libretro/libretro-uae/tree/cf9ae8b26fdb9a8c81f49cb4cc2345df9e758c53"
+        }
+      },
+      "check": "m68020-puae",
+      "expect": {
+        "unit": "program",
+        "total": 9,
+        "passing": 9
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "m68020_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), m68020_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that m68020_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs m68020_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "m68020-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

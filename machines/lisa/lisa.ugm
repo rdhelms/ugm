@@ -1,0 +1,541 @@
+// Lisa (4203), the display chip of the Amiga 1200 and 4000: it turns the words of 8 bit planes and 8 sprites into
+// colours of 24 bits. It is the successor of Denise (machines/denise), whose registers it has with more bits and more
+// banks.
+//
+// One tick is one colour clock, in which the picture advances by 8 dots of 35 ns: two pixels of low resolution, four of
+// high and eight of super-high. `dot0` to `dot7` are the colours of the last tick's, 24 bits each. The registers come
+// from the bus that Alice and the processor drive (machines/agnus): `rga` names the register and `bus` is the word. The
+// words of the bit planes and the sprites that Alice fetches come up to 4 at a time, as FMODE says, in `high` and `low`,
+// the first in the highest bits.
+//
+// Lisa counts the dots of the line itself (`x`), from the strobe that Alice gives in one of the line's refresh slots. A
+// plane's or a sprite's pixels are not shifted here: they stay in place, and the dots since they were loaded (`age`)
+// choose the one that shows.
+//
+// Sources: Commodore's specification of the AA chip set (1992) and the Amiga Hardware Reference Manual (Commodore,
+// 1985-1991); where they are open, what checks/amiga1200-puae.ts compares with. Where the specification is not open and
+// that emulator does otherwise, this follows the specification: BPLCON1 scrolls the planes in steps of 35 ns, and the
+// display window's sides are at any dot of 35 ns.
+//
+// Not described: the outputs for a genlock, and the uses of BPLCON3's EXTBLKEN and ZDCLKEN.
+
+component lisa_4203 {
+  in rga: u8;
+  in access: u1;
+  in wr: u1;
+  in bus: u16;
+  in fetched: u1;     // the slot is one of Alice's fetches for a plane or a sprite
+  in high: u32;
+  in low: u32;
+  in count0: u16;     // the counters of the mouse or joystick in port 1, as JOY0DAT gives them
+  in count1: u16;
+  out dout: u16;      // what a read of `rga` gives, if the register is Lisa's (`mine`)
+  out mine: u1;
+  out dot0: u24;     // the colours of the last tick
+  out dot1: u24;
+  out dot2: u24;
+  out dot3: u24;
+  out dot4: u24;
+  out dot5: u24;
+  out dot6: u24;
+  out dot7: u24;
+
+  mem dots: u24[8];
+
+  mem colors: u24[256];
+  reg con0: u16;
+  reg con0_late: u16; // a slot later, as the planes' pixels see it
+  reg con1: u16;
+  reg con2: u16;
+  reg con3: u16 = 0x0C00;
+  reg con4: u16 = 0x0011;
+  reg fmode: u4;
+  reg repeats: u1;    // FMODE's SSCAN2: the highest bit of a sprite's position says that Alice repeats its lines
+  reg hstart: u11;    // the display window's first dot, and the first after it
+  reg hstop: u11;
+  reg hstart_next: u11;
+  reg hstop_next: u11;
+  reg clxcon: u16;
+  reg clxcon2: u8;
+  reg clxdat: u15;
+
+  reg x: u11;         // the dot of the line
+  reg inside: u1;     // the dot is in the display window's columns
+  reg shown: u1;      // the line has had bit plane data, without which the window stays closed
+
+  mem held_high: u32[8];  // the planes' words as the bus gave them
+  mem held_low: u32[8];
+  mem ready_high: u32[8]; // the same, from the moment that plane 1's arrive, which completes them
+  mem ready_low: u32[8];
+  mem plane_high: u32[8]; // those that show
+  mem plane_low: u32[8];
+  reg complete: u1;   // plane 1's words have come, and are ready with the others' a slot later
+  reg load_odd: u1;   // the words wait for the dot at which their planes load them (planes 1, 3, 5, 7; 2, 4, 6, 8)
+  reg load_even: u1;
+  reg age_odd: u9 = 256;  // the dots since then, up to 256
+  reg age_even: u9 = 256;
+  reg odd_pixels: u32;    // the 4 pixels of which one shows, as four_pixels gives them
+  reg even_pixels: u32;
+  reg stale: u1 = 1;  // the length of a pixel has changed since
+  reg bits: u8;       // the pixel of the planes that shows, plane 1 lowest
+  reg ham: u24;       // its colour in hold-and-modify mode
+  reg color: u24;     // the dot's
+
+  mem spr_x: u11[8];
+  mem spr_a_high: u32[8]; // the sprites' data as the bus gave them
+  mem spr_a_low: u32[8];
+  mem spr_b_high: u32[8];
+  mem spr_b_low: u32[8];
+  mem spr_sa_high: u32[8]; // those that show
+  mem spr_sa_low: u32[8];
+  mem spr_sb_high: u32[8];
+  mem spr_sb_low: u32[8];
+  mem spr_age: u9[8];
+  reg spr_attached: u8;
+  reg spr_armed: u8;
+  reg spr_active: u8; // the sprites that have been loaded and have not come to their last pixel
+  mem spr_at: u8[512]; // for each 4 dots of the line, the sprites that start in them
+  reg spr_fine: u1;   // an active one began at a dot that is not a multiple of 4
+  reg pairs: u16;     // their pixel
+  reg spr_dots: u8;   // the sprites that have a dot there
+
+  reg late_rga: u8 = 0xFF; // the write of the slot before
+  reg late_bus: u16;
+  reg late_fetched: u1;
+  reg late_high: u32;
+  reg late_low: u32;
+
+  reg count0_added: u16; // what JOYTEST has added to the counters of port 1 and of port 2
+  reg count1_added: u16;
+
+  const FIRST_X: u11 = 8; // the dot two slots after the strobe's
+  reg blank: u1;         // the last strobe was one of the vertical blanking interval, which opens the window
+  reg strobe: u1;        // the slot before had the strobe
+
+  comb {
+    dot0 = dots[0];
+    dot1 = dots[1];
+    dot2 = dots[2];
+    dot3 = dots[3];
+    dot4 = dots[4];
+    dot5 = dots[5];
+    dot6 = dots[6];
+    dot7 = dots[7];
+    let color_read: u1 = rga[7:5] == 0b110 && con2[8] == 1;
+    mine = rga == 0x05 || rga == 0x06 || rga == 0x07 || rga == 0x3E || color_read == 1;
+    dout = rga == 0x05 ? counters(count0, count0_added) : rga == 0x06 ? counters(count1, count1_added) : rga == 0x07 ? cat(1'b1, clxdat)
+      : rga == 0x3E ? 16'h00F8 : read_color(colors[cat(con3[15:13], rga[4:0])]);
+  }
+
+  fn read_color(c: u24) -> u16 {
+    return con3[9] == 1 ? cat(4'd0, c[19:16], c[11:8], c[3:0]) : cat(4'd0, c[23:20], c[15:12], c[7:4]);
+  }
+
+  fn bit(v: u8, k: u3) -> u1 { return (v >> k)[0]; }
+
+  fn with_bit(v: u8, k: u3, b: u1) -> u8 { return (v & ~(8'd1 << k)) | (zext(b, 8) << k); }
+
+  // A port's two counters: JOYTEST sets the upper 6 bits of each.
+  fn counters(count: u16, added: u16) -> u16 {
+    return cat(count[15:10] + added[15:10], count[9:8], count[7:2] + added[7:2], count[1:0]);
+  }
+
+  // What to add to a port's counters so that they give what JOYTEST has written.
+  fn counters_added(count: u16) -> u16 {
+    return cat(bus[15:10] - count[15:10], 2'b00, bus[7:2] - count[7:2], 2'b00);
+  }
+
+  // ----- the planes -----
+
+  // The planes shown (BPU; more than 8 show none).
+  fn planes() -> u4 {
+    let bpu: u4 = cat(con0_late[4], con0_late[14:12]);
+    return bpu > 8 ? 4'd0 : bpu;
+  }
+
+  // A pixel of the planes lasts 4 dots, 2 in high resolution and 1 in super-high: 1 << n.
+  fn pixel_length() -> u2 { return con0_late[6] == 1 ? 2'd0 : con0_late[15] == 1 ? 2'd1 : 2'd2; }
+
+  // The words of a fetch: 1 << n.
+  fn wide(mode: u2) -> u2 { return mode == 0 ? 2'd0 : mode == 3 ? 2'd2 : 2'd1; }
+
+  fn dual() -> u1 { return con0[10]; }
+  fn is_ham() -> u1 { return con0[11] == 1 && con0[10] == 0 && (planes() == 6 || planes() == 8); }
+  fn ecs() -> u1 { return con0[0]; }
+
+  // Pixel n of two long words, 0 from the 64th on.
+  fn pixel_at(first: u32, second: u32, n: u9) -> u1 {
+    return n >= 64 ? 1'b0 : ((n[5] == 0 ? first : second) >> (5'd31 - n[4:0]))[0];
+  }
+
+  // 4 bits, each as the lowest of a byte.
+  const SPREAD: u32[16] = [
+    0x00000000, 0x00000001, 0x00000100, 0x00000101, 0x00010000, 0x00010001, 0x00010100, 0x00010101,
+    0x01000000, 0x01000001, 0x01000100, 0x01000101, 0x01010000, 0x01010001, 0x01010100, 0x01010101,
+  ];
+
+  // The 4 pixels from the n-th on (a multiple of 4) of the planes 1, 3, 5 and 7 (`second` 0) or 2, 4, 6 and 8, a byte
+  // each, the first highest.
+  fn four_pixels(n: u9, second: u1) -> u32 {
+    if n >= 64 { return 0; }
+    var r: u32 = 0;
+    for k: u3 in 0..4 {
+      let p: u3 = cat(k[1:0], second);
+      let word: u32 = n[5] == 0 ? plane_high[p] : plane_low[p];
+      r = r | (SPREAD[(word >> (5'd28 - cat(n[4:2], 2'b00)))[3:0]] << zext(p, 5));
+    }
+    return r;
+  }
+
+  proc plane_pixels() {
+    let n: u9 = age_odd >> pixel_length();
+    let m: u9 = age_even >> pixel_length();
+    if n[1:0] == 0 || stale == 1 { odd_pixels = four_pixels(cat(n[8:2], 2'b00), 0); }
+    if m[1:0] == 0 || stale == 1 { even_pixels = four_pixels(cat(m[8:2], 2'b00), 1); }
+    stale = 0;
+    bits = (odd_pixels >> (5'd24 - cat(n[1:0], 3'b000)))[7:0] | (even_pixels >> (5'd24 - cat(m[1:0], 3'b000)))[7:0];
+  }
+
+  // The planes load their words at the dot of each group of as many as a fetch has that their delay gives. `within` 3
+  // asks whether it is one of the 4 dots from x on.
+  fn loads(second: u1, within: u8) -> u1 {
+    let delay: u8 = second == 0 ? cat(con1[11:10], con1[3:0], con1[9:8]) : cat(con1[15:14], con1[7:4], con1[13:12]);
+    let all: u8 = (((8'd16 << pixel_length()) - 1) << wide(fmode[1:0])) | ((8'd1 << wide(fmode[1:0])) - 1);
+    return ((x[7:0] - 4) ^ delay) & all & ~within == 0;
+  }
+
+  proc load(first: u1) {
+    for k: u3 in 0..4 {
+      let p: u3 = cat(k[1:0], first);
+      let on: u1 = planes() > zext(p, 4);
+      plane_high[p] = on == 1 ? ready_high[p] : 32'd0;
+      plane_low[p] = on == 1 ? ready_low[p] : 32'd0;
+    }
+  }
+
+  // ----- the sprites -----
+
+  // A pixel of the sprites lasts 1 << n dots.
+  fn sprite_length() -> u2 { return con3[7:6] == 0 ? (con0_late[6] == 1 ? 2'd1 : 2'd2) : 2'd3 - con3[7:6]; }
+
+  // For each pair, the colour's 4 low bits (0: transparent). Bits 15..12 are the pair 7 and 6's. The sprites move on by
+  // `dots_on` dots.
+  proc sprite_pixels(dots_on: u3) {
+    var a: u8 = 0;
+    var b: u8 = 0;
+    let length: u2 = sprite_length();
+    for s: u4 in 0..8 {
+      let k: u3 = s[2:0];
+      if bit(spr_active, k) == 1 {
+        let n: u9 = spr_age[k] >> length;
+        a = with_bit(a, k, pixel_at(spr_sa_high[k], spr_sa_low[k], n));
+        b = with_bit(b, k, pixel_at(spr_sb_high[k], spr_sb_low[k], n));
+        if n >= 64 { spr_active = with_bit(spr_active, k, 0); }
+        spr_age[k] = spr_age[k] + zext(dots_on, 9);
+      }
+    }
+    var r: u16 = 0;
+    for p: u3 in 0..4 {
+      let e: u3 = p << 1;
+      let o: u3 = e | 1;
+      let first: u2 = cat(bit(b, e), bit(a, e));
+      let second: u2 = cat(bit(b, o), bit(a, o));
+      var c: u4 = 0;
+      if bit(spr_attached, o) == 1 {
+        c = cat(second, first);
+      } else if first != 0 {
+        c = cat(2'b00, first);
+      } else if second != 0 {
+        c = cat(2'b01, second);
+      }
+      r = r | (zext(c, 16) << (zext(p, 5) * 4));
+    }
+    pairs = r;
+    spr_dots = a | b;
+  }
+
+  // Whether the second playfield of two shows at a pixel with planes `v`.
+  fn second_shows(v: u8) -> u1 {
+    return dual() == 1 && (v & 0b10101010) != 0 && (con2[6] == 1 || (v & 0b01010101) == 0);
+  }
+
+  const OFFSETS: u8[8] = [0, 2, 4, 8, 16, 32, 64, 128];
+
+  // The number of the playfields' colour for a pixel with planes `v`, before BPLCON4 changes it.
+  fn playfield_number(v: u8) -> u8 {
+    if dual() == 0 { return v; }
+    if second_shows(v) == 1 {
+      return zext(cat(v[7], v[5], v[3], v[1]), 8) + OFFSETS[con3[12:10]];
+    }
+    return zext(cat(v[6], v[4], v[2], v[0]), 8);
+  }
+
+  // The sprites' colour over planes `v`: bit 8 is 1, or the number is 0 where the playfields show.
+  fn sprite_number(v: u8) -> u9 {
+    // The first pair with a dot is in front of the others. Only the playfield that shows counts for the sprites.
+    let k: u3 = pairs[3:0] != 0 ? 3'd0 : pairs[7:4] != 0 ? 3'd1 : pairs[11:8] != 0 ? 3'd2 : pairs[15:12] != 0 ? 3'd3 : 3'd4;
+    let first: u1 = dual() == 1 && second_shows(v) == 0;
+    if k == 4 || (v != 0 && k >= (first == 1 ? con2[2:0] : con2[5:3])) {
+      return 0;
+    }
+    let c: u4 = (pairs >> (zext(k, 5) * 4))[3:0];
+    if bit(spr_attached, cat(k[1:0], 1'b1)) == 1 { return cat(1'b1, con4[3:0], c); }
+    // A sprite's 3 colours: those of an odd one follow in c[2].
+    return cat(1'b1, c[2] == 1 ? con4[3:0] : con4[7:4], k[1:0], c[1:0]);
+  }
+
+  // Sprites also collide with each other where no plane is shown, but not to the left of the window, unless the border
+  // shows sprites. With one playfield the odd planes count only where the even ones do.
+  proc collide(v: u8, planes_shown: u1, in_window: u1) {
+    var s: u4 = 0;
+    for p: u3 in 0..4 {
+      let e: u3 = p << 1;
+      s = cat(bit(spr_dots, e) == 1 || ((clxcon >> (zext(p, 5) + 12))[0] == 1 && bit(spr_dots, e | 1) == 1), s[3:1]);
+    }
+    let differ: u8 = (v ^ cat(clxcon2[1:0], clxcon[5:0])) & cat(clxcon2[7:6], clxcon[11:6]);
+    let even: u1 = (differ & 0b10101010) == 0;
+    let odd: u1 = (differ & 0b01010101) == 0 && (dual() == 1 || even == 1);
+    clxdat = clxdat | cat(s[2] & s[3], s[1] & s[3], s[1] & s[2], s[0] & s[3], s[0] & s[2], s[0] & s[1],
+      even & planes_shown == 1 ? s : 4'd0, odd & planes_shown == 1 ? s : 4'd0, odd & even & in_window);
+  }
+
+  // ----- the colours -----
+
+  // BPLCON4's mask changes the bits that choose what a pixel does and the number of the colour that it takes, but not the
+  // values that replace a part of the colour.
+  proc ham_step() {
+    let n: u8 = bits ^ con4[15:8];
+    if planes() == 8 {
+      match n[1:0] {
+        0 => { ham = colors[zext(n[7:2], 8)]; }
+        1 => { ham[7:2] = bits[7:2]; }
+        2 => { ham[23:18] = bits[7:2]; }
+        _ => { ham[15:10] = bits[7:2]; }
+      }
+    } else {
+      let v: u8 = cat(bits[3:0], bits[3:0]);
+      match n[5:4] {
+        0 => { ham = colors[zext(n[3:0], 8)]; }
+        1 => { ham[7:0] = v; }
+        2 => { ham[23:16] = v; }
+        _ => { ham[15:8] = v; }
+      }
+    }
+  }
+
+  // The colour of the dot, `fresh` when a pixel of the planes begins with it.
+  proc mix(fresh: u1) {
+    let open: u1 = inside == 1 && shown == 1;
+    if open == 1 {
+      if fresh == 1 || spr_dots != 0 { collide(bits, 1, 1); }
+      if fresh == 1 && is_ham() == 1 { ham_step(); }
+      let sprite: u9 = sprite_number(bits);
+      if sprite != 0 {
+        color = colors[sprite[7:0]];
+      } else if is_ham() == 1 {
+        color = ham;
+      } else {
+        let n: u8 = playfield_number(bits);
+        let half: u1 = planes() == 6 && dual() == 0 && n[5] == 1 && con2[9] == 0;
+        let c: u24 = colors[(n ^ con4[15:8]) & (half == 1 ? 8'h1F : 8'hFF)];
+        color = half == 1 ? (c >> 1) & 0x7F7F7F : c;
+      }
+    } else {
+      if spr_dots != 0 && (inside == 1 || x >= hstart || (con3[1] == 1 && ecs() == 1)) { collide(0, 0, inside); }
+      ham = colors[0];
+      // The border's blanking hides the sprites that BRDSPRT would show in it.
+      let sprite: u9 = con3[1] == 1 ? sprite_number(0) : 9'd0;
+      color = ecs() == 1 && con3[5] == 1 ? 24'd0 : ecs() == 1 && sprite != 0 ? colors[sprite[7:0]] : colors[0];
+    }
+  }
+
+  // ----- 4 dots -----
+
+  // Whether the display window opens or closes, planes load or a sprite starts in the next 4 dots.
+  fn eventful() -> u1 {
+    let at: u9 = x[10:2];
+    let starts: u8 = spr_at[at] | (repeats == 1 ? spr_at[at ^ 256] : 8'd0);
+    return at == hstart[10:2] || at == hstop[10:2] || (load_odd == 1 && loads(0, 3) == 1)
+      || (load_even == 1 && loads(1, 3) == 1) || (starts & spr_armed) != 0;
+  }
+
+  proc events() {
+    if x == hstart { inside = 1; }
+    if x == hstop { inside = 0; }
+    if load_odd == 1 && loads(0, 0) == 1 {
+      load(0);
+      load_odd = 0;
+      age_odd = 0;
+    }
+    if load_even == 1 && loads(1, 0) == 1 {
+      load(1);
+      load_even = 0;
+      age_even = 0;
+    }
+    if spr_armed != 0 {
+      for s: u4 in 0..8 {
+        let k: u3 = s[2:0];
+        if bit(spr_armed, k) == 1 && ((spr_x[k] + 4) ^ x) & (repeats == 1 ? 11'h3FF : 11'h7FF) == 0 {
+          spr_sa_high[k] = spr_a_high[k];
+          spr_sa_low[k] = spr_a_low[k];
+          spr_sb_high[k] = spr_b_high[k];
+          spr_sb_low[k] = spr_b_low[k];
+          spr_age[k] = 0;
+          spr_active = with_bit(spr_active, k, 1);
+          if x[1:0] != 0 { spr_fine = 1; }
+        }
+      }
+    }
+  }
+
+  // The dots are made in steps of 1, 2 or 4, in which nothing changes.
+  proc four_dots(second: u1) {
+    let event: u1 = eventful();
+    let sprites: u1 = spr_active != 0 || pairs != 0;
+    let idle: u1 = age_odd == 256 && age_even == 256 && bits == 0;
+    let part: u2 = idle == 1 ? 2'd3 : (2'd1 << pixel_length()) - 1;    // of an age, within a pixel
+    let step: u3 = event == 1 || (sprites == 1 && (spr_fine == 1 || sprite_length() != 2)) || ((age_odd | age_even)[1:0] & part) != 0 ? 3'd1
+      : idle == 1 ? 3'd4 : 3'd1 << pixel_length();
+    for i: u3 in 0..4 {
+      if (i & (step - 1)) == 0 {
+        if event == 1 { events(); }
+        if spr_active != 0 || pairs != 0 {
+          sprite_pixels(step);
+          if spr_active == 0 { spr_fine = 0; }
+        }
+        let begins: u9 = (9'd1 << pixel_length()) - 1;
+        let fresh: u1 = (age_odd & begins) == 0 || (age_even & begins) == 0;
+        if fresh == 1 && (idle == 0 || event == 1) { plane_pixels(); }
+        age_odd = age_odd == 256 ? 9'd256 : age_odd + zext(step, 9);
+        age_even = age_even == 256 ? 9'd256 : age_even + zext(step, 9);
+        mix(fresh);
+      }
+      dots[cat(second, i[1:0])] = color;
+      x = x + 1;
+    }
+  }
+
+  // ----- the registers -----
+
+  // The data registers of the planes and the sprites take a write half a slot late, and those of the sprites' positions a
+  // whole slot. Plane 1's write completes a set of the planes' words, which are ready a slot after it.
+  proc plane_data() {
+    if complete == 1 {
+      for i: u4 in 0..8 {
+        let p: u3 = i[2:0];
+        ready_high[p] = held_high[p];
+        ready_low[p] = held_low[p];
+      }
+      load_odd = 1;
+      load_even = 1;
+    }
+    complete = late_rga == 0x88;
+    if complete == 1 { shown = 1; }
+    if late_rga[7:3] == 0b10001 {
+      let k: u3 = late_rga[2:0];
+      let n: u2 = wide(fmode[1:0]);
+      let first: u32 = late_fetched == 1 ? late_high : cat(late_bus, late_bus);
+      held_high[k] = n == 0 ? cat(first[31:16], 16'd0) : first;
+      held_low[k] = n != 2 ? 32'd0 : late_fetched == 1 ? late_low : cat(late_bus, late_bus);
+    }
+  }
+
+  proc sprite_data() {
+    if late_rga[7:5] == 0b101 && late_rga[1] == 1 {
+      let k: u3 = late_rga[4:2];
+      let n: u2 = wide(fmode[3:2]);
+      let first: u32 = late_fetched == 1 ? late_high : cat(late_bus, late_bus);
+      let second: u32 = late_fetched == 1 ? late_low : cat(late_bus, late_bus);
+      let h: u32 = n == 0 ? cat(first[31:16], 16'd0) : first;
+      let l: u32 = n == 2 ? second : 32'd0;
+      if late_rga[0] == 0 {
+        spr_a_high[k] = h;
+        spr_a_low[k] = l;
+        spr_armed = with_bit(spr_armed, k, 1);
+      } else {
+        spr_b_high[k] = h;
+        spr_b_low[k] = l;
+      }
+    }
+  }
+
+  // A sprite starts a pixel of low resolution after its position.
+  proc place_sprite(k: u3, at: u11) {
+    let old: u9 = spr_x[k][10:2] + 1;
+    spr_at[old] = spr_at[old] & ~(8'd1 << k);
+    spr_x[k] = at;
+    let now: u9 = at[10:2] + 1;
+    spr_at[now] = spr_at[now] | (8'd1 << k);
+  }
+
+  proc sprite_position() {
+    if late_rga[7:5] == 0b101 && late_rga[1] == 0 {
+      let k: u3 = late_rga[4:2];
+      if late_rga[0] == 0 {
+        place_sprite(k, cat(late_bus[7:0], spr_x[k][2:0]));
+      } else {
+        place_sprite(k, cat(spr_x[k][10:3], late_bus[0], late_bus[4:3]));
+        spr_attached = with_bit(spr_attached, k, late_bus[7]);
+        spr_armed = with_bit(spr_armed, k, 0);
+      }
+    }
+  }
+
+  proc write_color(n: u8) {
+    let c: u24 = cat(bus[11:8], bus[11:8], bus[7:4], bus[7:4], bus[3:0], bus[3:0]);
+    colors[n] = con3[9] == 1 ? (colors[n] & 0xF0F0F0) | (c & 0x0F0F0F) : c;
+  }
+
+  proc write() {
+    match rga {
+      0x47 => { hstart_next = cat(1'b0, bus[7:0], 2'b00); }
+      0x48 => { hstop_next = cat(1'b1, bus[7:0], 2'b00); }
+      0xF2 => {
+        hstart_next = cat(bus[5], hstart_next[9:2], bus[4:3]);
+        hstop_next = cat(bus[13], hstop_next[9:2], bus[12:11]);
+      }
+      0x4C => { clxcon = bus; clxcon2 = 0; }
+      0x87 => { clxcon2 = bus[7:0]; }
+      0x80 => { con0 = bus; }
+      0x81 => { con1 = bus; }
+      0x82 => { con2 = bus; }
+      0x83 => { con3 = bus; }
+      0x86 => { con4 = bus; }
+      0xFE => { fmode = bus[3:0]; repeats = bus[15]; }
+      0b110?_???? => { if con2[8] == 0 { write_color(cat(con3[15:13], rga[4:0])); } }
+      _ => { }
+    }
+  }
+
+  tick {
+    if strobe == 1 {
+      x = FIRST_X;
+      shown = 0;
+      if blank == 1 { inside = 1; }
+    }
+    if access == 1 { blank = rga == 0x1D; }
+    strobe = access == 1 && (rga == 0x1C || rga == 0x1D || rga == 0x1E);
+    four_dots(0);
+    plane_data();
+    sprite_data();
+    four_dots(1);
+    sprite_position();
+    if con0_late != con0 {
+      con0_late = con0;
+      stale = 1;
+    }
+    hstart = hstart_next;
+    hstop = hstop_next;
+    late_rga = access == 1 && wr == 1 ? rga : 8'hFF;
+    late_bus = bus;
+    late_fetched = fetched;
+    late_high = high;
+    late_low = low;
+    if access == 1 && wr == 1 { write(); }
+    if access == 1 && wr == 0 && rga == 0x07 { clxdat = 0; }
+    if access == 1 && wr == 1 && rga == 0x1B {
+      count0_added = counters_added(count0);
+      count1_added = counters_added(count1);
+    }
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "machine": "amiga1200",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-puae",
+      "subject": "amiga1200",
+      "statement": "In each of 219 units of checks/amiga1200-puae.ts, the Amiga 1200 gives what the emulator PUAE gives at revision cf9ae8b: 9 lists of 220 pseudo-random blits (copies, fills and lines) leave the same words in the chip RAM; UGM's test disks for the Amiga 1200 and for the Amiga 500 show the same picture, the former also when the disk drive loads it; and 207 pictures of pseudo-random settings of the bit planes, the sprites, the colours and the display window show the same in each of their 1,388 x 285 dots, by 8 bits of each of red, green and blue, with the same collisions of the sprites and planes: 150 of 162 pictures whose settings hold for the whole picture, 45 of 54 whose registers the copper also writes at the start of lines, and 12 of 54 whose registers it writes anywhere in them. The results are compared by the first 64 bits of their SHA-256. Each program starts as the computer's start-up ROM, on a PAL Amiga 1200 with 2 MiB of chip RAM and no other, on the WebAssembly tier (src/wasm.ts), and PUAE runs the same. Not compared: the sound, NTSC, the keyboard, the clocks of the processor's accesses, and pictures of a real Amiga 1200.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own programs, and what PUAE gives for them, built with test/amiga1200-puae-oracle.cpp",
+        "url": "https://github.com/libretro/libretro-uae/tree/cf9ae8b26fdb9a8c81f49cb4cc2345df9e758c53",
+        "revision": "PUAE cf9ae8b26fdb9a8c81f49cb4cc2345df9e758c53",
+        "licence": "PUAE: GPL-2.0; it is fetched when a test runs and never stored here. UGM's programs and the SHA-256 of PUAE's results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "PUAE at revision cf9ae8b",
+          "url": "https://github.com/libretro/libretro-uae/tree/cf9ae8b26fdb9a8c81f49cb4cc2345df9e758c53"
+        }
+      },
+      "check": "amiga1200-puae",
+      "expect": {
+        "unit": "program",
+        "total": 219,
+        "passing": 219
+      }
+    },
+    {
+      "id": "differs-from-puae",
+      "subject": "amiga1200",
+      "statement": "The other 63 pictures of pseudo-random settings of checks/amiga1200-puae.ts are not the same in every dot and collision as PUAE's: 12 of 162 whose settings hold for the whole picture, 9 of 54 whose registers the copper also writes at the start of lines, and 42 of 54 whose registers it writes anywhere in them. The header of checks/amiga1200-puae.ts names the kinds of difference that are known. No picture of a real Amiga 1200 has been compared, so neither side is known to be right. Each program starts as the computer's start-up ROM, on a PAL Amiga 1200 with 2 MiB of chip RAM and no other, on the WebAssembly tier (src/wasm.ts), and PUAE runs the same.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own programs, and what PUAE gives for them, built with test/amiga1200-puae-oracle.cpp",
+        "url": "https://github.com/libretro/libretro-uae/tree/cf9ae8b26fdb9a8c81f49cb4cc2345df9e758c53",
+        "revision": "PUAE cf9ae8b26fdb9a8c81f49cb4cc2345df9e758c53",
+        "licence": "PUAE: GPL-2.0; it is fetched when a test runs and never stored here. UGM's programs and the SHA-256 of PUAE's results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "PUAE at revision cf9ae8b",
+          "url": "https://github.com/libretro/libretro-uae/tree/cf9ae8b26fdb9a8c81f49cb4cc2345df9e758c53"
+        }
+      },
+      "check": "amiga1200-puae-differs",
+      "expect": {
+        "unit": "program",
+        "total": 63,
+        "passing": 0
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "amiga1200",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), amiga1200 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that amiga1200 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs amiga1200).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "amiga1200-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "machine": "amiga1200",
+  "name": "Amiga 1200",
+  "summary": "Commodore’s home computer of 1992: a 68EC020, the AGA custom chips Alice, Lisa and Paula, which show up to 256 colours of 16.7 million, or many more by hold-and-modify, two 8520 CIAs and 2 MiB of chip RAM. It starts disks (.adf) with a Kickstart ROM that the person supplies, with the free AROS, or, when the disk loads its own program, with UGM’s own start-up ROM.",
+  "games": [
+    "Banshee",
+    "Super Stardust",
+    "Alien Breed 3D",
+    "Slam Tilt",
+    "The Chaos Engine",
+    "Pinball Illusions"
+  ],
+  "parts": {
+    "amiga1200": {
+      "name": "Amiga 1200",
+      "about": "The computer with its keyboard, a mouse in port 1, a joystick in port 2 and a disk in its drive.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "amiga1200_board": {
+      "name": "Board",
+      "about": "The processor, the custom chips on the bus that they share with the chip RAM, the two CIAs, the memory map, the disk drive and the picture.",
+      "members": {
+        "cpu": "Processor (68EC020)",
+        "alice": "Alice",
+        "lisa": "Lisa",
+        "paula": "Paula",
+        "cia_a": "CIA A",
+        "cia_b": "CIA B",
+        "df0": "Disk drive",
+        "keyboard": "Keyboard",
+        "chip": "Chip RAM",
+        "fast": "Memory expansion",
+        "rom": "Start-up ROM",
+        "ext_rom": "Extended ROM",
+        "screen": "Picture"
+      }
+    }
+  }
+}

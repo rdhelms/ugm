@@ -1,4 +1,4 @@
-// A board of RAM in the Amiga 500's expansion port, as many makers sold them: `MIB` MiB (0, for no board, or 1, 2, 4 or
+// A board of RAM in an Amiga's expansion port, as many makers sold them: `MIB` MiB (0, for no board, or 1, 2, 4 or
 // 8) that the custom chips cannot reach, so that the processor reads and writes them without waiting. The board has no
 // address of its own: the start-up ROM finds it by the AUTOCONFIG protocol and gives it one.
 //
@@ -6,6 +6,8 @@
 // what it is, all but the first byte inverted. A write to E8004A gives bits 19..16 of its address and one to E80048 bits
 // 23..20, from when it answers there and nowhere else; a write to E8004C turns it off. The processor's RESET instruction
 // takes its address away.
+//
+// The board is 16 bits wide, or 32: then `next` is the word after the one at `addr`, whose bit 1 is 0.
 //
 // Its maker's number is 2011, which Commodore set aside for boards that no maker has registered.
 //
@@ -17,8 +19,12 @@ component amiga_fast_ram(MIB: u4 = 0) {
   in uds: u1;
   in lds: u1;
   in din: u16;
+  in next_uds: u1;
+  in next_lds: u1;
+  in next_din: u16;
   out mine: u1;       // the board answers for the address
   out dout: u16;
+  out next: u16;
 
   const WORDS: u32 = MIB == 0 ? 1 : zext(MIB, 32) * 524288;
   mem ram: u16[WORDS];
@@ -56,6 +62,7 @@ component amiga_fast_ram(MIB: u4 = 0) {
     inside = MIB != 0 && configured == 1 && zext(addr[22:15] - base, 9) < zext(MIB, 9) * 16;
     mine = asks == 1 || inside == 1;
     dout = inside == 1 ? ram[at()] : cat(says(addr[6:0]), 12'hFFF);
+    next = ram[at() | 1];
   }
 
   fn at() -> u32 { return zext(cat(addr[22:15] - base, addr[14:0]), 32) & (WORDS - 1); }
@@ -64,6 +71,8 @@ component amiga_fast_ram(MIB: u4 = 0) {
     if write == 1 && inside == 1 {
       if uds == 1 { ram[at()][15:8] = din[15:8]; }
       if lds == 1 { ram[at()][7:0] = din[7:0]; }
+      if next_uds == 1 { ram[at() | 1][15:8] = next_din[15:8]; }
+      if next_lds == 1 { ram[at() | 1][7:0] = next_din[7:0]; }
     }
     if write == 1 && asks == 1 && uds == 1 {
       match addr[6:0] {

@@ -1,5 +1,6 @@
 // Every check that reruns evidence for a claim. test/evidence.test.ts requires each to back a claim.
 
+import { amiga1200Puae, amiga1200PuaeDiffers, m68020Puae } from './amiga1200-puae.ts';
 import { amiga500VAmiga, amiga500VAmigaDiffers } from './amiga500-vamiga.ts';
 import type { Check } from '../src/evidence.ts';
 import { cocoWiring } from './coco-wiring.ts';
@@ -324,6 +325,7 @@ export const CHECKS: Check[] = [
   psxSpuAresWasm,
   playstationPs1Tests, playstationDriveAres, playstationSocketsAres,
   amiga500VAmiga, amiga500VAmigaDiffers,
+  m68020Puae, amiga1200Puae, amiga1200PuaeDiffers,
   i8253Arduino,
   vic20Wiring, vic6560Chips, cocoWiring, mc6847Chips, zx81Wiring, electronWiring, tapeDeckUef,
   ibmpcGlabiosPost,

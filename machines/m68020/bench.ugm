@@ -1,0 +1,37 @@
+// A 68EC020 with the memory of an Amiga 1200 and none of its chips: 2 MiB of RAM from address 0 and 512 KiB of ROM up to
+// address FFFFFF, both 32 bits wide and answering at once. The ROM is at address 0 as well until the first write to an
+// address from B00000 on, as a CIA's port does it in that computer.
+
+component m68020_bench {
+  inst cpu: m68ec020;
+  mem ram: u32[524288];
+  mem rom: u32[131072];
+  reg started: u1;
+
+  comb {
+    let high: u1 = cpu.addr[23:19] == 0x1F;
+    let r: u32 = rom[cpu.addr[18:2]]; // the first of its 4 bytes is the lowest
+    cpu.din = high == 1 || started == 0 ? cat(r[7:0], r[15:8], r[23:16], r[31:24]) : cpu.addr[23:21] == 0 ? ram[cpu.addr[20:2]] : 32'd0;
+    cpu.port = 0;
+    cpu.ready = 1;
+    cpu.ipl = 0;
+    cpu.avec = 0;
+    cpu.in_reset = 0;
+  }
+
+  tick {
+    if cpu.last == 1 && cpu.rw == 0 {
+      if cpu.addr[23:20] == 0xB { started = 1; }
+      let lanes: u4 = m68020_lanes(cpu.size, cpu.addr[1:0]);
+      let k: u19 = cpu.addr[20:2];
+      if cpu.addr[23:21] == 0 {
+        if lanes[3] == 1 { ram[k][31:24] = cpu.data[31:24]; }
+        if lanes[2] == 1 { ram[k][23:16] = cpu.data[23:16]; }
+        if lanes[1] == 1 { ram[k][15:8] = cpu.data[15:8]; }
+        if lanes[0] == 1 { ram[k][7:0] = cpu.data[7:0]; }
+      }
+    }
+  }
+
+  host media kickstart(memory = rom);
+}

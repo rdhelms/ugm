@@ -17,14 +17,16 @@ const PLANE = 0x3000;
 const ROW = 40; // bytes in a line of a plane
 const FRAMES = 64; // of the cube's quarter turn
 const STEPS = 256; // frames of the sprites' path
-const NOTE = 12; // frames of a note
+export const NOTE = 12; // frames of a note
 
 // The title's letters, 5 rows of 5 dots each.
-const LETTERS: Record<string, string[]> = {
+export const LETTERS: Record<string, string[]> = {
   A: ['01110', '10001', '11111', '10001', '10001'], D: ['11110', '10001', '10001', '10001', '11110'],
   E: ['11111', '10000', '11110', '10000', '11111'], G: ['01111', '10000', '10011', '10001', '01111'],
   I: ['01110', '00100', '00100', '00100', '01110'], K: ['10001', '10010', '11100', '10010', '10001'],
   M: ['10001', '11011', '10101', '10001', '10001'], S: ['01111', '10000', '01110', '00001', '11110'],
+  0: ['01110', '10011', '10101', '11001', '01110'], 1: ['00100', '01100', '00100', '00100', '01110'],
+  2: ['11110', '00001', '01110', '10000', '11111'],
   T: ['11111', '00100', '00100', '00100', '00100'], U: ['10001', '10001', '10001', '10001', '01110'],
   ' ': ['00000', '00000', '00000', '00000', '00000'],
 };
@@ -87,12 +89,12 @@ const POINTER = Array.from({ length: 16 }, (_, y) => (y < 11 ? [(0xffff << (15 -
 // The tune: the periods of the four channels for each note; a period of 0 rests.
 const CLOCK = 3546895;
 const period = (note: number): number => (note === 0 ? 0 : Math.round(CLOCK / (16 * 440 * 2 ** ((note - 69) / 12))));
-const TUNE = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]].flatMap((chord, bar) => Array.from({ length: 8 }, (_, k) => {
+export const TUNE = [[57, 60, 64], [53, 57, 60], [48, 52, 55], [55, 59, 62]].flatMap((chord, bar) => Array.from({ length: 8 }, (_, k) => {
   const bass = k % 4 === 0 ? chord[0] - (bar === 2 ? 0 : 12) : k % 4 === 2 ? chord[0] : 0;
   const high = [chord[0], chord[1], chord[2], chord[0] + 12, chord[2], chord[1], chord[0], chord[2]][k] + 12;
   return [bass, high, k % 2 ? chord[1] : 0, k % 2 ? chord[2] : 0].map(period);
 })).flat();
-const WAVE = [0, 40, 75, 98, 106, 98, 75, 40, 0, -40, -75, -98, -106, -98, -75, -40];
+export const WAVE = [0, 40, 75, 98, 106, 98, 75, 40, 0, -40, -75, -98, -106, -98, -75, -40];
 
 // The three planes of the title and the bars, 256 lines each.
 function pictures(): Uint8Array {
@@ -208,15 +210,17 @@ function program(): Uint8Array {
   return a.bytes();
 }
 
-export function testDisk(): Uint8Array {
+export const testDisk = (): Uint8Array => selfLoading(program(), PROGRAM);
+
+// A disk whose boot block loads a program to an address in the RAM and jumps to it.
+export function selfLoading(main: Uint8Array, to: number): Uint8Array {
   const adf = new Uint8Array(901120);
-  const main = program();
   adf.set(main, 1024);
   // The boot block: its request, in A1, reads the program from the sector after it on.
   const a = new Asm68k(0);
   a.dcl(0x444f5300, 0, 880); // "DOS", its type 0; the checksum; the root block
-  a.move('w', imm(2), disp(0x1c, 1)).move('l', imm(Math.ceil(main.length / 512) * 512), disp(0x24, 1)).move('l', imm(PROGRAM), disp(0x28, 1)).move('l', imm(1024), disp(0x2c, 1));
-  a.jsr(disp(-456, 6)).jmp(abs(PROGRAM)); // DoIO
+  a.move('w', imm(2), disp(0x1c, 1)).move('l', imm(Math.ceil(main.length / 512) * 512), disp(0x24, 1)).move('l', imm(to), disp(0x28, 1)).move('l', imm(1024), disp(0x2c, 1));
+  a.jsr(disp(-456, 6)).jmp(abs(to)); // DoIO
   adf.set(a.bytes());
   // The checksum makes the 256 longs of the boot block add up to FFFFFFFF, each carry added back in.
   const view = new DataView(adf.buffer);
