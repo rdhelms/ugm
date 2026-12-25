@@ -74,7 +74,7 @@
     {
       "id": "programs-verdicts",
       "subject": "n64",
-      "statement": "On the WebAssembly tier (src/wasm.ts), run from power-on with UGM's own start-up program, the 154 programs of Peter Lemon's Nintendo 64 collection that write a verdict on the screen for each value that they compute (list: checks/n64-programs.ts) write 2,234 times PASS and 179 times FAIL. The programs try the processor's instructions, exceptions and coprocessors, the signal processor's instructions, and the transfers of the cartridge and of the signal processor. Of the FAILs, 82 are in the two programs that count the processor's clocks (CPUTIMINGNTSC and CP1TIMINGNTSC): UGM gives every access to a device a whole tick of 48 clocks. 28 are on vector instructions that Nintendo does not document (the folder RESERVED). The other 69 are on registers, or on what follows from them, that the program reads before anything has written them: it expects other values there than UGM's console holds when the program starts.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), run from power-on with UGM's own start-up program, the 154 programs of Peter Lemon's Nintendo 64 collection that write a verdict on the screen for each value that they compute (list: checks/n64-programs.ts) write 2,234 times PASS and 179 times FAIL; 128 of them write nothing but PASS. The programs try the processor's instructions, exceptions and coprocessors, the signal processor's instructions, and the transfers of the cartridge and of the signal processor. Of the FAILs, 82 are in the two programs that count the processor's clocks (CPUTIMINGNTSC and CP1TIMINGNTSC): UGM gives every access to a device a whole tick of 48 clocks. 28 are on vector instructions that Nintendo does not document (the folder RESERVED). The other 69 are on registers, or on what follows from them, that the program reads before anything has written them: it expects other values there than UGM's console holds when the program starts.",
       "evidence": "corpus",
       "source": {
         "name": "Peter Lemon's Nintendo 64 programs",
@@ -88,9 +88,9 @@
       },
       "check": "n64-programs-verdicts",
       "expect": {
-        "unit": "verdict",
-        "total": 2413,
-        "passing": 2234
+        "unit": "program",
+        "total": 154,
+        "passing": 128
       }
     },
     {

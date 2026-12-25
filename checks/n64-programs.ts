@@ -7,7 +7,7 @@
 //
 // n64-programs-verdicts runs each program that writes verdicts on the screen: PASS or FAIL behind each value that it has
 // computed and compared with the one it expects. The verdicts are read from the pixels that the picture is made of. The
-// unit is one verdict: total is the number that the program writes, passed the number of them that are PASS.
+// unit is one program, whose cases are its verdicts: a program passes when it writes all of them, and all are PASS.
 //
 // n64-programs-ares runs programs and games whose picture comes to a rest, and compares that picture, dot for dot, with the
 // one that ares (https://github.com/ares-emulator/ares, ISC, its drawing chip paraLLEl-RDP, MIT) shows after `frames`
@@ -769,7 +769,7 @@ export const n64ProgramsVerdicts: Check = {
       if (pass + fail > verdicts) throw new Error(`${file} writes ${pass + fail} verdicts, more than ${verdicts}`);
       items.push({ id: file, passed: pass, total: verdicts, failures: pass === verdicts ? [] : [`${fail} times FAIL, ${verdicts - pass - fail} verdicts missing`] });
     }
-    return { check: this.id, unit: 'verdict', items };
+    return { check: this.id, unit: 'program', items };
   },
 };
 
