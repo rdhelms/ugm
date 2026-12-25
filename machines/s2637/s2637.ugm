@@ -1,0 +1,292 @@
+// The Signetics 2637, the "universal video interface" of the Emerson Arcadia 2001 and its relatives: a field of 16 by
+// 13 or 16 by 26 characters, four objects of one colour each, a square wave and a noise, and the converters of two
+// sticks.
+//
+// One tick is one clock of the position, a pixel. `hrst` is 1 between two lines and `vrst` between two pictures. A line
+// begins with the beginning of `hrst`; the first line after `vrst` is line 0.
+//
+// The chip keeps half of its picture in 512 bytes of memory beside it, which it and the processor share, and which are
+// `ram` here. Addresses, of 10 bits:
+// - 000-0CF rows 0 to 12 of the characters, 200-2CF rows 13 to 25. 0D0-0EF, 0F8-0FB and 2D0-2FF are the program's own.
+// - 0F0-0F7 the objects' places, two bytes each: 256 less the object's first line (0 is none), and across.
+// - 0FC the field begins 255 less this number of lines after `vrst`. The chip takes it and the objects' places at line 0.
+// - 0FD bits 6..0 the pitch; bit 7 the board mode, in which a character chooses one of two colours for its dots (bit 6)
+//   and one of two for the rest (bit 7). Without it, bits 7 and 6 choose one of four colours for its dots.
+// - 0FE bits 2..0 how loud, bit 3 the square wave, bit 4 the noise, bits 7..5 how many pixels a row is moved right.
+// - 0FF a read gives the row that is being drawn, 0 to 12 for both halves, with bits 7..4 set: FD after the field, FF
+//   before it and during `vrst`.
+// - 180-19F the objects' dots, 8 rows each, 1A0-1BF those of four characters more. They are characters 38 to 3F.
+// - 1F8 bit 7 all characters are blocks; bit 6 26 rows; bits 5..0 the board mode's first two colours.
+// - 1F9 bit 7 a character's row of dots is one line and not two; bit 6 the sticks are measured across; bits 5..3 the
+//   board mode's second colour for dots, of which bit 3 is without it the last bit of all characters' colours; bits
+//   2..0 the colour of the rest of the picture. These bits keep what they are while the field is drawn.
+// - 1FA, 1FB objects 3 and 2, 1 and 0: a row of dots is one line and not two (bits 6, 7), and their colours.
+// - 1FC, 1FD which objects touched a character's dots, and which touched each other: a 0 for each. A read clears them,
+//   and so does the end of `vrst`. 1FE, 1FF the second stick and the first, during `vrst`.
+//
+// A character is one of 56 that the chip has, one of the 8 above, or a block of 2 by 3 parts. A row that begins with
+// character C0 makes blocks of its own characters and the following rows', until one begins with 40.
+//
+// Colours are green, red, blue from bit 2 down, and a 0 means that the colour is lit. Where objects lie on each other
+// their colours' bits are combined, so that only what all of them light is lit. They lie before the characters.
+//
+// The pitch counts lines: the square wave turns, and the noise takes a new state at random, after each `pitch` + 1.
+//
+// Sources: James Jacobs's "Signetics-based Machines Coding/Gaming Guide" (https://amigan.yatho.com/s-coding.html), which
+// quotes the chip's manual, and its file a-equates.inc. The pixel at which an object's number across is the field's
+// first, 43, is the one that anarkiwi's pyvacs (https://github.com/anarkiwi/pyvacs) states. Not known, and assumed here:
+// where on a line the field begins, which is the middle; how the noise makes its random states; that 0 is silent; and
+// that a read gives FF where nothing answers and of the registers that are only written. The digits, letters and signs
+// are this project's own (machines/kit/font.ugm), not the chip's. Not described: that the processor waits while the
+// chip reads its memory.
+component s2637(LEFT: u9 = 30) {  // the pixels before the field
+  in hrst: u1;
+  in vrst: u1;
+  in address: u10;
+  in read: u1;       // for one tick
+  in write: u1;      // for one tick
+  in din: u8;
+  in stick_1: u8;     // what the converters measure of them
+  in stick_2: u8;
+  out dout: u8;
+  out colour: u3;
+  out tone: u1;
+  out noise: u1;
+  out loudness: u3;
+  out measures_across: u1;
+
+  mem ram: u8[512];
+  mem dots: u8[64];
+  reg graphics: u8;
+  reg background: u8;
+  reg looks_23: u8;
+  reg looks_01: u8;
+
+  reg line: u9;
+  reg x: u9;
+  reg in_hrst: u1;
+  reg in_vrst: u1;
+  reg reads: u1;        // the next tick prepares the line
+  reg first: u8;        // the field's first line
+  mem places: u8[8];
+
+  reg field: u2;        // 0 before it, 1 in it, 2 after it
+  reg row: u5;
+  reg part: u4;         // the line of the row
+  reg blocks: u1;
+  reg paper: u8;        // `background` as the field has it
+  reg moved: u3;
+
+  reg cell: u8;         // the character's dots that are still to come
+  reg ink: u3;
+  reg rest: u3;
+  mem object: u8[4];    // the objects' dots on this line
+  reg objects: u4;      // which of them have any
+  reg touched: u4;
+  reg met: u6;
+
+  reg wait: u7;
+  reg shift: u17 = 1;
+  reg turns: u1;
+  reg hiss: u1;
+
+  // The chip's own characters: figures, then digits, letters and four signs by their codes in FONT, less 20h.
+  const FIGURES: u8[128] = [
+    0, 0, 0, 0, 0, 0, 0, 0,
+    0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80,
+    0x80, 0x40, 0x20, 0x10, 0x08, 0x04, 0x02, 0x01,
+    0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+    0xFF, 0xFF, 0, 0, 0, 0, 0, 0,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03,
+    0, 0, 0, 0, 0, 0, 0xFF, 0xFF,
+    0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0,
+    0xFF, 0xFF, 0x03, 0x03, 0x03, 0x03, 0x03, 0x03,
+    0xFF, 0xFF, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0,
+    0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xC0, 0xFF, 0xFF,
+    0x03, 0x03, 0x03, 0x03, 0x03, 0x03, 0xFF, 0xFF,
+    0x01, 0x03, 0x07, 0x0F, 0x1F, 0x3F, 0x7F, 0xFF,
+    0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE, 0xFF,
+    0xFF, 0xFE, 0xFC, 0xF8, 0xF0, 0xE0, 0xC0, 0x80,
+    0xFF, 0x7F, 0x3F, 0x1F, 0x0F, 0x07, 0x03, 0x01,
+  ];
+  const SIGNS: u7[4] = [0x0E, 0x0C, 0x0B, 0x04];
+
+  wire hits: u4;        // the objects at this pixel, object 0 in bit 0
+  wire on: u1;          // a character's dot
+  wire next: u9;        // the pixel after this one, from the field's beginning
+
+  fn answer(a: u10) -> u8 {
+    if a[8] == 0 {
+      if a == 0x0FF { return cat(4'hF, field == 1 ? of_half(row) : field == 2 ? 4'hD : 4'hF); }
+      return ram[cat(a[9], a[7:0])];
+    }
+    if a[7:6] == 2 { return dots[a[5:0]]; }
+    match a[7:0] {
+      0xFC => { return cat(4'hF, ~touched); }
+      0xFD => { return cat(2'd3, ~met); }
+      0xFE => { return vrst == 1 ? stick_2 : 0xFF; }
+      0xFF => { return vrst == 1 ? stick_1 : 0xFF; }
+      _ => { return 0xFF; }
+    }
+  }
+  fn of_half(r: u5) -> u4 { return r < 13 ? r[3:0] : (r - 13)[3:0]; }
+
+  fn part_of(c: u6, of: u3, block: u1) -> u8 {
+    if block == 1 {
+      let three: u3 = of[2] == 0 ? c[2:0] : c[5:3];
+      return cat(three[2], three[2], three[2], three[1], three[1], three[1], three[0], three[0]);
+    }
+    if c < 0x10 { return FIGURES[cat(c[3:0], of)]; }
+    if c >= 0x38 { return dots[cat(c[2:0], of)]; }
+    let code: u7 = c < 0x1A ? zext(c, 7) : c < 0x34 ? zext(c, 7) + 7 : SIGNS[c[1:0]];
+    return FONT[cat(code, of)];
+  }
+
+  // At the beginning of `hrst`.
+  proc begin_line() {
+    if vrst == 1 {
+      field = 0;
+    } else if in_vrst == 1 {
+      line = 0;
+      first = ~ram[0xFC];
+      for k: u4 in 0..8 { places[k[2:0]] = ram[cat(6'h1E, k[2:0])]; }
+      touched = 0;
+      met = 0;
+    } else {
+      line = line + 1;
+    }
+    let pitch: u7 = ram[0xFD][6:0];
+    if wait >= pitch {
+      wait = 0;
+      shift = cat(shift[15:0], shift[16] ^ shift[13]);
+      hiss = shift[0];
+      turns = ~turns;
+    } else {
+      wait = wait + 1;
+    }
+  }
+
+  proc prepare_line() {
+    if field == 1 {
+      if part == (paper[7] == 1 ? 7 : 15) {
+        part = 0;
+        row = row + 1;
+        if row == (graphics[6] == 1 ? 26 : 13) { field = 2; }
+      } else {
+        part = part + 1;
+      }
+    } else if field == 0 && line == zext(first, 9) {
+      field = 1;
+      row = 0;
+      part = 0;
+      blocks = 0;
+    }
+    if field != 1 || (row == 0 && part == 0) { paper = background; }
+    if field == 1 && part == 0 {
+      moved = ram[0xFE][7:5];
+      let begins: u8 = character_at(0);
+      if begins == 0xC0 { blocks = 1; }
+      else if begins == 0x40 { blocks = 0; }
+    }
+    objects = 0;
+    for k: u3 in 0..4 {
+      let o: u2 = k[1:0];
+      let up: u8 = places[cat(o, 1'd0)];
+      let of_object: u9 = line + zext(up, 9) - 256;
+      let short: u1 = ((o[1] == 1 ? looks_23 : looks_01) >> (o[0] == 1 ? 3'd6 : 3'd7))[0];
+      if up != 0 && of_object < (short == 1 ? 8 : 16) {
+        let bits: u8 = dots[cat(1'd0, o, short == 1 ? of_object[2:0] : of_object[3:1])];
+        object[o] = bits;
+        if bits != 0 { objects = objects | (4'd1 << o); }
+      }
+    }
+  }
+  fn character_at(column: u4) -> u8 {
+    return ram[cat(row >= 13 ? 1'd1 : 1'd0, of_half(row), column)];
+  }
+
+  proc draw() {
+    if hits != 0 {
+      if on == 1 { touched = touched | hits; }
+      met = met | cat(hits[2] & hits[3], hits[1] & hits[3], hits[1] & hits[2], hits[0] & hits[3], hits[0] & hits[2], hits[0] & hits[1]);
+    }
+    cell = cat(cell[6:0], 1'd0);
+    if field == 1 && next[2:0] == 0 {
+      if next < 128 {
+        let c: u8 = character_at(next[6:3]);
+        let all: u1 = blocks | graphics[7];
+        cell = part_of(c[5:0], paper[7] == 1 ? part[2:0] : part[3:1], all);
+        ink = ram[0xFD][7] == 0 ? cat(c[7:6], paper[3]) : c[6] == 0 ? graphics[5:3] : paper[5:3];
+        rest = ram[0xFD][7] == 0 || c[7] == 1 ? paper[2:0] : graphics[2:0];
+      } else {
+        rest = paper[2:0];
+      }
+    }
+    x = x + 1;
+  }
+
+  fn hits_at() -> u4 {
+    var all: u4 = 0;
+    for k: u3 in 0..4 {
+      let o: u2 = k[1:0];
+      let from: u9 = x + 43 - LEFT - zext(places[cat(o, 1'd1)], 9);
+      if (objects >> o)[0] == 1 && from < 8 && (object[o] >> (~(from[2:0])))[0] == 1 { all = all | (4'd1 << o); }
+    }
+    return all;
+  }
+  fn mixed(h: u4) -> u3 {
+    return (h[0] == 1 ? looks_01[5:3] : 0) | (h[1] == 1 ? looks_01[2:0] : 0) | (h[2] == 1 ? looks_23[5:3] : 0) | (h[3] == 1 ? looks_23[2:0] : 0);
+  }
+
+  comb {
+    next = x + 1 - LEFT - zext(moved, 9);
+    hits = objects == 0 ? 0 : hits_at();
+    on = cell[7];
+    colour = hits != 0 ? mixed(hits) : on == 1 ? ink : rest;
+    dout = answer(address);
+    measures_across = background[6];
+    loudness = ram[0xFE][2:0];
+    tone = turns & ram[0xFE][3] & (ram[0xFD][6:0] == 0 ? 1'd0 : 1'd1);
+    noise = hiss & ram[0xFE][4] & (ram[0xFD][6:0] == 0 ? 1'd0 : 1'd1);
+  }
+
+  tick {
+    if read == 1 {
+      if address == 0x1FC { touched = 0; }
+      if address == 0x1FD { met = 0; }
+    }
+    if write == 1 {
+      if address[8] == 0 {
+        if address != 0x0FF { ram[cat(address[9], address[7:0])] = din; }
+      } else if address[7:6] == 2 {
+        dots[address[5:0]] = din;
+      } else {
+        match address[7:0] {
+          0xF8 => { graphics = din; }
+          0xF9 => { background = din; }
+          0xFA => { looks_23 = din; }
+          0xFB => { looks_01 = din; }
+          _ => { }
+        }
+      }
+    }
+
+    if reads == 1 {
+      reads = 0;
+      if vrst == 0 { prepare_line(); }
+      rest = paper[2:0];
+    }
+    if hrst == 1 {
+      if in_hrst == 0 {
+        begin_line();
+        in_vrst = vrst;
+        reads = 1;
+        x = 0;
+        cell = 0;
+      }
+    } else if vrst == 0 {
+      draw();
+    }
+    in_hrst = hrst;
+  }
+}

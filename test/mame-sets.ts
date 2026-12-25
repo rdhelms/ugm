@@ -277,6 +277,7 @@ export const LISTS: Record<string, { list: string; storage: string; root: (featu
   socrates: { list: 'socrates', storage: 'cartridge', root: () => 'socrates' },
   // The expander, which UGM does not describe, is what Timeshare, the Information Manager and the language's cartridge need.
   videobrain: { list: 'vidbrain', storage: 'cartridge', root: (f) => (!f.has('slot') ? 'videobrain' : f.get('slot') === 'money_minder' ? 'videobrain(CARTRIDGE_RAM = 1)' : null) },
+  'arcadia-2001': { list: 'arcadia', storage: 'cartridge', root: () => 'arcadia_2001' },
   'super-vision-8000': { list: 'sv8000', storage: 'cartridge', root: () => 'super_vision_8000' },
 };
 

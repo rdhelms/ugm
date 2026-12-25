@@ -1,0 +1,177 @@
+// The Emerson Arcadia 2001 (1982): a 2650 (machines/s2650) and a 2637 (machines/s2637) with their 512 bytes of memory,
+// two controllers, each with a stick and 12 keys, three keys of its own, and the cartridge. Many consoles are the same
+// but for their name and the shape of their cartridges, among them Bandai's Arcadia, the MPT-03 of several makers, the
+// Leisure-Vision, the Tele-Fever and the Palladium.
+//
+// One tick is a pixel, of which a cycle of the processor has 12. A line has 227 of them. With PAL = 0 a picture has 262
+// lines and the television is an NTSC one; with PAL = 1 it has 312 lines.
+//
+// Addresses, of 15 bits:
+// - 0000-0FFF the cartridge's first 4 KiB, 2000-2FFF its second and 4000-4FFF its third. Of a cartridge that has no
+//   third the second is there too, since the game Golf reads it there.
+// - 1800-1FFF, and the same at 1000, 3000, 5000 and 7000: the console's own. Of its 1 KiB the 2637 has what
+//   machines/s2637/s2637.ugm says, except for 100-17F, which are the keys, 16 bytes over and over: 0 to 2 the first
+//   controller's three columns, 4 to 6 the second's, each from bit 3 down, and 8 the console's.
+//
+// The processor's Sense is the time between two pictures. Its Flag gives every colour its opposite, as in most of these
+// consoles; the American Emerson does not connect it.
+//
+// Sources: James Jacobs's "Signetics-based Machines Coding/Gaming Guide" (https://amigan.yatho.com/s-coding.html) and its
+// file a-equates.inc; MAME's cartridges for this console (BSD-3-Clause; see about.json derivedFrom). They do not say, and
+// it is assumed here: that 1 KiB repeats over 300-3FF as at 100-1FF, that both sounds are added, and that a read gives
+// ones where nothing answers. Not described: the four more keys on each controller of the Palladium and its larger
+// cartridges.
+component arcadia_2001(PAL: u1 = 0) {
+  in left_keys: u16;    // 1: held. The stick up, down, left, right; 1, 4, 7, Clear; 2, 5, 8, 0; 3, 6, 9, Enter
+  in right_keys: u16;
+  in left_across: u8;   // sticks, 128 at rest, to the right and down
+  in left_down: u8;
+  in right_across: u8;
+  in right_down: u8;
+  in console_keys: u3;  // Start, A, B
+
+  const TICKS: u26 = PAL == 1 ? 17734476 : 39375000;
+  const SECONDS: u8 = PAL == 1 ? 5 : 11;
+  const BETWEEN_LINES: u8 = PAL == 1 ? 43 : 39;     // pixels
+  const BETWEEN_PICTURES: u9 = PAL == 1 ? 43 : 20;  // lines
+  const LINES: u9 = PAL == 1 ? 312 : 262;
+  const WIDTH: u8 = 227 - BETWEEN_LINES;
+  const HEIGHT: u9 = LINES - BETWEEN_PICTURES;
+  // Pixels of 3.5469 MHz against the 7.375 MHz of square ones in a picture of half the lines, or 3.5795 against 6.1364.
+  const ACROSS: u6 = PAL == 1 ? 52 : 12;
+  const DOWN: u6 = PAL == 1 ? 25 : 7;
+
+  inst cpu: s2650;
+  inst video: s2637(LEFT = zext(WIDTH, 9) / 2 - 64);
+
+  mem rom: u8[12288];
+  reg rom_length: u14;
+  mem picture: u24[45496 + 4000 * PAL];  // 188 x 242, or 184 x 269
+
+  reg phase: u4;
+  reg across: u8;       // from the beginning of HRST
+  reg down: u9;         // from the beginning of VRST
+  reg at: u16;
+  reg done: u1;
+  reg starting: u1 = 1;
+  mem sticks: u8[4];    // where the hands have them: left across and down, right across and down
+
+  reg out_sound: u16;
+  reg part: u6;
+  reg ready: u1;
+
+  wire a: u15;
+  wire cycle: u1;
+  wire uses: u1;        // the processor uses what the 2637 has
+  wire between_lines: u1;
+  wire between_pictures: u1;
+  wire shown: u1;
+  wire strobe: u1;
+  wire heard: u16;
+
+  host clock main(ticks = TICKS, seconds = SECONDS);
+  host video display(memory = picture, width = WIDTH, height = HEIGHT, frame = shown, pixel_shape = [ACROSS, DOWN]);
+  host audio speaker(samples = TICKS, seconds = SECONDS * 64, strobe = strobe, channels = [heard]);
+  host media cartridge(memory = rom, length = rom_length);
+  host pad left(input = left_keys, up = 0, down = 1, left = 2, right = 3, buttons = [8, 4, 12, 5, 9, 13, 6, 10, 14, 11, 7, 15],
+    labels = ["2", "1", "3", "4", "5", "6", "7", "8", "9", "0", "Clear", "Enter"], sticks = [left_across, left_down]);
+  host pad right(input = right_keys, up = 0, down = 1, left = 2, right = 3, buttons = [8, 4, 12, 5, 9, 13, 6, 10, 14, 11, 7, 15],
+    labels = ["2", "1", "3", "4", "5", "6", "7", "8", "9", "0", "Clear", "Enter"], sticks = [right_across, right_down]);
+  host pad console(input = console_keys, buttons = [0, 1, 2], labels = ["Start", "A", "B"]);
+
+  fn from_cartridge() -> u8 {
+    let kept: u14 = cat(a[14] == 1 && rom_length > 8192 ? 2'd2 : a[14:13] == 0 ? 2'd0 : 2'd1, a[11:0]);
+    return a[14:13] != 3 && kept < rom_length ? rom[kept] : 0xFF;
+  }
+  // The keys of one controller's column: 1, 4, 7 and Clear, and so on.
+  fn column(keys: u16, c: u2) -> u4 {
+    let four: u4 = (keys >> cat(c + 2'd1, 2'd0))[3:0];
+    return cat(four[0], four[1], four[2], four[3]);
+  }
+  fn keys_at(r: u4) -> u8 {
+    if r == 8 { return cat(5'h1F, console_keys); }
+    if r[3] == 1 || r[1:0] == 3 { return 0xFF; }
+    return cat(4'hF, column(r[2] == 1 ? right_keys : left_keys, r[1:0]));
+  }
+
+  // The digits 0 to 255 of a stick's way, of which 128 is the middle, as the Guide gives the 2637's: about 0, 70h, FEh.
+  fn measured(s: u8) -> u8 { return s < 128 ? s - (s >> 3) : (s - 16) + ((s - 128) >> 3); }
+
+  // A hand moves a stick from one end to the other in 8 pictures.
+  proc move(k: u2, less: u1, more: u1, stick: u8) {
+    let goal: u8 = less == 1 ? 0 : more == 1 ? 255 : stick;
+    let now: u8 = sticks[k];
+    if goal > now { sticks[k] = goal - now > 32 ? now + 32 : goal; }
+    else { sticks[k] = now - goal > 32 ? now - 32 : goal; }
+  }
+
+  fn lit(c: u3) -> u24 {
+    return cat(c[1] == 0 ? 8'hFF : 8'd0, c[2] == 0 ? 8'hFF : 8'd0, c[0] == 0 ? 8'hFF : 8'd0);
+  }
+
+  proc show() {
+    if between_lines == 0 && between_pictures == 0 {
+      picture[at] = lit(cpu.flag == 1 ? ~video.colour : video.colour);
+      at = at + 1;
+    }
+    if across != 226 {
+      across = across + 1;
+      return;
+    }
+    across = 0;
+    if down != LINES - 1 {
+      down = down + 1;
+      return;
+    }
+    down = 0;
+    at = 0;
+    done = 1;
+    move(0, left_keys[2], left_keys[3], left_across);
+    move(1, left_keys[0], left_keys[1], left_down);
+    move(2, right_keys[2], right_keys[3], right_across);
+    move(3, right_keys[0], right_keys[1], right_down);
+  }
+
+  proc hear() {
+    ready = 0;
+    part = part + 1;
+    if part != 0 { return; }
+    ready = 1;
+    out_sound = zext(video.loudness, 16) * (zext(video.tone, 16) + zext(video.noise, 16)) * 1024;
+  }
+
+  comb {
+    shown = done;
+    strobe = ready;
+    heard = out_sound;
+    cycle = phase == 11;
+    a = cpu.addr[14:0];
+    uses = cycle == 1 && cpu.memory == 1 && a[12] == 1 && (a[8] == 0 || a[7] == 1);
+    between_lines = across < BETWEEN_LINES;
+    between_pictures = down < BETWEEN_PICTURES;
+    cpu.clock_enable = cycle;
+    cpu.reset = starting;
+    cpu.irq = 0;
+    cpu.sense = between_pictures;
+    cpu.din = cpu.memory == 0 ? 0xFF : a[12] == 0 ? from_cartridge() : a[8] == 1 && a[7] == 0 ? keys_at(a[3:0]) : video.dout;
+    video.hrst = between_lines;
+    video.vrst = between_pictures;
+    video.address = a[9:0];
+    video.read = uses == 1 && cpu.rd == 1;
+    video.write = uses == 1 && cpu.wr == 1;
+    video.din = cpu.dout;
+    video.stick_1 = measured(sticks[cat(1'd0, ~video.measures_across)]);
+    video.stick_2 = measured(sticks[cat(1'd1, ~video.measures_across)]);
+  }
+
+  tick {
+    done = 0;
+    phase = cycle == 1 ? 0 : phase + 1;
+    if starting == 1 {
+      for k: u3 in 0..4 { sticks[k[1:0]] = 128; }
+    }
+    if cycle == 1 { starting = 0; }
+    show();
+    hear();
+  }
+}

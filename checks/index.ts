@@ -2,6 +2,7 @@
 
 import { amiga500VAmiga, amiga500VAmigaDiffers } from './amiga500-vamiga.ts';
 import type { Check } from '../src/evidence.ts';
+import { arcadia2001TestCard } from './arcadia-2001-test-card.ts';
 import { cocoWiring } from './coco-wiring.ts';
 import { electronWiring } from './electron-wiring.ts';
 import { tapeDeckUef } from './tape-deck-uef.ts';
@@ -225,7 +226,7 @@ export const CHECKS: Check[] = [
   astrocadeTestCard,
   intellivisionTestCard,
   megaDuckTestCard,
-  supervisionTestCard, vc4000TestCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, gameComTestCard, pocketstationTestCard, vmuTestCard, lc8670Mame, superVision8000TestCard, apfMp1000TestCard, gx4000TestCard, rx78TestCard, socratesTestCard, videobrainTestCard, tms1000GamesCard, scvTestCard,
+  supervisionTestCard, vc4000TestCard, arcadia2001TestCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, gameComTestCard, pocketstationTestCard, vmuTestCard, lc8670Mame, superVision8000TestCard, apfMp1000TestCard, gx4000TestCard, rx78TestCard, socratesTestCard, videobrainTestCard, tms1000GamesCard, scvTestCard,
   pokemonMiniTestCard,
   myVisionTestCard,
   pv1000TestCard,
