@@ -1,0 +1,46 @@
+{
+  "machine": "tms5220",
+  "name": "Texas Instruments TMS5220",
+  "summary": "A speech synthesizer of the early 1980s, of arcade games and home computers: it makes a voice from pulses or noise and a filter, by frames that the program sends it.",
+  "partOf": [
+    "Exidy Victory board"
+  ],
+  "parts": {
+    "tms5220": {
+      "name": "TMS5220",
+      "about": "Takes the frames of a phrase from its queue, goes from the one to the next in 8 steps, and filters pulses or noise.",
+      "members": {
+        "queue": "Queue of bytes",
+        "next": "Coefficients of the next frame",
+        "k": "Coefficients now",
+        "delay": "What the filter keeps"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's tms5220.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/tms5220.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Frank Palazzolo, Aaron Giles, Jonathan Gevaryahu, Raphael Nabet, Couriersud, Michael Zapf",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tms5220.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/tms5220.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Frank Palazzolo, Aaron Giles, Jonathan Gevaryahu, Raphael Nabet, Couriersud, Michael Zapf",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tms5110r.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/tms5110r.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Frank Palazzolo, Couriersud, Jonathan Gevaryahu",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

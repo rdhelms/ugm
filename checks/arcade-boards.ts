@@ -668,4 +668,14 @@ const starfire: Board = {
   takes: (g) => (g.machine === 'starfire' ? 'starfire' : g.machine === 'fireone' ? 'starfire(GAME = 1)' : null),
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];
+const victory: Board = {
+  machine: 'victory',
+  sources: ['src/mame/exidy/victory.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, 'soundbd:audiocpu': { name: 'audiocpu', at: -0xb000 } },
+  ports: ['SW2', 'SW1', 'DIAL', 'COIN', 'BUTTONS'].map((tag) => ({ tag, bits: 8 })),
+  axes: 'turns',
+  takes: () => 'victory',
+};
+
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, victory, williams];

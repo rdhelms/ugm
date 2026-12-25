@@ -120,6 +120,7 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'exidy/circus',
   'exidy/exidy',
   'exidy/starfire',
+  'exidy/victory',
   'galaxian/galaxian',
   'irem/m52',
   'irem/m57',

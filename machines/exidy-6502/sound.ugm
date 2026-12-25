@@ -11,6 +11,9 @@
 // - The noise: a shift register of 128 bits, all 1 at power-on, that takes bit 127 ^ bit 95, XOR what it so took the time before. Each time that bit 64 goes
 //   high while bit 65 is low is a step of the timers' own clock.
 //
+// - WIDE: the board of Victory, on which each of these blocks is twice as long, 1000 for 0800, and A15 is looked at; its second 128 bytes of RAM are another chip's,
+//   there is no filter, the ROM is from B000 on, and the 6532's ports go to a speech chip.
+//
 // Not described: the filter that a write at 2000 chooses, and which way round the 8253's waves go, which MAME has the other way round, and nobody can hear.
 component exidy_noise {
   in step: u1;
@@ -34,18 +37,23 @@ component exidy_noise {
   }
 }
 
-component exidy_sound_board {
+component exidy_sound_board(WIDE: u1 = 0, ROM: u32 = 10240) {
   in pa_in: u8;            // the 6821's lines, as the other board drives them
   in pb_in: u8;
   in ca1: u1;
   in cb1: u1;
+  in riot_pa_in: u8;       // the 6532's
+  in riot_pb_in: u8;
   out a_line: u8;          // and as this one does
   out b_line: u8;
   out ca2: u1;
   out cb2: u1;
+  out riot_pa: u8;
+  out riot_pb: u8;
   out level: u16;
 
-  mem audiocpu: u8[10240]; // from 5800 on
+  mem audiocpu: u8[ROM];   // from 5800 on, or B000
+  mem more: u8[128];
 
   inst cpu: mos6502;
   inst riot: mos6532;
@@ -63,6 +71,9 @@ component exidy_sound_board {
 
   wire mix: u10;           // `hushed` and `loud`
 
+  fn block_of(a: u16) -> u4 {
+    return WIDE == 1 ? a[15:12] : a[14:11];
+  }
   fn effect(k: u2) -> u16 {
     let v: u16 = zext((mix >> (zext(k, 4) * 3))[2:0], 16) * 5461;
     return (timers.outs >> k)[0] == 1 ? v / 7 : 16'd0;
@@ -72,24 +83,28 @@ component exidy_sound_board {
   }
 
   comb {
-    let a: u15 = cpu.addr[14:0];
-    let block: u4 = a[14:11];
+    let a: u16 = WIDE == 1 ? cpu.addr : cpu.addr & 0x7FFF;
+    let block: u4 = block_of(a);
+    let first: u16 = WIDE == 1 ? 0xB000 : 0x5800;
     cpu.clock_enable = second;
     cpu.irq = riot.irq | pia.irqa;
     cpu.nmi = 0;
     cpu.res = power;
     cpu.rdy = 1;
     cpu.so = 0;
-    cpu.din = block == 0 || block == 1 ? riot.dout : block == 2 ? pia.dout : block == 5 ? timers.dout : a >= 0x5800 ? audiocpu[a - 0x5800] : 8'd0;
+    cpu.din = WIDE == 1 && block == 0 && a[7] == 1 ? more[a[6:0]] : block == 0 || block == 1 ? riot.dout : block == 2 ? pia.dout : block == 5 ? timers.dout
+      : a >= first ? audiocpu[a - first] : 8'd0;
 
     riot.clock_enable = second;
-    riot.cs = block[3:1] == 0;
+    riot.cs = block[3:1] == 0 && (WIDE == 0 || block == 1 || a[7] == 0);
     riot.rs = block[0] == 0;
     riot.rw = cpu.rw;
     riot.addr = a[6:0];
     riot.din = cpu.dout;
-    riot.pa_in = 0xFF;
-    riot.pb_in = 0xFF;
+    riot.pa_in = riot_pa_in;
+    riot.pb_in = riot_pb_in;
+    riot_pa = riot.pa | ~riot.pa_oe;
+    riot_pb = riot.pb | ~riot.pb_oe;
 
     pia.res = 0;
     pia.access = second == 1 && block == 2;
@@ -137,12 +152,16 @@ component exidy_sound_board {
     if cpu.rw == 1 {
       return;
     }
-    let a: u15 = cpu.addr[14:0];
-    if a[14:11] == 3 && a[1:0] == 3 && cpu.dout[7:6] != 3 {
+    let a: u16 = cpu.addr;
+    let block: u4 = block_of(a);
+    if WIDE == 1 && block == 0 && a[7] == 1 {
+      more[a[6:0]] = cpu.dout;
+    }
+    if block == 3 && a[1:0] == 3 && cpu.dout[7:6] != 3 {
       let bit: u3 = 3'd1 << cpu.dout[7:6];
       voices = cpu.dout[3:1] != 0 ? voices | bit : voices & ~bit;
     }
-    if a[14:11] == 6 {
+    if block == 6 {
       if a[1:0] == 0 {
         by_timer = cpu.dout[0];
         hushed = cpu.dout[1];

@@ -465,6 +465,8 @@ component exidy_pair(GAME: u3, ROM: u32, WATCHED: u5, INVERTED: u5, DIAL: u1 = 0
     speaker.pb_in = pia.pa | ~pia.pa_oe;
     speaker.ca1 = pia.cb2;
     speaker.cb1 = pia.ca2;
+    speaker.riot_pa_in = 0xFF;
+    speaker.riot_pb_in = 0xFF;
 
     strobe = ticks == 0;
     sound = sum[20:5] >> 1;

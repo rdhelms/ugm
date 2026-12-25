@@ -1,0 +1,52 @@
+{
+  "machine": "victory",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-victory",
+      "subject": "victory",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 9 runs of checks/victory-mame.ts, UGM's own programs run from power-on as the files of the game's set, give exactly what MAME's own driver for this board gives for them: every frame's picture as the monitor shows it, after the last frame the Z80's memory from E000 to EFBF and from F000 to F7FF and the sound board's from 0080 to 00EF, and, in the runs of the sound, every sample. Two draw 80 frames, each with random colours, characters, scrolling, and commands for the drawing machine, programs of its own among them. One has it draw 1300 times and keeps where it drew onto something. One keeps in 40 scenes where the foreground meets the background. One reads the controls, held at random, the DIP switches and the inputs' chips in all their modes but the one that goes both ways, and counts the time from one vertical blank to the next. One has the two processors exchange 200 bytes. Two speak for 1.95 s, 15,600 samples: phrases of random frames, one without its end, and one that a reset follows. One plays three notes, 150,000 samples. Not compared: the sound board's effects (the claims of machines/exidy-6502 have them, on the same description of the sound board), what the picture shows of a write that comes while the beam is in it, for how long the drawing machine says that it is at work, and a dial that is turned. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's own driver of this board, compiled, run on UGM's own programs",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/victory.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's victory.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/victory.cpp"
+        }
+      },
+      "check": "victory-mame",
+      "expect": {
+        "unit": "run",
+        "total": 9,
+        "passing": 9
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "victory",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), victory runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that victory uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs victory). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "victory-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
