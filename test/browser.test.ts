@@ -69,6 +69,8 @@ import { defaultBindings } from '../web/controls.ts';
 import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { pdfGreys, readTable } from './manual.ts';
+import { Asm } from '../checks/asm86.ts';
+import { dataAndMusic, filesystem } from '../checks/compact-discs.ts';
 import { sci0ScreenLines } from '../checks/sci.ts';
 import { machineDesign, machineSources, root } from './load.ts';
 import { setsFor } from './mame-board.ts';
@@ -1070,6 +1072,42 @@ describe('a game of the person\'s own, opened from the library', () => {
     await opens(page, () => page.click('#ways [data-program=""]'));
     assert.match((await page.textContent('#tested'))!, /^On the IBM PC XT/);
     assert.equal(await page.inputValue('#setup-command'), '');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  // A PC's CD: a disc of files (ISO 9660) beside music, as a sheet and the files that it names. Its program, in a
+  // directory of the disc, fills the picture with the colour that another file of the disc holds.
+  test('a DOS game\'s CD opens on the DOS PC as its drive D, the person presses the program of the disc that starts it, and the game opened again has its disc', async () => {
+    const a = new Asm(0x100);
+    a.mov('ax', 0x0013).int(0x10); // 320 x 200 in 256 colours
+    a.mov('ax', 0x3D00).db(0xBA).dwLabel('name').int(0x21); // opened to be read
+    a.mov('bx', 'ax').mov('ah', 0x3F).mov('cx', 1).db(0xBA).dwLabel('colour').int(0x21);
+    a.db(0xBE).dwLabel('colour').lodsb().mov('dx', 0xA000).mov('es', 'dx').xor('di', 'di').mov('cx', 64000).cld().rep().stosb();
+    a.label('end').jmp('end');
+    a.label('name').db(...new TextEncoder().encode('\\DATA\\COLOUR.BIN'), 0);
+    a.label('colour').db(0);
+    const { sheet, files } = dataAndMusic(filesystem('COLOURS', new Map([['PLAY/COLOURS.COM', a.build()], ['DATA/COLOUR.BIN', Uint8Array.of(4)], ['INSTALL.COM', Uint8Array.of(0xeb, 0xfe)]])), new Uint8Array(2352 * 75));
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    await page.setInputFiles('#file', [upload('Colours.cue', new TextEncoder().encode(sheet)), ...[...files].map(([name, bytes]) => upload(name, bytes))]);
+    await page.waitForSelector('#ways[open]');
+    assert.equal(await page.textContent('#ways-title'), 'Which program starts Colours?');
+    assert.deepEqual((await page.$$eval('#ways [data-program]', (b) => b.map((x) => (x as HTMLElement).dataset.program))).sort(), ['', 'D:\\INSTALL.COM', 'D:\\PLAY\\COLOURS.COM']);
+    await opens(page, () => page.click('#ways [data-program$="COLOURS.COM"]'));
+    assert.match((await page.textContent('#tested'))!, /^On the DOS PC/);
+    assert.equal(await page.inputValue('#setup-command'), 'D:\\PLAY\\COLOURS.COM');
+    const red = async (page: Page): Promise<void> => {
+      await page.selectOption('#speed', 'max');
+      await page.waitForFunction(() => {
+        const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
+        return c !== null && [...c.getContext('2d')!.getImageData(c.width / 2, c.height / 2, 1, 1).data].slice(0, 3).join(' ') === '170 0 0';
+      }, undefined, { timeout: 120_000 });
+    };
+    await red(page);
+    const again = await openApp(context, new URL(page.url()).search);
+    assert.equal(await again.isVisible('#needs'), false);
+    await red(again);
     assert.deepEqual(errors, []);
     await context.close();
   });
@@ -3355,7 +3393,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     // licence and its source, all on this site; no other.
     const setups = ibmpcSetups();
     const setup = setups.setups.find((x) => x.name === 'A DOS game')!;
-    const used = new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeServed)]));
+    const used = new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeMedia)]));
     assert.deepEqual(await page.$$eval('#setup li[data-served]', (li) => li.map((x) => (x as HTMLElement).dataset.served!).sort()), [...used].sort());
     for (const [id, served] of Object.entries(setups.served).filter(([id]) => used.has(id))) {
       const hrefs = await page.$$eval(`#setup li[data-served="${id}"] a`, (as) => as.map((a) => a.getAttribute('href')));
@@ -3482,9 +3520,9 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     });
   }
 
-  // Waits until the SHA-256 of what the page keeps for the medium `name` of the root `root` of its open game is `want`
-  // (null: until the page keeps nothing for it).
-  async function keptMedium(page: Page, root: string, name: string, want: string | null): Promise<void> {
+  // Waits until the SHA-256 of what the page keeps for the medium `name`, or for the save `name`, of the root `root` of its
+  // open game is `want` (null: until the page keeps nothing for it).
+  async function keptMedium(page: Page, root: string, name: string, want: string | null, kind: 'media' | 'save' = 'media'): Promise<void> {
     const deadline = Date.now() + 30_000;
     for (;;) {
       const got = await page.evaluate(async (key) => {
@@ -3493,15 +3531,15 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
           r.onsuccess = () => resolve(r.result);
           r.onerror = () => reject(r.error);
         });
-        const value = await new Promise<{ bytes: Uint8Array } | undefined>((resolve, reject) => {
+        const value = await new Promise<{ bytes: Uint8Array } | Uint8Array | undefined>((resolve, reject) => {
           const r = db.transaction('kv').objectStore('kv').get(key);
-          r.onsuccess = () => resolve(r.result as { bytes: Uint8Array } | undefined);
+          r.onsuccess = () => resolve(r.result as { bytes: Uint8Array } | Uint8Array | undefined);
           r.onerror = () => reject(r.error);
         });
         db.close();
         if (!value) return null;
-        return [...new Uint8Array(await crypto.subtle.digest('SHA-256', value.bytes as Uint8Array<ArrayBuffer>))].map((b) => b.toString(16).padStart(2, '0')).join('');
-      }, `game/${new URL(page.url()).searchParams.get('game')}/media/${root}/${name}`);
+        return [...new Uint8Array(await crypto.subtle.digest('SHA-256', (value instanceof Uint8Array ? value : value.bytes) as Uint8Array<ArrayBuffer>))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      }, `game/${new URL(page.url()).searchParams.get('game')}/${kind}/${root}/${name}`);
       if (got === want) return;
       assert.ok(Date.now() < deadline, `the page keeps ${name} as ${got}, not ${want}`);
       await new Promise((r) => setTimeout(r, 200));
@@ -3520,20 +3558,37 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     assert.equal(hash, first.hash(), 'the page\'s machine is in the state that Node\'s is in');
     const m = first.machine;
     assert.equal(Number(m.memValue(m.memSlot('card.video.vram'), 0)), KEEP_CREATED, 'the first run creates KEPT.DAT on drive C');
-    const disk = first.read('drive_c');
+    const disk = first.contents().get('drive_c') as Uint8Array;
+    const changes = first.content('drive_c_changes');
     await keptMedium(page, 'ibm_pc_xt', 'drive_c', sha256(disk));
+    await keptMedium(page, 'ibm_pc_xt', 'drive_c_changes', sha256(changes), 'save');
     await page.close();
     const second = await nodeSession(keepHardDiskFolder(), 'KEEP');
-    second.load('drive_c', disk);
+    second.load('drive_c_changes', changes);
     const secondFrame = second.run(ticks).frames.at(-1)!;
     const n = second.machine;
     assert.equal(Number(n.memValue(n.memSlot('card.video.vram'), 0)), KEEP_WRITTEN, 'the second run reads KEPT.DAT back');
     const again = await openApp(context, new URL(page.url()).search);
-    await again.waitForFunction((want) => {
+    const shows = (frame: { rgba: Uint8Array }) => again.waitForFunction((want) => {
       const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
       return c !== null && [...c.getContext('2d')!.getImageData(0, 0, 1, 1).data].join(',') === want;
-    }, [...secondFrame.rgba.subarray(0, 4)].join(','), { timeout: 240_000 });
+    }, [...frame.rgba.subarray(0, 4)].join(','), { timeout: 240_000 });
+    await shows(secondFrame);
     await keptMedium(again, 'ibm_pc_xt', 'drive_b', null); // the folder went to C: drive B holds nothing
+    // The setup started again goes on with the disk as the game left it, and starts with the folder's files when the person
+    // asks for that.
+    const press = async (button: string) => {
+      await again.evaluate((id) => {
+        document.querySelector('#screens canvas')!.remove();
+        document.getElementById(id)!.click();
+      }, button);
+    };
+    await press('setup-start');
+    await shows(secondFrame);
+    await keptMedium(again, 'ibm_pc_xt', 'drive_c', sha256(disk));
+    await press('setup-anew');
+    await shows(first.run(4772727).frames.at(-1)!);
+    await keptMedium(again, 'ibm_pc_xt', 'drive_c_changes', sha256(changes), 'save');
     await context.close();
   });
 
@@ -3551,7 +3606,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     const page = await setUp(context, 'kq3', files, 'SIERRA', 'A DOS game in 16 colours');
     const second = 4772727;
     const s = await nodeSession(files, 'SIERRA', 'A DOS game in 16 colours');
-    assert.equal(s.read('drive_c').length, 21411840);
+    assert.equal(s.info.media.find((m) => m.name === 'drive_c')!.bytes, 21411840);
     let at = 0;
     for (const [when, bit] of KQ3_KEYS) {
       const ticks = Math.round(second * (when - at));

@@ -574,17 +574,18 @@ function writes(d: Design, mem: number): boolean {
 }
 
 // The storages that the page keeps, and the memory slot of each: not a medium that the machine never writes, such as a
-// cartridge's ROM or one that it reads in parts.
+// cartridge's ROM or one that it reads in parts, whose changes are a save.
 function keptStorages(s: Session): { name: string; mem: number }[] {
   // A game played together starts with no save of the person's, and what it writes is not theirs to keep.
   if (together) return [];
-  return [...s.design.host.save, ...(keepMedia ? s.design.host.media.filter((m) => writes(s.design, m.mem)) : [])];
+  return [...s.design.host.save.filter((x) => keepMedia || x.changes === null), ...(keepMedia ? s.design.host.media.filter((m) => writes(s.design, m.mem)) : [])];
 }
 
 function contentOf(s: Session, x: { name: string; mem: number }, reuse?: Uint32Array | string): Uint32Array | string {
   const m = s.design.mems[x.mem];
-  if (m.width > 32) return sha256(s.read(x.name));
-  const into = reuse instanceof Uint32Array && reuse.length === m.size ? reuse : new Uint32Array(m.size);
+  if (m.width > 32) return sha256(s.content(x.name));
+  const count = s.size(x.name) / Math.ceil(m.width / 8);
+  const into = reuse instanceof Uint32Array && reuse.length === count ? reuse : new Uint32Array(count);
   s.machine.copyMemory(x.mem, into);
   return into;
 }
@@ -606,7 +607,7 @@ function sendSave(name: string): void {
   const medium = s.info.media.find((m) => m.name === name);
   const disk = medium?.removable ? diskIn(name) : null;
   if (medium?.removable && disk === null) return;
-  const bytes = (medium ? s.content(name) : s.read(name)).slice();
+  const bytes = s.content(name).slice();
   send({ t: 'save', name, bytes, disk }, [bytes.buffer]);
 }
 

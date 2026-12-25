@@ -12,11 +12,10 @@ import { elaborate } from '../src/elaborate.ts';
 import { Session } from '../src/host.ts';
 import { sha256 } from '../src/sha256.ts';
 import { wasm } from '../src/wasm.ts';
-import { blankDisk, readFile, writeFiles } from '../web/fat.ts';
-import { makeStorages, optionRom, parseSetups, rootWith, type Setups } from '../web/setup.ts';
+import { blankDisk, writeFiles } from '../web/fat.ts';
+import { makeStorages, rootWith, type Setups } from '../web/setup.ts';
 import { unzip } from './formats.ts';
-import { cacheStart, hardDiskFirst } from './dos-pc-media.ts';
-import { egaBios, svgaBios, vgaBios } from './egabios.ts';
+import { dosPcSetups, takeFile } from './dos-pc-setup.ts';
 import { machineDescription } from './tiers.ts';
 
 export type Files = Map<string, Uint8Array>;
@@ -303,29 +302,14 @@ export class Player {
   }
 }
 
-const MADE: Record<string, Record<string, () => Uint8Array>> = { 'checks/egabios.ts': { egaBios, vgaBios, svgaBios }, 'checks/dos-pc-media.ts': { hardDiskFirst, cacheStart } };
-const PC_SETUPS = 'machines/dos-pc/setups.json';
 type Pc = { design: Design; setups: Setups; setup: Setups['setups'][number]; served: Map<string, Promise<Uint8Array>> };
 const pcs = new WeakMap<CheckEnv, Promise<Pc>>();
 
 async function pcOf(env: CheckEnv): Promise<Pc> {
-  const setups = parseSetups(JSON.parse(await env.text(PC_SETUPS)), PC_SETUPS, (module, name) => MADE[module][name]());
+  const setups = await dosPcSetups(env);
   const setup = setups.setups.find((s) => s.name === 'A DOS game')!;
   const { sources } = await machineDescription(env, 'dos-pc');
   return { design: elaborate(sources, rootWith(setup, setup.roots[0], { CLOCKS: 12 })), setups, setup, served: new Map() };
-}
-
-async function served(env: CheckEnv, setups: Setups, id: string): Promise<Uint8Array> {
-  const f = setups.served[id].file;
-  let bytes = await env.fetch(setups.upstream[f.from].url);
-  for (const s of f.steps) {
-    if ('zip' in s) bytes = (await unzip(bytes)).get(s.zip)!;
-    else if ('fat' in s) bytes = readFile(bytes, s.fat)!;
-    else if ('range' in s) bytes = bytes.slice(s.range[0], s.range[0] + s.range[1]);
-    else if ('option_rom' in s) bytes = optionRom(bytes, s.option_rom);
-    else throw new Error(`served ${id}: these checks take no file out of an ISO image`);
-  }
-  return bytes;
 }
 
 // Sierra's interpreter, started from the game's folder on UGM's 486 PC.
@@ -335,7 +319,7 @@ export async function sierra(env: CheckEnv, files: Files): Promise<Player> {
   const s = new Session(pc.design, wasm);
   const command = files.has('SIERRA.COM') || files.has('SIERRA.BAT') ? 'SIERRA' : 'AGI';
   const once = (id: string) => {
-    if (!pc.served.has(id)) pc.served.set(id, served(env, pc.setups, id));
+    if (!pc.served.has(id)) pc.served.set(id, takeFile(env, pc.setups, pc.setups.served[id].file.from, pc.setups.served[id].file.steps));
     return pc.served.get(id)!;
   };
   const made = await makeStorages(pc.setups, pc.setup, () => null, once, [...files].map(([path, bytes]) => ({ path, bytes })), command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));

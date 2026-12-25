@@ -4,7 +4,7 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { allFiles, blank720k, blankDisk, blankFloppy, blankHardDisk, BOOT_ACTIVE, BOOT_DRIVE_A, bpbOf, readFile, rootFiles, volumeStart, withBootSector, writeFile, writeFiles } from '../web/fat.ts';
+import { allFiles, blank720k, blankDisk, blankFloppy, blankHardDisk, BOOT_ACTIVE, BOOT_DRIVE_A, bpbOf, readFile, rootFiles, sameFilesOn, volumeStart, withBootSector, writeFile, writeFiles } from '../web/fat.ts';
 import { Asm, mem } from '../checks/asm86.ts';
 import { masterBootRecord } from '../checks/dos-pc-freedos.ts';
 
@@ -86,6 +86,11 @@ test('a blank hard disk: a master boot record that starts drive A, and one activ
   assert.ok(10424 * 2 <= 41 * 512 && 10424 * 2 > 40 * 512);
   assert.equal(new TextDecoder().decode(img.subarray(17 * 512 + 54, 17 * 512 + 62)), 'FAT16   ');
   assert.deepEqual(blankDisk(21411840), img);
+  assert.equal(img.length, (17 + 1 + 2 * 41 + 32) * 512, 'the image ends where the first cluster begins');
+  const large = blankHardDisk(528482304); // 1024 cylinders, 16 heads, 63 sectors
+  assert.deepEqual([...large.subarray(446, 462)], [0x80, 1, 1, 0, 0x06, 15, 63 | (3 << 6), 1023 & 255, 63, 0, 0, 0, 0xC1, 0xBF, 0x0F, 0]);
+  const c = bpbOf(large, volumeStart(large));
+  assert.deepEqual([c.sectorsPerCluster, c.totalSectors, c.sectorsPerTrack, c.heads], [16, 1024 * 16 * 63 - 63, 63, 16]);
   assert.deepEqual(blankDisk(737280), blank720k());
   assert.throws(() => blankDisk(1000), /no disk format holds 1000 bytes/);
 });
@@ -103,6 +108,13 @@ test('a hard disk\'s FAT16 volume takes more files than a FAT12 volume can count
   assert.throws(() => writeFile(img, 'HUGE.BIN', new Uint8Array(21_000_000)), /no room for HUGE\.BIN/);
   img = writeFile(img, 'HUGE.BIN', new Uint8Array(21_000_000 - 5000 * 2048 - 2048 * 8));
   assert.equal(readFile(img, 'GAME/RESOURCE.001')!.length, 10);
+  // The same files on a larger disk, whose image takes no more room than they do.
+  const few = writeFiles(blankHardDisk(21411840), [{ path: 'SAVE/A.DAT', bytes: big }, { path: 'B.DAT', bytes: Uint8Array.of(1) }]);
+  const large = sameFilesOn(528482304, few);
+  assert.deepEqual(allFiles(large), allFiles(few));
+  assert.deepEqual(readFile(large, 'SAVE/A.DAT'), big);
+  assert.ok(large.length < 3_600_000, `${large.length} bytes`);
+  assert.equal(sameFilesOn(21411840, few), few);
 });
 
 // The source of BOOT_ACTIVE, the code of the master boot record of a hard disk whose volume holds a system.
