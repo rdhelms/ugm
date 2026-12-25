@@ -1,0 +1,176 @@
+// Seta's X1-001 and X1-002, the pair of chips that draws 512 sprites and up to 16 columns of tiles on the arcade boards of Seta, and on some of
+// Taito's, from 1987 to 1995.
+//
+// Derived from MAME's x1_001.cpp and x1_001.h (BSD-3-Clause, revision mame0270) and of MAME's own drawgfxt.ipp, by which that places the pixels;
+// see about.json derivedFrom.
+//
+// The processor's side is three memories, each read all the time and written in a tick with its `wr`:
+// - `sprites`, 8192 words, of which `wr` bit 1 writes the high and bit 0 the low byte
+// - `heights`, 768 bytes, at 0 to 2FF of `height_at`, and at 300 to 303 the registers 0 to 3
+// - with `flag_wr`, `flag`: 1 draws the columns with their colour 0 too, which is transparent otherwise
+//
+// The picture:
+// - A sprite has 16 x 16 pixels of 16 colours, of which 0 is transparent. Sprite n is word n of `sprites`, its number (13..0) and flips (15
+//   horizontal, 14 vertical), and word 200 + n, its colours (15..11), two more bits of the number (10..9) and x (8..0); its y, from the bottom up, is byte n of
+//   `heights`. Sprite 0 is in front.
+// - Behind them are the columns, each two sprites wide and 16 high: words 400 + 20 x column have the numbers and 600 + the same the
+//   colours; bytes 200 + 10 x column are its y and 4 on its x, whose bit 8 is in the registers 2 and 3.
+// - Registers 0 and 1: 0 bits 1..0 the first column, a fourth of 16 each, bit 6 turns the picture half round, which `turned` tells; 1 bits 3..0 how
+//   many columns (1 is 16), bits 6 and 5 which half of the memory is drawn (BANK words on when they are equal) and copied. What the other bits, and the
+//   other values of the two that `sprites` and the columns share, do is not known.
+// - In a tick with `draw` the whole picture is drawn over what `picture` has, WIDTH x HEIGHT words, of which a pixel is made bits 8..4 the colours and 3..0 the
+//   colour. The first pixel is LEFT of the 512 that a line has, and as many of the 256 lines are left out above as below.
+//   Only the lines `first` to before `past` of those that are shown are drawn: 0 to before HEIGHT is all of them.
+// - In a tick with `keep`, and before a drawing in the same tick, the half that is not written is made a copy of the other, if register 1 bit 5 is 0: with BANK = 1000 the
+//   800 words that bit 6 names go to the other half. With BANK = 800 the sprites' 400 words do, and the second half's columns go to the first.
+// - `right` and `low` are how far from the numbers in the memories a board shows the sprites, which is not the same on every board.
+//
+// `rom` has 2 to the power `power` sprites, of which a row of 8 pixels is four bytes, of which byte n has bit n of their colours, bit 7 the left pixel, or, with
+// `inverted`, each bit inverted. Rows 0 to 7 of a sprite's left half come first, then those of its right half, and then the lower rows in the same way. How a board wires
+// the ROM is `wired`: 0 it has two halves, of which the first has the bytes 0 and 1 of each row and the second 2 and 3; 1 the halves are the other way round;
+// 2 it has the four bytes together, byte 3 first; 3 it has four quarters, of which quarter n has the bytes n.
+component x1_001(WIDTH: u32 = 384, HEIGHT: u32 = 240, LEFT: u32 = 0, BANK: u32 = 4096, SIZE: u32 = 8388608) {
+  in at: u13;
+  in wr: u2;
+  in din: u16;
+  out dout: u16;
+  in height_at: u10;
+  in height_wr: u1;
+  in height_din: u8;
+  out height_dout: u8;
+  in flag_wr: u1;
+  in flag: u1;
+  in right: u9;
+  in low: u8;
+  out turned: u1;
+  in power: u5;
+  in wired: u2;
+  in inverted: u1;
+  in draw: u1;
+  in first: u8;
+  in past: u8;
+  in keep: u1;
+
+  const PIXELS: u32 = WIDTH * HEIGHT;
+  const TOP: u32 = (256 - HEIGHT) >> 1;
+  const FAR: u13 = BANK[12:0];
+  const ONES: u16[8192] = [0xFFFF ; 8192];
+  const ONES_LOW: u8[768] = [0xFF ; 768];
+  const ONES_FOUR: u8[4] = [0xFF ; 4];
+
+  mem rom: u8[SIZE];
+  mem picture: u16[PIXELS];
+  mem sprites: u16[8192] = ONES;
+  mem heights: u8[768] = ONES_LOW;
+  mem control: u8[4] = ONES_FOUR;
+  reg filled: u1;              // the columns are drawn with their colour 0
+
+  // Draws a sprite: its number, colours and flips, and where its first pixel is, x of 512 and y of 256 lines; with `opaque`, its colour 0 too.
+  proc sprite(number: u16, colour: u5, flip_x: u1, flip_y: u1, x: u9, y: u8, opaque: u1) {
+    let turn: u8 = inverted == 1 ? 8'hFF : 8'h00;
+    let n: u23 = zext(number & ((16'd1 << power) - 1), 23);
+    let half: u23 = 23'd64 << power;
+    // Where the bytes 0 to 3 of a row are, from the first of them in the ROM.
+    let at0: u23 = wired == 1 ? half : wired == 2 ? 23'd3 : 23'd0;
+    let at1: u23 = wired == 0 ? 23'd1 : wired == 1 ? half | 1 : wired == 2 ? 23'd2 : half >> 1;
+    let at2: u23 = wired == 0 ? half : wired == 1 ? 23'd0 : wired == 2 ? 23'd1 : half;
+    let at3: u23 = wired == 0 ? half | 1 : wired == 1 ? 23'd1 : wired == 2 ? 23'd0 : half + (half >> 1);
+    for j: u5 in 0..16 {
+      let to_y: u8 = y + zext(j, 8) - TOP[7:0];
+      if to_y >= first && to_y < past {
+        let row: u4 = flip_y == 1 ? ~j[3:0] : j[3:0];
+        for h: u2 in 0..2 {
+          let line: u5 = cat(row[3], h[0] ^ flip_x, row[2:0]);
+          let from: u23 = wired == 2 ? (n << 7) + zext(cat(line, 2'd0), 23) : wired == 3 ? (n << 5) + zext(line, 23) : (n << 6) + zext(cat(line, 1'b0), 23);
+          let b0: u8 = rom[from | at0] ^ turn;
+          let b1: u8 = rom[from | at1] ^ turn;
+          let b2: u8 = rom[from | at2] ^ turn;
+          let b3: u8 = rom[from | at3] ^ turn;
+          if opaque == 1 || (b0 | b1 | b2 | b3) != 0 {
+            for i: u4 in 0..8 {
+              let k: u3 = flip_x == 1 ? i[2:0] : ~i[2:0];
+              let p: u4 = cat((b3 >> k)[0], (b2 >> k)[0], (b1 >> k)[0], (b0 >> k)[0]);
+              let to_x: u9 = x + zext(cat(h[0], i[2:0]), 9) - LEFT[8:0];
+              if (opaque == 1 || p != 0) && to_x < WIDTH[8:0] {
+                picture[zext(to_y, 17) * WIDTH[16:0] + zext(to_x, 17)] = cat(7'd0, colour, p);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Draws the columns, and then the sprites.
+  proc draw_all() {
+    let r0: u8 = control[0];
+    let r1: u8 = control[1];
+    let half: u13 = r1[6] == r1[5] ? FAR : 13'd0;
+    let high: u16 = cat(control[3], control[2]);
+    let columns: u5 = r1[3:0] == 1 ? 5'd16 : zext(r1[3:0], 5);
+    for c: u5 in 0..16 {
+      if c < columns {
+        let x: u9 = cat((high >> c[3:0])[0], heights[cat(2'd2, c[3:0], 4'd4)]);
+        let y: u8 = heights[cat(2'd2, c[3:0], 4'd0)];
+        for k: u6 in 0..32 {
+          let i: u13 = cat(4'd0, c[3:0] + cat(r0[1:0], 2'd0), k[4:0]);
+          let code: u16 = sprites[half + 0x400 + i];
+          let down: u8 = cat(k[4:1], 4'd0);
+          sprite(zext(code[13:0], 16), sprites[half + 0x600 + i][15:11], code[15] ^ r0[6], code[14] ^ r0[6], x + cat(4'd0, k[0], 4'd0),
+            r0[6] == 1 ? 8'hF1 + y - down : 8'h01 - y + down, filled);
+        }
+      }
+    }
+    for s: u10 in 0..512 {
+      let n: u13 = zext(~s[8:0], 13);
+      let code: u16 = sprites[half + n];
+      let more: u16 = sprites[half + 0x200 + n];
+      let y: u8 = heights[n[9:0]];
+      sprite(cat(more[10:9], code[13:0]), more[15:11], code[15] ^ r0[6], code[14] ^ r0[6], more[8:0] + right,
+        r0[6] == 1 ? y - TOP[7:0] - low : 8'd0 - y - low, 0);
+    }
+  }
+
+  proc copy() {
+    let r1: u8 = control[1];
+    if r1[5] == 0 {
+      let from: u13 = r1[6] == 1 ? FAR : 13'd0;
+      for i: u12 in 0..(BANK >> 1) {
+        sprites[(from ^ FAR) + zext(i, 13)] = sprites[from + zext(i, 13)];
+      }
+      if BANK == 0x800 {
+        for i: u12 in 0..0x400 {
+          sprites[0x400 + zext(i, 13)] = sprites[0xC00 + zext(i, 13)];
+        }
+      }
+    }
+  }
+
+  comb {
+    dout = sprites[at];
+    height_dout = height_at[9:8] == 3 ? control[height_at[1:0]] : heights[height_at];
+    turned = control[0][6];
+  }
+
+  tick {
+    if keep == 1 {
+      copy();
+    }
+    if draw == 1 {
+      draw_all();
+    }
+    if wr != 0 {
+      sprites[at] = cat(wr[1] == 1 ? din[15:8] : sprites[at][15:8], wr[0] == 1 ? din[7:0] : sprites[at][7:0]);
+    }
+    if height_wr == 1 {
+      if height_at[9:8] == 3 {
+        control[height_at[1:0]] = height_din;
+      } else {
+        heights[height_at] = height_din;
+      }
+    }
+    if flag_wr == 1 {
+      filled = flag;
+    }
+  }
+}

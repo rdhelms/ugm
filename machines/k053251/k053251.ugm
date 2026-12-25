@@ -1,0 +1,28 @@
+// Konami's 053251, the chip that says on many of its arcade boards of the 1990s which of five sources of pixels lies in front, and which of the 2048 colours each has.
+//
+// Derived from MAME's k053251.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: the boards that use it (machines/konami-053251).
+//
+// Its registers have 6 bits: 0 to 4 are how far to the back source 0 to 4 lies, 9 has two bits for each of sources 0 to 2, how many times 512 colours, and 10 three for each of
+// sources 3 and 4, how many times 256 colours, its own begin after the first. `depths` has those of the sources, source 0 lowest, and `firsts` the beginnings, in 16 colours.
+component k053251 {
+  in a: u4;
+  in wr: u1;
+  in din: u6;
+  out depths: u30;
+  out firsts: u35;
+
+  mem regs: u6[16];
+
+  comb {
+    depths = cat(regs[4], regs[3], regs[2], regs[1], regs[0]);
+    let two: u6 = regs[9];
+    let three: u6 = regs[10];
+    firsts = cat(three[5:3], 4'd0, three[2:0], 4'd0, two[5:4], 5'd0, two[3:2], 5'd0, two[1:0], 5'd0);
+  }
+
+  tick {
+    if wr == 1 {
+      regs[a] = din;
+    }
+  }
+}

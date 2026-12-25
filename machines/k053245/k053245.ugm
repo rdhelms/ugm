@@ -1,0 +1,231 @@
+// Konami's 053245 (and the 053244, which has the bus for processors of 8 bits), the chip that draws the sprites of many of its arcade boards of 1990 to 1992: 128 sprites of up to 8 x 8 tiles
+// of 16 x 16 pixels, each made smaller or larger across and down by as much as it likes, around its middle, and shadows, which darken what is behind them.
+//
+// Derived from MAME's k053244_k053245.cpp and drawgfxt.ipp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: the boards that use it (machines/konami-053251).
+//
+// `ram` is the sprites' memory, which the board fills. The chip draws from a copy, which it makes when register 6 is read or written, and which `clear` empties. A sprite is 8 words:
+//   0  bit 15 it is shown; 14 word 4 holds for both directions; 13 upside down, 12 mirrored; 11..10 how many tiles high, 9..8 wide: 1, 2, 4, 8; 6..0 its rank, the highest in front, and of one rank only the first is shown
+//   1  its number, whose bits 4..0 say in turn columns and rows of a block of 8 x 8 tiles       2 and 3  how far its middle is up and to the right
+//   4 and 5  how large it is down and across: 40 hexadecimal as the ROM has it, 80 half of it        6  bits 9 and 8 its lower and right halves are mirror images of the others, 7..0 its colour byte
+// The registers, a byte each: 0 and 1 are added to all places across, higher byte first, 2 and 3 down; 5 bits 0 and 1 turn the picture around and upside down, 4 lets a processor read the ROM's row of 8 pixels
+// `read_row`, which B, 8 and 9 say, of which it reads bytes C to F. A colour of 0 is transparent. Colour 15 of a sprite whose colour byte has bit 7 is a shadow.
+// With SKIPS = 1 sprites of rank 0 are not shown, but for the memory's first.
+//
+// In a tick with `sort` the chip makes its list of the sprites, and in a tick with `begin` it begins to draw line `line`. In each tick after it the chip asks for a row of a tile's 16 pixels with `number` and
+// `row`, and the board gives them in `dots`, the left one highest. `colour`, `shade`, `rank` and `drawn` are as the 051960 has them (machines/k051960).
+//
+// Not described: how many sprites the chip can draw in one line.
+component k053245(LEFT: u32 = 96, WIDTH: u32 = 320, SKIPS: u1 = 0) {
+  in a: u4;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  in clear: u1;
+  out reads_rom: u1;
+  out read_row: u19;
+
+  in sort: u1;
+  in begin: u1;
+  in line: u8;
+  out number: u16;
+  out colour: u8;
+  out row: u4;
+  in dots: u64;
+  in shade: u8;
+  in rank: u3;
+
+  mem ram: u16[1024];
+  mem copy: u16[1024];
+  mem regs: u8[16];
+  mem first: u8[128];          // of each rank, the first sprite, + 128 where there is one
+  mem order: u7[128];          // the sprites, from the front to the back,
+  mem tops: u32[128];          // the first line of each,
+  mem downs: u24[128];         // and how large it is down, 1000 hexadecimal for each line of a tile
+  mem here: u7[128];           // the places in `order` of those that lie on this line
+  mem drawn: u21[WIDTH];
+
+  reg sprites: u8;             // in `order`,
+  reg found: u8;               // and in `here`
+  reg now: u8;                 // which of these is drawn
+  reg y: u8;
+  reg asks: u1;                // the lines below say a tile
+  reg s: u7;                   // of this sprite,
+  reg at: u3;                  // the tile of its row that lies there from the left,
+  reg what: u16;               // its number,
+  reg inner: u4;               // and its row
+  reg flipped: u1;             // it is mirrored
+  reg down_there: u3;          // its row of tiles,
+  reg from_left: u32;          // where the sprite begins,
+  reg across: u24;             // how large it is across
+  reg gone: u12;               // and how many of the tile's pixels are drawn
+
+  // How large 40 hexadecimal and the others are, in 1000ths hexadecimal of a pixel for each tile.
+  fn size_of(by: u16) -> u24 {
+    return (by == 0 ? 32'h800000 : (32'h400000 + (zext(by, 32) >> 1)) / zext(by, 32))[23:0];
+  }
+
+  // Where tile k begins, from the sprite's start on.
+  fn starts(k: u4, size: u24) -> u32 {
+    return (zext(size, 32) * zext(k, 32) + 0x800) >> 12;
+  }
+
+  fn count_of(k: u2) -> u4 {
+    return 4'd1 << k;
+  }
+
+  // Which of `tiles` tiles lies in place k, for a sprite that is turned, or whose second half (the first, where `other`) is the mirror image.
+  fn tile_at(k: u3, tiles: u4, turned: u1, mirrors: u1, other: u1) -> u3 {
+    let image: u1 = mirrors == 1 ? (zext(k, 4) << 1 >= tiles) ^ other : turned;
+    return image == 1 ? (tiles - 1)[2:0] - k : k;
+  }
+
+  fn turned_at(k: u3, tiles: u4, turned: u1, mirrors: u1, other: u1) -> u1 {
+    return mirrors == 1 ? (zext(k, 4) << 1 >= tiles) ^ other : turned;
+  }
+
+  // Makes the lines say tile k from the left of sprite s's row.
+  proc ask(k: u3) {
+    let head: u16 = copy[cat(s, 3'd0)];
+    let code: u16 = copy[cat(s, 3'd1)];
+    let more: u16 = copy[cat(s, 3'd6)];
+    let over: u4 = count_of(head[9:8]);
+    let tall: u4 = count_of(head[11:10]);
+    let mirrored: u1 = head[12] ^ regs[5][0];
+    let upside: u1 = head[13] ^ (regs[5][1] & ~more[9]);
+    let own: u6 = cat(code[5], code[3], code[1], code[4], code[2], code[0]);
+    what = cat(code[15:6], own + cat(3'd0, tile_at(k, over, mirrored, more[8], 0)) + cat(tile_at(down_there, tall, upside, more[9], ~upside), 3'd0));
+    flipped = turned_at(k, over, mirrored, more[8], 0);
+    at = k;
+    asks = 1;
+    let to: u32 = from_left + starts(zext(k, 4), across);
+    gone = slt(to, LEFT) ? (sgt(LEFT - to, 4095) ? 12'hFFF : (LEFT - to)[11:0]) : 12'd0;
+  }
+
+  // Begins with the sprite in place k of `here`, on line y.
+  proc open(k: u8) {
+    let n: u7 = here[k[6:0]];
+    let which: u7 = order[n];
+    let head: u16 = copy[cat(which, 3'd0)];
+    let size: u24 = size_of(copy[cat(which, head[14] == 1 ? 3'd4 : 3'd5)]);
+    let by: u32 = zext(copy[cat(which, 3'd3)], 32) + zext(cat(regs[0], regs[1]), 32);
+    let middle: u10 = ((regs[5][0] == 1 ? 512 - by : by) + 0x5D)[9:0];
+    now = k;
+    s = which;
+    across = size;
+    from_left = zext(middle, 32) - (middle >= 768 ? 32'd1024 : 32'd0) - (zext(size, 32) * zext(count_of(head[9:8]), 32) >> 13);
+    let j: u32 = zext(y, 32) - tops[n];
+    let down: u24 = downs[n];
+    var r: u3 = 0;
+    for q: u4 in 1..8 {
+      if q < count_of(head[11:10]) && j >= starts(q, down) {
+        r = q[2:0];
+      }
+    }
+    let begins: u32 = starts(zext(r, 4), down);
+    let lines: u32 = starts(zext(r, 4) + 1, down) - begins;
+    let more: u16 = copy[cat(which, 3'd6)];
+    let upside: u1 = head[13] ^ (regs[5][1] & ~more[9]);
+    let turned: u1 = turned_at(r, count_of(head[11:10]), upside, more[9], ~upside);
+    down_there = r;
+    inner = ((turned == 1 ? lines - 1 - (j - begins) : j - begins) * (32'h100000 / lines))[19:16];
+    ask(0);
+  }
+
+  comb {
+    number = what;
+    colour = copy[cat(s, 3'd6)][7:0];
+    row = inner;
+    reads_rom = regs[5][4];
+    read_row = cat(regs[11][2:0], regs[8], regs[9]);
+  }
+
+  tick {
+    if asks == 1 {
+      let begins: u32 = starts(zext(at, 4), across);
+      let to: u32 = from_left + begins;
+      let wide: u32 = starts(zext(at, 4) + 1, across) - begins;
+      let ends: u1 = !slt(to, LEFT + WIDTH);
+      if dots != 0 && ends == 0 && wide != 0 {
+        let step: u32 = 32'h100000 / wide;
+        for i: u5 in 0..16 {
+          let k: u32 = zext(gone, 32) + zext(i, 32);
+          let x: u32 = to + k - LEFT;
+          if k < wide && x < WIDTH {
+            let v: u4 = (dots >> cat(~(((flipped == 1 ? wide - 1 - k : k) * step)[19:16]), 2'd0))[3:0];
+            let old: u21 = drawn[x[8:0]];
+            if v != 0 && old[12] == 0 {
+              drawn[x[8:0]] = v == 15 && colour[7] == 1 ? old | 21'h2000 << rank : cat(old[20:13], 1'b1, shade, v);
+            }
+          }
+        }
+      }
+      if dots != 0 && ends == 0 && zext(gone, 32) + 16 < wide && slt(to + zext(gone, 32) + 16, LEFT + WIDTH) {
+        gone = gone + 16;
+      } else if ends == 0 && at != (count_of(copy[cat(s, 3'd0)][9:8]) - 1)[2:0] {
+        ask(at + 1);
+      } else if now + 1 < found {
+        open(now + 1);
+      } else {
+        asks = 0;
+      }
+    }
+
+    if wr == 1 {
+      regs[a] = din;
+    }
+    if (wr == 1 || rd == 1) && a == 6 {
+      for k: u11 in 0..1024 {
+        copy[k[9:0]] = ram[k[9:0]];
+      }
+    }
+    if clear == 1 {
+      for k: u8 in 0..128 {
+        copy[cat(k[6:0], 3'd0)] = 0;
+      }
+    }
+
+    if sort == 1 {
+      for k: u8 in 0..128 {
+        first[k[6:0]] = 0;
+      }
+      for k: u8 in 0..128 {
+        let head: u16 = copy[cat(k[6:0], 3'd0)];
+        if head[15] == 1 && first[head[6:0]] == 0 && (SKIPS == 0 || k == 0 || head[6:0] != 0) {
+          first[head[6:0]] = k | 0x80;
+        }
+      }
+      sprites = 0;
+      for k: u8 in 0..128 {
+        let one: u8 = first[~k[6:0]];
+        let head: u16 = copy[cat(one[6:0], 3'd0)];
+        let down: u16 = copy[cat(one[6:0], 3'd4)];
+        if one[7] == 1 && down <= 0x2000 && (head[14] == 1 || copy[cat(one[6:0], 3'd5)] <= 0x2000) {
+          let up: u32 = zext(copy[cat(one[6:0], 3'd2)], 32);
+          let line_of: u10 = (0 - ((regs[5][1] == 1 ? 0 - up : up) + zext(cat(regs[2], regs[3]), 32) + 7))[9:0];
+          let size: u24 = size_of(down);
+          order[sprites[6:0]] = one[6:0];
+          downs[sprites[6:0]] = size;
+          tops[sprites[6:0]] = zext(line_of, 32) - (line_of >= 640 ? 32'd1024 : 32'd0) - (zext(size, 32) * zext(count_of(head[11:10]), 32) >> 13);
+          sprites = sprites + 1;
+        }
+      }
+    }
+    if begin == 1 {
+      y = line;
+      for x: u10 in 0..WIDTH {
+        drawn[x] = 0;
+      }
+      found = 0;
+      for k: u8 in 0..128 {
+        if k < sprites && zext(line, 32) - tops[k[6:0]] < starts(count_of(copy[cat(order[k[6:0]], 3'd0)][11:10]), downs[k[6:0]]) {
+          here[found[6:0]] = k[6:0];
+          found = found + 1;
+        }
+      }
+      asks = 0;
+      if found != 0 {
+        open(0);
+      }
+    }
+  }
+}

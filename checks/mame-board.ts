@@ -16,15 +16,22 @@ import type { Check, CheckEnv } from '../src/evidence.ts';
 import { CONTROL, parseSets, storagesOf, type GameSet, type Sets } from '../web/sets.ts';
 import type { Port } from './arcade-boards.ts';
 
+// Of a sound whose samples can only be `zero` and whole numbers of steps of `size` from it: they are compared as those numbers, because MAME computes with fractions of 24 bits, whose last ones differ
+// from one compiler to another and now and then decide between a sample and the next.
+export type Steps = { zero: number; size: number };
+
+export const inSteps = (sound: Int16Array, steps?: Steps): Int16Array => (steps ? sound.map((v) => Math.round((v - steps.zero) / steps.size)) : sound);
+
 export type BoardRun = {
   name: string;
   set: string;
   storages: Record<string, Uint8Array>; // the ROMs; what else the board holds is the set's
   frames: number;
+  apart?: Record<string, Uint8Array>; // of these, what the description gets otherwise than MAME: the run says why
   held: number[][]; // held[k][p]: what player p + 1 holds before frame k (machines/cabinet)
   // The samples of the left speaker, or the right one: all of MAME's at `rate`, or, for a chip whose samples MAME gives several times over,
   // one from each `every`, the first the one numbered `at`; `skip`: without so many of the first; `of`: whose they are, if the rate does not say it.
-  sound?: { of?: string; rate: number; samples: number; right?: true; every?: number; at?: number; skip?: number };
+  sound?: { of?: string; rate: number; samples: number; right?: true; every?: number; at?: number; skip?: number; steps?: Steps };
 };
 
 export type Seen = { pictures: string; memory: string; sound?: string };
@@ -35,6 +42,7 @@ export type BoardCheck = {
   files: string[];
   ports: Port[];
   frameTicks: (root: string) => number; // from the start of one vertical blank to the next
+  drawnLate?: (set: GameSet) => boolean; // MAME draws the set's pictures at the end of the vertical blank, so its first is the board's second
   // What to compare after the last frame of a run of a set: a range that MAME's processor `cpu` reads, and the board's memory
   // for it, from its byte `at` (or 0) on, with `bytes` in each element, the first the highest.
   memory: (set: GameSet, all: Sets) => { storage: string; at?: number; bytes: 1 | 2; cpu: string; from: number; to: number }[];
@@ -97,7 +105,7 @@ export const hashesOf = (g: Gave): Seen => ({
 export function boardGives(board: BoardCheck, sources: { file: string; text: string }[], all: Sets, run: BoardRun, tier: Tier): Gave {
   const set = setOf(all, run.set);
   const s = new Session(elaborate(sources, set.root), tier);
-  const files = filesOf(all, set, run.storages);
+  const files = filesOf(all, set, { ...run.storages, ...run.apart });
   const storages = storagesOf(all, set, (rom) => files[all.roms[rom][2]]);
   for (const [name, bytes] of Object.entries(storages)) s.load(name, bytes);
   const pads = s.design.signals.filter((x) => x.role === 'input').map((x) => x.path);
@@ -112,6 +120,7 @@ export function boardGives(board: BoardCheck, sources: { file: string; text: str
   const pictures: Uint8Array[] = [];
   hold(0);
   s.run(1, { taps }); // a board may give the frame that ends at power-on, at the start of the vertical blank: none drawn
+  if (board.drawnLate?.(set)) s.run(ticks, { untilFrame: true, taps });
   for (let k = 1; k <= run.frames; k++) {
     const { rgba } = s.run(ticks, { untilFrame: true, taps }).frames[0];
     const rgb = new Uint8Array((rgba.length / 4) * 3);
@@ -123,7 +132,7 @@ export function boardGives(board: BoardCheck, sources: { file: string; text: str
     const slot = m.memSlot(storage);
     return Uint8Array.from({ length: to - from + 1 }, (_, n) => { const i = at + n; return bytes === 1 ? Number(m.memValue(slot, i)) : (Number(m.memValue(slot, i >> 1)) >> (i % 2 === 0 ? 8 : 0)) & 0xff; });
   }));
-  return { pictures, memory, sound: run.sound ? Int16Array.from(sound.slice(made!.first + (run.sound.skip ?? 0), made!.first + run.sound.samples + (run.sound.skip ?? 0))) : null };
+  return { pictures, memory, sound: run.sound ? inSteps(Int16Array.from(sound.slice(made!.first + (run.sound.skip ?? 0), made!.first + run.sound.samples + (run.sound.skip ?? 0))), run.sound.steps) : null };
 }
 
 export const setsPath = (board: BoardCheck): string => `machines/${board.machine}/sets.json`;

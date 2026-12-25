@@ -1,0 +1,77 @@
+{
+  "machine": "taito-x",
+  "name": "Taito X System",
+  "summary": "The arcade boards of Twin Hawk, Gigandes, Last Striker and Balloon Brothers: a 68000 that runs the game, Seta's sprite chips, which draw the whole picture, and a Z80 that plays the sound. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Twin Hawk",
+    "Gigandes",
+    "Last Striker / Kyuukyoku no Striker",
+    "Balloon Brothers"
+  ],
+  "parts": {
+    "taito_x_board": {
+      "name": "What both boards have",
+      "about": "The 68000, the sprite chips, the colours, the inputs and the sound processor.",
+      "members": {
+        "cpu": "Processor (68000)",
+        "drawer": "Sprite chips (X1-001 and X1-002)",
+        "sound": "Sound processor and its memory",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "maincpu": "Program ROM",
+        "gfx1": "Sprite ROM",
+        "audiocpu": "Sound program ROM",
+        "board": "How the game's board differs",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "palette": "Colours",
+        "plane": "The picture that is drawn, as colour numbers",
+        "screen": "Picture"
+      }
+    },
+    "taito_x": {
+      "name": "Board with a YM2610",
+      "about": "Gigandes's, Last Striker's and Balloon Brothers's.",
+      "members": {
+        "board": "What both boards have",
+        "ym": "Sound chip (YM2610)",
+        "adpcma": "Sampled sound ROM",
+        "adpcmb": "Sampled sound ROM, second part"
+      }
+    },
+    "taito_x_opm": {
+      "name": "Board with a YM2151",
+      "about": "Twin Hawk's.",
+      "members": {
+        "board": "What both boards have",
+        "fm": "Sound chip (YM2151)"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's taito_x.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taito_x.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Howie Cohen, Yochizo, Bryan McPhail, Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's taitoipt.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taitoipt.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Graves, Bryan McPhail, Brad Oliver, Andrew Prime, Brian Troha, Nicola Salmoria,Stephane Humbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's screen.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/screen.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "machine": "nemesis",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-nemesis",
+      "subject": "nemesis",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 29 runs of checks/nemesis-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards (nemesis.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memories in which the 68000 and the Z80 keep what they read, and, in the runs of the sound, every sample from the first, second or third on. 9 draw 30 frames of random tiles, sprites of every shape and size, scrolls, turns and colours, changed in every frame. 9 have the 68000 write and read its memories, allow and count its interrupts and give the Z80 orders, while the controls, and what the converter makes of a pedal or a wheel, change. 11 play random sounds: 1 the GX400's two AY-3-8910s with the capacitors beside the second's outputs, and holds the described board's own sum to its outputs, but for 5 of 32768; 1 the 005289, 3 the VLM5030, 2 the 007232, 2 the YM2151, 1 the YM3812 and 1 the 051649. One difference is taken out before: the 005289's waves are turned by 5 steps for the described board, because MAME's Z80 writes 5 of the chip's cycles earlier. A mean of five samples, or a sample of the GX400's VLM5030, that falls on the edge between two whole numbers is taken as either. Not compared: the mix of several chips, coins, the brake of Hyper Crash's second kind of cabinet, and wheels that turn, because the runs hold only switches.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/konami/nemesis.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/nemesis.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's nemesis.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/nemesis.cpp"
+        }
+      },
+      "check": "nemesis-mame",
+      "expect": {
+        "unit": "run",
+        "total": 29,
+        "passing": 29
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "nemesis",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), nemesis runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that nemesis uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs nemesis). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "nemesis-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-salamander",
+      "subject": "salamander",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), salamander runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that salamander uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs salamander). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "nemesis-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

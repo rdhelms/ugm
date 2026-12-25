@@ -9,7 +9,13 @@
 #include "emu.h"
 #define protected public // the driver sets the processor's registers and runs it cycle by cycle
 #define private public
+#ifdef KONAMI_052001 // the 052001 in its place, for the cases of checks/k052001-mame.ts
+#include "cpu/m6809/konami.h"
+#define PROCESSOR konami_cpu_device
+#else
 #include "cpu/m6809/m6809.h"
+#define PROCESSOR mc6809_device
+#endif
 #undef private
 #undef protected
 
@@ -24,7 +30,9 @@ int main(int argc, char **argv) {
   std::vector<u8> memory(file.begin(), file.begin() + 0x10000), out;
   std::vector<std::pair<u16, u8>> undo;
   size_t from = 0;
-  auto log = [&](u16 a, u8 d, u8 read) { for (u8 b : {u8(a), u8(a >> 8), d, read}) out.push_back(b); };
+  std::function<int()> now = [] { return 0; }; // the cycle of the case in which the processor uses the bus
+  auto idle = [&](int until) { while (out.size() < from + 4 * until) for (u8 b : {u8(0xFF), u8(0xFF), memory[0xFFFF], u8(1)}) out.push_back(b); }; // cycles in which MAME moves nothing
+  auto log = [&](u16 a, u8 d, u8 read) { idle(now()); for (u8 b : {u8(a), u8(a >> 8), d, read}) out.push_back(b); };
   bus_read = [&](int, offs_t a) { log(a, memory[a], 1); return memory[a]; };
   auto poke = [&](u16 a, u8 d) { undo.push_back({a, memory[a]}); memory[a] = d; };
   bus_write = [&](int, offs_t a, u32 d) { poke(a, d); log(a, d, 0); };
@@ -32,7 +40,11 @@ int main(int argc, char **argv) {
   for (size_t at = 0x10000; at < file.size();) {
     auto byte = [&] { return file[at++]; };
     auto word = [&] { u16 lo = byte(); return u16(lo | byte() << 8); };
-    mc6809_device cpu(config, "cpu", nullptr, 1);
+    PROCESSOR cpu(config, "cpu", nullptr, 1);
+    u8 set = 0; // what the 052001's SETLINE wrote last, written after a case's cycles
+#ifdef KONAMI_052001
+    cpu.m_set_lines.f = [&](u8 d) { set = d; };
+#endif
     cpu.device_start();
     cpu.device_reset();
     from = out.size();
@@ -53,11 +65,12 @@ int main(int argc, char **argv) {
     int changes = byte();
     for (int k = 0; k < changes; k++) { lines[k][0] = byte(); lines[k][1] = byte(); }
     int cycle = 0;
+    now = [&] { return cycle - cpu.m_icount; }; // of the one cycle that it is given each time
     while (cycle < cycles) {
       cpu.m_icount = 1;
       cpu.execute_run();
       int ran = 1 - cpu.m_icount;
-      while (out.size() < from + 4 * (cycle + ran)) log(0xFFFF, memory[0xFFFF], 1); // a cycle in which MAME moves nothing
+      idle(cycle + ran);
       for (int c = cycle; c < cycle + ran; c++) for (int k = 0; k < changes; k++) if (lines[k][0] == c) {
         cpu.execute_set_input(INPUT_LINE_NMI, lines[k][1] & 1);
         cpu.execute_set_input(M6809_FIRQ_LINE, lines[k][1] >> 1 & 1);
@@ -66,6 +79,9 @@ int main(int argc, char **argv) {
       cycle += ran;
     }
     out.resize(from + 4 * cycles);
+#ifdef KONAMI_052001
+    out.push_back(set);
+#endif
     for (auto u = undo.rbegin(); u != undo.rend(); ++u) memory[u->first] = u->second;
     undo.clear();
   }

@@ -30,35 +30,49 @@
     "Sokonuke Taisen Game"
   ],
   "parts": {
-    "seta": {
-      "name": "Seta board with a 68000",
-      "about": "The processor, the memories, the sprites, the layers of tiles and the sound, with the memory map and the interrupts of each game's board.",
+    "seta_board": {
+      "name": "What Seta's boards have in common",
+      "about": "The processor, the memories, the sprites and the layers of tiles, with the memory map and the interrupts of each game's board.",
       "members": {
         "cpu": "Processor (68000)",
-        "sound": "Sound chip (X1-010)",
-        "timer": "Timer (8254)",
+        "drawer": "Sprite chips (X1-001 and X1-002)",
         "panel": "Cabinet wiring",
         "panel_more": "Cabinet wiring, further inputs",
         "maincpu": "Program ROM",
         "gfx1": "Sprite ROM",
         "gfx2": "First layer's tile ROM",
         "gfx3": "Second layer's tile ROM",
-        "x1snd": "Sample ROM",
         "pages": "What is where in the memory map",
         "ports": "What the ports do",
         "board": "How the board is built",
+        "proms": "Colour PROMs",
         "wiring": "Which control is which switch",
         "ram": "Work memory",
-        "sprites": "Sprite memory",
-        "sprites_y": "Sprite memory, vertical places",
-        "sprites_control": "Sprite registers",
         "tiles1": "First layer's tile memory",
         "tiles2": "Second layer's tile memory",
         "layers_control": "Layer registers",
         "palette": "Colours",
-        "sound_high": "Memory beside the sound chip",
+        "tile_banks": "Which part of the tile ROM each quarter of the tiles is from",
         "plane": "The picture that is drawn, as colour numbers",
         "screen": "Picture"
+      }
+    },
+    "seta_levels": {
+      "name": "The sound chip's sum as the loudspeakers have it",
+      "about": "It turns the X1-010's two sums into the levels for one loudspeaker or two.",
+      "members": {}
+    },
+    "seta": {
+      "name": "Seta board with a 68000",
+      "about": "The board with its sound chip on the 68000's bus, and its timer.",
+      "members": {
+        "board": "What Seta's boards have in common",
+        "sound": "Sound chip (X1-010)",
+        "levels": "The sound chip's sum as the loudspeakers have it",
+        "timer": "Timer (8254)",
+        "x1snd": "Sample ROM",
+        "built": "How the board is built",
+        "sound_high": "Memory beside the sound chip"
       }
     }
   },
@@ -85,22 +99,6 @@
       "revision": "mame0270",
       "licence": "BSD-3-Clause",
       "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia",
-      "licenceText": "licences/mame-BSD-3-Clause.txt"
-    },
-    {
-      "name": "MAME's x1_001.cpp",
-      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/x1_001.cpp",
-      "revision": "mame0270",
-      "licence": "BSD-3-Clause",
-      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia, David Haywood",
-      "licenceText": "licences/mame-BSD-3-Clause.txt"
-    },
-    {
-      "name": "MAME's x1_001.h",
-      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/x1_001.h",
-      "revision": "mame0270",
-      "licence": "BSD-3-Clause",
-      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia, David Haywood",
       "licenceText": "licences/mame-BSD-3-Clause.txt"
     },
     {

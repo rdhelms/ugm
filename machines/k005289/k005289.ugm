@@ -1,0 +1,58 @@
+// Konami's 005289, a sound chip of its arcade boards of 1985: two voices, each of which repeats a wave of 32 levels out of
+// eight in a PROM of its own.
+//
+// Derived from MAME's k005289.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: the boards that
+// use it (machines/nemesis). A cycle of the chip's clock ends with each tick in which `step` is 1.
+//
+// - `ld` bit k loads voice k's next period from the address bus: 0xFFF - `address`. `tg` bit k makes that the period.
+// - `control_a` and `control_b` are the pins that choose a voice's wave (bits 7..5) and its volume (bits 3..0). Its waves
+//   are in `waves` from 256 x the voice on, of whose bytes bits 3..0 count: a level from 0 to 15, whose middle is 8.
+// - A voice goes on to its next level every period + 1 cycles. A new period counts from the next level on.
+// - `level` is the sum of the voices, each its level - 8 times its volume.
+component k005289 {
+  in step: u1;
+  in address: u12;
+  in ld: u2;
+  in tg: u2;
+  in control_a: u8;
+  in control_b: u8;
+  out level: u9;         // two's complement
+
+  mem waves: u8[512];
+  mem loaded: u12[2];
+  mem period: u12[2];
+  mem left: u12[2];      // cycles until the next level
+  mem place: u5[2];
+  reg sum: u9;
+
+  fn voice(k: u1, control: u8, at: u5) -> u9 {
+    let v: u9 = zext(waves[cat(k, control[7:5], at)][3:0], 9) - 8;
+    return v * zext(control[3:0], 9);
+  }
+
+  comb {
+    level = sum;
+  }
+
+  tick {
+    if step == 1 {
+      for k: u2 in 0..2 {
+        if left[k[0]] == 0 {
+          place[k[0]] = place[k[0]] + 1;
+          left[k[0]] = period[k[0]];
+        } else {
+          left[k[0]] = left[k[0]] - 1;
+        }
+      }
+      sum = voice(0, control_a, place[0]) + voice(1, control_b, place[1]);
+    }
+    for k: u2 in 0..2 {
+      if (ld >> k[0])[0] == 1 {
+        loaded[k[0]] = ~address;
+      }
+      if (tg >> k[0])[0] == 1 {
+        period[k[0]] = loaded[k[0]];
+      }
+    }
+  }
+}

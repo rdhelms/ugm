@@ -5,7 +5,7 @@
     {
       "id": "matches-mame",
       "subject": "i8048",
-      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 70 units of checks/i8048-mame.ts (for the 8048 and for the 8050: the opcodes in groups of eight, three instructions in turn, three instructions with interrupts, and a reset), the 256 cases of the unit, each with registers, flags, memories, timer and lines from a pseudo-random sequence, make the accesses outside and to the 8243, take the number of cycles, and leave the registers, the flags, the port latches, the timer and all of the RAM that they do in MAME's MCS-48, compared by the SHA-256 of all of a unit's results. Not compared: what ORL and ANL on BUS read, which MAME leaves to each board and test/i8048-oracle.cpp makes the byte last written there; and a line that changes during an instruction.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 105 units of checks/i8048-mame.ts (for the 8048, for the 8050 and for the 8742: the opcodes in groups of eight, three instructions in turn, three instructions with interrupts, and a reset), the 256 cases of the unit, each with registers, flags, memories, timer and lines from a pseudo-random sequence, and for the 8742 an access of its master processor's, make the accesses outside and to the 8243, take the number of cycles, and leave the registers, the flags, the master's bytes and the status, the port latches, the timer and all of the RAM that they do in MAME's MCS-48, compared by the SHA-256 of all of a unit's results. Not compared: what ORL and ANL on BUS read, which MAME leaves to each board and test/i8048-oracle.cpp makes the byte last written there; a line that changes during an instruction; and an interrupt right after the 8742's JNIBF.",
       "evidence": "corpus",
       "source": {
         "name": "MAME's MCS-48 (src/devices/cpu/mcs48), driven by test/i8048-oracle.cpp",
@@ -21,8 +21,8 @@
       "check": "i8048-mame",
       "expect": {
         "unit": "group of opcodes",
-        "total": 70,
-        "passing": 70
+        "total": 105,
+        "passing": 105
       }
     },
     {

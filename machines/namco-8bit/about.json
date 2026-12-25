@@ -1,0 +1,127 @@
+{
+  "machine": "namco-8bit",
+  "name": "Namco 8-bit boards, 1984 to 1987",
+  "summary": "The arcade boards of Pac-Land, Dragon Buster, Sky Kid, Baraduke, Metro-Cross and, as Namco System 86, Rolling Thunder: an MC6809E that runs the game, a microcontroller that reads the controls and makes the sound, Namco's C30 sound chip and up to four layers of tiles; System 86 adds a second MC6809E and an FM chip. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Pac-Land",
+    "Dragon Buster",
+    "Metro-Cross",
+    "Baraduke",
+    "Sky Kid",
+    "Rolling Thunder",
+    "The Return of Ishtar",
+    "Genpei ToumaDen",
+    "Hopping Mappy",
+    "Sky Kid Deluxe",
+    "Wonder Momo"
+  ],
+  "parts": {
+    "namco_8bit": {
+      "name": "Namco 8-bit boards",
+      "about": "The whole board, as each game's own had it.",
+      "members": {
+        "first": "First processor (MC6809E)",
+        "second": "Second processor (MC6809E), System 86",
+        "third": "Microcontroller (HD63701)",
+        "ym": "FM chip (YM2151), System 86",
+        "waves": "Wave sound (C30)",
+        "voice": "Sample player (63701X)",
+        "panel1": "Cabinet wiring, inputs 0 to 3",
+        "panel2": "Cabinet wiring, inputs 4 to 7",
+        "maincpu": "First processor's program ROM",
+        "sub": "Second processor's program ROM",
+        "mcu": "Microcontroller's own program ROM",
+        "mcusub": "Microcontroller's second program ROM",
+        "samples": "Sample ROM",
+        "characters": "Character ROM",
+        "tiles": "Tile ROM",
+        "more_tiles": "Tile ROM, the planes on a chip of their own",
+        "sprites": "Sprite ROM",
+        "proms": "Colour PROMs",
+        "pages": "What each processor reaches at each address",
+        "board": "How much ROM the board has, and which address chooses its bank",
+        "wiring": "Which control is which switch",
+        "ram": "Tile maps, sprites and work memory",
+        "layer_registers": "Where the layers are and their order",
+        "screen": "Picture",
+        "line_colour": "The line that is drawn: its colours",
+        "line_place": "The line that is drawn: what is there",
+        "line_sprite": "The line that is drawn: the sprites' colours"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's pacland.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/pacland.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ernesto Corvi",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's skykid.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/skykid.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Manuel Abadia",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's baraduke.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/baraduke.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Manuel Abadia",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namcos86.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos86.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namcos86.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos86.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namcos86_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos86_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's drawgfx.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/drawgfx.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's drawgfxt.ipp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/drawgfxt.ipp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tilemap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/tilemap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

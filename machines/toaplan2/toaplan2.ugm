@@ -1,0 +1,849 @@
+// Toaplan's arcade boards from 1991 on and those of Raizing (later Eighting) after them, whose picture a GP9001 draws (machines/gp9001): a 68000
+// (machines/m68000), on most a layer of text over the picture, and sound that differs, one root each:
+//   toaplan2       a YM2151 and an MSM6295 that the 68000 plays: Truxton II and Snow Bros. 2
+//   toaplan2_opl   a Z80 with a YM3812: Pipi & Bibis
+//   raizing        a Z80 with a YM2151 and an MSM6295: Sorcer Striker, Kingdom Grandprix and Battle Garegga
+//   raizing_two    a Z80 with a YM2151 and two MSM6295: Armed Police Batrider
+//   raizing_ymz    a Z80 with a YMZ280B: Battle Bakraid
+//
+// Derived from MAME's toaplan2.cpp, toaplan2.h, toaplan2_v.cpp and toaplipt.h (BSD-3-Clause, revision mame0270), and of MAME's own tilemap.cpp, by which
+// that places the text; see about.json derivedFrom. The picture is MAME's: MAME draws it whole at the start of the vertical blank, and so does this board.
+//
+// - Time: a tick is a cycle of the 68000's clock, CLOCK in a second. A line is 64 microseconds, 432 pixels of which 320 are shown; a frame has 262 lines, of which
+//   the first 240 are shown. At power-on the beam is at the start of the vertical blank, whose interrupt is not raised (MAME's start).
+//   The GP9001 raises its interrupt at the start of line 230, and copies the sprites when the picture is drawn.
+// - An access of the 68000 takes effect in the second tick in which AS is asserted. What it reaches is what `pages` says of the 16 KiB in which its
+//   address is, by these numbers; other reads give 0:
+//     1 the program, `maincpu`, at the same address    2 the RAM, 64 KiB; 3 its first 12 KiB
+//     4 the colours, 0 to FFF: 5 bits each of blue, green and red; and the RAM from 1000 to 17FF, where `board` says so
+//     5 the text: 0 to 1FFF 64 x 32 characters, 2000 to 2FFF which line of them each line of the picture shows, 3000 to 31FF how far each of their
+//       lines is moved; and the rest is RAM
+//     6 what the characters look like, 64 KiB, 64 bytes a character, of which the odd ones count
+//     7 the GP9001: words 0, 2, 4 and 6 are its words 0 to 3; 8 the same, words 6, 4, 2 and 0
+//     9 the RAM that is shared with the Z80, a byte in the low half of each word    10 the Z80's ROM, likewise
+//     16 to 19 the board's other parts, 0 to FF: of the word n of page 16 + k, `parts` has at 256 k + 2 n what a read and at 256 k + 2 n + 1 what a write reaches:
+//       read: 1 to 8 the word of that number of the switches, from 1 on; 32 the place of the beam: bits 7..0 the line plus 15
+//         (FF: more), a 0 in bit 15 while the beam returns to the left, in 14 while it returns to the top and in 8 during either
+//       written: 1 to 8 the GP9001's numbers of a part, from 0 on; 9 copies the first 32 KiB of the RAM into what the characters look like, each word's low byte first;
+//         10 copies the first 13 KiB of the RAM: 8 KiB of text, 4 KiB of colours, and 256 words each of the lines' choice and their moves
+//       and from 64 on what each root has: 64 and 65 the YM2151    66 the MSM6295    67 and 68 which 256 KiB of its ROM the MSM6295 has, in bit 0 or 4
+//         70 and 71 the two bytes for the Z80, and 72 and 73 the two from it    74 ends the Z80's interrupt    75 bit 0: the Z80 leaves its bus, and has left it
+//         76 the EEPROM: written, bit 0 its select, 2 its input, 3 its clock, and bit 4 as 75's bit 0; read, bit 4 its output and bit 0 as 75's
+//
+// Of 32 x 256 characters of 8 x 8 pixels, 32 bytes each in `text`, the left pixel in the high half of a byte, a character of the text is one of 1024: its colours are
+// bits 15..10 of its word, 64 on, and its number bits 9..0. The colour 0 of 16 is transparent; the text is in front of all else. Bit 15 of the first word of the
+// lines' choice is 1 where the text is not turned round from left to right.
+//
+// `wiring` is the cabinet's wiring (machines/cabinet), 128 bits. `board` is 8 bytes:
+//   0  bit 0 there is text    bit 1 the GP9001 has numbers of its parts that are changed, and no copy of the sprites
+//      bit 2 the RAM at 1000 of the colours    bit 3 the text is a column further to the left
+//   1  the level of the GP9001's interrupt    2 of the Z80's    3 how many times 32768 parts the GP9001's ROM has
+//
+// TURN = 3 is a cabinet whose monitor is turned a quarter turn counterclockwise (MAME's ROT270).
+//
+// Not described: the coin counters, the coins' locks (a locked coin counts all the same), and what the 68000 writes at 21C008.
+component toaplan2_board(CLOCK: u32, TURN: u2) {
+  in p1: u16;
+  in p2: u16;
+  in outside: u16;         // what the 68000 reads of the root's parts
+  in sound_irq: u1;
+  out at: u24;             // the 68000's address, and
+  out which: u7;           // which of the root's parts it reaches: 126 the shared RAM, 127 the Z80's ROM
+  out wr: u1;              // for one tick
+  out rd: u1;              // for one tick, after which `outside` may change
+  out low: u1;             // the word's low byte is written
+  out value: u8;           // it
+  out taken: u1;           // for one tick: the 68000 takes the Z80's interrupt
+  out restarts: u1;        // the 68000's RESET, which restarts the Z80
+  out frame: u1;
+
+  const MICRO: u32 = CLOCK / 1000000;
+  const LINE: u11 = (64 * MICRO)[10:0];
+  const WIDTH: u32 = 320;
+  const HEIGHT: u32 = 240;
+
+  mem maincpu: u8[2097152];
+  mem text: u8[32768];
+  mem pages: u8[1024];
+  mem parts: u8[1024];
+  mem board: u8[8];
+  mem wiring: u8[128];
+
+  mem ram: u16[32768];
+  mem palette: u16[3072];
+  mem text_ram: u16[8192];
+  mem text_high: u8[32768];      // the bytes between those of `text`
+  mem picture: u16[76800];       // the GP9001's
+  mem screen: u24[76800];
+
+  inst cpu: m68000;
+  inst vdp: gp9001(picture[i] = picture[i]);
+  inst panel_1: cabinet(wiring[i] = wiring[i]);
+  inst panel_2: cabinet(wiring[i] = wiring[zext(i, 7) + 32]);
+  inst panel_3: cabinet(wiring[i] = wiring[zext(i, 7) + 64]);
+  inst panel_4: cabinet(wiring[i] = wiring[zext(i, 7) + 96]);
+
+  reg across: u11;               // ticks since the line's start
+  reg line: u9 = 240;
+  reg running: u1;               // the first frame is over
+  reg shown: u1;
+  reg as_ticks: u2;              // ticks in which AS has been asserted, up to 2
+  reg held: u16;                 // what the 68000 reads
+
+  wire ba: u24;
+  wire kind: u8;
+  wire word: u16;
+  wire reads_part: u8;
+  wire writes_part: u8;
+  wire writes: u1;
+  wire reads: u1;
+  wire inputs: u128;
+
+  fn merged(old: u16) -> u16 {
+    return cat(cpu.uds == 1 ? cpu.data[15:8] : old[15:8], cpu.lds == 1 ? cpu.data[7:0] : old[7:0]);
+  }
+
+  // The place of the beam, as the 68000 reads it.
+  fn beam() -> u16 {
+    let column: u32 = zext(across, 32) * 27 / (4 * MICRO);
+    let left: u1 = column > 325 && column < 380;
+    let top: u1 = line >= 232 && line <= 245;
+    let n: u9 = line >= 247 ? line - 247 : line + 15;
+    return cat(~left, ~top, 5'h1F, ~(left | top), n[8] == 1 ? 8'hFF : n[7:0]);
+  }
+
+  // Which word of `palette` an address of kind 4 reaches; 3072 and more: none.
+  fn colour_at() -> u13 {
+    return ba[13:12] == 0 ? cat(2'd0, ba[11:1]) : ba[13:11] == 2 && board[0][2] == 1 ? cat(3'd2, ba[10:1]) : 13'h1FFF;
+  }
+
+  fn part_read(p: u8) -> u16 {
+    return p == 0 ? 16'd0 : p <= 8 ? (inputs >> cat((p - 1)[2:0], 4'd0))[15:0] : p == 32 ? beam() : p >= 64 ? outside : 16'd0;
+  }
+
+  // 5 bits as 8.
+  fn in_eight(c: u5) -> u8 {
+    return cat(c, c[4:2]);
+  }
+
+  proc draw() {
+    let has_text: u1 = board[0][0];
+    let straight: u1 = text_ram[0x1000][15];
+    let left: u9 = board[0][3] == 1 ? 9'h1D5 : 9'h1D4;
+    for y: u8 in 0..240 {
+      let from: u32 = zext(y, 32) * WIDTH;
+      let row: u8 = text_ram[cat(5'h10, y)][7:0];
+      let moved: u9 = text_ram[cat(5'h18, row)][8:0];
+      for x: u9 in 0..320 {
+        var colour: u11 = picture[from + zext(x, 32)][10:0];
+        if has_text == 1 {
+          let u: u9 = straight == 1 ? moved + x - left : moved + left - x;
+          let c: u16 = text_ram[cat(2'd0, row[7:3], u[8:3])];
+          let two: u8 = text[cat(c[9:0], row[2:0], u[2:1])];
+          let one: u4 = u[0] == 0 ? two[7:4] : two[3:0];
+          if one != 0 {
+            colour = cat(1'b1, c[15:10], one);
+          }
+        }
+        let rgb: u16 = palette[colour];
+        let to: u32 = TURN == 3 ? (WIDTH - 1 - zext(x, 32)) * HEIGHT + zext(y, 32) : from + zext(x, 32);
+        screen[to] = cat(in_eight(rgb[4:0]), in_eight(rgb[9:5]), in_eight(rgb[14:10]));
+      }
+    }
+  }
+
+  comb {
+    frame = shown;
+
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    let acts: u1 = cpu.as == 1 && as_ticks == 1 && iack == 0;
+    ba = cat(cpu.addr, 1'b0);
+    kind = pages[ba[23:14]];
+    writes = acts == 1 && cpu.rw == 0;
+    reads = acts == 1 && cpu.rw == 1;
+    let part_at: u10 = cat(kind[1:0], ba[7:1], 1'b0);
+    let has_part: u1 = kind[7:2] == 4 && ba[13:8] == 0;
+    reads_part = has_part == 1 ? parts[part_at] : kind == 9 ? 8'd126 : kind == 10 ? 8'd127 : 8'd0;
+    writes_part = has_part == 1 ? parts[part_at | 1] : kind == 9 ? 8'd126 : 8'd0;
+
+    panel_1.p1 = p1;
+    panel_1.p2 = p2;
+    panel_1.p3 = 0;
+    panel_1.p4 = 0;
+    panel_2.p1 = p1;
+    panel_2.p2 = p2;
+    panel_2.p3 = 0;
+    panel_2.p4 = 0;
+    panel_3.p1 = p1;
+    panel_3.p2 = p2;
+    panel_3.p3 = 0;
+    panel_3.p4 = 0;
+    panel_4.p1 = p1;
+    panel_4.p2 = p2;
+    panel_4.p3 = 0;
+    panel_4.p4 = 0;
+    inputs = cat(panel_4.switches, panel_3.switches, panel_2.switches, panel_1.switches);
+
+    word = kind == 1 ? cat(maincpu[cat(ba[20:1], 1'b0)], maincpu[cat(ba[20:1], 1'b1)])
+      : kind == 2 || (kind == 3 && ba[13:12] != 3) ? ram[ba[15:1]]
+      : kind == 4 ? (colour_at() < 3072 ? palette[colour_at()[11:0]] : 16'd0)
+      : kind == 5 ? text_ram[ba[13:1]]
+      : kind == 6 ? cat(text_high[ba[15:1]], text[ba[15:1]])
+      : kind == 7 || kind == 8 ? (ba[13:4] == 0 && ba[3:1] != 7 ? vdp.dout : 16'd0)
+      : part_read(reads_part);
+    cpu.din = as_ticks == 2 ? held : word;
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = 0;
+    cpu.ipl = vdp.irq == 1 && (sound_irq == 0 || board[1] > board[2]) ? board[1][2:0] : sound_irq == 1 ? board[2][2:0] : 3'd0;
+    taken = iack == 1 && as_ticks == 1 && cpu.addr[2:0] == board[2][2:0];
+    restarts = cpu.reset;
+
+    let ends: u1 = line == 239 && across == LINE - 2;
+    let video: u1 = (kind == 7 || kind == 8) && ba[13:4] == 0 && ba[3:1] != 7;
+    vdp.at = kind == 8 ? ~ba[3:2] : ba[3:2];
+    vdp.wr = writes == 1 && video == 1;
+    vdp.rd = reads == 1 && video == 1;
+    vdp.uds = cpu.uds;
+    vdp.lds = cpu.lds;
+    vdp.din = cpu.data;
+    vdp.blank = line >= 230 && line <= 246;
+    vdp.raise = line == 230 && across == 0 && running == 1;
+    vdp.draw = ends;
+    vdp.keep = ends;
+    vdp.live = board[0][1];
+    vdp.count = cat(board[3][4:0], 15'd0);
+    vdp.banked = board[0][1];
+    vdp.bank_wr = writes == 1 && writes_part >= 1 && writes_part <= 8 && cpu.lds == 1;
+    vdp.bank_at = (writes_part - 1)[2:0];
+
+    at = ba;
+    which = writes == 1 ? (writes_part[6] == 1 ? writes_part[6:0] : 7'd0) : reads_part[6] == 1 ? reads_part[6:0] : 7'd0;
+    wr = writes;
+    rd = reads;
+    low = cpu.lds;
+    value = cpu.data[7:0];
+  }
+
+  tick {
+    // The GP9001 drew its picture in the tick before.
+    shown = line == 239 && across == LINE - 1;
+    if shown == 1 {
+      draw();
+    }
+
+    if writes == 1 {
+      if kind == 2 || (kind == 3 && ba[13:12] != 3) {
+        ram[ba[15:1]] = merged(ram[ba[15:1]]);
+      } else if kind == 4 {
+        let which_colour: u13 = colour_at();
+        if which_colour < 3072 {
+          palette[which_colour[11:0]] = merged(palette[which_colour[11:0]]);
+        }
+      } else if kind == 5 {
+        text_ram[ba[13:1]] = merged(text_ram[ba[13:1]]);
+      } else if kind == 6 {
+        if cpu.uds == 1 {
+          text_high[ba[15:1]] = cpu.data[15:8];
+        }
+        if cpu.lds == 1 {
+          text[ba[15:1]] = cpu.data[7:0];
+        }
+      } else if writes_part == 9 {
+        for i: u15 in 0..16384 {
+          text[cat(i[13:0], 1'b0)] = ram[zext(i, 15)][7:0];
+          text[cat(i[13:0], 1'b1)] = ram[zext(i, 15)][15:8];
+        }
+      } else if writes_part == 10 {
+        for i: u13 in 0..4096 {
+          text_ram[i] = ram[zext(i, 15)];
+        }
+        for i: u12 in 0..2048 {
+          palette[i] = ram[zext(i, 15) + 0x1000];
+        }
+        for i: u9 in 0..256 {
+          text_ram[zext(i, 13) + 0x1000] = ram[zext(i, 15) + 0x1800];
+          text_ram[zext(i, 13) + 0x1800] = ram[zext(i, 15) + 0x1900];
+        }
+      }
+    }
+    if as_ticks == 1 {
+      held = word;
+    }
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+
+    if across == LINE - 1 {
+      across = 0;
+      line = line == 261 ? 9'd0 : line + 1;
+      if line == 240 {
+        running = 1;
+      }
+    } else {
+      across = across + 1;
+    }
+  }
+}
+
+// A level times GAIN / 2 to the power of SHIFT, held within 16 bits.
+component toaplan2_gain(GAIN: u32, SHIFT: u32) {
+  in level: u18;
+  out heard: u16;
+
+  comb {
+    let v: u32 = sar(sext(level, 32) * GAIN, SHIFT);
+    heard = sgt(v, 32'd32767) ? 16'h7FFF : slt(v, 32'hFFFF8000) ? 16'h8000 : v[15:0];
+  }
+}
+
+// A YM2151 of SPEED cycles a second, whose two sides are one sound, GAIN / 256 as loud. Bit 7 of its status is 1 for 64 cycles after a write of a register.
+component toaplan2_fm(CLOCK: u32, SPEED: u32, GAIN: u32) {
+  in a0: u1;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+  out strobe: u1;
+  out heard: u16;
+
+  inst fm: ym2151;
+  inst gain: toaplan2_gain(GAIN = GAIN, SHIFT = 8);
+  reg due: u32;
+  reg cycle: u6 = 63;           // it makes its first sample at power-on, as MAME's does
+  reg busy: u7;
+  wire is_due: u1;
+
+  comb {
+    is_due = due + SPEED >= CLOCK;
+    strobe = is_due == 1 && cycle == 63;
+    fm.a0 = a0;
+    fm.wr = wr;
+    fm.din = din;
+    fm.step = strobe;
+    dout = a0 == 0 ? 8'hFF : cat(busy != 0, fm.dout[6:0]);
+    gain.level = sext(fm.left, 18) + sext(fm.right, 18);
+    heard = gain.heard;
+  }
+
+  tick {
+    due = is_due == 1 ? due + SPEED - CLOCK : due + SPEED;
+    if is_due == 1 {
+      cycle = cycle + 1;
+      if busy != 0 {
+        busy = busy - 1;
+      }
+    }
+    if wr == 1 && a0 == 1 {
+      busy = 64;
+    }
+  }
+}
+
+// An MSM6295 of SPEED cycles a second, with its pin 7 HIGH or low, GAIN / 256 as loud. Of its ROM it reaches the 256 KiB that `half` says or, with TABLES = 1, in each
+// quarter of what it reaches the 64 KiB that a write of `din` chose at `choice`, 0 to 2: its low half for the quarter of that number, its high half for the next.
+component toaplan2_speech(CLOCK: u32, SPEED: u32, HIGH: u1, GAIN: u32, TABLES: u1 = 0) {
+  in wr: u1;
+  in choose: u1;
+  in choice: u2;
+  in half: u1;
+  in din: u8;
+  out dout: u8;
+  out strobe: u1;
+  out heard: u16;
+
+  inst oki: okim6295(SIZE = 1048576, TABLES = TABLES);
+  inst gain: toaplan2_gain(GAIN = GAIN, SHIFT = 4);
+  mem quarter: u4[4];
+  reg due: u32;
+
+  comb {
+    oki.clock = due + SPEED >= CLOCK;
+    oki.ss = HIGH;
+    oki.wr = wr;
+    oki.din = din;
+    oki.pages = TABLES == 1 ? cat(4'd0, quarter[3], 4'd0, quarter[2], 4'd0, quarter[1], 4'd0, quarter[0]) : half == 1 ? 32'h07060504 : 32'h03020100;
+    dout = oki.dout;
+    strobe = oki.strobe;
+    gain.level = sext(oki.level, 18);
+    heard = gain.heard;
+  }
+
+  tick {
+    due = oki.clock == 1 ? due + SPEED - CLOCK : due + SPEED;
+    if choose == 1 {
+      quarter[choice] = din[3:0];
+      quarter[choice + 1] = din[7:4];
+    }
+  }
+}
+
+// Which 256 KiB of its ROM an MSM6295 has that the 68000 or a write of its chooses.
+component toaplan2_half {
+  in which: u7;
+  in wr: u1;
+  in value: u8;
+  out half: u1;
+
+  reg chosen: u1;
+
+  comb {
+    half = chosen;
+  }
+
+  tick {
+    if wr == 1 && which == 67 {
+      chosen = value[0];
+    } else if wr == 1 && which == 68 {
+      chosen = value[4];
+    }
+  }
+}
+
+component toaplan2(CLOCK: u32 = 16000000, FM: u32 = 3375000, SPEECH: u32 = 4000000, FM_GAIN: u32 = 128, SPEECH_GAIN: u32 = 128, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  const WIDE: u32 = TURN == 0 ? 320 : 240;
+  const TALL: u32 = TURN == 0 ? 240 : 320;
+
+  inst board: toaplan2_board(CLOCK = CLOCK, TURN = TURN);
+  inst fm: toaplan2_fm(CLOCK = CLOCK, SPEED = FM, GAIN = FM_GAIN);
+  inst speech: toaplan2_speech(CLOCK = CLOCK, SPEED = SPEECH, HIGH = 0, GAIN = SPEECH_GAIN);
+  inst half: toaplan2_half;
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = board.screen, width = WIDE, height = TALL, frame = board.frame);
+  host media maincpu(memory = board.maincpu);
+  host media gfx(memory = board.vdp.rom);
+  host media text(memory = board.text);
+  host media pages(memory = board.pages);
+  host media parts(memory = board.parts);
+  host media board(memory = board.board);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host audio fm(samples = FM, seconds = 64, strobe = fm.strobe, channels = [fm.heard]);
+  host audio speech(samples = SPEECH, seconds = 165, strobe = speech.strobe, channels = [speech.heard]);
+  host media oki1(memory = speech.oki.rom);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    let writes: u1 = board.wr == 1 && board.low == 1;
+    fm.a0 = board.which[0];
+    fm.wr = writes == 1 && board.which[6:1] == 32;
+    fm.din = board.value;
+    speech.wr = writes == 1 && board.which == 66;
+    speech.choose = 0;
+    speech.choice = 0;
+    speech.half = half.half;
+    speech.din = board.value;
+    half.which = board.which;
+    half.wr = writes;
+    half.value = board.value;
+    board.outside = board.which[6:1] == 32 ? zext(fm.dout, 16) : board.which == 66 ? zext(speech.dout, 16) : 16'd0;
+    board.sound_irq = 0;
+  }
+}
+
+// The Z80's memory: 0 to 7FFF `audiocpu`, 8000 to 87FF the RAM that it shares, E000 and E001 the YM3812, whose IRQ is its INT.
+component toaplan2_opl(CLOCK: u32 = 10000000, SPEED: u32 = 3375000, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  const WIDE: u32 = TURN == 0 ? 320 : 240;
+  const TALL: u32 = TURN == 0 ? 240 : 320;
+
+  inst board: toaplan2_board(CLOCK = CLOCK, TURN = TURN);
+  inst cpu: z80;
+  inst fm: ym3812;
+
+  mem audiocpu: u8[32768];
+  mem shared: u8[2048];
+  reg due: u32;
+  reg cycle: u7 = 71;
+  wire is_due: u1;
+  wire strobe: u1;
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = board.screen, width = WIDE, height = TALL, frame = board.frame);
+  host media maincpu(memory = board.maincpu);
+  host media gfx(memory = board.vdp.rom);
+  host media text(memory = board.text);
+  host media pages(memory = board.pages);
+  host media parts(memory = board.parts);
+  host media board(memory = board.board);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host audio fm(samples = SPEED, seconds = 72, strobe = strobe, channels = [fm.level]);
+  host media audiocpu(memory = audiocpu);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    let has_shared: u1 = board.which == 126 && board.at[13:12] == 0;
+    board.outside = has_shared == 1 ? zext(shared[board.at[11:1]], 16) : 16'd0;
+    board.sound_irq = 0;
+    is_due = due + SPEED >= CLOCK;
+    strobe = is_due == 1 && cycle == 71;
+    cpu.clock_enable = is_due;
+    cpu.reset = board.restarts;
+    cpu.int = fm.irq;
+    cpu.nmi = 0;
+    let of_fm: u1 = cpu.addr[15:1] == 0x7000;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 8'hFF : 8'd0) : cpu.addr[15] == 0 ? audiocpu[cpu.addr[14:0]]
+      : cpu.addr[14:11] == 0 ? shared[cpu.addr[10:0]] : of_fm == 1 ? (cpu.addr[0] == 0 ? fm.dout : 8'hFF) : 8'd0;
+    fm.a0 = cpu.addr[0];
+    fm.wr = cpu.mreq == 1 && cpu.wr == 1 && of_fm == 1;
+    fm.din = cpu.data;
+    fm.step = strobe;
+    fm.reset = 0;
+  }
+
+  tick {
+    if board.wr == 1 && board.low == 1 && board.which == 126 && board.at[13:12] == 0 {
+      shared[board.at[11:1]] = board.value;
+    }
+    if cpu.mreq == 1 && cpu.wr == 1 && cpu.addr[15:11] == 16 {
+      shared[cpu.addr[10:0]] = cpu.data;
+    }
+    due = is_due == 1 ? due + SPEED - CLOCK : due + SPEED;
+    if is_due == 1 {
+      cycle = cycle == 71 ? 7'd0 : cycle + 1;
+    }
+  }
+}
+
+// The Z80's memory: 0 to 7FFF `audiocpu`; 8000 to BFFF the 16 KiB of it that a write of E00A chose, FIRST of them further; C000 to DFFF the RAM that it shares; E000 and
+// E001 the YM2151; E004 the MSM6295; with TABLES = 1 E006 to E008 its choices; E01C the 68000's byte, of which E01D says in bit 0 that
+// there is none, which is its INT until a write of E00C.
+component raizing(CLOCK: u32 = 16000000, SPEED: u32 = 4000000, FM: u32 = 3375000, SPEECH: u32 = 1000000, FM_GAIN: u32 = 174, SPEECH_GAIN: u32 = 256,
+    FIRST: u4 = 2, TABLES: u1 = 0, TURN: u2 = 3) {
+  in p1: u16;
+  in p2: u16;
+
+  const WIDE: u32 = TURN == 0 ? 320 : 240;
+  const TALL: u32 = TURN == 0 ? 240 : 320;
+
+  inst board: toaplan2_board(CLOCK = CLOCK, TURN = TURN);
+  inst cpu: z80;
+  inst fm: toaplan2_fm(CLOCK = CLOCK, SPEED = FM, GAIN = FM_GAIN);
+  inst speech: toaplan2_speech(CLOCK = CLOCK, SPEED = SPEECH, HIGH = 1, GAIN = SPEECH_GAIN, TABLES = TABLES);
+  inst half: toaplan2_half;
+
+  mem audiocpu: u8[131072];
+  mem shared: u8[8192];
+  reg bank: u3;
+  reg told: u8;
+  reg asks: u1;                // `told` is new
+  reg wrote: u1;
+  reg due: u32;
+  wire writes: u1;             // for one tick
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = board.screen, width = WIDE, height = TALL, frame = board.frame);
+  host media maincpu(memory = board.maincpu);
+  host media gfx(memory = board.vdp.rom);
+  host media text(memory = board.text);
+  host media pages(memory = board.pages);
+  host media parts(memory = board.parts);
+  host media board(memory = board.board);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host audio fm(samples = FM, seconds = 64, strobe = fm.strobe, channels = [fm.heard]);
+  host audio speech(samples = SPEECH, seconds = 132, strobe = speech.strobe, channels = [speech.heard]);
+  host media audiocpu(memory = audiocpu);
+  host media oki1(memory = speech.oki.rom);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.outside = board.which == 126 ? zext(shared[board.at[13:1]], 16) : 16'd0;
+    board.sound_irq = 0;
+    cpu.clock_enable = due + SPEED >= CLOCK;
+    cpu.reset = board.restarts;
+    cpu.int = asks;
+    cpu.nmi = 0;
+    let chips: u1 = cpu.addr[15:5] == 0x700;
+    let n: u5 = cpu.addr[4:0];
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 8'hFF : 8'd0)
+      : cpu.addr[15] == 0 ? audiocpu[cpu.addr[14:0]] : cpu.addr[15:14] == 2 ? audiocpu[cat(bank + FIRST[2:0], cpu.addr[13:0])]
+      : cpu.addr[13] == 0 ? shared[cpu.addr[12:0]] : chips == 0 ? 8'd0
+      : n[4:1] == 0 ? fm.dout : n == 4 ? speech.dout : n == 28 ? told : n == 29 ? zext(~asks, 8) : 8'd0;
+    writes = cpu.mreq == 1 && cpu.wr == 1 && wrote == 0;
+    fm.a0 = cpu.addr[0];
+    fm.wr = writes == 1 && chips == 1 && n[4:1] == 0;
+    fm.din = cpu.data;
+    speech.wr = writes == 1 && chips == 1 && n == 4;
+    speech.choose = writes == 1 && chips == 1 && n >= 6 && n <= 8;
+    speech.choice = (n - 6)[1:0];
+    speech.half = half.half;
+    speech.din = cpu.data;
+    half.which = board.which;
+    half.wr = board.wr == 1 && board.low == 1;
+    half.value = board.value;
+  }
+
+  tick {
+    if board.wr == 1 && board.low == 1 {
+      if board.which == 126 {
+        shared[board.at[13:1]] = board.value;
+      } else if board.which == 70 {
+        told = board.value;
+        asks = 1;
+      }
+    }
+    if writes == 1 {
+      if cpu.addr[15:13] == 6 {
+        shared[cpu.addr[12:0]] = cpu.data;
+      } else if cpu.addr == 0xE00A {
+        bank = cpu.data[2:0];
+      } else if cpu.addr == 0xE00C {
+        asks = 0;
+      }
+    }
+    wrote = cpu.mreq == 1 && cpu.wr == 1;
+    due = cpu.clock_enable == 1 ? due + SPEED - CLOCK : due + SPEED;
+  }
+}
+
+// The Z80 of the later boards, which shares no RAM: the 68000 tells it two bytes, each of which is an NMI until a write of port 46, and it tells the 68000 two.
+// It runs SPEED / 3 cycles a second. Its memory: 0 to 7FFF `audiocpu`; 8000 to BFFF the 16 KiB of it that a write of port 88 chose, FIRST of them further; from C000 on RAM bytes of
+// RAM. Its ports: 40 and 42 written, the bytes for the 68000; 44 the 68000's interrupt; 48 and 4A the bytes from it; the others are the root's. With EVERY more than 0 its INT comes every EVERY ticks.
+component raizing_z80(CLOCK: u32, FIRST: u4 = 0, RAM: u32 = 8192, EVERY: u32 = 0) {
+  in at: u24;                  // the 68000's
+  in which: u7;
+  in wr: u1;
+  in value: u8;
+  in taken: u1;
+  in restarts: u1;
+  out outside: u16;
+  out irq: u1;
+  out left_bus: u1;
+  out port: u8;                // the Z80's
+  out port_wr: u1;             // for one tick
+  out port_rd: u1;             // for one tick
+  out data: u8;
+  in chips: u8;
+
+  const SPEED: u32 = 16000000;
+
+  inst cpu: z80;
+  mem audiocpu: u8[262144];
+  mem ram: u8[RAM];
+  mem told: u8[4];             // two bytes for the Z80 and two from it
+  reg bank: u4;
+  reg nmi: u1;
+  reg asks: u1;
+  reg left_it: u1;
+  reg int: u1;
+  reg until: u32 = 1;
+  reg was: u1;
+  reg due: u32;
+
+  comb {
+    outside = which == 127 ? zext(audiocpu[at[18:1]], 16) : which == 72 || which == 73 ? zext(told[cat(1'b1, which[0])], 16) : which == 75 ? zext(left_it, 16) : 16'd0;
+    irq = asks;
+    left_bus = left_it;
+    cpu.clock_enable = due + SPEED >= 3 * CLOCK;
+    cpu.reset = restarts;
+    cpu.int = int;
+    cpu.nmi = nmi;
+    port = cpu.addr[7:0];
+    data = cpu.data;
+    let high: u32 = zext(cpu.addr[13:0], 32);
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 8'hFF : port == 0x48 ? told[0] : port == 0x4A ? told[1] : chips)
+      : cpu.addr[15] == 0 ? audiocpu[zext(cpu.addr[14:0], 18)] : cpu.addr[14] == 0 ? audiocpu[cat(bank + FIRST, cpu.addr[13:0])]
+      : high < RAM ? ram[high] : 8'd0;
+    port_wr = cpu.iorq == 1 && cpu.wr == 1 && was == 0;
+    port_rd = cpu.iorq == 1 && cpu.rd == 1 && was == 0;
+  }
+
+  tick {
+    if EVERY != 0 {
+      until = until == EVERY ? 32'd1 : until + 1;
+      if until == EVERY {
+        int = 1;
+      }
+    }
+    if cpu.iorq == 1 && cpu.m1 == 1 {
+      int = 0;
+    }
+    if taken == 1 {
+      asks = 0;
+    }
+    if wr == 1 {
+      if which == 70 || which == 71 {
+        told[zext(which[0], 2)] = value;
+        nmi = 1;
+      } else if which == 74 {
+        asks = 0;
+      } else if which == 75 {
+        left_it = value[0];
+      } else if which == 76 {
+        left_it = value[4];
+      }
+    }
+    if port_wr == 1 {
+      if port == 0x40 {
+        told[2] = cpu.data;
+      } else if port == 0x42 {
+        told[3] = cpu.data;
+      } else if port == 0x44 {
+        asks = 1;
+      } else if port == 0x46 {
+        nmi = 0;
+      } else if port == 0x88 {
+        bank = cpu.data[3:0];
+      }
+    }
+    was = cpu.iorq == 1 && (cpu.wr == 1 || cpu.rd == 1);
+    let to: u32 = zext(cpu.addr[13:0], 32);
+    if cpu.mreq == 1 && cpu.wr == 1 && cpu.addr[15:14] == 3 && to < RAM {
+      ram[to] = cpu.data;
+    }
+    due = cpu.clock_enable == 1 ? due + SPEED - 3 * CLOCK : due + SPEED;
+  }
+}
+
+// The Z80's ports: 80 and 81 the YM2151, 82 and 84 the MSM6295, C0 to C2 and C4 to C6 their choices.
+component raizing_two(CLOCK: u32 = 16000000, FM: u32 = 4000000, SPEECH: u32 = 3200000, FM_GAIN: u32 = 64, SPEECH_GAIN: u32 = 128, TURN: u2 = 3) {
+  in p1: u16;
+  in p2: u16;
+
+  const WIDE: u32 = TURN == 0 ? 320 : 240;
+  const TALL: u32 = TURN == 0 ? 240 : 320;
+
+  inst board: toaplan2_board(CLOCK = CLOCK, TURN = TURN);
+  inst sound: raizing_z80(CLOCK = CLOCK);
+  inst fm: toaplan2_fm(CLOCK = CLOCK, SPEED = FM, GAIN = FM_GAIN);
+  inst speech1: toaplan2_speech(CLOCK = CLOCK, SPEED = SPEECH, HIGH = 1, GAIN = SPEECH_GAIN, TABLES = 1);
+  inst speech2: toaplan2_speech(CLOCK = CLOCK, SPEED = SPEECH, HIGH = 0, GAIN = SPEECH_GAIN, TABLES = 1);
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = board.screen, width = WIDE, height = TALL, frame = board.frame);
+  host media maincpu(memory = board.maincpu);
+  host media gfx(memory = board.vdp.rom);
+  host media text(memory = board.text);
+  host media pages(memory = board.pages);
+  host media parts(memory = board.parts);
+  host media board(memory = board.board);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host audio fm(samples = FM, seconds = 64, strobe = fm.strobe, channels = [fm.heard]);
+  host audio speech1(samples = SPEECH, seconds = 132, strobe = speech1.strobe, channels = [speech1.heard]);
+  host audio speech2(samples = SPEECH, seconds = 165, strobe = speech2.strobe, channels = [speech2.heard]);
+  host media audiocpu(memory = sound.audiocpu);
+  host media oki1(memory = speech1.oki.rom);
+  host media oki2(memory = speech2.oki.rom);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.outside = sound.outside;
+    board.sound_irq = sound.irq;
+    sound.at = board.at;
+    sound.which = board.which;
+    sound.wr = board.wr == 1 && board.low == 1;
+    sound.value = board.value;
+    sound.taken = board.taken;
+    sound.restarts = board.restarts;
+    sound.chips = sound.port[7:1] == 0x40 ? fm.dout : sound.port == 0x82 ? speech1.dout : sound.port == 0x84 ? speech2.dout : 8'd0;
+    fm.a0 = sound.port[0];
+    fm.wr = sound.port_wr == 1 && sound.port[7:1] == 0x40;
+    fm.din = sound.data;
+    speech1.wr = sound.port_wr == 1 && sound.port == 0x82;
+    speech1.choose = sound.port_wr == 1 && sound.port[7:2] == 0x30;
+    speech1.choice = sound.port[1:0];
+    speech1.half = 0;
+    speech1.din = sound.data;
+    speech2.wr = sound.port_wr == 1 && sound.port == 0x84;
+    speech2.choose = sound.port_wr == 1 && sound.port[7:2] == 0x31;
+    speech2.choice = sound.port[1:0];
+    speech2.half = 0;
+    speech2.din = sound.data;
+  }
+}
+
+// The Z80's ports 80 and 81 are the YMZ280B, and `eeprom` is a 93C66 as one of 512 bytes, whose select, input and clock are bits 0, 2 and 3 of the 68000's byte.
+component raizing_ymz(CLOCK: u32 = 16000000, SOUND: u32 = 16934400, TURN: u2 = 3) {
+  in p1: u16;
+  in p2: u16;
+
+  const WIDE: u32 = TURN == 0 ? 320 : 240;
+  const TALL: u32 = TURN == 0 ? 240 : 320;
+  const MICRO: u32 = CLOCK / 1000000;
+
+  inst board: toaplan2_board(CLOCK = CLOCK, TURN = TURN);
+  inst sound: raizing_z80(CLOCK = CLOCK, FIRST = 2, RAM = 16384, EVERY = 2250 * MICRO);
+  inst ymz: ymz280b(SIZE = 16777216);
+  mem eeprom: u8[512];
+  inst settings: eeprom93c46(TICKS = MICRO, ADDRESS = 9, WIDTH = 8, words[i] = eeprom[i]);
+
+  reg lines: u4;               // of the EEPROM
+  reg ymz_held: u25;
+  reg due: u32;                // of a sample, in cycles of the chip's times CLOCK
+  wire strobe: u1;
+  wire level: u16;
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = board.screen, width = WIDE, height = TALL, frame = board.frame);
+  host media maincpu(memory = board.maincpu);
+  host media gfx(memory = board.vdp.rom);
+  host media text(memory = board.text);
+  host media pages(memory = board.pages);
+  host media parts(memory = board.parts);
+  host media board(memory = board.board);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 12, 13],
+    labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Button 5", "Button 6", "Start", "Coin"]);
+  host audio sound(samples = SOUND, seconds = 192, strobe = strobe, channels = [level]);
+  host media audiocpu(memory = sound.audiocpu);
+  host media ymz(memory = ymz.rom, length = ymz_held);
+  host media eeprom(memory = eeprom);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.outside = board.which == 76 ? cat(11'd0, settings.d_out, 3'd0, sound.left_bus) : sound.outside;
+    board.sound_irq = sound.irq;
+    sound.at = board.at;
+    sound.which = board.which;
+    sound.wr = board.wr == 1 && board.low == 1;
+    sound.value = board.value;
+    sound.taken = board.taken;
+    sound.restarts = board.restarts;
+    settings.cs = lines[0];
+    settings.clk = lines[3];
+    settings.di = lines[2];
+    sound.chips = sound.port[7:1] == 0x40 ? ymz.dout : 8'd0;
+    strobe = due + SOUND >= 192 * CLOCK;
+    ymz.sample = strobe;
+    ymz.a = sound.port[0];
+    ymz.wr = sound.port_wr == 1 && sound.port[7:1] == 0x40;
+    ymz.rd = sound.port_rd == 1 && sound.port[7:1] == 0x40;
+    ymz.din = sound.data;
+    ymz.length = ymz_held;
+    let both: u28 = sext(ymz.left, 28) + sext(ymz.right, 28);
+    level = sgt(both, 28'h7FFFFF) ? 16'h7FFF : slt(both, 28'hF800000) ? 16'h8000 : both[23:8];
+  }
+
+  tick {
+    if board.wr == 1 && board.low == 1 && board.which == 76 {
+      lines = board.value[3:0];
+    }
+    due = strobe == 1 ? due + SOUND - 192 * CLOCK : due + SOUND;
+  }
+}

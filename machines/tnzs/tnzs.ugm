@@ -1,0 +1,634 @@
+// The arcade boards of 1987 to 1989 by Seta, Taito and Kaneko on which The NewZealand Story, Arkanoid - Revenge of DOH, Extermination, Plump Pop, Dr. Toppel's
+// Adventure, Chuka Taisen, Kageki, Kabuki-Z and Insector X run: two Z80s (machines/z80) that share 4 KiB, the X1-001 and X1-002, which draw the whole picture
+// (machines/x1-001), and a YM2203 (machines/ym2203).
+//
+// Derived from MAME's tnzs.cpp, tnzs_video.cpp and tnzs_video.h (BSD-3-Clause, revision mame0270) and of MAME's own screen.cpp, by which that times the picture; see about.json
+// derivedFrom.
+//
+// - `tnzs_opn(CHIP, VOICE)`: the second Z80 plays the YM2203 and reads the switches from its ports. CHIP is how it reads the controls: 0 itself; 1 through an Intel 8742
+//   (machines/i8048) with its program, `mcu`; 2 on Arkanoid's board through that chip too, whose program nobody has read out of it, so that what is described is what
+//   the chip does as MAME's authors worked it out from the games (`arkanoid_coins`). VOICE = 1, Kageki's: the switches come four at a time, and the YM2203's port B starts one of the
+//   sounds in `samples`, 8 bits each, 7,000 a second.
+// - `tnzs_sound(BANKED)`: a third Z80 plays the YM2203, by the second's orders. BANKED = 1, Kabuki-Z's: it chooses a part of its ROM and has a converter.
+// - TURN is a cabinet whose monitor is turned, by so many quarter turns clockwise (MAME's ROT90, ROT180 and ROT270).
+//
+// Time: one tick is one cycle of the Z80s, 6,000,000 a second; the YM2203 has a cycle in every second tick, and the 8742 a machine cycle in every fifteenth. There are 60 frames a second or,
+// by `board`, 59.15. The whole picture, 256 x 224, is drawn, as MAME draws it, from the video state at the start of the vertical blank, and then the X1-001 copies its sprites. There the first two
+// Z80s' INT rises too, until each acknowledges it.
+//
+// What differs from game to game besides ROMs is content too: the cabinet's wiring is `wiring` (machines/cabinet), whose 64 bits are, from bit 0 on, DSWA, DSWB,
+// IN0, IN1, IN2, one bit each for COIN1 and COIN2, 6 of nothing, and, for the dials, of which `turns` says how they turn (`cabinet_axes`), 8 each; and `board`, whose byte 0 says that the number of sprites in `gfx1` is
+// 2 to this power, 1 how the board wires them (`wired` of machines/x1-001), 2 where the 512 colours come from (0 `proms`, first all high bytes; 1 F800 of the first Z80; 2 F000 or
+// 3 F800 of the second), and 3 whether there are 59.15 frames.
+//
+// At power-on the beam is just past the start of the vertical blank, whose interrupt is not raised (MAME's start).
+//
+// Not described: the coin counters and locks.
+
+// The first Z80's memory; other reads give 0:
+//   0000-7FFF  `maincpu`     8000-BFFF  one of 8 parts, by the last write of F600: 0 and 1 RAM, others the same part of `maincpu`; at power-on part 2
+//   C000-DFFF  the X1-001's words, the low bytes first      E000-EFFF  the RAM that the two share
+//   F000-F2FF  the X1-001's heights     F300-F3FF  (written) its registers     F400  (written) its flag
+//   F600       (written) bits 2..0 the part, bit 4 clear holds the second Z80 in reset
+// The second's:
+//   0000-7FFF  `sub`     8000-9FFF  the 8 KiB of it that bits 1..0 of A000 chose     D000-DFFF  RAM     E000-EFFF  the shared RAM
+//   and what is outside of this component, at `sub_at`: `sub_reads` and `sub_writes` are 1 for as long as the Z80 reads or writes there, and `outside` is what it reads.
+component tnzs_board(TURN: u2) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+  out frame: u1;
+  out starts: u1;              // a frame has started, and the controls are those of it
+  out switches: u64;
+  out sub_at: u16;
+  out sub_reads: u1;
+  out sub_writes: u1;
+  out sub_value: u8;
+  in outside: u8;
+
+  const WIDTH: u32 = 256;
+  const HEIGHT: u32 = 224;
+  const PIXELS: u32 = WIDTH * HEIGHT;
+  const FRAME: u27 = 120000000;
+
+  mem maincpu: u8[131072];
+  mem sub: u8[65536];
+  mem gfx1: u8[2097152];
+  mem proms: u8[1024];
+  mem board: u8[4];
+  mem wiring: u8[64];
+  mem turns: u8[48];
+  mem parts: u8[32768];
+  mem shared: u8[4096];
+  mem sub_ram: u8[4096];
+  mem palette: u8[1024];
+  mem plane: u16[PIXELS];      // the picture, as colour numbers
+  mem screen: u24[PIXELS];
+
+  inst cpu: z80;
+  inst second: z80;
+  inst drawer: x1_001(WIDTH = WIDTH, HEIGHT = HEIGHT, BANK = 2048, SIZE = 2097152, rom[i] = gfx1[i], picture[i] = plane[i]);
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst turned: cabinet_turns(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+
+  reg along: u27;              // of FRAME
+  reg stage: u3;               // of a picture: 1 the X1-001 draws, 2 its colours are found, and it copies, 3 it is done, 4 the frame has started
+  reg part: u3 = 2;
+  reg sub_part: u2;
+  reg stopped: u1;             // the second Z80 is held in reset
+  reg irq: u1;
+  reg sub_irq: u1;
+
+  wire blank: u1;
+  wire writes: u1;
+
+  fn five(v: u5) -> u8 {
+    return cat(v, v[4:2]);
+  }
+
+  comb {
+    blank = along >= FRAME;
+    frame = stage == 3;
+    starts = stage == 4;
+
+    let a: u16 = cpu.addr;
+    let in_part: u17 = cat(part, a[13:0]);
+    let word: u16 = drawer.dout;
+    writes = cpu.mreq == 1 && cpu.wr == 1;
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.int = irq;
+    cpu.nmi = 0;
+    cpu.din = cpu.iorq == 1 ? 8'hFF
+      : a[15] == 0 ? maincpu[zext(a[14:0], 17)]
+      : a[14] == 0 ? (part < 2 ? parts[in_part[14:0]] : maincpu[in_part])
+      : a[13:12] == 0 ? word[7:0]
+      : a[13:12] == 1 ? word[15:8]
+      : a[13:12] == 2 ? shared[a[11:0]]
+      : a[11:10] == 0 && a[9:8] != 3 ? drawer.height_dout
+      : a[11:10] == 2 && board[2] == 1 ? palette[a[9:0]] : 8'h00;
+
+    drawer.at = zext(a[11:0], 13);
+    drawer.wr = writes == 1 && a[15:13] == 6 ? (a[12] == 1 ? 2'd2 : 2'd1) : 2'd0;
+    drawer.din = cat(cpu.data, cpu.data);
+    drawer.height_at = a[9:8] == 3 ? cat(8'hC0, a[1:0]) : a[9:0];
+    drawer.height_wr = writes == 1 && a[15:10] == 0x3C;
+    drawer.height_din = cpu.data;
+    drawer.flag_wr = writes == 1 && a == 0xF400;
+    drawer.flag = cpu.data[7];
+    drawer.right = 0;
+    drawer.low = drawer.turned == 1 ? 8'hEE : 8'h0E;
+    drawer.power = board[0][4:0];
+    drawer.wired = board[1][1:0];
+    drawer.inverted = 0;
+    drawer.draw = stage == 1;
+    drawer.first = 0;
+    drawer.past = HEIGHT[7:0];
+    drawer.keep = stage == 2;
+
+    let b: u16 = second.addr;
+    second.clock_enable = 1;
+    second.reset = stopped;
+    second.int = sub_irq;
+    second.nmi = 0;
+    second.din = second.iorq == 1 ? 8'hFF
+      : b[15] == 0 ? sub[b]
+      : b[14:13] == 0 ? sub[cat(1'b1, sub_part, b[12:0])]
+      : b[15:12] == 13 ? sub_ram[b[11:0]]
+      : b[15:12] == 14 ? shared[b[11:0]]
+      : b[15:10] == 0x3C && board[2] == 2 || b[15:10] == 0x3E && board[2] == 3 ? palette[b[9:0]]
+      : outside;
+    sub_at = b;
+    sub_reads = second.mreq == 1 && second.rd == 1;
+    sub_writes = second.mreq == 1 && second.wr == 1;
+    sub_value = second.data;
+
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    turned.values = axes.values;
+    switches = cat(panel_more.switches ^ turned.switches, panel.switches);
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = stage == 4;
+  }
+
+  tick {
+    if stage == 2 {
+      for y: u8 in 0..HEIGHT {
+        for x: u9 in 0..WIDTH {
+          let from: u16 = cat(y, x[7:0]);
+          let n: u9 = plane[from][8:0];
+          let c: u16 = board[2] == 0 ? cat(proms[zext(n, 10)], proms[cat(1'b1, n)]) : cat(palette[cat(n, 1'b1)], palette[cat(n, 1'b0)]);
+          let to: u16 = TURN == 1 ? zext(x, 16) * HEIGHT[15:0] + HEIGHT[15:0] - 1 - zext(y, 16)
+            : TURN == 2 ? PIXELS[15:0] - 1 - from
+            : TURN == 3 ? (WIDTH[15:0] - 1 - zext(x, 16)) * HEIGHT[15:0] + zext(y, 16) : from;
+          screen[to] = cat(five(c[14:10]), five(c[9:5]), five(c[4:0]));
+        }
+      }
+    }
+    stage = blank == 1 ? 3'd1 : stage == 0 || stage == 4 ? 3'd0 : stage + 1;
+    if blank == 1 {
+      for i: u17 in 0..PIXELS {
+        plane[i] = 0x1F0;
+      }
+    }
+
+    if cpu.iorq == 1 && cpu.m1 == 1 {
+      irq = 0;
+    }
+    if second.iorq == 1 && second.m1 == 1 {
+      sub_irq = 0;
+    }
+    if blank == 1 {
+      irq = 1;
+      if stopped == 0 {
+        sub_irq = 1;
+      }
+    }
+
+    if writes == 1 {
+      let to: u16 = cpu.addr;
+      let into: u17 = cat(part, to[13:0]);
+      if to[15:14] == 2 && part < 2 {
+        parts[into[14:0]] = cpu.data;
+      } else if to[15:12] == 14 {
+        shared[to[11:0]] = cpu.data;
+      } else if to[15:10] == 0x3E && board[2] == 1 {
+        palette[to[9:0]] = cpu.data;
+      } else if to == 0xF600 {
+        part = cpu.data[2:0];
+        stopped = ~cpu.data[4];
+      }
+    }
+    if sub_writes == 1 {
+      if sub_at[15:12] == 13 {
+        sub_ram[sub_at[11:0]] = sub_value;
+      } else if sub_at[15:12] == 14 {
+        shared[sub_at[11:0]] = sub_value;
+      } else if sub_at[15:10] == 0x3C && board[2] == 2 || sub_at[15:10] == 0x3E && board[2] == 3 {
+        palette[sub_at[9:0]] = sub_value;
+      } else if sub_at == 0xA000 {
+        sub_part = sub_value[1:0];
+      }
+    }
+
+    along = (blank == 1 ? along - FRAME : along) + (board[3] == 1 ? 27'd1183 : 27'd1200);
+  }
+}
+
+// What the 8742 on Arkanoid's board does. The second Z80 has it at two addresses, `a`; `rd` and `wr` are 1 for one tick.
+//   After a reset the three bytes 55 AA 5A are read at 0, and until they are read what is written at 1 is kept as well as the four numbers of how many coins of slot A, and then of slot B,
+//   give how many credits.
+//   Written at 1, an order: C1 lets the credits and then the `buttons` be read at 0 (EE and the start again if the cabinet was tilted); 41 the credits, and what is written at 0 after
+//   it is added to them; 15 takes one of them.
+//   Read at 1: bit 0 is 1, and bits 7..4 are 1, 2 or 3 while a coin of slot A or B or one of the service switch is new, and E while the cabinet is tilted.
+// In a tick with `count` it looks at `coins`: bit 0 slot A, 1 slot B, 2 the service switch, 3 the tilt switch. Slots A and B give at most 9 credits.
+component arkanoid_coins {
+  in reset: u1;
+  in a: u1;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+  in buttons: u8;
+  in coins: u4;
+  in count: u1;
+
+  const FIRST: u8[4] = [0x00, 0x5A, 0xAA, 0x55];
+  const ONE_EACH: u8[4] = [1 ; 4];
+
+  mem price: u8[4] = ONE_EACH;
+  reg left: u2 = 3;            // of the three bytes
+  reg at: u2;
+  reg order: u8;
+  reg said_credits: u1;
+  reg credits: u8;
+  reg in_a: u8;                // coins that have given nothing yet
+  reg in_b: u8;
+  reg new: u4;
+  reg were: u4;
+
+  comb {
+    dout = a == 1 ? (new[3] == 1 ? 8'hE1 : new[0] == 1 ? 8'h11 : new[1] == 1 ? 8'h21 : new[2] == 1 ? 8'h31 : 8'h01)
+      : left != 0 ? FIRST[left]
+      : order == 0x41 ? credits
+      : order == 0xC1 ? (said_credits == 1 ? buttons : new[3] == 1 ? 8'hEE : credits) : 8'hFF;
+  }
+
+  proc give(number: u8) {
+    let sum: u8 = credits + number;
+    credits = sum >= 9 ? 8'd9 : sum;
+  }
+
+  tick {
+    if rd == 1 && a == 0 {
+      if left != 0 {
+        left = left - 1;
+      } else if order == 0xC1 && said_credits == 0 {
+        said_credits = 1;
+        if new[3] == 1 {
+          left = 3;
+        }
+      }
+    }
+    if wr == 1 {
+      if a == 0 {
+        if order == 0x41 {
+          credits = credits + din;
+        }
+      } else {
+        if left != 0 {
+          price[at] = din;
+          at = at + 1;
+        }
+        if din == 0xC1 {
+          said_credits = 0;
+        } else if din == 0x15 && credits != 0 {
+          credits = credits - 1;
+        }
+        order = din;
+      }
+    }
+    if count == 1 {
+      if coins[3] == 1 {
+        new = coins;
+      } else if coins != 0 && coins != were {
+        if coins[0] == 1 {
+          in_a = in_a + 1;
+          if in_a >= price[0] {
+            in_a = in_a - price[0];
+            give(price[1]);
+          }
+        }
+        if coins[1] == 1 {
+          in_b = in_b + 1;
+          if in_b >= price[2] {
+            in_b = in_b - price[2];
+            give(price[3]);
+          }
+        }
+        if coins[2] == 1 {
+          credits = credits + 1;
+        }
+        new = coins;
+      } else {
+        new = 0;
+      }
+      were = coins;
+    }
+    if reset == 1 {
+      left = 3;
+      at = 0;
+      for i: u3 in 0..4 {
+        price[i[1:0]] = 1;
+      }
+      in_a = 0;
+      in_b = 0;
+      credits = 0;
+      new = 0;
+      order = 0;
+    }
+  }
+}
+
+// The second Z80's memory outside of the board:
+//   A000       (written) bit 2 resets the chip that reads the controls, bit 5 the dials' counters
+//   B000-B001  the YM2203, whose ports are DSWA and DSWB
+//   C000-C002  with CHIP = 0 IN0, IN1 and IN2, else C000-C001 the chip, which has IN0, IN1 and IN2 at its port 1, by the low half of its port 2 (C, D and A), IN2 at port 2 too, and the
+//              coins at T0 and T1
+//   F000-F003  with CHIP = 1 or 2 the dials, by a uPD4701 (machines/upd4701), whose switches are the coins on Arkanoid's board
+// With VOICE = 1 port A has the switches 1, 5, 2 or 6 and so on of both blocks, by the last number above 3F written to port B; lower ones start the sound of that number, or none.
+component tnzs_opn(CHIP: u2 = 1, VOICE: u1 = 0, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  const WIDE: u32 = TURN[0] == 1 ? 224 : 256;
+  const TALL: u32 = TURN[0] == 1 ? 256 : 224;
+
+  mem mcu: u8[2048];
+  mem samples: u8[65536];
+
+  inst board: tnzs_board(TURN = TURN);
+  inst fm: ym2203;
+  inst reader: i8048(RAM = 128, UPI = 1);
+  inst coins: arkanoid_coins;
+  inst dials: upd4701;
+
+  reg half: u1;
+  reg cycle: u4;               // of the 15 of a machine cycle of the 8742
+  reg restarts: u1;            // the 8742, at its next cycle
+  reg read_chip: u1;           // the Z80 is reading the chip, or was in the last tick
+  reg wrote: u1;
+  reg clears: u1;              // the dials' counters stay 0
+  reg register: u8;            // of the YM2203, that the last write chose
+  reg four: u2;                // the switches that port A has
+  reg voice: u16;              // the next sample's place
+  reg speaks: u1;
+  reg due: u23;                // of 6,000,000: the next sample
+  reg level: u8 = 0x80;        // the last one
+
+  wire writes: u1;             // for one tick
+  wire fm_level: u16;
+  wire ssg_level: u16;
+  wire voice_level: u16;
+  wire voice_strobe: u1;
+
+  host clock main(ticks = 6000000);
+  host video screen(memory = board.screen, width = WIDE, height = TALL, frame = board.frame);
+  host audio fm(samples = 3000000, seconds = 72, strobe = fm.strobe, channels = [fm_level]);
+  host audio ssg(samples = 3000000, seconds = 32, strobe = fm.ssg_strobe, channels = [ssg_level]);
+  host audio voice(samples = 7000, seconds = 1, strobe = voice_strobe, channels = [voice_level]);
+  host media maincpu(memory = board.maincpu);
+  host media sub(memory = board.sub);
+  host media mcu(memory = mcu);
+  host media gfx1(memory = board.gfx1);
+  host media proms(memory = board.proms);
+  host media samples(memory = samples);
+  host media board(memory = board.board);
+  host media wiring(memory = board.wiring);
+  host media turns(memory = board.turns);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+
+  // Four of the 16 switches.
+  fn some() -> u8 {
+    let k: u2 = cat(four[0], four[1]);
+    let all: u16 = board.switches[15:0];
+    return cat(4'd0, (all >> (12 + zext(k, 4)))[0], (all >> (8 + zext(k, 4)))[0], (all >> (4 + zext(k, 4)))[0], (all >> zext(k, 4))[0]);
+  }
+
+  comb {
+    let a: u16 = board.sub_at;
+    let in0: u8 = board.switches[23:16];
+    let in1: u8 = board.switches[31:24];
+    let in2: u8 = board.switches[39:32];
+    let of_chip: u1 = a[15:1] == 0x6000;
+    let of_dials: u1 = a[15:2] == 0x3C00 && CHIP != 0;
+    writes = board.sub_writes == 1 && wrote == 0;
+    board.p1 = p1;
+    board.p2 = p2;
+    board.motion_x = motion_x;
+    board.motion_y = motion_y;
+    board.outside = a[15:1] == 0x5800 ? fm.dout
+      : of_chip == 1 && CHIP == 1 ? reader.master_dout
+      : of_chip == 1 && CHIP == 2 ? coins.dout
+      : CHIP == 0 && a == 0xC000 ? in0
+      : CHIP == 0 && a == 0xC001 ? in1
+      : CHIP == 0 && a == 0xC002 ? in2
+      : of_dials == 1 ? dials.dout : 8'h00;
+
+    fm.clock = half;
+    fm.a = a[0];
+    fm.wr = board.sub_writes == 1 && a[15:1] == 0x5800;
+    fm.din = board.sub_value;
+    fm.pa_in = VOICE == 1 ? some() : board.switches[7:0];
+    fm.pb_in = board.switches[15:8];
+    fm.reset = 0;
+    fm_level = sar(sext(fm.fm, 32) * (VOICE == 1 ? 90 : 77), 8)[15:0];
+    ssg_level = sar(sext(fm.ssg, 32) * (VOICE == 1 ? 38 : 77), 8)[15:0];
+    voice_strobe = due < 7000;
+    voice_level = cat(level ^ 0x80, 8'd0);
+
+    let port: u4 = reader.p2[3:0];
+    reader.clock_enable = CHIP == 1 && cycle == 14;
+    reader.res = restarts;
+    reader.int = 0;
+    reader.t0 = board.switches[40];
+    reader.t1 = board.switches[41];
+    reader.program = mcu[reader.pc_out[10:0]];
+    reader.bus_in = 0;
+    reader.p1_in = port == 0xA ? in2 : port == 0xC ? in0 : port == 0xD ? in1 : 8'hFF;
+    reader.p2_in = in2;
+    reader.master_a = a[0];
+    reader.master_rd = CHIP == 1 && read_chip == 1 && board.sub_reads == 0;
+    reader.master_wr = CHIP == 1 && writes == 1 && of_chip == 1;
+    reader.master_din = board.sub_value;
+
+    coins.reset = CHIP == 2 && writes == 1 && a == 0xA000 && board.sub_value[2] == 1;
+    coins.a = a[0];
+    coins.rd = CHIP == 2 && read_chip == 1 && board.sub_reads == 0;
+    coins.wr = CHIP == 2 && writes == 1 && of_chip == 1;
+    coins.din = board.sub_value;
+    coins.buttons = in0;
+    coins.coins = cat(~in2[1:0], board.switches[41:40]);
+    coins.count = CHIP == 2 && board.starts == 1;
+
+    dials.step = board.starts;
+    dials.follow = 0;
+    dials.x = board.switches[55:48];
+    dials.y = board.switches[63:56];
+    dials.reset_x = clears;
+    dials.reset_y = clears;
+    dials.left = CHIP == 2 && board.switches[40] == 0;
+    dials.right = CHIP == 2 && in2[0] == 0;
+    dials.middle = CHIP == 2 && board.switches[41] == 0;
+    dials.select = board.sub_reads == 1 && of_dials == 1;
+    dials.of_y = a[1];
+    dials.high = a[0];
+  }
+
+  tick {
+    if reader.clock_enable == 1 {
+      restarts = 0;
+    }
+    if writes == 1 {
+      if board.sub_at == 0xA000 {
+        restarts = board.sub_value[2];
+        clears = board.sub_value[5];
+      } else if board.sub_at == 0xB000 {
+        register = board.sub_value;
+      } else if VOICE == 1 && board.sub_at == 0xB001 && register == 15 && fm.pb_oe == 1 {
+        let number: u8 = board.sub_value;
+        if number >= 0x40 {
+          four = number[1:0];
+        } else {
+          let entry: u16 = 0x90 + zext(number, 16) * 2;
+          let place: u16 = cat(samples[entry + 1], samples[entry]);
+          voice = 0x90 + place;
+          speaks = number < 0x2F && place >= 0x100;
+        }
+      }
+    }
+    if VOICE == 1 && due >= 5993000 {
+      let next: u8 = samples[voice];
+      speaks = speaks == 1 && next != 0;
+      level = speaks == 1 ? next : 8'h80;
+      voice = voice + 1;
+    }
+    due = due >= 5993000 ? due - 5993000 : due + 7000;
+    read_chip = board.sub_reads == 1 && board.sub_at[15:1] == 0x6000;
+    wrote = board.sub_writes;
+    half = ~half;
+    cycle = cycle == 14 ? 4'd0 : cycle + 1;
+  }
+}
+
+// The second Z80's memory outside of the board: B002 DSWA, B003 DSWB, B004 (written) an order, which raises the third's INT; C000 to C002 IN0, IN1 and IN2.
+// The third's: 0000 to 7FFF `audiocpu`, C000 to DFFF RAM; with BANKED = 1 8000 to BFFF one of the 8 parts of `audiocpu`, by the YM2203's port A unless that is FF, E000 to FFFF RAM, and port B the converter.
+// Its ports 0 and 1 are the YM2203, whose timers are its NMI, and 2 the order.
+component tnzs_sound(BANKED: u1 = 0, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  const WIDE: u32 = TURN[0] == 1 ? 224 : 256;
+  const TALL: u32 = TURN[0] == 1 ? 256 : 224;
+
+  mem audiocpu: u8[131072];
+  mem ram: u8[8192];
+
+  inst board: tnzs_board(TURN = TURN);
+  inst cpu: z80;
+  inst fm: ym2203;
+
+  reg half: u1;
+  reg order: u8;
+  reg asks: u1;                // the order's INT
+  reg register: u8;
+  reg bank: u3;
+  reg converter: u8;
+  reg wrote: u1;
+
+  wire writes: u1;             // to a port, for one tick
+  wire has_ram: u1;
+  wire fm_level: u16;
+  wire ssg_level: u16;
+  wire converter_level: u16;
+
+  host clock main(ticks = 6000000);
+  host video screen(memory = board.screen, width = WIDE, height = TALL, frame = board.frame);
+  host audio fm(samples = 3000000, seconds = 72, strobe = fm.strobe, channels = [fm_level]);
+  host audio ssg(samples = 3000000, seconds = 32, strobe = fm.ssg_strobe, channels = [ssg_level]);
+  host audio converter(samples = 3000000, seconds = 72, strobe = fm.strobe, channels = [converter_level]);
+  host media maincpu(memory = board.maincpu);
+  host media sub(memory = board.sub);
+  host media audiocpu(memory = audiocpu);
+  host media gfx1(memory = board.gfx1);
+  host media board(memory = board.board);
+  host media wiring(memory = board.wiring);
+  host media turns(memory = board.turns);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  fn held(v: u32) -> u16 {
+    return v[31] == 0 && v[30:15] != 0 ? 16'h7FFF : v[31] == 1 && ~v[30:15] != 0 ? 16'h8000 : v[15:0];
+  }
+
+  comb {
+    let a: u16 = board.sub_at;
+    board.p1 = p1;
+    board.p2 = p2;
+    board.motion_x = 0;
+    board.motion_y = 0;
+    board.outside = a == 0xB002 ? board.switches[7:0]
+      : a == 0xB003 ? board.switches[15:8]
+      : a == 0xC000 ? board.switches[23:16]
+      : a == 0xC001 ? board.switches[31:24]
+      : a == 0xC002 ? board.switches[39:32] : 8'h00;
+
+    let c: u16 = cpu.addr;
+    let port: u8 = c[7:0];
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.int = asks;
+    cpu.nmi = fm.irq;
+    has_ram = BANKED == 1 ? c[15:13] == 7 : c[15:13] == 6;
+    writes = cpu.iorq == 1 && cpu.wr == 1 && wrote == 0;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 8'hFF : port[7:1] == 0 ? fm.dout : port == 2 ? order : 8'h00)
+      : c[15] == 0 ? audiocpu[zext(c, 17)]
+      : has_ram == 1 ? ram[c[12:0]]
+      : BANKED == 1 && c[14] == 0 ? audiocpu[cat(bank, c[13:0])] : 8'h00;
+
+    fm.clock = half;
+    fm.a = port[0];
+    fm.wr = cpu.iorq == 1 && cpu.wr == 1 && port[7:1] == 0;
+    fm.din = cpu.data;
+    fm.pa_in = 0xFF;
+    fm.pb_in = 0xFF;
+    fm.reset = 0;
+    fm_level = held(sext(fm.fm, 32) * 2);
+    ssg_level = fm.ssg;
+    converter_level = BANKED == 1 ? sar(cat(converter ^ 0x80, 8'd0), 1) : 16'd0;
+  }
+
+  tick {
+    if cpu.iorq == 1 && cpu.m1 == 1 {
+      asks = 0;
+    }
+    if board.sub_writes == 1 && board.sub_at == 0xB004 {
+      order = board.sub_value;
+      asks = 1;
+    }
+    if writes == 1 {
+      if cpu.addr[7:0] == 0 {
+        register = cpu.data;
+      } else if cpu.addr[7:0] == 1 && BANKED == 1 {
+        if register == 14 && fm.pa_oe == 1 && cpu.data != 0xFF {
+          bank = cpu.data[2:0];
+        } else if register == 15 && fm.pb_oe == 1 {
+          converter = cpu.data;
+        }
+      }
+    }
+    if cpu.mreq == 1 && cpu.wr == 1 && has_ram == 1 {
+      ram[cpu.addr[12:0]] = cpu.data;
+    }
+    wrote = cpu.iorq == 1 && cpu.wr == 1;
+    half = ~half;
+  }
+}

@@ -14,6 +14,7 @@ import { GATE_LICENCE, MAME_REVISION } from './mame.ts';
 
 export type Processor = {
   name: string; // the driver is test/<name>-oracle.cpp
+  driver?: [name: string, define: string]; // or that of another name, compiled with this macro defined
   under?: string; // the folder of MAME's that `files` are in: src/devices, unless it is given
   files: [path: string, sha256: string][]; // each .cpp is compiled
   make?: (dir: string) => void; // makes sources that MAME's build makes, in the folder that stands for `under`
@@ -24,7 +25,7 @@ const stated = (text: string): boolean => new RegExp(`^(?:#|//) license:${GATE_L
 // The program, built into .cache once for each driver and `make`; null when the host has no C++ compiler.
 export async function processorOracle(p: Processor): Promise<string | null> {
   if (spawnSync('c++', ['--version']).status !== 0) return null;
-  const driver = join(root, 'test', `${p.name}-oracle.cpp`);
+  const driver = join(root, 'test', `${p.driver?.[0] ?? p.name}-oracle.cpp`);
   const dir = join(root, '.cache', `mame-${p.name}`, MAME_REVISION, sha256(new TextEncoder().encode(`${readFileSync(driver, 'utf8')}${p.make}`)).slice(0, 16));
   const exe = join(dir, 'oracle');
   if (existsSync(exe)) return exe;
@@ -37,7 +38,7 @@ export async function processorOracle(p: Processor): Promise<string | null> {
   }
   p.make?.(dir);
   const units = p.files.map(([path]) => path).filter((path) => path.endsWith('.cpp')).map((path) => join(dir, path));
-  execFileSync('c++', ['-O2', '-fwrapv', '-std=c++20', '-w', `-I${join(root, 'test', 'mame-frame')}`, `-I${dir}`, '-o', `${exe}.new`, driver, ...units]);
+  execFileSync('c++', ['-O2', '-fwrapv', '-std=c++20', '-w', ...(p.driver ? [`-D${p.driver[1]}`] : []), `-I${join(root, 'test', 'mame-frame')}`, `-I${dir}`, '-o', `${exe}.new`, driver, ...units]);
   renameSync(`${exe}.new`, exe);
   return exe;
 }

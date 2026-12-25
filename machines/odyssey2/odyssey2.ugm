@@ -101,6 +101,7 @@ component odyssey2(PAL: u1 = 0) {
     cpu.program = cpu.pc_out[11:10] == 0 ? bios[cpu.pc_out[9:0]] : from_cartridge(cpu.pc_out);
     cpu.p1_in = 0xff;
     cpu.p2_in = !cpu.p1[2] && key() < 8 ? cat(key()[2:0], 5'h0f) : 8'hff;
+    cpu.master_a = 0; cpu.master_rd = 0; cpu.master_wr = 0; cpu.master_din = 0;
     cpu.bus_in = cpu.movx
       ? (opens_ram ? ram[cpu.address[6:0]] : 8'hff) & (!cpu.p1[3] && !cpu.p1[6] ? video.dout : 8'hff)
       : !cpu.p1[2] && cpu.p2[2:1] == 0 ? ~cat(3'd0, cpu.p2[0] ? left_stick : right_stick) : 8'hff;

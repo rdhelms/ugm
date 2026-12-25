@@ -1,0 +1,93 @@
+{
+  "machine": "konami-053251",
+  "name": "Konami's boards of Punk Shot, Lightning Fighters, Bells & Whistles and Thunder Cross II, 1990 and 1991",
+  "summary": "Konami's arcade boards of Punk Shot, Lightning Fighters, Bells & Whistles and Thunder Cross II: a 68000 with three layers of tiles, 128 sprites that can shrink and a chip that says what lies in front, and a Z80 that plays the music and the voices. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Punk Shot",
+    "Lightning Fighters (Trigon)",
+    "Bells & Whistles (Detana!! Twin Bee)",
+    "Thunder Cross II"
+  ],
+  "parts": {
+    "konami_053251_board": {
+      "name": "Konami board with the 053251",
+      "about": "The processors, the picture and the sound, for each of the four boards.",
+      "members": {
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "panel_last": "Cabinet wiring, the last inputs",
+        "cpu": "Game processor (68000)",
+        "plane": "Tile chips (052109 and 051962)",
+        "figure": "Sprite chips (051960 and 051937)",
+        "zoomed": "Sprite chip (053245)",
+        "order": "Chip that says what lies in front (053251)",
+        "touch": "Chip that says what touches (054000)",
+        "settings": "Settings (ER5911)",
+        "scpu": "Sound processor (Z80)",
+        "opm": "Music chip (YM2151)",
+        "player": "Sample player (053260)",
+        "maincpu": "Program ROM",
+        "soundcpu": "Sound program ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "eeprom": "Settings and high scores",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "colours": "Colours",
+        "objects": "Sprites of the 053245",
+        "sound_ram": "The sound processor's memory",
+        "sprite_ram": "Sprites of the 051960",
+        "layers": "The line of tiles",
+        "small": "The line of sprites of the 051960",
+        "large": "The line of sprites of the 053245",
+        "screen": "Picture"
+      }
+    },
+    "punk_shot": {
+      "name": "Punk Shot",
+      "about": "The board for four players, with one speaker.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "lightning_fighters": {
+      "name": "Lightning Fighters",
+      "about": "The board whose monitor stands on its side, with the sprites of the 053245.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "bells_and_whistles": {
+      "name": "Bells & Whistles",
+      "about": "Lightning Fighters' kind of board with a faster processor, a chip that says what touches and a memory for the settings.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "thunder_cross_ii": {
+      "name": "Thunder Cross II",
+      "about": "The board with the sprites of the 051960, a chip that says what touches and a memory for the settings.",
+      "members": {
+        "board": "Board"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's tmnt2.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/tmnt2.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's konami_helper.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/konami_helper.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

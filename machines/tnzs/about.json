@@ -1,0 +1,124 @@
+{
+  "machine": "tnzs",
+  "name": "Taito's boards of 1987 to 1989 with two Z80s",
+  "summary": "The arcade boards of The NewZealand Story, Arkanoid: Revenge of DOH, Extermination and six more games: two Z80s that share a memory, Seta's sprite chips, which draw the whole picture, and a YM2203. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "The NewZealand Story",
+    "Arkanoid: Revenge of DOH",
+    "Extermination",
+    "Plump Pop",
+    "Dr. Toppel's Adventure",
+    "Chuka Taisen",
+    "Kageki",
+    "Kabuki-Z",
+    "Insector X"
+  ],
+  "parts": {
+    "tnzs_board": {
+      "name": "What the boards have in common",
+      "about": "The two Z80s, the sprite chips, the colours and the controls.",
+      "members": {
+        "cpu": "First processor (Z80)",
+        "second": "Second processor (Z80)",
+        "drawer": "Sprite chips (X1-001 and X1-002)",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "axes": "The cabinet's dials",
+        "maincpu": "Program ROM of the first processor",
+        "sub": "Program ROM of the second processor",
+        "gfx1": "Sprite ROM",
+        "proms": "Colour PROMs",
+        "board": "How the game's board differs",
+        "wiring": "Which control is which switch",
+        "turns": "How the dials turn",
+        "parts": "Work memory of the first processor",
+        "shared": "Memory that the two processors share",
+        "sub_ram": "Work memory of the second processor",
+        "palette": "Colours",
+        "plane": "The picture that is drawn, as colour numbers",
+        "screen": "Picture"
+      }
+    },
+    "arkanoid_coins": {
+      "name": "Arkanoid's controller chip",
+      "about": "What the 8742 of Arkanoid's board does: it counts coins and credits and gives the buttons.",
+      "members": {
+        "price": "How many coins give how many credits"
+      }
+    },
+    "tnzs_opn": {
+      "name": "Board whose second processor plays the sound",
+      "about": "All of the games' but Kabuki-Z's and The NewZealand Story's newer one.",
+      "members": {
+        "board": "What the boards have in common",
+        "fm": "Sound chip (YM2203)",
+        "reader": "Controller chip (8742)",
+        "coins": "Arkanoid's controller chip",
+        "dials": "Counter of the dials (uPD4701)",
+        "mcu": "Program ROM of the controller chip",
+        "samples": "Kageki's sampled sounds"
+      }
+    },
+    "tnzs_sound": {
+      "name": "Board with a third processor for the sound",
+      "about": "Kabuki-Z's and The NewZealand Story's newer one.",
+      "members": {
+        "board": "What the boards have in common",
+        "cpu": "Sound processor (Z80)",
+        "fm": "Sound chip (YM2203)",
+        "audiocpu": "Sound program ROM",
+        "ram": "Sound memory"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's tnzs.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/tnzs.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia, Mirko Buffoni, Takahiro Nogi",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tnzs_video.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/tnzs_video.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia, Mirko Buffoni, Takahiro Nogi",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tnzs_video.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/tnzs_video.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia, Mirko Buffoni, Takahiro Nogi",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's samples.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/samples.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's taitoipt.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taitoipt.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Graves, Bryan McPhail, Brad Oliver, Andrew Prime, Brian Troha, Nicola Salmoria,Stephane Humbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's screen.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/screen.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

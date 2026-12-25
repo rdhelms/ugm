@@ -4,9 +4,11 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Session } from '../src/index.ts';
-import { parseSets } from '../web/sets.ts';
-import { machineDesign, root } from './load.ts';
+import { elaborate, Session } from '../src/index.ts';
+import { wasm } from '../src/wasm.ts';
+import { filesOf, setOf } from '../checks/mame-board.ts';
+import { parseSets, storagesOf } from '../web/sets.ts';
+import { machineDesign, machineSources, root } from './load.ts';
 
 // The axes of a game of a machine, stepped with what the first player holds and where the mouse is.
 function cabinet(game: string, machine = 'mcr') {
@@ -63,4 +65,24 @@ test('a gear lever stays where its button puts it until the button is pressed ag
   assert.equal(turn(LEVER, 0, 0, 5)[0], 0);
   assert.equal(turn(0, 0, 0, 5)[0], 0);
   assert.equal(turn(LEVER, 0, 0, 5)[0], 1);
+});
+
+test('on the whole board, the mouse turns what the processors read', () => {
+  for (const [game, machine, signals, turned] of [
+    ['arknoid2', 'tnzs', ['dials.count_x'], 40], ['usclssic', 'downtown', ['dials.count_x', 'dials.count_y'], 40], ['calibr50', 'downtown', ['dials.count_x'], 40], ['downtown', 'downtown', ['turned.switches'], 40],
+  ] as const) {
+    const all = parseSets(JSON.parse(readFileSync(join(root, `machines/${machine}/sets.json`), 'utf8')), 'sets.json');
+    const set = setOf(all, game);
+    const now = (x: number): number[] => {
+      const s = new Session(elaborate(machineSources(machine), set.root), wasm);
+      const files = filesOf(all, set, {});
+      for (const [name, bytes] of Object.entries(storagesOf(all, set, (rom) => files[all.roms[rom][2]]))) s.load(name, bytes);
+      s.setInput('motion_x', BigInt(x));
+      s.setInput('motion_y', BigInt(x));
+      s.run(600000);
+      return signals.map((name) => Number(name.includes('count') ? s.machine.reg(name) : s.machine.signal(name)));
+    };
+    const still = now(0), moved = now(turned);
+    signals.forEach((name, k) => assert.notEqual(moved[k], still[k], `${game}: ${name}`));
+  }
 });

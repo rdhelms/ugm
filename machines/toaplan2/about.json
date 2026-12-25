@@ -1,0 +1,176 @@
+{
+  "machine": "toaplan2",
+  "name": "Toaplan and Raizing boards, 1991 to 1999",
+  "summary": "The arcade boards of Truxton II, Snow Bros. 2, Battle Garegga, Batrider, Battle Bakraid and others: a 68000 that runs the game, a GP9001 that draws three layers and the sprites, on most a layer of text over them, and sound that differs from board to board. It has no program of its own: it runs the ROMs that you supply.",
+  "games": [
+    "Truxton II",
+    "Pipi & Bibis",
+    "Snow Bros. 2",
+    "Sorcer Striker",
+    "Kingdom Grandprix",
+    "Battle Garegga",
+    "Armed Police Batrider",
+    "Battle Bakraid"
+  ],
+  "parts": {
+    "toaplan2_board": {
+      "name": "The 68000's side",
+      "about": "The 68000, the GP9001, the text, the colours and the inputs, which all the boards have.",
+      "members": {
+        "maincpu": "68000's program ROM",
+        "text": "What the characters of the text look like, the odd bytes",
+        "text_high": "What the characters of the text look like, the even bytes",
+        "pages": "What the 68000 reaches in each 16 KiB",
+        "parts": "What the 68000 reaches at each address of the board's other parts",
+        "board": "What else differs from board to board",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "palette": "Colours",
+        "text_ram": "Text layer",
+        "picture": "The GP9001's picture",
+        "screen": "Picture",
+        "cpu": "Game's processor (68000)",
+        "vdp": "Picture chip (GP9001)",
+        "panel_1": "Cabinet wiring, inputs 0 to 1",
+        "panel_2": "Cabinet wiring, inputs 2 to 3",
+        "panel_3": "Cabinet wiring, inputs 4 to 5",
+        "panel_4": "Cabinet wiring, inputs 6 to 7"
+      }
+    },
+    "toaplan2": {
+      "name": "Board whose 68000 plays a YM2151 and an MSM6295",
+      "about": "Truxton II's and Snow Bros. 2's.",
+      "members": {
+        "board": "What all the boards have",
+        "fm": "FM chip (YM2151)",
+        "speech": "Speech chip (MSM6295)",
+        "half": "Which 256 KiB the speech chip reads"
+      }
+    },
+    "toaplan2_opl": {
+      "name": "Board with a Z80 and a YM3812",
+      "about": "Pipi & Bibis's.",
+      "members": {
+        "board": "What all the boards have",
+        "cpu": "Sound processor (Z80)",
+        "audiocpu": "Sound processor's program ROM",
+        "shared": "The RAM that both processors reach",
+        "fm": "FM chip (YM3812)"
+      }
+    },
+    "raizing": {
+      "name": "Board with a Z80, a YM2151 and an MSM6295",
+      "about": "Sorcer Striker's, Kingdom Grandprix's and Battle Garegga's.",
+      "members": {
+        "board": "What all the boards have",
+        "cpu": "Sound processor (Z80)",
+        "audiocpu": "Sound processor's program ROM",
+        "shared": "The RAM that both processors reach",
+        "fm": "FM chip (YM2151)",
+        "speech": "Speech chip (MSM6295)",
+        "half": "Which 256 KiB the speech chip reads"
+      }
+    },
+    "raizing_two": {
+      "name": "Board with a Z80, a YM2151 and two MSM6295",
+      "about": "Armed Police Batrider's.",
+      "members": {
+        "board": "What all the boards have",
+        "sound": "Sound processor and its memory",
+        "fm": "FM chip (YM2151)",
+        "speech1": "First speech chip (MSM6295)",
+        "speech2": "Second speech chip (MSM6295)"
+      }
+    },
+    "raizing_ymz": {
+      "name": "Board with a Z80 and a YMZ280B",
+      "about": "Battle Bakraid's.",
+      "members": {
+        "board": "What all the boards have",
+        "sound": "Sound processor and its memory",
+        "ymz": "Sample player (YMZ280B)",
+        "eeprom": "The EEPROM's bytes",
+        "settings": "Settings memory (93C66)"
+      }
+    },
+    "raizing_z80": {
+      "name": "Later boards' sound processor",
+      "about": "A Z80 that shares no memory with the 68000: they tell each other bytes.",
+      "members": {
+        "cpu": "Sound processor (Z80)",
+        "audiocpu": "Sound processor's program ROM",
+        "ram": "Sound processor's memory",
+        "told": "The bytes that the processors tell each other"
+      }
+    },
+    "toaplan2_gain": {
+      "name": "Loudness",
+      "about": "How loud a chip is in the board's sound.",
+      "members": {}
+    },
+    "toaplan2_half": {
+      "name": "Speech ROM's half",
+      "about": "Which 256 KiB of its ROM a speech chip reads.",
+      "members": {}
+    },
+    "toaplan2_fm": {
+      "name": "YM2151 and its loudness",
+      "about": "The FM chip, its two sides made one sound.",
+      "members": {
+        "fm": "FM chip (YM2151)",
+        "gain": "Loudness"
+      }
+    },
+    "toaplan2_speech": {
+      "name": "MSM6295 and its loudness",
+      "about": "A speech chip, with which parts of its ROM it reads.",
+      "members": {
+        "oki": "Speech chip (MSM6295)",
+        "gain": "Loudness",
+        "quarter": "Which part of the ROM each quarter of its addresses is"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's toaplan2.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/toaplan/toaplan2.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Quench, Yochizo, David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's toaplan2.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/toaplan/toaplan2.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Quench, Yochizo, David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's toaplan2_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/toaplan/toaplan2_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Quench, Yochizo, David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's toaplipt.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/toaplan/toaplipt.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Quench, Stephane Humbert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tilemap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/tilemap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "machine": "taito-x",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-taito-x",
+      "subject": "taito_x",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 12 runs of checks/taito-x-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards (taito_x.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the 68000 and the Z80 keep what they read, and, in the runs of the sound, every sample from the third or an earlier one on, of the left or the right speaker. 4, one for each game, draw 30 frames of random sprites, columns, colours and turns. 4, one for each game, have the 68000 write and read the chips' memories, exchange nibbles with the Z80 and reset it, and read controls that change with every frame, while the Z80 reads its ROM's banks and takes its timer's interrupts. 2 play random voices on the YM2151, 1 the YM2610's FM and 1 its sampled sound. Not compared: the YM2610's square waves as the board mixes them.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/taito/taito_x.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taito_x.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's taito_x.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taito_x.cpp"
+        }
+      },
+      "check": "taito-x-mame",
+      "expect": {
+        "unit": "run",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "taito_x",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), taito_x runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that taito_x uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs taito_x). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "taito-x-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-taito-x-opm",
+      "subject": "taito_x_opm",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), taito_x_opm runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that taito_x_opm uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs taito_x_opm). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "taito-x-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

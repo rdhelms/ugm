@@ -1,0 +1,148 @@
+// The sound side that many of Taito's arcade boards of 1987 to 1993 share: a Z80 (machines/z80) with its program, 8 KiB of RAM, the chip that joins it to
+// the board's own processor, and a sound chip, which the board gives.
+//
+// Derived from MAME's taitosnd.cpp, taito_f2.cpp and taito_x.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+
+// The TC0140SYT, which joins the board's processor, here the 68000, and the Z80, and the PC060HA, which does the same: four nibbles each way. Each side chooses a mode: 0 to 3 a nibble, after each of
+// which the next one follows; 4 the status. Nibble 1 and nibble 3 of a side's say, in the status, that a byte is there (bits 0 and 1 for the
+// Z80, 2 and 3 for the 68000), until the other side reads it. In mode 4 the 68000 holds the Z80 reset with a nibble that is not 0; in modes 5 and
+// 6 the Z80 disables and enables its NMI, which is 1 while a byte is there for it.
+component taito_link {
+  in nibble: u4;           // the 68000's side: what it writes,
+  in choose: u1;           //   to the mode, for one tick,
+  in give: u1;             //   to the nibble, for one tick,
+  in took: u1;             //   and for one tick, after it has read a nibble
+  out dout: u8;
+  in z_nibble: u4;         // the Z80's side
+  in z_choose: u1;
+  in z_give: u1;
+  in z_took: u1;
+  out z_dout: u8;
+  out nmi: u1;
+  out reset: u1;
+
+  reg mode: u4;
+  reg z_mode: u4;
+  reg status: u4;
+  reg enabled: u1;
+  reg held: u1;
+  mem to_z80: u4[4];
+  mem to_68000: u4[4];
+
+  comb {
+    dout = mode < 4 ? zext(to_68000[mode[1:0]], 8) : mode == 4 ? zext(status, 8) : 8'd0;
+    z_dout = z_mode < 4 ? zext(to_z80[z_mode[1:0]], 8) : z_mode == 4 ? zext(status, 8) : 8'd0;
+    nmi = enabled == 1 && status[1:0] != 0;
+    reset = held;
+  }
+
+  tick {
+    if z_give == 1 {
+      if z_mode < 4 {
+        to_68000[z_mode[1:0]] = z_nibble;
+        if z_mode[0] == 1 {
+          status = status | (z_mode[1] == 1 ? 4'd8 : 4'd4);
+        }
+        z_mode = z_mode + 1;
+      } else if z_mode == 5 || z_mode == 6 {
+        enabled = z_mode == 6;
+      }
+    } else if z_took == 1 && z_mode < 4 {
+      if z_mode[0] == 1 {
+        status = status & (z_mode[1] == 1 ? 4'hD : 4'hE);
+      }
+      z_mode = z_mode + 1;
+    } else if z_choose == 1 {
+      z_mode = z_nibble;
+    }
+    if give == 1 {
+      if mode < 4 {
+        to_z80[mode[1:0]] = nibble;
+        if mode[0] == 1 {
+          status = status | (mode[1] == 1 ? 4'd2 : 4'd1);
+        }
+        mode = mode + 1;
+      } else if mode == 4 {
+        held = nibble != 0;
+      }
+    } else if took == 1 && mode < 4 {
+      if mode[0] == 1 {
+        status = status & (mode[1] == 1 ? 4'h7 : 4'hB);
+      }
+      mode = mode + 1;
+    } else if choose == 1 {
+      mode = nibble;
+    }
+  }
+}
+
+// The Z80 has a cycle in a tick with `step`. Its memory: 0000-3FFF the start of `audiocpu`, 4000-7FFF the 16 KiB of it that the last byte written to F200
+// chose, of which the bits of `banks` count, C000-DFFF RAM, E000-E003 the sound chip, whose interrupt is its INT, E200 and E201 the link.
+component taito_sound {
+  in step: u1;
+  in banks: u3;
+  in nibble: u4;           // the link's other side, as in taito_link
+  in choose: u1;
+  in give: u1;
+  in took: u1;
+  out dout: u8;
+  out chip_a: u2;          // the sound chip's side
+  out chip_wr: u1;         // held for as long as the Z80 writes
+  out chip_din: u8;
+  in chip_dout: u8;
+  in chip_irq: u1;
+
+  mem audiocpu: u8[131072];
+  mem ram: u8[8192];
+
+  inst cpu: z80;
+  inst joint: taito_link;
+
+  reg bank: u3;
+  reg reads_link: u1;
+  reg wrote: u1;           // the Z80's write has taken effect
+
+  comb {
+    let a: u16 = cpu.addr;
+    let reads: u1 = cpu.mreq == 1 && cpu.rd == 1;
+    let writes: u1 = cpu.mreq == 1 && cpu.wr == 1 && step == 1;
+    cpu.clock_enable = step;
+    cpu.reset = joint.reset;
+    cpu.int = chip_irq;
+    cpu.nmi = joint.nmi;
+    cpu.din = cpu.iorq == 1 ? 8'hFF
+      : a[15:14] == 0 ? audiocpu[cat(3'd0, a[13:0])]
+      : a[15:14] == 1 ? audiocpu[cat(bank & banks, a[13:0])]
+      : a[15:13] == 6 ? ram[a[12:0]]
+      : a[15:2] == 0x3800 ? chip_dout
+      : a == 0xE201 ? joint.z_dout : 8'h00;
+    joint.nibble = nibble;
+    joint.choose = choose;
+    joint.give = give;
+    joint.took = took;
+    dout = joint.dout;
+    joint.z_nibble = cpu.data[3:0];
+    joint.z_choose = writes == 1 && a == 0xE200;
+    joint.z_give = writes == 1 && a == 0xE201 && wrote == 0;
+    joint.z_took = reads_link == 1 && reads == 0;
+    chip_a = a[1:0];
+    chip_wr = cpu.mreq == 1 && cpu.wr == 1 && a[15:2] == 0x3800;
+    chip_din = cpu.data;
+  }
+
+  tick {
+    reads_link = cpu.mreq == 1 && cpu.rd == 1 && cpu.addr == 0xE201;
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      if cpu.addr[15:13] == 6 {
+        ram[cpu.addr[12:0]] = cpu.data;
+      } else if cpu.addr == 0xF200 {
+        bank = cpu.data[2:0];
+      }
+      if step == 1 {
+        wrote = 1;
+      }
+    } else {
+      wrote = 0;
+    }
+  }
+}

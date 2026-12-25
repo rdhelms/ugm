@@ -1,11 +1,11 @@
 // Taito's F2 arcade boards of 1988 to 1993, those of Liquid Kids, Growl, The Ninja Kids, PuLiRuLa, Dino Rex and others: a
 // 68000 (machines/m68000) at 12 MHz, a chip that draws up to 1024 sprites of 16 x 16 pixels, scaled and joined into larger ones, a
 // chip that draws two scrolling layers of tiles and one of characters (TC0100SCN), on some boards one that draws a
-// layer turned and scaled (TC0280GRD, TC0430GRW) and one that orders them all (TC0360PRI), and a Z80 (machines/z80)
-// with a YM2610 (machines/ym2610). The boards differ in which chips they have and where in the 68000's addresses.
+// layer turned and scaled (TC0280GRD, TC0430GRW) and one that orders them all (TC0360PRI), and a Z80
+// (machines/taito-sound) with a YM2610 (machines/ym2610). The boards differ in which chips they have and where in the 68000's addresses.
 //
-// Derived from MAME's taito_f2.cpp, taito_f2.h, taito_f2_v.cpp, tc0100scn.cpp, tc0280grd.cpp, tc0360pri.cpp, tc0110pcr.cpp, taitoio.cpp,
-// taitosnd.cpp and te7750.cpp (BSD-3-Clause, revision mame0270), and of MAME's own tilemap.cpp and drawgfxt.ipp, by
+// Derived from MAME's taito_f2.cpp, taito_f2.h, taito_f2_v.cpp, tc0100scn.cpp, tc0280grd.cpp, tc0360pri.cpp, tc0110pcr.cpp, taitoio.cpp
+// and te7750.cpp (BSD-3-Clause, revision mame0270), and of MAME's own tilemap.cpp and drawgfxt.ipp, by
 // which these place and order what they draw; see about.json derivedFrom. The picture is MAME's: the whole
 // picture is drawn at the start of the vertical blank, from the video state then.
 //
@@ -14,8 +14,7 @@
 // - An access of the 68000 takes effect in the second tick in which AS is asserted. What it reaches is what `pages`
 //   says of the 16 KiB in which its address is, by the numbers below; other reads give 0. Interrupt level 5 is raised at
 //   the start of the vertical blank and level 6 500 ticks later, both by their autovectors; each falls as the 68000 acknowledges it.
-// - The Z80's memory: 0000-3FFF the start of `audiocpu`, 4000-7FFF the 16 KiB of it that the last byte written to F200
-//   chose, C000-DFFF RAM, E000-E003 the YM2610, E200 and E201 the link to the 68000 (taito_link). The YM2610's IRQ is its INT.
+// - The Z80, its memories and what joins it to the 68000 are machines/taito-sound.
 //
 // What differs from game to game besides ROMs is content too: the cabinet's wiring is `wiring` (machines/cabinet), whose
 // 64 bits are, from bit 0 on, DSWA, DSWB, IN0, IN1 and IN2, 8 each, IN3, 16, and IN4, 8, and
@@ -70,79 +69,6 @@
 // At power-on the beam is just past the start of the vertical blank, whose interrupts are not raised (MAME's start).
 //
 // Not described: the watchdogs, the coin counters and the coins' locks (a locked coin counts all the same).
-
-// The TC0140SYT, which joins the 68000 and the Z80: four nibbles each way. Each side chooses a mode: 0 to 3 a nibble, after each of
-// which the next one follows; 4 the status. Nibble 1 and nibble 3 of a side's say, in the status, that a byte is there (bits 0 and 1 for the
-// Z80, 2 and 3 for the 68000), until the other side reads it. In mode 4 the 68000 holds the Z80 reset with a nibble that is not 0; in modes 5 and
-// 6 the Z80 disables and enables its NMI, which is 1 while a byte is there for it.
-component taito_link {
-  in nibble: u4;           // the 68000's side: what it writes,
-  in choose: u1;           //   to the mode, for one tick,
-  in give: u1;             //   to the nibble, for one tick,
-  in took: u1;             //   and for one tick, after it has read a nibble
-  out dout: u8;
-  in z_nibble: u4;         // the Z80's side
-  in z_choose: u1;
-  in z_give: u1;
-  in z_took: u1;
-  out z_dout: u8;
-  out nmi: u1;
-  out reset: u1;
-
-  reg mode: u4;
-  reg z_mode: u4;
-  reg status: u4;
-  reg enabled: u1;
-  reg held: u1;
-  mem to_z80: u4[4];
-  mem to_68000: u4[4];
-
-  comb {
-    dout = mode < 4 ? zext(to_68000[mode[1:0]], 8) : mode == 4 ? zext(status, 8) : 8'd0;
-    z_dout = z_mode < 4 ? zext(to_z80[z_mode[1:0]], 8) : z_mode == 4 ? zext(status, 8) : 8'd0;
-    nmi = enabled == 1 && status[1:0] != 0;
-    reset = held;
-  }
-
-  tick {
-    if z_give == 1 {
-      if z_mode < 4 {
-        to_68000[z_mode[1:0]] = z_nibble;
-        if z_mode[0] == 1 {
-          status = status | (z_mode[1] == 1 ? 4'd8 : 4'd4);
-        }
-        z_mode = z_mode + 1;
-      } else if z_mode == 5 || z_mode == 6 {
-        enabled = z_mode == 6;
-      }
-    } else if z_took == 1 && z_mode < 4 {
-      if z_mode[0] == 1 {
-        status = status & (z_mode[1] == 1 ? 4'hD : 4'hE);
-      }
-      z_mode = z_mode + 1;
-    } else if z_choose == 1 {
-      z_mode = z_nibble;
-    }
-    if give == 1 {
-      if mode < 4 {
-        to_z80[mode[1:0]] = nibble;
-        if mode[0] == 1 {
-          status = status | (mode[1] == 1 ? 4'd2 : 4'd1);
-        }
-        mode = mode + 1;
-      } else if mode == 4 {
-        held = nibble != 0;
-      }
-    } else if took == 1 && mode < 4 {
-      if mode[0] == 1 {
-        status = status & (mode[1] == 1 ? 4'h7 : 4'hB);
-      }
-      mode = mode + 1;
-    } else if choose == 1 {
-      mode = nibble;
-    }
-  }
-}
 
 // The TE7750: nine ports of 8 bits, each an input or an output. Registers 0 to 8 are the ports; a bit of 9 makes that bit of the eighth port an input.
 // 10 to 12 make inputs of the others: 10 bit 4 the first, bits 0 and 3 the low and the high half of the second, bit 1 the
@@ -232,9 +158,8 @@ component taito_f2(TURNED: u1 = 0) {
   mem sprite_priority: u4[4];  // by the colour's bits 7..6
 
   inst cpu: m68000;
-  inst zcpu: z80;
   inst ym: ym2610;
-  inst sound_link: taito_link;
+  inst sound: taito_sound(audiocpu[i] = audiocpu[i], ram[i] = sound_ram[i]);
   inst ports: te7750;
   inst panel: cabinet(wiring[i] = wiring[i]);
   inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
@@ -249,9 +174,7 @@ component taito_f2(TURNED: u1 = 0) {
   reg colour_place: u12;       // the TC0110PCR's
   reg coins: u8;
   reg third: u2;               // the tick's place in three
-  reg bank: u3;                // of the Z80's ROM
   reg reads_link: u1;          // the 68000 is reading a nibble
-  reg z_reads_link: u1;
   reg part: u1;                // the part of the sprites' RAM at which the next picture starts
   reg hidden: u1 = 1;          // what the last picture's sprites left for the next
   reg sprites_turned: u1;
@@ -680,8 +603,8 @@ component taito_f2(TURNED: u1 = 0) {
       : kind == 5 ? (low16 == 1 ? scn_regs[at[3:1]] : 16'd0)
       : kind == 6 ? (at[13] == 0 ? palette[at[12:1]] : 16'd0)
       : kind == 7 ? (at[13:3] != 0 ? 16'd0 : at[2:1] == 1 ? palette[colour_place] : 16'h00FF)
-      : kind == 8 ? (at[13:1] == 1 ? cat(sound_link.dout, 8'd0) : 16'd0)
-      : kind == 9 ? (at[13:1] == 1 ? zext(sound_link.dout, 16) : 16'd0)
+      : kind == 8 ? (at[13:1] == 1 ? cat(sound.dout, 8'd0) : 16'd0)
+      : kind == 9 ? (at[13:1] == 1 ? zext(sound.dout, 16) : 16'd0)
       : kind == 15 ? cat(extra[cat(ba[19:1], 1'b0)], extra[cat(ba[19:1], 1'b1)])
       : kind == 16 ? (at[13] == 0 ? turned_ram[at[12:1]] : 16'd0)
       : kind == 17 ? (at[13:5] == 0 ? cat(ports.dout, 8'd0) : 16'd0)
@@ -699,10 +622,10 @@ component taito_f2(TURNED: u1 = 0) {
     ports.pins = cat(16'hFFFF, switches[39:32], switches[63:56], switches[47:40], switches[31:0]);
 
     let to_link: u1 = (kind == 8 && cpu.uds == 1) || (kind == 9 && cpu.lds == 1);
-    sound_link.nibble = kind == 8 ? cpu.data[11:8] : cpu.data[3:0];
-    sound_link.choose = writes == 1 && to_link == 1 && at[13:1] == 0;
-    sound_link.give = writes == 1 && to_link == 1 && at[13:1] == 1;
-    sound_link.took = reads_link == 1 && cpu.as == 0;
+    sound.nibble = kind == 8 ? cpu.data[11:8] : cpu.data[3:0];
+    sound.choose = writes == 1 && to_link == 1 && at[13:1] == 0;
+    sound.give = writes == 1 && to_link == 1 && at[13:1] == 1;
+    sound.took = reads_link == 1 && cpu.as == 0;
 
     panel.p1 = p1;
     panel.p2 = p2;
@@ -715,34 +638,19 @@ component taito_f2(TURNED: u1 = 0) {
     switches = cat(panel_more.switches, panel.switches);
 
     // The Z80's side.
-    let za: u16 = zcpu.addr;
-    let z_reads: u1 = zcpu.mreq == 1 && zcpu.rd == 1;
-    let z_writes: u1 = zcpu.mreq == 1 && zcpu.wr == 1 && z_tick == 1;
     z_tick = third == 2;
-    zcpu.clock_enable = z_tick;
-    zcpu.reset = sound_link.reset;
-    zcpu.int = ym.irq;
-    zcpu.nmi = sound_link.nmi;
-    zcpu.din = zcpu.iorq == 1 ? 8'hFF
-      : za[15:14] == 0 ? audiocpu[cat(3'd0, za[13:0])]
-      : za[15:14] == 1 ? audiocpu[cat(bank & board[14][2:0], za[13:0])]
-      : za[15:13] == 6 ? sound_ram[za[12:0]]
-      : za[15:2] == 0x3800 ? ym.dout
-      : za == 0xE201 ? sound_link.z_dout : 8'h00;
-    sound_link.z_nibble = zcpu.data[3:0];
-    sound_link.z_choose = z_writes == 1 && za == 0xE200;
-    sound_link.z_give = z_writes == 1 && za == 0xE201 && z_wrote == 0;
-    sound_link.z_took = z_reads_link == 1 && z_reads == 0;
+    sound.step = z_tick;
+    sound.banks = board[14][2:0];
+    sound.chip_dout = ym.dout;
+    sound.chip_irq = ym.irq;
     ym.clock = third != 2;
-    ym.a = za[1:0];
-    ym.wr = zcpu.mreq == 1 && zcpu.wr == 1 && za[15:2] == 0x3800;
-    ym.din = zcpu.data;
+    ym.a = sound.chip_a;
+    ym.wr = sound.chip_wr;
+    ym.din = sound.chip_din;
     ym.va_din = adpcma[ym.va[19:0]];
     ym.vb_din = board[6][2] == 1 ? adpcma[ym.vb[19:0]] : adpcmb[ym.vb[18:0]];
     ssg = sar(ym.ssg, 2);
   }
-
-  reg z_wrote: u1;             // the Z80's write has taken effect
 
   tick {
     shown = blank;
@@ -829,20 +737,6 @@ component taito_f2(TURNED: u1 = 0) {
       }
     }
 
-    // The Z80's writes.
-    z_reads_link = zcpu.mreq == 1 && zcpu.rd == 1 && zcpu.addr == 0xE201;
-    if zcpu.mreq == 1 && zcpu.wr == 1 {
-      if zcpu.addr[15:13] == 6 {
-        sound_ram[zcpu.addr[12:0]] = zcpu.data;
-      } else if zcpu.addr == 0xF200 {
-        bank = zcpu.data[2:0];
-      }
-      if z_tick == 1 {
-        z_wrote = 1;
-      }
-    } else {
-      z_wrote = 0;
-    }
     third = third == 2 ? 2'd0 : third + 1;
 
     if along >= 3121 {

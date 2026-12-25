@@ -1,0 +1,42 @@
+{
+  "machine": "namco-63701x",
+  "name": "Namco 63701X",
+  "summary": "Namco's sample player of 1986: a microcontroller whose program plays two samples at a time out of 512 KiB of ROM.",
+  "partOf": [
+    "Namco 8-bit boards, 1984 to 1987"
+  ],
+  "parts": {
+    "namco_63701x": {
+      "name": "63701X sample player",
+      "about": "The two voices, and the samples' ROM that they read.",
+      "members": {
+        "rom": "Sample ROM",
+        "choice": "Each voice's chosen sample",
+        "plays": "Which voices play",
+        "block": "The block of the ROM that each voice reads",
+        "place": "Each voice's place in its block",
+        "volume": "Each voice's volume",
+        "silent": "Samples for which each voice stays silent",
+        "level": "Each voice's last sample"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's n63701x.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/n63701x.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's n63701x.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/n63701x.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

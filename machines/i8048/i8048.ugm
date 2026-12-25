@@ -15,7 +15,17 @@
 // comes right after it; here one look at the line in the last cycle decides both, so there is no such case. What the
 // source leaves open: the opcodes that Intel does not describe do nothing for one cycle, as in MAME; ORL and ANL on BUS
 // work on what was last written there; and MOVX leaves that as it was. Not described: single step, and programming.
-component i8048(RAM: u32 = 64) {
+//
+// UPI 1 is the UPI-41 and its relatives with the same instructions (8041A, 8042, 8641A, 8741A, 8742): an 8048 that another
+// processor, the master, sees as a device at two addresses. It has no memory outside and no BUS; instead the master
+// writes a byte with `master_wr` (its address is kept in F1) and reads with `master_rd`, each 1 for one tick: at
+// `master_a` 0 what the program last gave with OUT DBB,A, at 1 the status, whose bit 0 is that byte's, until it is
+// read, bit 1 the master's byte's, until IN A,DBB reads it, bit 2 F0, bit 3 F1 and bits 4 to 7 the program's (MOV
+// STS,A). The interrupt is that byte's too. After EN FLAGS, P24 falls when the master has read and P25 when it has
+// written, and each rises with the program's part; EN DMA only takes P26 and P27 from the program, and DMA itself is not
+// described. `program` is given for an address of 12 bits, of which these chips have 10 or 11. Where MAME, after an interrupt
+// that comes with JNIBF, returns to where JNIBF would jump, here the return is to the next instruction.
+component i8048(RAM: u32 = 64, UPI: u32 = 0) {
   in clock_enable: u1;
   in res: u1;         // the lines, each 1 at its active level
   in int: u1;
@@ -25,6 +35,11 @@ component i8048(RAM: u32 = 64) {
   in bus_in: u8;
   in p1_in: u8;       // the pins as others drive them, 1 where nothing pulls one down
   in p2_in: u8;
+  in master_a: u1;
+  in master_rd: u1;
+  in master_wr: u1;
+  in master_din: u8;
+  out master_dout: u8;
   out pc_out: u12;
   out address: u8;
   out movx: u1;
@@ -65,6 +80,12 @@ component i8048(RAM: u32 = 64) {
   reg timer_enabled: u1;
   reg serving: u1;    // from an interrupt to RETR
   reg clocked: u1;
+  reg given: u8;      // the master's byte
+  reg given_full: u1;
+  reg latch_full: u1; // the latch is the byte for the master, which it has not read
+  reg user: u4;       // bits 4 to 7 of the status
+  reg flags: u1;      // EN FLAGS
+  reg direct: u1;     // EN DMA
 
   reg second: u1;
   reg taking: u2;     // the interrupt that the next two cycles take: 1 the line's, 2 the timer's
@@ -76,6 +97,13 @@ component i8048(RAM: u32 = 64) {
   wire at: u8;        // the RAM's address that it uses
 
   fn two(o: u8) -> u1 {
+    if UPI == 1 {
+      match o {
+        0x02 | 0x08 | 0x80 | 0x81 | 0x88 | 0x90 | 0x91 | 0x98 => { return 0; }
+        0xd6 => { return 1; }
+        _ => {}
+      }
+    }
     match o[3:0] {
       0 | 1 => { return o[7:4] == 8 || o[7:4] == 9 || o[7:4] == 0xb; }
       2 => { return o[4] == 1 || o[7:4] == 0; }
@@ -105,6 +133,9 @@ component i8048(RAM: u32 = 64) {
 
   fn stack(high: u1) -> u8 { return 8 + cat(4'd0, sp, high); }
   fn masked(v: u8) -> u8 { return v & (RAM - 1)[7:0]; }
+  fn master_status() -> u8 { return cat(user, f1, f0, given_full, latch_full); }
+  // The bits of port 2 that the program drives.
+  fn driven() -> u8 { return cat(!direct, !direct, !flags, !flags, 4'd15); }
   fn word() -> u8 { return cat(c, ac, f0, bs, 1'd1, sp); }
 
   fn condition() -> u1 {
@@ -115,10 +146,11 @@ component i8048(RAM: u32 = 64) {
       4 => { return !t1; }
       5 => { return t1; }
       7 => { return f1; }
-      8 => { return int; }
+      8 => { return UPI == 1 ? latch_full : int; }
       9 => { return a != 0; }
       0xb => { return f0; }
       0xc => { return a == 0; }
+      0xd => { return !given_full; }
       0xe => { return !c; }
       _ => { return c; }
     }
@@ -130,12 +162,13 @@ component i8048(RAM: u32 = 64) {
     pointer = ram[cat(bs, bs, 2'd0, op[0])];
     at = op[3] ? cat(3'd0, bs, bs, op[2:0]) : masked(pointer);
     pc_out = second ? second_address() : pc;
-    movx = last && op[7:5] == 0b100 && op[3:1] == 0;
+    master_dout = master_a ? master_status() : latch;
+    movx = UPI == 0 && last && op[7:5] == 0b100 && op[3:1] == 0;
     read = movx && op[4] == 0;
     write = movx && op[4] == 1;
     address = pointer;
     data = a;
-    bus_read = last && op == 0x08;
+    bus_read = UPI == 0 && last && op == 0x08;
     bus = latch;
     p1 = port1;
     p2 = port2;
@@ -237,13 +270,13 @@ component i8048(RAM: u32 = 64) {
       0x09 => { a = p1_in & port1; }
       0x0a => { a = p2_in & port2; }
       0x39 => { port1 = a; }
-      0x3a => { port2 = a; }
+      0x3a => { port2 = (port2 & ~driven()) | (a & driven()); }
       0x88 => { latch = latch | program; after(); }
       0x89 => { port1 = port1 | program; after(); }
-      0x8a => { port2 = port2 | program; after(); }
+      0x8a => { port2 = port2 | (program & driven()); after(); }
       0x98 => { latch = latch & program; after(); }
       0x99 => { port1 = port1 & program; after(); }
-      0x9a => { port2 = port2 & program; after(); }
+      0x9a => { port2 = port2 & (program | ~driven()); after(); }
       _ => {}
     }
   }
@@ -274,15 +307,15 @@ component i8048(RAM: u32 = 64) {
       }
       5 => { timing = 1; counting = 0; prescaler = 0; }
       6 => { timing = 0; counting = 0; }
-      7 => { clocked = 1; }
+      7 => { if UPI == 0 { clocked = 1; } }
       8 => { f0 = 0; }
       9 => { f0 = ~f0; }
       0xa => { f1 = 0; }
       0xb => { f1 = ~f1; }
       0xc => { bs = 0; }
       0xd => { bs = 1; }
-      0xe => { mb = 0; }
-      _ => { mb = 1; }
+      0xe => { if UPI == 1 { direct = 1; } else { mb = 0; } }
+      _ => { if UPI == 1 { flags = 1; } else { mb = 1; } }
     }
   }
 
@@ -306,7 +339,45 @@ component i8048(RAM: u32 = 64) {
     }
   }
 
+  // The master's access.
+  proc serve() {
+    if master_wr {
+      if flags && !given_full { port2[5] = 0; }
+      given = master_din;
+      given_full = 1;
+      f1 = master_a;
+    }
+    if master_rd && !master_a {
+      if flags && latch_full { port2[4] = 0; }
+      latch_full = 0;
+    }
+  }
+
+  // The instructions that a UPI-41 has in place of the 8048's; 0x08, 0x80, 0x81, 0x88, 0x91 and 0x98 do nothing.
+  proc with_master() {
+    match op {
+      0x02 => {
+        latch = a;
+        latch_full = 1;
+        if flags { port2[4] = 1; }
+      }
+      0x22 => {
+        a = given;
+        given_full = 0;
+        if flags { port2[5] = 1; }
+      }
+      0x90 => { user = a[7:4]; }
+      _ => {}
+    }
+  }
+
   proc execute() {
+    if UPI == 1 {
+      match op {
+        0x02 | 0x08 | 0x22 | 0x80 | 0x81 | 0x88 | 0x90 | 0x91 | 0x98 => { with_master(); return; }
+        _ => {}
+      }
+    }
     match op[3:0] {
       0 | 1 => { if movx { if read { a = bus_in; } } else { with_ram(); } }
       2 => {
@@ -367,11 +438,13 @@ component i8048(RAM: u32 = 64) {
     f0 = 0; bs = 0; sp = 0; f1 = 0; mb = 0;
     int_enabled = 0; timer_enabled = 0; timing = 0; counting = 0; flag = 0; overflow = 0; serving = 0;
     clocked = 0;
+    given_full = 0; latch_full = 0; user = 0; flags = 0; direct = 0;
     latch = 0xff; port1 = 0xff; port2 = 0xff;
     second = 0; taking = 0;
   }
 
   tick {
+    if UPI == 1 { serve(); }
     if clock_enable {
       if res { reset(); return; }
       count();
@@ -390,7 +463,7 @@ component i8048(RAM: u32 = 64) {
           execute();
           second = 0;
           if !serving {
-            if int && int_enabled { taking = 1; }
+            if (int || given_full) && int_enabled { taking = 1; }
             else if overflow && timer_enabled { taking = 2; }
           }
         } else {
