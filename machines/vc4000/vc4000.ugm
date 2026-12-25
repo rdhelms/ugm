@@ -145,7 +145,7 @@ component vc4000 {
     let voices: u10 = (latch[2] & video.sound) == 1 ? 256 : 0;
     let hiss: u10 = (latch[3] & shift[0]) == 1 ? 256 : 0;
     let burst: u10 = shift[3] == 1 ? zext(blast[15:8], 10) : 0;
-    out_sound = zext(voices + hiss + burst, 16) * (zext(latch[1:0], 16) + 1) * 16;
+    out_sound = zext(voices + hiss + burst, 16) * (zext(latch[1:0], 16) + 1) * 10; // at most 30 680
   }
 
   comb {

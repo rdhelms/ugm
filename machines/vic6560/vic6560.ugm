@@ -53,7 +53,7 @@ component mos6560(PAL: u1 = 1) {
   out dout: u8;
   out bus: u8;
   out frame: u1;    // 1 in the tick after the picture's last line has been drawn
-  out audio: u10;
+  out audio: u11;
   out sample: u1;
 
   const CYCLES: u7 = PAL == 1 ? 71 : 65;
@@ -103,7 +103,7 @@ component mos6560(PAL: u1 = 1) {
   mem counter: u7[4];   // the three voices and the noise
   mem bits: u8[4];    
   reg noise: u16;
-  reg sum: u10;
+  reg sum: u11;
 
   wire tall: u1;
   wire interlace: u1;
@@ -149,7 +149,7 @@ component mos6560(PAL: u1 = 1) {
     frame = line == TOP + HEIGHT && cycle == 0;
     level = zext(zext(bits[0][0], 3) + zext(bits[1][0], 3) + zext(bits[2][0], 3) + zext(bits[3][0], 3), 6) * zext(r[14][3:0], 6);
     sample = clocks == 15;
-    audio = sum + zext(level, 10);
+    audio = sum + zext(level, 11);
   }
 
   tick {
@@ -250,7 +250,7 @@ component mos6560(PAL: u1 = 1) {
         }
       }
     }
-    sum = sample == 1 ? 10'd0 : audio;
+    sum = sample == 1 ? 11'd0 : audio;
     clocks = clocks + 1;
 
     if access == 1 && rw == 0 {
