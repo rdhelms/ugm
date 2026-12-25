@@ -307,7 +307,7 @@ export type FromRunner =
   | { t: 'checked'; id: number; roots: string[]; root: string | null; error: string | null; at: Pos | null; ms: number }
   | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
   // advancing: the machine is running or stepping, so the worker spends its time running ticks.
-  | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; room: RoomStatus | null; rewind: RewindStatus | null }
+  | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; fitted: number; room: RoomStatus | null; rewind: RewindStatus | null } // fitted: how many times the machine's module has been fitted to what it does (fitter.ts)
   // The machine changed the content of a save or media memory; disk: the id of a removable medium's content.
   | { t: 'save'; name: string; bytes: Uint8Array; disk: string | null }
   | { t: 'drives'; drives: DriveStatus[] } // sent when it differs from the last

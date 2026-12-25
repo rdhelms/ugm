@@ -24,6 +24,7 @@ import { Bytes, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, type Path
 import { bodySize, expressions, optimize, statements } from './optimize.ts';
 import { Body, LOAD, Module, STORE, markWritten, T_F32, T_F64, T_I32, T_I64, Unsupported, alignOf, bytesOf, kindOf, maskOf, s32, s64, typesOf, type Kind } from './wasmcode.ts';
 import { INSTRUCTIONS, NAN, type Instruction } from './instructions.ts';
+import { firstArm, mostly, oddsOf, worthAlways, worthBoth, worthSkipping, type Odds, type Tally } from './tally.ts';
 import { PASSING } from './trace.ts';
 import type { Saw } from './closure.ts';
 import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWritten, type Literal } from './analysis.ts';
@@ -84,6 +85,9 @@ const ONCE_SIZE = 3000;
 // more than ONCE_SIZE because each tick runs every body: calling two bodies of 3,000 to 6,000 cost the SNES 5% of its speed.
 const TICK_SIZE = 10000;
 
+const COUNT_BYTES = 8; // the counts of one test, in a module that counts them
+const CALLED = 20; // what a call costs, in expression nodes, where the choice between two ways of computing depends on it
+
 // The writes of a memory of more elements than this are followed (Executor.writtenSince): comparing a smaller one costs
 // a host little.
 const FOLLOWED_OVER = 2 ** 18;
@@ -100,6 +104,8 @@ export type Layout = {
   changed: string; // the global whose bits the host sets when it writes a register, a memory or an input (Changes)
   hostWatch: number[];
   paths: PathHost | null; // what its paths need (paths.ts); null: no loop of it has any
+  bytes: number; // the bytes of the linear memory that all this takes
+  tests: number; // how many tests it has (tally.ts)
 };
 
 export type WasmProgram = { bytes: Uint8Array; layout: Layout };
@@ -160,9 +166,17 @@ class Generator {
   private readonly writtenAt: (number | null)[]; // Layout.written
   private readonly mark: number;
   private readonly fSaw: number = 0;
+  private tests = 0; // the number of the next test (tally.ts)
+  private readonly tally: Tally | null;
+  private counted: number | null = null; // in a function that counts tests, the local that holds what a test found
+  private readonly countsAt: number | null; // in a module that counts its tests, where it keeps the counts
 
-  constructor(d: I.Design, seenOver: number | null) {
+  // `seenOver`: for a module that tells what it reads. `tests`: a tally of the tests, for a module made for it, or the address
+  // at which a module counts them: for each test 32 bits for how often it was made, and 32 for how often it found 0.
+  constructor(d: I.Design, seenOver: number | null, tests: Tally | number | null = null) {
     this.d = d;
+    this.tally = typeof tests === 'number' ? null : tests;
+    this.countsAt = typeof tests === 'number' ? tests : null;
     const a = new Analysis(d);
     this.a = a;
     const m = this.m;
@@ -317,6 +331,8 @@ class Generator {
     this.run(fRunHost, fSettle, fRefresh, fSettleHost, fClock);
     this.refresh(fRefresh);
     this.init(fInit);
+    const bytes = this.top;
+    if (this.countsAt !== null) this.top = this.countsAt + COUNT_BYTES * this.tests;
     m.pages = Math.max(1, Math.ceil(this.top / 65536));
     const exportName = (g: number): string => this.m.exportedAs(g);
     return {
@@ -331,6 +347,8 @@ class Generator {
         round: this.round ? 'round' : null,
         changed: 'changed',
         hostWatch: this.a.hostWatch,
+        bytes,
+        tests: this.tests,
         paths: this.loops.length === 0 ? null : {
           design: d,
           memAt: this.memAt,
@@ -349,8 +367,42 @@ class Generator {
     };
   }
 
+  // Begins what runs when the i32 on the stack is not 0, as the next test: it is counted, or the engine told its way.
+  private if(bt?: number[]): void {
+    const b = this.b;
+    const odds = this.odds();
+    if (this.countsAt !== null) {
+      const at = this.countsAt + COUNT_BYTES * (this.tests - 1);
+      const x = this.counted ??= b.local(T_I32);
+      b.set(x);
+      this.countOne(at);
+      b.i32(0); b.i32(0); b.mem(0x28, 2, at + 4); b.get(x); b.op(0x45, 0x6a); b.mem(0x36, 2, at + 4);
+      b.get(x);
+    }
+    const way = odds && mostly(odds);
+    if (way !== null) b.hint(way);
+    b.if(bt);
+  }
+
+  private countOne(at: number): void {
+    const b = this.b;
+    b.i32(0); b.i32(0); b.mem(0x28, 2, at); b.i32(1); b.op(0x6a); b.mem(0x36, 2, at);
+  }
+
+  // Takes the number of the next test; what is known of it (null without a tally).
+  private odds(): Odds | null {
+    const i = this.tests++;
+    return this.tally && oddsOf(this.tally, i);
+  }
+
+  // What the next test will be, without taking its number.
+  private nextOdds(): Odds | null {
+    return this.tally && oddsOf(this.tally, this.tests);
+  }
+
   // Starts the body of a function with `params` wasm parameters.
   private begin(params: number): void {
+    this.counted = null;
     this.b = new Body(params);
   }
 
@@ -453,7 +505,7 @@ class Generator {
     const b = this.b;
     b.gget(memo.have);
     r.params.forEach((_, j) => { b.get(j); b.gget(memo.args[j][0]); b.op(0x46, 0x71); });
-    b.if();
+    this.if();
     memo.result.forEach((g) => b.gget(g));
     b.op(0x0f);
     b.end();
@@ -533,7 +585,7 @@ class Generator {
     this.hoisted = new Map();
     const b = this.b;
     b.gget(this.stale);
-    b.if();
+    this.if();
     b.call(fRefresh);
     b.end();
     b.gget(this.E);
@@ -567,7 +619,14 @@ class Generator {
         } else {
           this.guardTest([g[i]]);
         }
-        b.if();
+        const odds = this.nextOdds();
+        if (mask !== null && odds && worthAlways(odds, this.settledWith(step))) {
+          this.odds();
+          b.op(0x1a);
+          b.block();
+        } else {
+          this.if();
+        }
         open.push({ test: tests[i], outer: this.hoisted });
         this.hoisted = new Map(this.hoisted);
       }
@@ -578,6 +637,13 @@ class Generator {
     close(0);
     this.shared = null;
     this.hoisted = new Map();
+  }
+
+  // The expression nodes of the values that a settle computes after the same test of changes as `step`, from it on.
+  private settledWith(step: Step): number {
+    let n = 0;
+    for (let i = this.order!.indexOf(step); i < this.order!.length && this.order![i].mask === step.mask; i++) n += nodes(this.order![i].value);
+    return n;
   }
 
   // settleRest: the guarded signals whatever their guards, after the lazy signals are made to be computed again; and
@@ -616,7 +682,7 @@ class Generator {
       this.b.gget(this.epoch[k]);
       this.b.gget(this.E);
       this.b.op(0x52); // ne
-      this.b.if();
+      this.if();
       this.b.gget(this.E);
       this.b.gset(this.epoch[k]);
       this.expr(c.value);
@@ -741,7 +807,7 @@ class Generator {
     const next = b.loop();
     b.get(n); b.get(0); b.op(0x4f); b.brIf(done);
     b.get(n); b.get(0); b.i32(1); b.op(0x6b); b.op(0x46);
-    b.if(); b.call(fSettle); b.else(); this.settleNeeded(fRefresh); b.end();
+    this.if(); b.call(fSettle); b.else(); this.settleNeeded(fRefresh); b.end();
     if (this.a.hostWatch.length) {
       this.a.hostWatch.forEach((s, i) => {
         const k = kindOf(this.d.signals[s].width);
@@ -750,10 +816,10 @@ class Generator {
         this.eq(k);
         if (i > 0) b.op(0x72);
       });
-      b.if();
+      this.if();
       b.call(fRest);
       b.get(n); b.call(this.fVisit);
-      b.if(); b.call(fClock); b.get(n); b.i32(1); b.op(0x6a); b.op(0x0f); b.end();
+      this.if(); b.call(fClock); b.get(n); b.i32(1); b.op(0x6a); b.op(0x0f); b.end();
       b.end();
     }
     this.clock();
@@ -838,7 +904,7 @@ class Generator {
       case 'set': this.set(s); return;
       case 'if':
         this.test(s.cond);
-        b.if();
+        this.if();
         this.block(s.then, ret);
         if (s.else.length) { b.else(); this.block(s.else, ret); }
         b.end();
@@ -957,7 +1023,7 @@ class Generator {
     b.get(comes); b.op(0x45); b.brIf(out);
     // A new place takes the entry of the two that has no path, or this one.
     b.get(entry); b.mem(0x28, 2, at + 12);
-    b.if();
+    this.if();
     b.get(entry); b.i32(PLACE_BYTES); b.op(0x73); b.set(entry);
     b.end();
     b.get(entry); b.get(key); b.mem(0x37, 3, at);
@@ -969,7 +1035,7 @@ class Generator {
     b.get(path); b.op(0x45); b.brIf(none);
     b.get(counter); b.get(path); b.callIndirect(this.pathType); b.tee(to);
     b.get(counter); b.op(0x47);
-    b.if();
+    this.if();
     b.get(to); b.set(counter);
     b.i32(1); b.set(comes);
     b.br(next);
@@ -983,7 +1049,7 @@ class Generator {
     b.get(entry); b.mem(0x28, 2, at + 8); b.i32(1); b.op(0x6a); b.tee(to);
     b.mem(0x36, 2, at + 8);
     b.get(to); b.gget(this.often); b.op(0x46);
-    b.if();
+    this.if();
     b.i32(l); b.get(entry); b.get(counter); b.call(this.fRecord);
     b.end();
     b.end();
@@ -1072,7 +1138,7 @@ class Generator {
       b.tee(t);
       b.i32(size);
       b.op(0x49); // lt_u
-      b.if(bt);
+      this.if(bt);
       b.get(t);
       scale();
       b.set(addr);
@@ -1082,7 +1148,7 @@ class Generator {
       b.tee(t);
       b.i64(size);
       b.op(0x54); // lt_u
-      b.if(bt);
+      this.if(bt);
       b.get(t);
       b.op(0xa7);
       scale();
@@ -1097,7 +1163,7 @@ class Generator {
       b.get(hi);
       b.op(0x50); // eqz
       b.op(0x71);
-      b.if(bt);
+      this.if(bt);
       b.get(lo);
       b.op(0xa7);
       scale();
@@ -1132,6 +1198,10 @@ class Generator {
       const labels: object[] = [];
       for (let i = arms.length - 1; i >= 0; i--) labels[i] = b.block();
       const none = arms.findIndex((a) => a.all);
+      // Each arm is a test. The one that runs in most of the runs is tried first, which a processor guesses better.
+      const first = this.tests;
+      const runs = arms.map(() => this.odds()?.made ?? 0);
+      const best = firstArm(runs);
       if (w <= DISPATCH_BITS) {
         // A table from each value to the index of the arm that runs for it (arms.length: none).
         const n = 1 << w;
@@ -1146,6 +1216,13 @@ class Generator {
         b.i32(1);
         b.op(0x74);
         b.mem(LOAD['2i32'], 1, at);
+        if (best >= 0) {
+          const arm = b.local(T_I32);
+          b.tee(arm); b.i32(best); b.op(0x46);
+          b.hint(1);
+          b.brIf(labels[best]);
+          b.get(arm);
+        }
         b.brTable(labels, out);
       } else {
         const targets: object[] = [];
@@ -1159,6 +1236,7 @@ class Generator {
       }
       for (let i = 0; i < arms.length; i++) {
         b.end();
+        if (this.countsAt !== null) this.countOne(this.countsAt + COUNT_BYTES * (first + i));
         this.block(arms[i].body, ret);
         b.br(out);
       }
@@ -1179,7 +1257,7 @@ class Generator {
         this.eq(k);
         if (i > 0) b.op(0x72);
       });
-      b.if();
+      this.if();
       this.block(arm.body, ret);
       b.else();
       depth++;
@@ -1286,7 +1364,7 @@ class Generator {
     const amount = (): void => { b.get(c); b.op(0xad); };
     const [left, right] = [0x86, 0x88];
     b.get(c); b.i32(64); b.op(0x4f); // c >= 64
-    b.if(this.m.blockType('pair'));
+    this.if(this.m.blockType('pair'));
     if (op === 'shl') { b.i64(0); b.get(lo); amount(); b.op(left); }
     else { b.get(hi); amount(); b.op(right); b.i64(0); }
     b.else();
@@ -1446,7 +1524,20 @@ class Generator {
       }
       case 'mux':
         this.test(e.c);
-        b.if(this.m.blockType(k));
+        if (k !== 'pair' && this.tally) {
+          const spare = this.nextOdds()!;
+          if (worthBoth(spare, this.cost(e.t) + this.cost(e.f))) {
+            this.odds();
+            const c = b.local(T_I32);
+            b.set(c);
+            this.expr(e.t);
+            this.expr(e.f);
+            b.get(c);
+            b.op(0x1b); // select
+            return;
+          }
+        }
+        this.if(this.m.blockType(k));
         this.expr(e.t);
         b.else();
         this.expr(e.f);
@@ -1493,7 +1584,7 @@ class Generator {
         b.get(addr); b.i32(alignOf(eb)); b.op(0x76); b.tee(element);
         b.mem(LOAD['1i32'], 0, told);
         b.gget(this.round); b.op(0x47);
-        b.if();
+        this.if();
         b.get(element); b.gget(this.round); b.mem(STORE['1i32'], 0, told);
         b.i32(slot); b.get(element); b.call(this.fSaw);
         b.end();
@@ -1511,6 +1602,17 @@ class Generator {
     if (r) this.exprAs(r, 'pair'); else this.zero('pair');
     this.b.i32(w);
     this.b.call(this.fWide);
+  }
+
+  // About what computing e here costs, in expression nodes, counted up to `most`; what may cost much more than its nodes
+  // is taken as costing CALLED, and what has been computed already as costing 1.
+  private cost(e: I.Expr, most = 100): number {
+    if (this.hoistable(e) || (!this.raw && this.hoisted.has(e))) return 1;
+    const { k } = e;
+    const lazy = k === 'sig' && this.a.lazy[this.a.target[e.slot]];
+    let n = k === 'call' || lazy || kindOf(e.w) === 'pair' || (k === 'bin' && (e.op === 'divu' || e.op === 'remu')) ? CALLED : 1;
+    forChildren(e, (x) => { if (n < most) n += this.cost(x, most - n); });
+    return n;
   }
 
   private binary(e: I.Expr & { k: 'bin' }): void {
@@ -1546,7 +1648,26 @@ class Generator {
         b.op(codes[ok === 'i32' ? 0 : 1]);
         return;
       }
-      case 'and': case 'or': case 'xor': both(); this.logic(k, op); return;
+      case 'and': case 'or':
+        // Of a test, a module that counts makes each operand's, and one made for a tally those that are worth it.
+        if (w === 1 && (this.countsAt !== null || this.tally)) {
+          this.expr(e.l);
+          const odds = this.nextOdds();
+          if (odds && !worthSkipping(odds.made === 0 ? 0 : op === 'and' ? 1 - odds.yes : odds.yes, this.cost(e.r))) {
+            this.odds();
+            this.expr(e.r);
+            this.logic(k, op);
+            return;
+          }
+          this.if([T_I32]);
+          if (op === 'and') { this.expr(e.r); b.else(); b.i32(0); } else { b.i32(1); b.else(); this.expr(e.r); }
+          b.end();
+          return;
+        }
+        both();
+        this.logic(k, op);
+        return;
+      case 'xor': both(); this.logic(k, op); return;
       case 'add': case 'sub': case 'mul': {
         if (k === 'pair') { this.wide(WIDE[op], e.l, e.r, w); return; }
         both();
@@ -1562,7 +1683,7 @@ class Generator {
         this.expr(e.l); b.set(x);
         this.expr(e.r); b.tee(y);
         b.op(k === 'i32' ? 0x45 : 0x50); // eqz
-        b.if(this.m.blockType(k));
+        this.if(this.m.blockType(k));
         if (op === 'divu') this.constant(maskOf(w), k); else b.get(x);
         b.else();
         b.get(x); b.get(y);
@@ -1621,7 +1742,7 @@ class Generator {
           return;
         }
         b.get(c); b.i32(w); b.op(0x4f); // c >= w
-        b.if(this.m.blockType(k));
+        this.if(this.m.blockType(k));
         this.zero(k);
         b.else();
         if (k === 'pair') this.shiftPair(op, x, c, w);
@@ -1867,6 +1988,12 @@ export function wasmProgram(d: I.Design, seeing = false): WasmProgram {
   return p;
 }
 
+// The module of a Design made for what `tally` says that its machine does. It computes what the Design's other module does,
+// and lays out its linear memory as that one does (WasmMachine.adopt).
+export function wasmProgramFor(d: I.Design, tally: Tally): WasmProgram {
+  return new Generator(optimize(d), null, tally).program();
+}
+
 // Why a Design has no module (null: it has one).
 export function wasmSupport(d: I.Design): string | null {
   try {
@@ -1902,6 +2029,8 @@ const TOGETHER = 24; // how many paths are waited for before their module is mad
 
 // The paths of one machine: recorded when its module asks (Generator.paths), compiled some at a time, and put into the
 // module's table of functions, where it finds them.
+type Made = { module: WebAssembly.Module; places: number[] }; // for each path of a module of paths, its place in the table
+
 class Paths {
   private readonly host: PathHost;
   private readonly from: ConstructorParameters<typeof Recorder>[1];
@@ -1911,10 +2040,13 @@ class Paths {
   private readonly counts: Int32Array;
   private readonly keys: BigUint64Array;
   private waiting: { loop: number; entry: number; key: bigint; path: Path }[] = [];
+  readonly modules: Made[];
   private made = 1; // the number of the next path
 
-  constructor(host: PathHost, m: Executor, ex: Exports) {
+  // `modules`: those that a machine has made whose linear memory this one's now holds.
+  constructor(host: PathHost, m: Executor, ex: Exports, modules: readonly Made[]) {
     this.host = host;
+    this.modules = [...modules];
     this.ex = ex;
     this.table = ex.paths as WebAssembly.Table;
     this.words = new Uint32Array(ex.memory.buffer);
@@ -1932,6 +2064,14 @@ class Paths {
       },
       sig: (i) => m.signalValue(i),
     };
+    for (const x of modules) this.place(x);
+  }
+
+  private place({ module, places }: Made): void {
+    const made = new WebAssembly.Instance(module, { main: this.ex as WebAssembly.ModuleImports }).exports;
+    this.made += places.length;
+    this.table.grow(Math.max(0, this.made - this.table.length));
+    places.forEach((n, i) => this.table.set(n, made[`p${i}`] as () => void));
   }
 
   get count(): number { return this.made - 1; }
@@ -1954,48 +2094,69 @@ class Paths {
     const list = this.waiting;
     this.waiting = [];
     const bytes = pathModule(this.host, list.map((x) => ({ loop: this.host.loops[x.loop], path: x.path })));
-    const made = new WebAssembly.Instance(new WebAssembly.Module(bytes as BufferSource), { main: this.ex as WebAssembly.ModuleImports }).exports;
-    this.table.grow(this.made + list.length - this.table.length);
+    const first = this.made;
+    const made = { module: new WebAssembly.Module(bytes as BufferSource), places: list.map((_, i) => first + i) };
+    this.modules.push(made);
+    this.place(made);
     list.forEach((x, i) => {
       const at = this.host.loops[x.loop].places + x.entry;
       if (this.keys[at / 8] !== x.key) return; // another place has taken the entry
-      const n = this.made + i;
-      this.table.set(n, made[`p${i}`] as () => void);
+      const n = first + i;
       let link = at / 4 + 3;
       let before = 0;
       for (; this.words[link] !== 0; before++) link = this.host.next / 4 + this.words[link];
       this.words[link] = n;
       this.counts[at / 4 + 2] = before + 1 < EACH ? 0 : NEVER;
     });
-    this.made += list.length;
   }
 }
 
-// An executor that runs the module of a Design.
+// All that a WasmMachine holds between two runs, for another machine of the same Design's modules, in this worker or in
+// another one: its linear memory, the globals that hold its signals and marks, and the paths that it has made.
+export type Held = { memory: Uint8Array; globals: [string, number | bigint][]; paths: readonly Made[] };
+
+// An executor that runs a module of a Design.
 export class WasmMachine implements Executor {
   readonly design: I.Design;
-  private readonly ex: Exports;
-  private readonly regs: (Uint32Array | BigUint64Array)[];
-  private readonly sigs: (WebAssembly.Global[] | bigint)[];
-  private readonly views: (Uint8Array | Uint16Array | Uint32Array | BigUint64Array)[];
-  private readonly written: (Uint32Array | null)[];
-  private readonly marked: WebAssembly.Global;
-  private readonly stale: WebAssembly.Global;
-  private readonly changed: WebAssembly.Global;
+  private readonly layout: Layout;
+  private readonly saw: Saw;
+  private readonly often: number;
   private readonly hostWatch: Set<number>;
   private readonly hostReads: Set<number>;
   private visit: (n: number) => boolean = () => false;
-  private readonly paths: Paths | null = null;
-
-  private readonly round: WebAssembly.Global | null;
+  // What follows is of the instance of the module, which `adopt` changes for another.
+  private ex!: Exports;
+  private regs!: (Uint32Array | BigUint64Array)[];
+  private sigs!: (WebAssembly.Global[] | bigint)[];
+  private views!: (Uint8Array | Uint16Array | Uint32Array | BigUint64Array)[];
+  private written!: (Uint32Array | null)[];
+  private marked!: WebAssembly.Global;
+  private stale!: WebAssembly.Global;
+  private changed!: WebAssembly.Global;
+  private round!: WebAssembly.Global | null;
+  private paths: Paths | null = null;
 
   constructor(design: I.Design, module: WebAssembly.Module, layout: Layout, often = OFTEN, saw: Saw = () => {}) {
     this.design = design;
+    this.layout = layout;
+    this.often = often;
+    this.saw = saw;
+    this.hostWatch = new Set(layout.hostWatch);
+    this.hostReads = new Set(hostReads(design));
+    this.begin(module);
+    design.regs.forEach((r, i) => this.setRegValue(i, r.init));
+    design.mems.forEach((m, i) => { if (m.init !== null) design.tables[m.init].values.forEach((v, k) => this.setMemValue(i, k, v)); });
+    this.follow([]);
+  }
+
+  // Makes an instance of a module of the Design, whose state is all 0.
+  private begin(module: WebAssembly.Module): void {
+    const { design, layout } = this;
     const instance = new WebAssembly.Instance(module, { env: {
       wide,
       wide_test: wideTest,
       visit: (n: number) => (this.visit(n) ? 1 : 0),
-      saw,
+      saw: this.saw,
       record: (loop: number, entry: number, step: number) => this.paths!.record(loop, entry, step),
     } });
     this.ex = instance.exports as Exports;
@@ -2004,8 +2165,6 @@ export class WasmMachine implements Executor {
     this.stale = g(layout.stale);
     this.changed = g(layout.changed);
     this.round = layout.round === null ? null : g(layout.round);
-    this.hostWatch = new Set(layout.hostWatch);
-    this.hostReads = new Set(hostReads(design));
     const buffer = this.ex.memory.buffer;
     this.regs = design.regs.map((x, i) => (x.width <= 32 ? new Uint32Array(buffer, layout.regs[i], 1) : new BigUint64Array(buffer, layout.regs[i], x.width <= 64 ? 1 : 2)));
     this.views = design.mems.map((m, i) => {
@@ -2016,14 +2175,53 @@ export class WasmMachine implements Executor {
     this.marked = g(layout.mark);
     if (this.round) this.round.value = 1;
     this.ex.init();
-    design.regs.forEach((r, i) => this.setRegValue(i, r.init));
-    design.mems.forEach((m, i) => { if (m.init !== null) design.tables[m.init].values.forEach((v, k) => this.setMemValue(i, k, v)); });
     this.stale.value = 1;
     this.changed.value = -1n;
-    if (layout.paths) {
-      g('often').value = often;
-      this.paths = new Paths(layout.paths, this, this.ex);
-    }
+  }
+
+  // Follows the paths of the state that the instance holds, `made` before it, and those made from here on.
+  private follow(made: readonly Made[]): void {
+    if (!this.layout.paths) return;
+    (this.ex.often as WebAssembly.Global).value = this.often;
+    this.paths = new Paths(this.layout.paths, this, this.ex, made);
+  }
+
+  held(): Held {
+    const h = this.holds();
+    return { ...h, memory: h.memory.slice() };
+  }
+
+  // What `held` gives, whose memory is the machine's own.
+  private holds(): Held {
+    return {
+      memory: new Uint8Array(this.ex.memory.buffer, 0, this.layout.bytes),
+      globals: Object.entries(this.ex).flatMap(([name, x]): [string, number | bigint][] => (x instanceof WebAssembly.Global ? [[name, x.value as number | bigint]] : [])),
+      paths: this.paths?.modules ?? [],
+    };
+  }
+
+  hold(h: Held): void {
+    if (h.memory.byteLength !== this.layout.bytes) throw new Error('what a machine of another module held');
+    new Uint8Array(this.ex.memory.buffer).set(h.memory);
+    for (const [name, value] of h.globals) (this.ex[name] as WebAssembly.Global).value = value;
+    this.stale.value = 1;
+    this.changed.value = -1n;
+    this.follow(h.paths);
+  }
+
+  // What a machine whose module counts its tests has counted.
+  tally(): Tally {
+    const { bytes, tests } = this.layout;
+    const counts = new Uint32Array(this.ex.memory.buffer, bytes, 2 * tests);
+    const every = (odd: number): Float64Array => Float64Array.from({ length: tests }, (_, i) => counts[2 * i + odd]);
+    return { made: every(0), zero: every(1) };
+  }
+
+  // Goes on, from where it is, with another module of its Design (wasmProgramFor).
+  adopt(module: WebAssembly.Module): void {
+    const h = this.holds();
+    this.begin(module);
+    this.hold(h);
   }
 
   // How many paths (paths.ts) have been made so far.
@@ -2167,6 +2365,16 @@ export class WasmMachine implements Executor {
   }
 }
 
+// Runs a machine of the Design from what another held, for `ticks` ticks in which the host changes nothing, and counts
+// its tests.
+export function tallyOf(design: I.Design, h: Held, ticks: number): Tally {
+  const { layout, bytes } = new Generator(optimize(design), null, h.memory.byteLength).program();
+  const m = new WasmMachine(design, new WebAssembly.Module(bytes as BufferSource), layout);
+  m.hold(h);
+  m.run(ticks, [], () => false);
+  return m.tally();
+}
+
 const modules = new WeakMap<I.Design, WebAssembly.Module>();
 const seeingModules = new WeakMap<I.Design, WebAssembly.Module>();
 
@@ -2196,6 +2404,19 @@ function machineOf(design: I.Design, often?: number): WasmMachine {
   }
   return new WasmMachine(design, module, p.layout, often);
 }
+
+// The module that the machines that `wasm` makes of a Design run, once it is compiled; and has those that it makes from
+// here on run another of the Design's modules (wasmProgramFor).
+export const usedModule = (design: I.Design): WebAssembly.Module => modules.get(design)!;
+export function useModule(design: I.Design, module: WebAssembly.Module): void { modules.set(design, module); }
+
+// The same tier, with a module made for a tally that `tally` gives for a number of tests: for checks.
+export const wasmFor = (tally: (tests: number) => Tally, often?: number) => (design: I.Design): WasmMachine => {
+  const m = machineOf(design, often);
+  const p = wasmProgramFor(design, tally(wasmProgram(design).layout.tests));
+  m.adopt(new WebAssembly.Module(p.bytes as BufferSource));
+  return m;
+};
 
 // Compiles a Design's module without blocking (as a page must for a large module), so that `wasm` then runs it.
 export async function prepareWasm(design: I.Design): Promise<void> {

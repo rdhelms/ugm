@@ -6,7 +6,9 @@
 import { CHANGE_SECONDS, applyMod, carryState, editTarget, checkMod, fingerprint, parseTargetKey, placeValue, RULES_FILE, Search, expressionOf, byteOf, findWords, memoryBytes, readText, textsIn, setFound, setPlace, targetBytes, withRules, descriptionOf, eventsOf, recordingOf, type Description, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Contents, type Design, type Lenses, type Look, type Alphabet, type Found, type Mod, type Source, type Tier, type VideoFrame, type WordPlace } from '../src/index.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
-import { prepareWasm, wasm, wasmSupport } from '../src/wasm.ts';
+import { prepareWasm, usedModule, useModule, wasm, WasmMachine, wasmSupport } from '../src/wasm.ts';
+import type { Tally } from '../src/tally.ts';
+import type { FromFitter, ToFitter } from './fitter.ts';
 import { roots } from './roots.ts';
 import { parseRoot } from '../src/elaborate.ts';
 import { sha256Of, type Content } from '../src/content.ts';
@@ -69,7 +71,7 @@ let slice = 256; // ticks per call to run, adapted so that each call is short
 // machine wrote.
 let kept = new Map<string, Uint32Array | string>();
 let keepMedia = true;
-let measured = { wall: 0, tick: 0, rate: 0 };
+let measured = { wall: 0, tick: 0, rate: 0, busy: 0 }; // busy: how long the worker has run ticks since `wall`
 // What the worker does next: after a time (`timer`), or, when it has more to run than it had time for, as soon as it has
 // taken the messages that wait (`soon`). A browser makes a timer that a timer sets wait 4 ms, a quarter of the time of a
 // machine that this computer cannot run at its speed.
@@ -306,7 +308,10 @@ function withTheRules(sources: Source[], root: string, text: string): Ruled {
   return { ...w, design: elaborate(w.sources, w.root) };
 }
 
+let whole: { sources: Source[]; root: string } | null = null; // the description open, with its rules
+
 function identify(d: { sources: Source[]; root: string }): void {
+  whole = { sources: d.sources, root: d.root };
   designId = designKey(d.sources, d.root);
   description = descriptionOf(d.sources, d.root);
 }
@@ -487,7 +492,7 @@ function status(): void {
   const room = together && { turn: together.turn, waitingFor: together.waitingFor(), diverged: together.diverged };
   const r = rewind;
   const keeps = r && { earliest: tickBase + r.earliest, bytes: r.bytes, budget: r.budget, stateBytes: r.shadowBytes, captureMs: r.lastCaptureMs, aheadMs };
-  send({ t: 'status', tick: tickBase + (shownBack ? shownBack.tick : session ? session.tick : 0), running, advancing: running || stepping !== null || holding !== null, ticksPerSecond: measured.rate, room, rewind: keeps });
+  send({ t: 'status', tick: tickBase + (shownBack ? shownBack.tick : session ? session.tick : 0), running, advancing: running || stepping !== null || holding !== null, ticksPerSecond: measured.rate, fitted: fitting?.design === design ? fitting!.times : 0, room, rewind: keeps });
   tellDrives();
 }
 
@@ -765,16 +770,60 @@ function pace(): void {
     }
   }
   if (want > 0) advance(want, false, true);
+  measured.busy += performance.now() - now;
   if (rewindBudget > 0) maybeCapture(performance.now());
   if (now - measured.wall >= 500) {
     if (measured.wall > 0) measured.rate = ((tick() - measured.tick) * 1000) / (now - measured.wall);
-    measured = { wall: now, tick: tick(), rate: measured.rate };
+    fit(measured.busy, now - measured.wall);
+    measured = { wall: now, tick: tick(), rate: measured.rate, busy: 0 };
     checkSave();
     status();
   }
   // A thousandth of a second's ticks still to run, once the time for this turn is over: the machine is behind.
   if (rate === null || paceTick + ((performance.now() - paceWall) / 1000) * rate - session.tick > rate / 1000 && performance.now() - now >= BUDGET_MS) soon(pace);
   else timer = setTimeout(pace, 4);
+}
+
+// The fitting of the machine's module to what the machine does (fitter.ts), for a machine that takes more than FIT_SHARE of
+// the worker's time: first when it has run for FIT_FIRST_MS, then again each time that it has run FIT_AGAIN times as long,
+// since a game does other things later than at its start. The machine runs on meanwhile.
+const FIT_SHARE = 0.5;
+const FIT_FIRST_MS = 1500;
+const FIT_AGAIN = 4;
+const FIT_SECONDS = 0.25; // how much of the machine's time the fitter counts
+let fitting: { design: Design; ran: number; next: number; tally: Tally | null; times: number; worker: Worker | null } | null = null;
+
+// The worker has run ticks for `busy` of the last `wall` milliseconds.
+function fit(busy: number, wall: number): void {
+  const machine = session!.machine;
+  const c = design!.host.clock;
+  if (!(machine instanceof WasmMachine) || !c || typeof Worker !== 'function') return;
+  if (fitting?.design !== design) {
+    fitting?.worker?.terminate();
+    fitting = { design: design!, ran: 0, next: FIT_FIRST_MS, tally: null, times: 0, worker: null };
+  }
+  const f = fitting!;
+  f.ran += wall;
+  if (f.worker || f.ran < f.next || busy < FIT_SHARE * wall) return;
+  f.next = FIT_AGAIN * f.ran;
+  const worker = f.worker = new Worker(new URL('./fitter.js', import.meta.url), { type: 'module' });
+  const end = (): void => {
+    worker.terminate();
+    f.worker = null;
+  };
+  worker.onmessage = (e: MessageEvent<FromFitter>) => {
+    end();
+    if (fitting !== f || design !== f.design || !e.data) return;
+    f.tally = e.data.tally;
+    f.times++;
+    useModule(f.design, e.data.module);
+    const m = session!.machine;
+    if (m instanceof WasmMachine) m.adopt(e.data.module);
+  };
+  worker.onerror = end; // the machine runs on as it is
+  const held = machine.held();
+  const { sources, root } = whole!;
+  worker.postMessage({ sources, root, module: usedModule(design!), held, ticks: Math.ceil((FIT_SECONDS * Number(c.num)) / Number(c.den)), older: f.tally } satisfies ToFitter, [held.memory.buffer]);
 }
 
 function stepMore(): void {
@@ -807,7 +856,7 @@ function resume(): void {
   running = true;
   paceWall = performance.now();
   paceTick = session.tick;
-  measured = { wall: paceWall, tick: tick(), rate: 0 };
+  measured = { wall: paceWall, tick: tick(), rate: 0, busy: 0 };
   pace();
   status();
 }

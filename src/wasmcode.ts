@@ -80,6 +80,7 @@ export const s64 = (v: bigint): bigint => BigInt.asIntN(64, v);
 export class Body {
   readonly code: number[] = [];
   readonly locals: number[] = []; // the types of the locals after the parameters
+  readonly hints: { at: number; way: 0 | 1 }[] = []; // the way that the branch at a place in `code` nearly always goes
   private readonly params: number;
   private readonly labels: (object | null)[] = [];
 
@@ -130,6 +131,8 @@ export class Body {
     return this.labels.length - 1 - i;
   }
   br(label: object): void { this.code.push(0x0c); uleb(this.code, this.depth(label)); }
+  // Tells the engine the way that the branch written next nearly always goes: 0, its condition is 0.
+  hint(way: 0 | 1): void { this.hints.push({ at: this.code.length, way }); }
   brIf(label: object): void { this.code.push(0x0d); uleb(this.code, this.depth(label)); }
   brTable(targets: object[], otherwise: object): void {
     this.code.push(0x0e);
@@ -243,8 +246,7 @@ export class Module {
     this.funcs.forEach((f, i) => { if (f.exported) exp(f.exported, 0x00, this.imports.length + i); });
     this.globals.forEach((g, i) => { if (g.exported) exp(g.exported, 0x03, this.importedGlobals.length + i); });
     section(out, 7, vec(exports));
-    section(out, 10, vec(this.funcs.flatMap((f) => {
-      const body = f.body!;
+    const localsOf = (body: Body): number[] => {
       const b: number[] = [];
       const runs: [number, number][] = [];
       for (const t of body.locals) {
@@ -253,9 +255,31 @@ export class Module {
       }
       uleb(b, runs.length);
       for (const [n, t] of runs) { uleb(b, n); b.push(t); }
+      return b;
+    };
+    // The hints, in the section of WebAssembly's branch hinting, which an engine that does not know it leaves alone. A place
+    // is counted from the first byte of the function's locals.
+    const hinted = this.funcs.flatMap((f, i) => {
+      const { hints } = f.body!;
+      if (hints.length === 0) return [];
+      const b: number[] = [];
+      const before = localsOf(f.body!).length;
+      uleb(b, this.imports.length + i);
+      uleb(b, hints.length);
+      for (const h of hints) { uleb(b, before + h.at); b.push(1, h.way); }
+      return [b];
+    });
+    if (hinted.length > 0) {
+      const head: number[] = [];
+      name(head, 'metadata.code.branch_hint');
+      section(out, 0, [head, ...vec(hinted)]);
+    }
+    section(out, 10, vec(this.funcs.flatMap((f) => {
+      const { code } = f.body!;
+      const b = localsOf(f.body!);
       const size: number[] = [];
-      uleb(size, b.length + body.code.length + 1);
-      return [size, b, body.code, [0x0b]];
+      uleb(size, b.length + code.length + 1);
+      return [size, b, code, [0x0b]];
     }), this.funcs.length));
     section(out, 11, vec(this.data.flatMap((s) => {
       const b = [0x00, 0x41];
