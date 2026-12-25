@@ -28,18 +28,21 @@
 // system board's chips (two 8237A DMA controllers and two 8259A interrupt controllers, each second one cascaded on
 // the first, the 8254 timer (described by machines/i8253: its read-back command is not), the 8042 keyboard controller, the MC146818 clock), the DMA page registers, port 61h,
 // and the 16-bit I/O channel. Port 92h's fast reset and A20 gate are those of the IBM PS/2 (its Hardware Interface
-// Technical Reference), which the PC AT lacks and later boards with an 80386 have.
+// Technical Reference), which the PC AT lacks and later boards with an 80386 have. The ports at which the two 8237As, the two
+// 8259As, the timer, the clock chip and the DMA page registers answer are those of such boards' UMC UM82C206, which holds
+// all seven (its data sheet's table 1, "Internal Decode"): the AT's, without the copies of them that the AT's coarser
+// decoding gives, one of which, the first 8259A's at 022h, programs reach when they ask a Cyrix processor for its registers.
 //
 //   memory   00000h-9FFFFh RAM; A0000h-EFFFFh what a card answers; F0000h-FFFFFh the BIOS (64 KiB), which also
 //            answers at FFFF0000h-FFFFFFFFh, where the 80386 starts; 100000h-FFFFFFh RAM; else reads FFh. Address
 //            bit 20 is held at 0 unless the A20 gate is open: the 8042's output port bit 1, or port 92h bit 1.
 //   ports    (the low 10 address bits decoded; ports nothing answers read FFh)
-//            000h-01Fh the first 8237A (channels 0-3, bytes); 020h-03Fh the first 8259A (IRQ 0-7);
-//            040h-05Fh the 8254 timer; 060h and 064h the 8042 (and their copies at 068h, 06Ch); 061h port B (and
-//            065h, 069h, 06Dh); 070h-07Fh the MC146818: even ports its address, odd ports its byte;
-//            080h-08Fh the DMA page registers (and 090h-09Fh, but for 092h), readable: 087h channel 0, 083h 1, 081h
+//            000h-00Fh the first 8237A (channels 0-3, bytes); 020h-021h the first 8259A (IRQ 0-7);
+//            040h-043h the 8254 timer; 060h and 064h the 8042 (and their copies at 068h, 06Ch); 061h port B (and
+//            065h, 069h, 06Dh); 070h the MC146818's address, 071h its byte;
+//            080h-08Fh the DMA page registers, readable: 087h channel 0, 083h 1, 081h
 //            2, 082h 3, 08Fh 4, 08Bh 5, 089h 6, 08Ah 7; 092h fast reset (bit 0) and A20 (bit 1);
-//            0A0h-0BFh the second 8259A (IRQ 8-15); 0C0h-0DFh the second 8237A (channels 4-7, words), its
+//            0A0h-0A1h the second 8259A (IRQ 8-15); 0C0h-0DFh the second 8237A (channels 4-7, words), its
 //            register n at 0C0h + 2n; 3F0h-3F7h the floppy disk controller (machines/upd765, its digital output
 //            register readable, as the 82077AA's of AT-class boards), on IRQ 6 and DMA channel 2; what a card
 //            answers.
@@ -264,12 +267,12 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
     let d: u8 = second == 1 || lo_en == 0 ? lane_hi : lane_lo;
     let kbc_port: u1 = in_range(p, 0x60, 0x6F) && p[1:0] == 0;
     let b_port: u1 = in_range(p, 0x60, 0x6F) && p[1:0] == 1;
-    let page_port: u1 = in_range(p, 0x80, 0x9F) && p != 0x92;
+    let page_port: u1 = in_range(p, 0x80, 0x8F);
     let dma2_port: u1 = in_range(p, 0xC0, 0xDF);
     let fdc_port: u1 = in_range(p, 0x3F0, 0x3F7) && p != 0x3F6;
     dma1.a = p[3:0];
-    dma1.rd = ior && p < 0x20;
-    dma1.wr = iow && p < 0x20;
+    dma1.rd = ior && p < 0x10;
+    dma1.wr = iow && p < 0x10;
     dma1.din = d;
     dma1.dreq = cat(card_drq[3], fdc.drq | card_drq[2], card_drq[1:0]);
     dma1.hlda = dma2.dack[0];
@@ -281,16 +284,16 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
     dma2.hlda = cpu.hlda;
 
     pic1.a0 = p[0];
-    pic1.rd = ior && in_range(p, 0x20, 0x3F);
-    pic1.wr = iow && in_range(p, 0x20, 0x3F);
+    pic1.rd = ior && in_range(p, 0x20, 0x21);
+    pic1.wr = iow && in_range(p, 0x20, 0x21);
     pic1.din = d;
     pic1.inta = cpu.inta;
     pic1.sp = 1;             // the master
     pic1.cas_in = 0;
     pic1.ir = cat(card_irq[7], fdc.irq | card_irq[6], card_irq[5:3], pic2.intr, kbc.irq, pit.outs[0]);
     pic2.a0 = p[0];
-    pic2.rd = ior && in_range(p, 0xA0, 0xBF);
-    pic2.wr = iow && in_range(p, 0xA0, 0xBF);
+    pic2.rd = ior && in_range(p, 0xA0, 0xA1);
+    pic2.wr = iow && in_range(p, 0xA0, 0xA1);
     pic2.din = d;
     pic2.inta = cpu.inta;
     pic2.sp = 0;             // the slave, on the master's IRQ 2
@@ -298,8 +301,8 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
     pic2.ir = cat(card_irq[15:14], npx_err, card_irq[12:10], card_irq[9] | card_irq[2], rtc.irq);
 
     pit.a = p[1:0];
-    pit.rd = ior && in_range(p, 0x40, 0x5F);
-    pit.wr = iow && in_range(p, 0x40, 0x5F);
+    pit.rd = ior && in_range(p, 0x40, 0x43);
+    pit.wr = iow && in_range(p, 0x40, 0x43);
     pit.din = d;
     pit.clk = timer < TIMER_STEP ? 3'b111 : 3'b000;
     pit.gate = cat(port_b[0], 2'b11);
@@ -317,8 +320,8 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
     keyboard.take = kbc.kbd_take;
 
     rtc.a = p[0];
-    rtc.rd = ior && in_range(p, 0x70, 0x7F);
-    rtc.wr = iow && in_range(p, 0x70, 0x7F);
+    rtc.rd = ior && in_range(p, 0x70, 0x71);
+    rtc.wr = iow && in_range(p, 0x70, 0x71);
     rtc.din = d;
     rtc.osc = crystal >= CLOCK - 32768;
 
@@ -374,10 +377,10 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
     // nothing).
     cpu.a20m = kbc.a20 == 0 && p92[1] == 0;
 
-    let port_in: u8 = p < 0x20 ? dma1.dout : (in_range(p, 0x20, 0x3F) ? pic1.dout : (in_range(p, 0x40, 0x5F) ? pit.dout :
+    let port_in: u8 = p < 0x10 ? dma1.dout : (in_range(p, 0x20, 0x21) ? pic1.dout : (in_range(p, 0x40, 0x43) ? pit.dout :
       (kbc_port == 1 ? kbc.dout : (b_port == 1 ? cat(2'b00, pit.outs[2], toggle, port_b) :
-      (in_range(p, 0x70, 0x7F) ? rtc.dout : (p == 0x92 ? zext(p92, 8) : (page_port == 1 ? page[p[3:0]] :
-      (in_range(p, 0xA0, 0xBF) ? pic2.dout : (dma2_port == 1 ? dma2.dout : (fdc_port == 1 ? fdc.dout :
+      (in_range(p, 0x70, 0x71) ? rtc.dout : (p == 0x92 ? zext(p92, 8) : (page_port == 1 ? page[p[3:0]] :
+      (in_range(p, 0xA0, 0xA1) ? pic2.dout : (dma2_port == 1 ? dma2.dout : (fdc_port == 1 ? fdc.dout :
       (card_hit == 1 ? card_dout[7:0] : 8'hFF)))))))))));
     // What the channel cycle reads while its strobe is asserted: the 16-bit card's word, or a byte on its own lane of
     // half h; once the strobe is released, what was latched.
@@ -521,6 +524,41 @@ component at_ata_card {
   }
 }
 
+// The second IDE channel of a PC, with a CD-ROM drive (machines/atapi) as its device 0: the drive's command block at ports
+// 170h-177h, its control block's register 6 at 376h, its data register 16 bits wide, and its interrupt request the card's IRQ
+// 15. The sound of a disc goes to the sound card's mixer by a cable of its own: here it is a sound of its own (`strobe`).
+component at_cd_card(TICKS: u32) {
+  in addr: u20;
+  in data: u16;
+  in ior: u1;
+  in iow: u1;
+  out hit: u1;
+  out dout: u16;
+  out io16: u1;
+  out irq: u1;
+  inst drive: atapi_cdrom;
+  reg part: u32;           // of a sample of the disc's sound, in parts of TICKS
+
+  comb {
+    let p: u10 = addr[9:0];
+    let ports: u1 = (p >= 0x170 && p <= 0x177) || p == 0x376;
+    drive.a = p[2:0];
+    drive.cs = p[9];
+    drive.rd = ior && ports;
+    drive.wr = iow && ports;
+    drive.din = data;
+    drive.due = part >= TICKS - 44100;
+    hit = ior == 1 && ports;
+    dout = drive.dout;
+    io16 = p == 0x170;
+    irq = drive.irq;
+  }
+
+  tick {
+    part = part >= TICKS - 44100 ? part + 44100 - TICKS : part + 44100;
+  }
+}
+
 // A card with a socket for an option ROM of 2 KiB at C8000h-C87FFh, an 8-bit card on the I/O channel. It answers a
 // memory read there only while a ROM is in its socket (`size`, the bytes loaded, not 0); an empty socket answers
 // nothing. The system BIOS runs such a ROM as its power-on self-test ends (its header: 55h, AAh, its length in blocks
@@ -543,7 +581,7 @@ component at_rom_card {
 }
 
 // The PC with a Video Graphics Array, whose option ROM (at C0000h) the person supplies, an analog colour display, two
-// floppy disk drives, an IDE hard disk, and a socket for one more option ROM (at_rom_card). CLOCK is the processor's
+// floppy disk drives, an IDE hard disk, a CD-ROM drive (at_cd_card), and a socket for one more option ROM (at_rom_card). CLOCK is the processor's
 // clock; BCLK, CYCLE8 and CYCLE16 are the I/O channel's (at_board), and CLOCKS says what a tick is (at the top). With CL_GD5422 = 1 the video
 // card is a Cirrus Logic CL-GD5422 with 1 MiB, the VGA with that chip's extensions (machines/vga).
 component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 3, CYCLE16: u4 = 3, CL_GD5422: u1 = 0, CLOCKS: u8 = 0) {
@@ -554,6 +592,7 @@ component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 
     CYCLE16 = CLOCKS == 0 ? CYCLE16 : 2, SPAN = SPAN, CLOCKS = CLOCKS);
   inst card: vga(CLOCK = TICKS, CL_GD5422 = CL_GD5422);
   inst disk_card: at_ata_card;
+  inst cd_card: at_cd_card(TICKS = TICKS);
   inst rom_card: at_rom_card;
 
   // The ticks of one of the speaker's samples, at about 44.1 kHz.
@@ -564,6 +603,7 @@ component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 
   host video screen(memory = card.screen, width = 640, height = 480, frame = card.frame, shown_width = card.columns,
     shown_height = card.rows, pixel_shape = [card.across, card.down]);
   host audio speaker(samples = TICKS, seconds = SPAN, strobe = board.sample, channels = [board.level]);
+  host audio disc_sound(samples = 44100, seconds = 1, strobe = cd_card.drive.strobe, channels = [cd_card.drive.left, cd_card.drive.right]);
   host media bios(memory = board.bios);
   host media cmos(memory = board.rtc.ram);
   host media video_bios(memory = card.rom);
@@ -573,6 +613,8 @@ component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 
   host media drive_c(memory = disk_card.disk.part, length = disk_card.disk.length, at = disk_card.disk.from,
     fetch = disk_card.disk.fetch, most = 1024 * 16 * 63 * 256, optional = 1);
   host save drive_c_changes(memory = disk_card.disk.written, length = disk_card.disk.used, changes = drive_c);
+  host media disc(memory = cd_card.drive.bytes, length = cd_card.drive.disc.length, at = cd_card.drive.from,
+    fetch = cd_card.drive.fetch, optional = 1, removable = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -591,13 +633,18 @@ component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 
     disk_card.data = board.isa_data;
     disk_card.ior = board.isa_ior;
     disk_card.iow = board.isa_iow;
+    cd_card.addr = board.isa_addr;
+    cd_card.data = board.isa_data;
+    cd_card.ior = board.isa_ior;
+    cd_card.iow = board.isa_iow;
     rom_card.addr = board.isa_addr;
     rom_card.memr = board.isa_memr;
-    board.card_hit = card.hit || disk_card.hit || rom_card.hit;
-    board.card_dout = card.hit == 1 ? zext(card.dout, 16) : (rom_card.hit == 1 ? zext(rom_card.dout, 16) : disk_card.dout);
-    board.card_io16 = disk_card.io16;
+    board.card_hit = card.hit || disk_card.hit || cd_card.hit || rom_card.hit;
+    board.card_dout = card.hit == 1 ? zext(card.dout, 16) : (rom_card.hit == 1 ? zext(rom_card.dout, 16) :
+      (cd_card.hit == 1 ? cd_card.dout : disk_card.dout));
+    board.card_io16 = disk_card.io16 || cd_card.io16;
     board.card_mem16 = 0;
-    board.card_irq = cat(1'b0, disk_card.irq, 14'h0000);
+    board.card_irq = cat(cd_card.irq, disk_card.irq, 14'h0000);
     board.card_drq = 0;
   }
 }
@@ -614,7 +661,7 @@ component dos_pc_486_svga = dos_pc(GEN = 4, CLOCK = 33000000, BCLK = 4, CYCLE8 =
 // serial port at COM1 (machines/ibmpc, serial_card) with a Microsoft serial mouse on it (machines/serialmouse), which
 // the host moves and clicks as a pointer over the screen, each of the screen's pixels one count of the mouse: the same
 // board and cards otherwise, with the same parameters. Its sounds are the speaker's, the DSP's two channels
-// (`voice`) and the FM chip's (`fm`), each its own (machines/sb16 says why); the joystick is joystick A of the card's
+// (`voice`), the FM chip's (`fm`) and the disc's (`disc_sound`), each its own (machines/sb16 says why); the joystick is joystick A of the card's
 // port (`joystick`: bit 0 up, 1 down, 2 left, 3 right, 4 and 5 its buttons). The card's interrupt and DMA requests
 // are the card's (its mixer selects them: IRQ 5, DMA channels 1 and 5 at power-on), on the board's I/O channel; its
 // DMA transfers are the board's DMA controllers' (the second's channels 5-7 move words).
@@ -630,6 +677,7 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
     CYCLE16 = CLOCKS == 0 ? CYCLE16 : 2, SPAN = SPAN, CLOCKS = CLOCKS);
   inst card: vga(CLOCK = TICKS, CL_GD5422 = CL_GD5422);
   inst disk_card: at_ata_card;
+  inst cd_card: at_cd_card(TICKS = TICKS);
   inst rom_card: at_rom_card;
   inst blaster: sound_blaster_16(CLOCK = TICKS);
   inst serial: serial_card(TICKS = TICKS);
@@ -644,6 +692,7 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
   host audio speaker(samples = TICKS, seconds = SPAN, strobe = board.sample, channels = [board.level]);
   host audio voice(samples = TICKS, seconds = SPAN, strobe = blaster.dsp_sample, channels = [blaster.left, blaster.right]);
   host audio fm(samples = 4772727, seconds = 96, strobe = blaster.fm_sample, channels = [blaster.fm_level]);
+  host audio disc_sound(samples = 44100, seconds = 1, strobe = cd_card.drive.strobe, channels = [cd_card.drive.left, cd_card.drive.right]);
   host media bios(memory = board.bios);
   host media cmos(memory = board.rtc.ram);
   host media video_bios(memory = card.rom);
@@ -653,6 +702,8 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
   host media drive_c(memory = disk_card.disk.part, length = disk_card.disk.length, at = disk_card.disk.from,
     fetch = disk_card.disk.fetch, most = 1024 * 16 * 63 * 256, optional = 1);
   host save drive_c_changes(memory = disk_card.disk.written, length = disk_card.disk.used, changes = drive_c);
+  host media disc(memory = cd_card.drive.bytes, length = cd_card.drive.disc.length, at = cd_card.drive.from,
+    fetch = cd_card.drive.fetch, optional = 1, removable = 1);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -673,6 +724,10 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
     disk_card.data = board.isa_data;
     disk_card.ior = board.isa_ior;
     disk_card.iow = board.isa_iow;
+    cd_card.addr = board.isa_addr;
+    cd_card.data = board.isa_data;
+    cd_card.ior = board.isa_ior;
+    cd_card.iow = board.isa_iow;
     rom_card.addr = board.isa_addr;
     rom_card.memr = board.isa_memr;
     blaster.addr = board.isa_addr;
@@ -697,12 +752,12 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
     serial_mouse.move_x = mouse_x;
     serial_mouse.move_y = mouse_y;
     serial_mouse.buttons = mouse_buttons;
-    board.card_hit = card.hit || disk_card.hit || rom_card.hit || blaster.hit || serial.hit;
+    board.card_hit = card.hit || disk_card.hit || cd_card.hit || rom_card.hit || blaster.hit || serial.hit;
     board.card_dout = blaster.acked == 1 ? blaster.dout : (card.hit == 1 ? zext(card.dout, 16) : (rom_card.hit == 1 ? zext(rom_card.dout, 16) :
-      (blaster.hit == 1 ? blaster.dout : (serial.hit == 1 ? zext(serial.dout, 16) : disk_card.dout))));
-    board.card_io16 = disk_card.io16;
+      (blaster.hit == 1 ? blaster.dout : (serial.hit == 1 ? zext(serial.dout, 16) : (cd_card.hit == 1 ? cd_card.dout : disk_card.dout)))));
+    board.card_io16 = disk_card.io16 || cd_card.io16;
     board.card_mem16 = 0;
-    board.card_irq = cat(1'b0, disk_card.irq, 9'h000, serial.irq, 4'h0) | blaster.irq;
+    board.card_irq = cat(cd_card.irq, disk_card.irq, 9'h000, serial.irq, 4'h0) | blaster.irq;
     board.card_drq = blaster.drq;
   }
 }

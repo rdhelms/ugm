@@ -21,6 +21,7 @@ export const MACHINES = [
   'arm7tdmi',
   'astrocade',
   'ata',
+  'atapi',
   'atari-st',
   'atari2600',
   'atari5200',

@@ -6,11 +6,12 @@
 import * as store from './store.ts';
 import { el, make } from './dom.ts';
 import { Numbers } from './numbers.ts';
-import { joinDiscs, type Named } from './cue.ts';
+import { firstData, joinDiscs, type Named } from './cue.ts';
 import { Words } from './words.ts';
 import { Paint } from './paint.ts';
 import { Tune } from './tune.ts';
-import { isLarge, keepable, readBytes, sameBytes, whole, type FileBytes } from './files.ts';
+import { isLarge, keepable, partOfFile, readBytes, sameBytes, startOf, whole, type FileBytes } from './files.ts';
+import { isoFiles } from './iso9660.ts';
 import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } from './disks.ts';
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
@@ -834,7 +835,9 @@ async function renderContent(): Promise<void> {
       const opens = (words: string, input: HTMLInputElement, read: () => Promise<OpenedFile[]>) => {
         input.onchange = () => void (async () => {
           const name = input.files![0].webkitRelativePath.split('/')[0] || input.files![0].name;
-          await openWay({ ...way, folder: true }, await read(), name, rootValues(o.root));
+          const files = await read();
+          const [found] = waysToPlay(files, [{ ...listingOf(all.machine), setups: { ...all, setups: [setup] } }]);
+          await openWay(found ?? { ...way, folder: true }, files, name, rootValues(o.root));
         })().catch((e: Error) => showError(notOpened(e)));
         return make('label', { className: 'button small primary' }, words, input);
       };
@@ -842,8 +845,16 @@ async function renderContent(): Promise<void> {
       folder.setAttribute('webkitdirectory', '');
       const archive = make('input', { type: 'file', hidden: true, accept: '.zip,application/zip' });
       const buttons = [opens('Open its folder…', folder, () => readFiles(chosenFiles(folder))),
-        opens('Open its .zip…', archive, async () => ownEntries((await unpacked(await readFile(archive.files![0]))).files))];
-      const programs = kept && setup.command !== null ? programsOf(folderFiles(kept.files).kept, [], kept.folder) : [];
+        opens('Open its .zip…', archive, async () => ownEntries((await unpacked(await readFile(archive.files![0]))).files)),
+        ...gameStorages(setup).map((name) => {
+          const input = make('input', { type: 'file', hidden: true, multiple: true, dataset: { opens: name } });
+          input.onchange = async () => {
+            const f = await chosenOne(input);
+            if (f) await openWay({ ...way, gives: { [name]: f } }, [], f.name, rootValues(o.root));
+          };
+          return make('label', { className: 'button small' }, `Open ${setup.storages[name].given}…`, input);
+        })];
+      const programs = kept && setup.command !== null ? await programsOf(setup, folderFiles(kept.files).kept, {}, kept.folder) : [];
       const again = make('button', { className: 'button small primary', textContent: `Start ${kept?.folder}…` });
       again.onclick = () => askProgram(gameName(kept!.folder), programs, (command) => void playWay({ ...way, folder: true }, kept!, command, rootValues(o.root)));
       needs.replaceChildren(make('span', {}, `Open ${setup.name.replace(/^(An?) /, (a) => a.toLowerCase())} of your own. UGM doesn't include one, and yours stays in your browser.`),
@@ -977,8 +988,9 @@ async function renderSetup(): Promise<void> {
       make('label', { className: 'button small' }, has ? 'Open another game…' : 'Open a game…', input)));
   }
   // The media that UGM serves and makes come with the page: nothing to supply.
-  for (const id of new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...(st.boot === null ? [] : [st.boot]), ...Object.values(st.writeServed)]))) files.push(servedItem(all, id));
-  const madeIds = [...new Set(Object.values(setup.storages).flatMap((st) => (st.made === null ? [] : [st.made])))];
+  const brought = [...new Set(Object.values(setup.storages).flatMap((st) => [st.served, st.boot, st.made, ...Object.values(st.writeMedia)]))].filter((id) => id !== null);
+  for (const id of brought.filter((id) => id in all.served)) files.push(servedItem(all, id));
+  const madeIds = brought.filter((id) => id in all.made);
   for (const id of madeIds) {
     const m = all.made[id];
     files.push(make('li', { dataset: { kept: 'true', made: id } }, make('strong', {}, m.name), ' — ', m.about, '. ', make('span', { className: 'setup-kept' }, 'UGM makes it; it comes with this page.')));
@@ -1017,8 +1029,13 @@ async function renderSetup(): Promise<void> {
     make('span', { id: 'setup-folder' }, game.files.length === 0 ? 'No folder yet.' :
       `${game.folder}: ${onDisk.length} ${onDisk.length === 1 ? 'file' : 'files'}${left.length > 0 ? `; left out, as DOS cannot name them: ${left.join(', ')}` : ''}.`))];
   const command = make('input', { id: 'setup-command', value: game.command, placeholder: 'none', autocomplete: 'off', spellcheck: false });
-  // The programs of the folder, or of the disk given, one press each.
-  const programs = make('span', { className: 'setup-programs' }, ...programsOf(onDisk, Object.values(givenBytes), game.folder).slice(0, 40).map((c) => {
+  // A game goes on with the disk that it left; the person can also start it with its files as they gave them.
+  const wrote = o.game && (await Promise.all(o.info.save.filter((s) => s.changes && setup.storages[s.changes.of]?.folder).map((s) => store.has(keyOf.save(o, s.name))))).some(Boolean);
+  // The programs of the folder, with those that the game's own installation has added, and of what is given, one press each.
+  const disk = wrote ? await leftDisk(o, setup, o.game!.root) : null;
+  const system = (path: string) => { const st = setup.storages[disk!.name]; return path in st.write || path in st.writeMedia; };
+  const onIt = disk ? allFiles(disk.now).filter((f) => !system(f.path)) : onDisk;
+  const programs = make('span', { className: 'setup-programs' }, ...(await programsOf(setup, onIt, givenBytes, game.folder)).slice(0, OFFERED).map((c) => {
     const b = make('button', { className: 'button small', textContent: c });
     b.onclick = () => { command.value = c; };
     return b;
@@ -1038,8 +1055,6 @@ async function renderSetup(): Promise<void> {
     if (why !== null) fail(`It can't be set up: ${why}.`);
   };
   start.onclick = () => void begin(true);
-  // A game goes on with the disk that it left; the person can start it with its files as they gave them.
-  const wrote = o.game && (await Promise.all(o.info.save.filter((s) => s.changes && setup.storages[s.changes.of]?.folder).map((s) => store.has(keyOf.save(o, s.name))))).some(Boolean);
   const anew = make('button', { id: 'setup-anew', className: 'button small quiet', textContent: 'Start with its files as they were', title: 'Forgets what the game wrote on its disk: its saved games and settings', hidden: !wrote });
   anew.onclick = () => void begin(false);
   // The description's setups: choosing one opens its first root, set up by it (setupOf).
@@ -1076,17 +1091,21 @@ async function renderSetup(): Promise<void> {
   if (setupError !== null) fail(`It can't be set up: ${setupError}.`);
 }
 
-// The commands that a folder's files and the disks of files (FAT) among what is given offer.
-function programsOf(folder: FolderFile[], given: FileBytes[], game: string): string[] {
-  const files = given.flatMap((bytes) => {
-    if (isLarge(bytes)) return [];
+// The commands that a folder's files offer, and those on what is given for the setup's storages: a disk of files (FAT), or a
+// disc (ISO 9660) in a drive that the setup names.
+const OFFERED = 40; // how many are shown
+async function programsOf(setup: Setup, folder: { path: string }[], given: Record<string, FileBytes>, game: string): Promise<string[]> {
+  const files = await Promise.all(Object.entries(given).map(async ([name, bytes]) => {
+    const { drive } = setup.storages[name];
     try {
-      return allFiles(bytes).map(({ path }) => ({ path, bytes: new Uint8Array(0) }));
+      if (drive === null) return isLarge(bytes) ? [] : allFiles(bytes);
+      const at = firstData(startOf(bytes));
+      return (await isoFiles((n) => partOfFile(bytes, at(n), 2048))).map((path) => ({ path: `${drive}/${path}` }));
     } catch {
       return []; // no disk of files
     }
-  });
-  return commandsOf([...folder, ...files], game);
+  }));
+  return commandsOf([...folder, ...files.flat()], game);
 }
 
 // The machine with those of its setups first that lack nothing but a game, since the person has given their other files:
@@ -1108,7 +1127,7 @@ async function lacking(all: Setups, setup: Setup, chosen: SetupGame | null): Pro
     const given = st.given === null ? null : chosen?.gives?.[name] ?? await sameFile(all, st.sameForEveryGame, name);
     if (st.given !== null && !st.optional && !(given && (await store.has(keyOf.setupFile(given.sha256))))) out.push(st.given);
   }
-  if (Object.values(setup.storages).some((st) => st.folder) && chosen?.files.length === 0) out.push('your game\'s folder');
+  if (Object.values(setup.storages).some((st) => st.folder) && chosen?.files.length === 0 && !gameStorages(setup).some((name) => chosen.gives?.[name])) out.push('your game\'s folder');
   return [...new Set(out)];
 }
 
@@ -1153,7 +1172,7 @@ async function shelve(machine: string, setup: Setup, chosen: SetupGame, root: st
   if (gives.length === 0 && folder.length === 0) return { game: null, fresh: false, last: null };
   const id = sha256(new TextEncoder().encode(JSON.stringify([machine, gives.map((g) => [g.name, g.sha256]).sort(), folder.sort()]))).slice(0, 32);
   const was = await store.get<Game>(keyOf.game(id));
-  const game: Game = { id, name: was?.name ?? chosen.name ?? (chosen.disks?.length ? gameOfDisks(gives[0].file) : gameName(gives[0]?.file ?? chosen.folder)), machine, setup: setup.name, root, files: gives.map((g) => g.sha256), opened: Date.now() };
+  const game: Game = { id, name: was?.name ?? chosen.name ?? (chosen.folder !== '' && folder.length > 0 ? gameName(chosen.folder) : chosen.disks?.length ? gameOfDisks(gives[0].file) : gameName(gives[0].file)), machine, setup: setup.name, root, files: gives.map((g) => g.sha256), opened: Date.now() };
   await store.put(keyOf.game(id), game);
   return { game, fresh: was === undefined, last: was?.root ?? null };
 }
@@ -1194,8 +1213,8 @@ async function fillStorages(o: Opened, { all, setup, chosen, fresh, last }: Fill
   }
   for (const [name, bytes] of Object.entries(made)) {
     const st = setup.storages[name];
-    const label = st.folder ? `${chosen.folder}, ${diskSummary(await whole(bytes)).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : st.given !== null ? names[name] : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
-    const written = [...Object.keys(st.write), ...Object.keys(st.writeServed)];
+    const label = st.folder ? `${chosen.files.length > 0 ? `${chosen.folder}, ` : ''}${diskSummary(await whole(bytes)).files} files` : st.made !== null ? all.made[st.made].name : st.served !== null ? `${all.served[st.served].name} (${all.served[st.served].file.path})` : st.given !== null ? names[name] : all.files[st.file!].name + (st.entry ? ` (${st.entry})` : '');
+    const written = [...Object.keys(st.write), ...Object.keys(st.writeMedia)];
     // A disk that the machine wrote on keeps that when the game is started again with it.
     if (o.info.media.some((m) => m.name === name && m.removable) && sameBytes((await store.get<Disk>(keyOf.media(o, name)))?.original, bytes)) continue;
     const file = written.length > 0 ? `${label} with ${written.join(', ')}` : label;
@@ -2137,9 +2156,10 @@ function askProgram(name: string, programs: string[], start: (command: string) =
 // lacks nothing, once the person has chosen the program that starts the game where there are several, and otherwise opens
 // the machine with what was found given, for the person to give or choose the rest.
 async function openWay(way: Way, files: OpenedFile[], name: string, values: Record<string, number> = {}): Promise<void> {
-  const opened = way.folder ? await folderOf(name, files) : { folder: '', files: [] };
+  const given = filesOf(way);
+  const opened = way.folder ? await folderOf(name, files.filter((f) => !given.includes(f))) : { folder: '', files: [] };
   const called = opened.folder || Object.values(way.gives)[0]?.name || name;
-  const programs = way.setup.command === null ? [] : programsOf(folderFiles(opened.files).kept, Object.values(way.gives).map((f) => f.bytes), called);
+  const programs = way.setup.command === null ? [] : (await programsOf(way.setup, folderFiles(opened.files).kept, Object.fromEntries(Object.entries(way.gives).map(([k, f]) => [k, f.bytes])), called)).slice(0, OFFERED);
   const play = (command: string | null) => playWay(way, opened, command, values);
   if (programs.length < 2) return play(way.setup.command === null ? '' : programs[0] ?? null);
   askProgram(gameName(called), programs, (command) => void play(command), way.instead.map((x) => ({ machine: x.machine, play: () => void openWay(x, files, name) })));

@@ -6929,11 +6929,12 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       }
     } else if op == 0xCF {
       // IRET: IP, CS, then the flags are popped (IRETD: 4 bytes each). In virtual-8086 mode with IOPL below 3, a
-      // fault; with NT set in protected mode, a return to the task that the TSS's back link names (a task switch).
+      // fault; with NT set in protected mode outside virtual-8086 mode, a return to the task that the TSS's back link
+      // names (a task switch).
       let n: u3 = nbytes(opsz(1));
       if st == 0 && v86() == 1 && iopl() < 3 {
         fault(13);
-      } else if st == 0 && pm() == 1 && flags[14] == 1 {
+      } else if st == 0 && pm() == 1 && v86() == 0 && flags[14] == 1 {
         bus(MEMR, NOSEG, lin(sbase[TR]), 2, 0, TSB);
       } else if st == 0 {
         popn(n, 1);

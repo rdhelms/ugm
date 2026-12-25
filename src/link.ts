@@ -47,7 +47,6 @@ export class LinkChecker {
 
   constructor(link: Link, lower: Executor, higher: Executor) {
     if (lower.design !== link.lower || higher.design !== link.higher) throw new Error('the machines are not of the link\'s Designs');
-    if ([link.lower, link.higher].some((d) => d.host.media.some((m) => m.part))) throw new Error('a link\'s machines read no medium in parts');
     this.link = link;
     this.lower = lower;
     this.higher = higher;
@@ -103,6 +102,9 @@ export class LinkChecker {
     const result: LinkRun = { points: 0, lowerTicks: 0, higherTicks: 0, ended: 'points', divergence: null };
     const lo = this.lower;
     const hi = this.higher;
+    // The parts of a medium are given by a host, which these machines run without. Of no medium every part is 0, as the
+    // memory for it is from the start.
+    for (const m of [lo, hi]) for (const x of m.design.host.media) if (x.part && m.regValue(x.length!) !== 0n) throw new Error(`the medium "${x.name}" is read in parts, which a link's machines run without a host to give them`);
     // Without write records from both executors, every memory is compared in full at every corresponding tick.
     const incremental = recordsWrites(lo) && recordsWrites(hi);
     if (incremental) {

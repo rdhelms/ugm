@@ -704,7 +704,7 @@ test('the setups whose machine has a serial mouse, and only they, write CuteMous
     const design = machineDesign(setup.roots[0], 'ibmpc');
     const mouse = design.instances.some((i) => i.component === 'ms_serial_mouse');
     const a = setup.storages.drive_a;
-    assert.equal(a.writeServed['CTMOUSE.EXE'] === 'ctmouse', mouse, setup.name);
+    assert.equal(a.writeMedia['CTMOUSE.EXE'] === 'ctmouse', mouse, setup.name);
     assert.equal(/^@echo off\r\nCTMOUSE\r\n/.test(a.write['AUTOEXEC.BAT']), mouse, setup.name);
     assert.equal(design.host.pointers.length, mouse ? 1 : 0, `${setup.name}: the host moves the mouse`);
   }
@@ -735,7 +735,7 @@ test('GLaBIOS finds the serial port at 3F8h, and CuteMouse 1.9, which UGM serves
 test('CuteMouse finds no mouse on the PC that has no serial port', async () => {
   const { s } = await dosRun('A DOS game in 16 colours', [{ path: 'X.TXT', bytes: new Uint8Array([0x41]) }], '', 23, (setup) => {
     setup.storages.drive_a.write['AUTOEXEC.BAT'] = setup.storages.drive_a.write['AUTOEXEC.BAT'].replace('@echo off\r\n', '@echo off\r\nCTMOUSE\r\n');
-    setup.storages.drive_a.writeServed = { 'CTMOUSE.EXE': 'ctmouse' };
+    setup.storages.drive_a.writeMedia = { 'CTMOUSE.EXE': 'ctmouse' };
   });
   const text = egaText(s).join('\n');
   assert.match(text, /COM {4}\[ None \]/);

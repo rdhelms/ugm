@@ -61,6 +61,8 @@ import { defaultBindings } from '../web/controls.ts';
 import { allFiles, readFile } from '../web/fat.ts';
 import { nodeEnv } from './corpus.ts';
 import { pdfGreys, readTable } from './manual.ts';
+import { Asm } from '../checks/asm86.ts';
+import { dataAndMusic, filesystem } from '../checks/compact-discs.ts';
 import { sci0ScreenLines } from '../checks/sci.ts';
 import { machineDesign, machineSources, root } from './load.ts';
 import { setsFor } from './mame-board.ts';
@@ -1044,6 +1046,42 @@ describe('a game of the person\'s own, opened from the library', () => {
     await opens(page, () => page.click('#ways [data-program=""]'));
     assert.match((await page.textContent('#tested'))!, /^On the IBM PC XT/);
     assert.equal(await page.inputValue('#setup-command'), '');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  // A PC's CD: a disc of files (ISO 9660) beside music, as a sheet and the files that it names. Its program, in a
+  // directory of the disc, fills the picture with the colour that another file of the disc holds.
+  test('a DOS game\'s CD opens on the DOS PC as its drive D, the person presses the program of the disc that starts it, and the game opened again has its disc', async () => {
+    const a = new Asm(0x100);
+    a.mov('ax', 0x0013).int(0x10); // 320 x 200 in 256 colours
+    a.mov('ax', 0x3D00).db(0xBA).dwLabel('name').int(0x21); // opened to be read
+    a.mov('bx', 'ax').mov('ah', 0x3F).mov('cx', 1).db(0xBA).dwLabel('colour').int(0x21);
+    a.db(0xBE).dwLabel('colour').lodsb().mov('dx', 0xA000).mov('es', 'dx').xor('di', 'di').mov('cx', 64000).cld().rep().stosb();
+    a.label('end').jmp('end');
+    a.label('name').db(...new TextEncoder().encode('\\DATA\\COLOUR.BIN'), 0);
+    a.label('colour').db(0);
+    const { sheet, files } = dataAndMusic(filesystem('COLOURS', new Map([['PLAY/COLOURS.COM', a.build()], ['DATA/COLOUR.BIN', Uint8Array.of(4)], ['INSTALL.COM', Uint8Array.of(0xeb, 0xfe)]])), new Uint8Array(2352 * 75));
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    await page.setInputFiles('#file', [upload('Colours.cue', new TextEncoder().encode(sheet)), ...[...files].map(([name, bytes]) => upload(name, bytes))]);
+    await page.waitForSelector('#ways[open]');
+    assert.equal(await page.textContent('#ways-title'), 'Which program starts Colours?');
+    assert.deepEqual((await page.$$eval('#ways [data-program]', (b) => b.map((x) => (x as HTMLElement).dataset.program))).sort(), ['', 'D:\\INSTALL.COM', 'D:\\PLAY\\COLOURS.COM']);
+    await opens(page, () => page.click('#ways [data-program$="COLOURS.COM"]'));
+    assert.match((await page.textContent('#tested'))!, /^On the DOS PC/);
+    assert.equal(await page.inputValue('#setup-command'), 'D:\\PLAY\\COLOURS.COM');
+    const red = async (page: Page): Promise<void> => {
+      await page.selectOption('#speed', 'max');
+      await page.waitForFunction(() => {
+        const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
+        return c !== null && [...c.getContext('2d')!.getImageData(c.width / 2, c.height / 2, 1, 1).data].slice(0, 3).join(' ') === '170 0 0';
+      }, undefined, { timeout: 120_000 });
+    };
+    await red(page);
+    const again = await openApp(context, new URL(page.url()).search);
+    assert.equal(await again.isVisible('#needs'), false);
+    await red(again);
     assert.deepEqual(errors, []);
     await context.close();
   });
@@ -3326,7 +3364,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     // licence and its source, all on this site; no other.
     const setups = ibmpcSetups();
     const setup = setups.setups.find((x) => x.name === 'A DOS game')!;
-    const used = new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeServed)]));
+    const used = new Set(Object.values(setup.storages).flatMap((st) => [...(st.served === null ? [] : [st.served]), ...Object.values(st.writeMedia)]));
     assert.deepEqual(await page.$$eval('#setup li[data-served]', (li) => li.map((x) => (x as HTMLElement).dataset.served!).sort()), [...used].sort());
     for (const [id, served] of Object.entries(setups.served).filter(([id]) => used.has(id))) {
       const hrefs = await page.$$eval(`#setup li[data-served="${id}"] a`, (as) => as.map((a) => a.getAttribute('href')));

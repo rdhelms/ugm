@@ -54,7 +54,7 @@ component compact_disc {
   mem start: u32[100];    // where its sound or data do
   mem place: u32[100];    // the byte of the image where the gap begins
   mem whole: u1[100];
-  mem sound: u1[100];
+  mem sounds: u1[100];
   reg first_track: u7;
   reg last_track: u7;
   reg after: u32;
@@ -82,7 +82,7 @@ component compact_disc {
     end = after;
     asked_there = after != 0 && asked >= zext(first_track, 8) && asked <= zext(last_track, 8);
     asked_start = asked_there ? start[asked[6:0]] : 32'd0;
-    asked_sound = asked_there && sound[asked[6:0]];
+    asked_sound = asked_there && sounds[asked[6:0]];
     held = now;
     held_track = now_track;
     held_sound = now_sound;
@@ -103,7 +103,7 @@ component compact_disc {
       start[i] = word(zext(at, 10) + 1);
       place[i] = word(zext(at, 10) + 2);
       whole[i] = bytes[cat(i, 4'd12)][0];
-      sound[i] = bytes[cat(i, 4'd13)][0];
+      sounds[i] = bytes[cat(i, 4'd13)][0];
     }
   }
   // Another disc is in the drive, or none: the host has given the first bytes of its image.
@@ -118,7 +118,7 @@ component compact_disc {
       start[1] = 0;
       place[1] = 0;
       whole[1] = full;
-      sound[1] = 0;
+      sounds[1] = 0;
       after = full ? length / 2352 : (length + 2047) >> 11;
     }
     now_track = 0;
@@ -131,7 +131,7 @@ component compact_disc {
       now = sector;
       now_track = track;
       now_whole = whole[track];
-      now_sound = sound[track];
+      now_sound = sounds[track];
       now_gap = slt(sector, start[track]);
       now_there = disc_time(slt(sector, start[track]) ? start[track] - sector : sector - start[track]);
     }

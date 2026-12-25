@@ -30,6 +30,9 @@ export async function readBytes(blob: Blob, said: (part: number) => void = () =>
 // Bytes as they are kept: many of them as a Blob, like a file's.
 export const keepable = async (bytes: Uint8Array): Promise<FileBytes> => (bytes.length <= LARGE ? bytes : readBytes(new Blob([bytes as Uint8Array<ArrayBuffer>])));
 
+// Bytes of a file from `at` on: fewer where it ends.
+export const partOfFile = async (f: FileBytes, at: number, count: number): Promise<Uint8Array> => (isLarge(f) ? new Uint8Array(await f.blob.slice(at, at + count).arrayBuffer()) : f.subarray(at, at + count));
+
 // The start of a file, by which rules know it (setup.ts, meets): all of one that is held whole.
 export const startOf = (f: FileBytes): Uint8Array => (isLarge(f) ? f.head : f);
 
