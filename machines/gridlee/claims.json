@@ -1,0 +1,52 @@
+{
+  "machine": "gridlee",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-gridlee",
+      "subject": "gridlee",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 5 runs of checks/gridlee-mame.ts, UGM's own programs run from power-on as the files of the game's set, give exactly what MAME's own driver for this board gives for them: every frame's picture as the monitor shows it, after the last frame the first 1984 bytes of the work memory, and, in the run of the tone, 40,000 samples from 1/48 s on, but for a delay of one sample. Two draw 60 frames each of random bytes and sprites, turned around for the second player or not, in groups of colours that interrupts choose within the frame. One has the switches and the controls but the trackballs, held at random, the battery's memory and the picture's read, and counts, in eights of its loop's rounds, the time from one interrupt to the next. One reads 1536 random numbers at uneven times. One plays random tones. Not compared: a trackball that is turned. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's own driver of this board, compiled, run on UGM's own programs",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/gridlee.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's gridlee.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/gridlee.cpp"
+        }
+      },
+      "check": "gridlee-mame",
+      "expect": {
+        "unit": "run",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "gridlee",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), gridlee runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that gridlee uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs gridlee). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "gridlee-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -29,6 +29,8 @@ import { CAPCOM_8BIT } from '../checks/capcom-8bit-mame.ts';
 import { IREM_M52 } from '../checks/irem-m52-mame.ts';
 import { IREM_M62 } from '../checks/irem-m62-mame.ts';
 import { WILLIAMS } from '../checks/williams-6809-mame.ts';
+import { ASTROCADE_ARCADE } from '../checks/astrocade-arcade-mame.ts';
+import { GRIDLEE } from '../checks/gridlee-mame.ts';
 import { LADY_BUG_BOARD } from '../checks/lady-bug-mame.ts';
 import { MCR3 } from '../checks/mcr3-mame.ts';
 import { MCR } from '../checks/mcr-mame.ts';
@@ -869,7 +871,7 @@ describe('a game of the person\'s own, opened from the library', () => {
     await page.waitForSelector('#library:not([hidden]) li[data-game]');
   };
 
-  for (const [board, k] of [[CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [DOWNTOWN, 2], [IREM_M52, 3], [IREM_M62, 1], [IREM_M72, 5], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [KONAMI_052001, 4], [KONAMI_053251, 3], [KONAMI_TMNT, 2], [NAMCO_MAPPY, 3], [NEMESIS, 8], [SNK68, 3], [SNK_Z80, 9], [NAMCO_SYSTEM1, 2], [TOAPLAN2, 3], [TAITO_X, 0], [TNZS, 1], [NAMCO_8BIT_BOARD, 7], [CAVE_68000, 3], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
+  for (const [board, k] of [[ASTROCADE_ARCADE, 2], [GRIDLEE, 0], [CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [DOWNTOWN, 2], [IREM_M52, 3], [IREM_M62, 1], [IREM_M72, 5], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [KONAMI_052001, 4], [KONAMI_053251, 3], [KONAMI_TMNT, 2], [NAMCO_MAPPY, 3], [NEMESIS, 8], [SNK68, 3], [SNK_Z80, 9], [NAMCO_SYSTEM1, 2], [TOAPLAN2, 3], [TAITO_X, 0], [TNZS, 1], [NAMCO_8BIT_BOARD, 7], [CAVE_68000, 3], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
     // UGM's own program, tiles and palettes in place of a game's: the page's list of sets has their SHA-1s in place of that game's, and lists none twice, so no two of
     // the run's files may be alike.
     const all = setsFor(board);

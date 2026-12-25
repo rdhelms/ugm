@@ -323,6 +323,26 @@ const mcr: Board = {
   },
 };
 
+const astrocadeArcade: Board = {
+  machine: 'astrocade-arcade',
+  sources: ['src/mame/midway/astrocde.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' } },
+  ports: ['P1HANDLE', 'P2HANDLE', 'P3HANDLE', 'P4HANDLE'].map((tag) => ({ tag, bits: 8 })),
+  // Without the boards that speak (Wizard of Wor, Gorf), those of 16 colours, and those with trackballs or recordings of sounds.
+  takes: (g) => (g.machine === 'robby' ? 'astrocade_stereo' : g.machine === 'spacezap' ? 'astrocade_mono' : null),
+};
+
+const gridlee: Board = {
+  machine: 'gridlee',
+  sources: ['src/mame/midway/gridlee.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu', at: -0xa000 }, gfx1: { name: 'gfx1' }, proms: { name: 'proms' } },
+  ports: ['TRACK0_Y', 'TRACK0_X', 'TRACK1_Y', 'TRACK1_X', 'IN0', 'IN1', 'DSW', 'IN2'].map((tag) => ({ tag, bits: 8 })),
+  axes: 'turns',
+  takes: () => 'gridlee',
+};
+
 // Mr. Do! in the sets whose PAL MAME describes: Taito's. For the others MAME gives the answer that the program looks for, not what the PAL
 // makes. Dorodon, on Lady Bug's board, is encrypted.
 const ladyBug: Board = {
@@ -604,4 +624,4 @@ const konami052001: Board = {
   takes: (g) => KONAMI_052001[g.machine] ?? null, // Thunder Cross's games run a program on a 052591, which is not described
 };
 
-export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cave, cps1, downtown, galaxian, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];

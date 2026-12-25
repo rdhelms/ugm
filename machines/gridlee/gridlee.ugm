@@ -1,0 +1,239 @@
+// The arcade board of Gridlee, which the company Videa made in 1982 and 1983: an MC6809E (machines/m6809), a picture of 16 colours a line that the
+// processor draws into RAM, 32 sprites, and one tone.
+//
+// Derived from MAME's gridlee.cpp, gridlee_v.cpp and gridlee_a.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the MC6809E's E, 1.25 MHz, in which the beam passes 4 pixels. A line is 80 ticks and a frame 264 lines, of which 0 to
+//   239 are shown. The controls say that the beam is in the vertical blank from line 256 to 15.
+// - Interrupts: IRQ at the start of the lines 64, 128, 192 and 256, and of the first line 0 after power-on; FIRQ at that of line 92; each lasts 64 ticks.
+// - Addresses: 0000-07FF RAM, whose first 128 bytes are the sprites; 0800-7FFF the picture, two pixels a byte, the left one its high half, 128 bytes a line;
+//   9000-9070 eight switches, of which 9070 turns the picture around for the second player at a table; 9200 the colours; 9500 and 9501 the trackball's
+//   motion up or down and to the sides; 9502, 9503, 9600 and 9700 the controls and DIP switches; 9820 a random number; 9828-993F the sounds;
+//   9C00-9CFF the battery's RAM; A000-FFFF the ROM. What is not listed gives 0.
+// - The colours: 64 groups of 32, of which 9200 says which one the lines have from then on: the first 16 for the sprites and the others for the picture.
+//   The ROM `proms` has the red, the green and the blue of 4 bits, 2048 bytes each.
+// - Sprites, of 8 x 16 pixels, the last in front: number, nothing, y, x. Pixels of value 0 are not drawn, nor any in the picture's first 16 lines. The first
+//   line is at y + 17, and lines after 239 go on at the top.
+// - The trackball: each of the two registers has a count of 4 bits, which the ball's motion makes greater whichever way it goes, and in bit 4
+//   which way that was. MAME passes over a motion of one count, and gives bits of a longer count for bit 4 where the ball stood still.
+// - The random numbers are those of MAME, which reads them from a shift register of 17 bits that begins again each 131072 steps, 12.5 steps a tick. The
+//   board's come from an MM5837, a noise generator that runs on its own, and nobody has recorded where in its sequence a game finds it.
+// - The tone: a square wave of 5 Hz times the byte at 9828 + 10, as loud as the byte at 9828 + 11 says.
+//
+// Not described: the sounds of the other bytes from 9828 on, for two of which MAME plays recordings that it does not hold, the coin counter, the lamps and
+// the watchdog.
+component gridlee {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  mem maincpu: u8[24576];  // from A000 on
+  mem gfx1: u8[16384];
+  mem proms: u8[6144];
+  mem wiring: u8[64];
+  mem turns: u8[48];
+
+  mem ram: u8[2048];
+  mem picture: u8[30720];
+  mem kept: u8[256];       // the battery's RAM
+  mem screen: u24[61440];
+
+  inst cpu: m6809;
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+  inst turned: cabinet_turns(wiring[i] = wiring[zext(i, 6)]);
+  inst panel: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg beat: u7;            // of the line
+  reg line: u9 = 256;
+  reg starts: u1;          // the vertical blank starts in this tick
+  reg begun: u1;           // a line 0 was there since power-on
+  reg flipped: u1;
+  reg group: u6;
+  mem ball_seen: u8[2];
+  mem ball_count: u4[2];
+  mem ball_way: u1[2];     // of the last read
+  reg half: u1 = 1;            // of a step of the random numbers
+  reg steps: u17 = 12;
+  reg noise: u17 = 0xDB36; // the sequence's 12th from 0
+  reg pitch: u8;
+  reg volume: u8;
+  reg phase: u24;
+  reg cycle: u5;           // of a sample's 20
+
+  wire frame: u1;
+  wire strobe: u1;
+  wire sound: u16;
+  wire ball: u5;
+
+  host clock main(ticks = 1250000);
+  host video screen(memory = screen, width = 256, height = 240, frame = frame);
+  host audio sound(samples = 62500, seconds = 1, strobe = strobe, channels = [sound]);
+  host media maincpu(memory = maincpu);
+  host media gfx1(memory = gfx1);
+  host media proms(memory = proms);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host save battery(memory = kept);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+
+  // How far the ball went, one way or the other, since the last read of register k; and what a read of it gives now.
+  fn motion(k: u1) -> u8 {
+    return (axes.values >> cat(flipped, k, 3'd0))[7:0] - ball_seen[k];
+  }
+  fn counted(k: u1) -> u5 {
+    let far: u8 = motion(k);
+    let size: u8 = far[7] == 1 ? 0 - far : far;
+    return cat(far == 0 ? ball_way[k] : far[7], ball_count[k] + size[3:0]);
+  }
+
+  // Draws the line y of the picture, at its end.
+  proc draw(y: u8) {
+    let row: u16 = zext(y, 16) * 256;
+    let from: u8 = flipped == 1 ? 8'd239 - y : y;
+    for i: u8 in 0..128 {
+      let b: u8 = picture[cat(from, flipped == 1 ? ~i[6:0] : i[6:0])];
+      let left: u4 = flipped == 1 ? b[3:0] : b[7:4];
+      let right: u4 = flipped == 1 ? b[7:4] : b[3:0];
+      screen[row + zext(cat(i[6:0], 1'b0), 16)] = shown(cat(1'b1, left));
+      screen[row + zext(cat(i[6:0], 1'b1), 16)] = shown(cat(1'b1, right));
+    }
+    // The line of the sprites' picture, whose lines 16 to 239 are the ones that they are drawn in.
+    let of: u8 = flipped == 1 ? 8'd239 - y : y;
+    if y < 16 {
+      return;
+    }
+    for i: u6 in 0..32 {
+      let at: u11 = cat(4'd0, i[4:0], 2'd0);
+      let down: u9 = zext(of, 9) + 16 - (zext(ram[at + 2], 9) + 33);
+      // a first line beyond the picture's last is not drawn, and the others go on from its top
+      let within: u8 = down[7:0];
+      if within < 16 && (down[8] == 0 || within != 0) {
+        for x: u4 in 0..8 {
+          let to: u9 = zext(ram[at + 3], 9) + zext(x, 9);
+          let b: u8 = gfx1[cat(ram[at], within[3:0], x[2:1])];
+          let v: u4 = x[0] == 0 ? b[7:4] : b[3:0];
+          if v != 0 && to < 256 {
+            screen[row + zext(flipped == 1 ? ~to[7:0] : to[7:0], 16)] = shown(cat(1'b0, v));
+          }
+        }
+      }
+    }
+  }
+
+  fn shown(c: u5) -> u24 {
+    let at: u13 = zext(cat(group, c), 13);
+    let r: u4 = proms[at][3:0];
+    let g: u4 = proms[at + 2048][3:0];
+    let b: u4 = proms[at + 4096][3:0];
+    return cat(r, r, g, g, b, b);
+  }
+
+  comb {
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = starts;
+    turned.values = axes.values;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    frame = starts;
+    strobe = cycle == 0;
+    sound = phase[23] == 1 ? zext(volume, 16) << 6 : 16'd0;
+
+    let a: u16 = cpu.addr;
+    ball = counted(a[0]);
+    let switches: u32 = panel.switches;
+    let blank: u1 = line >= 256 || line < 16;
+    cpu.clock_enable = 1;
+    cpu.res = 0;
+    cpu.nmi = 0;
+    cpu.irq = beat < 64 && line[5:0] == 0 && (line == 0) != begun;
+    cpu.firq = beat < 64 && line == 92;
+    cpu.din = a < 0x0800 ? ram[a[10:0]]
+      : a < 0x8000 ? picture[a[14:0] - 0x0800]
+      : a >= 0xA000 ? maincpu[a[14:0] - 0x2000]
+      : a[15:1] == 0x4A80 ? zext(ball, 8)
+      : a == 0x9502 ? switches[7:0]
+      : a == 0x9503 ? switches[15:8]
+      : a == 0x9600 ? switches[23:16]
+      : a == 0x9700 ? cat(blank, switches[30:24])
+      : a == 0x9820 ? noise[10:3]
+      : a[15:8] == 0x9C ? kept[a[7:0]] : 8'd0;
+  }
+
+  tick {
+    starts = 0;
+    if beat == 79 {
+      if line < 240 {
+        draw(line[7:0]);
+      }
+      beat = 0;
+      line = line == 263 ? 9'd0 : line + 1;
+      starts = line == 256;
+      if line == 1 {
+        begun = 1;
+      }
+    } else {
+      beat = beat + 1;
+    }
+
+    if begun == 0 { // the ball's place at power-on is no motion
+      ball_seen[0] = axes.values[7:0];
+      ball_seen[1] = axes.values[15:8];
+    }
+
+    half = ~half;
+    for i: u4 in 0..13 {
+      if i < 12 || half == 0 {
+        steps = steps + 1;
+        noise = steps == 0 || steps == 0x1FFFF ? 17'd0 : cat(noise[9:0], noise[16:10]) + 0x18000;
+      }
+    }
+
+    if cycle == 19 {
+      cycle = 0;
+      // MAME's step at 62500 samples a second: a 2^24th of the wave, rounded down
+      phase = phase + (((zext(pitch, 35) * 87960930) >> 16)[23:0]);
+    } else {
+      cycle = cycle + 1;
+    }
+
+    let a: u16 = cpu.addr;
+    if cpu.valid == 1 && cpu.rw == 1 && a[15:1] == 0x4A80 {
+      ball_seen[a[0]] = ball_seen[a[0]] + motion(a[0]);
+      ball_count[a[0]] = ball[3:0];
+      ball_way[a[0]] = ball[4];
+    }
+    if cpu.valid == 1 && cpu.rw == 0 {
+      let d: u8 = cpu.dout;
+      if a < 0x0800 {
+        ram[a[10:0]] = d;
+      } else if a < 0x8000 {
+        picture[a[14:0] - 0x0800] = d;
+      }
+      if a == 0x9070 {
+        flipped = d[0];
+      }
+      if a == 0x9200 {
+        group = d[5:0];
+      }
+      if a == 0x9838 {
+        pitch = d;
+      }
+      if a == 0x9839 {
+        volume = d;
+      }
+      if a[15:8] == 0x9C {
+        kept[a[7:0]] = d;
+      }
+    }
+  }
+}

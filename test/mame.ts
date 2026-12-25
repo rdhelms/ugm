@@ -117,6 +117,11 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'capcom/srumbler',
   'capcom/vulgus',
   'dataeast/dec0',
+  
+  
+  
+  
+  
   'galaxian/galaxian',
   'irem/m52',
   'irem/m57',
@@ -137,6 +142,8 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'konami/trackfld',
   'konami/yiear',
   'midw8080/8080bw',
+  'midway/astrocde',
+  'midway/gridlee',
   'midway/mcr',
   'midway/mcr3',
   'midway/williams',
@@ -256,7 +263,7 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'sour
 // first sound update, at 1/50 s, twice, and the copy is left out here). Frame k starts at k frames' time, as MAME's screen
 // counts it. MAME calls back at the end of each frame, once it has drawn it: the picture is then that of its view for
 // snapshots (that of its screen's own bitmap is the frame before in the colours of this one), the inputs for frame k are
-// set at the end of frame k - 1, and the memory is read at the start of frame `frames`.
+// set at the end of frame k - 1, that view shows the whole of the screen's visible area, where a driver may cut its edges off, and the memory is read at the start of frame `frames`.
 export type BoardRun = { frames: number; inputs: Record<string, number[]>; dips?: { port: string; mask: number; value: number }[]; memory: { cpu: string; from: number; to: number }[]; rate: number; right?: boolean };
 export type BoardResult = { pictures: Uint8Array[]; memory: Uint8Array; sound: Int16Array };
 
@@ -288,6 +295,10 @@ emu.register_start(function()
   apply(0)
 end)
 emu.register_frame_done(function()
+  for _, screen in pairs(manager.machine.screens) do
+    local place = screen.container
+    if place then place.xscale = 1; place.yscale = 1; place.xoffset = 0; place.yoffset = 0 end
+  end
   if frames < ${run.frames} then pics:write(manager.machine.video:snapshot_pixels()) end
   if frames == ${run.frames} then pics:close() end
   if frames == ${run.frames} - 1 then

@@ -1,0 +1,242 @@
+// The arcade boards that Dave Nutting Associates made for Midway around the chips of the Bally Astrocade: a Z80 (machines/z80), the picture chips
+// (machines/astrocade/picture.ugm) with 16 KiB of memory, one or two I/O Chips (machines/astrocade/sound.ugm), and a pattern board, which copies rectangles
+// of bytes by itself. Two roots:
+//
+//   astrocade_stereo   the board of The Adventures of Robby Roto!: two I/O Chips, the second for the right speaker, and a battery for 2 KiB of the RAM
+//   astrocade_mono     the board of Space Zap: one I/O Chip, and a monitor without colours
+//
+// Derived from MAME's astrocde.cpp and astrocde_v.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: a tick is a clock of the Z80, 8 of a crystal's 14 318 180 Hz.
+// - Addresses: 0000-3FFF the ROM, where a write goes through the function generator to the picture's memory at 4000 more; 4000-7FFF the picture's memory.
+//   astrocade_stereo: 8000-DFFF the ROM; E000-E7FF the battery's RAM; E800-FFFF RAM. astrocade_mono: D000-D7FF RAM. What is not listed gives 0.
+// - The first bytes of the RAM, 512 at E000 or 64 at D000, take a write only if a write to port A55B came after the last read or write of any of them.
+// - Ports, by A7..A0: 00-0F and 19 the picture's; written: 10-18 the first I/O Chip's, 50-58 the second's, 78-7E the pattern board's; read: 10-17 the
+//   four bytes of the controls and DIP switches, twice.
+// - The pattern board: 78 and 79 the address that it copies from, low and high; 7A how it copies, which also makes the low byte of the address that it
+//   copies to 0; 7B the skip; 7C that address's high byte, which also adds the skip to its low byte; 7D and 7E one less than how many bytes a row has, and
+//   how many rows. The write to 7E starts it, and the Z80 stands still until it is done, 4 ticks a byte. How it copies:
+//     bit 0  the other way, from the second address to the first
+//     bit 1  the first address goes on only after every other byte, first after the second
+//     bit 2  the first address goes on, else it stays
+//     bit 3  the last byte of a row is 0 and not read, and the first address does not go on after it
+//     bit 4  the skip leads backwards: the second address's high byte goes down by one unless the skip carries, else it goes up by one if it does
+//     bit 5  the second address goes up, else down
+//   After the last byte of a row the second address does not go on, but the skip is added to its low byte.
+//
+// Not described: the coin counters, the lamps and the watchdog, which are written by the high half of the address of a read of 10 to 17.
+component astrocade_board(MONO: u1) {
+  in p1: u16;
+  in p2: u16;
+  out left: u16;
+  out right: u16;
+
+  mem maincpu: u8[57344];
+  mem wiring: u8[32];
+  mem kept: u8[2048];      // the RAM from E000 or D000 on
+  mem ram: u8[6144];       // from E800 on
+
+  inst cpu: z80;
+  inst picture: bally_picture(BYTES = 16384, GREY = MONO);
+  inst sound1: bally_sound;
+  inst sound2: bally_sound;
+  inst panel: cabinet(wiring[i] = wiring[i]);
+
+  reg open: u1;            // the protected RAM takes the next write
+  reg source: u16;
+  reg target: u16;
+  reg mode: u6;
+  reg skip: u8;
+  reg width: u8;
+  reg rows: u8;
+  reg copying: u1;
+  reg part: u2;            // of the 4 ticks of a byte
+  reg column: u8;          // the bytes left in the row after this one
+  reg second: u1;          // the first address goes on after this byte
+  reg carried: u8;
+
+  wire address: u16;       // the bus, which the Z80 or the pattern board has
+  wire value: u8;
+  wire reads: u1;
+  wire writes: u1;
+  wire memory: u8;         // the byte at `address`
+  wire protected: u1;
+  wire kept_here: u1;
+  wire ram_here: u1;
+
+  comb {
+    let back: u1 = mode[0];
+    let blank: u1 = mode[3] == 1 && column == 0;
+    address = copying == 0 ? cpu.addr : (part[1] ^ back) == 0 ? source : target;
+    value = copying == 1 ? carried : cpu.data;
+    reads = copying == 1 ? part == 1 && blank == 0 : cpu.mreq == 1 && cpu.rd == 1;
+    writes = copying == 1 ? part == 3 : cpu.mreq == 1 && cpu.wr == 1;
+
+    let a: u16 = address;
+    kept_here = MONO == 1 ? a[15:11] == 5'h1A : a[15:11] == 5'h1C;
+    ram_here = MONO == 0 && a[15:13] == 7 && a[12:11] != 0;
+    protected = kept_here == 1 && (MONO == 1 ? a[10:6] == 0 : a[10:9] == 0);
+    memory = a[15:14] == 1 ? picture.stored : kept_here == 1 ? kept[a[10:0]] : ram_here == 1 ? ram[a[12:0] - 13'h0800]
+      : a[15:14] == 0 || (MONO == 0 && a[15:13] != 7) ? maincpu[a] : 8'd0;
+
+    let running: u1 = copying == 0;
+    let port: u16 = cpu.addr;
+    let in_port: u1 = cpu.iorq == 1 && cpu.m1 == 0 && cpu.rd == 1;
+    let out_port: u1 = cpu.iorq == 1 && cpu.m1 == 0 && cpu.wr == 1;
+    let control: u8 = (panel.switches >> cat(port[1:0], 3'd0))[7:0];
+    let port_byte: u8 = port[7:4] == 0 ? picture.reading : port[7:3] == 2 ? control : port[7:2] == 6 ? 8'hFF : 8'd0;
+    cpu.din = cpu.iorq == 0 ? memory : cpu.m1 == 1 ? picture.vector : port_byte;
+    cpu.int = picture.int;
+    cpu.nmi = 0;
+    cpu.reset = 0;
+    cpu.clock_enable = running;
+
+    picture.address = a[13:0];
+    picture.value = copying == 1 ? value : cpu.data;
+    picture.writing = writes == 1 && a[15] == 0;
+    picture.generated = a[14] == 0;
+    picture.port = port;
+    picture.in_port = running & in_port;
+    picture.out_port = running & out_port;
+    picture.taken = running == 1 && cpu.iorq == 1 && cpu.m1 == 1;
+    picture.fetching = running == 1 && cpu.cycle_kind == z80.FETCH && cpu.cycle_tstate == 1;
+
+    let sound_register: u3 = port[3] == 1 ? port[10:8] : port[2:0];
+    let to_sound: u1 = out_port == 1 && (port[3] == 0 || port[2:0] == 0);
+    sound1.write = to_sound == 1 && port[7:4] == 1;
+    sound1.register = sound_register;
+    sound1.value = cpu.data;
+    sound2.write = MONO == 0 && to_sound == 1 && port[7:4] == 5;
+    sound2.register = sound_register;
+    sound2.value = cpu.data;
+    left = sound1.level;
+    right = MONO == 1 ? sound1.level : sound2.level;
+
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+  }
+
+  proc source_on() {
+    if second == 1 && mode[2] == 1 && (column != 0 || mode[3] == 0) {
+      source = source + 1;
+    }
+    if mode[1] == 1 {
+      second = ~second;
+    }
+  }
+  proc target_on() {
+    if column != 0 {
+      target = mode[5] == 1 ? target + 1 : target - 1;
+    }
+  }
+
+  tick {
+    if protected == 1 && (reads == 1 || writes == 1) {
+      if writes == 1 && open == 1 {
+        kept[address[10:0]] = value;
+      }
+      open = 0;
+    } else if writes == 1 && kept_here == 1 {
+      kept[address[10:0]] = value;
+    }
+    if writes == 1 && ram_here == 1 {
+      ram[address[12:0] - 13'h0800] = value;
+    }
+
+    if copying == 1 {
+      if part == 1 {
+        carried = mode[3] == 1 && column == 0 ? 8'd0 : memory;
+        if mode[0] == 0 {
+          source_on();
+        } else {
+          target_on();
+        }
+      }
+      if part == 3 {
+        if mode[0] == 0 {
+          target_on();
+        } else {
+          source_on();
+        }
+        if column != 0 {
+          column = column - 1;
+        } else {
+          column = width;
+          let low: u9 = zext(target[7:0], 9) + zext(skip, 9);
+          target = cat(target[15:8] + (mode[4] == 1 ? (low[8] == 1 ? 8'h00 : 8'hFF) : zext(low[8], 8)), low[7:0]);
+          rows = rows - 1;
+          if rows == 255 {
+            copying = 0;
+          }
+        }
+      }
+      part = part + 1;
+    } else if cpu.iorq == 1 && cpu.m1 == 0 && cpu.wr == 1 {
+      if cpu.addr == 0xA55B {
+        open = 1;
+      }
+      match cpu.addr[7:0] {
+        0x78 => { source = cat(source[15:8], cpu.data); }
+        0x79 => { source = cat(cpu.data, source[7:0]); }
+        0x7A => {
+          mode = cpu.data[5:0];
+          target = cat(target[15:8], 8'd0);
+        }
+        0x7B => { skip = cpu.data; }
+        0x7C => { target = cat(cpu.data, target[7:0] + skip); }
+        0x7D => { width = cpu.data; }
+        0x7E => {
+          rows = cpu.data;
+          column = width;
+          copying = 1;
+          part = 0;
+          second = ~mode[1];
+        }
+        _ => {}
+      }
+    }
+  }
+}
+
+component astrocade_stereo {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: astrocade_board(MONO = 0);
+
+  host clock main(ticks = 19687500, seconds = 11);
+  host video screen(memory = board.picture.screen, width = 352, height = 240, frame = board.picture.frame, pixel_shape = [6, 7]);
+  host audio speakers(samples = 19687500, seconds = 352, strobe = board.sound1.strobe, channels = [board.left, board.right]);
+  host media maincpu(memory = board.maincpu);
+  host media wiring(memory = board.wiring);
+  host save battery(memory = board.kept);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+  }
+}
+
+component astrocade_mono {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: astrocade_board(MONO = 1);
+
+  host clock main(ticks = 19687500, seconds = 11);
+  host video screen(memory = board.picture.screen, width = 352, height = 240, frame = board.picture.frame, pixel_shape = [6, 7]);
+  host audio speaker(samples = 19687500, seconds = 352, strobe = board.sound1.strobe, channels = [board.left]);
+  host media maincpu(memory = board.maincpu);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 12, 13], labels = ["Fire", "Aim up", "Aim down", "Aim left", "Aim right", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 12, 13], labels = ["Fire", "Aim up", "Aim down", "Aim left", "Aim right", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+  }
+}
