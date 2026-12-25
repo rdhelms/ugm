@@ -1,0 +1,582 @@
+// The Motorola M6800, one tick per bus cycle (a cycle of its clock).
+//
+// During a tick the processor drives `addr` and `rw` (and `dout` when writing) from its registers and reads `din`; at the end of
+// the tick it uses what it read and sets the next cycle. In a cycle in which it needs no memory, `valid` (the chip's VMA) is 0.
+// `clock_enable` 0 holds every register, so that a machine with a shorter tick can run the processor.
+//
+// Interrupts are looked at as the lines are in the last cycle of an instruction. None is taken right after CLI or TAP.
+//
+// Sources: MAME's 6800 (BSD-3-Clause; see about.json derivedFrom) for what each instruction does and how many cycles it
+// takes. Assumed: which of its cycles use the bus, and that CLR reads the byte before it writes it, as Motorola's data sheet of the
+// M6800 is widely quoted. An opcode that Motorola leaves undefined does nothing, is as long as in MAME and takes a cycle for each byte and one more.
+// Not described: HALT, TSC, DBE and BA (`clock_enable` does what the first does to the bus).
+component m6800 {
+  in clock_enable: u1;
+  in din: u8;
+  in nmi: u1;     // the lines, each 1 at its active level; NMI is taken at its change from 0 to 1
+  in irq: u1;
+  in res: u1;
+  out addr: u16;
+  out dout: u8;
+  out rw: u1;     // 1: read, 0: write
+  out valid: u1;  // 0: a cycle without memory
+  out sync: u1;   // 1 while an instruction's first byte is read
+
+  const OPCODE: u4 = 0;
+  const ARG: u4 = 1;
+  const ARG2: u4 = 2;
+  const SECOND: u4 = 3;   // the read of the byte behind an instruction of one byte
+  const REST: u4 = 4;     // `rest` cycles without memory, and then `after`
+  const READ: u4 = 5;
+  const READ2: u4 = 6;
+  const WRITE: u4 = 7;
+  const WRITE2: u4 = 8;
+  const PUSH: u4 = 9;
+  const PULL: u4 = 10;
+  const VECTOR: u4 = 11;
+  const VECTOR2: u4 = 12;
+  const WAIT: u4 = 13;    // WAI
+
+  // What follows a rest.
+  const DONE: u3 = 0;
+  const LOAD: u3 = 1;     // the operand at ea
+  const STORE: u3 = 2;    // dl, or a register, to ea
+  const CALL: u3 = 3;     // pushes PC
+  const JUMP: u3 = 4;     // to ea
+  const TAKE: u3 = 5;     // the pulls
+  const VECTORED: u3 = 6;
+  const ENTER: u3 = 7;    // pushes the registers
+
+  reg a: u8;
+  reg b: u8;
+  reg x: u16;
+  reg s: u16;
+  reg pc: u16;
+  reg h: u1;     // the condition codes
+  reg i: u1 = 1;
+  reg n: u1;
+  reg z: u1;
+  reg v: u1;
+  reg c: u1;
+
+  reg st: u4 = REST;
+  reg rest: u2 = 1;
+  reg after: u3 = VECTORED;
+  reg ab: u16 = 0xFFFF;
+  reg write: u1;
+  reg live: u1;
+  reg dor: u8;
+  reg ir: u8;
+  reg ea: u16;
+  reg dl: u8;        // the operand, or the high byte of one of 16 bits
+  reg result: u8;    // of an instruction with 8 bits
+  reg immediate: u1; // the operand is at PC
+  reg which: u3;     // the register to push or pull: 0 CC, 1 B, 2 A, 3 and 4 X, 5 and 6 PC, the higher byte first
+  reg last: u3;      // the last of them
+  reg vector: u3 = 7;
+  reg waits: u1;     // WAI pushes
+  reg held_off: u1;  // no interrupt follows this instruction
+  reg nmi_last: u1;
+  reg nmi_pending: u1;
+
+  comb {
+    addr = ab;
+    dout = dor;
+    rw = !write;
+    valid = live;
+    sync = st == OPCODE;
+  }
+
+  fn cc() -> u8 { return cat(2'b11, h, i, n, z, v, c); }
+  proc set_cc(value: u8) {
+    h = value[5];
+    i = value[4];
+    n = value[3];
+    z = value[2];
+    v = value[1];
+    c = value[0];
+  }
+
+  // The next cycle.
+  proc read_at(at: u16, next: u4) {
+    ab = at;
+    write = 0;
+    live = 1;
+    st = next;
+  }
+  proc write_at(at: u16, value: u8, next: u4) {
+    ab = at;
+    dor = value;
+    write = 1;
+    live = 1;
+    st = next;
+  }
+  proc sleep(cycles: u2, then: u3) {
+    rest = cycles;
+    after = then;
+    write = 0;
+    live = 0;
+    st = REST;
+  }
+  proc done() {
+    let blocked: u1 = held_off;
+    held_off = 0;
+    if blocked == 0 && nmi_pending == 1 {
+      nmi_pending = 0;
+      vector = 6;
+      waits = 0;
+      sleep(2, ENTER);
+    } else if blocked == 0 && irq == 1 && i == 0 {
+      vector = 4;
+      waits = 0;
+      sleep(2, ENTER);
+    } else {
+      read_at(pc, OPCODE);
+    }
+  }
+  proc push(k: u3) {
+    which = k;
+    let value: u8 = k == 0 ? cc() : k == 1 ? b : k == 2 ? a : k == 3 ? x[15:8] : k == 4 ? x[7:0] : k == 5 ? pc[15:8] : pc[7:0];
+    write_at(s, value, PUSH);
+    s = s - 1;
+  }
+  proc pull(k: u3) {
+    which = k;
+    s = s + 1;
+    read_at(s, PULL);
+  }
+
+  fn double() -> u1 { return ir[7] == 1 && (ir[3:0] == 0xC || ir[3:0] == 0xE || ir[3:0] == 0xF); }
+  fn stores() -> u1 { return ir[7] == 1 && (ir[3:0] == 7 || ir[3:0] == 0xF); }
+  fn undefined(op: u8) -> u1 {
+    match op[7:4] {
+      0 => { return op[3:1] == 1 || op[3:1] == 2 || op == 0; }
+      1 => { return op[2:1] == 1 && op != 0x1B || op[3:1] == 2 || op == 0x18 || op == 0x1A || op[3:2] == 3; }
+      3 => { return op == 0x38 || op == 0x3A || op[3:1] == 6; }
+      4 | 5 => { return op[3:0] == 1 || op[3:0] == 2 || op[3:0] == 5 || op[3:0] == 11 || op[3:0] == 14; }
+      6 | 7 => { return op[3:0] == 1 || op[3:0] == 2 || op[3:0] == 5 || op[3:0] == 11; }
+      8 => { return op[3:0] == 3 || op[3:0] == 7 || op[3:0] == 15; }
+      9 => { return op[3:0] == 3 || op[3:0] == 13; }
+      10 | 11 => { return op[3:0] == 3; }
+      12 => { return op[3:0] == 3 || op[3:0] == 7 || op[3:0] == 12 || op[3:0] == 13 || op[3:0] == 15; }
+      13 | 14 | 15 => { return op[3:0] == 3 || op[3:0] == 12 || op[3:0] == 13; }
+      _ => { return 0; }
+    }
+  }
+
+  proc set_nz(value: u8) {
+    n = value[7];
+    z = value == 0;
+  }
+  proc subtract(x_: u8, y: u8, borrow: u1) {
+    let r: u9 = zext(x_, 9) - zext(y, 9) - zext(borrow, 9);
+    set_nz(r[7:0]);
+    v = (x_[7] ^ y[7]) & (x_[7] ^ r[7]);
+    c = r[8];
+    result = r[7:0];
+  }
+  proc add(x_: u8, y: u8, carry: u1) {
+    let r: u9 = zext(x_, 9) + zext(y, 9) + zext(carry, 9);
+    h = x_[4] ^ y[4] ^ r[4];
+    set_nz(r[7:0]);
+    v = (x_[7] ^ r[7]) & (y[7] ^ r[7]);
+    c = r[8];
+    result = r[7:0];
+  }
+  // The instructions of the columns 4 to 7: on A, B or memory.
+  proc change(op: u4, value: u8) {
+    match op {
+      0 => { subtract(0, value, 0); }
+      3 => {
+        set_nz(~value);
+        v = 0;
+        c = 1;
+        result = ~value;
+      }
+      4 => { shifted(cat(1'd0, value[7:1]), value[0]); }
+      6 => { shifted(cat(c, value[7:1]), value[0]); }
+      7 => { shifted(cat(value[7], value[7:1]), value[0]); }
+      8 => { shifted(cat(value[6:0], 1'd0), value[7]); }
+      9 => { shifted(cat(value[6:0], c), value[7]); }
+      10 => {
+        set_nz(value - 1);
+        v = value == 0x80;
+        result = value - 1;
+      }
+      12 => {
+        set_nz(value + 1);
+        v = value == 0x7F;
+        result = value + 1;
+      }
+      13 => {
+        set_nz(value);
+        v = 0;
+        c = 0;
+        result = value;
+      }
+      _ => {
+        set_nz(0);
+        v = 0;
+        c = 0;
+        result = 0;
+      }
+    }
+  }
+  proc shifted(value: u8, out_: u1) {
+    set_nz(value);
+    c = out_;
+    v = value[7] ^ out_;
+    result = value;
+  }
+  // Those of the columns 8 to F with an operand of 8 bits.
+  proc combine(value: u8) {
+    let old: u8 = ir[6] == 0 ? a : b;
+    var r: u8 = old;
+    match ir[3:0] {
+      0 => {
+        subtract(old, value, 0);
+        r = result;
+      }
+      1 => { subtract(old, value, 0); }
+      2 => {
+        subtract(old, value, c);
+        r = result;
+      }
+      5 => {
+        set_nz(old & value);
+        v = 0;
+      }
+      9 | 11 => {
+        add(old, value, ir[1] == 0 ? c : 0);
+        r = result;
+      }
+      _ => {
+        r = ir[3:0] == 4 ? old & value : ir[3:0] == 6 ? value : ir[3:0] == 8 ? old ^ value : old | value;
+        set_nz(r);
+        v = 0;
+      }
+    }
+    if ir[6] == 0 { a = r; } else { b = r; }
+  }
+  proc combine_16(value: u16) {
+    if ir[3:0] == 0xC {
+      let high: u8 = x[15:8] - value[15:8];
+      n = high[7];
+      v = (x[15] ^ value[15]) & (x[15] ^ high[7]);
+      z = x == value;
+    } else {
+      if ir[6] == 1 { x = value; } else { s = value; }
+      set_nz_16(value);
+    }
+  }
+  proc set_nz_16(value: u16) {
+    n = value[15];
+    z = value == 0;
+    v = 0;
+  }
+
+  // The instructions of one byte, but for those with the stack.
+  proc inherent() {
+    match ir {
+      0x06 => {
+        set_cc(a);
+        held_off = 1;
+      }
+      0x07 => { a = cc(); }
+      0x08 => {
+        x = x + 1;
+        z = x == 0;
+      }
+      0x09 => {
+        x = x - 1;
+        z = x == 0;
+      }
+      0x0A => { v = 0; }
+      0x0B => { v = 1; }
+      0x0C => { c = 0; }
+      0x0D => { c = 1; }
+      0x0E => {
+        held_off = i;
+        i = 0;
+      }
+      0x0F => { i = 1; }
+      0x10 => {
+        subtract(a, b, 0);
+        a = result;
+      }
+      0x11 => { subtract(a, b, 0); }
+      0x16 => {
+        b = a;
+        set_nz(a);
+        v = 0;
+      }
+      0x17 => {
+        a = b;
+        set_nz(a);
+        v = 0;
+      }
+      0x19 => {
+        let low: u1 = a[3:0] > 9 || h == 1;
+        let high: u1 = a[7:4] > 9 || c == 1 || (a[7:4] > 8 && a[3:0] > 9);
+        let r: u9 = zext(a, 9) + (high == 1 ? 9'h60 : 9'd0) + (low == 1 ? 9'd6 : 9'd0);
+        a = r[7:0];
+        set_nz(a);
+        v = 0;
+        c = c | r[8];
+      }
+      0x1B => {
+        add(a, b, 0);
+        a = result;
+      }
+      0x30 => { x = s + 1; }
+      0x31 => { s = s + 1; }
+      0x34 => { s = s - 1; }
+      0x35 => { s = x - 1; }
+      _ => {
+        if ir[7:4] == 4 {
+          change(ir[3:0], a);
+          a = result;
+        } else if ir[7:4] == 5 {
+          change(ir[3:0], b);
+          b = result;
+        }
+      }
+    }
+  }
+  fn branches() -> u1 {
+    match ir[3:1] {
+      0 => { return ir[0] == 0; }
+      1 => { return (c | z) == ir[0]; }
+      2 => { return c == ir[0]; }
+      3 => { return z == ir[0]; }
+      4 => { return v == ir[0]; }
+      5 => { return n == ir[0]; }
+      6 => { return (n ^ v) == ir[0]; }
+      _ => { return (z | (n ^ v)) == ir[0]; }
+    }
+  }
+
+  // The operand's address is known: `dead` cycles, and then the operand.
+  proc at_operand(dead: u2) {
+    if ir[7:6] == 1 || stores() == 0 {
+      if dead == 0 { read_at(ea, READ); } else { sleep(dead, LOAD); }
+    } else {
+      sleep(dead + 1, STORE);
+    }
+  }
+  proc store() {
+    if ir[7:6] == 1 {
+      write_at(ea, dl, WRITE);
+    } else if ir[3:0] == 7 {
+      let value: u8 = ir[6] == 0 ? a : b;
+      set_nz(value);
+      v = 0;
+      write_at(ea, value, WRITE);
+    } else {
+      let value: u16 = ir[6] == 0 ? s : x;
+      set_nz_16(value);
+      dl = value[7:0];
+      write_at(ea, value[15:8], WRITE);
+    }
+  }
+
+  proc with_opcode() {
+    ir = din;
+    pc = pc + 1;
+    immediate = 0;
+    if undefined(din) == 1 {
+      let length: u2 = din[7:4] < 6 ? 0 : din == 0xCC || din == 0xCD || din[7:4] == 7 || din[7:4] == 11 || din[7:4] == 15 || (din[7:6] == 2 && din[3:0] == 15) || din == 0xCF ? 2 : 1;
+      pc = pc + zext(length, 16);
+      sleep(length + 1, DONE);
+    } else if din[7:4] == 2 || din[7:4] >= 6 {
+      read_at(pc, ARG);
+    } else {
+      read_at(pc, SECOND);
+    }
+  }
+  proc with_argument() {
+    pc = pc + 1;
+    let far: u16 = cat(din[7] == 1 ? 8'hFF : 8'd0, din);
+    if ir[7:4] == 2 {
+      if branches() == 1 { pc = pc + far; }
+      sleep(2, DONE);
+    } else if ir == 0x8D {
+      ea = pc + far;
+      sleep(1, CALL);
+    } else if ir[7] == 1 && ir[5:4] == 0 {
+      if double() == 1 {
+        dl = din;
+        read_at(pc, READ2);
+        immediate = 1;
+      } else {
+        combine(din);
+        done();
+      }
+    } else if ir[5:4] == 1 {
+      ea = zext(din, 16);
+      at_operand(0);
+    } else if ir[5:4] == 2 {
+      ea = x + zext(din, 16);
+      if ir == 0x6E { sleep(2, JUMP); }
+      else if ir == 0xAD { sleep(1, CALL); }
+      else { at_operand(2); }
+    } else {
+      dl = din;
+      read_at(pc, ARG2);
+    }
+  }
+  proc with_second() {
+    if ir[7:4] != 3 || ir[3:0] < 2 || ir[3:1] == 2 {
+      inherent();
+      if ir[7:4] == 3 || ir[7:1] == 4 { sleep(2, DONE); }
+      else { done(); }
+    } else {
+      match ir {
+        0x36 | 0x37 => {
+          last = ir[0] == 0 ? 2 : 1;
+          push(last);
+        }
+        0x3E | 0x3F => {
+          waits = ir == 0x3E;
+          vector = 5;
+          last = 0;
+          push(6);
+        }
+        _ => {
+          which = ir == 0x32 ? 2 : ir == 0x33 ? 1 : ir == 0x39 ? 5 : 0;
+          last = ir == 0x32 ? 2 : ir == 0x33 ? 1 : 6;
+          sleep(1, TAKE);
+        }
+      }
+    }
+  }
+  proc after_push() {
+    if which != last {
+      push(which - 1);
+    } else if last == 5 {
+      sleep(3, JUMP);
+    } else if last != 0 {
+      sleep(1, DONE);
+    } else if waits == 1 {
+      st = WAIT;
+      write = 0;
+      live = 0;
+    } else {
+      sleep(1, VECTORED);
+    }
+  }
+  proc after_pull() {
+    match which {
+      0 => { set_cc(din); }
+      1 => { b = din; }
+      2 => { a = din; }
+      3 => { x = cat(din, x[7:0]); }
+      4 => { x = cat(x[15:8], din); }
+      5 => { pc = cat(din, pc[7:0]); }
+      _ => { pc = cat(pc[15:8], din); }
+    }
+    if which == last { done(); } else { pull(which + 1); }
+  }
+  proc after_rest() {
+    match after {
+      1 => { read_at(ea, READ); }
+      2 => { store(); }
+      3 => {
+        last = 5;
+        push(6);
+      }
+      4 => {
+        pc = ea;
+        done();
+      }
+      5 => { pull(which); }
+      6 => {
+        i = 1;
+        read_at(cat(12'hFFF, vector, 1'd0), VECTOR);
+      }
+      7 => {
+        last = 0;
+        push(6);
+      }
+      _ => { done(); }
+    }
+  }
+
+  tick {
+    if clock_enable == 0 { return; }
+    if nmi == 1 && nmi_last == 0 { nmi_pending = 1; }
+    nmi_last = nmi;
+    if res == 1 {
+      i = 1;
+      nmi_pending = 0;
+      held_off = 0;
+      vector = 7;
+      sleep(1, VECTORED);
+      return;
+    }
+    match st {
+      0 => { with_opcode(); }
+      1 => { with_argument(); }
+      2 => {
+        pc = pc + 1;
+        ea = cat(dl, din);
+        if ir == 0x7E {
+          pc = ea;
+          done();
+        } else if ir == 0xBD {
+          sleep(1, CALL);
+        } else {
+          at_operand(0);
+        }
+      }
+      3 => { with_second(); }
+      4 => {
+        rest = rest - 1;
+        if rest == 0 { after_rest(); }
+      }
+      5 => {
+        if ir[7] == 0 {
+          change(ir[3:0], din);
+          dl = result;
+          if ir[3:0] == 13 { sleep(2, DONE); } else { sleep(1, STORE); }
+        } else if double() == 1 {
+          dl = din;
+          read_at(ea + 1, READ2);
+        } else {
+          combine(din);
+          done();
+        }
+      }
+      6 => {
+        if immediate == 1 { pc = pc + 1; }
+        combine_16(cat(dl, din));
+        done();
+      }
+      7 => {
+        if ir[7] == 1 && ir[3:0] == 0xF { write_at(ea + 1, dl, WRITE2); }
+        else { done(); }
+      }
+      8 => { done(); }
+      9 => { after_push(); }
+      10 => { after_pull(); }
+      11 => {
+        dl = din;
+        read_at(ab + 1, VECTOR2);
+      }
+      12 => {
+        pc = cat(dl, din);
+        done();
+      }
+      _ => {
+        if nmi_pending == 1 {
+          nmi_pending = 0;
+          vector = 6;
+          sleep(1, VECTORED);
+        } else if irq == 1 && i == 0 {
+          vector = 4;
+          sleep(1, VECTORED);
+        }
+      }
+    }
+  }
+}

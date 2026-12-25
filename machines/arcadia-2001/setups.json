@@ -1,0 +1,73 @@
+{
+  "machine": "arcadia-2001",
+  "made": {
+    "cartridge": {
+      "name": "UGM's test card for the Arcadia 2001",
+      "about": "UGM's own cartridge, which tries the console and shows its characters, blocks, objects, keys and sticks, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/arcadia-2001-test-card.ts",
+      "export": "arcadia2001Cartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Arcadia 2001 with a cartridge whose ROM file you give. UGM knows the published ones by their ROMs. Most games begin with Start on the console.",
+      "roots": [
+        "arcadia_2001"
+      ],
+      "storages": {
+        "cartridge": {
+          "set": "a game's ROM (a file of 2 to 12 KiB, or a .zip)"
+        }
+      }
+    },
+    {
+      "name": "A cartridge that UGM does not know",
+      "about": "The console with any other cartridge of up to 12 KiB, with the picture of 262 lines or with the European one of 312, which many of its relatives had.",
+      "roots": [
+        "arcadia_2001",
+        "arcadia_2001(PAL = 1)"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (.bin, up to 12 KiB)",
+          "known_by": [
+            {
+              "bytes": [
+                2048,
+                4096,
+                6144,
+                8192,
+                12288
+              ],
+              "at": [
+                {
+                  "offset": 3,
+                  "hex": [
+                    "17"
+                  ]
+                }
+              ],
+              "holds": {
+                "hex": "cc19f9",
+                "at_least": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file. It shows all characters, and in digits the keys and the sticks; A and B show two more pages, a key on the left is a tone and one on the right a noise.",
+      "roots": [
+        "arcadia_2001"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

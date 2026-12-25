@@ -1,7 +1,7 @@
 {
   "machine": "c64",
   "name": "Commodore 64",
-  "summary": "Commodore’s home computer of 1982, PAL: a 6510, the VIC-II, the SID and two CIAs, with 64 KB of RAM. The KERNAL, BASIC and character ROMs are files that the person supplies; programs run from .prg files through UGM’s own loader cartridge, or from D64 disk images in a 1541 disk drive.",
+  "summary": "Commodore’s home computer of 1982, for PAL or NTSC television: a 6510, the VIC-II, the SID and two CIAs, with 64 KB of RAM. The KERNAL, BASIC and character ROMs are files that the person supplies; programs run from .prg files through UGM’s own loader cartridge, from .crt files of cartridges, or, on the PAL computer, from D64 disk images in a 1541 disk drive.",
   "games": [
     "Impossible Mission",
     "Paradroid",
@@ -28,7 +28,7 @@
     },
     "c64_board": {
       "name": "Commodore 64 board",
-      "about": "The board: the PLA’s memory map, the RAM and colour RAM, the ROMs, the keyboard’s matrix, two joystick ports, the serial bus’s lines, the 50 Hz clock of the CIAs’ time of day, and the expansion port with the cartridge of the kind the setup names.",
+      "about": "The board: the PLA’s memory map, the RAM and colour RAM, the ROMs, the keyboard’s matrix, two joystick ports, the serial bus’s lines, the mains clock of the CIAs’ time of day, and the expansion port with the cartridge of the kind the setup names. The Commodore MAX Machine uses it too, with less of it.",
       "members": {
         "cpu": "Processor (6510)",
         "vic": "VIC-II",
@@ -45,10 +45,20 @@
     },
     "c64_cartridge": {
       "name": "Cartridge",
-      "about": "The cartridge’s ROM as 8 KiB at $8000, 16 KiB at $8000 and $A000, an Ultimax cartridge at $8000 and $E000, or 8 KiB banks chosen by writes of $DE00.",
+      "about": "The cartridge’s ROM as 8 KiB at $8000, 16 KiB at $8000 and $A000, an Ultimax cartridge at $8000 and $E000, or 8 KiB banks chosen by writes of $DE00; or a .crt file, which says which of these it is.",
       "members": {
         "rom": "ROM"
       }
     }
-  }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's cartridge files (cbm_crt.cpp, ocean.cpp and magic_desk.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/formats/cbm_crt.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
 }

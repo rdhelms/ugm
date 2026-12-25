@@ -60,13 +60,14 @@ export function reading(env: CheckEnv): { env: CheckEnv; inputs: Input[] } {
   };
 }
 
-// The module of checks/ that exports each check, alone or in an exported array of checks.
+// The module of checks/ that makes each check and exports it, alone or in an exported array of checks. index.ts, which lists
+// every check, comes last, since its hash changes with every check.
 let modules: Map<Check, string> | null = null;
 async function moduleOf(check: Check): Promise<string | null> {
   if (!modules) {
     modules = new Map();
     const dir = join(root, 'checks');
-    for (const f of readdirSync(dir).filter((x) => x.endsWith('.ts')).sort()) {
+    for (const f of readdirSync(dir).filter((x) => x.endsWith('.ts')).sort((a, b) => Number(a === 'index.ts') - Number(b === 'index.ts') || (a < b ? -1 : 1))) {
       const ns = (await import(pathToFileURL(join(dir, f)).href)) as Record<string, unknown>;
       for (const v of Object.values(ns).flatMap((x) => (Array.isArray(x) ? x : [x]))) if (typeof v === 'object' && v !== null && !modules.has(v as Check)) modules.set(v as Check, join(dir, f));
     }

@@ -1,0 +1,84 @@
+{
+  "machine": "videobrain",
+  "made": {
+    "rom1": {
+      "name": "The test card's program for the first ROM",
+      "about": "UGM's own program that starts a cartridge, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/videobrain-test-card.ts",
+      "export": "videobrainRom1"
+    },
+    "rom2": {
+      "name": "The test card's second ROM",
+      "about": "UGM's own letters for its title, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/videobrain-test-card.ts",
+      "export": "videobrainRom2"
+    },
+    "cartridge": {
+      "name": "UGM's test card for the VideoBrain",
+      "about": "UGM's own cartridge, which shows the keys, the joysticks and the computer's colours, and plays four tones, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/videobrain-test-card.ts",
+      "export": "videobrainCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The VideoBrain with a cartridge whose ROM file you give. UGM knows the published ones by their ROMs, and gives Money Minder its RAM. The expander with the cassette and the modem, and the cartridges that need it, are not described yet.",
+      "roots": [
+        "videobrain"
+      ],
+      "storages": {
+        "rom1": {
+          "given": "the computer's first ROM (a file of 2048 bytes, often called uvres_1n.d67)",
+          "same_for_every_game": true
+        },
+        "rom2": {
+          "given": "the computer's second ROM (a file of 2048 bytes, often called resn2.e5)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "set": "a game's ROM (a file of 2048 or 4096 bytes, or a .zip)"
+        }
+      }
+    },
+    {
+      "name": "The computer's own programs, or a cartridge that UGM does not know",
+      "about": "The VideoBrain without a cartridge, or with any other cartridge of up to 4 KiB.",
+      "roots": [
+        "videobrain"
+      ],
+      "storages": {
+        "rom1": {
+          "given": "the computer's first ROM (a file of 2048 bytes, often called uvres_1n.d67)",
+          "same_for_every_game": true
+        },
+        "rom2": {
+          "given": "the computer's second ROM (a file of 2048 bytes, often called resn2.e5)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (up to 4 KiB)",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own programs and cartridge, which need no other file. It shows the keys column by column, the joysticks and their buttons. The keys I, O, P and ; sound four tones.",
+      "roots": [
+        "videobrain"
+      ],
+      "storages": {
+        "rom1": {
+          "made": "rom1"
+        },
+        "rom2": {
+          "made": "rom2"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

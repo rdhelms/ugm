@@ -320,7 +320,7 @@ test('a setups.json names as made media only functions of TypeScript files of th
   const entry = (module: string, name = 'egaBios') => ({ m: { name: 'm', about: 'm', module, export: name } });
   const make = (module: string, name: string) => (module === 'checks/egabios.ts' && name === 'egaBios' ? egaBios() : new Uint8Array(0));
   const ok = parseSetups(json(entry('checks/egabios.ts')), 'setups.json', make);
-  assert.equal(sha256(Uint8Array.from(atob(ok.made.m.base64), (c) => c.charCodeAt(0))), sha256(egaBios()));
+  assert.equal(sha256(ok.made.m.bytes as Uint8Array), sha256(egaBios()));
   for (const module of ['../x.ts', 'node_modules/x/index.ts', '/etc/x.ts', 'checks/egabios.js']) {
     assert.throws(() => parseSetups(json(entry(module)), 'setups.json', make), /not a path of a TypeScript file of this repository/);
   }

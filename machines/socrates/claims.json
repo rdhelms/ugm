@@ -1,0 +1,52 @@
+{
+  "machine": "socrates",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "socrates",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test cartridge (checks/socrates-test-card.ts), started by a program of UGM's own in place of the console's ROM, shows and sounds in 98 parts what it means to: every dot of a page with the sixteen colour numbers, of which eight have another colour in each row, from ten first rows, also across the end of the RAM's rows; what the card found when it chose each part of the ROM, the cartridge and the RAM and read ports that nothing answers, and in the console's state; one interrupt in each picture; the code of each key and each direction and button of the two pads, of SHIFT with two keys, and of a key that is held; and the two channels, alone, together, and at each of their 16 loudnesses. The memory, the ports, the codes, the picture and the sound are those of MAME's driver, which calls some of them guesses, above all how fast the processor runs, and says that the machine does not yet work as it should. No original console and no published cartridge has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test cartridge for the Socrates",
+        "url": "checks/socrates-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's socrates.cpp and socrates_a.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/vtech/socrates.cpp"
+        }
+      },
+      "check": "socrates-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 98,
+        "passing": 98
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "socrates",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), socrates runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that socrates uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs socrates).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "socrates-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

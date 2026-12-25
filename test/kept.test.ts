@@ -158,6 +158,11 @@ test('every check\'s code can be hashed, and reads the world only through its Ch
   assert.ok(seen.size > CHECKS.length / 4, `${seen.size} modules`);
 });
 
+test('the code of a check is the module that makes it, not the list of all checks', async () => {
+  const check = CHECKS.find((c) => c.id === 'uxn-opctest')!;
+  assert.equal(await codeHash(check), graphHash(join(root, 'checks', 'uxn-tests.ts'), root, (x) => (existsSync(x) ? readFileSync(x, 'utf8') : null), process.version));
+});
+
 test('the code of every test file whose tests keep their own passes can be hashed, so that they do', () => {
   const files = readdirSync(join(root, 'test')).filter((f) => f.endsWith('.test.ts') && importsOf(readFileSync(join(root, 'test', f), 'utf8'))?.includes('./kept-test.ts'));
   assert.ok(files.length > 0);

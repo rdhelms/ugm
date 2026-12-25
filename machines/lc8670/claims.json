@@ -1,0 +1,52 @@
+{
+  "machine": "lc8670",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "lc8670",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 16 units of checks/lc8670-mame.ts (the 16 opcodes of one high digit), 2,560 instructions, each with other registers and another operand, of a pseudo-random sequence leave PC, ACC, PSW, B, C, TRL, TRH and SP, and take as many cycles, as in MAME's LC8670, and leave the RAM and the display's memory so at the end, compared by the SHA-256 of all of a unit's results. Not compared, because Marcus Comstedt's pages and libevmu contradict MAME there: OV after ADD, ADDC, SUB and SUBC, AC after ADDC and SUBC, and the cycles of MOV with a direct address. Not in it: STF, HALT, the timers and the interrupts.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's LC8670 (src/devices/cpu/lc8670), driven by test/lc8670-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/lc8670/lc8670.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's LC8670 (src/devices/cpu/lc8670) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/lc8670/lc8670.cpp"
+        }
+      },
+      "check": "lc8670-mame",
+      "expect": {
+        "unit": "group of opcodes",
+        "total": 16,
+        "passing": 16
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "lc8670",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), lc8670 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that lc8670 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs lc8670).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "lc8670-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,69 @@
+// Tiger's Game.com of 1997: a black and white console for the hand, with a display that feels a pen.
+//
+// The source is MAME's driver of the Game.com (BSD-3-Clause; see about.json derivedFrom). The console's own ROM and that
+// in its chip hold Tiger's programs, which start the cartridges and which the person gives. The display's colours are
+// MAME's. Not described: the second slot for a cartridge, the cable and the telephone modem, the contrast wheel and the
+// batteries.
+component game_com {
+  in keys: u12;             // 1 held: up, down, left, right, menu, pause, sound, A, B, C, D, power
+  in pen_x: u8;
+  in pen_y: u8;
+  in pen: u1;
+
+  inst chip: sm8521;
+  mem kernel: u8[262144];
+  mem cartridge: u8[2097152];
+  reg cartridge_length: u32;
+  reg last: u21 = 0x1FFFFF; // the last address of the cartridge before it repeats
+  mem vram: u8[16384];
+  mem ram: u8[8192];
+  mem picture: u24[32000];
+  reg at: u15;
+  const COLOURS: u24[8] = [0x000000, 0x0F4F2F, 0x6F8F4F, 0x8FCF8F, 0xDFFF8F, 0, 0, 0];
+
+  host clock main(ticks = 5529600);
+  host video screen(memory = picture, width = 200, height = 160, frame = chip.frame);
+  host audio speaker(samples = 43200, strobe = chip.sample, channels = [chip.sound]);
+  host media internal(memory = chip.rom);
+  host media kernel(memory = kernel);
+  host media cartridge(memory = cartridge, length = cartridge_length, optional = 1);
+  host save own(memory = ram);
+  host pointer pen(video = screen, x = pen_x, y = pen_y, buttons = pen);
+  host pad player(input = keys, up = 0, down = 1, left = 2, right = 3, buttons = [7, 8, 9, 10, 4, 5, 6, 11],
+    labels = ["A", "B", "C", "D", "Menu", "Pause", "Sound", "Power"]);
+
+  fn cartridge_at(a: u21) -> u8 {
+    let there: u21 = cartridge_length == 0x1C0000 ? a - 0x40000 : a & last;
+    return chip.p3_out[7:6] == 1 && zext(there, 32) < cartridge_length ? cartridge[there] : 0xFF;
+  }
+
+  comb {
+    // The lines that are low choose what the pins of ports 0 and 1 say: 13 columns of the pen's 13 by 10 places, or the
+    // keys. D and the power key are there while no line is low.
+    let lines: u16 = cat(chip.p2_out, chip.p1_out);
+    let felt: u1 = pen == 1 && ((lines >> (zext(pen_x[7:4], 16) + 2))[0]) == 0;
+    let feels: u10 = felt == 1 ? 10'd1 << pen_y[7:4] : 10'd0;
+    let held: u10 = feels | (lines[15] == 0 ? keys[9:0] : 10'd0);
+    let free: u1 = lines[15:2] == 0x3FFF;
+    chip.p0 = free == 1 ? cat(6'd63, !keys[10], !keys[11]) : ~held[7:0];
+    chip.p1 = cat(chip.p1_out[7:2], ~held[9:8]);
+    chip.p2 = chip.p2_out;
+    chip.p3 = chip.p3_out;
+
+    chip.program_in = chip.program_addr < 0x40000 ? kernel[chip.program_addr[17:0]] : cartridge_at(chip.program_addr);
+    chip.read_in = chip.read_ram == 1 ? ram[chip.read_addr[12:0]] : vram[chip.read_addr];
+    chip.write_in = chip.write_ram == 1 ? ram[chip.write_addr[12:0]] : vram[chip.write_addr];
+    chip.shown_in = vram[chip.shown_addr];
+  }
+
+  tick {
+    if chip.write == 1 {
+      if chip.write_ram == 1 { ram[chip.write_addr[12:0]] = chip.write_out; } else { vram[chip.write_addr] = chip.write_out; }
+    }
+    if chip.dot == 1 {
+      picture[at] = COLOURS[chip.shade];
+      at = at == 31999 ? 0 : at + 1;
+    }
+    if zext(last >> 1, 32) >= cartridge_length && last > 0x7FFF { last = last >> 1; }
+  }
+}

@@ -1,0 +1,73 @@
+{
+  "machine": "game-pocket",
+  "made": {
+    "firmware": {
+      "name": "The test card's program for the processor's ROM",
+      "about": "UGM's own program that starts a cartridge, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/game-pocket-test-card.ts",
+      "export": "gamePocketFirmware"
+    },
+    "cartridge": {
+      "name": "UGM's test card for the Game Pocket Computer",
+      "about": "UGM's own cartridge, which tries the handheld and shows its buttons, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/game-pocket-test-card.ts",
+      "export": "gamePocketCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "The handheld, with a cartridge or its own programs",
+      "about": "The Game Pocket Computer with a cartridge whose ROM file you give (8 or 16 KiB). Without a cartridge it has the drawing program and the puzzle of its own ROM, which is Epoch's: you give that file too, once for all your cartridges.",
+      "roots": [
+        "game_pocket"
+      ],
+      "storages": {
+        "firmware": {
+          "given": "the ROM of the handheld's processor (a file of 4096 bytes)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (8 or 16 KiB)",
+          "optional": true,
+          "known_by": [
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "bytes": [
+                8192,
+                16384
+              ],
+              "accesses": {
+                "opcodes": [
+                  68,
+                  84
+                ],
+                "from": 16384,
+                "to": 32767,
+                "mask": 65535,
+                "at_least": 8
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program and cartridge, which need no other file: a lamp for each direction and button, which fills while you hold it, with a tone.",
+      "roots": [
+        "game_pocket"
+      ],
+      "storages": {
+        "firmware": {
+          "made": "firmware"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

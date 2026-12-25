@@ -1,0 +1,44 @@
+{
+  "machine": "supergrafx",
+  "made": {
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own HuCard that draws eight colour bars with eight balls that go round and a square that the pad moves, lets ramps of the second display controller go by below them, and plays a tune on two channels, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/supergrafx-ares.ts",
+      "export": "supergrafxTestCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A HuCard",
+      "about": "The SuperGrafx with a HuCard whose ROM file (.sgx or .pce) you give. A file named .pce opens on the PC Engine unless you choose this machine first, because nothing in it says which of the two consoles it is for. A copier's header of 512 bytes before the ROM is skipped, and a file whose bytes have their bits in the opposite order is read so.",
+      "roots": [
+        "supergrafx"
+      ],
+      "storages": {
+        "hucard": {
+          "given": "the HuCard's ROM file (.sgx or .pce)",
+          "known_by": [
+            {
+              "named": [
+                "*.sgx"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own HuCard: eight colour bars on the first display controller, and below them ramps on the second that go by; eight balls that go round over both, a square that the pad moves, and a tune on two channels. Its picture and memories after 40 frames are those of ares's SuperGrafx.",
+      "roots": [
+        "supergrafx"
+      ],
+      "storages": {
+        "hucard": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

@@ -26,6 +26,7 @@ component huc6260 {
   out line: u1;    // it is its line's first
   out frame: u1;   // and its frame's
   out clocks: u3;  // the cycles until the next dot, or the line's end after its last one; 0 when neither starts
+  out cycle: u11;  // the cycle of the line
   out shown: u1;   // 1 in the tick after the picture's last pixel
 
   reg pixel: u9;   // the number of the colour of the dot that starts, which the display controller gives
@@ -52,6 +53,7 @@ component huc6260 {
   wire now: u8;       // the mode, as this tick's access leaves it
   comb {
     shown = drawn;
+    cycle = h;
     now = wr == 1 && address == 0 ? din : mode;
     let starts: u1 = h == next;
     dot = starts == 1 && h <= LAST_DOT;

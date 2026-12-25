@@ -1,0 +1,52 @@
+{
+  "machine": "tms1000",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "tms1000_bench",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 48 units of checks/tms1000-mame.ts (the TMS1000, the TMS1100 and the TMS1400, and the opcodes in groups of 16), 6,000 instructions of a pseudo-random sequence, half of them of the unit's opcodes, with other levels of the pins K at each, leave after each one the address of the next, A, X, Y, the status, the status latch and the pins R and O as they are in MAME's TMS1000, TMS1100 and TMS1400, and at the end the RAM, compared by the SHA-256 of all of a unit's results. Half of the instructions have the usual table of what the adder does, as MAME's Microvision has it, and half a table of the sequence's own.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's TMS1000 family (src/devices/cpu/tms1000), driven by test/tms1000-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/tms1000/tms1k_base.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's TMS1000 family (src/devices/cpu/tms1000) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/tms1000/tms1k_base.cpp"
+        }
+      },
+      "check": "tms1000-mame",
+      "expect": {
+        "unit": "group of opcodes",
+        "total": 48,
+        "passing": 48
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "tms1000_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), tms1000_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that tms1000_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs tms1000_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "tms1000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -105,7 +105,7 @@ export const CHIPS_SAW: string[] = [
 // The picture that the description gives for a run.
 export async function saw(env: CheckEnv, run: Run): Promise<Uint8Array> {
   const design = elaborate(await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'mc6847_bench');
-  const colors = /COLORS: u24\[12\] = \[([^\]]*)\]/.exec(await env.text(FILES[0]))![1].match(/0x[0-9A-F]{6}/g)!.map(Number);
+  const colors = [...new Set(/COLORS: u24\[16\] = \[([^\]]*)\]/.exec(await env.text(FILES[0]))![1].match(/0x[0-9A-F]{6}/g)!.map(Number))];
   const s = new Session(design, wasm);
   const slot = s.machine.memSlot('memory');
   run.memory.forEach((v, k) => s.machine.setMemValue(slot, k, BigInt(v)));

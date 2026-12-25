@@ -1,0 +1,104 @@
+{
+  "machine": "super-cassette-vision",
+  "made": {
+    "firmware": {
+      "name": "The test card's program for the processor's ROM",
+      "about": "UGM's own program that starts a cartridge, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/super-cassette-vision-test-card.ts",
+      "export": "scvFirmware"
+    },
+    "characters": {
+      "name": "UGM's characters for the Super Cassette Vision",
+      "about": "UGM's own drawings of the 128 characters that the picture chip has, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/super-cassette-vision-test-card.ts",
+      "export": "scvCharacters"
+    },
+    "cartridge": {
+      "name": "UGM's test card for the Super Cassette Vision",
+      "about": "UGM's own cartridge, which tries the console and shows its buttons, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/super-cassette-vision-test-card.ts",
+      "export": "scvCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Super Cassette Vision with a cartridge whose ROM file you give (8 to 128 KiB). The program in the console's processor is Epoch's: you give that file too, once for all your cartridges. The characters of the picture chip are UGM's own drawings, and the sound chip's waves are UGM's own too. A few cartridges have memory of their own, such as the one for learning BASIC: say so with the choice \"Cartridge\".",
+      "roots": [
+        "super_cassette_vision"
+      ],
+      "parameters": {
+        "MEMORY": {
+          "label": "Cartridge",
+          "choices": [
+            [
+              "without memory",
+              0
+            ],
+            [
+              "with memory",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "firmware": {
+          "given": "the ROM of the console's processor (a file of 4096 bytes, often called upd7801g.s01)",
+          "same_for_every_game": true
+        },
+        "characters": {
+          "made": "characters"
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (8 to 128 KiB)",
+          "known_by": [
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "bytes": [
+                8192,
+                16384,
+                32768,
+                65536,
+                131072
+              ],
+              "accesses": {
+                "opcodes": [
+                  20,
+                  36,
+                  52,
+                  121
+                ],
+                "from": 12288,
+                "to": 13824,
+                "mask": 65535,
+                "at_least": 4
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program and cartridge, which need no other file: all characters, the 16 colours, sprites of every kind, and a lamp for each button and key, which fills while you hold it, with a tone.",
+      "roots": [
+        "super_cassette_vision"
+      ],
+      "storages": {
+        "firmware": {
+          "made": "firmware"
+        },
+        "characters": {
+          "made": "characters"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

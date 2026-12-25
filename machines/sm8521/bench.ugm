@@ -1,0 +1,13 @@
+// The processor alone with 64 KiB of memory, for the check of its instructions.
+component sm8500_bench {
+  in request: u11;
+  inst cpu: sm8500;
+  mem memory: u8[65536];
+
+  comb {
+    cpu.request = request;
+    cpu.din = memory[cpu.addr];
+  }
+
+  tick { if cpu.wr == 1 { memory[cpu.addr] = cpu.dout; } }
+}
