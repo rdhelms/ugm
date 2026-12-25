@@ -355,13 +355,13 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
       return own === undefined ? controlOf(b.type, b.player) ?? CONTROL.none : own < 16 ? 16 * ((b.player ?? 1) - 1) + own : own;
     };
     const wiring: number[] = [];
-    for (const { tag, or = [], bits, from = 0 } of board.ports) {
+    for (const { tag, or = [], bits, from = 0, others = {} } of board.ports) {
       const port = [tag, ...or].map((name) => ports.get(name)).find((p) => p) ?? [];
       for (let i = from; i < from + bits; i++) {
         const b = port[i];
         const axis = b?.turns ? axes.indexOf(b.turns) : -1;
         if (axis >= 0) wiring.push(0x60 | (axis << 3) | (i - b!.turns!.first) | (b!.turns!.inverted ? INVERT : 0));
-        else wiring.push(!b ? CONTROL.none : controlFor(b) | (b.idle ? INVERT : 0));
+        else wiring.push(!b ? CONTROL.none : (b.type === 'IPT_OTHER' ? others[i] ?? CONTROL.none : controlFor(b)) | (b.idle ? INVERT : 0));
       }
     }
     if (board.axes) has[board.axes] = axesOf(turning, new Set([...wiring.filter((w) => (w & CONTROL.none) === 0).map((w) => w & 0x3f), ...turning.filter((b) => b.turns!.lever).map((b) => controlOf(b.type, b.player)!)]));

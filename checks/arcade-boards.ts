@@ -8,7 +8,9 @@
 import { CONTROL } from '../web/sets.ts';
 
 export type Game = { year: string; name: string; parent: string | null; machine: string; input: string; cls: string; init: string; monitor: string; maker: string; title: string; flags: string };
-export type Port = { tag: string; or?: string[]; bits: number; from?: number }; // `or`: its names in the rest of the board's drivers, of which a set has the first that it finds
+// `or`: its names in the rest of the board's drivers, of which a set has the first that it finds; `others`: the controls (web/sets.ts, below 16, the first player's) that
+// close bits which MAME's driver knows by a name of the game's own only (IPT_OTHER), by the bit
+export type Port = { tag: string; or?: string[]; bits: number; from?: number; others?: Record<number, number> };
 export type Place = { name: string; at?: number; only?: string[]; inverted?: true; used?: number };
 export type Board = {
   machine: string;
@@ -338,6 +340,19 @@ const EXIDY_6502: Record<string, string> = {
   sidetrac: 'exidy_tones(GAME = 0, SPRITES = 512, COLORS = 0xf8dcb8)', targ: 'exidy_tones(COLORS = 0x54ee6b, TARG = 1)', spectar: 'exidy_tones(COLORS = 0xdaee61)',
   venture: 'exidy_music(WATCHED = 4)', teetert: 'exidy_dial', pepper2: 'exidy_music(GAME = 3, WATCHED = 20)', fax: 'exidy_music(GAME = 4, ROM = 229376, WATCHED = 4)',
 };
+const EXIDY_1977 = ['circus', 'robotbwl', 'crash', 'ripcord'];
+const exidy1977: Board = {
+  machine: 'exidy-1977',
+  sources: ['src/mame/exidy/circus.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu', at: -0x1000 }, gfx1: { name: 'characters' }, gfx2: [{ name: 'sprites', only: ['robotbwl'], inverted: true }, { name: 'sprites' }],
+  },
+  ports: [{ tag: 'INPUTS', bits: 8, others: { 2: 7, 3: 6 } }, { tag: 'DSW', bits: 8 }, { tag: 'PADDLE', bits: 8 }], // Robot Bowl's buttons that curve the ball's way to the right and to the left
+  axes: 'turns',
+  takes: (g) => (EXIDY_1977.includes(g.machine) ? `exidy_1977(GAME = ${EXIDY_1977.indexOf(g.machine)})` : null),
+};
+
 const exidy6502: Board = {
   machine: 'exidy-6502',
   sources: ['src/mame/exidy/exidy.cpp'],
@@ -643,4 +658,4 @@ const konami052001: Board = {
   takes: (g) => KONAMI_052001[g.machine] ?? null, // Thunder Cross's games run a program on a 052591, which is not described
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];

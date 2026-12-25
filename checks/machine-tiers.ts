@@ -60,6 +60,7 @@ export const MACHINES = [
   'ega',
   'electron',
   'epoch-tv1',
+  'exidy-1977',
   'exidy-6502',
   'f8',
   'galaxian-board',

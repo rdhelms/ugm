@@ -117,11 +117,7 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'capcom/srumbler',
   'capcom/vulgus',
   'dataeast/dec0',
-  
-  
-  
-  
-  
+  'exidy/circus',
   'exidy/exidy',
   'galaxian/galaxian',
   'irem/m52',
