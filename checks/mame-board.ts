@@ -34,7 +34,7 @@ export type BoardRun = {
   sound?: { of?: string; rate: number; samples: number; right?: true; every?: number; at?: number; skip?: number; steps?: Steps };
 };
 
-export type Seen = { pictures: string; memory: string; sound?: string };
+export type Seen = { pictures?: string; memory: string; sound?: string };
 
 export type BoardCheck = {
   id: string;
@@ -43,6 +43,7 @@ export type BoardCheck = {
   ports: Port[];
   frameTicks: (root: string) => number; // from the start of one vertical blank to the next
   drawnLate?: (set: GameSet) => boolean; // MAME draws the set's pictures at the end of the vertical blank, so its first is the board's second
+  lines?: true; // MAME draws the board's lines smoothed, in a way of its own: no picture is compared
   // What to compare after the last frame of a run of a set: a range that MAME's processor `cpu` reads, and the board's memory
   // for it, from its byte `at` (or 0) on, with `bytes` in each element, the first the highest.
   memory: (set: GameSet, all: Sets) => { storage: string; at?: number; bytes: 1 | 2; cpu: string; from: number; to: number }[];
@@ -97,7 +98,7 @@ const concat = (parts: Uint8Array[]): Uint8Array => {
 export type Gave = { pictures: Uint8Array[]; memory: Uint8Array; sound: Int16Array | null };
 
 export const hashesOf = (g: Gave): Seen => ({
-  pictures: sha256(concat(g.pictures)), memory: sha256(g.memory),
+  ...(g.pictures.length > 0 ? { pictures: sha256(concat(g.pictures)) } : {}), memory: sha256(g.memory),
   ...(g.sound ? { sound: sha256(new Uint8Array(g.sound.buffer, g.sound.byteOffset, g.sound.byteLength)) } : {}),
 });
 
@@ -125,7 +126,7 @@ export function boardGives(board: BoardCheck, sources: { file: string; text: str
     const { rgba } = s.run(ticks, { untilFrame: true, taps }).frames[0];
     const rgb = new Uint8Array((rgba.length / 4) * 3);
     for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) { rgb[j] = rgba[i]; rgb[j + 1] = rgba[i + 1]; rgb[j + 2] = rgba[i + 2]; }
-    pictures.push(rgb);
+    if (!board.lines) pictures.push(rgb);
     if (k < run.frames) hold(k);
   }
   const memory = concat(board.memory(set, all).map(({ storage, at = 0, bytes, from, to }) => {

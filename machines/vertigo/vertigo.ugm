@@ -1,0 +1,258 @@
+// Exidy's Vertigo board, of the arcade game Top Gunner of 1986: a 68000 (machines/m68000), a processor that draws lines (vector.ugm, screen.ugm), an i8253
+// (machines/i8253), three analog controls and the sound board of Exidy's 440 boards (machines/exidy-440).
+//
+// Derived from MAME's vertigo.cpp, vertigo.h, vertigo_m.cpp, vertigo_v.cpp, adc0808.cpp and 74148.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the 68000's clock, 8 MHz. The i8253's counters have 240 kHz, the sound board 1,622,400 Hz, and the coins are looked at, and a
+//   picture is given to the host, 60 times a second: each falls in the tick in which it is due.
+// - An access of the 68000 takes effect in the second tick in which AS is asserted. Its addresses; bit 12 is not looked at in those from 4000 to 407F:
+//     000000-000007  the ROM's first 8 bytes            000008-001FFF, 010008-011FFF  RAM            002000-003FFF  RAM that the vector processor reads too
+//     004000-00400F  read: starts a conversion of the control in address bits 3 to 1: 0 the yoke across, 1 up and down, 2 the throttle, else 0
+//     004010         read: what the last conversion gave; ends its interrupt         004020  read: the coins; ends their interrupt
+//     004030         read: the buttons        004040  read: FD while the sound board has not read the last command, else FC
+//     004050         written: the command     004070  written: bit 1 = 0 holds the sound board's RESET
+//     006000-006007  the i8253, in the low bytes        007000-0073FF  RAM that stays without power  800000-81FFFF  the ROM
+//   What is not listed gives 0.
+// - Interrupts, of which the highest counts: 6 a coin, 4 while the i8253's output 0 is 1, which the vector processor waits for, 3 while its output 1 is 1, whose rise
+//   is the sound board's IRQ, 2 a conversion's end, 66 cycles of 800 kHz after its start. All are vectored by themselves.
+// - `vectorrom`: the words of the vector processor from its address 2000 on, and again from 8000 on; below 2000 it reads the RAM, twice.
+//
+// Not described: the processor for the seat's motors, whose commands (004060) go nowhere, and that the timer is an 8254, whose counters can also be
+// read in one command.
+component vertigo_board {
+  in p1: u16;
+  in p2: u16;
+  in turned: u32;    // the controls, a byte each
+  out frame: u1;
+  out strobe: u1;
+  out left: u16;
+  out right: u16;
+
+  mem maincpu: u8[131072];
+  mem vectorrom: u8[65536];
+  mem proms: u8[6656];
+  mem audiocpu: u8[8192];
+  mem samples: u8[131072];
+  mem wiring: u8[32];
+  mem ram: u16[4096];
+  mem lines: u16[4096];
+  mem kept: u16[512];
+
+  inst cpu: m68000;
+  inst timer: i8253 clock timer_step;
+  inst vectors: vertigo_vectors(proms[i] = proms[i]);
+  inst screen: vertigo_screen;
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst axes: cabinet_turns(wiring[i] = wiring[i]);
+  inst sounds: exidy_440_sound(audiocpu[i] = audiocpu[i], samples[i] = samples[i]) clock sound_step;
+
+  reg as_ticks: u2;
+  reg pictures: u19;     // a picture is due when it reaches 400,000: each tick counts 3
+  reg looks: u2;         // in bit 0 a picture is due, and in bit 1 a tick later the coins are looked at
+  reg counts: u7 = 74;   // of the i8253: each tick 3 of 100; it begins where MAME has it
+  reg was_timed: u1;
+  reg timer_at: u2;
+  reg clocks: u12;       // of the sound board: each tick 507 of 2500
+  reg half: u1;
+  reg coin: u1;
+  reg outs: u2;
+  reg starts: u1;
+
+  reg converts: u10;     // the ticks that are left of a conversion
+  reg control: u3;
+  reg converted: u8;
+  reg ended: u1;
+
+  reg command: u8;
+  reg send: u1;
+  reg blank: u1;
+  reg quiet: u1;
+  reg given: u1;
+
+  wire sound_step: u1;
+  wire timer_step: u1;   // a count is due, or an access goes on or has just ended
+  wire timed: u1;
+  wire at: u24;
+  wire here: u1;         // an access takes effect
+  wire writes: u1;
+  wire io: u1;           // it is to one of 4000 to 407F
+  wire switches: u32;
+
+  comb {
+    at = cat(cpu.addr, 1'b0);
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    here = cpu.as == 1 && as_ticks == 1 && iack == 0;
+    writes = here == 1 && cpu.rw == 0;
+    io = at[23:13] == 2 && at[11:7] == 0;
+    switches = panel.switches ^ axes.switches;
+
+    let port: u16 = at[6:4] == 1 ? cat(converted, converted)
+      : at[6:4] == 2 ? zext(switches[7:4], 16)
+      : at[6:4] == 3 ? cat(8'd0, switches[3:0], 4'hF)
+      : at[6:4] == 4 ? (sounds.heard == 1 && send == 0 ? 16'hFC : 16'hFD) : 16'd0;
+    cpu.din = at[23:17] == 0x40 || at[23:3] == 0 ? cat(maincpu[at[16:0]], maincpu[at[16:0] | 1])
+      : at[23:13] == 0 || at[23:13] == 8 ? (at[16:3] == 0x2000 ? 16'd0 : ram[at[12:1]])
+      : at[23:13] == 1 ? lines[at[12:1]]
+      : io == 1 ? port
+      : at[23:3] == 0xC00 ? cat(8'd0, timer.dout)
+      : at[23:10] == 0x1C ? kept[at[9:1]] : 16'd0;
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = 0;
+    cpu.ipl = coin == 1 ? 3'd6 : outs[0] == 1 ? 3'd4 : outs[1] == 1 ? 3'd3 : ended == 1 ? 3'd2 : 3'd0;
+
+    timed = cpu.as == 1 && iack == 0 && at[23:3] == 0xC00 && cpu.lds == 1;
+    timer_step = counts >= 97 || timed == 1 || was_timed == 1;
+    timer.a = timed == 1 ? at[2:1] : timer_at;
+    timer.rd = timed == 1 && cpu.rw == 1;
+    timer.wr = timed == 1 && cpu.rw == 0;
+    timer.din = cpu.data[7:0];
+    timer.gate = 7;
+    timer.clk = counts >= 97 ? 3'd7 : 3'd0;
+
+    vectors.run = 1;
+    vectors.wait = outs[0];
+    let word: u16 = vectors.at;
+    vectors.din = word < 0x2000 ? lines[word[11:0]] : cat(vectorrom[cat(word[14:0], 1'b0)], vectorrom[cat(word[14:0], 1'b1)]);
+    screen.starts = starts;
+    screen.point = vectors.point;
+    screen.lit = vectors.lit;
+    screen.across = vectors.across;
+    screen.up = vectors.up;
+    screen.colour = vectors.colour;
+    screen.bright = vectors.bright;
+
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    axes.values = turned;
+
+    sound_step = clocks >= 1993;
+    sounds.half = half;
+    sounds.command = command;
+    sounds.send = send;
+    sounds.blank = blank;
+    sounds.restart = quiet;
+    strobe = given;
+    left = sounds.left;
+    right = sounds.right;
+    frame = looks[0];
+  }
+
+  tick {
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+    was_timed = timed;
+    if timed == 1 {
+      timer_at = at[2:1];
+    }
+    if looks[1] == 1 && switches[6:4] != 7 {
+      coin = 1;
+    }
+    looks = cat(looks[0], pictures >= 399997 ? 1'b1 : 1'b0);
+    pictures = pictures >= 399997 ? pictures - 399997 : pictures + 3;
+    counts = counts >= 97 ? counts - 97 : counts + 3;
+    clocks = clocks >= 1993 ? clocks - 1993 : clocks + 507;
+    given = sound_step == 1 && sounds.strobe == 1;
+    if sound_step == 1 {
+      half = ~half;
+      send = 0;
+      blank = 0;
+    }
+
+    starts = timer.outs[0] == 1 && outs[0] == 0;
+    if timer.outs[1] == 1 && outs[1] == 0 {
+      blank = 1;
+    }
+    outs = timer.outs[1:0];
+
+    if converts != 0 {
+      converts = converts - 1;
+      if converts == 0 {
+        ended = 1;
+      }
+      if converts == 0 || converts == 640 {
+        converted = control == 0 ? switches[15:8] : control == 1 ? switches[23:16] : control == 2 ? switches[31:24] : 8'd0;
+      }
+    }
+
+    if here == 1 && cpu.rw == 1 && io == 1 {
+      match at[6:4] {
+        0 => {
+          control = at[3:1];
+          converts = 660;
+        }
+        1 => { ended = 0; }
+        2 => { coin = 0; }
+        _ => { }
+      }
+    }
+    if writes == 1 {
+      let mask: u16 = cat(cpu.uds == 1 ? 8'hFF : 8'd0, cpu.lds == 1 ? 8'hFF : 8'd0);
+      let place: u12 = at[12:1];
+      if (at[23:13] == 0 || at[23:13] == 8) && at[12:3] != 0 {
+        ram[place] = (ram[place] & ~mask) | (cpu.data & mask);
+      }
+      if at[23:13] == 1 {
+        lines[place] = (lines[place] & ~mask) | (cpu.data & mask);
+      }
+      if at[23:10] == 0x1C {
+        kept[at[9:1]] = (kept[at[9:1]] & ~mask) | (cpu.data & mask);
+      }
+      if io == 1 && at[6:4] == 5 && cpu.lds == 1 {
+        command = cpu.data[7:0];
+        send = 1;
+      }
+      if io == 1 && at[6:4] == 7 {
+        quiet = ~cpu.data[1];
+      }
+    }
+  }
+}
+
+// The board as a cabinet's player uses it: the yoke with the pad's directions or the mouse, the throttle with two buttons.
+component vertigo {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  mem turns: u8[48];
+
+  inst board: vertigo_board;
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+
+  wire left: u16;
+  wire right: u16;
+
+  host clock main(ticks = 8000000);
+  host video screen(memory = board.screen.picture, width = 1020, height = 800, frame = board.frame);
+  host audio sound(samples = 50700, seconds = 1, strobe = board.strobe, channels = [left, right]);
+  host media maincpu(memory = board.maincpu);
+  host media vectorrom(memory = board.vectorrom);
+  host media proms(memory = board.proms);
+  host media audiocpu(memory = board.audiocpu);
+  host media samples(memory = board.samples);
+  host media wiring(memory = board.wiring);
+  host media turns(memory = turns);
+  host save battery(memory = board.kept);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Fire 1", "Fire 2", "Throttle one way", "Throttle the other way", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [13], labels = ["Coin"]);
+
+  comb {
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = board.frame;
+    board.p1 = p1;
+    board.p2 = p2;
+    board.turned = axes.values;
+    left = board.left;
+    right = board.right;
+  }
+}

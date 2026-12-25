@@ -1,0 +1,75 @@
+{
+  "machine": "vertigo",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-vertigo",
+      "subject": "vertigo",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 7 runs of checks/vertigo-mame.ts, UGM's own programs run from power-on as the files of the game's set, give exactly what MAME's own driver for this board gives for them: after the last frame the 68000's memory from 0008 to 1EFF, from 2000 to 3FFF and from 7000 to 73FF and the sound board's from A000 to BDFF, and, in the runs of the sound, every sample of one speaker. Two hold random buttons and coins for 90 frames, and at each interrupt of the timer write 24 words and bytes at random places, read 50 places of every kind, those at which there is nothing among them, and start a conversion, whose interrupt and the coins' keep what they read. Two keep 300 times how far a counter of the timer comes in a random while, in its modes 2 and 3. One has the 68000 give the sound board 90 commands, hold its RESET three times, and the timer interrupt it 240 times a second. Two play random recordings in four voices for 0.9 s, 46,000 samples, one for each speaker. Not compared: the picture, whose lines MAME draws smoothed in a way of its own (the claim matches-mame-vertigo-vectors has the lines themselves), a yoke or a throttle that is moved, a conversion of the inputs 3 to 7, which are wired to 0 V and for which MAME gives FF, and when a new count begins, which MAME has one of the timer's clocks later than the data sheet that machines/i8253 follows. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's own driver of this board, compiled, run on UGM's own programs",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/vertigo.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's vertigo.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/vertigo.cpp"
+        }
+      },
+      "check": "vertigo-mame",
+      "expect": {
+        "unit": "run",
+        "total": 7,
+        "passing": 7
+      }
+    },
+    {
+      "id": "matches-mame-vertigo-vectors",
+      "subject": "vertigo_vectors",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 38 runs of checks/vertigo-vectors-mame.ts give exactly the bytes that MAME's vector processor gives: after each step where the next one is, every point at which the beam was turned on or off with its place, colour and brightness, and at the end the registers, the scratch memory and the latches. 36 runs are of 6000 steps of random programs over random memory, in which every function, operand, destination and jump comes; two draw lines with random ends, slopes, directions, colours and lengths for 60,000 steps. Not compared: a jump on the result 0 in a program with the AM2901s' function exclusive nor, whose result MAME then does not find to be 0. How the lines look on the screen (vertigo_screen) is UGM's own and is compared with nothing. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's vector processor of this board (src/mame/exidy/vertigo_v.cpp), driven by test/vertigo-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/vertigo_v.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's vertigo_v.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/vertigo_v.cpp"
+        }
+      },
+      "check": "vertigo-vectors-mame",
+      "expect": {
+        "unit": "run",
+        "total": 38,
+        "passing": 38
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "vertigo",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), vertigo runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that vertigo uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs vertigo). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "vertigo-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

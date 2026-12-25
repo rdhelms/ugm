@@ -387,7 +387,7 @@ ${vectors('start', 'start')}`);
 }
 
 // Speech: every 20 ms another channel begins another block, long before its last one ends, and all are as loud as other bytes say, always at the same place of a sample.
-function speechRun(seed: number, right?: true): BoardRun {
+export function speechRun(seed: number, right?: true): BoardRun {
   const r = random(seed);
   const samples = new Uint8Array(0x20000);
   let bit = 0, left = 0;

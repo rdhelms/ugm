@@ -336,11 +336,14 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
       if (first) fill[storage.name] = [first, (storage.at ?? 0) + r.bytes];
       const own = files.filter((x) => x.region === r.name && x.bios <= 1).map((f) => ({ f, loads: f.loads }));
       const copied = r.copies.flatMap((c) => files.filter((x) => x.region === c.region && x.bios <= 1).map((f) => ({ f, loads: f.loads.flatMap((l) => copiedLoad(l, c)) })));
+      let halves = 0;
       for (const { f, loads: parts } of [...own, ...copied]) {
         if (parts.length === 0) continue;
         const sha1 = f.sha1!;
         if (!roms.has(sha1)) { roms.set(sha1, list.length); list.push([f.name, f.bytes, sha1]); }
         for (const l of parts) {
+          if (l.at + (storage.at ?? 0) < 0) continue; // the storage begins after it
+          if (storage.halves) { loads.push([roms.get(sha1)!, storage.name, halves, 0, f.bytes, 1, 0, 0]); halves += f.bytes; continue; }
           if (l.bits !== 8) throw new Error(`${game.name}: ${f.name} fills half bytes`);
           loads.push([roms.get(sha1)!, storage.name, (storage.at ?? 0) + l.at, l.from, l.count, l.group, l.skip, l.reverse ? 1 : 0]);
         }

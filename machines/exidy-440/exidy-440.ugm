@@ -209,6 +209,7 @@ component exidy_440_board(TOP_SECRET: u1, ANSWER: u8 = 0, BLANK_TWICE: u1 = 0, C
     sounds.command = cpu.dout;
     sounds.send = writes == 1 && a[15:5] == 0x170;
     sounds.blank = starts;
+    sounds.restart = 0;
 
     cpu.clock_enable = 1;
     cpu.res = 0;

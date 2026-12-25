@@ -20,6 +20,7 @@ component exidy_440_sound {
   in command: u8;
   in send: u1;       // in this tick the main board writes `command`
   in blank: u1;      // in this tick the vertical blank starts
+  in restart: u1;    // holds the processor's RESET
   out heard: u1;     // the processor has read the last command
   out strobe: u1;
   out left: u16;     // two's complement
@@ -230,7 +231,7 @@ component exidy_440_sound {
     right = out_right;
     let a: u16 = cpu.addr;
     cpu.clock_enable = half;
-    cpu.res = 0;
+    cpu.res = restart;
     cpu.nmi = 0;
     cpu.firq = firq;
     cpu.irq = irq;

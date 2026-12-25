@@ -11,7 +11,7 @@ export type Game = { year: string; name: string; parent: string | null; machine:
 // `or`: its names in the rest of the board's drivers, of which a set has the first that it finds; `others`: the controls (web/sets.ts, below 16, the first player's) that
 // close bits which MAME's driver knows by a name of the game's own only (IPT_OTHER), by the bit
 export type Port = { tag: string; or?: string[]; bits: number; from?: number; others?: Record<number, number> };
-export type Place = { name: string; at?: number; only?: string[]; inverted?: true; used?: number };
+export type Place = { name: string; at?: number; only?: string[]; inverted?: true; used?: number; halves?: true };
 export type Board = {
   machine: string;
   sources: string[]; // paths in MAME's tree, each under the BSD 3-Clause License: those that hold the sets
@@ -21,6 +21,7 @@ export type Board = {
   wiring: string; // the storage that takes the wiring (web/sets.ts)
   // MAME's region -> the board's storage, and where in it; `only`: in these of the drivers' machine configurations. Of several, the first for the set's.
   // `inverted`: the board knows by another storage when MAME gives the region's ROMs inverted.
+  // `halves`: the region's ROMs hold half bytes, and each goes into the storage as it is, one after the other in MAME's order.
   // `used`: the board reads nothing from this byte of the region on, over whose ROMs MAME puts bytes of its own.
   storages: Record<string, Place | Place[]>;
   ports: Port[]; // the board's input bits, from bit 0 on
@@ -695,4 +696,15 @@ const exidy440: Board = {
   },
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy440, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, victory, williams];
+const vertigo: Board = {
+  machine: 'vertigo',
+  sources: ['src/mame/exidy/vertigo.cpp'],
+  wiring: 'wiring',
+  // The region's first 16 KiB are its bytes from 800000 on once more.
+  storages: { maincpu: { name: 'maincpu', at: -0x800000 }, user1: { name: 'vectorrom' }, proms: { name: 'proms', halves: true }, '440audio:audiocpu': { name: 'audiocpu' }, '440audio:samples': { name: 'samples' } },
+  ports: [{ tag: 'GIO', bits: 4, from: 4 }, { tag: 'COIN', bits: 4 }, { tag: 'P1X', bits: 8 }, { tag: 'P1Y', bits: 8 }, { tag: 'PADDLE', bits: 8 }],
+  axes: 'turns',
+  takes: () => 'vertigo',
+};
+
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy440, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];

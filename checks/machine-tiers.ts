@@ -266,6 +266,7 @@ export const MACHINES = [
   'v9938',
   'vc4000',
   'vectrex',
+  'vertigo',
   'vfd-games',
   'vga',
   'vic-ii',
