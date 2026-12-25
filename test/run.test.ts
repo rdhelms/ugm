@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { costsFrom } from './costs.ts';
 import { inputsOf, stateOf, straceArguments, type Seen } from './inputs.ts';
 import { root } from './load.ts';
-import { keepPass, whyRun } from './run.ts';
+import { keepPass, unserved, whyRun } from './run.ts';
 import { laneOf, lanesOf, LANE_SECONDS, selectedPart, type FileCosts } from './part.ts';
 
 const all = (path: string): boolean => path.startsWith('/r/');
@@ -103,6 +103,18 @@ test('the files that a process, the programs it starts and its workers read are 
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('a run is left to CI only when every test that failed was refused a file by a host', () => {
+  const failed = (error: string, type = 'testCodeFailure', indent = ''): string => ['not ok 1 - a test', '  ---', `  failureType: '${type}'`, `  error: '${error}'`, '  ...', ''].map((l) => indent + l).join('\n');
+  const end = '# fail 1\n# cancelled 0\n';
+  const refused = failed('https://example.org/a/b.rom: HTTP 429');
+  assert.deepEqual(unserved(`ok 1 - another\n${refused}${end}`), ['example.org']);
+  assert.deepEqual(unserved(`${failed('https://example.org/a: HTTP 503', undefined, '    ')}${failed('1 subtest failed', 'subtestsFailed')}${end}`), ['example.org']);
+  assert.equal(unserved(refused + failed('Expected values to be strictly equal') + end), null);
+  assert.equal(unserved(failed('https://example.org/a: HTTP 404') + end), null, 'an address that names nothing');
+  assert.equal(unserved(`${refused}# cancelled 1\n`), null);
+  assert.equal(unserved(end), null, 'a process that failed with no failed test');
 });
 
 test('the lanes of a file hold each of its tests once, and a file that takes long has more of them', () => {
