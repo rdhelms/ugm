@@ -7,7 +7,7 @@
 // does the same as the functions for as many levels again, or the game is refused.
 
 import { ALWAYS, BEEP, BOARD_SIZE, KEY, LAMPS, record, type Box } from '../checks/light-games-board.ts';
-import { CONTROL, type GameSet, type Load, type Sets } from '../web/sets.ts';
+import { buttonName, CONTROL, isButton, ownNames, type GameSet, type Load, type Sets } from '../web/sets.ts';
 import { string, value } from './c-text.ts';
 import { nodeEnv } from './corpus.ts';
 import { Functions, keysOf, layoutOf, random, Refused, tokensOf, type Colour, type Key, type Shape, type State } from './mame-handheld.ts';
@@ -335,7 +335,8 @@ async function addGames({ roms, data, sets }: Sets, { path, base, root, models, 
       sets.push({
         name, title: string(title), year, maker: string(maker), parent: parent === '0' ? null : parent,
         root: `${root}(MODEL = ${models[chip[1]]}, CLOCK = ${clock}, ${more}FULL = ${Math.round(bright * 1000)})`,
-        wiring: Array.from({ length: 32 }, (_, i) => keys[i]?.control ?? CONTROL.none), data: [data.length - 1], fill: {}, loads,
+        wiring: Array.from({ length: 32 }, (_, i) => keys[i]?.control ?? CONTROL.none),
+        names: ownNames(Object.fromEntries(keys.filter((k) => k.control !== null && isButton(k.control)).map((k) => [k.control, buttonName(k.name)]))), data: [data.length - 1], fill: {}, loads,
       });
       say(`${name}: ${board.length} bytes, ${keys.length} keys`);
     } catch (e) {

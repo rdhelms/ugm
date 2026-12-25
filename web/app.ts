@@ -12,7 +12,7 @@ import { Paint } from './paint.ts';
 import { Tune } from './tune.ts';
 import { isLarge, readBytes, sameBytes, whole, type FileBytes } from './files.ts';
 import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } from './disks.ts';
-import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, type Binding, type Pad } from './controls.ts';
+import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, labelled, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Related } from './lensview.ts';
 import { download, ungzipped, unzipFile, zip } from './zip.ts';
@@ -24,7 +24,7 @@ import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, t
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
 import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Offered, type Setup, type Setups } from './setup.ts';
-import { contentOf, nearestSet } from './sets.ts';
+import { cabinetPads, contentOf, nearestSet } from './sets.ts';
 import { anyWays, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type OpenedFile, type Way } from './ways.ts';
 import { sha256 } from '../src/sha256.ts';
 import { allFiles } from './fat.ts';
@@ -213,7 +213,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   post({ t: 'run-ahead', frames: Number(el<HTMLSelectElement>('run-ahead').value) });
   if (wantRunning) post({ t: 'run' });
   else requestView();
-  el('together-panel').hidden = info.pads.length < 2 && room === null && roomAsked === null;
+  el('together-panel').hidden = padsOf(info).length < 2 && room === null && roomAsked === null;
   if (room && together.hello) void answerHello();
   document.body.dataset.ready = design;
 }
@@ -222,10 +222,18 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
 // for every other bit.
 async function bindControls(info: HostInfo, root: string): Promise<void> {
   const stored = await store.get<Binding[]>(keyOf.bindings(root));
-  const defaults = defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places);
+  const defaults = labelled(defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places), padsOf(info));
   // The person's own keys and controls are kept; every other bit takes the default the description gives now.
   const bindings = stored ? keptBindings(stored, defaults, defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places, false)) : defaults;
-  useControls(info, bindings, info.pads[0] ?? null);
+  useControls(info, bindings, padsOf(info)[0] ?? null);
+}
+// The pads of the open game: where it is a set of the machine's (sets.ts), only the controls of its cabinet, under its names. The keys are
+// the same in every game of a root.
+function padsOf(info: HostInfo): Pad[] {
+  const game = opened?.game;
+  const sets = game && listingOf(game.machine).setups?.sets;
+  const set = sets?.sets.find((x) => x.title === game!.name);
+  return set ? cabinetPads(sets!, set, info.pads) : info.pads;
 }
 
 // pad: the pad that this person holds, whose controls the page shows.
@@ -1698,8 +1706,9 @@ function play(plan: StartPlan, seat: number | null): void {
   post({ t: 'room-start', plan: { seats: plan.seats, seat, turnTicks: plan.turnTicks, delay: plan.delay, digestEvery: plan.digestEvery } });
   for (const e of together.early.get(plan.game) ?? []) if (e.t === 'play') post({ t: 'room-in', message: e.message });
   together.early.clear();
-  const pads = seat !== null && seat < info.pads.length ? [info.pads[seat], ...info.pads.filter((_, k) => k !== seat)] : info.pads;
-  useControls(info, defaultBindings(bitInputs(info), info.keyboard, pads, info.places), seat === null ? null : pads[0] ?? null);
+  const seated = (pads: Pad[]) => (seat !== null && seat < pads.length ? [pads[seat], ...pads.filter((_, k) => k !== seat)] : pads);
+  const pads = seated(padsOf(info));
+  useControls(info, labelled(defaultBindings(bitInputs(info), info.keyboard, seated(info.pads), info.places), pads), seat === null ? null : pads[0] ?? null);
   renderTogether();
 }
 
@@ -1892,7 +1901,7 @@ el('sound').onclick = resumeSound;
 el('snapshot').onclick = () => post({ t: 'snapshot', left: false });
 el('bindings-reset').onclick = () => {
   if (!controls || !opened) return;
-  controls.bindings = defaultBindings(bitInputs(opened.info), opened.info.keyboard, opened.info.pads, opened.info.places);
+  controls.bindings = labelled(defaultBindings(bitInputs(opened.info), opened.info.keyboard, opened.info.pads, opened.info.places), padsOf(opened.info));
   void store.remove(keyOf.bindings(opened.root));
   renderBindings();
 };

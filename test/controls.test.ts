@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from './part.ts';
-import { Controls, defaultBindings, keptBindings, type Binding } from '../web/controls.ts';
+import { Controls, defaultBindings, keptBindings, labelled, type Binding } from '../web/controls.ts';
 import { Session } from '../src/host.ts';
 import { machineDesign } from './load.ts';
 
@@ -167,6 +167,15 @@ test('a pad\'s buttons named Start, Select, Jump or Fire take the keys and gamep
   const typing = keysOf([{ bit: 3, label: 'Start' }], [{ input: 'keys', chars: [0x61], held: [] }] as never);
   assert.equal(typing.Start[1], 9);
   assert.notEqual(typing.Start[0], 'Enter');
+});
+
+test('a game\'s own names take the place of the labels, and its keys stay', () => {
+  const ports = [{ name: 'p1', width: 6 }];
+  const pad = { input: 'p1', directions: { up: 0, down: 1, left: 2, right: 3 }, buttons: [{ bit: 4, label: 'Fire' }, { bit: 5, label: 'Button 2' }], sticks: [] };
+  const all = defaultBindings(ports, [], [pad]);
+  const own = labelled(all, [{ ...pad, directions: { up: null, down: null, left: 2, right: 3 }, buttons: [{ bit: 4, label: 'Jump' }] }]);
+  assert.deepEqual(own.map((b) => b.label), [undefined, undefined, 'Left', 'Right', 'Jump', undefined]);
+  assert.deepEqual(own.map((b) => [b.key, b.pad]), all.map((b) => [b.key, b.pad]));
 });
 
 test('bindings kept from before give way to the defaults now, except the keys and controls a person chose', () => {

@@ -249,7 +249,7 @@ export async function vfdGames(say: (line: string) => void = () => {}): Promise<
         const glass: Glass = { columns, rows, number: [32, 1, 0], drawings: [[drawing, 0, 0, columns, rows]], coats };
         sets.push({
           name, title: string(title), year, maker: string(maker), parent: parent === '0' ? null : parent, root: `${driver.root}(MODEL = ${driver.models[chip[1]]}, CLOCK = ${clock}${bright === 0.01 ? '' : `, FULL = ${Math.round(4000 * bright)}`})`,
-          wiring: [], data: [wired >= 0 ? wired : data.push(['board', [...board]]) - 1], fill: {}, loads, glass,
+          wiring: [], names: {}, data: [wired >= 0 ? wired : data.push(['board', [...board]]) - 1], fill: {}, loads, glass,
         });
         say(`${name}: ${board.length} bytes, ${switches.map((s) => `${s.name} ${s.values.length}`).join(', ')}, ${coats.length} coats, plates ${plates.join(' ')}, grids ${grids.join(' ')}, sound ${sounder.map((s) => `${s.line}:${s.level}`).join(' ')}, loud ${loud}, idle ${idle.join(' ')}`);
       } catch (e) {

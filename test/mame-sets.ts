@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BOARDS, type Board, type Game } from '../checks/arcade-boards.ts';
-import { controlOf, CONTROL, formatSets, INVERT, type GameSet, type Load, type Sets } from '../web/sets.ts';
+import { buttonName, controlOf, CONTROL, formatSets, INVERT, isButton, ownNames, type GameSet, type Load, type Sets } from '../web/sets.ts';
 import { root } from './load.ts';
 import { capcom8bitData } from './mame-capcom-8bit.ts';
 import { caveData } from './mame-cave.ts';
@@ -131,6 +131,8 @@ ${LOADS.map(([n, f]) => `#define ${n}(name, offset, length, hash) @@LOAD(name, o
 #define PORT_RESET @@TURNS(motion, 1)
 #define PORT_POSITIONS(n) @@TURNS(positions, n)
 #define PORT_TOGGLE @@TOGGLE()
+#define PORT_NAME(n) @@NAMED(n)
+#define DEF_STR(n) #n
 #define PORT_CUSTOM_MEMBER(...) @@MADE(__VA_ARGS__)
 #define PORT_READ_LINE_MEMBER(...) @@MADE(__VA_ARGS__)
 #define PORT_READ_LINE_DEVICE_MEMBER(...) @@MADE(__VA_ARGS__)
@@ -221,7 +223,7 @@ const TURNS = /^IPT_(DIAL|PADDLE|PEDAL|POSITIONAL|TRACKBALL|AD_STICK|LIGHTGUN|MO
 
 // What the bits of such a control, or of a lever that stays where it is put, hold: a count, whose lowest bit is `first`, and `mask` moved down to it, and MAME's words for how it turns.
 export type Turns = { mask: number; first: number; rest: number; [word: string]: number };
-export type Bit = { type: string; player: number | null; idle: number; turns?: Turns; made?: { by: string; first: number } }; // idle: what the board reads while nothing is pressed; made: by which function of the driver, and where the first of these bits is
+export type Bit = { type: string; player: number | null; idle: number; turns?: Turns; name?: string; made?: { by: string; first: number } }; // idle: what the board reads while nothing is pressed; made: by which function of the driver, and where the first of these bits is
 
 // The bits of each input port of an input description, by the port's tag, least significant first.
 export function portsOf(driver: Driver, name: string): Map<string, (Bit | undefined)[]> {
@@ -248,6 +250,7 @@ export function portsOf(driver: Driver, name: string): Map<string, (Bit | undefi
       } else if (s.name === 'TURNS') { for (const b of last.slice(0, 1)) if (b.turns) b.turns[s.args[0]] = value(s.args[1]);
       } else if (s.name === 'TOGGLE') {
         if (last.length === 1 && /^IPT_BUTTON/.test(last[0].type)) last[0].turns = { mask: 1, first: Math.log2(mask), rest: last[0].idle, lever: 1 };
+      } else if (s.name === 'NAMED') { for (const b of last) b.name = string(s.args[0]);
       } else if (s.name === 'MADE') { for (const b of last) b.made = { by: s.args.at(-1)!, first: Math.log2(mask & -mask) };
       } else if (s.name === 'PLAYER') for (const b of last) b.player = value(s.args[0]);
       else if (s.name === 'CONDITION') before.forEach((b, i) => { if (b && Math.floor(mask / 2 ** i) % 2 === 1) port[i] = b; }); // the first that a condition chooses among
@@ -270,6 +273,7 @@ function copiedLoad(l: Rom['loads'][number], c: Copy): Rom['loads'] {
 
 // The storage `axes` of machines/cabinet for a game's controls that turn, by MAME's words for each, whose steps are those of a frame. A
 // person turns it with the pad's directions, when no switch and no other control has them, else with the first buttons that are free, and a lever with its button.
+// A paddle goes back to its rest, as a steering wheel does; but one beside a stick is a throttle, which stays where it is put.
 function axesOf(bits: Bit[], taken: Set<number>): Uint8Array {
   const out = new Uint8Array(48).fill(0);
   for (let k = 0; k < 4; k++) out.set([CONTROL.none, CONTROL.none], 12 * k);
@@ -282,6 +286,7 @@ function axesOf(bits: Bit[], taken: Set<number>): Uint8Array {
     const upright = /(_V|_Y)$/.test(b.type), pedal = /PEDAL/.test(b.type), centred = /AD_STICK|PADDLE|PEDAL/.test(b.type), ends = centred || /LIGHTGUN/.test(b.type);
     if (t.lever) { out.set([CONTROL.none, controlOf(b.type, b.player)!, 1, 0, 0, 0, 0, 0, 12, 0, 1, t.rest], 12 * k); continue; }
     if (t.motion) throw new Error('a control that gives its motion alone');
+    const throttle = /PADDLE/.test(b.type) && each.some((x) => /AD_STICK/.test(x.type) && x.player === b.player);
     const free = (list: number[]) => list.every((c) => !taken.has(pad + c));
     const buttons = [4, 5, 6, 7, 8, 9, 10, 11].filter((c) => free([c]));
     let pair = pedal ? [CONTROL.none, pad + buttons[0]] : (free(upright ? [0, 1] : [2, 3]) ? (upright ? [0, 1] : [2, 3]) : buttons.slice(0, 2)).map((c) => pad + c);
@@ -294,7 +299,7 @@ function axesOf(bits: Bit[], taken: Set<number>): Uint8Array {
     if (moves) mouse |= upright ? 2 : 1;
     const last = t.positions ? t.positions - 1 : t.high ?? t.mask;
     const rest = !ends && !t.positions && t.reversed ? t.mask - t.rest : t.rest;
-    out.set([...pair, ...word(size(t.turn ?? 0)), ...word(centred ? size(t.pull ?? t.turn ?? 0) : 0), ...word(moves ? factor : 0), (upright ? 1 : 0) | (ends ? 2 : 0) | (t.positions ? 4 : 0), t.low ?? 0, last, rest], 12 * k);
+    out.set([...pair, ...word(size(t.turn ?? 0)), ...word(centred && !throttle ? size(t.pull ?? t.turn ?? 0) : 0), ...word(moves ? factor : 0), (upright ? 1 : 0) | (ends ? 2 : 0) | (t.positions ? 4 : 0), t.low ?? 0, last, rest], 12 * k);
   }
   return out;
 }
@@ -368,13 +373,16 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
       return own === undefined ? controlOf(b.type, b.player) ?? CONTROL.none : own < 16 ? 16 * ((b.player ?? 1) - 1) + own : own;
     };
     const wiring: number[] = [];
+    const names: Record<number, string> = {};
     for (const { tag, or = [], bits, from = 0, others = {} } of board.ports) {
       const port = [tag, ...or].map((name) => ports.get(name)).find((p) => p) ?? [];
       for (let i = from; i < from + bits; i++) {
         const b = port[i];
         const axis = b?.turns ? axes.indexOf(b.turns) : -1;
-        if (axis >= 0) wiring.push(0x60 | (axis << 3) | (i - b!.turns!.first) | (b!.turns!.inverted ? INVERT : 0));
-        else wiring.push(!b ? CONTROL.none : (b.type === 'IPT_OTHER' ? others[i] ?? CONTROL.none : controlFor(b)) | (b.idle ? INVERT : 0));
+        if (axis >= 0) { wiring.push(0x60 | (axis << 3) | (i - b!.turns!.first) | (b!.turns!.inverted ? INVERT : 0)); continue; }
+        const control = !b ? CONTROL.none : b.type === 'IPT_OTHER' ? others[i] ?? CONTROL.none : controlFor(b);
+        wiring.push(control | (b?.idle ? INVERT : 0));
+        if (b?.name && isButton(control)) names[control] = buttonName(b.name);
       }
     }
     if (board.axes) has[board.axes] = axesOf(turning, new Set([...wiring.filter((w) => (w & CONTROL.none) === 0).map((w) => w & 0x3f), ...turning.filter((b) => b.turns!.lever).map((b) => controlOf(b.type, b.player)!)]));
@@ -383,7 +391,8 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
       if (!dataAt.has(key)) { dataAt.set(key, data.length); data.push([storage, [...bytes]]); }
       return dataAt.get(key)!;
     });
-    sets.push({ name: game.name, title: game.title, year: game.year, maker: game.maker, parent: game.parent, root, wiring, data: uses, loads, fill });
+    Object.assign(names, board.named?.[game.name] ?? board.named?.[game.parent ?? '']);
+    sets.push({ name: game.name, title: game.title, year: game.year, maker: game.maker, parent: game.parent, root, wiring, names: ownNames(names), data: uses, loads, fill });
   }
   return { machine: board.machine, wiring: board.wiring, roms: list, data, sets };
 }
@@ -456,7 +465,7 @@ export async function listSets(machine: string): Promise<Sets> {
       const which = places.get(sha1)!;
       return parts.map(([at, size], k): Load => [which, storage, at, length(parts.slice(0, k)), size, 1, 0, 0]);
     });
-    return [{ name, title: field('description'), year: field('year'), maker: field('publisher'), parent: parent ?? null, root: machineRoot, wiring: [], data: [], fill: {}, loads }];
+    return [{ name, title: field('description'), year: field('year'), maker: field('publisher'), parent: parent ?? null, root: machineRoot, wiring: [], names: {}, data: [], fill: {}, loads }];
   });
   return { machine, wiring: null, roms, data: [], sets };
 }

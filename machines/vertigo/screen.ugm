@@ -1,6 +1,6 @@
 // The picture of the lines that machines/vertigo's vector processor draws. The lines that come between two rises of `starts` are one picture, which is shown
-// whole at the second. They are put on the screen by adding their light to it, spread over the two pixels nearest to a line's middle, and
-// taken from it by making the same pixels black.
+// whole at the second. They are put on the screen by adding their light to it, spread over the four pixels nearest to a line's middle, of which
+// one at the middle gets all of it and one two pixels away none, and taken from it by making the same pixels black.
 //
 // Derived from MAME's vertigo_v.cpp (BSD-3-Clause, revision mame0270) for where the lines are and what their colours are; how thick a real monitor
 // draws a line, and how bright, is not measured here.
@@ -77,14 +77,18 @@ component vertigo_screen {
         return;
       }
       let along: u12 = zext(a0[10:1], 12) + zext(i, 12);
-      let next: u9 = zext(at[15:8], 9);
+      let next: u9 = zext(at[15:9], 9);
       let near: u12 = at[27:16];
       if wide == 1 {
+        shine(along, 896 - near, c, 128 - next, away);
         shine(along, 895 - near, c, 256 - next, away);
-        shine(along, 894 - near, c, next, away);
+        shine(along, 894 - near, c, 128 + next, away);
+        shine(along, 893 - near, c, next, away);
       } else {
+        shine(near - 1, 895 - along, c, 128 - next, away);
         shine(near, 895 - along, c, 256 - next, away);
-        shine(near + 1, 895 - along, c, next, away);
+        shine(near + 1, 895 - along, c, 128 + next, away);
+        shine(near + 2, 895 - along, c, next, away);
       }
       at = b1 < b0 ? at - slope : at + slope;
     }

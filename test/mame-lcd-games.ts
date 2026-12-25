@@ -111,7 +111,7 @@ export async function lcdGames(say: (line: string) => void = () => {}): Promise<
       const wired = data.findIndex((d) => d[1].join() === board.join());
       const [wide, high] = [Math.max(...placed.map((d) => d[1] + d[3])), Math.max(...placed.map((d) => d[2] + d[4]))];
       sets.push({
-        name, title: string(title), year, maker: string(maker), parent: parent === '0' ? null : parent, root: `lcd_game(MODEL = ${model})`, wiring: [],
+        name, title: string(title), year, maker: string(maker), parent: parent === '0' ? null : parent, root: `lcd_game(MODEL = ${model})`, wiring: [], names: {},
         data: [wired >= 0 ? wired : data.push(['board', [...board]]) - 1], fill: {}, loads,
         glass: { columns: wide, rows: high, number: model === 3 ? [16, 2, 1] : [4, 16, 1], drawings: placed, coats: [{ ...WHITE, covers: false, x: 0, y: 0, width: wide, height: high }] },
       });

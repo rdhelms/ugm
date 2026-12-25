@@ -30,6 +30,7 @@ export type Board = {
   controls?: Record<string, number>; // MAME's types of input that are another control here (web/sets.ts) than elsewhere: below 16, the player's own
   // Bits that MAME's driver makes in a function of its own, by that function's name: a byte of the wiring (web/sets.ts), or the bits of another port, whose bit 0 is the first of them or, without `first`, that have the same places.
   made?: Record<string, number | { port: string; first?: number }>;
+  named?: Record<string, Record<number, string>>; // what the buttons of a set, and of those made from it, do where MAME does not say, by the control: as the game itself calls it
   takes: (g: Game) => string | null; // the root for a set; null: not a set that this board runs
 };
 
@@ -333,6 +334,7 @@ const astrocadeArcade: Board = {
   storages: { maincpu: { name: 'maincpu' } },
   ports: ['P1HANDLE', 'P2HANDLE', 'P3HANDLE', 'P4HANDLE'].map((tag) => ({ tag, bits: 8 })),
   // Without the boards that speak (Wizard of Wor, Gorf), those of 16 colours, and those with trackballs or recordings of sounds.
+  named: { robby: { 4: 'Magic' } },
   takes: (g) => (g.machine === 'robby' ? 'astrocade_stereo' : g.machine === 'spacezap' ? 'astrocade_mono' : null),
 };
 
@@ -351,6 +353,7 @@ const exidy1977: Board = {
   },
   ports: [{ tag: 'INPUTS', bits: 8, others: { 2: 7, 3: 6 } }, { tag: 'DSW', bits: 8 }, { tag: 'PADDLE', bits: 8 }], // Robot Bowl's buttons that curve the ball's way to the right and to the left
   axes: 'turns',
+  named: { crash: { 4: 'Go faster' }, ripcord: { 4: 'Jump', 5: 'Pull the ring' }, robotbwl: { 4: 'Roll', 5: 'Roll' } },
   takes: (g) => (EXIDY_1977.includes(g.machine) ? `exidy_1977(GAME = ${EXIDY_1977.indexOf(g.machine)})` : null),
 };
 
@@ -365,6 +368,7 @@ const exidy6502: Board = {
   ports: ['DSW', 'IN0', 'INTSOURCE', 'IN2', 'IN3', 'IN4'].map((tag) => ({ tag, bits: 8, ...(tag === 'IN3' ? { or: ['DIAL'] } : {}) })),
   axes: 'turns',
   made: { intsource_coins_r: CONTROL.none, spectar_coins_r: CONTROL.none, teetert_input_r: CONTROL.none },
+  named: { fax: { 4: 'A', 5: 'B', 6: 'C', 7: 'D' }, sidetrac: { 4: 'Go faster' } },
   takes: (g) => EXIDY_6502[g.machine] ?? null,
 };
 
@@ -375,6 +379,7 @@ const gridlee: Board = {
   storages: { maincpu: { name: 'maincpu', at: -0xa000 }, gfx1: { name: 'gfx1' }, proms: { name: 'proms' } },
   ports: ['TRACK0_Y', 'TRACK0_X', 'TRACK1_Y', 'TRACK1_X', 'IN0', 'IN1', 'DSW', 'IN2'].map((tag) => ({ tag, bits: 8 })),
   axes: 'turns',
+  named: { gridlee: { 4: 'Fire' } },
   takes: () => 'gridlee',
 };
 
@@ -666,6 +671,7 @@ const starfire: Board = {
   storages: { maincpu: { name: 'maincpu' } },
   ports: [{ tag: 'DSW', bits: 8 }, { tag: 'SYSTEM', bits: 8 }, { tag: 'STICKZ', or: ['P1'], bits: 8 }, { tag: 'STICKX', or: ['P2'], bits: 8 }, { tag: 'STICKY', bits: 8 }],
   axes: 'turns',
+  named: { starfire: { 4: 'Fire', 5: 'Faster', 6: 'Slower' }, fireone: { 4: 'Fire', 5: 'Dive' } },
   takes: (g) => (g.machine === 'starfire' ? 'starfire' : g.machine === 'fireone' ? 'starfire(GAME = 1)' : null),
 };
 

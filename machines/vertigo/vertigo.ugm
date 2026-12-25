@@ -13,7 +13,7 @@
 //     004050         written: the command     004070  written: bit 1 = 0 holds the sound board's RESET
 //     006000-006007  the i8253, in the low bytes        007000-0073FF  RAM that stays without power  800000-81FFFF  the ROM
 //   What is not listed gives 0.
-// - Interrupts, of which the highest counts: 6 a coin, 4 while the i8253's output 0 is 1, which the vector processor waits for, 3 while its output 1 is 1, whose rise
+// - Interrupts, of which the highest counts: 6 a coin, 4 while the i8253's output 0 is 1, whose rise the vector processor waits for, 3 while its output 1 is 1, whose rise
 //   is the sound board's IRQ, 2 a conversion's end, 66 cycles of 800 kHz after its start. All are vectored by themselves.
 // - `vectorrom`: the words of the vector processor from its address 2000 on, and again from 8000 on; below 2000 it reads the RAM, twice.
 //
@@ -112,7 +112,7 @@ component vertigo_board {
     timer.clk = counts >= 97 ? 3'd7 : 3'd0;
 
     vectors.run = 1;
-    vectors.wait = outs[0];
+    vectors.wait = ~outs[0];
     let word: u16 = vectors.at;
     vectors.din = word < 0x2000 ? lines[word[11:0]] : cat(vectorrom[cat(word[14:0], 1'b0)], vectorrom[cat(word[14:0], 1'b1)]);
     screen.starts = starts;
@@ -238,7 +238,7 @@ component vertigo {
   host media turns(memory = turns);
   host save battery(memory = board.kept);
   host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
-  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Fire 1", "Fire 2", "Throttle one way", "Throttle the other way", "Start", "Coin"]);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Fire", "Shield", "Throttle down", "Throttle up", "Start", "Coin"]);
   host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [13], labels = ["Coin"]);
 
   comb {

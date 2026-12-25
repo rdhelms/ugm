@@ -2,17 +2,22 @@
 // make: MAME's (src/mame/exidy/vertigo_v.cpp, BSD-3-Clause), whose sources at the check's revision are fetched at test
 // time, pinned by SHA-256 and never stored in this repository, and compiled with test/vertigo-oracle.cpp and
 // test/vertigo-oracle/emu.h by the host's C++ compiler, gives for each of the check's runs exactly the bytes whose SHA-256
-// the check records.
+// the check records. And that the board gives the processor its interrupt as MAME's does.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { sha256 } from '../src/index.ts';
-import { MAME_GAVE, MAME_REVISION, RUNS, type VectorRun } from '../checks/vertigo-vectors-mame.ts';
+import { Session, sha256 } from '../src/index.ts';
+import { filesOf, setOf } from '../checks/mame-board.ts';
+import { VERTIGO } from '../checks/vertigo-mame.ts';
+import { MAME_GAVE, MAME_REVISION, promsOf, RUNS, step, type VectorRun } from '../checks/vertigo-vectors-mame.ts';
+import { wasm } from '../src/wasm.ts';
+import { storagesOf } from '../web/sets.ts';
+import { setsFor } from './mame-board.ts';
 import { nodeEnv } from './corpus.ts';
-import { root } from './load.ts';
+import { machineDesign, root } from './load.ts';
 
 const MAME_FILES: [string, string, string][] = [
   ['docs/legal/BSD-3-Clause', 'BSD-3-Clause', 'a27554938d3dd6569931e5e18b93214a57f47bc1bb8b75fc32fdd18abe042a07'],
@@ -53,4 +58,25 @@ test('MAME\'s vector processor gives, for each run of checks/vertigo-vectors-mam
   if (!exe) return t.skip('this host has no C++ compiler');
   assert.equal(RUNS.length, MAME_GAVE.length);
   RUNS.forEach((run, k) => assert.equal(sha256(mame(exe, run)), MAME_GAVE[k], run.name));
+});
+
+// MAME runs the processor only when the interrupt 4 changes, for the time before the change and with the interrupt as it is after it (vertigo_m.cpp, v_irq4_w):
+// so what a step sees is 0 while the interrupt is there. The program here is at its step 0 while it sees 1, and at its step 1 while it sees 0.
+test('the vector processor sees 0 while the board has the interrupt 4, and 1 while it does not', () => {
+  const all = setsFor(VERTIGO);
+  const run = VERTIGO.runs(all)[0], set = setOf(all, run.set);
+  const program = [step({ jcon: 6, jpos: 0, ma: 0 }), step({ jcon: 6, jpos: 1, ma: 1 }), step({ jpos: 0, ma: 0 })];
+  while (program.length < 512) program.push(step({ jpos: 0, ma: 0 }));
+  const files = filesOf(all, set, { ...run.storages, proms: promsOf(program) });
+  const s = new Session(machineDesign('vertigo', set.root), wasm);
+  for (const [name, bytes] of Object.entries(storagesOf(all, set, (rom) => files[all.roms[rom][2]]))) s.load(name, bytes);
+  const seen = [0, 0];
+  let before = -1;
+  for (let k = 0; k < 60000; k++) {
+    s.run(5);
+    const now = Number(s.machine.reg('board.outs')) & 1;
+    if (now === before) { assert.equal(Number(s.machine.reg('board.vectors.pc')), now, `after ${5 * (k + 1)} ticks`); seen[now]++; }
+    before = now;
+  }
+  assert.ok(seen[0] > 0 && seen[1] > 0, 'the interrupt was there, and was not');
 });
