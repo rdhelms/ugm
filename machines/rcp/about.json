@@ -1,0 +1,83 @@
+{
+  "machine": "rcp",
+  "name": "Nintendo 64 Reality Coprocessor",
+  "summary": "The Nintendo 64's second chip, of 1996: a signal processor that turns lists of a game into sound and into commands for drawing, and a drawing chip that carries them out, with textures, depth and smooth edges.",
+  "partOf": [
+    "Nintendo 64"
+  ],
+  "parts": {
+    "rsp": {
+      "name": "Signal processor",
+      "about": "A processor of 32 bits beside a vector unit of eight lanes, with memories of their own for data and instructions, and a controller that moves both to and from the main memory.",
+      "members": {
+        "dmem": "Memory for data",
+        "imem": "Memory for instructions",
+        "rdram": "Main memory"
+      }
+    },
+    "rdp": {
+      "name": "Drawing chip",
+      "about": "Takes a list of commands and draws triangles and rectangles, coloured, textured, blended and hidden behind one another, into pictures in the main memory.",
+      "members": {
+        "tmem": "Memory for textures",
+        "rdram": "Main memory"
+      }
+    },
+    "rsp_bench": {
+      "name": "Signal processor test bench",
+      "about": "The signal processor beside a small main memory, for running its tests.",
+      "members": {
+        "chip": "Signal processor"
+      }
+    },
+    "rdp_bench": {
+      "name": "Drawing chip test bench",
+      "about": "The drawing chip beside a small main memory, for running its tests.",
+      "members": {
+        "chip": "Drawing chip"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ares's Nintendo 64 signal processor",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "ISC",
+      "notice": "Copyright (c) 2004-2025 ares team, Near et al",
+      "licenceText": "licences/ares-ISC.txt"
+    },
+    {
+      "name": "paraLLEl-RDP, the drawing chip of ares's Nintendo 64",
+      "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/vulkan/parallel-rdp",
+      "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2020 Themaister",
+      "licenceText": "licences/parallel-rdp-MIT.txt"
+    },
+    {
+      "name": "MAME's Nintendo 64 drawing chip (n64_v.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nintendo/n64_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ryan Holtz",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Nintendo 64 blender (rdpblend.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nintendo/rdpblend.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ryan Holtz",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Nintendo 64 texture pipe (rdptpipe.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/nintendo/rdptpipe.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Ryan Holtz",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

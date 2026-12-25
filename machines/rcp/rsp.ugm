@@ -1,0 +1,1145 @@
+// The signal processor of the Nintendo 64's Reality Coprocessor (RSP): a MIPS processor of 32 bits beside a vector unit
+// of eight lanes of 16 bits, with 4 KiB of memory for data and 4 KiB for instructions, and a DMA controller that moves
+// both to and from the main memory.
+//
+// Time. One tick is CLOCKS of the chip's clocks. In a tick the processor runs whole instructions, each taking its own
+// clocks, until it has used the tick's: what the last one takes beyond them is taken from the next tick.
+//   A pair of instructions in a row, one of the scalar and one of the vector unit, runs in one clock where the second
+//   needs nothing of the first. An instruction waits for what those before it still make: 2 clocks for a loaded scalar
+//   register, 3 for a vector register; a store waits for a load 2 clocks before it; a taken branch costs 1.
+//   The DMA controller moves a row at once when the time for it is over, 1 clock for each 8 bytes.
+//
+// The processor of the console reaches the memories and the registers here, and the registers of the drawing chip's
+// command list, which this processor reaches too: `go` for one tick, with the offset from address 04000000h.
+//
+// Vector registers are held as two values of 64 bits each, lane 0 in the upper bits of the first; the flags of VCO, VCC
+// and VCE have lane 0 in bit 0. An accumulator of 48 bits is held as its upper 32 bits, one element for each lane, and
+// its lower 16 bits, packed as a register is.
+//
+// Derived from ares's Nintendo 64 core (ISC): the instructions, the times, and the numbers from which the chip makes its
+// reciprocals and inverse square roots.
+// Evidence: the claims in claims.json.
+//
+// Not described: running one instruction at a time (SP_STATUS bit 5).
+
+component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
+  in go: u1;
+  in write: u1;
+  in offset: u24;
+  in value: u32;
+  out read: u32;
+  out irq: u1;
+
+  mem rdram: u32[RDRAM_WORDS];
+  mem spare: u4[RDRAM_WORDS];
+  mem dmem: u64[512];
+  mem imem: u32[1024];
+
+  // The registers of the command list of the drawing chip, for it to share.
+  reg dp_start: u24;
+  reg dp_end: u24;
+  reg dp_current: u24;
+  reg dp_status: u11 = 0x080;
+  reg dp_clock: u24;
+
+  mem r: u32[32];
+  mem v: u64[64];
+  mem acc_high: u32[8];
+  mem acc_low: u64[2];
+  reg vco: u16;
+  reg vcc: u16;
+  reg vce: u8;
+  reg div_in: u16;
+  reg div_out: u16;
+  reg div_wide: u1; // the next division takes div_in for the upper half of its number
+  reg pc: u12;
+  reg npc: u12 = 4;
+  reg slot: u1; // the instruction at pc is in the delay slot of a taken branch
+  reg alone: u1; // it cannot be the first of a pair
+
+  reg halted: u1 = 1;
+  reg broken: u1;
+  reg stepping: u1;
+  reg break_irq: u1;
+  reg sp_irq: u1;
+  reg semaphore: u1;
+  reg signals: u8;
+
+  // DMA: the transfer that runs and the one that waits. A length is in bytes less 8.
+  reg busy: u2; // bit 0: from the main memory, bit 1: to it
+  reg full: u2;
+  reg at_chip: u13; // bit 12: the memory of the instructions
+  reg at_ram: u24;
+  reg length: u12;
+  reg count: u8;
+  reg skip: u12;
+  reg next_chip: u13;
+  reg next_ram: u24;
+  reg next_length: u12;
+  reg next_count: u8;
+  reg next_skip: u12;
+  reg dma_left: u32;
+
+  // For each instruction what it reads and writes, worked out when it first runs: a bit for each register.
+  mem reads: u32[1024];
+  mem loads: u32[1024];
+  mem vreads: u32[1024];
+  mem vwrites: u32[1024];
+  mem kinds: u5[1024];
+  const KNOWN: u5 = 1;
+  const LOAD: u5 = 2;
+  const STORE: u5 = 4;
+  const BRANCH: u5 = 8;
+  const PAIR: u5 = 16; // runs together with the next
+  reg d_reads: u32;
+  reg d_loads: u32;
+  reg d_vreads: u32;
+  reg d_vwrites: u32;
+  reg d_like: u32;   // a register that the chip takes this instruction to read, for pairs alone
+  reg d_flags: u3;   // of VCO, VCC and VCE those that it reads or writes
+  reg d_kind: u5;
+  reg d_vector: u1;
+  reg d_nop: u1;
+
+  // What the last three clocks load and write.
+  reg load1: u1;
+  reg load2: u1;
+  reg loads1: u32;
+  reg loads2: u32;
+  reg vwrites1: u32;
+  reg vwrites2: u32;
+  reg vwrites3: u32;
+
+  reg clocks: u32; // those of the current instruction
+  reg debt: u32;   // the clocks that the last tick ran beyond its own
+
+  comb {
+    irq = sp_irq;
+    read = !go ? 0 : offset[23:18] == 0 ? (offset[12] ? imem[offset[11:2]] : word(offset[11:0])) : offset[19] ? zext(pc, 32) : register(cat(offset[20], offset[4:2]));
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The registers
+
+  fn register(i: u4) -> u32 {
+    match i {
+      0 => { return zext(at_chip, 32); }
+      1 => { return zext(at_ram, 32); }
+      2 | 3 => { return cat(skip, count, length); }
+      4 => { return cat(17'd0, signals, break_irq, stepping, 1'd0, full != 0, busy != 0, broken, halted); }
+      5 => { return zext(full != 0, 32); }
+      6 => { return zext(busy != 0, 32); }
+      7 => { return zext(semaphore, 32); }
+      8 => { return zext(dp_start, 32); }
+      9 => { return zext(dp_end, 32); }
+      10 => { return zext(dp_current, 32); }
+      11 => { return zext(dp_status, 32); }
+      12 => { return zext(dp_clock, 32); }
+      13 => { return zext(dp_status[6], 32); }
+      14 => { return zext(dp_status[5], 32); }
+      _ => { return 0; }
+    }
+  }
+  // Of two bits, one that clears and one that sets: neither or both change nothing.
+  fn switched(old: u1, clear: u1, set: u1) -> u1 { return clear == set ? old : set; }
+  proc set_register(i: u4, d: u32) {
+    match i {
+      0 => { next_chip = cat(d[12:3], 3'd0); }
+      1 => { next_ram = cat(d[23:3], 3'd0); }
+      2 | 3 => {
+        next_length = cat(d[11:3], 3'd0);
+        next_count = d[19:12];
+        next_skip = cat(d[31:23], 3'd0);
+        full = i[0] ? 2'd2 : 2'd1;
+        if busy == 0 { start(); }
+      }
+      4 => {
+        halted = switched(halted, d[0], d[1]);
+        if d[2] { broken = 0; }
+        sp_irq = switched(sp_irq, d[3], d[4]);
+        stepping = switched(stepping, d[5], d[6]);
+        break_irq = switched(break_irq, d[7], d[8]);
+        for k: u4 in 0 .. 8 {
+          let two = d >> (cat(k, 1'd0) + 9);
+          if two[0] != two[1] { signals = (signals & ~(8'd1 << k)) | (zext(two[1], 8) << k); }
+        }
+      }
+      7 => { semaphore = 0; }
+      8 => {
+        if !dp_status[10] { dp_start = cat(d[23:3], 3'd0); }
+        dp_status = dp_status | 0x400;
+      }
+      9 => {
+        dp_end = cat(d[23:3], 3'd0);
+        if dp_status[10] {
+          dp_current = dp_start;
+          dp_status = dp_status & 0x3FF;
+        }
+      }
+      11 => {
+        dp_status = cat(dp_status[10:3], d[5] ? 1'd1 : d[4] ? 1'd0 : dp_status[2], d[3] ? 1'd1 : d[2] ? 1'd0 : dp_status[1], d[1] ? 1'd1 : d[0] ? 1'd0 : dp_status[0]);
+        if d[9] { dp_clock = 0; }
+      }
+      _ => {}
+    }
+  }
+
+  // The processor of the console writes, or takes the semaphore by reading it.
+  proc asked() {
+    if offset[23:18] == 0 {
+      if write {
+        if offset[12] { set_instruction(offset[11:2], value); }
+        else { put(cat(offset[11:2], 2'd0), cat(value, 32'd0), 64'hFFFFFFFF00000000); }
+      }
+    } else if offset[19] {
+      if write {
+        pc = cat(value[11:2], 2'd0);
+        npc = pc + 4;
+        slot = 0;
+      }
+    } else if write { set_register(cat(offset[20], offset[4:2]), value); }
+    else if !offset[20] && offset[4:2] == 7 { semaphore = 1; }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The memories and the DMA controller
+
+  // The 8 bytes from an address on.
+  fn eight(a: u12) -> u64 {
+    let s = cat(a[2:0], 3'd0);
+    return s == 0 ? dmem[a[11:3]] : (dmem[a[11:3]] << s) | (dmem[a[11:3] + 1] >> (7'd64 - zext(s, 7)));
+  }
+  fn word(a: u12) -> u32 { return a[2] ? dmem[a[11:3]][31:0] : dmem[a[11:3]][63:32]; }
+  // Writes to the 8 bytes from an address on those bits of `data` that are 1 in `mask`.
+  proc put(a: u12, data: u64, mask: u64) {
+    let s = cat(a[2:0], 3'd0);
+    let i = a[11:3];
+    let m = mask >> s;
+    dmem[i] = (dmem[i] & ~m) | ((data >> s) & m);
+    if s != 0 {
+      let left = 7'd64 - zext(s, 7);
+      let n = mask << left;
+      if n != 0 { dmem[i + 1] = (dmem[i + 1] & ~n) | ((data << left) & n); }
+    }
+  }
+  proc set_instruction(i: u10, d: u32) {
+    imem[i] = d;
+    kinds[i] = 0;
+    kinds[i - 1] = 0;
+  }
+
+  fn ram_word(i: u22) -> u32 { return zext(i, 32) < RDRAM_WORDS ? rdram[i] : 0; }
+  proc set_ram_word(i: u22, d: u32) {
+    if zext(i, 32) < RDRAM_WORDS {
+      rdram[i] = d;
+      spare[i] = cat(d[16], d[16], d[0], d[0]);
+    }
+  }
+  proc start() {
+    busy = full;
+    full = 0;
+    at_chip = next_chip;
+    at_ram = next_ram;
+    length = next_length;
+    count = next_count;
+    skip = next_skip;
+    dma_left = zext(next_length[11:3], 32) + 1;
+  }
+  proc move_row() {
+    for i: u10 in 0 .. 512 {
+      if i <= zext(length[11:3], 10) {
+        let chip = at_chip[11:3] + i[8:0];
+        let ram = cat(at_ram[23:3] + zext(i, 21), 1'd0);
+        if busy[0] {
+          let a = ram_word(ram);
+          let b = ram_word(ram + 1);
+          if at_chip[12] {
+            set_instruction(cat(chip, 1'd0), a);
+            set_instruction(cat(chip, 1'd1), b);
+          } else { dmem[chip] = cat(a, b); }
+        } else {
+          set_ram_word(ram, at_chip[12] ? imem[cat(chip, 1'd0)] : dmem[chip][63:32]);
+          set_ram_word(ram + 1, at_chip[12] ? imem[cat(chip, 1'd1)] : dmem[chip][31:0]);
+        }
+      }
+    }
+    let n: u24 = zext(length, 24) + 8;
+    at_chip = cat(at_chip[12], at_chip[11:0] + n[11:0]);
+    at_ram = at_ram + n;
+    if count != 0 {
+      count = count - 1;
+      at_ram = at_ram + zext(skip, 24);
+      dma_left = zext(length[11:3], 32) + 1;
+    } else {
+      busy = 0;
+      length = 0xFF8;
+      if full != 0 { start(); }
+    }
+  }
+  proc pass(n: u32) {
+    if busy != 0 {
+      if n >= dma_left { move_row(); } else { dma_left = dma_left - n; }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // What an instruction reads and writes
+
+  proc decode(w: u32) {
+    let rs = 32'd1 << w[25:21];
+    let rt = 32'd1 << w[20:16];
+    let rd = 32'd1 << w[15:11];
+    let vd = 32'd1 << w[10:6];
+    let eight_of = 32'hFF << cat(w[20:19], 3'd0);
+    d_reads = 0;
+    d_loads = 0;
+    d_vreads = 0;
+    d_vwrites = 0;
+    d_like = 0;
+    d_flags = 0;
+    d_kind = 0;
+    d_vector = 0;
+    d_nop = 0;
+    match w[31:26] {
+      0x00 => {
+        match w[5:0] {
+          0x00 | 0x02 | 0x03 => { d_reads = rt; }
+          0x08 | 0x09 => {
+            d_reads = rs;
+            d_kind = BRANCH;
+          }
+          0x0D => { d_kind = BRANCH; }
+          0x04 | 0x06 | 0x07 | 0x20 | 0x21 | 0x22 | 0x23 | 0x24 | 0x25 | 0x26 | 0x27 | 0x2A | 0x2B => { d_reads = rs | rt; }
+          _ => {}
+        }
+      }
+      0x01 => {
+        if w[19:17] == 0 {
+          d_reads = rs;
+          d_kind = BRANCH;
+        }
+      }
+      0x02 | 0x03 => { d_kind = BRANCH; }
+      0x04 | 0x05 => {
+        d_reads = rs | rt;
+        d_kind = BRANCH;
+      }
+      0x06 | 0x07 => {
+        d_reads = rs;
+        d_kind = BRANCH;
+      }
+      0x08 | 0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x0E => { d_reads = rs; }
+      0x10 => {
+        if w[25:21] == 0 { d_loads = rt; }
+        if w[25:21] == 4 { d_reads = rt; }
+        if w[25:21] == 0 || w[25:21] == 4 { d_kind = LOAD | STORE; }
+      }
+      0x12 => {
+        if w[25] {
+          d_vector = 1;
+          match w[5:0] {
+            0x02 | 0x0A => {
+              d_vwrites = vd;
+              d_vreads = rt;
+            }
+            0x0B | 0x1D => { d_vwrites = vd; }
+            0x30 | 0x31 | 0x32 | 0x33 | 0x34 | 0x35 | 0x36 => {
+              d_vwrites = vd;
+              d_vreads = rt;
+              d_like = rd;
+            }
+            0x37 => {
+              d_like = vd;
+              d_nop = 1;
+            }
+            0x12 | 0x16 | 0x17 | 0x18 | 0x19 | 0x1A | 0x1B | 0x1C | 0x1E | 0x1F | 0x2E | 0x2F | 0x38 | 0x39 | 0x3A | 0x3B | 0x3C | 0x3D | 0x3E | 0x3F => {}
+            _ => {
+              d_vwrites = vd;
+              d_vreads = rd | rt;
+              if w[5:4] == 1 { d_flags = 1; }
+              if w[5:3] == 4 { d_flags = w[2:0] == 4 || w[2:0] == 5 || w[2:0] == 6 ? 3'd7 : 3'd3; }
+            }
+          }
+        } else {
+          let flag = 3'd1 << w[12:11];
+          match w[25:21] {
+            0 => {
+              d_loads = rt;
+              d_vreads = rd;
+            }
+            2 => {
+              d_loads = rt;
+              d_flags = flag;
+            }
+            4 => {
+              d_reads = rt;
+              d_vwrites = rd;
+              d_nop = 1;
+            }
+            6 => {
+              d_reads = rt;
+              d_flags = flag;
+            }
+            _ => {}
+          }
+          if !w[21] && w[25:24] == 0 { d_kind = LOAD | STORE; }
+        }
+      }
+      0x20 | 0x21 | 0x23 | 0x24 | 0x25 | 0x27 => {
+        d_loads = rt;
+        d_reads = rs;
+        d_kind = LOAD;
+      }
+      0x28 | 0x29 | 0x2B => {
+        d_reads = rs | rt;
+        d_kind = STORE;
+      }
+      0x32 => {
+        if w[15:11] < 12 && w[15:11] != 10 {
+          d_reads = rs;
+          d_kind = LOAD;
+          d_vwrites = w[15:11] == 11 ? eight_of : rt;
+          d_nop = w[15:11] == 11;
+        }
+      }
+      0x3A => {
+        if w[15:11] < 12 {
+          d_reads = rs;
+          d_kind = STORE;
+          d_vreads = w[15:11] == 11 ? eight_of : rt;
+        }
+      }
+      _ => {}
+    }
+    d_loads = d_loads & 0xFFFFFFFE;
+  }
+  proc learn(i: u10) {
+    decode(imem[i]);
+    reads[i] = d_reads;
+    loads[i] = d_loads;
+    vreads[i] = d_vreads;
+    vwrites[i] = d_vwrites;
+    let kind = d_kind;
+    let vector_first = d_vector;
+    let writes = d_vwrites;
+    let nop = d_nop;
+    // CFC2 only reads the flags, and every other instruction with some writes them.
+    let flags = imem[i][31:21] == 0x242 ? 3'd0 : d_flags;
+    decode(imem[i + 1]);
+    let pair = kind[3] == 0 && vector_first != d_vector && (writes & (d_vreads | d_vwrites)) == 0 && (flags & d_flags) == 0 && ((!nop && d_nop) || (writes & d_like) == 0);
+    kinds[i] = kind | KNOWN | (pair ? PAIR : 0);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // One instruction, or a pair
+
+  proc stall() {
+    clocks = clocks + 1;
+    vwrites3 = vwrites2;
+    vwrites2 = vwrites1;
+    vwrites1 = 0;
+    loads2 = loads1;
+    loads1 = 0;
+    load2 = load1;
+    load1 = 0;
+  }
+  proc step() {
+    clocks = 1;
+    let i = pc[11:2];
+    if kinds[i] == 0 { learn(i); }
+    let kind = kinds[i];
+    var need = reads[i];
+    var vneed = vreads[i];
+    var makes = loads[i];
+    var vmakes = vwrites[i];
+    var load = kind[1];
+    var store = kind[2];
+    var branched = kind[3];
+    let single = alone;
+    let after_branch = slot;
+    execute(imem[i]);
+    if kind[4] && !single {
+      let j = i + 1;
+      if kinds[j] == 0 { learn(j); }
+      need = need | reads[j];
+      vneed = vneed | vreads[j];
+      makes = makes | loads[j];
+      vmakes = vmakes | vwrites[j];
+      load = load | kinds[j][1];
+      store = store | kinds[j][2];
+      branched = kinds[j][3];
+      execute(imem[j]);
+    }
+    if (need & loads1) != 0 {
+      stall();
+      stall();
+    } else if (need & loads2) != 0 { stall(); }
+    if (vneed & vwrites1) != 0 {
+      stall();
+      stall();
+      stall();
+    } else if (vneed & vwrites2) != 0 {
+      stall();
+      stall();
+    } else if (vneed & vwrites3) != 0 { stall(); }
+    if store && load2 { stall(); }
+    if store && load2 { stall(); }
+    vwrites3 = vwrites2;
+    vwrites2 = vwrites1;
+    vwrites1 = vmakes;
+    loads2 = loads1;
+    loads1 = makes;
+    load2 = load1;
+    load1 = load;
+    alone = branched;
+    if after_branch {
+      stall();
+      alone = branched | pc[2];
+    }
+  }
+
+  proc go_to(take: u1, address: u12) {
+    if take {
+      npc = cat(address[11:2], 2'd0);
+      slot = 1;
+    }
+  }
+  proc execute(w: u32) {
+    // Branches count from their own place, also in the delay slot of another.
+    let after = pc + 4;
+    let home = zext(after + 4, 32);
+    slot = 0;
+    pc = npc;
+    npc = pc + 4;
+    let rs = r[w[25:21]];
+    let rt = r[w[20:16]];
+    let t = w[20:16];
+    let d = w[15:11];
+    let imm = sext(w[15:0], 32);
+    let ea = rs[11:0] + w[11:0];
+    let to = after + cat(w[9:0], 2'd0);
+    match w[31:26] {
+      0x00 => {
+        match w[5:0] {
+          0x00 => { r[d] = rt << w[10:6]; }
+          0x02 => { r[d] = rt >> w[10:6]; }
+          0x03 => { r[d] = sar(rt, w[10:6]); }
+          0x04 => { r[d] = rt << rs[4:0]; }
+          0x06 => { r[d] = rt >> rs[4:0]; }
+          0x07 => { r[d] = sar(rt, rs[4:0]); }
+          0x08 => { go_to(1, rs[11:0]); }
+          0x09 => {
+            go_to(1, rs[11:0]);
+            r[d] = home;
+          }
+          0x0D => {
+            halted = 1;
+            broken = 1;
+            if break_irq { sp_irq = 1; }
+          }
+          0x20 | 0x21 => { r[d] = rs + rt; }
+          0x22 | 0x23 => { r[d] = rs - rt; }
+          0x24 => { r[d] = rs & rt; }
+          0x25 => { r[d] = rs | rt; }
+          0x26 => { r[d] = rs ^ rt; }
+          0x27 => { r[d] = ~(rs | rt); }
+          0x2A => { r[d] = zext(slt(rs, rt), 32); }
+          0x2B => { r[d] = zext(rs < rt, 32); }
+          _ => { r[d] = rs >> rs[4:0]; }
+        }
+      }
+      0x01 => {
+        if w[19:17] == 0 {
+          go_to(rs[31] != w[16], to);
+          if w[20] { r[31] = home; }
+        }
+      }
+      0x02 => { go_to(1, cat(w[9:0], 2'd0)); }
+      0x03 => {
+        go_to(1, cat(w[9:0], 2'd0));
+        r[31] = home;
+      }
+      0x04 => { go_to(rs == rt, to); }
+      0x05 => { go_to(rs != rt, to); }
+      0x06 => { go_to(rs[31] || rs == 0, to); }
+      0x07 => { go_to(!rs[31] && rs != 0, to); }
+      0x08 | 0x09 => { r[t] = rs + imm; }
+      0x0A => { r[t] = zext(slt(rs, imm), 32); }
+      0x0B => { r[t] = zext(rs < imm, 32); }
+      0x0C => { r[t] = rs & zext(w[15:0], 32); }
+      0x0D => { r[t] = rs | zext(w[15:0], 32); }
+      0x0E => { r[t] = rs ^ zext(w[15:0], 32); }
+      0x0F => { r[t] = cat(w[15:0], 16'd0); }
+      0x10 => {
+        if w[25:21] == 0 {
+          r[t] = register(w[14:11]);
+          if w[14:11] == 7 { semaphore = 1; }
+        }
+        if w[25:21] == 4 { set_register(w[14:11], rt); }
+      }
+      0x12 => { if w[25] { vector(w); } else { between(w, rt); } }
+      0x20 => { r[t] = sext(eight(ea)[63:56], 32); }
+      0x21 => { r[t] = sext(eight(ea)[63:48], 32); }
+      0x23 | 0x27 => { r[t] = ea[1:0] == 0 ? word(ea) : eight(ea)[63:32]; }
+      0x24 => { r[t] = zext(eight(ea)[63:56], 32); }
+      0x25 => { r[t] = zext(eight(ea)[63:48], 32); }
+      0x28 => { put(ea, cat(rt[7:0], 56'd0), 64'hFF00000000000000); }
+      0x29 => { put(ea, cat(rt[15:0], 48'd0), 64'hFFFF000000000000); }
+      0x2B => { put(ea, cat(rt, 32'd0), 64'hFFFFFFFF00000000); }
+      0x32 => { vector_load(w, rs[11:0]); }
+      0x3A => { vector_store(w, rs[11:0]); }
+      _ => {}
+    }
+    r[0] = 0;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The vector registers and the memory
+
+  fn lane(i: u5, n: u3) -> u16 { return (v[cat(i, n[2])] >> cat(~n[1:0], 4'd0))[15:0]; }
+  fn byte(i: u5, n: u4) -> u8 { return (v[cat(i, n[3])] >> cat(~n[2:0], 3'd0))[7:0]; }
+  proc set_lane(i: u5, n: u3, d: u16) {
+    let up = cat(~n[1:0], 4'd0);
+    v[cat(i, n[2])] = (v[cat(i, n[2])] & ~(64'hFFFF << up)) | (zext(d, 64) << up);
+  }
+  proc set_byte(i: u5, n: u4, d: u8) {
+    let up = cat(~n[2:0], 3'd0);
+    v[cat(i, n[3])] = (v[cat(i, n[3])] & ~(64'hFF << up)) | (zext(d, 64) << up);
+  }
+  // Writes the first n bytes of `d`, 1 to 8, to a register from byte `from` on, up to its end.
+  proc fill(i: u5, from: u4, n: u5, d: u64) {
+    let mask = n >= 8 ? 64'hFFFFFFFFFFFFFFFF : ~(64'hFFFFFFFFFFFFFFFF >> cat(n[2:0], 3'd0));
+    let s = cat(from[2:0], 3'd0);
+    let half = cat(i, from[3]);
+    let m = mask >> s;
+    v[half] = (v[half] & ~m) | ((d >> s) & m);
+    if s != 0 && !from[3] {
+      let left = 7'd64 - zext(s, 7);
+      let k = mask << left;
+      let last = cat(i, 1'd1);
+      v[last] = (v[last] & ~k) | ((d << left) & k);
+    }
+  }
+  // The 8 bytes of a register from byte `from` on, around its end.
+  fn around(i: u5, from: u4) -> u64 {
+    let s = cat(from[2:0], 3'd0);
+    return s == 0 ? v[cat(i, from[3])] : (v[cat(i, from[3])] << s) | (v[cat(i, ~from[3])] >> (7'd64 - zext(s, 7)));
+  }
+  fn first(n: u5) -> u64 { return n >= 8 ? 64'hFFFFFFFFFFFFFFFF : ~(64'hFFFFFFFFFFFFFFFF >> cat(n[2:0], 3'd0)); }
+  // One of the 16 bytes from an address on that is a multiple of 8.
+  fn near(a: u12, n: u4) -> u8 { return (dmem[a[11:3] + zext(n[3], 9)] >> cat(~n[2:0], 3'd0))[7:0]; }
+  proc set_near(a: u12, n: u4, d: u8) {
+    let i = a[11:3] + zext(n[3], 9);
+    let up = cat(~n[2:0], 3'd0);
+    dmem[i] = (dmem[i] & ~(64'hFF << up)) | (zext(d, 64) << up);
+  }
+
+  proc between(w: u32, rt: u32) {
+    let t = w[20:16];
+    let s = w[15:11];
+    let e = w[10:7];
+    match w[25:21] {
+      0 => { r[t] = sext(cat(byte(s, e), byte(s, e + 1)), 32); }
+      2 => { r[t] = sext(s[1] ? zext(vce, 16) : s[0] ? vcc : vco, 32); }
+      4 => {
+        set_byte(s, e, rt[15:8]);
+        if e != 15 { set_byte(s, e + 1, rt[7:0]); }
+      }
+      6 => { if s[1] { vce = rt[7:0]; } else if s[0] { vcc = rt[15:0]; } else { vco = rt[15:0]; } }
+      _ => {}
+    }
+  }
+
+  proc vector_load(w: u32, base: u12) {
+    let t = w[20:16];
+    let e = w[10:7];
+    let imm = sext(w[6:0], 12);
+    let left = 5'd16 - zext(e, 5);
+    match w[15:11] {
+      0 => { set_byte(t, e, eight(base + imm)[63:56]); }
+      1 => { fill(t, e, left < 2 ? left : 5'd2, eight(base + (imm << 1))); }
+      2 => { fill(t, e, left < 4 ? left : 5'd4, eight(base + (imm << 2))); }
+      3 => { fill(t, e, left < 8 ? left : 5'd8, eight(base + (imm << 3))); }
+      4 => {
+        let a = base + (imm << 4);
+        let more = 5'd16 - zext(a[3:0], 5);
+        let n = more < left ? more : left;
+        fill(t, e, n, eight(a));
+        if n > 8 { fill(t, e + 8, n - 8, eight(a + 8)); }
+      }
+      5 => {
+        let a = base + (imm << 4);
+        if a[3:0] > e {
+          let n = zext(a[3:0] - e, 5);
+          let from = cat(a[11:4], 4'd0);
+          let to = 4'd0 - n[3:0];
+          fill(t, to, n, eight(from));
+          if n > 8 { fill(t, to + 8, n - 8, eight(from + 8)); }
+        }
+      }
+      6 | 7 | 8 | 9 => {
+        let a = base + (w[12] && !w[14] ? imm << 3 : imm << 4);
+        let from = cat(a[11:3], 3'd0);
+        let i = zext(a[2:0], 4) - e;
+        var q: u64 = 0;
+        var p: u64 = 0;
+        for n: u4 in 0 .. 8 {
+          let k = i + (w[14] ? (w[11] ? cat(n[1:0] + cat(n[2], 1'd0), 2'd0) : cat(n[2:0], 1'd0)) : n);
+          let b = near(from, k);
+          let x = w[14] || w[11] ? cat(1'd0, b, 7'd0) : cat(b, 8'd0);
+          q = cat(q[47:0], p[63:48]);
+          p = cat(p[47:0], x);
+        }
+        if w[14] && w[11] {
+          // LFV writes 8 of the 16 bytes.
+          if e[2:0] == 0 { v[cat(t, e[3])] = e[3] ? p : q; }
+          else {
+            for n: u5 in 0 .. 8 {
+              let at = zext(e, 5) + n;
+              if at < 16 { set_byte(t, at[3:0], ((at[3] ? p : q) >> cat(~at[2:0], 3'd0))[7:0]); }
+            }
+          }
+        } else {
+          v[cat(t, 1'd0)] = q;
+          v[cat(t, 1'd1)] = p;
+        }
+      }
+      11 => {
+        let a = base + (imm << 4);
+        let from = cat(a[11:3], 3'd0);
+        let i = e + cat(a[3], 3'd0);
+        for n: u4 in 0 .. 8 {
+          let row = e[3:1] + n[2:0];
+          set_byte(cat(t[4:3], row), cat(n[2:0], 1'd0), near(from, i + cat(n[2:0], 1'd0)));
+          set_byte(cat(t[4:3], row), cat(n[2:0], 1'd1), near(from, i + cat(n[2:0], 1'd1)));
+        }
+      }
+      _ => {}
+    }
+  }
+
+  proc vector_store(w: u32, base: u12) {
+    let t = w[20:16];
+    let e = w[10:7];
+    let imm = sext(w[6:0], 12);
+    match w[15:11] {
+      0 => { put(base + imm, cat(byte(t, e), 56'd0), 64'hFF00000000000000); }
+      1 => { put(base + (imm << 1), around(t, e), 64'hFFFF000000000000); }
+      2 => { put(base + (imm << 2), around(t, e), 64'hFFFFFFFF00000000); }
+      3 => { put(base + (imm << 3), around(t, e), 64'hFFFFFFFFFFFFFFFF); }
+      4 => {
+        let a = base + (imm << 4);
+        let n = 5'd16 - zext(a[3:0], 5);
+        put(a, around(t, e), first(n));
+        if n > 8 { put(a + 8, around(t, e + 8), first(n - 8)); }
+      }
+      5 => {
+        let a = base + (imm << 4);
+        let n = zext(a[3:0], 5);
+        let from = cat(a[11:4], 4'd0);
+        let i = e - a[3:0];
+        if n != 0 { put(from, around(t, i), first(n)); }
+        if n > 8 { put(from + 8, around(t, i + 8), first(n - 8)); }
+      }
+      6 | 7 => {
+        // SPV has the upper bytes of lanes 0 to 7, then their bits 14..7; SUV has the two in the other order.
+        let a = base + (imm << 3);
+        var d: u64 = 0;
+        for n: u4 in 0 .. 8 {
+          let k = e + n;
+          let x = lane(t, k[2:0]);
+          d = cat(d[55:0], k[3] == w[11] ? x[15:8] : x[14:7]);
+        }
+        put(a, d, 64'hFFFFFFFFFFFFFFFF);
+      }
+      8 => {
+        let a = base + (imm << 4);
+        let from = cat(a[11:3], 3'd0);
+        for n: u4 in 0 .. 8 {
+          let k = cat(n[2:0], 1'd0);
+          let x = cat(byte(t, e + k), byte(t, e + k + 1));
+          set_near(from, zext(a[2:0], 4) + k, x[14:7]);
+        }
+      }
+      9 => {
+        let a = base + (imm << 4);
+        let from = cat(a[11:3], 3'd0);
+        // The first lane, whether the lanes are those of the upper half, and whether there are any.
+        var i: u4 = 0;
+        var any: u1 = 1;
+        match e {
+          0 | 15 => { i = 0; }
+          1 => { i = 6; }
+          4 => { i = 1; }
+          5 => { i = 7; }
+          8 => { i = 4; }
+          11 => { i = 3; }
+          12 => { i = 5; }
+          _ => { any = 0; }
+        }
+        for n: u4 in 0 .. 4 { set_near(from, zext(a[2:0], 4) + cat(n[1:0], 2'd0), any ? lane(t, cat(i[2], i[1:0] + n[1:0]))[14:7] : 8'd0); }
+      }
+      10 => {
+        let a = base + (imm << 4);
+        let from = cat(a[11:3], 3'd0);
+        for n: u5 in 0 .. 16 { set_near(from, zext(a[2:0], 4) + n[3:0], byte(t, e + n[3:0])); }
+      }
+      11 => {
+        let a = base + (imm << 4);
+        let from = cat(a[11:3], 3'd0);
+        let up = cat(e[3:1], 1'd0);
+        for n: u5 in 0 .. 16 { set_near(from, zext(a[2:0], 4) - up + n[3:0], byte(cat(t[4:3], n[3:1]), n[3:0] - up)); }
+      }
+      _ => {}
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The vector instructions
+
+  // The half `h` of a register with one of its lanes repeated as `e` says.
+  fn spread(i: u5, e: u4, h: u1) -> u64 {
+    let x = v[cat(i, h)];
+    if e[3:1] == 0 { return x; }
+    if e[3:1] == 1 { return e[0] ? cat(x[47:32], x[47:32], x[15:0], x[15:0]) : cat(x[63:48], x[63:48], x[31:16], x[31:16]); }
+    let y = e[3] ? lane(i, e[2:0]) : (x >> cat(~e[1:0], 4'd0))[15:0];
+    return cat(y, y, y, y);
+  }
+  // A number of 32 bits as the nearest of 16, and 32 bits of which bits 31..16 count as the nearest number from 0 on.
+  fn clamp(x: u32) -> u16 { return x[31:15] == 0 || x[31:15] == 0x1FFFF ? x[15:0] : cat(x[31], ~cat(x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31])); }
+  fn clamp_low(high: u32, low: u16) -> u16 { return high[31:15] == 0 || high[31:15] == 0x1FFFF ? low : high[31] ? 16'd0 : 16'hFFFF; }
+
+  proc vector(w: u32) {
+    let op = w[5:0];
+    let t = w[20:16];
+    let s = w[15:11];
+    let d = w[10:6];
+    let e = w[24:21];
+    if op < 0x10 { multiply(op[3:0], s, spread(t, e, 0), spread(t, e, 1), d); }
+    else if op[5:3] == 5 { logic(op[2:0], s, spread(t, e, 0), spread(t, e, 1), d); }
+    else if op == 0x1D {
+      if e == 10 {
+        v[cat(d, 1'd0)] = acc_low[0];
+        v[cat(d, 1'd1)] = acc_low[1];
+      } else {
+        for h: u2 in 0 .. 2 {
+          let a = acc_high[cat(h[0], 2'd0)];
+          let b = acc_high[cat(h[0], 2'd1)];
+          let f = acc_high[cat(h[0], 2'd2)];
+          let g = acc_high[cat(h[0], 2'd3)];
+          v[cat(d, h[0])] = e == 8 ? cat(a[31:16], b[31:16], f[31:16], g[31:16]) : e == 9 ? cat(a[15:0], b[15:0], f[15:0], g[15:0]) : 64'd0;
+        }
+      }
+    } else if op == 0x10 || op == 0x11 || op == 0x13 || op == 0x14 || op == 0x15 || op[5:3] == 4 { compare(op[4:0], s, spread(t, e, 0), spread(t, e, 1), d); }
+    else if op[5:3] == 6 && op != 0x37 { divide(op[2:0], t, e, s[2:0], d); }
+    else if op != 0x37 && op != 0x3F { compare(18, s, spread(t, e, 0), spread(t, e, 1), d); }
+  }
+
+  proc logic(op: u3, s: u5, t0: u64, t1: u64, d: u5) {
+    if op >= 6 { compare(18, s, t0, t1, d); }
+    else {
+      for h: u2 in 0 .. 2 {
+        let a = v[cat(s, h[0])];
+        let b = h[0] ? t1 : t0;
+        let x = op[2:1] == 0 ? a & b : op[2:1] == 1 ? a | b : a ^ b;
+        let y = op[0] ? ~x : x;
+        acc_low[h[0]] = y;
+        v[cat(d, h[0])] = y;
+      }
+    }
+  }
+
+  proc multiply(op: u4, s: u5, t0: u64, t1: u64, d: u5) {
+    for h: u2 in 0 .. 2 {
+      var x = v[cat(s, h[0])];
+      var y = h[0] ? t1 : t0;
+      var low = acc_low[h[0]];
+      var res: u64 = 0;
+      for k: u3 in 0 .. 4 {
+        let i = cat(h[0], k[1:0]);
+        let high = acc_high[i];
+        let a = x[63:48];
+        let b = y[63:48];
+        let sa = sext(a, 32);
+        let sb = sext(b, 32);
+        var acc = cat(high, low[63:48]); // 48 bits
+        var made: u16 = 0;
+        match op {
+          0x0 | 0x1 => {
+            acc = (sext(sa * sb, 48) << 1) + 0x8000;
+            made = op[0] ? (acc[47] ? 16'd0 : acc[31] ? 16'hFFFF : acc[31:16]) : clamp(acc[47:16]);
+          }
+          0x2 | 0xA => {
+            let p = s[0] ? cat(b, 16'd0) : sb;
+            if acc[47] == op[3] {
+              let sum = sext(acc, 49) + sext(p, 49);
+              acc = sum[47:0];
+            }
+            made = clamp(acc[47:16]);
+          }
+          0x3 => {
+            let p = sa * sb;
+            let q = p[31] ? p + 31 : p;
+            acc = cat(q, 16'd0);
+            made = clamp(sar(q, 5'd1)) & 0xFFF0;
+          }
+          0x4 => {
+            acc = zext((zext(a, 32) * zext(b, 32))[31:16], 48);
+            made = acc[15:0];
+          }
+          0x5 => {
+            acc = sext(sa * zext(b, 32), 48);
+            made = acc[31:16];
+          }
+          0x6 => {
+            acc = sext(zext(a, 32) * sb, 48);
+            made = acc[15:0];
+          }
+          0x7 => {
+            acc = cat(sa * sb, 16'd0);
+            made = clamp(acc[47:16]);
+          }
+          0x8 | 0x9 => {
+            acc = acc + (sext(sa * sb, 48) << 1);
+            made = op[0] ? (acc[47] ? 16'd0 : acc[46:31] != 0 ? 16'hFFFF : acc[31:16]) : clamp(acc[47:16]);
+          }
+          0xB => {
+            let q = high[5] ? high : high[31] ? high + 32 : slt(high, 32) ? high : high - 32;
+            acc = cat(q, low[63:48]);
+            made = clamp(sar(q, 5'd1)) & 0xFFF0;
+          }
+          0xC => {
+            acc = acc + zext((zext(a, 32) * zext(b, 32))[31:16], 48);
+            made = clamp_low(acc[47:16], acc[15:0]);
+          }
+          0xD => {
+            acc = acc + sext(sa * zext(b, 32), 48);
+            made = clamp(acc[47:16]);
+          }
+          0xE => {
+            acc = acc + sext(zext(a, 32) * sb, 48);
+            made = clamp_low(acc[47:16], acc[15:0]);
+          }
+          _ => {
+            acc = acc + cat(sa * sb, 16'd0);
+            made = clamp(acc[47:16]);
+          }
+        }
+        acc_high[i] = acc[47:16];
+        low = cat(low[47:0], acc[15:0]);
+        res = cat(res[47:0], made);
+        x = x << 16;
+        y = y << 16;
+      }
+      acc_low[h[0]] = low;
+      v[cat(d, h[0])] = res;
+    }
+  }
+
+  // Additions, comparisons and VMRG: op is the instruction's less 20h where it has bit 5. 12h stands for the codes that
+  // add without a result.
+  proc compare(op: u5, s: u5, t0: u64, t1: u64, d: u5) {
+    var ncol: u8 = 0;
+    var ncoh: u8 = 0;
+    var nccl: u8 = 0;
+    var ncch: u8 = 0;
+    var nce: u8 = 0;
+    for h: u2 in 0 .. 2 {
+      var x = v[cat(s, h[0])];
+      var y = h[0] ? t1 : t0;
+      var low: u64 = 0;
+      var res: u64 = 0;
+      for k: u3 in 0 .. 4 {
+        let i = cat(h[0], k[1:0]);
+        let a = x[63:48];
+        let b = y[63:48];
+        let sa = sext(a, 17);
+        let sb = sext(b, 17);
+        let col = (vco >> i)[0];
+        let coh = (vco >> (4'd8 + zext(i, 4)))[0];
+        var l: u1 = 0; // the new bits of VCO, VCC and VCE
+        var m: u1 = 0;
+        var cl: u1 = 0;
+        var ch: u1 = 0;
+        var ce: u1 = 0;
+        var made: u16 = 0;
+        var kept: u16 = 0; // for the accumulator
+        match op {
+          0x10 => {
+            let sum = sa + sb + zext(col, 17);
+            kept = sum[15:0];
+            made = sum[16] != sum[15] ? cat(sum[16], sum[16] ? 15'd0 : 15'h7FFF) : kept;
+          }
+          0x11 => {
+            let sum = sext(a, 18) - sext(b, 18) - zext(col, 18);
+            kept = sum[15:0];
+            made = clamp(sext(sum, 32));
+          }
+          0x13 => {
+            kept = a == 0 ? 16'd0 : a[15] ? 0 - b : b;
+            made = a[15] && b == 0x8000 ? 16'h7FFF : kept;
+          }
+          0x14 => {
+            let sum = zext(a, 17) + zext(b, 17);
+            kept = sum[15:0];
+            made = kept;
+            l = sum[16];
+          }
+          0x15 => {
+            kept = a - b;
+            made = kept;
+            l = a < b;
+            m = a != b;
+          }
+          0x00 | 0x01 | 0x02 | 0x03 => {
+            let less = slt(a, b);
+            let same = a == b;
+            cl = op == 0 ? less || (same && col && coh) : op == 1 ? same && !coh : op == 2 ? !same || coh : (!less && !same) || (same && !(col && coh));
+            kept = cl ? a : b;
+            made = kept;
+          }
+          0x04 => {
+            cl = (vcc >> i)[0];
+            ch = (vcc >> (4'd8 + zext(i, 4)))[0];
+            if col {
+              if !coh {
+                let sum = zext(a, 17) + zext(b, 17);
+                let none = sum[15:0] == 0;
+                cl = (vce >> i)[0] ? none || !sum[16] : none && !sum[16];
+              }
+              kept = cl ? 0 - b : a;
+            } else {
+              if !coh { ch = a >= b; }
+              kept = ch ? b : a;
+            }
+            made = kept;
+          }
+          0x05 => {
+            if a[15] != b[15] {
+              let sum = a + b;
+              cl = sum[15] || sum == 0;
+              ch = b[15];
+              l = 1;
+              ce = sum == 0xFFFF;
+              kept = cl ? 0 - b : a;
+              m = sum != 0 && a != ~b;
+            } else {
+              let sum = a - b;
+              cl = b[15];
+              ch = !sum[15];
+              kept = ch ? b : a;
+              m = sum != 0 && a != ~b;
+            }
+            made = kept;
+          }
+          0x06 => {
+            if a[15] != b[15] {
+              cl = !slt(0 - sb, sa + 1);
+              ch = b[15];
+              kept = cl ? ~b : a;
+            } else {
+              cl = b[15];
+              ch = !slt(a, b);
+              kept = ch ? b : a;
+            }
+            made = kept;
+          }
+          0x07 => {
+            kept = (vcc >> i)[0] ? a : b;
+            made = kept;
+          }
+          _ => { kept = a + b; }
+        }
+        ncol = ncol | (zext(l, 8) << i);
+        ncoh = ncoh | (zext(m, 8) << i);
+        nccl = nccl | (zext(cl, 8) << i);
+        ncch = ncch | (zext(ch, 8) << i);
+        nce = nce | (zext(ce, 8) << i);
+        low = cat(low[47:0], kept);
+        res = cat(res[47:0], made);
+        x = x << 16;
+        y = y << 16;
+      }
+      acc_low[h[0]] = low;
+      v[cat(d, h[0])] = res;
+    }
+    if op != 0x12 && op != 0x13 { vco = cat(ncoh, ncol); }
+    if op < 7 { vcc = cat(ncch, nccl); }
+    if op >= 4 && op < 7 { vce = nce; }
+  }
+
+  // Reciprocals (0 to 2), VMOV (3) and inverse square roots (4 to 6): the result of a number of 32 bits is made in two
+  // or three instructions, the upper half of the number going in by one and that of the result coming out by the next.
+  proc divide(op: u3, t: u5, e: u4, to: u3, d: u5) {
+    let x = lane(t, e[2:0]);
+    let t0 = spread(t, e, 0);
+    let t1 = spread(t, e, 1);
+    var made: u16 = 0;
+    if op == 3 { made = ((to[2] ? t1 : t0) >> cat(~to[1:0], 4'd0))[15:0]; }
+    else if op[1] {
+      made = div_out;
+      div_in = x;
+      div_wide = 1;
+    } else {
+      let n = op[0] && div_wide ? cat(div_in, x) : sext(x, 32);
+      let result = root_or_reciprocal(op[2], n);
+      div_wide = 0;
+      div_out = result[31:16];
+      made = result[15:0];
+    }
+    acc_low[0] = t0;
+    acc_low[1] = t1;
+    set_lane(d, to, made);
+  }
+  fn root_or_reciprocal(root: u1, n: u32) -> u32 {
+    if n == 0 { return 0x7FFFFFFF; }
+    if n == 0xFFFF8000 { return 0xFFFF0000; }
+    let sign = n[31] ? 32'hFFFFFFFF : 32'd0;
+    // Of a number below -32768 all bits are turned; of another below 0, 0 less the number is taken.
+    let size = !n[31] ? n : slt(n, 32'hFFFF8000) ? ~n : 0 - n;
+    if size == 0 { return 0x7FFFFFFF; }
+    var m = size;
+    var up: u5 = 0;
+    if m[31:16] == 0 { m = m << 16; up = 16; }
+    if m[31:24] == 0 { m = m << 8; up = up + 8; }
+    if m[31:28] == 0 { m = m << 4; up = up + 4; }
+    if m[31:30] == 0 { m = m << 2; up = up + 2; }
+    if !m[31] { m = m << 1; up = up + 1; }
+    let i = m[30:22];
+    if !root {
+      // 2^34 / (512 + i), as 16 bits after a 1.
+      let q = 64'h400000000 / (zext(i, 64) + 512);
+      let f = i == 0 ? 16'hFFFF : ((q + 1) >> 8)[15:0];
+      return ((cat(16'd1, f) << 14) >> (31 - up)) ^ sign;
+    }
+    // The largest b with (512 + i) * b * b below 2^44, the lowest bit of i being that of the shift and halving the number.
+    let half = up[0];
+    let a = (zext(cat(1'd1, i[8:1], half), 64)) >> half;
+    var b: u64 = 0x20000;
+    for k: u5 in 0 .. 17 {
+      let c = b | (64'h10000 >> k);
+      if a * c * c < 0x100000000000 { b = c; }
+    }
+    return ((cat(16'd1, b[16:1]) << 14) >> ((31 - up) >> 1)) ^ sign;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+
+  tick {
+    if go { asked(); }
+    dp_clock = dp_clock + zext(CLOCKS, 24);
+    var used = debt;
+    for i: u8 in 0 .. CLOCKS {
+      if !halted && used < zext(CLOCKS, 32) {
+        step();
+        used = used + clocks;
+        pass(clocks);
+      }
+    }
+    if used < zext(CLOCKS, 32) {
+      pass(zext(CLOCKS, 32) - used);
+      used = zext(CLOCKS, 32);
+    }
+    debt = used - zext(CLOCKS, 32);
+  }
+}

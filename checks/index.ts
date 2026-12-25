@@ -192,6 +192,12 @@ import { jaguarTestCard } from './jaguar-test-card.ts';
 import { sega32xAres } from './sega-32x-ares.ts';
 import { sega32xTestCard } from './sega-32x-test-card.ts';
 import { sh2Ares } from './sh2-ares.ts';
+import { rdpAres } from './rdp-ares.ts';
+import { n64Ares } from './n64-ares.ts';
+import { n64PictureAres } from './n64-picture-ares.ts';
+import { n64TestCard } from './n64-test-card.ts';
+import { rspAres } from './rsp-ares.ts';
+import { vr4300Ares } from './vr4300-ares.ts';
 import { genesisHomebrew } from './genesis-homebrew.ts';
 import { anticAcid800, atari5200Acid5200, atari8bitAcid800, gtiaAcid800, mos6502Acid800, mos6520Acid800, pokeyAcid800 } from './atari8bit-acid800.ts';
 import { atari8bitTestCard } from './atari8bit-test-card.ts';
@@ -257,6 +263,7 @@ export const CHECKS: Check[] = [
   genesisAres, segaCdAres,
   jaguarRiscMame, jaguarTomMame, jaguarBoard, jaguarTestCard,
   sh2Ares, sega32xAres, sega32xTestCard,
+  vr4300Ares, rspAres, rdpAres, n64Ares, n64PictureAres, n64TestCard,
   genesisHomebrew,
   mos6502Acid800, anticAcid800, gtiaAcid800, pokeyAcid800, mos6520Acid800, atari8bitAcid800, atari8bitTestCard, atari5200Acid5200,
   c64TestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz, c1541Load, mos6522Viavarious, mos6522ViaSr,

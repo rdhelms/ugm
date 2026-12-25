@@ -1,0 +1,356 @@
+// The Nintendo 64's video interface (VI): it reads a picture from the main memory, line by line as the television draws
+// it, smooths its edges, stretches it to the 640 dots of a line, and tells the processor of a line that the program
+// chose.
+//
+// A line of the picture is made when the beam reaches it, whole, from the registers and the memory of that moment. What
+// the program chooses (VI_CONTROL):
+//   smooth edges (bits 9..8 less than 2): a pixel that is not wholly covered is mixed with the second lowest and second
+//   highest of its neighbours that are, as much as it is not covered
+//   the noise of the drawing chip taken back (bit 16): a covered pixel moves towards its eight neighbours by a step each
+//   dots alone in a line removed (bit 4): of three pixels in a row that are not all covered, the middle value
+//   pixels between pixels mixed from four (bits 9..8 less than 3), brightness by the square root (bit 3), and noise (bit 2)
+// Where the program stretches a picture downwards, the pixels of the line below come from a reading that sees the line
+// itself in place of its lower neighbours, as they do on the console.
+//
+// Derived from ares's Nintendo 64 core (ISC) for the registers and the times, and from paraLLEl-RDP in it (MIT, Copyright (c)
+// 2020 Themaister) for the picture. Evidence: the claims in claims.json.
+//
+// Not described: the time that the reading takes from the main memory, the signals beside the picture (only their
+// registers), and the console's own noise in place of which UGM makes its own.
+
+component n64_video(PAL: u1 = 0, RDRAM_WORDS: u32 = 1048576) {
+  in go: u1;       // the processor reaches register `which`
+  in write: u1;
+  in which: u4;
+  in value: u32;
+  out read: u32;
+  out irq: u1;
+
+  out frame: u1;   // a picture is done
+  out rows: u10;   // its lines: 240 (PAL: 288), or twice that when its two halves take turns
+  out across: u3;  // a dot's shape
+  out down: u4;
+
+  mem rdram: u32[RDRAM_WORDS];
+  mem spare: u4[RDRAM_WORDS];
+  mem picture: u24[368640]; // 640 dots a line
+
+  // A tick is 1/1953125 of a second, and the interface's clock this many a second.
+  const SECOND: u34 = 1953125;
+  const CLOCK: u34 = PAL ? 49656530 : 48681818;
+
+  reg control: u17;
+  reg origin: u24;
+  reg width: u12;
+  reg alarm: u10 = 256;
+  reg timing: u30;
+  reg half_lines: u10;
+  reg quarter: u12;      // a line's clocks less 1
+  reg pattern: u5;
+  reg leap0: u12;
+  reg leap1: u12;
+  reg h_end: u10;
+  reg h_start: u10;
+  reg v_end: u10;
+  reg v_start: u10;
+  reg burst_end: u10;
+  reg burst_start: u10;
+  reg x_step: u12;       // in 1/1024 of a pixel
+  reg x_first: u12;
+  reg y_step: u12;
+  reg y_first: u12;
+
+  reg beam: u9;          // the line
+  reg odd: u1;           // the half of a picture whose lines take turns
+  reg leap: u3;
+  reg phase: u34;
+  reg alarmed: u1;
+  reg shown: u1;
+  reg noise: u32 = 1;
+
+  wire on: u1;
+
+  comb {
+    on = control[1:0] != 0;
+    irq = alarmed;
+    frame = shown;
+    rows = cat(PAL ? 9'd144 : 9'd120, 1'd0) << control[6];
+    // 640 dots across and 480 lines down (PAL: 576) fill a screen of 4 to 3, the lines of PAL a little beyond its edge.
+    across = PAL ? 3'd6 : 3'd1;
+    down = (PAL ? 4'd5 : 4'd1) << !control[6];
+    read = go ? register(which) : 0;
+  }
+
+  fn register(k: u4) -> u32 {
+    match k {
+      0 => { return zext(control[15:0], 32); }
+      1 => { return zext(origin, 32); }
+      2 => { return zext(width, 32); }
+      3 => { return zext(alarm, 32); }
+      4 => { return zext(cat(beam & (on ? 9'h1FF : 9'd0), odd), 32); }
+      5 => { return zext(timing, 32); }
+      6 => { return zext(half_lines, 32); }
+      7 => { return zext(cat(pattern, 4'd0, quarter), 32); }
+      8 => { return zext(cat(leap1, 4'd0, leap0), 32); }
+      9 => { return zext(cat(h_start, 6'd0, h_end), 32); }
+      10 => { return zext(cat(v_start, 6'd0, v_end), 32); }
+      11 => { return zext(cat(burst_start, 6'd0, burst_end), 32); }
+      12 => { return zext(cat(x_first, 4'd0, x_step), 32); }
+      13 => { return zext(cat(y_first, 4'd0, y_step), 32); }
+      _ => { return 0; }
+    }
+  }
+  proc set_register(k: u4, v: u32) {
+    match k {
+      0 => { control = v[16:0]; }
+      1 => { origin = v[23:0]; }
+      2 => { width = v[11:0]; }
+      3 => { alarm = v[9:0]; }
+      4 => { alarmed = 0; }
+      5 => { timing = v[29:0]; }
+      6 => { half_lines = v[9:0]; }
+      7 => { quarter = v[11:0]; pattern = v[20:16]; }
+      8 => { leap0 = v[11:0]; leap1 = v[27:16]; }
+      9 => { h_end = v[9:0]; h_start = v[25:16]; }
+      10 => { v_end = v[9:0]; v_start = v[25:16]; }
+      11 => { burst_end = v[9:0]; burst_start = v[25:16]; }
+      12 => { x_step = v[11:0]; x_first = v[27:16]; }
+      13 => { y_step = v[11:0]; y_first = v[27:16]; }
+      _ => {}
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // A pixel: how much of it is covered (7: all) on bits 26..24, then red, green and blue.
+
+  // The picture's pixel at place `at`, which counts pixels from address 0.
+  fn stored(at: u23) -> u27 {
+    if control[0] {
+      let w = zext(at[21:0], 32) < RDRAM_WORDS ? rdram[at[21:0]] : 0;
+      return cat(control[9] ? 3'd7 : w[7:5], w[31:8]);
+    }
+    let i = at[22:1];
+    if zext(i, 32) >= RDRAM_WORDS { return 0; }
+    let w = rdram[i];
+    let h = at[0] ? w[15:0] : w[31:16];
+    if control[9] { return cat(3'd7, h[15:11], 3'd0, h[10:6], 3'd0, h[5:1], 3'd0); }
+    let s = spare[i];
+    return cat(h[0], at[0] ? s[1:0] : s[3:2], h[15:11], 3'd0, h[10:6], 3'd0, h[5:1], 3'd0);
+  }
+  fn colour(p: u24, c: u2) -> u8 { return c == 0 ? p[23:16] : c == 1 ? p[15:8] : p[7:0]; }
+  fn least(a: u8, b: u8) -> u8 { return a < b ? a : b; }
+  fn most(a: u8, b: u8) -> u8 { return a > b ? a : b; }
+
+  // One colour of a pixel `m` that is covered `cover` eighths and one more, mixed with those of its neighbours a to f that count.
+  fn mixed(m: u8, cover: u3, counts: u6, a: u8, b: u8, c: u8, d: u8, e: u8, f: u8) -> u8 {
+    var low = m;
+    var high = m;
+    var second_low = m;
+    var second_high = m;
+    for k: u3 in 0 .. 6 {
+      let n = k == 0 ? a : k == 1 ? b : k == 2 ? c : k == 3 ? d : k == 4 ? e : f;
+      let with = counts >> k;
+      if with[0] {
+        second_low = least(second_low, most(n, low));
+        second_high = most(second_high, least(n, high));
+        low = least(low, n);
+        high = most(high, n);
+      }
+    }
+    let far = zext(second_low, 14) + zext(second_high, 14) - cat(5'd0, m, 1'd0);
+    let more = far * zext(3'd7 - cover, 14) + 4;
+    return m + more[10:3];
+  }
+  fn towards(n: u8, m: u8) -> u8 { return n[7:3] > m[7:3] ? 8'd1 : n[7:3] < m[7:3] ? 8'hFF : 8'd0; }
+
+  // The pixel at `at` made smooth. `twice`: the line itself stands for the one below it.
+  fn smooth(at: u23, twice: u1) -> u27 {
+    let p = stored(at);
+    let line = zext(width, 23);
+    if p[26:24] != 7 {
+      let a = stored(at - line - 1);
+      let b = stored(at - line + 1);
+      let c = stored(at - 2);
+      let d = stored(at + 2);
+      let e = twice ? c : stored(at + line - 1);
+      let f = twice ? d : stored(at + line + 1);
+      let counts = cat(f[26:24] == 7, e[26:24] == 7, d[26:24] == 7, c[26:24] == 7, b[26:24] == 7, a[26:24] == 7);
+      return cat(p[26:24], mixed(p[23:16], p[26:24], counts, a[23:16], b[23:16], c[23:16], d[23:16], e[23:16], f[23:16]),
+        mixed(p[15:8], p[26:24], counts, a[15:8], b[15:8], c[15:8], d[15:8], e[15:8], f[15:8]),
+        mixed(p[7:0], p[26:24], counts, a[7:0], b[7:0], c[7:0], d[7:0], e[7:0], f[7:0]));
+    }
+    if control[16] {
+      var red = cat(p[23:19], 3'd0);
+      var green = cat(p[15:11], 3'd0);
+      var blue = cat(p[7:3], 3'd0);
+      for k: u4 in 0 .. 8 {
+        // Three above, two beside, three below, and beside again for those below.
+        let n = stored(k == 0 ? at - line - 1 : k == 1 ? at - line : k == 2 ? at - line + 1 : k == 3 ? at - 1 : k == 4 ? at + 1
+          : twice ? (k == 5 ? at - 1 : k == 6 ? at + 1 : at) : k == 5 ? at + line - 1 : k == 6 ? at + line + 1 : at + line);
+        red = red + towards(n[23:16], p[23:16]);
+        green = green + towards(n[15:8], p[15:8]);
+        blue = blue + towards(n[7:0], p[7:0]);
+      }
+      return cat(3'd7, red, green, blue);
+    }
+    return p;
+  }
+  fn middle(a: u8, b: u8, c: u8) -> u8 { return most(least(a, b), least(most(a, b), c)); }
+  // The middle one of three pixels in a row.
+  fn without_dots(a: u27, b: u27, c: u27) -> u24 {
+    if !control[4] || (a[26:24] & b[26:24] & c[26:24]) == 7 { return b[23:0]; }
+    return cat(middle(a[23:16], b[23:16], c[23:16]), middle(a[15:8], b[15:8], c[15:8]), middle(a[7:0], b[7:0], c[7:0]));
+  }
+  fn between(a: u8, b: u8, part: u5) -> u8 {
+    let d = (zext(b, 13) - zext(a, 13)) * zext(part, 13) + 16;
+    return a + d[12:5];
+  }
+  fn colours_between(a: u24, b: u24, part: u5) -> u24 {
+    if part == 0 { return a; }
+    return cat(between(a[23:16], b[23:16], part), between(a[15:8], b[15:8], part), between(a[7:0], b[7:0], part));
+  }
+  // Twice the square root of a colour of 14 bits.
+  fn root(v: u14) -> u8 {
+    var have: u7 = 0;
+    for k: u3 in 0 .. 7 {
+      let next = have | (7'd64 >> k);
+      if zext(next, 14) * zext(next, 14) <= v { have = next; }
+    }
+    return cat(have, 1'd0);
+  }
+  fn brighter(c: u8, dirt: u6) -> u8 {
+    if control[3] { return root(cat(c, control[2] ? dirt : 6'd0)); }
+    return control[2] && c != 255 ? c + zext(dirt[0], 8) : c;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // A line of the picture
+
+  proc draw(row: u10) {
+    // Where the line and its dots begin; what the program sets to begin outside the picture begins at its edge, later in
+    // the picture's own lines and dots.
+    let top = PAL ? 10'd44 : 10'd34;
+    let bottom = PAL ? 10'd621 : 10'd515;
+    let left = PAL ? 11'd128 : 11'd108;
+    let v0 = v_start < bottom ? v_start : bottom;
+    let v1 = v_end < bottom ? v_end : bottom;
+    let above = v0 < top;
+    let skipped = (top - v0) >> 1;                          // lines
+    let first_row = above ? 10'd0 : (v0 - top) >> 1;
+    let count = (v1 - v0) >> 1;
+    let inside = v1 > v0 && row >= first_row && row - first_row < count;
+    let h0 = zext(h_start, 11);
+    let h1 = zext(h_end, 11);
+    let before = h0 < left;
+    let cut = left - h0;                                    // dots
+    let begin = before ? 11'd0 : h0 - left;
+    let from = before ? 11'd0 : begin + 8;
+    let ends = h1 <= left ? 11'd0 : h1 - left;
+    let to = ends > 640 ? 11'd640 : ends < 7 ? 11'd0 : ends - 7;
+    let visible = control[1] && inside && ends > begin;
+
+    // The picture's line, and whether the one below it is read in the console's own way.
+    let y = zext(y_first, 24) + zext(y_step, 24) * zext(above ? row + skipped : row - first_row, 24);
+    let y_before = y - zext(y_step, 24);
+    let y_after = y + zext(y_step, 24);
+    let twice = !y_step[11] && !y_step[10] && row != first_row && y[23:10] == y_before[23:10] && y[23:10] != y_after[23:10];
+    let blend = control[9:8] != 3;
+    let lower = blend ? y[9:5] : 5'd0;
+    let upper_at = (control[0] ? cat(1'd0, origin[23:2]) : origin[23:1]) + zext(y[20:10], 23) * zext(width, 23);
+    let lower_at = upper_at + zext(width, 23);
+
+    var x = zext(x_first, 22) + (before ? zext(x_step, 22) * zext(cut, 22) : 22'd0);
+    x = x + zext(x_step, 22) * zext(from - begin, 22);
+    var held: u12 = 0xFFF;                                  // the pixel whose colours are at hand: a and the next one's, b
+    var a: u24 = 0;
+    var b: u24 = 0;
+    var p: u27 = 0;                                         // the next two before dots are removed
+    var q: u27 = 0;
+    var a2: u24 = 0;
+    var b2: u24 = 0;
+    var p2: u27 = 0;
+    var q2: u27 = 0;
+    var dirt = noise;
+    let line_at = zext(control[6] ? cat(row[8:0], !odd) : row, 19) * 640;
+    for k: u10 in 0 .. 640 {
+      if !visible || zext(k, 11) < from || zext(k, 11) >= to { picture[line_at + zext(k, 19)] = 0; }
+      else {
+        let at = x[21:10];
+        if at != held {
+          let one = held != 0xFFF && at == held + 1;
+          for j: u3 in 0 .. 4 {
+            if !one || j == 3 {
+              let next = zext(at, 23) + zext(j, 23) - 1;
+              let n = smooth(upper_at + next, 0);
+              a = b;
+              b = without_dots(p, q, n);
+              p = q;
+              q = n;
+              if lower != 0 {
+                let m = smooth(lower_at + next, twice);
+                a2 = b2;
+                b2 = without_dots(p2, q2, m);
+                p2 = q2;
+                q2 = m;
+              }
+            }
+          }
+          held = at;
+        }
+        let part = blend ? x[9:5] : 5'd0;
+        let c = part == 0 ? colours_between(a, a2, lower) : colours_between(colours_between(a, a2, lower), colours_between(b, b2, lower), part);
+        if control[3:2] == 0 { picture[line_at + zext(k, 19)] = c; }
+        else {
+          dirt = dirt ^ (dirt << 13);
+          dirt = dirt ^ (dirt >> 17);
+          dirt = dirt ^ (dirt << 5);
+          picture[line_at + zext(k, 19)] = cat(brighter(c[23:16], dirt[5:0]), brighter(c[15:8], dirt[11:6]), brighter(c[7:0], dirt[17:12]));
+        }
+        x = x + zext(x_step, 22);
+      }
+    }
+    noise = dirt;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Time
+
+  // The clocks of the line that the beam is on. While the interface is off, its black lines are UGM's own.
+  fn line_clocks() -> u13 {
+    if !on { return 3094; }
+    let long = pattern >> leap;
+    return beam == 1 ? zext(long[0] ? leap1 : leap0, 13) : zext(quarter, 13) + 1;
+  }
+  proc next_line() {
+    let line = beam + 1;
+    let wraps = on ? zext(cat(line, odd), 11) > zext(half_lines, 11) : line == (PAL ? 9'd312 : 9'd262);
+    if wraps {
+      beam = 0;
+      shown = 1;
+      if on {
+        if !half_lines[0] { odd = !odd; }
+        leap = leap == 4 ? 3'd0 : leap + 1;
+      }
+    } else { beam = line; }
+    if on {
+      if half_lines[0] || alarm[0] {
+        if beam == alarm[9:1] { alarmed = 1; }
+      } else if odd ? beam + 1 == alarm[9:1] : beam == alarm[9:1] || (alarm == 0 && beam == half_lines[9:1]) { alarmed = 1; }
+    }
+    let first = PAL ? 9'd22 : 9'd17;
+    if beam >= first && beam - first < (PAL ? 9'd288 : 9'd240) { draw(zext(beam - first, 10)); }
+  }
+
+  tick {
+    shown = 0;
+    let was_on = on;
+    if go && write { set_register(which, value); }
+    if (control[1:0] != 0) != was_on { beam = 0; phase = 0; }
+    phase = phase + CLOCK;
+    let due = zext(line_clocks(), 34) * SECOND;
+    if phase >= due {
+      phase = phase - due;
+      next_line();
+    }
+  }
+}

@@ -25,6 +25,7 @@ export type AresConsole = {
   revision: string;
   folders: string[]; // the folders of ares's repository it needs (git's cone mode also takes the files at each folder's parents)
   units: string[]; // ares's C++ translation units for it, and its C units (named .c) beside libco/libco.c, which every console has
+  flags?: string[]; // what the compiler is told beside what it is told for every console
   include?: string[]; // folders that its sources take headers from, beside those that every console's do
   own?: string; // a folder of this project whose headers take the place of ares's of the same names
   resource: string; // the header that ares's build generates from its pictures
@@ -53,7 +54,7 @@ export const aresPlayStation = (name: string, revision: string): AresConsole => 
 const has = (tool: string) => spawnSync(tool, ['--version']).status === 0;
 
 // Where a console's sources and build are, in .cache.
-export const aresFolder = (c: AresConsole): string => join(root, '.cache', 'ares', c.revision, c.name);
+export const aresFolder = (c: Pick<AresConsole, 'name' | 'revision'>): string => join(root, '.cache', 'ares', c.revision, c.name);
 
 const sources = (c: AresConsole): string =>
   sourcesAt('https://github.com/ares-emulator/ares.git', c.revision, ['ares/ares', 'libco', 'nall/nall', 'thirdparty/sljit', ...c.folders], join(aresFolder(c), 'src'));
@@ -65,7 +66,7 @@ export async function aresOracle(c: AresConsole): Promise<string | null> {
   const dir = aresFolder(c);
   const driver = join(root, 'test', `${c.name}-ares-oracle.cpp`);
   const written = [driver, ...(c.own ? readdirSync(c.own, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)).sort() : [])];
-  const exe = join(dir, `oracle-${sha256(Buffer.concat([...written.map((f) => readFileSync(f)), Buffer.from(JSON.stringify(c.changes ?? []))])).slice(0, 16)}`);
+  const exe = join(dir, `oracle-${sha256(Buffer.concat([...written.map((f) => readFileSync(f)), Buffer.from(JSON.stringify(c.changes ?? []) + (c.flags ?? []).join(' '))])).slice(0, 16)}`);
   if (existsSync(exe)) return exe;
   // Several test files build the same console, and may run at the same time: one builds it, and the others wait for it.
   const built = await holdsIn(new URL(`../.cache/test-locks/ares-${c.name}/`, import.meta.url)).exclusive();
@@ -99,14 +100,15 @@ async function build(c: AresConsole, dir: string, [driver, ...own]: string[], ex
   const obj = join(dir, 'obj');
   mkdirSync(obj, { recursive: true });
   // sljit's settings are ares's, for its C unit and for the C++ units that give it their functions.
-  const flags = ['-O1', '-w', '-DSLJIT_HAVE_CONFIG_PRE=1', '-DSLJIT_HAVE_CONFIG_POST=1', `-I${join(src, 'thirdparty')}`];
   const copies = c.changes ? changed(src, dir, c.changes) : null;
-  const cpp = ['-std=c++20', ...(copies ? [`-I${join(copies, 'ares')}`] : []), ...(c.own ? [`-I${c.own}`] : []), ...flags, `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, ...(c.include ?? []).map((d) => `-I${join(src, d)}`), ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
+  const include = (c.include ?? []).map((d) => `-I${join(copies && existsSync(join(copies, d)) ? copies : src, d)}`);
+  const flags = ['-O1', '-w', '-DSLJIT_HAVE_CONFIG_PRE=1', '-DSLJIT_HAVE_CONFIG_POST=1', `-I${join(src, 'thirdparty')}`, ...(c.flags ?? [])];
+  const cpp = ['-std=c++20', ...(copies ? [`-I${join(copies, 'ares')}`] : []), ...(c.own ? [`-I${c.own}`] : []), ...flags, `-I${gen}`, `-I${join(src, 'ares')}`, `-I${src}`, `-I${join(src, 'nall')}`, ...include, ...(c.apart ? ['-DPROFILE_PERFORMANCE'] : [])];
   // Each unit's object is named by what it is compiled from and how, and so is kept while only the driver changes.
   const objects: string[] = [];
   const queue: string[][] = [];
   for (const unit of [...[...c.units, 'nall/nall/nall.cpp', 'libco/libco.c'].map((u) => join(copies && existsSync(join(copies, u)) ? copies : src, u)), driver]) {
-    const command = unit.endsWith('.c') ? ['cc', ...flags, '-c', unit] : ['c++', ...cpp, '-c', unit];
+    const command = unit.endsWith('.c') ? ['cc', ...flags, ...include, '-c', unit] : ['c++', ...cpp, '-c', unit];
     const object = join(obj, `${sha256(new TextEncoder().encode([c.resource, ...(unit === driver ? [driver, ...own] : own).map((f) => readFileSync(f, 'utf8')), ...command].join('\n'))).slice(0, 16)}.o`);
     objects.push(object);
     if (!existsSync(object)) queue.push([...command, '-o', object]);
