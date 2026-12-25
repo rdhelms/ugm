@@ -317,6 +317,40 @@ test('an unmasked 80387 exception raises IRQ 13, whose handler clears the error 
   assert.equal(Number(m.reg('npx_err')), 0, 'the latch is clear');
 });
 
+// The board's chips answer at the UM82C206's ports only. A program that looks for a Cyrix processor writes an index to
+// port 022h and reads port 023h (SMMU does, the engine of FreeDOS's Freedoom): at a copy of the first 8259A there, the
+// index FEh would be its ICW1, after which its interrupts come with wrong vectors.
+test('the ports beside those of the board\'s chips read FFh, and a write there changes no chip', () => {
+  const beside = [[0x10, 0x1F], [0x22, 0x3F], [0x44, 0x5F], [0x72, 0x7F], [0x90, 0x91], [0x93, 0x9F], [0xA2, 0xBF]].flatMap(([a, b]) => Array.from({ length: b - a + 1 }, (_, k) => a + k));
+  const s = new Session(elaborate(machineSources('dos-pc'), 'at_board'));
+  const m = s.machine;
+  const prog = new Asm(0xF000);
+  prog.db(0xFA, 0x31, 0xC0, 0x8E, 0xD8); // CLI; DS = 0
+  prog.mov('al', 0x11).out(0x20, 'al').mov('al', 0x88).out(0x21, 'al').mov('al', 0x04).out(0x21, 'al').mov('al', 0x01).out(0x21, 'al').mov('al', 0xAC).out(0x21, 'al');
+  prog.mov('al', 1).out(0x80, 'al'); // the writes begin
+  for (const port of beside) prog.mov('al', 0xFE).out(port, 'al');
+  beside.forEach((port, k) => prog.db(0xE4, port, 0xA2).dw(0x1000 + k)); // IN AL, port; MOV [1000h + k], AL
+  prog.mov('al', 2).out(0x80, 'al');
+  prog.label('end').jmp('end');
+  const rom = new Uint32Array(65536);
+  rom.set(prog.build(), 0xF000);
+  rom.set([0xEA, 0x00, 0xF0, 0x00, 0xF0], 0xFFF0); // at FFFF0h: JMP F000:F000
+  m.writeMemory(m.memSlot('bios'), rom);
+  const stage = (): number => Number(m.memValue(m.memSlot('page'), 0));
+  const until = (n: number): void => {
+    for (let k = 0; stage() !== n; k++) {
+      assert.ok(k < 1000, `the program reaches its stage ${n}`);
+      s.run(100);
+    }
+  };
+  const held = ['pic1', 'pic2'].flatMap((c) => ['icw1', 'icw2', 'icw3', 'imr', 'upm', 'init'].map((r) => `${c}.${r}`)).concat('dma1.command', 'dma1.mask', 'dma2.command', 'dma2.mask', 'rtc.index');
+  until(1);
+  const before = held.map((n) => m.reg(n));
+  until(2);
+  assert.deepEqual(held.map((n) => m.reg(n)), before);
+  beside.forEach((port, k) => assert.equal(Number(m.memValue(m.memSlot('ram'), 0x1000 + k)), 0xFF, `port ${port.toString(16)}h reads FFh`));
+});
+
 // The IDE card's path from the drive's INTRQ to IRQ 14 (vector 76h, through the second 8259A): RECALIBRATE with nIEN 0
 // interrupts once, and the handler's read of the status register withdraws the request; with nIEN 1 a second
 // RECALIBRATE does not interrupt.
@@ -499,8 +533,8 @@ test('the PC\'s setups make, from a folder, a drive C that FreeDOS starts from, 
     assert.deepEqual(made.video_bios, setup.roots[0].includes('svga') ? svgaBios() : vgaBios());
     assert.deepEqual(made.option_rom, cacheStartRom());
     const c = made.drive_c;
-    assert.equal(c.length, 21411840);
-    const blank = blankHardDisk(21411840);
+    const blank = blankHardDisk(528482304); // 1024 cylinders, 16 heads, 63 sectors
+    assert.ok(c.length > blank.length && c.length < 2_000_000, 'the image ends after the last cluster in use');
     const at = volumeStart(c);
     const boot = await served('freedos_boot');
     assert.deepEqual([...c.subarray(0, BOOT_ACTIVE.length)], BOOT_ACTIVE);

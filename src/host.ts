@@ -11,6 +11,7 @@
 //            other medium.
 //            A medium may be read in parts (ir.ts, Storage), so that neither the machine nor the host holds all of it: the
 //            host gives it as a Medium (content.ts), and run fills its memory with the part that the machine asks for.
+//            What a machine writes on such a medium is a save of its own, which the host keeps beside the content.
 //   pixels   each tick in which a `host video` frame signal is 1, run returns the video memory as an RGBA frame: the
 //            whole memory, or the first pixels of it that the video's shown size gives in that tick (ir.ts, Video).
 //            Each frame gives the shape in which the machine's display showed its pixels, for the host to show them
@@ -36,7 +37,7 @@ import type { Design, Directions, PixelShape, Rational, Storage } from './ir.ts'
 import type { Source } from './elaborate.ts';
 import type { Executor, Tier } from './executor.ts';
 import { interpreter } from './interpret.ts';
-import { fillMemory, partOf, Parts, sha256Of, type Content } from './content.ts';
+import { fillMemory, partOf, Parts, sha256Of, withChanges, type Content, type Records } from './content.ts';
 import { restore as restoreState, snapshot as snapshotState, stateHash } from './state.ts';
 import { sha256 } from './sha256.ts';
 import { hostReads, hostWatchOf } from './analysis.ts';
@@ -52,7 +53,7 @@ export type HostInfo = {
   video: { name: string; width: number; height: number; pixelShape: PixelShape | null }[]; // width x height: the most pixels a frame has; pixelShape: the shape of each pixel, or null when each frame gives it (ir.ts, Video)
   audio: { name: string; rate: Rational; channels: { name: string; bits: number }[] }[]; // rate: samples per second
   media: { name: string; bytes: number; optional: boolean; removable: boolean; inParts: boolean }[]; // bytes: the most bytes the content has; removable: a person changes the medium while the machine runs; inParts: the machine reads it in parts (ir.ts)
-  save: { name: string; bytes: number }[];
+  save: { name: string; bytes: number; changes: ({ of: string } & Records) | null }[]; // changes: the save holds what the machine wrote on the medium `of`, which it reads in parts (ir.ts)
   keyboard: { name: string; input: string; chars: number[]; held: number[] }[]; // chars[k]: the character of bit k of input (ir.ts)
   places: { name: string; input: string; usages: number[] }[]; // usages[k]: the place of bit k of input (ir.ts)
   pads: { name: string; input: string; directions: Directions | null; buttons: { bit: number; label: string }[]; sticks: { x: string; y: string }[] }[]; // ir.ts
@@ -93,10 +94,10 @@ export class Session {
       video: h.video.map((v) => ({ name: v.name, width: v.width, height: v.height, pixelShape: 'across' in v.pixelShape ? { ...v.pixelShape } : null })),
       audio: h.audio.map((a) => ({ name: a.name, rate: a.rate, channels: a.channels.map((c) => ({ name: design.signals[c].path, bits: design.signals[c].width })) })),
       media: h.media.map((x) => {
-        const most = x.part ? 2 ** design.regs[x.length!].width - 1 : design.mems[x.mem].size;
+        const most = x.part?.most ?? design.mems[x.mem].size;
         return { name: x.name, bytes: most * Math.ceil(design.mems[x.mem].width / 8), optional: x.optional, removable: x.removable, inParts: x.part !== null };
       }),
-      save: h.save.map(store),
+      save: h.save.map((x) => ({ ...store(x), changes: x.changes === null ? null : { of: x.changes, ...this.records(x.changes) } })),
       keyboard: h.keyboard.map((k) => ({ name: k.name, input: design.signals[k.input].path, chars: k.chars, held: k.held })),
       places: h.places.map((p) => ({ name: p.name, input: design.signals[p.input].path, usages: p.usages })),
       pads: h.pads.map((p) => ({ name: p.name, input: design.signals[p.input].path, directions: p.directions && { ...p.directions }, buttons: p.buttons.map((b) => ({ ...b })), sticks: p.sticks.map((s) => ({ x: design.signals[s.x].path, y: design.signals[s.y].path })) })),
@@ -129,7 +130,7 @@ export class Session {
     const storage = this.storage(name);
     const mem = this.design.mems[storage.mem];
     const per = Math.ceil(mem.width / 8);
-    const most = storage.part ? 2 ** this.design.regs[storage.length!].width - 1 : mem.size;
+    const most = storage.part?.most ?? mem.size;
     const elements = Math.ceil(bytes.length / per);
     if (elements > most) {
       throw new Error(`"${name}" holds ${most} elements of ${per} bytes; ${bytes.length} bytes do not fit`);
@@ -192,9 +193,14 @@ export class Session {
     return (length === null ? size : Number(this.machine.regValue(length))) * Math.ceil(width / 8);
   }
 
-  // What a media or save memory holds of its content. (Of a medium that the machine reads in parts, `contents` gives it.)
+  // What a storage holds: of a media or save memory, as much of it as is content; of a medium that the machine reads in
+  // parts and writes on, its content with what the machine wrote. (Of another that it reads in parts, `contents` gives it.)
   content(name: string): Uint8Array {
-    if (this.storage(name).part) throw new Error(`the machine reads "${name}" in parts`);
+    if (this.storage(name).part) {
+      const save = this.design.host.save.find((x) => x.changes === name);
+      if (!save) throw new Error(`the machine reads "${name}" in parts`);
+      return withChanges(this.contents().get(name) ?? new Uint8Array(0), this.content(save.name), this.records(name));
+    }
     return this.read(name).subarray(0, this.size(name));
   }
 
@@ -279,6 +285,12 @@ export class Session {
 
   hash(): string {
     return stateHash(this.machine);
+  }
+
+  // The records of what the machine writes on a medium that it reads in parts.
+  private records(medium: string): Records {
+    const { size, width } = this.design.mems[this.storage(medium).mem];
+    return { elements: size, bytes: Math.ceil(width / 8) };
   }
 
   private storage(name: string): Storage {

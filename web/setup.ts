@@ -70,6 +70,8 @@
 //                       in bytes written over them at `length_at`, as a number of `length_bytes` bytes, least
 //                       significant byte first.
 //                       With `optional` (true), the setup starts without the file too, and leaves the storage empty.
+//                       With `drive`, the name by which the machine's software calls the drive that reads the storage, such
+//                       as "D:": the programs on a disc given are then among those that the page offers to start.
 //                       With `same_for_every_game` (true), the file belongs to the machine and not to a game, such as a
 //                       console's start-up program: the page puts the one that the person gave last with each game.
 //                       With `known_by`, below, the page finds this setup for a file that the person opens
@@ -87,11 +89,11 @@
 //             and optionally `with` (another storage of the setup: this one is made only when that one is, such as
 //             the option ROM that drives a disk), `boot` (with `folder`: a served medium, a FAT12 or FAT16 volume's
 //             boot sector that starts a system, whose code the disk's volume takes, fat.ts withBootSector, so that
-//             the machine starts the system from this disk; the system's own files are written with `write_served`),
+//             the machine starts the system from this disk; the system's own files are written with `write_media`),
 //             `write`: text files written onto the content's FAT file
 //             system, by path; "{command}" in a text stands for the command the person gives ("" when none), and
-//             "{folder}" for the `folder` of the storage that the folder goes to; and `write_served`: files written
-//             onto it, by path, each a served medium's id: that medium's bytes, as UGM serves it.
+//             "{folder}" for the `folder` of the storage that the folder goes to; and `write_media`: files written
+//             onto it, by path, each a served or a made medium's id: that medium's bytes.
 //   root_by   rules, tried in order: the first whose conditions the given file meets chooses its `root`: one of the
 //             setup's roots, or one of them with values for some of its parameters, as "name(P = 1, Q = 0x10)".
 //   known_by  rules: a file that meets the conditions of one of them may be a file for that storage, and a folder one of
@@ -111,8 +113,8 @@
 //             ({"every": n, "first": k}: in each n-byte block of the file, the first k bytes are all one value).
 
 import { firstData } from './cue.ts';
-import { allFiles, blankDisk, isDosName, withBootSector, writeFiles } from './fat.ts';
-import { isLarge, startOf, whole, type FileBytes } from './files.ts';
+import { allFiles, blankDisk, isDosName, readFile, withBootSector, writeFiles } from './fat.ts';
+import { isLarge, sameBytes, startOf, whole, type FileBytes } from './files.ts';
 import { isoPlace } from './iso9660.ts';
 import { type Sets } from './sets.ts';
 import { inflated, unzipFile } from './zip.ts';
@@ -132,7 +134,7 @@ export type Part = { name: string; licence: string; notice: string; licenceFiles
 export type Served = { name: string; about: string; file: Pinned; parts: Part[]; dir: string; module: string };
 export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
 // given: what the person gives; ofSet: as the ROMs of a set
-export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; ofSet: boolean; into: Into | null; optional: boolean; sameForEveryGame: boolean; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeServed: Record<string, string> };
+export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; ofSet: boolean; into: Into | null; optional: boolean; sameForEveryGame: boolean; drive: string | null; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeMedia: Record<string, string> };
 export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Offered = { name: string; about: string; terms: string; from: string };
@@ -423,11 +425,12 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const storages: Record<string, StorageSource> = {};
     for (const [name, v] of Object.entries(obj(x.storages, `setup ${i}: storages`, Object.keys(x.storages ?? {})))) {
       const at = `setup ${i}: storage ${name}`;
-      const y = obj(v, at, ['file', 'made', 'served', 'given', 'set', 'into', 'optional', 'same_for_every_game', 'known_by', 'entry', 'folder', 'with', 'boot', 'write', 'write_served']);
+      const y = obj(v, at, ['file', 'made', 'served', 'given', 'set', 'into', 'optional', 'same_for_every_game', 'drive', 'known_by', 'entry', 'folder', 'with', 'boot', 'write', 'write_media']);
       if ([y.file, y.made, y.served, y.given, y.set, y.folder].filter((z) => z !== undefined).length !== 1) fail(`${at} has not exactly one of file, made, served, given, set and folder`);
       if (y.set !== undefined) text(y.set, `${at}: set`);
       if (y.set !== undefined && sets === null) fail(`${at}: set, and the machine has no sets.json`);
       if (y.given !== undefined) text(y.given, `${at}: given`);
+      if (y.drive !== undefined && y.given === undefined) fail(`${at}: drive without given`);
       for (const k of ['optional', 'same_for_every_game']) if (y[k] !== undefined && (y[k] !== true || y.given === undefined)) fail(`${at}: ${k} is not true, or is without given`);
       if (y.known_by !== undefined && ((y.given === undefined && y.folder === undefined) || y.same_for_every_game === true)) fail(`${at}: known_by is without given or folder, or with same_for_every_game`);
       const knownBy = y.known_by === undefined ? [] : (Array.isArray(y.known_by) ? y.known_by : fail(`${at}: known_by is not a list`)).map((r: unknown, k: number) => conditions(obj(r, `${at}: known_by ${k}`, CONDITIONS), `${at}: known_by ${k}`));
@@ -456,14 +459,14 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         if (typeof t !== 'string') fail(`${at}: the text of ${path} is not a string`);
         write[path] = t as string;
       }
-      const writeServed: Record<string, string> = {};
-      for (const [path, id] of Object.entries(obj(y.write_served ?? {}, `${at}: write_served`, Object.keys(y.write_served ?? {})))) {
+      const writeMedia: Record<string, string> = {};
+      for (const [path, id] of Object.entries(obj(y.write_media ?? {}, `${at}: write_media`, Object.keys(y.write_media ?? {})))) {
         if (!path.split('/').every(isDosName)) fail(`${at}: "${path}" is not a path of DOS names`);
         if (path in write) fail(`${at}: ${path} is written twice`);
-        if (!(text(id, `${at}: write_served ${path}`) in served)) fail(`${at}: no served medium "${id}"`);
-        writeServed[path] = id as string;
+        if (!(text(id, `${at}: write_media ${path}`) in served) && !((id as string) in made)) fail(`${at}: no served or made medium "${id}"`);
+        writeMedia[path] = id as string;
       }
-      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, given: ((y.given ?? y.set) as string) ?? null, ofSet: y.set !== undefined, into, optional: y.optional === true, sameForEveryGame: y.same_for_every_game === true, knownBy, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, boot: (y.boot as string) ?? null, write, writeServed };
+      storages[name] = { file: (y.file as string) ?? null, made: (y.made as string) ?? null, served: (y.served as string) ?? null, given: ((y.given ?? y.set) as string) ?? null, ofSet: y.set !== undefined, into, optional: y.optional === true, sameForEveryGame: y.same_for_every_game === true, drive: y.drive === undefined ? null : text(y.drive, `${at}: drive`), knownBy, entry: y.entry === undefined ? null : text(y.entry, `${at}: entry`), folder: (y.folder as string) ?? null, with: (y.with as string) ?? null, boot: (y.boot as string) ?? null, write, writeMedia };
     }
     const command = x.command === undefined ? null : text(x.command, `setup ${i}: command`);
     const uses = Object.values(storages).some((st) => Object.values(st.write).some((t) => t.includes('{command}')));
@@ -621,11 +624,12 @@ export function zipFolder(name: string, entries: { name: string; bytes: Uint8Arr
 // The content of each storage of a setup. supplied(id): the bytes of a file of setups.json, as the person supplied
 // it, or null when they have not; served(id): the bytes of a served medium, as UGM serves it; sizes: each storage's
 // size in bytes (HostInfo.media); given: the files the person gave for the storages with `given`, by storage. The storages that the setup does not make this time (a folder's storage that the
-// folder does not go to, and the storages made with it) are absent. Throws, naming what is missing or does not fit,
+// folder does not go to, and the storages made with it) are absent. left: the folder's disk as the machine left it when
+// the setup was last started with this folder, by storage: it is what the folder's files are then. Throws, naming what is missing or does not fit,
 // when the content cannot be made.
-export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given?: Record<string, Uint8Array>): Promise<Record<string, Uint8Array>>;
-export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => FileBytes | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given?: Record<string, FileBytes>): Promise<Record<string, FileBytes>>;
-export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => FileBytes | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given: Record<string, FileBytes> = {}): Promise<Record<string, FileBytes>> {
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given?: Record<string, Uint8Array>, left?: Record<string, Uint8Array>): Promise<Record<string, Uint8Array>>;
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => FileBytes | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given?: Record<string, FileBytes>, left?: Record<string, Uint8Array>): Promise<Record<string, FileBytes>>;
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => FileBytes | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given: Record<string, FileBytes> = {}, left: Record<string, Uint8Array> = {}): Promise<Record<string, FileBytes>> {
   const out: Record<string, FileBytes> = {};
   const enc = new TextEncoder();
   for (const name of Object.keys(setup.storages)) if (sizes[name] === undefined) throw new Error(`the machine has no storage "${name}"`);
@@ -638,7 +642,7 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     let why: Error | null = null;
     for (const [name] of folderAt) {
       try {
-        disk = { name, bytes: writeFiles(blankDisk(sizes[name]), kept) };
+        disk = { name, bytes: left[name] ?? writeFiles(blankDisk(sizes[name]), kept) };
         break;
       } catch (e) {
         why = e as Error;
@@ -680,13 +684,24 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     } else {
       bytes = src.boot === null ? disk!.bytes : withBootSector(disk!.bytes, await servedMedium(src.boot));
     }
-    const texts: { path: string; bytes: Uint8Array }[] = Object.entries(src.write).map(([path, text]) => ({ path, bytes: enc.encode(text.replaceAll('{command}', command).replaceAll('{folder}', disk === null ? '' : setup.storages[disk.name].folder!)) }));
-    for (const [path, id] of Object.entries(src.writeServed)) texts.push({ path, bytes: await servedMedium(id) });
+    const texts: { path: string; bytes: Uint8Array }[] = Object.entries(src.write).map(([path, text]) => ({ path, bytes: enc.encode(text.replaceAll('{command}', commandLines(command)).replaceAll('{folder}', disk === null ? '' : setup.storages[disk.name].folder!)) }));
+    for (const [path, id] of Object.entries(src.writeMedia)) texts.push({ path, bytes: id in setups.served ? await servedMedium(id) : await madeBytes(setups, id) });
     if (bytes.length > size) throw new Error(`${name} holds ${size} bytes; its content is ${bytes.length}`);
-    if (texts.length > 0) bytes = writeFiles(await whole(bytes), texts);
+    if (texts.length > 0) {
+      const image = await whole(bytes);
+      const same = (f: { path: string; bytes: Uint8Array }) => { const was = readFile(image, f.path); return was !== null && sameBytes(was, f.bytes); };
+      bytes = writeFiles(image, texts.filter((f) => !same(f)));
+    }
     out[name] = bytes;
   }
   return out;
+}
+
+// A command as DOS runs it from the drive and the folder that its program is in, where a game looks for its files.
+export function commandLines(command: string): string {
+  const [, drive, folder, program] = /^(?:([A-Za-z]:)\\?)?\\?((?:[^\\\s:]+\\)*)([^\\\s:]+.*)$/s.exec(command) ?? [];
+  if (!drive && !folder) return command;
+  return `${drive ? `${drive}\r\n` : ''}CD \\${folder.slice(0, -1)}\r\n${program}`;
 }
 
 // A new disk with nothing on it (setups.json, `blank`).

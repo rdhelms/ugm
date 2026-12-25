@@ -1,0 +1,52 @@
+{
+  "machine": "atapi",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-atapi-cdrom",
+      "subject": "atapi_cdrom",
+      "statement": "On the compiled tier, all 14 runs of checks/atapi-mame.ts (the drive's signature at power-on, after a software reset, DEVICE RESET, EXECUTE DEVICE DIAGNOSTIC and IDENTIFY DEVICE; UNIT ATTENTION for another disc, and a packet without a disc, with their sense data; INQUIRY, READ CAPACITY, SEEK, PREVENT/ALLOW MEDIUM REMOVAL, START/STOP UNIT, SET CD SPEED and MECHANISM STATUS; READ(10) and READ(12) of sectors of mode 1 and of mode 2, form 1; READ TOC by sector and by time, and the whole table; READ CD of sectors of mode 1 and of mode 2 in forms 1 and 2, in the combinations of their fields that may be asked for and some that may not; PLAY AUDIO(10), (12) and MSF, PAUSE/RESUME and STOP PLAY, with each sample of the sound and with READ SUB-CHANNEL and REQUEST SENSE while it plays, pauses and ends; the parameters of MODE SELECT taken; the interrupt request, released by nIEN and by selecting device 1, and withdrawn by a read of the status and by the next command; and random reads and sounds), on a drive that is device 0 with no device 1, give the same value for every register and data word read, the same samples, and the same interrupt request wherever a run looks at it, as MAME's ATAPI CD-ROM drive (atapi_cdrom_device) gives for them, once MAME's drive has finished what the writes before started. The discs are UGM's own, and test/atapi-oracle.cpp gives them to MAME's drive in place of MAME's disc images. What the runs leave out because MAME's drive does otherwise than SFF-8020i has it, and what is not compared (among them the status's DRDY bit, the error register after a packet that failed, and the drives' names), checks/atapi-mame.ts lists. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's ATAPI CD-ROM drive (src/devices/bus/ata/atapicdr.cpp and atapihle.cpp, src/devices/machine/atahle.cpp, t10mmc.cpp and t10spc.cpp, src/devices/sound/cdda.cpp), driven by test/atapi-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/ata/atapicdr.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's atapicdr.cpp, atapihle.cpp, atahle.cpp, t10mmc.cpp, t10spc.cpp and cdda.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/ata/atapicdr.cpp"
+        }
+      },
+      "check": "atapi-mame",
+      "expect": {
+        "unit": "run",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "atapi_cdrom",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), atapi_cdrom runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that atapi_cdrom uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs atapi_cdrom).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "atapi-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

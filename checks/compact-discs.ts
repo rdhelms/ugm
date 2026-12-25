@@ -38,9 +38,11 @@ FILE "music.bin" BINARY
   return { sheet, files: new Map([['data.bin', data], ['music.bin', music]]) };
 }
 
-// A track of data in ISO 9660 (ECMA-119, level 1) whose only directory holds `files`, by their names in capitals, each from
-// a sector of its own on: the volume's descriptor in sector 16, the two tables of paths in 18 and 19, the directory from 20 on.
-export function filesystem(volume: string, files: Map<string, Uint8Array>): Uint8Array {
+// A track of data in ISO 9660 (ECMA-119) that holds `files`, by their paths from the root, "/" between names, each from a
+// sector of its own on: the volume's descriptor in sector 16, the two tables of paths in 18 and 19, the directories from 20
+// on, the root first, and then the files. A name without a version has version 1. hidden: the paths of files that a listing
+// does not show.
+export function filesystem(volume: string, files: Map<string, Uint8Array>, hidden: string[] = []): Uint8Array {
   const both = (v: number, bytes: number): number[] => { const low = Array.from({ length: bytes }, (_, k) => (v / 256 ** k) & 0xff); return [...low, ...[...low].reverse()]; };
   const letters = (text: string, length: number): number[] => [...text.padEnd(length)].map((c) => c.charCodeAt(0));
   const record = (name: number[], sector: number, length: number, flags: number): number[] => {
@@ -48,21 +50,43 @@ export function filesystem(volume: string, files: Map<string, Uint8Array>): Uint
     if (body.length % 2 === 0) body.push(0);
     return [body.length + 1, ...body];
   };
-  const names = [...files.keys()].sort();
-  const long = names.reduce((n, name) => n + record(letters(`${name};1`, 0), 0, 0, 0).length, 68);
-  if (long > 2048) throw new Error('the directory does not fit in a sector');
-  let end = 21;
-  const placed = names.map((name) => { const bytes = files.get(name)!; const at = end; end += Math.ceil(bytes.length / 2048); return { name, bytes, at }; });
+  const above = (path: string): string => path.split('/').slice(0, -1).join('/');
+  const own = (path: string): string => path.split('/').at(-1)!;
+  const dirs = ['']; // each before those that it holds
+  for (const path of [...files.keys()].sort()) path.split('/').slice(0, -1).forEach((_, k, names) => { const d = names.slice(0, k + 1).join('/'); if (!dirs.includes(d)) dirs.push(d); });
+  dirs.sort((a, b) => (a === '' ? 0 : a.split('/').length) - (b === '' ? 0 : b.split('/').length));
+  const place = new Map<string, { at: number; length: number }>();
+  // A directory's records, none of which crosses the end of a sector.
+  const listing = (dir: string): number[] => {
+    const at = (path: string) => place.get(path) ?? { at: 0, length: 0 };
+    const held = [...dirs.filter((d) => d !== '' && above(d) === dir).map((d) => ({ name: own(d), path: d, flags: 2 })),
+      ...[...files.keys()].filter((f) => above(f) === dir).map((f) => ({ name: own(f).includes(';') ? own(f) : `${own(f)};1`, path: f, flags: hidden.includes(f) ? 1 : 0 }))].sort((a, b) => (a.name < b.name ? -1 : 1));
+    const out: number[] = [];
+    for (const r of [record([0], at(dir).at, at(dir).length, 2), record([1], at(above(dir)).at, at(above(dir)).length, 2), ...held.map((h) => record(letters(h.name, 0), at(h.path).at, at(h.path).length, h.flags))]) {
+      if ((out.length % 2048) + r.length > 2048) out.push(...Array<number>(2048 - (out.length % 2048)).fill(0));
+      out.push(...r);
+    }
+    return out;
+  };
+  let end = 20;
+  const take = (path: string, length: number, held: number) => { place.set(path, { at: end, length }); end += Math.ceil(held / 2048); };
+  for (const d of dirs) { const length = Math.ceil(listing(d).length / 2048) * 2048; take(d, length, length); }
+  for (const f of [...files.keys()].sort()) take(f, files.get(f)!.length, files.get(f)!.length);
   const out = new Uint8Array(end * 2048);
-  const root = (name: number): number[] => record([name], 20, 2048, 2);
-  const paths = [[1, 0, 20, 0, 0, 0, 1, 0, 0, 0], [1, 0, 0, 0, 0, 20, 0, 1, 0, 0]];
+  const big = (v: number, bytes: number): number[] => both(v, bytes).slice(bytes);
+  const paths = [both, big].map((order) => dirs.flatMap((d) => {
+    const name = d === '' ? [0] : letters(own(d), 0);
+    return [name.length, 0, ...order(place.get(d)!.at, 4).slice(0, 4), ...order(dirs.indexOf(above(d)) + 1, 2).slice(0, 2), ...name, ...(name.length % 2 === 1 ? [0] : [])];
+  }));
+  if (paths[0].length > 2048) throw new Error('the table of paths does not fit in a sector');
+  const root = record([0], 20, place.get('')!.length, 2);
   out.set([1, ...letters('CD001', 5), 1, 0, ...letters('', 32), ...letters(volume, 32), ...Array<number>(8).fill(0), ...both(end, 4), ...Array<number>(32).fill(0),
-    ...both(1, 2), ...both(1, 2), ...both(2048, 2), ...both(10, 4), 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 0, 0, 0, 0, ...root(0), ...letters('', 623),
+    ...both(1, 2), ...both(1, 2), ...both(2048, 2), ...both(paths[0].length, 4), 18, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 19, 0, 0, 0, 0, ...root, ...letters('', 623),
     ...Array.from({ length: 4 }, () => [...letters('0'.repeat(16), 16), 0]).flat(), 1], 16 * 2048);
   out.set([255, ...letters('CD001', 5), 1], 17 * 2048);
   paths.forEach((p, k) => out.set(p, (18 + k) * 2048));
-  out.set([...root(0), ...root(1), ...placed.flatMap(({ name, bytes, at }) => record(letters(`${name};1`, 0), at, bytes.length, 0))], 20 * 2048);
-  for (const { bytes, at } of placed) out.set(bytes, at * 2048);
+  for (const d of dirs) out.set(listing(d), place.get(d)!.at * 2048);
+  for (const [f, bytes] of files) out.set(bytes, place.get(f)!.at * 2048);
   return out;
 }
 

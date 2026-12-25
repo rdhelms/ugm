@@ -36,7 +36,7 @@ test('the host learns everything it needs from info', () => {
     video: [{ name: 'screen', width: 64, height: 48, pixelShape: { across: 1, down: 1 } }],
     audio: [{ name: 'speaker', rate: { num: 15360n, den: 1n }, channels: [{ name: 'level', bits: 16 }] }],
     media: [{ name: 'cartridge', bytes: 32, optional: false, removable: false, inParts: false }],
-    save: [{ name: 'counter', bytes: 2 }],
+    save: [{ name: 'counter', bytes: 2, changes: null }],
     keyboard: [],
     places: [],
     pads: [{ name: 'player', input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Tone' }], sticks: [] }],

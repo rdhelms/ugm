@@ -27,6 +27,7 @@ import { makeStorages, optionRom, parseSetups, rootWith, type FolderFile, type S
 import { unzip } from './formats.ts';
 import { cacheStart, hardDiskFirst } from './dos-pc-media.ts';
 import { svgaBios, vgaBios } from './egabios.ts';
+import { cdFiles } from './dos-cd-files.ts';
 import { vgaText } from './dos-pc-freedos.ts';
 import { ticksPerSecond } from './dos-pc-rombios.ts';
 import { machineDescription } from './tiers.ts';
@@ -39,10 +40,11 @@ export const ECHOED = 'UGM: RUN.BAT has ended';
 const MADE: Record<string, Record<string, () => Uint8Array>> = {
   'checks/dos-pc-media.ts': { hardDiskFirst, cacheStart },
   'checks/egabios.ts': { vgaBios, svgaBios },
+  'checks/dos-cd-files.ts': { cdFiles },
 };
 
 // The bytes of an upstream file, taken out by a pinned file's steps (web/setup.ts, Step).
-async function take(env: CheckEnv, setups: Setups, from: string, steps: Setups['served'][string]['file']['steps']): Promise<Uint8Array> {
+export async function takeFile(env: CheckEnv, setups: Setups, from: string, steps: Setups['served'][string]['file']['steps']): Promise<Uint8Array> {
   let bytes = await env.fetch(setups.upstream[from].url);
   for (const st of steps) {
     let next: Uint8Array | null | undefined;
@@ -66,7 +68,7 @@ export async function dosPcSetups(env: CheckEnv): Promise<Setups> {
 // The check's folder: the Jemm package's reporting programs, from the same release of FreeDOS as JemmEx, and RUN.BAT.
 async function folder(env: CheckEnv, setups: Setups): Promise<FolderFile[]> {
   const jemm = setups.served.jemmex.parts[0].source[0];
-  const zip = await unzip(await take(env, setups, jemm.from, jemm.steps));
+  const zip = await unzip(await takeFile(env, setups, jemm.from, jemm.steps));
   const program = (name: string): FolderFile => {
     const bytes = zip.get(`BIN/${name}`);
     if (!bytes) throw new Error(`the Jemm package holds no BIN/${name}`);
@@ -84,7 +86,7 @@ export async function runSetup(env: CheckEnv, setups: Setups, name: string, file
   if (!setup) throw new Error(`machines/dos-pc/setups.json has no setup "${name}"`);
   const { sources } = await machineDescription(env, 'dos-pc');
   const s = new Session(elaborate(sources, rootWith(setup, setup.roots[0], { CLOCKS })), compiled);
-  const served = async (id: string) => take(env, setups, setups.served[id].file.from, setups.served[id].file.steps);
+  const served = async (id: string) => takeFile(env, setups, setups.served[id].file.from, setups.served[id].file.steps);
   const made = await makeStorages(setups, setup, () => null, served, files, command, Object.fromEntries(s.info.media.map((m) => [m.name, m.bytes])));
   for (const [storage, bytes] of Object.entries(made)) s.load(storage, bytes);
   const clock = ticksPerSecond(s);
@@ -105,7 +107,7 @@ const setupMemoryCheck = (id: string, CLOCKS: number): Check => ({
   async run(env: CheckEnv): Promise<CheckResult> {
     const setups = await dosPcSetups(env);
     const { s, lines } = await runSetup(env, setups, SETUP, await folder(env, setups), 'RUN', ECHOED, RUN_SECONDS, CLOCKS);
-    const disk = s.read('drive_c');
+    const disk = s.content('drive_c');
     const report = (path: string): string => new TextDecoder('latin1').decode(readFile(disk, path) ?? new Uint8Array(0));
     const ems = report('EMS.TXT');
     const xms = report('XMS.TXT');

@@ -22,6 +22,7 @@ export const MACHINES = [
   'astrocade',
   'astrocade-arcade',
   'ata',
+  'atapi',
   'atari-st',
   'atari2600',
   'atari5200',

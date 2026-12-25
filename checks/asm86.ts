@@ -309,6 +309,18 @@ export class Asm {
     return this;
   }
 
+  // A far JMP or CALL to the address that a doubleword of memory holds, and the loads of a register and ES or DS from one.
+  jmpFar(m: Mem): this { return this.far(0xFF, 5, m); }
+  callFar(m: Mem): this { return this.far(0xFF, 3, m); }
+  les(r: string, m: Mem): this { return this.far(0xC4, r16(r), m); }
+  lds(r: string, m: Mem): this { return this.far(0xC5, r16(r), m); }
+  private far(op: number, reg: number, m: Mem): this {
+    this.prefix(m);
+    this.db(op);
+    this.modrm(reg, m);
+    return this;
+  }
+
   build(): Uint8Array {
     for (const f of this.fixups) {
       const to = this.labels.get(f.label);

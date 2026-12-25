@@ -126,6 +126,37 @@ test('INVLPG empties the TLB\'s entry for its page, and a page table entry chang
   assert.equal(g4(0x50C), 0xBBBBBBBB, 'after INVLPG, the table\'s');
 });
 
+// The manual's IRET looks at VM before NT: in virtual-8086 mode with IOPL 3 it pops IP, CS and the flags also when NT is
+// set, and does not return to the task that the TSS names (here none, so that would be fault 10). Level 0 enters
+// virtual-8086 mode by an IRETD whose flags set VM, IOPL 3 and NT; the program there returns by an IRET to its last two
+// instructions, and its HLT is fault 13, which ends the run.
+test('in virtual-8086 mode with NT set, IRET returns to the CS:IP on the stack', () => {
+  const enter = [0xFA, 0x0F, 0x01, 0x16, 0xF0, 0x06, 0x0F, 0x01, 0x1E, 0xF8, 0x06, 0x0F, 0x20, 0xC0, 0x66, 0x0D, ...dw(1),
+    0x0F, 0x22, 0xC0, 0x66, 0xEA, ...dw(0x2000), 0x08, 0x00];
+  const push = (v: number): number[] => [0x68, ...dw(v)];
+  // LTR 18h; GS, FS, DS, ES and SS 0, ESP 7000h, the flags, CS 0, EIP 4000h; IRETD.
+  const code32 = [0x66, 0xB8, 0x18, 0x00, 0x0F, 0x00, 0xD8, ...[0, 0, 0, 0, 0, 0x7000, 0x27002, 0, 0x4000].flatMap(push), 0xCF];
+  // PUSHF; PUSH CS; PUSH 4010h; IRET; then at 4010h MOV BYTE [504h], 1; HLT.
+  const code86 = [0x9C, 0x0E, 0x68, 0x10, 0x40, 0xCF];
+  const gate = (offset: number): number[] => [offset & 0xFF, offset >> 8, 0x08, 0x00, 0x00, 0x8E, 0x00, 0x00];
+  const handler = (vector: number): number[] => [0x36, 0xC6, 0x05, ...dw(0x500), vector, 0xF4];
+  for (const model of [I386, I486]) {
+    const after = run(...model, enter, paged(code32, [
+      [0x618, [0x67, 0, 0x00, 0x09, 0, 0x89, 0, 0]],
+      [0x6F0, [0x1F, 0, 0x00, 0x06, 0, 0]],
+      [0x700 + 10 * 8, gate(0x3100)],
+      [0x700 + 13 * 8, gate(0x3200)],
+      [0x904, [...dw(0x8000), ...dw(0x10)]],
+      [0x3100, handler(10)],
+      [0x3200, handler(13)],
+      [0x4000, code86],
+      [0x4010, [0xC6, 0x06, 0x04, 0x05, 0x01, 0xF4]],
+    ]));
+    assert.equal(after(0x504) & 0xFF, 1, `${model[0]}: the instruction that IRET returned to ran`);
+    assert.equal(after(0x500) & 0xFF, 13, `${model[0]}: HLT at level 3 is fault 13`);
+  }
+});
+
 // Generation 4 changes nothing of the 80386's: CMPXCHG and BSWAP (as XADD, above) are its invalid opcode, and CR0
 // written with the 80486's bits (NE, WP, AM, NW without CD) holds none of them and is no fault.
 test('on the 80386, CMPXCHG and BSWAP are fault 6, and CR0 holds none of the 80486\'s bits', () => {

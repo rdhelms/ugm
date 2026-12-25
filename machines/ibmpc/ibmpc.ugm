@@ -443,7 +443,9 @@ component ibm_pc_xt {
   host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
   host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
-  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host media drive_c(memory = disk_card.disk.part, length = disk_card.disk.length, at = disk_card.disk.from,
+    fetch = disk_card.disk.fetch, most = 615 * 4 * 17 * 256, optional = 1);
+  host save drive_c_changes(memory = disk_card.disk.written, length = disk_card.disk.used, changes = drive_c);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -488,7 +490,9 @@ component ibm_pc_xt_ega {
   host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
   host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
-  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host media drive_c(memory = disk_card.disk.part, length = disk_card.disk.length, at = disk_card.disk.from,
+    fetch = disk_card.disk.fetch, most = 615 * 4 * 17 * 256, optional = 1);
+  host save drive_c_changes(memory = disk_card.disk.written, length = disk_card.disk.used, changes = drive_c);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -538,7 +542,9 @@ component ibm_pc_xt_vga {
   host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
   host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
-  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host media drive_c(memory = disk_card.disk.part, length = disk_card.disk.length, at = disk_card.disk.from,
+    fetch = disk_card.disk.fetch, most = 615 * 4 * 17 * 256, optional = 1);
+  host save drive_c_changes(memory = disk_card.disk.written, length = disk_card.disk.used, changes = drive_c);
   host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
@@ -605,7 +611,9 @@ component ibm_pc_xt_vga_adlib {
   host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
   host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
-  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host media drive_c(memory = disk_card.disk.part, length = disk_card.disk.length, at = disk_card.disk.from,
+    fetch = disk_card.disk.fetch, most = 615 * 4 * 17 * 256, optional = 1);
+  host save drive_c_changes(memory = disk_card.disk.written, length = disk_card.disk.used, changes = drive_c);
   host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
@@ -678,7 +686,9 @@ component ibm_pc_xt_vga_sb {
   host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
   host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
   host media disk_bios(memory = disk_card.rom, optional = 1);
-  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host media drive_c(memory = disk_card.disk.part, length = disk_card.disk.length, at = disk_card.disk.from,
+    fetch = disk_card.disk.fetch, most = 615 * 4 * 17 * 256, optional = 1);
+  host save drive_c_changes(memory = disk_card.disk.written, length = disk_card.disk.used, changes = drive_c);
   host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);

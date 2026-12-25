@@ -34,23 +34,6 @@ public:
   void set_pdiag_out(int) override {}
 };
 
-// Fires the timer due first; false when no timer is pending.
-static bool fire_next() {
-  device_scheduler &s = scheduler_instance();
-  emu_timer *next = nullptr;
-  for (emu_timer *t : s.timers)
-    if (t->on && !t->when.is_never() && (!next || t->when.as < next->when.as)) next = t;
-  if (!next) return false;
-  s.now = next->when;
-  next->when = next->period.is_never() ? attotime::never : next->when + next->period;
-  next->fn(next->param_value);
-  return true;
-}
-
-static void settle() {
-  for (int k = 0; k < 100000 && fire_next(); k++) {}
-}
-
 int main(int argc, char **argv) {
   harddisk_image_device image;
   image.geometry = {argc > 3 ? unsigned(std::atoi(argv[1])) : 615u, argc > 3 ? unsigned(std::atoi(argv[2])) : 4u,

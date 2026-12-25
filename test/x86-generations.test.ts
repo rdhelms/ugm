@@ -33,6 +33,13 @@
 // was given the parameter WAVEFORMS, which is only in the names of its tables: without it there, each is the one pinned before. And again when it was given the
 // parameter HELD, which is 0 here, and the output `whole`, which neither card uses, and the converter became a function of its
 // own: with these three undone, each is the one pinned before.
+//
+// Every pin was taken again when a fault was corrected in every generation: an IRET in virtual-8086 mode with NT set
+// returned to the task that the TSS's back link names, not to the address on the stack (test/i486.test.ts). Without
+// that correction each processor's canonical form is the one pinned before. The boards' drives were changed with it: they
+// read their medium in parts, and dos_pc was given a CD-ROM drive and chips that answer at their own ports only. With the
+// drive and the boards before that, and without the name of the medium that a save changes, each board's canonical form is
+// the one pinned before too.
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
@@ -42,20 +49,20 @@ import { canonicalHash } from './canonical.ts';
 
 // [the directory of machines/ whose sources the root needs, the root, the SHA-256 of its canonical form (above)].
 const PINS: [string, string, string][] = [
-  ['i8088', 'i8088', '9f68379b86eb47c3839deb6a3808708c47f0efd790edf0d97932456bb8d6588d'],
-  ['i8088', 'i8088_bench', 'a1cdc1397fc14c9dbd8b1c2d830faacf303fa23bc218ac4ab7eece1436bd2f8b'],
-  ['i386', 'i386', '989298fc426e8d7a5c6017e4a55b789e60207a6985adc12ed80a763110c3ffba'],
-  ['i386', 'i386ex', 'b959be969a02eccdf760fca31cc0c9edc744bb38062658f4da7d8ab192f2218b'],
-  ['i386', 'i386_bench', '95927b813f7774a33a4a15f3954a9b3897e1896a889a15008d3d5b906a6cf430'],
-  ['i386', 'i386_rom_bench', 'cc16cced00d4c50869970831a8f519be317f12bab804ed40e5d06ace2e9dc982'],
-  ['i387', 'i386_387', 'e68dc0bc6161d646d3a640a21c1647ffe6cd1319f2734ac15be5a81063af10e7'],
-  ['i387', 'i387_bench', '9e75caf880696b35a9f54dd999dbbd5f3de77f994bee00208726ba3eb59c3c99'],
-  ['ibmpc', 'ibm_pc_xt', '380d1ed3175adf375cbcfde8625cc0c76ea83ae755beef4f9bccbd593fdc0f8f'],
-  ['ibmpc', 'ibm_pc_xt_ega', 'c540603e52fe6ee1a016ab8337a80816b084ae341197957f7fe0b48dbf97c86b'],
-  ['ibmpc', 'ibm_pc_xt_vga', '187851d4a3492655cef478e66acf9b2f2f35bfac3f1fd934d7929c2b13d62a5f'],
-  ['ibmpc', 'ibm_pc_xt_vga_adlib', '74d70539580899bd3a985eda565de97f30a687d4a6150dc48f7cefd376900276'],
-  ['ibmpc', 'ibm_pc_xt_vga_sb', '4077e68e669f6c80e630fe142e5f89f6a1ab84848da9a215eca565c30eb39dee'],
-  ['dos-pc', 'dos_pc', 'd62cb184d262c3e58f9e72523ec401946542cc15a1c6c81151f2a54cc93268c6'],
+  ['i8088', 'i8088', '864c165ecc5c10f4416c5e98ea97f7f8032899a7c62b9b0b5704979a94075881'],
+  ['i8088', 'i8088_bench', '0ffb75e37149f62d1922894fbff22dabfb8858b92af81b9734f01233a47be3b6'],
+  ['i386', 'i386', '0f78ec234abd9f0310b1edffd0b94e4d2d2457b4dfa6ec4a461b8bf2a60a5761'],
+  ['i386', 'i386ex', '7d7da0ab8862dcaf0fc14251b1205e51b571847681092ce6471a5eb9ff504109'],
+  ['i386', 'i386_bench', 'b874dc81b0e4c159dae1cd87ffa6ed867122ce65cbc441b8892346a2aba06ced'],
+  ['i386', 'i386_rom_bench', '8271128589d9a28cdb9fc797d3a06a59a7e850b4ac9426fb87f97ceaa2d0eae8'],
+  ['i387', 'i386_387', 'e639abfd15e63844c1e603cbf0c7c4c32125a70b7b1fb9928b79756a02a4692a'],
+  ['i387', 'i387_bench', '68bfe6395c2392a5ae68e6cc48b859d6ca6db74275d5edb94e295997c56af801'],
+  ['ibmpc', 'ibm_pc_xt', 'e7f23dd61ca3ee1f0fe575f9db8570b3a42ae491be105569a4441e4a8c7e57b0'],
+  ['ibmpc', 'ibm_pc_xt_ega', '454954cc4bb2ae3970a7b1d69ac4da269dc79296aa34adabc128cf2c1f8cc778'],
+  ['ibmpc', 'ibm_pc_xt_vga', 'f6ea69abbf5a6393e2ad14e4397ecb30c327501fa860ad823efa3e09c92fad66'],
+  ['ibmpc', 'ibm_pc_xt_vga_adlib', '00804b2bfb3f8f5910297c6be0e02ed657c3910bb45a1d52bbc2ed47e1341ddc'],
+  ['ibmpc', 'ibm_pc_xt_vga_sb', 'a31b6044d9778c2f8312acbdd8295e2b651e4c36c794775ea349abc6a05e7dea'],
+  ['dos-pc', 'dos_pc', 'a66d3c761db0126f3fdd0a56f61fe06e2966f333b97d4894178e7e7a686e7c42'],
 ];
 
 for (const [dir, root, pinned] of PINS) {

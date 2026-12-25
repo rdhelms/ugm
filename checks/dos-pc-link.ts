@@ -375,7 +375,9 @@ export const dosPcLink: Check = {
       all('board.ram', CODE, code);
       all('board.bios', 0xFFF0, [0xEA, 0, 0, CODE_SEGMENT & 0xFF, CODE_SEGMENT >> 8]);
       all('card.rom', 0, random(0x8000));
-      all('disk_card.disk.image', 0, random(SECTORS * 256, 16));
+      // A record of each of those sectors, as if the machine had written it (machines/ata, `written`).
+      all('disk_card.disk.written', 0, Array.from({ length: SECTORS }, (_, n) => [n, 0, ...random(256, 16)]).flat());
+      for (const m of machines) m.setReg('disk_card.disk.used', BigInt(SECTORS * 258));
       const run = new LinkChecker(link, machines[0], machines[1]).run(STEPS, BUDGET);
       const failures: string[] = [];
       if (run.divergence) {
