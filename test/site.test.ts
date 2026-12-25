@@ -13,15 +13,15 @@ import { codeHash, keep, keptName } from './kept.ts';
 import { elaborate } from '../src/index.ts';
 import { HOST_KINDS, viewsOf } from '../web/diagram.ts';
 import { figureOf } from '../web/drawing.ts';
-import { labelsFor } from '../web/listing.ts';
 import { TIERS } from '../web/protocol.ts';
-import { parseAbout, shelfOf } from '../web/listing.ts';
+import { comparedInFull, comparedShort, labelsFor, parseAbout, shelfOf } from '../web/listing.ts';
 import { claimKey, readHistory, type History } from '../web/site/history.ts';
 import { blocks, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
 import { claimsPage, declaredPolicy, EVIDENCE_WORDS, feed, FEED_ENTRIES, headersFile, homePage, machinePath, principles, progressPage, readReadme, scriptedPolicy, sitePages, staticPolicy, ugmGraph, type SiteInput } from '../web/site/pages.ts';
 import { EVIDENCE_KINDS, ORIGIN_KINDS } from '../src/evidence.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
-import type { Claims } from '../src/evidence.ts';
+import type { Claim, Claims } from '../src/evidence.ts';
+import { FROM_ORIGINAL } from '../web/site/catalog.ts';
 import { sha256 } from '../src/sha256.ts';
 import { root } from './load.ts';
 
@@ -193,6 +193,24 @@ test('each directory\'s claims are on its claims page, with each claim\'s result
   const named: SiteInput = { ...fixtureInput(null), machines: fixtureInput(null).machines.map((m) => (m.name === 'cpu' ? { ...m, claims: { ...m.claims!, claims: [...m.claims!.claims, { ...m.claims!.claims[0], id: 'boots', statement: 'It boots.', game: 'Game <X>' }] } } : m)) };
   const game = progressPage(named, 'p').match(/<button class="g [^"]*">Game &lt;X&gt;<\/button>(<div class="claims">[^]*?<\/div>)/)![1];
   assert.match(game, /<h3>Its claim<\/h3>[^]*<a href="\/claims\/cpu\/#claim-boots">/);
+});
+
+test('the app names what a machine was compared with, from the origin of each of its claims', () => {
+  const claim = (kind: Claim['source']['origin']['kind'], passing = 2, url = 'https://example.org/t'): Claim =>
+    ({ id: 'c', subject: 's', statement: 't', evidence: 'corpus', source: { name: 'n', url, revision: 'r', licence: 'l', origin: { kind, url: 'o' } }, check: 'k', expect: { unit: 'test', total: 2, passing } });
+  const tiers = claim('generated-by-implementation', 2, 'checks/tiers.ts');
+  assert.deepEqual([comparedShort([]), comparedInFull([])], ['Not tested yet', 'Not tested yet.']);
+  assert.deepEqual([comparedShort([tiers]), comparedInFull([tiers])], ['Compared only with UGM itself', '1 claim, at its full total, compared with UGM’s own reference interpreter.']);
+  const emulated = [tiers, claim('generated-by-implementation', 1), claim('generated-by-implementation')];
+  assert.equal(comparedShort(emulated), 'Compared with other implementations');
+  assert.equal(comparedInFull(emulated), '3 claims, 2 at their full total: 2 compared with other implementations, such as emulators, and 1 with UGM’s own reference interpreter.');
+  assert.equal(comparedShort([claim('written-from-specification'), claim('checked-on-original'), claim('recorded-from-original')]), 'Compared with the original and specifications');
+  // The original is named only where a claim's origin is the original, and the claims of UGM's tiers are all known as such.
+  for (const m of machines()) {
+    const kinds = m.claims.map((c) => c.source.origin.kind);
+    assert.equal(/the original\b/.test(comparedShort(m.claims)), kinds.some((k) => FROM_ORIGINAL.includes(k)), m.name);
+    for (const c of m.claims) assert.equal(c.source.url === 'checks/tiers.ts', /^UGM's reference interpreter/.test(c.source.origin.from ?? ''), `${m.name}: ${c.id}`);
+  }
 });
 
 test('a claim says whether it is checked at the commit the site is built from, by which CI runs of which commits, and is verified only when checked', () => {
