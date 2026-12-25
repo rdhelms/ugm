@@ -1,0 +1,110 @@
+// The Macintosh's picture, its sound and the speed that it gives to the disk drives' motors, all of which it reads from the RAM.
+//
+// Sources: Apple's "Inside Macintosh", Volume III, "The Macintosh Hardware"; the circuit of the sound and what the words of
+// the motors' speed mean are derived from MAME's mac128.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - One tick is one cycle of the processor's clock, in which two of the picture's pixels pass. A line has 512 pixels and a
+//   time of 192 more; a picture has 28 lines without pixels and then 342 with them.
+// - `needed` is the word of the RAM, counted back from its end, that is read in this tick when `reads` is 1. The RAM is given to
+//   the processor and to the picture in turns of four ticks while pixels are shown, and to the sound for the first turn after
+//   them; `free` is 1 in the ticks of the processor's turns.
+// - The low byte of the sound's word gives the length of a pulse of a line's time, through a counter whose successive values
+//   LENGTHS turns back into their number. Ten lines' pulses give the speed: 342.5 turns a minute for pulses of 9.4% of the
+//   time and 702.5 for 91%, as Apple's data of the drive allow.
+component mac_video {
+  in main_picture: u1; // 1: the picture is at the RAM's end - 5900, 0: - D900
+  in main_sound: u1;   // 1: the sound is at the RAM's end - 300, 0: - 5F00
+  in volume: u3;
+  in quiet: u1;
+  in word: u16;        // the RAM's at `needed`
+  out reads: u1;
+  out needed: u15;     // the number of words from there to the RAM's end
+  out free: u1;
+  out turn_ends: u1;   // the last tick of a turn
+  out line_starts: u1;
+  out line: u9;
+  out between: u1;     // the time between the pixels of two lines
+  out vertical: u1;    // 0: the signal that a picture's lines without pixels begin
+  out sound: u16;      // two's complement
+  out speed: u14;      // tenths of a turn a minute
+  out frame: u1;
+
+  const WHITE: u24 = 0xFFFFFF;
+  const LINES: u9 = 370;
+  const FIRST: u9 = 28;
+
+  mem screen: u24[175104];
+  reg x: u9;           // ticks of the line, 0 to 351
+  reg y: u9;
+  reg dot: u18;
+  reg shift: u16;
+  reg pulse: u8;       // the sound of this line
+  reg lines: u4;
+  reg length: u10;     // of the pulses of the last lines
+  reg turns: u14 = 3010;
+
+  const LENGTHS: u6[64] = [
+    0, 1, 59, 2, 60, 40, 54, 3, 61, 32, 49, 41, 55, 19, 35, 4, 62, 52, 30, 33, 50, 12, 14, 42, 56, 16, 27, 20, 36, 23, 44, 5,
+    63, 58, 39, 53, 31, 48, 18, 34, 51, 29, 11, 13, 15, 26, 22, 43, 57, 38, 47, 17, 28, 10, 25, 21, 37, 46, 9, 24, 45, 8, 7, 6,
+  ];
+  // How much of the sound the resistors of 470, 150, 68 and 470 kiloohm let through at each volume.
+  const GAINS: u8[8] = [12, 24, 50, 62, 95, 107, 133, 145];
+
+  wire shown: u1;
+
+  comb {
+    shown = y >= FIRST && x < 256;
+    let sounds: u1 = x[8:2] == 64;
+    reads = (shown == 1 && x[2:0] == 0) || x == 256;
+    let row: u9 = y - FIRST;
+    needed = x[8] == 1 ? (main_sound == 1 ? 15'h180 : 15'h2F80) - zext(y, 15)
+      : (main_picture == 1 ? 15'h2C80 : 15'h6C80) - cat(1'b0, row, x[7:3]);
+    free = !(sounds == 1 || (shown == 1 && x[2] == 0));
+    turn_ends = x[1:0] == 3;
+    line_starts = x == 0;
+    line = y;
+    between = x >= 256;
+    vertical = y >= 4;
+    let level: u17 = quiet == 1 ? 17'd0 : zext(pulse, 17) + 97;
+    sound = ((level - 225) * zext(GAINS[volume], 17))[15:0];
+    speed = turns;
+    frame = x == 351 && y == LINES - 1;
+  }
+
+  tick {
+    if shown == 1 {
+      let now: u16 = x[2:0] == 0 ? word : shift;
+      screen[dot] = now[15] == 1 ? 24'd0 : WHITE;
+      screen[dot + 1] = now[14] == 1 ? 24'd0 : WHITE;
+      dot = dot + 2;
+      shift = now << 2;
+    }
+    if x == 256 {
+      pulse = word[15:8];
+      let all: u10 = length + zext(LENGTHS[word[5:0]], 10);
+      if lines == 9 {
+        // 419 steps are the whole time, and the shortest pulses have 11.
+        let steps: u10 = all < 11 ? 10'd0 : all > 410 ? 10'd399 : all - 11;
+        turns = (24'd3010 + ((zext(steps, 24) * 2696) >> 8))[13:0];
+        length = 0;
+        lines = 0;
+      } else {
+        length = all;
+        lines = lines + 1;
+      }
+    }
+    if x == 351 {
+      x = 0;
+      if y == LINES - 1 {
+        y = 0;
+        dot = 0;
+        lines = 0;
+        length = 0;
+      } else {
+        y = y + 1;
+      }
+    } else {
+      x = x + 1;
+    }
+  }
+}

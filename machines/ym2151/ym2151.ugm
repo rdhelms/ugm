@@ -24,7 +24,7 @@
 //   14 bit 7 CSM: timer A's overflow keys every operator on; 5 and 4 clear timer B's and A's flags; 3 and 2 let timer
 //      B's and A's overflows set their flags; 1 and 0 start (or stop) timer B and timer A
 //   18 the LFO's frequency                            19 bit 7 clear: AM depth; set: PM depth (bits 6..0)
-//   1B bits 1..0 the LFO's waveform (sawtooth, square, triangle, noise)
+//   1B bits 1..0 the LFO's waveform (sawtooth, square, triangle, noise); bits 7 and 6 the outputs CT2 and CT1
 //   20+c right, left, feedback, algorithm           28+c key code (octave, note)   30+c key fraction (bits 7..2)
 //   38+c PM sensitivity (bits 6..4), AM sensitivity (bits 1..0)
 //   40+s detune 1, multiple    60+s total level    80+s key scale rate, attack rate
@@ -32,8 +32,8 @@
 //
 // At power-on every register is 0 except 20-27, which are C0 (both outputs on), as ymfm resets them.
 //
-// Not described: the chip's busy time (64 cycles after a data write), the status's busy bit, the outputs CT1 and
-// CT2 (register 1B bits 7 and 6), and the test register's bits other than bit 1.
+// Not described: the chip's busy time (64 cycles after a data write), the status's busy bit, and the test register's
+// bits other than bit 1.
 
 component ym2151 {
   in a0: u1;
@@ -44,6 +44,7 @@ component ym2151 {
   out irq: u1;
   out left: u16;
   out right: u16;
+  out ct: u2;          // the pins CT2 and CT1
 
   const INC: u32[64] = [
     0x00000000, 0x00000000, 0x10101010, 0x10101010, 0x10101010, 0x10101010, 0x11101110, 0x11101110,
@@ -171,6 +172,7 @@ component ym2151 {
     dout = a0 == 1 ? cat(6'b000000, flags) : 8'hFF;
     left = sampled_left;
     right = sampled_right;
+    ct = regs[0x1B][7:6];
   }
 
   fn timer_a() -> u11 {

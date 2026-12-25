@@ -1,0 +1,52 @@
+{
+  "machine": "x68000",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "x68000",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 22 runs of checks/x68000-mame.ts, UGM's own programs in place of the start-up ROM and the characters' ROM, give what MAME's own X68000 driver gives for them: the pictures that they show, pixel for pixel, and the words that they read from memories and registers. The runs cover the text screen, the graphics screens of 16, 256 and 65536 colours with their scrolling and order, sprites, both sizes of background, the priorities among them and the special dots, in eight kinds of picture; the raster copy and the fast clear; the DMA controller's transfers of bytes, words, long words and chains; the serial chip looped back; the clock at the end of a month; and the parallel ports. checks/x68000-mame.ts says what is left out because MAME does it otherwise than the documents say. The claim is about neither the disk drives nor the sound, and not about how long the programs take. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own programs, and the hashes of what MAME's X68000 driver gives for them (checks/x68000-mame.ts, test/x68000-mame.test.ts)",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sharp/x68k.cpp",
+        "revision": "mame0270",
+        "licence": "the programs and the hashes: MIT OR Apache-2.0; MAME's x68k.cpp: BSD-3-Clause; MAME as a whole: GPL-2.0-or-later, built and run at test time and never distributed",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's src/mame/sharp/x68k.cpp at mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sharp/x68k.cpp"
+        }
+      },
+      "check": "x68000-mame",
+      "expect": {
+        "unit": "run",
+        "total": 22,
+        "passing": 22
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "x68000",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), x68000 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that x68000 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs x68000).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "x68000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

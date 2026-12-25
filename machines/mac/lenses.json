@@ -1,0 +1,52 @@
+{
+  "machine": "mac",
+  "root": "mac_plus",
+  "lenses": [
+    {
+      "name": "volume",
+      "target": {
+        "storage": "disk"
+      },
+      "at": 8192,
+      "view": {
+        "record": [
+          {
+            "name": "files in the first folder",
+            "at": 96,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "allocation blocks",
+            "at": 144,
+            "of": {
+              "uint": 16
+            }
+          },
+          {
+            "name": "bytes in an allocation block",
+            "at": 160,
+            "of": {
+              "uint": 32
+            }
+          },
+          {
+            "name": "length of the name",
+            "at": 288,
+            "of": {
+              "uint": 8
+            }
+          },
+          {
+            "name": "name",
+            "at": 296,
+            "of": {
+              "text": 27
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

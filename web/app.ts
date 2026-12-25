@@ -1081,15 +1081,26 @@ function programsOf(folder: FolderFile[], given: FileBytes[], game: string): str
   return commandsOf([...folder, ...files], game);
 }
 
-// What a setup still lacks before it can start, in plain words.
-async function lacking(all: Setups, setup: Setup, chosen: SetupGame): Promise<string[]> {
+// The machine with those of its setups first that lack nothing but a game, since the person has given their other files:
+// of the setups that take a file equally, the first is the one to play it with (waysToPlay).
+async function readyFirst(m: Listing): Promise<Listing> {
+  if (!m.setups) return m;
+  const all = m.setups;
+  const ready = await Promise.all(all.setups.map(async (s) => (await lacking(all, s, null)).length === 0));
+  return { ...m, setups: { ...all, setups: [...all.setups.filter((_, i) => ready[i]), ...all.setups.filter((_, i) => !ready[i])] } };
+}
+
+// What a setup still lacks before it can start, in plain words; with null for the game, what it lacks of the files that
+// serve every game.
+async function lacking(all: Setups, setup: Setup, chosen: SetupGame | null): Promise<string[]> {
   const out: string[] = [];
   for (const [name, st] of Object.entries(setup.storages)) {
     if (st.file !== null && !(await store.has(keyOf.setupFile(all.files[st.file].sha256)))) out.push(all.files[st.file].name);
-    const given = st.given === null ? null : chosen.gives?.[name] ?? await sameFile(all, st.sameForEveryGame, name);
+    if (chosen === null && !st.sameForEveryGame) continue;
+    const given = st.given === null ? null : chosen?.gives?.[name] ?? await sameFile(all, st.sameForEveryGame, name);
     if (st.given !== null && !st.optional && !(given && (await store.has(keyOf.setupFile(given.sha256))))) out.push(st.given);
   }
-  if (Object.values(setup.storages).some((st) => st.folder) && chosen.files.length === 0) out.push('your game\'s folder');
+  if (Object.values(setup.storages).some((st) => st.folder) && chosen?.files.length === 0) out.push('your game\'s folder');
   return [...new Set(out)];
 }
 
@@ -1970,12 +1981,17 @@ window.addEventListener('popstate', () => {
   if (stepped) location.reload();
 });
 
+// The page takes files before it has loaded what it opens them with; `loaded` holds once it has.
+let hasLoaded: () => void;
+const loaded = new Promise<void>((resolve) => (hasLoaded = resolve));
+
 // A file as a game's one file: what gzip compressed is taken out. One in a folder stays as the folder's programs expect it.
 const alone = async (f: OpenedFile): Promise<OpenedFile> => (/[/\\]/.test(f.name) ? f : reads(f.name, (said) => ungzipped(f, said)));
 
 // Opens files that the person chose or dropped on the page. An archive (.zip) stands for the files it holds.
 async function openFiles(given: Named[]): Promise<void> {
   if (given.length === 0) return;
+  await loaded;
   showError(null);
   const list = await readFiles(given);
   if (list.some((f) => f.name.endsWith('.ugm'))) {
@@ -2001,7 +2017,7 @@ async function openFiles(given: Named[]): Promise<void> {
     }
   }
   if (files.length === 0) return showError('There is no file in it.');
-  const ways = waysToPlay(files, machines);
+  const ways = waysToPlay(files, await Promise.all(machines.map(readyFirst)));
   const name = list.length === 1 ? list[0].name.split(/[/\\]/).at(-1)! : files[0].name.includes('/') ? files[0].name.split('/')[0] : null;
   if (ways.length === 1) return openWay(ways[0], files, name ?? files[0].name);
   askWay(name, ways, files);
@@ -3224,3 +3240,4 @@ else if (plays) {
   if (askedGame !== null) showError('This browser keeps no game by that address. A game is kept only in the browser it was opened in.');
   if (askedWork !== null) showError('This browser keeps no work by that name. Work is kept only in the browser it was made in.');
 }
+hasLoaded!();

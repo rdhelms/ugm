@@ -11,6 +11,7 @@ import { chromium, devices, type Browser, type BrowserContext, type Page } from 
 import { serve } from '../web/serve.ts';
 import { machines, servedMedium } from '../web/build.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
+import { amigaBootRom } from '../checks/amiga-boot.ts';
 import { CPS1 } from '../checks/cps1-mame.ts';
 import { GALAXIAN } from '../checks/galaxian-mame.ts';
 import { TAITO_F2 } from '../checks/taito-f2-mame.ts';
@@ -889,6 +890,42 @@ describe('a game of the person\'s own, opened from the library', () => {
     await context.close();
   });
 
+  test('a file chosen before the page has loaded its machines opens once it has', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    let go = (): void => {};
+    const held = new Promise<void>((resolve) => (go = resolve));
+    await page.route('**/machines.js', async (route) => { await held; await route.continue(); });
+    await page.goto(`${server.url}play/`, { waitUntil: 'commit' });
+    await page.waitForFunction(() => (document.getElementById('file') as HTMLInputElement | null)?.onchange);
+    await page.setInputFiles('#file', upload('one.nes', counting(1)));
+    go();
+    await ready(page);
+    assert.equal(await page.textContent('#name'), 'one');
+    assert.equal(await page.isHidden('#error'), true);
+    await context.close();
+  });
+
+  test('of the setups that take a disk equally, the one whose other files the person has given plays it', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    const disk = new Uint8Array(901120);
+    disk.set([...'DOS\0'].map((c) => c.charCodeAt(0)));
+    disk.set([...'dos.library'].map((c) => c.charCodeAt(0)), 100);
+    await opens(page, () => page.setInputFiles('#file', upload('one.adf', disk)));
+    assert.equal(await page.inputValue('#setup-choice'), 'A disk with AROS');
+    await page.selectOption('#setup-choice', 'A disk and your Kickstart');
+    await page.setInputFiles('input[data-setup-given="kickstart"]', upload('kick.rom', amigaBootRom()));
+    await page.waitForSelector('li[data-given="kickstart"][data-kept="true"]');
+    await page.goto(`${server.url}play/`);
+    await page.waitForSelector('#library:not([hidden]) .card');
+    await opens(page, () => page.setInputFiles('#file', upload('two.adf', disk)));
+    assert.equal(await page.textContent('#name'), 'two');
+    assert.equal(await page.inputValue('#setup-choice'), 'A disk and your Kickstart');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
   test('two games on one machine each keep their own save, and Reset starts a game with its save', async () => {
     const context = await browser.newContext();
     const { page, errors } = await library(context);
@@ -1389,6 +1426,35 @@ describe('playing together', () => {
     });
     return sockets;
   };
+
+  test('two browsers connect once their connections have their certificates', async () => {
+    const contexts = [await browser.newContext(), await browser.newContext()];
+    await Promise.all(contexts.map(withRooms));
+    // What Chromium does now and then (web/together.ts, `connection`), every time: a connection that has not been made
+    // with a certificate, or has not answered getStats() yet, fails to connect.
+    for (const c of contexts) await c.addInitScript(() => {
+      const { setLocalDescription, getStats } = RTCPeerConnection.prototype;
+      const answered = new WeakSet<RTCPeerConnection>();
+      RTCPeerConnection.prototype.getStats = async function (this: RTCPeerConnection) {
+        const stats = await getStats.call(this);
+        if (this.getConfiguration().certificates?.length) answered.add(this);
+        return stats;
+      };
+      RTCPeerConnection.prototype.setLocalDescription = async function (this: RTCPeerConnection) {
+        if (!answered.has(this)) throw new Error('Fingerprint provided but no identity available.');
+        await (setLocalDescription as () => Promise<void>).call(this);
+      };
+    });
+    const a = await openApp(contexts[0], '?machine=nes');
+    await a.click('#together-panel summary');
+    await a.click('#together-open');
+    const link = (await a.getAttribute('#together-link', 'href'))!;
+    const b = await openApp(contexts[1], new URL(link).search);
+    await b.click('#together-join');
+    await b.waitForSelector('#together-status:has-text("Ready")');
+    await a.waitForSelector('#together-people li:has-text("runs the same game")');
+    await Promise.all(contexts.map((c) => c.close()));
+  });
 
   for (const [machine, served] of [['dmg', 'fsub_gb'], ['cgb', 'fsub_gbc']]) {
     test(`${machine}: two browsers play F-Sub for two players together, each with one pad, and their machines go through the same states`, async () => {

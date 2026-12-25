@@ -1,0 +1,216 @@
+// The keyboard of the Sharp X68000, by what it says and does on its serial line, and its mouse.
+//
+// Sources: the pages "Keycodes" and "X68000 keyboard" of the GameSX wiki; derived from MAME's x68k_kbd.cpp (BSD-3-Clause,
+// revision mame0270), which gives the commands and the times; see about.json derivedFrom.
+//
+// - A byte is a start bit, 8 bits with the lowest first, and a stop bit, 2400 bits a second each way. A key that is pressed
+//   sends its code, and one that is released the code with bit 7 at 1. While the key that was pressed last is held, its
+//   code is sent again and again; the keys from 70 on (SHIFT, CTRL, OPT.1, OPT.2) are not repeated.
+// - The computer's commands: 48 and 49 turn the sending off and on, 60 to 6F give the time before the first repetition
+//   (200 ms and 100 more for each), 70 to 7F the time between two (30 ms and 5 for the square of the number), 80 to FF the
+//   lamps (0: lit). The others are of the television that Sharp sold with the computer, and do nothing here.
+// - The keyboard sends while `ready` is 1.
+// - A tick is 6.4 microseconds.
+component x68_keyboard {
+  in keys: u116;       // 1: held. Bit k: the key of code k
+  in ready: u1;
+  in rxd: u1;          // the line from the computer, 1 while idle
+  out txd: u1;
+  out lamps: u7;       // 1: lit. Kana, romaji, code input, CAPS, INS, hiragana, full width
+
+  // The key at each code: its place on a keyboard as USB's usage tables number it (0: no key). Of the keys that other
+  // keyboards lack, HELP is at Print Screen's place, BREAK at Pause's, COPY at Scroll Lock's, UNDO at End's, CLR at Num
+  // Lock's, OPT.1 and OPT.2 at the Windows keys', XF1 to XF5 at F11's to F15's, and the keys for Japanese at those of a
+  // Japanese keyboard and from F16 on.
+  const PLACES: u8[116] = [
+    0x00, 0x29, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x2D, 0x2E, 0x35, 0x2A,
+    0x2B, 0x14, 0x1A, 0x08, 0x15, 0x17, 0x1C, 0x18, 0x0C, 0x12, 0x13, 0x2F, 0x30, 0x28, 0x04, 0x16,
+    0x07, 0x09, 0x0A, 0x0B, 0x0D, 0x0E, 0x0F, 0x33, 0x34, 0x31, 0x1D, 0x1B, 0x06, 0x19, 0x05, 0x11,
+    0x10, 0x36, 0x37, 0x38, 0x64, 0x2C, 0x4A, 0x4C, 0x4B, 0x4E, 0x4D, 0x50, 0x52, 0x4F, 0x51, 0x53,
+    0x54, 0x55, 0x56, 0x5F, 0x60, 0x61, 0x57, 0x5C, 0x5D, 0x5E, 0x67, 0x59, 0x5A, 0x5B, 0x58, 0x62,
+    0x85, 0x63, 0x6B, 0x6C, 0x46, 0x44, 0x45, 0x68, 0x69, 0x6A, 0x88, 0x6D, 0x6E, 0x39, 0x49, 0x90,
+    0x91, 0x48, 0x47, 0x3A, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x00, 0x00, 0x00,
+    0xE1, 0xE0, 0xE3, 0xE7,
+  ];
+  // The characters that the keys type, alone and with SHIFT (0: none).
+  const CHARS: u8[116] = [
+    0, 27, "1234567890-^", 92, 8, 9, "qwertyuiop@[", 13, "asdfghjkl;:]zxcvbnm,./_ ", 0, 127, 0; 60,
+  ];
+  const SHIFTED: u8[116] = [
+    0, 0, "!", 34, "#$%&'()", 0, "=", 0, "|", 0, 0, "QWERTYUIOP`{", 0, "ASDFGHJKL+*}ZXCVBNM<>?_", 0; 63,
+  ];
+
+  const TICKS: u18 = 156250;   // in a second
+  const RATE: u18 = 2400;
+
+  reg on: u1;
+  reg first: u16 = 500;        // the times of the repetition, in ms
+  reg next: u16 = 110;
+  reg lit: u7;
+  reg down: u116;              // the keys as the computer was told them
+  reg scan: u7;
+  reg held: u7;                // the key that is repeated, or 0
+  reg left: u16;               // ms until it is sent again
+  reg part: u8;                // ticks of the millisecond
+
+  mem queue: u8[64];
+  reg from: u6;
+  reg waiting: u7;
+  reg tx_time: u18;
+  reg tx_left: u4;
+  reg tx_bits: u10 = 0x3FF;
+  reg rx_time: u18;
+  reg rx_left: u4;
+  reg rx_byte: u8;
+
+  comb {
+    txd = tx_left == 0 ? 1'b1 : tx_bits[0];
+    lamps = lit;
+  }
+
+  proc say(b: u8) {
+    if waiting[6] == 0 {
+      queue[from + waiting[5:0]] = b;
+      waiting = waiting + 1;
+    }
+  }
+
+  proc command(b: u8) {
+    if b[7] == 1 {
+      lit = ~b[6:0];
+    } else if b[7:1] == 0x24 {
+      on = b[0];
+    } else if b[7:4] == 6 {
+      first = zext(b[3:0], 16) * 100 + 200;
+    } else if b[7:4] == 7 {
+      next = zext(b[3:0], 16) * zext(b[3:0], 16) * 5 + 30;
+    }
+  }
+
+  tick {
+    // ----- from the computer -----
+    if rx_left == 0 {
+      if rxd == 0 {
+        rx_left = 10;
+        rx_time = TICKS / 2;
+      }
+    } else if rx_time < RATE {
+      rx_time = rx_time + TICKS - RATE;
+      rx_left = rx_left - 1;
+      if rx_left == 9 {
+        if rxd == 1 { rx_left = 0; }
+      } else if rx_left == 0 {
+        if rxd == 1 { command(rx_byte); }
+      } else {
+        rx_byte = cat(rxd, rx_byte[7:1]);
+      }
+    } else {
+      rx_time = rx_time - RATE;
+    }
+
+    // ----- the keys -----
+    if on == 1 {
+      scan = scan == 115 ? 7'd0 : scan + 1;
+      let now: u1 = (keys >> scan)[0];
+      if now != (down >> scan)[0] && waiting < 60 {
+        down = down ^ (116'd1 << scan);
+        say(cat(!now, scan));
+        if now == 1 {
+          held = scan < 0x70 ? scan : 7'd0;
+          left = first;
+        } else if held == scan {
+          held = 0;
+        }
+      }
+      part = part + 1;
+      if part == 156 {
+        part = 0;
+        if held != 0 {
+          left = left - 1;
+          if left == 0 {
+            say(cat(1'b0, held));
+            left = next;
+          }
+        }
+      }
+    }
+
+    // ----- to the computer -----
+    if tx_left != 0 {
+      if tx_time < RATE {
+        tx_time = tx_time + TICKS - RATE;
+        tx_left = tx_left - 1;
+        tx_bits = cat(1'b1, tx_bits[9:1]);
+      } else {
+        tx_time = tx_time - RATE;
+      }
+    } else if waiting != 0 && ready == 1 {
+      tx_bits = cat(1'b1, queue[from], 1'b0);
+      tx_left = 10;
+      tx_time = TICKS;
+      from = from + 1;
+      waiting = waiting - 1;
+    }
+  }
+}
+
+// The mouse: it says how it moved when the computer asserts its control line: three bytes of 8 bits with two stop bits, 4800
+// bits a second. The first has the buttons (bit 0 the left, bit 1 the right) and says whether the motion was more than the
+// others can hold (bit 4 to the right, 5 to the left, 6 down, 7 up), which are the motion to the right and down, in two's
+// complement. A tick is 6.4 microseconds.
+component x68_mouse {
+  in x: u8;            // counts of motion to the right and down, which wrap
+  in y: u8;
+  in buttons: u2;
+  in ask: u1;          // 1: the control line is asserted
+  out txd: u1;
+
+  const TICKS: u18 = 156250;
+  const RATE: u18 = 4800;
+
+  reg seen_x: u8;
+  reg seen_y: u8;
+  reg moved_x: u16;    // in two's complement
+  reg moved_y: u16;
+  reg asked: u1;
+  reg bits: u33 = 0x1FFFFFFFF;
+  reg left: u6;
+  reg time: u18;
+
+  // Whether a motion is more than 127, and less than -128, and the nearest that a byte holds.
+  fn above(n: u16) -> u1 { return n[15] == 0 && n[14:7] != 0; }
+  fn below(n: u16) -> u1 { return n[15] == 1 && n[14:7] != 0xFF; }
+  fn fits(n: u16) -> u8 {
+    return above(n) == 1 ? 8'h7F : below(n) == 1 ? 8'h80 : n[7:0];
+  }
+
+  comb {
+    txd = left == 0 ? 1'b1 : bits[0];
+  }
+
+  tick {
+    let dx: u8 = x - seen_x;
+    let dy: u8 = y - seen_y;
+    seen_x = x;
+    seen_y = y;
+    moved_x = moved_x + sext(dx, 16);
+    moved_y = moved_y + sext(dy, 16);
+    if left != 0 {
+      if time < RATE {
+        time = time + TICKS - RATE;
+        left = left - 1;
+        bits = cat(1'b1, bits[32:1]);
+      } else {
+        time = time - RATE;
+      }
+    } else if ask == 1 && asked == 0 {
+      let state: u8 = cat(below(moved_y), above(moved_y), below(moved_x), above(moved_x), 2'd0, buttons);
+      bits = cat(2'b11, fits(moved_y), 1'b0, 2'b11, fits(moved_x), 1'b0, 2'b11, state, 1'b0);
+      left = 33;
+      time = TICKS;
+      moved_x = 0;
+      moved_y = 0;
+    }
+    asked = ask;
+  }
+}

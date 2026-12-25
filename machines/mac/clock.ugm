@@ -1,0 +1,126 @@
+// The Macintosh's real-time clock, which is also the memory that a battery keeps: 20 bytes in the chip 343-0040 (Macintosh
+// 128K and 512K), 256 in the 343-0042 (512K enhanced and Plus, `LARGE`).
+//
+// Sources: Apple's "Inside Macintosh", Volume III, "The Macintosh Hardware"; the commands of two bytes, which it does not
+// tell of, are derived from MAME's macrtc.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - While `off` is 0, a fall of `sck` takes a bit from `din`, or, after a command to read, puts the next one on `dout`; the
+//   highest bit is the first. `off` = 1 ends whatever is in progress.
+// - A command's bit 7 is 1 to read. Bits 6..2 are the register: 0 to 3 (and 4 to 7 again) a byte each of the seconds since
+//   1904, the lowest first; 8 to 11 and 16 to 31 a byte of the memory, at the register's number; 12 the test's, whose writes
+//   do nothing here; 13 whose bit 7 stops all writes but its own.
+// - LARGE: a command whose bits 6..3 are 0111 has a second byte. Bits 2..0 of the first and 6..2 of the second are the
+//   place in the memory.
+// - `second` changes its level each half of a second, and the seconds count at its rise. At power-on they are those of
+//   `date`, the seconds from 1970 of a local date and time.
+// - A tick is 10 cycles of the processor's clock.
+component mac_clock(LARGE: u1 = 1) {
+  in off: u1;
+  in sck: u1;
+  in din: u1;
+  in date: u40;
+  out dout: u1;
+  out second: u1;
+
+  const HALF: u19 = 391680;       // ticks in half of a second
+  const FROM_1904: u40 = 2082844800;
+
+  const COMMAND: u2 = 0;
+  const PLACE: u2 = 1;
+  const DATA: u2 = 2;
+
+  mem kept: u8[256];
+  reg seconds: u32;
+  reg started: u1;
+  reg half: u19;
+  reg level: u1 = 1;
+  reg protected: u1;
+  reg was: u1;
+  reg expects: u2;
+  reg command: u8;
+  reg at: u8;
+  reg shift: u8;
+  reg bits: u4;
+  reg gives: u1;
+  reg out_bit: u1;
+
+  comb {
+    dout = out_bit;
+    second = level;
+  }
+
+  proc give(b: u8) {
+    shift = b;
+    gives = 1;
+  }
+
+  proc take(b: u8) {
+    if expects == COMMAND {
+      command = b;
+      let r: u5 = b[6:2];
+      if LARGE == 1 && b[6:3] == 7 {
+        expects = PLACE;
+      } else if b[7] == 0 {
+        expects = DATA;
+      } else {
+        give(r < 8 ? (seconds >> cat(r[1:0], 3'd0))[7:0] : r >= 12 && r < 16 ? 8'd0 : kept[zext(r, 8)]);
+      }
+    } else if expects == PLACE {
+      at = cat(command[2:0], b[6:2]);
+      if command[7] == 1 {
+        give(kept[at]);
+        expects = COMMAND;
+      } else {
+        expects = DATA;
+      }
+    } else {
+      expects = COMMAND;
+      let r: u5 = command[6:2];
+      if LARGE == 1 && command[6:3] == 7 {
+        if protected == 0 { kept[at] = b; }
+      } else if r == 13 {
+        protected = b[7];
+      } else if protected == 0 {
+        if r < 8 {
+          let low: u5 = cat(r[1:0], 3'd0);
+          seconds = (seconds & ~(32'hFF << low)) | (zext(b, 32) << low);
+        } else if r != 12 && r != 14 && r != 15 {
+          kept[zext(r, 8)] = b;
+        }
+      }
+    }
+  }
+
+  tick {
+    if started == 0 {
+      started = 1;
+      seconds = (date + FROM_1904)[31:0];
+    } else if half == HALF - 1 {
+      half = 0;
+      level = !level;
+      if level == 1 { seconds = seconds + 1; }
+    } else {
+      half = half + 1;
+    }
+
+    if off == 1 {
+      expects = COMMAND;
+      bits = 0;
+      gives = 0;
+      out_bit = 0;
+    } else if was == 1 && sck == 0 {
+      if gives == 1 {
+        out_bit = shift[7];
+        shift = cat(shift[6:0], 1'b0);
+      } else {
+        shift = cat(shift[6:0], din);
+        bits = bits + 1;
+        if bits == 8 {
+          bits = 0;
+          take(shift);
+        }
+      }
+    }
+    was = sck;
+  }
+}

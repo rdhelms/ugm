@@ -1,0 +1,82 @@
+// A board of RAM in the Amiga 500's expansion port, as many makers sold them: `MIB` MiB (0, for no board, or 1, 2, 4 or
+// 8) that the custom chips cannot reach, so that the processor reads and writes them without waiting. The board has no
+// address of its own: the start-up ROM finds it by the AUTOCONFIG protocol and gives it one.
+//
+// Until it has an address, the board answers from E80000, with 4 bits on the data's lines 15..12 at each even address:
+// what it is, all but the first byte inverted. A write to E8004A gives bits 19..16 of its address and one to E80048 bits
+// 23..20, from when it answers there and nowhere else; a write to E8004C turns it off. The processor's RESET instruction
+// takes its address away.
+//
+// Its maker's number is 2011, which Commodore set aside for boards that no maker has registered.
+//
+// Source: the Amiga Hardware Reference Manual (Commodore, 1991), appendix K ("Zorro Expansion Bus"), "AUTOCONFIG".
+component amiga_fast_ram(MIB: u4 = 0) {
+  in reset: u1;
+  in addr: u23;       // the processor's: bits 23..1
+  in write: u1;       // a write takes effect in this tick
+  in uds: u1;
+  in lds: u1;
+  in din: u16;
+  out mine: u1;       // the board answers for the address
+  out dout: u16;
+
+  const WORDS: u32 = MIB == 0 ? 1 : zext(MIB, 32) * 524288;
+  mem ram: u16[WORDS];
+  reg configured: u1;
+  reg off: u1;
+  reg base: u8;       // bits 23..16 of its address
+
+  const TYPE: u8 = cat(5'b11100, MIB == 8 ? 3'd0 : MIB == 4 ? 3'd7 : MIB == 2 ? 3'd6 : 3'd5); // a Zorro II board of RAM for the system's list
+  const PRODUCT: u8 = 1;
+  const FLAGS: u8 = 0x80;     // its place is the 8 MiB from 200000
+  const MAKER: u16 = 2011;
+
+  // What the board says at the even address 2 * `n` from E80000.
+  fn says(n: u7) -> u4 {
+    match n {
+      0 => { return TYPE[7:4]; }
+      1 => { return TYPE[3:0]; }
+      2 => { return ~PRODUCT[7:4]; }
+      3 => { return ~PRODUCT[3:0]; }
+      4 => { return ~FLAGS[7:4]; }
+      8 => { return ~MAKER[15:12]; }
+      9 => { return ~MAKER[11:8]; }
+      10 => { return ~MAKER[7:4]; }
+      11 => { return ~MAKER[3:0]; }
+      32 | 33 => { return 0; }  // the interrupts that it asks for
+      _ => { return 0xF; }
+    }
+  }
+
+  wire asks: u1;      // it is waiting for an address, and this is an access to it
+  wire inside: u1;
+
+  comb {
+    asks = MIB != 0 && configured == 0 && off == 0 && addr[22:15] == 0xE8;
+    inside = MIB != 0 && configured == 1 && zext(addr[22:15] - base, 9) < zext(MIB, 9) * 16;
+    mine = asks == 1 || inside == 1;
+    dout = inside == 1 ? ram[at()] : cat(says(addr[6:0]), 12'hFFF);
+  }
+
+  fn at() -> u32 { return zext(cat(addr[22:15] - base, addr[14:0]), 32) & (WORDS - 1); }
+
+  tick {
+    if write == 1 && inside == 1 {
+      if uds == 1 { ram[at()][15:8] = din[15:8]; }
+      if lds == 1 { ram[at()][7:0] = din[7:0]; }
+    }
+    if write == 1 && asks == 1 && uds == 1 {
+      match addr[6:0] {
+        0x24 => { base[7:4] = din[15:12]; configured = 1; }
+        0x25 => { base[3:0] = din[15:12]; }
+        0x26 => { off = 1; }
+        _ => {}
+      }
+    }
+    if MIB != 0 && reset == 1 {
+      configured = 0;
+      off = 0;
+      base = 0;
+    }
+  }
+}

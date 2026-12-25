@@ -1,0 +1,136 @@
+{
+  "machine": "x68000",
+  "root": "x68000",
+  "lenses": [
+    {
+      "name": "colours of the text and the sprites",
+      "target": {
+        "memory": "video.palette"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 16,
+        "of": {
+          "rgb": 5,
+          "red": 6,
+          "green": 11,
+          "blue": 1
+        }
+      }
+    },
+    {
+      "name": "colours of the graphics",
+      "target": {
+        "memory": "video.graphic_palette"
+      },
+      "at": 0,
+      "view": {
+        "array": 256,
+        "stride": 16,
+        "of": {
+          "rgb": 5,
+          "red": 6,
+          "green": 11,
+          "blue": 1
+        }
+      }
+    },
+    {
+      "name": "patterns",
+      "target": {
+        "memory": "video.patterns"
+      },
+      "at": 0,
+      "view": {
+        "array": 1024,
+        "stride": 256,
+        "of": {
+          "array": 8,
+          "stride": 32,
+          "of": {
+            "array": 8,
+            "offsets": [
+              12,
+              8,
+              4,
+              0,
+              28,
+              24,
+              20,
+              16
+            ],
+            "of": {
+              "uint": 4
+            }
+          }
+        }
+      },
+      "indexes": "colours of the text and the sprites"
+    },
+    {
+      "name": "sprites",
+      "target": {
+        "memory": "video.sprites"
+      },
+      "at": 0,
+      "view": {
+        "array": 128,
+        "stride": 64,
+        "of": {
+          "record": [
+            {
+              "name": "x",
+              "at": 0,
+              "of": {
+                "uint": 10
+              }
+            },
+            {
+              "name": "y",
+              "at": 16,
+              "of": {
+                "uint": 10
+              }
+            },
+            {
+              "name": "pattern",
+              "at": 32,
+              "of": {
+                "uint": 8
+              }
+            },
+            {
+              "name": "colours",
+              "at": 40,
+              "of": {
+                "uint": 4
+              }
+            },
+            {
+              "name": "flip horizontally",
+              "at": 46,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "flip vertically",
+              "at": 47,
+              "of": {
+                "uint": 1
+              }
+            },
+            {
+              "name": "priority",
+              "at": 48,
+              "of": {
+                "uint": 2
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

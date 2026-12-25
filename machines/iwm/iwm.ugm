@@ -1,0 +1,177 @@
+// Apple's IWM ("Integrated Woz Machine"), the disk controller of the Macintosh, the Apple IIc and the Apple IIGS: it turns
+// the bytes that the processor writes into flux changes of a disk drive, and back.
+//
+// Derived from MAME's iwm.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - One tick is one cycle of the chip's clock FCLK. `access` is 1 in the one tick in which an access to the chip takes
+//   effect. The four address lines `line` choose one of eight switches (3..1) and its new state (0). The switches: 0 to 3
+//   the outputs `phases`, 4 the drives are on, 5 the second drive in place of the first, 6 Q6, 7 Q7.
+// - After it has set the switch, an access reads or writes, as Q7 and Q6 say. 00: the data register, or FF while the drives
+//   are off. 01: the status: bit 7 the drive's line `sense`, 5 the drives are on, 4..0 the mode's. 10: the handshake: bit 7
+//   the chip takes a byte to write, 6 it still writes. 11, by an access that puts a switch on: writes the data register
+//   while the drives are on, and the mode while they are off.
+// - The mode: bit 0 latches the bytes to write, 1 the asynchronous protocol, 2 the drives go off at once and not a second
+//   later, 3 a bit in half of the time, 4 a bit in 16 and not 14 ticks (of the shorter time). Only modes with bit 1 at 1 are
+//   described: the Macintosh uses no other.
+// - Reading: `flux` is 1 in each tick in which the flux under the head changes. A change starts a bit 1, which ends half of
+//   a bit's time after it; each bit's time from there on without a change is a bit 0. When the highest bit of the shift
+//   register is 1, it goes to the data register, and starts again from 0. The data register is set to 0 14 ticks after an
+//   access while its highest bit is 1.
+// - Writing: a byte's 8 bits, the highest first. `wrote` is 1 in one tick of each bit's time, and `bit` is then 1 for a
+//   change of the flux. When no byte has been written in time, writing ends until Q7 is turned off.
+component iwm {
+  in reset: u1;
+  in access: u1;
+  in line: u4;
+  in din: u8;
+  in sense: u1;
+  in flux: u1;
+  out dout: u8;
+  out phases: u4;
+  out drive: u2;       // the drive that is on: 0 none, 1 the first, 2 the second
+  out writing: u1;
+  out wrote: u1;
+  out bit: u1;
+
+  const SECOND: u24 = 8388608;
+
+  reg switches: u8;
+  reg mode: u5;
+  reg active: u1;
+  reg last: u24;       // ticks until the drives go off
+
+  reg data: u8;
+  reg shift: u8;
+  reg time: u6;        // ticks of the bit's time
+  reg one: u1;         // the bit that passes is a 1
+  reg clears: u4;      // ticks until the data register is set to 0
+
+  reg empty: u1 = 1;   // the chip takes a byte to write
+  reg runs: u1;        // it writes
+  reg left: u4;
+
+  wire now: u8;        // the switches with this access's effect
+
+  fn window() -> u6 {
+    let short: u6 = mode[4] == 1 ? 6'd16 : 6'd14;
+    return mode[3] == 1 ? short : short << 1;
+  }
+
+  comb {
+    let mask: u8 = 8'd1 << line[3:1];
+    now = access == 0 ? switches : line[0] == 1 ? switches | mask : switches & ~mask;
+    phases = switches[3:0];
+    drive = active == 0 ? 2'd0 : switches[5] == 1 ? 2'd2 : 2'd1;
+    writing = active == 1 && switches[7] == 1;
+    let on: u1 = now[4] == 1 || (active == 1 && mode[2] == 0);
+    let kind: u2 = now[7:6];
+    dout = kind == 0 ? (on == 1 ? data : 8'hFF) : kind == 1 ? cat(sense, 1'b0, on, mode) : kind == 2 ? cat(empty, runs, 6'h3F) : 8'hFF;
+    let half: u6 = window() >> 1;
+    wrote = active == 1 && switches[7] == 1 && runs == 1 && left != 0 && time == half;
+    bit = shift[7];
+  }
+
+  tick {
+    if reset == 1 {
+      switches = 0;
+      mode = 0;
+      active = 0;
+      data = 0;
+      shift = 0;
+      runs = 0;
+      empty = 1;
+      return;
+    }
+    let was_writing: u1 = switches[7];
+    let was_active: u1 = active;
+    var read: u2 = 0;    // 2 and 3: the bits 0 and 1 have been read in this tick
+    var full: u1 = 0;    // a byte is complete in this tick
+
+    // ----- the bit that passes -----
+    if active == 1 {
+      if clears != 0 {
+        clears = clears - 1;
+        if clears == 0 { data = 0; }
+      }
+      if was_writing == 0 {
+        time = time + 1;
+        if one == 1 {
+          if time == window() >> 1 { read = 3; }
+        } else if flux == 1 {
+          one = 1;
+          time = 0;
+        } else if time == window() {
+          read = 2;
+        }
+        if read != 0 {
+          time = 0;
+          one = 0;
+          shift = cat(shift[6:0], read[0]);
+          if shift[7] == 1 {
+            data = shift;
+            shift = 0;
+            clears = 0;
+            full = 1;
+          }
+        }
+      } else if runs == 1 {
+        time = time + 1;
+        let bit_ends: u1 = left != 0 && time == window();
+        if bit_ends == 1 {
+          time = 0;
+          shift = shift << 1;
+          left = left - 1;
+        }
+        if left == 0 && (bit_ends == 1 || time == 7) {
+          if empty == 1 {
+            runs = 0;
+          } else {
+            shift = data;
+            empty = 1;
+            left = 8;
+            time = 0;
+          }
+        }
+      }
+      if now[4] == 0 && mode[2] == 0 {
+        if last == 0 { active = 0; } else { last = last - 1; }
+      }
+    }
+
+    // ----- the access -----
+    if access == 1 {
+      switches = now;
+      if now[4] == 1 {
+        active = 1;
+        last = SECOND;
+      } else if mode[2] == 1 {
+        active = 0;
+      }
+      if active == 1 && now[7] == 1 && (was_writing == 0 || was_active == 0) {
+        runs = 1;
+        left = 0;
+        time = 0;
+      }
+      if active == 0 || now[7] == 0 {
+        if was_writing == 1 || was_active == 0 {
+          data = 0;
+          shift = 0;
+          one = 0;
+          time = 0;
+        }
+        runs = 0;
+      }
+      if now[7:6] == 3 && line[0] == 1 {
+        if active == 1 {
+          data = din;
+          empty = 0;
+        } else {
+          mode = din[4:0];
+        }
+      } else if now[7] == 0 && active == 1 && data[7] == 1 && full == 0 {
+        clears = 14;
+      }
+      if active == 1 && now[7:6] == 1 { shift = 0; }
+    }
+  }
+}
