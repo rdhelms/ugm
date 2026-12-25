@@ -1,0 +1,52 @@
+{
+  "machine": "videobrain",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "videobrain",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test cartridge (checks/videobrain-test-card.ts), with programs of UGM's own in place of the computer's ROMs, shows and sounds in 51 parts what it means to: every dot of a page with eight objects in the dark colours and, by the final modifier, in the bright ones, from both lists and in both orders, a title of twice the size, objects over others and one that shows the chip's own registers, with four backgrounds that the interrupt changes at four lines; what the card found when it tried the ROMs, the RAM, a cartridge's RAM and what the chip says of its lines; each key, alone and with others, each joystick's button and six ways to hold each joystick, measured by its timer; four tones of the four levels; and the same after the key MASTER CONTROL. The memory, the ports, the chip and the colours are those of MAME's driver, which says of itself that it does not work yet; the joysticks' timer differs from it.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test cartridge for the VideoBrain",
+        "url": "checks/videobrain-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's vidbrain.cpp and uv201.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/vidbrain/vidbrain.cpp"
+        }
+      },
+      "check": "videobrain-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 51,
+        "passing": 51
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "videobrain",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), videobrain runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that videobrain uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs videobrain).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "videobrain-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,6 +1,6 @@
-// Texas Instruments' TMS1000 and TMS1100 (1974 and 1977): 4-bit microcontrollers with 1 or 2 KiB of ROM and 64 or 128
-// digits of RAM. MODEL is 0 for the TMS1000 (and the TMS1200, which has more pins), and 1 for the TMS1100 (and the
-// TMS1300).
+// Texas Instruments' TMS1000, TMS1100 and TMS1400 (from 1974 on): 4-bit microcontrollers with 1, 2 or 4 KiB of ROM and 64, 128
+// or 128 digits of RAM. MODEL is 0 for the TMS1000 (and the TMS1200, which has more pins, and the TMS1070, for higher
+// voltages), 1 for the TMS1100 (and the TMS1300, TMS1170 and TMS1370), and 2 for the TMS1400.
 //
 // One tick with clock_enable = 1 is an instruction, 6 clocks. `rom` is the byte at `address`, whose ROM is outside this
 // component. The pages of the ROM have 64 bytes, through which the program counter goes in the order of a shift register.
@@ -10,13 +10,13 @@
 // than tms1100_micro. The other gives the levels of the pins O0 to O7 for the 5 bits of `o`: the status latch and A.
 //
 // Source: MAME's TMS1000 family (BSD-3-Clause; see about.json derivedFrom).
-component tms1000(MODEL: u1 = 0) {
+component tms1000(MODEL: u2 = 0) {
   in clock_enable: u1;
   in reset: u1;
   in rom: u8;
   in micro: u16;
   in k: u4;           // the pins K1, K2, K4 and K8, bit 0 K1
-  out address: u11;
+  out address: u12;
   out o: u5;
   out r: u16;         // the pins R0 to R15, of which a chip has as many as its package
 
@@ -38,15 +38,18 @@ component tms1000(MODEL: u1 = 0) {
   const LATCH: u16 = 0x4000;          // status goes to the status latch too
   const P_Y: u16 = 0x8000;
 
-  mem ram: u4[64 + 64 * MODEL];
+  mem ram: u4[64 << ((MODEL + 1) >> 1)];
   reg pc: u6;
   reg page: u4 = 15;
   reg page_buffer: u4 = 15;
-  reg chapter: u1;
-  reg chapter_buffer: u1;
-  reg called: u1;       // inside a subroutine
-  reg return_pc: u6;
-  reg return_chapter: u1;
+  reg chapter: u2;
+  reg chapter_buffer: u2;
+  // The subroutines that the processor is in, a 1 for each, and where they return to, the last one in the lowest bits. Only the
+  // TMS1400 can be in more than one, up to three, and keeps the page.
+  reg called: u3;
+  reg return_pc: u18;
+  reg return_page: u12;
+  reg return_chapter: u6;
   reg a: u4;
   reg x: u3;
   reg y: u4;
@@ -109,16 +112,20 @@ component tms1000(MODEL: u1 = 0) {
         if taken == 1 {
           pc = rom[5:0];
           let old_page: u4 = page;
-          if called == 0 { page = page_buffer; }
+          if MODEL == 2 || called == 0 { page = page_buffer; }
           if rom[6] == 1 {                          // CALL
-            if called == 0 {
-              return_pc = next;
-              return_chapter = chapter;
-              called = 1;
+            if MODEL == 2 || called == 0 {
+              return_pc = cat(return_pc[11:0], next);
+              return_page = cat(return_page[7:0], old_page);
+              return_chapter = cat(return_chapter[3:0], chapter);
+              called = MODEL == 2 ? cat(called[1:0], 1'd1) : 1;
             }
-            page_buffer = old_page;
+            if MODEL != 2 { page_buffer = old_page; }
           }
           chapter = chapter_buffer;
+        } else if MODEL == 2 && rom[6] == 1 {
+          page_buffer = page;
+          chapter_buffer = chapter;
         }
       } else if rom[7:4] == 1 {                     // LDP
         page_buffer = reversed(rom[3:0]);
@@ -126,24 +133,33 @@ component tms1000(MODEL: u1 = 0) {
         write = 1;
         data = rom[2] == 0 ? data | ~c : data & c;
       } else {
+        let taken_return: u1 = called[0];
         if MODEL == 0 && rom == 0x00 { x = x ^ 3; }                         // COMX
-        if MODEL == 1 && rom == 0x09 { x = x ^ 4; }                         // COMX
+        if MODEL != 0 && rom == 0x09 { x = x ^ 4; }                         // COMX
         if MODEL == 0 && rom == 0x0B { port_o = 0; }                        // CLO
-        if MODEL == 1 && rom == 0x0B { chapter_buffer = ~chapter_buffer; }  // COMC
+        if MODEL == 1 && rom == 0x0B { chapter_buffer = chapter_buffer ^ 1; }  // COMC
+        if MODEL == 2 && rom == 0x0B { chapter_buffer = page_buffer[1:0]; }    // TPC
         if MODEL == 0 && rom[7:2] == 0x0F { x = cat(1'd0, rom[0], rom[1]); }    // LDX
-        if MODEL == 1 && rom[7:3] == 0x05 { x = cat(rom[0], rom[1], rom[2]); }  // LDX
+        if MODEL != 0 && rom[7:3] == 0x05 { x = cat(rom[0], rom[1], rom[2]); }  // LDX
         if rom == 0x0A { port_o = cat(old_latch, old_a); }      // TDO
-        if (rom == 0x0C || rom == 0x0D) && place[6] == 0 {                  // RSTR, SETR
+        if (rom == 0x0C || rom == 0x0D) && (MODEL != 1 || place[6] == 0) {             // RSTR, SETR
           let one: u16 = 16'd1 << old_y;
           port_r = rom[0] == 1 ? port_r | one : port_r & ~one;
         }
         if rom == 0x0F {                                                    // RETN
-          if called == 1 {
-            pc = return_pc;
-            chapter = return_chapter;
-            called = 0;
+          if called[0] == 1 {
+            pc = return_pc[5:0];
+            chapter = return_chapter[1:0];
+            if MODEL == 2 {
+              page_buffer = return_page[3:0];
+              chapter_buffer = chapter;
+            }
+            return_pc = return_pc >> 6;
+            return_page = return_page >> 4;
+            return_chapter = return_chapter >> 2;
+            called = called >> 1;
           }
-          page = page_buffer;
+          if MODEL != 2 || taken_return == 1 { page = page_buffer; }
         }
       }
       if write == 1 { ram[place] = data; }

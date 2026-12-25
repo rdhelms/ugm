@@ -1,14 +1,14 @@
-// MAME's TMS1000 and TMS1100 (src/devices/cpu/tms1000, BSD-3-Clause) alone, for the runs of checks/tms1000-mame.ts.
+// MAME's TMS1000, TMS1100 and TMS1400 (src/devices/cpu/tms1000, BSD-3-Clause) alone, for the runs of checks/tms1000-mame.ts.
 // test/tms1000.test.ts compiles it at test time with MAME's own sources at the check's revision, fetched then and never
 // stored in this repository, and with test/mame-frame/ in place of MAME's framework. This file is UGM's own work (MIT OR
 // Apache-2.0).
 //
-// Argument: a file that holds each run: the chip (0 or 1), the 256 words of its table, the lower byte first, the 128 digits
+// Argument: a file that holds each run: the chip (0 to 2), the 256 words of its table, the lower byte first, the 128 digits
 // of the RAM, and STEPS times an opcode and the levels of K. It writes for each run what the check's results hold.
 
 #include "emu.h"
 #define protected public // the driver reads the processor's registers and runs it clock by clock
-#include "cpu/tms1000/tms1100.h"
+#include "cpu/tms1000/tms1400.h"
 #undef protected
 
 int main(int argc, char **argv) {
@@ -23,7 +23,8 @@ int main(int argc, char **argv) {
     const u8 *run = &file[at], *table = run + 1, *ram = table + 512, *steps = ram + 128;
     machine_config config;
     std::unique_ptr<tms1000_cpu_device> cpu;
-    if (run[0]) cpu = std::make_unique<tms1100_cpu_device>(config, "cpu", nullptr, 1);
+    if (run[0] == 2) cpu = std::make_unique<tms1400_cpu_device>(config, "cpu", nullptr, 1);
+    else if (run[0]) cpu = std::make_unique<tms1100_cpu_device>(config, "cpu", nullptr, 1);
     else cpu = std::make_unique<tms1000_cpu_device>(config, "cpu", nullptr, 1);
     std::vector<u8> digits(ram, ram + (run[0] ? 128 : 64));
     int step = -1;

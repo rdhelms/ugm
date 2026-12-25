@@ -1,0 +1,63 @@
+{
+  "machine": "videobrain",
+  "name": "VideoBrain Family Computer",
+  "summary": "A home computer of 1977 with 36 keys, four joysticks and programs in cartridges, whose picture chip draws 16 objects of any size. It needs the computer's own two ROMs, which you supply once.",
+  "parts": {
+    "videobrain": {
+      "name": "VideoBrain Family Computer",
+      "about": "The whole computer with its joysticks and a cartridge.",
+      "members": {
+        "cpu": "Processor (Fairchild 3850)",
+        "smi": "Memory interface and timer (Fairchild 3853)",
+        "uv": "Picture chip (UV201)",
+        "rom1": "First ROM",
+        "rom2": "Second ROM",
+        "ram": "RAM",
+        "cartridge": "Cartridge ROM",
+        "cartridge_ram": "Cartridge RAM"
+      }
+    },
+    "uv201": {
+      "name": "Picture chip (UV201)",
+      "about": "Draws 16 objects in 16 colours and asks for an interrupt at a line of the picture.",
+      "members": {
+        "ram": "Objects and their two lists",
+        "picture": "Picture"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's VideoBrain (vidbrain.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/vidbrain/vidbrain.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's VideoBrain's picture chip (uv201.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/vidbrain/uv201.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's VideoBrain's cartridge slot (exp.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/vidbrain/exp.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's VideoBrain's Money Minder cartridge (money_minder.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/vidbrain/money_minder.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

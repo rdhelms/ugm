@@ -10,8 +10,9 @@
 // A console whose cartridges differ in more than their ROM has its sets from one of MAME's software lists (hash/, CC0-1.0),
 // which says of each cartridge what else is in it (LISTS).
 //
-// node test/mame-sets.ts [MACHINE...]: writes machines/<machine>/sets.json for each board of checks/arcade-boards.ts and
-// each machine of LISTS.
+// The electronic games of one driver have theirs from its C functions and layouts (mame-tms1000-games.ts).
+//
+// node test/mame-sets.ts [MACHINE...]: writes machines/<machine>/sets.json for each machine of SETS.
 
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -22,6 +23,7 @@ import { root } from './load.ts';
 import { cps1Data } from './mame-cps1.ts';
 import { galaxianData } from './mame-galaxian.ts';
 import { taitoF2Data } from './mame-taito-f2.ts';
+import { tms1000Games } from './mame-tms1000-games.ts';
 import { toaplan1Data } from './mame-toaplan1.ts';
 import { string, value } from './c-text.ts';
 import { nodeEnv } from './corpus.ts';
@@ -273,6 +275,9 @@ export const LISTS: Record<string, { list: string; storage: string; root: (featu
   // BASIC's cartridge has a second one with it.
   'rx-78': { list: 'rx78_cart', storage: 'cartridge', root: () => 'rx_78' },
   socrates: { list: 'socrates', storage: 'cartridge', root: () => 'socrates' },
+  // The expander, which UGM does not describe, is what Timeshare, the Information Manager and the language's cartridge need.
+  videobrain: { list: 'vidbrain', storage: 'cartridge', root: (f) => (!f.has('slot') ? 'videobrain' : f.get('slot') === 'money_minder' ? 'videobrain(CARTRIDGE_RAM = 1)' : null) },
+  'arcadia-2001': { list: 'arcadia', storage: 'cartridge', root: () => 'arcadia_2001' },
   'super-vision-8000': { list: 'sv8000', storage: 'cartridge', root: () => 'super_vision_8000' },
 };
 
@@ -285,7 +290,7 @@ export async function listSets(machine: string): Promise<Sets> {
   const sets = [...text.matchAll(/<software name="(\w+)"(?: cloneof="(\w+)")?[^>]*>([^]*?)<\/software>/g)].flatMap(([, name, parent, body]): GameSet[] => {
     const field = (tag: string): string => plain(new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)![1]);
     // Each ROM's parts: its first, and those that MAME loads from the rest of the same file.
-    const files = [...body.matchAll(/<rom name="([^"]*)" size="(\w+)" crc="\w+" sha1="(\w+)"(?: offset="(\w+)")? ?\/>((?:\s*<rom size="\w+" offset="\w+" loadflag="continue" \/>)*)/g)].map(([, rom, size, sha1, offset, rest]) => (
+    const files = [...body.matchAll(/<rom name="([^"]*)"(?=[^>]* size="(\w+)")(?=[^>]* sha1="(\w+)")(?=(?:[^>]* offset="(\w+)")?)[^>]*\/>((?:\s*<rom size="\w+" offset="\w+" loadflag="continue" \/>)*)/g)].map(([, rom, size, sha1, offset, rest]) => (
       { rom, sha1, parts: [[Number(offset ?? 0), Number(size)], ...[...rest.matchAll(/size="(\w+)" offset="(\w+)"/g)].map((m) => [Number(m[2]), Number(m[1])])] }));
     if (files.length === 0 || files.reduce((sum, f) => sum + f.parts.length, 0) !== body.split('<rom ').length - 1) throw new Error(`${list}: ${name} has a ROM that this does not read`);
     const length = (parts: number[][]): number => parts.reduce((sum, [, size]) => sum + size, 0);
@@ -300,10 +305,16 @@ export async function listSets(machine: string): Promise<Sets> {
   return { machine, wiring: null, roms, data: [], sets };
 }
 
+// By machine, what makes its sets.
+export const SETS: Record<string, () => Promise<Sets>> = {
+  ...Object.fromEntries(BOARDS.map((b) => [b.machine, () => boardSets(b)])),
+  ...Object.fromEntries(Object.keys(LISTS).map((machine) => [machine, () => listSets(machine)])),
+  'tms1000-games': tms1000Games,
+};
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const asked = (machine: string): boolean => process.argv.length < 3 || process.argv.includes(machine);
-  for (const sets of [...BOARDS.filter((b) => asked(b.machine)).map(boardSets), ...Object.keys(LISTS).filter(asked).map(listSets)]) {
-    const s = await sets;
+  for (const machine of process.argv.length < 3 ? Object.keys(SETS) : process.argv.slice(2)) {
+    const s = await SETS[machine]();
     writeFileSync(join(root, 'machines', s.machine, 'sets.json'), formatSets(s));
     console.log(`${s.machine}: ${s.sets.length} sets of ${s.roms.length} ROMs`);
   }
