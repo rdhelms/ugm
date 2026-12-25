@@ -7,7 +7,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { crc32 } from 'node:zlib';
-import { chromium, devices, type Browser, type BrowserContext, type Page } from 'playwright-core';
+import { chromium, devices, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
 import { machines, servedMedium } from '../web/build.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
@@ -49,7 +49,7 @@ import { VICTORY } from '../checks/victory-mame.ts';
 import { TECMO_BOARD } from '../checks/tecmo-board-mame.ts';
 import { TOAPLAN1 } from '../checks/toaplan1-mame.ts';
 import { TOAPLAN2 } from '../checks/toaplan2-mame.ts';
-import { filesOf as romsOf, setOf } from '../checks/mame-board.ts';
+import { filesOf as romsOf, setOf, type BoardCheck } from '../checks/mame-board.ts';
 import { build, RUNS } from '../checks/snes-ares.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
 import { atari2600Program, CONSOLES, LEAST_SPEED } from './consoles.ts';
@@ -877,20 +877,24 @@ describe('a game of the person\'s own, opened from the library', () => {
     await page.waitForSelector('#library:not([hidden]) li[data-game]');
   };
 
-  for (const [board, k] of [[ASTROCADE_ARCADE, 0], [EXIDY_1977, 0], [EXIDY_440, 0], [EXIDY_6502, 2], [STARFIRE, 0], [VERTIGO, 0], [VICTORY, 0], [GRIDLEE, 0], [CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [DOWNTOWN, 2], [IREM_M52, 3], [IREM_M62, 1], [IREM_M72, 5], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [KONAMI_052001, 4], [KONAMI_053251, 3], [KONAMI_TMNT, 2], [NAMCO_MAPPY, 3], [NEMESIS, 8], [SNK68, 3], [SNK_Z80, 9], [NAMCO_SYSTEM1, 2], [TOAPLAN2, 3], [TAITO_X, 0], [TNZS, 1], [NAMCO_8BIT_BOARD, 7], [CAVE_68000, 3], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
-    // UGM's own program, tiles and palettes in place of a game's: the page's list of sets has their SHA-1s in place of that game's, and lists none twice, so no two of
-    // the run's files may be alike.
+  // Opens a run's set of a board in the page, with UGM's own program, tiles and palettes in place of the game's: the page's list of sets has their SHA-1s in
+  // place of that game's, and lists none twice, so no two of the run's files may be alike.
+  const arcade = async (board: BoardCheck, k: number, device: BrowserContextOptions = {}) => {
     const all = setsFor(board);
     const run = board.runs(all)[k];
     const set = setOf(all, run.set);
     const files = Object.entries(romsOf(all, set, run.storages));
-    const context = await browser.newContext();
+    const context = await browser.newContext(device);
     await context.route('**/play/machines.js', async (route) => {
       const response = await route.fetch();
       await route.fulfill({ response, body: files.reduce((text, [name, bytes]) => text.replaceAll(name, sha1(bytes)), await response.text()) });
     });
     const { page, errors } = await library(context);
     await opens(page, () => page.setInputFiles('#file', upload(`${set.name}.zip`, zip(files.map(([, bytes], n) => ({ name: `${n}.bin`, bytes }))))));
+    return { set, all, files, context, page, errors };
+  };
+  for (const [board, k] of [[ASTROCADE_ARCADE, 0], [EXIDY_1977, 0], [EXIDY_440, 0], [EXIDY_6502, 2], [STARFIRE, 0], [VERTIGO, 0], [VICTORY, 0], [GRIDLEE, 0], [CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [DOWNTOWN, 2], [IREM_M52, 3], [IREM_M62, 1], [IREM_M72, 5], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [KONAMI_052001, 4], [KONAMI_053251, 3], [KONAMI_TMNT, 2], [NAMCO_MAPPY, 3], [NEMESIS, 8], [SNK68, 3], [SNK_Z80, 9], [NAMCO_SYSTEM1, 2], [TOAPLAN2, 3], [TAITO_X, 0], [TNZS, 1], [NAMCO_8BIT_BOARD, 7], [CAVE_68000, 3], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
+    const { set, all, files, context, page, errors } = await arcade(board, k);
     assert.equal(await page.textContent('#name'), set.title);
     await firstPicture(page);
     await pause(page);
@@ -901,6 +905,20 @@ describe('a game of the person\'s own, opened from the library', () => {
     for (const [name, bytes] of Object.entries(storagesOf(all, set, (rom) => roms[all.roms[rom][2]]))) s.load(name, bytes);
     s.run(at);
     assert.equal(hash, s.hash());
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('an arcade game shows the buttons of its own cabinet under their own names, in the hint and, whole, on the buttons of a phone', async () => {
+    const names = ['Jab Punch', 'Strong Punch', 'Fierce Punch', 'Short Kick', 'Forward Kick', 'Roundhouse Kick', 'Start', 'Coin'];
+    const phone = await arcade(CPS1, 0, devices['iPhone 13 landscape']);
+    assert.deepEqual(await phone.page.locator('.pad-button').allTextContents(), names);
+    const spilt = await phone.page.$$eval('.pad-button', (all) => all.filter((b) => b.scrollWidth > b.clientWidth || b.scrollHeight > b.clientHeight).map((b) => b.textContent));
+    assert.deepEqual(spilt, []);
+    await phone.context.close();
+    const { page, errors, context } = await arcade(CPS1, 0);
+    const hint = (await page.textContent('#hint'))!;
+    for (const name of names) assert.ok(hint.includes(name), `${name} in "${hint}"`);
     assert.deepEqual(errors, []);
     await context.close();
   });

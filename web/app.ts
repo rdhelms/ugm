@@ -1286,7 +1286,9 @@ function buildPad(pad: Pad | null, typing: boolean): void {
     buttons.dataset.count = String(pad.buttons.length);
     buttons.style.setProperty('--columns', String(columns));
     for (const b of pad.buttons) {
-      buttons.append(make('span', { className: b.label.length > 2 ? 'pad-button wide' : 'pad-button', role: 'button', ariaLabel: b.label, dataset: { bit: String(b.bit) } }, b.label));
+      const button = make('span', { className: b.label.length > 2 ? 'pad-button wide' : 'pad-button', role: 'button', ariaLabel: b.label, dataset: { bit: String(b.bit) } }, b.label);
+      button.style.setProperty('--letters', String(Math.max(...b.label.split(' ').map((word) => word.length))));
+      buttons.append(button);
     }
   }
   refit();
