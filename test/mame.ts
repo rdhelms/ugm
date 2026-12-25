@@ -206,10 +206,11 @@ function build(dir: string, name: string, revision: string, exe: string): void {
   // The compilers are CC and CXX where they are set (GCC 15's headers no longer give what MAME_REVISION's sources
   // take from them, so a host whose own GCC is 15 or later sets an earlier one). GCC 14 makes an error of a template
   // body that cannot be valid, which the sol2 that MAME_REVISION holds has (-Wtemplate-body); earlier compilers ignore
-  // the option that turns it off.
+  // the option that turns it off. A compiler for a processor that has fused multiply-adds rounds once where MAME's source
+  // rounds twice, by which a colour or a sample comes out 1 lower; without them each host's MAME gives the same.
   const compilers = [...(process.env.CC ? [`OVERRIDE_CC=${process.env.CC}`] : []), ...(process.env.CXX ? [`OVERRIDE_CXX=${process.env.CXX}`] : [])];
   execFileSync('make', [`-j${availableParallelism()}`, 'REGENIE=1', `SUBTARGET=${name}`, `SOURCES=${BOARD_SOURCES.join(',')}`, 'NOWERROR=1', 'USE_QTDEBUG=0',
-    'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS_CXX=-Wno-template-body', ...compilers],
+    'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS=-ffp-contract=off', 'ARCHOPTS_CXX=-Wno-template-body', ...compilers],
   { cwd: tree, stdio: ['ignore', 'ignore', 'inherit'] });
   mkdirSync(dirname(exe), { recursive: true });
   execFileSync('cp', [join(tree, name), `${exe}.part`]);
