@@ -25,21 +25,17 @@ jobs:
           fail-on-cache-miss: true
       - run: |
           lscpu | grep "Model name"; ldd --version | head -1
+          sed -i 's/^function soundRun/export function soundRun/' checks/snk-z80-mame.ts
           cat > tmp.ts <<'X'
           import { writeFileSync } from 'node:fs';
           import { hashesOf } from './checks/mame-board.ts';
-          import { SNK_Z80 } from './checks/snk-z80-mame.ts';
+          import { SNK_Z80, soundRun } from './checks/snk-z80-mame.ts';
           import { mameGives, setsFor } from './test/mame-board.ts';
           import { boardMame } from './test/mame.ts';
-          const all = setsFor(SNK_Z80), exe = (await boardMame())!, runs = SNK_Z80.runs(all);
-          for (const k of [35, 36, 37, 38]) {
-            const gave = mameGives(exe, SNK_Z80, all, runs[k]);
-            console.log(k, runs[k].name, hashesOf(gave).sound === SNK_Z80.seen[k].sound);
-            writeFileSync(`snd-${k}`, JSON.stringify([...gave.sound!]));
+          const all = setsFor(SNK_Z80), exe = (await boardMame())!;
+          for (let seed = 271; seed < 283; seed++) for (const run of [soundRun(all, 'hal21', seed, 40, 'tones', 2), soundRun(all, 'marvins', seed, 40, 'wave', 0)]) {
+            const gave = mameGives(exe, SNK_Z80, all, run);
+            console.log(seed, run.name, hashesOf(gave).sound);
           }
           X
           node --use-env-proxy tmp.ts
-      - uses: actions/upload-artifact@v4
-        with:
-          name: sound
-          path: snd-*
