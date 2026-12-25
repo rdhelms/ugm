@@ -1,0 +1,902 @@
+// Sunplus's SPG200 series, a whole console on one chip: the processor µ'nSP, 10,240 words of memory, a picture of 320 x 240 of two layers of
+// tiles and 256 sprites, 16 voices of recorded sound, timers, interrupts, a converter of voltages, a serial port and 48 pins. The V.Smile and
+// many games that plug into a television have one.
+//
+// Addresses, of 16-bit words: 0000 to 27FF the memory, 2800 to 3FFF the registers, and from 4000 on what is outside the chip. `ram` holds
+// both of the chip's: a register is the word at its own address, and what a voice changes by itself (its place, its loudness) is there too.
+//
+// One tick is two cycles of the 27 MHz clock. The processor does an instruction in as few ticks as it has accesses, and the clocks, the picture
+// and the sound go on by its cycles in the tick in which it ends; then it waits until the time of those cycles is over. A whole line of the
+// picture is made at once, and so is a sample of the 16 voices. A copy by DMA goes on by one word a tick, and takes none of the
+// chip's time: how much it takes is not known.
+//
+// Outside, the chip has four enables of memories, and register 3D23 says how it shares the addresses among them. Here they are what the
+// V.Smile has: the cartridge on the first three, of which the third may be memory that can be written, and the console's own ROM on the fourth.
+//
+// Source: veesem (ISC; see about.json derivedFrom); how the picture gets darker (register 2830) and what follows a random number, MAME's
+// spg_renderer.cpp and spg2xx_io.cpp (BSD-3-Clause). Not described: sleep, the light pen's and the LCD's registers, the serial port SPI, timer A with
+// two sources other than 1024 Hz and slower, and the converter's automatic conversions.
+component spg200 {
+  in pal: u1;             // 50 pictures a second, of 312 lines
+  in third_ram: u1;       // the third enable is of the memory `extra`
+  in held: u1;            // everything waits
+  in pins_a: u16;
+  in pins_b: u16;
+  in pins_c: u16;
+  in volts_0: u10;
+  in volts_1: u10;
+  in volts_2: u10;
+  in volts_3: u10;
+  in asks_1: u1;          // the external interrupts, one tick long
+  in asks_2: u1;
+  in sent: u1;            // a byte begins to arrive at the serial port
+  in sent_byte: u8;
+  out passed: u8;         // cycles by which the devices go on in this tick
+  out drives_c: u16;      // which pins of port C the chip drives, and with what
+  out gives_c: u16;
+  out gives: u1;          // the serial port's byte has left in this tick
+  out gives_byte: u8;
+  out arrived: u1;        // the byte that was sent to it is there
+  out strobe: u1;         // a sample of the sound, 281,250 a second; 8000 is silence
+  out left_sound: u16;
+  out right_sound: u16;
+  out frame: u1;
+
+  const LINE: u12 = 429 * 4;
+  const PAL_LINE: u12 = 432 * 4;
+  const SECOND: u22 = 421875;   // 27,000,000 / 64; a cycle is 512, which is 32768 / 64
+  const WATCHDOG: u25 = 20250000;
+
+  inst cpu: unsp;
+
+  mem rom: u16[4194304];
+  mem system_rom: u16[1048576];
+  mem extra: u16[131072];
+  mem ram: u16[16384];
+  mem line: u16[320];     // bit 15: nothing yet
+  mem picture: u24[76800];
+  mem list: u8[2048];     // the sprites of a line, 256 places for each depth, first those that do not blend
+  mem listed: u9[8];
+
+  reg starting: u1 = 1;
+  reg ahead: u26;         // cycles by which the chip is ahead of the clock; less than 0 after a copy
+  reg due: u8;            // cycles of the instruction that began the copy
+  reg went: u8;
+  reg barked: u1;
+
+  // What the registers in `ram` come to, for what looks at it in every tick.
+  reg enables: u2;        // how the enables share the addresses
+  reg asked_for: u8;      // the interrupts, after the last instruction
+  reg asked_first: u1;
+  reg driven_c: u16;
+  reg given_c: u16;
+  reg out_left: u16 = 0x8000;
+  reg out_right: u16 = 0x8000;
+
+  // Copies: words left, and whether they are for the sprites.
+  reg left: u16;
+  reg for_sprites: u1;
+
+  reg line_clock: u12;
+  reg lines: u9;
+  reg made: u1;           // a picture is ready
+
+  reg slow_clock: u22;
+  reg slow: u14;          // ticks of 32768 Hz
+  reg start_a: u16;
+  reg start_b: u16;
+  reg watchdog: u25;
+
+  reg asked: u1;          // the converter works
+  reg volts_clock: u16;
+  reg volts_ticks: u3;
+
+  reg sending: u24;       // cycles until the byte has left
+  reg getting: u24;
+  reg leaving: u8;
+  reg coming: u8;
+  reg gone: u1;
+  reg came: u1;
+
+  reg sample_clock: u8;
+  reg envelope_clock: u9;
+  reg envelopes: u13;
+  reg ramp_clock: u4;
+  reg ramps: u13;
+  reg beat: u12;
+  reg in_left: u16 = 0x8000;
+  reg in_right: u16 = 0x8000;
+  reg heard: u1;          // a sample is ready
+  mem steps: u7[16];      // of each voice's ADPCM
+  mem levels: u16[16];
+  mem halves: u4[16];     // which bits of the word at a voice's place are next
+
+  wire where: u22;
+  wire got: u16;
+  wire puts: u1;
+
+  fn outside(a: u22) -> u16 {
+    if enables == 0 { return rom[a]; }
+    if enables == 1 { return rom[a[21] == 0 ? a : zext(a[20:0], 22) + 0x100000]; }
+    match a[21:20] {
+      0 | 1 => { return rom[a]; }
+      2 => { return third_ram == 1 ? extra[a[16:0]] : rom[a]; }
+      _ => { return system_rom[a[19:0]]; }
+    }
+  }
+  // What the picture and the voices read.
+  fn fetch(a: u22) -> u16 { return a[21:14] != 0 ? outside(a) : a[13:0] < 14'h2800 ? ram[a[13:0]] : 0; }
+
+  fn driven(port: u14) -> u16 { return ram[port + 1] & ~ram[port + 3]; }
+  fn level(port: u14) -> u16 { return (ram[port] ^ (ram[port + 1] & ~ram[port + 2])) & ~ram[port + 3]; }
+  fn sampled(port: u14, wires: u16) -> u16 { return (level(port) & driven(port)) | (wires & ~ram[port + 1] & ~ram[port + 3]); }
+
+  fn get(a: u22) -> u16 {
+    if a[21:14] != 0 { return outside(a); }
+    match a[13:0] {
+      14'h2863 => { return ram[14'h2863]; }
+      14'h340F => { return ram[14'h3400] & ~ram[14'h340B]; }
+      14'h3D01 => { return sampled(14'h3D02, pins_a); }
+      14'h3D06 => { return sampled(14'h3D07, pins_b); }
+      14'h3D0B => { return sampled(14'h3D0C, pins_c); }
+      14'h3D1C => { return zext(lines, 16); }
+      14'h3D2B => { return zext(pal, 16); }
+      14'h3D2F => { return zext(cpu.data_segment, 16); }
+      14'h3E02 => { return for_sprites == 1 ? 0 : left; }
+      _ => { return ram[a[13:0]]; }
+    }
+  }
+
+  // Which bits of a register keep what is written there; the ones that do more are in `put`.
+  fn kept(a: u14) -> u16 {
+    if a < 14'h2800 { return 0xFFFF; }
+    match a[13:8] {
+      6'h28 => {
+        match a[7:0] {
+          0x10 | 0x16 | 0x13 | 0x19 | 0x1C | 0x36 | 0x37 => { return 0x1FF; }
+          0x11 | 0x17 | 0x30 => { return 0xFF; }
+          0x12 | 0x14 | 0x15 | 0x18 | 0x1A | 0x1B | 0x70 => { return 0x3FFF; }
+          0x1D => { return 0x1FFF; }
+          0x20 | 0x21 | 0x22 => { return 0xFFFF; }
+          0x2A => { return 3; }
+          0x42 => { return 1; }
+          0x54 => { return 0x3F; }
+          0x62 => { return 7; }
+          0x71 => { return 0x3FF; }
+          _ => { return 0; }
+        }
+      }
+      6'h29 => { return 0x1FF; }
+      6'h2A | 6'h2B => { return 0xFFFF; }
+      6'h2C | 6'h2D | 6'h2E | 6'h2F => { return a[1:0] == 0 ? 0xFFFF : a[1:0] == 3 ? 0x7FFF : 0x1FF; }
+      6'h30 => {
+        match a[3:0] {
+          3 => { return 0x7F7F; }
+          4 => { return 0x7FFF; }
+          5 => { return 0xFF7F; }
+          12 | 13 | 14 | 15 => { return 0; }
+          _ => { return 0xFFFF; }
+        }
+      }
+      6'h32 => { return a[3] == 1 ? 0 : a[2:0] < 4 ? 7 : 0xFFFF; }
+      6'h34 => {
+        match a[7:0] {
+          0x01 => { return 0x7F; }
+          0x02 | 0x06 | 0x07 | 0x08 | 0x09 | 0x0C | 0x14 | 0x15 | 0x16 | 0x18 => { return 0xFFFF; }
+          0x04 => { return 0xFFF; }
+          0x0D => { return 0x388; }
+          _ => { return 0; }
+        }
+      }
+      6'h3D => {
+        match a[7:0] {
+          0x00 => { return 0x1F; }
+          0x02 | 0x03 | 0x04 | 0x05 | 0x07 | 0x08 | 0x09 | 0x0A | 0x0C | 0x0D | 0x0E | 0x0F | 0x12 | 0x13 | 0x16 | 0x17 | 0x21 | 0x2C | 0x2D | 0x30 => { return 0xFFFF; }
+          0x10 => { return 0xF; }
+          0x14 | 0x18 => { return 1; }
+          0x20 => { return 0xC3F6; }
+          0x23 => { return 0xFFE; }
+          0x2E => { return 7; }
+          0x33 | 0x34 | 0x35 => { return 0xFF; }
+          _ => { return 0; }
+        }
+      }
+      6'h3E => { return a[7:0] == 0 ? 0xFFFF : a[7:0] == 1 ? 0x3F : a[7:0] == 3 ? 0x3FFF : 0; }
+      _ => { return 0; }
+    }
+  }
+
+  // The interrupts.
+  proc serial_asks() {
+    let port: u16 = ram[14'h3D30];
+    let state: u16 = ram[14'h3D31];
+    let on: u1 = (port[0] & state[0]) | (port[1] & state[1]);
+    ram[14'h3D22] = (ram[14'h3D22] & 0xFEFF) | cat(7'd0, on, 8'd0);
+  }
+  fn asking() -> u16 { return ram[14'h3D21] & ram[14'h3D22]; }
+  fn picture_asks() -> u1 { return (ram[14'h2862] & ram[14'h2863]) != 0; }
+  fn sound_asks() -> u1 { return ram[14'h3403] != 0; }
+  fn beat_asks() -> u1 { return (ram[14'h3405][15] & ram[14'h3405][14]) | (ram[14'h3417] != 0); }
+  fn interrupts() -> u8 {
+    let io: u16 = asking();
+    return cat((io & 0x008B) != 0, (io & 0x0070) != 0, (io & 0x1200) != 0, beat_asks(), (io & 0x2100) != 0, (io & 0x0C00) != 0, sound_asks(), picture_asks());
+  }
+  fn first_interrupt() -> u1 {
+    let io: u16 = asking();
+    match ram[14'h3D2E][2:0] {
+      0 => { return picture_asks(); }
+      1 => { return sound_asks(); }
+      2 => { return io[11]; }
+      3 => { return io[10]; }
+      4 => { return io[8]; }
+      5 => { return io[9] | io[12]; }
+      6 => { return io[13]; }
+      _ => { return 0; }
+    }
+  }
+
+  // The voices: where the registers of each begin, and its starts and stops.
+  fn voice(c: u4) -> u14 { return cat(6'h30, c, 4'd0); }
+  fn has(set: u16, c: u4) -> u1 { return (set >> c)[0]; }
+  fn turns_of(c: u4) -> u14 { return cat(6'h32, c, 4'd0); }
+  proc begin_voice(c: u4) {
+    let at: u14 = voice(c);
+    halves[c] = 0;
+    steps[c] = 0;
+    levels[c] = 0;
+    if has(ram[14'h3415], c) == 0 { ram[at + 5] = cat(ram[at + 6][7:0], ram[at + 5][7:0]); }
+  }
+  proc stop_voice(c: u4) {
+    let me: u16 = 16'd1 << c;
+    let at: u14 = voice(c);
+    ram[14'h340B] = ram[14'h340B] | me;
+    ram[14'h3416] = ram[14'h3416] & ~me;
+    ram[14'h340A] = ram[14'h340A] & ~me;
+    ram[at + 1] = ram[at + 1] & 0x7FFF;
+  }
+  proc switch_voices(v: u16) {
+    let was: u16 = ram[14'h3400];
+    let idle: u16 = ram[14'h340B];
+    ram[14'h3400] = v;
+    for c: u5 in 0 .. 16 {
+      if has(was, c[3:0]) != has(v, c[3:0]) && has(idle, c[3:0]) == 0 {
+        if has(v, c[3:0]) == 1 { begin_voice(c[3:0]); } else { stop_voice(c[3:0]); }
+      }
+    }
+  }
+  proc release_voices(v: u16) {
+    let was: u16 = ram[14'h340B];
+    ram[14'h340B] = was & ~v;
+    for c: u5 in 0 .. 16 {
+      if has(was & v & ram[14'h3400], c[3:0]) == 1 { begin_voice(c[3:0]); }
+    }
+  }
+
+  fn serial_time() -> u24 { return zext(17'h10000 - zext(cat(ram[14'h3D34][7:0], ram[14'h3D33][7:0]), 17), 24) * (ram[14'h3D30][5] == 1 ? 176 : 160); }
+
+  proc put(a: u22, v: u16) {
+    if a[21:14] != 0 {
+      if enables[1] == 1 && a[21:20] == 2 && third_ram == 1 { extra[a[16:0]] = v; }
+      return;
+    }
+    let r: u14 = a[13:0];
+    if r >= 14'h3000 && r < 14'h3100 && r[3:0] == 0 { halves[r[7:4]] = 0; }
+    match r {
+      14'h2863 => { ram[r] = ram[r] & ~(v & 7); }
+      14'h2872 => {
+        left = v;
+        for_sprites = 1;
+        if v == 0 && ram[14'h2862][2] == 1 { ram[14'h2863] = ram[14'h2863] | 4; }
+      }
+      14'h3400 => { switch_voices(v); }
+      14'h3403 | 14'h3417 | 14'h3D22 => { ram[r] = ram[r] & ~v; }
+      14'h3404 => {
+        ram[r] = v & 0xFFF;
+        beat = v[11:0];
+      }
+      14'h3405 => { ram[r] = cat(v[15], ram[r][14] & ~v[14], v[13:0]); }
+      14'h340A => { ram[r] = v & ram[14'h3400] & ~ram[14'h340B]; }
+      14'h340B => { release_voices(v); }
+      14'h3410 => { in_left = v; }
+      14'h3411 => { in_right = v; }
+      14'h3D01 | 14'h3D06 | 14'h3D0B => { ram[r + 1] = v; }
+      14'h3D11 => { slow = 0; }
+      14'h3D12 => {
+        start_a = v;
+        ram[r] = v;
+      }
+      14'h3D16 => {
+        start_b = v;
+        ram[r] = v;
+      }
+      14'h3D15 => { ram[14'h3D22] = ram[14'h3D22] & 0xF7FF; }
+      14'h3D19 => { ram[14'h3D22] = ram[14'h3D22] & 0xFBFF; }
+      14'h3D20 => {
+        if v[15] == 1 && ram[r][15] == 0 { watchdog = 0; }
+        ram[r] = v & 0xC3F6;
+      }
+      14'h3D24 => { if v == 0x55AA { watchdog = 0; } }
+      14'h3D25 => { convert(v); }
+      14'h3D30 => { set_serial(v); }
+      14'h3D31 => {
+        ram[r] = ram[r] & ~(v & 3);
+        serial_asks();
+      }
+      14'h3D35 => {
+        ram[r] = v & 0xFF;
+        if ram[14'h3D30][7] == 1 && ram[14'h3D31][6] == 0 {
+          leaving = v[7:0];
+          ram[14'h3D31] = (ram[14'h3D31] & 0xFFFD) | 0x40;
+          sending = serial_time();
+        }
+      }
+      14'h3E02 => {
+        left = v;
+        for_sprites = 0;
+      }
+      _ => { if kept(r) != 0 { ram[r] = v & kept(r); } }
+    }
+    if r == 14'h3D23 { enables = v[7:6]; }
+    if r >= 14'h3D0B && r < 14'h3D10 {
+      driven_c = driven(14'h3D0C);
+      given_c = level(14'h3D0C);
+    }
+  }
+
+  // The converter of voltages. Bit 13: it is ready, or asks for an interrupt.
+  proc convert(v: u16) {
+    var state: u16 = (v & 0x177F) | (ram[14'h3D25] & 0x2000 & ~v);
+    if state[13] == 0 { ram[14'h3D22] = ram[14'h3D22] & 0xDFFF; }
+    if v[0] == 0 { asked = 0; }
+    else {
+      state = state | 0x2000;
+      if v[12] == 1 {
+        state = state & 0xCFFF;
+        asked = 1;
+        ram[14'h3D27] = ram[14'h3D27] & 0x7FFF;
+      }
+    }
+    ram[14'h3D25] = state;
+  }
+  proc converts(n: u8) {
+    if asked == 0 { return; }
+    volts_clock = volts_clock + zext(n, 16);
+    if volts_clock < 16 { return; }
+    volts_clock = volts_clock - 16;
+    volts_ticks = volts_ticks + 1;
+    let state: u16 = ram[14'h3D25];
+    if (volts_ticks & ~(3'd7 << state[3:2])) != 0 { return; }
+    asked = 0;
+    let v: u10 = state[5] == 1 ? (state[4] == 1 ? volts_3 : volts_2) : state[4] == 1 ? volts_1 : volts_0;
+    ram[14'h3D27] = cat(6'h20, v);
+    ram[14'h3D25] = state | 0x2000;
+    if state[9] == 1 { ram[14'h3D22] = ram[14'h3D22] | 0x2000; }
+  }
+
+  // The serial port. Its states, register 3D31: 7 a byte is there, 6 one is leaving, 1 one may be given, 0 one has arrived.
+  proc set_serial(v: u16) {
+    let was: u1 = ram[14'h3D30][7];
+    ram[14'h3D30] = v;
+    if v[6] == 0 { ram[14'h3D36] = 0; }
+    serial_asks();
+    if v[7] == was { return; }
+    if v[7] == 1 { ram[14'h3D31] = ram[14'h3D31] | 2; }
+    else {
+      ram[14'h3D31] = ram[14'h3D31] & 0xFFBD;
+      sending = 0;
+    }
+  }
+  proc serial(n: u8) {
+    if sending != 0 {
+      if sending > zext(n, 24) { sending = sending - zext(n, 24); }
+      else {
+        sending = 0;
+        gone = 1;
+        ram[14'h3D31] = (ram[14'h3D31] & 0xFFBF) | 2;
+        serial_asks();
+      }
+    }
+    if getting != 0 {
+      if getting > zext(n, 24) { getting = getting - zext(n, 24); }
+      else {
+        getting = 0;
+        came = 1;
+        ram[14'h3D31] = ram[14'h3D31] | 0x81;
+        ram[14'h3D36] = zext(coming, 16);
+        serial_asks();
+      }
+    }
+  }
+
+  // The timers. Every how many ticks of 32768 Hz each counts, as a power of two; 15: never.
+  fn rate_a() -> u4 {
+    let way: u16 = ram[14'h3D13];
+    if way[2:0] == 5 {
+      match way[5:3] {
+        0 => { return 4; }
+        1 => { return 5; }
+        2 => { return 7; }
+        3 => { return 4'd12 - zext(ram[14'h3D10][1:0], 4); }
+        4 => { return 13; }
+        5 => { return 14; }
+        _ => { return 15; }
+      }
+    }
+    if way[5:3] != 6 { return 15; }
+    return way[2:0] == 2 ? 0 : way[2:0] == 3 ? 2 : way[2:0] == 4 ? 3 : 15;
+  }
+  fn rate_b() -> u4 {
+    let way: u3 = ram[14'h3D17][2:0];
+    return way == 2 ? 0 : way == 3 ? 2 : way == 4 ? 3 : 15;
+  }
+  fn whole(power: u4) -> u1 { return power != 15 && (slow & ~(14'h3FFF << power)) == 0; }
+  proc timers(n: u8) {
+    slow_clock = slow_clock + cat(5'd0, n, 9'd0);
+    if slow_clock < SECOND { return; }
+    slow_clock = slow_clock - SECOND;
+    slow = slow + 1;
+    var asks: u16 = 0;
+    if ram[14'h3D14][0] == 1 && whole(rate_a()) == 1 {
+      let next: u16 = ram[14'h3D12] + 1;
+      ram[14'h3D12] = next == 0 ? start_a : next;
+      if next == 0 { asks = asks | 0x800; }
+    }
+    if ram[14'h3D18][0] == 1 && whole(rate_b()) == 1 {
+      let then: u16 = ram[14'h3D16] + 1;
+      ram[14'h3D16] = then == 0 ? start_b : then;
+      if then == 0 { asks = asks | 0x400; }
+    }
+    if whole(3) == 1 { asks = asks | 0x40; }
+    if whole(4) == 1 { asks = asks | 0x20; }
+    if whole(5) == 1 { asks = asks | 0x10; }
+    if whole(4'd8 - zext(ram[14'h3D10][3:2], 4)) == 1 { asks = asks | 2; }
+    if whole(4'd12 - zext(ram[14'h3D10][1:0], 4)) == 1 { asks = asks | 1; }
+    if whole(13) == 1 { asks = asks | 8; }
+    ram[14'h3D22] = ram[14'h3D22] | asks;
+  }
+
+  // The picture. A colour is 5 bits each of red, green and blue; bit 15 lets see what is behind.
+  fn mixed(old: u5, new: u5) -> u5 {
+    let share: u8 = zext(ram[14'h282A][1:0], 8) + 1;
+    return ((zext(old, 8) * (4 - share)) >> 2)[4:0] + ((zext(new, 8) * share) >> 2)[4:0];
+  }
+  proc dot(x: u9, c: u16, blends: u1) {
+    if c[15] == 1 { return; }
+    let old: u16 = line[x];
+    line[x] = blends == 1 && old[15] == 0 ? cat(1'd0, mixed(old[14:10], c[14:10]), mixed(old[9:5], c[9:5]), mixed(old[4:0], c[4:0])) : c;
+  }
+  // The colour of dot `n` of a row of dots that begins at `row`, of `bits` bits each, the highest bit of the lower byte first.
+  fn colour(row: u22, n: u9, bits: u5, palette: u4) -> u16 {
+    let first: u13 = zext(n, 13) * zext(bits, 13);
+    let word: u16 = fetch(row + zext(first[12:4], 22));
+    if bits == 16 { return word; }
+    var two: u32 = cat(word[7:0], word[15:8], 16'd0);
+    if bits == 6 && first[3:0] > 10 {
+      let more: u16 = fetch(row + zext(first[12:4], 22) + 1);
+      two = cat(two[31:16], more[7:0], more[15:8]);
+    }
+    let v: u8 = (two >> (6'd32 - zext(first[3:0], 6) - zext(bits, 6)))[7:0];
+    match bits {
+      2 => { return ram[cat(6'h2B, palette, 2'd0, v[1:0])]; }
+      4 => { return ram[cat(6'h2B, palette, v[3:0])]; }
+      6 => { return ram[cat(6'h2B, palette[3:2], v[5:0])]; }
+      _ => { return ram[cat(6'h2B, v)]; }
+    }
+  }
+  // Where the row `y` of a tile begins, whose width and height are 8 << w and 8 << h.
+  fn row_of(from: u16, tile: u16, y: u6, w: u2, h: u2, bits: u5) -> u22 {
+    let words: u22 = ((zext(bits, 22) << w) >> 1);
+    return cat(from, 6'd0) + ((zext(tile, 22) << (3'd3 + zext(h, 3))) + zext(y, 22)) * words;
+  }
+
+  proc layer(b: u1) {
+    let at: u14 = b == 1 ? 14'h2816 : 14'h2810;
+    let looks: u16 = ram[at + 2];
+    let way: u16 = ram[at + 3];
+    var y: u16 = zext(lines, 16);
+    if way[6] == 1 {
+      let more: u16 = ram[14'h281C];
+      y = ((y * more) >> 5) + sext(ram[14'h281D][12:0], 16) + 128 - (more << 2);
+    }
+    if y >= 240 { return; }
+    let down: u8 = y[7:0] + ram[at + 1][7:0];
+    let across: u9 = ram[at][8:0] + (way[4] == 1 ? ram[cat(6'h29, down)][8:0] : 0);
+    let bits: u5 = way[0] == 1 && way[7] == 1 ? 16 : zext(cat(zext(looks[1:0], 3) + 3'd1, 1'd0), 5);
+    let w: u2 = looks[5:4];
+    let h: u2 = looks[7:6];
+    if way[0] == 1 {
+      let high: u16 = fetch(zext(ram[at + 5], 22) + zext(down[7:1], 22));
+      let row: u22 = cat(down[0] == 1 ? high[13:8] : high[5:0], fetch(zext(ram[at + 4], 22) + zext(down, 22)));
+      for x: u9 in 0 .. 320 { dot(x, colour(row, x + across, bits, looks[11:8]), way[8]); }
+      return;
+    }
+    var tile: u16 = 0;
+    var from: u22 = 0;
+    var palette: u4 = looks[11:8];
+    var back: u1 = looks[2];
+    var blends: u1 = way[8];
+    let last: u6 = ~(6'h38 << w)[5:0];
+    let tall: u6 = ~(6'h38 << h)[5:0];
+    for x: u9 in 0 .. 320 {
+      let there: u9 = x + across;
+      let n: u6 = there[5:0] & last;
+      if x == 0 || n == 0 {
+        let place: u16 = way[2] == 1 ? 0 : ((zext(down, 16) >> (3'd3 + zext(h, 3))) << (3'd6 - zext(w, 3))) + (zext(there, 16) >> (3'd3 + zext(w, 3)));
+        tile = fetch(zext(ram[at + 4], 22) + zext(place, 22));
+        var over: u1 = looks[3];
+        if way[1] == 0 {
+          let both: u16 = fetch(zext(ram[at + 5], 22) + zext(place[15:1], 22));
+          let one: u8 = place[0] == 1 ? both[15:8] : both[7:0];
+          palette = one[3:0];
+          back = one[4];
+          over = one[5];
+          blends = one[6];
+        }
+        let into: u6 = down[5:0] & tall;
+        from = row_of(ram[b == 1 ? 14'h2821 : 14'h2820], tile, over == 1 ? tall - into : into, w, h, bits);
+      }
+      if tile != 0 { dot(x, colour(from, zext(back == 1 ? last - n : n, 9), bits, palette), blends); }
+    }
+  }
+
+  proc sprite(k: u8) {
+    let at: u14 = cat(4'hB, k, 2'd0);
+    let looks: u16 = ram[at + 3];
+    let bits: u5 = zext(cat(zext(looks[1:0], 3) + 3'd1, 1'd0), 5);
+    let w: u2 = looks[5:4];
+    let h: u2 = looks[7:6];
+    let last: u6 = ~(6'h38 << w)[5:0];
+    let tall: u6 = ~(6'h38 << h)[5:0];
+    let into: u6 = (zext(lines, 10) - top(k))[5:0];
+    let row: u22 = row_of(ram[14'h2822], ram[at], looks[3] == 1 ? tall - into : into, w, h, bits);
+    let side: u10 = 10'd160 + sext(ram[at + 1][8:0], 10) - (10'd4 << w);
+    for n: u7 in 0 .. 64 {
+      let x: u10 = side + zext(n, 10);
+      if x < 320 { dot(x[8:0], colour(row, zext(looks[2] == 1 ? last - n[5:0] : n[5:0], 9), bits, looks[11:8]), looks[14]); }
+      if n[5:0] == last { return; }
+    }
+  }
+  fn top(k: u8) -> u10 {
+    let at: u14 = cat(4'hB, k, 2'd0);
+    return 10'd128 - sext(ram[at + 2][8:0], 10) - (10'd4 << ram[at + 3][7:6]);
+  }
+  proc find_sprites() {
+    for i: u4 in 0 .. 8 { listed[i[2:0]] = 0; }
+    if ram[14'h2842][0] == 0 { return; }
+    for k: u9 in 0 .. 256 {
+      let at: u14 = cat(4'hB, k[7:0], 2'd0);
+      let looks: u16 = ram[at + 3];
+      if ram[at] != 0 && zext(lines, 10) - top(k[7:0]) < (10'd8 << looks[7:6]) {
+        let which: u3 = cat(looks[13:12], looks[14]);
+        list[cat(which, listed[which][7:0])] = k[7:0];
+        listed[which] = listed[which] + 1;
+      }
+    }
+  }
+  proc sprites(which: u3) {
+    for i: u9 in 0 .. 256 {
+      if i == listed[which] { return; }
+      sprite(list[cat(which, i[7:0])]);
+    }
+  }
+  fn darker(c: u5) -> u8 {
+    let v: u8 = cat(c, c[4:2]);
+    let less: u8 = ram[14'h2830][7:0];
+    return v > less ? v - less : 0;
+  }
+  proc draw() {
+    for x: u9 in 0 .. 320 { line[x] = 0x8000; }
+    find_sprites();
+    for z: u3 in 0 .. 4 {
+      if ram[14'h2813][3] == 1 && ram[14'h2812][13:12] == z[1:0] { layer(0); }
+      if ram[14'h2819][3] == 1 && ram[14'h2818][13:12] == z[1:0] { layer(1); }
+      sprites(cat(z[1:0], 1'd0));
+      sprites(cat(z[1:0], 1'd1));
+    }
+    let to: u17 = zext(lines[7:0], 17) * 320;
+    for x: u9 in 0 .. 320 {
+      let c: u16 = line[x];
+      picture[to + zext(x, 17)] = c[15] == 1 ? 0 : cat(darker(c[14:10]), darker(c[9:5]), darker(c[4:0]));
+    }
+  }
+  proc scan(n: u8) {
+    line_clock = line_clock + zext(n, 12);
+    let long: u12 = pal == 1 ? PAL_LINE : LINE;
+    if line_clock < long { return; }
+    line_clock = line_clock - long;
+    let on: u16 = ram[14'h2862];
+    if lines == ram[14'h2836][8:0] && on[1] == 1 { ram[14'h2863] = ram[14'h2863] | 2; }
+    if lines < 240 { draw(); }
+    if lines == 239 {
+      if on[0] == 1 { ram[14'h2863] = ram[14'h2863] | 1; }
+      made = 1;
+    }
+    if lines >= (pal == 1 ? 311 : 261) {
+      ram[14'h2863] = ram[14'h2863] & 6;
+      lines = 0;
+    } else { lines = lines + 1; }
+  }
+
+  // The voices.
+  const STEP: u16[89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173,
+    190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818,
+    18500, 20350, 22385, 24623, 27086, 29794, 32767,
+  ];
+  fn within(v: u32, low: u32, high: u32) -> u32 { return slt(v, low) ? low : slt(high, v) ? high : v; }
+  proc decode(c: u4, code: u4) {
+    let step: u32 = zext(STEP[steps[c]], 32);
+    let way: u32 = (step >> 3) + (code[0] == 1 ? step >> 2 : 0) + (code[1] == 1 ? step >> 1 : 0) + (code[2] == 1 ? step : 0);
+    let v: u32 = sext(levels[c], 32);
+    levels[c] = within(code[3] == 1 ? v - way : v + way, 0 - 32768, 32767)[15:0];
+    let next: u7 = steps[c];
+    let more: u7 = next + (zext(code[1:0], 7) << 1) + 2;
+    steps[c] = code[2] == 1 ? (more > 88 ? 88 : more) : next == 0 ? 0 : next - 1;
+  }
+  // A voice gets its next number. FFFF, or FF, ends a sound: it stops, or goes on from another place.
+  proc forward(c: u4) {
+    let at: u14 = voice(c);
+    let way: u16 = ram[at + 1];
+    ram[at + 9] = ram[at + 11];
+    if way[13:12] == 0 { return; }
+    let word: u16 = fetch(cat(way[5:0], ram[at]));
+    let half: u4 = halves[c];
+    let eight: u8 = (word >> half)[7:0];
+    let ends: u1 = way[15:14] == 0 ? eight == 0xFF : word == 0xFFFF;
+    if ends == 1 {
+      if way[13:12] == 1 { stop_voice(c); }
+      if way[13:12] == 2 {
+        ram[at] = ram[at + 2];
+        ram[at + 1] = cat(1'd0, way[14:6], way[11:6]);
+        halves[c] = 0;
+      }
+    } else if way[15] == 1 {
+      decode(c, (word >> half)[3:0]);
+      ram[at + 11] = levels[c] ^ 0x8000;
+    } else {
+      ram[at + 11] = way[14] == 1 ? word : cat(eight, eight);
+    }
+    let past: u5 = way[15] == 1 ? zext(halves[c], 5) + 4 : way[14] == 1 ? 16 : zext(halves[c], 5) + 8;
+    if way[15:14] != 1 { halves[c] = past[4] == 1 ? 0 : past[3:0]; }
+    if past[4] == 1 {
+      let next: u22 = cat(ram[at + 1][5:0], ram[at]) + 1;
+      ram[at] = next[15:0];
+      ram[at + 1] = cat(ram[at + 1][15:6], next[21:16]);
+    }
+  }
+  proc sound() {
+    var left_sum: u32 = 0;
+    var right_sum: u32 = 0;
+    for n: u5 in 0 .. 16 {
+      let c: u4 = n[3:0];
+      if has(ram[14'h3400] & ~ram[14'h340B], c) == 1 {
+        let at: u14 = voice(c);
+        let turn: u14 = turns_of(c);
+        let phase: u20 = cat(1'd0, ram[turn + 1][2:0], ram[turn + 5]) + cat(1'd0, ram[turn][2:0], ram[turn + 4]);
+        ram[turn + 1] = zext(phase[18:16], 16);
+        ram[turn + 5] = phase[15:0];
+        if phase[19] == 1 {
+          ram[14'h3403] = ram[14'h3403] | (ram[14'h3402] & (16'd1 << c));
+          forward(c);
+        }
+        let old: u40 = zext(ram[at + 9], 40) * (40'h80000 - zext(phase[18:0], 40));
+        let new: u40 = zext(ram[at + 11], 40) * zext(phase[18:0], 40);
+        let v: u16 = old[34:19] + new[34:19] - 0x8000;
+        let loud: u32 = sar(sext(v, 32) * zext(ram[at + 5][6:0], 32), 7);
+        let side: u16 = ram[at + 3];
+        let to_right: u32 = side[14:8] > 63 ? 127 : zext(cat(side[14:8], 1'd0), 32);
+        let to_left: u32 = side[14:8] < 65 ? 127 : (32'd128 - zext(side[14:8], 32)) << 1;
+        left_sum = left_sum + sar(loud * to_left * zext(side[6:0], 32), 14);
+        right_sum = right_sum + sar(loud * to_right * zext(side[6:0], 32), 14);
+      }
+    }
+    let less: u3 = 3'd4 - zext(ram[14'h340D][7:6], 3);
+    let all: u32 = zext(ram[14'h3401][6:0], 32);
+    out_left = sar((sar(left_sum, less) + zext(in_left, 32) - 0x8000) * all, 7)[15:0] ^ 0x8000;
+    out_right = sar((sar(right_sum, less) + zext(in_right, 32) - 0x8000) * all, 7)[15:0] ^ 0x8000;
+    ram[14'h3412] = out_left;
+    ram[14'h3413] = out_right;
+    heard = 1;
+  }
+
+  const ENVELOPE_RATE: u4[16] = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 13, 13, 13, 13];
+  const RAMP_RATE: u4[8] = [2, 4, 6, 8, 10, 12, 13, 13];
+  fn turns(clock: u13, power: u4) -> u1 { return (clock & ~(13'h1FFF << power)) == 0; }
+  proc envelope(c: u4) {
+    let at: u14 = voice(c);
+    let speed: u4 = (ram[14'h3406 + zext(c[3:2], 14)] >> cat(c[1:0], 2'd0))[3:0];
+    if has(ram[14'h3415], c) == 1 || has(ram[14'h340A], c) == 1 || turns(envelopes, ENVELOPE_RATE[speed]) == 0 { return; }
+    let now: u16 = ram[at + 5];
+    if now[15:8] > 1 {
+      ram[at + 5] = now - 0x100;
+      return;
+    }
+    let shape: u16 = ram[at + 4];
+    let goal: u7 = shape[14:8];
+    var loud: u7 = now[6:0];
+    if loud != goal {
+      if shape[7] == 1 {
+        loud = zext(loud, 8) < zext(goal, 8) + zext(shape[6:0], 8) ? goal : loud - shape[6:0];
+        if loud == 0 {
+          ram[at + 5] = 0;
+          stop_voice(c);
+          return;
+        }
+      } else { loud = zext(loud, 8) + zext(shape[6:0], 8) > zext(goal, 8) ? goal : loud + shape[6:0]; }
+    }
+    if loud == goal { next_shape(c); }
+    ram[at + 5] = cat(ram[at + 6][7:0], 1'd0, loud);
+  }
+  proc next_shape(c: u4) {
+    let at: u14 = voice(c);
+    let from: u22 = cat(ram[at + 7][5:0], ram[at + 8]) + zext(ram[at + 10][8:0], 22);
+    let again: u16 = ram[at + 6];
+    if again[8] == 1 {
+      if again[15:9] > 1 {
+        ram[at + 6] = again - 0x200;
+        return;
+      }
+      ram[at + 10] = cat(ram[at + 10][15:9], fetch(from + 2)[8:0]);
+    } else { ram[at + 10] = cat(ram[at + 10][15:9], ram[at + 10][8:0] + 2); }
+    ram[at + 4] = fetch(from);
+    ram[at + 6] = fetch(from + 1);
+    if ram[at + 7][6] == 1 && ram[at + 10][8:0] == ram[at + 7][15:7] { ram[14'h3417] = ram[14'h3417] | (16'd1 << c); }
+  }
+  proc bend(c: u4) {
+    let turn: u14 = turns_of(c);
+    let now: u32 = zext(cat(ram[turn][2:0], ram[turn + 4]), 32);
+    let goal: u32 = zext(cat(ram[turn + 2][2:0], ram[turn + 6]), 32);
+    let way: u16 = ram[turn + 7];
+    if has(ram[14'h3418], c) == 0 || now == goal || turns(envelopes, zext(way[15:13], 4) + 3) == 0 { return; }
+    let next: u32 = way[12] == 1 ? within(now - zext(way[11:0], 32), goal, 0x7FFFF) : within(now + zext(way[11:0], 32), 0, goal);
+    ram[turn] = zext(next[18:16], 16);
+    ram[turn + 4] = next[15:0];
+  }
+  proc ramp(c: u4) {
+    let at: u14 = voice(c);
+    if has(ram[14'h340A], c) == 0 || turns(ramps, RAMP_RATE[ram[turns_of(c) + 3][2:0]]) == 0 { return; }
+    let now: u16 = ram[at + 5];
+    let by: u7 = ram[at + 10][15:9];
+    ram[at + 5] = cat(now[15:7], now[6:0] > by ? now[6:0] - by : 7'd0);
+    if now[6:0] <= by { stop_voice(c); }
+  }
+  proc sounds(n: u8) {
+    sample_clock = sample_clock + n;
+    if sample_clock >= 96 {
+      sample_clock = sample_clock - 96;
+      sound();
+    }
+    envelope_clock = envelope_clock + zext(n, 9);
+    if envelope_clock < 384 { return; }
+    envelope_clock = envelope_clock - 384;
+    envelopes = envelopes + 1;
+    for k: u5 in 0 .. 16 {
+      if has(ram[14'h3400] & ~ram[14'h340B], k[3:0]) == 1 {
+        envelope(k[3:0]);
+        bend(k[3:0]);
+      }
+    }
+    ramp_clock = ramp_clock + 1;
+    if ramp_clock == 13 {
+      ramp_clock = 0;
+      ramps = ramps + 1;
+      for k: u5 in 0 .. 16 { if has(ram[14'h3400] & ~ram[14'h340B], k[3:0]) == 1 { ramp(k[3:0]); } }
+    }
+    if beat == 0 { return; }
+    beat = beat - 1;
+    if beat != 0 { return; }
+    beat = ram[14'h3404][11:0];
+    let count: u16 = ram[14'h3405];
+    let after: u14 = count[13:0] == 0 ? 0 : count[13:0] - 1;
+    ram[14'h3405] = cat(count[15], count[14] | (count[15] & (after == 0)), after);
+  }
+
+  fn random(v: u16) -> u16 { return cat(1'd0, v[13:0], v[14] ^ v[13]); }
+
+  proc start() {
+    starting = 0;
+    for n: u5 in 0 .. 16 {
+      ram[voice(n[3:0]) + 9] = 0x8000;
+      ram[voice(n[3:0]) + 11] = 0x8000;
+    }
+    ram[14'h281C] = 0x20;
+    ram[14'h2836] = 0x1FF;
+    ram[14'h2837] = 0x1FF;
+    ram[14'h3412] = 0x8000;
+    ram[14'h3413] = 0x8000;
+    ram[14'h3D13] = 0x36;
+    ram[14'h3D17] = 6;
+    ram[14'h3D23] = 0x28;
+    ram[14'h3D2C] = 0x1418;
+    ram[14'h3D2D] = 0x1658;
+    ram[14'h3D2E] = 7;
+    ram[14'h3D31] = 0x20;
+  }
+
+  comb {
+    where = left == 0 ? cpu.address : for_sprites == 1 ? zext(ram[14'h2870], 22) : cat(ram[14'h3E01][5:0], ram[14'h3E00]);
+    got = get(where);
+    puts = left == 0 && held == 0 && cpu.write == 1;
+    passed = went;
+    drives_c = driven_c;
+    gives_c = given_c;
+    gives = gone;
+    gives_byte = leaving;
+    arrived = came;
+    strobe = heard;
+    left_sound = out_left;
+    right_sound = out_right;
+    frame = made;
+    cpu.reset = starting | barked;
+    cpu.go = (ahead == 0 || ahead[25] == 1) && left == 0 && held == 0 && starting == 0;
+    cpu.data = got;
+    cpu.irq = asked_for;
+    cpu.fiq = asked_first;
+    cpu.set_segment = puts == 1 && where == 0x3D2F;
+    cpu.segment = cpu.value[5:0];
+  }
+
+  // Everything beside the processor goes on by the cycles of an instruction.
+  proc go_on(n: u8) {
+    converts(n);
+    serial(n);
+    timers(n);
+    sounds(n);
+    scan(n);
+    if ram[14'h3D20][15] == 1 {
+      watchdog = watchdog + zext(n, 25);
+      if watchdog >= WATCHDOG {
+        watchdog = 0;
+        barked = 1;
+      }
+    }
+  }
+  proc copy() {
+    put(for_sprites == 1 ? cat(12'h00B, ram[14'h2871][9:0]) : zext(ram[14'h3E03][13:0], 22), got);
+    if for_sprites == 1 {
+      ram[14'h2870] = ram[14'h2870] + 1;
+      ram[14'h2871] = zext(ram[14'h2871][9:0] + 1, 16);
+      if left == 1 && ram[14'h2862][2] == 1 { ram[14'h2863] = ram[14'h2863] | 4; }
+    } else {
+      ram[14'h3E03] = zext(ram[14'h3E03][13:0] + 1, 16);
+      ram[14'h3E00] = where[15:0] + 1;
+      if where[15:0] == 0xFFFF { ram[14'h3E01] = zext(where[21:16] + 1, 16); }
+    }
+    left = left - 1;
+  }
+
+  tick {
+    made = 0;
+    heard = 0;
+    gone = 0;
+    came = 0;
+    barked = 0;
+    went = 0;
+    if starting == 1 { start(); }
+    else if held == 0 {
+      if left != 0 { copy(); }
+      else if puts == 1 { put(where, cpu.value); }
+      else if where[21:8] == 0x3D {
+        if where[7:0] == 0x2C || where[7:0] == 0x2D { ram[where[13:0]] = random(got); }
+        if where[7:0] == 0x36 { ram[14'h3D31] = ram[14'h3D31] & 0xFF7F; }
+      }
+      if asks_1 == 1 { ram[14'h3D22] = ram[14'h3D22] | 0x200; }
+      if asks_2 == 1 { ram[14'h3D22] = ram[14'h3D22] | 0x1000; }
+      if sent == 1 && getting == 0 && ram[14'h3D30][6] == 1 {
+        coming = sent_byte;
+        getting = serial_time();
+      }
+      let n: u8 = due + cpu.cycles;
+      ahead = ahead - 2 + zext(cpu.cycles, 26);
+      if left != 0 { due = n; }
+      else if n != 0 {
+        due = 0;
+        went = n;
+        go_on(n);
+        asked_for = interrupts();
+        asked_first = first_interrupt();
+      }
+    }
+  }
+}

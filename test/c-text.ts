@@ -2,7 +2,7 @@
 
 import { execFileSync } from 'node:child_process';
 
-// The value of a constant expression of C: whole numbers, parentheses, and + - * / & | << >>.
+// The value of a constant expression of C: whole numbers, parentheses, and + - * / & ^ | << >>.
 export function value(text: string): number {
   const tokens = text.match(/0x[0-9a-f]+|\d+|<<|>>|[-+*/&|()]|\S/gi) ?? [];
   let at = 0;
@@ -13,13 +13,13 @@ export function value(text: string): number {
     if (!/^\d/.test(t ?? '')) throw new Error(`"${text}" is no constant that this reads`);
     return BigInt(t);
   };
-  const LEVELS = [['|'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/']];
+  const LEVELS = [['|'], ['^'], ['&'], ['<<', '>>'], ['+', '-'], ['*', '/']];
   const level = (n: number): bigint => {
     if (n === LEVELS.length) return atom();
     let v = level(n + 1);
     while (LEVELS[n].includes(tokens[at])) {
       const op = tokens[at++], w = level(n + 1);
-      v = op === '|' ? v | w : op === '&' ? v & w : op === '<<' ? v << w : op === '>>' ? v >> w : op === '+' ? v + w : op === '-' ? v - w : op === '*' ? v * w : v / w;
+      v = op === '|' ? v | w : op === '^' ? v ^ w : op === '&' ? v & w : op === '<<' ? v << w : op === '>>' ? v >> w : op === '+' ? v + w : op === '-' ? v - w : op === '*' ? v * w : v / w;
     }
     return v;
   };

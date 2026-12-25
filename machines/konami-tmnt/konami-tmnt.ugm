@@ -305,6 +305,7 @@ component konami_tmnt_board(BOARD: u2 = 0) {
     voice.din = scpu.data;
     voice.start = starts_voice;
     voice.reset = ~orders[1];
+    voice.md = 1;
     voice.data = speech[voice.addr];
 
     // MAME's volumes: the YM2151's two sides whole, 0.33 of the 007232, on BOARD 1 0.2, 0.6 of the uPD7759 and half of the song

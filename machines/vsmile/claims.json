@@ -1,0 +1,52 @@
+{
+  "machine": "vsmile",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-veesem",
+      "subject": "vsmile",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test cartridge (checks/vsmile-test-card.ts), with words of UGM's own in place of the console's ROM, shows over 189 pictures, in which a person moves the stick of the first controller and holds its buttons in seven ways, every dot that it shows in veesem's V.Smile, and leaves at the end the same memory, in which are the bytes that the controller said, at 60 and at 50 pictures a second. The second controller, Help, the darkening of the picture and a cartridge with memory are not compared, and no original console and no published cartridge has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "veesem's V.Smile, driven by test/vsmile-oracle.cpp",
+        "url": "https://github.com/sp1187/veesem/tree/42fb8f07e7418f16ccfb7364127aef2217dda641/src/core",
+        "revision": "42fb8f07e7418f16ccfb7364127aef2217dda641",
+        "licence": "ISC; the programs and the sums of what veesem gives for them: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "veesem (src/core) at revision 42fb8f07e7418f16ccfb7364127aef2217dda641",
+          "url": "https://github.com/sp1187/veesem/tree/42fb8f07e7418f16ccfb7364127aef2217dda641/src/core"
+        }
+      },
+      "check": "vsmile-test-card",
+      "expect": {
+        "unit": "picture rate",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "vsmile",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), vsmile runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that vsmile uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs vsmile).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "vsmile-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

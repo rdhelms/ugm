@@ -5,7 +5,7 @@
 // One tick with clock_enable = 1 is an instruction, 6 clocks. `rom` is the byte at `address`, whose ROM is outside this
 // component. The pages of the ROM have 64 bytes, through which the program counter goes in the order of a shift register.
 //
-// Two tables of the chip were made to the customer's order, and are outside this component too. One gives for each opcode
+// Two tables of the chip were made to the customer's order, and are outside this component too (`tms1000_tables`). One gives for each opcode
 // (`rom`) what the adder does with it: `micro`, whose bits are named below, 0 for nothing. Few customers ordered another
 // than tms1100_micro. The other gives the levels of the pins O0 to O7 for the 5 bits of `o`: the status latch and A.
 //
@@ -163,6 +163,116 @@ component tms1000(MODEL: u2 = 0) {
         }
       }
       if write == 1 { ram[place] = data; }
+    }
+  }
+}
+
+// The two tables of a chip of the TMS1000 family that were made to the customer's order, from the texts that describe them.
+component tms1000_tables {
+  in micro_text: u8;
+  in output_text: u8;
+  out micro_place: u10;
+  out output_place: u10;
+  out ready: u1;          // the texts have been read
+  in opcode: u8;
+  in o: u5;
+  out micro: u16;         // what the adder does for the opcode, as machines/tms1000 has it
+  out output: u8;         // the pins O0 to O7
+
+  inst micro_table: logic_array(INPUTS = 8, OUTPUTS = 16);
+  inst output_table: logic_array(INPUTS = 5, OUTPUTS = 8);
+
+  fn adder(m: u16) -> u16 {
+    return cat(m[12], m[0], m[15], m[5], m[9], m[11], m[8], m[13], m[6], m[14], m[3], m[4], m[1], m[2], m[10], m[7]);
+  }
+
+  comb {
+    micro_table.text = micro_text;
+    output_table.text = output_text;
+    micro_place = micro_table.place;
+    output_place = output_table.place;
+    ready = micro_table.ready & output_table.ready;
+    micro_table.asked = opcode;
+    output_table.asked = zext(o, 8);
+    // The array's outputs in its own order, and seven of them are inverted.
+    micro = adder(micro_table.gives[15:0] ^ 0x3FC8);
+    output = output_table.gives[7:0];
+  }
+}
+
+// A programmable logic array from the text that describes it: a line for each term, its inputs first, 0, 1 or - for any, then its
+// outputs, and an output is 1 where a term that has a 1 for it fits. A term with ~ never fits. A line that begins with a point or
+// # says something else, of which only .phase counts: its 0 for an output inverts it. `ready` is 1 when all of the text has been
+// read, a character in a tick.
+component logic_array(INPUTS: u4 = 8, OUTPUTS: u6 = 16) {   // up to 8 and 32
+  in text: u8;
+  in asked: u8;
+  out place: u10;
+  out gives: u32;
+  out ready: u1;
+
+  mem table: u32[256];
+  reg at: u11;
+  reg column: u6;
+  reg wanted: u8;
+  reg cared: u8;
+  reg given: u32;
+  reg never: u1;
+  reg kind: u2;           // of the line: 0 not known yet, 1 a term, 2 .phase, 3 another
+  reg letter: u8;         // the one after the point
+  reg inverted: u32;
+
+  comb {
+    place = at[9:0];
+    ready = at[10];
+    gives = (table[asked] ^ inverted) & ((32'd1 << (OUTPUTS - 1)) * 2 - 1);
+  }
+
+  proc end_line() {
+    if kind == 1 && never == 0 && column == zext(INPUTS, 6) + OUTPUTS {
+      for n: u9 in 0..256 {
+        if ((n[7:0] ^ wanted) & cared) == 0 { table[n[7:0]] = table[n[7:0]] | given; }
+      }
+    }
+    kind = 0;
+    column = 0;
+    wanted = 0;
+    cared = 0;
+    given = 0;
+    never = 0;
+    letter = 0;
+  }
+
+  tick {
+    if at[10] == 0 {
+      if text == 10 || text == 13 { end_line(); }
+      else if kind == 0 {
+        // The first letter after the point: p of .phase, unless a blank follows it, as in .p.
+        if text == 0x2E { letter = 1; }
+        else if letter == 1 { letter = text; if text != 0x70 { kind = 3; } }
+        else if letter == 0x70 { kind = text == 0x68 ? 2 : 3; }
+        else if text == 0x23 { kind = 3; }
+        else if text == 0x30 || text == 0x31 || text == 0x2D || text == 0x7E { kind = 1; }
+      }
+      if kind == 1 {
+        let one: u1 = text == 0x31;
+        if one == 1 || text == 0x30 || text == 0x2D || text == 0x7E {
+          if column < zext(INPUTS, 6) {
+            if one == 1 { wanted = wanted | (8'd1 << column); }
+            if one == 1 || text == 0x30 { cared = cared | (8'd1 << column); }
+            if text == 0x7E { never = 1; }
+          } else if one == 1 {
+            given = given | (32'd1 << (column - zext(INPUTS, 6)));
+          }
+          column = column + 1;
+        }
+      }
+      if kind == 2 && (text == 0x30 || text == 0x31) {
+        if text == 0x30 { inverted = inverted | (32'd1 << column); }
+        column = column + 1;
+      }
+      at = at + 1;
+      if at == 1024 { end_line(); }
     }
   }
 }

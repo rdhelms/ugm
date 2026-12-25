@@ -1,0 +1,256 @@
+// The tabletop and handheld games of 1979 to 1985 that are one 4-bit chip, a sounder, buttons, and a vacuum fluorescent display whose
+// plates have the shapes of the game's figures: those of Coleco, Bandai, Entex, Tomy, Gakken and others. A plate glows while the
+// chip drives both it and the grid in front of it. One of them, Entex's Select-A-Game Machine, has the chip on a cartridge. How the pins are wired, and what the display's glass looks like, differ from game
+// to game and are content: the storages `board` and `glass`.
+//
+// Each family of chips has a component, hmcs40_game, ucom4_game or tms1000_tabletop_game, whose MODEL is the chip's and CLOCK its clock in Hz;
+// what is the same in all games is `tabletop`.
+//
+// The board, in bytes:
+//   0   the line of each of 32 plates
+//   32  the line of each of 16 grids
+//   48  the levels of the chip's inputs, a bit each, while no contact is closed
+//   56  three switches, each with how many settings it has in bits 0 to 3 (0: there is none) and the one that it starts with in bits 4 to 6
+//   59  the line that gives the sounder its full loudness, of which it loses 1/51 in each 1/1000 s while the line is 0
+//   60  the sounder, three times: a line, and the level in hundredths (signed) that it adds while it is 1
+//   66  the contacts, three bytes each: what closes it, a line, and the input whose level it turns over while it is closed and the line is
+//       1; 255 for what closes it is the end
+// What closes a contact: 0 to 31 a bit of `p1`, then `p2`; 32 + 8s + n the setting n of the switch s. A line: 0 to 47 a pin that
+// the chip drives; 63 what is always 1; 64 and more what closes a contact, 1 while it does; bit 7 inverts it.
+//
+// The number of a segment on the glass (machines/glass) is 32 times its grid, and its plate.
+//
+// Assumed here: that a segment is as bright as the part of the time that it is on, up to FULL thousandths, half of which is that of the
+// pictures before, and that the sounder follows its pins at once.
+component tabletop(TICKS: u32 = 100000, FULL: u32 = 40) {   // TICKS: in a second
+  in pins: u48;                // what the chip drives
+  in p1: u16;
+  in p2: u16;
+  out inputs: u51;             // the levels of the chip's inputs, as its component numbers them
+  out sound: u16;
+  out frame: u1;
+
+  mem board: u8[256];
+  mem shade: u8[512];
+  inst display: drawn_glass(shade[i] = shade[i]);
+
+  mem time_on: u16[512];       // ticks that each segment was on in this frame
+  mem brightness: u16[512];    // in ticks of a frame
+
+  const FRAME: u32 = TICKS / 60;
+  const DECAY: u32 = TICKS / 1000;
+
+  reg started: u1;
+  reg settings: u9;            // of the switches, the first one's in the lowest bits
+  reg pressed: u3;
+  reg passed: u16;             // ticks of this frame
+  reg since: u16;              // ticks since the plates or the grids changed
+  reg plates: u32;             // as they were in the tick before
+  reg grids: u16;
+  reg last_pins: u48;
+  reg loud: u16;
+  reg decaying: u16;
+  reg changed: u64;
+
+  fn closes(what: u6) -> u1 {
+    if what[5] == 0 { return (cat(p2, p1) >> what[4:0])[0]; }
+    return (settings >> (zext(what[4:3], 4) * 3))[2:0] == what[2:0];
+  }
+  fn level_of(line: u8) -> u1 {
+    if line[6] == 1 { return closes(line[5:0]) ^ line[7]; }
+    return (line[5:0] == 63 ? 1 : (pins >> line[5:0])[0]) ^ line[7];
+  }
+  fn contacts() -> u51 {
+    var closed: u51 = 0;
+    var more: u1 = 1;
+    for n: u6 in 0..63 {
+      let at: u8 = 66 + zext(n, 8) * 3;
+      let what: u8 = board[at];
+      if what == 255 { more = 0; }
+      if more == 1 && closes(what[5:0]) == 1 && level_of(board[at + 1]) == 1 { closed = closed | (51'd1 << board[at + 2][5:0]); }
+    }
+    return closed;
+  }
+  fn sounded() -> u16 {
+    var sum: u16 = 0;
+    for n: u2 in 0..3 {
+      let at: u8 = 60 + zext(n, 8) * 2;
+      if level_of(board[at]) == 1 { sum = sum + sext(board[at + 1], 16) * 120; }
+    }
+    return (sext(sum, 32) * zext(loud, 32))[31:16];
+  }
+
+  comb {
+    inputs = contacts() ^ cat(board[54][2:0], board[53], board[52], board[51], board[50], board[49], board[48]);
+    sound = sounded();
+    frame = zext(passed, 32) == FRAME - 1;
+    display.start = frame;
+    display.changed = changed;
+  }
+
+  tick {
+    since = since + 1;
+    passed = passed + 1;
+    let ends: u1 = zext(passed, 32) == FRAME;
+    if ends == 1 { changed = 0; }
+    if ends == 1 || pins != last_pins || started == 0 {
+      var new_plates: u32 = 0;
+      var new_grids: u16 = 0;
+      for n: u6 in 0..32 { if level_of(board[zext(n, 8)]) == 1 { new_plates = new_plates | (32'd1 << n); } }
+      for n: u5 in 0..16 { if level_of(board[32 + zext(n, 8)]) == 1 { new_grids = new_grids | (16'd1 << n); } }
+      if ends == 1 || new_plates != plates || new_grids != grids {
+        for g: u5 in 0..16 {
+          if (grids >> g)[0] == 1 {
+            for n: u6 in 0..32 { if (plates >> n)[0] == 1 { time_on[cat(g[3:0], n[4:0])] = time_on[cat(g[3:0], n[4:0])] + since; } }
+          }
+        }
+        since = 0;
+      }
+      plates = new_plates;
+      grids = new_grids;
+      last_pins = pins;
+    }
+    if ends == 1 {
+      passed = 0;
+      for n: u10 in 0..512 {
+        let bright: u16 = (brightness[n[8:0]] >> 1) + (time_on[n[8:0]] >> 1);
+        let full: u32 = FRAME * FULL / 1000;
+        let is: u8 = zext(bright, 32) >= full ? 255 : (zext(bright, 32) * 255 / full)[7:0];
+        time_on[n[8:0]] = 0;
+        brightness[n[8:0]] = bright;
+        if is != shade[n[8:0]] { shade[n[8:0]] = is; changed = changed | (64'd1 << n[8:3]); }
+      }
+    }
+
+    decaying = decaying + 1;
+    if zext(decaying, 32) == DECAY { decaying = 0; loud = loud - loud / 51; }
+    if level_of(board[59]) == 1 { loud = 65535; }
+
+    // A switch goes to its next setting when its button, bit 12, 13 or 14 of `p1`, is pressed.
+    let new: u3 = p1[14:12] & ~pressed;
+    pressed = p1[14:12];
+    if new[0] == 1 { settings = cat(settings[8:3], after(settings[2:0], board[56])); }
+    if new[1] == 1 { settings = cat(settings[8:6], after(settings[5:3], board[57]), settings[2:0]); }
+    if new[2] == 1 { settings = cat(after(settings[8:6], board[58]), settings[5:0]); }
+    if started == 0 { started = 1; settings = cat(board[58][6:4], board[57][6:4], board[56][6:4]); }
+  }
+  fn after(setting: u3, switch: u8) -> u3 { return zext(setting, 4) + 1 >= switch[3:0] ? 0 : setting + 1; }
+}
+
+// The games with one of Hitachi's HMCS40 processors. The pins that the chip drives: 0 to 31 R00 to R73, and 32 to 47 D0 to D15; its inputs: the
+// same, 48 INT0, 49 INT1 and 50 the reset.
+component hmcs40_game(MODEL: u2 = 1, CLOCK: u32 = 400000, FULL: u32 = 40) {
+  in p1: u16;
+  in p2: u16;
+
+  inst cpu: hmcs40(MODEL = MODEL);
+  inst front: tabletop(TICKS = CLOCK / 4, FULL = FULL);
+  mem rom: u16[4096];
+
+  wire strobe: u1;
+
+  host clock main(ticks = CLOCK / 4);
+  host video screen(memory = front.display.picture, width = 960, height = 720, frame = front.frame, shown_width = front.display.columns, shown_height = front.display.rows, pixel_shape = [1, 1]);
+  host audio sounder(samples = CLOCK / 4, seconds = 1, strobe = strobe, channels = [front.sound]);
+  host media rom(memory = rom);
+  host media board(memory = front.board);
+  host media glass(memory = front.display.content);
+  host pad player_1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 12, 13, 14],
+    labels = ["1", "2", "3", "4", "Start", "Start, 2 players", "Select", "Switch 1", "Switch 2", "Switch 3"]);
+  host pad player_2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6], labels = ["1", "2", "3"]);
+
+  comb {
+    strobe = 1;
+    front.pins = cat(cpu.d, cpu.r);
+    front.p1 = p1;
+    front.p2 = p2;
+    cpu.rom = rom[cpu.address][9:0];
+    cpu.r_in = front.inputs[31:0];
+    cpu.d_in = front.inputs[47:32];
+    cpu.int0 = front.inputs[48];
+    cpu.int1 = front.inputs[49];
+    cpu.reset = front.inputs[50];
+  }
+}
+
+// The games with one of NEC's uCOM-4 processors. The pins that the chip drives: 0 to 27 the ports C to I, four bits each; its inputs: 0 to 15
+// the ports A to D, 48 INT and 50 the reset.
+component ucom4_game(MODEL: u2 = 0, CLOCK: u32 = 400000, FULL: u32 = 40) {
+  in p1: u16;
+  in p2: u16;
+
+  inst cpu: ucom4(MODEL = MODEL);
+  inst front: tabletop(TICKS = CLOCK / 4, FULL = FULL);
+  mem rom: u8[2048];
+
+  wire strobe: u1;
+
+  host clock main(ticks = CLOCK / 4);
+  host video screen(memory = front.display.picture, width = 960, height = 720, frame = front.frame, shown_width = front.display.columns, shown_height = front.display.rows, pixel_shape = [1, 1]);
+  host audio sounder(samples = CLOCK / 4, seconds = 1, strobe = strobe, channels = [front.sound]);
+  host media rom(memory = rom);
+  host media board(memory = front.board);
+  host media glass(memory = front.display.content);
+  host pad player_1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 12, 13, 14],
+    labels = ["1", "2", "3", "4", "Start", "Start, 2 players", "Select", "Switch 1", "Switch 2", "Switch 3"]);
+  host pad player_2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6], labels = ["1", "2", "3"]);
+
+  comb {
+    strobe = 1;
+    front.pins = zext(cpu.ports, 48);
+    front.p1 = p1;
+    front.p2 = p2;
+    cpu.rom = rom[cpu.address];
+    cpu.port_a = front.inputs[3:0];
+    cpu.port_b = front.inputs[7:4];
+    cpu.port_c = front.inputs[11:8];
+    cpu.port_d = front.inputs[15:12];
+    cpu.int = front.inputs[48];
+    cpu.reset = front.inputs[50];
+  }
+}
+
+// The games with one of Texas Instruments' TMS1000 processors. The pins that the chip drives: 0 to 15 R0 to R15, and 16 to 23 O0 to O7; its
+// inputs: 0 to 3 K1 to K8, and 50 the reset. `micro` and `output` are the texts that describe the chip's two tables, as in
+// machines/light-games.
+component tms1000_tabletop_game(MODEL: u2 = 1, CLOCK: u32 = 360000, FULL: u32 = 40) {
+  in p1: u16;
+  in p2: u16;
+
+  inst cpu: tms1000(MODEL = MODEL);
+  inst tables: tms1000_tables;
+  inst front: tabletop(TICKS = CLOCK / 6, FULL = FULL);
+  mem rom: u8[4096];
+  mem micro: u8[1024];
+  mem output: u8[1024];
+
+  wire strobe: u1;
+
+  host clock main(ticks = CLOCK / 6);
+  host video screen(memory = front.display.picture, width = 960, height = 720, frame = front.frame, shown_width = front.display.columns, shown_height = front.display.rows, pixel_shape = [1, 1]);
+  host audio sounder(samples = CLOCK / 6, seconds = 1, strobe = strobe, channels = [front.sound]);
+  host media rom(memory = rom);
+  host media micro(memory = micro);
+  host media output(memory = output);
+  host media board(memory = front.board);
+  host media glass(memory = front.display.content);
+  host pad player_1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 12, 13, 14],
+    labels = ["1", "2", "3", "4", "Start", "Start, 2 players", "Select", "Switch 1", "Switch 2", "Switch 3"]);
+  host pad player_2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6], labels = ["1", "2", "3"]);
+
+  comb {
+    strobe = 1;
+    front.pins = zext(cat(tables.output, cpu.r), 48);
+    front.p1 = p1;
+    front.p2 = p2;
+    tables.micro_text = micro[tables.micro_place];
+    tables.output_text = output[tables.output_place];
+    tables.opcode = cpu.rom;
+    tables.o = cpu.o;
+    cpu.rom = rom[cpu.address];
+    cpu.micro = tables.micro;
+    cpu.clock_enable = 1;
+    cpu.k = front.inputs[3:0];
+    cpu.reset = front.inputs[50] | ~tables.ready;
+  }
+}

@@ -1,0 +1,116 @@
+// The handheld games of 1980 to 1996 that are one of Sharp's chips (machines/sm510), a sounder, buttons, and a liquid crystal
+// display whose segments have the shapes of the game's figures: Nintendo's Game & Watch, and those of Konami, Tiger and others.
+// How the buttons and the sounder are wired, and what the display's glass looks like, differ from game to game and are content: the
+// storages `board` and `glass`.
+//
+// MODEL is the chip's.
+//
+// The board, in bytes:
+//   0  bit 0: the pins R are the chip's register (the SM510's option). Bit 1: the buttons' columns are the pins R2 to R4, else S1 to S8. Bits 2
+//      and 3, the sounder's pin: 0 R1; 1 R2; 2 R1 and, twice as strong, S1, and the columns are S2 to S8. Bit 4: the column 5 is selected
+//      by the pin after it too
+//   1  the column that is always selected, 255 for none
+//   2  the levels of the pins BA (bit 0) and B (bit 1) while no button is held
+//   3  the contacts, two bytes each: a place, 4c + n for the pin K(n + 1) in the column c, 36 BA, 37 B, 38 ACL, or 255 for the
+//      end; and a key, a bit of `p2` and `p1`. While the key is held, the contact turns the level of its place over
+//
+// The number of a segment on the glass (machines/glass) is 16 times the chip's `asked`, and the bit of its `segments`.
+//
+// Assumed here: that a segment goes from clear to dark and back by 1/32 of the rest in each 1/1024 s, which hides that the
+// chip drives it only in turns, and that the sounder follows its pins at once.
+component lcd_game(MODEL: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  inst cpu: sm510(MODEL = MODEL);
+  mem rom: u8[4096];
+  mem melody: u8[256];
+  mem board: u8[128];
+  mem dark: u12[256];            // how dark each segment is
+  mem shade: u8[512];            // its high bits, for the display
+  inst display: drawn_glass(shade[i] = shade[i]);
+
+  reg moving: u32;               // the segments, by eights, whose darkness has changed since the last frame
+  reg past: u10;                 // ticks of this frame
+  reg asked: u5;                 // the segments that are asked for, and whether they were asked for in the tick before
+
+  const FRAME: u10 = 546;        // ticks
+
+  wire frame: u1;
+  wire level: u16;
+  wire strobe: u1;
+
+  host clock main(ticks = 32768);
+  host video lcd(memory = display.picture, width = 960, height = 720, frame = frame, shown_width = display.columns, shown_height = display.rows, pixel_shape = [1, 1]);
+  host audio sounder(samples = 32768, seconds = 1, strobe = strobe, channels = [level]);
+  host media rom(memory = rom);
+  host media melody(memory = melody, optional = 1);
+  host media board(memory = board);
+  host media glass(memory = display.content);
+  host pad buttons(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14],
+    labels = ["1", "2", "3", "4", "Start or Game A", "Game B", "Time or Pause", "Alarm", "Sound", "Off", "Reset"]);
+  host pad player_2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+
+  // The levels that the contacts turn over, by place.
+  fn turned() -> u40 {
+    let held: u32 = cat(p2, p1);
+    var over: u40 = 0;
+    var more: u1 = 1;
+    for n: u6 in 0..60 {
+      let place: u8 = board[3 + zext(n, 7) * 2];
+      if place == 255 { more = 0; }
+      if more == 1 && (held >> board[4 + zext(n, 7) * 2][4:0])[0] == 1 { over = over | (40'd1 << place[5:0]); }
+    }
+    return over;
+  }
+  // The levels of K, of the columns that are selected.
+  fn seen(contacts: u40, selected: u9) -> u4 {
+    var pins: u4 = 0;
+    for c: u4 in 0..9 { if (selected >> c)[0] == 1 { pins = pins | (contacts >> (zext(c, 6) * 4))[3:0]; } }
+    return pins;
+  }
+
+  comb {
+    let wired: u8 = board[0];
+    let contacts: u40 = turned();
+    let pins: u8 = wired[1] == 1 ? zext(cpu.r[3:1], 8) : (wired[3:2] == 2 ? zext(cpu.s[7:1], 8) : cpu.s);
+    let tied: u8 = pins | (wired[4] == 1 && pins[5] == 1 ? 8'd16 : 8'd0);
+    cpu.reset = contacts[38];
+    cpu.rom = rom[cpu.address];
+    cpu.note = melody[cpu.note_address][5:0];
+    cpu.direct = wired[0];
+    cpu.k = seen(contacts, zext(tied, 9) | (board[1] < 9 ? 9'd1 << board[1][3:0] : 9'd0));
+    cpu.ba = board[2][0] ^ contacts[36];
+    cpu.b = board[2][1] ^ contacts[37];
+    cpu.asked = asked[4:1];
+    frame = past == FRAME - 1;
+    display.start = frame;
+    display.changed = zext(moving, 64);
+    strobe = 1;
+    level = wired[3:2] == 2 ? zext(cpu.r[0], 16) * 4000 + zext(cpu.s[0], 16) * 8000
+      : (wired[3:2] == 1 ? cpu.r[1] : cpu.r[0]) == 1 ? 12000 : 0;
+  }
+
+  tick {
+    past = past + 1;
+    if past == FRAME { past = 0; moving = 0; }
+
+    asked = asked + 1;
+    if asked[0] == 1 {
+      var touched: u16 = 0;
+      for n: u5 in 0..16 {
+        let place: u8 = cat(cpu.asked, n[3:0]);
+        let was: u12 = dark[place];
+        let on: u1 = (cpu.segments >> n)[0];
+        let left: u12 = on == 1 ? 4095 - was : was;
+        let step: u12 = (left >> 5) + (left[4:0] != 0 ? 1 : 0);
+        let now: u12 = on == 1 ? was + step : was - step;
+        if now != was {
+          dark[place] = now;
+          if now[11:4] != was[11:4] { shade[zext(place, 9)] = now[11:4]; touched = touched | (16'd1 << n); }
+        }
+      }
+      moving = moving | (zext(cat(touched[15:8] != 0, touched[7:0] != 0), 32) << (zext(cpu.asked, 5) * 2));
+    }
+  }
+}

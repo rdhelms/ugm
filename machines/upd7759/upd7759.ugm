@@ -6,7 +6,11 @@
 //
 // - Time: a tick is a cycle of the chip's clock (640 kHz, mostly) while `clock` is 1. `strobe` is 1 in each fourth, at whose end `level` has its next value.
 // - A write (`wr`) of `din` sets the number of the sample. A rise of `start` (the fall of the pin ST) plays it, if the chip is not `busy`. `reset` = 1
-//   stops it. `md` = 0, with which a processor gives the chip the samples' bytes itself, is not described.
+//   stops it.
+// - While `md` is 1 the chip reads a ROM. A fall of `md` while it is not `busy` begins a sample whose bytes a processor
+//   gives it, in their order: what byte 0 of a ROM would be, a byte that means nothing, two that would be the sample's
+//   place, another that means nothing, and the blocks. For each byte `drq` is 1 for 21 cycles, and `data` is to have it soon after;
+//   the chip takes it 7 or more cycles after the end of `drq`. `drq` does the same while the chip reads a ROM.
 // - The ROM: `addr` is the byte that the chip reads, and `data` what is there. Byte 0 is the number of the last sample; bytes 5 + 2n and 6 + 2n are,
 //   higher first, half of the place of sample n, whose first byte is passed over. Then come blocks, each of which begins with a byte:
 //     00-3F     silence of 1024 cycles for each of the number + 1; 00 after any other block is the sample's end
@@ -20,10 +24,12 @@ component upd7759 {
   in din: u8;
   in start: u1;
   in reset: u1;
+  in md: u1;
   in data: u8;
   out addr: u17;
   out strobe: u1;
   out busy: u1;
+  out drq: u1;
   out level: u16;
 
   const STEP: u8[128] = [
@@ -56,12 +62,18 @@ component upd7759 {
   const HIGH: u4 = 7;      // and the nibbles
   const LOW: u4 = 8;
   const END: u4 = 9;
+  const FIRST: u4 = 10;    // it asks for the first byte
+  const NOTHING_1: u4 = 11; // bytes that mean nothing
+  const NOTHING_2: u4 = 12;
 
   reg quarter: u2;
   reg number: u8;
   reg asked: u8;
   reg started: u1;         // `start` and `reset` a tick ago
   reg stopped: u1;
+  reg alone: u1 = 1;       // `md` a tick ago
+  reg given: u1;           // the sample's bytes come from a processor
+  reg asking: u5;          // cycles for which `drq` is 1 still
   reg doing: u4;
   reg left: u17;
   reg at: u17;
@@ -86,6 +98,7 @@ component upd7759 {
   comb {
     strobe = clock == 1 && quarter == 3;
     busy = doing != IDLE;
+    drq = asking != 0;
     level = signal;
     addr = doing == LAST ? 17'd0 : doing == PLACE_HIGH ? zext(cat(asked, 1'b0), 17) + 5 : doing == PLACE_LOW ? zext(cat(asked, 1'b0), 17) + 6 : doing == HEAD && again != 0 ? again_at : at;
   }
@@ -94,18 +107,32 @@ component upd7759 {
     if clock == 1 {
       quarter = quarter + 1;
       if doing == ASKED && quarter == 1 {
-        asked = number;
-        doing = LAST;
-        left = 114;
+        asked = given == 1 ? 8'd16 : number;
+        doing = FIRST;
+        left = 70;
+      }
+      if asking != 0 {
+        asking = asking - 1;
       }
       if doing > ASKED {
         left = left - 1;
         if left == 0 {
           let follows: u17 = addr + 1;
+          if doing != LOW && doing != END {
+            asking = 21;
+          }
           match doing {
+            FIRST => {
+              doing = LAST;
+              left = 44;
+            }
             LAST => {
-              doing = asked > data ? END : PLACE_HIGH;
-              left = asked > data ? 17'd21 : 17'd60;
+              doing = asked > data ? END : NOTHING_1;
+              left = asked > data ? 17'd21 : 17'd28;
+            }
+            NOTHING_1 => {
+              doing = PLACE_HIGH;
+              left = 32;
             }
             PLACE_HIGH => {
               at = cat(data, 9'd0);
@@ -115,8 +142,12 @@ component upd7759 {
             PLACE_LOW => {
               at = at + zext(cat(data, 1'b0), 17) + 1;
               begun = 0;
+              doing = NOTHING_2;
+              left = 36;
+            }
+            NOTHING_2 => {
               doing = HEAD;
-              left = 72;
+              left = 36;
             }
             HEAD => {
               if again != 0 {
@@ -170,16 +201,23 @@ component upd7759 {
     if wr == 1 {
       number = din;
     }
-    if start == 1 && started == 0 && reset == 0 && doing == IDLE {
+    if start == 1 && started == 0 && md == 1 && reset == 0 && doing == IDLE {
       doing = ASKED;
+      given = 0;
     }
     started = start;
+    if md == 0 && alone == 1 && reset == 0 && doing == IDLE {
+      doing = ASKED;
+      given = 1;
+    }
+    alone = md;
     if reset == 1 && stopped == 0 {
       doing = IDLE;
       number = 0;
       again = 0;
       signal = 0;
       state = 0;
+      asking = 0;
     }
     stopped = reset;
   }

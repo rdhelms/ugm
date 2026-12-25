@@ -1,0 +1,88 @@
+{
+  "machine": "vfd-games",
+  "name": "Tabletop games with a fluorescent display",
+  "summary": "53 tabletop and handheld games of 1979 to 1984, by Coleco, Bandai, Entex, Tomy, Gakken and others, that are one 4-bit chip of Hitachi, NEC or Texas Instruments, buttons, a sounder and a glowing display whose figures are shapes of their own. How they are wired differs from game to game, so UGM reads the wiring as data. Among them are the six cartridges of Entex's Select-A-Game Machine, each a chip of its own. A game runs with the ROM of its chip and a drawing of its display's figures (.svg), both of which you supply; the Select-A-Game Machine's display needs no drawing.",
+  "parts": {
+    "tabletop": {
+      "name": "What the games share",
+      "about": "The buttons, the switches, the sounder and the display, joined to the chip's pins as a game's board says.",
+      "members": {
+        "board": "How the buttons, the sounder and the display are wired",
+        "display": "Display",
+        "time_on": "How long each segment was on in this frame",
+        "brightness": "The same, over several frames",
+        "shade": "How bright each segment is"
+      }
+    },
+    "hmcs40_game": {
+      "name": "A game with an HMCS40",
+      "about": "Hitachi's chip and what it is wired to.",
+      "members": {
+        "cpu": "Processor (HMCS43, HMCS44A or HMCS45A)",
+        "front": "Buttons, sounder and display",
+        "rom": "Program ROM"
+      }
+    },
+    "ucom4_game": {
+      "name": "A game with a uCOM-4",
+      "about": "NEC's chip and what it is wired to.",
+      "members": {
+        "cpu": "Processor (uCOM-43, uPD557L or uCOM-44)",
+        "front": "Buttons, sounder and display",
+        "rom": "Program ROM"
+      }
+    },
+    "tms1000_tabletop_game": {
+      "name": "A game with a TMS1000",
+      "about": "Texas Instruments' chip, its two tables and what it is wired to.",
+      "members": {
+        "cpu": "Processor (TMS1000, TMS1100 or TMS1400)",
+        "tables": "The chip's two tables",
+        "front": "Buttons, sounder and display",
+        "rom": "Program ROM"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's games with an HMCS40 (hh_hmcs40.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/handheld/hh_hmcs40.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's games with a uCOM-4 (hh_ucom4.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/handheld/hh_ucom4.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's games with a TMS1000 (hh_tms1k.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/handheld/hh_tms1k.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Select-A-Game Machine (sag.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/entex/sag.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's display whose brightness is the time that it is on (pwm.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/video/pwm.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

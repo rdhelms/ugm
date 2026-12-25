@@ -1,0 +1,86 @@
+{
+  "machine": "vfd-games",
+  "made": {
+    "rom": {
+      "name": "UGM's own tabletop game",
+      "about": "UGM's own program for an HMCS44A, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vfd-games-test-card.ts",
+      "export": "vfdGamesRom"
+    },
+    "board": {
+      "name": "The game's wiring",
+      "about": "How the buttons, the sounder and the display of UGM's own game are wired, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vfd-games-test-card.ts",
+      "export": "vfdGamesBoard"
+    },
+    "glass": {
+      "name": "The game's display",
+      "about": "The glass of UGM's own game, from its own drawing, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vfd-games-test-card.ts",
+      "export": "vfdGamesGlass"
+    }
+  },
+  "setups": [
+    {
+      "name": "A game's ROMs",
+      "about": "A game with its chip's own ROM and the drawing of its display's figures (.svg), which you give as the .zip that holds them. UGM knows the game by its files. A cartridge of the Select-A-Game Machine needs no drawing. Switch 1, Switch 2 and Switch 3 are the game's own switches, such as its difficulty and its number of players: each press goes to the next setting.",
+      "roots": [
+        "hmcs40_game",
+        "ucom4_game"
+      ],
+      "storages": {
+        "rom": {
+          "set": "a game's ROMs and drawing (a .zip)"
+        },
+        "board": {
+          "set": "a game's ROMs and drawing (a .zip)"
+        },
+        "glass": {
+          "set": "a game's ROMs and drawing (a .zip)"
+        }
+      }
+    },
+    {
+      "name": "A game's ROMs, for a TMS1000",
+      "about": "A game with its chip's own ROM, the texts of the chip's two tables (.pla) and the drawing of its display's figures (.svg), which you give as the .zip that holds them. UGM knows the game by its files. A cartridge of the Select-A-Game Machine needs no drawing. Switch 1, Switch 2 and Switch 3 are the game's own switches, such as its difficulty and its number of players: each press goes to the next setting.",
+      "roots": [
+        "tms1000_tabletop_game"
+      ],
+      "storages": {
+        "rom": {
+          "set": "a game's ROMs and drawing (a .zip)"
+        },
+        "micro": {
+          "set": "a game's ROMs and drawing (a .zip)"
+        },
+        "output": {
+          "set": "a game's ROMs and drawing (a .zip)"
+        },
+        "board": {
+          "set": "a game's ROMs and drawing (a .zip)"
+        },
+        "glass": {
+          "set": "a game's ROMs and drawing (a .zip)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own game, which needs no other file: each button lights one or more segments, and Up with button 5 sounds.",
+      "roots": [
+        "hmcs40_game"
+      ],
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "board": {
+          "made": "board"
+        },
+        "glass": {
+          "made": "glass"
+        }
+      }
+    }
+  ]
+}

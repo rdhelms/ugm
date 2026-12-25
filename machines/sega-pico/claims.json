@@ -1,0 +1,52 @@
+{
+  "machine": "sega-pico",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "sega_pico",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/sega-pico-test-card.ts, the made medium of the setup \"UGM's test card\"), a cartridge run from power-on, shows and sounds what its tables give, in 13 parts: every pixel of its picture at rest, which has in digits what the console's registers read (the version, the buttons, the pen's place, the pages, the room in the sample player's queue when it is empty, after a word and after a byte more, and that the player is quiet); silence; the same picture with each of the four arrows and the red button held; the frequency of a tone of the sound generator; the pen at four places of the drawing pad and of the book's page; the pages turned one by one to the last, turned back and turned again; a sample of 612 steps, which interrupt 3 brings to the queue as it runs out, with each value of its signal at its time; and the version of the consoles sold in Japan and in Europe. The steps' sizes are the description's own table (from MAME), and the check does not judge them. Not judged, because no source that UGM has says it, and none has been compared with a console: the times of the bus, which are the Genesis's, when exactly interrupt 3 comes, and how loud the sample player is beside the sound generator.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Sega Pico",
+        "url": "checks/sega-pico-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's segapico.cpp, 315-5641.cpp and upd7759.cpp, and notaz's notes on the console, made from its games",
+          "url": "https://notaz.gp2x.de/docs/picodoc.txt"
+        }
+      },
+      "check": "sega-pico-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sega_pico",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sega_pico runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sega_pico uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sega_pico).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sega-pico-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

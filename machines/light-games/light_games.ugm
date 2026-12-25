@@ -1,0 +1,616 @@
+// The electronic games of 1974 to 1984 that are one 4-bit chip, lamps, a sounder and contacts: which pins each of them is wired to, and
+// what the game's front looks like, differ from game to game and are content: the storage `board`.
+//
+// Each family of chips has a component, tms1000_game, b6000_game, cop400_game, pic1650_game, pps41_game or ucom4_light_game, whose MODEL is the chip's and CLOCK its clock in Hz, which a
+// resistor and a capacitor set; what is the same in all games is `light_game`. FULL is the thousandths of the time that a lamp of the
+// game is on when it is at its brightest.
+//
+// The board is records one after another, each with its kind first; two-byte numbers have the low byte first:
+//   0  the end
+//   1  colour, red, green, blue
+//   2  lamp: colour, three lines, red, green, blue. While all three lines are 1, the lamp is on, and then its colour is this
+//      one, else what record 1 says
+//   3  contact: key, two lines, input. While the key is held (bit 7 = 1: is not held) and both lines are 1, the contact makes
+//      the input 1
+//   4  sounder: two lines, level. While both lines are 1, the level (signed, in hundredths) is added to the others'
+//   5  key that is the setting of a switch: key, group. Of a group from 1 to 14, only the key pressed last is held; one of group 15 is held until it is
+//      pressed again. Bit 7 = 1: held from the start
+//   6  rectangle: colour, x, y, width, height, two bytes each
+//   7  ellipse in such a rectangle
+//   10 rhombus in such a rectangle, a corner at the middle of each side
+//   8  text in such a rectangle: colour, quarter turns to the right, x, y, width, height, how many 256ths of a dot of a letter a dot of the
+//      picture has along the line and across it, how many characters, the characters
+//   11 speed: key, share. While the key is held, the chip gets only so many 256ths of its clock
+//   9  touch: colour, key. The key is held while the pointer is pressed on a dot of the colour
+// A colour is a number from 0 to 255 that the picture's dots have, lamps 0 to 159. A line: 0 to 47 a pin that the chip drives; 62 the tone
+// of 2,400 Hz of a beeper beside the chip; 63 what is always 1; 64 and more a key, 1 while it is held; bit 7 = 1 inverts it. The numbers of the pins and the inputs are those that the
+// chip's component gives them. The first 32 keys are also held by the pads, as machines/cabinet says.
+//
+// Assumed here: that a lamp's colour goes from dark to full in proportion to the time that it is on, half of which is
+// that of the pictures before.
+component light_game(FRAME: u32 = 1000, FULL: u32 = 40) {   // FRAME: ticks
+  in pins: u48;          // what the chip drives
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in x: u9;
+  in y: u9;
+  in pressed: u1;
+  out inputs: u51;       // which inputs of the chip a contact makes 1
+  out ready: u1;         // the board has been read
+  out run: u1;           // whether the chip gets its clock in this tick
+  out sound: u16;
+  out strobe: u1;        // the sounder's level is one for the player to hear, every second tick
+  out frame: u1;
+
+  mem wiring: u8[32];
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  mem board: u8[16384];
+
+  mem colours: u24[256];
+  mem lamp_lines: u24[160];
+  mem lamp_colours: u24[160];
+  mem contacts: u32[128];        // the input, two lines and the key, from the low byte on
+  mem sounders: u24[4];
+  mem groups: u4[64];
+  mem speeds: u16[4];            // the share and the key
+  mem touches: u7[256];          // the key and, in bit 6, that there is one
+  mem dots: u8[262144];          // the colour of each dot of the picture
+  mem picture: u24[262144];
+  mem time_on: u16[160];         // ticks that each lamp was on in this frame
+  mem lit: u1[160];
+  mem brightness: u16[160];      // in ticks of a frame
+
+  // The board is read, then the chip runs.
+  reg read: u1;
+  reg at: u14;
+  reg drawing: u10;              // the row of the thing that is being drawn
+  reg contact_count: u8;
+  reg sounder_count: u3;
+  reg speed_count: u3;
+  reg lamp_count: u8;
+
+  reg passed: u16;
+  reg since: u16;
+  reg last_pins: u48;
+  reg keys_matter: u1;           // a lamp has a key for a line
+  reg changed: u1 = 1;
+  reg row: u10 = 512;
+  reg settings: u64;             // the keys that are settings, and those of them that hold
+  reg set: u64;
+  reg was_held: u64;
+  reg done: u1;
+  reg part: u1;
+  reg wave: u32;                 // how much of half a wave of the beeper has passed, of FRAME
+  reg beep: u1;
+  reg pace: u8;                  // how much of a tick of the chip has passed, in 256ths
+
+  wire held: u64;
+
+  fn level_of(line: u8) -> u1 {
+    if line[6] == 1 { return (closing() >> line[5:0])[0] ^ line[7]; }
+    return (line[5:0] == 63 ? 1 : (line[5:0] == 62 ? beep : (pins >> line[5:0])[0])) ^ line[7];
+  }
+  fn closing() -> u64 { return (held & ~settings) | set; }
+  fn contacts_closed() -> u51 {
+    var closed: u51 = 0;
+    for n: u8 in 0..128 {
+      if n < contact_count {
+        let c: u32 = contacts[n[6:0]];
+        if ((closing() >> c[29:24])[0] ^ c[31]) == 1 && level_of(c[23:16]) == 1 && level_of(c[15:8]) == 1 { closed = closed | (51'd1 << c[5:0]); }
+      }
+    }
+    return closed;
+  }
+  fn all_sounders() -> u16 {
+    var sum: u16 = 0;
+    for n: u3 in 0..4 {
+      let s: u24 = sounders[n[1:0]];
+      if n < sounder_count && level_of(s[23:16]) == 1 && level_of(s[15:8]) == 1 { sum = sum + sext(s[7:0], 16) * 100; }
+    }
+    return sum;
+  }
+  fn speed() -> u9 {
+    var of: u9 = 256;
+    for n: u3 in 0..4 {
+      let s: u16 = speeds[n[1:0]];
+      if n < speed_count && (closing() >> s[13:8])[0] == 1 { of = zext(s[7:0], 9); }
+    }
+    return of;
+  }
+  fn mixed(from: u8, to: u8, share: u32) -> u8 {
+    return ((zext(from, 32) * (256 - share) + zext(to, 32) * share) >> 8)[7:0];
+  }
+  fn blend(from: u24, to: u24, share: u32) -> u24 {
+    return cat(mixed(from[23:16], to[23:16], share), mixed(from[15:8], to[15:8], share), mixed(from[7:0], to[7:0], share));
+  }
+
+  comb {
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = p3;
+    panel.p4 = p4;
+    let touch: u7 = touches[dots[cat(y, x)]];
+    held = zext(panel.switches, 64) | (pressed == 1 && touch[6] == 1 ? 64'd1 << touch[5:0] : 0);
+    inputs = contacts_closed();
+    ready = read;
+    run = zext(pace, 9) + speed() >= 256;
+    frame = done;
+    strobe = part;
+    sound = read == 1 ? all_sounders() : 0;
+  }
+
+  fn byte(n: u14) -> u8 { return board[at + n]; }
+  fn half(n: u14) -> u16 { return cat(board[at + n + 1], board[at + n]); }
+  fn three(n: u14) -> u24 { return cat(board[at + n], board[at + n + 1], board[at + n + 2]); }
+
+  // One row of a rectangle, an ellipse or a text, whose records begin alike; the text has the turns before the place.
+  proc draw(kind: u8) {
+    let p: u14 = kind == 8 ? 3 : 2;
+    let left: u16 = half(p);
+    let top: u16 = half(p + 2);
+    let width: u16 = half(p + 4);
+    let height: u16 = half(p + 6);
+    let down: u16 = zext(drawing, 16);
+    let line: u16 = top + down;
+    if line < 512 {
+      for n: u10 in 0..512 {
+        let across: u16 = zext(n, 16) - left;
+        if across < width && inside(kind, across, down, width, height) == 1 { dots[cat(line[8:0], n[8:0])] = byte(1); }
+      }
+    }
+    if down + 1 >= height {
+      drawing = 0;
+      at = at + (kind == 8 ? 16 + zext(byte(15), 14) : 10);
+    } else {
+      drawing = drawing + 1;
+    }
+  }
+  fn inside(kind: u8, across: u16, down: u16, width: u16, height: u16) -> u1 {
+    if kind == 6 { return 1; }
+    if kind == 7 || kind == 10 {
+      let a: u64 = (sext(across, 64) * 2 + 1 - sext(width, 64)) * sext(height, 64);
+      let b: u64 = (sext(down, 64) * 2 + 1 - sext(height, 64)) * sext(width, 64);
+      let r: u64 = sext(width, 64) * sext(height, 64);
+      if kind == 10 { return (a[63] == 1 ? 0 - a : a) + (b[63] == 1 ? 0 - b : b) <= r; }
+      return a * a + b * b <= r * r;
+    }
+    let turns: u2 = byte(2)[1:0];
+    let along: u16 = turns == 0 ? across : (turns == 1 ? down : (turns == 2 ? width - 1 - across : height - 1 - down));
+    let over: u16 = turns == 0 ? down : (turns == 1 ? width - 1 - across : (turns == 2 ? height - 1 - down : across));
+    let u: u32 = ((zext(along, 32) * 2 + 1) * zext(half(11), 32)) >> 9;
+    let v: u32 = ((zext(over, 32) * 2 + 1) * zext(half(13), 32)) >> 9;
+    if u[31:3] >= zext(byte(15), 29) || v >= 8 { return 0; }
+    let letter: u8 = board[at + 16 + zext(u[12:3], 14)] - 32;   // the program that makes the board has no others
+    return (LETTERS[cat(letter[6:0], v[2:0])] >> (7 - u[2:0]))[0];
+  }
+
+  proc read_record() {
+    let kind: u8 = byte(0);
+    match kind {
+      0 => { read = 1; }
+      1 => { colours[byte(1)] = three(2); at = at + 5; }
+      2 => {
+        lamp_lines[byte(1)] = three(2);
+        if (board[at + 2] | board[at + 3] | board[at + 4])[6] == 1 { keys_matter = 1; }
+        lamp_colours[byte(1)] = three(5);
+        lamp_count = byte(1) >= lamp_count ? byte(1) + 1 : lamp_count;
+        at = at + 8;
+      }
+      3 => { contacts[contact_count[6:0]] = cat(byte(1), byte(2), byte(3), byte(4)); contact_count = contact_count + 1; at = at + 5; }
+      4 => { sounders[sounder_count[1:0]] = three(1); sounder_count = sounder_count + 1; at = at + 4; }
+      5 => {
+        groups[byte(1)[5:0]] = byte(2)[3:0];
+        settings = settings | (64'd1 << byte(1)[5:0]);
+        if byte(2)[7] == 1 { set = set | (64'd1 << byte(1)[5:0]); }
+        at = at + 3;
+      }
+      11 => { speeds[speed_count[1:0]] = cat(byte(1), byte(2)); speed_count = speed_count + 1; at = at + 3; }
+      9 => { touches[byte(1)] = cat(1'd1, byte(2)[5:0]); at = at + 3; }
+      _ => { draw(kind); }
+    }
+  }
+
+  // The settings after the keys that were pressed now; of two keys of a group, the first counts.
+  proc press(new: u64) {
+    var chosen: u16 = 0;           // the groups with such a key
+    for n: u7 in 0..64 { if (new >> n)[0] == 1 { chosen = chosen | (16'd1 << groups[n[5:0]]); } }
+    var waiting: u16 = chosen;     // those of which none was met yet
+    for n: u7 in 0..64 {
+      let g: u4 = groups[n[5:0]];
+      let one: u64 = 64'd1 << n;
+      if g == 15 { set = set ^ (new & one); }
+      else if g != 0 && (chosen >> g)[0] == 1 {
+        let holds: u1 = (new >> n)[0] & (waiting >> g)[0];
+        set = holds == 1 ? set | one : set & ~one;
+        if holds == 1 { waiting = waiting & ~(16'd1 << g); }
+      }
+    }
+    changed = 1;
+  }
+
+  // The colour of a dot: a lamp's by its brightness; of a key's place lighter while the key is held.
+  fn shown(c: u8) -> u24 {
+    let own: u24 = colours[c];
+    if c < lamp_count {
+      let share: u32 = zext(brightness[c], 32) * 256000 / (FRAME * FULL);
+      return blend(own, lamp_colours[c], share > 256 ? 256 : share);
+    }
+    let t: u7 = touches[c];
+    return t[6] == 1 && ((was_held | set) >> t[5:0])[0] == 1 ? blend(own, 0xFFFFFF, 110) : own;
+  }
+
+  tick {
+    part = ~part;
+    pace = pace + speed()[7:0];
+    wave = wave + 80;
+    if wave >= FRAME { wave = wave - FRAME; beep = ~beep; }
+    done = 0;
+    if read == 0 { read_record(); }
+
+    since = since + 1;
+    passed = passed + 1;
+    let ends: u1 = zext(passed, 32) >= FRAME;
+    if ends == 1 || pins != last_pins || keys_matter == 1 && held != was_held {
+      for n: u8 in 0..160 {
+        if n < lamp_count {
+          let l: u24 = lamp_lines[n];
+          let time: u16 = time_on[n] + (lit[n] == 1 ? since : 0);
+          lit[n] = read & level_of(l[23:16]) & level_of(l[15:8]) & level_of(l[7:0]);
+          time_on[n] = ends == 1 ? 0 : time;
+          if ends == 1 {
+            let new: u16 = (brightness[n] >> 1) + (time >> 1);
+            if new != brightness[n] { changed = 1; }
+            brightness[n] = new;
+          }
+        }
+      }
+      since = 0;
+      last_pins = pins;
+    }
+    if ends == 1 { passed = 0; }
+
+    let touched: u64 = held & ~was_held;
+    if held != was_held { changed = 1; was_held = held; }
+    if touched != 0 { press(touched); }
+
+    if row < 512 {
+      for n: u10 in 0..512 { picture[cat(row[8:0], n[8:0])] = shown(dots[cat(row[8:0], n[8:0])]); }
+      row = row + 1;
+      done = row == 512;
+    } else if ends == 1 {
+      if changed == 1 && read == 1 { row = 0; changed = 0; } else { done = 1; }
+    }
+  }
+}
+
+// The games with a chip of the TMS1000 family (machines/tms1000). The pins that the chip drives: 0 to 15 R0 to R15, and 16 to 23 O0 to O7;
+// its inputs: 0 to 3 K1 to K8, and 50 the reset.
+//
+// Two tables of the chip were made to the customer's order: `micro`, what the adder does for each opcode, and `output`, which of the pins O0
+// to O7 are 1 for each of the 32 values of the register behind them. Both are here as the texts that describe such tables (Berkeley's
+// format for programmable logic arrays; component `tms1000_tables`), or the second one is in `levels`, a byte for each value.
+component tms1000_game(MODEL: u2 = 1, CLOCK: u32 = 360000, FULL: u32 = 40) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in x: u9;
+  in y: u9;
+  in pressed: u1;
+
+  inst cpu: tms1000(MODEL = MODEL);
+  inst tables: tms1000_tables;
+  inst front: light_game(FRAME = CLOCK / 360, FULL = FULL);
+  mem rom: u8[4096];
+  mem micro: u8[1024];
+  mem output: u8[1024];
+  mem levels: u8[32];
+  reg levels_size: u6;
+
+  host clock main(ticks = CLOCK, seconds = 6);
+  host video screen(memory = front.picture, width = 512, height = 512, frame = front.frame);
+  host audio sounder(samples = CLOCK, seconds = 12, strobe = front.strobe, channels = [front.sound]);
+  host media rom(memory = rom);
+  host media micro(memory = micro);
+  host media output(memory = output);
+  host media levels(memory = levels, length = levels_size, optional = 1);
+  host media board(memory = front.board);
+  host media wiring(memory = front.wiring);
+  host pointer finger(video = screen, x = x, y = y, buttons = pressed);
+  host pad player_1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+  host pad player_2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+
+  comb {
+    front.p1 = p1;
+    front.p2 = p2;
+    front.p3 = p3;
+    front.p4 = p4;
+    front.x = x;
+    front.y = y;
+    front.pressed = pressed;
+    front.pins = zext(cat(tables.output | (levels_size != 0 ? levels[cpu.o] : 0), cpu.r), 48);
+    tables.micro_text = micro[tables.micro_place];
+    tables.output_text = output[tables.output_place];
+    tables.opcode = cpu.rom;
+    tables.o = cpu.o;
+    cpu.reset = ~front.ready | ~tables.ready | front.inputs[50];
+    cpu.clock_enable = front.run;
+    cpu.k = front.inputs[3:0];
+    cpu.rom = rom[cpu.address];
+    cpu.micro = tables.micro;
+  }
+}
+
+// The games with Rockwell's B6000 or B6100 (machines/b6000). The pins that the chip drives: 0 to 8 STR0 to STR8, 16 to 25 SEG1 to SEG10, and
+// 26 the speaker's; its inputs: 0 to 3 KB1 to KB4, 4 to 7 DIN1 to DIN4, and 50 the reset.
+component b6000_game(MODEL: u1 = 0, CLOCK: u32 = 160000, FULL: u32 = 40) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in x: u9;
+  in y: u9;
+  in pressed: u1;
+
+  inst cpu: b6000(MODEL = MODEL);
+  inst front: light_game(FRAME = CLOCK / 240, FULL = FULL);
+  mem rom: u8[1024];
+
+  host clock main(ticks = CLOCK, seconds = 4);
+  host video screen(memory = front.picture, width = 512, height = 512, frame = front.frame);
+  host audio sounder(samples = CLOCK, seconds = 8, strobe = front.strobe, channels = [front.sound]);
+  host media rom(memory = rom);
+  host media board(memory = front.board);
+  host media wiring(memory = front.wiring);
+  host pointer finger(video = screen, x = x, y = y, buttons = pressed);
+  host pad player_1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+  host pad player_2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+
+  comb {
+    front.p1 = p1;
+    front.p2 = p2;
+    front.p3 = p3;
+    front.p4 = p4;
+    front.x = x;
+    front.y = y;
+    front.pressed = pressed;
+    front.pins = zext(cat(cpu.spk, cpu.seg, cpu.str), 48);
+    cpu.reset = ~front.ready | front.inputs[50];
+    cpu.kb = front.inputs[3:0];
+    cpu.din = front.inputs[7:4];
+    cpu.rom = rom[cpu.address];
+  }
+}
+
+// The games with one of National Semiconductor's COP400 family (machines/cop400). The pins that the chip drives: 0 to 7 L0 to L7, FLOAT's bits while
+// the chip leaves them to others, 8 to 11 D0 to D3, 12 to 15 G0 to G3, 16 SO and 17 SK; its inputs, which a contact makes 0: 0 to 7 L0 to L7, 8 to 11
+// G0 to G3, 12 to 15 IN0 to IN3 and 16 SI; and 50 the reset. An instruction takes DIVIDER of the clock.
+component cop400_game(MODEL: u2 = 0, CLOCK: u32 = 850000, DIVIDER: u32 = 16, FLOAT: u8 = 0, FULL: u32 = 40) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in x: u9;
+  in y: u9;
+  in pressed: u1;
+
+  inst cpu: cop400(MODEL = MODEL);
+  inst front: light_game(FRAME = CLOCK / DIVIDER / 60, FULL = FULL);
+  mem rom: u8[2048];
+
+  host clock main(ticks = CLOCK, seconds = DIVIDER);
+  host video screen(memory = front.picture, width = 512, height = 512, frame = front.frame);
+  host audio sounder(samples = CLOCK, seconds = 2 * DIVIDER, strobe = front.strobe, channels = [front.sound]);
+  host media rom(memory = rom);
+  host media board(memory = front.board);
+  host media wiring(memory = front.wiring);
+  host pointer finger(video = screen, x = x, y = y, buttons = pressed);
+  host pad player_1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+  host pad player_2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+
+  comb {
+    front.p1 = p1;
+    front.p2 = p2;
+    front.p3 = p3;
+    front.p4 = p4;
+    front.x = x;
+    front.y = y;
+    front.pressed = pressed;
+    front.pins = zext(cat(cpu.sk, cpu.so, cpu.g, cpu.d, cpu.l_driven == 1 ? cpu.l : FLOAT), 48);
+    cpu.clock_enable = 1;
+    cpu.reset = ~front.ready | front.inputs[50];
+    cpu.l_in = ~front.inputs[7:0];
+    cpu.g_in = ~front.inputs[11:8];
+    cpu.in_pins = ~front.inputs[15:12];
+    cpu.si = ~front.inputs[16];
+    cpu.cko = 0;
+    cpu.rom = rom[cpu.pc_out];
+  }
+}
+
+// The games with General Instrument's PIC1655 or PIC1650 (machines/pic1650). The pins that the chip drives: 0 to 7 RA0 to RA7, 8 to 15 RB0 to
+// RB7, 16 to 23 RC0 to RC7 and 24 to 31 RD0 to RD7; its inputs, which a contact makes 0, have the same numbers, and 32 is RTCC; and 50 the
+// reset. CLKOUT = 1: RTCC is joined to the chip's own output CLKOUT instead, which falls once in each instruction cycle.
+component pic1650_game(MODEL: u1 = 0, CLOCK: u32 = 800000, CLKOUT: u1 = 0, FULL: u32 = 40) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in x: u9;
+  in y: u9;
+  in pressed: u1;
+
+  inst cpu: pic1650(MODEL = MODEL);
+  inst front: light_game(FRAME = CLOCK / 240, FULL = FULL);
+  mem rom: u8[1024];   // the low byte of each instruction, then the high one
+  reg was_low: u1 = 1; // RTCC
+
+  host clock main(ticks = CLOCK, seconds = 4);
+  host video screen(memory = front.picture, width = 512, height = 512, frame = front.frame);
+  host audio sounder(samples = CLOCK, seconds = 8, strobe = front.strobe, channels = [front.sound]);
+  host media rom(memory = rom);
+  host media board(memory = front.board);
+  host media wiring(memory = front.wiring);
+  host pointer finger(video = screen, x = x, y = y, buttons = pressed);
+  host pad player_1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+  host pad player_2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+
+  comb {
+    front.p1 = p1;
+    front.p2 = p2;
+    front.p3 = p3;
+    front.p4 = p4;
+    front.x = x;
+    front.y = y;
+    front.pressed = pressed;
+    front.pins = zext(cat(cpu.d, cpu.c, cpu.b, cpu.a), 48);
+    cpu.clock_enable = 1;
+    cpu.reset = ~front.ready | front.inputs[50];
+    cpu.a_in = ~front.inputs[7:0];
+    cpu.b_in = ~front.inputs[15:8];
+    cpu.c_in = ~front.inputs[23:16];
+    cpu.d_in = ~front.inputs[31:24];
+    cpu.fell = CLKOUT | front.inputs[32] & ~was_low;
+    cpu.rom = cat(rom[cat(cpu.address, 1'd1)][3:0], rom[cat(cpu.address, 1'd0)]);
+  }
+
+  tick { was_low = front.inputs[32]; }
+}
+
+// The games with one of Rockwell's PPS-4/1 processors (machines/pps41). The pins that the chip drives: 0 to 11 DIO0 to DIO11, 12 to 25 RIO1 to
+// RIO8 or RO1 to RO14, 26 and 27 the speaker's, 28 the serial port's clock and 29 its data. Its
+// inputs: 0 to 7 PI1 to PI8, 8 to 19 DIO0 to DIO11, 20 to 27 RIO1 to RIO8, 28 the serial port's data, 29 INT0,
+// 30 INT1; and 50 the reset. The bits of IDLE are 1 for the inputs that a contact makes 0. `output` is the text that describes the
+// logic array of the digits' segments.
+component pps41_game(MODEL: u3 = 1, CLOCK: u32 = 360000, IDLE: u31 = 0, FULL: u32 = 40) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in x: u9;
+  in y: u9;
+  in pressed: u1;
+
+  inst cpu: pps41(MODEL = MODEL);
+  inst array: logic_array(INPUTS = MODEL < 2 ? 5 : 4, OUTPUTS = MODEL < 2 ? 8 : (MODEL == 3 ? 10 : 28));
+  inst front: light_game(FRAME = CLOCK / 240, FULL = FULL);
+  mem rom: u8[2048];
+  mem output: u8[1024];
+
+  host clock main(ticks = CLOCK, seconds = 4);
+  host video screen(memory = front.picture, width = 512, height = 512, frame = front.frame);
+  host audio sounder(samples = CLOCK, seconds = 8, strobe = front.strobe, channels = [front.sound]);
+  host media rom(memory = rom);
+  host media output(memory = output);
+  host media board(memory = front.board);
+  host media wiring(memory = front.wiring);
+  host pointer finger(video = screen, x = x, y = y, buttons = pressed);
+  host pad player_1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+  host pad player_2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+
+  wire pins_in: u31;
+  comb {
+    front.p1 = p1;
+    front.p2 = p2;
+    front.p3 = p3;
+    front.p4 = p4;
+    front.x = x;
+    front.y = y;
+    front.pressed = pressed;
+    front.pins = zext(cat(cpu.sdo, cpu.ssc, cpu.spk, cpu.rio, cpu.dio), 48);
+    pins_in = front.inputs[30:0] ^ IDLE;
+    cpu.reset = ~front.ready | ~array.ready | front.inputs[50];
+    cpu.p = pins_in[7:0];
+    cpu.dio_in = pins_in[19:8];
+    cpu.rio_in = pins_in[27:20];
+    cpu.sdi = pins_in[28];
+    cpu.int0 = pins_in[29];
+    cpu.int1 = pins_in[30];
+    cpu.rom = rom[cpu.address];
+    cpu.segments = array.gives[27:0];
+    array.asked = zext(cpu.digit, 8);
+    array.text = output[array.place];
+  }
+}
+
+// The games with one of NEC's uCOM-4 processors (machines/ucom4). The pins that the chip drives: 0 to 27 its ports C to I, four each; its
+// inputs: 0 to 15 the ports A to D, 16 INT, and 50 the reset.
+component ucom4_light_game(MODEL: u2 = 0, CLOCK: u32 = 400000, FULL: u32 = 40) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in x: u9;
+  in y: u9;
+  in pressed: u1;
+
+  inst cpu: ucom4(MODEL = MODEL);
+  inst front: light_game(FRAME = CLOCK / 240, FULL = FULL);
+  mem rom: u8[2048];
+
+  host clock main(ticks = CLOCK, seconds = 4);
+  host video screen(memory = front.picture, width = 512, height = 512, frame = front.frame);
+  host audio sounder(samples = CLOCK, seconds = 8, strobe = front.strobe, channels = [front.sound]);
+  host media rom(memory = rom);
+  host media board(memory = front.board);
+  host media wiring(memory = front.wiring);
+  host pointer finger(video = screen, x = x, y = y, buttons = pressed);
+  host pad player_1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+  host pad player_2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12], labels = ["1", "2", "3", "4", "5", "6", "7", "8", "Start"]);
+
+  comb {
+    front.p1 = p1;
+    front.p2 = p2;
+    front.p3 = p3;
+    front.p4 = p4;
+    front.x = x;
+    front.y = y;
+    front.pressed = pressed;
+    front.pins = zext(cpu.ports, 48);
+    cpu.reset = ~front.ready | front.inputs[50];
+    cpu.port_a = front.inputs[3:0];
+    cpu.port_b = front.inputs[7:4];
+    cpu.port_c = front.inputs[11:8];
+    cpu.port_d = front.inputs[15:12];
+    cpu.int = front.inputs[16];
+    cpu.rom = rom[cpu.address];
+  }
+}
+
+// 8 x 8 dots for each character from the space on, UGM's own (checks/neo-geo-pocket-rom.ts).
+const LETTERS: u8[760] = [
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x10, 0x10, 0x10, 0x10, 0x00, 0x10, 0x00, 0x28, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x28, 0x7c, 0x28, 0x28, 0x7c, 0x28, 0x00, 0x00, 0x10, 0x3c, 0x50, 0x38, 0x14, 0x78, 0x10, 0x00, 0x64, 0x68, 0x10, 0x10, 0x20, 0x58, 0x18, 0x00,
+  0x30, 0x48, 0x30, 0x20, 0x54, 0x48, 0x34, 0x00, 0x10, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x10, 0x20, 0x20, 0x20, 0x10, 0x08, 0x00,
+  0x20, 0x10, 0x08, 0x08, 0x08, 0x10, 0x20, 0x00, 0x00, 0x54, 0x38, 0x7c, 0x38, 0x54, 0x00, 0x00, 0x00, 0x10, 0x10, 0x7c, 0x10, 0x10, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x18, 0x10, 0x20, 0x00, 0x00, 0x00, 0x00, 0x7c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x30, 0x00,
+  0x04, 0x08, 0x08, 0x10, 0x20, 0x20, 0x40, 0x00, 0x38, 0x44, 0x4c, 0x54, 0x64, 0x44, 0x38, 0x00, 0x10, 0x30, 0x10, 0x10, 0x10, 0x10, 0x38, 0x00,
+  0x38, 0x44, 0x04, 0x18, 0x20, 0x40, 0x7c, 0x00, 0x78, 0x04, 0x04, 0x38, 0x04, 0x04, 0x78, 0x00, 0x08, 0x18, 0x28, 0x48, 0x7c, 0x08, 0x08, 0x00,
+  0x7c, 0x40, 0x78, 0x04, 0x04, 0x44, 0x38, 0x00, 0x18, 0x20, 0x40, 0x78, 0x44, 0x44, 0x38, 0x00, 0x7c, 0x04, 0x08, 0x10, 0x20, 0x20, 0x20, 0x00,
+  0x38, 0x44, 0x44, 0x38, 0x44, 0x44, 0x38, 0x00, 0x38, 0x44, 0x44, 0x3c, 0x04, 0x08, 0x30, 0x00, 0x00, 0x30, 0x30, 0x00, 0x30, 0x30, 0x00, 0x00,
+  0x00, 0x30, 0x30, 0x00, 0x30, 0x10, 0x20, 0x00, 0x08, 0x10, 0x20, 0x40, 0x20, 0x10, 0x08, 0x00, 0x00, 0x00, 0x7c, 0x00, 0x7c, 0x00, 0x00, 0x00,
+  0x20, 0x10, 0x08, 0x04, 0x08, 0x10, 0x20, 0x00, 0x38, 0x44, 0x04, 0x18, 0x10, 0x00, 0x10, 0x00, 0x38, 0x44, 0x5c, 0x54, 0x5c, 0x40, 0x3c, 0x00,
+  0x10, 0x28, 0x44, 0x44, 0x7c, 0x44, 0x44, 0x00, 0x78, 0x44, 0x44, 0x78, 0x44, 0x44, 0x78, 0x00, 0x38, 0x44, 0x40, 0x40, 0x40, 0x44, 0x38, 0x00,
+  0x70, 0x48, 0x44, 0x44, 0x44, 0x48, 0x70, 0x00, 0x7c, 0x40, 0x40, 0x78, 0x40, 0x40, 0x7c, 0x00, 0x7c, 0x40, 0x40, 0x78, 0x40, 0x40, 0x40, 0x00,
+  0x38, 0x44, 0x40, 0x5c, 0x44, 0x44, 0x3c, 0x00, 0x44, 0x44, 0x44, 0x7c, 0x44, 0x44, 0x44, 0x00, 0x38, 0x10, 0x10, 0x10, 0x10, 0x10, 0x38, 0x00,
+  0x1c, 0x08, 0x08, 0x08, 0x08, 0x48, 0x30, 0x00, 0x44, 0x48, 0x50, 0x60, 0x50, 0x48, 0x44, 0x00, 0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x7c, 0x00,
+  0x44, 0x6c, 0x54, 0x54, 0x44, 0x44, 0x44, 0x00, 0x44, 0x44, 0x64, 0x54, 0x4c, 0x44, 0x44, 0x00, 0x38, 0x44, 0x44, 0x44, 0x44, 0x44, 0x38, 0x00,
+  0x78, 0x44, 0x44, 0x78, 0x40, 0x40, 0x40, 0x00, 0x38, 0x44, 0x44, 0x44, 0x54, 0x48, 0x34, 0x00, 0x78, 0x44, 0x44, 0x78, 0x50, 0x48, 0x44, 0x00,
+  0x3c, 0x40, 0x40, 0x38, 0x04, 0x04, 0x78, 0x00, 0x7c, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x00, 0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x38, 0x00,
+  0x44, 0x44, 0x44, 0x44, 0x44, 0x28, 0x10, 0x00, 0x44, 0x44, 0x44, 0x54, 0x54, 0x54, 0x28, 0x00, 0x44, 0x44, 0x28, 0x10, 0x28, 0x44, 0x44, 0x00,
+  0x44, 0x44, 0x28, 0x10, 0x10, 0x10, 0x10, 0x00, 0x7c, 0x04, 0x08, 0x10, 0x20, 0x40, 0x7c, 0x00, 0x38, 0x20, 0x20, 0x20, 0x20, 0x20, 0x38, 0x00,
+  0x40, 0x20, 0x20, 0x10, 0x08, 0x08, 0x04, 0x00, 0x38, 0x08, 0x08, 0x08, 0x08, 0x08, 0x38, 0x00, 0x10, 0x28, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7c, 0x00, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x38, 0x04, 0x3c, 0x44, 0x3c, 0x00,
+  0x40, 0x40, 0x78, 0x44, 0x44, 0x44, 0x78, 0x00, 0x00, 0x00, 0x38, 0x44, 0x40, 0x44, 0x38, 0x00, 0x04, 0x04, 0x3c, 0x44, 0x44, 0x44, 0x3c, 0x00,
+  0x00, 0x00, 0x38, 0x44, 0x7c, 0x40, 0x38, 0x00, 0x18, 0x20, 0x78, 0x20, 0x20, 0x20, 0x20, 0x00, 0x00, 0x00, 0x3c, 0x44, 0x44, 0x3c, 0x04, 0x38,
+  0x40, 0x40, 0x78, 0x44, 0x44, 0x44, 0x44, 0x00, 0x10, 0x00, 0x30, 0x10, 0x10, 0x10, 0x38, 0x00, 0x08, 0x00, 0x18, 0x08, 0x08, 0x08, 0x48, 0x30,
+  0x40, 0x40, 0x48, 0x50, 0x60, 0x50, 0x48, 0x00, 0x30, 0x10, 0x10, 0x10, 0x10, 0x10, 0x38, 0x00, 0x00, 0x00, 0x68, 0x54, 0x54, 0x54, 0x44, 0x00,
+  0x00, 0x00, 0x78, 0x44, 0x44, 0x44, 0x44, 0x00, 0x00, 0x00, 0x38, 0x44, 0x44, 0x44, 0x38, 0x00, 0x00, 0x00, 0x78, 0x44, 0x44, 0x78, 0x40, 0x40,
+  0x00, 0x00, 0x3c, 0x44, 0x44, 0x3c, 0x04, 0x04, 0x00, 0x00, 0x58, 0x64, 0x40, 0x40, 0x40, 0x00, 0x00, 0x00, 0x3c, 0x40, 0x38, 0x04, 0x78, 0x00,
+  0x20, 0x20, 0x78, 0x20, 0x20, 0x24, 0x18, 0x00, 0x00, 0x00, 0x44, 0x44, 0x44, 0x4c, 0x34, 0x00, 0x00, 0x00, 0x44, 0x44, 0x44, 0x28, 0x10, 0x00,
+  0x00, 0x00, 0x44, 0x54, 0x54, 0x54, 0x28, 0x00, 0x00, 0x00, 0x44, 0x28, 0x10, 0x28, 0x44, 0x00, 0x00, 0x00, 0x44, 0x44, 0x44, 0x3c, 0x04, 0x38,
+  0x00, 0x00, 0x7c, 0x08, 0x10, 0x20, 0x7c, 0x00, 0x08, 0x10, 0x10, 0x20, 0x10, 0x10, 0x08, 0x00, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x00,
+  0x20, 0x10, 0x10, 0x08, 0x10, 0x10, 0x20, 0x00, 0x00, 0x00, 0x20, 0x54, 0x08, 0x00, 0x00, 0x00,
+];

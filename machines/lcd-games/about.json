@@ -1,0 +1,30 @@
+{
+  "machine": "lcd-games",
+  "name": "Game & Watch and other LCD games",
+  "summary": "153 handheld games of 1980 to 1996, by Nintendo, Konami, Tiger and others, that are one chip of Sharp, buttons, a sounder and a liquid crystal display whose figures are shapes on its glass. How the buttons are wired differs from game to game, so UGM reads the wiring as data. A game runs with the ROM of its chip and a drawing of its display's figures (.svg), both of which you supply.",
+  "parts": {
+    "lcd_game": {
+      "name": "A handheld game",
+      "about": "The chip, and the buttons, the sounder and the display that the game joins to its pins.",
+      "members": {
+        "cpu": "Processor (SM510, SM511, SM512 or SM5A)",
+        "rom": "Program ROM",
+        "melody": "Melody ROM",
+        "board": "How the buttons and the sounder are wired",
+        "dark": "How dark each segment is",
+        "shade": "The same, as the display has it",
+        "display": "Display"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's games with an SM510 (hh_sm510.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/handheld/hh_sm510.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:hap, Henrik Algestam",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

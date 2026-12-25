@@ -38,6 +38,7 @@ import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
 import { pokemonMiniCartridge } from '../checks/pokemon-mini-test-card.ts';
 import { supervisionCartridge } from '../checks/supervision-test-card.ts';
 import { arcadia2001Cartridge } from '../checks/arcadia-2001-test-card.ts';
+import { segaPicoCartridge } from '../checks/sega-pico-test-card.ts';
 import { vc4000Cartridge } from '../checks/vc4000-test-card.ts';
 import { studio2Cartridge } from '../checks/studio2-test-card.ts';
 import { adventureVisionCartridge } from '../checks/adventure-vision-test-card.ts';
@@ -133,6 +134,7 @@ describe('the machine for a file', () => {
       ['card.bin', supervisionCartridge(), 'supervision'],
       ['card.bin', vc4000Cartridge(), 'vc4000'],
       ['card.bin', arcadia2001Cartridge(), 'arcadia-2001'],
+      ['card.bin', segaPicoCartridge(), 'sega-pico'],
       ['card.st2', studio2Cartridge(), 'studio2'],
       ['card.bin', adventureVisionCartridge(), 'adventure-vision'],
       ['card.min', pokemonMiniCartridge(), 'pokemon-mini'],

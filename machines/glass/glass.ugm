@@ -1,0 +1,73 @@
+// A display whose segments have the shapes of a game's figures: the picture of its glass, as web/glass.ts makes it from a drawing,
+// with each segment as strong as `shade` says. What makes a segment strong, a liquid crystal or a fluorescent plate and grid, is the
+// machine's that has the display.
+//
+// A pulse on `start` begins a picture, two rows in each tick, of which only those are drawn in which one of the segments of
+// `changed` is, and in the first picture all.
+component drawn_glass {
+  in start: u1;
+  in changed: u64;             // bit n: one of the segments 8n to 8n + 7
+  out columns: u10;
+  out rows: u10;
+
+  mem content: u8[5537792];
+  mem shade: u8[512];
+  mem picture: u24[691200];
+  mem figures: u64[720];       // which of the bits of `changed` each row has a segment of
+
+  reg row: u10 = 720;
+  reg drawing: u64;
+  reg known: u1;               // `figures` is made
+
+  comb {
+    columns = cat(content[1][1:0], content[0]);
+    rows = cat(content[3][1:0], content[2]);
+  }
+
+  fn mixed(from: u8, to: u8, share: u16) -> u8 {
+    let sum: u32 = zext(from, 32) * (65025 - zext(share, 32)) + zext(to, 32) * zext(share, 32);
+    return (sum / 65025)[7:0];
+  }
+  fn segment(ink: u10) -> u9 {
+    let at: u23 = zext(ink, 23) * 8;
+    return cat(content[at + 1][0], content[at]);
+  }
+  // A colour under an ink that covers `part` of the dot, as strong as its segment is.
+  fn under(was: u24, ink: u10, part: u8) -> u24 {
+    let at: u23 = zext(ink, 23) * 8;
+    let share: u16 = zext(part, 16) * zext(shade[segment(ink)], 16);
+    return cat(mixed(was[23:16], content[at + 2], share), mixed(was[15:8], content[at + 3], share), mixed(was[7:0], content[at + 4], share));
+  }
+  proc draw(line: u10) {
+    if line < rows && (known == 0 || (figures[line] & drawing) != 0) {
+      let from: u20 = zext(line, 20) * zext(columns, 20);
+      var has: u64 = 0;
+      for n: u10 in 0..960 {
+        if n < columns {
+          let at: u23 = 8192 + zext(from + zext(n, 20), 23) * 8;
+          let high: u8 = content[at + 7];
+          let one: u10 = cat(high[1:0], content[at + 3]);
+          let two: u10 = cat(high[5:4], content[at + 5]);
+          var colour: u24 = cat(content[at], content[at + 1], content[at + 2]);
+          if one != 0 {
+            colour = under(colour, one, content[at + 4]);
+            if two != 0 { colour = under(colour, two, content[at + 6]); }
+            if known == 0 { has = has | (64'd1 << segment(one)[8:3]) | (two != 0 ? 64'd1 << segment(two)[8:3] : 64'd0); }
+          }
+          picture[from + zext(n, 20)] = colour;
+        }
+      }
+      if known == 0 { figures[line] = has; }
+    }
+  }
+
+  tick {
+    if row < 720 {
+      draw(row);
+      draw(row + 1);
+      row = row + 2;
+      if row == 720 { known = 1; }
+    }
+    if start == 1 { row = 0; drawing = changed; }
+  }
+}

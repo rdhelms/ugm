@@ -273,6 +273,7 @@ component snk68(BOARD: u2 = 2, TURN: u2 = 0) {
     voice.start = gives == 1 && port == 0x40;
     voice.din = scpu.data;
     voice.reset = silenced;
+    voice.md = 1;
     voice.data = samples[voice.addr];
     // MAME's volumes: the YM3812 whole, and half of the uPD7759, whose 9 bits are the whole there
     let both: u24 = sext(fm.level, 24) + (sext(voice.level, 24) << 6);

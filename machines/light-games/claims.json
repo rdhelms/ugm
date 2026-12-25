@@ -1,0 +1,52 @@
+{
+  "machine": "light-games",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "light_game",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's own six games (checks/light-games-test-card.ts), one for each family of chips, show and sound in 95 parts what they mean to. The one with a TMS1100, which is a program, the texts of the chip's two tables and a board, does in 27 of them: every dot of its front with 27 lamps, of one line, two and three, inverted ones, one that never comes on and one that is on for a part of the time, as rectangles, ellipses and a rhombus, and letters in four directions; each opcode's entry in the table; keys by the pads and by the pointer, alone and together, a contact that opens and one key with two contacts; a switch of two settings and a key that stays; the reset; a tone, the sum of the sounder's levels, and a key that slows the chip to a quarter; and the levels of the pins O given as bytes. The one with a B6000 does in 12: the segments at each of four strobes, contacts to all eight of the chip's inputs, and the tone. The one with a COP421 does in 16: contacts that pull down eight inputs of the ports IN, G and L, and SI, and the tone that SI gives SO. The one with a PIC1650 does in 13: contacts that pull down eight pins of two ports, and RTCC, whose falls the chip counts, and the tone that follows the count. The one with an MM76 does in 13: contacts to PI1 to PI8, four of which are 1 without one, the segments of the chip's own table at two of the four pins DIO that choose a row, and the beeper that a contact of INT0 or INT1 sounds. The one with a uPD553 does in 14: contacts to the ports A and B, and to INT, whose rises the tone follows. What each sold game is wired to is read out of the C functions of MAME's drivers, and tried against them for 6,000 levels of the pins (test/mame-light-games.ts). No sold game was compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own electronic games",
+        "url": "checks/light-games-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's hh_tms1k.cpp, hh_rw5000.cpp, hh_cop400.cpp, hh_pic16.cpp, hh_pps41.cpp and hh_ucom4.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/handheld/hh_tms1k.cpp"
+        }
+      },
+      "check": "light-games-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 95,
+        "passing": 95
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "tms1000_game",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), tms1000_game runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that tms1000_game uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs tms1000_game).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "light-games-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

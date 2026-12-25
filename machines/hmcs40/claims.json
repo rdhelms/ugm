@@ -1,0 +1,52 @@
+{
+  "machine": "hmcs40",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "hmcs40_bench",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 48 units of checks/hmcs40-mame.ts (the HMCS43, HMCS44A and HMCS45A, and the opcodes in groups of 64), two runs of 3,000 instructions of a pseudo-random sequence, half of them of the unit's opcodes, with other levels of the pins at each, leave after each one the address of the next, the last place on the stack, the registers, the status and the carry, the timer, the interrupts' requests and masks, the pins R and D, and the machine cycles that it took as they are in MAME's, and at the end the RAM, compared by the SHA-256 of all of a unit's results.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's HMCS40 family (src/devices/cpu/hmcs40), driven by test/hmcs40-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/hmcs40/hmcs40.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's HMCS40 family (src/devices/cpu/hmcs40) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/hmcs40/hmcs40.cpp"
+        }
+      },
+      "check": "hmcs40-mame",
+      "expect": {
+        "unit": "group of opcodes",
+        "total": 48,
+        "passing": 48
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "hmcs40",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), hmcs40 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that hmcs40 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs hmcs40).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "hmcs40-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

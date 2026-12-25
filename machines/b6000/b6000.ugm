@@ -1,0 +1,157 @@
+// Rockwell's B6000 and B6100 (from 1976 on): the 4-bit microcontrollers of Mattel's first handheld electronic games, with 512 and 896
+// bytes of ROM and 45 and 48 digits of RAM. MODEL is 0 for the B6000 and 1 for the B6100.
+//
+// One tick is an instruction, 4 clocks. `rom` is the byte at `address`, whose ROM is outside this component; the B6100 has none at
+// 0x300 to 0x37F. The pages of the ROM have 64 bytes, through which the program counter goes in the order of a shift register.
+//
+// A jump takes effect after the instruction that follows it. That one is skipped, unless it is a TL, which gives the jump its page.
+//
+// Source: MAME's B6000 and B6100 (BSD-3-Clause; see about.json derivedFrom).
+component b6000(MODEL: u1 = 0) {
+  in reset: u1;
+  in rom: u8;
+  in kb: u4;           // the pins KB1 to KB4, bit 0 KB1
+  in din: u4;          // the pins DIN1 to DIN4
+  out address: u10;
+  out str: u16;        // the pins STR0 to STR15, of which the chips have the first nine
+  out seg: u10;        // the pins SEG1 to SEG10, bit 0 SEG1
+  out spk: u1;
+
+  mem ram: u4[64];
+  reg pc: u10;
+  reg s: u10;               // where a subroutine returns to
+  reg in_subroutine: u1;
+  reg last_op: u8;          // the instruction before, 0 for one that was skipped
+  reg skip: u1;
+  reg a: u4;
+  reg c: u1;
+  reg bl: u4;
+  reg bu: u2;
+  reg place: u6;            // of the digit that B points to, which some instructions change a tick after B
+  reg strobe: u16;
+  reg segments: u10;
+  reg speaker: u1;
+
+  const FIRST: u10 = MODEL == 0 ? 0x1C0 : 0;
+  const SUBROUTINES: u4 = MODEL == 0 ? 0 : 15; // their page, and that with its lowest bit turned over
+
+  // The segments of a digit, A to G in bits 0 to 6.
+  const DIGITS: u10[16] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0, 0, 0x00, 0x20, 0x40, 0];
+  const DIGITS_OF_B6100: u10[16] = [0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x70, 0x46, 0x00, 0x80, 0x100, 0x200];
+
+  fn after(at: u6) -> u6 {
+    return cat((at[5:1] == 0 ? 1 : 0) ^ at[1] ^ at[0], at[5:1]);
+  }
+  fn is_tl(op: u8) -> u1 { return op[7:3] == 6 || (MODEL == 1 && op[7:2] == 14); }
+  fn is_lb(op: u8) -> u1 { return op[7:4] == 2 || op[7:2] == 15 || (MODEL == 1 && op[7:2] == 7); }
+  fn is_there(at: u6) -> u1 { return at[3:2] != 3 && (MODEL == 1 || at[5:4] == 0 || at[3:0] != 11); }
+  fn page(p: u4) -> u4 { return MODEL == 0 ? p & 7 : p; }
+
+  comb {
+    address = pc;
+    str = strobe;
+    seg = segments;
+    spk = MODEL == 0 ? speaker : c;
+  }
+
+  tick {
+    if reset == 1 {
+      pc = FIRST;
+      s = FIRST;
+      in_subroutine = 0;
+      last_op = 0;
+      skip = 0;
+      a = 0;
+      c = 0;
+      bl = 0;
+      bu = 0;
+      place = 0;
+      strobe = 0;
+      segments = 0;
+      speaker = 0;
+    } else {
+      let op: u8 = skip == 1 && is_tl(rom) == 0 ? 0 : rom;
+      let here: u10 = pc;
+      let old_bl: u4 = bl;
+      let old_bu: u2 = bu;
+      let digit: u4 = is_there(place) == 1 ? ram[place] : 0;
+      let points: u1 = is_lb(last_op) == 0 && last_op != 0x77;  // of LB and ATB one after another only the first counts
+      let bit: u4 = 4'd1 << op[1:0];
+      let digits: u10 = MODEL == 0 ? DIGITS[digit] : DIGITS_OF_B6100[digit];
+      var data: u4 = digit;
+      var write: u1 = 0;
+      var late: u1 = 0;     // B's lower part changes the place a tick after
+      var sum: u5 = 0;
+      skip = 0;
+      pc = cat(pc[9:6], after(pc[5:0]));
+
+      if is_tl(op) == 1 {                                                  // TL
+        pc = cat(page(op[3:0]), pc[5:0]);
+        s = cat(pc[9:6], s[5:0]);
+      } else if is_lb(op) == 1 {                                           // LB
+        if points == 1 {
+          match op[7:2] {
+            0x07 => { bl = 11; }
+            0x08 => { bl = 7; }
+            0x09 => { bl = 10; }
+            0x0A => { bl = 9; }
+            0x0B => { bl = 8; }
+            _ => { bl = 0; }
+          }
+          bu = op[1:0];
+        }
+      } else if op[7:4] == 4 {                                             // LAX
+        a = ~op[3:0];
+      } else if op[7:4] == 6 {                                             // READ, ADX
+        sum = zext(a, 5) + zext(op == 0x6F ? (MODEL == 0 ? ~kb : kb) : ~op[3:0], 5);
+        a = sum[3:0];
+        skip = ~sum[4];
+      } else {
+        match op[7:2] {
+          0x01 => { skip = (din >> (op[1:0] - 1))[0]; }                      // TDIN
+          0x02 => { skip = (digit & bit) == 0; }                           // TM
+          0x04 => { write = 1; data = digit | bit; }                       // SM
+          0x05 => { write = 1; data = digit & ~bit; }                      // RSM
+          0x06 => { skip = 1; }                                            // RET
+          0x14 => { a = digit; bu = bu ^ op[1:0]; }                        // LDA
+          0x15 => { write = 1; data = a; a = digit; bu = bu ^ op[1:0]; bl = bl + 1; late = 1; skip = bl[2:0] == 0; }  // EXC +1
+          0x16 => { write = 1; data = a; a = digit; bu = bu ^ op[1:0]; }   // EXC 0
+          0x17 => { write = 1; data = a; a = digit; bu = bu ^ op[1:0]; bl = bl - 1; late = 1; skip = bl == 15; }      // EXC -1
+          0x1C => {                                                        // ADD
+            sum = zext(a, 5) + zext(digit, 5) + (op[1] == 0 ? zext(c, 5) : 0);
+            a = sum[3:0];
+            if op[1] == 0 { c = sum[4]; }
+            if op[0] == 1 { skip = ~sum[4]; }
+          }
+          0x1E => { a = ~a; }                                              // COMP
+          0x1F => { skip = a == digit; }                                   // TAM
+          _ => {
+            if op[7] == 1 { skip = 1; }                                    // TRA
+            if op == 0x01 { skip = c; }                                    // TC
+            if op == 0x02 { skip = kb != 0; }                              // TKB
+            if op == 0x03 { segments = segments | digits; speaker = c; }   // TKBS
+            if op == (MODEL == 0 ? 0x3B : 0x0C) { c = 1; }                 // SC
+            if op == (MODEL == 0 ? 0x39 : 0x0D) { c = 0; }                 // RSC
+            if op == 0x74 { segments = 0; }                                // KSEG
+            if op == 0x76 { segments = 0; strobe = 16'd1 << a; }           // ATBZ
+            if op == 0x77 && points == 1 { bl = a; late = 1; }             // ATB
+          }
+        }
+      }
+
+      // The jump of the instruction before.
+      if last_op[7] == 1 {
+        if in_subroutine == 0 && last_op[6] == 0 {
+          in_subroutine = 1;
+          s = cat(s[9:6], here[5:0]);
+        }
+        pc = cat(in_subroutine == 1 ? page(SUBROUTINES ^ zext(last_op[6], 4)) : pc[9:6], last_op[5:0]);
+      }
+      if last_op[7:2] == 6 { pc = s; in_subroutine = 0; }
+
+      if write == 1 && is_there(place) == 1 { ram[place] = data; }
+      place = cat((bu != 0) != (old_bu != 0) ? old_bu : bu, late == 1 ? old_bl : bl);
+      last_op = op;
+    }
+  }
+}
