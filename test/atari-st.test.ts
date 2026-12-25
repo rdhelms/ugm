@@ -30,6 +30,18 @@ test('the setup "A disk" starts a disk that loads itself with EmuTOS, as UGM ser
   assert.deepEqual(hashesOf(seen), RUNS.find((r) => r.id === "UGM's raster disk")!.hashes);
 });
 
+test('EmuTOS finds the memory that a setup gives the computer', async () => {
+  const rom = await emutos(nodeEnv);
+  const setup = setupsOf(join(repo, 'machines/atari-st'))!.setups.find((x) => x.name === 'The desktop')!;
+  for (const [name, kib] of setup.parameters.KIB.choices) {
+    const s = new Session(machineDesign(`atari_st(KIB = ${kib})`, 'atari-st'), wasm);
+    s.load('tos', rom);
+    s.run(2 * SECOND);
+    const word = (at: number): number => Number(s.machine.memValue(s.machine.memSlot('board.ram'), at / 2));
+    assert.equal(word(0x42e) * 0x10000 + word(0x430), Number(kib) * 1024, `${name}: phystop, the end of the memory`);
+  }
+});
+
 test('a disk\'s length gives its sides and the sectors of its tracks when its first sector does not say them', () => {
   const s = new Session(machineDesign('atari_st', 'atari-st'), wasm);
   s.load('tos', new Uint8Array(196608).fill(0x4e));

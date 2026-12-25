@@ -66,7 +66,8 @@ export type RoomEvents = {
   closed(why: string): void;
 };
 
-type Connection = { pc: RTCPeerConnection; channel: RTCDataChannel | null; pending: RTCIceCandidateInit[] };
+// certified: resolves once the thread of the browser that connects has the connection's certificate.
+type Connection = { pc: RTCPeerConnection; certified: Promise<unknown>; channel: RTCDataChannel | null; pending: RTCIceCandidateInit[] };
 
 export class Room {
   readonly code: string;
@@ -75,6 +76,7 @@ export class Room {
   private readonly connections = new Map<string, Connection>();
   private readonly order: string[] = [];
   private iceServers: RTCIceServer[] = [];
+  private certificates: RTCCertificate[] = [];
   private ended = false;
   private readonly on: RoomEvents;
 
@@ -82,7 +84,10 @@ export class Room {
     this.code = code;
     this.on = on;
     this.socket = new WebSocket(`${ROOMS}${code}?as=${as}`);
-    this.socket.onmessage = (e) => this.signalled(JSON.parse(String(e.data)));
+    // The certificate of this browser's connections is made before the first of them (see `connection`).
+    const certified = RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' } as EcKeyGenParams).then((c) => { this.certificates = [c]; });
+    certified.catch((e: Error) => this.end(`this browser cannot make a certificate for its connections: ${e.message}`));
+    this.socket.onmessage = (e) => void certified.then(() => { if (!this.ended) this.signalled(JSON.parse(String(e.data))); }, () => {});
     this.socket.onclose = (e) => {
       if (!this.ended && this.order.length === 0) this.end(e.reason || 'the room service could not be reached');
     };
@@ -135,8 +140,12 @@ export class Room {
   private connection(id: string): Connection {
     let c = this.connections.get(id);
     if (c) return c;
-    const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-    c = { pc, channel: null, pending: [] };
+    const pc = new RTCPeerConnection({ iceServers: this.iceServers, certificates: this.certificates });
+    // Chromium gives its network thread a connection's certificate by one queue and its description by another, so the
+    // description now and then arrives first, and setLocalDescription() then fails for good ("Fingerprint provided but no
+    // identity available"). getStats() uses the certificate's queue, so once it answers, the certificate has arrived,
+    // provided that the connection was made with it.
+    c = { pc, certified: pc.getStats(), channel: null, pending: [] };
     this.connections.set(id, c);
     pc.onicecandidate = (e) => {
       if (e.candidate) this.signal(id, { candidate: e.candidate.toJSON() });
@@ -172,12 +181,14 @@ export class Room {
     const c = this.connection(id);
     // Ordered and reliable: every seat's inputs for every turn arrive, in order.
     this.use(id, c.pc.createDataChannel('ugm'));
+    await c.certified;
     await c.pc.setLocalDescription();
     this.signal(id, { description: c.pc.localDescription!.toJSON() });
   }
 
   private async answer(from: string, data: { description?: RTCSessionDescriptionInit; candidate?: RTCIceCandidateInit }): Promise<void> {
     const c = this.connection(from);
+    await c.certified;
     if (data.description) {
       await c.pc.setRemoteDescription(data.description);
       for (const x of c.pending.splice(0)) await c.pc.addIceCandidate(x);

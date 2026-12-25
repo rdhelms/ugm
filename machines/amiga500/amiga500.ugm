@@ -1,7 +1,8 @@
 // The Commodore Amiga 500 (1987): a 68000 (machines/m68000), the custom chips Agnus, Denise and Paula
 // (machines/agnus, machines/denise, machines/paula), two 8520 CIAs (machines/mos6526, mos8520), 512 KiB of chip RAM,
-// the 512 KiB of the trapdoor's expansion, the keyboard and a 3.5-inch disk drive. The person supplies the start-up ROM
-// (Kickstart, or another that starts the machine) and the disk, an ADF: the 880 KiB of its sectors.
+// the 512 KiB of the trapdoor's expansion, a board of FAST MiB of RAM in the expansion port (fastram.ugm; 0: none), the
+// keyboard and a 3.5-inch disk drive. The person supplies the start-up ROM (Kickstart, or another that starts the
+// machine) and the disk, an ADF: the 880 KiB of its sectors.
 //
 // Clock. One tick is one cycle of the 68000's clock (28 375 160 Hz / 4 on a PAL machine, 28 636 360 Hz / 4 on an NTSC
 // one). Two ticks are one colour clock, a slot of the chip bus; the custom chips tick at the end of each (`slot_end`),
@@ -17,6 +18,7 @@
 //   DC0000-DDFFFF, the place of the expansion's clock.
 // - F80000-FFFFFF the ROM, twice if it has 256 KiB. E00000-E7FFFF the second ROM (the person's, which few ROMs need),
 //   and without one the ROM again.
+// - E80000-E8FFFF and 200000-9FFFFF the expansion port's board, without waiting.
 // - Other addresses read FFFF.
 //
 // Sources: the Amiga Hardware Reference Manual (Commodore, 1985-1991), with its appendices on the CIAs, the disk's
@@ -25,7 +27,7 @@
 // Not described: the RESET instruction's and the keyboard's reset of the chips; the parallel port; a second drive;
 // disks whose tracks are not AmigaDOS's; the audio output's filters; the light pen; genlocks; the expansion's
 // clock.
-component amiga500(NTSC: u1 = 0) {
+component amiga500(NTSC: u1 = 0, FAST: u4 = 0) {
   in keys: u104;       // 1: held. Bit k: the key whose raw code is k
   in mouse_x: u8;
   in mouse_y: u8;
@@ -35,7 +37,7 @@ component amiga500(NTSC: u1 = 0) {
 
   const CLOCK: u23 = NTSC == 1 ? 7159090 : 7093790;
 
-  inst board: amiga_board(NTSC = NTSC);
+  inst board: amiga_board(NTSC = NTSC, FAST = FAST);
 
   host clock main(ticks = CLOCK);
   host video screen(memory = board.screen, width = 716, height = 570, frame = board.frame, shown_width = board.columns,
@@ -62,7 +64,7 @@ component amiga500(NTSC: u1 = 0) {
   }
 }
 
-component amiga_board(NTSC: u1 = 0) {
+component amiga_board(NTSC: u1 = 0, FAST: u4 = 0) {
   in keys: u104;
   in mouse_x: u8;
   in mouse_y: u8;
@@ -86,6 +88,7 @@ component amiga_board(NTSC: u1 = 0) {
   inst cia_b: mos8520 clock e_end;
   inst df0: amiga_drive clock slot_end;
   inst keyboard: amiga_keyboard;
+  inst fast: amiga_fast_ram(MIB = FAST);
 
   mem chip: u16[262144];
   mem slow: u16[262144];
@@ -240,12 +243,21 @@ component amiga_board(NTSC: u1 = 0) {
       : in_low == 1 ? chip[a[18:1]]
       : in_slow == 1 ? slow[a[18:1]]
       : in_custom == 1 ? custom_out
-      : in_ext == 1 ? cat(ext_rom[a[18:0]], ext_rom[a[18:0] | 1]) : 0xFFFF;
+      : in_ext == 1 ? cat(ext_rom[a[18:0]], ext_rom[a[18:0] | 1])
+      : fast.mine == 1 ? fast.dout : 0xFFFF;
     cpu.ipl = paula.ipl;
     cpu.vpa = 1;
     cpu.br = 0;
     cpu.berr = 0;
     cpu.in_reset = 0;
+
+    // ----- the expansion port -----
+    fast.reset = cpu.reset;
+    fast.addr = cpu.addr;
+    fast.write = ends == 1 && cpu.rw == 0;
+    fast.uds = cpu.uds;
+    fast.lds = cpu.lds;
+    fast.din = cpu.data;
 
     // ----- the CIAs -----
     let cia_byte: u8 = a[12] == 0 ? cpu.data[7:0] : cpu.data[15:8];
@@ -652,24 +664,31 @@ component amiga_keyboard {
     left = left - 1;
   }
 
+  // Looks at one key.
+  proc scan_tick() {
+    let held: u1 = (keys >> scan)[0];
+    let known: u1 = (down >> scan)[0];
+    if scan == 0x62 {
+      if held != known {
+        down = down ^ (104'd1 << scan);
+        if held == 1 {
+          caps = !caps;
+          send(cat(!caps, scan));
+        }
+      }
+    } else if held != known {
+      down = down ^ (104'd1 << scan);
+      send(cat(!held, scan));
+    }
+    scan = scan == 103 ? 7'd0 : scan + 1;
+  }
+
   tick {
     match state {
       K_SCAN => {
-        let held: u1 = (keys >> scan)[0];
-        let known: u1 = (down >> scan)[0];
-        if scan == 0x62 {
-          if held != known {
-            down = down ^ (104'd1 << scan);
-            if held == 1 {
-              caps = !caps;
-              send(cat(!caps, scan));
-            }
-          }
-        } else if held != known {
-          down = down ^ (104'd1 << scan);
-          send(cat(!held, scan));
+        if keys != down {
+          scan_tick();
         }
-        scan = scan == 103 ? 7'd0 : scan + 1;
       }
       K_START | K_SEND => {
         if left != 0 {

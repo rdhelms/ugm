@@ -36,8 +36,9 @@
 //   bit 7 = 1, writes set the alarm; when the clock equals the alarm, flag 2 is set.
 // - Serial port: with CRA bit 6 = 1 (output), a write of the data register sends its 8 bits on SP, most significant
 //   first, each over two underflows of timer A, with CNT low then high for each; flag 3 is set when the 8th bit has been
-//   sent. With CRA bit 6 = 0 (input), each rising edge of CNT shifts SP in, and the 8th fills the data register and
-//   sets flag 3.
+//   sent. SP keeps the last bit's level until the next byte, and is low from when CRA bit 6 becomes 1 until the first:
+//   software for the Amiga answers its keyboard, which waits for a low level, by writing that bit alone. With CRA
+//   bit 6 = 0 (input), each rising edge of CNT shifts SP in, and the 8th fills the data register and sets flag 3.
 // - With EVENTS = 1 (the 8520): in place of the time of day, a binary counter of 24 bits (registers 8 to 10, the least
 //   significant byte first; 11 reads 0) that each `tod` pulse increments, with an alarm of 24 bits. The counter's low
 //   12 bits change in the cycle of the pulse and a carry reaches the high 12 bits in the next cycle, so the alarm also
@@ -46,9 +47,10 @@
 //   while CRB bit 7 is 1. A write of a timer's high latch byte in one-shot mode loads the counter and starts the timer.
 //   /IRQ falls at the end of the cycle that sets its flag.
 //
-// Sources: the MOS 6526 data sheet (Commodore 64 Programmer's Reference Guide, appendix M); for the 8520, the Amiga Hardware Reference Manual,
-// appendix F; for the cycles in which the
-// timers count, load, underflow and stop, the PB outputs and the interrupt register's bit 7, what Wolfgang Lorenz's
+// Sources: the MOS 6526 data sheet (Commodore 64 Programmer's Reference Guide, appendix M); for the 8520, the Amiga
+// Hardware Reference Manual, appendix F; for the level of SP before a byte is sent, the driver of the Amiga's keyboard in
+// Linux, which runs on Amigas (drivers/input/keyboard/amikbd.c: it sets CRA bit 6 for 85 microseconds and writes no
+// byte); for the cycles in which the timers count, load, underflow and stop, the PB outputs and the interrupt register's bit 7, what Wolfgang Lorenz's
 // test suite (version 2.15, checks/c64-lorenz.ts) reads on a Commodore 64. Not described: the differences of the
 // 6526A, whose /IRQ falls in the same cycle as its flag, and the PC handshake output.
 
@@ -116,6 +118,7 @@ component mos6526(EVENTS: u1 = 0) {
   reg bits: u4;      // bits left to send or bits received
   reg sending: u1;
   reg pending: u1;   // a written byte waits to be sent
+  reg last_bit: u1;  // SP's level between bytes sent
   reg half: u1;      // the second underflow of a bit's two
   reg cnt_drive: u1 = 1;
 
@@ -192,7 +195,7 @@ component mos6526(EVENTS: u1 = 0) {
     pb_out = port_b();
     irq = irq_pin | (irq_next & EVENTS);
     cnt_out = cnt_drive;
-    sp_out = sending == 1 ? shift[7] : 1;
+    sp_out = cra[6] == 0 ? 1 : sending == 1 ? shift[7] : last_bit;
   }
 
   // The BCD value after v, which counts from 0 to `last` (BCD) and then wraps to 0.
@@ -270,6 +273,7 @@ component mos6526(EVENTS: u1 = 0) {
       pending = 0;
       bits = 0;
       cnt_drive = 1;
+      last_bit = 0;
       return;
     }
     var flags: u5 = icr;
@@ -359,6 +363,7 @@ component mos6526(EVENTS: u1 = 0) {
           cnt_drive = 1;
         } else {
           half = 0;
+          last_bit = shift[7];
           shift = shift << 1;
           bits = bits - 1;
           if bits == 0 {
@@ -506,6 +511,7 @@ component mos6526(EVENTS: u1 = 0) {
             pending = 0;
             bits = 0;
             cnt_drive = 1;
+            last_bit = 0;
           }
           next_cra = din & 0xEF;
         }

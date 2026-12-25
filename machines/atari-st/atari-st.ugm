@@ -26,8 +26,11 @@
 
 // The Atari 1040 STE (1989): the ST with 4096 colours, fine scrolling, a blitter (blitter.ugm), digitized sound in stereo
 // (samples.ugm) and two more ports, for joysticks or joypads.
+//
+// KIB is the size of the RAM, in one bank or two: 512 (one of 512 KiB), 1024 (two of 512 KiB), 2560 (512 KiB and 2 MiB) or
+// 4096 (two of 2 MiB).
 component atari_ste_mono = atari_ste(MONO = 1);
-component atari_ste(MONO: u1 = 0, FIRST: u2 = 1, SECOND: u2 = 1, WORDS: u32 = 524288) {
+component atari_ste(MONO: u1 = 0, KIB: u13 = 1024) {
   in keys: u115;       // 1: held. Bit k: the key of scan code k
   in mouse_x: u8;
   in mouse_y: u8;
@@ -39,7 +42,7 @@ component atari_ste(MONO: u1 = 0, FIRST: u2 = 1, SECOND: u2 = 1, WORDS: u32 = 52
 
   const CLOCK: u23 = 8021247;
 
-  inst board: st_board(MONO = MONO, FIRST = FIRST, SECOND = SECOND, WORDS = WORDS, STE = 1);
+  inst board: st_board(MONO = MONO, KIB = KIB, STE = 1);
 
   host clock main(ticks = CLOCK);
   host video screen(memory = board.video.screen, width = 640, height = 400, frame = board.video.frame,
@@ -75,8 +78,7 @@ component atari_ste(MONO: u1 = 0, FIRST: u2 = 1, SECOND: u2 = 1, WORDS: u32 = 52
 // With Atari's monochrome monitor, for the picture of 640 x 400 pixels at 71 Hz.
 component atari_st_mono = atari_st(MONO = 1);
 
-// RAM of each bank: 0: 128 KiB, 1: 512 KiB, 2: 2 MiB, 3: none. WORDS is the number of words of both.
-component atari_st(MONO: u1 = 0, FIRST: u2 = 1, SECOND: u2 = 1, WORDS: u32 = 524288) {
+component atari_st(MONO: u1 = 0, KIB: u13 = 1024) {
   in keys: u115;       // 1: held. Bit k: the key of scan code k
   in mouse_x: u8;
   in mouse_y: u8;
@@ -86,7 +88,7 @@ component atari_st(MONO: u1 = 0, FIRST: u2 = 1, SECOND: u2 = 1, WORDS: u32 = 524
 
   const CLOCK: u23 = 8021247;
 
-  inst board: st_board(MONO = MONO, FIRST = FIRST, SECOND = SECOND, WORDS = WORDS);
+  inst board: st_board(MONO = MONO, KIB = KIB);
 
   host clock main(ticks = CLOCK);
   host video screen(memory = board.video.screen, width = 640, height = 400, frame = board.video.frame,
@@ -115,7 +117,7 @@ component atari_st(MONO: u1 = 0, FIRST: u2 = 1, SECOND: u2 = 1, WORDS: u32 = 524
   }
 }
 
-component st_board(MONO: u1 = 0, FIRST: u2 = 1, SECOND: u2 = 1, WORDS: u32 = 524288, STE: u1 = 0) {
+component st_board(MONO: u1 = 0, KIB: u13 = 1024, STE: u1 = 0) {
   in keys: u115;
   in mouse_x: u8;
   in mouse_y: u8;
@@ -130,6 +132,10 @@ component st_board(MONO: u1 = 0, FIRST: u2 = 1, SECOND: u2 = 1, WORDS: u32 = 524
   out sound: u16;      // two's complement; the left side of the STE's
   out sound_right: u16;
 
+  // The banks of the RAM: 0: 128 KiB, 1: 512 KiB, 2: 2 MiB, 3: none.
+  const FIRST: u2 = KIB == 4096 ? 2 : 1;
+  const SECOND: u2 = KIB == 512 ? 3 : KIB == 1024 ? 1 : 2;
+  const WORDS: u32 = zext(KIB, 32) * 512;
   mem ram: u16[WORDS];
   mem rom: u8[262144];
   reg rom_size: u19;

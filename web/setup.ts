@@ -95,9 +95,11 @@
 //             list of such: the file is the image of a compact disc (cue.ts), and the 2,048 bytes of data of sector n of its
 //             first track of data have one of the sequences at the offset), `disc_holds` (a path, as "/IPL.TXT": that track holds a file there, in ISO 9660), `bytes` (a list of sizes, one of which is the file's), `at_most`
 //             (a count: the file has at most that many bytes), `holds` ({"hex": a byte sequence in hexadecimal,
-//             "at_least": a count}: the file holds the sequence at least that many times), `accesses` ({"opcodes": [opcodes that an address follows, low byte first], "from": an address,
-//             "to": an address, "mask": a mask, "at_least": a count}: the file holds at least that many of those
-//             opcodes followed by an address whose bits under `mask` lie from `from` to `to`), and `uniform`
+//             "at_least": a count}: the file holds the sequence at least that many times, and, with the optional
+//             "range": [offset, length], those `length` bytes of the file do), `accesses` ({"opcodes": [opcodes that an
+//             address follows, low byte first], "from": an address, "to": an address, "mask": a mask, "at_least": a
+//             count}: the file holds at least that many of those opcodes followed by an address whose bits under `mask`
+//             lie from `from` to `to`), and `uniform`
 //             ({"every": n, "first": k}: in each n-byte block of the file, the first k bytes are all one value).
 
 import { firstData } from './cue.ts';
@@ -122,7 +124,7 @@ export type Served = { name: string; about: string; file: Pinned; parts: Part[];
 export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
 // given: what the person gives; ofSet: as the ROMs of a set
 export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; ofSet: boolean; into: Into | null; optional: boolean; sameForEveryGame: boolean; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeServed: Record<string, string> };
-export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
+export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][]; lighter: number[] };
@@ -350,8 +352,10 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const atMost = y.at_most === undefined ? null : count(y.at_most, `${at}: at_most`);
     let holds: Conditions['holds'] = null;
     if (y.holds !== undefined) {
-      const h = obj(y.holds, `${at}: holds`, ['hex', 'at_least']);
-      holds = { hex: hexOf(h.hex, `${at}: holds: hex`), atLeast: count(h.at_least, `${at}: holds: at_least`) };
+      const h = obj(y.holds, `${at}: holds`, ['hex', 'at_least', 'range']);
+      const range = h.range === undefined ? null : listOf(h.range, `${at}: holds: range`, (n) => count(n, `${at}: holds: range`));
+      if (range && range.length !== 2) fail(`${at}: holds: range is not an offset and a length`);
+      holds = { hex: hexOf(h.hex, `${at}: holds: hex`), atLeast: count(h.at_least, `${at}: holds: at_least`), range: range as [number, number] | null };
     }
     let accesses: Conditions['accesses'] = null;
     if (y.accesses !== undefined) {
@@ -528,8 +532,10 @@ export function meets(c: Conditions, name: string, given: FileBytes): boolean {
   }
   if (c.holds) {
     const pattern = bytesOf(c.holds.hex);
+    const [from, length] = c.holds.range ?? [0, file.length];
+    const part = file.subarray(from, from + length);
     let n = 0;
-    for (let i = file.indexOf(pattern[0]); i >= 0; i = file.indexOf(pattern[0], i + 1)) if (pattern.every((b, k) => file[i + k] === b)) n++;
+    for (let i = part.indexOf(pattern[0]); i >= 0; i = part.indexOf(pattern[0], i + 1)) if (pattern.every((b, k) => part[i + k] === b)) n++;
     if (n < c.holds.atLeast) return false;
   }
   if (c.accesses) {
