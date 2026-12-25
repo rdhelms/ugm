@@ -76,6 +76,15 @@ test('the files that a process, the programs it starts and its workers read are 
     keepPass(kept, { setting: 's', inputs: [...seen].map(([p, s]) => [p, s, state(p, s)]) });
     assert.equal(whyRun(kept, 's', state), null);
     assert.match(whyRun(kept, 'another', state) ?? '', /no kept pass/);
+
+    // For a pass made on any host, the host's own files do not count (UGM_AFFECTED).
+    const elsewhere = join(dir, 'elsewhere');
+    const changed = (path: string): string => (path === 'src/a.ts' ? 'as it was' : 'changed');
+    keepPass(elsewhere, { setting: 's', inputs: ['src/a.ts', '../_temp/a', '.git/HEAD', '.cache/ares'].map((p) => [p, 'file', 'as it was']) });
+    assert.equal(whyRun(elsewhere, null, changed), null);
+    assert.match(whyRun(elsewhere, 's', changed) ?? '', /changed: .*_temp/);
+    assert.match(whyRun(elsewhere, null, () => 'changed') ?? '', /changed: src\/a\.ts$/);
+
     const changes: [string, () => void, () => void][] = [
       ['by-program', () => writeFileSync(at('by-program'), 'other'), () => writeFileSync(at('by-program'), 'by-program')],
       ['read', () => rmSync(at('read')), () => writeFileSync(at('read'), 'read')],

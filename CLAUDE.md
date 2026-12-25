@@ -4,6 +4,10 @@ Read `README.md` before doing anything else. It is the north star, and it says h
 beyond it is decided for you: the stack, the structure, and the approach are yours to choose, and to change when
 something better shows up.
 
+Before every push, run `node test/affected.ts` and fix what fails: it runs the tests that GitHub would run on the
+change, but for the browser's (`test/browser.test.ts`). `npm ci` turns on a hook (`.githooks/pre-push`) that refuses a
+commit on which it has not passed.
+
 The owner's words, which bind every session:
 
 - "All license, copyright, and legal boundaries should be respected and followed."
