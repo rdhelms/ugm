@@ -25,6 +25,7 @@ import { IREM_M52 } from '../checks/irem-m52-mame.ts';
 import { IREM_M62 } from '../checks/irem-m62-mame.ts';
 import { WILLIAMS } from '../checks/williams-6809-mame.ts';
 import { ASTROCADE_ARCADE } from '../checks/astrocade-arcade-mame.ts';
+import { EXIDY_6502 } from '../checks/exidy-6502-mame.ts';
 import { GRIDLEE } from '../checks/gridlee-mame.ts';
 import { LADY_BUG_BOARD } from '../checks/lady-bug-mame.ts';
 import { MCR3 } from '../checks/mcr3-mame.ts';
@@ -46,7 +47,7 @@ test('the MAME that the board checks are compared with holds every board\'s driv
   assert.deepEqual(BOARDS.flatMap((b) => b.sources).filter((s) => !BOARD_SOURCES.includes(s)), []);
 });
 
-for (const board of [ASTROCADE_ARCADE, CAPCOM_1984, CAPCOM_8BIT, CAVE_68000, CPS1, DOWNTOWN, GALAXIAN, GRIDLEE, IREM_M52, IREM_M62, IREM_M72, KONAMI_052001, KONAMI_053251, KONAMI_TMNT, LADY_BUG_BOARD, MCR, MCR3, NAMCO_8BIT_BOARD, NAMCO_MAPPY, NAMCO_SYSTEM1, NEMESIS, SETA, SNK68, SNK_Z80, TECMO_BOARD, TOAPLAN1, TOAPLAN2, WILLIAMS, TAITO_F2, TAITO_X, TNZS]) {
+for (const board of [ASTROCADE_ARCADE, CAPCOM_1984, CAPCOM_8BIT, CAVE_68000, CPS1, DOWNTOWN, EXIDY_6502, GALAXIAN, GRIDLEE, IREM_M52, IREM_M62, IREM_M72, KONAMI_052001, KONAMI_053251, KONAMI_TMNT, LADY_BUG_BOARD, MCR, MCR3, NAMCO_8BIT_BOARD, NAMCO_MAPPY, NAMCO_SYSTEM1, NEMESIS, SETA, SNK68, SNK_Z80, TECMO_BOARD, TOAPLAN1, TOAPLAN2, WILLIAMS, TAITO_F2, TAITO_X, TNZS]) {
   test(`MAME gives, for each run of the check ${board.id}, the hashes that it records`, async (t) => {
     const exe = await boardMame();
     if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');

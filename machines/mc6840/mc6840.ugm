@@ -1,0 +1,126 @@
+// The Motorola MC6840 programmable timer module: three 16-bit counters that count down, each from its latch, by the chip's clock E or by a clock of its
+// own, with an output each.
+//
+// Derived from MAME's exidysound.cpp (BSD-3-Clause, revision mame0270), whose MC6840 this follows, and for the reset by bit 0 of the first control register
+// from MAME's 6840ptm.cpp (BSD-3-Clause); see about.json derivedFrom.
+//
+// The chip acts in the ticks in which `clock_enable` is 1, each a cycle of E; in such a tick in which `cs` is 1 its register `rs` is written with `din`
+// (`rw` 0) or read as `dout` (`rw` 1). `clk1` to `clk3` are 1 in a cycle in which the clock of that timer's own makes a step.
+//
+//   rs 0          written: the control register of timer 1 if bit 0 of timer 2's is 1, else of timer 3; read: 0
+//   rs 1          written: the control register of timer 2
+//   rs 2, 4, 6    written: the high byte that the next write of a low byte takes; read: the high byte of the count of timer 1, 2 or 3, whose low byte
+//                 the next read at 3, 5 or 7 gives
+//   rs 3, 5, 7    written: the low byte: the 16 bits go to the latch of timer 1, 2 or 3
+//
+// A control register: bit 0 is, in timer 1's, 1 to hold all three at their latches with the outputs low, in timer 2's what a write at 0 goes to, and in
+// timer 3's 1 to count every 8th step only; bit 1 1 counts E's cycles, 0 the timer's own clock; bit 2 1 is a count of two bytes; bit 4 0 loads the
+// counter with each write of its latch; bit 7 lets the output out. After power-on timer 1's is 1 and the others are 0.
+//
+// A count of 16 bits: the output turns over, and the counter takes its latch, L + 1 steps after it took it last. A count of two bytes, H and L: the low
+// byte counts L + 1 steps for each step of the high one, and the output is high for the last L + 1 of the (H + 1) x (L + 1) steps, or never if H is 0.
+//
+// Not described: the modes of single pulses and of comparisons (bits 3 and 5 of a control register), the gates, which are open, and the interrupts and the
+// register that tells of them, which reads as 0.
+component mc6840 {
+  in clock_enable: u1;
+  in cs: u1;
+  in rw: u1;
+  in rs: u3;
+  in din: u8;
+  in clk1: u1;
+  in clk2: u1;
+  in clk3: u1;
+  out dout: u8;
+  out outs: u3;            // the outputs, timer 1's in bit 0
+  out rises1: u1;          // in this cycle timer 1's output goes high, whether or not it is let out
+
+  mem control: u8[3];
+  mem latch: u16[3];
+  mem count: u16[3];
+  reg level: u3;           // the outputs, before bit 7 of the control registers
+  wire now: u3;            // the same
+  reg high: u8;            // the byte written at 2, 4 or 6
+  reg low: u8;             // the byte that a read at 3, 5 or 7 gives
+  reg eighth: u3;
+  reg reset: u1 = 1;       // power-on, whose first tick gives the registers their values
+
+  wire open: u3;           // those bits
+
+  // Whether a step takes timer k's output high, or low.
+  fn goes_high(k: u2) -> u1 {
+    return control[k][2] == 1 ? count[k][7:0] == 0 && count[k][15:8] == 1 : count[k] == 0 && (level >> k)[0] == 0;
+  }
+  fn goes_low(k: u2) -> u1 {
+    return control[k][2] == 1 ? count[k] == 0 : count[k] == 0 && (level >> k)[0] == 1;
+  }
+
+  comb {
+    dout = rs[2:1] == 0 ? 8'd0 : rs[0] == 1 ? low : count[rs[2:1] - 1][15:8];
+    open = cat(control[2][7], control[1][7], control[0][7]);
+    now = level;
+    outs = now & open;
+    rises1 = reset == 0 && control[0][0] == 0 && (control[0][1] | clk1) == 1 && goes_high(0) == 1;
+  }
+
+  proc step(k: u2) {
+    let c: u16 = count[k];
+    if goes_high(k) == 1 {
+      level = level | (3'd1 << k);
+    } else if goes_low(k) == 1 {
+      level = level & ~(3'd1 << k);
+    }
+    count[k] = c == 0 ? latch[k] : control[k][2] == 1 && c[7:0] == 0 ? cat(c[15:8] - 1, latch[k][7:0]) : c - 1;
+  }
+
+  tick {
+    if reset == 1 {
+      reset = 0;
+      control[0] = 1;
+      for i: u2 in 0..3 {
+        latch[i] = 0xFFFF;
+      }
+      return;
+    }
+    if clock_enable == 0 {
+      return;
+    }
+    if control[0][0] == 1 {
+      for i: u2 in 0..3 {
+        count[i] = latch[i];
+      }
+      level = 0;
+    } else {
+      if (control[0][1] | clk1) == 1 {
+        step(0);
+      }
+      if (control[1][1] | clk2) == 1 {
+        step(1);
+      }
+      if (control[2][1] | clk3) == 1 {
+        if control[2][0] == 0 || eighth == 7 {
+          step(2);
+        }
+        eighth = control[2][0] == 0 ? eighth : eighth + 1;
+      }
+    }
+    if cs == 0 {
+      return;
+    }
+    let k: u2 = rs[2:1] - 1;
+    if rw == 1 {
+      if rs[2:1] != 0 && rs[0] == 0 {
+        low = count[k][7:0];
+      }
+    } else if rs[2:1] == 0 {
+      control[rs[0] == 1 ? 2'd1 : control[1][0] == 1 ? 2'd0 : 2'd2] = din;
+    } else if rs[0] == 0 {
+      high = din;
+    } else {
+      latch[k] = cat(high, din);
+      if control[k][4] == 0 {
+        count[k] = cat(high, din);
+      }
+    }
+  }
+}

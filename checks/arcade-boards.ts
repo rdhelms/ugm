@@ -333,6 +333,25 @@ const astrocadeArcade: Board = {
   takes: (g) => (g.machine === 'robby' ? 'astrocade_stereo' : g.machine === 'spacezap' ? 'astrocade_mono' : null),
 };
 
+// Without Mouse Trap, whose sound board speaks. Side Trak's sprites are 16, Targ's and Spectar's 32, and the others' 64.
+const EXIDY_6502: Record<string, string> = {
+  sidetrac: 'exidy_tones(GAME = 0, SPRITES = 512, COLORS = 0xf8dcb8)', targ: 'exidy_tones(COLORS = 0x54ee6b, TARG = 1)', spectar: 'exidy_tones(COLORS = 0xdaee61)',
+  venture: 'exidy_music(WATCHED = 4)', teetert: 'exidy_dial', pepper2: 'exidy_music(GAME = 3, WATCHED = 20)', fax: 'exidy_music(GAME = 4, ROM = 229376, WATCHED = 4)',
+};
+const exidy6502: Board = {
+  machine: 'exidy-6502',
+  sources: ['src/mame/exidy/exidy.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: [{ name: 'maincpu', only: ['sidetrac', 'targ', 'spectar'] }, { name: 'maincpu', at: -0x8000 }],
+    gfx1: { name: 'gfx1' }, targ: { name: 'targ' }, 'soundbd:audiocpu': { name: 'audiocpu', at: -0x5800 },
+  },
+  ports: ['DSW', 'IN0', 'INTSOURCE', 'IN2', 'IN3', 'IN4'].map((tag) => ({ tag, bits: 8, ...(tag === 'IN3' ? { or: ['DIAL'] } : {}) })),
+  axes: 'turns',
+  made: { intsource_coins_r: CONTROL.none, spectar_coins_r: CONTROL.none, teetert_input_r: CONTROL.none },
+  takes: (g) => EXIDY_6502[g.machine] ?? null,
+};
+
 const gridlee: Board = {
   machine: 'gridlee',
   sources: ['src/mame/midway/gridlee.cpp'],
@@ -624,4 +643,4 @@ const konami052001: Board = {
   takes: (g) => KONAMI_052001[g.machine] ?? null, // Thunder Cross's games run a program on a 052591, which is not described
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];

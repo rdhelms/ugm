@@ -1,0 +1,546 @@
+// The arcade boards that Exidy made with a 6502 from 1979 to 1983: Side Trak, Targ, Spectar, Venture, Teeter Torture, Pepper II, Hard Hat and FAX.
+//
+// Derived from MAME's exidy.cpp and exidysound.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: a cycle of the 6502 is 1 / 705562.5 s (11.289 MHz / 16), in which the beam passes 8 pixels. A line is 42 cycles and a frame 280 lines, of which 0
+//   to 255 are shown, with 256 pixels each. One tick is one such cycle on the boards without a sound board (machines/exidy-6502/sound.ugm), and one of the
+//   sound board's on the others.
+// - Addresses: 0000-03FF RAM; 4000-43FF, and again at 4400, the characters of the picture, 32 a row; 5000, 5040, 5080, 50C0 written: x and y of sprite 1, x and y
+//   of sprite 2; 5100 read: DIP switches, written: the sprites' numbers, sprite 1's in the low half; 5101 read: controls, written: bit 5 and 6 the bank of
+//   sprite 1's number and of sprite 2's, bits 7 and 4 whether there is a sprite 1; 5103 read: what an interrupt was for; 5210-5212 written: the blue, green and
+//   red of the colours; 5213 an input that nothing is wired to. The addresses 5100 to 5103 are there again to 51FF, and the sprites' places each to the next.
+//   Then, by game:
+//     Side Trak, Targ, Spectar   ROM 0800-3FFF, its last 256 bytes again at FF00; the characters' pictures at 4800-4FFF, ROM in Side Trak and RAM in the
+//                                others; 5200 and 5201 written: the sounds. The colours are set on the board.
+//     the others                 ROM 8000-FFFF; the 6821 that the sound board is joined to at 5200-520F; the characters' pictures in RAM, at 4800-4FFF in
+//                                Venture and Teeter Torture and at 6000-6FFF, of 2 bits a pixel, in Pepper II, Hard Hat and FAX
+//     FAX                        RAM to 07FF; 1A00 and 1C00 read: the players' buttons; 2000-3FFF one of the banks of questions, 2000 written: which
+//   What is not listed reads as 0.
+// - The picture: a character's pixel that is 0 shows colour 0, one that is 1 the colour that the two highest bits of the character's number say, or with 2 bits
+//   a pixel its highest bit and the pixel's second one. Each colour is one bit each of the registers for red, green and blue. Two sprites of 16 x 16
+//   pixels are before the characters, sprite 1 in front.
+// - Interrupts: IRQ from the start of line 256 on, and from each pixel at which a sprite 1 is over a character's pixel that is 1 (reason 04) or over sprite 2
+//   (10), or a sprite 2 over a character's (08), of those reasons that a game's board looks for, until 5103 is read, which gives the last reason. MAME finds
+//   these pixels when it has drawn a frame, and gives their interrupts in the next one, but at their places with x and y exchanged.
+//   Teeter Torture has an NMI 600 times a second too.
+// - Teeter Torture's dial: each read at 5101 gives, in bit 6, whether the dial has turned further than the reads have told, and one step of it, whose way is
+//   bit 2.
+// - The tone of Side Trak, Targ and Spectar: a clock of 525 kHz, in Targ 125 kHz, divided by 255 less a number, steps through a wave of 32 levels. The number is
+//   what 5201 is written with; in Targ it is read from a PROM, whose address each rise of 5201's bit 0 makes one greater. Bit 7 of 5200 lets the tone be heard
+//   from the next number on. Bit 0 of 5200 is a level of the loudspeaker.
+//
+// Not described: the shots, crashes and the enemies' sound of Side Trak, Targ and Spectar, which MAME plays from recordings that it does not hold; the lamps
+// and coin counters. Mouse Trap is not here: its sound board has another processor that speaks.
+component exidy_picture(TWO_BITS: u1, SPRITES: u32, WATCHED: u5, INVERTED: u5, COLORS: u24) {
+  in go: u1;               // a cycle of the 6502 ends with this tick
+  in address: u16;
+  in value: u8;
+  in writing: u1;
+  in coins: u2;
+  in switches: u5;
+  in fixed: u1;            // the inputs of 5103 are wired to nothing
+  in taken: u1;            // 5103 is read in this cycle
+  in cell: u8;             // the byte of the characters' pictures at `cell_at`, and the one 2048 bytes on
+  in cell2: u8;
+  out cell_at: u11;
+  out character: u8;       // the one at `address`
+  out irq: u1;
+  out reason: u8;
+  out blank: u1;
+  out frame: u1;
+
+  mem gfx1: u8[SPRITES];
+  mem characters: u8[1024];
+  mem screen: u24[65536];
+
+  reg column: u6;
+  reg line: u9 = 256;
+  mem place: u8[4];
+  reg numbers: u8;
+  reg enable: u8;
+  reg red: u8 = COLORS[23:16];
+  reg green: u8 = COLORS[15:8];
+  reg blue: u8 = COLORS[7:0];
+  reg waits: u1;
+  reg why: u8;
+  reg starts: u1;          // the vertical blank has begun; and a tick later, so that a frame's inputs are there by then:
+  reg due: u1;             // its interrupt
+
+  wire number: u8;         // of the character that the beam is at
+
+  // The 16 pixels of a line of a sprite, the leftmost the highest bit; `y` is its register, `code` its number.
+  fn row(y: u8, code: u6) -> u16 {
+    let down: u10 = zext(line, 10) + zext(y, 10) - 240;
+    let at: u11 = cat(code, 1'b0, down[3:0]);
+    return down[9:4] != 0 ? 16'd0 : cat(gfx1[zext(at, 32) % SPRITES], gfx1[zext(at | 16, 32) % SPRITES]);
+  }
+  // Those of them in the 8 pixels that the beam passes now.
+  fn here(pixels: u16, x: u8) -> u8 {
+    let from: u10 = zext(cat(column[4:0], 3'd0), 10) + zext(x, 10) + 24; // 256 + the first pixel's place in the sprite
+    let spread: u32 = zext(pixels, 32) << 8;
+    return from < 249 || from >= 272 ? 8'd0 : (spread >> (272 - from))[7:0];
+  }
+  fn first_here() -> u1 {
+    return WATCHED == 0 || enable[7] == 0 || enable[4] == 1;
+  }
+  fn color(which: u3) -> u24 {
+    return cat((red >> which)[0] == 1 ? 8'hFF : 8'h00, (green >> which)[0] == 1 ? 8'hFF : 8'h00, (blue >> which)[0] == 1 ? 8'hFF : 8'h00);
+  }
+
+  comb {
+    number = characters[cat(line[7:3], column[4:0])];
+    cell_at = cat(number, line[2:0]);
+    character = characters[address[9:0]];
+    irq = waits;
+    reason = why;
+    blank = line[8];
+    frame = starts;
+  }
+
+  proc draw() {
+    let one: u8 = first_here() == 1 ? here(row(place[1] > 240 ? 8'd240 : place[1], cat(1'b0, enable[5], numbers[3:0])), place[0]) : 8'd0;
+    let two: u8 = here(row(place[3], cat(1'b1, enable[6], numbers[7:4])), place[2]);
+    let base: u16 = cat(line[7:0], column[4:0], 3'd0);
+    for i: u4 in 0..8 {
+      let k: u3 = 7 - i[2:0];
+      let on: u1 = (cell >> k)[0];
+      let shade: u3 = TWO_BITS == 1 ? 4 - zext(cat(number[7], (cell2 >> k)[0]), 3) : 4 - zext(number[7:6], 3);
+      screen[base + zext(i, 16)] = color((one >> k)[0] == 1 ? 3'd7 : (two >> k)[0] == 1 ? 3'd6 : on == 1 ? shade : 3'd0);
+      let met: u5 = cat((one >> k)[0] & (two >> k)[0], (two >> k)[0] & on, (one >> k)[0] & on, 2'd0) & WATCHED;
+      if met != 0 {
+        waits = 1;
+        why = given(1, met);
+      }
+    }
+  }
+  fn given(shown: u1, met: u5) -> u8 {
+    return cat(shown, fixed == 1 ? 2'd3 : coins, (switches & 5'h03) | ((met ^ INVERTED) & WATCHED));
+  }
+
+  tick {
+    if due == 1 {
+      waits = 1;
+      why = given(0, 0);
+    }
+    due = starts;
+    starts = 0;
+    if go == 0 {
+      return;
+    }
+    if taken == 1 {
+      waits = 0;
+    }
+    if line[8] == 0 && column[5] == 0 {
+      draw();
+    }
+    if column == 41 {
+      column = 0;
+      line = line == 279 ? 9'd0 : line + 1;
+      if line == 256 {
+        starts = 1;
+      }
+    } else {
+      column = column + 1;
+    }
+    if writing == 1 {
+      let a: u16 = address;
+      if a[15:11] == 8 {
+        characters[a[9:0]] = value;
+      }
+      if a[15:8] == 0x50 {
+        place[a[7:6]] = value;
+      }
+      if a[15:8] == 0x51 && a[1:0] == 0 {
+        numbers = value;
+      }
+      if a[15:8] == 0x51 && a[1:0] == 1 {
+        enable = value;
+      }
+      match a {
+        0x5210 => { blue = value; }
+        0x5211 => { green = value; }
+        0x5212 => { red = value; }
+        _ => {}
+      }
+    }
+  }
+}
+
+// GAME: 0 Side Trak, 1 Targ and Spectar, 2 Venture and Teeter Torture, 3 Pepper II and Hard Hat, 4 FAX. ROM: the bytes of its ROM.
+component exidy_board(GAME: u3, ROM: u32, SPRITES: u32, WATCHED: u5, INVERTED: u5, COLORS: u24, DIAL: u1 = 0) {
+  in go: u1;
+  in nmi: u1;
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+  in sound_byte: u8;       // what the 6821 gives
+  out sound: u1;           // the cycle is one of an address from 5200 to 520F
+  out writes: u1;
+  out address: u16;
+  out value: u8;
+
+  mem maincpu: u8[ROM];    // from 0, or from 8000 on; FAX's questions come after its program
+  mem wiring: u8[64];
+  mem turns: u8[48];
+  mem ram: u8[2048];
+  mem cells: u8[4096];     // the characters' pictures
+
+  inst cpu: mos6502;
+  inst picture: exidy_picture(TWO_BITS = GAME >= 3 ? 1 : 0, SPRITES = SPRITES, WATCHED = WATCHED, INVERTED = INVERTED, COLORS = COLORS);
+  inst panel: cabinet(wiring[i] = wiring[zext(i, 6)]);
+  inst panel2: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+  inst turned: cabinet_turns(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg power: u1 = 1;       // the first cycle since power-on
+  reg bank: u5;
+  reg told: u8;            // the dial's place, as far as the reads at 5101 have told of it
+
+  wire dial: u8;
+  wire controls: u8;
+
+  fn rom(a: u32) -> u8 {
+    return a < ROM ? maincpu[a] : 8'd0;
+  }
+
+  fn read(a: u16) -> u8 {
+    if a < 0x0400 || (GAME == 4 && a < 0x0800) {
+      return ram[a[10:0]];
+    }
+    if a[15:11] == 8 {
+      return picture.character;
+    }
+    if a[15:8] == 0x51 {
+      return a[1:0] == 0 ? panel.switches[7:0] : a[1:0] == 1 ? controls : a[1:0] == 3 ? picture.reason : 8'd0;
+    }
+    if a == 0x5213 {
+      return panel.switches[31:24];
+    }
+    if GAME < 2 {
+      return a[15:11] == 9 ? (GAME == 0 ? rom(zext(a, 32)) : cells[a[11:0] & 0x7FF]) : a < 0x4000 || a[15:8] == 0xFF ? rom(zext(a[13:0], 32)) : 8'd0;
+    }
+    if a[15] == 1 {
+      return rom(zext(a[14:0], 32));
+    }
+    if a[15:4] == 0x520 {
+      return sound_byte;
+    }
+    if GAME == 2 {
+      return a[15:11] == 9 ? cells[a[11:0] & 0x7FF] : 8'd0;
+    }
+    if a[15:12] == 6 {
+      return cells[a[11:0]];
+    }
+    if GAME == 4 {
+      return a == 0x1A00 ? panel2.switches[15:8] : a == 0x1C00 ? panel2.switches[7:0] : a[15:13] == 1 ? rom(cat(13'd0, 1'b0, bank, a[12:0]) + 0x8000) : 8'd0;
+    }
+    return 0;
+  }
+
+  comb {
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = picture.frame;
+    turned.values = axes.values;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel2.p1 = p1;
+    panel2.p2 = p2;
+    panel2.p3 = 0;
+    panel2.p4 = 0;
+    dial = (panel2.switches ^ turned.switches)[7:0];
+    let further: u8 = dial - told;
+    controls = DIAL == 0 ? panel.switches[15:8] : (panel.switches[15:8] & 0xBB) | cat(1'b0, further != 0, 3'd0, further != 0 && further[7] == 0, 2'd0);
+
+    let a: u16 = cpu.addr;
+    cpu.clock_enable = go;
+    cpu.irq = picture.irq;
+    cpu.nmi = nmi;
+    cpu.res = power;
+    cpu.rdy = 1;
+    cpu.so = 0;
+    cpu.din = read(a);
+
+    picture.go = go;
+    picture.address = a;
+    picture.value = cpu.dout;
+    picture.writing = cpu.rw == 0;
+    picture.fixed = GAME == 0;
+    picture.coins = cat(~panel.switches[15], GAME == 1 ? ~panel.switches[0] : panel.switches[0]);
+    picture.switches = panel.switches[20:16];
+    picture.taken = cpu.rw == 1 && a[15:8] == 0x51 && a[1:0] == 3;
+    let at: u12 = zext(picture.cell_at, 12);
+    picture.cell = GAME == 0 ? rom(zext(at, 32) + 0x4800) : cells[at];
+    picture.cell2 = cells[at | 0x800];
+
+    sound = a[15:4] == 0x520;
+    writes = cpu.rw == 0;
+    address = a;
+    value = cpu.dout;
+  }
+
+  tick {
+    if go == 0 {
+      return;
+    }
+    power = 0;
+    let a: u16 = cpu.addr;
+    if DIAL == 1 && cpu.rw == 1 && a[15:8] == 0x51 && a[1:0] == 1 && dial != told {
+      told = controls[2] == 1 ? told + 1 : told - 1;
+    }
+    if cpu.rw == 1 {
+      return;
+    }
+    if a < 0x0800 {
+      ram[a[10:0]] = cpu.dout;
+    }
+    if (GAME == 1 || GAME == 2) && a[15:11] == 9 {
+      cells[a[11:0] & 0x7FF] = cpu.dout;
+    }
+    if GAME >= 3 && a[15:12] == 6 {
+      cells[a[11:0]] = cpu.dout;
+    }
+    if a == 0x2000 {
+      bank = cpu.dout[4:0];
+    }
+  }
+}
+
+// The boards without a sound board. TARG: the tone's numbers come from a PROM. CLOCK: the tone's clock, in kHz.
+component exidy_tones(GAME: u3 = 1, SPRITES: u32 = 1024, COLORS: u24, TARG: u1 = 0) {
+  const CLOCK: u32 = TARG == 1 ? 125000 : 525000;
+  const WAVE: u16[32] = [
+    0x0F0F, 0x0F0F, 0x0F0F, 0x0606, 0x0606, 0x0909, 0x0909, 0x0606, 0x0606, 0x0909, 0x0606, 0x0D0D, 0x0F0F, 0x0F0F, 0x0D0D, 0x0000,
+    0xE6E6, 0xDEDE, 0xE1E1, 0xE6E6, 0xECEC, 0xE6E6, 0xE7E7, 0xE7E7, 0xE7E7, 0xECEC, 0xECEC, 0xECEC, 0xE7E7, 0xE1E1, 0xE1E1, 0xE7E7,
+  ];
+
+  in p1: u16;
+  in p2: u16;
+
+  mem targ: u8[32];        // the PROM
+
+  inst board: exidy_board(GAME = GAME, ROM = 20480, SPRITES = SPRITES, WATCHED = 0, INVERTED = 0, COLORS = COLORS);
+
+  reg speaker: u1;
+  reg open: u1;
+  reg heard: u1;
+  reg pointer: u4;
+  reg bit0: u1;            // of the last byte at 5201
+  reg divisor: u8;         // 0 until the first number
+  reg count: u8;
+  reg position: u5;
+  reg part: u22;           // of a cycle of the tone's clock, in 1411125ths
+  reg pulses: u3;
+  reg pulse: u1;
+
+  wire clocked: u1;        // a cycle of the tone's clock ended with the last tick
+  wire strobe: u1;
+  wire level: u1;
+  wire tone: u16;
+  wire sound: u16;
+
+  host clock main(ticks = 1411125, seconds = 2);
+  host video screen(memory = board.picture.screen, width = 256, height = 256, frame = board.picture.frame);
+  host audio loudspeaker(samples = CLOCK / 8, seconds = 1, strobe = strobe, channels = [sound]);
+  host media maincpu(memory = board.maincpu);
+  host media gfx1(memory = board.picture.gfx1);
+  host media targ(memory = targ);
+  host media wiring(memory = board.wiring);
+  host media turns(memory = board.turns);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Fire", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Fire", "Start", "Coin"]);
+
+  comb {
+    board.go = 1;
+    board.nmi = 0;
+    board.p1 = p1;
+    board.p2 = p2;
+    board.motion_x = 0;
+    board.motion_y = 0;
+    board.sound_byte = 0;
+    clocked = pulse;
+    strobe = clocked == 1 && pulses == 0;
+    tone = heard == 1 ? WAVE[position] : 16'd0;
+    level = speaker;
+    sound = (level == 1 ? 16'd16220 : 16'd0) + sext(tone[15:3], 16);
+  }
+
+  proc number(n: u8) {
+    if n == 0 || n == 0xFF {
+      heard = 0;
+    } else {
+      divisor = 255 - n;
+      heard = open;
+    }
+  }
+
+  tick {
+    pulse = 0;
+    let later: u22 = part + (CLOCK * 2)[21:0];
+    if later >= 1411125 {
+      part = later - 1411125;
+      pulse = 1;
+      pulses = pulses + 1;
+      if divisor != 0 {
+        if count + 1 >= divisor {
+          count = 0;
+          position = position + 1;
+        } else {
+          count = count + 1;
+        }
+      }
+    } else {
+      part = later;
+    }
+
+    if board.sound == 1 && board.writes == 1 && board.address[3:0] == 0 {
+      if TARG == 1 && open == 1 && board.value[7] == 0 {
+        pointer = 0;
+      }
+      speaker = board.value[0];
+      if board.value[7] == 0 {
+        heard = 0;
+      }
+      open = board.value[7];
+    }
+    if board.sound == 1 && board.writes == 1 && board.address[3:0] == 1 {
+      if TARG == 0 {
+        number(board.value);
+      } else if board.value[0] == 1 && bit0 == 0 {
+        pointer = pointer + 1;
+        number(targ[cat(board.value[1], pointer)]);
+      }
+      bit0 = board.value[0];
+    }
+  }
+}
+
+// The two boards of a game with the sound board, and their 6821s' lines. NMIS: it has the NMI, 600 a second.
+component exidy_pair(GAME: u3, ROM: u32, WATCHED: u5, INVERTED: u5, DIAL: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+  out strobe: u1;
+  out sound: u16;
+
+  inst board: exidy_board(GAME = GAME, ROM = ROM, SPRITES = 2048, WATCHED = WATCHED, INVERTED = INVERTED, COLORS = 0, DIAL = DIAL);
+  inst pia: mos6520;
+  inst speaker: exidy_sound_board;
+
+  reg part: u20;           // of a cycle of the 6502, in 715909ths
+  reg wait: u22;           // to the next NMI, in 1200ths of a tick
+  reg nmi: u1;             // for the first half of the time to the next
+  reg ticks: u5;
+  reg sum: u21;            // of the levels of 32 ticks
+
+  comb {
+    board.go = part >= 433684;
+    board.nmi = nmi;
+    board.p1 = p1;
+    board.p2 = p2;
+    board.motion_x = motion_x;
+    board.motion_y = motion_y;
+    board.sound_byte = pia.dout;
+
+    pia.res = 0;
+    pia.access = board.go == 1 && board.sound == 1;
+    pia.rw = ~board.writes;
+    pia.rs = board.address[1:0];
+    pia.din = board.value;
+    pia.pa_in = speaker.b_line;
+    pia.pb_in = speaker.a_line;
+    pia.ca1 = speaker.cb2;
+    pia.cb1 = speaker.ca2;
+    pia.ca2_in = 1;
+    pia.cb2_in = 1;
+    speaker.pa_in = pia.pb | ~pia.pb_oe;
+    speaker.pb_in = pia.pa | ~pia.pa_oe;
+    speaker.ca1 = pia.cb2;
+    speaker.cb1 = pia.ca2;
+
+    strobe = ticks == 0;
+    sound = sum[20:5] >> 1;
+  }
+
+  tick {
+    part = part >= 433684 ? part - 433684 : part + 282225;
+    if ticks == 0 {
+      sum = zext(speaker.level, 21);
+    } else {
+      sum = sum + zext(speaker.level, 21);
+    }
+    ticks = ticks + 1;
+    if DIAL == 1 {
+      if wait >= 1789772 {
+        nmi = 0;
+      }
+      if wait >= 3579545 - 1200 {
+        wait = wait - (3579545 - 1200);
+        nmi = 1;
+      } else {
+        wait = wait + 1200;
+      }
+    }
+  }
+}
+
+component exidy_music(GAME: u3 = 2, ROM: u32 = 32768, WATCHED: u5, INVERTED: u5 = 4) {
+  in p1: u16;
+  in p2: u16;
+
+  inst pair: exidy_pair(GAME = GAME, ROM = ROM, WATCHED = WATCHED, INVERTED = INVERTED);
+
+  host clock main(ticks = 3579545, seconds = 2);
+  host video screen(memory = pair.board.picture.screen, width = 256, height = 256, frame = pair.board.picture.frame);
+  host audio loudspeaker(samples = 3579545, seconds = 64, strobe = pair.strobe, channels = [pair.sound]);
+  host media maincpu(memory = pair.board.maincpu);
+  host media audiocpu(memory = pair.speaker.audiocpu);
+  host media gfx1(memory = pair.board.picture.gfx1);
+  host media wiring(memory = pair.board.wiring);
+  host media turns(memory = pair.board.turns);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+
+  comb {
+    pair.p1 = p1;
+    pair.p2 = p2;
+    pair.motion_x = 0;
+    pair.motion_y = 0;
+  }
+}
+
+component exidy_dial {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  inst pair: exidy_pair(GAME = 2, ROM = 32768, WATCHED = 12, INVERTED = 12, DIAL = 1);
+
+  host clock main(ticks = 3579545, seconds = 2);
+  host video screen(memory = pair.board.picture.screen, width = 256, height = 256, frame = pair.board.picture.frame);
+  host audio loudspeaker(samples = 3579545, seconds = 64, strobe = pair.strobe, channels = [pair.sound]);
+  host media maincpu(memory = pair.board.maincpu);
+  host media audiocpu(memory = pair.speaker.audiocpu);
+  host media gfx1(memory = pair.board.picture.gfx1);
+  host media wiring(memory = pair.board.wiring);
+  host media turns(memory = pair.board.turns);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+  host pad player1(input = p1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Fire", "Start", "Coin"]);
+  host pad player2(input = p2, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Fire", "Start", "Coin"]);
+
+  comb {
+    pair.p1 = p1;
+    pair.p2 = p2;
+    pair.motion_x = motion_x;
+    pair.motion_y = motion_y;
+  }
+}

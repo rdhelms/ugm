@@ -1,0 +1,155 @@
+// The Exidy sound board of 1981: a 6502 of its own, a 6532, an 8253 for three voices of music, an MC6840 with a noise generator for the effects, and a 6821
+// whose lines go to the 6821 of the board that it sits on.
+//
+// Derived from MAME's exidysound.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the 8253's clock, 3.579545 MHz / 2. The 6502, the 6532 and the MC6840 have a cycle in every second one.
+// - Addresses, of which A15 is not looked at: 0000-07FF the 6532's 128 bytes of RAM, 0800-0FFF its ports and timer, 1000-17FF the 6821, 1800-1FFF the 8253,
+//   which cannot be read, 2800-2FFF the MC6840, 3000-37FF the effects: written at 0, bit 0 1 has timer 1's output clock the noise, 0 the chip's clock E, and
+//   bit 1 1 keeps timer 1's output from being heard; at 1 to 3 the loudness of the timers' outputs, 0 to 7. 5800-7FFF the ROM. The rest reads as 0.
+// - The 6502's IRQ comes from the 6532 and from port A's side of the 6821.
+// - The noise: a shift register of 128 bits, all 1 at power-on, that takes bit 127 ^ bit 95, XOR what it so took the time before. Each time that bit 64 goes
+//   high while bit 65 is low is a step of the timers' own clock.
+//
+// Not described: the filter that a write at 2000 chooses, and which way round the 8253's waves go, which MAME has the other way round, and nobody can hear.
+component exidy_noise {
+  in step: u1;
+  out edge: u1;            // a step now makes bits 65 and 64 0 and 1
+
+  reg low: u64 = 0xFFFFFFFFFFFFFFFF;
+  reg high: u64 = 0xFFFFFFFFFFFFFFFF;
+  reg before: u1;
+
+  comb {
+    edge = high[0] == 0 && low[63] == 1;
+  }
+
+  tick {
+    if step == 1 {
+      let now: u1 = high[63] ^ high[31];
+      high = cat(high[62:0], low[63]);
+      low = cat(low[62:0], now ^ before);
+      before = now;
+    }
+  }
+}
+
+component exidy_sound_board {
+  in pa_in: u8;            // the 6821's lines, as the other board drives them
+  in pb_in: u8;
+  in ca1: u1;
+  in cb1: u1;
+  out a_line: u8;          // and as this one does
+  out b_line: u8;
+  out ca2: u1;
+  out cb2: u1;
+  out level: u16;
+
+  mem audiocpu: u8[10240]; // from 5800 on
+
+  inst cpu: mos6502;
+  inst riot: mos6532;
+  inst pia: mos6520;
+  inst music: i8253;
+  inst timers: mc6840;
+  inst noise: exidy_noise;
+
+  reg second: u1;          // the 6502's cycle ends with this tick
+  reg power: u1 = 1;       // the 6502's first cycle since power-on
+  reg by_timer: u1;
+  reg hushed: u1;
+  reg voices: u3;          // the 8253's counters that a mode other than 0 was chosen for
+  reg loud: u9;            // 3 bits each, timer 1's the lowest
+
+  wire mix: u10;           // `hushed` and `loud`
+
+  fn effect(k: u2) -> u16 {
+    let v: u16 = zext((mix >> (zext(k, 4) * 3))[2:0], 16) * 5461;
+    return (timers.outs >> k)[0] == 1 ? v / 7 : 16'd0;
+  }
+  fn voice(k: u2) -> u16 {
+    return (voices >> k)[0] == 1 && (music.outs >> k)[0] == 0 ? 16'd5461 : 16'd0;
+  }
+
+  comb {
+    let a: u15 = cpu.addr[14:0];
+    let block: u4 = a[14:11];
+    cpu.clock_enable = second;
+    cpu.irq = riot.irq | pia.irqa;
+    cpu.nmi = 0;
+    cpu.res = power;
+    cpu.rdy = 1;
+    cpu.so = 0;
+    cpu.din = block == 0 || block == 1 ? riot.dout : block == 2 ? pia.dout : block == 5 ? timers.dout : a >= 0x5800 ? audiocpu[a - 0x5800] : 8'd0;
+
+    riot.clock_enable = second;
+    riot.cs = block[3:1] == 0;
+    riot.rs = block[0] == 0;
+    riot.rw = cpu.rw;
+    riot.addr = a[6:0];
+    riot.din = cpu.dout;
+    riot.pa_in = 0xFF;
+    riot.pb_in = 0xFF;
+
+    pia.res = 0;
+    pia.access = second == 1 && block == 2;
+    pia.rw = cpu.rw;
+    pia.rs = a[1:0];
+    pia.din = cpu.dout;
+    pia.pa_in = pa_in;
+    pia.pb_in = pb_in;
+    pia.ca1 = ca1;
+    pia.cb1 = cb1;
+    pia.ca2_in = 1;
+    pia.cb2_in = 1;
+    a_line = pia.pa | ~pia.pa_oe;
+    b_line = pia.pb | ~pia.pb_oe;
+    ca2 = pia.ca2;
+    cb2 = pia.cb2;
+
+    music.a = a[1:0];
+    music.rd = 0;
+    music.wr = second == 1 && block == 3 && cpu.rw == 0;
+    music.din = cpu.dout;
+    music.clk = 7;
+    music.gate = 7;
+
+    timers.clock_enable = second;
+    timers.cs = block == 5;
+    timers.rw = cpu.rw;
+    timers.rs = a[2:0];
+    timers.din = cpu.dout;
+    timers.clk1 = by_timer == 0 && noise.edge == 1;
+    noise.step = second == 1 && (by_timer == 0 || timers.rises1 == 1);
+    timers.clk2 = noise.step == 1 && noise.edge == 1;
+    timers.clk3 = noise.step == 1 && noise.edge == 1;
+
+    mix = cat(hushed, loud);
+    level = (mix[9] == 1 ? 16'd0 : effect(0)) + effect(1) + effect(2) + voice(0) + voice(1) + voice(2);
+  }
+
+  tick {
+    second = ~second;
+    if second == 1 { // it was 0
+      return;
+    }
+    power = 0;
+    if cpu.rw == 1 {
+      return;
+    }
+    let a: u15 = cpu.addr[14:0];
+    if a[14:11] == 3 && a[1:0] == 3 && cpu.dout[7:6] != 3 {
+      let bit: u3 = 3'd1 << cpu.dout[7:6];
+      voices = cpu.dout[3:1] != 0 ? voices | bit : voices & ~bit;
+    }
+    if a[14:11] == 6 {
+      if a[1:0] == 0 {
+        by_timer = cpu.dout[0];
+        hushed = cpu.dout[1];
+      } else {
+        let at: u4 = zext(a[1:0] - 1, 4) * 3;
+        loud = (loud & ~(9'd7 << at)) | (zext(cpu.dout[2:0], 9) << at);
+      }
+    }
+  }
+}

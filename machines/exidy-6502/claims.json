@@ -1,0 +1,98 @@
+{
+  "machine": "exidy-6502",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-exidy-music",
+      "subject": "exidy_music",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 22 runs of checks/exidy-6502-mame.ts, UGM's own programs run from power-on as the files of a game's set, 12 on this board, 2 on that of the root exidy_dial and 8 on that of exidy_tones, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, after the last frame the work memory but for its end, which holds the stack, and, in the runs of the sound, the samples. Seven draw 32 frames each of random characters, pictures, sprites and colours. Four keep, every fourth frame, what the sprites met; not when, as MAME exchanges x and y in working out the time. Six have the controls and the DIP switches, held at random, read, and count, in eights of a loop's rounds, the time from one interrupt to the next. One gives the sound board 512 bytes and keeps its answers. One plays random bytes in the registers of the sound board's effects, and one three notes. Two play the loudspeaker and the tone, turned on and off at random; one length of the tone is compared, at samples at which one of the wave's levels begins. Not compared: the dial that is turned, and the notes at lengths that are no powers of two. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's own driver of these boards, compiled, run on UGM's own programs",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/exidy.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's exidy.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/exidy.cpp"
+        }
+      },
+      "check": "exidy-6502-mame",
+      "expect": {
+        "unit": "run",
+        "total": 22,
+        "passing": 22
+      }
+    },
+    {
+      "id": "fast-tiers-agree-exidy-music",
+      "subject": "exidy_music",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), exidy_music runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that exidy_music uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs exidy_music). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "exidy-6502-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-exidy-dial",
+      "subject": "exidy_dial",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), exidy_dial runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that exidy_dial uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs exidy_dial). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "exidy-6502-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-exidy-tones",
+      "subject": "exidy_tones",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), exidy_tones runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that exidy_tones uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs exidy_tones). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "exidy-6502-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
