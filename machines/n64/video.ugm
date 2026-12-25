@@ -69,15 +69,17 @@ component n64_video(PAL: u1 = 0, RDRAM_WORDS: u32 = 1048576) {
   reg noise: u32 = 1;
 
   wire on: u1;
+  wire halves: u1;       // the picture has two, whose lines take turns
 
   comb {
     on = control[1:0] != 0;
+    halves = control[6] && !half_lines[0];
     irq = alarmed;
     frame = shown;
-    rows = cat(PAL ? 9'd144 : 9'd120, 1'd0) << control[6];
+    rows = cat(PAL ? 9'd144 : 9'd120, 1'd0) << halves;
     // 640 dots across and 480 lines down (PAL: 576) fill a screen of 4 to 3, the lines of PAL a little beyond its edge.
     across = PAL ? 3'd6 : 3'd1;
-    down = (PAL ? 4'd5 : 4'd1) << !control[6];
+    down = (PAL ? 4'd5 : 4'd1) << !halves;
     read = go ? register(which) : 0;
   }
 
@@ -271,7 +273,7 @@ component n64_video(PAL: u1 = 0, RDRAM_WORDS: u32 = 1048576) {
     var p2: u27 = 0;
     var q2: u27 = 0;
     var dirt = noise;
-    let line_at = zext(control[6] ? cat(row[8:0], !odd) : row, 19) * 640;
+    let line_at = zext(halves ? cat(row[8:0], !odd) : row, 19) * 640;
     for k: u10 in 0 .. 640 {
       if !visible || zext(k, 11) < from || zext(k, 11) >= to { picture[line_at + zext(k, 19)] = 0; }
       else {

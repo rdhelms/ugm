@@ -72,6 +72,51 @@
       }
     },
     {
+      "id": "programs-verdicts",
+      "subject": "n64",
+      "statement": "On the WebAssembly tier (src/wasm.ts), run from power-on with UGM's own start-up program, the 154 programs of Peter Lemon's Nintendo 64 collection that write a verdict on the screen for each value that they compute (list: checks/n64-programs.ts) write 2,234 times PASS and 179 times FAIL. The programs try the processor's instructions, exceptions and coprocessors, the signal processor's instructions, and the transfers of the cartridge and of the signal processor. Of the FAILs, 82 are in the two programs that count the processor's clocks (CPUTIMINGNTSC and CP1TIMINGNTSC): UGM gives every access to a device a whole tick of 48 clocks. 28 are on vector instructions that Nintendo does not document (the folder RESERVED). The other 69 are on registers, or on what follows from them, that the program reads before anything has written them: it expects other values there than UGM's console holds when the program starts.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Peter Lemon's Nintendo 64 programs",
+        "url": "https://github.com/PeterLemon/N64/tree/7085543e4a19d8c539fc9e0a4d2869e788b4ed4b",
+        "revision": "7085543e4a19d8c539fc9e0a4d2869e788b4ed4b",
+        "licence": "Unlicense",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/PeterLemon/N64/blob/7085543e4a19d8c539fc9e0a4d2869e788b4ed4b/README.md"
+        }
+      },
+      "check": "n64-programs-verdicts",
+      "expect": {
+        "unit": "verdict",
+        "total": 2413,
+        "passing": 2234
+      }
+    },
+    {
+      "id": "programs-match-ares",
+      "subject": "n64",
+      "statement": "On the WebAssembly tier (src/wasm.ts), run from power-on with UGM's own start-up program, 110 of 117 published programs and games whose picture comes to a rest (list: checks/n64-programs.ts; 115 of Peter Lemon's programs, and the games Minesweeper 64 and Legend of Elya) show the picture that ares's whole Nintendo 64 shows at revision 99a40a4 with its drawing chip (paraLLEl-RDP), dot for dot, compared by SHA-256. The seven that differ: HelloWorldCPU16BPP320X240, whose edges are mixed by a part of the memory that nothing has written; HelloWorldRDP16BPP320X240, whose processor writes the drawing chip's list faster than a console's does, because the description leaves out most waits for the memory; two that differ in the last line of a picture of 480 lines (FrameBufferCPU32BPP640X480 and FrameBufferDMA32BPP640X480); and three that load a palette with a texture size that it is not made for (LoadTLUT_b8_b32, LoadTLUT_b16_b32, LoadTLUT_b32_b32). Not judged: the time at which the picture comes, 49 programs of which ares shows no more than two colours, and whether ares's picture is a console's.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's whole Nintendo 64 with paraLLEl-RDP (ares/n64), driven by test/n64-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC and MIT; the programs: Unlicense, and Legend of Elya MIT; the SHA-256 of ares's results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's whole Nintendo 64 with paraLLEl-RDP (ares/n64) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64"
+        }
+      },
+      "check": "n64-programs-ares",
+      "expect": {
+        "unit": "program",
+        "total": 117,
+        "passing": 110
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "n64",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), n64, n64(PAL = 1), n64_video_bench and n64_video_bench(PAL = 1) run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",

@@ -349,7 +349,7 @@ function startSession(from: SaveState | null, media: ReadonlyMap<string, Content
     restoreState(next.machine, from.state);
     startMedia = new Map(next.info.media.filter((m) => m.inParts && next.size(m.name) > 0).map((m) => {
       const content = media.get(m.name);
-      if (!content || content.length !== next.size(m.name)) throw new Error(`that state needs the ${m.name.replace(/_/g, ' ')} that was in the machine, which is no longer here`);
+      if (!content) throw new Error(`that state needs the ${m.name.replace(/_/g, ' ')} that was in the machine, which is no longer here`);
       return [m.name, content];
     }));
     for (const [name, content] of startMedia) next.hold(name, content);

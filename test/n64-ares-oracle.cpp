@@ -7,7 +7,8 @@
 // (bits as a pad sends them), and where the program's logs are: `log`, `times`, `done`, with `logged` and `timed` words. It
 // writes the words of both logs, low byte first, when the word at `done` is no longer 0. In place of the logs, `picture`
 // asks for the dots of the picture that is shown when the word at `state` is that number, red, green and blue on bits 23..0
-// of a word each. Only then does the drawing chip draw, by Vulkan: where no driver can run it, this ends with 3.
+// of a word each, and `after` for those of the picture that is shown after so many frames, which begin with their width and
+// height; the first pad's buttons are then those of `press` from frame `from` to before frame `until`. Only then does the drawing chip draw, by Vulkan: where no driver can run it, this ends with 3.
 //
 // UGM's start-up program and cartridges know nothing of the chip in a Nintendo's cartridge that answers the console's
 // own start-up program, so the chip that reads the pads begins where it is after that; and the memory's chips have their
@@ -122,14 +123,28 @@ int main(int argc, char** argv) {
   N64::rdram.mapIdentity = 1;
   u32 picture = given["picture"];
   N64::system._vulkanNeedsLoad = false;
-  N64::vulkan.enable = picture > 0;
+  u32 after = given["after"];
+  N64::vulkan.enable = picture > 0 || after > 0;
   N64::vulkan.load(host.root);
   // Not by a return, on which ares's console is taken down: that crashes where its Vulkan part did not load.
-  if(picture && !N64::vulkan.enable) { fprintf(stderr, "no Vulkan driver that can run it\n"); _exit(3); }
-  if(!picture) N64::rdram.hidden.data = new u8[N64::rdram.ram.size / 2](); // which the Vulkan part makes otherwise
+  if((picture || after) && !N64::vulkan.enable) { fprintf(stderr, "no Vulkan driver that can run it\n"); _exit(3); }
+  if(!picture && !after) N64::rdram.hidden.data = new u8[N64::rdram.ram.size / 2](); // which the Vulkan part makes otherwise
 
   auto& ram = N64::rdram.ram;
   auto word = [&](u32 address) -> u32 { return *(u32*)&ram.data[address]; };
+  if(after) {
+    for(u32 frame = 0; frame < after; frame++) {
+      host.pads[0] = frame >= given["from"] && frame < given["until"] ? given["press"] : 0;
+      u32 before = host.pictures;
+      host.root->run();
+      for(u32 k = 0; N64::vi.active() && host.pictures == before && k < 100000; k++) usleep(10);
+    }
+    u32 size[2] = {640, u32(host.shown.size() / 640)};
+    fwrite(size, 4, 2, result);
+    fwrite(host.shown.data(), 4, host.shown.size(), result);
+    fflush(result);
+    _exit(0);
+  }
   if(picture) {
     u32 frames = 0;
     do {

@@ -11,7 +11,8 @@
 // at that revision (fetched at test time, never stored here), with its interpreter alone and its vector unit in plain
 // C++, and requires that it gives exactly these hashes. The check runs on the WebAssembly tier.
 //
-// Not compared: writes that start the drawing chip, the reading of its clock, and the two low bits of an address that JR
+// Not compared: how far a transfer is while it runs, for ares moves all of it when its time is over, and so what is
+// compared is taken when none runs; writes that start the drawing chip, the reading of its clock, and the two low bits of an address that JR
 // or JALR goes to, which ares keeps.
 
 import { elaborate } from '../src/elaborate.ts';
@@ -116,14 +117,14 @@ class Maker {
       fill: next(8), pc: next(1024) * 4, r: Array.from({ length: 32 }, (_, i) => (i ? this.value() : 0)), v: lanes(64),
       acc: next(2) ? lanes(6) : [0, 1].flatMap(() => [next(2) ? 0n : 0xffffffffffffffffn]).flatMap((s) => [s, s]).concat(lanes(2)),
       flags: [next(65536), next(65536), next(256), this.half(), this.half(), next(2)],
-      state: [next(2), next(256), next(2), next(1024) * 8, next(2048) * 8, next(64) * 8, next(3), next(16) * 8],
+      state: [next(2), next(256), next(2), next(512) * 8, next(2048) * 8, next(64) * 8, next(3), next(16) * 8],
     };
   }
   // A number to write to a register of the state.
   forState(i: number): number {
     const { next } = this;
     switch (i) {
-      case 0: return next(8192);
+      case 0: return next(4096);
       case 1: return next(8) ? next(16384) : next(0x1000000);
       case 2: case 3: return next(512) | (next(3) << 12) | (next(256) << 20);
       default: return this.bits();
@@ -143,22 +144,30 @@ function instructionCases(k: number): Case[] {
   return Array.from({ length: CASES }, (_, i): Case => {
     const start = m.start();
     const few = [next(32), next(32), next(32)];
+    let moving = false; // once a transfer has begun, nothing looks at what it moves or at how far it is
     const state = (e: Entry): number => {
-      const reg = e[0] === 'MTC0' ? WRITTEN[next(WRITTEN.length)] : READ[next(READ.length)];
+      const read = moving ? READ.filter((n) => n > 3) : READ;
+      const reg = e[0] === 'MTC0' ? WRITTEN[next(WRITTEN.length)] : read[next(read.length)];
       const from = few[next(3)];
+      if (e[0] === 'MTC0' && (reg === 2 || reg === 3)) moving = true;
       if (e[0] === 'MTC0' && from) start.r[from] = m.forState(reg);
       return ((e[1] | (from << 16) | (reg << 11)) + (next(4) ? 0 : next(2048))) >>> 0;
     };
-    const about = (): number => (entry[3] === 'state' && next(2) ? state(named('MTC0')) : m.word(PLAIN[next(PLAIN.length)], few));
+    const about = (): number => {
+      if (entry[3] === 'state' && next(2)) return state(named('MTC0'));
+      const plain = moving ? PLAIN.filter((e) => e[3] !== 'memory') : PLAIN;
+      return m.word(plain[next(plain.length)], few);
+    };
     const it = (): number => {
       if (entry[3] === 'state') return state(entry);
       const w = m.word(entry, few);
       // The accumulator with e 8, 9 or 10; the others give 0.
       return entry[0] === 'VSAR' && next(4) ? ((w & ~ELEMENT) | ((8 + next(3)) << 21)) >>> 0 : w;
     };
-    const code = [about(), about(), it(), about(), about()];
-    if (next(3) === 0) code[1] = it();
-    return { ...start, steps: entry[3] === 'state' ? 600 : 5, words: code.map((w, j) => [0x1000 | ((start.pc + j * 4) & 0xfff), w]) };
+    const code = [about(), next(3) ? about() : it(), it(), about(), about()];
+    // The processor stops before a transfer can reach what it would run next.
+    if (entry[3] === 'state') code.push(named('BREAK')[1]);
+    return { ...start, steps: code.length, words: code.map((w, j) => [0x1000 | ((start.pc + j * 4) & 0xfff), w]) };
   });
 }
 
@@ -182,9 +191,9 @@ function program(k: number): Case {
   };
   const reg = (n: number, v: number): number[] => (v >>> 16 ? [(0x3c000000 | (n << 16) | (v >>> 16)) >>> 0, (0x34000000 | (n << 21) | (n << 16) | (v & 0xffff)) >>> 0] : [(0x34000000 | (n << 16) | v) >>> 0]);
   const mtc0 = (r: number, to: number): number => (0x40800000 | (r << 16) | (to << 11)) >>> 0;
-  const transfer = (chip: number, ram: number, length: number, to: 2 | 3, wait: boolean): number[] => [
+  const transfer = (chip: number, ram: number, length: number, to: 2 | 3): number[] => [
     ...reg(24, chip), mtc0(24, 0), ...reg(25, ram), mtc0(25, 1), ...reg(26, length), mtc0(26, to),
-    ...(wait ? [0x401b3000, 0x1760fffe, 0x00000000] : []), // until the transfer is over
+    0x401b3000, 0x1760fffe, 0x00000000, // until the transfer is over
   ];
   const part = (n: number): number[] => {
     const out: number[] = [];
@@ -198,7 +207,7 @@ function program(k: number): Case {
           for (let i = 0; i < 7; i++) out.push(plain());
           break;
         }
-        case 1: out.push(...transfer(next(512) * 8, next(2048) * 8, (next(32) * 8) | (next(3) << 12) | (next(8) << 23), next(2) ? 3 : 2, next(3) > 0).map((w, i) => (i === 0 ? (w & ~0x1000) : w))); break;
+        case 1: out.push(...transfer(next(512) * 8, next(2048) * 8, (next(32) * 8) | (next(3) << 12) | (next(8) << 23), next(2) ? 3 : 2).map((w, i) => (i === 0 ? (w & ~0x1000) : w))); break;
         case 2: out.push(((named('MFC0')[1] | (few[next(8)] << 16) | (READ[next(READ.length)] << 11)) >>> 0)); break;
         default: { // a loop
           const body = 2 + next(6);
@@ -213,7 +222,7 @@ function program(k: number): Case {
   const words: [number, number][] = [];
   const main: number[] = [];
   for (let i = 0; i < 6; i++) {
-    main.push(...part(70), ...transfer(0x1000 | OVERLAY, 0x1000 + (i % 3) * 0x400, 0x3f8, 2, true));
+    main.push(...part(70), ...transfer(0x1000 | OVERLAY, 0x1000 + (i % 3) * 0x400, 0x3f8, 2));
     main.push((0x0c000000 | (OVERLAY >> 2)) >>> 0, plain());
   }
   main.push(0x08000000, plain());
@@ -292,6 +301,11 @@ export class Runner {
       m.clock();
       clocks += this.get('debt') + 1n;
     }
+    // A transfer that still runs ends while the processor stands.
+    const halted = this.get('halted');
+    m.setRegValue(this.reg('halted'), 1n);
+    while (this.get('busy')) m.clock();
+    m.setRegValue(this.reg('halted'), halted);
     const out: bigint[] = [];
     const g = (n: string): bigint => this.get(n);
     for (let i = 0; i < 32; i++) out.push(m.memValue(this.mem('r'), i));
@@ -337,31 +351,31 @@ export const makeRunner = (sources: { file: string; text: string }[], tier: (d: 
 
 // What ares gives for each of UNITS: the first 8 bytes of its SHA-256 in hexadecimal digits.
 export const ARES_SAW: readonly string[] = [
-  '1f8cfdd89ebed2f9', '53f1ab3e152c8f06', '31c503f7dfbfda24', '24908de58453b237', 'c181613026bacdb6', '1f954a2f6057e63c', 'dd445b9e64b8941b',
-  '919561f1e369478f', 'f51ab46cbab5e0f8', '20f6db0ecffa85c1', '806c3e1857f3882c', '4715f5004fa2e006', '88c04fd68def7864', 'caa904359b8286c0',
-  '7ccf4ab5f7301ee5', '23d53ce54556083c', 'b80a7709341045f4', 'c8d622c6e95a6b0a', '38a110361f340683', '3dc741649049a5e3', '355bae7f99ba801f',
-  'd39cb8c16bcca8e6', 'd661103bfcd3496e', '143d5bb21a6b1726', '565da6d507112f30', '9787039822b36e72', '748efa5bf09578c4', 'b02c572de0353a6d',
-  '643173254f2cd10f', 'add06080ad2e1aad', '9976ed819be0cd2b', '0d25e57356fdbd20', '9df0ee3e4422a8ca', '11785e4956785e8e', '33530db505911228',
-  'f24ce8266e52f3b9', '6e7084eeb253dd23', '3a742c7dbf8df5a9', '65305a068bccda16', 'f8f94259531b0d50', '842f329acbc6ef42', '51e03d52cfa62a7a',
-  'd8bbdb683e03c090', 'aeddca62be0f5e25', '23b74a0597264642', '10237ceb6e3f5389', 'b0cb96ce483d4970', '3793ad85eb213342', 'b44c0f940106f510',
-  'c268182fc76427aa', '68d646b33ccdcba7', '87779ce581e1f123', '90400124ed5cbcff', '52a4d0d8eb6a1578', '6f811c8f2a3fdb55', 'ef3613e137450434',
-  'a65e26e07747ca30', '3ce13243d46555e8', 'e53c862aa0209c5b', '08e514d71cbde141', '693c1def34d3661c', '8c9944cb5be0bfa9', 'd89599fb25b71c3a',
-  '2146d9d6a12c4674', 'b8ba6d015a04f840', 'b6e7a27947facd6f', '829faf09072ab902', '69d91842bb5c8291', '64d2286aa57ec552', 'd5566106c007c98d',
-  'befb3f0e268d393b', '06ef5c1a58c57bde', 'ea42a3f5fba1965b', '1f59dc66b797a5c0', '5f4bbef9bd3ebffb', 'c10d2ea49e807935', '90bea2e8d9403992',
-  '68973118b6138a1a', '7b9058370dcfd6ae', '6a2a1fa86f1d2501', 'dd283c91ad0ccaab', 'a8d4f59f66e8f7cc', 'deb6fc2a98cdaf28', '6dabd5edb42104cc',
-  'da9340cf83464a74', '2251c39fa5dc77a6', 'aa350ee6946393e3', '39b6a0d65374f1af', '411a6ad8621c2f48', '04dc35aa989a2256', '2f1f2c9bcb8f3bb9',
-  '7f4df2c5d0acbaf2', 'edc9b459652c8708', '5de7a6e6b65b9aa4', '8cc64b1861de0f37', 'c5a7c807379aee88', '5d45f8683e68be8c', '40b7fa358c15df8b',
-  'e30d8e77068b6734', '1b4a2a9489edf4f0', 'db5ff01e6e353f38', '1206d40370c87894', 'f82ed9a3a2969271', '8f8091b1a02836b4', '165d10796cac3559',
-  'ff3d9e756a09ca84', 'd0b9fe38a8339290', '2149c6c9e3b0c80f', '956b4492f779deeb', '3c84719d4c79388c', 'c62fb054a662a671', '637d1c35b9460262',
-  '9f25a5a17e842fe8', 'c261edc7c67f54fb', 'a7fdf65d3d41bbbe', '5a9007cec54003fe', '61e3ad896d776fdb', '15467c1e46df1048', '4bb35f6e8928c2c3',
-  '8dfc4e769b0d4378', '6cee7b169db6aacb', 'e4bc21f2173e5170', 'fa7fd29f9472b9f6', '22a7282898488927', 'ecd61e5d8c1af021', 'c36d275f71f80a06',
-  'ec778bf65c2d258d', 'e929eefcbd440058', 'c241b849e7403083', 'b953dced11a54cd0', '247164f7e87666de', '4fbc45b00f33293e', '2a0133e508e5cfa6',
-  '305a4f180b3fa2d0', 'ba911aa47eeecb00', '63ff6030c8444dd7', '19edeed366a310ed', 'fa1882faa0976d8a', '39eca2bdf5843d41', '6a34755a194b8955',
-  'c9c7b0f43fcf69a0', 'db592b01bb49945a', '6173b190fe8d5f86', '1604acca7f8a2628', 'adde92114b9dc6f8', '7b792c333018ac24', '36a38c7a7b6c5056',
-  'e43cc8269126f820', 'f2311dfe08ee3613', '0bcfbf6d1ef0df82', '7602dafff545f475', '369d208adc73e545', '23f39e89e0cf7067', 'e6a608415e4a57d9',
-  'dd13e4830d9bf82c', '48230f60bebe7d4e', 'c25be210b15e1c0d', '2c688f83ec62c398', 'f5487037d286a6b8', '66343f8d38590542', 'e18f50d0e877059f',
-  '8a360d1d52a466a0', '0f74b660238d04be', 'a767ff4c3dad2955', '9647aa1cfbfb6f4d', 'ebfdaaca99836e51', 'd6384021c57d721e', 'bb28529a6b8a7b19',
-  'bf375b48370b067d', '96b6addfb85a6104', '677c05d00acfa548',
+  '3c5dd58657c6e812', '5796dfd289c94b97', 'feba9b4274caf114', 'ab70efaed5a4d18f', '649ffb09f0800329', '5fb375195a74111d', 'c8dc42da66018cd6',
+  '68a9d1ddbb329ba8', '2f946c9e4b5f071f', '31a020aae3b6e2c7', '4194d340e606fb07', '1263bab9ac58b256', '2d5018c94f9c8afc', '53932152d67bec6b',
+  '555d6c6223b9fb81', 'cfc28af08249b1ea', '22bcbf96c538926a', '4aae86fe4305fbfe', '5cd65986f7f6ef55', 'acc98b016f11a7ec', '3d7e53befcf8665f',
+  '42a5c221e7410c31', 'ea0d6855fc0d157e', 'ff875dc7f80bf5cf', 'f07493546e9a2e3d', 'a053444aa4022898', '1626a6cca2022169', '116295a714bef85c',
+  '7c55f49391aa1c06', '5888977e22e0f96d', '92c861ba7556b894', '7484ce02bb85a0b0', '4064af598afeaba2', '09d8ede378fd0f41', '69f1cc6177e0886d',
+  '282ec54a31d7dc97', 'cfbc3dde64bb83ca', '249b1f863fea0e54', '5f02409a3634c9aa', '99909414709f87df', '5002dc5cd708e780', 'e8615b149cc97fa2',
+  'cb913b215bfd4648', 'bf2a1dcb613dcc56', '72ccd6e036535fef', '515f7645e3f6b401', 'b334768ae02705f4', '48d9addc86e60b55', 'd0fbd9e261aeebef',
+  '804af35c7e90f209', '5cf4f89df8f35744', 'e8b9d7e6a829e945', 'ed8122d90e4f9807', '2c62e2938a4c32f9', 'b4d3c289853ab2ac', '845de8638e628127',
+  '4930e42ca987ead8', '2b64a8215004071f', '14dd4e0941a0428b', '7a3b4a206d33bfc6', 'd0ca78a33690b239', 'de130e6887780424', '96d74d1da9e83786',
+  '84df8a177520d3c2', '72e59e2b4fdbbced', '010349ec8e4d17a7', 'd40239af3ee4ac16', '18b28d385a141a3a', '2f2cfbc8913cab49', 'bbfee4003c8a1f04',
+  '176ae2471ad01041', 'd66799a9a9c19d15', 'c0bf924ae8c7d7f5', '5b643395df217a89', '27e7a37ffe54c39a', '0da4644426d53b38', 'e5f2fa39885417b7',
+  '5a9c5d490f14c0cf', '20e7f6d3657f4e0d', '47c65de36884ecdb', 'e87204309e656729', '58249166bc00b6e9', '42a7dec3562d3102', '435df4a9efce2cc1',
+  '500d13c265727aa5', '018559916e5324f3', 'eef61615dcabb6e6', 'bc096500cfb5605e', '8b6f71d503af5c9d', '6330d7b844df776f', '25b144127d3cb747',
+  '985dba82ce72d3d3', 'c922f4ce9d290599', 'cb5b804656df2acd', 'e7fc5bc69920dd30', '0734aa41419afa62', '9159a1f8b53da2fc', '74f24fd28b17840f',
+  '7335f51ea1374104', 'c0bd8c1594a2ced1', '0e9b2dc0b1eccdcb', 'fb2251de155a6d62', '0f3ec6fe12fd01c4', '7eed9293880a2027', 'ee3ad7f03e39d89f',
+  '89f9e9d71a0272c7', 'a6670b0edd5e46ed', 'f4bda856edb2f06a', '59d4b4a4a4a2f75c', 'ec7a1a6c254df71d', '34c57f1312de268b', '97d993bf4e81bf96',
+  '08056ba4540c53b5', '95bbf884b59bab4d', '1f6a1233358bfd7b', '43d8d80072ecef74', '624808eefc8e85b1', '511f294da03b51b3', '65d7780dc0dffe3d',
+  '7fb8c13f60992c0e', 'a864828eab6af5d6', '7683e6ffb5cafbbb', 'f7b0b53568b74058', 'd2654b6692334ef6', '7e0fb2c24b372449', 'b7c16bd7f5e956e1',
+  '72e60a362395aed9', '14e7aa539d4a4bad', '6f9db16ec5438354', '07a6e33eb810c221', '0ddd5e66560c378f', '6e275295c1d15c38', 'e64ea381766f8cf5',
+  '5653e5ad3db3df8f', '6ae1e4939603290f', 'bf238a1eb4e8037e', 'bc0fac2ea5b37150', '9ee205a64d51ca33', '8313c5fe4ccc5dea', 'becfaf0993cb4a02',
+  '8284177caa7081e4', 'd79e15720e3a8295', '90f8473b3f7dd2a6', 'aa16fde76fd0901f', 'da70e9474c3b3997', '6f58768e2a00b0d9', 'dd45e33b86ada183',
+  '62953b0010f9e6ac', 'fa99987a76d3d5de', '3c6da203ad3bc328', 'e8790da11a231c46', '7e73078c569a5832', 'a766fa16037af8f3', '45669fc1ce6e61c5',
+  '5dbf1d4d2b924148', 'd6bbd379936cfbf5', 'b2dec92409df55bb', '1b6e428ee58abe51', '4d140f329a234d1a', 'bf4a202bef1c4e9b', '3936f1f9effdff81',
+  'e421c9f59408a527', '964eff8006a9f271', '305a2c9a056a7951', 'cebb6540661d7f7e', '66c0d360cd50dfc5', '26dc4c713e4c8c11', '80a510c135fa063d',
+  'cb173873538cae55', '6dd60014c477551e', '1e2a5b05d98d2402',
 ];
 
 export const rspAres: Check = {
