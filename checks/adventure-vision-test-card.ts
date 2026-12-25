@@ -13,7 +13,7 @@ import { wasm } from '../src/wasm.ts';
 import { assemble8048 } from './asm8048.ts';
 import { assembleCOP410 } from './cop410-asm.ts';
 
-export const ADVENTURE_VISION_FILES = ['machines/adventure-vision/adventure_vision.ugm', 'machines/i8048/i8048.ugm', 'machines/cop410/cop410.ugm'];
+export const ADVENTURE_VISION_FILES = ['machines/adventure-vision/adventure_vision.ugm', 'machines/i8048/i8048.ugm', 'machines/cop400/cop400.ugm'];
 const TURN = 48889; // ticks from one picture to the next
 const [WIDE, HIGH, SAMPLES] = [150, 40, 640];
 const FIRST = 5; // the sample at which the program's first column begins

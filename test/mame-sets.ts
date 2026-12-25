@@ -10,7 +10,7 @@
 // A console whose cartridges differ in more than their ROM has its sets from one of MAME's software lists (hash/, CC0-1.0),
 // which says of each cartridge what else is in it (LISTS).
 //
-// The electronic games of one driver have theirs from its C functions and layouts (mame-tms1000-games.ts).
+// The electronic games of some drivers have theirs from the drivers' C functions and layouts (mame-light-games.ts, mame-lcd-games.ts, mame-vfd-games.ts).
 //
 // node test/mame-sets.ts [MACHINE...]: writes machines/<machine>/sets.json for each machine of SETS.
 
@@ -25,9 +25,11 @@ import { caveData } from './mame-cave.ts';
 import { cps1Data } from './mame-cps1.ts';
 import { galaxianData } from './mame-galaxian.ts';
 import { taitoF2Data } from './mame-taito-f2.ts';
+import { lcdGames } from './mame-lcd-games.ts';
+import { lightGames } from './mame-light-games.ts';
 import { mcr3Data, mcrData } from './mame-mcr.ts';
 import { setaData } from './mame-seta.ts';
-import { tms1000Games } from './mame-tms1000-games.ts';
+import { vfdGames } from './mame-vfd-games.ts';
 import { toaplan1Data } from './mame-toaplan1.ts';
 import { string, value } from './c-text.ts';
 import { nodeEnv } from './corpus.ts';
@@ -368,7 +370,7 @@ export async function boardSets(board: Board): Promise<Sets> {
 }
 
 // By machine, the list's name and the root for a cartridge of these features, or null for one that the machine does not run.
-export const LISTS: Record<string, { list: string; storage: string; root: (features: Map<string, string>, bytes: number, name: string) => string | null }> = {
+export const LISTS: Record<string, { list: string; storage: string; root: (features: Map<string, string>, bytes: number, name: string, title: string) => string | null }> = {
   microvision: {
     list: 'microvision',
     storage: 'cartridge',
@@ -389,6 +391,18 @@ export const LISTS: Record<string, { list: string; storage: string; root: (featu
   // The expander, which UGM does not describe, is what Timeshare, the Information Manager and the language's cartridge need.
   videobrain: { list: 'vidbrain', storage: 'cartridge', root: (f) => (!f.has('slot') ? 'videobrain' : f.get('slot') === 'money_minder' ? 'videobrain(CARTRIDGE_RAM = 1)' : null) },
   'arcadia-2001': { list: 'arcadia', storage: 'cartridge', root: () => 'arcadia_2001' },
+  // The consoles of all countries but the United States make 50 pictures a second. REGION is the console's language, English where it had none of its own.
+  vsmile: {
+    list: 'vsmile_cart',
+    storage: 'cartridge',
+    root: (f, _, __, title) => {
+      const country = /\((\w+)[^()]*\)$/.exec(title)![1];
+      const region: Record<string, number> = { USA: 15, UK: 14, France: 13, Spain: 12, Germany: 11, Netherlands: 9, NL: 9, Portugal: 8, China: 7, Italy: 2, Sweden: 14, Denmark: 14 };
+      if (!(country in region)) throw new Error(`${title}: no console of ${country}`);
+      const parameters = [...(country === 'USA' ? [] : ['PAL = 1', `REGION = ${region[country]}`]), ...(f.get('slot') === 'vsmile_nvram' ? ['DRAWING = 1'] : [])];
+      return parameters.length === 0 ? 'vsmile' : `vsmile(${parameters.join(', ')})`;
+    },
+  },
   'super-vision-8000': { list: 'sv8000', storage: 'cartridge', root: () => 'super_vision_8000' },
 };
 
@@ -398,6 +412,7 @@ export async function listSets(machine: string): Promise<Sets> {
   if (!/^license:CC0-1\.0$/m.test(text)) throw new Error(`${list}.xml does not state CC0-1.0`);
   const plain = (v: string): string => v.replace(/&apos;/g, '\'').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
   const roms: Sets['roms'] = [];
+  const places = new Map<string, number>(); // by SHA-1, in `roms`: a ROM that several cartridges have is listed once
   const sets = [...text.matchAll(/<software name="(\w+)"(?: cloneof="(\w+)")?[^>]*>([^]*?)<\/software>/g)].flatMap(([, name, parent, body]): GameSet[] => {
     const field = (tag: string): string => plain(new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)![1]);
     // Each ROM's parts: its first, and those that MAME loads from the rest of the same file.
@@ -405,10 +420,11 @@ export async function listSets(machine: string): Promise<Sets> {
       { rom, sha1, parts: [[Number(offset ?? 0), Number(size)], ...[...rest.matchAll(/size="(\w+)" offset="(\w+)"/g)].map((m) => [Number(m[2]), Number(m[1])])] }));
     if (files.length === 0 || files.reduce((sum, f) => sum + f.parts.length, 0) !== body.split('<rom ').length - 1) throw new Error(`${list}: ${name} has a ROM that this does not read`);
     const length = (parts: number[][]): number => parts.reduce((sum, [, size]) => sum + size, 0);
-    const machineRoot = root(new Map([...body.matchAll(/<feature name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])), files.reduce((sum, f) => sum + length(f.parts), 0), name);
+    const machineRoot = root(new Map([...body.matchAll(/<feature name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])), files.reduce((sum, f) => sum + length(f.parts), 0), name, field('description'));
     if (machineRoot === null) return [];
     const loads = files.flatMap(({ rom, sha1, parts }): Load[] => {
-      const which = roms.push([plain(rom), length(parts), sha1]) - 1;
+      if (!places.has(sha1)) places.set(sha1, roms.push([plain(rom), length(parts), sha1]) - 1);
+      const which = places.get(sha1)!;
       return parts.map(([at, size], k): Load => [which, storage, at, length(parts.slice(0, k)), size, 1, 0, 0]);
     });
     return [{ name, title: field('description'), year: field('year'), maker: field('publisher'), parent: parent ?? null, root: machineRoot, wiring: [], data: [], fill: {}, loads }];
@@ -420,7 +436,9 @@ export async function listSets(machine: string): Promise<Sets> {
 export const SETS: Record<string, () => Promise<Sets>> = {
   ...Object.fromEntries(BOARDS.map((b) => [b.machine, () => boardSets(b)])),
   ...Object.fromEntries(Object.keys(LISTS).map((machine) => [machine, () => listSets(machine)])),
-  'tms1000-games': tms1000Games,
+  'light-games': lightGames,
+  'lcd-games': lcdGames,
+  'vfd-games': vfdGames,
 };
 
 if (import.meta.url === `file://${process.argv[1]}`) {

@@ -4,6 +4,7 @@ import { amiga1200Puae, amiga1200PuaeDiffers, m68020Puae } from './amiga1200-pua
 import { amiga500VAmiga, amiga500VAmigaDiffers } from './amiga500-vamiga.ts';
 import type { Check } from '../src/evidence.ts';
 import { arcadia2001TestCard } from './arcadia-2001-test-card.ts';
+import { segaPicoTestCard } from './sega-pico-test-card.ts';
 import { cocoWiring } from './coco-wiring.ts';
 import { electronWiring } from './electron-wiring.ts';
 import { tapeDeckUef } from './tape-deck-uef.ts';
@@ -83,12 +84,21 @@ import { tlcs900hAres } from './tlcs900h-ares.ts';
 import { s1c88Manual } from './s1c88-manual.ts';
 import { s2650Manual } from './s2650-manual.ts';
 import { cdp1802Manual } from './cdp1802-manual.ts';
+import { pic1650Mame } from './pic1650-mame.ts';
+import { pps41Mame } from './pps41-mame.ts';
+import { unspVeesem } from './unsp-veesem.ts';
+import { spg200Veesem } from './spg200-veesem.ts';
+import { cop400Mame } from './cop400-mame.ts';
 import { cop410DataSheet } from './cop410-data-sheet.ts';
 import { ucom87DataSheet } from './ucom87-data-sheet.ts';
 import { f8Guide } from './f8-guide.ts';
 import { sm8500Mame } from './sm8500-mame.ts';
 import { microvisionCard } from './microvision-test-card.ts';
 import { tms1000Mame } from './tms1000-mame.ts';
+import { sm510Mame } from './sm510-mame.ts';
+import { b6000Mame } from './b6000-mame.ts';
+import { hmcs40Mame } from './hmcs40-mame.ts';
+import { ucom4Mame } from './ucom4-mame.ts';
 import { epochTv1 } from './epoch-tv1.ts';
 import { wdc65c02SingleStep } from './wdc65c02-singlesteptests.ts';
 import { mikeyHandy, suzyHandy } from './lynx-handy.ts';
@@ -143,9 +153,12 @@ import { gx4000TestCard } from './gx4000-test-card.ts';
 import { apfMp1000TestCard } from './apf-mp1000-test-card.ts';
 import { rx78TestCard } from './rx-78-test-card.ts';
 import { socratesTestCard } from './socrates-test-card.ts';
+import { vsmileTestCard } from './vsmile-test-card.ts';
 import { superVision8000TestCard } from './super-vision-8000-test-card.ts';
 import { videobrainTestCard } from './videobrain-test-card.ts';
-import { tms1000GamesCard } from './tms1000-games-test-card.ts';
+import { lightGamesCard } from './light-games-test-card.ts';
+import { lcdGamesCard } from './lcd-games-test-card.ts';
+import { vfdGamesCard } from './vfd-games-test-card.ts';
 import { vmuTestCard } from './vmu-test-card.ts';
 import { pocketstationTestCard } from './pocketstation-test-card.ts';
 import { scvTestCard } from './super-cassette-vision-test-card.ts';
@@ -260,7 +273,7 @@ export const CHECKS: Check[] = [
   astrocadeTestCard,
   intellivisionTestCard,
   megaDuckTestCard,
-  supervisionTestCard, vc4000TestCard, arcadia2001TestCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, gameComTestCard, pocketstationTestCard, vmuTestCard, lc8670Mame, superVision8000TestCard, apfMp1000TestCard, gx4000TestCard, rx78TestCard, socratesTestCard, videobrainTestCard, tms1000GamesCard, scvTestCard,
+  supervisionTestCard, vc4000TestCard, arcadia2001TestCard, segaPicoTestCard, lcdGamesCard, vfdGamesCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, gameComTestCard, pocketstationTestCard, vmuTestCard, lc8670Mame, superVision8000TestCard, apfMp1000TestCard, gx4000TestCard, rx78TestCard, socratesTestCard, vsmileTestCard, videobrainTestCard, lightGamesCard, scvTestCard,
   pokemonMiniTestCard,
   myVisionTestCard,
   pv1000TestCard,
@@ -367,7 +380,7 @@ export const CHECKS: Check[] = [
   huc6280SingleStep,
   huc6280PsgMame,
   pcEngineAres, pcEngineCdAres, supergrafxAres,
-  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, cdp1802Manual, cop410DataSheet, ucom87DataSheet, f8Guide, sm8500Mame, tms1000Mame, microvisionCard, epochTv1, neoGeoPocketAres,
+  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, cdp1802Manual, cop410DataSheet, cop400Mame, pic1650Mame, pps41Mame, unspVeesem, spg200Veesem, ucom87DataSheet, f8Guide, sm8500Mame, tms1000Mame, sm510Mame, hmcs40Mame, ucom4Mame, b6000Mame, microvisionCard, epochTv1, neoGeoPocketAres,
   wdc65c02SingleStep,
   suzyHandy,
   mikeyHandy,

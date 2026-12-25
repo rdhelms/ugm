@@ -1,0 +1,327 @@
+// National Semiconductor's COP400 (from 1977 on): 4-bit microcontrollers, of which MODEL is one:
+//   0  COP410L: 512 bytes of ROM, 32 digits of RAM and two return addresses. The COP411L is the same with fewer pins: D0, D1
+//      and G0 to G2
+//   1  COP420: 1,024 bytes, 64 digits, three return addresses, a timer, and the pins IN, one of which can interrupt. The COP421
+//      is the same without the pins IN
+//   2  COP444L: 2,048 bytes and 128 digits; else as the COP420
+//
+// One tick with clock_enable = 1 is an instruction cycle, in which one byte is read: `rom` is the byte at `pc_out`, whose
+// ROM is outside this component. A skipped instruction takes a cycle for each of its bytes.
+//
+// `sk` is the pin's level when SIO is a counter; when it is a shift register, whether the pin gives a pulse in the cycle.
+//
+// Sources: National Semiconductor's data sheet of the COP410L and COP411L (TL/DD/6919,
+// https://pccomponents.com/datasheets/NATI-COP411L.PDF) and MAME's COP400 (BSD-3-Clause; see about.json derivedFrom).
+// The codes that are not defined do nothing. The data sheet does not say what INL reads while Q drives L, nor what ING
+// reads: here both are what the pins have, 1 only where neither side pulls it down. An interrupt returns to the instruction that it
+// came before; MAME's returns to the one after, which leaves one out.
+component cop400(MODEL: u2 = 0) {
+  in clock_enable: u1;
+  in reset: u1;
+  in rom: u8;
+  in l_in: u8;        // the pins as others drive them, 1 where nothing pulls one down
+  in g_in: u4;
+  in si: u1;
+  in in_pins: u4;     // IN0 to IN3
+  in cko: u1;         // the pin CKO, where it is an input
+  out pc_out: u11;
+  out l: u8;
+  out l_driven: u1;   // EN2: Q drives the pins of L
+  out g: u4;
+  out d: u4;
+  out so: u1;
+  out sk: u1;
+
+  mem ram: u4[128];
+  reg pc: u11;
+  reg sa: u11;
+  reg sb: u11;
+  reg sc: u11;
+  reg a: u4;
+  reg br: u3;
+  reg bd: u4;
+  reg c: u1;
+  reg en: u4;
+  reg q: u8;
+  reg port_g: u4;
+  reg port_d: u4;
+  reg sio: u4;
+  reg skl: u1 = 1;
+  reg serial: u1;     // SO
+
+  const FIRST: u2 = 0;
+  const SECOND: u2 = 1;   // the instruction's second byte
+  const TABLE: u2 = 2;    // the byte that JID or LQID looks up
+  reg stage: u2;
+  reg op: u8;
+  reg skip: u1;
+  reg loaded: u1;     // the last instruction was an LBI, whose followers are passed over
+  reg history: u4;    // SI in the last cycles
+  reg in_history: u8; // IN0 to IN3 in the last two cycles
+  reg il: u4;         // which of the pins IN fell
+  reg timer: u10;
+  reg overflow: u1 = 1; // the timer's, for SKT
+  reg skip_after: u1; // what an interrupt found in `skip`
+
+  const PLACES: u11 = MODEL == 0 ? 0x1FF : (MODEL == 1 ? 0x3FF : 0x7FF);
+  const REGISTERS: u3 = MODEL == 2 ? 7 : 3; // the bits of the RAM's register number
+
+  fn at(row: u3, column: u4) -> u7 { return cat(row & REGISTERS, MODEL == 0 ? 0 : column[3], column[2:0]); }
+  // Whether the byte is the first one of two.
+  fn is_long(o: u8) -> u1 { return o == 0x23 || o == 0x33 || o[7:4] == 6 && (o[2:0] & (MODEL == 0 ? 6 : (MODEL == 1 ? 4 : 0))) == 0; }
+
+  proc push() {
+    sc = sb;
+    sb = sa;
+    sa = pc;
+  }
+  proc pop() {
+    pc = sa;
+    sa = sb;
+    if MODEL != 0 { sb = sc; }
+  }
+  proc add(x: u4, y: u4, carry: u1) {
+    let sum: u5 = zext(x, 5) + zext(y, 5) + zext(carry, 5);
+    a = sum[3:0];
+    skip = sum[4];
+  }
+  proc set_bit(bit: u2, v: u1) {
+    let place: u7 = at(br, bd);
+    let one: u4 = 4'd1 << bit;
+    ram[place] = v == 1 ? ram[place] | one : ram[place] & ~one;
+  }
+
+  // Codes whose lower half is 4 to 7: a digit and the accumulator, and then the address.
+  proc exchange(o: u8) {
+    let place: u7 = at(br, bd);
+    let m: u4 = ram[place];
+    if o[1:0] != 1 { ram[place] = a; }
+    a = m;
+    if o[1:0] == 0 {
+      skip = bd == 15;
+      bd = bd + 1;
+    } else if o[1:0] == 3 {
+      skip = bd == 0;
+      bd = bd - 1;
+    }
+    br = br ^ zext(o[5:4], 3);
+  }
+
+  proc jump(o: u8) {
+    if pc[10:7] == 1 {
+      pc = cat(pc[10:7], o[6:0]);
+    } else {
+      if o[6] == 0 {
+        push();
+        pc = cat(5'd2, o[5:0]);
+      } else {
+        pc = cat(pc[10:6], o[5:0]);
+      }
+    }
+  }
+
+  proc first(o: u8) {
+    let m: u4 = ram[at(br, bd)];
+    if o == 0xBF || o == 0xFF {
+      if o == 0xBF { push(); }
+      pc = cat(pc[10:8], a, m);
+      stage = TABLE;
+    } else if o[7] == 1 {
+      jump(o);
+    } else if o[7:6] == 0 && o[3] == 1 {
+      if loaded == 0 {
+        br = zext(o[5:4], 3);
+        bd = o[3:0] + 1;
+      }
+      loaded = 1;
+    } else if o[7:6] == 0 && o[2] == 1 {
+      exchange(o);
+    } else if o[7:4] == 7 {
+      ram[at(br, bd)] = o[3:0];
+      bd = bd + 1;
+    } else if o[7:4] == 5 && o[3:0] != 0 {
+      add(a, o[3:0], 0);
+    } else {
+      match o {
+        0x00 => { a = 0; }
+        0x01 => { skip = ~m[0]; }
+        0x02 => { a = a ^ m; }
+        0x03 => { skip = ~m[2]; }
+        0x11 => { skip = ~m[1]; }
+        0x13 => { skip = ~m[3]; }
+        0x20 => { skip = c; }
+        0x21 => { skip = a == m; }
+        0x22 => { c = 1; }
+        0x30 => { add(a, m, c); c = skip; }
+        0x31 => { a = a + m; }
+        0x32 => { c = 0; }
+        0x40 => { a = ~a; }
+        0x42 => { set_bit(2, 0); }
+        0x43 => { set_bit(3, 0); }
+        0x45 => { set_bit(1, 0); }
+        0x46 => { set_bit(2, 1); }
+        0x47 => { set_bit(1, 1); }
+        0x48 => { pop(); skip = skip_after; skip_after = 0; }
+        0x49 => { pop(); skip = 1; }
+        0x4B => { set_bit(3, 1); }
+        0x4C => { set_bit(0, 0); }
+        0x4D => { set_bit(0, 1); }
+        0x4E => { a = bd; }
+        0x4F => {
+          let was: u4 = sio;
+          sio = a;
+          a = was;
+          skl = c;
+        }
+        0x50 => { bd = a; }
+        _ => { if MODEL != 0 { further(o, m); } }
+      }
+    }
+  }
+
+  // What the COP410 does not have.
+  proc further(o: u8, m: u4) {
+    match o {
+      0x10 => { add(~a, m, c); c = skip; }
+      0x12 => {
+        let was: u3 = br;
+        br = a[2:0] & REGISTERS;
+        a = zext(was, 4);
+      }
+      0x41 => { skip = overflow; overflow = 0; }
+      0x4A => { a = a + 10; }
+      _ => { }
+    }
+  }
+
+  proc second(o: u8) {
+    let place: u7 = at(br, bd);
+    let pins: u4 = g_in & port_g;
+    if op == 0x33 && o[7] == 1 && MODEL != 0 {
+      if (o[6:4] & ~REGISTERS) == 0 {
+        if loaded == 0 { br = o[6:4]; bd = o[3:0]; }
+        loaded = 1;
+      } else {
+        loaded = 0;
+      }
+    } else {
+      loaded = 0;
+    }
+    if op[7:4] == 6 {
+      if op[3] == 1 { push(); }
+      pc = cat(op[2:0], o);
+    } else if op == 0x23 {
+      let other: u7 = at(o[6:4], o[3:0]);
+      if (o[6:4] & ~REGISTERS) == 0 && (MODEL != 0 || o == 0xBF) {
+        let m: u4 = ram[other];
+        if o[7] == 1 { ram[other] = a; }
+        a = m;
+      }
+    } else if o[7:4] == 5 && MODEL != 0 {
+      port_g = o[3:0];
+    } else if o[7:4] == 6 {
+      en = o[3:0];
+    } else {
+      match o {
+        0x01 => { skip = ~pins[0]; }
+        0x03 => { skip = ~pins[2]; }
+        0x11 => { skip = ~pins[1]; }
+        0x13 => { skip = ~pins[3]; }
+        0x21 => { skip = pins == 0; }
+        0x28 => { if MODEL != 0 { a = in_pins; } }
+        0x29 => { if MODEL != 0 { a = cat(il[3], cko, 1'd0, il[0]); il = 0; } }
+        0x2A => { a = pins; }
+        0x2C => { if MODEL != 0 { ram[place] = q[7:4]; a = q[3:0]; } }
+        0x2E => {
+          let lines: u8 = l_in & (en[2] == 1 ? q : 0xFF);
+          ram[place] = lines[7:4];
+          a = lines[3:0];
+        }
+        0x3A => { port_g = ram[place]; }
+        0x3C => { q = cat(a, ram[place]); }
+        0x3E => { port_d = bd; }
+        _ => { }
+      }
+    }
+  }
+
+  comb {
+    pc_out = pc;
+    l = q;
+    l_driven = en[2];
+    g = port_g;
+    d = port_d;
+    so = serial;
+    sk = skl;
+  }
+
+  tick {
+    if clock_enable == 1 {
+      if reset == 1 {
+        pc = 0;
+        a = 0;
+        br = 0;
+        bd = 0;
+        c = 0;
+        en = 0;
+        port_g = 0;
+        port_d = 0;
+        skl = 1;
+        serial = 0;
+        timer = 0;
+        overflow = 1;
+        skip_after = 0;
+        stage = FIRST;
+        skip = 0;
+        loaded = 0;
+      } else {
+        if stage == TABLE {
+          stage = FIRST;
+          if op == 0xBF {
+            q = rom;
+            pop();
+          } else {
+            pc = cat(pc[10:8], rom);
+          }
+        } else {
+          pc = (pc + 1) & PLACES;
+          if stage == SECOND {
+            stage = FIRST;
+            if skip == 1 { skip = 0; } else { second(rom); }
+          } else if en[1] == 1 && il[1] == 1 && MODEL != 0 && loaded == 0 && rom[7] == 0 && rom[7:4] != 6 && rom[7:1] != 0x24 {
+            pc = (pc - 1) & PLACES;
+            push();
+            pc = 0x0FF;
+            en = en & 13;
+            il = il & 13;
+            skip_after = skip;
+            skip = 0;
+          } else {
+            op = rom;
+            if is_long(rom) == 1 {
+              stage = SECOND;
+            } else if skip == 1 {
+              skip = 0;
+            } else {
+              if !(rom[7:6] == 0 && rom[3] == 1) { loaded = 0; }
+              first(rom);
+            }
+          }
+        }
+        // SIO: a counter of the pulses on SI, or a shift register.
+        serial = en[3] & (en[0] | sio[3]);
+        history = cat(history[2:0], si);
+        if en[0] == 0 {
+          sio = cat(sio[2:0], si);
+        } else if history == 0xC {
+          sio = sio - 1;
+        }
+        // The pins IN that fell, after two cycles low.
+        il = il | (in_history[7:4] & ~in_history[3:0] & ~in_pins);
+        in_history = cat(in_history[3:0], in_pins);
+        timer = timer + 1;
+        if timer == 0 { overflow = 1; }
+      }
+    }
+  }
+}

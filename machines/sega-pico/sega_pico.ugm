@@ -1,0 +1,266 @@
+// The Sega Pico (1993): a 68000 (machines/m68000) with 64 KiB of RAM and the cartridge, the 315-5313 VDP of the Genesis
+// with its sound generator (machines/sega315-5313), and the sample player 315-5641 (machines/sega315-5641); in place of
+// pads a pen, five buttons, and the "storyware", the cartridge's book, whose pages the console senses as they are
+// turned. PAL = 1 gives the console sold in Europe, JAPAN = 1 that sold in Japan, and else that sold in North America.
+// The person supplies the cartridge; no BIOS is used. The book itself is paper, and the machine does not show it.
+//
+// Clock. One tick is one cycle of the 68000's clock, the master clock (53 693 175 Hz, or 53 203 424 Hz in Europe) / 7. The
+// sound generator's clock, the master clock / 15, has a cycle in 7 of every 15 ticks. The sample player has a clock of
+// its own of 1.28 MHz, whose cycles come in the tick in which they fall due.
+//
+// The 68000's bus. An access takes effect in the second tick in which its AS is asserted, or later: the cartridge's refresh
+// holds it for 2 ticks once in every 128 and the RAM's for 3 ticks once in every 132 or more, an interrupt acknowledge
+// cycle takes 10 more, and the VDP holds it while its FIFO is full, its read buffer is empty or it transfers, all as in
+// the Genesis (machines/genesis). The write of TAS's read-modify-write cycle reaches nothing. Byte addresses:
+// - 000000-3FFFFF the cartridge.
+// - 800000-80001F, a byte in both halves of each word that is read: 0 the version (bit 6 sold outside Japan, bit 5 PAL); 2
+//   the buttons, 0 while held (bits 0 to 3 up, down, left, right, 4 the red one, 7 the pen's); 4 and 6 the pen's place
+//   across, 8 and A its place down, high byte first; C the pages, a 1 for each that is turned; 10 the room in the
+//   sample player's queue. A byte written to 10 or 11 goes into the queue, of a word the high one first.
+//   12, the high byte: bit 15 a rise empties the queue, bit 14 a rise starts the player, bit 11 a 0 resets it; read, bit
+//   15 is 1 while it does not play. 18 to 1F: the games write "SEGA" there, which changes nothing here.
+// - C00000-C0001F and D00000-D0001F the VDP.
+// - E00000-FFFFFF the RAM (64 KiB, mirrored).
+// - Bits that nothing drives are those of the last word that the 68000 read; other addresses give that word too.
+// Interrupts take the autovector: 6 and 4 are the VDP's, and 3 comes as the sample player takes the last byte of its queue.
+//
+// The pen: across it goes from 3C to 17B, and down from 1FC to 2F7 on the drawing pad, whose place is that of a pointer
+// on the picture, and from 2F8 to 3F3 on the open page of the book, while `on_page` is held.
+//
+// Sources: MAME's segapico.cpp (BSD-3-Clause), which says of itself that it does not work yet; notaz's picodoc.txt, from
+// which it has the addresses and the pen's places, and which was made from the games and not from the console; and for the
+// bus's times ares's Mega Drive (ISC); see about.json derivedFrom. Assumed here: that the times of the Genesis's bus are the
+// Pico's; and that interrupt 3 is asked for once each time that the queue runs out, and not also as it begins to fill.
+// Not known: interrupt 5, whether the console waits for "SEGA", and what the other bits of 12 do. Not described: the pen's
+// place while it is not at the pad, the cartridges with memory of their own, and Yamaha's Copera.
+component sega_pico(PAL: u1 = 0, JAPAN: u1 = 0) {
+  in buttons: u8;     // 1: held. Up, down, left, right, red, the next page, the page before, the pen is on the page
+  in pen_x: u9;       // a pixel of the picture
+  in pen_y: u9;
+  in pen: u1;         // 1: the pen is pressed
+
+  const MASTER: u26 = PAL == 1 ? 53203424 : 53693175;
+
+  inst cpu: m68000 clock cpu_runs;
+  mem screen: u24[153600];  // the VDP's picture
+  mem bare: u16[20];        // where nothing covers the backdrop in the line
+  inst vdp: sega315_5313(PAL = PAL, screen = screen, bare = bare);
+  inst pcm: sega315_5641;
+  mem rom: u8[4194304];
+  reg rom_length: u23;
+  mem ram: u8[65536];
+
+  reg phase: u2;              // 0, no access is due; 1, an access is held for `hold` more ticks; 2, an access is due
+  reg hold: u4;
+  reg accessed: u1;           // the access of the cycle in which AS is asserted has been made
+  reg open_bus: u16;          // the last word the 68000 read
+  reg ram_refresh: u8 = 1;    // the 68000's clocks since the RAM's refresh was due, modulo 132
+  reg rom_refresh: u7 = 1;    // ... and since the cartridge's, modulo 128
+  reg rom_refreshed: u1;      // the cartridge's refresh has held the 68000 in this period
+  reg master: u4;             // the master clock's cycles modulo 15
+  reg psg_due: u1;
+  reg pcm_time: u26;          // the time until the sample player's clock, in 1 / (7 * 1.28 MHz * MASTER)
+  reg pcm_due: u1;
+
+  // The access that is due: its byte address, whether it is read, its byte lanes, the data written, and whether it is the
+  // acknowledgement of an interrupt.
+  reg at: u24;
+  reg reads: u1;
+  reg high: u1;
+  reg low: u1;
+  reg written: u16;
+  reg acknowledges: u1;
+
+  reg pages: u6;
+  reg turning: u2;            // the two buttons for the pages a tick ago
+  reg given: u8;              // the low byte of a word for the queue
+  reg gives: u1;
+  reg queue_reset: u1;
+  reg pcm_start: u1;
+  reg pcm_run: u1;
+  reg asks: u1;               // interrupt 3
+
+  wire cpu_runs: u1;
+  wire by_cpu: u1;
+  wire strobe: u1;            // an access by the 68000 is on the bus in this tick
+  wire taken: u1;             // ... and takes effect
+  wire ba: u24;
+  wire word: u16;             // the word that a read of the bus gives
+  wire to_queue: u1;
+  wire speech: u16;
+  wire speaks: u1;
+
+  host clock main(ticks = MASTER, seconds = 7);
+  host video picture(memory = screen, width = 320, height = 480, frame = vdp.frame,
+    shown_width = vdp.columns, shown_height = vdp.rows, pixel_shape = [vdp.across, vdp.down]);
+  host audio psg(samples = MASTER, seconds = 240, strobe = vdp.strobe, channels = [vdp.level]);
+  host audio samples(samples = 320000, seconds = 1, strobe = speaks, channels = [speech]);
+  host media cartridge(memory = rom, length = rom_length);
+  host pointer pen(video = picture, x = pen_x, y = pen_y, buttons = pen);
+  host pad pico(input = buttons, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7],
+    labels = ["Red", "Next page", "Previous page", "Pen on the page"]);
+
+  fn both(byte: u8) -> u16 { return cat(byte, byte); }
+
+  fn wait_for(place: u24, acknowledge: u1) -> u4 {
+    if acknowledge == 1 { return 10; }
+    if place[23:21] == 7 {
+      return ram_refresh < 113 ? 4'd0 : ram_refresh >= 129 ? (8'd132 - ram_refresh)[3:0] : 4'd3;
+    }
+    if place[23] == 0 {
+      return rom_refresh < 121 || rom_refreshed == 1 ? 4'd0 : rom_refresh == 127 ? 4'd1 : 4'd2;
+    }
+    return 0;
+  }
+
+  // The pen's place, from a pixel of a picture of 320 or 256 columns, and of 224 rows for the pad's 252.
+  fn across() -> u10 {
+    let of_320: u10 = vdp.columns == 256 ? zext(pen_x, 10) + zext(pen_x >> 2, 10) : zext(pen_x, 10);
+    return (of_320 > 319 ? 10'd319 : of_320) + 0x3C;
+  }
+  fn down() -> u10 {
+    let of_252: u10 = zext(pen_y, 10) + zext(pen_y >> 3, 10);
+    return (of_252 > 251 ? 10'd251 : of_252) + (buttons[7] == 1 ? 10'h2F8 : 10'h1FC);
+  }
+  fn io_read(r: u4) -> u16 {
+    match r {
+      0 => { return both(cat(1'b0, ~JAPAN, PAL, 5'd0)); }
+      1 => { return both(~cat(pen, 2'd0, buttons[4:0])); }
+      2 => { return both(zext(across()[9:8], 8)); }
+      3 => { return both(across()[7:0]); }
+      4 => { return both(zext(down()[9:8], 8)); }
+      5 => { return both(down()[7:0]); }
+      6 => { return both(zext(pages, 8)); }
+      8 => { return both(zext(pcm.space, 8)); }
+      9 => { return cat(~pcm.busy, 15'd0); }
+      _ => { return 0; }
+    }
+  }
+
+  comb {
+    vdp.psg_clock = psg_due;
+    vdp.io_addr = 0;
+    vdp.io_rd = 0;
+    vdp.io_wr = 0;
+    vdp.io_din = 0;
+
+    by_cpu = phase == 2 && vdp.dma == 0;
+    strobe = by_cpu == 1 && acknowledges == 0;
+    taken = strobe == 1 && vdp.stall == 0;
+    ba = vdp.dma == 1 ? vdp.dma_addr : at;
+    cpu_runs = phase == 0 || (by_cpu == 1 && vdp.stall == 0);
+
+    let in_vdp: u1 = ba[23:21] == 6 && ba[18:16] == 0 && ba[7:5] == 0;
+    let in_io: u1 = ba[23:5] == 0x40000;
+    vdp.a = ba[4:1];
+    vdp.uds = vdp.dma == 1 || high == 1;
+    vdp.lds = low;
+    vdp.din = written;
+    vdp.open = open_bus;
+    vdp.rd = in_vdp == 1 && ((strobe == 1 && reads == 1));
+    vdp.wr = strobe == 1 && in_vdp == 1 && reads == 0;
+    vdp.iack = by_cpu == 1 && acknowledges == 1 ? at[3:1] : 3'd0;
+
+    word = strobe == 0 && vdp.dma == 0 ? 16'd0
+      : ba[23:22] == 0 && zext(ba, 25) < zext(rom_length, 25) ? cat(rom[cat(ba[21:1], 1'b0)], rom[cat(ba[21:1], 1'b1)])
+      : ba[23:21] == 7 ? cat(ram[cat(ba[15:1], 1'b0)], ram[cat(ba[15:1], 1'b1)])
+      : in_vdp == 1 ? vdp.dout
+      : in_io == 1 ? io_read(ba[4:1])
+      : open_bus;
+    vdp.dma_din = word;
+    cpu.din = word;
+    cpu.vpa = acknowledges;
+    cpu.ipl = vdp.ipl > 3 || asks == 0 ? vdp.ipl : 3'd3;
+    cpu.br = 0;
+    cpu.in_reset = 0;
+    cpu.berr = 0;
+
+    to_queue = taken == 1 && reads == 0 && in_io == 1 && ba[4:1] == 8;
+    pcm.clock = pcm_due;
+    pcm.wr = to_queue | gives;
+    pcm.din = gives == 1 ? given : high == 1 ? written[15:8] : written[7:0];
+    pcm.queue_reset = queue_reset;
+    pcm.start = pcm_start;
+    pcm.run = pcm_run;
+    // The loudness beside the sound generator's is MAME's.
+    speech = (pcm.level << 5) + (pcm.level << 3);
+    speaks = pcm.strobe;
+  }
+
+  proc reach() {
+    let acknowledge: u1 = cpu.fc == 7;
+    hold = wait_for(cat(cpu.addr, 1'b0), acknowledge);
+    if hold == 0 { present(); } else { phase = 1; }
+  }
+  proc present() {
+    phase = 2;
+    at = cat(cpu.addr, cpu.uds == 0 && cpu.lds == 1);
+    reads = cpu.rw;
+    high = cpu.uds;
+    low = cpu.lds;
+    written = cpu.data;
+    acknowledges = cpu.fc == 7;
+  }
+
+  tick {
+    gives = 0;
+    if taken == 1 && reads == 0 {
+      if ba[23:21] == 7 {
+        if high == 1 { ram[cat(ba[15:1], 1'b0)] = written[15:8]; }
+        if low == 1 { ram[cat(ba[15:1], 1'b1)] = written[7:0]; }
+      } else if ba[23:5] == 0x40000 {
+        if ba[4:1] == 8 && high == 1 && low == 1 {
+          given = written[7:0];
+          gives = 1;
+        }
+        if ba[4:1] == 9 && high == 1 {
+          queue_reset = written[15];
+          pcm_start = written[14];
+          pcm_run = written[11];
+        }
+      }
+    }
+    if taken == 1 && reads == 1 { open_bus = word; }
+    if by_cpu == 1 && acknowledges == 1 && at[3:1] == 3 { asks = 0; }
+    if pcm.runs_out == 1 { asks = 1; }
+
+    // What holds the 68000.
+    let holding: u1 = phase == 1 && vdp.dma == 0;
+    if holding == 1 && cpu.fc != 7 {
+      if cpu.addr[22] == 0 {
+        rom_refreshed = 1;
+      } else if cpu.addr[22:20] == 7 {
+        ram_refresh = 132 - zext(hold, 8);
+      }
+    }
+    ram_refresh = ram_refresh == 131 ? 8'd0 : ram_refresh + 1;
+    rom_refresh = rom_refresh + 1;
+    if rom_refresh == 0 { rom_refreshed = 0; }
+    if cpu_runs == 1 {
+      if phase == 2 {
+        phase = 0;
+        accessed = 1;
+      } else if cpu.as == 0 {
+        accessed = 0;
+      } else if accessed == 0 {
+        reach();
+      }
+    } else if (phase == 2 && by_cpu == 0) || (phase == 1 && vdp.dma == 1) {
+      reach();
+    } else if holding == 1 {
+      hold = hold - 1;
+      if hold == 0 { present(); }
+    }
+
+    // The clocks.
+    master = master >= 8 ? master - 8 : master + 7;
+    psg_due = master >= 8;
+    let late: u27 = zext(pcm_time, 27) + 8960000;
+    pcm_due = late >= zext(MASTER, 27);
+    pcm_time = (late >= zext(MASTER, 27) ? late - zext(MASTER, 27) : late)[25:0];
+
+    if buttons[5] == 1 && turning[0] == 0 { pages = cat(pages[4:0], 1'd1); }
+    if buttons[6] == 1 && turning[1] == 0 { pages = pages >> 1; }
+    turning = buttons[6:5];
+  }
+}

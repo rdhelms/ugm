@@ -1,0 +1,168 @@
+// General Instrument's PIC1650 (1976): 8-bit microcontrollers with 512 instructions of 12 bits, from which Microchip's PIC came. MODEL:
+//   0  PIC1655: the ports A (four pins, only inputs), B (only outputs) and C, and 24 bytes of RAM
+//   1  PIC1650: the ports A, B, C and D of eight pins each, and 23 bytes of RAM
+//
+// One tick with clock_enable = 1 is an instruction cycle, four of the clock. `rom` is the word at `address`, whose ROM is outside
+// this component. An instruction takes one cycle, and one more when it changes the program counter.
+//
+// A pin that the chip leaves at 1 can be pulled down by others, so what the program reads of a port is what the port has AND
+// what comes from outside. RTCC, whose falls a register counts, is outside too: `fell` says that it fell since the last cycle.
+//
+// Sources: F. M. Gruppuso, "PIC1650: Chip Architecture and Operation", chapter 35 of Siewiorek, Bell and Newell, Computer
+// Structures: Principles and Examples, 1982 (https://tcm.computerhistory.org/ComputerTimeline/Chap35_pic1650_CS2.pdf), and MAME's PIC16C5x
+// (BSD-3-Clause; see about.json derivedFrom). As in MAME's, every instruction can write the flags (the chapter names only BSF and BCF), a
+// reset leaves the ports as they are, and after a write to the counter two cycles go uncounted.
+component pic1650(MODEL: u1 = 0) {
+  in clock_enable: u1;
+  in reset: u1;
+  in rom: u12;
+  in a_in: u8;      // the ports' pins as others drive them, 1 where nothing pulls one down
+  in b_in: u8;
+  in c_in: u8;
+  in d_in: u8;
+  in fell: u1;
+  out address: u9;
+  out a: u8;
+  out b: u8;
+  out c: u8;
+  out d: u8;
+
+  mem ram: u8[32];
+  reg pc: u9 = 0x1FF;
+  reg top: u9;      // the return addresses
+  reg below: u9;
+  reg w: u8;
+  reg flags: u3;    // zero, digit carry, carry
+  reg chosen: u5;   // the register that F0 stands for
+  reg counter: u8;
+  reg port_a: u8;
+  reg port_b: u8;
+  reg port_c: u8;
+  reg port_d: u8;
+  reg waits: u2;    // cycles until the next instruction
+  reg uncounted: u2;
+
+  fn place(f: u5) -> u5 { return f == 0 ? chosen : f; }
+  fn value(f: u5) -> u8 {
+    let n: u5 = place(f);
+    match n {
+      0 => { return 0; }
+      1 => { return counter; }
+      2 => { return pc[7:0]; }
+      3 => { return cat(5'd31, flags); }
+      4 => { return cat(3'd7, chosen); }
+      5 => { return a_in & (MODEL == 1 ? port_a : 0x0F); }
+      6 => { return port_b & (MODEL == 1 ? b_in : 0xFF); }
+      7 => { return port_c & c_in; }
+      _ => { return n == 8 && MODEL == 1 ? port_d & d_in : ram[n]; }
+    }
+  }
+  proc store(f: u5, v: u8) {
+    let n: u5 = place(f);
+    match n {
+      0 => { }
+      1 => { counter = v; uncounted = 2; }
+      2 => { jump(zext(v, 9)); }
+      3 => { flags = v[2:0]; }
+      4 => { chosen = v[4:0]; }
+      5 => { if MODEL == 1 { port_a = v; } }
+      6 => { port_b = v; }
+      7 => { port_c = v; }
+      _ => { if n == 8 && MODEL == 1 { port_d = v; } else { ram[n] = v; } }
+    }
+  }
+  proc jump(to: u9) {
+    pc = to;
+    waits = waits + 1;
+  }
+  proc skip(when: u1) { if when == 1 { jump(pc + 1); } }
+  proc zero(v: u8) { flags = cat(v == 0 ? 1'd1 : 1'd0, flags[1:0]); }
+
+  // The instructions of a register and W, by the upper four bits of their code; the result goes to W or, where bit 5 is 1, to the register.
+  proc with_register(o: u12) {
+    let f: u5 = o[4:0];
+    let m: u8 = value(f);
+    let minus: u1 = o[9:6] == 2;
+    let sum: u9 = zext(m, 9) + (minus == 1 ? zext(~w, 9) + 1 : zext(w, 9));
+    let half: u5 = zext(m[3:0], 5) + (minus == 1 ? zext(~w[3:0], 5) + 1 : zext(w[3:0], 5));
+    var v: u8 = 0;
+    match o[9:6] {
+      2 => { v = sum[7:0]; }                  // SUBWF
+      3 => { v = m - 1; }                     // DECF
+      4 => { v = m | w; }                     // IORWF
+      5 => { v = m & w; }                     // ANDWF
+      6 => { v = m ^ w; }                     // XORWF
+      7 => { v = sum[7:0]; }                  // ADDWF
+      8 => { v = m; }                         // MOVF
+      9 => { v = ~m; }                        // COMF
+      10 => { v = m + 1; }                    // INCF
+      11 => { v = m - 1; }                    // DECFSZ
+      12 => { v = cat(flags[0], m[7:1]); }    // RRF
+      13 => { v = cat(m[6:0], flags[0]); }    // RLF
+      14 => { v = cat(m[3:0], m[7:4]); }      // SWAPF
+      _ => { v = m + 1; }                     // INCFSZ
+    }
+    if o[5] == 1 { store(f, v); } else { w = v; }
+    match o[9:6] {
+      2 => { flags = cat(v == 0 ? 1'd1 : 1'd0, half[4], sum[8]); }
+      7 => { flags = cat(v == 0 ? 1'd1 : 1'd0, half[4], sum[8]); }
+      11 => { skip(v == 0); }
+      12 => { flags = cat(flags[2:1], m[0]); }
+      13 => { flags = cat(flags[2:1], m[7]); }
+      14 => { }
+      15 => { skip(v == 0); }
+      _ => { zero(v); }
+    }
+  }
+
+  proc run(o: u12) {
+    let one: u8 = 8'd1 << o[7:5];
+    let k: u8 = o[7:0];
+    match o[11:8] {
+      4 => { store(o[4:0], value(o[4:0]) & ~one); }       // BCF
+      5 => { store(o[4:0], value(o[4:0]) | one); }        // BSF
+      6 => { skip((value(o[4:0]) & one) == 0); }          // BTFSC
+      7 => { skip((value(o[4:0]) & one) != 0); }          // BTFSS
+      8 => { w = k; jump(top); top = below; }             // RETLW
+      9 => { below = top; top = pc; jump(zext(k, 9)); }   // CALL
+      10 => { jump(o[8:0]); }                             // GOTO
+      11 => { jump(o[8:0]); }
+      12 => { w = k; }                                    // MOVLW
+      13 => { w = w | k; zero(w); }                       // IORLW
+      14 => { w = w & k; zero(w); }                       // ANDLW
+      15 => { w = w ^ k; zero(w); }                       // XORLW
+      _ => {
+        if o[9:7] != 0 { with_register(o); }
+        else if o[6:5] == 1 { store(o[4:0], w); }         // MOVWF
+        else if o[6:4] == 4 { w = 0; zero(0); }           // CLRW
+        else if o[6:5] == 3 { store(o[4:0], 0); zero(0); } // CLRF
+      }
+    }
+  }
+
+  comb {
+    address = pc;
+    a = port_a;
+    b = port_b;
+    c = port_c;
+    d = port_d;
+  }
+
+  tick {
+    if clock_enable == 1 {
+      if reset == 1 {
+        pc = 0x1FF;
+        waits = 0;
+        uncounted = 0;
+      } else {
+        if waits != 0 {
+          waits = waits - 1;
+        } else {
+          pc = pc + 1;
+          run(rom);
+        }
+        if uncounted != 0 { uncounted = uncounted - 1; } else if fell == 1 { counter = counter + 1; }
+      }
+    }
+  }
+}

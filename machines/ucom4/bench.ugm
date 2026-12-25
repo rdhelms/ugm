@@ -1,0 +1,19 @@
+// The processor alone for its check (checks/ucom4-mame.ts), which gives it its instructions one by one.
+component ucom4_bench(MODEL: u2 = 0) {
+  in reset: u1;
+  in rom: u8;
+  in pins: u16;
+  in int: u1;
+
+  inst cpu: ucom4(MODEL = MODEL);
+
+  comb {
+    cpu.reset = reset;
+    cpu.rom = rom;
+    cpu.port_a = pins[3:0];
+    cpu.port_b = pins[7:4];
+    cpu.port_c = pins[11:8];
+    cpu.port_d = pins[15:12];
+    cpu.int = int;
+  }
+}

@@ -1,4 +1,4 @@
-// The Entex Adventure Vision (1982): an 8048 (machines/i8048), 1 KiB of memory, a COP411 for the sound (machines/cop410),
+// The Entex Adventure Vision (1982): an 8048 (machines/i8048), 1 KiB of memory, a COP411 for the sound (machines/cop400),
 // and one column of 40 red LEDs, which a turning mirror spreads into a picture.
 //
 // One tick is a machine cycle of the 8048, 15 / 11 microseconds. The mirror has two faces and turns 7.5 times a second.
@@ -23,7 +23,7 @@ component adventure_vision {
   in pad: u8;         // 1: held; the buttons 1 to 4, then up, down, left and right
 
   inst cpu: i8048(RAM = 64);
-  inst voice: cop410;
+  inst voice: cop400;
 
   mem firmware: u8[1024];
   mem sounds: u8[512];
@@ -84,10 +84,12 @@ component adventure_vision {
 
     voice.clock_enable = step;
     voice.reset = ~runs;
-    voice.rom = sounds[voice.pc_out];
+    voice.rom = sounds[voice.pc_out[8:0]];
     voice.l_in = zext(cpu.p2[7:4], 8);
     voice.g_in = 15;
     voice.si = 1;
+    voice.in_pins = 0;
+    voice.cko = 0;
   }
 
   tick {

@@ -1,4 +1,4 @@
-// The COP410L (machines/cop410, root cop410) against this file's own account of National Semiconductor's data sheet
+// The COP410L (machines/cop400, root cop400) against this file's own account of National Semiconductor's data sheet
 // (TL/DD/6919, https://pccomponents.com/datasheets/NATI-COP411L.PDF): its table III with the notes, its description of
 // SIO and EN, its descriptions of JID and LQID, and its notes on skipped instructions.
 //
@@ -12,7 +12,7 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 import type { Executor } from '../src/executor.ts';
 import { wasm } from '../src/wasm.ts';
 
-export const COP410_FILES = ['machines/cop410/cop410.ugm'];
+export const COP410_FILES = ['machines/cop400/cop400.ugm'];
 const CASES = 400; // of each unit
 
 // How each instruction is written, with its codes: one byte or two, and the values of its operand.
@@ -140,6 +140,9 @@ function sequence(seed: number): (n: number) => number {
   return (n) => { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s % n; };
 }
 
+// Where the description has the chip's 32 digits: eight to a register, of 16 places.
+const PLACES = Array.from({ length: 32 }, (_, k) => (k >> 3) * 16 + k % 8);
+
 function runCase(m: Executor, first: Form, next: (n: number) => number): string | null {
   const rom = Array.from({ length: 512 }, () => next(256));
   const written = new Set<number>();
@@ -152,7 +155,9 @@ function runCase(m: Executor, first: Form, next: (n: number) => number): string 
   const registers = (): Record<string, number> => ({
     pc: s.pc, sa: s.sa, sb: s.sb, a: s.a, br: s.b >> 4, bd: s.b % 16, c: s.c, en: s.en, q: s.q, port_g: s.g, port_d: s.d, sio: s.sio, skl: s.skl });
   for (const [name, v] of Object.entries(registers())) m.setReg(name, BigInt(v));
-  m.writeMemory(m.memSlot('ram'), Uint32Array.from(s.ram));
+  const all = new Uint32Array(128);
+  s.ram.forEach((v, k) => { all[PLACES[k]] = v; });
+  m.writeMemory(m.memSlot('ram'), all);
   m.setInput('clock_enable', 1n);
   m.setInput('reset', 0n);
   let si = next(2);
@@ -189,17 +194,17 @@ function runCase(m: Executor, first: Form, next: (n: number) => number): string 
       if (wrong.length > 0) return `${trail.join(', ')}: ${wrong.join(', ')}`;
     }
   }
-  const ram = new Uint32Array(32);
-  m.copyMemory(m.memSlot('ram'), ram);
-  return [...ram].join() === s.ram.join() ? null : `${trail.join(', ')}: RAM ${[...ram].join(' ')}, not ${s.ram.join(' ')}`;
+  m.copyMemory(m.memSlot('ram'), all);
+  const ram = PLACES.map((at) => all[at]);
+  return ram.join() === s.ram.join() ? null : `${trail.join(', ')}: RAM ${ram.join(' ')}, not ${s.ram.join(' ')}`;
 }
 
 export const cop410DataSheet: Check = {
   id: 'cop410-data-sheet',
-  machine: 'cop410',
+  machine: 'cop400',
   async run(env: CheckEnv): Promise<CheckResult> {
     const files = await Promise.all(COP410_FILES.map(async (file) => ({ file, text: await env.text(file) })));
-    const m = wasm(elaborate(files, 'cop410'));
+    const m = wasm(elaborate(files, 'cop400'));
     const next = sequence(0x51a3e0b9);
     const items: ItemResult[] = FORMS.map((form) => {
       const failures = Array.from({ length: CASES }, () => runCase(m, form, next)).filter((x) => x !== null);

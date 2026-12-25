@@ -1,0 +1,52 @@
+{
+  "machine": "vfd-games",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "hmcs40_game",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's own tabletop games (checks/vfd-games-test-card.ts), a program each for the chips of Hitachi, NEC and Texas Instruments, with a board and a drawing, show and sound in 72 parts, nine for each of eight chips (three with the root hmcs40_game, three with ucom4_game and two with tms1000_tabletop_game), what they mean to: every dot of the picture with nothing held, with each of 12 keys and with several at once, whose contacts have a grid's line, that line inverted or none, or open where they are held, and with plates that pins, inverted pins, a switch or a key drive, under two films and a line of print; the interrupt inputs, where the chip has them; the reset; three switches; the levels of a sounder with three lines, and how its loudness dies away; and that a segment is as bright as the part of the time for which its plate and its grid are both on. The wiring of each sold game is read out of the text of MAME's drivers (test/mame-vfd-games.ts), but that of the Select-A-Game Machine, which test/mame-select-a-game.ts writes out. Assumed, because no source that UGM has says it: the time that a segment must be on to be at its brightest, how the brightness goes on from one picture to the next, and the sounder's levels. No sold game was compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own tabletop games",
+        "url": "checks/vfd-games-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's hh_hmcs40.cpp, hh_ucom4.cpp and hh_tms1k.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/handheld/hh_hmcs40.cpp"
+        }
+      },
+      "check": "vfd-games-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 72,
+        "passing": 72
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "hmcs40_game",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), hmcs40_game runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that hmcs40_game uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs hmcs40_game).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "vfd-games-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

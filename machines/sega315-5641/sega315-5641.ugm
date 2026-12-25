@@ -1,0 +1,84 @@
+// The Sega 315-5641, the sample player of the Sega Pico: a uPD7759 (machines/upd7759) to which the processor gives the
+// samples' bytes, through a queue of 64.
+//
+// - A tick is a cycle of the chip's clock (1.28 MHz, twice the uPD7759's own) while `clock` is 1.
+// - A write (`wr`) puts `din` into the queue. `space` is how many bytes more it takes: 63 when it is empty.
+// - A rise of `queue_reset` empties the queue. While `run` is 0 the player and the queue are reset.
+// - A rise of `start` puts the four bytes FF, 00, 00 and 00 into the queue, with which the uPD7759 begins, and starts it. What
+//   the processor writes next is a byte that means nothing and then the sample's blocks.
+// - The chip takes a byte from the queue at the end of each `drq`; if the queue is empty, it takes the last one again. `runs_out`
+//   is 1 in the tick in which it takes the last.
+//
+// Derived from MAME's 315-5641.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+component sega315_5641 {
+  in clock: u1;
+  in wr: u1;
+  in din: u8;
+  in queue_reset: u1;
+  in run: u1;
+  in start: u1;
+  out space: u6;
+  out runs_out: u1;
+  out busy: u1;
+  out strobe: u1;     // of `level`
+  out level: u16;     // in two's complement
+
+  inst player: upd7759;
+
+  mem queue: u8[64];
+  reg from: u6 = 63;  // the place before the next byte's
+  reg to: u6;
+  reg last: u8;
+  reg asked: u1;      // `drq`, `start`, `queue_reset` and `run` a tick ago
+  reg started: u1;
+  reg emptied: u1;
+  reg ran: u1;
+  reg master: u1 = 1;
+
+  wire takes: u1;
+
+  comb {
+    space = from - to;
+    takes = player.drq == 0 && asked == 1 && from + 1 != to;
+    runs_out = takes == 1 && from + 2 == to;
+    busy = player.busy;
+    strobe = player.strobe;
+    level = player.level;
+    player.clock = clock;
+    player.wr = 0;
+    player.din = 0;
+    player.start = 0;
+    player.reset = ~run;
+    player.md = master;
+    player.data = last;
+  }
+
+  tick {
+    if takes == 1 {
+      from = from + 1;
+      last = queue[from];
+    }
+    asked = player.drq;
+    if start == 1 && started == 0 && run == 1 {
+      queue[to] = 0xFF;
+      queue[to + 1] = 0;
+      queue[to + 2] = 0;
+      queue[to + 3] = 0;
+      to = to + 4;
+      master = 0;
+    } else if start == 0 {
+      master = 1;
+    }
+    started = start;
+    if wr == 1 {
+      queue[to] = din;
+      to = to + 1;
+    }
+    if (queue_reset == 1 && emptied == 0) || (run == 0 && ran == 1) {
+      from = 63;
+      to = 0;
+    }
+    emptied = queue_reset;
+    ran = run;
+  }
+}

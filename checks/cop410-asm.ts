@@ -1,4 +1,4 @@
-// An assembler for the COP410L (machines/cop410), in the data sheet's notation; the codes are the forms of
+// An assembler for the COP410L (machines/cop400), in the data sheet's notation; the codes are the forms of
 // cop410-data-sheet.ts. A line is `name:`, an address of this name, which an instruction may follow on the same line; an
 // instruction with its operand, a number or a name, or for LBI `r,d`; and after `;` a comment.
 

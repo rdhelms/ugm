@@ -1,0 +1,166 @@
+{
+  "machine": "vsmile",
+  "made": {
+    "cartridge": {
+      "name": "UGM's test card for the V.Smile",
+      "about": "UGM's own cartridge, which tries the console and shows its colours, what the controller says and which of its buttons are held, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vsmile-test-card.ts",
+      "export": "vsmileCartridge"
+    },
+    "system_rom": {
+      "name": "UGM's words in place of the console's ROM",
+      "about": "the few words by which a cartridge finds that there is no opening to be shown, and nothing else, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vsmile-test-card.ts",
+      "export": "vsmileSystemRom"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The V.Smile with a cartridge whose ROM file you give. UGM knows the published ones by their ROMs. The console's own opening is not shown.",
+      "roots": [
+        "vsmile"
+      ],
+      "storages": {
+        "cartridge": {
+          "set": "a game's ROM (a file of 8388608 bytes, or a .zip)"
+        },
+        "system_rom": {
+          "made": "system_rom"
+        }
+      }
+    },
+    {
+      "name": "A cartridge, with the console's own ROM",
+      "about": "The V.Smile with its own ROM, which has its opening and some pictures and sounds that games show. Its language is the console's, not the cartridge's.",
+      "roots": [
+        "vsmile"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            [
+              "American (60 pictures a second)",
+              0
+            ],
+            [
+              "European (50 pictures a second)",
+              1
+            ]
+          ]
+        },
+        "REGION": {
+          "label": "Language of the console",
+          "choices": [
+            [
+              "English (United States)",
+              15
+            ],
+            [
+              "English (United Kingdom)",
+              14
+            ],
+            [
+              "French",
+              13
+            ],
+            [
+              "Spanish",
+              12
+            ],
+            [
+              "German",
+              11
+            ],
+            [
+              "Italian",
+              2
+            ],
+            [
+              "Portuguese",
+              8
+            ],
+            [
+              "Dutch",
+              9
+            ],
+            [
+              "Chinese",
+              7
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (up to 8 MiB)"
+        },
+        "system_rom": {
+          "given": "the console's own ROM (a file of 2097152 bytes, often called vsmile_v103.bin)",
+          "same_for_every_game": true
+        }
+      }
+    },
+    {
+      "name": "A cartridge that UGM does not know",
+      "about": "The V.Smile with any other cartridge of up to 8 MiB, without the console's own opening.",
+      "roots": [
+        "vsmile"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            [
+              "American (60 pictures a second)",
+              0
+            ],
+            [
+              "European (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (up to 8 MiB)"
+        },
+        "system_rom": {
+          "made": "system_rom"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own cartridge, which needs no other file. The stick moves the ball, each coloured button lights its square and plays a tone, and Help makes the picture dark.",
+      "roots": [
+        "vsmile"
+      ],
+      "parameters": {
+        "PAL": {
+          "label": "Console",
+          "choices": [
+            [
+              "American (60 pictures a second)",
+              0
+            ],
+            [
+              "European (50 pictures a second)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "cartridge": {
+          "made": "cartridge"
+        },
+        "system_rom": {
+          "made": "system_rom"
+        }
+      }
+    }
+  ]
+}

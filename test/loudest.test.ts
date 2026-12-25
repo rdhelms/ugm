@@ -15,6 +15,7 @@ const CASES: [machine: string, root: string, loudest: number, held: Held][] = [
   ['apple2', 'apple2', 16, { regs: { cone: 1 } }],
   ['coco', 'coco', 32 * (2 * 63 + 127), { regs: { level: 63, 'pia1.orb': 2, 'pia1.ddrb': 2 } }],
   ['vic20', 'vic20', 16 * 4 * 15, { mems: { 'vic.r': [...Array(14).fill(0), 15], 'vic.bits': [255, 255, 255, 255] } }],
+  ['apf-mp1000', 'apf_mp1000', 32, { regs: { level: 32 } }],
   ['vc4000', 'vc4000', (256 + 256 + 255) * 4 * 10, { regs: { latch: 15, shift: 0x0ffff, blast: 0xffff, 'video.level': 1 } }],
 ];
 

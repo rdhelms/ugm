@@ -9,13 +9,19 @@
 //   wiring    optional: the storage that says how the cabinet's controls are wired to the board (below)
 //   roms      the ROMs of all the sets, each [the name that MAME gives it, its size in bytes, its SHA-1]
 //   data      optional: bytes of the board itself that differ from game to game, such as what its logic chips decode, each
-//             [the storage that takes them, the bytes in hexadecimal]
+//             [the storage that takes them, the bytes in hexadecimal; or, of more than
+//             1,024 bytes, {"base64": the bytes in base64}]
+//   glass     optional: the storage that takes the glass of the set's display (glass.ts)
+//   drawings  optional: drawings of displays that are in no ROM, each an SVG text; their places come after those of `roms`
 //   sets      each: `name` (MAME's, which an archive of the set bears), `title`, `year`, `maker`, `parent` (optional: the
 //             name of the set whose ROMs this one shares), `root` (the machine's root for it), `wiring` (when the machine has a storage for it), `data` (optional: places in `data`), `fill` (optional:
 //             by a storage's name, the byte that it holds where no ROM goes, else 0, and its size in bytes), and `loads`: each [a ROM's
 //             place in `roms`, a storage, where in it the first byte goes, the first byte taken of the ROM, how many
 //             bytes, and, when they are not one after another in their order, how many go together, how many bytes are
-//             skipped after each such group, and 1 when each group's bytes go in the reverse order]
+//             skipped after each such group, and 1 when each group's bytes go in the reverse order]; and, when the
+//             machine has a storage for a glass, `glass`: the dots of a row, the rows, the three factors that make a segment's
+//             number, and then each drawing, [its place in `roms` or `drawings`, x, y, width, height], in dots, and each
+//             coat of the glass (Coat, glass.ts), [red, green, blue, 1 when it covers, else 0, x, y, width, height]
 //
 // The wiring: byte i, written as two hexadecimal digits, says what the board's input bit i is: bits 5..0 a control, bit 6
 // no control (it is 0), bit 7 the result inverted. A control is 1 while it is held: 16 for each of four players, in the
@@ -24,10 +30,12 @@
 // The ways that a person's files are sets are found by `setsIn`, and `storagesOf` puts the files of one together.
 
 import { isLarge, startOf, type FileBytes } from './files.ts';
+import { glassOf, type Coat } from './glass.ts';
 
 export type Load = [rom: number, storage: string, at: number, from: number, count: number, group?: number, skip?: number, reverse?: number];
-export type GameSet = { name: string; title: string; year: string; maker: string; parent: string | null; root: string; wiring: number[]; data: number[]; fill: Record<string, [byte: number, bytes: number]>; loads: Load[] };
-export type Sets = { machine: string; wiring: string | null; roms: [name: string, bytes: number, sha1: string][]; data: [storage: string, bytes: number[]][]; sets: GameSet[] };
+export type Glass = { columns: number; rows: number; number: number[]; drawings: [rom: number, x: number, y: number, width: number, height: number][]; coats: Coat[] };
+export type GameSet = { name: string; title: string; year: string; maker: string; parent: string | null; root: string; wiring: number[]; data: number[]; fill: Record<string, [byte: number, bytes: number]>; loads: Load[]; glass?: Glass };
+export type Sets = { machine: string; wiring: string | null; glass?: string; drawings?: string[]; roms: [name: string, bytes: number, sha1: string][]; data: [storage: string, bytes: number[]][]; sets: GameSet[] };
 
 export const CONTROLS = ['up', 'down', 'left', 'right', 'button 1', 'button 2', 'button 3', 'button 4', 'button 5', 'button 6', 'button 7', 'button 8', 'start', 'coin', 'service', 'tilt'];
 export const CONTROL = { none: 0x40 };
@@ -49,9 +57,9 @@ export function formatSets(s: Sets): string {
   const row = (x: GameSet) => JSON.stringify({
     name: x.name, title: x.title, year: x.year, maker: x.maker, ...(x.parent === null ? {} : { parent: x.parent }), root: x.root,
     ...(s.wiring === null ? {} : { wiring: hex(x.wiring) }), ...(x.data.length > 0 ? { data: x.data } : {}), ...(Object.keys(x.fill).length > 0 ? { fill: x.fill } : {}),
-    loads: x.loads.map((l) => (l[5] === 1 && l[6] === 0 ? l.slice(0, 5) : l)),
+    loads: x.loads.map((l) => (l[5] === 1 && l[6] === 0 ? l.slice(0, 5) : l)), ...(x.glass ? { glass: [x.glass.columns, x.glass.rows, ...x.glass.number, ...x.glass.drawings, ...x.glass.coats.map((c) => [c.red, c.green, c.blue, Number(c.covers), c.x, c.y, c.width, c.height])] } : {}),
   });
-  return `{\n"machine": ${JSON.stringify(s.machine)},\n${s.wiring === null ? '' : `"wiring": ${JSON.stringify(s.wiring)},\n`}"roms": [\n${s.roms.map((r) => JSON.stringify(r)).join(',\n')}\n],\n${s.data.length > 0 ? `"data": [\n${s.data.map(([storage, bytes]) => JSON.stringify([storage, hex(bytes)])).join(',\n')}\n],\n` : ''}"sets": [\n${s.sets.map(row).join(',\n')}\n]\n}\n`;
+  return `{\n"machine": ${JSON.stringify(s.machine)},\n${s.wiring === null ? '' : `"wiring": ${JSON.stringify(s.wiring)},\n`}${s.glass === undefined ? '' : `"glass": ${JSON.stringify(s.glass)},\n`}${s.drawings === undefined ? '' : `"drawings": ${JSON.stringify(s.drawings)},\n`}"roms": [\n${s.roms.map((r) => JSON.stringify(r)).join(',\n')}\n],\n${s.data.length > 0 ? `"data": [\n${s.data.map(([storage, bytes]) => JSON.stringify([storage, bytes.length > 1024 ? { base64: btoa(String.fromCharCode(...bytes)) } : hex(bytes)])).join(',\n')}\n],\n` : ''}"sets": [\n${s.sets.map(row).join(',\n')}\n]\n}\n`;
 }
 
 export function parseSets(data: unknown, file: string): Sets {
@@ -59,17 +67,24 @@ export function parseSets(data: unknown, file: string): Sets {
   const text = (v: unknown, what: string): string => (typeof v === 'string' && v !== '' ? v : fail(`${what} is not a non-empty string`));
   const whole = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : fail(`${what} is not a whole number`));
   const bytes = (v: unknown, what: string): number[] => (typeof v === 'string' && /^([0-9a-f]{2})*$/.test(v) ? (v.match(/../g) ?? []).map((h) => parseInt(h, 16)) : fail(`${what} is not bytes in hexadecimal`));
-  const d = data as { machine: unknown; wiring?: unknown; roms: unknown[][]; data?: unknown[][]; sets: Record<string, unknown>[] };
-  for (const k of Object.keys(d)) if (!['machine', 'wiring', 'roms', 'data', 'sets'].includes(k)) fail(`unknown field "${k}"`);
+  const dataBytes = (v: unknown, what: string): number[] => {
+    if (typeof v !== 'object' || v === null) return bytes(v, what);
+    const packed = (v as { base64: unknown }).base64;
+    if (typeof packed !== 'string' || !/^[A-Za-z0-9+/]+=*$/.test(packed)) return fail(`${what} is not bytes in base64`);
+    return Array.from(atob(packed), (c) => c.charCodeAt(0));
+  };
+  const d = data as { machine: unknown; wiring?: unknown; glass?: unknown; drawings?: unknown[]; roms: unknown[][]; data?: unknown[][]; sets: Record<string, unknown>[] };
+  for (const k of Object.keys(d)) if (!['machine', 'wiring', 'glass', 'drawings', 'roms', 'data', 'sets'].includes(k)) fail(`unknown field "${k}"`);
   const roms = d.roms.map((r, i): Sets['roms'][0] => {
     if (r.length !== 3 || typeof r[2] !== 'string' || !/^[0-9a-f]{40}$/.test(r[2])) fail(`ROM ${i} is not [name, bytes, SHA-1]`);
     return [text(r[0], `ROM ${i}: name`), whole(r[1], `ROM ${i}: bytes`), r[2] as string];
   });
   if (new Set(roms.map((r) => r[2])).size !== roms.length) fail('a ROM is listed twice');
-  const own = (d.data ?? []).map((x, i): Sets['data'][0] => [text(x[0], `data ${i}: storage`), bytes(x[1], `data ${i}`)]);
+  const pictures = d.drawings?.map((x, i) => text(x, `drawing ${i}`));
+  const own = (d.data ?? []).map((x, i): Sets['data'][0] => [text(x[0], `data ${i}: storage`), dataBytes(x[1], `data ${i}`)]);
   const sets = d.sets.map((s): GameSet => {
     const name = text(s.name, 'a set: name');
-    for (const k of Object.keys(s)) if (!['name', 'title', 'year', 'maker', 'parent', 'root', 'wiring', 'data', 'fill', 'loads'].includes(k)) fail(`${name}: unknown field "${k}"`);
+    for (const k of Object.keys(s)) if (!['name', 'title', 'year', 'maker', 'parent', 'root', 'wiring', 'data', 'fill', 'loads', 'glass'].includes(k)) fail(`${name}: unknown field "${k}"`);
     const uses = ((s.data ?? []) as unknown[]).map((i) => (whole(i, `${name}: data`) < own.length ? i as number : fail(`${name}: data ${i} is not in the list`)));
     const loads = (s.loads as unknown[][]).map((l): Load => {
       if (l.length !== 5 && l.length !== 8) fail(`${name}: a load has ${l.length} parts`);
@@ -79,13 +94,21 @@ export function parseSets(data: unknown, file: string): Sets {
       if (whole(group, `${name}: group`) < 1) fail(`${name}: a group of nothing`);
       return [rom as number, text(storage, `${name}: a load's storage`), whole(at, `${name}: at`), from as number, count as number, group as number, whole(skip, `${name}: skip`), whole(reverse, `${name}: reverse`)];
     });
+    const drawn = (s.glass ?? []) as unknown[];
+    if ((s.glass === undefined) !== (d.glass === undefined) || (s.glass !== undefined && drawn.length < 6)) fail(`${name}: a glass, or its storage, is missing`);
+    const [columns, rows, a, b, c] = drawn.slice(0, 5).map((v) => whole(v, `${name}: glass`));
+    const parts = drawn.slice(5).map((x) => (x as unknown[]).map((v) => whole(v, `${name}: a part of the glass`)));
+    const onGlass = ([x, y, width, height]: number[]): boolean => x + width <= columns && y + height <= rows;
+    if (parts.some((p) => (p.length !== 5 || p[0] >= roms.length + (pictures?.length ?? 0)) && (p.length !== 8 || p[3] > 1) || !onGlass(p.slice(-4)))) fail(`${name}: a part of the glass is no drawing and no coat, or is not on it`);
+    const drawings = parts.filter((p) => p.length === 5) as Glass['drawings'];
+    const coats = parts.filter((p) => p.length === 8).map(([red, green, blue, covers, x, y, width, height]): Coat => ({ red, green, blue, covers: covers === 1, x, y, width, height }));
     return {
       name, title: text(s.title, `${name}: title`), year: text(s.year, `${name}: year`), maker: text(s.maker, `${name}: maker`), parent: s.parent === undefined ? null : text(s.parent, `${name}: parent`),
-      root: text(s.root, `${name}: root`), wiring: s.wiring === undefined && d.wiring === undefined ? [] : bytes(s.wiring, `${name}: wiring`), data: uses, fill: (s.fill ?? {}) as GameSet['fill'], loads,
+      root: text(s.root, `${name}: root`), wiring: s.wiring === undefined && d.wiring === undefined ? [] : bytes(s.wiring, `${name}: wiring`), data: uses, fill: (s.fill ?? {}) as GameSet['fill'], loads, ...(s.glass === undefined ? {} : { glass: { columns, rows, number: [a, b, c], drawings, coats } }),
     };
   });
   if (new Set(sets.map((s) => s.name)).size !== sets.length) fail('two sets have the same name');
-  return { machine: text(d.machine, 'machine'), wiring: d.wiring === undefined ? null : text(d.wiring, 'wiring'), roms, data: own, sets };
+  return { machine: text(d.machine, 'machine'), wiring: d.wiring === undefined ? null : text(d.wiring, 'wiring'), ...(d.glass === undefined ? {} : { glass: text(d.glass, 'glass') }), ...(pictures ? { drawings: pictures } : {}), roms, data: own, sets };
 }
 
 // The SHA-1 (FIPS 180-4) of a file, in hexadecimal: the hash by which MAME names a ROM.
@@ -128,7 +151,7 @@ const hashOf = (f: File): string => {
   return made;
 };
 
-const romsOf = (s: GameSet): number[] => [...new Set(s.loads.map((l) => l[0]))];
+const romsOf = (all: Sets, s: GameSet): number[] => [...new Set([...s.loads, ...s.glass?.drawings ?? []].map((l) => l[0]))].filter((r) => r < all.roms.length);
 // The name of a set that an archive bears.
 export const bears = (f: File): string | null => f.archive?.split(/[/\\]/).at(-1)!.replace(/\.zip$/i, '').toLowerCase() ?? null;
 
@@ -151,7 +174,7 @@ export type SetFound = { set: GameSet; files: File[]; checked: number };
 export function setsIn(all: Sets, files: File[]): SetFound[] {
   const roms = found(all, files);
   if (roms.size === 0) return [];
-  const whole = all.sets.map((set) => ({ set, need: romsOf(set) })).filter((x) => x.need.every((r) => roms.has(r)));
+  const whole = all.sets.map((set) => ({ set, need: romsOf(all, set) })).filter((x) => x.need.every((r) => roms.has(r)));
   const names = new Set(files.map(bears));
   const named = whole.filter((x) => names.has(x.set.name));
   const kept = named.length > 0 ? named : whole.filter((x, i) => !whole.some((y, k) => k !== i && x.need.every((r) => y.need.includes(r)) && (y.need.length > x.need.length || k < i)));
@@ -165,11 +188,11 @@ export function nearestSet(all: Sets, files: File[]): { set: GameSet; lacks: str
   const roms = found(all, files);
   if (roms.size === 0) return null;
   const names = new Set(files.map(bears));
-  const near = all.sets.map((set) => { const need = romsOf(set); return { set, need, lacks: need.filter((r) => !roms.has(r)) }; }).filter((x) => x.lacks.length < x.need.length)
+  const near = all.sets.map((set) => { const need = romsOf(all, set); return { set, need, lacks: need.filter((r) => !roms.has(r)) }; }).filter((x) => x.lacks.length < x.need.length)
     .sort((a, b) => Number(names.has(b.set.name)) - Number(names.has(a.set.name)) || a.lacks.length - b.lacks.length)[0];
   if (!near || near.lacks.length === 0) return null;
   const parent = all.sets.find((s) => s.name === near.set.parent);
-  const parents = parent ? romsOf(parent) : [];
+  const parents = parent ? romsOf(all, parent) : [];
   return { set: near.set, lacks: near.lacks.map((r) => all.roms[r][0]), inParent: near.lacks.every((r) => parents.includes(r)) };
 }
 
@@ -185,11 +208,12 @@ export function storagesOf(all: Sets, set: GameSet, rom: (index: number) => Uint
     if (group === 1 && skip === 0) { to.set(file.subarray(from, from + count), at); continue; }
     for (let i = 0, o = at; i < count; i += group, o += group + skip) for (let k = 0; k < group; k++) to[o + k] = file[from + i + (reverse ? group - 1 - k : k)];
   }
+  if (all.glass !== undefined && set.glass) out[all.glass] = glassOf(set.glass.drawings.map(([index, x, y, width, height]) => ({ svg: index < all.roms.length ? rom(index) : new TextEncoder().encode(all.drawings![index - all.roms.length]), x, y, width, height })), set.glass.columns, set.glass.rows, set.glass.number, set.glass.coats);
   return out;
 }
 
 export const contentOf = (all: Sets, found: SetFound): Record<string, Uint8Array> => {
-  const roms = romsOf(found.set);
+  const roms = romsOf(all, found.set);
   return storagesOf(all, found.set, (i) => startOf(found.files[roms.indexOf(i)].bytes));
 };
 

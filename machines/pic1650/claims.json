@@ -1,0 +1,52 @@
+{
+  "machine": "pic1650",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "pic1650",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 32 units of checks/pic1650-mame.ts (the PIC1655 and the PIC1650, and the instructions in groups of 256), two runs of 2,000 instructions of a pseudo-random sequence, half of them the unit's, with other levels of the pins at each and falls of RTCC, leave after each instruction the address of the next, the return addresses, the registers, the ports and the number of cycles as they are in MAME's, and at the end the memory, compared by the SHA-256 of all of a unit's results. Not compared, since the two differ on purpose: the upper five bits of F3 before the program has written it (test/pic1650-oracle.cpp). No original chip has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's PIC16C5x (src/devices/cpu/pic16c5x), driven by test/pic1650-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/pic16c5x/pic16c5x.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's PIC16C5x (src/devices/cpu/pic16c5x) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/pic16c5x/pic16c5x.cpp"
+        }
+      },
+      "check": "pic1650-mame",
+      "expect": {
+        "unit": "group of instructions",
+        "total": 32,
+        "passing": 32
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "pic1650",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), pic1650 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that pic1650 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs pic1650).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "pic1650-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

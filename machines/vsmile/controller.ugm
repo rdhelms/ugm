@@ -1,0 +1,138 @@
+// The V.Smile's controller: a stick, four coloured buttons (green, blue, yellow, red) and OK, Quit, Help and ABC. It is a small computer of its own,
+// whose program is not described, but what it says and hears.
+//
+// It speaks bytes on the console's serial port. With `asks` it tells that it has some, and it sends them while the console lets it
+// (`may_speak`), the first after 3.6 ms. What it says: 8x how far the stick is up (3 to 7) or down (B to F), Cx how far right or left, 9x the
+// coloured buttons, A0 to A4 one of the others, 55 that it is there, each second in which there is nothing else, and Bx the answer to the console's Bx or 7x. When the console
+// does not let it speak for half a second, it takes itself as not wanted, and says from then on only 55, until it is heard again. It hears 6x: its four lights.
+//
+// Source: veesem's vsmile_joy.cc (ISC; see about.json derivedFrom).
+component vsmile_controller {
+  in passed: u8;        // cycles of 27 MHz that go by in this tick
+  in across: u4;        // the stick: 0, 1 to 5 to the right, 9 to 13 to the left
+  in down: u4;          // 1 to 5 up, 9 to 13 down
+  in colours: u4;       // red, yellow, blue, green
+  in others: u4;        // ABC, Help, Quit, OK
+  in may_speak: u1;
+  in heard: u1;         // the console has given a byte
+  in heard_byte: u8;
+  in arrived: u1;       // the console has got the byte
+  out asks: u1;
+  out says: u1;         // a byte begins, one tick long
+  out byte: u8;
+  out lights: u4;
+
+  const REST: u25 = 27000000;
+  const PATIENCE: u25 = 13500000;
+  const BREATH: u25 = 97200;
+  const LOST: u25 = 108000;   // the time of two bytes: the console did not hear this one
+
+  mem words: u8[16];
+  reg next: u4;
+  reg last: u4;
+  reg resting: u25;
+  reg waiting: u25;
+  reg breathing: u25;
+  reg speaking: u25;
+  reg begins: u1;       // it will speak after a breath
+  reg speaks: u1;
+  reg known: u1;        // the console listens to it
+  reg probe: u4;
+  reg lamps: u4;
+  reg said_across: u4;
+  reg said_down: u4;
+  reg said_colours: u4;
+  reg said_others: u4;
+  reg spoken: u1;
+  reg spoken_byte: u8;
+
+  proc add(v: u8) {
+    if last + 1 != next {
+      if last == next {
+        begins = may_speak;
+        breathing = 0;
+        waiting = 0;
+      }
+      words[last] = v;
+      last = last + 1;
+      resting = 0;
+    }
+  }
+  proc speak() {
+    begins = 0;
+    speaks = 1;
+    speaking = 0;
+    spoken = 1;
+    spoken_byte = words[next];
+    next = next + 1;
+  }
+  fn way(v: u4) -> u4 { return v == 0 ? 0 : v + 2; }
+
+  proc live() {
+    if arrived == 1 && speaks == 1 {
+      speaks = 0;
+      known = 1;
+      if may_speak == 1 && next != last { speak(); }
+    }
+    if heard == 1 && may_speak == 1 {
+      if heard_byte[7:4] == 6 { lamps = heard_byte[3:0]; }
+      if heard_byte[7:4] == 7 || heard_byte[7:4] == 11 {
+        let before: u4 = heard_byte[7] == 1 ? probe : 0;
+        probe = heard_byte[3:0];
+        add(cat(4'hB, (before + heard_byte[3:0] - 1) ^ 4'd5));
+      }
+    }
+    if speaks == 1 {
+      speaking = speaking + zext(passed, 25);
+      if speaking >= LOST { speaks = 0; }
+    } else {
+      if resting + zext(passed, 25) >= REST { add(0x55); } else { resting = resting + zext(passed, 25); }
+      if begins == 1 {
+        breathing = breathing + zext(passed, 25);
+        if breathing >= BREATH { speak(); }
+      } else if next != last {
+        if may_speak == 1 {
+          begins = 1;
+          breathing = 0;
+        } else {
+          waiting = waiting + zext(passed, 25);
+          if waiting >= PATIENCE {
+            known = 0;
+            probe = 0;
+            next = 0;
+            last = 0;
+            add(0x55);
+          }
+        }
+      }
+    }
+    if known == 1 {
+      if others != said_others {
+        said_others = others;
+        add(others[0] == 1 ? 0xA1 : others[1] == 1 ? 0xA2 : others[2] == 1 ? 0xA3 : others[3] == 1 ? 0xA4 : 0xA0);
+      }
+      if colours != said_colours {
+        said_colours = colours;
+        add(cat(4'd9, colours));
+      }
+      if across != said_across || down != said_down {
+        said_across = across;
+        said_down = down;
+        add(cat(4'hC, way(across)));
+        add(cat(4'h8, way(down)));
+      }
+    }
+  }
+
+  comb {
+    asks = next != last;
+    says = spoken;
+    byte = spoken_byte;
+    lights = lamps;
+  }
+
+  tick {
+    spoken = 0;
+    if passed != 0 || heard == 1 || arrived == 1 { live(); }
+  }
+}

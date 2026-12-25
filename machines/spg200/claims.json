@@ -1,0 +1,52 @@
+{
+  "machine": "spg200",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-veesem",
+      "subject": "spg200",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 13 groups of checks/spg200-veesem.ts, a program of a pseudo-random sequence gives over 20 pictures every dot of each picture, every sample of the sound on both sides (281,250 a second), and at the end the chip's memory as veesem's chip gives them: layers of tiles of every size and depth, in single attributes, squeezed and moved line by line, rows of dots, sprites, blending; voices of 8 and 16 bits and of ADPCM, their envelopes, bends and releases; timers and interrupts, the voltage converter, the serial port, the pins, copies, and what the registers give back; at 60 and at 50 pictures a second. veesem's clock of 32768 Hz is corrected, which counts some cycles twice. The darkening of the picture and the random numbers are not compared, the watchdog and the time that copies take neither, and no original chip has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "veesem's SPG200, driven by test/spg200-oracle.cpp",
+        "url": "https://github.com/sp1187/veesem/tree/42fb8f07e7418f16ccfb7364127aef2217dda641/src/core/spg200",
+        "revision": "42fb8f07e7418f16ccfb7364127aef2217dda641",
+        "licence": "ISC; the programs and the sums of what veesem gives for them: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "veesem (src/core/spg200) at revision 42fb8f07e7418f16ccfb7364127aef2217dda641",
+          "url": "https://github.com/sp1187/veesem/tree/42fb8f07e7418f16ccfb7364127aef2217dda641/src/core/spg200"
+        }
+      },
+      "check": "spg200-veesem",
+      "expect": {
+        "unit": "group of programs",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "spg200",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), spg200 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that spg200 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs spg200).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "spg200-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

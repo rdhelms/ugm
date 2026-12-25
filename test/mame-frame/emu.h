@@ -4,6 +4,7 @@
 // here has address spaces whose accesses the driver answers (`bus_read`, `bus_write`), and nothing of MAME's scheduler,
 // save states or debugger: what registers a device's state with those does nothing.
 #pragma once
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -116,10 +117,12 @@ struct address_map {
   template <typename... T> address_map &r(T &&...) { return *this; }
   template <typename... T> address_map &w(T &&...) { return *this; }
   template <typename... T> address_map &rw(T &&...) { return *this; }
+  template <typename... T> address_map &lr8(T &&...) { return *this; }
   address_map &rom() { return *this; }
   address_map &ram() { return *this; }
   address_map &mirror(offs_t) { return *this; }
   address_map &noprw() { return *this; }
+  address_map &nopw() { return *this; }
   address_map &share(const char *) { return *this; }
   address_map &view(memory_view &) { return *this; }
 };
@@ -139,6 +142,8 @@ struct address_space_config {
 
 struct address_space {
   int number = 0;
+  address_space &space() { return *this; }
+  offs_t addrmask() const { return ~offs_t(0); }
   u8 read_byte(offs_t a) const { bus_bytes = 1; return bus_read(number, a); }
   u16 read_word(offs_t a) const { bus_bytes = 2; return bus_read(number, a); }
   u32 read_dword(offs_t a) const { bus_bytes = 4; return bus_read(number, a); }
@@ -166,7 +171,18 @@ struct scheduler {
   void trigger(int) {}
   void synchronize(timer_expired_delegate, int = 0) {}
 };
+struct attotime {
+  static constexpr int zero = 0;
+  static const attotime never;
+  s64 ticks = -1;
+  static int from_hz(u32) { return 0; }
+  static attotime from_ticks(u64 ticks, u32) { return {s64(ticks)}; }
+  attotime operator*(u32 times) const { return {ticks * times}; }
+};
+inline const attotime attotime::never{};
 struct emu_timer {
+  attotime set; // when it is due, for a driver that counts the time itself
+  void adjust(attotime due) { set = due; }
   template <typename... T> void adjust(T &&...) {}
 };
 struct running_machine {
@@ -175,6 +191,7 @@ struct running_machine {
   std::string describe_context() const { return ""; }
   int time() const { return 0; }
   bool side_effects_disabled() const { return false; }
+  int disable_side_effects() const { return 0; }
 };
 
 template <typename F> struct devcb;
@@ -200,17 +217,25 @@ struct devcb_read_line : devcb<int()> {
   template <size_t Count> using array = devcb_array<devcb_read_line, Count>;
   using devcb<int()>::devcb;
 };
-using devcb_write16 = devcb<void(u16)>;
+struct devcb_write16 : devcb<void(u16)> {
+  using devcb<void(u16)>::devcb;
+  using devcb<void(u16)>::operator();
+  std::function<void(offs_t, u16)> at; // of a chip that has several such outputs
+  void operator()(offs_t a, u16 d) { if (at) at(a, d); }
+  void operator()(offs_t, u16 d, u16 mask) { if (mask) (*this)(d); }
+};
 using devcb_write32 = devcb<void(u32)>;
 template <typename R> struct devcb_read : devcb<R(offs_t)> {
   template <size_t Count> using array = devcb_array<devcb_read, Count>;
   using devcb<R(offs_t)>::devcb;
   R operator()(offs_t a = 0) { return devcb<R(offs_t)>::operator()(a); }
+  R operator()(offs_t a, R) { return (*this)(a); }
 };
 struct devcb_write8 : devcb<void(u8)> {
   template <size_t Count> using array = devcb_array<devcb_write8, Count>;
   using devcb<void(u8)>::devcb;
   using devcb<void(u8)>::operator();
+  void operator()(offs_t, u8 d) { (*this)(d); }
   void operator()(offs_t, u8 d, u8 mask) { if (mask) (*this)(d); }
 };
 template <typename F> struct device_delegate : std::function<F> {
@@ -263,6 +288,8 @@ public:
   u32 clock() const { return m_clock; }
   void set_unscaled_clock(u32 clock) { m_clock = clock; }
   void set_clock_scale(double) {}
+  u32 unscaled_clock() const { return m_clock; }
+  void notify_clock_changed() {}
 
 protected:
   u32 m_clock;
@@ -313,6 +340,10 @@ public:
     static device_state_entry e;
     return e;
   }
+  template <typename T, typename... A> device_state_entry &state_add(int, const char *, A &&...) {
+    static device_state_entry e;
+    return e;
+  }
   void set_icountptr(int &) {}
   void set_input_line(int, int) {}
   void yield() {}
@@ -345,8 +376,9 @@ using device_memory_interface = cpu_device;
 template <typename T> struct required_shared_ptr {
   T *m_bytes = nullptr;
   required_shared_ptr(device_t &, const char *) {}
-  T &operator[](int k) const { return m_bytes[k]; }
+  operator T *() const { return m_bytes; }
 };
+template <typename T> using optional_shared_ptr = required_shared_ptr<T>;
 
 // A chip's own ROM, whose bytes the driver gives.
 #define ROM_START(name) static const tiny_rom_entry rom_##name[] = {{}
@@ -358,15 +390,11 @@ template <typename T> struct required_region_ptr {
   T *m_bytes = nullptr;
   required_region_ptr(device_t &, const char *) {}
   operator T *() const { return m_bytes; }
-  T &operator[](int k) const { return m_bytes[k]; }
 };
+template <typename T> using optional_region_ptr = required_region_ptr<T>;
 
 // A device that another uses, which the driver names with set_tag.
 struct finder_base { static constexpr int DUMMY_TAG = 0; };
-namespace attotime {
-inline constexpr int zero = 0;
-inline int from_hz(u32) { return 0; }
-}
 struct XTAL {
   u32 hz;
   u32 value() const { return hz; }
@@ -380,11 +408,14 @@ private:
   Class *m_device = nullptr;
 };
 
-// A device or a region of ROM that a device may have, here none.
+// A device that a device may have, here none unless the driver names one with set_tag, and a region of ROM, here none.
 template <typename Class> struct optional_device {
   optional_device(device_t &, const char *) {}
-  bool operator==(std::nullptr_t) const { return true; }
-  Class *operator->() const { return nullptr; }
+  void set_tag(Class *device) { m_device = device; }
+  bool operator==(std::nullptr_t) const { return m_device == nullptr; }
+  Class *operator->() const { return m_device; }
+private:
+  Class *m_device = nullptr;
 };
 struct optional_memory_region {
   optional_memory_region(device_t &, const char *) {}

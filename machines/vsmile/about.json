@@ -1,0 +1,33 @@
+{
+  "machine": "vsmile",
+  "name": "VTech V.Smile",
+  "summary": "A console of 2004 for children, with learning games on cartridges and a controller with a stick and large coloured buttons. UGM starts cartridges without the console's own ROM; its opening needs that ROM, which you supply.",
+  "parts": {
+    "vsmile": {
+      "name": "VTech V.Smile",
+      "about": "The whole console with a cartridge and two controllers.",
+      "members": {
+        "chip": "SPG200: processor, picture and sound",
+        "left": "First controller",
+        "right": "Second controller"
+      }
+    },
+    "vsmile_controller": {
+      "name": "V.Smile controller",
+      "about": "Tells the console over a serial line how far its stick leans and which of its eight buttons are held, and answers the console's questions.",
+      "members": {
+        "words": "Bytes to be sent"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "veesem's V.Smile and its controller (src/core/vsmile)",
+      "url": "https://github.com/sp1187/veesem/tree/42fb8f07e7418f16ccfb7364127aef2217dda641/src/core/vsmile",
+      "revision": "42fb8f07e7418f16ccfb7364127aef2217dda641",
+      "licence": "ISC",
+      "notice": "Copyright © 2024-2026 Simon Eriksson",
+      "licenceText": "licences/veesem-ISC.txt"
+    }
+  ]
+}

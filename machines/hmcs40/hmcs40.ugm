@@ -1,0 +1,273 @@
+// Hitachi's HMCS40 processors (from 1979 on): 4-bit microcontrollers with instructions of 10 bits, whose pins drive the plates and
+// grids of a fluorescent display by themselves, in most of the tabletop games of the early 1980s. MODEL is 0 for the
+// HMCS43 (HD38750), with 1 KiW of program and 80 digits of RAM; 1 for the HMCS44A (HD38800), with 2 KiW and 160 digits; and 2 for the
+// HMCS45A (HD38820), the same with more pins. These three have PMOS pins: a pin is 1 when the chip or the game makes it 1.
+//
+// One tick is one machine cycle, 4 cycles of the clock. An instruction takes one, P two, and an interrupt one before the
+// instruction. The ROM is outside this component: `rom` is the word at `address`. A page of the program has 64 words, through which
+// the program counter goes in the order of a shift register.
+//
+// Source: MAME's HMCS40 family (BSD-3-Clause; see about.json derivedFrom), whose names the instructions have.
+component hmcs40(MODEL: u2 = 1) {
+  in reset: u1;
+  in rom: u10;
+  in r_in: u32;         // the levels that the game puts on the pins R0 to R7, four bits for each port from the lowest on
+  in d_in: u16;         // on the pins D0 to D15
+  in int0: u1;
+  in int1: u1;
+  out address: u12;
+  out r: u32;           // what the chip puts on the pins R
+  out d: u16;           // on the pins D
+
+  const SMALL: u1 = MODEL == 0;
+
+  mem ram: u4[160];
+  reg pc: u11 = SMALL == 1 ? 0x3FF : 0x7FF;
+  reg stack: u44;              // where the subroutines return to, the last one in the lowest bits; the HMCS43 has three
+  reg state: u2;               // 0 an instruction or an interrupt is due, 1 the instruction after an interrupt, 2 P's second cycle
+  reg op: u10;                 // P's
+  reg page: u5;                // LPU's, which counts after the instruction that follows it
+  reg given: u1;               // the last instruction was such an LPU
+  reg due: u1;                 // the one before it was
+  reg block: u1;               // no interrupt before the next instruction
+  reg a: u4;
+  reg b: u4;
+  reg x: u4;
+  reg spx: u4;
+  reg y: u4;
+  reg spy: u4;
+  reg s: u1 = 1;               // the status, by which BR, CAL and LPU go
+  reg c: u1;
+  reg tc: u4;
+  reg prescaler: u6;
+  reg cf: u1;                  // the timer counts the edges of INT1
+  reg ie: u1;
+  reg iri: u1;                 // an external interrupt is wanted
+  reg irt: u1;                 // the timer's is
+  reg if0: u1 = 1;             // the masks
+  reg if1: u1 = 1;
+  reg tf: u1 = 1;
+  reg was0: u1;
+  reg was1: u1;
+  reg ports: u32;
+  reg pins: u16;
+
+  fn now() -> u11 { return due == 1 ? cat(SMALL == 1 ? page & 15 : page, pc[5:0]) : pc; }
+  fn after(at: u11) -> u11 {
+    let low: u1 = at[5:0] == 0x1F ? 1 : (at[5:0] == 0x3F ? 0 : ~(at[5] ^ at[4]));
+    return cat(at[10:6], at[4:0], low);
+  }
+  fn cell(at: u8) -> u8 {
+    if SMALL == 1 { return at[6] == 1 ? cat(4'd4, at[3:0]) : zext(at[5:0], 8); }
+    return at[7] == 1 ? cat(3'd4, at[6], at[3:0]) : at;
+  }
+  fn turned(v: u4) -> u4 { return cat(v[0], v[1], v[2], v[3]); }
+  // Where P and TBR look, in the page of the program counter.
+  fn table(code: u10, at: u11) -> u12 {
+    let far: u12 = cat(code[2:0], c, b, a) | cat(1'd0, at[10:6], 6'd0);
+    return SMALL == 1 ? far & 0x7FF : far;
+  }
+
+  comb {
+    address = state == 2 ? table(op, pc) : zext(now(), 12);
+    r = ports;
+    d = pins;
+  }
+
+  proc count() {
+    tc = tc + 1;
+    if tc == 0 && tf == 0 { irt = 1; tf = 1; }
+  }
+  proc push(at: u11) { stack = cat(stack[32:0], at); }
+  proc pop() {
+    pc = stack[10:0];
+    stack = SMALL == 1 ? cat(stack[43:33], stack[32:22], stack[32:11]) : cat(stack[43:33], stack[43:11]);
+  }
+  proc give(port: u3, v: u4) {
+    if MODEL == 0 ? port >= 1 && port <= 3 : (MODEL == 1 ? port < 6 : port != 7) {
+      let at: u5 = cat(port, 2'd0);
+      ports = (ports & ~(32'd15 << at)) | (zext(v, 32) << at);
+    }
+  }
+  fn taken(port: u3) -> u4 { return ((r_in | ports) >> cat(port, 2'd0))[3:0]; }
+  proc set_pin(n: u4, v: u1) { pins = (pins & ~(16'd1 << n)) | (zext(v, 16) << n); }
+  proc swap(which: u2) {
+    if which[0] == 1 { let old: u4 = x; x = spx; spx = old; }
+    if which[1] == 1 { let old: u4 = y; y = spy; spy = old; }
+  }
+  proc next_y() { y = y + 1; s = y != 0; }
+  proc last_y() { y = y - 1; s = y != 15; }
+
+  // The instruction `code`; the program counter is already at the next one.
+  proc run(code: u10) {
+    let spot: u8 = cell(cat(x, y));
+    let digit: u4 = ram[spot];
+    let i: u4 = turned(code[3:0]);
+    let bit: u4 = 4'd1 << code[1:0];
+    match code[9:4] {
+      0x1C | 0x1D | 0x1E | 0x1F => { if s == 1 { pc = cat(pc[10:6], code[5:0]); } s = 1; }    // BR
+      0x3C | 0x3D | 0x3E | 0x3F => { if s == 1 { block = 1; push(pc); pc = zext(code[5:0], 11); } s = 1; }  // CAL
+      0x34 | 0x35 => { if s == 1 { block = 1; page = code[4:0]; given = 1; } }              // LPU
+      0x01 => { ram[spot] = i; next_y(); }                                                  // LMIIY
+      0x07 => { a = i; }                                                                    // LAI
+      0x08 => { let sum: u5 = zext(a, 5) + zext(i, 5); a = sum[3:0]; s = sum[4]; }           // AI
+      0x0F => {                                                                             // XAMR
+        let m: u4 = code[3:0];
+        let other: u8 = cell(SMALL == 1 ? (m < 4 ? cat(2'd0, m[1:0], m) : cat(4'd4, m)) : cat(4'd15, m));
+        let old: u4 = a;
+        a = ram[other];
+        ram[other] = old;
+      }
+      0x14 => { x = i; }                                                                    // LXI
+      0x15 => { y = i; }                                                                    // LYI
+      0x16 => { b = i; }                                                                    // LBI
+      0x17 => { tc = i; prescaler = 0; }                                                    // LTI
+      0x21 => { s = i != digit; }                                                           // MNEI
+      0x27 => { s = a <= i; }                                                               // ALEI
+      0x28 => { s = y != i; }                                                               // YNEI
+      _ => {
+        match code[9:2] {
+          0x30 | 0x31 => { a = taken(code[2:0]); }                                          // LAR
+          0x38 | 0x39 => { b = taken(code[2:0]); }                                          // LBR
+          0xB0 | 0xB1 => { give(code[2:0], a); }                                            // LRA
+          0xB8 | 0xB9 => { give(code[2:0], b); }                                            // LRB
+          0xD8 | 0xD9 => { pc = table(code, pc)[10:0]; if SMALL == 1 { pc = pc & 0x3FF; } }      // TBR
+          0xDA | 0xDB => { op = code; state = 2; }                                          // P
+          0x00 => { swap(code[1:0]); }                                                      // XSP
+          0x01 => { ram[spot] = digit | bit; }                                              // SEM
+          0x02 => { a = digit; swap(code[1:0]); }                                           // LAM
+          0x08 => { b = digit; swap(code[1:0]); }                                           // LBM
+          0x34 => { set_pin(zext(code[1:0], 4), 1); }                                       // SEDD
+          0x80 => { s = (digit & bit) != 0; }                                               // TM
+          0x81 => { ram[spot] = digit & ~bit; }                                             // REM
+          0x82 => { ram[spot] = a; a = digit; swap(code[1:0]); }                            // XMA
+          0x88 => { ram[spot] = b; b = digit; swap(code[1:0]); }                            // XMB
+          0xB4 => { set_pin(zext(code[1:0], 4), 0); }                                       // REDD
+          _ => { single(code, spot, digit); }
+        }
+      }
+    }
+  }
+  proc single(code: u10, spot: u8, digit: u4) {
+    match code {
+      0x024 => { s = b <= digit; }                                                          // BLEM
+      0x030 => {                                                                            // AMC
+        let sum: u5 = zext(a, 5) + zext(digit, 5) + zext(c, 5);
+        a = sum[3:0];
+        c = sum[4];
+        s = sum[4];
+      }
+      0x034 => { let sum: u5 = zext(a, 5) + zext(digit, 5); a = sum[3:0]; s = sum[4]; }       // AM
+      0x03C => { tc = a; prescaler = 0; }                                                   // LTA
+      0x040 => { x = a; }                                                                   // LXA
+      0x045 => { if c == 0 || a > 9 { a = a + 10; c = 0; } }                                // DAS
+      0x046 => { if c == 1 || a > 9 { a = a + 6; c = 1; } }                                 // DAA
+      0x04C => { c = 0; }                                                                   // REC
+      0x04F => { c = 1; }                                                                   // SEC
+      0x050 => { y = a; }                                                                   // LYA
+      0x054 => { next_y(); }                                                                // IY
+      0x058 => { let sum: u5 = zext(y, 5) + zext(a, 5); y = sum[3:0]; s = sum[4]; }           // AYY
+      0x060 => { b = a; }                                                                   // LBA
+      0x064 => { b = b + 1; s = b != 0; }                                                   // IB
+      0x090 => { set_pin(y, 1); }                                                           // SED
+      0x094 => { s = ((d_in | pins) >> y)[0]; }                                             // TD
+      0x0A0 => { if1 = 1; }                                                                 // SEIF1
+      0x0A1 => { cf = 1; }                                                                  // SECF
+      0x0A2 => { if0 = 1; }                                                                 // SEIF0
+      0x0A4 => { ie = 1; }                                                                  // SEIE
+      0x0A5 => { tf = 1; }                                                                  // SETF
+      0x110 | 0x111 => { ram[spot] = a; next_y(); swap(zext(code[0], 2)); }                 // LMAIY
+      0x114 | 0x115 => { ram[spot] = a; last_y(); swap(zext(code[0], 2)); }                 // LMADY
+      0x118 => { a = y; }                                                                   // LAY
+      0x120 => { a = a | b; }                                                               // OR
+      0x124 => { s = a != digit; }                                                          // ANEM
+      0x1A0 => { s = if1; }                                                                 // TIF1
+      0x1A1 => { s = was1; }                                                                // TI1
+      0x1A2 => { s = if0; }                                                                 // TIF0
+      0x1A3 => { s = was0; }                                                                // TI0
+      0x1A5 => { s = tf; }                                                                  // TTF
+      0x224 => { let low: u1 = a[0]; a = cat(c, a[3:1]); c = low; }                         // ROTR
+      0x225 => { let top: u1 = a[3]; a = cat(a[2:0], c); c = top; }                         // ROTL
+      0x230 => {                                                                            // SMC
+        let left: u5 = zext(digit, 5) - zext(a, 5) - zext(~c, 5);
+        a = left[3:0];
+        c = ~left[4];
+        s = ~left[4];
+      }
+      0x234 => { s = a <= digit; }                                                          // ALEM
+      0x23C => { a = tc; }                                                                  // LAT
+      0x240 => { a = spx; }                                                                 // LASPX
+      0x244 => { a = 0 - a; }                                                               // NEGA
+      0x24F => { s = c; }                                                                   // TC
+      0x250 => { a = spy; }                                                                 // LASPY
+      0x254 => { last_y(); }                                                                // DY
+      0x258 => { s = y >= a; y = y - a; }                                                   // SYY
+      0x260 => { a = b; }                                                                   // LAB
+      0x267 => { b = b - 1; s = b != 15; }                                                  // DB
+      0x290 => { set_pin(y, 0); }                                                           // RED
+      0x2A0 => { if1 = 0; }                                                                 // REIF1
+      0x2A1 => { cf = 0; }                                                                  // RECF
+      0x2A2 => { if0 = 0; }                                                                 // REIF0
+      0x2A4 => { ie = 0; }                                                                  // REIE
+      0x2A5 => { tf = 0; }                                                                  // RETF
+      0x320 => { b = ~b; }                                                                  // COMB
+      0x324 => { s = b != digit; }                                                          // BNEM
+      0x3A4 => { ie = 1; pop(); }                                                           // RTNI
+      0x3A7 => { pop(); }                                                                   // RTN
+      _ => {}
+    }
+  }
+
+  tick {
+    if reset == 1 {
+      pc = SMALL == 1 ? 0x3FF : 0x7FF;
+      state = 0;
+      given = 0;
+      due = 0;
+      cf = 0;
+      ie = 0;
+      iri = 0;
+      irt = 0;
+      if0 = 1;
+      if1 = 1;
+      tf = 1;
+      ports = 0;
+      pins = 0;
+      was0 = int0;
+      was1 = int1;
+    } else {
+      if int0 == 1 && was0 == 0 && if0 == 0 { iri = 1; if0 = 1; }
+      if int1 == 1 && was1 == 0 {
+        if if1 == 0 { iri = 1; if1 = 1; }
+        if cf == 1 { count(); }
+      }
+      was0 = int0;
+      was1 = int1;
+
+      let start: u11 = now();
+      let interrupts: u1 = state == 0 && ie == 1 && (iri | irt) == 1 && block == 0;
+      prescaler = prescaler + 1;
+      if prescaler == 0 && cf == 0 { count(); }
+
+      if state == 2 {
+        state = 0;
+        if rom[8] == 1 { a = turned(rom[3:0]); b = rom[7:4]; }
+        if rom[9] == 1 { give(2, turned(rom[7:4])); give(3, turned(rom[3:0])); }
+      } else if interrupts == 1 {
+        push(start);
+        ie = 0;
+        pc = iri == 1 ? 0x7F : 0x3F;
+        if iri == 1 { iri = 0; } else { irt = 0; }
+        due = given;
+        given = 0;
+        state = 1;
+      } else {
+        pc = after(start);
+        if state == 0 { due = given; given = 0; }
+        state = 0;
+        block = 0;
+        run(rom);
+      }
+    }
+  }
+}

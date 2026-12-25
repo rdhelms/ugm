@@ -23,20 +23,9 @@ const TMS1000: Processor = {
     ['cpu/tms1000/tms1k_base.cpp', '7e2435a34efae38c4473819502ab56fa0a49cd0fdaf4ad7e905edf74606e3034'],
     ['cpu/tms1000/tms1k_base.h', 'f1a2400f9b97145f59ab9e4cb937aaf3da0216fd5d9d90ec59c805ff72dddaae'],
   ],
-  // In place of MAME's disassembler and of its tables from a chip's die, which the driver gives in another way.
+  // In place of MAME's disassembler.
   make: (dir) => {
     writeFileSync(join(dir, 'cpu', 'tms1000', 'tms1k_dasm.h'), 'struct tms1000_disassembler : util::disasm_interface {};\nstruct tms1100_disassembler : util::disasm_interface {};\nstruct tms1400_disassembler : util::disasm_interface {};\n');
-    mkdirSync(join(dir, 'machine'), { recursive: true });
-    writeFileSync(join(dir, 'machine', 'pla.h'), `struct pla_device {
-  enum class FMT { BERKELEY };
-  pla_device &set_format(FMT) { return *this; }
-  pla_device &set_num_outputs(int) { return *this; }
-  pla_device &set_num_terms(int) { return *this; }
-  pla_device *operator->() { return this; }
-  u32 read(u32) { return 0; }
-};
-template <typename... T> pla_device &PLA(T &&...) { static pla_device p; return p; }
-`);
   },
 };
 

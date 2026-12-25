@@ -1,0 +1,28 @@
+{
+  "machine": "sega315-5641",
+  "name": "Sega 315-5641 sample player",
+  "summary": "The sample player of the Sega Pico: NEC's uPD7759, which takes its samples from the processor, behind a queue of 64 bytes.",
+  "partOf": [
+    "Sega Pico"
+  ],
+  "parts": {
+    "sega315_5641": {
+      "name": "315-5641",
+      "about": "Keeps the bytes that the processor gives, and hands them to the player as it asks for them.",
+      "members": {
+        "player": "Sample player",
+        "queue": "Queue of 64 bytes"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's 315-5641.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/315-5641.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Valley Bell",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

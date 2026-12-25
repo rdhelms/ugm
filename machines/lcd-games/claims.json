@@ -1,0 +1,52 @@
+{
+  "machine": "lcd-games",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "lcd_game",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's own handheld games (checks/lcd-games-test-card.ts), a program for each of the four chips with its board and a drawing in SVG, show and sound in 49 parts what they mean to: how much of each dot of the glass 13 shapes of the drawing cover (a rectangle, circles, an ellipse that is turned, polygons, paths with holes, arcs and curves, a line and a group that is half clear), and in which of four colours; every dot of the picture with nothing held, with each of 20 buttons and with four at once, where the buttons' columns are the pins S or the pins R, one column is always selected, one is selected by two pins, and the pin B is low or high; a segment that blinks; the sounder on R1, on R2, and on R1 and S1 with a note of the melody; and the reset. The buttons, the sounder and the drawings' places of each sold game are read out of the text of MAME's driver (test/mame-lcd-games.ts). Assumed, because no source that UGM has says it: how fast a segment darkens and clears, and the levels of the sounder. No sold game was compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own handheld games",
+        "url": "checks/lcd-games-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's hh_sm510.cpp at revision mame0270, and W3C's Scalable Vector Graphics 1.1",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/handheld/hh_sm510.cpp"
+        }
+      },
+      "check": "lcd-games-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 49,
+        "passing": 49
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "lcd_game",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), lcd_game runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that lcd_game uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs lcd_game).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "lcd-games-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,239 @@
+// NEC's uCOM-4 processors (from 1977 on): 4-bit microcontrollers whose pins drive the plates and grids of a fluorescent display by
+// themselves, in many tabletop and handheld games. MODEL is 0 for the uCOM-43 with 42 pins (uPD546, uPD553 and uPD650), with 2 KiB of
+// program and 96 digits of RAM; 1 for the uPD557L, the same with 28 pins; and 2 for the uCOM-44 (uPD552), with 1 KiB, 64 digits
+// and fewer instructions.
+//
+// One tick is one machine cycle, 4 cycles of the clock. An instruction takes one for each of its bytes, some take one more, and an
+// interrupt takes one before the instruction. The instruction does its work in its last cycle. The ROM is outside this
+// component: `rom` is the byte at `address`.
+//
+// Source: MAME's uCOM-4 family (BSD-3-Clause; see about.json derivedFrom), whose names the instructions have.
+component ucom4(MODEL: u2 = 0) {
+  in reset: u1;
+  in rom: u8;
+  in port_a: u4;
+  in port_b: u4;        // the uPD557L has none
+  in port_c: u4;
+  in port_d: u4;
+  in int: u1;           // an interrupt is wanted from its rise on
+  out address: u11;
+  out ports: u28;       // what the chip puts on the ports C to I, four bits each, C in the lowest
+
+  const FULL: u1 = MODEL != 2;
+
+  mem ram: u4[128];            // digits 0x50 to 0x6F are not there, and on the uCOM-44 those from 0x40 on
+  reg pc: u11;
+  reg stack: u33;              // where the subroutines return to, the last one in the lowest bits; the uCOM-44 has one
+  reg state: u2;               // 0 an instruction or an interrupt is due, 1 the instruction after an interrupt, 2 an instruction's second cycle
+  reg op: u8;
+  reg last: u8;                // the instruction before; 0 when it was skipped
+  reg skip: u1;
+  reg acc: u4;
+  reg dpl: u4;
+  reg dph: u4;
+  reg carry: u1;
+  reg saved: u1;               // XC's
+  reg timer: u12;              // machine cycles that are left
+  reg timing: u1;
+  reg timer_f: u1;
+  reg int_f: u1;
+  reg inte_f: u1 = MODEL == 2;
+  reg was: u1;
+  reg latches: u28;
+
+  // The registers that the uCOM-43 has in its RAM.
+  const X: u7 = 0x7F;
+  const Y: u7 = 0x7E;
+  const R: u7 = 0x7D;
+  const S: u7 = 0x7C;
+  const W: u7 = 0x7B;
+  const Z: u7 = 0x7A;
+  const FLAGS: u7 = 0x79;
+
+  fn there(at: u7) -> u1 { return FULL == 0 || at[6:4] != 5 && at[6:4] != 6; }
+  fn two_bytes(code: u8) -> u1 { return code[7:2] == 5 || code[7:4] == 10 || code == 0x1E; }
+  fn longer(code: u8) -> u1 {
+    if code[7:2] == 0x19 || code[7:2] == 0x1D || code == 0x40 || code == 0x41 || code == 0x44 || code == 0x48 || code == 0x49 { return 1; }
+    return FULL == 1 && (code == 0x42 || code == 0x43 || code == 0x46 || code == 0x47 || code[7:1] == 0x25 || code[7:2] == 0x13
+      || code[7:2] == 0x08 || code[7:2] == 0x17 || code[7:2] == 0x1B || code[7:2] == 0x1F);
+  }
+  fn input(port: u4) -> u4 {
+    match port {
+      0 => { return port_a; }
+      1 => { return MODEL == 1 ? 4'd0 : port_b; }
+      2 => { return port_c | latches[3:0]; }
+      3 => { return port_d | latches[7:4]; }
+      _ => { return 0; }
+    }
+  }
+  // What a port was given last.
+  fn latch(port: u4) -> u4 { return port >= 2 && port <= 8 ? (latches >> cat(port[2:0] - 2, 2'd0))[3:0] : 4'd0; }
+
+  comb {
+    address = pc;
+    ports = latches & 0x7FFFFFF;
+  }
+
+  proc put(at: u7, v: u4) { if there(at) == 1 { ram[at] = v; } }
+  proc give(port: u4, v: u4) {
+    if port >= 2 && port <= 8 && !(MODEL == 1 && port >= 7) {
+      let at: u5 = cat(port[2:0] - 2, 2'd0);
+      latches = (latches & ~(28'd15 << at)) | (zext(MODEL == 1 && port == 6 ? v & 1 : v, 28) << at);
+    }
+  }
+  proc step() { pc = cat(pc[10:8], pc[7:0] + 1); }
+  proc push() { stack = cat(stack[21:0], pc); }
+  proc pop() {
+    pc = FULL == 1 ? stack[10:0] : stack[10:0] & 0x3FF;
+    if FULL == 1 { stack = cat(stack[32:22], stack[32:11]); }
+  }
+  proc jump(to: u11) { pc = FULL == 1 ? to : to & 0x3FF; }
+
+  proc run(code: u8, more: u8) {
+    let spot: u7 = FULL == 1 ? cat(dph[2:0], dpl) : cat(1'd0, dph[1:0], dpl);
+    let digit: u4 = there(spot) == 1 ? ram[spot] : 0;
+    let bit: u4 = 4'd1 << code[1:0];
+    let sum: u5 = zext(acc, 5) + zext(digit, 5);
+    let with: u5 = sum + zext(carry, 5);
+    let page: u11 = pc & 0x7C0;
+    match code[7:4] {
+      0x8 => { dph = 0; dpl = code[3:0]; }                                                // LDZ
+      0x9 => { if last[7:4] != 9 { acc = code[3:0]; } }                                   // LI
+      0xA => { if code[3] == 1 { push(); } jump(cat(code[2:0], more)); }                  // JMP, CAL
+      0xB => { push(); pc = zext(code[3:0], 11) << 2; }                                   // CZP
+      0xC | 0xD | 0xE | 0xF => { pc = page | zext(code[5:0], 11); }                       // JCP
+      _ => {
+        match code[7:2] {
+          0x09 => { skip = (acc & bit) != 0; }                                            // TAB
+          0x0A | 0x0B | 0x0F => {                                                         // XM, XMD, XMI
+            put(spot, acc);
+            acc = digit;
+            dph = dph ^ zext(code[1:0], 4);
+            if code[7:2] == 0x0B { dpl = dpl - 1; skip = dpl == 15; }
+            if code[7:2] == 0x0F { dpl = dpl + 1; skip = dpl == 0; }
+          }
+          0x0D => { skip = (acc & bit) == (digit & bit); }                                // CMB
+          0x0E => { acc = digit; dph = dph ^ zext(code[1:0], 4); }                        // LM
+          0x14 => { skip = (input(dpl) & bit) != 0; }                                     // TPB
+          0x15 => { skip = (input(0) & bit) != 0; }                                       // TPA
+          0x16 => { skip = (digit & bit) != 0; }                                          // TMB
+          0x18 => { give(dpl, latch(dpl) & ~bit); }                                       // RPB
+          0x19 => { give(4, latch(4) & ~bit); }                                           // REB
+          0x1A => { put(spot, digit & ~bit); }                                            // RMB
+          0x1C => { give(dpl, latch(dpl) | bit); }                                        // SPB
+          0x1D => { give(4, latch(4) | bit); }                                            // SEB
+          0x1E => { put(spot, digit | bit); }                                             // SMB
+          0x08 | 0x17 | 0x1B | 0x1F => { if FULL == 1 { flag(code[7:2], bit); } }
+          _ => {
+            match code {
+              0x02 => { put(spot, acc); }                                                 // S
+              0x03 => { skip = int_f; int_f = 0; }                                        // TIT
+              0x04 => { skip = carry; }                                                   // TC
+              0x06 => { acc = acc + 6; }                                                  // DAA
+              0x07 => { dpl = acc; }                                                      // TAL
+              0x08 => { acc = sum[3:0]; skip = sum[4]; }                                  // AD
+              0x09 => { acc = with[3:0]; carry = with[4]; skip = with[4]; }               // ADS
+              0x0A => { acc = acc + 10; }                                                 // DAS
+              0x0B => { carry = 0; }                                                      // CLC
+              0x0C => { skip = acc == digit; }                                            // CM
+              0x0D => { acc = acc + 1; skip = acc == 0; }                                 // INC
+              0x0E => { give(dpl, acc); }                                                 // OP
+              0x0F => { acc = acc - 1; skip = acc == 15; }                                // DEC
+              0x10 => { acc = ~acc; }                                                     // CMA
+              0x11 => { acc = 0 - acc; }                                                  // CIA
+              0x12 => { acc = dpl; }                                                      // TLA
+              0x13 => { dpl = dpl - 1; skip = dpl == 15; }                                // DED
+              0x15 => { dph = more[7:4]; dpl = more[3:0]; }                               // LDI
+              0x16 => { skip = dpl == more[3:0]; }                                        // CLI
+              0x17 => { skip = acc == more[3:0]; }                                        // CI
+              0x18 => { acc = acc ^ digit; }                                              // EXL
+              0x19 => { acc = with[3:0]; carry = with[4]; }                               // ADC
+              0x1B => { carry = 1; }                                                      // STC
+              0x1E => { give(3, more[7:4]); give(2, more[3:0]); }                         // OCD
+              0x32 => { acc = input(dpl); }                                               // IP
+              0x33 => { dpl = dpl + 1; skip = dpl == 0; }                                 // IND
+              0x40 => { acc = input(0); }                                                 // IA
+              0x41 => { pc = page | (zext(acc, 11) << 2); }                               // JPA
+              0x44 => { give(4, acc); }                                                   // OE
+              0x48 => { pop(); }                                                          // RT
+              0x49 => { pop(); skip = 1; }                                                // RTS
+              _ => { if FULL == 1 { of_ucom43(code, more, spot, digit); } }
+            }
+          }
+        }
+      }
+    }
+  }
+  proc flag(which: u6, bit: u4) {
+    let flags: u4 = ram[FLAGS];
+    match which {
+      0x08 => { skip = (flags & bit) == 0; }                                              // FBF
+      0x17 => { skip = (flags & bit) != 0; }                                              // FBT
+      0x1B => { ram[FLAGS] = flags & ~bit; }                                              // RFB
+      _ => { ram[FLAGS] = flags | bit; }                                                  // SFB
+    }
+  }
+  proc of_ucom43(code: u8, more: u8, spot: u7, digit: u4) {
+    match code {
+      0x01 => { inte_f = 0; }                                                             // DI
+      0x05 => { skip = timer_f; }                                                         // TTM
+      0x14 => { timer_f = 0; timing = 1; timer = (zext(more[5:0], 12) + 1) * 63; }        // STM
+      0x1A => { let old: u1 = carry; carry = saved; saved = old; }                        // XC
+      0x1D => { put(spot, digit + 1); skip = digit == 15; }                               // INM
+      0x1F => { put(spot, digit - 1); skip = digit == 0; }                                // DEM
+      0x30 => { let low: u1 = acc[0]; acc = cat(carry, acc[3:1]); carry = low; }           // RAR
+      0x31 => { inte_f = 1; }                                                             // EI
+      0x42 => { ram[Z] = acc; }                                                           // TAZ
+      0x43 => { ram[W] = acc; }                                                           // TAW
+      0x46 => { ram[Y] = dpl; }                                                           // TLY
+      0x47 => { ram[X] = dph; }                                                           // THX
+      0x4A => { let old: u4 = acc; acc = ram[Z]; ram[Z] = old; }                          // XAZ
+      0x4B => { let old: u4 = acc; acc = ram[W]; ram[W] = old; }                          // XAW
+      0x4C => { let old: u4 = dpl; dpl = ram[S]; ram[S] = old; }                          // XLS
+      0x4D => { let old: u4 = dph; dph = ram[R]; ram[R] = old; }                          // XHR
+      0x4E => { let old: u4 = dpl; dpl = ram[Y]; ram[Y] = old; }                          // XLY
+      0x4F => { let old: u4 = dph; dph = ram[X]; ram[X] = old; }                          // XHX
+      _ => {}
+    }
+  }
+
+  tick {
+    if reset == 1 {
+      pc = 0;
+      state = 0;
+      last = 0;
+      skip = 0;
+      timing = 0;
+      int_f = 0;
+      inte_f = MODEL == 2;
+      latches = 0;
+      was = int;
+    } else {
+      if int == 1 && was == 0 { int_f = 1; }
+      was = int;
+      if timing == 1 {
+        if timer == 0 { timer_f = 1; timing = 0; } else { timer = timer - 1; }
+      }
+
+      if state == 2 {
+        state = 0;
+        if two_bytes(op) == 1 { step(); }
+        if skip == 1 { skip = 0; last = 0; } else { run(op, rom); last = op; }
+      } else if state == 0 && int_f == 1 && inte_f == 1 && last[7:4] != 9 && last != 0x31 && skip == 0 {
+        push();
+        pc = 0x3C;
+        int_f = 0;
+        inte_f = MODEL == 2;
+        state = 1;
+      } else {
+        op = rom;
+        step();
+        if two_bytes(op) == 1 || skip == 0 && longer(op) == 1 { state = 2; }
+        else {
+          state = 0;
+          if skip == 1 { skip = 0; last = 0; } else { run(op, 0); last = op; }
+        }
+      }
+    }
+  }
+}
