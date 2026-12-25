@@ -81,5 +81,5 @@ if (!await node(['--use-env-proxy', join('test', 'run.ts'), ...files], { UGM_AFF
   process.exitCode = 1;
 } else if (tree !== null && tree === clean()) {
   writeFileSync(join(PASSED, tree), '');
-  console.log('# every test that the change affects passed: the commit can be pushed');
-} else console.log('# every test that the change affects passed, with changes that are not committed: commit them and run this again before the push');
+  console.log('# no test that the change affects failed: the commit can be pushed');
+} else console.log('# no test that the change affects failed, with changes that are not committed: commit them and run this again before the push');
