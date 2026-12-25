@@ -1,0 +1,62 @@
+// Hudson Soft's HuC6202 video priority controller (VPC), with which the SuperGrafx puts the pictures of two HuC6270
+// (machines/huc6270) over each other.
+//
+// `setting` says, for the dot that starts in cycle `cycle` of its line, bit 0 whether the first controller is shown and
+// bit 1 whether the second is, and in bits 3 and 2 their order, the front one first: 0 and 3 the first controller's, the
+// second's; 1 the first's sprites, the second's sprites, the first's background, the second's; 2 the first's background,
+// the second's sprites, the second's background, the first's sprites. What a controller has there is the machine's to
+// look at (machines/pc-engine, pc_engine_dots).
+//
+// The processor's side: 0 and 1 the four settings, two in each, the first in the low bits; 2 and 3, 4 and 5 the widths of
+// two windows, low byte first; 6 the controller that ST0, ST1 and ST2 write to. A window of 64 or more holds the line's
+// cycles up to twice its width less 64. Outside both windows the last setting holds, in the first alone the third, in the
+// second alone the second, in both the first.
+//
+// Derived from ares's HuC6202 (ISC; see about.json derivedFrom). MAME differs: it counts the windows in dots, and in order
+// 2 shows the first controller's sprite over the second's.
+
+component huc6202 {
+  in wr: u1;
+  in address: u3;
+  in din: u8;
+  in cycle: u11;
+  out dout: u8;
+  out setting: u4;
+  out selected: u1;
+
+  reg low: u8 = 0x11;       // the settings
+  reg high: u8 = 0x11;
+  reg window_1: u10;
+  reg window_2: u10;
+  reg choice: u1;
+
+  fn within(window: u10) -> u1 { return window >= 64 && zext(window - 64, 11) >= cycle >> 1; }
+
+  comb {
+    dout = address == 0 ? low : address == 1 ? high : address == 2 ? window_1[7:0] : address == 3 ? zext(window_1[9:8], 8)
+      : address == 4 ? window_2[7:0] : address == 5 ? zext(window_2[9:8], 8) : 0;
+    selected = choice;
+
+    // The registers, as this tick's access leaves them.
+    let now_low: u8 = wr == 1 && address == 0 ? din : low;
+    let now_high: u8 = wr == 1 && address == 1 ? din : high;
+    let one: u10 = wr == 1 && address == 2 ? cat(window_1[9:8], din) : wr == 1 && address == 3 ? cat(din[1:0], window_1[7:0]) : window_1;
+    let two: u10 = wr == 1 && address == 4 ? cat(window_2[9:8], din) : wr == 1 && address == 5 ? cat(din[1:0], window_2[7:0]) : window_2;
+    setting = within(two) == 1 ? (within(one) == 1 ? now_low[3:0] : now_low[7:4]) : (within(one) == 1 ? now_high[3:0] : now_high[7:4]);
+  }
+
+  tick {
+    if wr == 1 {
+      match address {
+        0 => { low = din; }
+        1 => { high = din; }
+        2 => { window_1[7:0] = din; }
+        3 => { window_1[9:8] = din[1:0]; }
+        4 => { window_2[7:0] = din; }
+        5 => { window_2[9:8] = din[1:0]; }
+        6 => { choice = din[0]; }
+        _ => { }
+      }
+    }
+  }
+}

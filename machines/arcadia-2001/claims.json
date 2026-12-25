@@ -1,0 +1,52 @@
+{
+  "machine": "arcadia-2001",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "arcadia_2001",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/arcadia-2001-test-card.ts, the made medium of the setup \"UGM's test card\"), a cartridge run from power-on, shows and sounds what its tables give, in 13 parts: every pixel of three pages, which have all characters in the four colours, blocks begun and ended by a row's first character or chosen for all, the board mode, rows of 8 and of 16 lines, 13 and 26 of them, rows moved to the right one by one, a background set while the field is drawn, the Flag, and four objects of both heights over characters and over each other; the digits on the first page, which tell that the card's own trials hold (the memory and its repeats, the rows that the chip tells, and when it tells what touched and forgets it), what the objects touch, the keys, the sticks and the cartridge's parts; silence; each of the 24 keys held alone, with its tone, or a noise that changes only at the pitch's lines; Start and two loudnesses; both sticks, by the pad and by the stick, to each end; cartridges of 4, 8 and 12 KiB; and the three pages with PAL. The characters 00 to 0F are drawn as in the Guide, and the others are UGM's own. Not judged, because no source that UGM has says it, and none has been compared with a console: where on a television the field is, how the noise makes its states, and what the chip's use of the memory takes from the processor.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Arcadia 2001",
+        "url": "checks/arcadia-2001-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "James Jacobs's Signetics-based Machines Coding/Gaming Guide, which quotes the manual of the 2637",
+          "url": "https://amigan.yatho.com/s-coding.html"
+        }
+      },
+      "check": "arcadia-2001-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "arcadia_2001",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), arcadia_2001 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that arcadia_2001 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs arcadia_2001).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "arcadia-2001-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

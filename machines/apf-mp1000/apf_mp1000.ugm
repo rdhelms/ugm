@@ -1,0 +1,132 @@
+// APF's M-1000 and MP-1000 of 1978: a 6800 (machines/m6800), an MC6847 picture chip (machines/mc6847), a 6821 interface
+// adapter (machines/mos6520, which works alike), 1 KiB of RAM, which is the picture's memory too, a start-up program of 2 KiB, and a cartridge.
+//
+// Derived from MAME's apf.cpp and its cartridges, bus/apf (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// One tick is two cycles of the picture chip's clock of 3 579 545 Hz; the processor's cycle has two ticks.
+//
+// - Memory: 0x0000-0x1FFF the RAM, 8 times; 0x2000-0x3FFF the interface adapter; 0x4000-0x5FFF and 0xE000-0xFFFF the start-up program,
+//   4 times each; 0x8000-0x9FFF the cartridge, which with CART_RAM = 1 has 1 KiB of RAM at 0x9800-0x9BFF and nothing after it.
+//   Any other read gives 0xFF.
+// - The adapter: port A reads the keys of the two hand controllers, of the columns that port B's bits 3..0 choose by a 0. Port B's
+//   bit 7 is the picture chip's ag, bit 6 its gm0; gm1 and gm2 are 1. CB1 takes the end of the picture, CB2 drives the loudspeaker. Both
+//   interrupts go to IRQ.
+// - Signs, ag = 0: the byte at 0x200 and the 9 lower bits of the chip's address. Its bit 7 is as_, its bit 6 inv.
+// - Pixels, ag = 1: the picture has 12 rows of 32 shapes of 8 x 16 or, with gm0 = 0, 4 x 16 pixels. The RAM's first 384 bytes choose them: bits 4..0
+//   one of 32 shapes, whose 16 bytes are at 0x200 and up, bit 6 css.
+// - CA2 = 0 holds the last byte that chose a shape, and, with ag = 0, css.
+//
+// LOWER is taken from the chip's address in the mode of 256 pixels a line. MAME found by trial that cartridges need it, with
+// different numbers, and does not know why; the numbers here are its own.
+component apf_mp1000(CART_RAM: u1 = 0, LOWER: u13 = 0x400) {
+  in left_hand: u16;   // 1 held: up, down, left, right, enter (which the red button also is), then the keys 1 to 9, 0, clear
+  in right_hand: u16;
+
+  inst cpu: m6800;
+  inst pia: mos6520 clock cpu_runs;
+  inst vdg: mc6847;
+  mem ram: u8[1024];
+  mem rom: u8[2048];
+  mem cartridge: u8[8192];
+  mem cartridge_ram: u8[1024];
+
+  reg half: u1;       // the processor's cycle ends with this tick
+  reg shape: u8;
+  reg css: u1;
+
+  wire cpu_runs: u1;
+  wire chosen: u8;    // the byte that chooses the shape
+  wire place: u13;
+  wire byte: u8;
+
+  host clock main(ticks = 3579545, seconds = 2);
+  host video screen(memory = vdg.picture, width = 320, height = 243, frame = vdg.frame, pixel_shape = [10, 11]);
+  host audio speaker(samples = 3579545, seconds = 64, strobe = strobe, channels = [heard]);
+  host media rom(memory = rom);
+  host media cartridge(memory = cartridge);
+  host pad right(input = right_hand, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    labels = ["Fire", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Clear"]);
+  host pad left(input = left_hand, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    labels = ["Fire", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Clear"]);
+
+  // The loudspeaker's mean level over 32 ticks.
+  reg count: u5;
+  reg high: u6;
+  reg level: u6;
+  wire strobe: u1;
+  wire heard: u6;
+
+  // What a hand's keys give to port A in each column.
+  fn column(hand: u16, n: u2) -> u4 {
+    match n {
+      0 => { return cat(hand[11], hand[8], hand[14], hand[5]); }
+      1 => { return cat(hand[2], hand[0], hand[3], hand[1]); }
+      2 => { return cat(hand[13], hand[10], hand[15], hand[7]); }
+      _ => { return cat(hand[12], hand[9], hand[4], hand[6]); }
+    }
+  }
+  fn keys(n: u2) -> u8 { return cat(column(left_hand, n), column(right_hand, n)); }
+
+  comb {
+    let a: u16 = cpu.addr;
+    cpu_runs = half;
+    cpu.clock_enable = half;
+    cpu.res = 0;
+    cpu.nmi = 0;
+    cpu.irq = pia.irqa | pia.irqb;
+    let in_ram: u1 = CART_RAM == 1 && a[12:11] == 3;
+    cpu.din = a[15:13] == 0 ? ram[a[9:0]]
+      : a[15:13] == 1 ? pia.dout
+      : a[15:13] == 2 || a[15:13] == 7 ? rom[a[10:0]]
+      : a[15:13] != 4 ? 0xFF
+      : in_ram == 0 ? cartridge[a[12:0]]
+      : a[10] == 0 ? cartridge_ram[a[9:0]] : 0xFF;
+
+    pia.res = 0;
+    pia.access = cpu.valid == 1 && a[15:13] == 1;
+    pia.rw = cpu.rw;
+    pia.rs = a[1:0];
+    pia.din = cpu.dout;
+    let row: u4 = pia.pb_out[3:0];
+    pia.pa_in = ~((row[0] == 0 ? keys(0) : 8'd0) | (row[1] == 0 ? keys(1) : 8'd0) | (row[2] == 0 ? keys(2) : 8'd0) | (row[3] == 0 ? keys(3) : 8'd0));
+    pia.pb_in = 0;
+    pia.ca1 = 1;
+    pia.ca2_in = 1;
+    pia.cb1 = vdg.fs;
+    pia.cb2_in = 1;
+
+    vdg.enable = 1;
+    vdg.ag = pia.pb_out[7];
+    vdg.gm = cat(2'b11, pia.pb_out[6]);
+    vdg.intext = 0;
+    place = vdg.addr - (vdg.gm[0] == 1 ? LOWER : 13'd0);
+    chosen = pia.ca2 == 1 ? ram[cat(1'd0, place[12:9], place[4:0])] : shape;
+    byte = ram[vdg.ag == 1 ? cat(1'd1, chosen[4:0], place[8:5]) : cat(1'd1, vdg.addr[8:0])];
+    vdg.data = byte;
+    vdg.as_ = byte[7];
+    vdg.inv = byte[6];
+    vdg.css = vdg.read == 0 ? css : vdg.ag == 1 ? chosen[6] : pia.ca2 == 1 ? byte[6] : css;
+    strobe = count == 31;
+    heard = level;
+  }
+
+  tick {
+    half = !half;
+    if vdg.read == 1 {
+      css = vdg.css;
+      if vdg.ag == 1 { shape = chosen; }
+    }
+    if cpu_runs == 1 && cpu.rw == 0 && cpu.valid == 1 {
+      let a: u16 = cpu.addr;
+      if a[15:13] == 0 { ram[a[9:0]] = cpu.dout; }
+      if CART_RAM == 1 && a[15:10] == 0x26 { cartridge_ram[a[9:0]] = cpu.dout; }
+    }
+    if count == 31 {
+      level = high + zext(pia.cb2, 6);
+      high = 0;
+    } else {
+      high = high + zext(pia.cb2, 6);
+    }
+    count = count + 1;
+  }
+}

@@ -27,7 +27,7 @@ export const FILES = [
 ];
 
 // A pseudo-random sequence (a 32-bit xorshift), so that the cards' tables need no listing here.
-function sequence(seed: number): (n: number) => number {
+export function sequence(seed: number): (n: number) => number {
   let s = seed >>> 0 || 1;
   return (n) => {
     s ^= s << 13; s >>>= 0;
@@ -50,6 +50,7 @@ export type Card = {
   colors?: [number, number[]][];
   sprites?: number[];
   code?: string;
+  second?: Pick<Card, 'regs' | 'vram' | 'sprites'>; // of a SuperGrafx's second display controller (checks/supergrafx-ares.ts)
   size?: number;
   fill?: (at: number) => number; // the ROM's bytes that hold nothing else
 };
@@ -59,6 +60,8 @@ export const hex = (v: number): string => `$${v.toString(16)}`;
 // zero page.
 export const vdc = (r: number, v: number): string => `st0 #${r}\n st1 #${v & 0xff}\n st2 #${v >> 8}\n`;
 export const SPRITES_AT = 0x7f00; // where the sprite table's source is in video memory
+
+const PERIODS = [[5, 0], [6, 0], [7, 0], [8, 0], [9, 0x10], [0x0a, 0x0202], [0x0b, 0x041f], [0x0c, 0x0f02], [0x0d, 239], [0x0e, 4]];
 
 export function build(card: Card): Uint8Array {
   const image = new Uint8Array((card.size ?? 256) * 1024);
@@ -97,13 +100,20 @@ reset: sei
  stz $1403
  lda $0100
 `;
-  for (const [r, v] of [[5, 0], [6, 0], [7, 0], [8, 0], [9, 0x10], [0x0a, 0x0202], [0x0b, 0x041f], [0x0c, 0x0f02], [0x0d, 239], [0x0e, 4]]) code += vdc(r, v);
+  for (const [r, v] of PERIODS) code += vdc(r, v);
   code += ` lda #${card.mode ?? 0}\n sta $0400\n`;
-  for (const [at, w] of [...(card.vram ?? []), ...(card.sprites ? [[SPRITES_AT, card.sprites] as [number, number[]]] : [])]) code += `${vdc(0, at)} st0 #2\n${move(words(w), 2)}`;
+  // What ST0, ST1 and ST2 write goes to the SuperGrafx's second display controller while 6 of its HuC6202 is 1.
+  const toSecond = (what: string): string => ` lda #1\n sta $010e\n${what} stz $010e\n`;
+  const memory = (of: Pick<Card, 'vram' | 'sprites'>, port: number): string =>
+    [...(of.vram ?? []), ...(of.sprites ? [[SPRITES_AT, of.sprites] as [number, number[]]] : [])].map(([at, w]) => `${vdc(0, at)} st0 #2\n${move(words(w), port)}`).join('');
+  const { second } = card;
+  code += memory(card, 2);
+  if (second) code += toSecond(PERIODS.map(([r, v]) => vdc(r, v)).join('') + memory(second, 0x12));
   for (const [at, w] of card.colors ?? []) code += ` lda #${at & 0xff}\n sta $0402\n lda #${at >> 8}\n sta $0403\n${move(words(w), 0x404)}`;
   // The sprite table's transfer only now: ares's block moves write one cycle earlier than machines/huc6280's, which
   // would tell in how long a write waits for the transfer.
   for (const [r, v] of [[0x0f, 0x10], [0x13, SPRITES_AT], ...(card.regs ?? [])]) code += vdc(r, v);
+  if (second) code += toSecond([[0x0f, 0x10], [0x13, SPRITES_AT], ...(second.regs ?? [])].map(([r, v]) => vdc(r, v)).join(''));
   code += `${card.code ?? ''}\nforever: bra forever\n`;
   for (const name of ['irq1', 'timer']) if (!new RegExp(`^${name}:`, 'm').test(code)) code += `${name}: rti\n`;
   code += ` .org $fff6\n .word ${/^irq2:/m.test(code) ? 'irq2' : 'reset'}, irq1, timer, reset, reset\n`;
@@ -153,16 +163,16 @@ export function map(size: number, first: number, count: number, seed: number): n
 export const palette = (seed: number, size = 512): number[] => { const next = sequence(seed); return Array.from({ length: size }, () => next(512)); };
 
 // 64 sprites with places over the display and beside it, and every size, flip and priority.
-function sprites(seed: number, first: number, count: number, spread = 240): number[] {
+export function sprites(seed: number, first: number, count: number, spread = 240): number[] {
   const next = sequence(seed);
   return Array.from({ length: 64 }, () => [
     40 + next(spread), next(330), ((first + next(count)) << 1) | next(2), next(16) | (next(2) << 7) | (next(2) << 8) | (next(2) << 11) | (next(4) << 12) | (next(2) << 15),
   ]).flat();
 }
 
-const TILES_AT = 0x2000;   // 256 tiles: numbers from 200
+export const TILES_AT = 0x2000;   // 256 tiles: numbers from 200
 const PATTERNS_AT = 0x4000; // 128 patterns: numbers from 100
-const scene = (seed: number, mapSize = 2048): Pick<Card, 'vram' | 'colors' | 'sprites'> => ({
+export const scene = (seed: number, mapSize = 2048): Pick<Card, 'vram' | 'colors' | 'sprites'> => ({
   vram: [[0, map(mapSize, 0x200, 256, seed)], [TILES_AT, tiles(256, seed + 1)], [PATTERNS_AT, patterns(128, seed + 2)]],
   colors: [[0, palette(seed + 3)]],
   sprites: sprites(seed + 4, 0x100, 128),
@@ -171,27 +181,27 @@ const scene = (seed: number, mapSize = 2048): Pick<Card, 'vram' | 'colors' | 'sp
 // ----- code for the cards -----
 
 // Records A in the RAM from 2200 on; $00-$01 hold the place.
-const RECORD = `
+export const RECORD = `
 record: sta ($00)
  inc $00
  bne recorded
  inc $01
 recorded: rts
 `;
-const START_RECORD = ' stz $00\n lda #$22\n sta $01\n';
-const put = (from: string): string => ` lda ${from}\n jsr record\n`;
+export const START_RECORD = ' stz $00\n lda #$22\n sta $01\n';
+export const put = (from: string): string => ` lda ${from}\n jsr record\n`;
 // Waits for the vertical blanking interrupt, which the handler counts in $10.
-const FRAME = `
+export const FRAME = `
 frame: lda $10
 same_frame: cmp $10
  beq same_frame
  rts
 `;
-const times = (n: number, f: (k: number) => string): string => Array.from({ length: n }, (_, k) => f(k)).join('');
+export const times = (n: number, f: (k: number) => string): string => Array.from({ length: n }, (_, k) => f(k)).join('');
 
 // Line interrupts, at which the card changes the scroll and colours: an interrupt every few lines, whose handler writes
 // the next line's number, both scrolls, the colour 0 and that of the border from tables.
-const splits = (seed: number): Card => {
+export const splits = (seed: number): Card => {
   const s = scene(seed);
   const next = sequence(seed + 9);
   const table = (name: string, n: number) => `${name}: .byte ${Array.from({ length: 64 }, () => next(n)).join(',')}\n`;
@@ -254,7 +264,7 @@ ${table('scroll_x', 256)}${table('scroll_y', 256)}${table('colors', 256)}`,
 
 // The transfers: from video memory to video memory in each direction, timed by the timer and seen in the status and the
 // interrupts, one that the display ends, accesses that wait for one, and the sprite table's, once and each frame.
-const transfers: Card = {
+export const transfers: Card = {
   ...scene(700),
   regs: [[0x0f, 3], [5, 0x0008]],
   code: `${START_RECORD} stz $10
@@ -299,7 +309,7 @@ ${RECORD}${FRAME}`,
 
 // Times read from the timer, at both speeds: of accesses to each chip in the display and outside it, of the transfers'
 // waits, of the timer's own start, period and requests, and the interrupt control's registers.
-const timing: Card = {
+export const timing: Card = {
   ...scene(800),
   regs: [[5, 0xc0]],
   code: `${START_RECORD}
@@ -355,7 +365,7 @@ ${RECORD}`,
 };
 
 // The pad, read as games do, and the sound generator's registers.
-const pad: Card = {
+export const pad: Card = {
   code: `${START_RECORD}
 ${times(4, (k) => ` lda #${k}\n sta $1000\n nop\n lda $1000\n and #$7f\n jsr record\n`)}
 ${put('$1c00')}
@@ -374,7 +384,7 @@ ${RECORD}`,
 };
 
 // The bytes that each bank of the card gives, at places over the whole of it.
-const banks = (size: number, extra = ''): Card => ({
+export const banks = (size: number, extra = ''): Card => ({
   size,
   fill: (at) => ((at >> 13) * 37 + (at & 0xff) * 5 + (at >> 8)) & 0xff,
   code: `${START_RECORD}${extra} ldx #0
@@ -455,8 +465,8 @@ fill: st0 #2
 
 // UGM's test card, which Play serves: eight colour bars over eight ramps, eight balls that go round over them, a square
 // that the pad moves, and a tune on two channels.
-const SOLID = Array.from({ length: 16 }, (_, k) => (k < 8 ? 0x00ff : 0)); // every dot has colour 1
-const RAMP = Array.from({ length: 16 }, (_, k) => (k < 8 ? 0x66aa : 0x011e)); // colours 1 to 8 from left to right
+export const SOLID = Array.from({ length: 16 }, (_, k) => (k < 8 ? 0x00ff : 0)); // every dot has colour 1
+export const RAMP = Array.from({ length: 16 }, (_, k) => (k < 8 ? 0x66aa : 0x011e)); // colours 1 to 8 from left to right
 const shape = (inside: (x: number, y: number) => number): number[] => {
   const d = Array.from({ length: 256 }, (_, i) => inside(i & 15, i >> 4));
   return [0, 1, 2, 3].flatMap((p) => Array.from({ length: 16 }, (_, y) => plane(d, 16, y, p)));
@@ -473,7 +483,7 @@ const channelPeriods = (name: string, hz: number[]): string => {
   return bytes(`${name}_low`, p) + bytes(`${name}_high`, p.map((v) => v >> 8));
 };
 const word = (offset: number): string => ` clc\n adc #${offset}\n sta $0102\n cla\n adc #0\n sta $0103\n`;
-const testCardParts = (): Card => ({
+export const testCardParts = (): Card => ({
   vram: [
     [0, Array.from({ length: 2048 }, (_, k) => ((k & 31) >> 2 << 12) | (k >> 6 < 18 ? 0x200 : 0x201))],
     [TILES_AT, [...SOLID, ...RAMP]], [PATTERNS_AT, [...BALL, ...SQUARE]],
@@ -608,7 +618,7 @@ export const testCard = (): Uint8Array => build(testCardParts());
 // ----- the runs -----
 
 export type Run = { name: string; card: () => Card; frames: number; lines?: number; buttons?: number };
-const show = (name: string, card: Card, frames = 3, lines = 262): Run => ({ name, card: () => card, frames, lines });
+export const show = (name: string, card: Card, frames = 3, lines = 262): Run => ({ name, card: () => card, frames, lines });
 
 export const RUNS: Run[] = [
   show('nothing shown: the background and the sprites off', { colors: [[0, palette(5)]] }),

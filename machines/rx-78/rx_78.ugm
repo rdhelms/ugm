@@ -1,0 +1,222 @@
+// Bandai's RX-78 of 1983: a Z80 (machines/z80), an SN76489A sound generator (machines/sn76489), 8 KiB of ROM, 30 KiB of memory for
+// a picture of six planes, and 35 KiB of RAM.
+//
+// Derived from MAME's rx78.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// One tick is a cycle of the processor: a seventh of the 28 636 363 Hz clock. A line of the picture has 455 dots, which are 260
+// ticks, and a picture has 262 lines.
+//
+// - Memory: 0x0000-0x1FFF the console's ROM; from 0x2000 on the cartridge, as long as it is (a cartridge for the second place, at 0x6000, is
+//   one whose first 16 KiB are 0); 0x6000-0xEBFF the RAM, whose bytes
+//   behind a cartridge can be written and not read; 0xEC00-0xFFFF the picture's planes of 5120 bytes. Port 0xF1 chooses the plane
+//   that is read, from 1 to 6, and each 1 in bits 5..0 of port 0xF2 a plane that is written. Any other read gives 0xFF.
+// - Picture: 192 x 184 dots, from byte 0x2C0 of each plane on, 24 bytes a line, and a byte's bit 0 is at the left. Port 0xFE has
+//   a 1 for each plane that shows. Ports 0xF5 to 0xFA are the planes' colours, port 0xFC that behind them and around the picture.
+//   Port 0xFB has a 1 for each plane that is in front. The colours of a dot's planes are put together by OR, those in front apart
+//   from those behind (`dot_color`). In a colour, bits 0, 1 and 2 are red, green and blue, and 4, 5 and 6 make them bright.
+// - Keys: port 0xF4 chooses one of the columns 1 to 15, or with 0 all of 1 to 9, and its reads give the keys held, as 1.
+// - Interrupts: at the end of a picture, until the processor takes it or port 0xF4 is written. Port 0xF3 = 2 leaves out 8 and 3
+//   leaves out 64 pictures after each. While bit 4 of port 0xF4 is 1, only a held key of the chosen columns makes one.
+// - Port 0xFF writes to the sound generator, whose clock is an eighth of the 28 636 363 Hz.
+//
+// Assumed, since MAME calls them guesses or says nothing: the clocks, port 0xF3, and what bit 4 of port 0xF4 does; where in a
+// picture its interrupt comes; and that a stick held between two directions closes the contact between them and not theirs.
+//
+// Not described: the cassette recorder, whose input reads as silent; the printer; the second place for a cartridge.
+component rx_78 {
+  in keys: u72;        // 1 held: the columns 1 to 9 of the keyboard, eight keys each
+  in stick1: u6;       // up, down, left, right, the two buttons
+  in stick2: u6;
+
+  inst cpu: z80;
+  inst psg: sn76489;
+  mem rom: u8[8192];
+  mem cartridge: u8[32768];
+  mem ram: u8[35840];
+  mem planes: u8[30720];
+  mem picture: u24[57344];
+
+  reg cartridge_size: u16;   // the cartridge's bytes, which the host sets
+  reg read_plane: u8;
+  reg write_planes: u8;
+  reg colors: u36;           // the planes' colours, 6 bits each from bit 0 on
+  reg front: u6;             // the planes in front
+  reg shown: u6;             // the planes that show
+  reg behind: u7;            // the colour behind them, as it was written
+  reg column: u4;
+  reg keys_only: u1;
+  reg left_out: u7;
+  reg pictures: u7;          // the pictures since the last interrupt
+  reg asked: u1;             // the interrupt waits
+  reg h: u9;                 // the tick in the line
+  reg v: u9;
+  reg eighth: u3;            // the sound generator's clock stands still in one of eight ticks
+
+  wire ended: u1;            // the picture's last line has ended
+  wire quarters: u11;        // the beam's place in the line, in quarters of a dot
+
+  host clock main(ticks = 28636363, seconds = 7);
+  host video screen(memory = picture, width = 256, height = 224, frame = ended, pixel_shape = [6, 7]);
+  host audio sound(samples = 3579545, seconds = 16, strobe = psg.strobe, channels = [psg.level]);
+  host media rom(memory = rom);
+  host media cartridge(memory = cartridge, length = cartridge_size, optional = 1);
+  host keyboard typing(input = keys, chars = RX78_KEYMAP);
+  host keyboard shifted(input = keys, chars = RX78_SHIFTED, held = [66]);
+  host places keyboard(input = keys, usages = RX78_PLACES);
+  host pad stick1(input = stick1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+  host pad stick2(input = stick2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["1", "2"]);
+
+  fn plane(n: u3, at: u13) -> u8 { return planes[zext(n, 15) * 5120 + zext(at, 15)]; }
+
+  // A stick's contacts in one of its three columns: up, up and left, left, the first button; down and left, up and right; down,
+  // down and right, right, the second button.
+  fn contacts(stick: u6, n: u2) -> u4 {
+    let way: u4 = stick[3:0];
+    match n {
+      0 => { return cat(stick[4], way == 4, way == 5, way == 1); }
+      1 => { return cat(2'd0, way == 9, way == 6); }
+      _ => { return cat(stick[5], way == 8, way == 10, way == 2); }
+    }
+  }
+  fn held(c: u4) -> u8 {
+    if c == 0 {
+      var any: u8 = 0;
+      for n: u4 in 0..9 { any = any | (keys >> (zext(n, 7) * 8))[7:0]; }
+      return any;
+    }
+    if c < 10 { return (keys >> (zext(c - 1, 7) * 8))[7:0]; }
+    if c < 13 { return cat(4'd0, contacts(stick1, (c - 10)[1:0])); }
+    return cat(contacts(stick2, (c - 13)[1:0]), 4'd0);
+  }
+
+  // The colour of a dot at which these planes have a 1. A plane whose colour is 0 hides those behind it, while any plane is in front.
+  fn dot_color(lit: u6) -> u6 {
+    var near: u6 = 0;
+    var far: u6 = 0;
+    var hides: u1 = 0;
+    for n: u3 in 0..6 {
+      if (lit >> n)[0] == 1 {
+        let color: u6 = (colors >> (zext(n, 6) * 6))[5:0];
+        if (front >> n)[0] == 1 { near = near | color; } else { far = far | color; }
+        if color == 0 && front != 0 { hides = 1; }
+      }
+    }
+    if near != 0 { return near; }
+    if far != 0 && hides == 0 { return far; }
+    return cat(behind[6:4], behind[2:0]);
+  }
+  // Of a colour whose bits 2..0 are blue, green and red, and 5..3 make them bright.
+  fn rgb(c: u6) -> u24 {
+    let red: u8 = c[0] == 0 ? 0 : c[3] == 1 ? 0xFF : 0x7F;
+    let green: u8 = c[1] == 0 ? 0 : c[4] == 1 ? 0xFF : 0x7F;
+    let blue: u8 = c[2] == 0 ? 0 : c[5] == 1 ? 0xFF : 0x7F;
+    return cat(red, green, blue);
+  }
+
+  // Eight dots of the picture, or of the edge around it.
+  proc draw(place: u5, line: u8) {
+    let inside: u1 = place >= 4 && place < 28 && line >= 20 && line < 204;
+    let at: u13 = 0x2C0 + zext(line - 20, 13) * 24 + zext(place - 4, 13);
+    let b0: u8 = shown[0] == 1 && inside == 1 ? plane(0, at) : 8'd0;
+    let b1: u8 = shown[1] == 1 && inside == 1 ? plane(1, at) : 8'd0;
+    let b2: u8 = shown[2] == 1 && inside == 1 ? plane(2, at) : 8'd0;
+    let b3: u8 = shown[3] == 1 && inside == 1 ? plane(3, at) : 8'd0;
+    let b4: u8 = shown[4] == 1 && inside == 1 ? plane(4, at) : 8'd0;
+    let b5: u8 = shown[5] == 1 && inside == 1 ? plane(5, at) : 8'd0;
+    for x: u4 in 0..8 {
+      let n: u3 = x[2:0];
+      picture[cat(line, place, n)] = rgb(dot_color(cat((b5 >> n)[0], (b4 >> n)[0], (b3 >> n)[0], (b2 >> n)[0], (b1 >> n)[0], (b0 >> n)[0])));
+    }
+  }
+
+  proc write_port(port: u8, value: u8) {
+    if port >= 0xF5 && port < 0xFB {
+      let at: u6 = zext(port[3:0] - 5, 6) * 6;
+      colors = (colors & ~(36'h3F << at)) | (zext(cat(value[6:4], value[2:0]), 36) << at);
+    }
+    match port {
+      0xF1 => { read_plane = value; }
+      0xF2 => { write_planes = value; }
+      0xF3 => { left_out = value[1:0] == 3 ? 64 : value[1:0] == 2 ? 8 : 0; }
+      0xF4 => { column = value[3:0]; keys_only = value[4]; asked = 0; }
+      0xFB => { front = value[5:0]; }
+      0xFC => { behind = value[6:0]; }
+      0xFE => { shown = value[5:0]; }
+      _ => {}
+    }
+  }
+
+  comb {
+    let a: u16 = cpu.addr;
+    let io: u1 = cpu.iorq == 1 && cpu.m1 == 0;
+    let from: u16 = a - 0x2000;
+    quarters = zext(h, 11) * 7;
+    ended = h == 0 && v == 224;
+
+    psg.clock = eighth != 7;
+    psg.wr = io && cpu.wr && a[7:0] == 0xFF;
+    psg.din = cpu.data;
+
+    cpu.int = asked;
+    cpu.nmi = 0;
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.din = cpu.iorq == 1 ? (io == 0 ? 0xFF : a[7:0] == 0xF0 ? 0x01 : a[7:0] == 0xF4 ? held(column) : 0xFF)
+      : a < 0x2000 ? rom[a[12:0]]
+      : a < 0xA000 && from < cartridge_size ? cartridge[from[14:0]]
+      : a < 0x6000 ? 0xFF
+      : a < 0xEC00 ? ram[a - 0x6000]
+      : read_plane != 0 && read_plane < 7 ? plane((read_plane - 1)[2:0], (a - 0xEC00)[12:0]) : 0xFF;
+  }
+
+  tick {
+    eighth = eighth + 1;
+    if h == 259 { h = 0; v = v == 261 ? 0 : v + 1; } else { h = h + 1; }
+    if quarters[4:0] < 7 && quarters < 1024 && v < 224 { draw(quarters[9:5], v[7:0]); }
+
+    if cpu.iorq == 1 && cpu.m1 == 1 { asked = 0; }
+    if ended == 1 {
+      if keys_only == 1 { if held(column) != 0 { asked = 1; } }
+      else if pictures >= left_out { pictures = 0; asked = 1; }
+      else { pictures = pictures + 1; }
+    }
+
+    let a: u16 = cpu.addr;
+    if cpu.wr == 1 && cpu.iorq == 1 { write_port(a[7:0], cpu.data); }
+    else if cpu.wr == 1 && cpu.mreq == 1 {
+      if a >= 0xEC00 {
+        for n: u3 in 0..6 { if (write_planes >> n)[0] == 1 { planes[zext(n, 15) * 5120 + (a - 0xEC00)[14:0]] = cpu.data; } }
+      } else if a >= 0x6000 { ram[a - 0x6000] = cpu.data; }
+    }
+  }
+}
+
+// The character of each key, column by column from its bit 0 on. Column 6 ends with the keys of the arrows up and down and of those to
+// the right and left; column 7 has the space bar, the cursor keys down, up, right and left, CLR/HOME and INST/DEL; column 8 STOP,
+// RETURN and SFT LOCK; column 9 CTRL and SHIFT.
+const RX78_KEYMAP: u8[72] = [
+  "01234567", "89:;,-./", "@abcdefg", "hijklmno", "pqrstuvw", "xyz[", 92, "]^", 0,
+  " ", 0, 0, 0, 0, 0, 0, 8,
+  0, 0, 0, 27, 0, 13, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+];
+// The characters that those keys type with SHIFT, where they are others than capitals.
+const RX78_SHIFTED: u8[72] = [
+  0, "!", 34, "#$%&'", "()*+<=>?", 96, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, "{|}", 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0,
+];
+// The place of each key on a PC keyboard, as USB HID usages: the RX-78's keys where a PC keyboard has keys of the same place, name or
+// use (the arrows' keys at Page Up and Page Down, STOP at End, SFT LOCK at Caps Lock).
+const RX78_PLACES: u8[72] = [
+  0x27, 0x1E, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x24,
+  0x25, 0x26, 0x34, 0x33, 0x36, 0x2D, 0x37, 0x38,
+  0x35, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A,
+  0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12,
+  0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A,
+  0x1B, 0x1C, 0x1D, 0x2F, 0x31, 0x30, 0x4B, 0x4E,
+  0x2C, 0x51, 0x52, 0x4F, 0x50, 0x4A, 0, 0x2A,
+  0, 0, 0, 0x4D, 0, 0x28, 0, 0x39,
+  0xE0, 0, 0xE1, 0, 0, 0, 0, 0,
+];

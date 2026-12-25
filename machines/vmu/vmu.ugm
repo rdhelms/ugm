@@ -1,0 +1,109 @@
+// Sega's Visual Memory Unit of 1998: a memory card of the Dreamcast that is a small console too, when it is out of the
+// controller: Sanyo's LC86K87 (machines/lc8670), a display of 48 x 32 dots with four signs under them, eight keys and a
+// buzzer.
+//
+// The sources are Marcus Comstedt's pages (http://mc.pp.se/dc/vms/) and, where they say less, MAME's driver
+// (BSD-3-Clause); see about.json derivedFrom.
+//
+// One tick is a microsecond.
+//
+// Assumed: the RC oscillator's frequency, the reference value of 879,236 Hz of the processor's data sheet (it differs
+// from one console to the next); a picture is drawn at once, 83 times a second; the shapes of the four signs, which are
+// UGM's own.
+//
+// Not described: a second console at the connector, and the Dreamcast; an empty battery; the display's contrast and
+// slowness.
+component vmu {
+  in keys: u8;       // 1 held: Sleep, Mode, B, A, right, left, down, up
+
+  inst cpu: lc8670;
+  mem picture: u24[1968];
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = picture, width = 48, height = 41, frame = frame);
+  host audio buzzer(samples = 50000, strobe = strobe, channels = [sound]);
+  host media bios(memory = cpu.rom);
+  host media flash(memory = cpu.flash);
+  host pad player(input = keys, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7], labels = ["A", "B", "Mode", "Sleep"]);
+
+  const CLOCK: u24 = 1000000;
+  const PICTURE: u14 = 12048; // the ticks of one
+
+  reg phase: u25;    // of the processor's cycles, in periods of the oscillator times CLOCK
+  reg slow: u21;     // of the crystal's periods
+  reg at: u14;       // the tick of the picture
+  reg x: u6;
+  reg y: u6;
+  reg part: u5;      // the tick of the loudspeaker's sample
+  reg level: u5;     // the ticks of it with the buzzer's signal high
+  reg last: u5;
+  wire rate: u25;
+  wire period: u25;
+  wire frame: u1;
+  wire strobe: u1;
+  wire sound: u16;
+  wire dark: u1;
+
+  // Each sign: its place in the display's memory and its bit; and its eight rows of eight dots.
+  fn sign(n: u2) -> u8 {
+    match n {
+      0 => { return cpu.dots >> 6; }
+      1 => { return cpu.dots >> 4; }
+      2 => { return cpu.dots >> 2; }
+      _ => { return cpu.dots; }
+    }
+  }
+  fn shape(n: u2) -> u64 {
+    match n {
+      0 => { return 0x7C427171414141FF; } // a file
+      1 => { return 0x3C42A58199423C00; } // a game
+      2 => { return 0x3C4289898E81423C; } // a clock
+      _ => { return 0x1010101010100010; } // the flash memory
+    }
+  }
+
+  fn dark_in_sign() -> u1 {
+    let n: u2 = (x / 12)[1:0];
+    let column: u6 = x - zext(n, 6) * 12;
+    return y > 32 && column >= 2 && column < 10 && sign(n)[0] == 1
+      && (shape(n) >> (63 - (zext(y - 33, 64) * 8 + zext(column - 2, 64))))[0] == 1;
+  }
+
+  comb {
+    rate = cpu.clock[0] == 1 ? 6000000 : cpu.clock[1] == 1 ? 32768 : 879236;
+    period = cpu.clock[2] == 1 ? 6000000 : 12000000;
+    cpu.cycle = phase + rate >= period;
+    cpu.crystal = zext(slow, 25) + 32768 >= 1000000;
+    cpu.port_3 = ~keys;
+    cpu.port_7 = 2;
+    cpu.look = y[5] == 0 ? cat(1'd0, y[4], 7'd0) + zext(cat(y[3:1], 4'd0), 9) + (y[0] == 1 ? 6 : 0) + zext(x[5:3], 9)
+      : 9'h101 + zext(x / 12, 9);
+    dark = cpu.shows & (y[5] == 0 ? (cpu.dots >> (7 - zext(x[2:0], 8)))[0] : dark_in_sign());
+    frame = at == 2000;
+    strobe = part == 19;
+    sound = zext(last, 16) * 800;
+  }
+
+  tick {
+    phase = phase + rate >= period ? phase + rate - period : phase + rate;
+    slow = zext(slow, 25) + 32768 >= 1000000 ? slow + 32768 - 1000000 : slow + 32768;
+
+    at = at == PICTURE - 1 ? 14'd0 : at + 1;
+    if at == 0 {
+      x = 0;
+      y = 0;
+    } else if y < 41 {
+      picture[zext(y, 11) * 48 + zext(x, 11)] = dark == 1 ? 0x5C5358 : 0x8A9294;
+      x = x == 47 ? 6'd0 : x + 1;
+      if x == 0 { y = y + 1; }
+    }
+
+    level = level + zext(cpu.pulse, 5);
+    part = part + 1;
+    if part == 20 {
+      part = 0;
+      last = level;
+      level = 0;
+    }
+  }
+}

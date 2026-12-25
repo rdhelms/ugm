@@ -1,0 +1,52 @@
+{
+  "machine": "super-cassette-vision",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "super_cassette_vision",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/super-cassette-vision-test-card.ts, the made media of the setup \"UGM's test card\"), a program in the place of the processor's ROM, UGM's characters and a cartridge, shows and sounds what its tables give, in 34 parts: every dot of the picture, with all characters, the 16 colours and 15 sprites of every kind, which is there only if the program reads back what it wrote; silence; each direction, button and key held alone, with its lamp, its tone's pitch within 1% and its loudness within 10%, for Pause pulses and for Enter samples; the picture and silence after that; and six cartridges with banks and memory. Assumed: 6000 samples in a second. Not the original's: the shapes of the eight waves and the noise. No original console, no ROM of Epoch's and no published game has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Super Cassette Vision",
+        "url": "checks/super-cassette-vision-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Toshiya Takeda's notes on the hardware of the Super Cassette Vision",
+          "url": "http://takeda-toshiya.my.coocan.jp/scv/scv.pdf"
+        }
+      },
+      "check": "super-cassette-vision-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 34,
+        "passing": 34
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "super_cassette_vision",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), super_cassette_vision runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that super_cassette_vision uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs super_cassette_vision).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "super-cassette-vision-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

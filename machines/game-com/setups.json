@@ -1,0 +1,71 @@
+{
+  "machine": "game-com",
+  "made": {
+    "internal": {
+      "name": "The test card's program for the ROM in the chip",
+      "about": "UGM's own program that starts the test card, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/game-com-test-card.ts",
+      "export": "gameComInternal"
+    },
+    "kernel": {
+      "name": "The test card's pattern for the console's ROM",
+      "about": "UGM's own pattern, which the test card shows, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/game-com-test-card.ts",
+      "export": "gameComKernel"
+    },
+    "cartridge": {
+      "name": "UGM's test card for the Game.com",
+      "about": "UGM's own cartridge, which tries the console and shows its keys and its pen, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/game-com-test-card.ts",
+      "export": "gameComCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "The console, with a cartridge or its own programs",
+      "about": "The Game.com with a cartridge whose ROM file you give (.tgc or .bin, up to 2 MiB). The console's own programs, which start every cartridge, are Tiger's: you give their two files too, once for all your cartridges. Without a cartridge you have the console's own card game, calculator, calendar and address book. The mouse, or a finger, is the pen: hold it down on the display to touch.",
+      "roots": [
+        "game_com"
+      ],
+      "storages": {
+        "internal": {
+          "given": "the ROM in the console's chip (a file of 4096 bytes, often called internal.bin)",
+          "same_for_every_game": true
+        },
+        "kernel": {
+          "given": "the console's other ROM (a file of 262144 bytes, often called external.bin)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.tgc or .bin)",
+          "optional": true,
+          "known_by": [
+            {
+              "named": [
+                "*.tgc"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own programs and cartridge, which need no other file: blocks that the chip copies, and lamps for the pen and for each key. Up and Down change the shades, Left shows the other half of the display's memory, Right turns the display off, and A, B, C and D sound.",
+      "roots": [
+        "game_com"
+      ],
+      "storages": {
+        "internal": {
+          "made": "internal"
+        },
+        "kernel": {
+          "made": "kernel"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

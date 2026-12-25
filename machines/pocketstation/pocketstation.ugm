@@ -1,0 +1,478 @@
+// Sony's PocketStation (SCPH-4000) of 1999: a memory card of the PlayStation with an ARM7TDMI (machines/arm7tdmi), a
+// display of 32 x 32 dots, five buttons, a small loudspeaker and a clock, which runs the programs that games put on it.
+//
+// The sources are Martin Korth's psx-spx, chapter "Pocketstation" (https://psx-spx.consoledev.net/pocketstation/), and,
+// where it says less, MAME's driver (BSD-3-Clause; see about.json derivedFrom).
+//
+// One tick is 1 / 7 995 392 s, the processor's clock at its highest speed; at a lower one it has that many clocks of
+// them that CLK_MODE says. A cycle that uses memory takes one clock in RAM and the flash memory's registers and for a
+// Thumb instruction, and two elsewhere.
+//
+// Memory, by the address' bits 31..24:
+// - 00: 2 KiB of RAM, or until F_CTRL is written with 3 after a reset, for reads, the 16 KiB of start-up ROM of 04.
+// - 02: the 16 blocks of 8 KiB of the flash memory, each at the place that its F_BANK_VAL says while F_BANK_FLG has its
+//   bit. Of two blocks at one place, the one of the lower number is read.
+// - 04: the start-up ROM. 08: the whole flash memory, 128 KiB: a memory card, as the PlayStation sees it.
+// - 06, and 0A to 0D: registers. A read of no register gives 0, as does one where the processor would stop with a data
+//   abort (its ABORT input is not described).
+// A byte read from the flash memory or the ROM is of a mixture of what the processor last fetched and last read from
+// RAM, as psx-spx says.
+//
+// Assumed, since the sources do not know them: a button's bit of INT_LATCH is its level, and any other bit is set when
+// its line rises, whether its interrupt is enabled or not; a new speed of the clock is steady after 1000 ticks; a second
+// begins when the clock's pause ends; the flash memory is written at once; the sound is bits 15..4 of DAC_DATA; the
+// display's colours.
+//
+// Not described: the memory card's port, so that the console is never in a PlayStation, and the infrared light; the
+// waits that F_WAIT1 and F_WAIT2 add, but for F_WAIT2's bit 5; LCD_CAL, and LCD_MODE's bit 3; the battery.
+//
+// GME = 1: the storage `card` holds a file with 3904 bytes before the memory card, as a DexDrive's (.gme).
+component pocketstation(GME: u1 = 0) {
+  in keys: u5;       // 1 held: fire, right, left, down, up
+  in now: u40;       // the local date and time when the console starts, in seconds from 1970
+  out led: u1;       // 1: the red lamp is on
+
+  inst cpu: arm7tdmi;
+  mem bios: u32[4096];
+  mem card: u32[33744];
+  mem ram: u32[512];
+  mem vram: u32[32];
+  mem serial: u16[128];
+  mem picture: u24[1024];
+
+  host clock main(ticks = 7995392);
+  host time clock(input = now);
+  host video screen(memory = picture, width = 32, height = 32, frame = frame);
+  host audio speaker(samples = 65536, strobe = sample, channels = [sound]);
+  host media bios(memory = bios);
+  host media card(memory = card);
+  host save ram(memory = ram);
+  host pad player(input = keys, up = 4, down = 3, left = 2, right = 1, buttons = [0], labels = ["Fire"]);
+
+  const HEAD: u16 = GME == 1 ? 976 : 0;
+
+  // The processor's clock.
+  reg speed: u4 = 7;        // CLK_MODE
+  reg settling: u10;        // the ticks until a new speed is steady
+  reg phase: u12;
+  reg stopped: u1;          // CLK_STOP
+  reg waited: u1;           // the first of a cycle's two clocks is over
+  reg divided: u9;          // the clocks that the timers divide
+  wire step: u1;            // the processor's clock has a cycle in this tick
+  wire ends: u1;            // the processor's bus cycle ends in this tick
+  wire area: u8;
+  wire data: u32;           // what a read finds, on the 32 lines
+  reg fetched: u32;         // what stays of the instructions fetched
+  reg was_read: u32;        // and of the word last read from RAM
+
+  // The flash memory's registers.
+  reg ram_low: u1;
+  reg control: u32;
+  reg blocks_on: u16;       // F_BANK_FLG
+  mem place_of: u4[16];     // F_BANK_VAL, by block
+  mem block_at: u4[16];     // the block at each place
+  reg placed: u16;          // the places that have a block
+  reg wait_1: u8;
+  reg wait_2: u8;
+  reg unlocking: u2;        // the writes made of the three that let the flash memory be written
+  reg writes: u7;           // the halfwords that it still takes
+
+  reg latch: u14;           // INT_LATCH, but for the buttons
+  reg mask: u14;
+  wire lines: u14;          // INT_INPUT
+
+  mem reload: u16[4];
+  mem count: u16[4];
+  mem mode: u3[4];
+
+  // The clock and the calendar.
+  reg clock_set: u1;
+  reg crystal: u8;          // ticks of 1 / 32768 s
+  reg beats: u15;
+  reg rtc_mode: u4;
+  reg rtc_before: u1;
+  mem rtc: u8[7];           // second, minute, hour, day of the week, day, month, year, in decimal digits
+
+  reg lcd_mode: u8;
+  reg lcd_cal: u6;
+  reg row_ticks: u14;
+  reg row: u5;
+  reg shown: u1;
+  wire frame: u1;
+
+  reg dac_on: u1;
+  reg dac: u16;
+  reg pins: u8 = 0xFF;      // IOP: 1 stopped
+  reg irda: u4;
+  reg battery: u8;
+  reg sample_ticks: u7;
+  wire sample: u1;
+  wire sound: u16;
+
+  // The clocks at a speed in 3904 ticks: 1 015 808 Hz and 7 995 392 Hz, and what halving them gives.
+  fn rate(m: u4) -> u12 {
+    match m {
+      0 | 1 => { return 31; }
+      2 => { return 62; }
+      3 => { return 124; }
+      4 => { return 248; }
+      5 => { return 496; }
+      6 => { return 976; }
+      7 => { return 1952; }
+      _ => { return 3904; }
+    }
+  }
+
+  fn from_card(a: u17) -> u32 { return card[zext(a[16:2], 16) + HEAD]; }
+
+  fn from_flash_registers(a: u10) -> u32 {
+    if a[9:8] == 3 {
+      return a[7] == 0 || a[7] == 1 ? cat(serial[cat(a[7:2], 1'b1)], serial[cat(a[7:2], 1'b0)]) : 0;
+    }
+    if a[9:6] == 4 { return zext(place_of[a[5:2]], 32); }
+    match a {
+      0 => { return control | 1; }
+      8 => { return zext(blocks_on, 32); }
+      12 => { return zext(wait_1, 32); }
+      16 => { return zext(wait_2 | 4, 32); }
+      _ => { return 0; }
+    }
+  }
+
+  fn from_registers(a: u28) -> u32 {
+    match cat(1'b0, a[27:23]) {
+      0x14 => { // interrupts
+        if a[22:0] < 4 { return zext(latch | (lines & 0x1F), 32); }
+        return a[22:0] < 8 ? zext(lines, 32) : zext(mask, 32);
+      }
+      0x15 => { // timers
+        if a[22:6] != 0 || a[5:4] == 3 || a[3:2] == 3 { return zext(reload[0], 32); }
+        return a[3:2] == 0 ? zext(reload[a[5:4]], 32) : a[3:2] == 1 ? zext(count[a[5:4]], 32) : zext(mode[a[5:4]], 32);
+      }
+      0x16 => { return a[22:0] < 4 ? cat(27'd0, settling == 0, speed) : 0; }
+      0x17 => { // the clock and the calendar
+        if a[22:0] < 4 { return zext(rtc_mode, 32); }
+        return a[22:0] >= 12 && a[22:0] < 16 ? cat(8'd0, rtc[6], rtc[5], rtc[4]) : cat(rtc[3], rtc[2], rtc[1], rtc[0]);
+      }
+      0x19 => { return a[22:0] < 4 ? zext(irda, 32) : 0; }
+      0x1A => {
+        if a[22:7] == 2 { return vram[a[6:2]]; }
+        return a[22:0] < 4 ? zext(lcd_mode, 32) : a[22:0] < 8 ? zext(lcd_cal, 32) : 0;
+      }
+      0x1B => {
+        match a[22:0] {
+          0x0C => { return cat(27'd0, 1'b1, pins[3:0]); }
+          0x10 => { return zext(dac_on, 32); }
+          0x14 => { return zext(dac, 32); }
+          0x20 => { return zext(battery, 32); }
+          _ => { return 0; }
+        }
+      }
+      _ => { return 0; }
+    }
+  }
+
+  fn read(a: u32) -> u32 {
+    match a[31:24] {
+      0 => { return ram_low == 1 ? ram[a[10:2]] : bios[a[13:2]]; }
+      2 => { return a[23:17] == 0 && (placed >> a[16:13])[0] == 1 ? from_card(cat(block_at[a[16:13]], a[12:0])) : 0; }
+      4 => { return bios[a[13:2]]; }
+      6 => { return a[23:10] == 0 ? from_flash_registers(cat(a[9:2], 2'd0)) : 0; }
+      8 => { return from_card(a[16:0]); }
+      0x0A | 0x0B | 0x0C | 0x0D => { return from_registers(cat(a[27:2], 2'd0)); }
+      _ => { return 0; }
+    }
+  }
+
+  comb {
+    step = stopped == 0 && zext(phase, 13) + zext(rate(speed), 13) >= 3904;
+    area = cpu.addr[31:24];
+    let quick: u1 = area == 0 ? wait_2[5] == 0 : area == 6 ? wait_2[5] == 0 : cpu.opc == 1 && cpu.size == 1;
+    ends = step == 1 && (cpu.mreq == 0 || quick == 1 || waited == 1);
+    let mixed: u1 = cpu.opc == 0 && cpu.size == 0 && (area == 2 || area == 4 || area == 8 || (area == 6 && cpu.addr[9:8] == 3));
+    data = cpu.mreq == 0 || cpu.rw == 1 ? 0 : mixed == 1 ? fetched | (was_read & 0xFFFFFFD0) : read(cpu.addr);
+    cpu.din = data;
+    cpu.clock_enable = ends;
+    lines = cat(4'd0, rtc_line(), 4'd0, keys);
+    let asked: u14 = (latch | (lines & 0x1F)) & mask;
+    cpu.irq = (asked & 0x1FBF) != 0;
+    cpu.fiq = (asked & 0x2040) != 0;
+    sample = sample_ticks == 0;
+    sound = dac_on == 1 && pins[5] == 0 ? dac & 0xFFF0 : 0;
+    led = pins[1] == 0;
+    frame = shown;
+  }
+
+  // The clock's line: 1 Hz, or while the clock is paused 4096 Hz.
+  fn rtc_line() -> u1 { return rtc_mode[0] == 1 ? beats[2] : beats[14]; }
+
+  // ----- writes -----
+
+  proc place_blocks() {
+    var on: u16 = 0;
+    for k: u5 in 0..16 {
+      let b: u4 = 4'd15 - k[3:0];
+      if (blocks_on >> b)[0] == 1 {
+        block_at[place_of[b]] = b;
+        on = on | (16'd1 << place_of[b]);
+      }
+    }
+    placed = on;
+  }
+
+  proc write_card(a: u17, half: u16) {
+    if writes != 0 {
+      writes = writes - 1;
+      if wait_2[6] == 1 {
+        serial[a[7:1]] = half;
+      } else {
+        let at: u16 = zext(a[16:2], 16) + HEAD;
+        card[at] = a[1] == 1 ? cat(half, card[at][15:0]) : cat(card[at][31:16], half);
+      }
+      return;
+    }
+    if unlocking == 0 && a == 0x055AA && half == 0xFFAA { unlocking = 1; }
+    else if unlocking == 1 && a == 0x02A54 && half == 0xFF55 { unlocking = 2; }
+    else {
+      if unlocking == 2 && a == 0x055AA && half == 0xFFA0 { writes = 64; }
+      unlocking = 0;
+    }
+  }
+
+  proc write_flash_registers(a: u10, d: u32) {
+    if a[9:6] == 4 {
+      place_of[a[5:2]] = d[3:0];
+      place_blocks();
+    } else {
+      match a {
+        0 => {
+          control = d;
+          if d[1:0] == 3 { ram_low = 1; }
+        }
+        8 => {
+          blocks_on = d[15:0];
+          place_blocks();
+        }
+        12 => { wait_1 = d[7:0]; }
+        16 => {
+          wait_2 = d[7:0];
+          writes = 0;
+          unlocking = 0;
+        }
+        _ => { }
+      }
+    }
+  }
+
+  fn next_digits(v: u8) -> u8 { return v[3:0] == 9 ? cat(v[7:4] + 1, 4'd0) : v + 1; }
+
+  // One more in the clock's field k; 1: it began again.
+  proc advance(k: u3, last: u8) {
+    rtc[k] = rtc[k] == last ? (k >= 3 && k <= 5 ? 1 : 0) : next_digits(rtc[k]);
+  }
+
+  fn last_day() -> u8 {
+    match rtc[5] {
+      2 => { return (rtc[6][1:0] + cat(rtc[6][4], 1'b0)) == 0 ? 0x29 : 0x28; }
+      4 | 6 | 9 | 0x11 => { return 0x30; }
+      _ => { return 0x31; }
+    }
+  }
+
+  proc adjust(k: u3) {
+    match k {
+      0 | 1 => { advance(k, 0x59); }
+      2 => { advance(2, 0x23); }
+      3 => { advance(3, 7); }
+      4 => { advance(4, 0x31); }
+      5 => { advance(5, 0x12); }
+      6 => { advance(6, 0x99); }
+      _ => { }
+    }
+  }
+
+  proc next_second() {
+    let days: u8 = last_day();
+    let minute: u1 = rtc[0] == 0x59;
+    let hour: u1 = minute == 1 && rtc[1] == 0x59;
+    let day: u1 = hour == 1 && rtc[2] == 0x23;
+    let month: u1 = day == 1 && rtc[4] >= days;
+    let year: u1 = month == 1 && rtc[5] == 0x12;
+    advance(0, 0x59);
+    if minute == 1 { advance(1, 0x59); }
+    if hour == 1 { advance(2, 0x23); }
+    if day == 1 { advance(3, 7); }
+    if month == 1 { rtc[4] = 1; } else if day == 1 { rtc[4] = next_digits(rtc[4]); }
+    if month == 1 { advance(5, 0x12); }
+    if year == 1 { advance(6, 0x99); }
+  }
+
+  proc write_registers(a: u28, d: u32) {
+    match cat(1'b0, a[27:23]) {
+      0x14 => {
+        match a[22:0] {
+          8 => { mask = mask | d[13:0]; }
+          12 => { mask = mask & ~d[13:0]; }
+          16 => { latch = latch & ~d[13:0]; }
+          _ => { }
+        }
+      }
+      0x15 => {
+        if a[22:6] == 0 && a[5:4] != 3 {
+          let k: u2 = a[5:4];
+          match a[3:2] {
+            0 => { if mode[k][2] == 0 { reload[k] = d[15:0]; } }
+            1 => { count[k] = d[15:0]; }
+            2 => { mode[k] = d[2:0]; }
+            _ => { }
+          }
+        }
+      }
+      0x16 => {
+        if a[22:0] == 0 {
+          speed = d[3:0];
+          settling = 1000;
+        }
+        if a[22:0] == 4 { stopped = d[0]; }
+      }
+      0x17 => {
+        if a[22:0] == 0 {
+          if rtc_mode[0] == 1 && d[0] == 0 { beats = 0; }
+          rtc_mode = d[3:0];
+        }
+        if a[22:0] == 4 { adjust(rtc_mode[3:1]); }
+      }
+      0x19 => { if a[22:0] == 0 { irda = d[3:0]; } }
+      0x1A => {
+        if a[22:0] == 0 { lcd_mode = d[7:0]; }
+        if a[22:0] == 4 { lcd_cal = d[5:0]; }
+      }
+      0x1B => {
+        match a[22:0] {
+          0x04 => { pins = pins | d[7:0]; }
+          0x08 => { pins = pins & ~d[7:0]; }
+          0x10 => { dac_on = d[0]; }
+          0x14 => { dac = d[15:0]; }
+          0x20 => { battery = d[7:0]; }
+          _ => { }
+        }
+      }
+      _ => { }
+    }
+  }
+
+  // The lines of the data bus that a write uses.
+  fn lanes(s: u2, a: u2) -> u32 {
+    return s == 2 ? 0xFFFFFFFF : s == 1 ? (a[1] == 1 ? 0xFFFF0000 : 0x0000FFFF) : 32'hFF << cat(a, 3'd0);
+  }
+
+  proc write(a: u32, d: u32, on: u32) {
+    match a[31:24] {
+      0 => { ram[a[10:2]] = (ram[a[10:2]] & ~on) | (d & on); }
+      6 => { if a[23:10] == 0 { write_flash_registers(cat(a[9:2], 2'd0), d); } }
+      8 => { if cpu.size == 1 { write_card(a[16:0], d[15:0]); } }
+      0x0A | 0x0B | 0x0C | 0x0D => {
+        if a[27:7] == 0x1A0002 { vram[a[6:2]] = (vram[a[6:2]] & ~on) | (d & on); }
+        else { write_registers(cat(a[27:2], 2'd0), d & on); }
+      }
+      _ => { }
+    }
+  }
+
+  // ----- the parts that run beside the processor -----
+
+  proc run_timers() {
+    divided = divided + 1;
+    for k: u3 in 0..3 {
+      let m: u3 = mode[k[1:0]];
+      let due: u1 = m[1:0] == 1 ? divided[4:0] == 0 : m[1:0] == 2 ? divided == 0 : divided[0] == 0;
+      if m[2] == 1 && due == 1 {
+        if count[k[1:0]] == 0 {
+          count[k[1:0]] = reload[k[1:0]];
+          latch = latch | (k == 0 ? 14'h0080 : k == 1 ? 14'h0100 : 14'h2000);
+        } else {
+          count[k[1:0]] = count[k[1:0]] - 1;
+        }
+      }
+    }
+  }
+
+  fn row_on(r: u5) -> u1 {
+    match lcd_mode[2:0] {
+      0 => { return 1; }
+      1 => { return r[4:3] == 0; }
+      2 => { return r[4:3] == 1; }
+      3 => { return r[4:3] == 2; }
+      4 => { return r[4:3] == 3; }
+      5 => { return r[4] == 0; }
+      6 => { return r >= 8 && r < 24; }
+      _ => { return r[4] == 1; }
+    }
+  }
+
+  proc show_row() {
+    let dots: u32 = lcd_mode[6] == 1 && row_on(row) == 1 ? vram[lcd_mode[7] == 1 ? ~row : row] : 0;
+    for x: u6 in 0..32 {
+      let at: u5 = lcd_mode[7] == 1 ? ~x[4:0] : x[4:0];
+      picture[cat(row, x[4:0])] = (dots >> at)[0] == 1 ? 0x262C22 : 0xC2CBB4;
+    }
+    row_ticks = (lcd_mode[6] == 0 || lcd_mode[5] == 0 ? 14'd3904 : lcd_mode[4] == 0 ? 14'd7808 : 14'd15616) - 1;
+    shown = row == 31;
+    row = row + 1;
+  }
+
+  fn digits(v: u40) -> u8 { return cat((v / 10)[3:0], (v % 10)[3:0]); }
+
+  // The date and time of `now`, by counting its days from 0000-03-01.
+  proc set_clock() {
+    let days: u40 = now / 86400 + 719468;
+    let seconds: u40 = now % 86400;
+    let of_era: u40 = days % 146097;
+    let years: u40 = (of_era - of_era / 1460 + of_era / 36524 - of_era / 146096) / 365;
+    let of_year: u40 = of_era - (365 * years + years / 4 - years / 100);
+    let month: u40 = (5 * of_year + 2) / 153;
+    rtc[0] = digits(seconds % 60);
+    rtc[1] = digits(seconds / 60 % 60);
+    rtc[2] = digits(seconds / 3600);
+    rtc[3] = ((now / 86400 + 4) % 7)[7:0] + 1;
+    rtc[4] = digits(of_year - (153 * month + 2) / 5 + 1);
+    rtc[5] = digits(month < 10 ? month + 3 : month - 9);
+    rtc[6] = digits((years + (month < 10 ? 40'd0 : 40'd1)) % 100);
+  }
+
+  tick {
+    if clock_set == 0 {
+      clock_set = 1;
+      set_clock();
+    }
+    if settling != 0 { settling = settling - 1; }
+    let sum: u13 = zext(phase, 13) + zext(rate(speed), 13);
+    phase = (sum >= 3904 ? sum - 3904 : sum)[11:0];
+    if step == 1 {
+      waited = cpu.mreq == 1 && ends == 0;
+      run_timers();
+    }
+    if ends == 1 && cpu.mreq == 1 {
+      if cpu.rw == 1 { write(cpu.addr, cpu.dout, lanes(cpu.size, cpu.addr[1:0])); }
+      else if cpu.opc == 1 { fetched = cpu.size == 2 ? data : cat(cpu.addr[1] == 1 ? data[31:16] : data[15:0], fetched[15:0]); }
+      else if area == 0 && ram_low == 1 { was_read = data; }
+    }
+
+    if crystal == 243 {
+      crystal = 0;
+      beats = beats + 1;
+    } else {
+      crystal = crystal + 1;
+    }
+    if lines[9] == 1 && rtc_before == 0 {
+      latch = latch | 0x0200;
+      if rtc_mode[0] == 0 { next_second(); }
+    }
+    rtc_before = lines[9];
+    if stopped == 1 && ((latch | (lines & 0x1F)) & mask) != 0 { stopped = 0; }
+
+    shown = 0;
+    if row_ticks == 0 { show_row(); } else { row_ticks = row_ticks - 1; }
+    sample_ticks = sample_ticks == 121 ? 7'd0 : sample_ticks + 1;
+  }
+}

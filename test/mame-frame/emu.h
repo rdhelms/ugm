@@ -5,6 +5,7 @@
 // save states or debugger: what registers a device's state with those does nothing.
 #pragma once
 #include <cassert>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -90,6 +91,7 @@ struct bitmap_ind16 {
 inline void copybitmap(bitmap_ind16 &, bitmap_ind16 &, int, int, int, int, const rectangle &) {}
 
 struct machine_config {};
+template <typename... A> void osd_printf_error(A &&...) {}
 struct device_type_base {};
 using device_type = const device_type_base &;
 template <typename Class> struct device_type_impl : device_type_base {};
@@ -116,6 +118,8 @@ struct address_map {
   template <typename... T> address_map &rw(T &&...) { return *this; }
   address_map &rom() { return *this; }
   address_map &ram() { return *this; }
+  address_map &mirror(offs_t) { return *this; }
+  address_map &noprw() { return *this; }
   address_map &share(const char *) { return *this; }
   address_map &view(memory_view &) { return *this; }
 };
@@ -179,6 +183,7 @@ template <typename R, typename... A> struct devcb<R(A...)> {
   R otherwise{};
   template <typename... T> devcb(device_t &, T... d) : otherwise(R(d)...) {}
   devcb &bind() { return *this; }
+  bool isunset() const { return !f; }
   R operator()(A... a) { return f ? f(a...) : otherwise; }
 };
 template <typename... A> struct devcb<void(A...)> {
@@ -196,6 +201,7 @@ struct devcb_read_line : devcb<int()> {
   using devcb<int()>::devcb;
 };
 using devcb_write16 = devcb<void(u16)>;
+using devcb_write32 = devcb<void(u32)>;
 template <typename R> struct devcb_read : devcb<R(offs_t)> {
   template <size_t Count> using array = devcb_array<devcb_read, Count>;
   using devcb<R(offs_t)>::devcb;
@@ -208,6 +214,7 @@ struct devcb_write8 : devcb<void(u8)> {
   void operator()(offs_t, u8 d, u8 mask) { if (mask) (*this)(d); }
 };
 template <typename F> struct device_delegate : std::function<F> {
+  void resolve_safe(int) {}
   device_delegate(device_t &) {}
   bool isnull() const { return !*this; }
   void resolve() {}
@@ -216,6 +223,7 @@ template <typename F> struct device_delegate : std::function<F> {
 using clock_update_delegate = device_delegate<void(u32)>;
 using devcb_read8 = devcb_read<u8>;
 using devcb_read16 = devcb_read<u16>;
+using devcb_read32 = devcb_read<u32>;
 
 struct device_state_entry {
   int m_index;
@@ -231,6 +239,7 @@ template <typename... T> std::string string_format(T &&...) { return ""; }
 
 namespace util { struct disasm_interface { virtual ~disasm_interface() {} }; }
 
+struct validity_checker {};
 class device_t {
 public:
   device_t(const machine_config &, device_type, const char *, device_t *, u32 clock) : m_clock(clock) {}
@@ -243,12 +252,17 @@ public:
   virtual const tiny_rom_entry *device_rom_region() const { return nullptr; }
   virtual void device_start() {}
   virtual void device_reset() {}
+  virtual void device_validity_check(validity_checker &) const {}
+  bool configured() const { return false; }
   virtual void device_pre_save() {}
   virtual void device_post_load() {}
   virtual void device_stop() {}
   virtual void device_config_complete() {}
+  virtual void device_add_mconfig(machine_config &) {}
   template <typename... T> emu_timer *timer_alloc(T &&...) { static emu_timer t; return &t; }
   u32 clock() const { return m_clock; }
+  void set_unscaled_clock(u32 clock) { m_clock = clock; }
+  void set_clock_scale(double) {}
 
 protected:
   u32 m_clock;
@@ -349,7 +363,14 @@ template <typename T> struct required_region_ptr {
 
 // A device that another uses, which the driver names with set_tag.
 struct finder_base { static constexpr int DUMMY_TAG = 0; };
-namespace attotime { inline constexpr int zero = 0; }
+namespace attotime {
+inline constexpr int zero = 0;
+inline int from_hz(u32) { return 0; }
+}
+struct XTAL {
+  u32 hz;
+  u32 value() const { return hz; }
+};
 template <typename Class> class required_device {
 public:
   required_device(device_t &, int) {}
@@ -357,4 +378,17 @@ public:
   Class *operator->() const { return m_device; }
 private:
   Class *m_device = nullptr;
+};
+
+// A device or a region of ROM that a device may have, here none.
+template <typename Class> struct optional_device {
+  optional_device(device_t &, const char *) {}
+  bool operator==(std::nullptr_t) const { return true; }
+  Class *operator->() const { return nullptr; }
+};
+struct optional_memory_region {
+  optional_memory_region(device_t &, const char *) {}
+  bool operator==(std::nullptr_t) const { return true; }
+  const optional_memory_region *operator->() const { return this; }
+  u16 &as_u16() const { static u16 none; return none; }
 };

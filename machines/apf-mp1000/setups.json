@@ -1,0 +1,103 @@
+{
+  "machine": "apf-mp1000",
+  "made": {
+    "rom": {
+      "name": "The test card's program for the console's ROM",
+      "about": "UGM's own program that starts a cartridge, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/apf-mp1000-test-card.ts",
+      "export": "apfMp1000Rom"
+    },
+    "cartridge": {
+      "name": "UGM's test card for the APF MP1000",
+      "about": "UGM's own cartridge, which shows a lamp for each key and the console's pictures, and plays two tones, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/apf-mp1000-test-card.ts",
+      "export": "apfMp1000Cartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The APF MP1000 with a cartridge whose ROM file you give. UGM knows the published ones by their ROMs, and gives each what it needs. The first player has the right controller. APF's BASIC needs the Imagination Machine, which is not described yet.",
+      "roots": [
+        "apf_mp1000"
+      ],
+      "storages": {
+        "rom": {
+          "given": "the console's ROM (a file of 2048 bytes, often called apf_4000.rom)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "set": "a game's ROM (a file of 2048 or 4096 bytes, or a .zip)"
+        }
+      }
+    },
+    {
+      "name": "A cartridge that UGM does not know, or the console's own game",
+      "about": "The APF MP1000 with any other program of up to 8 KiB, or without a cartridge: Rocket Patrol is in the console's ROM.",
+      "roots": [
+        "apf_mp1000"
+      ],
+      "parameters": {
+        "CART_RAM": {
+          "label": "Cartridge",
+          "choices": [
+            [
+              "without memory",
+              0
+            ],
+            [
+              "with 1 KiB of memory",
+              1
+            ]
+          ]
+        },
+        "LOWER": {
+          "label": "Lines that the picture of fine shapes moves by",
+          "choices": [
+            [
+              "32 (most games)",
+              1024
+            ],
+            [
+              "16",
+              512
+            ],
+            [
+              "9",
+              288
+            ],
+            [
+              "none",
+              0
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "rom": {
+          "given": "the console's ROM (a file of 2048 bytes, often called apf_4000.rom)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (up to 8 KiB)",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program and cartridge, which need no other file. Each direction and key that you hold turns its sign around. The left hand's keys 1 and 2 play a tone, 3 to 5 show the picture as shapes, and 6 holds the signs' colour.",
+      "roots": [
+        "apf_mp1000"
+      ],
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,225 @@
+// The Fairchild Channel F, first the Video Entertainment System (1976): an F8 (machines/f8) of a 3850 and two 3851, of
+// which only the ports of the first are used, a picture of 128 x 64 dots in four memories of 4,096 bits, two hand
+// controllers, five buttons and a speaker.
+//
+// One tick is half a period of the console's crystal of 3.579545 MHz; the F8's clock has 4.
+//
+// Addresses: 0000-03FF and 0400-07FF the two 3851, 0800-27FF and 3000-FFFF the cartridge, 2800-2FFF its memory if it
+// has any. Fairchild's cartridges hold 3851s too, whose further ports, timers and interrupts depend on how each was
+// made. Here every cartridge is a 3853 with its program in a plain ROM, as the last ones and home-made ones are.
+//
+// Ports, of which a bit 1 makes the pin low: 0, bits 0 to 3 the buttons Time, Mode, Hold and Start, 5 writes a dot, 6 cuts
+// the hand controllers off; 1 the right hand controller, and bits 7 and 6 the dot; 4 the left one, and the dot's column;
+// 5 the dot's row, and bits 7 and 6 the sound. A hand controller's bits: 0 right, 1 left, 2 back, 3 forward, 4 turned
+// against the clock, 5 with it, 6 pulled up, 7 pushed down.
+//
+// Everything about the picture, the sound and the controllers is from Fairchild's circuit diagram of the FVE100
+// (drawing 06-9002, 1976 and 1977), as redrawn at https://channelf.se/veswiki/index.php?title=Schematics. What it does not
+// settle, and is assumed here, stands at its place. The cartridges' memories are from MAME's bus/chanf (BSD-3-Clause; see
+// about.json derivedFrom).
+
+// The picture's counters, memories and colours.
+//
+// A line has 128 columns; the crystal's cycles are counted by twos, with half a cycle left out every second column. A row
+// is 4 lines, and a picture 66 rows, of which 64 are shown. A dot is on the screen two columns after its own number, and
+// the columns 8 to 111 are shown.
+//
+// The program's dot is written when the beam goes back after the write bit has become 0, with what the ports' pins say
+// then.
+//
+// A dot of 0 shows the row's background, and any other its own colour, or white on a black background. The background is
+// in the upper bits of the row's dots 125 and 126, and is taken over at the end of each line for the next.
+component channel_f_picture {
+  in hold: u1;              // the write bit
+  in dot: u2;
+  in column: u7;
+  in row: u6;
+  out line: u7;             // the row of the picture, up to 65
+  out frame: u1;            // the last tick of a picture
+
+  mem dots: u2[8192];
+  mem screen: u24[26624];   // 104 x 256, of the lines
+  reg h: u7;
+  reg v: u7;
+  reg quarter: u2;          // the line of the row
+  reg left: u2 = 3;         // ticks that are left of the column
+  reg behind: u2;           // the background: its bit 0 and 1
+  reg writing: u2 = 2;      // 0 waits for the beam to go back, 1 writes, 2 has written
+
+  // The colours follow from the resistors: of white's height above black, a dot has 0.205 (blue less than black, which
+  // a television shows as black) and a background 0.551; the colour signal has 0.27 of it for green, red and blue along
+  // the axes -V, V and U, and the burst's own signal is added to green and red with 0.2 along -U.
+  fn colour(value: u2, back: u2) -> u24 {
+    if value == 0 {
+      return back == 0 ? 0x000000 : back == 1 ? 0x8C71FF : back == 2 ? 0x8D8D8D : 0x3EC925;
+    }
+    if back == 0 { return 0xFFFFFF; }
+    return value == 1 ? 0x00006F : value == 2 ? 0x832000 : 0x007000;
+  }
+
+  comb {
+    line = v;
+    frame = left == 0 && h == 127 && quarter == 3 && v == 65;
+  }
+
+  tick {
+    if left != 0 {
+      left = left - 1;
+    } else {
+      // The column h is over.
+      if hold == 1 {
+        writing = 0;
+      } else if h[0] == 1 {
+        if writing == 1 { writing = 2; }
+        if writing == 0 && h >= 112 && h < 122 {
+          writing = 1;
+          dots[cat(row, column)] = dot;
+        }
+      }
+      if h == 127 {
+        behind = cat(dots[cat(v[5:0], 7'd126)][1], dots[cat(v[5:0], 7'd125)][1]);
+        quarter = quarter + 1;
+        if quarter == 0 { v = v == 65 ? 0 : v + 1; }
+      }
+      h = h + 1;
+      left = h[0] == 0 ? 3 : 2;
+      if h >= 8 && h < 112 && v < 64 {
+        screen[zext(cat(v[5:0], quarter), 15) * 104 + zext(h, 15) - 8] = colour(dots[cat(v[5:0], h - 2)], behind);
+      }
+    }
+  }
+}
+
+component channel_f(MEMORY: u2 = 0) { // the cartridge's memory: 0 none, 1 2,048 bytes, 2 Videocart 10's 1,024 bits, 3 Videocart 18's
+  in left_hand: u8;         // 1: held
+  in right_hand: u8;
+  in buttons: u5;           // Time, Mode, Hold, Start, Reset
+
+  reg phase: u2;
+  wire phi: u1;
+  inst cpu: f3850 clock phi;
+  inst psu1: f3851(PAGE = 0, PORTS = 1) clock phi;
+  inst psu2: f3851(PAGE = 1, PORTS = 0x3F) clock phi; // its ports, whose numbers the diagram does not give, are not wired
+  inst smi: f3853 clock phi;
+  inst picture: channel_f_picture;
+
+  mem program1: u8[1024];
+  mem program2: u8[1024];
+  mem cartridge: u8[63488];
+  reg cartridge_length: u16;
+  mem ram: u8[2048];
+  mem bits: u1[1024];
+  reg ports2: u16;          // the cartridge's two ports of its 1,024 bits
+  reg port: u8;             // the number on the bus in the cycle before
+
+  // The loudness falls while a tone is on, and is whole again after silence.
+  reg level: u16 = 0xFFFF;
+  reg fall: u9;
+  reg part: u7;
+
+  wire bus: u8;
+  wire at: u16;
+  wire in_ram: u1;
+  wire bits_drive: u1;
+  wire tone: u2;
+  wire high: u1;
+  wire strobe: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 78750000, seconds = 11);
+  host video screen(memory = picture.screen, width = 104, height = 256, frame = picture.frame, pixel_shape = [3, 1]);
+  host audio speaker(samples = 78750000, seconds = 1408, strobe = strobe, channels = [sound]);
+  host media program1(memory = program1);
+  host media program2(memory = program2);
+  host media cartridge(memory = cartridge, length = cartridge_length, optional = 1);
+  host pad left(input = left_hand, up = 3, down = 2, left = 1, right = 0, buttons = [7, 6, 5, 4],
+    labels = ["Push down", "Pull up", "Turn right", "Turn left"]);
+  host pad right(input = right_hand, up = 3, down = 2, left = 1, right = 0, buttons = [7, 6, 5, 4],
+    labels = ["Push down", "Pull up", "Turn right", "Turn left"]);
+  host pad console(input = buttons, buttons = [0, 1, 2, 3, 4], labels = ["1 (Time)", "2 (Mode)", "3 (Hold)", "4 (Start)", "Reset"]);
+
+  // The cartridge's ports are 24 and 25, or 20 and 21. Of the first, bit 0 writes, 1 and 2 are two bits of the address, 3 is
+  // the bit to write and 7 the bit read; the second has the rest of the address.
+  fn is_bits(number: u8) -> u1 { return MEMORY >= 2 && number[7:1] == (MEMORY == 2 ? 0x12 : 0x10); }
+  fn place(first: u8, second: u8) -> u10 { return cat(second[7:5], second[3:1], first[1], first[2], second[4], second[0]); }
+
+  comb {
+    phi = phase == 3;
+    bus = (cpu.drives == 1 ? cpu.dout : 0xFF) & (psu1.drives == 1 ? psu1.dout : 0xFF) & (psu2.drives == 1 ? psu2.dout : 0xFF)
+      & (smi.drives == 1 ? smi.dout : 0xFF) & (bits_drive == 1 ? (port[0] == 1 ? ports2[15:8]
+      : ports2[0] == 0 ? cat(bits[place(ports2[7:0], ports2[15:8])], ports2[6:0]) : ports2[7:0]) : 0xFF);
+
+    // A hand controller's part that is not held makes its pin low; those of 6 and 7 of the right and all of the left are
+    // cut off by bit 6 of port 0.
+    cpu.reset = buttons[4];
+    cpu.pins0 = cat(4'd15, buttons[3:0]);
+    cpu.pins1 = cpu.port0[6] == 1 ? cat(2'd3, right_hand[5:0]) : right_hand;
+    psu1.pins_a = cpu.port0[6] == 1 ? 0xFF : left_hand;
+    psu1.pins_b = 0xFF;
+    psu2.pins_a = 0xFF;
+    psu2.pins_b = 0xFF;
+
+    cpu.bus = bus;
+    cpu.irq = smi.irq;
+    psu1.romc = cpu.romc;
+    psu1.ends = cpu.ends;
+    psu1.bus = bus;
+    psu1.rom = program1[psu1.place];
+    psu1.external = 0;
+    psu1.first = 1;
+    psu2.romc = cpu.romc;
+    psu2.ends = cpu.ends;
+    psu2.bus = bus;
+    psu2.rom = program2[psu2.place];
+    psu2.external = 0;
+    psu2.first = 1;
+    at = smi.address;
+    in_ram = MEMORY == 1 && at[15:11] == 5;
+    bits_drive = cpu.romc == 0x1B && is_bits(port);
+    smi.romc = cpu.romc;
+    smi.ends = cpu.ends;
+    smi.bus = bus;
+    smi.answers = in_ram == 1 || (at >= 0x0800 && at - 0x0800 < cartridge_length);
+    smi.din = in_ram == 1 ? ram[at[10:0]] : cartridge[at - 0x0800];
+    smi.external = 0;
+    smi.first = 1;
+
+    let color: u8 = ~cpu.port1 & cpu.pins1;
+    let across: u8 = ~psu1.port_a & psu1.pins_a;
+    picture.hold = cpu.port0[5];
+    picture.dot = color[7:6];
+    picture.column = across[6:0];
+    picture.row = ~psu1.port_b[5:0];
+
+    // The tones are the picture's rows: 2 on and 2 off, 4 and 4, or 8 and 8 in the second half of the picture alone.
+    tone = psu1.port_b[7:6];
+    high = tone == 1 ? picture.line[1] : tone == 2 ? picture.line[2] : tone == 3 ? picture.line[3] & picture.line[5] : 0;
+    strobe = part == 0;
+    sound = high == 1 ? level >> 2 : 0;
+  }
+
+  tick {
+    phase = phase + 1;
+    if phi == 1 && cpu.ends == 1 {
+      if smi.wr == 1 && in_ram == 1 { ram[at[10:0]] = bus; }
+      if cpu.romc == 0x1A && is_bits(port) == 1 {
+        if port[0] == 1 {
+          ports2[15:8] = bus;
+        } else {
+          ports2[7:0] = bus;
+          if bus[0] == 1 { bits[place(bus, ports2[15:8])] = bus[3]; }
+        }
+      }
+      port = bus;
+    }
+    // A capacitor of 4.7 uF with about 2 kilohms: a 128th less every 512 ticks, for a time constant of 9 ms.
+    if tone == 0 {
+      level = 0xFFFF;
+      fall = 0;
+    } else {
+      fall = fall + 1;
+      if fall == 0 { level = level - (level >> 7); }
+    }
+    part = part + 1;
+  }
+}

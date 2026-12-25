@@ -1,0 +1,52 @@
+{
+  "machine": "vmu",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "vmu",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/vmu-test-card.ts), a formatted memory card with one game, started from power-on by UGM's own start-up ROM (checks/vmu-rom.ts), finds in 29 parts what Marcus Comstedt's pages say: how often timer 0 and timer 1 overflow in half a second, with halves of 8 bits and with 16; the order of three interrupts; the start-up ROM's functions that write, compare and read the flash memory, and that count the date over the end of a century and of February; a write of the flash memory that nothing unlocked; the work RAM's address, which moves on; and the sleep that a key ends. The display shows every dot of the lamps for seven keys, and of the start-up ROM's clock after the Mode key; the sign of a game is on; and the buzzer carries the tone that timer 1 makes. Not judged: the cycle in which an interrupt begins, the frequency of the RC oscillator, the sound's level, and Sega's start-up ROM, which was not tried.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's Visual Memory Unit test card and the results that its code gives",
+        "url": "checks/vmu-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Marcus Comstedt's pages on the Visual Memory System",
+          "url": "http://mc.pp.se/dc/vms/"
+        }
+      },
+      "check": "vmu-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 29,
+        "passing": 29
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "vmu",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), vmu runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that vmu uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs vmu).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "vmu-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

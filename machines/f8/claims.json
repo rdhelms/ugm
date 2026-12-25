@@ -1,0 +1,52 @@
+{
+  "machine": "f8",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-the-guide",
+      "subject": "f8",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 77 units of checks/f8-guide.ts (the instructions, the 3853's interrupts and timer, the 3851's ports, timer and interrupt, and the reset), in 200 cases or one for each case that the unit has, that unit's instruction, with registers, flags, memory and pins from a pseudo-random sequence, gives the registers, the flags, the 64 bytes, the addresses, the memory, the ports and the clocks that the check's own account of Fairchild's guide gives. Not in the guide, and so not compared: how long the acknowledgement of an interrupt takes, and what codes do that are no instructions. No original processor has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's cases for the F8",
+        "url": "checks/f8-guide.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Fairchild's Guide to Programming the Fairchild F8 Microcomputer (1976)",
+          "url": "https://channelf.se/files/channelf/F8_Guide_to_Programming.pdf"
+        }
+      },
+      "check": "f8-guide",
+      "expect": {
+        "unit": "instruction or mechanism",
+        "total": 77,
+        "passing": 77
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "f8",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), f8 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that f8 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs f8).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "f8-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

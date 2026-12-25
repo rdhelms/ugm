@@ -52,6 +52,8 @@ component mc6845(TYPE: u2 = 0) {
   out hsync: u1;
   out vsync: u1;
   out interlaced: u1; // 1: a field shows every second line of the picture
+  out column: u8;     // the character of the line
+  out rows: u7;       // the rows of the frame before this one
 
   // The bits that each register holds.
   const HELD: u8[16] = [0xFF, 0xFF, 0xFF, 0xFF, 0x7F, 0x1F, 0x7F, 0x7F, 0xFF, 0x1F, 0x7F, 0x1F, 0x3F, 0xFF, 0x3F, 0xFF];
@@ -95,6 +97,8 @@ component mc6845(TYPE: u2 = 0) {
     interlaced = r[8][1:0] == 3;
     last_line = interlaced == 1 ? line == cat(r[9][4:1], 1'b0) : line == r[9][4:0];
     ma = here;
+    column = h;
+    rows = row;
     ra = interlaced == 1 && adjusting == 0 ? cat(line[4:1], odd) : line;
     de_now = across & down;
     let first: u5 = r[10][4:0];

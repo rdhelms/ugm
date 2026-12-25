@@ -1,0 +1,94 @@
+{
+  "machine": "microvision",
+  "made": {
+    "test_card": {
+      "name": "UGM's test cartridge",
+      "about": "UGM's own cartridge, which shows a lamp for each button and the place of the knob, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/microvision-test-card.ts",
+      "export": "microvisionTestCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Microvision with a cartridge whose ROM file you give. UGM knows the cartridge by its ROM, and with it the rest of what is in the cartridge: the processor's speed, the knob's circuit and the buttons that are free. The knob is the pointer's place across the picture. The cartridges with an Intel 8021, whose files have 1024 bytes, do not work.",
+      "roots": [
+        "microvision"
+      ],
+      "storages": {
+        "cartridge": {
+          "set": "a game's ROM (a file of 2048 bytes, or a .zip)"
+        }
+      }
+    },
+    {
+      "name": "A cartridge that UGM does not know",
+      "about": "The Microvision with any program of 2048 bytes for a TMS1100. If the picture is in pieces, choose the other table.",
+      "roots": [
+        "microvision"
+      ],
+      "parameters": {
+        "PLA": {
+          "label": "Table of the pins O",
+          "choices": [
+            [
+              "The first (each four dots in order)",
+              0
+            ],
+            [
+              "The other (each four dots turned around)",
+              1
+            ]
+          ]
+        },
+        "KNOB": {
+          "label": "Knob",
+          "choices": [
+            [
+              "The cartridge uses it",
+              1
+            ],
+            [
+              "It does not",
+              0
+            ]
+          ]
+        },
+        "CLOCK": {
+          "label": "Processor's clock",
+          "choices": [
+            [
+              "500 kHz",
+              500
+            ],
+            [
+              "550 kHz",
+              550
+            ],
+            [
+              "350 kHz",
+              350
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (2048 bytes)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test cartridge",
+      "about": "UGM's own cartridge: a lamp for each of the 12 buttons, which fills while you hold it, with a tone, and on the right edge a dot that goes down as you move the pointer to the right.",
+      "roots": [
+        "microvision"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

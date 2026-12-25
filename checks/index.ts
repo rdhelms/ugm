@@ -2,6 +2,7 @@
 
 import { amiga500VAmiga, amiga500VAmigaDiffers } from './amiga500-vamiga.ts';
 import type { Check } from '../src/evidence.ts';
+import { arcadia2001TestCard } from './arcadia-2001-test-card.ts';
 import { cocoWiring } from './coco-wiring.ts';
 import { electronWiring } from './electron-wiring.ts';
 import { tapeDeckUef } from './tape-deck-uef.ts';
@@ -72,6 +73,7 @@ import { huc6280SingleStep } from './huc6280-singlesteptests.ts';
 import { huc6280PsgMame } from './huc6280-psg-mame.ts';
 import { pcEngineAres } from './pc-engine-ares.ts';
 import { pcEngineCdAres } from './pc-engine-cd-ares.ts';
+import { supergrafxAres } from './supergrafx-ares.ts';
 import { v30mzAres } from './v30mz-ares.ts';
 import { neoGeoPocketAres } from './neo-geo-pocket-ares.ts';
 import { tlcs900hAres } from './tlcs900h-ares.ts';
@@ -79,6 +81,12 @@ import { s1c88Manual } from './s1c88-manual.ts';
 import { s2650Manual } from './s2650-manual.ts';
 import { cdp1802Manual } from './cdp1802-manual.ts';
 import { cop410DataSheet } from './cop410-data-sheet.ts';
+import { ucom87DataSheet } from './ucom87-data-sheet.ts';
+import { f8Guide } from './f8-guide.ts';
+import { sm8500Mame } from './sm8500-mame.ts';
+import { microvisionCard } from './microvision-test-card.ts';
+import { tms1000Mame } from './tms1000-mame.ts';
+import { epochTv1 } from './epoch-tv1.ts';
 import { wdc65c02SingleStep } from './wdc65c02-singlesteptests.ts';
 import { mikeyHandy, suzyHandy } from './lynx-handy.ts';
 import { lynxHandy } from './lynx-console-handy.ts';
@@ -124,6 +132,20 @@ import { supervisionTestCard } from './supervision-test-card.ts';
 import { vc4000TestCard } from './vc4000-test-card.ts';
 import { studio2TestCard } from './studio2-test-card.ts';
 import { adventureVisionTestCard } from './adventure-vision-test-card.ts';
+import { gamePocketTestCard } from './game-pocket-test-card.ts';
+import { channelFTestCard } from './channel-f-test-card.ts';
+import { gameComTestCard } from './game-com-test-card.ts';
+import { lc8670Mame } from './lc8670-mame.ts';
+import { gx4000TestCard } from './gx4000-test-card.ts';
+import { apfMp1000TestCard } from './apf-mp1000-test-card.ts';
+import { rx78TestCard } from './rx-78-test-card.ts';
+import { socratesTestCard } from './socrates-test-card.ts';
+import { superVision8000TestCard } from './super-vision-8000-test-card.ts';
+import { videobrainTestCard } from './videobrain-test-card.ts';
+import { tms1000GamesCard } from './tms1000-games-test-card.ts';
+import { vmuTestCard } from './vmu-test-card.ts';
+import { pocketstationTestCard } from './pocketstation-test-card.ts';
+import { scvTestCard } from './super-cassette-vision-test-card.ts';
 import { megaDuckTestCard } from './mega-duck-test-card.ts';
 import { myVisionTestCard } from './my-vision-test-card.ts';
 import { cps1Mame } from './cps1-mame.ts';
@@ -186,10 +208,12 @@ import { genesisHomebrew } from './genesis-homebrew.ts';
 import { anticAcid800, atari5200Acid5200, atari8bitAcid800, gtiaAcid800, mos6502Acid800, mos6520Acid800, pokeyAcid800 } from './atari8bit-acid800.ts';
 import { atari8bitTestCard } from './atari8bit-test-card.ts';
 import { c64TestCard } from './c64-test-card.ts';
+import { maxMachineTestCard } from './max-machine-test-card.ts';
 import { c64Lorenz, mos6510Lorenz, mos6526Lorenz } from './c64-lorenz.ts';
 import { c1541Load } from './c1541-load.ts';
 import { mos6522ViaSr } from './mos6522-via-sr.ts';
 import { mos6522Viavarious } from './mos6522-viavarious.ts';
+import { m6800Mame } from './m6800-mame.ts';
 import { m6809Mame } from './m6809-mame.ts';
 import { mariaMame } from './maria-mame.ts';
 import { atari7800TestCardCheck } from './atari7800-test-card.ts';
@@ -219,7 +243,7 @@ export const CHECKS: Check[] = [
   astrocadeTestCard,
   intellivisionTestCard,
   megaDuckTestCard,
-  supervisionTestCard, vc4000TestCard, studio2TestCard, adventureVisionTestCard,
+  supervisionTestCard, vc4000TestCard, arcadia2001TestCard, studio2TestCard, adventureVisionTestCard, gamePocketTestCard, channelFTestCard, gameComTestCard, pocketstationTestCard, vmuTestCard, lc8670Mame, superVision8000TestCard, apfMp1000TestCard, gx4000TestCard, rx78TestCard, socratesTestCard, videobrainTestCard, tms1000GamesCard, scvTestCard,
   pokemonMiniTestCard,
   myVisionTestCard,
   pv1000TestCard,
@@ -249,7 +273,7 @@ export const CHECKS: Check[] = [
   vr4300Ares, rspAres, rdpAres, n64Ares, n64PictureAres, n64TestCard,
   genesisHomebrew,
   mos6502Acid800, anticAcid800, gtiaAcid800, pokeyAcid800, mos6520Acid800, atari8bitAcid800, atari8bitTestCard, atari5200Acid5200,
-  c64TestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz, c1541Load, mos6522Viavarious, mos6522ViaSr,
+  c64TestCard, maxMachineTestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz, c1541Load, mos6522Viavarious, mos6522ViaSr,
   cga86box,
   ega86box,
   vga86box,
@@ -310,13 +334,13 @@ export const CHECKS: Check[] = [
   snesAresWasm,
   huc6280SingleStep,
   huc6280PsgMame,
-  pcEngineAres, pcEngineCdAres,
-  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, cdp1802Manual, cop410DataSheet, neoGeoPocketAres,
+  pcEngineAres, pcEngineCdAres, supergrafxAres,
+  v30mzAres, wonderswanAres, wonderswanTimingTest, wonderswanCpuTest, wonderswanHwTest, tlcs900hAres, s1c88Manual, s2650Manual, cdp1802Manual, cop410DataSheet, ucom87DataSheet, f8Guide, sm8500Mame, tms1000Mame, microvisionCard, epochTv1, neoGeoPocketAres,
   wdc65c02SingleStep,
   suzyHandy,
   mikeyHandy,
   lynxHandy,
-  m6809Mame, vectrexTestCardCheck,
+  m6800Mame, m6809Mame, vectrexTestCardCheck,
   mariaMame, atari7800TestCardCheck,
   gbaAresWasm, gbaHomebrew,
   gbaJsmolka,

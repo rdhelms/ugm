@@ -1,0 +1,52 @@
+{
+  "machine": "apf-mp1000",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "apf_mp1000",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test cartridge (checks/apf-mp1000-test-card.ts), started by a program of UGM's own in place of the console's ROM, shows and sounds in 36 parts what it means to: every dot of a page of all 64 signs, as they are and turned around, and the blocks of colour; one interrupt in each picture; each direction and key of the two hands, held alone, by its lamp, and with some of them two tones, the picture as shapes of 4 x 16 and of 8 x 16 pixels, and the same with the latch held; and a cartridge with RAM. The memory, the ports, the keys and the picture's ways are those of MAME's driver, and so are the numbers that move the picture of 8 x 16 shapes, which MAME found by trial and calls hacks: MAME says that some cartridges have wrong colours with them, and lists eight of them as not supported. No original console, no ROM of APF's and no published cartridge has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test cartridge for the APF MP1000",
+        "url": "checks/apf-mp1000-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's apf.cpp and mc6847.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/apf/apf.cpp"
+        }
+      },
+      "check": "apf-mp1000-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 36,
+        "passing": 36
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "apf_mp1000",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), apf_mp1000 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that apf_mp1000 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs apf_mp1000).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "apf-mp1000-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

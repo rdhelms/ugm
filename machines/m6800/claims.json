@@ -1,0 +1,52 @@
+{
+  "machine": "m6800",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "m6800",
+      "statement": "On the WebAssembly tier (src/wasm.ts), for each of the 197 opcodes that Motorola defines, 64 cases, each the instruction with registers, condition codes, operands and interrupt lines from a pseudo-random sequence, leave the registers, take as many cycles, and write the same bytes to the same addresses in the same order as in MAME's 6800, with the interrupt that follows and, after CLI and TAP, the next instruction; compared by the SHA-256 of all of an opcode's results (checks/m6800-mame.ts). Not compared: what a cycle without a write does on the bus, the two highest bits of the condition codes, which MAME's TAP and RTI clear and UGM has at 1, the reset, and the opcodes that Motorola does not define.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's 6800 (src/devices/cpu/m6800), driven by test/m6800-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/tree/mame0270/src/devices/cpu/m6800",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's 6800 (src/devices/cpu/m6800) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/tree/mame0270/src/devices/cpu/m6800"
+        }
+      },
+      "check": "m6800-mame",
+      "expect": {
+        "unit": "opcode",
+        "total": 197,
+        "passing": 197
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "m6800_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), m6800_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that m6800_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs m6800_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "m6800-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

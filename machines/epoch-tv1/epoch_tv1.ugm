@@ -1,0 +1,258 @@
+// EPOCH TV-1, the picture chip of the Epoch Super Cassette Vision (1984): a background of 32 by 16 cells, which are
+// characters or coarse graphics, and 128 sprites of 16 by 16 dots over it, in 16 colours.
+//
+// One tick is one dot: 3.5 periods of the crystal of 14.318181 MHz. A row has 260 of them, a picture 263 rows. In columns
+// 23 to 230 of rows 16 to 247 `shown` is 1 and `color` is the dot's colour; `vbl` is 1 in the rows between the pictures.
+// `character` asks for a byte of the characters' ROM, which belongs to this chip, and `character_data` brings it in the
+// same tick.
+//
+// The processor's side: `clock_enable` is 1 in the ticks in which the processor has a clock, and the other inputs are its
+// pins (machines/ucom87), without `rd` when it reads the ROM inside it. The chip looks at bit 15 and bits 12 to 0 of the address: 0000-0FFF the memory with the sprites'
+// patterns, a chip beside this one that is described here with it; 1000-11FF the cells, 1200-13FF the sprites, 1400-1403
+// the registers, which cannot be read, and 1600 the sound chip, which `sound` selects.
+//
+// Every two rows, the chip goes over the sprites, the lowest number first, for 251 steps of two dots: a step for each
+// sprite, and for one that has dots in these two rows a step more and one for each four dots of its width. What is drawn
+// goes into a buffer and is shown two rows later. A sprite's line counter is in its own entry of the chip's copy of the
+// sprites, which is made anew in rows 258 to 261 unless register 0 forbids it. While the processor uses the patterns'
+// memory, the chip reads 0 there.
+//
+// Sources: the measurements of a console in doc/epochtv1.txt of the MiSTer project's Super Cassette Vision
+// (https://github.com/MiSTer-devel/SuperCassetteVision_MiSTer), of which only this text was read, for the timing, the
+// registers, the steps and the line counter; MAME's scv.cpp (BSD-3-Clause; see about.json derivedFrom) and Toshiya Takeda's
+// notes (http://takeda-toshiya.my.coocan.jp/scv/scv.pdf) for the linked, split and two-coloured sprites. Where they
+// differ on which half of a cell's byte is the upper half of the cell, this follows the two that agree, MAME and Takeda.
+// Assumed: a sprite that is split in height shows nothing for the line counter's 4 to 7; the addresses that no source
+// names select nothing.
+
+component epoch_tv1 {
+  in reset: u1;
+  in clock_enable: u1;
+  in addr: u16;
+  in rd: u1;
+  in wr: u1;
+  in opcode: u1;
+  in last: u1;
+  in din: u8;
+  in character_data: u8;
+  out dout: u8;
+  out selected: u1;
+  out wait: u1;
+  out sound: u1;
+  out vbl: u1;
+  out character: u10;
+  out shown: u1;
+  out color: u4;
+  out frame: u1;       // 1 in the tick after a picture's last dot
+
+  mem patterns: u8[4096];
+  mem cells: u8[512];
+  mem sprites: u8[512];     // as the processor sees them
+  mem active: u8[512];      // as the chip draws them
+  mem buffer: u4[1024];     // two rows that are drawn and two that are shown
+
+  reg column: u9;
+  reg row: u9;
+  reg r0: u8;
+  reg r1: u8;
+  reg r2: u8;
+  reg r3: u8;
+  reg s0: u8;               // the registers as they were in row 257
+  reg s1: u8;
+  reg s2: u8;
+  reg s3: u8;
+  reg blank: u1;
+  reg cell: u8;             // the cell that is shown, and whether it is a character
+  reg text: u1;
+  reg next_cell: u8;
+  reg next_text: u1;
+  reg done: u1;
+  reg clocks: u3;           // the access's clocks so far
+
+  reg steps: u8;            // left in these two rows
+  reg pair: u7;             // which two rows are drawn
+  reg number: u8;           // the sprite; 128 after the last
+  reg drawing: u1;
+  reg ready: u1;            // the step before the first four dots is over
+  reg part: u3;
+  reg y: u8;                // the sprite's entry, with its line counter before it counted
+  reg look: u8;
+  reg x: u8;
+  reg shape: u8;
+
+  wire copying: u1;
+  wire background: u4;
+
+  // The colour of a two-coloured sprite's second pattern.
+  fn second(c: u4, high: u1) -> u4 {
+    match c {
+      0 => { return 0; }
+      1 => { return high == 1 ? 1 : 15; }
+      2 => { return high == 1 ? 8 : 12; }
+      3 => { return high == 1 ? 11 : 13; }
+      4 => { return high == 1 ? 2 : 10; }
+      5 => { return high == 1 ? 3 : 11; }
+      6 => { return high == 1 ? 10 : 8; }
+      7 => { return 9; }
+      8 => { return high == 1 ? 4 : 6; }
+      9 => { return high == 1 ? 5 : 7; }
+      10 => { return high == 1 ? 12 : 4; }
+      11 => { return high == 1 ? 13 : 5; }
+      12 => { return high == 1 ? 6 : 2; }
+      13 => { return high == 1 ? 7 : 3; }
+      14 => { return high == 1 ? 14 : 1; }
+      _ => { return high == 1 ? 15 : 1; }
+    }
+  }
+
+  comb {
+    let place: u13 = addr[12:0];
+    let mine: u1 = addr[15] == 0 && (rd | wr) == 1;
+    let is_cell: u1 = place[12:9] == 0b1000;
+    let is_sprite: u1 = place[12:9] == 0b1001;
+    copying = row >= 258 && row < 262 && s0[3] == 0;
+    selected = mine;
+    sound = mine == 1 && place[12:9] == 0b1011;
+    dout = place[12] == 0 ? patterns[place[11:0]] : is_cell == 1 ? cells[place[8:0]] : is_sprite == 1 && copying == 0 ? sprites[place[8:0]] : 0xff;
+    wait = mine == 1 && clocks < (opcode == 1 ? 3 : 2) + (wr == 1 ? 1 : is_cell == 1 ? 3 : 2);
+
+    let across: u9 = column - 4;
+    character = cat(cell[6:0], row[2:0]);
+    background = text == 1 ? (row[3] == 0 && (character_data >> (~across[2:0]))[0] == 1 ? s3[7:4] : s3[3:0])
+      : s0[1:0] == 1 ? ((cell >> (cat(~row[3:2], ~across[2])))[0] == 1 ? s1[7:4] : s1[3:0])
+      : s0[1:0] == 3 ? (row[3] == 0 ? cell[7:4] : cell[3:0]) : s1[3:0];
+    shown = row >= 16 && row < 248 && column >= 23 && column < 231;
+    let over: u4 = buffer[cat(~row[1], row[0], column[7:0])];
+    color = over != 0 ? over : background;
+    vbl = blank;
+    frame = done;
+  }
+
+  // One step over the sprites.
+  proc step() {
+    let i: u9 = cat(number[6:0], 2'd0);
+    if drawing == 0 {
+      y = active[i];
+      look = active[i + 1];
+      x = active[i + 2];
+      shape = active[i + 3];
+      let from: u4 = look[7:4];
+      if y[7:1] + zext(from, 7) == pair && look[3:0] != 0 {
+        let two: u1 = s0[5] & number[5] & (x[0] | y[0]);
+        let tall: u1 = y[0] & ~(shape[7] & shape[6]) & ~two;
+        active[i + 1] = cat(tall == 0 && from >= 7 ? 4'd0 : from + 1, look[3:0]);
+        drawing = 1;
+        ready = 0;
+        part = 0;
+      } else {
+        number = number + 1;
+      }
+    } else if ready == 0 {
+      ready = 1;
+    } else {
+      let split: u1 = shape[7];
+      let halves: u1 = split & shape[6];                     // it is split in height too
+      let link_x: u1 = x[0] & ~split;
+      let link_y: u1 = y[0] & ~halves;
+      let two: u1 = s0[5] & number[5] & (link_x | link_y);
+      let line: u4 = look[7:4];
+      let narrow: u3 = split == 1 ? 2 : 4;                   // bytes of a pattern's row
+      let other: u1 = part >= narrow;                        // the pattern on the right, or the second one
+      let byte: u2 = (split == 1 ? part & 1 : part & 3)[1:0] + (split == 1 && x[0] == 1 ? 2 : 0);
+      let base: u7 = shape[6:0];
+      let pattern: u7 = two == 1 ? (other == 1 ? base ^ cat(3'd0, link_x, 2'd0, link_y) : base)
+        : base | (other == 1 ? 8 : 0) | (link_y == 1 && line[3] == 1 ? 1 : 0);
+      let in_line: u3 = halves == 1 ? cat(y[0], line[1:0]) : line[2:0];
+      let used: u1 = addr[15] == 0 && addr[12] == 0 && (rd | wr) == 1;
+      let v: u8 = used == 1 || halves == 1 && line[2] == 1 ? 0 : patterns[cat(pattern, in_line, byte)];
+      let c: u4 = two == 1 && other == 1 ? second(look[3:0], number[6]) : look[3:0];
+      let left: u9 = zext(cat(x[7:1], 1'd0), 9) + zext(cat(two == 1 && other == 1 ? part - narrow : part, 2'd0), 9);
+      for k: u3 in 0..4 {
+        let at: u9 = left + zext(k, 9);
+        if at < 256 {
+          if (v >> (7 - k))[0] == 1 { buffer[cat(pair[0], 1'd0, at[7:0])] = c; }
+          if (v >> (3 - k))[0] == 1 { buffer[cat(pair[0], 1'd1, at[7:0])] = c; }
+        }
+      }
+      let end: u3 = two == 1 ? narrow + narrow - 1 : link_x == 1 ? 7 : narrow - 1;
+      if part == end {
+        drawing = 0;
+        number = number + 1;
+      } else {
+        part = part + 1;
+      }
+    }
+  }
+
+  tick {
+    if clock_enable == 1 {
+      if last == 1 && wr == 1 && addr[15] == 0 {
+        let place: u13 = addr[12:0];
+        if place[12] == 0 { patterns[place[11:0]] = din; }
+        else if place[12:9] == 0b1000 { cells[place[8:0]] = din; }
+        else if place[12:9] == 0b1001 { if copying == 0 { sprites[place[8:0]] = din; } }
+        else if place[12:2] == 0b10100000000 {
+          match place[1:0] {
+            0 => { r0 = din; }
+            1 => { r1 = din; }
+            2 => { r2 = din; }
+            _ => { r3 = din; }
+          }
+        }
+      }
+      clocks = last == 1 || (rd | wr) == 0 ? 0 : clocks == 7 ? 7 : clocks + 1;
+    }
+
+    // A dot of the buffer that has been shown is free for the next two rows.
+    if column < 256 { buffer[cat(~row[1], row[0], column[7:0])] = 0; }
+
+    if copying == 1 {
+      let n: u9 = ((row - 258) * 130 + zext(column[8:1], 9))[8:0];
+      if column[0] == 1 && (row < 261 || column < 244) { active[n] = sprites[n]; }
+    }
+
+    // The next cell is read three dots before its first.
+    if column[2:0] == 1 {
+      let tx: u5 = column[7:3];
+      next_cell = cells[cat(row[7:4], tx)];
+      next_text = ((tx < cat(s2[3:0], 1'd0)) != s0[6]) && ((row[7:4] < s2[7:4]) != s0[7]);
+    } else if column[2:0] == 3 {
+      cell = next_cell;
+      text = next_text;
+    }
+
+    if steps != 0 && column[0] == 1 {
+      if number < (s0[2] == 1 ? 64 : 128) { step(); }
+      steps = steps - 1;
+    }
+
+    done = 0;
+    if column == 257 {
+      if row == 247 { blank = 1; done = 1; }
+      if row == 15 { blank = 0; }
+    }
+    if column == 259 {
+      column = 0;
+      row = row == 262 ? 0 : row + 1;
+      if row == 257 {
+        s0 = r0;
+        s1 = r1;
+        s2 = r2;
+        s3 = r3;
+      }
+      if row[0] == 0 {
+        steps = s0[4] == 1 && row >= 2 && row < 254 ? 251 : 0;
+        pair = row[7:1];
+        number = 0;
+        drawing = 0;
+      }
+    } else {
+      column = column + 1;
+    }
+    if reset == 1 {
+      row = 0;
+      column = 0;
+      steps = 0;
+    }
+  }
+}

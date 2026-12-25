@@ -1,0 +1,52 @@
+{
+  "machine": "pocketstation",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "pocketstation",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/pocketstation-test-card.ts), a memory card with one program of two blocks that lie apart, started from power-on by UGM's own start-up ROM (checks/pocketstation-kernel.ts), finds in 21 parts what Martin Korth's psx-spx says: the file's blocks at one place; a byte read from the flash memory; writes of the flash memory with and without its three unlocking writes; the processor's clock at the speeds 5 to 8, by timer 2 against the clock's 4096 Hz; the calendar over the end of a century and of a leap year's February; the timers' interrupt and fast interrupt; CLK_STOP and the fire button that ends it; and the functions SWI 1, 3, 4, 8, 9, $0C, $0D, $0E and $16. The display shows every dot of the chooser's pictures and of the program's lamps for the five buttons, and the loudspeaker carries the tone that timer 1 makes, within 1 Hz. Not judged: the time that memory takes, the sound's level, and the start-up ROM of Sony's, which was not tried.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's PocketStation test card and the results that its code gives",
+        "url": "checks/pocketstation-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "Martin Korth's psx-spx, chapter \"Pocketstation\"",
+          "url": "https://psx-spx.consoledev.net/pocketstation/"
+        }
+      },
+      "check": "pocketstation-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 21,
+        "passing": 21
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "pocketstation",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), pocketstation runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that pocketstation uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs pocketstation).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "pocketstation-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

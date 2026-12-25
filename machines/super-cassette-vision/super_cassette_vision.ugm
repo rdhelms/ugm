@@ -1,0 +1,161 @@
+// The Epoch Super Cassette Vision (1984), also sold by Yeno: a uPD7801 (machines/ucom87) with a crystal of 4 MHz, the
+// picture chip EPOCH TV-1 (machines/epoch-tv1) and the sound chip uPD1771C-017 (machines/upd1771).
+//
+// One tick is a dot of the picture, 45/11 million of them in a second. 22 of 45 have a clock of the processor, 11 of 30 one
+// of the sound chip.
+//
+// Addresses: 0000-0FFF the ROM inside the processor; from there to 7FFF the picture chip, which selects the sound chip;
+// 8000-FF7F the cartridge; FF80-FFFF the processor's own memory. Files of 64 and 128 KiB have banks of 32 KiB, which bits 5
+// and 6 of port C choose. With MEMORY = 1 the cartridge has memory of its own: with a file of up to 32 KiB 8 KiB at E000
+// while bit 5 is 1, with a larger one 4 KiB at F000 while bit 6 is 1.
+//
+// Port A chooses, with a 0, what port B reads, where 0 is a button that is held; bit 0 of port C is the pause button, and
+// bit 3 goes to the sound chip. The picture chip's signal between the pictures is INT2, and the sound chip's answer INT1.
+//
+// Sources: MAME's scv.cpp and the cartridges of its bus/scv (BSD-3-Clause; see about.json derivedFrom), Toshiya Takeda's
+// notes (http://takeda-toshiya.my.coocan.jp/scv/scv.pdf), and for the picture chip's side the measurements that
+// machines/epoch-tv1 names. The three levels of the colours are MAME's, from a console's voltages. Not described: the
+// version for PAL.
+
+component super_cassette_vision(MEMORY: u1 = 0) {
+  in left_pad: u6;     // 1 held: up, down, left, right, and the two buttons
+  in right_pad: u6;
+  in number_keys: u12; // 0 to 9, Clear, Enter
+  in pause: u1;
+
+  inst cpu: ucom87;
+  inst tv: epoch_tv1;
+  inst voice: upd1771;
+
+  mem firmware: u8[4096];
+  mem characters: u8[1024];
+  mem cartridge: u8[131072];
+  reg cartridge_length: u32;
+  mem ram: u8[8192];          // the cartridge's
+  mem picture: u24[48256];
+
+  reg dot: u16;
+  reg turn: u6;               // of the processor's clocks, in 45ths
+  reg voice_turn: u5;         // of the sound chip's, in 30ths
+  reg sending: u1;            // a byte for the sound chip
+  reg sent: u8;
+  reg count: u5;
+
+  wire frame: u1;
+  wire strobe: u1;
+  wire sound: u16;
+  wire inside: u1;
+  wire at_ram: u1;
+
+  host clock main(ticks = 45000000, seconds = 11);
+  host video screen(memory = picture, width = 208, height = 232, frame = frame);
+  host audio speaker(samples = 46875, strobe = strobe, channels = [sound]);
+  host media firmware(memory = firmware);
+  host media characters(memory = characters);
+  host media cartridge(memory = cartridge, length = cartridge_length, optional = 1);
+  host save cartridge_memory(memory = ram);
+  host pad left(input = left_pad, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Button 1", "Button 2"]);
+  host pad right(input = right_pad, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Button 1", "Button 2"]);
+  host pad keypad(input = number_keys, buttons = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    labels = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Clear", "Enter"]);
+  host pad console(input = pause, buttons = [0], labels = ["Pause"]);
+
+  const COLOURS: u24[16] = [
+    0x0000A1, 0x000000, 0x0000FF, 0xA100FF, 0x00FF00, 0xA1FFA1, 0x00FFFF, 0x00A100,
+    0xFF0000, 0xFFA100, 0xFF00FF, 0xFFA1A1, 0xFFFF00, 0xA1A100, 0xA1A1A1, 0xFFFFFF,
+  ];
+
+  fn cartridge_byte(a: u15, banks: u2) -> u8 {
+    if cartridge_length == 0 { return 0xff; }
+    let bank: u2 = cartridge_length <= 32768 ? 0 : cartridge_length <= 65536 ? cat(1'd0, banks[0]) : banks;
+    let within: u15 = cartridge_length <= 8192 ? zext(a[12:0], 15) : cartridge_length <= 16384 ? zext(a[13:0], 15) : a;
+    return cartridge[cat(bank, within)];
+  }
+
+  // The buttons that a line of port A brings to port B.
+  fn held(line: u3) -> u8 {
+    match line {
+      0 => { return cat(2'd0, right_pad[4], right_pad[0], right_pad[2], left_pad[4], left_pad[0], left_pad[2]); }
+      1 => { return cat(2'd0, right_pad[5], right_pad[3], right_pad[1], left_pad[5], left_pad[3], left_pad[1]); }
+      2 => { return cat(number_keys[1:0], 6'd0); }
+      3 => { return cat(number_keys[3:2], 6'd0); }
+      4 => { return cat(number_keys[5:4], 6'd0); }
+      5 => { return cat(number_keys[7:6], 6'd0); }
+      6 => { return cat(number_keys[9:8], 6'd0); }
+      _ => { return cat(number_keys[11:10], 6'd0); }
+    }
+  }
+
+  fn chosen(lines: u8) -> u8 {
+    var v: u8 = 0;
+    for k: u4 in 0..8 { if (lines >> k)[0] == 0 { v = v | held(k[2:0]); } }
+    return v;
+  }
+
+  comb {
+    frame = tv.frame;
+    strobe = count == 0 && voice_turn < 11;
+    sound = voice.level;
+
+    let bus: u1 = ~cpu.io;
+    inside = cpu.addr[15:12] == 0;
+    at_ram = MEMORY == 1 && cpu.addr[15:13] == 0b111 && (cartridge_length <= 32768 ? cpu.pc_out[5] : cpu.addr[12] & cpu.pc_out[6]);
+
+    cpu.clock_enable = turn < 22;
+    cpu.reset = 0;
+    cpu.int0 = 0;
+    cpu.int1 = voice.ack;
+    cpu.int2 = tv.vbl;
+    cpu.release = 0;
+    cpu.si = 1;
+    cpu.sck_in = 1;
+    cpu.pb_in = ~chosen(cpu.pa);
+    cpu.pc_in = cat(7'b1111011, ~pause);
+    cpu.wait = tv.wait;
+    cpu.din = inside == 1 ? firmware[cpu.addr[11:0]] : cpu.addr[15] == 0 ? tv.dout
+      : at_ram == 1 ? ram[cartridge_length <= 32768 ? cpu.addr[12:0] : zext(cpu.addr[11:0], 13)] : cartridge_byte(cpu.addr[14:0], cpu.pc_out[6:5]);
+
+    tv.reset = 0;
+    tv.clock_enable = turn < 22;
+    tv.addr = cpu.addr;
+    tv.rd = cpu.rd & bus & ~inside;
+    tv.wr = cpu.wr & bus & ~inside;
+    tv.opcode = cpu.opcode;
+    tv.last = cpu.last;
+    tv.din = cpu.dout;
+    tv.character_data = characters[tv.character];
+
+    voice.clock_enable = voice_turn < 11;
+    voice.write = sending;
+    voice.din = sent;
+    voice.hold = cpu.pc_out[3];
+  }
+
+  tick {
+    if tv.shown == 1 {
+      picture[dot] = COLOURS[tv.color];
+      dot = dot + 1;
+    }
+    if tv.frame == 1 { dot = 0; }
+
+    if voice_turn < 11 {
+      sending = 0;
+      count = count + 1;
+      voice_turn = voice_turn + 19;
+    } else {
+      voice_turn = voice_turn - 11;
+    }
+    if turn < 22 {
+      if cpu.last == 1 && cpu.wr == 1 && cpu.io == 0 {
+        if tv.sound == 1 {
+          sending = 1;
+          sent = cpu.dout;
+        }
+        if at_ram == 1 { ram[cartridge_length <= 32768 ? cpu.addr[12:0] : zext(cpu.addr[11:0], 13)] = cpu.dout; }
+      }
+      turn = turn + 23;
+    } else {
+      turn = turn - 22;
+    }
+  }
+}

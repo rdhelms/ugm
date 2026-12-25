@@ -1,0 +1,52 @@
+{
+  "machine": "microvision",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "microvision",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test cartridge (checks/microvision-test-card.ts), which drives the display a row at a time, shows and sounds in 20 parts what it means to: every dot of its picture, dark or light; silence; each of the 12 buttons held alone, with its lamp and a tone; all buttons; the knob at three places, by the time that K8 takes to rise; the picture with the other table for the pins O; and with a cartridge that leaves three buttons free and has no knob. Assumed, because no source that UGM has measured it: the knob's times, as in MAME's Microvision, and the liquid crystal's colours and slowness. Of a processor's instructions the check of the TMS1100 (checks/tms1000-mame.ts) speaks. No original console and no published cartridge has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test cartridge for the Microvision",
+        "url": "checks/microvision-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's microvsn.cpp and hlcd0488.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/miltonbradley/microvsn.cpp"
+        }
+      },
+      "check": "microvision-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 20,
+        "passing": 20
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "microvision",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), microvision runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that microvision uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs microvision).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "microvision-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

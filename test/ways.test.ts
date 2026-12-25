@@ -20,6 +20,7 @@ import { testCard as genesisCard } from '../checks/genesis-test-card.ts';
 import { testCard as jaguarCard } from '../checks/jaguar-test-card.ts';
 import { testCard as sega32xCard } from '../checks/sega-32x-test-card.ts';
 import { testCard as pcEngineCard } from '../checks/pc-engine-ares.ts';
+import { supergrafxTestCard } from '../checks/supergrafx-ares.ts';
 import { lynxCard } from '../checks/lynx-test-card.ts';
 import { neoGeoPocketCard, neoGeoPocketColorCard } from '../checks/neo-geo-pocket-test-card.ts';
 import { testCard as wonderswanCard, testCardColor as wonderswanColorCard } from '../checks/wonderswan-ares.ts';
@@ -27,15 +28,24 @@ import { build, RUNS, testCard as snesCard } from '../checks/snes-ares.ts';
 import { rasterDisk as atariStDisk } from '../checks/atari-st-raster.ts';
 import { testDisk as amigaDisk } from '../checks/amiga-test-disk.ts';
 import { testDisk as c64Disk } from '../checks/c1541-load.ts';
+import { crtFile, testCardFile } from '../checks/c64-test-card.ts';
+import { testCard as vmuCard, vmuGame } from '../checks/vmu-test-card.ts';
+import { pocketstationProgram, testCard as pocketstationCard } from '../checks/pocketstation-test-card.ts';
 import { testCardFile as neoGeoCard } from '../checks/neo-geo-test-card.ts';
 import { atari7800TestCard } from '../checks/atari7800-test-card.ts';
 import { intellivisionCartridge } from '../checks/intellivision-test-card.ts';
 import { megaDuckCartridge } from '../checks/mega-duck-test-card.ts';
 import { pokemonMiniCartridge } from '../checks/pokemon-mini-test-card.ts';
 import { supervisionCartridge } from '../checks/supervision-test-card.ts';
+import { arcadia2001Cartridge } from '../checks/arcadia-2001-test-card.ts';
 import { vc4000Cartridge } from '../checks/vc4000-test-card.ts';
 import { studio2Cartridge } from '../checks/studio2-test-card.ts';
 import { adventureVisionCartridge } from '../checks/adventure-vision-test-card.ts';
+import { gamePocketCartridge } from '../checks/game-pocket-test-card.ts';
+import { gx4000Cartridge } from '../checks/gx4000-test-card.ts';
+import { channelFCartridge } from '../checks/channel-f-test-card.ts';
+import { gameComCartridge } from '../checks/game-com-test-card.ts';
+import { scvCartridge } from '../checks/super-cassette-vision-test-card.ts';
 import { myVisionCartridge } from '../checks/my-vision-test-card.ts';
 import { virtualBoyCard } from '../checks/virtual-boy-test-card.ts';
 import { atari2600Program } from './consoles.ts';
@@ -90,6 +100,7 @@ describe('the machine for a file', () => {
       ['game.rom', n64Card().map((_, k, all) => all[k ^ 1]), 'n64'],
       ['game.bin', n64Card().map((_, k, all) => all[k ^ 3]), 'n64'],
       ['card.pce', pcEngineCard(), 'pc-engine'],
+      ['card.sgx', supergrafxTestCard(), 'supergrafx'],
       ['card.ws', wonderswanCard(), 'wonderswan'],
       ['card.wsc', wonderswanColorCard(), 'wonderswan'],
       ['card.ngp', neoGeoPocketCard(), 'neo-geo-pocket'],
@@ -110,10 +121,18 @@ describe('the machine for a file', () => {
       ['disk.hda', filled(1048576, { 0: ascii('ER'), 512: ascii('PM') }), 'mac'],
       ['disk.d64', c64Disk(), 'c64'],
       ['card.a78', atari7800TestCard(), 'atari7800'],
+      ['card.crt', testCardFile(), 'max-machine'],
+      ['card.mcr', pocketstationCard(), 'pocketstation'],
+      ['card.gme', new Uint8Array([...filled(3904, { 0: ascii('123-456-STD') }), ...pocketstationCard()]), 'pocketstation'],
+      ['card.bin', pocketstationProgram(), 'pocketstation'],
+      ['card.bin', vmuCard(), 'vmu'],
+      ['GAME.VMS', vmuGame(), 'vmu'],
+      ['game.crt', crtFile(5, 0, 1, [[0x8000, new Uint8Array(8192)]]), 'c64'],
       ['card.rom', intellivisionCartridge(), 'intellivision'],
       ['card.duck', megaDuckCartridge(), 'mega-duck'],
       ['card.bin', supervisionCartridge(), 'supervision'],
       ['card.bin', vc4000Cartridge(), 'vc4000'],
+      ['card.bin', arcadia2001Cartridge(), 'arcadia-2001'],
       ['card.st2', studio2Cartridge(), 'studio2'],
       ['card.bin', adventureVisionCartridge(), 'adventure-vision'],
       ['card.min', pokemonMiniCartridge(), 'pokemon-mini'],
@@ -122,6 +141,7 @@ describe('the machine for a file', () => {
       ['game.int', filled(8192), 'intellivision'],
       ['game.bin', filled(4096, { 2048: [0x84, 0x10, 0, 0, 0, 0, 0, 0, 0x04, 0x20] }), 'odyssey2'],
       ['card.vb', virtualBoyCard(), 'virtual-boy'],
+      ['card.cpr', gx4000Cartridge(), 'gx4000'],
       ['game.a26', atari2600Program(), 'atari2600'],
       ['program.exe', psxExe(new Uint8Array(64), 0x80010000), 'playstation'],
       ['game.gg', filled(32768, { 0x7ff0: ascii('TMR SEGA') }), 'game-gear'],
@@ -219,6 +239,10 @@ describe('the machine for a file', () => {
     assert.deepEqual(machinesFor({ name: 'game.rom', bytes: filled(8192, { 0: ascii('AB') }) }), ['msx', 'msx2']);
     assert.deepEqual(machinesFor({ name: 'game.tap', bytes: filled(512, { 0: [0x13, 0, 0] }) }), ['zx128', 'zx48']);
     assert.deepEqual(machinesFor({ name: 'game.tzx', bytes: filled(512, { 0: [...ascii('ZXTape!'), 0x1a, 1, 20] }) }), ['zx128', 'zx48']);
+    assert.deepEqual(machinesFor({ name: 'card.bin', bytes: gamePocketCartridge() }), ['atari2600', 'atari5200', 'game-pocket']);
+    assert.deepEqual(machinesFor({ name: 'card.bin', bytes: channelFCartridge() }), ['channel-f']);
+    assert.deepEqual(machinesFor({ name: 'card.tgc', bytes: gameComCartridge() }), ['game-com']);
+    assert.deepEqual(machinesFor({ name: 'card.bin', bytes: scvCartridge() }), ['atari2600', 'atari5200', 'super-cassette-vision']);
     assert.deepEqual(machinesFor({ name: 'README.md', bytes: Uint8Array.from(ascii('# Read me')) }), []);
     assert.deepEqual(machinesFor({ name: 'notes.txt', bytes: new Uint8Array(10) }), []);
   });

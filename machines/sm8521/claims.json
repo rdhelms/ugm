@@ -1,0 +1,52 @@
+{
+  "machine": "sm8521",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "sm8500_bench",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 34 units of checks/sm8500-mame.ts (the opcodes in groups of eight, four instructions in turn, and one with an interrupt before it), the 256 cases of the unit, each with registers, flags and memory from a pseudo-random sequence, take the number of clocks, and leave all of the processor's registers and every byte outside that is written, as they do in MAME's SM8500, compared by the SHA-256 of all of a unit's results. Not compared: the clocks that an interrupt takes, which MAME does not count, and what the check's own first lines name.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's SM8500 (src/devices/cpu/sm8500), driven by test/sm8500-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/sm8500/sm8500.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's SM8500 (src/devices/cpu/sm8500) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/sm8500/sm8500.cpp"
+        }
+      },
+      "check": "sm8500-mame",
+      "expect": {
+        "unit": "group of opcodes",
+        "total": 34,
+        "passing": 34
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "sm8521",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), sm8521 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that sm8521 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs sm8521).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "sm8521-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
