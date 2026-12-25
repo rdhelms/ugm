@@ -63,8 +63,8 @@ component coco(DRAGON: u1 = 0, ARTIFACTS: u2 = 0) {
   reg q: u1;
   reg bus: u8;              // the byte on the data bus in the cycle before
   reg level: u6;            // the converter's level, as heard
-  reg loud: u13;            // the levels of a sample's ticks, added up
-  reg sampled: u13;
+  reg loud: u14;            // the levels of a sample's ticks, added up
+  reg sampled: u14;
   reg sample_ticks: u5;
 
   // The Dragon's stops of the picture chip.
@@ -95,7 +95,7 @@ component coco(DRAGON: u1 = 0, ARTIFACTS: u2 = 0) {
   wire converter: u6;
   wire stop: u1;            // 1: the picture chip stands still
   wire sample: u1;
-  wire heard: u13;
+  wire heard: u14;
 
   const AREA_NONE: u4 = 0;
   const AREA_RAM: u4 = 1;
@@ -253,7 +253,7 @@ component coco(DRAGON: u1 = 0, ARTIFACTS: u2 = 0) {
     }
 
     // The sound: 32 ticks to a sample, each of the converter's level and the sound of its own, up to 253.
-    let now: u13 = zext(level, 13) * 2 + (pia1.pb_out[1] == 1 ? 13'd127 : 13'd0);
+    let now: u14 = zext(level, 14) * 2 + (pia1.pb_out[1] == 1 ? 14'd127 : 14'd0);
     if sample_ticks == 31 {
       sampled = loud + now;
       loud = 0;

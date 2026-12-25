@@ -1,5 +1,5 @@
 // An Atari 7800 cartridge, from the .a78 file that the person supplies: a header of 128 bytes, then the ROM. The header's
-// bytes 53 and 54 name the cartridge's board: 1 in byte 53 is Activision's, 2 Absolute's; otherwise the bits of
+// bytes 53 and 54 name the cartridge's board: bit 0 of byte 53 is Activision's, bit 1 Absolute's; otherwise the bits of
 // byte 54 say what the board has:
 // - bit 1, or any of bits 2 to 5: banks of 16 KiB. The last is at C000h, and a write from 8000h to BFFFh chooses the one
 //   that shows there. Without it the ROM ends at FFFFh and has at most 48 KiB.
@@ -8,51 +8,70 @@
 //   the ROM's first bank, which the byte that chooses then leaves out of its count; bit 2 16 KiB of RAM; bit 0 a POKEY.
 // - bit 6 a POKEY at 0450h.
 // - bit 7 no banks, and RAM at 4000h whose address line 8 is not connected.
+// And the bits of byte 53:
+// - bit 2 a POKEY at 0440h, a second one where the header names one at 0450h too; bit 7 one from 0800h to 0FFFh.
+// - bit 4 the SOUPER board, of which only what it does after a reset is described: the ROM's banks, and 16 KiB of RAM at
+//   4000h.
+// - bit 5 two sets of ROM, each half of the file's ROM: the processor reads the first and MARIA the second, both by all
+//   of the rules above, with the same bank chosen.
+// - bit 6 at 4000h 16 KiB of RAM that the processor reads and writes, and 16 KiB that MARIA reads there, which the
+//   processor writes from C000h on.
 // Activision's board has 128 KiB: bank 6 at 4000h, 8 KiB of bank 7 at 8000h and the rest at E000h, and at A000h the
 // bank that the address of a write from E000h on names. Absolute's has 64 KiB: at 4000h its first or second 16 KiB, by
 // bit 0 or bit 1 of a byte written to 8000h, then the rest.
 //
-// The boards are derived from MAME's cartridges (src/devices/bus/a7800/a78_slot.cpp, rom.cpp and cpuwiz.cpp, BSD-3-Clause).
+// Not described: a header's other sound chips (a YM2151, bit 3 of byte 53, and what only the fourth version of the header
+// names).
+//
+// The boards are derived from MAME's cartridges (src/devices/bus/a7800/a78_slot.cpp, rom.cpp and cpuwiz.cpp, BSD-3-Clause);
+// the two sets of ROM and their RAM are described from the 7800basic Guide ("Bankset ROMs"), the places of the POKEYs from
+// the Atari 7800 Development Wiki ("A78 Header Specification"), and the SOUPER board from how the game Ridge uses it.
 
 component atari7800_cartridge {
   in phi2_end: u1;   // 1: a cycle of the processor's clock ends in this tick
-  in access: u1;     // 1: it is the processor's, whose address is addr
+  in access: u1;     // 1: it is the processor's, 0: MARIA's; its address is addr
   in rw: u1;
   in addr: u16;
   in din: u8;
   out has: u1;       // the cartridge answers at addr
   out dout: u8;
   out audio: u6;
+  out audio2: u6;    // the second POKEY's
+  out two: u1;       // it has a second POKEY
 
   inst pokey: atari_pokey clock phi2_end;
+  inst pokey2: atari_pokey clock phi2_end2;
 
-  mem file: u8[524416];
+  mem file: u8[1048704];
   reg length: u32;
   mem ram: u8[32768];
-  reg bank: u5;
+  reg bank: u6;
   reg ram_bank: u1;
 
-  const HEADER: u20 = 128;
+  const HEADER: u21 = 128;
 
-  wire at_450: u1;
-  wire at_4000: u1;    // POKEY's registers are at 4000h
+  wire at_pokey: u1;   // addr is a register of the POKEY
+  wire at_pokey2: u1;  // of the second one
+  wire phi2_end2: u1;
+  wire own_ram: u1;    // the processor and MARIA have a RAM each at 4000h
+  wire size: u21;      // the bytes of ROM that the processor, or MARIA, reads
 
   fn banked() -> u1 {
-    return file[54][5:1] != 0 && file[54][7] == 0;
+    return (file[54][5:1] != 0 && file[54][7] == 0) || file[53][4] == 1;
   }
 
   // The number of the ROM's last bank.
-  fn last() -> u5 {
-    return (((length - 128) >> 14) - 1)[4:0];
+  fn last() -> u6 {
+    return ((size >> 14) - 1)[5:0];
   }
 
   // The banks that the byte written does not count.
-  fn skipped() -> u5 {
-    return file[54][5:3] == 1 ? 5'd1 : 5'd0;
+  fn skipped() -> u6 {
+    return file[54][5:3] == 1 ? 6'd1 : 6'd0;
   }
 
-  fn rom(place: u19) -> u8 {
-    return file[zext(place, 20) + HEADER];
+  fn rom(place: u20) -> u8 {
+    return file[zext(place, 21) + HEADER + (access == 0 && file[53][5] == 1 ? size : 21'd0)];
   }
 
   fn mirrored(a: u16) -> u15 {
@@ -62,36 +81,49 @@ component atari7800_cartridge {
   // The memory that `a`, from 4000h on, reads.
   fn read(a: u16) -> u8 {
     let low: u14 = a[13:0];
-    if file[53] == 1 {
-      return a[15:14] == 1 ? rom(cat(5'd6, low)) : a[15:13] == 4 || a[15:13] == 7 ? rom(cat(5'd7, low)) : rom(cat(bank, low));
+    if file[53][0] == 1 {
+      return a[15:14] == 1 ? rom(cat(6'd6, low)) : a[15:13] == 4 || a[15:13] == 7 ? rom(cat(6'd7, low)) : rom(cat(bank, low));
     }
-    if file[53] == 2 {
-      return a[15] == 1 ? rom(zext(a, 19)) : rom(cat(bank, low));
+    if file[53][1] == 1 {
+      return a[15] == 1 ? rom(zext(a, 20)) : rom(cat(bank, low));
+    }
+    if own_ram == 1 && a[15] == 0 {
+      return ram[cat(~access, low)];
     }
     if banked() == 1 {
       if a[15] == 1 {
         return a[14] == 1 ? rom(cat(last(), low)) : rom(cat(bank, low));
       }
       return file[54][5] == 1 ? ram[cat(ram_bank, low)]
-        : file[54][5:3] == 1 ? rom(zext(low, 19))
-        : file[54][5:2] == 1 ? ram[zext(low, 15)] : rom(cat(last() - 1, low));
+        : file[54][5:3] == 1 ? rom(zext(low, 20))
+        : file[54][5:2] == 1 || file[53][4] == 1 ? ram[zext(low, 15)] : rom(cat(last() - 1, low));
     }
     if file[54][7] == 1 && a[15] == 0 {
       return ram[mirrored(a)];
     }
-    return rom((zext(a, 19) + (length - 128)[18:0]) - 19'h10000);
+    return rom((zext(a, 20) + size[19:0]) - 20'h10000);
   }
 
   comb {
-    let flat: u1 = file[53] == 0 && banked() == 0;
-    at_4000 = file[53] == 0 && file[54][0] == 1 && file[54][5:2] == 0 && file[54][7] == 0 && addr[15:14] == 1;
-    at_450 = file[53] == 0 && file[54][6] == 1 && addr[15:4] == 0x045;
-    has = at_4000 == 1 || at_450 == 1 || (addr[15:14] != 0
-      && (flat == 0 || (file[54][7] == 1 && addr[15] == 0) || zext(addr, 32) + length >= 32'h10080));
-    dout = at_4000 == 1 || at_450 == 1 ? pokey.dout : read(addr);
+    size = (length - 128)[20:0] >> (file[53][5] == 1 ? 1'd1 : 1'd0);
+    own_ram = file[53][1:0] == 0 && file[53][6] == 1;
+    let named: u1 = file[53][1:0] == 0;
+    two = named == 1 && file[53][2] == 1 && file[54][6] == 1;
+    let flat: u1 = named == 1 && banked() == 0;
+    let at_450: u1 = file[54][6] == 1 && addr[15:4] == 0x045;
+    let at_440: u1 = file[53][2] == 1 && addr[15:4] == 0x044;
+    let at_800: u1 = file[53][7] == 1 && addr[15:11] == 1;
+    let at_4000: u1 = file[54][0] == 1 && file[54][5:2] == 0 && file[54][7] == 0 && own_ram == 0 && addr[15:14] == 1;
+    at_pokey = named == 1 && (at_450 == 1 || at_800 == 1 || at_4000 == 1 || (at_440 == 1 && two == 0));
+    at_pokey2 = at_440 & two;
+    phi2_end2 = phi2_end & two;
+    has = at_pokey == 1 || at_pokey2 == 1 || (addr[15:14] != 0
+      && (flat == 0 || (addr[15] == 0 && (file[54][7] == 1 || own_ram == 1)) || zext(addr, 21) + size >= 21'h10000));
+    dout = at_pokey == 1 ? pokey.dout : at_pokey2 == 1 ? pokey2.dout : read(addr);
     audio = pokey.audio;
+    audio2 = pokey2.audio;
 
-    pokey.access = access == 1 && (at_4000 == 1 || at_450 == 1);
+    pokey.access = access == 1 && at_pokey == 1;
     pokey.rw = rw;
     pokey.rs = addr[3:0];
     pokey.din = din;
@@ -100,21 +132,33 @@ component atari7800_cartridge {
     pokey.pots = 64'hFFFF_FFFF_FFFF_FFFF;
     pokey.sin = 1;
     pokey.clock_in = 1;
+
+    pokey2.access = access == 1 && at_pokey2 == 1;
+    pokey2.rw = rw;
+    pokey2.rs = addr[3:0];
+    pokey2.din = din;
+    pokey2.key = 0;
+    pokey2.key2 = 0;
+    pokey2.pots = 64'hFFFF_FFFF_FFFF_FFFF;
+    pokey2.sin = 1;
+    pokey2.clock_in = 1;
   }
 
   tick {
     if phi2_end == 1 && access == 1 && rw == 0 {
-      if file[53] == 1 {
+      if file[53][0] == 1 {
         if addr[15:13] == 7 {
-          bank = zext(addr[2:0], 5);
+          bank = zext(addr[2:0], 6);
         }
-      } else if file[53] == 2 {
+      } else if file[53][1] == 1 {
         if addr == 0x8000 && din[1:0] != 0 {
-          bank = din[0] == 1 ? 5'd0 : 5'd1;
+          bank = din[0] == 1 ? 6'd0 : 6'd1;
         }
       } else if addr[15:14] == 2 && banked() == 1 {
-        bank = (din[4:0] & (last() - skipped())) + skipped();
+        bank = (din[5:0] & (last() - skipped())) + skipped();
         ram_bank = din[5];
+      } else if own_ram == 1 && addr[14] == 1 {
+        ram[cat(addr[15], addr[13:0])] = din;
       } else if addr[15:14] == 1 {
         ram[file[54][7] == 1 ? mirrored(addr) : cat(file[54][5] & ram_bank, addr[13:0])] = din;
       }

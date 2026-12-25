@@ -25,9 +25,8 @@
 // console last held it, which Sim2600's console makes 0, so every cartridge uses D7 and D6 alone (a branch on them, or
 // the byte masked to them). The input pads: Sim2600's console pulls each of I0-I5 high; test/sim2600-console.py
 // pulls I4 and I5 low over the record's spans in INPUTS, as the console's joysticks' buttons do while pressed, and
-// the description's buttons are pressed over the same spans. I0-I3 stay high: the description's paddle is at turn 0
-// (its capacitor charged at once, a choice of the description's that no claim rests on) and I1-I3 have nothing
-// plugged in, so each reads 1 except while VBLANK's D7 grounds it.
+// the description's buttons are pressed over the same spans. I0-I3 stay high: the description has no paddle, so
+// nothing is plugged in at any of them, and each reads 1 except while VBLANK's D7 grounds it.
 //
 // The units are each pin of each cartridge (such as "collisions lum"): a unit passes when its digest is Sim2600's and
 // the console's writes are the record's.
@@ -237,6 +236,7 @@ export function consoleRun(design: ReturnType<typeof elaborate>, name: string): 
   const c = CARTRIDGES[name];
   const s = new Session(design, compiled);
   s.load('cartridge', cartridge(name));
+  s.setInput('paddle_x', 160n);
   const m = s.machine;
   const v = (n: string): number => Number(m.signal(n));
   const ticks = c.records + LAG;
