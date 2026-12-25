@@ -123,8 +123,6 @@ struct address_map {
   address_map &share(const char *) { return *this; }
   address_map &view(memory_view &) { return *this; }
 };
-struct validity_checker {};
-template <typename... T> void osd_printf_error(T &&...) {}
 struct address_map_constructor {
   template <typename... T> address_map_constructor(T &&...) {}
 };
@@ -252,8 +250,6 @@ public:
   template <typename... T> void logerror(T &&...) const {}
   template <typename T> u64 attotime_to_clocks(T) const { return 0; }
   virtual const tiny_rom_entry *device_rom_region() const { return nullptr; }
-  bool configured() const { return false; }
-  virtual void device_validity_check(validity_checker &) const {}
   virtual void device_start() {}
   virtual void device_reset() {}
   virtual void device_validity_check(validity_checker &) const {}
