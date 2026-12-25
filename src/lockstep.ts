@@ -8,7 +8,7 @@
 // one tick from it on each tier reproduces the disagreement.
 
 import type { Design } from './ir.ts';
-import type { Executor, Tier } from './executor.ts';
+import { sameHeld, type Executor, type Tier } from './executor.ts';
 import { interpreter } from './interpret.ts';
 import { Session, type InputEvent, type RunOutput, type SessionSnapshot } from './host.ts';
 import { diffStates, encodeState, type Difference } from './state.ts';
@@ -121,14 +121,17 @@ function sameState(design: Design, x: Executor, y: Executor): boolean {
       for (let i = 0; i < m.size; i++) if (x.memValue(slot, i) !== y.memValue(slot, i)) return false;
       continue;
     }
-    if (cellsA.length < m.size) {
-      cellsA = new Uint32Array(m.size);
-      cellsB = new Uint32Array(m.size);
+    let p = x.heldMemory?.(slot);
+    let q = y.heldMemory?.(slot);
+    if (sameHeld(p, q)) continue;
+    if (!p) {
+      if (cellsA.length < m.size) cellsA = new Uint32Array(m.size);
+      x.copyMemory(slot, p = cellsA);
     }
-    const p = cellsA.subarray(0, m.size);
-    const q = cellsB.subarray(0, m.size);
-    x.copyMemory(slot, p);
-    y.copyMemory(slot, q);
+    if (!q) {
+      if (cellsB.length < m.size) cellsB = new Uint32Array(m.size);
+      y.copyMemory(slot, q = cellsB);
+    }
     for (let i = 0; i < m.size; i++) if (p[i] !== q[i]) return false;
   }
   return true;

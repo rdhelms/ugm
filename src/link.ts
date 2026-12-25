@@ -2,7 +2,7 @@
 // every pair of corresponding ticks compares the higher state with the state mapped from the lower one.
 
 import type { Design, Link } from './ir.ts';
-import { recordsWrites, type Executor, type RecordsWrites } from './executor.ts';
+import { recordsWrites, sameHeld, type Executor, type RecordsWrites } from './executor.ts';
 import { evaluatorFor } from './interpret.ts';
 import { Analysis, hostWatchOf } from './analysis.ts';
 
@@ -28,18 +28,6 @@ type Reached = { at: boolean; ticks: number };
 function watching(design: Design, at: number): number[] {
   const host = hostWatchOf(design);
   return host.includes(at) ? host : [at];
-}
-
-// Whether two arrays are of one kind and hold the same: compared 32 bits at a time, which makes comparing the whole of
-// large memories at every corresponding tick cheap. False says only that this does not show them equal.
-function sameHeld(a: Uint8Array | Uint16Array | Uint32Array | null | undefined, b: Uint8Array | Uint16Array | Uint32Array | null | undefined): boolean {
-  if (!a || !b || a.BYTES_PER_ELEMENT !== b.BYTES_PER_ELEMENT || a.length !== b.length || a.byteOffset % 4 !== 0 || b.byteOffset % 4 !== 0) return false;
-  const words = Math.floor(a.byteLength / 4);
-  const x = new Uint32Array(a.buffer, a.byteOffset, words);
-  const y = new Uint32Array(b.buffer, b.byteOffset, words);
-  for (let i = 0; i < words; i++) if (x[i] !== y[i]) return false;
-  for (let i = words * 4 / a.BYTES_PER_ELEMENT; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return true;
 }
 
 export class LinkChecker {

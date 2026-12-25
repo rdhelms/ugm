@@ -263,8 +263,9 @@ function soundRun(all: Sets, name: string, seed: number, frames: number, what: '
     for (const chip of [0, 1]) for (let k = 0; k < 14; k++) write(chip, k, k === 13 ? 0 : k >= 11 ? r(256) : value(k));
     while (rows.length < most) { const k = r(11); write(r(2), k, value(k), 1 + r(12)); }
   } else if (what === 'wave') {
+    write(0, 7, 0x3f); write(0, 8, 6); // a constant sound besides
     for (let k = 2; k < 8; k++) rows.push([0x8000 + k, r(64), 4]);
-    while (rows.length < most) rows.push([0x8002 + r(6), r(4) === 0 ? 63 : r(64), 4 * (1 + r(6))]);
+    while (rows.length < most) rows.push([0x8002 + r(6), r(4) === 0 ? 63 : r(64), 16 * (1 + r(6))]);
   } else {
     const sampled = soundOf(set) >= 7 ? chips.length - 1 : -1;
     chips.forEach((_, chip) => {
@@ -370,7 +371,8 @@ export const SNK_Z80: BoardCheck = {
   ],
   sound: heard,
   runs: (all) => [...NAMES.map((name, k) => pictureRun(all, name, 201 + k)), ...[...NAMES, 'fitegolf', 'countryc', 'victroad', 'choppera', 'fsoccer'].map((name, k) => busRun(all, name, 221 + k)),
-    ...['marvins', 'jcross', 'hal21'].map((name, k) => soundRun(all, name, 251 + k, 40, 'tones', k ? 2 : 0)), soundRun(all, 'marvins', 254, 40, 'wave', 0),
+    // The seeds of hal21's and of the wave, and the constant sound with the wave, are such that no sample lies within 0.0005 of the edge between two values, where MAME's own depends on its compiler.
+    soundRun(all, 'marvins', 251, 40, 'tones', 0), soundRun(all, 'jcross', 252, 40, 'tones', 2), soundRun(all, 'hal21', 275, 40, 'tones', 2), soundRun(all, 'marvins', 278, 40, 'wave', 0),
     ...['aso', 'tnk3', 'athena', 'fitegolf', 'victroad', 'choppera', 'fsoccer', 'tdfever'].map((name, k) => soundRun(all, name, 261 + k, 60, 'music', 0))],
   seen: [
     { pictures: '680b11ed248d443aa06a45830829a0099e53f0b7c6c1d1cc22c629bd3732e21f', memory: 'b6264482d34f00f23a7f5ad4d1b3b0c8328c2460adf44c096a5e3fa34999f81d' },
@@ -410,8 +412,8 @@ export const SNK_Z80: BoardCheck = {
     { pictures: 'da36ff7a2a1302cb13b08beeb2c472fd228580c9e274784999abc2fe4e102f86', memory: 'b60a2363b39bda965c12350fcb1acb0a7c4f3fa1d46b16b3f78192d4a97988e3' },
     { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '00a25f15c7a870cbfc5b9fc6934ac566ece91bc67630477e42b9b148f878d44b' },
     { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '787191cdda0c022c404617a1e48d4630f13d6b7bffa3bcd6cc6158649fdb1bd4' },
-    { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: 'e543cf8910c60ae2edd3e08d70168d42ec92db5e76c24410e604a2cf7c253653' },
-    { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '6af9af121b750a60a76e3d026859fcdde1646f241b60f32092bc96bd295161b0' },
+    { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '0f585f7a348eb714a71becceabfc63731337ac698eeee41876547b15fcd4d65e' },
+    { pictures: '00be8568d001d5a1ad810ff54a40241140240cb2694b46bb60127c99b43f1d7e', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: 'e895cd95b848d0d1d921a86698483bc2826ed8db999bc32ad1da487ae6977d05' },
     { pictures: '68344457257f433a2a6632ba79695f35584f9ec6fb88020a9d9459d6e643861b', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '991d8f96773d0db9822f09b602ab8f568f1d964840e414c2546be09bfe72e44e' },
     { pictures: '68344457257f433a2a6632ba79695f35584f9ec6fb88020a9d9459d6e643861b', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: '30e4ad8afab75db49d537b91ba84a0a07f3c9cc1a23bc5dbd31cf086b07110ee' },
     { pictures: '68344457257f433a2a6632ba79695f35584f9ec6fb88020a9d9459d6e643861b', memory: 'c195416a9c6fa4a9f6e10321c90c1a1a3ad347b847a366f85c2759ece36edfdc', sound: 'ee93cc37fe772ba10964c416c19c0383a6106a9187d47f0729c8ac623b20f79d' },

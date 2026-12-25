@@ -372,25 +372,30 @@ export class Machine implements Executor, RecordsWrites {
     this.env.writes.counts[slot]++;
   }
 
-  // The elements of each memory of more than 2^20 elements (a disk, say) as numbers, as copyMemory last made them, and the count of writes the memory
-  // had taken then: while no write has come since, a copy is made from them rather than from each element again.
-  private readonly copies = new Map<number, { count: number; cells: Uint32Array }>();
+  // The elements of each memory of more than 2^20 elements (a disk, say) as numbers, in the array that the fast tiers hold such elements in, as heldMemory last made them, and the
+  // count of writes the memory had taken then: while no write has come since, they are not made from each element again.
+  private readonly copies = new Map<number, { count: number; cells: Uint8Array | Uint16Array | Uint32Array }>();
 
   copyMemory(slot: number, into: Uint32Array, at = 0): void {
     const cells = this.mems[slot];
     const n = Math.max(0, Math.min(cells.length - at, into.length));
-    if (cells.length <= 1 << 20) {
-      for (let i = 0; i < n; i++) into[i] = Number(cells[at + i]);
-      return;
-    }
+    const held = this.heldMemory(slot);
+    if (held) into.set(held.subarray(at, at + n));
+    else for (let i = 0; i < n; i++) into[i] = Number(cells[at + i]);
+  }
+
+  heldMemory(slot: number): Uint8Array | Uint16Array | Uint32Array | null {
+    const cells = this.mems[slot];
+    const { width } = this.design.mems[slot];
+    if (cells.length <= 1 << 20 || width > 32) return null;
     const count = this.env.writes.counts[slot];
     let copy = this.copies.get(slot);
     if (!copy || copy.count !== count) {
-      copy = { count, cells: copy?.cells ?? new Uint32Array(cells.length) };
+      copy = { count, cells: copy?.cells ?? new (width <= 8 ? Uint8Array : width <= 16 ? Uint16Array : Uint32Array)(cells.length) };
       for (let i = 0; i < cells.length; i++) copy.cells[i] = Number(cells[i]);
       this.copies.set(slot, copy);
     }
-    into.set(copy.cells.subarray(at, at + n));
+    return copy.cells;
   }
 
   writeMemory(slot: number, from: Uint32Array, at = 0): void {
