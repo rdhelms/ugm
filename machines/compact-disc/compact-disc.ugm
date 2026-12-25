@@ -23,6 +23,7 @@ component compact_disc {
 
   out from: u32;          // the byte of the image where `sector` begins
   out inserted: u1;       // a disc is in, and its table is read
+  out other: u1;          // the host has put another disc in, or taken it out: its table is read in this tick
   out track: u7;          // the track that `sector` is of, 0 for none
   out first: u7;          // the numbers of the disc's first and last tracks
   out last: u7;
@@ -74,6 +75,7 @@ component compact_disc {
 
   comb {
     inserted = length == known && after != 0;
+    other = length != known;
     track = track_of(sector);
     from = track == 0 || slt(sector, gap[track]) ? 32'hFFFFFFFF
       : place[track] + (sector - gap[track]) * (whole[track] ? 32'd2352 : 32'd2048);

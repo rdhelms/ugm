@@ -261,6 +261,46 @@ test('what is written is kept beside the content, a record a sector, and is ther
   assert.deepEqual(get(next, TOTAL - 1), sector(102));
 });
 
+// The DOS PC gives its disk no tick in which it has nothing to do (machines/dos-pc, at_ata_card).
+test('a tick in which the ATA disk is not busy changes none of its registers', () => {
+  const d = drive();
+  const m = d.s.machine;
+  const run = d.s.run.bind(d.s);
+  let rested = 0;
+  const one = (): ReturnType<typeof run> => {
+    run(0); // what the host gave is there
+    m.settle();
+    const rests = Number(m.signal('disk.busy')) === 0;
+    const before = rests ? design.regs.map((_, slot) => m.regValue(slot)) : [];
+    const out = run(1);
+    if (rests) rested++;
+    before.forEach((v, slot) => assert.equal(m.regValue(slot), v, design.regs[slot].path));
+    return out;
+  };
+  d.s.run = (n) => {
+    for (let k = 1; k < n; k++) one();
+    return one();
+  };
+  d.s.load('drive', new Uint8Array(TOTAL * 512).fill(7));
+  d.lba(5, 2);
+  d.command(0x20);
+  assert.equal(d.words(512).every((w) => w === 0x0707), true);
+  d.s.run(5);
+  d.lba(5, 1);
+  d.command(0x30);
+  for (let k = 0; k < 256; k++) d.write(0, 0, k);
+  d.s.run(5);
+  const changes = d.s.content('drive_changes');
+  d.s.load('drive_changes', new Uint8Array(0));
+  d.s.run(5);
+  d.s.load('drive_changes', changes);
+  d.s.run(5);
+  d.lba(5, 1);
+  d.command(0x20);
+  assert.deepEqual(d.words(256), Array.from({ length: 256 }, (_, k) => k));
+  assert.ok(rested > 10, `it rested in ${rested} ticks`);
+});
+
 test('a drive without room for another written sector ends the write with a device fault, and still writes those it has', () => {
   const d = drive(new Session(alone(2), compiled));
   d.lba(10, 3);

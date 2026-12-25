@@ -60,6 +60,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17, WRITTE
   out irq: u1;
   out from: u32;           // the medium's word where the sector that the drive asks for begins
   out fetch: u1;           // the drive asks for it in this tick, and has it in `part` in the next
+  out busy: u1;            // a tick changes the drive: without it, the drive needs none
 
   const TOTAL: u32 = zext(CYLINDERS, 32) * zext(HEADS, 32) * zext(SECTORS, 32);
   // The name it gives in IDENTIFY DEVICE: 40 characters, two to a word, the first in its high byte.
@@ -478,6 +479,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17, WRITTE
     let next: u1 = rd == 0 && rd_last == 1 && cs == 0 && a == 0 && status[3] == 1 && x_write == 0 && x_ident == 0 && x_byte >= last;
     fetch = commanded || next;
     from = (commanded == 1 ? address() : x_lba + 1) * 256;
+    busy = used != indexed || rd != rd_last || wr != wr_last;
   }
 
   tick {

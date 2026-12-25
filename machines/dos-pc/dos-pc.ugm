@@ -507,7 +507,8 @@ component at_ata_card {
   out dout: u16;
   out io16: u1;
   out irq: u1;
-  inst disk: ata_disk(CYLINDERS = 1024, HEADS = 16, SECTORS = 63, WRITTEN = 65535);
+  wire disk_runs: u1;
+  inst disk: ata_disk(CYLINDERS = 1024, HEADS = 16, SECTORS = 63, WRITTEN = 65535) clock disk_runs;
 
   comb {
     let p: u10 = addr[9:0];
@@ -517,6 +518,7 @@ component at_ata_card {
     disk.rd = ior && ports;
     disk.wr = iow && ports;
     disk.din = data;
+    disk_runs = disk.busy;
     hit = ior == 1 && ports;
     dout = disk.dout;
     io16 = p == 0x1F0;
@@ -526,7 +528,8 @@ component at_ata_card {
 
 // The second IDE channel of a PC, with a CD-ROM drive (machines/atapi) as its device 0: the drive's command block at ports
 // 170h-177h, its control block's register 6 at 376h, its data register 16 bits wide, and its interrupt request the card's IRQ
-// 15. The sound of a disc goes to the sound card's mixer by a cable of its own: here it is a sound of its own (`strobe`).
+// 15. The sound of a disc goes to the sound card's mixer by a cable of its own: here it is a sound of its own (`strobe`),
+// of which there are samples only while it plays.
 component at_cd_card(TICKS: u32) {
   in addr: u20;
   in data: u16;
@@ -536,7 +539,8 @@ component at_cd_card(TICKS: u32) {
   out dout: u16;
   out io16: u1;
   out irq: u1;
-  inst drive: atapi_cdrom;
+  wire drive_runs: u1;
+  inst drive: atapi_cdrom clock drive_runs;
   reg part: u32;           // of a sample of the disc's sound, in parts of TICKS
 
   comb {
@@ -547,7 +551,8 @@ component at_cd_card(TICKS: u32) {
     drive.rd = ior && ports;
     drive.wr = iow && ports;
     drive.din = data;
-    drive.due = part >= TICKS - 44100;
+    drive.due = drive.plays && part >= TICKS - 44100;
+    drive_runs = drive.busy || drive.due;
     hit = ior == 1 && ports;
     dout = drive.dout;
     io16 = p == 0x170;
@@ -555,7 +560,7 @@ component at_cd_card(TICKS: u32) {
   }
 
   tick {
-    part = part >= TICKS - 44100 ? part + 44100 - TICKS : part + 44100;
+    if drive.plays { part = part >= TICKS - 44100 ? part + 44100 - TICKS : part + 44100; }
   }
 }
 

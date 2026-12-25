@@ -55,6 +55,8 @@ component atapi_cdrom {
   out strobe: u1;
   out left: u16;
   out right: u16;
+  out plays: u1;           // the disc's sound plays: while it does not, each sample is silence
+  out busy: u1;            // a tick changes the drive, whatever `due` is; with neither, the drive needs no tick
 
   // The names that it gives: two characters to a word of IDENTIFY PACKET DEVICE, the first in its high byte.
   const MODEL: u8[40] = "UGM ATAPI CD-ROM                        ";
@@ -238,6 +240,8 @@ component atapi_cdrom {
     strobe = new_sample;
     left = now_left;
     right = now_right;
+    plays = sounds == PLAYING;
+    busy = does != REST || wanted || disc.other || disc.inserted != had_disc || new_sample || rd != rd_last || wr != wr_last;
   }
 
   // ----- how a command ends -----

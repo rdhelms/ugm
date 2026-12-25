@@ -99,6 +99,43 @@ test('the ATAPI drive refuses what the disc or the drive does not have, with its
   assert.deepEqual([r.bytes.length, r.status, r.error], [2048, 0x41, 0x54], 'the sectors before the one that cannot be read are given');
 });
 
+// The DOS PC gives its drives no tick in which they have nothing to do (machines/dos-pc, at_cd_card).
+test('a tick in which the ATAPI drive is not busy and no sample is due changes none of its registers', () => {
+  const d = drive();
+  const run = d.s.run.bind(d.s);
+  const m = d.s.machine;
+  const registers = design.regs.map((_, slot) => slot);
+  const idle = { ticks: 0, plays: 0 };
+  d.s.run = (n) => {
+    for (let k = 1; k < n; k++) one();
+    return one();
+  };
+  const one = (): ReturnType<typeof run> => {
+    run(0); // what the host put in is there
+    m.settle();
+    const rests = Number(m.signal('drive.busy')) === 0 && Number(m.signal('due')) === 0;
+    const before = rests ? registers.map((slot) => m.regValue(slot)) : [];
+    const out = run(1);
+    if (rests) {
+      idle.ticks++;
+      idle.plays += Number(m.signal('drive.plays'));
+      registers.forEach((slot, k) => assert.equal(m.regValue(slot), before[k], design.regs[slot].path));
+    }
+    return out;
+  };
+  d.send([0x28, 0, ...b4(7), 0, 0, 2]);
+  d.send([0x43, 0, 0, 0, 0, 0, 0, 0, 40]);
+  d.send([0x04]);
+  d.sense();
+  d.send([0x45, 0, ...b4(200), 0, 0, 1]);
+  assert.equal(Number(m.signal('drive.plays')), 1);
+  d.samples(700);
+  assert.equal(Number(m.signal('drive.plays')), 0, 'the sound has ended');
+  d.put(null);
+  d.put(imageOf(DISCS[0]));
+  assert.ok(idle.ticks > 1000 && idle.plays > 100, `it rested in ${idle.ticks} ticks, ${idle.plays} of them while it played`);
+});
+
 test('a host that takes fewer bytes at once gets a sector in several blocks', () => {
   const d = drive();
   const r = d.send([0x28, 0, ...b4(7), 0, 0, 2], { limit: 0x301 });
