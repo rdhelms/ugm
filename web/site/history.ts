@@ -43,29 +43,44 @@ export function readHistory(root: string, machines: string[]): History | null {
     });
   const FORMAT = '--format=%H%x09%cI%x09%s';
   const head = commits(git('log', '-1', FORMAT))[0];
+  // One git process lists every commit that changed a claims.json, with the content that it gave the file, and one gives
+  // those contents. A process for each machine and each commit takes longer than the rest of the build.
+  const listed = git('log', '--no-merges', '--full-history', '--date-order', '--reverse', '--raw', '--no-abbrev', '--no-renames', FORMAT, '--', ...machines.map((m) => `machines/${m}/claims.json`));
+  const changes: { commit: Commit; machine: string; blob: string }[] = [];
+  let commit = head;
+  for (const l of listed.split('\n')) {
+    const change = /^:\d+ \d+ \w+ (\w+) [A-Z]\tmachines\/(.*)\/claims\.json$/.exec(l);
+    if (!change) [commit] = l === '' ? [commit] : commits(l);
+    else if (/[^0]/.test(change[1])) changes.push({ commit, machine: change[2], blob: change[1] }); // all zeros where the commit removed the file
+  }
+  const contents = blobs(root, [...new Set(changes.map((c) => c.blob))]);
   const claims = new Map<string, Point[]>();
-  for (const machine of machines) {
-    const path = `machines/${machine}/claims.json`;
-    const changes = commits(git('log', '--no-merges', '--date-order', '--reverse', FORMAT, '--', path));
-    for (const c of changes) {
-      let text: string;
-      try {
-        text = git('show', `${c.hash}:${path}`);
-      } catch {
-        continue; // the commit removed the file
+  for (const { commit: c, machine, blob } of changes) {
+    for (const r of results(contents.get(blob)!)) {
+      const key = claimKey(machine, r.id);
+      const points = claims.get(key) ?? [];
+      const last = points.at(-1);
+      if (!last || last.passing !== r.passing || last.total !== r.total || last.unit !== r.unit) {
+        points.push({ ...c, ...r, boundary: boundary.has(c.hash) });
       }
-      for (const r of results(text)) {
-        const key = claimKey(machine, r.id);
-        const points = claims.get(key) ?? [];
-        const last = points.at(-1);
-        if (!last || last.passing !== r.passing || last.total !== r.total || last.unit !== r.unit) {
-          points.push({ ...c, ...r, boundary: boundary.has(c.hash) });
-        }
-        claims.set(key, points);
-      }
+      claims.set(key, points);
     }
   }
   return { head, shallow, claims };
+}
+
+// The text of each git blob named, by its hash.
+function blobs(root: string, hashes: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const all = execFileSync('git', ['cat-file', '--batch'], { cwd: root, input: hashes.join('\n'), maxBuffer: 1024 * 1024 * 1024, stdio: ['pipe', 'pipe', 'ignore'] });
+  let at = 0;
+  for (const hash of hashes) {
+    const start = all.indexOf('\n', at) + 1; // after the line "<hash> blob <size>"
+    const size = Number(all.toString('latin1', at, start).split(' ')[2]);
+    out.set(hash, all.toString('utf8', start, start + size));
+    at = start + size + 1;
+  }
+  return out;
 }
 
 // The result of each claim in a claims.json as it was at some commit. The file's format has grown since claims
