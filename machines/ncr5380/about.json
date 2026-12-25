@@ -1,0 +1,33 @@
+{
+  "machine": "ncr5380",
+  "name": "NCR 5380 SCSI controller",
+  "summary": "A controller of the SCSI bus, which joins a computer with hard disks and other devices, and a hard disk on that bus.",
+  "partOf": [
+    "Apple Macintosh (68000 models)"
+  ],
+  "parts": {
+    "ncr5380": {
+      "name": "SCSI controller",
+      "about": "The registers, the lines of the bus and the transfers of blocks of data.",
+      "members": {}
+    },
+    "scsi_disk": {
+      "name": "SCSI hard disk",
+      "about": "Takes the bus’s commands, and reads and writes the sectors of a disk image.",
+      "members": {
+        "disk": "Disk",
+        "command": "Command"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's ncr5380.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/ncr5380.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Patrick Mackinlay",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

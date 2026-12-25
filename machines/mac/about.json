@@ -1,0 +1,154 @@
+{
+  "machine": "mac",
+  "name": "Apple Macintosh (68000 models)",
+  "summary": "Apple’s computers with a mouse, windows and a built-in screen of 512 x 342 black and white pixels: the Macintosh 128K of 1984, the 512K, and the Plus of 1986, which adds disks of 800 KB and a SCSI hard disk. You give Apple’s start-up ROM and a disk image, because Apple does not let others hand them out. The later models with a 68000 (SE, Classic, Portable) are not here.",
+  "games": [
+    "Dark Castle",
+    "Shufflepuck Café",
+    "Déjà Vu",
+    "Crystal Quest"
+  ],
+  "parts": {
+    "mac_plus": {
+      "name": "Macintosh Plus",
+      "about": "The Macintosh of 1986, with 1 MiB of RAM, disks of 400 and 800 KB, a ROM of 128 KiB and a SCSI port.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "mac_plus_hard_disk": {
+      "name": "Macintosh Plus with a hard disk",
+      "about": "The Macintosh Plus with a hard disk of up to 20 MiB on its SCSI port.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "mac_512k": {
+      "name": "Macintosh 512K",
+      "about": "The Macintosh of September 1984: the first one, with 512 KiB of RAM.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "mac_128k": {
+      "name": "Macintosh 128K",
+      "about": "The first Macintosh, of January 1984, with 128 KiB of RAM, disks of 400 KB and a ROM of 64 KiB.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "mac_board": {
+      "name": "Macintosh",
+      "about": "The computer with its keyboard, its mouse and two disk drives: the memory map, the interrupts, the clocks and the ports.",
+      "members": {
+        "cpu": "Processor (68000)",
+        "video": "Picture and sound",
+        "via": "Ports and timers (6522)",
+        "clock": "Clock",
+        "keyboard": "Keyboard",
+        "mouse": "Mouse",
+        "scc": "Serial ports (Z8530)",
+        "floppy": "Disk controller (IWM)",
+        "drive_a": "Internal drive",
+        "drive_b": "External drive",
+        "scsi": "SCSI port (NCR 5380)",
+        "hard": "Hard disk",
+        "ram": "RAM",
+        "rom": "Start-up ROM",
+        "disk_a": "Disk in the internal drive",
+        "disk_b": "Disk in the external drive"
+      }
+    },
+    "mac_video": {
+      "name": "Picture and sound",
+      "about": "Reads the picture, the sound and the speed of the disk drives’ motors from the RAM, line by line.",
+      "members": {
+        "screen": "Picture"
+      }
+    },
+    "mac_clock": {
+      "name": "Clock",
+      "about": "Counts the seconds since 1904, and keeps settings in a memory of 20 bytes, or 256 bytes in the Plus, with a battery.",
+      "members": {
+        "kept": "Memory kept by a battery"
+      }
+    },
+    "mac_keyboard": {
+      "name": "Keyboard",
+      "about": "The Macintosh Plus’s keyboard by what it says and does: it answers the computer’s questions with the code of each key as it goes down and up.",
+      "members": {
+        "queue": "Keys not yet asked for"
+      }
+    },
+    "mac_mouse": {
+      "name": "Mouse",
+      "about": "Turns motion into the two pairs of lines that say how far the ball turned, and which way.",
+      "members": {}
+    },
+    "mac_drive": {
+      "name": "3.5-inch disk drive",
+      "about": "Turns a disk image into the flux changes of Apple’s tracks, which turn slower towards the edge, and writes them back to the image.",
+      "members": {
+        "disk": "Disk"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's mac128.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/apple/mac128.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:R. Belmont, O. Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's macrtc.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/apple/macrtc.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:R. Belmont",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's floppy.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/imagedev/floppy.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nathan Woods, Olivier Galibert, Miodrag Milanovic",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's flopimg.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/formats/flopimg.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's ap_dsk35.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/formats/ap_dsk35.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:O. Galibert, R. Belmont",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's keyboard.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/mackbd/keyboard.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Vas Crabb",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's pluskbd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/bus/mackbd/pluskbd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Vas Crabb",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

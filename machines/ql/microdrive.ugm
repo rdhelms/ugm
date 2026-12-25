@@ -1,0 +1,155 @@
+// A microdrive of the Sinclair QL: an endless tape in a cartridge, which passes the head in about seven seconds.
+//
+// Sources: T. Froeschle's "Microdrives - The Inner Workings" and M. Head's description of the .mdv file of the Qlay emulator,
+// which is the cartridge's file here; the times and what the drive must do are described in the comments of Minerva's files
+// md/read, md/endgp, md/write and md/formt (L. Reeves, GPL-2.0), of which this has the facts and no code.
+//
+// - The file is 255 sectors of 686 bytes. Here a sector passes in 792 times of 40 microseconds: 28 bytes of a header (10
+//   times 0, 2 times FF, then 14 bytes and their sum), a gap, 624 bytes of data (10 times 0, 2 times FF, the numbers of the
+//   file and of the block and their sum, 6 times 0, 2 times FF, 512 bytes and their sum, and 84 more), and a gap. The bytes lie
+//   on two tracks in turn.
+// - After the computer has told the drive to listen, it looks for a 0 and two bytes of FF, and gives the bytes from there on,
+//   the first of them as track 1's.
+// - What is written begins with 0s and two bytes of FF too. If the byte after those is FF, a header begins there, of this
+//   sector or of the next one, whichever is nearer; any other begins this sector's data. So sectors stay at their places.
+// - A tape has 226 sectors, and 29 more if its file holds them. The ends of the tape are joined in sector 225, where nothing
+//   that is written stays, so that a tape that is formatted here has a bad sector, as each real one has.
+// - Some tools write files whose headers have a wrong sum, because emulators that do not describe the tape never look at it.
+//   So the drive gives the sum of the header's 14 bytes, not what the file has for it.
+//
+// Not described: how the motor gains speed, the tab against writing, and which bytes an erased tape gives.
+component ql_microdrive {
+  in runs: u1;
+  in erase: u1;
+  in writes: u1;
+  in full: u1;
+  in byte: u8;
+  in listens: u1;
+  out taken: u1;
+  out gap: u1;
+  out comes: u1;
+  out track: u1;
+  out read: u8;
+
+  const BYTES: u32 = 174930;
+  const LAST: u8 = 254;
+  const JOINED: u8 = 225;
+  const HEADER: u10 = 28;
+  const DATA: u10 = 99;
+  const END: u10 = 723;
+  const ROUND: u10 = 792;
+
+  mem tape: u8[BYTES];
+  reg size: u18;
+  reg sector: u8;
+  reg passed: u1;      // the tape has come to this sector, which the file may lack
+  reg place: u10;
+  reg time: u9;
+  // What it reads or writes: whether it looks for the two bytes of FF, and how many there were after a 0.
+  reg looks: u1 = 1;
+  reg zero: u1;
+  reg ones: u2;
+  reg turn: u1;
+  reg sum: u16;
+  // The beginning of a header or of data, which is written after what follows it has begun.
+  reg begins: u4;
+  reg of_data: u1;
+  reg first: u8;
+
+  wire at: u18;
+  wire here: u1;       // there is a signal at the head
+  wire ends: u1;       // of the time of a byte
+
+  fn start(s: u8) -> u18 { return zext(s, 18) * 686; }
+
+  comb {
+    let in_header: u1 = place < HEADER;
+    let in_data: u1 = place >= DATA && place < END;
+    let offset: u10 = in_header == 1 ? place : place - (DATA - HEADER);
+    at = start(sector) + zext(offset, 18);
+    here = size != 0 && ((in_header == 1 && tape[start(sector) + 11] == 0xFF)
+      || (in_data == 1 && tape[start(sector) + 39] == 0xFF));
+    ends = runs == 1 && time == 299;
+    gap = !(runs == 1 && here == 1);
+    read = place == 26 ? sum[7:0] : place == 27 ? sum[15:8] : tape[at];
+    track = turn;
+    comes = ends == 1 && writes == 0 && here == 1 && looks == 0;
+    taken = ends == 1 && full == 1;
+  }
+
+  proc look(b: u8) {
+    if b == 0xFF && zero == 1 {
+      if ones == 1 { looks = 0; }
+      ones = ones + 1;
+    } else {
+      zero = b == 0;
+      ones = 0;
+    }
+    turn = 0;
+  }
+
+  proc go_on() {
+    if place == ROUND - 1 {
+      place = 0;
+      sector = sector == LAST ? 8'd0 : sector + 1;
+      passed = 1;
+    } else {
+      place = place + 1;
+    }
+  }
+
+  tick {
+    if runs == 1 {
+      if passed == 1 {
+        // The sectors from 226 on are there only if the file holds them, and go when the tape is erased.
+        if sector > JOINED && (erase == 1 || tape[start(sector) + 12] != 0xFF) {
+          if size != 0 { tape[start(sector) + 12] = 0; }
+          sector = sector == LAST ? 8'd0 : sector + 1;
+        } else {
+          passed = 0;
+        }
+      } else if begins != 0 {
+        // The ten 0s, the two bytes of FF, and the first byte after them.
+        let value: u8 = begins == 13 ? first : begins >= 11 && sector != JOINED ? 8'hFF : 8'd0;
+        if size != 0 { tape[start(sector) + (of_data == 1 ? 18'd27 : 18'h3FFFF) + zext(begins, 18)] = value; }
+        begins = begins == 13 ? 4'd0 : begins + 1;
+      }
+      if ends == 1 {
+        time = 0;
+        if writes == 1 {
+          if full == 1 && looks == 1 {
+            go_on();
+            look(byte);
+          } else if full == 1 && ones == 2 {
+            // The byte that says what begins.
+            of_data = byte != 0xFF;
+            if byte == 0xFF && place >= 400 {
+              sector = sector == LAST ? 8'd0 : sector + 1;
+              passed = 1;
+            }
+            first = byte;
+            begins = 1;
+            ones = 0;
+            place = byte == 0xFF ? 10'd13 : DATA + 13;
+          } else {
+            if full == 1 && size != 0 && (place < HEADER || (place >= DATA && place < END)) { tape[at] = byte; }
+            go_on();
+          }
+        } else {
+          if here == 1 {
+            sum = place < 12 ? 16'h0F0F : place < 26 ? sum + zext(tape[at], 16) : sum;
+            if looks == 1 { look(tape[at]); } else { turn = !turn; }
+          }
+          go_on();
+        }
+      } else {
+        time = time + 1;
+      }
+    }
+    if listens == 1 {
+      looks = 1;
+      zero = 0;
+      ones = 0;
+    }
+  }
+}

@@ -1,0 +1,104 @@
+// The ZX8301 of the Sinclair QL: the picture, which it reads from the RAM, and the times at which it lets the processor at
+// that RAM and at the ZX8302.
+//
+// Sources: Sinclair's "QL Technical Guide", chapter 10, and the "QL Service Manual", section 6.1; the order of the bits and
+// the flashing are derived from MAME's zx8301.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. The line's
+// division is N. Stevanovic's (Nasta), "ULA ZX8301 - TV Picture Capabilities"; which parts of a line the chip keeps for
+// itself was measured on a QL by the sQLux project (its pull request 114).
+//
+// - One tick is one cycle of the processor's clock of 7.5 MHz. A picture has 312 lines of 480 ticks, and a line 40 parts of
+//   12 ticks. The first 32 lines follow the vertical synchronisation; the next 256 are shown.
+// - In a part that the chip uses, it reads the RAM in the first 8 ticks, and an access of the processor's has the last 4. It
+//   uses parts 0 to 31 of a line that is shown, for 16 pixels each, and 8 parts of any other, to refresh the RAM. Which 8
+//   they are is not in the sources: here they are the first.
+// - The control register: bit 1 makes the picture black, bit 3 chooses 256 pixels of eight colours for 512 of four, and bit
+//   7 the picture at 28000 for the one at 20000.
+// - A word is 8 pixels of 512, green in the high byte and red in the low, whose highest bits are the first pixel; blue is on
+//   where both are. Of 256 pixels it is 4: bits 15 13 11 9 green, 14 12 10 8 flash, 7 5 3 1 red and 6 4 2 0 blue. After a
+//   pixel whose flash bit is 1, and until the next one, the pixels alternate between that pixel's colour and their own. How
+//   long each lasts is not in the sources: here it is half a second, as in MAME.
+component zx8301 {
+  in write: u1;        // of the control register
+  in din: u8;
+  in word: u16;        // the RAM's at `needed`
+  out needed: u15;
+  out free: u1;        // an access of the processor's can end in this tick
+  out vsync: u1;       // the synchronisation begins
+  out frame: u1;       // a picture is whole
+
+  const FIRST: u9 = 32;
+
+  mem screen: u24[131072];
+  reg control: u8 = 2;
+  reg part: u6;
+  reg phase: u4;
+  reg y: u9;
+  reg dot: u17;
+  reg shift: u16;
+  reg flashing: u1;
+  reg background: u3;  // green, red, blue
+  reg flash: u1;
+  reg frames: u5;
+
+  wire shown: u1;
+
+  fn colour(c: u3) -> u24 {
+    return cat(c[1] == 1 ? 8'hFF : 8'd0, c[2] == 1 ? 8'hFF : 8'd0, c[0] == 1 ? 8'hFF : 8'd0);
+  }
+
+  comb {
+    shown = y >= FIRST && y < FIRST + 256;
+    free = !(shown == 1 ? part < 32 : part < 8) || phase == 10;
+    needed = cat(control[7], (y - FIRST)[7:0], part[4:0], phase[2]);
+    vsync = y == 0 && part == 0 && phase == 0;
+    frame = y == FIRST + 256 && part == 0 && phase == 0;
+  }
+
+  tick {
+    if write == 1 { control = din; }
+    if part == 0 && phase == 0 { flashing = 0; }
+    if shown == 1 && part < 32 && phase < 8 {
+      let now: u16 = phase[1:0] == 0 ? word : shift;
+      if control[1] == 1 {
+        screen[dot] = 24'd0;
+        screen[dot + 1] = 24'd0;
+      } else if control[3] == 0 {
+        screen[dot] = colour(cat(now[15], now[7], now[15] & now[7]));
+        screen[dot + 1] = colour(cat(now[14], now[6], now[14] & now[6]));
+      } else {
+        let own: u3 = cat(now[15], now[7], now[6]);
+        let seen: u3 = flashing == 1 ? background : own;
+        if now[14] == 1 && flash == 1 {
+          flashing = !flashing;
+          background = seen;
+        }
+        screen[dot] = colour(seen);
+        screen[dot + 1] = colour(seen);
+      }
+      dot = dot + 2;
+      shift = cat(now[13:8], 2'd0, now[5:0], 2'd0);
+    }
+    if phase == 11 {
+      phase = 0;
+      if part == 39 {
+        part = 0;
+        if y == 311 {
+          y = 0;
+          dot = 0;
+          if frames == 24 {
+            frames = 0;
+            flash = !flash;
+          } else {
+            frames = frames + 1;
+          }
+        } else {
+          y = y + 1;
+        }
+      } else {
+        part = part + 1;
+      }
+    } else {
+      phase = phase + 1;
+    }
+  }
+}

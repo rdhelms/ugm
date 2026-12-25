@@ -1,0 +1,119 @@
+{
+  "machine": "x68000",
+  "name": "Sharp X68000",
+  "summary": "Sharp’s home computer of 1987, sold in Japan: a 68000 at 10 MHz, 2 MiB of RAM, 65536 colours in several graphics screens, 128 sprites, a text screen, music from a YM2151 and sampled sound from an MSM6258. It starts disks (.xdf, .hdm, .2hd, .dim) with Sharp’s start-up ROM, and runs Sharp’s operating system, Human68k; UGM serves both under their terms.",
+  "games": [
+    "Akumajō Dracula",
+    "Cho Ren Sha 68K",
+    "Genocide",
+    "Gradius II"
+  ],
+  "parts": {
+    "x68000": {
+      "name": "X68000",
+      "about": "The computer with its keyboard, a mouse, two joysticks and two disk drives: the memory map, the interrupts, the clocks and the ports.",
+      "members": {
+        "cpu": "Processor (68000)",
+        "video": "Picture",
+        "dma": "DMA (HD63450)",
+        "mfp": "MFP (MC68901)",
+        "keyboard": "Keyboard",
+        "mouse": "Mouse",
+        "scc": "Mouse’s serial chip (Z8530)",
+        "fm": "Music (YM2151)",
+        "adpcm": "Sampled sound (MSM6258)",
+        "fdc": "Disk controller (uPD72065)",
+        "drive_0": "Drive 0",
+        "drive_1": "Drive 1",
+        "rtc": "Clock (RP5C15)",
+        "ppi": "Joystick ports (8255)",
+        "ram": "RAM",
+        "ipl": "Start-up ROM",
+        "characters": "Characters’ ROM",
+        "sram": "RAM kept by a battery",
+        "disk_0": "Disk in drive 0",
+        "disk_1": "Disk in drive 1"
+      }
+    },
+    "x68_video": {
+      "name": "Picture",
+      "about": "The CRT controller, which places the picture on the screen and scrolls it, the sprites and the two backgrounds, and the video controller, which lays the screens over each other by their priorities and gives them colours.",
+      "members": {
+        "graphic": "Graphics memory",
+        "text": "Text memory",
+        "graphic_palette": "Colours of the graphics",
+        "palette": "Colours of the text and the sprites",
+        "patterns": "Patterns of the sprites and backgrounds",
+        "sprites": "Sprites",
+        "screen": "Picture",
+        "crtc": "CRT controller’s registers",
+        "background": "Backgrounds’ registers"
+      }
+    },
+    "x68_drive": {
+      "name": "Disk drive",
+      "about": "Turns a disk of an image that holds its sectors, and reads, writes and formats its tracks.",
+      "members": {}
+    },
+    "x68_keyboard": {
+      "name": "Keyboard",
+      "about": "The keyboard’s own processor by what it says and does: it sends a code as a key goes down and up, repeats a key that is held, and takes the commands for its lamps.",
+      "members": {}
+    },
+    "x68_mouse": {
+      "name": "Mouse",
+      "about": "Sends its motion and its buttons, three bytes at a time, when the computer asks.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's x68k.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sharp/x68k.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Barry Rodewald,Carl",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's x68k_crtc.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sharp/x68k_crtc.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Barry Rodewald,Carl",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's x68k_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sharp/x68k_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Barry Rodewald,Carl",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's x68k_kbd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sharp/x68k_kbd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Barry Rodewald,Vas Crabb",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's xdf_dsk.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/formats/xdf_dsk.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's dim_dsk.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/formats/dim_dsk.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Olivier Galibert",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

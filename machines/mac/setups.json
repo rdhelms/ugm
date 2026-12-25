@@ -1,0 +1,253 @@
+{
+  "machine": "mac",
+  "setups": [
+    {
+      "name": "A disk",
+      "about": "The start-up ROM that you give, that of the Macintosh Plus (128 KiB), starts the disk of 400 or 800 KB that you give, on a Macintosh Plus with 1 MiB of RAM. The disk needs a System Folder. The mouse is a mouse. Command is the Ctrl key or the Windows or Command key, and Option is the Alt key. You change the disks while the game runs.",
+      "roots": [
+        "mac_plus"
+      ],
+      "storages": {
+        "rom": {
+          "given": "your start-up ROM file (the Macintosh Plus’s, 128 KiB)",
+          "same_for_every_game": true
+        },
+        "disk": {
+          "given": "the disk image (.dsk, .img, .image or .dc42: the sectors as they are, or a file of Apple’s Disk Copy 4.2)",
+          "known_by": [
+            {
+              "named": [
+                "*.dsk",
+                "*.img",
+                "*.image",
+                "*.dc42"
+              ],
+              "at": {
+                "offset": 1024,
+                "hex": [
+                  "4244",
+                  "d2d7"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.dsk",
+                "*.img",
+                "*.image",
+                "*.dc42"
+              ],
+              "at": {
+                "offset": 1108,
+                "hex": [
+                  "4244",
+                  "d2d7"
+                ]
+              }
+            }
+          ]
+        },
+        "disk_b": {
+          "given": "a second disk image, for the external drive, if you have one",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "A disk with 4 MiB of RAM",
+      "about": "The same Macintosh Plus with 4 MiB of RAM, the most that it takes, for the larger programs and the later systems. The mouse is a mouse. Command is the Ctrl key or the Windows or Command key, and Option is the Alt key. You change the disks while the game runs.",
+      "roots": [
+        "mac_plus(KIB = 4096)"
+      ],
+      "storages": {
+        "rom": {
+          "given": "your start-up ROM file (the Macintosh Plus’s, 128 KiB)",
+          "same_for_every_game": true
+        },
+        "disk": {
+          "given": "the disk image (.dsk, .img, .image or .dc42: the sectors as they are, or a file of Apple’s Disk Copy 4.2)",
+          "known_by": [
+            {
+              "named": [
+                "*.dsk",
+                "*.img",
+                "*.image",
+                "*.dc42"
+              ],
+              "at": {
+                "offset": 1024,
+                "hex": [
+                  "4244",
+                  "d2d7"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.dsk",
+                "*.img",
+                "*.image",
+                "*.dc42"
+              ],
+              "at": {
+                "offset": 1108,
+                "hex": [
+                  "4244",
+                  "d2d7"
+                ]
+              }
+            }
+          ]
+        },
+        "disk_b": {
+          "given": "a second disk image, for the external drive, if you have one",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "A disk in the Macintosh 512K",
+      "about": "The start-up ROM that you give, that of the Macintosh 128K and 512K (64 KiB), starts the disk of 400 KB that you give, on a Macintosh 512K, for the games made before the Macintosh Plus. The mouse is a mouse. Command is the Ctrl key or the Windows or Command key, and Option is the Alt key. You change the disks while the game runs.",
+      "roots": [
+        "mac_512k"
+      ],
+      "storages": {
+        "rom": {
+          "given": "your start-up ROM file (the Macintosh 128K’s and 512K’s, 64 KiB)",
+          "same_for_every_game": true
+        },
+        "disk": {
+          "given": "the disk image of 400 KB (.dsk, .img, .image or .dc42: the sectors as they are, or a file of Apple’s Disk Copy 4.2)",
+          "known_by": [
+            {
+              "named": [
+                "*.dsk",
+                "*.img",
+                "*.image",
+                "*.dc42"
+              ],
+              "at": {
+                "offset": 1024,
+                "hex": [
+                  "4244",
+                  "d2d7"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.dsk",
+                "*.img",
+                "*.image",
+                "*.dc42"
+              ],
+              "at": {
+                "offset": 1108,
+                "hex": [
+                  "4244",
+                  "d2d7"
+                ]
+              }
+            }
+          ]
+        },
+        "disk_b": {
+          "given": "a second disk image, for the external drive, if you have one",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "A disk in the Macintosh 128K",
+      "about": "The first Macintosh, with 128 KiB of RAM: the start-up ROM that you give (64 KiB) starts the disk of 400 KB that you give. The mouse is a mouse. Command is the Ctrl key or the Windows or Command key, and Option is the Alt key. You change the disks while the game runs.",
+      "roots": [
+        "mac_128k"
+      ],
+      "storages": {
+        "rom": {
+          "given": "your start-up ROM file (the Macintosh 128K’s and 512K’s, 64 KiB)",
+          "same_for_every_game": true
+        },
+        "disk": {
+          "given": "the disk image of 400 KB (.dsk, .img, .image or .dc42: the sectors as they are, or a file of Apple’s Disk Copy 4.2)",
+          "known_by": [
+            {
+              "named": [
+                "*.dsk",
+                "*.img",
+                "*.image",
+                "*.dc42"
+              ],
+              "at": {
+                "offset": 1024,
+                "hex": [
+                  "4244",
+                  "d2d7"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.dsk",
+                "*.img",
+                "*.image",
+                "*.dc42"
+              ],
+              "at": {
+                "offset": 1108,
+                "hex": [
+                  "4244",
+                  "d2d7"
+                ]
+              }
+            }
+          ]
+        },
+        "disk_b": {
+          "given": "a second disk image, for the external drive, if you have one",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "A hard disk",
+      "about": "The start-up ROM that you give, that of the Macintosh Plus (128 KiB), starts the hard disk image that you give, of up to 20 MiB, on a Macintosh Plus with 4 MiB of RAM: the image of a whole SCSI disk, with its partitions and its driver. The mouse is a mouse. Command is the Ctrl key or the Windows or Command key, and Option is the Alt key. You change the disks while the game runs.",
+      "roots": [
+        "mac_plus_hard_disk(KIB = 4096)"
+      ],
+      "storages": {
+        "rom": {
+          "given": "your start-up ROM file (the Macintosh Plus’s, 128 KiB)",
+          "same_for_every_game": true
+        },
+        "hard_disk": {
+          "given": "the hard disk image (.hda, .hd or .img)",
+          "known_by": [
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "4552"
+                  ]
+                },
+                {
+                  "offset": 512,
+                  "hex": [
+                    "504d",
+                    "5453"
+                  ]
+                }
+              ],
+              "at_most": 20971520
+            }
+          ]
+        },
+        "disk": {
+          "given": "a disk image for the internal drive, if you have one",
+          "optional": true
+        }
+      }
+    }
+  ]
+}

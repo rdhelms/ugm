@@ -1,0 +1,52 @@
+{
+  "machine": "ql",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "ql",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 5 runs of checks/ql-mame.ts, UGM's own programs in place of the start-up ROM, give what MAME's own Sinclair QL driver gives for them: the pictures that they show, pixel for pixel, and the words that they read from memories and registers. The runs cover the pictures of four and of eight colours at both of their places in the RAM, the pixels that flash, the RAM, the start-up ROM and a ROM cartridge, and the interrupt of a picture. The claim is about neither the microdrives, the clock, the keyboard, the sound and the serial ports, nor how long the picture makes the processor wait, which are not compared; checks/ql-mame.ts says why.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own programs, and the hashes of what MAME's Sinclair QL driver gives for them (checks/ql-mame.ts, test/ql-mame.test.ts)",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sinclair/ql.cpp",
+        "revision": "mame0270",
+        "licence": "the programs and the hashes: MIT OR Apache-2.0; MAME's ql.cpp: BSD-3-Clause; MAME as a whole: GPL-2.0-or-later, built and run at test time and never distributed",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's src/mame/sinclair/ql.cpp at mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sinclair/ql.cpp"
+        }
+      },
+      "check": "ql-mame",
+      "expect": {
+        "unit": "run",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "ql",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), ql runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that ql uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs ql).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "ql-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
