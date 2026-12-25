@@ -322,7 +322,7 @@ function soundRun(all: Sets, name: string, part: 'YM2151' | '053260', seed: numb
   return {
     name: `the ${part}${right ? ', right' : ''}, ${name}`, set: name, frames, held: [],
     storages: { maincpu: programOf(set, m, o, r), soundcpu: player(rows, unit, 100, m.soundRam + 0x80, m.urgent ? `        ld a, 0\n        ld (${m.urgent}), a` : '        nop'), ...storages },
-    sound: { of: part, rate: 55930, samples: Math.floor(55930 * frames * 0.016) - 4, skip: 4, ...(right ? { right } : {}) },
+    sound: { of: part, rate: 55930, samples: Math.floor(55930 * frames * 0.016) - 4, skip: 4, ...(right ? { right } : {}), ...(set.name === 'punkshot' && part === '053260' ? { steps: { zero: 0, size: 32 } } : {}) },
   };
 }
 
@@ -363,7 +363,8 @@ export const KONAMI_053251: BoardCheck = {
   runs: (all) => [
     ...NAMES.map((name, k) => picture(all, name, 1 + k, 40)), ...NAMES.map((name, k) => busRun(all, name, 11 + k, 24)),
     soundRun(all, 'punkshot', 'YM2151', 31, 60), soundRun(all, 'lgtnfght', 'YM2151', 32, 60, true), soundRun(all, 'blswhstl', 'YM2151', 33, 60), soundRun(all, 'thndrx2', 'YM2151', 34, 60, true),
-    soundRun(all, 'punkshot', '053260', 35, 60), soundRun(all, 'lgtnfght', '053260', 36, 60), soundRun(all, 'blswhstl', '053260', 37, 60, true), soundRun(all, 'thndrx2', '053260', 38, 60),
+    // The seed of punkshot's, whose board adds the 053260's two outputs, is such that no sample lies within 0.003 of the edge between two steps, where MAME's own depends on its compiler.
+    soundRun(all, 'punkshot', '053260', 107, 60), soundRun(all, 'lgtnfght', '053260', 36, 60), soundRun(all, 'blswhstl', '053260', 37, 60, true), soundRun(all, 'thndrx2', '053260', 38, 60),
   ],
   seen: [
     { pictures: '0b4485d59ce24fb3e383ae8bf5e6e6b8d585b67cdeb14402d34f5814a6f2e2bb', memory: '175c6cc0a98c16f18e333b5622415d3d962a5d1c05044d34823c8541d6abfcd5' },
@@ -378,7 +379,7 @@ export const KONAMI_053251: BoardCheck = {
     { pictures: '377911fbca3b690f717c8f3a1c53df98f751214434f060ea72bb57c9a0b8b1b2', memory: '175c6cc0a98c16f18e333b5622415d3d962a5d1c05044d34823c8541d6abfcd5', sound: '5bb459198449b4b3789a9004592dc27cdef005b099073395d5ec61ef4caa8694' },
     { pictures: '377911fbca3b690f717c8f3a1c53df98f751214434f060ea72bb57c9a0b8b1b2', memory: '175c6cc0a98c16f18e333b5622415d3d962a5d1c05044d34823c8541d6abfcd5', sound: '975cec07f69b21b4cf4753c87db3af434e66c92f14a9ab3cbc961cf709041bd0' },
     { pictures: 'ee8eb0720bd43b3de9f3a8e92bede1ebe97aa2a0c96dc6f504df93d2b51056a5', memory: '175c6cc0a98c16f18e333b5622415d3d962a5d1c05044d34823c8541d6abfcd5', sound: 'b98e0ca6a64de1e35343aca35391250c94456d409675be1e16070ba0d3eeca4a' },
-    { pictures: 'ee8eb0720bd43b3de9f3a8e92bede1ebe97aa2a0c96dc6f504df93d2b51056a5', memory: '175c6cc0a98c16f18e333b5622415d3d962a5d1c05044d34823c8541d6abfcd5', sound: 'e3161f0cec7580d4f8573918c3830e4078e8e80583c87754559ccd862290bbfc' },
+    { pictures: 'ee8eb0720bd43b3de9f3a8e92bede1ebe97aa2a0c96dc6f504df93d2b51056a5', memory: '175c6cc0a98c16f18e333b5622415d3d962a5d1c05044d34823c8541d6abfcd5', sound: '7722fc378d0e695be0b29c1d9e73983bc879da1c5b7052bd44cb7943d7b1157f' },
     { pictures: '377911fbca3b690f717c8f3a1c53df98f751214434f060ea72bb57c9a0b8b1b2', memory: '175c6cc0a98c16f18e333b5622415d3d962a5d1c05044d34823c8541d6abfcd5', sound: '8ffd39deb60836d2feebc362dab596fec88b9f162d2c8233777b61211d12fd37' },
     { pictures: '377911fbca3b690f717c8f3a1c53df98f751214434f060ea72bb57c9a0b8b1b2', memory: '175c6cc0a98c16f18e333b5622415d3d962a5d1c05044d34823c8541d6abfcd5', sound: '134b4bd90614c03eddfa122251459d248455629111b975bc028c2d952b91c94d' },
     { pictures: 'ee8eb0720bd43b3de9f3a8e92bede1ebe97aa2a0c96dc6f504df93d2b51056a5', memory: '175c6cc0a98c16f18e333b5622415d3d962a5d1c05044d34823c8541d6abfcd5', sound: '9acbee819aebbd7fc27d9a73373873697ab3576b58df8614ec112a9cfbe31589' },
