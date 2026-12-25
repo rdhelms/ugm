@@ -1,0 +1,83 @@
+// The OKI MSM5205: one voice of 4-bit or 3-bit ADPCM speech and effects, whose samples a processor or a counter gives it one
+// by one; the sample player of very many arcade boards from 1983 on, and of the PC Engine's CD-ROM System.
+//
+// Derived from MAME's msm5205.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: a tick is a cycle of the chip's clock (384 kHz, mostly) while `clock` is 1.
+// - The sample clock VCK: with `s1` and `s2` both 1 it is the pin `vck_in`; otherwise the chip makes it, and gives it
+//   at `vck`: each half is 48 cycles (both 0), 24 (`s2` alone) or 32 (`s1` alone). A change of the two starts a half anew.
+// - 6 cycles after VCK falls the chip takes `data`: with `four` = 1 its 4 bits, otherwise its low 3 as the high 3 of 4. The
+//   sample changes the 12-bit signal by its step's size, which it then moves along STEP. While `reset` is 1 then, the
+//   signal and the step become 0 instead.
+// - `level` is the signal as the chip's converter gives it, whose lowest 2 bits it leaves out: two's complement, 12 bits.
+component msm5205 {
+  in clock: u1;
+  in s1: u1;
+  in s2: u1;
+  in four: u1;
+  in vck_in: u1;
+  in reset: u1;
+  in data: u4;
+  out vck: u1;
+  out level: u12;
+
+  const STEP: u11[49] = [16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190,
+    209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552];
+
+  reg half: u6;        // cycles since the chip's own VCK last changed
+  reg own: u1;
+  reg rate: u2;        // `s1` and `s2` a cycle ago
+  reg last: u1;        // VCK a tick ago
+  reg due: u3;         // cycles until the chip takes its data; 0: none is awaited
+  reg signal: u12;     // two's complement
+  reg step: u6;
+
+  // The signal `from` after the half byte n, at step size s.
+  fn moved(from: u12, s: u11, n: u4) -> u12 {
+    let size: u14 = (n[2] == 1 ? zext(s, 14) : 14'd0) + (n[1] == 1 ? zext(s >> 1, 14) : 14'd0) + (n[0] == 1 ? zext(s >> 2, 14) : 14'd0) + zext(s >> 3, 14);
+    let to: u14 = n[3] == 1 ? sext(from, 14) - size : sext(from, 14) + size;
+    return to[13] == 0 && to[12:11] != 0 ? 12'h7FF : to[13] == 1 && to[12:11] != 3 ? 12'h800 : to[11:0];
+  }
+
+  fn next_step(s: u6, n: u3) -> u6 {
+    let up: u6 = s + 2 * (zext(n[1:0], 6) + 1);
+    return n[2] == 0 ? (s == 0 ? 6'd0 : s - 1) : up > 48 ? 6'd48 : up;
+  }
+
+  comb {
+    vck = s1 == 1 && s2 == 1 ? vck_in : own;
+    level = signal & 0xFFC;
+  }
+
+  tick {
+    if clock == 1 {
+      if due == 1 {
+        let n: u4 = four == 1 ? data : cat(data[2:0], 1'b0);
+        if reset == 1 {
+          signal = 0;
+          step = 0;
+        } else {
+          signal = moved(signal, STEP[step], n);
+          step = next_step(step, n[2:0]);
+        }
+      }
+      if due != 0 {
+        due = due - 1;
+      }
+      let length: u6 = s1 == 1 ? 6'd32 : s2 == 1 ? 6'd24 : 6'd48;
+      if (s1 == 1 && s2 == 1) || rate != cat(s1, s2) {
+        half = 0;
+      } else if half + 1 >= length {
+        half = 0;
+        own = ~own;
+      } else {
+        half = half + 1;
+      }
+      rate = cat(s1, s2);
+    }
+    if last == 1 && vck == 0 {
+      due = 6;
+    }
+    last = vck;
+  }
+}

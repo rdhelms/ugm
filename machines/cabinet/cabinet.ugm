@@ -35,3 +35,116 @@ component cabinet {
     switches = wired();
   }
 }
+
+// The controls of a cabinet that are no switches: dials, trackballs, steering wheels, sticks and pedals that a board reads as numbers, and levers that stay where they are put. Each
+// is an axis, or two, whose count of 8 bits rises and falls as a person turns it; `values` has axis k's in its byte k. A person turns one with the
+// controls of a pad, by a fixed step each time that `step` is 1, or with a mouse, whose motion so far is `motion_x` and `motion_y`.
+//
+// Which axes a game's cabinet has is content: the memory `axes` has 12 bytes for each of 4, the higher byte of each number first:
+//   0 and 1   the control that turns it back, and the one that turns it on, as a byte of `wiring` without its bit 7
+//   2, 3      how far one turns it at each step, in 256ths of a count
+//   4, 5      how far it goes back to its rest at each step while neither is held, after one turned it (0: it stays)
+//   6, 7      how far a count of the mouse turns it, in two's complement
+//   8         bit 0: the mouse's motion down counts, else to the right; bit 1: it has ends, else it goes round;
+//             bit 2: it goes round from one of its ends to the other; bit 3: a control turns it at the step at which it begins to be held, and not again
+//   9, 10     its ends    11 its rest, where it is at power-on
+// In `wiring` a byte 60 to 7F (E0 to FF inverted) is for a bit of these: 60 + 8 x the axis + the bit. `cabinet_turns` gives the bits of `values`
+// that 32 input bits are, and 0 for the others; the board's input is those XOR the `switches` of an instance of `cabinet` with the same `wiring`.
+component cabinet_axes {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+  in step: u1;
+  out values: u32;
+
+  mem axes: u8[48];
+
+  mem place: u24[4];     // from its rest, in 256ths, two's complement
+  mem by_pad: u1[4];
+  mem was_held: u2[4];
+  reg seen_x: u16;
+  reg seen_y: u16;
+
+  fn held(w: u8) -> u1 {
+    let p: u16 = w[5:4] == 0 ? p1 : w[5:4] == 1 ? p2 : w[5:4] == 2 ? p3 : p4;
+    return w[6] == 0 && (p >> w[3:0])[0] == 1;
+  }
+
+  fn value(k: u2) -> u8 {
+    return axes[zext(k, 6) * 12 + 11] + place[k][15:8];
+  }
+
+  comb {
+    values = cat(value(3), value(2), value(1), value(0));
+  }
+
+  tick {
+    if step == 0 {
+      return;
+    }
+    for i: u3 in 0..4 {
+      let k: u2 = i[1:0];
+      let row: u6 = zext(k, 6) * 12;
+      let how: u8 = axes[row + 8];
+      let back: u1 = held(axes[row]);
+      let on: u1 = held(axes[row + 1]);
+      let again: u1 = how[3] == 1 && was_held[k] == cat(back, on);
+      was_held[k] = cat(back, on);
+      let turn: u24 = zext(cat(axes[row + 2], axes[row + 3]), 24);
+      let pull: u24 = zext(cat(axes[row + 4], axes[row + 5]), 24);
+      let moved: u16 = how[0] == 1 ? motion_y - seen_y : motion_x - seen_x;
+      var at: u24 = place[k] + sext(moved, 24) * sext(cat(axes[row + 6], axes[row + 7]), 24);
+      if moved != 0 {
+        by_pad[k] = 0;
+      }
+      if again == 0 && (back == 1 || on == 1) {
+        by_pad[k] = 1;
+        at = at + (on == 1 ? turn : 24'd0) - (back == 1 ? turn : 24'd0);
+      } else if by_pad[k] == 1 && pull != 0 {
+        let far: u24 = at[23] == 1 ? 0 - at : at;
+        at = far <= pull ? 24'd0 : at[23] == 1 ? at + pull : at - pull;
+      }
+      if how[1] == 1 {
+        let low: u24 = (zext(axes[row + 9], 24) - zext(axes[row + 11], 24)) << 8;
+        let high: u24 = (zext(axes[row + 10], 24) - zext(axes[row + 11], 24)) << 8;
+        // both from the low end, so that no sign matters
+        let from_low: u24 = at - low;
+        at = from_low[23] == 1 ? low : from_low > high - low ? high : at;
+      }
+      if how[2] == 1 {
+        let first: u24 = (zext(axes[row + 9], 24) - zext(axes[row + 11], 24)) << 8;
+        let round: u24 = (zext(axes[row + 10], 24) - zext(axes[row + 9], 24) + 1) << 8;
+        at = first + (at - first + 256 * round) % round; // 256 times round, so that none is below 0
+      }
+      place[k] = at;
+    }
+    seen_x = motion_x;
+    seen_y = motion_y;
+  }
+}
+
+// The bits of the axes' `values` that go to 32 of a board's input bits, by its `wiring` as `cabinet` has it (see `cabinet_axes`).
+component cabinet_turns {
+  in values: u32;
+  out switches: u32;
+
+  mem wiring: u8[32];
+
+  fn wired() -> u32 {
+    var all: u32 = 0;
+    for i: u6 in 0..32 {
+      let w: u8 = wiring[i[4:0]];
+      if w[6:5] == 3 {
+        all = all | (zext((values >> w[4:0])[0], 32) << i[4:0]);
+      }
+    }
+    return all;
+  }
+
+  comb {
+    switches = wired();
+  }
+}

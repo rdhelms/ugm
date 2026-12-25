@@ -1,0 +1,102 @@
+// The Seta X1-010: sixteen voices, each playing either 8-bit samples from a ROM or a wave of 128 samples that the
+// program writes, whose volume follows an envelope of 128 steps that it writes too; the sound chip of Seta's arcade
+// boards from 1987 on.
+//
+// Derived from MAME's x1_010.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: on a tick with `step` the chip makes a sample of all voices, which `left` and `right` then hold: the sum of
+//   the voices, each its sample (-128 to 127) times its volume (0 to 15), in two's complement. The boards step it once each
+//   512 cycles of its clock.
+// - The registers are 8 KiB: on a tick with `wr`, the one at `a` takes `din`; `dout` is the one at `a`. A voice has eight bytes
+//   from 8 times its number on:
+//     0 bit 0 plays, bit 1 a wave (0: samples), bit 2 the envelope ends the wave, bit 7 halves the pitch
+//     1 samples: the volume, left in bits 7..4 and right in 3..0; a wave: which one, at 1000 + 80 times this
+//     2 the pitch, and for a wave 3 its high byte    4 samples: the first is at 1000 times this; a wave: the envelope's pitch
+//     5 samples: they end before 1000 times (100 less this); a wave: which envelope, at 80 times this, bytes like register 1
+//   (addresses in hexadecimal). The rest is waves and envelopes, a byte for each step.
+// - A voice starts at its beginning when bit 0 of its register 0 goes from 0 to 1. With each sample its place moves on
+//   by the pitch: in 16ths of a sample of the ROM, or 1024ths of a step of a wave or an envelope. Samples stop at their
+//   end, and a wave that its envelope ends stops there, and bit 0 then falls; other waves and envelopes begin again. A
+//   pitch of 0 for samples counts as 4, by which MAME makes one game sound (it says that this is a guess).
+//
+// The chip reaches 1 MiB of samples; `bank` is which 256 KiB of the memory `rom` the last quarter of it is, 3 on a board
+// without banks.
+component x1_010(SIZE: u32 = 1048576) {
+  in step: u1;
+  in wr: u1;
+  in a: u13;
+  in din: u8;
+  in bank: u3;
+  out dout: u8;
+  out left: u16;
+  out right: u16;
+
+  mem rom: u8[SIZE];
+  mem regs: u8[8192];
+  mem place: u32[16];
+  mem envelope: u32[16];
+  reg sum_left: u16;
+  reg sum_right: u16;
+
+  // A sample times a volume, in two's complement.
+  fn at_volume(sample: u8, volume: u4) -> u16 {
+    return sext(sample, 16) * zext(volume, 16);
+  }
+
+  comb {
+    dout = regs[a];
+    left = sum_left;
+    right = sum_right;
+  }
+
+  tick {
+    if step == 1 {
+      var l: u16 = 0;
+      var r: u16 = 0;
+      for v: u5 in 0..16 {
+        let n: u4 = v[3:0];
+        let base: u13 = zext(cat(n, 3'd0), 13);
+        let status: u8 = regs[base];
+        if status[0] == 1 {
+          let which: u8 = regs[base | 1];
+          let low: u8 = regs[base | 2];
+          let first: u8 = regs[base | 4];
+          let last: u8 = regs[base | 5];
+          if status[1] == 0 {
+            let at: u29 = zext(cat(first, 12'd0), 29) + zext(place[n][31:4], 29);
+            if at >= cat(17'd256 - zext(last, 17), 12'd0) {
+              regs[base] = status & 0xFE;
+            } else {
+              let sample: u8 = rom[at[19:18] == 3 ? cat(bank, at[17:0]) : zext(at[19:0], 21)];
+              l = l + at_volume(sample, which[7:4]);
+              r = r + at_volume(sample, which[3:0]);
+              let pitch: u8 = status[7] == 1 ? low >> 1 : low;
+              place[n] = place[n] + (pitch == 0 ? 32'd4 : zext(pitch, 32));
+            }
+          } else {
+            if status[2] == 1 && envelope[n][31:17] != 0 {
+              regs[base] = status & 0xFE;
+            } else {
+              let volume: u8 = regs[cat(last[5:0], envelope[n][16:10])];
+              let sample: u8 = regs[cat(1'b1, which[4:0], place[n][16:10])];
+              l = l + at_volume(sample, volume[7:4]);
+              r = r + at_volume(sample, volume[3:0]);
+              let pitch: u16 = cat(regs[base | 3], low);
+              place[n] = place[n] + zext(status[7] == 1 ? pitch >> 1 : pitch, 32);
+              envelope[n] = envelope[n] + zext(first, 32);
+            }
+          }
+        }
+      }
+      sum_left = l;
+      sum_right = r;
+    }
+    if wr == 1 {
+      if a[12:7] == 0 && a[2:0] == 0 && regs[a][0] == 0 && din[0] == 1 {
+        place[a[6:3]] = 0;
+        envelope[a[6:3]] = 0;
+      }
+      regs[a] = din;
+    }
+  }
+}

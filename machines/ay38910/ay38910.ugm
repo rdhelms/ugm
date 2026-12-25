@@ -46,13 +46,15 @@
 // level pulled up) into the same load, on the same scale, from 0 at level 0 to 10922 at level 15 (VOLUME_YM, ENV_YM;
 // the envelope's level 0 is below the fixed level 0, at -22, two's complement).
 //
+// PRESCALE is how many clock cycles have passed since the last step at power-on, which the chip does not define.
+//
 // AY8914 = 1 gives the levels of the AY-3-8914 as ay8910.cpp gives it (ay8914_device): registers 8..10 have 6 bits, and
 // bits 5..4 choose the fixed level (0) or the envelope's level divided by 4 (1), by 2 (2) or whole (3). The AY-3-8914
 // numbers its registers in another order, which machines/ay38914 gives.
 //
 // Not described: the AY-3-8912's and 8913's smaller packages (the same chip with fewer ports); the YM2149's divider
 // (pin 26 low).
-component ay38910(YM: u1 = 0, AY8914: u1 = 0) {
+component ay38910(YM: u1 = 0, AY8914: u1 = 0, PRESCALE: u3 = 0) {
   in clock: u1;
   in latch: u1;
   in wr: u1;
@@ -97,7 +99,7 @@ component ay38910(YM: u1 = 0, AY8914: u1 = 0) {
 
   reg selected: u1;
   reg address: u4;
-  reg prescale: u3;
+  reg prescale: u3 = PRESCALE;
   reg period_a: u12;
   reg period_b: u12;
   reg period_c: u12;

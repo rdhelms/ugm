@@ -1,0 +1,186 @@
+// The NEC uPD7759: speech and effects from a ROM of up to 128 KiB, in 4-bit ADPCM, which a processor starts by a number; the sample player of many arcade
+// boards from 1987 on.
+//
+// Derived from MAME's upd7759.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. The times in which the chip reads what comes before a
+// sample's first nibble are MAME's guesses from measurements.
+//
+// - Time: a tick is a cycle of the chip's clock (640 kHz, mostly) while `clock` is 1. `strobe` is 1 in each fourth, at whose end `level` has its next value.
+// - A write (`wr`) of `din` sets the number of the sample. A rise of `start` (the fall of the pin ST) plays it, if the chip is not `busy`. `reset` = 1
+//   stops it. `md` = 0, with which a processor gives the chip the samples' bytes itself, is not described.
+// - The ROM: `addr` is the byte that the chip reads, and `data` what is there. Byte 0 is the number of the last sample; bytes 5 + 2n and 6 + 2n are,
+//   higher first, half of the place of sample n, whose first byte is passed over. Then come blocks, each of which begins with a byte:
+//     00-3F     silence of 1024 cycles for each of the number + 1; 00 after any other block is the sample's end
+//     40-7F     256 nibbles, each held for 4 times (bits 5..0 + 1) cycles        80-BF   the same, of as many nibbles as the next byte says, + 1
+//     C0-FF     the block after this one is played (bits 2..0) + 2 times
+// - A nibble, the higher of a byte first, moves the signal by its place in the row `state` of STEP, down where bit 3 is 1, and moves `state` by
+//   -1, -1, 0, 0, 1, 2, 2 or 3, by its bits 2..0, but not past 0 and 15. `level` is the signal in two's complement, of which the chip's converter has 9 bits.
+component upd7759 {
+  in clock: u1;
+  in wr: u1;
+  in din: u8;
+  in start: u1;
+  in reset: u1;
+  in data: u8;
+  out addr: u17;
+  out strobe: u1;
+  out busy: u1;
+  out level: u16;
+
+  const STEP: u8[128] = [
+    0, 0, 1, 2, 3, 5, 7, 10,
+    0, 1, 2, 3, 4, 6, 8, 13,
+    0, 1, 2, 4, 5, 7, 10, 15,
+    0, 1, 3, 4, 6, 9, 13, 19,
+    0, 2, 3, 5, 8, 11, 15, 23,
+    0, 2, 4, 7, 10, 14, 19, 29,
+    0, 3, 5, 8, 12, 16, 22, 33,
+    1, 4, 7, 10, 15, 20, 29, 43,
+    1, 4, 8, 13, 18, 25, 35, 53,
+    1, 6, 10, 16, 22, 31, 43, 64,
+    2, 7, 12, 19, 27, 37, 51, 76,
+    2, 9, 16, 24, 34, 46, 64, 96,
+    3, 11, 19, 29, 41, 57, 79, 117,
+    4, 13, 24, 36, 50, 69, 96, 143,
+    4, 16, 29, 44, 62, 85, 118, 175,
+    6, 20, 36, 54, 76, 104, 144, 214,
+  ];
+
+  // What the chip does when `left` cycles have gone by.
+  const IDLE: u4 = 0;
+  const ASKED: u4 = 1;     // it begins with the next four cycles
+  const LAST: u4 = 2;      // it reads the number of the last sample,
+  const PLACE_HIGH: u4 = 3;
+  const PLACE_LOW: u4 = 4; // where the one asked for is,
+  const HEAD: u4 = 5;      // a block's first byte,
+  const COUNT: u4 = 6;     // how many nibbles it has,
+  const HIGH: u4 = 7;      // and the nibbles
+  const LOW: u4 = 8;
+  const END: u4 = 9;
+
+  reg quarter: u2;
+  reg number: u8;
+  reg asked: u8;
+  reg started: u1;         // `start` and `reset` a tick ago
+  reg stopped: u1;
+  reg doing: u4;
+  reg left: u17;
+  reg at: u17;
+  reg again: u4;           // how many times more the block from `again_at` on is played
+  reg again_at: u17;
+  reg begun: u1;           // the sample has had another block than 00
+  reg rate: u7;
+  reg nibbles: u9;
+  reg byte: u8;
+  reg signal: u16;
+  reg state: u4;
+
+  fn moved(n: u4) -> u16 {
+    let size: u16 = zext(STEP[cat(state, n[2:0])], 16);
+    return n[3] == 1 ? signal - size : signal + size;
+  }
+  fn next_state(n: u3) -> u4 {
+    let up: u5 = zext(state, 5) + (n < 4 ? 5'd0 : n == 7 ? 5'd3 : n == 4 ? 5'd1 : 5'd2);
+    return n < 2 ? (state == 0 ? 4'd0 : state - 1) : up > 15 ? 4'd15 : up[3:0];
+  }
+
+  comb {
+    strobe = clock == 1 && quarter == 3;
+    busy = doing != IDLE;
+    level = signal;
+    addr = doing == LAST ? 17'd0 : doing == PLACE_HIGH ? zext(cat(asked, 1'b0), 17) + 5 : doing == PLACE_LOW ? zext(cat(asked, 1'b0), 17) + 6 : doing == HEAD && again != 0 ? again_at : at;
+  }
+
+  tick {
+    if clock == 1 {
+      quarter = quarter + 1;
+      if doing == ASKED && quarter == 1 {
+        asked = number;
+        doing = LAST;
+        left = 114;
+      }
+      if doing > ASKED {
+        left = left - 1;
+        if left == 0 {
+          let follows: u17 = addr + 1;
+          match doing {
+            LAST => {
+              doing = asked > data ? END : PLACE_HIGH;
+              left = asked > data ? 17'd21 : 17'd60;
+            }
+            PLACE_HIGH => {
+              at = cat(data, 9'd0);
+              doing = PLACE_LOW;
+              left = 44;
+            }
+            PLACE_LOW => {
+              at = at + zext(cat(data, 1'b0), 17) + 1;
+              begun = 0;
+              doing = HEAD;
+              left = 72;
+            }
+            HEAD => {
+              if again != 0 {
+                again = again - 1;
+              }
+              at = follows;
+              rate = zext(data[5:0], 7) + 1;
+              nibbles = 256;
+              left = 36;
+              match data[7:6] {
+                0 => {
+                  signal = 0;
+                  state = 0;
+                  left = data == 0 && begun == 1 ? 17'd21 : cat(zext(data[5:0], 7) + 1, 10'd0);
+                  doing = data == 0 && begun == 1 ? END : HEAD;
+                }
+                1 => { doing = HIGH; }
+                2 => { doing = COUNT; }
+                3 => {
+                  again = zext(data[2:0], 4) + 1;
+                  again_at = follows;
+                }
+              }
+              if data != 0 {
+                begun = 1;
+              }
+            }
+            COUNT => {
+              at = follows;
+              nibbles = zext(data, 9) + 1;
+              doing = HIGH;
+              left = 36;
+            }
+            HIGH | LOW => {
+              if doing == HIGH {
+                at = follows;
+                byte = data;
+              }
+              let n: u4 = doing == HIGH ? byte[7:4] : byte[3:0];
+              signal = moved(n);
+              state = next_state(n[2:0]);
+              nibbles = nibbles - 1;
+              left = zext(cat(rate, 2'd0), 17);
+              doing = nibbles == 0 ? HEAD : doing == HIGH ? LOW : HIGH;
+            }
+            _ => { doing = IDLE; }
+          }
+        }
+      }
+    }
+    if wr == 1 {
+      number = din;
+    }
+    if start == 1 && started == 0 && reset == 0 && doing == IDLE {
+      doing = ASKED;
+    }
+    started = start;
+    if reset == 1 && stopped == 0 {
+      doing = IDLE;
+      number = 0;
+      again = 0;
+      signal = 0;
+      state = 0;
+    }
+    stopped = reset;
+  }
+}

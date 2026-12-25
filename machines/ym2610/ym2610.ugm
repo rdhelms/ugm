@@ -62,14 +62,12 @@ component ym2610 {
     1282, 1411, 1552,
   ];
   const STEP_MOVE: u7[8] = [0x7F, 0x7F, 0x7F, 0x7F, 2, 5, 7, 9];   // two's complement
-  const SCALE: u8[8] = [57, 57, 57, 57, 77, 102, 128, 153];
   // Each ADPCM-A channel is at first heard on both sides at its full volume.
   const HEARD: u8[48] = [0; 8, 0xDF; 6, 0; 34];
-  const STEP_MIN: u15 = 127;
-  const STEP_MAX: u15 = 24576;
 
   inst fm: ym2612(OPNB = 1);
   inst psg: ay38910(YM = 1);
+  inst voice: adpcm_b(LONG = 1);
 
   reg address: u9;
   reg wr_last: u1;
@@ -93,16 +91,8 @@ component ym2610 {
   reg part_left: u18;        // the sums so far in this sample
   reg part_right: u18;
 
-  mem b_regs: u8[12];
-  reg b_at: u24;
-  reg b_byte: u8;
-  reg b_low: u1;
-  reg b_on: u1;
-  reg b_ended: u1;
-  reg b_place: u16;          // how far the output is from b_last to b_value
-  reg b_value: u16;          // two's complement
-  reg b_last: u16;
-  reg b_step: u15 = STEP_MIN;
+  reg b_sides: u2;           // ADPCM-B is heard left, right
+  reg b_moved: u1;           // ADPCM-B moved in the last tick
   reg b_left: u16;
   reg b_right: u16;
 
@@ -117,6 +107,7 @@ component ym2610 {
     fm.wr = wr;
     fm.din = din;
     fm.step = clock == 1 && cycles == 0;
+    fm.reset = 0;
     strobe = fm.step;
     ssg_strobe = psg.strobe;
     psg.clock = clock == 1 && ssg_cycles == 0;
@@ -130,7 +121,12 @@ component ym2610 {
       : a == 1 ? (address < 0x0E ? psg.dout : address < 0x10 ? 8'hFF : address == 0xFF ? 8'h01 : 8'h00)
       : a == 2 ? flags & ~masked : 8'h00;
     va = a_at[todo == 0 || todo == 7 ? 3'd0 : todo - 1];
-    vb = b_at;
+    vb = voice.at;
+    voice.r = address[3:0];
+    voice.wr = written == 1 && a == 1 && address >= 0x10 && address < 0x1C;
+    voice.din = din;
+    voice.step = todo == 7;
+    voice.byte_in = vb_din;
     left = clamp(sext(fm.left, 20) + sext(a_left, 20) + sext(b_left, 20));
     right = clamp(sext(fm.right, 20) + sext(a_right, 20) + sext(b_right, 20));
     ssg = psg.level;
@@ -179,63 +175,6 @@ component ym2610 {
     return sar(v, 4'd5 + zext(quiet[5:3], 4))[15:0] & 0xFFFC;
   }
 
-  proc b_start() {
-    b_ended = 0;
-    b_on = 1;
-    b_at = cat(b_regs[3], b_regs[2], 8'h00);
-    b_low = 0;
-    b_byte = 0;
-    b_place = 0;
-    b_value = 0;
-    b_last = 0;
-    b_step = STEP_MIN;
-  }
-
-  proc b_move() {
-    if b_regs[0][7] == 0 || b_on == 0 {
-      b_on = 0;
-      return;
-    }
-    let place: u17 = zext(b_place, 17) + zext(cat(b_regs[10], b_regs[9]), 17);
-    b_place = place[15:0];
-    if place[16] == 0 {
-      return;
-    }
-    var half: u4 = b_byte[3:0];
-    if b_low == 0 {
-      b_byte = vb_din;
-      half = vb_din[7:4];
-    }
-    b_low = !b_low;
-    if b_low == 0 {
-      if b_at == cat(b_regs[5], b_regs[4], 8'hFF) {
-        if b_regs[0][4] == 0 {
-          b_value = 0;
-          b_last = 0;
-          b_on = 0;
-          b_ended = 1;
-          return;
-        }
-        b_start();
-      } else {
-        b_at = b_at == 0xFFFFFF ? 24'd0 : b_at + 1;
-      }
-    }
-    b_last = b_value;
-    let by: u19 = zext(cat(half[2:0], 1'b1), 19) * zext(b_step, 19);
-    let delta: u20 = zext(by[18:3], 20);
-    b_value = clamp(half[3] == 1 ? sext(b_value, 20) - delta : sext(b_value, 20) + delta);
-    let step: u23 = (zext(b_step, 23) * zext(SCALE[half[2:0]], 23)) >> 6;
-    b_step = step < 127 ? STEP_MIN : step > 24576 ? STEP_MAX : step[14:0];
-  }
-
-  // What ADPCM-B gives: the value between its last two at b_place, times its volume / 512.
-  fn b_out() -> u16 {
-    let between: u34 = sext(b_last, 34) * (34'h10000 - zext(b_place, 34)) + sext(b_value, 34) * zext(b_place, 34);
-    let v: u25 = sext(between[31:16], 25) * zext(b_regs[11], 25);
-    return v[24:9];
-  }
-
   proc write() {
     if a[0] == 0 {
       address = cat(a[1], din);
@@ -246,24 +185,8 @@ component ym2610 {
     }
     busy = 192;
     if address >= 0x10 && address < 0x1C {
-      b_regs[address[3:0]] = din;
-      if address == 0x10 {
-        if din[7] == 1 {
-          b_start();
-        } else {
-          b_ended = 0;
-        }
-        if din[0] == 1 {
-          b_on = 0;
-          b_ended = 0;
-          b_low = 0;
-          b_byte = 0;
-          b_place = 0;
-          b_at = 0;
-          b_value = 0;
-          b_last = 0;
-          b_step = STEP_MIN;
-        }
+      if address == 0x11 {
+        b_sides = din[7:6];
       }
     } else if address == 0x1C {
       masked = din | 0x40;
@@ -299,6 +222,16 @@ component ym2610 {
       write();
     }
     wr_last = wr;
+    if b_moved == 1 {
+      // The flag of ADPCM-B's end follows its end, and bit 6 holds what it was.
+      if voice.ended != flags[6] {
+        flags = cat(voice.ended, voice.ended, flags[5:0]);
+      }
+      let b: u16 = sar(voice.level, 1);
+      b_left = b_sides[1] == 1 ? b : 16'd0;
+      b_right = b_sides[0] == 1 ? b : 16'd0;
+    }
+    b_moved = todo == 7;
     if strobe == 1 {
       todo = 1;
       steps_a = fm.env_step;
@@ -306,13 +239,6 @@ component ym2610 {
       part_right = 0;
     } else if todo == 7 {
       todo = 0;
-      b_move();
-      // The flag of ADPCM-B's end follows its end, and bit 6 holds what it was.
-      if b_ended != flags[6] {
-        flags = cat(b_ended, b_ended, flags[5:0]);
-      }
-      b_left = b_regs[1][7] == 1 ? b_out() : 16'd0;
-      b_right = b_regs[1][6] == 1 ? b_out() : 16'd0;
     } else if todo != 0 {
       let c: u3 = todo - 1;
       if steps_a == 1 {

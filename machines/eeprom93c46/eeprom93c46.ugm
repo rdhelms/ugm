@@ -1,0 +1,115 @@
+// The 93C46, a serial EEPROM of 64 words of 16 bits, in which very many arcade boards of the 1990s keep their settings and high scores.
+//
+// Derived from MAME's eepromser.cpp and eeprom.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// `cs` selects the chip; while it does, each rise of `clk` takes the bit `di`. A first 1 starts a command: two bits and 6 of a word's address,
+// the highest first. 2 reads: `d_out`, 0 after the command, has the word's next bit at each rise after it, the highest first; with STREAMS = 1 the
+// words after it follow, else 1s. 1 writes the 16 bits that follow. 3 erases the word, to all 1s. 0 says what else to do by the address's two highest
+// bits: 3 lets the chip be written, 0 no longer (its state at power-on), 2 erases every word, and 1 writes the 16 bits that follow into every word,
+// where a bit that is 0 stays 0. The chip is busy after these for 1750, 1000 and, for every word, 8000 microseconds, of
+// TICKS ticks each: once it is selected again, `d_out` is 0 until it is done, and it takes no command until then. Otherwise `d_out` is 1.
+//
+// `words` holds each word's high byte first.
+component eeprom93c46(TICKS: u32 = 16, STREAMS: u1 = 0) {
+  in cs: u1;
+  in clk: u1;
+  in di: u1;
+  out d_out: u1;
+
+  mem words: u8[128];
+  reg was_clk: u1;
+  reg was_cs: u1;
+  reg state: u3;            // 0 not selected, or done; 1 waits for a first 1; 2 takes a command; 3 reads; 4 takes a word
+  reg bits: u5;             // taken of the command or the word, or given
+  reg command: u8;
+  reg shift: u16;
+  reg place: u6;
+  reg open: u1;
+  reg busy: u18;            // ticks
+
+  comb {
+    d_out = state == 1 ? busy == 0 : state == 3 ? shift[15] : 1'b1;
+  }
+
+  proc put(where: u6, value: u16) {
+    words[cat(where, 1'b0)] = value[15:8];
+    words[cat(where, 1'b1)] = value[7:0];
+  }
+
+  fn word(where: u6) -> u16 {
+    return cat(words[cat(where, 1'b0)], words[cat(where, 1'b1)]);
+  }
+
+  proc act() {
+    bits = 0;
+    shift = 0;
+    place = command[5:0];
+    state = 0;
+    if command[7:6] == 2 {
+      state = 3;
+    } else if command[7:6] == 1 || command[7:4] == 1 {
+      state = 4;
+    } else if command[7:6] == 3 {
+      if open == 1 {
+        put(command[5:0], 0xFFFF);
+        busy = TICKS[17:0] * 1000;
+      }
+    } else if command[5:4] == 2 {
+      if open == 1 {
+        for i: u7 in 0..64 { put(i[5:0], 0xFFFF); }
+        busy = TICKS[17:0] * 8000;
+      }
+    } else {
+      open = command[5];
+    }
+  }
+
+  tick {
+    if busy != 0 {
+      busy = busy - 1;
+    }
+    if cs == 0 {
+      state = 0;
+    } else if was_cs == 0 {
+      state = 1;
+    } else if clk == 1 && was_clk == 0 {
+      if state == 1 {
+        if di == 1 && busy == 0 {
+          state = 2;
+          bits = 0;
+        }
+      } else if state == 2 {
+        command = cat(command[6:0], di);
+        bits = bits + 1;
+        if bits == 8 {
+          act();
+        }
+      } else if state == 3 {
+        if bits == 0 {
+          shift = word(place);
+          place = place + 1;
+        } else {
+          shift = cat(shift[14:0], 1'b1);
+        }
+        bits = bits == 15 ? (STREAMS == 1 ? 5'd0 : 5'd16) : bits == 16 ? 5'd16 : bits + 1;
+      } else if state == 4 {
+        shift = cat(shift[14:0], di);
+        bits = bits + 1;
+        if bits == 16 {
+          state = 0;
+          if open == 1 {
+            if command[6] == 1 {
+              put(place, shift);
+              busy = TICKS[17:0] * 1750;
+            } else {
+              for i: u7 in 0..64 { put(i[5:0], word(i[5:0]) & shift); }
+              busy = TICKS[17:0] * 8000;
+            }
+          }
+        }
+      }
+    }
+    was_clk = clk;
+    was_cs = cs;
+  }
+}

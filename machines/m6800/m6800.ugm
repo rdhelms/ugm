@@ -1,32 +1,41 @@
-// The Motorola M6800, one tick per bus cycle (a cycle of its clock).
+// The Motorola MC6800, one tick per bus cycle (a cycle of phi2). MC6801 = 1 gives the processor inside Motorola's MC6801 and
+// MC6803, which has more instructions and takes fewer cycles for many. HD6301 = 1, with MC6801 = 1, gives the one inside
+// Hitachi's HD6301 and HD63701, which has still more and takes one cycle for most instructions of one byte.
 //
-// During a tick the processor drives `addr` and `rw` (and `dout` when writing) from its registers and reads `din`; at the end of
-// the tick it uses what it read and sets the next cycle. In a cycle in which it needs no memory, `valid` (the chip's VMA) is 0.
+// During a tick the processor drives `addr` and `rw` (and `dout` when writing) from its registers and reads `din`; at
+// the end of the tick it uses what it read and sets the next cycle. In a cycle in which it needs no memory `valid` is 0.
 // `clock_enable` 0 holds every register, so that a machine with a shorter tick can run the processor.
 //
-// Interrupts are looked at as the lines are in the last cycle of an instruction. None is taken right after CLI or TAP.
+// CYCLES has how many cycles each instruction takes. Its bytes, its operand and the stack take a cycle each, in the order of
+// Motorola's MC6800 data sheet; the rest are dead cycles, which come before the operand, between the read and the write
+// of an instruction that changes a byte, or at the end, as that data sheet has them.
 //
-// Sources: MAME's 6800 (BSD-3-Clause; see about.json derivedFrom) for what each instruction does and how many cycles it
-// takes. Assumed: which of its cycles use the bus, and that CLR reads the byte before it writes it, as Motorola's data sheet of the
-// M6800 is widely quoted. An opcode that Motorola leaves undefined does nothing, is as long as in MAME and takes a cycle for each byte and one more.
-// Not described: HALT, TSC, DBE and BA (`clock_enable` does what the first does to the bus).
-component m6800 {
+// Interrupts are looked at in the last cycle of an instruction, as the lines are at its end; after TAP, and after a CLI that
+// clears the mask, one more instruction runs first. `irq` = 1 and `nmi` = 1 are the lines' active levels, and NMI is taken at
+// its change from 0 to 1.
+//
+// Derived from MAME's 6800 (BSD-3-Clause; see about.json derivedFrom), which has no dead cycles but takes as many cycles for
+// each instruction. It gives 12 and 13, which Hitachi leaves undefined, a sum of X and the last byte pushed. Not described: the lines HALT, TSC and DBE (`clock_enable` does what each does to the bus), BA, and
+// what opcodes that Motorola leaves undefined do: here they take 4 cycles and skip the bytes that others of their column have.
+// (The HD6301 has an interrupt for its undefined opcodes, by the vector at FFEE, which finds the opcode's address on the stack.)
+component m6800(MC6801: u1 = 0, HD6301: u1 = 0) {
   in clock_enable: u1;
   in din: u8;
-  in nmi: u1;     // the lines, each 1 at its active level; NMI is taken at its change from 0 to 1
+  in nmi: u1;
   in irq: u1;
+  in within: u4;  // the interrupts that the MC6801's own circuits raise, by IRQ2: 3 input capture, 2 output compare, 1 timer overflow, 0 serial
   in res: u1;
   out addr: u16;
   out dout: u8;
   out rw: u1;     // 1: read, 0: write
-  out valid: u1;  // 0: a cycle without memory
+  out valid: u1;  // 0: a dead cycle
   out sync: u1;   // 1 while an instruction's first byte is read
 
-  const OPCODE: u4 = 0;
-  const ARG: u4 = 1;
-  const ARG2: u4 = 2;
-  const SECOND: u4 = 3;   // the read of the byte behind an instruction of one byte
-  const REST: u4 = 4;     // `rest` cycles without memory, and then `after`
+  const FETCH: u4 = 0;
+  const NEXT: u4 = 1;     // the byte after an instruction of one byte, which the processor reads and drops
+  const ARG: u4 = 2;
+  const ARG2: u4 = 3;
+  const DEAD: u4 = 4;
   const READ: u4 = 5;
   const READ2: u4 = 6;
   const WRITE: u4 = 7;
@@ -35,547 +44,656 @@ component m6800 {
   const PULL: u4 = 10;
   const VECTOR: u4 = 11;
   const VECTOR2: u4 = 12;
-  const WAIT: u4 = 13;    // WAI
+  const WAIT: u4 = 13;    // WAI waits for an interrupt
+  const DONE: u4 = 14;    // no cycle: the instruction has ended
 
-  // What follows a rest.
-  const DONE: u3 = 0;
-  const LOAD: u3 = 1;     // the operand at ea
-  const STORE: u3 = 2;    // dl, or a register, to ea
-  const CALL: u3 = 3;     // pushes PC
-  const JUMP: u3 = 4;     // to ea
-  const TAKE: u3 = 5;     // the pulls
-  const VECTORED: u3 = 6;
-  const ENTER: u3 = 7;    // pushes the registers
+  const CYCLES_6800: u4[256] = [
+    4, 2, 4, 4, 4, 4, 2, 2, 4, 4, 2, 2, 2, 2, 2, 2,
+    2, 2, 4, 4, 4, 4, 2, 2, 4, 2, 4, 2, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 5, 4, 10, 4, 4, 9, 12,
+    2, 4, 4, 2, 2, 4, 2, 2, 2, 2, 2, 4, 2, 2, 4, 2,
+    2, 4, 4, 2, 2, 4, 2, 2, 2, 2, 2, 4, 2, 2, 4, 2,
+    7, 4, 4, 7, 7, 4, 7, 7, 7, 7, 7, 4, 7, 7, 4, 7,
+    6, 4, 4, 6, 6, 4, 6, 6, 6, 6, 6, 4, 6, 6, 3, 6,
+    2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 2, 3, 8, 3, 4,
+    3, 3, 3, 4, 3, 3, 3, 4, 3, 3, 3, 3, 4, 6, 4, 5,
+    5, 5, 5, 4, 5, 5, 5, 6, 5, 5, 5, 5, 6, 8, 6, 7,
+    4, 4, 4, 4, 4, 4, 4, 5, 4, 4, 4, 4, 5, 9, 5, 6,
+    2, 2, 2, 4, 2, 2, 2, 3, 2, 2, 2, 2, 4, 4, 3, 4,
+    3, 3, 3, 4, 3, 3, 3, 4, 3, 3, 3, 3, 4, 4, 4, 5,
+    5, 5, 5, 4, 5, 5, 5, 6, 5, 5, 5, 5, 4, 4, 6, 7,
+    4, 4, 4, 4, 4, 4, 4, 5, 4, 4, 4, 4, 4, 4, 5, 6];
+  const CYCLES_6801: u4[256] = [
+    4, 2, 4, 4, 3, 3, 2, 2, 3, 3, 2, 2, 2, 2, 2, 2,
+    2, 2, 4, 4, 4, 4, 2, 2, 4, 2, 4, 2, 4, 4, 4, 4,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    3, 3, 4, 4, 3, 3, 3, 3, 5, 5, 3, 10, 4, 10, 9, 12,
+    2, 4, 4, 2, 2, 4, 2, 2, 2, 2, 2, 4, 2, 2, 4, 2,
+    2, 4, 4, 2, 2, 4, 2, 2, 2, 2, 2, 4, 2, 2, 4, 2,
+    6, 4, 4, 6, 6, 4, 6, 6, 6, 6, 6, 4, 6, 6, 3, 6,
+    6, 4, 4, 6, 6, 4, 6, 6, 6, 6, 6, 4, 6, 6, 3, 6,
+    2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 4, 6, 3, 3,
+    3, 3, 3, 5, 3, 3, 3, 3, 3, 3, 3, 3, 5, 5, 4, 4,
+    4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 5, 5,
+    4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 5, 5,
+    2, 2, 2, 4, 2, 2, 2, 2, 2, 2, 2, 2, 3, 4, 3, 3,
+    3, 3, 3, 5, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4,
+    4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5,
+    4, 4, 4, 6, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5];
+  const CYCLES_6301: u4[256] = [
+    4, 1, 4, 4, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+    1, 1, 4, 4, 4, 4, 1, 1, 2, 2, 4, 1, 4, 4, 4, 4,
+    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+    1, 1, 3, 3, 1, 1, 4, 4, 4, 5, 1, 10, 5, 7, 9, 12,
+    1, 4, 4, 1, 1, 4, 1, 1, 1, 1, 1, 4, 1, 1, 4, 1,
+    1, 4, 4, 1, 1, 4, 1, 1, 1, 1, 1, 4, 1, 1, 4, 1,
+    6, 7, 7, 6, 6, 7, 6, 6, 6, 6, 6, 5, 6, 4, 3, 5,
+    6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 4, 6, 4, 3, 5,
+    2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 2, 3, 5, 3, 4,
+    3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 3, 3, 4, 5, 4, 4,
+    4, 4, 4, 5, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5,
+    4, 4, 4, 5, 4, 4, 4, 4, 4, 4, 4, 4, 5, 6, 5, 5,
+    2, 2, 2, 3, 2, 2, 2, 4, 2, 2, 2, 2, 3, 4, 3, 4,
+    3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 3, 3, 4, 4, 4, 4,
+    4, 4, 4, 5, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5,
+    4, 4, 4, 5, 4, 4, 4, 4, 4, 4, 4, 4, 5, 5, 5, 5];
 
   reg a: u8;
   reg b: u8;
   reg x: u16;
   reg s: u16;
   reg pc: u16;
-  reg h: u1;     // the condition codes
-  reg i: u1 = 1;
-  reg n: u1;
-  reg z: u1;
-  reg v: u1;
-  reg c: u1;
-
-  reg st: u4 = REST;
-  reg rest: u2 = 1;
-  reg after: u3 = VECTORED;
-  reg ab: u16 = 0xFFFF;
-  reg write: u1;
-  reg live: u1;
-  reg dor: u8;
-  reg ir: u8;
-  reg ea: u16;
-  reg dl: u8;        // the operand, or the high byte of one of 16 bits
-  reg result: u8;    // of an instruction with 8 bits
-  reg immediate: u1; // the operand is at PC
-  reg which: u3;     // the register to push or pull: 0 CC, 1 B, 2 A, 3 and 4 X, 5 and 6 PC, the higher byte first
-  reg last: u3;      // the last of them
-  reg vector: u3 = 7;
-  reg waits: u1;     // WAI pushes
-  reg held_off: u1;  // no interrupt follows this instruction
+  reg cc: u6 = 0x10;       // H, I, N, Z, V, C
+  reg state: u4 = VECTOR;
+  reg op: u8;
+  reg ea: u16;             // the operand's address
+  reg data: u16;           // what is read or written
+  reg left: u4;            // the instruction's cycles after this one
+  reg then: u4;            // what follows the dead cycles,
+  reg until: u4;           // when so many cycles are left
+  reg k: u3;               // which byte is pushed or pulled (`stacked`),
+  reg last: u3;            // and the last one
+  reg vector: u16 = 0xFFFE;
+  reg hold: u1;            // one more instruction runs before an interrupt
   reg nmi_last: u1;
-  reg nmi_pending: u1;
+  reg nmi_due: u1;
+
+  fn stacked(n: u3) -> u8 {
+    return n == 0 ? pc[7:0] : n == 1 ? pc[15:8] : n == 2 ? x[7:0] : n == 3 ? x[15:8] : n == 4 ? a : n == 5 ? b : cat(2'b11, cc);
+  }
 
   comb {
-    addr = ab;
-    dout = dor;
-    rw = !write;
-    valid = live;
-    sync = st == OPCODE;
+    addr = state <= ARG2 ? pc
+      : state == READ2 || state == WRITE2 ? ea + 1
+      : state == PUSH ? s
+      : state == PULL ? s + 1
+      : state == VECTOR ? vector
+      : state == VECTOR2 ? vector + 1 : ea;
+    rw = !(state == WRITE || state == WRITE2 || state == PUSH);
+    dout = state == PUSH ? stacked(k) : state == WRITE && wide() == 1 ? data[15:8] : data[7:0];
+    valid = state != DEAD && state != WAIT;
+    sync = state == FETCH;
   }
 
-  fn cc() -> u8 { return cat(2'b11, h, i, n, z, v, c); }
-  proc set_cc(value: u8) {
-    h = value[5];
-    i = value[4];
-    n = value[3];
-    z = value[2];
-    v = value[1];
-    c = value[0];
+  // Whether the instruction's operand has 16 bits: CPX, LDS, STS, LDX, STX, and SUBD, ADDD, LDD and STD of the MC6801.
+  fn wide() -> u1 {
+    return op[7] == 1 && (op[3:0] >= 14 || (op[3:0] == 12 && (op[6] == 0 || MC6801 == 1)) || (MC6801 == 1 && (op[3:0] == 3 || (op[3:0] == 13 && op[6] == 1))));
   }
 
-  // The next cycle.
-  proc read_at(at: u16, next: u4) {
-    ab = at;
-    write = 0;
-    live = 1;
-    st = next;
+  proc nzv(n: u1, z: u1, v: u1) {
+    cc = cat(cc[5:4], n, z, v, cc[0]);
   }
-  proc write_at(at: u16, value: u8, next: u4) {
-    ab = at;
-    dor = value;
-    write = 1;
-    live = 1;
-    st = next;
+
+  proc nzvc(n: u1, z: u1, v: u1, c: u1) {
+    cc = cat(cc[5:4], n, z, v, c);
   }
-  proc sleep(cycles: u2, then: u3) {
-    rest = cycles;
-    after = then;
-    write = 0;
-    live = 0;
-    st = REST;
-  }
-  proc done() {
-    let blocked: u1 = held_off;
-    held_off = 0;
-    if blocked == 0 && nmi_pending == 1 {
-      nmi_pending = 0;
-      vector = 6;
-      waits = 0;
-      sleep(2, ENTER);
-    } else if blocked == 0 && irq == 1 && i == 0 {
-      vector = 4;
-      waits = 0;
-      sleep(2, ENTER);
+
+  proc interrupt(at: u16) {
+    vector = at;
+    if op == 0x3E {
+      op = 0;
+      left = 4;
+      go(VECTOR, 2);
     } else {
-      read_at(pc, OPCODE);
-    }
-  }
-  proc push(k: u3) {
-    which = k;
-    let value: u8 = k == 0 ? cc() : k == 1 ? b : k == 2 ? a : k == 3 ? x[15:8] : k == 4 ? x[7:0] : k == 5 ? pc[15:8] : pc[7:0];
-    write_at(s, value, PUSH);
-    s = s - 1;
-  }
-  proc pull(k: u3) {
-    which = k;
-    s = s + 1;
-    read_at(s, PULL);
-  }
-
-  fn double() -> u1 { return ir[7] == 1 && (ir[3:0] == 0xC || ir[3:0] == 0xE || ir[3:0] == 0xF); }
-  fn stores() -> u1 { return ir[7] == 1 && (ir[3:0] == 7 || ir[3:0] == 0xF); }
-  fn undefined(op: u8) -> u1 {
-    match op[7:4] {
-      0 => { return op[3:1] == 1 || op[3:1] == 2 || op == 0; }
-      1 => { return op[2:1] == 1 && op != 0x1B || op[3:1] == 2 || op == 0x18 || op == 0x1A || op[3:2] == 3; }
-      3 => { return op == 0x38 || op == 0x3A || op[3:1] == 6; }
-      4 | 5 => { return op[3:0] == 1 || op[3:0] == 2 || op[3:0] == 5 || op[3:0] == 11 || op[3:0] == 14; }
-      6 | 7 => { return op[3:0] == 1 || op[3:0] == 2 || op[3:0] == 5 || op[3:0] == 11; }
-      8 => { return op[3:0] == 3 || op[3:0] == 7 || op[3:0] == 15; }
-      9 => { return op[3:0] == 3 || op[3:0] == 13; }
-      10 | 11 => { return op[3:0] == 3; }
-      12 => { return op[3:0] == 3 || op[3:0] == 7 || op[3:0] == 12 || op[3:0] == 13 || op[3:0] == 15; }
-      13 | 14 | 15 => { return op[3:0] == 3 || op[3:0] == 12 || op[3:0] == 13; }
-      _ => { return 0; }
+      op = 0;
+      left = 12;
+      k = 0;
+      last = 6;
+      go(PUSH, 10);
     }
   }
 
-  proc set_nz(value: u8) {
-    n = value[7];
-    z = value == 0;
+  // Takes an interrupt, if one is due; if not, `state` is `otherwise`.
+  proc look(otherwise: u4) {
+    if nmi_due == 1 {
+      nmi_due = 0;
+      interrupt(0xFFFC);
+    } else if irq == 1 && cc[4] == 0 {
+      interrupt(0xFFF8);
+    } else if within != 0 && cc[4] == 0 {
+      interrupt(within[3] == 1 ? 16'hFFF6 : within[2] == 1 ? 16'hFFF4 : within[1] == 1 ? 16'hFFF2 : 16'hFFF0);
+    } else {
+      state = otherwise;
+    }
   }
-  proc subtract(x_: u8, y: u8, borrow: u1) {
-    let r: u9 = zext(x_, 9) - zext(y, 9) - zext(borrow, 9);
-    set_nz(r[7:0]);
-    v = (x_[7] ^ y[7]) & (x_[7] ^ r[7]);
-    c = r[8];
-    result = r[7:0];
+
+  // SLP of the HD6301 waits for an interrupt, and one that `cc` masks lets the program go on.
+  proc sleep() {
+    look((irq == 1 || within != 0) && cc[4] == 1 ? FETCH : WAIT);
   }
-  proc add(x_: u8, y: u8, carry: u1) {
-    let r: u9 = zext(x_, 9) + zext(y, 9) + zext(carry, 9);
-    h = x_[4] ^ y[4] ^ r[4];
-    set_nz(r[7:0]);
-    v = (x_[7] ^ r[7]) & (y[7] ^ r[7]);
-    c = r[8];
-    result = r[7:0];
+
+  // An opcode that the HD6301 does not have, which is at `pc`.
+  proc trap() {
+    op = 0x02;
+    vector = 0xFFEE;
+    k = 0;
+    last = 6;
+    go(PUSH, 10);
   }
-  // The instructions of the columns 4 to 7: on A, B or memory.
-  proc change(op: u4, value: u8) {
-    match op {
-      0 => { subtract(0, value, 0); }
-      3 => {
-        set_nz(~value);
-        v = 0;
-        c = 1;
-        result = ~value;
+
+  // The instruction has ended: an interrupt, or the next instruction.
+  proc finish() {
+    if hold == 1 {
+      hold = 0;
+      state = FETCH;
+    } else {
+      look(FETCH);
+    }
+  }
+
+  // Dead cycles until `keep` cycles are left, and then `next`.
+  proc go(next: u4, keep: u4) {
+    if left > keep {
+      state = DEAD;
+      then = next;
+      until = keep;
+    } else {
+      state = next;
+    }
+  }
+
+  proc end() {
+    if left == 0 {
+      finish();
+    } else {
+      go(DONE, 0);
+    }
+  }
+
+  proc push(first: u3, final: u3) {
+    k = first;
+    last = final;
+    state = PUSH;
+  }
+
+  // l + r + c, or l - r - c, with the flags.
+  fn sum(l: u8, r: u8, c: u1) -> u9 {
+    return zext(l, 9) + zext(r, 9) + zext(c, 9);
+  }
+
+  proc add_flags(l: u8, r: u8, t: u9) {
+    cc = cat((l[4] ^ r[4] ^ t[4]), cc[4], t[7], t[7:0] == 0, (l[7] ^ t[7]) & (r[7] ^ t[7]), t[8]);
+  }
+
+  proc subtract_flags(l: u8, r: u8, t: u9) {
+    nzvc(t[7], t[7:0] == 0, (l[7] ^ r[7]) & (l[7] ^ t[7]), t[8]);
+  }
+
+  // An instruction of accumulator A or B with one byte (opcodes 80 to FF).
+  proc execute(d: u8) {
+    let l: u8 = op[6] == 1 ? b : a;
+    let minus: u9 = zext(l, 9) - zext(d, 9) - (op[3:0] == 2 ? zext(cc[0], 9) : 9'd0);
+    let plus: u9 = sum(l, d, op[3:0] == 9 ? cc[0] : 1'b0);
+    var r: u8 = l;
+    match op[3:0] {
+      0 | 1 | 2 => {
+        subtract_flags(l, d, minus);
+        if op[3:0] != 1 {
+          r = minus[7:0];
+        }
       }
-      4 => { shifted(cat(1'd0, value[7:1]), value[0]); }
-      6 => { shifted(cat(c, value[7:1]), value[0]); }
-      7 => { shifted(cat(value[7], value[7:1]), value[0]); }
-      8 => { shifted(cat(value[6:0], 1'd0), value[7]); }
-      9 => { shifted(cat(value[6:0], c), value[7]); }
-      10 => {
-        set_nz(value - 1);
-        v = value == 0x80;
-        result = value - 1;
+      4 => { r = l & d; nzv(r[7], r == 0, 0); }
+      5 => { nzv((l & d)[7], (l & d) == 0, 0); }
+      6 => { r = d; nzv(r[7], r == 0, 0); }
+      8 => { r = l ^ d; nzv(r[7], r == 0, 0); }
+      9 | 11 => { add_flags(l, d, plus); r = plus[7:0]; }
+      10 => { r = l | d; nzv(r[7], r == 0, 0); }
+      _ => { }
+    }
+    if op[6] == 1 {
+      b = r;
+    } else {
+      a = r;
+    }
+  }
+
+  proc put_d(d: u16) {
+    a = d[15:8];
+    b = d[7:0];
+  }
+
+  // An instruction with 16 bits.
+  proc execute16(d: u16) {
+    match op[3:0] {
+      3 => {
+        let l: u16 = cat(a, b);
+        let t: u17 = op[6] == 1 ? zext(l, 17) + zext(d, 17) : zext(l, 17) - zext(d, 17);
+        nzvc(t[15], t[15:0] == 0, (l[15] ^ t[15]) & (op[6] == 1 ? d[15] ^ t[15] : l[15] ^ d[15]), t[16]);
+        put_d(t[15:0]);
       }
       12 => {
-        set_nz(value + 1);
-        v = value == 0x7F;
-        result = value + 1;
+        if op[6] == 1 {
+          put_d(d);
+          nzv(d[15], d == 0, 0);
+        } else if MC6801 == 1 {
+          let t: u17 = zext(x, 17) - zext(d, 17);
+          nzvc(t[15], t[15:0] == 0, (x[15] ^ d[15]) & (x[15] ^ t[15]), t[16]);
+        } else {
+          // The MC6800 takes N and V from the high bytes alone, and leaves C.
+          let t: u8 = x[15:8] - d[15:8];
+          nzv(t[7], x == d, (x[15] ^ d[15]) & (x[15] ^ t[7]));
+        }
       }
-      13 => {
-        set_nz(value);
-        v = 0;
-        c = 0;
-        result = value;
+      14 => {
+        if op[6] == 1 {
+          x = d;
+        } else {
+          s = d;
+        }
+        nzv(d[15], d == 0, 0);
       }
-      _ => {
-        set_nz(0);
-        v = 0;
-        c = 0;
-        result = 0;
-      }
+      _ => { }
     }
-  }
-  proc shifted(value: u8, out_: u1) {
-    set_nz(value);
-    c = out_;
-    v = value[7] ^ out_;
-    result = value;
-  }
-  // Those of the columns 8 to F with an operand of 8 bits.
-  proc combine(value: u8) {
-    let old: u8 = ir[6] == 0 ? a : b;
-    var r: u8 = old;
-    match ir[3:0] {
-      0 => {
-        subtract(old, value, 0);
-        r = result;
-      }
-      1 => { subtract(old, value, 0); }
-      2 => {
-        subtract(old, value, c);
-        r = result;
-      }
-      5 => {
-        set_nz(old & value);
-        v = 0;
-      }
-      9 | 11 => {
-        add(old, value, ir[1] == 0 ? c : 0);
-        r = result;
-      }
-      _ => {
-        r = ir[3:0] == 4 ? old & value : ir[3:0] == 6 ? value : ir[3:0] == 8 ? old ^ value : old | value;
-        set_nz(r);
-        v = 0;
-      }
-    }
-    if ir[6] == 0 { a = r; } else { b = r; }
-  }
-  proc combine_16(value: u16) {
-    if ir[3:0] == 0xC {
-      let high: u8 = x[15:8] - value[15:8];
-      n = high[7];
-      v = (x[15] ^ value[15]) & (x[15] ^ high[7]);
-      z = x == value;
-    } else {
-      if ir[6] == 1 { x = value; } else { s = value; }
-      set_nz_16(value);
-    }
-  }
-  proc set_nz_16(value: u16) {
-    n = value[15];
-    z = value == 0;
-    v = 0;
   }
 
-  // The instructions of one byte, but for those with the stack.
+  // Whether it is one of the HD6301's instructions with a byte `m` for a byte of memory `d`: AIM, OIM, EIM, TIM.
+  fn masked() -> u1 {
+    return HD6301 == 1 && op[7:5] == 3 && (op[3:0] == 1 || op[3:0] == 2 || op[3:0] == 5 || op[3:0] == 11);
+  }
+
+  fn mask(d: u8, m: u8) -> u8 {
+    return op[3:0] == 2 ? d | m : op[3:0] == 5 ? d ^ m : d & m;
+  }
+
+  // What the opcodes 40 to 7F make of a byte.
+  fn modified(d: u8) -> u8 {
+    match op[3:0] {
+      0 => { return 0 - d; }
+      3 => { return ~d; }
+      4 => { return cat(1'b0, d[7:1]); }
+      6 => { return cat(cc[0], d[7:1]); }
+      7 => { return cat(d[7], d[7:1]); }
+      8 => { return cat(d[6:0], 1'b0); }
+      9 => { return cat(d[6:0], cc[0]); }
+      10 => { return d - 1; }
+      12 => { return d + 1; }
+      15 => { return 0; }
+      _ => { return d; }
+    }
+  }
+
+  proc modify_flags(d: u8, r: u8) {
+    let n: u1 = r[7];
+    let z: u1 = r == 0;
+    match op[3:0] {
+      0 => { nzvc(n, z, d == 0x80, d != 0); }
+      3 => { nzvc(n, z, 0, 1); }
+      4 | 6 | 7 => { nzvc(n, z, n ^ d[0], d[0]); }
+      8 | 9 => { nzvc(n, z, n ^ d[7], d[7]); }
+      10 => { nzv(n, z, d == 0x80); }
+      12 => { nzv(n, z, d == 0x7F); }
+      13 | 15 => { nzvc(n, z, 0, 0); }
+      _ => { }
+    }
+  }
+
+  proc decimal_adjust() {
+    let low: u1 = a[3:0] > 9;
+    let more: u8 = (low == 1 || cc[5] == 1 ? 8'h06 : 8'h00) | ((a[7:4] > 8 && low == 1) || a[7:4] > 9 || cc[0] == 1 ? 8'h60 : 8'h00);
+    let t: u9 = sum(a, more, 0);
+    a = t[7:0];
+    nzvc(t[7], t[7:0] == 0, 0, cc[0] | t[8]);
+  }
+
+  // An instruction of one byte, after the byte that follows it has been read and dropped.
   proc inherent() {
-    match ir {
-      0x06 => {
-        set_cc(a);
-        held_off = 1;
+    if op[7:6] == 1 {
+      let d: u8 = op[4] == 1 ? b : a;
+      let r: u8 = modified(d);
+      modify_flags(d, r);
+      if op[4] == 1 {
+        b = r;
+      } else {
+        a = r;
       }
-      0x07 => { a = cc(); }
-      0x08 => {
-        x = x + 1;
-        z = x == 0;
+      end();
+      return;
+    }
+    match op {
+      0x04 => {
+        if MC6801 == 1 {
+          nzvc(0, cat(a, b[7:1]) == 0, b[0], b[0]);
+          put_d(cat(1'b0, a, b[7:1]));
+        }
       }
-      0x09 => {
-        x = x - 1;
-        z = x == 0;
+      0x05 => {
+        if MC6801 == 1 {
+          nzvc(a[6], cat(a[6:0], b) == 0, a[7] ^ a[6], a[7]);
+          put_d(cat(a[6:0], b, 1'b0));
+        }
       }
-      0x0A => { v = 0; }
-      0x0B => { v = 1; }
-      0x0C => { c = 0; }
-      0x0D => { c = 1; }
-      0x0E => {
-        held_off = i;
-        i = 0;
+      0x06 => { cc = a[5:0]; hold = 1; }
+      0x07 => { a = cat(2'b11, cc); }
+      0x08 => { x = x + 1; cc = cat(cc[5:3], x == 0, cc[1:0]); }
+      0x09 => { x = x - 1; cc = cat(cc[5:3], x == 0, cc[1:0]); }
+      0x0A => { cc = cc & 0x3D; }
+      0x0B => { cc = cc | 0x02; }
+      0x0C => { cc = cc & 0x3E; }
+      0x0D => { cc = cc | 0x01; }
+      0x0E => { hold = cc[4]; cc = cc & 0x2F; }
+      0x0F => { cc = cc | 0x10; }
+      0x10 | 0x11 => {
+        let t: u9 = zext(a, 9) - zext(b, 9);
+        subtract_flags(a, b, t);
+        if op[0] == 0 {
+          a = t[7:0];
+        }
       }
-      0x0F => { i = 1; }
-      0x10 => {
-        subtract(a, b, 0);
-        a = result;
+      0x12 | 0x13 => {
+        if HD6301 == 1 {
+          ea = s + 1;
+          go(READ, 1);
+          return;
+        }
       }
-      0x11 => { subtract(a, b, 0); }
-      0x16 => {
-        b = a;
-        set_nz(a);
-        v = 0;
+      0x16 => { b = a; nzv(a[7], a == 0, 0); }
+      0x17 => { a = b; nzv(b[7], b == 0, 0); }
+      0x18 => {
+        if HD6301 == 1 {
+          let t: u16 = x;
+          x = cat(a, b);
+          put_d(t);
+        }
       }
-      0x17 => {
-        a = b;
-        set_nz(a);
-        v = 0;
-      }
-      0x19 => {
-        let low: u1 = a[3:0] > 9 || h == 1;
-        let high: u1 = a[7:4] > 9 || c == 1 || (a[7:4] > 8 && a[3:0] > 9);
-        let r: u9 = zext(a, 9) + (high == 1 ? 9'h60 : 9'd0) + (low == 1 ? 9'd6 : 9'd0);
-        a = r[7:0];
-        set_nz(a);
-        v = 0;
-        c = c | r[8];
+      0x19 => { decimal_adjust(); }
+      0x1A => {
+        if HD6301 == 1 {
+          go(WAIT, 0);
+          return;
+        }
       }
       0x1B => {
-        add(a, b, 0);
-        a = result;
+        let t: u9 = sum(a, b, 0);
+        add_flags(a, b, t);
+        a = t[7:0];
       }
       0x30 => { x = s + 1; }
       0x31 => { s = s + 1; }
+      0x32 => { k = 4; last = 4; go(PULL, 1); return; }
+      0x33 => { k = 5; last = 5; go(PULL, 1); return; }
       0x34 => { s = s - 1; }
       0x35 => { s = x - 1; }
-      _ => {
-        if ir[7:4] == 4 {
-          change(ir[3:0], a);
-          a = result;
-        } else if ir[7:4] == 5 {
-          change(ir[3:0], b);
-          b = result;
+      0x36 => { push(4, 4); return; }
+      0x37 => { push(5, 5); return; }
+      0x38 => {
+        if MC6801 == 1 {
+          k = 3;
+          last = 2;
+          go(PULL, 2);
+          return;
         }
       }
+      0x39 => { k = 1; last = 0; go(PULL, 2); return; }
+      0x3A => {
+        if MC6801 == 1 {
+          x = x + zext(b, 16);
+        }
+      }
+      0x3B => { k = 6; last = 0; go(PULL, 7); return; }
+      0x3C => {
+        if MC6801 == 1 {
+          push(2, 3);
+          return;
+        }
+      }
+      0x3D => {
+        if MC6801 == 1 {
+          let t: u16 = zext(a, 16) * zext(b, 16);
+          put_d(t);
+          cc = cat(cc[5:1], t[7]);
+        }
+      }
+      0x3E | 0x3F => { push(0, 6); return; }
+      _ => { }
     }
+    end();
   }
-  fn branches() -> u1 {
-    match ir[3:1] {
-      0 => { return ir[0] == 0; }
-      1 => { return (c | z) == ir[0]; }
-      2 => { return c == ir[0]; }
-      3 => { return z == ir[0]; }
-      4 => { return v == ir[0]; }
-      5 => { return n == ir[0]; }
-      6 => { return (n ^ v) == ir[0]; }
-      _ => { return (z | (n ^ v)) == ir[0]; }
+
+  // Whether the HD6301 has the opcode.
+  fn defined_6301(o: u8) -> u1 {
+    match o[7:4] {
+      0 => { return o[3:0] == 1 || o[3:0] >= 4; }
+      1 => { return o[3:2] != 3 && o[3:0] != 4 && o[3:0] != 5; }
+      4 | 5 => { return o[3:0] != 1 && o[3:0] != 2 && o[3:0] != 5 && o[3:0] != 11 && o[3:0] != 14; }
+      8 | 12 => { return o[3:0] != 7 && o[3:0] != 15 && o != 0xCD; }
+      _ => { return 1; }
     }
   }
 
-  // The operand's address is known: `dead` cycles, and then the operand.
-  proc at_operand(dead: u2) {
-    if ir[7:6] == 1 || stores() == 0 {
-      if dead == 0 { read_at(ea, READ); } else { sleep(dead, LOAD); }
-    } else {
-      sleep(dead + 1, STORE);
-    }
-  }
-  proc store() {
-    if ir[7:6] == 1 {
-      write_at(ea, dl, WRITE);
-    } else if ir[3:0] == 7 {
-      let value: u8 = ir[6] == 0 ? a : b;
-      set_nz(value);
-      v = 0;
-      write_at(ea, value, WRITE);
-    } else {
-      let value: u16 = ir[6] == 0 ? s : x;
-      set_nz_16(value);
-      dl = value[7:0];
-      write_at(ea, value[15:8], WRITE);
-    }
+  // Whether the branch of opcode 20 to 2F is taken.
+  fn condition() -> u1 {
+    let c: u1 = cc[0];
+    let v: u1 = cc[1];
+    let z: u1 = cc[2];
+    let n: u1 = cc[3];
+    let half: u3 = op[3:1];
+    let no: u1 = half == 0 ? 1'b0 : half == 1 ? c | z : half == 2 ? c : half == 3 ? z : half == 4 ? v : half == 5 ? n : half == 6 ? n ^ v : z | (n ^ v);
+    return no ^ !op[0];
   }
 
-  proc with_opcode() {
-    ir = din;
-    pc = pc + 1;
-    immediate = 0;
-    if undefined(din) == 1 {
-      let length: u2 = din[7:4] < 6 ? 0 : din == 0xCC || din == 0xCD || din[7:4] == 7 || din[7:4] == 11 || din[7:4] == 15 || (din[7:6] == 2 && din[3:0] == 15) || din == 0xCF ? 2 : 1;
-      pc = pc + zext(length, 16);
-      sleep(length + 1, DONE);
-    } else if din[7:4] == 2 || din[7:4] >= 6 {
-      read_at(pc, ARG);
-    } else {
-      read_at(pc, SECOND);
-    }
-  }
-  proc with_argument() {
-    pc = pc + 1;
-    let far: u16 = cat(din[7] == 1 ? 8'hFF : 8'd0, din);
-    if ir[7:4] == 2 {
-      if branches() == 1 { pc = pc + far; }
-      sleep(2, DONE);
-    } else if ir == 0x8D {
-      ea = pc + far;
-      sleep(1, CALL);
-    } else if ir[7] == 1 && ir[5:4] == 0 {
-      if double() == 1 {
-        dl = din;
-        read_at(pc, READ2);
-        immediate = 1;
-      } else {
-        combine(din);
-        done();
-      }
-    } else if ir[5:4] == 1 {
-      ea = zext(din, 16);
-      at_operand(0);
-    } else if ir[5:4] == 2 {
-      ea = x + zext(din, 16);
-      if ir == 0x6E { sleep(2, JUMP); }
-      else if ir == 0xAD { sleep(1, CALL); }
-      else { at_operand(2); }
-    } else {
-      dl = din;
-      read_at(pc, ARG2);
-    }
-  }
-  proc with_second() {
-    if ir[7:4] != 3 || ir[3:0] < 2 || ir[3:1] == 2 {
-      inherent();
-      if ir[7:4] == 3 || ir[7:1] == 4 { sleep(2, DONE); }
-      else { done(); }
-    } else {
-      match ir {
-        0x36 | 0x37 => {
-          last = ir[0] == 0 ? 2 : 1;
-          push(last);
-        }
-        0x3E | 0x3F => {
-          waits = ir == 0x3E;
-          vector = 5;
-          last = 0;
-          push(6);
-        }
-        _ => {
-          which = ir == 0x32 ? 2 : ir == 0x33 ? 1 : ir == 0x39 ? 5 : 0;
-          last = ir == 0x32 ? 2 : ir == 0x33 ? 1 : 6;
-          sleep(1, TAKE);
-        }
-      }
-    }
-  }
-  proc after_push() {
-    if which != last {
-      push(which - 1);
-    } else if last == 5 {
-      sleep(3, JUMP);
-    } else if last != 0 {
-      sleep(1, DONE);
-    } else if waits == 1 {
-      st = WAIT;
-      write = 0;
-      live = 0;
-    } else {
-      sleep(1, VECTORED);
-    }
-  }
-  proc after_pull() {
-    match which {
-      0 => { set_cc(din); }
-      1 => { b = din; }
-      2 => { a = din; }
-      3 => { x = cat(din, x[7:0]); }
-      4 => { x = cat(x[15:8], din); }
-      5 => { pc = cat(din, pc[7:0]); }
-      _ => { pc = cat(pc[15:8], din); }
-    }
-    if which == last { done(); } else { pull(which + 1); }
-  }
-  proc after_rest() {
-    match after {
-      1 => { read_at(ea, READ); }
-      2 => { store(); }
-      3 => {
-        last = 5;
-        push(6);
-      }
-      4 => {
+  // The operand's address is known.
+  proc addressed() {
+    if op[7] == 0 {
+      if op[3:0] == 14 {
         pc = ea;
-        done();
+        end();
+      } else {
+        go(READ, 3);
       }
-      5 => { pull(which); }
-      6 => {
-        i = 1;
-        read_at(cat(12'hFFF, vector, 1'd0), VECTOR);
-      }
-      7 => {
-        last = 0;
-        push(6);
-      }
-      _ => { done(); }
+    } else if op[3:0] == 13 && op[6] == 0 {
+      k = 0;
+      last = 1;
+      go(PUSH, left - 1);
+    } else if op[3:0] == 7 {
+      data = zext(op[6] == 1 ? b : a, 16);
+      nzv(data[7], data[7:0] == 0, 0);
+      go(WRITE, 1);
+    } else if op[3:0] == 15 || (op[3:0] == 13 && MC6801 == 1) {
+      data = op[3:0] == 13 ? cat(a, b) : op[6] == 1 ? x : s;
+      nzv(data[15], data == 0, 0);
+      go(WRITE, 2);
+    } else {
+      go(READ, wide() == 1 ? 4'd2 : 4'd1);
+    }
+  }
+
+  proc unstack(d: u8) {
+    match k {
+      0 => { pc = cat(pc[15:8], d); }
+      1 => { pc = cat(d, pc[7:0]); }
+      2 => { x = cat(x[15:8], d); }
+      3 => { x = cat(d, x[7:0]); }
+      4 => { a = d; }
+      5 => { b = d; }
+      _ => { cc = d[5:0]; }
     }
   }
 
   tick {
-    if clock_enable == 0 { return; }
-    if nmi == 1 && nmi_last == 0 { nmi_pending = 1; }
-    nmi_last = nmi;
-    if res == 1 {
-      i = 1;
-      nmi_pending = 0;
-      held_off = 0;
-      vector = 7;
-      sleep(1, VECTORED);
-      return;
-    }
-    match st {
-      0 => { with_opcode(); }
-      1 => { with_argument(); }
-      2 => {
-        pc = pc + 1;
-        ea = cat(dl, din);
-        if ir == 0x7E {
-          pc = ea;
-          done();
-        } else if ir == 0xBD {
-          sleep(1, CALL);
-        } else {
-          at_operand(0);
+    if clock_enable == 1 {
+      if nmi == 1 && nmi_last == 0 {
+        nmi_due = 1;
+      }
+      nmi_last = nmi;
+      if state != FETCH && left != 0 {
+        left = left - 1;
+      }
+      match state {
+        FETCH => {
+          op = din;
+          pc = pc + 1;
+          left = (HD6301 == 1 ? CYCLES_6301[din] : MC6801 == 1 ? CYCLES_6801[din] : CYCLES_6800[din]) - 1;
+          let alone: u1 = din[7:6] == 1 && din[5] == 0 || din[7:5] == 0 || din[7:4] == 3; // one byte
+          if HD6301 == 1 && defined_6301(din) == 0 {
+            pc = pc - 1;
+            left = 15;
+            trap();
+          } else if HD6301 == 1 && alone == 1 && din[7:1] != 0x1F {
+            inherent();
+          } else {
+            state = alone == 1 ? NEXT : ARG;
+          }
+        }
+        NEXT => { inherent(); }
+        ARG => {
+          pc = pc + 1;
+          let to: u16 = pc + sext(din, 16);
+          if op[7:4] == 2 {
+            if condition() == 1 {
+              pc = to;
+            }
+            end();
+          } else if op == 0x8D {
+            ea = to;
+            addressed();
+          } else if op[7:6] >= 2 && op[5:4] == 0 && wide() == 0 {
+            execute(din);
+            end();
+          } else if op[5:4] == 3 || op[5:4] == 0 || masked() == 1 {
+            data = cat(din, 8'd0);
+            state = ARG2;
+          } else {
+            ea = op[5:4] == 1 ? zext(din, 16) : x + zext(din, 16);
+            addressed();
+          }
+        }
+        ARG2 => {
+          pc = pc + 1;
+          if op[5:4] == 0 {
+            execute16(cat(data[15:8], din));
+            end();
+          } else {
+            ea = masked() == 0 ? cat(data[15:8], din) : op[4] == 1 ? zext(din, 16) : x + zext(din, 16);
+            addressed();
+          }
+        }
+        READ => {
+          if op[7:1] == 0x09 {
+            x = x + zext(din, 16);
+            end();
+          } else if masked() == 1 {
+            data = zext(mask(din, data[15:8]), 16);
+            nzv(data[7], data[7:0] == 0, 0);
+            if op[3:0] == 11 {
+              end();
+            } else {
+              go(WRITE, 1);
+            }
+          } else if op[7] == 0 {
+            data = zext(modified(din), 16);
+            modify_flags(din, data[7:0]);
+            if op[3:0] == 13 {
+              end();
+            } else {
+              go(WRITE, 1);
+            }
+          } else if wide() == 1 {
+            data = cat(din, 8'd0);
+            state = READ2;
+          } else {
+            execute(din);
+            end();
+          }
+        }
+        READ2 => {
+          execute16(cat(data[15:8], din));
+          end();
+        }
+        WRITE => {
+          if wide() == 1 {
+            state = WRITE2;
+          } else {
+            end();
+          }
+        }
+        WRITE2 => { end(); }
+        PUSH => {
+          s = s - 1;
+          if k != last {
+            k = k + 1;
+          } else if op == 0x3E {
+            look(WAIT);
+          } else if last == 6 {
+            if op == 0x3F {
+              vector = 0xFFFA;
+            }
+            go(VECTOR, 2);
+          } else {
+            if op[7] == 1 {
+              pc = ea;
+            }
+            end();
+          }
+        }
+        PULL => {
+          s = s + 1;
+          unstack(din);
+          if k == last {
+            end();
+          } else {
+            k = k - 1;
+          }
+        }
+        VECTOR => {
+          data = cat(din, 8'd0);
+          state = VECTOR2;
+        }
+        VECTOR2 => {
+          pc = cat(data[15:8], din);
+          cc = cc | 0x10;
+          if op == 0x3F || op == 0x02 {
+            end();
+          } else {
+            state = FETCH;
+          }
+        }
+        WAIT => {
+          if op == 0x1A {
+            sleep();
+          } else {
+            look(WAIT);
+          }
+        }
+        _ => {
+          if left == until {
+            if then == DONE {
+              finish();
+            } else if then == WAIT {
+              sleep();
+            } else {
+              state = then;
+            }
+          }
         }
       }
-      3 => { with_second(); }
-      4 => {
-        rest = rest - 1;
-        if rest == 0 { after_rest(); }
-      }
-      5 => {
-        if ir[7] == 0 {
-          change(ir[3:0], din);
-          dl = result;
-          if ir[3:0] == 13 { sleep(2, DONE); } else { sleep(1, STORE); }
-        } else if double() == 1 {
-          dl = din;
-          read_at(ea + 1, READ2);
-        } else {
-          combine(din);
-          done();
-        }
-      }
-      6 => {
-        if immediate == 1 { pc = pc + 1; }
-        combine_16(cat(dl, din));
-        done();
-      }
-      7 => {
-        if ir[7] == 1 && ir[3:0] == 0xF { write_at(ea + 1, dl, WRITE2); }
-        else { done(); }
-      }
-      8 => { done(); }
-      9 => { after_push(); }
-      10 => { after_pull(); }
-      11 => {
-        dl = din;
-        read_at(ab + 1, VECTOR2);
-      }
-      12 => {
-        pc = cat(dl, din);
-        done();
-      }
-      _ => {
-        if nmi_pending == 1 {
-          nmi_pending = 0;
-          vector = 6;
-          sleep(1, VECTORED);
-        } else if irq == 1 && i == 0 {
-          vector = 4;
-          sleep(1, VECTORED);
-        }
+      if res == 1 {
+        state = VECTOR;
+        vector = 0xFFFE;
+        op = 0;
+        cc = 0x10;
+        hold = 0;
+        nmi_due = 0;
       }
     }
   }

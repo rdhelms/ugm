@@ -1,0 +1,40 @@
+{
+  "machine": "namco-c30",
+  "name": "Namco C30",
+  "summary": "Namco's sound chip of the later 1980s: eight voices that each play a waveform of 32 steps, or noise, on the left and on the right.",
+  "partOf": [
+    "Namco System 1"
+  ],
+  "parts": {
+    "namco_c30": {
+      "name": "C30 sound chip",
+      "about": "The waveforms and the registers in 1 KiB of memory, and the eight voices that play them.",
+      "members": {
+        "ram": "Waveforms, registers and memory for a program",
+        "place": "Each voice's place in its waveform",
+        "noise_place": "Each voice's place in its noise's bit",
+        "noise_rest": "Samples until each voice's noise moves on",
+        "noise_up": "Which of the noise's two levels each voice gives",
+        "noise_bits": "Each voice's shift register of noise"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's namco.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/namco.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria,Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's namco.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/namco.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria,Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

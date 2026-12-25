@@ -1,0 +1,52 @@
+{
+  "machine": "y8950",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-ymfm",
+      "subject": "y8950",
+      "statement": "In each of the 24 runs of checks/y8950-ymfm.ts (the 16 of checks/ym3812-ymfm.ts, 4 written to exercise the sampled sound's rates, volumes, ends, repeats, sizes of block, bytes written by the program and flags beside the FM voices, and 4 of random writes to the sampled sound's registers), every sample the Y8950 makes (as the YM3014 DAC's floating point gives it) and every status byte equal those that ymfm's Y8950 at revision 81aec25 makes, compared by the SHA-256 of all of them, on the WebAssembly tier (src/wasm.ts). The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "ymfm's Y8950 (src/ymfm_opl.cpp, src/ymfm_adpcm.cpp), run on UGM's corpus of Y8950 register writes in checks/y8950-ymfm.ts",
+        "url": "https://github.com/aaronsgiles/ymfm",
+        "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+        "licence": "ymfm: BSD-3-Clause; the corpus and the SHA-256 of ymfm's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ymfm (Aaron Giles) at revision 81aec25, driven by test/y8950-oracle.cpp",
+          "url": "checks/y8950-ymfm.ts"
+        }
+      },
+      "check": "y8950-ymfm",
+      "expect": {
+        "unit": "run",
+        "total": 24,
+        "passing": 24
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "y8950",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), y8950 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that y8950 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs y8950). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "y8950-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

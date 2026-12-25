@@ -1,0 +1,123 @@
+{
+  "machine": "capcom-8bit",
+  "name": "Capcom boards, 1985 and 1986",
+  "summary": "The arcade boards of Ghosts'n Goblins, Gun.Smoke, Legendary Wings, Section Z and Trojan: a Z80 or a 6809, a scrolling layer of tiles, up to 128 sprites, and a Z80 that plays two YM2203 sound chips. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Ghosts'n Goblins",
+    "Gun.Smoke",
+    "Legendary Wings",
+    "Section Z",
+    "Trojan"
+  ],
+  "parts": {
+    "capcom_z80": {
+      "name": "Capcom board with a Z80",
+      "about": "The board of Gun.Smoke, Legendary Wings and Section Z: a Z80 runs the game.",
+      "members": {
+        "cpu": "Processor (Z80)",
+        "amplifier": "Amplifier",
+        "board": "The rest of the board"
+      }
+    },
+    "capcom_6809": {
+      "name": "Capcom board with a 6809",
+      "about": "The board of Ghosts'n Goblins: a 6809 runs the game.",
+      "members": {
+        "cpu": "Processor (6809)",
+        "amplifier": "Amplifier",
+        "board": "The rest of the board"
+      }
+    },
+    "capcom_speech": {
+      "name": "Capcom board with speech",
+      "about": "The board of Trojan: a second layer of tiles, and a third Z80 that feeds a sample player.",
+      "members": {
+        "cpu": "Processor (Z80)",
+        "amplifier": "Amplifier",
+        "board": "The rest of the board",
+        "feeder": "Speech processor (Z80)",
+        "voice": "Sample player (MSM5205)",
+        "speechcpu": "Speech ROM"
+      }
+    },
+    "capcom_board": {
+      "name": "Capcom board without its game processor",
+      "about": "The memories, the picture's circuits, the controls, and the sound Z80 with its two YM2203s.",
+      "members": {
+        "scpu": "Sound processor (Z80)",
+        "voice1": "First sound chip (YM2203)",
+        "voice2": "Second sound chip (YM2203)",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "maincpu": "Program ROM",
+        "soundcpu": "Sound program ROM",
+        "characters": "Character ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "far_tiles": "Far layer's tile ROM",
+        "map": "Map ROM",
+        "proms": "Colour PROMs",
+        "board": "How the game's board differs",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "character_ram": "Character memory",
+        "tile_ram": "Tile memory",
+        "colours_high": "Red and green",
+        "colours_low": "Blue",
+        "drawn_sprites": "Sprites of this picture",
+        "sound_ram": "Sound processor's memory",
+        "screen": "Picture",
+        "line_colour": "Line: colours",
+        "line_front": "Line: in front of sprites",
+        "line_shown": "Line: anything there"
+      }
+    },
+    "capcom_amplifier": {
+      "name": "Amplifier",
+      "about": "Holds the board's sound to 16 bits.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's gng.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/gng.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Pierpaolo Prazzoli",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's gunsmoke.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/gunsmoke.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Paul Leaman",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's lwings.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/lwings.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Paul Leaman",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tilemap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/tilemap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's drawgfxt.ipp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/drawgfxt.ipp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

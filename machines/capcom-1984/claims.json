@@ -1,0 +1,52 @@
+{
+  "machine": "capcom-1984",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-capcom-1984",
+      "subject": "capcom_1984",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 14 runs of checks/capcom-1984-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own drivers for these boards give for them: every frame's picture as the monitor shows it, after the last frame the game's processor's work memory and the sound processor's, but for the last 16 bytes of each, and, in the runs of the sound, every sample. Five draw 110 frames on the boards of 1942, Vulgus, Exed Exes, Higemaru and Son Son, whose tiles, characters, maps, sprites, scroll registers and colours are random, upright and, but for Exed Exes, upside down. Five have the controls, read each frame as they change, 1942's ROM banks and its reset of the sound processor, the memories that the game's processor reads back, the bytes for the sound processor and that one's interrupts. Four play tones and noise of random periods and volumes on the sound generators of all boards but 1942's, whose sound MAME plays through a model of its amplifier; their envelopes are not among them. The programs change the video state only in the vertical blank. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's drivers for these boards (src/mame/capcom/1942.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/1942.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's 1942.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/1942.cpp"
+        }
+      },
+      "check": "capcom-1984-mame",
+      "expect": {
+        "unit": "run",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "capcom_1984",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), capcom-1984 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that capcom-1984 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs capcom-1984). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "capcom-1984-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

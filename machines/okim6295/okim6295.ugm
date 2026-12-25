@@ -11,18 +11,20 @@
 //   for each voice that plays, bits 7..4 1.
 // - The ROM: phrase n's first and last bytes are at 8n, each address 3 bytes, the high one first, of which the low 18
 //   bits count; a phrase whose first is not below its last is not played. Each byte holds two samples, the high half's
-//   first. The chip reaches 256 KiB: `bank` is which 256 KiB of the memory `rom` that is; beyond its end `rom` reads 0.
+//   first. The chip reaches 256 KiB: `pages` says which 64 KiB of the memory `rom` each quarter of them is, a byte each, the first quarter's
+//   lowest; beyond its end `rom` reads 0. With TABLES = 1 each 256 bytes of the first 1024 come from the quarter of the same number, at the
+//   same place in it, as the NMK112 of some boards has it.
 // - A sample's half byte changes the voice's 12-bit signal by its step's size, which it then moves along STEP by SHIFT.
 //   `level` is the sum of the four voices, each its signal times its volume in 32nds without the fraction, as a two's complement
 //   number of which 2048 is a full voice, held within -2048 to 2048.
 //
 // Not described: how long the chip takes to read a phrase's addresses after a command.
-component okim6295(SIZE: u32 = 262144) {
+component okim6295(SIZE: u32 = 262144, TABLES: u1 = 0) {
   in clock: u1;
   in ss: u1;
   in wr: u1;
   in din: u8;
-  in bank: u8;
+  in pages: u32;
   out dout: u8;
   out strobe: u1;
   out level: u13;
@@ -43,7 +45,8 @@ component okim6295(SIZE: u32 = 262144) {
   reg sum: u15;            // two's complement
 
   fn read(at: u18) -> u8 {
-    let a: u32 = zext(cat(bank, at), 32);
+    let quarter: u2 = TABLES == 1 && at < 0x400 ? at[9:8] : at[17:16];
+    let a: u32 = zext(cat((pages >> cat(quarter, 3'd0))[7:0], at[15:0]), 32);
     return a < SIZE ? rom[a] : 8'd0;
   }
 

@@ -1,0 +1,85 @@
+// Namco's C30: eight voices, each of which plays one of 16 waveforms of 32 steps, or noise, at its own pitch and with its own volume on the left and on the right, and
+// 1 KiB of memory that holds the waveforms and the voices' registers, and whose rest a program may use.
+//
+// Derived from MAME's namco.cpp and namco.h (BSD-3-Clause, revision mame0270), as Namco System 1 has it; see about.json derivedFrom.
+//
+// - Addresses 000-0FF: the waveforms, 16 bytes each, a step in 4 bits, the high half first. 100-13F: the registers, 8 for each voice. `dout` is the byte at `addr`.
+// - A voice's registers: 0 the left volume, 4 the right one (bits 3..0); 1 the waveform (bits 7..4) and the pitch's bits 19..16, 2 its bits 15..8, 3 its bits 7..0. Bit 7 of register 4 turns the next voice into
+//   noise (that of the last one, the first).
+// - Samples: a tick with `step` = 1 is a sample, of which `left` and `right` hold the last. There are to be 192000 a second (the chip has another rate, which MAME raises until it is no less than that).
+//   A voice adds its step less 8, times the volume, times 32; its place in the waveform, whose steps are 2^19 long, moves on by the pitch. A noise adds 7 or -7 times half of the volume times 32, and
+//   bits 7..0 of the pitch say how soon the next bit of noise comes. A voice whose two volumes are 0 stands still.
+component namco_c30 {
+  in addr: u10;
+  in din: u8;
+  in wr: u1;
+  in step: u1;
+  out dout: u8;
+  out left: u16;             // two's complement
+  out right: u16;
+
+  mem ram: u8[1024];
+  mem place: u24[8];
+  mem noise_place: u12[8];
+  mem noise_rest: u4[8];     // samples until the noise moves on
+  mem noise_up: u1[8];
+  mem noise_bits: u18[8] = NOISE_AT_FIRST;
+  reg sum_left: u16;
+  reg sum_right: u16;
+
+  const NOISE_AT_FIRST: u18[8] = [1, 1, 1, 1, 1, 1, 1, 1];
+
+  fn times(level: u5, volume: u4) -> u16 {
+    return (sext(level, 16) * zext(volume, 16)) << 5;
+  }
+
+  comb {
+    dout = ram[addr];
+    left = sum_left;
+    right = sum_right;
+  }
+
+  tick {
+    if step == 1 {
+      var l: u16 = 0;
+      var r: u16 = 0;
+      for i: u4 in 0..8 {
+        let v: u3 = i[2:0];
+        let at: u10 = cat(4'b0100, v, 3'd0);
+        let volume_l: u4 = ram[at][3:0];
+        let volume_r: u4 = ram[at + 4][3:0];
+        let pitch: u20 = cat(ram[at + 1][3:0], ram[at + 2], ram[at + 3]);
+        if volume_l != 0 || volume_r != 0 {
+          if ram[cat(4'b0100, v - 1, 3'd4)][7] == 1 {
+            let level: u5 = noise_up[v] == 1 ? 5'd7 : 5'd25;
+            l = l + times(level, zext(volume_l[3:1], 4));
+            r = r + times(level, zext(volume_r[3:1], 4));
+            if noise_rest[v] != 0 {
+              noise_rest[v] = noise_rest[v] - 1;
+            } else {
+              noise_rest[v] = 8;
+              let on: u13 = zext(noise_place[v], 13) + zext(cat(pitch[7:0], 4'd0), 13);
+              noise_place[v] = on[11:0];
+              if on[12] == 1 {
+                let bits: u18 = noise_bits[v];
+                noise_up[v] = noise_up[v] ^ (bits[1] ^ bits[0]);
+                noise_bits[v] = (bits[0] == 1 ? bits ^ 0x28000 : bits) >> 1;
+              }
+            }
+          } else {
+            let two: u8 = ram[cat(2'd0, ram[at + 1][7:4], place[v][23:20])];
+            let level: u5 = zext(place[v][19] == 0 ? two[7:4] : two[3:0], 5) - 8;
+            l = l + times(level, volume_l);
+            r = r + times(level, volume_r);
+            place[v] = place[v] + zext(pitch, 24);
+          }
+        }
+      }
+      sum_left = l;
+      sum_right = r;
+    }
+    if wr == 1 {
+      ram[addr] = din;
+    }
+  }
+}

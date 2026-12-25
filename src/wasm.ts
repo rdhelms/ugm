@@ -2318,6 +2318,11 @@ export class WasmMachine implements Executor {
     into.set(c.subarray(at, Math.min(c.length, at + into.length)));
   }
 
+  heldMemory(slot: number): Uint8Array | Uint16Array | Uint32Array | null {
+    const c = this.views[slot];
+    return c instanceof BigUint64Array ? null : c;
+  }
+
   writeMemory(slot: number, from: Uint32Array, at = 0): void {
     const c = this.views[slot];
     if (c instanceof BigUint64Array) throw new Error(`memory ${this.design.mems[slot].path} is wider than 32 bits`);

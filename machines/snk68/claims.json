@@ -1,0 +1,52 @@
+{
+  "machine": "snk68",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-snk68",
+      "subject": "snk68",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 12 runs of checks/snk68-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, after the last frame the work memory of the 68000, but for its last 256 bytes, and that of the Z80, but for its last 16, and, in the runs of the sound, every sample. Four draw 40 frames on the boards of P.O.W., Street Smart, Ikari III and SAR, whose sprites, characters and colours are random, upright and turned around, with the sprites flipped either way. Five have the memories written and read, the switches and the controls, held at random but for the turning of the sticks, read as they are and after the write for whose answer the games check, orders given to the Z80 and answered, and the FM chip's timer interrupt it. One plays random notes and rhythm on the YM3812, and two play samples of random blocks of every kind on the uPD7759, but none whose nibbles last less than 24 of its cycles, for which MAME gives every second one late. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/snk/snk68.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/snk/snk68.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's snk68.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/snk/snk68.cpp"
+        }
+      },
+      "check": "snk68-mame",
+      "expect": {
+        "unit": "run",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "snk68",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), snk68 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that snk68 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs snk68). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "snk68-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

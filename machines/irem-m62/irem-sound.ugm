@@ -1,0 +1,121 @@
+// Irem's sound board of 1982 to 1987: an MC6803 (machines/m6800) that plays two AY-3-8910s (machines/ay38910) and two MSM5205s
+// (machines/msm5205). `CLOCK` is how many ticks a second has. KIND: 0 the board of the M62; 1 and 2 the earlier ones of the M52, 2 with
+// ROMs of 8 KiB and 1 of 4 KiB.
+//
+// Derived from MAME's irem.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Clocks: the MC6803 and the AY-3-8910s run at 3579545 Hz / 4, the MSM5205s at 384 kHz.
+// - Addresses: the ROM is at 4000-FFFF. A write with A11 = 1 is one to 0 the interrupt's end, 1 the first MSM5205's data, 2 the
+//   second's, by A1..A0. KIND 2: the ROM is there too, a write to 0000-1FFF with A0 = 1 is the first MSM5205's data, with A1 = 1 the second's,
+//   and one to 2000-3FFF the interrupt's end. KIND 1: those are at 0000-0FFF and 1000-1FFF, the ROM is at 2000-7FFF, A15 is not
+//   decoded, and there is no second MSM5205.
+// - Port 1 is the AY-3-8910s' bus. Port 2: when bit 0 falls, port 1 is written to the chip or chips that bits 3 (the first) and 4 (the
+//   second) had chosen, as a register's number if bit 2 was 1 and as its value if not. A read of port 1 reads the first if bit 3 is 1, the second if
+//   bit 4 is.
+// - The byte from the game's processor is at the first AY-3-8910's port A. One with bit 7 = 0 raises IRQ, which the interrupt's end
+//   lowers if bit 7 is 1 by then; IRQ is raised at power-on.
+// - The first AY-3-8910's port B: bits 0 and 1 the resets of the two MSM5205s, 2 and 3 the first one's S2 and S1, 4 whether
+//   both take 4 bits. The first one's VCK is the second one's, and NMI.
+//
+// Not described: the drums and cymbals that the second AY-3-8910's port A starts, which are circuits of transistors, and the filters
+// before the loudspeaker. The loudness of the two kinds of chip against each other is UGM's choice.
+component irem_sound(CLOCK: u32, KIND: u2 = 0) {
+  in given: u1;            // the game's processor gives `order`
+  in order: u8;
+  out strobe: u1;          // a sample of `level`, one in 64 ticks
+  out level: u16;          // two's complement
+
+  mem soundcpu: u8[65536];
+
+  inst cpu: m6803;
+  inst voice1: ay38910;
+  inst voice2: ay38910;
+  inst speech1: msm5205;
+  inst speech2: msm5205;
+
+  reg latch: u8;
+  reg irq: u1 = 1;
+  reg strokes: u5;         // port 2 as it was
+  reg data1: u4;           // the MSM5205s' data
+  reg data2: u4;
+  reg phase: u32;          // of the MC6803's clock, in 1/(4 CLOCK) of its cycle
+  reg speech_phase: u32;   // of the MSM5205s'
+  reg cycle: u6;
+
+  wire ends: u1;           // where a write ends the interrupt
+  wire gives: u2;          // and where it gives an MSM5205 its data
+
+  comb {
+    let turns: u1 = phase + 3579545 >= 4 * CLOCK;
+    let a: u16 = cpu.addr;
+    let low: u1 = KIND == 1 ? a[14:12] == 0 : a[15:13] == 0;
+    ends = KIND == 0 ? a[11] == 1 && a[1:0] == 0 : KIND == 1 ? a[14:12] == 1 : a[15:13] == 1;
+    gives = KIND == 0 ? (a[11] == 0 ? 2'd0 : cat(a[1:0] == 2, a[1:0] == 1)) : low == 1 ? a[1:0] : 2'd0;
+    let port: u8 = voice1.pb | (voice1.pb_oe == 1 ? 8'h00 : 8'hFF);
+    cpu.clock_enable = turns;
+    cpu.res = 0;
+    cpu.irq = irq;
+    cpu.nmi = speech1.vck;
+    cpu.din = KIND == 1 ? (a[14:13] != 0 ? soundcpu[zext(a[14:0], 16)] : 8'hFF) : a >= 0x4000 ? soundcpu[a] : 8'hFF;
+    cpu.p1_in = cpu.p2[3] == 1 ? voice1.dout : cpu.p2[4] == 1 ? voice2.dout : 8'hFF;
+    cpu.p2_in = 0;
+
+    let falls: u1 = strokes[0] == 1 && cpu.p2[0] == 0;
+    voice1.clock = turns;
+    voice1.latch = falls & strokes[2] & strokes[3];
+    voice1.wr = falls & ~strokes[2] & strokes[3];
+    voice1.din = cpu.p1;
+    voice1.pa_in = latch;
+    voice1.pb_in = 0xFF;
+    voice2.clock = turns;
+    voice2.latch = falls & strokes[2] & strokes[4];
+    voice2.wr = falls & ~strokes[2] & strokes[4];
+    voice2.din = cpu.p1;
+    voice2.pa_in = 0xFF;
+    voice2.pb_in = 0xFF;
+
+    let hums: u1 = speech_phase + 384000 >= CLOCK;
+    speech1.clock = hums;
+    speech1.s1 = port[3];
+    speech1.s2 = port[2];
+    speech1.four = port[4];
+    speech1.vck_in = 0;
+    speech1.reset = port[0];
+    speech1.data = data1;
+    speech2.clock = hums;
+    speech2.s1 = 1;
+    speech2.s2 = 1;
+    speech2.four = port[4];
+    speech2.vck_in = speech1.vck;
+    speech2.reset = port[1];
+    speech2.data = data2;
+
+    strobe = cycle == 63;
+    let all: u20 = (zext(voice1.level, 20) >> 2) + (zext(voice2.level, 20) >> 2) + (sext(speech1.level, 20) << 2) + (KIND == 1 ? 20'd0 : sext(speech2.level, 20) << 2);
+    level = sgt(all, 20'h07FFF) ? 16'h7FFF : all[15:0];
+  }
+
+  tick {
+    cycle = cycle + 1;
+    strokes = cpu.p2;
+    if cpu.clock_enable == 1 && cpu.outside == 1 && cpu.rw == 0 {
+      if ends == 1 && latch[7] == 1 {
+        irq = 0;
+      }
+      if gives[0] == 1 {
+        data1 = cpu.dout[3:0];
+      }
+      if gives[1] == 1 {
+        data2 = cpu.dout[3:0];
+      }
+    }
+    if given == 1 {
+      latch = order;
+      if order[7] == 0 {
+        irq = 1;
+      }
+    }
+    phase = phase + 3579545 >= 4 * CLOCK ? phase + 3579545 - 4 * CLOCK : phase + 3579545;
+    speech_phase = speech_phase + 384000 >= CLOCK ? speech_phase + 384000 - CLOCK : speech_phase + 384000;
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "machine": "midway-ssio",
+  "name": "Midway Super Sound I/O",
+  "summary": "The sound board of Bally Midway's arcade games of 1981 to 1984: a Z80 and two AY-3-8910s, one for each loudspeaker, each of whose channels the board chops to set its loudness.",
+  "partOf": [
+    "Bally Midway MCR boards",
+    "Bally Midway MCR-3 boards, 1983 to 1987"
+  ],
+  "parts": {
+    "midway_ssio": {
+      "name": "Super Sound I/O",
+      "about": "The board's processor, its sound chips, the bytes that the game gives it and the loudness of each channel.",
+      "members": {
+        "cpu": "Processor (Z80)",
+        "psg1": "Left sound chip (AY-3-8910)",
+        "psg2": "Right sound chip (AY-3-8910)",
+        "soundcpu": "Program ROM",
+        "proms": "Loudness PROM",
+        "sound_ram": "Work memory",
+        "latch": "Bytes from the game",
+        "loud": "Loudness of each channel"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's midway.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/midway.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,142 @@
+// Bally Midway's Super Sound I/O board, of the arcade games on its MCR boards: a Z80 (machines/z80) and two AY-3-8910s
+// (machines/ay38910), each for one loudspeaker, whose channels the board chops.
+//
+// Derived from MAME's midway.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: a tick with `clock_enable` is one cycle of the Z80 and of the AY-3-8910s, 2 MHz.
+// - The game's board writes `din` to the latch `a` in a tick with `wr`, and reads `status`.
+// - The Z80's addresses: 0000-3FFF the ROM `soundcpu`; 8000-8FFF 1 KiB of RAM; 9000-9FFF the four latches; A000-AFFF and B000-BFFF an
+//   AY-3-8910 each, by the address's bits 1..0: 0 the register's number, 1 reads it, 2 writes it; a write to C000-CFFF sets `status`;
+//   F000-FFFF the board's switches, all open. What is not listed here or below gives 0xFF.
+// - The interrupt: a counter of 7 bits counts each 40 cycles, and the interrupt is there while its bit 6 is 1. A read of E000-EFFF sets the counter
+//   to 0.
+// - Loudness: the AY-3-8910s' ports hold a number of 4 bits for each channel: port A bits 3..0 channel A's, 7..4 B's; port B bits 3..0 C's; bit 7
+//   of the second one's port B silences the board. 50000 times a second a down counter starts from 15 less that number, and
+//   the channel sounds only once it is through; it counts the falls of the bits of the PROM `proms`, which go by at 8 MHz, 160 of its 256
+//   bits, the highest bit of a byte first. This is faster than a sound, so that a channel is as loud as the part of
+//   that time in which it does not count down: `loud` has that for each channel, in hundredths, as MAME takes it.
+//
+// Not described: the resistors with which some of these boards place each channel between the loudspeakers, which MAME's authors believe
+// were left out on most; the light-emitting diode.
+component midway_ssio {
+  in clock_enable: u1;
+  in wr: u1;
+  in a: u2;
+  in din: u8;
+  out status: u8;
+  out left: u16;       // two's complement
+  out right: u16;
+  out strobe: u1;      // a new sample
+  out left_loud: u21;  // `loud` for channels A, B and C of the first AY-3-8910, the first the lowest,
+  out right_loud: u21; // and of the second
+
+  mem soundcpu: u8[16384];
+  mem proms: u8[32];
+  mem sound_ram: u8[1024];
+  mem latch: u8[4];
+  mem loud: u7[6];
+
+  inst cpu: z80;
+  inst psg1: ay38910(PRESCALE = 7);
+  inst psg2: ay38910(PRESCALE = 7);
+
+  reg state: u8;
+  reg divide: u6;
+  reg count: u7;
+  reg numbers: u32;    // the ports that `loud` is for
+  reg known: u1;
+
+  // The hundredths of the time that a channel with the number v sounds.
+  fn loudness(v: u4) -> u7 {
+    var left_over: u4 = 15 - v;
+    var passed: u8 = 0;
+    var before: u1 = 1;
+    for i: u8 in 0..160 {
+      if left_over != 0 {
+        let now: u1 = (proms[i[7:3]] >> ~i[2:0])[0];
+        if now == 0 && before == 1 {
+          left_over = left_over - 1;
+        }
+        before = now;
+        passed = i + 1;
+      }
+    }
+    return (zext(passed, 15) * 100 / 160)[6:0];
+  }
+
+  fn mixed(va: u16, vb: u16, vc: u16, how: u21) -> u16 {
+    return ((sext(va, 24) * zext(how[6:0], 24) + sext(vb, 24) * zext(how[13:7], 24) + sext(vc, 24) * zext(how[20:14], 24)) >> 7)[15:0];
+  }
+
+  comb {
+    let s: u16 = cpu.addr;
+    let writes: u1 = clock_enable == 1 && cpu.mreq == 1 && cpu.wr == 1;
+    cpu.clock_enable = clock_enable;
+    cpu.reset = 0;
+    cpu.nmi = 0;
+    cpu.int = count[6];
+    psg1.clock = clock_enable;
+    psg1.din = cpu.data;
+    psg1.latch = writes == 1 && s[15:12] == 10 && s[1:0] == 0;
+    psg1.wr = writes == 1 && s[15:12] == 10 && s[1:0] == 2;
+    psg1.pa_in = 0xFF;
+    psg1.pb_in = 0xFF;
+    psg2.clock = clock_enable;
+    psg2.din = cpu.data;
+    psg2.latch = writes == 1 && s[15:12] == 11 && s[1:0] == 0;
+    psg2.wr = writes == 1 && s[15:12] == 11 && s[1:0] == 2;
+    psg2.pa_in = 0xFF;
+    psg2.pb_in = 0xFF;
+    cpu.din = cpu.iorq == 1 ? 8'hFF : s[15:14] == 0 ? soundcpu[s[13:0]] : s[15:12] == 8 ? sound_ram[s[9:0]] : s[15:12] == 9 ? latch[s[1:0]]
+      : s[15:12] == 10 && s[1:0] == 1 ? psg1.dout : s[15:12] == 11 && s[1:0] == 1 ? psg2.dout : 8'hFF;
+    status = state;
+    strobe = psg1.strobe;
+    left_loud = cat(loud[2], loud[1], loud[0]);
+    right_loud = cat(loud[5], loud[4], loud[3]);
+    left = mixed(psg1.out_a, psg1.out_b, psg1.out_c, left_loud);
+    right = mixed(psg2.out_a, psg2.out_b, psg2.out_c, right_loud);
+  }
+
+  fn port(level: u8, given: u1) -> u8 {
+    return given == 1 ? level : 8'hFF;
+  }
+
+  tick {
+    if wr == 1 {
+      latch[a] = din;
+    }
+    if clock_enable == 0 {
+      return;
+    }
+    let s: u16 = cpu.addr;
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      if s[15:12] == 8 {
+        sound_ram[s[9:0]] = cpu.data;
+      }
+      if s[15:12] == 12 {
+        state = cpu.data;
+      }
+    }
+    if divide == 39 {
+      divide = 0;
+      count = count + 1;
+    } else {
+      divide = divide + 1;
+    }
+    if cpu.mreq == 1 && cpu.rd == 1 && s[15:12] == 14 {
+      count = 0;
+    }
+    let ports: u32 = cat(port(psg2.pb, psg2.pb_oe), port(psg2.pa, psg2.pa_oe), port(psg1.pb, psg1.pb_oe), port(psg1.pa, psg1.pa_oe));
+    if ports != numbers || known == 0 {
+      numbers = ports;
+      known = 1;
+      let silent: u1 = ports[31];
+      loud[0] = silent == 1 ? 7'd0 : loudness(ports[3:0]);
+      loud[1] = silent == 1 ? 7'd0 : loudness(ports[7:4]);
+      loud[2] = silent == 1 ? 7'd0 : loudness(ports[11:8]);
+      loud[3] = silent == 1 ? 7'd0 : loudness(ports[19:16]);
+      loud[4] = silent == 1 ? 7'd0 : loudness(ports[23:20]);
+      loud[5] = silent == 1 ? 7'd0 : loudness(ports[27:24]);
+    }
+  }
+}

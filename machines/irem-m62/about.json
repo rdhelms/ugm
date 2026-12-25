@@ -1,0 +1,107 @@
+{
+  "machine": "irem-m62",
+  "name": "Irem M62 boards",
+  "summary": "The arcade boards of Kung-Fu Master, Lode Runner, Spelunker, Kid Niki and eight more games: a Z80, a layer of tiles that scrolls, sprites up to 64 pixels high, and Irem's sound board. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Kung-Fu Master",
+    "The Battle-Road",
+    "Lode Runner",
+    "Lode Runner II",
+    "Lode Runner III",
+    "Lode Runner IV",
+    "Lot Lot",
+    "Kid Niki",
+    "Spelunker",
+    "Spelunker II",
+    "Youjyuden",
+    "Horizon"
+  ],
+  "parts": {
+    "irem_m62": {
+      "name": "M62 board",
+      "about": "The processor, the memories, the layers and the sprites, in the version of each game.",
+      "members": {
+        "cpu": "Processor (Z80)",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "sounds": "Sound board",
+        "maincpu": "Program ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "characters": "Character ROM",
+        "proms": "Colours and sprite heights (PROMs)",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "tile_ram": "Tile memory",
+        "text_ram": "Character memory",
+        "sprite_ram": "Sprite memory",
+        "scroll_ram": "How far each row is scrolled",
+        "screen": "Picture",
+        "line_colour": "The line that is drawn: its colours",
+        "line_front": "The line that is drawn: what stands in front of the sprites"
+      }
+    },
+    "irem_sound": {
+      "name": "Irem's sound board",
+      "about": "A processor of its own that plays two AY-3-8910s and two MSM5205s.",
+      "members": {
+        "cpu": "Sound processor (6803)",
+        "voice1": "First sound chip (AY-3-8910)",
+        "voice2": "Second sound chip (AY-3-8910)",
+        "speech1": "First sample player (MSM5205)",
+        "speech2": "Second sample player (MSM5205)",
+        "soundcpu": "Sound program ROM"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's m62.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/irem/m62.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:smf, David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's m62.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/irem/m62.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:smf, David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's m62_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/irem/m62_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:smf, David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's irem.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/irem/irem.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's irem.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/irem/irem.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's resnet.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/video/resnet.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

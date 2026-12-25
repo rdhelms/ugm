@@ -1,0 +1,44 @@
+// The Harris HC-55516, which turns a stream of single bits into speech: continuously variable slope delta modulation. Each bit
+// moves the output one step up or down, and the step grows while bits repeat, as fast as a filter of syllables lets it.
+//
+// The board gives both the bits and their clock: the chip takes `digit` at a rise of `clock`, and the output moves at
+// both of the clock's edges. `level` is the output, 16 bits in two's complement (the chip's converter has 10).
+//
+// Derived from MAME's hc55516.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Not described: the encoder, the pins
+// that force the output to zero and that tell of overload, and the HC-55532, whose filters are slower.
+component hc55516 {
+  in digit: u1;
+  in clock: u1;
+  out level: u16;
+
+  reg before: u1;        // the clock's level
+  reg last: u3;          // the last three bits
+  reg syllable: u12 = 0x3F;
+  reg output: u10;       // two's complement
+
+  comb {
+    level = cat(output, ~output[9], output[8:4]);
+  }
+
+  tick {
+    if clock != before {
+      // At either end of its range the output stays while the bits push it further.
+      let held: u1 = output[9] == 0 && output >= 0x180 && digit == 0 || output[9] == 1 && output <= 0x280 && digit == 1;
+      var step: u10 = 0;
+      if clock == 1 {
+        last = cat(last[1:0], digit);
+        if held == 0 {
+          syllable = syllable + zext(~syllable[11:6], 12) + (last == 0 || last == 7 ? 12'd0 : 12'hFC1);
+        }
+        step = sar(~output, 4) + 1;
+      } else {
+        let size: u10 = syllable[11:6] < 2 ? 10'd2 : zext(syllable[11:6], 10);
+        step = last[0] == 1 ? 0 - size : size;
+      }
+      if held == 0 {
+        output = output + step;
+      }
+    }
+    before = clock;
+  }
+}

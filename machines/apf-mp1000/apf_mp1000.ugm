@@ -73,6 +73,7 @@ component apf_mp1000(CART_RAM: u1 = 0, LOWER: u13 = 0x400) {
     cpu.clock_enable = half;
     cpu.res = 0;
     cpu.nmi = 0;
+    cpu.within = 0;
     cpu.irq = pia.irqa | pia.irqb;
     let in_ram: u1 = CART_RAM == 1 && a[12:11] == 3;
     cpu.din = a[15:13] == 0 ? ram[a[9:0]]

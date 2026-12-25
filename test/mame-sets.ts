@@ -20,9 +20,13 @@ import { join } from 'node:path';
 import { BOARDS, type Board, type Game } from '../checks/arcade-boards.ts';
 import { controlOf, CONTROL, formatSets, INVERT, type GameSet, type Load, type Sets } from '../web/sets.ts';
 import { root } from './load.ts';
+import { capcom8bitData } from './mame-capcom-8bit.ts';
+import { caveData } from './mame-cave.ts';
 import { cps1Data } from './mame-cps1.ts';
 import { galaxianData } from './mame-galaxian.ts';
 import { taitoF2Data } from './mame-taito-f2.ts';
+import { mcr3Data, mcrData } from './mame-mcr.ts';
+import { setaData } from './mame-seta.ts';
 import { tms1000Games } from './mame-tms1000-games.ts';
 import { toaplan1Data } from './mame-toaplan1.ts';
 import { string, value } from './c-text.ts';
@@ -32,8 +36,13 @@ import { gated, MAME_REVISION } from './mame.ts';
 // What a game's board holds besides ROMs, by storage, from the texts of the board's `others`, the game, and the sizes of its
 // ROM regions; null: not a set that the board runs.
 const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, number>) => Record<string, Uint8Array> | null> = {
+  'capcom-8bit': () => capcom8bitData,
+  'cave-68000': () => caveData,
   cps1: ([video]) => cps1Data(video),
   'galaxian-board': () => galaxianData,
+  mcr: () => mcrData,
+  mcr3: () => mcr3Data,
+  seta: () => setaData,
   'taito-f2': () => taitoF2Data,
   toaplan1: () => toaplan1Data,
 };
@@ -46,7 +55,7 @@ const LOADS: [string, string][] = [
 ];
 const DEFINES = `
 #define GAME(...) @@GAME(__VA_ARGS__)
-#define GAMEL(...) @@GAME(__VA_ARGS__)
+#define GAMEL(...) GAME(__VA_ARGS__)
 #define ROM_START(n) @@ROMS(n)
 #define ROM_END
 #define ROM_REGION(...) @@REGION(__VA_ARGS__)
@@ -63,8 +72,13 @@ ${['16', '32', '64'].flatMap((w) => ['LE', 'BE'].map((e) => `#define ROM_REGION$
 ${LOADS.map(([n, f]) => `#define ${n}(name, offset, length, hash) @@LOAD(name, offset, length, hash, ${f})`).join('\n')}
 #define ROM_BIOS(n) (((n) + 1) << 24)
 #define ROM_GROUPSIZE(n) (((n) - 1) << 8)
+#define ROM_GROUPWORD 0x100
+#define ROM_GROUPDWORD 0x300
 #define ROM_SKIP(n) ((n) << 12)
 #define ROM_REVERSE 0x40
+#define ROM_NIBBLE 0x40000
+#define ROM_SHIFT_NIBBLE_LO 0
+#define ROM_SHIFT_NIBBLE_HI 0x400000
 #define ROM_RELOAD(offset, length) @@RELOAD(offset, length)
 #define ROM_CONTINUE(offset, length) @@CONTINUE(offset, length)
 #define ROM_IGNORE(length) @@IGNORE(length)
@@ -81,6 +95,18 @@ ${LOADS.map(([n, f]) => `#define ${n}(name, offset, length, hash) @@LOAD(name, o
 #define PORT_PLAYER(n) @@PLAYER(n)
 #define PORT_COCKTAIL @@PLAYER(2)
 #define PORT_CONDITION(...) @@CONDITION()
+#define PORT_INVERT @@TURNS(inverted, 1)
+#define PORT_REVERSE @@TURNS(reversed, 1)
+#define PORT_SENSITIVITY(n) @@TURNS(sensitivity, n)
+#define PORT_KEYDELTA(n) @@TURNS(turn, n)
+#define PORT_CENTERDELTA(n) @@TURNS(pull, n)
+#define PORT_MINMAX(a, b) @@TURNS(low, a) @@TURNS(high, b)
+#define PORT_RESET @@TURNS(motion, 1)
+#define PORT_POSITIONS(n) @@TURNS(positions, n)
+#define PORT_TOGGLE @@TOGGLE()
+#define PORT_CUSTOM_MEMBER(...) @@MADE(__VA_ARGS__)
+#define PORT_READ_LINE_MEMBER(...) @@MADE(__VA_ARGS__)
+#define PORT_READ_LINE_DEVICE_MEMBER(...) @@MADE(__VA_ARGS__)
 #define PORT_DIPNAME(mask, value, name) @@BIT(mask, value, SETTING)
 #define PORT_CONFNAME(mask, value, name) @@BIT(mask, value, SETTING)
 #define PORT_DIPUNUSED(mask, value) @@BIT(mask, value, SETTING)
@@ -120,7 +146,8 @@ export function said(text: string): Said[] {
 }
 
 export type Rom = { name: string; sha1: string | null; bytes: number; region: string; loads: { at: number; from: number; count: number; group: number; skip: number; reverse: boolean; bits: number; shift: number }[]; bios: number };
-export type Region = { name: string; bytes: number; fill: number; invert: boolean; plain: boolean }; // plain: nothing but ROMs' loads fills it
+export type Region = { name: string; bytes: number; fill: number; invert: boolean; plain: boolean; filled: number; rest: number; copies: Copy[] }; // plain: nothing but ROMs' loads, its own or copied, fills it up to the byte `filled`, and bytes `rest` from there on
+export type Copy = { region: string; from: number; at: number; count: number };
 export type Driver = { games: Game[]; roms: Map<string, { roms: Rom[]; regions: Region[] }>; ports: Map<string, Said[]> };
 
 export function readDriver(texts: string[]): Driver {
@@ -141,7 +168,7 @@ export function readDriver(texts: string[]): Driver {
       } else if (name === 'ROMS') out.roms.set(args[0], set = { roms: [], regions: [] });
       else if (name === 'REGION') {
         const flags = value(args[2].replace(/ROMREGION_\w+/g, '0'));
-        set!.regions.push({ name: string(args[1]), bytes: value(args[0]), fill: (flags >> 16) & 0xff, invert: (flags & 0x800) !== 0, plain: true });
+        set!.regions.push({ name: string(args[1]), bytes: value(args[0]), fill: (flags >> 16) & 0xff, invert: (flags & 0x800) !== 0, plain: true, filled: value(args[0]), rest: 0, copies: [] });
       } else if (name === 'LOAD') {
         const flags = value(args[4].replace(/ROM_OPTIONAL/g, '0'));
         const sha1 = string(args[3]);
@@ -153,7 +180,8 @@ export function readDriver(texts: string[]): Driver {
       } else if (name === 'CONTINUE') { rom!.loads.push({ ...rom!.loads.at(-1)!, at: value(args[0]), from: read, count: value(args[1]) }); read += value(args[1]); rom!.bytes = Math.max(rom!.bytes, read); }
       else if (name === 'IGNORE') { read += value(args[0]); rom!.bytes = Math.max(rom!.bytes, read); }
       else if (name === 'RELOAD') { rom!.loads.push({ ...rom!.loads.at(-1)!, at: value(args[0]), from: 0, count: value(args[1]) }); read = value(args[1]); }
-      else if (name === 'FILL' || name === 'COPY') region().plain = false;
+      else if (name === 'FILL') { const r = region(); if (value(args[0]) + value(args[1]) === r.bytes) { r.filled = value(args[0]); r.rest = value(args[2]); } else r.plain = false; }
+      else if (name === 'COPY') region().copies.push({ region: string(args[0]), from: value(args[1]), at: value(args[2]), count: value(args[3]) });
       else if (name === 'PORTS') out.ports.set(args[0], ports = []);
       else ports?.push(s);
     }
@@ -161,10 +189,12 @@ export function readDriver(texts: string[]): Driver {
   return out;
 }
 
-// Controls that are no switches, which machines/cabinet does not have: a game with one is left out.
+// Controls that are no switches: a game with one is left out unless the board has machines/cabinet's axes for them (Board `axes`).
 const TURNS = /^IPT_(DIAL|PADDLE|PEDAL|POSITIONAL|TRACKBALL|AD_STICK|LIGHTGUN|MOUSE)/;
 
-export type Bit = { type: string; player: number | null; idle: number }; // idle: what the board reads while nothing is pressed
+// What the bits of such a control, or of a lever that stays where it is put, hold: a count, whose lowest bit is `first`, and `mask` moved down to it, and MAME's words for how it turns.
+export type Turns = { mask: number; first: number; rest: number; [word: string]: number };
+export type Bit = { type: string; player: number | null; idle: number; turns?: Turns; made?: { by: string; first: number } }; // idle: what the board reads while nothing is pressed; made: by which function of the driver, and where the first of these bits is
 
 // The bits of each input port of an input description, by the port's tag, least significant first.
 export function portsOf(driver: Driver, name: string): Map<string, (Bit | undefined)[]> {
@@ -183,6 +213,15 @@ export function portsOf(driver: Driver, name: string): Map<string, (Bit | undefi
         before = port.slice();
         last = [];
         for (let i = 0; i < 32; i++) if (Math.floor(mask / 2 ** i) % 2 === 1) last.push(port[i] = { type: s.args[2], player: null, idle: Math.floor(idle / 2 ** i) % 2 });
+        if (TURNS.test(s.args[2])) {
+          const first = Math.log2(mask & -mask);
+          const turns: Turns = { mask: mask >>> first, first, rest: (idle & mask) >>> first };
+          for (const b of last) b.turns = turns;
+        }
+      } else if (s.name === 'TURNS') { for (const b of last.slice(0, 1)) if (b.turns) b.turns[s.args[0]] = value(s.args[1]);
+      } else if (s.name === 'TOGGLE') {
+        if (last.length === 1 && /^IPT_BUTTON/.test(last[0].type)) last[0].turns = { mask: 1, first: Math.log2(mask), rest: last[0].idle, lever: 1 };
+      } else if (s.name === 'MADE') { for (const b of last) b.made = { by: s.args.at(-1)!, first: Math.log2(mask & -mask) };
       } else if (s.name === 'PLAYER') for (const b of last) b.player = value(s.args[0]);
       else if (s.name === 'CONDITION') before.forEach((b, i) => { if (b && Math.floor(mask / 2 ** i) % 2 === 1) port[i] = b; }); // the first that a condition chooses among
     }
@@ -191,9 +230,55 @@ export function portsOf(driver: Driver, name: string): Map<string, (Bit | undefi
   return out;
 }
 
+// What of a ROM's load into a region is in the part that is copied to another, as a load of that one.
+function copiedLoad(l: Rom['loads'][number], c: Copy): Rom['loads'] {
+  const stride = l.group + l.skip;
+  const groups = l.count / l.group;
+  const first = Math.max(0, Math.ceil((c.from - l.at) / stride));
+  const end = Math.min(groups, Math.ceil((c.from + c.count - l.at) / stride));
+  if (first >= end) return [];
+  if ((c.from - l.at) % l.group !== 0 && l.skip === 0) throw new Error('a copy of a region begins within a load\'s group');
+  return [{ ...l, at: c.at + l.at + first * stride - c.from, from: l.from + first * l.group, count: (end - first) * l.group }];
+}
+
+// The storage `axes` of machines/cabinet for a game's controls that turn, by MAME's words for each, whose steps are those of a frame. A
+// person turns it with the pad's directions, when no switch and no other control has them, else with the first buttons that are free, and a lever with its button.
+function axesOf(bits: Bit[], taken: Set<number>): Uint8Array {
+  const out = new Uint8Array(48).fill(0);
+  for (let k = 0; k < 4; k++) out.set([CONTROL.none, CONTROL.none], 12 * k);
+  const each = [...new Map(bits.map((b) => [b.turns!, b])).values()];
+  if (each.length > 4) throw new Error('a cabinet with more than four axes');
+  const order = each.map((b, k) => ({ b, k })).sort((x, y) => Number(/DIAL/.test(x.b.type)) - Number(/DIAL/.test(y.b.type))); // sticks before dials
+  let mouse = 0; // the mouse is the first player's
+  for (const { b, k } of order) {
+    const t = b.turns!, pad = 16 * ((b.player ?? 1) - 1);
+    const upright = /(_V|_Y)$/.test(b.type), pedal = /PEDAL/.test(b.type), centred = /AD_STICK|PADDLE|PEDAL/.test(b.type), ends = centred || /LIGHTGUN/.test(b.type);
+    if (t.lever) { out.set([CONTROL.none, controlOf(b.type, b.player)!, 1, 0, 0, 0, 0, 0, 12, 0, 1, t.rest], 12 * k); continue; }
+    if (t.motion) throw new Error('a control that gives its motion alone');
+    const free = (list: number[]) => list.every((c) => !taken.has(pad + c));
+    const buttons = [4, 5, 6, 7, 8, 9, 10, 11].filter((c) => free([c]));
+    let pair = pedal ? [CONTROL.none, pad + buttons[0]] : (free(upright ? [0, 1] : [2, 3]) ? (upright ? [0, 1] : [2, 3]) : buttons.slice(0, 2)).map((c) => pad + c);
+    for (const c of pair) taken.add(c);
+    const size = (n: number) => Math.min(0xffff, Math.round((n * (t.sensitivity ?? 100) * 256) / 100));
+    const word = (n: number) => [(n >> 8) & 0xff, n & 0xff];
+    let factor = size(1);
+    if (t.reversed) { pair = [pair[1], pair[0]]; factor = -factor; }
+    const moves = pad === 0 && !pedal && (mouse & (upright ? 2 : 1)) === 0;
+    if (moves) mouse |= upright ? 2 : 1;
+    const last = t.positions ? t.positions - 1 : t.high ?? t.mask;
+    const rest = !ends && !t.positions && t.reversed ? t.mask - t.rest : t.rest;
+    out.set([...pair, ...word(size(t.turn ?? 0)), ...word(centred ? size(t.pull ?? t.turn ?? 0) : 0), ...word(moves ? factor : 0), (upright ? 1 : 0) | (ends ? 2 : 0) | (t.positions ? 4 : 0), t.low ?? 0, last, rest], 12 * k);
+  }
+  return out;
+}
+
 // What a board's sets.json holds, from the text of its drivers and of the other sources that it names.
-export function setsOf(board: Board, texts: string[], others: string[] = []): Sets {
+export function setsOf(board: Board, texts: string[], others: string[] = [], devices: string[] = []): Sets {
   const driver = readDriver(texts);
+  const parts = (board.devices ?? []).map(({ roms, as }, k) => {
+    const has = readDriver([devices[k]]).roms.get(roms)!;
+    return { roms: has.roms.map((r) => ({ ...r, region: `${as}:${r.region}` })), regions: has.regions.map((r) => ({ ...r, name: `${as}:${r.name}` })) };
+  });
   const own = DATA[board.machine]?.(others);
   const data: Sets['data'] = [];
   const dataAt = new Map<string, number>(); // storage and bytes -> their place in the list
@@ -203,23 +288,31 @@ export function setsOf(board: Board, texts: string[], others: string[] = []): Se
   for (const game of driver.games) {
     const root = board.takes(game);
     if (root === null || /bootleg|\bhack\b/i.test(`${game.maker} ${game.title}`) || /MACHINE_(NOT_WORKING|IS_BIOS_ROOT|UNEMULATED_PROTECTION)/.test(game.flags)) continue;
-    const { roms: files, regions } = driver.roms.get(game.name)!;
-    const has = own ? own(game, new Map(regions.map((r) => [r.name, r.bytes]))) : {};
+    const { roms: files, regions } = [driver.roms.get(game.name)!, ...parts].reduce((a, b) => ({ roms: [...a.roms, ...b.roms], regions: [...a.regions, ...b.regions] }));
+    const has: Record<string, Uint8Array> | null = own ? own(game, new Map(regions.map((r) => [r.name, r.bytes]))) : {};
     if (has === null) continue;
     const loads: Load[] = [];
     const fill: GameSet['fill'] = {};
     let lacks = false;
     for (const r of regions) {
-      const storage = board.storages[r.name];
+      const storage = [board.storages[r.name] ?? []].flat().find((s) => s.only?.includes(game.machine) ?? true);
       if (!storage) continue;
-      if (files.some((x) => x.region === r.name && x.sha1 === null)) { lacks = true; break; }
-      if (!r.plain) throw new Error(`${game.name}: region ${r.name} is filled in a way that this does not read`);
-      if (r.invert) throw new Error(`${game.name}: region ${r.name} is inverted`);
-      if (r.fill) fill[storage.name] = [r.fill, (storage.at ?? 0) + r.bytes];
-      for (const f of files.filter((x) => x.region === r.name && x.bios <= 1)) {
+      const names = [r.name, ...r.copies.map((c) => c.region)];
+      if (files.some((x) => names.includes(x.region) && x.sha1 === null)) { lacks = true; break; }
+      // Where its ROMs leave nothing open below them, those last bytes are what the region holds before its ROMs are loaded.
+      const whole = r.filled < r.bytes && r.filled !== storage.used && files.filter((x) => x.region === r.name && x.bios <= 1).flatMap((x) => x.loads).filter((l) => l.skip === 0).sort((a, b) => a.at - b.at)
+        .reduce((to, l) => (l.at <= to ? Math.max(to, l.at + l.count) : to), 0) >= r.filled;
+      if (!r.plain || (r.filled !== r.bytes && r.filled !== storage.used && !whole)) throw new Error(`${game.name}: region ${r.name} is filled in a way that this does not read`);
+      if (r.invert && !storage.inverted) throw new Error(`${game.name}: region ${r.name} is inverted`);
+      const first = whole ? r.rest : r.fill;
+      if (first) fill[storage.name] = [first, (storage.at ?? 0) + r.bytes];
+      const own = files.filter((x) => x.region === r.name && x.bios <= 1).map((f) => ({ f, loads: f.loads }));
+      const copied = r.copies.flatMap((c) => files.filter((x) => x.region === c.region && x.bios <= 1).map((f) => ({ f, loads: f.loads.flatMap((l) => copiedLoad(l, c)) })));
+      for (const { f, loads: parts } of [...own, ...copied]) {
+        if (parts.length === 0) continue;
         const sha1 = f.sha1!;
         if (!roms.has(sha1)) { roms.set(sha1, list.length); list.push([f.name, f.bytes, sha1]); }
-        for (const l of f.loads) {
+        for (const l of parts) {
           if (l.bits !== 8) throw new Error(`${game.name}: ${f.name} fills half bytes`);
           loads.push([roms.get(sha1)!, storage.name, (storage.at ?? 0) + l.at, l.from, l.count, l.group, l.skip, l.reverse ? 1 : 0]);
         }
@@ -227,15 +320,33 @@ export function setsOf(board: Board, texts: string[], others: string[] = []): Se
     }
     if (lacks) continue; // a ROM that nobody has read out, or read out wrongly
     const ports = portsOf(driver, game.input);
-    if ([...ports.values()].flat().some((b) => b && TURNS.test(b.type))) continue;
+    for (const tag of board.sticks ?? []) ports.delete(tag);
+    for (const port of ports.values()) port.forEach((b, i) => {
+      const how = b?.made && board.made?.[b.made.by];
+      const other = typeof how === 'object' && ports.get(how.port)?.[how.first === undefined ? i : i - b!.made!.first + how.first];
+      if (typeof how === 'object') port[i] = other ? { ...other, idle: other.idle ^ b!.idle } : undefined; // MAME inverts what such a function gives by the port's own idle bits
+    });
+    if (board.axes) for (const tag of ports.keys()) if (!board.ports.some((p) => p.tag === tag || p.or?.includes(tag))) ports.delete(tag); // Discs of Tron's one that MAME adds
+    const turning = [...ports.values()].flat().filter((b): b is Bit => b?.turns !== undefined);
+    if (turning.length > 0 && !board.axes) continue;
+    const axes = [...new Set(turning.map((b) => b.turns!))];
+    const controlFor = (b: Bit): number => {
+      const how = b.made && board.made?.[b.made.by];
+      if (typeof how === 'number') return how;
+      const own = board.controls?.[b.type];
+      return own === undefined ? controlOf(b.type, b.player) ?? CONTROL.none : own < 16 ? 16 * ((b.player ?? 1) - 1) + own : own;
+    };
     const wiring: number[] = [];
-    for (const { tag, bits, from = 0 } of board.ports) {
-      const port = ports.get(tag) ?? [];
+    for (const { tag, or = [], bits, from = 0 } of board.ports) {
+      const port = [tag, ...or].map((name) => ports.get(name)).find((p) => p) ?? [];
       for (let i = from; i < from + bits; i++) {
         const b = port[i];
-        wiring.push(!b ? CONTROL.none : (controlOf(b.type, b.player) ?? CONTROL.none) | (b.idle ? INVERT : 0));
+        const axis = b?.turns ? axes.indexOf(b.turns) : -1;
+        if (axis >= 0) wiring.push(0x60 | (axis << 3) | (i - b!.turns!.first) | (b!.turns!.inverted ? INVERT : 0));
+        else wiring.push(!b ? CONTROL.none : controlFor(b) | (b.idle ? INVERT : 0));
       }
     }
+    if (board.axes) has[board.axes] = axesOf(turning, new Set([...wiring.filter((w) => (w & CONTROL.none) === 0).map((w) => w & 0x3f), ...turning.filter((b) => b.turns!.lever).map((b) => controlOf(b.type, b.player)!)]));
     const uses = Object.entries(has).map(([storage, bytes]) => {
       const key = `${storage} ${bytes}`;
       if (!dataAt.has(key)) { dataAt.set(key, data.length); data.push([storage, [...bytes]]); }
@@ -253,7 +364,7 @@ export async function boardSets(board: Board): Promise<Sets> {
     return g.text;
   }));
   const macros = (await read(board.macros ?? [])).join('\n');
-  return setsOf(board, (await read(board.sources)).map((text) => `${macros}\n${text}`), await read(board.others ?? []));
+  return setsOf(board, (await read(board.sources)).map((text) => `${macros}\n${text}`), await read(board.others ?? []), await read((board.devices ?? []).map((d) => d.source)));
 }
 
 // By machine, the list's name and the root for a cartridge of these features, or null for one that the machine does not run.

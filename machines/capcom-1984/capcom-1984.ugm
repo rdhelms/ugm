@@ -1,0 +1,686 @@
+// Capcom's first arcade boards, of 1984 and 1985. `capcom_1984` is those with a Z80 (machines/z80) for the game; BOARD says which: 0 1942,
+// 1 Vulgus, 2 Exed Exes, 3 Pirate Ship Higemaru. `son_son`, below, is Son Son's, with two 6809s.
+//
+// Derived from MAME's 1942.cpp, 1942_v.cpp, vulgus.cpp, exedexes.cpp, higemaru.cpp and sonson.cpp (BSD-3-Clause, revision mame0270); see
+// about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the Z80s, 3 MHz. A frame of 1942 and Vulgus has 262 lines of 192 ticks, of which 22 to 245 are shown.
+//   Exed Exes has 59.6 frames a second, Higemaru 60, each of 256 lines of which 16 to 239 are shown.
+// - The game's Z80's addresses: 0000-7FFF the ROM `maincpu`, and on Vulgus 8000-9FFF, on Exed Exes 8000-BFFF; on 1942 8000-BFFF is a bank of
+//   16 KiB from 10000 on, which C806 chooses. C000-C004 the controls and DIP switches. D000-D3FF the characters' numbers, D400-D7FF their
+//   attributes; from D800 on (not BOARD 2 and 3) the tiles; E000-EFFF RAM. The sprites are at CC00-CC7F, on Exed Exes F000-FFFF, on Higemaru
+//   D880-D9FF. What is not listed here or below gives 0xFF.
+// - Its registers, only written. C800 the sound's latch. C804 bit 7 turns the picture around (BOARD 3: C800; BOARD 2: it shows the characters);
+//   bit 4 holds 1942's sound Z80 in reset. C805 bits 1..0 the tiles' colour bank. Tiles' scroll: 1942 x at C802 and C803; Vulgus y at C802 and
+//   C902, x at C803 and C903. Exed Exes: D800 to D803 the near tiles' scroll x and y, D804 and D805 the far tiles' x, D807 bits 4, 5 and 6 show
+//   the far tiles, the near tiles and the sprites. Vulgus's scroll registers can be read. Higemaru: C801 to C804 are two AY-3-8910s (machines/ay38910).
+// - Its interrupts, one until it is taken, give RST 10 when the vertical blank starts (1942: at line F0), and RST 08 at line 6D of 1942 and
+//   line 0 of Exed Exes; Higemaru has the two the other way round.
+// - The sound Z80: 0000-3FFF its ROM, 4000-47FF RAM, 6000 the latch, 8000 and 8001 an AY-3-8910, and C000 and C001 a second; Exed Exes has two
+//   SN76489s (machines/sn76489) at 8002 and 8003 instead. Its interrupt comes at the lines 2C, 6D, AF and F0 of 1942, 480 times a second on
+//   Vulgus, 240 times on Exed Exes.
+// - Characters: 32 x 32 of 8 x 8 pixels, 2 bits each; an attribute's bit 7 is the number's bit 8, bits 5..0 the colour. On Higemaru they are the
+//   background: bits 4..0 the colour, 5 and 6 the flips in x and y.
+// - Tiles of 1942 and Vulgus: 32 columns of 16 (1942) or 32, each 16 x 16 pixels of 3 bits; an attribute's bit 7 is the number's bit 8, bits 6 and 5
+//   the flips in y and x, 4..0 the colour. Exed Exes has two maps in the ROM `maps`: a far one, 64 columns of 8, of tiles of 32 x 32 pixels of 2 bits,
+//   and a near one, 128 x 128, of 16 x 16 pixels of 4 bits.
+// - Sprites, 16 x 16 pixels of 4 bits, the first in front. 1942: number, attributes (bits 7..6 the height 16, 32, 64 or 64; 5 the number's bit 7, whose
+//   bit 8 is the first byte's bit 7; 4 x less 256; 3..0 the colour), y, x; sprites 16 to 23 are drawn in the upper half of the picture, 24 to 31 in the
+//   lower. Vulgus: the same, but 32 everywhere, without bits 5 and 4, and none at y = 0. Exed Exes, 32 bytes each: number, attributes
+//   (7 x less 256, 6 behind the near tiles, 5 and 4 the flips in y and x, 3..0 the colour), y, x; as they were when the last vertical blank
+//   started. Higemaru, 16 bytes each: 0 number, 4 attributes (as Exed Exes's bits 5..0), 8 y, 12 x.
+// - The ROM `proms`: the levels of red, green and blue of 256 colours (Higemaru: 32 bytes of 3, 3 and 2 bits), and then for each layer the
+//   colour of each value of its pixels.
+//
+// MAME plays 1942's sound through a model of its amplifier, which is not described: the two AY-3-8910s are added as on Vulgus.
+// Not described: the coin counters.
+
+component capcom_1984(BOARD: u2 = 0, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  // A line takes TICKS / LINES ticks.
+  const TICKS: u25 = 30000000;
+  const LINES: u25 = BOARD < 2 ? 156250 : BOARD == 2 ? 152576 : 153600;
+  const HEIGHT: u9 = BOARD < 2 ? 262 : 256;       // of a frame
+  const FIRST: u9 = BOARD < 2 ? 22 : 16;          // the first line shown
+  const SOUND: u14 = BOARD == 1 ? 6250 : 12500;   // ticks from one of the sound Z80's interrupts to the next
+  const PLANE: u16 = BOARD == 0 ? 0x8000 : BOARD == 3 ? 0x2000 : 0x4000; // where the sprites' upper 2 bits are
+  const SPRITES: u8 = BOARD == 1 ? 32 : BOARD == 2 ? 128 : 24; // of a line
+  const WIDE: u16 = TURN == 0 ? 256 : 224;
+  const HIGH: u16 = TURN == 0 ? 224 : 256;
+  const PIXELS: u32 = 57344;
+
+  mem maincpu: u8[131072];
+  mem soundcpu: u8[16384];
+  mem characters: u8[8192];
+  mem tiles: u8[49152];
+  mem near_tiles: u8[32768];
+  mem sprites: u8[65536];
+  mem maps: u8[24576];
+  mem proms: u8[4096];
+  mem wiring: u8[64];
+
+  mem ram: u8[4096];
+  mem character_ram: u8[2048];
+  mem tile_ram: u8[2048];
+  mem sprite_ram: u8[4096];
+  mem drawn_sprites: u8[512];  // Exed Exes: the first 4 bytes of each sprite, at the start of the last vertical blank
+  mem sound_ram: u8[2048];
+  mem screen: u24[PIXELS];
+  mem line_colour: u8[256];    // of the line that is drawn: its colours,
+  mem line_near: u1[256];      // where the near tiles are,
+  mem line_sprite: u10[256];   // and the sprites: bit 9 there is one, bit 8 it is behind the near tiles, 7..0 its colour
+
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst cpu: z80;
+  inst scpu: z80;
+  inst psg1: ay38910(PRESCALE = 7);
+  inst psg2: ay38910(PRESCALE = 7);
+  inst tone1: sn76489(FEEDBACK = 0x4000, TAP1 = 1, TAP2 = 2, ZERO = 0x400, NEGATE = 1, LATCHED = 3);
+  inst tone2: sn76489(FEEDBACK = 0x4000, TAP1 = 1, TAP2 = 2, ZERO = 0x400, NEGATE = 1, LATCHED = 3);
+
+  reg along: u25;
+  reg line: u9 = FIRST + 224;
+  reg half: u1;
+  reg pending: u1;
+  reg vector: u8;
+  reg bank: u2;
+  reg colours: u2;
+  reg inverted: u1;
+  reg shows: u4;               // the characters, the sprites, the near and the far tiles
+  reg stopped: u1;
+  reg latch: u8;
+  reg sound_pending: u1;
+  reg sound_due: u14;
+  reg near_x: u16;             // on 1942 and Vulgus, the tiles' scroll
+  reg near_y: u16;
+  reg far_x: u16;
+  reg starts: u1;
+
+  wire frame: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 3000000);
+  host video screen(memory = screen, width = WIDE, height = HIGH, frame = frame);
+  host audio sound(samples = 187500, seconds = 1, strobe = psg1.strobe, channels = [sound]);
+  host media maincpu(memory = maincpu);
+  host media soundcpu(memory = soundcpu);
+  host media characters(memory = characters);
+  host media tiles(memory = tiles);
+  host media near_tiles(memory = near_tiles);
+  host media sprites(memory = sprites);
+  host media maps(memory = maps);
+  host media proms(memory = proms);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+
+  fn rom_at(a: u16) -> u8 {
+    return maincpu[BOARD == 0 && a[15] == 1 ? cat(1'b1, bank, a[13:0]) : zext(a, 17)];
+  }
+
+  // The colours of a character's, a tile's and a sprite's pixels.
+  fn character_colour(colour: u6, v: u2) -> u8 {
+    let c: u4 = proms[BOARD == 3 ? 11'h020 + zext(cat(colour[4:0], v), 11) : 11'h300 + zext(cat(colour, v), 11)][3:0];
+    return cat(BOARD == 0 ? 4'h8 : BOARD == 1 ? 4'h2 : BOARD == 2 ? 4'hC : 4'h0, c);
+  }
+  fn tile_colour(colour: u5, v: u3) -> u8 {
+    let c: u4 = proms[11'h500 + zext(cat(colour, v), 11)][3:0];
+    return BOARD == 0 ? cat(2'b00, colours, c) : cat(colours, 2'b00, c);
+  }
+  fn sprite_colour(colour: u4, v: u4) -> u8 {
+    let place: u11 = zext(cat(colour, v), 11);
+    if BOARD == 2 {
+      return cat(2'b10, proms[11'h700 + place][1:0], proms[11'h600 + place][3:0]);
+    }
+    return cat(BOARD == 0 ? 4'h4 : 4'h1, proms[(BOARD == 3 ? 11'h120 : 11'h400) + place][3:0]);
+  }
+
+  // The level of 4 bits through resistors of 220 Ohm, 470 Ohm, 1 and 2.2 kOhm.
+  fn level4(v: u4) -> u8 {
+    return BOARD == 2 ? cat(v, v) : (v[0] == 1 ? 8'h0E : 8'h00) + (v[1] == 1 ? 8'h1F : 8'h00) + (v[2] == 1 ? 8'h43 : 8'h00) + (v[3] == 1 ? 8'h8F : 8'h00);
+  }
+  fn level3(v: u3) -> u8 {
+    return (v[0] == 1 ? 8'h21 : 8'h00) + (v[1] == 1 ? 8'h47 : 8'h00) + (v[2] == 1 ? 8'h97 : 8'h00);
+  }
+  fn shown(c: u8) -> u24 {
+    if BOARD == 3 {
+      let b: u8 = proms[zext(c[4:0], 11)];
+      return cat(level3(b[2:0]), level3(b[5:3]), level3(cat(b[7:6], 1'b0)));
+    }
+    return cat(level4(proms[cat(3'd0, c)][3:0]), level4(proms[cat(3'd1, c)][3:0]), level4(proms[cat(3'd2, c)][3:0]));
+  }
+
+  // Pixel x of the 4 in a byte that holds 2 bits of each.
+  fn two_of(b: u8, x: u2) -> u2 {
+    return cat((b[3:0] >> ~x)[0], (b[7:4] >> ~x)[0]);
+  }
+
+  // `behind`: the characters are the background, not the front.
+  proc draw_characters(y: u8, behind: u1) {
+    for n: u6 in 0..32 {
+      let place: u10 = cat(y[7:3], n[4:0]);
+      let what: u8 = character_ram[cat(1'b1, place)];
+      let number: u9 = cat(what[7], character_ram[cat(1'b0, place)]);
+      let down: u3 = behind == 1 && what[6] == 1 ? ~y[2:0] : y[2:0];
+      for i: u4 in 0..8 {
+        let h: u3 = behind == 1 && what[5] == 1 ? ~i[2:0] : i[2:0];
+        let v: u2 = two_of(characters[cat(number, down, h[2])], h[1:0]);
+        let c: u8 = character_colour(what[5:0], v);
+        if behind == 1 || (BOARD == 0 ? v != 0 : c[3:0] != 15) {
+          line_colour[cat(n[4:0], i[2:0])] = c;
+        }
+      }
+    }
+  }
+
+  // 1942's and Vulgus's tiles.
+  proc draw_tiles(y: u8) {
+    let map_y: u9 = zext(y, 9) + (BOARD == 1 ? near_y[8:0] : 9'd0);
+    for n: u5 in 0..17 {
+      let column: u5 = near_x[8:4] + n;
+      let what: u8 = tile_ram[BOARD == 0 ? cat(1'b0, column, 1'b1, map_y[7:4]) : cat(1'b1, column, map_y[8:4])];
+      let number: u9 = cat(what[7], tile_ram[BOARD == 0 ? cat(1'b0, column, 1'b0, map_y[7:4]) : cat(1'b0, column, map_y[8:4])]);
+      let down: u4 = what[6] == 1 ? ~map_y[3:0] : map_y[3:0];
+      for i: u5 in 0..16 {
+        let p: u10 = zext(cat(n, i[3:0]), 10) - zext(near_x[3:0], 10);
+        if p < 256 {
+          let h: u4 = what[5] == 1 ? ~i[3:0] : i[3:0];
+          let at: u14 = cat(number, h[3], down);
+          let v: u3 = cat((tiles[cat(2'd0, at)] >> ~h[2:0])[0], (tiles[cat(2'd1, at)] >> ~h[2:0])[0], (tiles[cat(2'd2, at)] >> ~h[2:0])[0]);
+          line_colour[p[7:0]] = tile_colour(what[4:0], v);
+        }
+      }
+    }
+  }
+
+  // Exed Exes's far and near tiles.
+  proc draw_far(y: u8) {
+    for n: u4 in 0..9 {
+      let column: u6 = far_x[10:5] + zext(n, 6);
+      let at: u15 = 15'h4000 + zext(cat(column[5:3], 1'b0, y[7:5], column[2:0]), 15);
+      let what: u8 = maps[at];
+      let colour: u6 = maps[at + 64][5:0];
+      let down: u5 = what[7] == 1 ? ~y[4:0] : y[4:0];
+      for i: u6 in 0..32 {
+        let p: u10 = zext(cat(n, i[4:0]), 10) - zext(far_x[4:0], 10);
+        if p < 256 {
+          let h: u5 = what[6] == 1 ? ~i[4:0] : i[4:0];
+          let v: u2 = two_of(tiles[zext(cat(what[5:0], h[4:3], down, h[2]), 16)], h[1:0]);
+          line_colour[p[7:0]] = zext(proms[11'h400 + zext(cat(colour, v), 11)][3:0], 8);
+        }
+      }
+    }
+  }
+  proc draw_near(y: u8) {
+    let map_y: u11 = zext(y, 11) + near_y[10:0];
+    for n: u5 in 0..17 {
+      let column: u7 = near_x[10:4] + zext(n, 7);
+      let number: u8 = maps[zext(cat(map_y[10:8], column[6:4], map_y[7:4], column[3:0]), 15)];
+      for i: u5 in 0..16 {
+        let p: u10 = zext(cat(n, i[3:0]), 10) - zext(near_x[3:0], 10);
+        if p < 256 {
+          let at: u14 = cat(number, i[3], map_y[3:0], i[2]);
+          let v: u4 = cat(two_of(near_tiles[cat(1'b1, at)], i[1:0]), two_of(near_tiles[cat(1'b0, at)], i[1:0]));
+          if v != 0 {
+            line_near[p[7:0]] = 1;
+            line_colour[p[7:0]] = cat(4'h4, proms[11'h500 + zext(v, 11)][3:0]);
+          }
+        }
+      }
+    }
+  }
+
+  proc draw_sprites(y: u8) {
+    // 1942: the half of the picture as its board counts lines
+    let lower: u1 = (inverted == 1 ? y + 1 : y - 1)[7];
+    for back: u8 in 0..SPRITES {
+      let n: u7 = (BOARD == 2 ? 7'd127 : BOARD == 3 ? 7'd23 : BOARD == 1 ? 7'd31 : back < 8 ? cat(3'b001, lower, 3'b111) : 7'd23) - back[6:0];
+      let base: u12 = BOARD == 3 ? zext(cat(n[4:0], 4'd0), 12) : zext(cat(n, 2'd0), 12);
+      let first: u8 = BOARD == 2 ? drawn_sprites[base[8:0]] : sprite_ram[base];
+      let what: u8 = BOARD == 2 ? drawn_sprites[base[8:0] + 1] : sprite_ram[base + (BOARD == 3 ? 12'd4 : 12'd1)];
+      let top: u8 = BOARD == 2 ? drawn_sprites[base[8:0] + 2] : sprite_ram[base + (BOARD == 3 ? 12'd8 : 12'd2)];
+      let x: u8 = BOARD == 2 ? drawn_sprites[base[8:0] + 3] : sprite_ram[base + (BOARD == 3 ? 12'd12 : 12'd3)];
+      let left: u9 = cat(BOARD == 0 ? what[4] : BOARD == 2 ? what[7] : 1'b0, x);
+      let tall: u7 = BOARD >= 2 || what[7:6] == 0 ? 7'd16 : what[7:6] == 1 ? 7'd32 : 7'd64;
+      let dy: u9 = zext(y, 9) - zext(top, 9);
+      if dy < zext(tall, 9) && (BOARD != 1 || top != 0) {
+        let number: u9 = (BOARD == 0 ? cat(first[7], what[5], first[6:0]) : BOARD == 3 ? zext(first[6:0], 9) : zext(first, 9)) + zext(dy[5:4], 9);
+        let v_at: u4 = BOARD >= 2 && what[5] == 1 ? ~dy[3:0] : dy[3:0];
+        for i: u5 in 0..16 {
+          let p: u9 = left + zext(i, 9);
+          if p[8] == 0 || (BOARD == 3 && inverted == 0) {
+            let h: u4 = BOARD >= 2 && what[4] == 1 ? ~i[3:0] : i[3:0];
+            let at: u16 = zext(cat(number, h[3], v_at, h[2]), 16) & (PLANE - 1);
+            let v: u4 = cat(two_of(sprites[at | PLANE], h[1:0]), two_of(sprites[at], h[1:0]));
+            if v != (BOARD == 2 ? 4'd0 : 4'd15) {
+              line_sprite[p[7:0]] = cat(1'b1, BOARD == 2 ? what[6] : 1'b0, sprite_colour(what[3:0], v));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Draws line `down` of the picture.
+  proc draw(down: u8) {
+    let y: u8 = inverted == 1 ? 239 - down : down + 16;
+    for x: u9 in 0..256 {
+      line_sprite[x[7:0]] = 0;
+      line_near[x[7:0]] = 0;
+      line_colour[x[7:0]] = character_colour(0, 0);
+    }
+    if BOARD < 2 {
+      draw_tiles(y);
+    } else if BOARD == 2 {
+      if shows[0] == 1 {
+        draw_far(y);
+      }
+      if shows[1] == 1 {
+        draw_near(y);
+      }
+    } else {
+      draw_characters(y, 1);
+    }
+    if BOARD != 2 || shows[2] == 1 {
+      draw_sprites(y);
+    }
+    for x: u9 in 0..256 {
+      let s: u10 = line_sprite[x[7:0]];
+      if s[9] == 1 && !(s[8] == 1 && line_near[x[7:0]] == 1) {
+        line_colour[x[7:0]] = s[7:0];
+      }
+    }
+    if BOARD < 2 || (BOARD == 2 && shows[3] == 1) {
+      draw_characters(y, 0);
+    }
+    for x: u9 in 0..256 {
+      let to: u16 = TURN == 1 ? cat(8'd0, x[7:0]) * 224 + zext(8'd223 - down, 16) : TURN == 3 ? zext(255 - x, 16) * 224 + zext(down, 16) : cat(down, x[7:0]);
+      screen[to] = shown(line_colour[inverted == 1 ? ~x[7:0] : x[7:0]]);
+    }
+  }
+
+  comb {
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    frame = starts;
+
+    let a: u16 = cpu.addr;
+    // MAME's ports SYSTEM, P1 and P2, and the two of DIP switches
+    let inputs: u40 = cat(panel_more.switches[7:0], panel.switches);
+    let which: u3 = BOARD != 3 || a[2:0] > 2 ? a[2:0] : a[2:0] == 2 ? 3'd0 : a[2:0] + 1;
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.nmi = 0;
+    cpu.int = pending;
+    cpu.din = cpu.iorq == 1 ? vector : a < (BOARD == 1 ? 16'hA000 : BOARD == 3 ? 16'h8000 : 16'hC000) ? rom_at(a) : a[15:3] == 0x1800 && a[2:0] < 5 ? (inputs >> cat(which, 3'd0))[7:0]
+      : a[15:11] == 0x1A ? character_ram[a[10:0]] : a[15:11] == 0x1B && (BOARD == 1 || (BOARD == 0 && a[10] == 0)) ? tile_ram[a[10:0]] : a[15:12] == 14 ? ram[a[11:0]]
+      : of_sprites(a) == 1 ? sprite_ram[sprite_at(a)] : BOARD == 1 && (a & 0xFEFE) == 0xC802 ? (cat(near_x, near_y) >> cat(a[0], a[8], 3'd0))[7:0] : 8'hFF;
+
+    let sa: u16 = scpu.addr;
+    let stores: u1 = scpu.mreq == 1 && scpu.wr == 1;
+    let own: u1 = cpu.mreq == 1 && cpu.wr == 1; // Higemaru
+    scpu.clock_enable = BOARD != 3;
+    scpu.reset = stopped;
+    scpu.nmi = 0;
+    scpu.int = sound_pending;
+    scpu.din = scpu.iorq == 1 ? 8'hFF : sa[15:14] == 0 ? soundcpu[sa[13:0]] : sa[15:11] == 8 ? sound_ram[sa[10:0]] : sa == 0x6000 ? latch : 8'hFF;
+    psg1.clock = half;
+    psg1.din = BOARD == 3 ? cpu.data : scpu.data;
+    psg1.latch = BOARD == 3 ? own == 1 && a == 0xC801 : stores == 1 && sa == 0x8000;
+    psg1.wr = BOARD == 3 ? own == 1 && a == 0xC802 : stores == 1 && sa == 0x8001;
+    psg1.pa_in = 0xFF;
+    psg1.pb_in = 0xFF;
+    psg2.clock = half;
+    psg2.din = BOARD == 3 ? cpu.data : scpu.data;
+    psg2.latch = BOARD == 3 ? own == 1 && a == 0xC803 : BOARD < 2 && stores == 1 && sa == 0xC000;
+    psg2.wr = BOARD == 3 ? own == 1 && a == 0xC804 : BOARD < 2 && stores == 1 && sa == 0xC001;
+    psg2.pa_in = 0xFF;
+    psg2.pb_in = 0xFF;
+    tone1.clock = BOARD == 2;
+    tone1.din = scpu.data;
+    tone1.wr = BOARD == 2 && stores == 1 && sa == 0x8002;
+    tone2.clock = BOARD == 2;
+    tone2.din = scpu.data;
+    tone2.wr = BOARD == 2 && stores == 1 && sa == 0x8003;
+    // MAME's volumes, of which an AY-3-8910's channel has half of the scale at the most, and here a third: a quarter of each AY-3-8910; on Exed Exes a tenth,
+    // and 0.36 of each SN76489.
+    let both: u17 = sext(psg1.level, 17) + sext(psg2.level, 17);
+    let more: u17 = sext(tone1.level, 17) + sext(tone2.level, 17);
+    let mixed: u28 = sext(psg1.level, 28) * 154 + sext(more, 28) * 369;
+    let whole: u28 = sext(both, 28) * 384;
+    sound = BOARD == 2 ? mixed[25:10] : whole[25:10];
+  }
+
+  fn of_sprites(a: u16) -> u1 {
+    return BOARD == 2 ? a[15:12] == 15 : BOARD == 3 ? a >= 0xD880 && a < 0xDA00 : a[15:7] == 0x198;
+  }
+  fn sprite_at(a: u16) -> u12 {
+    return BOARD == 2 ? a[11:0] : BOARD == 3 ? a[11:0] - 0x880 : zext(a[6:0], 12);
+  }
+
+  // At power-on the beam is at the start of the vertical blank, whose interrupt is not raised.
+  tick {
+    let a: u16 = cpu.addr;
+    let d: u8 = cpu.data;
+    if cpu.mreq == 1 && cpu.wr == 1 {
+      if a[15:12] == 14 {
+        ram[a[11:0]] = d;
+      }
+      if a[15:11] == 0x1A {
+        character_ram[a[10:0]] = d;
+      }
+      if BOARD < 2 && a[15:11] == 0x1B {
+        tile_ram[a[10:0]] = d;
+      }
+      if of_sprites(a) == 1 {
+        sprite_ram[sprite_at(a)] = d;
+      }
+      match a {
+        0xC800 => {
+          latch = d;
+          if BOARD == 3 {
+            inverted = d[7];
+          }
+        }
+        0xC802 => { if BOARD == 0 { near_x = cat(near_x[15:8], d); } else { near_y = cat(near_y[15:8], d); } }
+        0xC803 => { near_x = BOARD == 0 ? cat(d, near_x[7:0]) : cat(near_x[15:8], d); }
+        0xC804 => {
+          if BOARD < 2 {
+            inverted = d[7];
+          }
+          shows = cat(d[7], shows[2:0]);
+          stopped = BOARD == 0 && d[4] == 1;
+        }
+        0xC805 => { colours = d[1:0]; }
+        0xC806 => { bank = d[1:0]; }
+        0xC902 => { near_y = cat(d, near_y[7:0]); }
+        0xC903 => { if BOARD == 1 { near_x = cat(d, near_x[7:0]); } }
+        0xD800 => { if BOARD == 2 { near_x = cat(near_x[15:8], d); } }
+        0xD801 => { if BOARD == 2 { near_x = cat(d, near_x[7:0]); } }
+        0xD802 => { if BOARD == 2 { near_y = cat(near_y[15:8], d); } }
+        0xD803 => { if BOARD == 2 { near_y = cat(d, near_y[7:0]); } }
+        0xD804 => { far_x = cat(far_x[15:8], d); }
+        0xD805 => { far_x = cat(d, far_x[7:0]); }
+        0xD807 => { shows = cat(shows[3], d[6:4]); }
+        _ => { }
+      }
+    }
+    if cpu.iorq == 1 && cpu.m1 == 1 {
+      pending = 0;
+    }
+
+    if scpu.mreq == 1 && scpu.wr == 1 && scpu.addr[15:11] == 8 {
+      sound_ram[scpu.addr[10:0]] = scpu.data;
+    }
+    if scpu.iorq == 1 && scpu.m1 == 1 {
+      sound_pending = 0;
+    }
+    half = ~half;
+    sound_due = sound_due + 1 == SOUND ? 14'd0 : sound_due + 1;
+    if (BOARD == 1 || BOARD == 2) && sound_due == 0 {
+      sound_pending = 1;
+    }
+
+    starts = 0;
+    let next: u25 = along + LINES;
+    if next >= TICKS {
+      along = next - TICKS;
+      line = line + 1 == HEIGHT ? 9'd0 : line + 1;
+      if line >= FIRST && line < FIRST + 224 {
+        draw((line - FIRST)[7:0]);
+      }
+      starts = line == FIRST + 224;
+      if line == (BOARD == 1 ? 9'd246 : 9'd240) {
+        pending = 1;
+        vector = BOARD == 3 ? 0xCF : 0xD7;
+      }
+      if line == (BOARD == 0 ? 9'h06D : 9'd0) && BOARD != 1 {
+        pending = 1;
+        vector = BOARD == 3 ? 0xD7 : 0xCF;
+      }
+      if BOARD == 0 && (line == 0x2C || line == 0x6D || line == 0xAF || line == 0xF0) {
+        sound_pending = 1;
+      }
+      if BOARD == 2 && line == 240 {
+        for i: u10 in 0..512 {
+          drawn_sprites[i[8:0]] = sprite_ram[cat(i[8:2], 3'd0, i[1:0])];
+        }
+      }
+    } else {
+      along = next;
+    }
+  }
+}
+
+// Son Son's board: two MC6809Es (machines/m6809), one for the game and one, with two AY-3-8910s, for the sound.
+//
+// - Time: one tick is one cycle of the 6809s and of the AY-3-8910s, 1.5 MHz. There are 55.4 frames a second, each of 256 lines, of which 8 to
+//   247 are shown, and of each line the pixels 8 to 247.
+// - The game's 6809's addresses: 0000-0FFF RAM; 1000-13FF the tiles' numbers, 1400-17FF their attributes; 2020-207F the sprites; 4000-FFFF the ROM
+//   `maincpu`. Read: 3002 to 3006 the controls and DIP switches. Written: 3000 the scroll in x of all tiles but the 5 uppermost rows; 3010 the
+//   sound's latch; bit 0 of 3018: 0 turns the picture around; bit 0 of 3019: a change from 0 to 1 raises the sound 6809's FIRQ. What is not
+//   listed gives 0xFF.
+// - The sound 6809's: 0000-07FF RAM, 2000 and 2001 an AY-3-8910, 4000 and 4001 the other, A000 the latch, E000-FFFF its ROM.
+// - Each vertical blank raises the game's 6809's IRQ, and a clock of 240 Hz the sound 6809's; these and the FIRQ go when the 6809 reads their vectors.
+// - Tiles: 32 x 32 of 8 x 8 pixels of 2 bits; an attribute's bits 1..0 are the number's 9..8, 7..2 the colour.
+// - Sprites, 24 of 4 bytes, the first in front: y; attributes: bits 7 and 6 are 0 where it is flipped in y and x, 5 the number's bit 8, 4..0 the
+//   colour; number; x. Each is 16 x 16 pixels of 3 bits, of which 0 is not drawn, and goes on at the picture's other side.
+// - The ROM `proms`: 32 colours, green (bits 7..4) and blue in the first 32 bytes, red in the second, then the colours of the tiles' and sprites' values.
+component son_son {
+  in p1: u16;
+  in p2: u16;
+
+  mem maincpu: u8[65536];
+  mem soundcpu: u8[65536];
+  mem characters: u8[16384];
+  mem sprites: u8[49152];
+  mem proms: u8[1024];
+  mem wiring: u8[64];
+
+  mem ram: u8[4096];
+  mem character_ram: u8[2048];
+  mem sprite_ram: u8[128];
+  mem sound_ram: u8[2048];
+  mem screen: u24[57600];
+  mem line_colour: u5[256];
+
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst cpu: m6809;
+  inst scpu: m6809;
+  inst psg1: ay38910(PRESCALE = 7);
+  inst psg2: ay38910(PRESCALE = 7);
+
+  reg along: u21;
+  reg line: u8 = 248;
+  reg pending: u1;
+  reg upright: u1;
+  reg trigger: u1;
+  reg latch: u8;
+  reg scroll: u8;
+  reg sound_pending: u1;
+  reg sound_ordered: u1;
+  reg sound_due: u13;
+  reg starts: u1;
+
+  wire frame: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 1500000);
+  host video screen(memory = screen, width = 240, height = 240, frame = frame);
+  host audio sound(samples = 187500, seconds = 1, strobe = psg1.strobe, channels = [sound]);
+  host media maincpu(memory = maincpu);
+  host media soundcpu(memory = soundcpu);
+  host media characters(memory = characters);
+  host media sprites(memory = sprites);
+  host media proms(memory = proms);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+
+  // The level of 4 bits through resistors of 220 Ohm, 470 Ohm, 1 and 2.2 kOhm.
+  fn level4(v: u4) -> u8 {
+    return (v[0] == 1 ? 8'h0E : 8'h00) + (v[1] == 1 ? 8'h1F : 8'h00) + (v[2] == 1 ? 8'h43 : 8'h00) + (v[3] == 1 ? 8'h8F : 8'h00);
+  }
+
+  // Draws line `down` of the picture.
+  proc draw(down: u8) {
+    let y: u8 = upright == 1 ? down + 8 : 247 - down;
+    let from: u8 = y[7:3] < 5 ? 8'd0 : scroll;
+    for n: u6 in 0..33 {
+      let place: u10 = cat(y[7:3], from[7:3] + n[4:0]);
+      let what: u8 = character_ram[cat(1'b1, place)];
+      let at: u13 = cat(what[1:0], character_ram[cat(1'b0, place)], y[2:0]);
+      for i: u4 in 0..8 {
+        let p: u10 = zext(cat(n, i[2:0]), 10) - zext(from[2:0], 10);
+        if p < 256 {
+          let v: u2 = cat((characters[cat(1'b1, at)] >> ~i[2:0])[0], (characters[cat(1'b0, at)] >> ~i[2:0])[0]);
+          line_colour[p[7:0]] = cat(1'b0, proms[10'h040 + zext(cat(what[7:2], v), 10)][3:0]);
+        }
+      }
+    }
+    for back: u5 in 0..24 {
+      let base: u7 = cat(5'd31 - back, 2'd0);
+      let what: u8 = sprite_ram[base + 1];
+      let dy: u9 = zext(y, 9) - zext(sprite_ram[base], 9);
+      if dy[7:4] == 0 && (dy[8] == 0 || upright == 1) {
+        for i: u5 in 0..16 {
+          let p: u9 = zext(sprite_ram[base + 3], 9) + zext(i, 9);
+          if p[8] == 0 || upright == 1 {
+            let h: u4 = what[6] == 0 ? ~i[3:0] : i[3:0];
+            let at: u14 = cat(what[5], sprite_ram[base + 2], ~h[3], what[7] == 0 ? ~dy[3:0] : dy[3:0]);
+            let v: u3 = cat((sprites[cat(2'd2, at)] >> h[2:0])[0], (sprites[cat(2'd1, at)] >> h[2:0])[0], (sprites[cat(2'd0, at)] >> h[2:0])[0]);
+            if v != 0 {
+              line_colour[p[7:0]] = cat(1'b1, proms[10'h140 + zext(cat(what[4:0], v), 10)][3:0]);
+            }
+          }
+        }
+      }
+    }
+    for x: u8 in 0..240 {
+      let c: u5 = line_colour[upright == 1 ? x + 8 : 247 - x];
+      let two: u8 = proms[zext(c, 10)];
+      screen[zext(down, 16) * 240 + zext(x, 16)] = cat(level4(proms[10'h020 + zext(c, 10)][3:0]), level4(two[7:4]), level4(two[3:0]));
+    }
+  }
+
+  comb {
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    frame = starts;
+
+    let a: u16 = cpu.addr;
+    // MAME's ports SYSTEM, P1 and P2, and the two of DIP switches
+    let inputs: u40 = cat(panel_more.switches[7:0], panel.switches);
+    let which: u3 = a[2:0] == 4 ? 3'd0 : a[2:0] < 4 ? a[2:0] - 1 : a[2:0] - 2;
+    cpu.clock_enable = 1;
+    cpu.res = 0;
+    cpu.nmi = 0;
+    cpu.firq = 0;
+    cpu.irq = pending;
+    cpu.din = a >= 0x4000 ? maincpu[a] : a[15:12] == 0 ? ram[a[11:0]] : a[15:11] == 2 ? character_ram[a[10:0]] : a >= 0x2020 && a < 0x2080 ? sprite_ram[a[6:0]]
+      : a >= 0x3002 && a < 0x3007 ? (inputs >> cat(which, 3'd0))[7:0] : 8'hFF;
+
+    let sa: u16 = scpu.addr;
+    let stores: u1 = scpu.valid == 1 && scpu.rw == 0;
+    scpu.clock_enable = 1;
+    scpu.res = 0;
+    scpu.nmi = 0;
+    scpu.firq = sound_ordered;
+    scpu.irq = sound_pending;
+    scpu.din = sa[15:13] == 7 ? soundcpu[sa] : sa[15:11] == 0 ? sound_ram[sa[10:0]] : sa == 0xA000 ? latch : 8'hFF;
+    psg1.clock = 1;
+    psg1.din = scpu.dout;
+    psg1.latch = stores == 1 && sa == 0x2000;
+    psg1.wr = stores == 1 && sa == 0x2001;
+    psg1.pa_in = 0xFF;
+    psg1.pb_in = 0xFF;
+    psg2.clock = 1;
+    psg2.din = scpu.dout;
+    psg2.latch = stores == 1 && sa == 0x4000;
+    psg2.wr = stores == 1 && sa == 0x4001;
+    psg2.pa_in = 0xFF;
+    psg2.pb_in = 0xFF;
+    // MAME's volume, 0.3 of each, of which a channel has half of the scale at the most, and here a third.
+    let both: u27 = (sext(psg1.level, 27) + sext(psg2.level, 27)) * 461;
+    sound = both[25:10];
+  }
+
+  // At power-on the beam is at the start of the vertical blank, whose interrupt is not raised.
+  tick {
+    let a: u16 = cpu.addr;
+    let d: u8 = cpu.dout;
+    if cpu.valid == 1 && cpu.rw == 0 {
+      if a[15:12] == 0 {
+        ram[a[11:0]] = d;
+      }
+      if a[15:11] == 2 {
+        character_ram[a[10:0]] = d;
+      }
+      if a >= 0x2020 && a < 0x2080 {
+        sprite_ram[a[6:0]] = d;
+      }
+      match a {
+        0x3000 => { scroll = d; }
+        0x3010 => { latch = d; }
+        0x3018 => { upright = d[0]; }
+        0x3019 => {
+          if d[0] == 1 && trigger == 0 {
+            sound_ordered = 1;
+          }
+          trigger = d[0];
+        }
+        _ => { }
+      }
+    }
+    if cpu.valid == 1 && cpu.rw == 1 && a == 0xFFF8 {
+      pending = 0;
+    }
+
+    if scpu.valid == 1 && scpu.rw == 0 && scpu.addr[15:11] == 0 {
+      sound_ram[scpu.addr[10:0]] = scpu.dout;
+    }
+    if scpu.valid == 1 && scpu.rw == 1 && scpu.addr == 0xFFF8 {
+      sound_pending = 0;
+    }
+    if scpu.valid == 1 && scpu.rw == 1 && scpu.addr == 0xFFF6 {
+      sound_ordered = 0;
+    }
+    sound_due = sound_due + 1 == 6250 ? 13'd0 : sound_due + 1;
+    if sound_due == 0 {
+      sound_pending = 1;
+    }
+
+    // 14182.4 lines a second
+    starts = 0;
+    let next: u21 = along + 8864;
+    if next >= 937500 {
+      along = next - 937500;
+      line = line + 1;
+      if line >= 8 && line < 248 {
+        draw(line - 8);
+      }
+      starts = line == 248;
+      if line == 248 {
+        pending = 1;
+      }
+    } else {
+      along = next;
+    }
+  }
+}

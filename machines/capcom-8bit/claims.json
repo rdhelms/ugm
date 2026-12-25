@@ -1,0 +1,52 @@
+{
+  "machine": "capcom-8bit",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-capcom-8bit",
+      "subject": "capcom_z80",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 14 runs of checks/capcom-8bit-mame.ts, UGM's own programs, tiles, maps and colours run from power-on as the files of the games' sets, give exactly what MAME's own drivers for these boards give for them: every frame's picture as the monitor shows it, the RAM of the game's processor and of the sound Z80 after the last frame (without the sound Z80's stack) and, in the runs for them, every sample of the two YM2203s' FM channels and of the MSM5205. The runs cover, on the boards of Ghosts'n Goblins, Gun.Smoke, Legendary Wings, Section Z and Trojan, the characters, the layers of tiles with their scroll and flips, the sprites and what stands in front of them, the colours, the ROM's banks and, on the last three, the turned picture; and the inputs, read each frame as they change, the DIP switches at their factory settings, the orders to the sound Z80, its interrupts and, on Ghosts'n Goblins, its reset. The programs change the video state only in the vertical blank. The loudness of the YM2203s' square waves is as MAME's drivers set it but is not compared. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's drivers for these boards (src/mame/capcom/lwings.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/lwings.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's lwings.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/capcom/lwings.cpp"
+        }
+      },
+      "check": "capcom-8bit-mame",
+      "expect": {
+        "unit": "run",
+        "total": 14,
+        "passing": 14
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "capcom_z80",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), capcom-8bit runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that capcom-8bit uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs capcom-8bit). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "capcom-8bit-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "tecmo-board",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-tecmo-board",
+      "subject": "tecmo",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 11 runs of checks/tecmo-board-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, after the last frame the game's processor's work memory and the sound processor's, but for the last 16 bytes of each, and, in the runs of the sound, every sample of the sound chip that they play. Three draw 110 frames on Rygar's, Gemini Wing's and Silk Worm's boards whose tiles, characters, sprites, scroll registers and colours are random bytes, upright and upside down. Three have the controls, read each frame as they change, the ROM's banks, the memories that the game's processor reads back, the orders to the sound processor and the interrupts from its FM chip's timer. Two play random tones and drums on Rygar's YM3526 and Gemini Wing's YM3812, and three random samples on the three boards' MSM5205, each board's at a volume of its own. The programs change the video state only in the vertical blank. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/tecmo/tecmo.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/tecmo/tecmo.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's tecmo.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/tecmo/tecmo.cpp"
+        }
+      },
+      "check": "tecmo-board-mame",
+      "expect": {
+        "unit": "run",
+        "total": 11,
+        "passing": 11
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "tecmo",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), tecmo runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that tecmo uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs tecmo). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "tecmo-board-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

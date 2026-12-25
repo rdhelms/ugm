@@ -1,0 +1,105 @@
+{
+  "machine": "mcr",
+  "name": "Bally Midway MCR boards",
+  "summary": "The boards of Bally Midway's arcade games of 1981 to 1984: a Z80 with a timer, tiles and large sprites shown at 512 by 480, and a sound board of its own with another Z80. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Solar Fox",
+    "Kick",
+    "Satan's Hollow",
+    "Tron",
+    "Domino Man",
+    "Wacko",
+    "Two Tigers",
+    "Kozmik Kroozr",
+    "Journey",
+    "Tapper",
+    "Timber",
+    "Discs of Tron",
+    "Demolition Derby"
+  ],
+  "parts": {
+    "mcr": {
+      "name": "MCR boards",
+      "about": "The processor board, the picture boards and the sound board, as each game has them.",
+      "members": {
+        "cpu": "Processor (Z80)",
+        "ctc": "Timer (Z80 CTC)",
+        "sound": "Sound board (Super Sound I/O)",
+        "speech": "Sound board of Demolition Derby (Turbo Cheap Squeak)",
+        "panel1": "Cabinet wiring, ports 0 to 3",
+        "panel2": "Cabinet wiring, port 4 and second controls",
+        "panel3": "Cabinet wiring, further second controls",
+        "turned1": "Dials and trackballs, ports 0 to 3",
+        "turned2": "Dials and trackballs, port 4 and second controls",
+        "turned3": "Dials and trackballs, further second controls",
+        "axes": "Dials, trackballs, sticks and wheels",
+        "maincpu": "Program ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "ssio": "Sound board's program ROM",
+        "proms": "Sound board's loudness PROM",
+        "squeak": "Turbo Cheap Squeak's program ROM",
+        "wiring": "Which control is which switch",
+        "turns": "How the dials and trackballs turn",
+        "board": "How the board is built",
+        "ram": "Work memory",
+        "sprite_ram": "Sprite memory",
+        "tile_ram": "Tile memory",
+        "colours": "Colours",
+        "line_tile": "The line's tiles",
+        "line_sprite": "The line's sprites",
+        "screen": "Picture"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's mcr.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/mcr.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's mcr.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/mcr.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's mcr_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/mcr_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's mcr_m.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/mcr_m.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's midway.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/midway.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's ioport.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/ioport.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -1,0 +1,60 @@
+// Bally Midway's Turbo Cheap Squeak, the sound board of Demolition Derby, Sarge and Max RPM: an MC6809E (machines/m6809) that writes
+// samples of 10 bits to a converter through a PIA (machines/mos6520, which the board's 6821 is like).
+//
+// Derived from MAME's midway.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: a tick with `clock_enable` is one cycle of the 6809, 2 MHz.
+// - The game's board writes `din` in a tick with `wr`: bits 4..1 go to the PIA's port B bits 3..0, and CA1 is bit 0 inverted. It reads `status`, port B's
+//   bits 5..4.
+// - The 6809's addresses: 0000-3FFF 2 KiB of RAM; 4000-7FFF the PIA, whose RS0 is A1 and whose RS1 is A0; 8000-FFFF the ROM `soundcpu`. The PIA's
+//   two interrupts are its IRQ.
+// - `level` is the sample, port A's bits as bits 9..2 and port B's bits 7..6 as 1..0, from the lowest, 0.
+//
+// Not described: the three low-pass filters after the converter, which leave out what is above about 5 kHz.
+component turbo_cheap_squeak {
+  in clock_enable: u1;
+  in wr: u1;
+  in din: u8;
+  out status: u2;
+  out level: u10;
+
+  mem soundcpu: u8[32768];
+  mem sound_ram: u8[2048];
+
+  inst cpu: m6809;
+  inst pia: mos6520;
+
+  reg command: u5;
+
+  comb {
+    let s: u16 = cpu.addr;
+    cpu.clock_enable = clock_enable;
+    cpu.nmi = 0;
+    cpu.firq = 0;
+    cpu.irq = pia.irqa | pia.irqb;
+    cpu.res = 0;
+    cpu.din = cpu.valid == 0 ? 8'hFF : s[15] == 1 ? soundcpu[s[14:0]] : s[14] == 1 ? pia.dout : sound_ram[s[10:0]];
+    pia.res = 0;
+    pia.access = clock_enable == 1 && cpu.valid == 1 && s[15:14] == 1;
+    pia.rw = cpu.rw;
+    pia.rs = cat(s[0], s[1]);
+    pia.din = cpu.dout;
+    pia.pa_in = 0xFF;
+    pia.pb_in = zext(command[4:1], 8);
+    pia.ca1 = ~command[0];
+    pia.ca2_in = 1;
+    pia.cb1 = 1;
+    pia.cb2_in = 1;
+    status = pia.pb_out[5:4];
+    level = cat(pia.pa_out, pia.pb_out[7:6]);
+  }
+
+  tick {
+    if wr == 1 {
+      command = din[4:0];
+    }
+    if clock_enable == 1 && cpu.valid == 1 && cpu.rw == 0 && cpu.addr[15:14] == 0 {
+      sound_ram[cpu.addr[10:0]] = cpu.dout;
+    }
+  }
+}
