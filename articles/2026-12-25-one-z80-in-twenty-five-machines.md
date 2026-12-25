@@ -19,7 +19,7 @@ A mistake that is corrected is corrected everywhere, too. In December we wrote a
 
 ## What was added
 
-On 14 December the list was short: the Atari 2600, the ColecoVision, the SG-1000, the Master System, the NES, the Game Boy, the Game Boy Color, the Game Gear, the IBM PC XT, the MSX and the ZX Spectrum 48K. These are the counts on both days. The [progress page](/progress/) has the current ones.
+On 14 December the list was short: the Atari 2600, the ColecoVision, the SG-1000, the Master System, the NES, the Game Boy, the Game Boy Color, the Game Gear, the IBM PC XT, the MSX and the ZX Spectrum 48K. These are the counts on both days. Every count for 25 December in this article was made at [commit 51d1f72](https://github.com/rdhelms/ugm/tree/51d1f72). Machines are still being added, and the [progress page](/progress/) has the current counts.
 
 - **Consoles: 5 then, 34 now.** The additions include the Super Nintendo, the Genesis, the PC Engine, the Neo Geo, the PlayStation, the Nintendo 64 and the Atari Jaguar, and rarer ones such as the Vectrex, the Fairchild Channel F and the RCA Studio II.
 - **Computers: 3 then, 22 now.** Among them are the Commodore 64, the Amiga 500, the Atari ST, the Apple II, the BBC Micro, the early Macintosh, the Sharp X68000, and DOS PCs with a 386 or 486.
