@@ -1,0 +1,90 @@
+{
+  "machine": "downtown",
+  "name": "Seta boards with two processors, 1987 to 1989",
+  "summary": "The arcade boards of Thundercade, Twin Eagle, DownTown, U.S. Classic, Caliber 50, Arbalester and Meta Fox: a 68000 with Seta's sprite chips and, but for Thundercade, a layer of tiles, and a 65C02 that reads the controls or plays the sound. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Thundercade",
+    "Twin Eagle",
+    "DownTown",
+    "U.S. Classic",
+    "Caliber 50",
+    "Arbalester",
+    "Meta Fox"
+  ],
+  "parts": {
+    "downtown": {
+      "name": "Seta board with a 68000 and a 65C02",
+      "about": "The two processors, what they share, the controls and the sound of each game's board.",
+      "members": {
+        "board": "The 68000's side: memories, sprites and tiles",
+        "cpu": "Second processor (65C02)",
+        "sound": "Sound chip (X1-010)",
+        "levels": "The sound chip's sum as the loudspeaker has it",
+        "fm": "Thundercade's sound chip (YM2203)",
+        "opl": "Thundercade's second sound chip (YM3812)",
+        "dials": "Counter of the dials and trackballs (uPD4701)",
+        "axes": "The cabinet's dials and trackballs",
+        "turned": "Wiring of the dials and trackballs",
+        "sub": "Program ROM of the second processor",
+        "x1snd": "Sample ROM",
+        "built": "How the game's board differs",
+        "wiring": "Which control is which switch",
+        "turns": "How the dials and trackballs turn",
+        "sub_ram": "Work memory of the second processor",
+        "shared": "Memory that the two processors share",
+        "kept": "Memory that a battery keeps",
+        "sound_high": "Memory beside the sound chip"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's downtown.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/seta/downtown.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's x1_012.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/seta/x1_012.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's x1_012.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/seta/x1_012.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Luca Elia",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tilemap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/tilemap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's drawgfxt.ipp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/drawgfxt.ipp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's screen.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/screen.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

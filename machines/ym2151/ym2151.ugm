@@ -14,7 +14,8 @@
 // `dout`, with a0 = 1, is the status (bit 1 timer B's flag, bit 0 timer A's), and 0xFF with a0 = 0. One sample is 64
 // cycles of the chip's clock; the chip makes one in each tick in which `step` is 1 (a board gives step at its
 // clock / 64), after the writes of that tick, and `left` and `right` hold the last one, as two's complement after the
-// YM3012 DAC's floating point (a 10-bit mantissa). `irq` is set while either timer's flag is.
+// YM3012 DAC's floating point (a 10-bit mantissa). `irq` is set while either timer's flag is. `ct` are the outputs CT2 and
+// CT1, which boards take for what they like.
 //
 // Registers (channel c in bits 2..0; an operator's slot s = c + 8 * k, k = 0 for M1, 1 for M2, 2 for C1, 3 for C2):
 //   01 bit 1 holds the LFO at its start              08 bits 6..3 key C2, M2, C1, M1 of channel bits 2..0

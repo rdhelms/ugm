@@ -63,6 +63,13 @@ start:  ORCC #$50
         LDD #$0180
         STA $e400
         STB $e401
+        LDA #$7e        ; MAME leaves the layers' registers as its own memory happens to be, and passes over a write of what is there:
+        LBSR to         ; two different values, so that one is a change
+        LDX #$3000
+twice:  CLR ,X
+        INC ,X+
+        CMPX #$3020
+        BNE twice
         LDA #$70
 colour: LBSR to
         LBSR page
@@ -582,10 +589,10 @@ export const NAMCO_SYSTEM1: BoardCheck = {
     ? { first: 1, strobe: 'ym.step', signals: [right ? 'ym.right' : 'ym.left'], mix: ([v]) => Math.trunc((v / 65536) * 32767) }
     : { first: 1, strobe: 'waves.step', signals: [right ? 'waves.right' : 'waves.left'], mix: ([v]) => Math.trunc((v / 65536) * 32767) }),
   seen: [
-    { pictures: '2c45c0c061d7c5c29b7eefe786b38f2fac40eaf6179e43394026fba04582a150', memory: 'd6460964129781a28725c257547387967c252345b799e6e8f24a7193f32a91b6' },
-    { pictures: 'd24bf5ebac5371f52db606f3e854acca1256f62e1b4ccc51d998d5970a552099', memory: '3b995c32181dd159b6f0c6506c9c297d358f1e5e7ee36bb1fa28d23017961aa5' },
-    { pictures: '6c8d060fded3d23fae791eeb079970acfc36bd50f7aea4bd66de9a62f20d6997', memory: 'b51ea094cb58b616af7d50a4bfb25fa21a076bad91b9d3b395b04813fccc7510' },
-    { pictures: 'cc96d218393d2cc41dc37ad5f1d2b33f5d95c0b7a3bfcb74d433130292bc62fb', memory: 'dacc0d73aff44adbf9825d30e45be7f5271dabd854b49390664f8c8740562658' },
+    { pictures: 'af50fe8479a0df0c65cac180f524b966e1561f2e56e6bc9978c170d9eb71fa86', memory: 'b5451d4e2514cabf2bbea05457f62d8862c2dd24862f3967f06b694416b8b4ce' },
+    { pictures: 'e92712cc2eef4b9b301669a16840a440c6a2bd8d161b727aca5147fdfeee1044', memory: '54e982e620222c1390e6912933e839a97ca75425c3e11d6547a19e80a0787ec6' },
+    { pictures: 'e9bc40dc81dab88644905a29294ce67dacbf26a2e2857d309b9a4582ec4cac42', memory: '725d8f938941b1af0870bbd90d2524f485b36e314b659d4865491446947533e4' },
+    { pictures: '6da6070cb3df77795c5691fcf8b1bab78f7d75bf5fe147eb3717f7d0d202f53e', memory: '1ff03cb568138ccc769124a5a65132b2a2cfdc0dd53f8e383f71c6e13545b513' },
     { pictures: 'ee8eb0720bd43b3de9f3a8e92bede1ebe97aa2a0c96dc6f504df93d2b51056a5', memory: 'c3f5f6a42f36a314a1c38a8570f0eab624437d2ba4eadc864d7d4536da1f1bf1' },
     { pictures: 'ee8eb0720bd43b3de9f3a8e92bede1ebe97aa2a0c96dc6f504df93d2b51056a5', memory: 'a90ecdc2edb82f6bbb616f4bc1fde8566b7dc5c7af1a4b2c44cffa228708cda9' },
     { pictures: 'ee8eb0720bd43b3de9f3a8e92bede1ebe97aa2a0c96dc6f504df93d2b51056a5', memory: '92439cab1bd238fce5dc8c9be7d223d7821749d8698c95d81e165cd7d3af61ae' },

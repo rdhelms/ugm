@@ -1,0 +1,75 @@
+{
+  "machine": "tnzs",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-tnzs",
+      "subject": "tnzs_opn",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 24 runs of checks/tnzs-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards (tnzs.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memories in which the Z80s keep what they read, and, in the runs of the sound, every sample from the second on. 9, one for each game, draw 30 frames of random sprites, columns, colours and turns. 10, one for each game and two for The NewZealand Story, have the first two Z80s write and read every memory and register and their ROMs' parts, the first stop the second, and the second read the switches and controls that change with every frame, by the 8742 with a program of UGM's own, by what MAME describes of Arkanoid's, or itself, while a third Z80, where there is one, takes orders and the YM2203's timer's interrupts. 3 play random voices on the YM2203, 1 Kageki's sampled sounds and 1 Kabuki-Z's converter. Not compared: the YM2203's square waves as the boards mix them, dials that turn, because the runs hold only switches, and Arkanoid's credits at the most that there can be, 9, at which MAME locks the coins out.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/taito/tnzs.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/tnzs.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's tnzs.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/tnzs.cpp"
+        }
+      },
+      "check": "tnzs-mame",
+      "expect": {
+        "unit": "run",
+        "total": 24,
+        "passing": 24
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "tnzs_opn",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), tnzs_opn runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that tnzs_opn uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs tnzs_opn). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "tnzs-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-tnzs-sound",
+      "subject": "tnzs_sound",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), tnzs_sound runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that tnzs_sound uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs tnzs_sound). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "tnzs-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

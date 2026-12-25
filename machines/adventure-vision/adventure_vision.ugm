@@ -81,6 +81,7 @@ component adventure_vision {
     cpu.bus_in = ram[cat(cpu.p1[1:0], cpu.address)];
     cpu.p1_in = lines();
     cpu.p2_in = 0xFF;
+    cpu.master_a = 0; cpu.master_rd = 0; cpu.master_wr = 0; cpu.master_din = 0;
 
     voice.clock_enable = step;
     voice.reset = ~runs;

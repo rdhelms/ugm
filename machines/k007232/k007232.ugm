@@ -1,0 +1,93 @@
+// Konami's 007232, the sample player of its arcade boards from 1986 on: two voices, each playing 7-bit samples from a ROM of up
+// to 128 KiB, or of more with address lines that the board gives.
+//
+// Derived from MAME's k007232.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: the boards that
+// use it (machines/nemesis). The chip makes a sample in each tick in which `step` is 1: every 128 cycles of its clock.
+//
+// - `a` is the register, and `rd` and `wr` are 1 in the tick of an access. Registers 0 to 5 are the first voice's, 6 to 11 the
+//   second's: 0 and bits 3..0 of 1 its speed; 2, 3 and bit 0 of 4 where its samples start; an access of 5, a read too, starts it.
+//   12 is a port of the chip's, `port`, which boards take for the volumes. Bits 0 and 1 of 13 make a voice begin again at its end.
+// - A voice goes on by a sample of the ROM every (4096 - speed) / 32 of the chip's. The byte whose bit 7 is 1 is the end; so is
+//   the end of the 128 KiB.
+// - `bank_a` and `bank_b` are the address lines above for the two voices.
+// - `level_a` and `level_b` are the voices' samples, from -64 to 63, 0 while a voice is silent.
+//
+// Not described: the divider of the speed that bits 5..4 of registers 1 and 7 choose, of which MAME says that it has none.
+component k007232(SIZE: u32 = 524288) {
+  in step: u1;
+  in rd: u1;
+  in wr: u1;
+  in a: u4;
+  in din: u8;
+  in bank_a: u2;
+  in bank_b: u2;
+  out port: u8;
+  out level_a: u7;       // two's complement
+  out level_b: u7;
+
+  mem rom: u8[SIZE];
+  mem regs: u8[16];
+  mem place: u17[2];
+  mem count: u14[2];     // two's complement, in 32nds of a sample of the ROM's and 4096ths of the speed
+  mem playing: u1[2];
+  mem out_: u7[2];
+  reg volumes: u8 = 0xFF;
+
+  fn start_of(k: u1) -> u17 {
+    return k == 1 ? cat(regs[10][0], regs[9], regs[8]) : cat(regs[4][0], regs[3], regs[2]);
+  }
+
+  fn byte_at(k: u1, at: u17) -> u8 {
+    return rom[cat(k == 1 ? bank_b : bank_a, at)];
+  }
+
+  comb {
+    port = volumes;
+    level_a = out_[0];
+    level_b = out_[1];
+  }
+
+  tick {
+    if step == 1 {
+      for v: u2 in 0..2 {
+        let k: u1 = v[0];
+        let speed: u12 = k == 1 ? cat(regs[7][3:0], regs[6]) : cat(regs[1][3:0], regs[0]);
+        let more: u14 = 4096 - zext(speed, 14);
+        var c: u14 = count[k];
+        var at: u17 = place[k];
+        // At the highest speed a sample of the chip's is 32 of the ROM's.
+        for n: u6 in 0..33 {
+          if playing[k] == 1 && (c[13] == 1 || c <= zext(speed, 14)) {
+            let ends: u1 = byte_at(k, at)[7] == 1 || at == 0x1FFFF;
+            at = at + 1;
+            if ends == 1 {
+              if (regs[13] >> k)[0] == 1 {
+                at = start_of(k);
+              } else {
+                playing[k] = 0;
+              }
+            }
+            if playing[k] == 1 {
+              c = c + more;
+            }
+          }
+        }
+        place[k] = at;
+        count[k] = playing[k] == 1 ? c - 32 : c;
+        out_[k] = playing[k] == 1 ? byte_at(k, at)[6:0] ^ 7'h40 : 7'd0;
+      }
+    }
+    if wr == 1 {
+      regs[a] = din;
+      if a == 12 {
+        volumes = din;
+      }
+    }
+    if (wr == 1 || rd == 1) && (a == 5 || a == 11) {
+      let k: u1 = a == 11;
+      playing[k] = 1;
+      place[k] = start_of(k);
+      count[k] = 4096;
+    }
+  }
+}

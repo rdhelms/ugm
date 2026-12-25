@@ -1,0 +1,239 @@
+// Sanyo's VLM5030, a speech synthesizer of arcade boards of the 1980s: it reads frames of 6 bytes from a memory, each with a
+// pitch, a loudness and ten coefficients, and gives pulses at the pitch, or noise, through the lattice filter that the
+// coefficients make, as if they were a voice's cords and its throat.
+//
+// Derived from MAME's vlm5030.cpp, vlm5030.h and tms5110r.hxx (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+// Evidence: the boards that use it (machines/nemesis). The chip makes a sample in each tick in which `step` is 1: every 440
+// cycles of its clock.
+//
+// - The pins: `data`; `st`, whose fall starts a phrase; `vcu`, which at that fall instead makes `data` the high byte of a
+//   phrase's address; `rst`, whose fall takes `data` as the parameters, and whose rise makes the chip begin anew when it is
+//   busy. `busy` rises with `st` and falls at the phrase's end.
+// - The phrase: without a high byte from `vcu` before, `data` is a place in the table at the start of the memory: bits 7..1 and,
+//   as bit 8, bit 0, where the address of the phrase is, its high byte first.
+// - The parameters: bits 1..0 how many of a frame's four steps the chip takes at once (0: one, 1: two, 2 and 3: all four);
+//   bits 5..3 the samples of a step, 20 to 60; bits 7..6 raise or lower the pitch.
+// - A frame: bit 0 of its first byte is 0, then bits 5..1 the pitch, and from bit 6 on the loudness and coefficients 10 to 1, as
+//   places in the tables below. With that bit 1 the frame is one byte: bit 1 is the end of the phrase, and else it is silent
+//   for as many times two frames as bits 7..2 say, and two more.
+// - `level` is the filter's output, from -512 to 511, 0 while the chip is silent.
+//
+// The noise is the low bit of a sequence that MAME makes in this way for all its machines (NOISE): the chip's own is not known.
+component vlm5030(SIZE: u32 = 16384) {
+  in step: u1;
+  in data: u8;
+  in st: u1;
+  in rst: u1;
+  in vcu: u1;
+  out busy: u1;
+  out level: u10;        // two's complement
+
+  const NOISE: u32 = 0x9D14ABD7;
+  const SAMPLES: u6[8] = [40, 30, 20, 20, 40, 60, 50, 50];
+  const LOUDNESS: u7[32] = [0, 1, 2, 3, 5, 6, 7, 9, 11, 13, 15, 17, 19, 22, 24, 27, 31, 34, 38, 42, 47, 51, 57, 62, 68, 75, 82, 89, 98, 107, 116, 127];
+  const PITCH: u8[32] = [0, 21, 22, 23, 24, 25, 26, 27, 28, 29, 31, 33, 35, 37, 39, 41, 43, 45, 49, 53, 57, 61, 65, 69, 73, 77, 85, 93, 101, 109, 117, 125];
+  // The first coefficient from its middle place, 48, on, in 512ths: the places from 32 up are those below 0, from the far end back.
+  const FIRST: u9[48] = [
+    0, 32, 64, 95, 125, 155, 183, 211, 237, 261, 284, 305, 325, 344, 360, 376, 390, 403, 414, 425, 434, 443, 450, 457,
+    463, 469, 474, 478, 482, 485, 488, 491, 494, 496, 498, 499, 501, 502, 503, 504, 505, 506, 507, 507, 508, 508, 509, 509,
+  ];
+  // The second, likewise from 0 on, those of places 16 to 31 below 0.
+  const SECOND: u9[16] = [0, 50, 100, 149, 196, 241, 284, 325, 362, 396, 426, 452, 473, 490, 502, 510];
+
+  mem rom: u8[SIZE];
+  mem was_k: u32[10];          // of the frame before: the coefficients, two's complement, from the first on
+  mem next_k: u32[10];         // of the frame that is read
+  mem k: u32[10];              // at this step from the one to the other
+  mem delay: u32[10];          // the filter's
+  reg was_loud: u7;
+  reg next_loud: u7;
+  reg loud: u32;
+  reg was_pitch: u8;
+  reg next_pitch: u8;
+  reg pitch: u32;
+  reg parameters: u8;
+  reg address: u16;
+  reg high: u8;                // of the next phrase's address
+  reg has_high: u1;
+  reg speaks: u2;              // 1: a phrase; 2: its last step
+  reg steps: u10;              // of the frame, that are left
+  reg samples: u6;             // of the step, that are left
+  reg pulse: u8;               // samples since the last pulse
+  reg noise: u32 = NOISE;
+  reg is_busy: u1;
+  reg was_st: u1;
+  reg was_rst: u1;
+  reg heard: u10;
+
+  fn byte_at(a: u16) -> u8 {
+    return rom[zext(a, 32) & (SIZE - 1)];
+  }
+
+  // A product of a coefficient, in whole numbers, rounded towards 0.
+  fn part_of(v: u32) -> u32 {
+    return sar(v + (v[31] == 1 ? 32'd511 : 32'd0), 9);
+  }
+
+  // The way from a to b, after so many quarters.
+  fn between(a: u32, b: u32, quarters: u3) -> u32 {
+    let way: u32 = (b - a) * zext(quarters, 32);
+    return a + sar(way + (way[31] == 1 ? 32'd3 : 32'd0), 2);
+  }
+
+  fn first_of(at: u6) -> u32 {
+    let place: u6 = at + 16;
+    return place < 48 ? zext(FIRST[place], 32) : 0 - zext(FIRST[6'd0 - place], 32);
+  }
+
+  fn second_of(at: u5) -> u32 {
+    return at[4] == 0 ? zext(SECOND[at[3:0]], 32) : 0 - zext(SECOND[4'd0 - at[3:0]], 32);
+  }
+
+  // Reads the next frame, whose end is the phrase's with `speaks` 2.
+  proc read_frame() {
+    was_loud = next_loud;
+    was_pitch = next_pitch;
+    for i: u4 in 0..10 {
+      was_k[i] = next_k[i];
+    }
+    let head: u8 = byte_at(address);
+    if head[0] == 1 {
+      next_loud = 0;
+      next_pitch = 0;
+      for i: u4 in 0..10 {
+        next_k[i] = 0;
+      }
+      address = address + 1;
+      steps = head[1] == 1 ? 10'd4 : (zext(head[7:2], 10) + 1) << 3;
+      if head[1] == 1 {
+        speaks = 2;
+      }
+    } else {
+      let f: u48 = cat(byte_at(address + 5), byte_at(address + 4), byte_at(address + 3), byte_at(address + 2), byte_at(address + 1), head);
+      let p: u8 = PITCH[f[5:1]];
+      next_pitch = p == 0 ? 8'd0 : parameters[7] == 1 ? p - 8 : parameters[6] == 1 ? p + 8 : p;
+      next_loud = LOUDNESS[f[10:6]];
+      for i: u4 in 0..6 {
+        next_k[9 - i] = sext((f >> (11 + 3 * zext(i, 6)))[2:0], 32) << 7;
+      }
+      next_k[3] = sext(f[32:29], 32) << 6;
+      next_k[2] = sext(f[36:33], 32) << 6;
+      next_k[1] = second_of(f[41:37]);
+      next_k[0] = first_of(f[47:42]);
+      address = address + 6;
+      steps = 4;
+    }
+  }
+
+  // Goes on to the next step, for which a silent frame before is one that nothing changes from.
+  proc next_step() {
+    samples = SAMPLES[parameters[5:3]];
+    if steps == 0 {
+      read_frame();
+      pitch = zext(was_pitch, 32);
+    }
+    let left: u10 = steps - (parameters[1] == 1 ? 10'd4 : parameters[0] == 1 ? 10'd2 : 10'd1);
+    steps = left;
+    let quarters: u3 = 4 - zext(left[1:0], 3);
+    let still: u1 = was_loud == 0;
+    loud = between(zext(was_loud, 32), zext(next_loud, 32), still == 1 ? 3'd0 : quarters);
+    if was_pitch > 1 {
+      pitch = between(zext(was_pitch, 32), zext(next_pitch, 32), still == 1 ? 3'd0 : quarters);
+    }
+    for i: u4 in 0..10 {
+      k[i] = between(was_k[i], next_k[i], still == 1 ? 3'd0 : quarters);
+    }
+  }
+
+  // One sample through the filter.
+  proc filter(from: u32) {
+    var u: u32 = from;
+    for j: u4 in 0..10 {
+      let i: u4 = 9 - j;
+      let back: u32 = 0 - k[i];
+      let held: u32 = delay[i];
+      u = u - part_of(back * held);
+      if i < 9 {
+        delay[i + 1] = held + part_of(back * u);
+      }
+    }
+    delay[0] = u;
+    heard = slt(u, 0 - 32'd512) ? 10'h200 : sgt(u, 32'd511) ? 10'h1FF : u[9:0];
+  }
+
+  comb {
+    busy = is_busy;
+    level = heard;
+  }
+
+  tick {
+    if step == 1 {
+      if speaks == 2 && samples == 0 {
+        speaks = 0;
+        is_busy = 0;
+      }
+      if speaks == 0 {
+        heard = 0;
+      } else {
+        if samples == 0 {
+          next_step();
+        }
+        if was_loud == 0 {
+          filter(0);
+        } else if was_pitch <= 1 {
+          noise = noise * 1664525 + 1013904223;
+          filter(noise[16] == 1 ? loud : 0 - loud);
+        } else {
+          filter(pulse == 0 ? loud : 32'd0);
+        }
+        samples = samples - 1;
+        pulse = zext(pulse, 32) + 1 >= pitch ? 8'd0 : pulse + 1;
+      }
+    }
+
+    if rst == 0 && was_rst == 1 {
+      parameters = data;
+    }
+    if rst == 1 && was_rst == 0 && is_busy == 1 {
+      is_busy = 0;
+      speaks = 0;
+      parameters = 0;
+      address = 0;
+      has_high = 0;
+      was_loud = 0;
+      next_loud = 0;
+      loud = 0;
+      was_pitch = 0;
+      next_pitch = 0;
+      pitch = 0;
+      steps = 0;
+      samples = 0;
+      pulse = 0;
+      for i: u4 in 0..10 {
+        was_k[i] = 0;
+        next_k[i] = 0;
+        k[i] = 0;
+        delay[i] = 0;
+      }
+    }
+    if st == 1 && was_st == 0 {
+      is_busy = 1;
+      speaks = 0;
+    }
+    if st == 0 && was_st == 1 {
+      if vcu == 1 {
+        high = data;
+        has_high = 1;
+      } else {
+        let entry: u16 = zext(cat(data[0], data[7:1], 1'b0), 16);
+        address = has_high == 1 ? cat(high, data) : cat(byte_at(entry), byte_at(entry + 1));
+        has_high = 0;
+        samples = SAMPLES[parameters[5:3]];
+        steps = 4;
+        speaks = 1;
+      }
+    }
+    was_rst = rst;
+    was_st = st;
+  }
+}

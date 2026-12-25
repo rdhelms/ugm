@@ -1,0 +1,52 @@
+{
+  "machine": "namco-8bit",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-namco-8bit",
+      "subject": "namco_8bit",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 27 runs of checks/namco-8bit-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own drivers for these boards (pacland.cpp, skykid.cpp, baraduke.cpp and namcos86.cpp) give for them: every frame's picture as the monitor shows it, after the last frame the memory of the layers, the sprites, the characters and the C30 and the microcontroller's own, but for the parts in which UGM's programs keep what they need themselves, and, in the runs of the sound, every sample from the second or the sixth on. 11, one for each game, draw 90 frames of random tiles, characters, sprites, colours, scrolling, order and banks, upright and turned around. 10, one for each game but Sky Kid Deluxe, whose board is Hopping Mappy's with other addresses, have every processor write and read at random addresses, through random banks, take its interrupts, and read controls that change with every frame, and on Pac-Land, Sky Kid and Dragon Buster have the microcontroller reset. 3 play random waveforms and noise on the C30, 1 random voices on the YM2151, and 2 random samples on the 63701X. Not compared: the sounds together, and what a board does with a program that never stops the watchdog.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's drivers for these boards (src/mame/namco/namcos86.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos86.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's namcos86.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/namcos86.cpp"
+        }
+      },
+      "check": "namco-8bit-mame",
+      "expect": {
+        "unit": "run",
+        "total": 27,
+        "passing": 27
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "namco_8bit",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), namco_8bit runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that namco_8bit uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs namco_8bit). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "namco-8bit-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "irem-m72",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-irem-m72",
+      "subject": "irem_m72",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 18 runs of checks/irem-m72-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards (m72.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the V30 keeps what it reads, and, in the runs of the sound, the samples that are compared. 8 draw 34 frames of random tiles, sprites of every shape, scrolls, priorities and colours, changed in every frame, with scrolls changed by the interrupt of a line, on each of the five boards and in both directions of the monitor. 7 have the V30 write and read its memories and ports, allow and count its interrupts and give the Z80 orders, while the controls change. 3 play random sounds: 2 the YM2151, every sample from the sixth on; 1 the samples that the M85 plays by itself, one level from the middle of each. MAME's Z80 takes a sample's interrupt an instruction earlier or later now and then, and the sound of a write beside it then comes at another time, so these runs are ones in which none does. Not compared: the mix of the YM2151 and the samples, the samples that the Z80 plays itself, coins, and trackballs that turn, because the runs hold only switches.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/irem/m72.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/irem/m72.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's m72.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/irem/m72.cpp"
+        }
+      },
+      "check": "irem-m72-mame",
+      "expect": {
+        "unit": "run",
+        "total": 18,
+        "passing": 18
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "irem_m72",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), irem_m72 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that irem_m72 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs irem_m72). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "irem-m72-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

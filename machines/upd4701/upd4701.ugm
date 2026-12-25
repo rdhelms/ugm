@@ -1,0 +1,65 @@
+// NEC's uPD4701, the counter of two dials, or of the two wheels of a trackball or a mouse, on arcade boards of the 1980s and 1990s.
+//
+// Derived from MAME's upd4701.cpp and upd4701.h (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - `x` and `y` are where the two dials are, as machines/cabinet counts it. In a tick with `step`, each counter of 12 bits goes on by how far its dial has turned since the last such tick,
+//   which is less than 128 counts one way or the other. In a tick with `follow` `x` and `y` are of other dials than before, and nothing is counted. While `reset_x` is 1 the counter of x stays 0, and that of y while `reset_y` is.
+// - `left`, `right` and `middle` are 1 while a switch is closed.
+// - On the rise of `select` the counters and the switches are latched. `dout` is a byte of what is latched: with `of_y` 0 of x, 1 of y; with `high` 0 the counter's
+//   bits 7..0, 1 its bits 11..8 below four bits for the switches: 7 any of them, 6 left, 5 right and 4 middle.
+//
+// Not described: the outputs that tell that a counter or a switch has changed, and the pulses of the dials themselves.
+component upd4701 {
+  in step: u1;
+  in follow: u1;
+  in x: u8;
+  in y: u8;
+  in reset_x: u1;
+  in reset_y: u1;
+  in left: u1;
+  in right: u1;
+  in middle: u1;
+  in select: u1;
+  in of_y: u1;
+  in high: u1;
+  out dout: u8;
+
+  reg count_x: u12;
+  reg count_y: u12;
+  reg seen_x: u8;
+  reg seen_y: u8;
+  reg latched_x: u12;
+  reg latched_y: u12;
+  reg switches: u4;
+  reg selected: u1;
+
+  comb {
+    let count: u12 = of_y == 1 ? latched_y : latched_x;
+    dout = high == 1 ? cat(switches, count[11:8]) : count[7:0];
+  }
+
+  tick {
+    if select == 1 && selected == 0 {
+      latched_x = count_x;
+      latched_y = count_y;
+      switches = cat(left | right | middle, left, right, middle);
+    }
+    selected = select;
+    if step == 1 {
+      count_x = count_x + sext(x - seen_x, 12);
+      count_y = count_y + sext(y - seen_y, 12);
+      seen_x = x;
+      seen_y = y;
+    }
+    if follow == 1 {
+      seen_x = x;
+      seen_y = y;
+    }
+    if reset_x == 1 {
+      count_x = 0;
+    }
+    if reset_y == 1 {
+      count_y = 0;
+    }
+  }
+}

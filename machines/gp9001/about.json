@@ -1,0 +1,50 @@
+{
+  "machine": "gp9001",
+  "name": "Toaplan GP9001",
+  "summary": "The chip that draws the picture of Toaplan's arcade boards from 1991 on, and of Raizing's after them: three layers of tiles that scroll each on its own, and 256 sprites, of 16 colours each.",
+  "partOf": [
+    "Toaplan and Raizing boards, 1991 to 1999"
+  ],
+  "parts": {
+    "gp9001": {
+      "name": "GP9001",
+      "about": "The tiles, the sprites and the registers that place them.",
+      "members": {
+        "rom": "Tile and sprite ROM, in two halves",
+        "tiles": "The three layers' maps",
+        "sprites": "Sprite list",
+        "kept": "The copy of the sprite list that is drawn",
+        "bank": "The new highest bits of the parts' numbers",
+        "scroll": "Each layer's scroll",
+        "turned": "Which layers and sprites are turned round",
+        "picture": "The picture, with each pixel's priority"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's gp9001.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/toaplan/gp9001.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Quench, David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's gp9001.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/toaplan/gp9001.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Quench, David Haywood",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tilemap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/tilemap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

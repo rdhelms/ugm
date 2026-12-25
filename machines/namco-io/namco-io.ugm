@@ -1,0 +1,206 @@
+// Namco's 56XX, 58XX and 59XX: chips that read a cabinet's controls and switches for the processor and count its coins. Each is a microcontroller whose program nobody has published; what is here is what MAME's
+// authors found that it answers.
+//
+// Derived from MAME's namcoio.cpp and namcoio.h (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - `kind`: 0 the 56XX, 1 the 58XX, 2 the 59XX.
+// - 16 cells of 4 bits, which the processor writes and reads (a read gives 1s in bits 7..4). A tick with `run` = 1 does what cell 8 says, once; the board runs the chip once a frame.
+// - Four inputs of 4 bits, whose 0 is a closed switch; the chip gives their inverse. `in0` has them twice, for the level 0 (bits 3..0) and 1 (bits 7..4) of the chip's pin 13, by which a board makes eight switches of the
+//   four. The pins 13 to 16 are `pins`.
+// - What cell 8 can say, of the 56XX: 1 the inputs 0 to 3 to the cells 0 to 3, then cell 9 to the pins; 2 the coinage; 4 the coins; 7 a check at power-on, whose answer is E in cell 2 and 6 in cell 7; 8 another, whose answer is the
+//   sum of the cells 9 to 15 in the cells 0 (high half) and 1; 9 the inputs with pin 13 at 0 to the cells 0, 2, 4 and 6, and with it at 1 to the cells 1, 3, 5 and 7.
+//   Of the 58XX: 1 as the 56XX's, but to the cells 4 to 7; 2 the coinage; 3 the coins, with bit 1 of the places 0 to 3 turned over; 4 as the 56XX's 9; 5 a check at power-on, whose answer the cells 9 to 15 make with a shift register
+//   of 7 bits. Of the 59XX: 3 the inputs 0, 2, 1 and 3 to the cells 4 to 7. Another number does nothing.
+// - Coinage: the cells 9 and 10 are how many coins of the first slot make how many credits, 11 and 12 the same of the second; bit 3 of the coins gives a credit for each coin before the last too.
+// - Coins: input 0 has the slots (bits 0 and 1) and the service switch (bit 3), input 3 the players' buttons (0 and 1) and the start switches (2 and 3). The cells 0 and 1 are the credits in decimal, 2 and 3 how many came or
+//   went, if any did, 4 and 6 the inputs 1 and 2, 5 and 7 the first player's and the second's button and start switch, each with whether it was closed since the last time. Start switches take credits while cell 9 is 0.
+// - `res` = 1 holds the chip's counts at nothing and at a coin for a credit.
+component namco_io {
+  in kind: u2;
+  in addr: u4;
+  in din: u4;
+  in wr: u1;
+  in res: u1;
+  in run: u1;
+  in in0: u8;
+  in in1: u4;
+  in in2: u4;
+  in in3: u4;
+  out dout: u8;
+  out pins: u4;
+
+  mem cells: u4[16];
+  mem per_credit: u4[2];     // coins
+  mem per_coin: u4[2];       // credits
+  mem coins: u8[2];
+  reg credits: u8;
+  reg last_coins: u4;
+  reg last_buttons: u4;
+  reg output: u4;
+
+  comb {
+    dout = cat(4'hF, cells[addr]);
+    pins = output;
+  }
+
+  fn from_coins() -> u4 {
+    return output[0] == 0 ? in0[3:0] : in0[7:4];
+  }
+
+  // The shift register's next number.
+  fn next(n: u8) -> u8 {
+    return (n[0] == 1 ? n ^ 0x90 : n) >> 1;
+  }
+
+  proc count_coins(swap: u4) {
+    let slots: u4 = ~from_coins();
+    let fell: u4 = slots & ~last_coins;
+    last_coins = slots;
+    var came: u8 = 0;
+    for k: u2 in 0..2 {
+      if (fell >> k)[0] == 1 {
+        let rate: u4 = per_credit[k[0]];
+        let count: u8 = coins[k[0]] + 1;
+        if count >= zext(rate[2:0], 8) {
+          came = zext(per_coin[k[0]], 8) - zext(rate[3], 8);
+          coins[k[0]] = count - zext(rate[2:0], 8);
+        } else {
+          coins[k[0]] = count;
+          if rate[3] == 1 {
+            came = 1;
+          }
+        }
+      }
+    }
+    if fell[3] == 1 {
+      came = 1;
+    }
+    let buttons: u4 = ~in3;
+    let pressed: u4 = buttons & ~last_buttons;
+    last_buttons = buttons;
+    var went: u8 = 0;
+    if cells[9] == 0 {
+      if pressed[2] == 1 {
+        went = credits >= 1 ? 8'd1 : 8'd0;
+      } else if pressed[3] == 1 {
+        went = credits >= 2 ? 8'd2 : 8'd0;
+      }
+    }
+    credits = credits + came - went;
+    cells[swap] = (credits / 10)[3:0];
+    cells[swap ^ 1] = (credits % 10)[3:0];
+    if came != 0 {
+      cells[swap ^ 2] = came[3:0];
+    }
+    if went != 0 {
+      cells[swap ^ 3] = went[3:0];
+    }
+    cells[4] = ~in1;
+    cells[5] = cat(buttons[2], pressed[2], buttons[0], pressed[0]) & 4'hF;
+    cells[6] = ~in2;
+    cells[7] = cat(buttons[3], pressed[3], buttons[1], pressed[1]);
+  }
+
+  proc coinage() {
+    per_credit[0] = cells[9];
+    per_coin[0] = cells[10];
+    per_credit[1] = cells[11];
+    per_coin[1] = cells[12];
+  }
+
+  proc switches(to: u4) {
+    cells[to] = ~from_coins();
+    cells[to + 1] = ~in1;
+    cells[to + 2] = ~in2;
+    cells[to + 3] = ~in3;
+    output = cells[9];
+  }
+
+  proc both_levels() {
+    cells[0] = ~in0[3:0];
+    cells[1] = ~in0[7:4];
+    cells[2] = ~in1;
+    cells[3] = ~in1;
+    cells[4] = ~in2;
+    cells[5] = ~in2;
+    cells[6] = ~in3;
+    cells[7] = ~in3;
+    output = 1;
+  }
+
+  proc check() {
+    let count: u7 = cat(cells[9][2:0], cells[10]);
+    var seed: u8 = 0x22;
+    for i: u8 in 0..127 {
+      if i < zext(count, 8) {
+        seed = next(seed);
+      }
+    }
+    for k: u4 in 1..8 {
+      var sum: u4 = 0;
+      var now: u8 = seed;
+      for j: u4 in 0..7 {
+        // the cells 11, 10, 9, 15, 14, 13 and 12
+        let from: u4 = j < 3 ? 11 - j : 2 - j;
+        if now[0] == 1 {
+          sum = sum ^ ~cells[from];
+        }
+        now = next(now);
+        if j == 0 {
+          seed = now;
+        }
+      }
+      cells[k] = ~sum;
+    }
+    cells[0] = cells[9] == 15 ? 4'd15 : 4'd0;
+  }
+
+  tick {
+    if wr == 1 {
+      cells[addr] = din;
+    }
+    if res == 1 {
+      credits = 0;
+      for k: u2 in 0..2 {
+        coins[k[0]] = 0;
+        per_credit[k[0]] = 1;
+        per_coin[k[0]] = 1;
+      }
+    }
+    if run == 1 {
+      if kind == 0 {
+        match cells[8] {
+          1 => { switches(0); }
+          2 => { coinage(); }
+          4 => { count_coins(0); }
+          7 => { cells[2] = 14; cells[7] = 6; }
+          8 => {
+            var sum: u8 = 0;
+            for i: u4 in 9..15 {
+              sum = sum + zext(cells[i], 8);
+            }
+            sum = sum + zext(cells[15], 8);
+            cells[0] = sum[7:4];
+            cells[1] = sum[3:0];
+          }
+          9 => { both_levels(); }
+          _ => { }
+        }
+      } else if kind == 1 {
+        match cells[8] {
+          1 => { switches(4); }
+          2 => { coinage(); }
+          3 => { count_coins(2); }
+          4 => { both_levels(); }
+          5 => { check(); }
+          _ => { }
+        }
+      } else if cells[8] == 3 {
+        cells[4] = ~from_coins();
+        cells[5] = ~in2;
+        cells[6] = ~in1;
+        cells[7] = ~in3;
+      }
+    }
+  }
+}

@@ -235,8 +235,7 @@ struct devcb_write8 : devcb<void(u8)> {
   template <size_t Count> using array = devcb_array<devcb_write8, Count>;
   using devcb<void(u8)>::devcb;
   using devcb<void(u8)>::operator();
-  void operator()(offs_t, u8 d) { (*this)(d); }
-  void operator()(offs_t, u8 d, u8 mask) { if (mask) (*this)(d); }
+  void operator()(offs_t, u8 d, u8 mask = 0xff) { if (mask) (*this)(d); }
 };
 template <typename F> struct device_delegate : std::function<F> {
   void resolve_safe(int) {}

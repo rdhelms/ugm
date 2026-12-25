@@ -1,0 +1,315 @@
+// Seta's arcade boards of 1987 to 1989 with two processors, those of Thundercade, Twin Eagle, DownTown, Arbalester, Meta Fox, Caliber 50 and U.S. Classic: the board of
+// machines/seta (`seta_board`), here at 8,000,000 ticks a second, and a 65C02 (machines/wdc65c02) at a quarter of that, which reads the controls or plays the sound.
+//
+// Derived from MAME's downtown.cpp (BSD-3-Clause, revision mame0270), and of its x1_012.cpp and others as machines/seta is; see about.json derivedFrom.
+//
+// SOUND says what the 65C02 does, whose memory is, where nothing else is said, and with reads of 0 elsewhere:
+//   8000-BFFF  one of the parts of 16 KiB of `sub`, from C000 of it on    C000-FFFF  C000 on of `sub`
+//   0 the 68000 has the X1-010 (machines/x1-010), and the 65C02 the controls:
+//     0000-01FF RAM    0800 and 0801 the 68000's two orders    1000-1007 the controls, by `board` 25; (written at 1000) bits 7..4 the part, and the IRQ falls
+//     5000-57FF RAM that the two share    7000-7FFF `sub`
+//   1 (Thundercade) the same, but there is no X1-010: 0800 is FF, 2000 and 2001 are a YM2203 (machines/ym2203), whose ports are the DIP switches, and 3000 and 3001 a
+//     YM3812 (machines/ym3812); 6000-7FFF is `sub`
+//   2 (Caliber 50, U.S. Classic) the 65C02 has the X1-010, at 0000-1FFF, its upper half first; an order of the 68000's raises its NMI
+//     4000 the order; (written) bits 7..4 the part, 3 clear lets the NMI fall, 2 clear the IRQ, 1 clear silences the X1-010    C000 (written) the answer to the 68000
+//
+// What the 68000 finds in the pages of `seta_board` that that leaves to others:
+//   10 the X1-010 with SOUND = 0, as in `seta`    12 the shared RAM, a byte in the low half of each word
+//   13 a memory that a battery keeps, by `board` 22: 1 2,048 words; 2 eight bytes, from 100 on; 3 256 bytes, which are FF at first; while its byte F8 is A3, it answers at 100 to 10B
+//      with the letters that DownTown's program looks for
+//   15 the numbers that Meta Fox's program looks for
+// and of the ports: reads 11 the 65C02's answer, 12 the byte of the counters that the word's place in its four names (machines/upd4701), 15 zeros, and the counters begin again at 0;
+// writes 6 and 8 the orders, 7 bit 0 resets the 65C02 when it rises, 10 (U.S. Classic) bit 7 holds the counters at 0, 6 which player's trackball and buttons they count, 4 the second half of the
+// layer's tiles.
+//
+// `wiring` has, after its 64 bits, 32 for the dials' and trackballs' counts, whose `turns` are machines/cabinet's: 8 each for the first's x and y and the second's, or for the two dials. The bits
+// 24 to 31, EXTRA, are U.S. Classic's buttons, 4 for each player, which the counters read where `board`[24] is 3. `board` goes on from that of `seta_board`:
+//   22 above    23 the number of the last part of `sub`    24 what raises the 65C02's IRQ: 0 line 112, 1 every 16th line, 2 240 times a second, 3 the vertical blank; with SOUND = 0 and 1 its
+//   NMI is raised at line 240    25 which controls are at 1000 on: 0 P1, P2 and COINS; 1 COINS, 0, P1, 0, 0, 0, P2 and 0; 2 the same and the places of two sticks that turn: 1 in all of 12 bits
+//   but the place's, the upper four below COINS' and at 1004, the lower eight at 1001 and 1005, and FF at 1003 and 1007
+//
+// Not described: the coin counters and locks, the watchdog, and the wait of the 65C02 that MAME makes after an answer.
+component downtown(SOUND: u2 = 0, HEIGHT: u32 = 240, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  const WIDE: u32 = TURN == 0 ? 384 : HEIGHT;
+  const HIGH: u32 = TURN == 0 ? HEIGHT : 384;
+  const LETTERS: u8[8] = [0x57, 0x41, 0x4C, 0x54, 0x5A, 0x30, 0, 0];
+
+  mem sub: u8[311296];
+  mem x1snd: u8[1048576];
+  mem built: u8[32];           // `board`
+  mem wiring: u8[96];
+  mem turns: u8[48];
+  mem sub_ram: u8[512];
+  mem shared: u8[2048];
+  mem kept: u16[2048];         // for DownTown each bit inverted
+  mem sound_high: u8[8192];
+
+  inst board: seta_board(WIDTH = 384, HEIGHT = HEIGHT, TURN = TURN, TILES = 6291456, board[i] = built[i], wiring[i] = wiring[i]);
+  inst cpu: wdc65c02(VARIANT = 1);
+  inst sound: x1_010(SIZE = 1048576, rom[i] = x1snd[i]);
+  inst levels: seta_levels;
+  inst fm: ym2203;
+  inst opl: ym3812;
+  inst dials: upd4701;
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+  inst turned: cabinet_turns(wiring[i] = wiring[zext(i, 7) + 64]);
+
+  reg cycle: u8;               // of a sample of the X1-010; bits 1..0 of the 65C02's cycle
+  reg opl_cycle: u8;           // of a sample of the YM3812
+  reg part: u4;                // of `sub`
+  reg irq: u1;
+  reg nmi_for: u3;             // so many more ticks
+  reg resets_for: u3 = 7;
+  reg resets: u1;              // the last bit that the 68000 wrote for it
+  reg order: u8;
+  reg order2: u8;
+  reg asks: u1;                // the order has not been acknowledged
+  reg answer: u8;
+  reg heard: u1;               // the X1-010, with SOUND = 2
+  reg second: u1;              // the second player's trackball and buttons are counted
+  reg was_second: u1;
+  reg holds: u1;               // the counters stay 0
+  reg second_half: u1;         // of the layer's tiles
+  reg gone: u17;               // of three periods of the IRQ
+
+  wire acts: u1;               // the 65C02's cycle ends with this tick
+  wire gives: u1;              // and it writes
+  wire strobe: u1;
+  wire opl_strobe: u1;
+  wire fm_level: u16;
+  wire ssg_level: u16;
+  wire opl_level: u16;
+  wire sound_level: u16;
+
+  host clock main(ticks = 8000000);
+  host video screen(memory = board.screen, width = WIDE, height = HIGH, frame = board.frame);
+  host audio sound(samples = 31250, seconds = 1, strobe = strobe, channels = [sound_level]);
+  host audio fm(samples = 4000000, seconds = 72, strobe = fm.strobe, channels = [fm_level]);
+  host audio ssg(samples = 4000000, seconds = 32, strobe = fm.ssg_strobe, channels = [ssg_level]);
+  host audio opl(samples = 4000000, seconds = 72, strobe = opl_strobe, channels = [opl_level]);
+  host media maincpu(memory = board.maincpu);
+  host media sub(memory = sub);
+  host media gfx1(memory = board.gfx1);
+  host media gfx2(memory = board.gfx2);
+  host media proms(memory = board.proms);
+  host media x1snd(memory = x1snd);
+  host media pages(memory = board.pages);
+  host media ports(memory = board.ports);
+  host media board(memory = built);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host save battery(memory = kept);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Turn left", "Turn right", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Turn left", "Turn right", "Start", "Coin"]);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+
+  // The controls at 1000 to 1007, by the boards' three ways.
+  fn controls(k: u3) -> u8 {
+    let one: u8 = board.switches[7:0];
+    let two: u8 = board.switches[15:8];
+    let coins: u8 = board.switches[23:16];
+    let left: u12 = ~(12'h800 >> turned.switches[3:0]);
+    let right: u12 = ~(12'h800 >> turned.switches[11:8]);
+    if built[25] == 0 {
+      return k == 0 ? one : k == 1 ? two : k == 2 ? coins : 8'h00;
+    }
+    if built[25] == 1 {
+      return k == 0 ? coins : k == 2 ? one : k == 6 ? two : 8'h00;
+    }
+    return k == 0 ? cat(coins[7:4], left[11:8]) : k == 1 ? left[7:0] : k == 2 ? one : k == 4 ? zext(right[11:8], 8) : k == 5 ? right[7:0] : k == 6 ? two : 8'hFF;
+  }
+
+  // What the 68000 reads of the memory that is kept, and the byte at which that is.
+  fn kept_at(at: u14) -> u16 {
+    if built[22] == 1 {
+      return at[13:12] == 0 ? kept[at[11:1]] : 16'd0;
+    }
+    if built[22] == 2 {
+      return at[13:4] == 0x10 ? zext(kept[zext(at[3:1], 11)][7:0], 16) : 16'd0;
+    }
+    let place: u8 = at[8:1];
+    let job: u8 = ~kept[0x7C][7:0];
+    return built[22] != 3 || at[13:9] != 0 ? 16'd0 : zext(job == 0xA3 && place >= 0x80 && place < 0x86 ? LETTERS[place[2:0]] : ~kept[zext(place, 11)][7:0], 16);
+  }
+
+  fn answers(at: u14) -> u16 {
+    let n: u13 = at[13:1];
+    return n == 0 ? 16'h3D : n == 0x800 ? 16'h76 : n == 0x1000 ? 16'h10 : zext(n, 16) * 0x1F;
+  }
+
+  comb {
+    let port_reads: u4 = board.port[3:0];
+    board.p1 = p1;
+    board.p2 = p2;
+    board.p3 = 0;
+    board.p4 = 0;
+    board.first_tile = cat(second_half, 14'd0);
+    board.raises4 = 0;
+    board.outside = board.kind[7:3] == 2 ? (port_reads == 11 ? zext(answer, 16) : port_reads == 12 ? zext(dials.dout, 16) : 16'd0)
+      : board.kind == 10 && SOUND == 0 ? cat(sound_high[board.at[13:1]], sound.dout)
+      : board.kind == 12 && board.at[13:12] == 0 ? zext(shared[board.at[11:1]], 16)
+      : board.kind == 13 ? kept_at(board.at)
+      : board.kind == 15 ? answers(board.at) : 16'd0;
+
+    let a: u16 = cpu.addr;
+    acts = cycle[1:0] == 3;
+    gives = acts == 1 && cpu.rw == 0;
+    cpu.clock_enable = acts;
+    cpu.res = resets_for != 0;
+    cpu.irq = irq;
+    cpu.nmi = SOUND == 2 ? asks : nmi_for != 0;
+    cpu.rdy = 1;
+    let byte: u8 = sub[a[15:14] == 2 ? 19'hC000 + zext(cat(part, a[13:0]), 19) : zext(a, 19)];
+    cpu.din = a[15] == 1 ? byte
+      : SOUND == 2 ? (a[15:13] == 0 ? sound.dout : a == 0x4000 ? order : 8'h00)
+      : a[15:12] == 7 || (SOUND == 1 && a[15:12] == 6) ? byte
+      : a[15:9] == 0 ? sub_ram[a[8:0]]
+      : a[15:11] == 0x0A ? shared[a[10:0]]
+      : a[15:3] == 0x200 ? controls(a[2:0])
+      : a == 0x0800 ? (SOUND == 1 ? 8'hFF : order)
+      : a == 0x0801 ? (SOUND == 1 ? 8'h00 : order2)
+      : SOUND == 1 && a[15:1] == 0x1000 ? fm.dout : 8'h00;
+
+    strobe = cycle == 255;
+    sound.step = strobe;
+    sound.bank = 3;
+    sound.a = SOUND == 2 ? a[12:0] ^ 13'h1000 : board.at[13:1];
+    sound.din = SOUND == 2 ? cpu.dout : board.data[7:0];
+    sound.wr = SOUND == 2 ? gives == 1 && a[15:13] == 0 : SOUND == 0 && board.writes == 1 && board.kind == 10 && board.low == 1;
+    levels.sum_left = sound.left;
+    levels.sum_right = sound.right;
+    levels.apart = 0;
+    sound_level = SOUND != 2 || heard == 1 ? levels.left : 16'd0;
+
+    fm.clock = SOUND == 1 && cycle[0] == 1;
+    fm.a = a[0];
+    fm.wr = SOUND == 1 && gives == 1 && a[15:1] == 0x1000;
+    fm.din = cpu.dout;
+    fm.pa_in = board.switches[63:56];
+    fm.pb_in = board.switches[55:48];
+    fm.reset = 0;
+    fm_level = sar(sext(fm.fm, 32) * 90, 8)[15:0];
+    ssg_level = sar(sext(fm.ssg, 32) * 90, 8)[15:0];
+    opl_strobe = SOUND == 1 && opl_cycle == 143;
+    opl.step = opl_strobe;
+    opl.a0 = a[0];
+    opl.wr = SOUND == 1 && gives == 1 && a[15:1] == 0x1800;
+    opl.din = cpu.dout;
+    opl.reset = 0;
+    opl_level = sar(opl.level, 1);
+
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = board.ends;
+    turned.values = axes.values;
+    let buttons: u4 = second == 1 ? board.switches[31:28] : board.switches[27:24];
+    dials.step = board.frame;
+    dials.follow = second != was_second;
+    dials.x = second == 1 ? turned.switches[23:16] : turned.switches[7:0];
+    dials.y = second == 1 ? turned.switches[31:24] : turned.switches[15:8];
+    dials.reset_x = holds == 1 || (board.acts == 1 && board.writes == 0 && port_reads == 15);
+    dials.reset_y = dials.reset_x;
+    dials.middle = buttons[0] == 0 && built[24] == 3;
+    dials.right = buttons[1] == 0 && built[24] == 3;
+    dials.left = buttons[2] == 0 && built[24] == 3;
+    dials.select = board.reads == 1 && port_reads == 12;
+    dials.of_y = board.at[2];
+    dials.high = board.at[1];
+  }
+
+  tick {
+    // What the 68000 writes.
+    if board.writes == 1 {
+      let to: u14 = board.at;
+      if board.kind == 10 && board.high == 1 {
+        sound_high[to[13:1]] = board.data[15:8];
+      } else if board.kind == 12 && to[13:12] == 0 && board.low == 1 {
+        shared[to[11:1]] = board.data[7:0];
+      } else if board.kind == 13 {
+        if built[22] == 1 && to[13:12] == 0 {
+          kept[to[11:1]] = cat(board.high == 1 ? board.data[15:8] : kept[to[11:1]][15:8], board.low == 1 ? board.data[7:0] : kept[to[11:1]][7:0]);
+        } else if built[22] == 2 && to[13:4] == 0x10 && board.low == 1 {
+          kept[zext(to[3:1], 11)] = zext(board.data[7:0], 16);
+        } else if built[22] == 3 && to[13:9] == 0 && board.low == 1 {
+          kept[zext(to[8:1], 11)] = zext(~board.data[7:0], 16);
+        }
+      }
+      let does: u4 = board.port[7:4];
+      if board.low == 1 {
+        if does == 6 {
+          order = board.data[7:0];
+          asks = 1;
+        } else if does == 8 {
+          order2 = board.data[7:0];
+        } else if does == 7 {
+          if board.data[0] == 1 && resets == 0 {
+            resets_for = 7;
+          }
+          resets = board.data[0];
+        } else if does == 10 {
+          holds = board.data[7];
+          second = board.data[6];
+          second_half = board.data[4];
+        }
+      }
+    }
+    was_second = second;
+
+    // What raises the 65C02's interrupts.
+    if nmi_for != 0 {
+      nmi_for = nmi_for - 1;
+    }
+    let by: u8 = built[24];
+    let line: u8 = board.line_now;
+    if board.begins == 1 && line == 240 {
+      nmi_for = 7;
+    }
+    if board.begins == 1 && (by == 0 && line == 112 || by == 1 && line[3:0] == 0) || by == 3 && board.ends == 1 {
+      irq = 1;
+    }
+    gone = gone + 3;
+    if gone >= 100000 {
+      gone = gone - 100000;
+      if by == 2 {
+        irq = 1;
+      }
+    }
+
+    // What the 65C02 writes.
+    if gives == 1 {
+      let to: u16 = cpu.addr;
+      let value: u8 = cpu.dout;
+      if SOUND == 2 {
+        if to == 0x4000 {
+          part = value[7:4] & built[23][3:0];
+          asks = asks & value[3];
+          irq = irq & value[2];
+          heard = value[1];
+        } else if to == 0xC000 {
+          answer = value;
+        }
+      } else if to[15:9] == 0 {
+        sub_ram[to[8:0]] = value;
+      } else if to[15:11] == 0x0A {
+        shared[to[10:0]] = value;
+      } else if to == 0x1000 {
+        part = value[7:4] & built[23][3:0];
+        irq = 0;
+      }
+    }
+    if resets_for != 0 {
+      resets_for = resets_for - 1;
+    }
+    opl_cycle = opl_cycle == 143 ? 8'd0 : opl_cycle + 1;
+    cycle = cycle + 1;
+  }
+}

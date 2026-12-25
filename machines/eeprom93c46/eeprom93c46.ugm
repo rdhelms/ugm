@@ -1,66 +1,84 @@
-// The 93C46, a serial EEPROM of 64 words of 16 bits, in which very many arcade boards of the 1990s keep their settings and high scores.
+// The 93C46, a serial EEPROM of 64 words of 16 bits, in which very many arcade boards of the 1990s keep their settings and high scores; with
+// ADDRESS = 9 and WIDTH = 8 the 93C66 as one of 512 words of 8 bits: a word's address has ADDRESS bits, of which the highest UNUSED choose none, and a word WIDTH.
+// With ER5911 = 1, ADDRESS = 9, UNUSED = 2 and WIDTH = 8 it is the ER5911 as one of 128 words of 8 bits, which says whether it is busy on a line of its own, `ready`.
 //
 // Derived from MAME's eepromser.cpp and eeprom.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
 //
-// `cs` selects the chip; while it does, each rise of `clk` takes the bit `di`. A first 1 starts a command: two bits and 6 of a word's address,
+// `cs` selects the chip; while it does, each rise of `clk` takes the bit `di`. A first 1 starts a command: two bits and a word's address,
 // the highest first. 2 reads: `d_out`, 0 after the command, has the word's next bit at each rise after it, the highest first; with STREAMS = 1 the
-// words after it follow, else 1s. 1 writes the 16 bits that follow. 3 erases the word, to all 1s. 0 says what else to do by the address's two highest
-// bits: 3 lets the chip be written, 0 no longer (its state at power-on), 2 erases every word, and 1 writes the 16 bits that follow into every word,
+// words after it follow, else 1s. 1 writes the word that follows. 3 erases the word, to all 1s. 0 says what else to do by the address's two highest
+// bits: 3 lets the chip be written, 0 no longer (its state at power-on), 2 erases every word, and 1 writes the word that follows into every word,
 // where a bit that is 0 stays 0. The chip is busy after these for 1750, 1000 and, for every word, 8000 microseconds, of
 // TICKS ticks each: once it is selected again, `d_out` is 0 until it is done, and it takes no command until then. Otherwise `d_out` is 1.
+// The ER5911 has no commands of every word but the erasing, its 3 writes as 1 does, and its `d_out` never says that it is busy.
 //
 // `words` holds each word's high byte first.
-component eeprom93c46(TICKS: u32 = 16, STREAMS: u1 = 0) {
+component eeprom93c46(TICKS: u32 = 16, STREAMS: u1 = 0, ADDRESS: u32 = 6, WIDTH: u32 = 16, UNUSED: u32 = 0, ER5911: u1 = 0) {
   in cs: u1;
   in clk: u1;
   in di: u1;
   out d_out: u1;
+  out ready: u1;
 
-  mem words: u8[128];
+  const WORDS: u32 = 1 << (ADDRESS - UNUSED);
+  const TAKEN: u5 = (2 + ADDRESS)[4:0]; // the bits of a command after its first
+  const LAST: u5 = (WIDTH - 1)[4:0];
+
+  mem words: u8[WORDS * WIDTH / 8];
   reg was_clk: u1;
   reg was_cs: u1;
   reg state: u3;            // 0 not selected, or done; 1 waits for a first 1; 2 takes a command; 3 reads; 4 takes a word
   reg bits: u5;             // taken of the command or the word, or given
-  reg command: u8;
+  reg command: u11;
   reg shift: u16;
-  reg place: u6;
+  reg place: u9;
   reg open: u1;
   reg busy: u18;            // ticks
 
   comb {
-    d_out = state == 1 ? busy == 0 : state == 3 ? shift[15] : 1'b1;
+    ready = busy == 0;
+    d_out = state == 1 && ER5911 == 0 ? busy == 0 : state == 3 ? shift[LAST] : 1'b1;
   }
 
-  proc put(where: u6, value: u16) {
-    words[cat(where, 1'b0)] = value[15:8];
-    words[cat(where, 1'b1)] = value[7:0];
+  proc put(where: u9, value: u16) {
+    let w: u32 = zext(where, 32) & (WORDS - 1);
+    if WIDTH == 16 {
+      words[w * 2] = value[15:8];
+      words[w * 2 + 1] = value[7:0];
+    } else {
+      words[w] = value[7:0];
+    }
   }
 
-  fn word(where: u6) -> u16 {
-    return cat(words[cat(where, 1'b0)], words[cat(where, 1'b1)]);
+  fn word(where: u9) -> u16 {
+    let w: u32 = zext(where, 32) & (WORDS - 1);
+    return WIDTH == 16 ? cat(words[w * 2], words[w * 2 + 1]) : zext(words[w], 16);
   }
 
   proc act() {
+    let what: u4 = (command >> (ADDRESS - 2))[3:0]; // the two bits and the address's two highest
     bits = 0;
     shift = 0;
-    place = command[5:0];
+    place = command[8:0];
     state = 0;
-    if command[7:6] == 2 {
+    if what[3:2] == 2 {
       state = 3;
-    } else if command[7:6] == 1 || command[7:4] == 1 {
+    } else if what[3:2] == 1 || (what == 1 && ER5911 == 0) || (what[3:2] == 3 && ER5911 == 1) {
       state = 4;
-    } else if command[7:6] == 3 {
+    } else if what[3:2] == 3 {
       if open == 1 {
-        put(command[5:0], 0xFFFF);
+        put(command[8:0], 0xFFFF);
         busy = TICKS[17:0] * 1000;
       }
-    } else if command[5:4] == 2 {
+    } else if what[1:0] == 2 {
       if open == 1 {
-        for i: u7 in 0..64 { put(i[5:0], 0xFFFF); }
+        for i: u10 in 0..512 {
+          if zext(i, 32) < WORDS { put(i[8:0], 0xFFFF); }
+        }
         busy = TICKS[17:0] * 8000;
       }
     } else {
-      open = command[5];
+      open = what[0];
     }
   }
 
@@ -79,9 +97,9 @@ component eeprom93c46(TICKS: u32 = 16, STREAMS: u1 = 0) {
           bits = 0;
         }
       } else if state == 2 {
-        command = cat(command[6:0], di);
+        command = cat(command[9:0], di);
         bits = bits + 1;
-        if bits == 8 {
+        if bits == TAKEN {
           act();
         }
       } else if state == 3 {
@@ -91,18 +109,20 @@ component eeprom93c46(TICKS: u32 = 16, STREAMS: u1 = 0) {
         } else {
           shift = cat(shift[14:0], 1'b1);
         }
-        bits = bits == 15 ? (STREAMS == 1 ? 5'd0 : 5'd16) : bits == 16 ? 5'd16 : bits + 1;
+        bits = bits == LAST ? (STREAMS == 1 ? 5'd0 : LAST + 1) : bits == LAST + 1 ? bits : bits + 1;
       } else if state == 4 {
         shift = cat(shift[14:0], di);
         bits = bits + 1;
-        if bits == 16 {
+        if bits == LAST + 1 {
           state = 0;
           if open == 1 {
-            if command[6] == 1 {
+            if ER5911 == 1 || (command >> ADDRESS)[0] == 1 {
               put(place, shift);
               busy = TICKS[17:0] * 1750;
             } else {
-              for i: u7 in 0..64 { put(i[5:0], word(i[5:0]) & shift); }
+              for i: u10 in 0..512 {
+                if zext(i, 32) < WORDS { put(i[8:0], word(i[8:0]) & shift); }
+              }
               busy = TICKS[17:0] * 8000;
             }
           }

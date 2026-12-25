@@ -272,6 +272,29 @@ const seta: Board = {
   },
 };
 
+// The value of SOUND for each of the driver's machine configurations. Left out: a set of DownTown whose program somebody changed for a common stick.
+const DOWNTOWN: Record<string, number> = { tndrcade: 1, twineagl: 0, downtown: 0, metafox: 0, arbalest: 0, calibr50: 2, usclssic: 2 };
+
+const downtown: Board = {
+  machine: 'downtown',
+  sources: ['src/mame/seta/downtown.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, sub: { name: 'sub' }, sprites: { name: 'gfx1' }, tiles: { name: 'gfx2' }, proms: { name: 'proms' }, x1snd: { name: 'x1snd' },
+  },
+  ports: [
+    ...['P1', 'P2', 'COINS'].map((tag) => ({ tag, bits: 8 })), { tag: 'BUTTONS', bits: 8 }, { tag: 'nothing', bits: 16 }, { tag: 'DSW', bits: 16 },
+    { tag: 'ROT1', or: ['TRACK1_X'], bits: 8 }, { tag: 'ROT2', or: ['TRACK1_Y'], bits: 8 }, { tag: 'TRACK2_X', bits: 8 }, { tag: 'TRACK2_Y', bits: 8 },
+  ],
+  axes: 'turns',
+  takes: (g) => {
+    const sound = DOWNTOWN[g.machine];
+    if (sound === undefined || g.name === 'downtownj') return null;
+    const set = Object.entries({ ...(sound ? { SOUND: sound } : {}), ...(['tndrcade', 'metafox', 'arbalest'].includes(g.machine) ? { HEIGHT: 224 } : {}), ...(g.monitor === 'ROT270' ? { TURN: 3 } : {}) });
+    return `downtown(${set.map(([name, value]) => `${name} = ${value}`).join(', ')})`;
+  },
+};
+
 // The value of CPU for each of the driver's machine configurations. Left out: the environmental Discs of Tron and NFL Football, for their
 // further sound boards, and Draw Poker.
 const MCR: Record<string, number> = { mcr_90009: 0, mcr_90010: 1, mcr_90010_tt: 1, mcr_91475: 2, mcr_91490: 3, mcr_91490_tcs: 3 };
@@ -420,4 +443,165 @@ const namcoSystem1: Board = {
   },
 };
 
-export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cave, cps1, galaxian, iremM52, iremM62, ladyBug, mcr, mcr3, namcoSystem1, seta, snk68, snkZ80, tecmo, toaplan1, taitoF2, williams];
+const NAMCO_8BIT: Record<string, number> = { pacland: 0, skykid: 1, baraduke: 2 };
+
+const namco8bit: Board = {
+  machine: 'namco-8bit',
+  sources: ['baraduke', 'namcos86', 'pacland', 'skykid'].map((f) => `src/mame/namco/${f}.cpp`),
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, cpu1: { name: 'maincpu' }, user1: { name: 'maincpu', at: 0x10000 }, cpu2: { name: 'sub' }, mcu: { name: 'mcu' }, mcusub: { name: 'mcusub' }, namco2: { name: 'samples' }, chars: { name: 'characters' },
+    fg_chars: { name: 'characters' }, tiles: { name: 'tiles', used: 0xc000 }, bg_chars: { name: 'tiles' }, gfx1: { name: 'tiles' }, gfx2: { name: 'more_tiles' }, sprites: [{ name: 'sprites', only: ['skykid'], used: 0x8000 }, { name: 'sprites' }], gfx3: { name: 'sprites' }, proms: { name: 'proms' },
+  },
+  ports: [
+    { tag: 'DSWA', bits: 8 }, { tag: 'DSWB', bits: 8 }, { tag: 'EDGE', or: ['BUTTON2'], bits: 8 }, { tag: 'IN0', or: ['SYSTEM'], bits: 8 }, { tag: 'IN1', or: ['P1'], bits: 8 }, { tag: 'IN2', or: ['P2'], bits: 8 }, { tag: 'nothing', bits: 16 },
+  ],
+  takes: (g) => {
+    const turn = ['ROT0', 'ROT90', 'ROT180', 'ROT270'].indexOf(g.monitor);
+    const set = [`VIDEO = ${NAMCO_8BIT[g.machine] ?? 3}`, ...(turn ? [`TURN = ${turn}`] : [])];
+    return `namco_8bit(${set.join(', ')})`;
+  },
+};
+
+const namcoMappy: Board = {
+  machine: 'namco-mappy',
+  sources: ['src/mame/namco/mappy.cpp'],
+  macros: ['src/mame/namco/mappy.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, sub: { name: 'sub' }, sub2: { name: 'sub2' }, gfx1: { name: 'characters', inverted: true }, gfx2: { name: 'sprites' }, proms: { name: 'proms' }, namco: { name: 'waves' },
+  },
+  ports: [...['P1', 'P2', 'BUTTONS', 'COINS'].map((tag) => ({ tag, bits: 4 })), { tag: 'DSW1', bits: 8 }, { tag: 'DSW2', bits: 8 }, { tag: 'DSW0', bits: 4 }],
+  takes: (g) => {
+    const video = g.machine === 'phozon' ? 2 : ['superpac', 'pacnpal', 'grobda'].includes(g.machine) ? 0 : 1;
+    return g.maker.startsWith('bootleg') ? null : `namco_mappy(VIDEO = ${video})`;
+  },
+};
+
+// The root of machines/toaplan2 for each of the driver's machine configurations that it describes.
+const TOAPLAN2: Record<string, string> = {
+  truxton2: 'toaplan2(FM_GAIN = 256, SPEECH_GAIN = 256, TURN = 3)', snowbro2: 'toaplan2', pipibibs: 'toaplan2_opl', mahoudai: 'raizing', shippumd: 'raizing',
+  bgaregga: 'raizing(FM = 4000000, SPEECH = 2000000, FM_GAIN = 90, SPEECH_GAIN = 179, FIRST = 0, TABLES = 1)', batrider: 'raizing_two', bbakraid: 'raizing_ymz',
+};
+
+const toaplan2: Board = {
+  machine: 'toaplan2',
+  sources: ['src/mame/toaplan/toaplan2.cpp'],
+  macros: ['src/mame/toaplan/toaplipt.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, audiocpu: { name: 'audiocpu' }, gp9001_0: { name: 'gfx' }, text: { name: 'text' }, oki1: { name: 'oki1' }, oki2: { name: 'oki2' }, ymz: { name: 'ymz' },
+    eeprom: { name: 'eeprom' },
+  },
+  ports: [{ tag: 'IN1', or: ['IN'], bits: 16 }, { tag: 'IN2', or: ['SYS-DSW'], bits: 16 }, { tag: 'SYS', or: ['DSW'], bits: 16 }, ...['DSWA', 'DSWB', 'JMPR', 'IN3', 'IN4'].map((tag) => ({ tag, bits: 16 }))],
+  takes: (g) => (g.maker.startsWith('bootleg') ? null : TOAPLAN2[g.machine] ?? null),
+};
+
+// The root of machines/taito-x for each of the driver's machine configurations that it describes; Superman's board has a processor of its own that answers for its controls.
+const TAITO_X: Record<string, string> = { daisenpu: 'taito_x_opm', gigandes: 'taito_x', kyustrkr: 'taito_x(TURN = 2)', ballbros: 'taito_x' };
+
+const taitoX: Board = {
+  machine: 'taito-x',
+  sources: ['src/mame/taito/taito_x.cpp'],
+  macros: ['src/mame/taito/taitoipt.h'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, audiocpu: { name: 'audiocpu' }, gfx1: { name: 'gfx1' }, 'ymsnd:adpcma': { name: 'adpcma' }, 'ymsnd:adpcmb': { name: 'adpcmb' } },
+  ports: ['DSWA', 'DSWB', 'IN0', 'IN1', 'IN2'].map((tag) => ({ tag, bits: 8 })),
+  takes: (g) => TAITO_X[g.machine] ?? null,
+};
+
+// The root of machines/tnzs for each of the driver's machine configurations, without what turns the monitor. The 8742 of Arkanoid's board has not been read out.
+const TNZS: Record<string, string> = { tnzs: 'tnzs_opn', extrmatn: 'tnzs_opn', plumppop: 'tnzs_opn', arknoid2: 'tnzs_opn(CHIP = 2)', insectx: 'tnzs_opn(CHIP = 0)', kageki: 'tnzs_opn(CHIP = 0, VOICE = 1)', tnzsb: 'tnzs_sound', kabukiz: 'tnzs_sound(BANKED = 1)' };
+
+const tnzs: Board = {
+  machine: 'tnzs',
+  sources: ['src/mame/taito/tnzs.cpp'],
+  macros: ['src/mame/taito/taitoipt.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, sub: { name: 'sub' }, mcu: { name: 'mcu', only: ['tnzs', 'extrmatn', 'plumppop'] }, audiocpu: { name: 'audiocpu' }, gfx1: { name: 'gfx1' }, proms: { name: 'proms' }, samples: { name: 'samples' },
+  },
+  ports: [...['DSWA', 'DSWB', 'IN0', 'IN1', 'IN2'].map((tag) => ({ tag, bits: 8 })), { tag: 'COIN1', bits: 1 }, { tag: 'COIN2', bits: 1 }, { tag: 'nothing', bits: 6 }, { tag: 'AN1', bits: 8 }, { tag: 'AN2', bits: 8 }],
+  axes: 'turns',
+  takes: (g) => {
+    const root = TNZS[g.machine];
+    const turn = /ROT90/.test(g.monitor) ? 'TURN = 1' : /ROT270/.test(g.monitor) ? 'TURN = 3' : '';
+    return !root ? null : !turn ? root : root.endsWith(')') ? `${root.slice(0, -1)}, ${turn})` : `${root}(${turn})`;
+  },
+};
+
+// The root for each of the driver's machine configurations. Left out: the games of the Bubble System, whose memory a microcontroller reads that nobody has read out.
+const NEMESIS: Record<string, string> = {
+  nemesis: 'nemesis', gx400: 'nemesis', konamigt: 'nemesis', rf2_gx400: 'nemesis', salamand: 'salamander', blkpnthr: 'salamander', citybomb: 'salamander(OPL = 1, TURN = 3)', nyanpani: 'salamander(OPL = 1)',
+  hcrash: 'salamander(SLOW = 1)',
+};
+
+const nemesis: Board = {
+  machine: 'nemesis',
+  sources: ['src/mame/konami/nemesis.cpp'],
+  macros: ['src/mame/konami/konamipt.h'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, audiocpu: { name: 'soundcpu' }, k005289: { name: 'waves' }, k007232: { name: 'samples' }, vlm: { name: 'voices' } },
+  ports: [
+    ...['IN0', 'IN1', 'IN2', 'DSW0', 'DSW1', 'TEST', 'IN3', 'nothing', 'WHEEL', 'ACCEL'].map((tag) => ({ tag, bits: 8 })), { tag: 'nothing', bits: 16 },
+  ],
+  axes: 'turns',
+  takes: (g) => (NEMESIS[g.machine] ? (g.monitor === 'ROT90' ? 'nemesis(TURN = 1)' : NEMESIS[g.machine]) : null),
+};
+
+// The driver's machine configurations whose games have no microcontroller and are not encrypted.
+const IREM_M72 = ['rtype', 'm81_xmultipl', 'm81_dbreed', 'm81_hharry', 'm82', 'hharryu', 'rtype2', 'poundfor'];
+
+const iremM72: Board = {
+  machine: 'irem-m72',
+  sources: ['src/mame/irem/m72.cpp'],
+  macros: ['src/mame/irem/iremipt.h', 'src/mame/irem/m72.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, soundcpu: { name: 'soundcpu' }, sprites: { name: 'sprites' }, sprites2: { name: 'more' }, gfx2: { name: 'tiles' }, gfx3: { name: 'tiles2', only: ['rtype', 'm81_xmultipl'] }, samples: { name: 'samples' },
+  },
+  ports: [...['IN0', 'IN1', 'DSW', 'nothing'].map((tag) => ({ tag, bits: 16 })), ...['TRACK0_X', 'TRACK0_Y', 'TRACK1_X', 'TRACK1_Y'].map((tag) => ({ tag, bits: 8 }))],
+  axes: 'turns',
+  takes: (g) => (IREM_M72.includes(g.machine) ? (g.monitor === 'ROT270' ? 'irem_m72(TURN = 3)' : 'irem_m72') : null),
+};
+
+const KONAMI_TMNT: Record<string, string> = { tmnt: 'konami_tmnt', mia: 'konami_mia', cuebrick: 'cue_brick' };
+
+const KONAMI_053251: Record<string, string> = { punkshot: 'punk_shot', lgtnfght: 'lightning_fighters', blswhstl: 'bells_and_whistles', thndrx2: 'thunder_cross_ii' };
+const konami053251: Board = {
+  machine: 'konami-053251',
+  sources: ['src/mame/konami/tmnt2.cpp'],
+  macros: ['src/mame/konami/konamipt.h'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, audiocpu: { name: 'soundcpu' }, k052109: { name: 'tiles' }, k051960: { name: 'sprites' }, k053245: { name: 'sprites' }, k053260: { name: 'samples' }, eeprom: { name: 'eeprom' } },
+  ports: [
+    { tag: 'DSW1_DSW2', or: ['P1_COINS', 'COINS'], bits: 16 }, { tag: 'COINS_DSW3', or: ['P2_EEPROM', 'P1'], bits: 16 }, { tag: 'P3_P4', or: ['P2'], bits: 16 }, { tag: 'P1_P2', or: ['DSW1'], bits: 16 },
+    { tag: 'DSW2', bits: 16 }, { tag: 'DSW3', bits: 16 },
+  ],
+  takes: (g) => KONAMI_053251[g.machine] ?? null, // the others have a chip that works out part of what is shown, or pictures that turn, neither of which is described
+};
+const konamiTmnt: Board = {
+  machine: 'konami-tmnt',
+  sources: ['src/mame/konami/tmnt.cpp'],
+  macros: ['src/mame/konami/konamipt.h'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, audiocpu: { name: 'soundcpu' }, k052109: { name: 'tiles' }, k051960: { name: 'sprites' }, proms: { name: 'prom', only: ['tmnt'] }, k007232: { name: 'samples' }, upd: { name: 'speech' }, title: { name: 'song' },
+  },
+  ports: ['COINS', 'P1', 'P2', 'P3', 'DSW1', 'DSW2', 'P4', 'DSW3'].map((tag) => ({ tag, bits: 8 })),
+  takes: (g) => KONAMI_TMNT[g.machine] ?? null,
+};
+
+const KONAMI_052001: Record<string, string> = { aliens: 'konami_aliens', crimfght: 'crime_fighters', scontra: 'super_contra', gbusters: 'gang_busters', blockhl: 'block_hole' };
+
+const konami052001: Board = {
+  machine: 'konami-052001',
+  sources: ['aliens', 'crimfght', 'thunderx', 'blockhl'].map((x) => `src/mame/konami/${x}.cpp`),
+  macros: ['src/mame/konami/konamipt.h'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, audiocpu: { name: 'soundcpu' }, k052109: { name: 'tiles' }, k051960: { name: 'sprites' }, k007232: { name: 'samples' } },
+  ports: ['SYSTEM', 'P1', 'P2', 'P3', 'P4', 'DSW1', 'DSW2', 'DSW3'].map((tag) => ({ tag, bits: 8 })),
+  takes: (g) => KONAMI_052001[g.machine] ?? null, // Thunder Cross's games run a program on a 052591, which is not described
+};
+
+export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cave, cps1, downtown, galaxian, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];

@@ -1,0 +1,22 @@
+// NEC's V30 (uPD70116) and V20 (uPD70108): the instruction set of the 80186 with NEC's own instructions, in the sockets
+// of the 8086 and the 8088. They are the V30MZ's description (machines/v30mz) with its V30 parameter: the V30 has 16
+// data lines and a queue of 6 bytes, the V20 a queue of 4 bytes, and 8 data lines when its machine sets `narrow` to 1.
+
+component v30 = v30mz(V30 = 1, QUEUE = 6);
+component v20 = v30mz(V30 = 1, QUEUE = 4);
+
+// A V20 with 1 MiB of RAM at every address, for checks of the processor alone; a port reads as FF.
+component v20_bench {
+  inst cpu: v20;
+  mem ram: u8[1048576];
+
+  comb {
+    cpu.narrow = 1;
+    cpu.slow = 0;
+    cpu.din = cpu.io == 1 ? 16'hFFFF : zext(ram[cpu.addr], 16);
+  }
+
+  tick {
+    if cpu.store == 1 && cpu.io == 0 && cpu.ends == 1 { ram[cpu.addr] = cpu.dout[7:0]; }
+  }
+}

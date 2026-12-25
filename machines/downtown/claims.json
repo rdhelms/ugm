@@ -1,0 +1,52 @@
+{
+  "machine": "downtown",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-downtown",
+      "subject": "downtown",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 18 runs of checks/downtown-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards (downtown.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the first 16 KiB of the 68000's work memory, but for the last 256 bytes, and the memory that the two processors share or, on the boards of U.S. Classic and Caliber 50, 256 of the sound chip's registers, and, in the runs of the sound, every sample from the second or the third on. 7, one for each game, draw 30 frames of random sprites, columns, tiles, scrolls, turns and colours, with Caliber 50's scroll changed within each picture. 7, one for each game, have the 68000 write and read the chips and memories, give the 65C02 orders and now and then reset it, while the 65C02 reads the switches and controls that change with every frame and every part of its ROM, counts its interrupts and answers. 2 play random samples and waves on the X1-010, one by each processor, 1 random voices on Thundercade's YM2203 and 1 its YM3812, with its rhythm instruments. Not compared: the YM2203's square waves as the board mixes them, coins, and dials and trackballs that turn, because the runs hold only switches.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/seta/downtown.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/seta/downtown.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's downtown.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/seta/downtown.cpp"
+        }
+      },
+      "check": "downtown-mame",
+      "expect": {
+        "unit": "run",
+        "total": 18,
+        "passing": 18
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "downtown",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), downtown runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that downtown uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs downtown). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "downtown-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

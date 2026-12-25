@@ -1,0 +1,427 @@
+// What Konami's boards of Nemesis, Salamander and the games between them and after have in common: a 68000 (machines/m68000),
+// two layers of tiles and up to 256 sprites of any size, all drawn from 64 KiB of RAM that the program fills.
+//
+// Derived from MAME's nemesis.cpp, nemesis.h, nemesis_v.cpp, adc0804.cpp, resnet.cpp, tilemap.cpp and drawgfxt.ipp
+// (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: claims.json (checks/nemesis-mame.ts). A tick is a
+// clock of the 68000's: 9.216 MHz, or with SLOW = 1 6.144 MHz. A line is 384 pixels of 6.144 MHz, and a frame 264 lines, of
+// which 16 to 239 are shown.
+//
+// Where what is, differs from game to game, so it is content:
+// - `pages`: for each 4 KiB of the first 4 MiB, what is there: 0 nothing; 1 the ROM; 4 to 7 the ports, of so many
+//   pages; 8 and 9 the palette's bytes, one in each odd byte, the higher first; 10 the scrolls with the layers exchanged;
+//   11 the palette's words; 20 to 27 hexadecimal the RAM that the sound's Z80 shares, a byte in each odd one; from 80 on the page of
+//   `ram` with that number less 80. Pages 0 to F of `ram` are the picture's pixels, 10 and 11 the tiles of layers 1 and 2, 12
+//   and 13 their colours, 14 the sprites and 15 the scrolls.
+// - `ports`: for each word of the ports' pages at whose address bits 9..6 are 0, by the page and the address's bits 11..10 and
+//   5..1, what a read gives, in bits 3..0: 1 to 6 the inputs' bytes; 8 the pedals and the wheel in one word; 9 what the converter
+//   made of the pedal's or the wheel's voltage; 10 and 11 the second or third of the inputs' bytes with the converter's /INTR as bit 6 or 7. And
+//   what a write does, in bits 7..4: 1 gives the Z80 an order; 2 and 3 bit 0 allows interrupts A and B; 4 bit 0 turns
+//   the picture upside down; 5 bit 0 turns it around left to right, and bit 8 calls the Z80 when it rises; 6 bit 8 allows interrupts C; 7
+//   does several of these: bits 0 and 1 allow A and B, 2 and 3 turn the picture around and upside down, bit 11 calls the
+//   Z80, and bit 12 chooses the voltage; 8 chooses the voltage; 9 starts the converter.
+// - `board`: the level of the interrupt 0 of A at the start of the vertical blank, 1 of B there in every second frame, 2 of B there in
+//   every frame, 3 of A at line 0, 4 of C at line 120; 0 for none. 5: the palette's levels, 0 of a resistor for each bit, 1 all evenly apart.
+//
+// The picture. A layer has 64 x 32 tiles of 8 x 8 pixels of 4 bits. Each line has its own place left to right, and each
+// column of tiles its own up and down. A tile's word: 10..0 its number, 11 upside down, 13 = 0, or 15..14 = 1, its colour 0 is drawn too,
+// 12 and 14 where it lies: with neither, under all that has one; with bit 12 over the sprites. A word whose bits 15..11 are 0 draws
+// nothing. Its colour: 6..0, and 7 mirrored. Layer 1 lies over layer 2 where both lie alike.
+//
+// A sprite is 8 words: 0 its rank, the lowest over the others; 1 bit 0 mirrored, 5..3 its shape, 7..6 its size's upper bits;
+// 2 its size: 80 hexadecimal is 1, 100 a half, 40 two; 3 its number's lower bits; 4 bit 0 its left's sign, 4..1 its colour, 5 upside down, 7..6 its number's
+// upper bits; 5 its left; 6 its top. Of one rank, the last lies over the others.
+//
+// At power-on the beam is at the start of the vertical blank, whose interrupts are not raised (MAME's start). Not described: the
+// coin counters and locks, and the watchdog.
+component nemesis_board(SLOW: u1 = 0, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+  out frame: u1;               // a picture is done: the vertical blank starts
+  out calls: u1;               // the Z80's interrupt is raised
+  out order: u8;
+
+  const WIDTH: u32 = TURN == 0 ? 256 : 224;
+  const LINE: u10 = SLOW == 1 ? 384 : 576;
+  const CONVERTS: u10 = SLOW == 1 ? 710 : 930; // ticks that a conversion takes
+  const PIXELS: u32 = 57344;
+
+  mem maincpu: u8[2097152];
+  mem pages: u8[1024];
+  mem ports: u8[512];
+  mem board: u8[8];
+  mem wiring: u8[96];
+  mem turns: u8[48];
+
+  mem ram: u16[147456];
+  mem shared: u8[16384];
+  mem palette: u16[2048];
+  // The picture before the palette: bits 10..0 the colour, 11 a tile that lies over the sprites is here, 12 a sprite is.
+  mem plane: u13[PIXELS];
+  mem screen: u24[PIXELS];
+  mem ranked: u8[256];         // the last sprite of each rank,
+  mem has_ranked: u1[256];
+  mem before: u8[256];         // and the one of the same rank before each
+  mem has_before: u1[256];
+
+  inst cpu: m68000;
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 7) + 32]);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+  inst turned: cabinet_turns(wiring[i] = wiring[zext(i, 7) + 64]);
+
+  reg along: u10;              // ticks of the line that have gone by
+  reg line: u9 = 240;
+  reg odd: u1;                 // the frame
+  reg starts: u1;
+  reg as_ticks: u2;            // ticks in which AS has been asserted, up to 2
+  reg pending: u5;             // interrupts, by level
+  reg allows: u3;              // interrupts A, B and C
+  reg latched_b: u1;
+  reg latched_call: u1;
+  reg called: u1;
+  reg mirrored: u1;            // the picture is turned around left to right,
+  reg upside: u1;              // and upside down
+  reg latch: u8;
+  reg voltage: u4;             // which one the converter gets
+  reg converting: u10;         // ticks until it is done
+  reg converted: u8;
+  reg is_done: u1;
+
+  // Resistors of 4700, 2400, 1200, 620 and 300 Ohm for the bits, against one of 1000 Ohm to the supply.
+  const LEVELS: u8[32] = [0, 1, 2, 4, 5, 6, 8, 9, 11, 13, 15, 18, 20, 22, 25, 28, 33, 36, 41, 46, 51, 57, 64, 73, 80, 91, 104, 120, 142, 168, 204, 255];
+
+  // Pages of `ram`.
+  const TILES: u5 = 4;         // from page 4 x this on, the tiles of layers 1 and 2 and then their colours
+  const SPRITES: u7 = 0x14;
+  const SCROLLS: u7 = 0x15;
+
+  // The word of the scrolls at which their word `at` is with the layers exchanged.
+  fn exchanged(at: u11) -> u11 {
+    return at[10] == 0 ? at ^ 11'h200 : at ^ 11'h040;
+  }
+
+  // What the ports' word at an address does, in a page of a kind.
+  fn port_at(kind: u8, a: u24) -> u8 {
+    return kind[7:2] == 1 && a[9:6] == 0 ? ports[cat(kind[1:0], a[11:10], a[5:1])] : 8'd0;
+  }
+
+  // Draws layer k + 1's tiles of line y that lie at `depth`: 0 lowest, 2, and 3 over the sprites.
+  proc layer(k: u1, y: u8, depth: u2) {
+    let row: u8 = mirrored == 1 ? ~y : y;
+    let at: u8 = y - 16;
+    let across: u9 = cat(ram[cat(SCROLLS, 1'b0, k, 1'b1, row)][0], ram[cat(SCROLLS, 1'b0, k, 1'b0, row)][7:0]);
+    let from: u9 = mirrored == 1 ? across - 8 : across;     // the layer's pixel at the picture's left
+    for g: u6 in 0..33 {
+      let column: u6 = mirrored == 1 ? from[8:3] - g : from[8:3] + g;
+      let down: u8 = ram[cat(SCROLLS, 4'hF, ~k, mirrored == 1 ? column ^ 6'h20 : column)][7:0];
+      let v: u8 = (upside == 1 ? ~y : y) + down;
+      let place: u11 = cat(v[7:3], column);
+      let what: u16 = ram[cat(TILES, 1'b0, k, place)];
+      let lies: u2 = cat(what[14] | what[12], what[12]);
+      if what[15:11] != 0 && lies == depth {
+        let dress: u16 = ram[cat(TILES, 1'b1, k, place)];
+        let r: u3 = what[11] == 1 ? ~v[2:0] : v[2:0];
+        let first: u18 = zext(cat(what[10:0], r, 1'b0), 18);
+        let dots: u32 = cat(ram[first], ram[first | 1]);
+        let whole: u1 = what[13] == 0 || what[15:14] == 1;
+        if whole == 1 || dots != 0 {
+          for i: u4 in 0..8 {
+            // Pixel i of the tile, as the layer lies when it is not mirrored
+            let x: u10 = mirrored == 1 ? zext(cat(g, 3'd0), 10) + zext(from[2:0], 10) - zext(i, 10) : zext(cat(g, 3'd0), 10) - zext(from[2:0], 10) + zext(i, 10);
+            let n: u3 = dress[7] == 1 ? ~i[2:0] : i[2:0];
+            let v4: u4 = (dots >> cat(~n, 2'd0))[3:0];
+            if x < 256 && (whole == 1 || v4 != 0) {
+              let to: u16 = cat(at, x[7:0]);
+              plane[to] = cat(1'b0, plane[to][11] | lies[0], dress[6:0], v4);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Draws a sprite, but where an earlier one has a pixel; that hides those after it even where a tile lies over it.
+  proc sprite(n: u8) {
+    let head: u18 = cat(SPRITES, n, 3'd0);
+    let form: u16 = ram[head | 1];
+    let size: u16 = ram[head | 2];
+    let low: u16 = ram[head | 3];
+    let more: u16 = ram[head | 4];
+    let upper: u10 = cat(more[7:6], 8'd0);
+    // The number has the word's upper byte only beside a size of one byte.
+    let number: u17 = zext(size[15:8] == 0 && low[15:8] != 0xFF ? low : zext(low[7:0], 16), 17) + zext(upper, 17);
+    let shape: u3 = form[5:3];
+    let wide: u7 = shape == 3 ? 7'd64 : shape == 0 || shape == 2 ? 7'd32 : shape == 4 || shape == 6 ? 7'd8 : 7'd16;
+    let high: u7 = shape == 3 ? 7'd64 : shape == 0 || shape == 1 ? 7'd32 : shape == 4 || shape == 5 ? 7'd8 : 7'd16;
+    let zoom: u10 = cat(form[7:6], size[7:0]);
+    if (size[7:0] != 0xFF || number != 0) && zoom != 0 {
+      let scale: u32 = 32'h800000 / zext(zoom, 32) + 0x2AB;
+      // Pixels of the picture that it takes, and the step in the sprite from one to the next, in 65536ths.
+      let over: u32 = (scale * zext(wide, 32) + 0x8000) >> 16;
+      let tall: u32 = (scale * zext(high, 32) + 0x8000) >> 16;
+      if over != 0 && tall != 0 {
+        let step_x: u32 = (zext(wide, 32) << 16) / over;
+        let step_y: u32 = (zext(high, 32) << 16) / tall;
+        let left0: u32 = zext(ram[head | 5][7:0], 32) - (more[0] == 1 ? 32'd256 : 32'd0);
+        let top0: u32 = zext(ram[head | 6][7:0], 32);
+        let left: u32 = mirrored == 1 ? 256 - ((scale * zext(wide, 32)) >> 16) - left0 : left0;
+        let top: u32 = mirrored == 1 ? 256 - ((scale * zext(high, 32)) >> 16) - top0 : top0;
+        let flip_x: u1 = form[0] ^ mirrored;
+        let flip_y: u1 = more[5] ^ mirrored;
+        // The number counts tiles of 128 pixels; the first pixel, of the RAM's 131072.
+        let dot0: u17 = ((zext(number, 32) << 7) & ~(zext(wide, 32) * zext(high, 32) - 1))[16:0];
+        for y: u8 in 16..240 {
+          let j: u32 = zext(y, 32) - top;
+          if j < tall {
+            let row: u32 = ((flip_y == 1 ? tall - 1 - j : j) * step_y) >> 16;
+            let dots: u17 = dot0 + (row * zext(wide, 32))[16:0];
+            // From its first pixel in the picture on, 8 at a time.
+            let first: u32 = left[31] == 1 ? 0 - left : 32'd0;
+            for c: u6 in 0..32 {
+              let i8: u32 = first + zext(cat(c, 3'd0), 32);
+              if i8 < over && left + i8 < 256 {
+                for q: u4 in 0..8 {
+                  let i: u32 = i8 + zext(q, 32);
+                  let x: u32 = left + i;
+                  if i < over && x < 256 {
+                    let dot: u17 = dots + (((flip_x == 1 ? over - 1 - i : i) * step_x) >> 16)[16:0];
+                    let v: u4 = (ram[zext(dot[16:2], 18)] >> cat(~dot[1:0], 2'd0))[3:0];
+                    let to: u16 = cat(y - 16, x[7:0]);
+                    if v != 0 && plane[to][12] == 0 {
+                      plane[to] = plane[to][11] == 1 ? plane[to] | 0x1000 : cat(1'b1, 1'b0, 3'd0, more[4:1], v);
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fn level(v: u5) -> u8 {
+    return board[5] == 1 ? cat(v, v[4:2]) : LEVELS[v];
+  }
+
+  proc draw() {
+    for y: u8 in 16..240 {
+      for x: u9 in 0..256 {
+        plane[cat(y - 16, x[7:0])] = 0;
+      }
+      layer(1, y, 0);
+      layer(0, y, 0);
+      layer(1, y, 2);
+      layer(1, y, 3);
+      layer(0, y, 2);
+      layer(0, y, 3);
+    }
+    for n: u9 in 0..256 {
+      has_ranked[n[7:0]] = 0;
+    }
+    for n: u9 in 0..256 {
+      let rank: u8 = ram[cat(SPRITES, n[7:0], 3'd0)][7:0];
+      before[n[7:0]] = ranked[rank];
+      has_before[n[7:0]] = has_ranked[rank];
+      ranked[rank] = n[7:0];
+      has_ranked[rank] = 1;
+    }
+    var rank: u9 = 255;
+    var n: u8 = ranked[255];
+    var some: u1 = has_ranked[255];
+    // Each round draws a sprite or goes on to the next rank.
+    for round: u10 in 0..512 {
+      if some == 1 {
+        sprite(n);
+        some = has_before[n];
+        n = before[n];
+      } else if rank != 0 {
+        rank = rank - 1;
+        n = ranked[rank[7:0]];
+        some = has_ranked[rank[7:0]];
+      }
+    }
+    for y: u8 in 0..224 {
+      for x: u9 in 0..256 {
+        let c: u16 = palette[plane[cat(y, x[7:0])][10:0]];
+        let to: u16 = TURN == 1 ? zext(x, 16) * 224 + 223 - zext(y, 16) : TURN == 3 ? (255 - zext(x, 16)) * 224 + zext(y, 16) : cat(y, x[7:0]);
+        screen[to] = cat(level(c[4:0]), level(c[9:5]), level(c[14:10]));
+      }
+    }
+  }
+
+  fn merged(old: u16) -> u16 {
+    return cat(cpu.uds == 1 ? cpu.data[15:8] : old[15:8], cpu.lds == 1 ? cpu.data[7:0] : old[7:0]);
+  }
+
+  fn kind_of(a: u24) -> u8 {
+    return a[23:22] == 0 ? pages[a[21:12]] : 8'd0;
+  }
+
+  // The word of `ram` for an address of a page of a kind.
+  fn word_of(kind: u8, a: u24) -> u18 {
+    return kind == 10 ? cat(SCROLLS, exchanged(a[11:1])) : cat(kind[6:0], a[11:1]);
+  }
+
+  comb {
+    frame = starts;
+    calls = called;
+    order = latch;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = starts;
+    turned.values = axes.values;
+
+    let a: u24 = cat(cpu.addr, 1'b0);
+    let kind: u8 = kind_of(a);
+    let port: u8 = port_at(kind, a);
+    let gives: u4 = port[3:0];
+    // MAME's ports IN0, IN1, IN2, DSW0; DSW1, TEST and IN3; WHEEL and ACCEL
+    let inputs: u64 = cat(panel_more.switches, panel.switches);
+    let pedals: u8 = inputs[55:48];
+    let wheel: u8 = turned.switches[7:0];
+    let from_port: u16 = gives == 0 ? 16'd0
+      : gives == 8 ? cat(pedals[6] == 1 ? 4'hF : 4'h0, 2'd0, pedals[5] == 1 ? 2'd3 : 2'd0, 1'b0, wheel[6:0])
+      : gives == 9 ? zext(converted, 16)
+      : gives == 10 ? zext((inputs[15:8] & 0xBF) | (is_done == 0 ? 8'h40 : 8'h00), 16)
+      : gives == 11 ? zext((inputs[23:16] & 0x7F) | (is_done == 0 ? 8'h80 : 8'h00), 16)
+      : zext((inputs >> cat(gives[2:0] - 3'd1, 3'd0))[7:0], 16);
+    let shade: u16 = palette[cat(kind[0], a[11:2])];
+    cpu.din = kind[7] == 1 || kind == 10 ? ram[word_of(kind, a)]
+      : kind == 1 ? cat(maincpu[cat(a[20:1], 1'b0)], maincpu[cat(a[20:1], 1'b1)])
+      : kind[7:2] == 1 ? from_port
+      : kind == 8 || kind == 9 ? zext(a[1] == 0 ? shade[15:8] : shade[7:0], 16)
+      : kind == 11 ? palette[a[11:1]]
+      : kind[7:3] == 4 ? zext(shared[cat(kind[2:0], a[11:1])], 16)
+      : 16'd0;
+    cpu.vpa = cpu.as == 1 && cpu.fc == 7;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = 0;
+    cpu.ipl = pending[4] == 1 ? 3'd4 : pending[2] == 1 ? 3'd2 : pending[1] == 1 ? 3'd1 : 3'd0;
+  }
+
+  tick {
+    called = 0;
+    if cpu.as == 1 && cpu.fc == 7 && as_ticks == 1 {
+      pending = pending & ~(5'd1 << cpu.addr[2:0]);
+    }
+    if cpu.as == 1 && cpu.fc != 7 && as_ticks == 1 {
+      let a: u24 = cat(cpu.addr, 1'b0);
+      let kind: u8 = kind_of(a);
+      let port: u8 = port_at(kind, a);
+      let low: u1 = cpu.lds;
+      let high: u1 = cpu.uds;
+      let d: u16 = cpu.data;
+      if cpu.rw == 1 {
+        if port[3:0] == 9 && low == 1 {
+          is_done = 0;
+        }
+      } else if kind[7] == 1 || kind == 10 {
+        let n: u18 = word_of(kind, a);
+        ram[n] = merged(ram[n]);
+      } else if kind == 11 {
+        palette[a[11:1]] = merged(palette[a[11:1]]);
+      } else if (kind == 8 || kind == 9) && low == 1 {
+        let n: u11 = cat(kind[0], a[11:2]);
+        palette[n] = a[1] == 0 ? cat(d[7:0], palette[n][7:0]) : cat(palette[n][15:8], d[7:0]);
+      } else if kind[7:3] == 4 && low == 1 {
+        shared[cat(kind[2:0], a[11:1])] = d[7:0];
+      } else {
+        match port[7:4] {
+          1 => { if low == 1 { latch = d[7:0]; } }
+          2 => { if low == 1 { allows = cat(allows[2:1], d[0]); } }
+          3 => {
+            // A latch that has another beside it: only its change tells.
+            if low == 1 && d[0] != latched_b {
+              latched_b = d[0];
+              allows = cat(allows[2], d[0], allows[0]);
+            }
+          }
+          4 => { if low == 1 { upside = d[0]; } }
+          5 => {
+            if high == 1 {
+              called = d[8] & ~latched_call;
+              latched_call = d[8];
+            }
+            if low == 1 {
+              mirrored = d[0];
+            }
+          }
+          6 => { if high == 1 { allows = cat(d[8], allows[1:0]); } }
+          7 => {
+            if low == 1 {
+              allows = cat(allows[2], d[1:0]);
+              mirrored = d[2];
+              upside = d[3];
+            }
+            if high == 1 {
+              called = d[11];
+              voltage = zext(~d[12], 4);
+            }
+          }
+          8 => { if low == 1 { voltage = d[3:0]; } }
+          9 => {
+            if low == 1 {
+              is_done = 0;
+              if converting == 0 {
+                converting = CONVERTS;
+              }
+            }
+          }
+          _ => { }
+        }
+      }
+    }
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+    if converting != 0 {
+      converting = converting - 1;
+      if converting == 0 {
+        converted = voltage == 0 || voltage == 12 ? turned.switches[15:8] : voltage == 1 || voltage == 13 ? turned.switches[7:0] : 8'hFF;
+        is_done = 1;
+      }
+    }
+
+    starts = 0;
+    if along == LINE - 1 {
+      along = 0;
+      line = line == 263 ? 9'd0 : line + 1;
+      var raised: u5 = 0;
+      if line == 240 {
+        draw();
+        starts = 1;
+        odd = ~odd;
+        if allows[0] == 1 {
+          raised = raised | 5'd1 << board[0][2:0];
+        }
+        if allows[1] == 1 {
+          raised = raised | 5'd1 << board[2][2:0];
+        }
+        if allows[1] == 1 && odd == 1 {
+          raised = raised | 5'd1 << board[1][2:0];
+        }
+      } else if line == 0 && allows[0] == 1 {
+        raised = 5'd1 << board[3][2:0];
+      } else if line == 120 && allows[2] == 1 {
+        raised = 5'd1 << board[4][2:0];
+      }
+      pending = pending | raised & 0x1E;
+    } else {
+      along = along + 1;
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "machine": "vlm5030",
+  "name": "Sanyo VLM5030",
+  "summary": "A speech synthesizer of arcade boards of the 1980s: it makes a voice from pulses or noise and a filter whose coefficients it reads from a ROM.",
+  "partOf": [
+    "Konami's Nemesis and Salamander boards, 1985 to 1988"
+  ],
+  "parts": {
+    "vlm5030": {
+      "name": "VLM5030",
+      "about": "It reads the frames of a phrase, goes from the one to the next in steps, and filters pulses or noise.",
+      "members": {
+        "rom": "Speech ROM",
+        "was_k": "Coefficients of the frame before",
+        "next_k": "Coefficients of the next frame",
+        "k": "Coefficients now",
+        "delay": "What the filter keeps"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's vlm5030.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/vlm5030.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Tatsuyuki Satoh",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's vlm5030.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/vlm5030.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Tatsuyuki Satoh",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tms5110r.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/tms5110r.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Frank Palazzolo, Couriersud, Jonathan Gevaryahu",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

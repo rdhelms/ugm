@@ -7,35 +7,37 @@ import { checkOf, extent, setOf, type BoardCheck, type BoardRun } from './mame-b
 import { blanksProgram, random, type Words, type Write } from './m68k-blanks.ts';
 import type { GameSet, Sets } from '../web/sets.ts';
 
-const stored = (all: Sets, set: GameSet, storage: string): number[] => all.data[set.data.find((i) => all.data[i][0] === storage)!][1];
+export const stored = (all: Sets, set: GameSet, storage: string): number[] => all.data[set.data.find((i) => all.data[i][0] === storage)!][1];
 
 // Where the set's memory map has what: the first byte address of each kind of page and what each of the ports' words does, by the
 // numbers of seta.ugm.
-function mapOf(all: Sets, set: GameSet) {
+export function mapOf(all: Sets, set: GameSet) {
   const pages = stored(all, set, 'pages'), ports = stored(all, set, 'ports'), board = stored(all, set, 'board');
   const page = (kind: number): number => pages.indexOf(kind) << 14; // negative: the map has none
   const port = (find: (does: number) => boolean): number => { const i = ports.findIndex(find); return i < 0 ? -1 : page(16 + (i >> 4)) + 2 * (i & 15); };
   const falls = (does: number): number | undefined => { const at = port((x) => x >> 4 === does); return at < 0 ? undefined : at; };
+  const read = (does: number): number | undefined => { const at = port((x) => (x & 15) === does); return at < 0 ? undefined : at; };
   const signed = (v: number): number => (v << 24) >> 24;
   return {
     ram: page(128),
-    sprites: page(2), spritesY: page(3), tiles: [page(4), page(5)], control: [page(6), page(7)], palette: page(8) + 0x400 * board[8], palette2: page(9), sound: page(10), timer: page(11),
+    sprites: page(2), spritesY: page(3), tiles: [page(4), page(5)], control: [pages.includes(14) ? page(14) : page(6), page(7)], palette: page(8) + (board[8] === 1 ? 0x400 : 0), palette2: page(9), sound: page(10), timer: page(11),
     video: port((x) => x >> 4 === 1), reads: Array.from({ length: 128 }, (_, i) => i).filter((i) => (ports[i] & 15) !== 0).map((i) => page(16 + (i >> 4)) + 2 * (i & 15)),
-    layers: board[5], six: board[6], colours: board[7], left: signed(board[11]), flags: board[13], power: board.slice(18, 21), levels: board.slice(14, 17).filter((x) => x), falls: { 2: falls(2), 4: falls(3), 3: falls(4) },
-    clock: Number(/CLOCK = (\d+)/.exec(set.root)?.[1] ?? 16000000),
+    layers: board[5], six: board[6], colours: board[7], left: signed(board[11]), flags: board[13], power: board.slice(18, 21), levels: [board[21], ...board.slice(14, 17)].filter((x) => x), falls: { 2: falls(2), 4: falls(3), 3: falls(4) ?? falls(5) }, fallsRead: { 4: read(14) }, flag: port((x) => x >> 4 === 11),
+    clock: Number(/CLOCK = (\d+)/.exec(set.root)?.[1] ?? (set.root.startsWith('seta') ? 16000000 : 8000000)),
+    port, page,
   };
 }
 type Map68 = ReturnType<typeof mapOf>;
 
 // The programs change the video state from the interrupt that is furthest from the picture's drawing.
-const program = (m: Map68, first: Words[], blanks: Write[][], reads?: number[], more?: Parameters<typeof blanksProgram>[4]): Uint8Array => {
+export const program = (m: Map68, first: Words[], blanks: Write[][], reads?: number[], more?: Parameters<typeof blanksProgram>[4]): Uint8Array => {
   const level = m.levels.at(-1)!;
   const counted = m.levels.length > 1 ? m.levels[0] : m.timer > 0 ? 4 : undefined;
-  return blanksProgram({ ram: m.ram, stack: m.ram + 0x3ff0, level, counted, falls: m.falls }, [{ at: m.ram + 0x10, words: [0] }, ...first], blanks, reads, more);
+  return blanksProgram({ ram: m.ram, stack: m.ram + 0x3ff0, level, counted, falls: m.falls, fallsRead: m.fallsRead }, [{ at: m.ram + 0x10, words: [0] }, ...first], blanks, reads, more);
 };
 
 // The picture: sprites, columns and layers at random, and after each picture other scrolls, registers, sprites and turns.
-function pictureRun(all: Sets, name: string, seed: number, frames: number): BoardRun {
+export function pictureRun(all: Sets, name: string, seed: number, frames: number, extra?: { storages: Record<string, Uint8Array>; before?: Words[]; writes?: Write[][]; more?: Parameters<typeof blanksProgram>[4] }): BoardRun {
   const r = random(seed);
   const set = setOf(all, name);
   const m = mapOf(all, set);
@@ -63,7 +65,7 @@ function pictureRun(all: Sets, name: string, seed: number, frames: number): Boar
   const colours = (n: number): number[] => Array.from({ length: n }, () => r(65536));
   const turn = (): number => (r(3) === 0 ? 0x40 : 0);
   const first: Words[] = [
-    { at: m.spritesY, words: Array.from({ length: 0x300 }, () => r(256)) },
+    ...(extra?.before ?? []), { at: m.spritesY, words: Array.from({ length: 0x300 }, () => r(256)) },
     { at: m.sprites, words: codes },
     ...Array.from({ length: m.layers }, (_, k): Words => ({ at: m.tiles[k], words: table(k) })),
   ];
@@ -79,16 +81,16 @@ function pictureRun(all: Sets, name: string, seed: number, frames: number): Boar
       ...(k === 1 ? shown : []), ...some, [m.spritesY + 0x600, r(4) | turned], [m.spritesY + 0x602, r(128)], [m.spritesY + 0x604, r(256)], [m.spritesY + 0x606, r(256)],
       ...Array.from({ length: 6 }, (): Write => [m.spritesY + 0x400 + 0x20 * r(16) + 8 * r(2), r(256)]),
       ...Array.from({ length: m.layers }, (_, k): Write[] => [[m.control[k], r(65536)], [m.control[k] + 2, r(65536)], [m.control[k] + 4, r(4) * 8]]).flat(),
-      ...(m.video > 0 ? [[m.video, video] as Write] : []),
+      ...(m.video > 0 ? [[m.video, video] as Write] : []), ...(extra?.writes?.[k] ?? []),
     ];
   });
-  const storages = { maincpu: program(m, first, blanks), gfx1, ...(m.layers > 0 ? { gfx2: layer(0) } : {}), ...(m.layers > 1 ? { gfx3: layer(1) } : {}) };
+  const storages = { maincpu: program(m, first, blanks, undefined, extra?.more), gfx1, ...(m.layers > 0 ? { gfx2: layer(0) } : {}), ...(m.layers > 1 ? { gfx3: layer(1) } : {}), ...extra?.storages };
   return { name: `pictures, ${name}`, set: name, storages, frames, held: [] };
 }
 
 // The X1-010, whose registers MAME reads once each 20 ms, for all of the samples of the 20 ms before: a program that writes them
 // only at the start of each 20 ms, before the first sample there, and otherwise waits, by its instructions' cycles.
-function soundRun(all: Sets, name: string, seed: number, frames: number, right?: true): BoardRun {
+export function soundRun(all: Sets, name: string, seed: number, frames: number, right?: true): BoardRun {
   const r = random(seed);
   const set = setOf(all, name);
   const m = mapOf(all, set);
@@ -155,12 +157,12 @@ function busRun(all: Sets, name: string, seed: number, frames: number): BoardRun
 export const SETA: BoardCheck = {
   id: 'seta-mame',
   machine: 'seta',
-  files: ['seta/seta', 'm68000/m68000', 'x1-010/x1-010', 'i8253/i8253', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
+  files: ['seta/seta', 'm68000/m68000', 'x1-001/x1-001', 'x1-010/x1-010', 'i8253/i8253', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
   ports: [...['P1', 'P2', 'COINS', 'EXTRA', 'P3', 'P4'].map((tag) => ({ tag, bits: 8 })), { tag: 'DSW', bits: 16 }],
   frameTicks: (root) => Math.ceil(Number(/CLOCK = (\d+)/.exec(root)?.[1] ?? 16000000) / 56) + 1, // more than the longest
   memory: (set, all) => {
     const m = mapOf(all, set);
-    return [{ storage: 'ram', bytes: 2, cpu: ':maincpu', from: m.ram, to: m.ram + 0x3eff }]; // the end of the first 16 KiB is the stack
+    return [{ storage: 'board.ram', bytes: 2, cpu: ':maincpu', from: m.ram, to: m.ram + 0x3eff }]; // the end of the first 16 KiB is the stack
   },
   sound: (_rate, right, set) => {
     const full = (v: number): number => Math.max(-1, Math.min(1, (v * 546) / 2 ** 23));

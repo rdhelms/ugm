@@ -1,0 +1,160 @@
+// Konami's 052109 and 051962, the pair of chips that draws the tiles of most of its arcade boards from 1988 to 1993: three layers of 64 x 32 tiles of 8 x 8
+// pixels, of which two scroll as a whole, or each line or eight lines for itself across, or each column of tiles for itself down.
+//
+// Derived from MAME's k052109.cpp (BSD-3-Clause, revision mame0270) and of MAME's own tilemap.cpp, by which that places the tiles; see about.json
+// derivedFrom. Evidence: the boards that use it (machines/konami-tmnt).
+//
+// The processor's side is 24 KiB of memory, a byte at a time: `a`, `wr`, `din` and `dout`. Layer 0 does not scroll:
+//   0000 + 800 x the layer   the colour byte of each tile, row by row        2000 +   the number's lower byte        4000 +   its upper byte
+//   180C and 380C            how far layers 1 and 2 scroll down; or, from 1800 and 3800 on, each column, by its place in the picture
+//   1A00 and 3A00            how far across, the lower byte first: one number, or one for each line, 2 bytes apart; those of a tile's height lie 16 numbers apart
+//   1C00 bit 6               1: the colour byte's bits 3 and 2 stay as they are; 0: they choose one of four banks, and its lower two bits come in their place
+//   1C80                     bits 1..0 layer 1: 2 a scroll for each 8 lines, 3 for each line; bit 2 for each column; bits 4..3 and 5 the same for layer 2
+//   1D00 bit 2               allows the interrupt that `raise` starts: `irq`, until this bit is 0
+//   1D80 and 1F00            the four banks, 4 bits each, the lowest first
+//   1E00                     the colour byte for a read of the ROM
+//   1E80                     bit 0 turns the picture around and upside down, 1 allows the board to mirror tiles, 2 lets bit 1 of a colour byte turn a tile upside down
+//
+// Which lines of the chip go to which of the ROM's differs from board to board, so the ROM is the board's. In a tick with `begin` the chip begins to draw line
+// `line` of the picture. In each tick after it, until 123 have gone by, it asks for a row of a tile with `layer`, `number`, `colour`, `bank` (the upper two bits of the bank) and `row`, and the
+// board gives in `dots` its 8 pixels, the left one highest, in `mirror` whether it wants them mirrored, and in `shade` what goes with them into `drawn`:
+// 512 numbers for each layer, a pixel in bits 3..0 and its `shade` above, of which the first WIDTH are the picture's from its column LEFT on.
+// For a processor that reads the ROM, `read_number`, `read_colour` and `read_bank` are the lines for the address `a`, whose bits 4..0 choose the byte.
+//
+// Not described: scrolls for lines and columns of one layer at the same time.
+component k052109(LEFT: u32 = 96, WIDTH: u32 = 320) {
+  in a: u15;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+  in raise: u1;
+  out irq: u1;
+
+  in begin: u1;
+  in line: u8;
+  out layer: u2;
+  out number: u16;
+  out colour: u8;
+  out bank: u2;
+  out row: u3;
+  in dots: u32;
+  in mirror: u1;
+  in shade: u8;
+
+  out read_number: u8;
+  out read_colour: u8;
+  out read_bank: u2;
+
+  const COLUMNS: u6 = (WIDTH / 8 + 1)[5:0];
+
+  mem ram: u8[24576];
+  mem drawn: u12[1536];
+
+  reg asks: u1;                // the lines below say a tile
+  reg y: u8;
+  reg on_layer: u2;
+  reg column: u6;              // tiles of the line that have been asked for before it
+  reg first: u9;               // the layer's pixel at the picture's left
+  reg pixels: u3;              // and its row,
+  reg tile: u11;               // the tile,
+  reg does: u8;                // and its colour byte, as it leaves the chip
+  reg upper: u2;
+  reg waits: u1;
+
+  // The four banks' lower two bits, or upper.
+  fn bank_of(k: u2) -> u4 {
+    let two: u8 = ram[k[1] == 1 ? 15'h1F00 : 15'h1D80];
+    return k[0] == 1 ? two[7:4] : two[3:0];
+  }
+
+  // How far layer k, 1 or 2, scrolls across at row v of the picture, whose place in the layer is `down`.
+  fn across(k: u2, v: u8, down: u8) -> u9 {
+    let by: u8 = ram[15'h1C80];
+    let mode: u2 = k == 1 ? by[1:0] : by[4:3];
+    let begins: u15 = k == 1 ? 15'h1A00 : 15'h3A00;
+    let scroll: u8 = ram[k == 1 ? 15'h180C : 15'h380C];
+    let at: u15 = begins + (mode == 3 ? zext(cat(down - scroll, 1'b0), 15) : mode == 2 ? zext(cat(down[7:3] - scroll[7:3], 4'd0), 15) : 15'd0);
+    return cat(ram[at + 1][0], ram[at]);
+  }
+
+  // Which row of layer k lies at row v of the picture, in column c of the layer.
+  fn down_of(k: u2, v: u8, c: u6) -> u8 {
+    let by: u8 = ram[15'h1C80];
+    let columns: u1 = k == 1 ? by[2] == 1 && by[1] == 0 : by[5] == 1 && by[4] == 0;
+    let begins: u15 = k == 1 ? 15'h1800 : 15'h3800;
+    let whole: u15 = k == 1 ? 15'h1A00 : 15'h3A00;
+    let scroll: u9 = cat(ram[whole | 1][0], ram[whole]);
+    return k == 0 ? v : v + ram[columns == 1 ? begins + zext(c - scroll[8:3], 15) : begins | 12];
+  }
+
+  // Makes the lines say tile c of the line in layer k.
+  proc ask(k: u2, c: u6, v: u8) {
+    if c == 0 {
+      // Lines that scroll across for themselves scroll down as a whole.
+      let turned: u1 = ram[15'h1E80][0];
+      let by: u9 = k == 0 ? 9'd0 : across(k, v, down_of(k, v, 0)) - 6;
+      first = by + (turned == 1 ? (512 - LEFT - WIDTH)[8:0] : LEFT[8:0]);
+    }
+    let at: u6 = first[8:3] + c;
+    let down: u8 = down_of(k, v, at);
+    let place: u11 = cat(down[7:3], at);
+    let own: u8 = ram[cat(2'd0, k, place)];
+    let chosen: u4 = bank_of(own[3:2]);
+    on_layer = k;
+    column = c;
+    tile = place;
+    does = ram[15'h1C00][6] == 1 ? own : cat(own[7:4], chosen[1:0], own[1:0]);
+    upper = chosen[3:2];
+    pixels = does[1] == 1 && ram[15'h1E80][2] == 1 ? ~down[2:0] : down[2:0];
+  }
+
+  comb {
+    dout = ram[a];
+    irq = waits;
+    layer = on_layer;
+    number = cat(ram[cat(2'd2, on_layer, tile)], ram[cat(2'd1, on_layer, tile)]);
+    colour = does;
+    bank = upper;
+    row = pixels;
+    read_number = a[12:5];
+    read_colour = ram[15'h1E00];
+    let read_from: u8 = ram[ram[15'h1E00][3] == 1 ? 15'h1F00 : 15'h1D80];
+    read_bank = ram[15'h1E00][2] == 1 ? read_from[7:6] : read_from[3:2];
+  }
+
+  tick {
+    if asks == 1 {
+      let turned: u1 = ram[15'h1E80][0];
+      let mirrored: u1 = mirror == 1 && ram[15'h1E80][1] == 1;
+      for i: u4 in 0..8 {
+        let x: u9 = cat(column, i[2:0]) - zext(first[2:0], 9);
+        if zext(x, 32) < WIDTH {
+          let k: u3 = mirrored == 1 ? i[2:0] : ~i[2:0];
+          let to: u9 = turned == 1 ? (WIDTH - 1)[8:0] - x : x;
+          drawn[cat(on_layer, to)] = cat(shade, (dots >> cat(k, 2'd0))[3:0]);
+        }
+      }
+      if column != COLUMNS - 1 {
+        ask(on_layer, column + 1, y);
+      } else if on_layer != 2 {
+        ask(on_layer + 1, 0, y);
+      } else {
+        asks = 0;
+      }
+    }
+    if wr == 1 && a < 0x6000 {
+      ram[a] = din;
+    }
+    if raise == 1 && ram[15'h1D00][2] == 1 {
+      waits = 1;
+    }
+    if wr == 1 && a == 0x1D00 && din[2] == 0 {
+      waits = 0;
+    }
+    if begin == 1 {
+      y = ram[15'h1E80][0] == 1 ? ~line : line;
+      asks = 1;
+      ask(0, 0, y);
+    }
+  }
+}

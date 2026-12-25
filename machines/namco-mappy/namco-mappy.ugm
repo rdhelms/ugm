@@ -1,0 +1,334 @@
+// Namco's arcade boards of 1982 to 1985 with two or three 6809s: one runs the game, one makes the sound with Namco's 15XX (machines/namco-15xx), and two chips read the controls and count the coins
+// (machines/namco-io). VIDEO:
+//   0  Super Pac-Man, Pac & Pal, Grobda           a layer of tiles that stands still, 64 sprites of 4 colours
+//   1  Mappy, The Tower of Druaga, Dig Dug II, Motos           a layer of tiles that scrolls, 64 sprites of 16 colours
+//   2  Phozon           as 0, with twice as many tiles, sprites of 8, 16 or 32 pixels each way, and a third 6809 that has the game's memory too
+//
+// Derived from MAME's mappy.cpp, mappy.h, mappy_v.cpp, 74259.cpp, resnet.cpp, tilemap.cpp and drawgfxt.ipp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one pixel, 6.144 MHz. Each processor has a cycle in four ticks, one after the other. A line has 384 ticks, a frame 264 lines, of which the first 224 are shown, 288 pixels each. A line is drawn as it ends.
+// - What a processor reaches differs from board to board, so it is content: `pages` has a byte for each 2 KiB of its addresses, 32 bytes for the game's processor, the sound's and the third, by these numbers:
+//     0  nothing, which reads 0    1  the processor's ROM, at the same address    3  the 15XX's 1 KiB, and then nothing    16 + n  page n of `ram`
+//     4  the chips that read the controls: 0-F the first, 10-1F the second    7  only at 0: a write has the picture turned around (bit 0), and a read, of FF, too
+//     5  only written, and only 0-F: eight switches, of which address bits 3..1 choose one and bit 0 is its level: 0 the sound processor's interrupts, 1 the game's processor's, 2 by VIDEO 1 the picture turned around and by
+//        VIDEO 2 the third processor's interrupts, 3 the sound, 4 the two chips, which it holds in reset at 0, 5 the sound processor and 6 the third one, which it holds in reset at 0. All are 0 at power-on
+//     6  only written: address bits 10..3 say how far the tiles scroll
+// - `board`: 0 and 1 which of machines/namco-io's kinds the two chips are; 2 how many sprites of 16 x 16 pixels the ROM has (Phozon: of 8 x 8, by four), less one; 3 how many colours they have, less one.
+// - Tiles: 8 x 8 pixels of 2 bits, which VIDEO 1 has the other way round in the ROM; 36 x 28 of them are shown. The first 1 KiB (VIDEO 1: 2 KiB) of `ram` has their numbers and the next their colours (bits 5..0), whose bit 6 puts the tile over the sprites, but for its pixels
+//   of one colour, and, by VIDEO 2, bit 7 is the number's bit 8. The two columns on either side, which never scroll, have places of their own.
+// - Sprites: two bytes each in three places of `ram`: the number and the colour; y and x; the flips (bits 0 and 1), sizes (2 and 3; VIDEO 2: 2 to 5, and in 6 and 7 the number's lowest bits), and x's bit 8 (0) and whether it is
+//   left out (1). The last lies over the others. By VIDEO 0 the colours 0 and 1 of a sprite lie over the tiles of bit 6 too.
+// - At the start of the vertical blank the processors are interrupted, each until it switches its interrupts off. 50 microseconds later the two chips run once, if they were not in reset at the blank's start.
+//
+// Not described: the watchdog, the lamps, the coin counter and the coin lock, and in what the Namco chips' own programs differ from what MAME's authors found.
+component namco_mappy(VIDEO: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+
+  const ACROSS: u16 = 288;
+  const SHOWN: u16 = 224;
+  const RUNS: u9 = 308;                // ticks from the vertical blank until the two chips run
+  const SPRITES: u14 = VIDEO == 1 ? 14'h1780 : 14'h0F80;
+  const CLEAR: u5 = VIDEO == 2 ? 5'd15 : 5'd31; // of a tile over the sprites
+  const NONE: u5 = VIDEO == 2 ? 5'd31 : 5'd15;  // of a sprite
+
+  mem maincpu: u8[65536];
+  mem sub: u8[65536];
+  mem sub2: u8[65536];
+  mem characters: u8[8192];
+  mem sprites: u8[32768];
+  mem proms: u8[1312];
+  mem waves: u8[256];
+  mem pages: u8[96];
+  mem board: u8[4];
+  mem wiring: u8[64];
+
+  mem ram: u8[10240];
+  mem screen: u24[64512];
+  mem line_sprite: u5[288];            // the colours of the sprites in the line that is drawn
+
+  inst panel1: cabinet(wiring[i] = wiring[i]);
+  inst panel2: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst first: m6809;
+  inst second: m6809;
+  inst third: m6809;
+  inst voices: namco_15xx(prom = waves);
+  inst io1: namco_io;
+  inst io2: namco_io;
+
+  reg beat: u5;                        // of the sound's sample; bits 1..0 whose cycle ends in this tick
+  reg along: u9;
+  reg line: u9 = SHOWN[8:0];
+  reg starts: u1;                      // the vertical blank has started in the last tick
+  reg irq: u3;                         // by processor
+  reg switches: u8;
+  reg flips: u1;                       // VIDEO 0
+  reg scroll: u8;
+  reg due: u9;                         // ticks until the two chips run, and 1 more; 0: they do not
+
+  wire frame: u1;
+  wire step: u1;
+  wire level: u16;
+
+  host clock main(ticks = 6144000);
+  host video screen(memory = screen, width = SHOWN, height = ACROSS, frame = frame);
+  host audio sound(samples = 192000, strobe = step, channels = [level]);
+  host media maincpu(memory = maincpu);
+  host media sub(memory = sub);
+  host media sub2(memory = sub2);
+  host media characters(memory = characters);
+  host media sprites(memory = sprites);
+  host media proms(memory = proms);
+  host media waves(memory = waves);
+  host media pages(memory = pages);
+  host media board(memory = board);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  // The bits of `lets` are the processors' as `irq` has them.
+  fn lets() -> u3 {
+    return cat(VIDEO == 2 && switches[2] == 1, switches[0], switches[1]);
+  }
+  fn turned_around() -> u1 {
+    return VIDEO == 0 ? flips : VIDEO == 1 ? switches[2] : ram[0x1F7F][0];
+  }
+
+  fn load(which: u2, a: u16) -> u8 {
+    let p: u8 = pages[cat(which, a[15:11])];
+    if p >= 16 {
+      return ram[cat(p[2:0], a[10:0])];
+    }
+    match p {
+      1 => { return which == 0 ? maincpu[a] : which == 1 ? sub[a] : sub2[a]; }
+      3 => { return a[10] == 0 ? voices.dout : 8'd0; }
+      4 => { return a[10:5] != 0 ? 8'd0 : a[4] == 0 ? io1.dout : io2.dout; }
+      7 => { return a[10:0] == 0 ? 8'hFF : 8'd0; }
+      _ => { return 0; }
+    }
+  }
+
+  proc store(which: u2, a: u16, d: u8) {
+    let p: u8 = pages[cat(which, a[15:11])];
+    if p >= 16 {
+      ram[cat(p[2:0], a[10:0])] = d;
+    } else {
+      match p {
+        5 => {
+          if a[10:4] == 0 {
+            let mask: u8 = 8'd1 << a[3:1];
+            switches = a[0] == 1 ? switches | mask : switches & ~mask;
+            if a[0] == 0 {
+              irq = irq & ~cat(VIDEO == 2 && a[3:1] == 2, a[3:1] == 0, a[3:1] == 1);
+            }
+          }
+        }
+        6 => { scroll = a[10:3]; }
+        7 => {
+          if a[10:0] == 0 {
+            flips = d[0];
+          }
+        }
+        _ => { }
+      }
+    }
+  }
+
+  // A pixel of a tile whose lines are two bytes, each four pixels of two bits.
+  fn two_bits(b: u8, x: u2) -> u2 {
+    let s: u8 = b << x;
+    return cat(s[7], s[3]);
+  }
+
+  proc draw_sprite(n: u6, y: u8) {
+    let at: u14 = SPRITES + zext(cat(n, 1'b0), 14);
+    let how: u8 = ram[at + 0x1000];
+    let more: u8 = ram[at + 0x1001];
+    if more[1] == 0 {
+      // the sizes in tiles of 8 pixels, less one
+      let wide: u2 = VIDEO == 2 ? (how[2] == 1 ? 2'd0 : how[3] == 1 ? 2'd3 : 2'd1) : cat(how[2], 1'b1);
+      let high: u2 = VIDEO == 2 ? (how[4] == 1 ? 2'd0 : how[5] == 1 ? 2'd3 : 2'd1) : cat(how[3], 1'b1);
+      let around: u1 = turned_around();
+      let top: u8 = (VIDEO == 2 ? 8'd0 - zext(cat(high, 3'd0), 8) : 8'd1 - (how[3] == 1 ? 8'd16 : 8'd0)) - ram[at + 0x800];
+      let row: u9 = zext(y, 9) + 32 - zext(top, 9);
+      if row < zext(high, 9) * 8 + 8 {
+        let left: u10 = zext(cat(more[0], ram[at + 0x801]), 10) - (VIDEO == 2 ? 10'd69 : 10'd40);
+        let down: u5 = row[4:0] ^ (how[1] ^ around == 1 ? cat(high, 3'd7) : 5'd0);
+        let colour: u8 = ram[at + 1] & board[3];
+        for i: u6 in 0..32 {
+          let x: u10 = left + zext(i, 10);
+          if i[5:3] <= zext(wide, 3) && x < ACROSS[9:0] {
+            let across: u5 = i[4:0] ^ (how[0] ^ around == 1 ? cat(wide, 3'd7) : 5'd0);
+            var place: u14 = 0;
+            if VIDEO == 2 {
+              place = cat(cat(ram[at] & board[2], how[7:6]) + zext(cat(down[4], across[4], down[3], across[3]), 10) & cat(board[2], 2'd3), across[2], down[2:0]);
+            } else {
+              let number: u8 = (ram[at] & ~cat(6'd0, how[3], how[2]) & board[2]) + zext(cat(down[4], across[4]), 8);
+              place = cat(number, down[3], across[3:2], down[2:0]);
+            }
+            let low: u2 = two_bits(sprites[zext(place, 15)], across[1:0]);
+            let found: u4 = VIDEO == 1 ? proms[0x120 + zext(cat(colour[5:0], low, two_bits(sprites[zext(place, 15) + (zext(board[2], 15) + 1) * 64], across[1:0])), 11)][3:0]
+              : proms[(VIDEO == 2 ? 11'h400 : 11'h120) + zext(cat(colour[5:0], low), 11)][3:0];
+            let c: u5 = cat(VIDEO == 2, found);
+            if c != NONE {
+              line_sprite[x[8:0]] = c;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // The colours, through resistors: of 1000, 470 and 220 ohms, the last two for blue, or on Phozon of 2200, 1000, 470 and 220.
+  const THREE: u8[8] = [0, 33, 71, 104, 151, 184, 222, 255];
+  const TWO: u8[4] = [0, 81, 174, 255];
+  const FOUR: u8[16] = [0, 14, 31, 46, 67, 81, 98, 112, 143, 157, 174, 188, 209, 224, 241, 255];
+  fn colour_of(c: u5) -> u24 {
+    let at: u11 = zext(c, 11);
+    let b: u8 = proms[at];
+    return VIDEO == 2 ? cat(FOUR[b[3:0]], FOUR[proms[at + 0x100][3:0]], FOUR[proms[at + 0x200][3:0]]) : cat(THREE[b[2:0]], THREE[b[5:3]], TWO[b[7:6]]);
+  }
+
+  proc draw(y: u8) {
+    for x: u9 in 0..288 {
+      line_sprite[x] = NONE;
+    }
+    for n: u7 in 0..64 {
+      draw_sprite(n[5:0], y);
+    }
+    let around: u1 = turned_around();
+    for x: u9 in 0..288 {
+      let h: u9 = around == 1 ? 9'd287 - x : x;
+      let column: u6 = h[8:3] - 2;
+      let still: u9 = around == 1 ? 9'd223 - zext(y, 9) : zext(y, 9);
+      let v: u9 = VIDEO == 1 && column[5] == 0 ? still + zext(scroll, 9) : still;
+      let row: u5 = v[7:3] + 2;
+      let at: u14 = VIDEO == 1 ? zext(column[5] == 0 ? cat(v[8:3], column[4:0]) : cat(4'hF, column[1:0], v[7], row[3:0]), 14) : zext(column[5] == 0 ? cat(row, column[4:0]) : cat(column[4:0], row), 14);
+      let how: u8 = ram[at + (VIDEO == 1 ? 14'h800 : 14'h400)];
+      let pixel: u2 = two_bits(characters[cat(VIDEO == 2 && how[7] == 1, ram[at], ~h[2], v[2:0])] ^ (VIDEO == 1 ? 8'hFF : 8'd0), h[1:0]);
+      let found: u4 = proms[(VIDEO == 2 ? 11'h300 : 11'h20) + zext(cat(how[5:0], pixel), 11)][3:0];
+      let tile: u5 = VIDEO == 2 ? cat(1'b0, found) : cat(1'b1, VIDEO == 0 ? ~found : found);
+      let sprite: u5 = line_sprite[x];
+      let over: u1 = how[6] == 1 && tile != CLEAR && (VIDEO != 0 || sprite > 1);
+      screen[zext(x, 16) * SHOWN + SHOWN - 1 - zext(y, 16)] = colour_of(sprite == NONE || over == 1 ? tile : sprite);
+    }
+  }
+
+  comb {
+    panel1.p1 = p1;
+    panel1.p2 = p2;
+    panel1.p3 = p3;
+    panel1.p4 = p4;
+    panel2.p1 = p1;
+    panel2.p2 = p2;
+    panel2.p3 = p3;
+    panel2.p4 = p4;
+    frame = starts;
+
+    let turn_of: u2 = beat[1:0];
+    let a: u16 = turn_of == 0 ? first.addr : turn_of == 1 ? second.addr : third.addr;
+    let d: u8 = turn_of == 0 ? first.dout : turn_of == 1 ? second.dout : third.dout;
+    let writes: u1 = turn_of == 0 ? first.valid == 1 && first.rw == 0 : turn_of == 1 ? switches[5] == 1 && second.valid == 1 && second.rw == 0 : turn_of == 2 && VIDEO == 2 && switches[6] == 1 && third.valid == 1 && third.rw == 0;
+    let p: u8 = turn_of == 3 ? 8'd0 : pages[cat(turn_of, a[15:11])];
+    let chips: u1 = p == 4 && a[10:5] == 0;
+
+    voices.addr = a[9:0];
+    voices.din = d;
+    voices.wr = writes == 1 && p == 3 && a[10] == 0;
+    voices.enable = switches[3];
+    voices.step = beat == 0;
+    step = voices.step;
+    level = voices.level;
+
+    let reads: u32 = panel1.switches;
+    io1.kind = board[0][1:0];
+    io1.addr = a[3:0];
+    io1.din = d[3:0];
+    io1.wr = writes == 1 && chips == 1 && a[4] == 0;
+    io1.res = ~switches[4];
+    io1.run = due == 1;
+    io1.in0 = cat(reads[15:12], reads[15:12]);
+    io1.in1 = reads[3:0];
+    io1.in2 = reads[7:4];
+    io1.in3 = reads[11:8];
+    io2.kind = board[1][1:0];
+    io2.addr = a[3:0];
+    io2.din = d[3:0];
+    io2.wr = writes == 1 && chips == 1 && a[4] == 1;
+    io2.res = ~switches[4];
+    io2.run = due == 1;
+    io2.in0 = reads[31:24];
+    io2.in1 = reads[19:16];
+    io2.in2 = reads[23:20];
+    io2.in3 = panel2.switches[3:0];
+
+    first.clock_enable = turn_of == 0;
+    first.nmi = 0;
+    first.firq = 0;
+    first.irq = irq[0];
+    first.res = 0;
+    first.din = load(0, first.addr);
+    second.clock_enable = turn_of == 1;
+    second.nmi = 0;
+    second.firq = 0;
+    second.irq = irq[1];
+    second.res = ~switches[5];
+    second.din = load(1, second.addr);
+    third.clock_enable = VIDEO == 2 && turn_of == 2;
+    third.nmi = 0;
+    third.firq = 0;
+    third.irq = irq[2];
+    third.res = ~switches[6];
+    third.din = load(2, third.addr);
+  }
+
+  // At power-on the beam is at the start of the vertical blank, whose interrupt is not raised.
+  tick {
+    match beat[1:0] {
+      0 => {
+        if first.valid == 1 {
+          if first.rw == 0 {
+            store(0, first.addr, first.dout);
+          } else if VIDEO == 0 && first.addr[10:0] == 0 && pages[zext(first.addr[15:11], 7)] == 7 {
+            flips = 1;
+          }
+        }
+      }
+      1 => {
+        if switches[5] == 1 && second.valid == 1 && second.rw == 0 {
+          store(1, second.addr, second.dout);
+        }
+      }
+      2 => {
+        if VIDEO == 2 && switches[6] == 1 && third.valid == 1 && third.rw == 0 {
+          store(2, third.addr, third.dout);
+        }
+      }
+      _ => { }
+    }
+    beat = beat + 1;
+    if due != 0 {
+      due = due - 1;
+    }
+
+    starts = 0;
+    if along == 383 {
+      along = 0;
+      if line < SHOWN[8:0] {
+        draw(line[7:0]);
+      }
+      line = line == 263 ? 9'd0 : line + 1;
+      if line == SHOWN[8:0] {
+        starts = 1;
+        irq = irq | lets();
+        if switches[4] == 1 {
+          due = RUNS;
+        }
+      }
+    } else {
+      along = along + 1;
+    }
+  }
+}

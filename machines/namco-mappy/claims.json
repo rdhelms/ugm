@@ -1,0 +1,52 @@
+{
+  "machine": "namco-mappy",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-namco-mappy",
+      "subject": "namco_mappy",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 17 runs of checks/namco-mappy-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards (mappy.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory that the processors share and work in, and, in the runs of the sound, every sample from the sixth on. 6 draw 60 frames of random tiles, sprites of every shape, scrolls and colours, changed in every frame, some of them turned around, on six of the eight games' boards. 3 have the two processors, or Phozon's three, write and read their memories in turns and count their interrupts. 6 give the chips that read the controls 200 random orders, with the controls and coins of every frame, and keep every answer: these chips' own programs are unpublished, so MAME's answers are what its authors found out, and no more is claimed here. 2 play random sounds on the 15XX. Not compared: the watchdog, the lamps, and the coin lock of Pac & Pal and Motos, which is not described.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/namco/mappy.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/mappy.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's mappy.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/mappy.cpp"
+        }
+      },
+      "check": "namco-mappy-mame",
+      "expect": {
+        "unit": "run",
+        "total": 17,
+        "passing": 17
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "namco_mappy",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), namco_mappy runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that namco_mappy uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs namco_mappy). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "namco-mappy-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

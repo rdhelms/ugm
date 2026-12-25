@@ -1,0 +1,263 @@
+// Toaplan's GP9001, the chip that draws the picture of its arcade boards from 1991 on and of Raizing's after them: three layers of tiles that scroll
+// each on its own, and 256 sprites, of 16 colours each.
+//
+// Derived from MAME's gp9001.cpp and gp9001.h (BSD-3-Clause, revision mame0270) and of MAME's own tilemap.cpp, by which that places the tiles; see
+// about.json derivedFrom.
+//
+// The processor's side is four words, of which `at` says one; in a tick with `wr` it is written, in a tick with `rd` read:
+//   0 the place in the chip's memory    1 the word there; each access moves the place on by 1    2 which register, in bits 7 and 3..0
+//   3 written, that register; read, `blank` in bit 0
+// The memory: 0 to 7FF, 800 to FFF and 1000 to 17FF are the layers 0 to 2, 32 x 32 tiles of 16 x 16 pixels each, row by row, a tile two words: its priority
+// (bits 11..9; bit 8 does not count) and colours (6..0), and its number. 1800 to 1BFF, and 1C00 to 1FFF too, are the sprites, four words each:
+//   0  bit 15 it is shown    bit 14 it is placed from where the sprite shown before it is    13 and 12 it is turned over top to bottom and left to right
+//      11..8 its priority    7..2 its colours    1 and 0 its number's highest bits
+//   1  its number, of 8 x 8 pixels    2 and 3  bits 15..7 its x and y; bits 3..0 how many times 8 pixels it is wide and high, less 1. Its parts follow one
+//      another in the ROM row by row.
+// The registers 0 to 5 are the x and y of each layer's scroll, 6 and 7 the sprites'; written as 80 to 87, that also turns the layer, or the place of
+// the sprites, round from left to right (x) or top to bottom (y). A write of E or F ends the interrupt, which `raise` starts.
+//
+// - In a tick with `draw` the chip draws a whole picture into `picture`, a word for each of 320 x 240 pixels, of which bits 10..0 are the colour, 0 where
+//   nothing is. A layer or a sprite is drawn over what has at most its own priority, the layers first, by number, and then the sprites in order. The colour 0 of 16 is
+//   transparent. The chip has time for 113184 cycles of drawing sprites, 8 for each of the 256 and 32 for each 8 x 8 pixels of one that is shown.
+// - It draws the sprites from a copy, which it makes in a tick with `keep`, after a drawing in the same tick; with `live` = 1 from its memory itself.
+// - `rom` has `count` parts of 8 x 8 pixels in two halves, which have 16 bytes of each, 2 for a row: bit 7 of them is the left pixel, and the first half's two
+//   bytes have the lowest bit of the colours and the next, the second's the other two. A tile is four parts, the upper two first. With `banked` = 1 a part's number is 19 bits: its bits 17..15 choose one of eight numbers of 4 bits,
+//   its new bits 18..15, which a tick with `bank_wr` sets.
+component gp9001(SIZE: u32 = 16777216) {
+  in at: u2;
+  in wr: u1;
+  in rd: u1;
+  in uds: u1;
+  in lds: u1;
+  in din: u16;
+  out dout: u16;
+  in blank: u1;
+  in raise: u1;
+  out irq: u1;
+  in draw: u1;
+  in keep: u1;
+  in live: u1;
+  in count: u20;
+  in banked: u1;
+  in bank_wr: u1;
+  in bank_at: u3;
+
+  const WIDTH: u32 = 320;
+  const HEIGHT: u32 = 240;
+  const TIME: u18 = 113184;
+
+  mem rom: u8[SIZE];
+  mem tiles: u16[6144];
+  mem sprites: u16[1024];
+  mem kept: u16[1024];
+  mem bank: u4[8];
+  mem scroll: u16[6];
+  mem turned: u1[8];
+  mem picture: u16[76800];     // bits 15..11: 1 more than the priority there; 0: nothing
+  reg place: u16;
+  reg register: u8;
+  reg sprites_x: u9 = 0x034;   // what the chip takes from a sprite's place
+  reg sprites_y: u9 = 0x011;
+  reg asks: u1;
+
+  fn merged(old: u16) -> u16 {
+    return cat(uds == 1 ? din[15:8] : old[15:8], lds == 1 ? din[7:0] : old[7:0]);
+  }
+
+  // The number of a part, before what is left when `count` divides it is taken.
+  fn chosen(n: u18) -> u19 {
+    return banked == 1 ? cat(bank[n[17:15]], n[14:0]) : zext(n, 19);
+  }
+
+  fn within(n: u20) -> u19 {
+    return (n < count ? n : n % count)[18:0];
+  }
+
+  // Row `y` of a part: bits 31..24 are the lowest bits of its colours.
+  fn row(n: u19, y: u3) -> u32 {
+    let p: u24 = cat(1'b0, n, y, 1'b0);
+    let q: u24 = p + cat(count, 4'd0);
+    return cat(rom[p], rom[p | 1], rom[q], rom[q | 1]);
+  }
+
+  fn pixel(e: u32, x: u3) -> u4 {
+    let k: u5 = zext(~x, 5);
+    return cat((e >> k)[0], (e >> (k + 8))[0], (e >> (k + 16))[0], (e >> (k + 24))[0]);
+  }
+
+  // Draws line y of layer k.
+  proc layer(k: u2, y: u8) {
+    let turn_x: u1 = turned[cat(k, 1'b0)];
+    let turn_y: u1 = turned[cat(k, 1'b1)];
+    let scroll_x: u9 = scroll[cat(k, 1'b0)][8:0];
+    let scroll_y: u9 = scroll[cat(k, 1'b1)][8:0];
+    let more: u9 = cat(6'd0, k, 1'b0);
+    // The first column, from the left or, of a turned layer, from the right.
+    let first: u9 = turn_x == 1 ? scroll_x - 0x169 + more : scroll_x - 0x1D6 - more;
+    let down: u9 = turn_y == 1 ? scroll_y - 0x011 - zext(y, 9) : scroll_y - 0x1EF + zext(y, 9);
+    let line: u17 = (zext(y, 32) * WIDTH)[16:0];
+    for g: u6 in 0..41 {
+      let u: u6 = first[8:3] + g;
+      let what: u13 = cat(k, down[8:4], u[5:1], 1'b0);
+      let does: u16 = tiles[what];
+      let part: u18 = cat(tiles[what | 1], down[3], u[0]);
+      let e: u32 = row(within(zext(chosen(part), 20)), down[2:0]);
+      if e != 0 {
+        let rank: u5 = zext(cat(does[11:9], 1'b0), 5) + 1;
+        for b: u4 in 0..8 {
+          let j: u9 = cat(g, b[2:0]) - zext(first[2:0], 9);
+          let c: u4 = pixel(e, b[2:0]);
+          if c != 0 && j < 320 {
+            let to: u17 = line + zext(turn_x == 1 ? 319 - j : j, 17);
+            if rank >= picture[to][15:11] {
+              picture[to] = cat(rank, does[6:0], c);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  fn sprite_word(n: u8, w: u2) -> u16 {
+    return live == 1 ? sprites[cat(n, w)] : kept[cat(n, w)];
+  }
+
+  // Where a sprite starts, from its place of 9 bits, in two's complement.
+  fn start_of(p: u9, flip: u1) -> u12 {
+    return flip == 1 ? zext(p, 12) - 7 - (p >= 0x1C7 ? 12'h200 : 12'd0) : zext(p, 12) - (p >= 0x180 ? 12'h200 : 12'd0);
+  }
+
+  // Draws 8 x 8 pixels of a sprite at x and y.
+  proc part_of(n: u19, x: u12, y: u12, flip_x: u1, flip_y: u1, rank: u5, colour: u6) {
+    if x + 7 < 327 && y + 7 < 247 {
+      for r: u4 in 0..8 {
+        let to_y: u12 = y + zext(r, 12);
+        if to_y < 240 {
+          let e: u32 = row(n, flip_y == 1 ? ~r[2:0] : r[2:0]);
+          if e != 0 {
+            let line: u17 = (zext(to_y, 32) * WIDTH)[16:0];
+            for b: u4 in 0..8 {
+              let to_x: u12 = x + zext(b, 12);
+              let c: u4 = pixel(e, flip_x == 1 ? ~b[2:0] : b[2:0]);
+              if c != 0 && to_x < 320 {
+                let to: u17 = line + zext(to_x, 17);
+                if rank >= picture[to][15:11] {
+                  picture[to] = cat(rank, 1'b0, colour, c);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  proc draw_sprites() {
+    var last_x: u9 = 0 - sprites_x;
+    var last_y: u9 = 0 - sprites_y;
+    var time: u18 = 0;
+    for s: u9 in 0..256 {
+      let does: u16 = sprite_word(s[7:0], 0);
+      time = time + 8;
+      if does[15] == 1 && time <= TIME {
+        let in_x: u16 = sprite_word(s[7:0], 2);
+        let in_y: u16 = sprite_word(s[7:0], 3);
+        last_x = in_x[15:7] + (does[14] == 1 ? last_x : 0 - sprites_x);
+        last_y = in_y[15:7] + (does[14] == 1 ? last_y : 0 - sprites_y);
+        let turn_x: u1 = turned[6];
+        let turn_y: u1 = turned[7];
+        let from_x: u12 = start_of(last_x, does[12]);
+        let from_y: u12 = start_of(last_y, does[13]);
+        let x: u12 = turn_x == 1 ? 320 - from_x : from_x;
+        let y: u12 = turn_y == 1 ? 240 - from_y : from_y;
+        let flip_x: u1 = does[12] ^ turn_x;
+        let flip_y: u1 = does[13] ^ turn_y;
+        var part: u20 = zext(chosen(cat(does[1:0], sprite_word(s[7:0], 1))), 20);
+        for down: u5 in 0..16 {
+          if down[3:0] <= in_y[3:0] {
+            for across: u5 in 0..16 {
+              if across[3:0] <= in_x[3:0] {
+                time = time + 32;
+                if time <= TIME {
+                  let far_x: u12 = cat(5'd0, across[3:0], 3'd0);
+                  let far_y: u12 = cat(5'd0, down[3:0], 3'd0);
+                  part_of(within(part), flip_x == 1 ? x - far_x : x + far_x, flip_y == 1 ? y - far_y : y + far_y, flip_x, flip_y,
+                    zext(does[11:8], 5) + 1, does[7:2]);
+                  part = part + 1;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  proc set_register() {
+    let n: u4 = register[3:0];
+    if n < 6 {
+      scroll[n[2:0]] = merged(scroll[n[2:0]]);
+    } else if n == 6 {
+      let to_x: u16 = din - (register[7] == 1 ? 16'h17B : 16'h1CC);
+      sprites_x = cat(uds == 1 ? to_x[8] : sprites_x[8], lds == 1 ? to_x[7:0] : sprites_x[7:0]);
+    } else if n == 7 {
+      let to_y: u16 = din - (register[7] == 1 ? 16'h108 : 16'h1EF);
+      sprites_y = cat(uds == 1 ? to_y[8] : sprites_y[8], lds == 1 ? to_y[7:0] : sprites_y[7:0]);
+    } else if n >= 14 {
+      asks = 0;
+    }
+    if n < 8 {
+      turned[n[2:0]] = register[7];
+    }
+  }
+
+  comb {
+    irq = asks;
+    dout = at == 1 ? (place[12:11] == 3 ? sprites[place[9:0]] : tiles[place[12:0]]) : at == 3 ? zext(blank, 16) : 16'hFFFF;
+  }
+
+  tick {
+    if wr == 1 {
+      if at == 0 {
+        place = merged(place);
+      } else if at == 1 {
+        if place[12:11] == 3 {
+          sprites[place[9:0]] = merged(sprites[place[9:0]]);
+        } else {
+          tiles[place[12:0]] = merged(tiles[place[12:0]]);
+        }
+        place = place + 1;
+      } else if at == 2 {
+        if lds == 1 {
+          register = din[7:0] & 0x8F;
+        }
+      } else {
+        set_register();
+      }
+    } else if rd == 1 && at == 1 {
+      place = place + 1;
+    }
+    if bank_wr == 1 {
+      bank[bank_at] = din[3:0];
+    }
+    if raise == 1 {
+      asks = 1;
+    }
+    if draw == 1 {
+      for i: u32 in 0..WIDTH * HEIGHT {
+        picture[i] = 0;
+      }
+      for k: u2 in 0..3 {
+        for line: u8 in 0..240 {
+          layer(k, line);
+        }
+      }
+      draw_sprites();
+    }
+    if keep == 1 {
+      for w: u11 in 0..1024 {
+        kept[w[9:0]] = sprites[w[9:0]];
+      }
+    }
+  }
+}

@@ -52,6 +52,7 @@ import { tic80Core } from './tic80-core.ts';
 import { webassemblyTestsuite } from './webassembly-testsuite.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
 import { i8088SingleStep } from './i8088-singlestep.ts';
+import { v20SingleStep, v20SingleStepClocks } from './v20-singlesteptests.ts';
 import { x87Host } from './x87-host.ts';
 import { x87Trans } from './x87-trans.ts';
 import { i386SingleStep, i386SingleStepBus, i386SingleStepClocks, i386SingleStepCycleClocks } from './i386-singlestep.ts';
@@ -168,6 +169,7 @@ import { cps1Mame } from './cps1-mame.ts';
 import { galaxianMame } from './galaxian-mame.ts';
 import { galaxianSoundMame } from './galaxian-sound-mame.ts';
 import { taitoF2Mame } from './taito-f2-mame.ts';
+import { taitoXMame } from './taito-x-mame.ts';
 import { capcom1984Mame } from './capcom-1984-mame.ts';
 import { capcom8bitMame } from './capcom-8bit-mame.ts';
 import { iremM52Mame } from './irem-m52-mame.ts';
@@ -176,13 +178,24 @@ import { williamsMame } from './williams-6809-mame.ts';
 import { ladyBugMame } from './lady-bug-mame.ts';
 import { mcr3Mame } from './mcr3-mame.ts';
 import { mcrMame } from './mcr-mame.ts';
+import { iremM72Mame } from './irem-m72-mame.ts';
+import { k052001Mame } from './k052001-mame.ts';
+import { konami052001Mame } from './konami-052001-mame.ts';
+import { konami053251Mame } from './konami-053251-mame.ts';
+import { konamiTmntMame } from './konami-tmnt-mame.ts';
+import { namcoMappyMame } from './namco-mappy-mame.ts';
+import { nemesisMame } from './nemesis-mame.ts';
+import { downtownMame } from './downtown-mame.ts';
 import { setaMame } from './seta-mame.ts';
 import { cave68000Mame } from './cave-68000-mame.ts';
+import { namco8bitMame } from './namco-8bit-mame.ts';
 import { namcoSystem1Mame } from './namco-system1-mame.ts';
 import { snkZ80Mame } from './snk-z80-mame.ts';
 import { snk68Mame } from './snk68-mame.ts';
 import { tecmoBoardMame } from './tecmo-board-mame.ts';
+import { tnzsMame } from './tnzs-mame.ts';
 import { toaplan1Mame } from './toaplan1-mame.ts';
+import { toaplan2Mame } from './toaplan2-mame.ts';
 import { macMame } from './mac-mame.ts';
 import { qlMame } from './ql-mame.ts';
 import { x68000Mame } from './x68000-mame.ts';
@@ -337,18 +350,27 @@ export const CHECKS: Check[] = [
   galaxianMame,
   galaxianSoundMame,
   taitoF2Mame,
+  taitoXMame,
   capcom1984Mame,
   capcom8bitMame,
   ladyBugMame,
   mcr3Mame,
   mcrMame,
+  iremM72Mame,
+  konami052001Mame, konami053251Mame, konamiTmntMame,
+  namcoMappyMame,
+  nemesisMame,
+  downtownMame,
   setaMame,
   cave68000Mame,
+  namco8bitMame,
   namcoSystem1Mame,
   snkZ80Mame,
   snk68Mame,
   tecmoBoardMame,
+  tnzsMame,
   toaplan1Mame,
+  toaplan2Mame,
   williamsMame,
   iremM52Mame,
   iremM62Mame,
@@ -357,7 +379,7 @@ export const CHECKS: Check[] = [
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
   luaCompiler, luaPrograms, luaTestsuite, tic80Core, webassemblyTestsuite, wasm4Runtime, wasm4Sound,
-  i8088SingleStep, sharedComponentCheck('x86-x86-of-i8088', 'x86', 'i8088', 'x86'),
+  v20SingleStep, v20SingleStepClocks, i8088SingleStep, sharedComponentCheck('x86-x86-of-i8088', 'x86', 'i8088', 'x86'),
   i386SingleStep,
   i386SingleStepBus,
   i386SingleStepClocks,
@@ -385,7 +407,7 @@ export const CHECKS: Check[] = [
   suzyHandy,
   mikeyHandy,
   lynxHandy,
-  m6800Mame, m6809Mame, vectrexTestCardCheck,
+  m6800Mame, m6809Mame, k052001Mame, vectrexTestCardCheck,
   mariaMame, atari7800TestCardCheck,
   gbaAresWasm, gbaHomebrew,
   gbaJsmolka,
