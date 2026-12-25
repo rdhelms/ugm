@@ -1,6 +1,6 @@
 // The game sets that MAME's drivers give for a board, as data: which ROMs a set has (each by its name, size and SHA-1),
 // where each goes in the board's storages, and how the board's inputs are wired, read out of the text of the driver's
-// source file. They make a machine's sets.json (web/sets.ts), and test/arcade-sets.test.ts makes them again from
+// source file. They make a machine's sets.json (web/sets.ts), and test/sets.test.ts makes them again from
 // MAME's sources and compares.
 //
 // The driver's text comes through the licence gate (mame.ts). The C preprocessor expands it, without its #include lines
@@ -26,9 +26,14 @@ import { cps1Data } from './mame-cps1.ts';
 import { galaxianData } from './mame-galaxian.ts';
 import { taitoF2Data } from './mame-taito-f2.ts';
 import { mcr3Data, mcrData } from './mame-mcr.ts';
+import { namco8bitData } from './mame-namco-8bit.ts';
+import { namcoMappyData } from './mame-namco-mappy.ts';
+import { iremM72Data } from './mame-irem-m72.ts';
+import { nemesisData } from './mame-nemesis.ts';
 import { setaData } from './mame-seta.ts';
 import { tms1000Games } from './mame-tms1000-games.ts';
 import { toaplan1Data } from './mame-toaplan1.ts';
+import { toaplan2Data } from './mame-toaplan2.ts';
 import { string, value } from './c-text.ts';
 import { nodeEnv } from './corpus.ts';
 import { gated, MAME_REVISION } from './mame.ts';
@@ -40,11 +45,21 @@ const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, n
   'cave-68000': () => caveData,
   cps1: ([video]) => cps1Data(video),
   'galaxian-board': () => galaxianData,
+  'irem-m72': () => iremM72Data,
   mcr: () => mcrData,
   mcr3: () => mcr3Data,
+  'namco-8bit': () => namco8bitData,
+  'namco-mappy': () => namcoMappyData,
+  nemesis: () => nemesisData,
   seta: () => setaData,
+  downtown: () => setaData,
   'taito-f2': () => taitoF2Data,
+  'taito-x': () => (g, regions) => ({ board: Uint8Array.from([Math.log2(regions.get('gfx1')! / 128), g.machine === 'daisenpu' ? 0xee : 0xf6, regions.get('audiocpu')! / 0x4000 - 1, 0]) }),
+  tnzs: () => (g, regions) => ({ board: Uint8Array.from([
+    Math.log2(regions.get('gfx1')! / 128), g.machine === 'insectx' ? 1 : 3, { extrmatn: 0, plumppop: 0, arknoid2: 0, tnzsb: 2, kabukiz: 3 }[g.machine] ?? 1, ['tnzs', 'tnzsb', 'kabukiz'].includes(g.machine) ? 1 : 0,
+  ]) }),
   toaplan1: () => toaplan1Data,
+  toaplan2: () => toaplan2Data,
 };
 
 const LOADS: [string, string][] = [
@@ -146,7 +161,7 @@ export function said(text: string): Said[] {
 }
 
 export type Rom = { name: string; sha1: string | null; bytes: number; region: string; loads: { at: number; from: number; count: number; group: number; skip: number; reverse: boolean; bits: number; shift: number }[]; bios: number };
-export type Region = { name: string; bytes: number; fill: number; invert: boolean; plain: boolean; filled: number; rest: number; copies: Copy[] }; // plain: nothing but ROMs' loads, its own or copied, fills it up to the byte `filled`, and bytes `rest` from there on
+export type Region = { name: string; bytes: number; fill: number; invert: boolean; plain: boolean; filled: number; rest: number; to: number; copies: Copy[] }; // plain: nothing but ROMs' loads, its own or copied, fills it up to the byte `filled`, and bytes `rest` from there to `to`
 export type Copy = { region: string; from: number; at: number; count: number };
 export type Driver = { games: Game[]; roms: Map<string, { roms: Rom[]; regions: Region[] }>; ports: Map<string, Said[]> };
 
@@ -168,7 +183,7 @@ export function readDriver(texts: string[]): Driver {
       } else if (name === 'ROMS') out.roms.set(args[0], set = { roms: [], regions: [] });
       else if (name === 'REGION') {
         const flags = value(args[2].replace(/ROMREGION_\w+/g, '0'));
-        set!.regions.push({ name: string(args[1]), bytes: value(args[0]), fill: (flags >> 16) & 0xff, invert: (flags & 0x800) !== 0, plain: true, filled: value(args[0]), rest: 0, copies: [] });
+        set!.regions.push({ name: string(args[1]), bytes: value(args[0]), fill: (flags >> 16) & 0xff, invert: (flags & 0x800) !== 0, plain: true, filled: value(args[0]), rest: 0, to: value(args[0]), copies: [] });
       } else if (name === 'LOAD') {
         const flags = value(args[4].replace(/ROM_OPTIONAL/g, '0'));
         const sha1 = string(args[3]);
@@ -180,7 +195,7 @@ export function readDriver(texts: string[]): Driver {
       } else if (name === 'CONTINUE') { rom!.loads.push({ ...rom!.loads.at(-1)!, at: value(args[0]), from: read, count: value(args[1]) }); read += value(args[1]); rom!.bytes = Math.max(rom!.bytes, read); }
       else if (name === 'IGNORE') { read += value(args[0]); rom!.bytes = Math.max(rom!.bytes, read); }
       else if (name === 'RELOAD') { rom!.loads.push({ ...rom!.loads.at(-1)!, at: value(args[0]), from: 0, count: value(args[1]) }); read = value(args[1]); }
-      else if (name === 'FILL') { const r = region(); if (value(args[0]) + value(args[1]) === r.bytes) { r.filled = value(args[0]); r.rest = value(args[2]); } else r.plain = false; }
+      else if (name === 'FILL') { const r = region(); r.plain &&= r.filled === r.bytes; r.filled = value(args[0]); r.to = value(args[0]) + value(args[1]); r.rest = value(args[2]); }
       else if (name === 'COPY') region().copies.push({ region: string(args[0]), from: value(args[1]), at: value(args[2]), count: value(args[3]) });
       else if (name === 'PORTS') out.ports.set(args[0], ports = []);
       else ports?.push(s);
@@ -300,9 +315,10 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
       const names = [r.name, ...r.copies.map((c) => c.region)];
       if (files.some((x) => names.includes(x.region) && x.sha1 === null)) { lacks = true; break; }
       // Where its ROMs leave nothing open below them, those last bytes are what the region holds before its ROMs are loaded.
-      const whole = r.filled < r.bytes && r.filled !== storage.used && files.filter((x) => x.region === r.name && x.bios <= 1).flatMap((x) => x.loads).filter((l) => l.skip === 0).sort((a, b) => a.at - b.at)
+      const read = Math.min(storage.used ?? r.bytes, r.bytes);
+      const whole = r.filled < read && files.filter((x) => x.region === r.name && x.bios <= 1).flatMap((x) => x.loads).filter((l) => l.skip === 0).sort((a, b) => a.at - b.at)
         .reduce((to, l) => (l.at <= to ? Math.max(to, l.at + l.count) : to), 0) >= r.filled;
-      if (!r.plain || (r.filled !== r.bytes && r.filled !== storage.used && !whole)) throw new Error(`${game.name}: region ${r.name} is filled in a way that this does not read`);
+      if (!r.plain || (r.filled < read && (!whole || r.to < read))) throw new Error(`${game.name}: region ${r.name} is filled in a way that this does not read`);
       if (r.invert && !storage.inverted) throw new Error(`${game.name}: region ${r.name} is inverted`);
       const first = whole ? r.rest : r.fill;
       if (first) fill[storage.name] = [first, (storage.at ?? 0) + r.bytes];

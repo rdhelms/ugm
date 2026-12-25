@@ -1,0 +1,178 @@
+// Konami's boards of 1985: Nemesis and Konami GT on boards of their own, and Gradius, TwinBee, Galactic Warriors and Konami RF2 on the
+// GX400, for which each game was a small board of ROMs. A Z80 at half of 3.579545 MHz plays two AY-3-8910s and Konami's 005289, and
+// on the GX400 a VLM5030, which speaks.
+//
+// Derived from MAME's nemesis.cpp, ay8910.cpp, flt_rc.cpp and 74259.cpp (BSD-3-Clause, revision mame0270); see about.json
+// derivedFrom. Evidence: claims.json (checks/nemesis-mame.ts). machines/nemesis/nemesis-board.ugm has the rest of the board, and says what the
+// storages hold. `board` byte 6 is 1 for the GX400, whose Z80 has 8 KiB of ROM, 16 KiB of RAM that the 68000 reads and writes too
+// and 2 KiB from which the VLM5030 speaks, and gets an NMI at the start of each vertical blank; else the Z80 has 16 KiB of
+// ROM and 2 KiB of RAM. Byte 7 is how loud the 005289 is.
+//
+// - The first AY-3-8910's three outputs are joined; its port A gives the Z80 a count of 512 of its cycles, and whether
+//   the VLM5030 speaks. The ports of the second choose the waves and volumes of the 005289.
+// - On the GX400 the address of a write to E007 (its bit 11) puts 33 nF beside each output of the second. TURN = 1 is a cabinet whose
+//   monitor is turned a quarter turn (MAME's ROT90).
+component nemesis(TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  const WIDTH: u32 = TURN == 0 ? 256 : 224;
+  const HEIGHT: u32 = TURN == 0 ? 224 : 256;
+  // Of the way to where the capacitor goes, in 65536ths, what it goes in 8 cycles: 33 nF by 1356 Ohm and 10000 Ohm beside each other.
+  const GOES: u32 = 7028;
+
+  mem soundcpu: u8[16384];
+  mem waves: u8[512];
+  mem wiring: u8[96];
+  mem turns: u8[48];
+  mem built: u8[8];            // `board`
+  mem shared: u8[16384];       // on the other boards the Z80's own, 2 KiB of it
+  mem voice_ram: u8[2048];
+  mem held: u32[3];            // by the capacitors, in 16ths of the outputs' numbers
+
+  inst board: nemesis_board(TURN = TURN, wiring[i] = wiring[i], turns[i] = turns[i], board[i] = built[i], shared[i] = shared[i]);
+  inst cpu: z80;
+  inst psg1: ay38910;
+  inst psg2: ay38910;
+  inst waver: k005289(waves[i] = waves[i]);
+  inst voice: vlm5030(SIZE = 2048, rom[i] = voice_ram[i]);
+
+  reg due: u21;                // of a cycle of 3.579545 MHz, in 1843200ths
+  reg second: u1;              // of its two cycles in one of the Z80's
+  reg cycles: u13;             // of the Z80
+  reg voice_cycle: u9;
+  reg irq: u1;
+  reg nmi: u1;
+  reg spoken: u8;              // what the VLM5030 gets
+  reg lines: u7;               // the last address bits for it
+  reg joins: u1;               // the capacitors
+  reg sum: u16;                // the 005289's levels of the AY-3-8910s' 16 cycles
+  reg wave: u16;
+
+  wire fast: u1;               // a cycle of 3.579545 MHz ends with this tick,
+  wire slow: u1;               // and one of the Z80's
+  wire stores: u1;
+  wire loads: u1;
+  wire filters: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 9216000);
+  host video screen(memory = board.screen, width = WIDTH, height = HEIGHT, frame = board.frame);
+  host audio sound(samples = 3579545, seconds = 16, strobe = psg1.strobe, channels = [sound]);
+  host media maincpu(memory = board.maincpu);
+  host media soundcpu(memory = soundcpu);
+  host media waves(memory = waves);
+  host media pages(memory = board.pages);
+  host media ports(memory = board.ports);
+  host media board(memory = built);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.motion_x = motion_x;
+    board.motion_y = motion_y;
+
+    let gx400: u1 = built[6] == 1;
+    fast = due >= 1127291;
+    slow = fast & second;
+    filters = joins;
+    let a: u16 = cpu.addr;
+    stores = slow == 1 && cpu.mreq == 1 && cpu.wr == 1;
+    loads = slow == 1 && cpu.mreq == 1 && cpu.rd == 1;
+    cpu.clock_enable = slow;
+    cpu.reset = 0;
+    cpu.int = irq;
+    cpu.nmi = nmi;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 8'hFF : 8'h00)
+      : a[15:13] == 0 || (gx400 == 0 && a[15:13] == 1) ? soundcpu[a[13:0]]
+      : a[15:14] == 1 ? (gx400 == 1 || a[13:11] == 0 ? shared[a[13:0]] : 8'h00)
+      : gx400 == 1 && a[15:11] == 0x10 ? voice_ram[a[10:0]]
+      : a == 0xE001 ? board.order : a == 0xE086 ? psg1.dout : a == 0xE205 ? psg2.dout : 8'h00;
+
+    psg1.clock = slow;
+    psg1.din = cpu.data;
+    psg1.latch = stores == 1 && a == 0xE006;
+    psg1.wr = stores == 1 && a == 0xE106;
+    psg1.pa_in = cat(2'd3, voice.busy, 1'b1, cycles[12:9]);
+    psg1.pb_in = 0xFF;
+    psg2.clock = slow;
+    psg2.din = cpu.data;
+    psg2.latch = stores == 1 && a == 0xE005;
+    psg2.wr = stores == 1 && a == 0xE405;
+    psg2.pa_in = 0xFF;
+    psg2.pb_in = 0xFF;
+
+    waver.step = fast;
+    waver.address = a[11:0];
+    waver.ld = cat(stores == 1 && a[15:12] == 0xC, stores == 1 && a[15:12] == 0xA);
+    waver.tg = cat(stores == 1 && a == 0xE004, stores == 1 && a == 0xE003);
+    waver.control_a = psg2.pa_oe == 1 ? psg2.pa : 8'hFF;
+    waver.control_b = psg2.pb_oe == 1 ? psg2.pb : 8'hFF;
+
+    voice.step = fast == 1 && voice_cycle == 439;
+    voice.data = spoken;
+    voice.st = lines[5];
+    voice.rst = lines[6];
+    voice.vcu = 0;
+
+    // MAME's volumes, without the levels at rest
+    let three: u32 = held[0] + held[1] + held[2];
+    let all: u32 = (three * 3 >> 5) + (zext(psg1.joined, 32) * 39322 >> 16) + sar(sext(wave, 32) * zext(built[7], 32), 6) + sar(sext(voice.level, 32) * 179, 2);
+    sound = sgt(all, 32'h7FFF) ? 16'h7FFF : all[15:0];
+  }
+
+  tick {
+    if stores == 1 {
+      let to: u16 = cpu.addr;
+      let gx: u1 = built[6] == 1;
+      if to[15:14] == 1 && (gx == 1 || to[13:11] == 0) {
+        shared[to[13:0]] = cpu.data;
+      }
+      if gx == 1 {
+        if to[15:11] == 0x10 {
+          voice_ram[to[10:0]] = cpu.data;
+        }
+        if to[15:7] == 0x1C0 && to[2:0] == 0 {
+          if to[3] == 0 && lines[3] == 1 {
+            spoken = cpu.data;
+          }
+          lines = to[6:0];
+        }
+        if to[15:13] == 7 && to[2:0] == 7 {
+          joins = to[11];
+        }
+      }
+    }
+    if board.calls == 1 {
+      irq = 1;
+    } else if slow == 1 && cpu.iorq == 1 && cpu.m1 == 1 {
+      irq = 0;
+    }
+    nmi = board.frame == 1 && built[6] == 1;
+
+    if psg1.strobe == 1 {
+      for k: u2 in 0..3 {
+        let to: u32 = zext(k == 0 ? psg2.out_a : k == 1 ? psg2.out_b : psg2.out_c, 32) << 4;
+        held[k] = joins == 0 ? to : held[k] + sar((to - held[k]) * GOES, 16);
+      }
+      wave = sum;
+      sum = 0;
+    }
+    if fast == 1 {
+      sum = sum + sext(waver.level, 16);
+      second = ~second;
+      voice_cycle = voice_cycle == 439 ? 9'd0 : voice_cycle + 1;
+    }
+    if slow == 1 {
+      cycles = cycles + 1;
+    }
+    due = fast == 1 ? due - 1127291 : due + 715909;
+  }
+}

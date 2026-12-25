@@ -47,7 +47,7 @@ export type Case = {
   lines: [cycle: number, lines: number][]; // from the end of that cycle on, the lines: bit 0 NMI, 1 FIRQ, 2 IRQ
 };
 
-function sequence(seed: number): (n: number) => number {
+export function sequence(seed: number): (n: number) => number {
   let s = seed >>> 0;
   return (n) => {
     s ^= s << 13; s >>>= 0;
@@ -112,13 +112,16 @@ export function caseBytes(c: Case): number[] {
 
 export class Runner {
   private readonly m: Executor;
-  private readonly image = memory();
+  private readonly image: Uint8Array;
+  private readonly last: number | null; // a signal whose value after a case's cycles is added to them
   private readonly changed = new Set<number>();
   private readonly ram: number;
   private readonly slot: Record<'addr' | 'rw' | 'din' | 'dout', number>;
 
-  constructor(m: Executor) {
+  constructor(m: Executor, image = memory(), last?: string) {
     this.m = m;
+    this.image = image;
+    this.last = last === undefined ? null : m.signalSlot(last);
     this.ram = m.memSlot('ram');
     const at = (name: string): number => m.signalSlot(`cpu.${name}`);
     this.slot = { addr: at('addr'), rw: at('rw'), din: at('din'), dout: at('dout') };
@@ -165,6 +168,10 @@ export class Runner {
       out.set([a & 0xff, a >> 8, m.signalNumber(rw ? slot.din : slot.dout), rw], 4 * t);
       if (!rw) changed.add(a);
       m.clock();
+    }
+    if (this.last !== null) {
+      m.settle();
+      return Uint8Array.from([...out, m.signalNumber(this.last)]);
     }
     return out;
   }

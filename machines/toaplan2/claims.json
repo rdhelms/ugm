@@ -1,0 +1,144 @@
+{
+  "machine": "toaplan2",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-toaplan2",
+      "subject": "toaplan2",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 29 runs of checks/toaplan2-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards (toaplan2.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory in which the 68000 and the later boards' Z80 keep what they read, and, in the runs of the sound, every sample from the third or an earlier one on. 8, one for each game, draw 30 frames of random tiles, sprites, text, colours, scrolling and priorities, upright and turned around. 8, one for each game, have the 68000 write and read at random addresses of everything that it reaches, exchange bytes with the Z80, take its interrupts, and read controls that change with every frame. 5 play random voices on the YM2151, 1 on the YM3812, 6 random samples on the MSM6295, with random parts of its ROM, and 1 on the YMZ280B. Not compared: the sounds together.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/toaplan/toaplan2.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/toaplan/toaplan2.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's toaplan2.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/toaplan/toaplan2.cpp"
+        }
+      },
+      "check": "toaplan2-mame",
+      "expect": {
+        "unit": "run",
+        "total": 29,
+        "passing": 29
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "toaplan2",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), toaplan2 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that toaplan2 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs toaplan2). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "toaplan2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-toaplan2-opl",
+      "subject": "toaplan2_opl",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), toaplan2_opl runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that toaplan2_opl uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs toaplan2_opl). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "toaplan2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-raizing",
+      "subject": "raizing",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), raizing runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that raizing uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs raizing). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "toaplan2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-raizing-two",
+      "subject": "raizing_two",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), raizing_two runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that raizing_two uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs raizing_two). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "toaplan2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-raizing-ymz",
+      "subject": "raizing_ymz",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), raizing_ymz runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that raizing_ymz uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs raizing_ymz). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "toaplan2-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

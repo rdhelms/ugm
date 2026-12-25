@@ -13,8 +13,17 @@ import { machines, servedMedium } from '../web/build.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
 import { amigaBootRom } from '../checks/amiga-boot.ts';
 import { CPS1 } from '../checks/cps1-mame.ts';
+import { IREM_M72 } from '../checks/irem-m72-mame.ts';
+import { KONAMI_052001 } from '../checks/konami-052001-mame.ts';
+import { KONAMI_053251 } from '../checks/konami-053251-mame.ts';
+import { KONAMI_TMNT } from '../checks/konami-tmnt-mame.ts';
+import { NAMCO_MAPPY } from '../checks/namco-mappy-mame.ts';
+import { NEMESIS } from '../checks/nemesis-mame.ts';
+import { DOWNTOWN } from '../checks/downtown-mame.ts';
 import { GALAXIAN } from '../checks/galaxian-mame.ts';
 import { TAITO_F2 } from '../checks/taito-f2-mame.ts';
+import { TAITO_X } from '../checks/taito-x-mame.ts';
+import { TNZS } from '../checks/tnzs-mame.ts';
 import { CAPCOM_1984 } from '../checks/capcom-1984-mame.ts';
 import { CAPCOM_8BIT } from '../checks/capcom-8bit-mame.ts';
 import { IREM_M52 } from '../checks/irem-m52-mame.ts';
@@ -25,11 +34,13 @@ import { MCR3 } from '../checks/mcr3-mame.ts';
 import { MCR } from '../checks/mcr-mame.ts';
 import { SETA } from '../checks/seta-mame.ts';
 import { CAVE_68000 } from '../checks/cave-68000-mame.ts';
+import { NAMCO_8BIT_BOARD } from '../checks/namco-8bit-mame.ts';
 import { NAMCO_SYSTEM1 } from '../checks/namco-system1-mame.ts';
 import { SNK_Z80 } from '../checks/snk-z80-mame.ts';
 import { SNK68 } from '../checks/snk68-mame.ts';
 import { TECMO_BOARD } from '../checks/tecmo-board-mame.ts';
 import { TOAPLAN1 } from '../checks/toaplan1-mame.ts';
+import { TOAPLAN2 } from '../checks/toaplan2-mame.ts';
 import { filesOf as romsOf, setOf } from '../checks/mame-board.ts';
 import { build, RUNS } from '../checks/snes-ares.ts';
 import { screenReader } from '../checks/zmachine-czech.ts';
@@ -858,7 +869,7 @@ describe('a game of the person\'s own, opened from the library', () => {
     await page.waitForSelector('#library:not([hidden]) li[data-game]');
   };
 
-  for (const [board, k] of [[CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [IREM_M52, 3], [IREM_M62, 1], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [SNK68, 3], [SNK_Z80, 9], [NAMCO_SYSTEM1, 2], [CAVE_68000, 3], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
+  for (const [board, k] of [[CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [DOWNTOWN, 2], [IREM_M52, 3], [IREM_M62, 1], [IREM_M72, 5], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [KONAMI_052001, 4], [KONAMI_053251, 3], [KONAMI_TMNT, 2], [NAMCO_MAPPY, 3], [NEMESIS, 8], [SNK68, 3], [SNK_Z80, 9], [NAMCO_SYSTEM1, 2], [TOAPLAN2, 3], [TAITO_X, 0], [TNZS, 1], [NAMCO_8BIT_BOARD, 7], [CAVE_68000, 3], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
     // UGM's own program, tiles and palettes in place of a game's: the page's list of sets has their SHA-1s in place of that game's, and lists none twice, so no two of
     // the run's files may be alike.
     const all = setsFor(board);

@@ -1,0 +1,178 @@
+// Konami's boards of Salamander, Black Panther and Hyper Crash, and with OPL = 1 those of City Bomber and Kitten Kaboodle: machines/nemesis's
+// 68000, layers and sprites with other addresses, and a sound board whose Z80, at 3.579545 MHz, plays a 007232 and either a YM2151, beside
+// which most have a VLM5030, or a YM3812 and a 051649.
+//
+// Derived from MAME's nemesis.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: claims.json
+// (checks/nemesis-mame.ts). machines/nemesis/nemesis-board.ugm has the rest of the board, and says what the storages hold. `board` bytes
+// here: 6 is 1 where there is a VLM5030; 8 to 10 are how loud the 007232, the VLM5030 and the YM2151 are; 11 is 1 where the YM2151's left
+// is heard on the right.
+//
+// The interrupts of the YM2151 and the YM3812 lead nowhere. SLOW = 1 is Hyper Crash, whose 68000 has 6.144 MHz; TURN = 3 a cabinet
+// whose monitor is turned a quarter turn counterclockwise (MAME's ROT270).
+component salamander(OPL: u1 = 0, SLOW: u1 = 0, TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  const TICKS: u25 = SLOW == 1 ? 6144000 : 9216000;
+  const EVERY: u21 = SLOW == 1 ? 1228800 : 1843200;
+  const WIDTH: u32 = TURN == 0 ? 256 : 224;
+  const HEIGHT: u32 = TURN == 0 ? 224 : 256;
+  const CYCLES: u7 = OPL == 1 ? 72 : 64;       // of a sample of the FM chip
+  const VOICES: u32 = SLOW == 1 ? 32768 : 16384;
+  const RATE: u32 = OPL == 1 ? 72 : 64;
+
+  mem soundcpu: u8[32768];
+  mem samples: u8[524288];
+  mem voices: u8[VOICES];
+  mem wiring: u8[96];
+  mem turns: u8[48];
+  mem built: u8[16];           // `board`
+  mem sound_ram: u8[2048];
+
+  inst board: nemesis_board(SLOW = SLOW, TURN = TURN, wiring[i] = wiring[i], turns[i] = turns[i], board[i] = built[i]);
+  inst cpu: z80;
+  inst opm: ym2151;
+  inst opl: ym3812;
+  inst scc: k051649 clock fast;
+  inst player: k007232(rom[i] = samples[i]);
+  inst voice: vlm5030(SIZE = VOICES, rom[i] = voices[i]);
+
+  reg due: u21;                // of a cycle of 3.579545 MHz
+  reg fm_cycle: u7 = 63;
+  reg player_cycle: u7;
+  reg voice_cycle: u9;
+  reg irq: u1;
+  reg spoken: u8;              // what the VLM5030 gets
+  reg orders: u2;              // its RST and ST
+  reg banks: u4;
+  reg sum: u18;                // the 051649's levels of the YM3812's 72 cycles
+  reg wave: u18;
+
+  wire fast: u1;               // a cycle of 3.579545 MHz ends with this tick
+  wire stores: u1;
+  wire loads: u1;
+  wire strobe: u1;
+  wire player_strobe: u1;
+  wire left: u16;
+  wire right: u16;
+
+  host clock main(ticks = TICKS);
+  host video screen(memory = board.screen, width = WIDTH, height = HEIGHT, frame = board.frame);
+  host audio sound(samples = 3579545, seconds = RATE, strobe = strobe, channels = [left, right]);
+  host media maincpu(memory = board.maincpu);
+  host media soundcpu(memory = soundcpu);
+  host media samples(memory = samples);
+  host media voices(memory = voices);
+  host media pages(memory = board.pages);
+  host media ports(memory = board.ports);
+  host media board(memory = built);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+
+  fn whole(v: u32) -> u16 {
+    return sgt(v, 32'h7FFF) ? 16'h7FFF : slt(v, 0 - 32'h8000) ? 16'h8000 : v[15:0];
+  }
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.motion_x = motion_x;
+    board.motion_y = motion_y;
+
+    fast = due >= EVERY - 715909;
+    let a: u16 = cpu.addr;
+    stores = fast == 1 && cpu.mreq == 1 && cpu.wr == 1;
+    loads = fast == 1 && cpu.mreq == 1 && cpu.rd == 1;
+    let plays: u1 = a[15:4] == 0xB00 && a[3:0] < 14;
+    let fm: u1 = a[15:1] == (OPL == 1 ? 15'h5000 : 15'h6000);
+    let waves: u1 = OPL == 1 && a[15:8] == 0x98;
+    cpu.clock_enable = fast;
+    cpu.reset = 0;
+    cpu.int = irq;
+    cpu.nmi = 0;
+    cpu.din = cpu.iorq == 1 ? (cpu.m1 == 1 ? 8'hFF : 8'h00)
+      : a[15] == 0 ? soundcpu[a[14:0]]
+      : a[15:11] == 0x10 ? sound_ram[a[10:0]]
+      : a == (OPL == 1 ? 16'hD000 : 16'hA000) ? board.order
+      : fm == 1 ? (OPL == 1 ? opl.dout : opm.dout)
+      : waves == 1 && scc.readable == 1 ? scc.dout
+      : OPL == 0 && a == 0xE000 ? zext(voice.busy, 8) : 8'h00;
+
+    strobe = fast == 1 && fm_cycle == CYCLES - 1;
+    opm.step = OPL == 0 && strobe == 1;
+    opm.a0 = a[0];
+    opm.din = cpu.data;
+    opm.wr = OPL == 0 && stores == 1 && fm == 1;
+    opl.step = OPL == 1 && strobe == 1;
+    opl.a0 = a[0];
+    opl.din = cpu.data;
+    opl.wr = OPL == 1 && stores == 1 && fm == 1;
+    opl.reset = 0;
+    scc.addr = a[7:0];
+    scc.din = cpu.data;
+    scc.rd = loads == 1 && waves == 1;
+    scc.wr = stores == 1 && waves == 1;
+    player_strobe = fast == 1 && player_cycle == 127;
+    player.step = player_strobe;
+    player.a = a[3:0];
+    player.din = cpu.data;
+    player.rd = loads == 1 && plays == 1;
+    player.wr = stores == 1 && plays == 1;
+    player.bank_a = banks[1:0];
+    player.bank_b = banks[3:2];
+    voice.step = fast == 1 && voice_cycle == 439;
+    voice.data = spoken;
+    voice.rst = orders[0];
+    voice.st = orders[1];
+    voice.vcu = 0;
+
+    // MAME's volumes: the 007232's port has the first voice's in bits 7..4, and the second's
+    let first: u32 = sext(player.level_a, 32) * zext(cat(player.port[7:4], player.port[7:4]), 32);
+    let other: u32 = sext(player.level_b, 32) * zext(cat(player.port[3:0], player.port[3:0]), 32);
+    let both: u32 = sar((first + other) * zext(built[8], 32), 8) + sext(voice.level, 32) * zext(built[9], 32);
+    let one: u16 = built[11] == 1 ? opm.right : opm.left;
+    let two: u16 = built[11] == 1 ? opm.left : opm.right;
+    let mono: u32 = both + sext(opl.level, 32) + sar(sext(wave, 32) * 173, 10);
+    left = whole(OPL == 1 ? mono : both + sar(sext(one, 32) * zext(built[10], 32), 7));
+    right = whole(OPL == 1 ? mono : both + sar(sext(two, 32) * zext(built[10], 32), 7));
+  }
+
+  tick {
+    if stores == 1 {
+      let to: u16 = cpu.addr;
+      if to[15:11] == 0x10 {
+        sound_ram[to[10:0]] = cpu.data;
+      }
+      if OPL == 1 && to == 0xC000 {
+        banks = cpu.data[3:0];
+      }
+      if OPL == 0 && built[6] == 1 && to == 0xD000 {
+        spoken = cpu.data;
+      }
+      if OPL == 0 && built[6] == 1 && to == 0xF000 {
+        orders = cpu.data[1:0];
+      }
+    }
+    if board.calls == 1 {
+      irq = 1;
+    } else if fast == 1 && cpu.iorq == 1 && cpu.m1 == 1 {
+      irq = 0;
+    }
+    if fast == 1 {
+      sum = sum + sext(scc.level, 18);
+      if strobe == 1 {
+        wave = sum;
+        sum = 0;
+      }
+      fm_cycle = strobe == 1 ? 7'd0 : fm_cycle + 1;
+      player_cycle = player_cycle + 1;
+      voice_cycle = voice_cycle == 439 ? 9'd0 : voice_cycle + 1;
+    }
+    due = fast == 1 ? due - (EVERY - 715909) : due + 715909;
+  }
+}

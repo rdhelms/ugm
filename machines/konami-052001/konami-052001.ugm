@@ -1,0 +1,530 @@
+// Konami's boards of Aliens, Crime Fighters, Super Contra, Gang Busters and Block Hole, of 1988 to 1990: the 052001 (or a 052526, the same to a program) with a bus of 3 MHz, the
+// 052109's three layers of tiles and the 051960's sprites. A Z80 at 3.579545 MHz plays a YM2151 and, but on Block Hole's, the 007232.
+//
+// Derived from MAME's aliens.cpp, crimfght.cpp, thunderx.cpp and blockhl.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+// Evidence: claims.json (checks/konami-052001-mame.ts).
+//
+// BOARD: 0 Aliens', 1 Crime Fighters', 2 Super Contra's, 3 Gang Busters', 4 Block Hole's. The 052001's addresses:
+//            the chips' window   RAM            the colours, in place of RAM     the bank of 8 KiB   the end of the ROM
+//   BOARD 0  4000 to 7FFF        0000 to 1FFF   0000 to 03FF, 5F88 bit 5         2000                8000 to FFFF
+//   1        2000 to 5FFF        0000 to 1FFF   0000 to 03FF, SETLINE's bit 5    6000                8000
+//   2        0000 to 3FFF        4000 to 5FFF   5800 to 5FFF, not 1F80 bit 4     6000                8000
+//   3        0000 to 3FFF        4000 to 5FFF   5800 to 5FFF, not 1F80 bit 0     6000                8000
+//   4        0000 to 3FFF        4000 to 5FFF   5800 to 5FFF, not SETLINE's bit 5    6000            8000
+//   The bank is SETLINE's value, and on BOARD 2 bits 3..0 of 1F80. A colour is 15 bits, the upper byte first.
+// In the window: from 0 on the 052109, from 3C00 on the 051960, whose registers are at 3800; but while the board says that the tiles' ROM is read (bit 6 of 5F88 or of SETLINE, on BOARD 2 and 3 bit 0 of 1F98), all of
+// it is that. The inputs, the order for the Z80, its interrupt and the registers above lie in it from 1F80 on (`port_at` and the writes in `tick`).
+//
+// The layers from the front, with 0 of the 052109 as F, 1 as A and 2 as B: on BOARD 0 and 1 F, B, A, and bits 6..4 of a sprite's colour byte say which of them hide it (`free`); on BOARD 2 and 3 F, the
+// sprites, B and A or, with bit 7 (3: 3) of 1F80, A and B, where bits 5..4 say how far behind these a sprite is; on BOARD 4 F, the sprites, A, B, where bit 4 puts a sprite behind A.
+//
+// - A picture has 256 lines, of which 16 to 239 are shown, and 59.19 a second, and on BOARD 2 and 3, whose monitor stands on its side, 59.17. At power-on the beam is at the start of the vertical blank, whose
+//   interrupt is not raised (MAME's start).
+// Not described: the coin counters and the watchdog.
+component konami_052001_board(BOARD: u3 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  out frame: u1;
+  out sound: u16;
+  out sound_right: u16;        // on BOARD 1; the others have one speaker
+  out sound_strobe: u1;
+
+  const TURNED: u1 = BOARD == 2 || BOARD == 3;
+  const WIDTH: u32 = BOARD == 0 || BOARD == 4 ? 288 : 320;
+  const LEFT: u32 = BOARD == 0 || BOARD == 4 ? 112 : 96;
+  const PIXELS: u32 = WIDTH * 224;
+  const PROGRAM: u32 = BOARD == 0 ? 196608 : BOARD == 4 ? 65536 : 131072;
+  const TILES: u32 = BOARD == 0 ? 2097152 : BOARD == 2 ? 1048576 : BOARD == 4 ? 131072 : 524288;
+  const SPRITES: u32 = BOARD == 0 ? 2097152 : BOARD == 3 ? 524288 : BOARD == 4 ? 131072 : 1048576;
+  const SAMPLES: u32 = BOARD == 2 ? 524288 : 262144;
+  // A line has LINE / STEP ticks.
+  const STEP: u22 = TURNED == 1 ? 5917 : 1;
+  const LINE: u22 = TURNED == 1 ? 2343750 : 396;
+
+  mem maincpu: u8[PROGRAM];
+  mem soundcpu: u8[32768];
+  mem tiles: u8[TILES];
+  mem sprites: u8[SPRITES];
+  mem wiring: u8[64];
+
+  mem ram: u8[8192];
+  mem colours: u16[1024];
+  mem sound_ram: u8[2048];
+  mem sprite_ram: u8[1024];
+  mem layers: u12[1536];
+  mem figures: u21[WIDTH];
+  mem screen: u24[PIXELS];
+
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst cpu: k052001;
+  inst plane: k052109(LEFT = LEFT, WIDTH = WIDTH, drawn[i] = layers[i]);
+  inst figure: k051960(LEFT = LEFT, WIDTH = WIDTH, ram[i] = sprite_ram[i], drawn[i] = figures[i]);
+  inst scpu: z80;
+  inst opm: ym2151;
+  inst player: k007232(SIZE = SAMPLES);
+
+  reg cpu_tick: u1;            // one tick in two
+  reg due: u22;                // of a line, in STEPths of a tick
+  reg line: u8 = 240;
+  reg starts: u1;
+  reg held: u8;                // what was last written to 5F88 or 1F80
+  reg held_too: u8;            // and to 1F98
+  reg latch: u8;
+  reg called: u1;              // the Z80's interrupt
+  reg z_due: u21;              // of a cycle of 3.579545 MHz, in 1200000ths
+  reg fm_cycle: u6 = 63;       // of the YM2151's sample
+  reg player_cycle: u7;
+  reg banks: u4;               // the samples' two banks, the first voice's lowest
+
+  wire z_tick: u1;
+  wire strobe: u1;
+  wire player_strobe: u1;
+  wire line_ends: u1;
+  wire line_next: u8;
+  wire blank: u1;
+  wire at: u14;                // the address in the window
+  wire here: u1;
+  wire written: u1;
+  wire palette: u1;            // the address is a colour's
+  wire reads_tiles: u1;
+  wire tile_dots: u32;
+  wire figure_dots: u64;
+  wire loads: u1;
+  wire stores: u1;
+  wire of_opm: u1;
+  wire of_player: u1;
+  wire of_latch: u1;
+
+  // The number of a tile in the ROM, from the lines of the 052109.
+  fn tile_of(n: u8, c: u8, b: u2) -> u16 {
+    return BOARD == 0 ? cat(b, c[5:0], n)
+      : BOARD == 3 ? zext(cat(b, c[3:2], c[4], c[0], n), 16)
+      : BOARD == 4 ? zext(cat(c[3:0], n), 16)
+      : zext(cat(b, c[4:0], n), 16);
+  }
+
+  // Which of the 16 colours a tile of layer k has.
+  fn tile_colour(k: u2, c: u8) -> u8 {
+    let first: u2 = BOARD == 4 ? k : k == 0 ? 2'd3 : k - 1;
+    return BOARD <= 1 ? zext(cat(k, c[7:6]), 8) : zext(cat(first, 1'b0, c[7:5]), 8);
+  }
+
+  // Four bytes of a ROM, the last the highest.
+  fn tile_word(row: u19) -> u32 {
+    let p: u21 = cat(row, 2'd0) & (TILES - 1)[20:0];
+    return cat(tiles[p | 3], tiles[p | 2], tiles[p | 1], tiles[p]);
+  }
+
+  fn figure_word(row: u19) -> u32 {
+    let p: u21 = cat(row, 2'd0) & (SPRITES - 1)[20:0];
+    return cat(sprites[p | 3], sprites[p | 2], sprites[p | 1], sprites[p]);
+  }
+
+  fn figure_line(n: u13, c: u8, r: u4, half: u1) -> u19 {
+    return cat(BOARD == 0 ? c[7] : 1'b0, n, r[3], half, r[2:0]);
+  }
+
+  // The bits of a byte, each the lowest of 4.
+  fn apart(v: u8) -> u32 {
+    return cat(3'd0, v[7], 3'd0, v[6], 3'd0, v[5], 3'd0, v[4], 3'd0, v[3], 3'd0, v[2], 3'd0, v[1], 3'd0, v[0]);
+  }
+
+  // Eight pixels, the left one highest, of a ROM's four bytes.
+  fn pixels(w: u32) -> u32 {
+    return apart(w[31:24]) << 3 | apart(w[23:16]) << 2 | apart(w[15:8]) << 1 | apart(w[7:0]);
+  }
+
+  // Sixteen, of two such rows of a sprite, whose bytes hold a pixel's bits in the other order.
+  fn figure_pixels(left: u32, right: u32) -> u64 {
+    return cat(pixels(cat(left[7:0], left[15:8], left[23:16], left[31:24])), pixels(cat(right[7:0], right[15:8], right[23:16], right[31:24])));
+  }
+
+  // How a sprite with this colour byte lies between the layers, as `free` takes it.
+  fn depth(c: u8) -> u3 {
+    return BOARD <= 1 ? c[6:4] : BOARD == 4 ? zext(c[4], 3) : zext(c[5:4], 3);
+  }
+
+  // Bit n: a sprite of depth n is not hidden by the layers that `over` says have a pixel there: on BOARD 0 and 1 F, B, A; on 2 and 3 the front and the back one of B and A; on 4 A.
+  fn free(over: u3) -> u8 {
+    return BOARD <= 1
+      ? (over == 0 ? 8'hFF : over == 1 ? 8'h33 : over == 2 || over == 3 ? 8'h03 : over == 4 ? 8'hAA : over == 5 ? 8'h22 : 8'h02)
+      : BOARD == 4 ? (over == 0 ? 8'h03 : 8'h01)
+      : over == 0 ? 8'h07 : over == 1 ? 8'h05 : 8'h01;
+  }
+
+  // A colour's 15 bits as the monitor shows them; and in a shadow, three fifths as bright, or on BOARD 2 and 3 seven eighths.
+  fn shown(c: u15, dark: u1) -> u24 {
+    let red: u8 = cat(c[4:0], c[4:2]);
+    let green: u8 = cat(c[9:5], c[9:7]);
+    let blue: u8 = cat(c[14:10], c[14:12]);
+    return dark == 0 ? cat(red, green, blue) : cat(dimmed(red), dimmed(green), dimmed(blue));
+  }
+
+  fn dimmed(v: u8) -> u8 {
+    return TURNED == 1 ? (zext(v, 11) * 7 >> 3)[7:0] : (zext(v, 10) * 3 / 5)[7:0];
+  }
+
+  // Puts line y of the picture together.
+  proc mix(y: u8) {
+    let swaps: u1 = BOARD == 2 ? held[7] : BOARD == 3 ? held[3] : 1'b0;
+    for x: u10 in 0..WIDTH {
+      let f_layer: u12 = layers[cat(2'd0, x[8:0])];
+      let a_layer: u12 = layers[cat(2'd1, x[8:0])];
+      let b_layer: u12 = layers[cat(2'd2, x[8:0])];
+      let sprite: u21 = figures[x];
+      let has_f: u1 = f_layer[3:0] != 0;
+      let has_a: u1 = a_layer[3:0] != 0;
+      let has_b: u1 = b_layer[3:0] != 0;
+      let over: u3 = BOARD <= 1 ? cat(has_f, has_b, has_a) : BOARD == 4 ? zext(has_a, 3) : swaps == 1 ? cat(1'b0, has_a, has_b) : cat(1'b0, has_b, has_a);
+      let seen: u8 = free(over);
+      let covers: u1 = BOARD > 1 && has_f == 1;
+      let tile: u12 = has_f == 1 ? f_layer : BOARD == 4 ? (has_a == 1 ? a_layer : b_layer) : has_b == 1 && (swaps == 0 || has_a == 0) ? b_layer : a_layer;
+      let solid: u1 = sprite[12] == 1 && (seen >> sprite[10:8])[0] == 1 && covers == 0;
+      let one: u10 = solid == 1 ? cat(BOARD <= 1 ? 2'd1 : BOARD == 4 ? 2'd3 : 2'd2, sprite[7:0]) : tile[9:0];
+      let to: u17 = TURNED == 1 ? (zext(x, 32) * 224 + 223 - zext(y, 32))[16:0] : (zext(y, 32) * WIDTH + zext(x, 32))[16:0];
+      screen[to] = shown(colours[one][14:0], covers == 0 && solid == 0 && (sprite[20:13] & seen) != 0);
+    }
+  }
+
+  // The eight bits of input at 1F80 + n of the window, MAME's ports SYSTEM, P1, P2, P3; P4, DSW1, DSW2 and DSW3, or, with bit 3, none.
+  fn port_at(n: u5) -> u4 {
+    return BOARD == 0 ? (n == 0 ? 4'd7 : n == 1 ? 4'd1 : n == 2 ? 4'd2 : n == 3 ? 4'd6 : n == 4 ? 4'd5 : 4'd8)
+      : BOARD == 1 ? (n == 0 ? 4'd0 : n == 1 ? 4'd1 : n == 2 ? 4'd2 : n == 3 ? 4'd6 : n == 4 ? 4'd7 : n == 5 ? 4'd3 : n == 6 ? 4'd4 : n == 7 ? 4'd5 : 4'd8)
+      : BOARD == 4 ? (n == 20 ? 4'd7 : n == 21 ? 4'd1 : n == 22 ? 4'd2 : n == 23 ? 4'd5 : n == 24 ? 4'd6 : 4'd8)
+      : n == 16 ? 4'd0 : n == 17 ? 4'd1 : n == 18 ? 4'd2 : n == 19 ? 4'd7 : n == 20 ? 4'd5 : n == 21 ? 4'd6 : 4'd8;
+  }
+
+  // Whether a write to 1F80 + n of the window goes to the board and not to a chip.
+  fn taken(n: u5) -> u1 {
+    return BOARD == 0 ? n == 8 || n == 12 : BOARD == 1 ? n[4:3] == 1 : n == 4 || n == 8 || n == 12 || (BOARD != 4 && (n == 0 || n == 24));
+  }
+
+  comb {
+    frame = starts;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = p3;
+    panel.p4 = p4;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = p3;
+    panel_more.p4 = p4;
+
+    let a: u16 = cpu.addr;
+    let lines: u8 = cpu.lines;
+    at = BOARD == 1 ? a[13:0] - 0x2000 : a[13:0];
+    here = BOARD == 0 ? a[15:14] == 1 : BOARD == 1 ? a[15:13] == 1 || a[15:13] == 2 : a[15:14] == 0;
+    written = cpu_tick == 1 && cpu.valid == 1 && cpu.rw == 0;
+    palette = BOARD == 0 ? a[15:10] == 0 && held[5] == 1
+      : BOARD == 1 ? a[15:10] == 0 && lines[5] == 1
+      : a[15:11] == 0x0B && (BOARD == 2 ? held[4] : BOARD == 3 ? held[0] : lines[5]) == 0;
+    let memory: u1 = palette == 0 && (BOARD <= 1 ? a[15:13] == 0 : a[15:13] == 2);
+    let banked: u1 = a[15:13] == (BOARD == 0 ? 3'd1 : 3'd3);
+    let switched: u4 = BOARD == 2 ? held[3:0] : lines[3:0];
+    let bank: u5 = BOARD == 0 ? lines[4:0] : BOARD == 1 ? zext(switched, 5) : BOARD == 4 ? zext(switched[1:0], 5) : zext(cat(switched[3], switched[3] & switched[2], switched[1:0]), 5);
+    let from: u18 = a[15] == 0 ? cat(bank, a[12:0]) : BOARD == 0 ? 18'h28000 + zext(a[14:0], 18) : BOARD == 1 ? 18'h18000 + zext(a[14:0], 18) : 18'h08000 + zext(a[14:0], 18);
+    reads_tiles = BOARD == 0 ? held[6] : BOARD == 2 || BOARD == 3 ? held_too[0] : lines[6];
+
+    let own: u1 = at[13:5] == 0x0FC;
+    let of_registers: u1 = here == 1 && at[13:3] == 0x700;
+    let of_figure: u1 = here == 1 && at[13:10] == 15;
+    let to_chip: u1 = written == 1 && (own == 0 || taken(at[4:0]) == 0);
+    plane.a = zext(at, 15);
+    plane.wr = to_chip == 1 && here == 1 && of_registers == 0 && of_figure == 0;
+    plane.din = cpu.dout;
+    figure.a = at[9:0];
+    figure.wr = written == 1 && of_figure == 1;
+    figure.reg_wr = written == 1 && of_registers == 1;
+    figure.rd = cpu_tick == 1 && cpu.valid == 1 && cpu.rw == 1 && of_figure == 1 && reads_tiles == 0;
+    figure.din = cpu.dout;
+
+    let port: u4 = port_at(at[4:0]);
+    let bits: u8 = (cat(panel_more.switches, panel.switches) >> cat(port[2:0], 3'd0))[7:0];
+    let tile_row: u32 = tile_word(cat(tile_of(plane.read_number, plane.read_colour, plane.read_bank), plane.a[4:2]));
+    let sprite_row: u32 = figure.reads_rom == 1 ? figure_word(figure_line(figure.read_number, figure.read_colour, figure.read_row, figure.read_half)) : 32'd0;
+    let shade: u16 = colours[BOARD <= 1 ? zext(a[9:1], 10) : a[10:1]];
+    cpu.din = memory == 1 ? ram[a[12:0]]
+      : palette == 1 ? (a[0] == 0 ? shade[15:8] : shade[7:0])
+      : a[15] == 1 || banked == 1 ? maincpu[from]
+      : here == 0 ? 8'd0
+      : own == 1 && port[3] == 0 ? (BOARD == 1 && port == 7 ? cat(lines[7:5], 1'b1, bits[3:0]) : bits)
+      : own == 1 && (BOARD == 0 && at[4:0] == 8 || BOARD == 1 && at[4:2] == 2) ? 8'd0
+      : own == 1 && (BOARD == 2 || BOARD == 3) && at[4:0] == 24 ? held_too
+      : reads_tiles == 1 ? (tile_row >> cat(plane.a[1:0], 3'd0))[7:0]
+      : of_registers == 1 ? (at[2] == 1 ? (sprite_row >> cat(at[1:0], 3'd0))[7:0] : at[1:0] == 0 ? zext(blank, 8) : 8'd0)
+      : of_figure == 1 ? (figure.reads_rom == 1 ? (sprite_row >> cat(at[1:0], 3'd0))[7:0] : figure.dout)
+      : plane.dout;
+    cpu.clock_enable = cpu_tick;
+    cpu.nmi = 0;
+    cpu.firq = 0;
+    cpu.res = 0;
+    cpu.irq = BOARD <= 1 ? figure.irq : plane.irq;
+
+    // Each line is drawn in the time of the one before it.
+    line_ends = due >= LINE - STEP;
+    line_next = line + 1;
+    blank = line >= 240 || line < 16;
+    plane.raise = line_ends == 1 && line_next == 240;
+    plane.begin = line_ends == 1 && line_next >= 15 && line_next < 239;
+    plane.line = line_next + 1;
+    tile_dots = pixels(tile_word(cat(tile_of(plane.number[7:0], plane.colour, plane.bank), plane.row)));
+    plane.dots = tile_dots;
+    plane.mirror = BOARD == 1 && plane.colour[5] == 1;
+    plane.shade = tile_colour(plane.layer, plane.colour);
+    figure.raise = plane.raise;
+    figure.sort = line_ends == 1 && line_next == 15;
+    figure.begin = plane.begin;
+    figure.line = plane.line;
+    figure_dots = figure_pixels(figure_word(figure_line(figure.number, figure.colour, figure.row, 0)), figure_word(figure_line(figure.number, figure.colour, figure.row, 1)));
+    figure.dots = figure_dots;
+    figure.rank = depth(figure.colour);
+    figure.shade = cat(1'b0, figure.rank, figure.colour[3:0]);
+    figure.shadows = BOARD != 0;
+
+    // The Z80's side.
+    let za: u16 = scpu.addr;
+    let block: u3 = za[15:13];
+    z_tick = z_due >= 484091;
+    strobe = z_tick == 1 && fm_cycle == 63;
+    sound_strobe = strobe;
+    player_strobe = BOARD != 4 && z_tick == 1 && player_cycle == 127;
+    loads = z_tick == 1 && scpu.mreq == 1 && scpu.rd == 1;
+    stores = z_tick == 1 && scpu.mreq == 1 && scpu.wr == 1;
+    of_opm = BOARD == 1 ? block == 5 : za[15:1] == (BOARD == 0 ? 15'h5000 : 15'h6000);
+    of_latch = BOARD == 1 ? block == 6 : za == (BOARD == 0 ? 16'hC000 : 16'hA000);
+    of_player = BOARD == 1 ? block == 7 : BOARD != 4 && za[15:4] == (BOARD == 0 ? 12'hE00 : 12'hB00) && za[3:1] != 7;
+    scpu.clock_enable = z_tick;
+    scpu.reset = 0;
+    scpu.nmi = 0;
+    scpu.int = called;
+    scpu.din = scpu.iorq == 1 ? (scpu.m1 == 1 ? 8'hFF : 8'd0)
+      : za[15] == 0 ? soundcpu[za[14:0]]
+      : za[15:11] == 0x10 || (BOARD == 1 && block == 4) ? sound_ram[za[10:0]]
+      : of_latch == 1 ? latch
+      : of_opm == 1 ? opm.dout
+      : 8'd0;
+
+    opm.step = strobe;
+    opm.a0 = za[0];
+    opm.din = scpu.data;
+    opm.wr = stores == 1 && of_opm == 1;
+    player.step = player_strobe;
+    player.rd = loads == 1 && of_player == 1;
+    player.wr = stores == 1 && of_player == 1;
+    player.a = za[3:0];
+    player.din = scpu.data;
+    player.bank_a = BOARD <= 1 ? zext(opm.ct[1], 2) : banks[1:0];
+    player.bank_b = BOARD <= 1 ? zext(opm.ct[0], 2) : banks[3:2];
+
+    // MAME's volumes: 0.2 of the 007232, and of each side of the YM2151 0.6 on BOARD 0 and 4, else all
+    let volume_a: u4 = BOARD <= 1 ? player.port[3:0] : player.port[7:4];
+    let volume_b: u4 = BOARD <= 1 ? player.port[7:4] : player.port[3:0];
+    let samples: u32 = sar((sext(player.level_a, 32) * zext(volume_a, 32) + sext(player.level_b, 32) * zext(volume_b, 32)) * 6963, 10);
+    let both: u32 = sext(opm.left, 32) + sext(opm.right, 32);
+    let main: u32 = samples + (BOARD == 0 || BOARD == 4 ? sar(both * 19661, 15) : BOARD == 1 ? sext(opm.left, 32) : both);
+    let right: u32 = samples + sext(opm.right, 32);
+    sound = sgt(main, 32'h7FFF) ? 16'h7FFF : slt(main, 32'hFFFF8000) ? 16'h8000 : main[15:0];
+    sound_right = sgt(right, 32'h7FFF) ? 16'h7FFF : slt(right, 32'hFFFF8000) ? 16'h8000 : right[15:0];
+  }
+
+  tick {
+    starts = 0;
+    cpu_tick = ~cpu_tick;
+    if written == 1 {
+      let to: u16 = cpu.addr;
+      let d: u8 = cpu.dout;
+      if palette == 1 {
+        let k: u10 = BOARD <= 1 ? zext(to[9:1], 10) : to[10:1];
+        colours[k] = to[0] == 0 ? cat(d, colours[k][7:0]) : cat(colours[k][15:8], d);
+      } else if BOARD <= 1 ? to[15:13] == 0 : to[15:13] == 2 {
+        ram[to[12:0]] = d;
+      } else if here == 1 && at[13:5] == 0x0FC {
+        let n: u5 = at[4:0];
+        if n == (BOARD == 0 ? 5'd8 : 5'd0) && BOARD != 1 && BOARD != 4 {
+          held = d;
+        }
+        if n == 24 && (BOARD == 2 || BOARD == 3) {
+          held_too = d;
+        }
+        if BOARD == 1 ? n[4:2] == 3 : n == (BOARD == 0 ? 5'd12 : 5'd4) {
+          latch = d;
+        }
+        if BOARD == 0 ? n == 12 : BOARD == 1 ? n[4:2] == 3 : n == 8 {
+          called = 1;
+        }
+      }
+    }
+
+    if stores == 1 {
+      let to: u16 = scpu.addr;
+      if to[15:11] == 0x10 || (BOARD == 1 && to[15:13] == 4) {
+        sound_ram[to[10:0]] = scpu.data;
+      } else if (BOARD == 2 || BOARD == 3) && to == 0xF000 {
+        banks = scpu.data[3:0];
+      }
+    }
+    // On BOARD 0 the interrupt lasts until the order is read, else until it is taken.
+    if BOARD == 0 ? loads == 1 && of_latch == 1 : z_tick == 1 && scpu.iorq == 1 && scpu.m1 == 1 {
+      called = 0;
+    }
+    if z_tick == 1 {
+      fm_cycle = fm_cycle + 1;
+      player_cycle = player_cycle + 1;
+    }
+    z_due = z_tick == 1 ? z_due - 484091 : z_due + 715909;
+
+    if line_ends == 1 {
+      due = due + STEP - LINE;
+      if line_next >= 16 && line_next < 240 {
+        mix(line_next - 16);
+      }
+      line = line_next;
+      if line == 240 {
+        starts = 1;
+      }
+    } else {
+      due = due + STEP;
+    }
+  }
+}
+
+// Aliens.
+component konami_aliens {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: konami_052001_board(BOARD = 0);
+
+  host clock main(ticks = 6000000);
+  host video screen(memory = board.screen, width = 288, height = 224, frame = board.frame);
+  host audio sound(samples = 3579545, seconds = 64, strobe = board.sound_strobe, channels = [board.sound]);
+  host media maincpu(memory = board.maincpu);
+  host media soundcpu(memory = board.soundcpu);
+  host media tiles(memory = board.tiles);
+  host media sprites(memory = board.sprites);
+  host media samples(memory = board.player.rom);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.p3 = 0;
+    board.p4 = 0;
+  }
+}
+
+// Crime Fighters, for two or four players.
+component crime_fighters {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+
+  inst board: konami_052001_board(BOARD = 1);
+
+  host clock main(ticks = 6000000);
+  host video screen(memory = board.screen, width = 320, height = 224, frame = board.frame);
+  host audio sound(samples = 3579545, seconds = 64, strobe = board.sound_strobe, channels = [board.sound, board.sound_right]);
+  host media maincpu(memory = board.maincpu);
+  host media soundcpu(memory = board.soundcpu);
+  host media tiles(memory = board.tiles);
+  host media sprites(memory = board.sprites);
+  host media samples(memory = board.player.rom);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+  host pad player3(input = p3, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+  host pad player4(input = p4, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.p3 = p3;
+    board.p4 = p4;
+  }
+}
+
+// Super Contra.
+component super_contra {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: konami_052001_board(BOARD = 2);
+
+  host clock main(ticks = 6000000);
+  host video screen(memory = board.screen, width = 224, height = 320, frame = board.frame);
+  host audio sound(samples = 3579545, seconds = 64, strobe = board.sound_strobe, channels = [board.sound]);
+  host media maincpu(memory = board.maincpu);
+  host media soundcpu(memory = board.soundcpu);
+  host media tiles(memory = board.tiles);
+  host media sprites(memory = board.sprites);
+  host media samples(memory = board.player.rom);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.p3 = 0;
+    board.p4 = 0;
+  }
+}
+
+// Gang Busters.
+component gang_busters {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: konami_052001_board(BOARD = 3);
+
+  host clock main(ticks = 6000000);
+  host video screen(memory = board.screen, width = 224, height = 320, frame = board.frame);
+  host audio sound(samples = 3579545, seconds = 64, strobe = board.sound_strobe, channels = [board.sound]);
+  host media maincpu(memory = board.maincpu);
+  host media soundcpu(memory = board.soundcpu);
+  host media tiles(memory = board.tiles);
+  host media sprites(memory = board.sprites);
+  host media samples(memory = board.player.rom);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.p3 = 0;
+    board.p4 = 0;
+  }
+}
+
+// Block Hole.
+component block_hole {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: konami_052001_board(BOARD = 4);
+
+  host clock main(ticks = 6000000);
+  host video screen(memory = board.screen, width = 288, height = 224, frame = board.frame);
+  host audio sound(samples = 3579545, seconds = 64, strobe = board.sound_strobe, channels = [board.sound]);
+  host media maincpu(memory = board.maincpu);
+  host media soundcpu(memory = board.soundcpu);
+  host media tiles(memory = board.tiles);
+  host media sprites(memory = board.sprites);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.p3 = 0;
+    board.p4 = 0;
+  }
+}

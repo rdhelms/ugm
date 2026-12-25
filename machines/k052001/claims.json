@@ -1,0 +1,52 @@
+{
+  "machine": "k052001",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-mame",
+      "subject": "k052001",
+      "statement": "On the WebAssembly tier (src/wasm.ts), for each of 513 units of checks/k052001-mame.ts (the 256 opcodes; the 256 postbytes, each with a load, a store or LEAX; and the reset), in each of 64 cases, every bus cycle of 60 has the address, the direction and the byte that MAME's 052001 gives it, and after the last SETLINE has written the same value, compared by the SHA-256 of all of a unit's bytes. A case is the instruction with registers, condition codes, operands and interrupt lines from a pseudo-random sequence, then instructions that push every register, in a memory of other instructions.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's 052001 (src/devices/cpu/m6809/konami.cpp), driven by test/m6809-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/m6809/konami.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's 052001 (src/devices/cpu/m6809/konami.cpp) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/m6809/konami.cpp"
+        }
+      },
+      "check": "k052001-mame",
+      "expect": {
+        "unit": "opcode or postbyte",
+        "total": 513,
+        "passing": 513
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "k052001_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), k052001_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that k052001_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs k052001_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "k052001-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

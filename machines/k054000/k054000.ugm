@@ -1,0 +1,40 @@
+// Konami's 054000, which says on some of its arcade boards of 1991 whether two rectangles touch.
+//
+// Derived from MAME's k054000.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: the boards that use it (machines/konami-053251).
+//
+// A rectangle has a middle, two numbers of 24 bits with the highest byte first, and how far it reaches from there:
+//   01 to 03 A's middle across, and 04 a signed number that is added to it    06 A's reach across, 07 and down    09 to 0B A's middle down, and 0C what is added
+//   0E B's reach across, 0F and down    11 to 13 B's middle down    15 to 17 B's middle across
+//   18 read: 0 they touch, 1 they do not; the other addresses give 0
+component k054000 {
+  in a: u5;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+
+  mem regs: u8[32] = POWER_ON;
+
+  const POWER_ON: u8[32] = [0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+  fn middle(k: u5) -> u32 {
+    return zext(cat(regs[k], regs[k + 1], regs[k + 2]), 32);
+  }
+
+  // Whether A's middle is too far from B's, `by`, for both to reach.
+  fn apart(by: u32, reach_a: u8, reach_b: u8) -> u1 {
+    let away: u32 = slt(by, 0) ? 0 - by : by;
+    return sgt(by, 511) || !sgt(by, 32'hFFFFFC00) || away[8:0] > zext(reach_a, 9) + zext(reach_b, 9);
+  }
+
+  comb {
+    let across: u1 = apart(middle(1) + sext(regs[4], 32) - middle(21), regs[6], regs[14]);
+    let down: u1 = apart(middle(9) + sext(regs[12], 32) - middle(17), regs[7], regs[15]);
+    dout = a == 24 ? zext(across | down, 8) : 8'd0;
+  }
+
+  tick {
+    if wr == 1 {
+      regs[a] = din;
+    }
+  }
+}

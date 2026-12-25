@@ -1,0 +1,166 @@
+// Konami's 053260, which plays four samples at once on many of its arcade boards from 1990 to 1993, of 8 bits or of 4 that say how the level changes, and passes bytes between two processors.
+//
+// Derived from MAME's k053260.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Evidence: the boards that use it (machines/konami-053251).
+//
+// The main processor writes bytes 0 and 1 (`main_a`, `main_wr`, `main_din`) and reads 2 and 3 (`main_dout`). The sound processor (`a`, `rd`, `wr`, `din`, `dout`) has them at these addresses, and
+//   08, 10, 18, 20   a voice's: 0 and 1 its speed, 12 bits, of which 1000 hexadecimal minus it is how many of the chip's cycles a sample lasts; 2 and 3 how many bytes it has; 4 to 6 the address before its first byte; 7 its volume
+//   28   bits 0 to 3 a voice begins when it rises and ends when it is 0; 4 to 7 it plays backwards      29 read: which voices play
+//   2A   bits 0 to 3 a voice begins again at its end; 4 to 7 its samples have 4 bits, the lower half of a byte first      2C and 2D the voices' places from left to right, 3 bits each, where 0 is silence
+//   2E   read, with bit 0 of 2F: the next byte of the ROM from voice 0's address on      2F bit 1: the voices are heard, and go on
+// `clock` is a cycle. The chip makes a sample every 64, in the tick with `strobe`, and in each 64 raises `sh1` for 16 and later `sh2` for 16, which boards use as interrupts: 1 cycle
+// sooner than MAME counts them, whose Z80 takes an interrupt that comes in the last cycle of an instruction, too.
+component k053260(SIZE: u32 = 0x200000) {
+  in clock: u1;
+  in main_a: u1;
+  in main_wr: u1;
+  in main_din: u8;
+  out main_dout: u8;
+  in a: u6;
+  in rd: u1;
+  in wr: u1;
+  in din: u8;
+  out dout: u8;
+  out sh1: u1;
+  out sh2: u1;
+  out strobe: u1;
+  out left: u16;
+  out right: u16;
+
+  // How much a 4-bit sample changes the level.
+  const CHANGES: u8[16] = [0, 1, 2, 4, 8, 16, 32, 64, 0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE, 0xFF];
+  // The cosines of 0, 24, 35, 45, 55, 66 and 90 degrees, in 65536ths, by which a voice is on the left; place p from there is as much on the right as 8 - p is on the left.
+  const PLACES: u17[8] = [0, 65536, 59870, 53684, 46341, 37950, 26656, 0];
+
+  mem rom: u8[SIZE];
+  mem passed: u8[4];
+  mem voices: u8[32];
+  mem position: u17[4];
+  mem count: u13[4];
+  mem level: u8[4];
+  mem place: u3[4];
+
+  reg cycle: u6;
+  reg plays: u4;
+  reg keys: u4;
+  reg backwards: u4;
+  reg again: u4;
+  reg by_4: u4;
+  reg mode: u8;
+  reg to_left: u32;
+  reg to_right: u32;
+
+  fn bit(x: u4, v: u2) -> u1 {
+    return (x >> v)[0];
+  }
+
+  fn begin_of(v: u2) -> u21 {
+    return cat(voices[cat(v, 3'd6)][4:0], voices[cat(v, 3'd5)], voices[cat(v, 3'd4)]);
+  }
+
+  fn at_rom(p: u21) -> u8 {
+    return rom[zext(p, 32) & (SIZE - 1)];
+  }
+
+  fn clamped(x: u32) -> u16 {
+    return sgt(x, 32'h7FFF) ? 16'h7FFF : slt(x, 32'hFFFF8000) ? 16'h8000 : x[15:0];
+  }
+
+  // Voice v's next sample, which may go on over many of its bytes.
+  proc play(v: u2) {
+    let speed: u13 = zext(cat(voices[cat(v, 3'd1)][3:0], voices[cat(v, 3'd0)]), 13);
+    count[v] = count[v] + 64;
+    for i: u7 in 0..65 {
+      if count[v] >= 0x1000 {
+        count[v] = count[v] - 0x1000 + speed;
+        let next: u17 = position[v] + 1;
+        position[v] = next;
+        let by: u17 = bit(by_4, v) == 1 ? next >> 1 : next;
+        let over: u1 = by > cat(1'b0, voices[cat(v, 3'd3)], voices[cat(v, 3'd2)]);
+        if over == 1 && bit(again, v) == 0 {
+          plays = plays & ~(4'd1 << v);
+          return;
+        }
+        if over == 1 {
+          position[v] = 0;
+          level[v] = 0;
+        }
+        let from: u21 = over == 1 ? 21'd0 : zext(by, 21);
+        let byte: u8 = at_rom(bit(backwards, v) == 1 ? begin_of(v) - from : begin_of(v) + from);
+        level[v] = bit(by_4, v) == 1 ? level[v] + CHANGES[position[v][0] == 1 ? byte[7:4] : byte[3:0]] : byte;
+      } else {
+        let volume: u32 = zext(voices[cat(v, 3'd7)][6:0], 32);
+        let now: u32 = sext(level[v], 32) * volume;
+        let p: u3 = place[v];
+        to_left = to_left + sar(now * zext(PLACES[p], 32), 15);
+        to_right = to_right + sar(now * zext(PLACES[~p + 1], 32), 15);
+        return;
+      }
+    }
+  }
+
+  comb {
+    main_dout = passed[cat(1'b1, main_a)];
+    dout = a[5:1] == 0 ? passed[zext(a[0], 2)]
+      : a == 0x29 ? zext(plays, 8)
+      : a == 0x2E && mode[0] == 1 ? at_rom(begin_of(0) + zext(position[0], 21))
+      : 8'd0;
+    strobe = clock == 1 && cycle == 63;
+    let sooner: u6 = cycle + 1;
+    sh1 = sooner[5:4] == 1;
+    sh2 = sooner[5:4] == 3;
+    left = clamped(to_left);
+    right = clamped(to_right);
+  }
+
+  tick {
+    if strobe == 1 {
+      to_left = 0;
+      to_right = 0;
+      if mode[1] == 1 {
+        for v: u3 in 0..4 {
+          if bit(plays, v[1:0]) == 1 {
+            play(v[1:0]);
+          }
+        }
+      }
+    }
+    if clock == 1 {
+      cycle = cycle + 1;
+    }
+    if main_wr == 1 {
+      passed[zext(main_a, 2)] = main_din;
+    }
+    if rd == 1 && a == 0x2E && mode[0] == 1 {
+      position[0] = zext((position[0] + 1)[15:0], 17);
+    }
+    if wr == 1 {
+      if a >= 8 && a < 0x28 {
+        voices[(a - 8)[4:0]] = din;
+      } else if a[5:1] == 1 {
+        passed[a[1:0]] = din;
+      } else if a == 0x28 {
+        backwards = din[7:4];
+        for v: u3 in 0..4 {
+          if bit(din[3:0], v[1:0]) == 1 && bit(keys, v[1:0]) == 0 {
+            position[v[1:0]] = zext(bit(by_4, v[1:0]), 17);
+            count[v[1:0]] = 0x1000 - 64;
+            level[v[1:0]] = 0;
+          } else if bit(din[3:0], v[1:0]) == 0 {
+            position[v[1:0]] = 0;
+            level[v[1:0]] = 0;
+          }
+        }
+        plays = din[3:0] & (plays | ~keys);
+        keys = din[3:0];
+      } else if a == 0x2A {
+        again = din[3:0];
+        by_4 = din[7:4];
+      } else if a[5:1] == 0x16 {
+        place[cat(a[0], 1'b0)] = din[2:0];
+        place[cat(a[0], 1'b1)] = din[5:3];
+      } else if a == 0x2F {
+        mode = din;
+      }
+    }
+  }
+}

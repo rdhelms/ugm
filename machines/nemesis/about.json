@@ -1,0 +1,169 @@
+{
+  "machine": "nemesis",
+  "name": "Konami's Nemesis and Salamander boards, 1985 to 1988",
+  "summary": "The arcade boards of Nemesis, Gradius, TwinBee, Salamander, Hyper Crash and seven more games: a 68000, two layers of tiles and sprites that the program can make larger and smaller, all drawn from memory that it fills, and a Z80 that plays the sound. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Nemesis",
+    "Gradius",
+    "Konami GT",
+    "Konami RF2",
+    "TwinBee",
+    "Galactic Warriors",
+    "Salamander",
+    "Lifeforce",
+    "Black Panther",
+    "City Bomber",
+    "Hyper Crash",
+    "Kitten Kaboodle"
+  ],
+  "parts": {
+    "nemesis_board": {
+      "name": "What the boards have in common",
+      "about": "The 68000, the tiles and sprites, the colours and the controls, with each game's memory map and interrupts.",
+      "members": {
+        "cpu": "Processor (68000)",
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "axes": "The cabinet's wheels and pedals",
+        "turned": "Wiring of the wheels",
+        "maincpu": "Program ROM",
+        "pages": "Where each part of the memory map is",
+        "ports": "What each port reads and does",
+        "board": "How the game's board differs",
+        "wiring": "Which control is which switch",
+        "turns": "How the wheels turn",
+        "ram": "Work memory, tiles, sprites and scrolls",
+        "shared": "Memory that the Z80 shares",
+        "palette": "Colours",
+        "plane": "The picture that is drawn, as colour numbers",
+        "screen": "Picture",
+        "ranked": "Last sprite of each rank",
+        "has_ranked": "Ranks that have a sprite",
+        "before": "The sprite of the same rank before each",
+        "has_before": "Sprites that have one before them"
+      }
+    },
+    "nemesis": {
+      "name": "Nemesis board and GX400",
+      "about": "The boards of 1985, whose Z80 plays two AY-3-8910s, a 005289 and, on the GX400, a VLM5030.",
+      "members": {
+        "board": "What the boards have in common",
+        "cpu": "Sound processor (Z80)",
+        "psg1": "First sound chip (AY-3-8910)",
+        "psg2": "Second sound chip (AY-3-8910)",
+        "waver": "Wave sound chip (005289)",
+        "voice": "Speech chip (VLM5030)",
+        "soundcpu": "Sound program ROM",
+        "waves": "Wave PROMs",
+        "wiring": "Which control is which switch",
+        "turns": "How the wheels turn",
+        "built": "How the game's board differs",
+        "shared": "Sound memory",
+        "voice_ram": "Speech memory",
+        "held": "What the capacitors hold"
+      }
+    },
+    "salamander": {
+      "name": "Salamander board",
+      "about": "The boards from 1986 on, whose Z80 plays a 007232 with a YM2151 and a VLM5030, or with a YM3812 and a 051649.",
+      "members": {
+        "board": "What the boards have in common",
+        "cpu": "Sound processor (Z80)",
+        "opm": "FM sound chip (YM2151)",
+        "opl": "FM sound chip (YM3812)",
+        "scc": "Wave sound chip (051649)",
+        "player": "Sample player (007232)",
+        "voice": "Speech chip (VLM5030)",
+        "soundcpu": "Sound program ROM",
+        "samples": "Sample ROM",
+        "voices": "Speech ROM",
+        "wiring": "Which control is which switch",
+        "turns": "How the wheels turn",
+        "built": "How the game's board differs",
+        "sound_ram": "Sound memory"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's nemesis.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/nemesis.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Bryan McPhail",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's nemesis.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/nemesis.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Bryan McPhail",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's nemesis_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/nemesis_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Bryan McPhail",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's adc0804.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/adc0804.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:AJR",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 74259.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/74259.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:AJR",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's ay8910.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/ay8910.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's flt_rc.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/flt_rc.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Derrick Renaud, Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's resnet.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/video/resnet.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Couriersud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's tilemap.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/tilemap.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's drawgfxt.ipp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/emu/drawgfxt.ipp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

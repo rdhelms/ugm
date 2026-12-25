@@ -1,0 +1,290 @@
+// Taito's X arcade boards of 1989 to 1992, those of Twin Hawk, Gigandes, Last Striker and Balloon Brothers: a 68000 (machines/m68000) at 8 MHz, the
+// X1-001 and X1-002, which draw the sprites and the columns that make up the whole picture (machines/x1-001), and Taito's sound side
+// (machines/taito-sound) with a YM2610 (`taito_x`) or, on Twin Hawk's board, a YM2151 (`taito_x_opm`).
+//
+// Derived from MAME's taito_x.cpp (BSD-3-Clause, revision mame0270) and of MAME's own screen.cpp, by which that times the picture; see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the 68000's clock, 8,000,000 a second. There are 60 frames a second, of 256 lines, of which HEIGHT are shown, as many left out
+//   above as below, 384 pixels each. The whole picture is drawn, as MAME draws it, from the video state at the start of the vertical blank. The Z80, and the
+//   YM2151, have a cycle in every second tick, the YM2610 in each.
+// - An access of the 68000 takes effect in the second tick in which AS is asserted. Its memory; other reads give 0:
+//     000000-07FFFF  the program, `maincpu`, the even byte of each word its high byte
+//     500000-500007  bits 3..0: DSWA's low and high half, and DSWB's
+//     800000-800003  the link to the Z80, in the low half of the word: 0 written: the mode; 2 the nibble
+//     900000-900005  bits 7..0: IN0, IN1 and IN2
+//     B00000-B00FFF  the palette, of which the first 512 colours are seen, 5 bits each of red, green and blue
+//     D00000-D005FF  the heights and D00600-D00607 the registers of the X1-001, a byte in the low half of each word    E00000-E03FFF its sprites
+//     F00000-F03FFF  RAM
+//   Interrupt level 2 is raised at the start of the vertical blank, by its autovector, and falls as the 68000 acknowledges it.
+//
+// What differs from game to game besides ROMs is content too: the cabinet's wiring is `wiring` (machines/cabinet), whose 64 bits are, from bit 0 on, DSWA, DSWB,
+// IN0, IN1 and IN2, 8 each; and `board`, whose byte 0 says that the number of sprites in `gfx1` is 2 to this power, 1 how far down they are when the picture is
+// turned round, two's complement, and 2 the highest 16 KiB of `audiocpu`.
+//
+// TURN is a cabinet whose monitor is turned, by so many quarter turns clockwise (MAME's ROT90, ROT180 and ROT270).
+//
+// At power-on the beam is just past the start of the vertical blank, whose interrupt is not raised (MAME's start).
+//
+// Not described: the coin counters and locks, the watchdog, and what the sound chip's pan registers at E400 do, which is not known.
+
+component taito_x_board(HEIGHT: u32, TURN: u2) {
+  in p1: u16;
+  in p2: u16;
+  out frame: u1;
+  out chip_a: u2;              // the sound chip's side of machines/taito-sound
+  out chip_wr: u1;
+  out chip_din: u8;
+  in chip_dout: u8;
+  in chip_irq: u1;
+  out half: u1;                // the tick is the second of two
+
+  const WIDTH: u32 = 384;
+  const PIXELS: u32 = WIDTH * HEIGHT;
+  const BLANK: u8 = HEIGHT == 240 ? 248 : 240;
+
+  mem maincpu: u8[524288];
+  mem gfx1: u8[2097152];
+  mem audiocpu: u8[131072];
+  mem board: u8[4];
+  mem wiring: u8[64];
+  mem ram: u16[8192];
+  mem palette: u16[2048];
+  mem plane: u16[PIXELS];      // the picture, as colour numbers
+  mem screen: u24[PIXELS];
+
+  inst cpu: m68000;
+  inst drawer: x1_001(WIDTH = WIDTH, HEIGHT = HEIGHT, SIZE = 2097152, rom[i] = gfx1[i], picture[i] = plane[i]);
+  inst sound: taito_sound(audiocpu[i] = audiocpu[i]);
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg along: u12 = 6;          // how far the line is, in 3125ths
+  reg line: u8 = BLANK;
+  reg stage: u2;               // of a picture: 1 the X1-001 draws, 2 its colours are found, 3 it is done
+  reg as_ticks: u2;            // ticks in which AS has been asserted, up to 2
+  reg irq: u1;
+  reg second: u1;
+  reg reads_link: u1;          // the 68000 is reading a nibble
+
+  wire blank: u1;              // the vertical blank starts
+  wire at: u24;                // the 68000's address
+  wire page: u8;
+  wire writes: u1;
+
+  fn five(v: u5) -> u8 {
+    return cat(v, v[4:2]);
+  }
+
+  fn merged(old: u16) -> u16 {
+    return cat(cpu.uds == 1 ? cpu.data[15:8] : old[15:8], cpu.lds == 1 ? cpu.data[7:0] : old[7:0]);
+  }
+
+  comb {
+    blank = line == BLANK && along < 6;
+    frame = stage == 3;
+    half = second;
+
+    let iack: u1 = cpu.as == 1 && cpu.fc == 7;
+    let reads: u1 = cpu.as == 1 && iack == 0 && cpu.rw == 1;
+    at = cat(cpu.addr, 1'b0);
+    page = at[23:16];
+    writes = cpu.as == 1 && as_ticks == 1 && iack == 0 && cpu.rw == 0;
+    let switches: u64 = cat(panel_more.switches, panel.switches);
+    let nibble: u4 = (switches >> cat(at[2:1], 2'd0))[3:0];
+    let byte: u8 = (switches >> cat(zext(at[2:1], 3) + 2, 3'd0))[7:0];
+    cpu.din = at[23:19] == 0 ? cat(maincpu[at[18:0]], maincpu[at[18:0] | 1])
+      : page == 0x50 ? (at[15:3] == 0 ? zext(nibble, 16) : 16'd0)
+      : page == 0x80 ? (at[15:1] == 1 ? zext(sound.dout, 16) : 16'd0)
+      : page == 0x90 ? (at[15:3] == 0 && at[2:1] != 3 ? zext(byte, 16) : 16'd0)
+      : page == 0xB0 ? (at[15:12] == 0 ? palette[at[11:1]] : 16'd0)
+      : page == 0xD0 ? (at[15:11] != 0 || (at[10:9] == 3 && at[8:3] != 0) ? 16'd0 : zext(drawer.height_dout, 16))
+      : page == 0xE0 ? (at[15:14] == 0 ? drawer.dout : 16'd0)
+      : page == 0xF0 ? (at[15:14] == 0 ? ram[at[13:1]] : 16'd0)
+      : 16'd0;
+    cpu.vpa = iack;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = 0;
+    cpu.ipl = irq == 1 ? 3'd2 : 3'd0;
+
+    drawer.at = at[13:1];
+    drawer.wr = writes == 1 && page == 0xE0 && at[15:14] == 0 ? cat(cpu.uds, cpu.lds) : 2'd0;
+    drawer.din = cpu.data;
+    drawer.height_at = at[10:1];
+    drawer.height_wr = writes == 1 && page == 0xD0 && cpu.lds == 1 && at[15:11] == 0 && (at[10:9] != 3 || at[8:3] == 0);
+    drawer.height_din = cpu.data[7:0];
+    drawer.flag_wr = 0;
+    drawer.flag = 0;
+    drawer.right = 0;
+    drawer.low = drawer.turned == 1 ? board[1] : 8'h0E;
+    drawer.power = board[0][4:0];
+    drawer.wired = 2;
+    drawer.inverted = 0;
+    drawer.draw = stage == 1;
+    drawer.first = 0;
+    drawer.past = 240;
+    drawer.keep = 0;
+
+    sound.step = second;
+    sound.banks = board[2][2:0];
+    sound.nibble = cpu.data[3:0];
+    sound.choose = writes == 1 && page == 0x80 && at[15:1] == 0 && cpu.lds == 1;
+    sound.give = writes == 1 && page == 0x80 && at[15:1] == 1 && cpu.lds == 1;
+    sound.took = reads_link == 1 && cpu.as == 0;
+    sound.chip_dout = chip_dout;
+    sound.chip_irq = chip_irq;
+    chip_a = sound.chip_a;
+    chip_wr = sound.chip_wr;
+    chip_din = sound.chip_din;
+
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+  }
+
+  tick {
+    if stage == 2 {
+      for y: u8 in 0..HEIGHT {
+        for x: u9 in 0..WIDTH {
+          let from: u17 = zext(y, 17) * WIDTH[16:0] + zext(x, 17);
+          let c: u16 = palette[zext(plane[from][8:0], 11)];
+          let to: u17 = TURN == 1 ? zext(x, 17) * HEIGHT[16:0] + HEIGHT[16:0] - 1 - zext(y, 17)
+            : TURN == 2 ? PIXELS[16:0] - 1 - from
+            : TURN == 3 ? (WIDTH[16:0] - 1 - zext(x, 17)) * HEIGHT[16:0] + zext(y, 17) : from;
+          screen[to] = cat(five(c[14:10]), five(c[9:5]), five(c[4:0]));
+        }
+      }
+    }
+    stage = blank == 1 ? 2'd1 : stage == 0 ? 2'd0 : stage + 1;
+    if blank == 1 {
+      for i: u17 in 0..PIXELS {
+        plane[i] = 0x1F0;
+      }
+    }
+
+    if cpu.as == 1 && cpu.fc == 7 && as_ticks == 1 {
+      irq = 0;
+    }
+    if blank == 1 {
+      irq = 1;
+    }
+    if writes == 1 && at[15:14] == 0 {
+      if page == 0xB0 && at[13:12] == 0 {
+        palette[at[11:1]] = merged(palette[at[11:1]]);
+      } else if page == 0xF0 {
+        ram[at[13:1]] = merged(ram[at[13:1]]);
+      }
+    }
+    reads_link = cpu.as == 1 && cpu.fc != 7 && cpu.rw == 1 && page == 0x80 && at[15:1] == 1 && cpu.lds == 1;
+    as_ticks = cpu.as == 0 ? 2'd0 : as_ticks == 2 ? 2'd2 : as_ticks + 1;
+
+    second = ~second;
+    if along >= 3119 {
+      along = along - 3119;
+      line = line + 1;
+    } else {
+      along = along + 6;
+    }
+  }
+}
+
+component taito_x(TURN: u2 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  mem adpcma: u8[524288];
+  mem adpcmb: u8[524288];
+
+  inst board: taito_x_board(HEIGHT = 240, TURN = TURN);
+  inst ym: ym2610;
+  wire ssg: u16;
+
+  host clock main(ticks = 8000000);
+  host video screen(memory = board.screen, width = 384, height = 240, frame = board.frame);
+  host audio fm(samples = 8000000, seconds = 144, strobe = ym.strobe, channels = [ym.left, ym.right]);
+  host audio ssg(samples = 8000000, seconds = 32, strobe = ym.ssg_strobe, channels = [ssg]);
+  host media maincpu(memory = board.maincpu);
+  host media gfx1(memory = board.gfx1);
+  host media audiocpu(memory = board.audiocpu);
+  host media adpcma(memory = adpcma);
+  host media adpcmb(memory = adpcmb);
+  host media board(memory = board.board);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.chip_dout = ym.dout;
+    board.chip_irq = ym.irq;
+    ym.clock = 1;
+    ym.a = board.chip_a;
+    ym.wr = board.chip_wr;
+    ym.din = board.chip_din;
+    ym.va_din = adpcma[ym.va[18:0]];
+    ym.vb_din = adpcmb[ym.vb[18:0]];
+    ssg = sar(ym.ssg, 2);
+  }
+}
+
+// The YM2151's two sides are 115 / 256 as loud, as the board mixes them. Bit 7 of its status is 1 for 64 cycles after a write of a register.
+component taito_x_opm {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: taito_x_board(HEIGHT = 224, TURN = 3);
+  inst fm: ym2151;
+  reg cycle: u6 = 63;          // it makes its first sample at power-on, as MAME's does
+  reg busy: u7;
+  wire strobe: u1;
+  wire left: u16;
+  wire right: u16;
+
+  host clock main(ticks = 8000000);
+  host video screen(memory = board.screen, width = 224, height = 384, frame = board.frame);
+  host audio fm(samples = 4000000, seconds = 64, strobe = strobe, channels = [left, right]);
+  host media maincpu(memory = board.maincpu);
+  host media gfx1(memory = board.gfx1);
+  host media audiocpu(memory = board.audiocpu);
+  host media board(memory = board.board);
+  host media wiring(memory = board.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  fn part(v: u16) -> u16 {
+    let w: u24 = sext(v, 24) * 115;
+    return w[23:8];
+  }
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.chip_dout = board.chip_a == 1 ? cat(busy != 0, fm.dout[6:0]) : board.chip_a == 0 ? 8'hFF : 8'd0;
+    board.chip_irq = fm.irq;
+    strobe = board.half == 1 && cycle == 63;
+    fm.a0 = board.chip_a[0];
+    fm.wr = board.chip_wr == 1 && board.chip_a[1] == 0;
+    fm.din = board.chip_din;
+    fm.step = strobe;
+    left = part(fm.left);
+    right = part(fm.right);
+  }
+
+  tick {
+    if board.half == 1 {
+      cycle = cycle + 1;
+      if busy != 0 {
+        busy = busy - 1;
+      }
+    }
+    if board.chip_wr == 1 && board.chip_a == 1 {
+      busy = 64;
+    }
+  }
+}

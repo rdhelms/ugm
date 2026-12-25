@@ -5,7 +5,7 @@
 //   NAME = expr                 defines a constant
 //   .org expr                   continues at an address
 //   .byte expr, ...
-//   mnemonic operands           as Intel writes them: `MOV A, #expr`, `MOVX @R0, A`, `DJNZ R5, label`, `JMP label`.
+//   mnemonic operands           as Intel writes them, for the UPI-41's own instructions too: `MOV A, #expr`, `MOVX @R0, A`, `DJNZ R5, label`, `JMP label`.
 //                               A jump that stays in its page of 256 bytes is an error if it leaves it.
 // Expressions: numbers ($hex, decimal), names, and + - * & | << >> between terms, from left to right.
 
@@ -34,6 +34,8 @@ for (const [text, opcode] of Object.entries({
   'ANL BUS,#': 0x98, 'ANL P1,#': 0x99, 'ANL P2,#': 0x9a, 'MOVP A,@A': 0xa3, 'CLR F1': 0xa5, 'CPL C': 0xa7, 'JMPP @A': 0xb3, 'CPL F1': 0xb5, 'JF0 page': 0xb6, 'SEL RB0': 0xc5,
   'JZ page': 0xc6, 'MOV A,PSW': 0xc7, 'XRL A,#': 0xd3, 'SEL RB1': 0xd5, 'MOV PSW,A': 0xd7, 'MOVP3 A,@A': 0xe3, 'SEL MB0': 0xe5, 'JNC page': 0xe6, 'RL A': 0xe7, 'SEL MB1': 0xf5,
   'JC page': 0xf6, 'RLC A': 0xf7,
+  // The UPI-41's own.
+  'OUT DBB,A': 0x02, 'IN A,DBB': 0x22, 'JOBF page': 0x86, 'MOV STS,A': 0x90, 'JNIBF page': 0xd6, 'EN DMA': 0xe5, 'EN FLAGS': 0xf5,
 })) form(text, opcode);
 
 // The bytes of `source` from address 0 on, `length` of them, 0 where it puts none.

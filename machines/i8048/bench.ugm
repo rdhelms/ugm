@@ -1,5 +1,6 @@
 // An 8048 with 4,096 bytes of program memory and 256 bytes outside, for checks of the processor alone. The lines are the
-// root's inputs. i8048_bench has the 8048's 64 bytes of RAM, and i8050_bench the 8050's 256.
+// root's inputs. i8048_bench has the 8048's 64 bytes of RAM, i8050_bench the 8050's 256, and i8742_bench is the 8742, a UPI-41
+// with 128 bytes of RAM, whose master the root's inputs are.
 
 component i8048_bench {
   in res: u1;
@@ -23,6 +24,7 @@ component i8048_bench {
     cpu.bus_in = cpu.movx ? outside[cpu.address] : bus_in;
     cpu.p1_in = p1_in;
     cpu.p2_in = p2_in;
+    cpu.master_a = 0; cpu.master_rd = 0; cpu.master_wr = 0; cpu.master_din = 0;
   }
 
   tick { if cpu.write { outside[cpu.address] = cpu.data; } }
@@ -50,7 +52,42 @@ component i8050_bench {
     cpu.bus_in = cpu.movx ? outside[cpu.address] : bus_in;
     cpu.p1_in = p1_in;
     cpu.p2_in = p2_in;
+    cpu.master_a = 0; cpu.master_rd = 0; cpu.master_wr = 0; cpu.master_din = 0;
   }
 
   tick { if cpu.write { outside[cpu.address] = cpu.data; } }
+}
+
+component i8742_bench {
+  in res: u1;
+  in int: u1;
+  in t0: u1;
+  in t1: u1;
+  in bus_in: u8;
+  in p1_in: u8;
+  in p2_in: u8;
+  in clock_enable: u1;
+  in master_a: u1;
+  in master_rd: u1;
+  in master_wr: u1;
+  in master_din: u8;
+  inst cpu: i8048(RAM = 128, UPI = 1);
+  mem rom: u8[4096];
+  mem outside: u8[256];
+
+  comb {
+    cpu.clock_enable = clock_enable;
+    cpu.res = res;
+    cpu.int = int;
+    cpu.t0 = t0;
+    cpu.t1 = t1;
+    cpu.program = rom[cpu.pc_out];
+    cpu.bus_in = bus_in;
+    cpu.p1_in = p1_in;
+    cpu.p2_in = p2_in;
+    cpu.master_a = master_a;
+    cpu.master_rd = master_rd;
+    cpu.master_wr = master_wr;
+    cpu.master_din = master_din;
+  }
 }

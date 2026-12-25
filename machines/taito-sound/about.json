@@ -1,0 +1,55 @@
+{
+  "machine": "taito-sound",
+  "name": "Taito's sound side",
+  "summary": "The part that many of Taito's arcade boards of 1987 to 1993 share: a Z80 with its program and memory that plays a sound chip, and the chip through which the board's own processor tells it what to play.",
+  "partOf": [
+    "Taito F2 System",
+    "Taito X System"
+  ],
+  "parts": {
+    "taito_sound": {
+      "name": "Sound processor and its memory",
+      "about": "The Z80, what it reaches, and the link.",
+      "members": {
+        "cpu": "Sound processor (Z80)",
+        "joint": "Link between the processors",
+        "audiocpu": "Sound program ROM",
+        "ram": "Sound memory"
+      }
+    },
+    "taito_link": {
+      "name": "Link between the processors",
+      "about": "Taito's TC0140SYT, through which the 68000 and the Z80 pass each other four nibbles at a time.",
+      "members": {
+        "to_z80": "For the Z80",
+        "to_68000": "For the 68000"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's taitosnd.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/shared/taitosnd.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Philip Bennett",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's taito_f2.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taito_f2.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:David Graves, Bryan McPhail, Brad Oliver, Andrew Prime, Brian Troha, Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's taito_x.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/taito/taito_x.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Howie Cohen, Yochizo, Bryan McPhail, Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

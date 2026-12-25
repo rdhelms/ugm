@@ -1,0 +1,144 @@
+{
+  "machine": "konami-tmnt",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-konami-tmnt",
+      "subject": "konami_tmnt",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the runs of checks/konami-tmnt-mame.ts on the board of Teenage Mutant Ninja Turtles, UGM's own programs run from power-on as the files of the game's sets, give exactly what MAME's own driver for this board (tmnt.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory that the processors work in, and, in the runs of the sound, every sample from the fifth on. One draws 40 frames of random tiles, scrolls of every kind, sprites of every size and shrinkage, shadows and colours, changed in every frame. One has the 68000 write and read the chips' memory and registers and their ROMs through them, and keep every answer. Four play the YM2151, the 007232, the uPD7759 and the title's song at random, each alone. The check has 12 runs for the three boards together, 6 of them on this one. Not compared: the coin counters and the watchdog, which are not described.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/konami/tmnt.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/tmnt.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's tmnt.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/tmnt.cpp"
+        }
+      },
+      "check": "konami-tmnt-mame",
+      "expect": {
+        "unit": "run",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "matches-mame-konami-mia",
+      "subject": "konami_mia",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the runs of checks/konami-tmnt-mame.ts on the board of M.I.A., UGM's own programs run from power-on as the files of the game's sets, give exactly what MAME's own driver for this board (tmnt.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory that the processors work in, and, in the runs of the sound, every sample from the fifth on. One draws 40 frames of random tiles, scrolls of every kind, sprites of every size and shrinkage, shadows and colours, changed in every frame. One has the 68000 write and read the chips' memory and registers and their ROMs through them, and keep every answer. One plays the 007232 at random. The check has 12 runs for the three boards together, 3 of them on this one. Not compared: the coin counters and the watchdog, which are not described.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/konami/tmnt.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/tmnt.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's tmnt.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/tmnt.cpp"
+        }
+      },
+      "check": "konami-tmnt-mame",
+      "expect": {
+        "unit": "run",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "matches-mame-cue-brick",
+      "subject": "cue_brick",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the runs of checks/konami-tmnt-mame.ts on the board of Cue Brick, UGM's own programs run from power-on as the files of the game's sets, give exactly what MAME's own driver for this board (tmnt.cpp) gives for them: every frame's picture as the monitor shows it, after the last frame the memory that the processors work in, and, in the runs of the sound, every sample from the fifth on. One draws 40 frames of random tiles, scrolls of every kind, sprites of every size and shrinkage, shadows and colours, changed in every frame. One has the 68000 write and read the chips' memory and registers and their ROMs through them, and keep every answer. One counts the interrupts of the YM2151's timer in every frame. The sound of its YM2151 is not compared on this board. The check has 12 runs for the three boards together, 3 of them on this one. Not compared: the coin counters and the watchdog, which are not described.",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/konami/tmnt.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/tmnt.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's tmnt.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/tmnt.cpp"
+        }
+      },
+      "check": "konami-tmnt-mame",
+      "expect": {
+        "unit": "run",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "konami_tmnt",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), konami_tmnt runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that konami_tmnt uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs konami_tmnt). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "konami-tmnt-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-konami-mia",
+      "subject": "konami_mia",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), konami_mia runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that konami_mia uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs konami_mia). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "konami-tmnt-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-cue-brick",
+      "subject": "cue_brick",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), cue_brick runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that cue_brick uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs cue_brick). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "konami-tmnt-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

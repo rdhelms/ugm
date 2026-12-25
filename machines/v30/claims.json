@@ -1,0 +1,73 @@
+{
+  "machine": "v30",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-operation-matches-singlesteptests",
+      "subject": "v20",
+      "statement": "The V20, run on the WebAssembly tier, matches every one of the 3,115,000 cases of the 359 operations in the SingleStepTests V20 corpus (each opcode, and each operation of a group opcode, that the corpus has cases for), which its publisher recorded from an NEC D70108C-8 of 1984: every register and every memory byte after the instruction, the order, kind and address of every transfer of data, and the flags but for those that the publisher's metadata marks undefined for the operation. The corpus has no interrupts, no POP to memory, no HLT, no WAIT and no BRKEM. The V30 differs from the V20 in this description only in the width of its bus and the length of its queue.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests V20 (v1_native)",
+        "url": "https://github.com/SingleStepTests/v20",
+        "revision": "ac81c1125c0450da88b5bb420f015584afee58c9",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/SingleStepTests/v20/blob/ac81c1125c0450da88b5bb420f015584afee58c9/README.md"
+        }
+      },
+      "check": "v20-singlesteptests",
+      "expect": {
+        "unit": "operation",
+        "total": 359,
+        "passing": 359
+      }
+    },
+    {
+      "id": "clocks-of-operations",
+      "subject": "v20",
+      "statement": "In 254 of the 359 operations of the SingleStepTests V20 corpus, every case that begins with the queue full takes as many clocks on the WebAssembly tier, from the reading of its first byte to that of the next instruction's, as on the publisher's NEC D70108C-8. Of all such cases of all operations 1,399,934 of 1,557,498 do.",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests V20 (v1_native)",
+        "url": "https://github.com/SingleStepTests/v20",
+        "revision": "ac81c1125c0450da88b5bb420f015584afee58c9",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/SingleStepTests/v20/blob/ac81c1125c0450da88b5bb420f015584afee58c9/README.md"
+        }
+      },
+      "check": "v20-singlesteptests-clocks",
+      "expect": {
+        "unit": "operation",
+        "total": 359,
+        "passing": 254
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "v20_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), v20_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that v20_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs v20_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "v30-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

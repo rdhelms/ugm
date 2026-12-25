@@ -2,7 +2,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { closed, filesOf, setOf, setsPath, type BoardCheck, type BoardRun, type Gave } from '../checks/mame-board.ts';
+import { closed, filesOf, setOf, setsPath, type BoardCheck, type BoardRun, type Gave, inSteps } from '../checks/mame-board.ts';
 import { parseSets, type Sets } from '../web/sets.ts';
 import { root } from './load.ts';
 import { recordBoard } from './mame.ts';
@@ -18,5 +18,5 @@ export function mameGives(exe: string, board: BoardCheck, all: Sets, run: BoardR
     memory: board.memory(set, all), rate: run.sound?.rate ?? 48000, right: run.sound?.right,
   });
   const { every = 1, at = 0, skip = 0 } = run.sound ?? {};
-  return { pictures: got.pictures, memory: got.memory, sound: run.sound ? got.sound.filter((_, i) => i % every === at).slice(skip, skip + run.sound.samples) : null };
+  return { pictures: got.pictures, memory: got.memory, sound: run.sound ? inSteps(got.sound.filter((_, i) => i % every === at).slice(skip, skip + run.sound.samples), run.sound.steps) : null };
 }

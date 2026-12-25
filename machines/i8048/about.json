@@ -1,10 +1,11 @@
 {
   "machine": "i8048",
   "name": "Intel 8048 microcontroller",
-  "summary": "Intel's one-chip computer of 1976, whose one chip holds the program, 64 bytes of RAM, a timer and three ports.",
+  "summary": "Intel's one-chip computer of 1976, whose one chip holds the program, 64 bytes of RAM, a timer and three ports; also as the UPI-41 (8042, 8742), which another processor uses as a device.",
   "partOf": [
     "Magnavox Odyssey²",
-    "Entex Adventure Vision"
+    "Entex Adventure Vision",
+    "Taito's boards of 1987 to 1989 with two Z80s"
   ],
   "parts": {
     "i8048": {
@@ -28,6 +29,15 @@
       "about": "The processor with 256 bytes of RAM, for running its tests.",
       "members": {
         "cpu": "Processor (8050)",
+        "rom": "Program memory",
+        "outside": "Memory outside"
+      }
+    },
+    "i8742_bench": {
+      "name": "8742 test bench",
+      "about": "The processor as a UPI-41 with 128 bytes of RAM, for running its tests.",
+      "members": {
+        "cpu": "Processor (8742)",
         "rom": "Program memory",
         "outside": "Memory outside"
       }

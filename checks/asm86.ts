@@ -53,6 +53,13 @@ export class Asm {
     return this;
   }
 
+  // Where a label that has been set is.
+  at(name: string): number {
+    const to = this.labels.get(name);
+    if (to === undefined) throw new Error(`no label "${name}"`);
+    return to;
+  }
+
   db(...v: number[]): this {
     for (const b of v) this.bytes.push(b & 0xFF);
     return this;

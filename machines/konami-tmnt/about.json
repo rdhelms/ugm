@@ -1,0 +1,90 @@
+{
+  "machine": "konami-tmnt",
+  "name": "Konami's boards of Teenage Mutant Ninja Turtles, M.I.A. and Cue Brick, 1989",
+  "summary": "Konami's arcade boards of Teenage Mutant Ninja Turtles, M.I.A. and Cue Brick: a 68000 that runs the game, three layers of tiles, 128 sprites that can shrink, and a Z80 that plays the music and the voices. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Teenage Mutant Ninja Turtles",
+    "M.I.A. - Missing in Action",
+    "Cue Brick"
+  ],
+  "parts": {
+    "konami_tmnt_board": {
+      "name": "Konami board of 1989",
+      "about": "The processors, the picture and the sound, for each of the three boards.",
+      "members": {
+        "panel": "Cabinet wiring",
+        "panel_more": "Cabinet wiring, further inputs",
+        "cpu": "Game processor (68000)",
+        "plane": "Tile chips (052109 and 051962)",
+        "figure": "Sprite chips (051960 and 051937)",
+        "scpu": "Sound processor (Z80)",
+        "opm": "Music chip (YM2151)",
+        "player": "Sample player (007232)",
+        "voice": "Speech chip (uPD7759)",
+        "maincpu": "Program ROM",
+        "soundcpu": "Sound program ROM",
+        "tiles": "Tile ROM",
+        "sprites": "Sprite ROM",
+        "prom": "PROM that says how the lines to the sprite ROM cross",
+        "speech": "Speech ROM",
+        "song": "ROM of the title's song",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "kept": "Memory that a battery keeps",
+        "colours": "Colours",
+        "sound_ram": "The sound processor's memory",
+        "sprite_ram": "Sprites",
+        "layers": "The line of tiles",
+        "figures": "The line of sprites",
+        "screen": "Picture"
+      }
+    },
+    "konami_tmnt": {
+      "name": "Teenage Mutant Ninja Turtles",
+      "about": "The board for two or four players.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "konami_mia": {
+      "name": "M.I.A. - Missing in Action",
+      "about": "The board without the speech chip and the title's song.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "cue_brick": {
+      "name": "Cue Brick",
+      "about": "The board without a sound processor, whose battery keeps what the game stores.",
+      "members": {
+        "board": "Board"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's tmnt.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/konami/tmnt.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's samples.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/samples.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "ymfm (src/ymfm.h)",
+      "url": "https://github.com/aaronsgiles/ymfm/tree/81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "revision": "81aec25ccbb98f4873a255f7551ac4dadac59b4a",
+      "licence": "BSD-3-Clause",
+      "notice": "Copyright (c) 2021, Aaron Giles\nAll rights reserved.",
+      "licenceText": "licences/ymfm-BSD-3-Clause.txt"
+    }
+  ]
+}

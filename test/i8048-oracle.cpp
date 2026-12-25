@@ -27,12 +27,13 @@ int main(int argc, char **argv) {
   for (u8 &b : image) b = byte();
   machine_config config;
   while (at < file.size()) {
-    const bool large = byte();
+    const int chip = byte(); // 0 the 8048, 1 the 8050, 2 the 8742
     std::unique_ptr<mcs48_cpu_device> made;
-    if (large) made.reset(new i8050_device(config, "cpu", nullptr, 1));
+    if (chip == 1) made.reset(new i8050_device(config, "cpu", nullptr, 1));
+    else if (chip == 2) made.reset(new i8742_device(config, "cpu", nullptr, 1));
     else made.reset(new i8048_device(config, "cpu", nullptr, 1));
     mcs48_cpu_device &cpu = *made;
-    const u8 mask = large ? 255 : 63;
+    const u8 mask = chip == 1 ? 255 : chip == 2 ? 127 : 63;
     cpu.m_dataptr.m_bytes = ram.data();
     cpu.device_start();
     cpu.m_sts = 0; // which only a reset clears
@@ -68,6 +69,8 @@ int main(int argc, char **argv) {
       undo.push_back({a, program[a]});
       program[a] = byte();
     }
+    u8 master[8] = {};
+    if (chip == 2) for (u8 &b : master) b = byte();
     log.clear();
     bus_read = [&](int space, offs_t a) -> u32 {
       if (space == AS_PROGRAM) return program[a];
@@ -93,6 +96,17 @@ int main(int argc, char **argv) {
     };
     cpu.update_regptr();
     cpu.execute_set_input(MCS48_INPUT_IRQ, lines & 1);
+    u8 answer = 0;
+    if (chip == 2) {
+      auto &upi = static_cast<upi41_cpu_device &>(cpu);
+      cpu.m_dbbo = latch;
+      cpu.m_dbbi = master[0];
+      cpu.m_sts = master[1] << 1 | master[2] | master[3] << 4;
+      cpu.m_flags_enabled = master[4] & 1;
+      cpu.m_dma_enabled = master[4] >> 1;
+      if (master[5] == 1) answer = upi.upi41_master_r(master[6]);
+      if (master[5] == 2) upi.master_callback(master[6] << 8 | master[7]);
+    }
     int cycles = 0;
     if (lines & 8) {
       cpu.device_reset();
@@ -102,12 +116,15 @@ int main(int argc, char **argv) {
       cpu.execute_run();
       cycles += 1 - cpu.m_icount;
     }
+    if (chip == 2) latch = cpu.m_dbbo;
     log.resize(9);
     out.insert(out.end(), log.begin(), log.end());
     out.insert(out.end(), {u8(cycles), u8(cpu.m_pc), u8(cpu.m_pc >> 8), cpu.m_a, u8(cpu.m_psw | 8), cpu.m_f1, u8(cpu.m_a11 >> 11),
       cpu.m_p1, cpu.m_p2, latch, cpu.m_timer, cpu.m_prescaler, u8(cpu.m_t1_history & 1), cpu.m_timecount_enabled,
       cpu.m_irq_in_progress, cpu.m_timer_overflow, cpu.m_timer_flag, cpu.m_tirq_enabled, cpu.m_xirq_enabled});
     out.insert(out.end(), ram.begin(), ram.begin() + mask + 1);
+    if (chip == 2)
+      out.insert(out.end(), {answer, static_cast<upi41_cpu_device &>(cpu).upi41_master_r(1), cpu.m_dbbi});
     for (auto u = undo.rbegin(); u != undo.rend(); ++u) program[u->first] = u->second;
   }
   fwrite(out.data(), 1, out.size(), stdout);

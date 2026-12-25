@@ -1,0 +1,950 @@
+// The Konami 052001, 052526 and 053248: the processor of many of Konami's arcade boards from 1987 to 1992, one tick per bus cycle. It has the registers, the
+// interrupts and the stacks of the 6809 (machines/m6809), whose description this one follows, and instructions of its own.
+//
+// During a tick the processor drives `addr` and `rw` (and `dout` when writing) from its registers and reads `din`; at the end of the tick it uses what it
+// read and sets the next cycle. In a cycle in which it needs no memory `valid` is 0 and it reads FFFFh. `clock_enable` 0 holds every register. `lines` is
+// what the instruction SETLINE wrote last, by which a board chooses its banks.
+//
+// An instruction is an opcode, and in most of them a value (even opcodes of a pair) or an address, which the postbyte says (odd ones). Bit 3 of a postbyte:
+// the address of the operand is at that address. The others, with r = 2 X, 3 Y, 5 U, 6 S, 7 PC:
+//   07 two bytes are the address    C4 a byte is its lower half, and DP the upper    r0 to r3 r, which is then 1 or 2 more, or before that 1 or 2 less
+//   r4 r + a byte    r5 r + two bytes    r6 r    r0, r1 and r7 + 80 r + A, B or D
+//   00 to 07     nothing, like all that are not named here
+//   08 to 0F     LEAX, LEAY, LEAU, LEAS, PSHS, PSHU, PULS, PULU
+//   10 to 37     A or B: LD, ADD, ADC, SUB, SBC, AND, BIT, EOR, OR, CMP      38 to 3F  SETLINE, SETLINE, STA, STB, ANDCC, ORCC, EXG, TFR
+//   40 to 53     LD and CMP of D, X, Y, U and S       54 to 57  ADDD, SUBD       58 to 5C  ST of D, X, Y, U and S
+//   60 to 7F     the branches: bits 2..0 always, higher, no carry, not equal, no overflow, plus, greater or equal, greater; bit 4 the opposite; bit 3 far
+//   80 to A2     A, B or the operand, in turns: CLR, COM, NEG, INC, DEC; from 90 on TST, LSR, ROR, ASR, ASL, ROL       8F RTS       9F RTI
+//   A3 to A7     16 bits: LSR, ROR, ASR, ASL, ROL      A8 to AE  JMP, JSR, BSR, LBSR, DECB,JNZ, DECX,JNZ, NOP       B0 to B5  ABX, DAA, SEX, MUL, LMUL, DIVX
+//   B6 and B7    bytes from Y on are copied to X on: U of them, or one       CF and D0  U times A, or D, is written from X on
+//   B8 to C1     D or an operand of 16 bits: LSR, ROR, ASR, ASL, ROL, as often as a byte says, or A for the operand
+//   C2 to CB     D or an operand of 16 bits: CLR, NEG, INC, DEC, TST       CC to CE  the absolute value of A, B and D
+//
+// Derived from MAME's konami.cpp, konami.lst and base6x09.lst (BSD-3-Clause, revision mame0270); see about.json derivedFrom. Konami published no manual: what
+// the instructions do is what MAME's authors found out from the games, and the cycles are, as konami.cpp says, guesses.
+component k052001 {
+  in clock_enable: u1;
+  in din: u8;
+  in nmi: u1;     // the lines, each 1 at its active level; NMI is taken at its change from 0 to 1
+  in firq: u1;
+  in irq: u1;
+  in res: u1;
+  out addr: u16;
+  out dout: u8;
+  out rw: u1;     // 1: read, 0: write
+  out valid: u1;  // 0: a cycle in which it needs no memory
+  out lines: u8;
+
+  const OPCODE: u5 = 0;
+  const ARG: u5 = 1;
+  const ARG2: u5 = 2;
+  const POSTBYTE: u5 = 3;
+  const OFFSET: u5 = 4;
+  const OFFSET2: u5 = 5;
+  const POINTER: u5 = 6;
+  const POINTER2: u5 = 7;
+  const READ: u5 = 8;
+  const READ2: u5 = 9;
+  const WRITE: u5 = 10;
+  const WRITE2: u5 = 11;
+  const REST: u5 = 12;
+  const PUSH: u5 = 13;
+  const PULL: u5 = 14;
+  const VECTOR: u5 = 15;
+  const VECTOR2: u5 = 16;
+  const SHIFT: u5 = 17;       // a cycle for each time that D or an operand is shifted
+  const COPY: u5 = 18;        // the read of a byte that is copied,
+  const PASTE: u5 = 19;       // and its write
+  const FILL: u5 = 20;        // the cycle before a write of A or D,
+  const FILLED: u5 = 21;      // that of A in D,
+  const FILLED2: u5 = 22;     // and the last
+
+  // What `resume` goes on to.
+  const DONE: u4 = 0;
+  const EXECUTE: u4 = 1;      // the operand at ea
+  const INDIRECT: u4 = 2;     // the pointer at ea
+  const WRITE_BACK: u4 = 3;   // `held` to ea
+  const CALL: u4 = 4;         // pushes PC and jumps to ea
+  const ENTER: u4 = 5;        // pushes the state for an interrupt at `vector`
+  const AT_VECTOR: u4 = 6;
+  const STACK: u4 = 7;        // PSHS and PSHU
+  const UNSTACK: u4 = 8;      // the pulls
+  const BRANCH: u4 = 9;       // reads how far
+
+  // What follows a push.
+  const THEN_DONE: u2 = 0;
+  const THEN_JUMP: u2 = 1;
+  const THEN_VECTOR: u2 = 2;
+
+  // The bits of `bytes`: the bytes that a push or pull still has to move, in the order of a pull.
+  const ALL: u12 = 0xFFF;
+  const PC_BYTES: u12 = 0xC00;
+  const PC_CC: u12 = 0xC01;
+
+  // What an instruction does to one operand.
+  const CLR: u4 = 0;
+  const COM: u4 = 1;
+  const NEG: u4 = 2;
+  const INC: u4 = 3;
+  const DEC: u4 = 4;
+  const TST: u4 = 5;
+  const LSR: u4 = 6;
+  const ROR: u4 = 7;
+  const ASR: u4 = 8;
+  const ASL: u4 = 9;
+  const ROL: u4 = 10;
+  const ABS: u4 = 11;
+
+  // The programmer's registers.
+  reg a: u8;
+  reg b: u8;
+  reg x: u16;
+  reg y: u16;
+  reg u: u16;
+  reg s: u16;
+  reg pc: u16;
+  reg dp: u8;
+  reg e: u1;     // the condition codes: the whole state was pushed
+  reg f: u1 = 1; // FIRQ is masked
+  reg h: u1;
+  reg i: u1 = 1; // IRQ is masked
+  reg n: u1;
+  reg z: u1;
+  reg v: u1;
+  reg c: u1;
+
+  reg st: u5 = REST;
+  reg ab: u16 = 0xFFFF;
+  reg write: u1;
+  reg live: u1;             // the current cycle needs the memory
+  reg dor: u8;
+  reg ir: u8;
+  reg post: u8;             // the postbyte
+  reg ea: u16;
+  reg dl: u8;               // the high byte of an operand of 16 bits
+  reg held: u16;           // the operand that an instruction changes
+  reg count: u8;            // how often it is still shifted
+  reg immediate: u1;        // the operand is at PC
+  reg set: u8;              // the lines
+  reg rest_pc: u2;
+  reg rest_dead: u5;
+  reg after: u4 = AT_VECTOR;
+  reg bytes: u12;
+  reg which: u4;            // the byte being pulled
+  reg user: u1;             // the push or pull is on U's stack
+  reg push_then: u2;
+  reg vector: u16 = 0xFFFE;
+  reg masks: u2;            // what the vector is read with: 0 nothing, 1 I set, 2 I and F set
+  reg nmi_last: u1;
+  reg nmi_pending: u1;
+  reg nmi_armed: u1;        // S has been loaded
+
+  comb {
+    addr = ab;
+    dout = dor;
+    rw = !write;
+    valid = live;
+    lines = set;
+  }
+
+  fn cc() -> u8 {
+    return cat(e, f, h, i, n, z, v, c);
+  }
+
+  proc set_cc(value: u8) {
+    e = value[7];
+    f = value[6];
+    h = value[5];
+    i = value[4];
+    n = value[3];
+    z = value[2];
+    v = value[1];
+    c = value[0];
+  }
+
+  // The next cycle: a read at `at`, or a write of `data`, in state `next`.
+  proc read_at(next: u5, at: u16) {
+    st = next;
+    ab = at;
+    write = 0;
+    live = 1;
+  }
+
+  proc write_at(next: u5, at: u16, data: u8) {
+    st = next;
+    ab = at;
+    write = 1;
+    live = 1;
+    dor = data;
+  }
+
+  proc read_pc(next: u5) {
+    read_at(next, pc);
+    pc = pc + 1;
+  }
+
+  proc dead(next: u5) {
+    read_at(next, 0xFFFF);
+    live = 0;
+  }
+
+  // `reads` reads at PC and `idle` cycles without the memory, at least one of the two, then `then`.
+  proc rest(reads: u2, idle: u5, then: u4) {
+    after = then;
+    if reads != 0 {
+      read_at(REST, pc);
+      rest_pc = reads - 1;
+      rest_dead = idle;
+    } else {
+      dead(REST);
+      rest_pc = 0;
+      rest_dead = idle - 1;
+    }
+  }
+
+  // The vector of the interrupt that is taken now, or 0.
+  fn pending() -> u16 {
+    return nmi_pending == 1 ? 16'hFFFC : firq == 1 && f == 0 ? 16'hFFF6 : irq == 1 && i == 0 ? 16'hFFF8 : 16'd0;
+  }
+
+  // The instruction ends with this cycle.
+  proc done() {
+    let p: u16 = pending();
+    if p != 0 {
+      if p == 0xFFFC {
+        nmi_pending = 0;
+      }
+      vector = p;
+      masks = p == 0xFFF8 ? 2'd1 : 2'd2;
+      rest(2, 1, ENTER);
+    } else {
+      read_pc(OPCODE);
+    }
+  }
+
+  proc enter_vector() {
+    i = i | (masks != 0);
+    f = f | masks[1];
+    rest(0, 1, AT_VECTOR);
+  }
+
+  fn expand(m: u8) -> u12 {
+    return cat(m[7], m[7], m[6], m[6], m[5], m[5], m[4], m[4], m[3], m[2], m[1], m[0]);
+  }
+
+  fn highest(m: u12) -> u4 {
+    match m {
+      0b1??????????? => { return 11; }
+      0b01?????????? => { return 10; }
+      0b001????????? => { return 9; }
+      0b0001???????? => { return 8; }
+      0b00001??????? => { return 7; }
+      0b000001?????? => { return 6; }
+      0b0000001????? => { return 5; }
+      0b00000001???? => { return 4; }
+      0b000000001??? => { return 3; }
+      0b0000000001?? => { return 2; }
+      0b00000000001? => { return 1; }
+      _ => { return 0; }
+    }
+  }
+
+  fn lowest(m: u12) -> u4 {
+    match m {
+      0b???????????1 => { return 0; }
+      0b??????????10 => { return 1; }
+      0b?????????100 => { return 2; }
+      0b????????1000 => { return 3; }
+      0b???????10000 => { return 4; }
+      0b??????100000 => { return 5; }
+      0b?????1000000 => { return 6; }
+      0b????10000000 => { return 7; }
+      0b???100000000 => { return 8; }
+      0b??1000000000 => { return 9; }
+      0b?10000000000 => { return 10; }
+      _ => { return 11; }
+    }
+  }
+
+  fn stacked(k: u4) -> u8 {
+    let other: u16 = user == 1 ? s : u;
+    match k {
+      0 => { return cc(); }
+      1 => { return a; }
+      2 => { return b; }
+      3 => { return dp; }
+      4 => { return x[15:8]; }
+      5 => { return x[7:0]; }
+      6 => { return y[15:8]; }
+      7 => { return y[7:0]; }
+      8 => { return other[15:8]; }
+      9 => { return other[7:0]; }
+      10 => { return pc[15:8]; }
+      _ => { return pc[7:0]; }
+    }
+  }
+
+  proc unstack(k: u4, d: u8) {
+    match k {
+      0 => {
+        set_cc(d);
+        if ir == 0x9F {
+          bytes = d[7] == 1 ? ALL & ~12'd1 : PC_BYTES;
+        }
+      }
+      1 => { a = d; }
+      2 => { b = d; }
+      3 => { dp = d; }
+      4 => { x[15:8] = d; }
+      5 => { x[7:0] = d; }
+      6 => { y[15:8] = d; }
+      7 => { y[7:0] = d; }
+      8 => { if user == 1 { s[15:8] = d; } else { u[15:8] = d; } }
+      9 => { if user == 1 { s[7:0] = d; } else { u[7:0] = d; } }
+      10 => { pc[15:8] = d; }
+      _ => { pc[7:0] = d; }
+    }
+  }
+
+  // Pushes the next of `bytes`, or goes on to what follows them.
+  proc push_next() {
+    if bytes != 0 {
+      let k: u4 = highest(bytes);
+      bytes = bytes & ~(12'd1 << k);
+      let data: u8 = stacked(k);
+      if user == 1 {
+        u = u - 1;
+        write_at(PUSH, u, data);
+      } else {
+        s = s - 1;
+        write_at(PUSH, s, data);
+      }
+    } else {
+      match push_then {
+        THEN_DONE => { done(); }
+        THEN_JUMP => { pc = ea; done(); }
+        _ => { enter_vector(); }
+      }
+    }
+  }
+
+  proc pull_next() {
+    let at: u16 = user == 1 ? u : s;
+    if bytes != 0 {
+      which = lowest(bytes);
+      bytes = bytes & (bytes - 1);
+      read_at(PULL, at);
+      if user == 1 {
+        u = at + 1;
+      } else {
+        s = at + 1;
+      }
+    } else {
+      rest(0, 1, DONE);
+    }
+  }
+
+  // The registers D, X, Y, U and S.
+  fn wide(k: u3) -> u16 {
+    match k {
+      0 => { return cat(a, b); }
+      1 => { return x; }
+      2 => { return y; }
+      3 => { return u; }
+      _ => { return s; }
+    }
+  }
+
+  proc put_wide(k: u3, d: u16) {
+    match k {
+      0 => { a = d[15:8]; b = d[7:0]; }
+      1 => { x = d; }
+      2 => { y = d; }
+      3 => { u = d; }
+      _ => { s = d; nmi_armed = 1; }
+    }
+  }
+
+  fn stores() -> u3 {
+    return (ir - 0x58)[2:0];
+  }
+
+  // What the instruction does to its operand.
+  fn does() -> u4 {
+    match ir {
+      0x80 | 0x81 | 0x82 | 0xC2 | 0xC3 => { return CLR; }
+      0x83 | 0x84 | 0x85 => { return COM; }
+      0x86 | 0x87 | 0x88 | 0xC4 | 0xC5 => { return NEG; }
+      0x89 | 0x8A | 0x8B | 0xC6 | 0xC7 => { return INC; }
+      0x8C | 0x8D | 0x8E | 0xC8 | 0xC9 => { return DEC; }
+      0x90 | 0x91 | 0x92 | 0xCA | 0xCB => { return TST; }
+      0x93 | 0x94 | 0x95 | 0xA3 | 0xB8 | 0xB9 => { return LSR; }
+      0x96 | 0x97 | 0x98 | 0xA4 | 0xBA | 0xBB => { return ROR; }
+      0x99 | 0x9A | 0x9B | 0xA5 | 0xBC | 0xBD => { return ASR; }
+      0x9C | 0x9D | 0x9E | 0xA6 | 0xBE | 0xBF => { return ASL; }
+      0xCC | 0xCD | 0xCE => { return ABS; }
+      _ => { return ROL; }
+    }
+  }
+
+  // Whether that operand has 16 bits.
+  fn is_long() -> u1 {
+    return ir >= 0xA3 && ir != 0xCC && ir != 0xCD;
+  }
+
+  // Does it to d, into `held`.
+  proc modify(d: u16) {
+    let long: u1 = is_long();
+    let what: u4 = does();
+    let top: u1 = long == 1 ? d[15] : d[7];
+    let next: u1 = long == 1 ? d[14] : d[6];
+    let least: u1 = d == (long == 1 ? 16'h8000 : 16'h0080);
+    var r: u16 = 0;
+    match what {
+      CLR => { v = 0; c = 0; }
+      COM => { r = ~d; v = 0; c = 1; }
+      NEG => { r = 0 - d; v = least; c = d != 0; }
+      INC => {
+        r = d + 1;
+        v = d == (long == 1 ? 16'h7FFF : 16'h007F);
+        if long == 1 { c = d == 0xFFFF; }
+      }
+      DEC => {
+        r = d - 1;
+        v = least;
+        if long == 1 { c = d == 0; }
+      }
+      TST => { r = d; v = 0; }
+      LSR => { r = d >> 1; c = d[0]; }
+      ROR => { r = long == 1 ? cat(c, d[15:1]) : cat(8'd0, c, d[7:1]); c = d[0]; }
+      ASR => { r = long == 1 ? cat(top, d[15:1]) : cat(8'd0, top, d[7:1]); c = d[0]; }
+      ASL => { r = d << 1; v = top ^ next; c = top; }
+      ROL => { r = cat(d[14:0], c); v = long == 0 && top != next; c = top; }
+      _ => { r = top == 1 ? 0 - d : d; v = least; c = top; }
+    }
+    let kept: u16 = long == 1 ? r : zext(r[7:0], 16);
+    n = long == 1 ? r[15] : r[7];
+    z = kept == 0;
+    held = kept;
+  }
+
+  proc arithmetic8(d: u8) {
+    let l: u8 = ir[0] == 1 ? b : a;
+    let what: u4 = ir[5:2] - 4;
+    var r: u8 = 0;
+    match what {
+      1 | 2 => { // ADD, ADC
+        let t: u9 = zext(l, 9) + zext(d, 9) + (what == 2 ? zext(c, 9) : 9'd0);
+        r = t[7:0];
+        c = t[8];
+        h = (l ^ d ^ r)[4];
+        v = ((l ^ r) & (d ^ r))[7];
+      }
+      3 | 4 | 9 => { // SUB, SBC, CMP
+        let t: u9 = zext(l, 9) - zext(d, 9) - (what == 4 ? zext(c, 9) : 9'd0);
+        r = t[7:0];
+        c = t[8];
+        v = ((l ^ d) & (l ^ r))[7];
+      }
+      _ => {
+        r = what == 0 ? d : what == 7 ? l ^ d : what == 8 ? l | d : l & d;
+        v = 0;
+      }
+    }
+    n = r[7];
+    z = r == 0;
+    if what != 6 && what != 9 {
+      if ir[0] == 1 { b = r; } else { a = r; }
+    }
+  }
+
+  proc arithmetic16(d: u16) {
+    if ir < 0x4A {
+      put_wide(ir[3:1], d);
+      n = d[15];
+      z = d == 0;
+      v = 0;
+      done();
+    } else {
+      let adds: u1 = ir[7:1] == 0x2A;
+      let l: u16 = ir >= 0x54 ? cat(a, b) : wide((ir - 0x4A)[3:1]);
+      let t: u17 = adds == 1 ? zext(l, 17) + zext(d, 17) : zext(l, 17) - zext(d, 17);
+      let r: u16 = t[15:0];
+      c = t[16];
+      v = adds == 1 ? ((l ^ r) & (d ^ r))[15] : ((l ^ d) & (l ^ r))[15];
+      n = r[15];
+      z = r == 0;
+      if ir >= 0x54 {
+        a = r[15:8];
+        b = r[7:0];
+      }
+      done();
+    }
+  }
+
+  proc decimal_adjust() {
+    let low: u1 = h == 1 || a[3:0] > 9;
+    let high: u1 = c == 1 || a[7:4] > 9 || (a[7:4] > 8 && a[3:0] > 9);
+    let t: u9 = zext(a, 9) + (low == 1 ? 9'h06 : 9'd0) + (high == 1 ? 9'h60 : 9'd0);
+    c = c | t[8];
+    a = t[7:0];
+    n = t[7];
+    z = t[7:0] == 0;
+    v = 0;
+  }
+
+  // The registers as EXG and TFR number them.
+  fn exchanged(r: u3) -> u16 {
+    match r {
+      0 => { return zext(a, 16); }
+      1 => { return zext(b, 16); }
+      2 => { return x; }
+      3 => { return y; }
+      4 => { return s; }
+      5 => { return u; }
+      _ => { return 0x00FF; }
+    }
+  }
+
+  proc put(r: u3, d: u16) {
+    match r {
+      0 => { a = d[7:0]; }
+      1 => { b = d[7:0]; }
+      2 => { x = d; }
+      3 => { y = d; }
+      4 => { s = d; }
+      5 => { u = d; }
+      _ => { }
+    }
+  }
+
+  // Once more for each of U: a byte is copied, or A or D written.
+  proc again() {
+    if u == 0 {
+      done();
+    } else if ir == 0xB6 {
+      read_at(COPY, y);
+    } else {
+      dead(FILL);
+    }
+  }
+
+  fn condition() -> u1 {
+    let less: u1 = n ^ v;
+    match ir[2:0] {
+      0 => { return ~ir[4]; }
+      1 => { return ~(c | z) ^ ir[4]; }
+      2 => { return ~c ^ ir[4]; }
+      3 => { return ~z ^ ir[4]; }
+      4 => { return ~v ^ ir[4]; }
+      5 => { return ~n ^ ir[4]; }
+      6 => { return ~less ^ ir[4]; }
+      _ => { return ~(less | z) ^ ir[4]; }
+    }
+  }
+
+  // An instruction whose opcode has just been read.
+  proc decode(op: u8) {
+    ir = op;
+    immediate = 0;
+    match op {
+      0x0C | 0x0D | 0x0E | 0x0F | 0x38 | 0x3C | 0x3D | 0x3E | 0x3F => { read_pc(ARG); }
+      0b011????? | 0xAA | 0xAB => { read_pc(ARG); }
+      0b0001???? | 0b0010???? | 0b00110??? => {
+        if op[1] == 1 {
+          read_pc(POSTBYTE);
+        } else {
+          immediate = 1;
+          read_pc(READ);
+        }
+      }
+      0b0100???? | 0b01010??? => {
+        if op[0] == 1 {
+          read_pc(POSTBYTE);
+        } else {
+          immediate = 1;
+          read_pc(READ);
+        }
+      }
+      0x80 | 0x83 | 0x86 | 0x89 | 0x8C | 0x90 | 0x93 | 0x96 | 0x99 | 0x9C | 0xA0 | 0xCC => {
+        modify(zext(a, 16));
+        a = held[7:0];
+        done();
+      }
+      0x81 | 0x84 | 0x87 | 0x8A | 0x8D | 0x91 | 0x94 | 0x97 | 0x9A | 0x9D | 0xA1 | 0xCD => {
+        modify(zext(b, 16));
+        b = held[7:0];
+        done();
+      }
+      0xC2 | 0xC4 | 0xC6 | 0xC8 | 0xCA | 0xCE => {
+        modify(cat(a, b));
+        a = held[15:8];
+        b = held[7:0];
+        done();
+      }
+      0x8F => { user = 0; bytes = PC_BYTES; pull_next(); }
+      0x9F => { user = 0; bytes = 1; rest(1, 0, UNSTACK); }
+      0xAC => {
+        v = b == 0x80;
+        b = b - 1;
+        n = b[7];
+        z = b == 0;
+        rest(0, 1, BRANCH);
+      }
+      0xAD => {
+        v = x == 0x8000;
+        x = x - 1;
+        n = x[15];
+        z = x == 0;
+        rest(0, 1, BRANCH);
+      }
+      0xB0 => { x = x + zext(b, 16); done(); }
+      0xB1 => { decimal_adjust(); done(); }
+      0xB2 => { a = b[7] == 1 ? 8'hFF : 8'h00; n = b[7]; z = b == 0; done(); }
+      0xB3 => {
+        let p: u16 = zext(a, 16) * zext(b, 16);
+        a = p[15:8];
+        b = p[7:0];
+        z = p == 0;
+        c = p[7];
+        rest(1, 8, DONE);
+      }
+      0xB4 => {
+        let p: u32 = zext(x, 32) * zext(y, 32);
+        x = p[31:16];
+        y = p[15:0];
+        z = p == 0;
+        c = p[15];
+        rest(0, 21, DONE);
+      }
+      0xB5 => { // by 0 both are 0
+        let by: u16 = zext(b, 16);
+        let q: u16 = by == 0 ? 16'd0 : x / by;
+        b = by == 0 ? 8'd0 : (x - q * by)[7:0];
+        x = q;
+        z = q == 0;
+        c = q[7];
+        rest(0, 10, DONE);
+      }
+      0xB6 | 0xCF | 0xD0 => { again(); }
+      0xB7 => { read_at(COPY, y); }
+      0xB8 | 0xBA | 0xBC | 0xBE | 0xC0 => { read_pc(ARG); }
+      0x08 | 0x09 | 0x0A | 0x0B | 0x39 | 0x3A | 0x3B | 0x58 | 0x59 | 0x5A | 0x5B | 0x5C | 0x82 | 0x85 | 0x88 | 0x8B | 0x8E | 0x92 | 0x95 | 0x98 | 0x9B | 0x9E => { read_pc(POSTBYTE); }
+      0xA2 | 0xA3 | 0xA4 | 0xA5 | 0xA6 | 0xA7 | 0xA8 | 0xA9 | 0xB9 | 0xBB | 0xBD | 0xBF | 0xC1 | 0xC3 | 0xC5 | 0xC7 | 0xC9 | 0xCB => { read_pc(POSTBYTE); }
+      _ => { done(); }
+    }
+  }
+
+  // The byte after the opcode, where that is not a value to calculate with.
+  proc argument(d: u8) {
+    match ir {
+      0x0C | 0x0D | 0x0E | 0x0F => {
+        user = ir[0];
+        bytes = expand(d);
+        push_then = THEN_DONE;
+        if ir[1] == 0 {
+          rest(0, 2, STACK);
+        } else {
+          rest(0, 1, UNSTACK);
+        }
+      }
+      0x38 => { set = d; done(); }
+      0x3C => { set_cc(cc() & d); done(); }
+      0x3D => { set_cc(cc() | d); done(); }
+      0x3E => {
+        let l: u16 = exchanged(d[2:0]);
+        let r: u16 = exchanged(d[6:4]);
+        put(d[2:0], r);
+        put(d[6:4], l);
+        rest(0, 3, DONE);
+      }
+      0x3F => { put(d[6:4], exchanged(d[2:0])); rest(0, 2, DONE); }
+      0xAA => { ea = pc + sext(d, 16); rest(0, 2, CALL); }
+      0xAC | 0xAD => {
+        if z == 0 {
+          pc = pc + sext(d, 16);
+        }
+        done();
+      }
+      0xB8 | 0xBA | 0xBC | 0xBE | 0xC0 => { held = cat(a, b); count = d; dead(SHIFT); }
+      _ => {
+        if ir == 0xAB || ir[3] == 1 {
+          dl = d;
+          read_pc(ARG2);
+        } else {
+          if condition() == 1 {
+            pc = pc + sext(d, 16);
+          }
+          done();
+        }
+      }
+    }
+  }
+
+  proc argument16(d: u16) {
+    if ir == 0xAB {
+      ea = pc + d;
+      rest(0, 2, CALL);
+    } else {
+      if condition() == 1 {
+        pc = pc + d;
+      }
+      done();
+    }
+  }
+
+  fn index() -> u16 {
+    match post[6:4] {
+      2 => { return x; }
+      3 => { return y; }
+      5 => { return u; }
+      6 => { return s; }
+      _ => { return pc; }
+    }
+  }
+
+  proc set_index(d: u16) {
+    match post[6:4] {
+      2 => { x = d; }
+      3 => { y = d; }
+      5 => { u = d; }
+      6 => { s = d; }
+      _ => { pc = d; }
+    }
+  }
+
+  // What follows the address that the postbyte gives: the pointer there, or the operand.
+  fn then_at() -> u4 {
+    return post[3] == 1 ? INDIRECT : EXECUTE;
+  }
+
+  proc postbyte(d: u8) {
+    post = d;
+    let r: u16 = index();
+    let has: u1 = d[6:4] == 2 || d[6:4] == 3 || d[6:4] >= 5;
+    if d[7] == 1 && has == 1 && (d[2:0] < 2 || d[2:0] == 7) {
+      ea = r + (d[2:0] == 0 ? sext(a, 16) : d[2:0] == 1 ? sext(b, 16) : cat(a, b));
+      rest(0, 2, then_at());
+    } else if d[7] == 0 && has == 1 && d[2:0] != 7 {
+      match d[2:0] {
+        0 => { ea = r; set_index(r + 1); rest(0, 2, then_at()); }
+        1 => { ea = r; set_index(r + 2); rest(0, 3, then_at()); }
+        2 => { ea = r - 1; set_index(r - 1); rest(0, 2, then_at()); }
+        3 => { ea = r - 2; set_index(r - 2); rest(0, 3, then_at()); }
+        6 => { ea = r; rest(0, 1, then_at()); }
+        _ => { ea = r; read_pc(OFFSET); }
+      }
+    } else if (d & 0xF7) == 0x07 || (d & 0xF7) == 0xC4 {
+      ea = 0;
+      read_pc(OFFSET);
+    } else {
+      ea = 0;
+      if d[3] == 1 {
+        read_at(POINTER, 0);
+      } else {
+        execute();
+      }
+    }
+  }
+
+  proc address_offset(d: u8) {
+    if post[7] == 1 {
+      ea = cat(dp, d);
+      rest(0, 1, then_at());
+    } else if post[2:0] == 4 {
+      ea = ea + sext(d, 16);
+      rest(0, 2, then_at());
+    } else {
+      dl = d;
+      read_pc(OFFSET2);
+    }
+  }
+
+  // The operand is at ea.
+  proc execute() {
+    match ir {
+      0x08 | 0x09 | 0x0A | 0x0B => {
+        put_wide(zext(ir[1:0], 3) + 1, ea);
+        if ir[1] == 0 {
+          z = ea == 0;
+        }
+        rest(0, 1, DONE);
+      }
+      0x3A | 0x3B => {
+        let d: u8 = ir[0] == 1 ? b : a;
+        n = d[7];
+        z = d == 0;
+        v = 0;
+        write_at(WRITE, ea, d);
+      }
+      0x58 | 0x59 | 0x5A | 0x5B | 0x5C => {
+        held = wide(stores());
+        n = held[15];
+        z = held == 0;
+        v = 0;
+        write_at(WRITE2, ea, held[15:8]);
+      }
+      0xA8 => { pc = ea; done(); }
+      0xA9 => { rest(1, 1, CALL); }
+      0xC3 => { modify(0); write_back(); }
+      _ => { read_at(READ, ea); }
+    }
+  }
+
+  proc resume() {
+    match after {
+      DONE => { done(); }
+      EXECUTE => { execute(); }
+      INDIRECT => { read_at(POINTER, ea); }
+      WRITE_BACK => { write_back(); }
+      CALL => {
+        user = 0;
+        bytes = PC_BYTES;
+        push_then = THEN_JUMP;
+        push_next();
+      }
+      ENTER => {
+        user = 0;
+        push_then = THEN_VECTOR;
+        e = vector != 0xFFF6;
+        bytes = vector == 0xFFF6 ? PC_CC : ALL;
+        push_next();
+      }
+      AT_VECTOR => { read_at(VECTOR, vector); }
+      STACK => { push_next(); }
+      UNSTACK => { pull_next(); }
+      _ => { read_pc(ARG); } // BRANCH
+    }
+  }
+
+  proc write_back() {
+    if is_long() == 1 {
+      write_at(WRITE2, ea, held[15:8]);
+    } else {
+      write_at(WRITE, ea, held[7:0]);
+    }
+  }
+
+  proc operand(d: u8) {
+    if ir < 0x38 {
+      arithmetic8(d);
+      done();
+    } else if ir == 0x39 {
+      set = d;
+      done();
+    } else if ir < 0x58 || is_long() == 1 {
+      dl = d;
+      if immediate == 1 {
+        read_pc(READ2);
+      } else {
+        read_at(READ2, ea + 1);
+      }
+    } else {
+      changed(zext(d, 16));
+    }
+  }
+
+  proc changed(d: u16) {
+    modify(d);
+    match does() {
+      TST => { rest(0, 1, DONE); }
+      CLR | INC | DEC => { if is_long() == 1 { write_back(); } else { rest(1, 0, WRITE_BACK); } }
+      _ => { write_back(); }
+    }
+  }
+
+  proc operand16(d: u16) {
+    if ir < 0x58 {
+      arithmetic16(d);
+    } else if ir >= 0xB9 && ir <= 0xC1 {
+      held = d;
+      count = a;
+      dead(SHIFT);
+    } else {
+      changed(d);
+    }
+  }
+
+  tick {
+    if clock_enable == 0 {
+      return;
+    }
+    if res == 1 {
+      dp = 0;
+      f = 1;
+      i = 1;
+      nmi_last = 0;
+      nmi_pending = 0;
+      nmi_armed = 0;
+      vector = 0xFFFE;
+      masks = 0;
+      after = AT_VECTOR;
+      rest_pc = 0;
+      rest_dead = 0;
+      dead(REST);
+      return;
+    }
+    if nmi == 1 && nmi_last == 0 && nmi_armed == 1 {
+      nmi_pending = 1;
+    }
+    nmi_last = nmi;
+    match st {
+      OPCODE => { decode(din); }
+      ARG => { argument(din); }
+      ARG2 => { argument16(cat(dl, din)); }
+      POSTBYTE => { postbyte(din); }
+      OFFSET => { address_offset(din); }
+      OFFSET2 => {
+        ea = ea + cat(dl, din);
+        rest(0, post[6:4] == 0 ? 5'd1 : 5'd2, then_at());
+      }
+      POINTER => { dl = din; read_at(POINTER2, ea + 1); }
+      POINTER2 => { ea = cat(dl, din); rest(0, 1, EXECUTE); }
+      READ => { operand(din); }
+      READ2 => { operand16(cat(dl, din)); }
+      WRITE => { done(); }
+      WRITE2 => { write_at(WRITE, ea + 1, held[7:0]); }
+      REST => {
+        if rest_pc != 0 {
+          rest_pc = rest_pc - 1;
+          read_at(REST, pc);
+        } else if rest_dead != 0 {
+          rest_dead = rest_dead - 1;
+          dead(REST);
+        } else {
+          resume();
+        }
+      }
+      PUSH => { push_next(); }
+      PULL => { unstack(which, din); pull_next(); }
+      VECTOR => { dl = din; read_at(VECTOR2, vector + 1); }
+      VECTOR2 => { pc = cat(dl, din); rest(0, 1, DONE); }
+      SHIFT => {
+        modify(held);
+        count = count - 1;
+        if count != 0 {
+          dead(SHIFT);
+        } else if ir[0] == 1 {
+          write_back();
+        } else {
+          a = held[15:8];
+          b = held[7:0];
+          done();
+        }
+      }
+      COPY => { y = y + 1; write_at(PASTE, x, din); }
+      PASTE => {
+        x = x + 1;
+        u = u - 1;
+        if ir == 0xB7 {
+          done();
+        } else {
+          again();
+        }
+      }
+      FILL => { write_at(ir == 0xD0 ? FILLED : FILLED2, x, a); x = x + 1; }
+      FILLED => { write_at(FILLED2, x, b); x = x + 1; }
+      _ => { u = u - 1; again(); } // FILLED2
+    }
+  }
+}

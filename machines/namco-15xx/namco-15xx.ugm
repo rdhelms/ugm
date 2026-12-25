@@ -1,0 +1,53 @@
+// Namco's 15XX: eight voices, each of which plays one of eight waveforms of 32 steps from a PROM at its own pitch and volume, and 1 KiB of memory that two processors share, whose first 64 bytes are the
+// voices' registers.
+//
+// Derived from MAME's namco.cpp and namco.h (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - `dout` is the byte at `addr`; a tick with `wr` = 1 writes `din` there.
+// - A voice's registers, 8 bytes each: 2 sets the step of the waveform that it plays (bits 4..0), but only as the byte changes; 3 the volume (bits 3..0); 4, 5 and 6 the pitch, whose lowest bits come first and
+//   whose highest are bits 3..0 of 6; 6 also the waveform (bits 6..4).
+// - Samples: a tick with `step` = 1 is a sample, of which `level` holds the last. There are to be 192000 a second (the chip has another rate, which MAME raises until it is no less than that). A voice
+//   adds its step less 8, times the volume, times 32; its place in the waveform, whose steps are 2^18 long, moves on by the pitch. A voice whose volume is 0 stands still, and so do all while `enable` is 0.
+component namco_15xx {
+  in addr: u10;
+  in din: u8;
+  in wr: u1;
+  in enable: u1;
+  in step: u1;
+  out dout: u8;
+  out level: u16;            // two's complement
+
+  mem prom: u8[256];         // 8 waveforms of 32 steps, each in bits 3..0
+  mem ram: u8[1024];
+  mem place: u23[8];
+  reg sum: u16;
+
+  comb {
+    dout = ram[addr];
+    level = sum;
+  }
+
+  tick {
+    if step == 1 {
+      sum = 0;
+      if enable == 1 {
+        for v: u4 in 0..8 {
+          let at: u10 = cat(4'd0, v[2:0], 3'd0);
+          let volume: u4 = ram[at + 3][3:0];
+          let high: u8 = ram[at + 6];
+          if volume != 0 {
+            let from: u23 = place[v[2:0]];
+            sum = sum + ((sext(zext(prom[cat(high[6:4], from[22:18])][3:0], 5) - 8, 16) * zext(volume, 16)) << 5);
+            place[v[2:0]] = from + zext(cat(high[3:0], ram[at + 5], ram[at + 4]), 23);
+          }
+        }
+      }
+    }
+    if wr == 1 {
+      if addr[9:6] == 0 && addr[2:0] == 2 && ram[addr] != din {
+        place[addr[5:3]] = cat(din[4:0], place[addr[5:3]][17:0]);
+      }
+      ram[addr] = din;
+    }
+  }
+}
