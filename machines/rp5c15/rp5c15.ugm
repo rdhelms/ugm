@@ -1,0 +1,162 @@
+// The Ricoh RP5C15: a clock with a calendar, an alarm and a clock output, on four bits of a processor's bus.
+//
+// Derived from MAME's rp5c15.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - `oscillator` is 1 in each tick in which the crystal of 32 768 Hz has a cycle. `access` is 1 in the one tick in which
+//   an access takes effect, `rs` the register and `dout` what a read gives.
+// - Bank 0: 0 and 1 the seconds, 2 and 3 the minutes, 4 and 5 the hours, 6 the day of the week (0 to 6), 7 and 8 the day,
+//   9 and A the month, B and C the year, a decimal digit each, the ones first.
+// - Bank 1: 0 the clock output (0 and 7 a constant level, 1: 16384 Hz, 2: 1024, 3: 128, 4: 16, 5: 1, 6: once a minute), 1
+//   a write of 1 rounds the seconds to the minute, 2 to 8 the alarm as in bank 0, A 1 for hours of 0 to 23, B the years
+//   since a leap year.
+// - Both: D bit 0 the bank, bit 2 the alarm is on, bit 3 the clock runs; F bit 0 clears the alarm's registers, bit 1 the
+//   parts of a second, bit 2 turns off the 16 Hz and bit 3 the 1 Hz at the alarm's output. F reads as 0, and so does E,
+//   the chip's test register, whose writes do nothing here.
+// - At power-on the calendar takes `date`, the seconds from 1970 of a local date and time, as a battery would have kept it
+//   running; the years count from FIRST_YEAR.
+// - `alarm` is the alarm's output, 0 while it is active: while the alarm is on and equals the time, and, where F does not
+//   turn them off, in half of each period of 16 Hz and of 1 Hz.
+//
+// Not described: hours of 1 to 12 with a bit for the afternoon.
+
+component rp5c15(FIRST_YEAR: u40 = 1980) {
+  in oscillator: u1;
+  in access: u1;
+  in rs: u4;
+  in rw: u1;
+  in din: u4;
+  in date: u40;
+  out dout: u4;
+  out alarm: u1;
+  out clkout: u1;
+
+  mem now: u4[16];
+  mem set: u4[16];
+  reg started: u1;
+  reg mode: u4 = 8;
+  reg controls: u4 = 12;     // register F
+  reg fraction: u15;         // cycles of the crystal in this second
+
+  // The time is the alarm's, which is set.
+  fn alarmed() -> u1 {
+    var none: u1 = 1;
+    for i: u4 in 2..9 {
+      if set[i] != now[i] { return 0; }
+      if set[i] != 0 { none = 0; }
+    }
+    return !none;
+  }
+
+  comb {
+    dout = rs == 13 ? mode : rs >= 14 ? 4'd0 : mode[0] == 0 ? now[rs] : set[rs];
+    alarm = !((mode[2] == 1 && alarmed() == 1) || (controls[2] == 0 && fraction[10] == 0)
+      || (controls[3] == 0 && fraction[14] == 0));
+    let k: u4 = set[0];
+    clkout = k == 1 ? fraction[0] : k == 2 ? fraction[4] : k == 3 ? fraction[7] : k == 4 ? fraction[10] : k == 5 ? fraction[14]
+      : k == 6 ? now[1] >= 3 : 1'b1;
+  }
+
+  proc place(at: u4, value: u40) {
+    now[at] = (value % 10)[3:0];
+    now[at + 1] = (value / 10 % 10)[3:0];
+  }
+
+  // The date and time of `date`, by counting its days from 0000-03-01.
+  proc start() {
+    let days: u40 = date / 86400 + 719468;
+    let seconds: u40 = date % 86400;
+    let era_day: u40 = days % 146097;
+    let year: u40 = (era_day - era_day / 1460 + era_day / 36524 - era_day / 146096) / 365;
+    let day: u40 = era_day - (365 * year + year / 4 - year / 100);
+    let month: u40 = (5 * day + 2) / 153;
+    let whole: u40 = days / 146097 * 400 + year + (month >= 10 ? 1 : 0);
+    place(0, seconds % 60);
+    place(2, seconds / 60 % 60);
+    place(4, seconds / 3600);
+    now[6] = ((date / 86400 + 4) % 7)[3:0];
+    place(7, day - (153 * month + 2) / 5 + 1);
+    place(9, month < 10 ? month + 3 : month - 9);
+    place(11, (whole - FIRST_YEAR) % 100);
+    set[11] = (whole % 4)[3:0];
+  }
+
+  // The number of days of the month that the calendar shows.
+  fn month_days() -> u5 {
+    let m: u5 = zext(now[10], 5) * 10 + zext(now[9], 5);
+    return m == 2 ? (set[11][1:0] == 0 ? 5'd29 : 5'd28) : m == 4 || m == 6 || m == 9 || m == 11 ? 5'd30 : 5'd31;
+  }
+
+  fn both(at: u4) -> u7 { return zext(now[at + 1], 7) * 10 + zext(now[at], 7); }
+
+  // Adds 1 to the two digits at `at`, which go from `end` back to `first`.
+  proc count(at: u4, end: u7, first: u4) {
+    if both(at) >= end {
+      now[at] = first;
+      now[at + 1] = 0;
+    } else if now[at] >= 9 {
+      now[at] = 0;
+      now[at + 1] = now[at + 1] + 1;
+    } else {
+      now[at] = now[at] + 1;
+    }
+  }
+
+  proc next_minute() {
+    let hour: u1 = both(2) >= 59;
+    let day: u1 = hour == 1 && both(4) >= 23;
+    let month: u1 = day == 1 && both(7) >= zext(month_days(), 7);
+    let year: u1 = month == 1 && both(9) >= 12;
+    count(2, 59, 0);
+    if hour == 1 { count(4, 23, 0); }
+    if day == 1 {
+      now[6] = now[6] >= 6 ? 4'd0 : now[6] + 1;
+      count(7, zext(month_days(), 7), 1);
+    }
+    if month == 1 { count(9, 12, 1); }
+    if year == 1 {
+      count(11, 99, 0);
+      set[11] = (set[11] + 1) & 3;
+    }
+  }
+
+  tick {
+    if started == 0 {
+      started = 1;
+      start();
+    }
+    if oscillator == 1 && mode[3] == 1 {
+      fraction = fraction + 1;
+      if fraction == 0 {
+        let minute: u1 = both(0) >= 59;
+        count(0, 59, 0);
+        if minute == 1 { next_minute(); }
+      }
+    }
+    if access == 1 && rw == 0 {
+      if rs == 13 {
+        mode = din;
+      } else if rs == 15 {
+        controls = din;
+        if din[0] == 1 {
+          for i: u4 in 2..9 { set[i] = 0; }
+        }
+        if din[1] == 1 { fraction = 0; }
+      } else if rs != 14 {
+        if mode[0] == 0 {
+          let tens: u1 = rs == 1 || rs == 3 || rs == 6;
+          now[rs] = din & (tens == 1 ? 4'd7 : rs == 5 || rs == 8 ? 4'd3 : rs == 10 ? 4'd1 : 4'd15);
+        } else {
+          if rs == 1 && din[0] == 1 {
+            let late: u1 = now[1] >= 3;
+            now[0] = 0;
+            now[1] = 0;
+            fraction = 0;
+            if late == 1 { next_minute(); }
+          }
+          set[rs] = din & (rs == 0 || rs == 3 || rs == 6 ? 4'd7 : rs == 5 || rs == 8 || rs == 11 ? 4'd3 : rs == 10 ? 4'd1
+            : rs == 1 || rs == 9 || rs == 12 ? 4'd0 : 4'd15);
+        }
+      }
+    }
+  }
+}

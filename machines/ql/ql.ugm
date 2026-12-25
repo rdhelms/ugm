@@ -1,0 +1,193 @@
+// The Sinclair QL of 1984: a 68008 at 7.5 MHz, 128 KiB of RAM, the ZX8301 (video.ugm) and the ZX8302 (peripheral.ugm), a second
+// processor for the keyboard and the sound (ipc.ugm) and two microdrives (microdrive.ugm). `ql_640k` has 512 KiB more RAM on
+// its expansion connector. The start-up ROM of 48 KiB, a ROM cartridge of up to 16 KiB and the microdrives' cartridges are files.
+//
+// Sources: Sinclair's "QL Technical Guide" and "QL Service Manual"; derived from MAME's ql.cpp (BSD-3-Clause, revision
+// mame0270), which gives the keys' places; see about.json derivedFrom.
+//
+// The 68008 is a 68000 (machines/m68000) whose data bus has 8 lines: here an access of a word is made of two of a byte, the
+// second 4 ticks or more after the first, and all else takes the 68000's time.
+//
+// The processor's bus:
+// - 00000-0BFFF the start-up ROM, 0C000-0FFFF the cartridge's.
+// - 18000-1BFFF the ZX8302, by the address's bits 5, 1 and 0, or, for a write with bit 6 at 1, the ZX8301.
+// - 20000-3FFFF the RAM, which the ZX8301 shares. An access to it or to the two chips can end only when that chip allows.
+// - 40000-BFFFF the RAM on the expansion connector.
+// - Any other address reads as 0.
+//
+// Interrupts: level 2 the ZX8302, level 7 Ctrl, Alt and 7. The processor finds their programs by the level.
+
+component ql_640k = ql(MORE = 512);
+
+component ql(MORE: u32 = 0) {
+  in keys: u70;        // 1: held. Bits 0 to 63: 8 x the row + the bit; then second keys (KEY_PLACES)
+  in stick1: u5;       // 1: held. Up, down, left, right, fire
+  in stick2: u5;
+
+  const CLOCK: u23 = 7500000;
+  const WORDS: u32 = (128 + MORE) * 512;
+  mem ram: u16[WORDS];
+  mem rom: u8[49152];
+  mem cartridge: u8[16384];
+  reg cartridge_size: u15;
+
+  inst cpu: m68000 clock cpu_runs;
+  inst video: zx8301;
+  inst chip: zx8302;
+  inst second: ql_ipc;
+  inst drive1: ql_microdrive clock drive1_runs;
+  inst drive2: ql_microdrive clock drive2_runs;
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = video.screen, width = 512, height = 256, frame = video.frame, pixel_shape = [3, 4]);
+  host audio sound(samples = 46875, strobe = sample, channels = [level]);
+  host media firmware(memory = rom);
+  host media cartridge_rom(memory = cartridge, length = cartridge_size, optional = 1);
+  host media microdrive1(memory = drive1.tape, length = drive1.size, optional = 1, removable = 1);
+  host media microdrive2(memory = drive2.tape, length = drive2.size, optional = 1, removable = 1);
+  host keyboard typing(input = keys, chars = CHARS);
+  host keyboard shifted(input = keys, chars = SHIFTED, held = [56]);
+  host places keyboard(input = keys, usages = KEY_PLACES);
+  host pad ctl1(input = stick1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad ctl2(input = stick2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+
+  // The characters that the keys type, alone and with Shift (0: none), and their places on a keyboard as USB's usage tables
+  // number them. The bits from 64 on: Ctrl and Left, which delete to the left, for Backspace; Ctrl and Right for Delete; the
+  // second keys of Shift, Ctrl and Alt, and of Enter.
+  const CHARS: u8[70] = [
+    0, 0, "5", 0, 0, 0, "47", 13, 0, 0, 27, 0, 92, " ", 0, "]z.cb`m'", "[", 0, "ksf=g;", "l3h1apdj", "9wi", 9, "r-yo",
+    "826qe0tu", 0, 0, 0, "xv/n,", 8, 0; 5,
+  ];
+  const SHIFTED: u8[70] = [
+    0, 0, "%", 0, 0, 0, "$&", 0; 5, "|", 0, 0, "}Z>CB~M", 34, "{", 0, "KSF+G:", "L#H!APDJ", "(WI", 0, "R_YO",
+    "*@^QE)TU", 0, 0, 0, "XV?N<", 0; 6,
+  ];
+  const KEY_PLACES: u8[70] = [
+    0x3D, 0x3A, 0x22, 0x3B, 0x3C, 0x3E, 0x21, 0x24, 0x28, 0x50, 0x52, 0x29, 0x4F, 0x31, 0x2C, 0x51,
+    0x30, 0x1D, 0x37, 0x06, 0x05, 0x35, 0x10, 0x34, 0x2F, 0x39, 0x0E, 0x16, 0x09, 0x2E, 0x0A, 0x33,
+    0x0F, 0x20, 0x0B, 0x1E, 0x04, 0x13, 0x07, 0x0D, 0x26, 0x1A, 0x0C, 0x2B, 0x15, 0x2D, 0x1C, 0x12,
+    0x25, 0x1F, 0x23, 0x14, 0x08, 0x27, 0x17, 0x18, 0xE1, 0xE0, 0xE2, 0x1B, 0x19, 0x38, 0x11, 0x36,
+    0x2A, 0x4C, 0xE5, 0xE4, 0xE6, 0x58,
+  ];
+
+  reg samples: u8;
+  wire sample: u1;
+  wire level: u16;
+
+  // ----- the processor's access -----
+  reg since: u3;       // ticks for which the strobe of this byte has been asserted, up to 7
+  reg e: u4;           // the tick of the E clock's cycle, 0..9
+  reg later: u1;       // the word's first byte is done
+  reg high: u8;        // and was this
+  reg done: u1;        // the access has taken effect
+  reg was_read: u1;    // it began as a read (TAS's then writes)
+  wire a: u20;         // the byte's address
+  wire acknowledge: u1;
+  wire active: u1;
+  wire cpu_runs: u1;
+  wire on_ram: u1;
+  wire on_chips: u1;
+  wire byte_ends: u1;  // the access of a byte takes effect in this tick
+  wire ends: u1;       // and with it that of the word
+  wire given: u8;
+  wire drive1_runs: u1;
+  wire drive2_runs: u1;
+
+  comb {
+    acknowledge = cpu.as == 1 && cpu.fc == 7;
+    active = cpu.as == 1 && !(done == 1 && was_read == cpu.rw);
+    let word: u1 = cpu.uds & cpu.lds;
+    a = cat(cpu.addr[18:0], word == 1 ? later : cpu.lds);
+    on_ram = acknowledge == 0 && a >= 0x20000 && zext(a, 32) < 0x40000 + MORE * 1024;
+    on_chips = acknowledge == 0 && a[19:14] == 0b000110;
+    let shared: u1 = a[19:16] != 0 && a[19:18] == 0;
+    let ready: u1 = acknowledge == 1 ? since == 7 && e == 9
+      : since >= (later == 1 ? 3'd3 : 3'd1) && (shared == 0 || video.free == 1);
+    byte_ends = active == 1 && ready == 1;
+    ends = byte_ends == 1 && (word == 0 || later == 1 || acknowledge == 1);
+    cpu_runs = !(active == 1 && since != 0 && ends == 0) && !(active == 1 && later == 1 && ends == 0);
+
+    given = on_ram == 1 ? (a[0] == 0 ? ram[a[19:1] - 19'h10000][15:8] : ram[a[19:1] - 19'h10000][7:0])
+      : on_chips == 1 ? chip.dout
+      : a < 0xC000 ? rom[a[15:0]]
+      : a < 0x10000 ? cartridge[a[13:0]]
+      : 8'd0;
+    cpu.din = cat(word == 1 ? high : given, given);
+    cpu.ipl = second.stop == 1 ? 3'd7 : chip.irq == 1 ? 3'd2 : 3'd0;
+    cpu.vpa = 1;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = 0;
+
+    let given_byte: u8 = a[0] == 0 ? cpu.data[15:8] : cpu.data[7:0];
+    video.write = byte_ends == 1 && on_chips == 1 && cpu.rw == 0 && a[6] == 1;
+    video.din = given_byte;
+    video.word = ram[video.needed];
+
+    chip.access = byte_ends == 1 && on_chips == 1 && (cpu.rw == 1 || a[6] == 0);
+    chip.rs = cat(a[5], a[1:0]);
+    chip.rw = cpu.rw;
+    chip.din = given_byte;
+    chip.vsync = video.vsync;
+    chip.busy = second.busy;
+    chip.answer = second.answer;
+    chip.took = second.took;
+    chip.taken = drive1.taken | drive2.taken;
+    chip.gap = drive1.gap & drive2.gap;
+    chip.comes = drive1.comes | drive2.comes;
+    chip.track = drive1.comes == 1 ? drive1.track : drive2.track;
+    chip.read = drive1.comes == 1 ? drive1.read : drive2.read;
+
+    second.tells = chip.tells;
+    second.start = given_byte[0];
+    second.bit = given_byte[1];
+    // The first joystick holds the arrows and Space, the second F2, F3, F1, F4 and F5.
+    second.keys = keys[63:0] | cat(
+      5'd0, keys[68], keys[67] | keys[65] | keys[64], keys[66],
+      40'd0,
+      stick1[1], stick1[4], 1'b0, stick1[3] | keys[65], 1'b0, stick1[0], stick1[2] | keys[64], keys[69],
+      2'd0, stick2[4], stick2[3], stick2[1], 1'b0, stick2[2], stick2[0]);
+    drive1_runs = chip.drives[0];
+    drive2_runs = chip.drives[1];
+    drive1.runs = chip.drives[0];
+    drive2.runs = chip.drives[1];
+    drive1.erase = chip.erase;
+    drive2.erase = chip.erase;
+    drive1.writes = chip.writes;
+    drive2.writes = chip.writes;
+    drive1.full = chip.full;
+    drive2.full = chip.full;
+    drive1.byte = chip.byte;
+    drive2.byte = chip.byte;
+    drive1.listens = chip.listens;
+    drive2.listens = chip.listens;
+
+    sample = samples == 0;
+    level = second.speaker == 1 ? 16'h2000 : 16'hE000;
+  }
+
+  tick {
+    samples = samples == 159 ? 8'd0 : samples + 1;
+    e = e == 9 ? 4'd0 : e + 1;
+    if byte_ends == 1 && cpu.rw == 0 && on_ram == 1 {
+      if a[0] == 0 { ram[a[19:1] - 19'h10000][15:8] = cpu.data[15:8]; } else { ram[a[19:1] - 19'h10000][7:0] = cpu.data[7:0]; }
+    }
+    if cpu.as == 0 {
+      since = 0;
+      later = 0;
+      done = 0;
+    } else {
+      if since != 7 { since = since + 1; }
+      if ends == 1 {
+        done = 1;
+        was_read = cpu.rw;
+        later = 0;
+        since = 0;
+      } else if byte_ends == 1 {
+        high = given;
+        later = 1;
+        since = 0;
+      }
+    }
+  }
+}

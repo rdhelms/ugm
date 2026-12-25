@@ -29,7 +29,6 @@ import { holding, parseSets } from '../web/sets.ts';
 import { assembleZ80 } from './z80asm.ts';
 
 export const MAME_REVISION = 'mame0270';
-export const MAME_SOURCE = 'src/mame/pacman/pacman.cpp';
 export const MAME_SET = 'pacman';
 export const FILES = ['machines/pacman-board/pacman.ugm', 'machines/namco-wsg/namco-wsg.ugm', 'machines/cabinet/cabinet.ugm', 'machines/z80/z80.ugm'];
 // The board's sets, of which MAME_SET says how the inputs are wired.

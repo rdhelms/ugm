@@ -1,9 +1,10 @@
-// The few parts of MAME's emulation framework that MAME's ay8910.cpp, c6280.cpp and k051649.cpp (BSD-3-Clause) use, so
-// that test/ay38910-oracle.cpp, test/huc6280-psg-oracle.cpp and test/k051649-oracle.cpp can compile those files, fetched at test time and never
-// stored in this repository, on their own. This file is UGM's own work (MIT OR Apache-2.0); it stands in for MAME's
-// emu.h and implements only what they call: a device with a clock and a type; sound streams whose samples the driver
-// takes; callbacks, of which a port's read gives its default (0xFF, the pins pulled high) and a write does nothing;
-// an address space with nothing on it (0xFF); and no-op address maps, save states and logging.
+// The few parts of MAME's emulation framework that MAME's ay8910.cpp, c6280.cpp, k051649.cpp and okim6258.cpp
+// (BSD-3-Clause) use, so that test/ay38910-oracle.cpp, test/huc6280-psg-oracle.cpp, test/k051649-oracle.cpp and
+// test/msm6258-oracle.cpp can compile those files, fetched at test time and never stored in this repository, on their own.
+// This file is UGM's own work (MIT OR Apache-2.0); it stands in for MAME's emu.h and implements only what they call: a
+// device with a clock and a type; sound streams whose samples the driver takes; callbacks, of which a port's read gives its
+// default (0xFF, the pins pulled high) and a write does nothing; an address space with nothing on it (0xFF); and no-op
+// address maps, save states and logging.
 #pragma once
 #include <cstdint>
 #include <cstdio>
@@ -71,6 +72,8 @@ public:
   virtual void device_start() {}
   virtual void device_reset() {}
   virtual void device_clock_changed() {}
+  void notify_clock_changed() { device_clock_changed(); }
+  template <typename... A> void logerror(const char *, A...) const {}
   virtual void device_post_load() {}
 
 private:
@@ -106,6 +109,7 @@ struct write_stream_view {
   std::vector<stream_buffer::sample_t> samples_out;
   int samples() const { return int(samples_out.size()); }
   void put(int index, stream_buffer::sample_t value) { samples_out[index] = value; }
+  void put_int(int index, s32 value, s32 max) { samples_out[index] = float(value) / max; }
   void add_int(int index, s32 value, s32 max) { samples_out[index] += float(value) / max; }
   void fill(stream_buffer::sample_t value) { for (auto &s : samples_out) s = value; }
 };

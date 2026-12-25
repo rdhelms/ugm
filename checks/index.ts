@@ -106,6 +106,7 @@ import { mos6532Mame } from './mos6532-mame.ts';
 import { zmachineCzech3, zmachineCzech4, zmachineCzech5, zmachineCzech8, zmachinePraxix } from './zmachine-czech.ts';
 
 import { sn76489Mame } from './sn76489-mame.ts';
+import { msm6258Mame } from './msm6258-mame.ts';
 import { pacmanMame } from './pacman-mame.ts';
 import { ay38910Mame, ay38914Mame, ym2149Mame } from './ay38910-mame.ts';
 import { cp1610Mame } from './cp1610-mame.ts';
@@ -146,6 +147,9 @@ import { snkZ80Mame } from './snk-z80-mame.ts';
 import { snk68Mame } from './snk68-mame.ts';
 import { tecmoBoardMame } from './tecmo-board-mame.ts';
 import { toaplan1Mame } from './toaplan1-mame.ts';
+import { macMame } from './mac-mame.ts';
+import { qlMame } from './ql-mame.ts';
+import { x68000Mame } from './x68000-mame.ts';
 import { i8237Mame } from './i8237-mame.ts';
 import { mc146818Mame } from './mc146818-mame.ts';
 import { dosPcRombiosPost, dosPcRombiosPost486, dosPcRombiosPostInstructions, i8042Rombios } from './dos-pc-rombios.ts';
@@ -322,6 +326,7 @@ export const CHECKS: Check[] = [
   ym2612YmfmWasm,
   lspc2Mame,
   atariStBusErrors, atariStHatari, atariStHatariTests, atariSteBusErrors, atariSteHatari, atariSteHatariTests,
+  msm6258Mame, x68000Mame, macMame, qlMame,
   neoGeoAres, neoGeoKrom, neoGeoStartRomCalls, neoGeoTestCardCheck, neoGeoCdMame, neoGeoCdStartRomCalls,
   ym2203Ymfm, sharedComponentCheck('ym2203-ay38910-of-ym2149', 'ym2203', 'ym2149', 'ay38910'),
   y8950Ymfm, ym2610Ymfm, sharedComponentCheck('ym2610-ay38910-of-ym2149', 'ym2610', 'ym2149', 'ay38910'),

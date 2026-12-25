@@ -164,7 +164,7 @@ describe('a disk changed in a drive', () => {
 describe('a blank disk', () => {
   test('each machine\'s fits its drives, and is empty as its system formats it', () => {
     const all = machines().filter((m) => m.setups?.blank);
-    assert.deepEqual(all.map((m) => m.name), ['amiga500', 'apple2', 'atari-st', 'atari8bit', 'ibmpc']);
+    assert.deepEqual(all.map((m) => m.name), ['amiga500', 'apple2', 'atari-st', 'atari8bit', 'ibmpc', 'ql']);
     for (const m of all) assert.ok(m.drives.length > 0, m.name);
     const blank = Object.fromEntries(all.map((m) => [m.name, blankBytes(m.setups!.blank!)]));
     assert.deepEqual(blank.ibmpc, blankDisk(737280));

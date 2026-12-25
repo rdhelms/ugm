@@ -11,8 +11,8 @@
 //     (low, then high). Every operation is written so that its result is again an integer in 0 .. 2^w - 1. A Design
 //     with a value wider than 128 bits, or a memory or table whose elements are wider than 64 bits, has no module
 //     (wasmSupport says why), and runs on another tier.
-//   - Additions, subtractions, products, quotients, remainders, shifts by a computed amount, sign extensions and
-//     ordered comparisons of pairs are computed by the host's JavaScript, with bigints, through one import.
+//   - Additions, subtractions, products, quotients, remainders, arithmetic right shifts, sign extensions and ordered
+//     comparisons of pairs are computed by the host's JavaScript, with bigints, through one import.
 //   - Registers and signals are globals of the module; memories, tables, dispatch tables and the tables of tabled fns
 //     are in its one linear memory. The host reaches the state only through the Executor interface, by slot, as exact
 //     bigints, so state tools, snapshots, and hashes are the same as on every other executor.
@@ -31,7 +31,7 @@ import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWr
 // ----- the operations on pairs that the host computes ----------------------------------------------------------
 
 // The operations of the import `wide`: (op, a, b, w) -> a pair; `wide_test`: (op, a, b, w) -> an i32.
-const WIDE = { add: 0, sub: 1, mul: 2, divu: 3, remu: 4, shl: 5, shr: 6, sar: 7, neg: 8, sext: 9 } as const;
+const WIDE = { add: 0, sub: 1, mul: 2, divu: 3, remu: 4, sar: 5, neg: 6, sext: 7 } as const;
 const WIDE_TEST = { ltu: 0, leu: 1, lts: 2, les: 3 } as const;
 
 const pairValue = (lo: bigint, hi: bigint): bigint => (BigInt.asUintN(64, hi) << 64n) | BigInt.asUintN(64, lo);
@@ -49,8 +49,6 @@ function wide(op: number, alo: bigint, ahi: bigint, blo: bigint, bhi: bigint, w:
     case WIDE.mul: r = (a * b) & m; break;
     case WIDE.divu: r = b === 0n ? m : a / b; break;
     case WIDE.remu: r = b === 0n ? a : a % b; break;
-    case WIDE.shl: r = b >= bw ? 0n : (a << b) & m; break;
-    case WIDE.shr: r = b >= bw ? 0n : a >> b; break;
     case WIDE.sar: r = (signed(a, bw) >> (b >= bw ? bw : b)) & m; break;
     case WIDE.neg: r = -a & m; break;
     case WIDE.sext: r = signed(a, b) & m; break; // b: the width of a
@@ -1281,6 +1279,31 @@ class Generator {
     }
   }
 
+  // Shifts the pair in two locals by the amount in the local c, which is less than 128, leaving a pair. (WebAssembly takes
+  // the amount of a shift of 64 bits modulo 64.)
+  private shiftPair(op: 'shl' | 'shr', [lo, hi]: number[], c: number, w: number): void {
+    const b = this.b;
+    const amount = (): void => { b.get(c); b.op(0xad); };
+    const [left, right] = [0x86, 0x88];
+    b.get(c); b.i32(64); b.op(0x4f); // c >= 64
+    b.if(this.m.blockType('pair'));
+    if (op === 'shl') { b.i64(0); b.get(lo); amount(); b.op(left); }
+    else { b.get(hi); amount(); b.op(right); b.i64(0); }
+    b.else();
+    // The bits that go from one half to the other are shifted by 1 and by 63 - c, so that none go for an amount of 0.
+    const [from, to, own, other] = op === 'shl' ? [lo, hi, left, right] : [hi, lo, right, left];
+    const across = (): void => {
+      b.get(to); amount(); b.op(own);
+      b.get(from); b.i64(1); b.op(other);
+      b.i64(63); amount(); b.op(0x7d); b.op(other);
+      b.op(0x84);
+    };
+    const within = (): void => { b.get(from); amount(); b.op(own); };
+    if (op === 'shl') { within(); across(); } else { across(); within(); }
+    b.end();
+    if (op === 'shl') this.mask('pair', w);
+  }
+
   // Pushes a signal's value. A lazy signal is read through its getter, except while generating raw code.
   private sigValue(slot: number, plain = false): void {
     const p = this.sigPlace[slot];
@@ -1567,11 +1590,10 @@ class Generator {
           this.mask(k, w);
           return;
         }
-        if (k === 'pair') { this.wide(WIDE[op], e.l, e.r, w); return; }
+        if (k === 'pair' && op === 'sar') { this.wide(WIDE.sar, e.l, e.r, w); return; }
         // The amount as an i32 clamped to w: every amount of at least w bits gives the same result.
-        const t = typesOf(k)[0];
-        const x = b.local(t);
-        this.expr(e.l); b.set(x);
+        const x = b.locs(k); // low half first
+        this.expr(e.l); for (const l of [...x].reverse()) b.set(l);
         const c = b.local(T_I32);
         const rk = kindOf(e.r.w);
         this.expr(e.r);
@@ -1591,7 +1613,7 @@ class Generator {
         b.set(c);
         const amount = (): void => { b.get(c); if (k === 'i64') b.op(0xad); };
         if (op === 'sar') {
-          b.get(x); sx();
+          b.get(x[0]); sx();
           b.i32(w - 1); b.get(c); b.get(c); b.i32(w - 1); b.op(0x4b); b.op(0x1b); // min(c, w - 1)
           if (k === 'i64') b.op(0xad);
           b.op(k === 'i32' ? 0x75 : 0x87);
@@ -1602,8 +1624,11 @@ class Generator {
         b.if(this.m.blockType(k));
         this.zero(k);
         b.else();
-        b.get(x); amount();
-        if (op === 'shl') { b.op(k === 'i32' ? 0x74 : 0x86); this.mask(k, w); } else b.op(k === 'i32' ? 0x76 : 0x88);
+        if (k === 'pair') this.shiftPair(op, x, c, w);
+        else {
+          b.get(x[0]); amount();
+          if (op === 'shl') { b.op(k === 'i32' ? 0x74 : 0x86); this.mask(k, w); } else b.op(k === 'i32' ? 0x76 : 0x88);
+        }
         b.end();
         return;
       }

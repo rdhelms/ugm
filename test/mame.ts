@@ -12,7 +12,7 @@
 // that every driver includes (src/emu, src/lib, src/osd) is not followed: a description takes nothing from it.
 //
 // The whole-board reference. `boardMame` builds, from MAME's whole source tree at the revision, a MAME that holds only
-// the drivers of one source file (MAME's own `SOURCES=` build), into .cache/mame-board/<revision>/<name>. Building it
+// the drivers of BOARD_SOURCES (MAME's own `SOURCES=` build), into .cache/mame-board/<revision>. Building it
 // compiles GPL code among MAME's framework; that program is run on this host and is never distributed.
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -99,14 +99,63 @@ export async function gatedClosure(starts: string[], revision = MAME_REVISION): 
 }
 
 // The sources (paths under src/mame) whose drivers the checks run. All are in one MAME, so that it is built once.
-export const BOARD_SOURCES = [
+export const BOARD_SOURCES = [ // one a line, so that git can merge branches that each add one
+  'apple/mac128',
+  'atari/centiped',
   'atlus/cave',
-  'atari/centiped', 'capcom/1942', 'capcom/1943', 'capcom/cps1', 'capcom/exedexes', 'capcom/gng', 'capcom/gunsmoke', 'capcom/higemaru',
-  'capcom/lwings', 'capcom/sidearms', 'capcom/sonson', 'capcom/srumbler', 'capcom/vulgus', 'dataeast/dec0', 'galaxian/galaxian', 'irem/m52',
-  'irem/m57', 'irem/m58', 'irem/m62', 'irem/m72', 'irem/travrusa', 'konami/gyruss', 'konami/pooyan', 'konami/timeplt', 'konami/tmnt',
-  'konami/trackfld', 'konami/yiear', 'midw8080/8080bw', 'midway/mcr', 'midway/mcr3', 'midway/williams', 'namco/galaga', 'namco/mappy', 'namco/namcos1',
-  'nintendo/dkong', 'nmk/nmk16', 'pacman/pacman', 'seta/downtown', 'seta/seta', 'snk/snk', 'snk/snk68', 'taito/asuka', 'taito/taito_f2', 'taito/taito_x',
-  'technos/ddragon', 'tecmo/bombjack', 'tecmo/solomon', 'tecmo/tecmo', 'toaplan/toaplan1', 'universal/ladybug', 'universal/mrdo',
+  'capcom/1942',
+  'capcom/1943',
+  'capcom/commando',
+  'capcom/cps1',
+  'capcom/exedexes',
+  'capcom/gng',
+  'capcom/gunsmoke',
+  'capcom/higemaru',
+  'capcom/lwings',
+  'capcom/sidearms',
+  'capcom/sonson',
+  'capcom/srumbler',
+  'capcom/vulgus',
+  'dataeast/dec0',
+  'galaxian/galaxian',
+  'irem/m52',
+  'irem/m57',
+  'irem/m58',
+  'irem/m62',
+  'irem/m72',
+  'irem/travrusa',
+  'konami/gyruss',
+  'konami/pooyan',
+  'konami/timeplt',
+  'konami/tmnt',
+  'konami/trackfld',
+  'konami/yiear',
+  'midw8080/8080bw',
+  'midway/mcr',
+  'midway/mcr3',
+  'midway/williams',
+  'namco/galaga',
+  'namco/mappy',
+  'namco/namcos1',
+  'nintendo/dkong',
+  'nmk/nmk16',
+  'pacman/pacman',
+  'seta/downtown',
+  'seta/seta',
+  'sharp/x68k',
+  'sinclair/ql',
+  'snk/snk',
+  'snk/snk68',
+  'taito/asuka',
+  'taito/taito_f2',
+  'taito/taito_x',
+  'technos/ddragon',
+  'tecmo/bombjack',
+  'tecmo/solomon',
+  'tecmo/tecmo',
+  'toaplan/toaplan1',
+  'universal/ladybug',
+  'universal/mrdo',
 ].map((x) => `src/mame/${x}.cpp`);
 
 // A MAME that holds only the drivers of BOARD_SOURCES, built once per revision; null when this host cannot build it (no

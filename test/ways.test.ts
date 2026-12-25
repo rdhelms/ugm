@@ -97,6 +97,12 @@ describe('the machine for a file', () => {
       ['card.sfc', snesCard(), 'snes'],
       ['disk.adf', amigaDisk(), 'amiga500'],
       ['disk.st', atariStDisk(), 'atari-st'],
+      ['disk.xdf', filled(1261568), 'x68000'],
+      ['disk.dim', filled(1261824), 'x68000'],
+      ['tape.mdv', filled(174930, { 10: [255, 255] }), 'ql'],
+      ['disk.dsk', filled(819200, { 1024: ascii('BD') }), 'mac'],
+      ['disk.image', filled(838484, { 1108: ascii('BD') }), 'mac'],
+      ['disk.hda', filled(1048576, { 0: ascii('ER'), 512: ascii('PM') }), 'mac'],
       ['disk.d64', c64Disk(), 'c64'],
       ['card.a78', atari7800TestCard(), 'atari7800'],
       ['card.rom', intellivisionCartridge(), 'intellivision'],
@@ -192,6 +198,15 @@ describe('the machine for a file', () => {
     padded.set(file.slice(0, -8192));
     assert.deepEqual(found({ name: 'game.sfc', bytes: padded }).map((w) => w.setup.name), ['A cartridge with a DSP']);
     assert.deepEqual(found({ name: 'game.sfc', bytes: file }).map((w) => w.setup.name), ['A cartridge']);
+  });
+
+  test('an Amiga disk whose boot block starts AmigaDOS is found to need a system, and one that loads itself to need none', () => {
+    const setup = (at: Record<number, number[]>) => found({ name: 'game.adf', bytes: filled(901120, at) }).map((w) => w.setup.name);
+    const dos = { 0: [...ascii('DOS'), 0], 100: ascii('dos.library') };
+    assert.deepEqual(setup(dos), ['A disk with AROS']);
+    assert.deepEqual(setup({ 0: dos[0] }), ['A disk that loads itself']);
+    assert.deepEqual(setup({ 0: dos[0], 1013: ascii('dos.library') }), ['A disk with AROS']);
+    assert.deepEqual(setup({ 0: dos[0], 1014: ascii('dos.library') }), ['A disk that loads itself'], 'the boot block is the first 1,024 bytes');
   });
 
   test('a file that several machines may take equally is theirs to choose from, and one that no rule knows is no machine\'s', () => {

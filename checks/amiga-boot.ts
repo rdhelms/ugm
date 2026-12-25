@@ -2,12 +2,12 @@
 // machine, reads the boot block of the disk in drive DF0 through the disk controller, and runs it as Kickstart does,
 // in user mode with the exec library's base in A6 and a disk request in A1. It offers only what a boot block needs to
 // load a program that then takes the machine over: DoIO's reads and motor command for the disk, OpenLibrary, which
-// always gives one graphics library, its OpenFont, which always gives UGM's own font, Supervisor, and AllocMem, which
-// gives memory that is never freed. Every other function of the two libraries returns at once. Interfaces: the Amiga ROM
+// always gives one graphics library, its OpenFont, which always gives UGM's own font, Supervisor, and AllocMem, AllocAbs
+// and FreeMem for the chip RAM and the slow RAM. Every other function of the two libraries returns at once. Interfaces: the Amiga ROM
 // Kernel Reference Manual (exec.library, trackdisk.device, graphics.library), and the Amiga Hardware Reference Manual
 // for the disk controller and the format of a track (appendix C). No part of it derives from Commodore's ROM.
 
-import { Asm68k, abs, d, disp, imm, ind, post, pre, type Ea } from './asm68k.ts';
+import { Asm68k, abs, an, d, disp, imm, ind, post, pre, type Ea } from './asm68k.ts';
 
 const ORIGIN = 0xfc0000;
 const SIZE = 0x40000;
@@ -15,17 +15,21 @@ const SIZE = 0x40000;
 const EXEC = 0xc01000; // the exec library's base; the vectors of its functions lie below it
 const GFX = 0xc02000;
 const REQUEST = 0xc03000;
-const HEAP = 0xc03100; // the address of the next free memory
+const FREE = 0xc030f8; // the address of the first free piece of memory, then a 0 in the place of a piece's size
 const TRACK_NOW = 0xc03104; // the track that `sectors` holds (cylinder * 2 + side), or -1
 const CYLINDER = 0xc03106; // the cylinder where the drive's heads are
 const FOUND = 0xc03108; // the sectors found, a bit each
 const SECTORS = 0xc04000; // the 11 sectors of a track
 const USER_STACK = 0xc0a000;
 const SUPER_STACK = 0xc0c000;
-const HEAP_START = 0xc10000;
 const RAW = 0x1000; // the track as the disk controller gives it
 const RAW_WORDS = 0x1b00; // a turn of the disk and more than one sector
 const BOOT = 0x6000;
+// The memory that programs are given: the chip RAM after the boot block, and the slow RAM after the ROM's own state.
+const CHIP_FREE = 0x6400;
+const CHIP_END = 0x80000;
+const SLOW_FREE = 0xc10000;
+const SLOW_END = 0xc80000;
 
 // UGM's own font: for each character from space to underscore, 3 columns of 5 rows, a bit each from the top left. The
 // lower case has the forms of the upper case. In the ROM it is a picture of 192 characters side by side.
@@ -69,9 +73,13 @@ export function amigaBootRom(disk?: Uint8Array): Uint8Array {
       .label(`entry${base}`).move('l', imm('nothing'), pre(0)).move('w', imm(0x4ef9), pre(0)).db('f', 0, `entry${base}`);
     a.lea(abs(base), 0).move('w', imm(255), d(0)).label(`clear${base}`).clr('l', post(0)).db('f', 0, `clear${base}`);
   }
-  for (const [offset, name] of [[30, 'supervisor'], [198, 'alloc'], [408, 'open'], [456, 'doio'], [552, 'open']] as [number, string][]) a.move('l', imm(name), abs(EXEC - offset + 2));
+  for (const [offset, name] of [[30, 'supervisor'], [198, 'alloc'], [204, 'reserve'], [210, 'free'], [408, 'open'], [456, 'doio'], [552, 'open']] as [number, string][]) a.move('l', imm(name), abs(EXEC - offset + 2));
   a.move('l', imm('font'), abs(GFX - 72 + 2));
-  a.move('l', imm(EXEC), abs(4)).move('l', imm(HEAP_START), abs(HEAP)).move('w', imm(0xffff), abs(TRACK_NOW)).clr('w', abs(CYLINDER));
+  a.move('l', imm(EXEC), abs(4)).move('w', imm(0xffff), abs(TRACK_NOW)).clr('w', abs(CYLINDER));
+  // The free memory: each piece starts with the address of the next one, which lies higher (0: none), and its own size.
+  a.move('l', imm(CHIP_FREE), abs(FREE)).clr('l', abs(FREE + 4));
+  a.move('l', imm(SLOW_FREE), abs(CHIP_FREE)).move('l', imm(CHIP_END - CHIP_FREE), abs(CHIP_FREE + 4));
+  a.clr('l', abs(SLOW_FREE)).move('l', imm(SLOW_END - SLOW_FREE), abs(SLOW_FREE + 4));
   a.move('l', imm('copper_end'), abs(GFX + 0x26)).move('l', imm('copper_end'), abs(GFX + 0x32));
 
   // The drive: selected with its motor on, then its heads moved out to cylinder 0.
@@ -99,7 +107,45 @@ export function amigaBootRom(disk?: Uint8Array): Uint8Array {
   a.label('supervisor').move('l', imm('privileged'), abs(0x20)).label('change').dcw(0x007c, 0x2000).rts(); // ORI #2000,SR
   a.label('privileged').move('l', imm('ignore'), abs(0x20)).move('l', imm('returned'), disp(2, 7)).jmp(ind(5));
   a.label('returned').rts();
-  a.label('alloc').move('l', abs(HEAP), pre(7)).addq('l', 7, d(0)).andi('l', 0xfffffff8, d(0)).add('l', abs(HEAP), 0).move('l', d(0), abs(HEAP)).move('l', post(7), d(0)).rts();
+
+  // AllocMem: D0 bytes of the kind that D1 names (bit 1 chip RAM, bit 2 other RAM, neither: other RAM if there is a
+  // piece large enough, else chip RAM; bit 16: cleared), from the lowest piece that is large enough. D1 is then the
+  // lowest address that will do.
+  a.label('alloc').dcw(0x48e7, 0x3000); // MOVEM.L D2-D3,-(SP)
+  a.move('l', d(1), d(2)).addq('l', 7, d(0)).andi('l', 0xfffffff8, d(0)).b('eq', 'refused');
+  a.moveq(0, 1).btst(1, d(2)).b('ne', 'pieces').move('l', imm(CHIP_END), d(1));
+  a.label('pieces').lea(abs(FREE), 1);
+  a.label('piece').move('l', ind(1), d(3)).b('eq', 'no_piece').move('l', d(3), an(1));
+  a.cmp('l', d(1), 3).b('cs', 'piece').cmp('l', disp(4, 1), 0).b('hi', 'piece');
+  a.btst(1, d(2)).b('eq', 'fits').cmpi('l', CHIP_END, d(3)).b('cc', 'refused');
+  a.label('fits').move('l', d(0), d(3)).b('sr', 'reserve').btst(16, d(2)).b('eq', 'given');
+  a.move('l', d(0), an(1)).label('zero').clr('l', post(1)).subq('l', 4, d(3)).b('ne', 'zero').b('ra', 'given');
+  a.label('no_piece').btst(2, d(2)).b('ne', 'refused').tst('l', d(1)).b('eq', 'refused').moveq(0, 1).b('ra', 'pieces');
+  a.label('refused').moveq(0, 0).label('given').dcw(0x4cdf, 0x000c).rts(); // MOVEM.L (SP)+,D2-D3
+
+  // AllocAbs: D0 bytes at A1, if all of them are free. D1 becomes their start and D0 their end, D2 a piece's start and
+  // D3 its end; A2 is the piece before it.
+  a.label('reserve').dcw(0x48e7, 0x3030).b('sr', 'whole').b('eq', 'taken').add('l', d(1), 0).lea(abs(FREE), 2); // MOVEM.L D2-D3/A2-A3,-(SP)
+  a.label('holder').move('l', ind(2), d(2)).b('eq', 'taken').cmp('l', d(1), 2).b('hi', 'taken');
+  a.move('l', d(2), an(3)).move('l', disp(4, 3), d(3)).add('l', d(2), 3).cmp('l', d(0), 3).b('cc', 'held').move('l', an(3), an(2)).b('ra', 'holder');
+  a.label('held').move('l', ind(3), an(1)).sub('l', d(0), 3).b('eq', 'to_end');
+  a.move('l', d(0), an(0)).move('l', an(1), ind(0)).move('l', d(3), disp(4, 0)).move('l', an(0), an(1));
+  a.label('to_end').move('l', d(1), d(0)).sub('l', d(2), 0).b('eq', 'from_start').move('l', d(0), disp(4, 3)).move('l', an(3), an(2));
+  a.label('from_start').move('l', an(1), ind(2)).move('l', d(1), d(0)).b('ra', 'reserved');
+  a.label('taken').moveq(0, 0).label('reserved').dcw(0x4cdf, 0x0c0c).rts(); // MOVEM.L (SP)+,D2-D3/A2-A3
+
+  // FreeMem: the D0 bytes at A1 become a piece, joined with the piece after them and the piece before them.
+  a.label('free').dcw(0x48e7, 0x2020).b('sr', 'whole').b('eq', 'freed').lea(abs(FREE), 2); // MOVEM.L D2/A2,-(SP)
+  a.label('before').move('l', ind(2), d(2)).b('eq', 'between').cmp('l', d(1), 2).b('hi', 'between').move('l', d(2), an(2)).b('ra', 'before');
+  a.label('between').move('l', d(1), an(0)).move('l', d(2), ind(0)).move('l', d(0), disp(4, 0)).move('l', an(0), ind(2));
+  a.add('l', d(1), 0).cmp('l', d(2), 0).b('ne', 'below').move('l', d(2), an(1)).b('sr', 'joined');
+  a.label('below').move('l', an(2), d(0)).add('l', disp(4, 2), 0).cmp('l', d(1), 0).b('ne', 'freed').move('l', an(0), an(1)).move('l', an(2), an(0)).b('sr', 'joined');
+  a.label('freed').dcw(0x4cdf, 0x0404).rts(); // MOVEM.L (SP)+,D2/A2
+  // The piece at A0 takes in the piece at A1.
+  a.label('joined').move('l', ind(1), ind(0)).move('l', disp(4, 0), d(0)).add('l', disp(4, 1), 0).move('l', d(0), disp(4, 0)).rts();
+  // Memory is given and freed in whole groups of 8 bytes: D1 is A1 rounded down, D0 the bytes from there, rounded up.
+  a.label('whole').move('l', an(1), d(1)).moveq(7, 2).and('l', d(1), 2).add('l', d(2), 0).sub('l', d(2), 1).addq('l', 7, d(0)).andi('l', 0xfffffff8, d(0)).rts();
+
   a.label('copper_end').dcl(0xfffffffe);
 
   // A step of the heads, D1 being the byte that selects the drive, its motor and the direction; 4 ms and more.

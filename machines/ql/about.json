@@ -1,0 +1,87 @@
+{
+  "machine": "ql",
+  "name": "Sinclair QL",
+  "summary": "Sinclair’s computer of 1984 with a 68008 processor, 128 KiB of RAM, a picture of 512 x 256 pixels in four colours or 256 x 256 in eight, and two microdrives, which keep files on a loop of tape in a small cartridge. UGM starts it with Minerva, a free start-up ROM; you give the cartridges’ images.",
+  "games": [
+    "QL Chess",
+    "Match Point",
+    "The Lost Kingdom of Zkul",
+    "Aquanaut 471"
+  ],
+  "parts": {
+    "ql": {
+      "name": "Sinclair QL",
+      "about": "The computer with 128 KiB of RAM: the memory map, the interrupts, the keyboard’s places and how the 68008’s narrow data bus is shared.",
+      "members": {
+        "cpu": "Processor (68008)",
+        "video": "Picture (ZX8301)",
+        "chip": "Peripherals (ZX8302)",
+        "second": "Second processor",
+        "drive1": "Microdrive 1",
+        "drive2": "Microdrive 2",
+        "ram": "RAM",
+        "rom": "Start-up ROM",
+        "cartridge": "ROM cartridge"
+      }
+    },
+    "ql_640k": {
+      "name": "Sinclair QL with 640 KiB",
+      "about": "The same computer with 512 KiB more RAM on its expansion connector.",
+      "members": {}
+    },
+    "zx8301": {
+      "name": "Picture (ZX8301)",
+      "about": "Reads the picture from the RAM and says when the processor may use that RAM.",
+      "members": {
+        "screen": "Picture"
+      }
+    },
+    "zx8302": {
+      "name": "Peripherals (ZX8302)",
+      "about": "The clock, the interrupts, and the ways to the microdrives, the serial ports and the second processor.",
+      "members": {
+        "tracks": "Bytes from the microdrive’s two tracks"
+      }
+    },
+    "ql_ipc": {
+      "name": "Second processor",
+      "about": "The QL’s second processor, by what it says and does: it reads the keyboard and makes the sound.",
+      "members": {
+        "queue": "Keys not yet asked for"
+      }
+    },
+    "ql_microdrive": {
+      "name": "Microdrive",
+      "about": "A loop of tape in a cartridge that passes the head in about seven seconds, read and written.",
+      "members": {
+        "tape": "Cartridge"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's ql.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sinclair/ql.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder, Phill Harvey-Smith",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's zx8301.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sinclair/zx8301.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's zx8302.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/sinclair/zx8302.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Curt Coder",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

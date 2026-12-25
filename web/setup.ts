@@ -19,7 +19,8 @@
 //             licence, in plain words), `from` (the publisher's page where a person gets it), `bytes` and `sha256`
 //             (the file, exactly; a file that differs is refused)
 //   upstream  the files that publishers publish, from which served media and their files are taken, by an id: `url`
-//             (https), `bytes` and `sha256` (the file, exactly)
+//             (https, or http where the publisher offers no https: the SHA-256 finds a file changed on its way),
+//             `bytes` and `sha256` (the file, exactly)
 //   served    the third-party media that UGM serves, by an id: `name`, `about` (what it is, in plain words), `file` (the
 //             medium, pinned), and `parts`: each component of the medium that has its own licence, each with `name`,
 //             `licence` (an id of LICENCES), `notice` (its authors, its licence and its lack of warranty, in plain
@@ -35,7 +36,10 @@
 //             bytes of the array of that name in a C source file (cArray); {"append": an upstream id}, the file
 //             followed by the whole of that upstream file; {"option_rom":
 //             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
-//             notice states; none for the upstream file itself), `bytes` and `sha256` (the file, exactly)
+//             notice states; {"tar": a path}, the file of that path in a tar archive; {"lzh": a name}, the file of that
+//             name in an LHA archive; {"code": {"module", "export"}}, what a function of UGM's own code returns for the
+//             file's bytes, named as a made medium's is, a change that the part's notice states; none for the upstream
+//             file itself), `bytes` and `sha256` (the file, exactly)
 //   made      the media that UGM's own code makes, by an id: `name`, `about` (what it is, in plain words), `module` (a
 //             TypeScript file of this repository, by its path from the repository's root) and `export` (the name of
 //             that module's export: a function that takes no arguments and returns the medium's bytes)
@@ -95,9 +99,11 @@
 //             list of such: the file is the image of a compact disc (cue.ts), and the 2,048 bytes of data of sector n of its
 //             first track of data have one of the sequences at the offset), `disc_holds` (a path, as "/IPL.TXT": that track holds a file there, in ISO 9660), `bytes` (a list of sizes, one of which is the file's), `at_most`
 //             (a count: the file has at most that many bytes), `holds` ({"hex": a byte sequence in hexadecimal,
-//             "at_least": a count}: the file holds the sequence at least that many times), `accesses` ({"opcodes": [opcodes that an address follows, low byte first], "from": an address,
-//             "to": an address, "mask": a mask, "at_least": a count}: the file holds at least that many of those
-//             opcodes followed by an address whose bits under `mask` lie from `from` to `to`), and `uniform`
+//             "at_least": a count}: the file holds the sequence at least that many times, and, with the optional
+//             "range": [offset, length], those `length` bytes of the file do), `accesses` ({"opcodes": [opcodes that an
+//             address follows, low byte first], "from": an address, "to": an address, "mask": a mask, "at_least": a
+//             count}: the file holds at least that many of those opcodes followed by an address whose bits under `mask`
+//             lie from `from` to `to`), and `uniform`
 //             ({"every": n, "first": k}: in each n-byte block of the file, the first k bytes are all one value).
 
 import { firstData } from './cue.ts';
@@ -112,7 +118,8 @@ import { formatRoot, parseRoot } from '../src/elaborate.ts';
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; base64: string }; // base64: its bytes
 export type Upstream = { url: string; bytes: number; sha256: string };
-export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string } | { option_rom: number };
+export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string } | { option_rom: number }
+  | { tar: string } | { lzh: string } | { code: { module: string; export: string } };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
 // dir: the medium's directory on the site, from the page's own (its files are at `${dir}/${path}`); module: the module
@@ -121,15 +128,16 @@ export type Served = { name: string; about: string; file: Pinned; parts: Part[];
 export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
 // given: what the person gives; ofSet: as the ROMs of a set
 export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; ofSet: boolean; into: Into | null; optional: boolean; sameForEveryGame: boolean; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeServed: Record<string, string> };
-export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
+export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][]; lighter: number[] };
 export type Blank = { about: string; bytes: number; at: { offset: number; hex: string }[] };
 export type Setups = { machine: string; yieldsTo: string[]; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; setups: Setup[]; sets: Sets | null };
 
-// The licences under which UGM serves third-party media, by their SPDX ids: each with its name in plain words, phrases
-// that its text holds (whitespace aside), and whether it asks that whoever passes the work on also give its complete
+// The licences under which UGM serves third-party media, by their SPDX ids, or by a name of UGM's own where SPDX has
+// none: each with its name in plain words, phrases that its text holds (whitespace aside), the text's character encoding
+// when it is not Latin-1, and whether it asks that whoever passes the work on also give its complete
 // source. For the GNU GPL and LGPL, UGM gives the source from the same place as the work: LGPL 2.1 section 4 ("If
 // distribution of object code is made by offering access to copy from a designated place, then offering equivalent
 // access to copy the source code from the same place satisfies the requirement to distribute the source code"), GPL
@@ -137,7 +145,7 @@ export type Setups = { machine: string; yieldsTo: string[]; files: Record<string
 // place, then offering equivalent access to copy the source code from the same place counts as distribution of the
 // source code"), and GPL 3.0 section 6(d) ("Convey the object code by offering access from a designated place ...,
 // and offer equivalent access to the Corresponding Source in the same way through the same place").
-export const LICENCES: Record<string, { name: string; phrases: string[]; source: boolean }> = {
+export const LICENCES: Record<string, { name: string; phrases: string[]; source: boolean; encoding?: string }> = {
   'GPL-1.0-or-later': { name: 'the GNU General Public License, version 1 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 1, February 1989'], source: true },
   'GPL-2.0-only': { name: 'the GNU General Public License, version 2', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
   'GPL-2.0-or-later': { name: 'the GNU General Public License, version 2 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
@@ -153,6 +161,8 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'CC0-1.0': { name: 'the CC0 1.0 Universal dedication to the public domain', phrases: ['CC0 1.0 Universal', 'No trademark or patent rights held by Affirmer are waived'], source: false },
   // What Amstrad allows of the ROMs of its computers and of Sinclair's, in the words of Cliff Lawson of Amstrad.
   'Amstrad-ROMs': { name: 'Amstrad\'s permission for the ROMs of its computers', phrases: ['Amstrad are happy for emulator writers to include images of our copyrighted', 'as long as the (c)opyright messages are not altered'], source: false },
+  'Public-Domain': { name: 'its authors’ statement that it is in the public domain', phrases: ['Public Domain'], source: false },
+  'Sharp-X-Series': { name: 'the terms of the Sharp Products Users Forum: free of charge, for Sharp X computers and their emulators only', phrases: ['リーズ上及びそのエミュレータ上でのみ使用できます', '営利を目的 とするいかなる行為も禁止します', '本文書の添付を必ず行って下さい'], source: false, encoding: 'shift_jis' },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },
 };
 
@@ -210,7 +220,7 @@ export function servedProblems(id: string, s: Served, read: (p: Pinned) => Uint8
   for (const part of s.parts) {
     const licence = LICENCES[part.licence];
     if (!licence) { out.push(`served ${id}: ${part.name}: UGM knows no licence "${part.licence}"`); continue; }
-    const texts = part.licenceFiles.map((p) => bytes.get(p)).filter((b) => b !== undefined).map((b) => flat(new TextDecoder('latin1').decode(b)));
+    const texts = part.licenceFiles.map((p) => bytes.get(p)).filter((b) => b !== undefined).map((b) => flat(new TextDecoder(licence.encoding ?? 'latin1').decode(b)));
     if (!texts.some((t) => licence.phrases.every((ph) => t.includes(flat(ph))))) out.push(`served ${id}: ${part.name}: no licence file holds the text of ${licence.name}`);
     if (licence.source && part.source.length === 0) out.push(`served ${id}: ${part.name}: ${licence.name} asks for its source, and none is given`);
   }
@@ -251,10 +261,16 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     if (!/^https:\/\//.test(text(x.from, `file ${id}: from`))) fail(`file ${id}: from is not an https address`);
     files[id] = { name: text(x.name, `file ${id}: name`), about: text(x.about, `file ${id}: about`), from: x.from as string, bytes: x.bytes as number, sha256: x.sha256 as string };
   }
+  // UGM's own code: a TypeScript file of the repository, and not in node_modules, which holds the code of others.
+  const ownModule = (v: unknown, what: string): string => {
+    const module = text(v, what);
+    if (!/^[A-Za-z0-9_-]+(\/[A-Za-z0-9_.-]+)*\.ts$/.test(module) || module.split('/').some((p) => p === '..' || p === 'node_modules')) fail(`${what} is not a path of a TypeScript file of this repository`);
+    return module;
+  };
   const upstream: Record<string, Upstream> = {};
   for (const [id, u] of Object.entries(obj(o.upstream ?? {}, 'upstream', Object.keys(o.upstream ?? {})))) {
     const x = obj(u, `upstream ${id}`, ['url', 'bytes', 'sha256']);
-    if (!/^https:\/\/[^\s]+$/.test(text(x.url, `upstream ${id}: url`))) fail(`upstream ${id}: url is not an https address`);
+    if (!/^https?:\/\/[^\s]+$/.test(text(x.url, `upstream ${id}: url`))) fail(`upstream ${id}: url is not an https or http address`);
     upstream[id] = { url: x.url as string, bytes: size(x.bytes, `upstream ${id}`), sha256: hash(x.sha256, `upstream ${id}`) };
   }
   const served: Record<string, Served> = {};
@@ -269,8 +285,9 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
       const steps = (Array.isArray(y.steps ?? []) ? (y.steps ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
-        const z = obj(st, `${what}: step ${i}`, ['zip', 'gzip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom']);
-        if ([z.zip, z.gzip, z.iso, z.fat, z.range, z.c_array, z.append, z.option_rom].filter((x) => x !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of zip, gzip, iso, fat, range, c_array, append and option_rom`);
+        const KINDS = ['zip', 'gzip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom', 'tar', 'lzh', 'code'];
+        const z = obj(st, `${what}: step ${i}`, KINDS);
+        if (KINDS.filter((k) => z[k] !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of ${KINDS.slice(0, -1).join(', ')} and ${KINDS.at(-1)}`);
         if (z.range !== undefined) {
           const r = z.range;
           if (!Array.isArray(r) || r.length !== 2 || !Number.isSafeInteger(r[0]) || r[0] < 0 || !Number.isSafeInteger(r[1]) || r[1] <= 0) fail(`${what}: step ${i}: range is not [offset, length], whole numbers, the length positive`);
@@ -291,6 +308,12 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
           const n = z.option_rom;
           if (!Number.isSafeInteger(n) || (n as number) < 512 || (n as number) > 65536 || (n as number) % 512 !== 0) fail(`${what}: step ${i}: option_rom is not a whole number of 512-byte blocks, up to 64 KiB`);
           return { option_rom: n as number };
+        }
+        if (z.tar !== undefined) return { tar: text(z.tar, `${what}: step ${i}: tar`) };
+        if (z.lzh !== undefined) return { lzh: text(z.lzh, `${what}: step ${i}: lzh`) };
+        if (z.code !== undefined) {
+          const c = obj(z.code, `${what}: step ${i}: code`, ['module', 'export']);
+          return { code: { module: ownModule(c.module, `${what}: step ${i}: code: module`), export: text(c.export, `${what}: step ${i}: code: export`) } };
         }
         return z.zip !== undefined ? { zip: text(z.zip, `${what}: step ${i}: zip`) } : { iso: text(z.iso, `${what}: step ${i}: iso`) };
       });
@@ -319,9 +342,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
   for (const [id, m] of Object.entries(obj(o.made ?? {}, 'made', Object.keys(o.made ?? {})))) {
     if (id in files || id in served) fail(`made ${id}: a file or a served medium has the same id`);
     const x = obj(m, `made ${id}`, ['name', 'about', 'module', 'export']);
-    const module = text(x.module, `made ${id}: module`);
-    // UGM's own code: a TypeScript file of the repository, and not in node_modules, which holds the code of others.
-    if (!/^[A-Za-z0-9_-]+(\/[A-Za-z0-9_.-]+)*\.ts$/.test(module) || module.split('/').some((p) => p === '..' || p === 'node_modules')) fail(`made ${id}: module is not a path of a TypeScript file of this repository`);
+    const module = ownModule(x.module, `made ${id}: module`);
     const name = text(x.export, `made ${id}: export`);
     const bytes = make(module, name);
     if (!(bytes instanceof Uint8Array) || bytes.length === 0) fail(`made ${id}: ${module}'s ${name}() returns no bytes`);
@@ -351,8 +372,10 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     const atMost = y.at_most === undefined ? null : count(y.at_most, `${at}: at_most`);
     let holds: Conditions['holds'] = null;
     if (y.holds !== undefined) {
-      const h = obj(y.holds, `${at}: holds`, ['hex', 'at_least']);
-      holds = { hex: hexOf(h.hex, `${at}: holds: hex`), atLeast: count(h.at_least, `${at}: holds: at_least`) };
+      const h = obj(y.holds, `${at}: holds`, ['hex', 'at_least', 'range']);
+      const range = h.range === undefined ? null : listOf(h.range, `${at}: holds: range`, (n) => count(n, `${at}: holds: range`));
+      if (range && range.length !== 2) fail(`${at}: holds: range is not an offset and a length`);
+      holds = { hex: hexOf(h.hex, `${at}: holds: hex`), atLeast: count(h.at_least, `${at}: holds: at_least`), range: range as [number, number] | null };
     }
     let accesses: Conditions['accesses'] = null;
     if (y.accesses !== undefined) {
@@ -529,8 +552,10 @@ export function meets(c: Conditions, name: string, given: FileBytes): boolean {
   }
   if (c.holds) {
     const pattern = bytesOf(c.holds.hex);
+    const [from, length] = c.holds.range ?? [0, file.length];
+    const part = file.subarray(from, from + length);
     let n = 0;
-    for (let i = file.indexOf(pattern[0]); i >= 0; i = file.indexOf(pattern[0], i + 1)) if (pattern.every((b, k) => file[i + k] === b)) n++;
+    for (let i = part.indexOf(pattern[0]); i >= 0; i = part.indexOf(pattern[0], i + 1)) if (pattern.every((b, k) => part[i + k] === b)) n++;
     if (n < c.holds.atLeast) return false;
   }
   if (c.accesses) {
