@@ -177,6 +177,7 @@ import { iremM62Mame } from './irem-m62-mame.ts';
 import { williamsMame } from './williams-6809-mame.ts';
 import { astrocadeArcadeMame } from './astrocade-arcade-mame.ts';
 import { exidy1977Mame } from './exidy-1977-mame.ts';
+import { exidy440Mame } from './exidy-440-mame.ts';
 import { exidy6502Mame } from './exidy-6502-mame.ts';
 import { gridleeMame } from './gridlee-mame.ts';
 import { ladyBugMame } from './lady-bug-mame.ts';
@@ -361,6 +362,7 @@ export const CHECKS: Check[] = [
   capcom8bitMame,
   astrocadeArcadeMame,
   exidy1977Mame,
+  exidy440Mame,
   exidy6502Mame,
   gridleeMame,
   ladyBugMame,

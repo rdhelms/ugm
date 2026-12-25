@@ -40,12 +40,22 @@ import { string, value } from './c-text.ts';
 import { nodeEnv } from './corpus.ts';
 import { gated, MAME_REVISION } from './mame.ts';
 
+// What the chip in bank 0 of an Exidy 440 board gives, from the two lists in the function that starts such a game's driver.
+function exidy440Data(driver: string) {
+  return (g: Game): Record<string, Uint8Array> => {
+    const start = new RegExp(`::${g.init}\\(\\)\\s*\\{([^]*?)\\n\\}`).exec(driver)?.[1] ?? '';
+    const lists = [...start.matchAll(/bankdata\d\[0x18\] =\s*\{([^}]*)\}/g)].map((m) => m[1].split(',').map(Number));
+    return lists.length ? { answers: Uint8Array.from(lists.flat()) } : {};
+  };
+}
+
 // What a game's board holds besides ROMs, by storage, from the texts of the board's `others`, the game, and the sizes of its
 // ROM regions; null: not a set that the board runs.
 const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, number>) => Record<string, Uint8Array> | null> = {
   'capcom-8bit': () => capcom8bitData,
   'cave-68000': () => caveData,
   cps1: ([video]) => cps1Data(video),
+  'exidy-440': ([driver]) => exidy440Data(driver),
   'galaxian-board': () => galaxianData,
   'irem-m72': () => iremM72Data,
   mcr: () => mcrData,

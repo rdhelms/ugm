@@ -1,0 +1,419 @@
+// Exidy's 440 boards of 1983 to 1989: Crossbow, Cheyenne, Chiller and the other games with a gun, and Top Secret, with a wheel.
+//
+// Derived from MAME's exidy440.cpp, exidy440.h and exidy440_v.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom. The sound board is sound.ugm.
+//
+// - Time: one tick is one cycle of the MC6809E's E, 1,622,400 Hz, in which the beam passes 4 pixels. A line is 104 ticks and a frame 260 lines, of which 0 to 239 are
+//   shown, or 0 to 235 on Top Secret's board.
+// - The picture: 256 lines of 512 pixels with 4 bits each, of which 320 are shown. Top Secret's board shows line (line of the screen + its scroll register) mod 240.
+// - Sprites: 40 of 16 x 16 pixels with 4 bits each, from 64 pictures in RAM of 128 bytes. A sprite's 4 bytes, all inverted: its last line less 1; x, in 9 bits of two bytes,
+//   where 495 to 511 stand for -16 to 0; the picture. The first is in front. A pixel that is not 0 is the high half of a colour's number, and the picture's pixel under it the low half.
+// - Colours: two palettes of 256, each entry two bytes: bit 15, then 5 bits each of red, green and blue.
+// - Addresses: 0000-1FFF the sprites' pictures, 2000-209F the sprites, 20A0-29FF RAM; 2A00-2AFF the line of the picture that 2B02 names, two pixels a byte;
+//   2B00 the beam's line, at most 255; 2B01 where across the beam was at the last hit, whose read ends that interrupt, and a write the vertical blank's;
+//   2B03 controls, and written: bits 7 to 4 the bank at 4000, bit 3 1 that hits interrupt, bit 2 0 for hits of sprites and 1 for the gun's, bit 1 the palette
+//   that the processor reaches and bit 0 the one that is shown; 2C00-2DFF that palette; 2E00-2E1F the command for the sound board; 2E20-2E3F the coins, where an access
+//   ends IRQ; 2E60-2E7F DIP switches; 2E80-2E9F more controls; 2EA0-2EBF bit 3 0 once the sound board has read the command; 3000-3FFF RAM; 4000-7FFF one of 16 banks
+//   of ROM, of which the last has 8 KiB of memory that keeps what is written without power; 8000-FFFF ROM. What is not listed gives 0.
+// - Interrupts: IRQ when a coin comes in. FIRQ at the start of the vertical blank, and at a hit. The beam hits where a sprite's pixel has a colour with bit 15 1, or
+//   where the gun points: there on 13 lines, from 6 above to 6 below, as long as MAME found that the games need.
+//
+// What differs from game to game: Clay Pigeon's program looks for a byte at 2EC0-2EC3 (ANSWER); Who Dunit's reads the vertical blank's interrupt at 2B03 bit 0 too
+// (BLANK_TWICE); and in Showdown and Yukon bank 0 is a chip (CHECK) that after a read of 4055 gives one of two rows of 24 bytes, `answers`, over and over: the second if the next
+// read is that of 5243, else the first.
+//
+// Not described: the coin counter.
+
+component exidy_440_board(TOP_SECRET: u1, ANSWER: u8 = 0, BLANK_TWICE: u1 = 0, CHECK: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in turned: u32;    // the wheel and the gun, as machines/cabinet's axes
+  in gun_x: u9;      // the pixel that the gun points at
+  in gun_y: u8;
+  out frame: u1;
+  out strobe: u1;
+  out left: u16;
+  out right: u16;
+
+  const LINES: u9 = TOP_SECRET == 1 ? 236 : 240;
+
+  mem maincpu: u8[294912];  // from 8000 on: 32 KiB, then the 16 banks
+  mem audiocpu: u8[8192];
+  mem samples: u8[131072];
+  mem wiring: u8[64];
+  mem answers: u8[48];
+
+  mem ram: u8[16384];
+  mem picture: u8[65536];
+  mem palettes: u8[1024];
+  mem kept: u8[8192];
+  mem hits: u4[80];         // of the line, 4 pixels each, the leftmost the lowest bit
+  mem screen: u24[76800 - 1280 * TOP_SECRET];
+
+  inst cpu: m6809;
+  inst sounds: exidy_440_sound(audiocpu[i] = audiocpu[i], samples[i] = samples[i]);
+  inst panel: cabinet(wiring[i] = wiring[zext(i, 6)]);
+  inst panel_more: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst turns: cabinet_turns(wiring[i] = wiring[zext(i, 6)]);
+  inst turns_more: cabinet_turns(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg beat: u7;             // of the line
+  reg line: u9 = LINES;
+  reg starts: u1;           // the vertical blank starts in this tick
+  reg half: u1;
+  reg row: u8;              // 2B02
+  reg scroll: u8;
+  reg bank: u4;
+  reg hit_on: u1;
+  reg by_gun: u1;
+  reg reached: u1;          // the palette
+  reg shown: u1;
+  reg blanked: u1;          // the interrupts that wait
+  reg hit: u1;
+  reg across: u8;           // of the last hit
+  reg gun_at_x: u9;         // as it was when the vertical blank started
+  reg gun_at_y: u8;
+  reg coin: u1;
+  reg coins: u2;
+  reg asked: u1;            // of the check: a read of 4055 came last
+  reg answer: u1;
+  reg answer_at: u5;
+
+  wire inputs: u32;
+  wire more: u32;
+
+  fn colour(k: u8) -> u24 {
+    let at: u10 = cat(shown, k, 1'b0);
+    let v: u16 = cat(palettes[at], palettes[at + 1]);
+    return cat(v[14:10], v[14:12], v[9:5], v[9:7], v[4:0], v[4:2]);
+  }
+
+  // Draws a line of the screen, and finds where its sprites hit.
+  proc draw(y: u8) {
+    let to: u17 = zext(y, 17) * 320;
+    let sum: u9 = zext(y, 9) + zext(scroll, 9);
+    let of: u8 = (sum >= 240 ? sum - 240 : sum)[7:0];
+    for i: u8 in 0..160 {
+      let b: u8 = picture[cat(of, i)];
+      screen[to + zext(cat(i, 1'b0), 17)] = colour(cat(4'd0, b[7:4]));
+      screen[to + zext(cat(i, 1'b1), 17)] = colour(cat(4'd0, b[3:0]));
+    }
+    for i: u7 in 0..80 {
+      hits[i] = 0;
+    }
+    for i: u6 in 0..40 {
+      let at: u14 = 0x2000 + zext(cat(6'd39 - i, 2'd0), 14);
+      let down: u9 = zext(~ram[at], 9) + 1 - zext(y, 9);
+      if down < 16 {
+        let x: u9 = cat(~ram[at + 1][0], ~ram[at + 2]);
+        let first: u10 = x >= 495 ? zext(x, 10) - 511 : zext(x, 10);
+        for n: u5 in 0..16 {
+          let b: u8 = ram[cat(1'b0, ~ram[at + 3][5:0], down[3:0], n[3:1])];
+          let v: u4 = n[0] == 0 ? b[7:4] : b[3:0];
+          let over: u10 = first + zext(n, 10);
+          if v != 0 && over < 320 {
+            let under: u8 = picture[cat(of, over[8:1])];
+            let c: u8 = cat(v, over[0] == 0 ? under[7:4] : under[3:0]);
+            screen[to + zext(over, 17)] = colour(c);
+            if TOP_SECRET == 0 && palettes[cat(shown, c, 1'b0)][7] == 1 {
+              hits[over[8:2]] = hits[over[8:2]] | (4'd1 << over[1:0]);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // What the processor reads for a hit at a pixel.
+  fn latched(x: u9) -> u8 {
+    return (((zext(x, 10) + 1) >> 1)[7:0] + 3) ^ 2;
+  }
+
+  // What the processor reads at an address.
+  fn given(a: u16) -> u8 {
+    if a[15] == 1 {
+      return maincpu[zext(a[14:0], 19)];
+    }
+    if a[14] == 1 {
+      return CHECK == 1 && bank == 0 ? (asked == 1 ? 8'hFF : answers[cat(1'b0, answer_at) + (answer == 1 ? 6'd24 : 6'd0)])
+        : bank == 15 && a[13] == 1 ? kept[a[12:0]] : maincpu[0x8000 + zext(cat(bank, a[13:0]), 19)];
+    }
+    if a < 0x2A00 || a >= 0x3000 {
+      return ram[a[13:0]];
+    }
+    if a[15:8] == 0x2A {
+      return picture[cat(row, a[7:0])];
+    }
+    if a[15:9] == 0x16 {
+      return palettes[cat(reached, a[8:0])];
+    }
+    if a == 0x2B00 {
+      return line > 255 ? 8'd255 : line[7:0];
+    }
+    if a == 0x2B01 {
+      return across;
+    }
+    if a == 0x2B02 {
+      return row;
+    }
+    if a == 0x2B03 {
+      return inputs[7:0];
+    }
+    if a[15:5] == 0x171 {
+      return inputs[31:24];
+    }
+    if a[15:5] == 0x173 {
+      return inputs[15:8];
+    }
+    if a[15:5] == 0x174 {
+      return inputs[23:16];
+    }
+    if a[15:5] == 0x175 {
+      return sounds.heard == 1 ? 8'hF7 : 8'hFF;
+    }
+    if a[15:2] == 0xBB0 {
+      return ANSWER;
+    }
+    if TOP_SECRET == 1 && a == 0x2EC5 {
+      return more[8] == 1 ? 8'd1 : 8'd2;
+    }
+    if TOP_SECRET == 1 && a == 0x2EC6 {
+      return more[7:0];
+    }
+    if TOP_SECRET == 1 && a == 0x2EC7 {
+      return more[23:16];
+    }
+    return 0;
+  }
+
+  comb {
+    frame = starts;
+    strobe = sounds.strobe;
+    left = sounds.left;
+    right = sounds.right;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel_more.p1 = p1;
+    panel_more.p2 = p2;
+    panel_more.p3 = 0;
+    panel_more.p4 = 0;
+    turns.values = turned;
+    turns_more.values = turned;
+    inputs = panel.switches ^ turns.switches ^ zext(cat(blanked, hit, 5'd0, blanked & BLANK_TWICE), 32);
+    more = panel_more.switches ^ turns_more.switches;
+
+    let a: u16 = cpu.addr;
+    let writes: u1 = cpu.valid == 1 && cpu.rw == 0;
+    sounds.half = half;
+    sounds.command = cpu.dout;
+    sounds.send = writes == 1 && a[15:5] == 0x170;
+    sounds.blank = starts;
+
+    cpu.clock_enable = 1;
+    cpu.res = 0;
+    cpu.nmi = 0;
+    cpu.irq = coin;
+    cpu.firq = blanked | (hit & hit_on);
+    cpu.din = given(a);
+  }
+
+  tick {
+    let a: u16 = cpu.addr;
+    half = ~half;
+    starts = 0;
+    if beat == 103 {
+      beat = 0;
+      line = line == 259 ? 9'd0 : line + 1;
+      starts = line == LINES;
+      if line < LINES {
+        draw(line[7:0]);
+      }
+    } else {
+      beat = beat + 1;
+    }
+
+    // The gun's lines count from -20 on, in the vertical blank before the picture.
+    let from_top: u9 = (line >= 240 ? line - 260 : line) + 6 - zext(gun_at_y, 9);
+    if TOP_SECRET == 0 {
+      if from_top <= 12 && beat == gun_at_x[8:2] {
+        across = latched(gun_at_x);
+        hit = hit | (hit_on & by_gun);
+      }
+      if line < LINES && beat < 80 && hits[beat] != 0 {
+        let of: u4 = hits[beat];
+        across = latched(cat(beat, of[3] == 1 ? 2'd3 : of[2] == 1 ? 2'd2 : of[1] == 1 ? 2'd1 : 2'd0));
+        hit = hit | (hit_on & ~by_gun);
+      }
+    }
+    if starts == 1 {
+      blanked = 1;
+      gun_at_x = gun_x;
+      gun_at_y = gun_y;
+    }
+
+    // A coin's switch gives 0 while it is closed.
+    let now: u2 = inputs[25:24];
+    if (coins & ~now) != 0 {
+      coin = 1;
+    }
+    coins = now;
+
+    if cpu.valid == 1 {
+      let d: u8 = cpu.dout;
+      if a[15:5] == 0x171 {
+        coin = 0;
+      }
+      if CHECK == 1 && bank == 0 && a[15:14] == 1 && cpu.rw == 1 {
+        answer_at = answer_at == 23 ? 5'd0 : answer_at + 1;
+        if a[13:0] == 0x55 {
+          asked = 1;
+        } else if asked == 1 {
+          asked = 0;
+          answer = a[13:0] == 0x1243;
+          answer_at = 0;
+        }
+      }
+      if cpu.rw == 1 {
+        if a == 0x2B01 {
+          hit = 0;
+        }
+      } else if a[15] == 0 {
+        if a < 0x2A00 || a[14:12] == 3 {
+          ram[a[13:0]] = d;
+        }
+        if a[15:8] == 0x2A {
+          picture[cat(row, a[7:0])] = d;
+        }
+        if a[15:9] == 0x16 {
+          palettes[cat(reached, a[8:0])] = d;
+        }
+        if a == 0x2B01 {
+          blanked = 0;
+        }
+        if a == 0x2B02 {
+          row = d;
+        }
+        if a == 0x2B03 {
+          bank = d[7:4];
+          hit_on = d[3];
+          by_gun = d[2];
+          reached = d[1];
+          shown = d[0];
+        }
+        if TOP_SECRET == 1 && a == 0x2EC1 {
+          scroll = d;
+        }
+        if a[15:13] == 3 && bank == 15 {
+          kept[a[12:0]] = d;
+        }
+      }
+    }
+  }
+}
+
+// The board of the games with a gun. The gun points where the pointer is; until the pointer moves, and again after it, the pad's directions move the place.
+component exidy_440(ANSWER: u8 = 0, BLANK_TWICE: u1 = 0, CHECK: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in point_x: u9;
+  in point_y: u8;
+  in trigger: u1;
+
+  mem turns: u8[48];
+
+  inst board: exidy_440_board(TOP_SECRET = 0, ANSWER = ANSWER, BLANK_TWICE = BLANK_TWICE, CHECK = CHECK);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+
+  reg pointed: u1;
+  reg seen: u17;
+  wire left: u16;
+  wire right: u16;
+
+  host clock main(ticks = 1622400);
+  host video screen(memory = board.screen, width = 320, height = 240, frame = board.frame);
+  host audio sound(samples = 50700, seconds = 1, strobe = board.strobe, channels = [left, right]);
+  host media maincpu(memory = board.maincpu);
+  host media audiocpu(memory = board.audiocpu);
+  host media samples(memory = board.samples);
+  host media wiring(memory = board.wiring);
+  host media answers(memory = board.answers);
+  host media turns(memory = turns);
+  host save battery(memory = board.kept);
+  host pointer gun(video = screen, x = point_x, y = point_y, buttons = trigger);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 7, 8, 9, 10, 11, 12, 13], labels = ["Trigger", "Button 4", "Button 5", "Button 6", "Button 7", "Button 8", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [13], labels = ["Coin"]);
+
+  comb {
+    let held: u16 = p1 | cat(11'd0, trigger, 4'd0);
+    axes.p1 = held;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = 0;
+    axes.motion_y = 0;
+    axes.step = board.frame;
+    board.p1 = held;
+    board.p2 = p2;
+    board.turned = axes.values;
+    board.gun_x = pointed == 1 ? point_x : ((zext(axes.values[7:0], 17) * 320) >> 8)[8:0];
+    board.gun_y = pointed == 1 ? point_y : ((zext(axes.values[15:8], 16) * 240) >> 8)[7:0];
+    left = board.left;
+    right = board.right;
+  }
+
+  tick {
+    if cat(point_y, point_x) != seen {
+      pointed = 1;
+    } else if p1[3:0] != 0 {
+      pointed = 0;
+    }
+    seen = cat(point_y, point_x);
+  }
+}
+
+// The board of Top Secret, whose wheel the pad's directions to the sides turn, or the mouse.
+component exidy_440_top_secret {
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  mem turns: u8[48];
+
+  inst board: exidy_440_board(TOP_SECRET = 1);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+
+  wire left: u16;
+  wire right: u16;
+
+  host clock main(ticks = 1622400);
+  host video screen(memory = board.screen, width = 320, height = 236, frame = board.frame);
+  host audio sound(samples = 50700, seconds = 1, strobe = board.strobe, channels = [left, right]);
+  host media maincpu(memory = board.maincpu);
+  host media audiocpu(memory = board.audiocpu);
+  host media samples(memory = board.samples);
+  host media wiring(memory = board.wiring);
+  host media turns(memory = turns);
+  host save battery(memory = board.kept);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13], labels = ["Fire", "Button 2", "Fireball", "Laser", "Missile", "Oil", "Turbo", "Shield", "Top Secret", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [13], labels = ["Coin"]);
+
+  comb {
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = board.frame;
+    board.p1 = p1;
+    board.p2 = p2;
+    board.turned = axes.values;
+    board.gun_x = 0;
+    board.gun_y = 0;
+    left = board.left;
+    right = board.right;
+  }
+}

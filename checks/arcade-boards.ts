@@ -678,4 +678,21 @@ const victory: Board = {
   takes: () => 'victory',
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, victory, williams];
+// Showdown's version 4.0 is one that MAME does not run.
+const exidy440: Board = {
+  machine: 'exidy-440',
+  sources: ['src/mame/exidy/exidy440.cpp'],
+  others: ['src/mame/exidy/exidy440.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu', at: -0x8000 }, '440audio:audiocpu': { name: 'audiocpu' }, '440audio:samples': { name: 'samples' } },
+  ports: ['IN0', 'IN1', 'IN2', 'IN3', 'AN0', 'AN1', 'IN4'].map((tag) => ({ tag, bits: 8 })),
+  axes: 'turns',
+  made: { firq_beam_r: CONTROL.none, firq_vblank_r: CONTROL.none, hitnmiss_button1_r: 4 },
+  takes: (g) => {
+    if (g.machine === 'topsecex') return 'exidy_440_top_secret';
+    const set = { init_claypign: 'ANSWER = 0x76', init_showdown: 'CHECK = 1', init_yukon: 'CHECK = 1' }[g.init] ?? (g.input === 'whodunit' ? 'BLANK_TWICE = 1' : null);
+    return set ? `exidy_440(${set})` : 'exidy_440';
+  },
+};
+
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy440, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, victory, williams];

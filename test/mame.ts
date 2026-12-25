@@ -119,6 +119,7 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'dataeast/dec0',
   'exidy/circus',
   'exidy/exidy',
+  'exidy/exidy440',
   'exidy/starfire',
   'exidy/victory',
   'galaxian/galaxian',
@@ -222,6 +223,8 @@ export function runBoardMame(exe: string, set: string, roms: Record<string, Uint
   const work = join(root, '.cache', 'mame-run', `${process.pid}-${set}`);
   rmSync(work, { recursive: true, force: true });
   mkdirSync(join(work, 'roms', set), { recursive: true });
+  mkdirSync(join(work, 'cfg'));
+  writeFileSync(join(work, 'cfg', `${set}.cfg`), `<mameconfig version="10"><system name="${set}"><crosshairs><crosshair player="0" mode="0"/><crosshair player="1" mode="0"/></crosshairs></system></mameconfig>`); // MAME draws where a light gun aims
   const all = [...execFileSync(exe, ['-listxml', set], { maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore'] }).toString('latin1').matchAll(/<rom name="([^"]*)"[^>]* size="(\d+)"(?:[^>]* sha1="(\w+)")?/g)];
   for (const [, name, size, sha1] of all) writeFileSync(join(work, 'roms', set, name), roms[sha1] ?? roms[name] ?? new Uint8Array(Number(size)));
   writeFileSync(join(work, 'run.lua'), lua);
