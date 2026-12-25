@@ -310,7 +310,7 @@ function soundRun(all: Sets, name: string, part: (typeof PARTS)[number], seed: n
     name: `the ${part}, ${name}${right ? ', right' : ''}`, set: name, storages: { maincpu, soundcpu: player(set, rows, unit, LATE[part], copied, kept), ...storages }, frames, held: [],
     // MAME's Z80 writes 5 cycles of the 005289 earlier than the described one, in which the voices, which play from power-on, go on by 5 levels.
     ...(part === '005289' ? { apart: { waves: storages.waves.map((_, i, all) => all[(i & ~31) | ((i - 5) & 31)]) } } : {}),
-    sound: { of: part, rate, samples: Math.floor(rate * frames * 0.016) - 4, skip: 4, ...(right ? { right } : {}), ...(size ? { steps: { zero: part === '051649' ? 0 : -0.375 * 32767, size: size * 32767 } } : {}) },
+    sound: { of: part, rate, samples: Math.floor(rate * frames * 0.016) - 4, skip: 4, ...(right ? { right } : {}), ...(part === 'AY-3-8910' ? { steps: { zero: 0, size: 32 } } : size ? { steps: { zero: part === '051649' ? 0 : -0.375 * 32767, size: size * 32767 } } : {}) },
   };
 }
 const LATE = { 'AY-3-8910': 30, '005289': 20, VLM5030: 200, '007232': 70, YM2151: 60, YM3812: 20, '051649': 20 };
@@ -392,7 +392,8 @@ export const NEMESIS: BoardCheck = {
   runs: (all) => [
     ...['nemesis', 'twinbee', 'rf2', 'konamigt', 'salamand', 'blkpnthr', 'citybomb', 'kittenk', 'hcrash'].map((name, k) => picture(all, name, 1 + k, 30)),
     ...['nemesis', 'konamigt', 'rf2', 'salamand', 'blkpnthr', 'citybomb', 'kittenk', 'hcrash'].map((name, k) => busRun(all, name, 40 + k, 40)), busRun(all, 'gradius', 31, 40, true),
-    soundRun(all, 'gradius', 'AY-3-8910', 51, 60), soundRun(all, 'konamigt', '005289', 52, 60), soundRun(all, 'gradius', 'VLM5030', 53, 60), soundRun(all, 'salamand', 'VLM5030', 54, 60), soundRun(all, 'hcrash', 'VLM5030', 55, 60),
+    // The seed of the AY-3-8910's, whose filter gives every value between two, is such that no sample lies within 0.003 of the edge between two steps, where MAME's own depends on its compiler.
+    soundRun(all, 'gradius', 'AY-3-8910', 145, 60), soundRun(all, 'konamigt', '005289', 52, 60), soundRun(all, 'gradius', 'VLM5030', 53, 60), soundRun(all, 'salamand', 'VLM5030', 54, 60), soundRun(all, 'hcrash', 'VLM5030', 55, 60),
     soundRun(all, 'blkpnthr', '007232', 56, 60), soundRun(all, 'citybomb', '007232', 61, 60), soundRun(all, 'salamand', 'YM2151', 58, 60), soundRun(all, 'salamand', 'YM2151', 58, 60, true), soundRun(all, 'citybomb', 'YM3812', 59, 40),
     soundRun(all, 'kittenk', '051649', 60, 60),
   ],
@@ -415,7 +416,7 @@ export const NEMESIS: BoardCheck = {
     { pictures: 'b9047d0c79d6188116cdb3254b9ecc87466ec0d2392da8ef5a4fad975122f1ce', memory: '37b62bc0aea1de9724ac379f7fad22957790aba8af78d48f3d805ca0b857e8a7' },
     { pictures: '72eb60865bbad21020f62718a829d7c5f80320a729ad8c3a47de147465167110', memory: '17ed5492e1f76ce4b5b80a9c72ccc53ece1db2cdce205560d68eda64c87a1f1f' },
     { pictures: '9342ac7def2f2466029da627e97e1dc4f3c97289100fa01eb704f0181ed397fc', memory: '7a387d72fb93706529cf0ef5b6f7ba551b1eb2ff40c3fe0c5816879f219ad97c' },
-    { pictures: '9d7fff07db9003d741aa36c2c4b7095e2697ca9f3bc900f29475a38f54217bf6', memory: '90b446c6472fde83a94e15bcef5e4b2ea20522db2c242448f6a825bb2a3f42b1', sound: '251dbf3f2f0f1713de6bf273ae126cbc913906a48317828b1034f98673f4d7c5' },
+    { pictures: '9d7fff07db9003d741aa36c2c4b7095e2697ca9f3bc900f29475a38f54217bf6', memory: '90b446c6472fde83a94e15bcef5e4b2ea20522db2c242448f6a825bb2a3f42b1', sound: 'b8168816b4338ff702db2d805308a28715e7b3620d187cca3ad0a6dca7226770' },
     { pictures: '9d7fff07db9003d741aa36c2c4b7095e2697ca9f3bc900f29475a38f54217bf6', memory: '90b446c6472fde83a94e15bcef5e4b2ea20522db2c242448f6a825bb2a3f42b1', sound: '1244c7f974ebcd49488cca7fe5a7040911c6c920246c9b17b3ab8e9b698b7bcc' },
     { pictures: '9d7fff07db9003d741aa36c2c4b7095e2697ca9f3bc900f29475a38f54217bf6', memory: 'f4e3b6bcec48426e7f523a6e6cca1795a4ec4fc4d51a1348b8c01d1d8100e054', sound: '36858ab030d45d698097ceebc6df06c2766b9db92e32cec4753d499885c5395b' },
     { pictures: '9d7fff07db9003d741aa36c2c4b7095e2697ca9f3bc900f29475a38f54217bf6', memory: '80255b51a3e5b6f8c65381c346cf1bd40a918080017cdfc0ddf7e0044e6eb328', sound: '455cdc2e332da495938904268a56f8ec9e76cb2d2e90065d9187bcaf44160059' },
