@@ -67,6 +67,7 @@ function compare(design: ReturnType<typeof elaborate>, name: string, rom: Uint8A
   // The console's pins at each tick, for as many ticks as the trace has records, and its writes, until LAG ticks later.
   const s = new Session(design, compiled);
   s.load('cartridge', rom);
+  s.setInput('paddle_x', 160n); // no paddle, as at the traces' console, whose I0 is high
   const m = s.machine;
   const v = (n: string): number => Number(m.signal(n));
   const ticks = records.length + LAG;
