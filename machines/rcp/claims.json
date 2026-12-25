@@ -1,0 +1,75 @@
+{
+  "machine": "rcp",
+  "original": false,
+  "claims": [
+    {
+      "id": "signal-processor-matches-ares",
+      "subject": "rsp",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the signal processor gives what that of ares's Nintendo 64 gives at revision 99a40a4, its interpreter alone, compared by SHA-256, for each of the 131 instructions and each of the 40 programs of checks/rsp-ares.ts. An instruction runs in 64 cases, between others that use the same registers, with registers, accumulators, flags and memories from a pseudo-random sequence. A program has scalar and vector arithmetic, loads and stores at any address, branches, transfers between its memories and the main memory, and code that such transfers replace. Compared are every register of both units, the accumulators, the flags, the state of the division, the clocks taken, the registers of the transfers and of the state, and the three memories. Not judged: whether ares's clocks are a console's, and what checks/rsp-ares.ts names as not compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "ares's Nintendo 64 signal processor (ares/n64/rsp), driven by test/rsp-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "ISC; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ares's Nintendo 64 signal processor (ares/n64/rsp) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/rsp"
+        }
+      },
+      "check": "rsp-ares",
+      "expect": {
+        "unit": "instruction or program",
+        "total": 171,
+        "passing": 171
+      }
+    },
+    {
+      "id": "drawing-matches-ares",
+      "subject": "rdp",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the drawing chip leaves what that of ares's Nintendo 64 (paraLLEl-RDP) leaves at revision 99a40a4, compared by SHA-256, for each of the 81 kinds of commands, 12 lists each, and each of the 100 mixed lists of checks/rdp-ares.ts. The kinds are the ways to load a texture, to fill, to copy and to draw, each format of a texture and of a picture, the ways to compare depths and to count how much of a pixel is covered, and the choice between the sizes of a texture. A list draws 12 triangles or rectangles over noise, with edges, colours, places in textures, depths and states of the chip from a pseudo-random sequence. Compared are the main memory, the ninth bits of its bytes and the memory for textures. Not judged: when anything is drawn, whether ares draws as a console does, and what checks/rdp-ares.ts names as not compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "paraLLEl-RDP in ares (ares/n64/vulkan/parallel-rdp), driven by test/rdp-ares-oracle.cpp",
+        "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/vulkan/parallel-rdp",
+        "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+        "licence": "MIT; the corpus and the SHA-256 of ares's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "paraLLEl-RDP in ares (ares/n64/vulkan/parallel-rdp) at revision 99a40a4",
+          "url": "https://github.com/ares-emulator/ares/tree/99a40a48677075c4b6b120ef69c656fe48fbed98/ares/n64/vulkan/parallel-rdp"
+        }
+      },
+      "check": "rdp-ares",
+      "expect": {
+        "unit": "kind or list of commands",
+        "total": 181,
+        "passing": 181
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "rsp_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), rsp_bench and rdp_bench run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "rcp-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
