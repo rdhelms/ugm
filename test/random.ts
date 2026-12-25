@@ -10,6 +10,7 @@
 // same description and log.
 
 import type { InputEvent } from '../src/index.ts';
+import type { Tally } from '../src/tally.ts';
 
 export class Random {
   private s: number;
@@ -748,4 +749,13 @@ export function randomDescription(seed: number, seldom = false, share = false, s
 // register. A disagreement on it points at one expression.
 export function randomExpression(seed: number): Generated {
   return new Generator(seed).expression();
+}
+
+// A tally of `tests` tests (src/tally.ts) that no machine need have counted: tests never made, tests that always go one way,
+// and tests that go both. A module made for any tally computes the same.
+export function randomTally(seed: number, tests: number): Tally {
+  const r = new Random(seed);
+  const made = Float64Array.from({ length: tests }, () => (r.chance(0.2) ? 0 : 2 ** r.range(0, 20)));
+  const zero = made.map((n) => Math.floor(n * (r.chance(0.5) ? r.int(2) : r.int(100) / 100)));
+  return { made, zero };
 }

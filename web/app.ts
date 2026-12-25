@@ -581,6 +581,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       renderTogether();
       renderRewind(m.tick, m.rewind);
       noticeSpeed(m.running, m.ticksPerSecond);
+      el('status').dataset.fitted = String(m.fitted);
       return renderStatus(m.tick, m.running, m.ticksPerSecond);
     case 'room-manifest':
       together.manifestAsked.shift()?.(m);

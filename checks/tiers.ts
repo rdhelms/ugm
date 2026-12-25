@@ -13,7 +13,8 @@
 // several instances read and write one register or memory, in their order), and 1500 that run the steps of a program
 // (loops with "same_path"), tick for tick. The WebAssembly tier runs those that wasmSupport accepts; the others are no
 // case of it, and cover nothing for it. It makes a path (src/paths.ts) at the second start of a place, so that paths
-// run in the few ticks of a generated description.
+// run in the few ticks of a generated description. It runs each description twice: in the module that every Design has, and in
+// one made for a random tally of its tests (src/tally.ts), as it makes one for a machine that is slow.
 //
 // Where a machine's description says that a fn computes what an instruction does ("same_as"), the WebAssembly tier uses the
 // instruction. Each such fn is compared with the reference interpreter on pairs of operands: every pair of those in EDGES,
@@ -30,10 +31,10 @@ import { compiled } from '../src/compile.ts';
 import { INSTRUCTIONS } from '../src/instructions.ts';
 import { interpreter } from '../src/interpret.ts';
 import { closures } from '../src/closure.ts';
-import { wasmSupport, wasmWithPaths } from '../src/wasm.ts';
+import { wasmFor, wasmSupport, wasmWithPaths } from '../src/wasm.ts';
 import { describe, lockstep } from '../src/lockstep.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
-import { randomDescription, randomExpression, type Generated } from '../test/random.ts';
+import { randomDescription, randomExpression, randomTally, type Generated } from '../test/random.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { roots } from '../web/roots.ts';
 
@@ -64,12 +65,13 @@ type TierRun = { total: number; passed: number; failures: string[]; covered: Set
 
 export function agreeOn(tier: Tier, programs: readonly Program[]): TierRun {
   const run: TierRun = { total: 0, passed: 0, failures: [], covered: new Set() };
-  for (const p of programs) {
+  for (const [i, p] of programs.entries()) {
     const d = elaborated(p.g);
     if (!runsOn(tier, d)) continue;
     run.total++;
     for (const f of features(d)) run.covered.add(f);
-    const r = lockstep(d, tier, p.g.log as readonly InputEvent[], p.g.ticks, { every: p.every });
+    const differs = (t: Tier) => lockstep(d, t, p.g.log as readonly InputEvent[], p.g.ticks, { every: p.every });
+    const r = differs(tier) ?? (tier === wasm ? differs(wasmFor((tests) => randomTally(i + 1, tests), 2)) : null);
     if (r === null) run.passed++;
     else if (run.failures.length < 3) run.failures.push(`${p.what}: ${describe(r)}\n${p.g.text}`);
   }
