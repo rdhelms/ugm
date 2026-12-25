@@ -1,0 +1,120 @@
+// The picture of the lines that machines/vertigo's vector processor draws. The lines that come between two rises of `starts` are one picture, which is shown
+// whole at the second. They are put on the screen by adding their light to it, spread over the two pixels nearest to a line's middle, and
+// taken from it by making the same pixels black.
+//
+// Derived from MAME's vertigo_v.cpp (BSD-3-Clause, revision mame0270) for where the lines are and what their colours are; how thick a real monitor
+// draws a line, and how bright, is not measured here.
+component vertigo_screen {
+  in starts: u1;
+  in point: u1;
+  in lit: u1;
+  in across: u11;
+  in up: u11;
+  in colour: u12;
+  in bright: u8;
+
+  const WIDTH: u12 = 1020;   // two steps of the beam make a pixel
+  const HEIGHT: u12 = 800;
+  const MOST: u13 = 4096;
+
+  mem picture: u24[816000];
+  mem lines: u64[8192];      // of the picture that is shown and of the one that comes: bright, colour, up and across of both ends
+  mem count: u13[2];
+  reg coming: u1;
+  reg from_across: u11;
+  reg from_up: u11;
+
+  // Adds `by` 256ths of the light `c` to a pixel, or makes it black.
+  proc shine(x: u12, y: u12, c: u24, by: u9, away: u1) {
+    if x < WIDTH && y < HEIGHT && by != 0 {
+      let p: u20 = zext(y, 20) * 1020 + zext(x, 20);
+      if away == 1 {
+        picture[p] = 0;
+      } else {
+        let was: u24 = picture[p];
+        let r: u9 = zext(was[23:16], 9) + ((zext(c[23:16], 17) * zext(by, 17)) >> 8)[8:0];
+        let g: u9 = zext(was[15:8], 9) + ((zext(c[15:8], 17) * zext(by, 17)) >> 8)[8:0];
+        let b: u9 = zext(was[7:0], 9) + ((zext(c[7:0], 17) * zext(by, 17)) >> 8)[8:0];
+        picture[p] = cat(r[8] == 1 ? 8'hFF : r[7:0], g[8] == 1 ? 8'hFF : g[7:0], b[8] == 1 ? 8'hFF : b[7:0]);
+      }
+    }
+  }
+
+  fn level(c: u4, light: u8) -> u8 {
+    return ((zext(cat(c, c), 16) * zext(light, 16) + 128) / 255)[7:0];
+  }
+
+  fn between(a: u11, b: u11) -> u11 {
+    return a < b ? b - a : a - b;
+  }
+
+  // The line k, pixel by pixel along the axis on which it is longer.
+  proc draw(k: u13, away: u1) {
+    let line: u64 = lines[k];
+    let light: u8 = line[63:56];
+    let c: u24 = cat(level(line[55:52], light), level(line[51:48], light), level(line[47:44], light));
+    if c == 0 {
+      return;
+    }
+    let x0: u11 = line[10:0];
+    let y0: u11 = line[21:11];
+    let x1: u11 = line[32:22];
+    let y1: u11 = line[43:33];
+    let wide: u1 = between(x0, x1) >= between(y0, y1);
+    let turned: u1 = wide == 1 ? x1 < x0 : y1 < y0;
+    let a0: u11 = wide == 1 ? (turned == 1 ? x1 : x0) : turned == 1 ? y1 : y0;
+    let a1: u11 = wide == 1 ? (turned == 1 ? x0 : x1) : turned == 1 ? y0 : y1;
+    let b0: u11 = wide == 1 ? (turned == 1 ? y1 : y0) : turned == 1 ? x1 : x0;
+    let b1: u11 = wide == 1 ? (turned == 1 ? y0 : y1) : turned == 1 ? x0 : x1;
+    let long: u32 = zext(a1 - a0, 32);
+    let far: u32 = zext(between(b0, b1), 32);
+    // the way across for a pixel along, in 65536ths of a pixel
+    let slope: u32 = long == 0 ? 0 : ((far << 16) / long);
+    let steps: u11 = zext(a1[10:1] - a0[10:1], 11);
+    var at: u32 = zext(b0, 32) << 15;
+    for i: u11 in 0..1024 {
+      if i > steps {
+        return;
+      }
+      let along: u12 = zext(a0[10:1], 12) + zext(i, 12);
+      let next: u9 = zext(at[15:8], 9);
+      let near: u12 = at[27:16];
+      if wide == 1 {
+        shine(along, 895 - near, c, 256 - next, away);
+        shine(along, 894 - near, c, next, away);
+      } else {
+        shine(near, 895 - along, c, 256 - next, away);
+        shine(near + 1, 895 - along, c, next, away);
+      }
+      at = b1 < b0 ? at - slope : at + slope;
+    }
+  }
+
+  proc draw_all(which: u1, away: u1) {
+    let n: u13 = count[which];
+    for k: u13 in 0..4096 {
+      if k >= n {
+        return;
+      }
+      draw(cat(which, k[11:0]), away);
+    }
+  }
+
+  tick {
+    if point == 1 {
+      if lit == 0 {
+        from_across = across;
+        from_up = up;
+      } else if count[coming] < MOST {
+        lines[cat(coming, count[coming][11:0])] = cat(bright, colour, up, across, from_up, from_across);
+        count[coming] = count[coming] + 1;
+      }
+    }
+    if starts == 1 {
+      draw_all(~coming, 1);
+      draw_all(coming, 0);
+      coming = ~coming;
+      count[coming] = 0;
+    }
+  }
+}

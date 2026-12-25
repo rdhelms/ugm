@@ -8,8 +8,10 @@
 import { CONTROL } from '../web/sets.ts';
 
 export type Game = { year: string; name: string; parent: string | null; machine: string; input: string; cls: string; init: string; monitor: string; maker: string; title: string; flags: string };
-export type Port = { tag: string; or?: string[]; bits: number; from?: number }; // `or`: its names in the rest of the board's drivers, of which a set has the first that it finds
-export type Place = { name: string; at?: number; only?: string[]; inverted?: true; used?: number };
+// `or`: its names in the rest of the board's drivers, of which a set has the first that it finds; `others`: the controls (web/sets.ts, below 16, the first player's) that
+// close bits which MAME's driver knows by a name of the game's own only (IPT_OTHER), by the bit
+export type Port = { tag: string; or?: string[]; bits: number; from?: number; others?: Record<number, number> };
+export type Place = { name: string; at?: number; only?: string[]; inverted?: true; used?: number; halves?: true };
 export type Board = {
   machine: string;
   sources: string[]; // paths in MAME's tree, each under the BSD 3-Clause License: those that hold the sets
@@ -19,6 +21,7 @@ export type Board = {
   wiring: string; // the storage that takes the wiring (web/sets.ts)
   // MAME's region -> the board's storage, and where in it; `only`: in these of the drivers' machine configurations. Of several, the first for the set's.
   // `inverted`: the board knows by another storage when MAME gives the region's ROMs inverted.
+  // `halves`: the region's ROMs hold half bytes, and each goes into the storage as it is, one after the other in MAME's order.
   // `used`: the board reads nothing from this byte of the region on, over whose ROMs MAME puts bytes of its own.
   storages: Record<string, Place | Place[]>;
   ports: Port[]; // the board's input bits, from bit 0 on
@@ -323,6 +326,58 @@ const mcr: Board = {
   },
 };
 
+const astrocadeArcade: Board = {
+  machine: 'astrocade-arcade',
+  sources: ['src/mame/midway/astrocde.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' } },
+  ports: ['P1HANDLE', 'P2HANDLE', 'P3HANDLE', 'P4HANDLE'].map((tag) => ({ tag, bits: 8 })),
+  // Without the boards that speak (Wizard of Wor, Gorf), those of 16 colours, and those with trackballs or recordings of sounds.
+  takes: (g) => (g.machine === 'robby' ? 'astrocade_stereo' : g.machine === 'spacezap' ? 'astrocade_mono' : null),
+};
+
+// Without Mouse Trap, whose sound board speaks. Side Trak's sprites are 16, Targ's and Spectar's 32, and the others' 64.
+const EXIDY_6502: Record<string, string> = {
+  sidetrac: 'exidy_tones(GAME = 0, SPRITES = 512, COLORS = 0xf8dcb8)', targ: 'exidy_tones(COLORS = 0x54ee6b, TARG = 1)', spectar: 'exidy_tones(COLORS = 0xdaee61)',
+  venture: 'exidy_music(WATCHED = 4)', teetert: 'exidy_dial', pepper2: 'exidy_music(GAME = 3, WATCHED = 20)', fax: 'exidy_music(GAME = 4, ROM = 229376, WATCHED = 4)',
+};
+const EXIDY_1977 = ['circus', 'robotbwl', 'crash', 'ripcord'];
+const exidy1977: Board = {
+  machine: 'exidy-1977',
+  sources: ['src/mame/exidy/circus.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu', at: -0x1000 }, gfx1: { name: 'characters' }, gfx2: [{ name: 'sprites', only: ['robotbwl'], inverted: true }, { name: 'sprites' }],
+  },
+  ports: [{ tag: 'INPUTS', bits: 8, others: { 2: 7, 3: 6 } }, { tag: 'DSW', bits: 8 }, { tag: 'PADDLE', bits: 8 }], // Robot Bowl's buttons that curve the ball's way to the right and to the left
+  axes: 'turns',
+  takes: (g) => (EXIDY_1977.includes(g.machine) ? `exidy_1977(GAME = ${EXIDY_1977.indexOf(g.machine)})` : null),
+};
+
+const exidy6502: Board = {
+  machine: 'exidy-6502',
+  sources: ['src/mame/exidy/exidy.cpp'],
+  wiring: 'wiring',
+  storages: {
+    maincpu: [{ name: 'maincpu', only: ['sidetrac', 'targ', 'spectar'] }, { name: 'maincpu', at: -0x8000 }],
+    gfx1: { name: 'gfx1' }, targ: { name: 'targ' }, 'soundbd:audiocpu': { name: 'audiocpu', at: -0x5800 },
+  },
+  ports: ['DSW', 'IN0', 'INTSOURCE', 'IN2', 'IN3', 'IN4'].map((tag) => ({ tag, bits: 8, ...(tag === 'IN3' ? { or: ['DIAL'] } : {}) })),
+  axes: 'turns',
+  made: { intsource_coins_r: CONTROL.none, spectar_coins_r: CONTROL.none, teetert_input_r: CONTROL.none },
+  takes: (g) => EXIDY_6502[g.machine] ?? null,
+};
+
+const gridlee: Board = {
+  machine: 'gridlee',
+  sources: ['src/mame/midway/gridlee.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu', at: -0xa000 }, gfx1: { name: 'gfx1' }, proms: { name: 'proms' } },
+  ports: ['TRACK0_Y', 'TRACK0_X', 'TRACK1_Y', 'TRACK1_X', 'IN0', 'IN1', 'DSW', 'IN2'].map((tag) => ({ tag, bits: 8 })),
+  axes: 'turns',
+  takes: () => 'gridlee',
+};
+
 // Mr. Do! in the sets whose PAL MAME describes: Taito's. For the others MAME gives the answer that the program looks for, not what the PAL
 // makes. Dorodon, on Lady Bug's board, is encrypted.
 const ladyBug: Board = {
@@ -604,4 +659,52 @@ const konami052001: Board = {
   takes: (g) => KONAMI_052001[g.machine] ?? null, // Thunder Cross's games run a program on a 052591, which is not described
 };
 
-export const BOARDS: Board[] = [pacman, capcom1984, capcom8bit, cave, cps1, downtown, galaxian, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];
+const starfire: Board = {
+  machine: 'starfire',
+  sources: ['src/mame/exidy/starfire.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' } },
+  ports: [{ tag: 'DSW', bits: 8 }, { tag: 'SYSTEM', bits: 8 }, { tag: 'STICKZ', or: ['P1'], bits: 8 }, { tag: 'STICKX', or: ['P2'], bits: 8 }, { tag: 'STICKY', bits: 8 }],
+  axes: 'turns',
+  takes: (g) => (g.machine === 'starfire' ? 'starfire' : g.machine === 'fireone' ? 'starfire(GAME = 1)' : null),
+};
+
+const victory: Board = {
+  machine: 'victory',
+  sources: ['src/mame/exidy/victory.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, 'soundbd:audiocpu': { name: 'audiocpu', at: -0xb000 } },
+  ports: ['SW2', 'SW1', 'DIAL', 'COIN', 'BUTTONS'].map((tag) => ({ tag, bits: 8 })),
+  axes: 'turns',
+  takes: () => 'victory',
+};
+
+// Showdown's version 4.0 is one that MAME does not run.
+const exidy440: Board = {
+  machine: 'exidy-440',
+  sources: ['src/mame/exidy/exidy440.cpp'],
+  others: ['src/mame/exidy/exidy440.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu', at: -0x8000 }, '440audio:audiocpu': { name: 'audiocpu' }, '440audio:samples': { name: 'samples' } },
+  ports: ['IN0', 'IN1', 'IN2', 'IN3', 'AN0', 'AN1', 'IN4'].map((tag) => ({ tag, bits: 8 })),
+  axes: 'turns',
+  made: { firq_beam_r: CONTROL.none, firq_vblank_r: CONTROL.none, hitnmiss_button1_r: 4 },
+  takes: (g) => {
+    if (g.machine === 'topsecex') return 'exidy_440_top_secret';
+    const set = { init_claypign: 'ANSWER = 0x76', init_showdown: 'CHECK = 1', init_yukon: 'CHECK = 1' }[g.init] ?? (g.input === 'whodunit' ? 'BLANK_TWICE = 1' : null);
+    return set ? `exidy_440(${set})` : 'exidy_440';
+  },
+};
+
+const vertigo: Board = {
+  machine: 'vertigo',
+  sources: ['src/mame/exidy/vertigo.cpp'],
+  wiring: 'wiring',
+  // The region's first 16 KiB are its bytes from 800000 on once more.
+  storages: { maincpu: { name: 'maincpu', at: -0x800000 }, user1: { name: 'vectorrom' }, proms: { name: 'proms', halves: true }, '440audio:audiocpu': { name: 'audiocpu' }, '440audio:samples': { name: 'samples' } },
+  ports: [{ tag: 'GIO', bits: 4, from: 4 }, { tag: 'COIN', bits: 4 }, { tag: 'P1X', bits: 8 }, { tag: 'P1Y', bits: 8 }, { tag: 'PADDLE', bits: 8 }],
+  axes: 'turns',
+  takes: () => 'vertigo',
+};
+
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy440, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];

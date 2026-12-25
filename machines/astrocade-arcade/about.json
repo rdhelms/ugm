@@ -1,0 +1,58 @@
+{
+  "machine": "astrocade-arcade",
+  "name": "Arcade boards of the Bally Astrocade's chips",
+  "summary": "The arcade boards that Dave Nutting Associates made for Midway in 1980 and 1981 around the chips of the Bally Astrocade: a Z80, the console's picture chips with four times its memory, a board that copies rectangles of the picture, and one or two of its sound chips. They have no program of their own: they run the ROMs that you supply. The owner of The Adventures of Robby Roto! lets anyone have its ROMs for non-commercial use, from mamedev.org.",
+  "games": [
+    "The Adventures of Robby Roto!",
+    "Space Zap"
+  ],
+  "parts": {
+    "astrocade_stereo": {
+      "name": "Robby Roto board",
+      "about": "The board with two sound chips and a memory with a battery.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "astrocade_mono": {
+      "name": "Space Zap board",
+      "about": "The board with one sound chip and a monitor without colours.",
+      "members": {
+        "board": "Board"
+      }
+    },
+    "astrocade_board": {
+      "name": "Board",
+      "about": "The processor, the picture chips, the pattern board, which copies rectangles of bytes, and the sound chips.",
+      "members": {
+        "cpu": "Processor (Z80)",
+        "picture": "Picture chips",
+        "sound1": "Sound chip, left",
+        "sound2": "Sound chip, right",
+        "panel": "Cabinet wiring",
+        "maincpu": "Program ROM",
+        "wiring": "Which control is which switch",
+        "kept": "Work memory, part of it guarded",
+        "ram": "Further work memory"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's astrocde.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/astrocde.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Mike Coates, Frank Palazzolo, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's astrocde_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/astrocde_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria, Mike Coates, Frank Palazzolo, Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

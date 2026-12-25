@@ -1,0 +1,75 @@
+{
+  "machine": "astrocade-arcade",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-astrocade-stereo",
+      "subject": "astrocade_stereo",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 7 runs of checks/astrocade-arcade-mame.ts, UGM's own programs run from power-on as the files of a game's set, 4 on this board and 3 on that of the root astrocade_mono, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, after the last frame the work memory but for its end, which holds the stack, and the picture's memory, and, in the runs of the sound, 500,000 samples of a sound chip's, 0.56 s. One on each board draws 88 frames: the pattern board copies random rectangles through the function generator in random ways, and the program changes colours, the fine picture, the split of the colours and the picture's height behind the end of random lines. As MAME shows what a line's program writes from that line's left edge on, UGM's program has its interrupts a line earlier. One on each board has the controls, held at random, and the switches read, the guarded memory written with and without leave, bytes written through the function generator, and interrupts by two vectors. One for each sound chip plays random bytes in all of its registers; as the chips count, MAME's processor writes to a port 4 ticks sooner than UGM's, and UGM's program begins as much sooner. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's own driver of these boards, compiled, run on UGM's own programs",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/astrocde.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's astrocde.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midway/astrocde.cpp"
+        }
+      },
+      "check": "astrocade-arcade-mame",
+      "expect": {
+        "unit": "run",
+        "total": 7,
+        "passing": 7
+      }
+    },
+    {
+      "id": "fast-tiers-agree-astrocade-stereo",
+      "subject": "astrocade_stereo",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), astrocade_stereo runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that astrocade_stereo uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs astrocade_stereo). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "astrocade-arcade-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    },
+    {
+      "id": "fast-tiers-agree-astrocade-mono",
+      "subject": "astrocade_mono",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), astrocade_mono runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that astrocade_mono uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs astrocade_mono). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "astrocade-arcade-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

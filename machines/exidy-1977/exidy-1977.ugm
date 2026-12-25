@@ -1,0 +1,234 @@
+// The arcade board that Exidy made with a 6502 from 1977 to 1979: Circus, Robot Bowl, Crash and Rip Cord.
+//
+// Derived from MAME's circus.cpp, circus_v.cpp and circus_a.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the 6502, 1 / 705562.5 s (11.289 MHz / 16). MAME shows 57 frames a second, and says that this is not measured, nor how a
+//   frame is divided: its first 3.5 ms are the vertical blank, the rest the picture's 256 lines of 248 pixels.
+// - Addresses: 0000-01FF RAM; 1000-1FFF and F000-FFFF ROM; 2000 and 3000 written: 240 less the sprite's y and x; 4000-43FF the characters of the picture, 32 a
+//   row; 8000 written: bits 0 to 3 the sprite's number, bit 7 1 turns the sound off, the others the sounds; A000 read: controls; C000 read: DIP switches, and in
+//   bit 7 the vertical blank, which is 0 in Circus and Rip Cord and 1 in the others; D000 read: the paddle, and takes back the interrupt. The rest reads as 0.
+// - The picture is black and white: what is lit of a character, of the lines that the board itself draws, and of the sprite, which has 16 x 16 pixels, or in
+//   Robot Bowl, where it is the ball, 8 x 8.
+// - IRQ: in Circus and Rip Cord at the end of a picture in which the sprite was over a lit pixel, in Crash at the beginning and the end of each vertical blank.
+// - The sounds that are described: a level of the loudspeaker, which is bit 3 of what 8000 is written with in Robot Bowl, and in the others takes bit 4 when
+//   bits 5 and 6 are 0; and in Crash a beep when bits 6 to 4 are 3 or 5. Its pitch and length are computed from the values of the parts around its two timers
+//   that MAME gives (22 kOhm and 0.47 uF; twice 4.7 kOhm, and 0.1 uF).
+//
+// Not described: the other sounds, which MAME plays from recordings that it does not hold: Circus's pops, misses and bounces, Robot Bowl's ball and pins, the
+// crash, and Rip Cord's splash, scream, parachute and whistle; the lamps; and the coloured foil on Circus's monitor.
+component exidy_1977(GAME: u2 = 0) { // 0 Circus, 1 Robot Bowl, 2 Crash, 3 Rip Cord
+  const FRAME: u32 = 22578000;       // the ticks of a frame, and of its vertical blank, in 1824ths
+  const BLANK: u32 = 4504311;
+  const LINE: u32 = 70600;           // and of a line, rounded down
+
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  mem maincpu: u8[61440];  // from 1000 on
+  mem characters: u8[2048];
+  mem sprites: u8[512];
+  mem wiring: u8[32];
+  mem turns: u8[48];
+  mem ram: u8[512];
+  mem picture: u8[1024];
+  mem screen: u24[63488];
+
+  inst cpu: mos6502;
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+  inst turned: cabinet_turns(wiring[i] = wiring[i]);
+
+  reg power: u1 = 1;       // the first cycle since power-on
+  reg eighth: u3;
+  reg beam: u32;           // since the vertical blank began, in 1824ths of a tick
+  reg next: u32 = BLANK;   // when the next line begins
+  reg line: u8 = 255;
+  reg column: u5 = 31;     // of characters; 31: the line is drawn
+  reg down: u8 = 240;            // what 2000, 3000 and 8000 were written with
+  reg across: u8 = 240;
+  reg last: u8;
+  reg met: u1;             // the sprite was over a lit pixel in this picture
+  reg starts: u1;          // the vertical blank has begun; and a tick later, so that a frame's inputs are there by then:
+  reg due: u1;             // its interrupt
+  reg waits: u1;           // for the 6502 to take the interrupt
+  reg up: u1;              // the level of the loudspeaker
+  reg beep: u13;           // the ticks that the beep has still to sound
+  reg wave: u10;           // and where in its wave it is
+
+  wire shown: u1;          // a picture is complete
+  wire strobe: u1;
+  wire tone: u1;
+  wire level: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 1411125, seconds = 2);
+  host video screen(memory = screen, width = 248, height = 256, frame = shown);
+  host audio loudspeaker(samples = 1411125, seconds = 16, strobe = strobe, channels = [sound]);
+  host media maincpu(memory = maincpu);
+  host media characters(memory = characters);
+  host media sprites(memory = sprites);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Button 1", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+
+  // Whether the board draws a line at a pixel: Circus's border and platforms, and Robot Bowl's alley and score sheets.
+  fn drawn(x: u8, y: u8) -> u1 {
+    if GAME == 0 {
+      return y == 18 || (y == 249 && x[0] == 1) || ((x == 0 || x == 247) && y > 18 && y < 249) || ((y == 136 || y == 192) && (x < 18 || x > 230));
+    }
+    if GAME == 1 {
+      if (x == 103 || x == 152) && y > 16 && y < 206 {
+        return 1;
+      }
+      if (x == 111 || x == 144) && y > 16 && y < 204 {
+        return y[0];
+      }
+      let u: u8 = x > 166 ? x - 167 : x - 15; // in a player's sheet: 3 frames of 24 pixels in each of 3 rows, and the 10th alone below them
+      let v: u8 = y - 31;
+      if x < 15 || u > 72 || y < 31 || v > 127 || v[4:0] > 26 || (v > 95 && (u < 24 || u > 48)) {
+        return 0;
+      }
+      let part: u8 = u % 24;
+      return v[4:0] == 0 || v[4:0] == 26 || part == 0 || (v[4:0] == 10 && (part > 7 || v > 95)) || (v[4:0] < 10 && part[2:0] == 0);
+    }
+    return 0;
+  }
+  // The sprite's pixel there.
+  fn before(x: u8, y: u8) -> u1 {
+    let u: u10 = zext(x, 10) + zext(across, 10) - (GAME == 1 ? 10'd248 : 10'd240);
+    let v: u10 = zext(y, 10) + zext(down, 10) - (GAME == 1 ? 10'd248 : 10'd239);
+    if u[9:4] != 0 || v[9:4] != 0 || (GAME == 1 && (u[3] == 1 || v[3] == 1)) {
+      return 0;
+    }
+    let bits: u8 = GAME == 1 ? ~sprites[zext(v[2:0], 9)] : sprites[cat(last[3:0], u[3], v[3:0])];
+    return (bits >> (7 - u[2:0]))[0];
+  }
+
+  fn read(a: u16) -> u8 {
+    if a < 0x0200 {
+      return ram[a[8:0]];
+    }
+    if a[15:12] == 1 || a[15:12] == 15 {
+      return maincpu[a - 0x1000];
+    }
+    if a[15:10] == 16 {
+      return picture[a[9:0]];
+    }
+    return a == 0xA000 ? panel.switches[7:0] : a == 0xC000 ? cat(beam < BLANK ? GAME == 1 || GAME == 2 : GAME == 0 || GAME == 3, panel.switches[14:8])
+      : a == 0xD000 ? panel.switches[23:16] ^ turned.switches[23:16] : 8'd0;
+  }
+
+  comb {
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    shown = starts;
+    strobe = eighth == 0;
+    axes.step = starts;
+    turned.values = axes.values;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+
+    cpu.clock_enable = 1;
+    cpu.irq = waits;
+    cpu.nmi = 0;
+    cpu.res = power;
+    cpu.rdy = 1;
+    cpu.so = 0;
+    cpu.din = read(cpu.addr);
+
+    level = up;
+    tone = beep != 0 && wave < 460;
+    sound = last[7] == 1 ? 16'd0 : (up == 1 ? 16'd8192 : 16'd0) + (tone == 1 ? 16'd16384 : 16'd0);
+  }
+
+  proc draw() {
+    let row: u8 = characters[cat(picture[cat(line[7:3], column)], line[2:0])];
+    for i: u4 in 0..8 {
+      let x: u8 = cat(column, i[2:0]);
+      let lit: u1 = (row >> (7 - i[2:0]))[0] | drawn(x, line);
+      let over: u1 = before(x, line);
+      screen[zext(line, 16) * 248 + zext(x, 16)] = (lit | over) == 1 ? 24'hFFFFFF : 24'h000000;
+      if lit == 1 && over == 1 {
+        met = 1;
+      }
+    }
+  }
+
+  tick {
+    power = 0;
+    eighth = eighth + 1;
+    let a: u16 = cpu.addr;
+    if cpu.rw == 1 && a == 0xD000 {
+      waits = 0;
+    }
+    if due == 1 {
+      waits = 1;
+    }
+    due = 0;
+    starts = 0;
+
+    if column != 31 {
+      draw();
+      column = column + 1;
+    }
+    let now: u32 = beam + 1824;
+    if now >= FRAME {
+      beam = now - FRAME;
+      starts = 1;
+      due = GAME == 2 || (met == 1 && GAME != 1);
+      met = 0;
+      next = BLANK;
+      line = 255;
+    } else {
+      beam = now;
+      if now >= next && (next == BLANK || line != 255) {
+        due = GAME == 2 && next == BLANK;
+        next = next + LINE;
+        line = line + 1;
+        column = 0;
+      }
+    }
+
+    if beep != 0 {
+      beep = beep - 1;
+      wave = wave == 688 ? 10'd0 : wave + 1;
+    }
+    if cpu.rw == 0 {
+      if a < 0x0200 {
+        ram[a[8:0]] = cpu.dout;
+      }
+      if a[15:10] == 16 {
+        picture[a[9:0]] = cpu.dout;
+      }
+      if a == 0x2000 {
+        down = cpu.dout;
+      }
+      if a == 0x3000 {
+        across = cpu.dout;
+      }
+      if a == 0x8000 {
+        last = cpu.dout;
+        let which: u3 = cpu.dout[6:4];
+        if GAME == 1 {
+          up = cpu.dout[3];
+        } else if which < 2 {
+          up = which[0];
+        }
+        if GAME == 2 && (which == 3 || which == 5) && beep == 0 {
+          beep = 8025;
+          wave = 0;
+        }
+      }
+    }
+  }
+}

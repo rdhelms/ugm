@@ -40,12 +40,22 @@ import { string, value } from './c-text.ts';
 import { nodeEnv } from './corpus.ts';
 import { gated, MAME_REVISION } from './mame.ts';
 
+// What the chip in bank 0 of an Exidy 440 board gives, from the two lists in the function that starts such a game's driver.
+function exidy440Data(driver: string) {
+  return (g: Game): Record<string, Uint8Array> => {
+    const start = new RegExp(`::${g.init}\\(\\)\\s*\\{([^]*?)\\n\\}`).exec(driver)?.[1] ?? '';
+    const lists = [...start.matchAll(/bankdata\d\[0x18\] =\s*\{([^}]*)\}/g)].map((m) => m[1].split(',').map(Number));
+    return lists.length ? { answers: Uint8Array.from(lists.flat()) } : {};
+  };
+}
+
 // What a game's board holds besides ROMs, by storage, from the texts of the board's `others`, the game, and the sizes of its
 // ROM regions; null: not a set that the board runs.
 const DATA: Record<string, (texts: string[]) => (g: Game, regions: Map<string, number>) => Record<string, Uint8Array> | null> = {
   'capcom-8bit': () => capcom8bitData,
   'cave-68000': () => caveData,
   cps1: ([video]) => cps1Data(video),
+  'exidy-440': ([driver]) => exidy440Data(driver),
   'galaxian-board': () => galaxianData,
   'irem-m72': () => iremM72Data,
   mcr: () => mcrData,
@@ -326,11 +336,14 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
       if (first) fill[storage.name] = [first, (storage.at ?? 0) + r.bytes];
       const own = files.filter((x) => x.region === r.name && x.bios <= 1).map((f) => ({ f, loads: f.loads }));
       const copied = r.copies.flatMap((c) => files.filter((x) => x.region === c.region && x.bios <= 1).map((f) => ({ f, loads: f.loads.flatMap((l) => copiedLoad(l, c)) })));
+      let halves = 0;
       for (const { f, loads: parts } of [...own, ...copied]) {
         if (parts.length === 0) continue;
         const sha1 = f.sha1!;
         if (!roms.has(sha1)) { roms.set(sha1, list.length); list.push([f.name, f.bytes, sha1]); }
         for (const l of parts) {
+          if (l.at + (storage.at ?? 0) < 0) continue; // the storage begins after it
+          if (storage.halves) { loads.push([roms.get(sha1)!, storage.name, halves, 0, f.bytes, 1, 0, 0]); halves += f.bytes; continue; }
           if (l.bits !== 8) throw new Error(`${game.name}: ${f.name} fills half bytes`);
           loads.push([roms.get(sha1)!, storage.name, (storage.at ?? 0) + l.at, l.from, l.count, l.group, l.skip, l.reverse ? 1 : 0]);
         }
@@ -355,13 +368,13 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
       return own === undefined ? controlOf(b.type, b.player) ?? CONTROL.none : own < 16 ? 16 * ((b.player ?? 1) - 1) + own : own;
     };
     const wiring: number[] = [];
-    for (const { tag, or = [], bits, from = 0 } of board.ports) {
+    for (const { tag, or = [], bits, from = 0, others = {} } of board.ports) {
       const port = [tag, ...or].map((name) => ports.get(name)).find((p) => p) ?? [];
       for (let i = from; i < from + bits; i++) {
         const b = port[i];
         const axis = b?.turns ? axes.indexOf(b.turns) : -1;
         if (axis >= 0) wiring.push(0x60 | (axis << 3) | (i - b!.turns!.first) | (b!.turns!.inverted ? INVERT : 0));
-        else wiring.push(!b ? CONTROL.none : controlFor(b) | (b.idle ? INVERT : 0));
+        else wiring.push(!b ? CONTROL.none : (b.type === 'IPT_OTHER' ? others[i] ?? CONTROL.none : controlFor(b)) | (b.idle ? INVERT : 0));
       }
     }
     if (board.axes) has[board.axes] = axesOf(turning, new Set([...wiring.filter((w) => (w & CONTROL.none) === 0).map((w) => w & 0x3f), ...turning.filter((b) => b.turns!.lever).map((b) => controlOf(b.type, b.player)!)]));

@@ -1,0 +1,52 @@
+{
+  "machine": "exidy-1977",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-exidy-1977",
+      "subject": "exidy_1977",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 10 runs of checks/exidy-1977-mame.ts, UGM's own programs run from power-on as the files of a game's set, give exactly what MAME's own driver for this board gives for them: every frame's picture as the monitor shows it, after the last frame the work memory from 0040 to 01EF, and, in the runs of the sound, 280,000 samples, 0.4 s. One for each game draws 40 frames of random characters and sprites, and keeps how many interrupts there have been before each. One for each has the controls, held at random, the DIP switches and the paddle, which is not turned, read, and counts, in eights of a loop's rounds, the time from one vertical blank to the next. Two, as Circus and as Robot Bowl, change the loudspeaker's level at random times; the check applies the filters of MAME's sound circuit to UGM's level. Not compared: the sound of Crash and Rip Cord, a paddle that is turned, and a sprite in the 8 pixels right of the picture, which MAME never clears. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's own driver of this board, compiled, run on UGM's own programs",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/circus.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's circus.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/circus.cpp"
+        }
+      },
+      "check": "exidy-1977-mame",
+      "expect": {
+        "unit": "run",
+        "total": 10,
+        "passing": 10
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "exidy_1977",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), exidy_1977 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that exidy_1977 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs exidy_1977). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "exidy-1977-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

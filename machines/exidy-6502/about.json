@@ -1,0 +1,112 @@
+{
+  "machine": "exidy-6502",
+  "name": "Exidy 6502 boards",
+  "summary": "The arcade boards that Exidy made with a 6502 from 1979 to 1983: a picture of characters with two sprites whose collisions the board finds itself, and for the sound either a loudspeaker with one tone or a board with a second 6502, three voices of music and a noise generator. They have no program of their own: they run the ROMs that you supply. The owner of Side Trak, Targ, Spectar, Teeter Torture, Hard Hat and FAX lets anyone have their ROMs for non-commercial use, from mamedev.org.",
+  "games": [
+    "Side Trak",
+    "Targ",
+    "Spectar",
+    "Venture",
+    "Teeter Torture",
+    "Pepper II",
+    "Hard Hat",
+    "FAX"
+  ],
+  "parts": {
+    "exidy_tones": {
+      "name": "Board without a sound board",
+      "about": "The board of Side Trak, Targ and Spectar, with a loudspeaker's level and a tone.",
+      "members": {
+        "board": "Board",
+        "targ": "Tone PROM"
+      }
+    },
+    "exidy_music": {
+      "name": "Board with a sound board",
+      "about": "The board of Venture, Pepper II, Hard Hat and FAX.",
+      "members": {
+        "pair": "Board and sound board"
+      }
+    },
+    "exidy_dial": {
+      "name": "Teeter Torture board",
+      "about": "The board with a dial and a sound board.",
+      "members": {
+        "pair": "Board and sound board"
+      }
+    },
+    "exidy_pair": {
+      "name": "Board and sound board",
+      "about": "The two boards, and the 6821 through which the first gives the second its orders.",
+      "members": {
+        "board": "Board",
+        "pia": "Port to the sound board (6821)",
+        "speaker": "Sound board"
+      }
+    },
+    "exidy_board": {
+      "name": "Board",
+      "about": "The processor, the picture and the controls.",
+      "members": {
+        "cpu": "Processor (6502)",
+        "picture": "Picture",
+        "panel": "Cabinet wiring",
+        "panel2": "Cabinet wiring, the rest",
+        "axes": "Dial",
+        "turned": "Dial, as the board's inputs",
+        "maincpu": "Program ROM",
+        "wiring": "Which control is which switch",
+        "turns": "Which control turns the dial",
+        "ram": "Work memory",
+        "cells": "Pictures of the characters"
+      }
+    },
+    "exidy_picture": {
+      "name": "Picture",
+      "about": "The characters, the two sprites and what they meet.",
+      "members": {
+        "gfx1": "Sprite ROM",
+        "characters": "Characters",
+        "screen": "Picture",
+        "place": "Places of the sprites"
+      }
+    },
+    "exidy_sound_board": {
+      "name": "Sound board",
+      "about": "A 6502 of its own, three voices of music, and three timers and a noise generator for the effects.",
+      "members": {
+        "cpu": "Processor (6502)",
+        "riot": "Memory, ports and timer (6532)",
+        "pia": "Port to the other board (6821)",
+        "music": "Music (8253)",
+        "timers": "Effects (MC6840)",
+        "noise": "Noise",
+        "audiocpu": "Program ROM of the sound board",
+        "more": "Further memory of the sound board in Victory"
+      }
+    },
+    "exidy_noise": {
+      "name": "Noise",
+      "about": "The shift register whose changes are steps of the effects' timers.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's exidy.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/exidy.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's exidysound.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/shared/exidysound.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

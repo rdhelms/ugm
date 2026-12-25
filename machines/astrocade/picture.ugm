@@ -6,9 +6,9 @@
 // Clock: a tick is 4 dots of the fine picture; a line is 455 dots and the picture 262 lines. Shown here are the first 352
 // dots of the first 240 lines; the memory is shown from dot 16 and line 22 on, 320 dots wide.
 //
-// - Memory: 4 KiB. A byte is 4 dots of two bits, bits 7..6 leftmost, 40 bytes a line, and each dot is 2 dots of the fine
-//   picture wide and 2 lines high. With the fine picture, a dot is one dot, a line one line of 80 bytes, and the 4 KiB
-//   repeat, where an arcade board has 16.
+// - Memory: BYTES, 4 KiB or an arcade board's 16. A byte is 4 dots of two bits, bits 7..6 leftmost, 40 bytes a line, and each dot is 2 dots of the fine
+//   picture wide and 2 lines high. With the fine picture, a dot is one dot, a line one line of 80 bytes, and 4 KiB
+//   repeat.
 // - Ports, by A7..A0, written: 0x00-0x07 the eight colours (bits 7..3 one of 32 hues, of which hue 0 is grey, 2..0 how
 //   bright); 0x08 bit 0 the fine picture; 0x09 bits 5..0 the byte of the line, of 40, from which on dots take colours 0
 //   to 3, where those left of it, also outside the memory, take 4 to 7, and bits 7..6 the dot shown outside the memory; 0x0A
@@ -29,11 +29,11 @@
 //   and bits 7..4 of the last write alone, bit 0 and bit 4 the leftmost dot.
 //
 // Not described: the light pen and its interrupt, and the clocks that the processor waits for the picture's memory, which
-// MAME does not know either. The colours are MAME's, computed from the hues' angles, not measured.
-component bally_picture {
+// MAME does not know either. The colours are MAME's, computed from the hues' angles, not measured. GREY = 1: the monitor shows only how bright they are.
+component bally_picture(BYTES: u32 = 4096, GREY: u1 = 0) {
   in writing: u1;     // a write of the memory at `address`
   in generated: u1;   // and through the function generator
-  in address: u12;
+  in address: u14;
   in value: u8;
   in out_port: u1;    // a write of `value` to the port `port`, whose high half is A15..A8
   in in_port: u1;     // a read of it
@@ -46,7 +46,7 @@ component bally_picture {
   out vector: u8;
   out frame: u1;      // the last line shown has ended
 
-  mem ram: u8[4096];
+  mem ram: u8[BYTES];
   mem screen: u24[84480]; // 352 x 240
 
   // Hue by hue, each from dark to bright.
@@ -103,13 +103,17 @@ component bally_picture {
   reg met: u8;
 
   reg place: u9;      // dots since the line began
-  reg line: u9;
+  reg line: u9 = 240;
   reg shown: u8;      // the byte that is being shown
   reg requested: u1;
   reg offered: u2;    // bit 1: the interrupt was requested two clocks ago, in which an instruction could end
 
+  fn within(a: u14) -> u14 {
+    return a & (BYTES - 1)[13:0];
+  }
+
   comb {
-    stored = ram[address];
+    stored = ram[within(address)];
     reading = port[7:0] == 8 ? met : port[7:1] == 7 ? 8'd0 : 8'hFF;
     int = requested;
     vector = vectored;
@@ -123,15 +127,16 @@ component bally_picture {
     let down: u9 = line - 22;
     let inside: u1 = group >= 4 && group < 84 && line >= 22 && down < zext(last_line, 9);
     if fine == 1 || group[0] == 0 {
-      let row: u12 = fine == 1 ? zext(down, 12) * 80 : zext(down[8:1], 12) * 40;
-      shown = inside == 1 ? ram[row + zext(fine == 1 ? across : zext(across[6:1], 7), 12)] : cat(outside, outside, outside, outside);
+      let row: u14 = fine == 1 ? zext(down, 14) * 80 : zext(down[8:1], 14) * 40;
+      shown = inside == 1 ? ram[within(row + zext(fine == 1 ? across : zext(across[6:1], 7), 14))] : cat(outside, outside, outside, outside);
     }
     let left: u1 = group < 4 || across < cat(split, 1'b0);
     let start: u17 = zext(line, 17) * 352 + zext(place[8:2], 17) * 4;
     for x: u3 in 0..4 {
       let k: u3 = fine == 1 ? x : cat(1'b0, group[0], x[1]);
       let dot: u2 = (shown >> (6 - cat(k, 1'b0)))[1:0];
-      screen[start + zext(x, 17)] = HUES[colours[cat(left, dot)]];
+      let colour: u8 = colours[cat(left, dot)];
+      screen[start + zext(x, 17)] = HUES[GREY == 1 ? zext(colour[2:0], 8) : colour];
     }
   }
 
@@ -161,13 +166,13 @@ component bally_picture {
       v = cat(v[1:0], v[3:2], v[5:4], v[7:6]);
     }
     if control[5:4] != 0 {
-      let old: u8 = ram[address];
+      let old: u8 = ram[within(address)];
       let meet: u4 = cat(old[1:0] != 0 && v[1:0] != 0, old[3:2] != 0 && v[3:2] != 0, old[5:4] != 0 && v[5:4] != 0,
         old[7:6] != 0 && v[7:6] != 0);
       met = cat(meet, met[3:0] | meet);
       v = control[4] == 1 ? v | old : v ^ old;
     }
-    ram[address] = v;
+    ram[within(address)] = v;
   }
 
   tick {
@@ -196,7 +201,7 @@ component bally_picture {
       if generated == 1 {
         generate();
       } else {
-        ram[address] = value;
+        ram[within(address)] = value;
       }
     }
     if in_port == 1 && port[7:0] == 8 {

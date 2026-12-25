@@ -1,0 +1,428 @@
+// Texas Instruments' TMS5220, a speech synthesizer of the 1980s: frames of up to 50 bits, each with a loudness, a pitch and ten coefficients, go through a queue
+// of 16 bytes, and the chip gives pulses at the pitch, or noise, through the lattice filter that the coefficients make, as if they were a voice's cords and its
+// throat.
+//
+// Derived from MAME's tms5220.cpp, tms5220.h and tms5110r.hxx (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+// Evidence: the boards that use it.
+//
+// - Time: `clock_enable` is 1 for one cycle of the chip's clock, 640,000 a second for 8000 samples. A sample is 80 cycles, a step 25 samples, and a frame 8 steps.
+// - The pins: the fall of `ws_n` writes `din`, and that of `rs_n` reads; `ready_n` is 1 until the chip has done so, which takes 16 cycles for a write, 9 for a read, and
+//   longer while the queue is full.
+//   What was read stays at `dout` until `rs_n` rises. `int_n` falls when the chip stops talking, and when the queue comes to be half empty, or empty; a read of
+//   the status raises it.
+// - The status: bit 7 the chip talks, bit 6 the queue has 8 bytes or fewer, bit 5 it has none.
+// - A byte that is written is a command by its bits 6 to 4: 5 speak from a speech ROM, 6 speak from the queue, 7 reset, 1 read a byte of the speech ROM. After 6 the
+//   bytes are the frames', their lowest bit first, and the chip begins to talk with the ninth; until it has stopped it takes no command.
+// - A frame: 4 bits of loudness, of which 0 is a frame of silence and 15 the end, and neither has more bits; one bit that says that the coefficients stay; 6 bits of
+//   pitch, of which 0 is noise; and the coefficients of 5, 5, 4, 4, 4, 4, 4, 3, 3 and 3 bits, of which noise has only the first four. A queue that runs empty is the
+//   end too.
+// - From one frame to the next everything goes in 8 steps, but where the one is noise or silent and the other is not: there it stays, and changes at the last.
+// - `level` is the pin of the loudspeaker, 8 bits of the filter's 14, in two's complement of 16.
+//
+// Not described: speech ROMs beside the chip, of which a read here gives only ones, which end speech, and with them the commands 3 and 4. How long a command takes
+// differs, and is not known; here each takes as long as MAME has it.
+component tms5220 {
+  in clock_enable: u1;
+  in rs_n: u1;
+  in ws_n: u1;
+  in din: u8;
+  out dout: u8;
+  out ready_n: u1;
+  out int_n: u1;
+  out level: u16;
+
+  const LOUDNESS: u7[16] = [0, 1, 2, 3, 4, 6, 8, 11, 16, 23, 33, 47, 63, 85, 114, 0];
+  const PITCH: u8[64] = [
+    0, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+    30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 44, 46, 48,
+    50, 52, 53, 56, 58, 60, 62, 65, 68, 70, 72, 76, 78, 80, 84, 86,
+    91, 94, 98, 101, 105, 109, 114, 118, 122, 127, 132, 137, 142, 148, 153, 159,
+  ];
+  // The coefficients' tables one after another, in 512ths, two's complement, and where each begins.
+  const TABLE: u10[168] = [
+    523, 526, 527, 529, 531, 533, 536, 542, 546, 550, 555, 560, 565, 572, 579, 587,
+    612, 644, 685, 736, 797, 866, 943, 1023, 80, 157, 226, 287, 337, 379, 411, 436,
+    696, 721, 750, 780, 813, 849, 886, 925, 965, 1006, 24, 64, 105, 143, 180, 215,
+    248, 278, 306, 331, 354, 374, 392, 408, 422, 435, 445, 455, 463, 470, 476, 506,
+    583, 637, 691, 745, 799, 853, 907, 961, 1015, 45, 98, 152, 206, 260, 314, 368,
+    696, 751, 807, 863, 918, 974, 5, 61, 116, 172, 228, 283, 339, 394, 450, 506,
+    696, 742, 789, 835, 882, 928, 974, 1021, 43, 90, 136, 182, 229, 275, 322, 368,
+    768, 812, 856, 901, 945, 989, 10, 54, 98, 143, 187, 232, 276, 320, 365, 409,
+    716, 764, 812, 860, 907, 955, 1003, 27, 75, 122, 170, 218, 266, 314, 361, 409,
+    768, 863, 958, 29, 124, 219, 314, 409,
+    768, 848, 928, 1009, 65, 146, 226, 307,
+    819, 892, 965, 14, 87, 160, 234, 307,
+  ];
+  const BEGINS: u8[10] = [0, 32, 64, 80, 96, 112, 128, 144, 152, 160];
+  const PULSE: u7[21] = [0, 3, 15, 40, 76, 108, 113, 80, 37, 38, 76, 68, 26, 50, 59, 19, 55, 26, 37, 31, 29];
+  const SHIFTS: u2[8] = [0, 3, 3, 3, 2, 2, 1, 1];
+
+  mem queue: u8[16];
+  mem next: u5[10];        // the coming frame's coefficients, as places in their tables
+  mem k: u10[10];          // the coefficients now
+  mem delay: u32[10];      // the filter's
+  reg head: u4;            // the queue's first byte
+  reg used: u3;            // the bits of it that were read
+  reg count: u5;
+  reg got: u6;             // what `take` read
+
+  reg external: u1;        // it speaks from the queue
+  reg speaks: u1;
+  reg talk: u1;            // from the next frame on
+  reg talks: u1;           // in this frame
+  reg talked: u1;          // it did when that was last looked at
+  reg low: u1 = 1;         // the queue's states
+  reg empty: u1 = 1;
+  reg int: u1;
+  reg has_byte: u1;        // the next read gives a byte of the speech ROM
+
+  reg wait: u5;            // cycles to the end of a read or a write
+  reg ready: u1 = 1;
+  reg was_rs_n: u1 = 1;
+  reg was_ws_n: u1 = 1;
+  reg latch: u8 = 0xFF;
+
+  reg next_loud: u4;
+  reg next_pitch: u6;
+  reg hushed: u1;          // before the first frame everything goes to 0, and in noise the coefficients from the fifth on
+  reg hushed_high: u1;
+  reg was_silent: u1 = 1;  // the frame before
+  reg was_noise: u1 = 1;
+  reg stays: u1 = 1;       // nothing changes until the last step
+  reg loud: u7;
+  reg was_loud: u7;        // a sample ago
+  reg pitch: u8;
+  reg cycle: u7;
+  reg place: u2;           // of a part's two samples, 1 and 2; after a reset the first has one more, 0
+  reg part: u4;            // of a step: 0 the loudness, 1 the pitch, 2 to 11 the coefficients, 12 the next frame, of one sample
+  reg step: u3;
+  reg pulse: u9;           // samples since the last pulse
+  reg pulse_held: u1;
+  reg noise: u13 = 0x1FFF;
+  reg heard: u16 = 0xFFFF;
+
+  // The flags, after the queue or the talking changed.
+  proc look() {
+    if count <= 8 {
+      if low == 0 {
+        int = 1;
+      }
+      low = 1;
+    } else {
+      low = 0;
+    }
+    if count == 0 {
+      if empty == 0 {
+        int = 1;
+      }
+      empty = 1;
+      if external == 1 {
+        talk = 0;
+        speaks = 0;
+      }
+    } else {
+      empty = 0;
+    }
+    let now: u1 = speaks | talks;
+    if talked == 1 && now == 0 {
+      int = 1;
+      external = 0;
+    }
+    talked = now;
+  }
+
+  // The next `bits` bits of the frames, the first the highest.
+  proc take(bits: u3) {
+    got = 0;
+    for i: u3 in 0..6 {
+      if i < bits {
+        if external == 0 {
+          got = cat(got[4:0], 1'b1);
+        } else {
+          got = cat(got[4:0], (queue[head] >> used)[0]);
+          used = used + 1;
+          if used == 0 {
+            queue[head] = 0;
+            head = head + 1;
+            count = count - 1;
+            look();
+          }
+        }
+      }
+    }
+  }
+
+  proc read_frame() {
+    hushed = 0;
+    hushed_high = 0;
+    if external == 1 && empty == 1 {
+      return;
+    }
+    take(4);
+    next_loud = got[3:0];
+    if (external == 1 && empty == 1) || next_loud == 0 || next_loud == 15 {
+      return;
+    }
+    take(1);
+    let same: u1 = got[0];
+    take(6);
+    next_pitch = got;
+    hushed_high = next_pitch == 0;
+    if (external == 1 && empty == 1) || same == 1 {
+      return;
+    }
+    for i: u4 in 0..10 {
+      if (external == 0 || empty == 0) && (i < 4 || next_pitch != 0) {
+        take(i < 2 ? 3'd5 : i < 7 ? 3'd4 : 3'd3);
+        next[i] = got[4:0];
+      }
+    }
+  }
+
+  // Everything as before a first frame.
+  proc begin() {
+    hushed = 1;
+    hushed_high = 1;
+    was_silent = 1;
+    was_noise = 1;
+    next_loud = 0;
+    next_pitch = 0;
+    for i: u4 in 0..10 {
+      next[i] = i < 4 ? 5'd0 : i < 7 ? 5'd15 : 5'd7;
+    }
+  }
+
+  proc clear_queue() {
+    for i: u5 in 0..16 {
+      queue[i[3:0]] = 0;
+    }
+    head = 0;
+    used = 0;
+    count = 0;
+  }
+
+  proc reset_all() {
+    clear_queue();
+    external = 0;
+    speaks = 0;
+    talk = 0;
+    talks = 0;
+    talked = 0;
+    low = 1;
+    empty = 1;
+    int = 0;
+    has_byte = 0;
+    next_loud = 0;
+    next_pitch = 0;
+    hushed = 0;
+    hushed_high = 0;
+    was_silent = 1;
+    was_noise = 1;
+    stays = 1;
+    loud = 0;
+    was_loud = 0;
+    pitch = 0;
+    place = 0;
+    part = 0;
+    step = 0;
+    pulse = 0;
+    noise = 0x1FFF;
+    for i: u4 in 0..10 {
+      next[i] = 0;
+      k[i] = 0;
+      delay[i] = 0;
+    }
+  }
+
+  proc write(value: u8) {
+    if external == 1 {
+      let was_low: u1 = low;
+      queue[head + count[3:0]] = value;
+      count = count + 1;
+      look();
+      if speaks == 0 && was_low == 1 && low == 0 {
+        begin();
+        speaks = 1;
+        talk = 1;
+      }
+      return;
+    }
+    match value[6:4] {
+      1 => {
+        if (speaks | talks) == 0 {
+          has_byte = 1;
+        }
+      }
+      3 => {
+        if (speaks | talks) == 0 {
+          has_byte = 0;
+        }
+      }
+      5 => {
+        speaks = 1;
+        talk = 1;
+        begin();
+      }
+      6 => {
+        clear_queue();
+        external = 1;
+        begin();
+        has_byte = 0;
+      }
+      7 => {
+        reset_all();
+      }
+      _ => {}
+    }
+    look();
+  }
+
+  fn times(a: u10, b: u32) -> u32 {
+    return sar(sext(a, 32) * sext(b[14:0], 32), 9);
+  }
+
+  // On the way from `now` to `to`, as far as this step goes.
+  fn toward(now: u32, to: u32) -> u32 {
+    return stays == 1 && step != 0 ? now : now + sar(to - now, zext(SHIFTS[step], 5));
+  }
+
+  // One sample through the filter.
+  proc filter(from: u32) {
+    var u: u32 = times(zext(was_loud, 10), from << 6);
+    for j: u4 in 0..10 {
+      let i: u4 = 9 - j;
+      let held: u32 = delay[i];
+      u = u - times(k[i], held);
+      if i < 9 {
+        delay[i + 1] = held + times(k[i], u);
+      }
+    }
+    delay[0] = u;
+    was_loud = loud;
+    let s: u32 = sext(u[14:0], 32);
+    let c: u8 = sgt(s, 32'd2047) ? 8'h7F : slt(s, 0 - 32'd2048) ? 8'h80 : s[11:4];
+    heard = cat(c, c[6:0], c[6]);
+  }
+
+  // The frame's step ends.
+  proc next_step() {
+    if step == 7 {
+      if talks == 1 {
+        if stays == 1 {
+          pulse_held = 1;
+        }
+        was_silent = next_loud == 0;
+        was_noise = next_pitch == 0;
+      }
+      talks = talk;
+      look();
+      if speaks == 1 {
+        talk = 1;
+      }
+    }
+    part = 0;
+    step = step + 1;
+  }
+
+  proc sample() {
+    if talks == 0 {
+      heard = 0xFFFF;
+    } else {
+      if part == 12 {
+        if step == 0 {
+          read_frame();
+          if next_loud == 15 {
+            talk = 0;
+            speaks = 0;
+            look();
+          }
+          let silent: u1 = next_loud == 0;
+          let is_noise: u1 = next_pitch == 0;
+          stays = was_noise != is_noise || (was_silent == 1 && silent == 0) || (was_noise == 1 && silent == 1);
+        }
+      } else if place == 2 {
+        if part == 0 {
+          if step == 0 {
+            pulse_held = 0;
+          }
+          loud = hushed == 1 ? 7'd0 : toward(zext(loud, 32), zext(LOUDNESS[next_loud], 32))[6:0];
+        } else if part == 1 {
+          pitch = hushed == 1 ? 8'd0 : toward(zext(pitch, 32), zext(PITCH[next_pitch], 32))[7:0];
+        } else {
+          let i: u4 = part - 2;
+          let to: u10 = TABLE[BEGINS[i] + zext(next[i], 8)];
+          k[i] = (i < 4 ? hushed : hushed_high) == 1 ? 10'd0 : toward(sext(k[i], 32), sext(to, 32))[9:0];
+        }
+      }
+      let from: u32 = was_noise == 1 ? (noise[0] == 1 ? 0 - 32'd64 : 32'd64) : pulse < 21 ? zext(PULSE[pulse[4:0]], 32) : 32'd0;
+      for i: u5 in 0..20 {
+        noise = cat(noise[11:0], noise[12] ^ noise[3] ^ noise[2] ^ noise[0]);
+      }
+      filter(from);
+    }
+    let spoke: u1 = talks;
+    if part == 12 {
+      place = 1;
+      next_step();
+    } else if place == 2 {
+      place = 1;
+      part = part + 1;
+    } else {
+      place = place + 1;
+    }
+    if spoke == 1 {
+      pulse = pulse + 1 >= zext(pitch, 9) || pulse_held == 1 ? 9'd0 : pulse + 1;
+    }
+  }
+
+  comb {
+    dout = latch;
+    ready_n = ~ready;
+    int_n = ~int;
+    level = heard;
+  }
+
+  tick {
+    if clock_enable == 1 {
+      if cycle == 79 {
+        cycle = 0;
+        sample();
+      } else {
+        cycle = cycle + 1;
+      }
+      if wait != 0 {
+        wait = wait - 1;
+        if wait == 0 {
+          if ws_n == 0 && rs_n == 1 {
+            if external == 1 && count == 16 {
+              wait = 16;
+            } else {
+              write(din);
+              ready = 1;
+            }
+          } else {
+            if rs_n == 0 && ws_n == 1 {
+              if has_byte == 1 {
+                latch = 0xFF;
+                has_byte = 0;
+              } else {
+                latch = cat(speaks | talks, low, empty, 5'd0);
+                int = 0;
+              }
+            }
+            ready = 1;
+          }
+        }
+      }
+    }
+    if rs_n == 1 {
+      latch = 0xFF;
+    }
+    if (rs_n == 0 && was_rs_n == 1 && ws_n == 1) || (ws_n == 0 && was_ws_n == 1 && rs_n == 1) {
+      ready = 0;
+      wait = ws_n == 0 ? 5'd16 : 5'd9;
+    }
+    was_rs_n = rs_n;
+    was_ws_n = ws_n;
+  }
+}

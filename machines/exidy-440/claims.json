@@ -1,0 +1,52 @@
+{
+  "machine": "exidy-440",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-exidy-440",
+      "subject": "exidy_440",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 13 runs of checks/exidy-440-mame.ts, UGM's own programs run from power-on as the files of a game's set, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, after the last frame the main processor's memory from 3000 to 3DFF and the sound board's from A000 to BDFF, and, in the runs of the sound, every sample of one speaker. Two, one as Crossbow and one as Top Secret, whose board is exidy_440_top_secret, draw 70 frames whose sprites, colours, picture and scrolling are random. Four, as Crossbow, Top Secret, Clay Pigeon and Who Dunit, hold random controls and read them, the registers, the banks and the memory that stays, and keep when coins came. One keeps the line and the place across of 863 hits, of sprites and of the gun. Two make 1800 reads each of the chip in bank 0 of Showdown and of Yukon. One has the main processor give the other 96 commands. One reads the MC6844's registers while short recordings play and after. Two play random recordings in four voices for 0.9 s, 46,000 samples, one for each speaker. Not compared: a gun that points elsewhere than at its rest, a wheel that is turned, Top Secret's fire button, the last 511 samples of a recording, which MAME makes silent, hits in the first frame after a sprite moved, which MAME gives a frame late, and what the picture shows of a write that comes while the beam is in it. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's own driver of these boards, compiled, run on UGM's own programs",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/exidy440.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's exidy440.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/exidy440.cpp"
+        }
+      },
+      "check": "exidy-440-mame",
+      "expect": {
+        "unit": "run",
+        "total": 13,
+        "passing": 13
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "exidy_440",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), exidy_440 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that exidy_440 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs exidy_440). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "exidy-440-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

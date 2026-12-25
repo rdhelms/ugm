@@ -93,7 +93,7 @@ component astrocade {
 
     picture.writing = cpu.mreq == 1 && cpu.wr == 1 && (a[15:12] == 0 || a[15:12] == 4);
     picture.generated = a[15:12] == 0;
-    picture.address = a[11:0];
+    picture.address = zext(a[11:0], 14);
     picture.value = cpu.data;
     picture.out_port = io == 1 && cpu.wr == 1;
     picture.in_port = io == 1 && cpu.rd == 1;
