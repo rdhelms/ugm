@@ -18,7 +18,7 @@ import { lensView, type Related } from './lensview.ts';
 import { download, ungzipped, unzipFile, zip } from './zip.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
 import type { Claim } from '../src/evidence.ts';
-import { claimsUrl, labelsFor, type About, type Shelf } from './listing.ts';
+import { claimsUrl, comparedInFull, comparedShort, labelsFor, type About, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
@@ -138,7 +138,7 @@ function showRoots(roots: string[], chosen: string | null): void {
 }
 
 // Under the name of a description from the repository: whether it is made in UGM or what its claims state of its
-// accuracy, with a link to its claims page, which says whether each claim is checked at the site's commit; before that,
+// accuracy and were compared with, with a link to its claims page, which says whether each claim is checked at the site's commit; before that,
 // for a game of the person's own, the machine that plays it. A description the person made or opened from a file has no
 // line.
 function showTested(sources: Source[], game: Game | null): void {
@@ -146,10 +146,7 @@ function showTested(sources: Source[], game: Game | null): void {
   const line = el('tested');
   line.hidden = m === undefined;
   if (!m) return line.replaceChildren();
-  const passing = m.claims.filter((c) => c.expect.passing === c.expect.total).length;
-  line.replaceChildren(...(game ? [`On the ${m.about.name.replace(/^The /, '')}. `] : []), m.original ? 'Made in UGM.' : m.claims.length === 0 ? 'Not tested against the original yet.'
-    : m.claims.length === 1 ? `Tested against the original: 1 claim, ${passing === 1 ? 'at its' : 'below its'} full total.`
-    : `Tested against the original: ${m.claims.length} claims, ${passing === m.claims.length ? 'all' : passing} at their full total.`);
+  line.replaceChildren(...(game ? [`On the ${m.about.name.replace(/^The /, '')}. `] : []), m.original ? 'Made in UGM.' : comparedInFull(m.claims));
   if (m.claims.length > 0) line.append(' ', make('a', { href: claimsUrl(m.name) }, 'Test results'));
 }
 
@@ -3111,10 +3108,10 @@ function show(view: 'library' | 'player'): void {
   document.body.dataset.view = view;
 }
 
-// A card for each description: its name and summary from its about.json, and whether it was made in UGM or is
-// tested against an original. The player says what its claims show (showTested).
+// A card for each description: its name and summary from its about.json, and whether it was made in UGM or
+// what it was compared with. The player says what its claims show (showTested).
 function card(m: Listing): HTMLLIElement {
-  const kicker = m.original ? 'Made in UGM' : m.claims.length > 0 ? 'Tested against the original' : 'Not tested yet';
+  const kicker = m.original ? 'Made in UGM' : comparedShort(m.claims);
   const link = make('a', { className: 'card', href: `?machine=${encodeURIComponent(m.name)}` },
     make('span', { className: m.original ? 'kicker original' : 'kicker' }, kicker),
     make('h3', {}, m.about.name),
