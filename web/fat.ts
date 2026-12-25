@@ -6,7 +6,8 @@
 // fixed size, subdirectories in clusters, and names of 8 + 3 characters. Which FAT a volume has follows from its
 // number of clusters, as Microsoft's FAT specification (FAT: General Overview of On-Disk Format, 1.03, 2000) has it:
 // FAT12 below 4085, FAT16 from 4085 to 65524. A path names directories and a file with "/" between them, such as
-// "SOUNDS/DRUM.SND". Entries are written with no date or time (0).
+// "SOUNDS/DRUM.SND". Entries are written with no date or time (0). The image of a hard disk may end before the disk does:
+// after the last cluster in use, and the rest of the disk holds 0s. Those made here end so.
 
 export type Bpb = {
   bytesPerSector: number;
@@ -246,11 +247,38 @@ export function writeFile(image: Uint8Array, path: string, data: Uint8Array): Ui
   return writeFiles(image, [{ path, bytes: data }]);
 }
 
+// A blank disk of `bytes` bytes (blankDisk) with the files of `image`, which may be a disk of another format; or `image`
+// itself when it is a disk of that format.
+export function sameFilesOn(bytes: number, image: Uint8Array): Uint8Array {
+  const blank = blankDisk(bytes);
+  if (JSON.stringify(bpbOf(image, volumeStart(image))) === JSON.stringify(bpbOf(blank, volumeStart(blank)))) return image;
+  return writeFiles(blank, allFiles(image).map(({ path }) => ({ path, bytes: readFile(image, path)! })));
+}
+
 // Writes files, one after another, as writeFile does: a new image.
 export function writeFiles(image: Uint8Array, files: { path: string; bytes: Uint8Array }[]): Uint8Array {
-  const img = image.slice();
+  const { dataAt, clusterBytes, clusters } = layout(image);
+  if (image.length >= dataAt + clusters * clusterBytes) {
+    const img = image.slice();
+    for (const f of files) put(img, f.path, f.bytes);
+    return img;
+  }
+  // Room for every cluster that the files can take: their own, and at most one for each directory that a path names and
+  // one more for each clusterful of entries.
+  const dirs = new Set(files.flatMap((f) => f.path.toUpperCase().split('/').slice(0, -1).map((_, k, names) => names.slice(0, k + 1).join('/'))));
+  const most = files.reduce((n, f) => n + Math.ceil(f.bytes.length / clusterBytes), 2 * dirs.size + Math.ceil(((files.length + dirs.size) * 32) / clusterBytes));
+  const img = new Uint8Array(dataAt + Math.min(clusters, usedClusters(image) + most) * clusterBytes);
+  img.set(image);
   for (const f of files) put(img, f.path, f.bytes);
-  return img;
+  return img.slice(0, dataAt + usedClusters(img) * clusterBytes);
+}
+
+// The clusters of the volume up to the last in use.
+function usedClusters(img: Uint8Array): number {
+  const v = layout(img);
+  let c = v.clusters + 1;
+  while (c >= 2 && getFat(img, v, c) === 0) c--;
+  return c - 1;
 }
 
 // Writes a file into `img` itself.
@@ -322,7 +350,8 @@ export const blank720k = (): Uint8Array => blankFloppy(737280);
 // The hard disks of the machines that UGM describes, by their size in bytes: cylinders, heads, sectors per track.
 const HARD_DISKS: Record<number, [number, number, number]> = {
   10653696: [306, 4, 17], // the disk that AGI (machines/agi) reads a game's folder from
-  21411840: [615, 4, 17], // the ATA disk of the IBM PC XT's ATA card (machines/ibmpc) and of the PC AT's IDE card (machines/dos-pc)
+  21411840: [615, 4, 17], // the ATA disk of the IBM PC XT's ATA card (machines/ibmpc)
+  528482304: [1024, 16, 63], // the ATA disk of the PC AT's IDE card (machines/dos-pc)
 };
 
 // The code of the master boot record of a blank hard disk: the disk holds no system, so it starts the one in drive A.
@@ -392,12 +421,11 @@ function chs(lba: number, heads: number, spt: number): number[] {
 // A blank hard disk of `bytes` bytes (one of HARD_DISKS' sizes): a master boot record that starts drive A
 // (BOOT_DRIVE_A), and one active primary partition from the second track to the end of the disk, formatted FAT16
 // as DOS's FDISK and FORMAT make it (type 04h below 65536 sectors, else 06h; 512 root directory entries; media
-// descriptor F8h), whose boot sector holds no system.
+// descriptor F8h), whose boot sector holds no system. The image ends where the volume's first cluster begins.
 export function blankHardDisk(bytes: number): Uint8Array {
   const g = HARD_DISKS[bytes];
   if (!g) throw new Error(`no hard disk of the machines described holds ${bytes} bytes; those known hold ${Object.keys(HARD_DISKS).join(', ')}`);
   const [, heads, spt] = g;
-  const img = new Uint8Array(bytes);
   const start = spt;
   const sectors = bytes / 512 - start;
   const spc = fat16Cluster(sectors);
@@ -406,6 +434,7 @@ export function blankHardDisk(bytes: number): Uint8Array {
   const rootSectors = (root * 32) / 512;
   let spf = 1;
   while (Math.ceil((Math.floor((sectors - 1 - rootSectors - 2 * spf) / spc) + 2) * 2 / 512) > spf) spf++;
+  const img = new Uint8Array((start + 1 + 2 * spf + rootSectors) * 512);
   // The master boot record.
   img.set(BOOT_DRIVE_A, 0);
   const entry = [0x80, ...chs(start, heads, spt), sectors < 65536 ? 0x04 : 0x06, ...chs(start + sectors - 1, heads, spt)];
@@ -441,7 +470,7 @@ export function blankHardDisk(bytes: number): Uint8Array {
   return img;
 }
 
-// A blank formatted disk of `bytes` bytes: a floppy disk of one of FLOPPIES' sizes, or a hard disk of one of
+// The image of a blank formatted disk of `bytes` bytes: a floppy disk of one of FLOPPIES' sizes, or a hard disk of one of
 // HARD_DISKS' sizes.
 export function blankDisk(bytes: number): Uint8Array {
   if (FLOPPIES[bytes]) return blankFloppy(bytes);

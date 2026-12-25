@@ -2,8 +2,16 @@
 // Extensions): the task file of registers that a host reads and writes, the commands that move sectors through the
 // data register, and the 8-bit transfers that SET FEATURES 01h enables, which an 8-bit bus such as the IBM PC XT's
 // slot uses. The drive is device 0 of its cable, and no device 1 is attached. Its medium is CYLINDERS x HEADS x SECTORS
-// sectors of 512 bytes, held as 16-bit words in `image`: the sector at LBA n is words n * 256 to n * 256 + 255, each
-// word's low byte first, as the data register gives them.
+// sectors of 512 bytes, of 16-bit words: the sector at LBA n is words n * 256 to n * 256 + 255, each word's low byte
+// first, as the data register gives them.
+//
+// The drive reads its medium in parts (src/ir.ts, Part) and never changes the content that the host gave it. The
+// machine gives the host `part`, the sector that the drive asked for, and `length`, and joins the host's `at` and
+// `fetch` to the drive's `from` and `fetch`; the sectors past the content's end hold 0s. What is written stays in
+// `written`, a record for each sector written (src/ir.ts, Storage, `changes`), of which the first `used` elements are
+// in use: a sector with a record is what its record holds. A drive holds WRITTEN sectors of them; a write that needs
+// one more ends with a device fault. `place` finds a sector's record. It follows from `written`: the drive makes it
+// anew when `used` is not as it left it, as when the host has loaded what an earlier run wrote.
 //
 // Registers, by `a` with `cs` 0 (the command block): 0 data (16 bits; with 8-bit transfers, the low 8 bits, a byte
 // at a time, each word's low byte first), 1 error (read) and features (write), 2 sector count, 3 sector number (LBA
@@ -14,8 +22,9 @@
 // or word of the transfer in `dout` while `rd` is 1.
 //
 // Status: bit 7 BSY, 6 DRDY, 4 DSC, 3 DRQ (a transfer waits for the data register), 0 ERR (the error register says
-// why: bit 2 ABRT, the command is not done; bit 4 IDNF, no such sector). With device 1 selected the status reads 00h,
-// as ATA-2 has device 0 answer for an absent device 1, and commands other than EXECUTE DEVICE DIAGNOSTIC are ignored.
+// why: bit 2 ABRT, the command is not done; bit 4 IDNF, no such sector), and with it 5 DF, a device fault. With
+// device 1 selected the status reads 00h, as ATA-2 has device 0 answer for an absent device 1, and commands other
+// than EXECUTE DEVICE DIAGNOSTIC are ignored.
 //
 // Commands: 10h-1Fh RECALIBRATE; 20h, 21h READ SECTORS; 30h, 31h WRITE SECTORS; 40h, 41h READ VERIFY SECTORS; 70h-7Fh
 // SEEK; 90h EXECUTE DEVICE DIAGNOSTIC; 91h INITIALIZE DEVICE PARAMETERS (the heads and sectors per track that CHS
@@ -41,7 +50,7 @@
 //
 // Evidence: machines/ata/claims.json (checks/ata-mame.ts, against MAME's ATA hard disk).
 
-component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
+component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17, WRITTEN: u16 = 41820) {
   in a: u3;
   in cs: u1;               // 0: the command block; 1: the control block
   in rd: u1;
@@ -49,6 +58,8 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   in din: u16;
   out dout: u16;
   out irq: u1;
+  out from: u32;           // the medium's word where the sector that the drive asks for begins
+  out fetch: u1;           // the drive asks for it in this tick, and has it in `part` in the next
 
   const TOTAL: u32 = zext(CYLINDERS, 32) * zext(HEADS, 32) * zext(SECTORS, 32);
   // The name it gives in IDENTIFY DEVICE: 40 characters, two to a word, the first in its high byte.
@@ -56,7 +67,14 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   const SERIAL: u8[20] = "0000000000000000UGM1";
   const FIRMWARE: u8[8] = "1.0     ";
 
-  mem image: u16[TOTAL * 256];
+  mem part: u16[256];
+  reg length: u32;         // the words of the content
+  const RECORD: u32 = 258; // a record: the sector's number, its low word first, and its 256 words
+  mem written: u16[WRITTEN * RECORD];
+  reg used: u32;
+  mem place: u16[TOTAL];   // by a sector's number: 1 + the number of its record, or 0
+  reg indexed: u32;        // the elements of `written` that `place` was made from
+  mem buffer: u16[256];    // the sector being written, which reaches the medium whole
 
   // At power-on, as after a reset (reset()).
   reg error: u8 = 0x01;
@@ -78,6 +96,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   reg x_write: u1;
   reg x_ident: u1;
   reg x_lba: u32;
+  reg x_record: u16;       // 1 + the number of the record of the sector at x_lba, or 0 when it has none
   reg x_byte: u10;
   reg x_left: u9;
   reg x_block: u8;         // the sectors of a block: SET MULTIPLE MODE's for READ and WRITE MULTIPLE, else 1
@@ -91,6 +110,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   const DRDY: u8 = 0x40;
   const DSC: u8 = 0x10;
   const DRQ: u8 = 0x08;
+  const DF: u8 = 0x20;
   const ERR: u8 = 0x01;
   const ABRT: u8 = 0x04;
   const IDNF: u8 = 0x10;
@@ -179,6 +199,49 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
     }
   }
 
+  // 1 + the number of the record of the sector at LBA n (below TOTAL), or 0 when it has none.
+  fn record_of(n: u32) -> u16 {
+    let k: u16 = place[n];
+    if k == 0 {
+      return 0;
+    }
+    let first: u32 = (zext(k, 32) - 1) * RECORD;
+    return first < used && cat(written[first + 1], written[first]) == n ? k : 0;
+  }
+
+  // Makes `place` from the records.
+  proc index() {
+    for k: u16 in 0 .. WRITTEN {
+      let first: u32 = zext(k, 32) * RECORD;
+      if first < used {
+        let n: u32 = cat(written[first + 1], written[first]);
+        if n < TOTAL {
+          place[n] = k + 1;
+        }
+      }
+    }
+    indexed = used;
+  }
+
+  // Writes the sector in the buffer at x_lba; x_record stays 0 when there is no room for its record.
+  proc store() {
+    if x_record == 0 {
+      if used >= zext(WRITTEN, 32) * RECORD {
+        return;
+      }
+      written[used] = x_lba[15:0];
+      written[used + 1] = x_lba[31:16];
+      x_record = (used / RECORD)[15:0] + 1;
+      place[x_lba] = x_record;
+      used = used + RECORD;
+      indexed = used;
+    }
+    let first: u32 = (zext(x_record, 32) - 1) * RECORD + 2;
+    for i: u9 in 0 .. 256 {
+      written[first + zext(i, 32)] = buffer[i[7:0]];
+    }
+  }
+
   proc done() {
     status = DRDY | DSC;
     error = 0;
@@ -236,6 +299,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
       return;
     }
     x_lba = at;
+    x_record = record_of(at);
     x_left = n - 1;
     status = DRDY | DSC | DRQ;
     error = 0;
@@ -330,7 +394,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
     if x_ident == 1 {
       return ident(x_byte[8:1]);
     }
-    return image[x_lba * 256 + zext(x_byte[8:1], 32)];
+    return x_record == 0 ? part[x_byte[8:1]] : written[(zext(x_record, 32) - 1) * RECORD + 2 + zext(x_byte[8:1], 32)];
   }
 
   // The transfer has moved `step` bytes (1 or 2): the next byte, the next sector, or its end.
@@ -345,6 +409,17 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
       x_ident = 0;
       done();
       return;
+    }
+    if x_write == 1 {
+      store();
+      if x_record == 0 {
+        set_address(x_lba);
+        count = (x_left + 1)[7:0];
+        status = DRDY | DF | DSC | ERR;
+        error = ABRT;
+        asks = 1;
+        return;
+      }
     }
     let block_ends: u1 = x_until == 1;
     x_until = block_ends == 1 ? x_block : x_until - 1;
@@ -365,6 +440,7 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
       return;
     }
     x_lba = x_lba + 1;
+    x_record = record_of(x_lba);
     x_left = x_left - 1;
     if block_ends == 1 {
       asks = 1;                                        // a block written, or the next block's data ready
@@ -395,9 +471,19 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
   comb {
     dout = register();
     irq = asks == 1 && nien == 0 && dev_head[4] == 0;
+    // A sector is asked for in the tick in which the drive takes the command that may read it, and in the one in which
+    // the last word before it has been read, so that it is there when the host reads its first word.
+    let commanded: u1 = wr == 1 && wr_last == 0 && cs == 0 && a == 7 && srst == 0 && dev_head[4] == 0;
+    let last: u10 = eight == 1 ? 511 : 510;
+    let next: u1 = rd == 0 && rd_last == 1 && cs == 0 && a == 0 && status[3] == 1 && x_write == 0 && x_ident == 0 && x_byte >= last;
+    fetch = commanded || next;
+    from = (commanded == 1 ? address() : x_lba + 1) * 256;
   }
 
   tick {
+    if used != indexed {
+      index();
+    }
     if wr == 1 && wr_last == 0 {
       if cs == 1 {
         if a == 6 {
@@ -415,15 +501,14 @@ component ata_disk(CYLINDERS: u16 = 615, HEADS: u8 = 4, SECTORS: u8 = 17) {
         match a {
           0 => {
             if status[3] == 1 && x_write == 1 {
-              let at: u32 = x_lba * 256 + zext(x_byte[8:1], 32);
               if eight == 0 {
-                image[at] = din;
+                buffer[x_byte[8:1]] = din;
                 advance(2);
               } else if x_byte[0] == 0 {
                 low = din[7:0];
                 advance(1);
               } else {
-                image[at] = cat(din[7:0], low);
+                buffer[x_byte[8:1]] = cat(din[7:0], low);
                 advance(1);
               }
             }

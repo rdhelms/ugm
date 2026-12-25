@@ -3453,9 +3453,9 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     });
   }
 
-  // Waits until the SHA-256 of what the page keeps for the medium `name` of the root `root` of its open game is `want`
-  // (null: until the page keeps nothing for it).
-  async function keptMedium(page: Page, root: string, name: string, want: string | null): Promise<void> {
+  // Waits until the SHA-256 of what the page keeps for the medium `name`, or for the save `name`, of the root `root` of its
+  // open game is `want` (null: until the page keeps nothing for it).
+  async function keptMedium(page: Page, root: string, name: string, want: string | null, kind: 'media' | 'save' = 'media'): Promise<void> {
     const deadline = Date.now() + 30_000;
     for (;;) {
       const got = await page.evaluate(async (key) => {
@@ -3464,15 +3464,15 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
           r.onsuccess = () => resolve(r.result);
           r.onerror = () => reject(r.error);
         });
-        const value = await new Promise<{ bytes: Uint8Array } | undefined>((resolve, reject) => {
+        const value = await new Promise<{ bytes: Uint8Array } | Uint8Array | undefined>((resolve, reject) => {
           const r = db.transaction('kv').objectStore('kv').get(key);
-          r.onsuccess = () => resolve(r.result as { bytes: Uint8Array } | undefined);
+          r.onsuccess = () => resolve(r.result as { bytes: Uint8Array } | Uint8Array | undefined);
           r.onerror = () => reject(r.error);
         });
         db.close();
         if (!value) return null;
-        return [...new Uint8Array(await crypto.subtle.digest('SHA-256', value.bytes as Uint8Array<ArrayBuffer>))].map((b) => b.toString(16).padStart(2, '0')).join('');
-      }, `game/${new URL(page.url()).searchParams.get('game')}/media/${root}/${name}`);
+        return [...new Uint8Array(await crypto.subtle.digest('SHA-256', (value instanceof Uint8Array ? value : value.bytes) as Uint8Array<ArrayBuffer>))].map((b) => b.toString(16).padStart(2, '0')).join('');
+      }, `game/${new URL(page.url()).searchParams.get('game')}/${kind}/${root}/${name}`);
       if (got === want) return;
       assert.ok(Date.now() < deadline, `the page keeps ${name} as ${got}, not ${want}`);
       await new Promise((r) => setTimeout(r, 200));
@@ -3491,20 +3491,37 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     assert.equal(hash, first.hash(), 'the page\'s machine is in the state that Node\'s is in');
     const m = first.machine;
     assert.equal(Number(m.memValue(m.memSlot('card.video.vram'), 0)), KEEP_CREATED, 'the first run creates KEPT.DAT on drive C');
-    const disk = first.read('drive_c');
+    const disk = first.contents().get('drive_c') as Uint8Array;
+    const changes = first.content('drive_c_changes');
     await keptMedium(page, 'ibm_pc_xt', 'drive_c', sha256(disk));
+    await keptMedium(page, 'ibm_pc_xt', 'drive_c_changes', sha256(changes), 'save');
     await page.close();
     const second = await nodeSession(keepHardDiskFolder(), 'KEEP');
-    second.load('drive_c', disk);
+    second.load('drive_c_changes', changes);
     const secondFrame = second.run(ticks).frames.at(-1)!;
     const n = second.machine;
     assert.equal(Number(n.memValue(n.memSlot('card.video.vram'), 0)), KEEP_WRITTEN, 'the second run reads KEPT.DAT back');
     const again = await openApp(context, new URL(page.url()).search);
-    await again.waitForFunction((want) => {
+    const shows = (frame: { rgba: Uint8Array }) => again.waitForFunction((want) => {
       const c = document.querySelector<HTMLCanvasElement>('#screens canvas');
       return c !== null && [...c.getContext('2d')!.getImageData(0, 0, 1, 1).data].join(',') === want;
-    }, [...secondFrame.rgba.subarray(0, 4)].join(','), { timeout: 240_000 });
+    }, [...frame.rgba.subarray(0, 4)].join(','), { timeout: 240_000 });
+    await shows(secondFrame);
     await keptMedium(again, 'ibm_pc_xt', 'drive_b', null); // the folder went to C: drive B holds nothing
+    // The setup started again goes on with the disk as the game left it, and starts with the folder's files when the person
+    // asks for that.
+    const press = async (button: string) => {
+      await again.evaluate((id) => {
+        document.querySelector('#screens canvas')!.remove();
+        document.getElementById(id)!.click();
+      }, button);
+    };
+    await press('setup-start');
+    await shows(secondFrame);
+    await keptMedium(again, 'ibm_pc_xt', 'drive_c', sha256(disk));
+    await press('setup-anew');
+    await shows(first.run(4772727).frames.at(-1)!);
+    await keptMedium(again, 'ibm_pc_xt', 'drive_c_changes', sha256(changes), 'save');
     await context.close();
   });
 
@@ -3522,7 +3539,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     const page = await setUp(context, 'kq3', files, 'SIERRA', 'A DOS game in 16 colours');
     const second = 4772727;
     const s = await nodeSession(files, 'SIERRA', 'A DOS game in 16 colours');
-    assert.equal(s.read('drive_c').length, 21411840);
+    assert.equal(s.info.media.find((m) => m.name === 'drive_c')!.bytes, 21411840);
     let at = 0;
     for (const [when, bit] of KQ3_KEYS) {
       const ticks = Math.round(second * (when - at));

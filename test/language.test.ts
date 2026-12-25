@@ -584,5 +584,15 @@ test('a host pointer, a host time, a shown size and optional media are declared 
   rejects(parted(', length = n, at = w, fetch = w'), /expected a u1 signal/);
   rejects(parted(', length = n, at = w, fetch = a', 'm[0] = 1;'), /no tick body writes the memory/);
   rejects(t('host save m(memory = m, at = x, fetch = f);'), /does not take "at"/);
+  assert.equal(inline(parted(', length = n, at = w, fetch = a, most = 100 * 3'), 't').host.media[0].part!.most, 300);
+  rejects(parted(', length = n, at = w, fetch = a, most = 1048576'), /"most" is from 1 to 1048575/);
+  rejects(parted(', length = n, most = 5'), /does not take "most"/);
+  const written = (args: string, width = 'u8') => t(`reg n: u20 = 0; reg e: u20 = 0; mem r: ${width}[12]; in w: u20; in a: u1; tick { n = n; e = e; }
+    host media m(memory = m, length = n, at = w, fetch = a); host media bios(memory = r); host save s(memory = r${args});`);
+  assert.equal(inline(written(', length = e, changes = m'), 't').host.save[0].changes, 'm');
+  assert.equal(inline(written(', length = e'), 't').host.save[0].changes, null);
+  rejects(written(', length = e, changes = bios'), /names a host media declared before the save, which the machine reads in parts/);
+  rejects(written(', changes = m'), /has a "length", of the records in it/);
+  rejects(written(', length = e, changes = m', 'u16'), /of elements as wide as its own, 8 bits/);
   rejects('component t { out f: u1; out w: u8; mem fb: u24[4]; comb { f = 1; w = 1; } host video v(memory = fb, width = 2, height = 2, frame = f, shown_width = w); }', /"shown_width" and "shown_height" together/);
 });

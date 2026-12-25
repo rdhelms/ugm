@@ -407,12 +407,15 @@ test('a DOS program on the hard disk writes a file to drive C, and the machine s
   };
   const first = await boot(null);
   assert.equal(first.fill, KEEP_CREATED, 'the first run finds no KEPT.DAT on C and creates it');
-  const disk = first.s.read('drive_c');
+  const disk = first.s.content('drive_c');
   assert.deepEqual(allFiles(disk).map((f) => f.path).sort(), ['FILL.DAT', 'KEEP.COM', 'KEPT.DAT']);
   assert.deepEqual(readFile(disk, 'KEPT.DAT'), Uint8Array.of(KEEP_WRITTEN));
   assert.deepEqual(readFile(disk, 'KEEP.COM'), keepProgram());
   const again = await boot(disk);
   assert.equal(again.fill, KEEP_WRITTEN, 'the second run reads back the byte the first wrote');
+  // The setup started with the disk as it was left makes that disk again.
+  const { drive_c } = await makeStorages(setups, setup, supplied, served, keepHardDiskFolder(), 'KEEP', Object.fromEntries(first.s.info.media.map((m) => [m.name, m.bytes])), {}, { drive_c: disk });
+  assert.deepEqual(drive_c, disk);
 });
 
 test('King\'s Quest III, which no floppy disk of the setup holds, runs from the hard disk on Sierra\'s interpreter in the EGA\'s 16 colours to its first room (needs a copy)', async (t) => {

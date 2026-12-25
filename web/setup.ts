@@ -107,8 +107,8 @@
 //             ({"every": n, "first": k}: in each n-byte block of the file, the first k bytes are all one value).
 
 import { firstData } from './cue.ts';
-import { allFiles, blankDisk, isDosName, withBootSector, writeFiles } from './fat.ts';
-import { isLarge, startOf, whole, type FileBytes } from './files.ts';
+import { allFiles, blankDisk, isDosName, readFile, withBootSector, writeFiles } from './fat.ts';
+import { isLarge, sameBytes, startOf, whole, type FileBytes } from './files.ts';
 import { isoPlace } from './iso9660.ts';
 import { type Sets } from './sets.ts';
 import { inflated, unzipFile } from './zip.ts';
@@ -610,11 +610,12 @@ export function zipFolder(name: string, entries: { name: string; bytes: Uint8Arr
 // The content of each storage of a setup. supplied(id): the bytes of a file of setups.json, as the person supplied
 // it, or null when they have not; served(id): the bytes of a served medium, as UGM serves it; sizes: each storage's
 // size in bytes (HostInfo.media); given: the files the person gave for the storages with `given`, by storage. The storages that the setup does not make this time (a folder's storage that the
-// folder does not go to, and the storages made with it) are absent. Throws, naming what is missing or does not fit,
+// folder does not go to, and the storages made with it) are absent. left: the folder's disk as the machine left it when
+// the setup was last started with this folder, by storage: it is what the folder's files are then. Throws, naming what is missing or does not fit,
 // when the content cannot be made.
-export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given?: Record<string, Uint8Array>): Promise<Record<string, Uint8Array>>;
-export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => FileBytes | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given?: Record<string, FileBytes>): Promise<Record<string, FileBytes>>;
-export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => FileBytes | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given: Record<string, FileBytes> = {}): Promise<Record<string, FileBytes>> {
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => Uint8Array | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given?: Record<string, Uint8Array>, left?: Record<string, Uint8Array>): Promise<Record<string, Uint8Array>>;
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => FileBytes | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given?: Record<string, FileBytes>, left?: Record<string, Uint8Array>): Promise<Record<string, FileBytes>>;
+export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: string) => FileBytes | null, served: (id: string) => Promise<Uint8Array>, folder: FolderFile[] | null, command: string, sizes: Record<string, number>, given: Record<string, FileBytes> = {}, left: Record<string, Uint8Array> = {}): Promise<Record<string, FileBytes>> {
   const out: Record<string, FileBytes> = {};
   const enc = new TextEncoder();
   for (const name of Object.keys(setup.storages)) if (sizes[name] === undefined) throw new Error(`the machine has no storage "${name}"`);
@@ -627,7 +628,7 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     let why: Error | null = null;
     for (const [name] of folderAt) {
       try {
-        disk = { name, bytes: writeFiles(blankDisk(sizes[name]), kept) };
+        disk = { name, bytes: left[name] ?? writeFiles(blankDisk(sizes[name]), kept) };
         break;
       } catch (e) {
         why = e as Error;
@@ -669,13 +670,23 @@ export async function makeStorages(setups: Setups, setup: Setup, supplied: (id: 
     } else {
       bytes = src.boot === null ? disk!.bytes : withBootSector(disk!.bytes, await servedMedium(src.boot));
     }
-    const texts: { path: string; bytes: Uint8Array }[] = Object.entries(src.write).map(([path, text]) => ({ path, bytes: enc.encode(text.replaceAll('{command}', command).replaceAll('{folder}', disk === null ? '' : setup.storages[disk.name].folder!)) }));
+    const texts: { path: string; bytes: Uint8Array }[] = Object.entries(src.write).map(([path, text]) => ({ path, bytes: enc.encode(text.replaceAll('{command}', commandLines(command)).replaceAll('{folder}', disk === null ? '' : setup.storages[disk.name].folder!)) }));
     for (const [path, id] of Object.entries(src.writeServed)) texts.push({ path, bytes: await servedMedium(id) });
     if (bytes.length > size) throw new Error(`${name} holds ${size} bytes; its content is ${bytes.length}`);
-    if (texts.length > 0) bytes = writeFiles(await whole(bytes), texts);
+    if (texts.length > 0) {
+      const image = await whole(bytes);
+      const same = (f: { path: string; bytes: Uint8Array }) => { const was = readFile(image, f.path); return was !== null && sameBytes(was, f.bytes); };
+      bytes = writeFiles(image, texts.filter((f) => !same(f)));
+    }
     out[name] = bytes;
   }
   return out;
+}
+
+// A command as DOS runs it from the folder that its program is in, where a game looks for its files.
+export function commandLines(command: string): string {
+  const [, folder, program] = /^\\?((?:[^\\\s:]+\\)+)([^\\\s]+.*)$/s.exec(command) ?? [];
+  return folder === undefined ? command : `CD \\${folder.slice(0, -1)}\r\n${program}`;
 }
 
 // A new disk with nothing on it (setups.json, `blank`).

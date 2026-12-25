@@ -499,8 +499,8 @@ test('the PC\'s setups make, from a folder, a drive C that FreeDOS starts from, 
     assert.deepEqual(made.video_bios, setup.roots[0].includes('svga') ? svgaBios() : vgaBios());
     assert.deepEqual(made.option_rom, cacheStartRom());
     const c = made.drive_c;
-    assert.equal(c.length, 21411840);
-    const blank = blankHardDisk(21411840);
+    const blank = blankHardDisk(528482304); // 1024 cylinders, 16 heads, 63 sectors
+    assert.ok(c.length > blank.length && c.length < 2_000_000, 'the image ends after the last cluster in use');
     const at = volumeStart(c);
     const boot = await served('freedos_boot');
     assert.deepEqual([...c.subarray(0, BOOT_ACTIVE.length)], BOOT_ACTIVE);

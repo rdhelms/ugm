@@ -491,8 +491,9 @@ component at_board(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 
 // The PC AT's fixed disk adapter as the 16-bit IDE cards of AT-class PCs put an ATA disk (machines/ata) on the I/O
 // channel: the drive's command block at ports 1F0h-1F7h (address bits 2..0 its register), its control block's
 // register 6 (the alternate status and the device control) at 3F6h, its data register 16 bits wide (the card asks
-// for 16-bit cycles at 1F0h, `io16`). The disk is that of machines/ibmpc's
-// ATA card: 615 cylinders, 4 heads and 17 sectors of 512 bytes. The drive's interrupt request (INTRQ) is the card's
+// for 16-bit cycles at 1F0h, `io16`). The disk has 1,024 cylinders, 16 heads and 63 sectors of 512 bytes (504 MiB): the
+// largest that a BIOS of the time reaches, whose INT 13h counts 1,024 cylinders and 63 sectors, and ATA's registers 16
+// heads. The drive's interrupt request (INTRQ) is the card's
 // IRQ 14, as on the PC AT's fixed disk adapter.
 component at_ata_card {
   in addr: u20;
@@ -503,7 +504,7 @@ component at_ata_card {
   out dout: u16;
   out io16: u1;
   out irq: u1;
-  inst disk: ata_disk(CYLINDERS = 615, HEADS = 4, SECTORS = 17);
+  inst disk: ata_disk(CYLINDERS = 1024, HEADS = 16, SECTORS = 63, WRITTEN = 65535);
 
   comb {
     let p: u10 = addr[9:0];
@@ -569,7 +570,9 @@ component dos_pc(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: u4 = 
   host media option_rom(memory = rom_card.rom, length = rom_card.size, optional = 1);
   host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
   host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
-  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host media drive_c(memory = disk_card.disk.part, length = disk_card.disk.length, at = disk_card.disk.from,
+    fetch = disk_card.disk.fetch, most = 1024 * 16 * 63 * 256, optional = 1);
+  host save drive_c_changes(memory = disk_card.disk.written, length = disk_card.disk.used, changes = drive_c);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);
@@ -647,7 +650,9 @@ component dos_pc_sb16(GEN: u3 = 3, CLOCK: u32 = 19090908, BCLK: u4 = 1, CYCLE8: 
   host media option_rom(memory = rom_card.rom, length = rom_card.size, optional = 1);
   host media drive_a(memory = board.fdc.disk0, length = board.fdc.size0, optional = 1, removable = 1);
   host media drive_b(memory = board.fdc.disk1, length = board.fdc.size1, optional = 1, removable = 1);
-  host media drive_c(memory = disk_card.disk.image, optional = 1);
+  host media drive_c(memory = disk_card.disk.part, length = disk_card.disk.length, at = disk_card.disk.from,
+    fetch = disk_card.disk.fetch, most = 1024 * 16 * 63 * 256, optional = 1);
+  host save drive_c_changes(memory = disk_card.disk.written, length = disk_card.disk.used, changes = drive_c);
   host keyboard typing(input = keys, chars = xt_board.KEYCHARS);
   host keyboard shifted(input = keys, chars = xt_board.SHIFTCHARS, held = [41, 53]);
   host places keyboard83(input = keys, usages = xt_board.PLACES);

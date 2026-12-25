@@ -55,6 +55,40 @@ export function fillMemory(m: Executor, slot: number, bytes: Uint8Array, name: s
   for (let i = 0; i < mem.size; i++) m.setMemValue(slot, i, values[i]);
 }
 
+// The records of a save of changes (ir.ts, Storage): the elements of a part, and the bytes of each element.
+export type Records = { elements: number; bytes: number };
+const headOf = (r: Records): number => Math.ceil(4 / r.bytes) * r.bytes;
+
+// The bytes of a content that a machine reads in parts, with what the records of `changes` say over it.
+export function withChanges(content: Content, changes: Uint8Array, r: Records): Uint8Array {
+  const [head, part] = [headOf(r), r.elements * r.bytes];
+  const records = Array.from({ length: Math.floor(changes.length / (head + part)) }, (_, k) => changes.subarray(k * (head + part), (k + 1) * (head + part)));
+  const placed = records.map((x) => ({ at: new DataView(x.buffer, x.byteOffset).getUint32(0, true) * part, bytes: x.subarray(head) }));
+  const out = new Uint8Array(placed.reduce((n, x) => Math.max(n, x.at + part), content.length));
+  if (content instanceof Uint8Array) out.set(content);
+  else for (let at = 0; at < content.length; at += BLOCK) out.set(content.read(at, BLOCK), at);
+  for (const x of placed) out.set(x.bytes, x.at);
+  return out;
+}
+
+// The changes that make the bytes `now` of the content `was`: a record of each part in which they differ, in order. Past
+// the end of either are 0s.
+export function changesFrom(was: Uint8Array, now: Uint8Array, r: Records): Uint8Array {
+  const [head, part] = [headOf(r), r.elements * r.bytes];
+  const parts: number[] = [];
+  for (let at = 0; at < Math.max(was.length, now.length); at += part) {
+    let i = at;
+    while (i < at + part && (was[i] ?? 0) === (now[i] ?? 0)) i++;
+    if (i < at + part) parts.push(at / part);
+  }
+  const out = new Uint8Array(parts.length * (head + part));
+  parts.forEach((n, k) => {
+    new DataView(out.buffer).setUint32(k * (head + part), n, true);
+    out.set(now.subarray(n * part, (n + 1) * part), k * (head + part) + head);
+  });
+  return out;
+}
+
 // The media of a Design that its machine reads in parts, each with the content that the host holds for it, by its name.
 // Whatever runs an executor of such a Design runs it with `run`.
 export class Parts {

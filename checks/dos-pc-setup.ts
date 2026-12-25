@@ -105,7 +105,7 @@ const setupMemoryCheck = (id: string, CLOCKS: number): Check => ({
   async run(env: CheckEnv): Promise<CheckResult> {
     const setups = await dosPcSetups(env);
     const { s, lines } = await runSetup(env, setups, SETUP, await folder(env, setups), 'RUN', ECHOED, RUN_SECONDS, CLOCKS);
-    const disk = s.read('drive_c');
+    const disk = s.content('drive_c');
     const report = (path: string): string => new TextDecoder('latin1').decode(readFile(disk, path) ?? new Uint8Array(0));
     const ems = report('EMS.TXT');
     const xms = report('XMS.TXT');

@@ -271,7 +271,8 @@ describe('the machine for a file', () => {
     assert.deepEqual(order('', 'AAA.EXE', 'DEMO.BAT', 'BBB.BAT', 'KQDEMO.BAT'), ['DEMO.BAT', 'KQDEMO.BAT', 'BBB.BAT', 'AAA.EXE']);
     assert.deepEqual(order('maze-escape.zip', 'AAA.EXE', 'BBB.BAT', 'MAZE.EXE'), ['MAZE.EXE', 'BBB.BAT', 'AAA.EXE']);
     assert.deepEqual(order('Mouse Trap.zip', 'AAA.EXE', 'MOUSE.COM'), ['MOUSE.COM', 'AAA.EXE'], 'a program called as the game is');
-    assert.deepEqual(order('', 'DATA/TOOL.EXE', 'NOTES.TXT'), []);
+    assert.deepEqual(order('', 'GAME.EXE', 'DATA/TOOL.EXE', 'NOTES.TXT'), ['GAME.EXE']);
+    assert.deepEqual(order('', 'INSTALL.EXE', 'SKY/SETUP.EXE', 'SKY/SKY.EXE', 'SKY/DATA.DAT'), ['INSTALL.EXE', 'SKY\\SKY.EXE', 'SKY\\SETUP.EXE'], 'the programs of its folders, when none at its top is to play');
   });
 
   test('the folder of an AGI game, of version 2 or 3, is AGI\'s before it is a DOS program\'s', () => {

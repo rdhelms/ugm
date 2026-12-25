@@ -117,7 +117,8 @@ export function anyWays(file: OpenedFile, machines: Machine[]): Way[] {
 // The files of a zip archive that are the game's, not those that a Mac adds beside them.
 export const ownEntries = (entries: OpenedFile[]): OpenedFile[] => entries.filter((e) => !/(^|\/)(__MACOSX\/|\._|\.DS_Store$)/.test(e.name));
 
-// The commands that a folder's files offer, for a setup that runs one: its programs, at the folder's top. The likeliest to
+// The commands that a folder's files offer, for a setup that runs one: its programs at the folder's top, and when all of
+// those are for something other than playing, or there are none, also the others, by their DOS paths. The likeliest to
 // start the game come first, by their names alone: those that say that they start or show something or that are called as
 // the game is, then batch files, which people write to start programs, then the others; those that say that they install, set
 // up, explain or help, last.
@@ -126,8 +127,13 @@ const HELPS = /inst|setup|config|cfg|^read|help|manual|^order|regist|patch|updat
 export function commandsOf(files: FolderFile[], game = ''): string[] {
   const bare = (s: string) => s.replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9]/g, '').toLowerCase();
   const called = (p: string) => bare(p).length > 1 && bare(game).startsWith(bare(p));
-  const rank = (p: string) => (called(p) ? 0 : HELPS.test(p) ? 3 : STARTS.test(p) ? 0 : /\.bat$/i.test(p) ? 1 : 2);
-  return files.map((f) => f.path).filter((p) => /^[^/]+\.(exe|com|bat)$/i.test(p)).sort().sort((a, b) => rank(a) - rank(b));
+  const rank = (path: string) => {
+    const p = path.split('/').at(-1)!;
+    return called(p) ? 0 : HELPS.test(p) ? 3 : STARTS.test(p) ? 0 : /\.bat$/i.test(p) ? 1 : 2;
+  };
+  const programs = files.map((f) => f.path).filter((p) => /\.(exe|com|bat)$/i.test(p)).sort().sort((a, b) => rank(a) - rank(b));
+  const top = programs.filter((p) => !p.includes('/'));
+  return (top.some((p) => rank(p) < 3) ? top : [...top, ...programs.filter((p) => p.includes('/'))]).map((p) => p.replaceAll('/', '\\'));
 }
 
 // What to call a game, from the name of its file: without its folders and the ending that says what kind of file it is.
