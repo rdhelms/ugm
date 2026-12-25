@@ -44,8 +44,8 @@ export const VIAVARIOUS: Fetched = { name: "VICE's viavarious disk", url: VIAVAR
 // source states a licence.
 export const VIA_SR: Fetched[] = VIA_SR_PROGRAMS.map((p) => ({ name: `VICE's ${p.name}`, url: p.url, sha256: p.sha256, licence: 'none stated' }));
 
-// AROS' start-up ROM and extended ROM for the Amiga, which a setup of machines/amiga500 asks the person to supply and
-// test/amiga500.test.ts runs. Its authors publish it under the AROS Public License, whose conditions for passing on a
+// AROS' start-up ROM and extended ROM for the Amiga, which setups of machines/amiga500 and machines/amiga1200 ask the person to
+// supply and test/amiga500.test.ts runs. Its authors publish it under the AROS Public License, whose conditions for passing on a
 // build include its source; this build is the one that vAmiga's repository holds.
 const AROS_AT = 'https://raw.githubusercontent.com/dirkwhoffmann/vAmiga/6691bdd8687f3762bad7cab25feca662964dfb01/Resources/Assets.xcassets/Binary';
 export const AROS: Fetched[] = [

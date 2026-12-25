@@ -180,14 +180,14 @@ component amiga_board(NTSC: u1 = 0, FAST: u4 = 0) {
     on_cia = a[23:21] == 0b101;
     on_chip = in_low == 1 && (overlay == 0 || cpu.rw == 0) || in_slow == 1 || in_custom == 1;
     agnus.cpu_wants = active == 1 && on_chip == 1;
-    mine = active == 1 && on_chip == 1 && agnus.owner == agnus_8371.NONE && (half == 0 || going == 1);
+    mine = active == 1 && on_chip == 1 && agnus.owner == amiga_agnus.NONE && (half == 0 || going == 1);
     // The access ends in its second tick: on the chip bus the slot's, for a CIA the E clock's last.
     ends = active == 1 && (on_chip == 1 ? mine == 1 && half == 1 : on_cia == 1 ? begun == 7 && e == 9 : begun != 0);
     let waits: u1 = active == 1 && (on_chip == 1 ? mine == 0 : on_cia == 1 ? begun != 0 && !(begun == 7 && e == 9) : 1'b0);
     cpu_runs = !waits && resetting == 0;
 
     // ----- the slot -----
-    own = agnus.owner != agnus_8371.NONE;
+    own = agnus.owner != amiga_agnus.NONE;
     let cpu_custom: u1 = mine == 1 && in_custom == 1;
     rga = own == 1 ? agnus.slot_rga : cpu_custom == 1 ? cpu.addr[7:0] : 8'hFF;
     access = own == 1 || cpu_custom == 1;
@@ -198,7 +198,7 @@ component amiga_board(NTSC: u1 = 0, FAST: u4 = 0) {
     bus = own == 1 ? chip[agnus.address] : cpu.rw == 0 ? cpu.data : last_word;
     custom_out = agnus.mine == 1 ? agnus.dout : denise.mine == 1 ? denise.dout : paula.mine == 1 ? paula.dout : last_word;
 
-    to_chip = agnus.owner == agnus_8371.BLITTER ? agnus.blit_out : paula.dout;
+    to_chip = agnus.owner == amiga_agnus.BLITTER ? agnus.blit_out : paula.dout;
 
     agnus.rga = rga;
     agnus.access = access;
@@ -222,8 +222,8 @@ component amiga_board(NTSC: u1 = 0, FAST: u4 = 0) {
     paula.bus = bus;
     paula.audio_on = agnus.audio_on;
     paula.disk_on = agnus.disk_on;
-    paula.audio_slot = agnus.owner == agnus_8371.AUDIO ? 4'd1 << zext(rga[4:3] - 2, 3) : 4'd0;
-    paula.disk_slot = agnus.owner == agnus_8371.DISK;
+    paula.audio_slot = agnus.owner == amiga_agnus.AUDIO ? 4'd1 << zext(rga[4:3] - 2, 3) : 4'd0;
+    paula.disk_slot = agnus.owner == amiga_agnus.DISK;
     paula.line = agnus.hpos == POT_LINE;
     paula.int_blit = agnus.int_blit;
     paula.int_blank = agnus.int_blank;
@@ -258,6 +258,9 @@ component amiga_board(NTSC: u1 = 0, FAST: u4 = 0) {
     fast.uds = cpu.uds;
     fast.lds = cpu.lds;
     fast.din = cpu.data;
+    fast.next_uds = 0;
+    fast.next_lds = 0;
+    fast.next_din = 0;
 
     // ----- the CIAs -----
     let cia_byte: u8 = a[12] == 0 ? cpu.data[7:0] : cpu.data[15:8];
@@ -345,7 +348,7 @@ component amiga_board(NTSC: u1 = 0, FAST: u4 = 0) {
     // ----- the slot's end -----
     drawn = 0;
     if slot_end == 1 {
-      if own == 1 && agnus.owner != agnus_8371.REFRESH || mine == 1 {
+      if own == 1 && agnus.owner != amiga_agnus.REFRESH || mine == 1 {
         last_word = agnus.ram_wr == 1 ? to_chip : own == 1 ? bus : cpu.rw == 1 ? cpu.din : cpu.data;
       }
       if agnus.ram_wr == 1 {

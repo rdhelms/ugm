@@ -1,0 +1,399 @@
+// The Commodore Amiga 1200 (1992): a 68EC020 (machines/m68020), the custom chips Alice, Lisa and Paula (machines/agnus,
+// machines/lisa, machines/paula), two 8520 CIAs (machines/mos6526, mos8520), 2 MiB of chip RAM, a board of FAST MiB of RAM
+// in the trapdoor (machines/amiga500/fastram.ugm; 0: none), and the Amiga 500's keyboard and disk drive
+// (machines/amiga500). The person supplies the start-up ROM (Kickstart, or another that starts the machine) and the
+// disk, an ADF: the 880 KiB of its sectors.
+//
+// Clock. One tick is one cycle of the 68EC020's clock (28 375 160 Hz / 2 on a PAL machine, 28 636 360 Hz / 2 on an NTSC
+// one). Four ticks are one colour clock, a slot of the chip bus; the custom chips tick at the end of each (`slot_end`),
+// and the CIAs every twentieth tick (`e_end`, the E clock).
+//
+// The 68EC020's bus. The chip RAM and the custom registers are on the chip bus: an access takes a slot that Alice leaves
+// free, the first that begins after the address strobe, so that the processor gets every second slot at most. An access
+// to a CIA ends with the E clock's cycle, the first that ends at least 12 ticks after the strobe.
+// - 000000-1FFFFF the chip RAM, 32 bits wide; reads give the ROM while the overlay is on (CIA A's port A bit 0).
+// - BF0000-BFFFFF the CIAs, 16 bits wide: A, on the odd addresses, where address bit 12 is 0, and B, on the even ones,
+//   where bit 13 is 0; bits 11..8 select the register.
+// - DF0000-DFFFFF the custom registers, 16 bits wide, bits 8..1 selecting one.
+// - DE1000 the number of Gayle, the chip that decodes the addresses: a bit on D31 with each read, from D1's highest on
+//   and then 0; a write there starts it again.
+// - F80000-FFFFFF the ROM, 32 bits wide, twice if it has 256 KiB. E00000-E7FFFF the second ROM (the person's, which few
+//   ROMs need), or without one the first again.
+// - E80000-E8FFFF the trapdoor's board, 16 bits wide, until it has an address, and 200000-9FFFFF its RAM, 32 bits wide,
+//   without waiting. Without a board E80000-E8FFFF reads as ones.
+// - DA0000-DA3FFF, where the hard disk's registers would be, reads as ones. Other addresses read 0.
+//
+// Sources: the Amiga Hardware Reference Manual (Commodore, 1985-1991), with its appendices on the CIAs, the disk's
+// format and the keyboard; Commodore's specification of the AA chip set (1992); where they are open, what
+// checks/amiga1200-puae.ts compares with. The clocks of an access to the ROM are not known: 5 here.
+//
+// Not described: Gayle's hard disk and its card slot; the RESET instruction's and the keyboard's reset of the chips; the
+// parallel port; a second drive; disks whose tracks are not AmigaDOS's; the audio output's filters; the light pen.
+component amiga1200(NTSC: u1 = 0, FAST: u4 = 0) {
+  in keys: u104;       // 1: held. Bit k: the key whose raw code is k
+  in mouse_x: u8;
+  in mouse_y: u8;
+  in mouse_buttons: u3;
+  in stick1: u6;       // port 1, for a second joystick: up, down, left, right, fire, second button
+  in stick2: u6;       // port 2
+
+  const CLOCK: u24 = NTSC == 1 ? 14318180 : 14187580;
+
+  inst board: amiga1200_board(NTSC = NTSC, FAST = FAST);
+
+  host clock main(ticks = CLOCK);
+  host video screen(memory = board.screen, width = 1432, height = 570, frame = board.frame, shown_width = board.columns,
+    shown_height = board.rows, pixel_shape = [board.across, board.down]);
+  host audio sound(samples = CLOCK, seconds = 256, strobe = board.sample,
+    channels = [board.sound_left, board.sound_right]);
+  host media kickstart(memory = board.rom, length = board.rom_size);
+  host media extended_rom(memory = board.ext_rom, length = board.ext_size, optional = 1);
+  host media disk(memory = board.df0.adf, length = board.df0.inserted, optional = 1, removable = 1);
+  host keyboard typing(input = keys, chars = amiga_keyboard.CHARS);
+  host keyboard shifted(input = keys, chars = amiga_keyboard.SHIFTED, held = [0x60]);
+  host places keyboard(input = keys, usages = amiga_keyboard.PLACES);
+  host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
+  host pad port2(input = stick2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Fire", "Second fire"]);
+  host pad port1(input = stick1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Fire", "Second fire"]);
+
+  comb {
+    board.keys = keys;
+    board.mouse_x = mouse_x;
+    board.mouse_y = mouse_y;
+    board.mouse_buttons = mouse_buttons;
+    board.stick1 = stick1;
+    board.stick2 = stick2;
+  }
+}
+
+component amiga1200_board(NTSC: u1 = 0, FAST: u4 = 0) {
+  in keys: u104;
+  in mouse_x: u8;
+  in mouse_y: u8;
+  in mouse_buttons: u3;
+  in stick1: u6;
+  in stick2: u6;
+  out frame: u1;
+  out columns: u11;
+  out rows: u10;
+  out across: u7;
+  out down: u7;
+  out sample: u1;
+  out sound_left: u16;
+  out sound_right: u16;
+
+  inst cpu: m68ec020;
+  inst alice: alice_8374(NTSC = NTSC) clock slot_end;
+  inst lisa: lisa_4203 clock slot_end;
+  inst paula: paula_8364 clock slot_end;
+  inst cia_a: mos8520 clock e_end;
+  inst cia_b: mos8520 clock e_end;
+  inst df0: amiga_drive clock slot_end;
+  inst keyboard: amiga_keyboard clock every_second;
+  inst fast: amiga_fast_ram(MIB = FAST);
+
+  mem chip: u32[524288];
+  mem rom: u32[131072];       // the first of its 4 bytes is the lowest
+  mem ext_rom: u32[131072];
+  reg rom_size: u20;
+  reg ext_size: u20;
+
+  // ----- the clocks -----
+  reg quarter: u2;    // the tick of the colour clock
+  reg e: u5 = 12;     // the tick of the E clock's cycle, 0..19
+  wire slot_end: u1;
+  wire every_second: u1;
+  wire e_end: u1;
+
+  // ----- the processor's access -----
+  reg begun: u4;      // ticks for which the address strobe has been asserted, up to 15
+  reg asks: u1;       // the access was waiting for the chip bus when this slot began
+  wire acknowledge: u1;
+  wire on_chip: u1;   // it is to the chip bus
+  wire on_cia: u1;
+  wire on_gayle: u1;
+  wire mine: u1;      // the processor has the slot
+  wire ends: u1;      // the access ends in this tick
+  wire lanes: u4;     // the bytes of a 32-bit port that it moves
+  reg number: u8 = 0xD1; // Gayle's, the next bit highest
+
+  // ----- the slot -----
+  wire own: u1;       // it is one of Alice's channels'
+  wire to_chip: u16;  // the word that a channel writes
+  wire rga: u8;
+  wire access: u1;
+  wire writes: u1;
+  wire bus: u16;      // the word that goes into a register
+  wire custom_out: u16;
+  reg last_word: u16; // the last word on the chip bus
+
+  // ----- the CIAs' pulses, held until their tick -----
+  reg vsync: u1;
+  reg hsync: u1;
+  const HSYNC: u9 = 81;      // the slot of a line in which CIA B counts it
+  const VSYNC_LINE: u9 = 5;  // the line and the slot in which CIA A counts the field
+  const VSYNC: u9 = 186;
+  const POT_LINE: u9 = 9;    // the slot of a line in which Paula's paddle counters count it
+  reg index: u1;
+
+  // ----- the picture -----
+  const COLUMNS: u11 = 1432;
+  const FIRST_SLOT: u9 = 0x33;                    // the slot of its first dots; its last are the next line's first
+  mem screen: u24[816240];                        // 1432 x 570; interlaced fields give alternate rows
+  reg place: u20;
+  reg slots_left: u8;                             // of the line
+  reg drawn: u1;
+  reg weave: u1;                                  // the picture has interlaced fields
+  reg sixty: u1;                                  // the picture has NTSC's lines
+  fn top() -> u9 { return sixty == 1 ? 20 : 26; } // its first line
+  fn height() -> u10 { return sixty == 1 ? 242 : 285; }
+
+  // ----- the sound -----
+  reg sound_phase: u6;
+  reg sum_left: u22;
+  reg sum_right: u22;
+  reg out_left: u16 = 32768;
+  reg out_right: u16 = 32768;
+
+  // A port's joystick or mouse as JOYxDAT gives them.
+  fn stick(s: u6) -> u16 {
+    return cat(6'd0, s[2], s[2] ^ s[0], 6'd0, s[3], s[3] ^ s[1]);
+  }
+
+  fn rom_word(w: u32) -> u32 { return cat(w[7:0], w[15:8], w[23:16], w[31:24]); }
+
+  comb {
+    slot_end = quarter == 3;
+    every_second = quarter[0];
+    e_end = e == 19;
+
+    // ----- the processor's access -----
+    let a: u24 = cpu.addr;
+    acknowledge = cpu.as == 1 && cpu.fc == 7;
+    let in_low: u1 = a[23:21] == 0;
+    let in_custom: u1 = a[23:16] == 0xDF;
+    let in_ext: u1 = a[23:19] == 0b11100 && ext_size != 0;
+    let in_rom: u1 = a[23:19] == 0b11111 || (a[23:19] == 0b11100 && ext_size == 0);
+    let overlay: u1 = in_low == 1 && cia_a.pa_out[0] == 1 && cpu.rw == 1;
+    lanes = m68020_lanes(cpu.size, a[1:0]);
+    on_cia = acknowledge == 0 && a[23:16] == 0xBF;
+    on_gayle = acknowledge == 0 && a[23:12] == 0xDE1;
+    on_chip = acknowledge == 0 && ((in_low == 1 && overlay == 0) || in_custom == 1);
+    let on_rom: u1 = acknowledge == 0 && (in_rom == 1 || in_ext == 1 || overlay == 1);
+    alice.cpu_wants = asks;
+    mine = asks == 1 && alice.owner == amiga_agnus.NONE;
+    cpu.ready = on_chip == 1 ? mine == 1 && slot_end == 1 : on_cia == 1 ? begun >= 11 && e_end == 1 : on_rom == 1 ? begun >= 3 : 1'b1;
+    ends = cpu.last & cpu.ready;
+
+    // ----- the slot -----
+    own = alice.owner != amiga_agnus.NONE;
+    let cpu_custom: u1 = mine == 1 && in_custom == 1;
+    rga = own == 1 ? alice.slot_rga : cpu_custom == 1 ? a[8:1] : 8'hFF;
+    access = own == 1 || cpu_custom == 1;
+    writes = own == 1 ? alice.ram_wr == 0 : cpu.rw == 0;
+    let first: u32 = chip[alice.address[19:1]];
+    bus = own == 0 ? cpu.data[31:16] : alice.address[0] == 1 ? first[15:0] : first[31:16];
+    custom_out = alice.mine == 1 ? alice.dout : lisa.mine == 1 ? lisa.dout : paula.mine == 1 ? paula.dout : last_word;
+
+    to_chip = alice.owner == amiga_agnus.BLITTER ? alice.blit_out : paula.dout;
+
+    alice.rga = rga;
+    alice.access = access;
+    alice.wr = writes;
+    alice.bus = bus;
+    alice.audio_wants = paula.audio_wants;
+    alice.audio_restart = paula.audio_restart;
+    alice.disk_wants = paula.disk_wants;
+    alice.disk_writes = paula.disk_writes;
+
+    lisa.rga = rga;
+    lisa.access = access;
+    lisa.wr = writes;
+    lisa.bus = bus;
+    lisa.fetched = own;
+    let second: u32 = chip[alice.address[19:1] | 1];
+    lisa.high = alice.same == 1 || alice.address[0] == 1 ? cat(bus, bus) : first;
+    lisa.low = alice.address[0] == 1 ? cat(second[15:0], second[15:0]) : second;
+    lisa.count0 = stick1[3:0] != 0 ? stick(stick1) : cat(mouse_y, mouse_x);
+    lisa.count1 = stick(stick2);
+
+    paula.rga = rga;
+    paula.access = access;
+    paula.wr = writes;
+    paula.bus = bus;
+    paula.audio_on = alice.audio_on;
+    paula.disk_on = alice.disk_on;
+    paula.audio_slot = alice.owner == amiga_agnus.AUDIO ? 4'd1 << zext(rga[4:3] - 2, 3) : 4'd0;
+    paula.disk_slot = alice.owner == amiga_agnus.DISK;
+    paula.line = alice.hpos == POT_LINE;
+    paula.int_blit = alice.int_blit;
+    paula.int_blank = alice.int_blank;
+    paula.int2 = cia_a.irq;
+    paula.int6 = cia_b.irq;
+    paula.rxd = 1;
+    paula.disk_clock = df0.bit_clock;
+    paula.disk_bit = df0.bit_out;
+    paula.pot_low = cat(stick2[5], 1'b0, mouse_buttons[1] | stick1[5], mouse_buttons[2]);
+    paula.pot_high = 0;
+
+    // ----- the processor's inputs -----
+    let cia_word: u16 = cat(a[13] == 0 ? cia_b.dout : 8'hFF, a[12] == 0 ? cia_a.dout : 8'hFF);
+    cpu.port = on_cia == 1 || in_custom == 1 || (fast.mine == 1 && a[23:16] == 0xE8) ? 2'd2 : on_gayle == 1 ? 2'd1 : 2'd0;
+    cpu.din = on_cia == 1 ? cat(cia_word, cia_word)
+      : overlay == 1 || in_rom == 1 ? rom_word(rom[rom_size <= 65536 ? cat(1'b0, a[17:2]) : a[18:2]])
+      : in_low == 1 ? chip[a[20:2]]
+      : in_custom == 1 ? cat(custom_out, custom_out)
+      : in_ext == 1 ? rom_word(ext_rom[a[18:2]])
+      : fast.mine == 1 ? cat(fast.dout, fast.next)
+      : on_gayle == 1 ? cat(number[7], 31'd0) : a[23:16] == 0xE8 || a[23:14] == 0b1101101000 ? 32'hFFFFFFFF : 32'd0;
+    cpu.ipl = paula.ipl;
+    cpu.avec = 1;
+    cpu.in_reset = 0;
+
+    // ----- the trapdoor -----
+    // Until it has an address the board answers a word at a time.
+    let wide: u1 = a[23:16] != 0xE8;
+    fast.reset = cpu.reset;
+    fast.addr = cat(a[23:2], a[1] & !wide);
+    fast.write = ends == 1 && cpu.rw == 0 && acknowledge == 0;
+    fast.uds = wide == 1 ? lanes[3] : a[0] == 0;
+    fast.lds = wide == 1 ? lanes[2] : a[0] == 1 || cpu.size != 1;
+    fast.din = cpu.data[31:16];
+    fast.next_uds = wide & lanes[1];
+    fast.next_lds = wide & lanes[0];
+    fast.next_din = cpu.data[15:0];
+
+    // ----- the CIAs -----
+    // A 16-bit port's bytes: the even address's on D31..D24, the odd one's on D23..D16.
+    let even: u1 = a[0] == 0;
+    let odd: u1 = a[0] == 1 || cpu.size != 1;
+    cia_a.access = ends == 1 && on_cia == 1 && a[12] == 0 && odd == 1;
+    cia_a.rs = a[11:8];
+    cia_a.rw = cpu.rw;
+    cia_a.din = cpu.data[23:16];
+    cia_a.pa_in = cia_a.pa_out & cat(!stick2[4], !(mouse_buttons[0] | stick1[4]), df0.ready_n, df0.track0_n, df0.protect_n, df0.change_n, 2'b11);
+    cia_a.pb_in = cia_a.pb_out;
+    cia_a.flag = 1;
+    cia_a.cnt = keyboard.clk;
+    cia_a.sp = keyboard.dat;
+    cia_a.tod = vsync;
+    cia_a.res = 0;
+    keyboard.keys = keys;
+    keyboard.held_low = cia_a.sp_out == 0;
+
+    cia_b.access = ends == 1 && on_cia == 1 && a[13] == 0 && even == 1;
+    cia_b.rs = a[11:8];
+    cia_b.rw = cpu.rw;
+    cia_b.din = cpu.data[31:24];
+    cia_b.pa_in = cia_b.pa_out & cat(6'b111111, cia_b.cnt_out, cia_b.sp_out);
+    cia_b.pb_in = cia_b.pb_out;
+    cia_b.flag = !index;
+    // Its serial port's pins are joined to two of its own port A's, which are the parallel port's BUSY and POUT.
+    cia_b.cnt = cia_b.pa_out[1];
+    cia_b.sp = cia_b.pa_out[0];
+    cia_b.tod = hsync;
+    cia_b.res = 0;
+
+    // ----- the drive -----
+    df0.motor_n = cia_b.pb_out[7];
+    df0.select_n = cia_b.pb_out[3];
+    df0.side = !cia_b.pb_out[2];
+    df0.outward = cia_b.pb_out[1];
+    df0.step_n = cia_b.pb_out[0];
+    df0.writing = paula.writing;
+    df0.bit_in = paula.write_bit;
+
+    // ----- the host's -----
+    frame = drawn;
+    columns = COLUMNS;
+    rows = weave == 1 ? height() * 2 : height();
+    // A dot lasts half of 14.75 / 14.18758 (NTSC: 12.2727 / 14.31818) of a square one of an interlaced picture's.
+    across = NTSC == 1 ? 3 : 13;
+    down = NTSC == 1 ? (weave == 1 ? 7'd7 : 7'd14) : (weave == 1 ? 7'd25 : 7'd50);
+    sample = slot_end == 1 && sound_phase == 63;
+    sound_left = out_left;
+    sound_right = out_right;
+  }
+
+  tick {
+    quarter = quarter + 1;
+    e = e == 19 ? 5'd0 : e + 1;
+
+    // ----- the processor's access -----
+    begun = cpu.as == 0 || ends == 1 ? 4'd0 : begun == 15 ? 4'd15 : begun + 1;
+    if ends == 1 && cpu.rw == 0 && on_chip == 1 && cpu.addr[23] == 0 {
+      let at: u19 = cpu.addr[20:2];
+      if lanes == 0b1111 {
+        chip[at] = cpu.data;
+      } else {
+        if lanes[3] == 1 { chip[at][31:24] = cpu.data[31:24]; }
+        if lanes[2] == 1 { chip[at][23:16] = cpu.data[23:16]; }
+        if lanes[1] == 1 { chip[at][15:8] = cpu.data[15:8]; }
+        if lanes[0] == 1 { chip[at][7:0] = cpu.data[7:0]; }
+      }
+    }
+    if ends == 1 && on_gayle == 1 {
+      number = cpu.rw == 0 ? 8'hD1 : number << 1;
+    }
+
+    // ----- the CIAs' pulses -----
+    if e_end == 1 {
+      vsync = 0;
+      hsync = 0;
+      index = 0;
+    }
+
+    // ----- the slot's end -----
+    drawn = 0;
+    if slot_end == 1 {
+      asks = cpu.as == 1 && on_chip == 1 && ends == 0;
+      if own == 1 && alice.owner != amiga_agnus.REFRESH || mine == 1 {
+        last_word = alice.ram_wr == 1 ? to_chip : own == 1 ? bus : cpu.rw == 1 ? cpu.din[31:16] : cpu.data[31:16];
+      }
+      if alice.ram_wr == 1 {
+        let word: u19 = alice.address[19:1];
+        if alice.address[0] == 0 { chip[word][31:16] = to_chip; } else { chip[word][15:0] = to_chip; }
+      }
+      if alice.hpos == HSYNC { hsync = 1; }
+      if alice.vpos == VSYNC_LINE && alice.hpos == VSYNC { vsync = 1; }
+      if df0.index == 1 { index = 1; }
+
+      let h: u9 = alice.hpos;
+      let v: u9 = alice.vpos;
+      if v == 0 && h == 0 {
+        weave = alice.laced;
+        sixty = alice.ntsc_lines;
+        place = alice.laced == 1 && alice.long_field == 0 ? 20'd1432 : 20'd0;
+      }
+      if h == FIRST_SLOT && v >= top() && zext(v, 10) < zext(top(), 10) + height() {
+        slots_left = 179;
+      }
+      if slots_left != 0 {
+        screen[place] = lisa.dot0;
+        screen[place + 1] = lisa.dot1;
+        screen[place + 2] = lisa.dot2;
+        screen[place + 3] = lisa.dot3;
+        screen[place + 4] = lisa.dot4;
+        screen[place + 5] = lisa.dot5;
+        screen[place + 6] = lisa.dot6;
+        screen[place + 7] = lisa.dot7;
+        place = place + 8;
+        slots_left = slots_left - 1;
+        if slots_left == 0 {
+          if weave == 1 { place = place + 1432; }
+          drawn = zext(v, 10) == zext(top(), 10) + height();
+        }
+      }
+
+      sum_left = sum_left + zext(paula.left, 22);
+      sum_right = sum_right + zext(paula.right, 22);
+      sound_phase = sound_phase + 1;
+      if sound_phase == 0 {
+        out_left = sum_left[21:6];
+        out_right = sum_right[21:6];
+        sum_left = 0;
+        sum_right = 0;
+      }
+    }
+  }
+}
