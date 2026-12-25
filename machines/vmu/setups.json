@@ -1,0 +1,107 @@
+{
+  "machine": "vmu",
+  "made": {
+    "rom": {
+      "name": "UGM's start-up ROM",
+      "about": "UGM's own start-up ROM, which starts the game of the memory card, has the functions that games call, and shows a clock, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vmu-rom.ts",
+      "export": "rom"
+    },
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own memory card with one game, which tries the console, shows a lamp for each key and plays a tone, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/vmu-test-card.ts",
+      "export": "testCard"
+    }
+  },
+  "setups": [
+    {
+      "name": "A memory card",
+      "about": "The Visual Memory Unit with a memory card whose file you give (128 KiB, often .bin or .vmu). UGM's own start-up ROM, in place of Sega's, starts the game that is on it. What the game writes on the card is kept. The Mode key leaves a game for a clock, which A or Mode leaves for the game.",
+      "roots": [
+        "vmu"
+      ],
+      "storages": {
+        "bios": {
+          "made": "rom"
+        },
+        "flash": {
+          "given": "the memory card's file (131072 bytes)",
+          "known_by": [
+            {
+              "bytes": [
+                131072
+              ],
+              "at": {
+                "offset": 130560,
+                "hex": [
+                  "55555555555555555555555555555555"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A game's file",
+      "about": "The Visual Memory Unit with one game's file (.vms). UGM's own start-up ROM, in place of Sega's, starts it. What the game writes is kept.",
+      "roots": [
+        "vmu"
+      ],
+      "storages": {
+        "bios": {
+          "made": "rom"
+        },
+        "flash": {
+          "given": "the game's file (.vms)",
+          "known_by": [
+            {
+              "named": [
+                "*.vms"
+              ],
+              "at_most": 65536,
+              "at": {
+                "offset": 588,
+                "hex": [
+                  "0000000000000000000000000000000000000000"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A memory card or a game's file, with Sega's start-up ROM",
+      "about": "The same with the Visual Memory Unit's own start-up ROM, a file of yours, which asks for the date and has a menu: Mode goes from one part of it to the next. UGM has not tried it.",
+      "roots": [
+        "vmu"
+      ],
+      "storages": {
+        "bios": {
+          "given": "the Visual Memory Unit's start-up ROM (a file of 65536 bytes)",
+          "same_for_every_game": true
+        },
+        "flash": {
+          "given": "the memory card's file, or a game's (.vms)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own memory card with one game. It tries the console for ten seconds and waits for a key, and then shows a lamp for each key that you hold and plays a tone. Mode leaves it for the clock.",
+      "roots": [
+        "vmu"
+      ],
+      "storages": {
+        "bios": {
+          "made": "rom"
+        },
+        "flash": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

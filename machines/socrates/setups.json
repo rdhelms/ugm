@@ -1,0 +1,67 @@
+{
+  "machine": "socrates",
+  "made": {
+    "rom": {
+      "name": "The test card's program for the console's ROM",
+      "about": "UGM's own program that starts a cartridge, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/socrates-test-card.ts",
+      "export": "socratesRom"
+    },
+    "cartridge": {
+      "name": "UGM's test card for the Socrates",
+      "about": "UGM's own cartridge, which shows the keyboard's codes and the console's colours, and plays its two channels, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/socrates-test-card.ts",
+      "export": "socratesCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Socrates with a cartridge whose ROM file you give. UGM knows the published ones by their ROMs. The speech cartridge and the mouse are not described yet.",
+      "roots": [
+        "socrates"
+      ],
+      "storages": {
+        "rom": {
+          "given": "the console's ROM (a file of 262144 bytes, often called 27-00817-000-000.u1)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "set": "a game's ROM (a file of 131072 bytes, or a .zip)"
+        }
+      }
+    },
+    {
+      "name": "The console's own games, or a cartridge that UGM does not know",
+      "about": "The Socrates without a cartridge, whose own ROM has a menu of games, or with any other cartridge of up to 256 KiB.",
+      "roots": [
+        "socrates"
+      ],
+      "storages": {
+        "rom": {
+          "given": "the console's ROM (a file of 262144 bytes, often called 27-00817-000-000.u1)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (up to 256 KiB)",
+          "optional": true
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own program and cartridge, which need no other file. It shows the code of each key. The keys 1 to 0 move the picture, Q, W and E play a tone, A and B change how loud it is, and P ends it.",
+      "roots": [
+        "socrates"
+      ],
+      "storages": {
+        "rom": {
+          "made": "rom"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

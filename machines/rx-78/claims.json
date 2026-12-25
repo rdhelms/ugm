@@ -1,0 +1,52 @@
+{
+  "machine": "rx-78",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "rx_78",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test cartridge (checks/rx-78-test-card.ts), started by a program of UGM's own in place of the console's ROM, shows and sounds in 88 parts what it means to: every dot of a page with a lamp for each key and contact and with what the card found when it wrote into three planes at once, read no plane, read ports that nothing answers, and looked for RAM; one interrupt in each picture, or in each 9th, in each 65th, or only while a key is held; each key of the keyboard and each of the eight directions and two buttons of the two joysticks, held alone; with eight of the keys the six planes of the picture put together in eight ways, and with three a tone; and the card in a cartridge of 32 KiB and in one for the second place. The memory, the ports, the keys and the picture's ways are those of MAME's driver, which calls the clocks and the interrupts that are left out guesses, and says that the machine does not yet work as it should. No original machine and no published cartridge has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test cartridge for the RX-78",
+        "url": "checks/rx-78-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's rx78.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/bandai/rx78.cpp"
+        }
+      },
+      "check": "rx-78-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 88,
+        "passing": 88
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "rx_78",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), rx_78 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that rx_78 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs rx_78).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "rx-78-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

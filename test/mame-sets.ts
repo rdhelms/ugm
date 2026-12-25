@@ -7,7 +7,12 @@
 // and with definitions of UGM's own in place of the macros of MAME's romentry.h, ioport.h and gamedrv.h: each writes its
 // name and arguments after "@@", and everything else in the text is passed over.
 //
-// node test/mame-sets.ts [MACHINE...]: writes machines/<machine>/sets.json for each board of checks/arcade-boards.ts.
+// A console whose cartridges differ in more than their ROM has its sets from one of MAME's software lists (hash/, CC0-1.0),
+// which says of each cartridge what else is in it (LISTS).
+//
+// The electronic games of one driver have theirs from its C functions and layouts (mame-tms1000-games.ts).
+//
+// node test/mame-sets.ts [MACHINE...]: writes machines/<machine>/sets.json for each machine of SETS.
 
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -22,9 +27,11 @@ import { galaxianData } from './mame-galaxian.ts';
 import { taitoF2Data } from './mame-taito-f2.ts';
 import { mcr3Data, mcrData } from './mame-mcr.ts';
 import { setaData } from './mame-seta.ts';
+import { tms1000Games } from './mame-tms1000-games.ts';
 import { toaplan1Data } from './mame-toaplan1.ts';
 import { string, value } from './c-text.ts';
-import { gated } from './mame.ts';
+import { nodeEnv } from './corpus.ts';
+import { gated, MAME_REVISION } from './mame.ts';
 
 // What a game's board holds besides ROMs, by storage, from the texts of the board's `others`, the game, and the sizes of its
 // ROM regions; null: not a set that the board runs.
@@ -360,10 +367,66 @@ export async function boardSets(board: Board): Promise<Sets> {
   return setsOf(board, (await read(board.sources)).map((text) => `${macros}\n${text}`), await read(board.others ?? []), await read((board.devices ?? []).map((d) => d.source)));
 }
 
+// By machine, the list's name and the root for a cartridge of these features, or null for one that the machine does not run.
+export const LISTS: Record<string, { list: string; storage: string; root: (features: Map<string, string>, bytes: number, name: string) => string | null }> = {
+  microvision: {
+    list: 'microvision',
+    storage: 'cartridge',
+    // `butmask` has a 0 for each button that is free. A cartridge of 1 KiB has an Intel 8021.
+    root: (f, bytes) => (bytes !== 2048 ? null
+      : `microvision(CLOCK = ${Number(f.get('clock') ?? 500_000) / 1000}, PLA = ${f.get('pla') ?? 0}, KNOB = ${f.get('paddle') ?? 0}, BUTTONS = ${~Number(f.get('butmask') ?? 0) & 0xfff})`),
+  },
+  'apf-mp1000': {
+    list: 'apfm1000',
+    storage: 'cartridge',
+    // BASIC and Columns need the Imagination Machine's keyboard and RAM. LOWER is what apf.cpp has or, for two, its comment.
+    root: (f, _, name) => (f.get('slot') === 'basic' || f.has('ram') ? null
+      : f.get('slot') === 'spacedst' ? 'apf_mp1000(CART_RAM = 1, LOWER = 0x120)' : name === 'backgamm' ? 'apf_mp1000(LOWER = 0x120)' : name === 'baseball' ? 'apf_mp1000(LOWER = 0x200)' : 'apf_mp1000'),
+  },
+  // BASIC's cartridge has a second one with it.
+  'rx-78': { list: 'rx78_cart', storage: 'cartridge', root: () => 'rx_78' },
+  socrates: { list: 'socrates', storage: 'cartridge', root: () => 'socrates' },
+  // The expander, which UGM does not describe, is what Timeshare, the Information Manager and the language's cartridge need.
+  videobrain: { list: 'vidbrain', storage: 'cartridge', root: (f) => (!f.has('slot') ? 'videobrain' : f.get('slot') === 'money_minder' ? 'videobrain(CARTRIDGE_RAM = 1)' : null) },
+  'arcadia-2001': { list: 'arcadia', storage: 'cartridge', root: () => 'arcadia_2001' },
+  'super-vision-8000': { list: 'sv8000', storage: 'cartridge', root: () => 'super_vision_8000' },
+};
+
+export async function listSets(machine: string): Promise<Sets> {
+  const { list, storage, root } = LISTS[machine];
+  const text = new TextDecoder().decode(await nodeEnv.fetch(`https://raw.githubusercontent.com/mamedev/mame/${MAME_REVISION}/hash/${list}.xml`));
+  if (!/^license:CC0-1\.0$/m.test(text)) throw new Error(`${list}.xml does not state CC0-1.0`);
+  const plain = (v: string): string => v.replace(/&apos;/g, '\'').replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+  const roms: Sets['roms'] = [];
+  const sets = [...text.matchAll(/<software name="(\w+)"(?: cloneof="(\w+)")?[^>]*>([^]*?)<\/software>/g)].flatMap(([, name, parent, body]): GameSet[] => {
+    const field = (tag: string): string => plain(new RegExp(`<${tag}>([^<]*)</${tag}>`).exec(body)![1]);
+    // Each ROM's parts: its first, and those that MAME loads from the rest of the same file.
+    const files = [...body.matchAll(/<rom name="([^"]*)"(?=[^>]* size="(\w+)")(?=[^>]* sha1="(\w+)")(?=(?:[^>]* offset="(\w+)")?)[^>]*\/>((?:\s*<rom size="\w+" offset="\w+" loadflag="continue" \/>)*)/g)].map(([, rom, size, sha1, offset, rest]) => (
+      { rom, sha1, parts: [[Number(offset ?? 0), Number(size)], ...[...rest.matchAll(/size="(\w+)" offset="(\w+)"/g)].map((m) => [Number(m[2]), Number(m[1])])] }));
+    if (files.length === 0 || files.reduce((sum, f) => sum + f.parts.length, 0) !== body.split('<rom ').length - 1) throw new Error(`${list}: ${name} has a ROM that this does not read`);
+    const length = (parts: number[][]): number => parts.reduce((sum, [, size]) => sum + size, 0);
+    const machineRoot = root(new Map([...body.matchAll(/<feature name="(\w+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]])), files.reduce((sum, f) => sum + length(f.parts), 0), name);
+    if (machineRoot === null) return [];
+    const loads = files.flatMap(({ rom, sha1, parts }): Load[] => {
+      const which = roms.push([plain(rom), length(parts), sha1]) - 1;
+      return parts.map(([at, size], k): Load => [which, storage, at, length(parts.slice(0, k)), size, 1, 0, 0]);
+    });
+    return [{ name, title: field('description'), year: field('year'), maker: field('publisher'), parent: parent ?? null, root: machineRoot, wiring: [], data: [], fill: {}, loads }];
+  });
+  return { machine, wiring: null, roms, data: [], sets };
+}
+
+// By machine, what makes its sets.
+export const SETS: Record<string, () => Promise<Sets>> = {
+  ...Object.fromEntries(BOARDS.map((b) => [b.machine, () => boardSets(b)])),
+  ...Object.fromEntries(Object.keys(LISTS).map((machine) => [machine, () => listSets(machine)])),
+  'tms1000-games': tms1000Games,
+};
+
 if (import.meta.url === `file://${process.argv[1]}`) {
-  for (const b of BOARDS.filter((x) => process.argv.length < 3 || process.argv.includes(x.machine))) {
-    const sets = await boardSets(b);
-    writeFileSync(join(root, 'machines', b.machine, 'sets.json'), formatSets(sets));
-    console.log(`${b.machine}: ${sets.sets.length} sets of ${sets.roms.length} ROMs`);
+  for (const machine of process.argv.length < 3 ? Object.keys(SETS) : process.argv.slice(2)) {
+    const s = await SETS[machine]();
+    writeFileSync(join(root, 'machines', s.machine, 'sets.json'), formatSets(s));
+    console.log(`${s.machine}: ${s.sets.length} sets of ${s.roms.length} ROMs`);
   }
 }

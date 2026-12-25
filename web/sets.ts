@@ -6,12 +6,12 @@
 //
 // sets.json:
 //   machine   the directory's name
-//   wiring    the storage that says how the cabinet's controls are wired to the board (below)
+//   wiring    optional: the storage that says how the cabinet's controls are wired to the board (below)
 //   roms      the ROMs of all the sets, each [the name that MAME gives it, its size in bytes, its SHA-1]
 //   data      optional: bytes of the board itself that differ from game to game, such as what its logic chips decode, each
 //             [the storage that takes them, the bytes in hexadecimal]
 //   sets      each: `name` (MAME's, which an archive of the set bears), `title`, `year`, `maker`, `parent` (optional: the
-//             name of the set whose ROMs this one shares), `root` (the machine's root for it), `wiring`, `data` (optional: places in `data`), `fill` (optional:
+//             name of the set whose ROMs this one shares), `root` (the machine's root for it), `wiring` (when the machine has a storage for it), `data` (optional: places in `data`), `fill` (optional:
 //             by a storage's name, the byte that it holds where no ROM goes, else 0, and its size in bytes), and `loads`: each [a ROM's
 //             place in `roms`, a storage, where in it the first byte goes, the first byte taken of the ROM, how many
 //             bytes, and, when they are not one after another in their order, how many go together, how many bytes are
@@ -27,7 +27,7 @@ import { isLarge, startOf, type FileBytes } from './files.ts';
 
 export type Load = [rom: number, storage: string, at: number, from: number, count: number, group?: number, skip?: number, reverse?: number];
 export type GameSet = { name: string; title: string; year: string; maker: string; parent: string | null; root: string; wiring: number[]; data: number[]; fill: Record<string, [byte: number, bytes: number]>; loads: Load[] };
-export type Sets = { machine: string; wiring: string; roms: [name: string, bytes: number, sha1: string][]; data: [storage: string, bytes: number[]][]; sets: GameSet[] };
+export type Sets = { machine: string; wiring: string | null; roms: [name: string, bytes: number, sha1: string][]; data: [storage: string, bytes: number[]][]; sets: GameSet[] };
 
 export const CONTROLS = ['up', 'down', 'left', 'right', 'button 1', 'button 2', 'button 3', 'button 4', 'button 5', 'button 6', 'button 7', 'button 8', 'start', 'coin', 'service', 'tilt'];
 export const CONTROL = { none: 0x40 };
@@ -48,10 +48,10 @@ const hex = (bytes: ArrayLike<number>): string => Array.from(bytes, (b) => b.toS
 export function formatSets(s: Sets): string {
   const row = (x: GameSet) => JSON.stringify({
     name: x.name, title: x.title, year: x.year, maker: x.maker, ...(x.parent === null ? {} : { parent: x.parent }), root: x.root,
-    wiring: hex(x.wiring), ...(x.data.length > 0 ? { data: x.data } : {}), ...(Object.keys(x.fill).length > 0 ? { fill: x.fill } : {}),
+    ...(s.wiring === null ? {} : { wiring: hex(x.wiring) }), ...(x.data.length > 0 ? { data: x.data } : {}), ...(Object.keys(x.fill).length > 0 ? { fill: x.fill } : {}),
     loads: x.loads.map((l) => (l[5] === 1 && l[6] === 0 ? l.slice(0, 5) : l)),
   });
-  return `{\n"machine": ${JSON.stringify(s.machine)},\n"wiring": ${JSON.stringify(s.wiring)},\n"roms": [\n${s.roms.map((r) => JSON.stringify(r)).join(',\n')}\n],\n${s.data.length > 0 ? `"data": [\n${s.data.map(([storage, bytes]) => JSON.stringify([storage, hex(bytes)])).join(',\n')}\n],\n` : ''}"sets": [\n${s.sets.map(row).join(',\n')}\n]\n}\n`;
+  return `{\n"machine": ${JSON.stringify(s.machine)},\n${s.wiring === null ? '' : `"wiring": ${JSON.stringify(s.wiring)},\n`}"roms": [\n${s.roms.map((r) => JSON.stringify(r)).join(',\n')}\n],\n${s.data.length > 0 ? `"data": [\n${s.data.map(([storage, bytes]) => JSON.stringify([storage, hex(bytes)])).join(',\n')}\n],\n` : ''}"sets": [\n${s.sets.map(row).join(',\n')}\n]\n}\n`;
 }
 
 export function parseSets(data: unknown, file: string): Sets {
@@ -59,7 +59,7 @@ export function parseSets(data: unknown, file: string): Sets {
   const text = (v: unknown, what: string): string => (typeof v === 'string' && v !== '' ? v : fail(`${what} is not a non-empty string`));
   const whole = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : fail(`${what} is not a whole number`));
   const bytes = (v: unknown, what: string): number[] => (typeof v === 'string' && /^([0-9a-f]{2})*$/.test(v) ? (v.match(/../g) ?? []).map((h) => parseInt(h, 16)) : fail(`${what} is not bytes in hexadecimal`));
-  const d = data as { machine: unknown; wiring: unknown; roms: unknown[][]; data?: unknown[][]; sets: Record<string, unknown>[] };
+  const d = data as { machine: unknown; wiring?: unknown; roms: unknown[][]; data?: unknown[][]; sets: Record<string, unknown>[] };
   for (const k of Object.keys(d)) if (!['machine', 'wiring', 'roms', 'data', 'sets'].includes(k)) fail(`unknown field "${k}"`);
   const roms = d.roms.map((r, i): Sets['roms'][0] => {
     if (r.length !== 3 || typeof r[2] !== 'string' || !/^[0-9a-f]{40}$/.test(r[2])) fail(`ROM ${i} is not [name, bytes, SHA-1]`);
@@ -81,11 +81,11 @@ export function parseSets(data: unknown, file: string): Sets {
     });
     return {
       name, title: text(s.title, `${name}: title`), year: text(s.year, `${name}: year`), maker: text(s.maker, `${name}: maker`), parent: s.parent === undefined ? null : text(s.parent, `${name}: parent`),
-      root: text(s.root, `${name}: root`), wiring: bytes(s.wiring, `${name}: wiring`), data: uses, fill: (s.fill ?? {}) as GameSet['fill'], loads,
+      root: text(s.root, `${name}: root`), wiring: s.wiring === undefined && d.wiring === undefined ? [] : bytes(s.wiring, `${name}: wiring`), data: uses, fill: (s.fill ?? {}) as GameSet['fill'], loads,
     };
   });
   if (new Set(sets.map((s) => s.name)).size !== sets.length) fail('two sets have the same name');
-  return { machine: text(d.machine, 'machine'), wiring: text(d.wiring, 'wiring'), roms, data: own, sets };
+  return { machine: text(d.machine, 'machine'), wiring: d.wiring === undefined ? null : text(d.wiring, 'wiring'), roms, data: own, sets };
 }
 
 // The SHA-1 (FIPS 180-4) of a file, in hexadecimal: the hash by which MAME names a ROM.
@@ -178,7 +178,7 @@ export function storagesOf(all: Sets, set: GameSet, rom: (index: number) => Uint
   const size = new Map<string, number>();
   for (const [, storage, at, , count, group = 1, skip = 0] of set.loads) size.set(storage, Math.max(size.get(storage) ?? 0, at + Math.ceil(count / group) * (group + skip) - skip));
   for (const [storage, [, n]] of Object.entries(set.fill)) size.set(storage, Math.max(size.get(storage) ?? 0, n));
-  const out: Record<string, Uint8Array> = { [all.wiring]: Uint8Array.from(set.wiring), ...Object.fromEntries(set.data.map((i) => [all.data[i][0], Uint8Array.from(all.data[i][1])])) };
+  const out: Record<string, Uint8Array> = { ...(all.wiring === null ? {} : { [all.wiring]: Uint8Array.from(set.wiring) }), ...Object.fromEntries(set.data.map((i) => [all.data[i][0], Uint8Array.from(all.data[i][1])])) };
   for (const [storage, n] of size) out[storage] = new Uint8Array(n).fill(set.fill[storage]?.[0] ?? 0);
   for (const [index, storage, at, from, count, group = 1, skip = 0, reverse = 0] of set.loads) {
     const file = rom(index), to = out[storage];

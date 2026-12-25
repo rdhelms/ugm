@@ -102,7 +102,7 @@ export const unzipFile = (data: FileBytes, said: (part: number) => void = () => 
   });
 };
 
-const inflated = (raw: Blob, form: CompressionFormat = 'deflate-raw'): Response => new Response(raw.stream().pipeThrough(new DecompressionStream(form)));
+export const inflated = (raw: Blob, form: CompressionFormat = 'deflate-raw'): Response => new Response(raw.stream().pipeThrough(new DecompressionStream(form)));
 
 // A file that gzip compressed (RFC 1952: it begins with 1F 8B 08) stands for the file in it, under its name without ".gz";
 // any other file for itself.

@@ -1,0 +1,52 @@
+{
+  "machine": "max-machine",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "max_machine",
+      "statement": "On the WebAssembly tier (src/wasm.ts), from power-on: the Commodore 64's test card (checks/c64-test-card.ts), as a .crt file, draws every pixel of the 384 x 235 picture that its tables give, and holds its tone of 456.72 Hz within 1 Hz; and a second cartridge (checks/max-machine-test-card.ts) finds that RAM keeps bytes below $0800 alone, or below $1000 with the cartridge's RAM (of seven addresses tried), that the one CIA answers at $DD00, $DE00 and $DF00, that each of the 64 keys, each direction and the fire button of both joysticks changes the CIA's ports as the keyboard's matrix says, and that RESTORE makes one NMI. Not judged: the tone's level and waveform.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test cartridges and the results that their code gives",
+        "url": "checks/max-machine-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's vic10.cpp for the board, and the Commodore 64 Programmer's Reference Guide and Christian Bauer's \"The MOS 6567/6569 video controller (VIC-II) and its application in the Commodore 64\" (1996) for the picture and the tone",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/commodore/vic10.cpp"
+        }
+      },
+      "check": "max-machine-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 8,
+        "passing": 8
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "max_machine",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), max_machine runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that max_machine uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs max_machine).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "max-machine-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

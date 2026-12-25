@@ -1,0 +1,124 @@
+{
+  "machine": "channel-f",
+  "made": {
+    "program1": {
+      "name": "The test card's program for the console's first ROM",
+      "about": "UGM's own program that starts a cartridge, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/channel-f-test-card.ts",
+      "export": "channelFProgram1"
+    },
+    "program2": {
+      "name": "The test card's program for the console's second ROM",
+      "about": "UGM's own routine that writes a dot, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/channel-f-test-card.ts",
+      "export": "channelFProgram2"
+    },
+    "cartridge": {
+      "name": "UGM's test card for the Channel F",
+      "about": "UGM's own cartridge, which tries the console and shows its hand controllers and buttons, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/channel-f-test-card.ts",
+      "export": "channelFCartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "The console, with a cartridge or its own games",
+      "about": "The Channel F with a cartridge whose ROM file you give (.bin, up to 62 KiB). Without a cartridge it plays the two ball games of its own ROMs, which are Fairchild's: you give those two files too, once for all your cartridges. Then a hand controller moves in eight ways: the four directions, turned to the left and to the right, pulled up and pushed down. A few cartridges have memory of their own: say so with the choice \"Cartridge\". Cartridges that change between banks are not described yet.",
+      "roots": [
+        "channel_f"
+      ],
+      "parameters": {
+        "MEMORY": {
+          "label": "Cartridge",
+          "choices": [
+            [
+              "without memory",
+              0
+            ],
+            [
+              "with 2 KiB of memory (chess, and many home-made ones)",
+              1
+            ],
+            [
+              "Videocart 10 (Maze)",
+              2
+            ],
+            [
+              "Videocart 18 (Hangman)",
+              3
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "program1": {
+          "given": "the console's first ROM (a file of 1024 bytes, often called sl31253.rom)",
+          "same_for_every_game": true
+        },
+        "program2": {
+          "given": "the console's second ROM (a file of 1024 bytes, often called sl31254.rom)",
+          "same_for_every_game": true
+        },
+        "cartridge": {
+          "given": "the cartridge's ROM file (.bin)",
+          "optional": true,
+          "known_by": [
+            {
+              "named": [
+                "*.bin",
+                "*.rom"
+              ],
+              "bytes": [
+                2048,
+                3072,
+                4096,
+                5120,
+                6144,
+                7168
+              ],
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "55"
+                  ]
+                }
+              ]
+            },
+            {
+              "named": [
+                "*.chf"
+              ],
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "55"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own programs and cartridge, which need no other file: every dot on every background, and a box for each way to move the hand controllers and for each button, which fills while you hold it. The buttons 1 to 3 sound the three tones.",
+      "roots": [
+        "channel_f"
+      ],
+      "storages": {
+        "program1": {
+          "made": "program1"
+        },
+        "program2": {
+          "made": "program2"
+        },
+        "cartridge": {
+          "made": "cartridge"
+        }
+      }
+    }
+  ]
+}

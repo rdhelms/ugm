@@ -4,7 +4,7 @@
 //
 // Arguments: the HuCard's ROM, ares's name for its board, the number of frames, and the pad's buttons (bits as
 // machines/pc-engine has them); and for the console with the CD-ROM unit, for checks/pc-engine-cd-ares.ts, the disc's cue
-// sheet and the frame from which on the buttons are held.
+// sheet and the frame from which on the buttons are held; or for the SuperGrafx, for checks/supergrafx-ares.ts, its name.
 //
 // The console is ares's TurboGrafx 16 with its accurate picture chips, its sprite table set to 0 after power-on (ares
 // fills it with random values), as machines/pc-engine starts it. It runs `frames` frames (to the end of the last
@@ -12,7 +12,8 @@
 // pixel's red, green and blue as machines/huc6260 shows them; the RAM, the video memory, the sprite table, the
 // colours, the sound generator's registers, and the card's RAM; with the CD-ROM unit, not the last but the first 32 KiB of the unit's
 // RAM, the battery's RAM and the first 8 KiB of the sampled sound's memory, and 0s in place of the stack, which
-// tells only where in a wait the last interrupt came.
+// tells only where in a wait the last interrupt came; with the SuperGrafx, not the card's RAM but the second display
+// controller's video memory and sprite table.
 
 #include <ares/ares.hpp>
 #define private public // the driver reads the sound generator's registers
@@ -67,8 +68,8 @@ struct Host : ares::Platform {
 };
 
 int main(int argc, char** argv) {
-  if(argc != 5 && argc != 7) { fprintf(stderr, "usage: rom board frames buttons [sheet from]\n"); return 2; }
-  bool cd = argc == 7;
+  bool cd = argc == 7, second = argc == 6 && string{argv[5]} == "SuperGrafx";
+  if(argc != 5 && !cd && !second) { fprintf(stderr, "usage: rom board frames buttons [sheet from | SuperGrafx]\n"); return 2; }
   Host host;
   ares::platform = &host;
   std::vector<u8> rom;
@@ -98,12 +99,13 @@ int main(int argc, char** argv) {
   }
 
   PCE::option("Pixel Accuracy", "true");
-  if(!PCE::load(host.root, cd ? "[NEC] PC Engine (NTSC-J)" : "[NEC] TurboGrafx 16 (NTSC-U)")) { fprintf(stderr, "ares did not load its console\n"); return 1; }
+  if(!PCE::load(host.root, cd ? "[NEC] PC Engine (NTSC-J)" : second ? "[NEC] SuperGrafx (NTSC-J)" : "[NEC] TurboGrafx 16 (NTSC-U)")) { fprintf(stderr, "ares did not load its console\n"); return 1; }
   if(auto port = host.root->find<Node::Port>("Cartridge Slot")) { port->allocate(); port->connect(); }
   if(auto port = host.root->find<Node::Port>("Controller Port")) { port->allocate("Gamepad"); port->connect(); }
   if(cd) { PCE::pcd.tray->allocate(); PCE::pcd.tray->connect(); }
   host.root->power(false);
   for(auto& word : PCE::vdpImpl.vdc0.satb.memory) word = 0;
+  if(second) for(auto& word : PCE::vdpImpl.vdc1.satb.memory) word = 0;
   for(u32 frame = 0; frame < frames; frame++) {
     host.pad = frame >= from ? pad : 0;
     host.root->run();
@@ -121,7 +123,7 @@ int main(int argc, char** argv) {
       for(u32 v : {r, g, b}) out.push_back(v);
     }
   }
-  for(u32 a = 0; a < 8192; a++) out.push_back(cd && a >> 8 == 1 ? 0 : (u32)PCE::cpu.ram.read(a));
+  for(u32 a = 0; a < (second ? 32768 : 8192); a++) out.push_back(cd && a >> 8 == 1 ? 0 : (u32)PCE::cpu.ram.read(a));
   for(auto word : PCE::vdpImpl.vdc0.vram.memory) half(word);
   for(auto word : PCE::vdpImpl.vdc0.satb.memory) half(word);
   for(auto color : PCE::vdpImpl.vce.cram.memory) half(color);
@@ -133,6 +135,9 @@ int main(int argc, char** argv) {
     for(u32 a = 0; a < 32768; a++) out.push_back(PCE::pcd.wram.read(a));
     for(u32 a = 0; a < 2048; a++) out.push_back(PCE::pcd.bram.read(a));
     for(u32 a = 0; a < 8192; a++) out.push_back(PCE::pcd.adpcm.memory.read(a));
+  } else if(second) {
+    for(auto word : PCE::vdpImpl.vdc1.vram.memory) half(word);
+    for(auto word : PCE::vdpImpl.vdc1.satb.memory) half(word);
   } else {
     host.root->save();
     auto ram = host.gamePak->read("save.ram");

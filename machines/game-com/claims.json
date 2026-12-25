@@ -1,0 +1,52 @@
+{
+  "machine": "game-com",
+  "original": false,
+  "claims": [
+    {
+      "id": "test-card",
+      "subject": "game_com",
+      "statement": "On the WebAssembly tier (src/wasm.ts), UGM's test card (checks/game-com-test-card.ts, the made media of the setup \"UGM's test card\"), a program in the place of the ROM in the console's chip, a pattern in the place of its other ROM and a cartridge, shows and sounds what its tables give, in 21 parts: every pixel of the picture, with eight blocks that the chip copies from and to each kind of memory, and the lamps of the cartridge's own trials (both timers, the saved memory, and that the display's memory reads as 0); each of the 12 keys; the shades, the display's second half, and the display off; the pen in 26 places; both tones, by their steps and the number of their waves; the noise's two levels and how often it changes; the direct output; and the clock. The check's meanings are UGM's reading of MAME's driver, which calls its own display timing preliminary, and for the sound of cam900's sm8521.c. No original console, no ROM of Tiger's and no published game has been compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's test card for the Game.com",
+        "url": "checks/game-com-test-card.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "MAME's Game.com (src/mame/tiger/gamecom.cpp, gamecom_m.cpp and gamecom_v.cpp) at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/tiger/gamecom.cpp"
+        }
+      },
+      "check": "game-com-test-card",
+      "expect": {
+        "unit": "part",
+        "total": 21,
+        "passing": 21
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "game_com",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), game_com runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that game_com uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs game_com).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "game-com-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

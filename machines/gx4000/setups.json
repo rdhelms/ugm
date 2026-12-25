@@ -1,0 +1,55 @@
+{
+  "machine": "gx4000",
+  "made": {
+    "test_card": {
+      "name": "UGM's test cartridge",
+      "about": "UGM's own cartridge, which tries the console and shows its sprites, its scrolling and its sound lists, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/gx4000-test-card.ts",
+      "export": "gx4000Cartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The GX4000 with a game whose file you give (.cpr, or the cartridge's pages one after another, up to 512 KiB). The analogue sticks and the light gun are not described yet, and neither are the keyboard and the disk drive of the 464 Plus and the 6128 Plus.",
+      "roots": [
+        "gx4000"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the game's file (.cpr or .bin)",
+          "known_by": [
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "52494646"
+                  ]
+                },
+                {
+                  "offset": 8,
+                  "hex": [
+                    "414d5321"
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "UGM's test cartridge",
+      "about": "UGM's own cartridge. The first pad's directions scroll and split the picture, its fire buttons play a tone and eight pulses, and each input of the second pad, and Pause, moves a sprite while you hold it.",
+      "roots": [
+        "gx4000"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

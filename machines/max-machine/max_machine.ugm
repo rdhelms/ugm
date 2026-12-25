@@ -1,0 +1,34 @@
+// The Commodore MAX Machine of 1982, sold in Japan as a console with a keyboard: the C64's processor, picture and sound
+// chips and one CIA, with 2 KiB of RAM, and all programs on cartridges. It is c64_board (machines/c64) as MODEL 2; with
+// RAM = 1 the cartridge brings 2 KiB more.
+//
+// Not described: the cassette recorder and the paddles.
+component max_machine(CART: u3 = 5, RAM: u1 = 0) {
+  in keys: u64;        // 1: held. Bit 8 * c + r: the key on column c and row r (C64_KEYMAP)
+  in restore: u1;      // 1: the RESTORE key is held
+  in joy1: u5;         // 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 fire
+  in joy2: u5;
+
+  inst board: c64_board(CART = CART, MODEL = cat(1'b1, RAM));
+
+  host clock main(ticks = 45000000, seconds = 44);
+  host video screen(memory = board.vic.picture, width = 384, height = 235, frame = board.vic.frame, pixel_shape = [3, 4]);
+  host audio sound(samples = 45000000, seconds = 880, strobe = board.sample, channels = [board.sid.audio]);
+  host media cartridge(memory = board.cart.rom);
+  host keyboard typing(input = keys, chars = C64_KEYMAP);
+  host keyboard shifted(input = keys, chars = C64_SHIFTED, held = [15]);
+  host places keyboard(input = keys, usages = C64_PLACES);
+  host pad port1(input = joy1, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+  host pad port2(input = joy2, up = 0, down = 1, left = 2, right = 3, buttons = [4], labels = ["Fire"]);
+
+  comb {
+    board.keys = keys;
+    board.restore = restore;
+    board.joy1 = joy1;
+    board.joy2 = joy2;
+    board.reset_button = 0;
+    board.serial_atn = 0;
+    board.serial_clk = 0;
+    board.serial_data = 0;
+  }
+}

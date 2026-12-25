@@ -1,0 +1,61 @@
+{
+  "machine": "f8",
+  "name": "Fairchild F8 processor",
+  "summary": "An 8-bit processor of 1975 made of several chips: one calculates, and the others each keep their own copy of the program's address. UGM describes three of them clock by clock.",
+  "partOf": [
+    "Fairchild Channel F",
+    "VideoBrain Family Computer"
+  ],
+  "parts": {
+    "f8": {
+      "name": "F8 processor",
+      "about": "A 3850 with a 3853 and 64 KiB of memory.",
+      "members": {
+        "cpu": "3850",
+        "smi": "3853",
+        "memory": "Memory"
+      }
+    },
+    "f3850": {
+      "name": "3850 processor",
+      "about": "Calculates, with 64 bytes of memory and two ports.",
+      "members": {
+        "r": "Memory"
+      }
+    },
+    "f3851": {
+      "name": "3851 program storage unit",
+      "about": "1 KiB of ROM with two ports, a timer and an interrupt."
+    },
+    "f3853": {
+      "name": "3853 static memory interface",
+      "about": "Gives memory its addresses, with a timer and an interrupt."
+    },
+    "f8_addresses": {
+      "name": "Addresses",
+      "about": "The program counter and the data counters that a 3851 or a 3853 keeps, and what the processor's commands do with them."
+    },
+    "f8_interrupt": {
+      "name": "Timer and interrupt",
+      "about": "The timer of a 3851 or a 3853, and the interrupt that it or a line from outside asks for."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's F8 processor (f8.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/f8/f8.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Juergen Buchmueller",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's F3853 (f3853.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/f3853.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol, hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

@@ -124,7 +124,8 @@ int main(int argc, char** argv) {
   N64::system._vulkanNeedsLoad = false;
   N64::vulkan.enable = picture > 0;
   N64::vulkan.load(host.root);
-  if(picture && !N64::vulkan.enable) { fprintf(stderr, "no Vulkan driver that can run it\n"); return 3; }
+  // Not by a return, on which ares's console is taken down: that crashes where its Vulkan part did not load.
+  if(picture && !N64::vulkan.enable) { fprintf(stderr, "no Vulkan driver that can run it\n"); _exit(3); }
   if(!picture) N64::rdram.hidden.data = new u8[N64::rdram.ram.size / 2](); // which the Vulkan part makes otherwise
 
   auto& ram = N64::rdram.ram;

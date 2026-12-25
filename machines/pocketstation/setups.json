@@ -1,0 +1,202 @@
+{
+  "machine": "pocketstation",
+  "made": {
+    "kernel": {
+      "name": "UGM's start-up ROM",
+      "about": "UGM's own start-up ROM, which shows the programs on the memory card, starts them and has the functions that they call, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/pocketstation-kernel.ts",
+      "export": "kernel"
+    },
+    "test_card": {
+      "name": "UGM's test card",
+      "about": "UGM's own memory card with one program, which tries the console, shows a lamp for each button and plays a tone, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/pocketstation-test-card.ts",
+      "export": "testCard"
+    },
+    "one_file": {
+      "name": "The directory of a memory card with one file",
+      "about": "UGM's own first block of a memory card, which says that one file fills all the others, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/pocketstation-test-card.ts",
+      "export": "cardOfOneFile"
+    }
+  },
+  "setups": [
+    {
+      "name": "A memory card",
+      "about": "The PocketStation with the memory card whose file you give (.mcr, .mcd, .gme and others). UGM's own start-up ROM, in place of Sony's, shows a program's picture: Left and Right change it, and Fire starts the program. What programs write on the card is kept. Alarms and the link to a PlayStation do not work.",
+      "roots": [
+        "pocketstation"
+      ],
+      "root_by": [
+        {
+          "at": {
+            "offset": 0,
+            "hex": [
+              "3132332d3435362d535444"
+            ]
+          },
+          "root": "pocketstation(GME = 1)"
+        },
+        {
+          "root": "pocketstation(GME = 0)"
+        }
+      ],
+      "storages": {
+        "bios": {
+          "made": "kernel"
+        },
+        "card": {
+          "given": "the memory card's file",
+          "known_by": [
+            {
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "4d43"
+                ]
+              },
+              "bytes": [
+                131072
+              ],
+              "holds": {
+                "hex": "4d435830",
+                "at_least": 1
+              }
+            },
+            {
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "4d43"
+                ]
+              },
+              "bytes": [
+                131072
+              ],
+              "holds": {
+                "hex": "4d435831",
+                "at_least": 1
+              }
+            },
+            {
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "3132332d3435362d535444"
+                ]
+              },
+              "bytes": [
+                134976
+              ],
+              "holds": {
+                "hex": "4d435830",
+                "at_least": 1
+              }
+            },
+            {
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "3132332d3435362d535444"
+                ]
+              },
+              "bytes": [
+                134976
+              ],
+              "holds": {
+                "hex": "4d435831",
+                "at_least": 1
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "A program's file",
+      "about": "The PocketStation with one program's file, which begins with the letters SC (often .bin), on a memory card that UGM makes for it. Fire starts the program. UGM's own start-up ROM takes the place of Sony's.",
+      "roots": [
+        "pocketstation"
+      ],
+      "storages": {
+        "bios": {
+          "made": "kernel"
+        },
+        "card": {
+          "given": "the program's file",
+          "known_by": [
+            {
+              "at": [
+                {
+                  "offset": 0,
+                  "hex": [
+                    "5343"
+                  ]
+                },
+                {
+                  "offset": 82,
+                  "hex": [
+                    "4d435830",
+                    "4d435831"
+                  ]
+                }
+              ]
+            }
+          ],
+          "into": {
+            "made": "one_file",
+            "at": 8192,
+            "length_at": 132,
+            "length_bytes": 3
+          }
+        }
+      }
+    },
+    {
+      "name": "A memory card, with Sony's start-up ROM",
+      "about": "The same as the first, with the PocketStation's own start-up ROM, a file of yours, which asks for the date and has a clock and an alarm.",
+      "roots": [
+        "pocketstation"
+      ],
+      "parameters": {
+        "GME": {
+          "label": "The file",
+          "choices": [
+            [
+              "A memory card (128 KiB)",
+              0
+            ],
+            [
+              "A DexDrive's (.gme)",
+              1
+            ]
+          ]
+        }
+      },
+      "storages": {
+        "bios": {
+          "given": "the PocketStation's start-up ROM (a file of 16384 bytes)",
+          "same_for_every_game": true
+        },
+        "card": {
+          "given": "the memory card's file"
+        }
+      }
+    },
+    {
+      "name": "UGM's test card",
+      "about": "UGM's own memory card with one program. Fire starts it; it tries the console for some seconds and waits for Fire again, and then shows a lamp for each button that you hold and plays a tone.",
+      "roots": [
+        "pocketstation"
+      ],
+      "storages": {
+        "bios": {
+          "made": "kernel"
+        },
+        "card": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}

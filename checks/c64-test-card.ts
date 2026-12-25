@@ -8,34 +8,37 @@
 // sprite 5 in multicolour, sprite 7 behind the checkerboard's white), and then holds a tone: the SID's voice 1, a
 // triangle wave at the frequency number 7492, gate on, sustain 15, volume 15.
 //
-// The check runs the card from power-on on the WebAssembly tier (src/wasm.ts) and judges two parts:
+// The check runs the card from power-on on the WebAssembly tier (src/wasm.ts), with PAL, with NTSC, and with PAL from a
+// .crt file (CART = 5), and judges two parts of each. Two more parts are the banks of .crt files of the kinds 5 and 19:
+// a program of this file's in the place of the KERNAL chooses each of 64 banks and copies a byte of it to $0400 and on.
 // - the picture of the 20th frame: every pixel of the 384 x 272 picture as the card's tables give it by the rules of
 //   the Commodore 64 Programmer's Reference Guide (chapter 3: the screen and colour memory, character and sprite
 //   shapes, a sprite's place by its X and Y registers, sprite priorities, expansion and multicolour), with the display
 //   window that Christian Bauer's VIC-II article gives for 25 rows and 40 columns (X 24 to 343, lines 51 to 250, the
-//   first pixel of the picture at X $1F0 of line 16), the sprites shown from the line after their Y register, and
+//   first pixel of the picture at X $1F0 of line 16, or with NTSC at X $1F8 of line 41 of 235 lines), the sprites shown from the line after their Y register, and
 //   the colours of machines/vic-ii's palette;
 // - the SID's tone, over frames 20 to 79: 439.98 Hz within 1 Hz (the data sheet's rate: the frequency number x the
-//   clock / 2^24, with the clock 17 734 475 / 18 Hz).
+//   clock / 2^24, with the clock 17 734 475 / 18 Hz), and 456.72 Hz with NTSC's clock, 45 000 000 / 44 Hz.
 
 import { assemble, image } from '../test/asm6502.ts';
 import { elaborate } from '../src/elaborate.ts';
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { Session } from '../src/host.ts';
+import type { Design } from '../src/ir.ts';
 import { wasm } from '../src/wasm.ts';
 
-export const C64_FILES = ['machines/c64/c64.ugm', 'machines/c1541/c1541.ugm', 'machines/mos6522/mos6522.ugm', 'machines/mos6510/mos6510.ugm', 'machines/mos6502/mos6502.ugm', 'machines/vic-ii/mos6569.ugm', 'machines/sid/mos6581.ugm', 'machines/mos6526/mos6526.ugm'];
+export const C64_FILES = ['machines/c64/c64.ugm', 'machines/c1541/c1541.ugm', 'machines/mos6522/mos6522.ugm', 'machines/mos6510/mos6510.ugm', 'machines/mos6502/mos6502.ugm', 'machines/vic-ii/vic_ii.ugm', 'machines/sid/mos6581.ugm', 'machines/mos6526/mos6526.ugm'];
 
-const CLOCK = 17734475 / 18;
-export const C64_FRAME = 63 * 312; // ticks in a frame
+const CLOCKS = [17734475 / 18, 45000000 / 44]; // PAL, NTSC
+export const C64_FRAME = 63 * 312; // ticks in a frame with PAL
 const WIDTH = 384;
-const HEIGHT = 272;
+const HEIGHTS = [272, 235];
+const FRAMES = [63 * 312, 65 * 263];
 const BORDER = 14;
 const BACKGROUND = 6;
 const FREQUENCY = 7492;
-const TONE_HZ = (FREQUENCY * CLOCK) / 2 ** 24;
 
-// machines/vic-ii's palette (mos6569.ugm, PALETTE).
+// machines/vic-ii's palette (vic_ii.ugm, PALETTE).
 const PALETTE = [
   0x000000, 0xffffff, 0x813338, 0x75cec8, 0x8e3c97, 0x56ac4d, 0x2e2c9b, 0xedf171,
   0x8e5029, 0x553800, 0xc46c71, 0x4a4a4a, 0x7b7b7b, 0xa9ff9f, 0x706deb, 0xb2b2b2,
@@ -139,13 +142,54 @@ export function testCard(): Uint8Array {
   return out;
 }
 
+type Chip = readonly [number, Uint8Array]; // its address and its bytes
+export function crtFile(kind: number, exrom: number, game: number, chips: readonly Chip[]): Uint8Array {
+  const word = (v: number): number[] => [v >> 8, v & 255];
+  const text = (t: string, n: number): number[] => Array.from({ length: n }, (_, k) => t.charCodeAt(k) || (n === 16 ? 32 : 0));
+  const chip = ([at, bytes]: Chip, bank: number): number[] =>
+    [...text('CHIP', 4), 0, 0, ...word(16 + bytes.length), 0, 0, ...word(kind === 0 ? 0 : bank), ...word(at), ...word(bytes.length), ...bytes];
+  return Uint8Array.from([
+    ...text('C64 CARTRIDGE', 16), 0, 0, 0, 0x40, 1, 0, 0, kind, exrom, game, 0, 0, 0, 0, 0, 0, ...text('UGM TEST CARD', 32), ...chips.flatMap(chip),
+  ]);
+}
+export const testCardFile = (): Uint8Array => crtFile(0, 1, 0, [[0x8000, testCard().subarray(0, 8192)], [0xe000, testCard().subarray(8192)]]);
+
+// Whether each bank of a .crt file of a kind comes to $8000 when the program chooses it.
+const BANK_BYTE = (bank: number): number => (37 * bank + 11) & 255;
+const BANKS = image(assemble(`.org $E000
+start: SEI
+ LDX #$37
+ STX $01
+ LDX #$2F
+ STX $00
+ LDX #0
+loop: STX $DE00
+ LDA $9ABC
+ STA $0400,X
+ INX
+ CPX #64
+ BNE loop
+hold: JMP hold
+.org $FFFA
+.word start, start, start`), 0xe000, 0x10000, 0);
+function banks(design: Design, kind: number, name: string): ItemResult {
+  const m = wasm(design);
+  const chip = (_: unknown, k: number): Chip => [0x8000, new Uint8Array(8192).fill(BANK_BYTE(k), 0x1abc, 0x1abd)];
+  m.writeMemory(m.memSlot('board.cart.rom'), Uint32Array.from(crtFile(kind, 0, 1, Array.from({ length: 64 }, chip))));
+  m.writeMemory(m.memSlot('board.kernal'), Uint32Array.from(BANKS));
+  m.run(4000, [], () => true);
+  const wrong = Array.from({ length: 64 }, (_, k) => k).filter((k) => Number(m.memValue(m.memSlot('board.ram'), 0x400 + k)) !== BANK_BYTE(k));
+  return { id: `the banks of a .crt file of kind ${kind} (${name})`, passed: wrong.length === 0 ? 1 : 0, total: 1, failures: wrong.length === 0 ? [] : [`other bytes from the banks ${wrong.join(', ')}`] };
+}
+
 // The picture that the card's tables give, as 0xRRGGBB pixels.
-export function testCardPicture(): Uint32Array {
-  const out = new Uint32Array(WIDTH * HEIGHT);
-  for (let py = 0; py < HEIGHT; py++) {
-    const line = py + 16;
+export function testCardPicture(ntsc: 0 | 1): Uint32Array {
+  const height = HEIGHTS[ntsc];
+  const out = new Uint32Array(WIDTH * height);
+  for (let py = 0; py < height; py++) {
+    const line = ntsc === 1 ? (py + 41) % 263 : py + 16;
     for (let px = 0; px < WIDTH; px++) {
-      const x = px < 8 ? px + 0x1f0 : px - 8; // X $1F0..$1F7, then 0..
+      const x = px < 8 ? px + (ntsc === 1 ? 0x1f8 : 0x1f0) : px - 8; // the X before 0, then 0..
       let colour = BACKGROUND;
       let foreground = false;
       const inside = x >= 24 && x <= 343 && line >= 51 && line <= 250;
@@ -203,37 +247,52 @@ function frequency(samples: Int32Array, rate: number): { hz: number; span: numbe
   return { hz: count > 0 ? (count * rate) / (last - first) : 0, span: high - low };
 }
 
+// What a machine that runs the card shows and sounds: the two parts of the check, their names after `name`.
+export function judgeCard(s: Session, ntsc: 0 | 1, name: string): ItemResult[] {
+  const [frame, height, clock] = [FRAMES[ntsc], HEIGHTS[ntsc], CLOCKS[ntsc]];
+  const hz = (FREQUENCY * clock) / 2 ** 24;
+  s.run(frame * 19 + frame / 2 | 0);
+  const shown = s.run(frame, { untilFrame: true }).frames[0];
+  const expected = testCardPicture(ntsc);
+  const picture: ItemResult = { id: `${name}the picture: sixteen colour bars over a checkerboard, and eight sprites`, passed: 0, total: 1, failures: [] };
+  if (!shown || shown.width !== WIDTH || shown.height !== height) {
+    picture.failures.push(`the frame is ${shown ? `${shown.width} x ${shown.height}` : 'missing'}, not ${WIDTH} x ${height}`);
+  } else {
+    const rgba = shown.rgba;
+    let wrong = 0;
+    let firstWrong = '';
+    for (let i = 0; i < expected.length; i++) {
+      const got = (rgba[i * 4] << 16) | (rgba[i * 4 + 1] << 8) | rgba[i * 4 + 2];
+      if (got !== expected[i]) {
+        if (wrong === 0) firstWrong = `(${i % WIDTH}, ${Math.floor(i / WIDTH)}) is ${got.toString(16)}, not ${expected[i].toString(16)}`;
+        wrong++;
+      }
+    }
+    if (wrong === 0) picture.passed = 1;
+    else picture.failures.push(`${wrong} pixels differ; the first: ${firstWrong}`);
+  }
+  const sound = s.run(frame * 60).audio;
+  const got = frequency(sound.find((x) => x.name === 'sound')!.channels[0], clock / 20);
+  const ok = got.span > 0 && Math.abs(got.hz - hz) <= 1;
+  const tone: ItemResult = { id: `${name}the SID's tone: ${hz.toFixed(2)} Hz`, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [`${got.hz.toFixed(2)} Hz (from ${got.span} apart at most), not ${hz.toFixed(2)} Hz`] };
+  return [picture, tone];
+}
+
 export const c64TestCard: Check = {
   id: 'c64-test-card',
   machine: 'c64',
   async run(env: CheckEnv): Promise<CheckResult> {
-    const design = elaborate(await Promise.all(C64_FILES.map(async (file) => ({ file, text: await env.text(file) }))), 'c64(CART = 3)');
-    const s = new Session(design, wasm);
-    s.load('cartridge', testCard());
-    s.run(C64_FRAME * 19 + C64_FRAME / 2);
-    const shown = s.run(C64_FRAME, { untilFrame: true }).frames[0];
-    const expected = testCardPicture();
-    const picture: ItemResult = { id: 'the picture: sixteen colour bars over a checkerboard, and eight sprites', passed: 0, total: 1, failures: [] };
-    if (!shown || shown.width !== WIDTH || shown.height !== HEIGHT) {
-      picture.failures.push(`the frame is ${shown ? `${shown.width} x ${shown.height}` : 'missing'}, not ${WIDTH} x ${HEIGHT}`);
-    } else {
-      const rgba = shown.rgba;
-      let wrong = 0;
-      let firstWrong = '';
-      for (let i = 0; i < expected.length; i++) {
-        const got = (rgba[i * 4] << 16) | (rgba[i * 4 + 1] << 8) | rgba[i * 4 + 2];
-        if (got !== expected[i]) {
-          if (wrong === 0) firstWrong = `(${i % WIDTH}, ${Math.floor(i / WIDTH)}) is ${got.toString(16)}, not ${expected[i].toString(16)}`;
-          wrong++;
-        }
-      }
-      if (wrong === 0) picture.passed = 1;
-      else picture.failures.push(`${wrong} pixels differ; the first: ${firstWrong}`);
-    }
-    const sound = s.run(C64_FRAME * 60).audio;
-    const got = frequency(sound.find((x) => x.name === 'sound')!.channels[0], CLOCK / 20);
-    const ok = got.span > 0 && Math.abs(got.hz - TONE_HZ) <= 1;
-    const tone: ItemResult = { id: `the SID's tone: ${TONE_HZ.toFixed(2)} Hz`, passed: ok ? 1 : 0, total: 1, failures: ok ? [] : [`${got.hz.toFixed(2)} Hz (from ${got.span} apart at most), not ${TONE_HZ.toFixed(2)} Hz`] };
-    return { check: this.id, unit: 'part', items: [picture, tone] };
+    const files = await Promise.all(C64_FILES.map(async (file) => ({ file, text: await env.text(file) })));
+    const judged = (root: string, card: Uint8Array, ntsc: 0 | 1, name: string): ItemResult[] => {
+      const s = new Session(elaborate(files, root), wasm);
+      s.load('cartridge', card);
+      return judgeCard(s, ntsc, name);
+    };
+    return { check: this.id, unit: 'part', items: [
+      ...judged('c64(CART = 3)', testCard(), 0, ''),
+      ...judged('c64(CART = 3, NTSC = 1)', testCard(), 1, 'with NTSC, '),
+      ...judged('c64(CART = 5)', testCardFile(), 0, 'from a .crt file, '),
+      banks(elaborate(files, 'c64(CART = 5)'), 5, 'Ocean'), banks(elaborate(files, 'c64(CART = 5)'), 19, 'Magic Desk'),
+    ] };
   },
 };

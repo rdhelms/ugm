@@ -1,0 +1,56 @@
+{
+  "machine": "tms1000-games",
+  "name": "Electronic games with a TMS1000",
+  "summary": "Simon, Merlin, Electronic Quarterback and 52 more games of 1974 to 1984 that are one chip of Texas Instruments, lamps, keys and a sounder. What the chip is wired to differs from game to game, so UGM reads the wiring as data. A game runs with the ROMs of its chip, which you supply.",
+  "parts": {
+    "tms1000_game": {
+      "name": "An electronic game",
+      "about": "The chip, its two tables, and the lamps, keys and sounder that the game's board joins to its pins.",
+      "members": {
+        "cpu": "Processor (TMS1000, TMS1100 or TMS1400)",
+        "micro_table": "Table of what the adder does",
+        "output_table": "Table of the pins O",
+        "panel": "Keys of the pads",
+        "rom": "Program ROM",
+        "board": "What the pins are joined to, and the front",
+        "wiring": "The pads' keys",
+        "colours": "Colours",
+        "brightness": "Brightness of the lamps",
+        "picture": "Picture"
+      }
+    },
+    "logic_array": {
+      "name": "Programmable logic array",
+      "about": "Holds a table that the customer ordered, read from the text that describes it.",
+      "members": {
+        "table": "Table"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's TMS1000 games (hh_tms1k.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/handheld/hh_tms1k.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's TMS1000 family (tms1k_base.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/tms1000/tms1k_base.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Wilbert Pol, hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's Reader of logic array files (plaparse.cpp)",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/lib/util/plaparse.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles, Curt Coder, hap",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

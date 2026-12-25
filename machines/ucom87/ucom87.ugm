@@ -1,0 +1,972 @@
+// NEC's uCOM-87 microcontrollers: the uPD7801 (root ucom87) and the uPD78C06 (root upd78c06, CMOS = 1), which leaves out
+// some of the registers, the instructions and the pins and adds a clock divider, a timer that goes on by itself and two
+// ways to stand by.
+//
+// One tick of `clock_enable` is one clock of the processor: 2 periods of the uPD7801's crystal, 4 of the uPD78C06's. An
+// instruction's first byte is read in 4 clocks (`opcode` is 1), every other byte in 3, or in 4 where it is part of the
+// code. The uPD78C06 takes 2 more for each byte of the program that comes from its own ROM. While `rd` or `wr` is 1 for
+// memory, or `io` with it for the ports of IN and OUT, the last of the clocks is that with `last`: the processor takes
+// `din` then, and it repeats that clock while `wait` is 1. The chip's 128 bytes of RAM, from 0xFF80 on, are inside; its
+// 4 KiB of ROM, from 0 on, are outside this component, on the same bus as everything else.
+//
+// An interrupt is taken between instructions. `int0` counts while it is 1; `int1` counts when it rises; `int2` when it
+// rises or falls, as bit 5 of the mask register says.
+//
+// Sources: NEC's data sheet of the uPD7801 (1981) in its 1982 microcomputer catalog (https://archive.org/details/
+// bitsavers_necdatabooterCatalog_28821093, pages 269 to 293) and its descriptions of the uPD78C05 (1981) and the uPD78C06
+// (1984) (https://frank.yueksel.org/other/sos/), for the instructions, their clocks, the flags, the timers, the registers
+// and the reset; and MAME's upd7810 (BSD-3-Clause; see about.json derivedFrom) for the codes of the special registers,
+// the bits of the mask register and SOFTI after a skip. In these MAME differs from NEC, and this follows NEC: the
+// timers' periods, JRE's clocks, the clocks of a program outside the uPD78C06, its HALT, and CY after BLOCK.
+//
+// What the sources leave open, and is assumed: in which clocks of an instruction its data moves (here right after its
+// own bytes); a skipped instruction takes the clocks in which its bytes are read; the interrupt's 4 clocks come on top of
+// the three bytes that it stores; the codes that NEC does not list do nothing, or on the uPD78C06 what they do on the
+// uPD7801; DAA adds 6 to a half byte above 9 or after its carry; the uPD7801's serial port uses its own clock; the
+// uPD78C06 goes on at once when `release` ends its STOP. Not described: the uPD7801's HOLD.
+
+component upd78c06 = ucom87(CMOS = 1);
+
+component ucom87(CMOS: u1 = 0) {
+  in clock_enable: u1;
+  in reset: u1;
+  in din: u8;
+  in wait: u1;
+  in int0: u1;
+  in int1: u1;
+  in int2: u1;
+  in release: u1;     // REL
+  in pb_in: u8;       // the pins as others drive them
+  in pc_in: u8;
+  in si: u1;
+  in sck_in: u1;
+  out addr: u16;
+  out rd: u1;
+  out wr: u1;
+  out io: u1;
+  out dout: u8;
+  out opcode: u1;
+  out last: u1;
+  out pa: u8;
+  out pb: u8;         // the latch; mode_b has a 1 for each pin that is an input
+  out mode_b: u8;
+  out pc_out: u8;
+  out to: u1;
+  out so: u1;
+  out sck: u1;
+  out port_e: u16;    // what PEX and PEN put on the pins of the address
+  out port_e_mode: u2; // 0 the address, 1 PEN: bits 15..12 of port_e, 2 PEX: all of it
+  out halted: u1;
+
+  const FETCH: u4 = 0;
+  const SECOND: u4 = 1;       // the rest of a code of two bytes
+  const FIRST: u4 = 2;        // the bytes after the code
+  const FINAL: u4 = 3;
+  const READ: u4 = 4;
+  const WRITE: u4 = 5;
+  const INSIDE: u4 = 6;       // clocks without the bus
+  const HALTED: u4 = 7;
+  const STOPPED: u4 = 8;
+
+  reg st: u4;
+  reg left: u4;               // the clocks after this one
+  reg op: u8;
+  reg sec: u8;
+  reg w0: u8;                 // the first byte after the code
+  reg w1: u8;
+  reg skip: u1;               // this instruction is read and does nothing
+  reg ea: u16;
+  reg more: u2;               // the bytes to move after this one
+  reg down: u1;               // they lie below it
+  reg queue: u24;             // bytes to write, the next in bits 7..0; bytes read, the newest in bits 23..16
+  reg vector: u8;
+  reg halting: u1;
+  wire byte: u8;              // what the bus or the chip's RAM gives
+
+  mem ram: u8[128];
+  mem r: u8[16];              // V, A, B, C, D, E, H and L, and the alternate ones
+  reg other_va: u1;
+  reg other: u1;
+  reg sp: u16;
+  reg pc: u16;
+  reg z: u1;
+  reg sk: u1;
+  reg hc: u1;
+  reg l1: u1;                 // the instruction before was MVI A
+  reg l0: u1;                 // the instruction before was MVI L or LXI H
+  reg cy: u1;
+  reg enabled: u1;
+
+  reg mk: u8 = 0xff;          // the mask register: INT0, the timer, INT1, INT2, the serial port, INT2's edge
+  reg ft: u1;                 // the requests
+  reg f1: u1;
+  reg f2: u1;
+  reg fs: u1;
+  reg was1: u1;
+  reg was2: u1;
+
+  reg pa_latch: u8;
+  reg pb_latch: u8;
+  reg pc_latch: u8;
+  reg mb: u8 = 0xff;
+  reg mc: u8 = 0xff;
+  reg pe: u16;
+  reg pe_mode: u2;
+
+  reg tm: u12 = 0xfff;
+  reg tmm: u3;
+  reg counter: u12 = 0xfff;
+  reg divide: u3;
+  reg divide16: u4;
+  reg timer_out: u1;
+  reg timed: u1 = 1;          // the timer counts
+
+  reg serial: u8;
+  reg bits: u4;               // still to move
+  reg clocked: u1 = 1;
+  reg sending: u1;
+  reg sak: u1 = 1;
+  reg external: u1 = 1;
+  reg sck_was: u1 = 1;
+  reg sc: u3 = 7;             // bits 2..0 of the stand-by control register
+
+  fn at(n: u3) -> u4 { return cat(n[2:1] == 0 ? other_va : other, n); }
+  fn get(n: u3) -> u8 { return CMOS == 1 && n == 0 ? 0xff : r[at(n)]; }
+  proc set(n: u3, v: u8) { r[at(n)] = v; }
+  // The pairs: VA or SP is 0, BC 1, DE 2, HL 3.
+  fn pair(p: u2) -> u16 { return cat(get(cat(p, 1'd0)), get(cat(p, 1'd1))); }
+  proc set_pair(p: u2, v: u16) {
+    set(cat(p, 1'd0), v[15:8]);
+    set(cat(p, 1'd1), v[7:0]);
+  }
+  fn psw() -> u8 { return cat(1'd0, z, sk, hc, l1, l0, 1'd0, cy); }
+  proc plain_flags() {
+    sk = 0;
+    l1 = 0;
+    l0 = 0;
+  }
+
+  // The operations, by the number that the codes give them.
+  const ANA: u4 = 1;
+  const XRA: u4 = 2;
+  const ORA: u4 = 3;
+  const ADDNC: u4 = 4;
+  const GTA: u4 = 5;
+  const SUBNB: u4 = 6;
+  const LTA: u4 = 7;
+  const ADD: u4 = 8;
+  const ONA: u4 = 9;
+  const ADC: u4 = 10;
+  const OFFA: u4 = 11;
+  const SUB: u4 = 12;
+  const NEA: u4 = 13;
+  const SBB: u4 = 14;
+  const EQA: u4 = 15;
+
+  fn stores(what: u4) -> u1 { return what[0] == 0 || what == ANA || what == ORA; }
+  fn carry_in(what: u4) -> u1 { return what == GTA ? 1 : what == ADC || what == SBB ? cy : 0; }
+  fn sum(what: u4, x: u8, y: u8) -> u9 {
+    let by: u9 = zext(y, 9) + zext(carry_in(what), 9);
+    return what == ADDNC || what == ADD || what == ADC ? zext(x, 9) + by : zext(x, 9) - by;
+  }
+  fn half(what: u4, x: u8, y: u8) -> u5 {
+    let by: u5 = zext(y[3:0], 5) + zext(carry_in(what), 5);
+    return what == ADDNC || what == ADD || what == ADC ? zext(x[3:0], 5) + by : zext(x[3:0], 5) - by;
+  }
+  fn result(what: u4, x: u8, y: u8) -> u8 {
+    match what {
+      ANA | ONA | OFFA => { return x & y; }
+      XRA => { return x ^ y; }
+      ORA => { return x | y; }
+      _ => {
+        let all: u9 = sum(what, x, y);
+        return all[7:0];
+      }
+    }
+  }
+  proc judge(what: u4, x: u8, y: u8) {
+    let v: u8 = result(what, x, y);
+    let all: u9 = sum(what, x, y);
+    let low: u5 = half(what, x, y);
+    let zero: u1 = v == 0;
+    match what {
+      ANA | XRA | ORA => {}
+      ONA => { sk = ~zero; }
+      OFFA => { sk = zero; }
+      _ => {
+        match what {
+          ADDNC | SUBNB | GTA => { sk = ~all[8]; }
+          LTA => { sk = all[8]; }
+          NEA => { sk = ~zero; }
+          EQA => { sk = zero; }
+          _ => {}
+        }
+        cy = all[8];
+        hc = low[4];
+      }
+    }
+    z = zero;
+  }
+  // The register n and the operand y.
+  proc operate(what: u4, n: u3, y: u8) {
+    let x: u8 = get(n);
+    let v: u8 = result(what, x, y);
+    judge(what, x, y);
+    if stores(what) == 1 { set(n, v); }
+  }
+  proc count(x: u8, by: u8) {
+    let v: u8 = x + by;
+    z = v == 0;
+    sk = by == 1 ? v == 0 : v == 0xff;
+    hc = by == 1 ? v[3:0] == 0 : v[3:0] == 15;
+  }
+  proc adjust() {
+    let x: u8 = get(1);
+    let low: u1 = x[3:0] > 9 || hc == 1;
+    let high: u1 = x > 0x99 || cy == 1;
+    let half_sum: u5 = zext(x[3:0], 5) + (low == 1 ? 6 : 0);
+    let v: u8 = x + cat(high == 1 ? 4'd6 : 4'd0, low == 1 ? 4'd6 : 4'd0);
+    set(1, v);
+    z = v == 0;
+    hc = half_sum[4];
+    cy = high;
+  }
+
+  // What reading a port or another special register gives.
+  fn special(n: u4) -> u8 {
+    match n {
+      0 => { return pa_latch; }
+      1 => { return pb_in & mb | pb_latch & ~mb; }
+      2 => {
+        let inputs: u8 = cat(6'b100001, mc[1:0]);
+        return CMOS == 1 ? pc_in : pc_in & inputs | pc_out & ~inputs;
+      }
+      3 => { return mk; }
+      8 => { return serial; }
+      9 => { return zext(tmm, 8); }
+      11 => { return cat(4'd0, release, sc); }
+      _ => { return 0xff; }
+    }
+  }
+  proc set_special(n: u4, v: u8) {
+    match n {
+      0 => { pa_latch = v; }
+      1 => { pb_latch = v; }
+      2 => { pc_latch = v; }
+      3 => { mk = v; }
+      4 => { mb = v; }
+      5 => { mc = v; }
+      6 => { tm = cat(CMOS == 1 ? 4'd0 : tm[11:8], v); }
+      7 => { if CMOS == 0 { tm = cat(v[3:0], tm[7:0]); } }
+      8 => {
+        serial = v;
+        sak = 1;
+      }
+      9 => { tmm = v[2:0]; }
+      10 => { external = v[6]; }
+      11 => {
+        if CMOS == 1 {
+          sc = v[2:0];
+          halting = ~v[4] | ~v[0];
+        }
+      }
+      _ => {}
+    }
+  }
+
+  proc start_timer() {
+    counter = CMOS == 1 ? 0 : tm;
+    divide = 0;
+    divide16 = 0;
+    timer_out = ~CMOS;
+    timed = 1;
+  }
+
+  // One of the requests: 0 INT0, 1 the timer, 2 INT1, 3 INT2, 4 the serial port.
+  fn request(n: u3) -> u1 { return n == 0 ? int0 : n == 1 ? ft : n == 2 ? f1 : n == 3 ? f2 : n == 4 ? fs : 0; }
+  proc clear_request(n: u3) {
+    match n {
+      1 => { ft = 0; }
+      2 => { f1 = 0; }
+      3 => { f2 = 0; }
+      4 => { fs = 0; }
+      _ => {}
+    }
+  }
+  fn wanted() -> u1 {
+    return (int0 & ~mk[0] | ft & ~mk[1] | f1 & ~mk[2]) | (CMOS == 1 ? 0 : f2 & ~mk[3] | fs & ~mk[4]);
+  }
+
+  // Between instructions.
+  proc read_program(next: u4, clocks: u4) {
+    st = next;
+    left = clocks - 1 + (CMOS == 1 && pc[15:12] == 0 ? 2 : 0);
+  }
+  proc finish() {
+    if enabled == 1 && wanted() == 1 {
+      enabled = 0;
+      if (int0 & ~mk[0]) == 1 {
+        vector = 0x04;
+      } else if (ft & ~mk[1]) == 1 {
+        vector = 0x08;
+        ft = 0;
+      } else if (f1 & ~mk[2]) == 1 {
+        vector = 0x10;
+        f1 = 0;
+      } else if (f2 & ~mk[3]) == 1 {
+        vector = 0x20;
+        f2 = 0;
+      } else {
+        vector = 0x40;
+        fs = 0;
+      }
+      op = 0x72;
+      push(cat(pc[7:0], pc[15:8], psw()), 3);
+      plain_flags();
+    } else {
+      read_program(FETCH, 4);
+    }
+  }
+  proc rest(clocks: u4) {
+    if clocks == 0 {
+      finish();
+    } else {
+      st = INSIDE;
+      left = clocks - 1;
+    }
+  }
+  proc access(what: u4, where: u16, bytes: u2) {
+    st = what;
+    left = 2;
+    ea = where;
+    more = bytes - 1;
+    down = 0;
+  }
+  proc push(v: u24, bytes: u2) {
+    access(WRITE, sp - 1, bytes);
+    queue = v;
+    down = 1;
+    sp = sp - zext(bytes, 16);
+  }
+  proc pull(bytes: u2) {
+    access(READ, sp, bytes);
+    sp = sp + zext(bytes, 16);
+  }
+  proc store(where: u16, v: u8) {
+    access(WRITE, where, 1);
+    queue = zext(v, 24);
+  }
+
+  fn is_prefix(o: u8) -> u1 {
+    match o {
+      0x48 | 0x4C | 0x4D | 0x60 | 0x64 | 0x70 | 0x74 => { return 1; }
+      _ => { return 0; }
+    }
+  }
+  // The bytes after the code.
+  fn bytes_after() -> u2 {
+    match op {
+      0x04 | 0x14 | 0x24 | 0x34 | 0x44 | 0x54 | 0x71 => { return 2; }
+      0x05 | 0x15 | 0x25 | 0x35 | 0x45 | 0x55 | 0x65 | 0x75 => { return 2; }
+      0x20 | 0x28 | 0x30 | 0x38 | 0x49 | 0x4A | 0x4B | 0x4E | 0x4F | 0x64 | 0x74 => { return 1; }
+      0x70 => { return sec[7] == 1 ? 0 : 2; }
+      _ => {
+        if op[7] == 0 && op[2:1] == 3 && (op[3] == 0 && op != 0x06) { return 1; }
+        return op[7:3] == 0b01011 || op[7:3] == 0b01101 || op[7:3] == 0b01111 ? 1 : 0;
+      }
+    }
+  }
+  // The number of an operation with an immediate byte, and of one in a code's second byte.
+  fn immediate() -> u4 { return cat(op[6:4], op[2:0] == 6 ? 1'd0 : 1'd1); }
+  fn working() -> u16 { return cat(get(0), w0); }
+  fn word() -> u16 { return cat(w1, w0); }
+
+  // The address in the pair that n names, which counts up for 4 and 5 and down for 6 and 7.
+  fn indirect(n: u3) -> u2 { return n[2] == 1 ? cat(1'd1, n[0]) : n[1:0]; }
+  proc step(n: u3) {
+    let p: u2 = indirect(n);
+    let v: u16 = pair(p);
+    if n[2] == 1 { set_pair(p, n[1] == 1 ? v - 1 : v + 1); }
+  }
+
+  proc shift(n: u3, right: u1, through: u1) {
+    let x: u8 = get(n);
+    let into: u1 = through == 1 ? cy : 0;
+    set(n, right == 1 ? cat(into, x[7:1]) : cat(x[6:0], into));
+    cy = right == 1 ? x[0] : x[7];
+  }
+
+  // The codes that begin with 0x48.
+  proc execute_48() {
+    if sec[7:6] != 0 {
+      finish();
+    } else if sec[3:0] == 14 {
+      let v: u16 = pair(sec[5:4]);
+      push(cat(8'd0, v[7:0], v[15:8]), 2);
+    } else if sec[3:0] == 15 {
+      pull(2);
+    } else if sec[5] == 0 {
+      let want: u1 = ~sec[4];
+      match sec[3:0] {
+        0 | 1 | 2 | 3 | 4 => {
+          sk = request(sec[2:0]) == want;
+          clear_request(sec[2:0]);
+        }
+        10 => { sk = cy == want; }
+        12 => { sk = z == want; }
+        _ => {}
+      }
+      finish();
+    } else {
+      match sec[4:0] {
+        0 => {
+          if enabled == 0 {
+            enabled = 1;
+            read_program(FETCH, 4);
+          } else {
+            finish();
+          }
+        }
+        4 => {
+          enabled = 0;
+          finish();
+        }
+        10 | 11 => {
+          cy = sec[0];
+          finish();
+        }
+        12 => {
+          pe = cat(pair(1)[15:12], pe[11:0]);
+          pe_mode = 1;
+          rest(3);
+        }
+        13 => {
+          pe = pair(1);
+          pe_mode = 2;
+          rest(3);
+        }
+        28 => {
+          pe_mode = 0;
+          rest(CMOS == 1 ? 0 : 3);
+        }
+        24 | 25 => { access(READ, pair(3), 1); }
+        _ => {
+          if sec[4:3] == 2 { shift(sec[1] == 1 ? 3 : 1, sec[0], ~sec[2]); }
+          finish();
+        }
+      }
+    }
+  }
+
+  // The codes that begin with 0x70.
+  proc execute_70() {
+    if sec[7] == 1 {
+      if sec[2:0] == 0 || sec[6:3] == 0 {
+        finish();
+      } else {
+        access(READ, pair(indirect(sec[2:0])), 1);
+        step(sec[2:0]);
+      }
+    } else if sec[6:3] == 13 {
+      access(READ, word(), 1);
+    } else if sec[6:3] == 15 {
+      store(word(), get(sec[2:0]));
+    } else if sec[6] == 0 && sec[3:0] == 14 {
+      let v: u16 = sec[5:4] == 0 ? sp : pair(sec[5:4]);
+      access(WRITE, word(), 2);
+      queue = zext(v, 24);
+    } else if sec[6] == 0 && sec[3:0] == 15 {
+      access(READ, word(), 2);
+    } else {
+      finish();
+    }
+  }
+
+  proc immediate_to(what: u4, y: u8) {
+    if sec[7] == 0 {
+      operate(what, sec[2:0], y);
+      finish();
+    } else if sec[2] == 1 {
+      finish();
+    } else {
+      let x: u8 = special(sec[3:0] & 3);
+      let v: u8 = result(what, x, y);
+      judge(what, x, y);
+      if stores(what) == 1 {
+        set_special(sec[3:0] & 3, v);
+        rest(6);
+      } else {
+        rest(3);
+      }
+    }
+  }
+
+  // The instruction's bytes are there.
+  proc execute() {
+    if op[7] == 1 {
+      if op[6] == 0 {
+        push(cat(8'd0, pc[7:0], pc[15:8]), 2);
+      } else {
+        pc = pc + sext(op[5:0], 16);
+        rest(CMOS == 1 ? 6 : 9);
+      }
+    } else {
+      match op {
+        0x01 => {
+          halting = 1;
+          rest(2);
+        }
+        0x02 | 0x12 | 0x22 | 0x32 | 0x03 | 0x13 | 0x23 | 0x33 => {
+          let by: u16 = op[0] == 1 ? 0xffff : 1;
+          if op[5:4] == 0 { sp = sp + by; } else { set_pair(op[5:4], pair(op[5:4]) + by); }
+          rest(3);
+        }
+        0x04 => {
+          sp = word();
+          finish();
+        }
+        0x14 | 0x24 => {
+          set_pair(op[5:4], word());
+          finish();
+        }
+        0x34 => {
+          if l0 == 0 { set_pair(3, word()); }
+          l0 = 1;
+          finish();
+        }
+        0x05 | 0x15 | 0x25 | 0x35 | 0x45 | 0x55 | 0x65 | 0x75 | 0x20 | 0x30 | 0x28 => { access(READ, working(), 1); }
+        0x58 | 0x59 | 0x5A | 0x5B | 0x5C | 0x5D | 0x5E | 0x5F => { access(READ, working(), 1); }
+        0x07 | 0x16 | 0x17 | 0x26 | 0x27 | 0x36 | 0x37 | 0x46 | 0x47 | 0x56 | 0x57 | 0x66 | 0x67 | 0x76 | 0x77 => {
+          operate(immediate(), 1, w0);
+          finish();
+        }
+        0x08 | 0x18 => { pull(2); }
+        0x62 => { pull(3); }
+        0x09 => {
+          bits = 8;
+          clocked = 1;
+          finish();
+        }
+        0x19 => {
+          start_timer();
+          finish();
+        }
+        0x0A | 0x0B | 0x0C | 0x0D | 0x0E | 0x0F => {
+          set(1, get(op[2:0]));
+          finish();
+        }
+        0x1A | 0x1B | 0x1C | 0x1D | 0x1E | 0x1F => {
+          set(op[2:0], get(1));
+          finish();
+        }
+        0x10 => {
+          other_va = ~other_va;
+          finish();
+        }
+        0x11 => {
+          other = ~other;
+          finish();
+        }
+        0x21 => { access(READ, pc + 1 + zext(get(1), 16), 2); }
+        0x29 | 0x2A | 0x2B | 0x2C | 0x2D | 0x2E | 0x2F => {
+          access(READ, pair(indirect(op[2:0])), 1);
+          step(op[2:0]);
+        }
+        0x31 => { access(READ, pair(3), 1); }
+        0x38 => { store(working(), get(1)); }
+        0x39 | 0x3A | 0x3B | 0x3C | 0x3D | 0x3E | 0x3F => {
+          store(pair(indirect(op[2:0])), get(1));
+          step(op[2:0]);
+        }
+        0x41 | 0x42 | 0x43 | 0x51 | 0x52 | 0x53 => {
+          let by: u8 = op[4] == 1 ? 0xff : 1;
+          let n: u3 = zext(op[1:0], 3);
+          let x: u8 = get(n);
+          count(x, by);
+          set(n, x + by);
+          finish();
+        }
+        0x44 | 0x63 | 0x78 | 0x79 | 0x7A | 0x7B | 0x7C | 0x7D | 0x7E | 0x7F => { push(cat(8'd0, pc[7:0], pc[15:8]), 2); }
+        0x48 => { execute_48(); }
+        0x49 | 0x4A | 0x4B => { store(pair(op[1:0]), w0); }
+        0x4C => {
+          if sec[7:6] == 3 {
+            set(1, special(sec[3:0]));
+            if sec[3:0] == 8 { sak = 1; }
+            rest(3);
+          } else {
+            access(READ, cat(get(2), sec), 1);
+          }
+        }
+        0x4D => {
+          if sec[7:6] == 3 {
+            set_special(sec[3:0], get(1));
+            rest(3);
+          } else {
+            store(cat(get(2), sec), get(1));
+          }
+        }
+        0x4E | 0x4F => {
+          pc = pc + cat(op[0] == 1 ? 8'hff : 8'd0, w0);
+          rest(6);
+        }
+        0x54 => {
+          pc = word();
+          finish();
+        }
+        0x60 => {
+          let what: u4 = sec[6:3];
+          if what == 0 || sec[7] == 0 && (what == ONA || what == OFFA) {
+            finish();
+          } else {
+            operate(what, sec[7] == 1 ? 1 : sec[2:0], get(sec[7] == 1 ? sec[2:0] : 1));
+            finish();
+          }
+        }
+        0x61 => {
+          adjust();
+          finish();
+        }
+        0x64 => { if sec[6:3] == 0 { finish(); } else { immediate_to(sec[6:3], w0); } }
+        0x68 | 0x6A | 0x6B | 0x6C | 0x6D | 0x6E => {
+          set(op[2:0], w0);
+          finish();
+        }
+        0x69 => {
+          if l1 == 0 { set(1, w0); }
+          l1 = 1;
+          finish();
+        }
+        0x6F => {
+          if l0 == 0 { set(7, w0); }
+          l0 = 1;
+          finish();
+        }
+        0x70 => { execute_70(); }
+        0x71 => { store(working(), w1); }
+        0x72 => {
+          vector = 0x60;
+          push(cat(pc[7:0], pc[15:8], psw()), 3);
+          plain_flags();
+        }
+        0x73 => {
+          pc = pair(1);
+          finish();
+        }
+        0x74 => { if sec[7] == 0 || sec[2:0] != 0 || sec[6:3] == 0 { finish(); } else { access(READ, working(), 1); } }
+        _ => { finish(); }
+      }
+    }
+  }
+
+  // The last byte of a READ is there: v, or the word from the two last bytes.
+  proc got(v: u8, both: u16) {
+    if op[7] == 1 {
+      pc = both;
+      rest(3);
+    } else {
+      match op {
+        0x05 | 0x15 => {
+          judge(immediate(), v, w1);
+          store(ea, result(immediate(), v, w1));
+        }
+        0x25 | 0x35 | 0x45 | 0x55 | 0x65 | 0x75 => {
+          judge(immediate(), v, w1);
+          finish();
+        }
+        0x20 | 0x30 => {
+          let by: u8 = op[4] == 1 ? 0xff : 1;
+          count(v, by);
+          store(ea, v + by);
+        }
+        0x28 | 0x29 | 0x2A | 0x2B | 0x2C | 0x2D | 0x2E | 0x2F | 0x4C => {
+          set(1, v);
+          finish();
+        }
+        0x58 | 0x59 | 0x5A | 0x5B | 0x5C | 0x5D | 0x5E | 0x5F => {
+          sk = (v >> op[2:0])[0];
+          finish();
+        }
+        0x08 | 0x18 => {
+          pc = both;
+          sk = op[4];
+          rest(CMOS == 1 ? 0 : 1);
+        }
+        0x62 => {
+          pc = queue[15:0];
+          z = v[6];
+          sk = v[5];
+          hc = v[4];
+          l1 = v[3];
+          l0 = v[2];
+          cy = v[0];
+          rest(CMOS == 1 ? 0 : 2);
+        }
+        0x21 => {
+          set_pair(1, both);
+          rest(9);
+        }
+        0x31 => { store(pair(2), v); }
+        0x48 => {
+          if sec[3] == 1 && sec[2:0] == 7 {
+            set_pair(sec[5:4], both);
+            rest(CMOS == 1 ? 0 : 1);
+          } else {
+            let x: u8 = get(1);
+            set(1, cat(x[7:4], sec[0] == 1 ? v[3:0] : v[7:4]));
+            store(ea, sec[0] == 1 ? cat(x[3:0], v[7:4]) : cat(v[3:0], x[3:0]));
+          }
+        }
+        0x70 => {
+          if sec[7] == 1 {
+            operate(sec[6:3], 1, v);
+          } else if sec[6] == 1 {
+            set(sec[2:0], v);
+          } else if sec[5:4] == 0 {
+            sp = both;
+          } else {
+            set_pair(sec[5:4], both);
+          }
+          finish();
+        }
+        _ => {
+          operate(sec[6:3], 1, v);
+          finish();
+        }
+      }
+    }
+  }
+
+  // The last byte of a WRITE is written.
+  proc written() {
+    if op[7] == 1 {
+      access(READ, cat(9'd1, op[5:0], 1'd0), 2);
+    } else {
+      match op {
+        0x31 => {
+          let to_go: u8 = get(3) - 1;
+          set_pair(2, pair(2) + 1);
+          set_pair(3, pair(3) + 1);
+          set(3, to_go);
+          if to_go != 0xff { pc = pc - 1; }
+          rest(3);
+        }
+        0x44 => {
+          pc = word();
+          finish();
+        }
+        0x48 => { rest(3); }
+        0x63 => {
+          pc = pair(1);
+          rest(3);
+        }
+        0x72 => {
+          pc = zext(vector, 16);
+          rest(vector == 0x60 ? 6 : 4);
+        }
+        0x78 | 0x79 | 0x7A | 0x7B | 0x7C | 0x7D | 0x7E | 0x7F => {
+          pc = cat(5'd1, op[2:0], w0);
+          rest(CMOS == 1 ? 0 : 3);
+        }
+        _ => { finish(); }
+      }
+    }
+  }
+
+  proc bytes_there() {
+    if skip == 1 {
+      skip = 0;
+      finish();
+    } else {
+      execute();
+    }
+  }
+  proc code_there() {
+    if bytes_after() == 0 { bytes_there(); } else { read_program(bytes_after() == 2 ? FIRST : FINAL, 3); }
+  }
+
+  proc stand_by() {
+    halting = 0;
+    if sc[0] == 0 {
+      st = STOPPED;
+      begin_again();
+    } else {
+      st = HALTED;
+    }
+  }
+  proc begin_again() {
+    pc = 0;
+    enabled = 0;
+    skip = 0;
+    z = 0;
+    hc = 0;
+    cy = 0;
+    plain_flags();
+    mk = 0xff;
+    ft = 0;
+    f1 = 0;
+    f2 = 0;
+    fs = 0;
+    mb = 0xff;
+    mc = 0xff;
+    sc = 7;
+    tm = CMOS == 1 ? 0xff : 0xfff;
+    counter = CMOS == 1 ? 0 : 0xfff;
+    divide = 0;
+    divide16 = 0;
+    timer_out = 0;
+    timed = 1;
+  }
+
+  comb {
+    let on_bus: u1 = st <= WRITE;
+    let own: u1 = addr[15:7] == 0x1ff;
+    addr = st == READ || st == WRITE ? ea : pc;
+    io = (st == READ || st == WRITE) && op[7:1] == 0b0100110;
+    rd = on_bus == 1 && st != WRITE && (own == 0 || io == 1);
+    wr = st == WRITE && (own == 0 || io == 1);
+    dout = queue[7:0];
+    opcode = st == FETCH;
+    last = left == 0 && (wait == 0 || (rd | wr) == 0);
+    pa = pa_latch;
+    pb = pb_latch;
+    mode_b = mb;
+    pc_out = cat(pc_latch[7], mc[6] == 1 ? pc_latch[6] : 0, mc[5] == 1 ? pc_latch[5] : io, mc[4] == 1 ? pc_latch[4] : timer_out,
+      mc[3] == 1 ? pc_latch[3] : sak, pc_latch[2:0]);
+    to = CMOS == 1 ? timer_out & (tmm[1:0] == 0) : timer_out;
+    so = sending;
+    sck = CMOS == 1 && external == 1 ? 1 : clocked;
+    port_e = pe;
+    port_e_mode = pe_mode;
+    halted = st == HALTED || st == STOPPED;
+    byte = own == 1 && io == 0 ? ram[addr[6:0]] : din;
+  }
+
+  proc count_timer() {
+    if CMOS == 1 {
+      if divide == 7 && (tmm[2] == 0 || divide16 == 15) {
+        if counter == tm {
+          counter = 0;
+          ft = 1;
+          timer_out = tm == 0 ? 1 : ~timer_out;
+          timed = tm != 0;
+        } else {
+          counter = zext(counter[7:0] + 1, 12);
+        }
+      }
+      if divide == 7 { divide16 = divide16 + 1; }
+    } else if divide == 7 {
+      if counter == 0 {
+        counter = tm;
+        ft = 1;
+        timer_out = 0;
+      } else {
+        counter = counter - 1;
+      }
+    }
+    divide = divide + 1;
+  }
+
+  proc take_bit() {
+    serial = cat(serial[6:0], si);
+    bits = bits - 1;
+    if bits == 0 {
+      fs = 1;
+      sak = 0;
+    }
+  }
+  proc move_serial() {
+    if CMOS == 1 && external == 1 {
+      if bits != 0 {
+        if sck_was == 1 && sck_in == 0 { sending = serial[7]; }
+        if sck_was == 0 && sck_in == 1 { take_bit(); }
+      }
+      sck_was = sck_in;
+    } else if bits != 0 {
+      if clocked == 1 { sending = serial[7]; } else { take_bit(); }
+      clocked = ~clocked;
+    }
+  }
+
+  tick {
+    if reset == 1 {
+      begin_again();
+      halting = 0;
+      bits = 0;
+      clocked = 1;
+      sak = 1;
+      external = 1;
+      pa_latch = 0;
+      pb_latch = 0;
+      pc_latch = 0;
+      pe_mode = 0;
+      tmm = 0;
+      read_program(FETCH, 4);
+    } else if clock_enable == 1 {
+      if st != STOPPED {
+        if timed == 1 { count_timer(); }
+        move_serial();
+      }
+      if int1 == 1 && was1 == 0 { f1 = 1; }
+      if int2 != was2 && int2 == mk[5] { f2 = 1; }
+      was1 = int1;
+      was2 = int2;
+      if st == HALTED {
+        if wanted() == 1 || CMOS == 1 && fs == 1 { finish(); }
+      } else if st == STOPPED {
+        if release == 1 { read_program(FETCH, 4); }
+      } else if last == 0 {
+        if left != 0 { left = left - 1; }
+      } else {
+        match st {
+          FETCH => {
+            op = byte;
+            pc = pc + 1;
+            skip = sk == 1 && byte != 0x72;
+            sk = byte == 0x72 ? sk : 0;
+            if byte != 0x34 && byte != 0x6F { l0 = 0; }
+            if byte != 0x69 { l1 = 0; }
+            if is_prefix(byte) == 1 { read_program(SECOND, byte[7:1] == 0b0100110 ? 3 : 4); } else { code_there(); }
+          }
+          SECOND => {
+            sec = byte;
+            pc = pc + 1;
+            code_there();
+          }
+          FIRST => {
+            w0 = byte;
+            pc = pc + 1;
+            read_program(FINAL, 3);
+          }
+          FINAL => {
+            if bytes_after() == 2 { w1 = byte; } else { w0 = byte; }
+            pc = pc + 1;
+            bytes_there();
+          }
+          READ => {
+            queue = cat(byte, queue[23:8]);
+            if more == 0 {
+              got(byte, cat(byte, queue[15:8]));
+            } else {
+              more = more - 1;
+              ea = ea + 1;
+              left = 2;
+            }
+          }
+          WRITE => {
+            if wr == 0 { ram[addr[6:0]] = queue[7:0]; }
+            queue = queue >> 8;
+            if more == 0 {
+              written();
+            } else {
+              more = more - 1;
+              ea = down == 1 ? ea - 1 : ea + 1;
+              left = 2;
+            }
+          }
+          _ => { if halting == 1 { stand_by(); } else { finish(); } }
+        }
+      }
+    }
+  }
+}

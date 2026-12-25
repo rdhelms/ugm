@@ -1,0 +1,49 @@
+{
+  "machine": "super-vision-8000",
+  "made": {
+    "test_card": {
+      "name": "UGM's test cartridge",
+      "about": "UGM's own cartridge, which shows a lamp for each key, the picture's modes, and plays three tones, under UGM's licence (MIT or Apache 2.0)",
+      "module": "checks/super-vision-8000-test-card.ts",
+      "export": "superVision8000Cartridge"
+    }
+  },
+  "setups": [
+    {
+      "name": "A cartridge",
+      "about": "The Super Vision 8000 with a cartridge whose ROM file you give. UGM knows the seven that were sold by their ROMs. The games begin with a key of a hand controller, which are the buttons 1 to 9, *, 0 and #.",
+      "roots": [
+        "super_vision_8000"
+      ],
+      "storages": {
+        "cartridge": {
+          "set": "a game's ROM (a file of 4096 bytes, or a .zip)"
+        }
+      }
+    },
+    {
+      "name": "A cartridge that UGM does not know",
+      "about": "The Super Vision 8000 with any other program of up to 4096 bytes.",
+      "roots": [
+        "super_vision_8000"
+      ],
+      "storages": {
+        "cartridge": {
+          "given": "the cartridge's ROM file (4096 bytes)"
+        }
+      }
+    },
+    {
+      "name": "UGM's test cartridge",
+      "about": "UGM's own cartridge. Each direction and key that you hold turns its sign around; the keys 1 to 8 show the picture's memory as pixels in one of the eight modes, and 9, * and 0 of the left hand each play a tone.",
+      "roots": [
+        "super_vision_8000"
+      ],
+      "storages": {
+        "cartridge": {
+          "made": "test_card"
+        }
+      }
+    }
+  ]
+}
