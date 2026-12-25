@@ -175,6 +175,11 @@ import { capcom8bitMame } from './capcom-8bit-mame.ts';
 import { iremM52Mame } from './irem-m52-mame.ts';
 import { iremM62Mame } from './irem-m62-mame.ts';
 import { williamsMame } from './williams-6809-mame.ts';
+import { astrocadeArcadeMame } from './astrocade-arcade-mame.ts';
+import { exidy1977Mame } from './exidy-1977-mame.ts';
+import { exidy440Mame } from './exidy-440-mame.ts';
+import { exidy6502Mame } from './exidy-6502-mame.ts';
+import { gridleeMame } from './gridlee-mame.ts';
 import { ladyBugMame } from './lady-bug-mame.ts';
 import { mcr3Mame } from './mcr3-mame.ts';
 import { mcrMame } from './mcr-mame.ts';
@@ -192,6 +197,10 @@ import { namco8bitMame } from './namco-8bit-mame.ts';
 import { namcoSystem1Mame } from './namco-system1-mame.ts';
 import { snkZ80Mame } from './snk-z80-mame.ts';
 import { snk68Mame } from './snk68-mame.ts';
+import { starfireMame } from './starfire-mame.ts';
+import { vertigoMame } from './vertigo-mame.ts';
+import { vertigoVectorsMame } from './vertigo-vectors-mame.ts';
+import { victoryMame } from './victory-mame.ts';
 import { tecmoBoardMame } from './tecmo-board-mame.ts';
 import { tnzsMame } from './tnzs-mame.ts';
 import { toaplan1Mame } from './toaplan1-mame.ts';
@@ -353,6 +362,11 @@ export const CHECKS: Check[] = [
   taitoXMame,
   capcom1984Mame,
   capcom8bitMame,
+  astrocadeArcadeMame,
+  exidy1977Mame,
+  exidy440Mame,
+  exidy6502Mame,
+  gridleeMame,
   ladyBugMame,
   mcr3Mame,
   mcrMame,
@@ -367,6 +381,10 @@ export const CHECKS: Check[] = [
   namcoSystem1Mame,
   snkZ80Mame,
   snk68Mame,
+  starfireMame,
+  vertigoMame,
+  vertigoVectorsMame,
+  victoryMame,
   tecmoBoardMame,
   tnzsMame,
   toaplan1Mame,

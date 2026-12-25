@@ -1,0 +1,289 @@
+// The sound board of Exidy's 440 boards: an MC6809 (machines/m6809), an MC6844, which gives four channels their bytes from the ROM `samples` without the
+// processor, and for each channel a chip that turns those bytes' bits into sound: two MC3418s and two MC3417s, continuously variable slope delta modulation.
+//
+// Derived from MAME's exidy440_a.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: in a tick in which `half` is 1 the processor does one cycle of 811,200 Hz, half the ticks. Channels 0 and 1 take a bit at 50,700 Hz, 2 and 3 at 25,350 Hz.
+// - Addresses: 8000-83FF the MC6844's registers, by bits 4 to 0; 8400-87FF by bits 3 to 0 how loud each channel is on the left and on the right, which a write gives
+//   inverted, for the four channels in turn; 8800-8BFF the main board's command, whose read ends FIRQ; 9400-97FF by bits 1 and 0 which 32 KiB of `samples`
+//   a channel plays, the lowest of bits 3 to 0 that is 1; a write to 9800-9BFF ends IRQ, which the picture's vertical blank starts; A000-BFFF RAM; E000-FFFF the ROM.
+// - The MC6844: for each channel an address, how many bytes are left, and a control whose bit 6 is 1 while it plays and bit 7 after it ended, until a read; register
+//   14 the channels that may play, whose bits start and stop them; register 15 bit 7 whether any channel ended. A channel with 3 bytes or fewer ends at once.
+// - A bit, the byte's lowest first, moves the output one step up for a 1 and down for a 0, and a filter lets it leak to its middle. While the last 4 bits, 3
+//   for channels 2 and 3, are all alike the step grows, else it shrinks. What follows is MAME's: a curve that keeps the output within 16 bits, and a
+//   filter of 57 samples that lets low frequencies through. Its fractions have 48 bits here.
+//
+// Not described: the interrupts of the MC6844 and its chaining of one block to the next, whose registers only keep what is written. And while MAME makes the last
+// 511 samples of each block silent, they are heard here.
+component exidy_440_sound {
+  in half: u1;
+  in command: u8;
+  in send: u1;       // in this tick the main board writes `command`
+  in blank: u1;      // in this tick the vertical blank starts
+  in restart: u1;    // holds the processor's RESET
+  out heard: u1;     // the processor has read the last command
+  out strobe: u1;
+  out left: u16;     // two's complement
+  out right: u16;
+
+  mem audiocpu: u8[8192];
+  mem samples: u8[131072];
+  mem ram: u8[8192];
+
+  inst cpu: m6809;
+
+  // The channels
+  mem from: u16[4];        // the next byte's address
+  mem count: u16[4];       // of the bytes left
+  mem control: u8[4];
+  mem plays: u1[4];
+  mem part: u4[4];         // of the byte: its bit, for channels 2 and 3 with a bit below for which half of it is heard
+  mem bank: u4[4];
+  mem volume: u8[16];      // inverted, so that 0 is silent
+  reg may: u8;             // registers 14 to 16
+  reg interrupts: u7;
+  reg chain: u8;
+
+  // The decoders
+  mem last: u4[4];         // bits
+  mem size: u50[4];        // of a step: 2 bits and 48 of a fraction
+  mem far: u56[4];         // of the output from its middle: 8 bits and 48 of a fraction
+  mem below: u1[4];
+  mem past: u16[256];      // each channel's last 64 samples before the filter
+  mem newest: u6[4];
+  mem level: u16[4];       // what each channel gives, two's complement
+
+  reg given: u8;           // the command
+  reg firq: u1;
+  reg irq: u1;
+  reg read: u1 = 1;
+  reg cycle: u5;           // of a sample's 32
+  reg made: u1;
+  reg out_left: u16;
+  reg out_right: u16;
+
+  const LEAST: u50 = 0xAA64C2F837B;   // 0.0416 and 1.0954, the smallest step and the largest
+  const MOST: u50 = 0x1186C226809D5;
+
+  // What is left of `a` after a sample's time, in which an RC circuit leaves the fraction `b`.
+  fn left_of(a: u56, b: u48) -> u56 {
+    return ((zext(a, 104) * zext(b, 104)) >> 48)[55:0];
+  }
+
+  // The filter's sums of the samples that count alike, `k` the channel and `n` how many samples ago.
+  fn ago(k: u2, n: u6) -> u32 {
+    return sext(past[cat(k, newest[k] - n)], 32);
+  }
+
+  fn filtered(k: u2) -> u16 {
+    var sum: u32 = (ago(k, 1) - ago(k, 8) - ago(k, 48) + ago(k, 55)) << 2;
+    sum = sum + ((ago(k, 0) + ago(k, 18) + ago(k, 38) + ago(k, 56)) << 3);
+    sum = sum + ((ago(k, 5) + ago(k, 51) - ago(k, 2) - ago(k, 4) - ago(k, 52) - ago(k, 54)) << 4);
+    sum = sum - ((ago(k, 3) + ago(k, 11) + ago(k, 45) + ago(k, 53)) << 5);
+    sum = sum + ((ago(k, 6) + ago(k, 7) + ago(k, 49) + ago(k, 50) - ago(k, 9) - ago(k, 15) - ago(k, 41) - ago(k, 47)) << 6);
+    sum = sum + ((ago(k, 12) + ago(k, 13) + ago(k, 14) + ago(k, 21) + ago(k, 35) + ago(k, 42) + ago(k, 43) + ago(k, 44) - ago(k, 10) - ago(k, 46)) << 7);
+    sum = sum + ((ago(k, 19) + ago(k, 37) - ago(k, 16) - ago(k, 17) - ago(k, 39) - ago(k, 40)) << 8);
+    sum = sum + ((ago(k, 20) + ago(k, 25) + ago(k, 31) + ago(k, 36) - ago(k, 22) - ago(k, 24) - ago(k, 32) - ago(k, 34)) << 9);
+    sum = sum - ((ago(k, 23) + ago(k, 33)) << 10);
+    sum = sum + ((ago(k, 26) + ago(k, 30)) << 11);
+    sum = sum + ((ago(k, 27) + ago(k, 28) + ago(k, 29)) << 12);
+    let v: u32 = sar(sum, 14);
+    return v[31] == 1 ? (v < 0xFFFF8000 ? 16'h8000 : v[15:0]) : v > 0x7FFF ? 16'h7FFF : v[15:0];
+  }
+
+  // One bit for the channel k.
+  proc decode(k: u2, b: u1) {
+    let slow: u1 = k[1];
+    let step: u56 = zext(size[k], 56);
+    let at: u56 = far[k];
+    var moved: u56 = at + step;
+    var under: u1 = below[k];
+    if under == b { // towards the middle, or beyond it
+      moved = at < step ? step - at : at - step;
+      under = at < step ? ~under : under;
+    }
+    moved = left_of(moved, slow == 1 ? 48'hF61914A088C7 : 48'hFB000A84DC7B);
+    far[k] = moved;
+    below[k] = under;
+
+    let bits: u4 = cat(last[k][2:0], b);
+    last[k] = bits;
+    let run: u4 = slow == 1 ? cat(bits[2], bits[2:0]) : bits;
+    if run == 0 || run == 15 {
+      size[k] = MOST - left_of(zext(MOST - size[k], 56), slow == 1 ? 48'hFE4E371D5C75 : 48'hFF26BF5F5DE9)[49:0];
+    } else {
+      let less: u50 = left_of(step, slow == 1 ? 48'hFE913BA176E3 : 48'hFF485BF2C169)[49:0];
+      size[k] = less < LEAST ? LEAST : less;
+    }
+
+    // 10000 times the output, with 28 bits of a fraction, and 32768 x / (x + 32768) of it
+    let loud: u64 = ((zext(moved, 72) * 10000) >> 20)[63:0];
+    let bent: u16 = ((loud << 15) / (loud + 0x80000000000))[15:0];
+    newest[k] = newest[k] + 1;
+    past[cat(k, newest[k])] = under == 1 ? 0 - bent : bent;
+    level[k] = filtered(k);
+  }
+
+  // A sample as loud as `by` 256ths of it, rounded to 0.
+  fn scaled(v: u16, by: u8) -> u20 {
+    let size_of: u16 = v[15] == 1 ? 0 - v : v;
+    let n: u20 = ((zext(size_of, 24) * zext(by, 24)) >> 8)[19:0];
+    return v[15] == 1 ? 0 - n : n;
+  }
+
+  fn clamped(v: u20) -> u16 {
+    return v[19] == 1 ? (v < 0xF8000 ? 16'h8000 : v[15:0]) : v > 0x7FFF ? 16'h7FFF : v[15:0];
+  }
+
+  proc ends(k: u2) {
+    plays[k] = 0;
+    control[k] = cat(1'b1, 1'b0, control[k][5:0]);
+  }
+
+  proc sample() {
+    var l: u20 = 0;
+    var r: u20 = 0;
+    for i: u3 in 0..4 {
+      let k: u2 = i[1:0];
+      if plays[k] == 1 {
+        let of: u2 = bank[k][0] == 1 ? 2'd0 : bank[k][1] == 1 ? 2'd1 : bank[k][2] == 1 ? 2'd2 : bank[k][3] == 1 ? 2'd3 : 2'd0;
+        let place: u17 = cat(of, 15'd0) + zext(from[k], 17);
+        let p: u4 = part[k];
+        if k[1] == 0 || p[0] == 0 {
+          decode(k, (samples[place] >> (k[1] == 1 ? p[3:1] : p[2:0]))[0]);
+        }
+        l = l + scaled(level[k], volume[cat(1'b0, k, 1'b0)]);
+        r = r + scaled(level[k], volume[cat(1'b0, k, 1'b1)]);
+        part[k] = p + 1;
+        if p == (k[1] == 1 ? 4'd15 : 4'd7) {
+          part[k] = 0;
+          from[k] = from[k] + 1;
+          count[k] = count[k] - 1;
+          if count[k] == 0 {
+            ends(k);
+          }
+        }
+      }
+    }
+    out_left = clamped(l);
+    out_right = clamped(r);
+  }
+
+  proc start(k: u2) {
+    control[k] = cat(1'b0, 1'b1, control[k][5:0]);
+    if count[k] <= 3 {
+      from[k] = from[k] + count[k];
+      count[k] = 0;
+      ends(k);
+      return;
+    }
+    plays[k] = 1;
+    part[k] = 0;
+    last[k] = 10;
+    size[k] = LEAST;
+    far[k] = 0;
+    below[k] = 0;
+    for i: u7 in 0..64 {
+      past[cat(k, i[5:0])] = 0;
+    }
+  }
+
+  fn register(r: u5) -> u8 {
+    let k: u2 = r[3:2];
+    if r[4] == 0 {
+      return r[1:0] == 0 ? from[k][15:8] : r[1:0] == 1 ? from[k][7:0] : r[1:0] == 2 ? count[k][15:8] : count[k][7:0];
+    }
+    return r[3:2] == 0 ? control[r[1:0]] : r == 0x14 ? may : r == 0x15 ? cat(control[0][7] | control[1][7] | control[2][7] | control[3][7], interrupts) : r == 0x16 ? chain : 8'd0;
+  }
+
+  proc write_register(r: u5, d: u8) {
+    let k: u2 = r[3:2];
+    if r[4] == 0 {
+      match r[1:0] {
+        0 => { from[k] = cat(d, from[k][7:0]); }
+        1 => { from[k] = cat(from[k][15:8], d); }
+        2 => { count[k] = cat(d, count[k][7:0]); }
+        _ => { count[k] = cat(count[k][15:8], d); }
+      }
+    } else if r[3:2] == 0 {
+      control[r[1:0]] = cat(control[r[1:0]][7:6], d[5:0]);
+    } else if r == 0x14 {
+      may = d;
+      for i: u3 in 0..4 {
+        let on: u1 = (d >> i)[0];
+        if on == 1 && plays[i[1:0]] == 0 {
+          start(i[1:0]);
+        } else if on == 0 {
+          plays[i[1:0]] = 0;
+        }
+      }
+    } else if r == 0x15 {
+      interrupts = d[6:0];
+    } else if r == 0x16 {
+      chain = d;
+    }
+  }
+
+  comb {
+    heard = read;
+    strobe = made;
+    left = out_left;
+    right = out_right;
+    let a: u16 = cpu.addr;
+    cpu.clock_enable = half;
+    cpu.res = restart;
+    cpu.nmi = 0;
+    cpu.firq = firq;
+    cpu.irq = irq;
+    cpu.din = a >= 0xE000 ? audiocpu[a[12:0]]
+      : a[15:13] == 5 ? ram[a[12:0]]
+      : a[15:10] == 0x20 ? register(a[4:0])
+      : a[15:10] == 0x21 ? volume[a[3:0]]
+      : a[15:10] == 0x22 ? given : 8'd0;
+  }
+
+  tick {
+    let a: u16 = cpu.addr;
+    if half == 1 && cpu.valid == 1 {
+      if cpu.rw == 1 {
+        if a[15:10] == 0x20 && a[4:2] == 4 {
+          control[a[1:0]] = cat(1'b0, control[a[1:0]][6:0]);
+        }
+        if a[15:10] == 0x22 {
+          firq = 0;
+          read = 1;
+        }
+      } else {
+        let d: u8 = cpu.dout;
+        if a[15:13] == 5 {
+          ram[a[12:0]] = d;
+        }
+        if a[15:10] == 0x20 {
+          write_register(a[4:0], d);
+        }
+        if a[15:10] == 0x21 {
+          volume[a[3:0]] = ~d;
+        }
+        if a[15:10] == 0x25 {
+          bank[a[1:0]] = d[3:0];
+        }
+        if a[15:10] == 0x26 {
+          irq = 0;
+        }
+      }
+    }
+    made = cycle == 31;
+    cycle = cycle + 1;
+    if cycle == 0 {
+      sample();
+    }
+    if send == 1 {
+      given = command;
+      firq = 1;
+      read = 0;
+    }
+    if blank == 1 {
+      irq = 1;
+    }
+  }
+}

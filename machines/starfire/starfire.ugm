@@ -1,0 +1,269 @@
+// The arcade boards that Exidy made with a Z80 in 1979: Star Fire and Fire One.
+//
+// Derived from MAME's starfire.cpp, starfire.h and starfire_v.cpp, and for the music's parts from nl_fireone.cpp (all BSD-3-Clause, revision mame0270); see
+// about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the Z80, 1 / 2,500,000 s, in which the beam passes 2 pixels. A line is 319 pixels, of which 256 are shown, and a frame 262
+//   lines, of which 32 to 255 are shown.
+// - The picture: two memories of 8192 bytes, whose byte 256 x column + line is for the 8 pixels there. The one's bits are the pixels, the leftmost the highest,
+//   the other's 5 bits a colour. A pixel shows one of 64 entries of the palette, that of the colour, or for a bit that is 1 that of the colour + 32. An entry has
+//   3 bits each of red, green and blue.
+// - Addresses:
+//   0000-7FFF  ROM
+//   8000-9FFF  the bytes of the picture's lines 0 to 31, which are not shown and serve as RAM: address bits 7 to 5 are the column's bits 4 to 2, and bits 9 and 8 its
+//              bits 1 and 0; bit 10 is not looked at. Where address bit 11 is 1, a read gives controls by its bits 3 to 0. Where bit 12 is 1 and bit 3 is 0, a write
+//              also goes to a register by its bits 2 to 0:
+//              0  bits 7 to 5 by how many pixels to the right a byte goes that is written at C000-DFFF, bit 4 1 that it is mirrored first; bits 3 to 1 and bit 0
+//                 the same for E000-FFFF
+//              1  bit 7 1: writes take the colour that was written last in place of their own; bit 6 the palette can be written; bit 5 lines 0 to 31 can be written at
+//                 C000-FFFF; bit 4 which byte of the two at the picture's right edge is written; bits 3 to 0 what is made of the pixels written and those there
+//              2, 3  the sounds
+//              7  the 8253 of Fire One, by address bits 11 and 10
+//   A000-BFFF  the colours. At lines 0 to 31 an access is to those of two columns, whatever address bit 8 is: the first's is bits 4 to 0 of the byte, the second's
+//              its bits 7 to 5, address bit 8, and bit 4; and with bit 6 of register 1 the two also go into the palette, at the line's number, + 32 if address
+//              bit 9 is 1
+//   C000-FFFF  the pixels, written through the shifter to two columns, and read so; at C000-DFFF a write also colours the two in the colour that was written last
+// - NMI: at the start of line 256.
+// - Fire One's music: the 8253 counts the Z80's clock, and its outputs are heard alike on both sides, unless bit 7 of register 2 is 1.
+//
+// Not described: the other sounds, which circuits of analogue parts make. Star Fire can read whether two of them are heard still, and here reads that they are not.
+component starfire(GAME: u1 = 0) { // 0 Star Fire, 1 Fire One
+  in p1: u16;
+  in p2: u16;
+  in motion_x: u16;
+  in motion_y: u16;
+
+  mem maincpu: u8[32768];
+  mem wiring: u8[64];
+  mem turns: u8[48];
+  mem pixels: u8[8192];
+  mem colors: u8[8192];
+  mem palette: u9[64];
+  mem screen: u24[57344];
+
+  inst cpu: z80;
+  inst music: i8253;
+  inst panel: cabinet(wiring[i] = wiring[zext(i, 6)]);
+  inst panel2: cabinet(wiring[i] = wiring[zext(i, 6) + 32]);
+  inst axes: cabinet_axes(axes[i] = turns[i]);
+  inst turned: cabinet_turns(wiring[i] = wiring[zext(i, 6)]);
+  inst turned2: cabinet_turns(wiring[i] = wiring[zext(i, 6) + 32]);
+
+  reg power: u1 = 1;       // the first tick since power-on
+  reg across: u9;          // the beam's place, in pixels
+  reg line: u9 = 256;
+  reg moves: u8;           // registers 0 and 1
+  reg modes: u8;
+  reg color: u5;           // the colour that was written last
+  reg second: u1;          // Fire One reads the second player's controls
+  reg gates: u3;
+  reg quiet: u1;
+  reg starts: u1;          // line 256 begins
+  reg eighth: u3;
+
+  wire shown: u1;
+  wire strobe: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 2500000, seconds = 1);
+  host video screen(memory = screen, width = 256, height = 224, frame = shown);
+  host audio loudspeaker(samples = 312500, seconds = 1, strobe = strobe, channels = [sound]);
+  host media maincpu(memory = maincpu);
+  host media wiring(memory = wiring);
+  host media turns(memory = turns);
+  host pointer mouse(video = screen, motion_x = motion_x, motion_y = motion_y);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Fire", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 12, 13], labels = ["Fire", "Button 2", "Button 3", "Button 4", "Start", "Coin"]);
+
+  // Of the 16 bits of two columns, those that an access at `a` is for.
+  fn shift(a: u16) -> u3 {
+    return a[13] == 1 ? moves[3:1] : moves[7:5];
+  }
+  fn window(a: u16) -> u16 {
+    let both: u16 = 16'hFF00 >> shift(a);
+    return a[12:8] != 31 ? both : modes[4] == 1 ? both & 0x00FF : both & 0xFF00;
+  }
+  fn beside(a: u13) -> u13 {
+    return a + 256;
+  }
+  fn low(a: u16) -> u13 {
+    return cat(a[7:5], a[9:8], 3'd0, a[4:0]);
+  }
+  fn rgb(c: u9) -> u24 {
+    return cat(c[8:6], c[8:6], c[8:7], c[5:3], c[5:3], c[5:4], c[2:0], c[2:0], c[2:1]);
+  }
+  fn entry(left: u8, right: u8) -> u9 {
+    return cat(left[1:0], right[3:0], left[4:2]);
+  }
+
+  fn controls(which: u4) -> u8 {
+    let more: u8 = panel2.switches[7:0] ^ turned2.switches[7:0];
+    if GAME == 1 {
+      let paddle: u8 = second == 1 ? panel.switches[31:24] ^ turned.switches[31:24] : panel.switches[23:16] ^ turned.switches[23:16];
+      return which == 0 ? panel.switches[7:0] : which == 1 ? panel.switches[15:8] : which == 2 ? paddle ^ zext(paddle[5:1], 8) : 8'hFF;
+    }
+    return which == 0 ? panel.switches[7:0] : which == 1 ? panel.switches[15:8] | 0x18 : which == 5 ? panel.switches[23:16] ^ turned.switches[23:16]
+      : which == 6 ? panel.switches[31:24] ^ turned.switches[31:24] : which == 7 ? more : 8'hFF;
+  }
+
+  fn read(a: u16) -> u8 {
+    if a[15] == 0 {
+      return maincpu[a[14:0]];
+    }
+    if a[14:13] == 0 {
+      return a[11] == 1 ? controls(a[3:0]) : pixels[low(a)];
+    }
+    if a[14:13] == 1 {
+      return a[7:5] == 0 ? colors[a[12:0] & 0x1EFF] | (colors[a[12:0] | 0x0100] << 5) : colors[a[12:0]];
+    }
+    let two: u16 = cat(pixels[a[12:0]], pixels[beside(a[12:0])]) & window(a);
+    return (two >> (8 - zext(shift(a), 4)))[7:0];
+  }
+
+  comb {
+    axes.p1 = p1;
+    axes.p2 = p2;
+    axes.p3 = 0;
+    axes.p4 = 0;
+    axes.motion_x = motion_x;
+    axes.motion_y = motion_y;
+    axes.step = starts;
+    turned.values = axes.values;
+    turned2.values = axes.values;
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    panel2.p1 = p1;
+    panel2.p2 = p2;
+    panel2.p3 = 0;
+    panel2.p4 = 0;
+
+    let a: u16 = cpu.addr;
+    cpu.clock_enable = 1;
+    cpu.reset = power;
+    cpu.nmi = starts;
+    cpu.int = 0;
+    cpu.din = cpu.mreq == 1 ? read(a) : 8'hFF;
+
+    music.a = a[11:10];
+    music.rd = 0;
+    music.wr = cpu.mreq == 1 && cpu.wr == 1 && a[15:12] == 9 && a[3:0] == 7;
+    music.din = cpu.data;
+    music.clk = 7;
+    music.gate = gates;
+
+    shown = starts;
+    strobe = eighth == 0;
+    sound = GAME == 0 || quiet == 1 ? 16'd0 : zext(music.outs[0], 16) * 8000 + zext(music.outs[1], 16) * 8000 + zext(music.outs[2], 16) * 8000;
+  }
+
+  // What is made of the pixels written and of those there.
+  fn mixed(how: u4, s: u16, there: u16, mask: u16) -> u16 {
+    match how {
+      0 => { return s; }
+      1 => { return s | there; }
+      2 => { return s | (there ^ mask); }
+      3 => { return mask; }
+      4 => { return s & there; }
+      5 => { return there; }
+      6 => { return s ^ there ^ mask; }
+      7 => { return (s ^ mask) | there; }
+      8 => { return s & (there ^ mask); }
+      9 => { return s ^ there; }
+      10 => { return there ^ mask; }
+      11 => { return (s & there) ^ mask; }
+      12 => { return 0; }
+      13 => { return (s ^ mask) & there; }
+      14 => { return (s | there) ^ mask; }
+      _ => { return s ^ mask; }
+    }
+  }
+
+  // The byte `d` goes through the mirror and the shifter to the pixels.
+  proc plot(a: u16, d: u8) {
+    let mirrored: u1 = a[13] == 1 ? moves[0] : moves[4];
+    let to: u8 = mirrored == 1 ? cat(d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]) : d;
+    let mask: u16 = window(a);
+    let s: u16 = (cat(to, 8'd0) >> shift(a)) & mask;
+    let one: u13 = a[12:0];
+    let two: u13 = beside(one);
+    let old: u16 = cat(pixels[one], pixels[two]);
+    let new: u16 = (old & ~mask) | mixed(modes[3:0], s, old & mask, mask);
+    pixels[one] = new[15:8];
+    pixels[two] = new[7:0];
+    if a[13] == 0 && modes[7] == 0 {
+      if mask[15:8] != 0 {
+        colors[one] = zext(color, 8);
+      }
+      if mask[7:0] != 0 {
+        colors[two] = zext(color, 8);
+      }
+    }
+  }
+  proc draw() {
+    let at: u13 = cat(across[7:3], line[7:0]);
+    for i: u4 in 0..8 {
+      let bit: u1 = (pixels[at] >> (7 - i[2:0]))[0];
+      screen[cat(line[7:0] - 32, across[7:3], i[2:0])] = rgb(palette[cat(bit, colors[at][4:0])]);
+    }
+  }
+
+  tick {
+    power = 0;
+    eighth = eighth + 1;
+    if line[8] == 0 && line >= 32 && across[8] == 0 && across[2:0] < 2 {
+      draw();
+    }
+    starts = 0;
+    if across >= 317 {
+      across = across - 317;
+      line = line == 261 ? 9'd0 : line + 1;
+      if line == 256 {
+        starts = 1;
+      }
+    } else {
+      across = across + 2;
+    }
+
+    let a: u16 = cpu.addr;
+    let d: u8 = cpu.data;
+    if cpu.mreq == 0 || a[15] == 0 {
+      return;
+    }
+    let pair: u1 = a[14:13] == 1 && a[7:5] == 0; // a colour of the lines that are not shown
+    let left: u13 = a[12:0] & 0x1EFF;
+    let right: u13 = a[12:0] | 0x0100;
+    if cpu.wr == 1 {
+      if a[14] == 1 {
+        if a[7:5] != 0 || modes[5] == 1 {
+          plot(a, d);
+        }
+      } else if a[13] == 1 {
+        let new: u5 = modes[7] == 1 ? color : d[4:0];
+        colors[pair == 1 ? left : a[12:0]] = zext(new, 8);
+        if pair == 1 {
+          colors[right] = zext(cat(new[4], a[8], d[7:5]), 8);
+        }
+        color = new;
+      } else {
+        pixels[low(a)] = d;
+        if a[12] == 1 && a[3] == 0 {
+          match a[2:0] {
+            0 => { moves = d; }
+            1 => { modes = d; }
+            2 => {
+              second = GAME == 1 ? d[3] : 1'b0;
+              gates = d[6:4];
+              quiet = d[7];
+            }
+            _ => {}
+          }
+        }
+      }
+    }
+    if pair == 1 && modes[6] == 1 && (cpu.wr == 1 || cpu.rd == 1) {
+      palette[cat(a[9], a[4:0])] = entry(colors[left], colors[right]);
+    }
+  }
+}

@@ -117,6 +117,12 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'capcom/srumbler',
   'capcom/vulgus',
   'dataeast/dec0',
+  'exidy/circus',
+  'exidy/exidy',
+  'exidy/exidy440',
+  'exidy/starfire',
+  'exidy/vertigo',
+  'exidy/victory',
   'galaxian/galaxian',
   'irem/m52',
   'irem/m57',
@@ -137,6 +143,8 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'konami/trackfld',
   'konami/yiear',
   'midw8080/8080bw',
+  'midway/astrocde',
+  'midway/gridlee',
   'midway/mcr',
   'midway/mcr3',
   'midway/williams',
@@ -198,10 +206,11 @@ function build(dir: string, name: string, revision: string, exe: string): void {
   // The compilers are CC and CXX where they are set (GCC 15's headers no longer give what MAME_REVISION's sources
   // take from them, so a host whose own GCC is 15 or later sets an earlier one). GCC 14 makes an error of a template
   // body that cannot be valid, which the sol2 that MAME_REVISION holds has (-Wtemplate-body); earlier compilers ignore
-  // the option that turns it off.
+  // the option that turns it off. A compiler for a processor that has fused multiply-adds rounds once where MAME's source
+  // rounds twice, by which a colour or a sample comes out 1 lower; without them each host's MAME gives the same.
   const compilers = [...(process.env.CC ? [`OVERRIDE_CC=${process.env.CC}`] : []), ...(process.env.CXX ? [`OVERRIDE_CXX=${process.env.CXX}`] : [])];
   execFileSync('make', [`-j${availableParallelism()}`, 'REGENIE=1', `SUBTARGET=${name}`, `SOURCES=${BOARD_SOURCES.join(',')}`, 'NOWERROR=1', 'USE_QTDEBUG=0',
-    'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS_CXX=-Wno-template-body', ...compilers],
+    'NO_USE_PORTAUDIO=1', 'NO_USE_PULSEAUDIO=1', 'USE_WAYLAND=0', 'TOOLS=0', 'OPTIMIZE=2', 'ARCHOPTS=-ffp-contract=off', 'ARCHOPTS_CXX=-Wno-template-body', ...compilers],
   { cwd: tree, stdio: ['ignore', 'ignore', 'inherit'] });
   mkdirSync(dirname(exe), { recursive: true });
   execFileSync('cp', [join(tree, name), `${exe}.part`]);
@@ -216,6 +225,8 @@ export function runBoardMame(exe: string, set: string, roms: Record<string, Uint
   const work = join(root, '.cache', 'mame-run', `${process.pid}-${set}`);
   rmSync(work, { recursive: true, force: true });
   mkdirSync(join(work, 'roms', set), { recursive: true });
+  mkdirSync(join(work, 'cfg'));
+  writeFileSync(join(work, 'cfg', `${set}.cfg`), `<mameconfig version="10"><system name="${set}"><crosshairs><crosshair player="0" mode="0"/><crosshair player="1" mode="0"/></crosshairs></system></mameconfig>`); // MAME draws where a light gun aims
   const all = [...execFileSync(exe, ['-listxml', set], { maxBuffer: 1 << 30, stdio: ['ignore', 'pipe', 'ignore'] }).toString('latin1').matchAll(/<rom name="([^"]*)"[^>]* size="(\d+)"(?:[^>]* sha1="(\w+)")?/g)];
   for (const [, name, size, sha1] of all) writeFileSync(join(work, 'roms', set, name), roms[sha1] ?? roms[name] ?? new Uint8Array(Number(size)));
   writeFileSync(join(work, 'run.lua'), lua);
@@ -256,7 +267,7 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'sour
 // first sound update, at 1/50 s, twice, and the copy is left out here). Frame k starts at k frames' time, as MAME's screen
 // counts it. MAME calls back at the end of each frame, once it has drawn it: the picture is then that of its view for
 // snapshots (that of its screen's own bitmap is the frame before in the colours of this one), the inputs for frame k are
-// set at the end of frame k - 1, and the memory is read at the start of frame `frames`.
+// set at the end of frame k - 1, that view shows the whole of the screen's visible area, where a driver may cut its edges off, and the memory is read at the start of frame `frames`.
 export type BoardRun = { frames: number; inputs: Record<string, number[]>; dips?: { port: string; mask: number; value: number }[]; memory: { cpu: string; from: number; to: number }[]; rate: number; right?: boolean };
 export type BoardResult = { pictures: Uint8Array[]; memory: Uint8Array; sound: Int16Array };
 
@@ -288,6 +299,10 @@ emu.register_start(function()
   apply(0)
 end)
 emu.register_frame_done(function()
+  for _, screen in pairs(manager.machine.screens) do
+    local place = screen.container
+    if place then place.xscale = 1; place.yscale = 1; place.xoffset = 0; place.yoffset = 0 end
+  end
   if frames < ${run.frames} then pics:write(manager.machine.video:snapshot_pixels()) end
   if frames == ${run.frames} then pics:close() end
   if frames == ${run.frames} - 1 then

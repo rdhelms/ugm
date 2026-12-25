@@ -1,0 +1,110 @@
+{
+  "machine": "vertigo",
+  "name": "Exidy Vertigo board",
+  "summary": "The arcade board of Exidy's Top Gunner, of 1986: a 68000, a processor of its own that draws the picture with lines, a flight yoke and a throttle, and a sound board that plays recordings in four voices. It has no program of its own: it runs the ROMs that you supply. The owner of the game lets anyone have its ROMs for non-commercial use, from mamedev.org.",
+  "games": [
+    "Top Gunner"
+  ],
+  "parts": {
+    "vertigo": {
+      "name": "Exidy Vertigo board",
+      "about": "The board with its yoke, which the mouse or the pad's directions move, and its throttle.",
+      "members": {
+        "board": "The board",
+        "axes": "Yoke and throttle",
+        "turns": "Which control moves which"
+      }
+    },
+    "vertigo_board": {
+      "name": "Vertigo board",
+      "about": "The 68000, its interrupts, the timer, the converter that reads the yoke and the throttle, and the two boards that draw and sound.",
+      "members": {
+        "cpu": "Processor (68000)",
+        "timer": "Timer (i8253)",
+        "vectors": "Vector processor",
+        "screen": "Picture",
+        "panel": "Cabinet wiring",
+        "axes": "Yoke and throttle, as the board's inputs",
+        "sounds": "Sound board",
+        "maincpu": "Program ROM",
+        "vectorrom": "ROM of the vector processor",
+        "proms": "Program of the vector processor",
+        "audiocpu": "Sound program ROM",
+        "samples": "Recordings",
+        "wiring": "Which control is which switch",
+        "ram": "Work memory",
+        "lines": "Memory that the vector processor reads too",
+        "kept": "Memory that stays without power"
+      }
+    },
+    "vertigo_vectors": {
+      "name": "Vector processor",
+      "about": "Four AM2901s that run a program of 512 steps, and the counters that move the beam.",
+      "members": {
+        "proms": "Program, as its 13 PROMs hold it",
+        "steps": "Program, a step in each word",
+        "scratch": "Scratch memory",
+        "registers": "Registers of the AM2901s"
+      }
+    },
+    "vertigo_screen": {
+      "name": "Picture of lines",
+      "about": "Puts the lines of a picture on the screen when the next one begins.",
+      "members": {
+        "picture": "Picture",
+        "lines": "Lines of the picture that is shown and of the one that comes",
+        "count": "How many lines each has"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's vertigo.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/vertigo.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Mathis Rosenhauer",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's vertigo.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/vertigo.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Mathis Rosenhauer",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's vertigo_m.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/vertigo_m.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Mathis Rosenhauer",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's vertigo_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/vertigo_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Mathis Rosenhauer",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's adc0808.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/adc0808.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Dirk Best",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's 74148.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/machine/74148.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

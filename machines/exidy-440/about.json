@@ -1,0 +1,120 @@
+{
+  "machine": "exidy-440",
+  "name": "Exidy 440 boards",
+  "summary": "The arcade boards of Exidy's Crossbow, of 1983, and of the games with a light gun that followed it, and of Top Secret, with a wheel: an MC6809E, 40 sprites over a picture of 320 by 240 pixels, and a sound board that plays recordings in four voices. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Crossbow",
+    "Cheyenne",
+    "Combat",
+    "Catch-22",
+    "Crackshot",
+    "Clay Pigeon",
+    "Chiller",
+    "Top Secret",
+    "Hit 'n Miss",
+    "Who Dunit",
+    "Showdown",
+    "Yukon"
+  ],
+  "parts": {
+    "exidy_440_board": {
+      "name": "Exidy 440 board",
+      "about": "The processor, the picture and its sprites, the interrupts of the beam where the gun points and where sprites touch, and the controls.",
+      "members": {
+        "cpu": "Processor (MC6809E)",
+        "sounds": "Sound board",
+        "panel": "Cabinet wiring, first half",
+        "panel_more": "Cabinet wiring, second half",
+        "turns": "Gun and wheel, as the board's inputs, first half",
+        "turns_more": "Gun and wheel, as the board's inputs, second half",
+        "maincpu": "Program ROM",
+        "audiocpu": "Sound program ROM",
+        "samples": "Recordings",
+        "wiring": "Which control is which switch",
+        "answers": "What the chip in bank 0 answers",
+        "ram": "Work memory, sprites and their pictures",
+        "picture": "Picture behind the sprites",
+        "palettes": "Palettes",
+        "kept": "Memory that stays without power",
+        "hits": "Where the line's sprites hit",
+        "screen": "Picture"
+      }
+    },
+    "exidy_440": {
+      "name": "Exidy 440 board with a gun",
+      "about": "The board of the games with a gun, which points where the mouse does.",
+      "members": {
+        "board": "The board",
+        "axes": "Where the gun points",
+        "turns": "Which control moves the gun"
+      }
+    },
+    "exidy_440_top_secret": {
+      "name": "Exidy 440 board with a wheel",
+      "about": "The board of Top Secret, whose picture turns up and down, and which has a wheel.",
+      "members": {
+        "board": "The board",
+        "axes": "Wheel",
+        "turns": "Which control turns the wheel"
+      }
+    },
+    "exidy_440_sound": {
+      "name": "Sound board",
+      "about": "An MC6809, the MC6844 that gives four voices their recordings, and the decoders that make sound of them.",
+      "members": {
+        "cpu": "Processor (MC6809)",
+        "audiocpu": "Program ROM",
+        "samples": "Recordings",
+        "ram": "Work memory",
+        "from": "Where each voice's next byte is",
+        "count": "How many bytes each voice has left",
+        "control": "Control of each voice",
+        "plays": "Which voices play",
+        "part": "Which bit of its byte each voice is at",
+        "bank": "Which recordings each voice plays",
+        "volume": "How loud each voice is, left and right",
+        "last": "Last bits of each voice",
+        "size": "Step of each voice",
+        "far": "Output of each voice before the filter, from its middle",
+        "below": "On which side of its middle that is",
+        "past": "Last samples of each voice",
+        "newest": "The newest of them",
+        "level": "What each voice gives"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's exidy440.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/exidy440.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's exidy440.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/exidy440.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's exidy440_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/exidy440_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's exidy440_a.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/exidy/exidy440_a.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Aaron Giles",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

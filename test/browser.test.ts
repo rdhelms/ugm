@@ -29,6 +29,11 @@ import { CAPCOM_8BIT } from '../checks/capcom-8bit-mame.ts';
 import { IREM_M52 } from '../checks/irem-m52-mame.ts';
 import { IREM_M62 } from '../checks/irem-m62-mame.ts';
 import { WILLIAMS } from '../checks/williams-6809-mame.ts';
+import { ASTROCADE_ARCADE } from '../checks/astrocade-arcade-mame.ts';
+import { EXIDY_1977 } from '../checks/exidy-1977-mame.ts';
+import { EXIDY_440 } from '../checks/exidy-440-mame.ts';
+import { EXIDY_6502 } from '../checks/exidy-6502-mame.ts';
+import { GRIDLEE } from '../checks/gridlee-mame.ts';
 import { LADY_BUG_BOARD } from '../checks/lady-bug-mame.ts';
 import { MCR3 } from '../checks/mcr3-mame.ts';
 import { MCR } from '../checks/mcr-mame.ts';
@@ -38,6 +43,9 @@ import { NAMCO_8BIT_BOARD } from '../checks/namco-8bit-mame.ts';
 import { NAMCO_SYSTEM1 } from '../checks/namco-system1-mame.ts';
 import { SNK_Z80 } from '../checks/snk-z80-mame.ts';
 import { SNK68 } from '../checks/snk68-mame.ts';
+import { STARFIRE } from '../checks/starfire-mame.ts';
+import { VERTIGO } from '../checks/vertigo-mame.ts';
+import { VICTORY } from '../checks/victory-mame.ts';
 import { TECMO_BOARD } from '../checks/tecmo-board-mame.ts';
 import { TOAPLAN1 } from '../checks/toaplan1-mame.ts';
 import { TOAPLAN2 } from '../checks/toaplan2-mame.ts';
@@ -869,7 +877,7 @@ describe('a game of the person\'s own, opened from the library', () => {
     await page.waitForSelector('#library:not([hidden]) li[data-game]');
   };
 
-  for (const [board, k] of [[CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [DOWNTOWN, 2], [IREM_M52, 3], [IREM_M62, 1], [IREM_M72, 5], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [KONAMI_052001, 4], [KONAMI_053251, 3], [KONAMI_TMNT, 2], [NAMCO_MAPPY, 3], [NEMESIS, 8], [SNK68, 3], [SNK_Z80, 9], [NAMCO_SYSTEM1, 2], [TOAPLAN2, 3], [TAITO_X, 0], [TNZS, 1], [NAMCO_8BIT_BOARD, 7], [CAVE_68000, 3], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
+  for (const [board, k] of [[ASTROCADE_ARCADE, 0], [EXIDY_1977, 0], [EXIDY_440, 0], [EXIDY_6502, 2], [STARFIRE, 0], [VERTIGO, 0], [VICTORY, 0], [GRIDLEE, 0], [CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [DOWNTOWN, 2], [IREM_M52, 3], [IREM_M62, 1], [IREM_M72, 5], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [KONAMI_052001, 4], [KONAMI_053251, 3], [KONAMI_TMNT, 2], [NAMCO_MAPPY, 3], [NEMESIS, 8], [SNK68, 3], [SNK_Z80, 9], [NAMCO_SYSTEM1, 2], [TOAPLAN2, 3], [TAITO_X, 0], [TNZS, 1], [NAMCO_8BIT_BOARD, 7], [CAVE_68000, 3], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
     // UGM's own program, tiles and palettes in place of a game's: the page's list of sets has their SHA-1s in place of that game's, and lists none twice, so no two of
     // the run's files may be alike.
     const all = setsFor(board);
@@ -3179,12 +3187,15 @@ describe('the site', () => {
     const shelves = await page.$$eval('.shelf', (ss) => ss.map((s) => [s.querySelector('h2')!.textContent, [...s.querySelectorAll('.card h3')].map((h) => h.textContent)]));
     const listed = machines();
     const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
-    // What plays at once comes first; then the templates (listing.ts `About.template`) together under Make a game;
+    // What plays at once comes first; then the games that their owners let anyone download (setup.ts, `offered`), each a link to
+    // the owners' page; then the templates (listing.ts `About.template`) together under Make a game;
     // then the other shelves.
     const onShelf = (k: keyof typeof titles) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name)] as [string, string[]];
-    const expected = [onShelf('ready'), ['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
+    const offered: [string, string[]] = ['Free to download', listed.flatMap((m) => m.setups?.offered ?? []).map((g) => g.name)];
+    const expected = [onShelf('ready'), offered, ['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
       ...(['supply', 'inspect'] as const).map(onShelf)].filter(([, names]) => names.length > 0);
     assert.deepEqual(shelves, expected);
+    assert.deepEqual(await page.$$eval('.card[target="_blank"]', (cs) => cs.map((c) => (c as HTMLAnchorElement).href)), listed.flatMap((m) => m.setups?.offered ?? []).map((g) => g.from));
     // In the first view of a phone, a game to play is in sight.
     const phone = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
     const small = (await visit(phone, 'play/')).page;
@@ -3221,7 +3232,7 @@ describe('the site', () => {
     const { page, errors } = await visit(context, 'play/');
     await page.waitForSelector('#library:not([hidden]) .card');
     const listed = machines();
-    const cards = await page.$$eval('.card h3', (hs) => hs.map((h) => h.textContent));
+    const cards = await page.$$eval('.card:not([target]) h3', (hs) => hs.map((h) => h.textContent));
     assert.deepEqual([...cards].sort(), listed.map((m) => m.about.name).sort());
     assert.equal(await page.locator('.kicker.original').count(), listed.filter((m) => m.original).length);
     await page.click('.card:has(h3:text-is("Square"))');

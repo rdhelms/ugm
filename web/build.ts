@@ -107,9 +107,9 @@ export function machines(): Machine[] {
 const drivesOf = (sources: Sources): string[] => [...new Set(sources.flatMap((s) => parse(s.text, s.file)).flatMap((d) => (d.k === 'component' ? d.members : []))
   .flatMap((x) => (x.k === 'host' && x.kind === 'media' && x.args.some((a) => a.key === 'removable') ? [x.name] : [])))];
 
-// What is wrong with the `parts` of the about.json files: each directory's about.json names every component that
+// What is wrong with the `parts` and the `games` of the about.json files: each directory's about.json names every component that
 // the directory's own sources declare, and only those, and gives names only to memories and instances of them (of a
-// model, those of the component it is a model of).
+// model, those of the component it is a model of). And its games hold each that the directory's setups.json says is offered.
 export function partsProblems(list: Machine[] = machines()): string[] {
   const problems: string[] = [];
   for (const m of list) {
@@ -125,6 +125,7 @@ export function partsProblems(list: Machine[] = machines()): string[] {
       for (const k of Object.keys(part.members)) if (!members.has(k)) problems.push(`machines/${m.name}/about.json: ${c.name} has no memory or instance "${k}"`);
     }
     for (const k of Object.keys(m.about.parts)) if (!comps.some((c) => c.name === k)) problems.push(`machines/${m.name}/about.json: its sources declare no component "${k}"`);
+    for (const g of m.setups?.offered ?? []) if (!m.about.games.includes(g.name)) problems.push(`machines/${m.name}/about.json: games has no "${g.name}", which setups.json says is offered`);
   }
   return problems;
 }

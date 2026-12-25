@@ -22,6 +22,10 @@ component mos6520 {
   out pb_out: u8;
   out ca2: u1;       // the levels of CA2 and CB2
   out cb2: u1;
+  out pa: u8;        // the data registers, and the directions (1: the chip drives the line), for a line whose other end is also such a chip
+  out pb: u8;
+  out pa_oe: u8;
+  out pb_oe: u8;
   out irqa: u1;      // 1: the /IRQA pin is low
   out irqb: u1;
 
@@ -66,6 +70,10 @@ component mos6520 {
     // Port A has pull-ups, so that a line is low when either side pulls it low; port B drives its lines both ways.
     pa_out = pa_in & (ora | ~ddra);
     pb_out = (orb & ddrb) | (pb_in & ~ddrb);
+    pa = ora;
+    pb = orb;
+    pa_oe = ddra;
+    pb_oe = ddrb;
     ca2 = given(cra[5:3], ca2_level) & (cra[5] | ca2_in);
     cb2 = given(crb[5:3], cb2_level) & (crb[5] | cb2_in);
     irqa = (a1 & cra[0]) | (a2 & cra[3] & !cra[5]);

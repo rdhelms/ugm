@@ -23,7 +23,7 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
-import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Setup, type Setups } from './setup.ts';
+import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, makeStorages, zipFolder, type FolderFile, type Offered, type Setup, type Setups } from './setup.ts';
 import { contentOf, nearestSet } from './sets.ts';
 import { anyWays, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type OpenedFile, type Way } from './ways.ts';
 import { sha256 } from '../src/sha256.ts';
@@ -3131,6 +3131,16 @@ function templateCard(m: Listing): HTMLLIElement {
     make('span', { className: 'card-go', ariaHidden: 'true' }, 'Make a game from it →')));
 }
 
+// A card for a game that its owners let anyone download (setup.ts, `offered`): it opens their page, not a file.
+function offeredCard({ game, machine }: { game: Offered; machine: Listing }): HTMLLIElement {
+  return make('li', {}, make('a', { className: 'card', href: game.from, target: '_blank', rel: 'noopener noreferrer' },
+    make('span', { className: 'kicker' }, game.terms),
+    make('h3', {}, game.name),
+    make('span', { className: 'card-about', title: game.about }, game.about),
+    make('span', { className: 'card-roots' }, machine.about.name),
+    make('span', { className: 'card-go' }, `Get it at ${new URL(game.from).host.replace(/^www\./, '')} →`)));
+}
+
 // A card for a description the person keeps in this browser.
 function workCard(w: Work): HTMLLIElement {
   const sources = w.files.filter((f) => !isLensFile(f)).length;
@@ -3195,6 +3205,8 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
     ...shelf('Your games', 'Games you’ve opened. Each keeps its own saves, in this browser.', await games(), gameCard),
     ...shelf('Your work', 'Games and copies you’ve made. They’re saved in this browser.', works, workCard),
     ...shelfOf('ready'),
+    ...shelf('Free to download', 'The owners of these games let anyone download them from the page that opens. Come back with the file, and open it here.',
+      machines.flatMap((machine) => (machine.setups?.offered ?? []).map((game) => ({ game, machine }))), offeredCard),
     start,
     ...(Object.keys(SHELF_TEXT) as Shelf[]).filter((k) => k !== 'ready').flatMap(shelfOf));
 }

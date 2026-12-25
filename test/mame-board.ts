@@ -18,5 +18,5 @@ export function mameGives(exe: string, board: BoardCheck, all: Sets, run: BoardR
     memory: board.memory(set, all), rate: run.sound?.rate ?? 48000, right: run.sound?.right,
   });
   const { every = 1, at = 0, skip = 0 } = run.sound ?? {};
-  return { pictures: got.pictures, memory: got.memory, sound: run.sound ? inSteps(got.sound.filter((_, i) => i % every === at).slice(skip, skip + run.sound.samples), run.sound.steps) : null };
+  return { pictures: board.lines ? [] : got.pictures, memory: got.memory, sound: run.sound ? inSteps(got.sound.filter((_, i) => i % every === at).slice(skip, skip + run.sound.samples), run.sound.steps) : null };
 }
