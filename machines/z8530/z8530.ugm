@@ -1,0 +1,356 @@
+// The Zilog Z8530 serial communications controller (SCC): two serial channels, A and B, each with a clock generator of its
+// own, and one interrupt controller.
+//
+// Source: Zilog's SCC/ESCC User Manual (UM0109).
+//
+// - Bus: `access` is 1 in the one tick in which an access takes effect; `a_side` is 1 for channel A, `data` 1 for its data
+//   register. An access to the control register is of register 0, or of the register that the write of register 0 before it
+//   named (bits 2..0, and 8 more with the command 1 in bits 5..3).
+// - `clock` is 1 in each tick in which the chip's clock (PCLK) has a cycle.
+// - `rxd_a`, `rxd_b`, `txd_a` and `txd_b` are the lines, 1 while idle. `cts` and `dcd` are the inputs of channel A (bit 0)
+//   and B (bit 1), 1 while asserted, as `rts` and `dtr` are.
+// - Interrupts, from the highest: channel A's receiver, transmitter and external inputs, then channel B's. `irq` is 1
+//   while the master enable (register 9 bit 3) is 1 and one is pending that is higher than each that is in service.
+//   `iack` is 1 in the tick in which the processor takes `vector`, and puts the highest one in service, until the
+//   command 7 in register 0 ends it.
+//
+// Described: the asynchronous format (register 4 bits 3..2 not 0) with 5 to 8 bits, parity and a clock of 1, 16, 32 or 64
+// times the rate, from the channel's own generator out of PCLK, and local loopback. Not described: the synchronous formats,
+// the digital phase-locked loop, clocks from the pins RTxC and TRxC, breaks, the transfers by DMA, and the interrupt of
+// the generator's zero count.
+
+component scc_channel {
+  in reset: u1;
+  in clock: u1;
+  in access: u1;
+  in data: u1;
+  in rw: u1;
+  in din: u8;
+  in rxd: u1;
+  in cts: u1;
+  in dcd: u1;
+  in shared: u8;       // what a read of register 2 gives,
+  in pending: u8;      // and of register 3
+  out dout: u8;
+  out txd: u1;
+  out rts: u1;
+  out dtr: u1;
+  out register: u4;    // the one that an access of the control register reaches
+  out rx_asks: u1;
+  out tx_asks: u1;
+  out ext_asks: u1;
+  out special: u1;     // the receiver's request is of an error
+  out command: u3;     // the command that is written in this tick, or 0
+
+  reg pointer: u4;
+  reg wr1: u8;
+  reg wr3: u8;
+  reg wr4: u8 = 0x04;
+  reg wr5: u8;
+  reg wr11: u8 = 0x08;
+  reg wr12: u8;
+  reg wr13: u8;
+  reg wr14: u8;
+  reg wr15: u8 = 0xF8;
+
+  // ----- the clock's generator -----
+  reg count: u17;
+
+  // ----- the receiver -----
+  reg rx_left: u4;        // bits left of the frame; 0: waits for a start bit
+  reg rx_count: u7;
+  reg rx_bits: u9;
+  reg rx_was: u1 = 1;
+  mem fifo: u8[4];        // the characters received, the oldest first,
+  mem errors: u3[4];      // and of each parity, overrun and framing errors
+  reg held: u2;
+  reg first: u1 = 1;      // the next character requests the interrupt of the first one
+  reg asked: u1;
+
+  // ----- the transmitter -----
+  reg buffer: u8;
+  reg full: u1;
+  reg tx_left: u4;
+  reg tx_count: u8;
+  reg tx_bits: u11 = 0x7FF;
+  reg tx_pending: u1;
+
+  // ----- the inputs -----
+  reg seen: u2;           // CTS and DCD, as register 0 shows them
+  reg changed: u1;
+
+  wire bit_clock: u1;
+
+  fn bits(code: u2) -> u4 { return code == 0 ? 4'd5 : code == 1 ? 4'd7 : code == 2 ? 4'd6 : 4'd8; }
+  fn times(code: u2) -> u7 { return code == 0 ? 7'd1 : code == 1 ? 7'd16 : code == 2 ? 7'd32 : 7'd64; }
+  fn parity(d: u8) -> u1 { return d[0] ^ d[1] ^ d[2] ^ d[3] ^ d[4] ^ d[5] ^ d[6] ^ d[7] ^ !wr4[1]; }
+
+  comb {
+    register = pointer;
+    let status: u8 = cat(1'b0, 1'b1, seen[0], 1'b0, seen[1], !full, 1'b0, held != 0);
+    let found: u3 = held != 0 ? errors[0] : 3'd0;
+    let detail: u8 = cat(1'b0, found, 3'b011, tx_left == 0 && full == 0);
+    let r: u4 = pointer;
+    dout = data == 1 || r == 8 ? fifo[0] : r == 0 || r == 4 ? status : r == 1 || r == 5 ? detail : r == 2 || r == 6 ? shared
+      : r == 3 || r == 7 ? pending : r == 12 ? wr12 : r == 13 || r == 9 ? wr13 : r == 15 || r == 11 ? wr15 : 8'd0;
+    txd = tx_left != 0 ? tx_bits[0] : 1'b1;
+    rts = wr5[1];
+    dtr = wr5[7];
+    let mode: u2 = wr1[4:3];
+    special = held != 0 && (found[1] == 1 || found[2] == 1 || (found[0] == 1 && wr1[2] == 1));
+    rx_asks = mode != 0 && held != 0 && (special == 1 || mode == 2 || (mode == 1 && asked == 1));
+    tx_asks = wr1[1] == 1 && tx_pending == 1;
+    ext_asks = wr1[0] == 1 && changed == 1;
+    command = access == 1 && data == 0 && rw == 0 && pointer == 0 ? din[5:3] : 3'd0;
+    bit_clock = clock == 1 && wr14[0] == 1 && count == 0;
+  }
+
+  // The receiver's line: the transmitter's own one while register 14 bit 4 is 1 (local loopback).
+  fn line() -> u1 { return wr14[4] == 0 ? rxd : tx_left != 0 ? tx_bits[0] : 1'b1; }
+
+  proc receive() {
+    let was: u1 = rx_was;
+    let level: u1 = line();
+    rx_was = level;
+    let rate: u7 = times(wr4[7:6]);
+    if rx_left == 0 {
+      if level == 1 {
+        rx_count = 0;
+      } else if was == 1 || rx_count != 0 {
+        if rx_count >= rate >> 1 {
+          rx_left = bits(wr3[7:6]) + zext(wr4[0], 4) + 1;
+          rx_count = 1;
+          rx_bits = 0;
+        } else {
+          rx_count = rx_count + 1;
+        }
+      }
+      return;
+    }
+    if rx_count != rate {
+      rx_count = rx_count + 1;
+      return;
+    }
+    rx_count = 1;
+    rx_left = rx_left - 1;
+    if rx_left != 0 {
+      rx_bits = cat(level, rx_bits[8:1]);
+      return;
+    }
+    // The stop bit.
+    rx_count = 0;
+    let n: u4 = bits(wr3[7:6]);
+    let frame: u9 = rx_bits >> (4'd9 - n - zext(wr4[0], 4));
+    let d: u8 = frame[7:0] & (8'hFF >> (4'd8 - n));
+    let wrong: u1 = wr4[0] == 1 && (frame >> n)[0] != parity(d);
+    // A character shorter than 8 bits has its parity bit after it, and 1 in each bit that is left.
+    let shown: u8 = n == 8 ? d : frame[7:0] | (8'hFF << (n + zext(wr4[0], 4)));
+    if held == 3 {
+      fifo[2] = shown;
+      errors[2] = cat(!level, 1'b1, wrong);
+    } else {
+      fifo[held] = shown;
+      errors[held] = cat(!level, 1'b0, wrong);
+      held = held + 1;
+    }
+    if first == 1 {
+      asked = 1;
+      first = 0;
+    }
+  }
+
+  proc transmit() {
+    if tx_count != 0 {
+      tx_count = tx_count - 1;
+      return;
+    }
+    if tx_left != 0 {
+      tx_left = tx_left - 1;
+      tx_bits = cat(1'b1, tx_bits[10:1]);
+    }
+    if tx_left == 0 && full == 1 && wr5[3] == 1 {
+      let n: u4 = bits(wr5[6:5]);
+      let d: u8 = buffer & (8'hFF >> (4'd8 - n));
+      let with: u4 = zext(wr4[0], 4);
+      let after: u11 = (11'h7FF << (n + with)) | (wr4[0] == 1 ? zext(parity(d), 11) << n : 0) | zext(d, 11);
+      tx_bits = cat(after[9:0], 1'b0);
+      tx_left = n + with + 2;
+      full = 0;
+      tx_pending = 1;
+    }
+    if tx_left != 0 {
+      // The stop bits are the frame's last bit: 1, 1.5 or 2 bits long.
+      let rate: u8 = zext(times(wr4[7:6]), 8);
+      tx_count = (tx_left != 1 || wr4[3:2] == 1 ? rate : wr4[3:2] == 2 ? rate + (rate >> 1) : rate << 1) - 1;
+    }
+  }
+
+  proc write(r: u4) {
+    match r {
+      0 => {
+        pointer = cat(din[5:3] == 1, din[2:0]);
+        if din[5:3] == 2 { changed = 0; seen = cat(dcd, cts); }
+        if din[5:3] == 4 { first = 1; }
+        if din[5:3] == 5 { tx_pending = 0; }
+        if din[5:3] == 6 { errors[0] = 0; }
+      }
+      1 => { wr1 = din; }
+      3 => { wr3 = din; }
+      4 => { wr4 = din; }
+      5 => { wr5 = din; }
+      8 => { buffer = din; full = 1; tx_pending = 0; }
+      11 => { wr11 = din; }
+      12 => { wr12 = din; }
+      13 => { wr13 = din; }
+      14 => { wr14 = din; }
+      15 => { wr15 = din; }
+      _ => {}
+    }
+  }
+
+  proc drop() {
+    if held != 0 {
+      fifo[0] = fifo[1];
+      fifo[1] = fifo[2];
+      errors[0] = errors[1];
+      errors[1] = errors[2];
+      held = held - 1;
+      asked = 0;
+    }
+  }
+
+  tick {
+    if clock == 1 {
+      // Half a cycle of the generator's output lasts its count and 2.
+      count = wr14[0] == 0 || count == 0 ? cat(wr13, wr12, 1'b0) + 17'd3 : count - 1;
+    }
+    if bit_clock == 1 {
+      if wr3[0] == 1 && wr4[3:2] != 0 && wr11[6:5] == 2 { receive(); }
+      if wr4[3:2] != 0 && wr11[4:3] == 2 { transmit(); }
+    }
+    if changed == 0 && (cts != seen[0] || dcd != seen[1]) {
+      if (cts != seen[0] && wr15[5] == 1) || (dcd != seen[1] && wr15[3] == 1) { changed = 1; }
+      seen = cat(dcd, cts);
+    }
+    if access == 1 {
+      if data == 1 {
+        if rw == 0 { write(8); } else { drop(); }
+      } else {
+        let r: u4 = pointer;
+        pointer = 0;
+        if rw == 0 { write(r); } else if r == 8 { drop(); }
+      }
+    }
+    if reset == 1 {
+      pointer = 0;
+      wr1 = wr1 & 0x24;
+      wr3 = wr3 & 0xFE;
+      wr4 = wr4 | 4;
+      wr5 = wr5 & 0x61;
+      wr14 = wr14 & 0xC0;
+      wr15 = 0xF8;
+      held = 0;
+      rx_left = 0;
+      tx_left = 0;
+      full = 0;
+      tx_pending = 0;
+      changed = 0;
+      first = 1;
+      asked = 0;
+    }
+  }
+}
+
+component z8530 {
+  in reset: u1;
+  in clock: u1;
+  in access: u1;
+  in a_side: u1;
+  in data: u1;
+  in rw: u1;
+  in din: u8;
+  in iack: u1;
+  in rxd_a: u1;
+  in rxd_b: u1;
+  in cts: u2;
+  in dcd: u2;
+  out dout: u8;
+  out irq: u1;
+  out vector: u8;
+  out txd_a: u1;
+  out txd_b: u1;
+  out rts: u2;
+  out dtr: u2;
+
+  inst a: scc_channel;
+  inst b: scc_channel;
+
+  reg wr2: u8;
+  reg wr9: u8;
+  reg service: u6;        // the interrupts in service: bit 5 A's receiver, 4 its transmitter, 3 its inputs, 2..0 B's
+
+  wire asks: u6;
+  wire register: u4;
+  wire resets: u2;        // of channel A (1) and B (0)
+
+  fn highest(s: u6) -> u6 {
+    return s[5] == 1 ? 6'd32 : s[4] == 1 ? 6'd16 : s[3] == 1 ? 6'd8 : s[2] == 1 ? 6'd4 : s[1] == 1 ? 6'd2 : s[0] == 1 ? 6'd1 : 6'd0;
+  }
+
+  comb {
+    register = a_side == 1 ? a.register : b.register;
+    resets = reset == 1 ? 2'd3 : 2'd0;
+    asks = cat(a.rx_asks, a.tx_asks, a.ext_asks, b.rx_asks, b.tx_asks, b.ext_asks);
+    let top: u6 = highest(asks);
+    irq = wr9[3] == 1 && asks != 0 && top > highest(service);
+    // Which interrupt it is, as the vector's three bits say it.
+    let which: u3 = top[5] == 1 ? cat(2'b11, a.special) : top[4] == 1 ? 3'd4 : top[3] == 1 ? 3'd5
+      : top[2] == 1 ? cat(2'b01, b.special) : top[1] == 1 ? 3'd0 : top[0] == 1 ? 3'd1 : 3'd3;
+    let modified: u8 = wr9[4] == 1 ? cat(wr2[7], which[0], which[1], which[2], wr2[3:0]) : cat(wr2[7:4], which, wr2[0]);
+    vector = wr9[0] == 1 ? modified : wr2;
+    dout = a_side == 1 ? a.dout : b.dout;
+    let forced: u2 = access == 1 && data == 0 && rw == 0 && register == 9 ? din[7:6] : 2'd0;
+    a.reset = resets[1] == 1 || forced[1] == 1;
+    b.reset = resets[0] == 1 || forced[0] == 1;
+    a.clock = clock;
+    b.clock = clock;
+    a.access = access == 1 && a_side == 1;
+    b.access = access == 1 && a_side == 0;
+    a.data = data;
+    b.data = data;
+    a.rw = rw;
+    b.rw = rw;
+    a.din = din;
+    b.din = din;
+    a.rxd = rxd_a;
+    b.rxd = rxd_b;
+    a.cts = cts[0];
+    b.cts = cts[1];
+    a.dcd = dcd[0];
+    b.dcd = dcd[1];
+    a.shared = wr2;
+    b.shared = modified;
+    a.pending = zext(asks, 8);
+    b.pending = 0;
+    txd_a = a.txd;
+    txd_b = b.txd;
+    rts = cat(b.rts, a.rts);
+    dtr = cat(b.dtr, a.dtr);
+  }
+
+  tick {
+    if access == 1 && data == 0 && rw == 0 {
+      if register == 2 { wr2 = din; }
+      if register == 9 {
+        wr9 = din;
+        if din[7:6] != 0 { service = din[7:6] == 3 ? 6'd0 : din[7] == 1 ? service & 7 : service & 0x38; }
+      }
+      if a.command == 7 || b.command == 7 { service = service & ~highest(service); }
+    }
+    if iack == 1 { service = service | highest(asks); }
+    if reset == 1 {
+      wr9 = 0;
+      service = 0;
+    }
+  }
+}

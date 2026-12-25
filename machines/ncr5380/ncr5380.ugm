@@ -1,0 +1,204 @@
+// The NCR 5380, a controller of a SCSI bus, as the computer that begins the transfers (the initiator) uses it.
+//
+// Derived from MAME's ncr5380.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - `access` is 1 in the one tick in which an access to the register `rs` takes effect, and `dack` is 1 with it when it is the
+//   transfer of a byte that `drq` asks for.
+// - Registers, read: 0 the bus's data, 1 and 2 and 3 the commands to the bus, the mode and the phase that is expected, 4 the
+//   bus's lines, 5 the state, 6 the last byte that a transfer read, 7 ends an interrupt. Written: 0 the data for the bus, 1 to
+//   3 as read, 5 begins to send bytes, 7 begins to receive bytes, one for each request of the bus while mode bit 1 is 1.
+// - The bus's lines are 1 while asserted. The chip drives `data`, `rst`, `bsy`, `sel`, `atn` and `ack`, and the other end
+//   `their_data`, `their_bsy`, `req` and the phase (`msg`, `cd`, `io`), which says what a requested byte is: 0 data to the
+//   disk, 1 data from it, 2 a command, 3 the status, 6 and 7 a message to and from the disk.
+// - Mode bit 0 takes the bus when it is free (arbitration), which ends 3.9 microseconds later. No other device wants the
+//   bus here, so that it is never lost.
+//
+// Not described: the chip as the target, its parity check and what its register 4 selects when it is written.
+component ncr5380(CLOCK: u32 = 7833600) {
+  in reset: u1;
+  in access: u1;
+  in dack: u1;
+  in rs: u3;
+  in rw: u1;
+  in din: u8;
+  in their_data: u8;
+  in their_bsy: u1;
+  in req: u1;
+  in msg: u1;
+  in cd: u1;
+  in io: u1;
+  out dout: u8;
+  out drq: u1;
+  out irq: u1;
+  out data: u8;
+  out rst: u1;
+  out bsy: u1;
+  out sel: u1;
+  out atn: u1;
+  out ack: u1;
+  out awake: u1;       // 0: the chip has nothing to do until an access or `their_bsy`
+
+  const SETTLES: u8 = ((CLOCK / 100000 * 17 + 99) / 100)[7:0];   // 1.7 and 2.2 microseconds
+  const DECIDES: u8 = ((CLOCK / 100000 * 22 + 99) / 100)[7:0];
+
+  const IDLE: u3 = 0;
+  const RECEIVE: u3 = 1;      // waits for a request
+  const RECEIVED: u3 = 2;     // for the processor to take the byte
+  const RECEIVE_ENDS: u3 = 3; // for the request to end
+  const SEND: u3 = 4;         // for the processor's byte
+  const SENDING: u3 = 5;      // for a request
+  const SEND_ENDS: u3 = 6;
+
+  reg byte: u8;
+  reg lines: u8;              // register 1
+  reg mode: u8;
+  reg expects: u4;
+  reg last: u8;
+  reg asks: u1;
+  reg interrupts: u1;
+  reg lost_busy: u1;
+  reg state: u3;
+  reg acks: u1;               // of a transfer
+  reg taking: u2;             // the bus: 0 no, 1 it is free, 2 this chip drives it
+  reg time: u8;
+  reg was_bsy: u1;
+  reg was_req: u1;
+
+  wire matches: u1;
+
+  comb {
+    matches = cat(msg, cd, io) == expects[2:0];
+    drq = asks;
+    irq = interrupts;
+    rst = lines[7];
+    bsy = lines[3] == 1 || taking == 2;
+    sel = lines[2];
+    atn = lines[1];
+    ack = lines[4] | acks;
+    data = taking == 2 || (io == 0 && ((lines[0] == 1 && (matches == 1 || their_bsy == 0)) || state == SEND_ENDS)) ? byte : 8'd0;
+    awake = taking != 0 || was_bsy == 1 || was_req == 1;
+    let progress: u1 = taking != 0;
+    dout = rs == 0 ? data | (io == 1 ? their_data : 8'd0)
+      : rs == 1 ? cat(lines[7], progress, 1'b0, lines[4], bsy, lines[2:0])
+      : rs == 2 ? mode
+      : rs == 3 ? zext(expects, 8)
+      : rs == 4 ? cat(rst, bsy | their_bsy, req, msg, cd, io, sel, 1'b0)
+      : rs == 5 ? cat(1'b0, asks, 1'b0, interrupts, matches, lost_busy, atn, ack)
+      : rs == 6 ? last : 8'd0;
+  }
+
+  proc stop() {
+    state = IDLE;
+    asks = 0;
+    acks = 0;
+  }
+
+  tick {
+    if reset == 1 || (access == 1 && rw == 0 && rs == 1 && din[7] == 1 && lines[7] == 0) {
+      stop();
+      byte = 0;
+      lines = reset == 1 ? 8'd0 : 8'h80;
+      mode = 0;
+      expects = 0;
+      last = 0;
+      lost_busy = 0;
+      taking = 0;
+      interrupts = !reset;
+      return;
+    }
+
+    // ----- the bus -----
+    if was_bsy == 1 && their_bsy == 0 {
+      lines = lines & 0x80;
+      if mode[1] == 1 {
+        mode = mode & ~2;
+        stop();
+      }
+      if mode[2] == 1 {
+        lost_busy = 1;
+        interrupts = 1;
+      }
+    }
+    if req == 1 && was_req == 0 && mode[1] == 1 && matches == 0 {
+      state = IDLE;
+      asks = 1;
+      interrupts = 1;
+    }
+    was_bsy = their_bsy;
+    was_req = req;
+    if taking == 1 {
+      if time == SETTLES + DECIDES { taking = 2; }
+      time = time + 1;
+    }
+
+    // ----- a transfer -----
+    match state {
+      RECEIVE => {
+        if req == 1 && matches == 1 {
+          last = their_data;
+          asks = 1;
+          acks = 1;
+          state = RECEIVED;
+        }
+      }
+      RECEIVE_ENDS => {
+        if req == 0 {
+          acks = 0;
+          state = RECEIVE;
+        }
+      }
+      SENDING => {
+        if req == 1 && matches == 1 {
+          acks = 1;
+          state = SEND_ENDS;
+        }
+      }
+      SEND_ENDS => {
+        if req == 0 {
+          acks = 0;
+          asks = 1;
+          state = SEND;
+        }
+      }
+      _ => {}
+    }
+
+    // ----- the access -----
+    if access == 1 && dack == 1 && asks == 1 {
+      asks = 0;
+      if rw == 0 { byte = din; }
+      if state == RECEIVED { state = RECEIVE_ENDS; }
+      if state == SEND { state = SENDING; }
+    } else if access == 1 && rw == 1 {
+      if rs == 7 {
+        interrupts = 0;
+        lost_busy = 0;
+      }
+    } else if access == 1 {
+      match rs {
+        0 => { byte = din; }
+        1 => { lines = din & 0x9F; }
+        2 => {
+          if din[2] == 0 { lost_busy = 0; }
+          if mode[1] == 1 && din[1] == 0 { stop(); }
+          if din[0] == 0 {
+            taking = 0;
+          } else if mode[0] == 0 && their_bsy == 0 && lines[2] == 0 {
+            taking = 1;
+            time = 0;
+          }
+          mode = din;
+        }
+        3 => { expects = din[3:0]; }
+        5 => {
+          if mode[1] == 1 {
+            asks = 1;
+            state = SEND;
+          }
+        }
+        7 => { if mode[1] == 1 { state = RECEIVE; } }
+        _ => {}
+      }
+    }
+  }
+}

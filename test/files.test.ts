@@ -4,6 +4,7 @@
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { applyMod, checkMod, MOD_FORMAT, sha256, type Medium } from '../src/index.ts';
+import { lzhFile } from '../checks/formats.ts';
 import { sha256In } from '../src/content.ts';
 import { isLarge, LARGE, readBytes, sameBytes, whole, type Large } from '../web/files.ts';
 import { meets } from '../web/setup.ts';
@@ -81,4 +82,33 @@ test('a mod\'s rules can be for a medium that the machine reads in parts, no edi
   // A run that lies across two of the blocks that the content is looked through in.
   const table = [...data.subarray(2 ** 20 - 4, 2 ** 20 + 4)].join(', ');
   assert.match(checkMod(asMod({ rules: `rules r { machine t; at machine.f; const T: u8[8] = [${table}]; }` }), new Map(), lenses, media).join(), /repeat 8 bytes of base content/);
+});
+
+test('an entry of an LHA archive is found by its name under each level of header, expanded, and checked against its CRC', () => {
+  const latin = (t: string): number[] => [...t].map((c) => c.charCodeAt(0));
+  const word = (v: number, n: number): number[] => Array.from({ length: n }, (_, i) => Math.floor(v / 256 ** i) & 255);
+  const crc = (b: number[]): number => b.reduce((sum, x) => { sum ^= x; for (let i = 0; i < 8; i++) sum = (sum >> 1) ^ (sum & 1 ? 0xa001 : 0); return sum; }, 0);
+  const entry = (level: number, name: string, method: string, data: number[], file: number[]): number[] => {
+    const extra = level === 0 ? [] : [2, ...latin('dir'), ...word(level === 2 ? name.length + 3 : 0, 2)]; // a directory's name
+    const fields = [...latin(method), ...word(data.length + (level === 1 ? extra.length : 0), 4), ...word(file.length, 4), 0, 0, 0, 0, 0x20, level];
+    if (level === 2) {
+      const rest = [...fields, ...word(crc(file), 2), 0x4d, ...word(extra.length, 2), ...extra, 1, ...latin(name), 0, 0];
+      return [...word(rest.length + 2, 2), ...rest, ...data];
+    }
+    const rest = [...fields, name.length, ...latin(name), ...word(crc(file), 2), ...(level === 1 ? [0x4d, ...word(extra.length, 2)] : [])];
+    return [rest.length, rest.reduce((a, b) => a + b, 0) & 255, ...rest, ...extra, ...data];
+  };
+  const abc = latin('abc'), spaces = latin('          ');
+  // One block of -lh5- of one symbol: a copy of 10 bytes (symbol 263) from 1 byte back, before the file's start.
+  const bits = (1).toString(2).padStart(16, '0') + '00000' + '00000' + '000000000' + (263).toString(2).padStart(9, '0') + '0000' + '0000';
+  const copy = Array.from({ length: Math.ceil(bits.length / 8) }, (_, i) => parseInt(bits.slice(i * 8, i * 8 + 8).padEnd(8, '0'), 2));
+  const archive = Uint8Array.from([0, 1, 2].flatMap((l) => [...entry(l, `STORED.${l}`, '-lh0-', abc, abc), ...entry(l, `COPY.${l}`, '-lh5-', copy, spaces)]).concat(0));
+  for (const l of [0, 1, 2]) {
+    assert.deepEqual([...lzhFile(archive, `STORED.${l}`)], abc);
+    assert.deepEqual([...lzhFile(archive, `COPY.${l}`)], spaces);
+  }
+  assert.throws(() => lzhFile(archive, 'NONE'), /holds no NONE/);
+  const damaged = Uint8Array.from(entry(0, 'A', '-lh0-', latin('abd'), abc).concat(0));
+  assert.throws(() => lzhFile(damaged, 'A'), /not the one that the LHA archive was made of/);
+  assert.throws(() => lzhFile(Uint8Array.from(entry(2, 'A', '-lh1-', abc, abc).concat(0)), 'A'), /method -lh1- is not read/);
 });

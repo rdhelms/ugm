@@ -25,7 +25,9 @@
 // - A sector is looked for until the second index after the command began.
 // - `irq` is 1 while a result, a byte without DMA, the end of a seek or a change of a drive's `ready` waits.
 //
-// Not described: FM recording (a command for it finds nothing); the time that the head stays loaded after a command.
+// - A command waits for the head to load, unless a command used the same drive less than the head unload time ago.
+//
+// Not described: FM recording (a command for it finds nothing).
 component upd765a(UNIT: u32 = 8000) {
   in reset: u1;
   in a: u1;
@@ -53,6 +55,7 @@ component upd765a(UNIT: u32 = 8000) {
   out write: u1;      // 1: the head writes, in the tick of `cell`, wbyte and wmark
   out wbyte: u8;
   out wmark: u2;
+  out works: u1;           // it has something to do, so that it needs its clock
 
   // What the controller does.
   const IDLE: u4 = 0;      // waits for a command's first byte
@@ -89,6 +92,8 @@ component upd765a(UNIT: u32 = 8000) {
   reg was_ready: u4;
   reg interrupt: u1;
   reg wait: u20;
+  reg stays: u22;          // ticks until the head is unloaded
+  reg loaded: u2;          //   and its drive
   reg turns: u2;           // the indexes since the search began
   reg at: u15;             // the bytes since the last mark, or since the index
   reg wrong: u1;           // the CRC of the field read is wrong
@@ -97,6 +102,7 @@ component upd765a(UNIT: u32 = 8000) {
   reg sectors: u8;         // those read, or still to be formatted
   reg asking: u1;          // a byte waits to be moved
   reg latch: u8;
+  reg fresh: u1;           // the latch holds a byte that the head has not written yet
   reg last: u1;            // the terminal count has come
   reg st0: u8;
   reg st1: u8;
@@ -125,6 +131,8 @@ component upd765a(UNIT: u32 = 8000) {
   }
 
   comb {
+    works = phase >= LOAD || seeking != 0 || stepping != 0 || stays != 0 || rd_last == 1 || wr_last == 1
+      || (phase == IDLE && ready != was_ready);
     code = cmd[0][4:0];
     writes = code == 0x05 || code == 0x09;
     scans = code == 0x11 || code == 0x19 || code == 0x1D;
@@ -149,7 +157,7 @@ component upd765a(UNIT: u32 = 8000) {
     wmark = mark_now == 1 && (phase == GAP || sector_now == 1) ? (phase == GAP ? (code == 0x09 ? DELETED : 2'd2) : at == 15 ? 2'd1 : 2'd2)
       : NOTHING;
     wbyte = phase == GAP ? (at < 34 ? 8'h00 : at < 37 ? 8'hA1 : code == 0x09 ? 8'hF8 : 8'hFB)
-      : phase == DATA ? (at < length && asking == 0 && last == 0 ? latch : 8'h00)
+      : phase == DATA ? (at < length && fresh == 1 ? latch : 8'h00)
       : sector_now == 0 ? 8'h4E
       : at < 12 ? 8'h00 : at < 15 ? 8'hA1 : at == 15 ? 8'hFE : at < 20 ? latch : at < 44 ? 8'h4E
       : at < 56 ? 8'h00 : at < 59 ? 8'hA1 : at == 59 ? 8'hFB : at < 60 + length ? cmd[5] : 8'h4E;
@@ -187,6 +195,8 @@ component upd765a(UNIT: u32 = 8000) {
     }
     give(7);
     interrupt = 1;
+    // The unload time of 0 is 256 ms, one of 1 to 15 as many times 16 ms.
+    stays = ((specified[11:8] == 0 ? 32'd16 : zext(specified[11:8], 32)) * 16 * UNIT)[21:0];
   }
 
   proc fail() {
@@ -252,7 +262,8 @@ component upd765a(UNIT: u32 = 8000) {
         fail();
       } else {
         phase = LOAD;
-        wait = (zext(specified[7:1], 32) * 2 * UNIT)[19:0];
+        wait = stays != 0 && loaded == u ? 20'd0 : (zext(specified[7:1], 32) * 2 * UNIT)[19:0];
+        loaded = u;
       }
     }
   }
@@ -452,6 +463,7 @@ component upd765a(UNIT: u32 = 8000) {
               st1[4] = 1;
             }
             asking = at + 1 < length && last == 0 && st1[4] == 0;
+            fresh = 0;
           } else {
             read_byte();
           }
@@ -493,6 +505,7 @@ component upd765a(UNIT: u32 = 8000) {
     asking = 0;
     if out_ == 0 {
       latch = x;
+      fresh = 1;
     }
     if tc == 1 {
       last = 1;
@@ -501,6 +514,7 @@ component upd765a(UNIT: u32 = 8000) {
 
   tick {
     let u: u2 = cmd[1][1:0];
+    if stays != 0 { stays = stays - 1; }
 
     if cell == 1 {
       on_cell();

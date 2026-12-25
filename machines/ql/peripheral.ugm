@@ -1,0 +1,170 @@
+// The ZX8302 of the Sinclair QL: the clock, the interrupts, the way to the second processor (ipc.ugm) and to the microdrives
+// (microdrive.ugm), and the sending half of the serial ports.
+//
+// Sources: Sinclair's "QL Technical Guide", sections 10 and 18.13; the "QL Service Manual", section 6.2; what the registers
+// do is described in the comments of Minerva's files inc/pc and ss/iser.asm (L. Reeves, GPL-2.0), of which this has the
+// facts and no code; derived from MAME's zx8302.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - One tick is one cycle of the processor's clock of 7.5 MHz. `rs` is the address's bits 5, 1 and 0.
+// - 0 to 3, read: the seconds, counted by a crystal of 32768 Hz since they were last set to 0. A write of 0 sets them to 0,
+//   and of 1 adds one to the first byte for a 0 in bit 4, to the second for bit 3, to the third for bit 2 and to the last for
+//   bit 1; a byte cannot be added to so while the one after it is 80 or more.
+// - 2, write: bits 2..0 the serial ports' speed, 19200 bits a second, half for each more, 75 for 7; bits 4..3 where a byte
+//   written to 6 goes: a serial port, 2 the microdrives, 3 the network.
+// - 3, write: a bit for the second processor.
+// - 4, read: bit 7 the second processor's bit, 6 it has not taken the last one, 5 and 4 the serial ports' receivers hold
+//   sending up, 3 the microdrive's tape has a gap here, 2 a byte has come from it, 1 the byte written to 6 has not gone.
+//   Write: bit 3 the microdrive erases, 2 it writes, 1 and 0 the clock and the data that choose the drive.
+// - 5, read: bits 4..0 the interrupts that wait: external, picture, byte gone, second processor, gap. 7 the serial ports'
+//   clock, 6 no microdrive runs, 5 the crystal. Write: a 1 ends the interrupt of that bit, and bits 7, 6 and 5 allow those
+//   of a byte gone, of the second processor and of a gap; one that is not allowed is not kept.
+// - 6, write: the byte to send. 6 and 7, read: the bytes of the microdrive's two tracks.
+//
+// The serial ports have nothing plugged into them. Not described: the network and the external interrupt.
+component zx8302 {
+  in access: u1;
+  in rs: u3;
+  in rw: u1;
+  in din: u8;
+  out dout: u8;
+  out irq: u1;
+  in vsync: u1;
+  // The second processor.
+  out tells: u1;       // a bit goes to it, with the start bit and the data in din[1:0]
+  in busy: u1;
+  in answer: u1;
+  in took: u1;
+  // The microdrives.
+  out drives: u2;      // bit 0: the first runs
+  out erase: u1;
+  out writes: u1;
+  out full: u1;        // `byte` is for the tape
+  out byte: u8;
+  out listens: u1;     // the drive looks for the next beginning of data
+  in taken: u1;        // the tape has it
+  in gap: u1;
+  in comes: u1;        // a byte of the tape, of the track `track`
+  in track: u1;
+  in read: u8;
+
+  reg seconds: u32;
+  reg crystal: u23;    // 937500 steps of 4096 are one of its cycles
+  reg cycles: u15;
+  reg speed: u3;
+  reg mode: u2;
+  reg baud: u1;
+  reg baud_time: u16;
+  reg waits: u1;       // the byte has not gone
+  reg noticed: u1;     // sending has begun
+  reg bits: u4;        // of the byte that is being sent, with a bit before it and two after it
+  reg pending: u5;
+  reg allowed: u3;     // gap, second processor, byte gone
+  reg control: u4 = 6;
+  reg select: u2;
+  reg ready: u1;
+  mem tracks: u8[2];
+  reg was_gap: u1;
+  reg sent: u8;
+
+  const HALVES: u16[8] = [195, 391, 781, 1563, 3125, 6250, 12500, 50000];
+  const GAP: u3 = 0;
+  const SECOND: u3 = 1;
+  const GONE: u3 = 2;
+  const PICTURE: u3 = 3;
+
+  comb {
+    let status: u8 = cat(answer, busy, 2'b11, gap, ready, waits, 1'b0);
+    let interrupts: u8 = cat(baud, select == 0, crystal >= 468750, pending);
+    dout = rs == 0 ? seconds[31:24] : rs == 1 ? seconds[23:16] : rs == 2 ? seconds[15:8] : rs == 3 ? seconds[7:0]
+      : rs == 4 ? status : rs == 5 ? interrupts : tracks[rs[0]];
+    irq = pending != 0;
+    tells = access == 1 && rw == 0 && rs == 3;
+    drives = select;
+    erase = control[3];
+    writes = control[2];
+    full = waits == 1 && mode == 2;
+    byte = sent;
+    listens = access == 1 && rw == 0 && rs == 4;
+  }
+
+  fn more(s: u32, by: u8) -> u32 {
+    let a: u32 = by[4] == 0 && s[23] == 0 ? s + 32'h1000000 : s;
+    let b: u32 = by[3] == 0 && a[15] == 0 ? a + 32'h10000 : a;
+    let c: u32 = by[2] == 0 && b[7] == 0 ? b + 32'h100 : b;
+    return by[1] == 0 ? c + 1 : c;
+  }
+
+  tick {
+    // ----- the clock -----
+    if crystal >= 937500 - 4096 {
+      crystal = crystal - (937500 - 4096);
+      cycles = cycles + 1;
+      if cycles == 0 { seconds = seconds + 1; }
+    } else {
+      crystal = crystal + 4096;
+    }
+
+    // ----- sending -----
+    if baud_time == 0 {
+      baud_time = HALVES[speed] - 1;
+      baud = !baud;
+      if baud == 1 {
+        if bits != 0 { bits = bits - 1; }
+      } else if waits == 1 && mode != 2 {
+        if noticed == 0 {
+          noticed = 1;
+        } else if bits == 0 {
+          waits = 0;
+          bits = 11;
+          if allowed[2] == 1 { pending[GONE] = 1; }
+        }
+      } else if bits == 0 {
+        noticed = 0;
+      }
+    } else {
+      baud_time = baud_time - 1;
+    }
+    if taken == 1 && waits == 1 {
+      waits = 0;
+      if allowed[2] == 1 { pending[GONE] = 1; }
+    }
+
+    // ----- the microdrives, the second processor and the picture -----
+    if comes == 1 {
+      tracks[track] = read;
+      ready = 1;
+    }
+    if gap == 1 && was_gap == 0 && allowed[0] == 1 { pending[GAP] = 1; }
+    was_gap = gap;
+    if took == 1 && allowed[1] == 1 { pending[SECOND] = 1; }
+    if vsync == 1 { pending[PICTURE] = 1; }
+
+    // ----- the registers -----
+    if access == 1 && rw == 1 && rs >= 6 { ready = 0; }
+    if access == 1 && rw == 0 {
+      match rs {
+        0 => { seconds = 0; }
+        1 => { seconds = more(seconds, din); }
+        2 => {
+          speed = din[2:0];
+          mode = din[4:3];
+        }
+        4 => {
+          if control[1] == 1 && din[1] == 0 { select = cat(select[0], din[0]); }
+          control = din[3:0];
+          ready = 0;
+        }
+        5 => {
+          pending = pending & ~din[4:0];
+          if gap == 1 && din[5] == 1 && allowed[0] == 0 { pending[GAP] = 1; }
+          allowed = cat(din[7], din[6], din[5]);
+        }
+        6 => {
+          sent = din;
+          waits = 1;
+        }
+        _ => {}
+      }
+    }
+  }
+}

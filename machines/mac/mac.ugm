@@ -1,0 +1,336 @@
+// The Apple Macintosh of 1984 with 128 or 512 KiB, and the Macintosh Plus of 1986: a 68000 (machines/m68000), the picture and
+// the sound (video.ugm), a 6522 (machines/mos6522), Apple's IWM (machines/iwm) with two 3.5-inch drives (drive.ugm), a Z8530
+// (machines/z8530), a clock with a memory that a battery keeps (clock.ugm), the keyboard and the mouse (keyboard.ugm). The
+// person supplies the ROM, 64 or 128 KiB, and the disks.
+//
+// Sources: Apple's "Inside Macintosh", Volume III, "The Macintosh Hardware", with the changes for the Macintosh Plus; derived
+// from MAME's mac128.cpp (BSD-3-Clause, revision mame0270), which gives the addresses and the wiring that the book leaves
+// open; see about.json derivedFrom.
+//
+// Clock. One tick is one cycle of the processor's clock, half of 15.6672 MHz.
+//
+// The processor's bus:
+// - 000000-3FFFFF the RAM, again and again. While the 6522's PA4 is 1, as from power-on, the ROM is there, and the RAM at
+//   600000-6FFFFF alone, where it always is too.
+// - 400000-4FFFFF the ROM. A ROM of 128 KiB is there once, and the words after it are all 1, or 1010 from 440000 on, which
+//   tells its program that there is a SCSI port.
+// - 580000-5FFFFF the SCSI port (the Plus). 800000-9FFFFF the Z8530, to read, A00000-BFFFFF to write. C00000-DFFFFF the IWM.
+//   E80000-EFFFFF the 6522, whose accesses end with the E clock's cycle.
+// - No address ends with a bus error.
+//
+// The 6522's ports: PA2..0 the volume, PA3 the sound's page, PA4 the ROM's place, PA5 the drives' SEL, PA6 the picture's page;
+// PB2..0 the clock's lines, PB3 0 while the mouse's button is down, PB5..4 the mouse's second lines, PB6 1 between the pixels
+// of two lines, PB7 1 turns the sound off. CA1 the picture's end, CA2 the clock's second, CB1 and CB2 the keyboard's lines.
+//
+// Interrupts: level 1 the 6522, level 2 the Z8530. The processor finds their programs by the level.
+//
+// Not described: the serial ports' lines (nothing is plugged into them), the button for level 4, and what a write of the
+// 68000's TAS instruction does, which here is nothing, as in MAME.
+
+// With a hard disk of 20 MiB on the SCSI port.
+component mac_plus_hard_disk = mac_plus(HARD_BYTES = 20971520);
+
+component mac_plus(KIB: u32 = 1024, HARD_BYTES: u32 = 512) {
+  in keys: u97;        // 1: held. Bit k: the key that mac_keyboard has at place k
+  in mouse_x: u8;
+  in mouse_y: u8;
+  in mouse_buttons: u3;
+  in now: u40;
+
+  inst board: mac_board(KIB = KIB, SIDES = 2, LARGE = 1, SCSI = 1, HARD_BYTES = HARD_BYTES);
+
+  const CLOCK: u23 = 7833600;
+  host clock main(ticks = CLOCK);
+  host time clock(input = now);
+  host video screen(memory = board.video.screen, width = 512, height = 342, frame = board.video.frame);
+  host audio sound(samples = CLOCK, seconds = 32, strobe = board.sample, channels = [board.sound]);
+  host media rom(memory = board.rom, length = board.rom_size);
+  host media disk(memory = board.disk_a, length = board.length_a, optional = 1, removable = 1);
+  host media disk_b(memory = board.disk_b, length = board.length_b, optional = 1, removable = 1);
+  host media hard_disk(memory = board.hard.disk, length = board.hard.length, optional = 1);
+  host save battery(memory = board.clock.kept);
+  host keyboard typing(input = keys, chars = mac_keyboard.CHARS);
+  host keyboard shifted(input = keys, chars = mac_keyboard.SHIFTED, held = [0x38]);
+  host places keyboard(input = keys, usages = mac_keyboard.PLACES);
+  host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
+
+  comb {
+    board.keys = keys;
+    board.mouse_x = mouse_x;
+    board.mouse_y = mouse_y;
+    board.button = mouse_buttons != 0;
+    board.now = now;
+  }
+}
+
+component mac_512k = mac_128k(KIB = 512);
+
+component mac_128k(KIB: u32 = 128) {
+  in keys: u97;
+  in mouse_x: u8;
+  in mouse_y: u8;
+  in mouse_buttons: u3;
+  in now: u40;
+
+  inst board: mac_board(KIB = KIB, SIDES = 1, LARGE = 0, SCSI = 0);
+
+  const CLOCK: u23 = 7833600;
+  host clock main(ticks = CLOCK);
+  host time clock(input = now);
+  host video screen(memory = board.video.screen, width = 512, height = 342, frame = board.video.frame);
+  host audio sound(samples = CLOCK, seconds = 32, strobe = board.sample, channels = [board.sound]);
+  host media rom(memory = board.rom, length = board.rom_size);
+  host media disk(memory = board.disk_a, length = board.length_a, optional = 1, removable = 1);
+  host media disk_b(memory = board.disk_b, length = board.length_b, optional = 1, removable = 1);
+  host save battery(memory = board.clock.kept);
+  host keyboard typing(input = keys, chars = mac_keyboard.CHARS);
+  host keyboard shifted(input = keys, chars = mac_keyboard.SHIFTED, held = [0x38]);
+  host places keyboard(input = keys, usages = mac_keyboard.PLACES);
+  host pointer mouse(video = screen, motion_x = mouse_x, motion_y = mouse_y, buttons = mouse_buttons);
+
+  comb {
+    board.keys = keys;
+    board.mouse_x = mouse_x;
+    board.mouse_y = mouse_y;
+    board.button = mouse_buttons != 0;
+    board.now = now;
+  }
+}
+
+component mac_board(KIB: u32 = 1024, SIDES: u2 = 2, LARGE: u1 = 1, SCSI: u1 = 1, HARD_BYTES: u32 = 512) {
+  in keys: u97;
+  in mouse_x: u8;
+  in mouse_y: u8;
+  in button: u1;
+  in now: u40;
+  out sample: u1;
+  out sound: u16;
+
+  const WORDS: u32 = KIB * 512;
+  mem ram: u16[WORDS];
+  mem rom: u8[131072];
+  reg rom_size: u18;
+  const DISK_BYTES: u32 = 838484;
+  mem disk_a: u8[DISK_BYTES];
+  mem disk_b: u8[DISK_BYTES];
+  reg length_a: u20;
+  reg length_b: u20;
+
+  inst cpu: m68000 clock cpu_runs;
+  inst video: mac_video;
+  inst via: mos6522 clock via_runs;
+  inst clock: mac_clock(LARGE = LARGE) clock clock_runs;
+  inst keyboard: mac_keyboard clock keyboard_runs;
+  inst mouse: mac_mouse clock mouse_runs;
+  inst scc: z8530 clock scc_runs;
+  inst floppy: iwm clock iwm_runs;
+  inst drive_a: mac_drive(SIDES = SIDES, BYTES = DISK_BYTES, disk = disk_a, inserted = length_a) clock a_runs;
+  inst drive_b: mac_drive(SIDES = SIDES, BYTES = DISK_BYTES, disk = disk_b, inserted = length_b) clock b_runs;
+  inst scsi: ncr5380(CLOCK = 7833600) clock scsi_runs;
+  inst hard: scsi_disk(BYTES = HARD_BYTES) clock hard_runs;
+
+  // ----- the clocks -----
+  reg e: u4;               // the tick of the E clock's cycle, 0..9
+  reg serial: u5;          // the Z8530's clock of 3.672 MHz, 15 cycles in 32 ticks
+  reg waits: u5;
+  wire serial_runs: u1;
+  wire cpu_runs: u1;
+  wire via_runs: u1;
+  wire clock_runs: u1;
+  wire keyboard_runs: u1;
+  wire mouse_runs: u1;
+  wire scc_runs: u1;
+  wire iwm_runs: u1;
+  wire a_runs: u1;
+  wire b_runs: u1;
+  wire scsi_runs: u1;
+  wire hard_runs: u1;
+
+  // ----- the processor's access -----
+  reg begun: u3;           // ticks for which the address strobe has been asserted, up to 7
+  reg done: u1;            // the access has taken effect
+  reg was_read: u1;        // it began as a read (TAS's then writes)
+  wire a: u24;
+  wire active: u1;
+  wire acknowledge: u1;
+  wire on_ram: u1;
+  wire on_rom: u1;
+  wire on_scsi: u1;
+  wire on_scc: u1;
+  wire on_iwm: u1;
+  wire on_via: u1;
+  wire ends: u1;           // the access takes effect in this tick
+  wire pa: u8;             // the levels of the 6522's pins
+  wire pb: u8;
+
+  // The word of the RAM at a place of the processor's: RAM of 2560 KiB is 2048 and then 512 again and again, and any other a
+  // power of 2 again and again.
+  fn place(at: u21) -> u21 {
+    return KIB == 2560 ? (at[20] == 1 ? cat(3'b100, at[17:0]) : at) : at & (WORDS - 1)[20:0];
+  }
+
+  comb {
+    a = cat(cpu.addr, 1'b0);
+    pa = via.pa_out | ~via.pa_dir;
+    pb = via.pb_out | ~via.pb_dir;
+
+    // ----- the processor's access -----
+    acknowledge = cpu.as == 1 && cpu.fc == 7;
+    active = cpu.as == 1 && !(done == 1 && was_read == cpu.rw);
+    let block: u4 = a[23:20];
+    let overlay: u1 = pa[4];
+    on_ram = acknowledge == 0 && ((block[3:2] == 0 && overlay == 0) || block == 6);
+    on_rom = acknowledge == 0 && ((block[3:2] == 0 && overlay == 1) || block == 4);
+    on_scsi = SCSI == 1 && acknowledge == 0 && a[23:19] == 0b01011;
+    on_scc = acknowledge == 0 && block[3:2] == 2;
+    on_iwm = acknowledge == 0 && block[3:1] == 6;
+    on_via = acknowledge == 0 && a[23:19] == 0b11101;
+    let ready: u1 = on_ram == 1 ? begun != 0 && video.free == 1 && video.turn_ends == 1
+      : on_via == 1 || acknowledge == 1 ? begun >= 7 && e == 9
+      : begun != 0;
+    ends = active == 1 && ready == 1;
+    cpu_runs = !(active == 1 && begun != 0 && ready == 0);
+
+    // ----- the processor's inputs -----
+    let high: u1 = rom_size > 65536 && block == 4 && a[18:17] != 0;
+    let rom_at: u17 = rom_size > 65536 ? a[16:0] : cat(1'b0, a[15:0]);
+    cpu.din = on_ram == 1 ? ram[place(a[21:1])]
+      : on_rom == 1 ? (high == 1 && SCSI == 1 ? (a[18] == 1 ? 16'hAAAA : 16'hFFFF) : cat(rom[rom_at], rom[rom_at | 1]))
+      : on_scc == 1 ? (a[21] == 0 ? cat(scc.dout, 8'hFF) : 16'hFFFF)
+      : on_iwm == 1 ? cat(floppy.dout, floppy.dout)
+      : on_via == 1 ? cat(via.dout, via.dout)
+      : on_scsi == 1 ? cat(scsi.dout, scsi.dout)
+      : 16'hFFFF;
+    cpu.ipl = scc.irq == 1 ? 3'd2 : via.irq == 1 ? 3'd1 : 3'd0;
+    cpu.vpa = 1;
+    cpu.br = 0;
+    cpu.berr = 0;
+    cpu.in_reset = 0;
+
+    // ----- the picture and the sound -----
+    video.main_picture = pa[6];
+    video.main_sound = pa[3];
+    video.volume = pa[2:0];
+    video.quiet = pb[7];
+    video.word = ram[(WORDS - zext(video.needed, 32))[20:0]];
+    sound = video.sound;
+    sample = waits == 0;
+
+    // ----- the 6522 -----
+    via_runs = e == 9 || cpu.reset == 1;
+    via.res = cpu.reset;
+    via.access = ends == 1 && on_via == 1;
+    via.rs = a[12:9];
+    via.rw = cpu.rw;
+    via.din = cpu.data[15:8];
+    via.pa_in = pa;
+    via.pb_in = (via.pb_out & via.pb_dir)
+      | (cat(1'b1, video.between, mouse.second, !button, 2'b11, clock.dout) & ~via.pb_dir);
+    via.ca1 = video.vertical;
+    via.ca2 = clock.second;
+    via.cb1 = keyboard.clock;
+    via.cb2 = keyboard.data;
+
+    // ----- the clock, the keyboard and the mouse -----
+    clock_runs = e == 0;
+    clock.off = pb[2];
+    clock.sck = pb[1];
+    clock.din = pb[0];
+    clock.date = now;
+    keyboard_runs = e == 5;
+    keyboard.keys = keys;
+    keyboard.given = via.cb2_out;
+    mouse_runs = video.line_starts == 1 && video.line % 10 == 0;
+    mouse.x = mouse_x;
+    mouse.y = mouse_y;
+
+    // ----- the Z8530 -----
+    let reads_scc: u1 = a[21] == 0 && cpu.rw == 1 && cpu.uds == 1;
+    let writes_scc: u1 = a[21] == 1 && cpu.rw == 0 && cpu.lds == 1;
+    serial_runs = serial >= 17;
+    scc_runs = serial_runs == 1 || scc.access == 1 || cpu.reset == 1;
+    scc.reset = cpu.reset;
+    scc.clock = serial_runs;
+    scc.access = ends == 1 && on_scc == 1 && (reads_scc == 1 || writes_scc == 1);
+    scc.a_side = a[1];
+    scc.data = a[2];
+    scc.rw = cpu.rw;
+    scc.din = cpu.data[7:0];
+    scc.iack = 0;
+    scc.rxd_a = 1;
+    scc.rxd_b = 1;
+    scc.cts = 0;
+    scc.dcd = ~mouse.first;
+
+    // ----- the disks -----
+    iwm_runs = floppy.access == 1 || floppy.drive != 0 || cpu.reset == 1;
+    floppy.reset = cpu.reset;
+    floppy.access = ends == 1 && on_iwm == 1;
+    floppy.line = a[12:9];
+    floppy.din = cpu.lds == 1 ? cpu.data[7:0] : cpu.data[15:8];
+    floppy.sense = drive_a.sense & drive_b.sense;
+    floppy.flux = drive_a.flux | drive_b.flux;
+    a_runs = drive_a.awake;
+    b_runs = drive_b.awake;
+    drive_a.select = floppy.drive == 1;
+    drive_b.select = floppy.drive == 2;
+    drive_a.place = floppy.phases[2:0];
+    drive_b.place = floppy.phases[2:0];
+    drive_a.strobe = floppy.phases[3];
+    drive_b.strobe = floppy.phases[3];
+    drive_a.sel = pa[5];
+    drive_b.sel = pa[5];
+    drive_a.speed = video.speed;
+    drive_b.speed = video.speed;
+    drive_a.writing = floppy.writing;
+    drive_b.writing = floppy.writing;
+    drive_a.wrote = floppy.wrote;
+    drive_b.wrote = floppy.wrote;
+    drive_a.bit = floppy.bit;
+    drive_b.bit = floppy.bit;
+
+    // ----- the SCSI port -----
+    scsi_runs = SCSI == 1 && (scsi.access == 1 || scsi.awake == 1 || hard.bsy == 1 || cpu.reset == 1);
+    scsi.reset = cpu.reset;
+    scsi.access = ends == 1 && on_scsi == 1;
+    scsi.dack = a[9];
+    scsi.rs = a[6:4];
+    scsi.rw = cpu.rw;
+    scsi.din = cpu.data[7:0];
+    scsi.their_data = hard.data;
+    scsi.their_bsy = hard.bsy;
+    scsi.req = hard.req;
+    scsi.msg = hard.msg;
+    scsi.cd = hard.cd;
+    scsi.io = hard.io;
+    hard_runs = SCSI == 1 && hard.awake == 1;
+    hard.their_data = scsi.data;
+    hard.their_bsy = scsi.bsy;
+    hard.sel = scsi.sel;
+    hard.atn = scsi.atn;
+    hard.ack = scsi.ack;
+    hard.rst = scsi.rst;
+  }
+
+  tick {
+    e = e == 9 ? 4'd0 : e + 1;
+    serial = serial + 15;
+    waits = waits + 1;
+
+    if ends == 1 && cpu.rw == 0 && on_ram == 1 && done == 0 {
+      let at: u21 = place(a[21:1]);
+      if cpu.uds == 1 { ram[at][15:8] = cpu.data[15:8]; }
+      if cpu.lds == 1 { ram[at][7:0] = cpu.data[7:0]; }
+    }
+    if cpu.as == 0 {
+      begun = 0;
+      done = 0;
+    } else {
+      if begun != 7 { begun = begun + 1; }
+      if ends == 1 {
+        done = 1;
+        was_read = cpu.rw;
+      }
+    }
+  }
+}

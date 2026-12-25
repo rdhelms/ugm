@@ -12,7 +12,7 @@
 // that every driver includes (src/emu, src/lib, src/osd) is not followed: a description takes nothing from it.
 //
 // The whole-board reference. `boardMame` builds, from MAME's whole source tree at the revision, a MAME that holds only
-// the drivers of one source file (MAME's own `SOURCES=` build), into .cache/mame-board/<revision>/<name>. Building it
+// the drivers of BOARD_SOURCES (MAME's own `SOURCES=` build), into .cache/mame-board/<revision>. Building it
 // compiles GPL code among MAME's framework; that program is run on this host and is never distributed.
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -100,8 +100,8 @@ export async function gatedClosure(starts: string[], revision = MAME_REVISION): 
 
 // The sources (paths under src/mame) whose drivers the checks run. All are in one MAME, so that it is built once.
 export const BOARD_SOURCES = [
-  'capcom/1942', 'capcom/commando', 'capcom/cps1', 'capcom/gng', 'dataeast/dec0', 'galaxian/galaxian', 'irem/m72', 'midw8080/8080bw',
-  'namco/galaga', 'nintendo/dkong', 'nmk/nmk16', 'pacman/pacman', 'snk/snk68', 'taito/taito_f2', 'toaplan/toaplan1',
+  'apple/mac128', 'capcom/1942', 'capcom/commando', 'capcom/cps1', 'capcom/gng', 'dataeast/dec0', 'galaxian/galaxian', 'irem/m72', 'midw8080/8080bw',
+  'namco/galaga', 'nintendo/dkong', 'nmk/nmk16', 'pacman/pacman', 'sharp/x68k', 'sinclair/ql', 'snk/snk68', 'taito/taito_f2', 'toaplan/toaplan1',
 ].map((x) => `src/mame/${x}.cpp`);
 
 // A MAME that holds only the drivers of BOARD_SOURCES, built once per revision; null when this host cannot build it (no

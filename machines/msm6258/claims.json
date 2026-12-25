@@ -1,0 +1,52 @@
+{
+  "machine": "msm6258",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "msm6258",
+      "statement": "On the WebAssembly tier (src/wasm.ts), every sample that msm6258 makes in the 4 runs of checks/msm6258-mame.ts, at each of its three rates, is the 10 upper bits of the one that MAME’s MSM6258, set to 12 bits, makes, and comes after as many clocks as the rate says: each byte after each other, random bytes, the largest steps to both ends of the range, and the playing stopped and started again. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own runs, and the hashes of what MAME's okim6258.cpp gives for them (checks/msm6258-mame.ts, test/msm6258-oracle.cpp)",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/okim6258.cpp",
+        "revision": "mame0270",
+        "licence": "the runs and the hashes: MIT OR Apache-2.0; MAME's okim6258.cpp: BSD-3-Clause",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's src/devices/sound/okim6258.cpp at mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/okim6258.cpp"
+        }
+      },
+      "check": "msm6258-mame",
+      "expect": {
+        "unit": "run",
+        "total": 12,
+        "passing": 12
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "msm6258",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), msm6258 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that msm6258 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs msm6258).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "msm6258-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

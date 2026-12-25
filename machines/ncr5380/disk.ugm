@@ -1,0 +1,153 @@
+// A hard disk drive on a SCSI bus, which holds sectors of 512 bytes.
+//
+// Source: the standard "Small Computer System Interface" (ANSI X3.131-1986), which gives the bus's phases and the commands.
+//
+// - The bus's lines are 1 while asserted. The drive answers when `sel` is 1, `their_bsy` 0 and the bit ID of `their_data` 1. It
+//   then drives `bsy` until it has said that a command is complete, and gives the phase in `msg`, `cd` and `io`. Each byte goes
+//   from or to it by `req` and `ack`.
+// - Commands: 00, 01, 04, 0B, 15, 16, 17, 1B, 1D, 1E and 2F, which do nothing here but take their bytes; 03 the reason of the
+//   last error; 08 and 28 read, 0A and 2A write; 12 the drive's name; 1A its size, as 25. Any other ends with an error.
+// - A sector is read or written with no time for the disk's turn and the head's way.
+component scsi_disk(BYTES: u32 = 20971520, ID: u3 = 0) {
+  in their_data: u8;
+  in their_bsy: u1;
+  in sel: u1;
+  in atn: u1;
+  in ack: u1;
+  in rst: u1;
+  out data: u8;
+  out bsy: u1;
+  out req: u1;
+  out msg: u1;
+  out cd: u1;
+  out io: u1;
+  out awake: u1;
+
+  mem disk: u8[BYTES];
+  reg length: u32;          // of the image; 0: there is no drive
+
+  const NAME: u8[36] = [0, 0, 1, 1, 31, 0, 0, 0, "UGM     SCSI disk       1.0 "];
+
+  const FREE: u3 = 0;
+  const CHOSEN: u3 = 1;
+  const MESSAGE: u3 = 2;    // to the drive
+  const COMMAND: u3 = 3;
+  const TAKE: u3 = 4;       // data
+  const GIVE: u3 = 5;
+  const STATUS: u3 = 6;
+  const DONE: u3 = 7;       // the message that the command is complete
+
+  reg phase: u3;
+  reg asks: u1;
+  reg at: u32;              // the byte's place in the phase
+  reg count: u32;           // of its bytes
+  reg from: u32;            // the first byte on the disk
+  reg failed: u1;           // the command ended with an error,
+  reg reason: u8;           // whose code is kept for the command 03
+  mem command: u8[12];
+
+  wire sectors: u32;
+
+  fn answer(i: u32) -> u8 {
+    let last: u32 = sectors - 1;
+    match command[0] {
+      0x03 => { return i == 0 ? 8'h70 : i == 2 ? (reason == 0 ? 8'd0 : 8'd5) : i == 7 ? 8'd10 : i == 12 ? reason : 8'd0; }
+      0x12 => { return i < 36 ? NAME[i[5:0]] : 8'd0; }
+      0x1A => { return i == 0 ? 8'd11 : i == 3 ? 8'd8 : i == 5 ? sectors[23:16] : i == 6 ? sectors[15:8] : i == 7 ? sectors[7:0] : i == 10 ? 8'd2 : 8'd0; }
+      0x25 => { return i == 0 ? last[31:24] : i == 1 ? last[23:16] : i == 2 ? last[15:8] : i == 3 ? last[7:0] : i == 6 ? 8'd2 : 8'd0; }
+      _ => { return disk[from + i]; }
+    }
+    return 0;
+  }
+
+  comb {
+    sectors = length >> 9;
+    bsy = phase != FREE;
+    req = asks;
+    msg = phase == MESSAGE || phase == DONE;
+    cd = phase == MESSAGE || phase == COMMAND || phase == STATUS || phase == DONE;
+    io = phase == GIVE || phase == STATUS || phase == DONE;
+    data = phase == GIVE ? answer(at) : phase == STATUS ? cat(6'd0, failed, 1'b0) : 8'd0;
+    awake = phase != FREE || sel == 1;
+  }
+
+  proc enter(next: u3, bytes: u32) {
+    phase = next;
+    at = 0;
+    count = bytes;
+    asks = 0;
+  }
+  proc fails(code: u8) {
+    failed = 1;
+    reason = code;
+    enter(STATUS, 1);
+  }
+
+  // The command that has been taken.
+  proc begin() {
+    let op: u8 = command[0];
+    let long: u1 = op[7:5] != 0;
+    let short: u32 = command[4] == 0 ? 32'd256 : zext(command[4], 32);
+    let first: u32 = long == 1 ? cat(command[2], command[3], command[4], command[5]) : cat(11'd0, command[1][4:0], command[2], command[3]);
+    let many: u32 = long == 1 ? cat(16'd0, command[7], command[8]) : short;
+    let room: u32 = zext(command[4], 32);
+    failed = 0;
+    if op != 0x03 { reason = 0; }
+    from = first << 9;
+    match op {
+      0x03 => { enter(GIVE, room == 0 ? 32'd4 : room < 18 ? room : 32'd18); }
+      0x12 => { enter(room == 0 ? STATUS : GIVE, room == 0 ? 32'd1 : room < 36 ? room : 32'd36); }
+      0x1A => { enter(room == 0 ? STATUS : GIVE, room == 0 ? 32'd1 : room < 12 ? room : 32'd12); }
+      0x25 => { enter(GIVE, 8); }
+      0x08 | 0x28 | 0x0A | 0x2A => {
+        if first > sectors || many > sectors - first {
+          fails(0x21);
+        } else if many == 0 {
+          enter(STATUS, 1);
+        } else {
+          enter(op[1] == 1 ? TAKE : GIVE, many << 9);
+        }
+      }
+      0x15 | 0x1D => { enter(room == 0 ? STATUS : TAKE, room == 0 ? 32'd1 : room); }
+      0x00 | 0x01 | 0x04 | 0x0B | 0x16 | 0x17 | 0x1B | 0x1E | 0x2F => { enter(STATUS, 1); }
+      _ => { fails(0x20); }
+    }
+  }
+
+  tick {
+    if rst == 1 {
+      phase = FREE;
+      asks = 0;
+      return;
+    }
+    if phase == FREE {
+      if sel == 1 && their_bsy == 0 && (their_data >> ID)[0] == 1 && length != 0 { phase = CHOSEN; }
+      return;
+    }
+    if phase == CHOSEN {
+      if sel == 0 { enter(atn == 1 ? MESSAGE : COMMAND, 6); }
+      return;
+    }
+    if asks == 0 && ack == 0 {
+      if phase == DONE && at != 0 { phase = FREE; } else { asks = 1; }
+    } else if asks == 1 && ack == 1 {
+      asks = 0;
+      if phase == COMMAND {
+        if at < 12 { command[at[3:0]] = their_data; }
+        if at == 0 { count = their_data[7:5] == 0 ? 32'd6 : their_data[7:5] == 5 ? 32'd12 : 32'd10; }
+      }
+      if phase == TAKE && command[0][4] == 0 { disk[from + at] = their_data; }
+      at = at + 1;
+      if phase == MESSAGE {
+        if atn == 0 { enter(COMMAND, 6); }
+      } else if at >= count {
+        match phase {
+          COMMAND => { begin(); }
+          TAKE | GIVE => { enter(STATUS, 1); }
+          STATUS => { enter(DONE, 1); }
+          _ => {}
+        }
+      }
+    }
+  }
+}

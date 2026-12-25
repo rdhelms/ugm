@@ -1,0 +1,99 @@
+// The OKI MSM6258: speech stored as differences of 4 bits (ADPCM), in the version for a processor's bus.
+//
+// Sources: OKI's Voice Synthesis LSI Data Book (1987), which gives the pins, the sampling rates and the converter's 10
+// bits, and says that the synthesis is the MSM5218's; derived from MAME's okim6258.cpp (BSD-3-Clause, revision mame0270),
+// which gives the steps' table and the values at the start; see about.json derivedFrom.
+//
+// - `clock` is 1 in each tick in which the master clock (4 to 8 MHz) has a cycle. `rate` (the pins SAM2 and SAM1) makes a
+//   sample each 1024 (0), 768 (1) or 512 (2 and 3) of them.
+// - `wr` is 1 in the tick in which `din` is written: to the data (`data` 1), whose bits 3..0 are the first sample and
+//   bits 7..4 the second, or to the command (`data` 0): bit 0 stops, bit 1 starts playing. `dout` is the status: bit 7 is
+//   0 while it plays.
+// - `drq` is 1 from when the chip has taken a byte, or starts, until the next one is written: once for each two samples
+//   while it plays.
+// - `sound` is the converter's 10 bits as two's complement. When the playing stops, it keeps its level. `sampled` is 1 in
+//   the tick in which a sample is made.
+//
+// Not described: recording, samples of 3 bits, the voice detector and an external converter.
+
+const MSM6258_STEP: u11[49] = [
+  16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253,
+  279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552
+];
+
+component msm6258 {
+  in reset: u1;
+  in clock: u1;
+  in rate: u2;
+  in wr: u1;
+  in data: u1;
+  in din: u8;
+  out dout: u8;
+  out drq: u1;
+  out sound: u10;
+  out sampled: u1;
+
+  reg playing: u1;
+  reg held: u8;           // the byte that is played,
+  reg given: u8;          // and the one that the processor or its DMA gave last
+  reg second: u1;         // the byte's second sample is next
+  reg count: u10;
+  reg signal: u12 = 0xFFE;
+  reg step: u6;
+  reg asks: u1;
+
+  comb {
+    dout = cat(!playing, 7'd0);
+    drq = asks;
+    sound = signal[11:2];
+    let period: u10 = rate == 0 ? 10'd1023 : rate == 1 ? 10'd767 : 10'd511;
+    sampled = clock == 1 && playing == 1 && count >= period;
+  }
+
+  proc sample(n: u4) {
+    let s: u13 = zext(MSM6258_STEP[step], 13);
+    let size: u13 = (s >> 3) + (n[2] == 1 ? s : 0) + (n[1] == 1 ? s >> 1 : 0) + (n[0] == 1 ? s >> 2 : 0);
+    let next: u14 = n[3] == 1 ? sext(signal, 14) - zext(size, 14) : sext(signal, 14) + zext(size, 14);
+    signal = next[13] == 0 && next[12:11] != 0 ? 12'h7FF : next[13] == 1 && next[12:11] != 3 ? 12'h800 : next[11:0];
+    let by: u4 = n[2] == 0 ? 4'd0 : (zext(n[1:0], 4) + 1) << 1;
+    step = n[2] == 0 ? (step == 0 ? 6'd0 : step - 1) : step + zext(by, 6) > 48 ? 6'd48 : step + zext(by, 6);
+  }
+
+  tick {
+    if clock == 1 {
+      if playing == 1 {
+        if sampled == 1 {
+          count = 0;
+          if second == 0 { held = given; }
+          sample(second == 0 ? held[3:0] : held[7:4]);
+          if second == 0 { asks = 1; }
+          second = !second;
+        } else {
+          count = count + 1;
+        }
+      }
+    }
+    if wr == 1 {
+      if data == 1 {
+        given = din;
+        asks = 0;
+      } else if din[0] == 1 {
+        playing = 0;
+        asks = 0;
+      } else if din[1] == 1 && playing == 0 {
+        playing = 1;
+        signal = 0xFFE;
+        step = 0;
+        second = 0;
+        count = 0;
+        asks = 1;
+      }
+    }
+    if reset == 1 {
+      playing = 0;
+      asks = 0;
+      signal = 0xFFE;
+      step = 0;
+    }
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "machine": "mac",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "mac_plus",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 18 runs of checks/mac-mame.ts, UGM's own programs in place of Apple's ROM, give what MAME's own Macintosh driver gives for them: the pictures that they show, pixel for pixel, and the words that they read from memories and registers. The runs cover, on the 128K, the 512K and the Plus, both pages of the picture and the memory map with the ROM in both of its places; and on some of these models the clock chip with its memory, the mouse, the lines of the disk drives of 400 and 800 KB, the bytes of tracks of both kinds of disk, with the motor's speed set by the computer for the first kind, a sector written to a disk, and a hard disk on the SCSI port. checks/mac-mame.ts says what is left out because MAME does it otherwise than Apple's document says. The claim is about neither the keyboard nor the sound, nor how long the picture makes the processor wait, which are not compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's own programs, and the hashes of what MAME's Macintosh driver gives for them (checks/mac-mame.ts, test/mac-mame.test.ts)",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/apple/mac128.cpp",
+        "revision": "mame0270",
+        "licence": "the programs and the hashes: MIT OR Apache-2.0; MAME's mac128.cpp: BSD-3-Clause; MAME as a whole: GPL-2.0-or-later, built and run at test time and never distributed",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's src/mame/apple/mac128.cpp at mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/apple/mac128.cpp"
+        }
+      },
+      "check": "mac-mame",
+      "expect": {
+        "unit": "run",
+        "total": 18,
+        "passing": 18
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mac_plus",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mac runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mac uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mac).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mac-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}
