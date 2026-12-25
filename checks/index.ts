@@ -196,6 +196,7 @@ import { namco8bitMame } from './namco-8bit-mame.ts';
 import { namcoSystem1Mame } from './namco-system1-mame.ts';
 import { snkZ80Mame } from './snk-z80-mame.ts';
 import { snk68Mame } from './snk68-mame.ts';
+import { starfireMame } from './starfire-mame.ts';
 import { tecmoBoardMame } from './tecmo-board-mame.ts';
 import { tnzsMame } from './tnzs-mame.ts';
 import { toaplan1Mame } from './toaplan1-mame.ts';
@@ -375,6 +376,7 @@ export const CHECKS: Check[] = [
   namcoSystem1Mame,
   snkZ80Mame,
   snk68Mame,
+  starfireMame,
   tecmoBoardMame,
   tnzsMame,
   toaplan1Mame,

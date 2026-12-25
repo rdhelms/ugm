@@ -226,6 +226,7 @@ export const MACHINES = [
   'soundblaster',
   'spc700',
   'spg200',
+  'starfire',
   'stic',
   'studio2',
   'super-cassette-vision',

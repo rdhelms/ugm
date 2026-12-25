@@ -658,4 +658,14 @@ const konami052001: Board = {
   takes: (g) => KONAMI_052001[g.machine] ?? null, // Thunder Cross's games run a program on a 052591, which is not described
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];
+const starfire: Board = {
+  machine: 'starfire',
+  sources: ['src/mame/exidy/starfire.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' } },
+  ports: [{ tag: 'DSW', bits: 8 }, { tag: 'SYSTEM', bits: 8 }, { tag: 'STICKZ', or: ['P1'], bits: 8 }, { tag: 'STICKX', or: ['P2'], bits: 8 }, { tag: 'STICKY', bits: 8 }],
+  axes: 'turns',
+  takes: (g) => (g.machine === 'starfire' ? 'starfire' : g.machine === 'fireone' ? 'starfire(GAME = 1)' : null),
+};
+
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, williams];
