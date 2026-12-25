@@ -362,8 +362,8 @@ done:
   .word start
 `;
 
-test('the 2600\'s paddle 0 charges its capacitor for 3/2 of a line for each step of its turn, and its button is SWCHA\'s bit 7', () => {
-  for (const [turn, button] of [[0, 0], [40, 1], [100, 0]]) {
+test('the 2600\'s paddle 0 charges its capacitor for 3/2 of a line for each step from its turn to 160, and its button is SWCHA\'s bit 7', () => {
+  for (const [turn, button] of [[0, 0], [40, 1], [100, 0], [159, 0]]) {
     const s = new Session(machineDesign('atari2600', 'atari2600'), compiled);
     s.load('cartridge', image(assemble(PADDLE), 0xF000, 0x10000));
     s.setInput('paddle_x', BigInt(turn));
@@ -371,7 +371,7 @@ test('the 2600\'s paddle 0 charges its capacitor for 3/2 of a line for each step
     s.run(Math.round(SECOND / 20));
     const ram = (i: number) => Number(s.machine.memValue(s.machine.memSlot('riot.ram'), i));
     const lines = ram(0);
-    assert.ok(Math.abs(lines - Math.max(1, turn * 1.5)) <= 1, `turn ${turn}: ${lines} lines`);
+    assert.ok(Math.abs(lines - (160 - turn) * 1.5) <= 1, `turn ${turn}: ${lines} lines`);
     assert.equal(ram(1) >> 7, button === 1 ? 0 : 1, `turn ${turn}: the button`);
   }
 });

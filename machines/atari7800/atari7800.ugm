@@ -14,6 +14,13 @@
 // player 2 at 3 and 2, 1 while pressed; either also pulls input 4 (player 1) or 5 (player 2) low, unless the 6532 drives
 // its port B's bit 2 (player 1) or 4 (player 2) low, as a program does that tells the two buttons apart.
 //
+// Paddles, the Atari 2600's, in the left port: the host's pointer turns the first by its place across the picture and the
+// second by its place down it, and its two buttons are theirs, on the 6532's port A at bits 7 and 6. The port has the
+// paddles from the time that the pointer's button is held to the time that something of player 1's controller is. Each
+// paddle charges a capacitor, at the TIA's input 0 or 1, which VBLANK's D7 grounds: the input reads 1 once it has charged,
+// after a line or more, half a line later for each step that the first is short of fully right. That time is this
+// description's choice.
+//
 // The console's start-up ROM, which is Atari's, is not here: the cartridge's program starts at once, from its own reset
 // vector. So the choice between that ROM and the cartridge, and between MARIA and the TIA's picture (INPTCTRL), has no
 // effect, and cartridges for the Atari 2600, which the console plays too, are for UGM's Atari 2600.
@@ -60,6 +67,9 @@ const MARIA_PALETTE: u24[256] = [
 component atari7800(TV: u1 = 0) {
   in pad1: u6;       // 1: held. Bit 0 up, 1 down, 2 left, 3 right, 4 the left button, 5 the right button
   in pad2: u6;
+  in paddle_x: u9;   // the left port's paddles: how far each is turned, 0 fully left
+  in paddle_y: u8;
+  in paddle_buttons: u2;
   in switches: u5;   // 1: held. Bit 0 Reset, 1 Select, 2 Pause, 3 the left difficulty switch at B, 4 the right one
 
   const LINES: u9 = TV == 1 ? 313 : 263;       // of a field
@@ -81,9 +91,11 @@ component atari7800(TV: u1 = 0) {
   reg power: u3;       // the processor's cycles for which the reset line is held at power-on
   reg half: u1;        // the TIA's clock
   reg tick_no: u8;     // the ticks of a sample of the sound so far
-  reg sum: u18;
-  reg level: u18;
-  wire heard: u18;
+  reg sum: u19;
+  reg level: u19;
+  wire heard: u19;
+  reg plugged: u1;     // the left port has paddles, not the controller with two buttons
+  reg charge: u17;     // the ticks since the paddles' capacitors were last grounded
 
   wire at: u16;
   wire bus: u8;
@@ -99,6 +111,7 @@ component atari7800(TV: u1 = 0) {
   host media cartridge(memory = cart.file, length = cart.length);
   host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Left button", "Right button"]);
   host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5], labels = ["Left button", "Right button"]);
+  host pointer paddles(video = screen, x = paddle_x, y = paddle_y, buttons = paddle_buttons);
   host pad panel(input = switches, buttons = [0, 1, 2, 3, 4], labels = ["Reset", "Select", "Pause", "Left B", "Right B"]);
 
   // The TIA (1), MARIA (2) or the 6532 (3) at an address, or none of them (0).
@@ -138,7 +151,10 @@ component atari7800(TV: u1 = 0) {
     maria.bus = read;
     maria.slow = which == 1 || which == 3;
 
-    let both1: u1 = (riot.pb_oe[2] == 1 && riot.pb[2] == 0) || pad1[5:4] == 0; // input 4 is left high
+    let turned0: u1 = video.dump == 0 && charge >= zext(9'd321 - paddle_x, 17) * 227;
+    let turned1: u1 = video.dump == 0 && charge >= zext(SHOWN + 1 - zext(paddle_y, 9), 17) * 324;
+    let left: u6 = plugged == 1 ? cat(2'd0, paddle_buttons[0], paddle_buttons[1], 2'd0) : pad1;
+    let both1: u1 = (riot.pb_oe[2] == 1 && riot.pb[2] == 0) || left[5:4] == 0; // input 4 is left high
     let both2: u1 = (riot.pb_oe[4] == 1 && riot.pb[4] == 0) || pad2[5:4] == 0;
     video.clk = half;
     video.phi2 = maria.phi2;
@@ -146,7 +162,7 @@ component atari7800(TV: u1 = 0) {
     video.cs = which == 1;
     video.addr = cpu.addr[5:0];
     video.din = bus;
-    video.inpt = cat(both2, both1, pad2[4], pad2[5], pad1[4], pad1[5]);
+    video.inpt = cat(both2, both1, pad2[4], pad2[5], plugged == 1 ? turned1 : pad1[4], plugged == 1 ? turned0 : pad1[5]);
 
     riot.clock_enable = maria.cycle_end;
     riot.cs = which == 3;
@@ -154,7 +170,7 @@ component atari7800(TV: u1 = 0) {
     riot.rw = cpu.rw;
     riot.addr = cpu.addr[6:0];
     riot.din = bus;
-    riot.pa_in = ~cat(pad1[3], pad1[2], pad1[1], pad1[0], pad2[3], pad2[2], pad2[1], pad2[0]);
+    riot.pa_in = ~cat(left[3], left[2], left[1], left[0], pad2[3], pad2[2], pad2[1], pad2[0]);
     riot.pb_in = cat(~switches[4], ~switches[3], 2'b11, ~switches[2], 1'b1, ~switches[1], ~switches[0]);
 
     cart.phi2_end = maria.cycle_end;
@@ -170,6 +186,8 @@ component atari7800(TV: u1 = 0) {
 
   tick {
     half = ~half;
+    plugged = pad1 != 0 ? 1'd0 : paddle_buttons != 0 ? 1'd1 : plugged;
+    charge = video.dump == 1 ? 17'd0 : charge == 17'h1FFFF ? charge : charge + 1;
     if maria.cycle_end == 1 {
       floating = bus;
       if mine == 1 {
@@ -188,8 +206,9 @@ component atari7800(TV: u1 = 0) {
       picture[zext(maria.down - FROM, 17) * 320 + zext(maria.across, 17)] = MARIA_PALETTE[cat(row, maria.colour[3:0])];
     }
 
-    // The sound: the TIA's two channels and the cartridge's POKEY, each at most about as loud as the other.
-    let now: u18 = zext((zext(video.aud0, 5) + zext(video.aud1, 5)), 18) * 21 + zext(POKEY_LEVEL[cart.audio], 18);
+    // The sound: the TIA's two channels and the cartridge's POKEYs, each at most about as loud as the other.
+    let now: u19 = zext((zext(video.aud0, 5) + zext(video.aud1, 5)), 19) * 21
+      + ((zext(POKEY_LEVEL[cart.audio], 19) + zext(POKEY_LEVEL[cart.audio2], 19)) >> cart.two);
     if tick_no == 147 {
       tick_no = 0;
       level = sum + now;

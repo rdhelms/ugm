@@ -123,7 +123,7 @@ component apple2(MODEL: u1 = 1, FORMAT: u2 = 0, MONITOR: u1 = 0) {   // MODEL: 0
   reg repeats: u4;
 
   reg cone: u1;
-  reg loud: u5;                // the ticks of the sample in which the cone was out
+  reg loud: u6;                // the ticks of the sample in which the cone was out
   reg sample_ticks: u4;
   reg paddles: u48;            // the ticks that each of the four timers still runs, 12 bits each
 
@@ -147,7 +147,7 @@ component apple2(MODEL: u1 = 1, FORMAT: u2 = 0, MONITOR: u1 = 0) {   // MODEL: 0
   wire dense: u1;              // they are the auxiliary memory's, then the main one's
   wire new_dots: u14;          // those that follow `dots`
   wire sample: u1;
-  wire level: u5;
+  wire level: u6;
   wire frame: u1;
 
   host clock main(ticks = 1020484);
@@ -432,7 +432,7 @@ component apple2(MODEL: u1 = 1, FORMAT: u2 = 0, MONITOR: u1 = 0) {   // MODEL: 0
     }
 
     sample_ticks = sample_ticks + 1;
-    loud = sample == 1 ? zext(cone, 5) : loud + zext(cone, 5);
+    loud = sample == 1 ? zext(cone, 6) : loud + zext(cone, 6);
 
     // The processor's cycle.
     let a: u16 = cpu.addr;
