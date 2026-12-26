@@ -16,7 +16,7 @@ import { contentOf as readable, isLarge, type FileBytes } from './files.ts';
 import type { ByteAt, Drives, DriveStatus, FromRunner, SaveState, StateView, StopView, TierChoice, ToRunner, ValueAt, WordsView } from './protocol.ts';
 import { ACTIVITY_LIMIT, FOUND_LISTED, PLACES_LISTED, TEXTS_LISTED, tierName } from './protocol.ts';
 import { Analysis, writtenIn } from '../src/analysis.ts';
-import { viewsOf, type Labels } from './diagram.ts';
+import { topView, type Labels } from './diagram.ts';
 import { figureOf } from './drawing.ts';
 import { Together, type Plan } from '../src/together.ts';
 import { stateDigest } from '../src/state.ts';
@@ -56,7 +56,7 @@ let session: Session | null = null;
 let run = ''; // identifies the current Session among the Sessions of every visit
 let generation = 0; // counts the restores that cut back this Session's log
 let tickBase = 0; // the tick of the state the Session started from
-let startHash = ''; // the state hash of the state the Session started from
+let startHash: string | null = null; // the state hash of the state the Session started from, once something asked for it
 let startFrom: SaveState | null = null; // the state the Session started from, when not the design's initial state
 // A replay of a recording (host.ts, Recording) in progress: the events still to make, each at its tick of the
 // Session, and the state the recording ended in. While it lasts the person's own inputs are not taken.
@@ -294,9 +294,8 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
   const s = session!;
   keepMedia = true;
   kept = contentsOf(s);
-  const drawn = viewsOf(plain, labels);
-  const top = drawn.views.find((v) => v.part === drawn.top);
-  const drawing = top ? figureOf(top.graph, 'play', `How ${drawn.top.title} is built`, null) : '';
+  const drawn = topView(plain, labels);
+  const drawing = figureOf(drawn.graph, 'play', `How ${drawn.part.title} is built`, null);
   send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name, lenses: l.lenses, lensError: l.error, turn: plain.host.video.length > 0 ? plain.signals[plain.host.video[0].frame].path : null, drawing, carried: before ? carried : null });
   status();
 }
@@ -341,19 +340,33 @@ async function changeRules(text: string | null): Promise<void> {
   send({ t: 'ruled', error: null, at: null, text, design: designId, tier: t.name });
 }
 
-// `media`: the content of each medium that the machine reads in parts, in the state `from`.
-function startSession(from: SaveState | null, media: ReadonlyMap<string, Content> = new Map()): void {
+// The Session that starts from the state `from`, and what it holds. `media`: the content of each medium that the machine
+// reads in parts, in the state `from`.
+function begun(from: SaveState | null, media: ReadonlyMap<string, Content>): { next: Session; held: ReadonlyMap<string, Content> } {
   const next = tier ? new Session(design!, tier) : new Session(design!);
-  startMedia = new Map();
+  let held: ReadonlyMap<string, Content> = new Map();
   if (from) {
     restoreState(next.machine, from.state);
-    startMedia = new Map(next.info.media.filter((m) => m.inParts && next.size(m.name) > 0).map((m) => {
+    held = new Map(next.info.media.filter((m) => m.inParts && next.size(m.name) > 0).map((m) => {
       const content = media.get(m.name);
       if (!content) throw new Error(`that state needs the ${m.name.replace(/_/g, ' ')} that was in the machine, which is no longer here`);
       return [m.name, content];
     }));
-    for (const [name, content] of startMedia) next.hold(name, content);
+    for (const [name, content] of held) next.hold(name, content);
   }
+  return { next, held };
+}
+
+// The hash of the state the Session started from. A machine of 100 MB takes a second or more to hash, which would be a
+// wait at every start, so it is made when it is first asked for, from a Session that starts the same.
+function hashAtStart(): string {
+  startHash ??= begun(startFrom, startMedia).next.hash();
+  return startHash;
+}
+
+function startSession(from: SaveState | null, media: ReadonlyMap<string, Content> = new Map()): void {
+  const { next, held } = begun(from, media);
+  startMedia = held;
   session = next;
   changed = new Set();
   queued = [];
@@ -366,7 +379,7 @@ function startSession(from: SaveState | null, media: ReadonlyMap<string, Content
   run = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
   generation = 0;
   tickBase = from?.tick ?? 0;
-  startHash = session.hash();
+  startHash = null;
   forgetRewind();
 }
 
@@ -868,7 +881,7 @@ function resume(): void {
 function replay(r: Recording): void {
   const d = r.description;
   if (!d || d.root !== description!.root || d.sources !== description!.sources) throw new Error('those inputs are of a description other than the one open');
-  if (r.start.tick !== tickBase || r.start.hash !== startHash) throw new Error('those inputs start from a state other than the one this run started in');
+  if (r.start.tick !== tickBase || r.start.hash !== hashAtStart()) throw new Error('those inputs start from a state other than the one this run started in');
   const files = new Map<string, Load>();
   for (const e of loadsOf(session!)) {
     const sha = shaOf(e.bytes);
@@ -1576,7 +1589,7 @@ async function handle(m: ToRunner): Promise<void> {
         notTogether();
         return replay(m.recording);
       case 'recording':
-        return send({ t: 'recording', recording: recordingOf(session, description!, { tick: tickBase, hash: startHash }) });
+        return send({ t: 'recording', recording: recordingOf(session, description!, { tick: tickBase, hash: hashAtStart() }) });
       case 'activity':
         return send({ t: 'activity', changed: activity() });
       case 'room-manifest':

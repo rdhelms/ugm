@@ -2081,7 +2081,8 @@ const loaded = new Promise<void>((resolve) => (hasLoaded = resolve));
 // A file as a game's one file: what gzip compressed is taken out. One in a folder stays as the folder's programs expect it.
 const alone = async (f: OpenedFile): Promise<OpenedFile> => (/[/\\]/.test(f.name) ? f : reads(f.name, (said) => ungzipped(f, said)));
 
-// Opens files that the person chose or dropped on the page. An archive (.zip) stands for the files it holds.
+// Opens files that the person chose or dropped on the page. An archive (.zip) stands for the files it holds, unless a
+// machine's rules know the archive itself (setup.ts, `zip_holds`).
 async function openFiles(given: Named[]): Promise<void> {
   if (given.length === 0) return;
   await loaded;
@@ -2094,10 +2095,12 @@ async function openFiles(given: Named[]): Promise<void> {
     applied = null;
     return open(read.filter((f) => !isLensFile(f)), read.map((f) => f.file).join(', '), null, null, null, read.filter(isLensFile));
   }
+  const all = await Promise.all(machines.map(readyFirst));
+  const knownWhole = (f: OpenedFile) => all.some((m) => m.setups?.setups.some((s) => Object.values(s.storages).some((st) => st.given !== null && checkedBy(st.knownBy, f) !== null)));
   const files: OpenedFile[] = [];
   for (const f of list) {
     try {
-      if (!/\.zip$/i.test(f.name)) {
+      if (!/\.zip$/i.test(f.name) || knownWhole(f)) {
         files.push(await alone(f));
         continue;
       }
@@ -2110,7 +2113,7 @@ async function openFiles(given: Named[]): Promise<void> {
     }
   }
   if (files.length === 0) return showError('There is no file in it.');
-  const ways = waysToPlay(files, await Promise.all(machines.map(readyFirst)));
+  const ways = waysToPlay(files, all);
   const name = list.length === 1 ? list[0].name.split(/[/\\]/).at(-1)! : files[0].name.includes('/') ? files[0].name.split('/')[0] : null;
   if (ways.length === 1) return openWay(ways[0], files, name ?? files[0].name);
   askWay(name, ways, files);

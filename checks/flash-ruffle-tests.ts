@@ -1,0 +1,859 @@
+// The tests of checks/flash-ruffle.ts: every directory below tests/tests/swfs/avm1 of Ruffle that holds a test.swf, a
+// test.toml and an output.txt, one on a line, and after a colon the files beside them that the movie or the test reads.
+
+export const TESTS = `
+access_unnamed_shape
+action_to_integer
+add
+add2
+add_property
+add_swf4
+add_swf5
+amf0_array_matrix: RuffleMatrixStore.sol
+amf0_serde_suite: avm1_test_suite.sol
+amf0_utf8_probe
+amf_array_indices: avm1_amf_edge_keys.sol
+amf_array_serialization
+amf_serialize_typed_objects
+amf_sharedobject_strict_array_serialization: strict_array_test.sol
+amf_strict_array_serialization
+amf_swf6_case_insensitive_typed_objects
+amf_swf6_serialize_typed_objects
+amf_swf8_case_sensitive_typed_objects
+arguments
+array_call_method
+array_concat
+array_constructor
+array_enumerate
+array_length
+array_properties
+array_prototyping
+array_reverse
+array_shift
+array_slice
+array_sort
+array_sort_random
+array_splice
+array_trivial
+array_truncation_non_canonical_keys
+array_unshift
+as1_constructor_v6
+as1_constructor_v7
+as2_oop
+as2_super_and_this_v6
+as2_super_and_this_v8
+as2_super_via_manual_prototype
+as_broadcaster
+as_set_prop_flags
+as_set_prop_flags_version
+as_set_prop_flags_version_swf5
+as_set_prop_flags_version_swf6
+as_set_prop_flags_version_swf7
+as_set_prop_flags_version_swf8
+as_set_prop_flags_version_swf9
+as_setup_error
+as_transformed_flag
+asfunction: input.json
+asnative
+asnative_instrument
+asnative_sweep
+asnew
+assetnative
+assetnative_ids
+assetnativeaccessor
+assetnativeaccessor_ids
+attach_movie
+attach_movie_export_not_yet_run
+attach_movie_stop
+bad_placeobject_clipaction
+bad_swf_tag_past_eof
+bitand
+bitmap_data
+bitmap_data_colortransform
+bitmap_data_compare
+bitmap_data_copypixels
+bitmap_data_draw_cliprect
+bitmap_data_draw_return_value
+bitmap_data_draw_string_target
+bitmap_data_fillrect
+bitmap_data_hittest
+bitmap_data_max_size_swf10
+bitmap_data_max_size_swf9
+bitmap_data_noise
+bitmap_data_perlinnoise
+bitmap_data_pixeldissolve
+bitmap_data_pixeldissolve_image
+bitmap_data_thorough/colorTransform
+bitmap_data_thorough/compare
+bitmap_data_thorough/constructor
+bitmap_data_thorough/copyChannel
+bitmap_data_thorough/copyPixels
+bitmap_data_thorough/fillRect
+bitmap_data_thorough/floodFill
+bitmap_data_thorough/getColorBoundsRect
+bitmap_data_thorough/getPixel
+bitmap_data_thorough/getPixel32
+bitmap_data_thorough/hitTest
+bitmap_data_thorough/merge
+bitmap_data_thorough/noise
+bitmap_data_thorough/paletteMap
+bitmap_data_thorough/perlinNoise
+bitmap_data_thorough/pixelDissolve
+bitmap_data_thorough/scroll
+bitmap_data_thorough/setPixel
+bitmap_data_thorough/setPixel32
+bitmap_data_thorough/threshold
+bitmap_data_threshold
+bitmap_filters: assets.swf
+bitmapdata_applyfilter_colormatrix
+bitmapdata_channels
+bitmapdata_copypixels_alpha_point
+bitmapdata_copypixels_alpha_point_infinity
+bitmapdata_copypixels_alpha_point_properties
+bitmapdata_copypixels_self
+bitmapdata_custom_rectangle
+bitmapdata_generatefilterrect
+bitmapdata_hittest_default_threshold
+bitmapdata_hittest_threshold
+bitmapdata_palettemap_values
+bitor
+biturshift
+biturshift_swf8
+bitxor
+boxed_primitives
+button_children
+button_goto: input.json
+button_key_events: input.json
+button_key_events_special: input.json
+button_keypress: input.json
+button_keypress_vs_press: input.json
+button_keypress_vs_tab: input.json
+button_keypress_vs_textinput: input.json
+button_nested: input.json
+button_order
+button_properties_special_cases: input.json
+button_prototype_lazy
+button_v5
+button_v6
+call
+call_method_empty_name
+capabilities_resolution
+catch_references_registers
+click_block: input.json
+clip_constructors
+clip_event_propagation_order: input.json | test.xml
+clip_events
+clone_sprite_edittext
+clone_sprite_edittext_dynamic
+clone_sprite_types
+closure_scope
+coerce_to_object_monkeypatch
+coerce_to_primitive_resolve
+color
+color_transform
+conflicting_instance_names
+constructor_function
+context_menu
+context_menu_item
+context_menu_swf6
+create_empty_movie_clip
+cross_movie_root: layer1.swf
+custom_clip_methods
+date
+default_names
+define_font_glyph_table_order
+define_font_glyph_table_overlap
+define_function2
+define_function2_preload
+define_function2_preload_order
+define_function_case_sensitive
+define_local
+define_local_with_paths
+delete
+delete2
+depth_replacement_audio_unloading: child.swf | sound.mp3
+depth_replacement_referencing
+device_font_spacing
+displacement_map_filter_disposed_map
+displacementmapfilter_components
+displacementmapfilter_mappoint_throw_error
+display_object_properties
+divide_swf4
+do_init_action
+do_init_action_child: assets.swf | child.swf
+drag_drop: input.json
+drag_over_from_outside: input.json
+drag_over_without_startdrag: input.json
+duplicate_movie_clip
+duplicate_movie_clip_drawing
+edittext_align
+edittext_align_trailing_spaces_swf7
+edittext_align_trailing_spaces_swf8
+edittext_antialiastype
+edittext_asfunction_case_insensitive: input.json
+edittext_autosize
+edittext_autosize_setter
+edittext_bullet
+edittext_default_format
+edittext_default_format_empty
+edittext_default_format_font_style
+edittext_drag_select: input.json
+edittext_focus_selection
+edittext_font_size
+edittext_hscroll
+edittext_html_align_swf7
+edittext_html_align_swf8
+edittext_html_color
+edittext_html_condensewhite_swf7
+edittext_html_condensewhite_swf8
+edittext_html_duplicate_attributes
+edittext_html_entity
+edittext_html_roundtrip
+edittext_html_swf6
+edittext_html_swf7
+edittext_html_swf8
+edittext_ime_focus_lost: input.json
+edittext_input: input.json
+edittext_input_newlines: input.json
+edittext_leading
+edittext_letter_spacing
+edittext_margins
+edittext_newline_stripping
+edittext_newlines
+edittext_onscroller: input.json
+edittext_password
+edittext_password_copy: input.json
+edittext_paste_empty: input.json
+edittext_place_caret: input.json
+edittext_programmatic_focus
+edittext_restrict: input.json
+edittext_restrict_paste: input.json
+edittext_scroll
+edittext_set_text_same
+edittext_set_text_same_after_edits
+edittext_stylesheet
+edittext_tab_focus: input.json
+edittext_tab_stops
+edittext_tag_indent
+edittext_text_height_leading
+edittext_underline
+edittext_width_height
+empty_movieclip_can_attach_movies
+enumerate
+equals
+equals2_swf5
+equals2_swf6
+equals2_swf7
+equals_swf4
+equals_swf4_alt
+equals_swf5
+error
+escape
+execution_order1
+execution_order2
+execution_order3
+execution_order4
+export_assets
+extends_chain
+extends_native_type
+external_interface_escapexml
+external_interface_jsquotestring
+external_interface_monkeypatch
+external_interface_toas_basic
+external_interface_toxml_array
+external_interface_toxml_basic
+external_interface_unescapexml
+file_reference_browse_cancel
+file_reference_download_cancel
+file_reference_download_cancel_request: input.json | localhost/download.txt
+file_reference_download_httperror_dns_error
+file_reference_download_httperror_status_code
+file_reference_download_request: localhost/download.txt | localhost/empty.txt
+file_reference_download_success
+file_reference_list_asbroadcaster
+file_reference_list_browse_cancel
+file_reference_list_browse_invalid_filters
+file_reference_list_browse_select
+file_reference_listeners_per_instance
+file_reference_post_data
+file_reference_upload_httperror_dns_error
+file_reference_upload_httperror_status_code
+file_reference_upload_request
+file_reference_upload_success
+focus_keyboard_press: input.json
+focus_mouse: input.json
+focus_mouse_focusable: input.json
+focus_mouse_rollout: input.json
+focus_remove
+focus_root_movie: input.json
+focus_visibility_change
+focusrect_focuslost: input.json
+focusrect_mouse_swf8: input.json
+focusrect_mouse_swf9: input.json
+focusrect_property_swf5: test2.swf
+focusrect_property_swf6: test2.swf
+focusrect_property_swf7: test2.swf
+focusrect_swf5: input.json
+focusrect_swf6: input.json
+form_loader_encoding_1: UTF8.txt
+form_loader_encoding_2: Iso.txt | Shift Jis.txt | UTF8.txt
+form_loader_encoding_3: Iso.txt | Shift Jis.txt | UTF8.txt
+form_loader_encoding_4: Iso.txt | Shift Jis.txt | UTF8.txt
+frame_size_translated_negative: input.json
+frame_size_translated_positive: input.json
+function_as_function
+function_base_clip
+function_base_clip_readded
+function_base_clip_removed
+function_suppress_and_preload
+funky_function_calls
+get_bytes_total
+get_variable_in_scope
+getproperty
+getproperty_swf4
+getproperty_swf5
+gettextextent
+geturl
+geturl_opcode_target_normalize: test.xml
+geturl_target_normalize: test.xml
+global_array
+global_instance_decls
+global_is_bare
+global_proto_decls
+global_proto_decls_delete
+global_swf5_6_7_8_9: child5.swf | child6.swf | child7.swf | child8.swf | child9.swf
+global_swf6_7_8: child6.swf | child7.swf
+globals_monkeypatch: assets.swf
+globals_swf5
+globals_swf6
+globals_swf7
+globals_swf8
+goto_advance1
+goto_advance2
+goto_both_ways1
+goto_both_ways2
+goto_execution_order
+goto_execution_order2
+goto_frame
+goto_frame2
+goto_frame_number
+goto_label
+goto_methods
+goto_rewind1
+goto_rewind2
+goto_rewind3
+goto_rewind_movieclip_replace
+greater_swf6
+greater_swf7
+greaterthan_swf5
+greaterthan_swf8
+has_own_property
+hitarea_lazy_getter: input.json
+hitarea_remove_owner_drag: input.json
+hitarea_remove_sibling: input.json
+hitarea_sweep: input.json
+hittest_lockroot
+hittest_morph
+hittest_morph_input: input.json
+hittest_winding_rule: assets.swf
+html_text_img_numeric_attributes
+html_text_img_parsing_swf5
+html_text_img_parsing_swf6
+html_text_img_parsing_swf7
+html_text_img_parsing_swf8
+infinite_recursion_function
+infinite_recursion_function_in_setter
+infinite_recursion_virtual_property
+init_array_invalid
+init_object_invalid
+init_object_order
+input_dead_keys_windows: input.json
+instanceof_coercions: shim.swf
+interface_implements_op: child6.swf | shim.swf
+is_finite
+is_finite_swf6
+is_prototype_of
+issue_1086
+issue_1104
+issue_1671
+issue_1906
+issue_2030
+issue_2084: test.xml
+issue_2166
+issue_2870: child.swf
+issue_3169
+issue_3446
+issue_3522
+issue_4377
+issue_710
+issue_768
+issue_9327
+issue_9885
+jump_to_header
+jump_to_unknown_tag
+key_isToggled: input.json
+lazy_prototype_primitive
+lazy_prototype_shared
+lessthan
+lessthan2_swf5
+lessthan2_swf6
+lessthan2_swf7
+lessthan_swf4
+lessthan_swf4_alt
+lessthan_swf5
+load_cancel_via_removemovieclip: child.swf
+load_cancel_via_unloadclip: child.swf
+load_cancel_via_unloadmovie: child.swf
+load_vars: testvars.txt
+loadmovie: target.swf
+loadmovie_fail
+loadmovie_flashvars: target.swf
+loadmovie_method: target.swf
+loadmovie_registerclass: target.swf
+loadmovie_replace_root: loadee.swf
+loadmovie_var_persistence: clip1.swf | clip2.swf
+loadmovienum: target.swf
+loadmovienum_cross_version_prototype: target.swf
+loadvariables: testvars.txt
+loadvariables2: variables
+loadvariables_method: testvars.txt
+loadvariablesnum: testvars.txt
+loadvars_tostring
+local_connection_hidden_date_constructor
+local_to_global
+localconnection: avm1child/child.swf | avm2child/child.swf
+localconnection_array_constructor_failure
+localconnection_array_constructor_null
+localconnection_array_constructor_throws
+localconnection_deserialize_amf0_constructor_probe
+localconnection_deserialize_amf0_date_argument_order
+localconnection_deserialize_amf0_date_constructor_throwing_callback
+localconnection_deserialize_amf0_date_constructor_throws
+localconnection_deserialize_amf0_date_mutating_global_getter
+localconnection_deserialize_amf0_date_native_constructor
+localconnection_deserialize_date_invalid_binding
+localconnection_properties
+localconnection_reference_identity
+localconnection_serialize_deep_prototype_error
+localconnection_serialize_function_array_elements
+localconnection_serialize_inherited_array_indices
+localconnection_serialize_inherited_throwing_getter
+localconnection_serialize_sparse_array_getters
+localconnection_serialize_strict_array_xml_stringification_error
+localconnection_serialize_top_level_array_references
+localconnection_serialize_undefined_array_elements
+localconnection_serialize_xml_node
+localconnection_serialize_xml_node_array
+localconnection_shared_reference_table
+localconnection_sibling_reference_state
+localconnection_top_level
+localconnection_xml
+localconnection_xml_reference_receive_cache
+localconnection_xml_reference_slot_behavior
+localconnection_xml_unavailable
+lock_root: loaded.swf
+logical_ops_swf4
+logical_ops_swf8
+looping
+looping_child_swf32
+looping_child_swf5
+looping_child_swf9
+looping_real_1_declared_1
+looping_real_1_declared_2
+looping_real_2_declared_1
+looping_real_2_declared_2
+malformed_actions/constant_pool_overlong
+malformed_actions/constant_pool_overspill
+malformed_actions/push_overspill
+mask_reapply
+mask_with_drawing
+math_min_max
+math_swf6
+math_swf7
+math_swf8
+matrix
+mcl_as_broadcaster
+mcl_events_swf_version: child10.swf | child5.swf | child6.swf | child7.swf | child8.swf | child9.swf
+mcl_getprogress: target.swf
+mcl_loadclip: invalid.txt | target.swf
+mcl_loadclip_properties: child.swf
+mcl_loadclip_replace_root: child.swf
+mcl_mislabeled_target: target.gif
+mcl_replace_root_swf7_to_swf5: child.swf
+mcl_replace_root_swf7_to_swf6: child.swf
+mcl_target_gif87a: target.gif
+mcl_target_gif89a: target.gif
+mcl_target_jpg: target.jpg
+mcl_target_png: target.png
+mcl_unloadclip: target.swf
+mouse_events: input.json
+mouse_events_visible_enabled: input.json
+mouse_hover_events_while_dragging: input.json
+mouse_listeners
+mouse_pos: input.json
+mouse_pos_with_scale_factor: input.json
+mouse_wheel_enabled
+movieclip_begin_gradient_fill
+movieclip_blend_mode_property: assets.swf
+movieclip_create_text_field
+movieclip_default_state
+movieclip_depth_methods
+movieclip_focusenabled
+movieclip_get_instance_at_depth
+movieclip_getbounds
+movieclip_gettextsnapshot
+movieclip_hittest
+movieclip_hittest_shapeflag
+movieclip_in_removed_button
+movieclip_init_object
+movieclip_invalid_get_bounds_1: 7L8LParent7L7.swf | 7LParent7L7.swf | 7LSP8L7.swf | 8L7LParent7L7.swf | 8L7LSP8L7.swf | 8L8LParent7L7.swf | 8LParent7L7.swf | 8LSP8L7.swf | Child7.swf | Parent7L7.swf | SP8L7.swf
+movieclip_invalid_get_bounds_2: 7L8LParent7L7.swf | 7LParent7L7.swf | 7LSP8L7.swf | 8L7LParent7L7.swf | 8L7LSP8L7.swf | 8L8LParent7L7.swf | 8LParent7L7.swf | 8LSP8L7.swf | Child7.swf | Parent7L7.swf | SP8L7.swf
+movieclip_invalid_get_bounds_3: Child7.swf | Child8.swf | Parent7L7.swf | Parent7L8.swf
+movieclip_invalid_get_bounds_4: Child7.swf | Child8getRect.swf | Parent7L7.swf | Parent7L8getRect.swf
+movieclip_invalid_get_bounds_5: Child7.swf | Child8TestingThis.swf | Parent7L7.swf | Parent7L8TestingThis.swf
+movieclip_invalid_get_bounds_6: BoundsChild8.swf | Child7.swf | Parent7L7.swf | Parent7LB8.swf
+movieclip_invalid_get_bounds_7: BoundsChild8TestingThis.swf | Child7.swf | Parent7L7.swf | Parent7LB8TestingThis.swf
+movieclip_invalid_get_bounds_8: 8LTrace8.swf | Child7.swf | Parent7L7.swf | Trace8.swf
+movieclip_library_state_values
+movieclip_line_gradient_style
+movieclip_lockroot: child.swf
+movieclip_methods_with_loaded_image: target.png
+movieclip_name_from_timeline
+movieclip_onconstruct: child.swf
+movieclip_prototype_extension
+movieclip_setmask
+movieclip_state_values: no correct file (image).swf | no correct file (text).swf | target.swf
+moviecliploader_flashvars: target.swf
+mutable_this
+named_shapes
+nan_scale
+native_double_construct
+native_objects_swf6
+native_objects_swf7
+native_objects_swf8
+native_subclasses
+nested_textfields_in_buttons
+netconnection_close
+netconnection_deserialize_amf0/array_constructor_unavailable: localhost/test1
+netconnection_deserialize_amf0/constructor_probe: localhost/test1
+netconnection_deserialize_amf0/date_constructor_throws: localhost/test1
+netconnection_deserialize_amf0/date_xml_edge_cases: localhost/test2
+netconnection_deserialize_amf0/ecma_array_length: localhost/test1
+netconnection_deserialize_amf0/malformed_xml: localhost/test1
+netconnection_deserialize_amf0/unsupported_value: localhost/test1
+netconnection_deserialize_strict_array_undefined: localhost/test1
+netconnection_send_remote: localhost/test1 | localhost/test2 | localhost/test3
+netconnection_serialize_argument_order
+netconnection_serialize_arrays
+netconnection_serialize_strict_array_xml_stringification_error
+netconnection_serialize_top_level_primitives
+netconnection_serialize_xml_node
+netstream_play_flv: noise.mp3 | test_video.flv
+netstream_play_flv_screen: rufflelogo.flv
+netstream_prototype_lazy
+netstream_seek_flv: test_video.flv
+new_class_prototype_getter
+new_method_wrap
+new_object_enumerate
+new_object_wrap
+o
+object_constructor
+object_function
+object_properties
+object_prototypes
+object_resolve
+object_string_coerce_swf5
+object_string_coerce_swf6
+on_construct
+parse_float
+parse_int
+path_string
+place_and_lookup
+placeobject_all_event_flags
+placeobject_occupied_depth
+point
+primitive_instanceof
+primitive_type_globals
+print_job_prototype_lazy
+printjob_props_swf5
+printjob_props_swf6
+printjob_props_swf7
+property_invalid_base_clip
+prototype_delete
+prototype_enumerate
+prototype_properties
+rectangle
+recursive_prototypes
+register_and_init_order
+register_class: child.swf | child_swf6.swf
+register_class_return_value
+register_class_swf6: child.swf | child_swf6.swf
+register_class_with_sound: assets.swf
+register_globals_across_frames
+register_underflow
+remove_different_level: child.swf
+remove_movie_clip
+removed_base_clip_tell_target
+removed_clip_function_scope
+removed_clip_halts_script
+removed_target_clip_scope
+resolve_different_root: loaded.swf
+rewind_depth
+root_button_mode: input.json
+root_global_parent
+root_onload
+root_onload_loaded_level: child1.swf | child2.swf | child3.swf
+rotation_table
+sandbox_type_local_file
+sandbox_type_local_network
+sandbox_type_remote: localhost/test-network.swf | localhost/test-no-network.swf
+selection
+selection_asbroadcaster
+selection_handlers
+set_interval
+set_property_values/swf4
+set_property_values/swf5
+set_property_values/swf6
+set_property_values/swf7
+set_target_2_swf5
+set_target_2_swf6
+set_target_2_swf7
+set_variable_scope
+shared_object_deserialize_amf0_date_reference_limit: AMF0DateReferenceLimit.sol
+shared_object_deserialize_amf0_hidden_date_binding: DateScriptDefined.sol
+shared_object_deserialize_amf0_strict_array_date_fallback: AMF0StrictArrayDate.sol
+shared_object_localhost_network: localhost/host.swf | sols/host.sol
+shared_object_members_swf5
+shared_object_secure
+shared_object_serialize_amf0_xml_array_stringification_error: AMF0XmlArrayStringificationError.sol
+shared_object_serialize_amf0_xml_attribute_throw: AMF0XmlAttributeThrow.sol
+shared_object_serialize_amf0_xml_stringification_error: AMF0XmlStringificationError.sol
+shared_object_serialize_amf0_xml_stringification_error_persists: AMF0XmlStringificationErrorPersists.sol
+shared_object_serialize_typed_objects: amf_object_payload.sol
+shared_stack
+single_frame
+slash_syntax
+sound
+sound_duration_position_props: sound.mp3
+sound_getters
+sound_gettransform_props
+sound_id3: id3.mp3 | noid3.mp3
+sound_id3_prop: id3.mp3
+sound_load_multiple_instances: sound.mp3
+sound_load_multiple_remote: localhost/noise.mp3
+sound_load_props
+sound_load_start: noise.mp3
+sound_load_start_remote: localhost/noise.mp3
+sound_load_stops_when_dereferenced: sound.mp3
+sound_load_streaming_stop_remote: localhost/noise.mp3
+sound_mixed_attach_load: noise.mp3 | sound.mp3
+sound_multiple_load: noise.mp3 | sound.mp3
+sound_nested_clips
+sound_owner_reference
+sound_owner_tostring_fail
+sound_props_swf5
+sound_props_swf6
+sound_setters
+sound_start_load: noise.mp3
+sound_start_stop: sound.mp3
+sparse_array_truncation_non_canonical_keys
+stage_display_state
+stage_object_children
+stage_object_enumerate
+stage_object_properties
+stage_object_properties_get_var
+stage_object_properties_swf6
+stage_property_representation
+stage_scale_mode
+strictequals_swf6
+strictly_equals
+string_coercion
+string_methods
+string_methods_negative_args
+string_methods_swfv5
+string_ops_swf6
+string_paths_basic
+string_paths_eval: input.json
+string_paths_eval2: clip1.swf
+string_paths_hidden
+string_paths_keyevents: input.json
+string_paths_other
+string_paths_reference_launder
+string_paths_timer
+string_paths_unload
+string_paths_variable_alias
+string_paths_variable_scopes
+string_relational_compare
+stylesheet
+stylesheet_load: invalid.css | valid.css | valid2.css
+stylesheet_transform
+super_edge_cases
+swf4_actions_bool
+swf4_actions_coercion_order
+swf4_bool
+swf4_function_calls
+swf4_vars
+swf5_encoding
+swf5_global_funcs
+swf5_no_closure
+swf5_to_6_cross_call: child.swf
+swf5_xml_event_handler_context: child.swf | test.xml
+swf6_case_insensitive
+swf6_global_funcs
+swf6_string_as_bool
+swf6_to_5_cross_call: child.swf
+swf7_case_sensitive
+swf7_global_funcs
+tab_ordering_automatic_basic: input.json
+tab_ordering_automatic_order_grid: input.json
+tab_ordering_automatic_order_same_position: input.json
+tab_ordering_children: input.json
+tab_ordering_custom_basic: input.json
+tab_ordering_custom_duplicate_index: input.json
+tab_ordering_custom_i32_vs_u32: input.json
+tab_ordering_custom_m1: input.json
+tab_ordering_events: input.json
+tab_ordering_events_mouse: input.json
+tab_ordering_movieclip_enabled_default: input.json
+tab_ordering_properties
+tab_ordering_properties_tab_index_edge_case
+tab_ordering_reverse: input.json
+tab_ordering_tabbable: input.json
+target_clip_removed
+target_clip_swf5
+target_clip_swf6
+target_path
+target_paths/swf4
+target_paths/swf5
+target_paths/swf6
+tell_target
+tell_target_invalid
+tell_target_invalid_swf6
+text_blocks_clicks: input.json
+text_field_movie_clip_loader_own_listeners
+text_field_prototype_lazy
+text_format
+text_format_display
+text_format_font_max_length
+text_format_get_text_extent_own
+text_format_get_text_extent_undefined_width
+text_format_prototype_lazy
+text_format_rounding_swf7
+text_format_rounding_swf8
+textfield_asbroadcaster
+textfield_background_color
+textfield_border_color
+textfield_cache_as_bitmap
+textfield_get_text_format_args
+textfield_maxchars
+textfield_properties
+textfield_props_swf5
+textfield_props_swf6
+textfield_props_swf7
+textfield_props_swf8
+textfield_set_text_format_args
+textfield_set_text_format_text_change
+textfield_text
+textfield_variable
+textsnapshot_available_text
+textsnapshot_findtext
+textsnapshot_gettext
+textsnapshot_props_swf5
+textsnapshot_props_swf6
+textsnapshot_text_order
+this_scoping
+this_swf5
+this_swf6
+this_swf7
+timeline_function_def
+timeout
+timer_run_actions
+timer_tie_order
+trace
+transform
+try_catch_finally
+try_catch_stack
+try_finally_simple
+typeof
+typeof_globals
+uncaught_exception
+uncaught_exception_bubbled
+undefined_to_string_swf6
+unescape
+unload
+unload_clip_event
+unload_movie_no_target: child.swf | load_movie.swf | load_variables.swf | undefined_target.swf | unload_movie.swf | vars.txt
+unload_movie_removed_clip
+unload_movie_removed_clip_targets: child.swf | holderchild.swf | vars.txt
+unload_nested_child: input.json
+unloadmovie: target.swf
+unloadmovie_method: target.swf
+unloadmovienum: target.swf
+use_hand_cursor
+variable_args
+video_prototype_lazy
+video_prototype_lazy_swf6_child: child.swf
+video_width_height: test_video.flv
+virtual_property_recursion_double_swf6
+virtual_property_recursion_double_swf7
+virtual_property_recursion_scope
+virtual_property_recursion_swf6
+virtual_property_recursion_swf7
+waitforframe
+waitforframe2
+watch
+watch_infinite_recursion
+watch_proto_recursion
+watch_recursion_double_swf6
+watch_recursion_double_swf7
+watch_recursion_swf6
+watch_recursion_swf7
+watch_textfield
+watch_virtual_property
+watch_virtual_property_proto
+with
+with_return
+with_variable_scopes
+xml
+xml_append_child
+xml_append_child_with_parent
+xml_attributes_read
+xml_cdata
+xml_child_nodes_edge_cases
+xml_clone_expandos
+xml_constructor_stored_ignore_white
+xml_first_last_child
+xml_getbytes: xml.xml
+xml_has_child_nodes
+xml_idmap
+xml_ignore_comments
+xml_ignore_white
+xml_insert_before
+xml_inspect_createmethods
+xml_inspect_doctype
+xml_inspect_parsexml
+xml_inspect_xmldecl
+xml_load: whataload.xml
+xml_loaded
+xml_namespaces
+xml_parent_and_child
+xml_prototype_lazy
+xml_remove_node
+xml_reparenting
+xml_siblings
+xml_socket
+xml_socket_close_in_handler
+xml_socket_connect_null
+xml_socket_on_data
+xml_socket_segmented
+xml_status_mismatched_tags
+xml_stringification_error_stops_later_attribute_conversions: AMF0XmlErrorTraversal.sol
+xml_stringify_utf16
+xml_to_string
+xml_to_string_comment
+xml_unescaping
+xmlnode_proto
+`.trim().split('\n').map((line) => {
+  const [name, files] = line.split(': ');
+  return { name, files: files ? files.split(' | ') : [] };
+});

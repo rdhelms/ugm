@@ -1,0 +1,184 @@
+// Expands compressed data: DEFLATE (RFC 1951), in the wrapping of zlib (RFC 1950) or without it. Whoever holds this
+// component writes where the data are and where they go, and then 1 to `task`, which is 0 again when all is done.
+component inflate(FROM: u32 = 65536, TO: u32 = 65536, SYMBOLS: u32 = 32) {
+  mem source: u8[FROM];
+  mem target: u8[TO];
+  reg task: u1;
+  reg wrapped: u1;            // the data are in zlib's wrapping
+  reg from: u32;              // where they begin in `source`
+  reg to: u32;                // where the next byte goes in `target`: at the end, after the last
+  reg limit: u32;             // no byte goes here or further
+
+  reg under_way: u1;
+  reg bit_at: u32;            // in `source`: bit_at / 8 bytes after `from`
+  reg from_at: u32;
+  reg part: u2;
+  const HEAD: u2 = 0;         // the head of a block of data comes next
+  const CODES: u2 = 1;        // its symbols
+  const PLAIN: u2 = 2;        // bytes that are not compressed
+  reg plain_n: u32;
+  reg last: u1;
+  // Two codes: of the literals and lengths, and from 16 and from 320 on of the distances.
+  mem counts: u16[32];        // how many symbols have each length
+  mem symbols: u16[640];      // the symbols in the order of their codes
+  mem lengths: u4[320];
+  mem place: u16[16];
+  const LENGTH_ORDER: u8[19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+
+  fn window(b: u32) -> u32 {
+    let a: u32 = from_at + (b >> 3);
+    return cat(source[a + 3], source[a + 2], source[a + 1], source[a]) >> b[2:0];
+  }
+  reg got: u32;
+  proc take(n: u32) {
+    got = window(bit_at) & ((32'd1 << n) - 1);
+    bit_at = bit_at + n;
+  }
+  proc make_code(which: u32, start: u32, n: u32) {
+    let c: u32 = which * 16;
+    for i: u32 in 0..16 { counts[c + i] = 0; }
+    for i: u32 in 0..288 { if i < n { counts[c + zext(lengths[start + i], 32)] = counts[c + zext(lengths[start + i], 32)] + 1; } }
+    counts[c] = 0;
+    place[1] = 0;
+    for i: u32 in 1..15 { place[i + 1] = place[i] + counts[c + i]; }
+    for i: u32 in 0..288 {
+      if i < n {
+        let l: u32 = zext(lengths[start + i], 32);
+        if l != 0 {
+          symbols[which * 320 + zext(place[l], 32)] = i[15:0];
+          place[l] = place[l] + 1;
+        }
+      }
+    }
+  }
+  proc symbol(which: u32) {
+    let bits: u32 = window(bit_at);
+    var code: u32 = 0;
+    var first: u32 = 0;
+    var index: u32 = 0;
+    for i: u32 in 1..16 {
+      code = code | zext((bits >> (i - 1))[0], 32);
+      let n: u32 = zext(counts[which * 16 + i], 32);
+      if code < first + n {
+        got = zext(symbols[which * 320 + index + code - first], 32);
+        bit_at = bit_at + i;
+        return;
+      }
+      index = index + n;
+      first = (first + n) << 1;
+      code = code << 1;
+    }
+    got = 256;                // no symbol has this code: the data are broken
+    last = 1;
+  }
+  proc put(v: u8) {
+    if to < limit { target[to] = v; }
+    to = to + 1;
+  }
+  proc head() {
+    take(1);
+    last = got[0];
+    take(2);
+    match got[1:0] {
+      0 => {
+        let a: u32 = (bit_at + 7) >> 3;
+        plain_n = zext(cat(source[from_at + a + 1], source[from_at + a]), 32);
+        bit_at = (a + 4) << 3;
+        part = PLAIN;
+      }
+      1 => {
+        for i: u32 in 0..288 { lengths[i] = i < 144 || i >= 280 ? 8 : (i < 256 ? 9 : 7); }
+        make_code(0, 0, 288);
+        for i: u32 in 0..30 { lengths[i] = 5; }
+        make_code(1, 0, 30);
+        part = CODES;
+      }
+      2 => {
+        take(14);
+        let literals: u32 = zext(got[4:0], 32) + 257;
+        let distances: u32 = zext(got[9:5], 32) + 1;
+        let n: u32 = zext(got[13:10], 32) + 4;
+        for i: u32 in 0..19 {
+          if i < n { take(3); }
+          lengths[zext(LENGTH_ORDER[i], 32)] = i < n ? got[3:0] : 0;
+        }
+        make_code(0, 0, 19);
+        var k: u32 = 0;
+        for i: u32 in 0..320 {
+          if k < literals + distances {
+            symbol(0);
+            let s: u32 = got;
+            var value: u4 = s[3:0];
+            var times: u32 = 1;
+            if s >= 16 {
+              value = s == 16 && k != 0 ? lengths[k - 1] : 0;
+              take(s == 16 ? 2 : (s == 17 ? 3 : 7));
+              times = got + (s == 18 ? 11 : 3);
+            }
+            for j: u32 in 0..138 { if j < times && k + j < 320 { lengths[k + j] = value; } }
+            k = k + times;
+          }
+        }
+        make_code(1, literals, distances);
+        make_code(0, 0, literals);
+        part = CODES;
+      }
+      _ => { last = 1; end_block(); }
+    }
+  }
+  proc end_block() {
+    part = HEAD;
+    if last == 1 || to >= limit {
+      task = 0;
+      under_way = 0;
+    }
+  }
+  tick {
+    if task == 1 && under_way == 0 {
+      under_way = 1;
+      from_at = from;
+      bit_at = wrapped == 1 ? 16 : 0;
+      part = HEAD;
+      last = 0;
+    } else if under_way == 1 {
+      for z: u32 in 0..SYMBOLS {
+        if under_way == 1 {
+          match part {
+            HEAD => { head(); }
+            PLAIN => {
+              for i: u32 in 0..32 {
+                if plain_n != 0 {
+                  put(source[from_at + (bit_at >> 3)]);
+                  bit_at = bit_at + 8;
+                  plain_n = plain_n - 1;
+                }
+              }
+              if plain_n == 0 { end_block(); }
+            }
+            _ => {
+              symbol(0);
+              let s: u32 = got;
+              if s < 256 {
+                put(s[7:0]);
+              } else if s == 256 || to >= limit {
+                if s != 256 { last = 1; }
+                end_block();
+              } else {
+                // Four lengths, and two distances, for each number of further bits.
+                let e: u32 = s < 265 || s == 285 ? 0 : (s - 261) >> 2;
+                take(e);
+                let n: u32 = s == 285 ? 258 : (s < 265 ? s - 254 : 3 + ((4 + ((s - 261) & 3)) << e) + got);
+                symbol(1);
+                let d: u32 = got;
+                let f: u32 = d < 4 ? 0 : (d - 2) >> 1;
+                take(f);
+                let back: u32 = d < 4 ? d + 1 : 1 + ((2 + (d & 1)) << f) + got;
+                for i: u32 in 0..258 { if i < n { put(target[to - back]); } }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

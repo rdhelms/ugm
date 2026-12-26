@@ -111,7 +111,9 @@
 //             "hex": a list of byte sequences in hexadecimal, all of one length}, or a list of such: the file has one
 //             of the sequences at each of these places), `on_disc` ({"sector": n, "offset": where, "hex": as for `at`}, or a
 //             list of such: the file is the image of a compact disc (cue.ts), and the 2,048 bytes of data of sector n of its
-//             first track of data have one of the sequences at the offset), `disc_holds` (a path, as "/IPL.TXT": that track holds a file there, in ISO 9660), `bytes` (a list of sizes, one of which is the file's), `at_most`
+//             first track of data have one of the sequences at the offset), `disc_holds` (a path, as "/IPL.TXT": that track holds a file there, in ISO 9660), `zip_holds` (a
+//             pattern, as for `named`: the file is a .zip archive that holds a file of such a name; the page then takes the archive itself
+//             as the game's file, and not the files that it holds), `bytes` (a list of sizes, one of which is the file's), `at_most`
 //             (a count: the file has at most that many bytes), `holds` ({"hex": a byte sequence in hexadecimal,
 //             "at_least": a count}: the file holds the sequence at least that many times, and, with the optional
 //             "range": [offset, length], those `length` bytes of the file do), `accesses` ({"opcodes": [opcodes that an
@@ -125,7 +127,7 @@ import { allFiles, blankDisk, isDosName, readFile, withBootSector, writeFiles } 
 import { isLarge, sameBytes, startOf, whole, type FileBytes } from './files.ts';
 import { isoPlace } from './iso9660.ts';
 import { type Sets } from './sets.ts';
-import { inflated, unzipFile } from './zip.ts';
+import { inflated, unzipFile, zipNames } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
 import { formatRoot, parseRoot } from '../src/elaborate.ts';
 import { parseShot, type Shot } from './shot.ts';
@@ -144,7 +146,7 @@ export type Served = { name: string; about: string; file: Pinned; parts: Part[];
 export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
 // given: what the person gives; ofSet: as the ROMs of a set
 export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; ofSet: boolean; into: Into | null; optional: boolean; sameForEveryGame: boolean; drive: string | null; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeMedia: Record<string, string> };
-export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
+export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; zipHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Offered = { name: string; about: string; terms: string; from: string };
 export type ServedGame = { id: string; served: string; name: string; setup: string; about: string; command: string; values: Record<string, number>; picture: Shot };
@@ -179,6 +181,7 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'CC0-1.0': { name: 'the CC0 1.0 Universal dedication to the public domain', phrases: ['CC0 1.0 Universal', 'No trademark or patent rights held by Affirmer are waived'], source: false },
   'CC-BY-4.0': { name: 'the Creative Commons Attribution 4.0 International License', phrases: ['Attribution 4.0 International', 'retain the following if it is supplied by the Licensor with the Licensed Material'], source: false },
   'CC-BY-SA-4.0': { name: 'the Creative Commons Attribution-ShareAlike 4.0 International License', phrases: ['Attribution-ShareAlike 4.0 International', 'retain the following if it is supplied by the Licensor with the Licensed Material'], source: false },
+  'OFL-1.1': { name: 'the SIL Open Font License, version 1.1', phrases: ['SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007', 'must be distributed entirely under this license'], source: false },
   // What Amstrad allows of the ROMs of its computers and of Sinclair's, in the words of Cliff Lawson of Amstrad.
   'Amstrad-ROMs': { name: 'Amstrad\'s permission for the ROMs of its computers', phrases: ['Amstrad are happy for emulator writers to include images of our copyrighted', 'as long as the (c)opyright messages are not altered'], source: false },
   'Public-Domain': { name: 'its authors’ statement that it is in the public domain', phrases: ['Public Domain'], source: false },
@@ -376,7 +379,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     made[id] = { name: text(x.name, `made ${id}: name`), about: text(x.about, `made ${id}: about`), module, export: name, bytes };
   }
   const count = (v: unknown, what: string): number => (Number.isSafeInteger(v) && (v as number) >= 0 ? v as number : fail(`${what} is not a whole number`));
-  const CONDITIONS = ['named', 'at', 'on_disc', 'disc_holds', 'bytes', 'at_most', 'holds', 'accesses', 'uniform'];
+  const CONDITIONS = ['named', 'at', 'on_disc', 'disc_holds', 'zip_holds', 'bytes', 'at_most', 'holds', 'accesses', 'uniform'];
   // The conditions among the fields of a rule.
   const conditions = (y: Record<string, unknown>, at: string): Conditions => {
     const listOf = <T>(v: unknown, what: string, each: (x: unknown) => T): T[] => (Array.isArray(v) && v.length > 0 ? v.map(each) : fail(`${what} is not a non-empty list`));
@@ -414,7 +417,8 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       uniform = { every: count(u.every, `${at}: uniform: every`), first: count(u.first, `${at}: uniform: first`) };
       if (uniform.every === 0 || uniform.first > uniform.every) fail(`${at}: uniform's first is not within a block of every bytes`);
     }
-    return { named, at: placesOf('at', []), onDisc: placesOf('on_disc', ['sector']), discHolds, bytes, atMost, holds, accesses, uniform };
+    const zipHolds = y.zip_holds === undefined ? null : text(y.zip_holds, `${at}: zip_holds`);
+    return { named, at: placesOf('at', []), onDisc: placesOf('on_disc', ['sector']), discHolds, zipHolds, bytes, atMost, holds, accesses, uniform };
   };
   let blank: Blank | null = null;
   if (o.blank !== undefined) {
@@ -571,16 +575,17 @@ export function setupOfRoot(setups: Setups, root: string, chosen: string | null 
   return fits.find((x) => x.name === chosen) ?? fits[0] ?? null;
 }
 
+// Whether a file's name, without its folders, is of the pattern, in which "*" stands for any characters.
+const isNamed = (name: string, pattern: string): boolean =>
+  new RegExp(`^${pattern.split('*').map((t) => t.replace(/[^A-Za-z0-9]/g, '\\$&')).join('.*')}$`, 'is').test(name.split(/[/\\]/).at(-1)!);
+
 // Whether the file of this name and content meets all of the conditions.
 // (Of a large file only its start is held (files.ts), so it meets no condition on all of its bytes.)
 export function meets(c: Conditions, name: string, given: FileBytes): boolean {
-  if (c.named) {
-    const own = name.split(/[/\\]/).at(-1)!;
-    if (!c.named.some((n) => new RegExp(`^${n.split('*').map((t) => t.replace(/[^A-Za-z0-9]/g, '\\$&')).join('.*')}$`, 'is').test(own))) return false;
-  }
+  if (c.named && !c.named.some((n) => isNamed(name, n))) return false;
   if (c.bytes && !c.bytes.includes(given.length)) return false;
   if (c.atMost !== null && given.length > c.atMost) return false;
-  if (isLarge(given) && (c.holds || c.accesses || c.uniform)) return false;
+  if (isLarge(given) && (c.zipHolds !== null || c.holds || c.accesses || c.uniform)) return false;
   const file = startOf(given);
   const bytesOf = (hex: string) => hex.match(/../g)!.map((h) => parseInt(h, 16));
   const has = (at: number, hex: string[]): boolean => hex.some((h) => bytesOf(h).every((b, i) => file[at + i] === b));
@@ -594,6 +599,7 @@ export function meets(c: Conditions, name: string, given: FileBytes): boolean {
     // Nothing is known of what lies after the start of a large file: it is read as empty.
     try { isoPlace((n) => { const at = sectorAt(n); return at >= 0 ? file.subarray(at, at + 2048) : new Uint8Array(0); }, c.discHolds); } catch { return false; }
   }
+  if (c.zipHolds !== null && !zipNames(file).some((n) => isNamed(n, c.zipHolds!))) return false;
   if (c.holds) {
     const pattern = bytesOf(c.holds.hex);
     const [from, length] = c.holds.range ?? [0, file.length];

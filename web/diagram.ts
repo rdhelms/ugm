@@ -175,6 +175,9 @@ export function readsOf(design: Design): Reads {
 
 // ----- one view ----------------------------------------------------------------------------------------------------
 
+const FEW = 64; // memories: with more than this many of its own, a part is drawn with its memories in one box
+const LARGEST = 23; // memories: how many of them that box shows
+
 // The graph of the view of `focus`: its instances and memories, the connections between them, and, for the
 // machine's diagram (`top`), the host boundary; in a view below the top, everything outside the focus is one node.
 export function viewOf(design: Design, root: Part, focus: Part, reads: Reads, outsideTitle: string): Graph {
@@ -199,12 +202,22 @@ export function viewOf(design: Design, root: Part, focus: Part, reads: Reads, ou
     }
     for (const t of host.time) hostInputs.set(t.input, hostNode('time', design.signals[t.input].path, 'in'));
   }
-  // A part with no parts inside is drawn as one box that holds its memories.
+  // A part with no parts inside is drawn as one box that holds its memories. So are the memories beside the parts, where
+  // they are more than FEW: what a part this large does with its own memories is one thing, and a line for each pair of
+  // them that depend on each other would hide everything else.
   const leaf = focus.children.length === 0;
-  if (leaf) {
+  const many = focus.memories.length > FEW;
+  const boxed = leaf || many;
+  const memoryNode = (m: Part['memories'][number]): GraphNode => ({ id: m.path, kind: 'memory', title: m.title, detail: m.title === m.name ? sizeText(m.width, m.size) : `${m.name} · ${sizeText(m.width, m.size)}`, tip: `${m.size} elements of ${m.width} bits${m.host ? `; ${HOST_KINDS[m.host].about}` : ''}`, path: m.path, icon: m.host ?? undefined });
+  // Of that many, the largest are drawn, in the order of the description, and the others are counted.
+  const largest = new Set([...focus.memories].sort((a, b) => b.size * b.width - a.size * a.width).slice(0, many ? LARGEST : undefined));
+  const shown = focus.memories.filter((m) => largest.has(m));
+  const others = focus.memories.filter((m) => !largest.has(m));
+  const rest: GraphNode[] = others.length === 0 ? [] : [{ id: `${focus.path}:others`, kind: 'memory', title: `${others.length} smaller memories`, detail: sizeText(1, others.reduce((n, m) => n + m.size * m.width, 0)), tip: others.map((m) => m.title).join(', ') }];
+  if (boxed) {
     nodes.push({
-      id: focus.path, kind: 'group', title: focus.title, detail: focus.component, tip: focus.about, path: focus.path,
-      children: focus.memories.map((m) => ({ id: m.path, kind: 'memory', title: m.title, detail: m.title === m.name ? sizeText(m.width, m.size) : `${m.name} · ${sizeText(m.width, m.size)}`, tip: `${m.size} elements of ${m.width} bits${m.host ? `; ${HOST_KINDS[m.host].about}` : ''}`, path: m.path, icon: m.host ?? undefined })),
+      id: focus.path, kind: 'group', title: leaf ? focus.title : `${focus.title}: its own memories`, detail: focus.component, tip: focus.about, path: focus.path,
+      children: [...shown.map(memoryNode), ...rest],
     });
   }
   for (const c of focus.children) {
@@ -213,9 +226,7 @@ export function viewOf(design: Design, root: Part, focus: Part, reads: Reads, ou
       tip: c.about, href: c.path, inner: c.children.length, path: c.path,
     });
   }
-  for (const m of leaf ? [] : focus.memories) {
-    nodes.push({ id: m.path, kind: 'memory', title: m.title, detail: m.title === m.name ? sizeText(m.width, m.size) : `${m.name} · ${sizeText(m.width, m.size)}`, tip: `${m.size} elements of ${m.width} bits${m.host ? `; ${HOST_KINDS[m.host].about}` : ''}`, path: m.path, icon: m.host ?? undefined });
-  }
+  for (const m of boxed ? [] : focus.memories) nodes.push(memoryNode(m));
   const pathOf = (key: string): string | null => {
     const slot = Number(key.slice(1));
     switch (key[0]) {
@@ -237,6 +248,7 @@ export function viewOf(design: Design, root: Part, focus: Part, reads: Reads, ou
           const rel = focus.path === '' ? path : path.slice(focus.path.length + 1);
           if (leaf) e = focus.path;
           else if (rel.includes('.')) e = focus.path === '' ? rel.split('.')[0] : `${focus.path}.${rel.split('.')[0]}`;
+          else if (boxed) e = focus.path;
           else if (key[0] === 'm') e = path;
         }
       }
@@ -365,6 +377,13 @@ export function clockText(hz: number): string {
   if (hz >= 1e6) return `${digits(hz / 1e6)} MHz`;
   if (hz >= 1e3) return `${digits(hz / 1e3)} kHz`;
   return `${digits(hz)} Hz`;
+}
+
+// The view of the machine as a whole alone, for a page that draws no other.
+export function topView(design: Design, labels: Labels): { part: Part; graph: Graph } {
+  const root = partsOf(design, labels);
+  const part = topOf(root);
+  return { part, graph: viewOf(design, root, part, readsOf(design), '') };
 }
 
 // Every view of a machine: the top's, then the view of each instance below it that holds instances, depth first.
