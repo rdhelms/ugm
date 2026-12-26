@@ -12,8 +12,10 @@
 //   10      1: it is written there. Where bit 9 is 1 and this is 0, a write changes nothing
 //   11      1: a write of a byte changes nothing
 //   15..12  clocks that the reading of an instruction adds, half of them in Thumb state
-//   19..16  clocks that reading or writing a word adds; each further word of a transfer of many adds an eighth of them
+//   19..16  clocks that reading or writing a word adds
 //   23..20  clocks that reading or writing a byte or a halfword adds
+// Each further word of a transfer of many adds an eighth of the latter, and the difference of the two: a bus of 16 bits needs that for
+// the word's second half.
 // Where bits 9 and 10 are 0, a device is asked: the processor puts out a request (`request`, `rw`, `addr`, `size`,
 // `dout`) for one tick, or for as long as the device sets `wait`; the device answers `din` in the last of them, and the
 // instruction goes on in the next tick. A byte or halfword is on the lines of the data bus that its address chooses, and
@@ -90,6 +92,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
   in din: u32;
   in wait: u1;       // the request is not answered in this tick
   in io_time: u8;    // the clocks of the request being answered
+  in taken: u1;      // something else has the bus: only instructions from the tightly coupled memory run, up to one that needs the bus
 
   out request: u1;
   out rw: u1;        // 1: a write
@@ -97,6 +100,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
   out size: u2;
   out dout: u32;
   out asleep: u1;    // the processor waits for an interrupt
+  out early: u20;    // how many clocks before the end of the last tick it put the request out, as a signed number
 
   mem ram: u32[RAM_WORDS];
   mem page: u24[32768];
@@ -165,6 +169,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
     size = ask_size;
     dout = ask_data;
     asleep = halted;
+    early = left;
   }
 
   // ----- registers and modes -----
@@ -745,7 +750,7 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
         let k: u4 = lowest(list);
         let a: u32 = cat(at[31:2], 2'd0);
         let e: u24 = entry(a);
-        spend(first == 1 ? time_of(e, WORD) : zext(e[19], 20));
+        spend(first == 1 ? time_of(e, WORD) : zext(e[19:16] - e[23:20], 20) + zext(e[23], 20));
         first = 0;
         list = list & (list - 1);
         at = at + 4;
@@ -943,6 +948,18 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
     }
   }
 
+  // Whether the instruction at a needs no bus: it is in the memory for instructions, and is not a load, a store or a coprocessor's.
+  fn alone(a: u32) -> u1 {
+    let end: u32 = itcm[5:1] > 22 ? 32'hFFFFFFFF : 32'h200 << itcm[5:1];
+    if control[18] == 0 || a >= end { return 0; }
+    let word: u32 = ram[in_ram(entry(a), a)];
+    if thumb == 1 {
+      let op: u16 = a[1] == 1 ? word[31:16] : word[15:0];
+      return op[15:14] == 0 || op[15:11] == 0b01000 || op[15:12] == 0b1010 || op[15:12] == 0b1101 && op[11:8] != 15 || op[15:12] == 0b1110;
+    }
+    return word[27:26] == 0 && !(word[25] == 0 && word[7] == 1 && word[4] == 1) || word[27:25] == 0b101;
+  }
+
   proc step() {
     let e: u24 = entry(pc);
     let word: u32 = e[9] == 1 ? ram[in_ram(e, pc)] : 0;
@@ -968,8 +985,9 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
 
   proc answer() {
     ask = 0;
-    if left[19] == 1 { spend(zext(io_time, 20)); }
-    else { left = left > zext(io_time, 20) ? 0 : left - zext(io_time, 20); }
+    left = left - zext(io_time, 20);
+    if sgt(left, zext(CLOCKS, 20)) { left = zext(CLOCKS, 20); }
+    kept_time = 1;
     if sleep == 1 { halted = 1; }
     if loading[4] == 1 {
       if ask_rw == 0 {
@@ -983,18 +1001,21 @@ component arm946e_s(V5: u1 = 1, CLOCKS: u8 = 1, RAM_WORDS: u32 = 4096, LATER_FRO
     }
   }
 
+  reg kept_time: u1;       // what is left of a request's tick counts in the next one
+
   tick {
+    kept_time = 0;
     if ask == 1 && wait == 0 { answer(); }
     if wake == 1 { halted = 0; }
     run = !ask && !halted && !hold;
     if run == 0 {
-      left = left[19] == 1 ? left + zext(CLOCKS, 20) : ask == 1 ? zext(CLOCKS, 20) : 0;
+      left = left[19] == 1 || kept_time == 1 ? left + zext(CLOCKS, 20) : ask == 1 ? zext(CLOCKS, 20) : 0;
     } else {
-      left = left + zext(CLOCKS, 20);
+      left = left[19] == 1 || kept_time == 1 ? left + zext(CLOCKS, 20) : zext(CLOCKS, 20);
       if irq == 1 && i == 0 { exception(IRQ, 0x18, pc + 4); }
     }
     for k: u8 in 0 .. CLOCKS same_path(pc, thumb, list != 0) {
-      if run == 1 && left[19] == 0 && left != 0 && queued[5] == 0 { step(); }
+      if run == 1 && left[19] == 0 && left != 0 && queued[5] == 0 && (taken == 0 || alone(pc)) { step(); }
     }
   }
 }

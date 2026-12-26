@@ -115,8 +115,8 @@ component nds_cartridge {
   // The memory of saved games
 
   fn address_bytes() -> u16 { return board == SMALL ? 16'd1 : board == EEPROM ? 16'd2 : 16'd3; }
-  // The bits of an address that count up while a page is written.
-  fn page_mask() -> u20 { return board == SMALL ? 20'h0000F : board == FLASH ? 20'h000FF : 20'h0007F; }
+  // The bits of an address that count up while a page is written. Those chips of 16 address bits that are not EEPROM but FRAM know no pages.
+  fn page_mask() -> u20 { return board == SMALL ? 20'h0000F : board == FLASH ? 20'h000FF : 20'h0FFFF; }
   fn within(a: u20) -> u20 { return board == SMALL ? a & 20'h001FF : board == FLASH ? a : a & 20'h0FFFF; }
   fn byte_at(a: u20) -> u8 {
     let i = within(a);

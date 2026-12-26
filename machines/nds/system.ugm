@@ -24,6 +24,7 @@ component nds_system(NINE: u1 = 1, RAM_WORDS: u32 = 4096) {
   in at: u24;
   in lanes: u4;
   in value: u32;
+  in early: u5;          // how many clocks before this tick the access was made, as a signed number
   out read: u32;
 
   in calls: u32;         // interrupts that other parts ask for in this tick
@@ -130,14 +131,16 @@ component nds_system(NINE: u1 = 1, RAM_WORDS: u32 = 4096) {
       24'h0000D0 => { return cat(channel[2], length[2]); }
       24'h0000DC => { return cat(channel[3], length[3]); }
       24'h0000E0 | 24'h0000E4 | 24'h0000E8 | 24'h0000EC => { return NINE == 1 ? fill[at[3:2]] : 32'd0; }
-      24'h000100 | 24'h000104 | 24'h000108 | 24'h00010C => { return cat(8'd0, timer[at[3:2]], count[at[3:2]]); }
+      24'h000100 | 24'h000104 | 24'h000108 | 24'h00010C => { return cat(8'd0, timer[at[3:2]], count_at(at[3:2])); }
       24'h000130 => { return cat(key_control, 6'd0, ~keys); }
       24'h000208 => { return zext(master, 32); }
       24'h000210 => { return allowed; }
-      24'h000214 => { return called; }
+      24'h000214 => { return called | calls; }
       _ => { return 0; }
     }
   }
+
+  fn count_at(k: u2) -> u16 { return count[k] - (timer[k][7] && timer[k][1:0] == 0 && !(k != 0 && timer[k][2]) ? sext(early, 16) : 16'd0); }
 
   proc set() {
     match at {
@@ -159,7 +162,7 @@ component nds_system(NINE: u1 = 1, RAM_WORDS: u32 = 4096) {
         reload[k] = cat(lanes[1] ? value[15:8] : reload[k][15:8], lanes[0] ? value[7:0] : reload[k][7:0]);
         if lanes[2] {
           let v = value[23:16] & 8'hC7;
-          if v[7] && !timer[k][7] { count[k] = reload[k]; }
+          if v[7] && !timer[k][7] { count[k] = reload[k] + (v[1:0] == 0 && !(k != 0 && v[2]) ? sext(early, 16) : 16'd0); }
           timer[k] = v;
         }
       }
@@ -371,7 +374,9 @@ component nds_system(NINE: u1 = 1, RAM_WORDS: u32 = 4096) {
   }
 }
 
-// The words that the two processors send each other: a queue of 16 for each direction, and four bits that the other sees.
+// The words that the two processors send each other: a queue of 16 for each direction, and four bits that the other sees. When a queue is
+// empty, the word before its first place is read: the last that was taken, or the sixteenth after the queue was emptied by its
+// control register (cleancart.nds, on a DS Lite).
 component nds_ipc {
   in go9: u1;
   in write9: u1;
@@ -392,7 +397,6 @@ component nds_ipc {
   mem words: u32[32];
   mem first: u4[2];
   mem held: u5[2];
-  mem last: u32[2];      // the word that the side has taken last
   mem bits: u4[2];
   mem sync: u1[2];       // the side lets the other call it
   mem on: u1[2];
@@ -417,7 +421,7 @@ component nds_ipc {
         return cat(16'd0, on[side], wrong[side], 3'd0, when_there[side], held[~side] == 16, held[~side] == 0, 4'd0, 1'd0, when_empty[side],
           held[side] == 16, held[side] == 0);
       }
-      24'h100000 => { return held[~side] == 0 ? last[side] : words[cat(~side, first[~side])]; }
+      24'h100000 => { return words[cat(~side, first[~side] - zext(held[~side] == 0, 4))]; }
       _ => { return 0; }
     }
   }
@@ -427,7 +431,6 @@ component nds_ipc {
     if at == 24'h100000 && !write {
       if held[other] == 0 { wrong[side] = 1; }
       else if on[side] {
-        last[side] = words[cat(other, first[other])];
         first[other] = first[other] + 1;
         held[other] = held[other] - 1;
       }
@@ -440,7 +443,10 @@ component nds_ipc {
     if write && at == 24'h000184 {
       if lanes[0] {
         when_empty[side] = value[2];
-        if value[3] { held[side] = 0; last[other] = 0; }
+        if value[3] {
+          held[side] = 0;
+          first[side] = 0;
+        }
       }
       if lanes[1] {
         when_there[side] = value[10];
@@ -481,29 +487,30 @@ component nds_maths {
   in at: u24;
   in lanes: u4;
   in value: u32;
+  in early: u5;          // see nds_system
   out read: u32;
 
   reg how: u2;
   mem parts: u32[4];     // the dividend and the divisor, their lower halves first
   reg quotient: u64;
   reg remainder: u64;
-  reg dividing: u3;      // ticks
+  reg dividing: u8;      // clocks that it still takes, as a signed number that stops below -15
   reg wide: u1;
   mem square: u32[2];
   reg root: u32;
-  reg rooting: u2;
+  reg rooting: u8;
 
   comb { read = go && at[23:6] == 10 ? register(at[5:2]) : 32'd0; }
 
   fn register(k: u4) -> u32 {
     match k {
-      0 => { return cat(16'd0, dividing != 0, parts[2] == 0 && parts[3] == 0, 12'd0, how); }
+      0 => { return cat(16'd0, sgt(dividing + sext(early, 8), 0), parts[2] == 0 && parts[3] == 0, 12'd0, how); }
       4 | 5 | 6 | 7 => { return parts[k[1:0]]; }
       8 => { return quotient[31:0]; }
       9 => { return quotient[63:32]; }
       10 => { return remainder[31:0]; }
       11 => { return remainder[63:32]; }
-      12 => { return cat(16'd0, rooting != 0, 14'd0, wide); }
+      12 => { return cat(16'd0, sgt(rooting + sext(early, 8), 0), 14'd0, wide); }
       13 => { return root; }
       14 | 15 => { return square[k[0]]; }
       _ => { return 0; }
@@ -526,7 +533,7 @@ component nds_maths {
       quotient = n[63] != d[63] ? 0 - q : q;
       remainder = n[63] ? 0 - r : r;
     }
-    dividing = long ? 3'd4 : 3'd2;
+    dividing = (long ? 8'd34 : 8'd18) - sext(early, 8);
   }
 
   proc take_root() {
@@ -537,12 +544,10 @@ component nds_maths {
       if zext(t, 64) * zext(t, 64) <= x { r = t; }
     }
     root = r;
-    rooting = 2;
+    rooting = 13 - sext(early, 8);
   }
 
   tick {
-    if dividing != 0 { dividing = dividing - 1; }
-    if rooting != 0 { rooting = rooting - 1; }
     if go && write && at[23:6] == 10 {
       let k = at[5:2];
       if k == 0 { if lanes[0] { how = value[1:0] == 3 ? 2'd1 : value[1:0]; } divide(); }
@@ -550,5 +555,7 @@ component nds_maths {
       if k == 12 { if lanes[0] { wide = value[0]; } take_root(); }
       if k[3:1] == 7 { square[k[0]] = nds_put(square[k[0]], value, lanes); take_root(); }
     }
+    if sgt(dividing, -16) { dividing = dividing - 10; }
+    if sgt(rooting, -16) { rooting = rooting - 10; }
   }
 }

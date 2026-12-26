@@ -112,6 +112,8 @@ component nds {
   reg match7: u16;
   reg slots: u16;        // which processor has the cartridges
   reg slots7: u7;
+  reg line_set: u1;      // a program has set the number of the next line
+  reg line_next: u9;
   reg power: u16;
   reg power7: u2;
   reg passed9: u2;       // the flag that the console has started
@@ -133,11 +135,13 @@ component nds {
   wire at9: u24;
   wire lanes9: u4;
   wire value9: u32;
+  wire early9: u5;       // how many clocks of the bus before this tick the access was made, as a signed number
   wire go7: u1;
   wire write7: u1;
   wire at7: u24;
   wire lanes7: u4;
   wire value7: u32;
+  wire early7: u5;
   wire twin: u1;         // the ARM9 is at a place with two banks
   wire twin_place: u7;
   wire twin_word: u12;
@@ -151,6 +155,8 @@ component nds {
   fn lanes_of(size: u2, a: u2) -> u4 {
     return size == 2 ? 4'hF : size == 1 ? 4'd3 << cat(a[1], 1'd0) : 4'd1 << a;
   }
+
+  fn early_of(x: u20) -> u5 { return slt(x, -20'd15) ? -5'd15 : sgt(x, 10) ? 5'd10 : x[4:0]; }
 
   comb {
     let own9 = system9.request;
@@ -167,6 +173,8 @@ component nds {
     lanes7 = own7 ? lanes_of(system7.size, a7[1:0]) : lanes_of(arm7.size, a7[1:0]);
     value9 = own9 ? system9.dout : arm9.dout;
     value7 = own7 ? system7.dout : arm7.dout;
+    early9 = own9 ? 5'd0 : early_of(sar(arm9.early, 1));
+    early7 = own7 ? 5'd0 : early_of(arm7.early);
 
     twin_place = seen_at(a9[23:14]);
     twin_word = a9[13:2];
@@ -184,11 +192,13 @@ component nds {
     system9.at = at9;
     system9.lanes = lanes9;
     system9.value = value9;
+    system9.early = early9;
     system7.go = go7;
     system7.write = write7;
     system7.at = at7;
     system7.lanes = lanes7;
     system7.value = value7;
+    system7.early = early7;
     ipc.go9 = go9;
     ipc.write9 = write9;
     ipc.at9 = at9;
@@ -204,6 +214,7 @@ component nds {
     maths.at = at9;
     maths.lanes = lanes9;
     maths.value = value9;
+    maths.early = early9;
     serial.go = go7;
     serial.write = write7;
     serial.at = at7;
@@ -294,23 +305,28 @@ component nds {
     arm9.irq = system9.irq;
     arm9.wake = system9.wake;
     arm9.sleep = 0;
-    arm9.hold = changing || system9.busy;
+    arm9.hold = changing;
+    arm9.taken = system9.busy;
     arm7.irq = system7.irq;
     arm7.wake = system7.wake;
     arm7.sleep = go7 && !own7 && write7 && at7 == 24'h000300 && lanes7[1] && value7[15];
-    arm7.hold = changing || system7.busy;
+    arm7.hold = changing;
+    arm7.taken = system7.busy;
   }
 
   fn line_is(match_with: u16) -> u1 { return match_with[5] && line == cat(match_with[7], match_with[15:8]); }
 
-  fn status(set: u16) -> u32 {
-    return cat(7'd0, line, set[15:3], line == cat(set[7], set[15:8]), dot >= 161, line >= 192 && line != 262);
+  // `early` clocks before the tick's begin, which may be in the line before. The last 524 clocks of a line are its blank.
+  fn status(set: u16, early: u5) -> u32 {
+    let in_line = zext(dot, 16) * 10 - sext(early, 16);
+    let was = !in_line[15] ? line : line == 0 ? 9'd262 : line - 1;
+    return cat(7'd0, was, set[15:3], was == cat(set[7], set[15:8]), in_line >= 1606, was >= 192 && was != 262);
   }
 
   fn own9_register(go: u1, at: u24) -> u32 {
     if go {
       match at {
-        24'h000004 => { return status(match9); }
+        24'h000004 => { return status(match9, early9); }
         24'h000204 => { return zext(slots, 32); }
         // GBATEK says that the banks' registers cannot be read. The library that most free programs use reads them.
         24'h000240 => { return cat(bank[3], bank[2], bank[1], bank[0]); }
@@ -326,7 +342,7 @@ component nds {
   fn own7_register(go: u1, at: u24) -> u32 {
     if go {
       match at {
-        24'h000004 => { return status(match7); }
+        24'h000004 => { return status(match7, early7); }
         24'h000204 => { return zext(cat(slots[15:7], slots7), 32); }
         24'h000240 => { return cat(16'd0, 6'd0, shared, 6'd0, bank[3][7] && bank[3][2:0] == 2, bank[2][7] && bank[2][2:0] == 2); }
         24'h000300 => { return zext(passed7, 32); }
@@ -438,7 +454,7 @@ component nds {
     if i[14] { return there(0, 0, 0, READ, ZEROS); }
     match k[13:10] {
       0 => { return there(0, 0, 0, READ, k == 0 ? 9'd307 : k == 1 ? 9'd311 : ZEROS); }
-      2 => { return there(8, 9, 1, READ | WRITE, cat(1'd0, k[7:0])); }
+      2 => { return there(5, 6, 1, READ | WRITE, cat(1'd0, k[7:0])); }
       3 => {
         if k[9] || shared == 0 { return there(0, 0, 0, READ | WRITE, 9'd299 + zext(k[1:0], 9)); }
         return there(0, 0, 0, READ | WRITE, 9'd297 + zext(shared == 3 ? k[0] : shared[1], 9));
@@ -449,6 +465,14 @@ component nds {
       }
       4 | 8 | 9 | 10 => { return 0; }
       _ => { return there(0, 0, 0, READ, ZEROS); }
+    }
+  }
+
+  // GBATEK allows it from line 202 to 212, and to these numbers; nothing says what else the console would do.
+  proc set_line(to: u9) {
+    if line >= 202 && line <= 212 && to >= 202 && to <= 212 {
+      line_set = 1;
+      line_next = to;
     }
   }
 
@@ -479,12 +503,18 @@ component nds {
     }
 
     dot = dot == 212 ? 8'd0 : dot + 1;
-    if dot == 0 { line = line == 262 ? 9'd0 : line + 1; }
+    if dot == 0 {
+      line = line_set ? line_next : line == 262 ? 9'd0 : line + 1;
+      line_set = 0;
+    }
 
     if go9 && write9 {
       let v = value9;
       match at9 {
-        24'h000004 => { if lanes9[1:0] != 0 { match9 = nds_put(zext(match9, 32), v, lanes9)[15:0]; } }
+        24'h000004 => {
+          if lanes9[1:0] != 0 { match9 = nds_put(zext(match9, 32), v, lanes9)[15:0]; }
+          if lanes9[3:2] == 3 { set_line(v[24:16]); }
+        }
         24'h000204 => { slots = nds_put(zext(slots, 32), v, lanes9)[15:0] & 16'hC8FF; }
         24'h000240 => {
           for k: u3 in 0 .. 4 { if (lanes9 >> k)[0] { bank[k] = (v >> cat(k, 3'd0))[7:0]; vram_changed = 1; } }
@@ -514,7 +544,10 @@ component nds {
     if go7 && write7 {
       let v = value7;
       match at7 {
-        24'h000004 => { if lanes7[1:0] != 0 { match7 = nds_put(zext(match7, 32), v, lanes7)[15:0]; } }
+        24'h000004 => {
+          if lanes7[1:0] != 0 { match7 = nds_put(zext(match7, 32), v, lanes7)[15:0]; }
+          if lanes7[3:2] == 3 { set_line(v[24:16]); }
+        }
         24'h000204 => { if lanes7[0] { slots7 = v[6:0]; } }
         24'h000300 => { if lanes7[0] { passed7 = passed7 | v[0]; } }
         24'h000304 => { if lanes7[0] { power7 = v[1:0]; } }

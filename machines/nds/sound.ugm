@@ -4,11 +4,10 @@
 // Each channel has the time of its next sample in `due`, so that a tick in which no sample ends costs next to nothing. The mixer's
 // sum is taken when the output or a capture unit needs it. The output has 10 bits, as on the console, 32728.5 times a second.
 //
-// Sources: GBATEK by Martin Korth. Evidence: the claims in claims.json.
+// Sources: GBATEK by Martin Korth; and what devgyurak's cleancart.nds recorded on a DS Lite, for how a recording rounds. Evidence: the claims in claims.json.
 //
 // Not described: more than one sample of a channel within a tick; how many words the console's queues hold ahead of what is played,
-// so that a program that changes a sample just before it is played is heard sooner here; and that the "hold" flag lets the level
-// fall to 0 for two samples when the next sound starts.
+// so that a program that changes a sample just before it is played is heard sooner here.
 
 component nds_sound(RAM_WORDS: u32 = 4096) {
   mem ram: u32[RAM_WORDS];
@@ -130,6 +129,8 @@ component nds_sound(RAM_WORDS: u32 = 4096) {
     let end = (zext(again[k], 32) + zext(length[k], 32)) << units(k);
     if sge(s, end) && control[k][28:27] != 0 {
       if control[k][28] {
+        // One of less than 4 words does not end.
+        if zext(again[k], 32) + zext(length[k], 32) < 4 { return; }
         finish(k);
         return;
       }
@@ -139,9 +140,13 @@ component nds_sound(RAM_WORDS: u32 = 4096) {
         pace[k] = pace_again[k];
       }
     }
-    if s + 1 == end && control[k][28] { control[k] = control[k] & 32'h7FFFFFFF; }
+    if s + 1 == end && control[k][28] && zext(again[k], 32) + zext(length[k], 32) >= 4 { control[k] = control[k] & 32'h7FFFFFFF; }
     spot[k] = s;
-    if s[31] { return; }
+    // Before a sound starts, the last one is heard for one sample more, if the program has asked for it to be held.
+    if s[31] {
+      level[k] = 0;
+      return;
+    }
     let a = source[k] + (f == 0 ? s[26:0] : f == 1 ? cat(s[25:0], 1'd0) : zext(s[27:1], 27));
     let w = word_at(a) >> cat(a[1:0], 3'd0);
     if f == 0 { level[k] = cat(w[7:0], 8'd0); }
@@ -236,8 +241,8 @@ component nds_sound(RAM_WORDS: u32 = 4096) {
     let bytes = how[3];
     let size = zext(store_length[u] == 0 ? 16'd1 : store_length[u], 19) << 2;
     let a = store[u] + zext(store_spot[u], 27);
-    // Rounded towards 0.
-    let near = bytes ? sar(slt(x, 0) ? x + 32'hFFFF : x, 16) : sar(slt(x, 0) ? x + 32'hFF : x, 8);
+    // Down for what is above 0, to the nearest for what is below.
+    let near = bytes ? sar(slt(x, 0) ? x + 32'h8000 : x, 16) : sar(slt(x, 0) ? x + 32'h80 : x, 8);
     let e = entry(a);
     if e[10] {
       let i = cat(e[8:0], a[13:2]);
@@ -300,7 +305,7 @@ component nds_sound(RAM_WORDS: u32 = 4096) {
             let was = control[k][31];
             control[k] = nds_put(control[k], value, lanes) & 32'hFF7F837F;
             if control[k][31] && !was { begin(k); }
-            if !control[k][31] && was || !(sounding >> k)[0] && !control[k][15] { finish(k); }
+            if !control[k][31] && (was || (sounding >> k)[0] && !control[k][28] || !(sounding >> k)[0] && !control[k][15]) { finish(k); }
           }
           1 => { source[k] = nds_put(zext(source[k], 32), value, lanes)[26:0] & 27'h7FFFFFC; }
           2 => {

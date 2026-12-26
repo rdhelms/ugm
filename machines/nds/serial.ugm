@@ -39,8 +39,8 @@ component nds_serial(RAM_WORDS: u32 = 4096) {
   reg where: u24;
   reg may_write: u1;
   reg heard: u16;        // the converter's answer: a 0, 12 bits, 0s
-  mem power: u8[8] = POWER;
-  const POWER: u8[8] = [0x0C, 0, 0, 0, 0x40, 0, 0, 0];
+  mem power: u8[4] = POWER;
+  const POWER: u8[4] = [0x0C, 0, 0, 0];
 
   reg lines: u16;        // the port that the clock is on
   reg port: u16;
@@ -92,8 +92,8 @@ component nds_serial(RAM_WORDS: u32 = 4096) {
       0 => {
         answer = 0;
         if n == 0 { order = v; }
-        else if order[7] { answer = power[order[2:0]]; }
-        else if order[2:0] != 1 { power[order[2:0]] = v; }
+        else if order[7] { answer = power[order[1:0]]; }
+        else if order[1:0] != 1 { power[order[1:0]] = v; }
       }
       1 => {
         answer = 0xFF;
@@ -222,6 +222,7 @@ component nds_serial(RAM_WORDS: u32 = 4096) {
         24'h000138 => { if lanes[1:0] != 0 { set_port(nds_put(zext(port, 32), value, lanes)[15:0]); } }
         24'h0001C0 => {
           control = nds_put(zext(control, 32), value, lanes)[15:0] & 16'hCF03;
+          if !control[15] { selected = 0; }
           if lanes[2] && control[15] {
             if !selected || device != control[9:8] { sent = 0; device = control[9:8]; }
             selected = 1;
