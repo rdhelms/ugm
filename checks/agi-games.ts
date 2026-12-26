@@ -15,7 +15,8 @@ import { wasm } from '../src/wasm.ts';
 import { blankDisk, writeFiles } from '../web/fat.ts';
 import { makeStorages, rootWith, type Setups } from '../web/setup.ts';
 import { unzip } from './formats.ts';
-import { dosPcSetups, takeFile } from './dos-pc-setup.ts';
+import { dosPcSetups } from './dos-pc-setup.ts';
+import { takeFile } from './take-file.ts';
 import { machineDescription } from './tiers.ts';
 
 export type Files = Map<string, Uint8Array>;

@@ -1,0 +1,51 @@
+{
+  "machine": "scratch",
+  "original": false,
+  "claims": [
+    {
+      "id": "plays-as-scratch",
+      "subject": "scratch_player",
+      "statement": "On the WebAssembly tier (src/wasm.ts), scratch plays 230 projects that UGM makes at random as Scratch's own program plays them, while the same is done to both with the mouse and the keys. In 150 of them three sprites and their clones run up to eight kinds of script each side by side for 45 frames; in 40 one sprite carries out 60 steps, with a look at itself after each; and in 40 one script works out 80 values. After every frame each sprite and clone has the same place, direction, size, costume, effects, volume, variables and lists, to the last bit of each number, and is as far to the front. After the last frame the mean colour of each of the 108 squares of the stage differs by no more than 4 of 255. (The pictures of two projects are not compared: one hangs on what the graphics processor makes of an infinite number, the other on how it rounds the places in a mosaic.) Scratch's own program is given its time, its random numbers, and sines, cosines, tangents, their arcs, powers and exponentials as FDLIBM computes them, because the last digits of a browser's own differ from one browser to another. Not compared: sound; the displays of variables and the box for an answer; natural and common logarithms, whose last digit differs too; and how many times a waiting script looks again in one frame, which in Scratch depends on the speed of the computer. machines/scratch/player.ugm says what is left out of Scratch.",
+      "evidence": "trace",
+      "source": {
+        "name": "What Scratch's own program (scratch-vm 4.8.115 with scratch-render 1.2.126) gives for UGM's projects (checks/scratch-random.ts), recorded by test/scratch-original.test.ts in Chromium",
+        "url": "https://www.npmjs.com/package/scratch-vm/v/4.8.115",
+        "revision": "4.8.115",
+        "licence": "Scratch: BSD-3-Clause; fetched when the test runs and never stored here. UGM's projects and the SHA-256 of the results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://www.npmjs.com/package/scratch-vm/v/4.8.115"
+        }
+      },
+      "check": "scratch-recorded",
+      "expect": {
+        "unit": "project",
+        "total": 230,
+        "passing": 230
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "scratch",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), scratch runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that scratch uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs scratch).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "scratch-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,2947 @@
+// Draws SVG pictures (Scalable Vector Graphics, W3C): shapes, paths, lines around them, gradients, letters, embedded
+// pictures, groups, clip paths and masks, with attributes, `style` and style sheets of simple selectors. Patterns, filters,
+// markers and what moves are not drawn. Whoever holds this component writes where the text of the picture is, and then to
+// `task`, which is 0 again when all is done.
+
+// The names of elements and attributes that count here; what is not among them changes nothing.
+const SVG_NAME_ROOM: u32 = 20;
+const SVG_NAMES_N: u32 = 90;
+const SVG_NAMES: u8[1800] = [
+  "(other)             (letters)           svg                 g                   path                ",
+  "rect                circle              ellipse             line                polyline            ",
+  "polygon             text                tspan               image               use                 ",
+  "defs                symbol              clipPath            mask                linearGradient      ",
+  "radialGradient      stop                style               switch              a                   ",
+  "pattern             marker              filter              title               desc                ",
+  "metadata            script              foreignObject       id                  class               ",
+  "transform           d                   x                   y                   width               ",
+  "height              rx                  ry                  cx                  cy                  ",
+  "r                   x1                  y1                  x2                  y2                  ",
+  "points              viewBox             preserveAspectRatio fill                stroke              ",
+  "fill-opacity        stroke-opacity      opacity             fill-rule           clip-rule           ",
+  "stroke-width        stroke-linecap      stroke-linejoin     stroke-miterlimit   stroke-dasharray    ",
+  "stroke-dashoffset   color               display             visibility          font-family         ",
+  "font-size           font-weight         font-style          text-anchor         dx                  ",
+  "dy                  href                offset              stop-color          stop-opacity        ",
+  "gradientUnits       gradientTransform   spreadMethod        fx                  fy                  ",
+  "clip-path           clipPathUnits       maskUnits           maskContentUnits    space               "
+];
+const N_OTHER: u8 = 0; const N_LETTERS: u8 = 1; const N_SVG: u8 = 2; const N_G: u8 = 3; const N_PATH: u8 = 4;
+const N_RECT: u8 = 5; const N_CIRCLE: u8 = 6; const N_ELLIPSE: u8 = 7; const N_LINE: u8 = 8; const N_POLYLINE: u8 = 9;
+const N_POLYGON: u8 = 10; const N_TEXT: u8 = 11; const N_TSPAN: u8 = 12; const N_IMAGE: u8 = 13; const N_USE: u8 = 14;
+const N_DEFS: u8 = 15; const N_SYMBOL: u8 = 16; const N_CLIP_PATH_ELEMENT: u8 = 17; const N_MASK: u8 = 18;
+const N_LINEAR_GRADIENT: u8 = 19; const N_RADIAL_GRADIENT: u8 = 20; const N_STOP: u8 = 21; const N_STYLE: u8 = 22;
+const N_SWITCH: u8 = 23; const N_A: u8 = 24; const N_PATTERN: u8 = 25; const N_MARKER: u8 = 26; const N_FILTER: u8 = 27;
+const N_TITLE: u8 = 28; const N_DESC: u8 = 29; const N_METADATA: u8 = 30; const N_SCRIPT: u8 = 31;
+const N_FOREIGN_OBJECT: u8 = 32; const N_ID: u8 = 33; const N_CLASS: u8 = 34; const N_TRANSFORM: u8 = 35; const N_D: u8 = 36;
+const N_X: u8 = 37; const N_Y: u8 = 38; const N_WIDTH: u8 = 39; const N_HEIGHT: u8 = 40; const N_RX: u8 = 41;
+const N_RY: u8 = 42; const N_CX: u8 = 43; const N_CY: u8 = 44; const N_R: u8 = 45; const N_X1: u8 = 46; const N_Y1: u8 = 47;
+const N_X2: u8 = 48; const N_Y2: u8 = 49; const N_POINTS: u8 = 50; const N_VIEW_BOX: u8 = 51;
+const N_PRESERVE_ASPECT_RATIO: u8 = 52; const N_FILL: u8 = 53; const N_STROKE: u8 = 54; const N_FILL_OPACITY: u8 = 55;
+const N_STROKE_OPACITY: u8 = 56; const N_OPACITY: u8 = 57; const N_FILL_RULE: u8 = 58; const N_CLIP_RULE: u8 = 59;
+const N_STROKE_WIDTH: u8 = 60; const N_STROKE_LINECAP: u8 = 61; const N_STROKE_LINEJOIN: u8 = 62;
+const N_STROKE_MITERLIMIT: u8 = 63; const N_STROKE_DASHARRAY: u8 = 64; const N_STROKE_DASHOFFSET: u8 = 65;
+const N_COLOR: u8 = 66; const N_DISPLAY: u8 = 67; const N_VISIBILITY: u8 = 68; const N_FONT_FAMILY: u8 = 69;
+const N_FONT_SIZE: u8 = 70; const N_FONT_WEIGHT: u8 = 71; const N_FONT_STYLE: u8 = 72; const N_TEXT_ANCHOR: u8 = 73;
+const N_DX: u8 = 74; const N_DY: u8 = 75; const N_HREF: u8 = 76; const N_OFFSET: u8 = 77; const N_STOP_COLOR: u8 = 78;
+const N_STOP_OPACITY: u8 = 79; const N_GRADIENT_UNITS: u8 = 80; const N_GRADIENT_TRANSFORM: u8 = 81;
+const N_SPREAD_METHOD: u8 = 82; const N_FX: u8 = 83; const N_FY: u8 = 84; const N_CLIP_PATH: u8 = 85;
+const N_CLIP_PATH_UNITS: u8 = 86; const N_MASK_UNITS: u8 = 87; const N_MASK_CONTENT_UNITS: u8 = 88; const N_SPACE: u8 = 89;
+
+// The colours that have names.
+const SVG_COLOUR_ROOM: u32 = 21;
+const SVG_COLOURS_N: u32 = 149;
+const SVG_COLOUR_NAMES: u8[3129] = [
+  "aliceblue            antiquewhite         aqua                 aquamarine           azure                ",
+  "beige                bisque               black                blanchedalmond       blue                 ",
+  "blueviolet           brown                burlywood            cadetblue            chartreuse           ",
+  "chocolate            coral                cornflowerblue       cornsilk             crimson              ",
+  "currentcolor         cyan                 darkblue             darkcyan             darkgoldenrod        ",
+  "darkgray             darkgreen            darkgrey             darkkhaki            darkmagenta          ",
+  "darkolivegreen       darkorange           darkorchid           darkred              darksalmon           ",
+  "darkseagreen         darkslateblue        darkslategray        darkslategrey        darkturquoise        ",
+  "darkviolet           deeppink             deepskyblue          dimgray              dimgrey              ",
+  "dodgerblue           firebrick            floralwhite          forestgreen          fuchsia              ",
+  "gainsboro            ghostwhite           gold                 goldenrod            gray                 ",
+  "green                greenyellow          grey                 honeydew             hotpink              ",
+  "indianred            indigo               ivory                khaki                lavender             ",
+  "lavenderblush        lawngreen            lemonchiffon         lightblue            lightcoral           ",
+  "lightcyan            lightgoldenrodyellow lightgray            lightgreen           lightgrey            ",
+  "lightpink            lightsalmon          lightseagreen        lightskyblue         lightslategray       ",
+  "lightslategrey       lightsteelblue       lightyellow          lime                 limegreen            ",
+  "linen                magenta              maroon               mediumaquamarine     mediumblue           ",
+  "mediumorchid         mediumpurple         mediumseagreen       mediumslateblue      mediumspringgreen    ",
+  "mediumturquoise      mediumvioletred      midnightblue         mintcream            mistyrose            ",
+  "moccasin             navajowhite          navy                 oldlace              olive                ",
+  "olivedrab            orange               orangered            orchid               palegoldenrod        ",
+  "palegreen            paleturquoise        palevioletred        papayawhip           peachpuff            ",
+  "peru                 pink                 plum                 powderblue           purple               ",
+  "rebeccapurple        red                  rosybrown            royalblue            saddlebrown          ",
+  "salmon               sandybrown           seagreen             seashell             sienna               ",
+  "silver               skyblue              slateblue            slategray            slategrey            ",
+  "snow                 springgreen          steelblue            tan                  teal                 ",
+  "thistle              tomato               turquoise            violet               wheat                ",
+  "white                whitesmoke           yellow               yellowgreen          "
+];
+const SVG_COLOURS: u24[149] = [
+  0xF0F8FF, 0xFAEBD7, 0x00FFFF, 0x7FFFD4, 0xF0FFFF, 0xF5F5DC, 0xFFE4C4, 0x000000, 0xFFEBCD, 0x0000FF, 0x8A2BE2, 0xA52A2A,
+  0xDEB887, 0x5F9EA0, 0x7FFF00, 0xD2691E, 0xFF7F50, 0x6495ED, 0xFFF8DC, 0xDC143C, 0x000000, 0x00FFFF, 0x00008B, 0x008B8B,
+  0xB8860B, 0xA9A9A9, 0x006400, 0xA9A9A9, 0xBDB76B, 0x8B008B, 0x556B2F, 0xFF8C00, 0x9932CC, 0x8B0000, 0xE9967A, 0x8FBC8F,
+  0x483D8B, 0x2F4F4F, 0x2F4F4F, 0x00CED1, 0x9400D3, 0xFF1493, 0x00BFFF, 0x696969, 0x696969, 0x1E90FF, 0xB22222, 0xFFFAF0,
+  0x228B22, 0xFF00FF, 0xDCDCDC, 0xF8F8FF, 0xFFD700, 0xDAA520, 0x808080, 0x008000, 0xADFF2F, 0x808080, 0xF0FFF0, 0xFF69B4,
+  0xCD5C5C, 0x4B0082, 0xFFFFF0, 0xF0E68C, 0xE6E6FA, 0xFFF0F5, 0x7CFC00, 0xFFFACD, 0xADD8E6, 0xF08080, 0xE0FFFF, 0xFAFAD2,
+  0xD3D3D3, 0x90EE90, 0xD3D3D3, 0xFFB6C1, 0xFFA07A, 0x20B2AA, 0x87CEFA, 0x778899, 0x778899, 0xB0C4DE, 0xFFFFE0, 0x00FF00,
+  0x32CD32, 0xFAF0E6, 0xFF00FF, 0x800000, 0x66CDAA, 0x0000CD, 0xBA55D3, 0x9370DB, 0x3CB371, 0x7B68EE, 0x00FA9A, 0x48D1CC,
+  0xC71585, 0x191970, 0xF5FFFA, 0xFFE4E1, 0xFFE4B5, 0xFFDEAD, 0x000080, 0xFDF5E6, 0x808000, 0x6B8E23, 0xFFA500, 0xFF4500,
+  0xDA70D6, 0xEEE8AA, 0x98FB98, 0xAFEEEE, 0xDB7093, 0xFFEFD5, 0xFFDAB9, 0xCD853F, 0xFFC0CB, 0xDDA0DD, 0xB0E0E6, 0x800080,
+  0x663399, 0xFF0000, 0xBC8F8F, 0x4169E1, 0x8B4513, 0xFA8072, 0xF4A460, 0x2E8B57, 0xFFF5EE, 0xA0522D, 0xC0C0C0, 0x87CEEB,
+  0x6A5ACD, 0x708090, 0x708090, 0xFFFAFA, 0x00FF7F, 0x4682B4, 0xD2B48C, 0x008080, 0xD8BFD8, 0xFF6347, 0x40E0D0, 0xEE82EE,
+  0xF5DEB3, 0xFFFFFF, 0xF5F5F5, 0xFFFF00, 0x9ACD32
+];
+
+component svg(FROM: u32 = 65536, TO: u32 = 65536, FONT_BYTES: u32 = 65536, NODES: u32 = 65536, MARKS: u32 = 262144, LINES: u32 = 524288,
+  SHAPES: u32 = 32768,
+  ROUND_PENS: u32 = 0,         // 1: a slanted pen is round, as wide as the plane is scaled on average, and measured as at least 1 wide, as in Scratch
+  ROW_STEP: u32 = 1) {       // lines begin and end at multiples of this many 256ths of a row
+  mem source: u8[FROM];        // the picture's text, in UTF-8. What is embedded in it is unpacked behind it
+  mem target: u32[TO];         // 31..24 alpha, red, green, blue: not multiplied by alpha
+  mem fonts: u8[FONT_BYTES];   // TrueType fonts, one after the other or in a tar archive
+  reg task: u2;                // 1: finds out the picture's size, 2: draws it, 3: how wide each character of a text is
+  reg from: u32;
+  reg limit: u32;              // where the text ends
+  reg to: u32;
+  reg wide: u32;               // how many dots are drawn
+  reg high: u32;
+  reg scale: u64;              // dots for a unit
+  reg view_x: u64;             // the part of the plane that the picture shows
+  reg view_y: u64;
+  reg view_w: u64;             // 0 if there is no picture
+  reg view_h: u64;
+  // An embedded picture: whoever holds this component unpacks it from `source` to `target` and writes 0.
+  reg want: u2;                // 1 PNG, 2 JPEG
+  reg want_from: u32;
+  reg want_limit: u32;
+  reg want_to: u32;
+  reg want_wide: u32;          // 0 if it cannot be read
+  reg want_high: u32;
+
+  const MISSING: u32 = 0xFFFFFFFF;
+  const ONE: u64 = 0x3FF0000000000000;
+  const HALF_1: u64 = 0x3FE0000000000000;
+  const HUNDREDTH: u64 = 0x3F847AE147AE147B;
+  fn sum(a: u64, b: u64) -> u64 { return f64_add(a, b); }
+  fn less(a: u64, b: u64) -> u64 { return f64_sub(a, b); }
+  fn by(a: u64, b: u64) -> u64 { return f64_mul(a, b); }
+  fn real(n: u32) -> u64 { return f64_from_int(0, zext(n, 64)); }
+  fn whole(v: u64) -> u64 { return v[63] == 1 ? 0 - f64_int(v) : f64_int(v); }
+
+  reg part: u5;
+  const RESTS: u5 = 0;
+  const READS: u5 = 1;         // the elements
+  const WALKS: u5 = 2;         // through them
+  const PATHS: u5 = 3;         // reads a path's data
+  const FILLS: u5 = 4;         // makes the lines around a shape
+  const PENS: u5 = 5;          // and those around its outline
+  const LETTERS: u5 = 6;
+  const UNPACKS: u5 = 7;       // an embedded picture's Base64
+  const WAITS: u5 = 8;         // until it is unpacked
+  const RAMPS_PART: u5 = 9;
+  const ROWS: u5 = 10;
+  const FONTS_PART: u5 = 11;
+  const WIDTHS: u5 = 12;
+  reg under_way: u1;
+
+  // ----- reading ------------------------------------------------------------------------------------------------------------
+
+  reg at: u32;                 // what is read next
+  mem e_name: u8[NODES];       // elements, and the texts within them
+  mem e_up: u32[NODES];
+  mem e_first: u32[NODES];
+  mem e_last: u32[NODES];
+  mem e_next: u32[NODES];
+  mem e_marks: u32[NODES];     // its attributes, or where a text begins
+  mem e_marks_n: u32[NODES];   // or where it ends
+  mem e_ramp: u32[NODES];      // of a gradient: the place of its colours, plus 1
+  reg nodes_n: u32;
+  reg inside: u32;             // the element that is open
+  reg spare_name: u8;
+  mem m_name: u8[MARKS];
+  mem m_from: u32[MARKS];
+  mem m_to: u32[MARKS];
+  mem m_strong: u1[MARKS];     // it is from a `style`, which wins against attributes and style sheets
+  reg marks_n: u32;
+  // The rules of style sheets, one for each selector.
+  const RULES: u32 = 4096;
+  mem r_kind: u2[RULES];       // 0 all elements, 1 those of a name, 2 of a class, 3 with an id
+  mem r_from: u32[RULES];
+  mem r_to: u32[RULES];
+  mem r_marks: u32[RULES];
+  mem r_marks_n: u32[RULES];
+  reg rules_n: u32;
+
+  fn blank(c: u8) -> u1 { return c == 32 || c == 10 || c == 13 || c == 9; }
+  fn digit(c: u8) -> u1 { return c >= 48 && c <= 57; }
+  fn same_text(a: u32, a_end: u32, b: u32, b_end: u32) -> u1 {
+    if a_end - a != b_end - b { return 0; }
+    for i: u32 in 0..1024 {
+      if a + i >= a_end { return 1; }
+      if source[a + i] != source[b + i] { return 0; }
+    }
+    return 0;
+  }
+  // The first place from a on where the text goes on so, or the end.
+  fn found_text(a: u32, end: u32, c0: u8, c1: u8, c2: u8, n: u32) -> u32 {
+    for i: u32 in 0..FROM {
+      if a + i + n > end { return end; }
+      if source[a + i] == c0 && (n < 2 || source[a + i + 1] == c1) && (n < 3 || source[a + i + 2] == c2) { return a + i; }
+    }
+    return end;
+  }
+  fn after_blanks(a: u32, end: u32) -> u32 {
+    for i: u32 in 0..FROM { if a + i >= end || blank(source[a + i]) == 0 { return a + i; } }
+    return end;
+  }
+  fn before_blanks(a: u32, end: u32) -> u32 {
+    for i: u32 in 0..FROM { if end - i <= a || blank(source[end - i - 1]) == 0 { return end - i; } }
+    return a;
+  }
+  fn name_end(a: u32, end: u32) -> u32 {
+    for i: u32 in 0..1024 {
+      if a + i >= end { return end; }
+      let c: u8 = source[a + i];
+      if blank(c) == 1 || c == 61 || c == 62 || c == 47 || c == 34 || c == 39 || c == 58 && i == 0 { return a + i; }
+    }
+    return end;
+  }
+  // Names without the prefix of a name space of SVG's own.
+  fn own_name(a: u32, end: u32) -> u32 {
+    let n: u32 = end - a;
+    if n > 4 && source[a + 3] == 58 && (source[a] == 120 && source[a + 1] == 109 && source[a + 2] == 108 || source[a] == 115 && source[a + 1] == 118 && source[a + 2] == 103) { return a + 4; }
+    if n > 6 && source[a + 5] == 58 && source[a] == 120 && source[a + 1] == 108 && source[a + 2] == 105 && source[a + 3] == 110 && source[a + 4] == 107 { return a + 6; }
+    return a;
+  }
+  fn name_of(a: u32, end: u32) -> u8 {
+    let n: u32 = end - a;
+    if n >= SVG_NAME_ROOM { return N_OTHER; }
+    for k: u32 in 1..SVG_NAMES_N {
+      if SVG_NAMES[k * SVG_NAME_ROOM] == source[a] && SVG_NAMES[k * SVG_NAME_ROOM + n] == 32 && is_name(a, n, k * SVG_NAME_ROOM) == 1 { return k[7:0]; }
+    }
+    return N_OTHER;
+  }
+  fn is_name(a: u32, n: u32, k: u32) -> u1 {
+    for i: u32 in 0..SVG_NAME_ROOM { if i >= n { return 1; } if SVG_NAMES[k + i] != source[a + i] { return 0; } }
+    return 1;
+  }
+
+  proc add_mark(name: u8, a: u32, b: u32, strong: u1) {
+    if name != N_OTHER && marks_n < MARKS {
+      m_name[marks_n] = name;
+      m_from[marks_n] = a;
+      m_to[marks_n] = b;
+      m_strong[marks_n] = strong;
+      marks_n = marks_n + 1;
+    }
+  }
+  // name: value; name: value ...
+  proc add_styles(a: u32, end: u32) {
+    var i: u32 = a;
+    for k: u32 in 0..1024 {
+      i = after_blanks(i, end);
+      if i >= end { return; }
+      let stop: u32 = style_end(i, end);
+      let colon: u32 = found_text(i, stop, 58, 0, 0, 1);
+      if colon < stop {
+        add_mark(name_of(i, before_blanks(i, colon)), after_blanks(colon + 1, stop), before_blanks(colon + 1, without_important(colon + 1, stop)), 1);
+      }
+      i = stop + 1;
+    }
+  }
+  fn without_important(a: u32, end: u32) -> u32 { return found_text(a, end, 33, 105, 109, 3); }
+  fn style_end(a: u32, end: u32) -> u32 {          // a semicolon that is not within quotes or brackets
+    var quote: u8 = 0;
+    var depth: u32 = 0;
+    for i: u32 in 0..FROM {
+      if a + i >= end { return end; }
+      let c: u8 = source[a + i];
+      if quote != 0 { if c == quote { quote = 0; } } else if c == 34 || c == 39 { quote = c; } else if c == 40 { depth = depth + 1; } else if c == 41 {
+        depth = depth == 0 ? 0 : depth - 1;
+      } else if c == 59 && depth == 0 { return a + i; }
+    }
+    return end;
+  }
+  // A style sheet. Of a selector such as `g .cls-1` only the last part counts.
+  proc read_sheet(a: u32, end: u32) {
+    var i: u32 = a;
+    for k: u32 in 0..RULES {
+      i = after_blanks(i, end);
+      if i >= end { return; }
+      if source[i] == 47 && source[i + 1] == 42 {
+        i = found_text(i + 2, end, 42, 47, 0, 2) + 2;
+      } else if source[i] == 60 || source[i] == 45 || source[i] == 125 {
+        i = i + 1;
+      } else {
+        let open: u32 = found_text(i, end, 123, 0, 0, 1);
+        let close: u32 = found_text(open, end, 125, 0, 0, 1);
+        if source[i] == 64 { i = found_text(i, end, 59, 0, 0, 1) < open ? found_text(i, end, 59, 0, 0, 1) + 1 : close + 1; } else {
+          let first: u32 = marks_n;
+          add_styles(open + 1, close);
+          add_rules(i, open, first);
+          i = close + 1;
+        }
+      }
+    }
+  }
+  proc add_rules(a: u32, end: u32, first: u32) {
+    var i: u32 = a;
+    for k: u32 in 0..256 {
+      if i >= end { return; }
+      let stop: u32 = found_text(i, end, 44, 0, 0, 1);
+      let b: u32 = before_blanks(i, stop);
+      let s: u32 = last_part(i, b);
+      if s < b && rules_n < RULES {
+        let c: u8 = source[s];
+        r_kind[rules_n] = c == 42 ? 2'd0 : (c == 46 ? 2'd2 : (c == 35 ? 2'd3 : 2'd1));
+        r_from[rules_n] = c == 46 || c == 35 ? s + 1 : s;
+        r_to[rules_n] = b;
+        r_marks[rules_n] = first;
+        r_marks_n[rules_n] = marks_n - first;
+        rules_n = rules_n + 1;
+      }
+      i = stop + 1;
+    }
+  }
+  fn last_part(a: u32, end: u32) -> u32 {
+    for i: u32 in 1..1024 {
+      if end - i <= a { return after_blanks(a, end); }
+      let c: u8 = source[end - i];
+      if c == 46 || c == 35 { return end - i; }
+      if blank(c) == 1 || c == 62 { return end - i + 1; }
+    }
+    return end;
+  }
+
+  proc add_node(name: u8) {    // it becomes `nodes_n - 1`
+    if nodes_n >= NODES { return; }
+    e_name[nodes_n] = name;
+    e_up[nodes_n] = inside;
+    e_first[nodes_n] = MISSING;
+    e_last[nodes_n] = MISSING;
+    e_next[nodes_n] = MISSING;
+    e_marks[nodes_n] = marks_n;
+    e_marks_n[nodes_n] = 0;
+    e_ramp[nodes_n] = 0;
+    if inside != MISSING {
+      if e_first[inside] == MISSING { e_first[inside] = nodes_n; } else { e_next[e_last[inside]] = nodes_n; }
+      e_last[inside] = nodes_n;
+    }
+    nodes_n = nodes_n + 1;
+  }
+  proc add_text(a: u32, end: u32) {
+    if a >= end || inside == MISSING || nodes_n >= NODES { return; }
+    if e_name[inside] == N_STYLE { read_sheet(a, end); return; }
+    if e_name[inside] != N_TEXT && e_name[inside] != N_TSPAN && e_name[inside] != N_A { return; }
+    add_node(N_LETTERS);
+    e_marks[nodes_n - 1] = a;
+    e_marks_n[nodes_n - 1] = end;
+  }
+  proc read_step() {
+    let open: u32 = found_text(at, limit, 60, 0, 0, 1);
+    add_text(at, open);
+    if open >= limit || nodes_n >= NODES { reading_ends(); return; }
+    let c: u8 = source[open + 1];
+    if c == 33 {
+      if source[open + 2] == 45 { at = found_text(open + 4, limit, 45, 45, 62, 3) + 3; } else if source[open + 2] == 91 {
+        let end: u32 = found_text(open + 9, limit, 93, 93, 62, 3);
+        add_text(open + 9, end);
+        at = end + 3;
+      } else {
+        let end: u32 = found_text(open, limit, 62, 0, 0, 1);
+        let bracket: u32 = found_text(open, limit, 91, 0, 0, 1);
+        at = bracket < end ? found_text(found_text(bracket, limit, 93, 0, 0, 1), limit, 62, 0, 0, 1) + 1 : end + 1;
+      }
+      return;
+    }
+    if c == 63 { at = found_text(open, limit, 63, 62, 0, 2) + 2; return; }
+    if c == 47 {
+      if inside != MISSING { inside = e_up[inside]; }
+      at = found_text(open, limit, 62, 0, 0, 1) + 1;
+      if inside == MISSING { reading_ends(); }
+      return;
+    }
+    let end: u32 = name_end(open + 1, limit);
+    add_node(name_of(own_name(open + 1, end), end));
+    read_marks(nodes_n - 1, end);
+  }
+  proc read_marks(e: u32, a: u32) {
+    var i: u32 = a;
+    for k: u32 in 0..4096 {
+      i = after_blanks(i, limit);
+      if i >= limit { at = limit; mark_end(e); return; }
+      let c: u8 = source[i];
+      if c == 62 {
+        at = i + 1;
+        inside = e;
+        mark_end(e);
+        return;
+      }
+      if c == 47 { i = i + 1; if source[i] == 62 { at = i + 1; mark_end(e); return; } } else {
+        let end: u32 = name_end(i, limit);
+        let equals: u32 = after_blanks(end, limit);
+        if end == i { i = i + 1; } else if source[equals] != 61 { i = equals; } else {
+          let quote: u32 = after_blanks(equals + 1, limit);
+          let stop: u32 = found_text(quote + 1, limit, source[quote], 0, 0, 1);
+          let name: u8 = name_of(own_name(i, end), end);
+          if name != N_OTHER {
+            let a_from: u32 = spare_at;
+            let plain_there: u1 = found_text(quote + 1, stop, 38, 0, 0, 1) == stop;
+            if plain_there == 0 { write_out(quote + 1, stop); }
+            let value: u32 = plain_there == 1 ? quote + 1 : a_from;
+            let value_end: u32 = plain_there == 1 ? stop : spare_at;
+            if name == N_STYLE { add_styles(value, value_end); } else { add_mark(name, value, value_end, 0); }
+          }
+          i = stop + 1;
+        }
+      }
+    }
+    at = limit;
+  }
+  proc mark_end(e: u32) { e_marks_n[e] = marks_n - e_marks[e]; }
+
+  // A character that is written as &#x41; or &lt; is one in the end: 20..0 it, 31..24 how long what is written is, or 0.
+  fn reference(a: u32, end: u32) -> u32 {
+    let stop: u32 = found_text(a, a + 12 < end ? a + 12 : end, 59, 0, 0, 1);
+    if source[a] != 38 || stop >= end || stop == a + 12 { return 0; }
+    let long: u32 = (stop + 1 - a) << 24;
+    if source[a + 1] == 35 {
+      let by_16: u1 = source[a + 2] == 120;
+      var v: u32 = 0;
+      for i: u32 in 0..10 { let k: u32 = a + (by_16 == 1 ? 3 : 2) + i; if k < stop { v = by_16 == 1 ? v << 4 | zext(hex(source[k])[3:0], 32) : v * 10 + zext(source[k] - 48, 32); } }
+      return long | v & 0x1FFFFF;
+    }
+    if begins(a, end, 0x266C743B, 4) == 1 { return long | 60; }
+    if begins(a, end, 0x2667743B, 4) == 1 { return long | 62; }
+    if begins(a, end, 0x26616D703B, 5) == 1 { return long | 38; }
+    if begins(a, end, 0x2671756F743B, 6) == 1 { return long | 34; }
+    if begins(a, end, 0x2661706F733B, 6) == 1 { return long | 39; }
+    return 0;
+  }
+  proc write_out(a: u32, end: u32) {               // without references, behind all else
+    var i: u32 = a;
+    var o: u32 = spare_at;
+    for k: u32 in 0..FROM {
+      if i >= end || o + 4 >= FROM { spare_at = o; return; }
+      let r: u32 = source[i] == 38 ? reference(i, end) : 0;
+      if r == 0 { source[o] = source[i]; o = o + 1; i = i + 1; } else {
+        source[o] = r[20:7] == 0 ? r[7:0] : 63;
+        o = o + 1;
+        i = i + zext(r[31:24], 32);
+      }
+    }
+  }
+
+  // An attribute, or MISSING.
+  fn mark(e: u32, name: u8) -> u32 {
+    let a: u32 = e_marks[e];
+    let n: u32 = e_marks_n[e];
+    for i: u32 in 1..4097 {
+      if i > n { return MISSING; }
+      if m_name[a + n - i] == name { return a + n - i; }
+    }
+    return MISSING;
+  }
+  // The element whose id is so, or MISSING. The place may be within url(#...).
+  fn with_id(a: u32, end: u32) -> u32 {
+    let hash: u32 = found_text(a, end, 35, 0, 0, 1);
+    if hash == end { return MISSING; }
+    let stop: u32 = id_end(hash + 1, end);
+    for e: u32 in 0..NODES {
+      if e >= nodes_n { return MISSING; }
+      if e_name[e] != N_LETTERS {
+        let m: u32 = mark(e, N_ID);
+        if m != MISSING { if same_text(m_from[m], m_to[m], hash + 1, stop) == 1 { return e; } }
+      }
+    }
+    return MISSING;
+  }
+  fn id_end(a: u32, end: u32) -> u32 {
+    for i: u32 in 0..1024 {
+      if a + i >= end { return end; }
+      let c: u8 = source[a + i];
+      if c == 41 || c == 34 || c == 39 || blank(c) == 1 { return a + i; }
+    }
+    return end;
+  }
+  fn linked(e: u32) -> u32 {   // the element that another one names, or MISSING
+    let m: u32 = mark(e, N_HREF);
+    return m == MISSING ? MISSING : with_id(m_from[m], m_to[m]);
+  }
+  // Whether the text there begins so.
+  fn begins(a: u32, end: u32, word: u64, n: u32) -> u1 {
+    if end - a < n { return 0; }
+    for i: u32 in 0..8 { if i < n { if source[a + i] != (word >> ((n - 1 - i) << 3)[5:0])[7:0] { return 0; } } }
+    return 1;
+  }
+
+  // ----- numbers ------------------------------------------------------------------------------------------------------------
+
+  reg p: u32;                  // where the next is
+  reg p_end: u32;
+  reg num: u64;
+  reg got: u1;                 // whether there was one
+  const POWERS: u64[23] = [
+    0x3FF0000000000000, 0x4024000000000000, 0x4059000000000000, 0x408F400000000000, 0x40C3880000000000, 0x40F86A0000000000,
+    0x412E848000000000, 0x416312D000000000, 0x4197D78400000000, 0x41CDCD6500000000, 0x4202A05F20000000, 0x42374876E8000000,
+    0x426D1A94A2000000, 0x42A2309CE5400000, 0x42D6BCC41E900000, 0x430C6BF526340000, 0x4341C37937E08000, 0x4376345785D8A000,
+    0x43ABC16D674EC800, 0x43E158E460913D00, 0x4415AF1D78B58C40, 0x444B1AE4D6E2EF50, 0x4480F0CF064DD592
+  ];
+  fn after_commas(a: u32, end: u32) -> u32 {
+    for i: u32 in 0..FROM { if a + i >= end || blank(source[a + i]) == 0 && source[a + i] != 44 { return a + i; } }
+    return end;
+  }
+  proc number() {
+    var i: u32 = after_commas(p, p_end);
+    let minus: u1 = i < p_end && source[i] == 45;
+    if i < p_end && (source[i] == 45 || source[i] == 43) { i = i + 1; }
+    var m: u64 = 0;
+    var tens: u32 = 0;
+    var any: u1 = 0;
+    var dot: u1 = 0;
+    var on: u1 = 1;
+    for k: u32 in 0..400 {
+      if on == 1 {
+        let c: u8 = i < p_end ? source[i] : 0;
+        if digit(c) == 1 {
+          any = 1;
+          if m < 100000000000000000 { m = m * 10 + zext(c - 48, 64); tens = tens - zext(dot, 32); } else { tens = tens + zext(!dot, 32); }
+          i = i + 1;
+        } else if c == 46 && dot == 0 { dot = 1; i = i + 1; } else { on = 0; }
+      }
+    }
+    got = any;
+    if any == 0 { num = 0; return; }
+    if i + 1 < p_end && (source[i] == 101 || source[i] == 69) {
+      let s: u32 = source[i + 1] == 45 || source[i + 1] == 43 ? i + 2 : i + 1;
+      if s < p_end && digit(source[s]) == 1 {
+        var e: u32 = 0;
+        var j: u32 = s;
+        for k: u32 in 0..8 { if j < p_end && digit(source[j]) == 1 { e = e * 10 + zext(source[j] - 48, 32); j = j + 1; } }
+        tens = source[i + 1] == 45 ? tens - e : tens + e;
+        i = j;
+      }
+    }
+    p = i;
+    num = powered(f64_from_int(minus, m), tens);
+  }
+  fn powered(v: u64, tens: u32) -> u64 {
+    var r: u64 = v;
+    var n: u32 = tens[31] == 1 ? 0 - tens : tens;
+    for i: u32 in 0..16 {
+      if n != 0 {
+        let s: u32 = n > 22 ? 22 : n;
+        r = tens[31] == 1 ? f64_div(r, POWERS[s]) : by(r, POWERS[s]);
+        n = n - s;
+      }
+    }
+    return r;
+  }
+  // A length, in units of the plane. all: what 100 % are.
+  proc unit_follows(all: u64) {
+    let c: u8 = p < p_end ? source[p] : 0;
+    let d: u8 = p + 1 < p_end ? source[p + 1] : 0;
+    if c == 37 { num = by(by(num, HUNDREDTH), all); p = p + 1; } else if c == 101 && d == 109 { num = by(num, d_size[z]); } else if c == 101 && d == 120 {
+      num = by(by(num, d_size[z]), HALF_1);
+    } else if c == 112 && d == 116 { num = f64_div(by(num, 0x4010000000000000), 0x4008000000000000); } else if c == 112 && d == 99 {
+      num = by(num, 0x4030000000000000);
+    } else if c == 105 && d == 110 { num = by(num, 0x4058000000000000); } else if c == 109 && d == 109 {
+      num = f64_div(by(num, 0x4058000000000000), 0x4039666666666666);
+    } else if c == 99 && d == 109 { num = f64_div(by(num, 0x4058000000000000), 0x400451EB851EB852); }
+  }
+  proc length_at(a: u32, end: u32, all: u64) {
+    p = a;
+    p_end = end;
+    number();
+    if got == 1 { unit_follows(all); }
+  }
+  // The length that an attribute of an element is, or another one.
+  proc length_of(e: u32, name: u8, all: u64, other: u64) {
+    let m: u32 = mark(e, name);
+    got = 0;
+    if m != MISSING { length_at(m_from[m], m_to[m], all); }
+    if got == 0 { num = other; }
+  }
+
+  // ----- colours ------------------------------------------------------------------------------------------------------------
+
+  fn hex(c: u8) -> u8 { return digit(c) == 1 ? c - 48 : (c & 0xDF) - 55; }
+  fn small(c: u8) -> u8 { return c >= 65 && c <= 90 ? c + 32 : c; }
+  fn named_colour(a: u32, end: u32) -> u32 {
+    let n: u32 = end - a;
+    if n >= SVG_COLOUR_ROOM { return 0; }
+    for k: u32 in 0..SVG_COLOURS_N { if SVG_COLOUR_NAMES[k * SVG_COLOUR_ROOM + n] == 32 && is_colour(a, n, k * SVG_COLOUR_ROOM) == 1 { return zext(SVG_COLOURS[k], 32) | 0xFF000000; } }
+    return 0;
+  }
+  fn is_colour(a: u32, n: u32, k: u32) -> u1 {
+    for i: u32 in 0..SVG_COLOUR_ROOM { if i >= n { return 1; } if SVG_COLOUR_NAMES[k + i] != small(source[a + i]) { return 0; } }
+    return 1;
+  }
+  reg shade: u32;              // the colour that was read: alpha, red, green, blue
+  proc colour_part(n: u32) {
+    number();
+    if p < p_end && source[p] == 37 { num = by(num, n == 3 ? HUNDREDTH : 0x4004666666666666); p = p + 1; }
+    let v: u64 = f64_whole(n == 3 ? by(num, 0x406FE00000000000) : num, 3);
+    let w: u32 = v[63] == 1 ? 0 : (f64_lt(0x406FE00000000000, v) == 1 ? 255 : f64_int(v)[31:0]);
+    shade = n == 3 ? cat(w[7:0], shade[23:0]) : shade | w << (16 - n * 8)[4:0];
+  }
+  proc read_colour(a: u32, end: u32) {
+    let c: u8 = source[a];
+    if c == 35 {
+      let h: u32 = a + 1;
+      if end - h >= 6 {
+        shade = cat(end - h >= 8 ? cat(hex(source[h + 6])[3:0], hex(source[h + 7])[3:0]) : 8'd255, hex(source[h])[3:0], hex(source[h + 1])[3:0],
+          hex(source[h + 2])[3:0], hex(source[h + 3])[3:0], hex(source[h + 4])[3:0], hex(source[h + 5])[3:0]);
+      } else if end - h >= 3 {
+        shade = cat(8'd255, hex(source[h])[3:0], hex(source[h])[3:0], hex(source[h + 1])[3:0], hex(source[h + 1])[3:0], hex(source[h + 2])[3:0], hex(source[h + 2])[3:0]);
+      }
+      return;
+    }
+    if small(c) == 114 && end - a > 5 && small(source[a + 1]) == 103 && small(source[a + 2]) == 98 {
+      shade = 0xFF000000;
+      p = found_text(a, end, 40, 0, 0, 1) + 1;
+      p_end = found_text(a, end, 41, 0, 0, 1);
+      for i: u32 in 0..4 { if after_commas(p, p_end) < p_end { colour_part(i); } }
+      return;
+    }
+    shade = named_colour(a, end);
+  }
+
+  // ----- through the elements -----------------------------------------------------------------------------------------------
+
+  // What holds for the element at each depth, and for those within it.
+  const DEPTHS: u32 = 128;
+  reg z: u32;                  // the depth
+  mem d_e: u32[DEPTHS];
+  mem d_child: u32[DEPTHS];    // the one within it that comes next, or MISSING
+  mem d_only: u1[DEPTHS];      // and no other
+  mem d_a: u64[DEPTHS];        // the matrix from its plane to the picture's dots
+  mem d_b: u64[DEPTHS];
+  mem d_c: u64[DEPTHS];
+  mem d_d: u64[DEPTHS];
+  mem d_x: u64[DEPTHS];
+  mem d_y: u64[DEPTHS];
+  mem d_fill: u64[DEPTHS];     // 33..32 what it is, 31..0 a colour or an element
+  mem d_line: u64[DEPTHS];
+  const NOTHING: u2 = 0;
+  const COLOUR: u2 = 1;
+  const SHADES: u2 = 2;        // a gradient
+  const PICTURE: u2 = 3;
+  mem d_colour: u32[DEPTHS];
+  mem d_fill_part: u64[DEPTHS];          // how opaque they are
+  mem d_line_part: u64[DEPTHS];
+  mem d_part: u64[DEPTHS];     // how opaque the element is
+  mem d_width: u64[DEPTHS];
+  mem d_lined: u1[DEPTHS];     // a colour of lines, or that there are none, was given
+  mem d_cap: u2[DEPTHS];       // 0 butt, 1 round, 2 square
+  mem d_join: u2[DEPTHS];      // 0 miter, 1 round, 2 bevel
+  mem d_limit: u64[DEPTHS];
+  mem d_dash: u32[DEPTHS];     // where its lengths are written, or MISSING
+  mem d_dash_end: u32[DEPTHS];
+  mem d_dash_off: u64[DEPTHS];
+  mem d_odd: u1[DEPTHS];       // even-odd
+  mem d_clip_odd: u1[DEPTHS];
+  mem d_hidden: u1[DEPTHS];
+  mem d_none: u1[DEPTHS];
+  mem d_font: u32[DEPTHS];     // where the names of fonts are written, or MISSING
+  mem d_font_end: u32[DEPTHS];
+  mem d_size: u64[DEPTHS];
+  mem d_anchor: u2[DEPTHS];    // 0 start, 1 middle, 2 end
+  mem d_keeps: u1[DEPTHS];     // blanks
+  mem d_group: u32[DEPTHS];    // where its group begins in the list, plus 1
+  mem d_clip: u32[DEPTHS];     // elements, or MISSING
+  mem d_mask: u32[DEPTHS];
+  mem d_cuts: u2[DEPTHS];      // 1 what it draws is a clip path, 2 a mask
+  reg measures: u1;            // only the size is asked for
+  reg found_l: u64;            // what all shapes take
+  reg found_t: u64;
+  reg found_r: u64;
+  reg found_b: u64;
+  reg found_any: u1;
+  reg widest: u64;             // the widest line
+
+  proc plain_state(k: u32) {
+    d_only[k] = 0;
+    d_fill[k] = 0x1FF000000;
+    d_line[k] = 0;
+    d_colour[k] = 0xFF000000;
+    d_fill_part[k] = ONE;
+    d_line_part[k] = ONE;
+    d_width[k] = ONE;
+    d_lined[k] = 0;
+    d_cap[k] = 0;
+    d_join[k] = 0;
+    d_limit[k] = 0x4010000000000000;
+    d_dash[k] = MISSING;
+    d_dash_off[k] = 0;
+    d_odd[k] = 0;
+    d_clip_odd[k] = 0;
+    d_hidden[k] = 0;
+    d_font[k] = MISSING;
+    d_size[k] = 0x4030000000000000;
+    d_anchor[k] = 0;
+    d_keeps[k] = 0;
+    own_state(k);
+  }
+  proc own_state(k: u32) {     // what those within it do not take over
+    d_only[k] = 0;
+    d_part[k] = ONE;
+    d_none[k] = 0;
+    d_group[k] = 0;
+    d_clip[k] = MISSING;
+    d_mask[k] = MISSING;
+    d_cuts[k] = 0;
+  }
+  proc deeper(e: u32) {
+    let k: u32 = z + 1;
+    d_e[k] = e;
+    d_child[k] = e_first[e];
+    d_a[k] = d_a[z];
+    d_b[k] = d_b[z];
+    d_c[k] = d_c[z];
+    d_d[k] = d_d[z];
+    d_x[k] = d_x[z];
+    d_y[k] = d_y[z];
+    d_fill[k] = d_fill[z];
+    d_line[k] = d_line[z];
+    d_colour[k] = d_colour[z];
+    d_fill_part[k] = d_fill_part[z];
+    d_line_part[k] = d_line_part[z];
+    d_width[k] = d_width[z];
+    d_lined[k] = d_lined[z];
+    d_cap[k] = d_cap[z];
+    d_join[k] = d_join[z];
+    d_limit[k] = d_limit[z];
+    d_dash[k] = d_dash[z];
+    d_dash_end[k] = d_dash_end[z];
+    d_dash_off[k] = d_dash_off[z];
+    d_odd[k] = d_odd[z];
+    d_clip_odd[k] = d_clip_odd[z];
+    d_hidden[k] = d_hidden[z];
+    d_font[k] = d_font[z];
+    d_font_end[k] = d_font_end[z];
+    d_size[k] = d_size[z];
+    d_anchor[k] = d_anchor[z];
+    d_keeps[k] = d_keeps[z];
+    own_state(k);
+    d_cuts[k] = d_cuts[z];
+    z = k;
+  }
+
+  // The matrix, after another one.
+  proc turn(a: u64, b: u64, c: u64, d: u64, x: u64, y: u64) {
+    let ma: u64 = d_a[z];
+    let mb: u64 = d_b[z];
+    let mc: u64 = d_c[z];
+    let md: u64 = d_d[z];
+    d_a[z] = sum(by(ma, a), by(mc, b));
+    d_b[z] = sum(by(mb, a), by(md, b));
+    d_c[z] = sum(by(ma, c), by(mc, d));
+    d_d[z] = sum(by(mb, c), by(md, d));
+    d_x[z] = sum(sum(by(ma, x), by(mc, y)), d_x[z]);
+    d_y[z] = sum(sum(by(mb, x), by(md, y)), d_y[z]);
+  }
+  fn radians(v: u64) -> u64 { return f64_div(by(v, 0x400921FB54442D18), 0x4066800000000000); }
+  mem given: u64[8];           // numbers
+  reg given_n: u32;
+  proc numbers() {             // those up to p_end
+    for i: u32 in 0..8 { given[i] = 0; }
+    given_n = 0;
+    for i: u32 in 0..8 { number(); if got == 0 { return; } given[i] = num; given_n = i + 1; }
+  }
+  proc turns(a: u32, end: u32) {
+    var i: u32 = a;
+    for k: u32 in 0..64 {
+      i = after_commas(i, end);
+      let open: u32 = found_text(i, end, 40, 0, 0, 1);
+      let close: u32 = found_text(open, end, 41, 0, 0, 1);
+      if open >= end { return; }
+      p = open + 1;
+      p_end = close;
+      numbers();
+      let c: u8 = source[i];
+      if c == 109 { turn(given[0], given[1], given[2], given[3], given[4], given[5]); } else if c == 116 {
+        turn(ONE, 0, 0, ONE, given[0], given[1]);
+      } else if c == 114 {
+        let s: u64 = f64_sin(radians(given[0]));
+        let r: u64 = f64_cos(radians(given[0]));
+        turn(ONE, 0, 0, ONE, given[1], given[2]);
+        turn(r, s, f64_neg(s), r, 0, 0);
+        turn(ONE, 0, 0, ONE, f64_neg(given[1]), f64_neg(given[2]));
+      } else if c == 115 && source[i + 1] == 99 { turn(given[0], 0, 0, given_n > 1 ? given[1] : given[0], 0, 0); } else if c == 115 {
+        let t: u64 = f64_tan(radians(given[0]));
+        if source[i + 4] == 88 { turn(ONE, 0, t, ONE, 0, 0); } else { turn(ONE, t, 0, ONE, 0, 0); }
+      }
+      i = close + 1;
+    }
+  }
+  // Fits a box in another as preserveAspectRatio says: into the middle, as large as it can be, if it says nothing.
+  proc fit(e: u32, bx: u64, b_y: u64, bw: u64, bh: u64, w: u64, h: u64) {
+    if f64_lt(0, bw) == 0 || f64_lt(0, bh) == 0 { return; }
+    var sx: u64 = f64_div(w, bw);
+    var sy: u64 = f64_div(h, bh);
+    let m: u32 = mark(e, N_PRESERVE_ASPECT_RATIO);
+    let a: u32 = m == MISSING ? 0 : m_from[m];
+    let end: u32 = m == MISSING ? 0 : m_to[m];
+    var ax: u64 = HALF_1;
+    var ay: u64 = HALF_1;
+    if begins(a, end, 0x6E6F6E65, 4) == 0 {
+      let s: u64 = f64_lt(sx, sy) != (end > 5 && end > a && source[end - 1] == 101 && source[end - 2] == 99) ? sx : sy;
+      sx = s;
+      sy = s;
+      if end - a >= 8 {
+        ax = source[a + 2] == 105 && source[a + 3] == 110 ? 64'd0 : (source[a + 2] == 97 ? ONE : HALF_1);
+        ay = source[a + 6] == 105 && source[a + 7] == 110 ? 64'd0 : (source[a + 6] == 97 ? ONE : HALF_1);
+      }
+    }
+    turn(sx, 0, 0, sy, by(less(w, by(bw, sx)), ax), by(less(h, by(bh, sy)), ay));
+    turn(ONE, 0, 0, ONE, f64_neg(bx), f64_neg(b_y));
+  }
+
+  // What an attribute or a style says. `end` is after its value.
+  fn paint_of(a: u32, end: u32) -> u64 {           // of what is not a colour written in numbers
+    if begins(a, end, 0x6E6F6E65, 4) == 1 || begins(a, end, 0x7472616E73706172, 8) == 1 { return 0; }
+    if begins(a, end, 0x75726C28, 4) == 1 {
+      let e: u32 = with_id(a, end);
+      if e != MISSING {
+        if e_name[e] == N_LINEAR_GRADIENT || e_name[e] == N_RADIAL_GRADIENT { return cat(30'd0, SHADES, e); }
+      }
+      return 0;
+    }
+    if begins(a, end, 0x63757272656E7443, 8) == 1 || begins(a, end, 0x63757272656E7463, 8) == 1 { return cat(30'd0, COLOUR, d_colour[z]); }
+    return MANY;
+  }
+  const MANY: u64 = 0xFFFFFFFFFFFFFFFF;
+  proc say(name: u8, a: u32, end: u32) {
+    if begins(a, end, 0x696E6865726974, 7) == 1 { return; }
+    let c: u8 = a < end ? source[a] : 0;
+    match name {
+      N_FILL | N_STROKE | N_COLOR => {
+        var v: u64 = paint_of(a, end);
+        if v == MANY {
+          read_colour(a, end);
+          if shade == 0 { return; }
+          v = cat(30'd0, COLOUR, shade);
+        }
+        if name == N_FILL { d_fill[z] = v; } else if name == N_STROKE {
+          d_line[z] = v;
+          d_lined[z] = 1;
+        } else { d_colour[z] = v[31:0]; }
+      }
+      N_FILL_OPACITY => { opaque(a, end); d_fill_part[z] = num; }
+      N_STROKE_OPACITY => { opaque(a, end); d_line_part[z] = num; }
+      N_OPACITY => { opaque(a, end); d_part[z] = num; }
+      N_STROKE_WIDTH => { length_at(a, end, plane()); if got == 1 { d_width[z] = num; } }
+      N_STROKE_LINECAP => { d_cap[z] = c == 114 ? 2'd1 : (c == 115 ? 2'd2 : 2'd0); }
+      N_STROKE_LINEJOIN => { d_join[z] = c == 114 ? 2'd1 : (c == 98 ? 2'd2 : 2'd0); }
+      N_STROKE_MITERLIMIT => { length_at(a, end, ONE); if got == 1 { d_limit[z] = num; } }
+      N_STROKE_DASHARRAY => {
+        d_dash[z] = c == 110 || c == 0 ? MISSING : a;
+        d_dash_end[z] = end;
+      }
+      N_STROKE_DASHOFFSET => { length_at(a, end, plane()); d_dash_off[z] = num; }
+      N_FILL_RULE => { d_odd[z] = c == 101; }
+      N_CLIP_RULE => { d_clip_odd[z] = c == 101; }
+      N_DISPLAY => { d_none[z] = c == 110; }
+      N_VISIBILITY => { d_hidden[z] = c == 104 || c == 99; }
+      N_FONT_FAMILY => { d_font[z] = a; d_font_end[z] = end; }
+      N_FONT_SIZE => { z = z - 1; length_at(a, end, d_size[z]); z = z + 1; if got == 1 { d_size[z] = num; } }
+      N_TEXT_ANCHOR => { d_anchor[z] = c == 109 ? 2'd1 : (c == 101 ? 2'd2 : 2'd0); }
+      N_SPACE => { d_keeps[z] = c == 112; }
+      N_CLIP_PATH => { d_clip[z] = kind_with_id(a, end, N_CLIP_PATH_ELEMENT); }
+      N_MASK => { d_mask[z] = kind_with_id(a, end, N_MASK); }
+      _ => { }
+    }
+  }
+  fn kind_with_id(a: u32, end: u32, name: u8) -> u32 {
+    let e: u32 = with_id(a, end);
+    if e != MISSING { if e_name[e] == name { return e; } }
+    return MISSING;
+  }
+  fn plane() -> u64 { return f64_sqrt(by(sum(by(view_w, view_w), by(view_h, view_h)), HALF_1)); }
+  proc opaque(a: u32, end: u32) {
+    length_at(a, end, ONE);
+    num = got == 0 ? ONE : f64_min(f64_max(num, 0), ONE);
+  }
+  proc say_all(e: u32) {
+    let a: u32 = e_marks[e];
+    let n: u32 = e_marks_n[e];
+    for i: u32 in 0..4096 { if i < n { if m_strong[a + i] == 0 { say(m_name[a + i], m_from[a + i], m_to[a + i]); } } }
+    if rules_n != 0 {
+      for k: u2 in 0..4 {
+        for r: u32 in 0..RULES {
+          if r < rules_n {
+            if r_kind[r] == k && fits(e, r) == 1 {
+              let b: u32 = r_marks[r];
+              for i: u32 in 0..4096 { if i < r_marks_n[r] { say(m_name[b + i], m_from[b + i], m_to[b + i]); } }
+            }
+          }
+        }
+      }
+    }
+    for i: u32 in 0..4096 { if i < n { if m_strong[a + i] == 1 { say(m_name[a + i], m_from[a + i], m_to[a + i]); } } }
+  }
+  fn fits(e: u32, r: u32) -> u1 {                  // whether a rule of a style sheet is for an element
+    match r_kind[r] {
+      0 => { return 1; }
+      1 => { return name_of(r_from[r], r_to[r]) == e_name[e]; }
+      2 => {
+        let m: u32 = mark(e, N_CLASS);
+        if m == MISSING { return 0; }
+        var i: u32 = m_from[m];
+        for k: u32 in 0..64 {
+          i = after_blanks(i, m_to[m]);
+          if i >= m_to[m] { return 0; }
+          let end: u32 = name_end(i, m_to[m]);
+          if same_text(i, end, r_from[r], r_to[r]) == 1 { return 1; }
+          i = end == i ? i + 1 : end;
+        }
+        return 0;
+      }
+      _ => {
+        let m: u32 = mark(e, N_ID);
+        return m == MISSING ? 1'b0 : same_text(m_from[m], m_to[m], r_from[r], r_to[r]);
+      }
+    }
+  }
+
+  // The list of what is drawn, in which shapes are between the beginnings and ends of groups.
+  mem s_kind: u3[SHAPES];
+  const S_SHAPE: u3 = 0;
+  const S_GROUP: u3 = 1;       // what follows is put together first,
+  const S_GROUP_END: u3 = 2;   // and then onto what is behind it
+  const S_CUT: u3 = 3;         // what follows decides where the group is seen: a clip path,
+  const S_MASK: u3 = 4;        // or a mask
+  const S_CUT_END: u3 = 5;
+  mem s_end: u32[SHAPES];      // of a group
+  mem s_left: u32[SHAPES];     // the dots that it touches
+  mem s_top: u32[SHAPES];
+  mem s_right: u32[SHAPES];
+  mem s_bottom: u32[SHAPES];
+  mem s_paint: u2[SHAPES];
+  mem s_colour: u32[SHAPES];   // its colour, or how opaque it is in 31..24 and 1 where its colours are in 23..0
+  mem s_odd: u1[SHAPES];
+  reg shapes_n: u32;
+  reg levels: u32;             // the groups that are open
+  const LEVELS: u32 = 16;
+  proc add_shape(kind: u3) {
+    s_kind[shapes_n] = kind;
+    s_left[shapes_n] = wide;
+    s_top[shapes_n] = high;
+    s_right[shapes_n] = 0;
+    s_bottom[shapes_n] = 0;
+    shapes_n = shapes_n + 1;
+  }
+
+  proc enter(e: u32) {
+    let name: u8 = e_name[e];
+    if name == N_LETTERS { begin_letters(e); return; }
+    if z + 2 >= DEPTHS || shapes_n + 8 >= SHAPES { return; }
+    if name == N_SYMBOL && d_only[z] == 0 || name >= N_DEFS && name <= N_STYLE && name != N_SYMBOL || name >= N_PATTERN || name == N_OTHER { return; }
+    deeper(e);
+    say_all(e);
+    if d_none[z] == 1 { z = z - 1; return; }
+    let t: u32 = mark(e, N_TRANSFORM);
+    if t != MISSING { turns(m_from[t], m_to[t]); }
+    let leaf: u1 = name >= N_PATH && name <= N_TEXT;
+    if measures == 0 && d_cuts[z] != 1 {
+      if leaf == 1 && d_clip[z] == MISSING && d_mask[z] == MISSING && (d_fill[z] == 0 || d_line[z] == 0 || name == N_LINE) || name == N_IMAGE {
+        // Its only paint can be less opaque itself.
+        d_fill_part[z] = by(d_fill_part[z], d_part[z]);
+        d_line_part[z] = by(d_line_part[z], d_part[z]);
+      }
+      if levels + 2 < LEVELS && (d_clip[z] != MISSING || d_mask[z] != MISSING || d_part[z] != ONE && (leaf == 0 || d_fill[z] != 0 && d_line[z] != 0 && name != N_LINE) && name != N_IMAGE) {
+        add_shape(S_GROUP);
+        s_colour[shapes_n - 1] = f64_int(f64_whole(by(d_part[z], 0x406FE00000000000), 3))[31:0];
+        d_group[z] = shapes_n;
+        levels = levels + 1;
+      }
+    }
+    q_n = 0;
+    match name {
+      N_SVG | N_SYMBOL => { nested(e); }
+      N_USE => {
+        length_of(e, N_X, view_w, 0);
+        let x: u64 = num;
+        length_of(e, N_Y, view_h, 0);
+        turn(ONE, 0, 0, ONE, x, num);
+        d_child[z] = linked(e);
+        d_only[z] = 1;
+      }
+      N_SWITCH => { d_only[z] = 1; }
+      N_PATH => {
+        let m: u32 = mark(e, N_D);
+        if m != MISSING {
+          at = m_from[m];
+          at_end = m_to[m];
+          letter = 0;
+          before = 0;
+          cur_x = 0;
+          cur_y = 0;
+          part = PATHS;
+        }
+      }
+      N_POLYGON | N_POLYLINE => {
+        let m: u32 = mark(e, N_POINTS);
+        if m != MISSING {
+          at = m_from[m];
+          at_end = m_to[m];
+          letter = name == N_POLYGON ? 1 : 2;
+          part = PATHS;
+        }
+      }
+      N_RECT => { rectangle(e); end_path(); }
+      N_CIRCLE | N_ELLIPSE => { round_shape(e, name); end_path(); }
+      N_LINE => {
+        length_of(e, N_X1, view_w, 0);
+        let x: u64 = num;
+        length_of(e, N_Y1, view_h, 0);
+        move_to(x, num);
+        length_of(e, N_X2, view_w, 0);
+        let x_2: u64 = num;
+        length_of(e, N_Y2, view_h, 0);
+        line_to(x_2, num);
+        end_path();
+      }
+      N_TEXT | N_TSPAN => { place_text(e, name); }
+      N_IMAGE => { begin_picture(e); }
+      _ => { }
+    }
+  }
+  proc nested(e: u32) {
+    let v: u32 = mark(e, N_VIEW_BOX);
+    if z == 1 { return; }
+    length_of(e, N_X, view_w, 0);
+    let x: u64 = num;
+    length_of(e, N_Y, view_h, 0);
+    turn(ONE, 0, 0, ONE, x, num);
+    if v == MISSING { return; }
+    let user: u32 = d_only[z - 1] == 1 ? d_e[z - 1] : e;
+    length_of(user, N_WIDTH, view_w, view_w);
+    let w: u64 = num;
+    length_of(user, N_HEIGHT, view_h, view_h);
+    let h: u64 = num;
+    p = m_from[v];
+    p_end = m_to[v];
+    numbers();
+    fit(e, given[0], given[1], given[2], given[3], w, h);
+  }
+  proc walk_step() {
+    let e: u32 = d_child[z];
+    if e != MISSING {
+      d_child[z] = d_only[z] == 1 ? MISSING : e_next[e];
+      enter(e);
+      return;
+    }
+    // All within it has been seen: what cuts its group comes next.
+    if d_group[z] != 0 {
+      let clips: u1 = d_clip[z] != MISSING;
+      let c: u32 = clips == 1 ? d_clip[z] : d_mask[z];
+      if c != MISSING {
+        if clips == 1 { d_clip[z] = MISSING; } else { d_mask[z] = MISSING; }
+        add_shape(clips == 1 ? S_CUT : S_MASK);
+        let boxed: u32 = mark(c, clips == 1 ? N_CLIP_PATH_UNITS : N_MASK_CONTENT_UNITS);
+        deeper(c);
+        plain_state(z);
+        d_cuts[z] = clips == 1 ? 2'd1 : 2'd2;
+        d_child[z] = e_first[c];
+        d_group[z] = 0;
+        ends_cut[z] = 1;
+        let t: u32 = mark(c, N_TRANSFORM);
+        if t != MISSING { turns(m_from[t], m_to[t]); }
+        if boxed != MISSING { if source[m_from[boxed]] == 111 { turn(less(box_r, box_l), 0, 0, less(box_b, box_t), box_l, box_t); } }
+        levels = levels + 1;
+        return;
+      }
+      add_shape(S_GROUP_END);
+      let g: u32 = d_group[z] - 1;
+      s_end[g] = shapes_n - 1;
+      s_end[shapes_n - 1] = g;
+      levels = levels - 1;
+    }
+    if ends_cut[z] == 1 {
+      ends_cut[z] = 0;
+      add_shape(S_CUT_END);
+      s_colour[shapes_n - 1] = d_cuts[z] == 1 ? 0 : 1;
+      levels = levels - 1;
+    }
+    z = z - 1;
+    if z == 0 { walk_ends(); }
+  }
+  mem ends_cut: u1[DEPTHS];
+
+  // ----- shapes -------------------------------------------------------------------------------------------------------------
+
+  // The way around a shape, in its own plane. A bent piece takes three places: two that it bends to, and its end.
+  const POINTS: u32 = 131072;
+  mem q_kind: u2[POINTS];
+  const Q_MOVE: u2 = 0;
+  const Q_LINE: u2 = 1;
+  const Q_BEND: u2 = 2;
+  const Q_CLOSE: u2 = 3;
+  mem q_x: u64[POINTS];
+  mem q_y: u64[POINTS];
+  reg q_n: u32;
+  reg cur_x: u64;
+  reg cur_y: u64;
+  reg begin_x: u64;
+  reg begin_y: u64;
+  proc add_point(kind: u2, x: u64, y: u64) {
+    if q_n + 4 < POINTS {
+      q_kind[q_n] = kind;
+      q_x[q_n] = x;
+      q_y[q_n] = y;
+      q_n = q_n + 1;
+    }
+    cur_x = x;
+    cur_y = y;
+  }
+  proc move_to(x: u64, y: u64) { begin_x = x; begin_y = y; add_point(Q_MOVE, x, y); }
+  proc line_to(x: u64, y: u64) { add_point(Q_LINE, x, y); }
+  proc bend_to(x1: u64, y1: u64, x2: u64, y2: u64, x: u64, y: u64) {
+    add_point(Q_BEND, x1, y1);
+    add_point(Q_BEND, x2, y2);
+    add_point(Q_BEND, x, y);
+  }
+  const THIRD_2: u64 = 0x3FE5555555555555;
+  fn toward(a: u64, b: u64, t: u64) -> u64 { return sum(a, by(less(b, a), t)); }
+  proc bend_once(x1: u64, y1: u64, x: u64, y: u64) {         // with one place that it bends to
+    let ax: u64 = cur_x;
+    let ay: u64 = cur_y;
+    bend_to(toward(ax, x1, THIRD_2), toward(ay, y1, THIRD_2), toward(x, x1, THIRD_2), toward(y, y1, THIRD_2), x, y);
+  }
+  proc close_way() { add_point(Q_CLOSE, begin_x, begin_y); }
+  const ROUND: u64 = 0x3FE1AC5111534A21;                     // how far the places that a quarter of a circle bends to are
+  proc rectangle(e: u32) {
+    length_of(e, N_X, view_w, 0);
+    let x: u64 = num;
+    length_of(e, N_Y, view_h, 0);
+    let y: u64 = num;
+    length_of(e, N_WIDTH, view_w, 0);
+    let w: u64 = num;
+    length_of(e, N_HEIGHT, view_h, 0);
+    let h: u64 = num;
+    if f64_lt(0, w) == 0 || f64_lt(0, h) == 0 { return; }
+    length_of(e, N_RX, view_w, MANY);
+    var rx: u64 = num;
+    length_of(e, N_RY, view_h, rx);
+    var ry: u64 = num;
+    if rx == MANY { rx = ry; }
+    rx = rx == MANY || rx[63] == 1 ? 0 : f64_min(rx, by(w, HALF_1));
+    ry = ry == MANY || ry[63] == 1 ? 0 : f64_min(ry, by(h, HALF_1));
+    let r: u64 = sum(x, w);
+    let b: u64 = sum(y, h);
+    if rx == 0 || ry == 0 {
+      move_to(x, y);
+      line_to(r, y);
+      line_to(r, b);
+      line_to(x, b);
+      close_way();
+      return;
+    }
+    let kx: u64 = by(rx, less(ONE, ROUND));
+    let ky: u64 = by(ry, less(ONE, ROUND));
+    move_to(sum(x, rx), y);
+    line_to(less(r, rx), y);
+    bend_to(less(r, kx), y, r, sum(y, ky), r, sum(y, ry));
+    line_to(r, less(b, ry));
+    bend_to(r, less(b, ky), less(r, kx), b, less(r, rx), b);
+    line_to(sum(x, rx), b);
+    bend_to(sum(x, kx), b, x, less(b, ky), x, less(b, ry));
+    line_to(x, sum(y, ry));
+    bend_to(x, sum(y, ky), sum(x, kx), y, sum(x, rx), y);
+    close_way();
+  }
+  proc round_shape(e: u32, name: u8) {
+    length_of(e, N_CX, view_w, 0);
+    let x: u64 = num;
+    length_of(e, N_CY, view_h, 0);
+    let y: u64 = num;
+    length_of(e, name == N_CIRCLE ? N_R : N_RX, name == N_CIRCLE ? plane() : view_w, 0);
+    let rx: u64 = num;
+    if name == N_ELLIPSE { length_of(e, N_RY, view_h, 0); }
+    let ry: u64 = num;
+    if f64_lt(0, rx) == 0 || f64_lt(0, ry) == 0 { return; }
+    let kx: u64 = by(rx, ROUND);
+    let ky: u64 = by(ry, ROUND);
+    move_to(sum(x, rx), y);
+    bend_to(sum(x, rx), sum(y, ky), sum(x, kx), sum(y, ry), x, sum(y, ry));
+    bend_to(less(x, kx), sum(y, ry), less(x, rx), sum(y, ky), less(x, rx), y);
+    bend_to(less(x, rx), less(y, ky), less(x, kx), less(y, ry), x, less(y, ry));
+    bend_to(sum(x, kx), less(y, ry), sum(x, rx), less(y, ky), sum(x, rx), y);
+    close_way();
+  }
+
+  // The data of a path.
+  reg at_end: u32;
+  reg letter: u8;              // what the numbers mean, or 1 for a polygon and 2 for lines
+  reg before: u8;              // the letter before it
+  reg bend_x: u64;             // where the last piece bent to
+  reg bend_y: u64;
+  proc path_step() {
+    p = after_commas(at, at_end);
+    p_end = at_end;
+    if p >= at_end { path_ends(); return; }
+    if letter == 1 || letter == 2 {
+      number();
+      let x: u64 = num;
+      if got == 1 { number(); }
+      if got == 0 { path_ends(); return; }
+      if q_n == 0 { move_to(x, num); } else { line_to(x, num); }
+      at = p;
+      return;
+    }
+    let c: u8 = source[p];
+    if small(c) >= 97 && small(c) <= 122 {
+      before = letter;
+      letter = c;
+      p = p + 1;
+      if small(c) == 122 { close_way(); at = p; return; }
+    } else if letter == 0 || small(letter) == 122 { path_ends(); return; } else {
+      before = letter;
+      letter = letter == 77 ? 76 : (letter == 109 ? 108 : letter);
+    }
+    if q_n == 0 && small(letter) != 109 { path_ends(); return; }
+    let from_here: u1 = letter >= 97;
+    let l: u8 = small(letter);
+    let n: u32 = l == 109 || l == 108 || l == 116 ? 2 : (l == 104 || l == 118 ? 1 : (l == 99 ? 6 : (l == 97 ? 7 : 4)));
+    for i: u32 in 0..7 {
+      if i < n {
+        if l == 97 && (i == 3 || i == 4) {
+          p = after_commas(p, p_end);
+          given[i] = p < p_end && source[p] == 49 ? ONE : 0;
+          got = p < p_end && (source[p] == 48 || source[p] == 49);
+          p = p + 1;
+        } else { number(); given[i] = num; }
+        if got == 0 { path_ends(); return; }
+      }
+    }
+    at = p;
+    let ox: u64 = from_here == 1 ? cur_x : 0;
+    let oy: u64 = from_here == 1 ? cur_y : 0;
+    let x: u64 = cur_x;
+    let y: u64 = cur_y;
+    let was: u8 = small(before);
+    match l {
+      109 => { move_to(sum(ox, given[0]), sum(oy, given[1])); }
+      108 => { line_to(sum(ox, given[0]), sum(oy, given[1])); }
+      104 => { line_to(sum(ox, given[0]), y); }
+      118 => { line_to(x, sum(oy, given[0])); }
+      99 => {
+        bend_x = sum(ox, given[2]);
+        bend_y = sum(oy, given[3]);
+        bend_to(sum(ox, given[0]), sum(oy, given[1]), sum(ox, given[2]), sum(oy, given[3]), sum(ox, given[4]), sum(oy, given[5]));
+      }
+      115 => {
+        let smooth: u1 = was == 99 || was == 115;
+        bend_to(smooth == 1 ? less(sum(x, x), bend_x) : x, smooth == 1 ? less(sum(y, y), bend_y) : y,
+          sum(ox, given[0]), sum(oy, given[1]), sum(ox, given[2]), sum(oy, given[3]));
+        bend_x = sum(ox, given[0]);
+        bend_y = sum(oy, given[1]);
+      }
+      113 => {
+        bend_x = sum(ox, given[0]);
+        bend_y = sum(oy, given[1]);
+        bend_once(sum(ox, given[0]), sum(oy, given[1]), sum(ox, given[2]), sum(oy, given[3]));
+      }
+      116 => {
+        let smooth: u1 = was == 113 || was == 116;
+        let bx: u64 = smooth == 1 ? less(sum(x, x), bend_x) : x;
+        let b_y: u64 = smooth == 1 ? less(sum(y, y), bend_y) : y;
+        bend_x = bx;
+        bend_y = b_y;
+        bend_once(bx, b_y, sum(ox, given[0]), sum(oy, given[1]));
+      }
+      97 => { arc(given[0], given[1], given[2], given[3] != 0, given[4] != 0, sum(ox, given[5]), sum(oy, given[6])); }
+      _ => { path_ends(); }
+    }
+  }
+  proc path_ends() {
+    if letter == 1 && q_n != 0 { close_way(); }
+    end_path();
+  }
+  // Part of an ellipse, as pieces that bend by at most a quarter turn (SVG 1.1, appendix F.6).
+  proc arc(r1: u64, r2: u64, angle: u64, large: u1, sweeps: u1, x: u64, y: u64) {
+    if x == cur_x && y == cur_y { return; }
+    var rx: u64 = f64_abs(r1);
+    var ry: u64 = f64_abs(r2);
+    if rx == 0 || ry == 0 { line_to(x, y); return; }
+    let s: u64 = f64_sin(radians(angle));
+    let c: u64 = f64_cos(radians(angle));
+    let hx: u64 = by(less(cur_x, x), HALF_1);
+    let hy: u64 = by(less(cur_y, y), HALF_1);
+    let px: u64 = sum(by(c, hx), by(s, hy));
+    let py: u64 = less(by(c, hy), by(s, hx));
+    let grows: u64 = sum(f64_div(by(px, px), by(rx, rx)), f64_div(by(py, py), by(ry, ry)));
+    if f64_lt(ONE, grows) == 1 { rx = by(rx, f64_sqrt(grows)); ry = by(ry, f64_sqrt(grows)); }
+    let below: u64 = sum(by(by(rx, rx), by(py, py)), by(by(ry, ry), by(px, px)));
+    let over: u64 = f64_max(less(by(by(rx, rx), by(ry, ry)), below), 0);
+    let k: u64 = cat(large == sweeps, f64_sqrt(f64_div(over, below))[62:0]);
+    let mx: u64 = by(k, f64_div(by(rx, py), ry));
+    let my: u64 = f64_neg(by(k, f64_div(by(ry, px), rx)));
+    let cx: u64 = sum(less(by(c, mx), by(s, my)), by(sum(cur_x, x), HALF_1));
+    let cy: u64 = sum(sum(by(s, mx), by(c, my)), by(sum(cur_y, y), HALF_1));
+    let first: u64 = f64_atan2(f64_div(less(py, my), ry), f64_div(less(px, mx), rx));
+    let last: u64 = f64_atan2(f64_div(f64_neg(sum(py, my)), ry), f64_div(f64_neg(sum(px, mx)), rx));
+    var turned: u64 = less(last, first);
+    if sweeps == 1 && turned[63] == 1 { turned = sum(turned, 0x401921FB54442D18); }
+    if sweeps == 0 && turned[63] == 0 && turned != 0 { turned = less(turned, 0x401921FB54442D18); }
+    let n: u32 = f64_int(f64_whole(f64_div(f64_abs(turned), 0x3FF921FB54524550), 0))[31:0];
+    if n == 0 { line_to(x, y); return; }
+    let step: u64 = f64_div(turned, real(n));
+    let quarter: u64 = by(step, 0x3FD0000000000000);
+    let far: u64 = by(0x3FF5555555555555, f64_tan(quarter));
+    var t: u64 = first;
+    for i: u32 in 1..9 {
+      if i <= n && i < 8 {
+        let u: u64 = sum(first, by(step, real(i)));
+        let ct: u64 = f64_cos(t);
+        let st: u64 = f64_sin(t);
+        let cu: u64 = f64_cos(u);
+        let su: u64 = f64_sin(u);
+        let x1: u64 = by(rx, less(ct, by(far, st)));
+        let y1: u64 = by(ry, sum(st, by(far, ct)));
+        let x2: u64 = by(rx, sum(cu, by(far, su)));
+        let y2: u64 = by(ry, less(su, by(far, cu)));
+        let x3: u64 = by(rx, cu);
+        let y3: u64 = by(ry, su);
+        bend_to(sum(cx, less(by(c, x1), by(s, y1))), sum(cy, sum(by(s, x1), by(c, y1))),
+          sum(cx, less(by(c, x2), by(s, y2))), sum(cy, sum(by(s, x2), by(c, y2))),
+          i == n ? x : sum(cx, less(by(c, x3), by(s, y3))), i == n ? y : sum(cy, sum(by(s, x3), by(c, y3))));
+        t = u;
+      }
+    }
+  }
+
+  // The box around a shape, in its plane, or in the picture's dots.
+  reg box_l: u64;
+  reg box_t: u64;
+  reg box_r: u64;
+  reg box_b: u64;
+  reg box_any: u1;
+  proc box_point(x: u64, y: u64) {
+    if box_any == 0 {
+      box_any = 1;
+      box_l = x;
+      box_r = x;
+      box_t = y;
+      box_b = y;
+    } else {
+      box_l = f64_min(box_l, x);
+      box_r = f64_max(box_r, x);
+      box_t = f64_min(box_t, y);
+      box_b = f64_max(box_b, y);
+    }
+  }
+  fn bent(a: u64, b: u64, c: u64, d: u64, t: u64) -> u64 {
+    let s: u64 = less(ONE, t);
+    let three: u64 = 0x4008000000000000;
+    return sum(sum(by(by(s, s), by(s, a)), by(by(three, by(s, s)), by(t, b))), sum(by(by(three, by(t, t)), by(s, c)), by(by(t, t), by(t, d))));
+  }
+  // Where a bent piece turns back, in one direction: one of the two places, or 0.
+  fn turning(a: u64, b: u64, c: u64, d: u64, second: u1) -> u64 {
+    let i: u64 = sum(less(d, a), by(0x4008000000000000, less(b, c)));
+    let j: u64 = by(0x4000000000000000, sum(less(a, sum(b, b)), c));
+    let k: u64 = less(b, a);
+    var t: u64 = 0;
+    if f64_lt(f64_abs(i), 0x3E45798EE2308C3A) == 1 { t = j == 0 ? 0 : f64_neg(f64_div(k, j)); } else {
+      let root: u64 = less(by(j, j), by(0x4010000000000000, by(i, k)));
+      if root[63] == 1 { return 0; }
+      let r: u64 = f64_sqrt(root);
+      t = f64_div(sum(f64_neg(j), second == 1 ? f64_neg(r) : r), sum(i, i));
+    }
+    return f64_lt(0, t) == 1 && f64_lt(t, ONE) == 1 ? t : 0;
+  }
+  fn map_x(x: u64, y: u64) -> u64 { return sum(sum(by(d_a[z], x), by(d_c[z], y)), d_x[z]); }
+  fn map_y(x: u64, y: u64) -> u64 { return sum(sum(by(d_b[z], x), by(d_d[z], y)), d_y[z]); }
+  proc find_box(mapped: u1) {
+    box_any = 0;
+    var ax: u64 = 0;
+    var ay: u64 = 0;
+    for i: u32 in 0..POINTS {
+      if i >= q_n { return; }
+      let k: u2 = q_kind[i];
+      let x: u64 = mapped == 1 ? map_x(q_x[i], q_y[i]) : q_x[i];
+      let y: u64 = mapped == 1 ? map_y(q_x[i], q_y[i]) : q_y[i];
+      if k == Q_BEND {
+        // The last of three.
+        if bends_end(i) == 1 {
+          let bx: u64 = mapped == 1 ? map_x(q_x[i - 2], q_y[i - 2]) : q_x[i - 2];
+          let b_y: u64 = mapped == 1 ? map_y(q_x[i - 2], q_y[i - 2]) : q_y[i - 2];
+          let cx: u64 = mapped == 1 ? map_x(q_x[i - 1], q_y[i - 1]) : q_x[i - 1];
+          let cy: u64 = mapped == 1 ? map_y(q_x[i - 1], q_y[i - 1]) : q_y[i - 1];
+          for s: u1 in 0..2 {
+            let t: u64 = turning(ax, bx, cx, x, s);
+            let u: u64 = turning(ay, b_y, cy, y, s);
+            box_point(bent(ax, bx, cx, x, t), bent(ay, b_y, cy, y, t));
+            box_point(bent(ax, bx, cx, x, u), bent(ay, b_y, cy, y, u));
+          }
+          box_point(x, y);
+          ax = x;
+          ay = y;
+        }
+      } else {
+        if k != Q_MOVE || next_draws(i) == 1 { box_point(x, y); }
+        ax = x;
+        ay = y;
+      }
+    }
+  }
+  fn next_draws(i: u32) -> u1 { return i + 1 < q_n && q_kind[i + 1] != Q_MOVE; }
+  fn bends_end(i: u32) -> u1 {
+    var n: u32 = 0;
+    for k: u32 in 0..POINTS { if k > i { return n == 0; } if q_kind[i - k] != Q_BEND { return n == 0; } n = n == 2 ? 0 : n + 1; }
+    return 0;
+  }
+
+  // A shape is complete.
+  proc end_path() {
+    part = WALKS;
+    if q_n == 0 { return; }
+    if measures == 1 {
+      if ROUND_PENS == 1 && d_lined[z] == 1 { widest = f64_max(widest, ONE); }
+      widest = f64_max(widest, part_is_path() == 1 && ROUND_PENS == 1 ? by(d_width[z], mean_scale()) : d_width[z]);
+      if part_is_path() == 1 && ROUND_PENS == 1 {
+        find_box(1);
+        if box_any == 1 { grow_found(box_l, box_t); grow_found(box_r, box_b); }
+      } else {
+        find_box(0);
+        if box_any == 1 {
+          grow_found(map_x(box_l, box_t), map_y(box_l, box_t));
+          grow_found(map_x(box_r, box_t), map_y(box_r, box_t));
+          grow_found(map_x(box_l, box_b), map_y(box_l, box_b));
+          grow_found(map_x(box_r, box_b), map_y(box_r, box_b));
+        }
+      }
+      return;
+    }
+    if d_hidden[z] == 1 { return; }
+    q_at = 0;
+    curve = 0;
+    here_x = from_x;
+    here_y = from_y;
+    if d_cuts[z] == 1 {
+      if shapes_n + 8 < SHAPES {
+        add_shape(S_SHAPE);
+        s_paint[shapes_n - 1] = COLOUR;
+        s_colour[shapes_n - 1] = 0xFFFFFFFF;
+        s_odd[shapes_n - 1] = d_clip_odd[z];
+        pens_follow = 0;
+        part = FILLS;
+      }
+      return;
+    }
+    find_box(0);
+    pens_follow = picture_n == 0 && d_line[z] != 0 && f64_lt(0, d_width[z]) == 1 && d_line_part[z] != 0;
+    if picture_n == 0 && (d_fill[z] == 0 || d_fill_part[z] == 0) || e_name[d_e[z]] == N_LINE || shapes_n + 8 >= SHAPES {
+      if pens_follow == 1 { begin_pens(); }
+      return;
+    }
+    add_shape(S_SHAPE);
+    s_odd[shapes_n - 1] = d_odd[z];
+    if picture_n != 0 { use_picture(); } else { use_paint(d_fill[z], d_fill_part[z]); }
+    part = FILLS;
+  }
+  fn part_is_path() -> u1 { return e_name[d_e[z]] == N_PATH; }
+  proc grow_found(x: u64, y: u64) {
+    if found_any == 0 {
+      found_any = 1;
+      found_l = x;
+      found_r = x;
+      found_t = y;
+      found_b = y;
+    } else {
+      found_l = f64_min(found_l, x);
+      found_r = f64_max(found_r, x);
+      found_t = f64_min(found_t, y);
+      found_b = f64_max(found_b, y);
+    }
+  }
+  reg pens_follow: u1;
+  reg q_at: u32;               // the point that comes next
+
+  // ----- the lines around shapes --------------------------------------------------------------------------------------------
+
+  // Places are in 256ths of a dot. The lines that begin in a row of dots are in a list.
+  mem l_x0: u32[LINES];
+  mem l_y0: u32[LINES];
+  mem l_x1: u32[LINES];
+  mem l_y1: u32[LINES];
+  mem l_up: u1[LINES];
+  mem l_shape: u32[LINES];
+  mem l_next: u32[LINES];
+  mem row_first: u32[8192];
+  mem s_first: u32[SHAPES];    // the lines of a shape that go through the row that is drawn
+  reg lines_n: u32;            // from 1 on
+  fn dot_part(v: u64) -> u32 {                     // in 256ths, not too far out to reckon with
+    let w: u64 = f64_max(f64_min(by(v, 0x4070000000000000), 0x4170000000000000), 0xC170000000000000);
+    return whole(f64_whole(w, 3))[31:0];
+  }
+  proc add_line(x0: u32, y_0: u32, x1: u32, y_1: u32) {
+    let y0: u32 = (y_0 + ROW_STEP / 2) & ~(ROW_STEP - 1);
+    let y1: u32 = (y_1 + ROW_STEP / 2) & ~(ROW_STEP - 1);
+    if y0 == y1 || lines_n >= LINES { return; }
+    let up: u1 = sgt(y0, y1);
+    let top: u32 = up == 1 ? y1 : y0;
+    let bottom: u32 = up == 1 ? y0 : y1;
+    if sle(bottom, 0) == 1 || sge(top, high << 8) == 1 { return; }
+    let s: u32 = shapes_n - 1;
+    let r: u32 = top[31] == 1 ? 0 : top >> 8;
+    let end: u32 = (bottom + 255) >> 8;
+    l_x0[lines_n] = up == 1 ? x1 : x0;
+    l_y0[lines_n] = top;
+    l_x1[lines_n] = up == 1 ? x0 : x1;
+    l_y1[lines_n] = bottom;
+    l_up[lines_n] = up;
+    l_shape[lines_n] = s;
+    l_next[lines_n] = row_first[r];
+    row_first[r] = lines_n;
+    lines_n = lines_n + 1;
+    if r < s_top[s] { s_top[s] = r; }
+    if end > s_bottom[s] { s_bottom[s] = end > high ? high : end; }
+    let left: u32 = slt(x0, x1) == 1 ? x0 : x1;
+    let right: u32 = slt(x0, x1) == 1 ? x1 : x0;
+    let first: u32 = left[31] == 1 ? 0 : left >> 8;
+    let last: u32 = right[31] == 1 ? 0 : (right >> 8) + 1;
+    if first < s_left[s] { s_left[s] = first; }
+    if last > s_right[s] { s_right[s] = last > wide ? wide : last; }
+  }
+  // In how many pieces a bent one is drawn, so that they stay within a 16th of a dot or so.
+  fn pieces(ax: u64, ay: u64, bx: u64, b_y: u64, cx: u64, cy: u64, x: u64, y: u64) -> u32 {
+    let i: u64 = f64_max(sum(f64_abs(less(sum(ax, cx), sum(bx, bx))), f64_abs(less(sum(ay, cy), sum(b_y, b_y)))),
+      sum(f64_abs(less(sum(bx, x), sum(cx, cx))), f64_abs(less(sum(b_y, y), sum(cy, cy)))));
+    let n: u64 = f64_whole(f64_sqrt(by(i, 0x4028000000000000)), 0);
+    return f64_lt(n, 0x4060000000000000) == 0 ? 128 : (n == 0 ? 1 : f64_int(n)[31:0]);
+  }
+  reg here_x: u64;             // in dots
+  reg here_y: u64;
+  reg from_x: u64;
+  reg from_y: u64;
+  reg curve: u32;              // the piece of a bent one that comes next, or 0
+  reg curve_n: u32;
+  // Goes on by some lines. pens: they are drawn, not filled.
+  proc outline_step(pens: u1) {
+    if q_at >= q_n {
+      if pens == 1 { end_way(0); } else { edge(here_x, here_y, from_x, from_y); }
+      if pens == 0 && pens_follow == 1 { begin_pens(); } else { part = after_shape; }
+      return;
+    }
+    let i: u32 = q_at;
+    let x: u64 = map_x(q_x[i], q_y[i]);
+    let y: u64 = map_y(q_x[i], q_y[i]);
+    match q_kind[i] {
+      Q_MOVE => {
+        if pens == 1 { end_way(0); way_there = next_draws(i); } else { edge(here_x, here_y, from_x, from_y); }
+        from_x = x;
+        from_y = y;
+        here_x = x;
+        here_y = y;
+        q_at = i + 1;
+      }
+      Q_LINE => { go_to(pens, x, y); q_at = i + 1; }
+      Q_CLOSE => {
+        go_to(pens, from_x, from_y);
+        if pens == 1 { end_way(1); way_there = i + 1 < q_n && next_draws(i); }
+        q_at = i + 1;
+      }
+      _ => {
+        let cx: u64 = map_x(q_x[i + 1], q_y[i + 1]);
+        let cy: u64 = map_y(q_x[i + 1], q_y[i + 1]);
+        let ex: u64 = map_x(q_x[i + 2], q_y[i + 2]);
+        let ey: u64 = map_y(q_x[i + 2], q_y[i + 2]);
+        if curve == 0 {
+          bent_x = here_x;
+          bent_y = here_y;
+          curve_n = pieces(here_x, here_y, x, y, cx, cy, ex, ey);
+          if pens == 1 && curve_n < 8 { curve_n = curve_n * 2; }
+        }
+        for k: u32 in 1..9 {
+          let n: u32 = curve + k;
+          if n < curve_n {
+            let t: u64 = f64_div(real(n), real(curve_n));
+            go_to(pens, bent(bent_x, x, cx, ex, t), bent(bent_y, y, cy, ey, t));
+            smooth_join = 1;
+          }
+        }
+        if curve + 8 < curve_n { curve = curve + 8; } else {
+          go_to(pens, ex, ey);
+          smooth_join = 0;
+          curve = 0;
+          q_at = i + 3;
+        }
+      }
+    }
+  }
+  reg bent_x: u64;
+  reg bent_y: u64;
+  reg after_shape: u5;
+  proc edge(ax: u64, ay: u64, x: u64, y: u64) { add_line(dot_part(ax), dot_part(ay), dot_part(x), dot_part(y)); }
+  proc go_to(pens: u1, x: u64, y: u64) {
+    if pens == 1 { pen_to(here_x, here_y, x, y); } else { edge(here_x, here_y, x, y); }
+    here_x = x;
+    here_y = y;
+  }
+
+  // ----- lines drawn with a pen ---------------------------------------------------------------------------------------------
+
+  // The pen is a circle in the plane of the shape. Its lines are reckoned in a plane where its radius is 1, and mapped from
+  // there. A line is a rectangle around the way of the pen, with what is needed where two meet and at the ends; all of these
+  // turn the same way, so that together they are what is painted.
+  reg w_a: u64;                // to the picture's dots
+  reg w_b: u64;
+  reg w_c: u64;
+  reg w_d: u64;
+  reg i_a: u64;                // and back
+  reg i_b: u64;
+  reg i_c: u64;
+  reg i_d: u64;
+  reg radius: u64;             // about how many dots
+  reg way_there: u1;           // a way was begun, though it may lead nowhere
+  reg on_way: u1;
+  reg smooth_join: u1;         // the next piece is of the same bent one
+  reg way_dx: u64;             // which way it went at first
+  reg way_dy: u64;
+  reg last_dx: u64;            // and now
+  reg last_dy: u64;
+  reg first_x: u64;
+  reg first_y: u64;
+  reg last_x: u64;
+  reg last_y: u64;
+  fn mean_scale() -> u64 {     // how much longer the matrix makes lines, on the whole
+    let long: u64 = f64_sqrt(sum(by(d_a[z], d_a[z]), by(d_b[z], d_b[z])));
+    let short: u64 = f64_div(less(by(d_a[z], d_d[z]), by(d_b[z], d_c[z])), long);
+    return long == 0 ? 0 : f64_sqrt(by(sum(by(long, long), by(short, short)), HALF_1));
+  }
+  proc begin_pens() {
+    let half: u64 = by(d_width[z], HALF_1);
+    let det: u64 = less(by(d_a[z], d_d[z]), by(d_b[z], d_c[z]));
+    if det == 0 || shapes_n + 8 >= SHAPES { part = after_shape; return; }
+    let mean: u64 = by(half, mean_scale());
+    if ROUND_PENS == 1 && part_is_path() == 1 {
+      w_a = mean;
+      w_b = 0;
+      w_c = 0;
+      w_d = mean;
+      i_a = f64_div(ONE, mean);
+      i_b = 0;
+      i_c = 0;
+      i_d = f64_div(ONE, mean);
+    } else {
+      w_a = by(d_a[z], half);
+      w_b = by(d_b[z], half);
+      w_c = by(d_c[z], half);
+      w_d = by(d_d[z], half);
+      let all: u64 = by(det, half);
+      i_a = f64_div(d_d[z], all);
+      i_b = f64_neg(f64_div(d_b[z], all));
+      i_c = f64_neg(f64_div(d_c[z], all));
+      i_d = f64_div(d_a[z], all);
+    }
+    radius = mean;
+    add_shape(S_SHAPE);
+    s_odd[shapes_n - 1] = 0;
+    use_paint(d_line[z], d_line_part[z]);
+    read_dashes(half);
+    on_way = 0;
+    way_there = 0;
+    smooth_join = 0;
+    q_at = 0;
+    curve = 0;
+    part = PENS;
+  }
+  fn out_x(x: u64, y: u64) -> u32 { return dot_part(sum(by(w_a, x), by(w_c, y))); }
+  fn out_y(x: u64, y: u64) -> u32 { return dot_part(sum(by(w_b, x), by(w_d, y))); }
+  proc wedge(x0: u32, y0: u32, x1: u32, y1: u32, x2: u32, y2: u32) {
+    let s: u64 = sext(x1 - x0, 64) * sext(y2 - y0, 64) - sext(x2 - x0, 64) * sext(y1 - y0, 64);
+    if s == 0 { return; }
+    if s[63] == 0 { add_line(x0, y0, x1, y1); add_line(x1, y1, x2, y2); add_line(x2, y2, x0, y0); } else {
+      add_line(x0, y0, x2, y2);
+      add_line(x2, y2, x1, y1);
+      add_line(x1, y1, x0, y0);
+    }
+  }
+  proc corner(x: u64, y: u64, ax: u64, ay: u64, bx: u64, b_y: u64) {
+    wedge(out_x(x, y), out_y(x, y), out_x(sum(x, ax), sum(y, ay)), out_y(sum(x, ax), sum(y, ay)), out_x(sum(x, bx), sum(y, b_y)), out_y(sum(x, bx), sum(y, b_y)));
+  }
+  // From one direction to another around a place, turning by an angle.
+  proc fan(x: u64, y: u64, ax: u64, ay: u64, angle: u64) {
+    let whole_turn: u64 = f64_max(0x4010000000000000, by(f64_sqrt(radius), 0x402C000000000000));
+    let steps: u64 = f64_whole(f64_div(by(f64_abs(angle), whole_turn), 0x401921FB54442D18), 0);
+    let n: u32 = f64_lt(steps, ONE) == 1 ? 1 : (f64_lt(0x404F800000000000, steps) == 1 ? 63 : f64_int(steps)[31:0]);
+    let s: u64 = f64_sin(f64_div(angle, real(n)));
+    let c: u64 = f64_cos(f64_div(angle, real(n)));
+    var px: u64 = ax;
+    var py: u64 = ay;
+    for i: u32 in 0..64 {
+      if i < n {
+        let qx: u64 = less(by(px, c), by(py, s));
+        let qy: u64 = sum(by(px, s), by(py, c));
+        corner(x, y, px, py, qx, qy);
+        px = qx;
+        py = qy;
+      }
+    }
+  }
+  const HALF_TURN: u64 = 0x400921FB54442D18;
+  proc end_cap(x: u64, y: u64, dx: u64, dy: u64) {           // where a line that goes to (dx, dy) ends
+    if d_cap[z] == 1 { fan(x, y, dy, f64_neg(dx), HALF_TURN); } else if d_cap[z] == 2 {
+      corner(x, y, dy, f64_neg(dx), sum(dy, dx), less(dy, dx));
+      corner(x, y, sum(dy, dx), less(dy, dx), less(dx, dy), sum(dx, dy));
+      corner(x, y, less(dx, dy), sum(dx, dy), f64_neg(dy), dx);
+    }
+  }
+  proc join(x: u64, y: u64, ax: u64, ay: u64, bx: u64, b_y: u64, smooth: u1) {
+    let across: u64 = less(by(ax, b_y), by(ay, bx));
+    let along: u64 = sum(by(ax, bx), by(ay, b_y));
+    if f64_lt(f64_abs(across), 0x3EB0C6F7A0B5ED8D) == 1 && along[63] == 0 { return; }
+    // The outer side is the right one if it turns to the left.
+    let s: u1 = across[63];
+    let px: u64 = cat(ay[63] ^ s, ay[62:0]);
+    let py: u64 = cat(ax[63] ^ !s, ax[62:0]);
+    let qx: u64 = cat(b_y[63] ^ s, b_y[62:0]);
+    let qy: u64 = cat(bx[63] ^ !s, bx[62:0]);
+    if d_join[z] == 1 || smooth == 1 { fan(x, y, px, py, f64_atan2(across, along)); return; }
+    corner(x, y, px, py, qx, qy);
+    if d_join[z] == 0 {
+      // The two outer sides meet at 1 / cos of half the angle between them.
+      let k: u64 = sum(ONE, along);
+      if f64_lt(0x3EB0C6F7A0B5ED8D, k) == 1 && f64_lt(by(by(d_limit[z], d_limit[z]), k), 0x4000000000000000) == 0 {
+        let mx: u64 = f64_div(sum(px, qx), k);
+        let my: u64 = f64_div(sum(py, qy), k);
+        wedge(out_x(sum(x, px), sum(y, py)), out_y(sum(x, px), sum(y, py)), out_x(sum(x, mx), sum(y, my)), out_y(sum(x, mx), sum(y, my)),
+          out_x(sum(x, qx), sum(y, qy)), out_y(sum(x, qx), sum(y, qy)));
+      }
+    }
+  }
+  proc end_way(closed: u1) {
+    if way_there == 0 { return; }
+    way_there = 0;
+    if on_way == 1 && closed == 1 && dashes_n == 0 { join(last_x, last_y, last_dx, last_dy, way_dx, way_dy, 0); } else if on_way == 1 { end_caps(); } else {
+      // A way that leads nowhere is a dot.
+      let x: u64 = sum(by(i_a, here_x), by(i_c, here_y));
+      let y: u64 = sum(by(i_b, here_x), by(i_d, here_y));
+      if dashes_n == 0 && d_cap[z] != 0 { end_cap(x, y, ONE, 0); end_cap(x, y, 0xBFF0000000000000, 0); }
+    }
+    on_way = 0;
+    dash_begins();
+  }
+  proc end_caps() {
+    end_cap(last_x, last_y, last_dx, last_dy);
+    end_cap(first_x, first_y, f64_neg(way_dx), f64_neg(way_dy));
+  }
+  proc pen_to(ax: u64, ay: u64, bx: u64, b_y: u64) {
+    let x0: u64 = sum(by(i_a, ax), by(i_c, ay));
+    let y0: u64 = sum(by(i_b, ax), by(i_d, ay));
+    let x1: u64 = sum(by(i_a, bx), by(i_c, b_y));
+    let y1: u64 = sum(by(i_b, bx), by(i_d, b_y));
+    let dx: u64 = less(x1, x0);
+    let dy: u64 = less(y1, y0);
+    let long: u64 = f64_sqrt(sum(by(dx, dx), by(dy, dy)));
+    if f64_lt(long, 0x3E112E0BE826D695) == 1 { return; }
+    let ux: u64 = f64_div(dx, long);
+    let uy: u64 = f64_div(dy, long);
+    if dashes_n == 0 { draw_piece(x0, y0, x1, y1, ux, uy); return; }
+    var done: u64 = 0;
+    for i: u32 in 0..4096 {
+      let rest: u64 = less(long, done);
+      let ends: u1 = f64_lt(dash_left, rest);
+      let upto: u64 = ends == 1 ? sum(done, dash_left) : long;
+      if dash_at[0] == 0 {
+        draw_piece(sum(x0, by(ux, done)), sum(y0, by(uy, done)), sum(x0, by(ux, upto)), sum(y0, by(uy, upto)), ux, uy);
+        if ends == 1 && on_way == 1 { end_caps(); on_way = 0; }
+      }
+      if ends == 0 { dash_left = less(dash_left, rest); return; }
+      done = upto;
+      next_dash();
+    }
+  }
+  proc draw_piece(x0: u64, y0: u64, x1: u64, y1: u64, ux: u64, uy: u64) {
+    if on_way == 1 { join(x0, y0, last_dx, last_dy, ux, uy, smooth_join); } else {
+      on_way = 1;
+      way_dx = ux;
+      way_dy = uy;
+      first_x = x0;
+      first_y = y0;
+    }
+    let lx0: u32 = out_x(less(x0, uy), sum(y0, ux));
+    let ly0: u32 = out_y(less(x0, uy), sum(y0, ux));
+    let lx1: u32 = out_x(less(x1, uy), sum(y1, ux));
+    let ly1: u32 = out_y(less(x1, uy), sum(y1, ux));
+    let rx0: u32 = out_x(sum(x0, uy), less(y0, ux));
+    let ry0: u32 = out_y(sum(x0, uy), less(y0, ux));
+    let rx1: u32 = out_x(sum(x1, uy), less(y1, ux));
+    let ry1: u32 = out_y(sum(x1, uy), less(y1, ux));
+    let s: u64 = sext(lx1 - lx0, 64) * sext(ry1 - ly0, 64) - sext(rx1 - lx0, 64) * sext(ly1 - ly0, 64)
+      + sext(rx1 - lx0, 64) * sext(ry0 - ly0, 64) - sext(rx0 - lx0, 64) * sext(ry1 - ly0, 64);
+    if s[63] == 0 {
+      add_line(lx0, ly0, lx1, ly1);
+      add_line(lx1, ly1, rx1, ry1);
+      add_line(rx1, ry1, rx0, ry0);
+      add_line(rx0, ry0, lx0, ly0);
+    } else {
+      add_line(lx0, ly0, rx0, ry0);
+      add_line(rx0, ry0, rx1, ry1);
+      add_line(rx1, ry1, lx1, ly1);
+      add_line(lx1, ly1, lx0, ly0);
+    }
+    last_x = x1;
+    last_y = y1;
+    last_dx = ux;
+    last_dy = uy;
+  }
+  // Lines with gaps: the lengths of both in turn, in radii of the pen.
+  const DASHES: u32 = 64;
+  mem dashes: u64[DASHES];
+  reg dashes_n: u32;
+  reg dash_at: u32;
+  reg dash_left: u64;
+  proc read_dashes(half: u64) {
+    dashes_n = 0;
+    if d_dash[z] == MISSING { return; }
+    p = d_dash[z];
+    p_end = d_dash_end[z];
+    var n: u32 = 0;
+    var all: u64 = 0;
+    for i: u32 in 0..32 {
+      number();
+      if got == 1 { unit_follows(plane()); dashes[n] = f64_div(f64_abs(num), half); all = sum(all, dashes[n]); n = n + 1; }
+    }
+    if all == 0 { return; }
+    if n[0] == 1 { for i: u32 in 0..32 { if i < n { dashes[n + i] = dashes[i]; } } n = n * 2; all = sum(all, all); }
+    dashes_n = n;
+    let off: u64 = f64_div(d_dash_off[z], half);
+    dash_off = f64_fmod(off, all);
+    if dash_off[63] == 1 { dash_off = sum(dash_off, all); }
+    dash_begins();
+  }
+  reg dash_off: u64;
+  proc next_dash() {
+    dash_at = dash_at + 1 == dashes_n ? 0 : dash_at + 1;
+    dash_left = dashes[dash_at];
+  }
+  proc dash_begins() {
+    if dashes_n == 0 { return; }
+    var off: u64 = dash_off;
+    dash_at = 0;
+    dash_left = dashes[0];
+    for i: u32 in 0..DASHES {
+      if f64_lt(off, dash_left) == 1 { dash_left = less(dash_left, off); return; }
+      off = less(off, dash_left);
+      next_dash();
+    }
+  }
+
+  // ----- letters ------------------------------------------------------------------------------------------------------------
+
+  mem alias: u8[1024];         // other names of fonts, as "helvetica=liberation sans;", which end with a 0. They come first
+  const FONTS: u32 = 32;
+  reg fonts_n: u32;
+  reg fonts_read: u1;
+  mem t_name: u32[FONTS];      // where its name is written,
+  mem t_name_n: u32[FONTS];    // in how many bytes,
+  mem t_name_step: u32[FONTS]; // of which each character takes so many
+  mem t_glyphs: u32[FONTS];    // the tables: the outlines,
+  mem t_places: u32[FONTS];    // where each begins,
+  mem t_wide_places: u1[FONTS];
+  mem t_steps: u32[FONTS];     // how wide each letter is
+  mem t_steps_n: u32[FONTS];
+  mem t_codes: u32[FONTS];     // and which letter is which character
+  mem t_units: u32[FONTS];     // in the size of its letters
+  mem t_rise: u32[FONTS];
+  mem t_fall: u32[FONTS];
+  fn f16(a: u32) -> u32 { return cat(16'd0, fonts[a], fonts[a + 1]); }
+  fn s16(a: u32) -> u32 { return sext(cat(fonts[a], fonts[a + 1]), 32); }
+  fn f32(a: u32) -> u32 { return cat(fonts[a], fonts[a + 1], fonts[a + 2], fonts[a + 3]); }
+  fn font_table(a: u32, name: u32) -> u32 {
+    let n: u32 = f16(a + 4);
+    for i: u32 in 0..64 { if i < n { if f32(a + 12 + i * 16) == name { return a + f32(a + 20 + i * 16); } } }
+    return 0;
+  }
+  fn font_ends(a: u32) -> u32 {
+    let n: u32 = f16(a + 4);
+    var end: u32 = a + 12 + n * 16;
+    for i: u32 in 0..64 { if i < n { let e: u32 = a + f32(a + 20 + i * 16) + f32(a + 24 + i * 16); if e > end { end = e; } } }
+    return end;
+  }
+  fn code_table(c: u32) -> u32 {
+    var best: u32 = 0;
+    var worth: u32 = 0;
+    for i: u32 in 0..32 {
+      if i < f16(c + 2) {
+        let e: u32 = c + 4 + i * 8;
+        let t: u32 = c + f32(e + 4);
+        let w: u32 = f16(t) == 12 ? 3 : (f16(t) == 4 ? (f16(e) == 3 || f16(e) == 0 ? 2 : 1) : 0);
+        if w > worth { worth = w; best = t; }
+      }
+    }
+    return best;
+  }
+  proc take_font(a: u32) {
+    let i: u32 = fonts_n;
+    let head: u32 = font_table(a, 0x68656164);
+    let hhea: u32 = font_table(a, 0x68686561);
+    let name: u32 = font_table(a, 0x6E616D65);
+    t_glyphs[i] = font_table(a, 0x676C7966);
+    t_places[i] = font_table(a, 0x6C6F6361);
+    t_wide_places[i] = fonts[head + 51][0];
+    t_steps[i] = font_table(a, 0x686D7478);
+    t_steps_n[i] = f16(hhea + 34);
+    t_codes[i] = code_table(font_table(a, 0x636D6170));
+    t_units[i] = f16(head + 18);
+    t_rise[i] = s16(hhea + 4);
+    t_fall[i] = 0 - s16(hhea + 6);
+    t_name_n[i] = 0;
+    for k: u32 in 0..256 {
+      if k < f16(name + 2) {
+        let r: u32 = name + 6 + k * 12;
+        if f16(r + 6) == 1 && t_name_n[i] == 0 {
+          t_name[i] = name + f16(name + 4) + f16(r + 10);
+          t_name_n[i] = f16(r + 8);
+          t_name_step[i] = f16(r) == 1 ? 1 : 2;
+        }
+      }
+    }
+    fonts_n = i + 1;
+  }
+  proc read_fonts() {
+    fonts_n = 0;
+    fonts_read = 1;
+    var a: u32 = 0;
+    for i: u32 in 0..256 {
+      if fonts_n < FONTS && a + 1024 < FONT_BYTES {
+        // An entry of an archive has its size at 124 and "ustar" at 257. Fonts may also follow each other.
+        let kept: u1 = f32(a + 257) == 0x75737461;
+        let f: u32 = kept == 1 ? a + 512 : a;
+        let there: u1 = f32(f) == 0x00010000;
+        if there == 1 { take_font(f); }
+        if kept == 1 { a = f + ((octal(a + 124) + 511) & 0xFFFFFE00); } else if there == 1 { a = next_font(font_ends(f)); } else { a = FONT_BYTES; }
+      }
+    }
+  }
+  fn next_font(a: u32) -> u32 {
+    for i: u32 in 0..16 { if f32(a + i) == 0x00010000 { return a + i; } }
+    return FONT_BYTES;
+  }
+  fn octal(a: u32) -> u32 {
+    var n: u32 = 0;
+    for i: u32 in 0..11 { n = n * 8 + zext(fonts[a + i][2:0], 32); }
+    return n;
+  }
+
+  // The font for a list of names, or the first there is.
+  fn font_for(a: u32, end: u32) -> u32 {
+    var i: u32 = a;
+    if a != MISSING {
+      for k: u32 in 0..16 {
+        i = after_quotes(i, end);
+        if i < end {
+          let stop: u32 = found_text(i, end, 44, 0, 0, 1);
+          let w: u32 = other_name(i, stop);
+          for f: u32 in 0..FONTS {
+            if f < fonts_n { if w == MISSING { if called(f, i, stop) == 1 { return f; } } else { if called_as(f, w) == 1 { return f; } } }
+          }
+          i = stop + 1;
+        }
+      }
+    }
+    return 0;
+  }
+  fn after_quotes(a: u32, end: u32) -> u32 {
+    for i: u32 in 0..64 { if a + i >= end { return end; } let c: u8 = source[a + i]; if c > 32 && c != 34 && c != 39 { return a + i; } }
+    return end;
+  }
+  fn name_letter(f: u32, i: u32) -> u8 { return small(fonts[t_name[f] + (i + 1) * t_name_step[f] - 1]); }
+  fn called(f: u32, a: u32, end: u32) -> u1 {
+    let n: u32 = t_name_n[f] / t_name_step[f];
+    for i: u32 in 0..64 {
+      let ends: u1 = a + i >= end || source[a + i] == 34 || source[a + i] == 39;
+      if i >= n { return ends; }
+      if ends == 1 || small(source[a + i]) != name_letter(f, i) { return 0; }
+    }
+    return 0;
+  }
+  fn called_as(f: u32, w: u32) -> u1 {
+    let n: u32 = t_name_n[f] / t_name_step[f];
+    for i: u32 in 0..64 { if i >= n { return alias[w + i] == 59; } if alias[w + i] != name_letter(f, i) { return 0; } }
+    return 0;
+  }
+  fn other_name(a: u32, end: u32) -> u32 {
+    var at_word: u1 = 1;
+    var i: u32 = 0;
+    for k: u32 in 0..1024 {
+      let c: u8 = alias[k];
+      if c == 0 { return MISSING; }
+      if at_word == 1 {
+        let here: u8 = a + i < end ? small(source[a + i]) : 0;
+        if c == 61 && (here == 0 || here == 34 || here == 39) { return k + 1; }
+        if c == here { i = i + 1; } else { at_word = 0; }
+      }
+      if c == 59 { at_word = 1; i = 0; }
+    }
+    return MISSING;
+  }
+
+  fn glyph_of(f: u32, c: u32) -> u32 {
+    let t: u32 = t_codes[f];
+    if t == 0 { return 0; }
+    if f16(t) == 12 {
+      let n: u32 = f32(t + 12);
+      var low: u32 = 0;
+      var end: u32 = n;
+      for i: u32 in 0..20 {
+        if low >= end { return 0; }
+        let m: u32 = (low + end) >> 1;
+        let e: u32 = t + 16 + m * 12;
+        if c < f32(e) { end = m; } else if c > f32(e + 4) { low = m + 1; } else { return f32(e + 8) + c - f32(e); }
+      }
+      return 0;
+    }
+    let n: u32 = f16(t + 6);
+    if c > 0xFFFF { return 0; }
+    for i: u32 in 0..16384 {
+      if i * 2 >= n { return 0; }
+      let e: u32 = t + 14 + i * 2;
+      if f16(e) >= c {
+        let s: u32 = e + n + 2;
+        if f16(s) > c { return 0; }
+        let r: u32 = f16(s + n * 2);
+        if r == 0 { return (c + f16(s + n)) & 0xFFFF; }
+        let g: u32 = f16(s + n * 2 + r + (c - f16(s)) * 2);
+        return g == 0 ? 0 : (g + f16(s + n)) & 0xFFFF;
+      }
+    }
+    return 0;
+  }
+  // A character in a font, or in the first other font that has it: 31..24 the font, 23..0 the letter.
+  fn letter_for(f: u32, c: u32) -> u32 {
+    let g: u32 = glyph_of(f, c);
+    if g != 0 { return f << 24 | g; }
+    for i: u32 in 0..FONTS { if i < fonts_n { let o: u32 = glyph_of(i, c); if o != 0 { return i << 24 | o; } } }
+    return f << 24;
+  }
+  fn step_of(l: u32) -> u64 {  // how far to the next letter, for letters of the size 1
+    let f: u32 = l >> 24;
+    let g: u32 = zext(l[23:0], 32);
+    if fonts_n == 0 || t_units[f] == 0 { return HALF_1; }
+    return f64_div(real(f16(t_steps[f] + (g < t_steps_n[f] ? g : t_steps_n[f] - 1) * 4)), real(t_units[f]));
+  }
+
+  // A character of a text: 20..0 it, 31..24 how many bytes it takes.
+  fn character(a: u32, end: u32) -> u32 {
+    let c: u32 = zext(source[a], 32);
+    if c == 38 { let r: u32 = reference(a, end); return r == 0 ? 32'h1000026 : r; }
+    if c < 0xC0 { return 32'h1000000 | c; }
+    let d: u32 = zext(source[a + 1][5:0], 32);
+    if c < 0xE0 { return 32'h2000000 | (c & 31) << 6 | d; }
+    if c < 0xF0 { return 32'h3000000 | (c & 15) << 12 | d << 6 | zext(source[a + 2][5:0], 32); }
+    return 32'h4000000 | (c & 7) << 18 | d << 12 | zext(source[a + 2][5:0], 32) << 6 | zext(source[a + 3][5:0], 32);
+  }
+
+  reg pen_x: u64;              // where the next letter goes
+  reg pen_y: u64;
+  reg after_blank: u1;
+  reg text_font: u32;
+  reg text_at: u32;
+  reg text_end: u32;
+  proc place_text(e: u32, name: u8) {
+    if name == N_TEXT { pen_x = 0; pen_y = 0; after_blank = 1; }
+    let x: u32 = mark(e, N_X);
+    if x != MISSING { length_at(m_from[x], m_to[x], view_w); pen_x = num; }
+    let y: u32 = mark(e, N_Y);
+    if y != MISSING { length_at(m_from[y], m_to[y], view_h); pen_y = num; }
+    length_of(e, N_DX, view_w, 0);
+    pen_x = sum(pen_x, num);
+    length_of(e, N_DY, view_h, 0);
+    pen_y = sum(pen_y, num);
+  }
+  fn left_out(c: u32, was_blank: u1) -> u1 { return d_keeps[z] == 0 && was_blank == 1 && c <= 32; }
+  proc begin_letters(e: u32) {
+    if fonts_n == 0 || d_none[z] == 1 { return; }
+    text_font = font_for(d_font[z], d_font_end[z]);
+    text_at = e_marks[e];
+    text_end = e_marks_n[e];
+    q_n = 0;
+    // How long it is counts where it ends or has its middle at a place, and for the size of the picture.
+    var all: u64 = 0;
+    var i: u32 = text_at;
+    var was_blank: u1 = after_blank;
+    for k: u32 in 0..65536 {
+      if i < text_end {
+        let c: u32 = character(i, text_end);
+        let u: u32 = zext(c[20:0], 32);
+        i = i + (c >> 24);
+        if left_out(u, was_blank) == 0 { all = sum(all, by(step_of(letter_for(text_font, u < 32 ? 32 : u)), d_size[z])); }
+        was_blank = u <= 32;
+      }
+    }
+    if d_anchor[z] != 0 { pen_x = less(pen_x, d_anchor[z] == 1 ? by(all, HALF_1) : all); }
+    if measures == 1 {
+      if ROUND_PENS == 1 && d_lined[z] == 1 { widest = f64_max(widest, ONE); }
+      widest = f64_max(widest, d_width[z]);
+      let s: u64 = f64_div(d_size[z], real(t_units[text_font]));
+      let t: u64 = less(pen_y, f64_whole(by(s, real(t_rise[text_font])), 3));
+      let b: u64 = sum(pen_y, f64_whole(by(s, real(t_fall[text_font])), 3));
+      grow_found(map_x(pen_x, t), map_y(pen_x, t));
+      grow_found(map_x(sum(pen_x, all), t), map_y(sum(pen_x, all), t));
+      grow_found(map_x(pen_x, b), map_y(pen_x, b));
+      grow_found(map_x(sum(pen_x, all), b), map_y(sum(pen_x, all), b));
+      pen_x = sum(pen_x, all);
+      return;
+    }
+    parts_n = 0;
+    part = LETTERS;
+  }
+  // The outlines that a letter still needs: it may be made of others.
+  mem o_glyph: u32[64];
+  mem o_a: u64[64];
+  mem o_b: u64[64];
+  mem o_c: u64[64];
+  mem o_d: u64[64];
+  mem o_x: u64[64];
+  mem o_y: u64[64];
+  reg parts_n: u32;
+  reg parts_font: u32;
+  reg next_x: u64;
+  proc letters_step() {
+    if parts_n != 0 {
+      parts_n = parts_n - 1;
+      outline(parts_n);
+      if parts_n == 0 { pen_x = next_x; }
+      return;
+    }
+    if text_at >= text_end { end_path(); return; }
+    let c: u32 = character(text_at, text_end);
+    let u: u32 = zext(c[20:0], 32);
+    text_at = text_at + (c >> 24);
+    let skips: u1 = left_out(u, after_blank);
+    after_blank = u <= 32;
+    if skips == 1 { return; }
+    let l: u32 = letter_for(text_font, u < 32 ? 32 : u);
+    parts_font = l >> 24;
+    next_x = sum(pen_x, by(step_of(l), d_size[z]));
+    let s: u64 = f64_div(d_size[z], real(t_units[parts_font]));
+    o_glyph[0] = zext(l[23:0], 32);
+    o_a[0] = s;
+    o_b[0] = 0;
+    o_c[0] = 0;
+    o_d[0] = f64_neg(s);
+    o_x[0] = pen_x;
+    o_y[0] = pen_y;
+    parts_n = 1;
+  }
+  reg o_now: u32;
+  fn put_x(x: u64, y: u64) -> u64 { return sum(sum(by(o_a[o_now], x), by(o_c[o_now], y)), o_x[o_now]); }
+  fn put_y(x: u64, y: u64) -> u64 { return sum(sum(by(o_b[o_now], x), by(o_d[o_now], y)), o_y[o_now]); }
+  const OUTLINE: u32 = 4096;
+  mem g_on: u1[OUTLINE];
+  mem g_x: u64[OUTLINE];
+  mem g_y: u64[OUTLINE];
+  fn signed(v: u32) -> u64 { return f64_from_i32(v); }
+  proc outline(k: u32) {
+    o_now = k;
+    let f: u32 = parts_font;
+    let g: u32 = o_glyph[k];
+    let a: u32 = t_wide_places[f] == 1 ? f32(t_places[f] + g * 4) : f16(t_places[f] + g * 2) * 2;
+    let b: u32 = t_wide_places[f] == 1 ? f32(t_places[f] + g * 4 + 4) : f16(t_places[f] + g * 2 + 2) * 2;
+    if a == b { return; }
+    let t: u32 = t_glyphs[f] + a;
+    let ways: u32 = s16(t);
+    if ways[31] == 1 { made_of_others(t + 10); return; }
+    let n: u32 = ways == 0 ? 0 : f16(t + 10 + ways * 2 - 2) + 1;
+    if n == 0 || n > OUTLINE { return; }
+    var i: u32 = t + 10 + ways * 2 + 2 + f16(t + 10 + ways * 2);
+    var flags_at: u32 = i;
+    // The flags of the points, then how far each goes across, then up.
+    var again: u32 = 0;
+    var flag: u8 = 0;
+    var across: u32 = 0;
+    for j: u32 in 0..OUTLINE {
+      if j < n {
+        if again == 0 { flag = fonts[i]; i = i + 1; if flag[3] == 1 { again = zext(fonts[i], 32); i = i + 1; } } else { again = again - 1; }
+        across = across + (flag[1] == 1 ? 1 : (flag[4] == 1 ? 0 : 2));
+      }
+    }
+    var xi: u32 = i;
+    var yi: u32 = i + across;
+    i = flags_at;
+    again = 0;
+    var x: u32 = 0;
+    var y: u32 = 0;
+    for j: u32 in 0..OUTLINE {
+      if j < n {
+        if again == 0 { flag = fonts[i]; i = i + 1; if flag[3] == 1 { again = zext(fonts[i], 32); i = i + 1; } } else { again = again - 1; }
+        if flag[1] == 1 { x = flag[4] == 1 ? x + zext(fonts[xi], 32) : x - zext(fonts[xi], 32); xi = xi + 1; } else if flag[4] == 0 { x = x + s16(xi); xi = xi + 2; }
+        if flag[2] == 1 { y = flag[5] == 1 ? y + zext(fonts[yi], 32) : y - zext(fonts[yi], 32); yi = yi + 1; } else if flag[5] == 0 { y = y + s16(yi); yi = yi + 2; }
+        g_on[j] = flag[0];
+        g_x[j] = put_x(signed(x), signed(y));
+        g_y[j] = put_y(signed(x), signed(y));
+      }
+    }
+    var first: u32 = 0;
+    for w: u32 in 0..256 {
+      if w < ways {
+        let last: u32 = f16(t + 10 + w * 2);
+        if last >= first && last < n { way_of(first, last); }
+        first = last + 1;
+      }
+    }
+  }
+  proc way_of(first: u32, last: u32) {             // points not on the way are what it bends to, and between two is one that is
+    let n: u32 = last - first + 1;
+    var s: u32 = 0;
+    for j: u32 in 0..OUTLINE { if j < n { if g_on[first + n - 1 - j] == 1 { s = n - 1 - j; } } }
+    if g_on[first + s] == 1 { move_to(g_x[first + s], g_y[first + s]); } else {
+      move_to(by(sum(g_x[first], g_x[last]), HALF_1), by(sum(g_y[first], g_y[last]), HALF_1));
+      s = n - 1;
+    }
+    var off: u1 = 0;
+    var cx: u64 = 0;
+    var cy: u64 = 0;
+    for j: u32 in 1..4097 {
+      if j <= n {
+        let i: u32 = s + j;
+        let k: u32 = first + (i >= n ? i - n : i);
+        let x: u64 = g_x[k];
+        let y: u64 = g_y[k];
+        if g_on[k] == 1 {
+          if off == 1 { bend_once(cx, cy, x, y); } else { line_to(x, y); }
+          off = 0;
+        } else {
+          if off == 1 { bend_once(cx, cy, by(sum(cx, x), HALF_1), by(sum(cy, y), HALF_1)); }
+          cx = x;
+          cy = y;
+          off = 1;
+        }
+      }
+    }
+    if off == 1 { bend_once(cx, cy, begin_x, begin_y); }
+    close_way();
+  }
+  fn part_2_14(a: u32) -> u64 { return f64_div(signed(s16(a)), 0x40D0000000000000); }
+  proc made_of_others(a: u32) {
+    let k: u32 = o_now;
+    let ma: u64 = o_a[k];
+    let mb: u64 = o_b[k];
+    let mc: u64 = o_c[k];
+    let md: u64 = o_d[k];
+    let mx: u64 = o_x[k];
+    let my: u64 = o_y[k];
+    var i: u32 = a;
+    var n: u32 = parts_n;
+    for j: u32 in 0..32 {
+      let flags: u32 = f16(i);
+      let g: u32 = f16(i + 2);
+      let words: u1 = flags[0];
+      let x: u64 = flags[1] == 0 ? 0 : signed(words == 1 ? s16(i + 4) : sext(fonts[i + 4], 32));
+      let y: u64 = flags[1] == 0 ? 0 : signed(words == 1 ? s16(i + 6) : sext(fonts[i + 5], 32));
+      i = i + (words == 1 ? 8 : 6);
+      var a_1: u64 = ONE;
+      var b_1: u64 = 0;
+      var c_1: u64 = 0;
+      var d_1: u64 = ONE;
+      if flags[3] == 1 { a_1 = part_2_14(i); d_1 = a_1; i = i + 2; } else if flags[6] == 1 { a_1 = part_2_14(i); d_1 = part_2_14(i + 2); i = i + 4; } else if flags[7] == 1 {
+        a_1 = part_2_14(i);
+        b_1 = part_2_14(i + 2);
+        c_1 = part_2_14(i + 4);
+        d_1 = part_2_14(i + 6);
+        i = i + 8;
+      }
+      if n < 64 {
+        o_glyph[n] = g;
+        o_a[n] = sum(by(ma, a_1), by(mc, b_1));
+        o_b[n] = sum(by(mb, a_1), by(md, b_1));
+        o_c[n] = sum(by(ma, c_1), by(mc, d_1));
+        o_d[n] = sum(by(mb, c_1), by(md, d_1));
+        o_x[n] = sum(sum(by(ma, x), by(mc, y)), mx);
+        o_y[n] = sum(sum(by(mb, x), by(md, y)), my);
+        n = n + 1;
+      }
+      if flags[5] == 0 { parts_n = n; return; }
+    }
+    parts_n = n;
+  }
+
+  // How wide the characters of a text are, in 65,536ths of the letters' size. Its first line is a list of names of fonts, and
+  // is not part of it.
+  reg widths_n: u32;           // how many there were
+  proc begin_widths() {
+    let line_end: u32 = found_text(from, limit, 10, 0, 0, 1);
+    text_font = font_for(from, line_end);
+    text_at = line_end + 1;
+    widths_n = 0;
+    part = WIDTHS;
+  }
+  proc widths_step() {
+    for i: u32 in 0..64 {
+      if text_at >= limit { finish(); return; }
+      let c: u32 = character(text_at, limit);
+      text_at = text_at + (c >> 24);
+      target[to + widths_n] = f64_int(by(step_of(letter_for(text_font, zext(c[20:0], 32))), 0x40F0000000000000))[31:0];
+      widths_n = widths_n + 1;
+    }
+  }
+
+  // ----- paint --------------------------------------------------------------------------------------------------------------
+
+  // From the picture's dots to the plane of a gradient, in which it goes from 0 to 1, or to the dots of an embedded picture:
+  // in 2^24ths.
+  mem s_va: u64[SHAPES];
+  mem s_vb: u64[SHAPES];
+  mem s_vc: u64[SHAPES];
+  mem s_vd: u64[SHAPES];
+  mem s_vx: u64[SHAPES];
+  mem s_vy: u64[SHAPES];
+  mem s_how: u4[SHAPES];       // of a gradient: 0 from side to side, 1 round; 2..1 what comes beyond its ends: 0 the same colour, 1 back, 2 again
+  mem s_fx: u64[SHAPES];       // where a round one begins
+  mem s_fy: u64[SHAPES];
+  const RAMPS: u32 = 1024;
+  mem ramp: u32[RAMPS * 256];
+  reg ramps_n: u32;
+  fn many(v: u64) -> u64 { return whole(f64_whole(by(f64_max(f64_min(v, 0x41E0000000000000), 0xC1E0000000000000), 0x4170000000000000), 3)); }
+  // The plane that the matrix of the innermost depth plus 1 maps from is that of the paint.
+  proc paint_plane() {
+    let k: u32 = z;
+    let det: u64 = less(by(d_a[k], d_d[k]), by(d_b[k], d_c[k]));
+    let s: u32 = shapes_n - 1;
+    if det == 0 { s_paint[s] = NOTHING; return; }
+    let a: u64 = f64_div(d_d[k], det);
+    let b: u64 = f64_neg(f64_div(d_b[k], det));
+    let c: u64 = f64_neg(f64_div(d_c[k], det));
+    let d: u64 = f64_div(d_a[k], det);
+    let x: u64 = less(HALF_1, d_x[k]);
+    let y: u64 = less(HALF_1, d_y[k]);
+    s_va[s] = many(a);
+    s_vb[s] = many(b);
+    s_vc[s] = many(c);
+    s_vd[s] = many(d);
+    s_vx[s] = many(sum(by(a, x), by(c, y)));
+    s_vy[s] = many(sum(by(b, x), by(d, y)));
+  }
+  fn part_255(v: u64) -> u8 { return f64_int(f64_whole(by(f64_min(f64_max(v, 0), ONE), 0x406FE00000000000), 3))[7:0]; }
+  proc use_paint(v: u64, opacity: u64) {
+    let s: u32 = shapes_n - 1;
+    let op: u32 = zext(part_255(opacity), 32);
+    if v[33:32] == COLOUR {
+      s_paint[s] = COLOUR;
+      let a: u32 = zext(v[31:24], 32) * op;
+      s_colour[s] = cat(((a + 127) / 255)[7:0], v[23:0]);
+      return;
+    }
+    let e: u32 = v[31:0];
+    let stops: u32 = with_stops(e);
+    s_paint[s] = SHADES;
+    if stops == MISSING { s_paint[s] = NOTHING; return; }
+    if e_ramp[stops] == 0 { make_ramp(stops); }
+    if e_ramp[stops] == 0 { s_paint[s] = NOTHING; return; }
+    let r: u32 = e_ramp[stops] - 1;
+    s_colour[s] = cat(op[7:0], r[23:0]);
+    let spread: u32 = said(e, N_SPREAD_METHOD);
+    let how: u8 = spread == MISSING ? 112 : source[m_from[spread] + 2];
+    let kind: u1 = e_name[e] == N_RADIAL_GRADIENT;
+    s_how[s] = cat(1'd0, how == 102 ? 2'd1 : (how == 112 && spread != MISSING ? (source[m_from[spread]] == 114 ? 2'd2 : 2'd0) : 2'd0), kind);
+    deeper(d_e[z]);
+    let units: u32 = said(e, N_GRADIENT_UNITS);
+    let own: u1 = units != MISSING && source[m_from[units]] == 117;
+    if own == 0 {
+      if box_l == box_r || box_t == box_b { z = z - 1; s_paint[s] = NOTHING; return; }
+      turn(less(box_r, box_l), 0, 0, less(box_b, box_t), box_l, box_t);
+    }
+    let t: u32 = said(e, N_GRADIENT_TRANSFORM);
+    if t != MISSING { turns(m_from[t], m_to[t]); }
+    let w: u64 = own == 1 ? view_w : ONE;
+    let h: u64 = own == 1 ? view_h : ONE;
+    if kind == 0 {
+      said_length(e, N_X1, w, 0);
+      let x1: u64 = num;
+      said_length(e, N_Y1, h, 0);
+      let y1: u64 = num;
+      said_length(e, N_X2, w, w);
+      let dx: u64 = less(num, x1);
+      said_length(e, N_Y2, h, 0);
+      let dy: u64 = less(num, y1);
+      if dx == 0 && dy == 0 { s_paint[s] = COLOUR; s_colour[s] = ramp[r * 256 + 255]; } else { turn(dx, dy, f64_neg(dy), dx, x1, y1); paint_plane(); }
+    } else {
+      said_length(e, N_CX, w, by(w, HALF_1));
+      let cx: u64 = num;
+      said_length(e, N_CY, h, by(h, HALF_1));
+      let cy: u64 = num;
+      said_length(e, N_R, own == 1 ? plane() : ONE, own == 1 ? by(plane(), HALF_1) : HALF_1);
+      let radius_1: u64 = num;
+      said_length(e, N_FX, w, cx);
+      let fx: u64 = num;
+      said_length(e, N_FY, h, cy);
+      let fy: u64 = num;
+      if f64_lt(0, radius_1) == 0 { s_paint[s] = COLOUR; s_colour[s] = ramp[r * 256 + 255]; } else {
+        turn(radius_1, 0, 0, radius_1, cx, cy);
+        var gx: u64 = f64_div(less(fx, cx), radius_1);
+        var gy: u64 = f64_div(less(fy, cy), radius_1);
+        let far: u64 = f64_sqrt(sum(by(gx, gx), by(gy, gy)));
+        if f64_lt(far, 0x3FEFAE147AE147AE) == 0 { gx = f64_div(by(gx, 0x3FEFAE147AE147AE), far); gy = f64_div(by(gy, 0x3FEFAE147AE147AE), far); }
+        s_fx[s] = gx;
+        s_fy[s] = gy;
+        paint_plane();
+      }
+    }
+    z = z - 1;
+  }
+  // What a gradient, or one that it names, says.
+  fn said(e: u32, name: u8) -> u32 {
+    var g: u32 = e;
+    for i: u32 in 0..8 {
+      if g == MISSING { return MISSING; }
+      let m: u32 = mark(g, name);
+      if m != MISSING { return m; }
+      g = linked(g);
+    }
+    return MISSING;
+  }
+  proc said_length(e: u32, name: u8, all: u64, other: u64) {
+    let m: u32 = said(e, name);
+    got = 0;
+    if m != MISSING { length_at(m_from[m], m_to[m], all); }
+    if got == 0 { num = other; }
+  }
+  fn stop_from(e: u32) -> u32 {
+    var c: u32 = e;
+    for i: u32 in 0..1024 { if c == MISSING { return c; } if e_name[c] == N_STOP { return c; } c = e_next[c]; }
+    return MISSING;
+  }
+  fn with_stops(e: u32) -> u32 {
+    var g: u32 = e;
+    for i: u32 in 0..8 {
+      if g == MISSING { return MISSING; }
+      if stop_from(e_first[g]) != MISSING { return g; }
+      g = linked(g);
+    }
+    return MISSING;
+  }
+  reg stop_at: u64;            // of a stop
+  reg stop_part: u64;
+  proc read_stop(e: u32) {
+    shade = 0xFF000000;
+    stop_part = ONE;
+    let a: u32 = e_marks[e];
+    length_of(e, N_OFFSET, ONE, 0);
+    stop_at = f64_min(f64_max(num, 0), ONE);
+    for strong: u1 in 0..2 {
+      for i: u32 in 0..64 { if i < e_marks_n[e] { if m_strong[a + i] == strong { stop_says(m_name[a + i], m_from[a + i], m_to[a + i]); } } }
+      if strong == 0 && rules_n != 0 {
+        for r: u32 in 0..RULES { if r < rules_n { if fits(e, r) == 1 { for i: u32 in 0..64 { if i < r_marks_n[r] { let b: u32 = r_marks[r]; stop_says(m_name[b + i], m_from[b + i], m_to[b + i]); } } } } }
+      }
+    }
+    let al: u32 = zext(shade[31:24], 32) * zext(part_255(stop_part), 32);
+    shade = cat(((al + 127) / 255)[7:0], shade[23:0]);
+  }
+  proc stop_says(name: u8, a: u32, end: u32) {
+    if name == N_STOP_COLOR { let v: u64 = paint_of(a, end); if v == MANY { read_colour(a, end); } else { shade = v[31:0]; } }
+    if name == N_STOP_OPACITY { opaque(a, end); stop_part = num; }
+  }
+  proc make_ramp(e: u32) {
+    if ramps_n >= RAMPS { return; }
+    let base: u32 = ramps_n * 256;
+    var s: u32 = stop_from(e_first[e]);
+    read_stop(s);
+    var was_at: u64 = 0;
+    var was: u32 = shade;
+    var i: u32 = 0;
+    for k: u32 in 0..1024 {
+      if s != MISSING {
+        read_stop(s);
+        let now_at: u64 = f64_max(stop_at, was_at);
+        for j: u32 in 0..256 {
+          if i < 256 {
+            let t: u64 = f64_div(real(i), 0x406FE00000000000);
+            if f64_lt(now_at, t) == 0 && f64_lt(was_at, now_at) == 1 {
+              let f: u32 = f64_int(f64_whole(by(f64_div(less(t, was_at), less(now_at, was_at)), 0x40F0000000000000), 3))[31:0];
+              ramp[base + i] = cat(among(was[31:24], shade[31:24], f), among(was[23:16], shade[23:16], f), among(was[15:8], shade[15:8], f), among(was[7:0], shade[7:0], f));
+              i = i + 1;
+            }
+          }
+        }
+        was_at = now_at;
+        was = shade;
+        if i == 0 { ramp[base] = shade; }
+        s = stop_from(e_next[s]);
+      }
+    }
+    for j: u32 in 0..256 { if j >= i { ramp[base + j] = was; } }
+    ramps_n = ramps_n + 1;
+    e_ramp[e] = ramps_n;
+  }
+  fn among(a: u8, b: u8, f: u32) -> u8 { return ((zext(a, 32) * (65536 - f) + zext(b, 32) * f + 32768) >> 16)[7:0]; }
+
+  // ----- embedded pictures --------------------------------------------------------------------------------------------------
+
+  reg picture_n: u32;          // the shape is a picture, which is that one in the tables, plus 1
+  const PICTURES: u32 = 64;
+  mem v_at: u32[PICTURES];
+  mem v_wide: u32[PICTURES];
+  mem v_high: u32[PICTURES];
+  mem v_node: u32[PICTURES];
+  reg pictures_n: u32;
+  reg room_at: u32;            // where the next goes in `target`
+  reg spare_at: u32;           // and in `source`
+  reg data_at: u32;
+  reg data_end: u32;
+  reg data_n: u32;             // how many of the bits below are still to be written
+  reg data_bits: u32;
+  proc begin_picture(e: u32) {
+    if measures == 1 { picture_box(e, 0, 0); return; }
+    let m: u32 = mark(e, N_HREF);
+    if m == MISSING || pictures_n >= PICTURES { return; }
+    let comma: u32 = found_text(m_from[m], m_to[m], 44, 0, 0, 1);
+    if begins(m_from[m], m_to[m], 0x646174613A, 5) == 0 || comma == m_to[m] || source[comma - 1] != 52 { return; }
+    data_at = comma + 1;
+    data_end = m_to[m];
+    data_n = 0;
+    want_from = (spare_at + 7) & 0xFFFFFFF8;
+    want_limit = (spare_at + 7) & 0xFFFFFFF8;
+    part = UNPACKS;
+  }
+  fn sextet(c: u8) -> u32 {
+    if c >= 65 && c <= 90 { return zext(c - 65, 32); }
+    if c >= 97 && c <= 122 { return zext(c - 71, 32); }
+    if c >= 48 && c <= 57 { return zext(c + 4, 32); }
+    return c == 43 ? 62 : (c == 47 ? 63 : 64);
+  }
+  proc unpack_step() {
+    var i: u32 = data_at;
+    var o: u32 = want_limit;
+    var n: u32 = data_n;
+    var kept: u32 = data_bits;
+    for k: u32 in 0..256 {
+      if i < data_end && o < FROM {
+        let v: u32 = sextet(source[i]);
+        if v < 64 {
+          kept = kept << 6 | v;
+          n = n + 6;
+          if n >= 8 { n = n - 8; source[o] = (kept >> n[4:0])[7:0]; o = o + 1; }
+        }
+        i = i + 1;
+      }
+    }
+    data_at = i;
+    want_limit = o;
+    data_n = n;
+    data_bits = kept;
+    if i >= data_end || o >= FROM {
+      want_to = room_at;
+      want = source[want_from] == 0x89 ? 2'd1 : (source[want_from] == 0xFF ? 2'd2 : 2'd0);
+      part = source[want_from] == 0x89 || source[want_from] == 0xFF ? WAITS : WALKS;
+    }
+  }
+  proc unpacked() {
+    part = WALKS;
+    if want_wide == 0 || want_high == 0 || room_at + want_wide * want_high > TO { return; }
+    v_at[pictures_n] = room_at;
+    v_wide[pictures_n] = want_wide;
+    v_high[pictures_n] = want_high;
+    pictures_n = pictures_n + 1;
+    room_at = room_at + want_wide * want_high;
+    picture_n = pictures_n;
+    picture_box(d_e[z], want_wide, want_high);
+  }
+  proc picture_box(e: u32, w: u32, h: u32) {
+    q_n = 0;
+    length_of(e, N_WIDTH, view_w, real(w));
+    let bw: u64 = num;
+    length_of(e, N_HEIGHT, view_h, real(h));
+    let bh: u64 = num;
+    length_of(e, N_X, view_w, 0);
+    let x: u64 = num;
+    length_of(e, N_Y, view_h, 0);
+    turn(ONE, 0, 0, ONE, x, num);
+    if w != 0 { fit(e, 0, 0, real(w), real(h), bw, bh); }
+    let r: u64 = w == 0 ? bw : real(w);
+    let b: u64 = h == 0 ? bh : real(h);
+    move_to(0, 0);
+    line_to(r, 0);
+    line_to(r, b);
+    line_to(0, b);
+    close_way();
+    end_path();
+    picture_n = 0;
+  }
+  proc use_picture() {
+    s_paint[shapes_n - 1] = PICTURE;
+    s_colour[shapes_n - 1] = cat(part_255(d_fill_part[z]), 18'd0, (picture_n - 1)[5:0]);
+    paint_plane();
+  }
+
+  // ----- the dots -----------------------------------------------------------------------------------------------------------
+
+  // Row by row. In each, the shapes of the list come onto the row of the group that is open; its colours are multiplied by
+  // their alpha.
+  reg row: u32;
+  reg entry: u32;              // of the list
+  reg level: u32;
+  mem level_row: u32[32768];   // 16 of them, each 2048 dots
+  mem cover: u32[2064];        // how much of each dot is covered is the sum of these up to it, in 2^21ths
+  reg cover_l: u32;
+  reg cover_r: u32;
+  proc begin_rows() {
+    row = 0;
+    entry = 0;
+    level = 0;
+    part = ROWS;
+    begin_row();
+  }
+  proc begin_row() {
+    for i: u32 in 0..2048 { if i < wide { level_row[i] = 0; } }
+    entry = 0;
+    level = 0;
+    // The lines that begin here go to their shapes.
+    var l: u32 = row_first[row];
+    for i: u32 in 0..LINES {
+      if l == 0 { return; }
+      let then: u32 = l_next[l];
+      let s: u32 = l_shape[l];
+      l_next[l] = s_first[s];
+      s_first[s] = l;
+      l = then;
+    }
+  }
+  proc row_step() {
+    for k: u32 in 0..64 {
+      if entry >= shapes_n {
+        end_row();
+        return;
+      }
+      let s: u32 = entry;
+      entry = s + 1;
+      match s_kind[s] {
+        S_SHAPE => { if row >= s_top[s] && row < s_bottom[s] { shape_row(s); return; } }
+        S_GROUP | S_CUT | S_MASK => {
+          level = level + 1;
+          for i: u32 in 0..2048 { if i < wide { level_row[level * 2048 + i] = 0; } }
+          return;
+        }
+        S_GROUP_END => { end_group(s_colour[s_end[s]]); return; }
+        _ => { cut(s_colour[s][0]); return; }
+      }
+    }
+  }
+  proc end_group(opacity: u32) {
+    let from_at: u32 = level * 2048;
+    level = level - 1;
+    let onto: u32 = level * 2048;
+    for i: u32 in 0..2048 {
+      if i >= wide { return; }
+      let c: u32 = level_row[from_at + i];
+      if c != 0 { level_row[onto + i] = put_over(opacity == 255 ? c : lessened(c, opacity + (opacity >> 7)), level_row[onto + i]); }
+    }
+  }
+  proc cut(light: u1) {
+    let from_at: u32 = level * 2048;
+    level = level - 1;
+    let onto: u32 = level * 2048;
+    for i: u32 in 0..2048 {
+      if i >= wide { return; }
+      let c: u32 = level_row[from_at + i];
+      let a: u32 = light == 0 ? zext(c[31:24], 32) : (zext(c[23:16], 32) * 54 + zext(c[15:8], 32) * 183 + zext(c[7:0], 32) * 19) >> 8;
+      if a < 255 { level_row[onto + i] = lessened(level_row[onto + i], a + (a >> 7)); }
+    }
+  }
+  // Colours that are multiplied by their alpha: t 256ths of one, and one over another.
+  fn lessened(c: u32, t: u32) -> u32 {
+    let even: u32 = (((c & 0xFF00FF) * t) >> 8) & 0xFF00FF;
+    let odd: u32 = (((c >> 8) & 0xFF00FF) * t) & 0xFF00FF00;
+    return even | odd;
+  }
+  fn put_over(c: u32, d: u32) -> u32 {
+    let a: u32 = zext(c[31:24], 32);
+    if a == 255 { return c; }
+    return c + lessened(d, 256 - a - (a >> 7) + (a >> 7));
+  }
+  fn multiplied(c: u32) -> u32 {
+    let a: u32 = zext(c[31:24], 32);
+    if a == 255 { return c; }
+    return cat(c[31:24], part_of(c[23:16], a), part_of(c[15:8], a), part_of(c[7:0], a));
+  }
+  fn part_of(c: u8, a: u32) -> u8 {
+    let v: u32 = zext(c, 32) * a + 128;
+    return ((v + (v >> 8)) >> 8)[7:0];
+  }
+  fn divided(c: u32) -> u32 {
+    let a: u32 = zext(c[31:24], 32);
+    if a == 255 || a == 0 { return a == 0 ? 0 : c; }
+    return cat(c[31:24], divide(c[23:16], a), divide(c[15:8], a), divide(c[7:0], a));
+  }
+  fn divide(c: u8, a: u32) -> u8 {
+    let v: u32 = (zext(c, 32) * 255 + (a >> 1)) / a;
+    return v > 255 ? 255 : v[7:0];
+  }
+  proc end_row() {
+    for i: u32 in 0..2048 { if i < wide { target[to + row * wide + i] = divided(level_row[i]); } }
+    row = row + 1;
+    if row >= high { finish(); } else { begin_row(); }
+  }
+
+  proc shape_row(s: u32) {
+    cover_l = wide;
+    cover_r = 0;
+    var l: u32 = s_first[s];
+    var before_l: u32 = 0;
+    for i: u32 in 0..LINES {
+      if l != 0 {
+        let then: u32 = l_next[l];
+        line_row(l);
+        if sle(l_y1[l], (row + 1) << 8) == 1 {
+          // It ends here.
+          if before_l == 0 { s_first[s] = then; } else { l_next[before_l] = then; }
+        } else { before_l = l; }
+        l = then;
+      } else {
+        if cover_l < cover_r { sweep(s); }
+        return;
+      }
+    }
+  }
+  proc line_row(l: u32) {
+    let top: u32 = row << 8;
+    let y0: u32 = l_y0[l];
+    let y1: u32 = l_y1[l];
+    let ya: u32 = slt(y0, top) == 1 ? top : y0;
+    let yb: u32 = slt(top + 256, y1) == 1 ? top + 256 : y1;
+    let run: u64 = sext(l_x1[l] - l_x0[l], 64);
+    let rise: u64 = zext(y1 - y0, 64);
+    let slope: u64 = run == 0 ? 0 : (run[63] == 1 ? 0 - ((0 - run) << 20) / rise : (run << 20) / rise);
+    let xa: u32 = l_x0[l] + sar(slope * zext(ya - y0, 64), 20)[31:0];
+    let xb: u32 = l_x0[l] + sar(slope * zext(yb - y0, 64), 20)[31:0];
+    let h: u32 = (yb - ya) * 16;
+    span(xa, xb, l_up[l] == 1 ? 0 - h : h);
+  }
+  proc span(xa: u32, xb: u32, h: u32) {
+    let right: u32 = wide << 8;
+    var a: u32 = slt(xa, xb) == 1 ? xa : xb;
+    var b: u32 = slt(xa, xb) == 1 ? xb : xa;
+    if sle(b, 0) == 1 {
+      cover[0] = cover[0] + h * 512;
+      cover_l = 0;
+      if cover_r == 0 { cover_r = 1; }
+      return;
+    }
+    if sge(a, right) == 1 { cover_r = wide; return; }
+    if a[31] == 1 { a = 0; }
+    if sgt(b, right) == 1 { b = right; }
+    let i: u32 = a >> 8;
+    let j: u32 = b >> 8;
+    if i < cover_l { cover_l = i; }
+    if j + 2 > cover_r { cover_r = j + 2 > wide ? wide : j + 2; }
+    if i == j {
+      let f: u32 = (a & 255) + (b & 255);
+      cover[i] = cover[i] + h * (512 - f);
+      cover[i + 1] = cover[i + 1] + h * f;
+      return;
+    }
+    let all: u32 = b - a;
+    var done: u32 = 0;
+    var from_here: u32 = a;
+    for k: u32 in 0..2050 {
+      let c: u32 = i + k;
+      if c > j { return; }
+      let upto: u32 = c == j ? b : (c + 1) << 8;
+      let reached: u32 = c == j ? h : sdiv(h * (upto - a), all);
+      let f: u32 = (from_here - (c << 8)) + (upto - (c << 8));
+      cover[c] = cover[c] + (reached - done) * (512 - f);
+      cover[c + 1] = cover[c + 1] + (reached - done) * f;
+      done = reached;
+      from_here = upto;
+    }
+  }
+  fn sdiv(a: u32, b: u32) -> u32 { return a[31] == 1 ? 0 - (0 - a) / b : a / b; }
+  proc sweep(s: u32) {
+    var all: u32 = 0;
+    let base: u32 = level * 2048;
+    let paint: u2 = s_paint[s];
+    let flat: u32 = multiplied(s_colour[s]);
+    let odd: u1 = s_odd[s];
+    let u_step: u64 = s_va[s];
+    let v_step: u64 = s_vb[s];
+    let u_0: u64 = s_vx[s] + s_vc[s] * zext(row, 64);
+    let v_0: u64 = s_vy[s] + s_vd[s] * zext(row, 64);
+    for x: u32 in 0..2049 {
+      let i: u32 = cover_l + x;
+      if i >= wide || i >= cover_r && all == 0 {
+        for k: u32 in 0..3 { cover[i + k] = 0; }
+        return;
+      }
+      all = all + cover[i];
+      cover[i] = 0;
+      if all != 0 && paint != NOTHING {
+        var much: u32 = (all[31] == 1 ? 0 - all : all) >> 13;
+        if odd == 1 {
+          much = much & 511;
+          if much > 256 { much = 512 - much; }
+        } else if much > 256 { much = 256; }
+        if much != 0 {
+          var c: u32 = flat;
+          if paint >= SHADES {
+            let u: u64 = u_0 + u_step * zext(i, 64);
+            let v: u64 = v_0 + v_step * zext(i, 64);
+            c = paint == SHADES ? shaded(s, u, v) : pictured(s, u, v);
+          }
+          level_row[base + i] = put_over(much == 256 ? c : lessened(c, much), level_row[base + i]);
+        }
+      }
+    }
+  }
+  fn with_part(c: u32, a: u32) -> u32 {
+    let m: u32 = multiplied(c);
+    return a == 255 ? m : lessened(m, a + (a >> 7));
+  }
+  fn shaded(s: u32, u: u64, v: u64) -> u32 {
+    var t: u64 = u;
+    if s_how[s][0] == 1 {
+      let x: u64 = f64_div(signed_real(u), 0x4170000000000000);
+      let y: u64 = f64_div(signed_real(v), 0x4170000000000000);
+      let fx: u64 = s_fx[s];
+      let fy: u64 = s_fy[s];
+      if fx == 0 && fy == 0 { t = f64_int(by(f64_sqrt(sum(by(x, x), by(y, y))), 0x4170000000000000)); } else {
+        // How far from where it begins to its rim the place is.
+        let dx: u64 = less(x, fx);
+        let dy: u64 = less(y, fy);
+        let a: u64 = sum(by(dx, dx), by(dy, dy));
+        let b: u64 = sum(by(fx, dx), by(fy, dy));
+        let c: u64 = less(sum(by(fx, fx), by(fy, fy)), ONE);
+        t = a == 0 ? 0 : f64_int(by(f64_div(a, less(f64_sqrt(f64_max(less(by(b, b), by(a, c)), 0)), b)), 0x4170000000000000));
+      }
+    }
+    match s_how[s][2:1] {
+      0 => { t = t[63] == 1 ? 0 : (t > 16777215 ? 16777215 : t); }
+      1 => { t = t[24] == 1 ? zext(~t[23:0], 64) : zext(t[23:0], 64); }
+      _ => { t = zext(t[23:0], 64); }
+    }
+    let i: u32 = ((t[31:0] * 255 >> 8) + 32768) >> 16;
+    return with_part(ramp[zext(s_colour[s][23:0], 32) * 256 + i], zext(s_colour[s][31:24], 32));
+  }
+  fn signed_real(v: u64) -> u64 { return f64_from_int(v[63], v[63] == 1 ? 0 - v : v); }
+  fn pictured(s: u32, u: u64, v: u64) -> u32 {
+    let k: u32 = zext(s_colour[s][5:0], 32);
+    var x: u32 = u[63] == 1 ? 0 : u[55:24];
+    var y: u32 = v[63] == 1 ? 0 : v[55:24];
+    if x >= v_wide[k] { x = v_wide[k] - 1; }
+    if y >= v_high[k] { y = v_high[k] - 1; }
+    return with_part(target[v_at[k] + y * v_wide[k] + x], zext(s_colour[s][31:24], 32));
+  }
+
+  // ----- all of it ----------------------------------------------------------------------------------------------------------
+
+  proc finish() {
+    task = 0;
+    under_way = 0;
+    part = RESTS;
+  }
+  proc begin() {
+    under_way = 1;
+    if fonts_read == 0 { read_fonts(); }
+    if task == 3 { begin_widths(); return; }
+    part = READS;
+    at = from;
+    if limit - from > 3 && source[from] == 0xEF && source[from + 1] == 0xBB { at = from + 3; }
+    inside = MISSING;
+    nodes_n = 0;
+    marks_n = 0;
+    rules_n = 0;
+    shapes_n = 0;
+    lines_n = 1;
+    levels = 0;
+    ramps_n = 0;
+    pictures_n = 0;
+    picture_n = 0;
+    spare_at = limit;
+    room_at = to + wide * high;
+    after_shape = WALKS;
+    for i: u32 in 0..8192 { row_first[i] = 0; }
+    for i: u32 in 0..SHAPES { s_first[i] = 0; }
+    for i: u32 in 0..DEPTHS { ends_cut[i] = 0; }
+  }
+  proc reading_ends() {
+    // The size of the picture is that of its viewBox, or else what its shapes take.
+    if nodes_n == 0 || e_name[0] != N_SVG { view_w = 0; view_h = 0; finish(); return; }
+    let v: u32 = mark(0, N_VIEW_BOX);
+    if task == 1 {
+      measures = 1;
+      if v != MISSING {
+        p = m_from[v];
+        p_end = m_to[v];
+        numbers();
+        // A browser keeps these as binary32 numbers.
+        view_x = f64_from_f32(f32_from_f64(given[0]));
+        view_y = f64_from_f32(f32_from_f64(given[1]));
+        view_w = f64_from_f32(f32_from_f64(given[2]));
+        view_h = f64_from_f32(f32_from_f64(given[3]));
+        finish();
+        return;
+      }
+      view_x = 0;
+      view_y = 0;
+      view_w = 0x4072C00000000000;
+      view_h = 0x4062C00000000000;
+      found_any = 0;
+      widest = 0;
+    } else { measures = 0; }
+    z = 0;
+    plain_state(0);
+    d_a[0] = task == 1 ? ONE : scale;
+    d_b[0] = 0;
+    d_c[0] = 0;
+    d_d[0] = d_a[0];
+    d_x[0] = 0;
+    d_y[0] = 0;
+    d_e[0] = 0;
+    d_child[0] = 0;
+    d_only[0] = 1;
+    if task == 2 {
+      z = 0;
+      if v != MISSING && mark(0, N_WIDTH) != MISSING && mark(0, N_HEIGHT) != MISSING {
+        length_of(0, N_WIDTH, view_w, view_w);
+        let w: u64 = num;
+        length_of(0, N_HEIGHT, view_h, view_h);
+        fit(0, view_x, view_y, view_w, view_h, w, num);
+      } else { turn(ONE, 0, 0, ONE, f64_neg(view_x), f64_neg(view_y)); }
+    }
+    part = WALKS;
+  }
+  proc walk_ends() {
+    if measures == 1 {
+      if found_any == 0 { view_w = 0; view_h = 0; finish(); return; }
+      let line: u64 = found_l == found_r || found_t == found_b ? 0 : widest;
+      view_x = less(found_l, by(line, HALF_1));
+      view_y = less(found_t, by(line, HALF_1));
+      view_w = sum(less(found_r, found_l), line);
+      view_h = sum(less(found_b, found_t), line);
+      finish();
+      return;
+    }
+    begin_rows();
+  }
+  tick {
+    if task != 0 {
+      if under_way == 0 { begin(); } else {
+        for i: u32 in 0..8 {
+          match part {
+            READS => { read_step(); }
+            WALKS => { walk_step(); }
+            PATHS => { path_step(); }
+            FILLS => { outline_step(0); }
+            PENS => { outline_step(1); }
+            LETTERS => { letters_step(); }
+            UNPACKS => { unpack_step(); }
+            WAITS => { if want == 0 { unpacked(); } }
+            ROWS => { row_step(); }
+            WIDTHS => { widths_step(); }
+            _ => { }
+          }
+        }
+      }
+    }
+  }
+}

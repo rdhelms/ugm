@@ -34,7 +34,7 @@
 //             with "/" between names}, the file it holds; {"gzip": true}, the file that gzip compressed into it;
 //             {"range": [offset, length]}, the `length` bytes of the file from byte `offset`; {"c_array": a name}, the
 //             bytes of the array of that name in a C source file (cArray); {"append": an upstream id}, the file
-//             followed by the whole of that upstream file; {"option_rom":
+//             followed by the whole of that upstream file, or, with "steps" beside it, by what those make of it; {"option_rom":
 //             N}, the file completed as a PC option ROM of N bytes (optionRom), a change to the work that the part's
 //             notice states; {"tar": a path}, the file of that path in a tar archive; {"lzh": a name}, the file of that
 //             name in an LHA archive; {"code": {"module", "export"}}, what a function of UGM's own code returns for the
@@ -138,7 +138,7 @@ import { parseShot, type Shot } from './shot.ts';
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; bytes: Uint8Array | (() => Promise<Uint8Array>) }; // a function: what loads them, on the page (app.ts, setupsOf)
 export type Upstream = { url: string; bytes: number; sha256: string };
-export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string } | { option_rom: number }
+export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string; steps?: Step[] } | { option_rom: number }
   | { tar: string } | { lzh: string } | { code: { module: string; export: string } };
 export type Pinned = { path: string; from: string; steps: Step[]; bytes: number; sha256: string };
 export type Part = { name: string; licence: string; notice: string; licenceFiles: Pinned[]; source: Pinned[]; holds: string[] | null; bootSector: boolean };
@@ -183,7 +183,7 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'CC0-1.0': { name: 'the CC0 1.0 Universal dedication to the public domain', phrases: ['CC0 1.0 Universal', 'No trademark or patent rights held by Affirmer are waived'], source: false },
   'CC-BY-4.0': { name: 'the Creative Commons Attribution 4.0 International License', phrases: ['Attribution 4.0 International', 'retain the following if it is supplied by the Licensor with the Licensed Material'], source: false },
   'CC-BY-SA-4.0': { name: 'the Creative Commons Attribution-ShareAlike 4.0 International License', phrases: ['Attribution-ShareAlike 4.0 International', 'retain the following if it is supplied by the Licensor with the Licensed Material'], source: false },
-  'OFL-1.1': { name: 'the SIL Open Font License, version 1.1', phrases: ['SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007', 'must be distributed entirely under this license'], source: false },
+  'OFL-1.1': { name: 'the SIL Open Font License, version 1.1', phrases: ['Version 1.1 - 26 February 2007', 'The goals of the Open Font License (OFL) are to stimulate worldwide', 'must be distributed entirely under this license'], source: false },
   // What Amstrad allows of the ROMs of its computers and of Sinclair's, in the words of Cliff Lawson of Amstrad.
   'Amstrad-ROMs': { name: 'Amstrad\'s permission for the ROMs of its computers', phrases: ['Amstrad are happy for emulator writers to include images of our copyrighted', 'as long as the (c)opyright messages are not altered'], source: false },
   'Public-Domain': { name: 'its authors’ statement that it is in the public domain', phrases: ['Public Domain'], source: false },
@@ -316,10 +316,11 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       const path = text(y.path, `${what}: path`);
       if (!/^[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$/.test(path)) fail(`${what}: path is not names of letters, digits, _, - and . with / between them`);
       if (!(text(y.from, `${what}: from`) in upstream)) fail(`${what}: no upstream "${y.from}"`);
-      const steps = (Array.isArray(y.steps ?? []) ? (y.steps ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
+      const stepsOf = (list: unknown, what: string): Step[] => (Array.isArray(list ?? []) ? (list ?? []) as unknown[] : fail(`${what}: steps is not a list`)).map((st, i): Step => {
         const KINDS = ['zip', 'gzip', 'iso', 'fat', 'range', 'c_array', 'append', 'option_rom', 'tar', 'lzh', 'code'];
-        const z = obj(st, `${what}: step ${i}`, KINDS);
+        const z = obj(st, `${what}: step ${i}`, [...KINDS, 'steps']);
         if (KINDS.filter((k) => z[k] !== undefined).length !== 1) fail(`${what}: step ${i} has not exactly one of ${KINDS.slice(0, -1).join(', ')} and ${KINDS.at(-1)}`);
+        if (z.steps !== undefined && z.append === undefined) fail(`${what}: step ${i}: only append has steps`);
         if (z.range !== undefined) {
           const r = z.range;
           if (!Array.isArray(r) || r.length !== 2 || !Number.isSafeInteger(r[0]) || r[0] < 0 || !Number.isSafeInteger(r[1]) || r[1] <= 0) fail(`${what}: step ${i}: range is not [offset, length], whole numbers, the length positive`);
@@ -334,7 +335,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         if (z.c_array !== undefined) return { c_array: text(z.c_array, `${what}: step ${i}: c_array`) };
         if (z.append !== undefined) {
           if (!(text(z.append, `${what}: step ${i}: append`) in upstream)) fail(`${what}: step ${i}: no upstream "${z.append}"`);
-          return { append: z.append as string };
+          return { append: z.append as string, ...(z.steps === undefined ? {} : { steps: stepsOf(z.steps, `${what}: step ${i}: append`) }) };
         }
         if (z.option_rom !== undefined) {
           const n = z.option_rom;
@@ -349,6 +350,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
         }
         return z.zip !== undefined ? { zip: text(z.zip, `${what}: step ${i}: zip`) } : { iso: text(z.iso, `${what}: step ${i}: iso`) };
       });
+      const steps = stepsOf(y.steps, what);
       const out = { path, from: y.from as string, steps, bytes: size(y.bytes, what), sha256: hash(y.sha256, what) };
       // Parts may share a file, such as a licence's text, under one path; two different files may not.
       const same = JSON.stringify([out.from, out.steps, out.sha256]);

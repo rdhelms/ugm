@@ -1,0 +1,232 @@
+{
+  "machine": "scratch",
+  "upstream": {
+    "noto_sans": {
+      "url": "https://raw.githubusercontent.com/scratchfoundation/scratch-render-fonts/d66b0a82846245d9f4b8494b32590e6064c0a0ed/src/NotoSans-Medium.ttf",
+      "bytes": 452608,
+      "sha256": "c801b8d2522fb554678f17f4597158b1af3f9be3abd6ce35d5a3112a81e2bf39"
+    },
+    "handlee": {
+      "url": "https://raw.githubusercontent.com/scratchfoundation/scratch-render-fonts/d66b0a82846245d9f4b8494b32590e6064c0a0ed/src/handlee-regular.ttf",
+      "bytes": 39132,
+      "sha256": "7b99c0f291b5d52e06c66498a1d0dd6dff45a32e32d13be089c60d2d8dc00445"
+    },
+    "knewave": {
+      "url": "https://raw.githubusercontent.com/scratchfoundation/scratch-render-fonts/d66b0a82846245d9f4b8494b32590e6064c0a0ed/src/Knewave.ttf",
+      "bytes": 44664,
+      "sha256": "c946330c5735b693abc6ef280d9cfdb1f95d503a8ee55a21db0965cedcb2eaf9"
+    },
+    "griffy": {
+      "url": "https://raw.githubusercontent.com/scratchfoundation/scratch-render-fonts/d66b0a82846245d9f4b8494b32590e6064c0a0ed/src/Griffy-Regular.ttf",
+      "bytes": 208776,
+      "sha256": "c889c3f8d169631386a297eae8b5bdefbf8d06aa9f4f325faec31b9b5f38eeb5"
+    },
+    "noto_sans_licence": {
+      "url": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/notosans/OFL.txt",
+      "bytes": 4396,
+      "sha256": "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a"
+    },
+    "handlee_licence": {
+      "url": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/handlee/OFL.txt",
+      "bytes": 4418,
+      "sha256": "5f1f5510eff7922864bf326ffa1d4a62f01add5193e9367b542378e5a808b500"
+    },
+    "knewave_licence": {
+      "url": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/knewave/OFL.txt",
+      "bytes": 4419,
+      "sha256": "14b3fbd06078a869cf2ba96e6dacb852d373703c86ca7ad54a4cdd6e20fbab19"
+    },
+    "griffy_licence": {
+      "url": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/griffy/OFL.txt",
+      "bytes": 4483,
+      "sha256": "879ec56fcc9a961937fd24d542b3b7b3f2b8cb3236b7351e62d16719e25de14c"
+    },
+    "liberation_fonts": {
+      "url": "https://src.fedoraproject.org/repo/pkgs/liberation-fonts/liberation-fonts-ttf-2.1.5.tar.gz/sha512/b9f178fae43c9214ba6de36c6da613fcf59bd98084058afaaa9151d00f2406942bc360430be0a8f35ea6b5529146eef371c7cf75bdd7910403d449254f943fed/liberation-fonts-ttf-2.1.5.tar.gz",
+      "bytes": 2385008,
+      "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"
+    }
+  },
+  "served": {
+    "fonts": {
+      "name": "The fonts of Scratch projects",
+      "about": "The fonts that Scratch gives its projects, and Liberation Sans and Liberation Serif for what they are not made for: speech bubbles are written in letters as wide as those of Helvetica",
+      "file": {
+        "path": "fonts.ttf",
+        "from": "noto_sans",
+        "steps": [
+          {
+            "append": "handlee"
+          },
+          {
+            "append": "knewave"
+          },
+          {
+            "append": "griffy"
+          },
+          {
+            "append": "liberation_fonts",
+            "steps": [
+              {
+                "gzip": true
+              },
+              {
+                "tar": "liberation-fonts-ttf-2.1.5/LiberationSans-Regular.ttf"
+              }
+            ]
+          },
+          {
+            "append": "liberation_fonts",
+            "steps": [
+              {
+                "gzip": true
+              },
+              {
+                "tar": "liberation-fonts-ttf-2.1.5/LiberationSerif-Regular.ttf"
+              }
+            ]
+          }
+        ],
+        "bytes": 1549468,
+        "sha256": "a54baa3e69731ed7ac752d1c1d5adfb3865eda07dbc385ff6a873d0d3c3d1c42"
+      },
+      "parts": [
+        {
+          "name": "Noto Sans Medium",
+          "licence": "OFL-1.1",
+          "notice": "Noto Sans Medium 2.000. Copyright 2015 Google Inc. Noto is a trademark of Google Inc. Free under the SIL Open Font License, version 1.1 (its OFL.txt), with no warranty. The font is as Scratch publishes it.",
+          "licence_files": [
+            {
+              "path": "notosans/OFL.txt",
+              "from": "noto_sans_licence",
+              "steps": [],
+              "bytes": 4396,
+              "sha256": "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a"
+            }
+          ],
+          "source": []
+        },
+        {
+          "name": "Handlee",
+          "licence": "OFL-1.1",
+          "notice": "Handlee 1.001. Copyright (c) 2011, Admix Designs (http://www.admixdesigns.com/) with Reserved Font Name Handlee. Free under the SIL Open Font License, version 1.1 (its OFL.txt), with no warranty. The font is as Scratch publishes it.",
+          "licence_files": [
+            {
+              "path": "handlee/OFL.txt",
+              "from": "handlee_licence",
+              "steps": [],
+              "bytes": 4418,
+              "sha256": "5f1f5510eff7922864bf326ffa1d4a62f01add5193e9367b542378e5a808b500"
+            }
+          ],
+          "source": []
+        },
+        {
+          "name": "Knewave",
+          "licence": "OFL-1.1",
+          "notice": "Knewave 2.000. Copyright (c) 2010, 2011, Tyler Finck, with Reserved Font Name Knewave. Free under the SIL Open Font License, version 1.1 (its OFL.txt), with no warranty. The font is as Scratch publishes it.",
+          "licence_files": [
+            {
+              "path": "knewave/OFL.txt",
+              "from": "knewave_licence",
+              "steps": [],
+              "bytes": 4419,
+              "sha256": "14b3fbd06078a869cf2ba96e6dacb852d373703c86ca7ad54a4cdd6e20fbab19"
+            }
+          ],
+          "source": []
+        },
+        {
+          "name": "Griffy",
+          "licence": "OFL-1.1",
+          "notice": "Griffy 1.000. Copyright (c) 2012 by Font Diner, Inc DBA Neapolitan, with Reserved Font Name Griffy. Free under the SIL Open Font License, version 1.1 (its OFL.txt), with no warranty. The font is as Scratch publishes it.",
+          "licence_files": [
+            {
+              "path": "griffy/OFL.txt",
+              "from": "griffy_licence",
+              "steps": [],
+              "bytes": 4483,
+              "sha256": "879ec56fcc9a961937fd24d542b3b7b3f2b8cb3236b7351e62d16719e25de14c"
+            }
+          ],
+          "source": []
+        },
+        {
+          "name": "Liberation Sans and Liberation Serif",
+          "licence": "OFL-1.1",
+          "notice": "Liberation Fonts 2.1.5. Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation. Free under the SIL Open Font License, version 1.1 (its LICENSE), with no warranty. The fonts are as their makers published them.",
+          "licence_files": [
+            {
+              "path": "liberation/LICENSE",
+              "from": "liberation_fonts",
+              "steps": [
+                {
+                  "gzip": true
+                },
+                {
+                  "tar": "liberation-fonts-ttf-2.1.5/LICENSE"
+                }
+              ],
+              "bytes": 4414,
+              "sha256": "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "made": {
+    "paper_boat": {
+      "name": "Paper Boat",
+      "about": "a small game that UGM's own code makes",
+      "module": "checks/scratch-paper-boat.ts",
+      "export": "paperBoat"
+    }
+  },
+  "setups": [
+    {
+      "name": "A project",
+      "about": "The player of Scratch with a project whose file (.sb3) you give. To get the file of a project of yours, open it in Scratch and choose File, then Save to your computer. Projects of Scratch 3 run here, those saved by Scratch 2 (.sb2) or Scratch 1.4 (.sb) not yet; opened in Scratch 3 and saved again, they do. Nothing is fetched from the internet.",
+      "roots": [
+        "scratch"
+      ],
+      "storages": {
+        "project": {
+          "given": "the project (.sb3)",
+          "known_by": [
+            {
+              "named": [
+                "*.sb3"
+              ]
+            },
+            {
+              "named": [
+                "*.zip"
+              ],
+              "zip_holds": "project.json"
+            }
+          ]
+        },
+        "fonts": {
+          "served": "fonts"
+        }
+      }
+    },
+    {
+      "name": "Paper Boat",
+      "about": "The player of Scratch with a small game that UGM's own code makes: steer a paper boat down a river at night with the mouse or the arrow keys. Gather the floating lanterns and keep away from the rocks.",
+      "roots": [
+        "scratch"
+      ],
+      "storages": {
+        "project": {
+          "made": "paper_boat"
+        },
+        "fonts": {
+          "served": "fonts"
+        }
+      }
+    }
+  ]
+}

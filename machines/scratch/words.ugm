@@ -1,0 +1,452 @@
+// The words that a Scratch project is written in: first the kinds of blocks, then the names of their inputs and fields, the
+// names in project.json, and the values that menus have. The constant for each is its place in WORDS, which is also the
+// handle of its text (player.ugm).
+
+const WORDS_TEXT: u32 = 4644;
+const WORDS: u8[WORDS_TEXT] = [
+  "motion_movesteps|motion_turnright|motion_turnleft|motion_pointindirection|motion_pointtowards|motion_gotoxy|",
+  "motion_goto|motion_glidesecstoxy|motion_glideto|motion_ifonedgebounce|motion_setrotationstyle|motion_changexby|",
+  "motion_setx|motion_changeyby|motion_sety|motion_xposition|motion_yposition|motion_direction|looks_say|",
+  "looks_sayforsecs|looks_think|looks_thinkforsecs|looks_show|looks_hide|looks_switchcostumeto|looks_nextcostume|",
+  "looks_switchbackdropto|looks_switchbackdroptoandwait|looks_nextbackdrop|looks_changeeffectby|looks_seteffectto|",
+  "looks_cleargraphiceffects|looks_changesizeby|looks_setsizeto|looks_gotofrontback|looks_goforwardbackwardlayers|",
+  "looks_size|looks_costumenumbername|looks_backdropnumbername|sound_play|sound_playuntildone|sound_stopallsounds|",
+  "sound_setvolumeto|sound_changevolumeby|sound_volume|sound_seteffectto|sound_changeeffectby|sound_cleareffects|",
+  "event_broadcast|event_broadcastandwait|control_repeat|control_repeat_until|control_while|control_for_each|",
+  "control_forever|control_wait|control_wait_until|control_if|control_if_else|control_all_at_once|control_stop|",
+  "control_create_clone_of|control_delete_this_clone|control_get_counter|control_incr_counter|control_clear_counter|",
+  "sensing_touchingobject|sensing_touchingcolor|sensing_coloristouchingcolor|sensing_distanceto|sensing_timer|",
+  "sensing_resettimer|sensing_of|sensing_mousex|sensing_mousey|sensing_mousedown|sensing_setdragmode|",
+  "sensing_keypressed|sensing_current|sensing_dayssince2000|sensing_loudness|sensing_loud|sensing_askandwait|",
+  "sensing_answer|sensing_username|operator_add|operator_subtract|operator_multiply|operator_divide|operator_lt|",
+  "operator_equals|operator_gt|operator_and|operator_or|operator_not|operator_random|operator_join|",
+  "operator_letter_of|operator_length|operator_contains|operator_mod|operator_round|operator_mathop|data_variable|",
+  "data_setvariableto|data_changevariableby|data_hidevariable|data_showvariable|data_listcontents|data_addtolist|",
+  "data_deleteoflist|data_deletealloflist|data_insertatlist|data_replaceitemoflist|data_itemoflist|",
+  "data_itemnumoflist|data_lengthoflist|data_listcontainsitem|data_hidelist|data_showlist|procedures_call|",
+  "argument_reporter_string_number|argument_reporter_boolean|pen_clear|pen_stamp|pen_penDown|pen_penUp|",
+  "pen_setPenColorToColor|pen_changePenColorParamBy|pen_setPenColorParamTo|pen_changePenSizeBy|pen_setPenSizeTo|",
+  "pen_setPenShadeToNumber|pen_changePenShadeBy|pen_setPenHueToNumber|pen_changePenHueBy|music_playDrumForBeats|",
+  "music_restForBeats|music_playNoteForBeats|music_setInstrument|music_setTempo|music_changeTempo|music_getTempo|",
+  "event_whenflagclicked|event_whenkeypressed|event_whenthisspriteclicked|event_whenstageclicked|",
+  "event_whenbackdropswitchesto|event_whenbroadcastreceived|control_start_as_clone|event_whentouchingobject|",
+  "event_whengreaterthan|STEPS|DEGREES|DIRECTION|TOWARDS|X|Y|TO|SECS|STYLE|DX|DY|MESSAGE|COSTUME|BACKDROP|EFFECT|",
+  "CHANGE|VALUE|SIZE|FRONT_BACK|FORWARD_BACKWARD|NUM|NUMBER_NAME|SOUND_MENU|VOLUME|BROADCAST_INPUT|DURATION|",
+  "STOP_OPTION|CLONE_OPTION|TOUCHINGOBJECTMENU|COLOR|COLOR2|DISTANCETOMENU|PROPERTY|OBJECT|DRAG_MODE|KEY_OPTION|",
+  "CURRENTMENU|QUESTION|NUM1|NUM2|OPERAND1|OPERAND2|OPERAND|FROM|STRING1|STRING2|LETTER|STRING|OPERATOR|COLOR_PARAM|",
+  "SHADE|HUE|DRUM|BEATS|NOTE|INSTRUMENT|TEMPO|procedures_definition|procedures_prototype|targets|monitors|name|",
+  "isStage|layerOrder|variables|lists|broadcasts|blocks|costumes|sounds|currentCostume|volume|visible|x|y|size|",
+  "direction|draggable|rotationStyle|tempo|opcode|next|parent|inputs|fields|shadow|topLevel|mutation|proccode|",
+  "argumentnames|argumentids|argumentdefaults|warp|true|false|assetId|md5ext|dataFormat|bitmapResolution|",
+  "rotationCenterX|rotationCenterY|png|svg|jpg|jpeg|bmp|gif|wav|mp3|rate|sampleCount|id|mode|params|spriteName|",
+  "value|width|height|sliderMin|sliderMax|isDiscrete|default|large|slider|list|custom_block|SUBSTACK|SUBSTACK2|",
+  "TIMES|CONDITION|VARIABLE|LIST|ITEM|INDEX|BROADCAST_OPTION|WHENGREATERTHANMENU|_mouse_|_random_|_edge_|_myself_|",
+  "_stage_|all around|left-right|don't rotate|next costume|previous costume|next backdrop|previous backdrop|",
+  "random backdrop|color|fisheye|whirl|pixelate|mosaic|brightness|ghost|pitch|pan|saturation|transparency|front|",
+  "back|forward|backward|number|all|this script|other scripts in sprite|other scripts in stage|last|random|any|",
+  "background #|backdrop #|backdrop name|x position|y position|costume #|costume name|timer|loudness|year|month|",
+  "date|dayofweek|hour|minute|second|space|left arrow|up arrow|right arrow|down arrow|enter|abs|floor|ceiling|sqrt|",
+  "sin|cos|tan|asin|acos|atan|ln|log|e ^|10 ^|Infinity|NaN|undefined|null|project.json|objName|Sans Serif|Serif|",
+  "Handwriting|Marker|Curly|Pixel|Scratch|"
+];
+const WORDS_N: u32 = 374;
+const BLOCK_KINDS: u32 = 153;
+const K_NOTHING: u32 = 0;
+const K_MOTION_MOVESTEPS: u32 = 1;
+const K_MOTION_TURNRIGHT: u32 = 2;
+const K_MOTION_TURNLEFT: u32 = 3;
+const K_MOTION_POINTINDIRECTION: u32 = 4;
+const K_MOTION_POINTTOWARDS: u32 = 5;
+const K_MOTION_GOTOXY: u32 = 6;
+const K_MOTION_GOTO: u32 = 7;
+const K_MOTION_GLIDESECSTOXY: u32 = 8;
+const K_MOTION_GLIDETO: u32 = 9;
+const K_MOTION_IFONEDGEBOUNCE: u32 = 10;
+const K_MOTION_SETROTATIONSTYLE: u32 = 11;
+const K_MOTION_CHANGEXBY: u32 = 12;
+const K_MOTION_SETX: u32 = 13;
+const K_MOTION_CHANGEYBY: u32 = 14;
+const K_MOTION_SETY: u32 = 15;
+const K_MOTION_XPOSITION: u32 = 16;
+const K_MOTION_YPOSITION: u32 = 17;
+const K_MOTION_DIRECTION: u32 = 18;
+const K_LOOKS_SAY: u32 = 19;
+const K_LOOKS_SAYFORSECS: u32 = 20;
+const K_LOOKS_THINK: u32 = 21;
+const K_LOOKS_THINKFORSECS: u32 = 22;
+const K_LOOKS_SHOW: u32 = 23;
+const K_LOOKS_HIDE: u32 = 24;
+const K_LOOKS_SWITCHCOSTUMETO: u32 = 25;
+const K_LOOKS_NEXTCOSTUME: u32 = 26;
+const K_LOOKS_SWITCHBACKDROPTO: u32 = 27;
+const K_LOOKS_SWITCHBACKDROPTOANDWAIT: u32 = 28;
+const K_LOOKS_NEXTBACKDROP: u32 = 29;
+const K_LOOKS_CHANGEEFFECTBY: u32 = 30;
+const K_LOOKS_SETEFFECTTO: u32 = 31;
+const K_LOOKS_CLEARGRAPHICEFFECTS: u32 = 32;
+const K_LOOKS_CHANGESIZEBY: u32 = 33;
+const K_LOOKS_SETSIZETO: u32 = 34;
+const K_LOOKS_GOTOFRONTBACK: u32 = 35;
+const K_LOOKS_GOFORWARDBACKWARDLAYERS: u32 = 36;
+const K_LOOKS_SIZE: u32 = 37;
+const K_LOOKS_COSTUMENUMBERNAME: u32 = 38;
+const K_LOOKS_BACKDROPNUMBERNAME: u32 = 39;
+const K_SOUND_PLAY: u32 = 40;
+const K_SOUND_PLAYUNTILDONE: u32 = 41;
+const K_SOUND_STOPALLSOUNDS: u32 = 42;
+const K_SOUND_SETVOLUMETO: u32 = 43;
+const K_SOUND_CHANGEVOLUMEBY: u32 = 44;
+const K_SOUND_VOLUME: u32 = 45;
+const K_SOUND_SETEFFECTTO: u32 = 46;
+const K_SOUND_CHANGEEFFECTBY: u32 = 47;
+const K_SOUND_CLEAREFFECTS: u32 = 48;
+const K_EVENT_BROADCAST: u32 = 49;
+const K_EVENT_BROADCASTANDWAIT: u32 = 50;
+const K_CONTROL_REPEAT: u32 = 51;
+const K_CONTROL_REPEAT_UNTIL: u32 = 52;
+const K_CONTROL_WHILE: u32 = 53;
+const K_CONTROL_FOR_EACH: u32 = 54;
+const K_CONTROL_FOREVER: u32 = 55;
+const K_CONTROL_WAIT: u32 = 56;
+const K_CONTROL_WAIT_UNTIL: u32 = 57;
+const K_CONTROL_IF: u32 = 58;
+const K_CONTROL_IF_ELSE: u32 = 59;
+const K_CONTROL_ALL_AT_ONCE: u32 = 60;
+const K_CONTROL_STOP: u32 = 61;
+const K_CONTROL_CREATE_CLONE_OF: u32 = 62;
+const K_CONTROL_DELETE_THIS_CLONE: u32 = 63;
+const K_CONTROL_GET_COUNTER: u32 = 64;
+const K_CONTROL_INCR_COUNTER: u32 = 65;
+const K_CONTROL_CLEAR_COUNTER: u32 = 66;
+const K_SENSING_TOUCHINGOBJECT: u32 = 67;
+const K_SENSING_TOUCHINGCOLOR: u32 = 68;
+const K_SENSING_COLORISTOUCHINGCOLOR: u32 = 69;
+const K_SENSING_DISTANCETO: u32 = 70;
+const K_SENSING_TIMER: u32 = 71;
+const K_SENSING_RESETTIMER: u32 = 72;
+const K_SENSING_OF: u32 = 73;
+const K_SENSING_MOUSEX: u32 = 74;
+const K_SENSING_MOUSEY: u32 = 75;
+const K_SENSING_MOUSEDOWN: u32 = 76;
+const K_SENSING_SETDRAGMODE: u32 = 77;
+const K_SENSING_KEYPRESSED: u32 = 78;
+const K_SENSING_CURRENT: u32 = 79;
+const K_SENSING_DAYSSINCE2000: u32 = 80;
+const K_SENSING_LOUDNESS: u32 = 81;
+const K_SENSING_LOUD: u32 = 82;
+const K_SENSING_ASKANDWAIT: u32 = 83;
+const K_SENSING_ANSWER: u32 = 84;
+const K_SENSING_USERNAME: u32 = 85;
+const K_OPERATOR_ADD: u32 = 86;
+const K_OPERATOR_SUBTRACT: u32 = 87;
+const K_OPERATOR_MULTIPLY: u32 = 88;
+const K_OPERATOR_DIVIDE: u32 = 89;
+const K_OPERATOR_LT: u32 = 90;
+const K_OPERATOR_EQUALS: u32 = 91;
+const K_OPERATOR_GT: u32 = 92;
+const K_OPERATOR_AND: u32 = 93;
+const K_OPERATOR_OR: u32 = 94;
+const K_OPERATOR_NOT: u32 = 95;
+const K_OPERATOR_RANDOM: u32 = 96;
+const K_OPERATOR_JOIN: u32 = 97;
+const K_OPERATOR_LETTER_OF: u32 = 98;
+const K_OPERATOR_LENGTH: u32 = 99;
+const K_OPERATOR_CONTAINS: u32 = 100;
+const K_OPERATOR_MOD: u32 = 101;
+const K_OPERATOR_ROUND: u32 = 102;
+const K_OPERATOR_MATHOP: u32 = 103;
+const K_DATA_VARIABLE: u32 = 104;
+const K_DATA_SETVARIABLETO: u32 = 105;
+const K_DATA_CHANGEVARIABLEBY: u32 = 106;
+const K_DATA_HIDEVARIABLE: u32 = 107;
+const K_DATA_SHOWVARIABLE: u32 = 108;
+const K_DATA_LISTCONTENTS: u32 = 109;
+const K_DATA_ADDTOLIST: u32 = 110;
+const K_DATA_DELETEOFLIST: u32 = 111;
+const K_DATA_DELETEALLOFLIST: u32 = 112;
+const K_DATA_INSERTATLIST: u32 = 113;
+const K_DATA_REPLACEITEMOFLIST: u32 = 114;
+const K_DATA_ITEMOFLIST: u32 = 115;
+const K_DATA_ITEMNUMOFLIST: u32 = 116;
+const K_DATA_LENGTHOFLIST: u32 = 117;
+const K_DATA_LISTCONTAINSITEM: u32 = 118;
+const K_DATA_HIDELIST: u32 = 119;
+const K_DATA_SHOWLIST: u32 = 120;
+const K_PROCEDURES_CALL: u32 = 121;
+const K_ARGUMENT_REPORTER_STRING_NUMBER: u32 = 122;
+const K_ARGUMENT_REPORTER_BOOLEAN: u32 = 123;
+const K_PEN_CLEAR: u32 = 124;
+const K_PEN_STAMP: u32 = 125;
+const K_PEN_PENDOWN: u32 = 126;
+const K_PEN_PENUP: u32 = 127;
+const K_PEN_SETPENCOLORTOCOLOR: u32 = 128;
+const K_PEN_CHANGEPENCOLORPARAMBY: u32 = 129;
+const K_PEN_SETPENCOLORPARAMTO: u32 = 130;
+const K_PEN_CHANGEPENSIZEBY: u32 = 131;
+const K_PEN_SETPENSIZETO: u32 = 132;
+const K_PEN_SETPENSHADETONUMBER: u32 = 133;
+const K_PEN_CHANGEPENSHADEBY: u32 = 134;
+const K_PEN_SETPENHUETONUMBER: u32 = 135;
+const K_PEN_CHANGEPENHUEBY: u32 = 136;
+const K_MUSIC_PLAYDRUMFORBEATS: u32 = 137;
+const K_MUSIC_RESTFORBEATS: u32 = 138;
+const K_MUSIC_PLAYNOTEFORBEATS: u32 = 139;
+const K_MUSIC_SETINSTRUMENT: u32 = 140;
+const K_MUSIC_SETTEMPO: u32 = 141;
+const K_MUSIC_CHANGETEMPO: u32 = 142;
+const K_MUSIC_GETTEMPO: u32 = 143;
+const K_EVENT_WHENFLAGCLICKED: u32 = 144;
+const K_EVENT_WHENKEYPRESSED: u32 = 145;
+const K_EVENT_WHENTHISSPRITECLICKED: u32 = 146;
+const K_EVENT_WHENSTAGECLICKED: u32 = 147;
+const K_EVENT_WHENBACKDROPSWITCHESTO: u32 = 148;
+const K_EVENT_WHENBROADCASTRECEIVED: u32 = 149;
+const K_CONTROL_START_AS_CLONE: u32 = 150;
+const K_EVENT_WHENTOUCHINGOBJECT: u32 = 151;
+const K_EVENT_WHENGREATERTHAN: u32 = 152;
+const K_STEPS: u32 = 153;
+const K_DEGREES: u32 = 154;
+const K_DIRECTION: u32 = 155;
+const K_TOWARDS: u32 = 156;
+const K_X: u32 = 157;
+const K_Y: u32 = 158;
+const K_TO: u32 = 159;
+const K_SECS: u32 = 160;
+const K_STYLE: u32 = 161;
+const K_DX: u32 = 162;
+const K_DY: u32 = 163;
+const K_MESSAGE: u32 = 164;
+const K_COSTUME: u32 = 165;
+const K_BACKDROP: u32 = 166;
+const K_EFFECT: u32 = 167;
+const K_CHANGE: u32 = 168;
+const K_VALUE: u32 = 169;
+const K_SIZE: u32 = 170;
+const K_FRONT_BACK: u32 = 171;
+const K_FORWARD_BACKWARD: u32 = 172;
+const K_NUM: u32 = 173;
+const K_NUMBER_NAME: u32 = 174;
+const K_SOUND_MENU: u32 = 175;
+const K_VOLUME: u32 = 176;
+const K_BROADCAST_INPUT: u32 = 177;
+const K_DURATION: u32 = 178;
+const K_STOP_OPTION: u32 = 179;
+const K_CLONE_OPTION: u32 = 180;
+const K_TOUCHINGOBJECTMENU: u32 = 181;
+const K_COLOR: u32 = 182;
+const K_COLOR2: u32 = 183;
+const K_DISTANCETOMENU: u32 = 184;
+const K_PROPERTY: u32 = 185;
+const K_OBJECT: u32 = 186;
+const K_DRAG_MODE: u32 = 187;
+const K_KEY_OPTION: u32 = 188;
+const K_CURRENTMENU: u32 = 189;
+const K_QUESTION: u32 = 190;
+const K_NUM1: u32 = 191;
+const K_NUM2: u32 = 192;
+const K_OPERAND1: u32 = 193;
+const K_OPERAND2: u32 = 194;
+const K_OPERAND: u32 = 195;
+const K_FROM: u32 = 196;
+const K_STRING1: u32 = 197;
+const K_STRING2: u32 = 198;
+const K_LETTER: u32 = 199;
+const K_STRING: u32 = 200;
+const K_OPERATOR: u32 = 201;
+const K_COLOR_PARAM: u32 = 202;
+const K_SHADE: u32 = 203;
+const K_HUE: u32 = 204;
+const K_DRUM: u32 = 205;
+const K_BEATS: u32 = 206;
+const K_NOTE: u32 = 207;
+const K_INSTRUMENT: u32 = 208;
+const K_TEMPO: u32 = 209;
+const K_PROCEDURES_DEFINITION: u32 = 210;
+const K_PROCEDURES_PROTOTYPE: u32 = 211;
+const K_TARGETS: u32 = 212;
+const K_MONITORS: u32 = 213;
+const K_NAME: u32 = 214;
+const K_ISSTAGE: u32 = 215;
+const K_LAYERORDER: u32 = 216;
+const K_VARIABLES: u32 = 217;
+const K_LISTS: u32 = 218;
+const K_BROADCASTS: u32 = 219;
+const K_BLOCKS: u32 = 220;
+const K_COSTUMES: u32 = 221;
+const K_SOUNDS: u32 = 222;
+const K_CURRENTCOSTUME: u32 = 223;
+const K_VOLUME_LOW: u32 = 224;
+const K_VISIBLE: u32 = 225;
+const K_X_LOW: u32 = 226;
+const K_Y_LOW: u32 = 227;
+const K_SIZE_LOW: u32 = 228;
+const K_DIRECTION_LOW: u32 = 229;
+const K_DRAGGABLE: u32 = 230;
+const K_ROTATIONSTYLE: u32 = 231;
+const K_TEMPO_LOW: u32 = 232;
+const K_OPCODE: u32 = 233;
+const K_NEXT: u32 = 234;
+const K_PARENT: u32 = 235;
+const K_INPUTS: u32 = 236;
+const K_FIELDS: u32 = 237;
+const K_SHADOW: u32 = 238;
+const K_TOPLEVEL: u32 = 239;
+const K_MUTATION: u32 = 240;
+const K_PROCCODE: u32 = 241;
+const K_ARGUMENTNAMES: u32 = 242;
+const K_ARGUMENTIDS: u32 = 243;
+const K_ARGUMENTDEFAULTS: u32 = 244;
+const K_WARP: u32 = 245;
+const K_TRUE: u32 = 246;
+const K_FALSE: u32 = 247;
+const K_ASSETID: u32 = 248;
+const K_MD5EXT: u32 = 249;
+const K_DATAFORMAT: u32 = 250;
+const K_BITMAPRESOLUTION: u32 = 251;
+const K_ROTATIONCENTERX: u32 = 252;
+const K_ROTATIONCENTERY: u32 = 253;
+const K_PNG: u32 = 254;
+const K_SVG: u32 = 255;
+const K_JPG: u32 = 256;
+const K_JPEG: u32 = 257;
+const K_BMP: u32 = 258;
+const K_GIF: u32 = 259;
+const K_WAV: u32 = 260;
+const K_MP3: u32 = 261;
+const K_RATE: u32 = 262;
+const K_SAMPLECOUNT: u32 = 263;
+const K_ID: u32 = 264;
+const K_MODE: u32 = 265;
+const K_PARAMS: u32 = 266;
+const K_SPRITENAME: u32 = 267;
+const K_VALUE_LOW: u32 = 268;
+const K_WIDTH: u32 = 269;
+const K_HEIGHT: u32 = 270;
+const K_SLIDERMIN: u32 = 271;
+const K_SLIDERMAX: u32 = 272;
+const K_ISDISCRETE: u32 = 273;
+const K_DEFAULT: u32 = 274;
+const K_LARGE: u32 = 275;
+const K_SLIDER: u32 = 276;
+const K_LIST: u32 = 277;
+const K_CUSTOM_BLOCK: u32 = 278;
+const K_SUBSTACK: u32 = 279;
+const K_SUBSTACK2: u32 = 280;
+const K_TIMES: u32 = 281;
+const K_CONDITION: u32 = 282;
+const K_VARIABLE: u32 = 283;
+const K_LIST_2: u32 = 284;
+const K_ITEM: u32 = 285;
+const K_INDEX: u32 = 286;
+const K_BROADCAST_OPTION: u32 = 287;
+const K_WHENGREATERTHANMENU: u32 = 288;
+const K_THE_MOUSE: u32 = 289;
+const K_THE_RANDOM: u32 = 290;
+const K_THE_EDGE: u32 = 291;
+const K_THE_MYSELF: u32 = 292;
+const K_THE_STAGE: u32 = 293;
+const K_ALL_AROUND: u32 = 294;
+const K_LEFT_RIGHT: u32 = 295;
+const K_DONT_ROTATE: u32 = 296;
+const K_NEXT_COSTUME: u32 = 297;
+const K_PREVIOUS_COSTUME: u32 = 298;
+const K_NEXT_BACKDROP: u32 = 299;
+const K_PREVIOUS_BACKDROP: u32 = 300;
+const K_RANDOM_BACKDROP: u32 = 301;
+const K_COLOR_LOW: u32 = 302;
+const K_FISHEYE: u32 = 303;
+const K_WHIRL: u32 = 304;
+const K_PIXELATE: u32 = 305;
+const K_MOSAIC: u32 = 306;
+const K_BRIGHTNESS: u32 = 307;
+const K_GHOST: u32 = 308;
+const K_PITCH: u32 = 309;
+const K_PAN: u32 = 310;
+const K_SATURATION: u32 = 311;
+const K_TRANSPARENCY: u32 = 312;
+const K_FRONT: u32 = 313;
+const K_BACK: u32 = 314;
+const K_FORWARD: u32 = 315;
+const K_BACKWARD: u32 = 316;
+const K_NUMBER: u32 = 317;
+const K_ALL: u32 = 318;
+const K_THIS_SCRIPT: u32 = 319;
+const K_OTHER_SCRIPTS_IN_SPRITE: u32 = 320;
+const K_OTHER_SCRIPTS_IN_STAGE: u32 = 321;
+const K_LAST: u32 = 322;
+const K_RANDOM: u32 = 323;
+const K_ANY: u32 = 324;
+const K_BACKGROUND_N: u32 = 325;
+const K_BACKDROP_N: u32 = 326;
+const K_BACKDROP_NAME: u32 = 327;
+const K_X_POSITION: u32 = 328;
+const K_Y_POSITION: u32 = 329;
+const K_COSTUME_N: u32 = 330;
+const K_COSTUME_NAME: u32 = 331;
+const K_TIMER: u32 = 332;
+const K_LOUDNESS: u32 = 333;
+const K_YEAR: u32 = 334;
+const K_MONTH: u32 = 335;
+const K_DATE: u32 = 336;
+const K_DAYOFWEEK: u32 = 337;
+const K_HOUR: u32 = 338;
+const K_MINUTE: u32 = 339;
+const K_SECOND: u32 = 340;
+const K_SPACE: u32 = 341;
+const K_LEFT_ARROW: u32 = 342;
+const K_UP_ARROW: u32 = 343;
+const K_RIGHT_ARROW: u32 = 344;
+const K_DOWN_ARROW: u32 = 345;
+const K_ENTER: u32 = 346;
+const K_ABS: u32 = 347;
+const K_FLOOR: u32 = 348;
+const K_CEILING: u32 = 349;
+const K_SQRT: u32 = 350;
+const K_SIN: u32 = 351;
+const K_COS: u32 = 352;
+const K_TAN: u32 = 353;
+const K_ASIN: u32 = 354;
+const K_ACOS: u32 = 355;
+const K_ATAN: u32 = 356;
+const K_LN: u32 = 357;
+const K_LOG: u32 = 358;
+const K_E_RAISED: u32 = 359;
+const K_10_RAISED: u32 = 360;
+const K_INFINITY: u32 = 361;
+const K_NAN: u32 = 362;
+const K_UNDEFINED: u32 = 363;
+const K_NULL: u32 = 364;
+const K_PROJECT_JSON: u32 = 365;
+const K_OBJNAME: u32 = 366;
+const K_SANS_SERIF: u32 = 367;
+const K_SERIF: u32 = 368;
+const K_HANDWRITING: u32 = 369;
+const K_MARKER: u32 = 370;
+const K_CURLY: u32 = 371;
+const K_PIXEL: u32 = 372;
+const K_SCRATCH: u32 = 373;
+
+// What each kind of block is: 0 does something, 1 is a value, 2 does something that can take several frames, 3 has a shape of its own, 4 begins a script.
+const BLOCK_KIND: u3[153] = [
+  7, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+  1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2, 3, 3, 3, 3, 3, 2, 3, 3, 3, 3, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0,
+  1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+  3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 2, 0, 0, 0, 1, 4, 4, 4, 4, 4, 4, 4, 4, 4
+];
+// Up to three inputs of each kind of block, in the order in which it is given them; 4096 more for a field.
+const BLOCK_INPUT: u13[459] = [
+  0, 0, 0, 153, 0, 0, 154, 0, 0, 154, 0, 0, 155, 0, 0, 156, 0, 0, 157, 158, 0, 159, 0, 0, 160, 157, 158, 160, 159, 0,
+  0, 0, 0, 4257, 0, 0, 162, 0, 0, 157, 0, 0, 163, 0, 0, 158, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 164, 0, 0, 164, 160, 0,
+  164, 0, 0, 164, 160, 0, 0, 0, 0, 0, 0, 0, 165, 0, 0, 0, 0, 0, 166, 0, 0, 166, 0, 0, 0, 0, 0, 4263, 168, 0, 4263,
+  169, 0, 0, 0, 0, 168, 0, 0, 170, 0, 0, 4267, 0, 0, 4268, 173, 0, 0, 0, 0, 4270, 0, 0, 4270, 0, 0, 175, 0, 0, 175, 0,
+  0, 0, 0, 0, 176, 0, 0, 176, 0, 0, 0, 0, 0, 4263, 169, 0, 4263, 169, 0, 0, 0, 0, 177, 0, 0, 177, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 178, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4275, 0, 0, 180, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 181, 0, 0, 182, 0, 0, 182, 183, 0, 184, 0, 0, 0, 0, 0, 0, 0, 0, 4281, 186, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 4283, 0, 0, 188, 0, 0, 4285, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 190, 0, 0, 0, 0, 0, 0, 0, 0, 191, 192, 0,
+  191, 192, 0, 191, 192, 0, 191, 192, 0, 193, 194, 0, 193, 194, 0, 193, 194, 0, 193, 194, 0, 193, 194, 0, 195, 0, 0,
+  196, 159, 0, 197, 198, 0, 199, 200, 0, 200, 0, 0, 197, 198, 0, 191, 192, 0, 173, 0, 0, 4297, 173, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 182, 0, 0, 202, 169, 0, 202,
+  169, 0, 170, 0, 0, 170, 0, 0, 203, 0, 0, 203, 0, 0, 204, 0, 0, 204, 0, 0, 205, 206, 0, 206, 0, 0, 207, 206, 0, 208,
+  0, 0, 209, 0, 0, 209, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+];
