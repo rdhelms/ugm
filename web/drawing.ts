@@ -320,7 +320,9 @@ export function svgOf(graph: Graph, flow: Flow, id: string, label: string, link:
     if (n.inner) body += `<rect class="dg-stack" x="${x + 5}" y="${y + 5}" width="${w}" height="${h}" rx="12"/>`;
     body += `<rect class="dg-box" x="${x}" y="${y}" width="${w}" height="${h}" rx="${n.kind === 'memory' ? 6 : 12}"/>`;
     if (n.kind === 'memory') {
-      for (let px = x + 14; px < x + w - 10; px += 10) body += `<path class="dg-pin" d="M${px} ${y}v-3M${px} ${y + h}v3"/>`;
+      let pins = '';
+      for (let px = x + 14; px < x + w - 10; px += 10) pins += `M${px} ${y}v-3m0 ${h + 3}v3`;
+      body += `<path class="dg-pin" d="${pins}"/>`;
     }
     const tl = lines(n.title, Math.floor((w - 2 * PAD) / CHAR), most(flow));
     tl.forEach((t, i) => { body += `<text class="dg-title" x="${x + PAD}" y="${y + 24 + i * 17}">${esc(t)}</text>`; });
