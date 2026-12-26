@@ -23,6 +23,7 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
+import { Steps } from './steps.ts';
 import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, filesForGame, makeStorages, takesFolder, zipFolder, type FolderFile, type Offered, type ServedGame, type Setup, type Setups } from './setup.ts';
 import { cabinetPads, contentOf, nearestSet } from './sets.ts';
 import { anyWays, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type Machine, type OpenedFile, type Way } from './ways.ts';
@@ -289,6 +290,7 @@ function own(o: Opened, storage: string): { file: string; bytes: Uint8Array } | 
 
 function buildScreens(info: HostInfo): void {
   screens.clear();
+  videoSteps.clear();
   const box = el('screens');
   box.replaceChildren();
   for (const v of info.video) {
@@ -299,8 +301,40 @@ function buildScreens(info: HostInfo): void {
     canvas.dataset.down = String(v.pixelShape?.down ?? 1);
     box.append(make('figure', {}, canvas));
     screens.set(v.name, canvas.getContext('2d')!);
+    videoSteps.set(v.name, new Steps());
   }
   fitScreens();
+}
+
+// The frames of each video output that wait to be shown (steps.ts), which each refresh of the display takes its next from.
+type Shown = Extract<FromRunner, { t: 'frame' }>;
+const videoSteps = new Map<string, Steps<Shown>>();
+function drawNext(): void {
+  const now = performance.now();
+  for (const s of videoSteps.values()) draw(s.next(now));
+  requestAnimationFrame(drawNext);
+}
+requestAnimationFrame(drawNext);
+function drawNewest(): void {
+  for (const s of videoSteps.values()) draw(s.newest());
+}
+
+function draw(f: Shown | null): void {
+  const ctx = f && screens.get(f.name);
+  if (!ctx) return;
+  // A video whose shown size or pixel shape changes changes the size or shape of its canvas.
+  const across = String(f.pixelShape.across);
+  const down = String(f.pixelShape.down);
+  if (ctx.canvas.width !== f.width || ctx.canvas.height !== f.height || ctx.canvas.dataset.across !== across || ctx.canvas.dataset.down !== down) {
+    ctx.canvas.width = f.width;
+    ctx.canvas.height = f.height;
+    ctx.canvas.dataset.across = across;
+    ctx.canvas.dataset.down = down;
+    const caption = ctx.canvas.nextElementSibling;
+    if (caption) caption.textContent = `${f.name} · ${f.width}×${f.height}`;
+    fitScreens();
+  }
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(f.rgba.buffer as ArrayBuffer), f.width, f.height), 0, 0);
 }
 
 // The inputs whose bits keys, gamepads and touch controls set: every input but those that a stick, a pointer or a clock sets.
@@ -596,26 +630,15 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       if (work) showCheck({ error: m.message, at: m.at, ok: '' });
       showError(m.message);
       return viewBack();
-    case 'frame': {
-      const ctx = screens.get(m.name);
-      if (!ctx) return;
-      // A video whose shown size or pixel shape changes changes the size or shape of its canvas.
-      const across = String(m.pixelShape.across);
-      const down = String(m.pixelShape.down);
-      if (ctx.canvas.width !== m.width || ctx.canvas.height !== m.height || ctx.canvas.dataset.across !== across || ctx.canvas.dataset.down !== down) {
-        ctx.canvas.width = m.width;
-        ctx.canvas.height = m.height;
-        ctx.canvas.dataset.across = across;
-        ctx.canvas.dataset.down = down;
-        const caption = ctx.canvas.nextElementSibling;
-        if (caption) caption.textContent = `${m.name} · ${m.width}×${m.height}`;
-        fitScreens();
-      }
-      ctx.putImageData(new ImageData(new Uint8ClampedArray(m.rgba.buffer as ArrayBuffer), m.width, m.height), 0, 0);
+    case 'frame':
+      if (!videoSteps.has(m.name)) return;
+      videoSteps.get(m.name)!.push(m, m.time, performance.now());
+      // A window that is hidden has no refreshes, and a machine that does not run makes no frame that this one could wait for.
+      if (!advancing || document.hidden) drawNewest();
       return;
-    }
     case 'status':
       advancing = m.advancing;
+      if (!advancing) drawNewest();
       el('status').dataset.advancing = String(m.advancing);
       paint.running(m.advancing);
       tune.running(m.advancing);

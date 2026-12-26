@@ -305,7 +305,9 @@ export type FromRunner =
   | { t: 'listen-failed'; id: number; why: string }
   | { t: 'listen-over'; id: number }
   | { t: 'checked'; id: number; roots: string[]; root: string | null; error: string | null; at: Pos | null; ms: number }
-  | { t: 'frame'; name: string; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
+  // time: the frame's time by the machine's clock, at the speed it runs at (ms), for the page to show it at (steps.ts); null
+  // for a frame to be shown at once.
+  | { t: 'frame'; name: string; time: number | null; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
   // advancing: the machine is running or stepping, so the worker spends its time running ticks.
   | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; fitted: number; room: RoomStatus | null; rewind: RewindStatus | null } // fitted: how many times the machine's module has been fitted to what it does (fitter.ts)
   // The machine changed the content of a save or media memory; disk: the id of a removable medium's content.
