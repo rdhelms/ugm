@@ -34,6 +34,7 @@ import { parseRoot } from '../src/elaborate.ts';
 import { issueLink, MAX_LINK, TITLES } from './issues.ts';
 import { printLines, printOf, printsOf, type Print } from './prints.ts';
 import { runBasis } from '../src/evidence.ts';
+import { machinesShelf, shelf, showShelves } from './library.ts';
 import { mismatch, newCode, Room, TURNS_PER_SECOND, type Manifest, type PeerMessage, type StartPlan } from './together.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
@@ -3409,7 +3410,7 @@ function workCard(w: Work): HTMLLIElement {
 // The shelves of the library, in order (listing.ts says which shelf a description stands on).
 const SHELF_TEXT: Record<Shelf, { title: string; note: string }> = {
   ready: { title: 'Ready to play', note: 'Each starts right away. Its licence is shown where you play it.' },
-  supply: { title: 'Bring your own game', note: 'You’ll need a game file you own. UGM doesn’t include games for these machines, and your file stays in your browser.' },
+  supply: { title: 'Bring your own game', note: 'You’ll need a game file you own. UGM doesn’t include games for these machines, and your file stays in your browser. Each machine here names a few of the games made for it.' },
   inspect: { title: 'Without a screen', note: 'These don’t show a picture. Each opens to its state, which you can step through to see what’s going on inside.' },
 };
 
@@ -3457,56 +3458,34 @@ function cards(items: HTMLLIElement[]): HTMLElement[] {
   return [list, make('p', { className: 'actions unfold' }, all)];
 }
 
-// Shows the cards that hold every word of the search, whatever shelf they are on, and the shelves that have one.
-function searchLibrary(): void {
-  const words = el<HTMLInputElement>('search').value.toLowerCase().split(/\s+/).filter((w) => w !== '');
-  el('shelves').classList.toggle('searched', words.length > 0);
-  let found = 0;
-  for (const shelf of el('shelves').querySelectorAll<HTMLElement>('.shelf')) {
-    let here = 0;
-    for (const li of shelf.querySelectorAll<HTMLElement>('.cards > li')) {
-      const text = li.textContent.toLowerCase();
-      li.hidden = !words.every((w) => text.includes(w));
-      if (!li.hidden) here++;
-    }
-    shelf.hidden = here === 0;
-    found += here;
-  }
-  el('search-none').hidden = found > 0;
-}
-el('search').addEventListener('input', searchLibrary);
-
 async function renderLibrary(machines: Listing[]): Promise<void> {
-  const shelf = <T>(title: string, note: string, list: T[], f: (x: T) => HTMLLIElement) => list.length === 0 ? [] : [make('section', { className: 'shelf' },
-    make('h2', { className: 'section-title' }, title), ...(note ? [make('p', { className: 'note shelf-note' }, note)] : []), ...cards(list.map(f)))];
+  const shelfOf = <T>(id: string, title: string, note: string, list: T[], f: (x: T) => HTMLLIElement) => (list.length === 0 ? [] : [shelf(id, title, note, ...cards(list.map(f)))]);
   const works: Work[] = [];
   for (const k of await store.keys('work/')) {
     const w = await store.get<Work>(k);
     if (w) works.push(w);
   }
   works.sort((a, b) => b.updated - a.updated);
-  const start = make('section', { className: 'shelf', id: 'make-game' },
-    make('h2', { className: 'section-title' }, 'Make a game'),
-    make('p', { className: 'note shelf-note' }, 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in this browser, and you decide who else gets it.'),
+  const start = shelf('make-game', 'Make a game', 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in this browser, and you decide who else gets it.',
     make('ul', { className: 'cards' }, ...machines.filter((m) => m.about.template).map(templateCard)),
     make('p', { className: 'actions' }, make('label', { className: 'button small', htmlFor: 'file' }, 'Open a game file…')));
   // What plays at once comes first, as the page's heading promises; then making a game; then the rest.
-  const shelfOf = (k: Shelf) => shelf(SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template), card);
+  const machinesOf = (k: Shelf) => machinesShelf(k, SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template));
   // A game of each machine comes before the second of any, so that the first cards show how much the machines differ. One
   // that UGM serves for several machines has a card for the first of them; each machine's own page lists its games.
   const served = machines.map((machine) => machine.games.map((game) => ({ game, machine })));
   const names = served.flat().map((x) => x.game.name);
   const ready = inTurns([machines.filter((m) => m.shelf === 'ready' && !m.about.template).map((m) => () => card(m)),
     ...served.map((list) => list.filter((x) => served.flat()[names.indexOf(x.game.name)].game === x.game).map((x) => () => servedCard(x)))]);
-  el('shelves').replaceChildren(
-    ...shelf('Your games', 'Games you’ve opened. Each keeps its own saves, in this browser.', await games(), gameCard),
-    ...shelf('Your work', 'Games and copies you’ve made. They’re saved in this browser.', works, workCard),
-    ...shelf(SHELF_TEXT.ready.title, SHELF_TEXT.ready.note, ready, (f) => f()),
-    ...shelf('Free to download', 'The owners of these games let anyone download them from the page that opens. Come back with the file, and open it here.',
+  showShelves([
+    ...shelfOf('your-games', 'Your games', 'Games you’ve opened. Each keeps its own saves, in this browser.', await games(), gameCard),
+    ...shelfOf('your-work', 'Your work', 'Games and copies you’ve made. They’re saved in this browser.', works, workCard),
+    ...shelfOf('ready', SHELF_TEXT.ready.title, SHELF_TEXT.ready.note, ready, (f) => f()),
+    ...shelfOf('free', 'Free to download', 'The owners of these games let anyone download them from the page that opens. Come back with the file, and open it here.',
       machines.flatMap((machine) => machine.offered.map((game) => ({ game, machine }))), offeredCard),
     start,
-    ...(Object.keys(SHELF_TEXT) as Shelf[]).filter((k) => k !== 'ready').flatMap(shelfOf));
-  searchLibrary();
+    ...(Object.keys(SHELF_TEXT) as Shelf[]).filter((k) => k !== 'ready').flatMap(machinesOf),
+  ]);
 }
 
 // The descriptions in the repository, as the build lists them.

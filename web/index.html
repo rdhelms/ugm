@@ -27,13 +27,14 @@
     <p class="eyebrow">Play</p>
     <h1>The library</h1>
     <p class="lede">Pick something to play. It all runs in your browser.</p>
-    <div class="open-game">
-      <p><strong>Have a game of your own?</strong> Open its file or a .zip of it, or drop it on this page. UGM finds the machine that plays it. The file stays in your browser.</p>
-      <p class="actions"><label class="button primary" for="file">Open a game…</label> <label class="button" for="game-folder">Open a game’s folder…</label></p>
-    </div>
   </header>
-  <p class="search"><input id="search" type="search" aria-label="Search the library" placeholder="Search by game, kind or machine" autocomplete="off" spellcheck="false"></p>
-  <p id="search-none" class="note" role="status" hidden>Nothing in the library has all of these words.</p>
+  <p class="search"><input id="search" type="search" aria-label="Search the library" placeholder="Search for a game or a machine" autocomplete="off" spellcheck="false"></p>
+  <div id="open-game" class="open-game">
+    <p><strong>Have a game of your own?</strong> Open its file or a .zip of it, or drop it on this page. UGM finds the machine that plays it. The file stays in your browser.</p>
+    <p class="actions"><label class="button primary" for="file">Open a game…</label> <label class="button" for="game-folder">Open its folder…</label></p>
+  </div>
+  <nav id="shelf-links" class="shelf-links" aria-label="The library’s shelves"></nav>
+  <p id="search-none" class="note" role="status" hidden>Nothing here has all of these words. UGM knows the names of only some of the games made for each machine, so yours may still play: <label class="button small" for="file">Open a game…</label></p>
   <div id="shelves" class="shelves"></div>
   <p class="note">To make your own game, <a href="#make-game">start from one of the games under Make a game</a>, or open anything, choose Change, and then Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
 </section>

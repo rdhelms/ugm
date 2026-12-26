@@ -4,6 +4,7 @@
 
 import { KIND_WORDS, LEVEL_CLASS, LEVEL_WORDS, LEVELS, type Kind, type Level } from './grid.ts';
 import { issueLink, issueSearch, TITLES } from './issues.ts';
+import { findsGame, holds, searched, wordsOf, type Searched } from './library-search.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const atlas = $('atlas');
@@ -16,11 +17,8 @@ const make = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTML
 const levelOfClass = new Map(LEVELS.map((l) => [LEVEL_CLASS[l], l]));
 const levelOf = (el: Element): Level => [...el.classList].map((c) => levelOfClass.get(c)).find((l) => l !== undefined) ?? 'none';
 
-// Text as the search compares it: lower case, without accents, with typographic quotes plain.
-const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[’‘]/g, "'").replace(/[“”]/g, '"').toLowerCase();
-
-type Card = { el: HTMLElement; kind: string; year: number | null; head: HTMLElement; level: Level; text: string; games: Tile[]; index: number };
-type Tile = { el: HTMLButtonElement; li: HTMLElement; level: Level; text: string; card: Card };
+type Card = { el: HTMLElement; kind: string; year: number | null; head: HTMLElement; level: Level; text: Searched; games: Tile[]; index: number };
+type Tile = { el: HTMLButtonElement; li: HTMLElement; level: Level; text: Searched; card: Card };
 
 const cards: Card[] = [...atlas.querySelectorAll<HTMLElement>('.mc')].map((el, index) => {
   const head = el.querySelector<HTMLElement>('.mt')!;
@@ -28,9 +26,9 @@ const cards: Card[] = [...atlas.querySelectorAll<HTMLElement>('.mc')].map((el, i
   const words = KIND_WORDS[kind as Kind]?.join(' ') ?? 'made in ugm';
   const card: Card = {
     el, kind, year: el.dataset.year ? Number(el.dataset.year) : null, head, level: levelOf(el), index,
-    text: fold(`${head.querySelector('.mt-name')?.textContent ?? ''} ${el.dataset.maker ?? ''} ${words} ${el.dataset.id ?? ''}`), games: [],
+    text: searched(head.querySelector('.mt-name')?.textContent ?? '', `${el.dataset.maker ?? ''} ${words} ${el.dataset.id ?? ''}`), games: [],
   };
-  card.games = [...el.querySelectorAll<HTMLButtonElement>('.g')].map((b) => ({ el: b, li: b.parentElement!, level: levelOf(b), text: fold(b.textContent ?? ''), card }));
+  card.games = [...el.querySelectorAll<HTMLButtonElement>('.g')].map((b) => ({ el: b, li: b.parentElement!, level: levelOf(b), text: searched(b.textContent ?? ''), card }));
   return card;
 });
 const heads = [...atlas.querySelectorAll<HTMLElement>('.kind-head')];
@@ -79,23 +77,21 @@ function showControls(): void {
   for (const b of kindButtons) b.setAttribute('aria-pressed', String(state.kinds.has(b.dataset.kind!)));
 }
 
-const matches = (text: string, words: string[]) => words.every((w) => text.includes(w));
-
 // Which tiles the filters keep: a game is kept when it passes the filters, and a machine's own tile when it does; a
 // card is shown when its machine or any of its games is kept, with a machine that is not kept dimmed.
 function apply(): void {
-  const words = fold(state.q).split(/\s+/).filter(Boolean);
+  const words = wordsOf(state.q);
   const decade = state.era ? Number(state.era) : null;
   let machines = 0;
   let games = 0;
   for (const c of cards) {
     const inCard = (state.kinds.size === 0 || state.kinds.has(c.kind)) && (decade === null || (c.year !== null && c.year >= decade && c.year < decade + 10));
-    const named = words.length > 0 && matches(c.text, words);
+    const named = words.length > 0 && holds(c.text, words);
     const isMachine = c.kind !== 'made';
     const keepMachine = inCard && isMachine && state.show !== 'games' && state.levels.has(c.level) && (words.length === 0 || named);
     let kept = 0;
     for (const g of c.games) {
-      const keep = inCard && state.show !== 'machines' && state.levels.has(g.level) && (words.length === 0 || named || matches(g.text, words));
+      const keep = inCard && state.show !== 'machines' && state.levels.has(g.level) && (words.length === 0 || named || findsGame(g.text, c.text, words));
       g.li.hidden = !keep;
       if (keep) kept++;
     }

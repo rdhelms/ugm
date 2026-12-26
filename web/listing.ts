@@ -1,6 +1,7 @@
 import type { Claim, OriginKind } from '../src/evidence.ts';
 import type { MadeFile, Offered, ServedGame, Setups } from './setup.ts';
 import { parseShot, type Shot } from './shot.ts';
+import type { Kind } from './grid.ts';
 
 // What the site and the library show of a description beyond its directory's name: the shelf it stands on, which
 // follows from what its first root shows and needs at the host boundary, so that a new description needs no list
@@ -20,16 +21,21 @@ export function shelfOf(host: { video: unknown[]; media: { name: string; optiona
 
 // The site's modules of the descriptions (build.ts, machineModules), which hold what the page needs when it needs it:
 //   machines.js           Listing of every machine: what the library shows of it, and nothing else
+//   catalog.js            what the library's search finds besides (Catalogued), loaded when a person first searches
 //   machines/<name>.js    Described: what opening the machine takes
 //   sources/<name>.js     the sources of the machine's own directory, by their paths, and its about.json; each machine whose
 //                         sources include them has them from there
 //   setups/<name>.js      the machine's setups.json with its sets.json (SentSetups), when it has one
 //   made/<name>/<id>.js   the bytes of a medium that UGM makes for its setups, deflated, in base64
 //   licences.js           UGM's licence, and the licences that the about.json files name
-// compared: what the machine was compared with, for its card (comparedShort). setUp: whether it has setups.
+// compared: what the machine was compared with, for its card (comparedShort). setUp: whether it has setups. listed: what
+// the catalog says of it (Listed); null for what is no machine of the catalog. known: the first games that
+// the catalog lists for it, by which a person can tell what it is.
 type Source = { file: string; text: string };
+export type Listed = { kind: Kind; maker: string; year: number | null };
+export const KNOWN = 3;
 export type Listing = {
-  name: string; about: Pick<About, 'name' | 'summary' | 'template'>; original: boolean; compared: string; shelf: Shelf; drives: string[]; setUp: boolean; games: ServedGame[]; offered: Offered[];
+  listed: Listed | null; known: string[]; name: string; about: Pick<About, 'name' | 'summary' | 'template'>; original: boolean; compared: string; shelf: Shelf; drives: string[]; setUp: boolean; games: ServedGame[]; offered: Offered[];
 };
 export type Described = {
   name: string; sources: Source[]; roots: string[]; content: { root: string; storages: Record<string, { file: string; base64: string }> } | null;
@@ -37,8 +43,25 @@ export type Described = {
 };
 // bytes: the module, by its path from the app's directory, that holds a made medium's bytes.
 export type SentSetups = Omit<Setups, 'made'> & { made: Record<string, Omit<MadeFile, 'bytes'> & { bytes: { module: string } }> };
-export const listingFor = (m: Described & { shelf: Shelf; setups: Setups | null }): Listing => ({
-  name: m.name, about: { name: m.about.name, summary: m.about.summary, template: m.about.template }, original: m.original, compared: comparedShort(m.claims), shelf: m.shelf, drives: m.drives,
+// games: the titles of the games that the catalog lists as made for each described machine, by the machine's directory.
+// missing: what the catalog lists and no directory describes, with the games made for it that it lists for no described
+// machine: a game that a described machine has too can be played on that one.
+export type Missing = Listed & { name: string; games: string[] };
+export type Catalogued = { games: Record<string, string[]>; missing: Missing[] };
+
+type Entry = Listed & { id: string; name: string; games: { title: string }[] };
+export function cataloguedFor(entries: readonly Entry[], described: ReadonlySet<string>): Catalogued {
+  const titles = (e: Entry) => e.games.map((g) => g.title);
+  const [here, missing] = [true, false].map((x) => entries.filter((e) => described.has(e.id) === x));
+  const has = new Set(here.flatMap(titles));
+  return {
+    games: Object.fromEntries(here.filter((e) => e.games.length > 0).map((e) => [e.id, titles(e)])),
+    missing: missing.map((e) => ({ name: e.name, kind: e.kind, maker: e.maker, year: e.year, games: titles(e).filter((t) => !has.has(t)) })),
+  };
+}
+
+export const listingFor = (m: Described & { shelf: Shelf; setups: Setups | null }, entry: Entry | undefined): Listing => ({
+  listed: entry ? { kind: entry.kind, maker: entry.maker, year: entry.year } : null, known: entry?.games.slice(0, KNOWN).map((g) => g.title) ?? [], name: m.name, about: { name: m.about.name, summary: m.about.summary, template: m.about.template }, original: m.original, compared: comparedShort(m.claims), shelf: m.shelf, drives: m.drives,
   setUp: m.setups !== null, games: m.setups?.games ?? [], offered: m.setups?.offered ?? [],
 });
 

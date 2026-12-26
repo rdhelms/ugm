@@ -354,7 +354,26 @@ section.wrap > .section-title, section.wrap > .section-head { margin: 72px 0 28p
 .search { margin: 0; }
 .search input { width: min(100%, 440px); height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font: inherit; font-size: 16px; }
 
+/* The shelves' links, and the machines in small tiles, one kind at a time (library.ts). */
+.shelf-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.shelf-links a:hover { text-decoration: none; border-color: var(--fg); color: var(--fg); }
+.shelf-links[hidden] { display: none; }
+#library .shelf { scroll-margin-top: 72px; }
+.kinds { margin-bottom: 16px; }
+.shelves.searched .kinds { display: none; }
+.tiles { gap: 10px; }
+body.app .card.tile { gap: 3px; padding: 14px 16px; box-shadow: none; }
+body.app .card.tile h3 { font-size: 17px; font-weight: 650; letter-spacing: -0.015em; line-height: 1.25; }
+body.app .card.tile .card-about { margin-top: 4px; -webkit-line-clamp: 2; line-clamp: 2; }
+body.app .card.tile .card-about.found { color: var(--fg); -webkit-line-clamp: 4; line-clamp: 4; }
+#search-none { margin-top: 20px; }
+#search-none .button { margin-left: 4px; }
+.shelves + .note { margin-top: 32px; }
+
 @media (max-width: 720px) {
+  .search { margin-top: 14px; }
+  .shelf-links { flex-wrap: nowrap; margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); overflow-x: auto; scrollbar-width: none; }
+  .shelf-links a { flex: none; }
   body.app .page-head { padding: 28px 0 8px; }
   body.app .shelf { margin-top: 20px; }
   body.app .card { padding: 18px; }
@@ -1010,11 +1029,16 @@ textarea { font: 14px/1.45 var(--sans); color: var(--fg); background: var(--surf
 .open-game p { margin: 0; }
 .open-game p + p { margin-top: 14px; }
 .open-game .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+@media (min-width: 900px) {
+  .open-game { display: grid; grid-template-columns: 1fr auto; gap: 24px; align-items: center; }
+  .open-game p + p { margin-top: 0; }
+}
 @media (max-width: 720px) {
   .open-game { padding: 14px 16px; }
   .open-game p + p { margin-top: 10px; }
   .open-game .button { padding-inline: 14px; font-size: 15px; }
 }
+.open-game[hidden] { display: none; }
 body.dropping { outline: 3px solid var(--accent); outline-offset: -3px; }
 .card-frame { display: grid; place-items: center; height: 150px; margin-bottom: 6px; border-radius: 8px; background: #000; overflow: hidden; }
 .card-picture { max-width: 100%; height: 150px; object-fit: contain; }
