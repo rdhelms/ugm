@@ -9,7 +9,7 @@ import { wasm } from '../src/wasm.ts';
 
 const SUITE = 'https://www.lua.org/tests/lua-5.3.4-tests.tar.gz';
 const SUITE_SHA256 = 'b80771238271c72565e5a1183292ef31bd7166414cd0d43a8eb79845fa7f599f';
-const FILES = ['webassembly/float', 'lua/elementary', 'lua/library', 'lua/lua', 'lua/bench'].map((f) => `machines/${f}.ugm`);
+const FILES = ['webassembly/float', 'lua/elementary', 'lua/library', 'lua/pico8', 'lua/lua', 'lua/bench'].map((f) => `machines/${f}.ugm`);
 
 // `library`: a library to use in place of Lua's own.
 export async function luaDesign(env: CheckEnv, library?: string): Promise<Design> {
