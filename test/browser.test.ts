@@ -626,8 +626,10 @@ describe('the browser host', () => {
     await page.waitForSelector('#states li');
     // A narrow window has the game first, then the choice of view, then its panels.
     await page.setViewportSize({ width: 390, height: 800 });
-    const [game, views, tools] = [await box('#game'), await box('#views'), await box('#tools')];
-    assert.ok(game.y + game.height <= views.y && views.y + views.height <= tools.y);
+    // All are measured at one moment, and once the page has the new width, which it may take only after setViewportSize has ended.
+    await page.waitForFunction(() => innerWidth === 390);
+    const [game, views, tools] = await page.evaluate(() => ['game', 'views', 'tools'].map((id) => document.getElementById(id)!.getBoundingClientRect().toJSON() as DOMRect));
+    assert.ok(game.bottom <= views.top && views.bottom <= tools.top, `the game ends at ${game.bottom}, the choice of view is from ${views.top} to ${views.bottom}, and its panels start at ${tools.top}`);
     await context.close();
   });
 
@@ -1545,7 +1547,7 @@ describe('a game on a disc with a track of sound', () => {
     const page = await context.newPage();
     const errors: string[] = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.addInitScript(() => { navigator.getGamepads = () => [{ axes: [0, -1, 1, 0], buttons: [] } as unknown as Gamepad]; });
+    await page.addInitScript(() => { navigator.getGamepads = () => [{ index: 0, id: '', mapping: 'standard', axes: [0, -1, 1, 0], buttons: [] } as unknown as Gamepad]; });
     await page.goto(`${server.url}play/`);
     await page.waitForSelector('#library:not([hidden]) .card');
     // The sheet alone is no disc.
@@ -1951,6 +1953,77 @@ describe('playing', () => {
     await page.reload();
     await ready(page);
     assert.deepEqual(await page.locator('#hint span').allTextContents(), ['J→↑↓ Move', 'Return Start', 'Z Retry']);
+    await context.close();
+  });
+
+  // A page whose gamepads are those that `hold` gives it: for each, the numbers of the buttons held.
+  const openWithGamepads = async (context: BrowserContext, query: string, ...ids: string[]) => {
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.addInitScript(() => { navigator.getGamepads = () => (window as unknown as { pads?: Gamepad[] }).pads ?? []; });
+    await page.goto(`${server.url}play/${query}`);
+    await ready(page);
+    const hold = (...held: number[][]) => page.evaluate(([ids, held]) => {
+      (window as unknown as { pads: unknown[] }).pads = ids.map((id, index) => ({ index, id, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, k) => ({ pressed: held[index]?.includes(k) ?? false })) }));
+    }, [ids, held] as const);
+    return { page, errors, hold };
+  };
+
+  test('a gamepad plays the keys of a game, the page names its buttons, and a button that the person chooses stays chosen', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const { page, errors, hold } = await openWithGamepads(context, '?machine=glide', 'DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)');
+    const hint = (want: string[]) => page.waitForFunction((want) => [...document.querySelectorAll('#hint span')].map((s) => s.textContent).join('|') === want, want.join('|'));
+    await hold([0]);
+    await hint(['D-pad Move', 'Options Start', '✕ Retry']);
+    await page.waitForSelector('#bindings td[data-port="buttons"][data-bit="5"]:text("1")', { state: 'attached' });
+    await hold([]);
+    // Retry takes the button that Start was on, and Start the one that Retry was on.
+    await page.click('#controls-list tr:has(td:text-is("Retry")) td:last-child button');
+    await page.waitForTimeout(100);
+    await hold([9]);
+    await hint(['D-pad Move', '✕ Start', 'Options Retry']);
+    await hold([]);
+    await page.keyboard.press('ArrowLeft');
+    await hint(['←→↑↓ Move', 'Return Start', 'Z Retry']);
+    await page.reload();
+    await ready(page);
+    await hold([12]);
+    await hint(['D-pad Move', '✕ Start', 'Options Retry']);
+    await page.click('#bindings-reset');
+    await hint(['D-pad Move', 'Options Start', '✕ Retry']);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('two gamepads play a player each, in the order in which they are first used, and the person can say otherwise', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const { page, errors, hold } = await openWithGamepads(context, '?machine=nes&play=fsub', 'One', 'Two');
+    const held = (want: string[]) => page.waitForFunction((want) => [...document.querySelectorAll('#controls-list table')].map((t) => [...t.querySelectorAll('tr.held td:first-child')].map((x) => x.textContent).join()).join('|') === want, want.join('|'));
+    await hold([], [0]);
+    await held(['B', '']);
+    await hold([1], [0]);
+    await held(['B', 'A']);
+    assert.equal(await page.textContent('#said'), 'One plays Player 2. Change this under Controls.');
+    await page.selectOption('#gamepads li:has-text("One") select', { label: 'Player 1' });
+    await held(['B,A', '']);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('on a phone, a gamepad has the buttons on the screen put away, and a touch of the picture brings them back', async () => {
+    const context = await browser.newContext({ ...devices['iPhone 13'] });
+    const { page, errors, hold } = await openWithGamepads(context, '?machine=glide', 'Xbox Wireless Controller');
+    await page.waitForSelector('#pad-buttons', { state: 'visible' });
+    assert.equal(await page.isVisible('#hint'), false);
+    await hold([9]);
+    await page.waitForSelector('#pad-buttons', { state: 'hidden' });
+    await page.waitForSelector('#hint:has-text("Menu Start")');
+    await hold([]);
+    await page.locator('#screens').tap();
+    await page.waitForSelector('#pad-buttons', { state: 'visible' });
+    assert.equal(await page.isVisible('#hint'), false);
+    assert.deepEqual(errors, []);
     await context.close();
   });
 
