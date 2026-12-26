@@ -33,27 +33,35 @@ export type Input = { kind: 'text' | 'fetch' | 'list'; name: string; sha256: str
 export type KeptRun = { code: string; units: string[] | null; inputs: Input[]; result: CheckResult; proved: Proved };
 
 const hashList = (names: string[]): string => hashText(JSON.stringify(names));
+const contentOf = (i: Input): string => `${i.kind} ${i.sha256} ${i.name}`;
 
-// The env that the check runs with, and the list of every input it reads, in the order it reads them.
+// The env that the check runs with, and the list of every input it reads, in the order it first reads them: an input that
+// it reads again, with the content it had, is in the list once.
 export function reading(env: CheckEnv): { env: CheckEnv; inputs: Input[] } {
   const inputs: Input[] = [];
+  const read = new Set<string>();
+  const note = (i: Input): void => {
+    if (read.has(contentOf(i))) return;
+    read.add(contentOf(i));
+    inputs.push(i);
+  };
   return {
     inputs,
     env: {
       ...env,
       text: async (path) => {
         const t = await env.text(path);
-        inputs.push({ kind: 'text', name: path, sha256: hashText(t) });
+        note({ kind: 'text', name: path, sha256: hashText(t) });
         return t;
       },
       list: async (path) => {
         const names = await env.list(path);
-        inputs.push({ kind: 'list', name: path, sha256: hashList(names) });
+        note({ kind: 'list', name: path, sha256: hashList(names) });
         return names;
       },
       fetch: async (url) => {
         const b = await env.fetch(url);
-        inputs.push({ kind: 'fetch', name: url, sha256: sha256(b) });
+        note({ kind: 'fetch', name: url, sha256: sha256(b) });
         return b;
       },
     },
@@ -81,14 +89,25 @@ export async function codeHash(check: Check): Promise<string | null> {
   return file === null ? null : graphHash(file, root, readOrNull, process.version);
 }
 
-// The kept runs of `name` in the store `dir`, in the order of their file names.
+function write(file: string, run: KeptRun): void {
+  const partial = `${file}.${process.pid}.partial`;
+  writeFileSync(partial, JSON.stringify(run));
+  renameSync(partial, file);
+}
+
+// The kept runs of `name` in the store `dir`, in the order of their file names. A file whose list of inputs repeats some,
+// as those kept before reading() listed each once, is written anew with each once: a check that reads the same files
+// hundreds of times otherwise makes the store too large for CI to pack.
 function keptRuns(name: string, dir: string): KeptRun[] {
   const d = join(dir, name);
   if (!existsSync(d)) return [];
   const out: KeptRun[] = [];
   for (const f of readdirSync(d).filter((x) => x.endsWith('.json')).sort()) {
     try {
-      out.push(JSON.parse(readFileSync(join(d, f), 'utf8')) as KeptRun);
+      const run = JSON.parse(readFileSync(join(d, f), 'utf8')) as KeptRun;
+      const inputs = [...new Map(run.inputs.map((i) => [contentOf(i), i])).values()];
+      out.push({ ...run, inputs });
+      if (inputs.length < run.inputs.length) write(join(d, f), { ...run, inputs });
     } catch {
       // a file cut off, which no run can be read from
     }
@@ -135,9 +154,7 @@ export function keep(name: string, run: KeptRun, dir = KEPT): void {
   const digest = hashText(JSON.stringify([run.code, run.units, run.inputs]));
   const file = join(dir, name, `${digest}.json`);
   mkdirSync(dirname(file), { recursive: true });
-  const partial = `${file}.${process.pid}.partial`;
-  writeFileSync(partial, JSON.stringify(run));
-  renameSync(partial, file);
+  write(file, run);
 }
 
 // The name under which a run of a check is kept: its id, or for share `slice` of `slices` of its units, the id and the
