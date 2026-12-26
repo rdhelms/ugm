@@ -13,7 +13,7 @@ import { basename, dirname, join, relative, sep } from 'node:path';
 import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machineModules, servedSite, siteInput, versionOf, type CheckedRecord } from '../web/build.ts';
 import { flat, LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
 import type { Derived } from '../web/listing.ts';
-import { keptPicture, pictureIndex, picturePath, shownGames } from '../web/pictures.ts';
+import { keptPicture, pictureIndex, picturePath, pictureSizes, shownGames } from '../web/pictures.ts';
 import { blankFloppy, writeFile } from '../web/fat.ts';
 import { sha256 } from '../src/sha256.ts';
 import { APP, atVersion, declaredPolicy, POLICY_META, SCRIPTED, scriptedPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
@@ -104,7 +104,8 @@ test('the built site holds exactly the files built from the repository, the serv
   const now = await checkedClaims(siteInput().machines);
   for (const m of now) for (const id of Object.keys(record.machines[m.name] ?? {})) assert.ok(m.checked?.has(id), `the build found ${m.name}'s claim ${id} checked, and it is not checked now`);
   const version = versionOf(dist, readFileSync(join(root, 'web/style.css'), 'utf8'));
-  const pages = sitePages({ ...siteInput(), machines: now.map((m) => ({ ...m, checked: new Map(Object.entries(record.machines[m.name] ?? {})) })) }, version);
+  const pictured = built.filter((f) => pictures.has(f)).map((f) => ({ file: f, path: f.slice(APP.length), bytes: new Uint8Array(readFileSync(join(dist, f))) }));
+  const pages = sitePages({ ...siteInput(), pictures: pictureSizes(pictured), machines: now.map((m) => ({ ...m, checked: new Map(Object.entries(record.machines[m.name] ?? {})) })) }, version);
   const sources = ['src', 'web'].flatMap((d) => files(join(root, d)).map((f) => relative(root, f)));
   // The browser's code: every TypeScript file of src/ and web/ except those that tsconfig.web.json leaves out of it.
   const notBrowser = (JSON.parse(readFileSync(join(root, 'tsconfig.web.json'), 'utf8')) as { exclude: string[] }).exclude;
@@ -121,13 +122,12 @@ test('the built site holds exactly the files built from the repository, the serv
   ].sort();
   assert.deepEqual(built, expected);
   // Each picture is a PNG image that holds nothing besides, the one that is kept where one is, and index.js names them.
-  const pictured = built.filter((f) => pictures.has(f)).map((f) => ({ file: f, path: f.slice(APP.length), bytes: new Uint8Array(readFileSync(join(dist, f))) }));
   for (const { file, bytes } of pictured) {
     assert.deepEqual(pngChunks(bytes).filter((c) => c !== 'PLTE'), ['IHDR', 'pHYs', 'IDAT', 'IEND'], file);
     const kept = keptPicture(pictures.get(file)!);
     if (existsSync(kept)) assert.equal(sha256(bytes), sha256(new Uint8Array(readFileSync(kept))), file);
   }
-  assert.equal(readFileSync(join(dist, APP, 'pictures/index.js'), 'utf8'), pictureIndex(pictured));
+  assert.equal(readFileSync(join(dist, APP, 'pictures/index.js'), 'utf8'), pictureIndex(pictureSizes(pictured)));
   // served/ holds exactly the pinned files of the served media, and each medium's module holds exactly its bytes.
   for (const f of served) {
     const bytes = readFileSync(join(dist, APP, f.path));

@@ -1,7 +1,7 @@
 import type { Claim, OriginKind } from '../src/evidence.ts';
 import type { MadeFile, Offered, ServedGame, Setups } from './setup.ts';
 import { parseShot, type Shot } from './shot.ts';
-import type { Kind } from './grid.ts';
+import { KIND_WORDS, KINDS, type Kind } from './grid.ts';
 
 // What the site and the library show of a description beyond its directory's name: the shelf it stands on, which
 // follows from what its first root shows and needs at the host boundary, so that a new description needs no list
@@ -66,6 +66,38 @@ export const listingFor = (m: Described & { shelf: Shelf; setups: Setups | null 
   listed: entry ? { kind: entry.kind, maker: entry.maker, year: entry.year } : null, known: entry?.games.slice(0, KNOWN).map((g) => g.title) ?? [], name: m.name, about: { name: m.about.name, summary: m.about.summary, template: m.about.template }, original: m.original, compared: comparedShort(m.claims), shelf: m.shelf, drives: m.drives,
   setUp: m.setups !== null, games: m.setups?.games.map(({ controls: _, ...g }) => g) ?? [], offered: m.setups?.offered ?? [],
 });
+
+// The kinds of what is no machine of the catalog: what was made in UGM, and a game of another machine that has a description
+// of its own. Each has the words for one and for many, as the catalog's kinds do (grid.ts).
+const OTHER_KINDS: Record<string, [string, string]> = { made: ['Made in UGM', 'Made in UGM'], game: ['Game', 'Games'] };
+export const wordsFor = (kind: string): [string, string] => OTHER_KINDS[kind] ?? KIND_WORDS[kind as Kind];
+export const kindOf = (m: Listing): string => m.listed?.kind ?? (m.original ? 'made' : 'game');
+
+// The machines of a list by their kinds, in the order in which the site shows the kinds; a kind that has none is left out.
+export const byKind = (list: readonly Listing[]): { kind: string; of: Listing[] }[] =>
+  [...KINDS, ...Object.keys(OTHER_KINDS)].map((kind) => ({ kind, of: list.filter((m) => kindOf(m) === kind) })).filter(({ of }) => of.length > 0);
+
+// The items of several lists, the first of each list first, then the second of each, and so on.
+const inTurns = <T>(lists: T[][]): T[] => Array.from({ length: Math.max(0, ...lists.map((l) => l.length)) }, (_, i) => lists.flatMap((l) => l.slice(i, i + 1))).flat();
+
+// What the site offers to play at once, in the order in which it shows them: a machine that is itself a game (game: null), or
+// a game that UGM serves for a machine. A game of each machine comes before the second of any, so that the first ones
+// show how much the machines differ. A game that UGM serves for several machines is there once, for the first of them.
+export type Ready = { machine: Listing; game: ListedGame | null };
+export function readyToPlay(machines: readonly Listing[]): Ready[] {
+  const served = machines.map((machine) => machine.games.map((game) => ({ game, machine })));
+  const first = new Map(served.flat().reverse().map((x) => [x.game.name, x.game]));
+  return inTurns<Ready>([machines.filter((m) => m.shelf === 'ready' && !m.about.template).map((machine) => ({ machine, game: null })),
+    ...served.map((list) => list.filter((x) => first.get(x.game.name) === x.game))]);
+}
+
+// The address, from the app's directory, that opens a machine, or starts a game that UGM serves for it.
+export const playAddress = (machine: string, game?: string): string => `?machine=${encodeURIComponent(machine)}${game === undefined ? '' : `&play=${encodeURIComponent(game)}`}`;
+
+// The path, from the app's directory, of the picture of a game (pictures.ts), by its machine and its id there; and the sizes in
+// which the pictures that the site holds are shown, by their paths.
+export const pictureOf = (machine: string, id: string): string => `pictures/${machine}/${id}.png`;
+export type Pictures = Readonly<Record<string, { width: number; height: number }>>;
 
 // A machine's about.json: what the site and the app tell people about it, in plain words. It is data, read by code,
 // and like claims.json it belongs to its machine's directory, because every fact in it is true of that machine only.

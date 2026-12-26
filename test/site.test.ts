@@ -14,9 +14,9 @@ import { elaborate } from '../src/index.ts';
 import { HOST_KINDS, viewsOf } from '../web/diagram.ts';
 import { figureOf } from '../web/drawing.ts';
 import { TIERS } from '../web/protocol.ts';
-import { comparedInFull, comparedShort, labelsFor, parseAbout, shelfOf } from '../web/listing.ts';
+import { comparedInFull, comparedShort, labelsFor, parseAbout, readyToPlay, shelfOf, type Listing } from '../web/listing.ts';
 import { claimKey, readHistory, type History } from '../web/site/history.ts';
-import { blocks, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
+import { blocks, escape, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
 import { claimsPage, declaredPolicy, EVIDENCE_WORDS, feed, FEED_ENTRIES, headersFile, homePage, machinePath, principles, progressPage, readReadme, scriptedPolicy, sitePages, staticPolicy, ugmGraph, type SiteInput } from '../web/site/pages.ts';
 import { EVIDENCE_KINDS, ORIGIN_KINDS } from '../src/evidence.ts';
 import { headerRules, headersFor, rewriteRules } from '../web/serve.ts';
@@ -161,10 +161,22 @@ const claims = (passing: number): Claims => ({
   }],
 });
 
+const listing = (name: string, of: Partial<Listing>): Listing => ({ name, listed: null, known: [], about: { name, summary: 'S.', template: false }, original: false, compared: '', shelf: 'supply', drives: [], setUp: false, games: [], offered: [], ...of });
+const served = (id: string): Listing['games'][number] => ({ id, served: id, name: id[0].toUpperCase() + id.slice(1), setup: 's', about: 'A.', command: '', values: {}, picture: { at: 1, press: [] } });
+const LIBRARY = [
+  listing('console', { listed: { kind: 'console', maker: 'Maker', year: 1983 }, known: ['Known & loved'], about: { name: 'Console', summary: 'It plays.', template: false }, games: [served('one'), served('two')] }),
+  listing('cpu', { listed: { kind: 'processor', maker: 'Maker', year: null }, about: { name: 'A <processor>', summary: 'It runs.', template: false }, shelf: 'inspect' }),
+  listing('game', { about: { name: 'Game', summary: 'Made here.', template: false }, original: true, shelf: 'ready' }),
+];
+
+// What the site is generated from, without articles, read once: it takes every machine's Design.
+let given: SiteInput | null = null;
+const realInput = (): SiteInput => (given ??= siteInput(join(tmpdir(), 'no-articles-here')));
+
 function fixtureInput(history: History | null, arts = [parseArticle('2026-11-27-first.md', '# First\n\nThe summary.\n\nBody.\n')]): SiteInput {
-  const real = siteInput(join(tmpdir(), 'no-articles-here'));
+  const real = realInput();
   const cpu = { id: 'cpu', name: 'A processor', kind: 'processor' as const, maker: 'Maker', year: null, parts: [], games: [{ title: 'Game <X>', machine: null }] };
-  return { ...real, catalog: { machines: [...real.catalog.machines, cpu] }, machines: [
+  return { ...real, library: LIBRARY, catalog: { machines: [...real.catalog.machines, cpu] }, machines: [
     { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'], parts: {}, template: false, picture: null, derivedFrom: [] }, shelf: 'inspect' },
     { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [], parts: {}, template: false, picture: null, derivedFrom: [] }, shelf: 'ready' },
   ], articles: arts, history };
@@ -237,7 +249,7 @@ test('the build checks a claim only by a kept run of its check whose code and ev
   const dir = mkdtempSync(join(tmpdir(), 'ugm-kept-'));
   try {
     // A real claim, whose check is whole (not divided) and reads no person's own copy.
-    const real = siteInput(join(tmpdir(), 'no-articles-here')).machines;
+    const real = realInput().machines;
     const m = real.find((x) => x.claims?.claims.some((c) => CHECKS.some((k) => k.id === c.check && !k.divide && !k.own)))!;
     const c = m.claims!.claims.find((x) => CHECKS.some((k) => k.id === x.check && !k.divide && !k.own))!;
     const check = CHECKS.find((k) => k.id === c.check)!;
@@ -297,7 +309,7 @@ test('the feed has an entry for each article and each change of a claim\'s resul
 
 test('the site builds with no articles and no history; each page declares the policy that _headers gives it', () => {
   const pages = sitePages(fixtureInput(null, []), VERSION);
-  assert.deepEqual([...pages.keys()].sort(), ['404.html', '_headers', '_redirects', 'articles/index.html', 'claims/cpu/index.html', 'contribute/index.html', 'favicon.svg', 'feed.xml', 'index.html', 'play/index.html', 'progress/index.html', 'style.css']);
+  assert.deepEqual([...pages.keys()].sort(), ['404.html', '_headers', '_redirects', 'articles/index.html', 'claims/cpu/index.html', 'contribute/index.html', 'favicon.svg', 'feed.xml', 'index.html', 'machines/index.html', 'play/index.html', 'progress/index.html', 'style.css']);
   assert.match(pages.get('articles/index.html')!, /No articles yet\./);
   const rules = headerRules(pages.get('_headers')!);
   for (const [path, text] of pages) {
@@ -425,16 +437,42 @@ test('every directory of machines/ has an about.json that names it', () => {
 
 test('the home page says what UGM is in plain words first, then the README\'s own words, and the meaning of every kind of evidence', () => {
   const html = homePage(fixtureInput(null), 'p');
-  assert.match(html, /<li class="chip part">A &lt;processor&gt;<\/li>/);
-  assert.match(html, /<li><h4>Game<\/h4><p>Made here\.<\/p><p class="machine-links"><a href="\/play\/\?machine=game">Play<\/a><\/p><\/li>/);
-  assert.match(html, /<p class="title-head">Used in<\/p><ul class="title-list"><li>A &amp; B<\/li><\/ul>/);
-  const readme = readReadme(siteInput(join(tmpdir(), 'no-articles-here')).readme);
+  // How many machines of each kind there are, with their names, each kind leading to its place on the page of every machine.
+  assert.match(html, /<h2 id="machines" class="section-title">3 machines, one language<\/h2>/);
+  assert.match(html, /<a href="\/machines\/#processor"><span class="kind-n">1<\/span><span class="kind-name">Processor<\/span><span class="kind-known">A &lt;processor&gt;<\/span><\/a>/);
+  const readme = readReadme(realInput().readme);
   assert.ok(html.indexOf('id="how"') < html.indexOf('id="technical"'));
   assert.ok(html.indexOf('id="technical"') < html.lastIndexOf(readme.tagline)); // the first is the page's description
   for (const name of ['The idea', 'What we hold to']) assert.ok(html.indexOf(`>${name}</h2>`) > html.indexOf('id="technical"'), name);
   assert.deepEqual(Object.keys(EVIDENCE_WORDS).sort(), [...EVIDENCE_KINDS].sort());
   for (const kind of EVIDENCE_KINDS) assert.match(html, new RegExp(`id="evidence-${kind}"`));
   for (const kind of ORIGIN_KINDS) assert.match(html, new RegExp(`id="origin-${kind}"`));
+});
+
+test('the home page offers a game of each machine to play at once, with its picture where the site has one', () => {
+  const input = fixtureInput(null);
+  const offered = (html: string) => [...html.matchAll(/<li><a class="card" href="([^"]*)">(<span class="card-frame[^]*?<\/span>)?<h3>([^<]*)<\/h3><span class="[^"]*">([^<]*)<\/span><\/a><\/li>/g)].map(([, href, picture, name, on]) => [href, picture !== undefined, name, on]);
+  const own = ['/play/?machine=game', false, 'Game', 'Made in UGM'];
+  const first = ['/play/?machine=console&amp;play=one', false, 'One', 'Console'];
+  const second = ['/play/?machine=console&amp;play=two', false, 'Two', 'Console'];
+  assert.deepEqual(offered(homePage(input, 'p')), [own, first, second]);
+  const pictured = homePage({ ...input, pictures: { 'pictures/console/two.png': { width: 1280, height: 960 } } }, 'p');
+  assert.deepEqual(offered(pictured), [[second[0], true, second[2], second[3]]]);
+  assert.match(pictured, /<svg class="now-picture" viewBox="0 0 1280 960"><image href="\/play\/pictures\/console\/two\.png" width="1280" height="960" preserveAspectRatio="none"\/><\/svg>/);
+  assert.match(pictured, />All 3 games<\/a>/);
+  assert.doesNotMatch(pictured, /\sstyle=/); // which the page's policy refuses
+});
+
+test('what is ready to play is in turns, a game of each machine before the second of any, and a game of several machines once', () => {
+  const machine = (name: string, games: string[], shelf: Listing['shelf'] = 'supply', template = false) => listing(name, { shelf, about: { name, summary: 'S.', template }, games: games.map((g) => served(g)) });
+  const list = [machine('a', ['x', 'y']), machine('b', ['x', 'z']), machine('own', [], 'ready'), machine('start', [], 'ready', true), machine('none', [])];
+  assert.deepEqual(readyToPlay(list).map((r) => [r.machine.name, r.game?.id ?? null]), [['own', null], ['a', 'x'], ['b', 'z'], ['a', 'y']]);
+});
+
+test('the page of every machine lists each under its kind, and leads to its own page', () => {
+  const html = sitePages(fixtureInput(null), VERSION).get('machines/index.html')!;
+  assert.deepEqual([...html.matchAll(/<h2 id="([^"]*)" class="section-title">([^<]*)</g)].map((m) => m.slice(1)), [['console', 'Consoles'], ['processor', 'Processors'], ['made', 'Made in UGM']]);
+  assert.match(html, /<li><a href="\/machines\/console\/">Console<\/a><span>Maker · 1983<\/span><span class="index-known">Known &amp; loved<\/span><\/li>/);
 });
 
 // ----- diagrams --------------------------------------------------------------------------------------------------
@@ -486,17 +524,20 @@ test('the host kinds of the diagrams are every kind of thing that crosses the ho
 });
 
 test('UGM\'s own diagram draws every tier and every host kind, and each machine has a page with its diagram', () => {
-  const input = siteInput(join(tmpdir(), 'no-articles-here'));
+  const input = realInput();
   const svg = figureOf(ugmGraph(input, 1), 'ugm', 'UGM', (h) => h);
   for (const t of TIERS) assert.ok(svg.toLowerCase().includes(t.name.toLowerCase()), t.name);
   for (const k of Object.values(HOST_KINDS)) assert.ok(svg.includes(k.name), k.name);
   const pages = sitePages(input, VERSION);
   assert.ok(pages.get('index.html')!.includes('class="diagram dg-across"'));
+  // The home page lists no machine by itself: a list that grows with the machines puts all that follows it out of reach on a phone.
+  assert.doesNotMatch(pages.get('index.html')!, /href="\/machines\/[^"#]/);
   for (const m of input.machines) {
     const html = pages.get(`${machinePath(m.name)}index.html`);
     assert.ok(html, m.name);
     assert.ok(html.includes('class="diagram dg-across"') && html.includes('class="diagram dg-down"'), m.name);
     assert.ok(!/\sstyle=/.test(html), `${m.name}: no inline style, which the policy refuses`);
-    assert.ok(pages.get('index.html')!.includes(`href="/${machinePath(m.name)}"`), `the home page links to ${m.name}'s page`);
+    assert.ok(pages.get('machines/index.html')!.includes(`href="/${machinePath(m.name)}"`), `the page of every machine links to ${m.name}'s page`);
+    for (const x of [...m.about!.games, ...m.about!.partOf]) assert.ok(html.includes(escape(x)), `${m.name}'s page names ${x}`);
   }
 });

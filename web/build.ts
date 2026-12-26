@@ -20,7 +20,7 @@ import { elaborate, parseLenses, parseRoot } from '../src/index.ts';
 import { judge, parseClaims, parseRuns, recordedResult, runBasis, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
-import { cataloguedFor, labelsFor, listingFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
+import { cataloguedFor, labelsFor, listingFor, parseAbout, shelfOf, type About, type Listing, type Shelf } from './listing.ts';
 import { cArray, optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
 import { parseSets } from './sets.ts';
 import { readFile } from './fat.ts';
@@ -178,6 +178,12 @@ function claimsOf(dir: string) {
   return existsSync(file) ? parseClaims(JSON.parse(readFileSync(file, 'utf8'))) : null;
 }
 
+// What the library and the site's pages show of each machine.
+function listings(list: Machine[]): Listing[] {
+  const { machines: entries } = readCatalog();
+  return list.map((m) => listingFor(m, entries.find((e) => e.id === m.name)));
+}
+
 // The descriptions, and the text of the MIT licence, under which the page lets a person pass on the repository's files
 // that a game they make contains (app.ts, exporting a game).
 // The site's modules of the descriptions, by their paths from the app's directory (listing.ts says what each holds). Each
@@ -188,7 +194,7 @@ export function machineModules(): Map<string, string> {
   const constant = (name: string, v: unknown): string => `export const ${name} = ${text(v)};\n`;
   const list = machines();
   const { machines: entries } = readCatalog();
-  out.set('machines.js', constant('machines', list.map((m) => listingFor(m, entries.find((e) => e.id === m.name)))));
+  out.set('machines.js', constant('machines', listings(list)));
   out.set('catalog.js', constant('catalogued', cataloguedFor(entries, new Set(list.map((m) => m.name)))));
   const used = new Map(list.flatMap((m) => m.sources).map((s) => [s.file, s]));
   const dirOf = (file: string): string => file.split('/')[1];
@@ -251,6 +257,8 @@ export function siteInput(articlesDir?: string): SiteInput {
   const mismatches = catalogProblems(catalog, machineClaims.map((m) => ({ ...directoryOf(m), about: m.about })));
   if (mismatches.length > 0) throw new Error(mismatches.join('\n'));
   return {
+    library: listings(all),
+    pictures: {},
     readme: readFileSync(join(root, 'README.md'), 'utf8'),
     licence: (JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { license: string }).license,
     appPage: readFileSync(join(root, 'web', 'index.html'), 'utf8'),
@@ -512,8 +520,9 @@ export async function build(out = dist, articlesDir?: string, makePictures = fal
     mkdirSync(dirname(join(out, APP, p.path)), { recursive: true });
     writeFileSync(join(out, APP, p.path), p.bytes);
   }
-  writeFileSync(join(out, APP, 'pictures', 'index.js'), pictures.pictureIndex(kept));
-  for (const [path, text] of sitePages(input, versionOf(out, input.style))) {
+  const sizes = pictures.pictureSizes(kept);
+  writeFileSync(join(out, APP, 'pictures', 'index.js'), pictures.pictureIndex(sizes));
+  for (const [path, text] of sitePages({ ...input, pictures: sizes }, versionOf(out, input.style))) {
     mkdirSync(dirname(join(out, path)), { recursive: true });
     writeFileSync(join(out, path), text);
   }

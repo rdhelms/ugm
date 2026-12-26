@@ -129,6 +129,7 @@ html:has(> body.app) { scroll-padding-top: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 28px 0 0; }
 .section-title { font-size: clamp(26px, 3.2vw, 34px); font-weight: 700; letter-spacing: -0.025em; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.section-head > a { flex: none; }
 .empty { color: var(--muted); }
 .note { color: var(--muted); font-size: 14px; margin: 0 0 12px; }
 
@@ -162,16 +163,6 @@ svg.meter { display: block; height: 6px; width: 100%; overflow: visible; }
 rect.meter-fill { fill: var(--muted); }
 rect.meter-fill.full { fill: var(--accent); }
 
-.stats { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: clamp(8px, 2vw, 16px); }
-@media (max-width: 560px) {
-  .stats li { padding: 16px; }
-  .stat-n { font-size: 30px !important; }
-  .stat-l { font-size: 12.5px !important; }
-}
-.stats li { padding: 22px 24px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
-.stat-n { display: block; font-size: 44px; font-weight: 700; letter-spacing: -0.035em; line-height: 1.05; font-variant-numeric: tabular-nums; }
-.stat-l { display: block; margin-top: 6px; color: var(--muted); font-size: 14px; }
-
 .scroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td { text-align: left; padding: 7px 12px 7px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -187,7 +178,7 @@ tr.changed td { background: var(--changed); }
 
 /* ----- the home page ----- */
 
-.hero { position: relative; padding: clamp(72px, 12vw, 148px) 0 clamp(48px, 7vw, 88px); overflow: hidden; }
+.hero { position: relative; padding: clamp(36px, 9vw, 120px) 0 clamp(36px, 5vw, 64px); overflow: hidden; }
 .hero::before {
   content: "";
   position: absolute;
@@ -201,7 +192,6 @@ tr.changed td { background: var(--changed); }
 .display .muted { font-weight: 600; }
 .hero-lede { margin: 28px 0 0; max-width: 34em; font-size: clamp(19px, 2.3vw, 26px); line-height: 1.4; letter-spacing: -0.01em; color: var(--muted); }
 .hero-lede strong { color: var(--fg); font-weight: 600; }
-.band { padding: 8px 0 24px; }
 .split { display: grid; gap: 16px 48px; padding-top: 72px; padding-bottom: 24px; }
 .split h2 { font-size: clamp(26px, 3.2vw, 34px); font-weight: 700; }
 @media (min-width: 860px) { .split { grid-template-columns: 280px 1fr; } }
@@ -221,35 +211,26 @@ section.wrap > .section-title, section.wrap > .section-head { margin: 72px 0 28p
 /* The home page's plain-language sections, and the technical details after them. */
 .section-lede { margin: -12px 0 28px; max-width: 46em; color: var(--muted); font-size: 18px; line-height: 1.55; }
 
-/* How it works: UGM's own diagram, with the machines of each kind of description beneath it. */
-.layer-group { display: grid; gap: 6px; margin-top: 12px; }
-@media (min-width: 640px) { .layer-group { grid-template-columns: 150px 1fr; align-items: baseline; } }
-.layer-group-label { margin: 0; color: var(--muted); font-size: 13px; font-weight: 600; }
-.chips-row { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
-.chips-row .chip { padding: 4px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); font-size: 13.5px; }
-.chips-row .chip.made { background: var(--accent-soft); border-color: transparent; color: var(--accent); font-weight: 500; }
-.chips-row .chip.part { font-size: 12.5px; color: var(--muted); }
-.chips-row .chip.plain { background: var(--surface); }
-.chips-row .chip.host { background: var(--surface); font-weight: 500; }
-.evidence-n { color: var(--fg) !important; }
-.evidence-n span { display: block; font-size: 40px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; }
+/* The games that start with one press: two in a row on a phone, four on a wide window. */
+section.now > .section-head { margin-top: 0; }
+.now-games { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 720px) { .now-games { gap: 16px; grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.now-games .card { gap: 2px; padding: 10px 10px 14px; }
+.now-games .card h3 { font-size: 17px; font-weight: 650; letter-spacing: -0.015em; line-height: 1.25; }
+.now-picture { display: block; width: 100%; height: 100%; }
 
-/* Games and systems: what machines/ holds, from each machine's about.json. */
-.catalog section + section { margin-top: 40px; }
-.catalog h3 { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
-.catalog-note { margin: 6px 0 18px; max-width: 46em; color: var(--muted); font-size: 15px; }
-.machine-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
-.machine-cards > li { display: flex; flex-direction: column; gap: 8px; padding: 22px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
-.machine-cards h4 { margin: 0; font-size: 19px; font-weight: 650; letter-spacing: -0.015em; }
-.machine-cards p { margin: 0; color: var(--muted); font-size: 15px; line-height: 1.5; }
-.title-head { margin-top: 6px !important; color: var(--fg) !important; font-size: 13px !important; font-weight: 600; }
-.title-list { margin: 0; padding-left: 1.1em; font-size: 14.5px; line-height: 1.5; }
-.machine-links { margin-top: auto !important; padding-top: 8px; font-size: 14px; font-weight: 500; }
-.machine-links:empty { display: none; }
+/* The kinds of machine, each a tile with how many UGM has and the names of some. */
+.kind-tiles { list-style: none; margin: 0; padding: 0; display: grid; gap: 0 24px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); }
+.kind-tiles a { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: baseline; gap: 0 8px; padding: 8px 0; color: var(--fg); }
+.kind-tiles a:hover { text-decoration: none; }
+.kind-tiles a:hover .kind-name { color: var(--accent); }
+.kind-n { font-size: 26px; font-weight: 700; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.kind-name { font-size: 17px; font-weight: 650; letter-spacing: -0.01em; }
+.kind-known { grid-column: 2; color: var(--muted); font-size: 14px; line-height: 1.4; }
 
-.doing { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); }
-.doing li { display: flex; flex-direction: column; gap: 10px; padding: 26px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
-.doing h3 { font-size: 24px; font-weight: 700; letter-spacing: -0.02em; }
+.doing { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); }
+.doing li { display: flex; flex-direction: column; gap: 8px; padding: 22px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); }
+.doing h3 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
 .doing p { margin: 0; color: var(--muted); line-height: 1.55; }
 .doing a { margin-top: auto; padding-top: 6px; font-weight: 500; }
 .how { list-style: none; margin: 0; padding: 0; display: grid; gap: 28px 48px; counter-reset: how; }
@@ -258,8 +239,6 @@ section.wrap > .section-title, section.wrap > .section-head { margin: 72px 0 28p
 .how h3 { font-size: 20px; font-weight: 650; }
 .how h3::before { content: counter(how) "  "; color: var(--accent); white-space: pre; }
 .how p { margin: 8px 0 0; color: var(--muted); font-size: 17px; line-height: 1.6; }
-.band { margin-top: 64px; }
-.band-more { margin: 16px 0 0; font-size: 15px; }
 .technical { margin-top: 96px; padding-bottom: 24px; border-top: 1px solid var(--line); background: var(--surface-2); }
 .technical-head { padding-top: 64px; }
 .technical-head .section-title { margin: 0; }
@@ -273,23 +252,6 @@ section.wrap > .section-title, section.wrap > .section-head { margin: 72px 0 28p
 .words-sub > div { display: grid; grid-template-columns: 110px 1fr; gap: 12px; }
 .words-sub dt { font: 600 13px var(--mono); color: var(--accent); padding-top: 2px; }
 .words-sub dd { font-size: 15px; }
-
-.cta {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 6px 24px;
-  align-items: center;
-  margin-top: 72px;
-  padding: clamp(28px, 4vw, 44px);
-  border-radius: 24px;
-  background: var(--fg);
-  color: var(--bg);
-  transition: transform 0.3s var(--ease);
-}
-.cta:hover { text-decoration: none; transform: translateY(-2px); }
-.cta-title { font-size: clamp(24px, 3vw, 32px); font-weight: 700; letter-spacing: -0.025em; }
-.cta-text { grid-column: 1; color: color-mix(in srgb, var(--bg) 70%, var(--fg)); font-size: 16px; }
-.cta-go { grid-column: 2; grid-row: 1 / span 2; font-size: 32px; }
 
 .article-list { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .article-list li { border-bottom: 1px solid var(--line); }
@@ -319,6 +281,19 @@ section.wrap > .section-title, section.wrap > .section-head { margin: 72px 0 28p
 .article-source { margin-top: 48px; font-size: 14px; }
 
 /* ----- the progress page ----- */
+
+/* ----- the page of every machine, and what each machine's own page says of its games ----- */
+
+.index-kind { margin-top: 40px; }
+.index-kind h2 { scroll-margin-top: 72px; font-size: 24px; }
+.index { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 0 32px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+.index li { display: flex; flex-direction: column; padding: 9px 0; border-top: 1px solid var(--line); font-size: 13.5px; line-height: 1.4; color: var(--muted); }
+.index a { font-size: 16px; font-weight: 550; }
+.made-for { margin: 24px 0 0; display: grid; gap: 10px; max-width: 46em; }
+.made-for > div { display: grid; gap: 2px 20px; }
+@media (min-width: 640px) { .made-for > div { grid-template-columns: 150px 1fr; } }
+.made-for dt { font-weight: 600; }
+.made-for dd { margin: 0; color: var(--muted); }
 
 /* ----- the app: library ----- */
 
@@ -358,7 +333,7 @@ section.wrap > .section-title, section.wrap > .section-head { margin: 72px 0 28p
 .shelf-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
 .shelf-links a:hover { text-decoration: none; border-color: var(--fg); color: var(--fg); }
 .shelf-links[hidden] { display: none; }
-#library .shelf { scroll-margin-top: 72px; }
+#library .shelf, #library .open-game { scroll-margin-top: 72px; }
 .kinds { margin-bottom: 16px; }
 .shelves.searched .kinds { display: none; }
 .tiles { gap: 10px; }
@@ -809,7 +784,7 @@ input.text.invalid { border-color: var(--danger); }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
-  .card:hover, .cta:hover { transform: none; }
+  .card:hover { transform: none; }
 }
 
 /* Diagrams (web/drawing.ts): parts, memories, the host boundary, and the connections between them. A figure holds
@@ -867,7 +842,6 @@ input.text.invalid { border-color: var(--danger); }
 .part:target { border-color: var(--accent); }
 .layers-caption { display: grid; gap: 12px; color: var(--muted); font-size: 15px; }
 .layers-caption p { margin: 0; }
-.chips-row .chip a { color: inherit; }
 .layers-evidence-line span { color: var(--fg); font-weight: 650; }
 .machine-section > .section-title { margin: 40px 0 28px; }
 .machine-section + .machine-section { margin-bottom: 72px; }

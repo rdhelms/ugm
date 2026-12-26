@@ -3221,13 +3221,40 @@ describe('the site', () => {
 
   test('the home, progress, claims, contribute and articles pages load without errors and link to each other', async () => {
     const context = await browser.newContext();
-    for (const path of ['', 'progress/', 'claims/dos-pc/', 'contribute/', 'articles/']) {
+    for (const path of ['', 'machines/', 'progress/', 'claims/dos-pc/', 'contribute/', 'articles/']) {
       const { page, response, errors } = await visit(context, path);
       assert.equal(response.status(), 200, path);
       assert.deepEqual(errors, [], path);
-      const links = await page.$$eval('nav a', (as) => as.map((a) => a.getAttribute('href')));
+      const links = await page.$$eval('.nav a', (as) => as.map((a) => a.getAttribute('href')));
       assert.deepEqual(links, ['/', '/play/', '/progress/', '/contribute/', '/articles/', 'https://github.com/rdhelms/ugm'], path);
       assert.equal(await page.$$eval('script', (s) => s.length), path === 'progress/' ? 1 : 0, path);
+    }
+    await context.close();
+  });
+
+  test('the home page starts a game with one press, and its links into the library come to the parts of it that they name', async () => {
+    const context = await browser.newContext({ ...devices['iPhone 13'] });
+    const { page, errors } = await visit(context, '');
+    const game = page.locator('.now-games a').first();
+    const name = await game.locator('h3').textContent();
+    await game.click();
+    await page.waitForSelector('#player:not([hidden])');
+    assert.equal(await page.textContent('#name'), name);
+    await page.waitForSelector('#run[aria-pressed="true"]');
+    assert.deepEqual(errors, []);
+    await page.close();
+    const home = (await visit(context, '')).page;
+    const parts = await home.$$eval('main a[href^="/play/#"]', (as) => [...new Set(as.map((a) => (a as HTMLAnchorElement).hash))]);
+    assert.ok(parts.length > 0);
+    for (const hash of parts) {
+      const library = (await visit(context, `play/${hash}`)).page;
+      await library.waitForSelector(`#library:not([hidden]) ${hash}`);
+      // At the top of what the page shows below its navigation bar, or, near the page's end, as high as the page scrolls.
+      await library.waitForFunction((h) => {
+        const under = document.querySelector(h)!.getBoundingClientRect().top - document.querySelector('.nav')!.getBoundingClientRect().bottom;
+        return under >= 0 && under < innerHeight / 2;
+      }, hash);
+      await library.close();
     }
     await context.close();
   });
@@ -3337,7 +3364,7 @@ describe('the site', () => {
 
   test('the pages of the site fit the narrowest phone: nothing, not even text, reaches past the screen\'s edge', async () => {
     const phone = await browser.newContext({ ...devices['iPhone SE'] });
-    for (const path of ['', 'progress/', 'claims/dos-pc/', 'contribute/', 'articles/', 'machines/nes/']) {
+    for (const path of ['', 'machines/', 'progress/', 'claims/dos-pc/', 'contribute/', 'articles/', 'machines/nes/']) {
       const { page, errors } = await visit(phone, path);
       // An element, or the text inside it, that reaches past the right edge or before the left, outside a scroller
       // (whose content may be wider than the screen by design) and outside a fixed panel.

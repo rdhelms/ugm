@@ -18,7 +18,7 @@ import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunn
 import { lensView, type Related } from './lensview.ts';
 import { download, inflated, ungzipped, unzipFile, zip } from './zip.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
-import { claimsUrl, comparedInFull, comparedShort, labelsFor, type About, type Described, type ListedGame, type Listing, type SentSetups, type Shelf } from './listing.ts';
+import { claimsUrl, comparedInFull, comparedShort, labelsFor, pictureOf, playAddress, readyToPlay, type About, type Described, type ListedGame, type Listing, type Pictures, type SentSetups, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
@@ -982,8 +982,7 @@ async function renderDerived(sources: Source[]): Promise<void> {
 // The game of the machine's setups that a game of the person's is, when UGM serves it.
 const servedGame = (g: { machine: string; served?: string } | null): ListedGame | undefined => (g?.served === undefined ? undefined : listingOf(g.machine)?.games.find((x) => x.id === g.served));
 // The address that opens a game: in any browser, for one that UGM serves; in this one, for any other.
-const servedAddress = (machine: string, id: string): string => `?machine=${encodeURIComponent(machine)}&play=${encodeURIComponent(id)}`;
-const gameAddress = (g: Game): string => (servedGame(g) ? servedAddress(g.machine, g.served!) : `?game=${g.id}`);
+const gameAddress = (g: Game): string => (servedGame(g) ? playAddress(g.machine, g.served!) : `?game=${g.id}`);
 // What the person chose for a setup, without its game's being one that UGM serves: they give another file for it.
 const theirOwn = ({ served, name, ...rest }: SetupGame): SetupGame => rest;
 
@@ -1161,13 +1160,13 @@ async function renderSetup(): Promise<void> {
       const same = Object.fromEntries(Object.entries(game.gives ?? {}).filter(([name]) => next.storages[name]?.given));
       const more = game.disks?.length ? { disks: game.disks } : {};
       if (o.game && Object.keys(same).length > 0) await store.put(keyOf.setupGame(place, next.name), { folder: '', files: [], command: '', ...(other && theirOwn(other)), gives: { ...other?.gives, ...same }, ...more });
-      if (o.game) history.replaceState(null, '', `?machine=${encodeURIComponent(all.machine)}`);
+      if (o.game) history.replaceState(null, '', playAddress(all.machine));
       open(o.sources, o.label, root, o.content, null, o.lensFiles);
     })();
   };
   // The games that UGM serves for the machine, each a press away, when none is open.
   const others = playing || o.game ? [] : all.games;
-  const gamesRow = others.length === 0 ? [] : [make('p', { className: 'setup-games' }, 'Ready to play: ', ...others.flatMap((g, i) => [i > 0 ? ', ' : '', make('a', { href: servedAddress(all.machine, g.id), title: g.about }, g.name)]), '.')];
+  const gamesRow = others.length === 0 ? [] : [make('p', { className: 'setup-games' }, 'Ready to play: ', ...others.flatMap((g, i) => [i > 0 ? ', ' : '', make('a', { href: playAddress(all.machine, g.id), title: g.about }, g.name)]), '.')];
   const choiceRow = all.setups.length < 2 ? [] : [make('p', { className: 'row' }, make('label', { className: 'field' }, 'Set up to play', choice))];
   // What the person does comes first: their folder, the command, any file they supply, and Start. What UGM brings
   // (served and made media, with their licences and sources) and how it fits together follow, named in the summary.
@@ -1251,7 +1250,7 @@ async function startSetup(from: { sources: Source[]; label: string; content: Con
   setupChosen = setup.name;
   const { game, fresh, last } = await shelve(all.machine, setup, chosen, root);
   await store.put(keyOf.setupGame({ game, root }, setup.name), chosen);
-  address(game ? gameAddress(game) : `?machine=${encodeURIComponent(all.machine)}`);
+  address(game ? gameAddress(game) : playAddress(all.machine));
   open(from.sources, from.label, root, from.content, null, from.lensFiles, false, { game, fill: { all, setup, chosen, fresh, last: goesOn ? last : null } });
   return null;
 }
@@ -1638,7 +1637,7 @@ function renderTogether(): void {
   el('together-shown').textContent = room?.code ?? '';
   const link = el<HTMLAnchorElement>('together-link');
   link.hidden = !room || !together.opener || !setups;
-  if (room && setups) link.href = `${location.origin}${location.pathname}?machine=${encodeURIComponent(setups.machine)}&room=${room.code}`;
+  if (room && setups) link.href = `${location.origin}${location.pathname}${playAddress(setups.machine)}&room=${room.code}`;
   const start = el<HTMLButtonElement>('together-start');
   start.hidden = !together.opener;
   start.textContent = together.plan ? 'Start again together' : 'Start together';
@@ -2248,7 +2247,7 @@ async function playWay(way: Way, opened: { folder: string; files: FolderFile[] }
   await store.put(keyOf.setupChosen(all.machine), way.setup.name);
   setups = all;
   setupChosen = way.setup.name;
-  address(`?machine=${encodeURIComponent(all.machine)}`);
+  address(playAddress(all.machine));
   open(from.sources, from.label, root, from.content, null, from.lensFiles);
   if (why !== null) showError(`It can't be set up: ${why}.`);
 }
@@ -3267,9 +3266,9 @@ function show(view: 'library' | 'player'): void {
 // The picture of a game that the site offers ready to play (pictures.ts), where the site has one, by its path; and the frame
 // that a card shows it in.
 const FRAME = 4 / 3; // the shape of .card-frame.whole
-let pictures: Record<string, { width: number; height: number }> = {};
+let pictures: Pictures = {};
 function framed(machine: string, id: string): HTMLElement[] {
-  const path = `pictures/${machine}/${id}.png`;
+  const path = pictureOf(machine, id);
   if (!(path in pictures)) return [];
   const { width, height } = pictures[path];
   const image = make('img', { className: 'card-picture', src: path, alt: '', loading: 'lazy' });
@@ -3280,7 +3279,7 @@ function framed(machine: string, id: string): HTMLElement[] {
 
 // A card for a game that UGM serves: its picture, what it is, and the machine that it was written for, which plays it.
 function servedCard({ game, machine }: { game: ListedGame; machine: Listing }): HTMLLIElement {
-  return make('li', {}, make('a', { className: 'card', href: servedAddress(machine.name, game.id) },
+  return make('li', {}, make('a', { className: 'card', href: playAddress(machine.name, game.id) },
     ...framed(machine.name, game.id),
     make('span', { className: 'kicker' }, machine.about.name),
     make('h3', {}, game.name),
@@ -3292,7 +3291,7 @@ function servedCard({ game, machine }: { game: ListedGame; machine: Listing }): 
 // what it was compared with. The player says what its claims show (showTested).
 function card(m: Listing): HTMLLIElement {
   const kicker = m.original ? 'Made in UGM' : m.compared;
-  const link = make('a', { className: 'card', href: `?machine=${encodeURIComponent(m.name)}` },
+  const link = make('a', { className: 'card', href: playAddress(m.name) },
     ...framed(m.name, m.name),
     make('span', { className: m.original ? 'kicker original' : 'kicker' }, kicker),
     make('h3', {}, m.about.name),
@@ -3365,9 +3364,6 @@ function gameCard(g: Game): HTMLLIElement {
     make('span', { className: 'card-go', ariaHidden: 'true' }, 'Play on →')), remove);
 }
 
-// The items of several lists, the first of each list first, then the second of each, and so on.
-const inTurns = <T>(lists: T[][]): T[] => Array.from({ length: Math.max(0, ...lists.map((l) => l.length)) }, (_, i) => lists.flatMap((l) => l.slice(i, i + 1))).flat();
-
 // A shelf's cards: the first ones, with a button that shows the rest, where they are many.
 const AT_FIRST = 24;
 function cards(items: HTMLLIElement[]): HTMLElement[] {
@@ -3396,16 +3392,10 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
     make('p', { className: 'actions' }, make('label', { className: 'button small', htmlFor: 'file' }, 'Open a game file…')));
   // What plays at once comes first, as the page's heading promises; then making a game; then the rest.
   const machinesOf = (k: Shelf) => machinesShelf(k, SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template));
-  // A game of each machine comes before the second of any, so that the first cards show how much the machines differ. One
-  // that UGM serves for several machines has a card for the first of them; each machine's own page lists its games.
-  const served = machines.map((machine) => machine.games.map((game) => ({ game, machine })));
-  const names = served.flat().map((x) => x.game.name);
-  const ready = inTurns([machines.filter((m) => m.shelf === 'ready' && !m.about.template).map((m) => () => card(m)),
-    ...served.map((list) => list.filter((x) => served.flat()[names.indexOf(x.game.name)].game === x.game).map((x) => () => servedCard(x)))]);
   showShelves([
     ...shelfOf('your-games', 'Your games', 'Games you’ve opened. Each keeps its own saves, in this browser.', await games(), gameCard),
     ...shelfOf('your-work', 'Your work', 'Games and copies you’ve made. They’re saved in this browser.', works, workCard),
-    ...shelfOf('ready', SHELF_TEXT.ready.title, SHELF_TEXT.ready.note, ready, (f) => f()),
+    ...shelfOf('ready', SHELF_TEXT.ready.title, SHELF_TEXT.ready.note, readyToPlay(machines), ({ machine, game }) => (game ? servedCard({ game, machine }) : card(machine))),
     ...shelfOf('free', 'Free to download', 'The owners of these games let anyone download them from the page that opens. Come back with the file, and open it here.',
       machines.flatMap((machine) => machine.offered.map((game) => ({ game, machine }))), offeredCard),
     start,
@@ -3449,9 +3439,11 @@ try {
     const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : setups ? setups.setups[0].roots[0] : null;
     open(m.sources, m.about.name, root, m.content, m.roots, m.lenses ? [m.lenses] : []);
   } else {
-    ({ pictures } = await siteModule<{ pictures: typeof pictures }>('pictures/index.js'));
+    ({ pictures } = await siteModule<{ pictures: Pictures }>('pictures/index.js'));
     await renderLibrary(machines);
     show('library');
+    // An address that names a part of the library, such as #make-game, comes to it now that it is there.
+    if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
     if (asked !== null) showError(`The repository has no description named "${asked}".`);
     if (askedGame !== null) showError('This browser keeps no game by that address. A game is kept only in the browser it was opened in.');
     if (askedWork !== null) showError('This browser keeps no work by that name. Work is kept only in the browser it was made in.');

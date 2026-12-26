@@ -17,6 +17,7 @@ import { wasm } from '../src/wasm.ts';
 import { readMachines, root, servedMedium, type Machine } from './build.ts';
 import { chooseRoot, filesForGame, makeStorages, pinnedFiles, rootWith, takesFolder, zipFolder, type ServedGame, type Setups } from './setup.ts';
 import { whole } from './files.ts';
+import { pictureOf, type Pictures } from './listing.ts';
 import { pressed, type Shot } from './shot.ts';
 import { unzipFile } from './zip.ts';
 
@@ -28,7 +29,7 @@ export const shownGames = (list: Machine[]): Shown[] => list.flatMap((machine) =
   ...(machine.setups?.games ?? []).map((game) => ({ machine, id: game.id, name: game.name, shot: game.picture, game }))]);
 
 // The path of a game's picture from the app's directory.
-export const picturePath = (s: Shown): string => `pictures/${s.machine.name}/${s.id}.png`;
+export const picturePath = (s: Shown): string => pictureOf(s.machine.name, s.id);
 
 // Where a game's picture is kept: by the machine's sources, the root and what fills its storages, and the shot.
 export function keptPicture(s: Shown): string {
@@ -130,9 +131,9 @@ export function pngSize(b: Uint8Array): { width: number; height: number } {
   return { width: v.getUint32(16) * v.getUint32(8 + 25 + 8 + 4), height: v.getUint32(20) * v.getUint32(8 + 25 + 8) };
 }
 
-// The module of the site that says which pictures it holds: each one's path, with the width and height that show it.
-export const pictureIndex = (kept: { path: string; bytes: Uint8Array }[]): string =>
-  `export const pictures = ${JSON.stringify(Object.fromEntries(kept.map((p) => [p.path, pngSize(p.bytes)]).sort(([a], [b]) => (a < b ? -1 : 1))))};\n`;
+// The pictures that the site holds: each one's path, with the width and height that show it; and the module that says so.
+export const pictureSizes = (kept: { path: string; bytes: Uint8Array }[]): Pictures => Object.fromEntries(kept.map((p) => [p.path, pngSize(p.bytes)] as const).sort(([a], [b]) => (a < b ? -1 : 1)));
+export const pictureIndex = (sizes: Pictures): string => `export const pictures = ${JSON.stringify(sizes)};\n`;
 
 async function makePicture(s: Shown): Promise<void> {
   const file = keptPicture(s);
