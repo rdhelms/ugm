@@ -1,0 +1,509 @@
+// The Nintendo DS of 2004: an ARM946E-S and an ARM7TDMI (machines/arm946e-s), 4 MiB of main memory, 656 KiB of picture memory in
+// nine banks, two 2D engines (plane.ugm) and a 3D engine (geometry.ugm, surface.ugm) for two screens of 256 x 192 pixels,
+// of which the lower feels a stylus, 16 channels of sound (sound.ugm), and a slot for its cartridges (cartridge.ugm).
+// system.ugm has the timers, the DMA and the interrupts, serial.ugm the clock, the stylus and the memory of the person's settings.
+//
+// The person supplies the cartridge. The console's own start-up ROMs are Nintendo's and are not here: in their place are
+// a free replacement for their functions, and UGM's own program that loads what the cartridge holds
+// (checks/nds-start-rom.ts), with which it starts.
+//
+// One tick is 10 clocks of the bus (33.513982 MHz): 3351398.2 ticks a second. The ARM9 runs 20 of its own clocks in it and
+// the ARM7 10. Each reaches one device a tick at most. A line of the picture is 213 ticks (2130 clocks) and a picture 263
+// lines. A line is drawn at once, near its start; a program that changes a register within a line changes the next one.
+//
+// Memory. All of it is in `ram`, in pages of 16 KiB: 0 to 255 the main memory; 256 to 296 the picture memory, bank A to
+// D 8 each, E 4, F and G 1 each, H 2 and I 1; 297 and 298 the work memory that the processors share; 299 to 302 the ARM7's; 303 and
+// 304 the ARM9's fast memory for instructions, 305 that for data; 306 the ARM9's ROM and 307 the ARM7's; 308 zeros, what is read
+// where nothing is; 309 the palettes; 310 the objects; 311 UGM's program. `page9` and `page7` say what each processor sees where.
+//
+// Sources: GBATEK by Martin Korth. Derived from SkyEmu's Nintendo DS (MIT). Evidence: the claims in claims.json.
+//
+// Not described: the wireless network, whose registers read 0; a cartridge in the Game Boy Advance's slot, and the console's Game
+// Boy Advance mode; the microphone, which hears nothing; the caches; two banks of the picture memory at one place, of
+// which the first counts; the palettes and the objects again after each 2 KiB; the sleep of the whole console; that a program
+// turns off a part of the picture's hardware; and what the encryption of the cartridge's bus does, which neither side sees.
+
+component nds {
+  const WORDS: u32 = 1277952;
+  const ZEROS: u9 = 308;
+  const READ: u24 = 0x200;
+  const WRITE: u24 = 0x400;
+  const NO_BYTES: u24 = 0x800;
+
+  // 1: held: A, B, Select, Start, right, left, up, down, R, L, X, Y; the lid is closed.
+  in keys: u13;
+  in pointer_x: u16;
+  in pointer_y: u16;
+  in pointer_buttons: u3;
+  in now: u40;
+
+  mem ram: u32[WORDS];
+  mem page9: u24[32768];
+  mem page7: u24[32768];
+  mem start: u32[4096];
+  mem functions9: u32[1024];
+  mem functions7: u32[4096];
+
+  // Where the processors begin: in UGM's program.
+  reg pc9: u32 = 0xFFFF4000;
+  reg pc7: u32 = 0x5000;
+
+  // The ARM9's system control coprocessor: whether its fast memories are on, and where they are.
+  reg control9: u32 = 0x2078;
+  reg dtcm9: u32;
+  reg itcm9: u32;
+
+  // The ARM9's writes to the 3D engine.
+  reg queued: u6;
+  mem queue_addr: u32[64];
+  mem queue_size: u2[64];
+  mem queue_data: u32[64];
+
+  // What each bank of the picture memory is used for: the page that is at each place. 0: engine A's backgrounds, 32: engine B's,
+  // 40: engine A's objects, 56: engine B's, 64: the textures, 96: their palettes, 104: the large palettes of engine A's
+  // backgrounds, 106: of its objects, 107: of engine B's backgrounds, 109: of its objects, 112: the ARM7's.
+  mem place: u9[128];
+  mem bank: u8[9];
+  reg plain: u41;        // the pages that the ARM9 sees one after the other
+  reg shared: u2;        // which processor has the shared work memory
+
+  // The picture: the upper screen, and the lower one below it.
+  mem picture: u24[98304];
+  mem feed: u32[128];    // plane.ugm
+  mem solid: u24[256];
+
+  inst arm9: arm946e_s(CLOCKS = 20, RAM_WORDS = WORDS, LATER_FROM = 0x04000400, LATER_TO = 0x04000600, ram = ram, page = page9, pc = pc9, control = control9,
+    dtcm = dtcm9, itcm = itcm9, queued = queued, queue_addr = queue_addr, queue_size = queue_size, queue_data = queue_data);
+  inst arm7: arm946e_s(V5 = 0, CLOCKS = 10, RAM_WORDS = WORDS, ram = ram, page = page7, pc = pc7);
+  inst system9: nds_system(RAM_WORDS = WORDS, ram = ram, page = page9, queued = queued, queue_addr = queue_addr, queue_size = queue_size,
+    queue_data = queue_data, feed = feed);
+  inst system7: nds_system(NINE = 0, RAM_WORDS = WORDS, ram = ram, page = page7);
+  inst ipc: nds_ipc;
+  inst maths: nds_maths;
+  inst cartridge: nds_cartridge;
+  inst serial: nds_serial(RAM_WORDS = WORDS, ram = ram);
+
+  inst plane_a: nds_plane(RAM_WORDS = WORDS, ram = ram, place = place, feed = feed, solid = solid, picture = picture);
+  inst plane_b: nds_plane(B = 1, RAM_WORDS = WORDS, ram = ram, place = place, feed = feed, solid = solid, picture = picture);
+
+  host clock main(ticks = 16756991, seconds = 5);
+  host video screens(memory = picture, width = 256, height = 384, frame = shown);
+  host pointer stylus(video = screens, x = pointer_x, y = pointer_y, buttons = pointer_buttons);
+  host media cartridge(memory = cartridge.page, length = cartridge.words, at = cartridge.page_at, fetch = cartridge.page_fetch);
+  host media start_rom(memory = start);
+  host media arm9_rom(memory = functions9);
+  host media arm7_rom(memory = functions7);
+  host save backup(memory = cartridge.saved);
+  host pad player(input = keys, up = 6, down = 7, left = 5, right = 4, buttons = [0, 1, 10, 11, 9, 8, 3, 2, 12],
+    labels = ["A", "B", "X", "Y", "L", "R", "Start", "Select", "Close the lid"]);
+  host time clock(input = now);
+
+  // The console's own state.
+  reg ready: u1;         // the start-up ROMs are in `ram`
+  reg copied: u12;
+  reg dot: u8;           // ticks of the line
+  reg line: u9;
+  reg match9: u16;       // the picture's status registers: interrupts, and the line that is compared
+  reg match7: u16;
+  reg slots: u16;        // which processor has the cartridges
+  reg slots7: u7;
+  reg power: u16;
+  reg power7: u2;
+  reg passed9: u2;       // the flag that the console has started
+  reg passed7: u1;
+
+  // The changes of page9 and page7 that are still to be made.
+  reg vram_changed: u1 = 1;
+  reg next9: u16;
+  reg end9: u16;
+  reg next7: u16;
+  reg end7: u16;
+  reg control_was: u2;
+  reg dtcm_was: u32;
+  reg itcm_was: u32;
+
+  // The bus of each processor's devices.
+  wire go9: u1;
+  wire write9: u1;
+  wire at9: u24;
+  wire lanes9: u4;
+  wire value9: u32;
+  wire go7: u1;
+  wire write7: u1;
+  wire at7: u24;
+  wire lanes7: u4;
+  wire value7: u32;
+  wire card7: u1;        // the ARM7 has the cartridge
+  wire changing: u1;     // the memory's map is not ready
+  wire v_ends: u1;
+  wire h_ends: u1;
+  wire matched: u1;
+  wire shown: u1;
+
+  fn lanes_of(size: u2, a: u2) -> u4 {
+    return size == 2 ? 4'hF : size == 1 ? 4'd3 << cat(a[1], 1'd0) : 4'd1 << a;
+  }
+
+  comb {
+    let own9 = system9.request;
+    let own7 = system7.request;
+    let a9 = own9 ? system9.addr : arm9.addr;
+    let a7 = own7 ? system7.addr : arm7.addr;
+    go9 = (own9 || arm9.request) && a9[27:24] == 4;
+    go7 = (own7 || arm7.request) && a7[27:23] == 8;
+    write9 = own9 ? system9.rw : arm9.rw;
+    write7 = own7 ? system7.rw : arm7.rw;
+    at9 = cat(a9[23:2], 2'd0);
+    at7 = cat(a7[23:2], 2'd0);
+    lanes9 = own9 ? lanes_of(system9.size, a9[1:0]) : lanes_of(arm9.size, a9[1:0]);
+    lanes7 = own7 ? lanes_of(system7.size, a7[1:0]) : lanes_of(arm7.size, a7[1:0]);
+    value9 = own9 ? system9.dout : arm9.dout;
+    value7 = own7 ? system7.dout : arm7.dout;
+
+    let mapped = cat(control9[18], control9[16]) == control_was && dtcm9 == dtcm_was && itcm9 == itcm_was;
+    changing = !ready || !mapped || vram_changed || next9 != end9 || next7 != end7 || (go9 && write9 && at9[23:4] == 20'h24);
+    v_ends = line == 192 && dot == 0;
+    h_ends = dot == 161;
+    matched = dot == 0;
+
+    system9.go = go9;
+    system9.write = write9;
+    system9.at = at9;
+    system9.lanes = lanes9;
+    system9.value = value9;
+    system7.go = go7;
+    system7.write = write7;
+    system7.at = at7;
+    system7.lanes = lanes7;
+    system7.value = value7;
+    ipc.go9 = go9;
+    ipc.write9 = write9;
+    ipc.at9 = at9;
+    ipc.lanes9 = lanes9;
+    ipc.value9 = value9;
+    ipc.go7 = go7;
+    ipc.write7 = write7;
+    ipc.at7 = at7;
+    ipc.lanes7 = lanes7;
+    ipc.value7 = value7;
+    maths.go = go9;
+    maths.write = write9;
+    maths.at = at9;
+    maths.lanes = lanes9;
+    maths.value = value9;
+    serial.go = go7;
+    serial.write = write7;
+    serial.at = at7;
+    serial.lanes = lanes7;
+    serial.value = value7;
+    serial.keys = keys;
+    serial.touched = pointer_buttons[0] && pointer_y >= 192;
+    serial.touch_x = pointer_x[7:0];
+    serial.touch_y = pointer_y[7:0] - 192;
+    serial.now = now;
+    card7 = slots[11];
+    cartridge.go = card7 ? go7 : go9;
+    cartridge.write = card7 ? write7 : write9;
+    cartridge.at = card7 ? at7 : at9;
+    cartridge.lanes = card7 ? lanes7 : lanes9;
+    cartridge.value = card7 ? value7 : value9;
+
+    let events = cat(29'd0, matched && line_is(match9), h_ends && match9[4], v_ends && match9[3]);
+    let events7 = cat(29'd0, matched && line_is(match7), h_ends && match7[4], v_ends && match7[3]);
+    let card = zext(cartridge.call, 32) << 19;
+    system9.calls = events | ipc.calls9 | (card7 ? 32'd0 : card);
+    system7.calls = events7 | ipc.calls7 | serial.calls | (card7 ? card : 32'd0);
+    system9.keys = keys[9:0];
+    system7.keys = keys[9:0];
+    system9.v_blank = v_ends;
+    system7.v_blank = v_ends;
+    system9.h_blank = h_ends && line < 192;
+    system7.h_blank = 0;
+    system9.shows = dot == 0 && line >= 2 && line < 194;
+    system7.shows = 0;
+    system9.feeds = plane_a.feeds && dot == 24 && (line < 191 || line == 262);
+    system7.feeds = 0;
+    system9.card = !card7 && cartridge.ready;
+    system7.card = card7 && cartridge.ready;
+    system9.low = 0;
+    system7.low = 0;
+
+    // The planes' registers: from 0 on, and from 1000h on.
+    plane_a.go = go9 && at9[23:7] == 0 && at9[6:2] != 1;
+    plane_b.go = go9 && at9[23:7] == 32;
+    plane_a.write = write9;
+    plane_b.write = write9;
+    plane_a.at = at9;
+    plane_b.at = at9;
+    plane_a.lanes = lanes9;
+    plane_b.lanes = lanes9;
+    plane_a.value = value9;
+    plane_b.value = value9;
+    plane_a.count = dot == 1;
+    plane_b.count = dot == 1;
+    plane_a.draw = dot == 16 && line < 192;
+    plane_b.draw = dot == 18 && line < 192;
+    plane_a.line = line;
+    plane_b.line = line;
+    plane_a.upper = power[15];
+    plane_b.upper = !power[15];
+    plane_a.plain = cat(plain[24], plain[16], plain[8], plain[0]);
+    plane_b.plain = 0;
+    shown = line == 192 && dot == 0;
+
+    // Where nothing answers, a cartridge's slot reads ones.
+    let read9 = system9.read | ipc.read9 | maths.read | plane_a.read | plane_b.read | own9_register(go9, at9) | (card7 ? 32'd0 : cartridge.read);
+    let read7 = system7.read | ipc.read7 | serial.read | own7_register(go7, at7) | (card7 ? cartridge.read : 32'd0);
+    system9.din = go9 ? read9 : a9[27:24] == 4 ? 32'd0 : 32'hFFFFFFFF;
+    system7.din = go7 ? read7 : a7[27:24] == 4 ? 32'd0 : 32'hFFFFFFFF;
+    arm9.din = go9 ? read9 : a9[27:24] == 4 ? 32'd0 : 32'hFFFFFFFF;
+    arm7.din = go7 ? read7 : a7[27:24] == 4 ? 32'd0 : 32'hFFFFFFFF;
+    arm9.wait = own9;
+    arm7.wait = own7;
+    arm9.io_time = 8;
+    arm7.io_time = 1;
+    arm9.irq = system9.irq;
+    arm9.wake = system9.wake;
+    arm9.sleep = 0;
+    arm9.hold = changing || system9.busy;
+    arm7.irq = system7.irq;
+    arm7.wake = system7.wake;
+    arm7.sleep = go7 && !own7 && write7 && at7 == 24'h000300 && lanes7[1] && value7[15];
+    arm7.hold = changing || system7.busy;
+  }
+
+  fn line_is(match_with: u16) -> u1 { return match_with[5] && line == cat(match_with[7], match_with[15:8]); }
+
+  fn status(set: u16) -> u32 {
+    return cat(7'd0, line, set[15:3], line == cat(set[7], set[15:8]), dot >= 161, line >= 192 && line != 262);
+  }
+
+  fn own9_register(go: u1, at: u24) -> u32 {
+    if go {
+      match at {
+        24'h000004 => { return status(match9); }
+        24'h000204 => { return zext(slots, 32); }
+        24'h000244 => { return cat(6'd0, shared, 24'd0); }
+        24'h000300 => { return zext(passed9, 32); }
+        24'h000304 => { return zext(power, 32); }
+        _ => { }
+      }
+    }
+    return 0;
+  }
+  fn own7_register(go: u1, at: u24) -> u32 {
+    if go {
+      match at {
+        24'h000004 => { return status(match7); }
+        24'h000204 => { return zext(cat(slots[15:7], slots7), 32); }
+        24'h000240 => { return cat(16'd0, 6'd0, shared, 6'd0, bank[3][7] && bank[3][2:0] == 2, bank[2][7] && bank[2][2:0] == 2); }
+        24'h000300 => { return zext(passed7, 32); }
+        24'h000304 => { return zext(power7, 32); }
+        _ => { }
+      }
+    }
+    return 0;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The memory's map
+
+  // The place of page p of the picture memory; 127: none, 126: it is where the ARM9 sees it plainly.
+  fn use_of(p: u6) -> u7 {
+    let k = p < 32 ? zext(p[4:3], 4) : p < 36 ? 4'd4 : p == 36 ? 4'd5 : p == 37 ? 4'd6 : p < 40 ? 4'd7 : 4'd8;
+    let set = bank[k];
+    let use = k < 2 || k >= 7 ? zext(set[1:0], 3) : set[2:0];
+    let part = zext(p[2:0], 7);
+    let near = zext(p[1:0], 7);
+    let eights = zext(cat(set[4:3], 3'd0), 7);
+    let spread = zext(cat(set[4], 1'd0, set[3]), 7);
+    if !set[7] { return 127; }
+    if use == 0 { return 126; }
+    if k < 4 {
+      match use {
+        1 => { return eights + part; }
+        2 => { return (k < 2 ? 7'd40 : 7'd112) + zext(cat(set[3], 3'd0), 7) + part; }
+        3 => { return 7'd64 + eights + part; }
+        4 => { return (k == 2 ? 7'd32 : 7'd56) + part; }
+        _ => { return 127; }
+      }
+    }
+    if k == 4 {
+      match use {
+        1 => { return near; }
+        2 => { return 7'd40 + near; }
+        3 => { return 7'd96 + near; }
+        4 => { return near < 2 ? 7'd104 + near : 7'd127; }
+        _ => { return 127; }
+      }
+    }
+    if k < 7 {
+      match use {
+        1 => { return spread; }
+        2 => { return 7'd40 + spread; }
+        3 => { return 7'd96 + spread; }
+        4 => { return 7'd104 + zext(set[3], 7); }
+        5 => { return 106; }
+        _ => { return 127; }
+      }
+    }
+    if k == 7 { return use == 1 ? 7'd32 + zext(p[0] , 7) : use == 2 ? 7'd107 + zext(p[0], 7) : 7'd127; }
+    return use == 1 ? 7'd34 : use == 2 ? 7'd56 : 7'd109;
+  }
+
+  proc place_banks() {
+    for k: u8 in 0 .. 128 { place[k[6:0]] = ZEROS; }
+    var seen: u41 = 0;
+    for q: u6 in 0 .. 41 {
+      let p = 40 - q;
+      let to = use_of(p);
+      if to == 126 { seen = seen | (41'd1 << p); }
+      else if to != 127 { place[to] = 9'd256 + zext(p, 9); }
+    }
+    plain = seen;
+  }
+
+  // An entry: how long a byte or halfword, a word, and an instruction take, and what is there.
+  fn there(half: u4, word: u4, code: u4, bits: u24, p: u9) -> u24 {
+    return cat(half, word, code, 12'd0) | bits | zext(p, 24);
+  }
+  fn picture_page(p: u9, bytes: u24) -> u24 {
+    return p == ZEROS ? there(8, 10, 9, READ, ZEROS) : there(8, 10, 9, READ | WRITE | bytes, p);
+  }
+  fn entry9(i: u15) -> u24 {
+    let k = i[13:0];
+    if i[14] {
+      return k == 14'h3FFC ? there(0, 0, 0, READ, 306) : k == 14'h3FFD ? there(0, 0, 0, READ, 311) : there(0, 0, 0, READ, ZEROS);
+    }
+    let itcm_size = itcm9[5:1] < 6 ? 14'd1 : 14'd1 << (itcm9[5:1] - 5);
+    let dtcm_size = dtcm9[5:1] < 6 ? 14'd1 : 14'd1 << (dtcm9[5:1] - 5);
+    if control9[18] && k < itcm_size { return there(0, 0, 0, READ | WRITE, 9'd303 + zext(k[0], 9)); }
+    if control9[16] && dtcm9[31:28] == 0 && (k & ~(dtcm_size - 1)) == dtcm9[27:14] { return there(0, 0, 0, READ | WRITE, 305); }
+    match k[13:10] {
+      2 => { return there(1, 1, 0, READ | WRITE, cat(1'd0, k[7:0])); }
+      3 => {
+        if shared == 3 { return there(8, 8, 7, READ, ZEROS); }
+        return there(8, 8, 7, READ | WRITE, 9'd297 + zext(shared == 0 ? k[0] : shared[0], 9));
+      }
+      5 => { return there(8, 10, 9, READ | WRITE | NO_BYTES, 309); }
+      6 => {
+        match k[9:7] {
+          0 => { return picture_page(place[cat(2'd0, k[4:0])], NO_BYTES); }
+          1 => { return picture_page(place[cat(4'b0100, k[2:0])], NO_BYTES); }
+          2 => { return picture_page(place[7'd40 + zext(k[3:0], 7)], NO_BYTES); }
+          3 => { return picture_page(place[cat(4'b0111, k[2:0])], NO_BYTES); }
+          _ => { return picture_page(k[5:0] < 41 && (plain >> k[5:0])[0] ? 9'd256 + zext(k[5:0], 9) : ZEROS, NO_BYTES); }
+        }
+      }
+      7 => { return there(8, 8, 7, READ | WRITE | NO_BYTES, 310); }
+      4 | 8 | 9 | 10 => { return 0; }
+      _ => { return there(0, 0, 0, READ, ZEROS); }
+    }
+  }
+  fn entry7(i: u15) -> u24 {
+    let k = i[13:0];
+    if i[14] { return there(0, 0, 0, READ, ZEROS); }
+    match k[13:10] {
+      0 => { return there(0, 0, 0, READ, k == 0 ? 9'd307 : k == 1 ? 9'd311 : ZEROS); }
+      2 => { return there(8, 9, 1, READ | WRITE, cat(1'd0, k[7:0])); }
+      3 => {
+        if k[9] || shared == 0 { return there(0, 0, 0, READ | WRITE, 9'd299 + zext(k[1:0], 9)); }
+        return there(0, 0, 0, READ | WRITE, 9'd297 + zext(shared == 3 ? k[0] : shared[1], 9));
+      }
+      6 => {
+        let p = place[cat(3'b111, k[3:0])];
+        return p == ZEROS ? there(0, 1, 1, READ, ZEROS) : there(0, 1, 1, READ | WRITE, p);
+      }
+      4 | 8 | 9 | 10 => { return 0; }
+      _ => { return there(0, 0, 0, READ, ZEROS); }
+    }
+  }
+
+  // The entries from `from` to `to` - 1 are to be made again.
+  proc renew9(from: u16, to: u16) {
+    if next9 == end9 { next9 = from; end9 = to; }
+    else { next9 = from < next9 ? from : next9; end9 = to > end9 ? to : end9; }
+  }
+  proc renew7(from: u16, to: u16) {
+    if next7 == end7 { next7 = from; end7 = to; }
+    else { next7 = from < next7 ? from : next7; end7 = to > end7 ? to : end7; }
+  }
+
+  tick {
+    if !ready {
+      for k: u8 in 0 .. 128 {
+        let i = copied + zext(k, 12);
+        if i < 1024 { ram[cat(9'd306, i)] = functions9[i[9:0]]; }
+        ram[cat(9'd307, i)] = functions7[i];
+        ram[cat(9'd311, i)] = start[i];
+      }
+      copied = copied + 128;
+      if copied == 0 {
+        ready = 1;
+        renew9(0, 32768);
+        renew7(0, 32768);
+      }
+    }
+
+    dot = dot == 212 ? 8'd0 : dot + 1;
+    if dot == 0 { line = line == 262 ? 9'd0 : line + 1; }
+
+    if go9 && write9 {
+      let v = value9;
+      match at9 {
+        24'h000004 => { if lanes9[1:0] != 0 { match9 = nds_put(zext(match9, 32), v, lanes9)[15:0]; } }
+        24'h000204 => { slots = nds_put(zext(slots, 32), v, lanes9)[15:0] & 16'hC8FF; }
+        24'h000240 => {
+          for k: u3 in 0 .. 4 { if (lanes9 >> k)[0] { bank[k] = (v >> cat(k, 3'd0))[7:0]; vram_changed = 1; } }
+        }
+        24'h000244 => {
+          for k: u3 in 0 .. 3 { if (lanes9 >> k)[0] { bank[4'd4 + zext(k, 4)] = (v >> cat(k, 3'd0))[7:0]; vram_changed = 1; } }
+          if lanes9[3] {
+            shared = v[25:24];
+            renew9(0x0C00, 0x1000);
+            renew7(0x0C00, 0x1000);
+          }
+        }
+        24'h000248 => {
+          for k: u2 in 0 .. 2 { if (lanes9 >> k)[0] { bank[4'd7 + zext(k, 4)] = (v >> cat(k, 3'd0))[7:0]; vram_changed = 1; } }
+        }
+        24'h000300 => { if lanes9[0] { passed9 = cat(v[1], v[0] | passed9[0]); } }
+        24'h000304 => { power = nds_put(zext(power, 32), v, lanes9)[15:0] & 16'h820F; }
+        _ => { }
+      }
+    }
+    if go7 && write7 {
+      let v = value7;
+      match at7 {
+        24'h000004 => { if lanes7[1:0] != 0 { match7 = nds_put(zext(match7, 32), v, lanes7)[15:0]; } }
+        24'h000204 => { if lanes7[0] { slots7 = v[6:0]; } }
+        24'h000300 => { if lanes7[0] { passed7 = passed7 | v[0]; } }
+        24'h000304 => { if lanes7[0] { power7 = v[1:0]; } }
+        _ => { }
+      }
+    }
+
+    // CP15 has other values than the map was made for.
+    let control_now = cat(control9[18], control9[16]);
+    if ready && (control_now != control_was || dtcm9 != dtcm_was || itcm9 != itcm_was) {
+      control_was = control_now;
+      dtcm_was = dtcm9;
+      itcm_was = itcm9;
+      renew9(0, 16384);
+    }
+    if vram_changed && !(go9 && write9 && at9[23:4] == 20'h24) {
+      vram_changed = 0;
+      place_banks();
+      renew9(0x1800, 0x1C00);
+      renew7(0x1800, 0x1C00);
+    }
+    if next9 != end9 {
+      for k: u8 in 0 .. 128 { let i = next9[14:0] + zext(k, 15); page9[i] = entry9(i); }
+      next9 = next9 + 128;
+    }
+    if next7 != end7 {
+      for k: u8 in 0 .. 128 { let i = next7[14:0] + zext(k, 15); page7[i] = entry7(i); }
+      next7 = next7 + 128;
+    }
+  }
+}

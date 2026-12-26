@@ -1,0 +1,554 @@
+// What each of the Nintendo DS's processors has beside it: the interrupt registers, four timers and four DMA channels
+// (nds_system, one for each); and what they reach together or alone: the words that they send each other (nds_ipc), and
+// the ARM9's divider and square root (nds_maths).
+//
+// Registers. A part sees an access of its processor for one tick: `go`, `write`, `at` (the address less 04000000, a
+// multiple of 4), `lanes` (the bytes of a write, bit 0 bits 7..0) and `value`. It answers in `read`, and 0 where it has nothing.
+//
+// Sources: GBATEK by Martin Korth. Derived from SkyEmu's Nintendo DS (MIT). Evidence: the claims in claims.json.
+
+fn nds_put(old: u32, value: u32, lanes: u4) -> u32 {
+  return cat(lanes[3] ? value[31:24] : old[31:24], lanes[2] ? value[23:16] : old[23:16], lanes[1] ? value[15:8] : old[15:8],
+    lanes[0] ? value[7:0] : old[7:0]);
+}
+
+// NINE is 1 for the ARM9's.
+//
+// DMA. A channel that is due moves its units, the lowest channel first, and the processor waits. A unit between two
+// places of `ram` takes 1 clock for each access of a bus of 32 bits, and for one of 16 bits as many as it needs; a tick
+// has 10. A place that is a device takes a tick (`request`). Words for the 3D engine go into the queue of the processor's
+// writes, and those for the picture's own port into `feed`.
+component nds_system(NINE: u1 = 1, RAM_WORDS: u32 = 4096) {
+  in go: u1;
+  in write: u1;
+  in at: u24;
+  in lanes: u4;
+  in value: u32;
+  out read: u32;
+
+  in calls: u32;         // interrupts that other parts ask for in this tick
+  in keys: u10;          // 1: held
+  in v_blank: u1;        // for one tick: the picture ends
+  in h_blank: u1;        // a line of the picture ends
+  in shows: u1;          // one of the lines 2 to 193 begins
+  in feeds: u1;          // the picture wants its next line from the memory
+  in card: u1;           // the cartridge has a word ready
+  in low: u1;            // the 3D engine's queue is less than half full
+
+  out irq: u1;
+  out wake: u1;
+  out busy: u1;          // a channel moves data: the processor waits
+
+  out request: u1;       // a channel reads or writes a device
+  out rw: u1;
+  out addr: u32;
+  out size: u2;
+  out dout: u32;
+  in din: u32;
+
+  mem ram: u32[RAM_WORDS];
+  mem page: u24[32768];  // see machines/arm946e-s
+  reg queued: u6;
+  mem queue_addr: u32[64];
+  mem queue_size: u2[64];
+  mem queue_data: u32[64];
+  mem feed: u32[128];
+
+  reg master: u1;
+  reg allowed: u32;
+  reg called: u32;
+  reg key_control: u16;
+  reg key_called: u1;
+
+  reg clocks: u10;       // of 33.5 MHz, the timers' common divider
+  mem count: u16[4];
+  mem reload: u16[4];
+  mem timer: u8[4];      // bits 1..0 the divider, 2 counts the overflows of the timer before, 6 interrupt, 7 runs
+
+  mem source: u32[4];
+  mem target: u32[4];
+  mem length: u21[4];
+  mem channel: u11[4];   // the control register's bits 31..21
+  mem fill: u32[4];
+  mem from: u32[4];      // of the next unit
+  mem to: u32[4];
+  mem left: u22[4];      // units
+  reg due: u4;           // the channels that are to move `left` units
+  reg burst: u7;         // words for the 3D engine that may go whatever its queue holds
+  reg feed_left: u8;
+  reg phase: u2;         // 1: a device reads, 2: a device writes
+  reg moving: u2;        // the channel of that access
+  reg device: u32;       // its address
+  reg narrow: u1;
+  reg word: u32;
+  reg card_rest: u1;     // the cartridge's next word is not known yet
+
+  comb {
+    irq = master && (allowed & called) != 0;
+    wake = (allowed & called) != 0;
+    busy = phase != 0 || any(due);
+    request = phase != 0;
+    rw = phase == 2;
+    addr = device;
+    size = narrow ? 2'd1 : 2'd2;
+    dout = word;
+    read = go ? register() : 32'd0;
+  }
+
+  fn any(x: u4) -> u1 { return (x & open()) != 0; }
+  // The channels that nothing stops: those that wait for the cartridge or for the 3D engine move only when it is ready.
+  fn open() -> u4 {
+    return cat(is_open(3), is_open(2), is_open(1), is_open(0));
+  }
+  fn is_open(k: u2) -> u1 {
+    match kind(k) {
+      3'd5 => { return card && !card_rest; }
+      3'd7 => { return low || burst != 0; }
+      3'd4 => { return feed_left != 0; }
+      _ => { return 1; }
+    }
+  }
+  // When a channel starts, as the ARM9 numbers it: 0 at once, 1 the picture ends, 2 a line ends, 3 a line begins, 4 the
+  // picture's own port, 5 the cartridge, 6 the other cartridge, 7 the 3D engine.
+  fn kind(k: u2) -> u3 {
+    let m = channel[k][8:6];
+    return NINE == 1 ? m : m[2:1] == 0 ? 3'd0 : m[2:1] == 1 ? 3'd1 : m[2:1] == 2 ? 3'd5 : 3'd6;
+  }
+
+  fn register() -> u32 {
+    match at {
+      24'h0000B0 => { return source[0]; }
+      24'h0000BC => { return source[1]; }
+      24'h0000C8 => { return source[2]; }
+      24'h0000D4 => { return source[3]; }
+      24'h0000B4 => { return target[0]; }
+      24'h0000C0 => { return target[1]; }
+      24'h0000CC => { return target[2]; }
+      24'h0000D8 => { return target[3]; }
+      24'h0000B8 => { return cat(channel[0], length[0]); }
+      24'h0000C4 => { return cat(channel[1], length[1]); }
+      24'h0000D0 => { return cat(channel[2], length[2]); }
+      24'h0000DC => { return cat(channel[3], length[3]); }
+      24'h0000E0 | 24'h0000E4 | 24'h0000E8 | 24'h0000EC => { return NINE == 1 ? fill[at[3:2]] : 32'd0; }
+      24'h000100 | 24'h000104 | 24'h000108 | 24'h00010C => { return cat(8'd0, timer[at[3:2]], count[at[3:2]]); }
+      24'h000130 => { return cat(key_control, 6'd0, ~keys); }
+      24'h000208 => { return zext(master, 32); }
+      24'h000210 => { return allowed; }
+      24'h000214 => { return called; }
+      _ => { return 0; }
+    }
+  }
+
+  proc set() {
+    match at {
+      24'h0000B0 => { source[0] = nds_put(source[0], value, lanes); }
+      24'h0000BC => { source[1] = nds_put(source[1], value, lanes); }
+      24'h0000C8 => { source[2] = nds_put(source[2], value, lanes); }
+      24'h0000D4 => { source[3] = nds_put(source[3], value, lanes); }
+      24'h0000B4 => { target[0] = nds_put(target[0], value, lanes); }
+      24'h0000C0 => { target[1] = nds_put(target[1], value, lanes); }
+      24'h0000CC => { target[2] = nds_put(target[2], value, lanes); }
+      24'h0000D8 => { target[3] = nds_put(target[3], value, lanes); }
+      24'h0000B8 => { control(0); }
+      24'h0000C4 => { control(1); }
+      24'h0000D0 => { control(2); }
+      24'h0000DC => { control(3); }
+      24'h0000E0 | 24'h0000E4 | 24'h0000E8 | 24'h0000EC => { if NINE == 1 { fill[at[3:2]] = nds_put(fill[at[3:2]], value, lanes); } }
+      24'h000100 | 24'h000104 | 24'h000108 | 24'h00010C => {
+        let k = at[3:2];
+        reload[k] = cat(lanes[1] ? value[15:8] : reload[k][15:8], lanes[0] ? value[7:0] : reload[k][7:0]);
+        if lanes[2] {
+          let v = value[23:16] & 8'hC7;
+          if v[7] && !timer[k][7] { count[k] = reload[k]; }
+          timer[k] = v;
+        }
+      }
+      24'h000130 => {
+        let x = nds_put(cat(key_control, 16'd0), value, lanes);
+        key_control = x[31:16] & 16'hC3FF;
+      }
+      24'h000208 => { if lanes[0] { master = value[0]; } }
+      24'h000210 => { allowed = nds_put(allowed, value, lanes); }
+      24'h000214 => { called = called & ~nds_put(0, value, lanes); }
+      _ => { }
+    }
+  }
+
+  // The control register of a channel is written: one that was off and is on starts.
+  proc control(k: u2) {
+    let x = nds_put(cat(channel[k], length[k]), value, lanes);
+    let was = channel[k][10];
+    channel[k] = x[31:21];
+    length[k] = x[20:0];
+    if !x[31] { due = due & ~(4'd1 << k); }
+    else if !was {
+      let round = x[26] ? 32'h0FFFFFFC : 32'h0FFFFFFE;
+      from[k] = source[k] & round;
+      to[k] = target[k] & round;
+      left[k] = units(k);
+      let m = kind(k);
+      if m == 0 || m == 4 || m == 5 || m == 7 { due = due | (4'd1 << k); }
+      if m == 7 { burst = 0; }
+    }
+  }
+  fn units(k: u2) -> u22 {
+    if NINE == 1 { return cat(length[k] == 0, length[k]); }
+    if k == 3 { return cat(5'd0, length[3][15:0] == 0, length[3][15:0]); }
+    return cat(7'd0, length[k][13:0] == 0, length[k][13:0]);
+  }
+
+  // What is at an address for a DMA, which does not see the memories inside the ARM9.
+  fn entry(a: u32) -> u24 {
+    if a[31:24] == 2 { return cat(12'd0, 4'h6, a[21:14]); }
+    if a[31:25] == 0 { return 24'd308 | 24'h200; }
+    return page[cat(a[31:28] != 0, a[27:14])];
+  }
+  // The clocks of one access: the main memory, the picture memory and the palettes have a bus of 16 bits.
+  fn cost(e: u24, wide: u1) -> u4 {
+    return wide && (e[8:0] < 297 || e[8:0] == 309) ? 4'd2 : 4'd1;
+  }
+
+  // Bits 22..21 of the control register say how the target moves, 24..23 the source: 0 up, 1 down, 2 not at all, 3 up,
+  // and back at each start. (`channel` holds them in bits 1..0 and 3..2, and bit 4 repeat, 5 words, 9 interrupt, 10 on.)
+  fn next(a: u32, how: u2, wide: u1) -> u32 {
+    let by = wide ? 32'd4 : 32'd2;
+    return how == 1 ? a - by : how == 2 ? a : a + by;
+  }
+
+  proc begin(k: u2) {
+    if channel[k][10] && !(due >> k)[0] {
+      left[k] = units(k);
+      if channel[k][1:0] == 3 { to[k] = target[k] & (channel[k][5] ? 32'h0FFFFFFC : 32'h0FFFFFFE); }
+      due = due | (4'd1 << k);
+    }
+  }
+
+  // Reads a unit of channel k. `room` is what is left of the tick's clocks, and 0 when the channel has to wait.
+  proc move(k: u2) {
+    let a = from[k];
+    let wide = channel[k][5];
+    moving = k;
+    narrow = !wide;
+    if to_engine(to[k]) && queued[5] { room = 0; }
+    else if NINE == 1 && a[27:4] == 24'h40000E {
+      word = fill[a[3:2]];
+      deliver();
+    } else {
+      let e = entry(a);
+      if e[9] {
+        word = ram[cat(e[8:0], a[13:2])];
+        spend(cost(e, wide));
+        deliver();
+      } else {
+        phase = 1;
+        device = a;
+      }
+    }
+  }
+  reg room: u4;
+  proc spend(x: u4) { room = room > x ? room - x : 4'd0; }
+  fn to_engine(a: u32) -> u1 { return NINE == 1 && a >= 32'h04000400 && a < 32'h04000600; }
+
+  // `word` is the word that holds the unit: writes it.
+  proc deliver() {
+    let k = moving;
+    let a = to[k];
+    let half = from[k][1] ? word[31:16] : word[15:0];
+    let x = narrow ? cat(half, half) : word;
+    if from[k] == 32'h04100010 { card_rest = 1; }
+    if to_engine(a) && !narrow {
+      queue_addr[queued] = a;
+      queue_size[queued] = 2;
+      queue_data[queued] = x;
+      queued = queued + 1;
+      spend(1);
+      advance();
+    } else if NINE == 1 && a == 32'h04000068 && !narrow {
+      feed[~feed_left[6:0] + 1] = x;
+      spend(2);
+      advance();
+    } else {
+      let e = entry(a);
+      if e[10] {
+        let i = cat(e[8:0], a[13:2]);
+        ram[i] = !narrow ? x : a[1] ? cat(x[31:16], ram[i][15:0]) : cat(ram[i][31:16], x[15:0]);
+        spend(cost(e, !narrow));
+        advance();
+      } else if e[9] {
+        spend(1);
+        advance();
+      } else {
+        word = x;
+        device = a;
+        phase = 2;
+      }
+    }
+  }
+
+  proc advance() {
+    let k = moving;
+    let how = channel[k];
+    let m = kind(k);
+    from[k] = next(from[k], how[3:2], how[5]);
+    to[k] = next(to[k], how[1:0], how[5]);
+    left[k] = left[k] - 1;
+    if m == 4 { feed_left = feed_left - 1; }
+    if m == 7 { burst = burst == 0 ? 7'd111 : burst - 1; }
+    if left[k] == 0 {
+      if how[9] { called = called | (32'h100 << k); }
+      if how[4] && m != 0 {
+        left[k] = units(k);
+        if how[1:0] == 3 { to[k] = target[k] & (how[5] ? 32'h0FFFFFFC : 32'h0FFFFFFE); }
+        if m != 4 && m != 5 && m != 7 { due = due & ~(4'd1 << k); }
+      } else {
+        due = due & ~(4'd1 << k);
+        channel[k] = how & 11'h3FF;
+      }
+    }
+  }
+
+  tick {
+    if go && write { set(); }
+    var asked: u32 = calls;
+
+    // Bits 0 and 1 of the picture's events start channels.
+    for k: u3 in 0 .. 4 {
+      let m = kind(k[1:0]);
+      if (v_blank && m == 1) || (h_blank && m == 2) || (shows && m == 3) { begin(k[1:0]); }
+    }
+    if feeds { feed_left = 128; }
+
+    let before = clocks;
+    let after = zext(before, 11) + 10;
+    clocks = after[9:0];
+    var over: u1 = 0;
+    for k: u3 in 0 .. 4 {
+      let t = timer[k[1:0]];
+      var steps: u16 = 0;
+      if t[2] && k != 0 { steps = zext(over, 16); }
+      else if t[1:0] == 0 { steps = 10; }
+      else if t[1:0] == 1 { steps = zext(after[10:6] - zext(before[9:6], 5), 16); }
+      else if t[1:0] == 2 { steps = zext(after[10:8] - zext(before[9:8], 3), 16); }
+      else { steps = zext(after[10], 16); }
+      over = 0;
+      if t[7] {
+        let sum = zext(count[k[1:0]], 17) + zext(steps, 17);
+        count[k[1:0]] = sum[15:0];
+        if sum[16] {
+          count[k[1:0]] = reload[k[1:0]] + sum[15:0];
+          over = 1;
+          if t[6] { asked = asked | (32'd8 << k); }
+        }
+      }
+    }
+
+    // The keypad's interrupt: when one of the chosen keys is held, or all of them.
+    let chosen = key_control[9:0];
+    let hit = key_control[14] && (key_control[15] ? (keys & chosen) == chosen : (keys & chosen) != 0);
+    if hit && !key_called { asked = asked | 32'h1000; }
+    key_called = hit;
+
+    called = called | asked;
+
+    room = 10;
+    card_rest = 0;
+    if phase == 1 {
+      word = din;
+      phase = 0;
+      room = 5;
+      deliver();
+    } else if phase == 2 {
+      phase = 0;
+      room = 5;
+      advance();
+    }
+    for turn: u3 in 0 .. 5 {
+      let now = due & open();
+      if phase == 0 && room != 0 && now != 0 {
+        move(now[0] ? 2'd0 : now[1] ? 2'd1 : now[2] ? 2'd2 : 2'd3);
+      }
+    }
+  }
+}
+
+// The words that the two processors send each other: a queue of 16 for each direction, and four bits that the other sees.
+component nds_ipc {
+  in go9: u1;
+  in write9: u1;
+  in at9: u24;
+  in lanes9: u4;
+  in value9: u32;
+  out read9: u32;
+  in go7: u1;
+  in write7: u1;
+  in at7: u24;
+  in lanes7: u4;
+  in value7: u32;
+  out read7: u32;
+  out calls9: u32;
+  out calls7: u32;
+
+  // Of the two sides, 0 the ARM9's and 1 the ARM7's: what it sends, how much of that waits, and its registers.
+  mem words: u32[32];
+  mem first: u4[2];
+  mem held: u5[2];
+  mem last: u32[2];      // the word that the side has taken last
+  mem bits: u4[2];
+  mem sync: u1[2];       // the side lets the other call it
+  mem on: u1[2];
+  mem wrong: u1[2];
+  mem when_empty: u1[2]; // the side asks for an interrupt when what it sent has been taken
+  mem when_there: u1[2]; // and when a word has come
+  mem was_empty: u1[2];
+  mem was_there: u1[2];
+  mem called: u3[2];     // the interrupts 16 to 18, for one tick
+
+  comb {
+    calls9 = zext(called[0], 32) << 16;
+    calls7 = zext(called[1], 32) << 16;
+    read9 = go9 ? register(0, at9) : 32'd0;
+    read7 = go7 ? register(1, at7) : 32'd0;
+  }
+
+  fn register(side: u1, at: u24) -> u32 {
+    match at {
+      24'h000180 => { return cat(17'd0, sync[side], 2'd0, bits[side], 4'd0, bits[~side]); }
+      24'h000184 => {
+        return cat(16'd0, on[side], wrong[side], 3'd0, when_there[side], held[~side] == 16, held[~side] == 0, 4'd0, 1'd0, when_empty[side],
+          held[side] == 16, held[side] == 0);
+      }
+      24'h100000 => { return held[~side] == 0 ? last[side] : words[cat(~side, first[~side])]; }
+      _ => { return 0; }
+    }
+  }
+
+  proc access(side: u1, write: u1, at: u24, lanes: u4, value: u32) {
+    let other = ~side;
+    if at == 24'h100000 && !write {
+      if held[other] == 0 { wrong[side] = 1; }
+      else if on[side] {
+        last[side] = words[cat(other, first[other])];
+        first[other] = first[other] + 1;
+        held[other] = held[other] - 1;
+      }
+    }
+    if write && at == 24'h000180 && lanes[1] {
+      bits[side] = value[11:8];
+      sync[side] = value[14];
+      if value[13] && sync[other] { called[other] = called[other] | 1; }
+    }
+    if write && at == 24'h000184 {
+      if lanes[0] {
+        when_empty[side] = value[2];
+        if value[3] { held[side] = 0; last[other] = 0; }
+      }
+      if lanes[1] {
+        when_there[side] = value[10];
+        if value[14] { wrong[side] = 0; }
+        on[side] = value[15];
+      }
+    }
+    if write && at == 24'h000188 && on[side] {
+      if held[side] == 16 { wrong[side] = 1; }
+      else {
+        words[cat(side, first[side] + held[side][3:0])] = value;
+        held[side] = held[side] + 1;
+      }
+    }
+  }
+
+  tick {
+    called[0] = 0;
+    called[1] = 0;
+    if go9 { access(0, write9, at9, lanes9, value9); }
+    if go7 { access(1, write7, at7, lanes7, value7); }
+    for s: u2 in 0 .. 2 {
+      let side = s[0];
+      let empty = when_empty[side] && held[side] == 0;
+      let there = when_there[side] && held[~side] != 0;
+      if empty && !was_empty[side] { called[side] = called[side] | 2; }
+      if there && !was_there[side] { called[side] = called[side] | 4; }
+      was_empty[side] = empty;
+      was_there[side] = there;
+    }
+  }
+}
+
+// The divider and the square root. A result is there from the start; the busy flags say for how long the console works.
+component nds_maths {
+  in go: u1;
+  in write: u1;
+  in at: u24;
+  in lanes: u4;
+  in value: u32;
+  out read: u32;
+
+  reg how: u2;
+  mem parts: u32[4];     // the dividend and the divisor, their lower halves first
+  reg quotient: u64;
+  reg remainder: u64;
+  reg dividing: u3;      // ticks
+  reg wide: u1;
+  mem square: u32[2];
+  reg root: u32;
+  reg rooting: u2;
+
+  comb { read = go && at[23:6] == 10 ? register(at[5:2]) : 32'd0; }
+
+  fn register(k: u4) -> u32 {
+    match k {
+      0 => { return cat(16'd0, dividing != 0, parts[2] == 0 && parts[3] == 0, 12'd0, how); }
+      4 | 5 | 6 | 7 => { return parts[k[1:0]]; }
+      8 => { return quotient[31:0]; }
+      9 => { return quotient[63:32]; }
+      10 => { return remainder[31:0]; }
+      11 => { return remainder[63:32]; }
+      12 => { return cat(16'd0, rooting != 0, 14'd0, wide); }
+      13 => { return root; }
+      14 | 15 => { return square[k[0]]; }
+      _ => { return 0; }
+    }
+  }
+
+  proc divide() {
+    let long = how != 0;
+    let n = long ? cat(parts[1], parts[0]) : sext(parts[0], 64);
+    let d = how == 2 ? cat(parts[3], parts[2]) : sext(parts[2], 64);
+    if d == 0 {
+      // The upper half of a short quotient that does not fit is the opposite of its sign.
+      quotient = n[63] ? (long ? 64'd1 : 64'hFFFFFFFF00000001) : (long ? 64'hFFFFFFFFFFFFFFFF : 64'h00000000FFFFFFFF);
+      remainder = n;
+    } else {
+      let a = n[63] ? 0 - n : n;
+      let b = d[63] ? 0 - d : d;
+      let q = a / b;
+      let r = a - q * b;
+      quotient = n[63] != d[63] ? 0 - q : q;
+      remainder = n[63] ? 0 - r : r;
+    }
+    dividing = long ? 3'd4 : 3'd2;
+  }
+
+  proc take_root() {
+    let x = wide ? cat(square[1], square[0]) : zext(square[0], 64);
+    var r: u32 = 0;
+    for k: u6 in 0 .. 32 {
+      let t = r | (32'h80000000 >> k);
+      if zext(t, 64) * zext(t, 64) <= x { r = t; }
+    }
+    root = r;
+    rooting = 2;
+  }
+
+  tick {
+    if dividing != 0 { dividing = dividing - 1; }
+    if rooting != 0 { rooting = rooting - 1; }
+    if go && write && at[23:6] == 10 {
+      let k = at[5:2];
+      if k == 0 { if lanes[0] { how = value[1:0] == 3 ? 2'd1 : value[1:0]; } divide(); }
+      if k[3:2] == 1 { parts[k[1:0]] = nds_put(parts[k[1:0]], value, lanes); divide(); }
+      if k == 12 { if lanes[0] { wide = value[0]; } take_root(); }
+      if k[3:1] == 7 { square[k[0]] = nds_put(square[k[0]], value, lanes); take_root(); }
+    }
+  }
+}
