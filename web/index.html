@@ -35,7 +35,7 @@
   <p class="search"><input id="search" type="search" aria-label="Search the library" placeholder="Search by game, kind or machine" autocomplete="off" spellcheck="false"></p>
   <p id="search-none" class="note" role="status" hidden>Nothing in the library has all of these words.</p>
   <div id="shelves" class="shelves"></div>
-  <p class="note">To make your own game, <a href="#make-game">start from one of the games under Make a game</a>, or open anything and choose Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
+  <p class="note">To make your own game, <a href="#make-game">start from one of the games under Make a game</a>, or open anything, choose Change, and then Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
 </section>
 
 <!-- Asking which machine is to play a file that the person opened, when more than one can or none is known to (app.ts,
@@ -63,303 +63,319 @@
     <a class="back" href="/play/">Library</a>
     <div class="player-title">
       <h1 id="name"></h1>
-      <!-- What the opened description's tests show, with a link to their results (app.ts, showTested). -->
+      <!-- The machine that a game is played on, and what the machine was compared with (app.ts, showTested). -->
       <p id="tested" hidden></p>
-    </div>
-    <div class="player-options">
-      <span id="root-choice" class="field" hidden><label>Root component <select id="root"></select></label> <button id="root-go" class="button small">Open</button></span>
     </div>
   </header>
 
-  <!-- Playing: the screens, the run controls, and on touch screens the controls of the description's first pad
-       (app.ts lays them out from HostInfo.pads). -->
-  <div id="play" class="play">
-    <div class="stage"><section id="screens" aria-label="Video outputs"></section><p id="needs" class="needs" hidden></p><p id="said" class="said" role="status" hidden></p><p id="disks-said" class="said" role="status" hidden></p></div>
-    <div id="pad-directions" class="pad-directions" hidden></div>
-    <div id="pad-buttons" class="pad-buttons" hidden></div>
-    <!-- Typing on a keyboard that has no keys of its own, such as a phone's: what is typed here sets the bits of the
-         description's `host keyboard`. -->
-    <input id="type" class="type" aria-label="Type to the machine" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
-    <section class="bar" aria-label="Run controls">
-      <div class="group" role="group" aria-label="Go back, run or pause">
-        <button id="back" class="tool" title="Back: hold to go back in time"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6L1.5 8zM14.5 3.2v9.6L8 8z"/></svg><span>Back</span></button>
-        <button id="run" class="tool" aria-pressed="false" title="Run"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z"/></svg><span>Run</span></button>
-        <button id="pause" class="tool" aria-pressed="false" title="Pause"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z"/></svg><span>Pause</span></button>
-      </div>
-      <div class="group" role="group" aria-label="Speed">
-        <label class="field compact"><span>Speed</span> <select id="speed" aria-label="Speed">
-          <option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option>
-          <option value="2">2×</option><option value="4">4×</option><option value="max">fastest</option>
-        </select></label>
-      </div>
-      <div class="group" role="group" aria-label="Machine">
-        <button id="reset" class="tool" title="Reset"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5a5.5 5.5 0 1 1-5.2 3.7l1.4.5A4 4 0 1 0 8 4v2L4.8 3.3 8 .5z"/></svg><span>Reset</span></button>
-        <button id="snapshot" class="tool" title="Save state"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h8a1 1 0 0 1 1 1v12l-5-3-5 3v-12a1 1 0 0 1 1-1z"/></svg><span>Save state</span></button>
-        <button id="disks" class="tool" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 1.5h9l3 3v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM5 3v3.5h5.5V3zM4 8.5v4.5h8V8.5z"/></svg><span></span></button>
-      </div>
-      <div class="group" role="group" aria-label="View">
-        <button id="keyboard" class="tool" title="Keyboard" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM3 6v1.5h1.5V6zm2.5 0v1.5H7V6zM8 6v1.5h1.5V6zm2.5 0v1.5H12V6zM4.5 9v1.5h7V9z"/></svg><span>Keyboard</span></button>
-        <button id="fullscreen" class="tool" aria-pressed="false" title="Full screen"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h4.5v1.5h-3v3H2zm7.5 0H14v4.5h-1.5v-3h-3zM2 9.5h1.5v3h3V14H2zm10.5 0H14V14H9.5v-1.5h3z"/></svg><span>Full screen</span></button>
-      </div>
-      <div id="volume-group" class="group" role="group" aria-label="Sound" hidden>
-        <button id="mute" class="tool" aria-pressed="false" title="Mute"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3.5v11L5 10H2z"/><path class="waves" d="M11 5.2a4 4 0 0 1 0 5.6l-1-1a2.6 2.6 0 0 0 0-3.6zM12.8 3.4a6.5 6.5 0 0 1 0 9.2l-1-1a5 5 0 0 0 0-7.2z"/><path class="cross" d="M10.6 6l1-1 1.7 1.7L15 5l1 1-1.7 1.7L16 9.4l-1 1-1.7-1.7-1.7 1.7-1-1 1.7-1.7z"/></svg><span>Mute</span></button>
-        <input id="volume" type="range" min="0" max="100" value="100" aria-label="Volume">
-      </div>
-      <button id="sound" class="tool accent" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3.5v11L5 10H2zM11 5.2a4 4 0 0 1 0 5.6l-1-1a2.6 2.6 0 0 0 0-3.6zM12.8 3.4a6.5 6.5 0 0 1 0 9.2l-1-1a5 5 0 0 0 0-7.2z"/></svg><span>Turn sound on</span></button>
-    </section>
+  <div id="game">
+    <!-- Playing: the screens, the run controls, and on touch screens the controls of the description's first pad
+         (app.ts lays them out from HostInfo.pads). -->
+    <div id="play" class="play">
+      <div class="stage"><section id="screens" aria-label="Video outputs"></section><p id="needs" class="needs" hidden></p><p id="said" class="said" role="status" hidden></p><p id="disks-said" class="said" role="status" hidden></p></div>
+      <div id="pad-directions" class="pad-directions" hidden></div>
+      <div id="pad-buttons" class="pad-buttons" hidden></div>
+      <!-- Typing on a keyboard that has no keys of its own, such as a phone's: what is typed here sets the bits of the
+           description's `host keyboard`. -->
+      <input id="type" class="type" aria-label="Type to the machine" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
+      <section class="bar" aria-label="Run controls">
+        <div class="group" role="group" aria-label="Go back, run or pause">
+          <button id="back" class="tool" title="Back: hold to go back in time"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6L1.5 8zM14.5 3.2v9.6L8 8z"/></svg><span>Back</span></button>
+          <button id="run" class="tool" aria-pressed="false" title="Run"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z"/></svg><span>Run</span></button>
+          <button id="pause" class="tool" aria-pressed="false" title="Pause"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3h3v10H4zM9 3h3v10H9z"/></svg><span>Pause</span></button>
+        </div>
+        <div class="group" role="group" aria-label="Speed">
+          <label class="field compact"><span>Speed</span> <select id="speed" aria-label="Speed">
+            <option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option>
+            <option value="2">2×</option><option value="4">4×</option><option value="max">fastest</option>
+          </select></label>
+        </div>
+        <div class="group" role="group" aria-label="Machine">
+          <button id="reset" class="tool" title="Reset"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5a5.5 5.5 0 1 1-5.2 3.7l1.4.5A4 4 0 1 0 8 4v2L4.8 3.3 8 .5z"/></svg><span>Reset</span></button>
+          <button id="snapshot" class="tool" title="Save state"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 1.5h8a1 1 0 0 1 1 1v12l-5-3-5 3v-12a1 1 0 0 1 1-1z"/></svg><span>Save state</span></button>
+          <button id="disks" class="tool" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 1.5h9l3 3v9a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-11a1 1 0 0 1 1-1zM5 3v3.5h5.5V3zM4 8.5v4.5h8V8.5z"/></svg><span></span></button>
+        </div>
+        <div class="group" role="group" aria-label="View">
+          <button id="keyboard" class="tool" title="Keyboard" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 4h13a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM3 6v1.5h1.5V6zm2.5 0v1.5H7V6zM8 6v1.5h1.5V6zm2.5 0v1.5H12V6zM4.5 9v1.5h7V9z"/></svg><span>Keyboard</span></button>
+          <button id="fullscreen" class="tool" aria-pressed="false" title="Full screen"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 2h4.5v1.5h-3v3H2zm7.5 0H14v4.5h-1.5v-3h-3zM2 9.5h1.5v3h3V14H2zm10.5 0H14V14H9.5v-1.5h3z"/></svg><span>Full screen</span></button>
+        </div>
+        <div id="volume-group" class="group" role="group" aria-label="Sound" hidden>
+          <button id="mute" class="tool" aria-pressed="false" title="Mute"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3.5v11L5 10H2z"/><path class="waves" d="M11 5.2a4 4 0 0 1 0 5.6l-1-1a2.6 2.6 0 0 0 0-3.6zM12.8 3.4a6.5 6.5 0 0 1 0 9.2l-1-1a5 5 0 0 0 0-7.2z"/><path class="cross" d="M10.6 6l1-1 1.7 1.7L15 5l1 1-1.7 1.7L16 9.4l-1 1-1.7-1.7-1.7 1.7-1-1 1.7-1.7z"/></svg><span>Mute</span></button>
+          <input id="volume" type="range" min="0" max="100" value="100" aria-label="Volume">
+        </div>
+        <button id="sound" class="tool accent" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3.5v11L5 10H2zM11 5.2a4 4 0 0 1 0 5.6l-1-1a2.6 2.6 0 0 0 0-3.6zM12.8 3.4a6.5 6.5 0 0 1 0 9.2l-1-1a5 5 0 0 0 0-7.2z"/></svg><span>Turn sound on</span></button>
+      </section>
+    </div>
+    <!-- What the person can do when their computer runs the machine slower than it should run (app.ts, noticeSpeed). -->
+    <p id="slow" class="slow" role="status" hidden></p>
+    <!-- What a game that UGM serves is, and how it is played. -->
+    <p id="about-game" class="about-game" hidden></p>
+    <p id="hint" class="hint" hidden></p>
   </div>
-  <!-- What the person can do when their computer runs the machine slower than it should run (app.ts, noticeSpeed). -->
-  <p id="slow" class="slow" role="status" hidden></p>
-  <!-- What a game that UGM serves is, and how it is played. -->
-  <p id="about-game" class="about-game" hidden></p>
-  <p id="hint" class="hint" hidden></p>
 
-  <div class="tools">
-    <!-- What a person who plays needs comes first; then what changes a game, and what looks into its machine. -->
-    <details open class="panel">
-      <summary>Save states</summary>
-      <ol id="states" class="states"></ol>
-      <p class="note empty-note">Saved states of this description are kept in this browser.</p>
-    </details>
+  <!-- What the person does with the game: play it, change it, or look inside its machine. Each has its panels, of which
+       those of one show at a time (app.ts, showView). On a wide window, the game stays beside those that change it or look
+       inside it. -->
+  <div id="views" class="views" role="group" aria-label="What to do with it">
+    <button type="button" data-view="play" aria-pressed="true" aria-controls="view-play">Play</button>
+    <button type="button" data-view="change" aria-pressed="false" aria-controls="view-change">Change</button>
+    <button type="button" data-view="inside" aria-pressed="false" aria-controls="view-inside">Look inside</button>
+  </div>
+  <div id="tools">
+    <section id="view-play" class="tools" aria-label="Play">
+      <!-- The machine's setups (web/setup.ts): the files a person supplies once, the media UGM serves and makes, and the folder and command of a game. -->
+      <details class="panel" id="setup-panel" hidden>
+        <summary><span>Set up to play</span> <small>The game’s files, the machine’s options, and what UGM provides with their licences</small></summary>
+        <div id="setup"></div>
+      </details>
 
-    <!-- The machine's setups (web/setup.ts): the files a person supplies once, the media UGM serves and makes, and the folder and command of a game. -->
-    <details open class="panel" id="setup-panel" hidden>
-      <summary>Set up to play</summary>
-      <div id="setup"></div>
-    </details>
+      <details class="panel" id="states-panel">
+        <summary><span>Save states</span> <small>Go back to a moment that you saved</small></summary>
+        <ol id="states" class="states"></ol>
+        <p class="note empty-note">Choose Save state to keep the moment that the game is at, and come back to it here whenever you like. Save states are kept in this browser.</p>
+      </details>
 
-    <details open class="panel">
-      <summary>Game files</summary>
-      <p class="note">The files this machine runs, such as a game. Anything you load stays in your browser.</p>
-      <div class="scroll"><table id="content"><thead><tr><th>Kind</th><th>Name</th><th>Holds</th><th>Kept here</th><th></th></tr></thead><tbody></tbody></table></div>
-    </details>
+      <details class="panel" id="controls-panel">
+        <summary><span>Controls</span> <small>Which keys and gamepad buttons do what</small></summary>
+        <p class="note">To change a key or a gamepad button, click it and press the key or button you want.</p>
+        <div class="scroll"><table id="bindings"><thead><tr><th>Control</th><th>Port</th><th>Bit</th><th>Key</th><th>Gamepad</th><th>Held</th></tr></thead><tbody></tbody></table></div>
+        <button id="bindings-reset" class="button small">Default bindings</button>
+      </details>
 
-    <details class="panel">
-      <summary>Controls</summary>
-      <p class="note">Which keys and gamepad buttons do what. To change one, click it and press the key or button you want.</p>
-      <div class="scroll"><table id="bindings"><thead><tr><th>Control</th><th>Port</th><th>Bit</th><th>Key</th><th>Gamepad</th><th>Held</th></tr></thead><tbody></tbody></table></div>
-      <button id="bindings-reset" class="button small">Default bindings</button>
-    </details>
+      <!-- Playing together (web/together.ts, src/together.ts): browsers that run one game in lockstep, each player's
+           browser setting its own pad. -->
+      <details class="panel" id="together-panel" hidden>
+        <summary><span>Play together</span> <small>With people at other computers</small></summary>
+        <p class="note">Play this game with people at other computers. Each browser runs the whole game from the start, with its own copy of every file, and the browsers send each other only the buttons pressed. Nothing is sent anywhere until you open or join a room. Then this page talks only to UGM’s room service, which introduces the browsers in the room, and to those browsers.</p>
+        <p class="row" id="together-idle"><button id="together-open" class="button small primary">Open a room</button> <span class="row-end"><input id="together-code" class="text" placeholder="Room code" aria-label="Room code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6"> <button id="together-join" class="button small">Join</button></span></p>
+        <p class="row" id="together-room" hidden><span>Room <strong id="together-shown" class="mono"></strong></span> <a id="together-link" hidden>Link to join</a> <button id="together-start" class="button small primary" hidden>Start together</button> <button id="together-leave" class="button small">Leave</button></p>
+        <ol id="together-people" class="states"></ol>
+        <p id="together-status" class="note" aria-live="polite"></p>
+      </details>
 
-    <!-- Playing together (web/together.ts, src/together.ts): browsers that run one game in lockstep, each player's
-         browser setting its own pad. -->
-    <details class="panel" id="together-panel" hidden>
-      <summary>Play together</summary>
-      <p class="note">Play this game with people at other computers. Each browser runs the whole game from the start, with its own copy of every file, and the browsers send each other only the buttons pressed. Nothing is sent anywhere until you open or join a room. Then this page talks only to UGM’s room service, which introduces the browsers in the room, and to those browsers.</p>
-      <p class="row" id="together-idle"><button id="together-open" class="button small primary">Open a room</button> <span class="row-end"><input id="together-code" class="text" placeholder="Room code" aria-label="Room code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="6"> <button id="together-join" class="button small">Join</button></span></p>
-      <p class="row" id="together-room" hidden><span>Room <strong id="together-shown" class="mono"></strong></span> <a id="together-link" hidden>Link to join</a> <button id="together-start" class="button small primary" hidden>Start together</button> <button id="together-leave" class="button small">Leave</button></p>
-      <ol id="together-people" class="states"></ol>
-      <p id="together-status" class="note" aria-live="polite"></p>
-    </details>
+      <details class="panel" id="files-panel">
+        <summary><span>Game files</span> <small>What this machine runs and what it saved</small></summary>
+        <p class="note">The files this machine runs, such as a game. Anything you load stays in your browser.</p>
+        <div class="scroll"><table id="content"><thead><tr><th>Kind</th><th>Name</th><th>Holds</th><th>Kept here</th><th></th></tr></thead><tbody></tbody></table></div>
+      </details>
 
-    <details id="make-panel" class="panel">
-      <summary>Edit the code</summary>
-      <div id="make-start">
-        <p class="note">Every game and machine here is written in UGM's own language. Edit a copy to change it or to start a new game. The copy stays in your browser until you export it. You can also open .ugm files (and a lenses.json) from your computer.</p>
-        <p class="row"><button id="make-copy" class="button small primary">Edit a copy</button> <label class="button small" for="file">Open files…</label></p>
-      </div>
-      <div id="make-work" hidden>
+      <!-- Reporting how a game ran (app.ts, issues.ts): a GitHub issue that the person opens and sends, filled in with
+           the fingerprints of the files they ran and never the files. -->
+      <details class="panel" id="report-panel">
+        <summary><span>Report how it ran</span> <small>Tell everyone how a game that you own plays here</small></summary>
+        <p class="note">Played a game you own? Tell everyone how it ran, so that what works and what doesn’t is known. The report names your files by their fingerprints (their SHA-256), never the files, and you send it yourself on GitHub.</p>
         <p class="row">
-          <input id="work-name" class="text" aria-label="Name of this game">
-          <button id="work-run" class="button small primary" title="Ctrl+Enter">Restart</button>
-          <label class="toggle"><input id="work-live" type="checkbox" checked> Apply as I type</label>
-          <span class="row-end"><button id="work-export" class="button small">Export as a file</button>
-          <button id="work-delete" class="button small quiet">Delete</button></span>
+          <label class="field">Game <input id="report-game" class="text" placeholder="Its name" autocomplete="off"></label>
+          <label class="field">Outcome <select id="report-outcome">
+            <option>Plays as I remember it</option>
+            <option>Plays, with problems</option>
+            <option>Starts, but cannot be played</option>
+            <option>Does not start</option>
+          </select></label>
         </p>
-        <p class="note">It’s saved in this browser as you go. Export as a file to keep a copy or to give it to someone: it opens in Play with Open a game file. Nothing is sent anywhere, and you decide who gets it.</p>
+        <label class="field block">What happened <textarea id="report-what" rows="3" placeholder="What you did and what you saw. If you compared it with the original machine, say how."></textarea></label>
+        <p class="row"><label class="button small">Add other files…<input id="report-files" type="file" multiple></label> <span id="report-count" class="muted"></span></p>
+        <pre id="report-prints" class="prints" hidden></pre>
+        <p class="row"><a id="report-open" class="button small primary" href="#" target="_blank" rel="noopener noreferrer">Open the report on GitHub</a> <button id="report-copy" class="button small">Copy the report</button> <span id="report-status" class="muted" aria-live="polite"></span></p>
+      </details>
+    </section>
+
+    <section id="view-change" class="tools" aria-label="Change" hidden>
+      <details id="lens-panel" class="panel" hidden>
+        <summary><span id="lens-title">Change this game</span> <small>Its pictures, levels, colours and numbers</small></summary>
+        <p id="lens-note-mod" class="note">Edit this game's content, like its pictures and numbers. Your changes are saved as a mod, which holds only what you changed and is applied when the game starts.</p>
+        <p id="lens-note-own" class="note" hidden>Draw this game’s tiles, paint its levels and set its colours and numbers. Each change is saved in your game and shows in it at once.</p>
+        <p class="row"><label class="field">What to change <select id="lens"></select></label> <button id="lens-undo" class="button small" title="Ctrl+Z" disabled>Undo</button> <button id="lens-redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button> <span id="lens-about" class="muted mono"></span></p>
+        <p id="lens-source-row" class="row"><label class="field">Show <select id="lens-source">
+          <option value="start" selected>the content the machine starts with</option>
+          <option value="live">the running machine</option>
+        </select></label> <button id="lens-read" class="button small" hidden>Read again</button></p>
+        <p id="live-note" class="note" hidden>Each change is written into the running machine at once. It changes this run only, and is not kept in a mod.</p>
+        <p id="lens-error" class="problems" hidden></p>
+        <div id="lens-editor"></div>
+      </details>
+
+      <!-- Painting on a part of the running game's picture (web/paint.ts, web/painter.ts). -->
+      <details id="paint-panel" class="panel">
+        <summary><span>Change the pictures</span> <small>Choose a part of the screen and paint on it</small></summary>
+        <p class="note">Draw a new hat for the hero, or another sign on a door. Choose a part of the picture that the game shows now, and paint on it. UGM finds where the game keeps each pixel, and shows at once how the game itself draws what you paint: wherever it uses the same picture, it changes too.</p>
+        <p class="row"><button id="paint-choose" class="button small primary" aria-pressed="false">Choose a part of the picture</button></p>
+        <p id="paint-said" class="note" aria-live="polite"></p>
+        <div id="paint-part" hidden>
+          <div id="paint-colours" class="lens-palette" role="radiogroup" aria-label="Colours that the game can show here"></div>
+          <p id="paint-any-field" class="row" hidden><label class="field">Any colour <input id="paint-any" type="color"></label></p>
+          <p id="paint-on-field" class="row" hidden><label class="field">Paint on <select id="paint-on"></select></label></p>
+          <canvas id="paint-canvas" width="1" height="1" aria-label="The part of the picture, to paint on"></canvas>
+          <p class="row"><button id="paint-undo" class="button small" disabled>Undo</button> <button id="paint-keep" class="button small primary" disabled>Put it in the game</button></p>
+        </div>
+      </details>
+
+      <!-- Finding words that a running game shows (src/words.ts), and reading and changing the texts written in their letters. -->
+      <details id="words-panel" class="panel">
+        <summary><span>Find and change the words</span> <small>Translate it, or have it say something else</small></summary>
+        <p class="note">Translate a game, or have it say something else. Type words that the game shows now, as it shows them, from one line. UGM finds where the game keeps them, whatever codes the game has for its letters, and lists the texts it has beside them.</p>
+        <p class="row"><label class="field">Words in the game <input id="words-value" class="text" type="text" autocomplete="off" spellcheck="false"></label> <button id="words-look" class="button small primary">Find</button></p>
+        <p id="words-count" class="note" aria-live="polite"></p>
+        <ol id="words-places" class="states" aria-label="Places of the words"></ol>
+        <div id="words-part" hidden>
+          <p class="note">Change a text and the running game has it at once, though it shows it only when it next writes it. A new text can be no longer than the old one. A code such as {2D} stands for something whose letter is not known: keep it, or type over it. <span id="words-known"></span></p>
+          <p id="words-run-only" class="note" hidden>The machine itself writes these texts, or reads them from a disc in parts, so a change to them lasts until it writes them again and is not part of your mod. Look for the words in another place, or ask what wrote them.</p>
+          <p class="row"><label class="field">Texts that hold <input id="words-holding" class="text" type="text" autocomplete="off" spellcheck="false"></label> <span id="words-listed" class="muted" aria-live="polite"></span></p>
+          <ol id="words-texts" class="states" aria-label="Texts of the game"></ol>
+        </div>
+      </details>
+
+      <!-- Changing the notes that the running game has just played (web/tune.ts, web/tuner.ts). -->
+      <details id="tune-panel" class="panel">
+        <summary><span>Change the music</span> <small>Give a tune another melody</small></summary>
+        <p class="note">Give a tune another melody, or a jump another sound. Play until you hear something that you want to change, then listen to the last seconds again. UGM finds where the game keeps each note, and you hear at once how the game itself plays what you make of them.</p>
+        <p class="row"><button id="tune-listen" class="button small primary">Listen to the last seconds</button></p>
+        <p id="tune-said" class="note" aria-live="polite"></p>
+        <div id="tune-part" hidden>
+          <p id="tune-found" class="note"></p>
+          <canvas id="tune-roll" width="1" height="1" tabindex="0" role="application" aria-label="The notes, from left to right as they are played and from low to high. The left and right arrow keys choose a note, and the up and down arrow keys move it by a semitone." aria-describedby="tune-note"></canvas>
+          <p class="note">Press a note to choose it, or a moment at which none is shown yet to have that looked at first.</p>
+          <p id="tune-note" class="note" aria-live="polite"></p>
+          <p class="row"><button id="tune-earlier" class="button small" disabled>Note before</button> <button id="tune-later" class="button small" disabled>Note after</button> <button id="tune-up" class="button small" disabled>Higher</button> <button id="tune-down" class="button small" disabled>Lower</button> <button id="tune-back" class="button small" disabled>As it was</button></p>
+          <p class="row"><button id="tune-play" class="button small">Hear it</button> <button id="tune-keep" class="button small primary" disabled>Put it in the game</button></p>
+        </div>
+      </details>
+
+      <!-- Finding where a running machine keeps a number (src/search.ts), naming the place, setting or holding what it keeps,
+           and rules that run beside the machine's own (src/syntax.ts, rules; web/rules.ts). -->
+      <details id="numbers-panel" class="panel">
+        <summary><span>Find and change a number</span> <small>Lives, score or time: hold it, or change its rule</small></summary>
+        <p class="note">Find where a running game keeps a number, such as its lives, its score or the time left. Type the number that the game shows and choose Look. Play until it changes, then look again. A few looks usually leave one place. Then ask what changed it: you see what the game computed it from and why it changed just then, and can find a change to the game that stops it or makes it come at another moment. Or ask for its rule: you see what the game makes of it from one picture to the next, and when, and can change any part of that.</p>
+        <p class="row"><label class="field">The number is now <input id="find-value" class="text number" type="text" inputmode="numeric" autocomplete="off"></label> <button id="find-look" class="button small primary">Look</button> <button id="find-unknown" class="button small">It is not shown as a number</button></p>
+        <p id="find-more" class="row" hidden><span class="muted">Since the last look it</span> <button class="button small" data-now="more">went up</button> <button class="button small" data-now="less">went down</button> <button class="button small" data-now="changed">changed</button> <button class="button small" data-now="same">stayed the same</button> <button id="find-over" class="button small quiet">Start over</button></p>
+        <p id="find-count" class="note" aria-live="polite"></p>
+        <ol id="found" class="states"></ol>
+        <div id="rules-tools">
+          <ol id="named" class="states" aria-label="Named numbers"></ol>
+          <p id="rules-check" class="check" aria-live="polite"></p>
+          <details id="rules-text">
+            <summary>Write rules</summary>
+            <p class="note">The numbers you name and hold are kept as rules in UGM’s own language, which run beside the game’s own after each picture. Write any others here: they can read and set everything the machine keeps. Save them as a mod to keep them or to share them.</p>
+            <textarea id="rules" class="mono" rows="14" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Rules"></textarea>
+            <p class="row"><button id="rules-apply" class="button small" title="Ctrl+Enter">Apply to the running game</button></p>
+          </details>
+        </div>
+        <!-- What last changed a number (causes.ts). -->
+        <ol id="causes" aria-live="polite" aria-label="What changed it"></ol>
+        <!-- The rule by which the game computes a number (rule.ts). -->
+        <div id="rule" aria-label="Its rule"></div>
+      </details>
+
+      <details id="make-panel" class="panel">
+        <summary><span>Edit the code</span> <small>Work on your own copy of the whole description</small></summary>
+        <div id="make-start">
+          <p class="note">Every game and machine here is written in UGM's own language. Edit a copy to change it or to start a new game. The copy stays in your browser until you export it. You can also open .ugm files (and a lenses.json) from your computer.</p>
+          <p class="row"><button id="make-copy" class="button small primary">Edit a copy</button> <label class="button small" for="file">Open files…</label></p>
+        </div>
+        <div id="make-work" hidden>
+          <p class="row">
+            <input id="work-name" class="text" aria-label="Name of this game">
+            <button id="work-run" class="button small primary" title="Ctrl+Enter">Restart</button>
+            <label class="toggle"><input id="work-live" type="checkbox" checked> Apply as I type</label>
+            <span class="row-end"><button id="work-export" class="button small">Export as a file</button>
+            <button id="work-delete" class="button small quiet">Delete</button></span>
+          </p>
+          <p class="note">It’s saved in this browser as you go. Export as a file to keep a copy or to give it to someone: it opens in Play with Open a game file. Nothing is sent anywhere, and you decide who gets it.</p>
+          <p class="row">
+            <label class="field">File <select id="work-file"></select></label>
+            <button id="file-remove" class="button small quiet">Remove</button>
+            <button id="undo" class="button small" title="Ctrl+Z" disabled>Undo</button>
+            <button id="redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button>
+            <span class="row-end"><input id="file-new" class="text" placeholder="new.ugm" aria-label="Name of a new file, or the new name of this file"> <button id="file-add" class="button small">Add file</button> <button id="file-rename" class="button small">Rename</button></span>
+          </p>
+          <p id="file-refused" class="check" data-state="error" aria-live="polite" hidden></p>
+          <div class="code"><pre id="gutter" aria-hidden="true"></pre><textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Source"></textarea></div>
+          <p id="check" class="check" aria-live="polite"></p>
+        </div>
+      </details>
+
+      <!-- The person's changes, made through lenses, in pictures, in music, to single bytes and words, or as rules, as mods (src/mod.ts). -->
+      <details id="mod-tools" class="panel">
+        <summary><span>Mods</span> <small>Your changes, kept to use again or to share</small></summary>
         <p class="row">
-          <label class="field">File <select id="work-file"></select></label>
-          <button id="file-remove" class="button small quiet">Remove</button>
-          <button id="undo" class="button small" title="Ctrl+Z" disabled>Undo</button>
-          <button id="redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button>
-          <span class="row-end"><input id="file-new" class="text" placeholder="new.ugm" aria-label="Name of a new file, or the new name of this file"> <button id="file-add" class="button small">Add file</button> <button id="file-rename" class="button small">Rename</button></span>
+          <span id="edit-count" class="muted"></span>
+          <button id="edits-run" class="button small primary">Run with changes</button>
+          <button id="edits-discard" class="button small">Discard changes</button>
         </p>
-        <p id="file-refused" class="check" data-state="error" aria-live="polite" hidden></p>
-        <div class="code"><pre id="gutter" aria-hidden="true"></pre><textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Source"></textarea></div>
-        <p id="check" class="check" aria-live="polite"></p>
-      </div>
-    </details>
+        <p class="row">
+          <input id="mod-name" class="text" placeholder="Name of the mod" aria-label="Name of the mod">
+          <button id="mod-save" class="button small">Save as mod</button>
+          <label class="button small">Import mod…<input id="mod-file" type="file" accept=".json"></label>
+        </p>
+        <p id="mod-problems" class="problems" hidden></p>
+        <!-- The bytes, the texts and the pictures of the game that the person changed (causes.ts). -->
+        <div id="patches-part" hidden>
+          <p class="note">You changed these texts, pictures and bytes of the game. They are changed in the running game, and are part of your changes.</p>
+          <ol id="patches" class="states" aria-label="Changed texts, pictures and bytes"></ol>
+        </div>
+        <p id="mod-running" class="note"></p>
+        <ol id="mods" class="states"></ol>
+      </details>
+    </section>
 
-    <details id="lens-panel" class="panel" hidden>
-      <summary id="lens-title">Change this game</summary>
-      <p id="lens-note-mod" class="note">Edit this game's content, like its pictures and numbers. Your changes are saved as a mod, which holds only what you changed and is applied when the game starts.</p>
-      <p id="lens-note-own" class="note" hidden>Draw this game’s tiles, paint its levels and set its colours and numbers. Each change is saved in your game and shows in it at once.</p>
-      <p class="row"><label class="field">What to change <select id="lens"></select></label> <button id="lens-undo" class="button small" title="Ctrl+Z" disabled>Undo</button> <button id="lens-redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button> <span id="lens-about" class="muted mono"></span></p>
-      <p id="lens-source-row" class="row"><label class="field">Show <select id="lens-source">
-        <option value="start" selected>the content the machine starts with</option>
-        <option value="live">the running machine</option>
-      </select></label> <button id="lens-read" class="button small" hidden>Read again</button></p>
-      <p id="live-note" class="note" hidden>Each change is written into the running machine at once. It changes this run only, and is not kept in a mod.</p>
-      <p id="lens-error" class="problems" hidden></p>
-      <div id="lens-editor"></div>
-    </details>
+    <section id="view-inside" class="tools" aria-label="Look inside" hidden>
+      <!-- What the opened description's tests show, with a link to their results (app.ts, showTested), and the choice of the
+           component that is run. -->
+      <p id="accuracy" class="note" hidden></p>
+      <p id="root-choice" class="row" hidden><label class="field">Root component <select id="root"></select></label> <button id="root-go" class="button small">Open</button></p>
 
-    <!-- Finding where a running machine keeps a number (src/search.ts), naming the place, setting or holding what it keeps,
-         and rules that run beside the machine's own (src/syntax.ts, rules; web/rules.ts). -->
-    <details id="numbers-panel" class="panel">
-      <summary>Find and change a number</summary>
-      <p class="note">Find where a running game keeps a number, such as its lives, its score or the time left. Type the number that the game shows and choose Look. Play until it changes, then look again. A few looks usually leave one place. Then ask what changed it: you see what the game computed it from and why it changed just then, and can find a change to the game that stops it or makes it come at another moment. Or ask for its rule: you see what the game makes of it from one picture to the next, and when, and can change any part of that.</p>
-      <p class="row"><label class="field">The number is now <input id="find-value" class="text number" type="text" inputmode="numeric" autocomplete="off"></label> <button id="find-look" class="button small primary">Look</button> <button id="find-unknown" class="button small">It is not shown as a number</button></p>
-      <p id="find-more" class="row" hidden><span class="muted">Since the last look it</span> <button class="button small" data-now="more">went up</button> <button class="button small" data-now="less">went down</button> <button class="button small" data-now="changed">changed</button> <button class="button small" data-now="same">stayed the same</button> <button id="find-over" class="button small quiet">Start over</button></p>
-      <p id="find-count" class="note" aria-live="polite"></p>
-      <ol id="found" class="states"></ol>
-      <div id="rules-tools">
-        <ol id="named" class="states" aria-label="Named numbers"></ol>
-        <p id="rules-check" class="check" aria-live="polite"></p>
-        <details id="rules-text">
-          <summary>Write rules</summary>
-          <p class="note">The numbers you name and hold are kept as rules in UGM’s own language, which run beside the game’s own after each picture. Write any others here: they can read and set everything the machine keeps. Save them as a mod to keep them or to share them.</p>
-          <textarea id="rules" class="mono" rows="14" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Rules"></textarea>
-          <p class="row"><button id="rules-apply" class="button small" title="Ctrl+Enter">Apply to the running game</button></p>
-        </details>
-      </div>
-      <!-- What last changed a number (causes.ts). -->
-      <ol id="causes" aria-live="polite" aria-label="What changed it"></ol>
-      <!-- The rule by which the game computes a number (rule.ts). -->
-      <div id="rule" aria-label="Its rule"></div>
-    </details>
+      <details id="drawing-panel" class="panel">
+        <summary><span>How it is built</span> <small>Its parts, which light up as they work</small></summary>
+        <p class="note">The machine’s parts, drawn from its description. While it runs, a part lights up when its state changes.</p>
+        <div id="drawing"></div>
+      </details>
 
-    <!-- Finding words that a running game shows (src/words.ts), and reading and changing the texts written in their letters. -->
-    <details id="words-panel" class="panel">
-      <summary>Find and change the words</summary>
-      <p class="note">Translate a game, or have it say something else. Type words that the game shows now, as it shows them, from one line. UGM finds where the game keeps them, whatever codes the game has for its letters, and lists the texts it has beside them.</p>
-      <p class="row"><label class="field">Words in the game <input id="words-value" class="text" type="text" autocomplete="off" spellcheck="false"></label> <button id="words-look" class="button small primary">Find</button></p>
-      <p id="words-count" class="note" aria-live="polite"></p>
-      <ol id="words-places" class="states" aria-label="Places of the words"></ol>
-      <div id="words-part" hidden>
-        <p class="note">Change a text and the running game has it at once, though it shows it only when it next writes it. A new text can be no longer than the old one. A code such as {2D} stands for something whose letter is not known: keep it, or type over it. <span id="words-known"></span></p>
-        <p id="words-run-only" class="note" hidden>The machine itself writes these texts, or reads them from a disc in parts, so a change to them lasts until it writes them again and is not part of your mod. Look for the words in another place, or ask what wrote them.</p>
-        <p class="row"><label class="field">Texts that hold <input id="words-holding" class="text" type="text" autocomplete="off" spellcheck="false"></label> <span id="words-listed" class="muted" aria-live="polite"></span></p>
-        <ol id="words-texts" class="states" aria-label="Texts of the game"></ol>
-      </div>
-    </details>
+      <!-- Inspecting the run: how it is run, stepping it, and its state. A description without a video output opens
+           with this panel open (app.ts, onOpened). -->
+      <details id="state-panel" class="panel">
+        <summary><span>State</span> <small>Everything that the machine holds now, a step at a time</small></summary>
+        <p class="row"><label class="field">Run by <select id="tier">
+          <option value="fastest" selected>the fastest that the description and the browser support</option>
+          <option value="wasm">WebAssembly, else closure tree</option>
+          <option value="compiled">compiled for the repository's descriptions, else closure tree</option>
+          <option value="closure">closure tree</option>
+          <option value="reference">reference interpreter</option>
+        </select></label></p>
+        <p id="run-with" class="mono"></p>
+        <p class="row" role="group" aria-label="Step">
+          <label class="field">Step <input id="step-ticks" type="number" min="1" value="1" aria-label="Ticks per step"> ticks</label>
+          <button id="step" class="button small">Step</button>
+          <button id="step-frame" class="button small">Next frame</button>
+          <span id="status" class="mono muted" aria-live="off"></span>
+        </p>
+        <p class="row"><label class="field">Going back keeps <select id="rewind-budget">
+          <option value="0">nothing</option><option value="16">16 MiB</option><option value="64" selected>64 MiB</option><option value="256">256 MiB</option><option value="1024">1 GiB</option>
+        </select></label> <label class="field" title="Show what the machine shows this many frames later, with the inputs as they are, so that it answers sooner">Run-ahead <select id="run-ahead">
+          <option value="0" selected>no run-ahead</option><option value="1">1 frame ahead</option><option value="2">2 frames ahead</option><option value="3">3 frames ahead</option><option value="4">4 frames ahead</option>
+        </select></label> <span id="rewind-status" class="mono muted" aria-live="off"></span></p>
+        <p id="state-head" class="mono"></p>
+        <p class="row"><button id="save-inputs" class="button small">Save the inputs</button> <label class="button small">Replay inputs…<input id="replay-inputs" type="file" accept=".json,application/json"></label> <span class="muted">the files loaded, by their SHA-256, and every input, each at the tick it took effect, from the state this run started in; a replay starts this run again with them and says whether the machine reaches the state they ended in</span></p>
+        <p id="replay-result" class="note" aria-live="polite"></p>
+        <div class="scroll"><table id="state"><thead><tr><th>Kind</th><th>Path</th><th>Width</th><th>Value</th></tr></thead><tbody></tbody></table></div>
+        <p class="mem-controls">
+          <label class="field">Memory <select id="mem"></select></label>
+          <label class="field">from <input id="mem-from" type="number" min="0" value="0"></label>
+          <button id="mem-prev" class="button small" aria-label="Previous page">◀</button> <button id="mem-next" class="button small" aria-label="Next page">▶</button>
+        </p>
+        <div class="scroll"><pre id="mem-view"></pre></div>
+      </details>
 
-    <!-- Painting on a part of the running game's picture (web/paint.ts, web/painter.ts). -->
-    <details id="paint-panel" class="panel">
-      <summary>Change the pictures</summary>
-      <p class="note">Draw a new hat for the hero, or another sign on a door. Choose a part of the picture that the game shows now, and paint on it. UGM finds where the game keeps each pixel, and shows at once how the game itself draws what you paint: wherever it uses the same picture, it changes too.</p>
-      <p class="row"><button id="paint-choose" class="button small primary" aria-pressed="false">Choose a part of the picture</button></p>
-      <p id="paint-said" class="note" aria-live="polite"></p>
-      <div id="paint-part" hidden>
-        <div id="paint-colours" class="lens-palette" role="radiogroup" aria-label="Colours that the game can show here"></div>
-        <p id="paint-any-field" class="row" hidden><label class="field">Any colour <input id="paint-any" type="color"></label></p>
-        <p id="paint-on-field" class="row" hidden><label class="field">Paint on <select id="paint-on"></select></label></p>
-        <canvas id="paint-canvas" width="1" height="1" aria-label="The part of the picture, to paint on"></canvas>
-        <p class="row"><button id="paint-undo" class="button small" disabled>Undo</button> <button id="paint-keep" class="button small primary" disabled>Put it in the game</button></p>
-      </div>
-    </details>
+      <details class="panel" id="host-panel">
+        <summary><span>Host interface</span> <small>The pictures, sound and input that it declares</small></summary>
+        <div class="scroll"><pre id="info"></pre></div>
+      </details>
 
-    <!-- Changing the notes that the running game has just played (web/tune.ts, web/tuner.ts). -->
-    <details id="tune-panel" class="panel">
-      <summary>Change the music</summary>
-      <p class="note">Give a tune another melody, or a jump another sound. Play until you hear something that you want to change, then listen to the last seconds again. UGM finds where the game keeps each note, and you hear at once how the game itself plays what you make of them.</p>
-      <p class="row"><button id="tune-listen" class="button small primary">Listen to the last seconds</button></p>
-      <p id="tune-said" class="note" aria-live="polite"></p>
-      <div id="tune-part" hidden>
-        <p id="tune-found" class="note"></p>
-        <canvas id="tune-roll" width="1" height="1" tabindex="0" role="application" aria-label="The notes, from left to right as they are played and from low to high. The left and right arrow keys choose a note, and the up and down arrow keys move it by a semitone." aria-describedby="tune-note"></canvas>
-        <p class="note">Press a note to choose it, or a moment at which none is shown yet to have that looked at first.</p>
-        <p id="tune-note" class="note" aria-live="polite"></p>
-        <p class="row"><button id="tune-earlier" class="button small" disabled>Note before</button> <button id="tune-later" class="button small" disabled>Note after</button> <button id="tune-up" class="button small" disabled>Higher</button> <button id="tune-down" class="button small" disabled>Lower</button> <button id="tune-back" class="button small" disabled>As it was</button></p>
-        <p class="row"><button id="tune-play" class="button small">Hear it</button> <button id="tune-keep" class="button small primary" disabled>Put it in the game</button></p>
-      </div>
-    </details>
-
-    <!-- The person's changes, made through lenses, in pictures, in music, to single bytes and words, or as rules, as mods (src/mod.ts). -->
-    <details id="mod-tools" class="panel">
-      <summary>Mods</summary>
-      <p class="row">
-        <span id="edit-count" class="muted"></span>
-        <button id="edits-run" class="button small primary">Run with changes</button>
-        <button id="edits-discard" class="button small">Discard changes</button>
-      </p>
-      <p class="row">
-        <input id="mod-name" class="text" placeholder="Name of the mod" aria-label="Name of the mod">
-        <button id="mod-save" class="button small">Save as mod</button>
-        <label class="button small">Import mod…<input id="mod-file" type="file" accept=".json"></label>
-      </p>
-      <p id="mod-problems" class="problems" hidden></p>
-      <!-- The bytes, the texts and the pictures of the game that the person changed (causes.ts). -->
-      <div id="patches-part" hidden>
-        <p class="note">You changed these texts, pictures and bytes of the game. They are changed in the running game, and are part of your changes.</p>
-        <ol id="patches" class="states" aria-label="Changed texts, pictures and bytes"></ol>
-      </div>
-      <p id="mod-running" class="note"></p>
-      <ol id="mods" class="states"></ol>
-    </details>
-
-    <!-- The third-party works that the open descriptions are derived from (about.json derivedFrom), with their licences and notices. -->
-    <details class="panel" id="derived-panel" hidden>
-      <summary>Derived from</summary>
-      <ul class="setup-files" id="derived"></ul>
-    </details>
-
-    <!-- Reporting how a game ran (app.ts, issues.ts): a GitHub issue that the person opens and sends, filled in with
-         the fingerprints of the files they ran and never the files. -->
-    <details class="panel" id="report-panel">
-      <summary>Report how it ran</summary>
-      <p class="note">Played a game you own? Tell everyone how it ran, so that what works and what doesn’t is known. The report names your files by their fingerprints (their SHA-256), never the files, and you send it yourself on GitHub.</p>
-      <p class="row">
-        <label class="field">Game <input id="report-game" class="text" placeholder="Its name" autocomplete="off"></label>
-        <label class="field">Outcome <select id="report-outcome">
-          <option>Plays as I remember it</option>
-          <option>Plays, with problems</option>
-          <option>Starts, but cannot be played</option>
-          <option>Does not start</option>
-        </select></label>
-      </p>
-      <label class="field block">What happened <textarea id="report-what" rows="3" placeholder="What you did and what you saw. If you compared it with the original machine, say how."></textarea></label>
-      <p class="row"><label class="button small">Add other files…<input id="report-files" type="file" multiple></label> <span id="report-count" class="muted"></span></p>
-      <pre id="report-prints" class="prints" hidden></pre>
-      <p class="row"><a id="report-open" class="button small primary" href="#" target="_blank" rel="noopener noreferrer">Open the report on GitHub</a> <button id="report-copy" class="button small">Copy the report</button> <span id="report-status" class="muted" aria-live="polite"></span></p>
-    </details>
-
-    <details id="drawing-panel" class="panel">
-      <summary>How it is built</summary>
-      <p class="note">The machine’s parts, drawn from its description. While it runs, a part lights up when its state changes.</p>
-      <div id="drawing"></div>
-    </details>
-
-    <!-- Inspecting the run: how it is run, stepping it, and its state. A description without a video output opens
-         with this panel open (app.ts, onOpened). -->
-    <details id="state-panel" class="panel">
-      <summary>State</summary>
-      <p class="row"><label class="field">Run by <select id="tier">
-        <option value="fastest" selected>the fastest that the description and the browser support</option>
-        <option value="wasm">WebAssembly, else closure tree</option>
-        <option value="compiled">compiled for the repository's descriptions, else closure tree</option>
-        <option value="closure">closure tree</option>
-        <option value="reference">reference interpreter</option>
-      </select></label></p>
-      <p id="run-with" class="mono"></p>
-      <p class="row" role="group" aria-label="Step">
-        <label class="field">Step <input id="step-ticks" type="number" min="1" value="1" aria-label="Ticks per step"> ticks</label>
-        <button id="step" class="button small">Step</button>
-        <button id="step-frame" class="button small">Next frame</button>
-        <span id="status" class="mono muted" aria-live="off"></span>
-      </p>
-      <p class="row"><label class="field">Going back keeps <select id="rewind-budget">
-        <option value="0">nothing</option><option value="16">16 MiB</option><option value="64" selected>64 MiB</option><option value="256">256 MiB</option><option value="1024">1 GiB</option>
-      </select></label> <label class="field" title="Show what the machine shows this many frames later, with the inputs as they are, so that it answers sooner">Run-ahead <select id="run-ahead">
-        <option value="0" selected>no run-ahead</option><option value="1">1 frame ahead</option><option value="2">2 frames ahead</option><option value="3">3 frames ahead</option><option value="4">4 frames ahead</option>
-      </select></label> <span id="rewind-status" class="mono muted" aria-live="off"></span></p>
-      <p id="state-head" class="mono"></p>
-      <p class="row"><button id="save-inputs" class="button small">Save the inputs</button> <label class="button small">Replay inputs…<input id="replay-inputs" type="file" accept=".json,application/json"></label> <span class="muted">the files loaded, by their SHA-256, and every input, each at the tick it took effect, from the state this run started in; a replay starts this run again with them and says whether the machine reaches the state they ended in</span></p>
-      <p id="replay-result" class="note" aria-live="polite"></p>
-      <div class="scroll"><table id="state"><thead><tr><th>Kind</th><th>Path</th><th>Width</th><th>Value</th></tr></thead><tbody></tbody></table></div>
-      <p class="mem-controls">
-        <label class="field">Memory <select id="mem"></select></label>
-        <label class="field">from <input id="mem-from" type="number" min="0" value="0"></label>
-        <button id="mem-prev" class="button small" aria-label="Previous page">◀</button> <button id="mem-next" class="button small" aria-label="Next page">▶</button>
-      </p>
-      <div class="scroll"><pre id="mem-view"></pre></div>
-    </details>
-
-    <details class="panel">
-      <summary>Host interface</summary>
-      <div class="scroll"><pre id="info"></pre></div>
-    </details>
-
+      <!-- The third-party works that the open descriptions are derived from (about.json derivedFrom), with their licences and notices. -->
+      <details class="panel" id="derived-panel" hidden>
+        <summary><span>Derived from</span> <small>The works by others that it builds on, with their licences</small></summary>
+        <ul class="setup-files" id="derived"></ul>
+      </details>
+    </section>
   </div>
 </section>
 </main>

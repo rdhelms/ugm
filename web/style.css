@@ -375,13 +375,39 @@ body[data-view] #loading, #error:not([hidden]) ~ #loading { display: none; }
 /* The place that the picture will take, so that nothing moves when it comes. */
 body[data-view="player"]:not([data-ready]) .stage:has(#screens:empty) { min-height: min(75vw, max(216px, calc(100svh - 300px))); }
 body[data-view="player"]:not([data-ready]) #error[hidden] ~ #player .stage::after { content: "Starting…"; position: absolute; color: #b8b8be; font-size: 15px; animation: appear 0.2s 0.5s backwards; }
+body[data-view="player"] .stage:has(.needs:not([hidden]))::after { display: none; }
 .player-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 20px 0 16px; }
 .back { font-size: 14px; font-weight: 500; }
 .back::before { content: "‹ "; }
 .player-title { flex: 1 1 200px; min-width: 0; }
 .player-title h1 { font-size: clamp(22px, 3vw, 32px); font-weight: 700; letter-spacing: -0.025em; overflow-wrap: anywhere; }
 #tested { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-.player-options { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+/* The player: its head, the game, and the panels of the view that the person chose (index.html, #views). The choice of view
+   stands beside the name of the game, or on a narrow window under the game, which comes first there. */
+#player { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-areas: "head" "game" "views" "tools"; }
+.player-head { grid-area: head; }
+#game { grid-area: game; min-width: 0; }
+.views { grid-area: views; display: flex; align-self: center; gap: 2px; margin: 4px 0 14px; padding: 3px; border-radius: 12px; background: var(--surface-2); }
+.views button { flex: 1 0 auto; min-height: 38px; padding: 0 16px; border: 0; border-radius: 9px; background: transparent; color: var(--fg); font: 500 14px var(--sans); cursor: pointer; transition: background-color 0.15s var(--ease), color 0.15s var(--ease); }
+.views button:hover { background: var(--surface); }
+.views button[aria-pressed="true"] { background: var(--surface); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); color: var(--accent); }
+#tools { grid-area: tools; min-width: 0; }
+#view-play { max-width: 860px; margin-inline: auto; }
+@media (min-width: 720px) {
+  #player { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "head views" "game game" "tools tools"; column-gap: 24px; }
+  .views { margin: 0; }
+}
+/* On a wide window, the game runs beside the panels that change it or look inside it, and stays in view while they scroll.
+   The head and the choice of view keep the places that they have in the other layout. */
+@media (min-width: 1100px) {
+  body.beside #player { --in: max(0px, (min(100vw, 1520px) - 1120px) / 2); max-width: 1520px; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); grid-template-areas: "head head" "game tools"; align-items: start; }
+  body.beside .player-head { padding-inline: var(--in) calc(var(--in) + 300px); }
+  body.beside .views { grid-area: 1 / 2; justify-self: end; margin-right: var(--in); }
+  body.beside #game { position: sticky; top: 68px; z-index: 1; }
+  body.beside.immersive #game { position: static; z-index: auto; }
+  body.beside #screens { max-height: calc(100svh - 260px); }
+}
 .field { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
 select, input[type="number"] {
   font: 13px var(--sans);
@@ -554,11 +580,14 @@ body.immersive .bar { padding: 8px 0 0; }
 body.immersive .group { background: rgba(255, 255, 255, 0.08); }
 body.immersive .tool:hover, body.immersive .tool[aria-pressed="true"] { background: rgba(255, 255, 255, 0.14); }
 
-.tools { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); align-items: start; margin-top: 8px; }
+.tools { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); padding-bottom: 48px; }
+.tools > :is(p) { margin: 0; }
 .panel { border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow); min-width: 0; }
-.panel > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; padding: 16px 20px; cursor: pointer; font-weight: 600; font-size: 15px; border-radius: var(--radius); }
+.panel > summary { list-style: none; display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: 2px 12px; padding: 14px 20px; cursor: pointer; font-weight: 600; font-size: 15px; border-radius: var(--radius); }
+.panel > summary small { color: var(--muted); font-weight: 400; font-size: 13.5px; }
+.panel[open] > summary small { visibility: hidden; }
 .panel > summary::-webkit-details-marker { display: none; }
-.panel > summary::after { content: ""; width: 7px; height: 7px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); transition: transform 0.2s var(--ease); margin-right: 4px; }
+.panel > summary::after { content: ""; width: 7px; height: 7px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted); transform: rotate(45deg); transition: transform 0.2s var(--ease); margin-right: 4px; align-self: center; }
 .panel[open] > summary::after { transform: rotate(-135deg); }
 .panel > :not(summary) { margin-left: 20px; margin-right: 20px; }
 .panel > :last-child { margin-bottom: 20px; }
@@ -575,6 +604,12 @@ body.immersive .tool:hover, body.immersive .tool[aria-pressed="true"] { backgrou
 #states canvas { display: block; width: 100%; border-radius: 6px; }
 #states .state-meta { grid-column: 2; grid-row: auto; white-space: normal; font-family: var(--sans); }
 #states .state-actions { white-space: nowrap; }
+@media (max-width: 600px) {
+  .panel > summary { grid-template-columns: minmax(0, 1fr) auto; }
+  .panel > summary small { grid-row: 2; }
+  .panel > summary::after { grid-row: 1 / span 2; }
+  .panel[open] > summary small { display: none; }
+}
 .state-tick { font-weight: 600; font-variant-numeric: tabular-nums; }
 .state-meta { color: var(--muted); font-family: var(--mono); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 480px) {
@@ -586,7 +621,6 @@ body.immersive .tool:hover, body.immersive .tool[aria-pressed="true"] { backgrou
 
 /* ----- the app: making ----- */
 
-.panel.wide { grid-column: 1 / -1; }
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 0; }
 /* A field in a row shrinks to fit a narrow screen instead of overflowing it. */
 .row > .field { max-width: 100%; min-width: 0; }
@@ -760,19 +794,6 @@ input.text.invalid { border-color: var(--danger); }
 .machine-section + .machine-section { margin-bottom: 72px; }
 @media (max-width: 719px) { .dg-frame { padding: 14px 4px; } }
 
-/* Making a game: on a wide window, the game runs beside the tools that change it, and stays in view while they
-   scroll. */
-@media (min-width: 1100px) {
-  body.making #player { max-width: 1520px; display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); column-gap: 24px; align-items: start; }
-  body.making #player > .player-head { grid-column: 1 / -1; }
-  body.making #play { grid-column: 1; grid-row: 2; position: sticky; top: 68px; z-index: 1; background: var(--bg); padding-bottom: 8px; }
-  body.making #screens { max-height: calc(100svh - 220px); }
-  body.making #slow { grid-column: 1; grid-row: 3; }
-  body.making #hint { grid-column: 1; grid-row: 4; }
-  body.making #player > .tools { grid-column: 2; grid-row: 2 / span 3; grid-template-columns: minmax(0, 1fr); margin-top: 0; }
-}
-/* While making a game, its content comes before its code. */
-body.making #lens-panel { order: -1; }
 .toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
 .toggle input { accent-color: var(--accent); margin: 0; }
 
@@ -803,7 +824,7 @@ body.making #lens-panel { order: -1; }
 .lens-pair .lens-input { flex: 1; }
 
 /* Setting a machine up to play (app.ts, renderSetup). */
-#setup { padding: 0 20px 16px; }
+#setup > :first-child { margin-top: 0; }
 .setup-files { margin: 0 0 12px; padding-left: 20px; font-size: 14px; line-height: 1.6; }
 .setup-files li[data-kept="true"] .setup-kept { color: var(--muted); }
 .setup-command { display: flex; flex-wrap: wrap; }

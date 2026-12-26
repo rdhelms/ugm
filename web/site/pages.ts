@@ -552,7 +552,7 @@ function articleList(articles: Article[]): string {
 const DO: [string, string, string, string][] = [
   ['Play games', 'Games made in UGM start right away. To play a game made for another machine, such as an old console, load a copy of that game that you own. UGM doesn’t include games made for other machines.', `/${APP}`, 'Go to the library'],
   ['Modify games', 'Some games let you edit their pictures, numbers, and other content on the page. Your edits are saved as a mod. A mod contains only your edits, not the game, so you can share it without sharing the game.', `/${APP}`, 'Pick a game'],
-  ['Make games', 'Start from a copy of anything in the library: open it, choose Edit a copy, and edit its code. UGM checks the code as you type and shows where each error is. Your copy is saved in your browser, and you can export it as files.', `/${APP}`, 'Go to the library'],
+  ['Make games', 'Start from a copy of anything in the library: open it, choose Change and then Edit a copy, and edit its code. UGM checks the code as you type and shows where each error is. Your copy is saved in your browser, and you can export it as files.', `/${APP}`, 'Go to the library'],
 ];
 
 // How UGM differs from what came before it: [title, text].

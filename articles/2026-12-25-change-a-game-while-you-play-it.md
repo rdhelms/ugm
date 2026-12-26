@@ -8,7 +8,7 @@ UGM's Play page can now find where a running game keeps a number, say what chang
 
 ### Find a number
 
-The player starts with three hearts. Under **Find and change a number**, type 3 and choose **Look**. In our run, five places in the machine held a 3. Then walk right into the first creature, which costs a heart, type 2, and look again. One place was left, and the page showed its name: `rules.hearts`.
+The player starts with three hearts. Choose **Change** on the game’s page. Under **Find and change a number**, type 3 and choose **Look**. In our run, five places in the machine held a 3. Then walk right into the first creature, which costs a heart, type 2, and look again. One place was left, and the page showed its name: `rules.hearts`.
 
 You can set that number, give it a name of your own, or hold it. Holding it writes a rule, in the same language that every machine in UGM is described in:
 

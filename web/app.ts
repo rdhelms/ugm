@@ -4,7 +4,7 @@
 // works the same way for every description.
 
 import * as store from './store.ts';
-import { el, make } from './dom.ts';
+import { el, inView, make } from './dom.ts';
 import { Numbers } from './numbers.ts';
 import { firstData, joinDiscs, type Named } from './cue.ts';
 import { Words } from './words.ts';
@@ -18,7 +18,7 @@ import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunn
 import { lensView, type Related } from './lensview.ts';
 import { download, inflated, ungzipped, unzipFile, zip } from './zip.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
-import { claimsUrl, comparedInFull, labelsFor, type About, type Described, type Listing, type SentSetups, type Shelf } from './listing.ts';
+import { claimsUrl, comparedInFull, comparedShort, labelsFor, type About, type Described, type Listing, type SentSetups, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
@@ -145,17 +145,42 @@ function showRoots(roots: string[], chosen: string | null): void {
   el('root-choice').hidden = roots.length < 2;
 }
 
-// Under the name of a description from the repository: whether it is made in UGM or what its claims state of its
-// accuracy and were compared with, with a link to its claims page, which says whether each claim is checked at the site's commit; before that,
-// for a game of the person's own, the machine that plays it. A description the person made or opened from a file has no
-// line.
+// The views of the player (index.html, #views): playing, changing, and looking inside, of which one shows its panels.
+type View = 'play' | 'change' | 'inside';
+const viewButtons = [...el('views').querySelectorAll<HTMLButtonElement>('button')];
+const viewOf = (b: HTMLElement): View => b.dataset.view as View;
+function showView(view: View): void {
+  for (const b of viewButtons) {
+    b.setAttribute('aria-pressed', String(viewOf(b) === view));
+    el(`view-${viewOf(b)}`).hidden = viewOf(b) !== view;
+  }
+  document.body.classList.toggle('beside', view !== 'play');
+  requestView();
+}
+for (const b of viewButtons) b.addEventListener('click', () => showView(viewOf(b)));
+// Opens a panel, in its view.
+function openPanel(id: string): HTMLDetailsElement {
+  const panel = el<HTMLDetailsElement>(id);
+  showView(viewButtons.map(viewOf).find((v) => el(`view-${v}`).contains(panel))!);
+  panel.open = true;
+  return panel;
+}
+
+// Under the name of a description from the repository: whether it is made in UGM or what it was compared with, or for a
+// game, the machine that plays it; with a link to the machine's claims page, which says whether each claim is checked at
+// the site's commit. What its claims state in full is where the person looks inside. A description the person made or
+// opened from a file has no line.
 function showTested(sources: Source[], game: Game | null): void {
   const m = [...descriptions.values()].find((x) => x.sources === sources);
   const line = el('tested');
+  const full = el('accuracy');
   line.hidden = m === undefined;
+  full.hidden = m === undefined || m.original;
   if (!m) return line.replaceChildren();
-  line.replaceChildren(...(game ? [`On the ${m.about.name.replace(/^The /, '')}. `] : []), m.original ? 'Made in UGM.' : comparedInFull(m.claims));
-  if (m.claims.length > 0) line.append(' ', make('a', { href: claimsUrl(m.name) }, 'Test results'));
+  const results = (words: string) => (m.claims.length > 0 ? [' ', make('a', { href: claimsUrl(m.name) }, words)] : []);
+  if (game) line.replaceChildren(`On the ${m.about.name.replace(/^The /, '')}.`, ...results('The machine’s test results'));
+  else line.replaceChildren(m.original ? 'Made in UGM.' : `${comparedShort(m.claims)}.`, ...results('Test results'));
+  full.replaceChildren(comparedInFull(m.claims), ...results('Test results'));
 }
 
 async function onOpened(info: HostInfo, root: string, design: string, tier: string, found: Lenses | null, lensError: string | null, turn: string | null, carried: number | null): Promise<void> {
@@ -188,7 +213,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   el('info').textContent = JSON.stringify(info, (_, v) => (typeof v === 'bigint' ? Number(v) : v), 2);
   buildScreens(info);
   // What a description without a video output does is seen in its state.
-  if (info.video.length === 0) el<HTMLDetailsElement>('state-panel').open = true;
+  if (info.video.length === 0) openPanel('state-panel');
   buildPointers(info);
   await buildSpeakers(info);
   await bindControls(info, root);
@@ -562,7 +587,11 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       return;
     case 'choose':
       if (opening) opening.roots = m.roots;
-      return showRoots(m.roots, null);
+      showRoots(m.roots, null);
+      showView('inside');
+      el('needs').replaceChildren(make('span', {}, 'More than one component here can run. Choose one as the root component, and open it.'));
+      el('needs').hidden = false;
+      return;
     case 'error':
       if (work) showCheck({ error: m.message, at: m.at, ok: '' });
       showError(m.message);
@@ -822,6 +851,7 @@ async function renderContent(): Promise<void> {
   // supplied under Game files, and the machine starts again from its first tick with it.
   const needs = el('needs');
   needs.hidden = missing.length === 0;
+  if (missing.length > 0 || setupError !== null) el<HTMLDetailsElement>('setup-panel').open = true;
   const setup = setupOf(o.root);
   if (setup && setups && missing.length > 0) {
     // A setup that waits for one file alone, or for a game's folder alone, starts with it.
@@ -872,7 +902,7 @@ async function renderContent(): Promise<void> {
       return;
     }
     const go = make('button', { className: 'button small primary', textContent: 'Set it up…' });
-    go.onclick = () => el('setup-panel').scrollIntoView({ block: 'start', behavior: 'smooth' });
+    go.onclick = () => openPanel('setup-panel').scrollIntoView({ block: 'start', behavior: 'smooth' });
     const sources = Object.values(setup.storages);
     const asks = [sources.some((st) => st.file !== null) ? 'files you supply' : '', sources.some((st) => st.folder) ? 'your game\'s folder' : '', ...sources.flatMap((st) => (st.given === null ? [] : [st.given]))].filter((a) => a !== '');
     needs.replaceChildren(make('span', {}, `Set it up to play ${setup.name.replace(/^A /, 'a ')}${asks.length === 0 ? '' : ` with ${asks.join(' and ')}, which UGM doesn't include; ${asks.length === 1 && asks[0] !== 'files you supply' ? 'it stays' : 'they stay'} in your browser`}.`), go);
@@ -1316,6 +1346,7 @@ async function renderStates(): Promise<void> {
         clock ? `${machineTime(kept.state.tick, clock)} after the start` : `tick ${kept.state.tick}`),
       make('span', { className: 'state-actions' }, restore, ' ', remove)));
   }
+  if (items.length > list.children.length) el<HTMLDetailsElement>('states-panel').open = true;
   list.replaceChildren(...items);
 }
 
@@ -1588,12 +1619,21 @@ function renderHeld(): void {
 }
 
 const typing = (t: EventTarget | null) => (t instanceof Element && t.closest('dialog') !== null) || t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement;
+// A control of the page that the person came to with the Tab key has Enter and Space, which press it, until they press a key
+// that the machine takes or point at something: then every key is the machine's again.
+let byTab = false;
+window.addEventListener('pointerdown', () => { byTab = false; }, true);
+const pressesControl = (e: KeyboardEvent): boolean => byTab && ['Enter', 'NumpadEnter', 'Space'].includes(e.code) && e.target instanceof Element && e.target.matches('button, a[href], summary');
 window.addEventListener('keydown', (e) => {
   resumeSound();
-  if (typing(e.target)) return;
+  if (e.code === 'Tab') byTab = true;
+  if (typing(e.target) || pressesControl(e)) return;
   // A key typed with Control, Alt or Meta is a shortcut of the browser, not a character; with AltGr, a character.
   const shortcut = (e.ctrlKey || e.altKey || e.metaKey) && !e.getModifierState('AltGraph');
-  if (controls?.keyDown(e.code, shortcut ? '' : e.key)) e.preventDefault();
+  if (!controls?.keyDown(e.code, shortcut ? '' : e.key)) return;
+  e.preventDefault();
+  if (byTab && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  byTab = false;
 });
 window.addEventListener('keyup', (e) => {
   if (controls?.keyUp(e.code)) e.preventDefault();
@@ -1829,7 +1869,7 @@ el('together-start').onclick = async () => {
 };
 if (roomAsked) {
   el<HTMLInputElement>('together-code').value = roomAsked.toUpperCase();
-  el<HTMLDetailsElement>('together-panel').open = true;
+  openPanel('together-panel');
 }
 
 // ----- the drawing ---------------------------------------------------------------------------------------------
@@ -1843,7 +1883,7 @@ function showActivity(changed: string[]): void {
   }
 }
 setInterval(() => {
-  if (opened && el<HTMLDetailsElement>('drawing-panel').open) post({ t: 'activity' });
+  if (opened && inView('drawing-panel')) post({ t: 'activity' });
 }, 250);
 
 // ----- the state view --------------------------------------------------------------------------------------------
@@ -1854,7 +1894,7 @@ const MEM_COLUMNS = 16;
 
 // A view costs the worker a snapshot and a hash of the whole state, which for a machine with disks is many
 // megabytes, and the worker sends its status after each turn of ticks (runner.ts, BUDGET_MS), far more often than a
-// person can read. So a view is asked for only while the state panel is open, and at most one at a time. While the
+// person can read. So a view is asked for only while the state panel shows, and at most one at a time. While the
 // machine advances, a view is asked for at most once per VIEW_MS, and no sooner after the last one came back than
 // VIEW_SHARE times as long as it took, so that views take at most 1 / (VIEW_SHARE + 1) of the worker's time. A
 // request made sooner, or while one is out, is made once it may be, so that the panel always comes to show the
@@ -1877,7 +1917,7 @@ function viewBack(): void {
   }
 }
 function requestView(): void {
-  if (!opened || !el<HTMLDetailsElement>('state-panel').open) return;
+  if (!opened || !inView('state-panel')) return;
   if (viewOut) {
     viewAgain = true;
     return;
@@ -2426,10 +2466,8 @@ function openWork(w: Work): void {
   workFile = Math.max(0, w.root === null ? 0 : w.files.findIndex((f) => described.test(f.text)));
   el('make-start').hidden = true;
   el('make-work').hidden = false;
-  el('make-panel').classList.add('wide');
-  el<HTMLDetailsElement>('make-panel').open = true;
-  el<HTMLDetailsElement>('lens-panel').open = true;
-  document.body.classList.add('making');
+  openPanel('make-panel');
+  openPanel('lens-panel');
   el<HTMLInputElement>('work-name').value = w.name;
   steps.length = 0;
   stepAt = -1;
@@ -2442,8 +2480,7 @@ function leaveWork(): void {
   work = null;
   el('make-start').hidden = false;
   el('make-work').hidden = true;
-  el('make-panel').classList.remove('wide');
-  document.body.classList.remove('making');
+  showView('play');
 }
 
 function runWork(carry = false): void {
@@ -3154,7 +3191,7 @@ const numbers = new Numbers(post, () => {
 });
 
 const words = new Words(post, (found, name) => {
-  el<HTMLDetailsElement>('numbers-panel').open = true;
+  openPanel('numbers-panel');
   numbers.causes.ask({ found }, name);
   el('causes').scrollIntoView({ block: 'nearest' });
 });
@@ -3455,7 +3492,7 @@ const askedWork = params.get('work');
 const reportAbout = params.get('report');
 if (reportAbout !== null) {
   el<HTMLInputElement>('report-game').value = reportAbout;
-  el<HTMLDetailsElement>('report-panel').open = true;
+  openPanel('report-panel');
 }
 const template = machines.find((m) => m.name === params.get('new') && m.about.template);
 const first = machines.find((m) => m.name === asked);
