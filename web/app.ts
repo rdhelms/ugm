@@ -18,15 +18,14 @@ import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunn
 import { lensView, type Related } from './lensview.ts';
 import { download, ungzipped, unzipFile, zip } from './zip.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
-import type { Claim } from '../src/evidence.ts';
-import { claimsUrl, comparedInFull, comparedShort, labelsFor, type About, type Shelf } from './listing.ts';
+import { claimsUrl, comparedInFull, labelsFor, type About, type Described, type Listing, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
 import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, filesForGame, makeStorages, takesFolder, zipFolder, type FolderFile, type Offered, type ServedGame, type Setup, type Setups } from './setup.ts';
 import { cabinetPads, contentOf, nearestSet } from './sets.ts';
-import { anyWays, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type OpenedFile, type Way } from './ways.ts';
+import { anyWays, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type Machine, type OpenedFile, type Way } from './ways.ts';
 import { sha256 } from '../src/sha256.ts';
 import { allFiles, sameFilesOn } from './fat.ts';
 import { changesFrom, withChanges } from '../src/content.ts';
@@ -38,7 +37,6 @@ import { mismatch, newCode, Room, TURNS_PER_SECOND, type Manifest, type PeerMess
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
 type Content = { root: string; storages: Record<string, { file: string; base64: string }> } | null;
-type Listing = { name: string; sources: Source[]; roots: string[]; content: Content; lenses: Source | null; original: boolean; claims: Claim[]; about: About; shelf: Shelf; setups: Setups | null; drives: string[] };
 // A game of the person's own that they opened in this browser: the machine that plays it (its directory), the setup and
 // the root that it was last played with, the SHA-256 of each of its files, and when it was last opened.
 // served: when it is a game that UGM serves, its id among the machine's games (setup.ts, `games`).
@@ -132,7 +130,7 @@ function open(sources: Source[], label: string, root: string | null = null, cont
   showRoots(roots ?? [], chosen);
   showTested(sources, game);
   post({ t: 'open', sources, root: chosen, roots, tier: el<HTMLSelectElement>('tier').value as TierChoice, lenses: lensFiles.map((f) => f.text),
-    labels: labelsFor(sources, machines.map((m) => m.about)), carry, rules: (chosen !== null && appliedTo(chosen)?.rules) || null });
+    labels: labelsFor(sources, [...abouts.values()]), carry, rules: (chosen !== null && appliedTo(chosen)?.rules) || null });
 }
 
 // Opens the opened description again from its first tick, with the mod that `applied` names.
@@ -152,7 +150,7 @@ function showRoots(roots: string[], chosen: string | null): void {
 // for a game of the person's own, the machine that plays it. A description the person made or opened from a file has no
 // line.
 function showTested(sources: Source[], game: Game | null): void {
-  const m = machines.find((x) => x.sources === sources);
+  const m = [...descriptions.values()].find((x) => x.sources === sources);
   const line = el('tested');
   line.hidden = m === undefined;
   if (!m) return line.replaceChildren();
@@ -184,7 +182,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   numbers.open(parseRoot(root).name, turn, work === null && turn !== null);
   el('name').textContent = game?.name ?? o.label;
   if (game && el<HTMLInputElement>('report-game').value === '') el<HTMLInputElement>('report-game').value = game.name;
-  renderDerived(o.sources);
+  void renderDerived(o.sources);
   el('run-with').textContent = `root ${root} · ${tier}`;
   el('run-with').dataset.tier = tier;
   el('info').textContent = JSON.stringify(info, (_, v) => (typeof v === 'bigint' ? Number(v) : v), 2);
@@ -241,7 +239,7 @@ async function bindControls(info: HostInfo, root: string): Promise<void> {
 // the same in every game of a root.
 function padsOf(info: HostInfo): Pad[] {
   const game = opened?.game;
-  const sets = game && listingOf(game.machine).setups?.sets;
+  const sets = game && setups?.sets; // `setups` is of the game's machine while a game is open
   const set = sets?.sets.find((x) => x.title === game!.name);
   return set ? cabinetPads(sets!, set, info.pads) : info.pads;
 }
@@ -899,21 +897,22 @@ async function renderContent(): Promise<void> {
 
 // The panel of the third-party works that the open descriptions' directories are derived from: each, in the style of
 // a served medium's part, with its revision, its licence (whose text it shows), its source and its notice.
-function renderDerived(sources: { file: string }[]): void {
-  const dirs = new Set(sources.map((s) => s.file.split('/').slice(1, -1).join('/')));
-  const works = [...new Map(machines.filter((m) => dirs.has(m.name)).flatMap((m) => m.about.derivedFrom).map((d) => [`${d.url} ${d.notice}`, d])).values()];
+async function renderDerived(sources: Source[]): Promise<void> {
+  const works = [...new Map(directoriesOf(sources).flatMap((d) => abouts.get(d)?.derivedFrom ?? []).map((d) => [`${d.url} ${d.notice}`, d])).values()];
   el('derived-panel').hidden = works.length === 0;
+  const texts: Record<string, string> = works.length === 0 ? {} : (await licences()).licenceTexts;
+  if (opened?.sources !== sources) return;
   el('derived').replaceChildren(...works.map((d) => make('li', { className: 'setup-part' },
     make('strong', {}, d.name), ` (${d.revision}) — under ${LICENCES[d.licence]?.name ?? d.licence}: `,
     make('a', { href: d.url, target: '_blank', rel: 'noopener noreferrer' }, 'its source'), '. ',
     make('span', { className: 'note' }, d.notice),
-    make('details', { className: 'setup-parts' }, make('summary', {}, 'Its licence'), make('pre', { className: 'licence-text' }, licenceTexts[d.licenceText] ?? '')))));
+    make('details', { className: 'setup-parts' }, make('summary', {}, 'Its licence'), make('pre', { className: 'licence-text' }, texts[d.licenceText] ?? '')))));
 }
 
 // ----- setting a machine up to play (setup.ts) ---------------------------------------------------------------
 
 // The game of the machine's setups that a game of the person's is, when UGM serves it.
-const servedGame = (g: { machine: string; served?: string } | null): ServedGame | undefined => (g?.served === undefined ? undefined : listingOf(g.machine)?.setups?.games.find((x) => x.id === g.served));
+const servedGame = (g: { machine: string; served?: string } | null): ServedGame | undefined => (g?.served === undefined ? undefined : listingOf(g.machine)?.games.find((x) => x.id === g.served));
 // The address that opens a game: in any browser, for one that UGM serves; in this one, for any other.
 const servedAddress = (machine: string, id: string): string => `?machine=${encodeURIComponent(machine)}&play=${encodeURIComponent(id)}`;
 const gameAddress = (g: Game): string => (servedGame(g) ? servedAddress(g.machine, g.served!) : `?game=${g.id}`);
@@ -1135,7 +1134,7 @@ async function programsOf(setup: Setup, folder: { path: string }[], given: Recor
 
 // The machine with those of its setups first that lack nothing but a game, since the person has given their other files:
 // of the setups that take a file equally, the first is the one to play it with (waysToPlay).
-async function readyFirst(m: Listing): Promise<Listing> {
+async function readyFirst(m: Machine): Promise<Machine> {
   if (!m.setups) return m;
   const all = m.setups;
   const ready = await Promise.all(all.setups.map(async (s) => (await lacking(all, s, null)).length === 0));
@@ -1762,17 +1761,19 @@ async function answerHello(): Promise<void> {
   const mine = await askManifest();
   if (!room || together.hello !== hello) return;
   const why = mine.manifest ? mismatch(mine.manifest, hello.manifest) : mine.why;
-  const listing = machines.find((x) => x.name === hello.machine);
+  const listing = hello.machine === null ? undefined : listingOf(hello.machine);
   const sameDescription = mine.manifest && mine.manifest.description.root === hello.manifest.description.root && mine.manifest.description.sources === hello.manifest.description.sources;
   if (why !== null && !sameDescription && listing && opened?.root !== hello.manifest.description.root) {
     together.note = `Opening the room's game, ${listing.about.name}…`;
     renderTogether();
-    const game = listing.setups?.games.find((g) => g.id === hello.play);
+    const game = listing.games.find((g) => g.id === hello.play);
     if (game) return playServed(listing, game, { ...game.values, ...rootValues(hello.manifest.description.root) });
-    setups = listing.setups;
+    const [m, all] = await Promise.all([describedOf(listing), setupsOf(listing)]);
+    if (!room || together.hello !== hello) return;
+    setups = all;
     setupChosen = hello.setup;
     if (setups && hello.setup) await store.put(keyOf.setupChosen(setups.machine), hello.setup);
-    open(listing.sources, listing.about.name, hello.manifest.description.root, listing.content, listing.roots, listing.lenses ? [listing.lenses] : []);
+    open(m.sources, m.about.name, hello.manifest.description.root, m.content, m.roots, m.lenses ? [m.lenses] : []);
     return;
   }
   together.note = why === null ? 'Ready: this page runs the room\'s game. Waiting for the browser that opened the room to start it.'
@@ -2060,6 +2061,27 @@ async function unpacked(f: OpenedFile): Promise<{ files: OpenedFile[]; comment: 
 const folderOf = async (name: string, files: OpenedFile[]): Promise<{ folder: string; files: FolderFile[] }> => zipFolder(name, await Promise.all(files.map(async (f) => ({ name: f.name, bytes: await whole(f.bytes) }))));
 const listingOf = (machine: string): Listing => machines.find((m) => m.name === machine)!;
 
+// The rest of what the site holds of the descriptions (listing.ts), each part loaded when it is first needed: opening a
+// machine loads that machine's, and only opening a file, whose machine is still to be found, loads the setups of all.
+const siteModule = <T>(path: string): Promise<T> => import(new URL(`../${path}`, import.meta.url).href) as Promise<T>;
+const licences = () => siteModule<{ licence: string; licenceTexts: Record<string, string> }>('licences.js');
+const setupsOf = async (m: Listing): Promise<Setups | null> => (m.setUp ? (await siteModule<{ setups: Setups }>(`setups/${m.name}.js`)).setups : null);
+const withSetups = (): Promise<Machine[]> => Promise.all(machines.map(async (m) => ({ name: m.name, drives: m.drives, setups: await setupsOf(m) })));
+// The descriptions loaded, by name, and the about.json of each directory whose sources are in one that was opened.
+const descriptions = new Map<string, Described>();
+const abouts = new Map<string, About>();
+async function describedOf(m: Listing): Promise<Described> {
+  const { machine } = await siteModule<{ machine: Described }>(`machines/${m.name}.js`);
+  await learnAbouts(machine.sources);
+  descriptions.set(m.name, machine);
+  return machine;
+}
+// The directories of machines/ that the sources are from. The person's own sources may be from none.
+const directoriesOf = (sources: { file: string }[]): string[] => [...new Set(sources.map((s) => /^machines\/([^/]+)\//.exec(s.file)?.[1]))].filter((d) => d !== undefined && machines.some((m) => m.name === d)) as string[];
+const learnAbouts = async (sources: { file: string }[]): Promise<void> => {
+  await Promise.all(directoriesOf(sources).map(async (d) => abouts.set(d, (await siteModule<{ about: About }>(`sources/${d}.js`)).about)));
+};
+
 // The page's address, which opens what is open now when the page is loaded again; from the library, a step that the
 // browser's own Back undoes.
 let stepped = false;
@@ -2089,6 +2111,7 @@ async function openFiles(given: Named[]): Promise<void> {
   const list = await readFiles(given);
   if (list.some((f) => f.name.endsWith('.ugm'))) {
     const read = await Promise.all(list.filter((f) => /\.(ugm|json)$/.test(f.name)).map(async (f) => ({ file: f.name, text: new TextDecoder().decode(await whole(f.bytes)) })));
+    await learnAbouts(read);
     history.replaceState(null, '', location.pathname);
     leaveWork();
     applied = null;
@@ -2110,14 +2133,15 @@ async function openFiles(given: Named[]): Promise<void> {
     }
   }
   if (files.length === 0) return showError('There is no file in it.');
-  const ways = waysToPlay(files, await Promise.all(machines.map(readyFirst)));
+  const all = await withSetups();
+  const ways = waysToPlay(files, await Promise.all(all.map(readyFirst)));
   const name = list.length === 1 ? list[0].name.split(/[/\\]/).at(-1)! : files[0].name.includes('/') ? files[0].name.split('/')[0] : null;
   if (ways.length === 1) return openWay(ways[0], files, name ?? files[0].name);
-  askWay(name, ways, files);
+  askWay(name, ways, files, all);
 }
 
 // What the files lack to be the set that they are the most of, in plain words, or null when they are ROMs of none.
-function lackingRoms(files: OpenedFile[]): string | null {
+function lackingRoms(files: OpenedFile[], machines: Machine[]): string | null {
   for (const m of machines) {
     const near = m.setups?.sets ? nearestSet(m.setups.sets, files) : null;
     if (!near) continue;
@@ -2130,7 +2154,7 @@ function lackingRoms(files: OpenedFile[]): string | null {
 
 // Asks the person which machine is to play the files: one of the ways found, or, for a file that no machine's rules
 // know, any machine that takes a file.
-function askWay(called: string | null, ways: Way[], files: OpenedFile[]): void {
+function askWay(called: string | null, ways: Way[], files: OpenedFile[], machines: Machine[]): void {
   const name = called ?? `${files.length} files`;
   const dialog = el<HTMLDialogElement>('ways');
   const together = asOneGame(ways, machines);
@@ -2148,7 +2172,7 @@ function askWay(called: string | null, ways: Way[], files: OpenedFile[]): void {
     return make('li', {}, b);
   }));
   const others = files.length === 1 ? anyWays(files[0], machines).filter((w) => !ways.some((x) => x.machine === w.machine)) : [];
-  const lacks = ways.length > 0 ? null : lackingRoms(files);
+  const lacks = ways.length > 0 ? null : lackingRoms(files, machines);
   el('ways-title').textContent = lacks !== null ? `${name} is not all of its game.` : ways.length > 0 ? `What should play ${name}?` : `Which machine is ${name} for?`;
   el('ways-note').textContent = ways.length > 0 ? (several ? (together ? 'It holds several disks. Play them as one game, or choose one.' : 'It holds more than one game. Choose one.') : 'More than one machine can.')
     : lacks !== null ? lacks : others.length > 0 ? 'UGM can’t tell from the file. If you know, choose the machine, and it starts with the file.' : 'UGM knows no machine that plays these files.';
@@ -2197,8 +2221,9 @@ async function openWay(way: Way, files: OpenedFile[], name: string, values: Reco
 // command: the one that starts the game, "" for none, and null when the person is still to say. game: the game that it is,
 // when UGM serves it.
 async function playWay(way: Way, opened: { folder: string; files: FolderFile[] }, command: string | null, values: Record<string, number>, game?: ServedGame): Promise<void> {
-  const m = listingOf(way.machine);
-  const all = m.setups!;
+  const listing = listingOf(way.machine);
+  const [m, setupsOfIt] = await Promise.all([describedOf(listing), setupsOf(listing)]);
+  const all = setupsOfIt!;
   leaveWork();
   applied = null;
   const gives: Record<string, Given> = {};
@@ -2226,9 +2251,9 @@ async function playWay(way: Way, opened: { folder: string; files: FolderFile[] }
 // Plays a game that UGM serves for a machine, its medium given to the setup as a person gives their own file: it goes on
 // from where the person left it in this browser, when they have played it. values: in place of the game's own.
 async function playServed(m: Listing, game: ServedGame, values = game.values): Promise<void> {
-  const was = (await games()).find((g) => g.machine === m.name && g.served === game.id && g.files.every((sha) => sha === m.setups!.served[game.served].file.sha256));
+  const all = (await setupsOf(m))!;
+  const was = (await games()).find((g) => g.machine === m.name && g.served === game.id && g.files.every((sha) => sha === all.served[game.served].file.sha256));
   if (was && values === game.values) return goOn(was, m);
-  const all = m.setups!;
   const setup = all.setups.find((s) => s.name === game.setup)!;
   const file = { name: all.served[game.served].file.path, bytes: await reads(game.name, () => servedBytes(all, game.served)) };
   const folder = takesFolder(setup);
@@ -2238,8 +2263,9 @@ async function playServed(m: Listing, game: ServedGame, values = game.values): P
 }
 
 // Opens a game of the person's again, which goes on from the state it was left in.
-async function goOn(game: Game, m: Listing): Promise<void> {
-  setups = m.setups;
+async function goOn(game: Game, listing: Listing): Promise<void> {
+  const [m, all] = await Promise.all([describedOf(listing), setupsOf(listing)]);
+  setups = all;
   setupChosen = game.setup;
   await store.put(keyOf.game(game.id), { ...game, opened: Date.now() });
   open(m.sources, m.about.name, game.root, m.content, null, m.lenses ? [m.lenses] : [], false, { game, resume: true });
@@ -2652,9 +2678,9 @@ el('file-remove').onclick = () => {
   saveWork();
   checkSoon();
 };
-el('work-export').onclick = () => {
+el('work-export').onclick = async () => {
   const w = work;
-  if (w) download(`${slug(w.name)}.zip`, exportGame(w), 'application/zip');
+  if (w) download(`${slug(w.name)}.zip`, await exportGame(w), 'application/zip');
 };
 
 // ----- making: a game as one file -----------------------------------------------------------------------------------
@@ -2666,13 +2692,13 @@ el('work-export').onclick = () => {
 const MAKER_NOTE = 'A game made in UGM. Its maker decides who may see, play, use and share it.';
 const REPOSITORY_NOTE = 'The files under machines/ that came from the UGM repository are UGM’s code, which may be passed on under the MIT licence in LICENSE-MIT.';
 
-function exportGame(w: Work): Uint8Array {
+async function exportGame(w: Work): Promise<Uint8Array> {
   const enc = new TextEncoder();
   const files: { name: string; bytes: Uint8Array }[] = w.files.map((f) => ({ name: f.file, bytes: enc.encode(f.text) }));
   const dir = dirOf((lensFilesOf(w)[0] ?? w.files[0]).file);
   for (const c of Object.values(w.content?.storages ?? {})) files.push({ name: dir + c.file, bytes: fromBase64(c.base64) });
   const fromRepository = w.files.some((f) => f.file.startsWith('machines/'));
-  if (fromRepository) files.push({ name: 'LICENSE-MIT', bytes: enc.encode(licence) });
+  if (fromRepository) files.push({ name: 'LICENSE-MIT', bytes: enc.encode((await licences()).licence) });
   return zip(files, [w.name.replace(/[\r\n]+/g, ' '), MAKER_NOTE, ...(fromRepository ? [REPOSITORY_NOTE] : []), 'To play it, or to change a copy of your own, open this file on the Play page of UGM.'].join('\n'));
 }
 
@@ -2706,7 +2732,8 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 // A new game of the person's own, as a copy of a template (listing.ts `About.template`).
-async function startFrom(t: Listing): Promise<void> {
+async function startFrom(template: Listing): Promise<void> {
+  const t = await describedOf(template);
   const w: Work = { id: randomId(), name: `My game from ${t.about.name}`, files: [...t.sources, ...(t.lenses ? [t.lenses] : [])].map((f) => ({ ...f })),
     root: t.roots[0], content: t.content && { root: t.content.root, storages: { ...t.content.storages } }, updated: Date.now() };
   await store.put(keyOf.work(w.id), w);
@@ -2716,6 +2743,7 @@ async function startFrom(t: Listing): Promise<void> {
 
 async function keepAndOpen(w: Work): Promise<void> {
   await store.put(keyOf.work(w.id), w);
+  await learnAbouts(w.files);
   history.replaceState(null, '', `?work=${w.id}`);
   applied = null;
   openWork(w);
@@ -3257,7 +3285,7 @@ function servedCard({ game, machine }: { game: ServedGame; machine: Listing }): 
 // A card for each description: its name and summary from its about.json, and whether it was made in UGM or
 // what it was compared with. The player says what its claims show (showTested).
 function card(m: Listing): HTMLLIElement {
-  const kicker = m.original ? 'Made in UGM' : comparedShort(m.claims);
+  const kicker = m.original ? 'Made in UGM' : m.compared;
   const link = make('a', { className: 'card', href: `?machine=${encodeURIComponent(m.name)}` },
     ...framed(m.name, m.name),
     make('span', { className: m.original ? 'kicker original' : 'kicker' }, kicker),
@@ -3386,7 +3414,7 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
   const shelfOf = (k: Shelf) => shelf(SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template), card);
   // A game of each machine comes before the second of any, so that the first cards show how much the machines differ. One
   // that UGM serves for several machines has a card for the first of them; each machine's own page lists its games.
-  const served = machines.map((machine) => (machine.setups?.games ?? []).map((game) => ({ game, machine })));
+  const served = machines.map((machine) => machine.games.map((game) => ({ game, machine })));
   const names = served.flat().map((x) => x.game.name);
   const ready = inTurns([machines.filter((m) => m.shelf === 'ready' && !m.about.template).map((m) => () => card(m)),
     ...served.map((list) => list.filter((x) => served.flat()[names.indexOf(x.game.name)].game === x.game).map((x) => () => servedCard(x)))]);
@@ -3395,14 +3423,14 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
     ...shelf('Your work', 'Games and copies you’ve made. They’re saved in this browser.', works, workCard),
     ...shelf(SHELF_TEXT.ready.title, SHELF_TEXT.ready.note, ready, (f) => f()),
     ...shelf('Free to download', 'The owners of these games let anyone download them from the page that opens. Come back with the file, and open it here.',
-      machines.flatMap((machine) => (machine.setups?.offered ?? []).map((game) => ({ game, machine }))), offeredCard),
+      machines.flatMap((machine) => machine.offered.map((game) => ({ game, machine }))), offeredCard),
     start,
     ...(Object.keys(SHELF_TEXT) as Shelf[]).filter((k) => k !== 'ready').flatMap(shelfOf));
   searchLibrary();
 }
 
-// The descriptions in the repository, which the build writes into machines.js.
-const { machines, licence, licenceTexts } = (await import(new URL('../machines.js', import.meta.url).href)) as { machines: Listing[]; licence: string; licenceTexts: Record<string, string> };
+// The descriptions in the repository, as the build lists them.
+const { machines } = await siteModule<{ machines: Listing[] }>('machines.js');
 const params = new URLSearchParams(location.search);
 const asked = params.get('machine');
 const askedWork = params.get('work');
@@ -3414,24 +3442,27 @@ if (reportAbout !== null) {
 }
 const template = machines.find((m) => m.name === params.get('new') && m.about.template);
 const first = machines.find((m) => m.name === asked);
-const askedPlay = first?.setups?.games.find((g) => g.id === params.get('play'));
+const askedPlay = first?.games.find((g) => g.id === params.get('play'));
 const askedGame = params.get('game');
 const played = askedGame === null ? undefined : await store.get<Game>(keyOf.game(askedGame));
 const plays = played && machines.find((m) => m.name === played.machine);
 const kept = askedWork === null ? undefined : await store.get<Work>(keyOf.work(askedWork));
-if (kept) openWork(kept);
-else if (template) await startFrom(template);
+if (kept) {
+  await learnAbouts(kept.files);
+  openWork(kept);
+} else if (template) await startFrom(template);
 else if (plays) await goOn(played, plays);
 else if (first && askedPlay) await playServed(first, askedPlay);
 else if (first) {
-  setups = first.setups;
+  const [m, all] = await Promise.all([describedOf(first), setupsOf(first)]);
+  setups = all;
   // The setup the person last chose, when there is one: its machine opens, not the description's first root; with
   // none chosen, the first setup's first root, so that a description with setups opens set up to play.
   const chosen = setups && (await store.get<string>(keyOf.setupChosen(setups.machine)));
   setupChosen = chosen ?? null;
   const chosenSetup = setups?.setups.find((x) => x.name === chosen);
   const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : setups ? setups.setups[0].roots[0] : null;
-  open(first.sources, first.about.name, root, first.content, first.roots, first.lenses ? [first.lenses] : []);
+  open(m.sources, m.about.name, root, m.content, m.roots, m.lenses ? [m.lenses] : []);
 } else {
   ({ pictures } = (await import(new URL('../pictures/index.js', import.meta.url).href)) as { pictures: typeof pictures });
   await renderLibrary(machines);

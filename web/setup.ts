@@ -132,7 +132,7 @@ import { parseShot, type Shot } from './shot.ts';
 
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; bytes: Uint8Array | Packed };
-export type Packed = { deflated: string }; // in the site's module (web/build.ts): bytes deflated, in base64
+export type Packed = { module: string }; // on the site: the module, by its path from the app's directory, that holds the bytes (build.ts, machineModules)
 export type Upstream = { url: string; bytes: number; sha256: string };
 export type Step = { zip: string } | { gzip: true } | { iso: string } | { fat: string } | { range: [number, number] } | { c_array: string } | { append: string } | { option_rom: number }
   | { tar: string } | { lzh: string } | { code: { module: string; export: string } };
@@ -743,7 +743,9 @@ export function blankBytes(b: Blank): Uint8Array {
 
 async function madeBytes(setups: Setups, id: string): Promise<Uint8Array> {
   const { bytes } = setups.made[id];
-  return bytes instanceof Uint8Array ? bytes : new Uint8Array(await inflated(new Blob([Uint8Array.from(atob(bytes.deflated), (ch) => ch.charCodeAt(0))])).arrayBuffer());
+  if (bytes instanceof Uint8Array) return bytes;
+  const { deflated } = (await import(new URL(`../${bytes.module}`, import.meta.url).href)) as { deflated: string };
+  return new Uint8Array(await inflated(new Blob([Uint8Array.from(atob(deflated), (ch) => ch.charCodeAt(0))])).arrayBuffer());
 }
 
 // The file as a storage of a setup takes it: placed in a made medium, where the setup says so.

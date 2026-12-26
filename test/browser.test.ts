@@ -144,15 +144,14 @@ async function pausedState(page: Page) {
 }
 
 // The scripted run of determinism.test.ts, run in the page from the built site's own modules: the core, the
-// square machine and its cartridge from machines.js, and for the compiled tier the program the build generated; the
+// square machine and its cartridge from machines/square.js, and for the compiled tier the program the build generated; the
 // WebAssembly tier makes and compiles its module in the page.
 function scriptedHash(page: Page, tier: 'reference' | 'compiled' | 'closure' | 'wasm'): Promise<string> {
   return page.evaluate(async (tier) => {
     const load = (path: string) => import(path); // modules of the built site, not of this repository
     const core = await load('/play/src/index.js');
     const compile = await load('/play/src/compile.js');
-    const { machines } = await load('/play/machines.js');
-    const square = machines.find((m: { name: string }) => m.name === 'square');
+    const { machine: square } = await load('/play/machines/square.js');
     const design = core.elaborate(square.sources, 'square');
     const program = tier === 'compiled' ? await load(`/play/compiled/${compile.programModule(design).key}.js`) : null;
     const closure = tier === 'closure' ? (await load('/play/src/closure.js')).closures : null;
@@ -665,8 +664,7 @@ describe('the consoles in the browser', () => {
       const rate = await page.evaluate(async ({ c, program }) => {
         const load = (path: string) => import(path); // modules of the built site, not of this repository
         const core = await load('/play/src/index.js');
-        const { machines } = await load('/play/machines.js');
-        const design = core.elaborate(machines.find((m: { name: string }) => m.name === c.dir).sources, c.root);
+        const design = core.elaborate((await load(`/play/machines/${c.dir}.js`)).machine.sources, c.root);
         const wasm = await load('/play/src/wasm.js');
         await wasm.prepareWasm(design);
         const s = new core.Session(design, wasm.wasm);
@@ -888,7 +886,7 @@ describe('a game of the person\'s own, opened from the library', () => {
     const set = setOf(all, run.set);
     const files = Object.entries(romsOf(all, set, run.storages));
     const context = await browser.newContext(device);
-    await context.route('**/play/machines.js', async (route) => {
+    await context.route('**/play/setups/*.js', async (route) => {
       const response = await route.fetch();
       await route.fulfill({ response, body: files.reduce((text, [name, bytes]) => text.replaceAll(name, sha1(bytes)), await response.text()) });
     });
@@ -3499,8 +3497,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
       await page.evaluate(async ({ machine, state }) => {
         const load = (path: string) => import(path); // modules of the built site, not of this repository
         const core = await load('/play/src/index.js');
-        const { machines } = await load('/play/machines.js');
-        const design = core.elaborate(machines.find((m: { name: string }) => m.name === 'ibmpc').sources, machine);
+        const design = core.elaborate((await load('/play/machines/ibmpc.js')).machine.sources, machine);
         const wasm = await load('/play/src/wasm.js');
         await wasm.prepareWasm(design);
         const s = new core.Session(design, wasm.wasm);
