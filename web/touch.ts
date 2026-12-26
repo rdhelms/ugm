@@ -1,6 +1,6 @@
 // The controls on the screen (layout.ts): the direction pad and the buttons that a touch screen has under or beside the
 // game's picture, the machine's own keyboard in their place when the person asks for it, and the choosing of what each
-// button holds, which the page keeps for the game.
+// button holds, which the page keeps for the game. A gamepad plays the same controls (gamepads.ts).
 
 import { DIRECTIONS, type Pad } from './controls.ts';
 import { el, make } from './dom.ts';
@@ -68,6 +68,7 @@ export class Touch {
   games: NamedLayout | null = null;
   own: NamedLayout | null = null;
   keyed = false; // whether the machine has keys that can be held
+  private away = false; // whether the pad's controls are put away, while the person plays with a gamepad
   private readonly host: Host;
   private info: HostInfo | null = null;
   pad: Pad | null = null; // the pad that this person holds
@@ -110,7 +111,7 @@ export class Touch {
       area.addEventListener('touchstart', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
     }
     const dialog = el<HTMLDialogElement>('buttons-dialog');
-    for (const id of ['pad-change', 'keys-choose']) el(id).onclick = () => {
+    for (const id of ['pad-change', 'keys-choose', 'controls-choose']) el(id).onclick = () => {
       this.showKeys(false); // so that the buttons are seen once they are chosen
       this.chosen = this.layout.buttons.length;
       this.choose();
@@ -152,10 +153,19 @@ export class Touch {
     this.host.laidOut();
   }
 
+  // Puts the pad's controls away, which gives their room to the picture, or brings them back.
+  putAway(on: boolean): void {
+    if (this.away === on) return;
+    this.away = on;
+    document.body.classList.toggle('with-gamepad', on);
+    this.showPad();
+    this.host.laidOut();
+  }
+
   // The page's marks by which style.css lays out the play area: the pad's controls have a place in it while they are seen.
   private markPad(): void {
     const { directions, buttons } = this.layout;
-    document.body.classList.toggle('has-pad', !this.keysShown && (directions !== null || buttons.length > 0));
+    document.body.classList.toggle('has-pad', !this.keysShown && !this.away && (directions !== null || buttons.length > 0));
   }
 
   private lay(): void {
@@ -164,18 +174,23 @@ export class Touch {
     this.layout = !info ? { directions: null, buttons: [] } : named ? layoutOf(info, pad, named) : usualLayout(info, pad);
     for (const e of [...this.bits.keys()].filter((x) => !x.matches('.key'))) this.bits.delete(e);
     const { directions, buttons } = this.layout;
-    el('pad-directions').hidden = directions === null;
     el('pad-directions').replaceChildren(...(directions ? [cross(this.layout, (arm, c) => this.bits.set(arm, c!.bits))] : []));
-    el('pad-buttons').hidden = buttons.length === 0;
     grid(el('pad-buttons'), buttons.map((c) => {
       const b = padButton(c);
       this.bits.set(b, c.bits);
       return b;
     }));
-    el('pad-change').hidden = !this.keyed;
-    this.markPad();
+    this.showPad();
     this.update();
     this.host.laidOut();
+  }
+
+  private showPad(): void {
+    const { directions, buttons } = this.layout;
+    el('pad-directions').hidden = this.away || directions === null;
+    el('pad-buttons').hidden = this.away || buttons.length === 0;
+    el('pad-change').hidden = this.away || !this.keyed;
+    this.markPad();
   }
 
   // ----- fingers -----

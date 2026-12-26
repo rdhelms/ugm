@@ -446,7 +446,7 @@ input[type="number"] { width: 6.5em; font-family: var(--mono); }
 .about-game { max-width: 46em; margin: 0 auto 10px; text-align: center; font-size: 15px; }
 .hint span { display: inline-flex; align-items: center; gap: 4px; }
 kbd { display: inline-block; min-width: 1.7em; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--line-strong); border-bottom-width: 2px; background: var(--surface); color: var(--fg); font: 500 12px var(--sans); text-align: center; }
-body.touch .hint { display: none; }
+body.touch:not(.with-gamepad) .hint { display: none; }
 .slow { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; margin: 0 auto 16px; padding: 10px 16px; max-width: 720px; border-radius: var(--radius); background: var(--surface-2); font-size: 14px; }
 
 .bar { grid-area: bar; align-self: start; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 12px 0; touch-action: manipulation; }
@@ -660,8 +660,9 @@ body.immersive .tool:hover, body.immersive .tool[aria-pressed="true"] { backgrou
 #states .state-actions { white-space: nowrap; }
 @media (max-width: 600px) {
   .panel > summary { grid-template-columns: minmax(0, 1fr) auto; }
+  .panel > summary > * { grid-column: 1; }
   .panel > summary small { grid-row: 2; }
-  .panel > summary::after { grid-row: 1 / span 2; }
+  .panel > summary::after { grid-area: 1 / 2 / span 2; }
   .panel[open] > summary small { display: none; }
 }
 .state-tick { font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -770,7 +771,14 @@ input.text.words { flex: 1 1 14em; min-width: 0; }
 #rule code { font: 13px/1.6 var(--mono); overflow-wrap: anywhere; }
 .rule-if > :is(.rule-if, .rule-is) { margin-left: 12px; padding-left: 12px; border-left: 2px solid var(--line); }
 .rule-is input.text { flex: 1 1 14em; min-width: 8em; }
-#rules-text > summary { cursor: pointer; font-size: 13px; color: var(--accent); }
+.gamepads { list-style: none; margin: 0 0 12px; padding: 0; }
+.gamepads li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 13px; }
+.gamepads li + li { margin-top: 8px; }
+.controls-list { display: flex; flex-wrap: wrap; gap: 0 32px; margin-bottom: 14px; }
+.controls-list > .scroll { flex: 1 1 260px; }
+.controls-list td { vertical-align: middle; }
+.controls-list tr.held td { color: var(--accent); font-weight: 600; }
+:is(#rules-text, .all-inputs) > summary { cursor: pointer; font-size: 13px; color: var(--accent); }
 :is(#rules-tools, #rules-text) > * + *, #numbers-panel > .states + div { margin-top: 12px; }
 input.text.number { flex: 0 1 6.5em; width: 6.5em; }
 input.text.name { flex: 0 1 8em; width: 8em; }

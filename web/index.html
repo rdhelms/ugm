@@ -144,9 +144,16 @@
 
       <details class="panel" id="controls-panel">
         <summary><span>Controls</span> <small>Which keys and gamepad buttons do what</small></summary>
-        <p class="note">To change a key or a gamepad button, click it and press the key or button you want.</p>
-        <div class="scroll"><table id="bindings"><thead><tr><th>Control</th><th>Port</th><th>Bit</th><th>Key</th><th>Gamepad</th><th>Held</th></tr></thead><tbody></tbody></table></div>
-        <button id="bindings-reset" class="button small">Default bindings</button>
+        <p id="gamepads-none" class="note">To play with a gamepad, connect it to this device and press one of its buttons.</p>
+        <ul id="gamepads" class="gamepads" aria-label="Connected gamepads" hidden></ul>
+        <p class="note">To change a key or a gamepad button, choose it here and press the one you want instead.</p>
+        <div id="controls-list" class="controls-list"></div>
+        <p class="row"><button id="controls-choose" class="button small" hidden>Choose the game’s buttons…</button> <button id="bindings-reset" class="button small">Back to the usual keys and buttons</button></p>
+        <!-- Every bit that a key sets, for what the list above leaves out. -->
+        <details class="all-inputs">
+          <summary>Every key and switch of the machine</summary>
+          <div class="scroll"><table id="bindings"><thead><tr><th>Control</th><th>Port</th><th>Bit</th><th>Key</th><th>Held</th></tr></thead><tbody></tbody></table></div>
+        </details>
       </details>
 
       <!-- Playing together (web/together.ts, src/together.ts): browsers that run one game in lockstep, each player's
@@ -385,7 +392,7 @@
     </section>
   </div>
 </section>
-<!-- Choosing what the buttons on a touch screen hold (touch.ts). -->
+<!-- Choosing what the buttons on a touch screen, and on a gamepad, hold (touch.ts). -->
 <dialog id="buttons-dialog" class="ways-dialog" aria-labelledby="buttons-title">
   <h2 id="buttons-title">Choose the buttons</h2>
   <p id="buttons-now" class="note" aria-live="polite"></p>
@@ -393,7 +400,7 @@
   <div id="buttons-sets" class="toggles" role="group" aria-label="What the directions hold"></div>
   <div id="buttons-keys" class="keys-rows"></div>
   <p class="actions"><button id="buttons-close" class="button small primary">Done</button> <button id="buttons-remove" class="button small">Take it away</button> <button id="buttons-usual" class="button small">Back to the usual ones</button></p>
-  <p class="note">The buttons are kept in this browser, for this game.</p>
+  <p class="note">These are the buttons on a touch screen, and a gamepad plays them too. They are kept in this browser, for this game.</p>
 </dialog>
 </main>
 </body>

@@ -84,10 +84,10 @@ component snes {
   host media cartridge(memory = board.rom, length = board.rom_length);
   host media coprocessor(memory = board.chip_file, length = board.chip_file_length);
   host save cartridge_ram(memory = board.cart_ram);
-  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [5, 4, 7, 6, 8, 9, 10, 11],
-    labels = ["A", "B", "X", "Y", "L", "R", "Select", "Start"]);
-  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [5, 4, 7, 6, 8, 9, 10, 11],
-    labels = ["A", "B", "X", "Y", "L", "R", "Select", "Start"]);
+  host pad player1(input = pad1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11],
+    labels = ["B", "A", "Y", "X", "L", "R", "Select", "Start"]);
+  host pad player2(input = pad2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11],
+    labels = ["B", "A", "Y", "X", "L", "R", "Select", "Start"]);
 
   comb {
     board.pad1 = pad1;

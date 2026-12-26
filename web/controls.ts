@@ -1,18 +1,16 @@
 // Keyboard, gamepad and touch input, mapped to the bits of the root component's `in` ports.
 //
 // A bit is 1 while the person holds a key at one of its places on the keyboard (`places`, KeyboardEvent.code), or
-// the key that the person bound to it (`key`), or its gamepad control (`pad`), or touches its control on the screen
-// (`touch`), or types a character that the bit's key types on the machine. A description's `host places`
-// declarations (`HostInfo.places`) give the places of the bits of an input; its `host keyboard` declarations
-// (`HostInfo.keyboard`) give the character of each bit's key, at each level (with no bit held, or with a shift bit
-// held). Its `host pad` declarations (`HostInfo.pads`) say which bits are directions and which are buttons: by
-// default the directions of the first pad are the arrow keys and the gamepad's direction buttons. A button of the
-// first pad whose label NAMED_BUTTONS names takes that key and that gamepad button, when no bit has taken them; its
-// other buttons, in the order declared, take the keys of DEFAULT_KEYS after the arrows and the gamepad's other
-// buttons in turn. Every
-// other bit of an input that has no places, in port order and then bit order, takes the next key of DEFAULT_KEYS and
-// the next control of DEFAULT_PAD that no bit has yet; DEFAULT_KEYS leaves out every key that is a place of a bit and,
-// when the description declares a keyboard, the keys that type characters (TYPING).
+// the key that the person bound to it (`key`), or holds a gamepad's control that is assigned to it (gamepads.ts), or
+// touches its control on the screen (`touch`), or types a character that the bit's key types on the machine. A
+// description's `host places` declarations (`HostInfo.places`) give the places of the bits of an input; its `host
+// keyboard` declarations (`HostInfo.keyboard`) give the character of each bit's key, at each level (with no bit held, or
+// with a shift bit held). Its `host pad` declarations (`HostInfo.pads`) say which bits are directions and which are
+// buttons: by default the directions of the first pad are the arrow keys. A button of the first pad whose label
+// NAMED_BUTTONS names takes that key, when no bit has taken it; its other buttons, in the order declared, take the keys of
+// DEFAULT_KEYS after the arrows. Every other bit of an input that has no places, in port order and then bit order, takes
+// the next key of DEFAULT_KEYS that no bit has yet; DEFAULT_KEYS leaves out every key that is a place of a bit and, when
+// the description declares a keyboard, the keys that type characters (TYPING).
 //
 // A key that the person presses sets the bits at its place when it types no character, when it types the same
 // character on every layout (SAME_EVERYWHERE), or when the bit at its place types that character at the level held
@@ -20,12 +18,13 @@
 // `held` bit of its level, and, while it is held, none of the input's other level bits. So typing on any layout
 // gives the machine the keys that type the same characters on the machine.
 
-export type PadControl = { kind: 'button'; index: number } | { kind: 'axis'; index: number; sign: 1 | -1 };
+import type { Gamepads, Seat } from './gamepads.ts';
+
 // places: the KeyboardEvent.code of each place of the bit, from the description. key: the key the person chose.
 // char: the character that the bit's key types with no level bit held (shown to the person; typing uses Keyboard).
-// label: what the bit is, from a pad: a direction ("Up") or a button's label. keyChosen, padChosen: the person chose the
-// key or the gamepad control (bindNext), so it is kept when the defaults change (keptBindings).
-export type Binding = { port: string; bit: number; key: string | null; places?: string[]; char?: number | null; pad: PadControl | null; label?: string; keyChosen?: boolean; padChosen?: boolean };
+// label: what the bit is, from a pad: a direction ("Up") or a button's label. keyChosen: the person chose the key
+// (bindNext), so it is kept when the defaults change (keptBindings).
+export type Binding = { port: string; bit: number; key: string | null; places?: string[]; char?: number | null; label?: string; keyChosen?: boolean };
 // chars[k]: the character of bit k, a Unicode code point, 8 for backspace, 9 tab, 13 return, 27 escape, 127 delete
 // (ir.ts, Keyboard), typed while one of `held` is 1, or, with `held` empty, while no level bit of the input is 1.
 export type Keyboard = { input: string; chars: number[]; held: number[] };
@@ -36,7 +35,6 @@ export type Pad = { input: string; directions: Directions | null; buttons: { bit
 export type Stick = { x: { name: string; width: number }; y: { name: string; width: number } };
 export const DIRECTIONS = ['up', 'down', 'left', 'right'] as const;
 const ARROWS = { up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight' };
-const PAD_DIRECTIONS = { up: 12, down: 13, left: 14, right: 15 }; // the standard gamepad layout's direction buttons
 
 // The KeyboardEvent.code of each usage ID of the USB HID Keyboard/Keypad page, as the W3C's "UI Events KeyboardEvent
 // code Values" maps them.
@@ -76,20 +74,11 @@ const TYPING = /^(Key.|Digit.|Numpad.*|Space|Enter|Tab|Backspace|Minus|Equal|Bra
 // The keys that type the same character on every layout (or, on the keypad, one that depends on Num Lock and not on
 // the layout).
 const SAME_EVERYWHERE = /^(Numpad.*|Space|Enter|Tab|Backspace|Escape)$/;
-// The key (KeyboardEvent.code) and the button of the standard gamepad layout that people expect for a button of each
-// of these labels, whatever the machine. Only labels with one meaning are here: a label such as "A" names a face
-// button on one machine and a hexadecimal key on another, so it takes its keys in order.
-const NAMED_BUTTONS: Record<string, { key: string; pad: number }> = {
-  Start: { key: 'Enter', pad: 9 },
-  Select: { key: 'ShiftRight', pad: 8 },
-  Jump: { key: 'Space', pad: 0 },
-  Fire: { key: 'Space', pad: 0 },
-};
+// The key (KeyboardEvent.code) that people expect for a button of each of these labels, whatever the machine. Only labels
+// with one meaning are here: a label such as "A" names a face button on one machine and a hexadecimal key on another, so it
+// takes its keys in order.
+const NAMED_BUTTONS: Record<string, string> = { Start: 'Enter', Select: 'ShiftRight', Jump: 'Space', Fire: 'Space' };
 
-// Buttons of the browser's standard gamepad layout: the four directions, then the face, shoulder, and menu buttons.
-const DEFAULT_PAD = [14, 15, 12, 13, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-const AXIS_THRESHOLD = 0.5;
-const AT_REST = 0.1; // a gamepad's stick this near to its centre is at rest: few come back to it exactly
 const TAP_HOLD = 60; // milliseconds
 const TAP_GAP = 40;
 
@@ -127,9 +116,8 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
   }
   const placed = new Set([...placesOf.values()].flat());
   const keys = DEFAULT_KEYS.filter((k) => !placed.has(k) && (keyboards.length === 0 || !TYPING.test(k)));
-  const buttons = DEFAULT_PAD.slice();
   // The first pad's controls, and the label of every pad's controls.
-  const given = new Map<string, { key: string | null; pad: PadControl | null }>();
+  const given = new Map<string, string | null>();
   const labels = labelsOf(pads);
   const first = pads[0];
   if (first) {
@@ -140,28 +128,21 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
     };
     for (const d of DIRECTIONS) {
       const bit = first.directions?.[d];
-      if (bit != null) given.set(at(first.input, bit), { key: take(keys, ARROWS[d]), pad: { kind: 'button', index: take(buttons, PAD_DIRECTIONS[d]) } });
+      if (bit != null) given.set(at(first.input, bit), take(keys, ARROWS[d]));
     }
     // Named buttons first, so that a button declared before them cannot take their keys.
-    const named = new Map<number, { key: string | null; pad: number | null }>();
+    const named = new Map<number, string>();
     for (const b of first.buttons) {
       const want = byName ? NAMED_BUTTONS[b.label] : undefined;
-      if (want === undefined) continue;
-      named.set(b.bit, { key: keys.includes(want.key) ? take(keys, want.key) : null, pad: buttons.includes(want.pad) ? take(buttons, want.pad) : null });
+      if (want !== undefined && keys.includes(want)) named.set(b.bit, take(keys, want));
     }
     for (const b of first.buttons) {
-      const n = named.get(b.bit);
-      let key = n?.key ?? null;
+      let key = named.get(b.bit) ?? null;
       if (key === null && !placesOf.has(at(first.input, b.bit))) {
         key = keys.find((k) => !k.startsWith('Arrow')) ?? null;
         if (key !== null) take(keys, key);
       }
-      let pad = n?.pad ?? null;
-      if (pad === null) {
-        const free = buttons.find((x) => !Object.values(PAD_DIRECTIONS).includes(x));
-        if (free !== undefined) pad = take(buttons, free);
-      }
-      given.set(at(first.input, b.bit), { key, pad: pad === null ? null : { kind: 'button', index: pad } });
+      given.set(at(first.input, b.bit), key);
     }
   }
   const out: Binding[] = [];
@@ -172,10 +153,9 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
       const label = labels.get(at(p.name, bit));
       const char = chars[bit] ?? 0;
       const where = placesOf.get(at(p.name, bit));
-      const none = { key: null, pad: null };
       const b: Binding = {
         port: p.name, bit, char: char !== 0 ? char : null,
-        ...(given.get(at(p.name, bit)) ?? (char !== 0 || hasPlaces ? none : { key: keys.shift() ?? null, pad: buttons.length > 0 ? { kind: 'button', index: buttons.shift()! } : null })),
+        key: given.has(at(p.name, bit)) ? given.get(at(p.name, bit))! : char !== 0 || hasPlaces ? null : keys.shift() ?? null,
       };
       if (where !== undefined) b.places = where;
       if (label !== undefined) b.label = label;
@@ -186,12 +166,10 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
 }
 
 // The bindings to use, from those a person kept (`stored`) and those the description gives now (`defaults`): each bit
-// takes its default key and gamepad control unless the person chose another. A key or control marked chosen is
-// chosen; one kept from before the marks existed is chosen when it is neither the default now nor the default that
+// takes its default key unless the person chose another. A key marked chosen is chosen; one kept from before the marks existed is chosen when it is neither the default now nor the default that
 // `earlier` (the defaults by the rules of that time) gave, and is then marked. Labels, places and characters always
 // come from the description.
 export function keptBindings(stored: readonly Binding[], defaults: readonly Binding[], earlier: readonly Binding[] = []): Binding[] {
-  const same = (a: PadControl | null, b: PadControl | null | undefined): boolean => JSON.stringify(a) === JSON.stringify(b ?? null);
   return defaults.map((d) => {
     const s = stored.find((x) => x.port === d.port && x.bit === d.bit);
     const e = earlier.find((x) => x.port === d.port && x.bit === d.bit);
@@ -200,10 +178,6 @@ export function keptBindings(stored: readonly Binding[], defaults: readonly Bind
     if (s.keyChosen || (s.key !== d.key && s.key !== e?.key)) {
       out.key = s.key;
       out.keyChosen = true;
-    }
-    if (s.padChosen || (!same(s.pad, d.pad) && !same(s.pad, e?.pad))) {
-      out.pad = s.pad;
-      out.padChosen = true;
     }
     return out;
   });
@@ -218,9 +192,14 @@ export function typedChar(key: string): number | null {
   return c !== undefined && String.fromCodePoint(c) === key ? c : null;
 }
 
+const KEY_NAMES: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: 'Return', Space: 'Space', Backspace: 'Delete', ShiftLeft: 'Left Shift', ShiftRight: 'Right Shift', ControlLeft: 'Left Ctrl', ControlRight: 'Right Ctrl', AltLeft: 'Left Alt', AltRight: 'Right Alt', Escape: 'Esc' };
+// What a person calls a key of their keyboard.
+export const keyName = (code: string): string => KEY_NAMES[code] ?? code.replace(/^(Key|Digit)/, '').replace(/^Numpad(?=.)/, 'Keypad ');
+
+// The keys that set a bit.
 export function describeKey(b: Binding): string {
   const keys = [...(b.places ?? []), ...(b.key !== null && !b.places?.includes(b.key) ? [b.key] : [])];
-  if (keys.length > 0) return keys.join(' · ');
+  if (keys.length > 0) return keys.map(keyName).join(' · ');
   if (b.char === 13) return 'types return';
   if (b.char === 8) return 'types backspace';
   if (b.char === 32) return 'types space';
@@ -230,45 +209,6 @@ export function describeKey(b: Binding): string {
   return b.char != null ? `types ${String.fromCodePoint(b.char)}` : '—';
 }
 
-export function describePad(c: PadControl | null): string {
-  if (!c) return '—';
-  return c.kind === 'button' ? `button ${c.index}` : `axis ${c.index} ${c.sign > 0 ? '+' : '−'}`;
-}
-
-function padHeld(pads: (Gamepad | null)[], c: PadControl): boolean {
-  for (const g of pads) {
-    if (!g) continue;
-    if (c.kind === 'button' && g.buttons[c.index]?.pressed) return true;
-    if (c.kind === 'axis' && (g.axes[c.index] ?? 0) * c.sign > AXIS_THRESHOLD) return true;
-  }
-  return false;
-}
-
-// Where stick k of the gamepads is, across and down, each from -1 to 1: the stick that is pushed the furthest.
-function stickAt(pads: (Gamepad | null)[], k: number): [number, number] {
-  let [x, y, far] = [0, 0, AT_REST];
-  for (const g of pads) {
-    const [gx, gy] = [g?.axes[2 * k] ?? 0, g?.axes[2 * k + 1] ?? 0];
-    if (Math.hypot(gx, gy) > far) [x, y, far] = [gx, gy, Math.hypot(gx, gy)];
-  }
-  const part = far === AT_REST ? 0 : (Math.min(far, 1) - AT_REST) / (1 - AT_REST) / Math.min(far, 1);
-  return [x * part, y * part];
-}
-// A place from -1 to 1 as a signed number of `width` bits.
-export const stickNumber = (v: number, width: number): bigint => BigInt.asUintN(width, BigInt(Math.round(Math.max(-1, Math.min(1, v)) * (2 ** (width - 1) - (v < 0 ? 0 : 1)))));
-
-// The first control held on any gamepad, for binding.
-function anyPadControl(pads: (Gamepad | null)[]): PadControl | null {
-  for (const g of pads) {
-    if (!g) continue;
-    const b = g.buttons.findIndex((x) => x.pressed);
-    if (b >= 0) return { kind: 'button', index: b };
-    const a = g.axes.findIndex((x) => Math.abs(x) > AXIS_THRESHOLD);
-    if (a >= 0) return { kind: 'axis', index: a, sign: g.axes[a] > 0 ? 1 : -1 };
-  }
-  return null;
-}
-
 // A character being typed: the bit whose key types it, and the level bit held to type it (null: none).
 type Typed = { port: string; bit: number; held: number | null };
 
@@ -276,7 +216,8 @@ export class Controls {
   bindings: Binding[];
   private readonly ports: { name: string; width: number }[];
   private readonly keyboards: Keyboard[];
-  private readonly sticks: Stick[];
+  seats: Seat[] = []; // what the gamepads play with
+  private readonly gamepads: Gamepads | null;
   private readonly keys = new Set<string>(); // the keys (KeyboardEvent.code) held that set bits by place or binding
   private readonly typed = new Map<string, Typed>(); // what each held key (by code) types on the machine
   private readonly touched = new Set<string>(); // "port/bit" of each control held on the screen
@@ -284,22 +225,21 @@ export class Controls {
   private tapping: Typed | null = null; // the character of `taps` held now
   private readonly values = new Map<string, bigint>();
   private readonly onInput: (port: string, value: bigint) => void;
-  private capture: { binding: Binding; kind: 'key' | 'pad'; done: () => void } | null = null;
-  private padIdle = true; // no gamepad control was held at the last poll
+  private capture: { binding: Binding; done: () => void } | null = null;
 
-  constructor(ports: { name: string; width: number }[], bindings: Binding[], onInput: (port: string, value: bigint) => void, keyboards: Keyboard[] = [], sticks: Stick[] = []) {
+  constructor(ports: { name: string; width: number }[], bindings: Binding[], onInput: (port: string, value: bigint) => void, keyboards: Keyboard[] = [], gamepads: Gamepads | null = null) {
     this.ports = ports;
-    this.sticks = sticks;
+    this.gamepads = gamepads;
     this.bindings = bindings;
     this.onInput = onInput;
     // Each input's level with no bit held comes first, so that a character is typed with no level bit if it can be.
     this.keyboards = [...keyboards].sort((a, b) => Number(a.held.length > 0) - Number(b.held.length > 0));
-    for (const p of [...ports, ...sticks.flatMap((s) => [s.x, s.y])]) this.values.set(p.name, 0n);
+    for (const p of ports) this.values.set(p.name, 0n);
   }
 
-  // Binds the next key (or gamepad control) the person presses to `binding`; Escape cancels.
-  bindNext(binding: Binding, kind: 'key' | 'pad', done: () => void): void {
-    this.capture = { binding, kind, done };
+  // Binds the next key the person presses to `binding`; Escape cancels.
+  bindNext(binding: Binding, done: () => void): void {
+    this.capture = { binding, done };
   }
 
   // `code` is the key's place on the keyboard and `key` what it types (KeyboardEvent.code and .key). Returns true
@@ -308,7 +248,7 @@ export class Controls {
     if (this.capture) {
       const c = this.capture;
       this.capture = null;
-      if (code !== 'Escape' && c.kind === 'key') {
+      if (code !== 'Escape') {
         c.binding.key = code;
         c.binding.keyChosen = true;
       }
@@ -403,25 +343,11 @@ export class Controls {
 
   // Reads the gamepads; the page calls this once per animation frame.
   poll(): void {
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    if (this.capture?.kind === 'pad') {
-      const c = anyPadControl(pads);
-      if (c && this.padIdle) {
-        this.capture.binding.pad = c;
-        this.capture.binding.padChosen = true;
-        const done = this.capture.done;
-        this.capture = null;
-        done();
-      }
-      this.padIdle = c === null;
-      return;
-    }
-    this.padIdle = anyPadControl(pads) === null;
-    this.update(pads);
+    this.update();
   }
 
   private give(port: string, v: bigint): void {
-    if (v === this.values.get(port)) return;
+    if (v === (this.values.get(port) ?? 0n)) return;
     this.values.set(port, v);
     this.onInput(port, v);
   }
@@ -430,14 +356,15 @@ export class Controls {
     return this.values.get(port) ?? 0n;
   }
 
-  private update(pads: (Gamepad | null)[] = navigator.getGamepads ? navigator.getGamepads() : []): void {
+  private update(): void {
+    const pads = this.gamepads?.held(this.seats);
     const typed = [...this.typed.values(), ...(this.tapping === null ? [] : [this.tapping])];
     for (const p of this.ports) {
       let v = 0n;
       for (const b of this.bindings) {
         if (b.port !== p.name || b.bit >= p.width) continue;
         const held = (b.key !== null && this.keys.has(b.key)) || (b.places?.some((c) => this.keys.has(c)) ?? false)
-          || (b.pad !== null && padHeld(pads, b.pad)) || this.touched.has(`${p.name}/${b.bit}`);
+          || pads?.bits.has(`${p.name}/${b.bit}`) || this.touched.has(`${p.name}/${b.bit}`);
         if (held) v |= 1n << BigInt(b.bit);
       }
       // While a character is typed, the input's level bits are those that type it.
@@ -451,10 +378,6 @@ export class Controls {
       }
       this.give(p.name, v);
     }
-    this.sticks.forEach((s, k) => {
-      const [x, y] = stickAt(pads, k);
-      this.give(s.x.name, stickNumber(x, s.x.width));
-      this.give(s.y.name, stickNumber(y, s.y.width));
-    });
+    for (const [port, v] of pads?.sticks ?? []) this.give(port, v);
   }
 }

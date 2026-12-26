@@ -101,14 +101,24 @@ export function directionSets(info: HostInfo, pad: Pad | null): { name: string; 
 // The keys, by how many games for a keyboard use them, that fill the places which the machine's own pad leaves of four.
 const USUAL = ['Space', 'Enter', 'Escape', 'ControlLeft'];
 
+// The controls of a pad alone, as the pad has them.
+export function padLayout(pad: Pad): Layout {
+  const own = (bit: number, label: string): Control => ({ press: label, label, does: null, bits: [`${pad.input}/${bit}`] });
+  return {
+    directions: pad.directions && (Object.fromEntries(DIRECTIONS.map((d) => [d, pad.directions![d] == null ? null : own(pad.directions![d]!, d)])) as Layout['directions']),
+    buttons: pad.buttons.map((b) => own(b.bit, b.label)),
+  };
+}
+
 export function usualLayout(info: HostInfo, pad: Pad | null): Layout {
-  const own = (bit: number | null | undefined, label: string): Control | null => (bit == null ? null : { press: label, label, does: null, bits: [`${pad!.input}/${bit}`] });
+  const { directions, buttons } = pad ? padLayout(pad) : { directions: null, buttons: [] };
   const keys = hasKeys(info);
-  const arrows = keys && !pad?.directions ? ARROW_KEYS.map((k) => controlFor(info, k, null)) : [null];
-  const four = pad?.directions ? DIRECTIONS.map((d) => own(pad.directions![d], d)) : arrows.includes(null) ? null : arrows;
-  const buttons = pad?.buttons.map((b) => own(b.bit, b.label)!) ?? [];
+  const arrows = keys && !directions ? ARROW_KEYS.map((k) => controlFor(info, k, null)) : [null];
   const more = keys ? USUAL.flatMap((k) => controlFor(info, k, null) ?? []).slice(0, Math.max(0, 4 - buttons.length)) : [];
-  return { directions: four && (Object.fromEntries(DIRECTIONS.map((d, k) => [d, four[k]])) as Layout['directions']), buttons: [...buttons, ...more] };
+  return {
+    directions: directions ?? (arrows.includes(null) ? null : (Object.fromEntries(DIRECTIONS.map((d, k) => [d, arrows[k]])) as Layout['directions'])),
+    buttons: [...buttons, ...more],
+  };
 }
 
 // A named layout on the machine, without what the machine does not have.
