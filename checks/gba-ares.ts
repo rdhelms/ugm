@@ -21,7 +21,7 @@ import { wasm } from '../src/wasm.ts';
 export const ARES_REVISION = '99a40a48677075c4b6b120ef69c656fe48fbed98';
 export const FILES = [
   'machines/gba/gba.ugm', 'machines/gba/control.ugm', 'machines/gba/ppu.ugm', 'machines/gba/sound.ugm', 'machines/gba/cartridge.ugm',
-  'machines/arm7tdmi/arm7tdmi.ugm', 'machines/dmg/apu.ugm',
+  'machines/arm7tdmi/arm7tdmi.ugm', 'machines/arm7tdmi/thumb.ugm', 'machines/arm7tdmi/multiplier.ugm', 'machines/dmg/apu.ugm',
 ];
 
 // A pseudo-random sequence (a 32-bit xorshift), so that the cartridges' tables need no listing here.

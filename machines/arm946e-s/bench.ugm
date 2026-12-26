@@ -1,0 +1,18 @@
+// The processor of machines/arm946e-s with 16 KiB of memory; a check says at which addresses it is, and answers every
+// request itself: `data` is the data bus of a read. Nothing interrupts it.
+
+component arm946e_s_bench(V5: u1 = 1) {
+  in data: u32;
+  inst cpu: arm946e_s(V5 = V5);
+
+  comb {
+    cpu.din = data;
+    cpu.wait = 0;
+    cpu.taken = 0;
+    cpu.io_time = 1;
+    cpu.irq = 0;
+    cpu.wake = 0;
+    cpu.sleep = 0;
+    cpu.hold = 0;
+  }
+}

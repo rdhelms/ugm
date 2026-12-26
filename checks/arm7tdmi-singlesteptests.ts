@@ -17,7 +17,7 @@ import type { Check, CheckEnv, ItemResult } from '../src/evidence.ts';
 import { CaseRunner, runOnce, unitsOfRun, type Cell } from './singlestep.ts';
 
 export const CORPUS_REVISION = 'e3097d88d428752736b949d94c094d5da50f0db6';
-export const FILES = ['machines/arm7tdmi/arm7tdmi.ugm', 'machines/arm7tdmi/bench.ugm'];
+export const FILES = ['machines/arm7tdmi/arm7tdmi.ugm', 'machines/arm7tdmi/thumb.ugm', 'machines/arm7tdmi/multiplier.ugm', 'machines/arm7tdmi/bench.ugm'];
 
 export const UNITS = [
   'arm_b_bl', 'arm_bx', 'arm_cdp', 'arm_data_proc_immediate', 'arm_data_proc_immediate_shift', 'arm_data_proc_register_shift',
@@ -29,19 +29,19 @@ export const UNITS = [
   'thumb_ldrh_strh_imm_offset', 'thumb_ldrh_strh_reg_offset', 'thumb_ldrsb_strb_reg_offset', 'thumb_ldrsh_ldrsb_reg_offset',
   'thumb_lsl_lsr_asr', 'thumb_mov_cmp_add_sub', 'thumb_push_pop', 'thumb_swi', 'thumb_undefined_bcc',
 ];
-const url = (unit: string): string => `https://raw.githubusercontent.com/SingleStepTests/ARM7TDMI/${CORPUS_REVISION}/v1/${unit}.json.bin`;
+export const url = (unit: string): string => `https://raw.githubusercontent.com/SingleStepTests/ARM7TDMI/${CORPUS_REVISION}/v1/${unit}.json.bin`;
 
 // The words of a state in the corpus' binary form (its transcode_json.py): R0 to R15, R8 to R14 of FIQ, R13 and R14 of
 // SVC, ABT, IRQ and undefined mode, CPSR, the SPSRs of FIQ, SVC, ABT, IRQ and undefined mode, the instruction about to
 // run and the one after it, and the kind of access of the next instruction read.
-const PC = 15;
-const FIQ = 16;
-const CPSR = 31;
-const SPSR = 32;
+export const PC = 15;
+export const FIQ = 16;
+export const CPSR = 31;
+export const SPSR = 32;
 const PIPELINE = 37;
 const ACCESS = 39;
 const STATE_WORDS = 40;
-type State = Uint32Array;
+export type State = Uint32Array;
 // kind: 0 an instruction read, 1 a data read, 2 a write; access: 1 sequential, 2 instruction, 8 locked.
 type Transfer = { kind: number; size: number; addr: number; data: number; access: number };
 export type Case = { index: number; initial: State; final: State; transfers: Transfer[] };

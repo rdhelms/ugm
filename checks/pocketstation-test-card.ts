@@ -14,7 +14,7 @@ import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.t
 import { Session } from '../src/host.ts';
 import { wasm } from '../src/wasm.ts';
 
-export const POCKETSTATION_FILES = ['machines/pocketstation/pocketstation.ugm', 'machines/arm7tdmi/arm7tdmi.ugm'];
+export const POCKETSTATION_FILES = ['machines/pocketstation/pocketstation.ugm', 'machines/arm7tdmi/arm7tdmi.ugm', 'machines/arm7tdmi/thumb.ugm', 'machines/arm7tdmi/multiplier.ugm'];
 
 const CLOCK = 7995392; // ticks in a second
 const BLOCK = 8192;

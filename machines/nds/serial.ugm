@@ -1,0 +1,238 @@
+// What the Nintendo DS's ARM7 reaches over serial lines, and the keys that only it sees: the clock with the date (a
+// Seiko S-35180 on three lines), and on a bus of its own the power chip, the flash memory with the console's settings, and the converter
+// that says where the stylus is.
+//
+// The clock tells the host's date and time. A program may set the clock's registers, but the date and time go on as the host's.
+// The settings are read from UGM's start-up program (nds.ugm), 512 bytes for each end of the flash memory; what a program writes
+// there is lost. The stylus is where the pointer is, by the scale that those settings state: 16 steps for each pixel.
+//
+// Sources: GBATEK by Martin Korth. Evidence: the claims in claims.json.
+//
+// Not described: the clock's alarms and interrupts; the microphone, which hears nothing; the pressure of the stylus; and the lights.
+
+component nds_serial(RAM_WORDS: u32 = 4096) {
+  in go: u1;
+  in write: u1;
+  in at: u24;
+  in lanes: u4;
+  in value: u32;
+  out read: u32;
+  out calls: u32;
+
+  in keys: u13;
+  in touched: u1;
+  in touch_x: u8;
+  in touch_y: u8;
+  in now: u40;           // seconds since 1970-01-01 00:00:00
+
+  mem ram: u32[RAM_WORDS];
+  const SETTINGS: u32 = 1276928;   // the word of `ram` where the two ends of the flash memory are
+
+  // The bus: its control, and the transfer.
+  reg control: u16;
+  reg answer: u8;
+  reg rest: u10;         // clocks of the transfer that are to come
+  reg selected: u1;
+  reg device: u2;
+  reg sent: u16;
+  reg order: u8;
+  reg where: u24;
+  reg may_write: u1;
+  reg heard: u16;        // the converter's answer: a 0, 12 bits, 0s
+  mem power: u8[4] = POWER;
+  const POWER: u8[4] = [0x0C, 0, 0, 0];
+
+  reg lines: u16;        // the port that the clock is on
+  reg port: u16;
+  reg bits: u4;          // of the byte that is on its way
+  reg shifted: u8;
+  reg request: u8;       // the command; bits 6..4 which registers, 7: a read
+  reg asked: u1;         // the command has come
+  reg index: u3;
+  reg out_bit: u1;
+  mem clock: u8[8];      // what the command reads or writes
+  reg status1: u8 = 0x02;
+  reg status2: u8;
+  mem alarm: u8[6];
+  reg adjust: u8;
+  reg spare: u8;
+  reg lid_was: u1;
+  reg called: u32;
+
+  comb {
+    calls = called;
+    read = go ? register() : 32'd0;
+  }
+
+  fn register() -> u32 {
+    match at {
+      24'h000134 => {
+        return cat(8'd0, keys[12], !touched, 2'b11, 1'd1, 1'd1, !keys[11], !keys[10], lines);
+      }
+      24'h000138 => { return zext(cat(port[15:1], port[4] ? port[0] : out_bit), 32); }
+      24'h0001C0 => { return cat(8'd0, answer, control[15:8], rest != 0, control[6:0]); }
+      _ => { return 0; }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The bus
+
+  fn setting(a: u24) -> u8 {
+    let low = a[23:9] == 0;
+    let high = a[17:9] == 9'h1FF;
+    let w = ram[SETTINGS + zext(cat(high, a[8:2]), 32)];
+    return low || high ? (w >> cat(a[1:0], 3'd0))[7:0] : 8'hFF;
+  }
+
+  proc exchange_byte(v: u8) {
+    let n = sent;
+    if sent != 16'hFFFF { sent = sent + 1; }
+    match device {
+      0 => {
+        answer = 0;
+        if n == 0 { order = v; }
+        else if order[7] { answer = power[order[1:0]]; }
+        else if order[1:0] != 1 { power[order[1:0]] = v; }
+      }
+      1 => {
+        answer = 0xFF;
+        if n == 0 {
+          order = v;
+          if v == 6 { may_write = 1; }
+          if v == 4 { may_write = 0; }
+        } else if order == 5 { answer = cat(6'd0, may_write, 1'd0); }
+        else if order == 8'h9F { answer = n == 1 ? 8'h20 : n == 2 ? 8'h40 : n == 3 ? 8'h12 : 8'hFF; }
+        else if order == 3 || order == 8'h0B {
+          if n <= 3 { where = cat(where[15:0], v); }
+          else if !(order == 8'h0B && n == 4) { answer = setting(where); where = where + 1; }
+        }
+      }
+      2 => {
+        answer = heard[15:8];
+        heard = cat(heard[7:0], 8'd0);
+        if v[7] {
+          let x = v[6:4] == 1 ? (touched ? cat(touch_y, 4'd0) : 12'hFFF) : v[6:4] == 5 ? (touched ? cat(touch_x, 4'd0) : 12'd0)
+            : v[6:4] == 6 ? 12'h800 : v[6:4] == 0 ? 12'h2F0 : v[6:4] == 7 ? 12'h330 : v[6:4] == 3 ? (touched ? 12'h400 : 12'd0) : v[6:4] == 4 ? (touched ? 12'h600 : 12'hFFF) : 12'd0;
+          heard = cat(1'd0, v[3] ? cat(x[11:4], 4'd0) : x, 3'd0);
+        }
+      }
+      _ => { answer = 0; }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The clock
+
+  fn bcd(x: u8) -> u8 { return cat((x / 10)[3:0], (x % 10)[3:0]); }
+
+  // The date and time of `now`, each a register of the clock: year, month, day, day of the week, hour, minute, second.
+  proc take_time() {
+    let days = now / 86400;
+    let seconds = (now % 86400)[16:0];
+    // Days from 0000-03-01 on, in eras of 400 years.
+    let z = days[31:0] + 719468;
+    let era = z / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (yoe * 365 + yoe / 4 - yoe / 100);
+    let mp = (doy * 5 + 2) / 153;
+    let day = doy - (mp * 153 + 2) / 5 + 1;
+    let month = mp < 10 ? mp + 3 : mp - 9;
+    let year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+    let week = (days[31:0] + 4) % 7;
+    let hour = seconds / 3600;
+    let minute = (seconds / 60) % 60;
+    let second = seconds % 60;
+    clock[0] = bcd((year % 100)[7:0]);
+    clock[1] = bcd(month[7:0]);
+    clock[2] = bcd(day[7:0]);
+    clock[3] = week[7:0];
+    clock[4] = bcd(status1[1] || hour < 12 ? hour[7:0] : hour[7:0] - 12) | (hour >= 12 ? 8'h40 : 8'd0);
+    clock[5] = bcd(minute[7:0]);
+    clock[6] = bcd(second[7:0]);
+  }
+
+  // The command has come: what it reads.
+  proc begin() {
+    asked = 1;
+    index = 0;
+    request = shifted;
+    match request[6:4] {
+      0 => { clock[0] = status1; if request[7] { status1 = status1 & 8'h0F; } }
+      4 => { clock[0] = status2; }
+      2 => { take_time(); }
+      6 => { take_time(); clock[0] = clock[4]; clock[1] = clock[5]; clock[2] = clock[6]; }
+      1 => { for k: u2 in 0 .. 3 { clock[k] = alarm[k]; } if !status2[2] { clock[0] = alarm[2]; } }
+      5 => { for k: u2 in 0 .. 3 { clock[k] = alarm[zext(k, 3) + 3]; } }
+      3 => { clock[0] = adjust; }
+      _ => { clock[0] = spare; }
+    }
+  }
+  proc set_byte(v: u8) {
+    match request[6:4] {
+      0 => { if index == 0 { status1 = v[0] ? 8'h00 : (status1 & 8'hF0) | (v & 8'h0E); } }
+      4 => { if index == 0 { status2 = v; } }
+      1 => { if status2[2] { if index < 3 { alarm[index] = v; } } else { alarm[2] = v; } }
+      5 => { if index < 3 { alarm[index + 3] = v; } }
+      3 => { adjust = v; }
+      7 => { spare = v; }
+      _ => { }
+    }
+  }
+
+  proc set_port(v: u16) {
+    let was = port;
+    port = v;
+    if !v[2] {
+      bits = 0;
+      asked = 0;
+    } else if was[2] {
+      if was[1] && !v[1] && asked && request[7] {
+        out_bit = (clock[index] >> bits[2:0])[0];
+      }
+      if !was[1] && v[1] {
+        if !(asked && request[7]) { shifted = cat(v[0], shifted[7:1]); }
+        bits = bits + 1;
+        if bits == 8 {
+          bits = 0;
+          if !asked { begin(); }
+          else {
+            if !request[7] { set_byte(shifted); }
+            index = index == 7 ? 3'd7 : index + 1;
+          }
+        }
+      }
+    }
+  }
+
+  tick {
+    called = 0;
+    if rest != 0 {
+      rest = rest > 10 ? rest - 10 : 10'd0;
+      if rest == 0 && control[14] { called = called | 32'h800000; }
+    }
+    // The lid opens.
+    if lid_was && !keys[12] { called = called | 32'h400000; }
+    lid_was = keys[12];
+
+    if go && write {
+      match at {
+        24'h000134 => { lines = nds_put(zext(lines, 32), value, lanes)[15:0]; }
+        24'h000138 => { if lanes[1:0] != 0 { set_port(nds_put(zext(port, 32), value, lanes)[15:0]); } }
+        24'h0001C0 => {
+          control = nds_put(zext(control, 32), value, lanes)[15:0] & 16'hCF03;
+          if !control[15] { selected = 0; }
+          if lanes[2] && control[15] {
+            if !selected || device != control[9:8] { sent = 0; device = control[9:8]; }
+            selected = 1;
+            exchange_byte(value[23:16]);
+            rest = 10'd64 << control[1:0];
+            if !control[11] { selected = 0; }
+          }
+        }
+        _ => { }
+      }
+    }
+  }
+}

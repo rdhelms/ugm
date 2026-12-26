@@ -14,6 +14,8 @@ import { vic20Wiring } from './vic20-wiring.ts';
 import { vic6560Chips } from './vic6560-chips.ts';
 import { MACHINE_TIERS } from './machine-tiers.ts';
 import { arm7tdmiSingleStep } from './arm7tdmi-singlesteptests.ts';
+import { arm946esSingleStep } from './arm946e-s-singlesteptests.ts';
+import { arm946esSkyemu } from './arm946e-s-skyemu.ts';
 import { wdc65816SingleStep } from './wdc65816-singlesteptests.ts';
 import { spc700SingleStep } from './spc700-singlesteptests.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
@@ -258,6 +260,8 @@ import { n64Ares } from './n64-ares.ts';
 import { n64PictureAres } from './n64-picture-ares.ts';
 import { n64ProgramsAres, n64ProgramsVerdicts } from './n64-programs.ts';
 import { n64TestCard } from './n64-test-card.ts';
+import { ndsCleancart, ndsCleancartConsole } from './nds-cleancart.ts';
+import { ndsInterp } from './nds-interp.ts';
 import { rspAres } from './rsp-ares.ts';
 import { vr4300Ares } from './vr4300-ares.ts';
 import { genesisHomebrew } from './genesis-homebrew.ts';
@@ -341,11 +345,12 @@ export const CHECKS: Check[] = [
   agiDemos, agiScenes, agiScreens,
   agiSierraKq1, agiSierraKq2, agiSierraKq3, agiSierraSq1, agiSierraSq2,
   mos6502SingleStep, mos6502IsaSingleStep, mos6502Link, nes6502SingleStep, mos6502Nestest,
+  ndsInterp, ndsCleancart, ndsCleancartConsole,
   accuracyCoin, nesAres, mmc3Test, nesHomebrew, sharedComponentCheck('nes-mos6502-of-mos6502', 'nes', 'mos6502', 'mos6502'),
   z80SingleStep, z80Interrupts,
   sharedComponentCheck('z80-z80-of-zx48', 'z80', 'zx48', 'z80'),
   m68000SingleStep,
-  arm7tdmiSingleStep,
+  arm7tdmiSingleStep, arm946esSkyemu, arm946esSingleStep,
   wdc65816SingleStep,
   spc700SingleStep,
   sm83SingleStep,

@@ -98,8 +98,9 @@ test('the provenance rule rejects content of machines that are not original, unn
   ]);
 });
 
-// Licence texts that the project carries to meet their licences' conditions.
-const isLicenceText = (f: string) => f.startsWith('licences/');
+// Licence texts that the project carries to meet their licences' conditions, and the text of the one of its own two licences that is
+// the same in every work: the Apache License, which a served medium under it names by its hash.
+const isLicenceText = (f: string) => f.startsWith('licences/') || f === 'LICENSE-APACHE';
 
 // The SHA-256 hashes that a text names: every run of exactly 64 hexadecimal digits, in lower case.
 const namedHashes = (text: string): string[] => [...text.matchAll(/(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])/g)].map((m) => m[0].toLowerCase());
@@ -161,10 +162,13 @@ test('the rule of third-party files rejects a file named by its hash, a licence 
   const cart = Uint8Array.from([0xa9, 0x00, 0x85, 0x02]);
   const quiz = enc('ANSWER\n'); // a game's file that is text
   const licence = enc('Permission is hereby granted, free of charge');
+  const apache = enc('Apache License');
   const content: Record<string, Uint8Array> = {
-    'checks/x.ts': enc(`const CART = '${sha256(cart).toUpperCase()}'; const LICENCE = '${sha256(licence)}';`),
+    'checks/x.ts': enc(`const CART = '${sha256(cart).toUpperCase()}'; const LICENCE = '${sha256(licence)}'; const APACHE = '${sha256(apache)}';`),
     'machines/orig/cart.bin': cart,
     'licences/x-MIT.txt': licence,
+    'LICENSE-APACHE': apache,
+    'web/LICENSE-APACHE': apache,
     'test/oracle.v': enc(`// ${SPDX}: CERN-OHL-S-2.0\nmodule m; endmodule\n`),
     'test/oracle.c': enc(`/*\n * ${PART} the X distribution.\n */\n`),
     'test/vga.c': enc(`/* ${GNU}; you can redistribute it */\n`),
@@ -173,6 +177,7 @@ test('the rule of third-party files rejects a file named by its hash, a licence 
   const read = (f: string) => content[f];
   assert.deepEqual(thirdPartyProblems(Object.keys(content), read, new Set([sha256(quiz)])), [
     `machines/orig/cart.bin has the content that the repository names by its SHA-256, ${sha256(cart)}, which it never holds`,
+    `web/LICENSE-APACHE has the content that the repository names by its SHA-256, ${sha256(apache)}, which it never holds`,
     `test/oracle.v carries a third-party source file's licence notice (${SPDX})`,
     `test/oracle.c carries a third-party source file's licence notice (${PART})`,
     `test/vga.c carries a third-party source file's licence notice (${GNU})`,

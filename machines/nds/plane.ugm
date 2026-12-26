@@ -1,0 +1,598 @@
+// A 2D engine of the Nintendo DS: up to four backgrounds and 128 objects, windows, mosaics and blending. B is 0 for engine
+// A, which besides takes the 3D engine's picture as its background 0, shows a bank of the picture memory or a stream from the
+// main memory in place of its own picture, and can store what it draws in a bank; and 1 for engine B.
+//
+// A line is drawn whole, in the tick in which `draw` is 1: first the objects into a line of their own, then the layers one after
+// another from the lowest priority up, so that `top` and `next` end up with the two highest layers at each dot; then the
+// blending of these two. `count` is 1 for one tick in every line, also below the picture.
+//
+// Colours have 6 bits for each of red (lowest), green and blue, to which the memories' 5 are widened by a 0 below.
+//
+// Sources: GBATEK by Martin Korth. Derived from SkyEmu's Nintendo DS (MIT). Evidence: the claims in claims.json.
+//
+// Not described: how many dots of objects a line has time for; that a layer that is turned on shows some lines later.
+
+component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
+  in go: u1;
+  in write: u1;
+  in at: u24;
+  in lanes: u4;
+  in value: u32;
+  out read: u32;
+
+  in count: u1;
+  in draw: u1;
+  in line: u9;
+  in upper: u1;          // the picture goes to the upper screen
+  in plain: u4;          // the banks A to D of the picture memory are not in use elsewhere
+  out feeds: u1;         // it shows or stores the stream from the main memory
+
+  mem ram: u32[RAM_WORDS];
+  mem place: u9[128];    // nds.ugm: the page of `ram` at each place that the engines use, and a second one
+  mem beside: u9[128];
+  mem feed: u32[128];    // the stream's line
+  mem solid: u24[16384]; // the 3D engine's last 64 lines: colour, and 5 bits of opacity above
+  mem picture: u24[98304];
+
+  const PALETTE: u9 = 309;
+  const OBJECTS: u9 = 310;
+
+  // What a dot of `top`, `next` holds: bits 17..0 its colour, 20..18 its layer (0 to 3 the backgrounds, 4 objects, 5 the backdrop),
+  // 21 a half-transparent object, 22 it is of the 3D picture, or it has an opacity of its own: in bits 27..23.
+  mem top: u32[256];
+  mem next: u32[256];
+  // A dot of an object: bits 17..0 its colour, 19..18 its priority, 20 there is one, 21 to 27 as above, 28 it is in a mosaic,
+  // which an object also is where one sees through it.
+  mem dots: u32[256];
+  mem marked: u1[256];   // an object of the kind that makes a window is there
+  mem mask: u6[256];     // the layers that the windows let through, and bit 5 the effects
+
+  // The registers, as words.
+  reg control: u32;
+  mem layer: u16[4];
+  mem scroll: u32[4];
+  mem turn: u32[4];      // of the backgrounds 2 and 3 each: PA and PB, PC and PD
+  mem origin: u28[4];    // of each X and Y
+  mem from: u28[4];      // and where the line begins
+  mem held: u28[4];      // where the mosaic's line begins
+  mem win: u32[3];       // the windows' sides, their upper and lower ends, and what each lets through
+  reg blocks: u16;       // the mosaics
+  reg effect: u16;
+  reg weights: u16;
+  reg light: u5;
+  reg bright: u16;
+  reg capture: u32;
+  reg capturing: u1;
+  mem inside: u1[2];     // the line is between the ends of the window
+  reg row: u8;           // the line
+  reg block_row: u8;     // the line that a mosaic shows
+
+  comb {
+    read = go ? register(at[6:2]) : 32'd0;
+    feeds = B == 0 && (control[17:16] == 3 || (capture[31] && capture[25] && capture[30:29] != 0));
+  }
+
+  fn register(k: u5) -> u32 {
+    match k {
+      0 => { return control; }
+      2 => { return cat(layer[1], layer[0]); }
+      3 => { return cat(layer[3], layer[2]); }
+      18 => { return win[2]; }
+      20 => { return cat(weights, effect); }
+      25 => { return B == 0 ? capture : 32'd0; }
+      27 => { return zext(bright, 32); }
+      _ => { return 0; }
+    }
+  }
+
+  proc set(k: u5) {
+    match k {
+      0 => { control = nds_put(control, value, lanes) & (B == 1 ? 32'hC0B3FFF7 : 32'hFFFFFFFF); }
+      2 | 3 => {
+        let i = cat(k[0], 1'd0);
+        let x = nds_put(cat(layer[i | 1], layer[i]), value, lanes);
+        layer[i] = x[15:0];
+        layer[i | 1] = x[31:16];
+      }
+      4 | 5 | 6 | 7 => { scroll[k[1:0]] = nds_put(scroll[k[1:0]], value, lanes) & 32'h01FF01FF; }
+      8 | 9 | 12 | 13 => { let i = cat(k[2], k[0]); turn[i] = nds_put(turn[i], value, lanes); }
+      10 | 11 | 14 | 15 => {
+        let i = cat(k[2], k[0]);
+        origin[i] = nds_put(zext(origin[i], 32), value, lanes)[27:0];
+        from[i] = origin[i];
+      }
+      16 | 17 | 18 => { win[k[1:0]] = nds_put(win[k[1:0]], value, lanes) & (k == 18 ? 32'h3F3F3F3F : 32'hFFFFFFFF); }
+      19 => { blocks = nds_put(zext(blocks, 32), value, lanes)[15:0]; }
+      20 => {
+        let x = nds_put(cat(weights, effect), value, lanes);
+        effect = x[15:0] & 16'h3FFF;
+        weights = x[31:16] & 16'h1F1F;
+      }
+      21 => { light = nds_put(zext(light, 32), value, lanes)[4:0]; }
+      25 => { capture = nds_put(capture, value, lanes) & 32'hEF3F1F1F; }
+      27 => { bright = nds_put(zext(bright, 32), value, lanes)[15:0] & 16'hC01F; }
+      _ => { }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Memory
+
+  fn widened(c: u15) -> u18 { return cat(c[14:10], 1'd0, c[9:5], 1'd0, c[4:0], 1'd0); }
+
+  // The highest bit of a palette's colour is the lowest of its green.
+  fn painted(c: u16) -> u18 { return cat(c[14:10], 1'd0, c[9:5], c[15], c[4:0], 1'd0); }
+
+  // The word of the backgrounds' memory, and of the objects', that holds a byte.
+  fn ground(a: u19) -> u32 {
+    let k = B == 0 ? cat(2'd0, a[18:14]) : cat(4'b0100, a[16:14]);
+    return ram[cat(place[k], a[13:2])] | ram[cat(beside[k], a[13:2])];
+  }
+  fn shape(a: u18) -> u32 {
+    let k = B == 0 ? 7'd40 + zext(a[17:14], 7) : cat(4'b0111, a[16:14]);
+    return ram[cat(place[k], a[13:2])] | ram[cat(beside[k], a[13:2])];
+  }
+  fn half_of(w: u32, high: u1) -> u16 { return high ? w[31:16] : w[15:0]; }
+  fn byte_of(w: u32, k: u2) -> u8 { return (w >> cat(k, 3'd0))[7:0]; }
+
+  // Colour k of the palette of the backgrounds (0) or the objects (1), and of the large palettes.
+  fn colour(second: u1, k: u8) -> u18 {
+    return painted(half_of(ram[cat(PALETTE, 3'd0, B, second, k[7:1])], k[0]));
+  }
+  fn colour_of_large(p: u9, part: u1, k: u12) -> u18 {
+    return painted(half_of(ram[cat(p, part, k[11:1])], k[0]));
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The backgrounds
+
+  proc dot(b: u2, x: u9, c: u18) {
+    if !x[8] && (mask[x[7:0]] >> b)[0] {
+      next[x[7:0]] = top[x[7:0]];
+      top[x[7:0]] = cat(11'd0, 1'd0, b, c);
+    }
+  }
+
+  fn row_of(b: u2) -> u8 { return layer[b][6] ? block_row : row; }
+  // The place of a map, and of the tiles.
+  fn map_base(b: u2) -> u19 { return zext(cat(layer[b][12:8], 11'd0), 19) + (B == 0 ? cat(control[29:27], 16'd0) : 19'd0); }
+  fn tile_base(b: u2) -> u19 { return zext(cat(layer[b][5:2], 14'd0), 19) + (B == 0 ? cat(control[26:24], 16'd0) : 19'd0); }
+  // The slot of the large palettes that a background uses: its page and which half.
+  fn slot(b: u2) -> u2 { return !b[1] && layer[b][13] ? b | 2 : b; }
+  fn slot_page(b: u2) -> u9 { return place[(B == 0 ? 7'd104 : 7'd107) + zext(slot(b)[1], 7)]; }
+
+  // The map's entry for a tile of a background of text, by the tile's column and row.
+  fn text_entry(b: u2, col: u6, r: u6) -> u16 {
+    let two = layer[b][15:14];
+    let part = cat(two == 3 ? r[5] : 1'd0, two == 3 ? col[5] : two == 1 ? col[5] : two == 2 ? r[5] : 1'd0);
+    let a = map_base(b) + zext(cat(part, r[4:0], col[4:0], 1'd0), 19);
+    return half_of(ground(a), a[1]);
+  }
+
+  proc text(b: u2) {
+    let y = zext(row_of(b), 9) + scroll[b][24:16];
+    let wide = layer[b][7];
+    let large = wide && control[30];
+    let tiles = tile_base(b);
+    let left = scroll[b][8:0];
+    let p = slot_page(b);
+    for k: u6 in 0 .. 33 {
+      let entry = text_entry(b, left[8:3] + k, y[8:3]);
+      let r = entry[11] ? ~y[2:0] : y[2:0];
+      let x = cat(k, 3'd0) - zext(left[2:0], 9);
+      let flip = entry[10] ? 3'd7 : 3'd0;
+      if wide {
+        let a = tiles + zext(cat(entry[9:0], r, 3'd0), 19);
+        let w0 = ground(a);
+        let w1 = ground(a | 4);
+        if (w0 | w1) != 0 {
+          for i: u4 in 0 .. 8 {
+            let j = i[2:0] ^ flip;
+            let c = byte_of(j[2] ? w1 : w0, j[1:0]);
+            if c != 0 { dot(b, x + zext(i, 9), large ? colour_of_large(p, slot(b)[0], cat(entry[15:12], c)) : colour(0, c)); }
+          }
+        }
+      } else {
+        let w = ground(tiles + zext(cat(entry[9:0], r, 2'd0), 19));
+        if w != 0 {
+          for i: u4 in 0 .. 8 {
+            let c = (w >> cat(i[2:0] ^ flip, 2'd0))[3:0];
+            if c != 0 { dot(b, x + zext(i, 9), colour(0, cat(entry[15:12], c))); }
+          }
+        }
+      }
+    }
+  }
+
+  // The same, dot by dot, for a mosaic.
+  proc text_in_blocks(b: u2) {
+    let y = zext(row_of(b), 9) + scroll[b][24:16];
+    let wide = layer[b][7];
+    let size = zext(blocks[3:0], 9) + 1;
+    for x: u9 in 0 .. 256 {
+      let h = x - x % size + scroll[b][8:0];
+      let entry = text_entry(b, h[8:3], y[8:3]);
+      let r = entry[11] ? ~y[2:0] : y[2:0];
+      let j = entry[10] ? ~h[2:0] : h[2:0];
+      let a = tile_base(b) + (wide ? zext(cat(entry[9:0], r, j), 19) : zext(cat(entry[9:0], r, j[2:1]), 19));
+      let two = byte_of(ground(a), a[1:0]);
+      let c = wide ? two : zext(j[0] ? two[7:4] : two[3:0], 8);
+      if c != 0 {
+        dot(b, x, wide && control[30] ? colour_of_large(slot_page(b), slot(b)[0], cat(entry[15:12], c)) : colour(0, wide ? c : cat(entry[15:12], c[3:0])));
+      }
+    }
+  }
+
+  // The kinds of a background that can be turned: a map of 256 tiles, a map as that of text, a picture of 256 colours, a picture
+  // of plain colours, and the large picture.
+  const MAP: u3 = 0;
+  const TEXT_MAP: u3 = 1;
+  const BYTES: u3 = 2;
+  const HALVES: u3 = 3;
+  const LARGE: u3 = 4;
+
+  proc turned(b: u2, kind: u3) {
+    let i = cat(b[0], 1'd0);
+    let size = layer[b][15:14];
+    let blocky = layer[b][6];
+    let across = zext(blocks[3:0], 9) + 1;
+    // The size, as its number of bits.
+    let wide = kind == LARGE ? (size[0] ? 4'd10 : 4'd9) : kind == MAP || kind == TEXT_MAP ? 4'd7 + zext(size, 4) : size == 0 ? 4'd7 : size == 1 ? 4'd8 : 4'd9;
+    let high = kind == LARGE ? (size[0] ? 4'd9 : 4'd10) : kind == MAP || kind == TEXT_MAP ? 4'd7 + zext(size, 4) : size == 3 ? 4'd9 : size == 0 ? 4'd7 : 4'd8;
+    let out_x = ~((20'd1 << wide) - 1);
+    let out_y = ~((20'd1 << high) - 1);
+    let again = layer[b][13];
+    let base = kind == LARGE ? 19'd0 : kind == BYTES || kind == HALVES ? cat(layer[b][12:8], 14'd0) : map_base(b);
+    let tiles = tile_base(b);
+    let p = slot_page(b);
+    let dx = sext(turn[i][15:0], 28);
+    let dy = sext(turn[i | 1][15:0], 28);
+    var fx = blocky ? held[i] : from[i];
+    var fy = blocky ? held[i | 1] : from[i | 1];
+    var sx: u20 = 0;
+    var sy: u20 = 0;
+    for x: u9 in 0 .. 256 {
+      if !blocky || x % across == 0 { sx = fx[27:8]; sy = fy[27:8]; }
+      fx = fx + dx;
+      fy = fy + dy;
+      if again || ((sx & out_x) == 0 && (sy & out_y) == 0) {
+        let u = (sx & ~out_x)[9:0];
+        let v = (sy & ~out_y)[9:0];
+        if kind == MAP {
+          let e = base + ((zext(v[9:3], 19) << (wide - 3)) | zext(u[9:3], 19));
+          let a = tiles + zext(cat(byte_of(ground(e), e[1:0]), v[2:0], u[2:0]), 19);
+          let c = byte_of(ground(a), a[1:0]);
+          if c != 0 { dot(b, x, colour(0, c)); }
+        } else if kind == TEXT_MAP {
+          let e = base + (((zext(v[9:3], 19) << (wide - 3)) | zext(u[9:3], 19)) << 1);
+          let entry = half_of(ground(e), e[1]);
+          let a = tiles + zext(cat(entry[9:0], entry[11] ? ~v[2:0] : v[2:0], entry[10] ? ~u[2:0] : u[2:0]), 19);
+          let c = byte_of(ground(a), a[1:0]);
+          if c != 0 { dot(b, x, control[30] ? colour_of_large(p, slot(b)[0], cat(entry[15:12], c)) : colour(0, c)); }
+        } else if kind == HALVES {
+          let a = base + (((zext(v, 19) << wide) | zext(u, 19)) << 1);
+          let c = half_of(ground(a), a[1]);
+          if c[15] { dot(b, x, widened(c[14:0])); }
+        } else {
+          let a = base + ((zext(v, 19) << wide) | zext(u, 19));
+          let c = byte_of(ground(a), a[1:0]);
+          if c != 0 { dot(b, x, colour(0, c)); }
+        }
+      }
+    }
+  }
+
+  // The 3D engine's picture: 256 dots of it, then as many empty ones.
+  proc third_dimension() {
+    for x: u9 in 0 .. 256 {
+      let h = x + scroll[0][8:0];
+      let c = solid[cat(row[5:0], h[7:0])];
+      if !h[8] && c[22:18] != 0 && mask[x[7:0]][0] {
+        next[x[7:0]] = top[x[7:0]];
+        top[x[7:0]] = cat(4'd0, c[22:18], 1'd1, 1'd0, 3'd0, c[17:0]);
+      }
+    }
+  }
+
+  // What the mode makes of background b: 0 text, 1 turned, 2 turned and with more colours, 3 the large picture, 4 nothing.
+  fn sort(b: u2) -> u3 {
+    let m = control[2:0];
+    if m == 6 { return b == 2 && B == 0 ? 3'd3 : 3'd4; }
+    if m == 7 { return 4; }
+    if b < 2 { return 0; }
+    if b == 2 { return m == 2 || m == 4 ? 3'd1 : m == 5 ? 3'd2 : 3'd0; }
+    return m == 0 ? 3'd0 : m < 3 ? 3'd1 : 3'd2;
+  }
+
+  proc background(b: u2) {
+    if (control >> (5'd8 + zext(b, 5)))[0] {
+      if b == 0 && B == 0 && control[3] { third_dimension(); }
+      else {
+        match sort(b) {
+          0 => { if layer[b][6] && blocks[3:0] != 0 { text_in_blocks(b); } else { text(b); } }
+          1 => { turned(b, MAP); }
+          2 => { turned(b, !layer[b][7] ? TEXT_MAP : layer[b][2] ? HALVES : BYTES); }
+          3 => { turned(b, LARGE); }
+          _ => { }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The objects
+
+  fn object_word(k: u8) -> u32 { return ram[cat(OBJECTS, 3'd0, B, k)]; }
+
+  // Draws the line of the object whose words are w0 and w1.
+  proc object(w0: u32, w1: u16) {
+    let how = w0[11:10];
+    let form = w0[15:14];
+    let size = w0[31:30];
+    // The bits of the width and the height.
+    let wide = form == 1 ? (size == 0 ? 3'd4 : size == 3 ? 3'd6 : 3'd5) : form == 2 ? (size < 2 ? 3'd3 : zext(size, 3) + 2) : zext(size, 3) + 3;
+    let high = form == 2 ? (size == 0 ? 3'd4 : size == 3 ? 3'd6 : 3'd5) : form == 1 ? (size < 2 ? 3'd3 : zext(size, 3) + 2) : zext(size, 3) + 3;
+    let turns = w0[8];
+    let doubled = turns & w0[9];
+    let shown = w0[12] ? object_row(w0[7:0]) : row;
+    let y = shown - w0[7:0];
+    let box_w = 8'd1 << (wide + zext(doubled, 3));
+    let box_h = 8'd1 << (high + zext(doubled, 3));
+    if y < box_h && (row - w0[7:0]) < box_h && !(how == 3 && w1[15:12] == 0) {
+      let g = cat(w0[29:25], 3'd1);
+      let pa = turns ? sext(object_word(g)[31:16], 24) : 24'd256;
+      let pb = turns ? sext(object_word(g + 2)[31:16], 24) : 24'd0;
+      let pc = turns ? sext(object_word(g + 4)[31:16], 24) : 24'd0;
+      let pd = turns ? sext(object_word(g + 6)[31:16], 24) : 24'd256;
+      let half_w = zext(box_w[7:1], 24);
+      let ry = zext(y, 24) - zext(box_h[7:1], 24);
+      let half_u = 24'd128 << wide;
+      let half_v = 24'd128 << high;
+      // Where the line begins in the object, in 256ths of a dot.
+      var u: u24 = pb * ry - pa * half_w + half_u;
+      var v: u24 = pd * ry - pc * half_w + half_v;
+      if !turns {
+        u = 0;
+        v = zext(w0[29] ? box_h - 1 - y : y, 24) << 8;
+      }
+      for block: u5 in 0 .. 16 {
+        if zext(block, 8) < (box_w >> 3) {
+          for i: u4 in 0 .. 8 {
+            let x = w0[24:16] + zext(cat(block, i[2:0]), 9);
+            let su = u[23:8];
+            let sv = v[23:8];
+            if !x[8] && (su >> wide) == 0 && (sv >> high) == 0 {
+              let du = !turns && w0[28] ? (8'd1 << wide) - 1 - su[7:0] : su[7:0];
+              object_dot(x[7:0], w0, w1, wide, du[5:0], sv[5:0]);
+            }
+            u = u + pa;
+            v = v + pc;
+          }
+        }
+      }
+    }
+  }
+  fn object_row(top_row: u8) -> u8 { return row - row % (zext(blocks[15:12], 8) + 1); }
+
+  proc object_dot(x: u8, w0: u32, w1: u16, wide: u3, u: u6, v: u6) {
+    let how = w0[11:10];
+    let priority = w1[11:10];
+    let old = dots[x];
+    if how == 2 || !old[20] || priority < old[19:18] {
+      let number = zext(w1[9:0], 18);
+      if how == 3 {
+        // A picture of plain colours.
+        let base = control[6] ? (control[22] ? number << 8 : number << 7)
+          : control[5] ? cat(1'd0, w1[9:5], 3'd0, w1[4:0], 4'd0) : cat(1'd0, w1[9:4], 3'd0, w1[3:0], 4'd0);
+        let a = base + ((control[6] ? (zext(v, 18) << wide) | zext(u, 18) : control[5] ? zext(cat(v, 2'd0, u), 18) : zext(cat(v, 1'd0, u), 18)) << 1);
+        let c = half_of(shape(a), a[1]);
+        if c[15] { dots[x] = cat(3'd0, w0[12], zext(w1[15:12], 5) + 1, 1'd1, 1'd0, 1'd1, priority, widened(c[14:0])); }
+        else if !old[20] && w0[12] { dots[x] = 32'd1 << 28; }
+      } else {
+        let colours = w0[13];
+        let tile = control[4] ? (number << (3'd5 + zext(control[21:20], 3))) + (((zext(v[5:3], 18) << (wide - 3)) | zext(u[5:3], 18)) << (colours ? 3'd6 : 3'd5))
+          : (number << 5) + zext(cat(v[5:3], 10'd0), 18) + (colours ? zext(cat(u[5:3], 6'd0), 18) : zext(cat(u[5:3], 5'd0), 18));
+        let a = tile + (colours ? zext(cat(v[2:0], u[2:0]), 18) : zext(cat(v[2:0], u[2:1]), 18));
+        let two = byte_of(shape(a), a[1:0]);
+        let c = colours ? two : zext(u[0] ? two[7:4] : two[3:0], 8);
+        if c != 0 {
+          if how == 2 { marked[x] = 1; }
+          else {
+            let rgb = colours && control[31] ? colour_of_large(place[B == 0 ? 7'd106 : 7'd109], 0, cat(w1[15:12], c)) : colour(1, colours ? c : cat(w1[15:12], c[3:0]));
+            dots[x] = cat(3'd0, w0[12], 5'd0, 1'd0, how == 1, 1'd1, priority, rgb);
+          }
+        } else if !old[20] && w0[12] && how != 2 { dots[x] = 32'd1 << 28; }
+      }
+    }
+  }
+
+  proc objects() {
+    for x: u9 in 0 .. 256 { dots[x[7:0]] = 0; }
+    if control[15] { for x: u9 in 0 .. 256 { marked[x[7:0]] = 0; } }
+    for k: u8 in 0 .. 128 {
+      let w0 = object_word(cat(k[6:0], 1'd0));
+      if w0[9:8] != 2 && w0[15:14] != 3 && (row - w0[7:0]) < 128 { object(w0, object_word(cat(k[6:0], 1'd1))[15:0]); }
+    }
+    let size = zext(blocks[11:8], 8) + 1;
+    if size != 1 {
+      var kept: u32 = 0;
+      for x: u9 in 0 .. 256 {
+        if x[7:0] % size == 0 { kept = dots[x[7:0]]; }
+        if dots[x[7:0]][28] && kept[28] { dots[x[7:0]] = kept; }
+      }
+    }
+  }
+
+  proc show_objects(priority: u2) {
+    for x: u9 in 0 .. 256 {
+      let c = dots[x[7:0]];
+      if c[20] && c[19:18] == priority && mask[x[7:0]][4] {
+        next[x[7:0]] = top[x[7:0]];
+        top[x[7:0]] = cat(4'd0, c[27:21], 3'd4, c[17:0]);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Windows and effects
+
+  fn between(x: u8, sides: u16) -> u1 {
+    let a = sides[15:8];
+    let b = sides[7:0];
+    return a <= b ? x >= a && x < b : x >= a || x < b;
+  }
+  proc windows() {
+    let w0 = control[13] && inside[0];
+    let w1 = control[14] && inside[1];
+    let some = control[15:13] != 0;
+    for x: u9 in 0 .. 256 {
+      let k = x[7:0];
+      mask[k] = !some ? 6'h3F : w0 && between(k, win[0][15:0]) ? win[2][5:0] : w1 && between(k, win[0][31:16]) ? win[2][13:8]
+        : control[15] && marked[k] ? win[2][29:24] : win[2][21:16];
+    }
+  }
+
+  fn at_most_16(x: u5) -> u6 { return x > 16 ? 6'd16 : zext(x, 6); }
+  // a and b in parts of `whole` (a power of 2, by its bits), channel by channel.
+  fn mixed(a: u18, ka: u6, b: u18, kb: u6, bits: u3) -> u18 {
+    let half = 13'd1 << (bits - 1);
+    let r = (zext(a[5:0], 13) * zext(ka, 13) + zext(b[5:0], 13) * zext(kb, 13) + half) >> bits;
+    let g = (zext(a[11:6], 13) * zext(ka, 13) + zext(b[11:6], 13) * zext(kb, 13) + half) >> bits;
+    let l = (zext(a[17:12], 13) * zext(ka, 13) + zext(b[17:12], 13) * zext(kb, 13) + half) >> bits;
+    return cat(l > 63 ? 6'd63 : l[5:0], g > 63 ? 6'd63 : g[5:0], r > 63 ? 6'd63 : r[5:0]);
+  }
+  // `more` parts of 16 are added before the division.
+  fn brighter(c: u18, k: u6, more: u12) -> u18 { return ~darker(~c, k, more); }
+  fn darker(c: u18, k: u6, more: u12) -> u18 {
+    let r = c[5:0] - ((zext(c[5:0], 12) * zext(k, 12) + more) >> 4)[5:0];
+    let g = c[11:6] - ((zext(c[11:6], 12) * zext(k, 12) + more) >> 4)[5:0];
+    let l = c[17:12] - ((zext(c[17:12], 12) * zext(k, 12) + more) >> 4)[5:0];
+    return cat(l, g, r);
+  }
+
+  // The dot that the two highest layers make.
+  fn made(a: u32, b: u32, effects: u1) -> u18 {
+    let on_b = (effect >> (4'd8 + zext(b[20:18], 4)))[0];
+    let on_a = (effect >> zext(a[20:18], 4))[0];
+    if on_b && a[22] {
+      let k = zext(a[27:23], 6);
+      return a[20:18] == 4 ? mixed(a[17:0], k, b[17:0], 16 - k, 4) : mixed(a[17:0], k + 1, b[17:0], 31 - k, 5);
+    }
+    if on_b && a[21] { return mixed(a[17:0], at_most_16(weights[4:0]), b[17:0], at_most_16(weights[12:8]), 4); }
+    if effects && on_a {
+      match effect[7:6] {
+        1 => { if on_b { return mixed(a[17:0], at_most_16(weights[4:0]), b[17:0], at_most_16(weights[12:8]), 4); } }
+        2 => { return brighter(a[17:0], at_most_16(light), 8); }
+        3 => { return darker(a[17:0], at_most_16(light), 7); }
+        _ => { }
+      }
+    }
+    return a[17:0];
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The line
+
+  fn from_feed(x: u8) -> u16 { return half_of(feed[x[7:1]], x[0]); }
+  fn from_bank(k: u2, a: u17) -> u16 {
+    return (plain >> k)[0] ? half_of(ram[cat(4'b1000, k, a[16:14], a[13:2])], a[1]) : 16'd0;
+  }
+  fn narrowed(c: u18) -> u15 { return cat(c[17:13], c[11:7], c[5:1]); }
+
+  proc store(x: u8, drawn: u18) {
+    let size = capture[21:20];
+    let narrow = size == 0;
+    if (!narrow || !x[7]) && row < (size == 0 ? 8'd128 : size == 1 ? 8'd64 : size == 2 ? 8'd128 : 8'd192) {
+      let line_at = narrow ? zext(cat(row, x[6:0], 1'd0), 17) : cat(row, x, 1'd0);
+      let s = solid[cat(row[5:0], x)];
+      let a = capture[24] ? cat(s[22:18] != 0, narrowed(s[17:0])) : cat(1'd1, narrowed(drawn));
+      let read_at = cat(row, x, 1'd0) + (control[17:16] == 2 ? 17'd0 : cat(capture[27:26], 15'd0));
+      let b = capture[25] ? from_feed(x) | 16'h8000 : from_bank(control[19:18], narrow ? zext(cat(row, x[6:0], 1'd0), 17) + (control[17:16] == 2 ? 17'd0 : cat(capture[27:26], 15'd0)) : read_at);
+      var c: u16 = a;
+      if capture[30:29] == 1 { c = b; }
+      if capture[30] {
+        let ka = a[15] ? at_most_16(capture[4:0]) : 6'd0;
+        let kb = b[15] ? at_most_16(capture[12:8]) : 6'd0;
+        let r = (zext(a[4:0], 12) * zext(ka, 12) + zext(b[4:0], 12) * zext(kb, 12) + 8) >> 4;
+        let g = (zext(a[9:5], 12) * zext(ka, 12) + zext(b[9:5], 12) * zext(kb, 12) + 8) >> 4;
+        let l = (zext(a[14:10], 12) * zext(ka, 12) + zext(b[14:10], 12) * zext(kb, 12) + 8) >> 4;
+        c = cat(ka != 0 || kb != 0, l > 31 ? 5'd31 : l[4:0], g > 31 ? 5'd31 : g[4:0], r > 31 ? 5'd31 : r[4:0]);
+      }
+      let to = line_at + cat(capture[19:18], 15'd0);
+      let k = capture[17:16];
+      if (plain >> k)[0] {
+        let i = cat(4'b1000, k, to[16:14], to[13:2]);
+        ram[i] = to[1] ? cat(c, ram[i][15:0]) : cat(ram[i][31:16], c);
+      }
+    }
+  }
+
+  proc show(x: u8, c: u18) {
+    let k = at_most_16(bright[4:0]);
+    let d = bright[15:14] == 1 ? brighter(c, k, 0) : bright[15:14] == 2 ? darker(c, k, 0) : c;
+    picture[cat(1'd0, row, x) + (upper ? 17'd0 : 17'd49152)] = cat(d[5:0], d[5:4], d[11:6], d[11:10], d[17:12], d[17:16]);
+  }
+
+  proc draw_line() {
+    let how = control[17:16];
+    let works = !control[7] && (how == 1 || (B == 0 && capturing && !capture[24]));
+    if works {
+      if control[12] { objects(); }
+      windows();
+      let back = cat(11'd0, 3'd5, colour(0, 0));
+      for x: u9 in 0 .. 256 { top[x[7:0]] = back; next[x[7:0]] = back; }
+      for level: u3 in 0 .. 4 {
+        let priority = 3 - level[1:0];
+        for i: u3 in 0 .. 4 {
+          let b = 3 - i[1:0];
+          if layer[b][1:0] == priority { background(b); }
+        }
+        if control[12] { show_objects(priority); }
+      }
+    }
+    for x: u9 in 0 .. 256 {
+      let k = x[7:0];
+      let c = control[7] || !works ? 18'h3FFFF : made(top[k], next[k], mask[k][5]);
+      var seen: u18 = how == 1 ? c : 18'h3FFFF;
+      if B == 0 && !control[7] {
+        if how == 2 { seen = widened(from_bank(control[19:18], cat(row, k, 1'd0))[14:0]); }
+        if how == 3 { seen = widened(from_feed(k)[14:0]); }
+        if capturing { store(k, c); }
+      }
+      show(k, seen);
+    }
+  }
+
+  tick {
+    if go && write { set(at[6:2]); }
+    if count {
+      let y = line[7:0];
+      for k: u2 in 0 .. 2 {
+        let ends = k == 0 ? win[1][15:0] : win[1][31:16];
+        if y == ends[15:8] { inside[k[0]] = 1; }
+        if y == ends[7:0] { inside[k[0]] = 0; }
+      }
+      if line == 0 {
+        capturing = capture[31];
+        for k: u3 in 0 .. 4 { from[k[1:0]] = origin[k[1:0]]; }
+      }
+      if line == 192 && capturing {
+        capturing = 0;
+        capture = capture & 32'h7FFFFFFF;
+      }
+      row = y;
+      if y % (zext(blocks[7:4], 8) + 1) == 0 {
+        block_row = y;
+        for k: u3 in 0 .. 4 { held[k[1:0]] = from[k[1:0]]; }
+      }
+    }
+    if draw {
+      draw_line();
+      for k: u2 in 0 .. 2 {
+        let i = cat(k[0], 1'd0);
+        from[i] = from[i] + sext(turn[i][31:16], 28);
+        from[i | 1] = from[i | 1] + sext(turn[i | 1][31:16], 28);
+      }
+    }
+  }
+}

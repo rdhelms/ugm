@@ -173,6 +173,9 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'GPL-2.0-or-later': { name: 'the GNU General Public License, version 2 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 2, June 1991'], source: true },
   'GPL-3.0-or-later': { name: 'the GNU General Public License, version 3 or any later version', phrases: ['GNU GENERAL PUBLIC LICENSE', 'Version 3, 29 June 2007'], source: true },
   'LGPL-2.1-or-later': { name: 'the GNU Lesser General Public License, version 2.1 or any later version', phrases: ['GNU LESSER GENERAL PUBLIC LICENSE', 'Version 2.1, February 1999'], source: true },
+  'Apache-2.0': { name: 'the Apache License, version 2.0', phrases: ['Apache License', 'Version 2.0, January 2004', 'Grant of Copyright License'], source: false },
+  // Section 3.2 lets a program that has been compiled be passed on when its source is available too, and those who get the program are told where.
+  'MPL-2.0': { name: 'the Mozilla Public License, version 2.0', phrases: ['Mozilla Public License Version 2.0', 'such Covered Software must also be made available in Source Code Form'], source: true },
   'Artistic-1.0': { name: 'the Artistic License (version 1.0)', phrases: ['The Artistic License', 'distribute a Standard Version of the executables and library files, together with instructions'], source: false },
   'BSD-3-Clause': { name: 'the BSD 3-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Neither the name of'], source: false },
   'BSD-2-Clause': { name: 'the BSD 2-Clause License', phrases: ['Redistribution and use in source and binary forms', 'Redistributions in binary form must reproduce the above copyright notice'], source: false },
