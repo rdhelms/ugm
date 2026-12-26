@@ -30,6 +30,8 @@ const same = (a: PadControl, b: PadControl): boolean => a.kind === b.kind && a.i
 // in, and 12 to 15 up, down, left and right.
 const DIRECTION_BUTTONS = { up: 12, down: 13, left: 14, right: 15 };
 const DIRECTION_AXES = { up: [1, -1], down: [1, 1], left: [0, -1], right: [0, 1] } as const;
+// A pad's buttons take these in the order that its description declares them, so a pad whose four lie the same way declares
+// them in this order: the lower, the right, the left and the upper.
 const IN_ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 8, 9];
 // The switches of a machine, such as its Reset, are out of the way of the thumbs.
 const FOR_SWITCHES = [9, 8, 11, 10];
