@@ -6,7 +6,7 @@
 import type { Claim, Claims, EvidenceKind, OriginKind, Runs } from '../../src/evidence.ts';
 import { claimKey, type History } from './history.ts';
 import { blocks, escape, inline, type Article } from './markdown.ts';
-import { claimAnchor, claimsUrl, type About, type Shelf } from '../listing.ts';
+import { byKind, claimAnchor, claimsUrl, pictureOf, playAddress, readyToPlay, wordsFor, type About, type Listing, type Pictures, type Shelf } from '../listing.ts';
 import { HOST_KINDS, sizeText, type HostKind, type Part, type viewsOf } from '../diagram.ts';
 import { figureOf, type Graph } from '../drawing.ts';
 import { TIERS } from '../protocol.ts';
@@ -21,6 +21,9 @@ export const ORIGIN = 'https://ugm.daventry.io';
 
 // The path, below the site's root, of the app and of everything it loads.
 export const APP = 'play/';
+
+// The path of the page of every machine, below which each machine has its own.
+const MACHINES = 'machines/';
 
 // claims null: the directory holds no claims.json. about and shelf null: the directory holds no description.
 export type Drawing = ReturnType<typeof viewsOf>;
@@ -38,6 +41,8 @@ export type Checked = { by: 'kept'; runs: ({ commit: string; run: string } | nul
 export type SiteInput = {
   readme: string; // README.md
   licence: string; // package.json's licence field
+  library: Listing[]; // what the library shows of each machine
+  pictures: Pictures; // the pictures of games that the site holds
   appPage: string; // web/index.html
   style: string; // web/style.css
   machines: MachineClaims[];
@@ -567,9 +572,10 @@ function articleList(articles: Article[]): string {
 
 // What a person can do with UGM: [title, text, link, link text].
 const DO: [string, string, string, string][] = [
-  ['Play games', 'Games made in UGM start right away. To play a game made for another machine, such as an old console, load a copy of that game that you own. UGM doesn’t include games made for other machines.', `/${APP}`, 'Go to the library'],
-  ['Modify games', 'Some games let you edit their pictures, numbers, and other content on the page. Your edits are saved as a mod. A mod contains only your edits, not the game, so you can share it without sharing the game.', `/${APP}`, 'Pick a game'],
-  ['Make games', 'Start from a copy of anything in the library: open it, choose Change and then Edit a copy, and edit its code. UGM checks the code as you type and shows where each error is. Your copy is saved in your browser, and you can export it as files.', `/${APP}`, 'Go to the library'],
+  ['Play a game you own', 'Open its file, or a .zip of it, and UGM finds the machine that plays it: a console, a handheld, a computer or an arcade board. The file stays in your browser.', `/${APP}#open-game`, 'Open a game'],
+  ['Change a game while it plays', 'Choose Change beside a running game. Paint on its pictures, rewrite its words and its music, or find its score or its lives and change the rule behind them.', `/${APP}#ready`, 'Pick a game to change'],
+  ['Make a game', 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in your browser, and you can export it as files.', `/${APP}#make-game`, 'Pick one to start from'],
+  ['See how a machine works', 'Every machine here is drawn from its own description. See which chips it has and how they connect, then look inside it while a game runs.', `/${MACHINES}`, 'See the machines'],
 ];
 
 // How UGM differs from what came before it: [title, text].
@@ -580,80 +586,83 @@ const DIFFERENT: [string, string][] = [
   ['One machine, described at more than one level', 'A processor can be described cycle by cycle, and again instruction by instruction. UGM runs the two descriptions side by side to check that they agree, and the most detailed description stays the ground truth.'],
 ];
 
-const names = (list: MachineClaims[]) => list.map((m) => m.about!.name);
-const playLink = (m: MachineClaims) => `/${APP}?machine=${encodeURIComponent(m.name)}`;
+const playLink = (machine: string, game?: string) => `/${APP}${playAddress(machine, game)}`;
 
-// UGM's own diagram (ugmGraph), with the machines that each kind of description holds beneath it.
+// UGM's own diagram (ugmGraph).
 function layers(input: SiteInput, claims: number): string {
-  const described = input.machines.filter((m) => m.about && m.shelf);
-  const systems = described.filter((m) => m.shelf === 'supply');
-  const made = described.filter((m) => m.claims?.original && m.shelf === 'ready');
-  const parts = described.filter((m) => m.shelf === 'inspect');
-  const chip = (m: MachineClaims, kind: string) => `<li class="chip${kind}">${m.drawing ? `<a href="/${machinePath(m.name)}">${escape(m.about!.name)}</a>` : escape(m.about!.name)}</li>`;
-  const group = (label: string, list: MachineClaims[], kind = '') => (list.length ? `<div class="layer-group"><p class="layer-group-label">${escape(label)}</p><ul class="chips-row">${list.map((m) => chip(m, kind)).join('')}</ul></div>` : '');
   return `<figure class="ugm-drawing" aria-labelledby="how">
 <div class="dg-frame">${figureOf(ugmGraph(input, claims), 'ugm', 'How UGM is built: descriptions are elaborated into one Design, which one runtime runs in any of three tiers, reaching the hosts only through the host boundary; every claim of accuracy is rerun as evidence.', (h) => h)}</div>
-<figcaption class="layers-caption"><p>Each machine is drawn the same way, from its own description. Select one to see how it is built.</p>
-${group('Systems', systems)}${group('Made in UGM', made, ' made')}${group('Parts', parts, ' part')}
+<figcaption class="layers-caption"><p>Each machine is drawn the same way, from its own description. <a href="/${MACHINES}">See how each one is built</a></p>
 <p class="layers-evidence-line"><span>${claims}</span> claims, each rerun each night. <a href="/progress/">See every result</a></p></figcaption>
 </figure>`;
 }
 
-// The machines in the repository, with what their about.json says: the games made in UGM, the systems that run
-// games a person supplies (with well-known games made for them), and the parts (with the machines that use them).
-function gamesAndSystems(input: SiteInput): string {
-  const described = input.machines.filter((m) => m.about && m.shelf);
-  const made = described.filter((m) => m.claims?.original && m.shelf === 'ready');
-  const systems = described.filter((m) => m.shelf === 'supply');
-  const parts = described.filter((m) => m.shelf === 'inspect');
-  const list = (items: string[]) => `<ul class="title-list">${items.map((x) => `<li>${escape(x)}</li>`).join('')}</ul>`;
-  const card = (m: MachineClaims, body: string, links: string) => `<li><h4>${escape(m.about!.name)}</h4><p>${escape(m.about!.summary)}</p>${body}<p class="machine-links">${links}</p></li>`;
-  const results = (m: MachineClaims) => [m.drawing ? `<a href="/${machinePath(m.name)}">How it is built</a>` : '',
-    (m.claims?.claims.length ?? 0) > 0 ? `<a href="${claimsUrl(m.name)}">Test results</a>` : ''].filter(Boolean).join('<span aria-hidden="true"> · </span>');
-  return `<div class="catalog">
-${made.length ? `<section aria-labelledby="made"><h3 id="made">Made in UGM</h3><p class="catalog-note">Included with UGM, and ready to play.</p>
-<ul class="machine-cards">${made.map((m) => card(m, '', [`<a href="${playLink(m)}">Play</a>`, results(m)].filter(Boolean).join('<span aria-hidden="true"> · </span>'))).join('')}</ul></section>` : ''}
-${systems.length ? `<section aria-labelledby="systems"><h3 id="systems">Systems: bring your own games</h3><p class="catalog-note">A game named here was made for that system. No game has been checked one by one. How closely UGM matches each system is measured by its tests.</p>
-<ul class="machine-cards">${systems.map((m) => card(m, m.about!.games.length ? `<p class="title-head">Games made for it include</p>${list(m.about!.games)}` : '', [`<a href="${playLink(m)}">Open</a>`, results(m)].filter(Boolean).join('<span aria-hidden="true"> · </span>'))).join('')}</ul></section>` : ''}
-${parts.length ? `<section aria-labelledby="parts"><h3 id="parts">Parts, and the machines that use them</h3><p class="catalog-note">Each part can be run and inspected on its own. A machine named here is described in UGM only if it is listed above.</p>
-<ul class="machine-cards">${parts.map((m) => card(m, m.about!.partOf.length ? `<p class="title-head">Used in</p>${list(m.about!.partOf)}` : '', results(m))).join('')}</ul></section>` : ''}
-</div>`;
+// A picture of a game in the frame of its card, in the shape that its machine's display gave it. The page's policy allows no
+// style of an element's own, so an SVG image gives it the shape.
+function framedPicture({ width, height }: { width: number; height: number }, path: string): string {
+  return `<span class="card-frame whole" aria-hidden="true"><svg class="now-picture" viewBox="0 0 ${width} ${height}"><image href="/${APP}${path}" width="${width}" height="${height}" preserveAspectRatio="none"/></svg></span>`;
 }
 
-// The home page's first sentence, which is also its description for search engines and link previews.
+// How well a machine is known, by what the catalog lists: how many games were made for it, and how many machines have it as a part.
+function knownFor(catalog: Catalog): (machine: Listing) => number {
+  const n = new Map(catalog.machines.map((e) => [e.id, e.games.length]));
+  for (const part of catalog.machines.flatMap((e) => e.parts)) n.set(part, (n.get(part) ?? 0) + 1);
+  return (m) => n.get(m.name) ?? 0;
+}
+const bestKnown = (input: SiteInput, list: readonly Listing[]): Listing[] => {
+  const known = knownFor(input.catalog);
+  return [...list].sort((a, b) => known(b) - known(a));
+};
 
-// The home page's opening line: the first sentence of the README's tagline, so that the two say the same.
+// Some of the games that the library offers ready to play, each started by one press: one for each machine, from the best
+// known of them. A build that has pictures of some games shows those.
+const NOW = 8;
+function playNow(input: SiteInput): string {
+  const ready = readyToPlay(bestKnown(input, input.library)).map(({ machine, game }) => {
+    const path = pictureOf(machine.name, game?.id ?? machine.name);
+    return { machine, game, path, size: input.pictures[path] };
+  });
+  if (ready.length === 0) return '';
+  const pictured = ready.filter((r) => r.size);
+  return `<section class="wrap now" aria-labelledby="now"><div class="section-head"><h2 id="now" class="section-title">Play one now</h2><a href="/${APP}#ready">All ${ready.length} games</a></div>
+<ul class="now-games">${(pictured.length > 0 ? pictured : ready).slice(0, NOW).map(({ machine, game, path, size }) =>
+    `<li><a class="card" href="${escape(playLink(machine.name, game?.id))}">${size ? framedPicture(size, path) : ''}<h3>${escape((game ?? machine.about).name)}</h3><span class="kicker${game ? '' : ' original'}">${game ? escape(machine.about.name) : 'Made in UGM'}</span></a></li>`).join('')}</ul>
+</section>`;
+}
+
+// How many machines of each kind UGM has, with the names of the best known.
+const NAMED = 3;
+function kindsOfMachines(input: SiteInput): string {
+  return `<ul class="kind-tiles">${byKind(input.library).map(({ kind, of }) =>
+    `<li><a href="/${MACHINES}#${kind}"><span class="kind-n">${of.length}</span><span class="kind-name">${escape(wordsFor(kind)[of.length === 1 ? 0 : 1])}</span><span class="kind-known">${bestKnown(input, of).slice(0, NAMED).map((m) => escape(m.about.name)).join(', ')}${of.length > NAMED ? ' and more' : ''}</span></a></li>`).join('')}</ul>`;
+}
+
+// The home page's opening line, which is also its description for search engines and link previews: the first sentence of the
+// README's tagline, so that the two say the same.
 const lead = (readme: Readme): string => readme.taglineText.split(/(?<=\.)\s+/)[0];
 
 export function homePage(input: SiteInput, policy: string): string {
   const readme = readReadme(input.readme);
   const idea = blocks(section(readme, IDEA).join('\n'), 'README.md');
   const list = principles(section(readme, PRINCIPLES));
-  const machines = input.machines.length;
-  const original = input.machines.filter((m) => m.claims?.original).length;
   const claims = input.machines.reduce((n, m) => n + (m.claims?.claims.length ?? 0), 0);
   const latest = input.articles.slice(0, 3);
   const main = `<section class="hero"><div class="wrap">
 <h1 class="display">${readme.title.replace(/\s*(\([^()]+\))$/, ' <span class="muted">$1</span>')}</h1>
-<p class="hero-lede"><strong>${lead(readme)}</strong> Consoles, computers, the chips inside them, and the games made in UGM are each written down as a description in that language, and one engine runs every description the same way, for playing, modifying, and making games. For each machine not made in UGM, tests that anyone can rerun show how closely UGM matches the original. You can use it in this browser now, with nothing to install.</p>
-<p class="actions"><a class="button primary" href="/${APP}">Play</a><a class="button" href="#how">How it works</a><a class="button quiet" href="#technical">Technical details</a></p>
+<p class="hero-lede"><strong>${lead(readme)}</strong> Consoles, computers, arcade boards and new games are all written in it, and one engine runs them. Play them, change them, and make your own, in this browser with nothing to install.</p>
+<p class="actions"><a class="button primary" href="/${APP}">Play</a><a class="button" href="/${APP}#open-game">Open your own game</a><a class="button quiet" href="#how">How it works</a></p>
 </div></section>
+${playNow(input)}
+<section class="wrap" aria-labelledby="do"><h2 id="do" class="section-title">What you can do here</h2>
+<ul class="doing">${DO.map(([title, text, href, go]) => `<li><h3>${escape(title)}</h3><p>${escape(text)}</p><a href="${href}">${escape(go)} <span aria-hidden="true">→</span></a></li>`).join('')}</ul></section>
+<section class="wrap" aria-labelledby="machines"><div class="section-head"><h2 id="machines" class="section-title">${input.library.length} machines, one language</h2><a href="/${MACHINES}">All machines</a></div>
+${kindsOfMachines(input)}</section>
 <section class="wrap" aria-labelledby="how"><h2 id="how" class="section-title">How it works</h2>
 <p class="section-lede">Every machine in UGM runs through the same layers. Nothing in the engine is specific to one console or one game.</p>
 ${layers(input, claims)}</section>
 <section class="wrap" aria-labelledby="different"><h2 id="different" class="section-title">What’s different</h2>
 <ol class="how">${DIFFERENT.map(([title, text]) => `<li><h3>${escape(title)}</h3><p>${escape(text)}</p></li>`).join('')}</ol></section>
-<section class="wrap" aria-labelledby="games"><h2 id="games" class="section-title">Games and systems</h2>
-${gamesAndSystems(input)}</section>
-<section class="wrap" aria-labelledby="do"><h2 id="do" class="section-title">What you can do here</h2>
-<ul class="doing">${DO.map(([title, text, href, go]) => `<li><h3>${escape(title)}</h3><p>${escape(text)}</p><a href="${href}">${escape(go)} <span aria-hidden="true">→</span></a></li>`).join('')}</ul></section>
-<section class="band"><div class="wrap"><ul class="stats">
-<li><span class="stat-n">${machines}</span><span class="stat-l">machines in the library</span></li>
-<li><span class="stat-n">${original}</span><span class="stat-l">made in UGM</span></li>
-<li><span class="stat-n">${claims}</span><span class="stat-l">accuracy claims</span></li>
-</ul><p class="band-more"><a href="/progress/">See the test results</a></p></div></section>
 ${latest.length ? `<section class="wrap" aria-labelledby="latest"><div class="section-head"><h2 id="latest" class="section-title">Articles</h2><a href="/articles/">All articles</a></div>${articleList(latest)}</section>` : ''}
-<section class="wrap"><a class="cta" href="/${APP}"><span class="cta-title">Open the library</span><span class="cta-text">Everything in it runs in your browser.</span><span class="cta-go" aria-hidden="true">→</span></a></section>
 <div class="technical" id="technical">
 <section class="wrap technical-head" aria-labelledby="technical-title"><h2 id="technical-title" class="section-title">Technical details</h2>
 <p class="lede">The project’s goals and rules, copied from its <a href="${REPOSITORY}#readme">README</a>.</p>
@@ -751,7 +760,27 @@ ${entries.slice(0, FEED_ENTRIES).map((e) => `<entry>
 
 // ----- machines --------------------------------------------------------------------------------------------------
 
-export const machinePath = (name: string): string => `machines/${name}/`;
+export const machinePath = (name: string): string => `${MACHINES}${name}/`;
+
+// The page that lists every machine, by kind: each with its maker, its year and, for one that games were made for, some of them,
+// and a link to its own page.
+export function machinesPage(input: SiteInput, policy: string): string {
+  const kinds = byKind(input.library);
+  const row = (m: Listing) => {
+    const of = [m.listed?.maker, m.listed?.year].filter((x) => x !== null && x !== undefined).join(' · ');
+    return `<li><a href="/${machinePath(m.name)}">${escape(m.about.name)}</a>${of ? `<span>${escape(of)}</span>` : ''}${m.known.length ? `<span class="index-known">${escape(m.known.join(', '))}</span>` : ''}</li>`;
+  };
+  const order = (a: Listing, b: Listing): number => a.about.name.localeCompare(b.about.name, 'en', { numeric: true });
+  const main = `<div class="wrap">
+<header class="page-head"><h1>The machines</h1><p class="lede">All ${input.library.length} are described in one language. Choose one to see how it is built. The games named with it are some of those made for it.</p>
+<p class="actions"><a class="button" href="/${APP}">Find the machine for a game</a></p></header>
+<nav class="toggles kinds" aria-label="Kinds of machine">${kinds.map(({ kind, of }) => `<a class="toggle-chip" href="#${kind}">${escape(wordsFor(kind)[1])}<span class="chip-n">${of.length}</span></a>`).join('')}</nav>
+${kinds.map(({ kind, of }) => `<section class="index-kind" aria-labelledby="${kind}"><h2 id="${kind}" class="section-title">${escape(wordsFor(kind)[1])}</h2>
+<ul class="index">${[...of].sort(order).map(row).join('')}</ul></section>`).join('\n')}
+</div>`;
+  return page({ path: MACHINES, title: 'Machines · UGM', description: `Every machine that UGM describes: ${input.library.length} consoles, handhelds, computers, arcade boards, chips and games.`, policy, licence: input.licence, main });
+}
+
 const partAnchor = (path: string): string => `part-${(path || 'root').replace(/[^A-Za-z0-9_-]/g, '-')}`;
 
 const LEGEND: [string, string][] = [
@@ -787,17 +816,29 @@ function partItem(p: Part, d: Drawing, machine: string, up: string): string {
 <div class="part-body">${view ? figureOf(view.graph, `${machine}-${id}`, `Inside ${p.title}`, (h) => `#${partAnchor(h)}`) : ''}${state ? `<p class="part-state">${escape(state)}</p>` : ''}${p.children.length ? `<ul class="parts">${p.children.map((c) => partItem(c, d, machine, id)).join('')}</ul>` : ''}<p class="part-close"><a href="#${up}">Close</a></p></div></li>`;
 }
 
+// The games of a machine: those that UGM offers ready to play on it, and some of those that were made for it; and for a part, the
+// machines that have it.
+function madeFor(input: SiteInput, m: MachineClaims): string {
+  const { games, partOf } = m.about!;
+  const ready = input.library.find((x) => x.name === m.name)?.games ?? [];
+  const line = (label: string, items: string[], after = '') => (items.length ? `<div><dt>${label}</dt><dd>${items.join(', ')}${after}</dd></div>` : '');
+  const lines = line('Ready to play', ready.map((g) => `<a href="${escape(playLink(m.name, g.id))}">${escape(g.name)}</a>`))
+    + line('Games made for it', games.map(escape), '. Bring your own copy of one. A name here does not say that it was tried in UGM.')
+    + line('Used in', partOf.map(escape));
+  return lines && `<dl class="made-for">${lines}</dl>`;
+}
+
 export function machinePage(input: SiteInput, m: MachineClaims, policy: string): string {
   const d = m.drawing!;
   const about = m.about!;
   const top = d.views.find((v) => v.part === d.top);
   const chain: Part[] = [];
   for (let p: Part | undefined = d.root; p && p !== d.top; p = p.children[0]) chain.push(p);
-  const links = [m.shelf !== 'inspect' ? `<a class="button primary" href="${playLink(m)}">${m.shelf === 'ready' ? 'Play' : 'Open'}</a>` : '',
+  const links = [m.shelf !== 'inspect' ? `<a class="button primary" href="${playLink(m.name)}">${m.shelf === 'ready' ? 'Play' : 'Open'}</a>` : '',
     (m.claims?.claims.length ?? 0) > 0 ? `<a class="button" href="${claimsUrl(m.name)}">Test results</a>` : ''].filter(Boolean).join('');
   const clock = top?.graph.note ? `<p class="dg-note">Its clock runs at ${escape(top.graph.note)}.</p>` : '';
   const main = `<div class="wrap">
-<header class="page-head"><p class="eyebrow">Machine</p><h1>${escape(about.name)}</h1><p class="lede">${escape(about.summary)}</p>${links ? `<p class="actions">${links}</p>` : ''}</header>
+<header class="page-head"><p class="eyebrow"><a href="/${MACHINES}">Machines</a></p><h1>${escape(about.name)}</h1><p class="lede">${escape(about.summary)}</p>${links ? `<p class="actions">${links}</p>` : ''}${madeFor(input, m)}</header>
 <section class="machine-section" aria-labelledby="built"><h2 id="built" class="section-title">How it is built</h2>
 <p class="section-lede"><strong>${escape(d.top.title)}.</strong>${d.top.about ? ` ${escape(d.top.about)}` : ''}${chain.length ? ` Its description, <code>${escape(d.root.component)}</code>, holds it${chain.length > 1 ? ` inside ${chain.slice(1).map((p) => `<code>${escape(p.component)}</code>`).join(', ')}` : ''}.` : ''} The drawing is made from the description itself.</p>
 <figure class="dg-frame">${top ? figureOf(top.graph, `${m.name}-top`, `How the ${about.name} is built`, (h) => `#${partAnchor(h)}`) : ''}${clock}</figure>
@@ -827,9 +868,9 @@ export function ugmGraph(input: SiteInput, claims: number): Graph {
     ],
     nodes: [
       { id: 'descriptions', kind: 'group', side: 'in', title: 'Descriptions', detail: 'one language', tip: 'Every machine, written as a description in one language', children: [
-        { id: 'systems', kind: 'part', title: 'Systems', detail: n(count('supply'), 'machine'), tip: 'Consoles, computers and virtual machines that run games a person supplies', href: '#systems' },
-        { id: 'made', kind: 'part', title: 'Made in UGM', detail: n(count('ready', true), 'game'), tip: 'Games made in UGM, ready to play', href: '#made' },
-        { id: 'parts', kind: 'part', title: 'Parts', detail: n(count('inspect'), 'part'), tip: 'Processors and other parts, run and inspected on their own', href: '#parts' },
+        { id: 'systems', kind: 'part', title: 'Systems', detail: n(count('supply'), 'machine'), tip: 'Consoles, computers and virtual machines that run games a person supplies', href: `/${MACHINES}` },
+        { id: 'made', kind: 'part', title: 'Made in UGM', detail: n(count('ready', true), 'game'), tip: 'Games made in UGM, ready to play', href: `/${MACHINES}#made` },
+        { id: 'parts', kind: 'part', title: 'Parts', detail: n(count('inspect'), 'part'), tip: 'Processors and other parts, run and inspected on their own', href: `/${MACHINES}#processor` },
       ] },
       { id: 'elaboration', kind: 'stage', title: 'Elaboration', detail: 'names, widths, one Design', tip: 'Resolves every name, checks every width, and flattens the parts into one Design' },
       { id: 'runtime', kind: 'group', title: 'One runtime', detail: 'three tiers, one meaning', tip: 'Every way of running a Design gives the same states and outputs', children:
@@ -856,6 +897,7 @@ export function sitePages(input: SiteInput, version: string): Map<string, string
   const scripted = scriptedPolicy(app);
   const out = new Map<string, string>();
   out.set('index.html', homePage(input, policy));
+  out.set(`${MACHINES}index.html`, machinesPage(input, policy));
   out.set(NOT_FOUND, notFound(input, policy));
   out.set('style.css', input.style);
   out.set('favicon.svg', FAVICON);

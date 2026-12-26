@@ -5,8 +5,7 @@
 // owns finds the machine that plays it, or says that UGM does not have it yet.
 
 import { el, make } from './dom.ts';
-import { KIND_WORDS, KINDS, type Kind } from './grid.ts';
-import type { Catalogued, Listed, Listing, Missing } from './listing.ts';
+import { byKind, kindOf, playAddress, wordsFor, type Catalogued, type Listed, type Listing, type Missing } from './listing.ts';
 import { findsGame, holds, searched, wordsOf, type Searched, type Word } from './library-search.ts';
 
 // The catalog's words (catalog.js), once they have arrived.
@@ -20,12 +19,6 @@ let catalogued: Catalogued | null = null;
 type Made = { called: Searched; about: Searched; games: () => readonly string[]; line: HTMLElement; usual: string };
 const made = new WeakMap<Element, Made>();
 
-// The kinds of what is no machine of the catalog: what was made in UGM, and a game of another machine that has a description
-// of its own. Each has the words for one and for many, as the catalog's kinds do (grid.ts).
-const OTHER_KINDS: Record<string, [string, string]> = { made: ['Made in UGM', 'Made in UGM'], game: ['Game', 'Games'] };
-const wordsFor = (kind: string): [string, string] => OTHER_KINDS[kind] ?? KIND_WORDS[kind as Kind];
-const kindOf = (m: Listing): string => m.listed?.kind ?? (m.original ? 'made' : 'game');
-
 function tile(o: { href: string; dir: string; name: string; kind: string; listed: Listed | null; about: string; usual: string; games: () => readonly string[] }): HTMLLIElement {
   const line = make('span', { className: 'card-about' }, o.usual);
   const of = o.listed ? [o.listed.maker, o.listed.year].filter((x) => x !== null).join(' · ') : wordsFor(o.kind)[0];
@@ -37,7 +30,7 @@ function tile(o: { href: string; dir: string; name: string; kind: string; listed
 }
 
 const machineTile = (m: Listing): HTMLLIElement => tile({
-  href: `?machine=${encodeURIComponent(m.name)}`, dir: m.name, name: m.about.name, kind: kindOf(m), listed: m.listed, about: m.about.summary,
+  href: playAddress(m.name), dir: m.name, name: m.about.name, kind: kindOf(m), listed: m.listed, about: m.about.summary,
   usual: m.known.join(', ') || m.about.summary, games: () => catalogued?.games[m.name] ?? m.known,
 });
 
@@ -57,9 +50,9 @@ const chosen: Record<string, string> = (history.state as { kinds?: Record<string
 // A shelf of machines: a button for each kind that it has, and the tiles, by their makers and years.
 export function machinesShelf(id: string, title: string, note: string, list: Listing[]): HTMLElement[] {
   if (list.length === 0) return [];
-  const kinds = [...KINDS, ...Object.keys(OTHER_KINDS)].map((k) => ({ k, of: list.filter((m) => kindOf(m) === k) })).filter(({ of }) => of.length > 0);
-  if (!kinds.some(({ k }) => k === chosen[id])) chosen[id] = kinds[0].k;
-  const buttons = kinds.map(({ k, of }) => {
+  const kinds = byKind(list);
+  if (!kinds.some(({ kind }) => kind === chosen[id])) chosen[id] = kinds[0].kind;
+  const buttons = kinds.map(({ kind: k, of }) => {
     const b = make('button', { type: 'button', className: 'toggle-chip', dataset: { kind: k } }, wordsFor(k)[1], make('span', { className: 'chip-n' }, String(of.length)));
     b.onclick = () => {
       chosen[id] = k;
