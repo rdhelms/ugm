@@ -444,7 +444,7 @@ function back(): boolean {
   const cached = backFrames.get(to.from);
   if (cached) {
     shownBack = to;
-    for (const f of cached) send({ t: 'frame', name: f.name, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba.slice() }, []);
+    for (const f of cached) send({ t: 'frame', name: f.name, time: null, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba.slice() }, []);
     return true;
   }
   shownBack = null;
@@ -452,7 +452,7 @@ function back(): boolean {
   frameTicks = frameTicks.filter((f) => f < s.tick);
   backFrames = new Map();
   for (const f of frames) backFrames.set(f.tick, [...(backFrames.get(f.tick) ?? []), f]);
-  for (const f of backFrames.get(to.from) ?? []) send({ t: 'frame', name: f.name, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba.slice() }, []);
+  for (const f of backFrames.get(to.from) ?? []) send({ t: 'frame', name: f.name, time: null, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba.slice() }, []);
   return true;
 }
 
@@ -509,11 +509,17 @@ function status(): void {
   tellDrives();
 }
 
-// Runs `ticks` ticks and sends the newest frame of each video output, the samples of each audio output, and any
-// changed save memory.
-function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
+// Of the frames that a turn makes of each video output, the last ones that the page is sent: a machine that catches up makes
+// some that the display has time to show, and one that runs far faster than the display makes many that it has not.
+const SENT = 4;
+
+// Runs `ticks` ticks and sends the frames of each video output, the samples of each audio output, and any changed save
+// memory. paced: the ticks are of real time, so the page is sent the last SENT frames, each with its time, and the sound; it
+// is sent only the newest frame of any others, to show at once.
+function advance(ticks: number, untilFrame: boolean, paced: boolean): void {
   const s = session!;
-  const latest = new Map<string, VideoFrame>();
+  const rate = paced ? ticksPerSecond() : null;
+  const made = new Map<string, VideoFrame[]>();
   const audio = s.info.audio.map((a) => a.channels.map(() => [] as Int32Array[]));
   let left = ticks;
   const start = performance.now();
@@ -545,7 +551,7 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
     if (replaying && replaying.events.length === 0 && tick() === replaying.end.tick) replayed();
     if (out.frames.length > 0 || (s.info.video.length === 0 && out.ticks > 0)) framePassed();
     for (const f of out.frames) {
-      latest.set(f.name, f);
+      made.set(f.name, [...(made.get(f.name) ?? []), f].slice(rate === null ? -1 : -SENT));
       if (rewindBudget > 0 && frameTicks.at(-1) !== f.tick) frameTicks.push(f.tick);
     }
     out.audio.forEach((a, k) => a.channels.forEach((c, j) => audio[k][j].push(c)));
@@ -555,16 +561,18 @@ function advance(ticks: number, untilFrame: boolean, withAudio: boolean): void {
     if (performance.now() - start > BUDGET_MS) break;
   }
   // Run-ahead: the frames shown are those the machine makes `aheadFrames` frames later with the inputs as they are.
-  if (aheadFrames > 0 && running && latest.size > 0 && !replaying) {
+  if (aheadFrames > 0 && running && made.size > 0 && !replaying) {
     const a0 = performance.now();
     const last = frameTicks.length >= 2 ? frameTicks[frameTicks.length - 1] - frameTicks[frameTicks.length - 2] : 0;
     const c = s.info.clock;
     const per = Math.max(last, c ? Math.round(Number(c.num) / Number(c.den) / 30) : 0, 1);
-    for (const f of runAhead(rewinder(), aheadFrames, 2 * aheadFrames * per)) latest.set(f.name, f);
+    for (const f of runAhead(rewinder(), aheadFrames, 2 * aheadFrames * per)) made.set(f.name, [f]);
     aheadMs = performance.now() - a0;
   }
-  for (const [name, f] of latest) send({ t: 'frame', name, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba }, [f.rgba.buffer]);
-  if (withAudio) {
+  for (const [name, frames] of made) {
+    for (const f of frames) send({ t: 'frame', name, time: rate === null ? null : (f.tick / rate) * 1000, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba }, [f.rgba.buffer]);
+  }
+  if (paced) {
     s.info.audio.forEach((a, k) => {
       const channels = a.channels.map((c, j) => {
         const scale = 2 ** (c.bits - 1);
@@ -1366,7 +1374,7 @@ function go(to: number): void {
   const shown = frameTicks.filter((f) => f < at).at(-1);
   const frames = r.seek(at, shown !== undefined && shown >= r.earliest ? shown : at, undefined, Math.max(1, session!.info.video.length));
   frameTicks = frameTicks.filter((f) => f < at);
-  for (const f of frames) send({ t: 'frame', name: f.name, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba.slice() }, []);
+  for (const f of frames) send({ t: 'frame', name: f.name, time: null, width: f.width, height: f.height, pixelShape: f.pixelShape, rgba: f.rgba.slice() }, []);
   wentBack = true;
   undoLoads(loads);
   checkSave();
