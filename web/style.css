@@ -446,8 +446,10 @@ input[type="number"] { width: 6.5em; font-family: var(--mono); }
 /* The play area: the screens, then the run controls; on a touch screen, the pad's controls under them, or beside
    them when the window is wider than it is tall. #screens' max-height is the height that the screens may fill
    (app.ts, fitScreens). */
+/* --bar: the height of the run controls, which app.ts (refit) measures. --below: that of a pad's controls below them. */
 .play {
   --bar: 56px;
+  --below: 200px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "screen" "bar";
@@ -472,7 +474,7 @@ kbd { display: inline-block; min-width: 1.7em; padding: 1px 6px; border-radius: 
 body.touch .hint { display: none; }
 .slow { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; margin: 0 auto 16px; padding: 10px 16px; max-width: 720px; border-radius: var(--radius); background: var(--surface-2); font-size: 14px; }
 
-.bar { grid-area: bar; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 12px 0; touch-action: manipulation; }
+.bar { grid-area: bar; align-self: start; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; padding: 12px 0; touch-action: manipulation; }
 .group { display: inline-flex; align-items: center; gap: 2px; padding: 3px; border-radius: 12px; background: var(--surface-2); }
 .tool {
   display: inline-flex;
@@ -526,11 +528,14 @@ body.app { padding-left: env(safe-area-inset-left); padding-right: env(safe-area
 /* The pad's controls, on touch screens only. */
 .pad-directions, .pad-buttons { display: none; }
 body.touch .pad-directions:not([hidden]), body.touch .pad-buttons:not([hidden]) { display: flex; align-items: center; justify-content: center; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
-body.touch.has-pad .play { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "screen screen" "bar bar" "directions buttons"; }
+body.touch.has-pad .play { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-areas: "screen screen" "bar bar" "directions buttons" "change change"; }
 body.touch[data-view="player"] .nav { position: static; }
 body.touch .player-head { padding: 12px 0 10px; }
 body.touch .stage { padding: 6px; border-radius: 14px; }
-body.touch.has-pad #screens { max-height: max(150px, calc(100svh - 56px - var(--bar) - 196px - env(safe-area-inset-bottom))); }
+body.touch.has-pad #screens { max-height: max(150px, calc(100svh - 80px - var(--bar) - var(--below) - env(safe-area-inset-bottom))); }
+.play:has(.pad-change:not([hidden])) { --below: 226px; }
+.pad-change { display: none; }
+body.touch .pad-change:not([hidden]) { grid-area: change; justify-self: center; display: block; margin: -8px 0 10px; padding: 6px 12px; border: 0; background: none; color: var(--muted); font: 500 13px var(--sans); }
 .pad-directions { grid-area: directions; justify-content: flex-start; padding: 4px 0 16px; }
 .pad-buttons { grid-area: buttons; padding: 4px 0 16px; }
 .pad-directions:only-of-type, .pad-buttons:only-of-type { grid-column: 1 / -1; }
@@ -559,6 +564,50 @@ body.touch .pad-buttons:is([data-count="5"], [data-count="6"], [data-count="7"],
 /* A name in words: as large as its longest word (--letters) leaves it, down to 9px, below which that word is parted. */
 body.touch .pad-buttons:not([hidden]) .pad-button.wide { overflow: hidden; padding: 0 2px; font-size: clamp(9px, calc((var(--width) - 6px) / var(--letters) / 0.6), 13px); line-height: 1.1; text-align: center; overflow-wrap: anywhere; hyphens: auto; }
 
+/* What a button does in the game, under the key that it holds. */
+.pad-buttons[data-count] .pad-button.told { min-height: 48px; }
+.pad-button.told { flex-direction: column; gap: 1px; line-height: 1.05; }
+.pad-does { font-weight: 500; font-size: clamp(8px, calc((var(--width) - 10px) / var(--does-letters) / 0.56), 11px); line-height: 1.05; text-align: center; }
+body.touch .pad-button.told .pad-label { font-size: clamp(10px, calc((var(--width) - 14px) / var(--letters) / 0.62), 16px); }
+
+/* The machine's keyboard: in the place of the pad's controls while it is shown (touch.ts), and in the dialog that chooses
+   what the buttons hold. */
+/* Quick taps on these are taps, each, and never the browser's zoom. */
+.keys, .pad-change, #buttons-dialog { touch-action: manipulation; }
+.keys { grid-area: keys; padding: 2px 0 12px; }
+.keys-rows { display: flex; flex-direction: column; gap: 5px; max-width: 720px; margin: 0 auto; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#keys-rows { touch-action: none; }
+.keys-row { display: flex; justify-content: center; gap: 4px; }
+.key { flex: 1 1 0; min-width: 0; max-width: 72px; height: 34px; display: flex; align-items: center; justify-content: center; overflow: hidden; border-radius: 7px; background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); color: var(--fg); font: 500 clamp(9px, 2.9vw, 13px) var(--sans); white-space: nowrap; letter-spacing: -0.02em; cursor: pointer; }
+.key.wide { flex-grow: 1.45; font-size: clamp(8px, 2.5vw, 12px); }
+.key.space { flex-grow: 4; max-width: 320px; }
+.key.held { background: var(--accent); color: var(--on-accent); }
+.keys-more { display: none; }
+body.touch .keys-more { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin: 10px 0 0; }
+.play { grid-template-areas: "screen" "bar" "keys"; }
+body.touch.keys-shown .play :is(.pad-directions, .pad-buttons, .pad-change):not([hidden]) { display: none; }
+body.touch.keys-shown .play { grid-template-columns: minmax(0, 1fr); grid-template-areas: "screen" "bar" "keys"; }
+body.touch.keys-shown #screens { max-height: max(150px, calc(100svh - 20px - var(--bar) - 330px - env(safe-area-inset-bottom))); }
+#buttons-dialog { padding: 18px 18px 0; max-height: 94svh; }
+#buttons-dialog .actions { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; padding: 10px 0; background: var(--surface); }
+.buttons-now { display: flex; flex-wrap: wrap; justify-content: space-evenly; align-items: center; gap: 12px; margin: 14px 0; }
+.buttons-now .dpad { --size: 122px; }
+.buttons-now .pad-buttons[data-count] { grid-area: auto; padding: 0; display: grid; grid-template-columns: repeat(var(--columns), auto); gap: 8px; }
+.buttons-now .pad-buttons[data-count] .pad-button { --width: 52px; height: 48px; border-radius: 12px; font-size: 16px; overflow: hidden; }
+.buttons-now .pad-buttons[data-count] .pad-button.wide, .buttons-now .pad-button.wide .pad-label { font-size: clamp(9px, calc((var(--width) - 8px) / var(--letters) / 0.6), 13px); }
+.buttons-now .pad-button, .buttons-now .arm { cursor: pointer; }
+.buttons-now .pad-button.more { background: none; box-shadow: none; border: 1.5px dashed var(--line-strong); color: var(--muted); }
+.buttons-now [aria-pressed="true"] { background: var(--accent) !important; color: var(--on-accent) !important; }
+.buttons-now .arm.empty { opacity: 0.45; }
+.buttons-now .arm { font: 600 13px var(--sans); }
+#buttons-sets { margin: 0 0 12px; }
+#buttons-dialog .key { height: 30px; }
+
+@media (max-width: 359px) {
+  .dpad { --size: 138px; }
+  .pad-button { --width: 60px; height: 60px; }
+}
+
 /* A touch screen wider than it is tall: the direction pad left of the screens, the buttons right of them. */
 @media (orientation: landscape) and (max-height: 560px) {
   body.touch.has-pad .play { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "directions screen buttons" "directions bar buttons"; column-gap: 12px; min-height: 100svh; align-content: center; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
@@ -567,6 +616,10 @@ body.touch .pad-buttons:not([hidden]) .pad-button.wide { overflow: hidden; paddi
   body.touch .pad-directions, body.touch .pad-buttons { padding: 0; }
   body.touch .bar { padding: 6px 0; }
   .dpad { --size: 150px; }
+  body.touch .pad-change:not([hidden]) { display: none; }
+  body.touch.keys-shown .play { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto 1fr; grid-template-areas: "screen keys" "bar keys"; column-gap: 12px; }
+  body.touch.keys-shown #screens { max-height: calc(100svh - var(--bar) - 32px); }
+  .key { height: 30px; font-size: 11px; }
 }
 
 /* Full screen: the play area alone, over the whole window, inside its safe area. */
@@ -592,8 +645,15 @@ body.immersive .stage { padding: 0; box-shadow: none; border-radius: 0; }
 body.immersive #screens { max-height: calc(100svh - var(--bar) - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
 body.immersive.touch.has-pad #screens { max-height: calc(100svh - var(--bar) - 200px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
 @media (orientation: landscape) {
-  body.immersive.touch.has-pad .play { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "directions screen buttons" "directions bar buttons"; }
+  body.immersive.touch.has-pad .play { grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "directions screen buttons" "directions bar buttons"; padding: env(safe-area-inset-top) max(20px, env(safe-area-inset-right)) env(safe-area-inset-bottom) max(20px, env(safe-area-inset-left)); }
   body.immersive.touch.has-pad #screens { max-height: calc(100svh - var(--bar) - 16px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+}
+body.immersive .pad-change:not([hidden]) { display: none; }
+body.immersive.keys-shown .play { grid-template-areas: "screen" "bar" "keys"; grid-template-columns: minmax(0, 1fr); }
+body.immersive.keys-shown #screens { max-height: calc(100svh - var(--bar) - 340px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+@media (orientation: landscape) {
+  body.immersive.touch.keys-shown .play { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto 1fr; grid-template-areas: "screen keys" "bar keys"; }
+  body.immersive.touch.keys-shown #screens { max-height: calc(100svh - var(--bar) - 32px); }
 }
 body.immersive .bar { padding: 8px 0 0; }
 body.immersive .group { background: rgba(255, 255, 255, 0.08); }

@@ -34,8 +34,10 @@ export function shelfOf(host: { video: unknown[]; media: { name: string; optiona
 type Source = { file: string; text: string };
 export type Listed = { kind: Kind; maker: string; year: number | null };
 export const KNOWN = 3;
+// A served game without its controls, which only the page that plays it needs, from the machine's setups.
+export type ListedGame = Omit<ServedGame, 'controls'>;
 export type Listing = {
-  listed: Listed | null; known: string[]; name: string; about: Pick<About, 'name' | 'summary' | 'template'>; original: boolean; compared: string; shelf: Shelf; drives: string[]; setUp: boolean; games: ServedGame[]; offered: Offered[];
+  listed: Listed | null; known: string[]; name: string; about: Pick<About, 'name' | 'summary' | 'template'>; original: boolean; compared: string; shelf: Shelf; drives: string[]; setUp: boolean; games: ListedGame[]; offered: Offered[];
 };
 export type Described = {
   name: string; sources: Source[]; roots: string[]; content: { root: string; storages: Record<string, { file: string; base64: string }> } | null;
@@ -62,7 +64,7 @@ export function cataloguedFor(entries: readonly Entry[], described: ReadonlySet<
 
 export const listingFor = (m: Described & { shelf: Shelf; setups: Setups | null }, entry: Entry | undefined): Listing => ({
   listed: entry ? { kind: entry.kind, maker: entry.maker, year: entry.year } : null, known: entry?.games.slice(0, KNOWN).map((g) => g.title) ?? [], name: m.name, about: { name: m.about.name, summary: m.about.summary, template: m.about.template }, original: m.original, compared: comparedShort(m.claims), shelf: m.shelf, drives: m.drives,
-  setUp: m.setups !== null, games: m.setups?.games ?? [], offered: m.setups?.offered ?? [],
+  setUp: m.setups !== null, games: m.setups?.games.map(({ controls: _, ...g }) => g) ?? [], offered: m.setups?.offered ?? [],
 });
 
 // A machine's about.json: what the site and the app tell people about it, in plain words. It is data, read by code,

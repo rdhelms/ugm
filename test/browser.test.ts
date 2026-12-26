@@ -1861,6 +1861,74 @@ describe('playing', () => {
     await context.close();
   });
 
+  test('on a phone: a game for a keyboard has the keys that it is played with, and the person can choose others', async () => {
+    const context = await browser.newContext({ ...devices['iPhone 13'] });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${server.url}play/?machine=zx81&play=pirate_invaders`);
+    await ready(page);
+    const buttons = () => page.locator('#pad-buttons .pad-button').evaluateAll((all) => all.map((b) => [...b.childNodes].map((c) => c.textContent)));
+    assert.deepEqual(await buttons(), [['Space', 'Shoot'], ['S', 'Start']]);
+    assert.deepEqual(await page.locator('#pad-directions .arm').evaluateAll((all) => all.map((a) => (a as HTMLElement).dataset.direction)), ['left', 'right']);
+    // Everything that the game is played with is on the screen without scrolling, and nothing is wider than it.
+    const inside = (selector: string) => page.locator(selector).evaluateAll((all) => all.every((e) => { const r = e.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight; }));
+    assert.ok(await inside('#screens canvas, #pad-directions .arm, #pad-buttons .pad-button, #pad-change'));
+    // The first press of S starts the game, whose picture is another then.
+    const cdp = await context.newCDPSession(page);
+    const hold = async (selector: string) => {
+      const r = (await page.locator(selector).boundingBox())!;
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: r.x + r.width / 2, y: r.y + r.height / 2 }] });
+    };
+    const lift = () => cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const heldKeys = () => page.locator('#bindings td.num[data-port="keys"]').evaluateAll((all) => all.filter((c) => c.textContent === '1').length);
+    await hold('#pad-buttons .pad-button:has-text("Start")');
+    await page.waitForSelector('#pad-buttons .pad-button.held:has-text("Start")');
+    assert.equal(await heldKeys(), 1);
+    await lift();
+    await page.waitForSelector('.pad-button.held', { state: 'detached' });
+    assert.equal(await heldKeys(), 0);
+
+    // The machine's keyboard takes the place of the pad's controls, and a key is held while the finger is down, wherever it moves.
+    await page.locator('#keyboard').tap();
+    assert.equal(await page.isVisible('#pad-buttons'), false);
+    assert.ok(await inside('#keys-rows .key'));
+    await hold('#keys-rows .key[data-key="KeyZ"]');
+    await page.waitForSelector('.key.held[data-key="KeyZ"]');
+    const q = (await page.locator('#keys-rows .key[data-key="KeyQ"]').boundingBox())!;
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: q.x + 5, y: q.y + 5 }] });
+    assert.deepEqual(await page.locator('.key.held').allTextContents(), ['Z']);
+    assert.equal(await heldKeys(), 1);
+    await lift();
+    await page.waitForSelector('.key.held', { state: 'detached' });
+
+    // A new button, another key for one that is there, a button taken away, and other directions.
+    await page.locator('#keys-choose').tap();
+    await page.locator('#buttons-keys .key[data-key="KeyZ"]').tap();
+    await page.locator('#buttons-buttons .pad-button:has-text("Shoot")').tap();
+    await page.locator('#buttons-keys .key[data-key="KeyM"]').tap();
+    await page.locator('#buttons-buttons .pad-button:has-text("Start")').tap();
+    await page.locator('#buttons-remove').tap();
+    await page.locator('#buttons-sets button:text-is("W A S D")').tap();
+    await page.locator('#buttons-close').tap();
+    assert.equal(await page.isVisible('#keys'), false);
+    const chosen = [['M'], ['Z']];
+    assert.deepEqual(await buttons(), chosen);
+    assert.equal(await page.locator('#pad-directions .arm').count(), 4);
+    // They are kept for this game, and no other game has them.
+    await page.goto(`${server.url}play/?machine=zx81&play=knights_quest`);
+    await ready(page);
+    assert.deepEqual(await buttons(), [['F', 'Fight'], ['R', 'Run'], ['B', 'Bribe']]);
+    await page.goto(`${server.url}play/?machine=zx81&play=pirate_invaders`);
+    await ready(page);
+    assert.deepEqual(await buttons(), chosen);
+    await page.locator('#pad-change').tap();
+    await page.locator('#buttons-usual').tap();
+    assert.deepEqual(await buttons(), [['Space', 'Shoot'], ['S', 'Start']]);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
   test('keys kept from before named buttons give way to the named defaults, and a key the person chose stays', async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
     const page = await context.newPage();
