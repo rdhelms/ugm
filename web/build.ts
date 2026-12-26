@@ -1,5 +1,5 @@
 // Builds the site as static files in dist/. The app is in dist/play/: the TypeScript of src/ and web/ compiled to
-// browser modules by the TypeScript compiler, the app's page, machines.js, which lists the descriptions in
+// browser modules by the TypeScript compiler, the app's page, the modules that hold the descriptions in
 // machines/, and compiled/, the compiled tier's program for each possible root of each of those descriptions
 // (compile.ts), so that the page runs them compiled without ever evaluating generated code. Around it are the
 // pages, the feed and the headers file that web/site/pages.ts generates from the repository; and served/, the
@@ -19,7 +19,7 @@ import { elaborate, parseLenses, parseRoot } from '../src/index.ts';
 import { judge, parseClaims, parseRuns, recordedResult, runBasis, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
-import { labelsFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
+import { labelsFor, listingFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
 import { cArray, optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
 import { parseSets } from './sets.ts';
 import { readFile } from './fat.ts';
@@ -177,20 +177,34 @@ function claimsOf(dir: string) {
 
 // The descriptions, and the text of the MIT licence, under which the page lets a person pass on the repository's files
 // that a game they make contains (app.ts, exporting a game).
-// The site's module of the descriptions: every machine, UGM's licence, and the text of each licence in licences/ that
-// a machine's derivedFrom names, by its path.
-// The module holds each source text once, however many machines use it, and gives every machine its own list of them.
-export function machinesModule(): string {
+// The site's modules of the descriptions, by their paths from the app's directory (listing.ts says what each holds). Each
+// source text is in one of them only, however many machines use it.
+export function machineModules(): Map<string, string> {
+  const out = new Map<string, string>();
+  const text = (v: unknown): string => JSON.stringify(v, (k, x: unknown) => { if (x instanceof Uint8Array) throw new Error(`${k} holds bytes, which a module of the descriptions does not`); return x; });
+  const constant = (name: string, v: unknown): string => `export const ${name} = ${text(v)};\n`;
   const list = machines();
-  const sources = new Map(list.flatMap((m) => m.sources).map((s) => [s.file, s]));
-  const at = new Map([...sources.keys()].map((file, k) => [file, k]));
-  const texts = Object.fromEntries([...new Set(list.flatMap((m) => m.about.derivedFrom.map((d) => d.licenceText)))].sort()
-    .map((path) => [path, readFileSync(join(root, path), 'utf8')]));
-  const packed = (_: string, v: unknown): unknown => (v instanceof Uint8Array ? { deflated: deflateRawSync(v).toString('base64') } : v);
-  return `const sources = ${JSON.stringify([...sources.values()], null, 1)};\n`
-    + `export const machines = ${JSON.stringify(list.map((m) => ({ ...m, sources: m.sources.map((s) => at.get(s.file)) })), packed, 1)};\n`
-    + `for (const m of machines) m.sources = m.sources.map((k) => sources[k]);\nexport const licence = ${JSON.stringify(readFileSync(join(root, 'LICENSE-MIT'), 'utf8'))};\n`
-    + `export const licenceTexts = ${JSON.stringify(texts, null, 1)};\n`;
+  out.set('machines.js', constant('machines', list.map(listingFor)));
+  const used = new Map(list.flatMap((m) => m.sources).map((s) => [s.file, s]));
+  const dirOf = (file: string): string => file.split('/')[1];
+  for (const { name, sources, roots, content, lenses, original, claims, about, drives, setups } of list) {
+    out.set(`sources/${name}.js`, constant('sources', Object.fromEntries([...used].filter(([file]) => dirOf(file) === name))) + constant('about', about));
+    const dirs = [...new Set(sources.map((s) => dirOf(s.file)))];
+    out.set(`machines/${name}.js`, `import { about } from '../sources/${name}.js';\n`
+      + dirs.map((d, k) => `import { sources as from${k} } from '../sources/${d}.js';\n`).join('')
+      + `const sources = [${sources.map((s) => `from${dirs.indexOf(dirOf(s.file))}[${text(s.file)}]`).join(', ')}];\n`
+      + `export const machine = { ...${text({ name, roots, content, lenses, original, claims, drives })}, about, sources };\n`);
+    if (!setups) continue;
+    const made = Object.entries(setups.made).map(([id, f]) => {
+      const module = `made/${name}/${id}.js`;
+      out.set(module, constant('deflated', deflateRawSync(f.bytes as Uint8Array).toString('base64')));
+      return [id, { ...f, bytes: { module } }];
+    });
+    out.set(`setups/${name}.js`, constant('setups', { ...setups, made: Object.fromEntries(made) }));
+  }
+  const texts = [...new Set(list.flatMap((m) => m.about.derivedFrom.map((d) => d.licenceText)))].sort().map((path) => [path, readFileSync(join(root, path), 'utf8')]);
+  out.set('licences.js', constant('licence', readFileSync(join(root, 'LICENSE-MIT'), 'utf8')) + constant('licenceTexts', Object.fromEntries(texts)));
+  return out;
 }
 
 // The compiled tier's program module for every root of every description in machines/, by key.
@@ -469,7 +483,10 @@ export async function build(out = dist, articlesDir?: string, makePictures = fal
     mkdirSync(dirname(join(out, path)), { recursive: true });
     writeFileSync(join(out, path), text);
   }
-  writeFileSync(join(out, APP, 'machines.js'), machinesModule());
+  for (const [path, text] of machineModules()) {
+    mkdirSync(dirname(join(out, APP, path)), { recursive: true });
+    writeFileSync(join(out, APP, path), text);
+  }
   const programs = compiledModules();
   mkdirSync(join(out, APP, 'compiled'));
   for (const [key, text] of programs) writeFileSync(join(out, APP, 'compiled', `${key}.js`), text);

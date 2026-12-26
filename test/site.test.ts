@@ -143,8 +143,10 @@ test('the headers file gives the app its policy, the scripted pages theirs, and 
   assert.equal(headersFor(rules, '/anything')['x-content-type-options'], 'nosniff');
   assert.equal(headersFor(rules, '/anything')['referrer-policy'], 'no-referrer');
   assert.equal(headersFor(rules, '/anything')['cache-control'], 'public, max-age=0, must-revalidate, no-transform');
+  for (const path of ['/style.css', '/play/web/app.js']) assert.equal(headersFor(rules, path)['cache-control'], 'public, max-age=0, must-revalidate', path);
   // A header that two rules give one path is sent with both values, as Cloudflare Pages sends it.
   assert.deepEqual(headersFor(headerRules('/*\n  A: 1\n/x\n  A: 2\n'), '/x'), { a: '1, 2' });
+  assert.deepEqual(headersFor(headerRules('/*\n  A: 1\n  B: 1\n/x\n  ! A\n  A: 2\n'), '/x'), { b: '1', a: '2' });
 });
 
 const claims = (passing: number): Claims => ({

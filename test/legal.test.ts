@@ -10,7 +10,7 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machinesModule, servedSite, siteInput, type CheckedRecord } from '../web/build.ts';
+import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machineModules, servedSite, siteInput, type CheckedRecord } from '../web/build.ts';
 import { flat, LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
 import type { Derived } from '../web/listing.ts';
 import { keptPicture, pictureIndex, picturePath, shownGames } from '../web/pictures.ts';
@@ -73,7 +73,9 @@ test('the checks of built files catch the shapes in which data travels', () => {
   assert.deepEqual(concerns('square.ugm', readFileSync(join(root, 'machines/square/square.ugm'))), []);
 });
 
-const MACHINES = `${APP}machines.js`;
+// The modules that hold the descriptions of machines/, by their paths in the built site.
+const DESCRIPTIONS = new Map([...machineModules()].map(([path, text]) => [`${APP}${path}`, text]));
+const isDescription = (f: string) => DESCRIPTIONS.has(relative(dist, f).split(sep).join('/'));
 
 // The types of a PNG image's chunks, in order, which must fill the file to its end.
 function pngChunks(b: Uint8Array): string[] {
@@ -108,7 +110,7 @@ test('the built site holds exactly the files built from the repository, the serv
   const browserCode = (f: string) => f.endsWith('.ts') && !notBrowser.some((x) => f === x || f.startsWith(`${x}/`));
   const expected = [
     ...pages.keys(),
-    MACHINES,
+    ...DESCRIPTIONS.keys(),
     ...sources.filter(browserCode).map((f) => `${APP}${f.replace(/\.ts$/, '.js')}`),
     `${APP}compiled/index.js`,
     ...[...programs.keys()].map((k) => `${APP}compiled/${k}.js`),
@@ -141,15 +143,15 @@ test('the built site holds exactly the files built from the repository, the serv
   assert.ok(page.startsWith(app[0]) && page.endsWith(app[1]));
   assert.match(page.slice(app[0].length, page.length - app[1].length), /^<header class="nav">[^]*<\/header>$/);
   assert.ok(!/<script/.test(page.slice(app[0].length, page.length - app[1].length)));
-  // machines.js holds the descriptions of machines/ and nothing else.
-  assert.equal(readFileSync(join(dist, MACHINES), 'utf8'), machinesModule());
+  // The modules of the descriptions hold those of machines/ and nothing else.
+  for (const [path, text] of DESCRIPTIONS) assert.ok(readFileSync(join(dist, path), 'utf8') === text, path);
   // compiled/ holds exactly the compiled tier's programs generated from those descriptions.
   for (const [key, text] of programs) assert.equal(readFileSync(join(dist, APP, 'compiled', `${key}.js`), 'utf8'), text);
   assert.equal(readFileSync(join(dist, APP, 'compiled', 'index.js'), 'utf8'), compiledIndex(programs.keys()));
-  // machines.js is exempt: it equals the module built from the repository, whose files the check above admits; and
+  // The modules of the descriptions are exempt: they equal those built from the repository, whose files the check above admits; and
   // so are the served files, each of which the check above holds to the file pinned or the module of its bytes, and the
   // pictures.
-  const found = files(dist).filter((f) => relative(dist, f) !== MACHINES && !isServed(f) && !isPicture(f)).flatMap((f) => fileConcerns(dist, f));
+  const found = files(dist).filter((f) => !isDescription(f) && !isServed(f) && !isPicture(f)).flatMap((f) => fileConcerns(dist, f));
   assert.deepEqual(found, []);
 });
 
@@ -189,8 +191,10 @@ test('the built site can send nothing anywhere but to UGM\'s rooms service, and 
     assert.equal(headers['content-security-policy'], policy, url(f));
     assert.equal(headers['x-content-type-options'], 'nosniff', url(f));
     assert.equal(headers['referrer-policy'], 'no-referrer', url(f));
-    // A proxy may not rewrite a response, so nothing can add a script that the policy would then have to block.
-    assert.match(headers['cache-control'] ?? '', /(^|, )no-transform(,|$)/, url(f));
+    // A proxy may not rewrite a response, so nothing can add a script that the policy would then have to block. Scripts and
+    // style sheets may be, so that they are sent compressed: a page takes them from this site alone, over HTTPS.
+    if (/\.(js|css)$/.test(f)) assert.doesNotMatch(headers['cache-control'] ?? '', /no-transform/, url(f));
+    else assert.match(headers['cache-control'] ?? '', /(^|, )no-transform(,|$)/, url(f));
     if (f.endsWith('.html')) {
       const html = readFileSync(f, 'utf8');
       assert.equal(declaredPolicy(html), policy, url(f));
@@ -221,9 +225,9 @@ test('the built site can send nothing anywhere but to UGM\'s rooms service, and 
   assert.deepEqual([...together.matchAll(/\b(https?|wss?):\/\/[^'"`\s]*/g)].map((a) => a[0]), [ROOMS]);
   assert.deepEqual([...new Set([...together.matchAll(/\b(fetch\s*\(|XMLHttpRequest|WebSocket|WebTransport|EventSource|sendBeacon|RTCPeerConnection|importScripts)/g)].map((a) => a[0]))].sort(), ['RTCPeerConnection', 'WebSocket']);
   const withoutRepository = (f: string) => { const t = readFileSync(f, 'utf8'); return relative(dist, f).split(sep).join('/') === ISSUES ? t.replace(`'${REPOSITORY}'`, "''") : t; };
-  // machines.js is exempt: the check above holds it to exactly the module of the description texts; and so
+  // The modules of the descriptions are exempt: the check above holds them to exactly the descriptions' texts; and so
   // are the modules of served media, each held to exactly one exported string of base64.
-  const code = files(dist).filter((f) => f.endsWith('.js') && relative(dist, f) !== MACHINES && relative(dist, f).split(sep).join('/') !== TOGETHER && !isServed(f));
+  const code = files(dist).filter((f) => f.endsWith('.js') && !isDescription(f) && relative(dist, f).split(sep).join('/') !== TOGETHER && !isServed(f));
   assert.ok(code.length > 0);
   const found = code.filter((f) => network.test(withoutRepository(f))).map((f) => relative(dist, f));
   assert.deepEqual(found, []);

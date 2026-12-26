@@ -23,10 +23,12 @@ const TYPES: Record<string, string> = {
 // A file's type: by its extension, or, for a served file (setup.ts), which a person downloads, bytes to save.
 const typeOf = (file: string): string | undefined => TYPES[extname(file)] ?? (file.split(sep).includes('served') ? 'application/octet-stream' : undefined);
 
-export type HeaderRule = { pattern: RegExp; headers: [string, string][] };
+// A header's value null: the header is taken off, as the rules before this one gave it.
+export type HeaderRule = { pattern: RegExp; headers: [string, string | null][] };
 
 // The rules of a _headers file: a line that starts in its first column is a path, in which `*` matches any run
-// of characters, the empty run included; each indented `Name: value` line under it is a header for that path.
+// of characters, the empty run included; each indented `Name: value` line under it is a header for that path, and each
+// indented `! Name` line takes that header off.
 export function headerRules(text: string): HeaderRule[] {
   const rules: HeaderRule[] = [];
   for (const line of text.split('\n')) {
@@ -34,6 +36,11 @@ export function headerRules(text: string): HeaderRule[] {
     if (!/^\s/.test(line)) {
       const pattern = new RegExp(`^${line.trim().split('*').map((p) => p.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`);
       rules.push({ pattern, headers: [] });
+      continue;
+    }
+    const off = /^\s+! ([^:\s]+)$/.exec(line);
+    if (off && rules.length > 0) {
+      rules.at(-1)!.headers.push([off[1].toLowerCase(), null]);
       continue;
     }
     const m = /^\s+([^:\s]+):\s*(.*)$/.exec(line);
@@ -47,7 +54,10 @@ export function headerRules(text: string): HeaderRule[] {
 // joined with ", ".
 export function headersFor(rules: HeaderRule[], path: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const r of rules) if (r.pattern.test(path)) for (const [k, v] of r.headers) out[k] = k in out ? `${out[k]}, ${v}` : v;
+  for (const r of rules) if (r.pattern.test(path)) for (const [k, v] of r.headers) {
+    if (v === null) delete out[k];
+    else out[k] = k in out ? `${out[k]}, ${v}` : v;
+  }
   return out;
 }
 
