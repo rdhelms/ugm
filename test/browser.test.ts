@@ -626,8 +626,10 @@ describe('the browser host', () => {
     await page.waitForSelector('#states li');
     // A narrow window has the game first, then the choice of view, then its panels.
     await page.setViewportSize({ width: 390, height: 800 });
-    const [game, views, tools] = [await box('#game'), await box('#views'), await box('#tools')];
-    assert.ok(game.y + game.height <= views.y && views.y + views.height <= tools.y);
+    // All are measured at one moment, and once the page has the new width, which it may take only after setViewportSize has ended.
+    await page.waitForFunction(() => innerWidth === 390);
+    const [game, views, tools] = await page.evaluate(() => ['game', 'views', 'tools'].map((id) => document.getElementById(id)!.getBoundingClientRect().toJSON() as DOMRect));
+    assert.ok(game.bottom <= views.top && views.bottom <= tools.top, `the game ends at ${game.bottom}, the choice of view is from ${views.top} to ${views.bottom}, and its panels start at ${tools.top}`);
     await context.close();
   });
 
