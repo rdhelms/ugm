@@ -28,7 +28,8 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
   out feeds: u1;         // it shows or stores the stream from the main memory
 
   mem ram: u32[RAM_WORDS];
-  mem place: u9[128];    // nds.ugm: the page of `ram` at each place that the engines use
+  mem place: u9[128];    // nds.ugm: the page of `ram` at each place that the engines use, and a second one
+  mem beside: u9[128];
   mem feed: u32[128];    // the stream's line
   mem solid: u24[16384]; // the 3D engine's last 64 lines: colour, and 5 bits of opacity above
   mem picture: u24[98304];
@@ -40,7 +41,8 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
   // 21 a half-transparent object, 22 it has an opacity of its own, in bits 27..23.
   mem top: u32[256];
   mem next: u32[256];
-  // A dot of an object: bits 17..0 its colour, 19..18 its priority, 20 there is one, 21 to 27 as above, 28 it is in a mosaic.
+  // A dot of an object: bits 17..0 its colour, 19..18 its priority, 20 there is one, 21 to 27 as above, 28 it is in a mosaic,
+  // which an object also is where one sees through it.
   mem dots: u32[256];
   mem marked: u1[256];   // an object of the kind that makes a window is there
   mem mask: u6[256];     // the layers that the windows let through, and bit 5 the effects
@@ -118,22 +120,27 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
 
   fn widened(c: u15) -> u18 { return cat(c[14:10], 1'd0, c[9:5], 1'd0, c[4:0], 1'd0); }
 
+  // The highest bit of a palette's colour is the lowest of its green.
+  fn painted(c: u16) -> u18 { return cat(c[14:10], 1'd0, c[9:5], c[15], c[4:0], 1'd0); }
+
   // The word of the backgrounds' memory, and of the objects', that holds a byte.
   fn ground(a: u19) -> u32 {
-    return ram[cat(place[B == 0 ? cat(2'd0, a[18:14]) : cat(4'b0100, a[16:14])], a[13:2])];
+    let k = B == 0 ? cat(2'd0, a[18:14]) : cat(4'b0100, a[16:14]);
+    return ram[cat(place[k], a[13:2])] | ram[cat(beside[k], a[13:2])];
   }
   fn shape(a: u18) -> u32 {
-    return ram[cat(place[B == 0 ? 7'd40 + zext(a[17:14], 7) : cat(4'b0111, a[16:14])], a[13:2])];
+    let k = B == 0 ? 7'd40 + zext(a[17:14], 7) : cat(4'b0111, a[16:14]);
+    return ram[cat(place[k], a[13:2])] | ram[cat(beside[k], a[13:2])];
   }
   fn half_of(w: u32, high: u1) -> u16 { return high ? w[31:16] : w[15:0]; }
   fn byte_of(w: u32, k: u2) -> u8 { return (w >> cat(k, 3'd0))[7:0]; }
 
   // Colour k of the palette of the backgrounds (0) or the objects (1), and of the large palettes.
   fn colour(second: u1, k: u8) -> u18 {
-    return widened(half_of(ram[cat(PALETTE, 3'd0, B, second, k[7:1])], k[0])[14:0]);
+    return painted(half_of(ram[cat(PALETTE, 3'd0, B, second, k[7:1])], k[0]));
   }
   fn colour_of_large(p: u9, part: u1, k: u12) -> u18 {
-    return widened(half_of(ram[cat(p, part, k[11:1])], k[0])[14:0]);
+    return painted(half_of(ram[cat(p, part, k[11:1])], k[0]));
   }
 
   // ------------------------------------------------------------------------------------------------------------------
@@ -380,6 +387,7 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
         let a = base + ((control[6] ? (zext(v, 18) << wide) | zext(u, 18) : control[5] ? zext(cat(v, 2'd0, u), 18) : zext(cat(v, 1'd0, u), 18)) << 1);
         let c = half_of(shape(a), a[1]);
         if c[15] { dots[x] = cat(3'd0, w0[12], zext(w1[15:12], 5) + 1, 1'd1, 1'd0, 1'd1, priority, widened(c[14:0])); }
+        else if !old[20] && w0[12] { dots[x] = 32'd1 << 28; }
       } else {
         let colours = w0[13];
         let tile = control[4] ? (number << (3'd5 + zext(control[21:20], 3))) + (((zext(v[5:3], 18) << (wide - 3)) | zext(u[5:3], 18)) << (colours ? 3'd6 : 3'd5))
@@ -393,7 +401,7 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
             let rgb = colours && control[31] ? colour_of_large(place[B == 0 ? 7'd106 : 7'd109], 0, cat(w1[15:12], c)) : colour(1, colours ? c : cat(w1[15:12], c[3:0]));
             dots[x] = cat(3'd0, w0[12], 5'd0, 1'd0, how == 1, 1'd1, priority, rgb);
           }
-        }
+        } else if !old[20] && w0[12] && how != 2 { dots[x] = 32'd1 << 28; }
       }
     }
   }
@@ -410,7 +418,7 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
       var kept: u32 = 0;
       for x: u9 in 0 .. 256 {
         if x[7:0] % size == 0 { kept = dots[x[7:0]]; }
-        if dots[x[7:0]][28] { dots[x[7:0]] = kept; }
+        if dots[x[7:0]][28] && kept[28] { dots[x[7:0]] = kept; }
       }
     }
   }
@@ -447,16 +455,18 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
   fn at_most_16(x: u5) -> u6 { return x > 16 ? 6'd16 : zext(x, 6); }
   // a and b in parts of `whole` (a power of 2, by its bits), channel by channel.
   fn mixed(a: u18, ka: u6, b: u18, kb: u6, bits: u3) -> u18 {
-    let r = (zext(a[5:0], 13) * zext(ka, 13) + zext(b[5:0], 13) * zext(kb, 13)) >> bits;
-    let g = (zext(a[11:6], 13) * zext(ka, 13) + zext(b[11:6], 13) * zext(kb, 13)) >> bits;
-    let l = (zext(a[17:12], 13) * zext(ka, 13) + zext(b[17:12], 13) * zext(kb, 13)) >> bits;
+    let half = 13'd1 << (bits - 1);
+    let r = (zext(a[5:0], 13) * zext(ka, 13) + zext(b[5:0], 13) * zext(kb, 13) + half) >> bits;
+    let g = (zext(a[11:6], 13) * zext(ka, 13) + zext(b[11:6], 13) * zext(kb, 13) + half) >> bits;
+    let l = (zext(a[17:12], 13) * zext(ka, 13) + zext(b[17:12], 13) * zext(kb, 13) + half) >> bits;
     return cat(l > 63 ? 6'd63 : l[5:0], g > 63 ? 6'd63 : g[5:0], r > 63 ? 6'd63 : r[5:0]);
   }
-  fn brighter(c: u18, k: u6) -> u18 { return mixed(c, 16 - k, 18'h3FFFF, k, 4); }
-  fn darker(c: u18, k: u6) -> u18 {
-    let r = c[5:0] - (zext(c[5:0], 12) * zext(k, 12) >> 4)[5:0];
-    let g = c[11:6] - (zext(c[11:6], 12) * zext(k, 12) >> 4)[5:0];
-    let l = c[17:12] - (zext(c[17:12], 12) * zext(k, 12) >> 4)[5:0];
+  // `more` parts of 16 are added before the division.
+  fn brighter(c: u18, k: u6, more: u12) -> u18 { return ~darker(~c, k, more); }
+  fn darker(c: u18, k: u6, more: u12) -> u18 {
+    let r = c[5:0] - ((zext(c[5:0], 12) * zext(k, 12) + more) >> 4)[5:0];
+    let g = c[11:6] - ((zext(c[11:6], 12) * zext(k, 12) + more) >> 4)[5:0];
+    let l = c[17:12] - ((zext(c[17:12], 12) * zext(k, 12) + more) >> 4)[5:0];
     return cat(l, g, r);
   }
 
@@ -472,8 +482,8 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
     if effects && on_a {
       match effect[7:6] {
         1 => { if on_b { return mixed(a[17:0], at_most_16(weights[4:0]), b[17:0], at_most_16(weights[12:8]), 4); } }
-        2 => { return brighter(a[17:0], at_most_16(light)); }
-        3 => { return darker(a[17:0], at_most_16(light)); }
+        2 => { return brighter(a[17:0], at_most_16(light), 8); }
+        3 => { return darker(a[17:0], at_most_16(light), 7); }
         _ => { }
       }
     }
@@ -503,9 +513,9 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
       if capture[30] {
         let ka = a[15] ? at_most_16(capture[4:0]) : 6'd0;
         let kb = b[15] ? at_most_16(capture[12:8]) : 6'd0;
-        let r = (zext(a[4:0], 12) * zext(ka, 12) + zext(b[4:0], 12) * zext(kb, 12)) >> 4;
-        let g = (zext(a[9:5], 12) * zext(ka, 12) + zext(b[9:5], 12) * zext(kb, 12)) >> 4;
-        let l = (zext(a[14:10], 12) * zext(ka, 12) + zext(b[14:10], 12) * zext(kb, 12)) >> 4;
+        let r = (zext(a[4:0], 12) * zext(ka, 12) + zext(b[4:0], 12) * zext(kb, 12) + 8) >> 4;
+        let g = (zext(a[9:5], 12) * zext(ka, 12) + zext(b[9:5], 12) * zext(kb, 12) + 8) >> 4;
+        let l = (zext(a[14:10], 12) * zext(ka, 12) + zext(b[14:10], 12) * zext(kb, 12) + 8) >> 4;
         c = cat(ka != 0 || kb != 0, l > 31 ? 5'd31 : l[4:0], g > 31 ? 5'd31 : g[4:0], r > 31 ? 5'd31 : r[4:0]);
       }
       let to = line_at + cat(capture[19:18], 15'd0);
@@ -519,7 +529,7 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
 
   proc show(x: u8, c: u18) {
     let k = at_most_16(bright[4:0]);
-    let d = bright[15:14] == 1 ? brighter(c, k) : bright[15:14] == 2 ? darker(c, k) : c;
+    let d = bright[15:14] == 1 ? brighter(c, k, 0) : bright[15:14] == 2 ? darker(c, k, 0) : c;
     picture[cat(1'd0, row, x) + (upper ? 17'd0 : 17'd49152)] = cat(d[5:0], d[5:4], d[11:6], d[11:10], d[17:12], d[17:16]);
   }
 

@@ -1,0 +1,339 @@
+// The Nintendo DS's sound: 16 channels that play samples of 8 or 16 bits or of IMA's ADPCM from the ARM7's memory, of which
+// 8 to 13 can make a rectangular wave and 14 and 15 noise, their mixer, and the two units that write what is played back into the memory.
+//
+// Each channel has the time of its next sample in `due`, so that a tick in which no sample ends costs next to nothing. The mixer's
+// sum is taken when the output or a capture unit needs it. The output has 10 bits, as on the console, 32728.5 times a second.
+//
+// Sources: GBATEK by Martin Korth. Evidence: the claims in claims.json.
+//
+// Not described: more than one sample of a channel within a tick; how many words the console's queues hold ahead of what is played,
+// so that a program that changes a sample just before it is played is heard sooner here; and that the "hold" flag lets the level
+// fall to 0 for two samples when the next sound starts.
+
+component nds_sound(RAM_WORDS: u32 = 4096) {
+  mem ram: u32[RAM_WORDS];
+  mem page: u24[32768];
+
+  in go: u1;
+  in write: u1;
+  in at: u24;
+  in lanes: u4;
+  in value: u32;
+  out read: u32;
+
+  out strobe: u1;        // `left` and `right` have a new value
+  out left: u16;
+  out right: u16;
+
+  reg spoke: u1;
+  reg heard_left: u16;
+  reg heard_right: u16;
+
+  mem control: u32[16];
+  mem source: u27[16];
+  mem reload: u16[16];
+  mem again: u16[16];    // where a loop begins, in words
+  mem length: u22[16];
+
+  // What each channel does. `spot` counts samples, or half bytes with the header's 8 for ADPCM; it is negative before the first.
+  reg sounding: u16;
+  mem due: u32[16];
+  mem spot: u32[16];
+  mem level: u16[16];
+  mem guess: u16[16];    // ADPCM's last value and its place in the table of steps, and the two at the loop's begin
+  mem pace: u7[16];
+  mem guess_again: u16[16];
+  mem pace_again: u7[16];
+  mem noise: u15[16];
+
+  // The time, of which 5 units pass in a tick: 2 clocks of the bus each.
+  reg time: u32;
+  reg nearest: u32;      // no sample ends before this
+  reg beat: u11;         // clocks since the last output
+
+  reg master: u16;
+  reg bias: u10 = 0x200; // as the console's own start-up leaves it
+  mem capture: u8[2];
+  mem store: u27[2];
+  mem store_length: u16[2];
+  mem store_spot: u19[2]; // in bytes
+  mem store_due: u32[2];
+
+  reg sum_left: u32;     // 8 bits of fraction
+  reg sum_right: u32;
+
+  comb {
+    read = go ? register() : 32'd0;
+    strobe = spoke;
+    left = heard_left;
+    right = heard_right;
+  }
+
+  fn register() -> u32 {
+    if at[23:8] == 16'h0004 { return at[3:2] == 0 ? control[at[7:4]] : 32'd0; }
+    match at {
+      24'h000500 => { return zext(master, 32); }
+      24'h000504 => { return zext(bias, 32); }
+      24'h000508 => { return zext(cat(capture[1], capture[0]), 32); }
+      24'h000510 => { return zext(store[0], 32); }
+      24'h000518 => { return zext(store[1], 32); }
+      _ => { return 0; }
+    }
+  }
+
+  fn entry(a: u27) -> u24 { return page[cat(2'd0, a[26:14])]; }
+  fn word_at(a: u27) -> u32 {
+    let e = entry(a);
+    return e[9] ? ram[cat(e[8:0], a[13:2])] : 32'd0;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The channels
+
+  fn format(k: u4) -> u2 { return control[k][30:29]; }
+  // Units of `spot` in a word, as a power of two.
+  fn units(k: u4) -> u3 { let f = format(k); return f == 0 ? 3'd2 : f == 1 ? 3'd1 : 3'd3; }
+
+  const STEPS: u16[89] = [0x0007, 0x0008, 0x0009, 0x000A, 0x000B, 0x000C, 0x000D, 0x000E, 0x0010, 0x0011, 0x0013, 0x0015,
+    0x0017, 0x0019, 0x001C, 0x001F, 0x0022, 0x0025, 0x0029, 0x002D, 0x0032, 0x0037, 0x003C, 0x0042, 0x0049, 0x0050, 0x0058, 0x0061,
+    0x006B, 0x0076, 0x0082, 0x008F, 0x009D, 0x00AD, 0x00BE, 0x00D1, 0x00E6, 0x00FD, 0x0117, 0x0133, 0x0151, 0x0173, 0x0198, 0x01C1,
+    0x01EE, 0x0220, 0x0256, 0x0292, 0x02D4, 0x031C, 0x036C, 0x03C3, 0x0424, 0x048E, 0x0502, 0x0583, 0x0610, 0x06AB, 0x0756, 0x0812,
+    0x08E0, 0x09C3, 0x0ABD, 0x0BD0, 0x0CFF, 0x0E4C, 0x0FBA, 0x114C, 0x1307, 0x14EE, 0x1706, 0x1954, 0x1BDC, 0x1EA5, 0x21B6, 0x2515,
+    0x28CA, 0x2CDF, 0x315B, 0x364B, 0x3BB9, 0x41B2, 0x4844, 0x4F7E, 0x5771, 0x602F, 0x69CE, 0x7462, 0x7FFF];
+
+  proc begin(k: u4) {
+    sounding = sounding | (16'd1 << k);
+    spot[k] = format(k) == 3 ? 32'hFFFFFFFF : 32'hFFFFFFFD;
+    noise[k] = 0x7FFF;
+    due[k] = time + 65536 - zext(reload[k], 32);
+    nearest = time;
+  }
+  proc finish(k: u4) {
+    sounding = sounding & ~(16'd1 << k);
+    if !control[k][15] { level[k] = 0; }
+  }
+
+  // The next sample of channel k.
+  proc advance(k: u4) {
+    let f = format(k);
+    var s: u32 = spot[k] + 1;
+    if f == 3 {
+      if k >= 14 {
+        let x = noise[k];
+        level[k] = x[0] ? 16'h8001 : 16'h7FFF;
+        noise[k] = x[0] ? cat(1'd0, x[14:1]) ^ 15'h6000 : cat(1'd0, x[14:1]);
+      } else if k >= 8 { level[k] = zext(s[2:0], 4) + zext(control[k][26:24], 4) >= 7 && control[k][26:24] != 7 ? 16'h7FFF : 16'h8001; }
+      spot[k] = s;
+      return;
+    }
+    let start = zext(again[k], 32) << units(k);
+    let end = (zext(again[k], 32) + zext(length[k], 32)) << units(k);
+    if sge(s, end) && control[k][28:27] != 0 {
+      if control[k][28] {
+        finish(k);
+        return;
+      }
+      s = start;
+      if f == 2 {
+        guess[k] = guess_again[k];
+        pace[k] = pace_again[k];
+      }
+    }
+    if s + 1 == end && control[k][28] { control[k] = control[k] & 32'h7FFFFFFF; }
+    spot[k] = s;
+    if s[31] { return; }
+    let a = source[k] + (f == 0 ? s[26:0] : f == 1 ? cat(s[25:0], 1'd0) : zext(s[27:1], 27));
+    let w = word_at(a) >> cat(a[1:0], 3'd0);
+    if f == 0 { level[k] = cat(w[7:0], 8'd0); }
+    else if f == 1 { level[k] = w[15:0]; }
+    else if s < 8 {
+      if s == 0 {
+        guess[k] = w[15:0];
+        pace[k] = w[22:16] > 88 ? 7'd88 : w[22:16];
+      }
+    } else {
+      if s == start {
+        guess_again[k] = guess[k];
+        pace_again[k] = pace[k];
+      }
+      let n = s[0] ? w[7:4] : w[3:0];
+      let step = zext(STEPS[pace[k]], 32);
+      let far = (step >> 3) + (n[0] ? step >> 2 : 32'd0) + (n[1] ? step >> 1 : 32'd0) + (n[2] ? step : 32'd0);
+      let old = sext(guess[k], 32);
+      let new = n[3] ? old - far : old + far;
+      let kept = n[3] ? (slt(new, -32'h7FFF) ? -32'h7FFF : new) : (sgt(new, 32'h7FFF) ? 32'h7FFF : new);
+      guess[k] = kept[15:0];
+      level[k] = kept[15:0];
+      let p = zext(pace[k], 8);
+      pace[k] = !n[2] ? (p == 0 ? 7'd0 : (p - 1)[6:0]) : p + zext(n[1:0], 8) * 2 + 2 > 88 ? 7'd88 : (p + zext(n[1:0], 8) * 2 + 2)[6:0];
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The mixer
+
+  fn full(v: u7) -> u32 { return v == 127 ? 32'd128 : zext(v, 32); }
+  // A channel's level after its volume, with 11 bits of fraction.
+  fn loud(k: u4) -> u32 {
+    let c = control[k];
+    let part: u3 = c[9:8] == 3 ? 3'd4 : zext(c[9:8], 3);
+    return sar(sext(level[k], 32) << 4, part) * full(c[6:0]);
+  }
+  fn adds(u: u1) -> u1 { return capture[u][7] && capture[u][0]; }
+
+  proc mix() {
+    sum_left = 0;
+    sum_right = 0;
+    for k: u5 in 0 .. 16 {
+      let c = k[3:0];
+      if level[c] != 0 {
+        // Channels 1 and 3 can be kept out, or be added to the one before.
+        let pair = c == 1 || c == 3;
+        if !(pair && ((master >> (c == 1 ? 4'd12 : 4'd13))[0] || adds(c[1]))) {
+          var x: u32 = loud(c);
+          if (c == 0 || c == 2) && adds(c[1]) && (sounding >> c)[0] { x = x + loud(c + 1); }
+          let p = full(control[c][22:16]);
+          sum_left = sum_left + sar(sar(x, 3) * (128 - p), 7);
+          sum_right = sum_right + sar(sar(x, 3) * p, 7);
+        }
+      }
+    }
+  }
+  fn alone(k: u4, on_right: u1) -> u32 {
+    let p = full(control[k][22:16]);
+    return sar(sar(loud(k), 3) * (on_right ? p : 128 - p), 7);
+  }
+  fn chosen(from: u2, sum: u32, on_right: u1) -> u32 {
+    match from {
+      0 => { return sum; }
+      1 => { return alone(1, on_right); }
+      2 => { return alone(3, on_right); }
+      _ => { return alone(1, on_right) + alone(3, on_right); }
+    }
+  }
+  // The speakers' value: 10 bits, here with 0 in the middle and 6 zeros below.
+  fn spoken(x: u32) -> u16 {
+    let v = (master[15] ? sar(x, 8) * full(master[6:0]) : 32'd0);
+    let y = sar(v, 13) + zext(bias, 32);
+    let z = slt(y, 0) ? 10'd0 : sgt(y, 1023) ? 10'd1023 : y[9:0];
+    return cat(z - 10'd512, 6'd0);
+  }
+
+  // Unit u writes a sample.
+  proc record(u: u1) {
+    let how = capture[u];
+    var x: u32 = 0;
+    if how[1] {
+      let k = cat(2'd0, u, 1'd0);
+      let a = sar(loud(k), 3);
+      let b = sar(loud(k + 1), 3);
+      x = how[0] ? sext((a + b)[23:0], 32) : slt(a, 0) && slt(b, 0) ? -32'h800000 : a;
+    } else {
+      mix();
+      x = u ? sum_right : sum_left;
+      x = slt(x, -32'h800000) ? -32'h800000 : sgt(x, 32'h7FFFFF) ? 32'h7FFFFF : x;
+    }
+    let bytes = how[3];
+    let size = zext(store_length[u] == 0 ? 16'd1 : store_length[u], 19) << 2;
+    let a = store[u] + zext(store_spot[u], 27);
+    // Rounded towards 0.
+    let near = bytes ? sar(slt(x, 0) ? x + 32'hFFFF : x, 16) : sar(slt(x, 0) ? x + 32'hFF : x, 8);
+    let e = entry(a);
+    if e[10] {
+      let i = cat(e[8:0], a[13:2]);
+      let shift = cat(a[1:0], 3'd0);
+      let hole = (bytes ? 32'hFF : 32'hFFFF) << shift;
+      ram[i] = ram[i] & ~hole | (near << shift) & hole;
+    }
+    let next = store_spot[u] + (bytes ? 19'd1 : 19'd2);
+    if next >= size {
+      store_spot[u] = 0;
+      if how[2] { capture[u] = how & 0x7F; }
+    } else { store_spot[u] = next; }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+
+  tick {
+    spoke = 0;
+    time = time + 5;
+    if sge(time, nearest) && (sounding != 0 || capture[0][7] || capture[1][7]) {
+      nearest = time + 65536;
+      for k: u5 in 0 .. 16 {
+        let c = k[3:0];
+        if (sounding >> c)[0] {
+          if sge(time, due[c]) {
+            advance(c);
+            due[c] = due[c] + 65536 - zext(reload[c], 32);
+            if slt(due[c], time) { due[c] = time; }
+          }
+          if slt(due[c], nearest) { nearest = due[c]; }
+        }
+      }
+      for k: u2 in 0 .. 2 {
+        let u = k[0];
+        if capture[u][7] {
+          if sge(time, store_due[u]) {
+            record(u);
+            store_due[u] = store_due[u] + 65536 - zext(reload[cat(2'd0, u, 1'd1)], 32);
+            if slt(store_due[u], time) { store_due[u] = time; }
+          }
+          if slt(store_due[u], nearest) { nearest = store_due[u]; }
+        }
+      }
+    }
+
+    beat = beat + 10;
+    if beat >= 1024 {
+      beat = beat - 1024;
+      spoke = 1;
+      mix();
+      heard_left = spoken(chosen(master[9:8], sum_left, 0));
+      heard_right = spoken(chosen(master[11:10], sum_right, 1));
+    }
+
+    if go && write {
+      if at[23:8] == 16'h0004 {
+        let k = at[7:4];
+        match at[3:2] {
+          0 => {
+            let was = control[k][31];
+            control[k] = nds_put(control[k], value, lanes) & 32'hFF7F837F;
+            if control[k][31] && !was { begin(k); }
+            if !control[k][31] && was || !(sounding >> k)[0] && !control[k][15] { finish(k); }
+          }
+          1 => { source[k] = nds_put(zext(source[k], 32), value, lanes)[26:0] & 27'h7FFFFFC; }
+          2 => {
+            let v = nds_put(cat(again[k], reload[k]), value, lanes);
+            again[k] = v[31:16];
+            reload[k] = v[15:0];
+          }
+          _ => { length[k] = nds_put(zext(length[k], 32), value, lanes)[21:0]; }
+        }
+      }
+      match at {
+        24'h000500 => { master = nds_put(zext(master, 32), value, lanes)[15:0] & 0xBF7F; }
+        24'h000504 => { bias = nds_put(zext(bias, 32), value, lanes)[9:0]; }
+        24'h000508 => {
+          for k: u2 in 0 .. 2 {
+            let u = k[0];
+            if (lanes >> k)[0] {
+              let v = (value >> cat(k, 3'd0))[7:0] & 0x8F;
+              if v[7] && !capture[u][7] {
+                store_spot[u] = 0;
+                store_due[u] = time + 65536 - zext(reload[cat(2'd0, u, 1'd1)], 32);
+                nearest = time;
+              }
+              capture[u] = v;
+            }
+          }
+        }
+        24'h000510 => { store[0] = nds_put(zext(store[0], 32), value, lanes)[26:0] & 27'h7FFFFFC; }
+        24'h000514 => { store_length[0] = nds_put(zext(store_length[0], 32), value, lanes)[15:0]; }
+        24'h000518 => { store[1] = nds_put(zext(store[1], 32), value, lanes)[26:0] & 27'h7FFFFFC; }
+        24'h00051C => { store_length[1] = nds_put(zext(store_length[1], 32), value, lanes)[15:0]; }
+        _ => { }
+      }
+    }
+  }
+}

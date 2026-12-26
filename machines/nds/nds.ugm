@@ -19,8 +19,8 @@
 // Sources: GBATEK by Martin Korth. Derived from SkyEmu's Nintendo DS (MIT). Evidence: the claims in claims.json.
 //
 // Not described: the wireless network, whose registers read 0; a cartridge in the Game Boy Advance's slot, and the console's Game
-// Boy Advance mode; the microphone, which hears nothing; the caches; two banks of the picture memory at one place, of
-// which the first counts; the palettes and the objects again after each 2 KiB; the sleep of the whole console; that a program
+// Boy Advance mode; the microphone, which hears nothing; the caches; two banks of the picture memory at one
+// place for the ARM7 or for the textures, of which the first counts, and three at one place; the palettes and the objects again after each 2 KiB; the sleep of the whole console; that a program
 // turns off a part of the picture's hardware; and what the encryption of the cartridge's bus does, which neither side sees.
 
 component nds {
@@ -63,6 +63,7 @@ component nds {
   // 40: engine A's objects, 56: engine B's, 64: the textures, 96: their palettes, 104: the large palettes of engine A's
   // backgrounds, 106: of its objects, 107: of engine B's backgrounds, 109: of its objects, 112: the ARM7's.
   mem place: u9[128];
+  mem beside: u9[128];   // the page of a second bank at the same place: writes go to both, and reads are the OR of both
   mem bank: u8[9];
   reg plain: u41;        // the pages that the ARM9 sees one after the other
   reg shared: u2;        // which processor has the shared work memory
@@ -83,14 +84,16 @@ component nds {
   inst cartridge: nds_cartridge;
   inst serial: nds_serial(RAM_WORDS = WORDS, ram = ram);
 
+  inst sound: nds_sound(RAM_WORDS = WORDS, ram = ram, page = page7);
   inst solids: nds_geometry(RAM_WORDS = WORDS, ram = ram, place = place, solid = solid, queued = queued, queue_addr = queue_addr,
     queue_data = queue_data);
-  inst plane_a: nds_plane(RAM_WORDS = WORDS, ram = ram, place = place, feed = feed, solid = solid, picture = picture);
-  inst plane_b: nds_plane(B = 1, RAM_WORDS = WORDS, ram = ram, place = place, feed = feed, solid = solid, picture = picture);
+  inst plane_a: nds_plane(RAM_WORDS = WORDS, ram = ram, place = place, beside = beside, feed = feed, solid = solid, picture = picture);
+  inst plane_b: nds_plane(B = 1, RAM_WORDS = WORDS, ram = ram, place = place, beside = beside, feed = feed, solid = solid, picture = picture);
 
   host clock main(ticks = 16756991, seconds = 5);
   host video screens(memory = picture, width = 256, height = 384, frame = shown);
   host pointer stylus(video = screens, x = pointer_x, y = pointer_y, buttons = pointer_buttons);
+  host audio speaker(samples = 16756991, seconds = 512, strobe = sound.strobe, channels = [sound.left, sound.right]);
   host media cartridge(memory = cartridge.page, length = cartridge.words, at = cartridge.page_at, fetch = cartridge.page_fetch);
   host media start_rom(memory = start);
   host media arm9_rom(memory = functions9);
@@ -135,6 +138,9 @@ component nds {
   wire at7: u24;
   wire lanes7: u4;
   wire value7: u32;
+  wire twin: u1;         // the ARM9 is at a place with two banks
+  wire twin_place: u7;
+  wire twin_word: u12;
   wire card7: u1;        // the ARM7 has the cartridge
   wire changing: u1;     // the memory's map is not ready
   wire v_ends: u1;
@@ -161,6 +167,11 @@ component nds {
     lanes7 = own7 ? lanes_of(system7.size, a7[1:0]) : lanes_of(arm7.size, a7[1:0]);
     value9 = own9 ? system9.dout : arm9.dout;
     value7 = own7 ? system7.dout : arm7.dout;
+
+    twin_place = seen_at(a9[23:14]);
+    twin_word = a9[13:2];
+    twin = (own9 || arm9.request) && a9[27:24] == 6 && beside[twin_place] != ZEROS;
+    let twins = twin ? ram[cat(place[twin_place], twin_word)] | ram[cat(beside[twin_place], twin_word)] : 32'hFFFFFFFF;
 
     let mapped = cat(control9[18], control9[16]) == control_was && dtcm9 == dtcm_was && itcm9 == itcm_was;
     changing = !ready || !mapped || vram_changed || next9 != end9 || next7 != end7 || (go9 && write9 && at9[23:4] == 20'h24);
@@ -198,6 +209,11 @@ component nds {
     serial.at = at7;
     serial.lanes = lanes7;
     serial.value = value7;
+    sound.go = go7;
+    sound.write = write7;
+    sound.at = at7;
+    sound.lanes = lanes7;
+    sound.value = value7;
     serial.keys = keys;
     serial.touched = pointer_buttons[0] && pointer_y >= 192;
     serial.touch_x = pointer_x[7:0];
@@ -266,10 +282,10 @@ component nds {
 
     // Where nothing answers, a cartridge's slot reads ones.
     let read9 = system9.read | ipc.read9 | maths.read | solids.read | plane_a.read | plane_b.read | own9_register(go9, at9) | (card7 ? 32'd0 : cartridge.read);
-    let read7 = system7.read | ipc.read7 | serial.read | own7_register(go7, at7) | (card7 ? cartridge.read : 32'd0);
-    system9.din = go9 ? read9 : a9[27:24] == 4 ? 32'd0 : 32'hFFFFFFFF;
+    let read7 = system7.read | ipc.read7 | serial.read | sound.read | own7_register(go7, at7) | (card7 ? cartridge.read : 32'd0);
+    system9.din = go9 ? read9 : a9[27:24] == 4 ? 32'd0 : twins;
     system7.din = go7 ? read7 : a7[27:24] == 4 ? 32'd0 : 32'hFFFFFFFF;
-    arm9.din = go9 ? read9 : a9[27:24] == 4 ? 32'd0 : 32'hFFFFFFFF;
+    arm9.din = go9 ? read9 : a9[27:24] == 4 ? 32'd0 : twins;
     arm7.din = go7 ? read7 : a7[27:24] == 4 ? 32'd0 : 32'hFFFFFFFF;
     arm9.wait = own9;
     arm7.wait = own7;
@@ -368,15 +384,20 @@ component nds {
   }
 
   proc place_banks() {
-    for k: u8 in 0 .. 128 { place[k[6:0]] = ZEROS; }
+    for k: u8 in 0 .. 128 { place[k[6:0]] = ZEROS; beside[k[6:0]] = ZEROS; }
     var seen: u41 = 0;
     for q: u6 in 0 .. 41 {
       let p = 40 - q;
       let to = use_of(p);
       if to == 126 { seen = seen | (41'd1 << p); }
-      else if to != 127 { place[to] = 9'd256 + zext(p, 9); }
+      else if to != 127 { beside[to] = place[to]; place[to] = 9'd256 + zext(p, 9); }
     }
     plain = seen;
+  }
+
+  // The place of a page of the ARM9's that shows engine A's backgrounds, B's, A's objects or B's.
+  fn seen_at(k: u10) -> u7 {
+    return k[8:7] == 0 ? cat(2'd0, k[4:0]) : k[8:7] == 1 ? cat(4'b0100, k[2:0]) : k[8:7] == 2 ? 7'd40 + zext(k[3:0], 7) : cat(4'b0111, k[2:0]);
   }
 
   // An entry: how long a byte or halfword, a word, and an instruction take, and what is there.
@@ -403,13 +424,9 @@ component nds {
       }
       5 => { return there(8, 10, 9, READ | WRITE | NO_BYTES, 309); }
       6 => {
-        match k[9:7] {
-          0 => { return picture_page(place[cat(2'd0, k[4:0])], NO_BYTES); }
-          1 => { return picture_page(place[cat(4'b0100, k[2:0])], NO_BYTES); }
-          2 => { return picture_page(place[7'd40 + zext(k[3:0], 7)], NO_BYTES); }
-          3 => { return picture_page(place[cat(4'b0111, k[2:0])], NO_BYTES); }
-          _ => { return picture_page(k[5:0] < 41 && (plain >> k[5:0])[0] ? 9'd256 + zext(k[5:0], 9) : ZEROS, NO_BYTES); }
-        }
+        if k[9] { return picture_page(k[5:0] < 41 && (plain >> k[5:0])[0] ? 9'd256 + zext(k[5:0], 9) : ZEROS, NO_BYTES); }
+        let to = seen_at(k[9:0]);
+        return beside[to] != ZEROS ? 24'd0 : picture_page(place[to], NO_BYTES);
       }
       7 => { return there(8, 8, 7, READ | WRITE | NO_BYTES, 310); }
       4 | 8 | 9 | 10 => { return 0; }
@@ -487,6 +504,12 @@ component nds {
         24'h000304 => { power = nds_put(zext(power, 32), v, lanes9)[15:0] & 16'h820F; }
         _ => { }
       }
+    }
+    if twin && write9 && (lanes9 & (lanes9 - 1)) != 0 {
+      let a = cat(place[twin_place], twin_word);
+      let b = cat(beside[twin_place], twin_word);
+      ram[a] = nds_put(ram[a], value9, lanes9);
+      ram[b] = nds_put(ram[b], value9, lanes9);
     }
     if go7 && write7 {
       let v = value7;

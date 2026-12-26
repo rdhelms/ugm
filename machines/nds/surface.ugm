@@ -6,7 +6,7 @@
 // with its texture and the test of its depth; and then the marks at the edges, fog, and the softening of the edges, in which a
 // dot at the edge of a polygon lets a part of the dot behind it through. For that, the dot behind is kept as well.
 //
-// Which dots the slanted edges of a polygon cover is as Jonathan Archer Barroso's nds-interp found it on the console (MIT), and
+// Which dots the slanted edges of a polygon cover is as Ivan Roberto de Oliveira's nds-interp found it on the console (MIT), and
 // checks/nds-interp.ts compares it with the recordings there.
 //
 // Sources: GBATEK by Martin Korth; nds-interp. Evidence: the claims in claims.json.
@@ -19,6 +19,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
   mem place: u9[128];
   mem solid: u24[16384];   // 64 lines: colour, and 5 bits of opacity above
 
+  in v_blank: u1;
   in go: u1;
   in write: u1;
   in at: u24;
@@ -49,6 +50,10 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
   mem texel_t: u16[32768];
   mem colour: u27[32768];
 
+  // What the program has written to the registers, by bits 7 to 2 of their addresses, and to the control register. It
+  // counts from the end of a picture on.
+  mem given: u32[64];
+  reg asked: u16;
   reg control: u16;
   reg late: u1;
   reg full: u1;
@@ -92,7 +97,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
   comb { read = go ? register() : 32'd0; }
 
   fn register() -> u32 {
-    if at == 24'h000060 { return zext(cat(control[14], full, late, control[11:0]), 32); }
+    if at == 24'h000060 { return zext(cat(asked[14], full, late, asked[11:0]), 32); }
     if at == 24'h000320 { return 46; }
     return 0;
   }
@@ -120,10 +125,15 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
   fn seen_way(at_dot: u64, all: u64, wa: u16, wb: u16, bits: u6) -> u64 {
     if at_dot >= all { return 64'h40000000; }
     let straight = (at_dot << 30) / all + 1;
-    if wa == wb { return straight; }
+    if wa == wb && wa[7:0] == 0 { return straight; }
     let up = at_dot * zext(wa, 64);
     let whole = up + (all - at_dot) * zext(wb, 64);
     return whole == 0 ? straight : ((up << bits) / whole) << (30 - bits);
+  }
+  fn down_way(at_dot: u64, all: u64, wa: u64, wb: u64) -> u64 {
+    if at_dot >= all { return 64'h40000000; }
+    if wa == wb && wa[6:0] == 0 { return (at_dot << 30) / all + 1; }
+    let odd = wa[0] && !wb[0]; let n = wa >> 1; let da = odd ? (wa + 1) >> 1 : wa >> 1; let db = wb >> 1; let u = at_dot * n; let w = at_dot * da + (all - at_dot) * db; return w == 0 ? (at_dot << 30) / all + 1 : ((u << 9) / w) << 21;
   }
   fn straight_way(at_dot: u64, all: u64) -> u64 { return at_dot >= all ? 64'h40000000 : (at_dot << 30) / all + 1; }
 
@@ -168,7 +178,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
     let all = zext(dx >= dy ? dx : dy, 64);
     let wa = weight[a];
     let wb = weight[b];
-    let way = seen_way(far, all, wa, wb, 9);
+    let way = down_way(far, all, zext(wa, 64), zext(wb, 64));
     edge_w[e] = between(zext(wa, 32), zext(wb, 32), way)[15:0];
     edge_z[e] = between_depths(depth[a], depth[b], by_w ? way : straight_way(far, all));
     edge_s[e] = between(sext(texel_s[a], 32), sext(texel_s[b], 32), way)[15:0];
@@ -396,7 +406,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
             }
           }
           if drawn {
-            let way = wl == wr ? even : seen_way(far, length, wl, wr, 8);
+            let way = wl == wr && wl[6:0] == 0 ? even : seen_way(far, length, wl, wr, 8);
             let mixed = between_colours(edge_colour[0], edge_colour[1], way);
             var c: u18 = cat(mixed[26:21], mixed[17:12], mixed[8:3]);
             var k: u5 = opacity;
@@ -556,27 +566,24 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
 
   tick {
     if go && write {
-      match at {
-        24'h000060 => {
-          let v = nds_put(zext(control, 32), value, lanes)[15:0];
-          control = v & 16'h4FFF;
-          if lanes[1] && value[12] { late = 0; }
-          if lanes[1] && value[13] { full = 0; }
-        }
-        24'h000340 => { if lanes[0] { least = value[4:0]; } }
-        24'h000350 => { back = nds_put(back, value, lanes); }
-        24'h000354 => {
-          let v = nds_put(cat(back_scroll, back_depth), value, lanes);
-          back_depth = v[15:0];
-          back_scroll = v[31:16];
-        }
-        24'h000358 => { fog = nds_put(fog, value, lanes); }
-        24'h00035C => { fog_from = nds_put(zext(fog_from, 32), value, lanes)[14:0]; }
-        _ => { }
+      if at == 24'h000060 {
+        asked = nds_put(zext(asked, 32), value, lanes)[15:0] & 16'h4FFF;
+        if lanes[1] && value[12] { late = 0; }
+        if lanes[1] && value[13] { full = 0; }
       }
-      if at[23:4] == 20'h00033 { edge_colours[at[3:2]] = nds_put(edge_colours[at[3:2]], value, lanes); }
-      if at[23:5] == 19'h0001B { density[at[4:2]] = nds_put(density[at[4:2]], value, lanes); }
-      if at[23:6] == 18'h0000E { toon[at[5:2]] = nds_put(toon[at[5:2]], value, lanes); }
+      if at >= 24'h000330 && at < 24'h0003C0 { given[at[7:2]] = nds_put(given[at[7:2]], value, lanes); }
+    }
+    if v_blank {
+      control = asked;
+      for k: u3 in 0 .. 4 { edge_colours[k[1:0]] = given[6'd12 + zext(k, 6)]; }
+      least = given[16][4:0];
+      back = given[20];
+      back_depth = given[21][15:0];
+      back_scroll = given[21][31:16];
+      fog = given[22];
+      fog_from = given[23][14:0];
+      for k: u4 in 0 .. 8 { density[k[2:0]] = given[6'd24 + zext(k, 6)]; }
+      for k: u5 in 0 .. 16 { toon[k[3:0]] = given[6'd32 + zext(k, 6)]; }
     }
     if overflow { full = 1; }
     if draw {

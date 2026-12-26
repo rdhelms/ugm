@@ -140,6 +140,7 @@ component nds_geometry(RAM_WORDS: u32 = 4096) {
   comb {
     low = held < 128;
     calls = wants == 1 && held < 128 || wants == 2 && held == 0;
+    surface.v_blank = v_blank;
     surface.go = go;
     surface.write = write;
     surface.at = at;
@@ -473,11 +474,11 @@ component nds_geometry(RAM_WORDS: u32 = 4096) {
           made = made + 1;
         }
         if slt(dv, 0) != slt(du, 0) && made < 12 {
-          // From the vertex that is inside to the other, so that two polygons at one edge are cut in the same place.
-          let a = slt(dv, 0) ? u : v;
-          let b = slt(dv, 0) ? v : u;
-          let da = slt(dv, 0) ? du : dv;
-          let db = slt(dv, 0) ? dv : du;
+          // From the vertex that is outside to the other, so that two polygons at one edge are cut in the same place.
+          let a = slt(dv, 0) ? v : u;
+          let b = slt(dv, 0) ? u : v;
+          let da = -(slt(dv, 0) ? dv : du);
+          let db = -(slt(dv, 0) ? du : dv);
           let all = da - db;
           let shift: u3 = all >= 64'h20000000 ? 3'd5 : 3'd0;
           let n = da >> shift;
