@@ -80,7 +80,7 @@ export function scriptedPolicy(app: string): string {
 // and style sheets, forbids every proxy to transform it, so that no proxy adds a script to a page (Cloudflare's Web
 // Analytics adds one to the pages of a zone that enables it). Compressing is a transformation too, so Cloudflare sends
 // compressed only what does not forbid it: scripts and style sheets, which are most of what the app loads. A response's caching is Pages' default, public, max-age=0, must-revalidate. The app and
-// everything it loads (APP) get the app's policy, which a worker takes from its own response; the top-level paths in
+// everything it loads, by its own address (APP) or by that of a version (AT), get the app's policy, which a worker takes from its own response; the top-level paths in
 // `scripted` get the scripted policy; every other path of the site gets the static policy. The rules for the two policies match disjoint paths, since a header that
 // two rules give one path is sent with both values, and a browser enforces both policies.
 export function headersFile(appPolicy: string, topLevel: string[], scripted: string[] = []): string {
@@ -92,10 +92,27 @@ export function headersFile(appPolicy: string, topLevel: string[], scripted: str
   return [
     rule('/*', [['X-Content-Type-Options', 'nosniff'], ['Referrer-Policy', 'no-referrer'], ['Cache-Control', `${caching}, no-transform`]]),
     ...['/*.js', '/*.css'].map((p) => rule(p, [['Cache-Control', null], ['Cache-Control', caching]])),
-    rule(`/${APP}*`, [['Content-Security-Policy', appPolicy]]),
+    ...[`/${APP}*`, `${AT}*`].map((p) => rule(p, [['Content-Security-Policy', appPolicy]])),
     ...paths.map((p) => rule(pathOf(p), [['Content-Security-Policy', scripted.includes(p) ? scriptedPolicy(appPolicy) : staticPolicy(appPolicy)]])),
   ].join('\n');
 }
+
+// ----- versions --------------------------------------------------------------------------------------------------
+
+// A browser may keep a script or a style sheet for hours (Cloudflare tells it to keep each for four, whatever _headers
+// says) and use it beside a newer page, or beside newer scripts, that it does not fit. So the address by which a page
+// names one starts with /at/<version>/, the version of the site's scripts and style sheets (build.ts, versionOf), and what
+// a script loads by an address relative to its own, workers included, has the same start. When any script or style sheet
+// changes, each has a new address, for which a browser has kept nothing. The site's files stand at their own addresses
+// alone: _redirects has the host answer /at/<any version>/<path> with the file at /<path> as it is now, so a page that was
+// opened before a release can still load what it has not loaded yet.
+const AT = '/at/';
+export const redirectsFile = (): string => `${AT}:version/* /:splat 200\n`;
+
+// A page with each script and style sheet that it names at its address of the version. A page names each by its path from
+// the site's root.
+export const atVersion = (html: string, version: string): string =>
+  html.replace(/(<script\b[^>]*? src="|<link rel="stylesheet" href=")\/(?!\/)/g, `$1${AT}${version}/`);
 
 // ----- text ------------------------------------------------------------------------------------------------------
 
@@ -831,8 +848,9 @@ export function ugmGraph(input: SiteInput, claims: number): Graph {
 
 // ----- the whole site --------------------------------------------------------------------------------------------
 
-// Every file of the site that is not one of the app's modules: path in dist/ -> content.
-export function sitePages(input: SiteInput): Map<string, string> {
+// Every file of the site that is not one of the app's modules: path in dist/ -> content. version: that of the site's
+// scripts and style sheets (atVersion).
+export function sitePages(input: SiteInput, version: string): Map<string, string> {
   const app = declaredPolicy(input.appPage);
   const policy = staticPolicy(app);
   const scripted = scriptedPolicy(app);
@@ -850,8 +868,10 @@ export function sitePages(input: SiteInput): Map<string, string> {
   out.set('feed.xml', feed(input));
   if (!input.appPage.includes(NAV_MARK)) throw new Error(`web/index.html has no ${NAV_MARK}`);
   out.set(`${APP}index.html`, input.appPage.replace(NAV_MARK, navigation(APP)));
-  const topLevel = [...new Set([...out.keys(), '_headers'].map((p) => p.split('/')[0]))].filter((p) => p !== '_headers');
+  for (const [path, text] of out) if (path.endsWith('.html')) out.set(path, atVersion(text, version));
+  const topLevel = [...new Set([...out.keys()].map((p) => p.split('/')[0]))];
   out.set('_headers', headersFile(app, topLevel, SCRIPTED));
+  out.set('_redirects', redirectsFile());
   return out;
 }
 

@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { articles, checkedClaims, drawings, machines, partsProblems, siteInput } from '../web/build.ts';
+import { dirname, join } from 'node:path';
+import { articles, checkedClaims, drawings, machines, partsProblems, siteInput, versionOf } from '../web/build.ts';
 import { CHECKS } from '../checks/index.ts';
 import { codeHash, keep, keptName } from './kept.ts';
 import { elaborate } from '../src/index.ts';
@@ -19,7 +19,7 @@ import { claimKey, readHistory, type History } from '../web/site/history.ts';
 import { blocks, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
 import { claimsPage, declaredPolicy, EVIDENCE_WORDS, feed, FEED_ENTRIES, headersFile, homePage, machinePath, principles, progressPage, readReadme, scriptedPolicy, sitePages, staticPolicy, ugmGraph, type SiteInput } from '../web/site/pages.ts';
 import { EVIDENCE_KINDS, ORIGIN_KINDS } from '../src/evidence.ts';
-import { headerRules, headersFor } from '../web/serve.ts';
+import { headerRules, headersFor, rewriteRules } from '../web/serve.ts';
 import type { Claim, Claims } from '../src/evidence.ts';
 import { FROM_ORIGINAL } from '../web/site/catalog.ts';
 import { sha256 } from '../src/sha256.ts';
@@ -124,6 +124,7 @@ test('the home page takes the tagline and the principles from the README', () =>
   ]);
 });
 
+const VERSION = '0123456789abcdef';
 const POLICY = "default-src 'none'; script-src 'self'; worker-src 'self'; style-src 'self'; connect-src 'none'";
 
 test('the headers file gives the app its policy, the scripted pages theirs, and every other path the policy without scripts, on disjoint paths', () => {
@@ -136,6 +137,7 @@ test('the headers file gives the app its policy, the scripted pages theirs, and 
   const csp = (path: string) => headersFor(rules, path)['content-security-policy'];
   assert.equal(csp('/play/'), POLICY);
   assert.equal(csp('/play/web/runner.js'), POLICY);
+  assert.equal(csp(`/at/${VERSION}/play/web/runner.js`), POLICY);
   assert.equal(csp('/'), scriptless);
   assert.equal(csp('/progress/'), scriptedPolicy(POLICY));
   assert.equal(csp('/articles/'), scriptless);
@@ -143,7 +145,7 @@ test('the headers file gives the app its policy, the scripted pages theirs, and 
   assert.equal(headersFor(rules, '/anything')['x-content-type-options'], 'nosniff');
   assert.equal(headersFor(rules, '/anything')['referrer-policy'], 'no-referrer');
   assert.equal(headersFor(rules, '/anything')['cache-control'], 'public, max-age=0, must-revalidate, no-transform');
-  for (const path of ['/style.css', '/play/web/app.js']) assert.equal(headersFor(rules, path)['cache-control'], 'public, max-age=0, must-revalidate', path);
+  for (const path of ['/style.css', '/play/web/app.js', `/at/${VERSION}/style.css`, `/at/${VERSION}/play/web/app.js`]) assert.equal(headersFor(rules, path)['cache-control'], 'public, max-age=0, must-revalidate', path);
   // A header that two rules give one path is sent with both values, as Cloudflare Pages sends it.
   assert.deepEqual(headersFor(headerRules('/*\n  A: 1\n/x\n  A: 2\n'), '/x'), { a: '1, 2' });
   assert.deepEqual(headersFor(headerRules('/*\n  A: 1\n  B: 1\n/x\n  ! A\n  A: 2\n'), '/x'), { b: '1', a: '2' });
@@ -190,7 +192,7 @@ test('each directory\'s claims are on its claims page, with each claim\'s result
   assert.match(tile, /<h3>Its claim<\/h3><p class="claims-tally">1 of 1 at its full total<\/p>/);
   assert.match(tile, /<a href="\/claims\/cpu\/">/);
   assert.doesNotMatch(progressPage(fixtureInput(HISTORY), 'p'), /Every &lt;opcode&gt;/);
-  assert.ok(sitePages(fixtureInput(HISTORY)).has('claims/cpu/index.html'));
+  assert.ok(sitePages(fixtureInput(HISTORY), VERSION).has('claims/cpu/index.html'));
   // A game's tile links to the first claim of its machine that names it.
   const named: SiteInput = { ...fixtureInput(null), machines: fixtureInput(null).machines.map((m) => (m.name === 'cpu' ? { ...m, claims: { ...m.claims!, claims: [...m.claims!.claims, { ...m.claims!.claims[0], id: 'boots', statement: 'It boots.', game: 'Game <X>' }] } } : m)) };
   const game = progressPage(named, 'p').match(/<button class="g [^"]*">Game &lt;X&gt;<\/button>(<div class="claims">[^]*?<\/div>)/)![1];
@@ -294,8 +296,8 @@ test('the feed has an entry for each article and each change of a claim\'s resul
 });
 
 test('the site builds with no articles and no history; each page declares the policy that _headers gives it', () => {
-  const pages = sitePages(fixtureInput(null, []));
-  assert.deepEqual([...pages.keys()].sort(), ['404.html', '_headers', 'articles/index.html', 'claims/cpu/index.html', 'contribute/index.html', 'favicon.svg', 'feed.xml', 'index.html', 'play/index.html', 'progress/index.html', 'style.css']);
+  const pages = sitePages(fixtureInput(null, []), VERSION);
+  assert.deepEqual([...pages.keys()].sort(), ['404.html', '_headers', '_redirects', 'articles/index.html', 'claims/cpu/index.html', 'contribute/index.html', 'favicon.svg', 'feed.xml', 'index.html', 'play/index.html', 'progress/index.html', 'style.css']);
   assert.match(pages.get('articles/index.html')!, /No articles yet\./);
   const rules = headerRules(pages.get('_headers')!);
   for (const [path, text] of pages) {
@@ -303,13 +305,52 @@ test('the site builds with no articles and no history; each page declares the po
     const url = `/${path}`.replace(/index\.html$/, '');
     assert.equal(declaredPolicy(text), headersFor(rules, url)['content-security-policy'], path);
   }
-  const withArticle = sitePages(fixtureInput(HISTORY));
+  const withArticle = sitePages(fixtureInput(HISTORY), VERSION);
   assert.match(withArticle.get('articles/first/index.html')!, /<h1>First<\/h1><p class="lede">The summary\.<\/p>/);
   assert.match(withArticle.get('index.html')!, /href="\/articles\/first\/"/);
 });
 
+test('every page names its scripts and style sheets at addresses of the version, which the host answers with the files themselves', () => {
+  const pages = sitePages(fixtureInput(HISTORY), VERSION);
+  const rewritten = rewriteRules(pages.get('_redirects')!);
+  for (const [path, html] of pages) {
+    if (!path.endsWith('.html')) continue;
+    const named = [...html.matchAll(/<script\b[^>]*>|<link rel="stylesheet"[^>]*>/g)].map((t) => /(?:src|href)="([^"]*)"/.exec(t[0])![1]);
+    const files = [...(path === 'play/index.html' ? ['/play/web/app.js'] : path === 'progress/index.html' ? ['/play/web/progress.js'] : []), '/style.css'];
+    assert.deepEqual([...named].sort(), files.map((f) => `/at/${VERSION}${f}`).sort(), path);
+    assert.deepEqual(named.map(rewritten).sort(), [...files].sort(), path);
+  }
+  assert.equal(rewritten('/play/'), '/play/');
+  assert.equal(rewritten('/articles/at/x'), '/articles/at/x');
+  assert.throws(() => rewriteRules('/a /b 301'), /_redirects/);
+});
+
+test('the version of the scripts and style sheets changes when one of them changes, and when nothing else does', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-version-'));
+  try {
+    const write = (path: string, text: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
+    write('play/web/app.js', 'a');
+    write('play/machines.js', 'b');
+    write('play/index.html', 'page');
+    const first = versionOf(dir, 'style');
+    assert.match(first, /^[0-9a-f]{16}$/);
+    write('play/index.html', 'another page');
+    write('articles/index.html', 'page');
+    assert.equal(versionOf(dir, 'style'), first);
+    assert.notEqual(versionOf(dir, 'another style'), first);
+    write('play/machines.js', 'c');
+    const second = versionOf(dir, 'style');
+    assert.notEqual(second, first);
+    rmSync(join(dir, 'play/machines.js'));
+    write('play/machines/x.js', 'c');
+    assert.ok(![first, second].includes(versionOf(dir, 'style')));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the contribute page runs no script, every link within it has its target, and it tells an owner of an original machine how to make what it does evidence', () => {
-  const html = sitePages(fixtureInput(null, [])).get('contribute/index.html')!;
+  const html = sitePages(fixtureInput(null, []), VERSION).get('contribute/index.html')!;
   assert.doesNotMatch(html, /<script|<form/);
   for (const [, id] of html.matchAll(/href="#([^"]+)"/g)) assert.match(html, new RegExp(`id="${id}"`), id);
   assert.match(html, /If you own the original machine, what it does is the strongest evidence\. Record what it shows when it runs a published test program, and write a claim whose expected results are that recording/);
@@ -449,7 +490,7 @@ test('UGM\'s own diagram draws every tier and every host kind, and each machine 
   const svg = figureOf(ugmGraph(input, 1), 'ugm', 'UGM', (h) => h);
   for (const t of TIERS) assert.ok(svg.toLowerCase().includes(t.name.toLowerCase()), t.name);
   for (const k of Object.values(HOST_KINDS)) assert.ok(svg.includes(k.name), k.name);
-  const pages = sitePages(input);
+  const pages = sitePages(input, VERSION);
   assert.ok(pages.get('index.html')!.includes('class="diagram dg-across"'));
   for (const m of input.machines) {
     const html = pages.get(`${machinePath(m.name)}index.html`);

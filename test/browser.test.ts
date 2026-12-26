@@ -1102,14 +1102,19 @@ describe('a game of the person\'s own, opened from the library', () => {
     const page = await context.newPage();
     const asked: string[] = [];
     page.on('request', (r) => asked.push(new URL(r.url()).pathname));
-    const described = () => asked.filter((p) => /^\/play\/(machines|sources|setups|made)\//.test(p)).sort();
+    // Every script and style sheet comes by an address of the version (web/site/pages.ts, atVersion).
+    const version = /href="(\/at\/[0-9a-f]{16})\/style\.css"/.exec(readFileSync(join(dist, 'play/index.html'), 'utf8'))![1];
+    const described = () => asked.filter((p) => /\/play\/(machines|sources|setups|made)\//.test(p)).sort();
     await page.goto(`${server.url}play/`);
     await page.waitForSelector('#library:not([hidden]) .card');
     assert.equal(await page.isVisible('#loading'), false);
     assert.deepEqual(described(), []);
     await page.goto(`${server.url}play/?machine=square`);
     await ready(page);
-    assert.deepEqual(described(), ['/play/machines/square.js', '/play/sources/square.js']);
+    assert.deepEqual(described(), [`${version}/play/machines/square.js`, `${version}/play/sources/square.js`]);
+    const code = asked.filter((p) => /\.(js|css)$/.test(p));
+    assert.ok(code.includes(`${version}/play/web/runner.js`));
+    assert.deepEqual(code.filter((p) => !p.startsWith(`${version}/`)), []);
     await page.route('**/play/machines/glide.js', (route) => route.abort());
     await page.goto(`${server.url}play/?machine=glide`);
     await page.waitForSelector('#error:not([hidden])');

@@ -1,6 +1,7 @@
 // Serves the built site (dist/) on this computer, for trying it and for the browser checks, the way Cloudflare
 // Pages serves it: each response carries the headers that dist/_headers gives its path, a directory's address
-// without its final slash is redirected to the address with it, a directory is served as its index.html, and a
+// without its final slash is redirected to the address with it, a path that dist/_redirects rewrites is answered with what
+// is at the path it gives, a directory is served as its index.html, and a
 // path that names no file is answered with 404.html. It answers GET and HEAD only and stores nothing. The headers
 // matter: a worker takes its content security policy from its own response, not from the page, so the policy
 // that keeps the worker from reaching any network and evaluating any code has to come as a header.
@@ -61,8 +62,28 @@ export function headersFor(rules: HeaderRule[], path: string): Record<string, st
   return out;
 }
 
+// The rules of a _redirects file, of which UGM uses those that answer a path with what is at another path of the site: each
+// line is a path, the path it stands for, and 200. In the first, `:name` matches a run of characters without `/`, and `*`
+// any run of characters, which `:splat` stands for in the second. The first rule that matches a path applies, once.
+export function rewriteRules(text: string): (path: string) => string {
+  const rules = text.split('\n').filter((l) => l.trim() !== '' && !l.trim().startsWith('#')).map((line) => {
+    const m = /^(\/\S*)\s+(\/\S*)\s+200$/.exec(line.trim());
+    if (!m) throw new Error(`_redirects: "${line}" is not a path, the path it stands for, and 200`);
+    const from = m[1].split(/(:[A-Za-z]\w*|\*)/).map((p) => (p === '*' ? '(?<splat>.*)' : p.startsWith(':') ? `(?<${p.slice(1)}>[^/]+)` : p.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))).join('');
+    return { from: new RegExp(`^${from}$`), to: m[2] };
+  });
+  return (path) => {
+    for (const { from, to } of rules) {
+      const m = from.exec(path);
+      if (m) return to.replace(/:([A-Za-z]\w*)/g, (all, name: string) => m.groups?.[name] ?? all);
+    }
+    return path;
+  };
+}
+
 export function serve(dir: string, port = 0): Promise<{ url: string; close: () => Promise<void> }> {
   const rules = headerRules(readFileSync(join(dir, '_headers'), 'utf8'));
+  const rewritten = rewriteRules(readFileSync(join(dir, '_redirects'), 'utf8'));
   const fileAt = (path: string): string | null => {
     const file = normalize(join(dir, path));
     try {
@@ -85,8 +106,9 @@ export function serve(dir: string, port = 0): Promise<{ url: string; close: () =
       return;
     }
     const url = new URL(req.url ?? '/', 'http://host');
-    const path = decodeURIComponent(url.pathname);
-    const headers = { ...headersFor(rules, path), 'cache-control': 'no-store' };
+    const asked = decodeURIComponent(url.pathname);
+    const headers = { ...headersFor(rules, asked), 'cache-control': 'no-store' };
+    const path = rewritten(asked);
     if (!path.endsWith('/') && isDirectory(path)) {
       res.writeHead(308, { ...headers, location: `${url.pathname}/${url.search}` }).end();
       return;
