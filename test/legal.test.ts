@@ -9,7 +9,7 @@
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machineModules, servedSite, siteInput, type CheckedRecord } from '../web/build.ts';
 import { flat, LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
 import type { Derived } from '../web/listing.ts';
@@ -35,9 +35,9 @@ function files(dir: string): string[] {
 }
 
 // The reasons a built file could carry data that is not code built from the repository; empty when none.
-function concerns(name: string, bytes: Uint8Array): string[] {
+function concerns(name: string, bytes: Uint8Array, most = MAX_BYTES): string[] {
   const out: string[] = [];
-  if (bytes.length > MAX_BYTES) out.push(`${bytes.length} bytes is larger than ${MAX_BYTES}`);
+  if (bytes.length > most) out.push(`${bytes.length} bytes is larger than ${most}`);
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -150,8 +150,11 @@ test('the built site holds exactly the files built from the repository, the serv
   assert.equal(readFileSync(join(dist, APP, 'compiled', 'index.js'), 'utf8'), compiledIndex(programs.keys()));
   // The modules of the descriptions are exempt: they equal those built from the repository, whose files the check above admits; and
   // so are the served files, each of which the check above holds to the file pinned or the module of its bytes, and the
-  // pictures.
-  const found = files(dist).filter((f) => !isDescription(f) && !isServed(f) && !isPicture(f)).flatMap((f) => fileConcerns(dist, f));
+  // pictures. A program of compiled/, which the check above holds to the one generated from those files, may be longer than
+  // they are, so its length alone is no concern.
+  const isProgram = (f: string) => programs.has(basename(f, '.js')) && dirname(f) === join(dist, APP, 'compiled');
+  const found = files(dist).filter((f) => !isDescription(f) && !isServed(f) && !isPicture(f))
+    .flatMap((f) => (isProgram(f) ? concerns(f, readFileSync(f), Infinity).map((c) => `${relative(dist, f)}: ${c}`) : fileConcerns(dist, f)));
   assert.deepEqual(found, []);
 });
 
