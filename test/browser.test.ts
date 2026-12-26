@@ -174,6 +174,14 @@ function comesTo(page: Page): Page {
   return page;
 }
 
+// Leaves a game for the library, once the library shows the person's games. The page keeps the game before it goes there, so the
+// click ends before the page is left: only a wait that a change of page does not end may follow it.
+async function toLibrary(page: Page): Promise<void> {
+  await page.click('a.back');
+  await page.waitForFunction(() => document.body?.dataset.view === 'library');
+  await page.waitForSelector('#library:not([hidden]) li[data-game]');
+}
+
 // Opens the state panel, where the run is inspected: its tier, its Step, and its state.
 const openState = (page: Page): Promise<void> => openPanel(page, '#state-panel');
 
@@ -983,10 +991,6 @@ describe('a game of the person\'s own, opened from the library', () => {
   const keptBattery = async (page: Page, want: number): Promise<void> => {
     await page.waitForFunction((want) => parseInt((document.querySelector('#content td[data-save="battery"]') as HTMLElement).dataset.hex!.slice(0, 2), 16) === want, want);
   };
-  const toLibrary = async (page: Page): Promise<void> => {
-    await page.click('a.back');
-    await page.waitForSelector('#library:not([hidden]) li[data-game]');
-  };
 
   // Opens a run's set of a board in the page, with UGM's own program, tiles and palettes in place of the game's: the board's list of sets has their SHA-1s in
   // place of that game's, and lists none twice, so no two of the run's files may be alike.
@@ -1354,8 +1358,7 @@ describe('a game on several disks', () => {
     // Reset starts the game with its first disk, and so does the archive opened again, which is the same game.
     await opens(page, () => page.click('#reset'));
     await found(page, 1, 3);
-    await page.click('a.back');
-    await page.waitForSelector('#library:not([hidden]) li[data-game]');
+    await toLibrary(page);
     await opens(page, () => page.setInputFiles('#file', archive));
     await page.waitForSelector('#disks:not([hidden])');
     await page.click('#disks');
@@ -1437,8 +1440,7 @@ describe('a game on several disks', () => {
     await found(page, 2, 2);
     await shows(page, second);
     // Left with the second disk in, the game goes on with it.
-    await page.click('a.back');
-    await page.waitForSelector('#library:not([hidden]) li[data-game]');
+    await toLibrary(page);
     await opens(page, () => page.click('li[data-game] .card'));
     await page.click('#disks');
     await page.waitForSelector(`${row(2)}[data-at="disk"]`);
@@ -1513,16 +1515,14 @@ describe('a game on several full-size discs', () => {
     await change(page, 2, 'Put in');
     await shows(page, GREEN);
     // Left with the second disc in, the game goes on with it, and a state of the visit before has the first.
-    await page.click('a.back');
-    await page.waitForSelector('#library:not([hidden]) li[data-game]');
+    await toLibrary(page);
     await opens(page, () => page.click('li[data-game] .card'));
     await shows(page, GREEN);
     await openState(page);
     await page.click('#states li button:text("Restore")');
     await shows(page, RED);
     assert.equal(await page.isVisible('#error'), false);
-    await page.click('a.back');
-    await page.waitForSelector('#library:not([hidden]) li[data-game]');
+    await toLibrary(page);
     await page.click('li[data-game] .card-remove');
     await page.click('li[data-game] .card-remove:text("Remove it and its saves")');
     await page.waitForSelector('li[data-game]', { state: 'detached' });
