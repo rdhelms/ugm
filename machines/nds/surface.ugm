@@ -370,7 +370,9 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
     let outer_end = edge_high[1] < outer ? outer : edge_high[1];
     let left_drawn = all_edges || !(edge_wide[0] && edge_up[0]);
     let right_drawn = all_edges || flat || edge_down[1] || edge_wide[1] && edge_up[1];
-    let from = left_drawn ? outer : inner + 1;
+    // A line has its two edges in one place, and is drawn if either of them is.
+    let line_only = edge_from[0] == edge_from[1] && edge_across[0] == edge_across[1] && edge_rows[0] == edge_rows[1] && edge_row[0] == edge_row[1];
+    let from = left_drawn || line_only && right_drawn ? outer : inner + 1;
     var last: u10 = right_drawn ? outer_end : inner_end == 0 ? 10'd0 : inner_end - 1;
     if left_drawn && last < inner { last = inner; }
     if last < from { return; }
