@@ -131,6 +131,7 @@ int main(int argc, char** argv) {
       rsp.dmaStep(taken);
       clocks += taken / 3;
     }
+    while(rsp.dma.busy.any()) rsp.dmaStep(3);
     for(auto& r : rsp.ipu.r) out.push_back(r.u32);
     out.push_back(rsp.ipu.pc & 0xffc);  // JR and JALR leave in ares the two bits that the chip has not
     for(auto& r : vpu.r) out.push_back(r.u128.hi), out.push_back(r.u128.lo);

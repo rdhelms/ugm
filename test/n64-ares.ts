@@ -1,13 +1,14 @@
-// The whole Nintendo 64 of ares, built at test time (ares.ts, n64-ares-oracle.cpp), on the runs of checks/n64-ares.ts and on
-// the test card.
+// The whole Nintendo 64 of ares, built at test time (ares.ts, n64-ares-oracle.cpp), on the runs of checks/n64-ares.ts, on
+// the test card, and on other cartridges.
 
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ARES_REVISION, DONE, LOG, LOGGED, TIMED, TIMES, type Logs, type Run } from '../checks/n64-ares.ts';
 import { startRom } from '../checks/n64-start-rom.ts';
 import { FRAME, STATE, testCard } from '../checks/n64-test-card.ts';
+import { sha256 } from '../src/sha256.ts';
 import { aresFolder, type AresConsole } from './ares.ts';
 import { DRAWING_HEADERS, DRAWING_UNITS } from './rdp-ares.ts';
 import { aresNintendo64 } from './vr4300-ares.ts';
@@ -36,16 +37,21 @@ export function aresLogs(exe: string, run: Run, k: number): Logs {
   return { log: words.slice(0, LOGGED), times: words.slice(LOGGED) };
 }
 
-// The dots of the test card's FRAMEth picture as ares's console shows it; null where this host has no Vulkan driver that can
-// run it.
-export function aresCard(exe: string, pal: boolean): Uint32Array | null {
+// The dots of a picture that ares's console shows of a cartridge, which `asked` names as n64-ares-oracle.cpp has it; null where
+// this host has no Vulkan driver that can run it.
+export async function aresPicture(exe: string, cartridge: Uint8Array, asked: Record<string, number>): Promise<Uint32Array | null> {
   const dir = join(aresFolder(N64), 'runs');
   mkdirSync(dir, { recursive: true });
-  const [rom, start] = [join(dir, 'card.rom'), join(dir, 'start.rom')];
-  writeFileSync(rom, testCard());
+  const [rom, start] = [join(dir, `${sha256(cartridge)}.rom`), join(dir, 'start.rom')];
+  writeFileSync(rom, cartridge);
   writeFileSync(start, startRom());
-  const { status, stdout, stderr } = spawnSync(exe, [rom, start, `pal=${Number(pal)}`, `state=${STATE}`, `picture=${FRAME}`], { maxBuffer: 1 << 24, timeout: 300000 });
+  const { status, stdout, stderr } = await new Promise<{ status: unknown; stdout: Buffer; stderr: Buffer }>((done) => {
+    execFile(exe, [rom, start, ...Object.entries(asked).map(([name, v]) => `${name}=${v}`)], { encoding: 'buffer', maxBuffer: 1 << 24, timeout: 300000 },
+      (error, stdout, stderr) => done({ status: error ? error.code : 0, stdout, stderr }));
+  });
+  rmSync(rom);
   if (status === 3) return null;
   assert.equal(status, 0, String(stderr));
   return new Uint32Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + stdout.length));
 }
+export const aresCard = (exe: string, pal: boolean): Promise<Uint32Array | null> => aresPicture(exe, testCard(), { pal: Number(pal), state: STATE, picture: FRAME });

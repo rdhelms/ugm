@@ -1330,7 +1330,7 @@ component vr4300(CLOCKS: u8 = 1, RDRAM_WORDS: u32 = 1048576) {
     until = until + zext(CLOCKS, 64);
     if req && !wait { answer(); }
     run = !stopped && !req;
-    for i: u8 in 0 .. CLOCKS {
+    for i: u8 in 0 .. CLOCKS same_path(pc[31:0], npc[31:0], got, slot, status) {
       if run && now < until { step(); }
     }
     if stopped { now = until; }

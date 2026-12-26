@@ -21,8 +21,8 @@ export function sha256In(m: Pick<Medium, 'length' | 'read'>): string {
   return h.digest();
 }
 
-// Sets a memory to what `bytes` hold: each element takes ceil(width / 8) bytes, little-endian, and the elements past the
-// end of `bytes` become 0. `name` is what an error calls the memory.
+// Sets a memory to what `bytes` hold: each element takes ceil(width / 8) bytes, little-endian, and what is past the end of
+// `bytes` becomes 0. `name` is what an error calls the memory.
 export function fillMemory(m: Executor, slot: number, bytes: Uint8Array, name: string): void {
   const mem = m.design.mems[slot];
   const per = Math.ceil(mem.width / 8);
@@ -48,7 +48,7 @@ export function fillMemory(m: Executor, slot: number, bytes: Uint8Array, name: s
   const values = new Array<bigint>(mem.size);
   for (let i = 0; i < mem.size; i++) {
     let v = 0n;
-    if (i * per < bytes.length) for (let j = 0; j < per; j++) v |= BigInt(bytes[i * per + j]) << BigInt(8 * j);
+    if (i * per < bytes.length) for (let j = 0; j < per; j++) v |= BigInt(bytes[i * per + j] ?? 0) << BigInt(8 * j);
     checkFits(v, mem.width, `${name}[${i}]`);
     values[i] = v;
   }

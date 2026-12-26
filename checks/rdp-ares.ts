@@ -17,7 +17,8 @@
 //  - loads into pixels that are of another size than those in memory, but for the kinds of WAYS, and loads that fill a
 //    part of the texture memory twice where ares does not keep the order;
 //  - copying into pixels of 32 bits or of grey;
-//  - in one cycle, the place between two sizes of a texture where the sizes are not asked for;
+//  - in one cycle, the place between two sizes of a texture where the sizes are not asked for, and what the combiner made of
+//    the pixel before, for which ares has 0;
 //  - in a picture of 8 bits, drawing over a pixel by its three colours, of which the picture holds one;
 //  - pixels beyond the picture's width.
 
@@ -165,15 +166,18 @@ class Maker {
     Object.assign(m, kind.modes);
     if (this.oneCycle) m.turnFirst = 0;
     words.push(op(0x27), Object.entries(MODES).reduce((w, [name, [low]]) => w | at(m[name], low), op(0x2f)));
-    // The combiner: any of the sources but the noise, and, in one cycle, the place between sizes only where it is made.
+    // The combiner: any of the sources but the noise, and, in one cycle, the place between sizes only where it is made, and
+    // not what the combiner made before.
     const pick = (n: number, ...not: number[]): number => { for (;;) { const v = next(n); if (!not.includes(v)) return v; } };
     const level = this.oneCycle && !m.levels;
-    const c = (): number => (next(3) ? pick(16, ...(level ? [13] : [])) : pick(32, ...(level ? [13] : [])));
+    const c = (...not: number[]): number => pick(next(3) ? 16 : 32, ...not, ...(level ? [13] : []));
     const ca = (): number => pick(8, ...(level ? [0] : []));
-    const a = (): number => pick(next(4) ? 6 : 16, 7);
-    const b = (): number => pick(next(4) ? 8 : 16);
-    words.push(op(0x3c) | at(a(), 52) | at(c(), 47) | at(next(8), 44) | at(ca(), 41) | at(a(), 37) | at(c(), 32) | at(b(), 28) | at(b(), 24)
-      | at(next(8), 21) | at(ca(), 18) | at(next(8), 15) | at(next(8), 12) | at(next(8), 9) | at(next(8), 6) | at(next(8), 3) | at(next(8), 0));
+    const a = (...not: number[]): number => pick(next(4) ? 6 : 16, 7, ...not);
+    const b = (...not: number[]): number => pick(next(4) ? 8 : 16, ...not);
+    const before = this.oneCycle ? [0] : [];
+    words.push(op(0x3c) | at(a(), 52) | at(c(), 47) | at(next(8), 44) | at(ca(), 41) | at(a(...before), 37) | at(c(...before, ...(this.oneCycle ? [7] : [])), 32)
+      | at(b(), 28) | at(b(...before), 24) | at(pick(8, ...before), 21) | at(ca(), 18) | at(next(8), 15) | at(next(8), 12) | at(next(8), 9)
+      | at(pick(8, ...before), 6) | at(pick(8, ...before), 3) | at(pick(8, ...before), 0));
   }
 
   draw(): void {
@@ -310,14 +314,14 @@ export class Runner {
     m.writeMemory(spare, new Uint32Array(RAM_WORDS));
     m.writeMemory(tmem, new Uint32Array(2048));
     const reg = (name: string): number => m.regSlot(`chip.${name}`);
-    const [current, end, status, stage, irq] = ['dp_current', 'dp_end', 'dp_status', 'stage', 'done_irq'].map(reg);
+    const [current, end, status, ahead, stage, irq] = ['dp_current', 'dp_end', 'dp_status', 'ahead_count', 'stage', 'done_irq'].map(reg);
     m.setRegValue(status, 0x81n);
     for (let i = 0; i < c.words.length; i += 512) {
       const part = c.words.slice(i, i + 512);
       part.forEach((w, j) => m.setMemValue(dmem, j, w));
       m.setRegValue(current, 0n);
       m.setRegValue(end, BigInt(part.length * 8));
-      for (let n = 0; m.regValue(current) < BigInt(part.length * 8) || m.regValue(stage) !== 0n; n++) {
+      for (let n = 0; m.regValue(current) < BigInt(part.length * 8) || m.regValue(ahead) !== 0n || m.regValue(stage) !== 0n; n++) {
         if (n > 1e6) throw new Error('a list that does not end');
         m.clock();
       }
@@ -350,28 +354,28 @@ export const ARES_SAW: readonly string[] = [
   '24de9f7ebe128091', '5f779176ed28d40d', '22ead69545352749', 'd012b3f7b028a233', '9445b9266a4fcd47', '0ad00285890d0901', 'c28af16f2a4d4195',
   '38d3472ad6c35468', '8845d3b048e20ff9', '88c231e68c5e2928', '20e32b01039cf5b3', 'a38d2080e50707d3', '701de3eaa94f4308', '2f1f58bf057e5483',
   'c824d6e8fe4aa47c', '27855b5cf96ba6a8', '370f30261cddeb44', '23d569383870e54e', 'e90745c6c250d6d6', 'ece788e989dccbc2', '070b3c29b426a788',
-  'bc5bd0c8d5e8ca8d', '73ca019af21b98e0', 'd38bf63cc3092741', '06945972e18f6d76', 'd859d8c780905c9d', 'ef2d0c7b7c329294', 'efc0eddf1c47dfd7',
-  '6b5da71a90abc0ff', 'a031a8c3795bc69d', 'b77171b867c4b2a1', 'c05d0f9feb044013', '0a6d7955ca931494', 'b6f9ddf589cb9108', '6313248efe3002ef',
-  '2d11ebf0f7791ea1', '1dd5d4f80625b176', '7a236ee0862f6781', '724689a1028c549a', 'f4da1dc554e717c0', '33f7f54f802ecba8', '7cd26ec4004f1a7f',
-  'ce0a390b9ba28a64', 'bd71d43b72cb4bf5', '8b06b2e5ba32a153', '2539924ed296a9ae', 'a27038e739c977e1', '815cd93a453f5c60', '7bf795a60971869b',
-  '7d0212db57608775', '67e5120b8222fcf7', 'ccfd8429b8ecea78', '8203eb4c9eabdf2a', '223e5c047d5be097', 'ea51bc4621fc3273', 'e83494054b32d659',
-  '6fe7186b6ac4abea', '4982753cdf951b48', '284f39111fc52c30', '02fa8eb893baf65f', 'a9c47fb7e7ec9fb4', '8236636a14ec712a', '8b7de81676b48666',
-  '405a2a328c90c84e', '61fbf17ad34c1d61', '153ce2847b402a17', '56bbba848b6a9381', '21960aeecc57b0d7', '527cfbf59c47e1b1', 'e5681407ed46eb3c',
-  'ab6a5a5fdd9fb5b7', 'c90e349bec842793', '047b10bd1c58f805', 'b9f66e51c2b2da8d', '06b1dc1bfe7ef969', '8bfec19a4ffe49ad', '463a6c2de0f1cc53',
-  '96fb932ede53a4c6', 'a2eaf894915b176c', '804d051169dfa32c', '663b232e860e5cbf', '63f34363c07115a6', 'e7ebcf64f2a3a92d', '8ac163ae908fc5c1',
-  '59e5af58cf417f69', '0eed99b3bfa1f68e', '4d0149a304cf4380', '2d4296256e73cee3', 'b6803687db7749e9', 'e149d9fe02fdb8ae', 'f1748c51487ee1e4',
-  '9b0a168f050811d9', 'a81dd0ea662750c3', '54b7ada18239a628', '39149543aab4e61f', '1cca24d5d3e7224c', '1d9c383bae5d4bb2', 'b93c8f104260757a',
-  '5c5f19922c70eaf5', '57f6a71a563706ce', '0613d58e4b3a5626', 'cb695a19d517a7cf', '1657e6c6668feb14', '03ad3c005c5ca6bf', '4f5ea8b245e57bfd',
-  '7bf5dee79a17eb7a', '8be58b1483616324', '9a7b82aebe6046df', '235ffac9f1848514', '26f4b66b9772cad9', '264b07f5cbd27802', 'cd1180938fccf4a1',
-  '21fe439ffdde93a8', 'f61f8560a4f3a962', 'f91efab02c896684', 'd872177de25f5219', 'c553bd8956274da6', 'a694cd1bebdda670', '91ad3b656f9fe806',
-  '2e8cdd334b85414d', '9630c213fe9d7cd8', '2d137850de27b97c', '02788b40d402c550', '75c392419f0e537e', '35a13e817dd798fd', '6f4d150ce05eb556',
-  'cea63e7f3ced396f', '99926871c553e59d', 'd6e9b3dad6f66799', '646329ce89d22912', '960f223d216abe64', '3c0c0f585b457b3d', '8ac77daeab2e7a7b',
-  'e3e5dc8902e9b2c0', 'bddd7a78519d3656', 'a5b2f30457b591c0', '2c8c1f9b8bfd820c', '6a7bbed9ca376f31', 'eabe2ad380a14ea0', 'be64040181b5de4c',
-  'ad1b2e77987d8b6b', 'ef81c9253ac73be7', 'b1f476f7b46b2a55', '820ace1a1de8746c', '70919b74c28b7c52', 'd8edc29d133149b5', '76253b868513a0bc',
-  '1d20cd6f6af74697', 'a624246073ed6d84', 'ada37141f00974b9', '5bd0074d3f17d69c', '6e5e9b28e62e8f40', 'dae8c049ad5582a0', '914c1103db3ea663',
-  'be1faa3167a59018', '850e3d4223b9dc75', '43fe52661d9dd0ce', '38e60187dd2a956d', 'cdf5591505c1f066', 'c24e2c6abfe9529e', 'b1e6ecb10dbd466a',
-  'eba18c7a6631a48a', 'd828eff9b67fca88', '0caf3989c9085fd3', '91f93e3646007a4a', '21a9f4e8b6013986', '373977cc6958499a', '266a4ad9a58ddc0d',
-  'cec4b453541c73d7', '39bda1aeca65de1f', '24210d2b7330d76c', '4be48cb12a9781ed', '09a33e73cc1c5667', 'f8bdd894d6a49f1f',
+  'bc5bd0c8d5e8ca8d', '73ca019af21b98e0', 'd38bf63cc3092741', '06945972e18f6d76', 'd859d8c780905c9d', '85cccc56b05c63a6', '3f7f9c56e2b1fdaf',
+  '2c5f67a94a468639', '5691154fdef9fb99', 'b77171b867c4b2a1', 'c05d0f9feb044013', '0a6d7955ca931494', 'b6f9ddf589cb9108', 'd4cb6eaf65a79dcd',
+  '6107bb40dda5c14f', 'c9166120b0a58667', 'c51d70ce4ca7805d', '0e09fcd738893e41', 'fd146b72a0ff8c96', '10e4876c8ca23087', '48e98663d58b007c',
+  '7eeaa4a60184d9d5', '02c5a0ba829b47ea', 'da081d2b6d8987fe', '48b0f9f3e82489b1', 'ee89f23f420e4e0f', '6a21a494d868f6a1', 'd52ae20bfd3ffab2',
+  '83b36bed08154d49', '94e673b57adb6aae', '7971eb29585d3819', '5805ca01847ce91b', '4c479782fe3b7a00', 'dd890fdfb9f19e3d', 'b2f430874a83f485',
+  'fbcc3ea15c17a690', '536ec784cd6a5452', '5afe83c0968633b4', 'ddb5e14c5e81cffe', '64617d57ef785fc3', '57b91659cf83cb0e', '09c96533724a1284',
+  'c3d614c514d17139', '12e3b457b6feedf9', 'a1a6795bc2f48522', '56bbba848b6a9381', '21960aeecc57b0d7', '3c3a0270edb1be6d', '4f7261a52ff731c6',
+  'b11422c8334eac3b', 'c90e349bec842793', '047b10bd1c58f805', 'b9f66e51c2b2da8d', '06b1dc1bfe7ef969', '907a2fa93e23d208', '7f295bb38ab31f01',
+  'dc36228a92438cf0', 'a2eaf894915b176c', 'e6fd0bff434c92e7', '331a9a2507d3fb62', '63f34363c07115a6', '9887ed3451077f5f', '6e10f43b8a93ac81',
+  'fb84edd84c8ec42c', '83eabf4981115b7b', '0d8bea5a8b79ac51', '2d4296256e73cee3', 'fa7d90bf30b8cc6a', '4969e4c8683603ab', '091e826df3eb73bb',
+  '9b0a168f050811d9', 'a4dd61942e9c8448', '8d5db405f6cc439d', '791aafc5fa1d5821', '1cca24d5d3e7224c', '1d9c383bae5d4bb2', '383b53a4be324ea0',
+  '65b7f362197a91c6', '57f6a71a563706ce', '2e12e9fc27d137d5', 'bd11c94a08260cfe', '1657e6c6668feb14', '510d7e7f2d9160a2', '881bd448b99e9a20',
+  '2c50281b83de2c0d', 'bfdb0fc566fd1b52', '241c762b98c3124e', 'a27793adad0f0d71', '69d7503d14e2ba34', '264b07f5cbd27802', '7be83c828576a393',
+  'cd02a820114ddc6f', '6c2e2805f3fe39b9', 'f91efab02c896684', '82943876fbfc045e', '68c7923403b3fca7', 'fe60bcca3eac42e9', '91ad3b656f9fe806',
+  'e2cc69838af545bf', '91eca74b0df4428c', 'd96ef42b39d8c03e', 'd1a5c12d63a29085', '75c392419f0e537e', '35a13e817dd798fd', '6f4d150ce05eb556',
+  '4e5d4144b83ce6bf', '99926871c553e59d', '5897b495e76cc4a4', '801d7a01ea822050', '11967a7c9d1b7623', '3c0c0f585b457b3d', 'a205ad202b8960eb',
+  'e3e5dc8902e9b2c0', '04b66ce02486a9fb', 'eea45fdbc45a11de', '6aee5b613d58bd7f', '121266a86d67231f', '7c5c76bb2855f296', 'c9226d2b1e4a0d69',
+  '516328e289d7ded4', 'ef81c9253ac73be7', '003f8de0efd3e46f', 'f3140da4a0c4129d', '9fdf0e73cc1af74f', 'd8edc29d133149b5', '76253b868513a0bc',
+  '28cd03f2542898d8', 'e5cec12759a7c976', '4a1fec73e66de0b4', '0eb463094612fb95', '6e5e9b28e62e8f40', 'fbde0d263da30472', 'f25bbf19cdc0b04b',
+  '382bca2d0dc84776', 'cbd0bf4d1bb98189', '0b56db654e7c0d23', 'abae19e4961776ba', 'a32579a3b80afc00', 'cd0fba5227d9a868', 'cbbb7bfa49e455d4',
+  'd4546cf56ff52d00', '12d3488f4219f9d7', 'd36432fbec7d446e', '91f93e3646007a4a', '8c70ea5e9a5d4999', '57befe9b7cd7930e', '3fbe77016f3ce7b1',
+  '2536296daa99e56d', '25894ce590604acc', '98cacc38dc162845', '4be48cb12a9781ed', 'eb592909c41e945f', '2c8f935d3c0ad056',
 ];
 
 export const rdpAres: Check = {

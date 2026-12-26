@@ -2025,6 +2025,7 @@ function slotOf(list: { path: string }[], path: string, what: string): number {
 }
 
 const OFTEN = 3000; // how many steps start at a place before a path is made for it: about as many as repay making it
+const RARER = 30; // so many paths raise that number by as much again: a program that goes on to new places runs each less
 const NEVER = -0x40000000; // a count of steps from which no path is made for a place
 const LATER = -20000; // a count of steps for a place whose next step gave no path
 const EACH = 6; // the most paths of one place
@@ -2044,11 +2045,13 @@ class Paths {
   private readonly keys: BigUint64Array;
   private waiting: { loop: number; entry: number; key: bigint; path: Path }[] = [];
   readonly modules: Made[];
+  private readonly often: number;
   private made = 1; // the number of the next path
 
   // `modules`: those that a machine has made whose linear memory this one's now holds.
-  constructor(host: PathHost, m: Executor, ex: Exports, modules: readonly Made[]) {
+  constructor(host: PathHost, m: Executor, ex: Exports, modules: readonly Made[], often: number) {
     this.host = host;
+    this.often = often;
     this.modules = [...modules];
     this.ex = ex;
     this.table = ex.paths as WebAssembly.Table;
@@ -2068,7 +2071,11 @@ class Paths {
       sig: (i) => m.signalValue(i),
     };
     for (const x of modules) this.place(x);
+    this.ask();
   }
+
+  // Tells the module how many steps ask for the next path.
+  private ask(): void { (this.ex.often as WebAssembly.Global).value = Math.floor(this.often * (1 + this.count / RARER)); }
 
   private place({ module, places }: Made): void {
     const made = new WebAssembly.Instance(module, { main: this.ex as WebAssembly.ModuleImports }).exports;
@@ -2101,6 +2108,7 @@ class Paths {
     const made = { module: new WebAssembly.Module(bytes as BufferSource), places: list.map((_, i) => first + i) };
     this.modules.push(made);
     this.place(made);
+    this.ask();
     list.forEach((x, i) => {
       const at = this.host.loops[x.loop].places + x.entry;
       if (this.keys[at / 8] !== x.key) return; // another place has taken the entry
@@ -2185,8 +2193,7 @@ export class WasmMachine implements Executor {
   // Follows the paths of the state that the instance holds, `made` before it, and those made from here on.
   private follow(made: readonly Made[]): void {
     if (!this.layout.paths) return;
-    (this.ex.often as WebAssembly.Global).value = this.often;
-    this.paths = new Paths(this.layout.paths, this, this.ex, made);
+    this.paths = new Paths(this.layout.paths, this, this.ex, made, this.often);
   }
 
   held(): Held {

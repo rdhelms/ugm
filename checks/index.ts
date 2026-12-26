@@ -254,6 +254,7 @@ import { sh2Ares } from './sh2-ares.ts';
 import { rdpAres } from './rdp-ares.ts';
 import { n64Ares } from './n64-ares.ts';
 import { n64PictureAres } from './n64-picture-ares.ts';
+import { n64ProgramsAres, n64ProgramsVerdicts } from './n64-programs.ts';
 import { n64TestCard } from './n64-test-card.ts';
 import { rspAres } from './rsp-ares.ts';
 import { vr4300Ares } from './vr4300-ares.ts';
@@ -324,7 +325,7 @@ export const CHECKS: Check[] = [
   genesisAres, segaCdAres,
   jaguarRiscMame, jaguarTomMame, jaguarBoard, jaguarTestCard,
   sh2Ares, sega32xAres, sega32xTestCard,
-  vr4300Ares, rspAres, rdpAres, n64Ares, n64PictureAres, n64TestCard,
+  vr4300Ares, rspAres, rdpAres, n64Ares, n64PictureAres, n64TestCard, n64ProgramsVerdicts, n64ProgramsAres,
   genesisHomebrew,
   mos6502Acid800, anticAcid800, gtiaAcid800, pokeyAcid800, mos6520Acid800, atari8bitAcid800, atari8bitTestCard, atari5200Acid5200,
   c64TestCard, maxMachineTestCard, c64Lorenz, mos6510Lorenz, mos6526Lorenz, c1541Load, mos6522Viavarious, mos6522ViaSr,
