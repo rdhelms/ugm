@@ -6,7 +6,7 @@
 // another from the lowest priority up, so that `top` and `next` end up with the two highest layers at each dot; then the
 // blending of these two. `count` is 1 for one tick in every line, also below the picture.
 //
-// Colours have 6 bits for each of red (lowest), green and blue, to which the memories' 5 are widened by their highest bit.
+// Colours have 6 bits for each of red (lowest), green and blue, to which the memories' 5 are widened by a 0 below.
 //
 // Sources: GBATEK by Martin Korth. Derived from SkyEmu's Nintendo DS (MIT). Evidence: the claims in claims.json.
 //
@@ -30,7 +30,7 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
   mem ram: u32[RAM_WORDS];
   mem place: u9[128];    // nds.ugm: the page of `ram` at each place that the engines use
   mem feed: u32[128];    // the stream's line
-  mem solid: u24[256];   // the 3D engine's line: colour, and 5 bits of opacity above
+  mem solid: u24[16384]; // the 3D engine's last 64 lines: colour, and 5 bits of opacity above
   mem picture: u24[98304];
 
   const PALETTE: u9 = 309;
@@ -116,7 +116,7 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
   // ------------------------------------------------------------------------------------------------------------------
   // Memory
 
-  fn widened(c: u15) -> u18 { return cat(c[14:10], c[14], c[9:5], c[9], c[4:0], c[4]); }
+  fn widened(c: u15) -> u18 { return cat(c[14:10], 1'd0, c[9:5], 1'd0, c[4:0], 1'd0); }
 
   // The word of the backgrounds' memory, and of the objects', that holds a byte.
   fn ground(a: u19) -> u32 {
@@ -279,7 +279,7 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
   proc third_dimension() {
     for x: u9 in 0 .. 256 {
       let h = x + scroll[0][8:0];
-      let c = solid[h[7:0]];
+      let c = solid[cat(row[5:0], h[7:0])];
       if !h[8] && c[22:18] != 0 && mask[x[7:0]][0] {
         next[x[7:0]] = top[x[7:0]];
         top[x[7:0]] = cat(4'd0, c[22:18], c[22:18] != 31, 1'd0, 3'd0, c[17:0]);
@@ -494,7 +494,7 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
     let narrow = size == 0;
     if (!narrow || !x[7]) && row < (size == 0 ? 8'd128 : size == 1 ? 8'd64 : size == 2 ? 8'd128 : 8'd192) {
       let line_at = narrow ? zext(cat(row, x[6:0], 1'd0), 17) : cat(row, x, 1'd0);
-      let s = solid[x];
+      let s = solid[cat(row[5:0], x)];
       let a = capture[24] ? cat(s[22:18] != 0, narrowed(s[17:0])) : cat(1'd1, narrowed(drawn));
       let read_at = cat(row, x, 1'd0) + (control[17:16] == 2 ? 17'd0 : cat(capture[27:26], 15'd0));
       let b = capture[25] ? from_feed(x) | 16'h8000 : from_bank(control[19:18], narrow ? zext(cat(row, x[6:0], 1'd0), 17) + (control[17:16] == 2 ? 17'd0 : cat(capture[27:26], 15'd0)) : read_at);

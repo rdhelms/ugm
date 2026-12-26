@@ -70,7 +70,7 @@ component nds {
   // The picture: the upper screen, and the lower one below it.
   mem picture: u24[98304];
   mem feed: u32[128];    // plane.ugm
-  mem solid: u24[256];
+  mem solid: u24[16384]; // geometry.ugm
 
   inst arm9: arm946e_s(CLOCKS = 20, RAM_WORDS = WORDS, LATER_FROM = 0x04000400, LATER_TO = 0x04000600, ram = ram, page = page9, pc = pc9, control = control9,
     dtcm = dtcm9, itcm = itcm9, queued = queued, queue_addr = queue_addr, queue_size = queue_size, queue_data = queue_data);
@@ -83,6 +83,8 @@ component nds {
   inst cartridge: nds_cartridge;
   inst serial: nds_serial(RAM_WORDS = WORDS, ram = ram);
 
+  inst solids: nds_geometry(RAM_WORDS = WORDS, ram = ram, place = place, solid = solid, queued = queued, queue_addr = queue_addr,
+    queue_data = queue_data);
   inst plane_a: nds_plane(RAM_WORDS = WORDS, ram = ram, place = place, feed = feed, solid = solid, picture = picture);
   inst plane_b: nds_plane(B = 1, RAM_WORDS = WORDS, ram = ram, place = place, feed = feed, solid = solid, picture = picture);
 
@@ -211,7 +213,7 @@ component nds {
     let events = cat(29'd0, matched && line_is(match9), h_ends && match9[4], v_ends && match9[3]);
     let events7 = cat(29'd0, matched && line_is(match7), h_ends && match7[4], v_ends && match7[3]);
     let card = zext(cartridge.call, 32) << 19;
-    system9.calls = events | ipc.calls9 | (card7 ? 32'd0 : card);
+    system9.calls = events | zext(cat(solids.calls, 21'd0), 32) | ipc.calls9 | (card7 ? 32'd0 : card);
     system7.calls = events7 | ipc.calls7 | serial.calls | (card7 ? card : 32'd0);
     system9.keys = keys[9:0];
     system7.keys = keys[9:0];
@@ -225,8 +227,19 @@ component nds {
     system7.feeds = 0;
     system9.card = !card7 && cartridge.ready;
     system7.card = card7 && cartridge.ready;
-    system9.low = 0;
+    system9.low = solids.low;
     system7.low = 0;
+
+    solids.go = go9;
+    solids.write = write9;
+    solids.at = at9;
+    solids.lanes = lanes9;
+    solids.value = value9;
+    solids.v_blank = v_ends;
+    // The line that it makes: 0 in line 214.
+    let ahead = line >= 214 ? line - 214 : line + 49;
+    solids.draw = dot == 40 && power[2] && ahead <= 192;
+    solids.drawn_line = ahead[7:0];
 
     // The planes' registers: from 0 on, and from 1000h on.
     plane_a.go = go9 && at9[23:7] == 0 && at9[6:2] != 1;
@@ -252,7 +265,7 @@ component nds {
     shown = line == 192 && dot == 0;
 
     // Where nothing answers, a cartridge's slot reads ones.
-    let read9 = system9.read | ipc.read9 | maths.read | plane_a.read | plane_b.read | own9_register(go9, at9) | (card7 ? 32'd0 : cartridge.read);
+    let read9 = system9.read | ipc.read9 | maths.read | solids.read | plane_a.read | plane_b.read | own9_register(go9, at9) | (card7 ? 32'd0 : cartridge.read);
     let read7 = system7.read | ipc.read7 | serial.read | own7_register(go7, at7) | (card7 ? cartridge.read : 32'd0);
     system9.din = go9 ? read9 : a9[27:24] == 4 ? 32'd0 : 32'hFFFFFFFF;
     system7.din = go7 ? read7 : a7[27:24] == 4 ? 32'd0 : 32'hFFFFFFFF;
@@ -283,7 +296,10 @@ component nds {
       match at {
         24'h000004 => { return status(match9); }
         24'h000204 => { return zext(slots, 32); }
-        24'h000244 => { return cat(6'd0, shared, 24'd0); }
+        // GBATEK says that the banks' registers cannot be read. The library that most free programs use reads them.
+        24'h000240 => { return cat(bank[3], bank[2], bank[1], bank[0]); }
+        24'h000244 => { return cat(6'd0, shared, bank[6], bank[5], bank[4]); }
+        24'h000248 => { return cat(16'd0, bank[8], bank[7]); }
         24'h000300 => { return zext(passed9, 32); }
         24'h000304 => { return zext(power, 32); }
         _ => { }

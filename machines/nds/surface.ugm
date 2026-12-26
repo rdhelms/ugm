@@ -1,0 +1,590 @@
+// The Nintendo DS's rendering engine: it draws the polygons that geometry.ugm has listed, a line at a time, into the 3D
+// picture that engine A of plane.ugm shows as its background 0. It works 48 lines ahead of the screen, which is why it
+// can compare a line with the next one to mark the edges of things.
+//
+// A line of the picture is made in three steps: the background; each polygon that crosses the line, in the list's order, dot by dot
+// with its texture and the test of its depth; and then the marks at the edges, fog, and the softening of the edges, in which a
+// dot at the edge of a polygon lets a part of the dot behind it through. For that, the dot behind is kept as well.
+//
+// Which dots the slanted edges of a polygon cover is as Jonathan Archer Barroso's nds-interp found it on the console (MIT), and
+// checks/nds-interp.ts compares it with the recordings there.
+//
+// Sources: GBATEK by Martin Korth; nds-interp. Evidence: the claims in claims.json.
+//
+// Not described: lines that the console fails to finish in time; its last digit where it goes from one vertex's values to
+// another's; and how much of each dot at an edge it takes for covered, which here is by the edge's place in the dot.
+
+component nds_surface(RAM_WORDS: u32 = 4096) {
+  mem ram: u32[RAM_WORDS];
+  mem place: u9[128];
+  mem solid: u24[16384];   // 64 lines: colour, and 5 bits of opacity above
+
+  in go: u1;
+  in write: u1;
+  in at: u24;
+  in lanes: u4;
+  in value: u32;
+  out read: u32;
+  in draw: u1;           // make the line `line`, and finish the one before
+  in line: u8;           // 0 to 192
+  in overflow: u1;       // the lists were full
+
+  // The lists: see geometry.ugm.
+  reg side: u1;
+  reg polygons: u12;
+  reg by_w: u1;
+  mem order: u11[2048];
+  mem attribute: u32[4096];
+  mem texture: u32[4096];
+  mem palette: u13[4096];
+  mem first: u14[4096];
+  mem count: u5[4096];
+  mem upmost: u8[4096];
+  mem lowest: u8[4096];
+  mem across: u9[32768];
+  mem down: u8[32768];
+  mem depth: u24[32768];
+  mem weight: u16[32768];
+  mem texel_s: u16[32768];
+  mem texel_t: u16[32768];
+  mem colour: u27[32768];
+
+  reg control: u16;
+  reg late: u1;
+  reg full: u1;
+  mem edge_colours: u32[4];
+  reg least: u5;         // what is no more opaque than this is not drawn
+  reg back: u32;
+  reg back_depth: u16;
+  reg back_scroll: u16;
+  reg fog: u32;
+  reg fog_from: u15;
+  mem density: u32[8];
+  mem toon: u32[16];
+
+  // Four lines while they are made: colour (18 bits), opacity (5), fog (23), an edge that may be marked (24), how much of the dot
+  // is covered (25 to 29); depth (24 bits) the number of the opaque polygon (24 to 29), and that it is seen from its back (30). And the same of the dot behind.
+  mem tone: u32[1024];
+  mem distance: u32[1024];
+  mem tone_behind: u32[1024];
+  mem distance_behind: u32[1024];
+  mem veil: u7[256];     // the number of the last polygon there that was seen through, and that there was one
+  mem stencil: u1[256];  // where a shadow falls: the back of its volume is behind what is there
+  reg marking: u1;
+
+  // The two edges of the polygon on this line: the dots that each covers, and the values there.
+  mem edge_low: u10[2];
+  mem edge_high: u10[2];
+  mem edge_wide: u1[2];  // it covers several dots
+  mem edge_up: u1[2];    // it goes to the right as it goes down
+  mem edge_down: u1[2];  // it goes straight down
+  mem edge_cover: u5[2]; // how much of its dot lies within the polygon, 0 to 31
+  mem edge_from: u32[2]; // where it begins, and how far it goes across and down
+  mem edge_across: u32[2];
+  mem edge_rows: u32[2];
+  mem edge_row: u32[2];  // the line, counted from where it begins
+  mem edge_w: u16[2];
+  mem edge_z: u24[2];
+  mem edge_s: u16[2];
+  mem edge_t: u16[2];
+  mem edge_colour: u27[2];
+
+  comb { read = go ? register() : 32'd0; }
+
+  fn register() -> u32 {
+    if at == 24'h000060 { return zext(cat(control[14], full, late, control[11:0]), 32); }
+    if at == 24'h000320 { return 46; }
+    return 0;
+  }
+
+  fn five(c: u5) -> u6 { return c == 0 ? 6'd0 : cat(c, 1'd1); }
+  fn widened(c: u16) -> u18 { return cat(five(c[14:10]), five(c[9:5]), five(c[4:0])); }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Between two values, `way` / 2^30 of the way, and the fraction left out. `way` is a little too long rather than too short.
+
+  fn between(a: u32, b: u32, way: u64) -> u32 {
+    let far = sext(b, 64) - sext(a, 64);
+    return slt(far, 0) ? b + ((-far * (64'h40000002 - way)) >> 30)[31:0] : a + ((far * way) >> 30)[31:0];
+  }
+  fn between_colours(a: u27, b: u27, way: u64) -> u27 {
+    return cat(between(zext(a[26:18], 32), zext(b[26:18], 32), way)[8:0], between(zext(a[17:9], 32), zext(b[17:9], 32), way)[8:0],
+      between(zext(a[8:0], 32), zext(b[8:0], 32), way)[8:0]);
+  }
+  // Depths are longer.
+  fn between_depths(a: u24, b: u24, way: u64) -> u24 {
+    let far = zext(b, 64) - zext(a, 64);
+    return slt(far, 0) ? b + ((-far * (64'h4000001 - (way >> 4))) >> 26)[23:0] : a + ((far * (way >> 4)) >> 26)[23:0];
+  }
+  // How far along `at_dot` of `all` is, seen from an eye: with `bits` bits.
+  fn seen_way(at_dot: u64, all: u64, wa: u16, wb: u16, bits: u6) -> u64 {
+    if at_dot >= all { return 64'h40000000; }
+    let straight = (at_dot << 30) / all + 1;
+    if wa == wb { return straight; }
+    let up = at_dot * zext(wa, 64);
+    let whole = up + (all - at_dot) * zext(wb, 64);
+    return whole == 0 ? straight : ((up << bits) / whole) << (30 - bits);
+  }
+  fn straight_way(at_dot: u64, all: u64) -> u64 { return at_dot >= all ? 64'h40000000 : (at_dot << 30) / all + 1; }
+
+  // Edge e of the polygon goes from vertex a down to vertex b.
+  proc edge(e: u1, a: u15, b: u15, y: u8) {
+    let xa = across[a];
+    let xb = across[b];
+    let left = xb < xa;
+    let dx = zext(left ? xa - xb : xb - xa, 32);
+    let dy = zext(down[b] - down[a], 32);
+    let step = dx * (32'h40000 / dy);
+    let rows = zext(y - down[a], 32);
+    var from: u32 = zext(xa, 32) << 18;
+    if left { from = from - 1; }
+    if dx >= dy { from = left ? from - 32'h20000 : from + 32'h20000; }
+    from = left ? from - rows * step : from + rows * step;
+    var to: u32 = from;
+    if dx > dy {
+      to = left ? from + (511 - (from & 511)) - step + 32'h40000 : (from & ~32'd511) + step - 32'h40000;
+    }
+    if left ? sgt(to, from) : slt(to, from) { to = from; }
+    var low: u32 = sar(left ? to : from, 18);
+    var high: u32 = sar(left ? from : to, 18);
+    if dx == 0 && e { low = low - 1; high = high - 1; }
+    edge_low[e] = slt(low, 0) ? 10'd0 : low[9:0];
+    edge_high[e] = slt(high, 0) ? 10'd0 : high[9:0];
+    edge_wide[e] = dx > dy;
+    edge_up[e] = !left && dx != 0;
+    edge_down[e] = dx == 0;
+    edge_from[e] = zext(xa, 32);
+    edge_across[e] = dx;
+    edge_rows[e] = dy;
+    edge_row[e] = rows;
+    // Where the edge is in the middle of the line, from the left side of its dot.
+    let middle = (from & 32'h3FFFF) + (left ? -(step >> 1) : step >> 1);
+    let inside = e ? middle : 32'h40000 - middle;
+    edge_cover[e] = dx == 0 || sge(inside, 32'h40000) ? 5'd31 : slt(inside, 0) ? 5'd0 : inside[17:13];
+    // A wide edge's values are those at the side of the polygon's outermost dot.
+    let outer = e ? high + 1 : low;
+    let along = left ? zext(xa, 32) - outer : outer - zext(xa, 32);
+    let far = dx >= dy ? (slt(along, 0) ? 64'd0 : zext(along, 64)) : zext(rows, 64);
+    let all = zext(dx >= dy ? dx : dy, 64);
+    let wa = weight[a];
+    let wb = weight[b];
+    let way = seen_way(far, all, wa, wb, 9);
+    edge_w[e] = between(zext(wa, 32), zext(wb, 32), way)[15:0];
+    edge_z[e] = between_depths(depth[a], depth[b], by_w ? way : straight_way(far, all));
+    edge_s[e] = between(sext(texel_s[a], 32), sext(texel_s[b], 32), way)[15:0];
+    edge_t[e] = between(sext(texel_t[a], 32), sext(texel_t[b], 32), way)[15:0];
+    edge_colour[e] = between_colours(colour[a], colour[b], way);
+  }
+  // The values are vertex a's alone.
+  proc corner_edge(e: u1, a: u15) {
+    let x = zext(across[a], 10);
+    edge_low[e] = x;
+    edge_high[e] = x;
+    edge_wide[e] = 0;
+    edge_up[e] = 0;
+    edge_down[e] = 1;
+    edge_cover[e] = 31;
+    edge_w[e] = weight[a];
+    edge_z[e] = depth[a];
+    edge_s[e] = texel_s[a];
+    edge_t[e] = texel_t[a];
+    edge_colour[e] = colour[a];
+  }
+  proc swap_edges() {
+    let low = edge_low[0]; edge_low[0] = edge_low[1]; edge_low[1] = low;
+    let high = edge_high[0]; edge_high[0] = edge_high[1]; edge_high[1] = high;
+    let wide = edge_wide[0]; edge_wide[0] = edge_wide[1]; edge_wide[1] = wide;
+    let up = edge_up[0]; edge_up[0] = edge_up[1]; edge_up[1] = up;
+    let straight = edge_down[0]; edge_down[0] = edge_down[1]; edge_down[1] = straight;
+    let cover = edge_cover[0]; edge_cover[0] = edge_cover[1]; edge_cover[1] = cover;
+    let from = edge_from[0]; edge_from[0] = edge_from[1]; edge_from[1] = from;
+    let far = edge_across[0]; edge_across[0] = edge_across[1]; edge_across[1] = far;
+    let rows = edge_rows[0]; edge_rows[0] = edge_rows[1]; edge_rows[1] = rows;
+    let row = edge_row[0]; edge_row[0] = edge_row[1]; edge_row[1] = row;
+    let w = edge_w[0]; edge_w[0] = edge_w[1]; edge_w[1] = w;
+    let z = edge_z[0]; edge_z[0] = edge_z[1]; edge_z[1] = z;
+    let s = edge_s[0]; edge_s[0] = edge_s[1]; edge_s[1] = s;
+    let t = edge_t[0]; edge_t[0] = edge_t[1]; edge_t[1] = t;
+    let c = edge_colour[0]; edge_colour[0] = edge_colour[1]; edge_colour[1] = c;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Textures
+
+  fn image_word(a: u19) -> u32 { return ram[cat(place[cat(2'b10, a[18:14])], a[13:2])]; }
+  fn image_byte(a: u19) -> u8 { return (image_word(a) >> cat(a[1:0], 3'd0))[7:0]; }
+  fn image_half(a: u19) -> u16 { return a[1] ? image_word(a)[31:16] : image_word(a)[15:0]; }
+  fn paint(a: u17) -> u16 {
+    let w = ram[cat(place[cat(4'b1100, a[16:14])], a[13:2])];
+    return a[1] ? w[31:16] : w[15:0];
+  }
+  // The dot of a texture of 8 << size dots that a place is on.
+  fn wrapped(c: u16, size: u3, repeats: u1, turns: u1) -> u10 {
+    let dots: u12 = 12'd8 << size;
+    let k = c[15:4];
+    if repeats {
+      let m = k & (dots - 1);
+      return (turns && (k & dots) != 0 ? dots - 1 - m : m)[9:0];
+    }
+    return k[11] ? 10'd0 : (k >= dots ? dots - 1 : k)[9:0];
+  }
+  // Opacity, and a colour.
+  fn looked_up(how: u32, colours: u13, s: u16, t: u16) -> u23 {
+    let u = wrapped(s, how[22:20], how[16], how[18]);
+    let v = wrapped(t, how[25:23], how[17], how[19]);
+    let n = (zext(v, 20) << (zext(how[22:20], 4) + 3)) + zext(u, 20);
+    let base = cat(how[15:0], 3'd0);
+    let table = cat(colours, 4'd0);
+    let clear = how[29];
+    match how[28:26] {
+      1 => {
+        let b = image_byte(base + n[18:0]);
+        return cat(b[7:5], b[7:6], widened(paint(table + zext(cat(b[4:0], 1'd0), 17))));
+      }
+      2 => {
+        let b = (image_byte(base + zext(n[19:2], 19)) >> cat(n[1:0], 1'd0))[1:0];
+        return cat(clear && b == 0 ? 5'd0 : 5'd31, widened(paint(zext(cat(colours, 3'd0), 17) + zext(cat(b, 1'd0), 17))));
+      }
+      3 => {
+        let b = (image_byte(base + zext(n[19:1], 19)) >> cat(n[0], 2'd0))[3:0];
+        return cat(clear && b == 0 ? 5'd0 : 5'd31, widened(paint(table + zext(cat(b, 1'd0), 17))));
+      }
+      4 => {
+        let b = image_byte(base + n[18:0]);
+        return cat(clear && b == 0 ? 5'd0 : 5'd31, widened(paint(table + zext(cat(b, 1'd0), 17))));
+      }
+      5 => {
+        let block = (zext(v[9:2], 19) << (zext(how[22:20], 4) + 1)) + zext(u[9:2], 19);
+        let a = base + cat(block[16:0], 2'd0);
+        let b = (image_word(a) >> cat(v[1:0], u[1:0], 1'd0))[1:0];
+        let extra = image_half(cat(2'b01, a[18], a[16:2], 1'd0));
+        let own = table + zext(cat(extra[13:0], 2'd0), 17);
+        let mixes = extra[14];
+        if b == 3 && !extra[15] { return 0; }
+        if !b[1] || !mixes { return cat(5'd31, widened(paint(own + zext(cat(b, 1'd0), 17)))); }
+        return cat(5'd31, blended(doubled(paint(own)), doubled(paint(own + 2)), extra[15] ? (b[0] ? 4'd3 : 4'd5) : 4'd4));
+      }
+      6 => {
+        let b = image_byte(base + n[18:0]);
+        return cat(b[7:3], widened(paint(table + zext(cat(b[2:0], 1'd0), 17))));
+      }
+      _ => {
+        let b = image_half(base + cat(n[17:0], 1'd0));
+        return cat(b[15] ? 5'd31 : 5'd0, widened(b));
+      }
+    }
+  }
+  fn doubled(c: u16) -> u18 { return cat(c[14:10], 1'd0, c[9:5], 1'd0, c[4:0], 1'd0); }
+  // k / 8 of a, and the rest of b.
+  fn blended(a: u18, b: u18, k: u4) -> u18 {
+    return cat(eighths(a[17:12], b[17:12], k), eighths(a[11:6], b[11:6], k), eighths(a[5:0], b[5:0], k));
+  }
+  fn eighths(a: u6, b: u6, k: u4) -> u6 { return ((zext(a, 10) * zext(k, 10) + zext(b, 10) * zext(8 - k, 10)) >> 3)[5:0]; }
+
+  fn times(a: u6, b: u6) -> u6 { return (((zext(a, 13) + 1) * (zext(b, 13) + 1) - 1) >> 6)[5:0]; }
+  fn times_all(a: u18, b: u18) -> u18 { return cat(times(a[17:12], b[17:12]), times(a[11:6], b[11:6]), times(a[5:0], b[5:0])); }
+  fn covered(a: u6, b: u6, k: u5) -> u6 { return k == 31 ? a : ((zext(a, 12) * zext(k, 12) + zext(b, 12) * (31 - zext(k, 12))) >> 5)[5:0]; }
+  fn more(a: u6, b: u6) -> u6 { let sum = zext(a, 7) + zext(b, 7); return sum[6] ? 6'd63 : sum[5:0]; }
+
+  // a over b, with an opacity of k / 31.
+  fn over(a: u18, b: u18, k: u5) -> u18 { return cat(part_over(a[17:12], b[17:12], k), part_over(a[11:6], b[11:6], k), part_over(a[5:0], b[5:0], k)); }
+  fn part_over(a: u6, b: u6, k: u5) -> u6 { return ((zext(a, 12) * (zext(k, 12) + 1) + zext(b, 12) * (31 - zext(k, 12))) >> 5)[5:0]; }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // A polygon's dots on a line
+
+  // `behind` is the dot there. The front of a polygon also hides the back of one at the same depth.
+  fn nearer(z: u24, behind: u32, same: u1, front: u1) -> u1 {
+    let was = behind[23:0];
+    if !same { return z < was || front && behind[30] && z == was; }
+    let off = z > was ? z - was : was - z;
+    return off <= (by_w ? 24'hFF : 24'h200);
+  }
+
+  proc polygon(p: u12, y: u8) {
+    let how = attribute[p];
+    let corners = count[p][3:0];
+    let front = count[p][4];
+    let start = first[p];
+    let flat = across_only(p);
+    var found: u2 = 0;
+    if flat {
+      var low: u4 = 0;
+      var high: u4 = 0;
+      for v: u4 in 1 .. 12 {
+        if v < corners {
+          let x = across[cat(!side, start + zext(v, 14))];
+          if x < across[cat(!side, start + zext(low, 14))] { low = v; }
+          if x > across[cat(!side, start + zext(high, 14))] { high = v; }
+        }
+      }
+      corner_edge(0, cat(!side, start + zext(low, 14)));
+      corner_edge(1, cat(!side, start + zext(high, 14)));
+      if edge_high[1] != edge_low[0] {
+        edge_low[1] = edge_low[1] - 1;
+        edge_high[1] = edge_high[1] - 1;
+      }
+    } else {
+      for v: u4 in 0 .. 12 {
+        if v < corners {
+          let a = cat(!side, start + zext(v, 14));
+          let b = cat(!side, start + (v + 1 == corners ? 14'd0 : zext(v + 1, 14)));
+          let ya = down[a];
+          let yb = down[b];
+          if ya <= y && y < yb { edge(!front, a, b, y); found = found | 1; }
+          if yb <= y && y < ya { edge(front, b, a, y); found = found | 2; }
+        }
+      }
+      if found != 3 { return; }
+      if edge_low[0] > edge_high[1] + zext(edge_down[1], 10) { swap_edges(); }
+    }
+
+    // The marks of a shadow stay until the next shadow's begin.
+    if !(how[5:4] == 3 && how[29:24] == 0) { marking = 0; }
+    else if !marking {
+      marking = 1;
+      for x: u9 in 0 .. 256 { stencil[x[7:0]] = 0; }
+    }
+
+    let wires = how[20:16] == 0;
+    let ends = y == upmost[p] || y + 1 == lowest[p];
+    let image = texture[p];
+    let colours = palette[p];
+    let number = how[29:24];
+    let shadow = how[5:4] == 3;
+    let opacity = wires ? 5'd31 : how[20:16];
+    let has_image = control[0] && image[28:26] != 0;
+    let soft = control[4];
+    let marks = control[5];
+    let all_edges = soft || marks || wires || opacity != 31 && control[3];
+    let outer = edge_low[0];
+    let inner = edge_high[0];
+    let inner_end = edge_low[1];
+    let outer_end = edge_high[1] < outer ? outer : edge_high[1];
+    let left_drawn = all_edges || !(edge_wide[0] && edge_up[0]);
+    let right_drawn = all_edges || flat || edge_down[1] || edge_wide[1] && edge_up[1];
+    let from = left_drawn ? outer : inner + 1;
+    var last: u10 = right_drawn ? outer_end : inner_end == 0 ? 10'd0 : inner_end - 1;
+    if left_drawn && last < inner { last = inner; }
+    if last < from { return; }
+    if last > 255 { last = 255; }
+    let length = zext(outer_end + 1 - outer, 64);
+    let wl = edge_w[0];
+    let wr = edge_w[1];
+    let straight = 64'h40000000 / length + 1;
+
+    for x: u10 in 0 .. 256 {
+      if x > last { return; }
+      if x >= from {
+        let on_left = x <= inner;
+        let on_right = x >= inner_end;
+        if !wires || ends || on_left || on_right {
+          let i = cat(y[1:0], x[7:0]);
+          let far = zext(x - outer, 64);
+          let even = far * straight;
+          let z = by_w && wl != wr ? between_depths(edge_z[0], edge_z[1], seen_way(far, length, wl, wr, 8)) : between_depths(edge_z[0], edge_z[1], even);
+          let on_top = nearer(z, distance[i], how[14], front);
+          // A dot at the edge of a polygon lets a part of what is behind it through: this may be nearer than what was there.
+          let on_second = !on_top && soft && tone[i][29:25] != 31 && nearer(z, distance_behind[i], how[14], front);
+          var drawn: u1 = on_top || on_second;
+          if shadow {
+            if number == 0 {
+              if !on_top { stencil[x[7:0]] = 1; }
+              drawn = 0;
+            } else {
+              if !stencil[x[7:0]] || distance[i][29:24] == number { drawn = 0; }
+            }
+          }
+          if drawn {
+            let way = wl == wr ? even : seen_way(far, length, wl, wr, 8);
+            let mixed = between_colours(edge_colour[0], edge_colour[1], way);
+            var c: u18 = cat(mixed[26:21], mixed[17:12], mixed[8:3]);
+            var k: u5 = opacity;
+            let shade = widened(half_of(toon[c[5:2]], c[1]));
+            let highlights = how[5:4] == 2 && control[1];
+            if how[5:4] == 2 { c = highlights ? cat(c[5:0], c[5:0], c[5:0]) : shade; }
+            if has_image {
+              let s = between(sext(edge_s[0], 32), sext(edge_s[1], 32), way)[15:0];
+              let t = between(sext(edge_t[0], 32), sext(edge_t[1], 32), way)[15:0];
+              let texel = looked_up(image, colours, s, t);
+              if how[4] { c = cat(covered(texel[17:12], c[17:12], texel[22:18]), covered(texel[11:6], c[11:6], texel[22:18]), covered(texel[5:0], c[5:0], texel[22:18])); }
+              else {
+                c = times_all(texel[17:0], c);
+                k = (((zext(texel[22:18], 11) + 1) * (zext(k, 11) + 1) - 1) >> 5)[4:0];
+              }
+            }
+            if highlights { c = cat(more(c[17:12], shade[17:12]), more(c[11:6], shade[11:6]), more(c[5:0], shade[5:0])); }
+            if k > (control[2] ? least : 5'd0) {
+              let edges = on_left || on_right || ends;
+              if k == 31 {
+                let cover = !soft || !(on_left || on_right) ? 5'd31 : cover_at(!on_left, x);
+                let new_tone = cat(cover, edges && marks, how[15], 5'd31, c);
+                let new_distance = cat(!front, number, z);
+                if on_top {
+                  if cover != 31 {
+                    tone_behind[i] = tone[i];
+                    distance_behind[i] = distance[i];
+                  }
+                  tone[i] = zext(new_tone, 32);
+                  distance[i] = zext(new_distance, 32);
+                } else {
+                  tone_behind[i] = zext(new_tone, 32);
+                  distance_behind[i] = zext(new_distance, 32);
+                }
+              } else if veil[x[7:0]] != cat(1'd1, number) {
+                veil[x[7:0]] = cat(1'd1, number);
+                if on_top {
+                  if soft && tone[i][29:25] != 31 { tone_behind[i] = through(tone_behind[i], c, k, how[15]); }
+                  tone[i] = through(tone[i], c, k, how[15]);
+                  if how[11] { distance[i] = cat(distance[i][31:24], z); }
+                } else {
+                  tone_behind[i] = through(tone_behind[i], c, k, how[15]);
+                  if how[11] { distance_behind[i] = cat(distance_behind[i][31:24], z); }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  fn across_only(p: u12) -> u1 {
+    let y = upmost[p];
+    for v: u4 in 0 .. 12 { if v < count[p][3:0] && down[cat(!side, first[p] + zext(v, 14))] != y { return 0; } }
+    return 1;
+  }
+  fn half_of(w: u32, upper: u1) -> u16 { return upper ? w[31:16] : w[15:0]; }
+
+  // A dot that is seen through, before one that was there.
+  fn through(was: u32, c: u18, k: u5, fogs: u1) -> u32 {
+    let old = was[22:18];
+    let c_new = control[3] && old != 0 ? over(c, was[17:0], k) : c;
+    return cat(was[31:24], was[23] && fogs, control[3] && old > k ? old : k, c_new);
+  }
+
+  // How much of a dot on an edge lies within the polygon, 0 to 31.
+  fn cover_at(e: u1, x: u10) -> u5 {
+    if edge_across[e] < edge_rows[e] || edge_down[e] { return edge_cover[e]; }
+    // Where the edge is in the middle of the dot, from the line's upper side, in 32nds of `edge_across`.
+    let twice = zext(x, 32) * 2 + 1 - edge_from[e] * 2;
+    let deep = (edge_up[e] ? twice : -twice) * edge_rows[e] * 16 - edge_row[e] * edge_across[e] * 32;
+    let inside = edge_up[e] != e ? deep : edge_across[e] * 32 - deep;
+    return slt(inside, 0) ? 5'd0 : inside >= edge_across[e] * 32 ? 5'd31 : (inside / edge_across[e])[4:0];
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Lines
+
+  proc begin(y: u8) {
+    let far = cat(back_depth[14:0] == 15'h7FFF ? 24'hFFFFFF : cat(back_depth[14:0], 9'd0));
+    let plain_tone = cat(5'd31, 1'd0, back[15], back[20:16], widened(back[15:0]));
+    for x: u9 in 0 .. 256 {
+      let i = cat(y[1:0], x[7:0]);
+      if control[14] {
+        let u = x[7:0] + back_scroll[7:0];
+        let v = y + back_scroll[15:8];
+        let c = image_half(cat(2'b10, v, u, 1'd0));
+        let d = image_half(cat(2'b11, v, u, 1'd0));
+        tone[i] = zext(cat(5'd31, 1'd0, d[15], c[15] ? 5'd31 : 5'd0, widened(c)), 32);
+        distance[i] = zext(cat(back[29:24], d[14:0] == 15'h7FFF ? 24'hFFFFFF : cat(d[14:0], 9'd0)), 32);
+      } else {
+        tone[i] = zext(plain_tone, 32);
+        distance[i] = zext(cat(back[29:24], far), 32);
+      }
+      veil[x[7:0]] = 0;
+    }
+    marking = 0;
+  }
+
+  // The dot next to one, in the line `y`: whether an edge is to be marked between them.
+  fn differs(own: u32, y: u8, x: u9, outside: u1) -> u1 {
+    let other = outside ? cat(2'd0, back[29:24], back_depth[14:0] == 15'h7FFF ? 24'hFFFFFF : cat(back_depth[14:0], 9'd0)) : distance[cat(y[1:0], x[7:0])];
+    return own[29:24] != other[29:24] && own[23:0] < other[23:0];
+  }
+  fn dense(n: u5) -> u7 { return (density[n[4:2]] >> cat(n[1:0], 3'd0))[6:0]; }
+  fn fogged(t: u32, z: u24) -> u23 {
+    if !t[23] { return t[22:0]; }
+    let shift = control[11:8];
+    let off = zext(z[23:9], 16) - zext(fog_from, 16);
+    var d: u32 = 0;
+    if off[15] { d = zext(dense(0), 32); }
+    else if shift > 10 { d = zext(off == 0 ? dense(0) : dense(31), 32); }
+    else {
+      let bits = 10 - shift;
+      let n = off >> bits;
+      let rest = zext(off & ((16'd1 << bits) - 1), 32);
+      if n == 0 { d = zext(dense(0), 32); }
+      else if n >= 32 { d = zext(dense(31), 32); }
+      else { d = (zext(dense(n[4:0] - 1), 32) * ((32'd1 << bits) - rest) + zext(dense(n[4:0]), 32) * rest) >> bits; }
+    }
+    if d == 127 { d = 128; }
+    let to = widened(fog[15:0]);
+    let k = ((zext(fog[20:16], 32) * d + zext(t[22:18], 32) * (128 - d)) >> 7)[4:0];
+    if control[6] { return cat(k, t[17:0]); }
+    return cat(k, thick(to[17:12], t[17:12], d), thick(to[11:6], t[11:6], d), thick(to[5:0], t[5:0], d));
+  }
+  fn thick(a: u6, b: u6, d: u32) -> u6 { return ((zext(a, 32) * d + zext(b, 32) * (128 - d)) >> 7)[5:0]; }
+
+  proc finish(y: u8) {
+    for x: u9 in 0 .. 256 {
+      let i = cat(y[1:0], x[7:0]);
+      var t: u32 = tone[i];
+      let own = distance[i];
+      if control[5] && t[24] {
+        if differs(own, y, x - 1, x == 0) || differs(own, y, x + 1, x == 255) || differs(own, y - 1, x, y == 0) || differs(own, y + 1, x, y == 191) {
+          t = cat(2'd0, control[4] ? 5'd16 : t[29:25], t[24:18], widened(half_of(edge_colours[own[29:28]], own[27])));
+        }
+      }
+      var c: u23 = control[7] ? fogged(t, own[23:0]) : t[22:0];
+      if control[4] && t[29:25] != 31 {
+        let cover = t[29:25];
+        let b = control[7] ? fogged(tone_behind[i], distance_behind[i][23:0]) : tone_behind[i][22:0];
+        let k = ((zext(c[22:18], 10) * (zext(cover, 10) + 1) + zext(b[22:18], 10) * (31 - zext(cover, 10))) >> 5)[4:0];
+        c = cat(k, b[22:18] == 0 ? c[17:0] : over(c[17:0], b[17:0], cover));
+      }
+      solid[cat(y[5:0], x[7:0])] = zext(c, 24);
+    }
+  }
+
+  proc draw_polygons(y: u8) {
+    for j: u12 in 0 .. 2048 {
+      if j >= polygons { return; }
+      let p = cat(!side, order[j[10:0]]);
+      if upmost[p] <= y && y < lowest[p] { polygon(p, y); }
+    }
+  }
+
+  tick {
+    if go && write {
+      match at {
+        24'h000060 => {
+          let v = nds_put(zext(control, 32), value, lanes)[15:0];
+          control = v & 16'h4FFF;
+          if lanes[1] && value[12] { late = 0; }
+          if lanes[1] && value[13] { full = 0; }
+        }
+        24'h000340 => { if lanes[0] { least = value[4:0]; } }
+        24'h000350 => { back = nds_put(back, value, lanes); }
+        24'h000354 => {
+          let v = nds_put(cat(back_scroll, back_depth), value, lanes);
+          back_depth = v[15:0];
+          back_scroll = v[31:16];
+        }
+        24'h000358 => { fog = nds_put(fog, value, lanes); }
+        24'h00035C => { fog_from = nds_put(zext(fog_from, 32), value, lanes)[14:0]; }
+        _ => { }
+      }
+      if at[23:4] == 20'h00033 { edge_colours[at[3:2]] = nds_put(edge_colours[at[3:2]], value, lanes); }
+      if at[23:5] == 19'h0001B { density[at[4:2]] = nds_put(density[at[4:2]], value, lanes); }
+      if at[23:6] == 18'h0000E { toon[at[5:2]] = nds_put(toon[at[5:2]], value, lanes); }
+    }
+    if overflow { full = 1; }
+    if draw {
+      if line < 192 {
+        begin(line);
+        draw_polygons(line);
+      }
+      if line != 0 { finish(line - 1); }
+    }
+  }
+}
