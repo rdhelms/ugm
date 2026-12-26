@@ -7,7 +7,7 @@
 // from their publishers (or, for a file that its publisher no longer gives, from UGM's site as it is) and checked
 // against the SHA-256 that setups.json pins for each; and pictures/, a picture of each game that the site offers ready to
 // play, where one is kept (pictures.ts).
-// Usage: node web/build.ts [pictures]   with "pictures", the pictures that are not kept are made first
+// Usage: npm run build [-- pictures]   with "pictures", the pictures that are not kept are made first
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';

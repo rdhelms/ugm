@@ -495,7 +495,7 @@ jobs:
           path: .cache/pictures
           key: pictures-${{ hashFiles('machines/**') }}
           restore-keys: pictures-
-      - run: npm run build
+      - run: npm run build -- pictures
       - if: steps.pictures.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:

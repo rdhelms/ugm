@@ -7,8 +7,8 @@
     "node": ">=22.21"
   },
   "scripts": {
-    "build": "node web/build.ts pictures",
-    "serve": "node web/build.ts pictures && node web/serve.ts",
+    "build": "node web/build.ts",
+    "serve": "node web/build.ts && node web/serve.ts",
     "test": "tsc -p . && node web/build.ts && node --use-env-proxy test/run.ts",
     "check": "tsc -p . && node web/build.ts && UGM_PART=quick node --use-env-proxy test/run.ts",
     "prepare": "git config core.hooksPath .githooks || true"

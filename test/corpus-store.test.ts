@@ -45,7 +45,7 @@ test('every CI job that runs UGM starts from the shared stores and gives the cor
   const site = all.get('site');
   assert.ok(site, 'ci.yml has no site job');
   assert.ok(needsOf(site).includes('corpus'), 'the site job does not wait for the corpus job');
-  assert.match(site, /\*served\n[^]*\*kept-restore-main\n[^]*\*kept-restore\n[^]*run: npm run build\n[^]*name: site\n/, 'the site job does not build the site from the served media and the stores of kept runs');
+  assert.match(site, /\*served\n[^]*\*kept-restore-main\n[^]*\*kept-restore\n[^]*run: npm run build -- pictures\n[^]*name: site\n/, 'the site job does not build the site from the served media and the stores of kept runs');
   for (const job of ['preview', 'deploy']) assert.ok(needsOf(all.get(job)!).includes('site'), `the ${job} job does not wait for the site job`);
   for (const [name, text] of all) {
     for (const step of text.split(/\n(?= {6}- )/)) {
