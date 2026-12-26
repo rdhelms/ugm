@@ -91,6 +91,34 @@ test('a kept run names the CI run that ran it, and its commit, and a run outside
   assert.equal(provedHere({}), null);
 });
 
+test('an input that a check reads again is kept once, with each content it had, also in a run kept with repetitions', async () => {
+  let content = 'one';
+  const env: CheckEnv = { text: async () => content, list: async () => ['x'], fetch: async () => new Uint8Array([1]), own: async () => null };
+  const r = reading(env);
+  for (let k = 0; k < 3; k++) {
+    await r.env.text('a');
+    await r.env.list('a');
+    await r.env.fetch('a');
+  }
+  assert.deepEqual(r.inputs.map((i) => i.kind), ['text', 'list', 'fetch']);
+  const once = [...r.inputs];
+  content = 'two';
+  await r.env.text('a');
+  assert.equal(r.inputs.length, 4, 'the same file with another content');
+  content = 'one';
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-kept-'));
+  try {
+    const run = { code: 'k', units: null, result: { check: 'c', unit: 'u', items: [] }, proved: null };
+    keep('c', { ...run, inputs: [...once, ...once, ...once] }, dir);
+    assert.deepEqual(await keptRun('c', 'k', null, env, dir), { ...run, inputs: once });
+    const [file, ...others] = readdirSync(join(dir, 'c'));
+    assert.deepEqual(others, []);
+    assert.deepEqual((JSON.parse(readFileSync(join(dir, 'c', file), 'utf8')) as { inputs: unknown }).inputs, once, 'the file in the store');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a claim is proved at a checkout by kept runs of its check, whole or every share, on its inputs now, whose results give it; and by nothing else', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'ugm-kept-'));
   try {
