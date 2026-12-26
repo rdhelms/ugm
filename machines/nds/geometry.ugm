@@ -6,7 +6,8 @@
 //
 // Fractions: 12 bits in matrices, positions and W; 9 in the vectors of light; 4 in the places in a texture.
 //
-// Sources: GBATEK by Martin Korth. Evidence: the claims in claims.json.
+// Sources: GBATEK by Martin Korth; and what devgyurak's cleancart.nds measured on a DS Lite (docs/HW-FINDINGS.md there): the
+// clocks of commands 1Ch and 70h, and a count of polygons that goes on when there is no room for more. Evidence: the claims in claims.json.
 //
 // Not described: that the engine stops for good when a list of vertices is not whole; how the console rounds the vertices that
 // it makes where it cuts a polygon; the last digit of the lights' sums; and that polygons of one strip share vertices in
@@ -119,6 +120,7 @@ component nds_geometry(RAM_WORDS: u32 = 4096) {
   mem normal: u64[3];
 
   reg polygons_made: u12;
+  reg polygons_said: u12; // with those that there was no room for
   reg vertices_made: u15;
   reg vertices_said: u13;
   reg overflow: u1;      // for one tick: there was no room for a polygon
@@ -157,7 +159,7 @@ component nds_geometry(RAM_WORDS: u32 = 4096) {
       return cat(wants, 2'd0, held != 0 || clocks != 0 || waiting || queued != 0, held == 0, held < 128, held > 255 ? 9'd256 : held[8:0],
         stack_error, 1'd0, deep_projection, depth_of_stack[4:0], 6'd0, box_seen, held != 0 || queued != 0);
     }
-    if at == 24'h000604 { return cat(3'd0, vertices_said, 4'd0, polygons_made); }
+    if at == 24'h000604 { return cat(3'd0, vertices_said, 4'd0, polygons_said); }
     if at[23:4] == 20'h00062 { return tested[at[3:2]]; }
     if at == 24'h000630 { return cat(tested_vector[1], tested_vector[0]); }
     if at == 24'h000634 { return cat(16'd0, tested_vector[2]); }
@@ -198,14 +200,14 @@ component nds_geometry(RAM_WORDS: u32 = 4096) {
       8'h19 => { return mode == 2 ? 16'd61 : 16'd31; }
       8'h1A => { return mode == 2 ? 16'd58 : 16'd28; }
       8'h1B => { return 22; }
-      8'h1C => { return mode == 2 ? 16'd52 : 16'd22; }
+      8'h1C => { return mode == 2 ? 16'd65 : 16'd35; }
       8'h21 | 8'h23 | 8'h71 => { return 9; }
       8'h24 | 8'h25 | 8'h26 | 8'h27 | 8'h28 => { return 8; }
       8'h30 | 8'h31 => { return 4; }
       8'h32 => { return 6; }
       8'h34 => { return 32; }
       8'h50 => { return 392; }
-      8'h70 => { return 103; }
+      8'h70 => { return 126; }
       8'h72 => { return 5; }
       _ => { return 1; }
     }
@@ -571,6 +573,7 @@ component nds_geometry(RAM_WORDS: u32 = 4096) {
     if cut_count == 0 { return; }
     if polygons_made == 2048 || vertices_made + zext(cut_count, 15) > 16384 {
       overflow = 1;
+      polygons_said = polygons_said + 1;
       return;
     }
 
@@ -630,6 +633,7 @@ component nds_geometry(RAM_WORDS: u32 = 4096) {
     upmost[p] = top;
     lowest[p] = bottom == top ? bottom + 1 : bottom;
     polygons_made = polygons_made + 1;
+    polygons_said = polygons_said + 1;
     vertices_made = vertices_made + zext(cut_count, 15);
     // In a strip that is not cut, a polygon adds one vertex or two.
     let adds = shape[1] && sides == 0 && joined ? (four ? 4'd2 : 4'd1) : cut_count;
@@ -873,6 +877,7 @@ component nds_geometry(RAM_WORDS: u32 = 4096) {
         by_w = modes[1];
         side = !side;
         polygons_made = 0;
+        polygons_said = 0;
         vertices_made = 0;
         vertices_said = 0;
         modes = swap_with;

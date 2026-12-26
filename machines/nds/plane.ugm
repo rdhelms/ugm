@@ -38,7 +38,7 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
   const OBJECTS: u9 = 310;
 
   // What a dot of `top`, `next` holds: bits 17..0 its colour, 20..18 its layer (0 to 3 the backgrounds, 4 objects, 5 the backdrop),
-  // 21 a half-transparent object, 22 it has an opacity of its own, in bits 27..23.
+  // 21 a half-transparent object, 22 it is of the 3D picture, or it has an opacity of its own: in bits 27..23.
   mem top: u32[256];
   mem next: u32[256];
   // A dot of an object: bits 17..0 its colour, 19..18 its priority, 20 there is one, 21 to 27 as above, 28 it is in a mosaic,
@@ -289,7 +289,7 @@ component nds_plane(B: u1 = 0, RAM_WORDS: u32 = 4096) {
       let c = solid[cat(row[5:0], h[7:0])];
       if !h[8] && c[22:18] != 0 && mask[x[7:0]][0] {
         next[x[7:0]] = top[x[7:0]];
-        top[x[7:0]] = cat(4'd0, c[22:18], c[22:18] != 31, 1'd0, 3'd0, c[17:0]);
+        top[x[7:0]] = cat(4'd0, c[22:18], 1'd1, 1'd0, 3'd0, c[17:0]);
       }
     }
   }

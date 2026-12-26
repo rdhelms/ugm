@@ -106,36 +106,33 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
   fn widened(c: u16) -> u18 { return cat(five(c[14:10]), five(c[9:5]), five(c[4:0])); }
 
   // ------------------------------------------------------------------------------------------------------------------
-  // Between two values, `way` / 2^30 of the way, and the fraction left out. `way` is a little too long rather than too short.
+  // Between two values, `way` / 2^36 of the way, and the fraction left out. `way` is too long by up to 256 rather than too short,
+  // which changes no value that a line of 256 dots can have.
 
+  const WHOLE: u64 = 64'h1000000000;
   fn between(a: u32, b: u32, way: u64) -> u32 {
     let far = sext(b, 64) - sext(a, 64);
-    return slt(far, 0) ? b + ((-far * (64'h40000002 - way)) >> 30)[31:0] : a + ((far * way) >> 30)[31:0];
+    return slt(far, 0) ? b + ((-far * (WHOLE + 256 - way)) >> 36)[31:0] : a + ((far * way) >> 36)[31:0];
   }
   fn between_colours(a: u27, b: u27, way: u64) -> u27 {
     return cat(between(zext(a[26:18], 32), zext(b[26:18], 32), way)[8:0], between(zext(a[17:9], 32), zext(b[17:9], 32), way)[8:0],
       between(zext(a[8:0], 32), zext(b[8:0], 32), way)[8:0]);
   }
-  // Depths are longer.
-  fn between_depths(a: u24, b: u24, way: u64) -> u24 {
-    let far = zext(b, 64) - zext(a, 64);
-    return slt(far, 0) ? b + ((-far * (64'h4000001 - (way >> 4))) >> 26)[23:0] : a + ((far * (way >> 4)) >> 26)[23:0];
-  }
-  // How far along `at_dot` of `all` is, seen from an eye: with `bits` bits.
-  fn seen_way(at_dot: u64, all: u64, wa: u16, wb: u16, bits: u6) -> u64 {
-    if at_dot >= all { return 64'h40000000; }
-    let straight = (at_dot << 30) / all + 1;
-    if wa == wb && wa[7:0] == 0 { return straight; }
+  fn straight_way(at_dot: u64, all: u64) -> u64 { return at_dot >= all ? WHOLE : (at_dot << 36) / all + 1; }
+  // How far along `at_dot` of `all` is, seen from an eye: with 8 bits across a line, and with 9 down an edge.
+  fn seen_way(at_dot: u64, all: u64, wa: u16, wb: u16) -> u64 {
+    if at_dot >= all { return WHOLE; }
     let up = at_dot * zext(wa, 64);
     let whole = up + (all - at_dot) * zext(wb, 64);
-    return whole == 0 ? straight : ((up << bits) / whole) << (30 - bits);
+    return whole == 0 ? straight_way(at_dot, all) : ((up << 8) / whole) << 28;
   }
-  fn down_way(at_dot: u64, all: u64, wa: u64, wb: u64) -> u64 {
-    if at_dot >= all { return 64'h40000000; }
-    if wa == wb && wa[6:0] == 0 { return (at_dot << 30) / all + 1; }
-    let odd = wa[0] && !wb[0]; let n = wa >> 1; let da = odd ? (wa + 1) >> 1 : wa >> 1; let db = wb >> 1; let u = at_dot * n; let w = at_dot * da + (all - at_dot) * db; return w == 0 ? (at_dot << 30) / all + 1 : ((u << 9) / w) << 21;
+  fn down_way(at_dot: u64, all: u64, wa: u16, wb: u16) -> u64 {
+    if at_dot >= all { return WHOLE; }
+    if wa == wb && wa[6:0] == 0 { return straight_way(at_dot, all); }
+    let up = at_dot * zext(wa[15:1], 64);
+    let whole = at_dot * (zext(wa[15:1], 64) + zext(wa[0] && !wb[0], 64)) + (all - at_dot) * zext(wb[15:1], 64);
+    return whole == 0 ? straight_way(at_dot, all) : ((up << 9) / whole) << 27;
   }
-  fn straight_way(at_dot: u64, all: u64) -> u64 { return at_dot >= all ? 64'h40000000 : (at_dot << 30) / all + 1; }
 
   // Edge e of the polygon goes from vertex a down to vertex b.
   proc edge(e: u1, a: u15, b: u15, y: u8) {
@@ -178,14 +175,14 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
     let all = zext(dx >= dy ? dx : dy, 64);
     let wa = weight[a];
     let wb = weight[b];
-    let way = down_way(far, all, zext(wa, 64), zext(wb, 64));
+    let way = down_way(far, all, wa, wb);
     edge_w[e] = between(zext(wa, 32), zext(wb, 32), way)[15:0];
-    edge_z[e] = between_depths(depth[a], depth[b], by_w ? way : straight_way(far, all));
+    edge_z[e] = between(zext(depth[a], 32), zext(depth[b], 32), by_w ? way : straight_way(far, all))[23:0];
     edge_s[e] = between(sext(texel_s[a], 32), sext(texel_s[b], 32), way)[15:0];
     edge_t[e] = between(sext(texel_t[a], 32), sext(texel_t[b], 32), way)[15:0];
     edge_colour[e] = between_colours(colour[a], colour[b], way);
   }
-  // The values are vertex a's alone.
+  // The values are vertex a's alone. With softened edges, the end of a line of dots lets all of what is behind it through.
   proc corner_edge(e: u1, a: u15) {
     let x = zext(across[a], 10);
     edge_low[e] = x;
@@ -193,7 +190,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
     edge_wide[e] = 0;
     edge_up[e] = 0;
     edge_down[e] = 1;
-    edge_cover[e] = 31;
+    edge_cover[e] = 0;
     edge_w[e] = weight[a];
     edge_z[e] = depth[a];
     edge_s[e] = texel_s[a];
@@ -293,7 +290,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
 
   fn times(a: u6, b: u6) -> u6 { return (((zext(a, 13) + 1) * (zext(b, 13) + 1) - 1) >> 6)[5:0]; }
   fn times_all(a: u18, b: u18) -> u18 { return cat(times(a[17:12], b[17:12]), times(a[11:6], b[11:6]), times(a[5:0], b[5:0])); }
-  fn covered(a: u6, b: u6, k: u5) -> u6 { return k == 31 ? a : ((zext(a, 12) * zext(k, 12) + zext(b, 12) * (31 - zext(k, 12))) >> 5)[5:0]; }
+  fn covered(a: u6, b: u6, k: u5) -> u6 { return k == 31 ? a : k == 0 ? b : ((zext(a, 12) * zext(k, 12) + zext(b, 12) * (31 - zext(k, 12))) >> 5)[5:0]; }
   fn more(a: u6, b: u6) -> u6 { let sum = zext(a, 7) + zext(b, 7); return sum[6] ? 6'd63 : sum[5:0]; }
 
   // a over b, with an opacity of k / 31.
@@ -381,7 +378,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
     let length = zext(outer_end + 1 - outer, 64);
     let wl = edge_w[0];
     let wr = edge_w[1];
-    let straight = 64'h40000000 / length + 1;
+    let straight = WHOLE / length + 1;
 
     for x: u10 in 0 .. 256 {
       if x > last { return; }
@@ -392,7 +389,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
           let i = cat(y[1:0], x[7:0]);
           let far = zext(x - outer, 64);
           let even = far * straight;
-          let z = by_w && wl != wr ? between_depths(edge_z[0], edge_z[1], seen_way(far, length, wl, wr, 8)) : between_depths(edge_z[0], edge_z[1], even);
+          let z = between(zext(edge_z[0], 32), zext(edge_z[1], 32), by_w && wl != wr ? seen_way(far, length, wl, wr) : even)[23:0];
           let on_top = nearer(z, distance[i], how[14], front);
           // A dot at the edge of a polygon lets a part of what is behind it through: this may be nearer than what was there.
           let on_second = !on_top && soft && tone[i][29:25] != 31 && nearer(z, distance_behind[i], how[14], front);
@@ -406,7 +403,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
             }
           }
           if drawn {
-            let way = wl == wr && wl[6:0] == 0 ? even : seen_way(far, length, wl, wr, 8);
+            let way = wl == wr && wl[6:0] == 0 ? even : seen_way(far, length, wl, wr);
             let mixed = between_colours(edge_colour[0], edge_colour[1], way);
             var c: u18 = cat(mixed[26:21], mixed[17:12], mixed[8:3]);
             var k: u5 = opacity;
@@ -420,7 +417,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
               if how[4] { c = cat(covered(texel[17:12], c[17:12], texel[22:18]), covered(texel[11:6], c[11:6], texel[22:18]), covered(texel[5:0], c[5:0], texel[22:18])); }
               else {
                 c = times_all(texel[17:0], c);
-                k = (((zext(texel[22:18], 11) + 1) * (zext(k, 11) + 1) - 1) >> 5)[4:0];
+                k = wires && texel[22:18] != 0 ? 5'd31 : (((zext(texel[22:18], 11) + 1) * (zext(k, 11) + 1) - 1) >> 5)[4:0];
               }
             }
             if highlights { c = cat(more(c[17:12], shade[17:12]), more(c[11:6], shade[11:6]), more(c[5:0], shade[5:0])); }
@@ -431,7 +428,7 @@ component nds_surface(RAM_WORDS: u32 = 4096) {
                 let new_tone = cat(cover, edges && marks, how[15], 5'd31, c);
                 let new_distance = cat(!front, number, z);
                 if on_top {
-                  if cover != 31 {
+                  if cover != 31 || edges && marks {
                     tone_behind[i] = tone[i];
                     distance_behind[i] = distance[i];
                   }
