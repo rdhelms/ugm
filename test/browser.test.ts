@@ -95,6 +95,13 @@ const start = (): Promise<void> => (started ??= (async () => {
   // Browsers that play together connect directly (WebRTC) by the addresses of this computer, which Chromium otherwise
   // hides behind names that only a network that resolves them (mDNS) can find.
   browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
+  const newContext = browser.newContext.bind(browser);
+  browser.newContext = async (options) => {
+    const context = await newContext(options);
+    const newPage = context.newPage.bind(context);
+    context.newPage = async () => comesTo(await newPage());
+    return context;
+  };
   scratch = mkdtempSync(join(tmpdir(), 'ugm-browser-'));
 })());
 
@@ -127,10 +134,48 @@ async function pause(page: Page): Promise<void> {
   await page.waitForSelector('#status[data-advancing="false"]', { state: 'attached' });
 }
 
-// Opens the state panel, where the run is inspected: its tier, its Step, and its state.
-async function openState(page: Page): Promise<void> {
-  if (!(await page.$eval('#state-panel', (d) => (d as HTMLDetailsElement).open))) await page.click('#state-panel summary');
+// Opens a panel under the game, in the view (index.html, #views) that has it, unless it shows already.
+async function openPanel(page: Page, panel: string): Promise<void> {
+  await showViewOf(page, panel);
+  const isOpen = () => page.$eval(panel, (d) => (d as HTMLDetailsElement).open);
+  while (!(await isOpen())) await page.click(`${panel} > summary`); // the page may open it just before the click, which then closes it
 }
+async function showViewOf(page: Page, selector: string): Promise<void> {
+  const view = await page.$eval(selector, (e) => (e.closest('.tools')!.checkVisibility() ? null : e.closest('.tools')!.id));
+  if (view !== null) await page.click(`#views [aria-controls="${view}"]`);
+}
+
+// Has a page do what a person does to come to a thing under the game that a test uses or waits to see: before it acts on a
+// selector, or waits for it to show, it shows the view and opens the panel that hold the element whose id the selector
+// starts with.
+function comesTo(page: Page): Page {
+  const wait = page.waitForSelector.bind(page);
+  const come = async (selector: string): Promise<void> => {
+    const id = /^#[\w-]+/.exec(selector)?.[0];
+    if (!id || !(await page.evaluate((id) => document.querySelector(id)?.parentElement?.closest('.tools') != null, id))) return;
+    await wait('#player:not([hidden])');
+    await showViewOf(page, id);
+    const panel = await page.$eval(id, (e) => e.parentElement!.closest('.panel')?.id);
+    if (panel) await openPanel(page, `#${panel}`);
+  };
+  type Acts = Record<string, (selector: string, ...rest: unknown[]) => Promise<unknown>>;
+  const acts = page as unknown as Acts;
+  for (const name of ['click', 'fill', 'selectOption', 'check', 'uncheck', 'press', 'focus']) {
+    const act = acts[name].bind(page);
+    acts[name] = async (selector, ...rest) => {
+      await come(selector);
+      return act(selector, ...rest);
+    };
+  }
+  acts.waitForSelector = async (selector, ...rest) => {
+    if (((rest[0] as { state?: string } | undefined)?.state ?? 'visible') === 'visible') await come(selector);
+    return (wait as unknown as Acts[string])(selector, ...rest);
+  };
+  return page;
+}
+
+// Opens the state panel, where the run is inspected: its tier, its Step, and its state.
+const openState = (page: Page): Promise<void> => openPanel(page, '#state-panel');
 
 // Opens the state panel and returns the state view once it shows the given tick.
 async function stateAt(page: Page, tick: number): Promise<{ hash: string; values: Map<string, bigint> }> {
@@ -229,6 +274,7 @@ describe('the browser host', () => {
     await page.waitForSelector('#run-with[data-tier="reference interpreter"]');
     await ready(page);
     await page.click('#states li button:text("Restore")');
+    await openState(page);
     await page.waitForFunction((h) => document.getElementById('state-head')?.dataset.hash === h, saved.hash);
     await context.close();
   });
@@ -461,6 +507,7 @@ describe('the browser host', () => {
     const moved = await pausedState(page);
     assert.notEqual(moved.hash, saved.hash);
     await page.click('#states li button:text("Restore")');
+    await openState(page);
     await page.waitForFunction((h) => document.getElementById('state-head')?.dataset.hash === h, saved.hash);
 
     // A later visit starts a new Session from the kept state.
@@ -537,6 +584,66 @@ describe('the browser host', () => {
     await pausedState(page);
     const grey = await page.$eval('canvas[data-name="screen"]', (c) => Array.from((c as HTMLCanvasElement).getContext('2d')!.getImageData(3, 3, 1, 1).data));
     assert.deepEqual(grey, [240, 240, 240, 255]);
+    await context.close();
+  });
+
+  test('the player shows the panels of one view at a time, and on a wide window keeps the game in view beside those that change it or look inside it', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const page = await openApp(context, '?machine=ramble');
+    const shown = () => page.$$eval('#tools .tools', (all) => all.filter((v) => v.checkVisibility()).map((v) => v.id));
+    const box = async (selector: string) => (await page.locator(selector).boundingBox())!;
+    assert.deepEqual(await shown(), ['view-play']);
+    // Nothing that is open under a game that runs stands between the person and it.
+    assert.deepEqual(await page.$$eval('#view-play .panel[open]', (all) => all.map((d) => d.id)), []);
+    assert.ok((await box('#tools')).y > (await box('#game')).y);
+    for (const view of ['change', 'inside']) {
+      await page.click(`#views [data-view="${view}"]`);
+      assert.deepEqual(await shown(), [`view-${view}`]);
+      const [game, tools] = [await box('#game'), await box('#tools')];
+      assert.ok(tools.x >= game.x + game.width, `${view}: the panels start at ${tools.x}, the game ends at ${game.x + game.width}`);
+    }
+    // The game stays in view while its panels scroll.
+    await page.click('#views [data-view="change"]');
+    await page.click('#make-panel > summary');
+    await page.click('#make-copy');
+    await page.waitForSelector('#make-work:not([hidden])');
+    await ready(page);
+    await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    const stage = await box('.stage');
+    assert.ok(stage.y >= 0 && stage.y + stage.height <= 800, `the stage is at ${stage.y}, ${stage.height} high`);
+    // A saved state opens its panel, which has it when the person goes back to playing.
+    await page.click('#snapshot');
+    await page.evaluate(() => scrollTo(0, 0));
+    await page.click('#views [data-view="play"]');
+    await page.waitForSelector('#states li');
+    // A narrow window has the game first, then the choice of view, then its panels.
+    await page.setViewportSize({ width: 390, height: 800 });
+    const [game, views, tools] = [await box('#game'), await box('#views'), await box('#tools')];
+    assert.ok(game.y + game.height <= views.y && views.y + views.height <= tools.y);
+    await context.close();
+  });
+
+  test('Enter and Space press a control that the person came to with the Tab key, and are the game\'s again once they press another of its keys', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=ramble'); // whose start is Enter and whose jump is Space
+    const view = () => page.getAttribute('#views [aria-pressed="true"]', 'data-view');
+    const held = (label: string) => page.waitForSelector(`#bindings tr:has(td:text-is("${label}")) td[data-port]:text("1")`, { state: 'attached' });
+    await page.focus('#views [data-view="play"]');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    assert.equal(await view(), 'change');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Space');
+    assert.equal(await view(), 'inside');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('ArrowRight');
+    for (const [key, label] of [['Enter', 'Start'], ['Space', 'Jump']]) {
+      await page.keyboard.down(key);
+      await held(label);
+      await page.keyboard.up(key);
+    }
+    assert.equal(await view(), 'inside');
     await context.close();
   });
 
@@ -1578,7 +1685,7 @@ describe('playing together', () => {
       };
     });
     const a = await openApp(contexts[0], '?machine=nes');
-    await a.click('#together-panel summary');
+    await openPanel(a, '#together-panel');
     await a.click('#together-open');
     const link = (await a.getAttribute('#together-link', 'href'))!;
     const b = await openApp(contexts[1], new URL(link).search);
@@ -1600,7 +1707,7 @@ describe('playing together', () => {
       assert.ok(await a.isVisible('#together-panel'), 'a game with two pads offers to play together');
       assert.deepEqual(sockets.map((x) => x.length), [0, 0], 'nothing is sent anywhere until a room is opened');
       assert.deepEqual(requests.filter((u) => !u.startsWith(server.url)), []);
-      await a.click('#together-panel summary');
+      await openPanel(a, '#together-panel');
       await a.click('#together-open');
       const code = (await (await a.waitForSelector('#together-shown:not(:empty)')).textContent())!;
       // The second browser, which runs one Game Boy with no cartridge, joins: it opens the room's game, which UGM serves to
@@ -2001,7 +2108,7 @@ describe('making in the browser', () => {
   test('edits a copy of a description: an error shows at its file and line, the edit runs, is kept, and exports as files', async () => {
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await openApp(context);
-    await page.click('#make-panel summary');
+    await openPanel(page, '#make-panel');
     await page.click('#make-copy');
     // The copy is stored before the page opens it, so the page is still marked ready from opening square until the
     // address names the copy.
@@ -2050,7 +2157,7 @@ describe('making in the browser', () => {
   test('undoes and redoes edits of the text and of the files, and renames a file', async () => {
     const context = await browser.newContext();
     const page = await openApp(context);
-    await page.click('#make-panel summary');
+    await openPanel(page, '#make-panel');
     await page.click('#make-copy');
     await page.waitForURL(/\?work=[0-9a-f]{16}$/);
     await ready(page);
@@ -2100,7 +2207,7 @@ describe('making in the browser', () => {
     const context = await browser.newContext({ acceptDownloads: true });
     const page = await openApp(context);
     const background = await pixelAt(page, 28, 20);
-    await page.click('#lens-panel summary');
+    await openPanel(page, '#lens-panel');
     // The chooser says in plain words what it chooses.
     assert.equal((await page.textContent('label:has(#lens)'))!.trim().split('\n')[0].trim().startsWith('What to change'), true);
     await page.selectOption('#lens', 'sprite');
@@ -2161,7 +2268,7 @@ describe('finding a number and changing a game\'s rules in the browser', () => {
     const page = await openApp(context);
     const x = async () => (await pausedState(page)).values.get('x');
     await openState(page);
-    await page.click('#numbers-panel > summary');
+    await openPanel(page, '#numbers-panel');
     // The sprite starts at column 28. It is moved, and looked for where it is then.
     assert.equal(await x(), 28n);
     await page.fill('#find-value', '28');
@@ -2188,6 +2295,7 @@ describe('finding a number and changing a game\'s rules in the browser', () => {
     await page.waitForFunction(() => document.querySelector('#found li[data-place="x"] .state-tick')!.textContent === '12');
     assert.equal((await stateAt(page, await tickOf(page))).values.get('x'), 12n);
     // Named, the machine goes on where it is, with the rules.
+    await openPanel(page, '#numbers-panel');
     const before = await tickOf(page);
     await found.locator('input.name').fill('Column');
     await found.locator('button:text("Name it")').click();
@@ -2218,6 +2326,7 @@ describe('finding a number and changing a game\'s rules in the browser', () => {
     await page.waitForSelector('#named li', { state: 'detached' });
     assert.notEqual(await move(), 28n);
     await page.evaluate(() => delete document.body.dataset.ready);
+    await openPanel(page, '#mod-tools');
     await kept.locator('button:text("Apply")').click();
     await ready(page);
     await page.waitForSelector('#named li[data-held="true"]');
@@ -2225,6 +2334,7 @@ describe('finding a number and changing a game\'s rules in the browser', () => {
     // The mod is refused for another game, which runs without it.
     await page.setInputFiles('input[data-media="cartridge"]', { name: 'other.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(32, 5) });
     await page.evaluate(() => delete document.body.dataset.ready);
+    await openPanel(page, '#mod-tools');
     await kept.locator('button:text("Apply")').click();
     await ready(page);
     await page.waitForSelector('#mod-problems:has-text("not the content this mod was made for")');
@@ -2251,7 +2361,7 @@ describe('finding a number and changing a game\'s rules in the browser', () => {
     await ready(page);
     assert.equal(await page.textContent('#error'), '');
     assert.ok(await page.isHidden('#lens-panel')); // it has no lenses
-    await page.click('#numbers-panel > summary');
+    await openPanel(page, '#numbers-panel');
     await page.click('#rules-text > summary');
     const rules = (body: string) => `rules more_lives {\n  machine meter;\n  at machine.f;\n  place lives = machine.lives;\n  tick {\n${body}\n  }\n}\n`;
     await page.fill('#rules', rules('    lifes = 9;'));
@@ -2289,7 +2399,7 @@ describe('changing a console game in the browser', () => {
     };
     await again(() => page.click('#setup-start'));
     await openState(page);
-    await page.click('#numbers-panel > summary');
+    await openPanel(page, '#numbers-panel');
     await page.click('#rules-text > summary');
     await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place total = machine.ram[0x40];\n\n  tick {'));
     await page.click('#rules-apply');
@@ -2367,7 +2477,7 @@ describe('changing a console game in the browser', () => {
     await page.click('#setup-start');
     await ready(page);
     await openState(page);
-    await page.click('#numbers-panel > summary');
+    await openPanel(page, '#numbers-panel');
     await page.click('#rules-text > summary');
     await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place total = machine.ram[0x40];\n\n  tick {'));
     await page.click('#rules-apply');
@@ -2444,7 +2554,7 @@ describe('changing a console game in the browser', () => {
       return Number(await page.getAttribute('#words-count', 'data-count'));
     };
     await play();
-    await page.click('#words-panel > summary');
+    await openPanel(page, '#words-panel');
     assert.equal(await find('PRESS START'), 3);
     // Of the two in the cartridge, the first told is the one that the game copies.
     const at = (text: string, from = 0): number => {
@@ -2527,7 +2637,7 @@ describe('changing a console game in the browser', () => {
       await page.mouse.up();
     };
     await play();
-    await page.click('#paint-panel > summary');
+    await openPanel(page, '#paint-panel');
     await page.click('#paint-choose');
     // The box is of 16 x 8 pixels, two of the tiles of the picture.
     await drag('#screens canvas', [64, 160], [79, 167]);
@@ -2587,7 +2697,7 @@ describe('changing a console game in the browser', () => {
     const from = await tickOf(page);
     if (await page.isVisible('#run')) await page.click('#run');
     await page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, from + 7 * 48000, { timeout: 60000 });
-    await page.click('#tune-panel > summary');
+    await openPanel(page, '#tune-panel');
     await page.click('#tune-listen');
     await page.waitForSelector('#tune-part:not([hidden])', { timeout: 60000 });
     await page.waitForSelector('#tune-later:not([disabled])', { timeout: 60000 });
@@ -2627,7 +2737,7 @@ describe('changing a console game in the browser', () => {
     await page.click('#setup-start');
     await ready(page);
     await openState(page);
-    await page.click('#numbers-panel > summary');
+    await openPanel(page, '#numbers-panel');
     await page.click('#rules-text > summary');
     await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place coins = machine.ram[0x40];\n  place lives = machine.ram[0x41];\n\n  tick {'));
     await page.click('#rules-apply');
@@ -2664,7 +2774,7 @@ describe('changing a console game in the browser', () => {
     await page.evaluate(() => delete document.body.dataset.ready);
     await page.click('#setup-start');
     await ready(page);
-    await page.click('#lens-panel summary');
+    await openPanel(page, '#lens-panel');
     await page.selectOption('#lens', 'CHR-ROM tiles');
     // One 8 KiB bank of 512 tiles, after the 16-byte header and 32 KiB of PRG-ROM; each tile is drawn as a picture.
     assert.equal(await page.textContent('#lens-about'), `storage:cartridge from bit ${(16 + 32768) * 8}`);
@@ -3086,7 +3196,7 @@ describe('the site', () => {
   test('in Play, the machine\'s drawing lights the parts whose state changes while it runs', async () => {
     const context = await browser.newContext();
     const page = await openApp(context, '?machine=glide');
-    await page.click('#drawing-panel summary');
+    await openPanel(page, '#drawing-panel');
     await page.waitForSelector('#drawing svg.dg-across [data-path="video"].dg-live');
     await pause(page);
     await page.waitForFunction(() => document.querySelectorAll('#drawing .dg-live').length === 0);
@@ -3205,17 +3315,20 @@ describe('the site', () => {
   test('each tool of the player is where it is used: speed with the run controls, tier and Step with the state, and what the claims show under the name', async () => {
     const context = await browser.newContext();
     const page = await openApp(context, '?machine=sparkfall');
-    for (const id of ['#run', '#pause', '#speed', '#reset', '#snapshot', '#state-panel', '#tested']) assert.equal(await page.isVisible(id), true, id);
+    for (const id of ['#run', '#pause', '#speed', '#reset', '#snapshot', '#views', '#tested']) assert.equal(await page.isVisible(id), true, id);
     assert.equal(await page.textContent('#tested'), 'Made in UGM.');
     for (const id of ['#tier', '#run-with', '#step', '#step-frame', '#status']) assert.equal(await page.isVisible(id), false, id);
     await openState(page);
     for (const id of ['#tier', '#run-with', '#step', '#step-frame', '#status']) assert.equal(await page.isVisible(id), true, id);
-    // A description with claims says how many of them state their full total and what they compare it with, and links
-    // to its claims page, which says whether each is checked at the site's commit.
+    // A description with claims says what they compare it with, and where the person looks inside, how many of them state
+    // their full total; both link to its claims page, which says whether each is checked at the site's commit.
     const tested = machines().find((m) => !m.original && m.claims.length > 1)!;
     const claims = await openApp(context, `?machine=${tested.name}`);
-    assert.match((await claims.textContent('#tested'))!, new RegExp(`^${tested.claims.length} claims, (all|\\d+) at their full total(:|,) .*compared with .+\\. Test results$`));
-    assert.equal(await claims.getAttribute('#tested a', 'href'), `/claims/${tested.name}/`);
+    assert.match((await claims.textContent('#tested'))!, /^Compared (only )?with .+\. Test results$/);
+    await claims.click('#views [data-view="inside"]');
+    assert.equal(await claims.isVisible('#accuracy'), true);
+    assert.match((await claims.textContent('#accuracy'))!, new RegExp(`^${tested.claims.length} claims, (all|\\d+) at their full total(:|,) .*compared with .+\\. Test results$`));
+    for (const id of ['#tested', '#accuracy']) assert.equal(await claims.getAttribute(`${id} a`, 'href'), `/claims/${tested.name}/`);
     // A description without a video output opens with its state shown.
     const inspected = machines().find((m) => m.shelf === 'inspect')!;
     const part = await openApp(context, `?machine=${inspected.name}`);

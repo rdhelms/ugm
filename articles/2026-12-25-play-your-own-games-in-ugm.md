@@ -29,7 +29,7 @@ Some machines ran a program of their maker's before any game. For many of them, 
 - **Save state** keeps the exact moment, with a picture of it. The saves that a game makes itself are kept too, for each game separately.
 - **Disk** changes the disk or tape in a drive while the game runs. A .zip of several disks opens as one game.
 - **Controls** shows which key and gamepad button does what, and lets you change each one. On a touch screen, the controls appear on the screen.
-- **Run-ahead**, in the **State** panel, shows the picture that is up to four frames ahead, so that the game seems to answer your buttons sooner. It costs your computer more work.
+- **Run-ahead**, in the **State** panel of **Look inside**, shows the picture that is up to four frames ahead, so that the game seems to answer your buttons sooner. It costs your computer more work.
 - **Play together** is there for games on machines with two or more controllers. You open a room and give its code to a friend. The browsers send each other only the buttons that you press, so each of you needs your own copy of the game, unless it is one that UGM serves.
 
 If your computer cannot run a machine at full speed, the page says so and gives the speed as a percentage. For some machines, it then offers a lighter choice, such as a slower processor for the DOS PC. While a slow machine runs, the page also makes that machine's code again to fit what the game does, so a game can become faster after some seconds. The machines most likely to run slowly are the Nintendo 64, the X68000, the 32X, the Sega CD, the Jaguar, and the DOS PC in demanding games.

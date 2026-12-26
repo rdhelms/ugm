@@ -3,7 +3,7 @@
 // numbers are part of (rules.ts). The text of the rules is the only record of the names: every tool here changes that
 // text, and the machine then runs with it.
 
-import { el, make } from './dom.ts';
+import { el, inView, make } from './dom.ts';
 import { bitsOf, emptyRules, nameFrom, namedIn, numberOf, withCase, withHeld, withoutPlace, withPlace, type Reading } from './rules.ts';
 import { Causes } from './causes.ts';
 import { RuleView } from './rule.ts';
@@ -69,7 +69,7 @@ export class Numbers {
       void this.change(this.text.value);
     };
     setInterval(() => {
-      if (document.hidden || this.asking || !el<HTMLDetailsElement>('numbers-panel').open || (this.list.length === 0 && this.places.length === 0 && namedIn(this.rules ?? '').length === 0)) return;
+      if (document.hidden || this.asking || !inView('numbers-panel') || (this.list.length === 0 && this.places.length === 0 && namedIn(this.rules ?? '').length === 0)) return;
       this.asking = true;
       this.post({ t: 'numbers' });
     }, POLL_MS);
