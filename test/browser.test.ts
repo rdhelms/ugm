@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { crc32 } from 'node:zlib';
 import { chromium, devices, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
-import { machines, servedMedium } from '../web/build.ts';
+import { machines, readCatalog, servedMedium } from '../web/build.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
 import { amigaBootRom } from '../checks/amiga-boot.ts';
 import { CPS1 } from '../checks/cps1-mame.ts';
@@ -3366,11 +3366,11 @@ describe('the site', () => {
     // What plays at once comes first, the games that UGM serves among it (setup.ts, `games`), each once; then the games that their owners let anyone download (setup.ts, `offered`), each a link to
     // the owners' page; then the templates (listing.ts `About.template`) together under Make a game;
     // then the other shelves.
-    const onShelf = (k: keyof typeof titles) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name)] as [string, string[]];
+    const onShelf = (k: keyof typeof titles) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name).sort()] as [string, string[]];
     const offered: [string, string[]] = ['Free to download', listed.flatMap((m) => m.setups?.offered ?? []).map((g) => g.name)];
     const served = [...new Set(listed.flatMap((m) => m.setups?.games ?? []).map((g) => g.name))];
     const ready: [string, string[]] = [titles.ready, [...onShelf('ready')[1], ...served].sort()];
-    shelves[0][1] = (shelves[0][1] as string[]).sort();
+    for (const s of shelves) if ((Object.values(titles) as string[]).includes(s[0] as string)) (s[1] as string[]).sort();
     const expected = [ready, offered, ['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
       ...(['supply', 'inspect'] as const).map(onShelf)].filter(([, names]) => names.length > 0);
     assert.deepEqual(shelves, expected);
@@ -3394,7 +3394,7 @@ describe('the site', () => {
     }
     // A search leaves the cards that hold its words, on whatever shelf, and says when there is none.
     await page.fill('#search', 'zork ii');
-    assert.deepEqual(await page.locator('.shelf li:visible h3').allTextContents(), ['Zork II', 'Zork III']);
+    assert.deepEqual(await page.locator('.shelf li:visible h3').allTextContents(), ['Zork II', 'Zork III', 'Z-machine']);
     await page.fill('#search', 'no game has this name');
     assert.equal(await page.isVisible('#search-none'), true);
     assert.equal(await page.locator('.shelf:visible').count(), 0);
@@ -3408,6 +3408,62 @@ describe('the site', () => {
     assert.equal(first[0], 'Ready to play');
     assert.ok((first[1] as number) < 740, `the first card starts at ${first[1]}px`);
     await phone.close();
+    await context.close();
+  });
+
+  test('the library shows one kind of machine at a time, and a search finds the machine that a game was made for, or says that UGM does not have it yet; going back from a machine comes back to both', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await visit(context, 'play/');
+    await page.waitForSelector('#library:not([hidden]) .card');
+    const { machines: entries } = readCatalog();
+    const listed = machines().filter((m) => m.shelf === 'supply');
+    const ofKind = (kind: string) => listed.filter((m) => entries.find((e) => e.id === m.name)!.kind === kind).map((m) => m.about.name).sort();
+    const tiles = async (shelf: string) => (await page.locator(`#${shelf} .tile:visible h3`).allTextContents()).sort();
+    // The link to the shelf brings it into sight.
+    await page.click('#shelf-links a[href="#supply"]');
+    await page.waitForFunction(() => { const { top } = document.querySelector('#supply h2')!.getBoundingClientRect(); return top >= 52 && top < innerHeight; });
+    assert.deepEqual(await tiles('supply'), ofKind('console'));
+    await page.click('#supply .kinds button[data-kind="handheld"]');
+    assert.deepEqual(await page.$$eval('#supply .kinds button[aria-pressed="true"]', (bs) => bs.map((b) => (b as HTMLElement).dataset.kind)), ['handheld']);
+    assert.deepEqual(await tiles('supply'), ofKind('handheld'));
+    // Each names the first games that the catalog lists for it.
+    const titles = (id: string) => entries.find((e) => e.id === id)!.games.map((g) => g.title);
+    const line = (id: string) => page.locator(`.tile[href="?machine=${id}"] .card-about`);
+    assert.equal(await line('dmg').textContent(), titles('dmg').slice(0, 3).join(', '));
+    // The catalog's games arrive when the person turns to the search. What it finds is of every kind.
+    const asked: string[] = [];
+    page.on('request', (r) => asked.push(new URL(r.url()).pathname));
+    await page.fill('#search', 'mario golf');
+    await page.waitForFunction(() => document.querySelector('.found') !== null);
+    assert.equal(asked.filter((p) => p.endsWith('/play/catalog.js')).length, 1);
+    const golf = (yes: boolean) => entries.filter((e) => listed.some((m) => m.name === e.id) === yes && e.games.some((g) => /mario golf/i.test(g.title)));
+    assert.ok(golf(true).length > 0);
+    assert.deepEqual(await tiles('supply'), golf(true).map((e) => e.name).sort());
+    for (const e of golf(true)) assert.equal(await line(e.id).textContent(), e.games.map((g) => g.title).filter((t) => /mario golf/i.test(t)).join(', '));
+    assert.equal(await page.isVisible('#open-game'), false);
+    // Back from the machine, the search and what it found are there again; without the search, the chosen kind.
+    await page.click(`#supply .tile[href="?machine=${golf(true)[0].id}"]`);
+    await page.waitForSelector('#player:not([hidden]) #needs:not([hidden])');
+    await page.goBack();
+    await page.waitForFunction(() => document.querySelector('#library:not([hidden]) .found') !== null);
+    assert.equal(await page.inputValue('#search'), 'mario golf');
+    assert.deepEqual(await tiles('supply'), golf(true).map((e) => e.name).sort());
+    await page.fill('#search', '');
+    assert.deepEqual(await tiles('supply'), ofKind('handheld'));
+    assert.equal(new URL(page.url()).search, '');
+    assert.equal(await line('dmg').textContent(), titles('dmg').slice(0, 3).join(', '));
+    // What the catalog lists and no directory describes is shown by a search alone, and leads to what it needs.
+    const missing = entries.find((e) => !machines().some((m) => m.name === e.id) && e.kind === 'console' && e.games.length > 0)!;
+    assert.equal(await page.isVisible('#not-in-ugm-yet'), false);
+    await page.fill('#search', missing.name);
+    assert.ok((await tiles('not-in-ugm-yet')).includes(missing.name));
+    await page.click(`#not-in-ugm-yet .tile:has(h3:text-is("${missing.name}"))`);
+    await page.waitForURL(/\/progress\/\?q=/);
+    assert.ok(await page.isVisible(`#grid-${missing.id}`));
+    // Where nothing is found, the person can still open their file, which UGM knows by what it holds.
+    await page.goto(`${server.url}play/?q=no+game+has+this+name`);
+    await page.waitForSelector('#search-none:not([hidden]) label[for="file"]');
+    assert.deepEqual(errors, []);
     await context.close();
   });
 

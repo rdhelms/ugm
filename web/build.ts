@@ -20,7 +20,7 @@ import { elaborate, parseLenses, parseRoot } from '../src/index.ts';
 import { judge, parseClaims, parseRuns, recordedResult, runBasis, type Claim } from '../src/evidence.ts';
 import { sourcesFor } from '../src/sources.ts';
 import { programModule } from '../src/compile.ts';
-import { labelsFor, listingFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
+import { cataloguedFor, labelsFor, listingFor, parseAbout, shelfOf, type About, type Shelf } from './listing.ts';
 import { cArray, optionRom, parseSetups, pinnedFiles, servedModule, servedProblems, type Pinned, type Setups, type Step, type Upstream } from './setup.ts';
 import { parseSets } from './sets.ts';
 import { readFile } from './fat.ts';
@@ -58,7 +58,7 @@ export function declaredContent(dir: string, sources: Sources): { root: string; 
 export type Machine = {
   name: string;
   sources: Sources; // the directory's own sources, then those of the directories it uses (sources.ts)
-  roots: string[]; // the components of the directory's own sources that can be the root
+  roots: string[]; // the components of the directory's own sources that can be the root, the one that the page opens first
   // The machine's original content, for the storages of its root: storage name -> file name and bytes in base64.
   content: { root: string; storages: Record<string, { file: string; base64: string }> } | null;
   lenses: { file: string; text: string } | null; // its lenses.json, as written
@@ -99,10 +99,12 @@ export function readMachines(wanted: (name: string) => boolean): Machine[] {
       const claims = claimsOf(join(dir, d));
       const lensFile = join(dir, d, 'lenses.json');
       const lenses = existsSync(lensFile) ? { file: `machines/${d}/lenses.json`, text: readFileSync(lensFile, 'utf8') } : null;
-      const rootNames = roots(sources, own);
+      const setups = setupsOf(join(dir, d));
+      // The root that the page opens the machine with comes first (app.ts): that of its first setup, when it has setups.
+      const opens = setups && parseRoot(setups.setups[0].roots[0]).name;
+      const rootNames = roots(sources, own).sort((a, b) => Number(b === opens) - Number(a === opens));
       const host = elaborate(sources, rootNames[0]).host;
       const kept = content?.root === rootNames[0] ? content.storages : {};
-      const setups = setupsOf(join(dir, d));
       return {
         name: d, sources, roots: rootNames, content, lenses, original: claims?.original ?? false, claims: claims?.claims ?? [],
         about: aboutOf(join(dir, d)), shelf: shelfOf(host, kept, setups !== null), setups, drives: drivesOf(own),
@@ -185,7 +187,9 @@ export function machineModules(): Map<string, string> {
   const text = (v: unknown): string => JSON.stringify(v, (k, x: unknown) => { if (x instanceof Uint8Array) throw new Error(`${k} holds bytes, which a module of the descriptions does not`); return x; });
   const constant = (name: string, v: unknown): string => `export const ${name} = ${text(v)};\n`;
   const list = machines();
-  out.set('machines.js', constant('machines', list.map(listingFor)));
+  const { machines: entries } = readCatalog();
+  out.set('machines.js', constant('machines', list.map((m) => listingFor(m, entries.find((e) => e.id === m.name)))));
+  out.set('catalog.js', constant('catalogued', cataloguedFor(entries, new Set(list.map((m) => m.name)))));
   const used = new Map(list.flatMap((m) => m.sources).map((s) => [s.file, s]));
   const dirOf = (file: string): string => file.split('/')[1];
   for (const { name, sources, roots, content, lenses, original, claims, about, drives, setups } of list) {
