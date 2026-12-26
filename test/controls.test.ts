@@ -46,7 +46,6 @@ for (const machine of ['ibm_pc_xt', 'ibm_pc_xt_ega', 'ibm_pc_xt_vga', 'ibm_pc_xt
       assert.deepEqual(keysOf(bindings[scan - 1]), want, `scan code ${scan}`);
     }
     assert.deepEqual(keysOf(bindings[83]), new Set(), 'bit 83 is no key');
-    assert.ok(bindings.every((b) => b.pad === null || b.label !== undefined), 'gamepad controls only on the arrows');
   });
 }
 
@@ -157,24 +156,23 @@ test('a description with characters and no places types by character, as before'
   assert.equal(v, 0b100n);
 });
 
-test('a pad\'s buttons named Start, Select, Jump or Fire take the keys and gamepad buttons people expect, by name; other labels take keys in order', () => {
+test('a pad\'s buttons named Start, Select, Jump or Fire take the keys people expect, by name; other labels take keys in order', () => {
   const ports = [{ name: 'buttons', width: 8 }];
   const directions = { up: 4, down: 5, left: 6, right: 7 };
   const keysOf = (pad: { bit: number; label: string }[], keyboards = []) => {
     const bindings = defaultBindings(ports, keyboards, [{ input: 'buttons', directions, buttons: pad, sticks: [] }]);
-    return Object.fromEntries(pad.map((b) => [b.label, [bindings[b.bit].key, bindings[b.bit].pad?.index ?? null]]));
+    return Object.fromEntries(pad.map((b) => [b.label, bindings[b.bit].key]));
   };
   // The Game Boy's order: B, A, Select, Start. B and A take Z and X; Select and Start their own keys, wherever declared.
   assert.deepEqual(keysOf([{ bit: 1, label: 'B' }, { bit: 0, label: 'A' }, { bit: 2, label: 'Select' }, { bit: 3, label: 'Start' }]),
-    { B: ['KeyZ', 0], A: ['KeyX', 1], Select: ['ShiftRight', 8], Start: ['Enter', 9] });
-  assert.deepEqual(keysOf([{ bit: 0, label: 'Jump' }, { bit: 1, label: 'Start' }]), { Jump: ['Space', 0], Start: ['Enter', 9] });
-  assert.deepEqual(keysOf([{ bit: 0, label: 'Start' }, { bit: 1, label: 'Retry' }]), { Start: ['Enter', 9], Retry: ['KeyZ', 0] });
+    { B: 'KeyZ', A: 'KeyX', Select: 'ShiftRight', Start: 'Enter' });
+  assert.deepEqual(keysOf([{ bit: 0, label: 'Jump' }, { bit: 1, label: 'Start' }]), { Jump: 'Space', Start: 'Enter' });
+  assert.deepEqual(keysOf([{ bit: 0, label: 'Start' }, { bit: 1, label: 'Retry' }]), { Start: 'Enter', Retry: 'KeyZ' });
   // Two buttons of one name: the second takes the next keys in order.
-  assert.deepEqual(keysOf([{ bit: 0, label: 'Fire' }, { bit: 1, label: 'Jump' }]), { Fire: ['Space', 0], Jump: ['KeyZ', 1] });
+  assert.deepEqual(keysOf([{ bit: 0, label: 'Fire' }, { bit: 1, label: 'Jump' }]), { Fire: 'Space', Jump: 'KeyZ' });
   // A description that types characters keeps Enter for typing, so Start takes the next key that types none.
   const typing = keysOf([{ bit: 3, label: 'Start' }], [{ input: 'keys', chars: [0x61], held: [] }] as never);
-  assert.equal(typing.Start[1], 9);
-  assert.notEqual(typing.Start[0], 'Enter');
+  assert.notEqual(typing.Start, 'Enter');
 });
 
 test('a game\'s own names take the place of the labels, and its keys stay', () => {
@@ -183,10 +181,10 @@ test('a game\'s own names take the place of the labels, and its keys stay', () =
   const all = defaultBindings(ports, [], [pad]);
   const own = labelled(all, [{ ...pad, directions: { up: null, down: null, left: 2, right: 3 }, buttons: [{ bit: 4, label: 'Jump' }] }]);
   assert.deepEqual(own.map((b) => b.label), [undefined, undefined, 'Left', 'Right', 'Jump', undefined]);
-  assert.deepEqual(own.map((b) => [b.key, b.pad]), all.map((b) => [b.key, b.pad]));
+  assert.deepEqual(own.map((b) => b.key), all.map((b) => b.key));
 });
 
-test('bindings kept from before give way to the defaults now, except the keys and controls a person chose', () => {
+test('bindings kept from before give way to the defaults now, except the keys a person chose', () => {
   const ports = [{ name: 'buttons', width: 8 }];
   const pads = [{ input: 'buttons', directions: { up: 2, down: 3, left: 0, right: 1 }, buttons: [{ bit: 4, label: 'Start' }, { bit: 5, label: 'Retry' }], sticks: [] }];
   const now = defaultBindings(ports, [], pads);
@@ -200,35 +198,14 @@ test('bindings kept from before give way to the defaults now, except the keys an
   assert.equal(kept[5].key, now[5].key, 'Retry takes its default now');
   assert.equal(kept[0].key, 'KeyJ', 'the key the person chose is kept');
   assert.equal(kept[0].keyChosen, true);
-  assert.equal(kept[0].pad?.index, now[0].pad?.index, 'its gamepad control, not chosen, is the default');
   // Marked chosen, a key is kept even when it equals an earlier default.
   const marked = now.map((b) => ({ ...b }));
   marked[4] = { ...marked[4], key: 'KeyZ', keyChosen: true };
   assert.equal(keptBindings(marked, now, earlier)[4].key, 'KeyZ');
   // Binding a key through Controls marks it chosen.
   const c = new Controls(ports, now.map((b) => ({ ...b })), () => {});
-  c.bindNext(c.bindings[5], 'key', () => {});
+  c.bindNext(c.bindings[5], () => {});
   c.keyDown('KeyQ');
   assert.equal(c.bindings[5].keyChosen, true);
   assert.equal(keptBindings(c.bindings, now, earlier)[5].key, 'KeyQ');
-});
-
-test('a gamepad\'s sticks set the ports of a pad\'s sticks: 0 at rest, and the ends of a signed number of the port\'s width', () => {
-  const stick = (n: string) => ({ x: { name: `${n}x`, width: 8 }, y: { name: `${n}y`, width: 4 } });
-  const values = new Map<string, bigint>();
-  const c = new Controls([], [], (port, v) => { values.set(port, v); }, [], [stick('l'), stick('r')]);
-  let axes: number[] = [];
-  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { getGamepads: () => [null, { axes, buttons: [] }, { axes: [0.05, 0], buttons: [] }] } });
-  try {
-    const at = (...a: number[]) => { axes = a; c.poll(); return ['lx', 'ly', 'rx', 'ry'].map((n) => Number(c.value(n))); };
-    assert.deepEqual(at(0.05, -0.05, 0, 0), [0, 0, 0, 0]);
-    assert.deepEqual(at(1, 0, 0, -1), [127, 0, 0, 8]);
-    assert.deepEqual(at(-1, 0, 0, 1), [128, 0, 0, 7]);
-    const [x] = at(0.55, 0, 0, 0);
-    assert.equal(x, 64);
-    assert.deepEqual(at(0, 0, 0, 0), [0, 0, 0, 0]);
-  } finally {
-    if (before) Object.defineProperty(globalThis, 'navigator', before);
-  }
 });

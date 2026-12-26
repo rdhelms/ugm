@@ -13,7 +13,7 @@ import { Tune } from './tune.ts';
 import { isLarge, keepable, partOfFile, readBytes, sameBytes, startOf, whole, type FileBytes } from './files.ts';
 import { isoFiles } from './iso9660.ts';
 import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } from './disks.ts';
-import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, labelled, type Binding, type Pad } from './controls.ts';
+import { Controls, defaultBindings, describeKey, DIRECTIONS, keptBindings, keyName, labelled, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Related } from './lensview.ts';
 import { download, inflated, ungzipped, unzipFile, zip } from './zip.ts';
@@ -36,6 +36,7 @@ import { printLines, printOf, printsOf, type Print } from './prints.ts';
 import { runBasis } from '../src/evidence.ts';
 import { machinesShelf, shelf, showShelves } from './library.ts';
 import { Touch } from './touch.ts';
+import { choose, chosenWithKeys, connected, gamepadName, Gamepads, padName, seatsOf, type Assigned, type Chosen, type Seat } from './gamepads.ts';
 import { layoutOf, type Control, type NamedLayout } from './layout.ts';
 import { mismatch, newCode, Room, TURNS_PER_SECOND, type Manifest, type PeerMessage, type StartPlan } from './together.ts';
 
@@ -69,6 +70,8 @@ const keyOf = {
   // The disks of a game that are in no drive when it starts (disks.ts), whatever values the root gives its parameters.
   disks: (o: Place & { root: string }) => within(o, `disk/${parseRoot(o.root).name}/`),
   bindings: (root: string) => `bindings/${root}`,
+  // The gamepad controls that the person chose (gamepads.ts, Chosen).
+  gamepad: (root: string) => `gamepad/${root}`,
   // The controls on a touch screen that the person chose for a game (touch.ts).
   touch: (o: Place & { root: string }) => within(o, `touch/${parseRoot(o.root).name}`),
   states: (o: Place, design: string) => within(o, `state/${design}/`),
@@ -264,7 +267,14 @@ async function bindControls(info: HostInfo, root: string): Promise<void> {
   const defaults = labelled(defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places), padsOf(info));
   // The person's own keys and controls are kept; every other bit takes the default the description gives now.
   const bindings = stored ? keptBindings(stored, defaults, defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places, false)) : defaults;
-  useControls(info, bindings, padsOf(info)[0] ?? null, await layoutsOf());
+  padChosen = await store.get<Chosen>(keyOf.gamepad(root)) ?? {};
+  const withKeys = stored ? chosenWithKeys(stored) : {};
+  if (Object.keys(withKeys).length > 0) {
+    padChosen = { ...withKeys, ...padChosen };
+    await store.put(keyOf.gamepad(root), padChosen);
+    await store.put(keyOf.bindings(root), bindings); // which hold them no more
+  }
+  useControls(info, bindings, padsOf(info), await layoutsOf());
 }
 // The controls on the screen that the person chose for the open game, and those that UGM gives it when it serves it.
 const layoutsOf = async (): Promise<{ own: NamedLayout | null; games: NamedLayout | null }> => ({
@@ -280,16 +290,15 @@ function padsOf(info: HostInfo): Pad[] {
   return set ? cabinetPads(sets!, set, info.pads) : info.pads;
 }
 
-// pad: the pad that this person holds, or null when the machine has none. named: the layout of the game's controls on the
-// screen, or null for the machine's usual one. plays: whether this person plays, and does not only watch.
-function useControls(info: HostInfo, bindings: Binding[], pad: Pad | null, named: { own: NamedLayout | null; games: NamedLayout | null } = { own: null, games: null }, plays = true): void {
-  const width = (name: string) => info.inputs.find((i) => i.name === name)!.width;
+// pads: the machine's, of which this person holds the first. named: the layout of the game's controls on the screen, or null
+// for the machine's usual one. plays: whether this person plays, and does not only watch.
+function useControls(info: HostInfo, bindings: Binding[], pads: Pad[], named: { own: NamedLayout | null; games: NamedLayout | null } = { own: null, games: null }, plays = true): void {
   controls = new Controls(bitInputs(info), bindings, (name, value) => {
     post({ t: 'input', name, value });
     renderHeld();
-  }, info.keyboard, (pad?.sticks ?? []).map((s) => ({ x: { name: s.x, width: width(s.x) }, y: { name: s.y, width: width(s.y) } })));
-  renderBindings();
-  touch.open(info, pad, named.games, named.own, plays);
+  }, info.keyboard, gamepads);
+  padsPlayed = plays ? pads : null;
+  touch.open(info, plays ? pads[0] ?? null : null, named.games, named.own, plays); // which lays the gamepads' controls out too
   el('keyboard').hidden = info.keyboard.length === 0 && !touch.keyed;
 }
 
@@ -1412,7 +1421,7 @@ const touch = new Touch({
     if (named) await store.put(keyOf.touch(opened), named);
     else await store.remove(keyOf.touch(opened));
   },
-  laidOut: () => { refit(); renderHint(); },
+  laidOut: () => { refit(); seatGamepads(); },
 });
 
 // Typing on a keyboard that says what was typed and has no key-ups, such as a phone's: each character is a tap.
@@ -1496,25 +1505,92 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !allKeys && document.body.classList.contains('immersive')) setFullScreen(false);
 });
 
+// ----- gamepads ----------------------------------------------------------------------------------------------------
+
+// The gamepads (gamepads.ts), and the one whose buttons the page names: of those in use, the one that plays the first seat,
+// and of two that play the same, the last used; null: the person plays with keys or by touch.
+let playedWith: Gamepad | null = null;
+const gamepads = new Gamepads((g, joined) => {
+  const place = (x: Gamepad) => gamepads.seatOf(x, controls?.seats.length ?? 0) ?? Infinity;
+  if (playedWith === null || (playedWith.index !== g.index && place(g) <= place(playedWith))) {
+    playedWith = g;
+    touch.putAway(true);
+    renderHint();
+  }
+  if (!joined) return;
+  renderBindings();
+  const seat = seatOfGamepad(g);
+  if (seat && seat !== controls!.seats[0]) say(`${gamepadName(g.id)} plays ${seat.name}. Change this under Controls.`);
+});
+const seatOfGamepad = (g: Gamepad): Seat | null => controls?.seats[gamepads.seatOf(g, controls.seats.length) ?? -1] ?? null;
+let padsPlayed: Pad[] | null = null; // the pads that the gamepads play, or null while this person only watches
+let padChosen: Chosen = {};
+// The control whose gamepad button the person is choosing. ready: none has been held since they began.
+let choosingPad: { seat: Seat; assigned: Assigned; ready: boolean } | null = null;
+
+// Gives the gamepads the controls that the game has now.
+function seatGamepads(): void {
+  if (!controls || !opened) return;
+  const { info } = opened;
+  const port = (name: string) => ({ name, width: info.inputs.find((i) => i.name === name)!.width });
+  controls.seats = padsPlayed ? seatsOf(info, padsPlayed, touch.layout, padChosen, (s) => ({ x: port(s.x), y: port(s.y) })) : [];
+  choosingPad = null;
+  renderBindings();
+}
+
+function pollGamepads(): void {
+  const held = gamepads.look();
+  if (!choosingPad) return controls?.poll();
+  if (!held) choosingPad.ready = true;
+  else if (choosingPad.ready) {
+    padChosen = choose(padChosen, choosingPad.seat, choosingPad.assigned, held.on);
+    if (opened && !together.plan) void store.put(keyOf.gamepad(opened.root), padChosen);
+    seatGamepads();
+  }
+}
+
+// The person plays by other means than a gamepad again.
+function leaveGamepad(): void {
+  if (playedWith === null) return;
+  playedWith = null;
+  touch.putAway(false);
+  renderHint();
+}
+el('screens').addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch') leaveGamepad(); });
+
+for (const type of ['gamepadconnected', 'gamepaddisconnected'] as const) window.addEventListener(type, (e) => {
+  if (type === 'gamepaddisconnected' && e.gamepad.index === playedWith?.index) leaveGamepad();
+  gamepads.look();
+  renderBindings();
+});
+
 // ----- keys --------------------------------------------------------------------------------------------------------
 
-const KEY_NAMES: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: 'Return', Space: 'Space', Backspace: 'Delete', ShiftLeft: 'Left Shift', ShiftRight: 'Right Shift', ControlLeft: 'Left Ctrl', ControlRight: 'Right Ctrl', AltLeft: 'Left Alt', AltRight: 'Right Alt', Escape: 'Esc' };
-const keyName = (code: string) => KEY_NAMES[code] ?? code.replace(/^(Key|Digit)/, '');
+const bindingOf = (bit: string): Binding | undefined => controls?.bindings.find((x) => `${x.port}/${x.bit}` === bit);
+// The key that sets a control: the one that types its character, or the one at its place, or the one bound to it.
+function keyFor(c: Control): string {
+  const b = bindingOf(c.bits[0]);
+  if (b && b.key === null && b.char == null && !b.places) return '—';
+  return b?.keyChosen && b.key ? keyName(b.key) : b?.char != null && b.char > 32 && b.char !== 127 ? c.label : keyName(b?.places?.find((x) => x === c.press) ?? b?.places?.[0] ?? b?.key ?? c.label);
+}
 
-// What the keys do: those that UGM says a game it serves is played with, else those of the pad that the person holds: the keys
-// of the directions together, then each button's key and label.
+// What the keys do, or the buttons of the gamepad that the person plays with: those that UGM says a game it serves is played
+// with, else those of the pad that the person holds: those of the directions together, then each button's and its label.
 function renderHint(): void {
   const hint = el('hint');
   const bindings = controls?.bindings ?? [];
   const kbd = (name: string) => make('kbd', {}, name);
   const items: HTMLElement[] = [];
-  if (touch.games && opened) {
+  const seat = playedWith && seatOfGamepad(playedWith);
+  if (seat) {
+    const on = seat.assigned.filter((a) => a.on.length > 0);
+    const moves = on.filter((a) => a.direction !== null).map((a) => a.on[0]);
+    const cross = moves.every((c) => c.kind === 'button' && c.index >= 12 && c.index <= 15);
+    if (moves.length > 0) items.push(make('span', {}, ...(cross ? [kbd('D-pad')] : moves.map((c) => kbd(padName(c, playedWith)))), ' Move'));
+    for (const a of on.filter((x) => x.direction === null)) items.push(make('span', {}, kbd(padName(a.on[0], playedWith)), ` ${a.control.does ?? a.control.label}`));
+    if (document.body.classList.contains('touch')) items.push(make('span', {}, 'Touch the picture to have the buttons on the screen again'));
+  } else if (touch.games && opened) {
     const given = layoutOf(opened.info, touch.pad, touch.games);
-    // The key that sets a control: the one that types its character, or the one at its place, or the one bound to it.
-    const keyFor = (c: Control): string => {
-      const b = bindings.find((x) => `${x.port}/${x.bit}` === c.bits[0]);
-      return b?.keyChosen && b.key ? keyName(b.key) : b?.char != null && b.char > 32 && b.char !== 127 ? c.label : keyName(b?.places?.find((x) => x === c.press) ?? b?.places?.[0] ?? b?.key ?? c.label);
-    };
     const moves = given.directions ? DIRECTIONS.flatMap((d) => given.directions![d] ?? []) : [];
     if (moves.length > 0) items.push(make('span', {}, ...moves.map((c) => kbd(keyFor(c))), ' Move'));
     for (const c of given.buttons) items.push(make('span', {}, kbd(keyFor(c)), ` ${c.does}`));
@@ -1532,38 +1608,77 @@ function renderHint(): void {
   hint.hidden = items.length === 0;
 }
 
+// The gamepads that are connected, and where there is more than one to choose from, what each plays.
+function renderGamepads(seats: Seat[]): void {
+  const all = connected();
+  el('gamepads-none').hidden = all.length > 0 || seats.length === 0;
+  el('gamepads').hidden = all.length === 0;
+  el('gamepads').replaceChildren(...all.map((g) => {
+    const row = make('li', {}, make('span', {}, gamepadName(g.id)));
+    if (seats.length > 1) {
+      const at = gamepads.seatOf(g, seats.length);
+      const place = make('select', { ariaLabel: `What ${gamepadName(g.id)} plays` }, ...(at === null ? [make('option', { value: '' }, 'nothing yet')] : []), ...seats.map((s, k) => make('option', { value: String(k) }, s.name)));
+      place.value = String(at ?? '');
+      place.onchange = () => {
+        gamepads.setSeat(g, Number(place.value));
+        renderBindings();
+      };
+      row.append(make('label', { className: 'field' }, 'plays ', place));
+    }
+    return row;
+  }));
+}
+
+// The controls that are listed: those of the game, for each person who can play, and every bit that a key sets.
 function renderBindings(): void {
   const c = controls;
   if (!c || !opened) return;
   const root = opened.root;
-  const body = el('bindings').querySelector('tbody')!;
-  const saveBindings = () => {
-    void store.put(keyOf.bindings(root), c.bindings);
-    renderBindings();
-  };
-  body.replaceChildren(...c.bindings.map((b) => {
-    const key = make('button', { textContent: describeKey(b), className: 'button small' });
+  const keyButton = (b: Binding, says: string): HTMLButtonElement => {
+    const key = make('button', { textContent: says, className: 'button small' });
     key.onclick = () => {
       key.textContent = 'press a key…';
-      c.bindNext(b, 'key', saveBindings);
+      c.bindNext(b, () => {
+        void store.put(keyOf.bindings(root), c.bindings);
+        renderBindings();
+      });
     };
-    const pad = make('button', { textContent: describePad(b.pad), className: 'button small' });
-    pad.onclick = () => {
-      pad.textContent = 'press a gamepad control…';
-      c.bindNext(b, 'pad', saveBindings);
-    };
+    return key;
+  };
+  renderGamepads(c.seats);
+  const gamepadOf = (k: number): Gamepad | null => connected().find((g) => gamepads.seatOf(g, c.seats.length) === k) ?? null;
+  el('controls-list').replaceChildren(...c.seats.filter((s) => s.assigned.length > 0).map((seat) => {
+    const g = gamepadOf(c.seats.indexOf(seat));
+    const table = make('table', {}, make('thead', {}, make('tr', {}, make('th', {}, c.seats.length > 1 ? seat.name : 'Control'), make('th', {}, 'Key'), make('th', {}, 'Gamepad'))),
+      make('tbody', {}, ...seat.assigned.map((a) => {
+        const { control, direction } = a;
+        const b = bindingOf(control.bits[0]);
+        const pad = make('button', { textContent: a.on.map((x) => padName(x, g)).join(' · ') || '—', className: 'button small' });
+        pad.onclick = () => {
+          pad.textContent = 'press a gamepad button…';
+          choosingPad = { seat, assigned: a, ready: false };
+        };
+        const name = direction ? direction[0].toUpperCase() + direction.slice(1) : control.does ?? control.label;
+        return make('tr', { dataset: { bits: control.bits.join(' ') } }, make('td', {}, name), make('td', {}, b && control.bits.length === 1 ? keyButton(b, keyFor(control)) : keyFor(control)), make('td', {}, pad));
+      })));
+    return make('div', { className: 'scroll' }, table);
+  }));
+  el('controls-choose').hidden = !touch.keyed;
+  el('bindings').querySelector('tbody')!.replaceChildren(...c.bindings.map((b) => {
     const held = make('td', { className: 'num' });
     held.dataset.port = b.port;
     held.dataset.bit = String(b.bit);
-    return make('tr', {}, make('td', {}, b.label ?? ''), make('td', {}, b.port), make('td', { className: 'num' }, String(b.bit)), make('td', {}, key), make('td', {}, pad), held);
+    return make('tr', {}, make('td', {}, b.label ?? ''), make('td', {}, b.port), make('td', { className: 'num' }, String(b.bit)), make('td', {}, keyButton(b, describeKey(b))), held);
   }));
   renderHeld();
   renderHint();
 }
 
 function renderHeld(): void {
-  for (const td of el('bindings').querySelectorAll<HTMLElement>('td[data-port]')) {
-    td.textContent = (controls!.value(td.dataset.port!) >> BigInt(td.dataset.bit!)) & 1n ? '1' : '0';
+  const isHeld = (port: string, bit: number) => ((controls!.value(port) >> BigInt(bit)) & 1n) === 1n;
+  for (const td of el('bindings').querySelectorAll<HTMLElement>('td[data-port]')) td.textContent = isHeld(td.dataset.port!, Number(td.dataset.bit)) ? '1' : '0';
+  for (const tr of el('controls-list').querySelectorAll<HTMLElement>('tr[data-bits]')) {
+    tr.classList.toggle('held', tr.dataset.bits!.split(' ').every((b) => isHeld(b.slice(0, b.lastIndexOf('/')), Number(b.slice(b.lastIndexOf('/') + 1)))));
   }
 }
 
@@ -1576,11 +1691,13 @@ const pressesControl = (e: KeyboardEvent): boolean => byTab && ['Enter', 'Numpad
 window.addEventListener('keydown', (e) => {
   resumeSound();
   if (e.code === 'Tab') byTab = true;
+  if (choosingPad && e.code === 'Escape') return seatGamepads();
   if (typing(e.target) || pressesControl(e)) return;
   // A key typed with Control, Alt or Meta is a shortcut of the browser, not a character; with AltGr, a character.
   const shortcut = (e.ctrlKey || e.altKey || e.metaKey) && !e.getModifierState('AltGraph');
   if (!controls?.keyDown(e.code, shortcut ? '' : e.key)) return;
   e.preventDefault();
+  leaveGamepad();
   if (byTab && document.activeElement instanceof HTMLElement) document.activeElement.blur();
   byTab = false;
 });
@@ -1593,7 +1710,7 @@ window.addEventListener('blur', () => {
 });
 window.addEventListener('pointerdown', resumeSound);
 const pollPads = () => {
-  controls?.poll();
+  pollGamepads();
   requestAnimationFrame(pollPads);
 };
 requestAnimationFrame(pollPads);
@@ -1783,7 +1900,9 @@ function play(plan: StartPlan, seat: number | null): void {
   together.early.clear();
   const seated = (pads: Pad[]) => (seat !== null && seat < pads.length ? [pads[seat], ...pads.filter((_, k) => k !== seat)] : pads);
   const pads = seated(padsOf(info));
-  useControls(info, labelled(defaultBindings(bitInputs(info), info.keyboard, seated(info.pads), info.places), pads), seat === null ? null : pads[0] ?? null, seat === 0 ? touch : undefined, seat !== null);
+  padChosen = {};
+  // Every gamepad here plays this browser's seat.
+  useControls(info, labelled(defaultBindings(bitInputs(info), info.keyboard, seated(info.pads), info.places), pads), pads.slice(0, 1), seat === 0 ? touch : undefined, seat !== null);
   renderTogether();
 }
 
@@ -1978,7 +2097,9 @@ el('bindings-reset').onclick = () => {
   if (!controls || !opened) return;
   controls.bindings = labelled(defaultBindings(bitInputs(opened.info), opened.info.keyboard, opened.info.pads, opened.info.places), padsOf(opened.info));
   void store.remove(keyOf.bindings(opened.root));
-  renderBindings();
+  void store.remove(keyOf.gamepad(opened.root));
+  padChosen = {};
+  seatGamepads();
 };
 el('root-go').onclick = () => opening && open(opening.sources, opening.label, el<HTMLSelectElement>('root').value, opening.content, opening.roots, opening.lensFiles, false, { game: opening.game });
 el('state-panel').addEventListener('toggle', requestView);
