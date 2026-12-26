@@ -6,9 +6,8 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readMachines, servedBytes } from '../web/build.ts';
-import { keptPicture, png, pngSize, shownGames, startGame, takeShot } from '../web/pictures.ts';
+import { png, pngSize, shownGames, startGame, takeShot } from '../web/pictures.ts';
 import { parseShot } from '../web/shot.ts';
-import { keptTest } from './kept-test.ts';
 import { root } from './load.ts';
 
 const declares = (machine: string, file: string, field: string): boolean => {
@@ -20,7 +19,7 @@ const games = shownGames(readMachines((m) => declares(m, 'setups.json', 'games')
 
 for (const s of games) {
   const title = `${s.name} (${s.machine.name}) starts as the page starts it, and shows the picture that the library has of it`;
-  partsOnlyTest(title, keptTest(import.meta.url, title, () => keptPicture(s), async () => {
+  partsOnlyTest(title, async () => {
     if (s.machine.setups) await servedBytes(s.machine.setups);
     const { frame, before } = takeShot(await startGame(s), s.shot);
     const image = Buffer.from(frame.rgba);
@@ -32,7 +31,7 @@ for (const s of games) {
     }
     const { across, down } = frame.pixelShape;
     assert.deepEqual(pngSize(png(frame)), { width: frame.width * across, height: frame.height * down });
-  }));
+  });
 }
 
 test('each picture is of a game of its own, by its machine and id', () => {

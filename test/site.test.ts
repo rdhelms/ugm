@@ -361,7 +361,7 @@ test('the library\'s shelf for a description follows from what its first root sh
 });
 
 test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, its parts, whether it is a template, the works it derives from, and nothing else', () => {
-  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {}, template: false, derivedFrom: [] });
+  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {}, template: false, picture: null, derivedFrom: [] });
   const d = { name: 'X', url: 'https://x', revision: 'r', licence: 'MIT', notice: 'Copyright X', licenceText: 'licences/x-MIT.txt' };
   assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.', derivedFrom: [d] }, 'f').derivedFrom, [d]);
   assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', derivedFrom: [{ ...d, notice: '' }] }, 'f'), /derivedFrom/);
