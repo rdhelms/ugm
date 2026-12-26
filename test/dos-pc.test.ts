@@ -622,6 +622,8 @@ test('a setup\'s pinned file may be a file of a FAT disk or a range of a file, a
   assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { fat: 'A.ZIP', zip: 'B' }; }), /not exactly one of zip, gzip, iso, fat, range, c_array, append, option_rom, tar, lzh and code/);
   assert.deepEqual(parse((x) => { x.served.jemmex.file.steps[1] = { append: x.served.jemmex.file.from }; }).served.jemmex.file.steps[1], { append: base.served.jemmex.file.from });
   assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { append: 'nothing' }; }), /no upstream "nothing"/);
+  assert.deepEqual(parse((x) => { x.served.jemmex.file.steps[1] = { append: x.served.jemmex.file.from, steps: [{ gzip: true }] }; }).served.jemmex.file.steps[1], { append: base.served.jemmex.file.from, steps: [{ gzip: true }] });
+  assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { gzip: true, steps: [] }; }), /only append has steps/);
   assert.throws(() => parse((x) => { x.served.jemmex.file.steps[1] = { code: { module: 'node_modules/a.ts', export: 'b' } }; }), /code: module is not a path of a TypeScript file of this repository/);
   assert.throws(() => parse((x) => { x.setups[0].storages.bios.boot = 'freedos_boot'; }), /storage bios: boot without folder/);
   assert.throws(() => parse((x) => { x.setups[0].storages.drive_c.boot = 'nothing'; }), /no served medium "nothing"/);

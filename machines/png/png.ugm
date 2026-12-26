@@ -1,0 +1,252 @@
+// Reads PNG pictures (Portable Network Graphics, ISO/IEC 15948): of every colour type and depth, interlaced or not. Whoever
+// holds this component writes where the data are and where the dots go, and then 1 to `task`, which is 0 again when all is
+// done. What a picture says about the screen that it was made on (gAMA, cHRM, iCCP) does not change its colours.
+component png(FROM: u32 = 65536, TO: u32 = 65536, RAW: u32 = 65536) {
+  mem source: u8[FROM];       // the parts of the picture's data are moved together there
+  mem target: u32[TO];         // 31..24 alpha, red, green, blue: not multiplied by alpha
+  mem raw: u8[RAW];            // the picture's rows, expanded
+  reg task: u1;
+  reg from: u32;
+  reg limit: u32;              // where the data end
+  reg to: u32;
+  reg wide: u32;               // the picture's size: 0 if there is none that can be shown
+  reg high: u32;
+
+  reg under_way: u1;
+  reg part: u2;
+  const CHUNKS: u2 = 0;
+  const MOVES: u2 = 1;         // a part of the data moves to the end of those before it
+  const EXPANDS: u2 = 2;
+  const ROWS: u2 = 3;
+  reg at: u32;
+  reg packed: u32;             // where the data that are together begin
+  reg packed_to: u32;          // and end
+  reg left: u32;
+  reg depth: u32;
+  reg colour: u8;              // 0 grey, 2 red, green and blue, 3 of the palette, and with 4 more: with alpha
+  reg interlaced: u1;
+  mem palette: u32[256];
+  reg clear_on: u1;            // one colour is transparent:
+  reg clear_r: u16;
+  reg clear_g: u16;
+  reg clear_b: u16;
+  reg pass: u32;
+  reg row: u32;
+  reg row_at: u32;             // in `raw`: where the row begins, with the number of its filter,
+  reg above_at: u32;           // and where the one above it does
+  const PASS_X: u4[8] = [0, 4, 0, 2, 0, 1, 0, 0];
+  const PASS_Y: u4[8] = [0, 0, 4, 0, 2, 0, 1, 0];
+  const PASS_ACROSS: u4[8] = [8, 8, 4, 4, 2, 2, 1, 1];
+  const PASS_DOWN: u4[8] = [8, 8, 8, 4, 4, 2, 2, 1];
+
+  reg more_task: u1;
+  reg more_wrapped: u1;
+  reg more_to: u32;
+  reg more_limit: u32;
+  inst unpack: inflate(FROM = FROM, TO = RAW, source = source, target = raw, task = more_task, wrapped = more_wrapped, from = packed, to = more_to,
+    limit = more_limit);
+
+  fn word(a: u32) -> u32 { return cat(source[a], source[a + 1], source[a + 2], source[a + 3]); }
+  fn bits() -> u32 {           // of a dot
+    match colour {
+      2 => { return depth * 3; }
+      4 => { return depth * 2; }
+      6 => { return depth * 4; }
+      _ => { return depth; }
+    }
+  }
+  fn pass_size(size: u32, first: u4, step: u4) -> u32 {
+    return size <= zext(first, 32) ? 0 : (size - zext(first, 32) + zext(step, 32) - 1) / zext(step, 32);
+  }
+  fn pass_wide(p: u32) -> u32 { return pass_size(wide, PASS_X[p], PASS_ACROSS[p]); }
+  fn pass_high(p: u32) -> u32 { return pass_size(high, PASS_Y[p], PASS_DOWN[p]); }
+  fn row_size(p: u32) -> u32 { return (pass_wide(p) * bits() + 7) >> 3; }
+  fn known() -> u1 {
+    match colour {
+      0 => { return depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16; }
+      3 => { return depth == 1 || depth == 2 || depth == 4 || depth == 8; }
+      2 | 4 | 6 => { return depth == 8 || depth == 16; }
+      _ => { return 0; }
+    }
+  }
+  fn whole_size() -> u32 {
+    var n: u32 = 0;
+    for p: u32 in 0..8 { if (interlaced == 1 ? p < 7 : p == 7) && pass_wide(p) != 0 { n = n + (row_size(p) + 1) * pass_high(p); } }
+    return n;
+  }
+  proc give_up() {
+    wide = 0;
+    high = 0;
+    task = 0;
+    under_way = 0;
+  }
+  proc next_chunk() {
+    if at + 8 > limit { start_expanding(); return; }
+    let n: u32 = word(at);
+    let kind: u32 = word(at + 4);
+    let a: u32 = at + 8;
+    if n > limit - a && kind != 0x49444154 { start_expanding(); return; }
+    at = a + n + 4;
+    match kind {
+      0x49484452 => {          // IHDR
+        wide = word(a);
+        high = word(a + 4);
+        depth = zext(source[a + 8], 32);
+        colour = source[a + 9];
+        interlaced = source[a + 12][0];
+        if wide > 65535 || high > 65535 || wide * high == 0 || wide * high > TO - to { give_up(); }
+      }
+      0x504C5445 => {          // PLTE
+        for i: u32 in 0..256 { if i * 3 + 2 < n { palette[i] = cat(8'd255, source[a + i * 3], source[a + i * 3 + 1], source[a + i * 3 + 2]); } }
+      }
+      0x74524E53 => {          // tRNS
+        if colour == 3 { for i: u32 in 0..256 { if i < n { palette[i] = cat(source[a + i], palette[i][23:0]); } } } else {
+          clear_on = 1;
+          clear_r = cat(source[a], source[a + 1]);
+          clear_g = cat(source[a + 2], source[a + 3]);
+          clear_b = cat(source[a + 4], source[a + 5]);
+        }
+      }
+      0x49444154 => {          // IDAT
+        if packed == 0 {
+          packed = a;
+          packed_to = a;
+        }
+        left = n < limit - a ? n : limit - a;
+        at = a;
+        part = MOVES;
+      }
+      0x49454E44 => { start_expanding(); }         // IEND
+      _ => { }
+    }
+  }
+  proc move_part() {
+    for i: u32 in 0..64 { if i < left { source[packed_to + i] = source[at + i]; } }
+    let n: u32 = left < 64 ? left : 64;
+    packed_to = packed_to + n;
+    at = at + n;
+    left = left - n;
+    if left == 0 {
+      at = at + 4;
+      part = CHUNKS;
+    }
+  }
+  proc start_expanding() {
+    if packed == 0 || known() == 0 || whole_size() > RAW { give_up(); return; }
+    more_wrapped = 1;
+    more_to = 0;
+    more_limit = whole_size();
+    more_task = 1;
+    part = EXPANDS;
+  }
+  fn far(a: u8, b: u8, c: u8) -> u8 {    // the one of the three dots before that is nearest to a + b - c (Paeth)
+    let p: u32 = zext(a, 32) + zext(b, 32) - zext(c, 32);
+    let pa: u32 = size_of(p - zext(a, 32));
+    let pb: u32 = size_of(p - zext(b, 32));
+    let pc: u32 = size_of(p - zext(c, 32));
+    return pa <= pb && pa <= pc ? a : (pb <= pc ? b : c);
+  }
+  fn size_of(v: u32) -> u32 { return v[31] == 1 ? 0 - v : v; }
+  fn eight(k: u32) -> u8 { return raw[row_at + 1 + k * (depth >> 3)]; }        // the first 8 bits of a number
+  fn whole(k: u32) -> u16 { return depth == 16 ? cat(raw[row_at + 1 + k * 2], raw[row_at + 2 + k * 2]) : zext(raw[row_at + 1 + k], 16); }
+  fn small(x: u32) -> u8 {     // a number of 1, 2 or 4 bits
+    let i: u32 = x * depth;
+    return (raw[row_at + 1 + (i >> 3)] >> (8 - depth - zext(i[2:0], 32))) & ((8'd1 << depth) - 1);
+  }
+  fn grey(v: u8) -> u8 {
+    match depth {
+      1 => { return v * 255; }
+      2 => { return v * 85; }
+      _ => { return v * 17; }
+    }
+  }
+  fn dot(x: u32) -> u32 {
+    match colour {
+      0 => {
+        let v: u16 = depth < 8 ? zext(small(x), 16) : whole(x);
+        let g: u8 = depth < 8 ? grey(v[7:0]) : eight(x);
+        return cat(clear_on == 1 && v == clear_r ? 8'd0 : 8'd255, g, g, g);
+      }
+      2 => {
+        let k: u32 = x * 3;
+        let hidden: u1 = clear_on == 1 && whole(k) == clear_r && whole(k + 1) == clear_g && whole(k + 2) == clear_b;
+        return cat(hidden == 1 ? 8'd0 : 8'd255, eight(k), eight(k + 1), eight(k + 2));
+      }
+      3 => { return palette[depth < 8 ? small(x) : eight(x)]; }
+      4 => { return cat(eight(x * 2 + 1), eight(x * 2), eight(x * 2), eight(x * 2)); }
+      _ => { return cat(eight(x * 4 + 3), eight(x * 4), eight(x * 4 + 1), eight(x * 4 + 2)); }
+    }
+  }
+  proc clear_rest(n: u32) {
+    for i: u32 in 0..RAW {
+      if more_to + i >= n { return; }
+      raw[more_to + i] = 0;
+    }
+  }
+  proc begin_pass(p: u32) {
+    pass = p;
+    row = 0;
+    above_at = 0xFFFFFFFF;
+  }
+  proc next_row() {
+    if pass == 7 && interlaced == 1 || pass == 8 {
+      task = 0;
+      under_way = 0;
+      return;
+    }
+    if row == pass_high(pass) || pass_wide(pass) == 0 { begin_pass(pass + 1); return; }
+    let n: u32 = row_size(pass);
+    let back: u32 = bits() < 8 ? 1 : bits() >> 3;
+    let kind: u8 = raw[row_at];
+    for i: u32 in 0..262144 {
+      if i < n && kind != 0 {
+        let k: u32 = row_at + 1 + i;
+        let a: u8 = i < back ? 0 : raw[k - back];
+        let b: u8 = above_at == 0xFFFFFFFF ? 0 : raw[above_at + 1 + i];
+        let c: u8 = i < back || above_at == 0xFFFFFFFF ? 0 : raw[above_at + 1 + i - back];
+        raw[k] = raw[k] + (kind == 1 ? a : (kind == 2 ? b : (kind == 3 ? ((zext(a, 9) + zext(b, 9)) >> 1)[7:0] : far(a, b, c))));
+      } else { put_row(); return; }
+    }
+  }
+  proc put_row() {
+    let first: u32 = to + (zext(PASS_Y[pass], 32) + row * zext(PASS_DOWN[pass], 32)) * wide + zext(PASS_X[pass], 32);
+    for x: u32 in 0..65536 {
+      if x < pass_wide(pass) { target[first + x * zext(PASS_ACROSS[pass], 32)] = dot(x); } else {
+        above_at = row_at;
+        row_at = row_at + 1 + row_size(pass);
+        row = row + 1;
+        return;
+      }
+    }
+  }
+  tick {
+    if task == 1 {
+      if under_way == 0 {
+        under_way = 1;
+        part = CHUNKS;
+        wide = 0;
+        high = 0;
+        packed = 0;
+        clear_on = 0;
+        for i: u32 in 0..256 { palette[i] = 0xFF000000; }
+        at = from + 8;
+        if limit < from + 8 || word(from) != 0x89504E47 { give_up(); }
+      } else {
+        match part {
+          CHUNKS => { next_chunk(); }
+          MOVES => { move_part(); }
+          EXPANDS => {
+            if more_task == 0 {
+              // Rows that the data do not reach are empty.
+              clear_rest(whole_size());
+              part = ROWS;
+              row_at = 0;
+              begin_pass(interlaced == 1 ? 0 : 7);
+            }
+          }
+          _ => { next_row(); }
+        }
+      }
+    }
+  }
+}

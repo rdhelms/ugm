@@ -1,0 +1,349 @@
+// What a Scratch project sounds like: the sounds that play, each a voice, become one for each ear, 48000 times in a second. The
+// player (player.ugm) fills in what a voice plays, then writes 1 to `voice_on`, which is 0 again when it has ended.
+
+// A sample between two others follows from the 8 around it: how much of each, in 16384ths, for 256 places (a sinc under a Blackman
+// window).
+const SCRATCH_BETWEEN: u16[2048] = [
+    0, 0, 0, 16384, 0, 0, 0, 0, 0xFFFF, 11, 0xFFCF, 16383, 50, 0xFFF5, 1, 0, 0xFFFD, 21, 0xFF9E, 16383, 100, 0xFFEA, 3, 0,
+    0xFFFC, 32, 0xFF6E, 16380, 151, 0xFFDF, 4, 0, 0xFFFB, 42, 0xFF3F, 16376, 203, 0xFFD3, 6, 0, 0xFFF9, 53, 0xFF10, 16372, 255,
+    0xFFC8, 7, 0, 0xFFF8, 63, 0xFEE2, 16366, 308, 0xFFBC, 9, 0, 0xFFF7, 73, 0xFEB4, 16360, 361, 0xFFB0, 11, 0, 0xFFF6, 82,
+    0xFE87, 16353, 415, 0xFFA5, 12, 0, 0xFFF4, 92, 0xFE5A, 16347, 469, 0xFF98, 14, 0, 0xFFF3, 102, 0xFE2F, 16336, 524, 0xFF8C,
+    16, 0, 0xFFF2, 111, 0xFE03, 16327, 580, 0xFF80, 17, 0, 0xFFF1, 120, 0xFDD9, 16316, 636, 0xFF73, 19, 0, 0xFFF0, 129, 0xFDAE,
+    16304, 693, 0xFF67, 21, 0, 0xFFEF, 138, 0xFD85, 16291, 750, 0xFF5A, 23, 0, 0xFFEE, 147, 0xFD5C, 16277, 808, 0xFF4D, 25, 0,
+    0xFFED, 156, 0xFD34, 16263, 866, 0xFF40, 26, 0, 0xFFEC, 164, 0xFD0C, 16248, 925, 0xFF33, 28, 0, 0xFFEB, 173, 0xFCE5, 16230,
+    985, 0xFF26, 30, 0, 0xFFEA, 181, 0xFCBF, 16212, 1045, 0xFF19, 32, 0, 0xFFE9, 189, 0xFC99, 16194, 1106, 0xFF0B, 34, 0,
+    0xFFE8, 197, 0xFC73, 16175, 1167, 0xFEFE, 36, 0, 0xFFE8, 205, 0xFC4F, 16153, 1229, 0xFEF0, 38, 0, 0xFFE7, 212, 0xFC2A,
+    16134, 1291, 0xFEE2, 40, 0, 0xFFE6, 220, 0xFC07, 16110, 1354, 0xFED4, 43, 0, 0xFFE5, 227, 0xFBE4, 16088, 1417, 0xFEC6, 45,
+    0, 0xFFE5, 234, 0xFBC2, 16063, 1481, 0xFEB8, 47, 0, 0xFFE4, 241, 0xFBA0, 16039, 1545, 0xFEAA, 49, 0, 0xFFE3, 248, 0xFB7F,
+    16014, 1610, 0xFE9B, 51, 0, 0xFFE2, 255, 0xFB5E, 15986, 1676, 0xFE8D, 54, 0, 0xFFE2, 262, 0xFB3E, 15959, 1741, 0xFE7E, 56,
+    0, 0xFFE1, 268, 0xFB1F, 15931, 1808, 0xFE6F, 58, 0, 0xFFE1, 275, 0xFB00, 15900, 1875, 0xFE60, 61, 0, 0xFFE0, 281, 0xFAE2,
+    15871, 1942, 0xFE51, 63, 0, 0xFFE0, 287, 0xFAC4, 15841, 2010, 0xFE42, 65, 0xFFFF, 0xFFDF, 293, 0xFAA7, 15808, 2079, 0xFE33,
+    68, 0xFFFF, 0xFFDF, 299, 0xFA8B, 15774, 2148, 0xFE24, 70, 0xFFFF, 0xFFDE, 304, 0xFA6F, 15741, 2217, 0xFE15, 73, 0xFFFF,
+    0xFFDE, 310, 0xFA53, 15707, 2287, 0xFE05, 75, 0xFFFF, 0xFFDD, 315, 0xFA39, 15670, 2358, 0xFDF6, 78, 0xFFFF, 0xFFDD, 321,
+    0xFA1F, 15634, 2428, 0xFDE6, 80, 0xFFFF, 0xFFDC, 326, 0xFA05, 15597, 2500, 0xFDD6, 83, 0xFFFF, 0xFFDC, 331, 0xF9EC, 15558,
+    2572, 0xFDC6, 86, 0xFFFF, 0xFFDC, 335, 0xF9D3, 15520, 2644, 0xFDB7, 88, 0xFFFF, 0xFFDB, 340, 0xF9BC, 15479, 2717, 0xFDA7,
+    91, 0xFFFF, 0xFFDB, 345, 0xF9A4, 15439, 2790, 0xFD96, 94, 0xFFFF, 0xFFDB, 349, 0xF98D, 15399, 2863, 0xFD86, 96, 0xFFFF,
+    0xFFDA, 353, 0xF977, 15357, 2937, 0xFD76, 99, 0xFFFF, 0xFFDA, 358, 0xF962, 15311, 3012, 0xFD66, 102, 0xFFFF, 0xFFDA, 362,
+    0xF94C, 15268, 3087, 0xFD56, 105, 0xFFFE, 0xFFDA, 366, 0xF938, 15223, 3162, 0xFD45, 108, 0xFFFE, 0xFFDA, 369, 0xF924, 15178,
+    3238, 0xFD35, 110, 0xFFFE, 0xFFD9, 373, 0xF910, 15133, 3314, 0xFD24, 113, 0xFFFE, 0xFFD9, 377, 0xF8FE, 15084, 3391, 0xFD13,
+    116, 0xFFFE, 0xFFD9, 380, 0xF8EB, 15036, 3468, 0xFD03, 119, 0xFFFE, 0xFFD9, 383, 0xF8D9, 14988, 3545, 0xFCF2, 122, 0xFFFE,
+    0xFFD9, 386, 0xF8C8, 14938, 3623, 0xFCE1, 125, 0xFFFE, 0xFFD9, 389, 0xF8B7, 14888, 3701, 0xFCD0, 128, 0xFFFE, 0xFFD9, 392,
+    0xF8A7, 14836, 3780, 0xFCC0, 131, 0xFFFD, 0xFFD9, 395, 0xF897, 14785, 3858, 0xFCAF, 134, 0xFFFD, 0xFFD8, 398, 0xF888, 14732,
+    3938, 0xFC9E, 137, 0xFFFD, 0xFFD8, 400, 0xF879, 14680, 4017, 0xFC8D, 140, 0xFFFD, 0xFFD8, 403, 0xF86B, 14625, 4097, 0xFC7C,
+    143, 0xFFFD, 0xFFD8, 405, 0xF85E, 14569, 4178, 0xFC6B, 146, 0xFFFD, 0xFFD8, 407, 0xF850, 14515, 4258, 0xFC59, 150, 0xFFFD,
+    0xFFD8, 409, 0xF844, 14459, 4339, 0xFC48, 153, 0xFFFC, 0xFFD8, 411, 0xF838, 14401, 4421, 0xFC37, 156, 0xFFFC, 0xFFD9, 413,
+    0xF82C, 14343, 4502, 0xFC26, 159, 0xFFFC, 0xFFD9, 415, 0xF821, 14284, 4584, 0xFC15, 162, 0xFFFC, 0xFFD9, 416, 0xF816, 14225,
+    4666, 0xFC04, 166, 0xFFFC, 0xFFD9, 418, 0xF80C, 14165, 4749, 0xFBF2, 169, 0xFFFC, 0xFFD9, 419, 0xF802, 14106, 4832, 0xFBE1,
+    172, 0xFFFB, 0xFFD9, 421, 0xF7F9, 14044, 4915, 0xFBD0, 175, 0xFFFB, 0xFFD9, 422, 0xF7F1, 13981, 4998, 0xFBBF, 179, 0xFFFB,
+    0xFFD9, 423, 0xF7E8, 13919, 5082, 0xFBAE, 182, 0xFFFB, 0xFFD9, 424, 0xF7E1, 13856, 5166, 0xFB9C, 185, 0xFFFB, 0xFFDA, 425,
+    0xF7D9, 13792, 5250, 0xFB8B, 189, 0xFFFA, 0xFFDA, 426, 0xF7D2, 13727, 5335, 0xFB7A, 192, 0xFFFA, 0xFFDA, 426, 0xF7CC, 13663,
+    5419, 0xFB69, 195, 0xFFFA, 0xFFDA, 427, 0xF7C6, 13596, 5504, 0xFB58, 199, 0xFFFA, 0xFFDA, 427, 0xF7C1, 13532, 5589, 0xFB46,
+    202, 0xFFF9, 0xFFDA, 428, 0xF7BC, 13464, 5675, 0xFB35, 205, 0xFFF9, 0xFFDB, 428, 0xF7B7, 13396, 5760, 0xFB24, 209, 0xFFF9,
+    0xFFDB, 428, 0xF7B3, 13328, 5846, 0xFB13, 212, 0xFFF9, 0xFFDB, 428, 0xF7AF, 13259, 5932, 0xFB02, 216, 0xFFF9, 0xFFDB, 428,
+    0xF7AC, 13191, 6018, 0xFAF1, 219, 0xFFF8, 0xFFDC, 428, 0xF7A9, 13121, 6104, 0xFAE0, 222, 0xFFF8, 0xFFDC, 428, 0xF7A7, 13049,
+    6191, 0xFACF, 226, 0xFFF8, 0xFFDC, 428, 0xF7A5, 12977, 6278, 0xFABF, 229, 0xFFF8, 0xFFDC, 427, 0xF7A3, 12908, 6364, 0xFAAE,
+    233, 0xFFF7, 0xFFDD, 427, 0xF7A2, 12835, 6451, 0xFA9D, 236, 0xFFF7, 0xFFDD, 426, 0xF7A1, 12763, 6539, 0xFA8C, 239, 0xFFF7,
+    0xFFDD, 426, 0xF7A1, 12689, 6626, 0xFA7C, 243, 0xFFF6, 0xFFDE, 425, 0xF7A1, 12616, 6713, 0xFA6B, 246, 0xFFF6, 0xFFDE, 424,
+    0xF7A1, 12541, 6801, 0xFA5B, 250, 0xFFF6, 0xFFDE, 423, 0xF7A2, 12467, 6888, 0xFA4B, 253, 0xFFF6, 0xFFDE, 422, 0xF7A3, 12393,
+    6976, 0xFA3A, 257, 0xFFF5, 0xFFDF, 421, 0xF7A5, 12316, 7064, 0xFA2A, 260, 0xFFF5, 0xFFDF, 420, 0xF7A7, 12240, 7152, 0xFA1A,
+    263, 0xFFF5, 0xFFDF, 419, 0xF7A9, 12165, 7239, 0xFA0A, 267, 0xFFF4, 0xFFE0, 418, 0xF7AC, 12086, 7328, 0xF9FA, 270, 0xFFF4,
+    0xFFE0, 417, 0xF7AF, 12007, 7416, 0xF9EB, 274, 0xFFF4, 0xFFE0, 415, 0xF7B2, 11932, 7504, 0xF9DB, 277, 0xFFF3, 0xFFE1, 414,
+    0xF7B6, 11853, 7592, 0xF9CB, 280, 0xFFF3, 0xFFE1, 412, 0xF7BA, 11774, 7680, 0xF9BC, 284, 0xFFF3, 0xFFE2, 411, 0xF7BF, 11694,
+    7768, 0xF9AD, 287, 0xFFF2, 0xFFE2, 409, 0xF7C3, 11617, 7856, 0xF99D, 290, 0xFFF2, 0xFFE2, 407, 0xF7C8, 11536, 7945, 0xF98E,
+    294, 0xFFF2, 0xFFE3, 406, 0xF7CE, 11455, 8033, 0xF97F, 297, 0xFFF1, 0xFFE3, 404, 0xF7D4, 11374, 8121, 0xF971, 300, 0xFFF1,
+    0xFFE3, 402, 0xF7DA, 11293, 8209, 0xF962, 304, 0xFFF1, 0xFFE4, 400, 0xF7E0, 11212, 8297, 0xF954, 307, 0xFFF0, 0xFFE4, 398,
+    0xF7E7, 11131, 8385, 0xF945, 310, 0xFFF0, 0xFFE4, 396, 0xF7EE, 11048, 8474, 0xF937, 313, 0xFFF0, 0xFFE5, 394, 0xF7F5, 10965,
+    8562, 0xF929, 317, 0xFFEF, 0xFFE5, 391, 0xF7FD, 10883, 8650, 0xF91B, 320, 0xFFEF, 0xFFE6, 389, 0xF805, 10799, 8737, 0xF90E,
+    323, 0xFFEF, 0xFFE6, 387, 0xF80D, 10717, 8825, 0xF900, 326, 0xFFEE, 0xFFE6, 385, 0xF815, 10633, 8913, 0xF8F3, 329, 0xFFEE,
+    0xFFE7, 382, 0xF81E, 10549, 9000, 0xF8E6, 332, 0xFFEE, 0xFFE7, 380, 0xF827, 10465, 9088, 0xF8D9, 335, 0xFFED, 0xFFE8, 377,
+    0xF830, 10381, 9175, 0xF8CC, 338, 0xFFED, 0xFFE8, 375, 0xF83A, 10297, 9262, 0xF8BF, 341, 0xFFEC, 0xFFE8, 372, 0xF844, 10211,
+    9350, 0xF8B3, 344, 0xFFEC, 0xFFE9, 370, 0xF84E, 10125, 9436, 0xF8A7, 347, 0xFFEC, 0xFFE9, 367, 0xF858, 10041, 9523, 0xF89B,
+    350, 0xFFEB, 0xFFE9, 364, 0xF863, 9955, 9610, 0xF88F, 353, 0xFFEB, 0xFFEA, 362, 0xF86D, 9868, 9696, 0xF884, 356, 0xFFEB,
+    0xFFEA, 359, 0xF878, 9783, 9783, 0xF878, 359, 0xFFEA, 0xFFEB, 356, 0xF884, 9696, 9868, 0xF86D, 362, 0xFFEA, 0xFFEB, 353,
+    0xF88F, 9610, 9955, 0xF863, 364, 0xFFE9, 0xFFEB, 350, 0xF89B, 9523, 10041, 0xF858, 367, 0xFFE9, 0xFFEC, 347, 0xF8A7, 9436,
+    10125, 0xF84E, 370, 0xFFE9, 0xFFEC, 344, 0xF8B3, 9350, 10211, 0xF844, 372, 0xFFE8, 0xFFEC, 341, 0xF8BF, 9262, 10297, 0xF83A,
+    375, 0xFFE8, 0xFFED, 338, 0xF8CC, 9175, 10381, 0xF830, 377, 0xFFE8, 0xFFED, 335, 0xF8D9, 9088, 10465, 0xF827, 380, 0xFFE7,
+    0xFFEE, 332, 0xF8E6, 9000, 10549, 0xF81E, 382, 0xFFE7, 0xFFEE, 329, 0xF8F3, 8913, 10633, 0xF815, 385, 0xFFE6, 0xFFEE, 326,
+    0xF900, 8825, 10717, 0xF80D, 387, 0xFFE6, 0xFFEF, 323, 0xF90E, 8737, 10799, 0xF805, 389, 0xFFE6, 0xFFEF, 320, 0xF91B, 8650,
+    10883, 0xF7FD, 391, 0xFFE5, 0xFFEF, 317, 0xF929, 8562, 10965, 0xF7F5, 394, 0xFFE5, 0xFFF0, 313, 0xF937, 8474, 11048, 0xF7EE,
+    396, 0xFFE4, 0xFFF0, 310, 0xF945, 8385, 11131, 0xF7E7, 398, 0xFFE4, 0xFFF0, 307, 0xF954, 8297, 11212, 0xF7E0, 400, 0xFFE4,
+    0xFFF1, 304, 0xF962, 8209, 11293, 0xF7DA, 402, 0xFFE3, 0xFFF1, 300, 0xF971, 8121, 11374, 0xF7D4, 404, 0xFFE3, 0xFFF1, 297,
+    0xF97F, 8033, 11455, 0xF7CE, 406, 0xFFE3, 0xFFF2, 294, 0xF98E, 7945, 11536, 0xF7C8, 407, 0xFFE2, 0xFFF2, 290, 0xF99D, 7856,
+    11617, 0xF7C3, 409, 0xFFE2, 0xFFF2, 287, 0xF9AD, 7768, 11694, 0xF7BF, 411, 0xFFE2, 0xFFF3, 284, 0xF9BC, 7680, 11774, 0xF7BA,
+    412, 0xFFE1, 0xFFF3, 280, 0xF9CB, 7592, 11853, 0xF7B6, 414, 0xFFE1, 0xFFF3, 277, 0xF9DB, 7504, 11932, 0xF7B2, 415, 0xFFE0,
+    0xFFF4, 274, 0xF9EB, 7416, 12007, 0xF7AF, 417, 0xFFE0, 0xFFF4, 270, 0xF9FA, 7328, 12086, 0xF7AC, 418, 0xFFE0, 0xFFF4, 267,
+    0xFA0A, 7239, 12165, 0xF7A9, 419, 0xFFDF, 0xFFF5, 263, 0xFA1A, 7152, 12240, 0xF7A7, 420, 0xFFDF, 0xFFF5, 260, 0xFA2A, 7064,
+    12316, 0xF7A5, 421, 0xFFDF, 0xFFF5, 257, 0xFA3A, 6976, 12393, 0xF7A3, 422, 0xFFDE, 0xFFF6, 253, 0xFA4B, 6888, 12467, 0xF7A2,
+    423, 0xFFDE, 0xFFF6, 250, 0xFA5B, 6801, 12541, 0xF7A1, 424, 0xFFDE, 0xFFF6, 246, 0xFA6B, 6713, 12616, 0xF7A1, 425, 0xFFDE,
+    0xFFF6, 243, 0xFA7C, 6626, 12689, 0xF7A1, 426, 0xFFDD, 0xFFF7, 239, 0xFA8C, 6539, 12763, 0xF7A1, 426, 0xFFDD, 0xFFF7, 236,
+    0xFA9D, 6451, 12835, 0xF7A2, 427, 0xFFDD, 0xFFF7, 233, 0xFAAE, 6364, 12908, 0xF7A3, 427, 0xFFDC, 0xFFF8, 229, 0xFABF, 6278,
+    12977, 0xF7A5, 428, 0xFFDC, 0xFFF8, 226, 0xFACF, 6191, 13049, 0xF7A7, 428, 0xFFDC, 0xFFF8, 222, 0xFAE0, 6104, 13121, 0xF7A9,
+    428, 0xFFDC, 0xFFF8, 219, 0xFAF1, 6018, 13191, 0xF7AC, 428, 0xFFDB, 0xFFF9, 216, 0xFB02, 5932, 13259, 0xF7AF, 428, 0xFFDB,
+    0xFFF9, 212, 0xFB13, 5846, 13328, 0xF7B3, 428, 0xFFDB, 0xFFF9, 209, 0xFB24, 5760, 13396, 0xF7B7, 428, 0xFFDB, 0xFFF9, 205,
+    0xFB35, 5675, 13464, 0xF7BC, 428, 0xFFDA, 0xFFF9, 202, 0xFB46, 5589, 13532, 0xF7C1, 427, 0xFFDA, 0xFFFA, 199, 0xFB58, 5504,
+    13596, 0xF7C6, 427, 0xFFDA, 0xFFFA, 195, 0xFB69, 5419, 13663, 0xF7CC, 426, 0xFFDA, 0xFFFA, 192, 0xFB7A, 5335, 13727, 0xF7D2,
+    426, 0xFFDA, 0xFFFA, 189, 0xFB8B, 5250, 13792, 0xF7D9, 425, 0xFFDA, 0xFFFB, 185, 0xFB9C, 5166, 13856, 0xF7E1, 424, 0xFFD9,
+    0xFFFB, 182, 0xFBAE, 5082, 13919, 0xF7E8, 423, 0xFFD9, 0xFFFB, 179, 0xFBBF, 4998, 13981, 0xF7F1, 422, 0xFFD9, 0xFFFB, 175,
+    0xFBD0, 4915, 14044, 0xF7F9, 421, 0xFFD9, 0xFFFB, 172, 0xFBE1, 4832, 14106, 0xF802, 419, 0xFFD9, 0xFFFC, 169, 0xFBF2, 4749,
+    14165, 0xF80C, 418, 0xFFD9, 0xFFFC, 166, 0xFC04, 4666, 14225, 0xF816, 416, 0xFFD9, 0xFFFC, 162, 0xFC15, 4584, 14284, 0xF821,
+    415, 0xFFD9, 0xFFFC, 159, 0xFC26, 4502, 14343, 0xF82C, 413, 0xFFD9, 0xFFFC, 156, 0xFC37, 4421, 14401, 0xF838, 411, 0xFFD8,
+    0xFFFC, 153, 0xFC48, 4339, 14459, 0xF844, 409, 0xFFD8, 0xFFFD, 150, 0xFC59, 4258, 14515, 0xF850, 407, 0xFFD8, 0xFFFD, 146,
+    0xFC6B, 4178, 14569, 0xF85E, 405, 0xFFD8, 0xFFFD, 143, 0xFC7C, 4097, 14625, 0xF86B, 403, 0xFFD8, 0xFFFD, 140, 0xFC8D, 4017,
+    14680, 0xF879, 400, 0xFFD8, 0xFFFD, 137, 0xFC9E, 3938, 14732, 0xF888, 398, 0xFFD8, 0xFFFD, 134, 0xFCAF, 3858, 14785, 0xF897,
+    395, 0xFFD9, 0xFFFD, 131, 0xFCC0, 3780, 14836, 0xF8A7, 392, 0xFFD9, 0xFFFE, 128, 0xFCD0, 3701, 14888, 0xF8B7, 389, 0xFFD9,
+    0xFFFE, 125, 0xFCE1, 3623, 14938, 0xF8C8, 386, 0xFFD9, 0xFFFE, 122, 0xFCF2, 3545, 14988, 0xF8D9, 383, 0xFFD9, 0xFFFE, 119,
+    0xFD03, 3468, 15036, 0xF8EB, 380, 0xFFD9, 0xFFFE, 116, 0xFD13, 3391, 15084, 0xF8FE, 377, 0xFFD9, 0xFFFE, 113, 0xFD24, 3314,
+    15133, 0xF910, 373, 0xFFD9, 0xFFFE, 110, 0xFD35, 3238, 15178, 0xF924, 369, 0xFFDA, 0xFFFE, 108, 0xFD45, 3162, 15223, 0xF938,
+    366, 0xFFDA, 0xFFFE, 105, 0xFD56, 3087, 15268, 0xF94C, 362, 0xFFDA, 0xFFFF, 102, 0xFD66, 3012, 15311, 0xF962, 358, 0xFFDA,
+    0xFFFF, 99, 0xFD76, 2937, 15357, 0xF977, 353, 0xFFDA, 0xFFFF, 96, 0xFD86, 2863, 15399, 0xF98D, 349, 0xFFDB, 0xFFFF, 94,
+    0xFD96, 2790, 15439, 0xF9A4, 345, 0xFFDB, 0xFFFF, 91, 0xFDA7, 2717, 15479, 0xF9BC, 340, 0xFFDB, 0xFFFF, 88, 0xFDB7, 2644,
+    15520, 0xF9D3, 335, 0xFFDC, 0xFFFF, 86, 0xFDC6, 2572, 15558, 0xF9EC, 331, 0xFFDC, 0xFFFF, 83, 0xFDD6, 2500, 15597, 0xFA05,
+    326, 0xFFDC, 0xFFFF, 80, 0xFDE6, 2428, 15634, 0xFA1F, 321, 0xFFDD, 0xFFFF, 78, 0xFDF6, 2358, 15670, 0xFA39, 315, 0xFFDD,
+    0xFFFF, 75, 0xFE05, 2287, 15707, 0xFA53, 310, 0xFFDE, 0xFFFF, 73, 0xFE15, 2217, 15741, 0xFA6F, 304, 0xFFDE, 0xFFFF, 70,
+    0xFE24, 2148, 15774, 0xFA8B, 299, 0xFFDF, 0xFFFF, 68, 0xFE33, 2079, 15808, 0xFAA7, 293, 0xFFDF, 0xFFFF, 65, 0xFE42, 2010,
+    15841, 0xFAC4, 287, 0xFFE0, 0, 63, 0xFE51, 1942, 15871, 0xFAE2, 281, 0xFFE0, 0, 61, 0xFE60, 1875, 15900, 0xFB00, 275,
+    0xFFE1, 0, 58, 0xFE6F, 1808, 15931, 0xFB1F, 268, 0xFFE1, 0, 56, 0xFE7E, 1741, 15959, 0xFB3E, 262, 0xFFE2, 0, 54, 0xFE8D,
+    1676, 15986, 0xFB5E, 255, 0xFFE2, 0, 51, 0xFE9B, 1610, 16014, 0xFB7F, 248, 0xFFE3, 0, 49, 0xFEAA, 1545, 16039, 0xFBA0, 241,
+    0xFFE4, 0, 47, 0xFEB8, 1481, 16063, 0xFBC2, 234, 0xFFE5, 0, 45, 0xFEC6, 1417, 16088, 0xFBE4, 227, 0xFFE5, 0, 43, 0xFED4,
+    1354, 16110, 0xFC07, 220, 0xFFE6, 0, 40, 0xFEE2, 1291, 16134, 0xFC2A, 212, 0xFFE7, 0, 38, 0xFEF0, 1229, 16153, 0xFC4F, 205,
+    0xFFE8, 0, 36, 0xFEFE, 1167, 16175, 0xFC73, 197, 0xFFE8, 0, 34, 0xFF0B, 1106, 16194, 0xFC99, 189, 0xFFE9, 0, 32, 0xFF19,
+    1045, 16212, 0xFCBF, 181, 0xFFEA, 0, 30, 0xFF26, 985, 16230, 0xFCE5, 173, 0xFFEB, 0, 28, 0xFF33, 925, 16248, 0xFD0C, 164,
+    0xFFEC, 0, 26, 0xFF40, 866, 16263, 0xFD34, 156, 0xFFED, 0, 25, 0xFF4D, 808, 16277, 0xFD5C, 147, 0xFFEE, 0, 23, 0xFF5A, 750,
+    16291, 0xFD85, 138, 0xFFEF, 0, 21, 0xFF67, 693, 16304, 0xFDAE, 129, 0xFFF0, 0, 19, 0xFF73, 636, 16316, 0xFDD9, 120, 0xFFF1,
+    0, 17, 0xFF80, 580, 16327, 0xFE03, 111, 0xFFF2, 0, 16, 0xFF8C, 524, 16336, 0xFE2F, 102, 0xFFF3, 0, 14, 0xFF98, 469, 16347,
+    0xFE5A, 92, 0xFFF4, 0, 12, 0xFFA5, 415, 16353, 0xFE87, 82, 0xFFF6, 0, 11, 0xFFB0, 361, 16360, 0xFEB4, 73, 0xFFF7, 0, 9,
+    0xFFBC, 308, 16366, 0xFEE2, 63, 0xFFF8, 0, 7, 0xFFC8, 255, 16372, 0xFF10, 53, 0xFFF9, 0, 6, 0xFFD3, 203, 16376, 0xFF3F, 42,
+    0xFFFB, 0, 4, 0xFFDF, 151, 16380, 0xFF6E, 32, 0xFFFC, 0, 3, 0xFFEA, 100, 16383, 0xFF9E, 21, 0xFFFD, 0, 1, 0xFFF5, 50, 16383,
+    0xFFCF, 11, 0xFFFF
+];
+const SCRATCH_STEPS: u16[89] = [
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494,
+  544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+];
+
+component scratch_sound(TONES: u32 = 65536, VOICES: u32 = 32, EVERY: u32 = 5) {
+  mem tones: u8[TONES];        // the files of the sounds
+  mem voice_on: u1[VOICES];
+  mem voice_new: u1[VOICES];   // 1 when it is to begin
+  mem voice_form: u2[VOICES];  // 0 plain samples, 1 differences of samples (IMA ADPCM), 2 MP3
+  mem voice_bits: u8[VOICES];  // of a plain sample; 33 for a binary32 number
+  mem voice_two: u1[VOICES];   // one for each ear
+  mem voice_at: u32[VOICES];   // where the data are read,
+  mem voice_end: u32[VOICES];  // and where they end
+  mem voice_block: u32[VOICES];          // of differences: how many bytes follow each sample that is given in full
+  mem voice_rate: u32[VOICES]; // samples in a second; for MP3 it is found in the data
+  mem voice_ratio: u32[VOICES];          // how much faster it is played, in 65536ths
+  mem voice_gain: u32[VOICES * 4];       // how much of the left side goes to the left ear, in 65536ths, of the left to the right, of the right
+                               // to the left, and of the right to the right
+  mem voice_fades: u1[VOICES]; // it is to end soon: within 25 milliseconds
+  out left: u16;
+  out right: u16;
+  out due: u1;
+
+  const ROOM: u32 = 4096;
+  mem wait: u32[VOICES * ROOM];          // samples that are to be played: 31..16 of the right side, 15..0 of the left one
+  mem put_n: u32[VOICES];      // how many were put there, and
+  mem got_n: u32[VOICES];      // taken
+  mem part_of: u32[VOICES];    // how far the voice is from that sample to the next, in 2^24ths
+  mem step_of: u32[VOICES];    // and how far it goes each time
+  mem over: u1[VOICES];        // no more data
+  mem fresh: u1[VOICES];
+  mem gain_now: u32[VOICES * 4];
+  mem last_of: u32[VOICES];    // of differences: the last sample,
+  mem size_of_step: u32[VOICES];
+  mem left_of: u32[VOICES];    // and how many bytes until the next one that is given in full
+  reg v: u32;                  // the voice whose data are read
+
+  fn le16(a: u32) -> u16 { return cat(tones[a + 1], tones[a]); }
+  proc add_sample(l: u16, r: u16) {
+    wait[v * ROOM + (put_n[v] & 4095)] = cat(r, l);
+    put_n[v] = put_n[v] + 1;
+  }
+  fn sample_at(a: u32) -> u16 {
+    match voice_bits[v] {
+      8 => { return cat(tones[a] ^ 0x80, 8'd0); }
+      16 => { return le16(a); }
+      24 => { return le16(a + 1); }
+      32 => { return le16(a + 2); }
+      _ => {
+        let e: u32 = zext(cat(tones[a + 3][6:0], tones[a + 2][7]), 32);
+        let m: u32 = cat(9'd1, tones[a + 2][6:0], tones[a + 1], tones[a]);
+        let n: u32 = e >= 127 ? 32767 : (e < 111 ? 0 : m >> (135 - e)[4:0]);
+        return tones[a + 3][7] == 1 ? (0 - n)[15:0] : n[15:0];
+      }
+    }
+  }
+  proc plain_step() {
+    let one: u32 = voice_bits[v] == 33 ? 4 : zext(voice_bits[v], 32) >> 3;
+    let size: u32 = voice_two[v] == 1 ? one * 2 : one;
+    for i: u32 in 0..64 {
+      let a: u32 = voice_at[v];
+      if a + size > voice_end[v] || size == 0 { voice_at[v] = voice_end[v]; return; }
+      add_sample(sample_at(a), voice_two[v] == 1 ? sample_at(a + one) : sample_at(a));
+      voice_at[v] = a + size;
+    }
+  }
+  proc next_code(c: u4) {
+    let size: u32 = zext(SCRATCH_STEPS[size_of_step[v]], 32);
+    let d: u32 = (c[2] == 1 ? size : 0) + (c[1] == 1 ? size >> 1 : 0) + (c[0] == 1 ? size >> 2 : 0) + (size >> 3);
+    var s: u32 = c[3] == 1 ? last_of[v] - d : last_of[v] + d;
+    if slt(s, 0xFFFF8000) == 1 { s = 0xFFFF8000; }
+    if sgt(s, 0x7FFF) == 1 { s = 0x7FFF; }
+    last_of[v] = s;
+    let t: u32 = size_of_step[v] + (c[2] == 0 ? 0xFFFFFFFF : zext(c[1:0], 32) * 2 + 2);
+    size_of_step[v] = t[31] == 1 ? 0 : (t > 88 ? 88 : t);
+    add_sample(s[15:0], s[15:0]);
+  }
+  proc code_step() {
+    for i: u32 in 0..32 {
+      let a: u32 = voice_at[v];
+      if a >= voice_end[v] { return; }
+      if left_of[v] == 0 {
+        if a + 4 > voice_end[v] || voice_block[v] == 0 { voice_at[v] = voice_end[v]; return; }
+        last_of[v] = sext(le16(a), 32);
+        size_of_step[v] = tones[a + 2] > 88 ? 88 : zext(tones[a + 2], 32);
+        left_of[v] = voice_block[v];
+        voice_at[v] = a + 4;
+        add_sample(le16(a), le16(a));
+      } else {
+        next_code(tones[a][3:0]);
+        next_code(tones[a][7:4]);
+        left_of[v] = left_of[v] - 1;
+        voice_at[v] = a + 1;
+      }
+    }
+  }
+  // MP3 frames are made into samples one at a time, for one voice at a time.
+  reg frame_task: u1;
+  reg frame_from: u32;
+  reg frame_limit: u32;
+  reg frame_voice: u32;
+  reg frame_fresh: u1;
+  reg frame_n: u32;
+  reg frame_of: u32;           // the voice that waits for one, plus 1
+  reg frame_at: u32;           // the samples of it that were taken
+  reg frame_rate: u32;
+  mem frame_made: u16[2304];
+  inst layer_3: mp3(FROM = TONES, VOICES = VOICES, source = tones, task = frame_task, from = frame_from, limit = frame_limit, voice = frame_voice,
+    fresh = frame_fresh, made = frame_made, made_n = frame_n, rate = frame_rate);
+  proc frame_step() {
+    if frame_task == 1 { return; }
+    v = frame_of - 1;
+    if frame_n == 0 || voice_new[v] == 1 || voice_on[v] == 0 {
+      if voice_new[v] == 0 { voice_at[v] = voice_end[v]; }
+      frame_of = 0;
+      return;
+    }
+    voice_rate[v] = frame_rate;
+    for i: u32 in 0..64 {
+      add_sample(frame_made[frame_at * 2], frame_made[frame_at * 2 + 1]);
+      frame_at = frame_at + 1;
+    }
+    if frame_at >= frame_n {
+      voice_at[v] = frame_from;
+      frame_of = 0;
+    }
+  }
+  proc begin_voice() {
+    voice_new[v] = 0;
+    put_n[v] = 0;
+    got_n[v] = 0;
+    part_of[v] = 0;
+    over[v] = 0;
+    fresh[v] = 1;
+    left_of[v] = 0;
+    for k: u32 in 0..4 { gain_now[v * 4 + k] = voice_gain[v * 4 + k]; }
+    // The first sample has nothing before it.
+    for k: u32 in 0..3 { add_sample(0, 0); }
+  }
+  proc data_step() {
+    if voice_new[v] == 1 && frame_of != v + 1 { begin_voice(); return; }
+    let step: u64 = (zext(voice_rate[v], 64) * zext(voice_ratio[v], 64) << 8) / 48000;
+    step_of[v] = step >> 32 == 0 ? step[31:0] : 0xFFFFFFFF;
+    if voice_on[v] == 0 || over[v] == 1 || put_n[v] - got_n[v] > ROOM - 1200 || voice_new[v] == 1 { v = v == VOICES - 1 ? 0 : v + 1; return; }
+    if voice_at[v] >= voice_end[v] {
+      for k: u32 in 0..8 { add_sample(0, 0); }
+      over[v] = 1;
+      return;
+    }
+    match voice_form[v] {
+      0 => { plain_step(); }
+      1 => { code_step(); }
+      _ => {
+        if frame_of == 0 {
+          frame_of = v + 1;
+          frame_at = 0;
+          frame_voice = v;
+          frame_from = voice_at[v];
+          frame_limit = voice_end[v];
+          frame_fresh = fresh[v];
+          fresh[v] = 0;
+          frame_task = 1;
+        } else {
+          v = v == VOICES - 1 ? 0 : v + 1;
+        }
+      }
+    }
+  }
+
+  // ----- the voices together ----------------------------------------------------------------------------------------
+
+  reg parts: u32;
+  reg ear_l: u16;
+  reg ear_r: u16;
+  reg ready: u1;
+  comb {
+    left = ear_l;
+    right = ear_r;
+    due = ready;
+  }
+  const SLOPE: u32 = 55;       // a gain goes from 0 to 1 in 25 milliseconds
+  fn nearer(now: u32, to: u32) -> u32 {
+    if now < to { return to - now < SLOPE ? to : now + SLOPE; }
+    return now - to < SLOPE ? to : now - SLOPE;
+  }
+  fn clamped(s: u32) -> u16 { return slt(s, 0xFFFF8000) == 1 ? 0x8000 : (sgt(s, 0x7FFF) == 1 ? 0x7FFF : s[15:0]); }
+  fn times_of(s: u32, much: u32) -> u32 { return sar(sext(s, 64) * zext(much, 64), 16)[31:0]; }
+  proc mix() {
+    var l: u32 = 0;
+    var r: u32 = 0;
+    for i: u32 in 0..VOICES {
+      if voice_on[i] == 1 && voice_new[i] == 0 {
+        if put_n[i] - got_n[i] >= 8 {
+          let row: u32 = (part_of[i] >> 16) * 8;
+          var x: u32 = 0;
+          var y: u32 = 0;
+          for k: u32 in 0..8 {
+            let s: u32 = wait[i * ROOM + ((got_n[i] + k) & 4095)];
+            let much: u32 = sext(SCRATCH_BETWEEN[row + k], 32);
+            x = x + sext(s[15:0], 32) * much;
+            y = y + sext(s[31:16], 32) * much;
+          }
+          x = sar(x, 14);
+          y = sar(y, 14);
+          let g: u32 = i * 4;
+          for k: u32 in 0..4 { gain_now[g + k] = nearer(gain_now[g + k], voice_fades[i] == 1 ? 0 : voice_gain[g + k]); }
+          l = l + times_of(x, gain_now[g]) + times_of(y, gain_now[g + 2]);
+          r = r + times_of(x, gain_now[g + 1]) + times_of(y, gain_now[g + 3]);
+          let next: u32 = part_of[i] + (step_of[i] & 0xFFFFFF);
+          got_n[i] = got_n[i] + (step_of[i] >> 24) + (next >> 24);
+          part_of[i] = next & 0xFFFFFF;
+          if voice_fades[i] == 1 && gain_now[g] == 0 && gain_now[g + 1] == 0 && gain_now[g + 2] == 0 && gain_now[g + 3] == 0 { voice_on[i] = 0; }
+        } else if over[i] == 1 { voice_on[i] = 0; }
+      }
+    }
+    ear_l = clamped(l);
+    ear_r = clamped(r);
+  }
+  tick {
+    ready = 0;
+    if parts == EVERY - 1 {
+      parts = 0;
+      ready = 1;
+      mix();
+    } else {
+      parts = parts + 1;
+    }
+    if frame_of != 0 && frame_task == 0 { frame_step(); } else { data_step(); }
+  }
+}

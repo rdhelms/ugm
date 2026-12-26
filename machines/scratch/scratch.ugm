@@ -1,0 +1,114 @@
+// The player of Scratch projects, files named .sb3: programs that people, many of them children, make from blocks. Scratch 3 is
+// from 2019, by the Lifelong Kindergarten Group of the Massachusetts Institute of Technology. Here are the screen, the mouse, the
+// keyboard and the sound of the computer that it runs on. How it plays a project is in player.ugm.
+
+// The keys: the place of each on a keyboard, as USB numbers them, and what it types without and with the shift key held down, on a
+// keyboard for the United States. 1 to 4 are the arrows left, up, right and down.
+const SCRATCH_KEYS: u32 = 72;
+const SCRATCH_PLACES: u8[SCRATCH_KEYS] = [
+  4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+  30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 44, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56,
+  80, 82, 79, 81, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 225, 229
+];
+const SCRATCH_TYPES: u8[SCRATCH_KEYS] = [
+  "abcdefghijklmnopqrstuvwxyz", "1234567890", 13, 8, " -=[]", 92, ";'`,./",
+  1, 2, 3, 4, "/*-+", 13, "1234567890.", 0, 0
+];
+const SCRATCH_SHIFTED: u8[SCRATCH_KEYS] = [
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "!@#$%^&*()", 13, 8, " _+{}|:", 34, "~<>?",
+  1, 2, 3, 4, "/*-+", 13, "1234567890.", 0, 0
+];
+
+component scratch(STEPS: u32 = 24) {
+  in keys: u72;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u1;
+  in wheel_x: u16;
+  in wheel_y: u16;
+  in now: u64;
+
+  inst player: scratch_player(STEPS = STEPS);
+
+  host clock main(ticks = 240000);
+  host video screen(memory = player.view, width = 960, height = 720, frame = frame);
+  host audio speakers(samples = 48000, strobe = player.heard, channels = [player.heard_l, player.heard_r]);
+  host media project(memory = player.file, length = player.file_size);
+  host media fonts(memory = player.fonts);
+  host keyboard typing(input = keys, chars = SCRATCH_TYPES);
+  host keyboard shifted(input = keys, chars = SCRATCH_SHIFTED, held = [70, 71]);
+  host places keyboard(input = keys, usages = SCRATCH_PLACES);
+  host pointer mouse(video = screen, x = mouse_x, y = mouse_y, buttons = mouse_buttons, wheel_x = wheel_x, wheel_y = wheel_y);
+  host time clock(input = now);
+
+  wire frame: u1;
+  comb {
+    frame = player.drawn;
+    player.time_now = now;
+    player.happens = event;
+    player.happens_on = event_on;
+  }
+
+  // What the mouse and the keyboard do becomes events, at most one in a tick.
+  reg event: u64;
+  reg event_on: u1;
+  reg were: u72;
+  mem was_key: u32[SCRATCH_KEYS];        // which key of Scratch each one was when it went down
+  reg looked: u32;             // the key that is looked at
+  reg held: u32;               // the key that went down last, plus 1
+  reg again: u32;              // in how many ticks it seems to go down again
+  reg was_x: u16;
+  reg was_y: u16;
+  reg were_buttons: u1;
+  reg was_wheel: u16;
+  proc tell(what: u4, a: u32, b: u32) {
+    event = cat(what, a[27:0], b);
+    event_on = 1;
+  }
+  fn character(k: u32) -> u8 { return keys[70] == 1 || keys[71] == 1 ? SCRATCH_SHIFTED[k] : SCRATCH_TYPES[k]; }
+  fn key_of(c: u8) -> u32 {    // as player.ugm numbers them, or 1024
+    match c {
+      1 | 2 | 3 | 4 => { return 255 + zext(c, 32); }
+      13 => { return 260; }
+      0 | 8 => { return 1024; }
+      _ => { return zext(c >= 97 && c <= 122 ? c - 32 : c, 32); }
+    }
+  }
+  proc key_goes_down(k: u32) {
+    let c: u8 = character(k);
+    was_key[k] = key_of(c);
+    tell(4, key_of(c), c < 8 ? 32'd0 : zext(c, 32));
+  }
+  tick {
+    event_on = 0;
+    if mouse_x != was_x || mouse_y != was_y {
+      was_x = mouse_x;
+      was_y = mouse_y;
+      tell(1, zext(mouse_x, 32), zext(mouse_y, 32));
+    } else if mouse_buttons != were_buttons {
+      were_buttons = mouse_buttons;
+      tell(mouse_buttons == 1 ? 2 : 3, zext(mouse_x, 32), zext(mouse_y, 32));
+    } else if wheel_y != was_wheel {
+      tell(6, 0, sext(wheel_y - was_wheel, 32));
+      was_wheel = wheel_y;
+    } else {
+      let k: u32 = looked;
+      looked = k == SCRATCH_KEYS - 1 ? 0 : k + 1;
+      if (keys >> k)[0] != (were >> k)[0] {
+        were = were ^ (72'd1 << k);
+        if (keys >> k)[0] == 1 {
+          key_goes_down(k);
+          held = k + 1;
+          again = 120000;
+        } else {
+          tell(5, was_key[k], 0);
+          if held == k + 1 { held = 0; }
+        }
+      } else if held != 0 && again == 0 {
+        key_goes_down(held - 1);
+        again = 7920;
+      }
+    }
+    if again != 0 { again = again - 1; }
+  }
+}
