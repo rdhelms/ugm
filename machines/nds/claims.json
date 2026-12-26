@@ -1,0 +1,96 @@
+{
+  "machine": "nds",
+  "original": false,
+  "claims": [
+    {
+      "id": "slopes-match-the-console",
+      "subject": "nds_surface",
+      "statement": "The rendering engine alone (machines/nds/bench.ugm), on the WebAssembly tier (src/wasm.ts), gives every slope from each corner of the picture to each place in it, 49,601 from each corner, the same first and last dots in every line as nds-interp's programs recorded on the console, which drew each as the edges of a polygon and took the dots from the console's own capture of its picture. Only which dots are covered is compared, and not their colours.",
+      "evidence": "corpus",
+      "source": {
+        "name": "nds-interp's recording of slopes (nds-interp/data/data.7z)",
+        "url": "https://github.com/StrikerX3/nds-interp",
+        "revision": "e3acde4c35ac53e628a2548238870a287409733e",
+        "licence": "MIT",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/StrikerX3/nds-interp/blob/e3acde4c35ac53e628a2548238870a287409733e/README.md"
+        }
+      },
+      "check": "nds-interp",
+      "expect": {
+        "unit": "corner",
+        "total": 4,
+        "passing": 4
+      }
+    },
+    {
+      "id": "cleancart-programs",
+      "subject": "nds",
+      "statement": "On the WebAssembly tier (src/wasm.ts), with UGM's own programs in place of the console's ROMs, 90 of the 92 programs of checks/nds-cleancart.ts measure on UGM in every item what their publisher says that a Nintendo DS gives, in 359 of the 362 items of all of them: the flat pictures, the 3D engine, the sound and its recording, the timers, DMA, interrupts, divider and square root, the link between the processors, the stylus, the clock and the cartridge's save memory. What they must give is GBATEK's (Martin Korth's published specification) for most items, and for the others the program's own logic or a report about another implementation. The items that the publisher calls unconfirmed are not judged. Three items fail: hblank-low-arm9 (the part of a line outside the horizontal blank, 0.4% too long, because this description looks at the picture's registers in steps of 10 clocks), math-div32-vs-sqrt (the square root ends 6 clocks after a division rather than 8 to 12) and cart-gap1-clk8 (a gap in a read of the cartridge, 4 clocks in 2,040 too short).",
+      "evidence": "corpus",
+      "source": {
+        "name": "cleancart.nds: the programs and expected results of ten games' releases",
+        "url": "https://github.com/devgyurak/cleancart.nds/releases",
+        "revision": "the releases that checks/nds-cleancart.ts names, each by its SHA-256",
+        "licence": "Apache-2.0",
+        "origin": {
+          "kind": "written-from-specification",
+          "from": "GBATEK, by Martin Korth; for some items the program's own logic, or a report about another implementation",
+          "url": "https://github.com/devgyurak/cleancart.nds/blob/d902eaac882798656df575df0430eac0410ecdc6/README.md"
+        }
+      },
+      "check": "nds-cleancart",
+      "expect": {
+        "unit": "program",
+        "total": 92,
+        "passing": 90
+      }
+    },
+    {
+      "id": "cleancart-measured-on-a-ds-lite",
+      "subject": "nds",
+      "statement": "On the WebAssembly tier (src/wasm.ts), 9 of the 11 programs of checks/nds-cleancart.ts with numbers that their publisher measured on a DS Lite measure the same on UGM, within the bounds that the publisher gives, in 17 of the 19 items of all of them: among them how polygons past the 2,048th are counted, how a polygon drawn as its edges shows a texture that is seen through, what an empty link between the processors gives, what a sound of three words leaves, and how long some commands of the 3D engine and reads of the main memory take. Two items fail: gx-box-cycles (16 tests of a box take 2,010 clocks rather than 2,012 to 2,028) and mem7-code-main-seq (the second processor's code in the main memory takes 128 clocks for 64 words rather than about 142, for a reason that the publisher does not know either).",
+      "evidence": "corpus",
+      "source": {
+        "name": "cleancart.nds: the programs and expected results of ten games' releases",
+        "url": "https://github.com/devgyurak/cleancart.nds/releases",
+        "revision": "the releases that checks/nds-cleancart.ts names, each by its SHA-256",
+        "licence": "Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/devgyurak/cleancart.nds/blob/d902eaac882798656df575df0430eac0410ecdc6/docs/HW-FINDINGS.md"
+        }
+      },
+      "check": "nds-cleancart-console",
+      "expect": {
+        "unit": "program",
+        "total": 11,
+        "passing": 9
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "nds",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), nds and nds_slope_bench run as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that they use, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs all of these).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "nds-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -176,6 +176,7 @@ export const MACHINES = [
   'namco-wsg',
   'ncr5380',
   'nemesis',
+  'nds',
   'neo-geo',
   'neo-geo-pocket',
   'nes',
