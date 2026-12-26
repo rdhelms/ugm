@@ -12,12 +12,12 @@ const SUITE_SHA256 = 'b80771238271c72565e5a1183292ef31bd7166414cd0d43a8eb79845fa
 const FILES = ['webassembly/float', 'lua/elementary', 'lua/library', 'lua/pico8', 'lua/lua', 'lua/bench'].map((f) => `machines/${f}.ugm`);
 
 // `library`: a library to use in place of Lua's own.
-export async function luaDesign(env: CheckEnv, library?: string): Promise<Design> {
+export async function luaDesign(env: Pick<CheckEnv, 'text'>, library?: string, root = 'lua_bench'): Promise<Design> {
   const sources = await Promise.all(FILES.map(async (file) => ({ file, text: await env.text(file) })));
   if (library !== undefined) {
     sources[2].text = `const LIBRARY_BYTES: u32 = ${library.length};\nconst LIBRARY: u8[LIBRARY_BYTES] = [${[...latin1.encode(library)].join(', ')}];\n`;
   }
-  return elaborate(sources, 'lua_bench');
+  return elaborate(sources, root);
 }
 
 // Text whose characters are the bytes of a file.
@@ -57,25 +57,29 @@ export class LuaRun {
   readonly ended: boolean;
   private readonly val: number;
   private readonly tag: number;
+  private readonly inside: string;
 
-  constructor(design: Design, program: string, ticks: number) {
+  // `inside`: where the bench is in the design, if it is not the design's root: the name of its instance and a point.
+  constructor(design: Design, program: string, ticks: number, inside = '') {
+    this.inside = inside;
     const m = (this.m = wasm(design));
-    this.val = m.memSlot('val');
-    this.tag = m.memSlot('tag');
-    m.writeMemory(m.memSlot('program'), Uint32Array.from(latin1.encode(program)));
+    const doing = `${inside}doing`;
+    this.val = m.memSlot(`${inside}val`);
+    this.tag = m.memSlot(`${inside}tag`);
+    m.writeMemory(m.memSlot(`${inside}program`), Uint32Array.from(latin1.encode(program)));
     m.setInput('length', BigInt(program.length));
-    for (let t = 0; t < ticks && m.reg('doing') !== ENDED; t += SLICE) m.run(SLICE, [], () => false);
-    this.ended = m.reg('doing') === ENDED;
+    for (let t = 0; t < ticks && m.reg(doing) !== ENDED; t += SLICE) m.run(SLICE, [], () => false);
+    this.ended = m.reg(doing) === ENDED;
   }
 
   get printed(): string {
-    const text = this.m.memSlot('text');
-    return latin1.decode(Uint8Array.from({ length: Number(this.m.reg('text_n')) }, (_, i) => Number(this.m.memValue(text, i))));
+    const text = this.m.memSlot(`${this.inside}text`);
+    return latin1.decode(Uint8Array.from({ length: Number(this.m.reg(`${this.inside}text_n`)) }, (_, i) => Number(this.m.memValue(text, i))));
   }
   // The error that ended the program, or null.
   get error(): string | null {
     if (!this.ended) return 'no end';
-    if (this.m.reg('vm.has_failed') === 0n) return null;
+    if (this.m.reg(`${this.inside}vm.has_failed`) === 0n) return null;
     const kind = this.m.memValue(this.tag, 1);
     return (kind & 0x1en) === 16n ? this.string(this.low(1)) : `an error value of kind ${kind}`;
   }

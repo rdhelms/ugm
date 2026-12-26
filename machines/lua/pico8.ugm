@@ -1,7 +1,7 @@
 // The part of the library that is written in Lua, for PICO-8's form of the language. Text derived from zepto8's
 // (WTFPL 2; about.json) is marked in it.
 
-const LIBRARY_PICO8_BYTES: u32 = 19994;
+const LIBRARY_PICO8_BYTES: u32 = 20169;
 const LIBRARY_PICO8: u8[LIBRARY_PICO8_BYTES] = [
   "local native = ...", 10,
   "local type, next, rawget, unpack = native('type'), native('next'), native('rawget'), native('unpack')", 10,
@@ -397,13 +397,15 @@ const LIBRARY_PICO8: u8[LIBRARY_PICO8_BYTES] = [
   "      x = tonum(v)", 10,
   "    else", 10,
   "      local minus, base = false, flags & 1 == 1 and 16 or 10", 10,
+  "      local first = 1", 10,
+  "      while base == 10 and byte(v, first) == 32 do first = first + 1 end", 10,
   "      x = 0", 10,
-  "      for i = 1, len(v) do", 10,
+  "      for i = first, len(v) do", 10,
   "        local c = byte(v, i)", 10,
   "        local d = c > 47 and c < 58 and c - 48 or c > 64 and c < 71 and c - 55 or c > 96 and c < 103 and c - 87 or 16", 10,
   "        if d >= base then", 10,
   "          if base == 10 then", 10,
-  "            if i > 1 or c != 45 and c != 43 then break end", 10,
+  "            if i > first or c != 45 and c != 43 then break end", 10,
   "            minus = c == 45", 10,
   "          end", 10,
   "          d = 0", 10,
@@ -425,6 +427,7 @@ const LIBRARY_PICO8: u8[LIBRARY_PICO8_BYTES] = [
   "ord = native('byte', function(...)", 10,
   "  local s, at, more = ...", 10,
   "  local n = count_of(...)", 10,
+  "  if type(s) ~= 'string' and type(s) ~= 'number' then return end", 10,
   "  s = a_string('ord', s)", 10,
   "  if n > 1 and not to_number(at) or n > 2 and not to_number(more) then return end", 10,
   "  at = n > 1 and flr(number(at)) or 1", 10,
@@ -524,6 +527,6 @@ const LIBRARY_PICO8: u8[LIBRARY_PICO8_BYTES] = [
   "    local f, message = compiled(text, name)", 10,
   "    if f then native('upset')(f, 1, globals) end", 10,
   "    return f, message", 10,
-  "  end, native('count'), native('pcall'))", 10,
+  "  end, native('count'), native('pcall'), raise)", 10,
   "end", 10,
 ];

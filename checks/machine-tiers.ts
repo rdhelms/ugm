@@ -187,6 +187,7 @@ export const MACHINES = [
   'paula',
   'pc-engine',
   'pic1650',
+  'pico8',
   'playstation',
   'png',
   'pocketstation',

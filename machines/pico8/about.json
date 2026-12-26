@@ -1,0 +1,58 @@
+{
+  "machine": "pico8",
+  "name": "PICO-8",
+  "summary": "A small game console that exists only as software, made by Joseph White (Lexaloffle Games) since 2015: 128 x 128 pixels in 16 colours, 256 sprites, a map, four channels of sound, six buttons for each player, and programs of at most 8,192 words in a form of the language Lua. People have published thousands of games for it and still make new ones. UGM's console plays their cartridges, both the text files (.p8) and the pictures (.p8.png). It is UGM's own description, holds nothing of PICO-8 itself, and is not connected with Lexaloffle Games.",
+  "games": [
+    "Swarm by Greyson Parrelli",
+    "BitCrunch by s-france",
+    "Mines by Joe Jarvis"
+  ],
+  "parts": {
+    "pico8": {
+      "name": "PICO-8",
+      "about": "The console: it runs the cartridge's program, carries out what the program asks for, and shows the picture 60 times a second.",
+      "members": {
+        "vm": "Lua",
+        "draw": "Drawing",
+        "sound": "Sound",
+        "cartridge": "Cartridge reader",
+        "file": "Cartridge file",
+        "rom": "Cartridge's pictures, map and sounds",
+        "program": "Programs",
+        "ram": "Memory",
+        "saved": "Saved numbers",
+        "picture": "Picture shown"
+      }
+    },
+    "pico8_draw": {
+      "name": "Drawing",
+      "about": "Draws points, lines, rectangles, circles, ovals, sprites, the map and text."
+    },
+    "pico8_sound": {
+      "name": "Sound",
+      "about": "Plays the music and the sound effects on four channels, each with one of 8 waves or an instrument that the program defines."
+    },
+    "pico8_cartridge": {
+      "name": "Cartridge reader",
+      "about": "Finds in a cartridge's file its program, sprites, map, music and sound effects."
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "ZEPTO-8 (src/pico8, src/synth.cpp and src/filter.cpp)",
+      "url": "https://github.com/samhocevar/zepto8/tree/b2929a4fe31e5765ef66d7794edd11086b9638b4",
+      "revision": "b2929a4fe31e5765ef66d7794edd11086b9638b4",
+      "licence": "WTFPL",
+      "notice": "Copyright (c) 2016-2024 Sam Hocevar",
+      "licenceText": "licences/zepto8-WTFPL.txt"
+    },
+    {
+      "name": "FAKE-08 (the corners of rrect, in source/graphics.cpp)",
+      "url": "https://github.com/jtothebell/fake-08/tree/814991a2571ad3970e386cef48f3b148aa1c27b9",
+      "revision": "814991a2571ad3970e386cef48f3b148aa1c27b9",
+      "licence": "MIT",
+      "notice": "FAKE-08, by jtothebell and its other contributors",
+      "licenceText": "licences/fake-08-MIT.txt"
+    }
+  ]
+}

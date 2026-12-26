@@ -24,6 +24,7 @@
 // number to `answers`, and DELIVER to `doing`; or it writes OTHER to `doing`, and the program calls in its place the Lua
 // function that was given to `host` with the number. Host function 0 gets each string that `print` writes.
 // The program's second argument is a function `text`: text(from, n) is the string of the n bytes of `program` from `from` on.
+// In PICO-8's form both count in 65536ths, so that they can be larger than its numbers.
 //
 // Limits. `HEAP` limits what a program can hold, and STACK_MAX how deep its calls go; beyond them it gets Lua's
 // errors "not enough memory" and "stack overflow". At most 197 coroutines can each have resumed the next. The other limits,
@@ -1810,6 +1811,32 @@ component lua(
     }
     return minus == 1 ? 0x80000001 : 0x7FFFFFFF;
   }
+  fn fixed_multiply(x: u32, y: u32) -> u32 { return (sext(x, 64) * sext(y, 64))[47:16]; }
+  // x multiplied by itself n times. Without the bits that a number does not have, each step can make the result a little less.
+  fn fixed_repeat(x: u32, n: u32) -> u32 {
+    var r: u32 = 0x10000;
+    for i: u32 in 0..32768 {
+      let next: u32 = fixed_multiply(r, x);
+      if i == n || next == r { return r; }
+      r = next;
+    }
+    return r;
+  }
+  // As PICO-8 has it: first the whole part of y, and then for each bit after its point the next square root of the one before.
+  fn fixed_pow(x: u32, y: u32) -> u32 {
+    let n: u32 = fixed_size(y);
+    var root: u32 = y[31] == 1 ? fixed_divide(0x10000, x) : x;
+    var r: u32 = fixed_repeat(root, n >> 16);
+    var rest: u16 = n[15:0];
+    for i: u5 in 0..16 {
+      if rest != 0 {
+        root = fixed_root(root);
+        if rest[15] == 1 { r = fixed_multiply(r, root); }
+        rest = rest << 1;
+      }
+    }
+    return r;
+  }
   fn fixed_modulo(x: u32, y: u32) -> u32 {
     let n: u32 = fixed_abs(y);
     if n == 0 { return 0; }
@@ -1829,9 +1856,9 @@ component lua(
     match op {
       ADD => { return x + y; }
       SUB => { return x - y; }
-      MUL => { return (sext(x, 64) * sext(y, 64))[47:16]; }
+      MUL => { return fixed_multiply(x, y); }
       MOD => { return fixed_modulo(x, y); }
-      POW => { return fixed_of_float(f64_pow(fixed_float(x), fixed_float(y))); }
+      POW => { return fixed_pow(x, y); }
       DIV => { return fixed_divide(x, y); }
       IDIV => { return fixed_divide(x, y) & 0xFFFF0000; }
       BAND => { return x & y; }
@@ -2554,8 +2581,7 @@ component lua(
               && from_byte + 1 < num_end {
               num_hex = 1;
               from_byte = from_byte + 2;
-            }
-            if PICO8 == 1 && string_byte(num_s, from_byte) == 0x30 && (string_byte(num_s, from_byte + 1) | 0x20) == 0x62
+            } else if PICO8 == 1 && string_byte(num_s, from_byte) == 0x30 && (string_byte(num_s, from_byte + 1) | 0x20) == 0x62
               && from_byte + 1 < num_end {
               num_hex = 1;
               num_two = 1;
@@ -5137,8 +5163,21 @@ component lua(
         next_token();
         read_body(e, 0, line_now);
       }
-      _ => { read_suffixed(e); }
+      _ => { if PICO8 == 1 && tok() == 0x3F { read_print(e); } else { read_suffixed(e); } }
     }
+  }
+  // PICO-8: `?` and the arguments of print, up to the end of the line.
+  proc read_print(e: u32) {
+    let line: u32 = line_now;
+    short_ones = short_ones + 1;
+    next_token();
+    value_of_name(e, names[N_PRINT]);
+    to_next(e);
+    push(S_CALL, e, line);
+    f_a[frame] = 2;
+    let args: u32 = frame * 2;
+    set_exp(args, V_VOID, 0);
+    if ends_block(1) == 0 { read_list(args); }
   }
 
   // n variables get the values of a list of m expressions, the last of which is e.
@@ -5163,17 +5202,9 @@ component lua(
     push(S_STATEMENT_END, 0, line);
     deeper();
     let own: u32 = (frame + 1) * 2;    // the first description of the frame that the statement gets
-    if PICO8 == 1 && tok() == 0x3F {   // `?` and the arguments of print, up to the end of the line
-      short_ones = short_ones + 1;
-      next_token();
+    if PICO8 == 1 && tok() == 0x3F {
       push(S_CALL_OR_ASSIGN, 0, line);
-      value_of_name(own, names[N_PRINT]);
-      to_next(own);
-      push(S_CALL, own, line);
-      f_a[frame] = 2;
-      let args: u32 = frame * 2;
-      set_exp(args, V_VOID, 0);
-      if ends_block(1) == 0 { read_list(args); }
+      read_print(own);
       return;
     }
     match tok() {
@@ -5647,11 +5678,12 @@ component lua(
         pop();
       }
       S_IF => {
-        if f_b[frame] == 1 && begins_short(T_THEN, line) == 1 {
+        if f_b[frame] == 1 && tok() != T_DO && begins_short(T_THEN, line) == 1 {
           f_d[frame] = 1;
           short_ones = short_ones + 1;
         } else {
-          check_next(T_THEN);
+          // PICO-8 takes the word do for then, although z8lua does not: games that are out have it.
+          check_next(PICO8 == 1 && tok() == T_DO ? T_DO : T_THEN);
         }
         if tok() == T_GOTO || tok() == T_BREAK {
           go_if_false(own);
@@ -7085,7 +7117,7 @@ component lua(
       B_TEXT => {
         from = call_at;
         answers = 1;
-        load(val[a][31:0], i, call_at, RETURN);
+        if PICO8 == 1 { load(fixed_of(a), fixed_of(a + 1), call_at, RETURN); } else { load(val[a][31:0], i, call_at, RETURN); }
       }
       B_FUNCINFO => {
         set(call_at, INT, zext(info[7:0], 64));

@@ -50,8 +50,13 @@ import { wasm4Sound } from './wasm4-sound.ts';
 import { flashRuffle } from './flash-ruffle.ts';
 import { scratchRecorded } from './scratch-recorded.ts';
 import { luaCompiler } from './lua-compiler.ts';
+import { luaPico8 } from './lua-pico8.ts';
+import { luaPico8Angles } from './lua-pico8-angles.ts';
 import { luaPrograms } from './lua-programs.ts';
 import { luaTestsuite } from './lua-testsuite.ts';
+import { pico8Fake08 } from './pico8-fake08.ts';
+import { pico8Recordings } from './pico8-recordings.ts';
+import { pico8Zepto8 } from './pico8-zepto8.ts';
 import { tic80Core } from './tic80-core.ts';
 import { webassemblyTestsuite } from './webassembly-testsuite.ts';
 import { uxnConsoleTest, uxnFileTest, uxnOpctest, uxnSystemTest } from './uxn-tests.ts';
@@ -406,7 +411,8 @@ export const CHECKS: Check[] = [
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
-  flashRuffle, scratchRecorded, luaCompiler, luaPrograms, luaTestsuite, tic80Core, webassemblyTestsuite, wasm4Runtime, wasm4Sound,
+  flashRuffle, scratchRecorded, luaCompiler, luaPrograms, luaTestsuite, luaPico8, luaPico8Angles, tic80Core,
+  pico8Recordings, pico8Zepto8, pico8Fake08, webassemblyTestsuite, wasm4Runtime, wasm4Sound,
   v20SingleStep, v20SingleStepClocks, i8088SingleStep, sharedComponentCheck('x86-x86-of-i8088', 'x86', 'i8088', 'x86'),
   i386SingleStep,
   i386SingleStepBus,
