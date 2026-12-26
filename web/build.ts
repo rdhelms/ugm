@@ -10,10 +10,11 @@
 // Usage: npm run build [-- pictures]   with "pictures", the pictures that are not kept are made first
 
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { deflateRawSync, gunzipSync, inflateRawSync } from 'node:zlib';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { elaborate, parseLenses, parseRoot } from '../src/index.ts';
 import { judge, parseClaims, parseRuns, recordedResult, runBasis, type Claim } from '../src/evidence.ts';
@@ -479,10 +480,6 @@ export async function build(out = dist, articlesDir?: string, makePictures = fal
   rmSync(out, { recursive: true, force: true });
   const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
   execFileSync(process.execPath, [tsc, '-p', join(root, 'tsconfig.web.json'), '--outDir', join(out, APP)], { stdio: 'inherit' });
-  for (const [path, text] of sitePages(input)) {
-    mkdirSync(dirname(join(out, path)), { recursive: true });
-    writeFileSync(join(out, path), text);
-  }
   for (const [path, text] of machineModules()) {
     mkdirSync(dirname(join(out, APP, path)), { recursive: true });
     writeFileSync(join(out, APP, path), text);
@@ -508,8 +505,24 @@ export async function build(out = dist, articlesDir?: string, makePictures = fal
     writeFileSync(join(out, APP, p.path), p.bytes);
   }
   writeFileSync(join(out, APP, 'pictures', 'index.js'), pictures.pictureIndex(kept));
+  for (const [path, text] of sitePages(input, versionOf(out, input.style))) {
+    mkdirSync(dirname(join(out, path)), { recursive: true });
+    writeFileSync(join(out, path), text);
+  }
   const large = tooLarge(out);
   if (large.length > 0) throw new Error(large.join('\n'));
+}
+
+// The version of the site's scripts and style sheets, which their addresses hold (pages.ts, atVersion): it follows from the path
+// and the bytes of every script of the app in the built site `dir`, and from the style sheet, so it changes when any of
+// them does, and only then.
+export function versionOf(dir: string, style: string): string {
+  const all = createHash('sha256').update(`${style.length}\n${style}`);
+  for (const f of readdirSync(join(dir, APP), { recursive: true }).map((x) => String(x).split(sep).join('/')).filter((x) => x.endsWith('.js')).sort()) {
+    const bytes = readFileSync(join(dir, APP, f));
+    all.update(`${f}\n${bytes.length}\n`).update(bytes);
+  }
+  return all.digest('hex').slice(0, 16);
 }
 
 // The most bytes that Cloudflare Pages, which serves the site, takes in one file: 25 MiB.

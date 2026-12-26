@@ -10,13 +10,13 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machineModules, servedSite, siteInput, type CheckedRecord } from '../web/build.ts';
+import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machineModules, servedSite, siteInput, versionOf, type CheckedRecord } from '../web/build.ts';
 import { flat, LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
 import type { Derived } from '../web/listing.ts';
 import { keptPicture, pictureIndex, picturePath, shownGames } from '../web/pictures.ts';
 import { blankFloppy, writeFile } from '../web/fat.ts';
 import { sha256 } from '../src/sha256.ts';
-import { APP, declaredPolicy, POLICY_META, SCRIPTED, scriptedPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
+import { APP, atVersion, declaredPolicy, POLICY_META, SCRIPTED, scriptedPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
 import { ROOMS } from '../web/together.ts';
 import { REPOSITORY } from '../web/issues.ts';
 import { headerRules, headersFor } from '../web/serve.ts';
@@ -103,7 +103,8 @@ test('the built site holds exactly the files built from the repository, the serv
   assert.equal(record.out, distDir, `${CHECKED_FILE} records a build into another directory`);
   const now = await checkedClaims(siteInput().machines);
   for (const m of now) for (const id of Object.keys(record.machines[m.name] ?? {})) assert.ok(m.checked?.has(id), `the build found ${m.name}'s claim ${id} checked, and it is not checked now`);
-  const pages = sitePages({ ...siteInput(), machines: now.map((m) => ({ ...m, checked: new Map(Object.entries(record.machines[m.name] ?? {})) })) });
+  const version = versionOf(dist, readFileSync(join(root, 'web/style.css'), 'utf8'));
+  const pages = sitePages({ ...siteInput(), machines: now.map((m) => ({ ...m, checked: new Map(Object.entries(record.machines[m.name] ?? {})) })) }, version);
   const sources = ['src', 'web'].flatMap((d) => files(join(root, d)).map((f) => relative(root, f)));
   // The browser's code: every TypeScript file of src/ and web/ except those that tsconfig.web.json leaves out of it.
   const notBrowser = (JSON.parse(readFileSync(join(root, 'tsconfig.web.json'), 'utf8')) as { exclude: string[] }).exclude;
@@ -133,11 +134,12 @@ test('the built site holds exactly the files built from the repository, the serv
     if (f.module) assert.equal(bytes.toString('utf8'), servedModule(readFileSync(join(dist, APP, served.find((g) => !g.module && g.sha256 === f.sha256)!.path))), f.path);
     else assert.equal(sha256(bytes), f.sha256, f.path);
   }
-  // The pages, the feed, the style sheet and _headers are exactly what web/site/pages.ts generates from the
-  // repository; the app's page is web/index.html with the site's navigation and nothing else added.
+  // The pages, the feed, the style sheet, _headers and _redirects are exactly what web/site/pages.ts generates from the
+  // repository; the app's page is web/index.html with the site's navigation, and its script and style sheet at their addresses of
+  // the version, and nothing else added.
   for (const [path, text] of pages) assert.equal(readFileSync(join(dist, path), 'utf8'), text, path);
   assert.equal(readFileSync(join(dist, 'style.css'), 'utf8'), readFileSync(join(root, 'web/style.css'), 'utf8'));
-  const app = readFileSync(join(root, 'web/index.html'), 'utf8').split('<!-- site navigation -->');
+  const app = atVersion(readFileSync(join(root, 'web/index.html'), 'utf8'), version).split('<!-- site navigation -->');
   assert.equal(app.length, 2);
   const page = readFileSync(join(dist, APP, 'index.html'), 'utf8');
   assert.ok(page.startsWith(app[0]) && page.endsWith(app[1]));
@@ -210,7 +212,7 @@ test('the built site can send nothing anywhere but to UGM\'s rooms service, and 
       const scripts = [...html.matchAll(/<script\b[^>]*>/gi)].map((t) => t[0]);
       if (isScripted) {
         assert.equal(scripts.length, 1, url(f));
-        assert.match(scripts[0], new RegExp(`^<script type="module" src="/${APP}web/[a-z]+\\.js">$`), url(f));
+        assert.match(scripts[0], new RegExp(`^<script type="module" src="/at/[0-9a-f]{16}/${APP}web/[a-z]+\\.js">$`), url(f));
       } else if (!inApp) assert.deepEqual(scripts, [], url(f));
     }
   }
@@ -234,9 +236,9 @@ test('the built site can send nothing anywhere but to UGM\'s rooms service, and 
   assert.ok(code.length > 0);
   const found = code.filter((f) => network.test(withoutRepository(f))).map((f) => relative(dist, f));
   assert.deepEqual(found, []);
-  // Besides scripts and pages, the site holds _headers, its icon, the feed (which no page loads), its style sheet, the
+  // Besides scripts and pages, the site holds _headers and _redirects, its icon, the feed (which no page loads), its style sheet, the
   // pictures of its games, and the served files, which a person downloads by following a link.
-  assert.deepEqual(files(dist).filter((f) => !/\.(js|html)$/.test(f) && !isServed(f) && !isPicture(f)).map((f) => relative(dist, f)).sort(), ['_headers', 'favicon.svg', 'feed.xml', 'style.css']);
+  assert.deepEqual(files(dist).filter((f) => !/\.(js|html)$/.test(f) && !isServed(f) && !isPicture(f)).map((f) => relative(dist, f)).sort(), ['_headers', '_redirects', 'favicon.svg', 'feed.xml', 'style.css']);
   // The icon is an image and nothing more.
   assert.ok(!/<script|<style|<foreignObject|\bon[a-z]+=|href=/i.test(readFileSync(join(dist, 'favicon.svg'), 'utf8')));
 });
