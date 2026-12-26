@@ -27,8 +27,8 @@
 //             words), `licence_files` (pinned files that hold the licence's text), `source` (pinned files that hold
 //             its complete source, when its licence asks for it, and optionally when not), and, when the medium is a
 //             FAT disk, `holds` (the paths of its files on the disk) and `boot_sector` (true for the one part whose
-//             work the disk's boot sector is); every file of the disk is held by exactly one part. A medium that is
-//             not a FAT disk has one part, with neither. A pinned file: `path` (where the site serves it, from the
+//             work the disk's boot sector is); every file of the disk is held by exactly one part. The parts of a medium
+//             that is not a FAT disk, such as a game's program and its music, have neither. A pinned file: `path` (where the site serves it, from the
 //             medium's own directory), `from` (an upstream id), `steps` (each making one file of the one before
 //             it: {"zip": an entry's name}, {"iso": a path on an ISO 9660 image} or {"fat": a path on a FAT disk image,
 //             with "/" between names}, the file it holds; {"gzip": true}, the file that gzip compressed into it;
@@ -50,6 +50,14 @@
 //             games of the machine's about.json), `about` (what the game is, in plain words), `terms` (what its owners let a
 //             person do with it, in a few plain words) and `from` (the page, https). UGM serves nothing of them: the library
 //             shows the page (app.ts)
+//   games     optional: the games for the machine that UGM serves, each by an id that the page's address names it by: `served`
+//             (the served medium that is the game's file), `name` (optional: the game's name, when it is not the medium's),
+//             `setup` (the name of the setup that plays it: the page gives the medium to each storage that the setup takes a
+//             game's file for, or, for a setup that takes a folder, the files of the medium, a .zip, just as when a person
+//             opens a copy of their own), `about` (what the game is and how it is played, in plain words), `command`
+//             (when the setup runs one: the one that starts the game), `values` (optional: values for the setup's
+//             parameters, by name, in place of its first choices), and `picture`: when in its run the picture is taken that
+//             the library shows of it (shot.ts; pictures.ts takes it). The setup needs no other file of the person's
 //   setups    each: `name`, `about` (plain words), `roots` (the root components it sets up), `command` (when the
 //             setup runs a command that the person gives: what to ask for; else absent), `root_by` (optional: how
 //             the root is chosen from the file that its `given` storage holds, below), `parameters` (optional: a
@@ -120,6 +128,7 @@ import { type Sets } from './sets.ts';
 import { inflated, unzipFile } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
 import { formatRoot, parseRoot } from '../src/elaborate.ts';
+import { parseShot, type Shot } from './shot.ts';
 
 export type SetupFile = { name: string; about: string; from: string; bytes: number; sha256: string };
 export type MadeFile = { name: string; about: string; module: string; export: string; bytes: Uint8Array | Packed };
@@ -138,10 +147,11 @@ export type StorageSource = { file: string | null; made: string | null; served: 
 export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Offered = { name: string; about: string; terms: string; from: string };
+export type ServedGame = { id: string; served: string; name: string; setup: string; about: string; command: string; values: Record<string, number>; picture: Shot };
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][]; lighter: number[] };
 export type Blank = { about: string; bytes: number; at: { offset: number; hex: string }[] };
-export type Setups = { machine: string; yieldsTo: string[]; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; offered: Offered[]; setups: Setup[]; sets: Sets | null };
+export type Setups = { machine: string; yieldsTo: string[]; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; offered: Offered[]; games: ServedGame[]; setups: Setup[]; sets: Sets | null };
 
 // The licences under which UGM serves third-party media, by their SPDX ids, or by a name of UGM's own where SPDX has
 // none: each with its name in plain words, phrases that its text holds (whitespace aside), the text's character encoding
@@ -167,6 +177,8 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'FSFAP': { name: 'the FSF All Permissive License', phrases: ['Copying and distribution of this file, with or without modification,', 'are permitted in any medium without royalty provided the copyright', 'notice and this notice are preserved', 'without any warranty'], source: false },
   'Unlicense': { name: 'the Unlicense, which gives the work to the public domain', phrases: ['This is free and unencumbered software released into the public domain', 'compile, sell, or distribute this software, either in source code form or as a compiled binary'], source: false },
   'CC0-1.0': { name: 'the CC0 1.0 Universal dedication to the public domain', phrases: ['CC0 1.0 Universal', 'No trademark or patent rights held by Affirmer are waived'], source: false },
+  'CC-BY-4.0': { name: 'the Creative Commons Attribution 4.0 International License', phrases: ['Attribution 4.0 International', 'retain the following if it is supplied by the Licensor with the Licensed Material'], source: false },
+  'CC-BY-SA-4.0': { name: 'the Creative Commons Attribution-ShareAlike 4.0 International License', phrases: ['Attribution-ShareAlike 4.0 International', 'retain the following if it is supplied by the Licensor with the Licensed Material'], source: false },
   // What Amstrad allows of the ROMs of its computers and of Sinclair's, in the words of Cliff Lawson of Amstrad.
   'Amstrad-ROMs': { name: 'Amstrad\'s permission for the ROMs of its computers', phrases: ['Amstrad are happy for emulator writers to include images of our copyrighted', 'as long as the (c)opyright messages are not altered'], source: false },
   'Public-Domain': { name: 'its authors’ statement that it is in the public domain', phrases: ['Public Domain'], source: false },
@@ -257,7 +269,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     return v as Record<string, unknown>;
   };
   const text = (v: unknown, what: string): string => (typeof v === 'string' && v.trim() !== '' ? v : fail(`${what} is not a non-empty string`));
-  const o = obj(data, 'setups.json', ['machine', 'yields_to', 'files', 'upstream', 'served', 'made', 'blank', 'offered', 'setups']);
+  const o = obj(data, 'setups.json', ['machine', 'yields_to', 'files', 'upstream', 'served', 'made', 'blank', 'offered', 'games', 'setups']);
   const machine = text(o.machine, 'machine');
   const yieldsTo = (Array.isArray(o.yields_to ?? []) ? (o.yields_to ?? []) as unknown[] : fail('yields_to is not a list')).map((m) => text(m, 'yields_to: a machine'));
   const hash = (v: unknown, what: string): string => (typeof v === 'string' && /^[0-9a-f]{64}$/.test(v) ? v : fail(`${what}: sha256 is not 64 lowercase hexadecimal digits`));
@@ -349,7 +361,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       return { name: text(y.name, `${at}: name`), licence: text(y.licence, `${at}: licence`), notice: text(y.notice, `${at}: notice`),
         licenceFiles: list(y.licence_files, `${at}: licence file`), source: list(y.source ?? [], `${at}: source`), holds, bootSector: y.boot_sector === true };
     });
-    if (parts.some((p) => p.holds === null) && parts.length > 1) fail(`served ${id}: of several parts, one holds no files`);
+    if (parts.some((p) => p.holds === null) && parts.some((p) => p.holds !== null)) fail(`served ${id}: one part holds files, and another none`);
     if (parts.some((p) => p.bootSector && p.holds === null)) fail(`served ${id}: a part holds the boot sector and no files`);
     served[id] = { name: text(x.name, `served ${id}: name`), about: text(x.about, `served ${id}: about`), file, parts, dir: `served/${machine}/${id}`, module: `served/${machine}/${id}.js` };
   }
@@ -501,8 +513,26 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages, rootBy, parameters };
   });
   if (new Set(setups.map((x) => x.name)).size !== setups.length) fail('two setups have the same name');
-  return { machine, yieldsTo, files, upstream, served, made, blank, offered, setups, sets };
+  const games = Object.entries(obj(o.games ?? {}, 'games', Object.keys(o.games ?? {}))).map(([id, g]): ServedGame => {
+    const at = `game ${id}`;
+    if (!/^[a-z0-9_]+$/.test(id)) fail(`${at}: the id is not lowercase letters, digits and _`);
+    const x = obj(g, at, ['served', 'name', 'setup', 'about', 'command', 'values', 'picture']);
+    const medium = served[text(x.served, `${at}: served`)] ?? fail(`${at}: no served medium "${x.served}"`);
+    const setup = setups.find((y) => y.name === x.setup) ?? fail(`${at}: no setup "${x.setup}"`);
+    if (!takesFolder(setup) && filesForGame(setup).length === 0) fail(`${at}: the setup "${setup.name}" takes no game`);
+    if (Object.values(setup.storages).some((st) => st.file !== null || st.ofSet || (st.sameForEveryGame && !st.optional))) fail(`${at}: the setup "${setup.name}" needs files that UGM does not serve`);
+    if ((x.command !== undefined) !== (setup.command !== null)) fail(`${at}: it has a command exactly when its setup runs one`);
+    const values = Object.fromEntries(Object.entries(obj(x.values ?? {}, `${at}: values`, Object.keys(setup.parameters))).map(([k, v]) =>
+      [k, setup.parameters[k].choices.some((c) => c[1] === v) ? v as number : fail(`${at}: values: ${v} is not the value of a choice of ${k}`)]));
+    return { id, served: x.served as string, name: x.name === undefined ? medium.name : text(x.name, `${at}: name`), setup: setup.name, about: text(x.about, `${at}: about`),
+      command: x.command === undefined ? '' : text(x.command, `${at}: command`), values, picture: parseShot(x.picture, `${at}: picture`, fail) };
+  });
+  return { machine, yieldsTo, files, upstream, served, made, blank, offered, games, setups, sets };
 }
+
+// Whether the setup takes a folder of a game's files; and its storages that must be given a file for each game.
+export const takesFolder = (setup: Setup): boolean => Object.values(setup.storages).some((st) => st.folder !== null);
+export const filesForGame = (setup: Setup): string[] => Object.entries(setup.storages).filter(([, st]) => st.given !== null && !st.sameForEveryGame && !st.optional).map(([name]) => name);
 
 // The root as the setup opens it: `root` with a value for each of the setup's parameters, from `values` where it gives
 // one, else the first choice's, in place of any value `root` gives that parameter.

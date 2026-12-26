@@ -120,7 +120,7 @@ export function cmos(): Uint8Array {
   c[0x0B] = 0x02; // 24 hours, BCD
   c[0x0D] = 0x80;
   c[0x10] = 0x33; // drives A and B: 720 KiB
-  c[0x14] = 0x41; // the equipment byte: two floppy drives, a VGA (00b), no coprocessor
+  c[0x14] = 0x43; // the equipment byte: two floppy drives, a VGA (00b), a coprocessor
   c[0x15] = 0x80; c[0x16] = 0x02; // base memory: 640 KiB
   c[0x17] = 0x00; c[0x18] = 0x3C; // memory above 1 MiB: 15,360 KiB
   c[0x30] = 0x00; c[0x31] = 0x3C;

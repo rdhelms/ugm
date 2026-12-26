@@ -13,6 +13,7 @@ import { join, relative, sep } from 'node:path';
 import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machinesModule, servedSite, siteInput, type CheckedRecord } from '../web/build.ts';
 import { flat, LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
 import type { Derived } from '../web/listing.ts';
+import { keptPicture, pictureIndex, picturePath, shownGames } from '../web/pictures.ts';
 import { blankFloppy, writeFile } from '../web/fat.ts';
 import { sha256 } from '../src/sha256.ts';
 import { APP, declaredPolicy, POLICY_META, SCRIPTED, scriptedPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
@@ -74,10 +75,25 @@ test('the checks of built files catch the shapes in which data travels', () => {
 
 const MACHINES = `${APP}machines.js`;
 
+// The types of a PNG image's chunks, in order, which must fill the file to its end.
+function pngChunks(b: Uint8Array): string[] {
+  assert.deepEqual([...b.slice(0, 8)], [0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const out: string[] = [];
+  let at = 8;
+  for (; at < b.length; at += 12 + v.getUint32(at)) out.push(String.fromCharCode(...b.slice(at + 4, at + 8)));
+  assert.equal(at, b.length);
+  return out;
+}
+
 const served = servedSite();
 const isServed = (f: string) => served.some((g) => `${APP}${g.path}` === relative(dist, f).split(sep).join('/'));
+// The pictures of the games that the library shows (web/pictures.ts). A build holds those that were made before it, so the
+// site may hold any of them.
+const pictures = new Map(shownGames(machines()).map((s) => [`${APP}${picturePath(s)}`, s]));
+const isPicture = (f: string) => pictures.has(relative(dist, f).split(sep).join('/'));
 
-test('the built site holds exactly the files built from the repository, and the served media', async () => {
+test('the built site holds exactly the files built from the repository, the served media, and pictures of its games', async () => {
   const built = files(dist).map((f) => relative(dist, f).split(sep).join('/')).sort();
   const programs = compiledModules();
   // The claims as the build found them checked, each of which is checked now too: the store of kept runs only grows.
@@ -97,8 +113,18 @@ test('the built site holds exactly the files built from the repository, and the 
     `${APP}compiled/index.js`,
     ...[...programs.keys()].map((k) => `${APP}compiled/${k}.js`),
     ...served.map((f) => `${APP}${f.path}`),
+    `${APP}pictures/index.js`,
+    ...built.filter((f) => pictures.has(f)),
   ].sort();
   assert.deepEqual(built, expected);
+  // Each picture is a PNG image that holds nothing besides, the one that is kept where one is, and index.js names them.
+  const pictured = built.filter((f) => pictures.has(f)).map((f) => ({ file: f, path: f.slice(APP.length), bytes: new Uint8Array(readFileSync(join(dist, f))) }));
+  for (const { file, bytes } of pictured) {
+    assert.deepEqual(pngChunks(bytes).filter((c) => c !== 'PLTE'), ['IHDR', 'pHYs', 'IDAT', 'IEND'], file);
+    const kept = keptPicture(pictures.get(file)!);
+    if (existsSync(kept)) assert.equal(sha256(bytes), sha256(new Uint8Array(readFileSync(kept))), file);
+  }
+  assert.equal(readFileSync(join(dist, APP, 'pictures/index.js'), 'utf8'), pictureIndex(pictured));
   // served/ holds exactly the pinned files of the served media, and each medium's module holds exactly its bytes.
   for (const f of served) {
     const bytes = readFileSync(join(dist, APP, f.path));
@@ -121,8 +147,9 @@ test('the built site holds exactly the files built from the repository, and the 
   for (const [key, text] of programs) assert.equal(readFileSync(join(dist, APP, 'compiled', `${key}.js`), 'utf8'), text);
   assert.equal(readFileSync(join(dist, APP, 'compiled', 'index.js'), 'utf8'), compiledIndex(programs.keys()));
   // machines.js is exempt: it equals the module built from the repository, whose files the check above admits; and
-  // so are the served files, each of which the check above holds to the file pinned or the module of its bytes.
-  const found = files(dist).filter((f) => relative(dist, f) !== MACHINES && !isServed(f)).flatMap((f) => fileConcerns(dist, f));
+  // so are the served files, each of which the check above holds to the file pinned or the module of its bytes, and the
+  // pictures.
+  const found = files(dist).filter((f) => relative(dist, f) !== MACHINES && !isServed(f) && !isPicture(f)).flatMap((f) => fileConcerns(dist, f));
   assert.deepEqual(found, []);
 });
 
@@ -200,9 +227,9 @@ test('the built site can send nothing anywhere but to UGM\'s rooms service, and 
   assert.ok(code.length > 0);
   const found = code.filter((f) => network.test(withoutRepository(f))).map((f) => relative(dist, f));
   assert.deepEqual(found, []);
-  // Besides scripts and pages, the site holds _headers, its icon, the feed (which no page loads), its style sheet, and
-  // the served files, which a person downloads by following a link.
-  assert.deepEqual(files(dist).filter((f) => !/\.(js|html)$/.test(f) && !isServed(f)).map((f) => relative(dist, f)).sort(), ['_headers', 'favicon.svg', 'feed.xml', 'style.css']);
+  // Besides scripts and pages, the site holds _headers, its icon, the feed (which no page loads), its style sheet, the
+  // pictures of its games, and the served files, which a person downloads by following a link.
+  assert.deepEqual(files(dist).filter((f) => !/\.(js|html)$/.test(f) && !isServed(f) && !isPicture(f)).map((f) => relative(dist, f)).sort(), ['_headers', 'favicon.svg', 'feed.xml', 'style.css']);
   // The icon is an image and nothing more.
   assert.ok(!/<script|<style|<foreignObject|\bon[a-z]+=|href=/i.test(readFileSync(join(dist, 'favicon.svg'), 'utf8')));
 });

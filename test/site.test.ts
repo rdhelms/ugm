@@ -161,8 +161,8 @@ function fixtureInput(history: History | null, arts = [parseArticle('2026-11-27-
   const real = siteInput(join(tmpdir(), 'no-articles-here'));
   const cpu = { id: 'cpu', name: 'A processor', kind: 'processor' as const, maker: 'Maker', year: null, parts: [], games: [{ title: 'Game <X>', machine: null }] };
   return { ...real, catalog: { machines: [...real.catalog.machines, cpu] }, machines: [
-    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'], parts: {}, template: false, derivedFrom: [] }, shelf: 'inspect' },
-    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [], parts: {}, template: false, derivedFrom: [] }, shelf: 'ready' },
+    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'], parts: {}, template: false, picture: null, derivedFrom: [] }, shelf: 'inspect' },
+    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [], parts: {}, template: false, picture: null, derivedFrom: [] }, shelf: 'ready' },
   ], articles: arts, history };
 }
 
@@ -361,7 +361,7 @@ test('the library\'s shelf for a description follows from what its first root sh
 });
 
 test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, its parts, whether it is a template, the works it derives from, and nothing else', () => {
-  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {}, template: false, derivedFrom: [] });
+  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {}, template: false, picture: null, derivedFrom: [] });
   const d = { name: 'X', url: 'https://x', revision: 'r', licence: 'MIT', notice: 'Copyright X', licenceText: 'licences/x-MIT.txt' };
   assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.', derivedFrom: [d] }, 'f').derivedFrom, [d]);
   assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', derivedFrom: [{ ...d, notice: '' }] }, 'f'), /derivedFrom/);

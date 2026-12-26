@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { crc32 } from 'node:zlib';
 import { chromium, devices, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
@@ -118,7 +119,10 @@ const ready = (page: Page) => page.waitForSelector('body[data-ready]');
 
 const tickOf = async (page: Page) => Number(await page.getAttribute('#status', 'data-tick'));
 
+// Pauses the page's machine, and waits for the worker's answer. What the worker said before is taken away first: it may be
+// from before the machine began to run, which a page that has just opened a game has asked for and not yet heard of.
 async function pause(page: Page): Promise<void> {
+  await page.$eval('#status', (s) => delete (s as HTMLElement).dataset.advancing);
   await page.click('#pause');
   await page.waitForSelector('#status[data-advancing="false"]', { state: 'attached' });
 }
@@ -1439,67 +1443,58 @@ describe('a game on a disc with a track of sound', () => {
   });
 });
 
-// A game that UGM serves, through the setups of machines/dmg/setups.json, machines/cgb/setups.json and
-// machines/nes/setups.json: the person chooses F-Sub, a game whose licence lets UGM pass it on, in place of the first
-// setup, "A cartridge" (a file the person gives); the page names the game's licence, puts the cartridge that UGM serves
-// in the machine, and runs it as Node runs it; and the page opened again opens the setup chosen.
-describe('a game that UGM serves, set up in the page', () => {
+// A game that UGM serves, one of the `games` of machines/dmg/setups.json, machines/cgb/setups.json and
+// machines/nes/setups.json: the person opens F-Sub, a game whose licence lets UGM pass it on, at the address that its card
+// in the library has; the page starts it, names its licence, and runs it as Node runs it; and it then stands among the
+// person's games.
+describe('a game that UGM serves, opened in the page', () => {
   beforeEach(start);
 
-  // The person chooses F-Sub of the machine's setups; `frame` is about one frame of the machine, in ticks; `root` is the
-  // root that the setup opens with the first choice of each of its parameters.
-  const choose = async (machine: string, served: string, frame: number, root = machine) => {
+  // The person opens F-Sub; `frame` is about one frame of the machine, in ticks; `root` is the root that the game asks for.
+  const play = async (machine: string, served: string, frame: number, root = machine) => {
     const context = await browser.newContext();
-    const page = await openApp(context, `?machine=${machine}`);
-    assert.equal(await page.inputValue('#setup-choice'), 'A cartridge');
-    await page.evaluate(() => delete document.body.dataset.ready);
-    await page.selectOption('#setup-choice', 'F-Sub');
+    const page = await context.newPage();
+    await page.goto(`${server.url}play/`);
+    await page.waitForSelector('#library:not([hidden]) .card');
+    await page.fill('#search', 'F-Sub');
+    const address = `?machine=${machine}&play=fsub`;
+    // A game that UGM serves for several machines has one card, for the first of them.
+    if (machine === 'cgb') await page.click(`.shelf:not([hidden]) a.card[href="${address}"]:visible`);
+    else await page.goto(new URL(address, page.url()).href);
     await ready(page);
-    await page.waitForFunction(() => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === 'F-Sub');
+    await pause(page);
+    assert.equal(await page.textContent('#name'), 'F-Sub');
     await page.waitForSelector(`#setup li[data-served="${served}"][data-kept="true"]`, { state: 'attached' });
     const setups = machines().find((m) => m.name === machine)!.setups!;
     const medium = setups.served[served];
     const hrefs = await page.$$eval(`#setup li[data-served="${served}"] a`, (as) => as.map((a) => a.getAttribute('href')));
     assert.deepEqual([...new Set(hrefs)].sort(), [medium.file, ...medium.parts.flatMap((p) => p.licenceFiles)].map((f) => `${medium.dir}/${f.path}`).sort());
     for (const p of medium.parts) assert.ok((await page.textContent(`#setup li[data-served="${served}"]`))!.includes(p.notice));
-    await pause(page);
-    await page.evaluate(() => delete document.body.dataset.ready);
-    await page.click('#setup-start');
-    await ready(page);
-    await pause(page);
-    await step(page, frame * 30 - (await tickOf(page)));
+    await step(page, Math.max(frame, frame * 200 - (await tickOf(page))));
     const at = await tickOf(page);
     const { hash } = await stateAt(page, at);
     const s = new Session(machineDesign(root, machine), compiled);
     s.load('cartridge', servedMedium(setups, served));
     s.run(at);
     assert.equal(hash, s.hash(), 'the page\'s machine is in the state that Node\'s is in with F-Sub\'s cartridge');
-    const again = await openApp(context, `?machine=${machine}`);
-    assert.equal(await again.inputValue('#setup-choice'), 'F-Sub', 'the page opens the setup chosen');
-    assert.equal(await again.getAttribute('#setup-start', 'disabled'), null);
+    const library = await context.newPage();
+    await library.goto(`${server.url}play/`);
+    await library.waitForSelector('li[data-game]');
+    assert.deepEqual(await library.$$eval('li[data-game] a.card', (as) => as.map((a) => a.getAttribute('href'))), [address], 'the game is among the person\'s');
     await context.close();
   };
 
-  test('nes: the person chooses F-Sub (MMC5) of the machine\'s setups, and the page runs the cartridge UGM serves as Node runs it, on the Family Computer, which plays the MMC5\'s sound', () => choose('nes', 'fsub_nes', 341 * 262, 'nes(FAMICOM = 1)'));
+  test('nes: the person opens F-Sub (MMC5), and the page runs the cartridge UGM serves as Node runs it, on the Family Computer, which plays the MMC5\'s sound', () => play('nes', 'fsub_nes', 341 * 262, 'nes(FAMICOM = 1)'));
 
   for (const [machine, served] of [['dmg', 'fsub_gb'], ['cgb', 'fsub_gbc']]) {
-    test(`${machine}: the person chooses F-Sub of the machine's setups, and the page runs the cartridge UGM serves as Node runs it`, () => choose(machine, served, 70224));
+    test(`${machine}: the person opens F-Sub, and the page runs the cartridge UGM serves as Node runs it`, () => play(machine, served, 70224));
 
-    test(`${machine}: the person chooses F-Sub for two players, and the page opens two of the console joined by a link cable, with UGM's cartridge in each, and runs them as Node runs them`, async () => {
+    test(`${machine}: the person opens F-Sub for two players, and the page opens two of the console joined by a link cable, with UGM's cartridge in each, and runs them as Node runs them`, async () => {
       const context = await browser.newContext();
-      const page = await openApp(context, `?machine=${machine}`);
-      await page.evaluate(() => delete document.body.dataset.ready);
-      await page.selectOption('#setup-choice', 'F-Sub, two players by link cable');
-      await ready(page);
-      await page.waitForFunction(() => (document.getElementById('setup-choice') as HTMLSelectElement | null)?.value === 'F-Sub, two players by link cable');
-      await page.waitForSelector(`#setup li[data-served="${served}"][data-kept="true"]`, { state: 'attached' });
-      await pause(page);
-      await page.evaluate(() => delete document.body.dataset.ready);
-      await page.click('#setup-start');
-      await ready(page);
+      const page = await openApp(context, `?machine=${machine}&play=fsub_link`);
       await pause(page);
       assert.equal(await page.locator('canvas[data-name]').count(), 2, 'the page shows both screens');
-      await step(page, 70224 * 30 - (await tickOf(page)));
+      await step(page, Math.max(70224, 70224 * 200 - (await tickOf(page))));
       const at = await tickOf(page);
       const { hash } = await stateAt(page, at);
       const setups = machines().find((m) => m.name === machine)!.setups!;
@@ -1581,23 +1576,16 @@ describe('playing together', () => {
       const sockets = await Promise.all(contexts.map(withRooms));
       const requests: string[] = [];
       for (const c of contexts) c.on('request', (r) => requests.push(r.url()));
-      const [a, b] = await Promise.all(contexts.map((c) => openApp(c, `?machine=${machine}`)));
-      // The first browser sets up F-Sub for two players and opens a room.
-      await a.evaluate(() => delete document.body.dataset.ready);
-      await a.selectOption('#setup-choice', 'F-Sub, two players by link cable');
-      await ready(a);
-      await a.waitForSelector(`#setup li[data-served="${served}"][data-kept="true"]`, { state: 'attached' });
-      await a.evaluate(() => delete document.body.dataset.ready);
-      await a.click('#setup-start');
-      await ready(a);
+      const [a, b] = await Promise.all(contexts.map((c, k) => openApp(c, k === 0 ? `?machine=${machine}&play=fsub_link` : `?machine=${machine}`)));
+      // The first browser plays F-Sub for two players and opens a room.
       assert.ok(await a.isVisible('#together-panel'), 'a game with two pads offers to play together');
       assert.deepEqual(sockets.map((x) => x.length), [0, 0], 'nothing is sent anywhere until a room is opened');
       assert.deepEqual(requests.filter((u) => !u.startsWith(server.url)), []);
       await a.click('#together-panel summary');
       await a.click('#together-open');
       const code = (await (await a.waitForSelector('#together-shown:not(:empty)')).textContent())!;
-      // The second browser, which runs one Game Boy with no cartridge, joins: it opens the room's game, says what it
-      // lacks, and is ready once the person sets the game up.
+      // The second browser, which runs one Game Boy with no cartridge, joins: it opens the room's game, which UGM serves to
+      // it too, and is ready.
       const link = (await a.getAttribute('#together-link', 'href'))!;
       assert.equal(new URL(link).searchParams.get('room'), code);
       await b.goto(link);
@@ -1605,11 +1593,6 @@ describe('playing together', () => {
       assert.equal(await b.inputValue('#together-code'), code);
       await b.evaluate(() => delete document.body.dataset.ready);
       await b.click('#together-join');
-      await ready(b);
-      await b.waitForSelector('#together-status:has-text("needs the file")');
-      assert.equal(await b.inputValue('#setup-choice'), 'F-Sub, two players by link cable');
-      await b.evaluate(() => delete document.body.dataset.ready);
-      await b.click('#setup-start');
       await ready(b);
       await b.waitForSelector('#together-status:has-text("Ready")');
       await a.waitForSelector('#together-people li:has-text("runs the same game")');
@@ -3243,14 +3226,42 @@ describe('the site', () => {
     const shelves = await page.$$eval('.shelf', (ss) => ss.map((s) => [s.querySelector('h2')!.textContent, [...s.querySelectorAll('.card h3')].map((h) => h.textContent)]));
     const listed = machines();
     const titles = { ready: 'Ready to play', supply: 'Bring your own game', inspect: 'Without a screen' } as const;
-    // What plays at once comes first; then the games that their owners let anyone download (setup.ts, `offered`), each a link to
+    // What plays at once comes first, the games that UGM serves among it (setup.ts, `games`), each once; then the games that their owners let anyone download (setup.ts, `offered`), each a link to
     // the owners' page; then the templates (listing.ts `About.template`) together under Make a game;
     // then the other shelves.
     const onShelf = (k: keyof typeof titles) => [titles[k], listed.filter((m) => m.shelf === k && !m.about.template).map((m) => m.about.name)] as [string, string[]];
     const offered: [string, string[]] = ['Free to download', listed.flatMap((m) => m.setups?.offered ?? []).map((g) => g.name)];
-    const expected = [onShelf('ready'), offered, ['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
+    const served = [...new Set(listed.flatMap((m) => m.setups?.games ?? []).map((g) => g.name))];
+    const ready: [string, string[]] = [titles.ready, [...onShelf('ready')[1], ...served].sort()];
+    shelves[0][1] = (shelves[0][1] as string[]).sort();
+    const expected = [ready, offered, ['Make a game', listed.filter((m) => m.about.template).map((m) => m.about.name)],
       ...(['supply', 'inspect'] as const).map(onShelf)].filter(([, names]) => names.length > 0);
     assert.deepEqual(shelves, expected);
+    // A game of each machine comes before the second of any. The first cards are in sight, and a press shows the rest.
+    const cards = page.locator('.shelf').first().locator('li');
+    const kickers = await cards.locator('.kicker').allTextContents();
+    const different = new Set(kickers).size;
+    assert.equal(new Set(kickers.slice(0, different)).size, different, kickers.join(', '));
+    const inSight = async () => (await cards.evaluateAll((ls) => ls.map((l) => (l as HTMLElement).checkVisibility()))).filter((v) => v).length;
+    assert.ok(await inSight() < kickers.length);
+    await page.click(`button:text-is("Show all ${kickers.length}")`);
+    assert.equal(await inSight(), kickers.length);
+    // Each game's picture that the site has is shown whole, in its shape.
+    const { pictures } = await import(pathToFileURL(join(dist, 'play/pictures/index.js')).href) as { pictures: Record<string, { width: number; height: number }> };
+    for (const img of await page.$$('.shelf img.card-picture')) {
+      await img.scrollIntoViewIfNeeded();
+      const src = (await img.getAttribute('src'))!;
+      const { width, height } = pictures[src];
+      const shown = await img.evaluate(async (i: HTMLImageElement) => { await i.decode(); const b = i.getBoundingClientRect(), f = i.parentElement!.getBoundingClientRect(); return { ratio: b.width / b.height, inside: b.width <= f.width + 1 && b.height <= f.height + 1 }; });
+      assert.ok(Math.abs(shown.ratio / (width / height) - 1) < 0.02 && shown.inside, `${src}: ${JSON.stringify(shown)} for ${width} x ${height}`);
+    }
+    // A search leaves the cards that hold its words, on whatever shelf, and says when there is none.
+    await page.fill('#search', 'zork ii');
+    assert.deepEqual(await page.locator('.shelf li:visible h3').allTextContents(), ['Zork II', 'Zork III']);
+    await page.fill('#search', 'no game has this name');
+    assert.equal(await page.isVisible('#search-none'), true);
+    assert.equal(await page.locator('.shelf:visible').count(), 0);
+    await page.fill('#search', '');
     assert.deepEqual(await page.$$eval('.card[target="_blank"]', (cs) => cs.map((c) => (c as HTMLAnchorElement).href)), listed.flatMap((m) => m.setups?.offered ?? []).map((g) => g.from));
     // In the first view of a phone, a game to play is in sight.
     const phone = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
@@ -3289,8 +3300,10 @@ describe('the site', () => {
     await page.waitForSelector('#library:not([hidden]) .card');
     const listed = machines();
     const cards = await page.$$eval('.card:not([target]) h3', (hs) => hs.map((h) => h.textContent));
-    assert.deepEqual([...cards].sort(), listed.map((m) => m.about.name).sort());
+    const served = new Set(listed.flatMap((m) => m.setups?.games ?? []).map((g) => g.name));
+    assert.deepEqual([...cards].sort(), [...listed.map((m) => m.about.name), ...served].sort());
     assert.equal(await page.locator('.kicker.original').count(), listed.filter((m) => m.original).length);
+    await page.fill('#search', 'square');
     await page.click('.card:has(h3:text-is("Square"))');
     await ready(page);
     assert.equal(await page.isHidden('#library'), true);
@@ -3431,7 +3444,7 @@ describe('a DOS game, set up in the page from a folder a person opens, with the 
     assert.equal(await page.inputValue('#setup-choice'), 'A DOS game');
     const setups = machines().find((m) => m.name === 'dos-pc')!.setups!;
     const setup = setups.setups[0];
-    for (const id of ['rombios', 'freedos_boot', 'freedos_kernel', 'freecom', 'jemmex']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`, { state: 'attached' });
+    for (const id of ['rombios', 'freedos_boot', 'freedos_kernel', 'freecom', 'jemmex', 'cwsdpmi']) await page.waitForSelector(`#setup li[data-served="${id}"][data-kept="true"]`, { state: 'attached' });
     const files = toneFolder();
     const archive = zip(files.map((f) => ({ name: `TONE/${f.path}`, bytes: f.bytes })));
     const path = join(scratch, 'tone.zip');

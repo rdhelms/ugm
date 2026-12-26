@@ -60,6 +60,46 @@
       "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/dos/cdrom/xcdrom/xcdrom22.zip",
       "bytes": 39605,
       "sha256": "16d0b22bb687012bb48e098da2479ff5ee0d9a7643d4cb9ecd73b8502d2b0ddc"
+    },
+    "cwsdpmi_7_zip": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.3/util/cwsdpmi.zip",
+      "bytes": 163218,
+      "sha256": "0bc98f44f85df84d594de8d730f3c2572b50725cbae0b533e247539a40dc1ecc"
+    },
+    "noudar_license_md": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.3/games/noudar.zip",
+      "bytes": 4772721,
+      "sha256": "a09612840d3c6011bf7f52f988459e9e1e51cad2f088b9a6152a473b2993d6c4"
+    },
+    "noudar_cwsdpmi_copying_cws": {
+      "url": "https://www.delorie.com/pub/djgpp/deleted/v2misc/csdpmi4s.zip",
+      "bytes": 78539,
+      "sha256": "8aa108b09f8498f0a332cc686580a0f1d37ce4c3e3bde9c130ffa7bfdd8d1db9"
+    },
+    "ev4de_copying_txt": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.3/games/ev4de.zip",
+      "bytes": 116127,
+      "sha256": "406b231eb22c0c430ac6b8dcb58e8c1c6757ab83fb0f1e19253d869c9fb65243"
+    },
+    "blkdrop_license": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.3/games/blkdrop.zip",
+      "bytes": 112570,
+      "sha256": "199171a5124daaf266f823287a3d0c492069aa91ec3d32ea2c61dbe21dd38547"
+    },
+    "senet_copying": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.3/games/senet.zip",
+      "bytes": 59662,
+      "sha256": "da1279fbd08f08f2a8b34d862e14c25a5d24b6b0a42dafbb966911737d71639a"
+    },
+    "sudoku86_readme_txt": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.3/games/sudoku86.zip",
+      "bytes": 245101,
+      "sha256": "79a5d89ec55bdf19c25d6ca5ac55fa9a7e7119aad2ecafe3033f993908c0bafd"
+    },
+    "zmiy_zmiy_txt": {
+      "url": "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/repositories/1.3/games/zmiy.zip",
+      "bytes": 33743,
+      "sha256": "62cdac7c61d780ef793313cfc06699a731c24bd8370e0c74d0497757c3467c75"
     }
   },
   "served": {
@@ -489,6 +529,306 @@
           ]
         }
       ]
+    },
+    "cwsdpmi": {
+      "name": "CWSDPMI 7",
+      "about": "CWSDPMI 7, a DPMI host by Charles W Sandmann, which gives a DOS program built with DJGPP its memory beyond the first megabyte, from FreeDOS 1.3's package of it",
+      "file": {
+        "path": "CWSDPMI.EXE",
+        "from": "cwsdpmi_7_zip",
+        "steps": [{"zip": "BIN/CWSDPMI.EXE"}],
+        "bytes": 21325,
+        "sha256": "2de899fecaa90632b8b9bdfc0305cb0375e59ae252c37e32d06c1ed3f98a8f44"
+      },
+      "parts": [
+        {
+          "name": "CWSDPMI 7",
+          "licence": "GPL-2.0-only",
+          "notice": "CWSDPMI, copyright (C) 1995-2010 Charles W Sandmann. It is free software under the GNU General Public License, version 2, with the further permissions of its COPYING.CWS, and it comes with no warranty. You have the right to receive its source and its updates: the source is here, and its publisher's site is http://sandmann.dotster.com/cwsdpmi/.",
+          "licence_files": [
+            {
+              "path": "COPYING.CWS",
+              "from": "cwsdpmi_7_zip",
+              "steps": [{"zip": "DOC/CWSDPMI/COPYING.CWS"}],
+              "bytes": 1692,
+              "sha256": "2047dc5c069fe346c9b8030edcccb49760fb8dedb5a0d78f998e522cdec547a5"
+            },
+            {
+              "path": "COPYING",
+              "from": "ctmouse_1_9_zip",
+              "steps": [
+                {
+                  "zip": "COPYING"
+                }
+              ],
+              "bytes": 18349,
+              "sha256": "19404e184cf45ec991b54e1e6f05f847ad8f13fee2a51f3a2d9a960c8f7cb26b"
+            }
+          ],
+          "source": [
+            {
+              "path": "cwsdpmi-7-source.zip",
+              "from": "cwsdpmi_7_zip",
+              "steps": [{"zip": "SOURCE/CWSDPMI/SOURCES.ZIP"}],
+              "bytes": 91059,
+              "sha256": "1a372e61b86c96fb3d35821c3c7d024f3130ef8ea7dad702761fabf50abf04d7"
+            }
+          ]
+        }
+      ]
+    },
+    "noudar_zip": {
+      "name": "Dungeons of Noudar",
+      "about": "Dungeons of Noudar, a game for DOS by Daniel Monteiro, as the package of it in FreeDOS 1.3's repository of software",
+      "file": {
+        "path": "noudar.zip",
+        "from": "noudar_license_md",
+        "steps": [],
+        "bytes": 4772721,
+        "sha256": "a09612840d3c6011bf7f52f988459e9e1e51cad2f088b9a6152a473b2993d6c4"
+      },
+      "parts": [
+        {
+          "name": "Dungeons of Noudar",
+          "licence": "BSD-2-Clause",
+          "notice": "Dungeons of Noudar 3D 1.2, copyright (c) 2016, Daniel Monteiro, free software under the BSD 2-Clause License (its LICENSE.MD), with no warranty. Its pictures are from the Dungeon Crawl Stone Soup project, which gave them to the public domain.",
+          "licence_files": [
+            {
+              "path": "LICENSE.MD",
+              "from": "noudar_license_md",
+              "steps": [{"zip": "GAMES/NOUDAR/LICENSE.MD"}],
+              "bytes": 1320,
+              "sha256": "887d05dc60ce586aecfd3a209306710e8dff28c6b6c6f4c0cb6bcdf933b3c270"
+            }
+          ],
+          "source": [
+            {
+              "path": "noudar-source.zip",
+              "from": "noudar_license_md",
+              "steps": [{"zip": "SOURCE/NOUDAR/SOURCES.ZIP"}],
+              "bytes": 4566938,
+              "sha256": "4d40a2cb1e0f5fdfeb9c158e286fd48e03bf2658fa87528e34e73b055ae32c17"
+            }
+          ]
+        },
+        {
+          "name": "CWSDPMI r4",
+          "licence": "GPL-2.0-only",
+          "notice": "CWSDPMI, copyright (C) 1995-1997 Charles W Sandmann, which gives the game its memory beyond the first megabyte. It is free software under the GNU General Public License, version 2, with the further permissions of its COPYING.CWS, and it comes with no warranty. The source of it is here.",
+          "licence_files": [
+            {
+              "path": "CWSDPMI-COPYING.CWS",
+              "from": "noudar_cwsdpmi_copying_cws",
+              "steps": [{"zip": "SRC/CWSDPMI/COPYING.CWS"}],
+              "bytes": 1568,
+              "sha256": "77de7adc4313bcfa203224508895eae7a855efbb9e6a79d203980b4ff06d48a4"
+            },
+            {
+              "path": "CWSDPMI-COPYING",
+              "from": "noudar_cwsdpmi_copying_cws",
+              "steps": [{"zip": "SRC/CWSDPMI/COPYING"}],
+              "bytes": 17982,
+              "sha256": "91df39d1816bfb17a4dda2d3d2c83b1f6f2d38d53e53e41e8f97ad5ac46a0cad"
+            }
+          ],
+          "source": [
+            {
+              "path": "csdpmi4s.zip",
+              "from": "noudar_cwsdpmi_copying_cws",
+              "steps": [],
+              "bytes": 78539,
+              "sha256": "8aa108b09f8498f0a332cc686580a0f1d37ce4c3e3bde9c130ffa7bfdd8d1db9"
+            }
+          ]
+        }
+      ]
+    },
+    "ev4de_zip": {
+      "name": "EV4DE",
+      "about": "EV4DE, a game for DOS by OokiePigster, as the package of it in FreeDOS 1.3's repository of software",
+      "file": {
+        "path": "ev4de.zip",
+        "from": "ev4de_copying_txt",
+        "steps": [],
+        "bytes": 116127,
+        "sha256": "406b231eb22c0c430ac6b8dcb58e8c1c6757ab83fb0f1e19253d869c9fb65243"
+      },
+      "parts": [
+        {
+          "name": "EV4DE",
+          "licence": "GPL-3.0-or-later",
+          "notice": "EV4DE 1.2, copyright (C) 2017, OokiePigster, free software under the GNU General Public License, version 3 or any later version (its COPYING.TXT), with no warranty.",
+          "licence_files": [
+            {
+              "path": "COPYING.TXT",
+              "from": "ev4de_copying_txt",
+              "steps": [{"zip": "GAMES/EV4DE/COPYING.TXT"}],
+              "bytes": 35147,
+              "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+            }
+          ],
+          "source": [
+            {
+              "path": "ev4de-source.zip",
+              "from": "ev4de_copying_txt",
+              "steps": [{"zip": "SOURCE/EV4DE/SOURCES.ZIP"}],
+              "bytes": 41530,
+              "sha256": "79a8e46af71d024f49f4013ec791d3942f9aeb6453691291348a9a820bd0b112"
+            }
+          ]
+        }
+      ]
+    },
+    "blkdrop_zip": {
+      "name": "BlockDrop",
+      "about": "BlockDrop, a game for DOS by Jerome Shidel, as the package of it in FreeDOS 1.3's repository of software",
+      "file": {
+        "path": "blkdrop.zip",
+        "from": "blkdrop_license",
+        "steps": [],
+        "bytes": 112570,
+        "sha256": "199171a5124daaf266f823287a3d0c492069aa91ec3d32ea2c61dbe21dd38547"
+      },
+      "parts": [
+        {
+          "name": "BlockDrop",
+          "licence": "BSD-3-Clause",
+          "notice": "BlockDrop 0.1, copyright (c) 2021, Jerome Shidel, free software under the BSD 3-Clause License (its LICENSE), with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "blkdrop_license",
+              "steps": [{"zip": "SOURCE/BLKDROP/SOURCES.ZIP"}, {"zip": "LICENSE"}],
+              "bytes": 1521,
+              "sha256": "73442836eb7ea27df90ea6ee311410d35605238965b35c064b88138cc334f101"
+            }
+          ],
+          "source": [
+            {
+              "path": "blkdrop-source.zip",
+              "from": "blkdrop_license",
+              "steps": [{"zip": "SOURCE/BLKDROP/SOURCES.ZIP"}],
+              "bytes": 51214,
+              "sha256": "3c306ba86b9daab0b084d61178eaa985632c2417caa320b13f11b319890b23ab"
+            }
+          ]
+        }
+      ]
+    },
+    "senet_zip": {
+      "name": "Simple Senet",
+      "about": "Simple Senet, a game for DOS by Jim Hall, as the package of it in FreeDOS 1.3's repository of software",
+      "file": {
+        "path": "senet.zip",
+        "from": "senet_copying",
+        "steps": [],
+        "bytes": 59662,
+        "sha256": "da1279fbd08f08f2a8b34d862e14c25a5d24b6b0a42dafbb966911737d71639a"
+      },
+      "parts": [
+        {
+          "name": "Simple Senet",
+          "licence": "GPL-2.0-only",
+          "notice": "Simple Senet 1.0, copyright (C) 2020 Jim Hall, free software under the GNU General Public License, version 2 (its COPYING), with no warranty.",
+          "licence_files": [
+            {
+              "path": "COPYING",
+              "from": "senet_copying",
+              "steps": [{"zip": "DOC/SENET/COPYING"}],
+              "bytes": 18092,
+              "sha256": "8177f97513213526df2cf6184d8ff986c675afb514d4e68a404010521b880643"
+            },
+            {
+              "path": "README.TXT",
+              "from": "senet_copying",
+              "steps": [{"zip": "DOC/SENET/README.TXT"}],
+              "bytes": 2886,
+              "sha256": "1eeb546b00a89b921dc7c74995dc19d89544931dd3681eeabea431d7d79a1ad8"
+            }
+          ],
+          "source": [
+            {
+              "path": "senet-source.zip",
+              "from": "senet_copying",
+              "steps": [{"zip": "SOURCE/SENET/SOURCES.ZIP"}],
+              "bytes": 19279,
+              "sha256": "dad710e80e1a26e609d8e620fb6be5dcf61246893e67ce35187817259f20e8f3"
+            }
+          ]
+        }
+      ]
+    },
+    "sudoku86_zip": {
+      "name": "Sudoku86",
+      "about": "Sudoku86, a game for DOS by Mateusz Viste, as the package of it in FreeDOS 1.3's repository of software",
+      "file": {
+        "path": "sudoku86.zip",
+        "from": "sudoku86_readme_txt",
+        "steps": [],
+        "bytes": 245101,
+        "sha256": "79a5d89ec55bdf19c25d6ca5ac55fa9a7e7119aad2ecafe3033f993908c0bafd"
+      },
+      "parts": [
+        {
+          "name": "Sudoku86",
+          "licence": "BSD-2-Clause",
+          "notice": "Sudoku86 1.0.3, copyright (C) 2014-2015, Mateusz Viste, free software under the BSD 2-Clause License (its README.TXT), with no warranty.",
+          "licence_files": [
+            {
+              "path": "README.TXT",
+              "from": "sudoku86_readme_txt",
+              "steps": [{"zip": "GAMES/SUDOKU86/README.TXT"}],
+              "bytes": 2994,
+              "sha256": "8f662988dbf3be876befa87566d62b0f8ba59c9de319cc75758ccc98685d7e36"
+            }
+          ],
+          "source": [
+            {
+              "path": "sudoku86-source.zip",
+              "from": "sudoku86_readme_txt",
+              "steps": [{"zip": "SOURCE/SUDOKU86/SOURCES.ZIP"}],
+              "bytes": 196711,
+              "sha256": "507efa4e678d6b8348959eb02624d46f3a15d0b657fffe94b5ea868b8c62ad72"
+            }
+          ]
+        }
+      ]
+    },
+    "zmiy_zip": {
+      "name": "Zmiy",
+      "about": "Zmiy, a game for DOS by Mateusz Viste, as the package of it in FreeDOS 1.3's repository of software",
+      "file": {
+        "path": "zmiy.zip",
+        "from": "zmiy_zmiy_txt",
+        "steps": [],
+        "bytes": 33743,
+        "sha256": "62cdac7c61d780ef793313cfc06699a731c24bd8370e0c74d0497757c3467c75"
+      },
+      "parts": [
+        {
+          "name": "Zmiy",
+          "licence": "BSD-2-Clause",
+          "notice": "Zmiy 0.85.2, copyright (C) 2013-2015 Mateusz Viste, free software under the BSD 2-Clause License (its ZMIY.TXT), with no warranty.",
+          "licence_files": [
+            {
+              "path": "ZMIY.TXT",
+              "from": "zmiy_zmiy_txt",
+              "steps": [{"zip": "GAMES/ZMIY/ZMIY.TXT"}],
+              "bytes": 4279,
+              "sha256": "9195dc94e44e1c0529a513b48ec56d11fec4d182cd1a43f16cd0fd1f4f4ab855"
+            }
+          ],
+          "source": [
+            {
+              "path": "zmiy-source.zip",
+              "from": "zmiy_zmiy_txt",
+              "steps": [{"zip": "SOURCE/ZMIY/SOURCES.ZIP"}],
+              "bytes": 18080,
+              "sha256": "32ed48e64975936cba81182c8b4eef60eb7dc5f34c1a15eb5a142067e2ff9393"
+            }
+          ]
+        }
+      ]
     }
   },
   "made": {
@@ -523,10 +863,54 @@
       "export": "cdFiles"
     }
   },
+  "games": {
+    "noudar": {
+      "served": "noudar_zip",
+      "setup": "A DOS game",
+      "about": "Walk through a dungeon seen through your own eyes and find the way out. At the start, type 2 for music and Enter to go on. The arrow keys walk and turn, Z and X step sideways, A picks a thing up, S chooses one and the space bar uses it.",
+      "command": "GAMES\\NOUDAR\\NOUDAR.EXE",
+      "picture": {"at": 22, "press": [["2", 11, 0.2], ["Enter", 17, 0.2], ["Enter", 20, 0.2]]}
+    },
+    "ev4de": {
+      "served": "ev4de_zip",
+      "setup": "A DOS game",
+      "about": "Fly a ship through space, and shoot the asteroids or get out of their way. Enter chooses in the menu, whose Instructions name the keys.",
+      "command": "GAMES\\EV4DE\\EV4DE.EXE",
+      "picture": {"at": 16, "press": [["Enter", 10, 0.2], ["Enter", 12, 0.2], ["ArrowRight", 14.5, 0.6]]}
+    },
+    "blkdrop": {
+      "served": "blkdrop_zip",
+      "setup": "A DOS game",
+      "about": "Coloured blocks fall on a stack that must not reach the top. Click with the mouse on three or more blocks of one colour that touch, and they vanish. Red crosses go only when a bomb beside them does.",
+      "command": "GAMES\\BLKDROP\\BLKDROP.EXE",
+      "picture": {"at": 15, "press": [["Enter", 11, 0.2]]}
+    },
+    "senet": {
+      "served": "senet_zip",
+      "setup": "A DOS game",
+      "about": "A board game of ancient Egypt for two players at one keyboard: bring your five pieces round the board and off it first. Choose a piece with the arrow keys or Tab, and move it by the number thrown with the space bar.",
+      "command": "GAMES\\SENET\\SENET.EXE",
+      "picture": {"at": 14, "press": []}
+    },
+    "sudoku86": {
+      "served": "sudoku86_zip",
+      "setup": "A DOS game",
+      "about": "A hundred sudoku grids. Click with the mouse on a number at the left, then on the squares it goes in; a click with the right button writes a small note. N gives another grid, and F1 shows help.",
+      "command": "GAMES\\SUDOKU86\\SUDOKU86.EXE",
+      "picture": {"at": 11, "press": [["Space", 10, 0.2]]}
+    },
+    "zmiy": {
+      "served": "zmiy_zip",
+      "setup": "A DOS game",
+      "about": "A snake grows with everything it eats, and must not run into a wall or itself. The arrow keys steer it, and Enter pauses.",
+      "command": "GAMES\\ZMIY\\ZMIY.EXE",
+      "picture": {"at": 12, "press": []}
+    }
+  },
   "setups": [
     {
       "name": "A DOS game",
-      "about": "The PC with an 80486DX, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (504 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse. The CD-ROM drive is drive D: it holds the game's CD when you give one, with its music, through the driver XCDROM and UGM's own CDFILES. FreeDOS loads these into upper memory. Then FreeDOS runs your command from drive C, or from drive D when it starts with D:.",
+      "about": "The PC with an 80486DX, a VGA, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (504 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. One made with DJGPP that brings no DPMI host uses CWSDPMI, which is beside them. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse. The CD-ROM drive is drive D: it holds the game's CD when you give one, with its music, through the driver XCDROM and UGM's own CDFILES. FreeDOS loads these into upper memory. Then FreeDOS runs your command from drive C, or from drive D when it starts with D:.",
       "roots": [
         "dos_pc_486_sb16"
       ],
@@ -582,7 +966,8 @@
             "FREEDOS/JEMMEX.EXE": "jemmex",
             "FREEDOS/CTMOUSE.EXE": "ctmouse",
             "FREEDOS/XCDROM.SYS": "xcdrom",
-            "FREEDOS/CDFILES.COM": "cd_files"
+            "FREEDOS/CDFILES.COM": "cd_files",
+            "FREEDOS/CWSDPMI.EXE": "cwsdpmi"
           }
         },
         "disc": {
@@ -595,7 +980,7 @@
     },
     {
       "name": "A DOS game with SVGA",
-      "about": "The PC with an 80486DX, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (504 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse. The CD-ROM drive is drive D: it holds the game's CD when you give one, with its music, through the driver XCDROM and UGM's own CDFILES. FreeDOS loads these into upper memory. Then FreeDOS runs your command from drive C, or from drive D when it starts with D:.",
+      "about": "The PC with an 80486DX, a Cirrus Logic CL-GD5422 SVGA card with 1 MiB, whose BIOS has the VESA BIOS Extension, and a Sound Blaster 16, with 16 MiB of memory. rombios starts FreeDOS from the hard disk, drive C (504 MB), which holds the files of the folder or .zip you open, with FreeDOS's kernel, its shell and JemmEx beside them: JemmEx gives the game extended memory (XMS), expanded memory (EMS), VCPI and the high memory area, and FreeDOS sets BLASTER=A220 I5 D1 H5 P330 T6, as the card's own installation does, for the games that read it. A game that brings DOS/4GW or another DOS extender among its files runs it from there. One made with DJGPP that brings no DPMI host uses CWSDPMI, which is beside them. A Microsoft serial mouse on COM1 follows your mouse or finger over the picture, through CuteMouse. The CD-ROM drive is drive D: it holds the game's CD when you give one, with its music, through the driver XCDROM and UGM's own CDFILES. FreeDOS loads these into upper memory. Then FreeDOS runs your command from drive C, or from drive D when it starts with D:.",
       "roots": [
         "dos_pc_486_svga_sb16"
       ],
@@ -651,7 +1036,8 @@
             "FREEDOS/JEMMEX.EXE": "jemmex",
             "FREEDOS/CTMOUSE.EXE": "ctmouse",
             "FREEDOS/XCDROM.SYS": "xcdrom",
-            "FREEDOS/CDFILES.COM": "cd_files"
+            "FREEDOS/CDFILES.COM": "cd_files",
+            "FREEDOS/CWSDPMI.EXE": "cwsdpmi"
           }
         },
         "disc": {

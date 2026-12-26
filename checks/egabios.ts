@@ -431,7 +431,8 @@ function vbeServices(a: Asm): void {
 //   AH = 01h  the cursor's shape from CH (start) and CL (end): the data area, CRT controller registers 0Ah and 0Bh.
 //   AH = 02h  page BH's cursor to row DH, column DL; the CRT controller's (registers 0Eh, 0Fh) when BH is active.
 //   AH = 03h  page BH's cursor in DX, the shape in CX.
-//   AH = 05h  page AL active: the data area, the start address (CRT controller registers 0Ch, 0Dh), the cursor.
+//   AH = 05h  page AL active: the data area, the start address (CRT controller registers 0Ch, 0Dh; in modes 0Dh and up,
+//             whose memory the CRT controller counts in bytes, the page's offset, else half of it), the cursor.
 //   AH = 0Fh  AL the mode, AH the columns, BH the active page.
 //   In the text modes only (others go on as before):
 //   AH = 06h, 07h  the window CH,CL-DH,DL of the active page scrolled up or down AL rows (0: cleared), one row at a
@@ -535,7 +536,9 @@ function textServices(a: Asm): void {
   a.push('ds').push('ax').push('bx').push('dx');
   a.xor('bx', 'bx').mov('ds', 'bx');
   a.mov(bda(0x462), 'al').mov('ah', 0).mul(word(bda(0x44C))).mov(bda(0x44E), 'ax');
-  a.shr('ax').mov('bx', 'ax').mov('dx', 0x3D4).mov('al', 0x0C).mov('ah', 'bh').out('dx', 'ax').mov('al', 0x0D).mov('ah', 'bl').out('dx', 'ax');
+  a.cmp(byte(bda(0x449)), 7).j('ja', 'tpage_bytes').shr('ax');
+  a.label('tpage_bytes');
+  a.mov('bx', 'ax').mov('dx', 0x3D4).mov('al', 0x0C).mov('ah', 'bh').out('dx', 'ax').mov('al', 0x0D).mov('ah', 'bl').out('dx', 'ax');
   a.call('tsync');
   a.pop('dx').pop('bx').pop('ax').pop('ds');
   a.iret();

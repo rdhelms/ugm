@@ -487,7 +487,20 @@ jobs:
       - *served
       - *kept-restore-main
       - *kept-restore
-      - run: npm run build
+      # The pictures of the games that the site offers (web/pictures.ts), each named by all that it depends on: the newest
+      # store, to which the build adds those of the games and machines that have changed since.
+      - id: pictures
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache/pictures
+          key: pictures-${{ hashFiles('machines/**') }}
+          restore-keys: pictures-
+      - run: npm run build -- pictures
+      - if: steps.pictures.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .cache/pictures
+          key: pictures-${{ hashFiles('machines/**') }}
       - uses: actions/upload-artifact@v4
         with:
           name: site

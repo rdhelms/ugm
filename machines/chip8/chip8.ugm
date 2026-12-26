@@ -260,6 +260,13 @@ component chip8(
   }
 }
 
+// The place on a PC keyboard of each key of the keypad, 0 to F: the keypad's rows are the first four keys of the rows
+// that start with 1, Q, A and Z, as in Octo.
+const KEYPAD_PLACES: u8[16] = [
+  0x1B, 0x1E, 0x1F, 0x20, 0x14, 0x1A, 0x08, 0x04,
+  0x16, 0x07, 0x1D, 0x06, 0x21, 0x15, 0x09, 0x19,
+];
+
 // The CHIP-8 of the COSMAC VIP: the original behaviours.
 component chip8_vip {
   in keys: u16;
@@ -274,6 +281,7 @@ component chip8_vip {
   // The keypad of the COSMAC VIP, row by row.
   host pad keypad(input = keys, buttons = [1, 2, 3, 12, 4, 5, 6, 13, 7, 8, 9, 14, 10, 0, 11, 15],
     labels = ["1", "2", "3", "C", "4", "5", "6", "D", "7", "8", "9", "E", "A", "0", "B", "F"]);
+  host places keyboard(input = keys, usages = KEYPAD_PLACES);
 
   comb {
     m.keys = keys;
@@ -298,6 +306,7 @@ component chip8_schip {
   // The keypad of the COSMAC VIP, row by row.
   host pad keypad(input = keys, buttons = [1, 2, 3, 12, 4, 5, 6, 13, 7, 8, 9, 14, 10, 0, 11, 15],
     labels = ["1", "2", "3", "C", "4", "5", "6", "D", "7", "8", "9", "E", "A", "0", "B", "F"]);
+  host places keyboard(input = keys, usages = KEYPAD_PLACES);
 
   comb {
     m.keys = keys;
@@ -320,6 +329,34 @@ component chip8_vip_extended {
   // The keypad of the COSMAC VIP, row by row.
   host pad keypad(input = keys, buttons = [1, 2, 3, 12, 4, 5, 6, 13, 7, 8, 9, 14, 10, 0, 11, 15],
     labels = ["1", "2", "3", "C", "4", "5", "6", "D", "7", "8", "9", "E", "A", "0", "B", "F"]);
+  host places keyboard(input = keys, usages = KEYPAD_PLACES);
+
+  comb {
+    m.keys = keys;
+    m.entropy = entropy;
+    always = 1;
+  }
+}
+
+// Octo, the assembler and interpreter of 2014 that many later programs are written with and for, with its options for
+// what interpreters differ on at their defaults (its docs/Manual.md, and docs/SuperChip.md for SUPER-CHIP's
+// instructions). Its own extension of CHIP-8, XO-CHIP, is not described.
+component chip8_octo(
+  SPEED: u8 = 20 // instructions per frame, which Octo leaves each program to choose
+) {
+  in keys: u16;
+  in entropy: u16;
+  inst m: chip8(VF_RESET = 0, DISPLAY_WAIT = 0, CLIP = 0, SCHIP = 1, IPF = SPEED);
+  wire always: u1;
+
+  host clock main(ticks = 15360);
+  host video screen(memory = m.fb, width = 128, height = 64, frame = m.frame);
+  host audio speaker(samples = 15360, strobe = always, channels = [m.level]);
+  host media program(memory = m.program);
+  // The keypad of the COSMAC VIP, row by row.
+  host pad keypad(input = keys, buttons = [1, 2, 3, 12, 4, 5, 6, 13, 7, 8, 9, 14, 10, 0, 11, 15],
+    labels = ["1", "2", "3", "C", "4", "5", "6", "D", "7", "8", "9", "E", "A", "0", "B", "F"]);
+  host places keyboard(input = keys, usages = KEYPAD_PLACES);
 
   comb {
     m.keys = keys;

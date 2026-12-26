@@ -29,9 +29,11 @@
       <p><strong>Have a game of your own?</strong> Open its file or a .zip of it, or drop it on this page. UGM finds the machine that plays it. The file stays in your browser.</p>
       <p class="actions"><label class="button primary" for="file">Open a game…</label> <label class="button" for="game-folder">Open a game’s folder…</label></p>
     </div>
-    <p class="note">To make your own game, <a href="#make-game">start from one of the games under Make a game</a>, or open anything and choose Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
   </header>
-  <div id="shelves"></div>
+  <p class="search"><input id="search" type="search" aria-label="Search the library" placeholder="Search by game, kind or machine" autocomplete="off" spellcheck="false"></p>
+  <p id="search-none" class="note" role="status" hidden>Nothing in the library has all of these words.</p>
+  <div id="shelves" class="shelves"></div>
+  <p class="note">To make your own game, <a href="#make-game">start from one of the games under Make a game</a>, or open anything and choose Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
 </section>
 
 <!-- Asking which machine is to play a file that the person opened, when more than one can or none is known to (app.ts,
@@ -106,6 +108,8 @@
   </div>
   <!-- What the person can do when their computer runs the machine slower than it should run (app.ts, noticeSpeed). -->
   <p id="slow" class="slow" role="status" hidden></p>
+  <!-- What a game that UGM serves is, and how it is played. -->
+  <p id="about-game" class="about-game" hidden></p>
   <p id="hint" class="hint" hidden></p>
 
   <div class="tools">

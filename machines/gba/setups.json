@@ -10,6 +10,16 @@
       "url": "https://raw.githubusercontent.com/Cult-of-GBA/BIOS/61158c3ca38e5742425c65ae3d7080c02f59df57/LICENSE",
       "bytes": 1068,
       "sha256": "761675b95595be4c2e452876a9c414479da22089f7ccf5a6613ca40a1c80675d"
+    },
+    "grimlight_license": {
+      "url": "https://raw.githubusercontent.com/retroromrunner/grimlight/f0bed30681a46c7e3a2f4347aa01fe251642af07/LICENSE",
+      "bytes": 1071,
+      "sha256": "10b67ffd3d4018c397cca3a8ecb66bcedbe909db12426e823be3e5290ece6539"
+    },
+    "grimlight_grimlight_gba": {
+      "url": "https://raw.githubusercontent.com/gbadev-org/games/fa2a53895c130c37d4a49533f8f28b559b0618a8/entries/grimlight/grimlight-v14.gba",
+      "bytes": 51716,
+      "sha256": "440759f57cde56652713421c1d537c9742363981fe5a3190960962a46f6f8132"
     }
   },
   "served": {
@@ -40,6 +50,34 @@
           "source": []
         }
       ]
+    },
+    "grimlight_gba": {
+      "name": "Grimlight",
+      "about": "Grimlight: The Hollow Bell v14, a game written for the Game Boy Advance by retroromrunner, as the Homebrew Hub's Game Boy Advance database holds it",
+      "file": {
+        "path": "grimlight.gba",
+        "from": "grimlight_grimlight_gba",
+        "steps": [],
+        "bytes": 51716,
+        "sha256": "440759f57cde56652713421c1d537c9742363981fe5a3190960962a46f6f8132"
+      },
+      "parts": [
+        {
+          "name": "Grimlight",
+          "licence": "MIT",
+          "notice": "Grimlight: The Hollow Bell, copyright (c) 2026 retroromrunner, free software under the MIT License (its LICENSE), with no warranty.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "grimlight_license",
+              "steps": [],
+              "bytes": 1071,
+              "sha256": "10b67ffd3d4018c397cca3a8ecb66bcedbe909db12426e823be3e5290ece6539"
+            }
+          ],
+          "source": []
+        }
+      ]
     }
   },
   "made": {
@@ -54,6 +92,14 @@
       "about": "UGM's own cartridge that draws eight colour bars with eight turning objects over them and plays a tune on a square channel, under UGM's licence (MIT or Apache 2.0)",
       "module": "checks/gba-ares.ts",
       "export": "testCard"
+    }
+  },
+  "games": {
+    "grimlight": {
+      "served": "grimlight_gba",
+      "setup": "A cartridge",
+      "about": "A puzzle of light and shadow in a haunted manor: whenever you take a step, the ghosts take one too, and they cannot enter the light of your lantern. The D-pad moves, A waits a turn, and B starts the room again.",
+      "picture": {"at": 10, "press": [["Start", 3, 0.2], ["Start", 7, 0.2], ["right", 9, 0.2]]}
     }
   },
   "setups": [
