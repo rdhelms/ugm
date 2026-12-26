@@ -44,15 +44,18 @@ component nds_cartridge {
   reg called: u1;
 
   // The memory of saved games. A board has one of these: EEPROM of 512 bytes (whose addresses have 9 bits), EEPROM of up to
-  // 64 KiB (16 bits), or flash memory (24 bits).
-  const NONE: u2 = 0;
+  // 64 KiB (16 bits), or flash memory or EEPROM of up to 1 MiB (24 bits). Nothing in the ROM says which. The length of the program's
+  // first command does, since it reads and writes whole words: 1 byte of command, the address, and a multiple of 4. Until
+  // then the memory answers as if it were erased. A saved game that is brought along says it by its size.
+  const UNKNOWN: u2 = 0;
   const SMALL: u2 = 1;
   const EEPROM: u2 = 2;
   const FLASH: u2 = 3;
-  reg board: u2 = 2;
-  reg board_mask: u20 = 0xFFFF;
-  mem saved: u32[131072] = ERASED;
-  const ERASED: u32[131072] = [0xFFFFFFFF; 131072];
+  mem saved: u32[262144] = ERASED;
+  const ERASED: u32[262144] = [0xFFFFFFFF; 262144];
+  reg saved_words: u19;  // 0 while the kind is unknown
+  reg board: u2;
+  mem heard: u8[264];    // the bytes of a command, while the kind is unknown
   reg selected: u1;
   reg sent: u16;         // bytes since it was selected; at most 65535
   reg order: u8;
@@ -113,36 +116,59 @@ component nds_cartridge {
 
   fn address_bytes() -> u16 { return board == SMALL ? 16'd1 : board == EEPROM ? 16'd2 : 16'd3; }
   // The bits of an address that count up while a page is written.
-  fn page_mask() -> u20 {
-    return board == SMALL ? 20'h0000F : board == FLASH ? 20'h000FF : board_mask == 20'h1FFF ? 20'h0001F : 20'h0007F;
-  }
+  fn page_mask() -> u20 { return board == SMALL ? 20'h0000F : board == FLASH ? 20'h000FF : 20'h0007F; }
+  fn within(a: u20) -> u20 { return board == SMALL ? a & 20'h001FF : board == FLASH ? a : a & 20'h0FFFF; }
   fn byte_at(a: u20) -> u8 {
-    let i = a & board_mask;
-    return i >= 20'h80000 ? 8'hFF : (saved[i[18:2]] >> cat(i[1:0], 3'd0))[7:0];
+    let i = within(a);
+    return (saved[i[19:2]] >> cat(i[1:0], 3'd0))[7:0];
   }
   proc set_byte(a: u20, v: u8) {
-    let i = a & board_mask;
+    let i = within(a);
+    let k = i[19:2];
     let shift = cat(i[1:0], 3'd0);
-    if i < 20'h80000 { saved[i[18:2]] = (saved[i[18:2]] & ~(32'hFF << shift)) | (zext(v, 32) << shift); }
+    saved[k] = (saved[k] & ~(32'hFF << shift)) | (zext(v, 32) << shift);
+  }
+  proc choose(found: u2) {
+    board = found;
+    saved_words = found == SMALL ? 19'd128 : found == EEPROM ? 19'd16384 : 19'd262144;
+  }
+  // The end of a command while the kind is unknown.
+  proc recognize() {
+    let first = heard[0];
+    let of_two = first == 3 || first == 2;
+    let of_three = of_two || first == 8'h0A || first == 8'h0B;
+    if sent > 5 {
+      if of_two && sent[1:0] == 3 { choose(EEPROM); }
+      else if of_three && sent[1:0] == 0 { choose(FLASH); }
+      else if of_three && sent[1:0] == 2 && sent <= 258 { choose(SMALL); }
+    }
+    if first == 8'hD8 || first == 8'hDB { choose(FLASH); }
+    if board != UNKNOWN && first != 3 && first != 8'h0B {
+      let n = sent;
+      sent = 0;
+      for k: u16 in 0 .. 264 { if k < n { exchange_byte(heard[k[8:0]]); } }
+    }
   }
 
   proc exchange_byte(v: u8) {
     answer = 0xFF;
     let n = sent;
-    if sent != 16'hFFFF { sent = sent + 1; }
-    if board != NONE && n == 0 {
+    // From 65532 on the length counts in steps of 4.
+    sent = sent == 16'hFFFF ? 16'hFFFC : sent + 1;
+    if n == 0 {
       order = v;
       where = 0;
       if v == 6 { may_write = 1; }
       if v == 4 { may_write = 0; }
       if board == SMALL { where = zext(cat(v[3], 8'd0), 20); order = v & 8'hF7; }
-    } else if board != NONE {
+    } else {
       let reads = order == 3 || (order == 8'h0B && board == FLASH);
-      let writes = order == 2 || (order == 8'h0A && board == FLASH);
+      // Flash memory can only clear bits by command 2, for which a program erases it before. EEPROM needs no erasing.
+      let writes = (board != UNKNOWN && order == 2) || (order == 8'h0A && board == FLASH);
       let erases = board == FLASH && (order == 8'hDB || order == 8'hD8);
       if order == 5 { answer = cat(board == SMALL ? 4'hF : 4'd0, 2'd0, may_write, wiping != 0); }
       else if order == 8'h9F && board == FLASH {
-        answer = n == 1 ? 8'h20 : n == 2 ? 8'h40 : n == 3 ? (board_mask == 20'h3FFFF ? 8'h12 : 8'h13) : 8'hFF;
+        answer = n == 1 ? 8'h20 : n == 2 ? 8'h40 : n == 3 ? 8'h13 : 8'hFF;
       } else if reads || writes || erases {
         if n <= address_bytes() {
           where = board == SMALL ? cat(where[19:8], v) : cat(where[11:0], v);
@@ -156,7 +182,7 @@ component nds_cartridge {
             where = where + 1;
           }
         } else if writes && may_write {
-          set_byte(where, order == 2 && board == FLASH ? byte_at(where) & v : v);
+          set_byte(where, v);
           where = (where & ~page_mask()) | ((where + 1) & page_mask());
         }
       }
@@ -165,6 +191,7 @@ component nds_cartridge {
 
   // The end of a command: the permission to write is used up.
   proc deselect() {
+    if selected && board == UNKNOWN { recognize(); }
     if selected && (order == 2 || order == 1 || order == 8'h0A || order == 8'hDB || order == 8'hD8) { may_write = 0; }
     selected = 0;
     sent = 0;
@@ -181,7 +208,7 @@ component nds_cartridge {
 
     if serial_wait != 0 { serial_wait = serial_wait > 10 ? serial_wait - 10 : 10'd0; }
     if wiping != 0 {
-      for k: u7 in 0 .. 64 { let i = where + zext(cat(k, 2'd0), 20); if i < 20'h80000 { saved[i[18:2]] = 0xFFFFFFFF; } }
+      for k: u7 in 0 .. 64 { saved[where[19:2] + zext(k, 18)] = 0xFFFFFFFF; }
       where = where + 256;
       wiping = wiping - 64;
     }
@@ -218,8 +245,11 @@ component nds_cartridge {
           24'h0001A0 => {
             if lanes[0] { control = cat(control[15:8], value[7:0] & 8'h43); }
             if lanes[1] { control = cat(value[15:8] & 8'hE0, control[7:0]); }
+            if !control[15] || !control[13] { deselect(); }
             if lanes[2] && control[15] && control[13] {
               selected = 1;
+              if board == UNKNOWN && saved_words != 0 { choose(saved_words <= 128 ? SMALL : saved_words <= 16384 ? EEPROM : FLASH); }
+              if board == UNKNOWN && sent < 264 { heard[sent[8:0]] = value[23:16]; }
               exchange_byte(value[23:16]);
               serial_wait = 10'd64 << control[1:0];
               if !control[6] { deselect(); }
