@@ -1,5 +1,70 @@
 {
   "machine": "chip8",
+  "games": {
+    "caveexplorer": {
+      "served": "caveexplorer_ch8",
+      "setup": "A program written for Octo",
+      "about": "Find the way out of a cave of tunnels and puzzles. Move with W, A, S and D on a PC keyboard (the keypad's 5, 7, 8 and 9); in the rooms seen from the side, E (6) picks up a block and sets it down, and Q (4) starts the room again.",
+      "values": {"SPEED": 20},
+      "picture": {"at": 12}
+    },
+    "slipperyslope": {
+      "served": "slipperyslope_ch8",
+      "setup": "A program written for Octo",
+      "about": "A puzzle on ice: a penguin slides until something stops it. Send it off with W, A, S and D on a PC keyboard (the keypad's 5, 7, 8 and 9), and E (6) starts the level again.",
+      "values": {"SPEED": 30},
+      "picture": {"at": 7, "press": [["9", 3, 1]]}
+    },
+    "chipwar": {
+      "served": "chipwar_ch8",
+      "setup": "A program written for Octo",
+      "about": "A war of dice over a field of lands against the machine: yours are white. Choose one of your lands with W, A, S and D on a PC keyboard (the keypad's 5, 7, 8 and 9), press E (6), choose the neighbour to attack, and press E again. Q (4) ends your turn.",
+      "values": {"SPEED": 15},
+      "picture": {"at": 2}
+    },
+    "outlaw": {
+      "served": "outlaw_ch8",
+      "setup": "A program written for Octo",
+      "about": "A duel in the desert, after the Atari 2600's game. Move with W, A, S and D on a PC keyboard (the keypad's 5, 7, 8 and 9), and shoot with E (6): with a direction held, the shot goes at an angle.",
+      "values": {"SPEED": 15},
+      "picture": {"at": 10, "press": [["6", 3, 0.3]]}
+    },
+    "rockto": {
+      "served": "rockto_ch8",
+      "setup": "A program written for Octo",
+      "about": "Dig for the diamonds of each cave, and do not let a rock fall on you. Move with W, A, S and D on a PC keyboard (the keypad's 5, 7, 8 and 9).",
+      "values": {"SPEED": 15},
+      "picture": {"at": 10, "press": [["5", 3, 0.3]]}
+    },
+    "octopeg": {
+      "served": "octopeg_ch8",
+      "setup": "A program written for Octo",
+      "about": "Shoot a ball at the pegs and clear them. Aim with A and D on a PC keyboard (the keypad's 7 and 9), and shoot with E (6).",
+      "values": {"SPEED": 200},
+      "picture": {"at": 10, "press": [["6", 3.4, 0.3], ["7", 5, 0.6], ["6", 7, 0.3]]}
+    },
+    "glitchghost": {
+      "served": "glitchghost_ch8",
+      "setup": "A program written for Octo",
+      "about": "A lonely ghost makes friends of the people who come to its graveyard. Move with W, A, S and D on a PC keyboard (the keypad's 5, 7, 8 and 9), and haunt with E (6): each person must run into a grave of their own.",
+      "values": {"SPEED": 200},
+      "picture": {"at": 11, "press": [["6", 3, 0.3], ["6", 7, 0.3], ["6", 9.5, 0.3]]}
+    },
+    "blackrainbow": {
+      "served": "blackrainbow_ch8",
+      "setup": "A program written for Octo",
+      "about": "Go down into the dark and bring back the motherlode. Move with W, A, S and D on a PC keyboard (the keypad's 5, 7, 8 and 9), and X (0) pauses.",
+      "values": {"SPEED": 20},
+      "picture": {"at": 14, "press": [["9", 3, 2], ["8", 5, 3], ["7", 9, 1]]}
+    },
+    "down8": {
+      "served": "down8_ch8",
+      "setup": "A program written for Octo",
+      "about": "Fall down an endless hole past what is in the way. W on a PC keyboard (the keypad's 5) starts, jumps and shoots, and A and D (7 and 9) steer.",
+      "values": {"SPEED": 15},
+      "picture": {"at": 7, "press": [["5", 3, 0.3]]}
+    }
+  },
   "setups": [
     {
       "name": "A program",
@@ -24,6 +89,394 @@
       "storages": {
         "program": {"given": "the program's file (.ch8)"}
       }
+    },
+    {
+      "name": "A program written for Octo",
+      "about": "A program, which you give (.ch8), as the tool Octo runs it. Most CHIP-8 programs since 2014 were written with it, each for a speed of its own.",
+      "roots": ["chip8_octo"],
+      "parameters": {
+        "SPEED": {
+          "label": "Speed, in instructions for each picture",
+          "choices": [["20", 20], ["7", 7], ["10", 10], ["15", 15], ["30", 30], ["60", 60], ["100", 100], ["200", 200]]
+        }
+      },
+      "storages": {
+        "program": {"given": "the program's file (.ch8)"}
+      }
     }
-  ]
+  ],
+  "upstream": {
+    "caveexplorer_cc0_1_0_txt": {
+      "url": "https://creativecommons.org/publicdomain/zero/1.0/legalcode.txt",
+      "bytes": 7048,
+      "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+    },
+    "caveexplorer_readme_md": {
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/Readme.md",
+      "bytes": 5141,
+      "sha256": "173ba52660a2140d8787ad0638308d0ca486eae08013523ea8c15e75b0dd791e"
+    },
+    "caveexplorer_caveexplorer_ch8": {
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/caveexplorer.ch8",
+      "bytes": 3299,
+      "sha256": "45e7470121c0700d105e6149b53fecdeb467aebe19a9f39deb74f7b32adadf12"
+    },
+    "slipperyslope_slipperyslope_ch8": {
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/slipperyslope.ch8",
+      "bytes": 2482,
+      "sha256": "9b41321353363bea616d51e1d63435e583c6ca8772ec78d6ceea33f21c89169d"
+    },
+    "chipwar_chipwar_ch8": {
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/chipwar.ch8",
+      "bytes": 1777,
+      "sha256": "a1eef7d9d4fd18df301a2b70e2ff8082d133796bb30c090797ed03107c5a5784"
+    },
+    "outlaw_outlaw_ch8": {
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/outlaw.ch8",
+      "bytes": 512,
+      "sha256": "7e45f3eeeafd3cb825f150b51020df4a49212a556e095387382970636c6be0dc"
+    },
+    "rockto_rockto_ch8": {
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/rockto.ch8",
+      "bytes": 1594,
+      "sha256": "c81318283dc7d3abb91329254f909e523e81ad01ae05e3dedb523dda6a666917"
+    },
+    "octopeg_octopeg_ch8": {
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/octopeg.ch8",
+      "bytes": 3512,
+      "sha256": "3f12cccceacf4545005a876c0959cf3ab1a24143fafa2e1081fce54d0a6439ed"
+    },
+    "glitchghost_glitchghost_ch8": {
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/glitchGhost.ch8",
+      "bytes": 2907,
+      "sha256": "2ca92a710e20eff20fe806364afcb9b137bf4787ebfae15df89211148fc45ff0"
+    },
+    "blackrainbow_blackrainbow_ch8": {
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/blackrainbow.ch8",
+      "bytes": 3302,
+      "sha256": "e8ce4ecff1a7da44a431f4f33e8e71a9cb7fe21c60a1f9993d8d581165ed396e"
+    },
+    "down8_down8_ch8": {
+      "url": "https://raw.githubusercontent.com/JohnEarnest/chip8Archive/761e3ffc63f43e6a849e80714122feff2afca208/roms/down8.ch8",
+      "bytes": 1610,
+      "sha256": "6dd03fda825d52ed42c4e7699cad721658eb1d3fc6ab82b8c7cd6963c6fec566"
+    }
+  },
+  "served": {
+    "caveexplorer_ch8": {
+      "name": "Cave Explorer",
+      "about": "Cave Explorer, a program for CHIP-8 by John Earnest, as the Chip8 Community Archive holds it",
+      "file": {
+        "path": "caveexplorer.ch8",
+        "from": "caveexplorer_caveexplorer_ch8",
+        "steps": [],
+        "bytes": 3299,
+        "sha256": "45e7470121c0700d105e6149b53fecdeb467aebe19a9f39deb74f7b32adadf12"
+      },
+      "parts": [
+        {
+          "name": "Cave Explorer",
+          "licence": "CC0-1.0",
+          "notice": "Cave Explorer by John Earnest, given to the public domain with the CC0 1.0 Universal dedication, as everything in the Chip8 Community Archive is (its Readme.md, under \"Licensing\"), with no warranty.",
+          "licence_files": [
+            {
+              "path": "CC0-1.0.txt",
+              "from": "caveexplorer_cc0_1_0_txt",
+              "steps": [],
+              "bytes": 7048,
+              "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+            },
+            {
+              "path": "Readme.md",
+              "from": "caveexplorer_readme_md",
+              "steps": [],
+              "bytes": 5141,
+              "sha256": "173ba52660a2140d8787ad0638308d0ca486eae08013523ea8c15e75b0dd791e"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "slipperyslope_ch8": {
+      "name": "Slippery Slope",
+      "about": "Slippery Slope, a program for CHIP-8 by John Earnest, as the Chip8 Community Archive holds it",
+      "file": {
+        "path": "slipperyslope.ch8",
+        "from": "slipperyslope_slipperyslope_ch8",
+        "steps": [],
+        "bytes": 2482,
+        "sha256": "9b41321353363bea616d51e1d63435e583c6ca8772ec78d6ceea33f21c89169d"
+      },
+      "parts": [
+        {
+          "name": "Slippery Slope",
+          "licence": "CC0-1.0",
+          "notice": "Slippery Slope by John Earnest, given to the public domain with the CC0 1.0 Universal dedication, as everything in the Chip8 Community Archive is (its Readme.md, under \"Licensing\"), with no warranty.",
+          "licence_files": [
+            {
+              "path": "CC0-1.0.txt",
+              "from": "caveexplorer_cc0_1_0_txt",
+              "steps": [],
+              "bytes": 7048,
+              "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+            },
+            {
+              "path": "Readme.md",
+              "from": "caveexplorer_readme_md",
+              "steps": [],
+              "bytes": 5141,
+              "sha256": "173ba52660a2140d8787ad0638308d0ca486eae08013523ea8c15e75b0dd791e"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "chipwar_ch8": {
+      "name": "ChipWar",
+      "about": "ChipWar, a program for CHIP-8 by John Earnest, as the Chip8 Community Archive holds it",
+      "file": {
+        "path": "chipwar.ch8",
+        "from": "chipwar_chipwar_ch8",
+        "steps": [],
+        "bytes": 1777,
+        "sha256": "a1eef7d9d4fd18df301a2b70e2ff8082d133796bb30c090797ed03107c5a5784"
+      },
+      "parts": [
+        {
+          "name": "ChipWar",
+          "licence": "CC0-1.0",
+          "notice": "ChipWar by John Earnest, given to the public domain with the CC0 1.0 Universal dedication, as everything in the Chip8 Community Archive is (its Readme.md, under \"Licensing\"), with no warranty.",
+          "licence_files": [
+            {
+              "path": "CC0-1.0.txt",
+              "from": "caveexplorer_cc0_1_0_txt",
+              "steps": [],
+              "bytes": 7048,
+              "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+            },
+            {
+              "path": "Readme.md",
+              "from": "caveexplorer_readme_md",
+              "steps": [],
+              "bytes": 5141,
+              "sha256": "173ba52660a2140d8787ad0638308d0ca486eae08013523ea8c15e75b0dd791e"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "outlaw_ch8": {
+      "name": "Outlaw",
+      "about": "Outlaw, a program for CHIP-8 by John Earnest, as the Chip8 Community Archive holds it",
+      "file": {
+        "path": "outlaw.ch8",
+        "from": "outlaw_outlaw_ch8",
+        "steps": [],
+        "bytes": 512,
+        "sha256": "7e45f3eeeafd3cb825f150b51020df4a49212a556e095387382970636c6be0dc"
+      },
+      "parts": [
+        {
+          "name": "Outlaw",
+          "licence": "CC0-1.0",
+          "notice": "Outlaw by John Earnest, given to the public domain with the CC0 1.0 Universal dedication, as everything in the Chip8 Community Archive is (its Readme.md, under \"Licensing\"), with no warranty.",
+          "licence_files": [
+            {
+              "path": "CC0-1.0.txt",
+              "from": "caveexplorer_cc0_1_0_txt",
+              "steps": [],
+              "bytes": 7048,
+              "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+            },
+            {
+              "path": "Readme.md",
+              "from": "caveexplorer_readme_md",
+              "steps": [],
+              "bytes": 5141,
+              "sha256": "173ba52660a2140d8787ad0638308d0ca486eae08013523ea8c15e75b0dd791e"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "rockto_ch8": {
+      "name": "Rockto",
+      "about": "Rockto, a program for CHIP-8 by SupSuper, as the Chip8 Community Archive holds it",
+      "file": {
+        "path": "rockto.ch8",
+        "from": "rockto_rockto_ch8",
+        "steps": [],
+        "bytes": 1594,
+        "sha256": "c81318283dc7d3abb91329254f909e523e81ad01ae05e3dedb523dda6a666917"
+      },
+      "parts": [
+        {
+          "name": "Rockto",
+          "licence": "CC0-1.0",
+          "notice": "Rockto by SupSuper, given to the public domain with the CC0 1.0 Universal dedication, as everything in the Chip8 Community Archive is (its Readme.md, under \"Licensing\"), with no warranty.",
+          "licence_files": [
+            {
+              "path": "CC0-1.0.txt",
+              "from": "caveexplorer_cc0_1_0_txt",
+              "steps": [],
+              "bytes": 7048,
+              "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+            },
+            {
+              "path": "Readme.md",
+              "from": "caveexplorer_readme_md",
+              "steps": [],
+              "bytes": 5141,
+              "sha256": "173ba52660a2140d8787ad0638308d0ca486eae08013523ea8c15e75b0dd791e"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "octopeg_ch8": {
+      "name": "Octopeg",
+      "about": "Octopeg, a program for CHIP-8 by Chromatophore, as the Chip8 Community Archive holds it",
+      "file": {
+        "path": "octopeg.ch8",
+        "from": "octopeg_octopeg_ch8",
+        "steps": [],
+        "bytes": 3512,
+        "sha256": "3f12cccceacf4545005a876c0959cf3ab1a24143fafa2e1081fce54d0a6439ed"
+      },
+      "parts": [
+        {
+          "name": "Octopeg",
+          "licence": "CC0-1.0",
+          "notice": "Octopeg by Chromatophore, given to the public domain with the CC0 1.0 Universal dedication, as everything in the Chip8 Community Archive is (its Readme.md, under \"Licensing\"), with no warranty.",
+          "licence_files": [
+            {
+              "path": "CC0-1.0.txt",
+              "from": "caveexplorer_cc0_1_0_txt",
+              "steps": [],
+              "bytes": 7048,
+              "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+            },
+            {
+              "path": "Readme.md",
+              "from": "caveexplorer_readme_md",
+              "steps": [],
+              "bytes": 5141,
+              "sha256": "173ba52660a2140d8787ad0638308d0ca486eae08013523ea8c15e75b0dd791e"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "glitchghost_ch8": {
+      "name": "Glitch Ghost",
+      "about": "Glitch Ghost, a program for CHIP-8 by Jackie Kircher, as the Chip8 Community Archive holds it",
+      "file": {
+        "path": "glitchghost.ch8",
+        "from": "glitchghost_glitchghost_ch8",
+        "steps": [],
+        "bytes": 2907,
+        "sha256": "2ca92a710e20eff20fe806364afcb9b137bf4787ebfae15df89211148fc45ff0"
+      },
+      "parts": [
+        {
+          "name": "Glitch Ghost",
+          "licence": "CC0-1.0",
+          "notice": "Glitch Ghost by Jackie Kircher, given to the public domain with the CC0 1.0 Universal dedication, as everything in the Chip8 Community Archive is (its Readme.md, under \"Licensing\"), with no warranty.",
+          "licence_files": [
+            {
+              "path": "CC0-1.0.txt",
+              "from": "caveexplorer_cc0_1_0_txt",
+              "steps": [],
+              "bytes": 7048,
+              "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+            },
+            {
+              "path": "Readme.md",
+              "from": "caveexplorer_readme_md",
+              "steps": [],
+              "bytes": 5141,
+              "sha256": "173ba52660a2140d8787ad0638308d0ca486eae08013523ea8c15e75b0dd791e"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "blackrainbow_ch8": {
+      "name": "Black Rainbow",
+      "about": "Black Rainbow, a program for CHIP-8 by John Earnest, as the Chip8 Community Archive holds it",
+      "file": {
+        "path": "blackrainbow.ch8",
+        "from": "blackrainbow_blackrainbow_ch8",
+        "steps": [],
+        "bytes": 3302,
+        "sha256": "e8ce4ecff1a7da44a431f4f33e8e71a9cb7fe21c60a1f9993d8d581165ed396e"
+      },
+      "parts": [
+        {
+          "name": "Black Rainbow",
+          "licence": "CC0-1.0",
+          "notice": "Black Rainbow by John Earnest, given to the public domain with the CC0 1.0 Universal dedication, as everything in the Chip8 Community Archive is (its Readme.md, under \"Licensing\"), with no warranty.",
+          "licence_files": [
+            {
+              "path": "CC0-1.0.txt",
+              "from": "caveexplorer_cc0_1_0_txt",
+              "steps": [],
+              "bytes": 7048,
+              "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+            },
+            {
+              "path": "Readme.md",
+              "from": "caveexplorer_readme_md",
+              "steps": [],
+              "bytes": 5141,
+              "sha256": "173ba52660a2140d8787ad0638308d0ca486eae08013523ea8c15e75b0dd791e"
+            }
+          ],
+          "source": []
+        }
+      ]
+    },
+    "down8_ch8": {
+      "name": "down8",
+      "about": "down8, a program for CHIP-8 by tinaun, as the Chip8 Community Archive holds it",
+      "file": {
+        "path": "down8.ch8",
+        "from": "down8_down8_ch8",
+        "steps": [],
+        "bytes": 1610,
+        "sha256": "6dd03fda825d52ed42c4e7699cad721658eb1d3fc6ab82b8c7cd6963c6fec566"
+      },
+      "parts": [
+        {
+          "name": "down8",
+          "licence": "CC0-1.0",
+          "notice": "down8 by tinaun, given to the public domain with the CC0 1.0 Universal dedication, as everything in the Chip8 Community Archive is (its Readme.md, under \"Licensing\"), with no warranty.",
+          "licence_files": [
+            {
+              "path": "CC0-1.0.txt",
+              "from": "caveexplorer_cc0_1_0_txt",
+              "steps": [],
+              "bytes": 7048,
+              "sha256": "a2010f343487d3f7618affe54f789f5487602331c0a8d03f49e9a7c547cf0499"
+            },
+            {
+              "path": "Readme.md",
+              "from": "caveexplorer_readme_md",
+              "steps": [],
+              "bytes": 5141,
+              "sha256": "173ba52660a2140d8787ad0638308d0ca486eae08013523ea8c15e75b0dd791e"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  }
 }

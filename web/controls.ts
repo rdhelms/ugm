@@ -152,7 +152,7 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
     for (const b of first.buttons) {
       const n = named.get(b.bit);
       let key = n?.key ?? null;
-      if (key === null) {
+      if (key === null && !placesOf.has(at(first.input, b.bit))) {
         key = keys.find((k) => !k.startsWith('Arrow')) ?? null;
         if (key !== null) take(keys, key);
       }

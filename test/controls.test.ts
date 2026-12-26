@@ -50,6 +50,14 @@ for (const machine of ['ibm_pc_xt', 'ibm_pc_xt_ega', 'ibm_pc_xt_vga', 'ibm_pc_xt
   });
 }
 
+test('chip8: the page binds each key of the keypad to its place on the keyboard, and to no other key', () => {
+  for (const root of ['chip8_vip', 'chip8_schip', 'chip8_vip_extended', 'chip8_octo']) {
+    const { inputs, keyboard, pads, places } = new Session(machineDesign(root, 'chip8')).info;
+    const keys = defaultBindings(inputs, keyboard, pads, places).filter((b) => b.port === 'keys').map((b) => [...(b.places ?? []), ...(b.key === null ? [] : [b.key])].join());
+    assert.deepEqual(keys, ['KeyX', 'Digit1', 'Digit2', 'Digit3', 'KeyQ', 'KeyW', 'KeyE', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyC', 'Digit4', 'KeyR', 'KeyF', 'KeyV'], root);
+  }
+});
+
 test('typing on a US layout presses the keys at their places, Shift included', () => {
   const { controls, held } = pc('ibm_pc_xt');
   controls.keyDown('ShiftLeft', 'Shift');

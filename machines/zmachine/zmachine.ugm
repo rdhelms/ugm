@@ -702,7 +702,7 @@ component zmachine(
     var jump: u1 = 0;
     if zabbr != 0 {
       let entry: u32 = zext(rw(0x18), 32) + (zext(zabbr - 1, 32) * 32 + zext(c, 32)) * 2;
-      zret_a = next_a;
+      zret_a = last == 1 ? za : next_a; // at the text's end, the word that text_done goes on from
       zret_i = next_i;
       zret_end = last;
       zin_abbr = 1;

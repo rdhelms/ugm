@@ -347,6 +347,13 @@ section.wrap > .section-title, section.wrap > .section-head { margin: 72px 0 28p
 .card-about { color: var(--muted); font-size: 14px; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
 .shelf-note { margin: -8px 0 20px; max-width: 46em; font-size: 15px; }
 
+/* A long shelf shows its first cards, until the person asks for the rest or searches (app.ts, cards). */
+.shelves:not(.searched) .cards.folded > li:nth-child(n + 25) { display: none; }
+.shelves.searched .unfold { display: none; }
+.unfold { margin-top: 16px; }
+.search { margin: 0; }
+.search input { width: min(100%, 440px); height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font: inherit; font-size: 16px; }
+
 @media (max-width: 720px) {
   body.app .page-head { padding: 28px 0 8px; }
   body.app .shelf { margin-top: 20px; }
@@ -406,6 +413,7 @@ input[type="number"] { width: 6.5em; font-family: var(--mono); }
 .stage:has(.needs:not([hidden])) #screens { visibility: hidden; }
 .needs { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100% - 24px)); display: flex; flex-direction: column; align-items: center; gap: 14px; margin: 0; padding: 20px; border-radius: var(--radius); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-lift); font-size: 15px; text-align: center; }
 .hint { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; margin: 0 0 20px; color: var(--muted); font-size: 13px; }
+.about-game { max-width: 46em; margin: 0 auto 10px; text-align: center; font-size: 15px; }
 .hint span { display: inline-flex; align-items: center; gap: 4px; }
 kbd { display: inline-block; min-width: 1.7em; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--line-strong); border-bottom-width: 2px; background: var(--surface); color: var(--fg); font: 500 12px var(--sans); text-align: center; }
 body.touch .hint { display: none; }
@@ -981,6 +989,8 @@ textarea { font: 14px/1.45 var(--sans); color: var(--fg); background: var(--surf
 body.dropping { outline: 3px solid var(--accent); outline-offset: -3px; }
 .card-frame { display: grid; place-items: center; height: 150px; margin-bottom: 6px; border-radius: 8px; background: #000; overflow: hidden; }
 .card-picture { max-width: 100%; height: 150px; object-fit: contain; }
+.card-frame.whole { height: auto; aspect-ratio: 4 / 3; }
+.card-frame.whole .card-picture { height: auto; object-fit: fill; }
 .card-remove { margin-top: 6px; }
 li[data-game] .card { height: auto; }
 li[data-game] h3 { overflow-wrap: anywhere; }

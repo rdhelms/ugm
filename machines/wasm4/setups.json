@@ -104,6 +104,20 @@
       ]
     }
   },
+  "games": {
+    "kitty_game": {
+      "served": "kittygame_wasm",
+      "setup": "A cartridge",
+      "about": "Move with the arrow keys, jump with X, and find the kittens in each level before the time is over.",
+      "picture": {"at": 2}
+    },
+    "zxz": {
+      "served": "zxz_wasm",
+      "setup": "A cartridge",
+      "about": "Find the big button in front of the row of eyes, against the clock. Move with the arrow keys; X begins and acts.",
+      "picture": {"at": 8, "press": [["X", 3, 0.2], ["X", 5, 0.2]]}
+    }
+  },
   "setups": [
     {
       "name": "A cartridge",
@@ -115,30 +129,6 @@
         "cartridge": {
           "given": "the cartridge's file (.wasm)",
           "known_by": [{"at": {"offset": 0, "hex": ["0061736d"]}}]
-        }
-      }
-    },
-    {
-      "name": "Kitty Game",
-      "about": "WASM-4 with the cartridge of this platform game, which UGM serves under its licence: move with the arrow keys, jump with X, and find the kittens in each level before the time is over.",
-      "roots": [
-        "wasm4"
-      ],
-      "storages": {
-        "cartridge": {
-          "served": "kittygame_wasm"
-        }
-      }
-    },
-    {
-      "name": "ZxZ",
-      "about": "WASM-4 with the cartridge of this puzzle game, which UGM serves under its licence.",
-      "roots": [
-        "wasm4"
-      ],
-      "storages": {
-        "cartridge": {
-          "served": "zxz_wasm"
         }
       }
     }

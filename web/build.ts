@@ -5,8 +5,9 @@
 // pages, the feed and the headers file that web/site/pages.ts generates from the repository; and served/, the
 // third-party media that machines' setups name as served (setup.ts), with their licences' texts and sources, fetched
 // from their publishers (or, for a file that its publisher no longer gives, from UGM's site as it is) and checked
-// against the SHA-256 that setups.json pins for each.
-// Usage: node web/build.ts
+// against the SHA-256 that setups.json pins for each; and pictures/, a picture of each game that the site offers ready to
+// play, where one is kept (pictures.ts).
+// Usage: node web/build.ts [pictures]   with "pictures", the pictures that are not kept are made first
 
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -68,8 +69,12 @@ export type Machine = {
   drives: string[]; // the storages of its own components whose media a person changes while it runs (ir.ts, `removable`)
 };
 
-// Every directory of machines/ that holds .ugm files, with its sources and its original content.
-export function machines(): Machine[] {
+// Every directory of machines/ that holds .ugm files, with its sources and its original content, as they are when a process
+// first asks: reading them takes many seconds, and a build needs them several times.
+let read: Machine[] | null = null;
+export const machines = (): Machine[] => (read ??= readMachines(() => true));
+
+export function readMachines(wanted: (name: string) => boolean): Machine[] {
   const dir = join(root, 'machines');
   const directories = readdirSync(dir)
     .filter((d) => statSync(join(dir, d)).isDirectory())
@@ -82,7 +87,7 @@ export function machines(): Machine[] {
         .map((f) => ({ file: `machines/${d}/${f}`, text: readFileSync(join(dir, d, f), 'utf8') })),
     }))
     .filter((d) => d.sources.length > 0);
-  return directories.map(({ name: d, sources: own }) => {
+  return directories.filter((d) => wanted(d.name)).map(({ name: d, sources: own }) => {
       const sources = sourcesFor(directories, d);
       const declared = declaredContent(join(dir, d), sources);
       const content = declared && {
@@ -451,10 +456,11 @@ export function servedSite(list: Machine[] = machines()): { path: string; sha256
   return [...out.values()];
 }
 
-// Builds the site into `out`, with the articles of `articlesDir`.
-export async function build(out = dist, articlesDir?: string): Promise<void> {
-  const read = siteInput(articlesDir); // first, so that an article that is not in the format stops the build
-  const input = { ...read, machines: await checkedClaims(read.machines) };
+// Builds the site into `out`, with the articles of `articlesDir`, and with the pictures of its games (pictures.ts) that are
+// kept; with makePictures, those that are not are made first, which can take minutes.
+export async function build(out = dist, articlesDir?: string, makePictures = false): Promise<void> {
+  const given = siteInput(articlesDir); // first, so that an article that is not in the format stops the build
+  const input = { ...given, machines: await checkedClaims(given.machines) };
   writeCheckedClaims(out, input.machines);
   rmSync(out, { recursive: true, force: true });
   const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc');
@@ -475,6 +481,16 @@ export async function build(out = dist, articlesDir?: string): Promise<void> {
     mkdirSync(dirname(join(out, APP, f.path)), { recursive: true });
     writeFileSync(join(out, APP, f.path), f.module ? servedModule(bytes.get(f.sha256)!) : bytes.get(f.sha256)!);
   }
+  const pictures = await import('./pictures.ts');
+  const shown = pictures.shownGames(list);
+  if (makePictures) await pictures.makePictures(shown);
+  const kept = shown.filter((s) => existsSync(pictures.keptPicture(s))).map((s) => ({ path: pictures.picturePath(s), bytes: new Uint8Array(readFileSync(pictures.keptPicture(s))) }));
+  mkdirSync(join(out, APP, 'pictures'));
+  for (const p of kept) {
+    mkdirSync(dirname(join(out, APP, p.path)), { recursive: true });
+    writeFileSync(join(out, APP, p.path), p.bytes);
+  }
+  writeFileSync(join(out, APP, 'pictures', 'index.js'), pictures.pictureIndex(kept));
   const large = tooLarge(out);
   if (large.length > 0) throw new Error(large.join('\n'));
 }
@@ -490,4 +506,5 @@ export function tooLarge(dir: string, most = MAX_FILE): string[] {
   });
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) await build();
+// Not awaited: pictures.ts, which the build loads, imports this module, and would wait for it to end.
+if (process.argv[1] === fileURLToPath(import.meta.url)) void build(dist, undefined, process.argv[2] === 'pictures');

@@ -32,8 +32,9 @@ export type Pass = { setting: string; inputs: [path: string, seen: Seen, state: 
 
 // The paths of the checkout that hold no input of a test's result: the packages, which package-lock.json pins (setting);
 // the stores of fetched files, each of which is pinned or at a fixed revision (corpus.ts); the kept runs, each of which
-// gives what a rerun would (kept.ts); and the tests' locks (part.ts).
-const SETTLED = ['node_modules', '.cache/fetch', '.cache/served', '.cache/kept', '.cache/test-locks'].map((p) => join(root, p));
+// gives what a rerun would (kept.ts); the kept pictures, each named by all that it depends on (web/pictures.ts); and the
+// tests' locks (part.ts).
+const SETTLED = ['node_modules', '.cache/fetch', '.cache/served', '.cache/kept', '.cache/pictures', '.cache/test-locks'].map((p) => join(root, p));
 // The most that the traces of one run may take, in bytes: they are read into memory, and a test that builds a program as
 // large as MAME makes gigabytes.
 const TRACES = 256 * 2 ** 20;

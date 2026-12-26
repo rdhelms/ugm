@@ -392,25 +392,16 @@ test('the IDE drive\'s interrupt request reaches the processor as IRQ 14, withdr
   assert.equal(ram(0x610), 1, 'the IRQ 14 handler ran exactly once');
 });
 
-// UGM's VGA BIOS (checks/egabios.ts) sets the BIOS data area of CGA's graphics modes itself, as of its text modes, so
-// that a system BIOS without video services (as the Bochs project's rombios is) leaves no mode unrecorded: a system
-// BIOS of this test's own, whose INT 10h only returns, starts the VGA BIOS, then sets mode 04h and mode 06h.
-test('the VGA BIOS records CGA\'s graphics modes 04h and 06h in the BIOS data area itself', () => {
-  const s = new Session(elaborate(machineSources('dos-pc'), 'dos_pc'));
+// Runs a program on the PC with UGM's VGA BIOS (checks/egabios.ts) and no other: a system BIOS of this test's own, whose
+// INT 10h only returns, starts the VGA BIOS and then runs `program`. Gives the reader of the memory that it leaves.
+function withVgaBiosAlone(program: (prog: Asm) => void): (address: number) => number {
+  const s = new Session(elaborate(machineSources('dos-pc'), 'dos_pc'), compiled);
   const m = s.machine;
   const prog = new Asm(0xF000);
   prog.db(0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0x00, 0x70); // CLI; DS = SS = 0; SP = 7000h
   prog.db(0xC7, 0x06, 0x40, 0x00).dw(0xF100).db(0xC7, 0x06, 0x42, 0x00).dw(0xF000); // INT 10h: an IRET
   prog.db(0x9A).dw(0x0003).dw(0xC000); // CALL FAR C000:0003, the VGA BIOS's start-up
-  const mode = (n: number, at: number): void => {
-    prog.mov('ax', n).int(0x10);
-    prog.db(0xA0).dw(0x449).db(0xA2).dw(at); // [at] = the mode
-    prog.db(0xA1).dw(0x44A).db(0xA3).dw(at + 2); // the columns
-    prog.db(0xA1).dw(0x44C).db(0xA3).dw(at + 4); // a page's bytes
-    prog.db(0xA1).dw(0x465).db(0xA3).dw(at + 6); // the mode control and palette registers' values
-  };
-  mode(0x0004, 0x600);
-  mode(0x0006, 0x610);
+  program(prog);
   prog.db(0xC6, 0x06).dw(0x620).db(1).label('wait').jmp('wait');
   const rom = new Uint32Array(65536);
   rom.set(prog.build(), 0xF000);
@@ -418,12 +409,47 @@ test('the VGA BIOS records CGA\'s graphics modes 04h and 06h in the BIOS data ar
   rom.set([0xEA, 0x00, 0xF0, 0x00, 0xF0], 0xFFF0);
   m.writeMemory(m.memSlot('board.bios'), rom);
   s.load('video_bios', vgaBios());
-  for (let k = 0; k < 40 && Number(m.memValue(m.memSlot('board.ram'), 0x620)) !== 1; k++) s.run(500000);
   const ram = (a: number): number => Number(m.memValue(m.memSlot('board.ram'), a));
-  const word = (a: number): number => ram(a) | (ram(a + 1) << 8);
+  for (let k = 0; k < 40 && ram(0x620) !== 1; k++) s.run(500000);
   assert.equal(ram(0x620), 1, 'the program ended');
+  return ram;
+}
+
+// UGM's VGA BIOS sets the BIOS data area of CGA's graphics modes itself, as of its text modes, so that a system BIOS
+// without video services (as the Bochs project's rombios is) leaves no mode unrecorded.
+test('the VGA BIOS records CGA\'s graphics modes 04h and 06h in the BIOS data area itself', () => {
+  const ram = withVgaBiosAlone((prog) => {
+    const mode = (n: number, at: number): void => {
+      prog.mov('ax', n).int(0x10);
+      prog.db(0xA0).dw(0x449).db(0xA2).dw(at); // [at] = the mode
+      prog.db(0xA1).dw(0x44A).db(0xA3).dw(at + 2); // the columns
+      prog.db(0xA1).dw(0x44C).db(0xA3).dw(at + 4); // a page's bytes
+      prog.db(0xA1).dw(0x465).db(0xA3).dw(at + 6); // the mode control and palette registers' values
+    };
+    mode(0x0004, 0x600);
+    mode(0x0006, 0x610);
+  });
+  const word = (a: number): number => ram(a) | (ram(a + 1) << 8);
   assert.deepEqual([ram(0x600), word(0x602), word(0x604), ram(0x606), ram(0x607)], [0x04, 40, 0x4000, 0x2A, 0x30], 'mode 04h');
   assert.deepEqual([ram(0x610), word(0x612), word(0x614), ram(0x616), ram(0x617)], [0x06, 80, 0x4000, 0x1E, 0x3F], 'mode 06h');
+});
+
+// INT 10h AH = 05h sets the start address (CRT controller registers 0Ch, 0Dh) of a page, which counts words in text mode
+// 03h, and bytes in modes 0Dh and 10h, whose tables set byte addressing (bit 6 of register 17h).
+test('the VGA BIOS shows page 1 from its own offset, in the unit that the CRT controller counts in for the mode', () => {
+  const modes = [0x03, 0x0D, 0x10];
+  const ram = withVgaBiosAlone((prog) => modes.forEach((mode, k) => {
+    prog.mov('ax', mode).int(0x10).mov('ax', 0x0501).int(0x10);
+    prog.db(0xA1).dw(0x44E).db(0xA3).dw(0x600 + 8 * k); // the page's offset
+    [0x0C, 0x0D, 0x17].forEach((reg, i) => {
+      prog.mov('dx', 0x3D4).mov('al', reg).out('dx', 'al').mov('dx', 0x3D5).in('al', 'dx').db(0xA2).dw(0x602 + 8 * k + i);
+    });
+  }));
+  const read = modes.map((_, k) => {
+    const at = 0x600 + 8 * k;
+    return { offset: ram(at) | (ram(at + 1) << 8), start: (ram(at + 2) << 8) | ram(at + 3), bytes: (ram(at + 4) >> 6) & 1 };
+  });
+  assert.deepEqual(read, [{ offset: 0x1000, start: 0x800, bytes: 0 }, { offset: 0x2000, start: 0x2000, bytes: 1 }, { offset: 0x8000, start: 0x8000, bytes: 1 }]);
 });
 
 // The board's I/O channel, as the processor's 32-bit cycles reach it (machines/dos-pc, at_board): a word from the IDE
@@ -550,6 +576,7 @@ test('the PC\'s setups make, from a folder, a drive C that FreeDOS starts from, 
     assert.match(text('FDCONFIG.SYS'), /^DEVICE=C:\\FREEDOS\\JEMMEX\.EXE\r$/m);
     assert.match(text('FREEDOS/AUTOEXEC.BAT'), /\r\nLH C:\\FREEDOS\\CTMOUSE\r\n[^]*C:\r\nGAME\r\n$/);
     assert.deepEqual(readFile(c, 'FREEDOS/CTMOUSE.EXE'), await served('ctmouse'));
+    assert.deepEqual(readFile(c, 'FREEDOS/CWSDPMI.EXE'), await served('cwsdpmi'));
   }
 });
 

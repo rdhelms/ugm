@@ -1,4 +1,5 @@
 import type { Claim, OriginKind } from '../src/evidence.ts';
+import { parseShot, type Shot } from './shot.ts';
 
 // What the site and the library show of a description beyond its directory's name: the shelf it stands on, which
 // follows from what its first root shows and needs at the host boundary, so that a new description needs no list
@@ -29,19 +30,20 @@ export function shelfOf(host: { video: unknown[]; media: { name: string; optiona
 //            memories and instances (`members`: member name -> name), where the description's own names are terse
 //   template for a game made in UGM that is meant as the start of new games: true. The library offers to start a new
 //            game as the person's own copy of it.
+//   picture  for a game made in UGM: when in its run the picture was taken that the library shows of it (shot.ts)
 //   derivedFrom  the third-party works that the directory's descriptions are derived from, each with its `name`, `url`
 //            and `revision`, its `licence` (an SPDX id of LICENCES in setup.ts), its `notice` (its copyright notice,
 //            exactly as the work gives it, its lines joined by line breaks) and `licenceText` (the path, from the repository's root, of the licence's
 //            text in licences/). The site shows them with the machine (test/legal.test.ts checks them).
 export type PartAbout = { name: string; about: string; members: Record<string, string> };
 export type Derived = { name: string; url: string; revision: string; licence: string; notice: string; licenceText: string };
-export type About = { machine: string; name: string; summary: string; games: string[]; partOf: string[]; parts: Record<string, PartAbout>; template: boolean; derivedFrom: Derived[] };
+export type About = { machine: string; name: string; summary: string; games: string[]; partOf: string[]; parts: Record<string, PartAbout>; template: boolean; picture: Shot | null; derivedFrom: Derived[] };
 
 export function parseAbout(data: unknown, file: string): About {
   const fail = (why: string): never => { throw new Error(`${file}: ${why}`); };
   if (typeof data !== 'object' || data === null || Array.isArray(data)) fail('not an object');
   const o = data as Record<string, unknown>;
-  for (const k of Object.keys(o)) if (!['machine', 'name', 'summary', 'games', 'partOf', 'parts', 'template', 'derivedFrom'].includes(k)) fail(`unknown field "${k}"`);
+  for (const k of Object.keys(o)) if (!['machine', 'name', 'summary', 'games', 'partOf', 'parts', 'template', 'picture', 'derivedFrom'].includes(k)) fail(`unknown field "${k}"`);
   const text = (k: string): string => (typeof o[k] === 'string' && (o[k] as string).trim() !== '' ? (o[k] as string) : fail(`${k} is not a non-empty string`));
   const list = (k: string): string[] => {
     if (o[k] === undefined) return [];
@@ -68,7 +70,7 @@ export function parseAbout(data: unknown, file: string): About {
     const [name, url, revision, licence, notice, licenceText] = fields.map((k) => words(d[k], `derivedFrom[${i}].${k}`));
     return { name, url, revision, licence, notice, licenceText };
   });
-  return { machine: text('machine'), name: text('name'), summary: text('summary'), games: list('games'), partOf: list('partOf'), parts, template: o.template === true, derivedFrom };
+  return { machine: text('machine'), name: text('name'), summary: text('summary'), games: list('games'), partOf: list('partOf'), parts, template: o.template === true, picture: o.picture === undefined ? null : parseShot(o.picture, 'picture', fail), derivedFrom };
 }
 
 // What the about.json files say about the components of some sources: the `parts` of every directory of machines/

@@ -10,7 +10,8 @@ import { CHANGE_SECONDS, Session } from '../src/index.ts';
 import { wasm } from '../src/wasm.ts';
 import { screenText } from '../checks/atari8bit-acid800.ts';
 import { cArray, makeStorages } from '../web/setup.ts';
-import { servedBytes, setupsOf } from '../web/build.ts';
+import { readMachines, servedBytes, setupsOf } from '../web/build.ts';
+import { shownGames, startGame } from '../web/pictures.ts';
 import { assemble, image } from './asm6502.ts';
 import { machineDesign, root as repo } from './load.ts';
 import { numberedDisk, timesFound } from './atari-disks.ts';
@@ -211,11 +212,12 @@ test('the cartridges\' boards show the banks that the description of their types
   }
 });
 
-test('Scorch, which the setups serve, comes to its menu on the computers and on the 5200', async () => {
+test('Scorch, which UGM serves, comes to its menu on the computers and on the 5200', async () => {
   // Its menu's fifth line, in the characters' codes as they lie in the memory.
   const words = [...'Players'].map((c) => (c === c.toUpperCase() ? c.charCodeAt(0) - 32 : c.charCodeAt(0)));
   for (const [machine, trigger, bytes] of [['atari8bit', 'joy1', 0x10000], ['atari5200', 'stick1', 0x4000]] as const) {
-    const s = await session(machine, 'Scorch', machine);
+    await servedBytes(setupsOf(join(repo, 'machines', machine))!);
+    const s = await startGame(shownGames(readMachines((m) => m === machine)).find((g) => g.id === 'scorch')!);
     s.run(FRAME * 500);
     s.machine.setInput(trigger, 16n);
     s.run(FRAME * 10);

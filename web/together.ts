@@ -44,8 +44,9 @@ export type StartPlan = Omit<Plan, 'seat'> & { game: string; seatOf: Record<stri
 
 export type PeerMessage =
   // From the browser that opened the room, to each browser that connects: what the room's game is. machine and setup
-  // name the description among the site's and the setup chosen for it, for a page to open the same.
-  | { t: 'hello'; manifest: Manifest; machine: string | null; setup: string | null }
+  // name the description among the site's and the setup chosen for it, for a page to open the same; play, its game among
+  // those that UGM serves for the machine, when it is one.
+  | { t: 'hello'; manifest: Manifest; machine: string | null; setup: string | null; play?: string }
   // A browser's answer to 'hello': it runs the same, or why not.
   | { t: 'ready'; manifest: Manifest }
   | { t: 'unready'; why: string }

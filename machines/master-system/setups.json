@@ -1,5 +1,16 @@
 {
   "machine": "master-system",
+  "games": {
+    "2048": {
+      "served": "2048_sms",
+      "setup": "A cartridge",
+      "about": "Push all the tiles to one side with the D-pad: two of the same number become one of their sum. Make a tile of 2048. Button 1 starts.",
+      "picture": {
+        "at": 14,
+        "press": [["1", 3, 0.2], ["1", 5, 0.2], ["left", 7, 0.2], ["down", 8, 0.2], ["left", 9, 0.2], ["down", 10.5, 0.2], ["right", 11.5, 0.2], ["down", 12.5, 0.2]]
+      }
+    }
+  },
   "setups": [
     {
       "name": "A cartridge",
@@ -9,5 +20,47 @@
         "cartridge": {"given": "the cartridge's ROM file (.sms)", "known_by": [{"named": ["*.sms"]}, {"named": ["*.bin"], "at": {"offset": 32752, "hex": ["544d522053454741"]}}]}
       }
     }
-  ]
+  ],
+  "upstream": {
+    "2048_license": {
+      "url": "https://raw.githubusercontent.com/grz0zrg/2048-SMS/f4c086d626a1cc257c35da85ca1ec24cdbcc25bc/LICENSE",
+      "bytes": 1482,
+      "sha256": "889fbaaab38378bed0061b2f508a6cd84cbcd5dbdb35106e737425a3188009c0"
+    },
+    "2048_2048_sms": {
+      "url": "https://raw.githubusercontent.com/grz0zrg/2048-SMS/f4c086d626a1cc257c35da85ca1ec24cdbcc25bc/2048.sms",
+      "bytes": 32768,
+      "sha256": "c5495b24af0c66748d6ad6fd8f9d9de5f20cbe5dd8d71b70fb3a14dee4143c4e"
+    }
+  },
+  "served": {
+    "2048_sms": {
+      "name": "2048-SMS",
+      "about": "2048-SMS 1.02, a version for the Sega Master System, by Julien Verneuil, of Gabriele Cirulli's game 2048, as its source's repository holds it",
+      "file": {
+        "path": "2048.sms",
+        "from": "2048_2048_sms",
+        "steps": [],
+        "bytes": 32768,
+        "sha256": "c5495b24af0c66748d6ad6fd8f9d9de5f20cbe5dd8d71b70fb3a14dee4143c4e"
+      },
+      "parts": [
+        {
+          "name": "2048-SMS",
+          "licence": "BSD-3-Clause",
+          "notice": "2048-SMS, copyright (c) 2014, Julien Verneuil, free software under the BSD 3-Clause License (its LICENSE), with no warranty. It is a version of 2048, copyright (c) 2014 Gabriele Cirulli.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "2048_license",
+              "steps": [],
+              "bytes": 1482,
+              "sha256": "889fbaaab38378bed0061b2f508a6cd84cbcd5dbdb35106e737425a3188009c0"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  }
 }

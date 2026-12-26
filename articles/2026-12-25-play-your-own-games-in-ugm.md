@@ -30,25 +30,22 @@ Some machines ran a program of their maker's before any game. For many of them, 
 - **Disk** changes the disk or tape in a drive while the game runs. A .zip of several disks opens as one game.
 - **Controls** shows which key and gamepad button does what, and lets you change each one. On a touch screen, the controls appear on the screen.
 - **Run-ahead**, in the **State** panel, shows the picture that is up to four frames ahead, so that the game seems to answer your buttons sooner. It costs your computer more work.
-- **Play together** is there for games on machines with two or more controllers. You open a room and give its code to a friend. Each of you needs your own copy of the game, because the browsers send each other only the buttons that you press.
+- **Play together** is there for games on machines with two or more controllers. You open a room and give its code to a friend. The browsers send each other only the buttons that you press, so each of you needs your own copy of the game, unless it is one that UGM serves.
 
 If your computer cannot run a machine at full speed, the page says so and gives the speed as a percentage. For some machines, it then offers a lighter choice, such as a slower processor for the DOS PC. While a slow machine runs, the page also makes that machine's code again to fit what the game does, so a game can become faster after some seconds. The machines most likely to run slowly are the Nintendo 64, the X68000, the 32X, the Sega CD, the Jaguar, and the DOS PC in demanding games.
 
 ## If you have no game at hand
 
-Fourteen games by other people are ready to play, each served under a licence that allows it. Open the machine from the library and choose the game under **Set up to play**:
+The library's shelf [**Ready to play**](/play/) has games by other people that UGM serves, each under a licence that allows it, and the games made in UGM. Press one, and it starts on the machine that it was written for. A few of them:
 
-- [NES](/play/?machine=nes): F-Sub, and RHDE: Furniture Fight
-- [Game Boy](/play/?machine=dmg): F-Sub, and Libbet and the Magic Floor
-- [Atari 8-bit computers](/play/?machine=atari8bit): Scorch
-- [Color Computer](/play/?machine=coco): Super Brickout, and Star Spores
-- [VIC-20](/play/?machine=vic20): Snakes
-- [ZX81](/play/?machine=zx81): Knights Quest, and Pirate Invaders
-- [Acorn Electron](/play/?machine=electron): Vertigo
-- [TIC-80](/play/?machine=tic80): Grow Quickly, and DYKER
-- [WASM-4](/play/?machine=wasm4): Kitty Game, and ZxZ
-
-The games made in UGM, such as [Hollow](/play/?machine=hollow) and [Ramble](/play/?machine=ramble), start at once.
+- [Zork I](/play/?machine=zmachine&play=zork1), the text adventure, on the Z-machine
+- [Dungeons of Noudar](/play/?machine=dos-pc&play=noudar) and [BlockDrop](/play/?machine=dos-pc&play=blkdrop), on the DOS PC
+- [Tobu Tobu Girl Deluxe](/play/?machine=cgb&play=tobu) and [µCity](/play/?machine=cgb&play=ucity), on the Game Boy Color
+- [Annalog](/play/?machine=nes&play=annalog) and [Thwaite](/play/?machine=nes&play=thwaite), on the NES
+- [Grimlight](/play/?machine=gba&play=grimlight), on the Game Boy Advance
+- [Scorch](/play/?machine=atari8bit&play=scorch), on the Atari 8-bit computers
+- [Knights Quest](/play/?machine=zx81&play=knights_quest), on the ZX81
+- [Hollow](/play/?machine=hollow) and [Ramble](/play/?machine=ramble), made in UGM
 
 ## What does not work yet
 

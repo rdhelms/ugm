@@ -1,5 +1,25 @@
 {
   "machine": "zmachine",
+  "games": {
+    "zork1": {
+      "served": "zork1_z3",
+      "setup": "A story",
+      "about": "You stand in an open field west of a white house. Type what you want to do in plain English, such as \"open mailbox\" or \"go north\", and find the treasures of an underground empire.",
+      "picture": {"at": 6, "press": [{"type": "open mailbox\n", "from": 2}]}
+    },
+    "zork2": {
+      "served": "zork2_z3",
+      "setup": "A story",
+      "about": "Further into the underground empire, where a wizard with a poor memory for spells follows you about. Type what you want to do in plain English, such as \"take lamp\" or \"go south\".",
+      "picture": {"at": 6, "press": [{"type": "take all\n", "from": 2}]}
+    },
+    "zork3": {
+      "served": "zork3_z3",
+      "setup": "A story",
+      "about": "The last part: at the foot of an endless stair, the Dungeon Master watches whether you are fit to take their place. Type what you want to do in plain English, such as \"take lamp\" or \"go south\".",
+      "picture": {"at": 6, "press": [{"type": "take lamp\n", "from": 2}]}
+    }
+  },
   "setups": [
     {
       "name": "A story",
@@ -15,5 +35,162 @@
         {"root": "zmachine_v8", "at": {"offset": 0, "hex": ["08"]}}
       ]
     }
-  ]
+  ],
+  "upstream": {
+    "zork1_license": {
+      "url": "https://raw.githubusercontent.com/historicalsource/zork1/97b7b3d68c075dd9af7da499c3e9690ada3471fd/LICENSE",
+      "bytes": 1066,
+      "sha256": "98a96c38494df4963951e32b81ec4effebe4c8a812ab8d9e7d185d59e86fe2fc"
+    },
+    "zork1_zork1_source_zip": {
+      "url": "https://codeload.github.com/historicalsource/zork1/zip/97b7b3d68c075dd9af7da499c3e9690ada3471fd",
+      "bytes": 246070,
+      "sha256": "860e7df1c89daaab005785544dc3a7d56ac0ccbf27e8017356b76f38cf81490b"
+    },
+    "zork1_zork1_z3": {
+      "url": "https://raw.githubusercontent.com/historicalsource/zork1/97b7b3d68c075dd9af7da499c3e9690ada3471fd/COMPILED/zork1.z3",
+      "bytes": 86838,
+      "sha256": "37084966477dff679282de42974b2077156b1bd68fad92a65d4ea94d8eb64d79"
+    },
+    "zork2_license": {
+      "url": "https://raw.githubusercontent.com/historicalsource/zork2/3da9661098809788a99cef00f00c865c6c204f96/LICENSE",
+      "bytes": 1066,
+      "sha256": "98a96c38494df4963951e32b81ec4effebe4c8a812ab8d9e7d185d59e86fe2fc"
+    },
+    "zork2_zork2_source_zip": {
+      "url": "https://codeload.github.com/historicalsource/zork2/zip/3da9661098809788a99cef00f00c865c6c204f96",
+      "bytes": 360557,
+      "sha256": "e010a58e1220c0f00dc81642f4d035be227c9ab2c640e02bbe4151ac7cc46c9b"
+    },
+    "zork2_zork2_z3": {
+      "url": "https://raw.githubusercontent.com/historicalsource/zork2/3da9661098809788a99cef00f00c865c6c204f96/COMPILED/zork2.z3",
+      "bytes": 92524,
+      "sha256": "3ae7d5558943e9721f3e4b273c8a7faec1a03a604e1ae4ee1cde472c21cb24ac"
+    },
+    "zork3_license": {
+      "url": "https://raw.githubusercontent.com/historicalsource/zork3/3ec9ed412b5f3cafe65d83c727d07db1fe4a86a8/LICENSE",
+      "bytes": 1066,
+      "sha256": "98a96c38494df4963951e32b81ec4effebe4c8a812ab8d9e7d185d59e86fe2fc"
+    },
+    "zork3_zork3_source_zip": {
+      "url": "https://codeload.github.com/historicalsource/zork3/zip/3ec9ed412b5f3cafe65d83c727d07db1fe4a86a8",
+      "bytes": 513862,
+      "sha256": "e0a69480b08243a784f468f9f4e624199a30074b3312ea4816c5d5db2a338ef7"
+    },
+    "zork3_zork3_z3": {
+      "url": "https://raw.githubusercontent.com/historicalsource/zork3/3ec9ed412b5f3cafe65d83c727d07db1fe4a86a8/COMPILED/zork3.z3",
+      "bytes": 87984,
+      "sha256": "b637a242865d059890184164ce8dec28554cc80901dcbf26c740b2d1ed0d4eb8"
+    }
+  },
+  "served": {
+    "zork1_z3": {
+      "name": "Zork I",
+      "about": "Zork I: The Great Underground Empire, a story for the Z-machine that Infocom published, as the compiled story file (COMPILED/zork1.z3) that is kept with its source",
+      "file": {
+        "path": "zork1.z3",
+        "from": "zork1_zork1_z3",
+        "steps": [],
+        "bytes": 86838,
+        "sha256": "37084966477dff679282de42974b2077156b1bd68fad92a65d4ea94d8eb64d79"
+      },
+      "parts": [
+        {
+          "name": "Zork I",
+          "licence": "MIT",
+          "notice": "Zork I, copyright (c) 2025 Microsoft, free software under the MIT License (its LICENSE), with no warranty. The licence is for the program and its source; it gives no right to the name Zork as a trademark.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "zork1_license",
+              "steps": [],
+              "bytes": 1066,
+              "sha256": "98a96c38494df4963951e32b81ec4effebe4c8a812ab8d9e7d185d59e86fe2fc"
+            }
+          ],
+          "source": [
+            {
+              "path": "zork1-source.zip",
+              "from": "zork1_zork1_source_zip",
+              "steps": [],
+              "bytes": 246070,
+              "sha256": "860e7df1c89daaab005785544dc3a7d56ac0ccbf27e8017356b76f38cf81490b"
+            }
+          ]
+        }
+      ]
+    },
+    "zork2_z3": {
+      "name": "Zork II",
+      "about": "Zork II: The Wizard of Frobozz, a story for the Z-machine that Infocom published, as the compiled story file (COMPILED/zork2.z3) that is kept with its source",
+      "file": {
+        "path": "zork2.z3",
+        "from": "zork2_zork2_z3",
+        "steps": [],
+        "bytes": 92524,
+        "sha256": "3ae7d5558943e9721f3e4b273c8a7faec1a03a604e1ae4ee1cde472c21cb24ac"
+      },
+      "parts": [
+        {
+          "name": "Zork II",
+          "licence": "MIT",
+          "notice": "Zork II, copyright (c) 2025 Microsoft, free software under the MIT License (its LICENSE), with no warranty. The licence is for the program and its source; it gives no right to the name Zork as a trademark.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "zork2_license",
+              "steps": [],
+              "bytes": 1066,
+              "sha256": "98a96c38494df4963951e32b81ec4effebe4c8a812ab8d9e7d185d59e86fe2fc"
+            }
+          ],
+          "source": [
+            {
+              "path": "zork2-source.zip",
+              "from": "zork2_zork2_source_zip",
+              "steps": [],
+              "bytes": 360557,
+              "sha256": "e010a58e1220c0f00dc81642f4d035be227c9ab2c640e02bbe4151ac7cc46c9b"
+            }
+          ]
+        }
+      ]
+    },
+    "zork3_z3": {
+      "name": "Zork III",
+      "about": "Zork III: The Dungeon Master, a story for the Z-machine that Infocom published, as the compiled story file (COMPILED/zork3.z3) that is kept with its source",
+      "file": {
+        "path": "zork3.z3",
+        "from": "zork3_zork3_z3",
+        "steps": [],
+        "bytes": 87984,
+        "sha256": "b637a242865d059890184164ce8dec28554cc80901dcbf26c740b2d1ed0d4eb8"
+      },
+      "parts": [
+        {
+          "name": "Zork III",
+          "licence": "MIT",
+          "notice": "Zork III, copyright (c) 2025 Microsoft, free software under the MIT License (its LICENSE), with no warranty. The licence is for the program and its source; it gives no right to the name Zork as a trademark.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "zork3_license",
+              "steps": [],
+              "bytes": 1066,
+              "sha256": "98a96c38494df4963951e32b81ec4effebe4c8a812ab8d9e7d185d59e86fe2fc"
+            }
+          ],
+          "source": [
+            {
+              "path": "zork3-source.zip",
+              "from": "zork3_zork3_source_zip",
+              "steps": [],
+              "bytes": 513862,
+              "sha256": "e0a69480b08243a784f468f9f4e624199a30074b3312ea4816c5d5db2a338ef7"
+            }
+          ]
+        }
+      ]
+    }
+  }
 }

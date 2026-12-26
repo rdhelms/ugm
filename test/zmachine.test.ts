@@ -43,6 +43,9 @@ function story(code: number[]): Uint8Array {
   word(0x0a, 0x40); // objects: 31 default properties, then object 1, whose properties are at 0xa0
   word(0x0c, 0x100); // globals
   word(0x0e, CODE); // static memory
+  word(0x18, 0x2f0); // abbreviations, of which there is one, "look"
+  word(0x2f0, 0x2f4 / 2);
+  s.set(zstring('look'), 0x2f4);
   word(0x1a, s.length / 2);
   word(0x40 + 62 + 7, 0xa0);
   s.set([1, 0x2e, 7], DICTIONARY);
@@ -99,6 +102,12 @@ test('zmachine: read takes a typed line, shows the status line, and looks its wo
   const screen = run(s, 10);
   assert.equal(screen[23], 'saytake lamp');
   assert.equal(screen[24], `2 ${DICTIONARY + 5 + 7} 0`);
+});
+
+test('zmachine: after a text whose last Z-character picks an abbreviation, the instruction that follows it runs', () => {
+  const s = new Session(design);
+  s.load('story', story([0xb2, 0x80, 0x20, 0xe5, 0x7f, 0x2e, ...quit])); // a space, abbreviation 0; print_char "."
+  assert.match(run(s, 2).join('\n'), / look\./);
 });
 
 test('zmachine: a saved game crosses the host boundary in the save memory, and restore continues from it', () => {
