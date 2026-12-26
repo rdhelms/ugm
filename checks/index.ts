@@ -14,6 +14,8 @@ import { vic20Wiring } from './vic20-wiring.ts';
 import { vic6560Chips } from './vic6560-chips.ts';
 import { MACHINE_TIERS } from './machine-tiers.ts';
 import { arm7tdmiSingleStep } from './arm7tdmi-singlesteptests.ts';
+import { arm946esSingleStep } from './arm946e-s-singlesteptests.ts';
+import { arm946esSkyemu } from './arm946e-s-skyemu.ts';
 import { wdc65816SingleStep } from './wdc65816-singlesteptests.ts';
 import { spc700SingleStep } from './spc700-singlesteptests.ts';
 import { m68000SingleStep } from './m68000-singlestep.ts';
@@ -345,7 +347,7 @@ export const CHECKS: Check[] = [
   z80SingleStep, z80Interrupts,
   sharedComponentCheck('z80-z80-of-zx48', 'z80', 'zx48', 'z80'),
   m68000SingleStep,
-  arm7tdmiSingleStep,
+  arm7tdmiSingleStep, arm946esSkyemu, arm946esSingleStep,
   wdc65816SingleStep,
   spc700SingleStep,
   sm83SingleStep,

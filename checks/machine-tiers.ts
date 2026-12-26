@@ -19,6 +19,7 @@ export const MACHINES = [
   'apple2',
   'arcadia-2001',
   'arm7tdmi',
+  'arm946e-s',
   'astrocade',
   'astrocade-arcade',
   'ata',
