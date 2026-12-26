@@ -154,9 +154,10 @@ export class Gamepads {
   private readonly places = new Map<number, number>();
   // The axes of each gamepad as they were when it was first seen: some, such as a trigger, rest at an end.
   private readonly rest = new Map<number, readonly number[]>();
+  private readonly using = new Set<number>(); // those that held a control at the last look
   private readonly onUsed: (g: Gamepad, joined: boolean) => void;
 
-  // onUsed: a control of the gamepad is held; joined: it is the first of it, which gives the gamepad its place.
+  // onUsed: a control of the gamepad is held after none was; joined: it is the first ever, which gives the gamepad its place.
   constructor(onUsed: (g: Gamepad, joined: boolean) => void) {
     this.onUsed = onUsed;
   }
@@ -177,13 +178,19 @@ export class Gamepads {
     for (const k of [...this.rest.keys()].filter((k) => !pads.some((g) => g.index === k))) {
       this.rest.delete(k);
       this.places.delete(k);
+      this.using.delete(k);
     }
     let first: { g: Gamepad; on: PadControl } | null = null;
     for (const g of pads) {
       if (!this.rest.has(g.index)) this.rest.set(g.index, [...g.axes]);
       const on = this.heldOn(g);
-      if (!on) continue;
+      if (!on) {
+        this.using.delete(g.index);
+        continue;
+      }
       first ??= { g, on };
+      if (this.using.has(g.index)) continue;
+      this.using.add(g.index);
       const joined = !this.places.has(g.index);
       if (joined) this.places.set(g.index, [...Array(this.places.size + 1).keys()].find((k) => ![...this.places.values()].includes(k))!);
       this.onUsed(g, joined);

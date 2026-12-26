@@ -1507,10 +1507,12 @@ window.addEventListener('keydown', (e) => {
 
 // ----- gamepads ----------------------------------------------------------------------------------------------------
 
-// The gamepads (gamepads.ts), and the one that the person played with last; null: they play with keys or by touch.
+// The gamepads (gamepads.ts), and the one whose buttons the page names: of those in use, the one that plays the first seat,
+// and of two that play the same, the last used; null: the person plays with keys or by touch.
 let playedWith: Gamepad | null = null;
 const gamepads = new Gamepads((g, joined) => {
-  if (playedWith === null || playedWith.index !== g.index) {
+  const place = (x: Gamepad) => gamepads.seatOf(x, controls?.seats.length ?? 0) ?? Infinity;
+  if (playedWith === null || (playedWith.index !== g.index && place(g) <= place(playedWith))) {
     playedWith = g;
     touch.putAway(true);
     renderHint();
