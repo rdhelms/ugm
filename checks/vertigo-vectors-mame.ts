@@ -37,7 +37,7 @@ function anything(seed: number, few: number): VectorRun {
 type Step = Partial<Record<'x' | 'a' | 'b' | 'dest' | 'inst' | 'cn' | 'rsel' | 'rwrite' | 'of' | 'iif' | 'oa' | 'jpos' | 'jmp' | 'jcon' | 'ma', number>>;
 const PLACE = { x: 44, a: 40, b: 36, dest: 33, inst: 27, cn: 26, rsel: 24, rwrite: 23, of: 20, iif: 18, oa: 16, jpos: 14, jmp: 12, jcon: 9, ma: 0 };
 const IDLE = { dest: 1, rsel: 1, rwrite: 1, of: 7, iif: 3, oa: 3, jpos: 1 };
-const step = (s: Step): bigint => Object.entries({ ...IDLE, ...s }).reduce((all, [k, v]) => all | (BigInt(v) << BigInt(PLACE[k as keyof typeof PLACE])), 0n);
+export const step = (s: Step): bigint => Object.entries({ ...IDLE, ...s }).reduce((all, [k, v]) => all | (BigInt(v) << BigInt(PLACE[k as keyof typeof PLACE])), 0n);
 
 // Lines whose ends, slopes, directions, colours and lengths are the memory's words, one after the other. Then the program waits until each is drawn.
 export function lines(seed: number): VectorRun {

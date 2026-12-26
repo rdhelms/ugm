@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { CONTROL, contentOf, controlOf, formatSets, holding, nearestSet, parseSets, setsIn, sha1, type Sets } from '../web/sets.ts';
+import { buttonName, cabinetPads, CONTROL, contentOf, controlOf, formatSets, holding, nearestSet, ownNames, parseSets, setsIn, sha1, type Sets } from '../web/sets.ts';
 import { waysToPlay } from '../web/ways.ts';
 import { setupsOf } from '../web/build.ts';
 import { root } from './load.ts';
@@ -24,8 +24,8 @@ const A = bytes(8, 1), B = bytes(8, 2), C = bytes(8, 3);
 const made: Sets = {
   machine: 'pacman-board', wiring: 'wiring', roms: [['a', 8, sha1(A)], ['b', 8, sha1(B)], ['c', 8, sha1(C)]], data: [['logic', [...bytes(4, 4)]]],
   sets: [
-    { name: 'first', title: 'First', year: '1980', maker: 'M', parent: null, root: 'pacman', wiring: [0x80, 0x9c, 0x40], data: [], fill: { gfx1: [255, 12] }, loads: [[0, 'maincpu', 0, 0, 8, 1, 1, 0], [1, 'maincpu', 1, 0, 8, 1, 1, 0], [1, 'gfx1', 4, 2, 4, 2, 2, 1]] },
-    { name: 'clone', title: 'Clone', year: '1981', maker: 'M', parent: 'first', root: 'pacman(A15 = 1)', wiring: [], data: [0], fill: {}, loads: [[2, 'maincpu', 0, 0, 8, 1, 0, 0], [1, 'gfx1', 0, 0, 8, 1, 0, 0]] },
+    { name: 'first', title: 'First', year: '1980', maker: 'M', parent: null, root: 'pacman', wiring: [0x80, 0x9c, 0x40], names: { 4: 'Jump' }, data: [], fill: { gfx1: [255, 12] }, loads: [[0, 'maincpu', 0, 0, 8, 1, 1, 0], [1, 'maincpu', 1, 0, 8, 1, 1, 0], [1, 'gfx1', 4, 2, 4, 2, 2, 1]] },
+    { name: 'clone', title: 'Clone', year: '1981', maker: 'M', parent: 'first', root: 'pacman(A15 = 1)', wiring: [], names: {}, data: [0], fill: {}, loads: [[2, 'maincpu', 0, 0, 8, 1, 0, 0], [1, 'gfx1', 0, 0, 8, 1, 0, 0]] },
   ],
 };
 const file = (name: string, bytes: Uint8Array, archive?: string) => ({ name, bytes, ...(archive ? { archive } : {}) });
@@ -52,11 +52,22 @@ test('a set\'s ROMs go where its loads say', () => {
   assert.deepEqual(parseSets(JSON.parse(formatSets(made)), 'made'), made);
 });
 
+test('a game shows the controls of its own cabinet, under its own names', () => {
+  const pad = (input: string) => ({ input, directions: { up: 0, down: 1, left: 2, right: 3 }, buttons: [4, 5, 12, 13].map((bit) => ({ bit, label: bit < 12 ? `Button ${bit - 3}` : bit === 12 ? 'Start' : 'Coin' })), sticks: [] });
+  // Its board reads the first player's button 1 and start, and buttons 1 and 3 of the second; and a dial that the first player's left and button 2 turn.
+  const game = { ...made.sets[0], wiring: [0x04, 0x8c, 0x14, 0x16, 0x40, 0x60], names: { 4: 'Jump', 5: 'Turn', 22: 'Dive' }, data: [1] };
+  const all: Sets = { ...made, data: [...made.data, ['turns', [2, 5, ...Array(10).fill(0), ...Array(3).fill([0x40, 0x40, ...Array(10).fill(0)]).flat()]]] };
+  const labels = (pads: ReturnType<typeof cabinetPads>) => pads.map((p) => [p.directions, ...p.buttons.map((b) => `${b.bit} ${b.label}`)]);
+  assert.deepEqual(labels(cabinetPads(all, game, ['p1', 'p2', 'p3'].map(pad))), [[{ up: null, down: null, left: 2, right: null }, '4 Jump', '5 Turn', '12 Start'], [null, '4 Jump', '6 Dive']]);
+  assert.deepEqual(parseSets(JSON.parse(formatSets({ ...all, sets: [game] })), 'names').sets, [game]);
+  assert.deepEqual(cabinetPads({ ...all, wiring: null }, game, [pad('p1')]), [pad('p1')]);
+});
+
 test('the drawings of a set make its display\'s glass', () => {
   const svg = new TextEncoder().encode('<svg width="4" height="2"><rect width="2" height="2" fill="red"><title>1.2.3</title></rect></svg>');
   const game: Sets = {
     machine: 'lcd-games', wiring: null, glass: 'glass', roms: [['a', 8, sha1(A)], ['a.svg', svg.length, sha1(svg)]], data: [],
-    sets: [{ name: 'game', title: 'Game', year: '1981', maker: 'M', parent: null, root: 'lcd_game', wiring: [], data: [], fill: {}, loads: [[0, 'rom', 0, 0, 8, 1, 0, 0]], glass: { columns: 5, rows: 4, number: [100, 16, 1], drawings: [[1, 1, 2, 4, 2]],
+    sets: [{ name: 'game', title: 'Game', year: '1981', maker: 'M', parent: null, root: 'lcd_game', wiring: [], names: {}, data: [], fill: {}, loads: [[0, 'rom', 0, 0, 8, 1, 0, 0]], glass: { columns: 5, rows: 4, number: [100, 16, 1], drawings: [[1, 1, 2, 4, 2]],
       coats: [{ red: 100, green: 0, blue: 0, covers: false, x: 2, y: 0, width: 3, height: 4 }, { red: 1, green: 2, blue: 3, covers: true, x: 0, y: 3, width: 2, height: 1 }] } }],
   };
   assert.deepEqual(parseSets(JSON.parse(formatSets(game)), 'game'), game);
@@ -112,6 +123,8 @@ GAME( 1984, g, 0, m, b, s_state, empty_init, ROT0, "Maker", "Title, (World)", MA
   assert.deepEqual(d.roms.get('g')!.roms[0].loads.map((l) => [l.at, l.from, l.count, l.group, l.skip]), [[1, 0, 8, 1, 1], [0x11, 8, 8, 1, 1]]);
   assert.equal(d.roms.get('g')!.roms[0].bytes, 16);
   assert.deepEqual(portsOf(d, 'b').get('IN0')!.map((b) => [controlOf(b!.type, b!.player), b!.idle]), [[29, 1], [29, 1], [12, 1], [null, 0], [null, 1]]);
+  assert.equal(portsOf(d, 'a').get('IN0')![2]!.name, 'Fire, (all)');
+  assert.deepEqual([buttonName('P2 Smart Bomb Button'), ownNames({ 4: 'Fire', 5: 'Button 2', 20: 'Fire', 21: 'Dive' })], ['Smart Bomb', { 4: 'Fire', 21: 'Dive' }]);
   assert.deepEqual([controlOf('IPT_BUTTON2', 2), controlOf('IPT_UNKNOWN', null), CONTROL.none], [21, null, 0x40]);
 });
 

@@ -74,7 +74,7 @@ export async function addSelectAGame(to: Sets): Promise<void> {
       return [[rom, storages[area], 0, 0, size, 1, 0, 0], ...(more ? [[rom, 'rom', Number(more[1]), size, rest, 1, 0, 0] as Load] : [])];
     });
     const chip = loads.some((l) => l[1] === 'micro') ? TMS1670 : HD38800;
-    return { chip, set: { name, title: `${field('description')} (Select-A-Game Machine)`, year: field('year'), maker: field('publisher'), parent: null, root: chip.root, wiring: [], data: [], fill: {}, loads } };
+    return { chip, set: { name, title: `${field('description')} (Select-A-Game Machine)`, year: field('year'), maker: field('publisher'), parent: null, root: chip.root, wiring: [], names: {}, data: [], fill: {}, loads } };
   });
   const boards = new Map([HD38800, TMS1670].map((c) => [c, to.data.push(['board', board(c)]) - 1]));
   const drawing = to.roms.length + (to.drawings ??= []).push(DRAWING) - 1;

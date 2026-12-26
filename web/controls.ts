@@ -93,6 +93,28 @@ const AT_REST = 0.1; // a gamepad's stick this near to its centre is at rest: fe
 const TAP_HOLD = 60; // milliseconds
 const TAP_GAP = 40;
 
+// The label of each control of these pads, by its input and bit.
+function labelsOf(pads: Pad[]): Map<string, string> {
+  const labels = new Map<string, string>();
+  for (const p of pads) {
+    for (const d of DIRECTIONS) {
+      const bit = p.directions?.[d];
+      if (bit != null) labels.set(`${p.input}/${bit}`, d[0].toUpperCase() + d.slice(1));
+    }
+    for (const b of p.buttons) labels.set(`${p.input}/${b.bit}`, b.label);
+  }
+  return labels;
+}
+
+// The same bindings under the labels that these pads give, and without a label for a control that none of them has.
+export function labelled(bindings: Binding[], pads: Pad[]): Binding[] {
+  const labels = labelsOf(pads);
+  return bindings.map(({ label: _, ...b }) => {
+    const label = labels.get(`${b.port}/${b.bit}`);
+    return label === undefined ? b : { ...b, label };
+  });
+}
+
 // byName: buttons whose label NAMED_BUTTONS names take its keys; false gives the defaults from before it existed.
 export function defaultBindings(ports: { name: string; width: number }[], keyboards: Keyboard[] = [], pads: Pad[] = [], places: Places[] = [], byName = true): Binding[] {
   const at = (port: string, bit: number) => `${port}/${bit}`;
@@ -108,15 +130,8 @@ export function defaultBindings(ports: { name: string; width: number }[], keyboa
   const buttons = DEFAULT_PAD.slice();
   // The first pad's controls, and the label of every pad's controls.
   const given = new Map<string, { key: string | null; pad: PadControl | null }>();
-  const labels = new Map<string, string>();
+  const labels = labelsOf(pads);
   const first = pads[0];
-  for (const p of pads) {
-    for (const d of DIRECTIONS) {
-      const bit = p.directions?.[d];
-      if (bit != null) labels.set(at(p.input, bit), d[0].toUpperCase() + d.slice(1));
-    }
-    for (const b of p.buttons) labels.set(at(p.input, b.bit), b.label);
-  }
   if (first) {
     const take = <T>(list: T[], x: T): T => {
       const k = list.indexOf(x);

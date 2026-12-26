@@ -222,7 +222,16 @@ component left_alone {
   wire held: u8;
   wire cell: u8;
   wire part: u8;
+  wire wired: u8;
+  fn closed(at: u8) -> u8 {
+    var all: u8 = 0;
+    for i: u4 in 0..8 {
+      if (at >> i)[0] == 1 { all = all ^ (m[i[2:0]] + zext(i, 8)); }
+    }
+    return all;
+  }
   comb {
+    wired = closed(b);
     slow = (b * 3 + 5) ^ (b >> 2);
     held = zext(pad, 8) * 7 + (zext(pad, 8) ^ 0x55);
     cell = m[2] + m[left[2:0]] * 3 + (slow ^ held);
@@ -230,7 +239,7 @@ component left_alone {
   }
   tick {
     a = a + 1;
-    n = n + slow + held + cell + part;
+    n = n + slow + held + cell + part + wired;
     if a[1:0] == 0 { b = b + slow; }
     if a[2:0] == 5 { m[pad[2:0]] = a; return; }
     if a[3:0] == 6 { left = left + 1; }

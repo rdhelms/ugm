@@ -14,7 +14,8 @@
 //   glass     optional: the storage that takes the glass of the set's display (glass.ts)
 //   drawings  optional: drawings of displays that are in no ROM, each an SVG text; their places come after those of `roms`
 //   sets      each: `name` (MAME's, which an archive of the set bears), `title`, `year`, `maker`, `parent` (optional: the
-//             name of the set whose ROMs this one shares), `root` (the machine's root for it), `wiring` (when the machine has a storage for it), `data` (optional: places in `data`), `fill` (optional:
+//             name of the set whose ROMs this one shares), `root` (the machine's root for it), `wiring` (when the machine has a storage for it), `names` (optional: what the cabinet's buttons do, by the
+//             control's number in the wiring; a player's button without a name does what the first player's does), `data` (optional: places in `data`), `fill` (optional:
 //             by a storage's name, the byte that it holds where no ROM goes, else 0, and its size in bytes), and `loads`: each [a ROM's
 //             place in `roms`, a storage, where in it the first byte goes, the first byte taken of the ROM, how many
 //             bytes, and, when they are not one after another in their order, how many go together, how many bytes are
@@ -29,17 +30,19 @@
 //
 // The ways that a person's files are sets are found by `setsIn`, and `storagesOf` puts the files of one together.
 
+import type { Pad } from './controls.ts';
 import { isLarge, startOf, type FileBytes } from './files.ts';
 import { glassOf, type Coat } from './glass.ts';
 
 export type Load = [rom: number, storage: string, at: number, from: number, count: number, group?: number, skip?: number, reverse?: number];
 export type Glass = { columns: number; rows: number; number: number[]; drawings: [rom: number, x: number, y: number, width: number, height: number][]; coats: Coat[] };
-export type GameSet = { name: string; title: string; year: string; maker: string; parent: string | null; root: string; wiring: number[]; data: number[]; fill: Record<string, [byte: number, bytes: number]>; loads: Load[]; glass?: Glass };
+export type GameSet = { name: string; title: string; year: string; maker: string; parent: string | null; root: string; wiring: number[]; names: Record<number, string>; data: number[]; fill: Record<string, [byte: number, bytes: number]>; loads: Load[]; glass?: Glass };
 export type Sets = { machine: string; wiring: string | null; glass?: string; drawings?: string[]; roms: [name: string, bytes: number, sha1: string][]; data: [storage: string, bytes: number[]][]; sets: GameSet[] };
 
 export const CONTROLS = ['up', 'down', 'left', 'right', 'button 1', 'button 2', 'button 3', 'button 4', 'button 5', 'button 6', 'button 7', 'button 8', 'start', 'coin', 'service', 'tilt'];
 export const CONTROL = { none: 0x40 };
 export const INVERT = 0x80;
+export const isButton = (control: number): boolean => control < 64 && control % 16 >= 4 && control % 16 < 12;
 
 // The control that MAME calls by this type for this player (null: the type's own), or null when it is none of a pad's.
 export function controlOf(type: string, player: number | null): number | null {
@@ -51,12 +54,16 @@ export function controlOf(type: string, player: number | null): number | null {
   return 16 * ((m[4] ? Number(m[4]) : player ?? 1) - 1) + at;
 }
 
+// A button as MAME calls it, without the player and the word button; and the names that a set keeps: not a mere number, nor what player 1's button is called too.
+export const buttonName = (name: string): string => name.replace(/^(%p|P[1-4]) /, '').replace(/ Button$/, '');
+export const ownNames = (names: Record<number, string>): Record<number, string> => Object.fromEntries(Object.entries(names).filter(([c, name]) => !/^Button \d+$/.test(name) && (Number(c) < 16 || names[Number(c) % 16] !== name)));
+
 const hex = (bytes: ArrayLike<number>): string => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
 export function formatSets(s: Sets): string {
   const row = (x: GameSet) => JSON.stringify({
     name: x.name, title: x.title, year: x.year, maker: x.maker, ...(x.parent === null ? {} : { parent: x.parent }), root: x.root,
-    ...(s.wiring === null ? {} : { wiring: hex(x.wiring) }), ...(x.data.length > 0 ? { data: x.data } : {}), ...(Object.keys(x.fill).length > 0 ? { fill: x.fill } : {}),
+    ...(s.wiring === null ? {} : { wiring: hex(x.wiring) }), ...(Object.keys(x.names).length > 0 ? { names: x.names } : {}), ...(x.data.length > 0 ? { data: x.data } : {}), ...(Object.keys(x.fill).length > 0 ? { fill: x.fill } : {}),
     loads: x.loads.map((l) => (l[5] === 1 && l[6] === 0 ? l.slice(0, 5) : l)), ...(x.glass ? { glass: [x.glass.columns, x.glass.rows, ...x.glass.number, ...x.glass.drawings, ...x.glass.coats.map((c) => [c.red, c.green, c.blue, Number(c.covers), c.x, c.y, c.width, c.height])] } : {}),
   });
   return `{\n"machine": ${JSON.stringify(s.machine)},\n${s.wiring === null ? '' : `"wiring": ${JSON.stringify(s.wiring)},\n`}${s.glass === undefined ? '' : `"glass": ${JSON.stringify(s.glass)},\n`}${s.drawings === undefined ? '' : `"drawings": ${JSON.stringify(s.drawings)},\n`}"roms": [\n${s.roms.map((r) => JSON.stringify(r)).join(',\n')}\n],\n${s.data.length > 0 ? `"data": [\n${s.data.map(([storage, bytes]) => JSON.stringify([storage, bytes.length > 1024 ? { base64: btoa(String.fromCharCode(...bytes)) } : hex(bytes)])).join(',\n')}\n],\n` : ''}"sets": [\n${s.sets.map(row).join(',\n')}\n]\n}\n`;
@@ -84,7 +91,7 @@ export function parseSets(data: unknown, file: string): Sets {
   const own = (d.data ?? []).map((x, i): Sets['data'][0] => [text(x[0], `data ${i}: storage`), dataBytes(x[1], `data ${i}`)]);
   const sets = d.sets.map((s): GameSet => {
     const name = text(s.name, 'a set: name');
-    for (const k of Object.keys(s)) if (!['name', 'title', 'year', 'maker', 'parent', 'root', 'wiring', 'data', 'fill', 'loads', 'glass'].includes(k)) fail(`${name}: unknown field "${k}"`);
+    for (const k of Object.keys(s)) if (!['name', 'title', 'year', 'maker', 'parent', 'root', 'wiring', 'names', 'data', 'fill', 'loads', 'glass'].includes(k)) fail(`${name}: unknown field "${k}"`);
     const uses = ((s.data ?? []) as unknown[]).map((i) => (whole(i, `${name}: data`) < own.length ? i as number : fail(`${name}: data ${i} is not in the list`)));
     const loads = (s.loads as unknown[][]).map((l): Load => {
       if (l.length !== 5 && l.length !== 8) fail(`${name}: a load has ${l.length} parts`);
@@ -94,6 +101,7 @@ export function parseSets(data: unknown, file: string): Sets {
       if (whole(group, `${name}: group`) < 1) fail(`${name}: a group of nothing`);
       return [rom as number, text(storage, `${name}: a load's storage`), whole(at, `${name}: at`), from as number, count as number, group as number, whole(skip, `${name}: skip`), whole(reverse, `${name}: reverse`)];
     });
+    const names = Object.fromEntries(Object.entries((s.names ?? {}) as Record<string, unknown>).map(([c, v]) => [/^\d+$/.test(c) && isButton(Number(c)) ? Number(c) : fail(`${name}: names: ${c} is no button`), text(v, `${name}: the name of button ${c}`)]));
     const drawn = (s.glass ?? []) as unknown[];
     if ((s.glass === undefined) !== (d.glass === undefined) || (s.glass !== undefined && drawn.length < 6)) fail(`${name}: a glass, or its storage, is missing`);
     const [columns, rows, a, b, c] = drawn.slice(0, 5).map((v) => whole(v, `${name}: glass`));
@@ -104,7 +112,7 @@ export function parseSets(data: unknown, file: string): Sets {
     const coats = parts.filter((p) => p.length === 8).map(([red, green, blue, covers, x, y, width, height]): Coat => ({ red, green, blue, covers: covers === 1, x, y, width, height }));
     return {
       name, title: text(s.title, `${name}: title`), year: text(s.year, `${name}: year`), maker: text(s.maker, `${name}: maker`), parent: s.parent === undefined ? null : text(s.parent, `${name}: parent`),
-      root: text(s.root, `${name}: root`), wiring: s.wiring === undefined && d.wiring === undefined ? [] : bytes(s.wiring, `${name}: wiring`), data: uses, fill: (s.fill ?? {}) as GameSet['fill'], loads, ...(s.glass === undefined ? {} : { glass: { columns, rows, number: [a, b, c], drawings, coats } }),
+      root: text(s.root, `${name}: root`), wiring: s.wiring === undefined && d.wiring === undefined ? [] : bytes(s.wiring, `${name}: wiring`), names, data: uses, fill: (s.fill ?? {}) as GameSet['fill'], loads, ...(s.glass === undefined ? {} : { glass: { columns, rows, number: [a, b, c], drawings, coats } }),
     };
   });
   if (new Set(sets.map((s) => s.name)).size !== sets.length) fail('two sets have the same name');
@@ -226,4 +234,27 @@ export function holding(wiring: ArrayLike<number>, closed: number, first = 0): n
     if (Math.floor(closed / 2 ** i) % 2 === 1 && (w & CONTROL.none) === 0) p[(w >> 4) & 3] |= 1 << (w & 15);
   }
   return p;
+}
+
+// The pads of a board's description, `p1` to `p4`, as the cabinet of a set has them: only the controls that it is wired for, or that turn
+// one of its dials, sticks and pedals (cabinet_axes), with the names that the set gives its buttons. A last pad without any is left out.
+export function cabinetPads(all: Sets, set: GameSet, pads: Pad[]): Pad[] {
+  const axes = set.data.map((i) => all.data[i]).filter(([storage]) => storage === 'turns').flatMap(([, bytes]) => bytes.filter((_, i) => i % 12 < 2));
+  const used = new Set([...set.wiring, ...axes].filter((w) => (w & CONTROL.none) === 0).map((w) => w & 0x3f));
+  const out = pads.map((p): Pad => {
+    const player = /^p([1-4])$/.exec(p.input);
+    if (!player || all.wiring === null) return p;
+    const first = 16 * (Number(player[1]) - 1);
+    const has = (bit: number | null | undefined): boolean => bit != null && used.has(first + bit);
+    const directions = p.directions && Object.fromEntries(Object.entries(p.directions).map(([d, bit]) => [d, has(bit) ? bit : null])) as Pad['directions'];
+    const labels = new Map(p.buttons.map((b) => [b.bit, b.label]));
+    for (let bit = 4; bit < 12; bit++) {
+      const name = set.names[first + bit] ?? set.names[bit] ?? labels.get(bit) ?? `Button ${bit - 3}`;
+      if (has(bit)) labels.set(bit, name);
+    }
+    const buttons = [...labels].filter(([bit]) => has(bit)).sort(([a], [b]) => a - b).map(([bit, label]) => ({ bit, label }));
+    return { ...p, directions: directions && Object.values(directions).some((bit) => bit !== null) ? directions : null, buttons };
+  });
+  while (out.length > 1 && out.at(-1)!.directions === null && out.at(-1)!.buttons.length === 0 && out.at(-1)!.sticks.length === 0) out.pop();
+  return out;
 }

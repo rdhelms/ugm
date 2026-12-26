@@ -642,7 +642,7 @@ class Generator {
   // The expression nodes of the values that a settle computes after the same test of changes as `step`, from it on.
   private settledWith(step: Step): number {
     let n = 0;
-    for (let i = this.order!.indexOf(step); i < this.order!.length && this.order![i].mask === step.mask; i++) n += nodes(this.order![i].value);
+    for (let i = this.order!.indexOf(step); i < this.order!.length && this.order![i].mask === step.mask; i++) n += nodes(this.order![i].value, this.d.fns);
     return n;
   }
 
@@ -1954,16 +1954,19 @@ function settleOrder(a: Analysis, guard: (Literal[] | null)[], masks: (bigint | 
   for (let i = 0; i < out.length;) {
     let j = i;
     let n = 0;
-    for (; j < out.length && out[j].mask === out[i].mask; j++) n += nodes(out[j].value);
+    for (; j < out.length && out[j].mask === out[i].mask; j++) n += nodes(out[j].value, d.fns);
     if (out[i].mask !== null && n < LEAST_GROUP) for (let k = i; k < j; k++) out[k] = { ...out[k], mask: null };
     i = j;
   }
   return out;
 }
 
-function nodes(e: I.Expr): number {
+// The nodes of an expression, and those in the loops of each fn that it calls: one without a loop costs about as much as
+// the test that would skip it.
+function nodes(e: I.Expr, fns: I.Routine[]): number {
   let n = 1;
-  forChildren(e, (x) => { n += nodes(x); });
+  if (e.k === 'call') statements(fns[e.fn].body, (s) => { if (s.k === 'for') n += bodySize(s.body); });
+  forChildren(e, (x) => { n += nodes(x, fns); });
   return n;
 }
 
