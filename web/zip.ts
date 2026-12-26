@@ -114,29 +114,47 @@ export async function ungzipped<F extends { name: string; bytes: FileBytes }>(f:
   return { name: f.name.replace(/\.gz$/i, ''), bytes: await readBytes(file, said) };
 }
 
+type Entry = { name: string; method: number; packed: number; size: number; local: number };
+// The entries that a zip archive's central directory lists, or null when it is damaged.
+function listed(directory: Uint8Array, count: number): Entry[] | null {
+  const v = new DataView(directory.buffer, directory.byteOffset, directory.byteLength);
+  const out: Entry[] = [];
+  let at = 0;
+  for (let left = count; left > 0; left--) {
+    if (at + 46 > directory.length || v.getUint32(at, true) !== 0x02014b50) return null;
+    const nameLength = v.getUint16(at + 28, true);
+    out.push({ name: new TextDecoder().decode(directory.subarray(at + 46, at + 46 + nameLength)), method: v.getUint16(at + 10, true), packed: v.getUint32(at + 20, true), size: v.getUint32(at + 24, true), local: v.getUint32(at + 42, true) });
+    at += 46 + nameLength + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+  }
+  return out;
+}
+// Where a zip archive's end of central directory record is in `tail`, which ends as the archive does, or -1.
+function endIn(tail: Uint8Array): number {
+  let end = tail.length - 22;
+  while (end >= 0 && !(tail[end] === 0x50 && tail[end + 1] === 0x4b && tail[end + 2] === 5 && tail[end + 3] === 6)) end--;
+  return Math.max(end, -1);
+}
+// The names of the files that a zip archive holds; none when the bytes are no such archive.
+export function zipNames(data: Uint8Array): string[] {
+  const end = endIn(data.subarray(Math.max(0, data.length - 22 - 0xffff)));
+  if (end < 0) return [];
+  const e = Math.max(0, data.length - 22 - 0xffff) + end;
+  const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  return (listed(data.subarray(v.getUint32(e + 16, true), v.getUint32(e + 16, true) + v.getUint32(e + 12, true)), v.getUint16(e + 10, true)) ?? []).map((x) => x.name).filter((name) => !name.endsWith('/'));
+}
+
 async function entries<T extends { length: number }>(length: number, read: (at: number, count: number) => Promise<Uint8Array>, take: (at: number, count: number, stored: boolean) => Promise<T>): Promise<Archive<T>> {
   const fail = (why: string): never => { throw new Error(`not a zip archive this page can read: ${why}`); };
   const view = (b: Uint8Array) => new DataView(b.buffer, b.byteOffset, b.byteLength);
   const tail = await read(Math.max(0, length - 22 - 0xffff), 22 + 0xffff);
   const t = view(tail);
-  let end = tail.length - 22;
-  while (end >= 0 && t.getUint32(end, true) !== 0x06054b50) end--;
+  const end = endIn(tail);
   if (end < 0) fail('it has no end of central directory');
   const dec = new TextDecoder();
   const comment = dec.decode(tail.subarray(end + 22, end + 22 + t.getUint16(end + 20, true)));
   const directory = await read(t.getUint32(end + 16, true), t.getUint32(end + 12, true));
-  const v = view(directory);
   const files: { name: string; bytes: T }[] = [];
-  let at = 0;
-  for (let left = t.getUint16(end + 10, true); left > 0; left--) {
-    if (at + 46 > directory.length || v.getUint32(at, true) !== 0x02014b50) fail('its central directory is damaged');
-    const method = v.getUint16(at + 10, true);
-    const packed = v.getUint32(at + 20, true);
-    const size = v.getUint32(at + 24, true);
-    const nameLength = v.getUint16(at + 28, true);
-    const local = v.getUint32(at + 42, true);
-    const name = dec.decode(directory.subarray(at + 46, at + 46 + nameLength));
-    at += 46 + nameLength + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
+  for (const { name, method, packed, size, local } of listed(directory, t.getUint16(end + 10, true)) ?? fail('its central directory is damaged')) {
     if (name.endsWith('/')) continue;
     const head = await read(local, 30);
     if (head.length < 30 || view(head).getUint32(0, true) !== 0x04034b50) fail(`the entry ${name} is damaged`);

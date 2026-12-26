@@ -1,0 +1,835 @@
+// Turns sound of MPEG's layer III (ISO/IEC 11172-3 and 13818-3, and the lower rates that others added), known as MP3, into
+// samples, a frame at a time. It can go on with several sounds in turn, each of which has a number.
+component mp3(FROM: u32 = 65536, VOICES: u32 = 1) {
+  mem source: u8[FROM];
+  reg task: u1;                // 1 is written to begin, and is 0 again at the end
+  reg from: u32;               // where the frame is looked for, and then where what comes after it is
+  reg limit: u32;              // where the data end
+  reg voice: u32;              // which sound it belongs to
+  reg fresh: u1;               // it is the first frame of its sound, or comes after a gap
+  mem made: u16[2304];         // the samples, left and right in turn
+  reg made_n: u32;             // how many there are for each ear: 0 if there was no frame
+  reg rate: u32;               // for how many in a second
+
+  // How many frequencies each band has, for each sampling rate, from 11025 on: 22 bands of long blocks, 39 of short ones, and those
+  // of blocks with both. 0 ends a list.
+  const BANDS_LONG: u8[184] = [
+    6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 38, 46, 52, 60, 68, 58, 54, 0, 12, 12, 12, 12, 12, 12, 16, 20,
+    24, 28, 32, 40, 48, 56, 64, 76, 90, 2, 2, 2, 2, 2, 0, 6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 38, 46,
+    52, 60, 68, 58, 54, 0, 6, 6, 6, 6, 6, 6, 8, 10, 12, 14, 16, 18, 22, 26, 32, 38, 46, 54, 62, 70, 76, 36, 0, 6, 6, 6,
+    6, 6, 6, 8, 10, 12, 14, 16, 20, 24, 28, 32, 38, 46, 52, 60, 68, 58, 54, 0, 4, 4, 4, 4, 4, 4, 6, 6, 8, 8, 10, 12, 16,
+    20, 24, 28, 34, 42, 50, 54, 76, 158, 0, 4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 10, 12, 16, 18, 22, 28, 34, 40, 46, 54, 54,
+    192, 0, 4, 4, 4, 4, 4, 4, 6, 6, 8, 10, 12, 16, 20, 24, 30, 38, 46, 56, 68, 84, 102, 26, 0
+  ];
+  const BANDS_SHORT: u8[320] = [
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 30, 30, 30,
+    40, 40, 40, 18, 18, 18, 0, 8, 8, 8, 8, 8, 8, 8, 8, 8, 12, 12, 12, 16, 16, 16, 20, 20, 20, 24, 24, 24, 28, 28, 28,
+    36, 36, 36, 2, 2, 2, 2, 2, 2, 2, 2, 2, 26, 26, 26, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 6, 6, 6, 8, 8, 8, 10, 10,
+    10, 14, 14, 14, 18, 18, 18, 26, 26, 26, 32, 32, 32, 42, 42, 42, 18, 18, 18, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6,
+    8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 32, 32, 32, 44, 44, 44, 12, 12, 12, 0, 4, 4, 4,
+    4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 30, 30, 30, 40, 40,
+    40, 18, 18, 18, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18,
+    18, 22, 22, 22, 30, 30, 30, 56, 56, 56, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 6, 6, 6, 10, 10, 10, 12, 12,
+    12, 14, 14, 14, 16, 16, 16, 20, 20, 20, 26, 26, 26, 66, 66, 66, 0, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 6, 6, 6, 8,
+    8, 8, 12, 12, 12, 16, 16, 16, 20, 20, 20, 26, 26, 26, 34, 34, 34, 42, 42, 42, 12, 12, 12, 0
+  ];
+  const BANDS_MIXED: u8[320] = [
+    6, 6, 6, 6, 6, 6, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 30, 30, 30, 40, 40,
+    40, 18, 18, 18, 0, 0, 0, 0, 12, 12, 12, 12, 12, 12, 12, 12, 12, 16, 16, 16, 20, 20, 20, 24, 24, 24, 28, 28, 28, 36,
+    36, 36, 2, 2, 2, 2, 2, 2, 2, 2, 2, 26, 26, 26, 0, 0, 0, 0, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 6, 8, 8, 8, 10, 10, 10,
+    14, 14, 14, 18, 18, 18, 26, 26, 26, 32, 32, 32, 42, 42, 42, 18, 18, 18, 0, 0, 0, 0, 6, 6, 6, 6, 6, 6, 6, 6, 6, 8, 8,
+    8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 32, 32, 32, 44, 44, 44, 12, 12, 12, 0, 0, 0, 0, 6, 6,
+    6, 6, 6, 6, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18, 18, 18, 24, 24, 24, 30, 30, 30, 40, 40, 40,
+    18, 18, 18, 0, 0, 0, 0, 4, 4, 4, 4, 4, 4, 6, 6, 4, 4, 4, 6, 6, 6, 8, 8, 8, 10, 10, 10, 12, 12, 12, 14, 14, 14, 18,
+    18, 18, 22, 22, 22, 30, 30, 30, 56, 56, 56, 0, 0, 4, 4, 4, 4, 4, 4, 6, 6, 4, 4, 4, 6, 6, 6, 6, 6, 6, 10, 10, 10, 12,
+    12, 12, 14, 14, 14, 16, 16, 16, 20, 20, 20, 26, 26, 26, 66, 66, 66, 0, 0, 4, 4, 4, 4, 4, 4, 6, 6, 4, 4, 4, 6, 6, 6,
+    8, 8, 8, 12, 12, 12, 16, 16, 16, 20, 20, 20, 26, 26, 26, 34, 34, 34, 42, 42, 42, 12, 12, 12, 0, 0
+  ];
+  // How many scale factors there are in each of up to 4 groups.
+  const GROUPS: u8[84] = [
+    6, 5, 5, 5, 6, 5, 5, 5, 6, 5, 7, 3, 11, 10, 0, 0, 7, 7, 7, 0, 6, 6, 6, 3, 8, 8, 5, 0, 8, 9, 6, 12, 6, 9, 9, 9, 6, 9,
+    12, 6, 15, 18, 0, 0, 6, 15, 12, 0, 6, 12, 9, 6, 6, 18, 9, 0, 9, 9, 6, 12, 9, 9, 9, 9, 9, 9, 12, 6, 18, 18, 0, 0, 12,
+    12, 12, 0, 12, 9, 9, 6, 15, 12, 9, 0
+  ];
+  // Codes of pairs, as minimp3 has them. An entry is a leaf: 11..8 its length, 7..4 and 3..0 the two numbers. Or it is below 0,
+  // and leads to further entries.
+  const PAIRS: u16[2164] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 785, 785, 785, 785,
+    784, 784, 784, 784, 513, 513, 513, 513, 513, 513, 513, 513, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256,
+    256, 256, 256, 256, 256, 0xFF01, 1313, 1298, 1282, 785, 785, 785, 785, 784, 784, 784, 784, 769, 769, 769, 769, 256,
+    256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 290, 288, 0xFF01, 1313, 1298, 1282, 769,
+    769, 769, 769, 529, 529, 529, 529, 529, 529, 529, 529, 528, 528, 528, 528, 528, 528, 528, 528, 512, 512, 512, 512,
+    512, 512, 512, 512, 290, 288, 0xFF03, 0xFEC2, 0xFEA1, 0xFE91, 785, 785, 785, 785, 784, 784, 784, 784, 769, 769, 769,
+    769, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 819, 818, 547, 547, 275, 275,
+    275, 275, 561, 560, 515, 546, 289, 274, 288, 258, 0xFF02, 0xFEE1, 1329, 1299, 1314, 1312, 1057, 1057, 1042, 1042,
+    1026, 1026, 784, 784, 784, 784, 529, 529, 529, 529, 529, 529, 529, 529, 769, 769, 769, 769, 768, 768, 768, 768, 563,
+    560, 306, 306, 291, 259, 0xFF04, 0xFE63, 0xFE23, 0xFDE2, 1298, 0xFDC1, 1041, 1041, 784, 784, 784, 784, 769, 769,
+    769, 769, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 0xFE81, 0xFE71, 1107,
+    1092, 1106, 1061, 849, 849, 789, 789, 1104, 1091, 773, 773, 1076, 1075, 341, 340, 325, 309, 834, 804, 577, 577, 532,
+    532, 516, 516, 832, 818, 803, 816, 561, 561, 531, 531, 515, 546, 289, 289, 288, 258, 0xFF04, 0xFE53, 0xFE13, 0xFDD1,
+    1057, 1057, 1042, 1042, 529, 529, 529, 529, 529, 529, 529, 529, 784, 784, 784, 784, 769, 769, 769, 769, 512, 512,
+    512, 512, 512, 512, 512, 512, 0xFE82, 1077, 0xFE61, 1106, 1061, 1104, 849, 849, 789, 789, 1091, 1076, 1029, 1075,
+    834, 834, 597, 581, 340, 340, 339, 324, 804, 833, 532, 532, 832, 772, 818, 803, 817, 787, 816, 771, 290, 290, 290,
+    290, 288, 258, 0xFF03, 0xFEA3, 0xFE62, 0xFE41, 0xFE31, 1329, 1299, 0xFE21, 1314, 1312, 1057, 1057, 1042, 1042, 1026,
+    1026, 785, 785, 785, 785, 784, 784, 784, 784, 769, 769, 769, 769, 768, 768, 768, 768, 0xFEC1, 851, 821, 0xFEB1, 836,
+    850, 805, 849, 341, 340, 325, 336, 533, 533, 579, 579, 564, 564, 773, 832, 578, 548, 563, 516, 321, 276, 306, 291,
+    304, 259, 0xFF05, 0xFDC4, 0xFD23, 0xFCC2, 0xFCA1, 0xFC91, 1041, 1041, 784, 784, 784, 784, 769, 769, 769, 769, 256,
+    256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 0xFE01, 0xFDF1, 0xFDE1, 1396, 1351, 1381,
+    1366, 1395, 1335, 1380, 0xFDD1, 1334, 1138, 1138, 1063, 1063, 1350, 1392, 1031, 1031, 1062, 1062, 1364, 1363, 1120,
+    1120, 1333, 1348, 881, 881, 881, 881, 375, 374, 359, 373, 343, 358, 341, 325, 791, 791, 1123, 1122, 0xFD41, 1105,
+    1045, 0xFD31, 865, 865, 790, 790, 774, 774, 1104, 1029, 338, 293, 323, 308, 0xFCE1, 0xFCD1, 833, 788, 772, 818, 803,
+    816, 322, 292, 307, 320, 561, 531, 515, 546, 289, 274, 288, 258, 0xFF05, 0xFDF3, 0xFDA3, 0xFD53, 0xFD03, 0xFCC1,
+    0xFCB2, 1298, 1057, 1057, 1312, 1282, 785, 785, 785, 785, 784, 784, 784, 784, 769, 769, 769, 769, 512, 512, 512,
+    512, 512, 512, 512, 512, 1399, 1398, 1383, 1367, 1382, 1396, 1351, 0xFE01, 1381, 1366, 1139, 1139, 1079, 1079, 1124,
+    1124, 1364, 1349, 1363, 1333, 882, 882, 882, 882, 807, 807, 807, 807, 1094, 1094, 1136, 1136, 373, 341, 535, 535,
+    881, 775, 867, 822, 774, 0xFDB1, 324, 338, 0xFD61, 849, 550, 550, 866, 864, 609, 609, 293, 336, 534, 534, 789, 835,
+    773, 0xFD11, 834, 804, 308, 307, 833, 788, 832, 772, 562, 562, 547, 547, 305, 275, 560, 515, 290, 290, 0xFF04,
+    0xFE73, 0xFE23, 0xFDD3, 0xFD92, 0xFD73, 0xFD31, 0xFD21, 0xFD12, 1329, 1299, 1314, 1057, 1057, 1042, 1042, 1312,
+    1282, 1024, 1024, 785, 785, 785, 785, 784, 784, 784, 784, 769, 769, 769, 769, 0xFE81, 1127, 1141, 1111, 1126, 1140,
+    1095, 1110, 869, 869, 883, 883, 1079, 1109, 882, 882, 375, 374, 807, 868, 838, 881, 791, 0xFE31, 867, 822, 368, 263,
+    852, 837, 836, 0xFDE1, 610, 610, 550, 550, 352, 336, 534, 534, 865, 774, 851, 821, 850, 805, 593, 533, 579, 564,
+    773, 832, 578, 578, 548, 548, 577, 577, 307, 276, 306, 291, 516, 560, 259, 259, 0xFF06, 0xF7C5, 0xF635, 0xF534,
+    0xF4A3, 0xF462, 0xF441, 0xF431, 1041, 1041, 1040, 1040, 769, 769, 769, 769, 256, 256, 256, 256, 256, 256, 256, 256,
+    256, 256, 256, 256, 256, 256, 256, 256, 0xFD01, 0xFBE4, 0xFB43, 0xFB03, 0xFAB2, 0xFA83, 0xFA43, 0xFA01, 0xF9F2,
+    0xF9D2, 0xF9B2, 0xF991, 0xF982, 0xF962, 0xF942, 0xF921, 0xF912, 0xF8F1, 0xF8E2, 0xF8C2, 0xF8A2, 1565, 0xF881,
+    0xF871, 0xF861, 0xF851, 1731, 1730, 1580, 1717, 0xF841, 1729, 1564, 0xF831, 1548, 0xF821, 0xF811, 1715, 1595,
+    0xF801, 1714, 0xF7F1, 1610, 0xF7E1, 1609, 0xF7D1, 1323, 1323, 1457, 1457, 1307, 1307, 1712, 1547, 1641, 1700, 1699,
+    1594, 1685, 1625, 1442, 1442, 1322, 1322, 0xFCF4, 0xFC33, 0xFC72, 1279, 1278, 1277, 1262, 1276, 1261, 1275, 1215,
+    1260, 1229, 0xFC41, 974, 974, 989, 989, 0xFC51, 735, 478, 478, 495, 463, 506, 414, 0xFBF1, 1003, 958, 1017, 927,
+    942, 987, 957, 431, 476, 1272, 1167, 1228, 0xFB61, 1256, 0xFB51, 895, 895, 941, 941, 1242, 1227, 1212, 1135, 1014,
+    1014, 490, 489, 503, 487, 910, 1013, 985, 925, 863, 894, 970, 955, 1012, 847, 0xFAC1, 831, 755, 755, 984, 909, 428,
+    366, 754, 559, 0xFA91, 752, 486, 457, 924, 997, 698, 698, 983, 893, 740, 740, 908, 877, 739, 739, 667, 667, 953,
+    938, 497, 287, 271, 271, 683, 606, 590, 712, 726, 574, 302, 302, 738, 736, 481, 286, 526, 725, 605, 711, 636, 724,
+    696, 651, 589, 681, 666, 710, 364, 467, 573, 695, 466, 466, 301, 465, 379, 379, 709, 604, 665, 679, 316, 316, 634,
+    633, 436, 436, 464, 269, 424, 394, 452, 332, 438, 363, 347, 408, 393, 448, 331, 422, 362, 407, 392, 421, 346, 406,
+    391, 376, 375, 359, 1441, 1306, 0xF6C1, 1290, 0xF6B1, 1337, 0xF6A1, 0xF691, 1426, 1321, 0xF681, 1411, 1336, 0xF671,
+    0xF661, 0xF651, 1169, 1169, 1049, 1049, 1424, 1289, 1412, 1352, 1319, 0xF641, 1154, 1154, 1064, 1064, 1153, 1153,
+    416, 390, 360, 404, 403, 389, 344, 374, 373, 343, 358, 372, 327, 357, 342, 311, 356, 326, 1395, 1394, 1137, 1137,
+    1047, 1047, 1365, 1392, 1287, 1379, 1334, 1364, 1349, 1378, 1318, 1363, 792, 792, 792, 792, 1152, 1152, 1032, 1032,
+    1121, 1121, 1046, 1046, 1120, 1120, 1030, 1030, 0xF4B1, 1106, 1061, 1104, 849, 849, 789, 789, 1091, 1076, 1029,
+    1090, 1060, 1075, 833, 833, 309, 324, 532, 532, 832, 772, 818, 803, 561, 561, 531, 560, 515, 546, 289, 274, 288,
+    258, 0xFF06, 0xFB65, 0xF9D5, 0xF8D4, 0xF834, 0xF7B4, 0xF733, 0xF6E3, 0xF693, 0xF653, 0xF612, 0xF5F2, 0xF5D1, 0xF5C2,
+    0xF5A1, 1314, 1313, 1298, 1312, 1282, 785, 785, 785, 785, 1040, 1040, 1025, 1025, 768, 768, 768, 768, 0xFD02,
+    0xFCE2, 0xFCC2, 0xFCA2, 0xFC81, 0xFC71, 0xFC61, 0xFC51, 0xFC41, 0xFC31, 0xFC21, 0xFC11, 0xFC01, 0xFBF1, 0xFBE1,
+    0xFBD2, 1724, 1647, 0xFBB1, 0xFBA1, 1631, 1767, 1662, 1738, 1708, 1723, 0xFB91, 1780, 1615, 1779, 1599, 1677, 1646,
+    1778, 1583, 0xFB81, 1777, 1567, 1737, 1692, 1765, 1722, 1707, 1630, 1751, 1661, 1764, 1614, 1736, 1676, 1763, 1750,
+    1645, 1598, 1721, 1691, 1762, 1706, 1582, 1761, 1566, 0xFB71, 1749, 1629, 767, 766, 751, 765, 494, 494, 735, 764,
+    719, 749, 734, 763, 447, 447, 748, 718, 477, 506, 431, 491, 446, 476, 461, 505, 415, 430, 475, 445, 504, 399, 460,
+    489, 414, 503, 383, 474, 429, 459, 502, 502, 746, 752, 488, 398, 501, 473, 413, 472, 486, 271, 480, 270, 0xFA61,
+    0xFA51, 1357, 0xFA41, 0xFA31, 0xFA21, 1341, 1325, 0xFA11, 1489, 1463, 1403, 1309, 0xFA01, 1372, 1448, 1418, 1476,
+    1356, 1462, 1387, 0xF9F1, 1475, 1340, 1447, 1402, 1386, 0xF9E1, 1068, 1068, 1474, 1461, 455, 380, 468, 440, 395,
+    425, 410, 454, 364, 467, 466, 464, 453, 269, 409, 448, 268, 432, 1371, 1473, 1432, 1417, 1308, 1460, 1355, 1446,
+    1459, 1431, 1083, 1083, 1401, 1416, 1458, 1445, 1067, 1067, 1370, 1457, 1051, 1051, 1291, 1430, 1385, 1444, 1354,
+    1415, 1400, 1443, 1082, 1082, 1173, 1113, 1186, 1066, 1185, 1050, 0xF851, 1158, 1128, 1172, 1097, 1171, 1081,
+    0xF841, 1157, 1112, 416, 266, 375, 400, 1170, 1142, 1127, 1065, 793, 793, 1169, 1033, 1156, 1096, 1141, 1111, 1155,
+    1080, 1126, 1140, 898, 898, 808, 808, 897, 897, 792, 792, 1095, 1152, 1032, 1125, 1110, 1139, 1079, 1124, 882, 807,
+    838, 881, 853, 791, 0xF6F1, 867, 368, 263, 822, 852, 837, 866, 806, 865, 0xF6A1, 851, 352, 262, 534, 534, 821, 836,
+    594, 594, 549, 549, 593, 593, 533, 533, 848, 773, 579, 579, 564, 578, 548, 563, 276, 276, 577, 576, 306, 291, 516,
+    560, 305, 305, 275, 259, 0xFF05, 0xFC84, 0xF7F6, 0xF5C4, 0xF4F4, 0xF473, 0xF431, 0xF421, 1041, 1041, 1040, 1040,
+    769, 769, 769, 769, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 0xFE01, 0xFDF1,
+    0xFDE1, 0xFDD1, 1530, 0xFDC1, 0xFDB1, 1528, 1527, 1407, 1526, 1391, 1023, 1023, 1023, 1023, 1525, 1375, 1268, 1268,
+    1103, 1103, 1087, 1087, 1039, 1039, 1523, 0xFDA4, 815, 815, 815, 815, 510, 495, 509, 479, 508, 463, 507, 447, 431,
+    505, 415, 399, 0xFD22, 0xFCF2, 1262, 0xFCD1, 1259, 1244, 0xFCC1, 1258, 1228, 0xFCB1, 0xFCA1, 1196, 0xFC91, 1253,
+    987, 987, 748, 0xFD01, 493, 493, 462, 477, 414, 414, 686, 669, 478, 446, 461, 445, 474, 429, 487, 458, 412, 471,
+    1266, 1264, 1009, 1009, 799, 799, 0xFC05, 0xFB04, 0xFA54, 0xF9D3, 0xF973, 0xF923, 0xF8E3, 0xF8A2, 0xF873, 0xF833,
+    1257, 1257, 1483, 1468, 1512, 1422, 1497, 1406, 1467, 1496, 1421, 1510, 1134, 1134, 1225, 1225, 1466, 1451, 1374,
+    1405, 1252, 1252, 1358, 1480, 1164, 1164, 1251, 1251, 1238, 1238, 1389, 1465, 0xFA81, 1054, 1101, 0xFA71, 1207,
+    0xFA61, 830, 830, 1248, 1038, 1237, 1117, 1223, 1148, 1236, 1208, 411, 426, 395, 410, 379, 269, 1193, 1222, 1132,
+    1235, 1221, 1116, 976, 976, 1192, 1162, 1177, 1220, 1131, 1191, 963, 963, 0xF991, 961, 780, 0xF981, 558, 558, 994,
+    993, 437, 408, 393, 407, 829, 978, 813, 797, 947, 0xF931, 721, 721, 377, 392, 844, 950, 828, 890, 706, 706, 812,
+    859, 796, 960, 948, 843, 934, 874, 571, 571, 0xF881, 690, 555, 689, 421, 346, 539, 539, 944, 779, 918, 873, 932,
+    842, 903, 888, 570, 570, 931, 917, 674, 674, 0xF5F1, 1562, 0xF5E1, 1609, 0xF5D1, 1654, 1322, 1322, 1441, 1441, 1696,
+    1546, 1683, 1593, 1669, 1624, 1426, 1426, 1321, 1321, 1639, 1680, 1425, 1425, 1305, 1305, 1545, 1668, 1608, 1623,
+    1667, 1592, 1638, 1666, 1320, 1320, 1652, 1607, 1409, 1409, 1304, 1304, 1288, 1288, 1664, 1637, 1395, 1395, 1335,
+    1335, 1622, 1636, 1394, 1394, 1319, 1319, 1606, 1621, 1392, 1392, 1137, 1137, 1137, 1137, 345, 390, 360, 375, 404,
+    373, 1047, 0xF541, 0xF531, 0xF521, 1062, 1121, 1046, 0xF511, 1077, 0xF501, 1106, 1061, 789, 789, 1105, 1104, 263,
+    355, 310, 340, 325, 354, 352, 262, 339, 324, 1091, 1076, 1029, 1090, 1060, 1075, 833, 833, 788, 788, 1088, 1028,
+    818, 818, 803, 803, 561, 561, 531, 531, 816, 771, 546, 546, 289, 274, 288, 258, 0xFF03, 0xFEC3, 0xFE83, 0xFE42,
+    0xFE22, 0xFE03, 1279, 1279, 0xFCD5, 0xFB65, 0xFA55, 0xF924, 0xF894, 0xF814, 0xF773, 0xF733, 0xF6E3, 0xF692, 0xF673,
+    0xF631, 0xF622, 1313, 1298, 0xF601, 1041, 1041, 1040, 1040, 1025, 1025, 1024, 1024, 1022, 1007, 1021, 991, 1020,
+    975, 1019, 959, 687, 687, 1018, 1017, 671, 671, 655, 655, 1016, 1015, 639, 639, 758, 758, 623, 623, 757, 607, 756,
+    591, 755, 575, 754, 559, 543, 543, 1009, 783, 0xFDC1, 0xFD93, 0xFD53, 0xFD13, 496, 0xFDB2, 750, 749, 734, 748, 974,
+    989, 1003, 958, 988, 973, 1002, 942, 987, 957, 972, 1001, 926, 986, 941, 971, 956, 1000, 910, 985, 925, 999, 894,
+    970, 0xFBD1, 0xFBC1, 0xFBB2, 1390, 0xFB91, 1436, 1509, 1451, 1374, 0xFB81, 1405, 1358, 1480, 1420, 0xFB71, 1507,
+    1494, 1389, 1342, 1465, 1435, 1450, 1326, 1505, 1310, 1493, 1373, 1479, 1404, 1492, 1464, 1419, 428, 443, 472, 397,
+    736, 526, 464, 464, 486, 457, 442, 471, 484, 482, 1357, 1449, 1434, 1478, 1388, 1491, 1341, 1490, 1325, 1489, 1463,
+    1403, 1309, 1477, 1372, 1448, 1418, 1433, 1476, 1356, 1462, 1387, 0xFA61, 1475, 1340, 1447, 1402, 1474, 1324, 1461,
+    1371, 1473, 269, 448, 1432, 1417, 1308, 1460, 0xF951, 1459, 0xF941, 1441, 1099, 1099, 1446, 1386, 1431, 1401,
+    0xF931, 1289, 1083, 1083, 1160, 1160, 1458, 1445, 1067, 1067, 1370, 1457, 1307, 1430, 1129, 1129, 1098, 1098, 268,
+    432, 267, 416, 266, 400, 0xF8A1, 1144, 1187, 1082, 1173, 1113, 1186, 1066, 1050, 1158, 1128, 1143, 1172, 1097, 1171,
+    1081, 420, 391, 1157, 1112, 1170, 1142, 1127, 1065, 1169, 1049, 1156, 1096, 1141, 1111, 1155, 1080, 1126, 1154,
+    1064, 1153, 1140, 1095, 1048, 0xF791, 1125, 1110, 1137, 0xF781, 823, 823, 1139, 1138, 807, 807, 384, 264, 368, 263,
+    868, 838, 853, 791, 867, 822, 852, 837, 866, 806, 865, 790, 0xF6F1, 851, 821, 836, 352, 262, 850, 805, 849, 0xF6A1,
+    533, 533, 835, 820, 336, 261, 578, 548, 563, 577, 532, 532, 832, 772, 562, 562, 547, 547, 305, 275, 560, 515, 290,
+    290, 288, 258
+  ];
+  const PAIRS_AT: u16[32] = [
+    0, 32, 64, 98, 0, 132, 180, 218, 292, 364, 426, 538, 648, 746, 0, 1126, 1460, 1460, 1460, 1460, 1460, 1460, 1460,
+    1460, 1842, 1842, 1842, 1842, 1842, 1842, 1842, 1842
+  ];
+  const MORE_BITS: u8[32] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 6, 8, 10, 13, 4, 5, 6, 7, 8, 9, 11, 13
+  ];
+  // Codes of four numbers that are at most 1.
+  const FOURS_0: u8[28] = [
+    130, 162, 193, 209, 44, 28, 76, 140, 9, 9, 9, 9, 9, 9, 9, 9, 190, 254, 222, 238, 126, 94, 157, 157, 109, 61, 173,
+    205
+  ];
+  const FOURS_1: u8[16] = [
+    252, 236, 220, 204, 188, 172, 156, 140, 124, 108, 92, 76, 60, 44, 28, 12
+  ];
+  // Half of the window of the last step, in 65536ths.
+  const WINDOW: u32[257] = [
+    0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFE, 0xFFFFFFFE, 0xFFFFFFFE, 0xFFFFFFFE, 0xFFFFFFFD, 0xFFFFFFFD, 0xFFFFFFFC, 0xFFFFFFFC,
+    0xFFFFFFFB, 0xFFFFFFFB, 0xFFFFFFFA, 0xFFFFFFF9, 0xFFFFFFF9, 0xFFFFFFF8, 0xFFFFFFF7, 0xFFFFFFF6, 0xFFFFFFF5, 0xFFFFFFF3, 0xFFFFFFF2, 0xFFFFFFF0, 0xFFFFFFEF, 0xFFFFFFED,
+    0xFFFFFFEB, 0xFFFFFFE8, 0xFFFFFFE6, 0xFFFFFFE3, 0xFFFFFFE1, 0xFFFFFFDD, 0xFFFFFFDA, 0xFFFFFFD7, 0xFFFFFFD3, 0xFFFFFFCF, 0xFFFFFFCB, 0xFFFFFFC6, 0xFFFFFFC1, 0xFFFFFFBC,
+    0xFFFFFFB7, 0xFFFFFFB1, 0xFFFFFFAB, 0xFFFFFFA5, 0xFFFFFF9F, 0xFFFFFF98, 0xFFFFFF91, 0xFFFFFF8B, 0xFFFFFF83, 0xFFFFFF7C, 0xFFFFFF75, 0xFFFFFF6D, 0xFFFFFF66, 0xFFFFFF5F,
+    0xFFFFFF57, 0xFFFFFF50, 0xFFFFFF49, 0xFFFFFF42, 0xFFFFFF3C, 0xFFFFFF36, 0xFFFFFF30, 0xFFFFFF2B, 0xFFFFFF26, 0xFFFFFF22, 0xFFFFFF1F, 0xFFFFFF1D, 0xFFFFFF1C, 0xFFFFFF1C,
+    0xFFFFFF1D, 0xFFFFFF20, 0xFFFFFF23, 0xFFFFFF29, 0xFFFFFF30, 0xFFFFFF38, 0xFFFFFF43, 0xFFFFFF4F, 0xFFFFFF5D, 0xFFFFFF6E, 0xFFFFFF81, 0xFFFFFF96, 0xFFFFFFAD, 0xFFFFFFC7,
+    0xFFFFFFE3, 0xFFFFFFFE, 36, 72, 111, 153, 197, 244, 294, 347, 401, 459, 519, 581, 645, 711, 779, 848, 919, 991, 1064, 1137,
+    1210, 1283, 1356, 1428, 1498, 1567, 1634, 1698, 1759, 1817, 1870, 1919, 1962, 2001, 2032, 2057, 2075, 2085, 2087,
+    2080, 2063, 2037, 2000, 1952, 1893, 1822, 1739, 1644, 1535, 1414, 1280, 1131, 970, 794, 605, 402, 185, 0xFFFFFFD3,
+    0xFFFFFEE0, 0xFFFFFDDF, 0xFFFFFCD2, 0xFFFFFBB9, 0xFFFFFA94, 0xFFFFF964, 0xFFFFF82A, 0xFFFFF6E6, 0xFFFFF599, 0xFFFFF444, 0xFFFFF2E9, 0xFFFFF187, 0xFFFFF021, 0xFFFFEEB7,
+    0xFFFFED4C, 0xFFFFEBDF, 0xFFFFEA73, 0xFFFFE909, 0xFFFFE7A3, 0xFFFFE643, 0xFFFFE4E9, 0xFFFFE399, 0xFFFFE253, 0xFFFFE11A, 0xFFFFDFEF, 0xFFFFDED5, 0xFFFFDDCD, 0xFFFFDCDA,
+    0xFFFFDBFD, 0xFFFFDB38, 0xFFFFDA8F, 0xFFFFDA01, 0xFFFFD992, 0xFFFFD944, 0xFFFFD919, 0xFFFFD912, 0xFFFFD931, 0xFFFFD979, 0xFFFFD9EA, 0xFFFFDA88, 0xFFFFDB53, 0xFFFFDC4D,
+    0xFFFFDD78, 0xFFFFDED4, 0xFFFFE064, 0xFFFFE228, 0xFFFFE422, 0xFFFFE652, 0xFFFFE8B9, 0xFFFFEB58, 0xFFFFEE2F, 0xFFFFF140, 0xFFFFF489, 0xFFFFF80B, 0xFFFFFBC6, 0xFFFFFFBA, 998,
+    2122, 3300, 4533, 5818, 7154, 8540, 9975, 11455, 12980, 14548, 16155, 17799, 19478, 21189, 22929, 24694, 26482,
+    28289, 30112, 31947, 33791, 35640, 37489, 39336, 41176, 43006, 44821, 46617, 48390, 50137, 51853, 53534, 55178,
+    56778, 58333, 59838, 61289, 62684, 64019, 65290, 66494, 67629, 68692, 69679, 70590, 71420, 72169, 72835, 73415,
+    73908, 74313, 74630, 74856, 74992, 75038
+  ];
+
+  // ----- numbers that are computed once -----------------------------------------------------------------------------
+
+  mem power: u32[8208];        // n to the power of 4/3, in binary32
+  mem wave: u32[1024];         // the cosines of the last step
+  mem long_wave: u32[324];     // and of the one before it, for blocks of 18 frequencies
+  mem short_wave: u32[72];     // and of 6
+  mem window: u32[144];        // for each of the 4 kinds of blocks
+  reg ready_n: u32;            // how many of these numbers there are
+  const PI: u64 = 0x400921FB54442D18;
+  const THIRDS: u64 = 0x3FF5555555555555;    // 4/3
+  fn whole(n: u32) -> u64 { return f64_from_int(0, zext(n, 64)); }
+  fn part_of_pi(n: u32, d: u32) -> u64 { return f64_div(f64_mul(whole(n), PI), whole(d)); }
+  proc prepare() {
+    let n: u32 = ready_n;
+    ready_n = n + 1;
+    power[n] = n == 0 ? 0 : f32_from_f64(f64_pow(whole(n), THIRDS));
+    if n < 1024 {
+      let i: u32 = n >> 5;
+      wave[n] = f32_from_f64(f64_cos(part_of_pi((i < 16 ? 16 + i : 33 + i) * (2 * (n & 31) + 1), 64)));
+    }
+    if n < 324 {
+      let i: u32 = n / 18;
+      long_wave[n] = f32_from_f64(f64_cos(part_of_pi((2 * (i < 9 ? i : 9 + i) + 19) * (2 * (n % 18) + 1), 72)));
+    }
+    if n < 72 { short_wave[n] = f32_from_f64(f64_cos(part_of_pi((2 * (n / 6) + 7) * (2 * (n % 6) + 1), 24))); }
+    if n < 144 {
+      let i: u32 = n % 36;
+      let wide: u64 = f64_sin(part_of_pi(2 * i + 1, 72));
+      let one: u64 = 0x3FF0000000000000;
+      var v: u64 = wide;
+      match n / 36 {
+        1 => { v = i < 18 ? wide : (i < 24 ? one : (i < 30 ? f64_sin(part_of_pi(2 * (i - 18) + 1, 24)) : 0)); }
+        2 => { v = i < 12 ? f64_sin(part_of_pi(2 * i + 1, 24)) : 0; }
+        3 => { v = i < 6 ? 0 : (i < 12 ? f64_sin(part_of_pi(2 * (i - 6) + 1, 24)) : (i < 18 ? one : wide)); }
+        _ => { }
+      }
+      window[n] = f32_from_f64(v);
+    }
+  }
+  // 2 to the power of a fourth of q, in binary32.
+  fn fourth_power(q: u32) -> u32 {
+    let e: u32 = sar(q, 2) + 127;
+    if e[31] == 1 || e == 0 { return 0; }
+    let part_of: u23 = q[1:0] == 0 ? 0 : (q[1:0] == 1 ? 0x1837F0 : (q[1:0] == 2 ? 0x3504F3 : 0x5744FD));
+    return cat(1'b0, e[7:0], part_of);
+  }
+
+  // ----- a frame ----------------------------------------------------------------------------------------------------
+
+  reg under_way: u1;
+  reg part: u3;
+  const HEAD: u3 = 0;          // the head of a frame comes next
+  const NUMBERS: u3 = 1;       // the numbers of one channel in one half of the frame
+  const EARS: u3 = 2;          // two channels that were mixed
+  const BANDS: u3 = 3;         // from frequencies to samples of 32 bands
+  const SAMPLES: u3 = 4;       // and from these to samples
+  reg first_rate: u1;          // MPEG-1
+  reg one_ear: u1;
+  reg both_ways: u2;           // bit 0 one channel is the other at another strength, bit 1 the sum and the difference
+  reg bands_at: u32;           // of the tables for this rate
+  reg halves: u32;
+  reg half: u32;
+  reg ear: u32;
+  reg slot: u32;
+  mem kept: u8[VOICES * 512];  // the end of earlier frames, which later ones use
+  mem kept_n: u32[VOICES];
+  mem data: u8[4096];
+  reg bit: u32;                // where in it is read
+  mem before: u32[VOICES * 1152];        // the second halves of the blocks before
+  mem line_up: u32[VOICES * 2048];       // the last 16 steps' results
+  mem line_at: u32[VOICES];
+
+  // What is said of each channel in each half of the frame.
+  mem g_bits: u32[4];
+  mem g_pairs: u32[4];
+  mem g_gain: u32[4];
+  mem g_pack: u32[4];
+  mem g_kind: u2[4];           // 0 long blocks, 1 the last of these before short ones, 2 short, 3 the first after
+  mem g_mixed: u1[4];
+  mem g_tables: u32[4];
+  mem g_first: u32[4];         // how many bands have the first table
+  mem g_second: u32[4];
+  mem g_less: u32[4];          // how much less loud each of 3 short blocks is
+  mem g_flags: u32[4];         // 2 more for high bands, 1 bigger steps, 0 the table for the ones
+  mem g_same: u32[4];          // which factors are as before
+
+  mem factor: u8[80];
+  mem place: u8[80];           // where a sound is between the ears
+  mem freq: u32[1152];         // binary32
+  mem turned: u32[576];
+
+  fn bits_at(b: u32, n: u32) -> u32 {
+    let a: u32 = b >> 3;
+    let w: u40 = cat(data[a], data[a + 1], data[a + 2], data[a + 3], data[a + 4]);
+    return n == 0 ? 0 : ((w << zext(b[2:0], 6)) >> (40 - n)[5:0])[31:0];
+  }
+  reg got: u32;
+  proc take(n: u32) {
+    got = bits_at(bit, n);
+    bit = bit + n;
+  }
+  proc nothing() {
+    made_n = 0;
+    task = 0;
+    under_way = 0;
+  }
+  const RATES: u16[3] = [44100, 48000, 32000];
+  const SPEEDS: u8[32] = [0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 56, 64, 72, 80, 0, 0, 16, 20, 24, 28, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 0];
+  proc head_step() {
+    if from + 4 > limit { nothing(); return; }
+    let h1: u8 = source[from + 1];
+    let h2: u8 = source[from + 2];
+    let h3: u8 = source[from + 3];
+    if source[from] != 0xFF || h1[7:5] != 7 || h1[4:3] == 1 || h1[2:1] != 1 || h2[7:4] == 15 || h2[7:4] == 0 || h2[3:2] == 3 {
+      from = from + 1;
+      return;
+    }
+    let mpeg1: u1 = h1[3];
+    let hz: u32 = zext(RATES[h2[3:2]], 32) >> (mpeg1 == 1 ? 5'd0 : (h1[4] == 1 ? 5'd1 : 5'd2));
+    let size: u32 = ((mpeg1 == 1 ? 32'd144000 : 32'd72000) * 2 * zext(SPEEDS[cat(mpeg1, h2[7:4])], 32)) / hz + zext(h2[1], 32);
+    if from + size > limit { nothing(); return; }
+    first_rate = mpeg1;
+    rate = hz;
+    one_ear = h3[7:6] == 3;
+    both_ways = h3[7:6] == 1 ? h3[5:4] : 0;
+    let which: u32 = zext(h2[3:2], 32) + (h1[3] == 1 && h1[4] == 1 ? 32'd6 : (h1[4] == 1 ? 32'd3 : 32'd0));
+    bands_at = (which == 0 ? 0 : which - 1) * 40;
+    halves = mpeg1 == 1 ? 2 : 1;
+    // What says how the frame is made comes first.
+    let head: u32 = from + 4 + (h1[0] == 0 ? 32'd2 : 32'd0);
+    let side_size: u32 = mpeg1 == 1 ? (h3[7:6] == 3 ? 32'd17 : 32'd32) : (h3[7:6] == 3 ? 32'd9 : 32'd17);
+    for i: u32 in 0..40 { data[i] = source[head + i]; }
+    bit = 0;
+    read_side();
+    // Then what was kept of frames before, and the rest of this one.
+    let back: u32 = said_back;
+    let had: u32 = fresh == 1 ? 0 : kept_n[voice];
+    let use: u32 = back < had ? back : had;
+    let body: u32 = head + side_size;
+    let body_n: u32 = from + size - body;
+    for i: u32 in 0..512 { if i < use { data[i] = kept[voice * 512 + had - use + i]; } }
+    for i: u32 in 0..2048 { if i < body_n { data[use + i] = source[body + i]; } }
+    for i: u32 in 0..8 { data[use + body_n + i] = 0; }
+    let all: u32 = use + body_n;
+    let keep: u32 = all < 511 ? all : 511;
+    for i: u32 in 0..512 { if i < keep { kept[voice * 512 + i] = data[all - keep + i]; } }
+    kept_n[voice] = keep;
+    if fresh == 1 {
+      for i: u32 in 0..1152 { before[voice * 1152 + i] = 0; }
+      for i: u32 in 0..2048 { line_up[voice * 2048 + i] = 0; }
+      line_at[voice] = 0;
+      fresh = 0;
+    }
+    from = from + size;
+    bit = 0;
+    half = 0;
+    ear = 0;
+    made_n = halves * 576;
+    if use < back {
+      // Some of it is missing: silence.
+      for i: u32 in 0..2304 { made[i] = 0; }
+      task = 0;
+      under_way = 0;
+      return;
+    }
+    part = NUMBERS;
+  }
+  reg said_back: u32;
+  proc read_side() {
+    var same: u32 = 0;
+    let ears: u32 = one_ear == 1 ? 1 : 2;
+    if first_rate == 1 {
+      take(9);
+      said_back = got;
+      take(one_ear == 1 ? 5 : 3);
+      take(ears * 4);
+      same = one_ear == 1 ? got : (got << 4) >> 4;
+    } else {
+      take(8);
+      said_back = got;
+      take(ears);
+    }
+    for i: u32 in 0..4 {
+      if i < halves * ears {
+        take(12);
+        g_bits[i] = got;
+        take(9);
+        g_pairs[i] = got > 288 ? 288 : got;
+        take(8);
+        g_gain[i] = got;
+        take(first_rate == 1 ? 4 : 9);
+        g_pack[i] = got;
+        let pack: u32 = got;
+        take(1);
+        g_kind[i] = 0;
+        g_mixed[i] = 0;
+        g_less[i] = 0;
+        if got == 1 {
+          take(2);
+          g_kind[i] = got[1:0];
+          let kind: u32 = got;
+          take(1);
+          g_mixed[i] = got[0];
+          let mix: u32 = got;
+          take(10);
+          g_tables[i] = got << 5;
+          take(9);
+          g_less[i] = got;
+          g_first[i] = kind == 2 && mix == 0 ? 9 : 8;
+          g_second[i] = 255;
+        } else {
+          take(15);
+          g_tables[i] = got;
+          take(4);
+          g_first[i] = got + 1;
+          take(3);
+          g_second[i] = got + 1;
+        }
+        var flags: u32 = 0;
+        if first_rate == 1 {
+          take(1);
+          flags = got << 2;
+        } else if pack >= 500 {
+          flags = 4;
+        }
+        take(2);
+        g_flags[i] = flags | got;
+        g_same[i] = i < ears || g_kind[i] == 2 || g_kind[i - ears] == 2 ? 0 : (same >> ((ears - 1 - (i - ears)) * 4)[4:0]) & 15;
+      }
+    }
+  }
+
+  // ----- the numbers of a channel -----------------------------------------------------------------------------------
+
+  // How many bands of long and of short blocks a channel has, and how wide each band is.
+  fn longs(g: u32) -> u32 { return g_kind[g] != 2 ? 22 : (g_mixed[g] == 0 ? 0 : (first_rate == 1 ? 8 : 6)); }
+  fn shorts(g: u32) -> u32 { return g_kind[g] != 2 ? 0 : (g_mixed[g] == 0 ? 39 : 30); }
+  fn band(g: u32, i: u32) -> u32 {
+    if g_kind[g] != 2 { return i < 22 ? zext(BANDS_LONG[(bands_at / 40) * 23 + i], 32) : 0; }
+    return zext(g_mixed[g] == 0 ? BANDS_SHORT[bands_at + i] : BANDS_MIXED[bands_at + i], 32);
+  }
+  const PACKS: u8[16] = [0, 1, 2, 3, 12, 5, 6, 7, 9, 10, 11, 13, 14, 15, 18, 19];
+  const STEPS_OF: u8[24] = [5, 5, 4, 4, 5, 5, 4, 1, 4, 3, 1, 1, 5, 6, 6, 1, 4, 4, 4, 1, 4, 3, 1, 1];
+  const MORE_HIGH: u8[24] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0, 0, 0];
+  proc read_factors(g: u32) {
+    var size: u32 = 0;         // of each of 4 groups, 8 bits each
+    var group: u32 = (shorts(g) != 0 ? 28 : 0) + (longs(g) == 0 ? 28 : 0);
+    if first_rate == 1 {
+      let p: u32 = zext(PACKS[g_pack[g][3:0]], 32);
+      size = (p >> 2) * 257 + (p & 3) * 16842752;
+    } else {
+      let one_of_two: u1 = both_ways[0] & ear[0];
+      var rest: u32 = one_of_two == 1 ? g_pack[g] >> 1 : g_pack[g];
+      var k: u32 = one_of_two == 1 ? 12 : 0;
+      for z: u32 in 0..3 {
+        let all: u32 = zext(STEPS_OF[k], 32) * zext(STEPS_OF[k + 1], 32) * zext(STEPS_OF[k + 2], 32) * zext(STEPS_OF[k + 3], 32);
+        if rest >= all && z < 2 {
+          rest = rest - all;
+          k = k + 4;
+        }
+      }
+      let s3: u32 = rest % zext(STEPS_OF[k + 3], 32);
+      rest = rest / zext(STEPS_OF[k + 3], 32);
+      let s2: u32 = rest % zext(STEPS_OF[k + 2], 32);
+      rest = rest / zext(STEPS_OF[k + 2], 32);
+      let s1: u32 = rest % zext(STEPS_OF[k + 1], 32);
+      rest = rest / zext(STEPS_OF[k + 1], 32);
+      size = rest | (s1 << 8) | (s2 << 16) | (s3 << 24);
+      group = group + k + 4;
+    }
+    var i: u32 = ear * 40;
+    for z: u32 in 0..4 {
+      let n: u32 = zext(GROUPS[group + z], 32);
+      let b: u32 = (size >> (z * 8)[4:0]) & 255;
+      let keep: u1 = first_rate == 1 && (g_same[g] & (32'd8 >> z[4:0])) != 0;
+      for k: u32 in 0..24 {
+        if k < n && keep == 0 {
+          take(b);
+          factor[i + k] = got[7:0];
+          place[i + k] = first_rate == 0 && b != 0 && got == (32'd1 << b[4:0]) - 1 ? 255 : got[7:0];
+        }
+      }
+      i = i + n;
+    }
+    for z: u32 in 0..3 { if i + z < ear * 40 + 40 { factor[i + z] = 0; place[i + z] = 0; } }
+  }
+  // The strength of a band.
+  fn strength(g: u32, i: u32) -> u32 {
+    var f: u32 = zext(factor[ear * 40 + i], 32);
+    let shift: u5 = g_flags[g][1] == 1 ? 2 : 1;
+    let l: u32 = longs(g);
+    if i >= l {
+      let w: u32 = (i - l) % 3;
+      f = f + (((g_less[g] >> (6 - w * 3)[4:0]) & 7) << (3 - shift));
+    } else if g_flags[g][2] == 1 && shorts(g) == 0 {
+      f = f + zext(MORE_HIGH[i], 32);
+    }
+    return fourth_power(g_gain[g] - 210 - (both_ways[1] == 1 ? 32'd2 : 32'd0) - (f << shift));
+  }
+  mem raw: u32[584];           // 31 the sign, and the size
+  proc read_numbers() {
+    let g: u32 = half * (one_ear == 1 ? 32'd1 : 32'd2) + ear;
+    let end: u32 = bit + g_bits[g];
+    read_factors(g);
+    for i: u32 in 0..584 { raw[i] = 0; }
+    // Where the second and the third table begin.
+    var second: u32 = 0;
+    var third: u32 = 0;
+    for i: u32 in 0..40 {
+      let w: u32 = band(g, i);
+      if i < g_first[g] { second = second + w; }
+      if i < g_first[g] + g_second[g] { third = third + w; }
+    }
+    let pairs_end: u32 = g_pairs[g] * 2;
+    var at: u32 = 0;
+    for z: u32 in 0..288 {
+      if at < pairs_end && bit < end {
+        let t: u32 = (g_tables[g] >> (at < second ? 5'd10 : (at < third ? 5'd5 : 5'd0))) & 31;
+        let book: u32 = zext(PAIRS_AT[t], 32);
+        let linear: u32 = zext(MORE_BITS[t], 32);
+        var n: u32 = 5;
+        var leaf: u32 = sext(PAIRS[book + bits_at(bit, 5)], 32);
+        for k: u32 in 0..8 {
+          if leaf[31] == 1 {
+            bit = bit + n;
+            n = leaf & 7;
+            leaf = sext(PAIRS[book + bits_at(bit, n) - sar(leaf, 3)], 32);
+          }
+        }
+        bit = bit + (leaf >> 8);
+        for k: u32 in 0..2 {
+          var v: u32 = k == 0 ? leaf & 15 : (leaf >> 4) & 15;
+          if v == 15 && linear != 0 {
+            take(linear);
+            v = v + got;
+          }
+          if v != 0 {
+            take(1);
+            raw[at + k] = v | (got << 31);
+          }
+        }
+        at = at + 2;
+      }
+    }
+    for z: u32 in 0..144 {
+      if at < 573 && bit < end {
+        var four: u32 = 0;
+        if g_flags[g][0] == 1 {
+          four = (bits_at(bit, 4) ^ 15) << 4;
+          bit = bit + 4;
+        } else {
+          four = zext(FOURS_0[bits_at(bit, 4)], 32);
+          if four[3] == 0 { four = zext(FOURS_0[(four >> 3) + bits_at(bit + 4, four & 3)], 32); }
+          bit = bit + (four & 7);
+        }
+        if bit <= end {
+          for k: u32 in 0..4 {
+            if (four & (32'd128 >> k[4:0])) != 0 {
+              take(1);
+              raw[at + k] = 1 | (got << 31);
+            }
+          }
+        }
+        at = at + 4;
+      }
+    }
+    bit = end;
+    // Their sizes stand for loudness, by bands.
+    at = 0;
+    for i: u32 in 0..40 {
+      let w: u32 = band(g, i);
+      let s: u32 = strength(g, i);
+      for k: u32 in 0..256 {
+        if k < w {
+          let v: u32 = raw[at + k];
+          freq[ear * 576 + at + k] = v == 0 ? 0 : f32_mul(power[v[30:0]], s) | (v & 0x80000000);
+        }
+      }
+      at = at + w;
+    }
+    if ear == 0 && one_ear == 0 { ear = 1; } else {
+      ear = 0;
+      part = one_ear == 0 && both_ways != 0 ? EARS : BANDS;
+    }
+  }
+
+  // ----- two channels -----------------------------------------------------------------------------------------------
+
+  proc sum_and_difference(from_n: u32, n: u32) {
+    for i: u32 in 0..576 {
+      if i < n {
+        let a: u32 = freq[from_n + i];
+        let b: u32 = freq[576 + from_n + i];
+        freq[from_n + i] = f32_add(a, b);
+        freq[576 + from_n + i] = f32_add(a, f32_neg(b));
+      }
+    }
+  }
+  const SIDES: u32[14] = [
+    0x00000000, 0x3F800000, 0x3E58658C, 0x3F49E69D, 0x3EBB67AE, 0x3F224C29, 0x3F000000, 0x3F000000, 0x3F224C29, 0x3EBB67AE, 0x3F49E69D, 0x3E58658C, 0x3F800000, 0x00000000
+  ];
+  proc ears_step() {
+    part = BANDS;
+    if both_ways[0] == 0 { sum_and_difference(0, 576); return; }
+    // Above the last frequency of the right channel, the left one is for both.
+    let g: u32 = half * 2 + 1;
+    let n: u32 = longs(g) + shorts(g);
+    var last_0: u32 = 0;       // plus 1
+    var last_1: u32 = 0;
+    var last_2: u32 = 0;
+    var at: u32 = 576;
+    for i: u32 in 0..40 {
+      if i < n {
+        let w: u32 = band(g, i);
+        var any: u1 = 0;
+        for k: u32 in 0..256 { if k < w && freq[at + k][30:0] != 0 { any = 1; } }
+        if any == 1 {
+          match i % 3 {
+            0 => { last_0 = i + 1; }
+            1 => { last_1 = i + 1; }
+            _ => { last_2 = i + 1; }
+          }
+        }
+        at = at + w;
+      }
+    }
+    if longs(g) != 0 {
+      let most: u32 = last_0 > last_1 ? (last_0 > last_2 ? last_0 : last_2) : (last_1 > last_2 ? last_1 : last_2);
+      last_0 = most;
+      last_1 = most;
+      last_2 = most;
+    }
+    let blocks: u32 = shorts(g) != 0 ? 3 : 1;
+    for i: u32 in 0..3 {
+      if i < blocks {
+        let top: u32 = n - blocks + i;
+        let last: u32 = i == 0 ? last_0 : (i == 1 ? last_1 : last_2);
+        place[40 + top] = last > top - blocks ? (first_rate == 1 ? 3 : 0) : place[40 + top - blocks];
+      }
+    }
+    at = 0;
+    for i: u32 in 0..40 {
+      if i < n {
+        let w: u32 = band(g, i);
+        let p: u32 = zext(place[40 + i], 32);
+        let last: u32 = i % 3 == 0 ? last_0 : (i % 3 == 1 ? last_1 : last_2);
+        if i >= last && p < (first_rate == 1 ? 32'd7 : 32'd64) {
+          var left: u32 = 0x3F800000;
+          var right: u32 = 0x3F800000;
+          if first_rate == 1 {
+            left = SIDES[p * 2];
+            right = SIDES[p * 2 + 1];
+          } else {
+            right = fourth_power(0 - (((p + 1) >> 1) << g_pack[g][0]));
+            if p[0] == 1 {
+              left = right;
+              right = 0x3F800000;
+            }
+          }
+          if both_ways[1] == 1 {
+            left = f32_mul(left, 0x3FB504F3);
+            right = f32_mul(right, 0x3FB504F3);
+          }
+          for k: u32 in 0..256 {
+            if k < w {
+              let v: u32 = freq[at + k];
+              freq[at + k] = f32_mul(v, left);
+              freq[576 + at + k] = f32_mul(v, right);
+            }
+          }
+        } else if both_ways[1] == 1 {
+          sum_and_difference(at, w);
+        }
+        at = at + w;
+      }
+    }
+  }
+
+  // ----- from frequencies to samples --------------------------------------------------------------------------------
+
+  const TURN_A: u32[8] = [0x3F5B84A8, 0x3F61B9D8, 0x3F731ADD, 0x3F7BBA81, 0x3F7EDA41, 0x3F7FC8FD, 0x3F7FF965, 0x3F7FFF8D];
+  const TURN_B: u32[8] = [0x3F03B5FE, 0x3EF186DA, 0x3EA07302, 0x3E3A4774, 0x3DC1B01D, 0x3D27CB86, 0x3C68A114, 0x3B727B32];
+  proc bands_step() {
+    let g: u32 = half * (one_ear == 1 ? 32'd1 : 32'd2) + ear;
+    let base: u32 = ear * 576;
+    let kind: u32 = zext(g_kind[g], 32);
+    // Bands that are of long blocks although others are of short ones.
+    let long_bands: u32 = g_kind[g] != 2 ? 32 : (g_mixed[g] == 0 ? 0 : (bands_at == 40 ? 32'd4 : 32'd2));
+    if kind == 2 {
+      // The three blocks take turns.
+      var at: u32 = 0;
+      for i: u32 in 0..40 {
+        let w: u32 = band(g, i);
+        if i >= longs(g) && (i - longs(g)) % 3 == 0 && w != 0 {
+          for k: u32 in 0..256 {
+            if k < w {
+              turned[at + k * 3] = freq[base + at + k];
+              turned[at + k * 3 + 1] = freq[base + at + w + k];
+              turned[at + k * 3 + 2] = freq[base + at + w * 2 + k];
+            }
+          }
+          for k: u32 in 0..576 { if k < w * 3 { freq[base + at + k] = turned[at + k]; } }
+          at = at + w * 3;
+        } else if i < longs(g) {
+          at = at + w;
+        }
+      }
+    }
+    for b: u32 in 1..32 {
+      if b < long_bands {
+        for i: u32 in 0..8 {
+          let up: u32 = freq[base + b * 18 + i];
+          let down: u32 = freq[base + b * 18 - 1 - i];
+          freq[base + b * 18 + i] = f32_add(f32_mul(up, TURN_A[i]), f32_neg(f32_mul(down, TURN_B[i])));
+          freq[base + b * 18 - 1 - i] = f32_add(f32_mul(up, TURN_B[i]), f32_mul(down, TURN_A[i]));
+        }
+      }
+    }
+    for b: u32 in 0..32 { block(base + b * 18, voice * 1152 + base + b * 18, b < long_bands && kind == 2 ? 0 : kind, b[0]); }
+    slot = 0;
+    part = SAMPLES;
+  }
+  mem out_of: u32[36];
+  proc block(at: u32, old: u32, kind: u32, odd: u1) {
+    var any: u32 = 0;
+    for i: u32 in 0..18 { any = any | freq[at + i]; }
+    if any[30:0] == 0 {
+      for i: u32 in 0..36 { out_of[i] = 0; }
+    } else if kind == 2 {
+      for i: u32 in 0..36 { out_of[i] = 0; }
+      for w: u32 in 0..3 {
+        for i: u32 in 0..12 {
+          var sum: u32 = 0;
+          for k: u32 in 0..6 { sum = f32_add(sum, f32_mul(freq[at + k * 3 + w], short_wave[i * 6 + k])); }
+          out_of[6 + w * 6 + i] = f32_add(out_of[6 + w * 6 + i], f32_mul(sum, window[72 + i]));
+        }
+      }
+    } else {
+      for i: u32 in 0..18 {
+        var sum: u32 = 0;
+        for k: u32 in 0..18 { sum = f32_add(sum, f32_mul(freq[at + k], long_wave[i * 18 + k])); }
+        // Each half of the 36 is its own mirror image, the first with the other sign.
+        if i < 9 {
+          out_of[i] = f32_mul(sum, window[kind * 36 + i]);
+          out_of[17 - i] = f32_mul(f32_neg(sum), window[kind * 36 + 17 - i]);
+        } else {
+          out_of[9 + i] = f32_mul(sum, window[kind * 36 + 9 + i]);
+          out_of[44 - i] = f32_mul(sum, window[kind * 36 + 44 - i]);
+        }
+      }
+    }
+    for i: u32 in 0..18 {
+      let v: u32 = f32_add(out_of[i], before[old + i]);
+      freq[at + i] = odd == 1 && i[0] == 1 ? f32_neg(v) : v;
+      before[old + i] = out_of[18 + i];
+    }
+  }
+  fn window_at(i: u32) -> u32 {
+    let w: u32 = i > 256 ? WINDOW[512 - i] : WINDOW[i];
+    let v: u32 = i[6] == 1 ? 0 - w : w;
+    return f32_from_int(v[31], zext(v[31] == 1 ? 0 - v : v, 64));
+  }
+  mem window_now: u32[512];    // in binary32
+  proc samples_step() {
+    let line: u32 = voice * 2048 + ear * 1024;
+    let at: u32 = (line_at[voice] - slot * 64) & 1023;
+    let a: u32 = (at - 64) & 1023;
+    for i: u32 in 0..32 {
+      var sum: u32 = 0;
+      for k: u32 in 0..32 { sum = f32_add(sum, f32_mul(freq[ear * 576 + k * 18 + slot], wave[i * 32 + k])); }
+      if i < 16 {
+        line_up[line + a + i] = sum;
+        line_up[line + a + 32 - i] = f32_neg(sum);
+      } else {
+        let n: u32 = i + 17;                     // 33 to 48
+        line_up[line + a + n] = sum;
+        line_up[line + a + ((96 - n) & 63)] = sum;
+      }
+    }
+    line_up[line + a + 16] = 0;
+    for j: u32 in 0..32 {
+      var sum: u32 = 0;
+      for i: u32 in 0..8 {
+        sum = f32_add(sum, f32_add(f32_mul(line_up[line + ((a + i * 128 + j) & 1023)], window_now[i * 64 + j]),
+          f32_mul(line_up[line + ((a + i * 128 + 96 + j) & 1023)], window_now[i * 64 + 32 + j])));
+      }
+      let v: u16 = sample_of(sum);
+      let to: u32 = (half * 576 + slot * 32 + j) * 2;
+      made[to + ear] = v;
+      if one_ear == 1 { made[to + 1] = v; }
+    }
+    slot = slot + 1;
+    if slot == 18 {
+      slot = 0;
+      if ear == 0 && one_ear == 0 {
+        ear = 1;
+        part = BANDS;
+      } else {
+        ear = 0;
+        line_at[voice] = (line_at[voice] - 18 * 64) & 1023;
+        half = half + 1;
+        part = NUMBERS;
+        if half == halves {
+          task = 0;
+          under_way = 0;
+        }
+      }
+    }
+  }
+  // The window is in 65536ths and a sample in 32768ths.
+  fn sample_of(v: u32) -> u16 {
+    let r: u32 = f32_add(f32_mul(v, 0x3F000000), 0x47400000);        // 49152, so that all are above 0
+    if r[31] == 1 || f32_lt(r, 0x46800000) == 1 { return 0x8000; }
+    if f32_lt(0x47A00000 - 256, r) == 1 { return 0x7FFF; }
+    return (f64_int(f64_from_f32(f32_add(r, 0x3F000000)))[31:0] - 49152)[15:0];
+  }
+  tick {
+    if ready_n < 8208 {
+      for i: u32 in 0..4 { if ready_n < 8208 { prepare(); } }
+      for i: u32 in 0..16 { window_now[(ready_n * 4 + i) & 511] = window_at((ready_n * 4 + i) & 511); }
+    } else if task == 1 && under_way == 0 {
+      under_way = 1;
+      part = HEAD;
+    } else if under_way == 1 {
+      match part {
+        HEAD => { for i: u32 in 0..16 { if under_way == 1 && part == HEAD { head_step(); } } }
+        NUMBERS => { read_numbers(); }
+        EARS => { ears_step(); }
+        BANDS => { bands_step(); }
+        _ => { samples_step(); }
+      }
+    }
+  }
+}

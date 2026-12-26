@@ -1,0 +1,547 @@
+// Turns a JPEG picture (ITU-T T.81) into pixels: those of the baseline and the progressive kind, with Huffman codes, of one
+// colour or of three. Whoever holds this component writes where the data are and where the pixels go, and then 1 to `task`,
+// which is 0 again when all is done. Tables stay for the next picture, which may leave them out.
+component jpeg(FROM: u32 = 65536, TO: u32 = 65536, BLOCKS: u32 = 131072, PARTS: u32 = 8) {
+  mem source: u8[FROM];
+  mem target: u32[TO];         // 31..24 are ones, 23..16 red, green, blue
+  reg task: u1;
+  reg from: u32;
+  reg limit: u32;              // where the data end
+  reg to: u32;
+  reg wide: u32;               // the picture's size: 0 if there is none that can be shown
+  reg high: u32;
+
+  reg under_way: u1;
+  reg part: u3;
+  const MARKERS: u3 = 0;
+  const UNITS: u3 = 1;         // the units of a scan
+  const BACK: u3 = 2;          // blocks become samples
+  const COLOURS: u3 = 3;       // samples become pixels, by rows
+  reg at: u32;
+  reg scans: u32;              // how many scans were read
+  reg progressive: u1;
+
+  mem quant: u16[256];         // 4 tables, in the order of the data
+  // Codes: 4 tables for the first number of a block, then 4 for the others.
+  mem code_first: u32[136];    // for each length: its first code, how many there are, and where their symbols are
+  mem code_n: u32[136];
+  mem code_at: u32[136];
+  mem symbol: u8[2048];
+  const ORDER: u8[64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+  ];
+
+  // The parts of the picture: brightness and two colours.
+  reg parts_n: u32;
+  mem part_id: u8[4];
+  mem part_h: u32[4];          // how many blocks of it a unit has beside and above each other
+  mem part_v: u32[4];
+  mem part_quant: u32[4];
+  mem part_dc: u32[4];
+  mem part_ac: u32[4];
+  mem part_first: u32[4];      // its first block
+  mem part_wide: u32[4];       // the blocks in a row, those beyond the picture's edge too
+  mem part_rows: u32[4];
+  mem last_dc: u32[4];
+  reg h_most: u32;
+  reg v_most: u32;
+  reg units_w: u32;
+  reg units_h: u32;
+  mem number: u16[BLOCKS * 64];
+  mem sample: u8[BLOCKS * 64]; // by blocks too
+
+  // The scan that is read.
+  mem scan_part: u32[4];
+  reg scan_n: u32;
+  reg low: u32;                // the numbers of a block that it has
+  reg top: u32;
+  reg bit_before: u32;         // 0 in the first scan with these numbers
+  reg bit_now: u32;
+  reg unit: u32;
+  reg all_units: u32;
+  reg restart: u32;            // units between two marks at which reading starts anew, or 0
+  reg run: u32;                // blocks that are still to come without any more numbers
+  reg hold: u64;               // the bits that were read
+  reg held: u32;               // how many of them are left
+  reg got: u32;
+
+  fn be16(a: u32) -> u32 { return zext(cat(source[a], source[a + 1]), 32); }
+  proc more() {
+    for i: u32 in 0..4 {
+      if held <= 32 {
+        let b: u8 = at < limit ? source[at] : 0;
+        if b == 0xFF {
+          if source[at + 1] == 0 {
+            hold = (hold << 8) | 255;
+            at = at + 2;
+          } else {
+            // A mark: no more bits before it.
+            hold = hold << 8;
+          }
+        } else {
+          hold = (hold << 8) | zext(b, 64);
+          at = at + 1;
+        }
+        held = held + 8;
+      }
+    }
+  }
+  fn peek(n: u32) -> u32 { return (hold >> (held - n)[5:0])[31:0] & ((32'd1 << n) - 1); }
+  proc take(n: u32) {
+    if n == 0 { got = 0; return; }
+    if held < n { more(); }
+    got = peek(n);
+    held = held - n;
+  }
+  // A number of n bits, whose lower half stands for those below 0.
+  proc take_signed(n: u32) {
+    take(n);
+    if n != 0 && got < (32'd1 << (n - 1)) { got = got + 1 - (32'd1 << n); }
+  }
+  proc take_symbol(table: u32) {
+    if held < 16 { more(); }
+    let k: u32 = table * 17;
+    for l: u32 in 1..17 {
+      let c: u32 = peek(l) - code_first[k + l];
+      if c < code_n[k + l] {
+        got = zext(symbol[table * 256 + code_at[k + l] + c], 32);
+        held = held - l;
+        return;
+      }
+    }
+    got = 0;
+    held = held - 16;
+  }
+
+  // ----- blocks -----------------------------------------------------------------------------------------------------
+
+  proc put(b: u32, k: u32, v: u32) { number[b * 64 + zext(ORDER[k[5:0]], 32)] = v[15:0]; }
+  proc read_block(b: u32, p: u32) {
+    var k: u32 = low;
+    if low == 0 {
+      if bit_before == 0 {
+        take_symbol(part_dc[p]);
+        take_signed(got);
+        last_dc[p] = last_dc[p] + got;
+        put(b, 0, last_dc[p] << bit_now);
+      } else {
+        take(1);
+        if got == 1 { number[b * 64] = number[b * 64] | (16'd1 << bit_now); }
+      }
+      k = 1;
+      if top == 0 { return; }
+    }
+    if bit_before != 0 { refine_block(b, p, k); return; }
+    if run != 0 { run = run - 1; return; }
+    for i: u32 in 0..64 {
+      if k > top { return; }
+      take_symbol(4 + part_ac[p]);
+      let zeros: u32 = got >> 4;
+      let size: u32 = got & 15;
+      if size == 0 {
+        if zeros != 15 {
+          if zeros != 0 {
+            take(zeros);
+            run = (32'd1 << zeros) - 1 + got;
+          }
+          return;
+        }
+        k = k + 16;
+      } else {
+        k = k + zeros;
+        take_signed(size);
+        if k < 64 { put(b, k, got << bit_now); }
+        k = k + 1;
+      }
+    }
+  }
+  // One more bit of numbers that were begun before.
+  proc refine(i: u32) {
+    take(1);
+    if got == 1 && (number[i] & (16'd1 << bit_now)) == 0 {
+      number[i] = number[i][15] == 1 ? number[i] - (16'd1 << bit_now) : number[i] + (16'd1 << bit_now);
+    }
+  }
+  proc refine_block(b: u32, p: u32, k0: u32) {
+    var k: u32 = k0;
+    var zeros: u32 = 0;        // to be passed over
+    var new: u32 = 0;          // what comes after them
+    var any: u1 = 0;
+    if run == 0 {
+      for i: u32 in 0..128 {
+        if k > top { return; }
+        if any == 0 {
+          take_symbol(4 + part_ac[p]);
+          zeros = got >> 4;
+          let size: u32 = got & 15;
+          new = 0;
+          if size != 0 {
+            take(1);
+            new = got == 1 ? 32'd1 << bit_now : 0 - (32'd1 << bit_now);
+          } else if zeros != 15 {
+            run = 32'd1 << zeros;
+            if zeros != 0 {
+              take(zeros);
+              run = run + got;
+            }
+            i_end(b, k);
+            return;
+          }
+          any = 1;
+        } else {
+          let n: u32 = b * 64 + zext(ORDER[k[5:0]], 32);
+          if number[n] != 0 {
+            refine(n);
+          } else {
+            if zeros == 0 {
+              if new != 0 { number[n] = new[15:0]; }
+              any = 0;
+            }
+            zeros = zeros - 1;
+          }
+          k = k + 1;
+        }
+      }
+      return;
+    }
+    i_end(b, k);
+  }
+  // The rest of a block that has no new numbers.
+  proc i_end(b: u32, k: u32) {
+    for i: u32 in 0..64 {
+      if k + i <= top {
+        let n: u32 = b * 64 + zext(ORDER[(k + i)[5:0]], 32);
+        if number[n] != 0 { refine(n); }
+      }
+    }
+    run = run - 1;
+  }
+  proc begin_reading() {
+    hold = 0;
+    held = 0;
+    run = 0;
+    for i: u32 in 0..4 { last_dc[i] = 0; }
+  }
+  // The blocks that a part of the picture has, without those that only fill the last unit.
+  fn blocks_w(p: u32) -> u32 { return ((wide * part_h[p] + h_most - 1) / h_most + 7) >> 3; }
+  fn blocks_h(p: u32) -> u32 { return ((high * part_v[p] + v_most - 1) / v_most + 7) >> 3; }
+  proc unit_step() {
+    if unit >= all_units {
+      part = MARKERS;
+      return;
+    }
+    if restart != 0 && unit != 0 && unit % restart == 0 {
+      // After what is left of the last byte comes a mark.
+      for i: u32 in 0..8 {
+        if at + 1 < limit && !(source[at] == 0xFF && source[at + 1] >= 0xD0 && source[at + 1] <= 0xD7) {
+          if !(source[at] == 0xFF && source[at + 1] >= 0xC0) { at = at + 1; }
+        }
+      }
+      if source[at] == 0xFF && source[at + 1] >= 0xD0 && source[at + 1] <= 0xD7 { at = at + 2; }
+      begin_reading();
+    }
+    if scan_n == 1 {
+      let p: u32 = scan_part[0];
+      let w: u32 = blocks_w(p);
+      read_block(part_first[p] + (unit / w) * part_wide[p] + unit % w, p);
+    } else {
+      for i: u32 in 0..4 {
+        if i < scan_n {
+          let p: u32 = scan_part[i];
+          for y: u32 in 0..4 {
+            for x: u32 in 0..4 {
+              if y < part_v[p] && x < part_h[p] {
+                read_block(part_first[p] + ((unit / units_w) * part_v[p] + y) * part_wide[p] + (unit % units_w) * part_h[p] + x, p);
+              }
+            }
+          }
+        }
+      }
+    }
+    unit = unit + 1;
+  }
+
+  // ----- markers ----------------------------------------------------------------------------------------------------
+
+  proc finish() {
+    if scans == 0 || parts_n == 0 {
+      wide = 0;
+      high = 0;
+      task = 0;
+      under_way = 0;
+      return;
+    }
+    unit = 0;
+    part = BACK;
+  }
+  proc read_quant(a: u32, end: u32) {
+    var p: u32 = a;
+    for t: u32 in 0..4 {
+      if p < end {
+        let which: u32 = zext(source[p][1:0], 32) * 64;
+        let double: u1 = source[p][7:4] != 0;
+        for i: u32 in 0..64 { quant[which + i] = double == 1 ? be16(p + 1 + i * 2)[15:0] : zext(source[p + 1 + i], 16); }
+        p = p + (double == 1 ? 32'd129 : 32'd65);
+      }
+    }
+  }
+  proc read_codes(a: u32, end: u32) {
+    var p: u32 = a;
+    for t: u32 in 0..8 {
+      if p < end {
+        let which: u32 = zext(source[p][1:0], 32) + (source[p][4] == 1 ? 32'd4 : 32'd0);
+        var code: u32 = 0;
+        var n: u32 = 0;
+        for l: u32 in 1..17 {
+          let c: u32 = zext(source[p + l], 32);
+          code_first[which * 17 + l] = code;
+          code_n[which * 17 + l] = c;
+          code_at[which * 17 + l] = n;
+          code = (code + c) << 1;
+          n = n + c;
+        }
+        for i: u32 in 0..256 { if i < n { symbol[which * 256 + i] = source[p + 17 + i]; } }
+        p = p + 17 + n;
+      }
+    }
+  }
+  proc read_size(a: u32, kind: u8) {
+    high = be16(a + 1);
+    wide = be16(a + 3);
+    parts_n = zext(source[a + 5], 32);
+    progressive = kind == 0xC2;
+    h_most = 1;
+    v_most = 1;
+    if (parts_n != 1 && parts_n != 3) || wide == 0 || high == 0 || source[a] != 8 || wide > 8191 || high > 8191 { parts_n = 0; return; }
+    for i: u32 in 0..3 {
+      if i < parts_n {
+        part_id[i] = source[a + 6 + i * 3];
+        let h: u32 = zext(source[a + 7 + i * 3][6:4], 32);
+        let v: u32 = zext(source[a + 7 + i * 3][2:0], 32);
+        part_h[i] = parts_n == 1 || h == 0 || h > 4 ? 1 : h;
+        part_v[i] = parts_n == 1 || v == 0 || v > 4 ? 1 : v;
+        part_quant[i] = zext(source[a + 8 + i * 3][1:0], 32);
+        if part_h[i] > h_most { h_most = part_h[i]; }
+        if part_v[i] > v_most { v_most = part_v[i]; }
+      }
+    }
+    units_w = (wide + h_most * 8 - 1) / (h_most * 8);
+    units_h = (high + v_most * 8 - 1) / (v_most * 8);
+    var n: u32 = 0;
+    for i: u32 in 0..3 {
+      if i < parts_n {
+        part_first[i] = n;
+        part_wide[i] = units_w * part_h[i];
+        part_rows[i] = units_h * part_v[i];
+        n = n + part_wide[i] * part_rows[i];
+      }
+    }
+    if n > BLOCKS || wide * high + to > TO { parts_n = 0; return; }
+    clear_n = n * 64;
+    clear_at = 0;
+  }
+  reg clear_n: u32;
+  reg clear_at: u32;
+  proc read_scan(a: u32) {
+    scan_n = zext(source[a][2:0], 32);
+    if scan_n > parts_n { scan_n = parts_n; }
+    for i: u32 in 0..3 {
+      if i < scan_n {
+        for p: u32 in 0..3 {
+          if p < parts_n && part_id[p] == source[a + 1 + i * 2] {
+            scan_part[i] = p;
+            part_dc[p] = zext(source[a + 2 + i * 2][5:4], 32);
+            part_ac[p] = zext(source[a + 2 + i * 2][1:0], 32);
+          }
+        }
+      }
+    }
+    let q: u32 = a + 1 + zext(source[a], 32) * 2;
+    low = zext(source[q][5:0], 32);
+    top = zext(source[q + 1][5:0], 32);
+    bit_before = zext(source[q + 2][7:4], 32);
+    bit_now = zext(source[q + 2][3:0], 32);
+    if progressive == 0 {
+      low = 0;
+      top = 63;
+      bit_before = 0;
+      bit_now = 0;
+    }
+    unit = 0;
+    scans = scans + 1;
+    all_units = scan_n == 1 ? blocks_w(scan_part[0]) * blocks_h(scan_part[0]) : units_w * units_h;
+    begin_reading();
+    at = q + 3;
+    if parts_n != 0 && scan_n != 0 { part = UNITS; }
+  }
+  proc marker_step() {
+    if clear_at < clear_n {
+      for i: u32 in 0..256 { number[clear_at + i] = 0; }
+      clear_at = clear_at + 256;
+      return;
+    }
+    if at + 1 >= limit { finish(); return; }
+    let k: u8 = source[at + 1];
+    if source[at] != 0xFF || k == 0xFF || k == 0 {
+      at = at + 1;
+      return;
+    }
+    if k == 0xD8 || k == 1 || (k >= 0xD0 && k <= 0xD7) { at = at + 2; return; }
+    if k == 0xD9 {
+      at = at + 2;
+      if scans != 0 { finish(); }
+      return;
+    }
+    let a: u32 = at + 4;
+    let end: u32 = at + 2 + be16(at + 2);
+    at = end;
+    match k {
+      0xDB => { read_quant(a, end); }
+      0xC4 => { read_codes(a, end); }
+      0xDD => { restart = be16(a); }
+      0xC0 | 0xC1 | 0xC2 => { read_size(a, k); }
+      0xDA => { read_scan(a); }
+      _ => { }
+    }
+  }
+
+  // ----- samples ----------------------------------------------------------------------------------------------------
+
+  // The cosines that a block is made of, in 8192ths: of rows, then of columns, in 11 steps of adding and few of multiplying
+  // (Loeffler, Ligtenberg and Moschytz, 1989).
+  mem work: u32[64];
+  proc eight(i: u32, step: u32, shift: u5) {
+    let a0: u32 = work[i];
+    let a1: u32 = work[i + step];
+    let a2: u32 = work[i + step * 2];
+    let a3: u32 = work[i + step * 3];
+    let a4: u32 = work[i + step * 4];
+    let a5: u32 = work[i + step * 5];
+    let a6: u32 = work[i + step * 6];
+    let a7: u32 = work[i + step * 7];
+    let half: u32 = 32'd1 << (shift - 1);
+    if (a1 | a2 | a3 | a4 | a5 | a6 | a7) == 0 {
+      let v: u32 = sar((a0 << 13) + half, shift);
+      for k: u32 in 0..8 { work[i + k * step] = v; }
+      return;
+    }
+    let z1: u32 = (a2 + a6) * 4433;
+    let e2: u32 = z1 - a6 * 15137;
+    let e3: u32 = z1 + a2 * 6270;
+    let e0: u32 = (a0 + a4) << 13;
+    let e1: u32 = (a0 - a4) << 13;
+    let s0: u32 = e0 + e3;
+    let s3: u32 = e0 - e3;
+    let s1: u32 = e1 + e2;
+    let s2: u32 = e1 - e2;
+    let z5: u32 = (a7 + a3 + a5 + a1) * 9633;
+    let y1: u32 = 0 - (a7 + a1) * 7373;
+    let y2: u32 = 0 - (a5 + a3) * 20995;
+    let y3: u32 = z5 - (a7 + a3) * 16069;
+    let y4: u32 = z5 - (a5 + a1) * 3196;
+    let o0: u32 = a7 * 2446 + y1 + y3;
+    let o1: u32 = a5 * 16819 + y2 + y4;
+    let o2: u32 = a3 * 25172 + y2 + y3;
+    let o3: u32 = a1 * 12299 + y1 + y4;
+    work[i] = sar(s0 + o3 + half, shift);
+    work[i + step * 7] = sar(s0 - o3 + half, shift);
+    work[i + step] = sar(s1 + o2 + half, shift);
+    work[i + step * 6] = sar(s1 - o2 + half, shift);
+    work[i + step * 2] = sar(s2 + o1 + half, shift);
+    work[i + step * 5] = sar(s2 - o1 + half, shift);
+    work[i + step * 3] = sar(s3 + o0 + half, shift);
+    work[i + step * 4] = sar(s3 - o0 + half, shift);
+  }
+  fn byte_of(v: u32) -> u8 { return v[31] == 1 ? 0 : (v > 255 ? 255 : v[7:0]); }
+  reg part_now: u32;
+  proc back_step() {
+    if part_now >= parts_n {
+      part = COLOURS;
+      unit = 0;
+      part_now = 0;
+      return;
+    }
+    let b: u32 = part_first[part_now[1:0]] + unit;
+    let q: u32 = part_quant[part_now[1:0]] * 64;
+    for k: u32 in 0..64 { work[zext(ORDER[k], 32)] = sext(number[b * 64 + zext(ORDER[k], 32)], 32) * zext(quant[q + k], 32); }
+    for i: u32 in 0..8 { eight(i, 8, 11); }
+    for i: u32 in 0..8 { eight(i * 8, 1, 18); }
+    for k: u32 in 0..64 { sample[b * 64 + k] = byte_of(work[k] + 128); }
+    unit = unit + 1;
+    if unit >= part_wide[part_now[1:0]] * part_rows[part_now[1:0]] {
+      unit = 0;
+      part_now = part_now + 1;
+    }
+  }
+  fn sample_at(p: u32, x: u32, y: u32) -> u32 {
+    return zext(sample[(part_first[p] + (y >> 3) * part_wide[p] + (x >> 3)) * 64 + (y & 7) * 8 + (x & 7)], 32);
+  }
+  // Between the samples of a part that has fewer than the picture has pixels; places are in 256ths of a sample.
+  fn colour_at(p: u32, x: u32, y: u32) -> u32 {
+    if part_h[p] == h_most && part_v[p] == v_most { return sample_at(p, x, y) - 128; }
+    let w: u32 = (wide * part_h[p] + h_most - 1) / h_most;
+    let h: u32 = (high * part_v[p] + v_most - 1) / v_most;
+    let u: u32 = ((2 * x + 1) * part_h[p] * 128) / h_most;
+    let v: u32 = ((2 * y + 1) * part_v[p] * 128) / v_most;
+    let u0: u32 = u < 128 ? 0 : u - 128;
+    let v0: u32 = v < 128 ? 0 : v - 128;
+    let x0: u32 = u0 >> 8;
+    let y0: u32 = v0 >> 8;
+    let x1: u32 = x0 + 1 < w ? x0 + 1 : x0;
+    let y1: u32 = y0 + 1 < h ? y0 + 1 : y0;
+    let fx: u32 = u0 & 255;
+    let fy: u32 = v0 & 255;
+    let above: u32 = sample_at(p, x0, y0) * (256 - fx) + sample_at(p, x1, y0) * fx;
+    let below: u32 = sample_at(p, x0, y1) * (256 - fx) + sample_at(p, x1, y1) * fx;
+    return ((above * (256 - fy) + below * fy + 32768) >> 16) - 128;
+  }
+  proc colours_step() {
+    if unit >= high {
+      task = 0;
+      under_way = 0;
+      return;
+    }
+    for x: u32 in 0..8192 {
+      if x >= wide {
+        unit = unit + 1;
+        return;
+      }
+      let l: u32 = sample_at(0, x, unit);
+      if parts_n == 1 {
+        target[to + unit * wide + x] = cat(8'hFF, l[7:0], l[7:0], l[7:0]);
+      } else {
+        let b: u32 = colour_at(1, x, unit);
+        let r: u32 = colour_at(2, x, unit);
+        target[to + unit * wide + x] = cat(8'hFF, byte_of(l + sar(r * 91881 + 32768, 16)), byte_of(l - sar(b * 22554 + r * 46802 + 32768, 16)),
+          byte_of(l + sar(b * 116130 + 32768, 16)));
+      }
+    }
+  }
+  tick {
+    if task == 1 && under_way == 0 {
+      under_way = 1;
+      part = MARKERS;
+      at = from;
+      scans = 0;
+      parts_n = 0;
+      restart = 0;
+      part_now = 0;
+      clear_n = 0;
+      clear_at = 0;
+      wide = 0;
+      high = 0;
+    } else if under_way == 1 {
+      for z: u32 in 0..PARTS {
+        if under_way == 1 {
+          match part {
+            MARKERS => { marker_step(); }
+            UNITS => { unit_step(); }
+            BACK => { back_step(); }
+            _ => { colours_step(); }
+          }
+        }
+      }
+    }
+  }
+}

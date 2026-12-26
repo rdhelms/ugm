@@ -8,7 +8,7 @@ import { lzhFile } from '../checks/formats.ts';
 import { sha256In } from '../src/content.ts';
 import { isLarge, LARGE, readBytes, sameBytes, whole, type Large } from '../web/files.ts';
 import { meets } from '../web/setup.ts';
-import { ungzipped, unzipFile, zip } from '../web/zip.ts';
+import { ungzipped, unzipFile, zip, zipNames } from '../web/zip.ts';
 
 const bytes = new Uint8Array(LARGE + 3);
 for (let i = 0; i < bytes.length; i += 4099) bytes[i] = i >> 5;
@@ -26,7 +26,7 @@ test('a file of more than LARGE bytes stays a Blob, with its SHA-256 and its sta
   assert.equal(sameBytes(file, bytes.map((x, i) => (i === 5 ? 1 : x))), false);
   assert.ok(await readBytes(new Blob([bytes.subarray(3)])) instanceof Uint8Array);
   // A rule reads the start and the length; it knows nothing of the rest.
-  const none = { named: null, at: [], onDisc: [], discHolds: null, bytes: null, atMost: null, holds: null, accesses: null, uniform: null };
+  const none = { named: null, at: [], onDisc: [], discHolds: null, zipHolds: null, bytes: null, atMost: null, holds: null, accesses: null, uniform: null };
   assert.equal(meets({ ...none, at: [{ offset: 4099, hex: ['80'] }], bytes: [bytes.length] }, 'x', file), true);
   assert.equal(meets({ ...none, at: [{ offset: LARGE, hex: ['010203'] }] }, 'x', file), false);
   assert.equal(meets({ ...none, holds: { hex: '010203', atLeast: 1, range: null } }, 'x', file), false);
@@ -54,6 +54,13 @@ test('a large file in an archive, stored or deflated, comes out of it as one', a
   v.setUint32(archive.length - 22 + 16, data + packed.length, true);
   const { files } = await unzipFile(archive);
   assert.deepEqual(files.map((f) => isLarge(f.bytes) && f.bytes.sha256), [sha256(bytes)]);
+});
+
+test('a rule can ask for an archive that holds a file with a name, which is found without unpacking it', () => {
+  const none = { named: ['*.zip'], at: [], onDisc: [], discHolds: null, zipHolds: '*.swf', bytes: null, atMost: null, holds: null, accesses: null, uniform: null };
+  const holding = (...names: string[]): Uint8Array => zip(names.map((name) => ({ name, bytes: new Uint8Array(3) })));
+  assert.deepEqual(zipNames(holding('a/b.swf', 'c.txt')), ['a/b.swf', 'c.txt']);
+  assert.deepEqual([holding('c.txt', 'game/START.SWF'), holding('c.txt'), new Uint8Array(40)].map((b) => meets(none, 'x.zip', b)), [true, false, false]);
 });
 
 test('a file that gzip compressed stands for the file in it, and any other for itself', async () => {

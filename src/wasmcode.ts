@@ -82,15 +82,38 @@ export class Body {
   readonly locals: number[] = []; // the types of the locals after the parameters
   readonly hints: { at: number; way: 0 | 1 }[] = []; // the way that the branch at a place in `code` nearly always goes
   private readonly params: number;
+  private readonly taken: number[] = []; // the locals in use, in the order in which they were taken
+  private readonly free = new Map<number, number[]>(); // by type
   private readonly labels: (object | null)[] = [];
 
   constructor(params: number) {
     this.params = params;
   }
 
+  // A new local, which `release` may give to others later. An engine compiles a function in time and memory that grow with
+  // its blocks times its locals, so what is written in one place after another shares them.
   local(t: number): number {
+    const x = this.kept(t);
+    this.taken.push(x);
+    return x;
+  }
+
+  // A local for the whole function, which no `release` gives to others.
+  kept(t: number): number {
+    const free = this.free.get(t)?.pop();
+    if (free !== undefined) return free;
     this.locals.push(t);
     return this.params + this.locals.length - 1;
+  }
+
+  // The locals taken since `mark` hold nothing that is read again: the next ones may be the same.
+  mark(): number { return this.taken.length; }
+  release(mark: number): void {
+    for (const x of this.taken.splice(mark).reverse()) {
+      const t = this.locals[x - this.params];
+      if (!this.free.has(t)) this.free.set(t, []);
+      this.free.get(t)!.push(x);
+    }
   }
 
   // Locals for a value of a kind: one, or two for a pair (low, high).

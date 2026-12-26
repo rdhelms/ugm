@@ -1,0 +1,331 @@
+// What a Flash movie sounds like: the sounds that play, each a voice, become one for each ear, 44100 times in a second. The
+// player (player.ugm) fills in what a voice plays, then writes 1 to `voice_on`.
+component flash_sound(MOVIE: u32 = 65536, VOICES: u32 = 32, TICKS: u32 = 256000) {
+  mem movie: u8[MOVIE];
+  mem voice_on: u1[VOICES];    // 1 while it plays
+  mem voice_new: u1[VOICES];   // 1 when it is to begin
+  mem voice_form: u4[VOICES];  // 0 and 3 plain samples, 1 differences of samples, 2 MP3
+  mem voice_rate: u2[VOICES];  // 0 to 3: 5512, 11025, 22050 or 44100 samples in a second
+  mem voice_wide: u1[VOICES];  // samples of 16 bits, not 8
+  mem voice_two: u1[VOICES];   // one for each ear
+  mem voice_at: u32[VOICES];   // where the data are read,
+  mem voice_end: u32[VOICES];  // and where they end
+  mem voice_first: u32[VOICES];          // where they begin, for when they are played again
+  mem voice_long: u32[VOICES]; // how many samples they are
+  mem voice_seek: u32[VOICES]; // how many are left out at the start
+  mem voice_times: u32[VOICES];          // how often they are played
+  mem voice_tags: u32[VOICES]; // of sound that is in pieces between the frames of a timeline: where the timeline ends, or 0
+  mem voice_shape: u32[VOICES];          // where the movie says how loud it is at which time, 8 bytes for each,
+  mem voice_points: u32[VOICES];         // and for how many times
+  mem voice_ll: u32[VOICES];   // how much of what is for the left ear goes there, in 65536ths,
+  mem voice_lr: u32[VOICES];   // and to the right one
+  mem voice_rl: u32[VOICES];
+  mem voice_rr: u32[VOICES];
+  mem voice_time: u32[VOICES]; // how long it has played, in 44100ths of a second
+  out left: u16;
+  out right: u16;
+  out due: u1;
+
+  // ----- the data become samples ------------------------------------------------------------------------------------
+
+  const ROOM: u32 = 4096;
+  mem wait: u32[VOICES * ROOM];          // samples that are to be played: 31..16 for the right ear, 15..0 for the left one
+  mem put_n: u32[VOICES];      // how many were put there, and
+  mem got_n: u32[VOICES];      // taken
+  mem phase: u3[VOICES];
+  mem skip: u32[VOICES];       // samples still to be left out
+  mem more: u32[VOICES];       // samples still to come, in this turn
+  mem times: u32[VOICES];
+  mem over: u1[VOICES];        // no more data
+  mem first_frame: u1[VOICES];
+  reg v: u32;                  // the voice whose data are read
+  fn le16(a: u32) -> u16 { return cat(movie[a + 1], movie[a]); }
+  fn le32(a: u32) -> u32 { return cat(movie[a + 3], movie[a + 2], movie[a + 1], movie[a]); }
+  proc add_sample(l: u16, r: u16) {
+    if more[v] != 0 {
+      if skip[v] != 0 { skip[v] = skip[v] - 1; } else {
+        wait[v * ROOM + (put_n[v] & 4095)] = cat(r, l);
+        put_n[v] = put_n[v] + 1;
+        more[v] = more[v] - 1;
+      }
+    }
+  }
+  // Differences: each code says how far the next sample is away, in steps whose size depends on the codes before.
+  const STEP_SIZES: u16[89] = [
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157,
+    173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707,
+    1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635,
+    13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+  ];
+  const STEP_MORE: u8[30] = [255, 2, 255, 255, 2, 4, 255, 255, 255, 255, 2, 4, 6, 8, 255, 255, 255, 255, 255, 255, 255, 255, 1, 2, 4, 6, 8, 10, 13, 16];
+  mem code_bit: u32[VOICES];   // where in the data the next code is
+  mem code_size: u32[VOICES];
+  mem code_left: u32[VOICES];  // samples until the next one that is given in full
+  mem last_of: u16[VOICES * 2];
+  mem step_of: u32[VOICES * 2];
+  fn bits_of(b: u32, n: u32) -> u32 {
+    let a: u32 = voice_at[v] + (b >> 3);
+    let w: u32 = cat(movie[a], movie[a + 1], movie[a + 2], movie[a + 3]);
+    return (w << b[2:0]) >> (32 - n)[4:0];
+  }
+  proc next_code(e: u32) {
+    let n: u32 = code_size[v];
+    let c: u32 = bits_of(code_bit[v], n);
+    code_bit[v] = code_bit[v] + n;
+    let i: u32 = v * 2 + e;
+    let size: u32 = zext(STEP_SIZES[step_of[i]], 32);
+    let half: u32 = 32'd1 << (n - 1);
+    let much: u32 = c & (half - 1);
+    var d: u32 = size >> (n - 1)[4:0];
+    for k: u32 in 0..4 { if k < n - 1 && ((much >> k[4:0]) & 1) == 1 { d = d + (size >> (n - 2 - k)[4:0]); } }
+    var s: u32 = sext(last_of[i], 32);
+    if (c & half) != 0 { s = s - d; } else { s = s + d; }
+    if slt(s, 0xFFFF8000) == 1 { s = 0xFFFF8000; }
+    if sgt(s, 0x7FFF) == 1 { s = 0x7FFF; }
+    last_of[i] = s[15:0];
+    var t: u32 = step_of[i] + sext(STEP_MORE[half - 2 + much], 32);
+    if t[31] == 1 { t = 0; }
+    if t > 88 { t = 88; }
+    step_of[i] = t;
+  }
+  proc code_step() {
+    let two: u32 = voice_two[v] == 1 ? 2 : 1;
+    for i: u32 in 0..32 {
+      if voice_at[v] + ((code_bit[v] + two * code_size[v] + 7) >> 3) > voice_end[v] || more[v] == 0 {
+        voice_at[v] = voice_end[v];
+        code_size[v] = 0;
+        return;
+      }
+      if code_left[v] == 0 {
+        if voice_at[v] + ((code_bit[v] + two * 22 + 7) >> 3) > voice_end[v] { voice_at[v] = voice_end[v]; code_size[v] = 0; return; }
+        for e: u32 in 0..2 {
+          if e < two {
+            last_of[v * 2 + e] = bits_of(code_bit[v], 16)[15:0];
+            step_of[v * 2 + e] = bits_of(code_bit[v] + 16, 6) > 88 ? 88 : bits_of(code_bit[v] + 16, 6);
+            code_bit[v] = code_bit[v] + 22;
+          }
+        }
+        code_left[v] = 4095;
+      } else {
+        next_code(0);
+        if two == 2 { next_code(1); }
+        code_left[v] = code_left[v] - 1;
+      }
+      add_sample(last_of[v * 2], last_of[v * 2 + two - 1]);
+    }
+  }
+  proc plain_step() {
+    let size: u32 = (voice_wide[v] == 1 ? 32'd2 : 32'd1) * (voice_two[v] == 1 ? 32'd2 : 32'd1);
+    for i: u32 in 0..64 {
+      let a: u32 = voice_at[v];
+      if a + size > voice_end[v] || more[v] == 0 { voice_at[v] = voice_end[v]; return; }
+      if voice_wide[v] == 1 {
+        add_sample(le16(a), voice_two[v] == 1 ? le16(a + 2) : le16(a));
+      } else {
+        add_sample(cat(movie[a] ^ 0x80, 8'd0), cat(movie[a + size - 1] ^ 0x80, 8'd0));
+      }
+      voice_at[v] = a + size;
+    }
+  }
+  // MP3 frames are made into samples one at a time, for one voice at a time.
+  reg frame_task: u1;
+  reg frame_from: u32;
+  reg frame_limit: u32;
+  reg frame_voice: u32;
+  reg frame_fresh: u1;
+  reg frame_n: u32;
+  reg frame_of: u32;           // the voice that waits for one, plus 1
+  reg frame_at: u32;           // the samples of it that were taken
+  mem frame_made: u16[2304];
+  inst layer_3: mp3(FROM = MOVIE, VOICES = VOICES, source = movie, task = frame_task, from = frame_from, limit = frame_limit, voice = frame_voice,
+    fresh = frame_fresh, made = frame_made, made_n = frame_n);
+  proc frame_step() {
+    if frame_task == 1 { return; }
+    v = frame_of - 1;
+    if frame_n == 0 || voice_new[v] == 1 || voice_on[v] == 0 {
+      if voice_new[v] == 0 { voice_at[v] = voice_end[v]; }
+      frame_of = 0;
+      return;
+    }
+    for i: u32 in 0..64 {
+      add_sample(frame_made[frame_at * 2], frame_made[frame_at * 2 + 1]);
+      frame_at = frame_at + 1;
+    }
+    if frame_at >= frame_n {
+      voice_at[v] = frame_from;
+      frame_of = 0;
+    }
+  }
+  // The next piece of a sound that is in pieces.
+  proc next_piece() {
+    var a: u32 = voice_end[v];
+    for i: u32 in 0..16 {
+      let w: u16 = le16(a);
+      var size: u32 = zext(w[5:0], 32);
+      var data: u32 = a + 2;
+      if size == 63 {
+        size = le32(a + 2);
+        data = a + 6;
+      }
+      if a + 2 > voice_tags[v] || w[15:6] == 0 || data + size > voice_tags[v] {
+        over[v] = 1;
+        return;
+      }
+      a = data + size;
+      if w[15:6] == 19 {
+        voice_at[v] = voice_form[v] == 2 ? data + 4 : data;
+        voice_end[v] = a;
+        code_size[v] = 0;
+        return;
+      }
+    }
+    voice_end[v] = a;
+    voice_at[v] = a;
+  }
+  proc begin_voice(i: u32) {
+    voice_new[i] = 0;
+    put_n[i] = 0;
+    got_n[i] = 0;
+    phase[i] = 0;
+    skip[i] = voice_seek[i];
+    more[i] = voice_long[i];
+    times[i] = voice_times[i];
+    over[i] = 0;
+    first_frame[i] = 1;
+    code_size[i] = 0;
+    voice_time[i] = 0;
+  }
+  proc data_step() {
+    if voice_new[v] == 1 {
+      if frame_of != v + 1 { begin_voice(v); }
+      return;
+    }
+    if voice_on[v] == 0 || over[v] == 1 || put_n[v] - got_n[v] > ROOM - 1200 { v = v == VOICES - 1 ? 0 : v + 1; return; }
+    if more[v] == 0 {
+      // Once more, or the end.
+      if times[v] <= 1 { over[v] = 1; return; }
+      times[v] = times[v] - 1;
+      voice_at[v] = voice_first[v];
+      skip[v] = voice_seek[v];
+      more[v] = voice_long[v];
+      first_frame[v] = 1;
+      code_size[v] = 0;
+      return;
+    }
+    if voice_at[v] >= voice_end[v] {
+      if voice_tags[v] != 0 { next_piece(); } else if times[v] > 1 && voice_end[v] > voice_first[v] { more[v] = 0; } else { over[v] = 1; }
+      return;
+    }
+    match voice_form[v] {
+      0 | 3 => { plain_step(); }
+      1 => {
+        if code_size[v] == 0 {
+          code_size[v] = zext(movie[voice_at[v]][7:6], 32) + 2;
+          code_bit[v] = 2;
+          code_left[v] = 0;
+        } else {
+          code_step();
+        }
+      }
+      2 => {
+        if frame_of == 0 {
+          frame_of = v + 1;
+          frame_at = 0;
+          frame_voice = v;
+          frame_from = voice_at[v];
+          frame_limit = voice_end[v];
+          frame_fresh = first_frame[v];
+          first_frame[v] = 0;
+          frame_task = 1;
+        } else {
+          v = v == VOICES - 1 ? 0 : v + 1;
+        }
+      }
+      _ => { over[v] = 1; }
+    }
+  }
+
+  // ----- the voices together ----------------------------------------------------------------------------------------
+
+  reg parts: u32;
+  reg ear_l: u16;
+  reg ear_r: u16;
+  reg ready: u1;
+  comb {
+    left = ear_l;
+    right = ear_r;
+    due = ready;
+  }
+  fn times_of(s: u32, much: u32) -> u32 { return sar(sext(s, 64) * sext(much, 64), 16)[31:0]; }
+  fn clamped(s: u32) -> u16 { return slt(s, 0xFFFF8000) == 1 ? 0x8000 : (sgt(s, 0x7FFF) == 1 ? 0x7FFF : s[15:0]); }
+  proc mix() {
+    var l: u32 = 0;
+    var r: u32 = 0;
+    for i: u32 in 0..VOICES {
+      if voice_on[i] == 1 && voice_new[i] == 0 {
+        let n: u32 = put_n[i] - got_n[i];
+        let last: u3 = (4'd8 >> voice_rate[i])[2:0] - 1;
+        if n > 1 || (n == 1 && over[i] == 1) {
+          let a: u32 = wait[i * ROOM + (got_n[i] & 4095)];
+          var x: u32 = sext(a[15:0], 32);
+          var y: u32 = sext(a[31:16], 32);
+          if phase[i] != 0 && n > 1 {
+            let b: u32 = wait[i * ROOM + ((got_n[i] + 1) & 4095)];
+            let f: u32 = zext(phase[i], 32) << voice_rate[i];        // in 8ths
+            x = x + sar((sext(b[15:0], 32) - x) * f, 3);
+            y = y + sar((sext(b[31:16], 32) - y) * f, 3);
+          }
+          if voice_points[i] != 0 {
+            let p: u32 = loudness(i);
+            x = sar(x * zext(p[15:0], 32), 15);
+            y = sar(y * zext(p[31:16], 32), 15);
+          }
+          l = l + times_of(x, voice_ll[i]) + times_of(y, voice_rl[i]);
+          r = r + times_of(x, voice_lr[i]) + times_of(y, voice_rr[i]);
+          voice_time[i] = voice_time[i] + 1;
+          if phase[i] == last {
+            phase[i] = 0;
+            got_n[i] = got_n[i] + 1;
+          } else {
+            phase[i] = phase[i] + 1;
+          }
+        } else if over[i] == 1 {
+          voice_on[i] = 0;
+        }
+      }
+    }
+    ear_l = clamped(l);
+    ear_r = clamped(r);
+  }
+  // How loud a voice is now: 15..0 for the left ear and 31..16 for the right one, 32768 being all of it.
+  fn loudness(i: u32) -> u32 {
+    let t: u32 = voice_time[i];
+    var a: u32 = voice_shape[i];
+    for k: u32 in 0..32 {
+      if k + 1 >= voice_points[i] || t < le32(a + 8) {
+        let l0: u32 = zext(le16(a + 4), 32);
+        let r0: u32 = zext(le16(a + 6), 32);
+        let t0: u32 = le32(a);
+        if k + 1 >= voice_points[i] || t <= t0 { return cat(r0[15:0], l0[15:0]); }
+        let t1: u32 = le32(a + 8);
+        let l1: u32 = zext(le16(a + 12), 32);
+        let r1: u32 = zext(le16(a + 14), 32);
+        let part: u32 = (((zext(t - t0, 64) << 15) / zext(t1 - t0, 64)))[31:0];
+        return cat((r0 + sar((r1 - r0) * part, 15))[15:0], (l0 + sar((l1 - l0) * part, 15))[15:0]);
+      }
+      a = a + 8;
+    }
+    return 0x80008000;
+  }
+  tick {
+    ready = 0;
+    if parts + 44100 >= TICKS {
+      parts = parts + 44100 - TICKS;
+      ready = 1;
+      mix();
+    } else {
+      parts = parts + 44100;
+    }
+    if frame_of != 0 && frame_task == 0 { frame_step(); } else { data_step(); }
+  }
+}

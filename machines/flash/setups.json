@@ -1,0 +1,113 @@
+{
+  "machine": "flash",
+  "upstream": {
+    "liberation_fonts": {
+      "url": "https://src.fedoraproject.org/repo/pkgs/liberation-fonts/liberation-fonts-ttf-2.1.5.tar.gz/sha512/b9f178fae43c9214ba6de36c6da613fcf59bd98084058afaaa9151d00f2406942bc360430be0a8f35ea6b5529146eef371c7cf75bdd7910403d449254f943fed/liberation-fonts-ttf-2.1.5.tar.gz",
+      "bytes": 2385008,
+      "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"
+    }
+  },
+  "served": {
+    "liberation_fonts": {
+      "name": "Liberation Fonts 2.1.5",
+      "about": "The fonts of the computer that the movie runs on: letters as wide as those of Arial, Times New Roman and Courier New, in which a movie shows the text that it brings no letters for",
+      "file": {
+        "path": "liberation-fonts-ttf-2.1.5.tar",
+        "from": "liberation_fonts",
+        "steps": [
+          {
+            "gzip": true
+          }
+        ],
+        "bytes": 4392960,
+        "sha256": "11387cec8c2325caf868c20ed91d77d0087be64ed4d75157240db14dc1606b35"
+      },
+      "parts": [
+        {
+          "name": "Liberation Fonts",
+          "licence": "OFL-1.1",
+          "notice": "Liberation Fonts 2.1.5. Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation. Free under the SIL Open Font License, version 1.1 (its LICENSE), with no warranty. The fonts are as their makers published them.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "liberation_fonts",
+              "steps": [
+                {
+                  "gzip": true
+                },
+                {
+                  "tar": "liberation-fonts-ttf-2.1.5/LICENSE"
+                }
+              ],
+              "bytes": 4414,
+              "sha256": "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "made": {
+    "bubbles": {
+      "name": "Bubbles",
+      "about": "a small game that UGM's own code makes",
+      "module": "checks/flash-bubbles.ts",
+      "export": "bubbles"
+    }
+  },
+  "setups": [
+    {
+      "name": "A movie",
+      "about": "The Flash Player with a movie whose file (.swf) you give. A movie that needs files beside it, such as levels or other movies, takes a .zip of them all. Movies written in ActionScript 1 or 2 run here, those written in ActionScript 3 not yet, and nothing is fetched from the internet, so a movie that is only the start of a game that lies on a server does not go on.",
+      "roots": [
+        "flash"
+      ],
+      "storages": {
+        "movie": {
+          "given": "the movie (.swf), or a .zip of the movie and the files that it needs",
+          "known_by": [
+            {
+              "at": {
+                "offset": 0,
+                "hex": [
+                  "435753",
+                  "465753"
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.swf"
+              ]
+            },
+            {
+              "named": [
+                "*.zip"
+              ],
+              "zip_holds": "*.swf"
+            }
+          ]
+        },
+        "fonts": {
+          "served": "liberation_fonts"
+        }
+      }
+    },
+    {
+      "name": "Bubbles",
+      "about": "The Flash Player with a small game that UGM's own code makes: click the bubbles before they float away. A star gives five points and more time, and an urchin takes time away.",
+      "roots": [
+        "flash"
+      ],
+      "storages": {
+        "movie": {
+          "made": "bubbles"
+        },
+        "fonts": {
+          "served": "liberation_fonts"
+        }
+      }
+    }
+  ]
+}
