@@ -389,7 +389,11 @@ async function takeStep(bytes: Uint8Array, st: Step, upstream: (id: string) => P
     return bytes.slice(offset, offset + length);
   }
   if ('c_array' in st) return cArray(bytes, st.c_array);
-  if ('append' in st) return Uint8Array.from([...bytes, ...(await upstream(st.append))]);
+  if ('append' in st) {
+    let more = await upstream(st.append);
+    for (const s of st.steps ?? []) more = await takeStep(more, s, upstream);
+    return new Uint8Array(Buffer.concat([bytes, more]));
+  }
   if ('tar' in st) return tarFile(bytes, st.tar);
   if ('lzh' in st) return lzhFile(bytes, st.lzh);
   if ('code' in st) return exported(st.code.module, st.code.export)(bytes);

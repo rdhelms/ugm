@@ -23,11 +23,12 @@ import { Session } from '../src/host.ts';
 import { compiled } from '../src/compile.ts';
 import { elaborate } from '../src/elaborate.ts';
 import { readFile } from '../web/fat.ts';
-import { makeStorages, optionRom, parseSetups, rootWith, type FolderFile, type Setups } from '../web/setup.ts';
+import { makeStorages, parseSetups, rootWith, type FolderFile, type Setups } from '../web/setup.ts';
 import { unzip } from './formats.ts';
 import { cacheStart, hardDiskFirst } from './dos-pc-media.ts';
 import { svgaBios, vgaBios } from './egabios.ts';
 import { cdFiles } from './dos-cd-files.ts';
+import { takeFile } from './take-file.ts';
 import { vgaText } from './dos-pc-freedos.ts';
 import { ticksPerSecond } from './dos-pc-rombios.ts';
 import { machineDescription } from './tiers.ts';
@@ -42,22 +43,6 @@ const MADE: Record<string, Record<string, () => Uint8Array>> = {
   'checks/egabios.ts': { vgaBios, svgaBios },
   'checks/dos-cd-files.ts': { cdFiles },
 };
-
-// The bytes of an upstream file, taken out by a pinned file's steps (web/setup.ts, Step).
-export async function takeFile(env: CheckEnv, setups: Setups, from: string, steps: Setups['served'][string]['file']['steps']): Promise<Uint8Array> {
-  let bytes = await env.fetch(setups.upstream[from].url);
-  for (const st of steps) {
-    let next: Uint8Array | null | undefined;
-    if ('zip' in st) next = (await unzip(bytes)).get(st.zip);
-    else if ('fat' in st) next = readFile(bytes, st.fat);
-    else if ('range' in st) next = bytes.length >= st.range[0] + st.range[1] ? bytes.slice(st.range[0], st.range[0] + st.range[1]) : null;
-    else if ('option_rom' in st) next = optionRom(bytes, st.option_rom);
-    else throw new Error('this check takes no file out of an ISO image');
-    if (!next) throw new Error(`${setups.upstream[from].url}: no file for the step ${JSON.stringify(st)}`);
-    bytes = next;
-  }
-  return bytes;
-}
 
 // The setups of machines/dos-pc/setups.json.
 export async function dosPcSetups(env: CheckEnv): Promise<Setups> {
