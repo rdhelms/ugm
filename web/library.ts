@@ -20,27 +20,29 @@ let catalogued: Catalogued | null = null;
 type Made = { called: Searched; about: Searched; games: () => readonly string[]; line: HTMLElement; usual: string };
 const made = new WeakMap<Element, Made>();
 
-const MADE_IN_UGM = 'made';
-const kindOf = (listed: Listed | null): string => listed?.kind ?? MADE_IN_UGM;
-const kindName = (kind: string): string => (kind === MADE_IN_UGM ? 'Made in UGM' : KIND_WORDS[kind as Kind][1]);
+// The kinds of what is no machine of the catalog: what was made in UGM, and a game of another machine that has a description
+// of its own. Each has the words for one and for many, as the catalog's kinds do (grid.ts).
+const OTHER_KINDS: Record<string, [string, string]> = { made: ['Made in UGM', 'Made in UGM'], game: ['Game', 'Games'] };
+const wordsFor = (kind: string): [string, string] => OTHER_KINDS[kind] ?? KIND_WORDS[kind as Kind];
+const kindOf = (m: Listing): string => m.listed?.kind ?? (m.original ? 'made' : 'game');
 
-function tile(o: { href: string; dir: string; name: string; listed: Listed | null; about: string; usual: string; games: () => readonly string[] }): HTMLLIElement {
+function tile(o: { href: string; dir: string; name: string; kind: string; listed: Listed | null; about: string; usual: string; games: () => readonly string[] }): HTMLLIElement {
   const line = make('span', { className: 'card-about' }, o.usual);
-  const of = o.listed ? [o.listed.maker, o.listed.year].filter((x) => x !== null).join(' · ') : kindName(MADE_IN_UGM);
-  const li = make('li', { dataset: { kind: kindOf(o.listed) } }, make('a', { className: 'card tile', href: o.href, title: o.about },
-    make('h3', {}, o.name), make('span', { className: o.listed ? 'card-meta' : 'kicker original' }, of), line));
-  const called = `${of} ${o.listed ? KIND_WORDS[o.listed.kind].join(' ') : ''} ${o.dir}`;
+  const of = o.listed ? [o.listed.maker, o.listed.year].filter((x) => x !== null).join(' · ') : wordsFor(o.kind)[0];
+  const li = make('li', { dataset: { kind: o.kind } }, make('a', { className: 'card tile', href: o.href, title: o.about },
+    make('h3', {}, o.name), make('span', { className: o.kind === 'made' ? 'kicker original' : 'card-meta' }, of), line));
+  const called = `${of} ${wordsFor(o.kind).join(' ')} ${o.dir}`;
   made.set(li, { called: searched(o.name, called), about: searched(o.name, `${called} ${o.about}`), games: o.games, line, usual: o.usual });
   return li;
 }
 
 const machineTile = (m: Listing): HTMLLIElement => tile({
-  href: `?machine=${encodeURIComponent(m.name)}`, dir: m.name, name: m.about.name, listed: m.listed, about: m.about.summary,
+  href: `?machine=${encodeURIComponent(m.name)}`, dir: m.name, name: m.about.name, kind: kindOf(m), listed: m.listed, about: m.about.summary,
   usual: m.known.join(', ') || m.about.summary, games: () => catalogued?.games[m.name] ?? m.known,
 });
 
 const missingTile = (m: Missing): HTMLLIElement => tile({
-  href: `/progress/?${new URLSearchParams({ q: m.name }).toString()}`, dir: '', name: m.name, listed: m, about: '', usual: m.games.slice(0, 3).join(', '), games: () => m.games,
+  href: `/progress/?${new URLSearchParams({ q: m.name }).toString()}`, dir: '', name: m.name, kind: m.kind, listed: m, about: '', usual: m.games.slice(0, 3).join(', '), games: () => m.games,
 });
 
 // ----- shelves -----------------------------------------------------------------------------------------------------
@@ -55,10 +57,10 @@ const chosen: Record<string, string> = (history.state as { kinds?: Record<string
 // A shelf of machines: a button for each kind that it has, and the tiles, by their makers and years.
 export function machinesShelf(id: string, title: string, note: string, list: Listing[]): HTMLElement[] {
   if (list.length === 0) return [];
-  const kinds = [...KINDS, MADE_IN_UGM].map((k) => ({ k, of: list.filter((m) => kindOf(m.listed) === k) })).filter(({ of }) => of.length > 0);
+  const kinds = [...KINDS, ...Object.keys(OTHER_KINDS)].map((k) => ({ k, of: list.filter((m) => kindOf(m) === k) })).filter(({ of }) => of.length > 0);
   if (!kinds.some(({ k }) => k === chosen[id])) chosen[id] = kinds[0].k;
   const buttons = kinds.map(({ k, of }) => {
-    const b = make('button', { type: 'button', className: 'toggle-chip', dataset: { kind: k } }, kindName(k), make('span', { className: 'chip-n' }, String(of.length)));
+    const b = make('button', { type: 'button', className: 'toggle-chip', dataset: { kind: k } }, wordsFor(k)[1], make('span', { className: 'chip-n' }, String(of.length)));
     b.onclick = () => {
       chosen[id] = k;
       history.replaceState({ ...history.state, kinds: chosen }, '');

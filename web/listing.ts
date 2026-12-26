@@ -29,7 +29,7 @@ export function shelfOf(host: { video: unknown[]; media: { name: string; optiona
 //   made/<name>/<id>.js   the bytes of a medium that UGM makes for its setups, deflated, in base64
 //   licences.js           UGM's licence, and the licences that the about.json files name
 // compared: what the machine was compared with, for its card (comparedShort). setUp: whether it has setups. listed: what
-// the catalog says of it (Listed); null for one made in UGM, which the catalog does not list. known: the first games that
+// the catalog says of it (Listed); null for what is no machine of the catalog. known: the first games that
 // the catalog lists for it, by which a person can tell what it is.
 type Source = { file: string; text: string };
 export type Listed = { kind: Kind; maker: string; year: number | null };
