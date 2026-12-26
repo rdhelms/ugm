@@ -7,7 +7,7 @@
 import { el, make } from './dom.ts';
 import { KIND_WORDS, KINDS, type Kind } from './grid.ts';
 import type { Catalogued, Listed, Listing, Missing } from './listing.ts';
-import { findsGame, holds, searched, wordsOf, type Searched, type Word } from './search.ts';
+import { findsGame, holds, searched, wordsOf, type Searched, type Word } from './library-search.ts';
 
 // The catalog's words (catalog.js), once they have arrived.
 let catalogued: Catalogued | null = null;

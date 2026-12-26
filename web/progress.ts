@@ -4,7 +4,7 @@
 
 import { KIND_WORDS, LEVEL_CLASS, LEVEL_WORDS, LEVELS, type Kind, type Level } from './grid.ts';
 import { issueLink, issueSearch, TITLES } from './issues.ts';
-import { findsGame, holds, searched, wordsOf, type Searched } from './search.ts';
+import { findsGame, holds, searched, wordsOf, type Searched } from './library-search.ts';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const atlas = $('atlas');
