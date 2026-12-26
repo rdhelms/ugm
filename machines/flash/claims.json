@@ -1,0 +1,51 @@
+{
+  "machine": "flash",
+  "original": false,
+  "claims": [
+    {
+      "id": "traces-as-adobes-player",
+      "subject": "flash_player",
+      "statement": "On the WebAssembly tier (src/wasm.ts), flash traces for 515 of 851 test movies of Ruffle the lines that Adobe's player traced for them, where a test allows it with numbers that are near instead of equal. The movies test ActionScript 1 and 2: its values, operators, classes and objects, timelines, clips, buttons, keys and the mouse, text fields, files that a movie loads, and what it keeps. They are all of the tests in Ruffle's directory tests/tests/swfs/avm1 that compare traced lines. Among those that fail are the ones that need what machines/flash does not have: BitmapData, filters, video, files that the person chooses, and connections to servers and to other movies.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Ruffle's tests of ActionScript 1 and 2",
+        "url": "https://github.com/ruffle-rs/ruffle/tree/406411b2570d542934b45c2adad69d8db9bf4a5f/tests/tests/swfs/avm1",
+        "revision": "406411b2570d542934b45c2adad69d8db9bf4a5f",
+        "licence": "MIT OR Apache-2.0; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/ruffle-rs/ruffle/blob/406411b2570d542934b45c2adad69d8db9bf4a5f/CONTRIBUTING.md"
+        }
+      },
+      "check": "flash-ruffle",
+      "expect": {
+        "unit": "test",
+        "total": 851,
+        "passing": 515
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "flash",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), flash runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that flash uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs flash).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "flash-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

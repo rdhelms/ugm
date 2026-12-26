@@ -45,6 +45,7 @@ import { creativisionTestCard } from './creativision-test-card.ts';
 import { gameGearWiring, masterSystemWiring } from './sega-8bit-board-wiring.ts';
 import { wasm4Runtime } from './wasm4-runtime.ts';
 import { wasm4Sound } from './wasm4-sound.ts';
+import { flashRuffle } from './flash-ruffle.ts';
 import { luaCompiler } from './lua-compiler.ts';
 import { luaPrograms } from './lua-programs.ts';
 import { luaTestsuite } from './lua-testsuite.ts';
@@ -399,7 +400,7 @@ export const CHECKS: Check[] = [
   colecovisionWiring, sharedComponentCheck('colecovision-z80-of-master-system', 'colecovision', 'master-system', 'z80'),
   gameGearWiring, sharedComponentCheck('game-gear-z80-of-master-system', 'game-gear', 'master-system', 'z80'),
   uxnOpctest, uxnSystemTest, uxnConsoleTest, uxnFileTest,
-  luaCompiler, luaPrograms, luaTestsuite, tic80Core, webassemblyTestsuite, wasm4Runtime, wasm4Sound,
+  flashRuffle, luaCompiler, luaPrograms, luaTestsuite, tic80Core, webassemblyTestsuite, wasm4Runtime, wasm4Sound,
   v20SingleStep, v20SingleStepClocks, i8088SingleStep, sharedComponentCheck('x86-x86-of-i8088', 'x86', 'i8088', 'x86'),
   i386SingleStep,
   i386SingleStepBus,

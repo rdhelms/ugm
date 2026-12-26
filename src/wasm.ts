@@ -373,7 +373,7 @@ class Generator {
     const odds = this.odds();
     if (this.countsAt !== null) {
       const at = this.countsAt + COUNT_BYTES * (this.tests - 1);
-      const x = this.counted ??= b.local(T_I32);
+      const x = this.counted ??= b.kept(T_I32);
       b.set(x);
       this.countOne(at);
       b.i32(0); b.i32(0); b.mem(0x28, 2, at + 4); b.get(x); b.op(0x45, 0x6a); b.mem(0x36, 2, at + 4);
@@ -846,6 +846,7 @@ class Generator {
   // as at a call.
   private inline(r: I.Routine, args: I.Expr[], ret: number | null, raw: boolean): void {
     const b = this.b;
+    const mark = b.mark();
     const params = r.params.map((w, i) => {
       const k = kindOf(w);
       this.exprAs(args[i], k);
@@ -872,6 +873,7 @@ class Generator {
     b.end();
     this.inlined.delete(r);
     Object.assign(this, saved);
+    b.release(mark);
   }
 
   // ----- statements ----------------------------------------------------------------------------------------------
@@ -894,7 +896,9 @@ class Generator {
         marked = true;
       }
       if (mayReturn(s)) marked = false;
+      const mark = this.b.mark();
       this.stmt(s, ret);
+      this.b.release(mark);
     });
   }
 
