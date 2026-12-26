@@ -18,13 +18,13 @@ import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunn
 import { lensView, type Related } from './lensview.ts';
 import { download, inflated, ungzipped, unzipFile, zip } from './zip.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
-import { claimsUrl, comparedInFull, comparedShort, labelsFor, type About, type Described, type Listing, type SentSetups, type Shelf } from './listing.ts';
+import { claimsUrl, comparedInFull, comparedShort, labelsFor, type About, type Described, type ListedGame, type Listing, type SentSetups, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
 import { Steps } from './steps.ts';
-import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, filesForGame, makeStorages, takesFolder, zipFolder, type FolderFile, type Offered, type ServedGame, type Setup, type Setups } from './setup.ts';
+import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, filesForGame, makeStorages, takesFolder, zipFolder, type FolderFile, type Offered, type Setup, type Setups } from './setup.ts';
 import { cabinetPads, contentOf, nearestSet } from './sets.ts';
 import { anyWays, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type Machine, type OpenedFile, type Way } from './ways.ts';
 import { sha256 } from '../src/sha256.ts';
@@ -35,6 +35,8 @@ import { issueLink, MAX_LINK, TITLES } from './issues.ts';
 import { printLines, printOf, printsOf, type Print } from './prints.ts';
 import { runBasis } from '../src/evidence.ts';
 import { machinesShelf, shelf, showShelves } from './library.ts';
+import { Touch } from './touch.ts';
+import { layoutOf, type Control, type NamedLayout } from './layout.ts';
 import { mismatch, newCode, Room, TURNS_PER_SECOND, type Manifest, type PeerMessage, type StartPlan } from './together.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
@@ -67,6 +69,8 @@ const keyOf = {
   // The disks of a game that are in no drive when it starts (disks.ts), whatever values the root gives its parameters.
   disks: (o: Place & { root: string }) => within(o, `disk/${parseRoot(o.root).name}/`),
   bindings: (root: string) => `bindings/${root}`,
+  // The controls on a touch screen that the person chose for a game (touch.ts).
+  touch: (o: Place & { root: string }) => within(o, `touch/${parseRoot(o.root).name}`),
   states: (o: Place, design: string) => within(o, `state/${design}/`),
   // What a medium held before it was made anew, by its SHA-256, for the save states that were made with it.
   before: (o: Place, sha: string) => within(o, `before/${sha}`),
@@ -260,8 +264,13 @@ async function bindControls(info: HostInfo, root: string): Promise<void> {
   const defaults = labelled(defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places), padsOf(info));
   // The person's own keys and controls are kept; every other bit takes the default the description gives now.
   const bindings = stored ? keptBindings(stored, defaults, defaultBindings(bitInputs(info), info.keyboard, info.pads, info.places, false)) : defaults;
-  useControls(info, bindings, padsOf(info)[0] ?? null);
+  useControls(info, bindings, padsOf(info)[0] ?? null, await layoutsOf());
 }
+// The controls on the screen that the person chose for the open game, and those that UGM gives it when it serves it.
+const layoutsOf = async (): Promise<{ own: NamedLayout | null; games: NamedLayout | null }> => ({
+  own: (opened && await store.get<NamedLayout>(keyOf.touch(opened))) ?? null,
+  games: (opened?.game?.served !== undefined && setups?.games.find((g) => g.id === opened!.game!.served)?.controls) || null,
+});
 // The pads of the open game: where it is a set of the machine's (sets.ts), only the controls of its cabinet, under its names. The keys are
 // the same in every game of a root.
 function padsOf(info: HostInfo): Pad[] {
@@ -271,15 +280,17 @@ function padsOf(info: HostInfo): Pad[] {
   return set ? cabinetPads(sets!, set, info.pads) : info.pads;
 }
 
-// pad: the pad that this person holds, whose controls the page shows.
-function useControls(info: HostInfo, bindings: Binding[], pad: Pad | null): void {
+// pad: the pad that this person holds, or null when the machine has none. named: the layout of the game's controls on the
+// screen, or null for the machine's usual one. plays: whether this person plays, and does not only watch.
+function useControls(info: HostInfo, bindings: Binding[], pad: Pad | null, named: { own: NamedLayout | null; games: NamedLayout | null } = { own: null, games: null }, plays = true): void {
   const width = (name: string) => info.inputs.find((i) => i.name === name)!.width;
   controls = new Controls(bitInputs(info), bindings, (name, value) => {
     post({ t: 'input', name, value });
     renderHeld();
   }, info.keyboard, (pad?.sticks ?? []).map((s) => ({ x: { name: s.x, width: width(s.x) }, y: { name: s.y, width: width(s.y) } })));
   renderBindings();
-  buildPad(pad, info.keyboard.length > 0);
+  touch.open(info, pad, named.games, named.own, plays);
+  el('keyboard').hidden = info.keyboard.length === 0 && !touch.keyed;
 }
 
 // The machine's own content for a storage, when the description came from the repository with it (for the root's
@@ -475,20 +486,23 @@ function fitScreens(): void {
     const size = { width: units.width / narrow, height: units.height / narrow }; // in the narrower side of a pixel
     const fit = Math.min(width / size.width, height / size.height);
     const whole = Math.floor(fit * dpr);
-    const scale = whole >= 1 && whole >= 0.66 * fit * dpr ? whole / dpr : fit;
+    const scale = whole >= 1 && whole >= (dpr >= 2 ? 0.75 : 0.66) * fit * dpr ? whole / dpr : fit; // the smaller the display's pixels, the less it shows that some are drawn larger than others
     c.style.width = `${Math.round(size.width * scale * dpr) / dpr}px`;
     c.style.aspectRatio = `${size.width} / ${size.height}`;
   }
 }
 let fittedFor = '';
+const bar = document.querySelector<HTMLElement>('.bar')!;
 const refit = () => {
-  const now = `${el('play').clientWidth}x${window.innerWidth}x${window.innerHeight}x${document.body.className}`;
+  el('play').style.setProperty('--bar', `${bar.offsetHeight}px`);
+  const now = `${bar.offsetHeight}x${el('play').clientWidth}x${window.innerWidth}x${window.innerHeight}x${document.body.className}`;
   if (now === fittedFor) return;
   fittedFor = now;
   fitScreens();
 };
 window.addEventListener('resize', refit);
-new ResizeObserver(refit).observe(el('play'));
+const sized = new ResizeObserver(refit);
+for (const e of [el('play'), bar]) sized.observe(e);
 
 async function buildSpeakers(info: HostInfo): Promise<void> {
   for (const s of speakers.values()) void s.context.close();
@@ -966,7 +980,7 @@ async function renderDerived(sources: Source[]): Promise<void> {
 // ----- setting a machine up to play (setup.ts) ---------------------------------------------------------------
 
 // The game of the machine's setups that a game of the person's is, when UGM serves it.
-const servedGame = (g: { machine: string; served?: string } | null): ServedGame | undefined => (g?.served === undefined ? undefined : listingOf(g.machine)?.games.find((x) => x.id === g.served));
+const servedGame = (g: { machine: string; served?: string } | null): ListedGame | undefined => (g?.served === undefined ? undefined : listingOf(g.machine)?.games.find((x) => x.id === g.served));
 // The address that opens a game: in any browser, for one that UGM serves; in this one, for any other.
 const servedAddress = (machine: string, id: string): string => `?machine=${encodeURIComponent(machine)}&play=${encodeURIComponent(id)}`;
 const gameAddress = (g: Game): string => (servedGame(g) ? servedAddress(g.machine, g.served!) : `?game=${g.id}`);
@@ -1376,7 +1390,7 @@ async function renderStates(): Promise<void> {
 
 // ----- input -----------------------------------------------------------------------------------------------------
 
-// ----- touch: the controls of a pad, on the screen ------------------------------------------------------------------
+// ----- touch: controls on the screen --------------------------------------------------------------------------------
 
 // Whether the person plays by touch: a screen whose main pointer is a finger, or a touch seen on this page.
 const coarse = matchMedia('(pointer: coarse)');
@@ -1391,125 +1405,16 @@ window.addEventListener('pointerdown', (e) => {
   }
 }, { capture: true });
 
-const ARROW = { up: 'M8 3l5 6H3z', down: 'M8 13l5-6H3z', left: 'M3 8l6-5v10z', right: 'M13 8L7 3v10z' };
-let touchPad: Pad | null = null;
-
-// Lays out the controls of `pad` for touch: its direction pad, with an arm for each direction it has, and its
-// buttons in a grid, in the order declared, as near square as their number allows.
-function buildPad(pad: Pad | null, typing: boolean): void {
-  touchPad = pad;
-  const dirs = el('pad-directions');
-  const buttons = el('pad-buttons');
-  dirs.replaceChildren();
-  buttons.replaceChildren();
-  dirs.hidden = !pad?.directions;
-  buttons.hidden = !pad || pad.buttons.length === 0;
-  el('keyboard').hidden = !typing;
-  document.body.classList.toggle('has-pad', pad !== null);
-  if (pad?.directions) {
-    const cross = make('div', { className: 'dpad', role: 'group', ariaLabel: 'Directions' });
-    for (const d of DIRECTIONS) {
-      const bit = pad.directions[d];
-      if (bit === null) continue;
-      const arm = make('span', { className: `arm ${d}`, dataset: { direction: d, bit: String(bit) } });
-      arm.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${ARROW[d]}"/></svg>`; // markup of constants only
-      cross.append(arm);
-    }
-    dirs.append(cross);
-  }
-  if (pad && pad.buttons.length > 0) {
-    const columns = Math.ceil(Math.sqrt(pad.buttons.length));
-    buttons.dataset.count = String(pad.buttons.length);
-    buttons.style.setProperty('--columns', String(columns));
-    for (const b of pad.buttons) {
-      const button = make('span', { className: b.label.length > 2 ? 'pad-button wide' : 'pad-button', role: 'button', ariaLabel: b.label, dataset: { bit: String(b.bit) } }, b.label);
-      button.style.setProperty('--letters', String(Math.max(...b.label.split(' ').map((word) => word.length))));
-      buttons.append(button);
-    }
-  }
-  refit();
-  renderHint();
-}
-
-// The fingers on the pad's controls, by pointer id, and where each is.
-const fingers = new Map<number, { x: number; y: number }>();
-const pressedAt = new Map<string, number>(); // when each held control went down
-const MIN_HOLD = 80; // milliseconds: a tap holds its control at least this long, so that the machine sees it
-let releaseTimer: ReturnType<typeof setTimeout> | null = null;
-
-// The bits under one finger: a button's bit, or the directions of the direction pad that its place points to,
-// which include the diagonals between two arms.
-function bitsAt(x: number, y: number): string[] {
-  const pad = touchPad;
-  const target = document.elementFromPoint(x, y);
-  if (!pad || !target) return [];
-  const button = target.closest<HTMLElement>('.pad-button');
-  if (button) return [`${pad.input}/${button.dataset.bit}`];
-  const cross = target.closest<HTMLElement>('.dpad');
-  if (!cross || !pad.directions) return [];
-  const r = cross.getBoundingClientRect();
-  const dx = (x - (r.left + r.width / 2)) / r.width;
-  const dy = (y - (r.top + r.height / 2)) / r.height;
-  if (Math.hypot(dx, dy) < 0.1) return [];
-  const slope = 2.414; // tan 67.5°: each direction covers 135°, so that two neighbours overlap on the diagonals
-  const held: string[] = [];
-  const on = (d: 'up' | 'down' | 'left' | 'right', yes: boolean) => {
-    const bit = pad.directions![d];
-    if (yes && bit !== null) held.push(`${pad.input}/${bit}`);
-  };
-  on('right', dx > 0 && Math.abs(dy) < dx * slope);
-  on('left', dx < 0 && Math.abs(dy) < -dx * slope);
-  on('down', dy > 0 && Math.abs(dx) < dy * slope);
-  on('up', dy < 0 && Math.abs(dx) < -dy * slope);
-  return held;
-}
-
-function updateTouch(): void {
-  if (!controls) return;
-  const now = performance.now();
-  const held = new Set([...fingers.values()].flatMap((f) => bitsAt(f.x, f.y)));
-  let wait = Infinity;
-  for (const k of held) if (!pressedAt.has(k)) pressedAt.set(k, now);
-  for (const [k, at] of pressedAt) {
-    if (held.has(k)) continue;
-    if (now - at < MIN_HOLD) {
-      held.add(k);
-      wait = Math.min(wait, at + MIN_HOLD - now);
-    } else {
-      pressedAt.delete(k);
-    }
-  }
-  if (releaseTimer !== null) clearTimeout(releaseTimer);
-  releaseTimer = wait === Infinity ? null : setTimeout(updateTouch, wait + 1);
-  controls.touch(held);
-  const pad = touchPad;
-  for (const e of el('play').querySelectorAll<HTMLElement>('[data-bit]')) {
-    e.classList.toggle('held', pad !== null && held.has(`${pad.input}/${e.dataset.bit}`));
-  }
-}
-
-const onPadControl = (t: EventTarget | null) => t instanceof Element && t.closest('.dpad, .pad-button') !== null;
-for (const id of ['pad-directions', 'pad-buttons']) {
-  const area = el(id);
-  area.addEventListener('pointerdown', (e) => {
-    if (!onPadControl(e.target)) return;
-    e.preventDefault();
-    area.setPointerCapture(e.pointerId);
-    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    updateTouch();
-  });
-  area.addEventListener('pointermove', (e) => {
-    if (!fingers.has(e.pointerId)) return;
-    fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    updateTouch();
-  });
-  const lift = (e: PointerEvent) => {
-    if (fingers.delete(e.pointerId)) updateTouch();
-  };
-  area.addEventListener('pointerup', lift);
-  area.addEventListener('pointercancel', lift);
-  area.addEventListener('contextmenu', (e) => e.preventDefault());
-}
+// The direction pad, the buttons and the machine's keyboard on the screen (touch.ts).
+const touch = new Touch({
+  hold: (bits) => controls?.touch(bits),
+  keep: async (named) => {
+    if (!opened) return;
+    if (named) await store.put(keyOf.touch(opened), named);
+    else await store.remove(keyOf.touch(opened));
+  },
+  laidOut: () => { refit(); renderHint(); },
+});
 
 // Typing on a keyboard that says what was typed and has no key-ups, such as a phone's: each character is a tap.
 const typeBox = el<HTMLInputElement>('type');
@@ -1548,9 +1453,17 @@ const showKeyboard = () => {
   typeBox.focus({ preventScroll: true });
   el('play').scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
 };
-el('keyboard').onclick = showKeyboard;
+// The machine's own keyboard, whose keys can be held; for a machine that is only typed at, the keyboard of the person's device.
+el('keyboard').onclick = () => {
+  if (!touch.keyed) return showKeyboard();
+  touch.showKeys(!touch.keysShown);
+  // On a phone, there is room for the whole keyboard when the picture is at the top.
+  if (document.body.classList.contains('touch')) (touch.keysShown ? el('play') : el('player')).scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
+};
+el('keys-type').onclick = showKeyboard;
+// On a machine that is only typed at, a tap on its picture is for typing too.
 el('screens').addEventListener('click', () => {
-  if (document.body.classList.contains('touch') && opened && opened.info.keyboard.length > 0) showKeyboard();
+  if (document.body.classList.contains('touch') && opened && opened.info.keyboard.length > 0 && !touch.keyed) showKeyboard();
 });
 
 // ----- full screen -------------------------------------------------------------------------------------------------
@@ -1589,20 +1502,33 @@ window.addEventListener('keydown', (e) => {
 const KEY_NAMES: Record<string, string> = { ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Enter: 'Return', Space: 'Space', Backspace: 'Delete', ShiftLeft: 'Left Shift', ShiftRight: 'Right Shift', ControlLeft: 'Left Ctrl', ControlRight: 'Right Ctrl', AltLeft: 'Left Alt', AltRight: 'Right Alt', Escape: 'Esc' };
 const keyName = (code: string) => KEY_NAMES[code] ?? code.replace(/^(Key|Digit)/, '');
 
-// What the keys do, from the labels of the description's pads: the keys of the directions together, then each
-// button's key and label.
+// What the keys do: those that UGM says a game it serves is played with, else those of the pad that the person holds: the keys
+// of the directions together, then each button's key and label.
 function renderHint(): void {
   const hint = el('hint');
-  const labelled = (controls?.bindings ?? []).filter((b) => b.label !== undefined && b.key !== null && b.port === touchPad?.input);
-  const directions = new Set<string>(DIRECTIONS.map((d) => d[0].toUpperCase() + d.slice(1)));
-  const moves = labelled.filter((b) => directions.has(b.label!));
-  const presses = labelled.filter((b) => !directions.has(b.label!));
-  const kbd = (code: string) => make('kbd', {}, keyName(code));
+  const bindings = controls?.bindings ?? [];
+  const kbd = (name: string) => make('kbd', {}, name);
   const items: HTMLElement[] = [];
-  if (moves.length > 0) items.push(make('span', {}, ...moves.map((b) => kbd(b.key!)), ' Move'));
-  for (const b of presses) items.push(make('span', {}, kbd(b.key!), ` ${b.label}`));
+  if (touch.games && opened) {
+    const given = layoutOf(opened.info, touch.pad, touch.games);
+    // The key that sets a control: the one that types its character, or the one at its place, or the one bound to it.
+    const keyFor = (c: Control): string => {
+      const b = bindings.find((x) => `${x.port}/${x.bit}` === c.bits[0]);
+      return b?.keyChosen && b.key ? keyName(b.key) : b?.char != null && b.char > 32 && b.char !== 127 ? c.label : keyName(b?.places?.find((x) => x === c.press) ?? b?.places?.[0] ?? b?.key ?? c.label);
+    };
+    const moves = given.directions ? DIRECTIONS.flatMap((d) => given.directions![d] ?? []) : [];
+    if (moves.length > 0) items.push(make('span', {}, ...moves.map((c) => kbd(keyFor(c))), ' Move'));
+    for (const c of given.buttons) items.push(make('span', {}, kbd(keyFor(c)), ` ${c.does}`));
+  } else {
+    const labelled = bindings.filter((b) => b.label !== undefined && b.key !== null && b.port === touch.pad?.input);
+    const directions = new Set<string>(DIRECTIONS.map((d) => d[0].toUpperCase() + d.slice(1)));
+    const moves = labelled.filter((b) => directions.has(b.label!));
+    const presses = labelled.filter((b) => !directions.has(b.label!));
+    if (moves.length > 0) items.push(make('span', {}, ...moves.map((b) => kbd(keyName(b.key!))), ' Move'));
+    for (const b of presses) items.push(make('span', {}, kbd(keyName(b.key!)), ` ${b.label}`));
+  }
   // A mouse of the machine's own takes the page's (buildPointers).
-  if (opened?.info.pointers.some((p) => p.x === null)) items.push(make('span', {}, 'Click the picture to use the mouse,'), make('span', {}, kbd('Escape'), ' to let it go'));
+  if (opened?.info.pointers.some((p) => p.x === null)) items.push(make('span', {}, 'Click the picture to use the mouse,'), make('span', {}, kbd(keyName('Escape')), ' to let it go'));
   hint.replaceChildren(...items);
   hint.hidden = items.length === 0;
 }
@@ -1663,8 +1589,7 @@ window.addEventListener('keyup', (e) => {
   if (controls?.keyUp(e.code)) e.preventDefault();
 });
 window.addEventListener('blur', () => {
-  fingers.clear();
-  pressedAt.clear();
+  touch.releaseAll();
   controls?.releaseAll();
 });
 window.addEventListener('pointerdown', resumeSound);
@@ -1859,7 +1784,7 @@ function play(plan: StartPlan, seat: number | null): void {
   together.early.clear();
   const seated = (pads: Pad[]) => (seat !== null && seat < pads.length ? [pads[seat], ...pads.filter((_, k) => k !== seat)] : pads);
   const pads = seated(padsOf(info));
-  useControls(info, labelled(defaultBindings(bitInputs(info), info.keyboard, seated(info.pads), info.places), pads), seat === null ? null : pads[0] ?? null);
+  useControls(info, labelled(defaultBindings(bitInputs(info), info.keyboard, seated(info.pads), info.places), pads), seat === null ? null : pads[0] ?? null, seat === 0 ? touch : undefined, seat !== null);
   renderTogether();
 }
 
@@ -2300,7 +2225,7 @@ async function openWay(way: Way, files: OpenedFile[], name: string, values: Reco
 }
 // command: the one that starts the game, "" for none, and null when the person is still to say. game: the game that it is,
 // when UGM serves it.
-async function playWay(way: Way, opened: { folder: string; files: FolderFile[] }, command: string | null, values: Record<string, number>, game?: ServedGame): Promise<void> {
+async function playWay(way: Way, opened: { folder: string; files: FolderFile[] }, command: string | null, values: Record<string, number>, game?: ListedGame): Promise<void> {
   const listing = listingOf(way.machine);
   const [m, setupsOfIt] = await Promise.all([describedOf(listing), setupsOf(listing)]);
   const all = setupsOfIt!;
@@ -2330,7 +2255,7 @@ async function playWay(way: Way, opened: { folder: string; files: FolderFile[] }
 
 // Plays a game that UGM serves for a machine, its medium given to the setup as a person gives their own file: it goes on
 // from where the person left it in this browser, when they have played it. values: in place of the game's own.
-async function playServed(m: Listing, game: ServedGame, values = game.values): Promise<void> {
+async function playServed(m: Listing, game: ListedGame, values = game.values): Promise<void> {
   const all = (await setupsOf(m))!;
   const was = (await games()).find((g) => g.machine === m.name && g.served === game.id && g.files.every((sha) => sha === all.served[game.served].file.sha256));
   if (was && values === game.values) return goOn(was, m);
@@ -3354,7 +3279,7 @@ function framed(machine: string, id: string): HTMLElement[] {
 }
 
 // A card for a game that UGM serves: its picture, what it is, and the machine that it was written for, which plays it.
-function servedCard({ game, machine }: { game: ServedGame; machine: Listing }): HTMLLIElement {
+function servedCard({ game, machine }: { game: ListedGame; machine: Listing }): HTMLLIElement {
   return make('li', {}, make('a', { className: 'card', href: servedAddress(machine.name, game.id) },
     ...framed(machine.name, game.id),
     make('span', { className: 'kicker' }, machine.about.name),

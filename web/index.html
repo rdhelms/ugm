@@ -76,6 +76,12 @@
       <div class="stage"><section id="screens" aria-label="Video outputs"></section><p id="needs" class="needs" hidden></p><p id="said" class="said" role="status" hidden></p><p id="disks-said" class="said" role="status" hidden></p></div>
       <div id="pad-directions" class="pad-directions" hidden></div>
       <div id="pad-buttons" class="pad-buttons" hidden></div>
+      <button id="pad-change" class="pad-change" hidden>Change these buttons</button>
+      <!-- The machine's keyboard, key by key (touch.ts), in the place of the pad's controls while the person asks for it. -->
+      <section id="keys" class="keys" aria-label="The machine’s keyboard" hidden>
+        <div id="keys-rows" class="keys-rows"></div>
+        <p class="keys-more"><button id="keys-type" class="button small">Type with this device’s keyboard</button> <button id="keys-choose" class="button small">Choose the buttons…</button></p>
+      </section>
       <!-- Typing on a keyboard that has no keys of its own, such as a phone's: what is typed here sets the bits of the
            description's `host keyboard`. -->
       <input id="type" class="type" aria-label="Type to the machine" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
@@ -379,6 +385,16 @@
     </section>
   </div>
 </section>
+<!-- Choosing what the buttons on a touch screen hold (touch.ts). -->
+<dialog id="buttons-dialog" class="ways-dialog" aria-labelledby="buttons-title">
+  <h2 id="buttons-title">Choose the buttons</h2>
+  <p id="buttons-now" class="note" aria-live="polite"></p>
+  <div class="buttons-now"><div id="buttons-directions"></div><div id="buttons-buttons" class="pad-buttons"></div></div>
+  <div id="buttons-sets" class="toggles" role="group" aria-label="What the directions hold"></div>
+  <div id="buttons-keys" class="keys-rows"></div>
+  <p class="actions"><button id="buttons-close" class="button small primary">Done</button> <button id="buttons-remove" class="button small">Take it away</button> <button id="buttons-usual" class="button small">Back to the usual ones</button></p>
+  <p class="note">The buttons are kept in this browser, for this game.</p>
+</dialog>
 </main>
 </body>
 </html>
