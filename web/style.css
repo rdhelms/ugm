@@ -367,6 +367,14 @@ section.wrap > .section-title, section.wrap > .section-head { margin: 72px 0 28p
 #error { max-width: calc(1120px - 2 * var(--gutter)); margin: 16px auto 0; padding: 12px 16px; border-radius: var(--radius-small); background: var(--danger); color: #fff; white-space: pre-wrap; font-size: 14px; width: calc(100% - 2 * var(--gutter)); }
 .reading { max-width: calc(1120px - 2 * var(--gutter)); width: calc(100% - 2 * var(--gutter)); margin: 16px auto 0; font-size: 14px; color: var(--muted); }
 dialog .reading { width: auto; margin: 12px 0 0; }
+/* What the page says while the person waits: that it loads, and then that a machine starts, until it is open (app.ts,
+   onOpened). It says neither when the wait is short or an error ended it. */
+@keyframes appear { from { opacity: 0; } }
+#loading { animation: appear 0.2s 0.5s backwards; }
+body[data-view] #loading, #error:not([hidden]) ~ #loading { display: none; }
+/* The place that the picture will take, so that nothing moves when it comes. */
+body[data-view="player"]:not([data-ready]) .stage:has(#screens:empty) { min-height: min(75vw, max(216px, calc(100svh - 300px))); }
+body[data-view="player"]:not([data-ready]) #error[hidden] ~ #player .stage::after { content: "Starting…"; position: absolute; color: #b8b8be; font-size: 15px; animation: appear 0.2s 0.5s backwards; }
 .player-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 20px 0 16px; }
 .back { font-size: 14px; font-weight: 500; }
 .back::before { content: "‹ "; }

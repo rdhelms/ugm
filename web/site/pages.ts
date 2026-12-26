@@ -76,18 +76,22 @@ export function scriptedPolicy(app: string): string {
   return staticPolicy(app).replace("script-src 'none'", "script-src 'self'");
 }
 
-// Cloudflare Pages' _headers: every response says how its type is to be read, sends no referrer, and forbids every
-// proxy to transform it, so that no proxy adds a script to a page (Cloudflare's Web Analytics adds one to the pages of
-// a zone that enables it); its caching is Pages' default, public, max-age=0, must-revalidate. The app and
+// Cloudflare Pages' _headers: every response says how its type is to be read, sends no referrer, and, but for scripts
+// and style sheets, forbids every proxy to transform it, so that no proxy adds a script to a page (Cloudflare's Web
+// Analytics adds one to the pages of a zone that enables it). Compressing is a transformation too, so Cloudflare sends
+// compressed only what does not forbid it: scripts and style sheets, which are most of what the app loads. A response's caching is Pages' default, public, max-age=0, must-revalidate. The app and
 // everything it loads (APP) get the app's policy, which a worker takes from its own response; the top-level paths in
 // `scripted` get the scripted policy; every other path of the site gets the static policy. The rules for the two policies match disjoint paths, since a header that
 // two rules give one path is sent with both values, and a browser enforces both policies.
 export function headersFile(appPolicy: string, topLevel: string[], scripted: string[] = []): string {
-  const rule = (path: string, headers: [string, string][]) => `${path}\n${headers.map(([k, v]) => `  ${k}: ${v}\n`).join('')}`;
+  // null: the header, as an earlier rule gives it, is not sent.
+  const rule = (path: string, headers: [string, string | null][]) => `${path}\n${headers.map(([k, v]) => (v === null ? `  ! ${k}\n` : `  ${k}: ${v}\n`)).join('')}`;
+  const caching = 'public, max-age=0, must-revalidate';
   const pathOf = (p: string) => (p === 'index.html' ? '/' : p.includes('.') ? `/${p}` : `/${p}/*`);
   const paths = [...new Set(topLevel.filter((p) => `${p}/` !== APP))].sort();
   return [
-    rule('/*', [['X-Content-Type-Options', 'nosniff'], ['Referrer-Policy', 'no-referrer'], ['Cache-Control', 'public, max-age=0, must-revalidate, no-transform']]),
+    rule('/*', [['X-Content-Type-Options', 'nosniff'], ['Referrer-Policy', 'no-referrer'], ['Cache-Control', `${caching}, no-transform`]]),
+    ...['/*.js', '/*.css'].map((p) => rule(p, [['Cache-Control', null], ['Cache-Control', caching]])),
     rule(`/${APP}*`, [['Content-Security-Policy', appPolicy]]),
     ...paths.map((p) => rule(pathOf(p), [['Content-Security-Policy', scripted.includes(p) ? scriptedPolicy(appPolicy) : staticPolicy(appPolicy)]])),
   ].join('\n');
