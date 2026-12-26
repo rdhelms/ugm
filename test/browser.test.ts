@@ -119,7 +119,10 @@ const ready = (page: Page) => page.waitForSelector('body[data-ready]');
 
 const tickOf = async (page: Page) => Number(await page.getAttribute('#status', 'data-tick'));
 
+// Pauses the page's machine, and waits for the worker's answer. What the worker said before is taken away first: it may be
+// from before the machine began to run, which a page that has just opened a game has asked for and not yet heard of.
 async function pause(page: Page): Promise<void> {
+  await page.$eval('#status', (s) => delete (s as HTMLElement).dataset.advancing);
   await page.click('#pause');
   await page.waitForSelector('#status[data-advancing="false"]', { state: 'attached' });
 }
