@@ -1,5 +1,5 @@
 import type { Claim, OriginKind } from '../src/evidence.ts';
-import type { Offered, ServedGame, Setups } from './setup.ts';
+import type { MadeFile, Offered, ServedGame, Setups } from './setup.ts';
 import { parseShot, type Shot } from './shot.ts';
 
 // What the site and the library show of a description beyond its directory's name: the shelf it stands on, which
@@ -23,8 +23,8 @@ export function shelfOf(host: { video: unknown[]; media: { name: string; optiona
 //   machines/<name>.js    Described: what opening the machine takes
 //   sources/<name>.js     the sources of the machine's own directory, by their paths, and its about.json; each machine whose
 //                         sources include them has them from there
-//   setups/<name>.js      the machine's setups.json with its sets.json (Setups), when it has one
-//   made/<name>/<id>.js   the bytes of a medium that UGM makes for its setups (setup.ts, Packed)
+//   setups/<name>.js      the machine's setups.json with its sets.json (SentSetups), when it has one
+//   made/<name>/<id>.js   the bytes of a medium that UGM makes for its setups, deflated, in base64
 //   licences.js           UGM's licence, and the licences that the about.json files name
 // compared: what the machine was compared with, for its card (comparedShort). setUp: whether it has setups.
 type Source = { file: string; text: string };
@@ -35,6 +35,8 @@ export type Described = {
   name: string; sources: Source[]; roots: string[]; content: { root: string; storages: Record<string, { file: string; base64: string }> } | null;
   lenses: Source | null; original: boolean; claims: Claim[]; about: About; drives: string[];
 };
+// bytes: the module, by its path from the app's directory, that holds a made medium's bytes.
+export type SentSetups = Omit<Setups, 'made'> & { made: Record<string, Omit<MadeFile, 'bytes'> & { bytes: { module: string } }> };
 export const listingFor = (m: Described & { shelf: Shelf; setups: Setups | null }): Listing => ({
   name: m.name, about: { name: m.about.name, summary: m.about.summary, template: m.about.template }, original: m.original, compared: comparedShort(m.claims), shelf: m.shelf, drives: m.drives,
   setUp: m.setups !== null, games: m.setups?.games ?? [], offered: m.setups?.offered ?? [],

@@ -16,9 +16,9 @@ import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } fr
 import { Controls, defaultBindings, describeKey, describePad, DIRECTIONS, keptBindings, labelled, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Related } from './lensview.ts';
-import { download, ungzipped, unzipFile, zip } from './zip.ts';
+import { download, inflated, ungzipped, unzipFile, zip } from './zip.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
-import { claimsUrl, comparedInFull, labelsFor, type About, type Described, type Listing, type Shelf } from './listing.ts';
+import { claimsUrl, comparedInFull, labelsFor, type About, type Described, type Listing, type SentSetups, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
@@ -2065,7 +2065,15 @@ const listingOf = (machine: string): Listing => machines.find((m) => m.name === 
 // machine loads that machine's, and only opening a file, whose machine is still to be found, loads the setups of all.
 const siteModule = <T>(path: string): Promise<T> => import(new URL(`../${path}`, import.meta.url).href).catch((cause: unknown) => { throw new Error('a part of it did not arrive', { cause }); }) as Promise<T>;
 const licences = () => siteModule<{ licence: string; licenceTexts: Record<string, string> }>('licences.js');
-const setupsOf = async (m: Listing): Promise<Setups | null> => (m.setUp ? (await siteModule<{ setups: Setups }>(`setups/${m.name}.js`)).setups : null);
+async function setupsOf(m: Listing): Promise<Setups | null> {
+  if (!m.setUp) return null;
+  const { setups } = await siteModule<{ setups: SentSetups }>(`setups/${m.name}.js`);
+  return { ...setups, made: Object.fromEntries(Object.entries(setups.made).map(([id, f]) => [id, { ...f, bytes: () => madeBytes(f.bytes.module) }])) };
+}
+async function madeBytes(module: string): Promise<Uint8Array> {
+  const { deflated } = await siteModule<{ deflated: string }>(module);
+  return new Uint8Array(await inflated(new Blob([fromBase64(deflated) as BlobPart])).arrayBuffer());
+}
 const withSetups = (): Promise<Machine[]> => Promise.all(machines.map(async (m) => ({ name: m.name, drives: m.drives, setups: await setupsOf(m) })));
 // What the page shows when it cannot open what its address names, such as when the connection fails meanwhile.
 const failed = (e: Error): never => {
