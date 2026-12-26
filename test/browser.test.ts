@@ -878,7 +878,7 @@ describe('a game of the person\'s own, opened from the library', () => {
     await page.waitForSelector('#library:not([hidden]) li[data-game]');
   };
 
-  // Opens a run's set of a board in the page, with UGM's own program, tiles and palettes in place of the game's: the page's list of sets has their SHA-1s in
+  // Opens a run's set of a board in the page, with UGM's own program, tiles and palettes in place of the game's: the board's list of sets has their SHA-1s in
   // place of that game's, and lists none twice, so no two of the run's files may be alike.
   const arcade = async (board: BoardCheck, k: number, device: BrowserContextOptions = {}) => {
     const all = setsFor(board);
@@ -886,7 +886,7 @@ describe('a game of the person\'s own, opened from the library', () => {
     const set = setOf(all, run.set);
     const files = Object.entries(romsOf(all, set, run.storages));
     const context = await browser.newContext(device);
-    await context.route('**/play/setups/*.js', async (route) => {
+    await context.route(`**/play/setups/${board.machine}.js`, async (route) => {
       const response = await route.fetch();
       await route.fulfill({ response, body: files.reduce((text, [name, bytes]) => text.replaceAll(name, sha1(bytes)), await response.text()) });
     });
@@ -984,6 +984,27 @@ describe('a game of the person\'s own, opened from the library', () => {
     await ready(page);
     assert.equal(await page.textContent('#name'), 'one');
     assert.equal(await page.isHidden('#error'), true);
+    await context.close();
+  });
+
+  test('the library loads what it shows and no machine, and a machine loads its own; the page says when one cannot be loaded', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    const asked: string[] = [];
+    page.on('request', (r) => asked.push(new URL(r.url()).pathname));
+    const described = () => asked.filter((p) => /^\/play\/(machines|sources|setups|made)\//.test(p)).sort();
+    await page.goto(`${server.url}play/`);
+    await page.waitForSelector('#library:not([hidden]) .card');
+    assert.equal(await page.isVisible('#loading'), false);
+    assert.deepEqual(described(), []);
+    await page.goto(`${server.url}play/?machine=square`);
+    await ready(page);
+    assert.deepEqual(described(), ['/play/machines/square.js', '/play/sources/square.js']);
+    await page.route('**/play/machines/glide.js', (route) => route.abort());
+    await page.goto(`${server.url}play/?machine=glide`);
+    await page.waitForSelector('#error:not([hidden])');
+    assert.match((await page.textContent('#error'))!, /^The page could not be opened: a part of it did not arrive\. Check your connection, then load the page again\.$/);
+    assert.equal(await page.isVisible('#loading'), false);
     await context.close();
   });
 

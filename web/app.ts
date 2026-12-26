@@ -2063,10 +2063,15 @@ const listingOf = (machine: string): Listing => machines.find((m) => m.name === 
 
 // The rest of what the site holds of the descriptions (listing.ts), each part loaded when it is first needed: opening a
 // machine loads that machine's, and only opening a file, whose machine is still to be found, loads the setups of all.
-const siteModule = <T>(path: string): Promise<T> => import(new URL(`../${path}`, import.meta.url).href) as Promise<T>;
+const siteModule = <T>(path: string): Promise<T> => import(new URL(`../${path}`, import.meta.url).href).catch((cause: unknown) => { throw new Error('a part of it did not arrive', { cause }); }) as Promise<T>;
 const licences = () => siteModule<{ licence: string; licenceTexts: Record<string, string> }>('licences.js');
 const setupsOf = async (m: Listing): Promise<Setups | null> => (m.setUp ? (await siteModule<{ setups: Setups }>(`setups/${m.name}.js`)).setups : null);
 const withSetups = (): Promise<Machine[]> => Promise.all(machines.map(async (m) => ({ name: m.name, drives: m.drives, setups: await setupsOf(m) })));
+// What the page shows when it cannot open what its address names, such as when the connection fails meanwhile.
+const failed = (e: Error): never => {
+  showError(`The page could not be opened: ${e.message}. Check your connection, then load the page again.`);
+  throw e;
+};
 // The descriptions loaded, by name, and the about.json of each directory whose sources are in one that was opened.
 const descriptions = new Map<string, Described>();
 const abouts = new Map<string, About>();
@@ -2280,6 +2285,9 @@ const openChosen = async (input: HTMLInputElement): Promise<void> => {
   input.value = '';
 };
 const notOpened = (e: Error): string => (e.name === 'QuotaExceededError' ? 'This browser has no room left to keep it.' : `It can't be opened: ${e.message}`);
+// While the person chooses a file or drags one here, the page loads what it finds the file's machine with.
+const makeReady = (): void => void loaded.then(withSetups).catch(() => {}); // opening the file says what fails
+for (const id of ['file', 'game-folder']) el<HTMLInputElement>(id).onclick = makeReady;
 for (const id of ['file', 'game-folder']) el<HTMLInputElement>(id).onchange = () => void openChosen(el<HTMLInputElement>(id));
 el('game-folder').setAttribute('webkitdirectory', '');
 
@@ -2301,6 +2309,7 @@ async function filesUnder(entry: FileSystemEntry): Promise<Named[]> {
 window.addEventListener('dragover', (e) => {
   if (!dragsFiles(e)) return;
   e.preventDefault();
+  if (!document.body.classList.contains('dropping')) makeReady();
   document.body.classList.add('dropping');
 });
 window.addEventListener('dragleave', (e) => {
@@ -3430,7 +3439,7 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
 }
 
 // The descriptions in the repository, as the build lists them.
-const { machines } = await siteModule<{ machines: Listing[] }>('machines.js');
+const { machines } = await siteModule<{ machines: Listing[] }>('machines.js').catch(failed);
 const params = new URLSearchParams(location.search);
 const asked = params.get('machine');
 const askedWork = params.get('work');
@@ -3447,28 +3456,32 @@ const askedGame = params.get('game');
 const played = askedGame === null ? undefined : await store.get<Game>(keyOf.game(askedGame));
 const plays = played && machines.find((m) => m.name === played.machine);
 const kept = askedWork === null ? undefined : await store.get<Work>(keyOf.work(askedWork));
-if (kept) {
-  await learnAbouts(kept.files);
-  openWork(kept);
-} else if (template) await startFrom(template);
-else if (plays) await goOn(played, plays);
-else if (first && askedPlay) await playServed(first, askedPlay);
-else if (first) {
-  const [m, all] = await Promise.all([describedOf(first), setupsOf(first)]);
-  setups = all;
-  // The setup the person last chose, when there is one: its machine opens, not the description's first root; with
-  // none chosen, the first setup's first root, so that a description with setups opens set up to play.
-  const chosen = setups && (await store.get<string>(keyOf.setupChosen(setups.machine)));
-  setupChosen = chosen ?? null;
-  const chosenSetup = setups?.setups.find((x) => x.name === chosen);
-  const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : setups ? setups.setups[0].roots[0] : null;
-  open(m.sources, m.about.name, root, m.content, m.roots, m.lenses ? [m.lenses] : []);
-} else {
-  ({ pictures } = (await import(new URL('../pictures/index.js', import.meta.url).href)) as { pictures: typeof pictures });
-  await renderLibrary(machines);
-  show('library');
-  if (asked !== null) showError(`The repository has no description named "${asked}".`);
-  if (askedGame !== null) showError('This browser keeps no game by that address. A game is kept only in the browser it was opened in.');
-  if (askedWork !== null) showError('This browser keeps no work by that name. Work is kept only in the browser it was made in.');
+try {
+  if (kept) {
+    await learnAbouts(kept.files);
+    openWork(kept);
+  } else if (template) await startFrom(template);
+  else if (plays) await goOn(played, plays);
+  else if (first && askedPlay) await playServed(first, askedPlay);
+  else if (first) {
+    const [m, all] = await Promise.all([describedOf(first), setupsOf(first)]);
+    setups = all;
+    // The setup the person last chose, when there is one: its machine opens, not the description's first root; with
+    // none chosen, the first setup's first root, so that a description with setups opens set up to play.
+    const chosen = setups && (await store.get<string>(keyOf.setupChosen(setups.machine)));
+    setupChosen = chosen ?? null;
+    const chosenSetup = setups?.setups.find((x) => x.name === chosen);
+    const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : setups ? setups.setups[0].roots[0] : null;
+    open(m.sources, m.about.name, root, m.content, m.roots, m.lenses ? [m.lenses] : []);
+  } else {
+    ({ pictures } = await siteModule<{ pictures: typeof pictures }>('pictures/index.js'));
+    await renderLibrary(machines);
+    show('library');
+    if (asked !== null) showError(`The repository has no description named "${asked}".`);
+    if (askedGame !== null) showError('This browser keeps no game by that address. A game is kept only in the browser it was opened in.');
+    if (askedWork !== null) showError('This browser keeps no work by that name. Work is kept only in the browser it was made in.');
+  }
+} catch (e) {
+  failed(e as Error);
 }
 hasLoaded!();
