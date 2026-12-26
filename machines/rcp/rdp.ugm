@@ -11,7 +11,8 @@
 //
 // Time. One tick is CLOCKS of the chip's clocks. A pixel takes one, or two where the colours are combined in two cycles;
 // a clock fills 8 bytes, copies 4 pixels of 16 bits, loads 8 bytes of a texture, or takes 8 bytes of a command. The waits
-// for the main memory are not described: on the console drawing takes longer.
+// for the main memory are not described: on the console drawing takes longer. How many words of the list the chip reads
+// ahead is not known, and 32 here.
 //
 // Derived from paraLLEl-RDP in ares (MIT, Copyright (c) 2020 Themaister; ares/n64/vulkan/parallel-rdp) and from MAME's
 // drawing chip (BSD-3-Clause, Copyright Ryan Holtz; src/mame/nintendo/n64_v.cpp, rdpblend.cpp and rdptpipe.cpp).
@@ -28,7 +29,9 @@ component rdp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
   mem spare: u4[RDRAM_WORDS];
   // The signal processor's memory, and the registers of the command list (rsp.ugm).
   mem dmem: u64[512];
+  reg dp_start: u24;
   reg dp_end: u24;
+  reg dp_next_end: u24;
   reg dp_current: u24;
   reg dp_status: u11 = 0x080;
 
@@ -47,6 +50,11 @@ component rdp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
   reg stage: u3;
   reg taken: u5; // the words of the command that are in `command`
   mem command: u64[32];
+  // The words that are read from the list and not yet taken: the list is read ahead of the drawing, so that a program may
+  // write its next one over it as soon as it is read.
+  mem ahead_words: u64[32];
+  reg ahead_first: u5;
+  reg ahead_count: u6;
   reg clocks: u8; // those that the last step took
   reg debt: u8;   // the clocks that the last tick ran beyond its own
 
@@ -721,11 +729,11 @@ component rdp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
     let by_colour = !dither_colour[1] ? cat(regular, regular, regular) : dither_colour[0] ? 9'd0 : noise[8:0];
     let by_alpha = dither_alpha == 3 ? 3'd0 : dither_alpha == 2 ? noise[11:9] : dither_alpha == 1 ? ~regular : regular;
 
-    set_source(COMBINED, 0, 0, 0, 0);
     let speckle = cat(noise[2:0], 6'h20);
     set_source(NOISE, speckle, speckle, speckle, 0);
     var judged: u8 = 0; // the alpha that is compared
     if cycle == TWO_CYCLES {
+      set_source(COMBINED, 0, 0, 0, 0);
       let a = combined(3);
       let r = combined(0);
       let g = combined(1);
@@ -736,8 +744,14 @@ component rdp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
       let sum = alpha_is_cover ? (cover_by_alpha ? ((zext(full, 13) * zext(cover, 13) + 4) >> 3)[8:0] : cat(cover, 5'd0)) : full + zext(by_alpha, 9);
       judged = sum[8] ? 8'hFF : sum[7:0];
     }
-    let a8 = within(combined(7));
-    let colour = cat(within(combined(4)), within(combined(5)), within(combined(6)));
+    let last_a = combined(7);
+    let last_r = combined(4);
+    let last_g = combined(5);
+    let last_b = combined(6);
+    let a8 = within(last_a);
+    let colour = cat(within(last_r), within(last_g), within(last_b));
+    // Where there is one cycle, what the combiner made of the last pixel stands for what its first cycle made.
+    if cycle == ONE_CYCLE { set_source(COMBINED, last_r, last_g, last_b, last_a); }
     let full = zext(a8, 9) + (a8 == 0xFF ? 9'd1 : 9'd0);
     var part = cat(cover, 5'd0);
     if cover_by_alpha {
@@ -1334,10 +1348,26 @@ component rdp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
       _ => {}
     }
   }
+  proc read_list() {
+    for i: u8 in 0 .. CLOCKS {
+      if dp_current < dp_end && ahead_count != 32 {
+        ahead_words[ahead_first + ahead_count[4:0]] = dp_status[0] ? dmem[dp_current[11:3]]
+          : cat(ram_word(dp_current[23:2]), ram_word(dp_current[23:2] + 1));
+        ahead_count = ahead_count + 1;
+        dp_current = dp_current + 8;
+        if dp_current >= dp_end && dp_status[9] {
+          dp_current = dp_start;
+          dp_end = dp_next_end;
+          dp_status = dp_status & 0x1FF;
+        }
+      }
+    }
+  }
   proc take() {
-    let w = dp_status[0] ? dmem[dp_current[11:3]] : cat(ram_word(dp_current[23:2]), ram_word(dp_current[23:2] + 1));
+    let w = ahead_words[ahead_first];
+    ahead_first = ahead_first + 1;
+    ahead_count = ahead_count - 1;
     command[taken] = w;
-    dp_current = dp_current + 8;
     if taken + 1 == length_of(taken == 0 ? w[61:56] : command[0][61:56]) {
       taken = 0;
       obey();
@@ -1358,9 +1388,10 @@ component rdp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
 
   tick {
     if quiet { done_irq = 0; }
+    if dp_current < dp_end && ahead_count < 24 && !dp_status[1] { read_list(); }
     var used = debt;
     for i: u8 in 0 .. CLOCKS {
-      if used < CLOCKS && (stage != TAKE || (dp_current < dp_end && !dp_status[1])) {
+      if used < CLOCKS && (stage != TAKE || (ahead_count != 0 && !dp_status[1])) {
         if stage == TAKE { dp_status = dp_status | 0x068; }
         step();
         used = used + clocks;

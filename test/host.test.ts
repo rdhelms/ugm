@@ -309,6 +309,8 @@ test('storage: the host loads and reads save memory; outputs report the last tic
   s.run(FRAME + 1);
   assert.deepEqual(Array.from(s.read('counter')), [0x00, 0x02]);
   assert.equal(s.output('frame_count'), 0x200n);
+  s.load('counter', new Uint8Array([0x07])); // half of the element: the rest is 0
+  assert.deepEqual(Array.from(s.read('counter')), [0x07, 0x00]);
   assert.throws(() => s.load('counter', new Uint8Array(3)), /do not fit/);
   assert.throws(() => s.load('screen', new Uint8Array(1)), /no host media or save memory/);
   assert.throws(() => s.setInput('frame_count', 1n), /not an input/);

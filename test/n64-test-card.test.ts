@@ -12,7 +12,7 @@ partsOnlyTest("ares's whole Nintendo 64 shows the picture of the test card whose
   const exe = await aresOracle(N64);
   if (!exe) return t.skip('this host has no git, C compiler or C++ compiler');
   for (const pal of [false, true]) {
-    const dots = aresCard(exe, pal);
+    const dots = await aresCard(exe, pal);
     if (!dots) return t.skip('this host has no Vulkan driver that can run it');
     assert.equal(hash(dots), ARES_SAW[Number(pal)], pal ? 'PAL' : 'NTSC');
   }

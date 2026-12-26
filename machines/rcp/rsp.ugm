@@ -7,7 +7,7 @@
 //   A pair of instructions in a row, one of the scalar and one of the vector unit, runs in one clock where the second
 //   needs nothing of the first. An instruction waits for what those before it still make: 2 clocks for a loaded scalar
 //   register, 3 for a vector register; a store waits for a load 2 clocks before it; a taken branch costs 1.
-//   The DMA controller moves a row at once when the time for it is over, 1 clock for each 8 bytes.
+//   The DMA controller moves 8 bytes in 1 clock.
 //
 // The processor of the console reaches the memories and the registers here, and the registers of the drawing chip's
 // command list, which this processor reaches too: `go` for one tick, with the offset from address 04000000h.
@@ -35,9 +35,12 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
   mem dmem: u64[512];
   mem imem: u32[1024];
 
-  // The registers of the command list of the drawing chip, for it to share.
+  // The registers of the command list of the drawing chip, for it to share: the list that it reads, from dp_current to dp_end,
+  // and the one that waits until it has read that, from dp_start to dp_next_end. In dp_status bit 10 says that a start is set
+  // and bit 9 that its end is too.
   reg dp_start: u24;
   reg dp_end: u24;
+  reg dp_next_end: u24;
   reg dp_current: u24;
   reg dp_status: u11 = 0x080;
   reg dp_clock: u24;
@@ -65,12 +68,14 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
   reg semaphore: u1;
   reg signals: u8;
 
-  // DMA: the transfer that runs and the one that waits. A length is in bytes less 8.
+  // DMA: the transfer that runs and the one that waits. A length is in bytes less 8, and falls
+  // while the bytes move.
   reg busy: u2; // bit 0: from the main memory, bit 1: to it
   reg full: u2;
   reg at_chip: u13; // bit 12: the memory of the instructions
   reg at_ram: u24;
   reg length: u12;
+  reg row_length: u12;
   reg count: u8;
   reg skip: u12;
   reg next_chip: u13;
@@ -78,7 +83,6 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
   reg next_length: u12;
   reg next_count: u8;
   reg next_skip: u12;
-  reg dma_left: u32;
 
   // For each instruction what it reads and writes, worked out when it first runs: a bit for each register.
   mem reads: u32[1024];
@@ -131,9 +135,9 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
       6 => { return zext(busy != 0, 32); }
       7 => { return zext(semaphore, 32); }
       8 => { return zext(dp_start, 32); }
-      9 => { return zext(dp_end, 32); }
+      9 => { return zext(dp_status[9] ? dp_next_end : dp_end, 32); }
       10 => { return zext(dp_current, 32); }
-      11 => { return zext(dp_status, 32); }
+      11 => { return zext(dp_status | (dp_current < dp_end ? 11'h100 : 11'd0), 32); }
       12 => { return zext(dp_clock, 32); }
       13 => { return zext(dp_status[6], 32); }
       14 => { return zext(dp_status[5], 32); }
@@ -170,9 +174,14 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
         dp_status = dp_status | 0x400;
       }
       9 => {
-        dp_end = cat(d[23:3], 3'd0);
-        if dp_status[10] {
+        let end = cat(d[23:3], 3'd0);
+        if !dp_status[10] { dp_end = end; }
+        else if dp_current < dp_end {
+          dp_next_end = end;
+          dp_status = dp_status | 0x200;
+        } else {
           dp_current = dp_start;
+          dp_end = end;
           dp_status = dp_status & 0x3FF;
         }
       }
@@ -241,44 +250,51 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
     at_chip = next_chip;
     at_ram = next_ram;
     length = next_length;
+    row_length = next_length;
     count = next_count;
     skip = next_skip;
-    dma_left = zext(next_length[11:3], 32) + 1;
   }
-  proc move_row() {
-    for i: u10 in 0 .. 512 {
-      if i <= zext(length[11:3], 10) {
-        let chip = at_chip[11:3] + i[8:0];
-        let ram = cat(at_ram[23:3] + zext(i, 21), 1'd0);
-        if busy[0] {
-          let a = ram_word(ram);
-          let b = ram_word(ram + 1);
-          if at_chip[12] {
-            set_instruction(cat(chip, 1'd0), a);
-            set_instruction(cat(chip, 1'd1), b);
-          } else { dmem[chip] = cat(a, b); }
-        } else {
-          set_ram_word(ram, at_chip[12] ? imem[cat(chip, 1'd0)] : dmem[chip][63:32]);
-          set_ram_word(ram + 1, at_chip[12] ? imem[cat(chip, 1'd1)] : dmem[chip][31:0]);
-        }
-      }
-    }
-    let n: u24 = zext(length, 24) + 8;
-    at_chip = cat(at_chip[12], at_chip[11:0] + n[11:0]);
-    at_ram = at_ram + n;
-    if count != 0 {
-      count = count - 1;
-      at_ram = at_ram + zext(skip, 24);
-      dma_left = zext(length[11:3], 32) + 1;
+  proc move() {
+    let chip = at_chip[11:3];
+    let ram = cat(at_ram[23:3], 1'd0);
+    if busy[0] {
+      let a = ram_word(ram);
+      let b = ram_word(ram + 1);
+      if at_chip[12] {
+        set_instruction(cat(chip, 1'd0), a);
+        set_instruction(cat(chip, 1'd1), b);
+      } else { dmem[chip] = cat(a, b); }
     } else {
-      busy = 0;
-      length = 0xFF8;
-      if full != 0 { start(); }
+      set_ram_word(ram, at_chip[12] ? imem[cat(chip, 1'd0)] : dmem[chip][63:32]);
+      set_ram_word(ram + 1, at_chip[12] ? imem[cat(chip, 1'd1)] : dmem[chip][31:0]);
+    }
+    at_chip = cat(at_chip[12], at_chip[11:0] + 8);
+    at_ram = at_ram + 8;
+    length = length - 8;
+    if length == 0xFF8 {
+      if count != 0 {
+        count = count - 1;
+        at_ram = at_ram + zext(skip, 24);
+        length = row_length;
+      } else {
+        busy = 0;
+        if full != 0 { start(); }
+      }
     }
   }
   proc pass(n: u32) {
     if busy != 0 {
-      if n >= dma_left { move_row(); } else { dma_left = dma_left - n; }
+      if n == 1 { move(); }
+      else {
+        // A new row waits for the next instruction.
+        var left = n;
+        for i: u8 in 0 .. 64 {
+          if left != 0 {
+            left = length == 0 ? 0 : left - 1;
+            move();
+          }
+        }
+      }
     }
   }
 
@@ -805,9 +821,15 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
     let y = e[3] ? lane(i, e[2:0]) : (x >> cat(~e[1:0], 4'd0))[15:0];
     return cat(y, y, y, y);
   }
+  // A bit as a number whose 16 bits all are that bit.
+  fn all(b: u1) -> u16 { return sext(b, 16); }
+  // One of two numbers. What a lane becomes is worked out without a branch: the lanes seldom agree on one.
+  fn pick(b: u1, yes: u16, no: u16) -> u16 { return (yes & all(b)) | (no & ~all(b)); }
+  // Whether a number of 32 bits is one of 16.
+  fn narrow(x: u32) -> u1 { return x[31:15] == 0 || x[31:15] == 0x1FFFF; }
   // A number of 32 bits as the nearest of 16, and 32 bits of which bits 31..16 count as the nearest number from 0 on.
-  fn clamp(x: u32) -> u16 { return x[31:15] == 0 || x[31:15] == 0x1FFFF ? x[15:0] : cat(x[31], ~cat(x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31], x[31])); }
-  fn clamp_low(high: u32, low: u16) -> u16 { return high[31:15] == 0 || high[31:15] == 0x1FFFF ? low : high[31] ? 16'd0 : 16'hFFFF; }
+  fn clamp(x: u32) -> u16 { return pick(narrow(x), x[15:0], all(x[31]) ^ 0x7FFF); }
+  fn clamp_low(high: u32, low: u16) -> u16 { return pick(narrow(high), low, ~all(high[31])); }
 
   proc vector(w: u32) {
     let op = w[5:0];
@@ -867,19 +889,16 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
         match op {
           0x0 | 0x1 => {
             acc = (sext(sa * sb, 48) << 1) + 0x8000;
-            made = op[0] ? (acc[47] ? 16'd0 : acc[31] ? 16'hFFFF : acc[31:16]) : clamp(acc[47:16]);
+            made = op[0] ? (acc[31:16] | all(acc[31])) & ~all(acc[47]) : clamp(acc[47:16]);
           }
           0x2 | 0xA => {
             let p = s[0] ? cat(b, 16'd0) : sb;
-            if acc[47] == op[3] {
-              let sum = sext(acc, 49) + sext(p, 49);
-              acc = sum[47:0];
-            }
+            acc = acc + (sext(p, 48) & sext(acc[47] == op[3], 48));
             made = clamp(acc[47:16]);
           }
           0x3 => {
             let p = sa * sb;
-            let q = p[31] ? p + 31 : p;
+            let q = p + zext(sext(p[31], 5), 32);
             acc = cat(q, 16'd0);
             made = clamp(sar(q, 5'd1)) & 0xFFF0;
           }
@@ -901,10 +920,10 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
           }
           0x8 | 0x9 => {
             acc = acc + (sext(sa * sb, 48) << 1);
-            made = op[0] ? (acc[47] ? 16'd0 : acc[46:31] != 0 ? 16'hFFFF : acc[31:16]) : clamp(acc[47:16]);
+            made = op[0] ? (acc[31:16] | all(acc[46:31] != 0)) & ~all(acc[47]) : clamp(acc[47:16]);
           }
           0xB => {
-            let q = high[5] ? high : high[31] ? high + 32 : slt(high, 32) ? high : high - 32;
+            let q = high + (cat(sext(!high[31], 26), 1'd1, 5'd0) & sext(!high[5] && (high[31] || high[30:5] != 0), 32));
             acc = cat(q, low[63:48]);
             made = clamp(sar(q, 5'd1)) & 0xFFF0;
           }
@@ -968,7 +987,7 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
           0x10 => {
             let sum = sa + sb + zext(col, 17);
             kept = sum[15:0];
-            made = sum[16] != sum[15] ? cat(sum[16], sum[16] ? 15'd0 : 15'h7FFF) : kept;
+            made = pick(sum[16] != sum[15], all(sum[16]) ^ 0x7FFF, kept);
           }
           0x11 => {
             let sum = sext(a, 18) - sext(b, 18) - zext(col, 18);
@@ -976,8 +995,8 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
             made = clamp(sext(sum, 32));
           }
           0x13 => {
-            kept = a == 0 ? 16'd0 : a[15] ? 0 - b : b;
-            made = a[15] && b == 0x8000 ? 16'h7FFF : kept;
+            kept = pick(a[15], 0 - b, b) & all(a != 0);
+            made = kept ^ all(a[15] && b == 0x8000); // 7FFFh for 8000h
           }
           0x14 => {
             let sum = zext(a, 17) + zext(b, 17);
@@ -999,49 +1018,32 @@ component rsp(CLOCKS: u8 = 16, RDRAM_WORDS: u32 = 1048576) {
             made = kept;
           }
           0x04 => {
-            cl = (vcc >> i)[0];
-            ch = (vcc >> (4'd8 + zext(i, 4)))[0];
-            if col {
-              if !coh {
-                let sum = zext(a, 17) + zext(b, 17);
-                let none = sum[15:0] == 0;
-                cl = (vce >> i)[0] ? none || !sum[16] : none && !sum[16];
-              }
-              kept = cl ? 0 - b : a;
-            } else {
-              if !coh { ch = a >= b; }
-              kept = ch ? b : a;
-            }
+            // VCO says of the two numbers whether their signs differ, and whether they are equal, or as if they were.
+            let sum = zext(a, 17) + zext(b, 17);
+            let none = sum[15:0] == 0;
+            let zeroed = (none && !sum[16]) || ((vce >> i)[0] && (none || !sum[16]));
+            cl = col && !coh ? zeroed : (vcc >> i)[0];
+            ch = !col && !coh ? a >= b : (vcc >> (4'd8 + zext(i, 4)))[0];
+            kept = pick(col ? cl : ch, pick(col, 0 - b, b), a);
             made = kept;
           }
           0x05 => {
-            if a[15] != b[15] {
-              let sum = a + b;
-              cl = sum[15] || sum == 0;
-              ch = b[15];
-              l = 1;
-              ce = sum == 0xFFFF;
-              kept = cl ? 0 - b : a;
-              m = sum != 0 && a != ~b;
-            } else {
-              let sum = a - b;
-              cl = b[15];
-              ch = !sum[15];
-              kept = ch ? b : a;
-              m = sum != 0 && a != ~b;
-            }
+            let differ = a[15] != b[15];
+            let sum = a + b;
+            let rest = pick(differ, sum, a - b);
+            cl = differ ? sum[15] || sum == 0 : b[15];
+            ch = differ ? b[15] : !rest[15];
+            l = differ;
+            ce = differ && sum == 0xFFFF;
+            m = rest != 0 && a != ~b;
+            kept = pick(differ ? cl : ch, pick(differ, 0 - b, b), a);
             made = kept;
           }
           0x06 => {
-            if a[15] != b[15] {
-              cl = !slt(0 - sb, sa + 1);
-              ch = b[15];
-              kept = cl ? ~b : a;
-            } else {
-              cl = b[15];
-              ch = !slt(a, b);
-              kept = ch ? b : a;
-            }
+            let differ = a[15] != b[15];
+            cl = differ ? !slt(0 - sb, sa + 1) : b[15];
+            ch = differ ? b[15] : !slt(a, b);
+            kept = pick(differ ? cl : ch, pick(differ, ~b, b), a);
             made = kept;
           }
           0x07 => {

@@ -69,15 +69,17 @@ component n64(PAL: u1 = 0) {
   mem rdram: u32[WORDS];
   mem spare: u4[WORDS];
   mem dmem: u64[512];
+  reg dp_start: u24;
   reg dp_end: u24;
+  reg dp_next_end: u24;
   reg dp_current: u24;
   reg dp_status: u11 = 0x080;
 
   inst cpu: vr4300(CLOCKS = 48, RDRAM_WORDS = WORDS, rdram = rdram, spare = spare);
-  inst signal: rsp(CLOCKS = 32, RDRAM_WORDS = WORDS, rdram = rdram, spare = spare, dmem = dmem, dp_end = dp_end, dp_current = dp_current,
-    dp_status = dp_status);
-  inst drawing: rdp(CLOCKS = 32, RDRAM_WORDS = WORDS, rdram = rdram, spare = spare, dmem = dmem, dp_end = dp_end, dp_current = dp_current,
-    dp_status = dp_status);
+  inst signal: rsp(CLOCKS = 32, RDRAM_WORDS = WORDS, rdram = rdram, spare = spare, dmem = dmem, dp_start = dp_start, dp_end = dp_end,
+    dp_next_end = dp_next_end, dp_current = dp_current, dp_status = dp_status);
+  inst drawing: rdp(CLOCKS = 32, RDRAM_WORDS = WORDS, rdram = rdram, spare = spare, dmem = dmem, dp_start = dp_start, dp_end = dp_end,
+    dp_next_end = dp_next_end, dp_current = dp_current, dp_status = dp_status);
   inst video: n64_video(PAL = PAL, RDRAM_WORDS = WORDS, rdram = rdram, spare = spare);
   inst sound: n64_sound(PAL = PAL, RDRAM_WORDS = WORDS, rdram = rdram);
   inst cartridge: n64_cartridge(RDRAM_WORDS = WORDS, rdram = rdram, spare = spare);

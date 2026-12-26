@@ -123,20 +123,21 @@ export class Session {
   }
 
   // Replaces the content of a media or save memory. Each element takes ceil(width / 8) bytes, little-endian;
-  // elements past the end of `bytes` become 0. The storage's `length` register, when it has one, becomes the number of
-  // elements that `bytes` fills. `label` is the host's own name for the content, which the log keeps with it for the host
+  // what is past the end of `bytes` becomes 0. The storage's `length` register, when it has one, becomes the number of
+  // elements that `bytes` fills, the last one perhaps in part. `label` is the host's own name for the content, which the log keeps with it for the host
   // and nothing else reads. A Medium, for a medium that the machine reads in parts, is kept and read as the machine asks.
   load(name: string, bytes: Content, label?: string): void {
     const storage = this.storage(name);
     const mem = this.design.mems[storage.mem];
     const per = Math.ceil(mem.width / 8);
     const most = storage.part?.most ?? mem.size;
-    if (bytes.length % per !== 0 || bytes.length / per > most) {
+    const elements = Math.ceil(bytes.length / per);
+    if (elements > most) {
       throw new Error(`"${name}" holds ${most} elements of ${per} bytes; ${bytes.length} bytes do not fit`);
     }
     const content = bytes instanceof Uint8Array ? bytes.slice() : bytes;
     fillMemory(this.machine, storage.mem, partOf(content, 0, mem.size * per), name);
-    if (storage.length !== null) this.machine.setRegValue(storage.length, BigInt(bytes.length / per));
+    if (storage.length !== null) this.machine.setRegValue(storage.length, BigInt(elements));
     this.log.push({ tick: this.ticks, kind: 'load', name, bytes: content, ...(label === undefined ? {} : { label }) });
     this.parts.contents = this.contents();
   }
@@ -146,7 +147,8 @@ export class Session {
   hold(name: string, content: Content): void {
     if (!this.storage(name).part) throw new Error(`the machine does not read "${name}" in parts`);
     if (this.ticks > 0 || this.log.length > 0) throw new Error('the Session has left the state that it started from');
-    if (this.size(name) !== content.length) throw new Error(`"${name}" has ${this.size(name)} bytes in this state, not ${content.length}`);
+    const per = Math.ceil(this.design.mems[this.storage(name).mem].width / 8);
+    if (this.size(name) !== Math.ceil(content.length / per) * per) throw new Error(`"${name}" has ${this.size(name)} bytes in this state, not ${content.length}`);
     this.held.set(name, content);
     this.parts.contents = this.contents();
   }
