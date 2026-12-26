@@ -1,0 +1,75 @@
+{
+  "machine": "arm946e-s",
+  "original": false,
+  "claims": [
+    {
+      "id": "instruction-forms-match-skyemu",
+      "subject": "arm946e_s_bench",
+      "statement": "On the compiled tier (src/compile.ts), after each of 4,000 random instructions of each of 25 forms of ARM and Thumb instruction (checks/arm946e-s-skyemu.ts), each run from a random state, every register of every mode, every status register and the memory equal those of the ARM9 of SkyEmu at revision c40cef7, compared by the SHA-256 of all of them. The corpus leaves out what the ARM Architecture Reference Manual calls unpredictable, undefined instructions, BKPT, the coprocessor's instructions, and five places, which that file names, where SkyEmu departs from the manual. Not judged: interrupts, and how long an instruction takes. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SkyEmu's ARM9 (src/arm7.h), built headless with test/skyemu-arm9-oracle.c",
+        "url": "https://github.com/skylersaleh/SkyEmu/tree/c40cef7797143a37ae57dc771cd32899e02191f9/src",
+        "revision": "c40cef7797143a37ae57dc771cd32899e02191f9",
+        "licence": "MIT; the corpus and the SHA-256 of SkyEmu's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "SkyEmu's Nintendo DS (src/arm7.h) at revision c40cef7",
+          "url": "https://github.com/skylersaleh/SkyEmu/tree/c40cef7797143a37ae57dc771cd32899e02191f9/src"
+        }
+      },
+      "check": "arm946e-s-skyemu",
+      "expect": {
+        "unit": "form of instruction",
+        "total": 25,
+        "passing": 25
+      }
+    },
+    {
+      "id": "version-4-forms-match-singlesteptests",
+      "subject": "arm946e_s_bench(V5 = 0)",
+      "statement": "On the compiled tier (src/compile.ts), with V5 = 0, the ARM7TDMI, 40 of the 45 forms of ARM and Thumb instruction match every one of their cases of SingleStepTests ARM7TDMI (v1): the kind, size, address and order of every read and write of data, the data of every write, and the final registers of every mode and status registers. Left out are the cases whose instruction reads or writes the word that it is in itself. Five forms do not match in full. arm_mrs fails 1,580 cases, whose MRS writes to R15. The two forms of MSR (arm_msr_reg, arm_msr_imm) fail because the corpus keeps bits 27 to 8 that MSR writes to a status register, which the ARM7TDMI data sheet reserves and which are not held here. thumb_ldm_stm and thumb_push_pop fail where a load of an empty register list gives R15 an odd value, which here becomes even. Not judged: interrupts and time, since this description has no bus cycles. The other tiers give what the compiled tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests ARM7TDMI",
+        "url": "https://github.com/SingleStepTests/ARM7TDMI",
+        "revision": "e3097d88d428752736b949d94c094d5da50f0db6",
+        "licence": "MIT",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "NanoBoyAdvance",
+          "url": "https://github.com/SingleStepTests/ARM7TDMI/blob/e3097d88d428752736b949d94c094d5da50f0db6/README.md"
+        }
+      },
+      "check": "arm946e-s-singlesteptests",
+      "expect": {
+        "unit": "form of instruction",
+        "total": 45,
+        "passing": 40
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "arm946e_s_bench",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), arm946e_s_bench runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that arm946e_s_bench uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs arm946e_s_bench).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "arm946e-s-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,908 @@
+// The Nintendo DS's geometry engine. It takes commands from a queue, keeps the matrices, moves each vertex into the picture's
+// coordinates and gives it a colour by the lights, and makes a list of the polygons, cut at the sides of what can be seen, for
+// the engine that draws them (surface.ugm). The two engines swap their lists when the picture ends, if the program has asked.
+//
+// A command runs in the tick in which it begins; the clocks that it takes then pass before the next one begins.
+//
+// Fractions: 12 bits in matrices, positions and W; 9 in the vectors of light; 4 in the places in a texture.
+//
+// Sources: GBATEK by Martin Korth; and what devgyurak's cleancart.nds measured on a DS Lite (docs/HW-FINDINGS.md there): the
+// clocks of commands 1Ch and 70h, and a count of polygons that goes on when there is no room for more. Evidence: the claims in claims.json.
+//
+// Not described: that the engine stops for good when a list of vertices is not whole; how the console rounds the vertices that
+// it makes where it cuts a polygon; the last digit of the lights' sums; and that polygons of one strip share vertices in
+// the count of register 604h where they are cut.
+
+component nds_geometry(RAM_WORDS: u32 = 4096) {
+  in go: u1;
+  in write: u1;
+  in at: u24;
+  in lanes: u4;
+  in value: u32;
+  out read: u32;
+  in v_blank: u1;        // for one tick: the picture has ended
+  out low: u1;           // the queue is less than half full
+  out calls: u1;         // the program wants to be called in the state that the queue is in
+
+  // What the ARM9 and its DMA have written, in order: the port, and the word.
+  reg queued: u6;
+  mem queue_addr: u32[64];
+  mem queue_data: u32[64];
+
+  // The lists, two of each: element cat(side, i). A polygon has its own vertices, `count` of them from `first` on.
+  reg side: u1;          // the one that is being made
+  mem attribute: u32[4096];
+  mem texture: u32[4096];
+  mem palette: u13[4096];
+  mem first: u14[4096];
+  mem count: u5[4096];   // and in bit 4: seen from its front
+  mem upmost: u8[4096];  // the first line that it is on, and the line after its last
+  mem lowest: u8[4096];
+  mem across: u9[32768];
+  mem down: u8[32768];
+  mem depth: u24[32768];
+  mem weight: u16[32768]; // W, shifted alike for the whole polygon so that it fits
+  mem texel_s: u16[32768];
+  mem texel_t: u16[32768];
+  mem colour: u27[32768]; // 9 bits each of red (lowest), green and blue, of which the lower 3 are fraction
+
+  // The other side's, for the engine that draws: its polygons in their order, and how many.
+  mem order: u11[2048];
+  reg polygons: u12;
+  reg by_w: u1;          // depth is W
+
+  const LONGEST: u10 = 260;
+  mem commands: u8[512];
+  mem words: u32[512];
+  reg head: u9;
+  reg held: u10;
+  reg packed: u32;       // the commands of the last word that are still to come
+  reg missing: u6;       // words of the first of them
+  reg clocks: u16;       // that the last command still takes
+  reg wants: u2;         // when to call the program: 1 less than half full, 2 empty
+  reg waiting: u1;       // for the picture's end, to swap
+  reg swap_with: u2;
+  reg modes: u2;         // of the list that is being made: bit 0 the program sorts what is seen through, 1 depth is W
+
+  // The matrices, 16 elements each, by rows: 0 projection, 1 position, 2 direction, 3 texture, 4 the first two in one.
+  mem matrix: u32[80] = UNITS;
+  const UNITS: u32[80] = [4096, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 4096,
+    4096, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 4096, 4096, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 4096,
+    4096, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 4096, 4096, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 4096, 0, 0, 0, 0, 4096];
+  mem stack: u32[1056];  // 32 of positions, 32 of directions, one projection, one texture
+  mem operand: u32[16];
+  mem product: u32[16];
+  reg mode: u2;
+  reg depth_of_stack: u6;
+  reg deep_projection: u1;
+  reg deep_texture: u1;
+  reg stack_error: u1;
+
+  reg attribute_next: u32;
+  reg attribute_now: u32;
+  reg image: u32;
+  reg colours_at: u13;
+  reg one_dot: u15;
+  reg view: u32;         // the viewport
+
+  mem point: u16[3];     // the last vertex as given
+  mem out_xyzw: u32[4];
+  mem given: u16[2];     // the place in the texture as given
+  reg place_s: u16;
+  reg place_t: u16;
+  reg tint: u15;         // the colour of the next vertex
+
+  mem light: u11[12];    // the direction of each of the four, then its colour
+  mem light_colour: u15[4];
+  reg diffuse: u15;
+  reg ambient: u15;
+  reg specular: u15;
+  reg emission: u15;
+  reg shiny: u1;         // the table is used
+  mem shine: u32[32];
+
+  // The vertices of the polygon that is being given.
+  reg shape: u2;
+  reg gathered: u3;
+  reg odd: u1;
+  mem corner: u32[16];   // x, y, z, w
+  mem corner_s: u16[4];
+  mem corner_t: u16[4];
+  mem corner_colour: u27[4];
+
+  // A polygon while it is cut: two lists of up to 12 vertices, of which one is made from the other.
+  mem cut: u32[128];     // cat(list, vertex, coordinate)
+  mem cut_s: u16[32];
+  mem cut_t: u16[32];
+  mem cut_colour: u27[32];
+  reg cut_count: u4;
+  reg cut_list: u1;
+  mem normal: u64[3];
+
+  reg polygons_made: u12;
+  reg polygons_said: u12; // with those that there was no room for
+  reg vertices_made: u15;
+  reg vertices_said: u13;
+  reg overflow: u1;      // for one tick: there was no room for a polygon
+
+  // The engine that draws the lists.
+  mem ram: u32[RAM_WORDS];
+  mem place: u9[128];
+  mem solid: u24[16384];
+  in draw: u1;
+  in drawn_line: u8;
+  inst surface: nds_surface(RAM_WORDS = RAM_WORDS, ram = ram, place = place, solid = solid, side = side, polygons = polygons, by_w = by_w,
+    order = order, attribute = attribute, texture = texture, palette = palette, first = first, count = count, upmost = upmost, lowest = lowest,
+    across = across, down = down, depth = depth, weight = weight, texel_s = texel_s, texel_t = texel_t, colour = colour);
+
+  reg box_seen: u1;
+  mem tested: u32[4];
+  mem tested_vector: u16[3];
+
+  comb {
+    low = held < 128;
+    calls = wants == 1 && held < 128 || wants == 2 && held == 0;
+    surface.v_blank = v_blank;
+    surface.go = go;
+    surface.write = write;
+    surface.at = at;
+    surface.lanes = lanes;
+    surface.value = value;
+    surface.draw = draw;
+    surface.line = drawn_line;
+    surface.overflow = overflow;
+    read = go ? register() | surface.read : 32'd0;
+  }
+
+  fn register() -> u32 {
+    if at == 24'h000600 {
+      return cat(wants, 2'd0, held != 0 || clocks != 0 || waiting || queued != 0, held == 0, held < 128, held > 255 ? 9'd256 : held[8:0],
+        stack_error, 1'd0, deep_projection, depth_of_stack[4:0], 6'd0, box_seen, held != 0 || queued != 0);
+    }
+    if at == 24'h000604 { return cat(3'd0, vertices_said, 4'd0, polygons_said); }
+    if at[23:4] == 20'h00062 { return tested[at[3:2]]; }
+    if at == 24'h000630 { return cat(tested_vector[1], tested_vector[0]); }
+    if at == 24'h000634 { return cat(16'd0, tested_vector[2]); }
+    if at[23:6] == 18'h00019 { return matrix[cat(3'd4, at[5:2])]; }
+    if at >= 24'h000680 && at < 24'h0006A4 {
+      let k = at[5:2];
+      let line = k < 3 ? 2'd0 : k < 6 ? 2'd1 : 2'd2;
+      return matrix[cat(3'd2, line, (k - zext(line, 4) * 3)[1:0])];
+    }
+    return 0;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The queue
+
+  fn parameters(c: u8) -> u6 {
+    match c {
+      8'h16 | 8'h18 => { return 16; }
+      8'h17 | 8'h19 => { return 12; }
+      8'h1A => { return 9; }
+      8'h1B | 8'h1C | 8'h70 => { return 3; }
+      8'h23 | 8'h71 => { return 2; }
+      8'h34 => { return 32; }
+      8'h10 | 8'h12 | 8'h13 | 8'h14 | 8'h20 | 8'h21 | 8'h22 | 8'h24 | 8'h25 | 8'h26 | 8'h27 | 8'h28 | 8'h29 | 8'h2A | 8'h2B
+        | 8'h30 | 8'h31 | 8'h32 | 8'h33 | 8'h40 | 8'h50 | 8'h60 | 8'h72 => { return 1; }
+      _ => { return 0; }
+    }
+  }
+  fn known(c: u8) -> u1 { return parameters(c) != 0 || c == 8'h11 || c == 8'h15 || c == 8'h41; }
+  fn duration(c: u8) -> u16 {
+    match c {
+      8'h11 | 8'h13 => { return 17; }
+      8'h12 | 8'h14 => { return 36; }
+      8'h15 => { return 19; }
+      8'h16 => { return 34; }
+      8'h17 => { return 30; }
+      8'h18 => { return mode == 2 ? 16'd65 : 16'd35; }
+      8'h19 => { return mode == 2 ? 16'd61 : 16'd31; }
+      8'h1A => { return mode == 2 ? 16'd58 : 16'd28; }
+      8'h1B => { return 22; }
+      8'h1C => { return mode == 2 ? 16'd65 : 16'd35; }
+      8'h21 | 8'h23 | 8'h71 => { return 9; }
+      8'h24 | 8'h25 | 8'h26 | 8'h27 | 8'h28 => { return 8; }
+      8'h30 | 8'h31 => { return 4; }
+      8'h32 => { return 6; }
+      8'h34 => { return 32; }
+      8'h50 => { return 392; }
+      8'h70 => { return 126; }
+      8'h72 => { return 5; }
+      _ => { return 1; }
+    }
+  }
+
+  proc put(c: u8, v: u32) {
+    let i = head + held[8:0];
+    commands[i] = c;
+    words[i] = v;
+    held = held + 1;
+  }
+  // Commands without parameters that come next in the word.
+  proc unpack() {
+    for k: u3 in 0 .. 4 {
+      if missing == 0 && packed != 0 {
+        let c = packed[7:0];
+        missing = parameters(c);
+        if missing == 0 {
+          if known(c) { put(c, 0); }
+          packed = packed >> 8;
+        }
+      }
+    }
+  }
+  proc take(a: u32, v: u32) {
+    if a[11:6] == 6'b010000 {
+      if missing != 0 {
+        put(packed[7:0], v);
+        missing = missing - 1;
+        if missing == 0 {
+          packed = packed >> 8;
+          unpack();
+        }
+      } else {
+        packed = v;
+        unpack();
+      }
+    } else if known(a[9:2]) { put(a[9:2], v); }
+  }
+  proc fetch() {
+    for k: u7 in 0 .. 64 {
+      if k == zext(queued, 7) || held > LONGEST - 4 {
+        for j: u7 in 0 .. 64 {
+          let i = j + k;
+          if i >= zext(queued, 7) {
+            queued = queued - k[5:0];
+            return;
+          }
+          queue_addr[j[5:0]] = queue_addr[i[5:0]];
+          queue_data[j[5:0]] = queue_data[i[5:0]];
+        }
+      }
+      take(queue_addr[k[5:0]], queue_data[k[5:0]]);
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The matrices
+
+  fn scaled(a: u32, b: u32) -> u64 { return sext(a, 64) * sext(b, 64); }
+
+  // Matrix k becomes `operand` times itself.
+  proc multiply(k: u3) {
+    for i: u5 in 0 .. 16 {
+      let line = i[3:2];
+      let column = i[1:0];
+      let sum = scaled(operand[cat(line, 2'd0)], matrix[cat(k, 2'd0, column)]) + scaled(operand[cat(line, 2'd1)], matrix[cat(k, 2'd1, column)])
+        + scaled(operand[cat(line, 2'd2)], matrix[cat(k, 2'd2, column)]) + scaled(operand[cat(line, 2'd3)], matrix[cat(k, 2'd3, column)]);
+      product[i[3:0]] = sum[43:12];
+    }
+    for i: u5 in 0 .. 16 { matrix[cat(k, i[3:0])] = product[i[3:0]]; }
+  }
+  proc set_matrix(k: u3) { for i: u5 in 0 .. 16 { matrix[cat(k, i[3:0])] = operand[i[3:0]]; } }
+  proc apply(load: u1, moves_direction: u1) {
+    let k = mode == 2 ? 3'd1 : zext(mode, 3);
+    if load { set_matrix(k); } else { multiply(k); }
+    if mode == 2 && moves_direction { if load { set_matrix(2); } else { multiply(2); } }
+    combine();
+  }
+  proc combine() {
+    if mode != 3 {
+      for i: u5 in 0 .. 16 {
+        operand[i[3:0]] = matrix[cat(3'd1, i[3:0])];
+        matrix[cat(3'd4, i[3:0])] = matrix[cat(3'd0, i[3:0])];
+      }
+      multiply(4);
+    }
+  }
+  proc unit() { for i: u5 in 0 .. 16 { operand[i[3:0]] = i[3:2] == i[1:0] ? 32'd4096 : 32'd0; } }
+
+  // The place of matrix k on the stack, at entry n of those of positions and directions.
+  fn stacked(k: u3, n: u5) -> u11 {
+    return k == 0 ? 11'd1024 : k == 3 ? 11'd1040 : cat(1'd0, k == 2, n, 4'd0);
+  }
+  proc save(n: u5) {
+    for i: u5 in 0 .. 16 {
+      if mode[1] != mode[0] {
+        stack[stacked(1, n) + zext(i, 11)] = matrix[cat(3'd1, i[3:0])];
+        stack[stacked(2, n) + zext(i, 11)] = matrix[cat(3'd2, i[3:0])];
+      } else { stack[stacked(zext(mode, 3), 0) + zext(i, 11)] = matrix[cat(zext(mode, 3), i[3:0])]; }
+    }
+  }
+  proc restore(n: u5) {
+    for i: u5 in 0 .. 16 {
+      if mode[1] != mode[0] {
+        matrix[cat(3'd1, i[3:0])] = stack[stacked(1, n) + zext(i, 11)];
+        matrix[cat(3'd2, i[3:0])] = stack[stacked(2, n) + zext(i, 11)];
+      } else { matrix[cat(zext(mode, 3), i[3:0])] = stack[stacked(zext(mode, 3), 0) + zext(i, 11)]; }
+    }
+    combine();
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Light
+
+  fn axis_of(v: u32, k: u2) -> u10 { return k == 0 ? v[9:0] : k == 1 ? v[19:10] : v[29:20]; }
+  // A direction of 10 bits each, times column c of the direction matrix.
+  fn turned(v: u32, c: u2) -> u32 {
+    let sum = scaled(sext(axis_of(v, 0), 32), matrix[cat(3'd2, 2'd0, c)]) + scaled(sext(axis_of(v, 1), 32), matrix[cat(3'd2, 2'd1, c)])
+      + scaled(sext(axis_of(v, 2), 32), matrix[cat(3'd2, 2'd2, c)]);
+    return sum[43:12];
+  }
+  fn part(c: u15, k: u2) -> u5 { return k == 0 ? c[4:0] : k == 1 ? c[9:5] : c[14:10]; }
+
+  proc shade(v: u32) {
+    let nx = turned(v, 0);
+    let ny = turned(v, 1);
+    let nz = turned(v, 2);
+    if image[31:30] == 2 {
+      place_s = turned_place(v, 0);
+      place_t = turned_place(v, 1);
+    }
+    var r: u32 = zext(part(emission, 0), 32);
+    var g: u32 = zext(part(emission, 1), 32);
+    var b: u32 = zext(part(emission, 2), 32);
+    for k: u3 in 0 .. 4 {
+      if (attribute_now >> k)[0] {
+        let i = zext(k, 4) * 3;
+        let lx = sext(light[i], 32);
+        let ly = sext(light[i + 1], 32);
+        let lz = sext(light[i + 2], 32);
+        // The sums have 18 bits of fraction, the levels 8. The light is mirrored to the eye, which looks along -Z, by the cosine
+        // of the angle between the two: 2 cos^2(a / 2) - 1, where a / 2 is the normal's angle to the line halfway between them.
+        let straight = -(lx * nx + ly * ny + lz * nz);
+        let level = sle(straight, 0) ? 32'd0 : straight >= 32'h40000 ? 32'd255 : straight >> 10;
+        let half = -(lx * nx + ly * ny + (lz - 512) * nz);
+        let near = sle(half, 0) ? 32'd0 : half >= 32'h80000 ? 32'd1023 : half >> 9;
+        let away = slt(lz, 512) ? 512 - lz : 32'd1;
+        let square = near * near / away;
+        var mirrored: u32 = square <= 512 ? 32'd0 : square >= 1024 ? 32'd255 : (square - 512) >> 1;
+        if shiny { mirrored = (shine[mirrored[7:3]] >> cat(mirrored[2:1], 3'd0)) & 32'hFF; }
+        let c = light_colour[k[1:0]];
+        r = lit(r, part(c, 0), part(specular, 0), part(diffuse, 0), part(ambient, 0), mirrored, level);
+        g = lit(g, part(c, 1), part(specular, 1), part(diffuse, 1), part(ambient, 1), mirrored, level);
+        b = lit(b, part(c, 2), part(specular, 2), part(diffuse, 2), part(ambient, 2), mirrored, level);
+      }
+    }
+    tint = cat(b[4:0], g[4:0], r[4:0]);
+  }
+  fn lit(was: u32, c: u5, s: u5, d: u5, a: u5, mirrored: u32, level: u32) -> u32 {
+    let sum = was + ((zext(c, 32) * (zext(s, 32) * mirrored + zext(d, 32) * level + zext(a, 32) * 256)) >> 13);
+    return sum > 31 ? 32'd31 : sum;
+  }
+
+  fn turned_place(v: u32, c: u2) -> u16 {
+    let sum = scaled(sext(axis_of(v, 0), 32), matrix[cat(3'd3, 2'd0, c)]) + scaled(sext(axis_of(v, 1), 32), matrix[cat(3'd3, 2'd1, c)])
+      + scaled(sext(axis_of(v, 2), 32), matrix[cat(3'd3, 2'd2, c)]);
+    return sum[32:17] + given[c[0]];
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Vertices
+
+  // The place of `point` in the volume that can be seen.
+  proc project() {
+    for c: u3 in 0 .. 4 {
+      let sum = scaled(sext(point[0], 32), matrix[cat(3'd4, 2'd0, c[1:0])]) + scaled(sext(point[1], 32), matrix[cat(3'd4, 2'd1, c[1:0])])
+        + scaled(sext(point[2], 32), matrix[cat(3'd4, 2'd2, c[1:0])]) + cat(sext(matrix[cat(3'd4, 2'd3, c[1:0])], 52), 12'd0);
+      out_xyzw[c[1:0]] = sum[43:12];
+    }
+  }
+  fn followed(c: u2) -> u16 {
+    let sum = scaled(sext(point[0], 32), matrix[cat(3'd3, 2'd0, c)]) + scaled(sext(point[1], 32), matrix[cat(3'd3, 2'd1, c)])
+      + scaled(sext(point[2], 32), matrix[cat(3'd3, 2'd2, c)]);
+    return sum[35:20] + given[c[0]];
+  }
+  fn widened(c: u5) -> u9 { return cat(c, c != 0, c != 0, c != 0, c != 0); }
+
+  proc vertex() {
+    project();
+    if image[31:30] == 3 {
+      place_s = followed(0);
+      place_t = followed(1);
+    }
+    let i = gathered[1:0];
+    for c: u3 in 0 .. 4 { corner[cat(i, c[1:0])] = out_xyzw[c[1:0]]; }
+    corner_s[i] = place_s;
+    corner_t[i] = place_t;
+    corner_colour[i] = cat(widened(tint[14:10]), widened(tint[9:5]), widened(tint[4:0]));
+    gathered = gathered + 1;
+    if gathered >= (shape[0] ? 3'd4 : 3'd3) {
+      match shape {
+        0 => { polygon(0, 1, 2, 0, 0); gathered = 0; }
+        1 => { polygon(0, 1, 2, 3, 1); gathered = 0; }
+        2 => {
+          if odd { polygon(1, 0, 2, 0, 0); } else { polygon(0, 1, 2, 0, 0); }
+          odd = !odd;
+          keep(0, 1);
+          keep(1, 2);
+          gathered = 2;
+        }
+        _ => {
+          polygon(0, 1, 3, 2, 1);
+          keep(0, 2);
+          keep(1, 3);
+          gathered = 2;
+        }
+      }
+    }
+  }
+  proc keep(to: u2, i: u2) {
+    for c: u3 in 0 .. 4 { corner[cat(to, c[1:0])] = corner[cat(i, c[1:0])]; }
+    corner_s[to] = corner_s[i];
+    corner_t[to] = corner_t[i];
+    corner_colour[to] = corner_colour[i];
+  }
+  proc start_cut(i: u4, k: u2) {
+    for c: u3 in 0 .. 4 { cut[cat(1'd0, i, c[1:0])] = corner[cat(k, c[1:0])]; }
+    cut_s[cat(1'd0, i)] = corner_s[k];
+    cut_t[cat(1'd0, i)] = corner_t[k];
+    cut_colour[cat(1'd0, i)] = corner_colour[k];
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Cutting
+
+  // How far vertex v of the current list is inside of a side: W less or plus a coordinate.
+  fn inside(v: u4, c: u2, below: u1) -> u64 {
+    let w = sext(cut[cat(cut_list, v, 2'd3)], 64);
+    let x = sext(cut[cat(cut_list, v, c)], 64);
+    return below ? w + x : w - x;
+  }
+  // Between a and b, at n / d of the way, where 0 <= n <= d < 2^29.
+  fn between(a: u32, b: u32, n: u64, d: u64) -> u32 {
+    let far = sext(b, 64) - sext(a, 64);
+    let way = slt(far, 0) ? -((-far * n) / d) : (far * n) / d;
+    return a + way[31:0];
+  }
+  fn between_colours(a: u27, b: u27, n: u64, d: u64) -> u27 {
+    return cat(between(zext(a[26:18], 32), zext(b[26:18], 32), n, d)[8:0], between(zext(a[17:9], 32), zext(b[17:9], 32), n, d)[8:0],
+      between(zext(a[8:0], 32), zext(b[8:0], 32), n, d)[8:0]);
+  }
+  proc cut_at(c: u2, below: u1) {
+    var made: u4 = 0;
+    let to = !cut_list;
+    for v: u4 in 0 .. 11 {
+      if v < cut_count {
+        let u = v + 1 == cut_count ? 4'd0 : v + 1;
+        let dv = inside(v, c, below);
+        let du = inside(u, c, below);
+        if sge(dv, 0) {
+          for j: u3 in 0 .. 4 { cut[cat(to, made, j[1:0])] = cut[cat(cut_list, v, j[1:0])]; }
+          cut_s[cat(to, made)] = cut_s[cat(cut_list, v)];
+          cut_t[cat(to, made)] = cut_t[cat(cut_list, v)];
+          cut_colour[cat(to, made)] = cut_colour[cat(cut_list, v)];
+          made = made + 1;
+        }
+        if slt(dv, 0) != slt(du, 0) && made < 12 {
+          // From the vertex that is outside to the other, so that two polygons at one edge are cut in the same place.
+          let a = slt(dv, 0) ? v : u;
+          let b = slt(dv, 0) ? u : v;
+          let da = -(slt(dv, 0) ? dv : du);
+          let db = -(slt(dv, 0) ? du : dv);
+          let all = da - db;
+          let shift: u3 = all >= 64'h20000000 ? 3'd5 : 3'd0;
+          let n = da >> shift;
+          let d = (all >> shift) == 0 ? 64'd1 : all >> shift;
+          for j: u3 in 0 .. 4 { cut[cat(to, made, j[1:0])] = between(cut[cat(cut_list, a, j[1:0])], cut[cat(cut_list, b, j[1:0])], n, d); }
+          let w = cut[cat(to, made, 2'd3)];
+          cut[cat(to, made, c)] = below ? -w : w;
+          cut_s[cat(to, made)] = between(sext(cut_s[cat(cut_list, a)], 32), sext(cut_s[cat(cut_list, b)], 32), n, d)[15:0];
+          cut_t[cat(to, made)] = between(sext(cut_t[cat(cut_list, a)], 32), sext(cut_t[cat(cut_list, b)], 32), n, d)[15:0];
+          cut_colour[cat(to, made)] = between_colours(cut_colour[cat(cut_list, a)], cut_colour[cat(cut_list, b)], n, d);
+          made = made + 1;
+        }
+      }
+    }
+    cut_list = to;
+    cut_count = made;
+  }
+  // Bit c of the answer: some vertex is beyond the upper side of coordinate c; bit 3 + c: the lower.
+  fn beyond() -> u6 {
+    var r: u6 = 0;
+    for v: u3 in 0 .. 4 {
+      if zext(v, 4) < cut_count {
+        for c: u2 in 0 .. 3 {
+          if slt(inside(zext(v, 4), c, 0), 0) { r = r | (6'd1 << c); }
+          if slt(inside(zext(v, 4), c, 1), 0) { r = r | (6'd8 << c); }
+        }
+      }
+    }
+    return r;
+  }
+  proc cut_all(sides: u6) {
+    if sides[2] { cut_at(2, 0); }
+    if sides[5] { cut_at(2, 1); }
+    if sides[1] { cut_at(1, 0); }
+    if sides[4] { cut_at(1, 1); }
+    if sides[0] { cut_at(0, 0); }
+    if sides[3] { cut_at(0, 1); }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // Polygons
+
+  // Which side of the current list's first three corners the eye sees: 1 the front, 2 the back, 0 a line. The normal of the plane through them in
+  // X, Y and W, against the way from the eye.
+  fn high(x: u64) -> u1 { return sge(x, 64'h40000000) || slt(x, -64'h40000000); }
+  proc find_normal() {
+    var ax: u64 = sext(cut[0], 64) - sext(cut[4], 64);
+    var ay: u64 = sext(cut[1], 64) - sext(cut[5], 64);
+    var aw: u64 = sext(cut[3], 64) - sext(cut[7], 64);
+    var bx: u64 = sext(cut[8], 64) - sext(cut[4], 64);
+    var by: u64 = sext(cut[9], 64) - sext(cut[5], 64);
+    var bw: u64 = sext(cut[11], 64) - sext(cut[7], 64);
+    if high(ax) || high(ay) || high(aw) || high(bx) || high(by) || high(bw) {
+      ax = sar(ax, 3);
+      ay = sar(ay, 3);
+      aw = sar(aw, 3);
+      bx = sar(bx, 3);
+      by = sar(by, 3);
+      bw = sar(bw, 3);
+    }
+    normal[0] = ay * bw - aw * by;
+    normal[1] = aw * bx - ax * bw;
+    normal[2] = ax * by - ay * bx;
+    for k: u4 in 0 .. 9 {
+      if high(normal[0]) || high(normal[1]) || high(normal[2]) {
+        for i: u2 in 0 .. 3 { normal[i] = sar(normal[i], 4); }
+      }
+    }
+  }
+  fn facing() -> u2 {
+    let d = normal[0] * sext(cut[4], 64) + normal[1] * sext(cut[5], 64) + normal[2] * sext(cut[7], 64);
+    return d == 0 ? 2'd0 : slt(d, 0) ? 2'd1 : 2'd2;
+  }
+
+  proc polygon(a: u2, b: u2, c: u2, d: u2, four: u1) {
+    let joined = strip_kept;
+    strip_kept = 0;
+    start_cut(0, a);
+    start_cut(1, b);
+    start_cut(2, c);
+    if four { start_cut(3, d); }
+    cut_list = 0;
+    cut_count = four ? 4'd4 : 4'd3;
+    find_normal();
+    let front = facing();
+    if front == 1 && !attribute_now[7] || front == 2 && !attribute_now[6] { return; }
+    let sides = beyond();
+    if sides[2] && !attribute_now[12] { return; }
+    cut_all(sides);
+    if cut_count == 0 { return; }
+    if polygons_made == 2048 || vertices_made + zext(cut_count, 15) > 16384 {
+      overflow = 1;
+      polygons_said = polygons_said + 1;
+      return;
+    }
+
+    // The picture's coordinates. X1, Y1, X2 and Y2 of the viewport, with Y from the bottom up.
+    let wide = zext(view[23:16] - view[7:0], 64) + 1;
+    let tall = zext(view[31:24] - view[15:8], 64) + 1;
+    var top: u8 = 255;
+    var bottom: u8 = 0;
+    var left: u9 = 511;
+    var right: u9 = 0;
+    var widest: u32 = 0;
+    var closest: u32 = 0xFFFFFFFF;
+    for v: u4 in 0 .. 12 {
+      if v < cut_count {
+        let w = cut[cat(cut_list, v, 2'd3)];
+        widest = widest | w;
+        if w < closest { closest = w; }
+      }
+    }
+    // W has 16 bits in what follows, and is moved by 4 bits at a time until it fits.
+    let far = widest >= 32'h10000000 ? 5'd16 : widest >= 32'h1000000 ? 5'd12 : widest >= 32'h100000 ? 5'd8 : widest >= 32'h10000 ? 5'd4 : 5'd0;
+    let near = widest < 32'h10 ? 4'd12 : widest < 32'h100 ? 4'd8 : widest < 32'h1000 ? 4'd4 : 4'd0;
+    for v: u4 in 0 .. 12 {
+      if v < cut_count {
+        let i = cat(side, vertices_made[13:0] + zext(v, 14));
+        let from = cat(cut_list, v);
+        let w = cut[cat(from, 2'd3)];
+        let double = cat(31'd0, w, 1'd0);
+        let x = w == 0 ? 9'd0 : ((zext(cut[cat(from, 2'd0)] + w, 64) * wide / double)[8:0] + zext(view[7:0], 9));
+        let deep = zext((zext(w - cut[cat(from, 2'd1)], 64) * tall / double)[7:0], 9) + zext(8'd191 - view[31:24], 9);
+        let y = w == 0 ? 8'd0 : deep[8] ? 8'd255 : deep[7:0];
+        across[i] = x;
+        down[i] = y;
+        if x < left { left = x; }
+        if x > right { right = x; }
+        if y < top { top = y; }
+        if y > bottom { bottom = y; }
+        weight[i] = ((w << near) >> far)[15:0];
+        texel_s[i] = cut_s[from];
+        texel_t[i] = cut_t[from];
+        colour[i] = cut_colour[from];
+        let z = cut[cat(from, 2'd2)];
+        let size = zext(z[31] ? -z : z, 64);
+        let part_of = w == 0 ? 64'd0 : (size << 14) / zext(w, 64);
+        let flat = z[31] ? 64'h3FFF - part_of : 64'h3FFF + part_of;
+        depth[i] = modes[1] ? (w >= 32'h1000000 ? 24'hFFFFFF : w[23:0]) : slt(flat, 0) ? 24'd0 : flat >= 64'h8000 ? 24'hFFFFFF : cat(flat[14:0], 9'd0);
+      }
+    }
+    if left == right && top == bottom && !attribute_now[13] && closest > cat(8'd0, one_dot, 9'd0) { return; }
+
+    let p = cat(side, polygons_made[10:0]);
+    attribute[p] = attribute_now;
+    texture[p] = image;
+    palette[p] = colours_at;
+    first[p] = vertices_made[13:0];
+    count[p] = cat(front != 2, cut_count);
+    upmost[p] = top;
+    lowest[p] = bottom == top ? bottom + 1 : bottom;
+    polygons_made = polygons_made + 1;
+    polygons_said = polygons_said + 1;
+    vertices_made = vertices_made + zext(cut_count, 15);
+    // In a strip that is not cut, a polygon adds one vertex or two.
+    let adds = shape[1] && sides == 0 && joined ? (four ? 4'd2 : 4'd1) : cut_count;
+    vertices_said = vertices_said + zext(adds, 13);
+    strip_kept = 1;
+  }
+  reg strip_kept: u1;    // the strip's polygon before this one is in the list
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The commands
+
+  fn word(k: u6) -> u32 { return words[head + zext(k, 9)]; }
+
+  proc run(c: u8) {
+    let v = word(0);
+    match c {
+      8'h10 => { mode = v[1:0]; }
+      8'h11 => {
+        if mode[1] != mode[0] {
+          save(depth_of_stack[4:0]);
+          if depth_of_stack >= 31 { stack_error = 1; }
+          depth_of_stack = depth_of_stack + 1;
+        } else {
+          save(0);
+          if mode == 0 {
+            if deep_projection { stack_error = 1; }
+            deep_projection = !deep_projection;
+          } else {
+            if deep_texture { stack_error = 1; }
+            deep_texture = !deep_texture;
+          }
+        }
+      }
+      8'h12 => {
+        if mode[1] != mode[0] {
+          depth_of_stack = depth_of_stack - v[5:0];
+          if depth_of_stack >= 31 { stack_error = 1; }
+          restore(depth_of_stack[4:0]);
+        } else {
+          if mode == 0 {
+            if !deep_projection { stack_error = 1; }
+            deep_projection = !deep_projection;
+          } else {
+            if !deep_texture { stack_error = 1; }
+            deep_texture = !deep_texture;
+          }
+          restore(0);
+        }
+      }
+      8'h13 => {
+        if mode[1] != mode[0] && v[4:0] == 31 { stack_error = 1; }
+        save(v[4:0]);
+      }
+      8'h14 => {
+        if mode[1] != mode[0] && v[4:0] == 31 { stack_error = 1; }
+        restore(v[4:0]);
+      }
+      8'h15 => { unit(); apply(1, 1); }
+      8'h16 | 8'h18 => {
+        for i: u5 in 0 .. 16 { operand[i[3:0]] = word(zext(i, 6)); }
+        apply(c == 8'h16, 1);
+      }
+      8'h17 | 8'h19 | 8'h1A => {
+        unit();
+        for line: u3 in 0 .. 4 {
+          for j: u2 in 0 .. 3 {
+            if line != 3 || c != 8'h1A { operand[cat(line[1:0], j)] = word(zext(line, 6) * 3 + zext(j, 6)); }
+          }
+        }
+        apply(c == 8'h17, 1);
+      }
+      8'h1B => {
+        unit();
+        operand[0] = v;
+        operand[5] = word(1);
+        operand[10] = word(2);
+        apply(0, 0);
+      }
+      8'h1C => {
+        unit();
+        operand[12] = v;
+        operand[13] = word(1);
+        operand[14] = word(2);
+        apply(0, 1);
+      }
+      8'h20 => { tint = v[14:0]; }
+      8'h21 => { shade(v); }
+      8'h22 => {
+        given[0] = v[15:0];
+        given[1] = v[31:16];
+        place_s = v[15:0];
+        place_t = v[31:16];
+        if image[31:30] == 1 {
+          place_s = scrolled(0, v);
+          place_t = scrolled(1, v);
+        }
+      }
+      8'h23 => { point[0] = v[15:0]; point[1] = v[31:16]; point[2] = word(1)[15:0]; vertex(); }
+      8'h24 => { point[0] = cat(v[9:0], 6'd0); point[1] = cat(v[19:10], 6'd0); point[2] = cat(v[29:20], 6'd0); vertex(); }
+      8'h25 => { point[0] = v[15:0]; point[1] = v[31:16]; vertex(); }
+      8'h26 => { point[0] = v[15:0]; point[2] = v[31:16]; vertex(); }
+      8'h27 => { point[1] = v[15:0]; point[2] = v[31:16]; vertex(); }
+      8'h28 => {
+        for k: u2 in 0 .. 3 { point[k] = point[k] + sext(axis_of(v, k), 16); }
+        vertex();
+      }
+      8'h29 => { attribute_next = v; }
+      8'h2A => { image = v; }
+      8'h2B => { colours_at = v[12:0]; }
+      8'h30 => {
+        diffuse = v[14:0];
+        ambient = v[30:16];
+        if v[15] { tint = v[14:0]; }
+      }
+      8'h31 => {
+        specular = v[14:0];
+        emission = v[30:16];
+        shiny = v[15];
+      }
+      8'h32 => {
+        for k: u2 in 0 .. 3 { light[zext(v[31:30], 4) * 3 + zext(k, 4)] = turned(v, k)[10:0]; }
+      }
+      8'h33 => { light_colour[v[31:30]] = v[14:0]; }
+      8'h34 => { for i: u6 in 0 .. 32 { shine[i[4:0]] = word(i); } }
+      8'h40 => {
+        shape = v[1:0];
+        attribute_now = attribute_next;
+        gathered = 0;
+        odd = 0;
+        strip_kept = 0;
+      }
+      8'h50 => {
+        waiting = 1;
+        swap_with = v[1:0];
+      }
+      8'h60 => { view = v; }
+      8'h70 => { box(v, word(1), word(2)); }
+      8'h71 => {
+        point[0] = v[15:0];
+        point[1] = v[31:16];
+        point[2] = word(1)[15:0];
+        project();
+        for k: u3 in 0 .. 4 { tested[k[1:0]] = out_xyzw[k[1:0]]; }
+      }
+      8'h72 => {
+        for k: u2 in 0 .. 3 {
+          let r = turned(v, k) << 3;
+          tested_vector[k] = sext(r[12:0], 16);
+        }
+      }
+      _ => { }
+    }
+  }
+  fn scrolled(c: u2, v: u32) -> u16 {
+    let sum = scaled(sext(v[15:0], 32), matrix[cat(3'd3, 2'd0, c)]) + scaled(sext(v[31:16], 32), matrix[cat(3'd3, 2'd1, c)])
+      + sext(matrix[cat(3'd3, 2'd2, c)], 64) + sext(matrix[cat(3'd3, 2'd3, c)], 64);
+    return sum[27:12];
+  }
+
+  // Whether some part of a face of the box can be seen.
+  proc box(a: u32, b: u32, d: u32) {
+    box_seen = 0;
+    for f: u3 in 0 .. 6 {
+      for k: u3 in 0 .. 4 {
+        // The face lies across axis f[2:1], at its near or far end; k goes around it.
+        let up = k[1];
+        let on = k[1] != k[0];
+        let x = f[2:1] == 0 ? f[0] : on;
+        let y = f[2:1] == 1 ? f[0] : f[2:1] == 0 ? on : up;
+        let z = f[2:1] == 2 ? f[0] : up;
+        point[0] = a[15:0] + (x ? b[31:16] : 16'd0);
+        point[1] = a[31:16] + (y ? d[15:0] : 16'd0);
+        point[2] = b[15:0] + (z ? d[31:16] : 16'd0);
+        project();
+        for c: u3 in 0 .. 4 { cut[cat(3'd0, k[1:0], c[1:0])] = out_xyzw[c[1:0]]; }
+      }
+      cut_list = 0;
+      cut_count = 4;
+      cut_all(beyond());
+      if cut_count != 0 { box_seen = 1; }
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------
+  // The order of drawing: first what is not seen through, by its last line and then its first; then the rest, in the same
+  // way or as it was given.
+
+  mem tally: u12[512];
+  mem half_sorted: u11[2048];
+  fn see_through(p: u12) -> u1 {
+    let t = texture[p][28:26];
+    let opacity = attribute[p][20:16];
+    return opacity != 0 && opacity != 31 || t == 1 || t == 6;
+  }
+  proc sort() {
+    for k: u10 in 0 .. 512 { tally[k[8:0]] = 0; }
+    for i: u12 in 0 .. 2048 { if i < polygons_made { let k = first_key(cat(side, i[10:0])); tally[k] = tally[k] + 1; } }
+    add_up();
+    for i: u12 in 0 .. 2048 {
+      if i < polygons_made {
+        let j = polygons_made - 1 - i;
+        let k = first_key(cat(side, j[10:0]));
+        tally[k] = tally[k] - 1;
+        half_sorted[tally[k][10:0]] = j[10:0];
+      }
+    }
+    for k: u10 in 0 .. 512 { tally[k[8:0]] = 0; }
+    for i: u12 in 0 .. 2048 { if i < polygons_made { let k = second_key(cat(side, i[10:0])); tally[k] = tally[k] + 1; } }
+    add_up();
+    for i: u12 in 0 .. 2048 {
+      if i < polygons_made {
+        let j = half_sorted[(polygons_made - 1 - i)[10:0]];
+        let k = second_key(cat(side, j));
+        tally[k] = tally[k] - 1;
+        order[tally[k][10:0]] = j;
+      }
+    }
+  }
+  proc add_up() { for k: u10 in 1 .. 512 { tally[k[8:0]] = tally[k[8:0]] + tally[k[8:0] - 1]; } }
+  fn first_key(p: u12) -> u9 { return see_through(p) && modes[0] ? 9'd0 : zext(upmost[p], 9); }
+  fn second_key(p: u12) -> u9 { return cat(see_through(p), see_through(p) && modes[0] ? 8'd0 : lowest[p]); }
+
+  tick {
+    overflow = 0;
+    if go && write {
+      if at == 24'h000600 {
+        if lanes[1] && value[15] {
+          stack_error = 0;
+          deep_projection = 0;
+          deep_texture = 0;
+        }
+        if lanes[3] { wants = value[31:30]; }
+      }
+      if at == 24'h000610 && lanes[0] { one_dot = value[14:0]; }
+    }
+    if queued != 0 { fetch(); }
+    if waiting {
+      if v_blank {
+        sort();
+        polygons = polygons_made;
+        by_w = modes[1];
+        side = !side;
+        polygons_made = 0;
+        polygons_said = 0;
+        vertices_made = 0;
+        vertices_said = 0;
+        modes = swap_with;
+        waiting = 0;
+        clocks = 382;
+      }
+    } else if clocks > 10 { clocks = clocks - 10; }
+    else if held == 0 { clocks = 0; }
+    else {
+      var spare: u16 = 10 - clocks;
+      clocks = 0;
+      for k: u4 in 0 .. 10 {
+        if clocks == 0 && spare != 0 && !waiting && held != 0 {
+          let c = commands[head];
+          let need = parameters(c);
+          if held >= zext(need, 10) {
+            run(c);
+            let words_taken = need == 0 ? 6'd1 : need;
+            head = head + zext(words_taken, 9);
+            held = held - zext(words_taken, 10);
+            let t = duration(c);
+            if t > spare { clocks = t - spare; spare = 0; } else { spare = spare - t; }
+          } else { spare = 0; }
+        }
+      }
+    }
+  }
+}

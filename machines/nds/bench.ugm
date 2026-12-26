@@ -1,0 +1,132 @@
+// The rendering engine alone, drawing every slope that nds-interp recorded on the console from one corner of the picture: each is a
+// polygon with two vertices in that corner and the third at (x, y), drawn as its edges only. It compares the dots of each line with those of
+// the recording (checks/nds-interp.ts), whose bytes are: seven that say which corner and which slopes; then for each slope, its x and y,
+// and for each line from the corner's to y, whether the line has a dot, its first dot, and the last before a gap or the end. The
+// slopes go from (0, 0) to (256, 192), those of one y after another, and before the first is one of a picture not yet drawn. The last has only its lines.
+
+component nds_slope_bench {
+  mem recorded: u8[16777216];
+  host media recorded(memory = recorded);
+
+  reg x: u9;
+  reg y: u8;
+  reg from: u24;         // of the slope's lines in the recording, after the numbers x and y
+  reg step: u9;
+  reg slopes: u32;       // that were compared
+  reg equal: u32;        // that have the same dots in every line
+  reg differs: u1;
+  reg wrong_x: u9;       // the first slope that differs, and its line there
+  reg wrong_y: u8;
+  reg wrong_line: u8;
+  reg ended: u1;
+  reg start: u2;
+
+  mem ram: u32[4096];
+  mem place: u9[128];
+  mem solid: u24[16384];
+  reg polygons: u12 = 1;
+  mem attribute: u32[4096];
+  mem first: u14[4096];
+  mem count: u5[4096];
+  mem upmost: u8[4096];
+  mem lowest: u8[4096];
+  mem across: u9[32768];
+  mem down: u8[32768];
+  mem weight: u16[32768];
+  mem colour: u27[32768];
+  inst surface: nds_surface(ram = ram, place = place, solid = solid, polygons = polygons, attribute = attribute, first = first, count = count,
+    upmost = upmost, lowest = lowest, across = across, down = down, weight = weight, colour = colour);
+
+  // Of the two lists the engine draws the second.
+  const POLYGON: u12 = 2048;
+  const VERTEX: u15 = 16384;
+
+  wire right: u1;        // the corner
+  wire bottom: u1;
+  wire top: u8;          // the lines of the slope
+  wire end: u8;
+  wire line: u9;
+
+  comb {
+    right = recorded[0][0];
+    bottom = recorded[0][1];
+    let last = y > 191 ? 8'd191 : y;
+    top = bottom ? last : 8'd0;
+    end = bottom ? 8'd191 : last;
+    line = zext(top, 9) + step;
+    // First the depth of what is behind everything: the farthest.
+    surface.go = start == 0;
+    surface.write = start == 0;
+    surface.at = 24'h000354;
+    surface.lanes = 4'hF;
+    surface.value = 32'h7FFF;
+    surface.v_blank = start == 1;
+    surface.overflow = 0;
+    surface.draw = start == 3 && !ended && line <= zext(end, 9) + 1;
+    surface.line = line[7:0];
+  }
+
+  proc place_slope(to_x: u9, to_y: u8) {
+    let corner = bottom ? 8'd192 : 8'd0;
+    for v: u15 in 0 .. 3 {
+      across[VERTEX + v] = v == 2 ? to_x : right ? 9'd256 : 9'd0;
+      down[VERTEX + v] = v == 2 ? to_y : corner;
+    }
+    let upper = to_y < corner ? to_y : corner;
+    let lower = to_y < corner ? corner : to_y;
+    upmost[POLYGON] = upper;
+    lowest[POLYGON] = lower == upper ? lower + 1 : lower;
+  }
+
+  proc compare(row: u8) {
+    let side = x > 255 ? 9'd255 : x;
+    let begin = right ? side : 9'd0;
+    let stop = right ? 9'd255 : side;
+    var found: u1 = 0;
+    var gap: u1 = 0;
+    var low: u8 = begin[7:0];
+    var high: u8 = stop[7:0];
+    for k: u9 in 0 .. 256 {
+      if k >= begin && k <= stop && !gap {
+        let dot = solid[cat(row[5:0], k[7:0])][17:0] != 0;
+        if dot && !found { found = 1; low = k[7:0]; }
+        if !dot && found { gap = 1; high = k[7:0] - 1; }
+      }
+    }
+    let there = from + zext(row - top, 24) * 3;
+    if recorded[there] != zext(found, 8) || recorded[there + 1] != low || recorded[there + 2] != high {
+      if equal == slopes && !differs { wrong_x = x; wrong_y = y; wrong_line = row; }
+      differs = 1;
+    }
+  }
+
+  tick {
+    if start != 3 {
+      start = start + 1;
+      attribute[POLYGON] = 0;
+      first[POLYGON] = 0;
+      count[POLYGON] = 5'd19;
+      for v: u15 in 0 .. 3 {
+        weight[VERTEX + v] = 16'h1000;
+        colour[VERTEX + v] = 27'h7FFFFFF;
+      }
+      place_slope(0, 0);
+      if start == 3 { from = 24'd7 + 2 + (zext(end - top, 24) + 1) * 3 + 2; }
+    } else if !ended {
+      if step >= 2 { compare(top + (step - 2)[7:0]); }
+      step = step + 1;
+      if line == zext(end, 9) + 2 {
+        slopes = slopes + 1;
+        if !differs { equal = equal + 1; }
+        differs = 0;
+        step = 0;
+        from = from + (zext(end - top, 24) + 1) * 3 + (x == 255 && y == 192 ? 24'd0 : 24'd2); // the last has no numbers
+        if x == 256 && y == 192 { ended = 1; }
+        let next_y = x == 256 ? y + 1 : y;
+        x = x == 256 ? 9'd0 : x + 1;
+        y = next_y;
+        place_slope(x, y);
+      }
+    }
+  }
+}

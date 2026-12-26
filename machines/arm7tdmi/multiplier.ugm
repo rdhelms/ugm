@@ -1,0 +1,54 @@
+// The multiplier of the ARM7TDMI. The carry flag is derived from zaydlang's multiplication-algorithm (Zlib), here altered.
+
+// The internal cycles that a multiplication takes for its multiplier: one for each byte until the rest are all 0,
+// or, unless the multiplication is an unsigned long one, all 1.
+fn multiplier_cycles(x: u32, fill: u1) -> u3 {
+  if x[31:8] == 0 || (fill == 1 && x[31:8] == 0xFFFFFF) { return 1; }
+  if x[31:16] == 0 || (fill == 1 && x[31:16] == 0xFFFF) { return 2; }
+  if x[31:24] == 0 || (fill == 1 && x[31:24] == 0xFF) { return 3; }
+  return 4;
+}
+
+// The carry flag that a multiplication of m by s leaves. The multiplier takes eight bits of s a cycle, from the
+// lowest, as four additions of m times -2, -1, 0, 1 or 2 (Booth's recoding) that keep their carries apart from their
+// sum. At the end the barrel shifter turns the carries into place for the addition of the two, and the last bit that
+// it turns out is the flag. The additions here are 33 bits wide, as on the chip; `add` is what is added to the product.
+fn multiplier_carry(m: u32, s: u32, add: u64, signed: u1, long: u1) -> u1 {
+  let cycles: u3 = multiplier_cycles(s, signed);
+  let by: u34 = signed == 1 ? sext(m, 34) : zext(m, 34);
+  var digits: u35 = cat(signed == 1 ? sext(s, 34) : zext(s, 34), 1'd0) >> 1;
+  var high: u30 = add[63:34];
+  var sums: u33 = add[33:1];
+  var carries: u33 = s[0] == 1 ? (~by)[33:1] : 0;
+  var last: u1 = 0;
+  for k: u5 in 0..16 {
+    if k[4:2] < cycles {
+      let x: u34 = booth_multiple(by, digits[2:0]);
+      last = digits[2] & !(digits[1] & digits[0]);
+      let sum: u33 = sums ^ carries ^ x[32:0];
+      let carry: u33 = (sums & carries) | (sums & x[32:0]) | (carries & x[32:0]);
+      let top: u2 = zext(high[0], 2) + zext(!carries[32], 2) + zext(!x[33], 2);
+      sums = cat(top, sum[32:2]);
+      carries = cat(!high[1], carry[32:1]);
+      high = high >> 2;
+      digits = digits >> 2;
+    }
+  }
+  match cycles {
+    1 => { return carries[22]; }
+    2 => { return carries[14]; }
+    3 => { return carries[6]; }
+    _ => { return long == 1 ? carries[30] : last; }
+  }
+}
+
+// x times the digit that three bits of a multiplier stand for; a negative one is the complement, 1 less than it.
+fn booth_multiple(x: u34, bits: u3) -> u34 {
+  match bits {
+    1 | 2 => { return x; }
+    3 => { return x << 1; }
+    4 => { return ~(x << 1); }
+    5 | 6 => { return ~x; }
+    _ => { return 0; }
+  }
+}

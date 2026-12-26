@@ -1,0 +1,115 @@
+{
+  "machine": "nds",
+  "name": "Nintendo DS",
+  "summary": "Nintendo's handheld console of 2004 (NTR-001), with two screens, of which the lower one feels a stylus. UGM describes both of its processors, its memories, the two engines that draw flat pictures and the one that draws solid shapes, its sound, its clock, and game cartridges with each kind of save memory. Its radio, its microphone, Game Boy Advance cartridges, and the DSi's additions are not described here.",
+  "games": [
+    "New Super Mario Bros.",
+    "Mario Kart DS",
+    "Nintendogs",
+    "Brain Age: Train Your Brain in Minutes a Day!",
+    "Animal Crossing: Wild World",
+    "Professor Layton and the Curious Village",
+    "The World Ends with You"
+  ],
+  "parts": {
+    "nds": {
+      "name": "Nintendo DS",
+      "about": "The console with its two screens, touch panel, speakers and buttons, and a game cartridge.",
+      "members": {
+        "arm9": "ARM946E-S processor",
+        "arm7": "ARM7TDMI processor",
+        "system9": "The first processor's DMA, timers and interrupts",
+        "system7": "The second processor's DMA, timers and interrupts",
+        "ipc": "Link between the processors",
+        "maths": "Divider and square root",
+        "cartridge": "Cartridge",
+        "serial": "Touch panel, settings and clock",
+        "sound": "Sound unit",
+        "solids": "3D geometry engine",
+        "plane_a": "Picture engine A",
+        "plane_b": "Picture engine B",
+        "ram": "Main, shared and picture memory",
+        "picture": "Both screens"
+      }
+    },
+    "nds_system": {
+      "name": "DMA, timers and interrupts",
+      "about": "What each processor has beside it: four channels that copy memory, four timers, and the interrupts.",
+      "members": {
+        "ram": "Main, shared and picture memory"
+      }
+    },
+    "nds_ipc": {
+      "name": "Link between the processors",
+      "about": "Carries words between the two processors, up to 16 waiting each way, and lets each interrupt the other."
+    },
+    "nds_maths": {
+      "name": "Divider and square root",
+      "about": "Divides and takes square roots of numbers of up to 64 bits while the first processor goes on."
+    },
+    "nds_cartridge": {
+      "name": "Cartridge",
+      "about": "The cartridge's ROM, read in blocks as a program asks, and its memory for saved games: an EEPROM, a flash memory or an FRAM, whichever the game's commands show it to be.",
+      "members": {
+        "page": "The page of the ROM at hand",
+        "saved": "Saved games"
+      }
+    },
+    "nds_serial": {
+      "name": "Touch panel, settings and clock",
+      "about": "The chips on the second processor's serial lines: the touch panel, the memory with the player's settings, the power chip, and the clock with its date."
+    },
+    "nds_plane": {
+      "name": "Picture engine",
+      "about": "Draws a screen a line at a time: four backgrounds and 128 objects, with windows, mosaic and blending; engine A can also show the 3D picture and record what it shows.",
+      "members": {
+        "ram": "Main, shared and picture memory",
+        "picture": "Both screens"
+      }
+    },
+    "nds_geometry": {
+      "name": "3D geometry engine",
+      "about": "Moves, turns, lights and clips up to 2,048 polygons a picture, and lists them for the engine that draws them.",
+      "members": {
+        "surface": "3D rendering engine"
+      }
+    },
+    "nds_surface": {
+      "name": "3D rendering engine",
+      "about": "Draws the listed polygons a line at a time, with textures, depth, shadows, fog, marked edges and softened edges."
+    },
+    "nds_sound": {
+      "name": "Sound unit",
+      "about": "Mixes sixteen channels of samples, square waves and noise, and records what it plays into memory.",
+      "members": {
+        "ram": "Main, shared and picture memory"
+      }
+    },
+    "nds_slope_bench": {
+      "name": "Slope test bench",
+      "about": "The 3D rendering engine alone, drawing each slope of a recording made on the console and comparing its dots with it.",
+      "members": {
+        "surface": "3D rendering engine",
+        "recorded": "The recording"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "SkyEmu's Nintendo DS",
+      "url": "https://github.com/skylersaleh/SkyEmu/tree/c40cef7797143a37ae57dc771cd32899e02191f9/src",
+      "revision": "c40cef7797143a37ae57dc771cd32899e02191f9",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2021 Skyler \"Sky\" Saleh",
+      "licenceText": "licences/skyemu-MIT.txt"
+    },
+    {
+      "name": "nds-interp",
+      "url": "https://github.com/StrikerX3/nds-interp/tree/e3acde4c35ac53e628a2548238870a287409733e",
+      "revision": "e3acde4c35ac53e628a2548238870a287409733e",
+      "licence": "MIT",
+      "notice": "Copyright (c) 2021 Ivan Roberto de Oliveira",
+      "licenceText": "licences/nds-interp-MIT.txt"
+    }
+  ]
+}

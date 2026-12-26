@@ -1,0 +1,78 @@
+// The ARM instruction that a Thumb instruction stands for. In Thumb state R15 as the base of a load, or of an
+// addition of an immediate, is read with its bit 1 as 0, and a branch counts halfwords.
+fn arm_of_thumb(op: u16) -> u32 {
+  let rd: u4 = zext(op[2:0], 4);
+  let rs: u4 = zext(op[5:3], 4);
+  let ro: u4 = zext(op[8:6], 4);
+  let rb: u4 = zext(op[10:8], 4);
+  match op[15:10] {
+    0b000110 => { return cat(12'hE09 - (zext(op[9], 12) << 2), rs, rd, 8'd0, ro); }                 // ADDS, SUBS rd, rs, ro
+    0b000111 => { return cat(12'hE29 - (zext(op[9], 12) << 2), rs, rd, 8'd0, ro); }                 // .. rd, rs, #
+    0b000??? => { return cat(16'hE1B0, rd, op[10:6], op[12:11], 1'd0, rs); }                        // LSLS, LSRS, ASRS
+    0b0010?? | 0b0011?? => {
+      match op[12:11] {
+        0 => { return cat(16'hE3B0, rb, 4'd0, op[7:0]); }                                           // MOVS
+        1 => { return cat(12'hE35, rb, 8'd0, op[7:0]); }                                            // CMP
+        2 => { return cat(12'hE29, rb, rb, 4'd0, op[7:0]); }                                        // ADDS
+        _ => { return cat(12'hE25, rb, rb, 4'd0, op[7:0]); }                                        // SUBS
+      }
+    }
+    0b010000 => {
+      match op[9:6] {
+        2 => { return cat(16'hE1B0, rd, rs, 4'h1, rd); }                                            // LSLS rd, rd, rs
+        3 => { return cat(16'hE1B0, rd, rs, 4'h3, rd); }                                            // LSRS
+        4 => { return cat(16'hE1B0, rd, rs, 4'h5, rd); }                                            // ASRS
+        7 => { return cat(16'hE1B0, rd, rs, 4'h7, rd); }                                            // RORS
+        9 => { return cat(12'hE27, rs, rd, 12'd0); }                                                // NEG: RSBS rd, rs, #0
+        13 => { return cat(12'hE01, rd, 4'd0, rd, 4'h9, rs); }                                      // MULS rd, rs, rd
+        _ => { return cat(7'b1110000, op[9:6], 1'd1, rd, rd, 8'd0, rs); }                           // the same operation
+      }
+    }
+    0b010001 => {
+      let hd: u4 = cat(op[7], op[2:0]);
+      match op[9:8] {
+        0 => { return cat(12'hE08, hd, hd, 8'd0, op[6:3]); }                                        // ADD
+        1 => { return cat(12'hE15, hd, 12'd0, op[6:3]); }                                           // CMP
+        2 => { return cat(16'hE1A0, hd, 8'd0, op[6:3]); }                                           // MOV
+        _ => { return cat(28'hE12FFF1, op[6:3]); }                                                  // BX
+      }
+    }
+    0b01001? => { return cat(16'hE59F, rb, 2'd0, op[7:0], 2'd0); }                                  // LDR rb, [PC, #]
+    0b0101?? => {
+      match op[11:9] {
+        0 => { return cat(12'hE78, rs, rd, 8'd0, ro); }                                             // STR
+        1 => { return cat(12'hE18, rs, rd, 8'h0B, ro); }                                            // STRH
+        2 => { return cat(12'hE7C, rs, rd, 8'd0, ro); }                                             // STRB
+        3 => { return cat(12'hE19, rs, rd, 8'h0D, ro); }                                            // LDRSB
+        4 => { return cat(12'hE79, rs, rd, 8'd0, ro); }                                             // LDR
+        5 => { return cat(12'hE19, rs, rd, 8'h0B, ro); }                                            // LDRH
+        6 => { return cat(12'hE7D, rs, rd, 8'd0, ro); }                                             // LDRB
+        _ => { return cat(12'hE19, rs, rd, 8'h0F, ro); }                                            // LDRSH
+      }
+    }
+    0b011??? => {                                                                                   // STR, LDR, STRB, LDRB
+      return cat(9'b111001011, op[12], 1'd0, op[11], rs, rd,
+        op[12] == 1 ? zext(op[10:6], 12) : cat(5'd0, op[10:6], 2'd0));
+    }
+    0b1000?? => { return cat(11'b11100001110, op[11], rs, rd, 2'd0, op[10:9], 4'hB, op[8:6], 1'd0); } // STRH, LDRH
+    0b1001?? => { return cat(11'b11100101100, op[11], 4'd13, rb, 2'd0, op[7:0], 2'd0); }            // STR, LDR [SP, #]
+    0b1010?? => { return cat(12'hE28, op[11] == 1 ? 4'd13 : 4'd15, rb, 4'd15, op[7:0]); }           // ADD rb, SP or PC, #
+    0b1011?? => {
+      match op[11:8] {
+        0 => { return cat(op[7] == 1 ? 24'hE24DDF : 24'hE28DDF, 1'd0, op[6:0]); }                   // ADD SP, # and SUB SP, #
+        4 | 5 => { return cat(16'hE92D, 1'd0, op[8], 6'd0, op[7:0]); }                              // PUSH
+        12 | 13 => { return cat(16'hE8BD, op[8], 7'd0, op[7:0]); }                                  // POP
+        _ => { return 0xE6000010; }                                                                 // undefined
+      }
+    }
+    0b1100?? => { return cat(11'b11101000101, op[11], rb, 8'd0, op[7:0]); }                         // STMIA, LDMIA
+    0b1101?? => {
+      match op[11:8] {
+        15 => { return 0xEF000000; }                                                                // SWI
+        _ => { return cat(op[11:8], 4'hA, sext(op[7:0], 24)); }                                     // B with a condition
+      }
+    }
+    0b11100? | 0b11101? => { return op[11] == 0 ? cat(8'hEA, sext(op[10:0], 24)) : 0xE6000010; }    // B
+    _ => { return cat(21'd0, op[10:0]); }                                                           // BL's halves
+  }
+}
