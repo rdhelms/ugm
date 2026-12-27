@@ -1971,6 +1971,65 @@ describe('playing', () => {
     await context.close();
   });
 
+  test('on a phone: the game stays in view above the panels that change it, with its buttons one press away, and what the person was at in a panel stays in sight', async () => {
+    const context = await browser.newContext({ ...devices['iPhone 13'] });
+    const page = await openApp(context, '?machine=ramble');
+    const box = (selector: string) => page.$eval(selector, (e) => e.getBoundingClientRect().toJSON() as DOMRect);
+    // A finger presses what it sees, where that is: unlike tap(), this scrolls nothing.
+    const press = async (selector: string) => {
+      const r = await box(selector);
+      await page.touchscreen.tap(r.x + r.width / 2, r.y + r.height / 2);
+    };
+    const height = await page.evaluate(() => innerHeight);
+    await page.locator('#views [data-view="change"]').tap();
+    // The choice of view, and the first panel, come right below the game.
+    const game = await box('#game');
+    const views = await box('#views');
+    assert.ok(views.top >= game.bottom && views.bottom < height, `the game ends at ${game.bottom}, the choice of view is from ${views.top} to ${views.bottom}`);
+    await page.locator('#numbers-panel > summary').tap();
+    await page.$eval('#find-look', (e) => e.scrollIntoView());
+    const inSight = async () => {
+      const [stage, all, look] = [await box('.stage'), await box('#game'), await box('#find-look')];
+      assert.ok(stage.top >= 0 && stage.height > 150, `the picture is at ${stage.top}, ${stage.height} high`);
+      assert.ok(look.top >= all.bottom && look.bottom <= height, `the game ends at ${all.bottom}, and the button in the panel is from ${look.top} to ${look.bottom}`);
+      return look.top;
+    };
+    const at = await inSight();
+    assert.equal(await page.isVisible('.dpad'), false);
+    await press('#pad-toggle');
+    await page.waitForSelector('.dpad');
+    assert.equal(await page.getAttribute('#pad-toggle', 'aria-pressed'), 'true');
+    assert.ok((await inSight()) > at);
+    await press('#pad-toggle');
+    await page.waitForSelector('.dpad', { state: 'hidden' });
+    assert.ok(Math.abs((await inSight()) - at) < 1, 'the panel is where it was');
+    // A copy to edit is come to with its code, though its lenses open above it.
+    await page.locator('#make-panel > summary').tap();
+    await page.locator('#make-copy').tap();
+    await page.waitForSelector('#work-name');
+    await ready(page);
+    // Its lenses take the height that they need once the copy runs, and the browser then moves the page by as much.
+    await page.waitForFunction(() => {
+      const [name, game] = ['work-name', 'game'].map((id) => document.getElementById(id)!.getBoundingClientRect());
+      return name.top >= game.bottom && name.bottom <= innerHeight;
+    });
+    // Held sideways, the game is beside its panels, and its buttons take the whole window.
+    await page.setViewportSize({ width: 750, height: 342 });
+    await page.waitForFunction(() => innerWidth === 750 && document.getElementById('tools')!.getBoundingClientRect().left >= document.getElementById('game')!.getBoundingClientRect().right);
+    await press('#pad-toggle');
+    await page.waitForSelector('.dpad');
+    assert.equal((await box('#game')).width, 750);
+    await press('#pad-toggle');
+    await page.setViewportSize({ width: 390, height });
+    // Going back to playing, the game has the window again, with its buttons.
+    await page.locator('#views [data-view="play"]').tap();
+    await page.waitForSelector('.dpad');
+    const pad = await box('.dpad');
+    assert.ok(pad.top > 0 && pad.bottom <= height, `the direction pad is from ${pad.top} to ${pad.bottom}`);
+    assert.equal(await page.isVisible('#pad-toggle'), false);
+    await context.close();
+  });
+
   test('on a phone: the phone\'s own keyboard types to a machine that declares a keyboard', async () => {
     const context = await browser.newContext({ ...devices['iPhone 13'] });
     const page = await openApp(context, '?machine=zmachine');

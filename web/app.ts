@@ -166,8 +166,26 @@ function showView(view: View): void {
     b.setAttribute('aria-pressed', String(viewOf(b) === view));
     el(`view-${viewOf(b)}`).hidden = viewOf(b) !== view;
   }
-  document.body.classList.toggle('beside', view !== 'play');
+  const { classList } = document.body;
+  const was = classList.contains('beside');
+  classList.toggle('beside', view !== 'play');
+  if (was !== (view !== 'play')) {
+    // The panels come first where the game is at the top of a narrow window, and the game when the person goes back to it.
+    showPadOverPanels(false);
+    if (narrow.matches && touch.keysShown) touch.showKeys(false);
+    refit();
+    if (was) bringGame();
+    else if (narrow.matches) el('views').scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
+  }
   requestView();
+}
+// On a touch screen, the player fills the window from its head down, past the site's navigation, or when sideways, or when a
+// keyboard needs the room (whole), from its picture down. Beside or above the panels of the other views, the game is in view
+// as it is, and the person's place in the panels is kept.
+function bringGame(whole = false): void {
+  const { classList } = document.body;
+  if (!classList.contains('touch') || classList.contains('immersive') || classList.contains('beside')) return;
+  el(whole || wide.matches ? 'play' : 'player').scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
 }
 for (const b of viewButtons) b.addEventListener('click', () => showView(viewOf(b)));
 // Opens a panel, in its view.
@@ -229,8 +247,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   buildPointers(info);
   await buildSpeakers(info);
   await bindControls(info, root);
-  // On a touch screen, the player fills the window from its head down, past the site's navigation.
-  if (document.body.classList.contains('touch') && !document.body.classList.contains('immersive')) el(wide.matches ? 'play' : 'player').scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
+  bringGame();
   setupError = fill && await fillStorages(o, fill);
   if (setupError === null) await takeIn(o);
   // Before the first tick, each storage gets the content the person keeps for it, or else the machine's own.
@@ -511,9 +528,11 @@ const bar = document.querySelector<HTMLElement>('.bar')!;
 const refit = () => {
   el('play').style.setProperty('--bar', `${bar.offsetHeight}px`);
   const now = `${bar.offsetHeight}x${el('play').clientWidth}x${window.innerWidth}x${window.innerHeight}x${document.body.className}`;
-  if (now === fittedFor) return;
-  fittedFor = now;
-  fitScreens();
+  if (now !== fittedFor) {
+    fittedFor = now;
+    fitScreens();
+  }
+  document.documentElement.style.setProperty('--game', `${el('game').offsetHeight}px`);
 };
 window.addEventListener('resize', refit);
 const sized = new ResizeObserver(refit);
@@ -1457,6 +1476,7 @@ async function renderStates(): Promise<void> {
 // Whether the person plays by touch: a screen whose main pointer is a finger, or a touch seen on this page.
 const coarse = matchMedia('(pointer: coarse)');
 const wide = matchMedia('(orientation: landscape) and (max-height: 560px)'); // as in style.css
+const narrow = matchMedia('(max-width: 1099.98px)'); // as in style.css: too narrow for the game to be beside its panels
 const playByTouch = (on: boolean) => document.body.classList.toggle('touch', on);
 playByTouch(coarse.matches);
 coarse.addEventListener('change', () => playByTouch(coarse.matches));
@@ -1513,16 +1533,40 @@ typeBox.addEventListener('keydown', (e) => {
 });
 const showKeyboard = () => {
   typeBox.focus({ preventScroll: true });
-  el('play').scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
+  bringGame(true);
 };
 // The machine's own keyboard, whose keys can be held; for a machine that is only typed at, the keyboard of the person's device.
 el('keyboard').onclick = () => {
   if (!touch.keyed) return showKeyboard();
-  touch.showKeys(!touch.keysShown);
-  // On a phone, there is room for the whole keyboard when the picture is at the top.
-  if (document.body.classList.contains('touch')) (touch.keysShown ? el('play') : el('player')).scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
+  overPanels(() => {
+    showPadOverPanels(false);
+    touch.showKeys(!touch.keysShown);
+  });
+  bringGame(touch.keysShown); // on a phone, there is room for the whole keyboard when the picture is at the top
 };
 el('keys-type').onclick = showKeyboard;
+// The pad's controls, where the game is at the top of a narrow window, above the panels that change it or look inside it: they
+// are away until the person asks for them, to give the panels their room (style.css).
+function showPadOverPanels(on: boolean): void {
+  touch.releaseAll();
+  document.body.classList.toggle('pad-shown', on);
+  el('pad-toggle').setAttribute('aria-pressed', String(on));
+}
+el('pad-toggle').onclick = () => overPanels(() => {
+  const on = touch.keysShown || !document.body.classList.contains('pad-shown');
+  if (touch.keysShown) touch.showKeys(false);
+  showPadOverPanels(on);
+});
+// Changes what the game shows above its panels. The panels move down below it, so that what the person was at stays in sight,
+// and back up when it goes. A browser that keeps what is in sight where it is as the page grows above it would have the
+// game cover it instead.
+function overPanels(change: () => void): void {
+  const page = document.documentElement;
+  page.style.overflowAnchor = 'none';
+  change();
+  refit();
+  requestAnimationFrame(() => requestAnimationFrame(() => page.style.removeProperty('overflow-anchor')));
+}
 // On a machine that is only typed at, a tap on its picture is for typing too.
 el('screens').addEventListener('click', () => {
   if (document.body.classList.contains('touch') && opened && opened.info.keyboard.length > 0 && !touch.keyed) showKeyboard();
@@ -3173,7 +3217,15 @@ el('make-copy').onclick = async () => {
   await store.put(keyOf.work(w.id), w);
   history.replaceState(null, '', `?work=${w.id}`);
   openWork(w);
+  comesToCode = true;
+  toCode();
 };
+// On a narrow window, a copy to edit is come to with its code in sight, whatever its lenses (lens-panel), which open above it,
+// take of the page. comesToCode: the copy is opening, and its lenses do not show their content yet.
+let comesToCode = false;
+function toCode(): void {
+  if (comesToCode && narrow.matches) el('make-panel').scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
+}
 
 // ----- making: content through lenses, and mods --------------------------------------------------------------------
 
@@ -3239,6 +3291,8 @@ function onContents(base: Record<string, Uint8Array>, current: Record<string, Ui
   renderEditCount();
   renderRunning();
   void renderMods();
+  toCode();
+  comesToCode = false;
 }
 
 // The running machine's content of every lens target, as last read, and as it was when read (to mark changes).

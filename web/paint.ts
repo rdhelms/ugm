@@ -86,7 +86,6 @@ export class Paint {
     const { signal } = done;
     el('paint-choose').setAttribute('aria-pressed', 'true');
     this.say('Drag a box over the picture. Escape stops it.');
-    el('screens').scrollIntoView({ block: 'center' });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') this.stopChoosing(); }, { signal });
     for (const [name, { canvas }] of this.screens) {
       const cover = make('div', { className: 'paint-cover' });
