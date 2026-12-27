@@ -191,8 +191,12 @@ async function toLibrary(page: Page): Promise<void> {
 // Opens the state panel, where the run is inspected: its tier, its Step, and its state.
 const openState = (page: Page): Promise<void> => openPanel(page, '#state-panel');
 
-// Opens the state panel and returns the state view once it shows the given tick.
+// Opens the state panel and returns the state view once it shows the given tick. A panel that is not in sight shows what it
+// showed last, which may be this tick before something was set in it, so that is taken away first: opening it asks anew.
 async function stateAt(page: Page, tick: number): Promise<{ hash: string; values: Map<string, bigint> }> {
+  await page.$eval('#state-panel', (p) => {
+    if (!(p as HTMLDetailsElement).open || !p.checkVisibility()) p.querySelector('#state-head')!.textContent = '';
+  });
   await openState(page);
   await page.waitForFunction((t) => document.getElementById('state-head')!.textContent!.startsWith(`tick ${t} `), tick);
   const hash = (await page.getAttribute('#state-head', 'data-hash'))!;
