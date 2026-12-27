@@ -61,6 +61,9 @@ const INLINE_SIZE = 40; // the largest routine (in statements and expression nod
 // The largest routine written in place of its one call. A larger one stays a function of its own, so that no function
 // of the module grows past what an engine compiles in bounded memory (a browser's worker has less than Node).
 const ONCE_SIZE = 3000;
+// A function that has this many bytes calls every routine from there on and writes none in place, for the same reason: a
+// large body that calls small routines in hundreds of places would become ten times as large.
+const FULL = 150_000;
 // The largest tick body written into the loop that runs the machine. A larger one is called, for the same reason. It is
 // more than ONCE_SIZE because each tick runs every body: calling two bodies of 3,000 to 6,000 cost the SNES 5% of its speed.
 const TICK_SIZE = 10000;
@@ -940,7 +943,7 @@ class Generator {
       }
       case 'proc': {
         const r = this.d.procs[s.proc];
-        if (this.inlineProc[s.proc] && !this.inlined.has(r)) { this.inline(r, s.args, null, false); return; }
+        if (this.inlineProc[s.proc] && !this.inlined.has(r) && b.code.length < FULL) { this.inline(r, s.args, null, false); return; }
         s.args.forEach((x, i) => this.exprAs(x, kindOf(r.params[i])));
         b.call(this.procF[s.proc]);
         return;
@@ -1536,7 +1539,7 @@ class Generator {
       case 'call': {
         const r = this.d.fns[e.fn];
         if (r.sameAs) { this.instruction(INSTRUCTIONS.get(r.sameAs)!, e.args); return; }
-        if (this.inlineFn[e.fn] && !this.inlined.has(r)) { this.inline(r, e.args, fnWidth(r), this.raw || this.a.pure[e.fn]); return; }
+        if (this.inlineFn[e.fn] && !this.inlined.has(r) && b.code.length < FULL) { this.inline(r, e.args, fnWidth(r), this.raw || this.a.pure[e.fn]); return; }
         e.args.forEach((x, i) => this.exprAs(x, kindOf(r.params[i])));
         if (this.tabled[e.fn]) { this.lookup(e.fn, r); return; }
         b.call(this.fnF[e.fn]);
