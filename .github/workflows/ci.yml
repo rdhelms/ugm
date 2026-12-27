@@ -335,7 +335,7 @@ jobs:
       - *corpus-before
       - run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends webkit2gtk-driver libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good xvfb xauth dbus
+          sudo apt-get install -y --no-install-recommends webkitgtk-webdriver libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good xvfb xauth dbus
       - run: node web/build.ts
       - run: node --test test/engines.test.ts
         env:
