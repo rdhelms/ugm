@@ -370,14 +370,13 @@ jobs:
 
   # The MAME that the full run's tests compare boards with (test/mame.ts), built before them where the cache lacks it:
   # once, alone on its runner and untraced, since the build takes longer than a test job may. When it cannot be built,
-  # the tests run all the same, and those that need it say why it could not. A branch can read main's caches and not
-  # another branch's, so every push to main builds it too where main's cache lacks it, and no branch has to.
+  # the tests run all the same, and those that need it say why it could not.
   mame:
     needs: checked
-    if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    steps:
+    steps: &mame-steps
       - *checkout
       - *setup-node
       - *mame-board
@@ -385,6 +384,16 @@ jobs:
         run: *mame-tools
       - if: steps.mame-board.outputs.cache-hit != 'true'
         run: node test/mame.ts build
+
+  # A branch can read main's caches and not another branch's, so every push to main builds MAME where main's cache lacks
+  # it, and no branch has to. It is a job apart from the one that the test jobs wait for, since a job that is skipped is
+  # skipped only once every job that it needs has ended, and the deploy waits for them all.
+  mame-main:
+    needs: checked
+    if: needs.checked.outputs.run == '' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps: *mame-steps
 
   # The full run's tests that measure speed: part i of n of them in each job (UGM_PART=measured:i/n).
   measured:
