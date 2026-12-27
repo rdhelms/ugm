@@ -186,7 +186,7 @@ extend windows_pc {
     if view_col + n < w { view_col = view_col + n; return; }
     view_col = 0;
     view_row = view_row + 1;
-    if view_row + 1 >= zext(view_h, 32) { view_on = 0; shown = 1; }
+    if view_row >= zext(view_h, 32) { view_on = 0; shown = 1; }
   }
 
   // ----- what Windows itself draws on the screen --------------------------------------------------------------------

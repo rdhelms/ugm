@@ -1,0 +1,89 @@
+{
+  "machine": "windows-pc",
+  "upstream": {
+    "liberation_fonts": {
+      "url": "https://src.fedoraproject.org/repo/pkgs/liberation-fonts/liberation-fonts-ttf-2.1.5.tar.gz/sha512/b9f178fae43c9214ba6de36c6da613fcf59bd98084058afaaa9151d00f2406942bc360430be0a8f35ea6b5529146eef371c7cf75bdd7910403d449254f943fed/liberation-fonts-ttf-2.1.5.tar.gz",
+      "bytes": 2385008,
+      "sha256": "7191c669bf38899f73a2094ed00f7b800553364f90e2637010a69c0e268f25d0"
+    }
+  },
+  "served": {
+    "liberation_fonts": {
+      "name": "Liberation Fonts 2.1.5",
+      "about": "The fonts of the computer: letters as wide as those of Arial, Times New Roman and Courier New",
+      "file": {
+        "path": "liberation-fonts-ttf-2.1.5.tar",
+        "from": "liberation_fonts",
+        "steps": [
+          {
+            "gzip": true
+          }
+        ],
+        "bytes": 4392960,
+        "sha256": "11387cec8c2325caf868c20ed91d77d0087be64ed4d75157240db14dc1606b35"
+      },
+      "parts": [
+        {
+          "name": "Liberation Fonts",
+          "licence": "OFL-1.1",
+          "notice": "Liberation Fonts 2.1.5. Digitized data copyright (c) 2010 Google Corporation with Reserved Font Arimo, Tinos and Cousine. Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation. Free under the SIL Open Font License, version 1.1 (its LICENSE), with no warranty. The fonts are as their makers published them.",
+          "licence_files": [
+            {
+              "path": "LICENSE",
+              "from": "liberation_fonts",
+              "steps": [
+                {
+                  "gzip": true
+                },
+                {
+                  "tar": "liberation-fonts-ttf-2.1.5/LICENSE"
+                }
+              ],
+              "bytes": 4414,
+              "sha256": "93fed46019c38bbe566b479d22148e2e8a1e85ada614accb0211c37b2c61c19b"
+            }
+          ],
+          "source": []
+        }
+      ]
+    }
+  },
+  "setups": [
+    {
+      "name": "A program",
+      "about": "A PC with Windows and a program for Windows 95 to Windows XP that you give: its .exe file, or a .zip of the folder that holds it with the files beside it. It is started from that folder. A program that has to be installed first is given as the folder that it is installed in. Nothing of Windows itself is needed.",
+      "roots": [
+        "windows_pc"
+      ],
+      "storages": {
+        "program": {
+          "given": "the program (.exe), or a .zip of its folder",
+          "known_by": [
+            {
+              "named": [
+                "*.exe"
+              ],
+              "holds": {
+                "hex": "504500004c01",
+                "at_least": 1,
+                "range": [
+                  64,
+                  4096
+                ]
+              }
+            },
+            {
+              "named": [
+                "*.zip"
+              ],
+              "zip_holds": "*.exe"
+            }
+          ]
+        },
+        "fonts": {
+          "served": "liberation_fonts"
+        }
+      }
+    }
+  ]
+}

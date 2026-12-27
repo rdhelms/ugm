@@ -355,20 +355,42 @@ extend windows_pc {
         }
         give(1);
       }
-      PolyPolyline => { give(1); }
+      PolyPolyline => {
+        draw_on(h);
+        var p: u32 = arg(1);
+        for i: u32 in 0..64 {
+          if i < arg(3) {
+            let n: u32 = g32(arg(2) + (i << 2));
+            for j: u32 in 1..256 { if j < n { let q: u32 = p + (j << 3); pen_line(px(g32(q - 8)), py(g32(q - 4)), px(g32(q)), py(g32(q + 4))); } }
+            p = p + (n << 3);
+          }
+        }
+        give(1);
+      }
       Rectangle | RoundRect => {
         draw_on(h);
         let round: u1 = call == RoundRect;
         rounded_box(smin(px(arg(1)), px(arg(3))), smin(py(arg(2)), py(arg(4))), smax(px(arg(1)), px(arg(3))), smax(py(arg(2)), py(arg(4))),
-          round == 1 ? pw(arg(5)) : 0, round == 1 ? ph(arg(6)) : 0);
+          round == 1 ? pw(arg(5)) : 0, round == 1 ? ph(arg(6)) : 0, 1, 0, 0);
         give(1);
       }
       Ellipse => {
         draw_on(h);
-        rounded_box(smin(px(arg(1)), px(arg(3))), smin(py(arg(2)), py(arg(4))), smax(px(arg(1)), px(arg(3))), smax(py(arg(2)), py(arg(4))), 32767, 32767);
+        rounded_box(smin(px(arg(1)), px(arg(3))), smin(py(arg(2)), py(arg(4))), smax(px(arg(1)), px(arg(3))), smax(py(arg(2)), py(arg(4))), 32767, 32767, 1, 0, 0);
         give(1);
       }
-      Arc | Pie => { give(1); }
+      Arc | Pie => {
+        draw_on(h);
+        let l: u32 = smin(px(arg(1)), px(arg(3)));
+        let u: u32 = smin(py(arg(2)), py(arg(4)));
+        let rr: u32 = smax(px(arg(1)), px(arg(3)));
+        let b: u32 = smax(py(arg(2)), py(arg(4)));
+        let from: u32 = cat((py(arg(6)) * 2 - u - b + 1)[15:0], (px(arg(5)) * 2 - l - rr + 1)[15:0]);
+        let to: u32 = cat((py(arg(8)) * 2 - u - b + 1)[15:0], (px(arg(7)) * 2 - l - rr + 1)[15:0]);
+        rounded_box(l, u, rr, b, 32767, 32767, call == Pie, from, to);
+        if call == Pie { ray(l, u, rr, b, from); ray(l, u, rr, b, to); }
+        give(1);
+      }
       CreateFont => {
         take_block(92);
         let p: u32 = got;
@@ -454,6 +476,20 @@ extend windows_pc {
     if e == 1 { add_job(rop | (1 << J_LINE), drawn(), x0, y0, x1, y1, o[pen + 2]); return; }
     add_job(rop, drawn(), smin(x0, x1) - e, smin(y0, y1) - e, smax(x0, x1) - smin(x0, x1) + e * 2, smax(y0, y1) - smin(y0, y1) + e * 2, o[pen + 2]);
     limit_job(S_THICK, x0, y0, e, y1, x1);
+  }
+  // A line from the middle of an ellipse to where a direction meets it.
+  proc ray(l: u32, u: u32, rr: u32, b: u32, way: u32) {
+    let a: u32 = rr - l - 1;
+    let c: u32 = b - u - 1;
+    let x: u32 = sext(way[15:0], 32);
+    let y: u32 = sext(way[31:16], 32);
+    // (x/a)^2 + (y/c)^2 is the square of how much too long the direction is, here in parts of 256.
+    let ex: u32 = part(x, 256, max(a, 1));
+    let ey: u32 = part(y, 256, max(c, 1));
+    let long: u32 = max(isqrt(ex * ex + ey * ey), 1);
+    let mx: u32 = sar(l + rr - 1, 1);
+    let my: u32 = sar(u + b - 1, 1);
+    pen_line(mx, my, sar(l + rr - 1 + part(x, 256, long), 1), sar(u + b - 1 + part(y, 256, long), 1));
   }
   // Windows' 16 operations of a pen and what is there, as ternary ones.
   const PEN_ROPS: u8[17] = [0xF0, 0x00, 0x05, 0x0A, 0x0F, 0x50, 0x55, 0x5A, 0x5F, 0xA0, 0xA5, 0xAA, 0xAF, 0xF0, 0xF5, 0xFA, 0xFF];

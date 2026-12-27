@@ -16,9 +16,9 @@ extend windows_pc {
 
   // ----- rounded boxes ----------------------------------------------------------------------------------------------
 
-  // A box whose corners are the quarters of an ellipse, its edge w dots wide drawn with the pen and its inside with the brush. An
-  // ellipse is the box that is all corners. The places of the edge are the middles of dots.
-  proc rounded_box(l: u32, u: u32, rr: u32, b: u32, ew: u32, eh: u32) {
+  // A box whose corners are the quarters of an ellipse, its edge w dots wide drawn with the pen and its inside with the brush, when
+  // `inside` says so, and only between the directions `from` and `to` when they are not the same (`turn`). An ellipse is the box that is all corners. The places of the edge are the middles of dots.
+  proc rounded_box(l: u32, u: u32, rr: u32, b: u32, ew: u32, eh: u32, inside: u1, from: u32, to: u32) {
     let pen: u32 = object_at(dc_v(D_PEN)) << 3;
     let e: u32 = o[pen] == 5 ? 0 : max(o[pen + 1], 1);
     if slt(l, rr) == 0 || slt(u, b) == 0 { return; }
@@ -31,13 +31,13 @@ extend windows_pc {
     let aw: u32 = ew + (e > 1 ? e : 0);
     let ah: u32 = eh + (e > 1 ? e : 0);
     let rop: u32 = pen_rop(dc_v(D_ROP));
-    if hollow(dc_v(D_BRUSH)) == 0 {
+    if inside == 1 && hollow(dc_v(D_BRUSH)) == 0 {
       add_job(rop, drawn(), x, y, w, h, brush_colour(dc_v(D_BRUSH)));
-      limit_job(e == 0 ? S_ALL : S_INSIDE, aw, ah, e, 0, 0);
+      limit_job(e == 0 ? S_ALL : S_INSIDE, aw, ah, e, from, to);
     }
     if e != 0 {
       add_job(rop, drawn(), x, y, w, h, o[pen + 2]);
-      limit_job(S_RING, aw, ah, e, 0, 0);
+      limit_job(S_RING, aw, ah, e, from, to);
     }
   }
   // How far from the side of a box the curve of its corner is, in parts of 16 of a dot, dy half dots above the middle of the ellipse,
@@ -118,6 +118,11 @@ extend windows_pc {
       sh_d = 0;
     }
   }
+  // More than 0 when direction a comes after b against the clock, by less than half a turn. The low half of each is how far right it goes,
+  // the high half how far down.
+  fn turn(a: u32, b: u32) -> u32 {
+    return sext(a[15:0], 32) * sext(b[31:16], 32) - sext(a[31:16], 32) * sext(b[15:0], 32);
+  }
   fn limited(x: u32, y: u32) -> u1 {   // the dot at x, y belongs to the shape
     match j_what[18:16] {
       0 => { return 1; }
@@ -135,7 +140,16 @@ extend windows_pc {
         return across * across * 4 <= e * e * all;
       }
       S_MARKS => { return g8(jobs[jb + J_KEY] + (y - jobs[jb + J_SY]) * jobs[jb + J_SW] + x - jobs[jb + J_SX]) != 0; }
-      _ => { return (slt(x, sh_a) == 0 && slt(x, sh_b) == 1) || (slt(x, sh_c) == 0 && slt(x, sh_d) == 1); }
+      _ => {
+        if (slt(x, sh_a) == 0 && slt(x, sh_b) == 1) == 0 && (slt(x, sh_c) == 0 && slt(x, sh_d) == 1) == 0 { return 0; }
+        let from: u32 = jobs[jb + J_SH];
+        let to: u32 = jobs[jb + J_KEY];
+        if from == to { return 1; }
+        // Only what lies between two directions from the middle, against the clock.
+        let p: u32 = cat((y * 2 - jobs[jb + J_Y] * 2 - jobs[jb + J_H] + 1)[15:0], (x * 2 - jobs[jb + J_X] * 2 - jobs[jb + J_W] + 1)[15:0]);
+        if sgt(turn(to, from), 0) == 1 { return sge(turn(p, from), 0) == 1 && sge(turn(to, p), 0) == 1; }
+        return (sgt(turn(p, to), 0) == 1 && sgt(turn(from, p), 0) == 1) == 0;
+      }
     }
   }
 
