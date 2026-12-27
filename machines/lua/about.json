@@ -1,7 +1,7 @@
 {
   "machine": "lua",
   "name": "Lua 5.3",
-  "summary": "The programming language that very many games are written in, wholly or in part, made at the Pontifical Catholic University of Rio de Janeiro since 1993. Game consoles that exist only as software, such as TIC-80, run games that are Lua programs. UGM describes version 5.3: its compiler, the virtual machine that runs what the compiler makes, and its standard library, without its functions for files and for the operating system.",
+  "summary": "The programming language that very many games are written in, wholly or in part, made at the Pontifical Catholic University of Rio de Janeiro since 1993. Game consoles that exist only as software, such as TIC-80, run games that are Lua programs. UGM describes version 5.3: its compiler, the virtual machine that runs what the compiler makes, and its standard library, without its functions for files and for the operating system. It also describes the form of Lua that the console PICO-8 has, with numbers, operators and functions of its own.",
   "parts": {
     "lua": {
       "name": "Lua",
@@ -21,6 +21,13 @@
         "vm": "Lua",
         "text": "Printed text"
       }
+    },
+    "lua_bench_pico8": {
+      "name": "Lua test bench, PICO-8's form",
+      "about": "The same with the form of Lua that PICO-8 has.",
+      "members": {
+        "bench": "Lua test bench"
+      }
     }
   },
   "derivedFrom": [
@@ -39,6 +46,22 @@
       "licence": "MIT",
       "notice": "Copyright (c) 2005-2014 Rich Felker, et al.; the elementary functions: Copyright (c) 1993, 2004 Sun Microsystems, Inc.",
       "licenceText": "licences/musl-MIT.txt"
+    },
+    {
+      "name": "z8lua, the Lua of ZEPTO-8",
+      "url": "https://github.com/samhocevar/z8lua/tree/4a7089ea55556aef95a82a618d7bf19c1be1b568",
+      "revision": "4a7089ea55556aef95a82a618d7bf19c1be1b568",
+      "licence": "WTFPL",
+      "notice": "Copyright (c) 2016-2024 Sam Hocevar; it is a changed form of Lua, which is under Lua's own licence",
+      "licenceText": "licences/zepto8-WTFPL.txt"
+    },
+    {
+      "name": "ZEPTO-8 (src/pico8/bios.p8)",
+      "url": "https://github.com/samhocevar/zepto8/tree/b2929a4fe31e5765ef66d7794edd11086b9638b4",
+      "revision": "b2929a4fe31e5765ef66d7794edd11086b9638b4",
+      "licence": "WTFPL",
+      "notice": "Copyright (c) 2016-2024 Sam Hocevar",
+      "licenceText": "licences/zepto8-WTFPL.txt"
     }
   ]
 }

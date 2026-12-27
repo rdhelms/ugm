@@ -1,0 +1,409 @@
+// A PICO-8 cartridge: what its file holds, put where the console finds it.
+//
+// Derived from zepto8's own loaders (src/pico8/cart.cpp, code.cpp and private.cpp; WTFPL 2, revision in about.json). The files are:
+// a text (.p8) of the program, after which come the pictures, the map and the sounds in lines of hexadecimal digits; and a
+// picture (.p8.png) of 160 x 205 pixels, that holds the same in the lowest 2 bits of each pixel's four values, with the program
+// as it is, or compressed in one of two ways.
+//
+// Not described: programs that take a part from another file (#include).
+
+const P8_CODE_BYTES: u32 = 196608;
+
+// The characters whose code in Unicode is not their number, from 0 to 255; 0 for the others.
+const P8_CHARACTERS: u32[256] = [
+  0, 0xB9, 0xB2, 0xB3, 0x2074, 0x2075, 0x2076, 0x2077, 0x2078, 0, 0, 0x1D47, 0x1D9C, 0, 0x1D49, 0x1DA0,
+  0x25AE, 0x25A0, 0x25A1, 0x2059, 0x2058, 0x2016, 0x25C0, 0x25B6, 0x300C, 0x300D, 0xA5, 0x2022, 0x3001, 0x3002, 0x309B, 0x309C,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x25CB,
+  0x2588, 0x2592, 0x1F431, 0x2B07, 0x2591, 0x273D, 0x25CF, 0x2665, 0x2609, 0xC6C3, 0x2302, 0x2B05, 0x1F610, 0x266A, 0x1F17E, 0x25C6,
+  0x2026, 0x27A1, 0x2605, 0x29D7, 0x2B06, 0x2C7, 0x2227, 0x274E, 0x25A4, 0x25A5, 0x3042, 0x3044, 0x3046, 0x3048, 0x304A, 0x304B,
+  0x304D, 0x304F, 0x3051, 0x3053, 0x3055, 0x3057, 0x3059, 0x305B, 0x305D, 0x305F, 0x3061, 0x3064, 0x3066, 0x3068, 0x306A, 0x306B,
+  0x306C, 0x306D, 0x306E, 0x306F, 0x3072, 0x3075, 0x3078, 0x307B, 0x307E, 0x307F, 0x3080, 0x3081, 0x3082, 0x3084, 0x3086, 0x3088,
+  0x3089, 0x308A, 0x308B, 0x308C, 0x308D, 0x308F, 0x3092, 0x3093, 0x3063, 0x3083, 0x3085, 0x3087, 0x30A2, 0x30A4, 0x30A6, 0x30A8,
+  0x30AA, 0x30AB, 0x30AD, 0x30AF, 0x30B1, 0x30B3, 0x30B5, 0x30B7, 0x30B9, 0x30BB, 0x30BD, 0x30BF, 0x30C1, 0x30C4, 0x30C6, 0x30C8,
+  0x30CA, 0x30CB, 0x30CC, 0x30CD, 0x30CE, 0x30CF, 0x30D2, 0x30D5, 0x30D8, 0x30DB, 0x30DE, 0x30DF, 0x30E0, 0x30E1, 0x30E2, 0x30E4,
+  0x30E6, 0x30E8, 0x30E9, 0x30EA, 0x30EB, 0x30EC, 0x30ED, 0x30EF, 0x30F2, 0x30F3, 0x30C3, 0x30E3, 0x30E5, 0x30E7, 0x25DC, 0x25DD,
+];
+// The characters that the older way to compress has numbers for, from 1 on.
+const P8_OLD_LETTERS: u8[59] = [10, " 0123456789abcdefghijklmnopqrstuvwxyz!#%(){}[]<>+=/*:;.,~_"];
+
+// What a picture holds: the memory up to P8_ROM, and the program.
+const P8_HOLDS: u32 = 0x8000;
+
+component pico8_cartridge(FILE: u32 = 262144, PROGRAM: u32 = 262144, CODE_AT: u32 = 65536) {
+  in length: u32;             // of the file, 0 while there is none
+  out ready: u1;              // the cartridge is read
+
+  mem file: u8[FILE];
+  mem rom: u8[P8_ROM];        // what a program finds in memory below P8_ROM when it begins
+  mem program: u8[PROGRAM];   // the game's program goes to its bytes from CODE_AT on
+  reg code_n: u32;            // how long that is
+  reg bad: u1;                // the file is no cartridge
+
+  reg doing: u4;
+  const WAIT: u4 = 0;         // for a file
+  const COPY: u4 = 1;         // copies a picture for the component that reads it
+  const PICTURE: u4 = 2;      // waits for that
+  const DOTS: u4 = 3;         // takes the bits out of its pixels
+  const PLAIN: u4 = 4;        // copies a program that is not compressed
+  const OLD: u4 = 5;          // expands one that is, the older way
+  const NEW: u4 = 6;          // or the newer
+  const REPEAT: u4 = 7;       // copies what is there already
+  const HEAD: u4 = 8;         // reads the first lines of a text
+  const LINE: u4 = 9;         // looks what a line is
+  const TEXT: u4 = 10;        // copies a line of the program
+  const DIGITS: u4 = 11;      // reads a line of digits
+  const SILENCE: u4 = 12;     // no music, unless the text has some
+  const DONE: u4 = 13;
+  reg at: u32;
+
+  // ----- pictures ---------------------------------------------------------------------------------------------------
+
+  mem picture: u8[FILE];
+  mem dots: u32[32800];
+  mem rows: u8[131405];
+  mem code: u8[P8_HOLDS - P8_ROM];
+  reg reading: u1;
+  reg dots_at: u32;
+  reg picture_from: u32;
+  reg picture_to: u32;
+  reg picture_w: u32;
+  reg picture_h: u32;
+  inst reader: png(FROM = FILE, TO = 32800, RAW = 131405, source = picture, target = dots, raw = rows, task = reading, from = picture_from,
+    limit = picture_to, to = dots_at, wide = picture_w, high = picture_h);
+  // The 8 bits of a pixel.
+  fn dot(v: u32) -> u8 { return cat(v[25:24], v[17:16], v[9:8], v[1:0]); }
+
+  // ----- compressed programs ----------------------------------------------------------------------------------------
+
+  reg out_n: u32;             // how many characters there are, and
+  reg out_end: u32;           // how many there will be
+  reg code_end: u32;          // of the bits of the newer way
+  reg from: u32;              // where a repeated part begins, and how long it is
+  reg left: u32;
+  reg then: u4;               // what goes on after it
+  mem order: u8[256];         // the newer way: the characters, the last used first
+  proc put(c: u8) {
+    if CODE_AT + out_n < PROGRAM {
+      program[CODE_AT + out_n] = c;
+      out_n = out_n + 1;
+      if c != 0 { code_n = out_n; }
+    }
+  }
+  proc repeat(offset: u32, n: u32) {
+    if offset <= out_n && offset != 0 {
+      from = out_n - offset;
+      left = n;
+      then = doing;
+      doing = REPEAT;
+    }
+  }
+  proc old_step() {
+    let c: u8 = code[at];
+    let d: u8 = code[at + 1];
+    let ends: u1 = at >= 0x3D00 || out_n >= out_end;
+    at = at + (c == 0 || c >= 0x3C ? 2 : 1);
+    if ends == 1 { finish(); } else if c >= 0x3C {
+      repeat((zext(c, 32) - 0x3C) * 16 + zext(d[3:0], 32), zext(d[7:4], 32) + 2);
+    } else {
+      put(c == 0 ? d : P8_OLD_LETTERS[c - 1]);
+    }
+  }
+  // The next `n` bits, the first one lowest; those after the end are 0.
+  reg bits: u32;
+  proc take(n: u32) {
+    let a: u32 = at >> 3;
+    let have: u32 = at < code_end ? code_end - at : 0;
+    let use: u32 = have < n ? have : n;
+    bits = (cat(8'd0, code[a + 2], code[a + 1], code[a]) >> at[2:0]) & ((1 << use) - 1);
+    at = at + use;
+  }
+  reg plain: u1;              // bytes as they are, up to a 0
+  proc new_step() {
+    if out_n >= out_end || at >= code_end {
+      finish();
+      return;
+    }
+    if plain == 1 {
+      take(8);
+      if bits == 0 { plain = 0; } else { put(bits[7:0]); }
+      return;
+    }
+    take(1);
+    if bits == 1 {
+      var n: u32 = 4;
+      var more: u1 = 1;
+      for k: u32 in 0..8 {
+        if more == 1 {
+          take(1);
+          if bits == 1 { n = n + 1; } else { more = 0; }
+        }
+      }
+      take(n);
+      let i: u8 = (bits + (1 << n) - 16)[7:0];
+      let c: u8 = order[i];
+      for k: u8 in 0..255 { if 255 - k <= i { order[255 - k] = order[254 - k]; } }
+      order[0] = c;
+      if c == 0 { finish(); } else { put(c); }
+      return;
+    }
+    var n: u32 = 15;
+    take(1);
+    if bits == 1 {
+      take(1);
+      n = bits == 1 ? 5 : 10;
+    }
+    take(n);
+    let offset: u32 = bits + 1;
+    if n == 10 && offset == 1 {
+      plain = 1;
+    } else {
+      repeat(offset, 3);
+      counting = doing == REPEAT;
+    }
+  }
+  // How long a repeated part is: 3, and numbers of 3 bits up to the first that is not 7.
+  reg counting: u1;
+  proc count_step() {
+    take(3);
+    left = left + bits;
+    if bits != 7 { counting = 0; }
+  }
+  proc repeat_step() {
+    if counting == 1 {
+      count_step();
+      return;
+    }
+    for k: u32 in 0..16 {
+      if left != 0 {
+        put(program[CODE_AT + from]);
+        from = from + 1;
+        left = left - 1;
+      }
+    }
+    if left == 0 { doing = then; }
+  }
+  proc finish() { doing = DONE; }
+
+  // ----- texts ------------------------------------------------------------------------------------------------------
+
+  // The parts of a text begin with a line that has their name between two pairs of underscores.
+  reg part: u4;
+  const NONE: u4 = 0;
+  const LUA: u4 = 1;
+  const GFX: u4 = 2;
+  const GFF: u4 = 3;
+  const MAP: u4 = 4;
+  const SFX: u4 = 5;
+  const MUSIC: u4 = 6;
+  mem part_n: u32[8];         // how many digits, or pairs of them, each part has had
+  fn byte(a: u32) -> u8 { return a < length ? file[a] : 10; }
+  fn is_name(c: u8) -> u1 { return (c >= 0x61 && c <= 0x7A) || (c >= 0x41 && c <= 0x5A) || (c >= 0x30 && c <= 0x39); }
+  proc line_step() {
+    // How long the name is, if this is such a line.
+    var n: u32 = 0;
+    for k: u32 in 0..16 { if n == k && is_name(byte(at + 2 + k)) == 1 { n = k + 1; } }
+    let e: u32 = at + 4 + n;
+    let is_part: u1 = n != 0 && byte(at) == 0x5F && byte(at + 1) == 0x5F && byte(e - 2) == 0x5F && byte(e - 1) == 0x5F && (byte(e) == 10 || (byte(e) == 13 && byte(e + 1) == 10));
+    if at >= length {
+      finish();
+    } else if is_part == 1 {
+      let name: u32 = cat(byte(at + 2), byte(at + 3), byte(at + 4), n > 3 ? byte(at + 5) : 8'd0);
+      part = name == 0x6C756100 ? LUA : (name == 0x67667800 ? GFX : (name == 0x67666600 ? GFF : (name == 0x6D617000 ? MAP : (name == 0x73667800 ? SFX
+        : (name == 0x6D757369 ? MUSIC : NONE)))));
+      at = e + (byte(e) == 10 ? 1 : 2);
+    } else {
+      doing = part == LUA ? TEXT : DIGITS;
+    }
+  }
+  proc text_step() {
+    for k: u32 in 0..32 {
+      if doing != TEXT { return; }
+      let c: u8 = byte(at);
+      if at >= length {
+        doing = LINE;
+      } else if c == 13 && byte(at + 1) == 10 {
+        at = at + 1;
+      } else if c < 0xC0 {
+        put(c);
+        at = at + 1;
+        if c == 10 { doing = LINE; }
+      } else {
+        character(c);
+        return;
+      }
+    }
+  }
+  // A character in UTF-8, of 2 to 4 bytes.
+  proc character(c: u8) {
+    let n: u32 = c >= 0xF0 ? 4 : (c >= 0xE0 ? 3 : 2);
+    let tail: u32 = cat(14'd0, byte(at + 1)[5:0], byte(at + 2)[5:0], byte(at + 3)[5:0]);
+    let u: u32 = n == 4 ? (zext(c[2:0], 32) << 18) | tail : (n == 3 ? (zext(c[3:0], 32) << 12) | (tail >> 6) : (zext(c[4:0], 32) << 6) | (tail >> 12));
+    var known: u1 = 0;
+    for k: u32 in 0..256 {
+      if P8_CHARACTERS[k] == u {
+        known = 1;
+        put(k[7:0]);
+      }
+    }
+    if known == 0 {
+      put(c);
+      at = at + 1;
+      return;
+    }
+    // Some of them are followed by one that says that they are pictures.
+    let mark: u1 = byte(at + n) == 0xEF && byte(at + n + 1) == 0xB8 && byte(at + n + 2) == 0x8F;
+    at = at + n + (mark == 1 ? 3 : 0);
+  }
+
+  fn digit_of(c: u8) -> u8 {
+    return c >= 0x30 && c <= 0x39 ? c - 0x30 : (c >= 0x61 && c <= 0x66 ? c - 0x57 : (c >= 0x41 && c <= 0x46 ? c - 0x37 : 255));
+  }
+  proc put_rom(a: u32, v: u8) { if a < P8_ROM { rom[a] = v; } }
+  // Two digits, the n-th two of a part; those of a sound's note are 5, of which three pairs have parts.
+  proc put_pair(n: u32, v: u8) {
+    match part {
+      GFX => { if n < 8192 { put_rom(P8_SHEET + n, cat(v[3:0], v[7:4])); } }
+      GFF => { if n < 256 { put_rom(P8_FLAGS + n, v); } }
+      MAP => { if n < 4096 { put_rom(P8_MAP + n, v); } else if n < 8192 { put_rom(n, rom[n] | v); } }
+      MUSIC => {
+        let a: u32 = P8_SONG + (n / 5) * 4;
+        if n < 320 {
+          if n % 5 == 0 {
+            for k: u32 in 0..4 { rom[a + k] = cat((v >> k)[0], 7'd0); }
+          } else {
+            let b: u32 = a + n % 5 - 1;
+            rom[b] = cat(rom[b][7] | v[7], v[6:0]);
+          }
+        }
+      }
+      SFX => { put_sound(n, v); }
+      _ => { }
+    }
+  }
+  // A line has 4 pairs, and then of each of 32 notes 2 digits for its key, and 1 for the wave, the volume and the effect.
+  proc put_sound(n: u32, v: u8) {
+    let a: u32 = P8_SOUNDS + (n / 84) * 68;
+    let k: u32 = n % 84;
+    if n < 64 * 84 {
+      if k < 4 {
+        rom[a + 64 + k] = v;
+      } else {
+        let high: u32 = (k - 4) << 1;                  // the first digit's place among the 160
+        note_digit(a, high, v[7:4]);
+        note_digit(a, high + 1, v[3:0]);
+      }
+    }
+  }
+  proc note_digit(sound: u32, i: u32, v: u4) {
+    let a: u32 = sound + ((i / 5) << 1);
+    match i % 5 {
+      0 => {
+        rom[a] = cat(2'd0, v[1:0], 4'd0);
+        rom[a + 1] = 0;
+      }
+      1 => { rom[a] = rom[a] | cat(4'd0, v); }
+      2 => {
+        rom[a] = rom[a] | cat(v[1:0], 6'd0);
+        rom[a + 1] = cat(v[3], 6'd0, v[2]);
+      }
+      3 => { rom[a + 1] = rom[a + 1] | cat(4'd0, v[2:0], 1'd0); }
+      _ => { rom[a + 1] = rom[a + 1] | cat(1'd0, v[2:0], 4'd0); }
+    }
+  }
+  proc digits_step() {
+    for k: u32 in 0..16 {
+      let c: u8 = byte(at);
+      if at >= length || c == 10 {
+        at = at + 1;
+        doing = LINE;
+        return;
+      }
+      if digit_of(c) != 255 {
+        let d: u8 = digit_of(byte(at + 1));
+        put_pair(part_n[part], cat(digit_of(c)[3:0], d == 255 ? 4'd0 : d[3:0]));
+        part_n[part] = part_n[part] + 1;
+        at = at + (d == 255 ? 1 : 2);
+      } else {
+        at = at + 1;
+      }
+    }
+  }
+
+  // ----- the ticks --------------------------------------------------------------------------------------------------
+
+  fn is_picture() -> u1 { return cat(file[0], file[1], file[2], file[3]) == 0x89504E47; }
+  comb { ready = doing == DONE; }
+  tick {
+    match doing {
+      WAIT => {
+        at = 0;
+        out_n = 0;
+        code_n = 0;
+        if length != 0 { doing = is_picture() == 1 ? COPY : HEAD; }
+      }
+      COPY => {
+        for k: u32 in 0..64 { picture[at + k] = file[at + k]; }
+        at = at + 64;
+        if at >= length || at >= FILE {
+          picture_from = 0;
+          picture_to = length;
+          dots_at = 0;
+          reading = 1;
+          doing = PICTURE;
+        }
+      }
+      PICTURE => {
+        at = 0;
+        if reading == 0 {
+          bad = picture_w != 160 || picture_h != 205;
+          doing = picture_w != 160 || picture_h != 205 ? DONE : DOTS;
+        }
+      }
+      DOTS => {
+        for k: u32 in 0..32 {
+          let a: u32 = at + k;
+          if a < P8_ROM { rom[a] = dot(dots[a]); } else { code[a - P8_ROM] = dot(dots[a]); }
+        }
+        at = at + 32;
+        if at == P8_HOLDS {
+          let head: u32 = cat(code[0], code[1], code[2], code[3]);
+          out_end = cat(16'd0, code[4], code[5]);
+          code_end = cat(13'd0, code[6], code[7], 3'd0);
+          at = head == 0x00707861 ? 64 : (head == 0x3A633A00 ? 8 : 0);
+          doing = head == 0x00707861 ? NEW : (head == 0x3A633A00 ? OLD : PLAIN);
+          for k: u32 in 0..256 { order[k] = k[7:0]; }
+        }
+      }
+      PLAIN => {
+        for k: u32 in 0..32 {
+          if doing == PLAIN {
+            if at + k >= 0x3D00 || code[at + k] == 0 { finish(); } else { put(code[at + k]); }
+          }
+        }
+        at = at + 32;
+      }
+      OLD => { old_step(); }
+      NEW => { new_step(); }
+      REPEAT => { repeat_step(); }
+      // A text begins with "pico-8 cartridge", if it is one.
+      HEAD => {
+        let first: u32 = cat(file[0], file[1], file[2]) == 24'hEFBBBF ? 3 : 0;
+        bad = cat(file[first], file[first + 1], file[first + 2], file[first + 3], file[first + 4], file[first + 5]) != 48'h7069636F2D38;
+        doing = cat(file[first], file[first + 1], file[first + 2], file[first + 3], file[first + 4], file[first + 5]) != 48'h7069636F2D38 ? DONE : SILENCE;
+      }
+      SILENCE => {
+        for k: u32 in 0..64 { for c: u32 in 0..4 { rom[P8_SONG + k * 4 + c] = 0x41 + c[7:0]; } }
+        doing = LINE;
+      }
+      LINE => { line_step(); }
+      TEXT => { text_step(); }
+      DIGITS => { digits_step(); }
+      _ => { }
+    }
+  }
+}

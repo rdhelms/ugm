@@ -1,0 +1,1363 @@
+// PICO-8's memory, and what draws in it.
+//
+// Derived from zepto8 (src/pico8/gfx.cpp and memory.h; WTFPL 2, revision in about.json), an open-source player of PICO-8's
+// cartridges, and changed wherever what PICO-8 itself printed (checks/pico8-recordings.ts) shows that it draws in another way: lines,
+// ovals, sprites that are drawn larger or smaller, `tline`, patterns on sprites, and where a text ends.
+
+// The console's 64 KiB of memory.
+const P8_SHEET: u32 = 0;               // 128 x 128 pixels of sprites, 4 bits for each, the left one lower
+const P8_MAP: u32 = 0x2000;            // 128 x 32 tiles; the 32 rows after them are the second half of the sprites
+const P8_FLAGS: u32 = 0x3000;          // of 256 sprites, 8 bits for each
+const P8_SONG: u32 = 0x3100;           // 64 patterns of 4 bytes
+const P8_SOUNDS: u32 = 0x3200;         // 64 sounds of 68 bytes: 32 notes of 2 bytes, filters, speed, and start and end of the loop
+const P8_ROM: u32 = 0x4300;            // up to there, a cartridge has the same
+const P8_FONT: u32 = 0x5600;           // the program's own font: width, width from character 128 on, height, offsets x and y,
+                                       // whether 0x5608-0x567F adjust the widths; character c has 8 rows from 8 * c on
+const P8_SAVED: u32 = 0x5E00;          // 64 numbers, which are kept
+const P8_INKS: u32 = 0x5F00;           // for each colour that a program draws with, 3..0: the one that is drawn; 4: none is
+const P8_COLOURS: u32 = 0x5F10;        // for each colour of the picture, the one that is shown
+const P8_CLIP: u32 = 0x5F20;           // left, top, right, bottom
+const P8_LINE_START: u32 = 0x5F24;     // where a text begins its next line
+const P8_PEN: u32 = 0x5F25;            // the colour that is drawn with, and in 7..4 the second one of a pattern
+const P8_CURSOR: u32 = 0x5F26;
+const P8_CAMERA: u32 = 0x5F28;
+const P8_MODE: u32 = 0x5F2C;           // how the picture is stretched, mirrored or turned
+const P8_MOUSE: u32 = 0x5F2D;
+const P8_PATTERN: u32 = 0x5F31;        // 2 bytes; 0: its second colour is clear, 1: sprites have it too; whether a colour can bring a pattern
+const P8_LINE_FLAG: u32 = 0x5F35;
+const P8_FEATURES: u32 = 0x5F36;
+const P8_TEXTURE: u32 = 0x5F38;        // how many tiles across and down `tline` repeats, and from which on
+const P8_LINE_END: u32 = 0x5F3C;       // where the last line ended
+const P8_EFFECTS: u32 = 0x5F40;        // of the 4 channels: half rate, reverberation, distortion, low pass
+const P8_RANDOM: u32 = 0x5F44;
+const P8_BUTTONS: u32 = 0x5F4C;
+const P8_SHEET_PAGE: u32 = 0x5F54;     // where the sprites are,
+const P8_SCREEN_PAGE: u32 = 0x5F55;    // the picture,
+const P8_MAP_PAGE: u32 = 0x5F56;       // the map, and how wide it is
+const P8_MAP_WIDTH: u32 = 0x5F57;
+const P8_PRINT: u32 = 0x5F58;
+const P8_REPEAT: u32 = 0x5F5C;         // of buttons: after how many frames, and how often
+const P8_PLANES: u32 = 0x5F5E;
+const P8_RASTER: u32 = 0x5F5F;         // which rows have other colours: how, 16 colours, and a bit for each row
+const P8_PAIRS: u32 = 0x5F60;          // the same 16 colours, or for each colour of a sprite the two that a pattern makes of it
+const P8_SCREEN: u32 = 0x6000;
+// Where the sprites or the picture are, for the byte that says it: in their own place, `own`, in the other's, or in the upper memory.
+fn p8_area(page: u8, own: u32) -> u32 {
+  if page >= 0x80 { return cat(16'd0, page[7:5], 13'd0); }
+  return page == 0 ? 0 : (own == P8_SCREEN || page == 0x60 ? P8_SCREEN : own);
+}
+
+component pico8_draw(HEAP: u32 = 1048576) {
+  out idle: u1;               // nothing is being drawn
+  out halted: u1;             // or nothing but the rest of a text, after a pause
+  out paced: u1;              // the last text had a pause after each character
+
+  mem ram: u8[65536];
+  mem val: u64[HEAP];         // the program's values (machines/lua), where a text that is drawn is
+
+  // What is drawn: whoever holds this component writes the arguments, and then the function to `drawing` and 1 to `fresh`;
+  // `drawing` is NOTHING again when it is done. Arguments are PICO-8's numbers, of 32 bits with 16 after the point.
+  reg drawing: u5;
+  reg fresh: u1;
+  mem arg: u32[16];
+  reg given: u32;             // how many there are; the others are 0
+  reg truths: u16;            // bit i: argument i is neither false nor nil
+  reg precision: u5;          // of TEXTURE
+  const NOTHING: u5 = 0;
+  const CLEAR: u5 = 1;        // 0 colour
+  const PIXEL: u5 = 2;        // 0 x, 1 y, 2 colour
+  const LINE: u5 = 3;         // 0 x, 1 y, 2 x, 3 y, 4 colour; or fewer, to go on from the last line's end
+  const RECT: u5 = 4;         // 0 x, 1 y, 2 x, 3 y, 4 colour
+  const FULL_RECT: u5 = 5;
+  const OVAL: u5 = 6;
+  const FULL_OVAL: u5 = 7;
+  const CIRCLE: u5 = 8;       // 0 x, 1 y, 2 radius, 3 colour
+  const DISC: u5 = 9;
+  const SPRITE: u5 = 10;      // 0 number, 1 x, 2 y, 3 and 4 how many sprites across and down, 5 and 6 mirrored across and down
+  const PART: u5 = 11;        // 0-3 x, y, width and height of a part of the sprites, 4-7 the same in the picture, 8 and 9 mirrored
+  const MAP: u5 = 12;         // 0 x, 1 y, 2 and 3 where they go, 4 and 5 width and height, 6 the flags of which a sprite has one
+  const TEXTURE: u5 = 13;     // 0-3 as LINE, 4 and 5 where in the map it begins, 6 and 7 how far it goes for each pixel, 8 as MAP's 6
+  const TEXT: u5 = 14;        // `text`; 1 x, 2 y, 3 colour, or only 1 colour
+  const ROUND: u5 = 15;       // 0 x, 1 y, 2 width, 3 height, 4 radius of the corners, 5 colour
+  const FULL_ROUND: u5 = 16;
+  reg text: u32;              // the string
+  reg end_x: u32;             // where the text ended: the right end of its longest line, and below its last one
+  reg end_y: u32;
+
+  // A text can play a sound: it writes the sound to memory, and waits until `beep` is 0 again.
+  reg beep: u1;
+  reg beep_sound: u32;
+  reg beep_channel: u32;
+  mem playing: u8[4];         // the sound of each channel, or 255
+
+  // A text can also have pauses: nothing is drawn while `pause`, in frames of the program, is not 0.
+  reg pause: u32;
+
+  fn s16(v: u32) -> u32 { return sext(v[15:0], 32); }
+  fn whole(i: u32) -> u32 { return sar(arg[i], 16); }
+  fn half(a: u32) -> u32 { return sext(cat(ram[a + 1], ram[a]), 32); }
+  fn least(a: u32, b: u32) -> u32 { return slt(a, b) == 1 ? a : b; }
+  fn most(a: u32, b: u32) -> u32 { return sgt(a, b) == 1 ? a : b; }
+  fn size(a: u32) -> u32 { return a[31] == 1 ? 0 - a : a; }
+  // The remainder that has the sign of m.
+  fn modulo(a: u32, m: u32) -> u32 {
+    if a[31] == 0 { return a % m; }
+    let r: u32 = (0 - a) % m;
+    return r == 0 ? 0 : m - r;
+  }
+
+  // ----- pixels -----------------------------------------------------------------------------------------------------
+
+  // What a function finds in memory when it begins.
+  reg clip_l: u32;
+  reg clip_t: u32;
+  reg clip_r: u32;
+  reg clip_b: u32;
+  reg cam_x: u32;
+  reg cam_y: u32;
+  reg screen: u32;
+  reg sheet: u32;
+  reg planes: u8;             // 2..0 the bits of a colour that are written, 6..4 and of these the ones that can be 1; 0: all
+  proc look() {
+    clip_l = zext(ram[P8_CLIP], 32);
+    clip_t = zext(ram[P8_CLIP + 1], 32);
+    clip_r = least(zext(ram[P8_CLIP + 2], 32), 128);
+    clip_b = least(zext(ram[P8_CLIP + 3], 32), 128);
+    cam_x = half(P8_CAMERA);
+    cam_y = half(P8_CAMERA + 2);
+    screen = p8_area(ram[P8_SCREEN_PAGE], P8_SCREEN);
+    sheet = p8_area(ram[P8_SHEET_PAGE], P8_SHEET);
+    planes = ram[P8_PLANES];
+  }
+
+  // What is drawn with, an ink: 15..0 a pattern of 4 x 4 pixels, 19..16 the colour, 23..20 the colour where the pattern has 1,
+  // 24 whether there is none.
+  reg ink: u32;
+  fn ink_of(c: u8) -> u32 {
+    return cat(7'd0, ram[P8_PATTERN + 2][0], ram[P8_INKS + zext(c[7:4], 32)][3:0], ram[P8_INKS + zext(c[3:0], 32)][3:0], ram[P8_PATTERN + 1], ram[P8_PATTERN]);
+  }
+  // Takes argument i as the colour, if it is given, and with 0x1000 added also as a pattern.
+  proc choose_ink(i: u32) {
+    if given > i { pen(arg[i]); }
+    ink = ink_of(ram[P8_PEN]);
+  }
+  proc pen(c: u32) {
+    ram[P8_PEN] = c[23:16];
+    if c[28] == 1 && ram[P8_PATTERN + 3] != 0 {
+      ram[P8_PATTERN] = c[7:0];
+      ram[P8_PATTERN + 1] = c[15:8];
+      ram[P8_PATTERN + 2] = zext(c[25:24], 8);
+    }
+  }
+  proc plot(x: u32, y: u32, with: u32) {
+    if sge(x, clip_l) == 1 && slt(x, clip_r) == 1 && sge(y, clip_t) == 1 && slt(y, clip_b) == 1 {
+      let second: u1 = (with >> (15 - zext(cat(y[1:0], x[1:0]), 32)))[0];
+      if second == 0 || with[24] == 0 {
+        let a: u32 = screen + (y << 6) + (x >> 1);
+        let old: u4 = x[0] == 1 ? ram[a][7:4] : ram[a][3:0];
+        var c: u4 = second == 1 ? with[23:20] : with[19:16];
+        if planes != 0 { c = (old & ~cat(1'd0, planes[2:0])) | (c & cat(1'd0, planes[2:0] & planes[6:4])); }
+        ram[a] = x[0] == 1 ? cat(c, ram[a][3:0]) : cat(ram[a][7:4], c);
+      }
+    }
+  }
+  // Pixel (x, y) of the sprites, which is inside them, or 0.
+  fn sprite_pixel(x: u32, y: u32) -> u4 {
+    if x >= 128 || y >= 128 { return 0; }
+    let b: u8 = ram[sheet + (y << 6) + (x >> 1)];
+    return x[0] == 1 ? b[7:4] : b[3:0];
+  }
+  proc plot_sprite(x: u32, y: u32, c: u4) {
+    let i: u8 = ram[P8_INKS + zext(c, 32)];
+    let how: u8 = ram[P8_PATTERN + 2];
+    let pair: u8 = ram[P8_PAIRS + zext(i[3:0], 32)];
+    if i[7:4] == 0 {
+      plot(x, y, how[1] == 1 ? cat(7'd0, how[0], pair, ram[P8_PATTERN + 1], ram[P8_PATTERN]) : cat(12'd0, i[3:0], 16'd0));
+    }
+  }
+
+  // ----- rectangles -------------------------------------------------------------------------------------------------
+
+  // What is left of the last rectangle: rows of pixels from fill_l to fill_r, the first of which begins at fill_x.
+  reg fill_rows: u32;
+  reg fill_y: u32;
+  reg fill_x: u32;
+  reg fill_l: u32;
+  reg fill_r: u32;
+  // From (x0, y0) to (x1, y1), in either order.
+  proc fill(x0: u32, y0: u32, x1: u32, y1: u32) {
+    if inverts == COLLECT {
+      collect(least(x0, x1), least(y0, y1), most(x0, x1), most(y0, y1));
+    } else {
+      fill_clipped(x0, y0, x1, y1);
+    }
+  }
+  proc fill_clipped(x0: u32, y0: u32, x1: u32, y1: u32) {
+    let l: u32 = most(least(x0, x1), clip_l);
+    let r: u32 = least(most(x0, x1), clip_r - 1);
+    let t: u32 = most(least(y0, y1), clip_t);
+    let b: u32 = least(most(y0, y1), clip_b - 1);
+    fill_l = l;
+    fill_x = l;
+    fill_r = r;
+    fill_y = t;
+    fill_rows = sle(l, r) == 1 && sle(t, b) == 1 ? b - t + 1 : 0;
+  }
+  proc fill_step() {
+    let plain: u1 = ink[15:0] == 0 && planes == 0;
+    for k: u32 in 0..64 {
+      if fill_rows == 0 { return; }
+      var x: u32 = fill_x;
+      if plain == 1 && x[0] == 0 && x < fill_r {
+        ram[screen + (fill_y << 6) + (x >> 1)] = cat(ink[19:16], ink[19:16]);
+        x = x + 2;
+      } else {
+        plot(x, fill_y, ink);
+        x = x + 1;
+      }
+      if x > fill_r {
+        fill_x = fill_l;
+        fill_y = fill_y + 1;
+        fill_rows = fill_rows - 1;
+      } else {
+        fill_x = x;
+      }
+    }
+  }
+
+  // A full shape can also be what stays as it is, while everything around it is drawn: first its rows are collected.
+  reg inverts: u2;
+  const COLLECT: u2 = 1;
+  const AROUND: u2 = 2;
+  mem row_from: u32[128];
+  mem row_to: u32[128];
+  reg side: u32;              // twice the row that is drawn around, and 1 more on its right side
+  // Whether argument i is a colour that asks for this.
+  fn asks_around(i: u32) -> u1 { return given > i && ram[P8_PATTERN + 3][1] == 1 && arg[i][28:27] == 3; }
+  proc begin_around(i: u32) {
+    if asks_around(i) == 1 {
+      inverts = COLLECT;
+      for y: u32 in 0..128 {
+        row_from[y] = 0x7FFF;
+        row_to[y] = 0xFFFF8000;
+      }
+    }
+  }
+  proc collect(l: u32, t: u32, r: u32, b: u32) {
+    for y: u32 in 0..128 {
+      if sge(y, t) == 1 && sle(y, b) == 1 {
+        row_from[y] = least(row_from[y], l);
+        row_to[y] = most(row_to[y], r);
+      }
+    }
+  }
+  proc around_step() {
+    if inverts == COLLECT {
+      inverts = AROUND;
+      side = 0;
+    } else if side == 256 {
+      inverts = 0;
+    } else {
+      let y: u32 = side >> 1;
+      let none: u1 = sgt(row_from[y], row_to[y]);
+      if side[0] == 0 {
+        fill_clipped(0, y, none == 1 ? 127 : row_from[y] - 1, y);
+        if none == 0 && sle(row_from[y], 0) == 1 { fill_rows = 0; }
+      } else if none == 0 && slt(row_to[y], 127) == 1 {
+        fill_clipped(row_to[y] + 1, y, 127, y);
+      }
+      side = side + 1;
+    }
+  }
+
+  reg step: u4;               // the part of the function that comes next
+  reg at: u32;                // and where in it
+  // The two points of a line, a rectangle or an oval, from the camera on.
+  reg ax: u32;
+  reg ay: u32;
+  reg bx: u32;
+  reg by: u32;
+  fn seen(l: u32, t: u32, r: u32, b: u32) -> u1 { return r[31] == 0 && slt(l, 128) == 1 && b[31] == 0 && slt(t, 128) == 1; }
+  proc begin_box(full: u1) {
+    let x0: u32 = s16(whole(0) - cam_x);
+    let y0: u32 = s16(whole(1) - cam_y);
+    let x1: u32 = s16(whole(2) - cam_x);
+    let y1: u32 = s16(whole(3) - cam_y);
+    ax = least(x0, x1);
+    ay = least(y0, y1);
+    bx = most(x0, x1);
+    by = most(y0, y1);
+    let t: u32 = full == 1 ? 0 : least(y0, y1);        // a full rectangle above or below the picture still chooses the colour
+    let b: u32 = full == 1 ? 0 : most(y0, y1);
+    if seen(least(x0, x1), t, most(x0, x1), b) == 1 || inverts != 0 { choose_ink(4); } else { drawing = NOTHING; }
+  }
+  proc rect_step() {
+    step = step + 1;
+    match step {
+      1 => { fill(ax, ay, bx, ay); }
+      2 => { fill(ax, by, bx, by); }
+      3 => { if slt(ay + 1, by) == 1 { fill(ax, ay + 1, ax, by - 1); } }
+      4 => { if slt(ay + 1, by) == 1 { fill(bx, ay + 1, bx, by - 1); } }
+      _ => { drawing = NOTHING; }
+    }
+  }
+
+  // ----- rectangles with round corners ------------------------------------------------------------------------------
+
+  // How many pixels are cut from the ends of the first rows, for a radius from 6 to 16: fake-08's numbers, found by looking.
+  const CUTS: u4[176] = [
+    5, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,  6, 4, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    7, 5, 3, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,  7, 5, 4, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    7, 5, 4, 3, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,  9, 7, 5, 4, 3, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0,
+    9, 7, 5, 4, 3, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0,  11, 8, 7, 5, 4, 3, 3, 2, 1, 1, 1, 0, 0, 0, 0, 0,
+    11, 8, 7, 5, 4, 3, 3, 2, 1, 1, 1, 0, 0, 0, 0, 0,  13, 10, 8, 7, 5, 4, 4, 3, 2, 2, 1, 1, 1, 0, 0, 0,
+    13, 10, 8, 7, 5, 4, 4, 3, 2, 2, 1, 1, 1, 0, 0, 0,
+  ];
+  fn cut(r: u32, i: u32) -> u32 {
+    if i >= r { return 0; }
+    if r < 6 { return r - 1 - i; }
+    if r < 17 { return i < 16 ? zext(CUTS[((r - 6) << 4) + i], 32) : 0; }
+    let y: u32 = r - i - 1;
+    let x: u64 = f64_add(f64_of(r), f64_neg(f64_sqrt(f64_of(r * r - y * y))));
+    let n: u32 = f64_int(f64_add(x, 0x3FE0000000000000))[31:0];
+    return n < 2 ? zext(n == 1 && i + 1 < r && r - i < 3, 32) : n - 1;
+  }
+  proc begin_round() {
+    ax = s16(whole(0) - cam_x);
+    ay = s16(whole(1) - cam_y);
+    bx = whole(2);
+    by = whole(3);
+    dx = most(least(whole(4), least(whole(2), whole(3)) >> 1), 0);
+    choose_ink(5);
+    if sle(whole(2), 0) == 1 || sle(whole(3), 0) == 1 { drawing = NOTHING; }
+  }
+  // A row, or only its two ends.
+  proc round_step(full: u1) {
+    if at == by {
+      drawing = NOTHING;
+      return;
+    }
+    let c: u32 = least(cut(dx, least(at, by - 1 - at)), (bx - 1) >> 1);
+    let y: u32 = s16(ay + at);
+    let right: u32 = ax + bx - 1 - c;
+    if full == 1 || at == 0 || at == by - 1 {
+      fill(ax + c, y, right, y);
+    } else {
+      plot(ax + c, y, ink);
+      plot(right, y, ink);
+    }
+    at = at + 1;
+  }
+
+  // ----- circles ----------------------------------------------------------------------------------------------------
+
+  reg dx: u32;
+  reg dy: u32;
+  reg err: u32;
+  proc begin_circle() {
+    let x: u32 = s16(whole(0) - cam_x);
+    let y: u32 = s16(whole(1) - cam_y);
+    let r: u32 = whole(2);
+    ax = x;
+    ay = y;
+    dx = r;
+    dy = 0;
+    err = 0;
+    if seen(x - r, y - r, x + r, y + r) == 1 || inverts != 0 { choose_ink(3); } else { drawing = NOTHING; }
+  }
+  proc next_arc() {
+    let down: u32 = s16(dy + 1);
+    dy = down;
+    if slt(err, whole(2) - 1) == 1 {
+      err = s16(err + 1 + (down << 1));
+    } else {
+      dx = dx - 1;
+      err = s16(err + 1 + ((down - dx) << 1));
+    }
+  }
+  proc circle_step() {
+    for k: u32 in 0..4 {
+      if slt(dx, dy) == 1 {
+        drawing = NOTHING;
+        return;
+      }
+      for turn: u32 in 0..4 {
+        let u: u32 = turn[0] == 1 ? 0 - dx : dx;
+        let v: u32 = turn[1] == 1 ? 0 - dy : dy;
+        plot(s16(ax + u), s16(ay + v), ink);
+        plot(s16(ax + v), s16(ay + u), ink);
+      }
+      next_arc();
+    }
+  }
+  proc disc_step() {
+    if step == 0 && slt(dx, dy) == 1 {
+      drawing = NOTHING;
+      return;
+    }
+    let far: u32 = step[1] == 0 ? dx : dy;
+    let off: u32 = step[1] == 0 ? dy : dx;
+    let y: u32 = s16(step[0] == 0 ? ay - off : ay + off);
+    fill(s16(ax - far), y, s16(ax + far), y);
+    step = step == 3 ? 0 : step + 1;
+    if step == 0 { next_arc(); }
+  }
+
+  // ----- ovals ------------------------------------------------------------------------------------------------------
+
+  // Two arcs, one that has a point in each column and one that has a point in each row. The numbers are twice those of the picture,
+  // so that the middle of the oval can be between two pixels.
+  fn f64_of(v: u32) -> u64 { return f64_from_int(v[31], zext(size(v), 64)); }
+  // How far from the middle the oval is on one axis, half as large as `b`, where it is `i` away from it on the other, half as large as `a`.
+  fn arc(a: u32, b: u32, i: u32) -> u32 {
+    if a == 0 { return b; }
+    let square: u64 = zext(a, 64) * zext(a, 64);
+    let part: u64 = ((zext(b, 64) * zext(b, 64)) << 2) * (square - zext(i, 64) * zext(i, 64)) / square;
+    return ((f64_int(f64_sqrt(f64_from_int(0, part)))[31:0]) + 1) >> 1;
+  }
+  proc oval_step(full: u1) {
+    let a: u32 = (bx - ax) >> 1;
+    let b: u32 = (by - ay) >> 1;
+    let columns: u1 = step < 2;
+    if at > (columns == 1 ? a : b) {
+      at = 0;
+      if columns == 1 { step = 2; } else { drawing = NOTHING; }
+      return;
+    }
+    let off: u32 = columns == 1 ? arc(a, b, at) : arc(b, a, at);
+    let x: u32 = s16(sar(ax + bx + 1, 1) + (columns == 1 ? at : off));
+    let y: u32 = s16(sar(ay + by + 1, 1) + (columns == 1 ? off : at));
+    let back_x: u32 = s16(ax + bx - x);
+    let back_y: u32 = s16(ay + by - y);
+    if full == 0 {
+      plot(x, y, ink);
+      plot(back_x, y, ink);
+      plot(x, back_y, ink);
+      plot(back_x, back_y, ink);
+      at = at + 1;
+    } else {
+      fill(back_x, step[0] == 0 ? y : back_y, x, step[0] == 0 ? y : back_y);
+      step = step ^ 1;
+      if step[0] == 0 { at = at + 1; }
+    }
+  }
+
+  // ----- lines ------------------------------------------------------------------------------------------------------
+
+  // A line has a pixel in each column, or in each row if it is steeper. It is drawn from the left, or from above, and for each
+  // pixel it goes the same distance on the other axis, a number with 16 bits after the point.
+  reg flat: u1;
+  reg turned: u1;             // the second point is where it is drawn from
+  reg long: u32;              // how many pixels come after the first one,
+  reg slope: u64;             // and how far it goes for each
+  reg last: u32;              // the last of its pixels that can be in the picture; `at` is the next one
+  proc begin_points(x0: u32, y0: u32, x1: u32, y1: u32) {
+    let px: u32 = s16(x0 - cam_x);
+    let py: u32 = s16(y0 - cam_y);
+    let qx: u32 = s16(x1 - cam_x);
+    let qy: u32 = s16(y1 - cam_y);
+    let across: u1 = size(qx - px) >= size(qy - py);
+    let back: u1 = across == 1 ? sgt(px, qx) : sgt(py, qy);
+    let n: u32 = across == 1 ? size(qx - px) : size(qy - py);
+    let first: u32 = across == 1 ? least(px, qx) : least(py, qy);
+    let off: u32 = (across == 1 ? qy - py : qx - px) * (back == 1 ? 0xFFFFFFFF : 1);
+    let part: u64 = n == 0 ? 0 : (zext(size(off), 64) << 16) / zext(n, 64);
+    let rest: u1 = across == 1 && part * zext(n, 64) != zext(size(off), 64) << 16;
+    flat = across;
+    turned = back;
+    ax = back == 1 ? qx : px;
+    ay = back == 1 ? qy : py;
+    long = n;
+    slope = n == 0 ? 0 : (off[31] == 1 ? 0 - part - zext(rest, 64) : part);
+    at = most(0 - first, 0);
+    last = least(n, 127 - first);
+  }
+  fn line_x(i: u32) -> u32 { return s16(ax + (flat == 1 ? i : ((zext(i, 64) * slope + 0x8000) >> 16)[31:0])); }
+  fn line_y(i: u32) -> u32 { return s16(ay + (flat == 0 ? i : ((zext(i, 64) * slope + 0x8000) >> 16)[31:0])); }
+  proc begin_line() {
+    let whole_line: u1 = given >= 4;
+    if given < 2 {
+      ram[P8_LINE_FLAG] = ram[P8_LINE_FLAG] | 1;
+      choose_ink(0);
+      drawing = NOTHING;
+      return;
+    }
+    let x: u32 = whole(whole_line == 1 ? 2 : 0);
+    let y: u32 = whole(whole_line == 1 ? 3 : 1);
+    begin_points(whole_line == 1 ? whole(0) : half(P8_LINE_END), whole_line == 1 ? whole(1) : half(P8_LINE_END + 2), x, y);
+    choose_ink(whole_line == 1 ? 4 : 2);
+    ram[P8_LINE_END] = x[7:0];
+    ram[P8_LINE_END + 1] = x[15:8];
+    ram[P8_LINE_END + 2] = y[7:0];
+    ram[P8_LINE_END + 3] = y[15:8];
+    if ram[P8_LINE_FLAG][0] == 1 {
+      ram[P8_LINE_FLAG] = ram[P8_LINE_FLAG] & 0xFE;
+      drawing = NOTHING;
+    }
+  }
+  proc line_step() {
+    for k: u32 in 0..8 {
+      if sgt(at, last) == 1 {
+        drawing = NOTHING;
+        return;
+      }
+      plot(line_x(at), line_y(at), ink);
+      at = at + 1;
+    }
+  }
+
+  // ----- the map ----------------------------------------------------------------------------------------------------
+
+  fn map_width() -> u32 { return ram[P8_MAP_WIDTH] == 0 ? 256 : zext(ram[P8_MAP_WIDTH], 32); }
+  fn map_height() -> u32 { return (ram[P8_MAP_PAGE] >= 0x80 ? (0x100 - zext(ram[P8_MAP_PAGE], 32)) << 8 : 8192) / map_width(); }
+  // The sprite that is tile n of the map.
+  fn tile(n: u32) -> u8 {
+    let page: u8 = ram[P8_MAP_PAGE];
+    return ram[page >= 0x80 ? (cat(16'd0, page, 8'd0) + n) & 0xFFFF : (n < 4096 ? P8_MAP + n : n)];
+  }
+  fn is_drawn(s: u8, layers: u32) -> u1 {
+    return (s != 0 || ram[P8_FEATURES][3] == 1) && (layers == 0 || (zext(ram[P8_FLAGS + zext(s, 32)], 32) & layers) != 0);
+  }
+  // The part of the map that is drawn, in pixels: from (part_x, part_y) on, at (ax, ay) in the picture; (dx, dy) comes next.
+  reg part_x: u32;
+  reg part_y: u32;
+  reg part_w: u32;
+  reg part_h: u32;
+  proc begin_map() {
+    let x: u32 = s16(whole(2) - cam_x);
+    let y: u32 = s16(whole(3) - cam_y);
+    let w: u32 = s16((given > 4 ? whole(4) : map_width()) << 3);
+    let h: u32 = s16((given > 5 ? whole(5) : (ram[P8_MAP_PAGE] >= 0x80 ? map_height() : map_height() >> 1)) << 3);
+    let l: u32 = most(0 - x, 0);
+    let t: u32 = most(0 - y, 0);
+    part_x = s16((whole(0) << 3) + l);
+    part_y = s16((whole(1) << 3) + t);
+    part_w = s16(w - l - most(w + x - 128, 0));
+    part_h = s16(h - t - most(h + y - 128, 0));
+    ax = x + l;
+    ay = y + t;
+    dx = 0;
+    dy = 0;
+  }
+  proc map_step() {
+    let wide: u32 = map_width();
+    let high: u32 = map_height();
+    for k: u32 in 0..32 {
+      if sge(dy, part_h) == 1 || sle(part_w, 0) == 1 {
+        drawing = NOTHING;
+        return;
+      }
+      let x: u32 = s16(part_x + dx);
+      let y: u32 = s16(part_y + dy);
+      var on: u32 = 1;
+      if y >= high << 3 {
+        on = part_w;
+      } else {
+        let s: u8 = x < wide << 3 ? tile(wide * (y >> 3) + (x >> 3)) : 0;
+        if x < wide << 3 && is_drawn(s, whole(6)) == 1 {
+          plot_sprite(ax + dx, ay + dy, sprite_pixel(zext(cat(s[3:0], x[2:0]), 32), zext(cat(s[7:4], y[2:0]), 32)));
+        } else {
+          on = 8 - (x & 7);
+        }
+      }
+      if sge(dx + on, part_w) == 1 {
+        dx = 0;
+        dy = dy + 1;
+      } else {
+        dx = dx + on;
+      }
+    }
+  }
+
+  // A line whose pixels are those of the map along another line, which begins where the first point is. A position on that line
+  // has `precision` bits after the point, if a pixel of the map is 1.
+  fn along_x() -> u32 { return given > 6 ? arg[6] : 0x2000; }
+  // In pixels of the map, or more than it has: the position `from`, or where it is if the map repeats after `tiles`.
+  fn texel(from: u32, tiles: u8, first: u8) -> u32 {
+    let period: u64 = zext(tiles, 64) << 3 << precision;
+    var v: u64 = sext(from, 64);
+    if tiles != 0 {
+      let m: u64 = (from[31] == 1 ? 0 - v : v) % period;
+      v = from[31] == 1 && m != 0 ? period - m : m;
+    }
+    return v[63] == 1 ? 0xFFFFFFFF : (v >> precision)[31:0] + (zext(first, 32) << 3);
+  }
+  proc texture_step() {
+    let wide: u32 = map_width();
+    for k: u32 in 0..8 {
+      if sgt(at, last) == 1 {
+        drawing = NOTHING;
+        return;
+      }
+      let n: u32 = turned == 1 ? long - at : at;
+      let u: u32 = texel(arg[4] + n * along_x(), ram[P8_TEXTURE], ram[P8_TEXTURE + 2]);
+      let v: u32 = texel(arg[5] + n * arg[7], ram[P8_TEXTURE + 1], ram[P8_TEXTURE + 3]);
+      if u < wide << 3 && v < map_height() << 3 {
+        let s: u8 = tile(wide * (v >> 3) + (u >> 3));
+        if is_drawn(s, whole(8)) == 1 {
+          plot_sprite(line_x(at), line_y(at), sprite_pixel(zext(cat(s[3:0], u[2:0]), 32), zext(cat(s[7:4], v[2:0]), 32)));
+        }
+      }
+      at = at + 1;
+    }
+  }
+
+  // ----- sprites ----------------------------------------------------------------------------------------------------
+
+  // A part of the sprites, drawn part_w x part_h large at (ax, ay). Those of its pixels that are inside the clipping area
+  // are from (from_x, dy) on; (dx, dy) comes next.
+  reg from_x: u32;
+  reg taken_x: u32;           // where the part is in the sprites, and how large
+  reg taken_y: u32;
+  reg taken_w: u32;
+  reg taken_h: u32;
+  reg seen_l: u32;            // from where to where a mirrored one is mirrored
+  reg seen_t: u32;
+  reg seen_r: u32;
+  reg seen_b: u32;
+  reg mirror_x: u1;
+  reg mirror_y: u1;
+  proc begin_part(x: u32, y: u32, w: u32, h: u32) {
+    ax = x;
+    ay = y;
+    part_w = w;
+    part_h = h;
+    from_x = most(clip_l - x, 0);
+    dx = most(clip_l - x, 0);
+    dy = most(clip_t - y, 0);
+    if sle(x + w, 0) == 1 || sge(x, 128) == 1 || sle(y + h, 0) == 1 || sge(y, 128) == 1 { drawing = NOTHING; }
+  }
+  proc begin_sprite() {
+    let n: u32 = whole(0);
+    let row: u32 = n[31] == 1 ? 0 - ((0 - n) >> 4) : n >> 4;             // toward 0
+    let w: u32 = given > 3 ? sar(arg[3] << 3, 16) : 8;
+    let h: u32 = given > 4 ? sar(arg[4] << 3, 16) : 8;
+    taken_x = (n - (row << 4)) << 3;
+    taken_y = row << 3;
+    taken_w = w;
+    taken_h = h;
+    seen_l = taken_x;
+    seen_t = taken_y;
+    seen_r = taken_x + w;
+    seen_b = taken_y + h;
+    mirror_x = truths[5];
+    mirror_y = truths[6];
+    begin_part(s16(whole(1) - cam_x), s16(whole(2) - cam_y), w, h);
+  }
+  proc begin_stretched() {
+    let w: u32 = given > 6 ? whole(6) : whole(2);
+    let h: u32 = given > 7 ? whole(7) : whole(3);
+    let x: u32 = s16(whole(4) - cam_x);
+    let y: u32 = s16(whole(5) - cam_y);
+    taken_x = whole(0);
+    taken_y = whole(1);
+    taken_w = whole(2);
+    taken_h = whole(3);
+    seen_l = most(whole(0), 0);
+    seen_t = most(whole(1), 0);
+    seen_r = least(whole(0) + whole(2), 128);
+    seen_b = least(whole(1) + whole(3), 128);
+    mirror_x = truths[8] ^ w[31];
+    mirror_y = truths[9] ^ h[31];
+    begin_part(w[31] == 1 ? s16(x + w) : x, h[31] == 1 ? s16(y + h) : y, s16(size(w)), s16(size(h)));
+    if sle(whole(2), 0) == 1 || sle(whole(3), 0) == 1 || w == 0 || h == 0 { drawing = NOTHING; }
+  }
+  // Of n pixels that are made of m of the sprites, which one the pixel i is made of: the one at its middle.
+  fn taken(i: u32, n: u32, m: u32) -> u32 {
+    if n == m { return i; }
+    let each: u32 = (m << 16) / n;
+    return ((zext(i, 64) * zext(each, 64) + zext(each >> 1, 64)) >> 16)[31:0];
+  }
+  proc part_step() {
+    for k: u32 in 0..32 {
+      let x: u32 = ax + dx;
+      let y: u32 = ay + dy;
+      if sge(dy, part_h) == 1 || sge(y, clip_b) == 1 || sge(from_x, part_w) == 1 || sge(ax + from_x, clip_r) == 1 {
+        drawing = NOTHING;
+        return;
+      }
+      let u: u32 = taken_x + taken(dx, part_w, taken_w);
+      let v: u32 = taken_y + taken(dy, part_h, taken_h);
+      if sge(u, seen_l) == 1 && slt(u, seen_r) == 1 && sge(v, seen_t) == 1 && slt(v, seen_b) == 1 {
+        plot_sprite(x, y, sprite_pixel(mirror_x == 1 ? seen_l + seen_r - 1 - u : u, mirror_y == 1 ? seen_t + seen_b - 1 - v : v));
+      }
+      if sge(dx + 1, part_w) == 1 || sge(x + 1, clip_r) == 1 {
+        dx = from_x;
+        dy = dy + 1;
+      } else {
+        dx = dx + 1;
+      }
+    }
+  }
+
+  // ----- texts ------------------------------------------------------------------------------------------------------
+
+  // Character `at` of the text comes next, at (pen_x, pen_y), which are numbers as PICO-8 has them. Characters below 16
+  // are commands, of which many take the characters after them.
+  reg pen_x: u32;
+  reg pen_y: u32;
+  reg home_x: u32;            // where lines begin
+  reg home_y: u32;
+  reg placed: u1;             // the program has said where the text is
+  reg ends_line: u1;          // the cursor goes to the next line in the end
+  reg paper: u32;             // the ink around the characters
+  reg style_padded: u1;       // characters have a row above and a column before them
+  reg style_wide: u1;
+  reg style_tall: u1;
+  reg style_solid: u1;        // the paper is drawn
+  reg style_inverted: u1;
+  reg style_dotted: u1;       // of an enlarged character's pixels, only the first of each
+  reg style_own: u1;          // the program's own font
+  reg width: u32;             // of characters
+  reg width_2: u32;           // from 128 on
+  reg height: u32;
+  reg row_height: u32;        // the highest character in this line
+  reg some: u1;               // there has been one
+  reg last_width: u32;
+  reg tab: u32;
+  reg right_end: u32;         // where a line of the text ends, or 0
+  reg again: u32;             // how often the character is still to be drawn
+  reg returns: u1;            // after the next character, to:
+  reg return_x: u32;
+  reg return_y: u32;
+  mem drawn: u8[8];           // a character whose pixels are in the text
+  reg is_drawn_one: u1;
+  reg drawn_padded: u1;       // it has a row above and a column before it, if characters do
+  const NEXT: u4 = 0;         // the parts of the work
+  const BEGIN: u4 = 1;        // a character
+  const CELLS: u4 = 2;        // its pixels
+  const WIPE: u4 = 3;         // clears the picture
+  const SCROLL: u4 = 4;
+  const SOUND_HEAD: u4 = 5;   // a sound's text: before its notes,
+  const SOUND_NOTES: u4 = 6;  // and in them
+  const SOUND_PLAY: u4 = 7;
+  const FINISH: u4 = 8;
+  const LEAVE: u4 = 9;
+  const SPILL: u4 = 10;       // bytes of the text go to memory
+  reg spill_to: u32;
+  reg spill_n: u32;
+  reg spill_all: u1;          // which takes the end of the text too
+  reg style_under: u1;        // there is a line below the characters
+  reg rim: u8;                // the pixels around those of a character that are drawn first, from the upper left one on, row by row
+  reg rim_ink: u32;
+  reg rim_at: u32;            // which of them is
+  reg pace: u32;              // the pause after each character
+  reg was_paced: u1;
+  reg after: u4;
+  reg scroll_by: u32;
+  reg scroll_at: u32;
+  reg wipe_colour: u4;
+
+  fn text_n() -> u32 { return val[text + 1][31:0]; }
+  fn letter(i: u32) -> u8 { return (val[text + 3 + (i >> 3)] >> cat(i[2:0], 3'd0))[7:0]; }
+  // What a character stands for after a command: 0-9, and from a on 10 and more.
+  fn digit(i: u32) -> u32 {
+    let c: u8 = letter(i);
+    return c >= 0x30 && c <= 0x39 ? zext(c, 32) - 0x30 : (c >= 0x61 && c <= 0x99 ? zext(c, 32) - 0x57 : 0);
+  }
+  fn font_width() -> u32 { return style_own == 1 ? zext(ram[P8_FONT], 32) : 4; }
+  fn font_width_2() -> u32 { return style_own == 1 ? zext(ram[P8_FONT + 1], 32) : 8; }
+  fn font_height() -> u32 { return style_own == 1 ? zext(ram[P8_FONT + 2], 32) : 6; }
+  proc choose_sizes() {
+    let sizes: u8 = ram[P8_PRINT + 1];
+    let more: u8 = ram[P8_PRINT + 2];
+    height = sizes[7:4] == 0 ? font_height() : zext(sizes[7:4], 32);
+    width = sizes[3:0] == 0 ? font_width() : zext(sizes[3:0], 32);
+    width_2 = more[3:0] == 0 ? font_width_2() : zext(more[3:0], 32);
+  }
+  proc begin_text() {
+    let how: u8 = ram[P8_PRINT];
+    let wide_tab: u4 = ram[P8_PRINT + 2][7:4];
+    placed = given >= 3;
+    paper = ink_of(0);
+    choose_ink(given >= 3 ? 3 : 1);
+    ink = ink & 0xF0000;
+    pen_x = given >= 3 ? arg[1] : cat(8'd0, ram[P8_CURSOR], 16'd0);
+    pen_y = given >= 3 ? arg[2] : cat(8'd0, ram[P8_CURSOR + 1], 16'd0);
+    home_x = given >= 3 ? arg[1] : cat(8'd0, ram[P8_LINE_START], 16'd0);
+    home_y = given >= 3 ? arg[2] : cat(8'd0, ram[P8_CURSOR + 1], 16'd0);
+    style_padded = how[0] == 0 || how[1] == 1;
+    style_wide = how[0] & how[2];
+    style_tall = how[0] & how[3];
+    style_solid = how[0] & how[4];
+    style_inverted = how[0] & how[5];
+    style_dotted = how[0] & how[6];
+    style_own = how[0] & how[7];
+    style_under = 0;
+    rim = 0;
+    pace = 0;
+    was_paced = 0;
+    choose_sizes();
+    last_width = width;
+    row_height = 0;
+    some = 0;
+    tab = wide_tab == 0 ? 0x100000 : (zext(wide_tab, 32) + 1) << 18;
+    ends_line = !ram[P8_FEATURES][2];
+    right_end = 0;
+    end_x = given >= 3 ? arg[1] : cat(8'd0, ram[P8_CURSOR], 16'd0);
+    end_y = given >= 3 ? arg[2] : cat(8'd0, ram[P8_CURSOR + 1], 16'd0);
+    again = 0;
+    returns = 0;
+    is_drawn_one = 0;
+    at = 0;
+    step = NEXT;
+  }
+
+  // After the character or command that ends before `i`.
+  proc go_on(i: u32) {
+    at = again == 0 ? i : i - 1;
+    if again != 0 { again = again - 1; }
+    step = NEXT;
+  }
+  proc move_pen(across: u32, down: u32) {
+    pen_x = pen_x + (across << 16);
+    pen_y = pen_y + (down << 16);
+  }
+  proc text_step() {
+    let n: u32 = text_n();
+    let c: u8 = at < n ? letter(at) : 0;
+    let i: u32 = at + 1;      // where the command's own characters are,
+    let left: u32 = n - i;    // and how many there can be
+    if at >= n || c == 0 {
+      if at < n { ends_line = 0; }
+      step = FINISH;
+      return;
+    }
+    match c {
+      1 => {                  // draws a character several times
+        if left == 0 {
+          ends_line = 0;
+          go_on(i);
+        } else if left == 1 {
+          ends_line = 0;
+          again = 0;
+          pen_x = home_x;
+          pen_y = pen_y + ((row_height * digit(i)) << 16);
+          at = n;
+        } else {
+          again = digit(i) == 0 ? 0 : digit(i) - 1;
+          at = digit(i) == 0 ? i + 2 : i + 1;
+        }
+      }
+      2 => {                  // the paper
+        if left != 0 {
+          style_solid = 1;
+          paper = ink_of(digit(i)[7:0]);
+        }
+        go_on(i + 1);
+      }
+      3 => {
+        if left != 0 { move_pen(digit(i) - 16, 0); }
+        go_on(i + 1);
+      }
+      4 => {
+        if left != 0 { move_pen(0, digit(i) - 16); }
+        go_on(i + 1);
+      }
+      5 => {
+        if left != 0 { move_pen(digit(i) - 16, left > 1 ? digit(i + 1) - 16 : 0); }
+        go_on(i + 2);
+      }
+      6 => { style(i, left); }
+      7 => { begin_sound(i); }
+      8 => {
+        move_pen(0 - last_width, 0);
+        go_on(i);
+      }
+      9 => {
+        if tab != 0 { pen_x = pen_x + tab - modulo(pen_x, tab); }
+        go_on(i);
+      }
+      10 => {
+        let next: u32 = line_below();
+        pen_x = home_x;
+        pen_y = next;
+        end_y = most(end_y, next);
+        row_height = height;
+        go_on(i);
+      }
+      11 => {                 // the next character goes over the last one, or is left out if there is none
+        if left != 0 && some == 0 {
+          go_on(i + 2);
+          return;
+        }
+        if left != 0 {
+          returns = 1;
+          return_x = pen_x;
+          return_y = pen_y;
+          move_pen((digit(i) & 3) - 2 - last_width, (digit(i) >> 2) - 8);
+        }
+        go_on(i + 1);
+      }
+      12 => {
+        if left != 0 {
+          pen(digit(i) << 16);
+          ink = ink_of(digit(i)[7:0]);
+        }
+        go_on(i + 1);
+      }
+      13 => {
+        pen_x = home_x;
+        go_on(i);
+      }
+      14 | 15 => {
+        style_own = c == 14;
+        choose_sizes();
+        go_on(i);
+      }
+      _ => { step = BEGIN; }
+    }
+  }
+  // The commands after character 6.
+  proc style(from: u32, count: u32) {
+    let off: u1 = count != 0 && letter(from) == 45;
+    let i: u32 = off == 1 ? from + 2 : from + 1;
+    let left: u32 = off == 1 ? count - 1 : count;
+    if left == 0 || count == 0 {
+      go_on(i);
+      return;
+    }
+    let first: u32 = left > 1 ? digit(i) : 0;
+    let has: u1 = left > 1;
+    match letter(i - 1) {
+      0x77 => { style_wide = !off; go_on(i); }                             // w
+      0x74 => { style_tall = !off; go_on(i); }                             // t
+      0x3D => { style_dotted = !off; go_on(i); }                           // =
+      0x70 => {                                                            // p
+        style_wide = !off;
+        style_tall = !off;
+        style_dotted = !off;
+        go_on(i);
+      }
+      0x69 => { style_inverted = !off; go_on(i); }                         // i
+      0x62 => { style_padded = !off; go_on(i); }                           // b
+      0x23 => { style_solid = !off; go_on(i); }                            // #
+      0x67 => {                                                            // g
+        pen_x = home_x;
+        pen_y = home_y;
+        go_on(i);
+      }
+      0x68 => {                                                            // h
+        home_x = pen_x;
+        home_y = pen_y;
+        go_on(i);
+      }
+      0x6A => {                                                            // j
+        if has == 1 { pen_x = first << 18; }
+        if left > 2 { pen_y = digit(i + 1) << 18; }
+        go_on(i + 2);
+      }
+      0x73 => { if has == 1 { tab = first << 18; } go_on(i + 1); }         // s
+      0x72 => { if has == 1 { right_end = first << 18; } go_on(i + 1); }   // r
+      0x63 => {                                                            // c
+        if has == 1 {
+          wipe_colour = first[3:0];
+          scroll_at = 0;
+          step = WIPE;
+        } else {
+          go_on(i);
+        }
+      }
+      0x78 => {                                                            // x
+        if has == 1 {
+          width = first;
+          width_2 = first + (style_own == 1 ? 0 : 4);
+        }
+        go_on(i + 1);
+      }
+      0x79 => { if has == 1 { height = first; } go_on(i + 1); }            // y
+      0x2E | 0x2C => {                                                     // . or , and the bytes of a character
+        if left > 8 {
+          for k: u32 in 0..8 { drawn[k] = letter(i + k); }
+          is_drawn_one = 1;
+          drawn_padded = letter(i - 1) == 0x2C;
+          at = i + 7;
+          step = BEGIN;
+        } else {
+          go_on(i);
+        }
+      }
+      0x3A | 0x3B => {                                                     // : or ; and its digits
+        if left > 16 {
+          for k: u32 in 0..8 {
+            let a: u32 = digit(i + k * 2);
+            let b: u32 = digit(i + k * 2 + 1);
+            drawn[k] = cat(a > 15 ? 4'd0 : a[3:0], b > 15 ? 4'd0 : b[3:0]);
+          }
+          is_drawn_one = 1;
+          drawn_padded = letter(i - 1) == 0x3B;
+          at = i + 15;
+          step = BEGIN;
+        } else {
+          go_on(i);
+        }
+      }
+      0x75 => { style_under = !off; go_on(i); }                            // u
+      0x6F => {                                                            // o
+        if left > 3 {
+          rim_ink = ink_of(digit(i)[7:0]) & 0xF0000;
+          rim = cat(digit(i + 1)[3:0], digit(i + 2)[3:0]);
+        }
+        go_on(i + 3);
+      }
+      0x40 | 0x21 => {                                                     // @ an address, how many bytes, and them; or ! an address, and all the rest
+        let counted: u1 = letter(i - 1) == 0x40;
+        if counted == 0 && some == 0 { ends_line = 0; }
+        spill_to = digits(i);
+        spill_n = counted == 1 ? digits(i + 4) : 0xFFFF;
+        spill_all = !counted;
+        at = counted == 1 ? i + 8 : i + 4;
+        step = SPILL;
+      }
+      0x64 => { if has == 1 { pace = first; was_paced = 1; } go_on(i + 1); }              // d
+      _ => {
+        if letter(i - 1) >= 0x31 && letter(i - 1) <= 0x39 { pause = 1 << (letter(i - 1) - 0x31); }
+        go_on(i);
+      }
+    }
+  }
+  fn digits(i: u32) -> u32 { return cat(16'd0, digit(i)[3:0], digit(i + 1)[3:0], digit(i + 2)[3:0], digit(i + 3)[3:0]); }
+  proc spill_step() {
+    let left: u32 = at < text_n() ? least(text_n() - at, spill_n) : 0;
+    let n: u32 = left < 32 ? left : 32;
+    for k: u32 in 0..32 { if k < n { ram[(spill_to + k) & 0xFFFF] = letter(at + k); } }
+    spill_to = spill_to + n;
+    spill_n = spill_n - n;
+    if n == left { go_on(at + n + zext(spill_all, 32)); } else { at = at + n; }
+  }
+
+  // The character that is drawn: `cell_w` x `cell_h` pixels, of which the first glyph_w x glyph_h are its own.
+  reg glyph: u32;
+  reg cell_w: u32;
+  reg cell_h: u32;
+  reg glyph_w: u32;
+  reg glyph_h: u32;
+  reg lower: u1;
+  fn line_below() -> u32 { return pen_y + ((some == 0 ? font_height() : row_height) << 16); }
+  proc begin_character() {
+    let c: u32 = is_drawn_one == 1 ? 0 : zext(letter(at), 32);
+    let more: u1 = c >= 128;
+    let sizes: u8 = ram[P8_FONT + (c >> 1)];
+    let adjust: u4 = c[0] == 1 ? sizes[7:4] : sizes[3:0];
+    let adjusted: u1 = is_drawn_one == 0 && style_own == 1 && ram[P8_FONT + 5] != 0;
+    let own_w: u32 = more == 1 ? width_2 : width;
+    let w: u32 = is_drawn_one == 1 ? 8 : own_w + (adjusted == 1 ? sext(adjust[2:0], 32) : 0);
+    let h: u32 = is_drawn_one == 1 ? 8 : height;
+    glyph = c;
+    cell_w = w;
+    cell_h = h;
+    glyph_w = is_drawn_one == 1 ? 8 : adjusted == 1 ? w : least(own_w, more == 1 ? font_width_2() : font_width());
+    glyph_h = is_drawn_one == 1 ? 8 : least(height, style_own == 1 ? least(font_height(), 8) : 5);
+    lower = adjusted & adjust[3];
+    if (right_end != 0 || ram[P8_FEATURES][7] == 1) && sgt(pen_x + (w << 16), right_end == 0 ? 0x800000 : right_end) == 1 {
+      pen_x = home_x;
+      pen_y = line_below();
+    }
+    row_height = most(row_height, style_tall == 1 ? h << 1 : h);
+    dx = pads() == 1 ? 0xFFFFFFFF : 0;
+    dy = pads() == 1 ? 0xFFFFFFFF : 0;
+    rim_at = 0;
+    step = CELLS;
+    let below: u32 = s16(pen_y >> 16) + row_height - 128;
+    if scrolls(below) == 1 { scroll(below, CELLS); }
+  }
+  fn pads() -> u1 { return style_padded == 1 && (is_drawn_one == 0 || drawn_padded == 1); }
+  // Whether a text goes on below the picture, which then moves up.
+  fn scrolls(below: u32) -> u1 { return placed == 0 && ram[P8_FEATURES][6] == 0 && ends_line == 1 && sgt(below, 0) == 1; }
+  proc scroll(rows: u32, then: u4) {
+    pen_y = pen_y - (rows << 16);
+    scroll_by = least(rows, 128) << 6;
+    scroll_at = 0;
+    after = then;
+    step = SCROLL;
+  }
+  fn glyph_pixel(x: u32, y: u32) -> u1 {
+    if x >= glyph_w || y >= glyph_h { return 0; }
+    if is_drawn_one == 1 { return x < 8 && (drawn[y] >> x)[0]; }
+    if style_own == 1 { return x < 8 && (ram[P8_FONT + (glyph << 3) + y] >> x)[0]; }
+    let place: u32 = glyph < 128 ? glyph : (glyph << 1) - 128;            // 32 to a row of the font, each 4 pixels wide
+    let column: u32 = ((place & 31) << 2) + x;
+    return (P8_LETTERS[(((place >> 5) * 6 + y) << 4) + (column >> 3)] >> column[2:0])[0];
+  }
+  proc cells_step() {
+    let x0: u32 = s16(sar(pen_x, 16) - cam_x + zext(ram[P8_PRINT + 3][3:0], 32) + (is_drawn_one == 0 && style_own == 1 ? zext(ram[P8_FONT + 3], 32) : 0));
+    let y0: u32 = s16(sar(pen_y, 16) - cam_y + zext(ram[P8_PRINT + 3][7:4], 32) + (is_drawn_one == 0 && style_own == 1 ? zext(ram[P8_FONT + 4], 32) + zext(lower, 32) : 0));
+    let edge: u1 = rim != 0 && rim_at < 8;
+    let around: u32 = rim_at > 3 ? rim_at + 1 : rim_at;                    // of 9 places, without the one in the middle
+    let off_x: u32 = edge == 1 ? around % 3 - 1 : 0;
+    let off_y: u32 = edge == 1 ? around / 3 - 1 : 0;
+    for k: u32 in 0..36 {
+      if edge == 1 && ((rim >> rim_at)[0] == 0 || sge(dy, cell_h) == 1 || sge(dx, cell_w) == 1) {
+        dx = pads() == 1 ? 0xFFFFFFFF : 0;
+        dy = pads() == 1 ? 0xFFFFFFFF : 0;
+        rim_at = rim_at + 1;
+        return;
+      }
+      if sge(dy, cell_h) == 1 || sge(dx, cell_w) == 1 {
+        let wide: u32 = cell_w << style_wide;
+        if style_under == 1 { fill(s16(x0 - 1), s16(y0 + row_height), s16(x0 + wide - 1), s16(y0 + row_height)); }
+        if pace != 0 { pause = pace; }
+        last_width = wide;
+        some = 1;
+        end_x = most(end_x, pen_x + (wide << 16));
+        pen_x = returns == 1 ? return_x : pen_x + (wide << 16);
+        pen_y = returns == 1 ? return_y : pen_y;
+        returns = 0;
+        is_drawn_one = 0;
+        go_on(at + 1);
+        return;
+      }
+      let x: u32 = s16(x0 + (dx << style_wide) + off_x);
+      let y: u32 = s16(y0 + (dy << style_tall) + off_y);
+      let on: u1 = glyph_pixel(dx, dy) != style_inverted;
+      let own: u32 = edge == 1 ? rim_ink : ink;
+      let more: u32 = on == 1 && style_dotted == 0 ? own : paper;
+      let solid: u1 = style_solid == 1 && rim == 0;
+      if on == 1 || solid == 1 { plot(x, y, on == 1 ? own : paper); }
+      if solid == 1 || (on == 1 && style_dotted == 0) {
+        if style_wide == 1 { plot(s16(x + 1), y, more); }
+        if style_tall == 1 { plot(x, s16(y + 1), more); }
+        if style_wide == 1 && style_tall == 1 { plot(s16(x + 1), s16(y + 1), more); }
+      }
+      if dx + 1 == cell_w {
+        dx = pads() == 1 ? 0xFFFFFFFF : 0;
+        dy = dy + 1;
+      } else {
+        dx = dx + 1;
+      }
+    }
+  }
+  proc scroll_step() {
+    for k: u32 in 0..64 {
+      let a: u32 = scroll_at + k;
+      ram[screen + a] = a + scroll_by < 8192 ? ram[screen + a + scroll_by] : 0;
+    }
+    scroll_at = scroll_at + 64;
+    if scroll_at == 8192 { step = after; }
+  }
+  // Clears the picture, 64 bytes a tick, and with it the cursor and the clipping area.
+  proc wipe_step() {
+    for k: u32 in 0..64 { ram[screen + scroll_at + k] = cat(wipe_colour, wipe_colour); }
+    scroll_at = scroll_at + 64;
+    if scroll_at == 8192 {
+      ram[P8_CURSOR] = 0;
+      ram[P8_CURSOR + 1] = 0;
+      ram[P8_LINE_START] = 0;
+      ram[P8_CLIP] = 0;
+      ram[P8_CLIP + 1] = 0;
+      ram[P8_CLIP + 2] = 128;
+      ram[P8_CLIP + 3] = 128;
+      look();
+      if drawing == CLEAR { drawing = NOTHING; }
+      if drawing == TEXT {
+        pen_x = 0;
+        pen_y = 0;
+        go_on(at + (letter(at + 1) == 45 ? 4 : 3));
+      }
+    }
+  }
+  proc finish_text() {
+    let below: u32 = s16(pen_y >> 16) + row_height + 6 - 128;
+    if scrolls(below) == 1 { scroll(6, LEAVE); } else { step = LEAVE; }
+  }
+  proc leave_text() {
+    let x: u32 = ends_line == 1 ? home_x : pen_x;
+    let y: u32 = pen_y + (ends_line == 1 ? most(row_height, height) << 16 : 0);
+    ram[P8_CURSOR] = x[23:16];
+    ram[P8_CURSOR + 1] = y[23:16];
+    ram[P8_LINE_START] = home_x[23:16];
+    // A command that takes more than there is takes the end of the text too, and then its last line does not count.
+    if at <= text_n() { end_y = most(end_y, pen_y + (most(row_height, some == 1 ? 0 : height) << 16)); }
+    drawing = NOTHING;
+  }
+
+  // Command 7 is a sound: its number or none, then l, s and z with what loops, its speed and its filters, and its notes, up to a space.
+  reg tune: u32;              // its number, 64 or more: none
+  reg tune_at: u32;           // the next letter
+  reg tune_n: u32;            // the notes so far
+  reg tune_wave: u3;
+  reg tune_volume: u3;
+  reg tune_effect: u3;
+  reg tune_octave: u32;
+  proc put_sound(a: u32, v: u8) { if tune < 64 { ram[P8_SOUNDS + tune * 68 + a] = v; } }
+  fn is_digit(i: u32) -> u1 { return i < text_n() && letter(i) >= 48 && letter(i) <= 57; }
+  proc begin_sound(i: u32) {
+    // A sound without a number is one of the last four that does not play.
+    var number: u32 = 60;
+    beep_channel = 0xFFFFFFFF;
+    for k: u32 in 0..4 {
+      if playing[0] != (60 + k)[7:0] && playing[1] != (60 + k)[7:0] && playing[2] != (60 + k)[7:0] && playing[3] != (60 + k)[7:0] { number = 60 + k; }
+      if playing[3 - k] == 255 { beep_channel = 3 - k; }
+    }
+    if is_digit(i) == 1 { number = is_digit(i + 1) == 1 ? digit(i) * 10 + digit(i + 1) : digit(i); }
+    tune = number;
+    tune_at = i + zext(is_digit(i), 32) + zext(is_digit(i) & is_digit(i + 1), 32);
+    for a: u32 in 0..68 { put_sound(a, a == 65 ? 4 : 0); }
+    tune_n = 0;
+    tune_wave = 5;
+    tune_volume = 5;
+    tune_effect = 0;
+    tune_octave = 3;
+    step = SOUND_HEAD;
+  }
+  proc put_note(key: u32, wave: u3, volume: u3, effect: u3) {
+    put_sound(tune_n << 1, cat(wave[1:0], key[5:0]));
+    put_sound((tune_n << 1) + 1, cat(1'd0, effect, volume, wave[2]));
+  }
+  proc sound_step() {
+    let i: u32 = tune_at;
+    let left: u32 = i < text_n() ? text_n() - i : 0;
+    let c: u8 = left == 0 ? 32 : letter(i);
+    let v: u32 = left > 1 ? digit(i + 1) : 0;
+    if step == SOUND_HEAD {
+      match c {
+        0x6C => {                                                          // l
+          if left > 1 { put_sound(66, v[7:0]); }
+          if left > 2 { put_sound(67, digit(i + 2)[7:0]); }
+          tune_at = i + 3;
+        }
+        0x73 => {                                                          // s
+          if left > 1 { put_sound(65, v[7:0]); }
+          tune_at = i + 2;
+        }
+        0x7A => {                                                          // z
+          if left > 1 { put_sound(64, v[7:0] << 1); }
+          tune_at = i + 2;
+        }
+        _ => {
+          step = SOUND_NOTES;
+          if c == 32 || c == 10 {
+            put_sound(65, 16);
+            put_note(46, 0, 5, 0);
+          }
+        }
+      }
+    } else if c == 32 || c == 10 || tune_n == 32 {
+      beep_sound = tune;
+      beep = 1;
+      step = SOUND_PLAY;
+    } else {
+      tune_at = i + 2;
+      match c {
+        0x69 => { tune_wave = v[2:0]; }                                    // i
+        0x78 => { tune_effect = v[2:0]; }                                  // x
+        0x76 => { tune_volume = v[2:0]; }                                  // v
+        0x3E => {                                                          // >
+          if tune_volume != 7 { tune_volume = tune_volume + 1; }
+          tune_at = i + 1;
+        }
+        0x3C => {                                                          // <
+          if tune_volume != 0 { tune_volume = tune_volume - 1; }
+          tune_at = i + 1;
+        }
+        0x2E => {                                                          // .
+          tune_n = tune_n + 1;
+          tune_at = i + 1;
+        }
+        _ => {
+          var key: u32 = c == 0x64 ? 2 : (c == 0x65 ? 4 : (c == 0x66 ? 5 : (c == 0x67 ? 7 : (c == 0x61 ? 9 : (c == 0x62 ? 11 : 0)))));
+          var next: u32 = i + 1;
+          if left > 1 && (letter(next) == 0x23 || letter(next) == 0x2D) {  // sharp or flat
+            key = letter(next) == 0x23 ? key + 1 : key - 1;
+            next = next + 1;
+          }
+          var octave: u32 = tune_octave;
+          if is_digit(next) == 1 && letter(next) <= 0x35 {
+            octave = digit(next);
+            next = next + 1;
+          }
+          tune_octave = octave;
+          put_note(least(most(key + octave * 12, 0), 63), tune_wave, tune_volume, tune_effect);
+          tune_n = tune_n + 1;
+          tune_at = next;
+        }
+      }
+    }
+  }
+
+  // ----- the ticks --------------------------------------------------------------------------------------------------
+
+  proc begin() {
+    look();
+    step = 0;
+    at = 0;
+    match drawing {
+      FULL_RECT | FULL_OVAL => { begin_around(4); }
+      DISC => { begin_around(3); }
+      _ => { }
+    }
+    match drawing {
+      CLEAR => {
+        wipe_colour = arg[0][19:16];
+        scroll_at = 0;
+      }
+      PIXEL => {
+        choose_ink(2);
+        plot(s16(whole(0) - cam_x), s16(whole(1) - cam_y), ink);
+        drawing = NOTHING;
+      }
+      LINE => { begin_line(); }
+      RECT => { begin_box(0); }
+      FULL_RECT => { begin_box(1); }
+      OVAL | FULL_OVAL => {
+        begin_box(0);
+      }
+      CIRCLE | DISC => { begin_circle(); }
+      SPRITE => { begin_sprite(); }
+      PART => { begin_stretched(); }
+      MAP => { begin_map(); }
+      TEXTURE => { begin_points(whole(0), whole(1), whole(2), whole(3)); }
+      ROUND | FULL_ROUND => { begin_round(); }
+      _ => { begin_text(); }
+    }
+  }
+  comb {
+    paced = was_paced;
+    halted = fill_rows == 0 && fresh == 0;
+    idle = drawing == NOTHING && fill_rows == 0 && fresh == 0 && inverts == 0 && pause == 0;
+  }
+  tick {
+    if fresh == 1 {
+      fresh = 0;
+      begin();
+    } else if fill_rows != 0 {
+      fill_step();
+    } else if drawing == NOTHING && inverts != 0 {
+      around_step();
+    } else if pause == 0 {
+      match drawing {
+        NOTHING => { }
+        CLEAR => { wipe_step(); }
+        LINE => { line_step(); }
+        RECT => { rect_step(); }
+        FULL_RECT => {
+          if step == 0 { fill(ax, ay, bx, by); } else { drawing = NOTHING; }
+          step = 1;
+        }
+        OVAL => { for k: u32 in 0..4 { if drawing != NOTHING { oval_step(0); } } }
+        FULL_OVAL => { oval_step(1); }
+        CIRCLE => { circle_step(); }
+        DISC => { disc_step(); }
+        SPRITE | PART => { part_step(); }
+        MAP => { map_step(); }
+        TEXTURE => { texture_step(); }
+        ROUND => { round_step(0); }
+        FULL_ROUND => { round_step(1); }
+        _ => {
+          match step {
+            NEXT => { text_step(); }
+            BEGIN => { begin_character(); }
+            CELLS => { cells_step(); }
+            WIPE => { wipe_step(); }
+            SCROLL => { scroll_step(); }
+            SOUND_PLAY => { if beep == 0 { go_on(tune_at < text_n() && letter(tune_at) != 10 ? tune_at + 1 : tune_at); } }
+            FINISH => { finish_text(); }
+            LEAVE => { leave_text(); }
+            SPILL => { spill_step(); }
+            _ => { sound_step(); }
+          }
+        }
+      }
+    }
+  }
+}

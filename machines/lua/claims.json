@@ -69,6 +69,51 @@
       }
     },
     {
+      "id": "pico8-angles",
+      "subject": "lua_bench_pico8",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the form of Lua that PICO-8 has gives the sines and arc tangents that PICO-8 itself printed: all 4,096 sines of the angles from 0 to a quarter turn in steps of 1/16384 of a turn, and all 2,049 arc tangents of the numbers from 0 to 1 in steps of 1/2048.",
+      "evidence": "trace",
+      "source": {
+        "name": "Two tables in z8lua's source (trigtables.h), beside the programs that printed them in PICO-8",
+        "url": "https://github.com/samhocevar/z8lua/blob/4a7089ea55556aef95a82a618d7bf19c1be1b568/trigtables.h",
+        "revision": "4a7089ea55556aef95a82a618d7bf19c1be1b568",
+        "licence": "WTFPL 2; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/samhocevar/z8lua/blob/4a7089ea55556aef95a82a618d7bf19c1be1b568/trigtables.h"
+        }
+      },
+      "check": "lua-pico8-angles",
+      "expect": {
+        "unit": "table",
+        "total": 2,
+        "passing": 2
+      }
+    },
+    {
+      "id": "pico8-prints-as-z8lua",
+      "subject": "lua_bench_pico8",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the form of Lua that PICO-8 has prints for each of 21 programs exactly the text that z8lua prints, the form of Lua in ZEPTO-8, an open-source player of PICO-8's cartridges that is not PICO-8: results of its operators and functions, the statements that only PICO-8 has, and the messages of 16 errors. The first 128 bits of the SHA-256 of the text are compared. Powers are not among the programs, since z8lua computes them in another way than PICO-8; machines/pico8 compares them with PICO-8 itself.",
+      "evidence": "corpus",
+      "source": {
+        "name": "What z8lua prints for UGM's programs (checks/lua-pico8.ts), recorded by test/pico8-original.test.ts, which builds it from its source",
+        "url": "https://github.com/samhocevar/z8lua/tree/4a7089ea55556aef95a82a618d7bf19c1be1b568",
+        "revision": "4a7089ea55556aef95a82a618d7bf19c1be1b568",
+        "licence": "z8lua: MIT and WTFPL 2, fetched when a test runs and never stored here. UGM's programs: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "z8lua, the form of Lua in ZEPTO-8",
+          "url": "https://github.com/samhocevar/z8lua/tree/4a7089ea55556aef95a82a618d7bf19c1be1b568"
+        }
+      },
+      "check": "lua-pico8",
+      "expect": {
+        "unit": "program",
+        "total": 21,
+        "passing": 21
+      }
+    },
+    {
       "id": "fast-tiers-agree",
       "subject": "lua",
       "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), lua runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that lua uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs lua).",

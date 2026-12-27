@@ -191,6 +191,7 @@ export const LICENCES: Record<string, { name: string; phrases: string[]; source:
   'Amstrad-ROMs': { name: 'Amstrad\'s permission for the ROMs of its computers', phrases: ['Amstrad are happy for emulator writers to include images of our copyrighted', 'as long as the (c)opyright messages are not altered'], source: false },
   'Public-Domain': { name: 'its authors’ statement that it is in the public domain', phrases: ['Public Domain'], source: false },
   'Sharp-X-Series': { name: 'the terms of the Sharp Products Users Forum: free of charge, for Sharp X computers and their emulators only', phrases: ['リーズ上及びそのエミュレータ上でのみ使用できます', '営利を目的 とするいかなる行為も禁止します', '本文書の添付を必ず行って下さい'], source: false, encoding: 'shift_jis' },
+  'WTFPL': { name: 'the Do What The Fuck You Want To Public License, version 2', phrases: ['DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE', 'Version 2, December 2004', 'Everyone is permitted to copy and distribute verbatim or modified'], source: false },
   'Zlib': { name: 'the zlib License', phrases: ['Permission is granted to anyone to use this software for any purpose', 'Altered source versions must be plainly marked as such'], source: false },
 };
 // A licence's text as its phrases are looked for in it, wherever its lines break.

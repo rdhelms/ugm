@@ -1,0 +1,96 @@
+{
+  "machine": "pico8",
+  "original": false,
+  "claims": [
+    {
+      "id": "prints-as-pico8",
+      "subject": "pico8",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the console prints for 11 cartridges the lines that PICO-8 0.2.6b printed for them, 6,415 of 6,416. The cartridges draw circles, lines, ovals, rectangles, sprites, sprites made larger or smaller, textured lines and texts, with pseudo-random arguments, cameras, clipping areas and patterns, and print a hash of each picture; they calculate, turn numbers into texts and texts into numbers; and they print what a text's sounds put into memory. The line that differs is one of 60 pictures of `tline` with 14 bits after the point; why is not known.",
+      "evidence": "trace",
+      "source": {
+        "name": "The test cartridges of picante8, and beside each what PICO-8 0.2.6b printed for it (tests/pico8)",
+        "url": "https://github.com/MustardOS/picante8/tree/70ed664c55b6e53df0b38f7e683865f3a593348f/tests/pico8",
+        "revision": "70ed664c55b6e53df0b38f7e683865f3a593348f",
+        "licence": "GPL-3.0; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/MustardOS/picante8/blob/70ed664c55b6e53df0b38f7e683865f3a593348f/README.md"
+        }
+      },
+      "check": "pico8-recordings",
+      "expect": {
+        "unit": "line",
+        "total": 6416,
+        "passing": 6415
+      }
+    },
+    {
+      "id": "runs-as-zepto8",
+      "subject": "pico8",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the console runs 19 programs for 240 frames as ZEPTO-8 runs them, an open-source player of PICO-8's cartridges that is not PICO-8: 7 cartridges of ZEPTO-8's own, in text and as pictures, and 12 programs of UGM's that call the console's functions with pseudo-random arguments, while pseudo-random buttons of two gamepads are pressed. After every frame all 64 KiB of memory and the picture shown are the same. It also plays 13 sets of pseudo-random sounds and songs with the same samples. The first 128 bits of the SHA-256 of all this are compared. Left out is what ZEPTO-8 does in another way than PICO-8, which checks/pico8-cards.ts lists. Not compared: how long a program takes.",
+      "evidence": "corpus",
+      "source": {
+        "name": "What ZEPTO-8 gives for its cartridges and for UGM's programs and sounds, recorded by test/pico8-original.test.ts, which builds it from its source",
+        "url": "https://github.com/samhocevar/zepto8/tree/b2929a4fe31e5765ef66d7794edd11086b9638b4",
+        "revision": "b2929a4fe31e5765ef66d7794edd11086b9638b4",
+        "licence": "ZEPTO-8 with its cartridges: WTFPL 2; fetched when a check or a test runs and never stored here. UGM's programs and the SHA-256 of the results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "ZEPTO-8",
+          "url": "https://github.com/samhocevar/zepto8/tree/b2929a4fe31e5765ef66d7794edd11086b9638b4"
+        }
+      },
+      "check": "pico8-zepto8",
+      "expect": {
+        "unit": "program",
+        "total": 32,
+        "passing": 32
+      }
+    },
+    {
+      "id": "shows-fake08-pictures",
+      "subject": "pico8",
+      "statement": "On the WebAssembly tier (src/wasm.ts), the console shows after 4 frames, for 39 of the 40 test cartridges of FAKE-08 that the check names, the picture that FAKE-08 keeps beside it, with no pixel of another colour. FAKE-08 does not say what the pictures were taken of. The cartridge that differs takes a part of its program from another file (#include), which is not described.",
+      "evidence": "corpus",
+      "source": {
+        "name": "The test cartridges of FAKE-08 and their pictures (test/carts)",
+        "url": "https://github.com/jtothebell/fake-08/tree/814991a2571ad3970e386cef48f3b148aa1c27b9/test/carts",
+        "revision": "814991a2571ad3970e386cef48f3b148aa1c27b9",
+        "licence": "MIT; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "not-stated",
+          "url": "https://github.com/jtothebell/fake-08/tree/814991a2571ad3970e386cef48f3b148aa1c27b9/test"
+        }
+      },
+      "check": "pico8-fake08",
+      "expect": {
+        "unit": "cartridge",
+        "total": 40,
+        "passing": 39
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "pico8",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), pico8 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that pico8 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs pico8).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "pico8-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

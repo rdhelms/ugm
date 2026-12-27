@@ -1,0 +1,676 @@
+// PICO-8's music and sound effects, and the four channels that they play on.
+//
+// Derived from zepto8 (src/pico8/sfx.cpp, src/synth.cpp, src/filter.cpp; WTFPL 2, revision in about.json), whose author found the shapes
+// of the waves and the effects by measuring sounds that PICO-8 had exported. Every number here is rounded as it is there, so
+// that the samples can be compared one by one. In four places this does what zepto8 evidently means, and not what it does:
+//   - the longer reverberation has its own strength, not that of the shorter one;
+//   - what music would play on a channel after a sound effect is forgotten when the music ends or goes on to its next pattern;
+//   - the music's volume holds for its notes with an instrument of the program's own too;
+//   - there is no channel 4.
+//
+// A sound is 32 notes of 183 samples each, times its speed. A note has a pitch, a volume, one of 8 waves or of 8 other sounds as its
+// instrument, and an effect.
+
+const P8_PAUSE: u32 = 0x5F2F;          // 1: nothing is heard
+const P8_PITCHES: u32[64] = [          // 440 * 2 ^ ((pitch - 33) / 12) Hz
+  0x4282D012, 0x428A9760, 0x4292D518, 0x429B9041, 0x42A4D053, 0x42AE9D37, 0x42B8FF49, 0x42C3FF69, 0x42CFA701, 0x42DC0000,
+  0x42E914F7, 0x42F6F110, 0x4302D012, 0x430A9761, 0x4312D517, 0x431B9041, 0x4324D054, 0x432E9D37, 0x4338FF49, 0x4343FF6B,
+  0x434FA700, 0x435C0000, 0x436914F5, 0x4376F110, 0x4382D012, 0x438A9761, 0x4392D517, 0x439B9041, 0x43A4D054, 0x43AE9D37,
+  0x43B8FF49, 0x43C3FF6A, 0x43CFA700, 0x43DC0000, 0x43E914F7, 0x43F6F110, 0x4402D012, 0x440A9761, 0x4412D517, 0x441B9041,
+  0x4424D054, 0x442E9D37, 0x4438FF49, 0x4443FF6A, 0x444FA700, 0x445C0000, 0x446914F7, 0x4476F110, 0x4482D012, 0x448A9761,
+  0x4492D517, 0x449B9041, 0x44A4D054, 0x44AE9D37, 0x44B8FF49, 0x44C3FF6B, 0x44CFA700, 0x44DC0000, 0x44E914F5, 0x44F6F112,
+  0x4502D012, 0x450A9760, 0x4512D518, 0x451B9041,
+];
+const P8_SOFTER: u32[10] = [           // two filters that make high sounds softer: by 6 dB from 2400 Hz on, by 12 dB from 1000 Hz on
+  0x3F16AFB5, 0xBF0B3C08, 0x3E44F3C1, 0xBF9A015A, 0x3EE166A2,
+  0x3E93F741, 0xBED5C0D9, 0x3E282EA7, 0xBFDB8FF9, 0x3F4046CE,
+];
+
+fn p8_sub(a: u32, b: u32) -> u32 { return f32_add(a, f32_neg(b)); }
+fn p8_size(a: u32) -> u32 { return cat(1'd0, a[30:0]); }
+fn p8_mix(a: u32, b: u32, t: u32) -> u32 { return f32_add(a, f32_mul(p8_sub(b, a), t)); }
+fn p8_part(a: u32) -> u32 { return p8_sub(a, f32_whole(a, 2)); }          // the fraction
+fn p8_part_64(a: u64) -> u64 { return f64_add(a, f64_neg(f64_whole(a, 2))); }
+fn p8_int(a: u64) -> u32 { return f64_int(a)[31:0]; }                       // of a number that is not negative
+fn p8_double(n: u32) -> u64 { return f64_from_int(0, zext(n, 64)); }
+
+// Two straight lines: up from -1 to 1 at `top`, and down again. `rest` is 1 - top.
+fn p8_tilted(t: u32, top: u32, rest: u32) -> u32 {
+  return p8_sub(f32_lt(t, top) == 1 ? f32_div(f32_mul(0x40000000, t), top) : f32_div(f32_mul(0x40000000, p8_sub(0x3F800000, t)), rest), 0x3F800000);
+}
+// top - |slope * t - middle|
+fn p8_triangle(top: u32, slope: u32, t: u32, middle: u32) -> u32 { return p8_sub(top, p8_size(p8_sub(f32_mul(slope, t), middle))); }
+
+// The height of a wave (but for noise) where it has turned `turns` times.
+fn p8_wave(instrument: u3, buzz: u1, turns: u32) -> u32 {
+  let t: u32 = p8_part(turns);
+  let first: u1 = f32_lt(t, 0x3F000000);
+  match instrument {
+    0 => {
+      let r: u32 = p8_triangle(0x3F800000, 0x40800000, t, 0x40000000);
+      if buzz == 0 { return f32_mul(r, 0x3F000000); }
+      return f32_mul(f32_add(f32_mul(r, 0x3F400000), f32_mul(p8_tilted(t, 0x3F600000, 0x3E000000), 0x3E800000)), 0x3F000000);
+    }
+    1 => { return f32_mul(buzz == 1 ? p8_tilted(t, 0x3F79999A, 0x3CCCCCC0) : p8_tilted(t, 0x3F600000, 0x3E000000), 0x3F000000); }
+    2 => {
+      let r: u32 = first == 1 ? t : p8_sub(t, 0x3F800000);
+      let low: u1 = f32_lt(p8_size(p8_sub(f32_mul(0x40000000, p8_part(f32_mul(turns, 0x3F000000))), 0x3F800000)), 0x3F000000);
+      return f32_mul(0x3F272B02, buzz == 1 ? p8_sub(f32_mul(r, 0x3F547AE1), low == 1 ? 0x3DAE147B : 0) : r);
+    }
+    3 => { return f32_lt(t, buzz == 1 ? 0x3ECCCCCD : 0x3F000000) == 1 ? 0x3E800000 : 0xBE800000; }
+    4 => { return f32_lt(t, buzz == 1 ? 0x3E828F5C : 0x3EA1CAC1) == 1 ? 0x3E800000 : 0xBE800000; }
+    5 => {
+      var r: u32 = first == 1 ? p8_triangle(0x40400000, 0x41C00000, t, 0x40C00000) : p8_triangle(0x3F800000, 0x41800000, t, 0x41400000);
+      if buzz == 1 {
+        if first == 1 { r = f32_add(f32_mul(r, 0x40000000), 0x40400000); }
+        r = first == 1 && f32_lt(0xBFF00000, r) == 1 ? p8_sub(f32_mul(r, 0x3E4CCCCD), 0x3F800000) : f32_add(r, 0x3F000000);
+      }
+      return f32_div(r, 0x41100000);
+    }
+    7 => {
+      var r: u32 = p8_triangle(0x40000000, 0x41000000, t, 0x40800000);
+      r = f32_add(r, p8_triangle(0x3F800000, 0x40800000, p8_part(f32_div(f32_mul(turns, 0x42DA0000), 0x42DC0000)), 0x40000000));
+      if buzz == 1 {
+        r = f32_add(r, p8_triangle(0x3E800000, 0x3F800000, p8_part(f32_add(f32_mul(turns, 0x40000000), 0x3F000000)), 0x3F000000));
+        r = f32_add(r, p8_triangle(0x3E000000, 0x3F000000, p8_part(f32_mul(turns, 0x40800000)), 0x3E800000));
+      }
+      return f32_div(r, 0x40C00000);
+    }
+    _ => { return 0; }
+  }
+}
+
+component pico8_sound {
+  in sample: u1;              // the next sample is due; at least 60 ticks after the one before it
+  out level: u16;             // two's complement
+
+  mem ram: u8[65536];
+
+  // What is to be done: whoever holds this component writes the arguments, in two's complement, and then this, which is NOTHING when it
+  // has been done.
+  reg task: u2;
+  const NOTHING: u2 = 0;
+  const EFFECT: u2 = 1;       // 0 sound, or -1 to stop or -2 to end a loop; 1 channel, or -1; 2 first note; 3 how many, or 0
+  const MUSIC: u2 = 2;        // 0 pattern, or -1 to stop; 1 how many milliseconds it takes to be loud, or silent; 2 the channels that it keeps, as bits
+  const SILENCE: u2 = 3;      // all is as in the beginning
+  mem wish: u32[4];
+
+  // What plays, for `stat`.
+  mem playing: u8[4];         // the sound of each channel, or 255
+  mem note: u32[4];           // and where it is in it
+  reg pattern: u32;           // of the music, or -1
+  reg patterns: u32;          // how many have been played, or -1
+  reg pattern_time: u32;      // in notes of speed 1
+
+  const NONE: u8 = 255;
+  const LOUD: u32 = 0x3F000000;
+
+  // ----- memory -----------------------------------------------------------------------------------------------------
+
+  fn sound_at(s: u8) -> u32 { return P8_SOUNDS + zext(s, 32) * 68; }
+  fn note_of(s: u8, n: u32) -> u16 { return cat(ram[sound_at(s) + (n << 1) + 1], ram[sound_at(s) + (n << 1)]); }
+  fn speed_of(s: u8) -> u32 { return ram[sound_at(s) + 65] == 0 ? 1 : zext(ram[sound_at(s) + 65], 32); }
+  fn loop_start(s: u8) -> u32 { return zext(ram[sound_at(s) + 66], 32); }
+  fn loop_end(s: u8) -> u32 { return zext(ram[sound_at(s) + 67], 32); }
+  // Without a loop, the number at its start says how many notes the sound has.
+  fn notes_of(s: u8) -> u32 { return loop_end(s) == 0 && loop_start(s) != 0 && loop_start(s) < 32 ? loop_start(s) : 32; }
+  fn song_byte(p: u32, i: u32) -> u8 { return ram[P8_SONG + ((p & 63) << 2) + i]; }
+
+  // ----- the channels -----------------------------------------------------------------------------------------------
+
+  // Two sounds for each channel: its own (0..3; which one is in `playing`), and the one that is the instrument of its note (4..7).
+  mem custom: u8[4];
+  mem offset: u64[8];         // in notes
+  mem age: u64[8];            // the same, without the jumps of loops
+  mem last_key: u6[8];
+  mem last_loud: u32[8];
+  mem waiting: u8[4];         // the sound that the music goes on with when the sound effect ends
+  mem count: u32[4];          // how many notes are to be played, or 0
+  mem loops: u1[4];
+  mem of_music: u1[4];
+  mem main_wave: u8[4];
+  mem main_key: u8[4];
+
+  // The wave that is made of them: 0..3 of each channel now, 4..7 the one before, which fades.
+  mem w_wave: u3[8];
+  mem w_filters: u8[8];
+  mem w_key: u6[8];
+  mem w_pitch: u32[8];
+  mem w_loud: u32[8];
+  mem w_turns: u32[8];
+  mem w_noise_turns: u32[8];
+  mem w_noise: u32[8];
+  mem w_music: u1[8];
+  mem fade: u32[4];
+
+  reg echo_at: u32;
+  mem echo_2: u32[1464];      // of each channel, 366 samples
+  mem echo_4: u32[2928];
+  mem heard: u32[32];         // by the filters: two samples each into and out of them
+  reg random: u32;
+
+  proc launch(s: u8, c: u32, from: u64, n: u32, music: u1) {
+    playing[c] = s;
+    offset[c] = from;
+    age[c] = 0;
+    count[c] = n;
+    loops[c] = 1;
+    of_music[c] = music;
+    main_wave[c] = 255;
+    main_key[c] = 255;
+    last_key[c] = 24;
+    last_loud[c] = 0;
+  }
+
+  // ----- the music --------------------------------------------------------------------------------------------------
+
+  reg music_offset: u64;
+  reg music_length: u32;
+  reg music_mask: u4;
+  reg music_loud: u32;
+  reg music_step: u32;        // how much louder in a second
+  const STOP: u32 = 0xFF7FFFFF;
+
+  proc set_pattern(p: u32) {
+    // How long it is: as the first channel whose sound does not repeat, or else as the slowest.
+    var long: u32 = 0;
+    var found: u1 = 0;
+    if p < 64 {
+      for c: u32 in 0..4 {
+        let s: u8 = song_byte(p, c) & 0x7F;
+        if s < 64 && found == 0 {
+          let speed: u32 = zext(ram[sound_at(s) + 65], 32);
+          if loop_end(s) > loop_start(s) {
+            if speed * 32 > long { long = speed * 32; }
+          } else {
+            if speed != 0 { long = notes_of(s) * speed; }
+            found = 1;
+          }
+        }
+      }
+    }
+    for c: u32 in 0..4 {
+      waiting[c] = NONE;
+      if of_music[c] == 1 { playing[c] = NONE; }
+      let s: u8 = song_byte(p, c) & 0x7F;
+      if long != 0 && s < 64 { if playing[c] == NONE { launch(s, c, 0, 0, 1); } else { waiting[c] = s; } }
+    }
+    if long == 0 {
+      pattern = 0xFFFFFFFF;
+      patterns = 0xFFFFFFFF;
+      music_mask = 0;
+      music_offset = 0;
+    } else {
+      pattern = p;
+      music_offset = 0;
+      music_length = long;
+    }
+  }
+  proc play_music(p: u32, long: u32, mask: u32) {
+    let fades: u1 = sgt(long, 0);
+    let step: u32 = f32_div(0x447A0000, f32_from_int(0, zext(long, 64)));
+    if p == 0xFFFFFFFF {
+      music_step = fades == 1 ? f32_neg(f32_mul(music_loud, step)) : STOP;
+    } else if p < 64 {
+      patterns = 0;
+      music_mask = mask[3:0];
+      music_loud = fades == 1 ? 0 : 0x3F800000;
+      music_step = fades == 1 ? step : 0;
+      set_pattern(p);
+    }
+  }
+  proc music_forward() {
+    let second: u64 = second_of(0);
+    let now: u64 = f64_add(music_offset, f64_mul(0x405E1F79B4758219, second));
+    var loud: u32 = f32_from_f64(f64_add(f64_from_f32(music_loud), f64_mul(f64_from_f32(music_step), second)));
+    if loud[31] == 1 { loud = 0; }
+    if f32_lt(0x3F800000, loud) == 1 { loud = 0x3F800000; }
+    music_loud = loud;
+    music_offset = now;
+    if music_step[31] == 1 && loud[30:0] == 0 {
+      set_pattern(0xFFFFFFFF);
+    } else if f64_lt(now, p8_double(music_length)) == 0 {
+      var next: u32 = pattern + 1;
+      if song_byte(pattern, 2)[7] == 1 {
+        next = 0xFFFFFFFF;
+      } else if song_byte(pattern, 1)[7] == 1 {
+        // Back to the pattern with which the loop begins, or to the first.
+        next = 0;
+        for i: u32 in 0..64 { if i <= pattern && song_byte(i, 0)[7] == 1 { next = i; } }
+      }
+      patterns = patterns + 1;
+      set_pattern(next);
+    }
+  }
+
+  // ----- sound effects ----------------------------------------------------------------------------------------------
+
+  proc play_effect(s: u32, on: u32, from: u32, n: u32) {
+    let any: u1 = on == 0xFFFFFFFF;
+    if (any == 0 && on > 3) || (slt(s, 64) == 0) || slt(s, 0 - 2) == 1 || sgt(from, 31) == 1 { return; }
+    if s[31] == 1 {
+      for c: u32 in 0..4 {
+        if (any == 1 || on == c) && of_music[c] == 0 { if s[0] == 1 { playing[c] = NONE; } else { loops[c] = 0; } }
+      }
+      return;
+    }
+    // On any channel: the first that is free or plays this sound already; or the first that plays music; or the fastest one.
+    var c: u32 = on;
+    if any == 1 {
+      var free: u32 = 4;
+      var music: u32 = 4;
+      var fast: u32 = 4;
+      var speed: u8 = 255;
+      for i: u32 in 0..4 {
+        if (music_mask >> i)[0] == 0 {
+          if free == 4 && (playing[i] == NONE || playing[i] == s[7:0]) { free = i; }
+          if music == 4 && of_music[i] == 1 { music = i; }
+          if playing[i] != NONE && ram[sound_at(playing[i]) + 65] <= speed {
+            fast = i;
+            speed = ram[sound_at(playing[i]) + 65];
+          }
+        }
+      }
+      c = free != 4 ? free : (music != 4 ? music : fast);
+    }
+    if c == 4 { return; }
+    for i: u32 in 0..4 { if playing[i] == s[7:0] { playing[i] = NONE; } }
+    if playing[c] != NONE && of_music[c] == 1 { waiting[c] = playing[c]; }
+    launch(s[7:0], c, p8_double(from[31] == 1 ? 0 : from), n[31] == 1 ? 0 : n, 0);
+  }
+
+  // ----- a sample ---------------------------------------------------------------------------------------------------
+
+  // Channel by channel, a part of the work in each tick.
+  reg phase: u4;
+  const IDLE: u4 = 0;
+  const SONG: u4 = 1;         // the music goes on
+  const TAKE_UP: u4 = 2;      // and with it what waits for the channel
+  const MAIN: u4 = 3;         // the channel's sound goes on
+  const CUSTOM: u4 = 4;       // the sound that is its instrument does
+  const FIRST: u4 = 5;        // the wave,
+  const SECOND: u4 = 6;       // the second one beside it, if the sound has that
+  const CHANGE: u4 = 7;       // a new note fades in: until then, the wave before it goes on
+  const OLD_FIRST: u4 = 8;
+  const OLD_SECOND: u4 = 9;
+  const ECHO: u4 = 10;
+  const SOFTEN: u4 = 11;
+  reg ch: u2;
+  reg value: u32;
+  reg old_value: u32;
+  reg total: u32;
+  reg quiet: u1;
+  reg sounds: u1;
+  reg restart: u1;
+  reg new_custom: u1;
+  reg factor: u32;
+  reg main_loud: u32;
+  reg echo_short: u32;        // how much of each there is
+  reg echo_long: u32;
+  reg soft_a: u32;
+  reg soft_b: u32;
+
+  // How long a sample lasts on a channel, in seconds.
+  fn second_of(c: u2) -> u64 { return (ram[P8_EFFECTS] >> c)[0] == 1 ? 0x3EF7C6F8C751F177 : 0x3F07C6F8C751F177; }
+
+  // Sound i, which is s, goes on by a sample, and the channel's wave with it.
+  proc go_on(i: u32, s: u8, by: u32, n: u32, music: u1, again: u1) {
+    let c: u32 = zext(ch, 32);
+    let speed: u32 = speed_of(s);
+    let second: u64 = second_of(ch);
+    let rate: u64 = f64_div(0x40D5888000000000, p8_double(183 * speed));     // notes in a second
+    let step: u64 = f64_mul(rate, second);
+    let old: u64 = offset[i];
+    let time: u64 = f64_add(age[i], step);
+    var next: u64 = f64_add(old, step);
+    let start: u32 = loop_start(s);
+    let end: u32 = loop_end(s);
+    let has_loop: u1 = end > start;
+    if has_loop == 1 && again == 1 && f64_lt(next, p8_double(end)) == 0 {
+      next = f64_add(f64_fmod(f64_add(next, f64_neg(p8_double(start))), p8_double(end - start)), p8_double(start));
+    }
+    var last: u32 = n == 0 ? 32 : n;
+    if music == 0 && end == 0 && start != 0 && start < last { last = start; }
+    if has_loop == 0 && music == 0 {
+      var used: u32 = 0;
+      for k: u32 in 0..32 { if note_of(s, k)[11:9] != 0 { used = k + 1; } }
+      if used < last { last = used; }
+    }
+    let has_end: u1 = n != 0 || has_loop == 0;
+    let at: u32 = p8_int(old);
+    if at < 32 {
+      let what: u16 = note_of(s, at);
+      let key: u6 = what[5:0];
+      let part: u64 = p8_part_64(old);
+      let less: u64 = f64_add(0x3FF0000000000000, f64_neg(part));
+      let t: u32 = f32_from_f64(part);
+      let own: u32 = f32_div(f32_from_int(0, zext(what[11:9], 64)), 0x40E00000);
+      var loud: u32 = own;
+      var pitch: u32 = f32_mul(P8_PITCHES[key], by);
+      if what[11:9] != 0 {
+        match what[14:12] {
+          1 => {              // a slide from the note before
+            pitch = p8_mix(P8_PITCHES[last_key[i]], pitch, t);
+            if last_loud[i] != 0 { loud = p8_mix(last_loud[i], loud, t); }
+          }
+          2 => {              // vibrato
+            let wave: u64 = f64_add(p8_part_64(f64_div(f64_mul(0x401E000000000000, old), rate)), 0xBFE0000000000000);
+            pitch = p8_mix(pitch, f32_mul(pitch, 0x3F879C7D), f32_from_f64(f64_add(cat(1'd0, wave[62:0]), 0xBFD0000000000000)));
+          }
+          3 => { pitch = f32_from_f64(f64_mul(f64_from_f32(pitch), less)); }
+          4 => { loud = f32_from_f64(f64_mul(f64_from_f32(loud), part)); }
+          5 => { loud = f32_from_f64(f64_mul(f64_from_f32(loud), less)); }
+          6 | 7 => {          // the four notes of its group in turn
+            let turn: u32 = what[14:12] == 7 ? (speed <= 8 ? 4 : 2) : (speed <= 8 ? 8 : 4);
+            let k: u32 = p8_int(f64_div(f64_mul(f64_mul(p8_double(turn), 0x401E000000000000), old), rate));
+            pitch = P8_PITCHES[note_of(s, (at & 28) + (k & 3))[5:0]];
+          }
+          _ => { }
+        }
+        if (ram[P8_EFFECTS] >> (c + 4))[0] == 1 { pitch = f32_mul(pitch, 0x3F000000); }
+        w_key[c] = key;
+        w_pitch[c] = pitch;
+        w_wave[c] = what[8:6];
+        new_custom = what[15];
+        w_filters[c] = ram[sound_at(s) + 64];
+        w_loud[c] = loud;
+        w_turns[c] = f32_from_f64(f64_add(f64_from_f32(w_turns[c]), f64_mul(f64_from_f32(pitch), second)));
+      }
+      if p8_int(next) != at {
+        last_key[i] = key;
+        last_loud[i] = own;
+      }
+    }
+    offset[i] = next;
+    age[i] = time;
+    if has_end == 1 && f64_lt(time, p8_double(last)) == 0 { if i < 4 { playing[c] = NONE; } else { custom[c] = NONE; } }
+  }
+
+  reg was_wave: u3;           // of the sample before
+  reg was_filters: u8;
+  reg was_key: u6;
+  reg was_pitch: u32;
+  reg was_loud: u32;
+  reg was_turns: u32;
+  reg was_music: u1;
+
+  proc take_up(c: u32) {
+    let s: u8 = waiting[c];
+    if playing[c] == NONE && s != NONE {
+      let from: u64 = f64_div(music_offset, p8_double(speed_of(s)));
+      let start: u64 = p8_double(loop_start(s));
+      waiting[c] = NONE;
+      if loop_end(s) > loop_start(s) && loops[c] == 1 {
+        let beyond: u1 = f64_lt(start, from);
+        launch(s, c, beyond == 1 ? f64_from_f32(f32_from_f64(f64_add(f64_fmod(f64_add(from, f64_neg(start)), p8_double(loop_end(s) - loop_start(s))), start))) : f64_from_f32(f32_from_f64(from)), 0, 1);
+      } else if f64_lt(p8_double(32), from) == 0 {
+        launch(s, c, f64_from_f32(f32_from_f64(from)), 0, 1);
+      }
+    }
+  }
+
+  // What waves 0..3 and 4..7 give at this moment: first the wave itself, then with the second one, and as loud as they are.
+  fn detuned(i: u32) -> u8 { return w_wave[i] == 6 ? 0 : (w_filters[i] >> 3) % 3; }
+  const DETUNE: u32[16] = [
+    0x3F400000, 0x3F80A4AA, 0x3F80A4AA, 0x3F80A4AA, 0x3F80A4AA, 0x3F80A4AA, 0x3F80A4AA, 0x3F7AE148,
+    0x3FC00000, 0x4000A4AA, 0x4000A4AA, 0x4000A4AA, 0x4000A4AA, 0x4080A4AA, 0x4000A4AA, 0x4000A4AA,
+  ];
+  fn wave_1(i: u32) -> u32 { return p8_wave(w_wave[i], w_filters[i][2], w_turns[i]); }
+  fn wave_2(i: u32, first: u32) -> u32 {
+    let d: u8 = detuned(i);
+    var v: u32 = first;
+    if d != 0 {
+      let k: u32 = DETUNE[(zext(d - 1, 32) << 3) + zext(w_wave[i], 32)];
+      v = f32_add(v, f32_mul(p8_wave(d == 2 && w_wave[i] == 5 ? 0 : w_wave[i], w_filters[i][2], f32_mul(w_turns[i], k)), 0x3F000000));
+    }
+    v = f32_mul(v, f32_mul(w_loud[i], w_music[i] == 1 ? f32_mul(music_loud, LOUD) : LOUD));
+    return f32_lt(v, 0xBF800000) == 1 ? 0xBF800000 : (f32_lt(0x3F800000, v) == 1 ? 0x3F800000 : v);
+  }
+  fn noise(i: u32) -> u32 {
+    let t: u32 = p8_part(w_turns[i]);
+    let less: u32 = p8_sub(0x3F800000, f32_div(f32_from_int(0, zext(w_key[i], 64)), 0x427C0000));
+    let v: u32 = f32_mul(f32_mul(w_noise[i], 0x3FC00000), f32_add(0x3F800000, f32_mul(less, less)));
+    return w_filters[i][1] == 0 ? v : f32_mul(v, f32_mul(0x40000000, f32_lt(t, 0x3F000000) == 1 ? t : p8_sub(t, 0x3F800000)));
+  }
+  proc make_noise(i: u32) {
+    let scale: u32 = f32_mul(p8_sub(w_turns[i], w_noise_turns[i]), 0x410DBE26);
+    let next: u32 = ((zext(random, 64) * 48271) % 0x7FFFFFFF)[31:0];
+    let r: u32 = f32_add(0xBF800000, f32_mul(f32_div(f32_from_int(0, zext(next[22:0], 64)), 0x4B000000), 0x40000000));
+    random = next;
+    w_noise[i] = f32_div(f32_add(w_noise[i], f32_mul(scale, r)), f32_add(0x3F800000, scale));
+    w_noise_turns[i] = w_turns[i];
+  }
+
+  fn one_if(b: u1) -> u32 { return b == 1 ? 0x3F800000 : 0; }
+  proc change(c: u32) {
+    let limit: u32 = f32_mul(f32_lt(was_pitch, w_pitch[c]) == 1 ? was_pitch : w_pitch[c], 0x3C23D70A);
+    let louder: u1 = f64_lt(0x3FB999999999999A, f64_from_f32(p8_size(p8_sub(w_loud[c], was_loud))));
+    if louder == 1 || f32_lt(limit, p8_size(p8_sub(w_pitch[c], was_pitch))) == 1 || w_wave[c] != was_wave {
+      if f32_lt(0, fade[c]) == 0 {
+        w_wave[c + 4] = was_wave;
+        w_filters[c + 4] = was_filters;
+        w_key[c + 4] = was_key;
+        w_pitch[c + 4] = was_pitch;
+        w_loud[c + 4] = was_loud;
+        w_turns[c + 4] = was_turns;
+        w_music[c + 4] = was_music;
+        w_noise_turns[c + 4] = was_noise_turns;
+        w_noise[c + 4] = was_noise;
+      }
+      fade[c] = 0x3F800000;
+      w_turns[c] = p8_part(w_turns[c]);
+    }
+    let f: u8 = w_filters[c];
+    echo_short = one_if((f / 24) % 3 == 1);
+    echo_long = one_if((f / 24) % 3 == 2);
+    soft_a = one_if((f / 72) % 3 == 1);
+    soft_b = one_if((f / 72) % 3 == 2);
+    if f32_lt(0, fade[c]) == 1 {
+      w_turns[c + 4] = f32_from_f64(f64_add(f64_from_f32(w_turns[c + 4]), f64_mul(f64_from_f32(w_pitch[c + 4]), second_of(ch))));
+    }
+  }
+  reg was_noise_turns: u32;
+  reg was_noise: u32;
+
+  proc echo(c: u32) {
+    var v: u32 = value;
+    let f: u8 = w_filters[c + 4];
+    let much: u32 = fade[c];
+    let bits: u8 = ram[P8_EFFECTS + 1];
+    var a: u32 = echo_short;
+    var b: u32 = echo_long;
+    if f32_lt(0, much) == 1 {
+      v = p8_mix(v, old_value, much);
+      a = p8_mix(a, one_if((f / 24) % 3 == 1), much);
+      b = p8_mix(b, one_if((f / 24) % 3 == 2), much);
+      soft_a = p8_mix(soft_a, one_if((f / 72) % 3 == 1), much);
+      soft_b = p8_mix(soft_b, one_if((f / 72) % 3 == 2), much);
+      fade[c] = f32_from_f64(f64_add(f64_from_f32(much), f64_neg(f64_mul(0x4060400000000000, second_of(ch)))));
+    }
+    if (bits >> (c + 4))[0] == 1 { a = 0x3F800000; }
+    if (bits >> ch)[0] == 1 { b = 0x3F800000; }
+    let at_2: u32 = c * 366 + echo_at % 366;
+    let at_4: u32 = c * 732 + echo_at;
+    if f32_lt(0, a) == 1 { v = f32_add(v, f32_mul(f32_mul(a, echo_2[at_2]), 0x3F000000)); }
+    if f32_lt(0, b) == 1 { v = f32_add(v, f32_mul(f32_mul(b, echo_4[at_4]), 0x3F000000)); }
+    echo_2[at_2] = v;
+    echo_4[at_4] = v;
+    value = v;
+  }
+  // Filter k of a channel.
+  fn filtered(c: u32, k: u32, v: u32) -> u32 {
+    let h: u32 = (c << 3) + (k << 2);
+    let f: u32 = k * 5;
+    var r: u32 = f32_add(f32_mul(P8_SOFTER[f], v), f32_mul(P8_SOFTER[f + 1], heard[h]));
+    r = f32_add(r, f32_mul(P8_SOFTER[f + 2], heard[h + 1]));
+    r = p8_sub(r, f32_mul(P8_SOFTER[f + 3], heard[h + 2]));
+    return p8_sub(r, f32_mul(P8_SOFTER[f + 4], heard[h + 3]));
+  }
+  proc hear(c: u32, k: u32, v: u32, r: u32) {
+    let h: u32 = (c << 3) + (k << 2);
+    heard[h + 1] = heard[h];
+    heard[h] = v;
+    heard[h + 3] = heard[h + 2];
+    heard[h + 2] = r;
+  }
+  proc soften(c: u32) {
+    let bits: u8 = ram[P8_EFFECTS + 3];
+    let a: u32 = (bits >> (c + 4))[0] == 1 ? 0x3F800000 : soft_a;
+    let b: u32 = (bits >> ch)[0] == 1 ? 0x3F800000 : soft_b;
+    let r: u32 = filtered(c, 0, value);
+    hear(c, 0, value, r);
+    var v: u32 = f32_lt(0, a) == 1 ? p8_mix(value, r, a) : value;
+    let q: u32 = filtered(c, 1, v);
+    hear(c, 1, v, q);
+    if f32_lt(0, b) == 1 { v = p8_mix(v, q, b); }
+    if f32_lt(v, 0xBF7D70A4) == 1 { v = 0xBF7D70A4; }
+    if f32_lt(0x3F7D70A4, v) == 1 { v = 0x3F7D70A4; }
+    let size: u32 = p8_int(f64_from_f32(f32_mul(0x46FFFFFB, p8_size(v))));
+    var s: u32 = v[31] == 1 ? 0 - size : size;
+    let steps: u8 = ram[P8_EFFECTS + 2];
+    if (steps >> ch)[0] == 1 {
+      let k: u32 = (size >> 12) * 0x1249;
+      s = v[31] == 1 ? 0 - k : k;
+    } else if (steps >> (c + 4))[0] == 1 {
+      s = s[31] == 1 ? 0 - (((0x1000 - s) >> 12) * 0x1249) : (s >> 12) * 0x1249;
+    }
+    total = total + sext(s[15:0], 32);
+  }
+
+  proc silence() {
+    for c: u32 in 0..4 {
+      playing[c] = NONE;
+      custom[c] = NONE;
+      waiting[c] = NONE;
+      of_music[c] = 0;
+      note[c] = 0;
+    }
+    pattern = 0xFFFFFFFF;
+    patterns = 0xFFFFFFFF;
+    pattern_time = 0xFFFFFFFF;
+    music_mask = 0;
+  }
+
+  reg begun: u1;
+  reg out_level: u16;
+  comb { level = out_level; }
+  tick {
+    let c: u32 = zext(ch, 32);
+    if begun == 0 {
+      begun = 1;
+      random = 1;
+      silence();
+    }
+    match phase {
+      IDLE => {
+        if sample == 1 { phase = SONG; } else if task != NOTHING {
+          match task {
+            EFFECT => { play_effect(wish[0], wish[1], wish[2], wish[3]); }
+            MUSIC => { play_music(wish[0], wish[1], wish[2]); }
+            _ => { silence(); }
+          }
+          task = NOTHING;
+        }
+      }
+      SONG => {
+        quiet = ram[P8_PAUSE] == 1;
+        total = 0;
+        ch = 0;
+        if ram[P8_PAUSE] != 1 && pattern[31] == 0 { music_forward(); }
+        phase = TAKE_UP;
+      }
+      TAKE_UP => {
+        if quiet == 0 { take_up(c); }
+        was_wave = w_wave[c];
+        was_filters = w_filters[c];
+        was_key = w_key[c];
+        was_pitch = w_pitch[c];
+        was_loud = w_loud[c];
+        was_turns = w_turns[c];
+        was_music = w_music[c];
+        was_noise_turns = w_noise_turns[c];
+        was_noise = w_noise[c];
+        w_wave[c] = 0;
+        w_filters[c] = 0;
+        w_key[c] = 0;
+        w_pitch[c] = 0;
+        w_loud[c] = 0;
+        w_music[c] = 0;
+        new_custom = 0;
+        value = 0;
+        sounds = 0;
+        phase = quiet == 1 ? CHANGE : MAIN;
+      }
+      MAIN => {
+        let before: u64 = offset[c];
+        if playing[c] != NONE {
+          w_music[c] = of_music[c];
+          go_on(c, playing[c], 0x3F800000, count[c], of_music[c], loops[c]);
+        }
+        restart = zext(w_wave[c], 8) != main_wave[c] || zext(w_key[c], 8) != main_key[c] || f64_lt(offset[c], before) || (custom[c] == NONE && p8_int(before) != p8_int(offset[c]));
+        main_wave[c] = zext(w_wave[c], 8);
+        main_key[c] = zext(w_key[c], 8);
+        sounds = f32_lt(0, w_loud[c]);
+        phase = f32_lt(0, w_loud[c]) == 0 ? CHANGE : (new_custom == 1 ? CUSTOM : FIRST);
+      }
+      CUSTOM => {
+        if restart == 1 {
+          custom[c] = zext(w_wave[c], 8);
+          offset[c + 4] = 0;
+          age[c + 4] = 0;
+        }
+        w_turns[c] = was_turns;
+        main_loud = w_loud[c];
+        if custom[c] != NONE { go_on(c + 4, custom[c], f32_div(w_pitch[c], P8_PITCHES[24]), 0, 0, 1); }
+        w_loud[c] = f32_mul(w_loud[c], main_loud);
+        phase = FIRST;
+      }
+      FIRST => {
+        if w_wave[c] == 6 {
+          make_noise(c);
+          value = noise(c);
+        } else {
+          value = wave_1(c);
+        }
+        phase = SECOND;
+      }
+      SECOND => {
+        value = wave_2(c, value);
+        phase = CHANGE;
+      }
+      CHANGE => {
+        change(c);
+        phase = f32_lt(0, fade[c]) == 1 ? OLD_FIRST : ECHO;
+      }
+      OLD_FIRST => {
+        if w_wave[c + 4] == 6 {
+          make_noise(c + 4);
+          old_value = noise(c + 4);
+        } else {
+          old_value = wave_1(c + 4);
+        }
+        phase = OLD_SECOND;
+      }
+      OLD_SECOND => {
+        old_value = wave_2(c + 4, old_value);
+        phase = ECHO;
+      }
+      ECHO => {
+        echo(c);
+        phase = SOFTEN;
+      }
+      _ => {
+        soften(c);
+        note[c] = p8_int(offset[c]);
+        ch = ch + 1;
+        phase = TAKE_UP;
+        if c == 3 {
+          phase = IDLE;
+          echo_at = echo_at == 731 ? 0 : echo_at + 1;
+          out_level = slt(total, 0 - 32767) == 1 ? 0x8001 : (sgt(total, 32767) == 1 ? 0x7FFF : total[15:0]);
+          pattern_time = pattern[31] == 1 ? 0xFFFFFFFF : p8_int(music_offset);
+        }
+      }
+    }
+  }
+}
