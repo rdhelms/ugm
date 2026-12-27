@@ -86,7 +86,7 @@ export class Program {
   }
   private function(name: string): number {
     if (!this.libraries.has(name)) throw new Error(`no library has ${name}`);
-    const at = this.functions.get(name) ?? this.space(4);
+    const at = this.functions.get(name) ?? this.data(words(0, 0)); // in the file: Windows does not look for them in empty memory
     this.functions.set(name, at);
     return at;
   }

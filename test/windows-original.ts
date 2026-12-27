@@ -13,7 +13,7 @@ const [folder] = process.argv.slice(2);
 const known = libraries(readFileSync(new URL('../machines/windows-pc/api.ugm', import.meta.url), 'utf8'));
 if (folder) mkdirSync(folder, { recursive: true });
 console.log(`Windows ${release()}`);
-for (const sheet of SHEETS) {
+for (const sheet of [{ name: 'nothing', make: () => {} }, { name: 'one', make: (p) => { p.value('MulDiv', 7, 9, 2); p.end('x'); } }, ...SHEETS] as typeof SHEETS) {
   const p = program(sheet, known);
   const home = mkdtempSync(join(tmpdir(), 'ugm-windows-'));
   const file = join(home, 'program.exe');
