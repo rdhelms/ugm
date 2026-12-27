@@ -7,9 +7,9 @@
 
 const BASE = 0x400000;
 const PAGE = 0x1000;
-const ROOM = BASE + PAGE;                              // memory that the file does not hold, zero when the program starts
+const PLACE = BASE + PAGE;                             // where the file's own bytes come to be
+const ROOM = PLACE + 0x200000;                         // memory that the file does not hold, zero when the program starts
 const ROOM_BYTES = 0x400000;
-const PLACE = ROOM + ROOM_BYTES;                       // where the file's own bytes come to be
 export const OUT = 'out.bin';
 
 // An argument of a call: a number; a text, for its address, with a zero after it; bytes, for their address; or what the program
@@ -47,6 +47,7 @@ export class Program {
   private readonly told: number;
   private room = ROOM;
   private tells: number;
+  private begun = 0;                                   // where the next case's begins
   private readonly zero: number;
   private readonly log: number;                        // where the next message goes, where they end, and what of its two numbers is kept
   private readonly file: There;
@@ -86,7 +87,7 @@ export class Program {
   }
   private function(name: string): number {
     if (!this.libraries.has(name)) throw new Error(`no library has ${name}`);
-    const at = this.functions.get(name) ?? this.data(words(0, 0)); // in the file: Windows does not look for them in empty memory
+    const at = this.functions.get(name) ?? this.data(words(0, 0)); // a table of one address: where its name is until Windows writes the address
     this.functions.set(name, at);
     return at;
   }
@@ -142,12 +143,17 @@ export class Program {
   }
   // Ends a case: what was told since the case before it belongs to it.
   end(name: string, tidy?: Case['tidy']): void {
-    const from = this.cases.at(-1)?.to ?? 0;
+    const from = this.begun;
+    const written = this.cases.at(-1)?.to ?? 0;
     const to = this.tells - this.told;
     if (this.cases.some((c) => c.name === name)) throw new Error(`two cases are named ${name}`);
     this.cases.push({ name, from, to, tidy });
-    if (to > from) this.call('WriteFile', this.file, this.told + from, to - from, this.space(4), 0);
+    this.begun = to;
+    if (to > written) this.call('WriteFile', this.file, this.told + written, to - written, this.space(4), 0);
   }
+
+  // Leaves out what was told since the last case: it is not what a case compares.
+  drop(): void { this.begun = this.tells - this.told; }
 
   build(): Uint8Array {
     this.call('CloseHandle', this.file);
@@ -182,25 +188,26 @@ export class Program {
     for (const [name, at] of this.functions) {
       const hint = this.data(joined(halves(0), Uint8Array.from([...name, '\0'], (c) => c.charCodeAt(0)))) - BASE;
       const names = this.data(words(hint, 0)) - BASE;
+      words(hint).forEach((b, i) => { this.bytes[at - PLACE + i] = b; });
       tables.push(names, 0, 0, this.text(`${this.libraries.get(name)}.dll`) - BASE, at - BASE);
     }
     const imports = this.data(words(...tables, 0, 0, 0, 0, 0)) - BASE;
     while (this.bytes.length % 512) this.bytes.push(0);
 
     const n = this.bytes.length;
-    const section = (name: string, size: number, at: number, raw: number, from: number, what: number): number[] =>
-      [...[...name.padEnd(8, '\0')].map((c) => c.charCodeAt(0)), ...le(size), ...le(at - BASE), ...le(raw), ...le(from), ...le(0), ...le(0), ...le(0), ...le(what)];
+    if (n > ROOM - PLACE) throw new Error('a program that is longer than it can be');
+    const size = ROOM + ROOM_BYTES - PLACE;
     const directories = new Array<number>(32).fill(0);
     directories[2] = imports;
     directories[3] = tables.length * 4 + 20;
     const head = [
       0x4D, 0x5A, ...new Array<number>(58).fill(0), ...le(64), 0x50, 0x45, 0, 0,
-      ...le(0x14C, 2), ...le(2, 2), ...le(0), ...le(0), ...le(0), ...le(224, 2), ...le(0x10F, 2), // an i386 program that is loaded at BASE
-      ...le(0x10B, 2), 0, 0, ...le(n), ...le(0), ...le(ROOM_BYTES), ...le(PLACE - BASE), ...le(PLACE - BASE), ...le(ROOM - BASE),
+      ...le(0x14C, 2), ...le(1, 2), ...le(0), ...le(0), ...le(0), ...le(224, 2), ...le(0x10F, 2), // an i386 program that is loaded at BASE
+      ...le(0x10B, 2), 0, 0, ...le(n), ...le(n), ...le(size - n), ...le(PLACE - BASE), ...le(PLACE - BASE), ...le(PLACE - BASE),
       ...le(BASE), ...le(PAGE), ...le(512), ...le(4, 2), ...le(0, 2), ...le(0, 2), ...le(0, 2), ...le(4, 2), ...le(0, 2), ...le(0),
-      ...le(PLACE - BASE + ((n + PAGE - 1) & -PAGE)), ...le(512), ...le(0), ...le(2, 2), ...le(0, 2), // a program with windows
+      ...le(PLACE - BASE + size), ...le(512), ...le(0), ...le(2, 2), ...le(0, 2), // a program with windows
       ...le(0x100000), ...le(PAGE), ...le(0x100000), ...le(PAGE), ...le(0), ...le(16), ...directories.flatMap((d) => le(d)),
-      ...section('.room', ROOM_BYTES, ROOM, 0, 0, 0xC0000080), ...section('.ugm', n, PLACE, n, 512, 0xE0000060),
+      ...[...'.ugm\0\0\0\0'].map((c) => c.charCodeAt(0)), ...le(size), ...le(PLACE - BASE), ...le(n), ...le(512), ...le(0), ...le(0), ...le(0), ...le(0xE0000060),
     ];
     return Uint8Array.from([...head, ...new Array<number>(512 - head.length).fill(0), ...this.bytes]);
   }

@@ -389,7 +389,7 @@ const texts: Sheet = {
     p.end('GetStringTypeA of every character');
     for (const how of [0x100, 0x200, 0x400]) {
       p.value('LCMapStringA', 0x409, how, all, 255, how === 0x400 ? 0 : p.tell(256), how === 0x400 ? 0 : 256);
-      if (how === 0x400) p.end('the length of what texts are sorted by', () => new Uint8Array(0));
+      if (how === 0x400) p.drop();
       else p.end(`LCMapStringA ${how}`);
     }
     p.value('MultiByteToWideChar', 1252, 0, all, 255, p.tell(512), 256);
@@ -697,7 +697,7 @@ const windows: Sheet = {
   name: 'windows',
   make(p) {
     kind(p, 'plain', false);
-    p.end('a class of windows', () => new Uint8Array(0));
+    p.drop();
     const top = window(p, 'plain', 'the title', POPUP | VISIBLE, 100, 80, 300, 200);
     const boxes = (h: There): void => {
       p.value('GetWindowRect', h, p.tell(16));
@@ -801,7 +801,7 @@ const messages: Sheet = {
   make(p) {
     kind(p, 'noting', true);
     kind(p, 'noting two', true, 8);
-    p.end('classes', () => new Uint8Array(0));
+    p.drop();
     p.messages(40);
     const top = window(p, 'noting', 'title', POPUP, 100, 80, 300, 200);
     p.end('the messages of a window that is made', known);
@@ -824,7 +824,7 @@ const messages: Sheet = {
     p.value('SendMessageA', child, 0x84, 0, 0);
     p.value('SendMessageA', top, 0x20, top, 1);
     p.value('SendMessageA', top, 0x400, 1, 2);
-    p.end('what a window answers', () => new Uint8Array(0));
+    p.drop();
     const queue = (n: number): void => {
       for (let i = 0; i < n; i++) {
         const m = p.space(28);
