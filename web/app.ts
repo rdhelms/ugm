@@ -32,7 +32,7 @@ import { pixelAt, shownSize } from './picture.ts';
 import { Steps } from './steps.ts';
 import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, filesForGame, makeStorages, takesFolder, zipFolder, type FolderFile, type Offered, type Setup, type Setups } from './setup.ts';
 import { cabinetPads, contentOf, nearestSet } from './sets.ts';
-import { anyWays, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type Machine, type OpenedFile, type Way } from './ways.ts';
+import { anyWays, asksOf, asOneGame, byName, checkedBy, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, sortFiles, waysToPlay, type Asked, type Machine, type OpenedFile, type Way } from './ways.ts';
 import { sha256 } from '../src/sha256.ts';
 import { allFiles, bpbOf, sameFilesOn, volumeStart } from './fat.ts';
 import { changesFrom, withChanges } from '../src/content.ts';
@@ -129,6 +129,7 @@ let opened: Opened | null = null;
 let opening: { sources: Source[]; lensFiles: Source[]; label: string; content: Content; roots: string[] | null; game: Game | null; fill: Fill | null; resume: boolean } | null = null;
 let setupError: string | null = null; // why the open machine's setup could not be made
 let wantRunning = true;
+let filled = false; // whether the open machine has been given all that it starts with, so that it can run
 let controls: Controls | null = null;
 const screens = new Map<string, CanvasRenderingContext2D>();
 let speakers = new Map<string, { context: AudioContext; gain: GainNode }>();
@@ -148,6 +149,7 @@ function open(sources: Source[], label: string, root: string | null = null, cont
   if (room && together.plan) room.leave();
   delete document.body.dataset.ready; // set again once the description is open, its input is mapped, and its machine is where it starts or goes on from
   opens++;
+  filled = false;
   show('player');
   const game = more.game ?? null;
   el('name').textContent = game?.name ?? label;
@@ -156,6 +158,7 @@ function open(sources: Source[], label: string, root: string | null = null, cont
   el('about-game').textContent = about ?? '';
   document.title = `${game?.name ?? label}${game?.changed ? `, ${game.changed.name}` : ''} · Play · UGM`;
   showWatch(null);
+  if (document.body.classList.contains('waiting')) el('needs').replaceChildren(make('span', { role: 'status' }, 'Starting…')); // until renderNeeds
   opening = { sources, lensFiles, label, content, roots, game, fill: more.fill ?? null, resume: more.resume ?? false };
   const chosen = root ?? roots?.[0] ?? null;
   showRoots(roots ?? [], chosen);
@@ -310,34 +313,46 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   post({ t: 'speed', factor: speedFactor() });
   post({ t: 'rewind-budget', bytes: rewindBudget() });
   post({ t: 'run-ahead', frames: Number(el<HTMLSelectElement>('run-ahead').value) });
-  post({ t: 'ready', of });
+  filled = opens === of;
   if (wantRunning) post({ t: 'run' });
   else requestView();
   el('together-panel').hidden = padsOf(info).length < 2 && room === null && roomAsked === null;
   if (room && together.hello) void answerHello();
+  post({ t: 'ready', of });
   // What a game loaded includes all that its machine loads when it is opened by itself.
   void keepOpened([...new Set([openedAt, location.search, ...(o.game ? [playAddress(o.game.machine)] : [])])].filter((a) => a !== ''), [...loadedHere(), ...loaded]);
   void renderAlike(o); // after that, so that the pictures it loads are not kept as the game's
 }
 
-// Below the panels of a game that the library offers ready to play: the next ones there of its first genre, after the last
-// of which come the first, so that a person can go from one to the next through them all.
+// Games beside what is open. Below the panels of a game that the library offers ready to play: the next ones there of its first
+// genre, after the last of which come the first, so that a person can go from one to the next through them all. On the page of a
+// machine with no game open: those that UGM serves for it and those that their owners let anyone download.
 const ALIKE = 4;
 async function renderAlike(o: Opened): Promise<void> {
   const list = readyToPlay(machines);
   const played = servedGame(o.game);
   const made = [...descriptions].find(([, d]) => d.sources === o.sources)?.[0];
+  const machine = work || o.game ? undefined : listingOf(made ?? '');
   const at = work || o.game?.changed ? -1 : list.findIndex(({ machine, game }) => (game ? game.name === played?.name : machine.name === made));
   const genre = at < 0 ? undefined : playedOf(list[at])?.genres[0];
   const others = genre === undefined ? [] : [...list.slice(at + 1), ...list.slice(0, at)].filter((r) => playedOf(r)?.genres.includes(genre));
-  el('alike').hidden = others.length === 0 || !navigator.onLine;
+  const its = machine ? machine.games.length + machine.offered.length : 0;
+  el('alike').hidden = (others.length === 0 && its === 0) || !navigator.onLine;
   if (el('alike').hidden) return;
-  const all = choicesAmong(list.map(playedOf)).find(({ choice }) => choice === genre)!;
   await learnPictures().catch(() => {}); // the cards then have none
-  el<HTMLAnchorElement>('alike-all').href = `?ready=${all.choice}#ready`;
-  el('alike-all').textContent = `All ${all.n} ${all.words.toLowerCase()} games`;
-  el('alike-games').replaceChildren(...others.slice(0, ALIKE).map(readyCard));
-  for (const a of el('alike').querySelectorAll('a')) a.onclick = leaveBy;
+  if (opened !== o) return;
+  if (machine && its > 0) {
+    el('alike-title').textContent = 'Free games for this machine';
+    el('alike-all').textContent = '';
+    el('alike-games').replaceChildren(...machine.games.map((game) => servedCard({ game, machine }, true)), ...machine.offered.map((game) => offeredCard({ game, machine }, true)));
+  } else {
+    const all = choicesAmong(list.map(playedOf)).find(({ choice }) => choice === genre)!;
+    el('alike-title').textContent = 'More like this';
+    el<HTMLAnchorElement>('alike-all').href = `?ready=${all.choice}#ready`;
+    el('alike-all').textContent = `All ${all.n} ${all.words.toLowerCase()} games`;
+    el('alike-games').replaceChildren(...others.slice(0, ALIKE).map(readyCard));
+  }
+  for (const a of el('alike').querySelectorAll<HTMLAnchorElement>('a:not([target])')) a.onclick = leaveBy;
 }
 
 // The person's keys and controls for the open description: those they keep for its root, and the description's defaults
@@ -739,6 +754,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'error':
       if (work) showCheck({ error: m.message, at: m.at, ok: '' });
       showError(m.message);
+      filled = opened !== null; // what does not open leaves the machine that was open
       return viewBack();
     case 'frame':
       if (!videoSteps.has(m.name)) return;
@@ -960,7 +976,6 @@ async function renderContent(): Promise<void> {
   void refreshReport();
   const body = el('content').querySelector('tbody')!;
   const rows: HTMLTableRowElement[] = [];
-  const missing: string[] = []; // media storages that hold nothing
   for (const m of o.info.media) {
     const kept = await store.get<{ file: string; bytes: FileBytes }>(keyOf.media(o, m.name));
     const input = make('input', { type: 'file', multiple: true });
@@ -975,7 +990,6 @@ async function renderContent(): Promise<void> {
     };
     const forget = make('button', { textContent: 'Forget', disabled: !kept, className: 'button small' });
     forget.onclick = () => void store.remove(keyOf.media(o, m.name)).then(renderContent);
-    if (!kept && !own(o, m.name) && !m.optional) missing.push(m.name);
     rows.push(make('tr', {}, make('td', {}, 'media'), make('td', {}, m.name), make('td', {}, `up to ${m.bytes} bytes`),
       make('td', {}, kept ? `${kept.file}, ${kept.bytes.length} bytes` : describeOwn(o, m.name)),
       make('td', { className: 'actions-cell' }, make('label', { className: 'button small', title: 'Loaded at the current tick; Reset restarts with it' }, 'Supply…', input), ' ', forget)));
@@ -1009,80 +1023,259 @@ async function renderContent(): Promise<void> {
       make('td', { className: 'actions-cell' }, ...file, forget)));
   }
   body.replaceChildren(...rows);
-  // What the machine still needs, in plain words, with a way to supply each: the file chosen here is kept like one
-  // supplied under Game files, and the machine starts again from its first tick with it.
+  await renderNeeds();
+}
+
+// ----- what the machine needs before it can run ---------------------------------------------------------------
+
+// While a media storage of the open machine that must have content has none, its place on the page asks for what is missing, in
+// plain words, with a way to give each: the machine then starts by itself with it. The rest of the page waits (body.waiting).
+let needsSay: string | null = null; // what the page says of the files last given here
+const lower = (name: string): string => name.replace(/^(An?|The) /, (a) => a.toLowerCase());
+const upper = (name: string): string => name.replace(/^./, (c) => c.toUpperCase());
+
+// A button that takes files, with what it does with them.
+function takesFiles(words: string, className: string, then: (input: HTMLInputElement) => Promise<void>, props: Record<string, unknown> = {}): HTMLLabelElement {
+  const input = make('input', { type: 'file', hidden: true, multiple: true, ...props });
+  input.onclick = makeReady;
+  input.onchange = () => void then(input).catch((e: Error) => showError(notOpened(e)));
+  return make('label', { className }, words, input);
+}
+
+// The name of the file that the person has given for what the setup asks, or null.
+async function heldFor(all: Setups, setup: Setup, chosen: SetupGame, a: Asked): Promise<string | null> {
+  const st = setup.storages[a.storage];
+  if (st.file !== null) return (await store.has(keyOf.setupFile(all.files[st.file].sha256))) ? all.files[st.file].name : null;
+  const given = chosen.gives?.[a.storage] ?? await sameFile(all, st.sameForEveryGame, a.storage);
+  return given && (await store.has(keyOf.setupFile(given.sha256))) ? (a.ofSet ? chosen.name : undefined) ?? given.file : null;
+}
+const gameChosen = async (o: Opened, setup: Setup): Promise<SetupGame> => (await store.get<SetupGame>(keyOf.setupGame(o, setup.name))) ?? { folder: '', files: [], command: '' };
+
+async function renderNeeds(): Promise<void> {
+  const o = opened;
+  if (!o) return;
+  const setup = setups && setupOf(o.root);
+  // The media storages that hold nothing and should, but not those that the setup leaves empty.
+  const missing: string[] = [];
+  for (const m of o.info.media) if (!m.optional && (!setup || (m.name in setup.storages && !setup.storages[m.name].optional)) && !own(o, m.name) && !(await store.has(keyOf.media(o, m.name)))) missing.push(m.name);
+  const parts = missing.length === 0 ? [] : setup ? await setupNeeds(o, setups!, setup) : contentNeeds(o, missing);
+  if (opened !== o) return;
   const needs = el('needs');
+  const at = needs.contains(document.activeElement);
   needs.hidden = missing.length === 0;
-  if (missing.length > 0 || setupError !== null) el<HTMLDetailsElement>('setup-panel').open = true;
-  const setup = setupOf(o.root);
-  if (setup && setups && missing.length > 0) {
-    // A setup that waits for one file alone, or for a game's folder alone, starts with it.
-    const all = setups;
-    const kept = await store.get<SetupGame>(keyOf.setupGame(o, setup.name));
-    const chosen: SetupGame = { folder: '', files: [], command: '' };
-    const way: Way = { machine: all.machine, setup, gives: {}, disks: [], folder: false, checked: 0, instead: [] };
-    const lacks = await lacking(all, setup, chosen);
-    const [storage] = gameStorages(setup);
-    if (lacks.length === 1 && storage !== undefined && lacks[0] === setup.storages[storage].given) {
-      const input = make('input', { type: 'file', hidden: true, multiple: true });
-      input.onchange = async () => {
-        const f = await chosenOne(input);
-        if (f) await openWay({ ...way, gives: { [storage]: f } }, [], f.name, rootValues(o.root));
-      };
-      needs.replaceChildren(make('span', {}, `This needs ${lacks[0]} to run. UGM doesn't include one, so load a file you own. It stays in your browser.`),
-        make('label', { className: 'button small primary' }, 'Load a file…', input));
-      return;
-    }
-    if (lacks.length === 1 && Object.values(setup.storages).some((st) => st.folder)) {
-      const opens = (words: string, input: HTMLInputElement, read: () => Promise<OpenedFile[]>) => {
-        input.onchange = () => void (async () => {
-          const name = input.files![0].webkitRelativePath.split('/')[0] || input.files![0].name;
-          const files = await read();
-          const [found] = waysToPlay(files, [{ ...listingOf(all.machine), setups: { ...all, setups: [setup] } }]);
-          await openWay(found ?? { ...way, folder: true }, files, name, rootValues(o.root));
-        })().catch((e: Error) => showError(notOpened(e)));
-        return make('label', { className: 'button small primary' }, words, input);
-      };
-      const folder = make('input', { type: 'file', hidden: true, multiple: true });
-      folder.setAttribute('webkitdirectory', '');
-      const archive = make('input', { type: 'file', hidden: true, accept: '.zip,application/zip' });
-      const buttons = [opens('Open its folder…', folder, () => readFiles(chosenFiles(folder))),
-        opens('Open its .zip…', archive, async () => ownEntries((await unpacked(await readFile(archive.files![0]))).files)),
-        ...gameStorages(setup).map((name) => {
-          const input = make('input', { type: 'file', hidden: true, multiple: true, dataset: { opens: name } });
-          input.onchange = async () => {
-            const f = await chosenOne(input);
-            if (f) await openWay({ ...way, gives: { [name]: f } }, [], f.name, rootValues(o.root));
-          };
-          return make('label', { className: 'button small' }, `Open ${setup.storages[name].given}…`, input);
-        })];
-      const programs = kept && setup.command !== null ? await programsOf(setup, folderFiles(kept.files).kept, {}, kept.folder) : [];
-      const again = make('button', { className: 'button small primary', textContent: `Start ${kept?.folder}…` });
-      again.onclick = () => askProgram(gameName(kept!.folder), programs, (command) => void playWay({ ...way, folder: true }, kept!, command, rootValues(o.root)));
-      needs.replaceChildren(make('span', {}, `Open ${setup.name.replace(/^(An?) /, (a) => a.toLowerCase())} of your own. UGM doesn't include one, and yours stays in your browser.`),
-        make('span', { className: 'row' }, ...(programs.length > 0 ? [again] : []), ...buttons));
-      return;
-    }
-    const go = make('button', { className: 'button small primary', textContent: 'Set it up…' });
-    go.onclick = () => openPanel('setup-panel').scrollIntoView({ block: 'start', behavior: 'smooth' });
-    const sources = Object.values(setup.storages);
-    const asks = [sources.some((st) => st.file !== null) ? 'files you supply' : '', sources.some((st) => st.folder) ? 'your game\'s folder' : '', ...sources.flatMap((st) => (st.given === null ? [] : [st.given]))].filter((a) => a !== '');
-    needs.replaceChildren(make('span', {}, `Set it up to play ${setup.name.replace(/^A /, 'a ')}${asks.length === 0 ? '' : ` with ${asks.join(' and ')}, which UGM doesn't include; ${asks.length === 1 && asks[0] !== 'files you supply' ? 'it stays' : 'they stay'} in your browser`}.`), go);
-    return;
+  document.body.classList.toggle('waiting', missing.length > 0);
+  if (setupError !== null) el<HTMLDetailsElement>('setup-panel').open = true;
+  const say = needsSay ?? (setupError === null ? null : `It can’t start: ${setupError}.`);
+  needs.replaceChildren(...parts, ...(say === null || missing.length === 0 ? [] : [make('p', { className: 'needs-said', role: 'status' }, say)]));
+  if (at) needs.querySelector<HTMLElement>('.button')?.focus();
+  // A machine that waits for a game shows the games that it has first.
+  if (missing.length > 0) el('view-play').prepend(el('alike'));
+  else el('view-play').append(el('alike'));
+  refit();
+}
+
+// Of a description that no setups.json says how to set up: a file for each storage, kept like one supplied under Game files.
+function contentNeeds(o: Opened, missing: string[]): HTMLElement[] {
+  return [make('strong', { className: 'needs-title' }, missing.length === 1 ? 'It needs a file to run' : 'It needs some files to run'),
+    make('span', {}, `This needs ${series(missing.map((name) => `a ${name} file`))}. UGM doesn’t include ${missing.length === 1 ? 'one, so open a file you own. It stays' : 'them, so open files you own. They stay'} in your browser.`),
+    make('span', { className: 'row' }, ...missing.map((name) => takesFiles(missing.length === 1 ? 'Open a file…' : `Open a ${name} file…`, 'button small primary', async (input) => {
+      const f = await chosenOne(input);
+      if (!f) return;
+      await store.put(keyOf.media(o, name), { file: f.name, bytes: f.bytes });
+      restart();
+    })))];
+}
+
+async function setupNeeds(o: Opened, all: Setups, setup: Setup): Promise<HTMLElement[]> {
+  const chosen = await gameChosen(o, setup);
+  const title = (words: string) => make('strong', { className: 'needs-title' }, words);
+  const say = (...words: (Node | string)[]) => make('span', {}, ...words);
+  const row = (...buttons: HTMLElement[]) => make('span', { className: 'row' }, ...buttons);
+  const choice = make('select', { id: 'needs-setup' }, ...all.setups.map((x) => make('option', { value: x.name, textContent: x.name, selected: x === setup })));
+  choice.onchange = () => {
+    needsSay = null;
+    chooseSetup(o, all, choice.value, chosen);
+  };
+  const others = all.setups.length < 2 ? [] : [make('label', { className: 'field' }, 'Set up to play', choice)];
+  if (Object.values(setup.storages).some((st) => st.folder)) return [...await folderNeeds(o, all, setup, chosen), ...others];
+
+  const asks = await Promise.all(asksOf(all, setup).map(async (a) => ({ ...a, had: await heldFor(all, setup, chosen, a) })));
+  const lacks = asks.filter((a) => a.had === null && !a.optional);
+  const games = asks.filter((a) => !a.own);
+  const without = lacks.length === 0 && games.length > 0 && games.every((a) => a.had === null); // it plays without a game too
+  const start = (words: string, className: string) => {
+    const b = make('button', { className, textContent: words });
+    b.onclick = () => void startGiven(o, all, setup, true);
+    return b;
+  };
+  if (lacks.length === 0 && !without) return [title(games.length === 0 ? setup.name : `Start ${chosen.name ?? gameName(games.find((a) => a.had !== null)!.had!)}`),
+    row(start('Start', 'button small primary'), ...(games.length === 0 ? [] : [takesFiles('Open another game…', 'button small', (input) => giveHere(chosenFiles(input), null))])), ...others];
+  const one = without ? games[0] : lacks.length === 1 && !lacks[0].own && games.filter((a) => !a.optional).length === 1 ? lacks[0] : null;
+  if (one) {
+    return [title('Open a game of your own'),
+      say(`${upper(one.name)}${one.more === '' ? '' : ` (${one.more})`}${one.ofSet || /\.zip/.test(one.more) ? '' : ', or a .zip of it'}. Your file stays in your browser.`),
+      row(takesFiles('Open a game…', 'button small primary', (input) => giveHere(chosenFiles(input), null)), ...(without ? [start('Start without one', 'button small')] : [])), ...others];
   }
-  needs.replaceChildren(...(missing.length === 0 ? [] : [
-    make('span', {}, `This needs ${series(missing.map((name) => `a ${name} file`))} to run. ${missing.length === 1 ? "UGM doesn't include one, so load a file you own. It stays" : "UGM doesn't include them, so load files you own. They stay"} in your browser.`),
-    ...missing.map((name) => {
-      const input = make('input', { type: 'file', hidden: true, multiple: true });
-      input.onchange = async () => {
-        const f = await chosenOne(input);
-        if (!f) return;
-        await store.put(keyOf.media(o, name), { file: f.name, bytes: f.bytes });
-        restart();
+  const shown = asks.filter((a) => !a.optional || a.had !== null);
+  return [title(shown.some((a) => a.had !== null) ? (lacks.length === 1 ? 'One file to go' : `${lacks.length} files to go`) : 'Open a game of your own'),
+    say(`The machine needs ${shown.length === 1 ? 'this file' : 'these files'}, which UGM doesn’t include. ${shown.length === 1 ? 'It stays' : 'They stay'} in your browser${shown.some((a) => a.own) ? ', and you give what is the machine’s own only once' : ''}.`),
+    make('ul', { className: 'needs-list' }, ...shown.map((a) => make('li', { dataset: { needs: a.storage, had: String(a.had !== null) } },
+      make('span', { className: 'needs-what' }, make('strong', {}, setup.storages[a.storage].file === null ? upper(a.name) : a.name), ' ', make('span', { className: 'note', title: a.more }, a.had !== null ? (a.had === a.name ? 'You have given it.' : `You gave ${a.had}.`) : upper(a.more))),
+      make('span', { className: 'needs-does' }, ...(a.had === null && a.from ? [make('a', { className: 'button small quiet', href: a.from, target: '_blank', rel: 'noopener noreferrer' }, 'Get it')] : []),
+        takesFiles(a.had === null ? 'Open…' : 'Another…', a.had === null ? 'button small' : 'button small quiet', (input) => giveHere(chosenFiles(input), a.storage), { ariaLabel: a.name }))))),
+    ...(lacks.length < 2 ? [] : [row(takesFiles('Open these files…', 'button small primary', (input) => giveHere(chosenFiles(input), null))), make('span', { className: 'note' }, 'Choose them all together: UGM tells which is which.')]),
+    ...others];
+}
+
+// Of a setup that takes a game's folder.
+async function folderNeeds(o: Opened, all: Setups, setup: Setup, kept: SetupGame): Promise<HTMLElement[]> {
+  const way: Way = { machine: all.machine, setup, gives: {}, disks: [], folder: false, checked: 0, instead: [] };
+  const takes = (words: string, props: Record<string, unknown>, read: (input: HTMLInputElement) => Promise<OpenedFile[]>) => takesFiles(words, 'button small primary', async (input) => {
+    if (!input.files?.length) return;
+    const name = input.files[0].webkitRelativePath.split('/')[0] || input.files[0].name;
+    const files = await read(input);
+    const [found] = waysToPlay(files, [{ ...listingOf(all.machine), setups: { ...all, setups: [setup] } }]);
+    await openWay(found ?? { ...way, folder: true }, files, name, chosenValues());
+  }, props);
+  const folder = takes('Open its folder…', {}, (input) => readFiles(chosenFiles(input)));
+  folder.querySelector('input')!.setAttribute('webkitdirectory', '');
+  const buttons = [folder,
+    takes('Open its .zip…', { multiple: false, accept: '.zip,application/zip' }, async (input) => ownEntries((await unpacked(await readFile(input.files![0]))).files)),
+    ...gameStorages(setup).map((name) => takesFiles(`Open ${setup.storages[name].given}…`, 'button small', async (input) => {
+      const f = await chosenOne(input);
+      if (f) await openWay({ ...way, gives: { [name]: f } }, [], f.name, chosenValues());
+    }, { dataset: { opens: name } }))];
+  const programs = setup.command === null ? [] : await programsOf(setup, folderFiles(kept.files).kept, {}, kept.folder);
+  const again = make('button', { className: 'button small primary', textContent: `Start ${kept.folder}…` });
+  const play = (command: string) => void playWay({ ...way, folder: true }, kept, command, chosenValues());
+  again.onclick = () => (programs.length === 0 ? play('') : askProgram(gameName(kept.folder), programs, play));
+  return [make('strong', { className: 'needs-title' }, `Open ${lower(setup.name)} of your own`), make('span', {}, 'Your files stay in your browser.'),
+    make('span', { className: 'row' }, ...(kept.files.length > 0 ? [again] : []), ...buttons)];
+}
+
+// Keeps a file for one of the setup's storages. disks: the game's other disks.
+async function keepFor(o: Opened, all: Setups, setup: Setup, storage: string, f: OpenedFile, disks: OpenedFile[] = []): Promise<void> {
+  const st = setup.storages[storage];
+  if (st.file !== null) return store.put(keyOf.setupFile(all.files[st.file].sha256), f.bytes);
+  const game = await gameChosen(o, setup);
+  const gives = { ...game.gives, [storage]: await keepGiven(all, setup, storage, f) };
+  await store.put(keyOf.setupGame(o, setup.name), st.sameForEveryGame ? { ...game, gives } : { ...theirOwn(game), gives, disks: disks.map((d) => ({ file: d.name.split(/[/\\]/).at(-1)!, bytes: d.bytes })) });
+}
+
+// Starts the setup once it lacks nothing, and else shows what it still lacks. asked: the person asks for it, so that it also
+// starts without a game where it can.
+async function startGiven(o: Opened, all: Setups, setup: Setup, asked = false): Promise<void> {
+  const chosen = await gameChosen(o, setup);
+  const games = gameStorages(setup);
+  const ready = (await lacking(all, setup, chosen)).length === 0 && (asked || games.some((name) => chosen.gives?.[name]));
+  const why = ready ? await startChosen(o, all, setup, chosen) : null;
+  if (ready && why === null) return;
+  if (why !== null) needsSay = `It can’t start: ${why}.`;
+  await renderSetup();
+}
+
+// Opens files that the person dropped on the page: for the open machine while it waits for some, and else for whichever
+// machine plays them.
+const openHere = (given: Named[]): Promise<void> => {
+  const setup = opened && setups && setupOf(opened.root);
+  const waits = document.body.dataset.view === 'player' && document.body.classList.contains('waiting') && setup && !Object.values(setup.storages).some((st) => st.folder);
+  return waits ? giveHere(given, null) : openFiles(given);
+};
+
+// Takes files for the open machine, which waits for some: the machine's own for their storages, and the rest as a game. storage:
+// the one that a file is for, when the person says so. What is for another machine opens on that one, when the person agrees.
+async function giveHere(given: Named[], storage: string | null): Promise<void> {
+  const o = opened!, all = setups!, setup = setupOf(o.root)!;
+  if (given.length === 0) return;
+  needsSay = null;
+  showError(null);
+  keepForGood();
+  const list = await readFiles(given);
+  if (list.some((f) => isSaves(f) || f.name.toLowerCase().endsWith(PLAY_FILE) || f.name.endsWith('.ugm'))) return openFiles(given);
+  const here = (of: Setup[]): Machine => ({ name: all.machine, drives: listingOf(all.machine).drives, setups: { ...all, setups: of } });
+  const files = await contentsOf(list, [here(all.setups)]);
+  if (files === null) return;
+  const says = (text: string) => {
+    needsSay = text;
+    return renderNeeds();
+  };
+  if (files.length === 0) return says('There is no file in it.');
+  const called = calledOf(list, files) ?? files[0].name;
+  if (storage !== null && files.length === 1 && !setup.storages[storage].ofSet) {
+    const st = setup.storages[storage];
+    const bytes = files[0].bytes.length.toLocaleString('en');
+    if (st.file !== null && !isFile(all.files[st.file], files[0].bytes)) return says(`${called} is not ${all.files[st.file].name} as its publisher has it.`);
+    const sizes = st.sameForEveryGame && st.knownBy.every((c) => c.bytes !== null) ? st.knownBy.flatMap((c) => c.bytes!) : [];
+    if (sizes.length > 0 && !sizes.includes(files[0].bytes.length)) return says(`${called} is not it: it has ${bytes} bytes, and not ${series([...new Set(sizes)].map((n) => n.toLocaleString('en'))).replace(/ and /, ' or ')}.`);
+    await keepFor(o, all, setup, storage, files[0]);
+    return startGiven(o, all, setup);
+  }
+  // The machine's own files, as far as the files themselves tell.
+  let rest = files;
+  const lacks = async () => {
+    const chosen = await gameChosen(o, setup);
+    const asks = await Promise.all(asksOf(all, setup).map(async (a) => ((await heldFor(all, setup, chosen, a)) === null ? [a] : [])));
+    return asks.flat();
+  };
+  for (;;) {
+    const open = await lacks();
+    const { own, unsure, rest: left } = sortFiles(all, setup, open.map((a) => a.storage), rest);
+    for (const [name, f] of Object.entries(own)) await keepFor(o, all, setup, name, f);
+    rest = [...unsure.map((x) => x.file), ...left];
+    if (unsure.length === 0) break;
+    const [{ file, storages }] = unsure;
+    const where = await askWhich(file.name, open.filter((a) => storages.includes(a.storage)));
+    rest = rest.filter((f) => f !== file);
+    if (where !== null) await keepFor(o, all, setup, where, file);
+  }
+  if (rest.length === 0) return startGiven(o, all, setup);
+
+  // The game.
+  const takes = (await lacks()).filter((a) => !a.own);
+  const play = async (ways: Way[]): Promise<void> => {
+    if (ways.length > 1) {
+      askWay(called, ways, rest, [here(all.setups)]);
+      return renderSetup();
+    }
+    const [w] = ways;
+    if (w.setup !== setup || w.set || w.folder || gameStorages(setup).length < 2) return openWay(w, rest, called, w.setup === setup ? chosenValues() : {});
+    for (const [name, f] of Object.entries(w.gives)) await keepFor(o, all, setup, name, f, w.disks);
+    return startGiven(o, all, setup);
+  };
+  const bySetup = waysToPlay(rest, [here([setup])]);
+  if (bySetup.length > 0) return play(bySetup);
+  const only = takes.length === 1 && rest.length === 1 && !takes[0].ofSet ? takes[0].storage : null;
+  const forced: Way[] = only === null ? [] : [{ machine: all.machine, setup, gives: { [only]: rest[0] }, disks: [], folder: false, checked: 0, instead: [] }];
+  if (only !== null && setup.storages[only].knownBy.length === 0) return play(forced);
+  const byMachine = waysToPlay(rest, [here(all.setups)]);
+  if (byMachine.length > 0) return play(byMachine);
+  const near = lackingRoms(rest, [here(all.setups)]);
+  const machinesHere = near === null ? await withSetups() : [];
+  const elsewhere = waysToPlay(rest, machinesHere);
+  if (elsewhere.length === 0 && forced.length > 0) return play(forced);
+  await renderSetup();
+  await says(near ?? (takes.some((a) => a.ofSet) ? `${called} is none of the games that UGM knows for this machine.` : `${called} is not a file that this machine asks for.`));
+  if (elsewhere.length > 0) askWay(called, elsewhere, rest, machinesHere, 'It is not for the machine that is open here.');
+}
+
+// Asks the person which of what the setup asks for a file is, when the file does not tell. Null when it is none of them.
+function askWhich(name: string, asks: Asked[]): Promise<string | null> {
+  const dialog = el<HTMLDialogElement>('ways');
+  return new Promise((resolve) => {
+    const item = (words: string, note: string, storage: string | null) => {
+      const b = make('button', { className: 'way', dataset: { which: storage ?? '' } }, make('strong', {}, words), ...(note === '' ? [] : [make('span', { className: 'note' }, note)]));
+      b.onclick = () => {
+        resolve(storage);
+        dialog.close();
       };
-      return make('label', { className: 'button small primary' }, missing.length === 1 ? 'Load a file…' : `Load a ${name} file…`, input);
-    }),
-  ]));
+      return make('li', {}, b);
+    };
+    el('ways-title').textContent = `What is ${name}?`;
+    el('ways-note').textContent = 'UGM can’t tell from the file.';
+    el('ways-list').replaceChildren(make('ul', { className: 'ways' }, ...asks.map((a) => item(upper(a.name), upper(a.more), a.storage)), item('None of these', '', null)));
+    dialog.addEventListener('close', () => resolve(null), { once: true });
+    dialog.showModal();
+  });
 }
 
 // ----- the works the descriptions are derived from (about.json derivedFrom) -----------------------------------
@@ -1261,11 +1454,7 @@ async function renderSetup(): Promise<void> {
   });
   const start = make('button', { id: 'setup-start', className: 'button small primary', textContent: 'Start', disabled: (await lacking(all, setup, game)).length > 0 });
   const begin = async (goesOn: boolean): Promise<void> => {
-    const chosen = { ...game, command: command.value.trim() };
-    await store.put(keyOf.setupGame(o, setup.name), chosen);
-    // A version of a game stays one while the game is the same.
-    const same = o.game && !o.game.play && gameFiles(setup, chosen).join() === o.game.files.join() ? versionOf(o.game) : null;
-    const why = await startSetup(o, all, setup, chosen, o.root, Object.fromEntries(parameters.map((x) => [x.k, Number(x.sel.value)])), goesOn, same);
+    const why = await startChosen(o, all, setup, { ...game, command: command.value.trim() }, goesOn);
     if (why !== null) fail(`It can't be set up: ${why}.`);
   };
   start.onclick = () => void begin(true);
@@ -1273,26 +1462,7 @@ async function renderSetup(): Promise<void> {
   anew.onclick = () => void begin(false);
   // The description's setups: choosing one opens its first root, set up by it (setupOf).
   const choice = make('select', { id: 'setup-choice' }, ...all.setups.map((x) => make('option', { value: x.name, textContent: x.name, selected: x === setup })));
-  choice.onchange = () => {
-    const next = all.setups.find((x) => x.name === choice.value);
-    if (!next) return;
-    void store.put(keyOf.setupChosen(all.machine), next.name);
-    setupChosen = next.name;
-    void (async () => {
-      const root = rootWith(next, next.roots[0]);
-      // A file given for this game is there for the other setup's storage of the same name.
-      const place = { game: null, root };
-      const other = await store.get<SetupGame>(keyOf.setupGame(place, next.name));
-      const same = Object.fromEntries(Object.entries(game.gives ?? {}).filter(([name]) => next.storages[name]?.given));
-      const more = game.disks?.length ? { disks: game.disks } : {};
-      if (o.game && Object.keys(same).length > 0) await store.put(keyOf.setupGame(place, next.name), { folder: '', files: [], command: '', ...(other && theirOwn(other)), gives: { ...other?.gives, ...same }, ...more });
-      if (o.game) history.replaceState(null, '', playAddress(all.machine));
-      open(o.sources, o.label, root, o.content, null, o.lensFiles);
-    })();
-  };
-  // The games that UGM serves for the machine, each a press away, when none is open.
-  const others = playing || o.game ? [] : all.games;
-  const gamesRow = others.length === 0 ? [] : [make('p', { className: 'setup-games' }, 'Ready to play: ', ...others.flatMap((g, i) => [i > 0 ? ', ' : '', make('a', { href: playAddress(all.machine, g.id), title: g.about }, g.name)]), '.')];
+  choice.onchange = () => chooseSetup(o, all, choice.value, game);
   const choiceRow = all.setups.length < 2 ? [] : [make('p', { className: 'row' }, make('label', { className: 'field' }, 'Set up to play', choice))];
   // What the person does comes first: their folder, the command, any file they supply, and Start. What UGM brings
   // (served and made media, with their licences and sources) and how it fits together follow, named in the summary.
@@ -1303,9 +1473,41 @@ async function renderSetup(): Promise<void> {
   const details = make('details', { className: 'setup-details' },
     make('summary', {}, names.length > 0 ? `What UGM provides with this page: ${series(names)}, with their licences and sources` : 'How it works'),
     make('p', { className: 'note' }, setup.about), ...(provided.length > 0 ? [make('ul', { className: 'setup-files' }, ...provided)] : []));
-  el('setup').replaceChildren(...gamesRow, ...choiceRow, ...parameters.map((x) => x.row), ...folderRow, ...commandRow,
+  el('setup').replaceChildren(...choiceRow, ...parameters.map((x) => x.row), ...folderRow, ...commandRow,
     ...(needed.length > 0 ? [make('ul', { className: 'setup-files' }, ...needed)] : []), make('p', { className: 'row' }, start, anew), error, details);
   if (setupError !== null) fail(`It can't be set up: ${setupError}.`);
+  await renderNeeds();
+}
+
+// The values that the setup panel now shows for the setup's parameters.
+const chosenValues = (): Record<string, number> => Object.fromEntries([...el('setup').querySelectorAll<HTMLSelectElement>('select[data-setup-parameter]')].map((x) => [x.dataset.setupParameter!, Number(x.value)]));
+
+// Starts the open machine with what the person chose for its setup. Returns why it cannot, or null.
+async function startChosen(o: Opened, all: Setups, setup: Setup, chosen: SetupGame, goesOn = true): Promise<string | null> {
+  await store.put(keyOf.setupGame(o, setup.name), chosen);
+  // A version of a game stays one while the game is the same.
+  const same = o.game && !o.game.play && gameFiles(setup, chosen).join() === o.game.files.join() ? versionOf(o.game) : null;
+  return startSetup(o, all, setup, chosen, o.root, chosenValues(), goesOn, same);
+}
+
+// Opens the first root of another of the machine's setups, set up by it (setupOf). game: what the person gave for the one that
+// is open.
+function chooseSetup(o: Opened, all: Setups, name: string, game: SetupGame): void {
+  const next = all.setups.find((x) => x.name === name);
+  if (!next) return;
+  void store.put(keyOf.setupChosen(all.machine), next.name);
+  setupChosen = next.name;
+  void (async () => {
+    const root = rootWith(next, next.roots[0]);
+    // A file given for this game is there for the other setup's storage of the same name.
+    const place = { game: null, root };
+    const other = await store.get<SetupGame>(keyOf.setupGame(place, next.name));
+    const same = Object.fromEntries(Object.entries(game.gives ?? {}).filter(([name]) => next.storages[name]?.given));
+    const more = game.disks?.length ? { disks: game.disks } : {};
+    if (o.game && Object.keys(same).length > 0) await store.put(keyOf.setupGame(place, next.name), { folder: '', files: [], command: '', ...(other && theirOwn(other)), gives: { ...other?.gives, ...same }, ...more });
+    if (o.game) history.replaceState(null, '', playAddress(all.machine));
+    open(o.sources, o.label, root, o.content, null, o.lensFiles);
+  })();
 }
 
 // The commands that a folder's files offer, and those on what is given for the setup's storages: a disk of files (FAT), or a
@@ -1864,7 +2066,13 @@ const typing = (t: EventTarget | null) => (t instanceof Element && t.closest('di
 // that the machine takes or point at something: then every key is the machine's again.
 let byTab = false;
 window.addEventListener('pointerdown', () => { byTab = false; }, true);
-const pressesControl = (e: KeyboardEvent): boolean => byTab && ['Enter', 'NumpadEnter', 'Space'].includes(e.code) && e.target instanceof Element && e.target.matches('button, a[href], summary');
+const pressesControl = (e: KeyboardEvent): boolean => byTab && ['Enter', 'NumpadEnter', 'Space'].includes(e.code) && e.target instanceof Element && e.target.matches('button, a[href], summary, label');
+// A label that is a button (dom.ts) is pressed as one.
+document.addEventListener('keydown', (e) => {
+  if (e.repeat || !['Enter', ' '].includes(e.key) || !(e.target instanceof HTMLLabelElement)) return;
+  e.preventDefault();
+  e.target.click();
+});
 window.addEventListener('keydown', (e) => {
   resumeSound();
   if (e.code === 'Tab') byTab = true;
@@ -2229,9 +2437,11 @@ function speedFactor(): number | null {
   return v === 'max' ? null : Number(v);
 }
 
+// Has the machine run or step. One that is still being given what it starts with waits: it runs once it has it all, if asked to.
+const advance = (m: Extract<ToRunner, { t: 'run' | 'step' }>): void => { if (filled) post(m); };
 el('run').onclick = () => {
   wantRunning = true;
-  post({ t: 'run' });
+  advance({ t: 'run' });
 };
 el('pause').onclick = () => {
   wantRunning = false;
@@ -2239,11 +2449,11 @@ el('pause').onclick = () => {
 };
 el('step').onclick = () => {
   wantRunning = false;
-  post({ t: 'step', ticks: Math.max(1, Number(el<HTMLInputElement>('step-ticks').value) || 1), untilFrame: false });
+  advance({ t: 'step', ticks: Math.max(1, Number(el<HTMLInputElement>('step-ticks').value) || 1), untilFrame: false });
 };
 el('step-frame').onclick = () => {
   wantRunning = false;
-  post({ t: 'step', ticks: Number.MAX_SAFE_INTEGER, untilFrame: true });
+  advance({ t: 'step', ticks: Number.MAX_SAFE_INTEGER, untilFrame: true });
 };
 el('speed').onchange = () => post({ t: 'speed', factor: speedFactor() });
 // Back: held (by a pointer, or by Space or Enter on the button), the machine goes back a frame at a time.
@@ -2348,7 +2558,7 @@ async function unpacked(f: OpenedFile): Promise<{ files: OpenedFile[]; comment: 
   return { files: await readFiles(files.map(({ name, bytes }) => ({ name, blob: isLarge(bytes) ? bytes.blob : new Blob([bytes as BlobPart]) }))), comment };
 }
 const folderOf = async (name: string, files: OpenedFile[]): Promise<{ folder: string; files: FolderFile[] }> => zipFolder(name, await Promise.all(files.map(async (f) => ({ name: f.name, bytes: await whole(f.bytes) }))));
-const listingOf = (machine: string): Listing => machines.find((m) => m.name === machine)!;
+const listingOf = (machine: string): Listing => machines.find((m) => m.name === machine)!; // a name that is a machine's
 
 // The rest of what the site holds of the descriptions (listing.ts), each part loaded when it is first needed: opening a
 // machine loads that machine's, and only opening a file, whose machine is still to be found, loads the setups of all.
@@ -2440,7 +2650,22 @@ async function openFiles(given: Named[]): Promise<void> {
   }
   const machinesHere = await withSetups();
   const ready = await Promise.all(machinesHere.map(readyFirst));
-  const knownWhole = (f: OpenedFile) => ready.some((m) => m.setups?.setups.some((s) => Object.values(s.storages).some((st) => st.given !== null && checkedBy(st.knownBy, f) !== null)));
+  const files = await contentsOf(list, ready);
+  if (files === null) return;
+  if (files.length === 0) return showError('There is no file in it.');
+  const ways = waysToPlay(files, ready);
+  const name = calledOf(list, files);
+  if (ways.length === 1) return openWay(ways[0], files, name ?? files[0].name);
+  askWay(name, ways, files, machinesHere);
+}
+
+// What to call files that a person opened together, by those that they chose (`list`) and what was in them.
+const calledOf = (list: OpenedFile[], files: OpenedFile[]): string | null => (list.length === 1 ? list[0].name.split(/[/\\]/).at(-1)! : files[0].name.includes('/') ? files[0].name.split('/')[0] : null);
+
+// The files that the person opened, with those that each archive holds in its place. Null when that is all there is to do: one
+// was a game made in UGM, which opens, or cannot be opened, which the page says.
+async function contentsOf(list: OpenedFile[], known: Machine[]): Promise<OpenedFile[] | null> {
+  const knownWhole = (f: OpenedFile) => known.some((m) => m.setups?.setups.some((s) => Object.values(s.storages).some((st) => st.given !== null && !st.sameForEveryGame && checkedBy(st.knownBy, f) !== null)));
   const files: OpenedFile[] = [];
   for (const f of list) {
     try {
@@ -2450,17 +2675,17 @@ async function openFiles(given: Named[]): Promise<void> {
       }
       const { files: entries, comment } = await unpacked(f);
       // A game made in UGM (exportGame), which becomes the person's own copy.
-      if (entries.some((e) => e.name.endsWith('.ugm'))) return await keepAndOpen(importGame(f.name, await Promise.all(entries.map(async (e) => ({ name: e.name, bytes: await whole(e.bytes) }))), comment));
+      if (entries.some((e) => e.name.endsWith('.ugm'))) {
+        await keepAndOpen(importGame(f.name, await Promise.all(entries.map(async (e) => ({ name: e.name, bytes: await whole(e.bytes) }))), comment));
+        return null;
+      }
       files.push(...(await Promise.all(ownEntries(entries).map(alone))).map((e) => ({ ...e, archive: f.name })));
     } catch (e) {
-      return showError(`${f.name} is not a game this page can open: ${(e as Error).message}`);
+      showError(`${f.name} is not a game this page can open: ${(e as Error).message}`);
+      return null;
     }
   }
-  if (files.length === 0) return showError('There is no file in it.');
-  const ways = waysToPlay(files, ready);
-  const name = list.length === 1 ? list[0].name.split(/[/\\]/).at(-1)! : files[0].name.includes('/') ? files[0].name.split('/')[0] : null;
-  if (ways.length === 1) return openWay(ways[0], files, name ?? files[0].name);
-  askWay(name, ways, files, machinesHere);
+  return files;
 }
 
 // Shows a play that a file holds, once the person has the game that it is of.
@@ -2486,7 +2711,7 @@ function lackingRoms(files: OpenedFile[], machines: Machine[]): string | null {
 
 // Asks the person which machine is to play the files: one of the ways found, or, for a file that no machine's rules
 // know, any machine that takes a file.
-function askWay(called: string | null, ways: Way[], files: OpenedFile[], machines: Machine[]): void {
+function askWay(called: string | null, ways: Way[], files: OpenedFile[], machines: Machine[], note = 'More than one machine can.'): void {
   const name = called ?? `${files.length} files`;
   const dialog = el<HTMLDialogElement>('ways');
   const together = asOneGame(ways, machines);
@@ -2506,7 +2731,7 @@ function askWay(called: string | null, ways: Way[], files: OpenedFile[], machine
   const others = files.length === 1 ? anyWays(files[0], machines).filter((w) => !ways.some((x) => x.machine === w.machine)) : [];
   const lacks = ways.length > 0 ? null : lackingRoms(files, machines);
   el('ways-title').textContent = lacks !== null ? `${name} is not all of its game.` : ways.length > 0 ? `What should play ${name}?` : `Which machine is ${name} for?`;
-  el('ways-note').textContent = ways.length > 0 ? (several ? (together ? 'It holds several disks. Play them as one game, or choose one.' : 'It holds more than one game. Choose one.') : 'More than one machine can.')
+  el('ways-note').textContent = ways.length > 0 ? (several ? (together ? 'It holds several disks. Play them as one game, or choose one.' : 'It holds more than one game. Choose one.') : note)
     : lacks !== null ? lacks : others.length > 0 ? 'UGM can’t tell from the file. If you know, choose the machine, and it starts with the file.' : 'UGM knows no machine that plays these files.';
   el('ways-list').replaceChildren(...(ways.length > 0 ? [list(together ? [together, ...ways] : ways)] : []),
     ...(others.length === 0 ? [] : ways.length === 0 ? [list(others)] : [make('details', {}, make('summary', {}, 'Another machine'), list(others))]));
@@ -2579,8 +2804,8 @@ async function playWay(way: Way, opened: { folder: string; files: FolderFile[] }
   setups = all;
   setupChosen = way.setup.name;
   address(playAddress(all.machine));
+  needsSay = why === null ? null : `It can’t start: ${why}.`;
   open(from.sources, from.label, root, from.content, null, from.lensFiles);
-  if (why !== null) showError(`It can't be set up: ${why}.`);
 }
 
 // Plays a game that UGM serves for a machine, its medium given to the setup as a person gives their own file: it goes on
@@ -2654,7 +2879,7 @@ window.addEventListener('drop', (e) => {
   document.body.classList.remove('dropping');
   // An item is a folder or a file; one that the browser gives no entry of its file system for is a file.
   const items = [...e.dataTransfer!.items].filter((i) => i.kind === 'file').map((i) => ({ entry: i.webkitGetAsEntry(), file: i.getAsFile() }));
-  void Promise.all(items.map(async (x) => (x.entry ? filesUnder(x.entry) : x.file ? [{ name: x.file.name, blob: x.file }] : []))).then((f) => openFiles(f.flat())).catch((err: Error) => showError(notOpened(err)));
+  void Promise.all(items.map(async (x) => (x.entry ? filesUnder(x.entry) : x.file ? [{ name: x.file.name, blob: x.file }] : []))).then((f) => openHere(f.flat())).catch((err: Error) => showError(notOpened(err)));
 });
 
 // ----- leaving a game, to go on with it later -----------------------------------------------------------------------
@@ -4382,10 +4607,10 @@ function framed(machine: string, id: string): HTMLElement[] {
 }
 
 // A card for a game that UGM serves: its picture, what it is, and the machine that it was written for, which plays it.
-function servedCard({ game, machine }: { game: ListedGame; machine: Listing }): HTMLLIElement {
+function servedCard({ game, machine }: { game: ListedGame; machine: Listing }, onItsPage = false): HTMLLIElement {
   return make('li', {}, make('a', { className: 'card', href: playAddress(machine.name, game.id) },
     ...framed(machine.name, game.id),
-    make('span', { className: 'kicker' }, machine.about.name),
+    ...(onItsPage ? [] : [make('span', { className: 'kicker' }, machine.about.name)]),
     make('h3', {}, game.name),
     make('span', { className: 'card-meta' }, playedWords(game)),
     make('span', { className: 'card-about', title: game.about }, game.about),
@@ -4418,12 +4643,12 @@ function templateCard(m: Listing): HTMLLIElement {
 }
 
 // A card for a game that its owners let anyone download (setup.ts, `offered`): it opens their page, not a file.
-function offeredCard({ game, machine }: { game: Offered; machine: Listing }): HTMLLIElement {
+function offeredCard({ game, machine }: { game: Offered; machine: Listing }, onItsPage = false): HTMLLIElement {
   return make('li', {}, make('a', { className: 'card', href: game.from, target: '_blank', rel: 'noopener noreferrer' },
     make('span', { className: 'kicker' }, game.terms),
     make('h3', {}, game.name),
     make('span', { className: 'card-about', title: game.about }, game.about),
-    make('span', { className: 'card-roots' }, machine.about.name),
+    ...(onItsPage ? [] : [make('span', { className: 'card-roots' }, machine.about.name)]),
     make('span', { className: 'card-go' }, `Get it at ${new URL(game.from).host.replace(/^www\./, '')} →`)));
 }
 
@@ -4553,6 +4778,7 @@ try {
   else if (plays && !(await hasFilesOrNone(played))) await goOn(played, plays);
   else if (first && askedPlay) await playServed(first, askedPlay);
   else if (first) {
+    document.body.classList.toggle('waiting', first.shelf === 'supply'); // as it most often is, so that nothing moves when renderNeeds finds it so
     const [m, all] = await Promise.all([describedOf(first), setupsOf(first)]);
     setups = all;
     // The setup the person last chose, when there is one: its machine opens, not the description's first root; with

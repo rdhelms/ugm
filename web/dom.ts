@@ -8,6 +8,11 @@ export const make = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Recor
   const { dataset, ...rest } = props as { dataset?: Record<string, string> };
   const e = Object.assign(document.createElement(tag), rest);
   Object.assign(e.dataset, dataset);
+  // A label that is a button, of a file that the page takes, is one for the keyboard and a screen reader too (app.ts, pressesControl).
+  if (tag === 'label' && e.classList.contains('button')) {
+    e.tabIndex = 0;
+    e.setAttribute('role', 'button');
+  }
   e.append(...children);
   return e;
 };

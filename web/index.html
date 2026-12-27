@@ -39,11 +39,11 @@
        played it (app.ts, playSent). -->
   <div id="sent" class="open-game sent" hidden>
     <p><strong id="sent-title"></strong> <span id="sent-note"></span> <span id="sent-machine"></span>. UGM leaves your copy as it is.</p>
-    <p class="actions"><label class="button primary" for="file">Open your copy…</label></p>
+    <p class="actions"><label class="button primary" tabindex="0" role="button" for="file">Open your copy…</label></p>
   </div>
   <div id="open-game" class="open-game">
     <p><strong>Have a game of your own?</strong> Open its file or a .zip of it<span class="by-mouse">, or drop it on this page</span>. UGM finds the machine that plays it. The file stays in your browser.</p>
-    <p class="actions"><label class="button primary" for="file">Open a game…</label> <label class="button" for="game-folder">Open its folder…</label></p>
+    <p class="actions"><label class="button primary" tabindex="0" role="button" for="file">Open a game…</label> <label class="button" tabindex="0" role="button" for="game-folder">Open its folder…</label></p>
   </div>
   <!-- Installing UGM as an app of the device (offline.ts), offered to a person who has played something. -->
   <div id="install" class="install" hidden>
@@ -51,7 +51,7 @@
     <p class="actions"><button id="install-go" class="button small primary">Install</button> <button id="install-no" class="button small">No thanks</button></p>
   </div>
   <nav id="shelf-links" class="shelf-links" aria-label="The library’s shelves"></nav>
-  <p id="search-none" class="note" role="status" hidden>Nothing here has all of these words. UGM knows the names of only some of the games made for each machine, so yours may still play: <label class="button small" for="file">Open a game…</label></p>
+  <p id="search-none" class="note" role="status" hidden>Nothing here has all of these words. UGM knows the names of only some of the games made for each machine, so yours may still play: <label class="button small" tabindex="0" role="button" for="file">Open a game…</label></p>
   <div id="shelves" class="shelves"></div>
   <p class="note">To make your own game, <a href="#make-game">start from one of the games under Make a game</a>, or open anything, choose Change, and then Edit a copy under Edit the code. <a href="/#words">Glossary</a></p>
 </section>
@@ -73,7 +73,7 @@
   <p id="disks-none" class="note" hidden></p>
   <p id="disks-problem" class="problems" hidden></p>
   <p class="reading" role="status" hidden></p>
-  <p class="actions"><label class="button small">Add files…<input id="disks-add" type="file" multiple></label> <button id="disks-blank" class="button small" hidden></button> <button id="disks-close" class="button small">Done</button></p>
+  <p class="actions"><label class="button small" tabindex="0" role="button">Add files…<input id="disks-add" type="file" multiple></label> <button id="disks-blank" class="button small" hidden></button> <button id="disks-close" class="button small">Done</button></p>
 </dialog>
 
 <!-- The saves of games that a file holds, before they are taken in (app.ts, takeSaves). -->
@@ -190,7 +190,7 @@
       <details class="panel" id="saves-panel" hidden>
         <summary><span>Take your saves with you</span> <small>Go on with the game on another device, or keep a copy</small></summary>
         <p class="note">What you saved in this game, and where you are in it, is in this browser alone. Save it to a file, and open that file on this page in another browser or on another device: you go on from here. <span id="saves-own">The game itself is not in the file, so you open your copy of it there too.</span></p>
-        <p class="row"><button id="saves-save" class="button small primary">Save it to a file</button> <label class="button small" for="file">Open such a file…</label></p>
+        <p class="row"><button id="saves-save" class="button small primary">Save it to a file</button> <label class="button small" tabindex="0" role="button" for="file">Open such a file…</label></p>
         <p id="saves-said" class="note" aria-live="polite" hidden></p>
         <p id="saves-kept" class="note" hidden></p>
       </details>
@@ -241,7 +241,7 @@
           </select></label>
         </p>
         <label class="field block">What happened <textarea id="report-what" rows="3" placeholder="What you did and what you saw. If you compared it with the original machine, say how."></textarea></label>
-        <p class="row"><label class="button small">Add other files…<input id="report-files" type="file" multiple></label> <span id="report-count" class="muted"></span></p>
+        <p class="row"><label class="button small" tabindex="0" role="button">Add other files…<input id="report-files" type="file" multiple></label> <span id="report-count" class="muted"></span></p>
         <pre id="report-prints" class="prints" hidden></pre>
         <p class="row"><a id="report-open" class="button small primary" href="#" target="_blank" rel="noopener noreferrer">Open the report on GitHub</a> <button id="report-copy" class="button small">Copy the report</button> <span id="report-status" class="muted" aria-live="polite"></span></p>
       </details>
@@ -345,7 +345,7 @@
         <summary><span>Edit the code</span> <small>Work on your own copy of the whole description</small></summary>
         <div id="make-start">
           <p class="note">Every game and machine here is written in UGM's own language. Edit a copy to change it or to start a new game. The copy stays in your browser until you export it. You can also open .ugm files (and a lenses.json) from your computer.</p>
-          <p class="row"><button id="make-copy" class="button small primary">Edit a copy</button> <label class="button small" for="file">Open files…</label></p>
+          <p class="row"><button id="make-copy" class="button small primary">Edit a copy</button> <label class="button small" tabindex="0" role="button" for="file">Open files…</label></p>
         </div>
         <div id="make-work" hidden>
           <p class="row">
@@ -387,7 +387,7 @@
         </div>
         <p id="mod-running" class="note"></p>
         <p class="note">Save your changes as a mod to try several sets of them, or to have them as a file.</p>
-        <p class="row"><button id="mod-save" class="button small">Save as mod</button> <label class="button small">Import mod…<input id="mod-file" type="file" accept=".json"></label></p>
+        <p class="row"><button id="mod-save" class="button small">Save as mod</button> <label class="button small" tabindex="0" role="button">Import mod…<input id="mod-file" type="file" accept=".json"></label></p>
         <p id="mod-problems" class="problems" hidden></p>
         <ol id="mods" class="states"></ol>
       </details>
@@ -440,7 +440,7 @@
           <option value="0" selected>no run-ahead</option><option value="1">1 frame ahead</option><option value="2">2 frames ahead</option><option value="3">3 frames ahead</option><option value="4">4 frames ahead</option>
         </select></label> <span id="rewind-status" class="mono muted" aria-live="off"></span></p>
         <p id="state-head" class="mono"></p>
-        <p class="row"><button id="save-inputs" class="button small">Save the inputs</button> <label class="button small">Replay inputs…<input id="replay-inputs" type="file" accept=".json,application/json"></label> <span class="muted">the files loaded, by their SHA-256, and every input, each at the tick it took effect, from the state this run started in; a replay starts this run again with them and says whether the machine reaches the state they ended in</span></p>
+        <p class="row"><button id="save-inputs" class="button small">Save the inputs</button> <label class="button small" tabindex="0" role="button">Replay inputs…<input id="replay-inputs" type="file" accept=".json,application/json"></label> <span class="muted">the files loaded, by their SHA-256, and every input, each at the tick it took effect, from the state this run started in; a replay starts this run again with them and says whether the machine reaches the state they ended in</span></p>
         <p id="replay-result" class="note" aria-live="polite"></p>
         <div class="scroll"><table id="state"><thead><tr><th>Kind</th><th>Path</th><th>Width</th><th>Value</th></tr></thead><tbody></tbody></table></div>
         <p class="mem-controls">
