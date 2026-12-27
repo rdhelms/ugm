@@ -2,7 +2,14 @@
 
 extend windows_pc {
   const RGN_ERROR: u32 = 0;
-  proc give_kind() { give(clip_n == 0 ? 1 : (clip_n == 1 ? 2 : 3)); }  // what a region has come to: nothing, one rectangle, or more
+  // What a region has come to: nothing, one rectangle, or more. Its rectangles do not lie over one another, so they are one when they
+  // cover all of the box around them.
+  proc give_kind() {
+    clip_box();
+    var all: u64 = 0;
+    for i: u32 in 0..RECTS { if i < clip_n { let q: u32 = i << 2; all = all + zext(clip[q + 2] - clip[q], 64) * zext(clip[q + 3] - clip[q + 1], 64); } }
+    give(clip_n == 0 ? 1 : (all == zext(box_r - box_l, 64) * zext(box_b - box_u, 64) ? 2 : 3));
+  }
   proc paint_call() {
     if call < SetTextColor { paint_call_1(); } else { paint_call_2(); }
   }
@@ -279,7 +286,7 @@ extend windows_pc {
         start_fill(px(arg(1)), py(arg(2)), 1, 1, asked_colour(arg(3)), PATCOPY);
         give(call == SetPixelV ? 1 : arg(3));
       }
-      ExtFloodFill => { give(0); }
+      ExtFloodFill => { draw_on(h); flood(px(arg(1)), py(arg(2)), asked_colour(arg(3)), arg(4)[0]); }
       CreateSolidBrush => { make_object(O_BRUSH, 0, asked_colour(h), 0); give(got); }
       CreateBrushIndirect => {
         make_object(O_BRUSH, g32(h), asked_colour(g32(h + 4)), g32(h) == 3 ? object_at(g32(h + 8)) : g32(h + 8));
@@ -328,11 +335,11 @@ extend windows_pc {
         if hollow(dc_v(D_BRUSH)) == 0 {
           for y: u32 in 0..400 {
             if slt(low + y, high) == 1 {
-              crossings(((low + y) << 6) + 32);
+              crossings((low + y) << 6);
               for c: u32 in 0..128 {
                 if c * 2 + 1 < cross_n {
-                  let a: u32 = down64(cross_x[c * 2] + 31);
-                  let b: u32 = down64(cross_x[c * 2 + 1] + 31);
+                  let a: u32 = down64(cross_x[c * 2] + 63);
+                  let b: u32 = down64(cross_x[c * 2 + 1] + 63);
                   start_fill(a, low + y, b - a, 1, brush_colour(dc_v(D_BRUSH)), PATCOPY);
                 }
               }
@@ -351,19 +358,14 @@ extend windows_pc {
       PolyPolyline => { give(1); }
       Rectangle | RoundRect => {
         draw_on(h);
-        let l: u32 = smin(px(arg(1)), px(arg(3)));
-        let u: u32 = smin(py(arg(2)), py(arg(4)));
-        let rr: u32 = smax(px(arg(1)), px(arg(3)));
-        let b: u32 = smax(py(arg(2)), py(arg(4)));
-        let pen: u32 = object_at(dc_v(D_PEN)) << 3;
-        let e: u32 = o[pen] == 5 ? 0 : max(o[pen + 1], 1);
-        if hollow(dc_v(D_BRUSH)) == 0 && slt(l + e * 2, rr) == 1 && slt(u + e * 2, b) == 1 { start_fill(l + e, u + e, rr - l - e * 2, b - u - e * 2, brush_colour(dc_v(D_BRUSH)), PATCOPY); }
-        if e != 0 && slt(l, rr) == 1 && slt(u, b) == 1 { edges(l, u, rr, b, e, o[pen + 2], o[pen + 2]); }
+        let round: u1 = call == RoundRect;
+        rounded_box(smin(px(arg(1)), px(arg(3))), smin(py(arg(2)), py(arg(4))), smax(px(arg(1)), px(arg(3))), smax(py(arg(2)), py(arg(4))),
+          round == 1 ? pw(arg(5)) : 0, round == 1 ? ph(arg(6)) : 0);
         give(1);
       }
       Ellipse => {
         draw_on(h);
-        ellipse(smin(px(arg(1)), px(arg(3))), smin(py(arg(2)), py(arg(4))), smax(px(arg(1)), px(arg(3))), smax(py(arg(2)), py(arg(4))));
+        rounded_box(smin(px(arg(1)), px(arg(3))), smin(py(arg(2)), py(arg(4))), smax(px(arg(1)), px(arg(3))), smax(py(arg(2)), py(arg(4))), 32767, 32767);
         give(1);
       }
       Arc | Pie => { give(1); }
@@ -449,18 +451,9 @@ extend windows_pc {
     if o[pen] == 5 { return; }
     let e: u32 = max(o[pen + 1], 1);
     let rop: u32 = pen_rop(dc_v(D_ROP));
-    if e > 1 || x0 == x1 || y0 == y1 {
-      // Wide lines are filled where they lie straight.
-      if x0 == x1 { start_fill(x0 - (e >> 1), y0, e, slt(y1, y0) == 1 ? y1 - y0 : y1 - y0, o[pen + 2], rop); return; }
-      if y0 == y1 { start_fill(x0, y0 - (e >> 1), x1 - x0, e, o[pen + 2], rop); return; }
-    }
-    for i: u32 in 0..32 {
-      if i < e {
-        let steep: u1 = slt((x1 - x0)[31] == 1 ? x0 - x1 : x1 - x0, (y1 - y0)[31] == 1 ? y0 - y1 : y1 - y0);
-        let m: u32 = i - (e >> 1);
-        add_job(rop | (1 << J_LINE), drawn(), steep == 1 ? x0 + m : x0, steep == 1 ? y0 : y0 + m, steep == 1 ? x1 + m : x1, steep == 1 ? y1 : y1 + m, o[pen + 2]);
-      }
-    }
+    if e == 1 { add_job(rop | (1 << J_LINE), drawn(), x0, y0, x1, y1, o[pen + 2]); return; }
+    add_job(rop, drawn(), smin(x0, x1) - e, smin(y0, y1) - e, smax(x0, x1) - smin(x0, x1) + e * 2, smax(y0, y1) - smin(y0, y1) + e * 2, o[pen + 2]);
+    limit_job(S_THICK, x0, y0, e, y1, x1);
   }
   // Windows' 16 operations of a pen and what is there, as ternary ones.
   const PEN_ROPS: u8[17] = [0xF0, 0x00, 0x05, 0x0A, 0x0F, 0x50, 0x55, 0x5A, 0x5F, 0xA0, 0xA5, 0xAA, 0xAF, 0xF0, 0xF5, 0xFA, 0xFF];
@@ -469,32 +462,6 @@ extend windows_pc {
     var q: u32 = 0;
     for i: u32 in 0..16 { let b: u32 = q | (32'd32768 >> i[4:0]); if b * b <= v { q = b; } }
     return q;
-  }
-  proc ellipse(l: u32, u: u32, rr: u32, b: u32) {
-    let w: u32 = rr - l;
-    let h: u32 = b - u;
-    let pen: u32 = object_at(dc_v(D_PEN)) << 3;
-    if w == 0 || h == 0 || w > 4000 || h > 400 { return; }
-    var last: u32 = 0;
-    for y: u32 in 0..400 {
-      if y < h {
-        // Half the width of a row, from (x/w)^2 + (y/h)^2 = 1 at the middle of the dots.
-        let dy: u32 = y * 2 + 1 > h ? y * 2 + 1 - h : h - y * 2 - 1;
-        let s: u32 = (w * isqrt(h * h - dy * dy)) / h;
-        let x: u32 = (w - s + 1) >> 1;
-        if hollow(dc_v(D_BRUSH)) == 0 { start_fill(l + x, u + y, w - x * 2, 1, brush_colour(dc_v(D_BRUSH)), PATCOPY); }
-        if o[pen] != 5 {
-          let before: u32 = y == 0 ? w >> 1 : last;
-          let dy2: u32 = y * 2 + 3 > h ? y * 2 + 3 - h : h - y * 2 - 3;
-          let s2: u32 = y + 1 < h ? (w * isqrt(h * h - dy2 * dy2)) / h : 0;
-          let after: u32 = y + 1 < h ? (w - s2 + 1) >> 1 : w >> 1;
-          let run: u32 = max(max(before, after) > x ? max(before, after) - x : 1, 1);
-          start_fill(l + x, u + y, run, 1, o[pen + 2], PATCOPY);
-          start_fill(rr - x - run, u + y, run, 1, o[pen + 2], PATCOPY);
-        }
-        last = x;
-      }
-    }
   }
   proc select_object() {
     let d: u32 = context_of(arg(0));
@@ -849,6 +816,8 @@ extend windows_pc {
         give(1);
       }
       SetPolyFillMode => { let was: u32 = dcs[d + D_FILLMODE]; dcs[d + D_FILLMODE] = arg(1); give(was); }
+      GetPolyFillMode => { give(dcs[d + D_FILLMODE]); }
+      GetCurrentPositionEx => { p32(arg(1), dcs[d + D_CX]); p32(arg(1) + 4, dcs[d + D_CY]); give(1); }
       SetArcDirection | SetGraphicsMode => { give(1); }
       CreatePalette => {
         take_block(1024);
@@ -911,7 +880,8 @@ extend windows_pc {
       CreateRectRgn | CreateRectRgnIndirect | CreateEllipticRgn => {
         clip_key = 0;
         if call == CreateRectRgnIndirect { clip_all(g32(h), g32(h + 4), g32(h + 8), g32(h + 12)); }
-        else { clip_all(smin(h, arg(2)), smin(arg(1), arg(3)), smax(h, arg(2)), smax(arg(1), arg(3))); }
+        else if call == CreateRectRgn { clip_all(smin(h, arg(2)), smin(arg(1), arg(3)), smax(h, arg(2)), smax(arg(1), arg(3))); }
+        else { round_region(smin(h, arg(2)), smin(arg(1), arg(3)), smax(h, arg(2)), smax(arg(1), arg(3)), 32767, 32767); }
         make_object(O_REGION, 0, 0, 0);
         let n: u32 = got;
         clip_to_region(n);
@@ -923,16 +893,19 @@ extend windows_pc {
         clip_from_region(arg(1));
         match arg(3) {
           1 => { clip_and_region(arg(2), 0, 0); }
-          2 | 3 => {
-            // What one has, and what the other has more; with 3 without what both have.
-            let i: u32 = object_at(arg(2)) << 3;
-            for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); clip_minus(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); } }
-            for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); clip_add(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); } }
+          2 => { clip_minus_region(arg(2)); clip_add_region(arg(2)); }
+          3 => {
+            // What one has more, and what the other has more.
+            clip_minus_region(arg(2));
+            make_object(O_REGION, 0, 0, 0);
+            let more: u32 = got;
+            clip_to_region(more);
+            clip_from_region(arg(2));
+            clip_minus_region(arg(1));
+            clip_add_region(more);
+            delete_object(more);
           }
-          4 => {
-            let i: u32 = object_at(arg(2)) << 3;
-            for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); clip_minus(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); } }
-          }
+          4 => { clip_minus_region(arg(2)); }
           _ => {}
         }
         clip_to_region(h);
@@ -977,9 +950,17 @@ extend windows_pc {
       OffsetRgn => {
         let i: u32 = object_at(h) << 3;
         for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); put_rect(p, g32(p) + arg(1), g32(p + 4) + arg(2), g32(p + 8) + arg(1), g32(p + 12) + arg(2)); } }
-        give(o[i + 1] == 0 ? 1 : (o[i + 1] == 1 ? 2 : 3));
+        clip_key = 0;
+        clip_from_region(h);
+        give_kind();
       }
       PtInRegion => { clip_key = 0; clip_from_region(h); give(zext(in_clip(arg(1), arg(2)), 32)); }
+      RectInRegion => {
+        clip_key = 0;
+        clip_from_region(h);
+        clip_and(g32(arg(1)), g32(arg(1) + 4), g32(arg(1) + 8), g32(arg(1) + 12));
+        give(clip_n == 0 ? 0 : 1);
+      }
       GetRgnBox => { region_box(h); put_rect(arg(1), box_l, box_u, box_r, box_b); give_kind(); }
       FillRgn => {
         draw_on(h);

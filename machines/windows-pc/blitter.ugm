@@ -17,6 +17,7 @@ extend windows_pc {
   const J_LINE: u32 = 12;      //   a line, from J_X, J_Y to J_W, J_H without the last dot
   const J_MIX: u32 = 13;       //   the other's dots are mixed in: J_KEY 23..16 how much, 24: by their own fourth byte
   const J_DKEY: u32 = 14;      //   only dots of the bitmap drawn on whose value is J_KEY are changed
+  const J_LIMIT: u32 = 16;     //   three bits: the job is limited to a shape (shapes.ugm)
   const J_ON: u32 = 1;         // the object that is drawn on
   const J_X: u32 = 2;
   const J_Y: u32 = 3;
@@ -272,9 +273,11 @@ extend windows_pc {
       begin_colours();
       j_ready = 1;
       if j_what[J_LINE] == 1 { begin_line(); }
+      if j_what[18:16] == S_SPREAD { begin_spread(); }
       return;
     }
     if j_what[J_LINE] == 1 { line_step(); return; }
+    if j_what[18:16] == S_SPREAD { spread_step(); return; }
     if j_c == NEVER || slt(j_y, c_b) == 0 {
       // The next rectangle.
       let c: u32 = j_c + 1;
@@ -376,7 +379,7 @@ extend windows_pc {
         let from: u32 = s_at + sy * s_pitch + sx * size;
         copy_bytes(to, from, min(n, s_w > sx ? s_w - sx : 0) * size, s_at == d_at && to > from);
       }
-    } else if j_what[7:0] == 0xF0 && p_brush == 0 && j_what[15:8] == 0 && d_bits[7:0] >= 8 {
+    } else if j_what[7:0] == 0xF0 && p_brush == 0 && j_what[18:8] == 0 && d_bits[7:0] >= 8 {
       n = left < 256 ? left : 256;
       fill_dots(d_at + y * d_pitch + j_x * zext(d_bits[7:3], 32), n);
     } else {
@@ -447,13 +450,14 @@ extend windows_pc {
     let needs_d: u1 = (code & 0x55) != ((code >> 1) & 0x55) || d_bits[7:0] < 8;
     let key: u32 = jobs[jb + J_KEY];
     let down_first: u1 = s_at == d_at && from == 1 && jobs[jb + J_SX] < jobs[jb + J_X];
+    limit_row(y);
     for i_: u32 in 0..PIECE {
       if i_ >= n { return; }
       // Within one bitmap to the right: from the end.
       let i: u32 = i_;
       let x: u32 = j_x + i;
       var s: u32 = 0;
-      var skip: u1 = 0;
+      var skip: u1 = ~limited(x, y);
       if from == 1 {
         let sx: u32 = source_x(x - jobs[jb + J_X]);
         if sx >= s_w || sy >= s_h {
@@ -507,7 +511,9 @@ extend windows_pc {
     line_dx = dx[31] == 1 ? 0 - dx : dx;
     line_dy = dy[31] == 1 ? 0 - dy : dy;
     line_n = max(dx[31] == 1 ? 0 - dx : dx, dy[31] == 1 ? 0 - dy : dy);
-    line_e = max(dx[31] == 1 ? 0 - dx : dx, dy[31] == 1 ? 0 - dy : dy) >> 1;
+    // Of two dots that are equally far from the line, the upper one is drawn, or the left one.
+    let minor: u32 = line_dx >= line_dy ? dy : dx;
+    line_e = line_n == 0 ? 0 : (minor[31] == 1 ? line_n >> 1 : (line_n - 1) >> 1);
     j_x = jobs[jb + J_X];
     j_y = jobs[jb + J_Y];
   }

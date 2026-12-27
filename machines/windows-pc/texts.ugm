@@ -253,7 +253,8 @@ extend windows_pc {
         }
         give(tn[0]);
       }
-      GlobalAddAtom | AddAtom | FindAtom => { load_text(0, arg(0), wide); make_atom(0); give(got); }
+      GlobalAddAtom | AddAtom => { load_text(0, arg(0), wide); make_atom(0); give(got); }
+      GlobalFindAtom | FindAtom => { load_text(0, arg(0), wide); find_atom(text_sum(0)); if got == 0 { fail(0, ERR_NO_FILE); } else { give(got); } }
       GlobalDeleteAtom => { give(0); }
       DeviceIoControl => { fail(0, 1); }
       Beep => { give(1); }
@@ -279,11 +280,14 @@ extend windows_pc {
   const ATOMS: u32 = 512;
   mem atom: u32[ATOMS];
   reg atoms_n: u32;
+  proc find_atom(v: u32) {     // got is its number, or 0
+    got = 0;
+    for i: u32 in 0..ATOMS { if i < atoms_n && atom[i] == v { got = 0xC000 + i; return; } }
+  }
   proc make_atom(s: u32) {     // got is the number of text s
     let v: u32 = text_sum(s);
-    for i: u32 in 0..ATOMS {
-      if i < atoms_n { if atom[i] == v { got = 0xC000 + i; return; } }
-    }
+    find_atom(v);
+    if got != 0 { return; }
     if atoms_n < ATOMS { atom[atoms_n] = v; atoms_n = atoms_n + 1; }
     got = 0xC000 + atoms_n - 1;
   }

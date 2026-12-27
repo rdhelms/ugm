@@ -247,6 +247,7 @@ extend windows_pc {
       GetMenuItemCount => { give(m == 0 ? NEVER : items_in(m)); }
       GetSubMenu => { let i: u32 = item_at(m, arg(1)); give(i != MENU_ITEMS && mi_flags[i][4] == 1 ? mi_id[i] : 0); }
       GetSystemMenu => { if system_menu == 0 { take_menu(); system_menu = got; tn[0] = 0; add_item(menu_of(got), NEVER, 0, 0xF060); } give(system_menu); }
+      IsMenu => { give(m == 0 ? 0 : 1); }
       DrawMenuBar => { let w: u32 = win_of(arg(0)); place_windows(); w_frame[w] = 1; look = 1; give(1); }
       TrackPopupMenu | TrackPopupMenuEx => { track_menu(); }
       SetMenuDefaultItem | SetMenuItemBitmaps | HiliteMenuItem => { give(1); }

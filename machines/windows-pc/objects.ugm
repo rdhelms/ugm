@@ -379,6 +379,14 @@ extend windows_pc {
     clip_n = 0;
     for a: u32 in 0..RECTS { if a >= o[i + 1] { return; } let p: u32 = o[i] + (a << 4); clip_add(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); }
   }
+  proc clip_minus_region(h: u32) {
+    let i: u32 = object_at(h) << 3;
+    for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); clip_minus(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); } }
+  }
+  proc clip_add_region(h: u32) {       // which has nothing of `clip`
+    let i: u32 = object_at(h) << 3;
+    for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); clip_add(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); } }
+  }
   proc clip_to_region(h: u32) {        // the region h becomes what `clip` is
     let i: u32 = object_at(h) << 3;
     if o[i] != 0 { free_block_at(o[i]); }
