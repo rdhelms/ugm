@@ -172,7 +172,8 @@ test('UGM_RERUN names the checks to rerun from scratch, or all of them', () => {
 test('every check\'s code can be hashed, and reads the world only through its CheckEnv', async () => {
   for (const check of CHECKS) assert.ok(await codeHash(check), `check ${check.id}: its code cannot be hashed`);
   // Every module of every check's code: none reads files, the process's environment, the time of day or a random
-  // number except through the CheckEnv (a timing of its own, which goes into its notes, is no input).
+  // number except through the CheckEnv (a timing of its own, which goes into its notes, is no input; Date between two
+  // slashes is a directory's name).
   const seen = new Set<string>();
   const pending = ['checks/index.ts'];
   while (pending.length > 0) {
@@ -180,7 +181,7 @@ test('every check\'s code can be hashed, and reads the world only through its Ch
     if (seen.has(file)) continue;
     seen.add(file);
     const text = readFileSync(join(root, file), 'utf8');
-    assert.doesNotMatch(text, /from\s*['"]node:|\bprocess\.|\bMath\.random\b|\bDate\b/, `${file} reads something other than its CheckEnv`);
+    assert.doesNotMatch(text, /from\s*['"]node:|\bprocess\.|\bMath\.random\b|(?<!\/)\bDate\b|\bDate\b(?!\/)/, `${file} reads something other than its CheckEnv`);
     for (const spec of importsOf(text) ?? []) if (spec.startsWith('.')) pending.push(join(file, '..', spec).replace(/\\/g, '/'));
   }
   assert.ok(seen.size > CHECKS.length / 4, `${seen.size} modules`);

@@ -5,7 +5,7 @@
     {
       "id": "traces-as-adobes-player",
       "subject": "flash_player",
-      "statement": "On the WebAssembly tier (src/wasm.ts), flash traces for 515 of 851 test movies of Ruffle the lines that Adobe's player traced for them, where a test allows it with numbers that are near instead of equal. The movies test ActionScript 1 and 2: its values, operators, classes and objects, timelines, clips, buttons, keys and the mouse, text fields, files that a movie loads, and what it keeps. They are all of the tests in Ruffle's directory tests/tests/swfs/avm1 that compare traced lines. Among those that fail are the ones that need what machines/flash does not have: BitmapData, filters, video, files that the person chooses, and connections to servers and to other movies.",
+      "statement": "On the WebAssembly tier (src/wasm.ts), flash traces for 515 of 851 test movies of Ruffle the lines that Adobe's player traced for them, where a test allows it with numbers that are near instead of equal. The movies test ActionScript 1 and 2: its values, operators, classes and objects, timelines, clips, buttons, keys and the mouse, text fields, files that a movie loads, and what it keeps. They are all of the tests in Ruffle's directory tests/tests/swfs/avm1 that compare traced lines. Among those that fail are the ones that need what machines/flash does not have for these scripts: BitmapData, the classes of filters, video, files that the person chooses, and connections to servers and to other movies.",
       "evidence": "corpus",
       "source": {
         "name": "Ruffle's tests of ActionScript 1 and 2",
@@ -22,6 +22,116 @@
         "unit": "test",
         "total": 851,
         "passing": 515
+      }
+    },
+    {
+      "id": "traces-as-adobes-player-as3",
+      "subject": "flash_player",
+      "statement": "On the WebAssembly tier (src/wasm.ts), flash traces for 849 of 1307 test movies of Ruffle the lines that Adobe's player traced for them, where a test allows it with numbers that are near instead of equal. The movies test ActionScript 3: its values, classes and errors, the display list, events and the order of what happens in a frame, text fields, BitmapData, filters, sound, files and movies that a movie loads, and packed data. They are the tests below Ruffle's directory tests/tests/swfs/avm2 whose expected lines are not empty; no picture is compared. Among those that fail are the ones that need what machines/flash does not have: Stage3D, shaders, flash.text.engine, video, files that the person chooses, and connections to servers and to other movies.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Ruffle's tests of ActionScript 3",
+        "url": "https://github.com/ruffle-rs/ruffle/tree/406411b2570d542934b45c2adad69d8db9bf4a5f/tests/tests/swfs/avm2",
+        "revision": "406411b2570d542934b45c2adad69d8db9bf4a5f",
+        "licence": "MIT OR Apache-2.0; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/ruffle-rs/ruffle/blob/406411b2570d542934b45c2adad69d8db9bf4a5f/CONTRIBUTING.md"
+        }
+      },
+      "check": "flash-ruffle-as3",
+      "expect": {
+        "unit": "test",
+        "total": 1307,
+        "passing": 849
+      }
+    },
+    {
+      "id": "traces-as-adobes-player-shumway",
+      "subject": "flash_player",
+      "statement": "On the WebAssembly tier (src/wasm.ts), flash traces for 128 of 178 test movies of Mozilla's Shumway, as Ruffle holds them, the lines that Adobe's player traced for them, where a test allows it with numbers that are near instead of equal. The movies test ActionScript 1, 2 and 3, and are those below Ruffle's directory tests/tests/swfs/from_shumway whose expected lines are not empty; no picture is compared.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Shumway's tests, as Ruffle holds them",
+        "url": "https://github.com/ruffle-rs/ruffle/tree/406411b2570d542934b45c2adad69d8db9bf4a5f/tests/tests/swfs/from_shumway",
+        "revision": "406411b2570d542934b45c2adad69d8db9bf4a5f",
+        "licence": "Apache-2.0; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/ruffle-rs/ruffle/blob/406411b2570d542934b45c2adad69d8db9bf4a5f/CONTRIBUTING.md"
+        }
+      },
+      "check": "flash-shumway",
+      "expect": {
+        "unit": "test",
+        "total": 178,
+        "passing": 128
+      }
+    },
+    {
+      "id": "traces-as-adobes-player-adobe-ecma3",
+      "subject": "flash_player",
+      "statement": "On the WebAssembly tier (src/wasm.ts), flash traces for 740 of 800 of Adobe's tests of ActionScript 3, as Ruffle holds them, the lines that Adobe's player traced for them. These are the tests below ecma3 in Ruffle's directory tests/tests/swfs/from_avmplus: of the language that ActionScript 3 has in common with JavaScript. Among those that fail are ones whose expected lines hold the date or the time zone of the computer that they were recorded on.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Adobe's tests of its ActionScript 3 virtual machine (avmplus), as Ruffle holds them",
+        "url": "https://github.com/ruffle-rs/ruffle/tree/406411b2570d542934b45c2adad69d8db9bf4a5f/tests/tests/swfs/from_avmplus/ecma3",
+        "revision": "406411b2570d542934b45c2adad69d8db9bf4a5f",
+        "licence": "MPL-2.0; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/ruffle-rs/ruffle/blob/406411b2570d542934b45c2adad69d8db9bf4a5f/CONTRIBUTING.md"
+        }
+      },
+      "check": "flash-adobe-ecma3",
+      "expect": {
+        "unit": "test",
+        "total": 800,
+        "passing": 740
+      }
+    },
+    {
+      "id": "traces-as-adobes-player-adobe-as3",
+      "subject": "flash_player",
+      "statement": "On the WebAssembly tier (src/wasm.ts), flash traces for 469 of 508 of Adobe's tests of ActionScript 3, as Ruffle holds them, the lines that Adobe's player traced for them. These are the tests below as3 in Ruffle's directory tests/tests/swfs/from_avmplus: of what ActionScript 3 adds to the language of JavaScript, such as classes, namespaces, Vector and ByteArray.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Adobe's tests of its ActionScript 3 virtual machine (avmplus), as Ruffle holds them",
+        "url": "https://github.com/ruffle-rs/ruffle/tree/406411b2570d542934b45c2adad69d8db9bf4a5f/tests/tests/swfs/from_avmplus/as3",
+        "revision": "406411b2570d542934b45c2adad69d8db9bf4a5f",
+        "licence": "MPL-2.0; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/ruffle-rs/ruffle/blob/406411b2570d542934b45c2adad69d8db9bf4a5f/CONTRIBUTING.md"
+        }
+      },
+      "check": "flash-adobe-as3",
+      "expect": {
+        "unit": "test",
+        "total": 508,
+        "passing": 469
+      }
+    },
+    {
+      "id": "traces-as-adobes-player-adobe-other",
+      "subject": "flash_player",
+      "statement": "On the WebAssembly tier (src/wasm.ts), flash traces for 237 of 264 of Adobe's tests of ActionScript 3, as Ruffle holds them, the lines that Adobe's player traced for them. These are the other tests in Ruffle's directory tests/tests/swfs/from_avmplus: of XML in the language (E4X), of the memory instructions, of deep recursion, and of faults that Adobe once had. One is left out, regress/bug_483783: it makes a text of 3,000,000 characters by adding one at a time, which would take machines/flash many hours.",
+      "evidence": "corpus",
+      "source": {
+        "name": "Adobe's tests of its ActionScript 3 virtual machine (avmplus), as Ruffle holds them",
+        "url": "https://github.com/ruffle-rs/ruffle/tree/406411b2570d542934b45c2adad69d8db9bf4a5f/tests/tests/swfs/from_avmplus",
+        "revision": "406411b2570d542934b45c2adad69d8db9bf4a5f",
+        "licence": "MPL-2.0; fetched when the check runs and never stored here",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "https://github.com/ruffle-rs/ruffle/blob/406411b2570d542934b45c2adad69d8db9bf4a5f/CONTRIBUTING.md"
+        }
+      },
+      "check": "flash-adobe-other",
+      "expect": {
+        "unit": "test",
+        "total": 264,
+        "passing": 237
       }
     },
     {

@@ -4,7 +4,7 @@ component flash_sound(MOVIE: u32 = 65536, VOICES: u32 = 32, TICKS: u32 = 256000)
   mem movie: u8[MOVIE];
   mem voice_on: u1[VOICES];    // 1 while it plays
   mem voice_new: u1[VOICES];   // 1 when it is to begin
-  mem voice_form: u4[VOICES];  // 0 and 3 plain samples, 1 differences of samples, 2 MP3
+  mem voice_form: u4[VOICES];  // 0 and 3 plain samples, 1 differences of samples, 2 MP3, 4 samples that a program makes
   mem voice_rate: u2[VOICES];  // 0 to 3: 5512, 11025, 22050 or 44100 samples in a second
   mem voice_wide: u1[VOICES];  // samples of 16 bits, not 8
   mem voice_two: u1[VOICES];   // one for each ear
@@ -13,7 +13,8 @@ component flash_sound(MOVIE: u32 = 65536, VOICES: u32 = 32, TICKS: u32 = 256000)
   mem voice_first: u32[VOICES];          // where they begin, for when they are played again
   mem voice_long: u32[VOICES]; // how many samples they are
   mem voice_seek: u32[VOICES]; // how many are left out at the start
-  mem voice_times: u32[VOICES];          // how often they are played
+  mem voice_times: u32[VOICES];          // how often they are played; 0 if more of a program's samples are to come
+  mem own_samples: u32[262144];          // where these are, 32768 for each voice that has such, from `voice_first` on
   mem voice_tags: u32[VOICES]; // of sound that is in pieces between the frames of a timeline: where the timeline ends, or 0
   mem voice_shape: u32[VOICES];          // where the movie says how loud it is at which time, 8 bytes for each,
   mem voice_points: u32[VOICES];         // and for how many times
@@ -156,6 +157,17 @@ component flash_sound(MOVIE: u32 = 65536, VOICES: u32 = 32, TICKS: u32 = 256000)
       frame_of = 0;
     }
   }
+  proc own_step() {
+    for i: u32 in 0..64 {
+      if voice_at[v] == voice_end[v] {
+        if voice_times[v] != 0 { over[v] = 1; } else if i == 0 { v = v == VOICES - 1 ? 0 : v + 1; }
+        return;
+      }
+      let s: u32 = own_samples[voice_first[v] + (voice_at[v] & 32767)];
+      add_sample(s[15:0], s[31:16]);
+      voice_at[v] = voice_at[v] + 1;
+    }
+  }
   // The next piece of a sound that is in pieces.
   proc next_piece() {
     var a: u32 = voice_end[v];
@@ -201,6 +213,7 @@ component flash_sound(MOVIE: u32 = 65536, VOICES: u32 = 32, TICKS: u32 = 256000)
       return;
     }
     if voice_on[v] == 0 || over[v] == 1 || put_n[v] - got_n[v] > ROOM - 1200 { v = v == VOICES - 1 ? 0 : v + 1; return; }
+    if voice_form[v] == 4 { own_step(); return; }
     if more[v] == 0 {
       // Once more, or the end.
       if times[v] <= 1 { over[v] = 1; return; }

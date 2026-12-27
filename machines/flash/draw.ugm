@@ -6,25 +6,52 @@ const LIST_WORDS: u32 = 8;    // of an entry
 // is in place of the outline's, 31..0 an outline (player.ugm says what its words are), or a bitmap.
 const L_OUTLINE: u4 = 1;      // 1 to 3 a matrix: two binary32 numbers each in the first two, and a place in twips, 4 and 5 how colours change
 const L_BOX: u4 = 2;          // a rectangle: 1 to 3 likewise, 4: its left and right, 5: top and bottom, 6 its colour
-const L_BITMAP: u4 = 3;       // 1 to 5 as for an outline, 6: 0 whether it is made smooth
+const L_BITMAP: u4 = 3;       // 1 to 5 as for an outline, 6: 0 whether it is made smooth. 32: 31..0 is where a value is that has its number
 const L_MASK: u4 = 4;         // what follows is a mask. 1: the left and right of it all, in twips of the stage, 2: top and bottom
 const L_THROUGH: u4 = 5;      // and what follows is seen through it
 const L_END: u4 = 6;          // but nothing after this
+const L_LAYER: u4 = 7;        // what follows is drawn on a layer of its own, which is clear at first. 1 and 2 as for a mask
+const L_MERGE: u4 = 8;        // and the layer is put onto what is under it. 4 and 5 how its colours change, 6 what its filters are, or 0
+const L_PICTURE: u4 = 9;      // the pixels of the bitmap in 16..0 from column 63..32 and row 31..0 of word 1 on are put where the layer is
+const L_REPLACE: u4 = 10;     // the end of a layer that replaces what is under it. 1: by how much it is moved right, and down. 6 likewise
 
-component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 262144, PIXELS: u32 = 8388608) {
+component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 262144, PIXELS: u32 = 8388608, LAYERS: u32 = 4194304) {
   mem path: u64[PATHS];
   mem val: u64[HEAP];
   mem list: u64[LIST];
   reg list_n: u32;            // entries
   mem pixels: u32[PIXELS];    // of bitmaps: opacity in 31..24, by which the colours are multiplied
-  mem char_bits: u64[65536];  // where a character's are: 31..0 the first, 43..32 how many in a row, 55..44 how many rows, 56 not all opaque, 57 there
-  reg want: u16;              // the character whose pixels are missing. Whoever holds this component gets them, and writes 0
+  // Where a character's are, and from 65536 on a BitmapData's: 31..0 the first, 46..32 how many in a row, 61..47 how many rows, 62 not all are
+  // opaque, 63 there.
+  mem char_bits: u64[131072];
+  reg want: u17;              // the character whose pixels are missing. Whoever holds this component gets them, and writes 0
   mem picture: u24[1048576];
   reg wide: u32;
   reg high: u32;
   reg unit: u32;              // twips in a pixel
   reg back: u24;
   reg drawing: u1;            // 1 is written to begin, and is 0 again at the end
+  // It is drawn into `picture`, or, if pixels_to is not 0, over a bitmap whose first pixel here is number pixels_to - 1.
+  reg pixels_to: u32;
+  reg pixels_opaque: u1;      // which stays opaque
+
+  // What is drawn on: the picture, the bitmap, or a layer.
+  mem layer: u32[LAYERS];     // colours are multiplied by their opacity
+  reg into: u2;
+  const PICTURE: u2 = 0;
+  const PIXELS_: u2 = 1;
+  const LAYER: u2 = 2;
+  reg into_at: u32;           // where the first pixel is
+  reg on_layers: u32;         // how many there are
+  reg no_layer: u32;          // those for which there was no room
+  mem was_into: u2[16];
+  mem was_at: u32[16];
+  mem was_open: u32[16];
+  mem was_l: u32[16];
+  mem was_t: u32[16];
+  mem was_r: u32[16];
+  mem was_b: u32[16];
+  reg open_from: u32;         // how many masks there were when this layer began
 
   reg part: u4;
   const NEXT: u4 = 0;         // the next entry comes
@@ -35,6 +62,9 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
   const SWEEP: u4 = 5;        // and paints it, by rows
   const HIDE: u4 = 6;         // empties a mask
   const JOIN: u4 = 7;         // what a mask lets through is what those around it let through, too
+  const WIPE: u4 = 8;         // empties a layer
+  const FILTERS: u4 = 9;      // does what filters do to it
+  const MERGE: u4 = 10;       // puts it onto what is under it
   reg under_way: u1;
   reg entry: u32;
   reg row: u32;
@@ -487,6 +517,7 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
   const ROUND: u3 = 2;
   const BITMAP: u3 = 3;
   const NONE: u3 = 4;
+  const WHOLE: u3 = 5;        // a layer, which is merged
   reg colour: u32;            // 31..24 opacity
   reg mul: u64;               // how colours change
   reg add: u64;
@@ -592,16 +623,16 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
       make_ramp(own + 4, zext(h[15:0], 32), h[18]);
     } else {
       kind = BITMAP;
-      if script == 1 { bits = val[h[31:0] + 3]; } else { find_bitmap(h[15:0]); }
+      find_bitmap(script == 1 ? val[h[31:0] + 3][16:0] : zext(h[15:0], 17));
       repeats = h[32];
       smooth = h[33];
-      if bits[57] == 0 { kind = NONE; }
+      if bits[63] == 0 { kind = NONE; }
     }
     use_places(m1[63:32], m1[31:0], m2[63:32], m2[31:0], f32_of(m3[63:32]), f32_of(m3[31:0]));
   }
-  proc find_bitmap(id: u16) {
+  proc find_bitmap(id: u17) {
     bits = char_bits[id];
-    if bits == 0 {
+    if bits == 0 && id[16] == 0 && id != 0 {
       want = id;
       waits = 1;
     }
@@ -637,7 +668,7 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
       let place: u32 = cell + lowest(rest_here);
       return place < end ? place : end;
     }
-    for ahead: u32 in 1..64 {
+    for ahead: u32 in 1..130 {
       let cells: u32 = (cell >> 6) + ahead;
       if (cells << 6) >= end { return end; }
       if touched[cells] != 0 {
@@ -679,7 +710,7 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
     let all: u32 = q - p;
     var done: u32 = 0;
     var from: u32 = p;
-    for k: u32 in 0..2048 {
+    for k: u32 in 0..8193 {
       let c: u32 = i + k;
       if c > j { return; }
       let to: u32 = c == j ? q : (c + 1) << 8;
@@ -703,21 +734,21 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
     if sle(yb, top) == 1 || sge(ya, bottom) == 1 { return; }
     let run: u64 = sext(xb - xa, 64);
     let rise: u64 = zext(yb - ya, 64);
-    let slope: u64 = run == 0 ? 0 : (run[63] == 1 ? 0 - ((0 - run) << 16) / rise : (run << 16) / rise);
+    let lean: u64 = run == 0 ? 0 : (run[63] == 1 ? 0 - ((0 - run) << 16) / rise : (run << 16) / rise);
     let x0: u32 = xa;
     let y0: u32 = ya;
     if slt(ya, top) == 1 {
       ya = top;
-      xa = x0 + sar(slope * zext(ya - y0, 64), 16)[31:0];
+      xa = x0 + sar(lean * zext(ya - y0, 64), 16)[31:0];
     }
     if sgt(yb, bottom) == 1 { yb = bottom; }
     if (ya >> 8) < box_t { box_t = ya >> 8; }
     if ((yb + 255) >> 8) > box_b { box_b = (yb + 255) >> 8; }
-    for k: u32 in 0..4096 {
+    for k: u32 in 0..8193 {
       let r: u32 = ya >> 8;
       let next: u32 = (r + 1) << 8;
       let yn: u32 = next < yb ? next : yb;
-      let xn: u32 = x0 + sar(slope * zext(yn - y0, 64), 16)[31:0];
+      let xn: u32 = x0 + sar(lean * zext(yn - y0, 64), 16)[31:0];
       let h: u32 = (yn - ya) * 16;
       span(r, xa, xn, up == 1 ? 0 - h : h);
       if yn >= yb { return; }
@@ -751,7 +782,7 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
     var sum: u32 = 0;
     var covered: u32 = 0;          // how much of the pixel is inside, in 256ths
     var px: u32 = box_l;
-    for k: u32 in 0..2049 {
+    for k: u32 in 0..8193 {
       if px >= end {
         for z: u32 in 0..3 { if px + z < stride() { end_cover(base + px + z); } }
         return;
@@ -776,7 +807,7 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
   proc paint_run(from: u32, to: u32, covered: u32) {
     let out_at: u32 = row * wide;
     let mask_at: u32 = level * 1048576 - 1048576 + out_at;
-    let masked: u1 = level != 0 && masking == 0;
+    let masked: u1 = level != open_from && masking == 0;
     let fx: u32 = pixel_middle(from);
     let fy: u32 = pixel_middle(row);
     var u: u32 = f32_add(f32_add(f32_mul(v_a, fx), f32_mul(v_c, fy)), v_x);
@@ -788,14 +819,19 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
       flat = ramp[place_of(linear_place(u))];
       paint = COLOUR;
     }
-    if paint == COLOUR && masking == 0 && masked == 0 && covered == 256 && blend <= 2 && flat[31:24] == 255 {
-      for i: u32 in 0..2048 {
-        if from + i >= to { return; }
-        picture[out_at + from + i] = flat[23:0];
+    if into != PIXELS_ && paint == COLOUR && masking == 0 && masked == 0 && covered == 256 && blend <= 2 && flat[31:24] == 255 {
+      let first_: u32 = into_at + out_at + from;
+      for i: u32 in 0..8192 {
+        if i >= to - from { return; }
+        if into == LAYER { layer[first_ + i] = flat; } else { picture[first_ + i] = flat[23:0]; }
       }
       return;
     }
-    for i: u32 in 0..2048 {
+    if paint == BITMAP && masking == 0 && v_b[30:0] == 0 && is_near(u) == 1 && is_near(v) == 1 && is_near(f32_mul(v_a, f32_of(to - from))) == 1 {
+      bitmap_run(from, to, covered, masked, u, v);
+      return;
+    }
+    for i: u32 in 0..8192 {
       let px: u32 = from + i;
       if px >= to { return; }
       let much: u32 = masked == 1 ? (covered * (zext(planes[mask_at + px], 32) + 1)) >> 8 : covered;
@@ -815,6 +851,10 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
               s = smooth == 1 ? smooth_pixel(u, v) : pixel(floor_of(u), floor_of(v));
               if mul != 0x0100010001000100 || add != 0 { s = changed(divided(s)); } else { ready_made = 1; }
             }
+            WHOLE => {
+              s = layer[from_layer + out_at + px];
+              if s != 0 && (mul != 0x0100010001000100 || add != 0) { s = changed(divided(s)); } else { ready_made = 1; }
+            }
             _ => { s = 0; }
           }
           put(out_at + px, s, much, ready_made);
@@ -826,6 +866,49 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
       }
     }
   }
+  fn is_near(a: u32) -> u1 { return a[30:0] < 31'h49800000; }  // less than 2^20 from 0
+  // The same for a bitmap whose rows are not turned: all these pixels are from one row of it, or from two next to each other.
+  proc bitmap_run(from: u32, to: u32, covered: u32, masked: u1, first_u: u32, on_v: u32) {
+    let out_at: u32 = row * wide;
+    let mask_at: u32 = level * 1048576 - 1048576 + out_at;
+    let w: u32 = zext(bits[46:32], 32);
+    let h: u32 = zext(bits[61:47], 32);
+    let q: u32 = smooth == 1 ? smooth_place(on_v) : floor_of(on_v) << 8;
+    let fy: u32 = q & 255;
+    let upper_: u32 = bits[31:0] + wrapped(sar(q, 8), h) * w;
+    let lower_: u32 = bits[31:0] + wrapped(sar(q, 8) + 1, h) * w;
+    let as_it_is: u1 = mul == 0x0100010001000100 && add == 0;
+    var u: u32 = first_u;
+    var p: u32 = smooth == 1 ? smooth_place(u) : floor_of(u) << 8;
+    var last_p: u32 = p + 1;
+    var s: u32 = 0;
+    for i: u32 in 0..8192 {
+      let px: u32 = from + i;
+      if px >= to { return; }
+      if p != last_p {
+        last_p = p;
+        let fx: u32 = p & 255;
+        let l: u32 = wrapped(sar(p, 8), w);
+        s = pixels[upper_ + l];
+        if fx + fy != 0 {
+          let r: u32 = wrapped(sar(p, 8) + 1, w);
+          let b: u32 = pixels[upper_ + r];
+          let c: u32 = pixels[lower_ + l];
+          let d: u32 = pixels[lower_ + r];
+          if s != b || b != c || c != d { s = mixed(mixed(s, b, fx), mixed(c, d, fx), fy); }
+        }
+        if as_it_is == 0 { s = changed(divided(s)); }
+      }
+      let much: u32 = masked == 1 ? (covered * (zext(planes[mask_at + px], 32) + 1)) >> 8 : covered;
+      if much != 0 { put(out_at + px, s, much, as_it_is); }
+      if v_a == 0x3F800000 { p = p + 256; } else {
+        u = f32_add(u, v_a);
+        p = smooth == 1 ? smooth_place(u) : floor_of(u) << 8;
+      }
+    }
+  }
+  // Where between the middles of two pixels a place is, in 256ths of a pixel.
+  fn smooth_place(u: u32) -> u32 { return floor_of(f32_mul(f32_add(u, 0xBF000000), 0x43800000)); }
   // The whole number not above a binary32 number.
   fn floor_of(a: u32) -> u32 {
     if a[30:23] < 127 { return a[31] == 1 && a[30:0] != 0 ? 0xFFFFFFFF : 0; }
@@ -862,10 +945,10 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
     if n < size { return n; }
     return n[31] == 1 ? size - 1 - (0xFFFFFFFF - n) % size : n % size;
   }
-  fn pixel(px: u32, py: u32) -> u32 { return pixels[bits[31:0] + wrapped(py, zext(bits[55:44], 32)) * zext(bits[43:32], 32) + wrapped(px, zext(bits[43:32], 32))]; }
+  fn pixel(px: u32, py: u32) -> u32 { return pixels[bits[31:0] + wrapped(py, zext(bits[61:47], 32)) * zext(bits[46:32], 32) + wrapped(px, zext(bits[46:32], 32))]; }
   fn smooth_pixel(u: u32, v: u32) -> u32 {
-    let p: u32 = floor_of(f32_mul(f32_add(u, 0xBF000000), 0x43800000));
-    let q: u32 = floor_of(f32_mul(f32_add(v, 0xBF000000), 0x43800000));
+    let p: u32 = smooth_place(u);
+    let q: u32 = smooth_place(v);
     let px: u32 = sar(p, 8);
     let py: u32 = sar(q, 8);
     let fx: u32 = p & 255;
@@ -893,7 +976,36 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
     let v: u32 = (zext(c, 32) * 255 + (a >> 1)) / a;
     return v > 255 ? 255 : v[7:0];
   }
+  reg from_layer: u32;
+  // Puts a colour onto a bitmap or a layer, whose pixels can be clear.
+  proc put_over(i: u32, s0: u32, much: u32, ready_made: u1) {
+    if s0[31:24] == 0 && blend != 11 { return; }
+    let s: u32 = ready_made == 1 ? s0 : colour_part(s0, 255);
+    let old: u32 = into == LAYER ? layer[into_at + i] : pixels[into_at + i];
+    var new: u32 = s;
+    if blend <= 2 && much == 256 && (old == 0 || s[31:24] == 255) {
+      // It is all that is there.
+    } else if blend == 11 || blend == 12 {
+      let stays: u32 = blend == 11 ? s >> 24 : 255 - (s >> 24);
+      new = part_of(old, much == 256 ? stays : 255 - (((255 - stays) * much) >> 8));
+    } else {
+      let c: u32 = much == 256 ? s : ((((s >> 8) & 0xFF00FF) * much) & 0xFF00FF00) | ((((s & 0xFF00FF) * much) >> 8) & 0xFF00FF);
+      let rest: u32 = 256 - (c >> 24);
+      if blend > 2 && old[31:24] != 0 {
+        let b: u32 = divided(old);
+        let f: u32 = divided(c);
+        let both: u32 = times_part(old >> 24, c >> 24);
+        new = sum_of(sum_of(part_of(c, 255 - (old >> 24)), part_of(old, 255 - (c >> 24))),
+          cat(both[7:0], times_part(zext(mode(b[23:16], f[23:16], 256), 32), both)[7:0], times_part(zext(mode(b[15:8], f[15:8], 256), 32), both)[7:0],
+          times_part(zext(mode(b[7:0], f[7:0], 256), 32), both)[7:0]));
+      } else {
+        new = sum_of(c, ((((old >> 8) & 0xFF00FF) * rest) & 0xFF00FF00) | ((((old & 0xFF00FF) * rest) >> 8) & 0xFF00FF));
+      }
+    }
+    if into == LAYER { layer[into_at + i] = new; } else { pixels[into_at + i] = pixels_opaque == 1 ? new | 0xFF000000 : new; }
+  }
   proc put(i: u32, s: u32, much: u32, ready_made: u1) {
+    if into != PICTURE { put_over(i, s, much, ready_made); return; }
     let a: u32 = zext(s[31:24], 32);
     if a == 255 && much == 256 && blend <= 2 { picture[i] = s[23:0]; return; }
     if a == 0 && blend != 11 { return; }
@@ -904,7 +1016,11 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
       picture[i] = cat(mode(old[23:16], from[23:16], part_a), mode(old[15:8], from[15:8], part_a), mode(old[7:0], from[7:0], part_a));
       return;
     }
-    if ready_made == 1 {
+    if ready_made == 1 && much == 256 {
+      let rest: u32 = 256 - (a + (a >> 7));
+      let behind: u32 = zext(old, 32);
+      picture[i] = sum_of(s, ((((behind & 0xFF00FF) * rest) >> 8) & 0xFF00FF) | ((((behind & 0xFF00) * rest) >> 8) & 0xFF00))[23:0];
+    } else if ready_made == 1 {
       let rest: u32 = 256 - (((a + (a >> 7)) * much) >> 8);
       picture[i] = cat(over(s[23:16], much, old[23:16], rest), over(s[15:8], much, old[15:8], rest), over(s[7:0], much, old[7:0], rest));
     } else {
@@ -995,17 +1111,18 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
       }
       L_BITMAP => {
         use_matrix(word(1), word(2), word(3));
-        bits = w[32] == 1 ? val[w[31:0]] : char_bits[w[15:0]];
-        if bits == 0 && w[32] == 0 {
-          want = w[15:0];
+        let id: u17 = w[32] == 1 ? val[w[31:0]][16:0] : zext(w[15:0], 17);
+        bits = char_bits[id];
+        if bits == 0 && id != 0 && id[16] == 0 {
+          want = id;
           return;
         }
-        if bits[57] == 1 {
+        if bits[63] == 1 {
           kind = masking == 1 ? COLOUR : BITMAP;
           repeats = 0;
           smooth = word(6)[0];
-          let r: u32 = zext(bits[43:32], 32) * 20;
-          let b: u32 = zext(bits[55:44], 32) * 20;
+          let r: u32 = zext(bits[46:32], 32) * 20;
+          let b: u32 = zext(bits[61:47], 32) * 20;
           use_places(0x41A00000, 0, 0, 0x41A00000, 0, 0);
           box(0, 0, r, b);
         }
@@ -1028,7 +1145,7 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
       }
       L_THROUGH => {
         masking = 0;
-        if level > 1 && too_many == 0 {
+        if level > open_from + 1 && too_many == 0 {
           row = clip_t;
           part = JOIN;
         }
@@ -1044,14 +1161,123 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
           clip_b = old_b[level];
         }
       }
+      L_LAYER => {
+        if on_layers >= 12 || (on_layers + 3) * wide * high > LAYERS || no_layer != 0 { no_layer = no_layer + 1; } else {
+          let k: u32 = on_layers;
+          was_into[k] = into;
+          was_at[k] = into_at;
+          was_open[k] = open_from;
+          was_l[k] = clip_l;
+          was_t[k] = clip_t;
+          was_r[k] = clip_r;
+          was_b[k] = clip_b;
+          into = LAYER;
+          into_at = k * wide * high;
+          open_from = level;
+          clip_l = least(pixel_of(word(1)[63:32]), wide);
+          clip_r = most(least(pixel_of(word(1)[31:0]) + 2, wide), clip_l);
+          clip_t = least(pixel_of(word(2)[63:32]), high);
+          clip_b = most(least(pixel_of(word(2)[31:0]) + 2, high), clip_t);
+          on_layers = k + 1;
+          row = clip_t;
+          part = WIPE;
+        }
+      }
+      L_PICTURE => {
+        let source: u64 = char_bits[w[16:0]];
+        for j: u32 in 0..8192 { if clip_t + j < clip_b && no_layer == 0 { picture_row(source, j); } }
+      }
+      L_MERGE | L_REPLACE => {
+        filters = word(6)[31:0];
+        filters_n = filters == 0 || no_layer != 0 || clip_l == clip_r || clip_t == clip_b ? 0 : zext(val[filters][23:0], 32) - 1;
+        filters = filters + 1;
+        part = FILTERS;
+      }
       _ => { }
     }
     entry = entry + 1;
   }
+  reg filters: u32;
+  reg filters_n: u32;         // how many words are left of them
+  proc picture_row(source: u64, j: u32) {
+    let v: u32 = word(1)[31:0] + j;
+    for i: u32 in 0..8192 {
+      if clip_l + i >= clip_r { return; }
+      let u: u32 = word(1)[63:32] + i;
+      layer[into_at + (clip_t + j) * wide + clip_l + i] = u < zext(source[46:32], 32) && v < zext(source[61:47], 32) ? pixels[source[31:0] + v * zext(source[46:32], 32) + u] : 0;
+    }
+  }
+  // The colour alone of a pixel whose parts were multiplied by its opacity.
+  fn as_opaque(c: u32) -> u32 {
+    let a: u32 = c >> 24;
+    return a == 0 || a == 255 ? c | 0xFF000000 : cat(8'd255, whole_of(c[23:16], a), whole_of(c[15:8], a), whole_of(c[7:0], a));
+  }
+  fn whole_of(c: u8, a: u32) -> u8 { return zext(c, 32) >= a ? 255 : ((zext(c, 32) * 255 + (a >> 1)) / a)[7:0]; }
+  proc replace_row(y: u32, right: u32, down: u32) {
+    let v: u32 = y + down - top_row;
+    if v >= all_rows { return; }
+    for i: u32 in 0..8192 {
+      let x: u32 = clip_l + i;
+      if x >= clip_r { return; }
+      if x + right < row_size { pixels[pixels_to - 1 + v * row_size + x + right] = pixels_opaque == 1 ? as_opaque(layer[from_layer + y * wide + x]) : layer[from_layer + y * wide + x]; }
+    }
+  }
+  proc wipe_row(y: u32) { for i: u32 in 0..8192 { if clip_l + i < clip_r { layer[into_at + y * wide + clip_l + i] = 0; } else { return; } } }
+  proc filters_step() {
+    if filters_n != 0 {
+      filter_at = filters;
+      let size: u32 = whole(val[filters + 1])[31:0] + 2;
+      filter();
+      filters = filters + size;
+      filters_n = filters_n < size ? 0 : filters_n - size;
+      return;
+    }
+    if no_layer != 0 {
+      no_layer = no_layer - 1;
+      part = NEXT;
+      return;
+    }
+    let k: u32 = on_layers - 1;
+    on_layers = k;
+    from_layer = into_at;
+    into = was_into[k];
+    into_at = was_at[k];
+    open_from = was_open[k];
+    let w: u64 = list[(entry - 1) * LIST_WORDS + 1];
+    if list[(entry - 1) * LIST_WORDS][63:60] == L_REPLACE {
+      for j: u32 in 0..8192 { if clip_t + j < clip_b { replace_row(clip_t + j, w[63:32], w[31:0]); } }
+      part = NEXT;
+      return;
+    }
+    clip_l = most(clip_l, was_l[k]);
+    clip_t = most(clip_t, was_t[k]);
+    clip_r = most(least(clip_r, was_r[k]), clip_l);
+    clip_b = most(least(clip_b, was_b[k]), clip_t);
+    row = clip_t;
+    part = MERGE;
+  }
+  // The size of the bitmap that is drawn into, and which of its rows is the first here.
+  reg row_size: u32;
+  reg all_rows: u32;
+  reg top_row: u32;
+  proc merge_step() {
+    if row >= clip_b {
+      let k: u32 = on_layers;
+      clip_l = was_l[k];
+      clip_t = was_t[k];
+      clip_r = was_r[k];
+      clip_b = was_b[k];
+      part = NEXT;
+      return;
+    }
+    kind = WHOLE;
+    if clip_l < clip_r { paint_run(clip_l, clip_r, 256); }
+    row = row + 1;
+  }
   proc rows_step(joins: u1) {
     if row >= clip_b { part = NEXT; return; }
     let a: u32 = (level - 1) * 1048576 + row * wide;
-    for i: u32 in 0..2048 {
+    for i: u32 in 0..8192 {
       if clip_l + i >= clip_r { row = row + 1; return; }
       let p: u32 = a + clip_l + i;
       planes[p] = joins == 1 ? ((zext(planes[p], 32) * (zext(planes[p - 1048576], 32) + 1)) >> 8)[7:0] : 0;
@@ -1069,7 +1295,12 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
       clip_r = wide;
       clip_b = high;
       row = 0;
-      part = CLEAR;
+      into = pixels_to == 0 ? PICTURE : PIXELS_;
+      into_at = pixels_to == 0 ? 0 : pixels_to - 1 + top_row * wide;
+      on_layers = 0;
+      no_layer = 0;
+      open_from = 0;
+      part = pixels_to == 0 ? CLEAR : NEXT;
     } else if under_way == 1 && (want == 0 || part == LINES) {
       for z: u32 in 0..4 {
         match part {
@@ -1091,6 +1322,14 @@ component flash_draw(PATHS: u32 = 1048576, HEAP: u32 = 1048576, LIST: u32 = 2621
           }
           HIDE => { rows_step(0); }
           JOIN => { rows_step(1); }
+          WIPE => {
+            if row >= clip_b { part = NEXT; } else {
+              wipe_row(row);
+              row = row + 1;
+            }
+          }
+          FILTERS => { filters_step(); }
+          MERGE => { merge_step(); }
           _ => { part = NEXT; }
         }
       }

@@ -132,6 +132,7 @@ export const MACHINES = [
   'lspc2',
   'lua',
   'lynx',
+  'lzma',
   'm6800',
   'm68000',
   'm68020',

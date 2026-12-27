@@ -930,9 +930,9 @@ class Generator {
         c(s.to);
         b.op(k === 'i32' ? 0x4f : 0x5a); // ge_u
         b.brIf(out);
-        if (s.until) { this.test(s.until); b.brIf(out); }
         b.get(counter);
         b.set(this.localIdx[s.local][0]);
+        if (s.until) { this.test(s.until); b.brIf(out); }
         let body = s.body;
         if (k === 'i32' && s.samePath && !this.round && this.hasPaths(s, s.samePath)) {
           // What returns before the step does anything comes before its paths.

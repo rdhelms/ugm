@@ -1,0 +1,146 @@
+// How a movie in ActionScript 3 goes on: its programs are read, then its frames, its timers and what the person does take turns.
+
+extend flash_player {
+  mem code_kind: u8[4096];     // the parts of the movie that hold programs, or say which class shows which character
+  mem code_from: u32[4096];
+  mem code_to: u32[4096];
+  mem code_block: u12[4096];
+  reg codes: u32;
+  reg code_next: u32;
+  proc note_code() {
+    if codes >= 4095 { halt(60); return; }
+    // A program whose last script starts at once is of the kind 72, any other 82.
+    code_kind[codes] = t_code == 82 && movie[t_at][0] == 0 ? 72 : t_code[7:0];
+    code_from[codes] = t_code == 82 ? text_end(t_at + 4) + 1 : t_at;
+    code_to[codes] = t_end;
+    codes = codes + 1;
+  }
+  proc begin_movie_3() {
+    code_next = 0;
+    slot_for = NO_SLOT;
+    symbols = 1;
+    symbol_next = 1;
+    first_next = 0;
+    after_script = MOVIE_3;
+    doing = MOVIE_3;
+  }
+  // All programs are read first, then come the classes that show characters, each of which starts the script that defines it, and at last
+  // the scripts that start at once.
+  reg symbol_next: u32;
+  reg first_next: u32;
+  proc code_step_3() {
+    if code_next < codes {
+      let i: u32 = code_next;
+      code_next = i + 1;
+      if code_kind[i] == 76 { read_symbols(code_from[i], code_to[i]); } else {
+        code_block[i] = blocks[11:0];
+        open_block(code_from[i], code_to[i], MOVIE_3);
+      }
+    } else if symbol_next < symbols {
+      find_symbol(symbol_next);
+      symbol_next = symbol_next + 1;
+      if found_definition != 0 { first_start(zext(r_class[found_definition], 32)); }
+    } else {
+      if code_kind[first_next] == 72 { first_start(zext(bl_script[code_block[first_next]], 32)); }
+      first_next = first_next + 1;
+    }
+  }
+  proc movie_step_3() {
+    if code_next < codes || symbol_next < symbols || first_next < codes { code_step_3(); return; }
+    fresh = 1;
+    start_library_3(0, 0);
+  }
+  proc first_start(k: u32) {
+    if k == 0 || k_flags[k][6] == 0 || k_state[k] != 0 { return; }
+    sp = STACK_AT;
+    doing = RUN_3;
+    start_script(k);
+  }
+  proc read_symbols(at: u32, end: u32) {
+    var p: u32 = at + 2;
+    for i: u32 in 0..65536 {
+      if i >= zext(le16(at), 32) || p >= end || symbols >= 4096 { return; }
+      movie_string(p + 2);
+      symbol_name[symbols] = made;
+      // 0 is the main timeline, and what no character has.
+      let id: u16 = le16(p) == 0 || char_kind[id_at(p)] == 0 ? mo_base[movie_at(p)[5:0]] : id_at(p);
+      symbol_shows[symbols] = id;
+      if le16(p) == 0 || id != mo_base[movie_at(p)[5:0]] || char_class[id] == 0 { char_class[id] = symbols[15:0]; }
+      symbols = symbols + 1;
+      p = text_end(p + 2) + 1;
+    }
+  }
+  // The class that shows a character, whose name is known, gets the character's number.
+  proc find_symbol(i: u32) {
+    find_definition(symbol_name[i]);
+    if found_definition != 0 && r_kind[found_definition] == R_CLASS { k_symbol[r_b[found_definition]] = symbol_shows[i]; }
+  }
+  reg found_definition: u32;
+  // What has a name in a package: "a.b::c" or "a.b.c".
+  proc find_definition(s: u32) {
+    var cut_: u32 = 0xFFFFFFFF;
+    for i: u32 in 0..1024 { if i < len(s) && (at_char(s, i) == 0x2E || at_char(s, i) == 0x3A) { cut_ = i; } }
+    tn = 0;
+    if cut_ != 0xFFFFFFFF { put_part(s, 0, cut_ != 0 && at_char(s, cut_ - 1) == 0x3A ? cut_ - 1 : cut_); }
+    intern();
+    name_atom(made);
+    namespace(NS_NAMED, the_atom);
+    tn = 0;
+    put_part(s, cut_ == 0xFFFFFFFF ? 0 : cut_ + 1, len(s));
+    intern();
+    name_atom(made);
+    found_definition = definition(the_atom, the_ns[23:0]);
+  }
+  // The library does something for the machine (`Machine.run`), with n - 1 values from T_ARG + 1 on.
+  proc start_library_3(what: u32, n: u32) {
+    sp = STACK_AT;
+    set_int(T_ARG, what);
+    ready = 1;
+    call_machine(A_RUN, n + 1, R_DROP, 0, 0);
+    after_script = IDLE;
+    doing = RUN_3;
+  }
+  proc idle_step_3() {
+    if free_end - free_at < SPARE { room(SPARE); return; }
+    look_at_voice_3();
+    if doing != IDLE { return; }
+    blink();
+    if doing != IDLE { return; }
+    if changed == 1 && now - drawn_at >= 10 && frame_due == 0 {
+      doing = DRAW;
+      return;
+    }
+    if fresh == 1 {
+      fresh = 0;
+      frame_done = 1;
+      next_frame_at = cat(now, 16'd0) + frame_time();
+      return;
+    }
+    if happened_from != happened_to {
+      event_now = happened[happened_from[7:0]];
+      happened_from = happened_from + 1;
+      take_event_3();
+      return;
+    }
+    if load_state != LOAD_NONE { fetch_step(); return; }
+    if frame_due == 1 {
+      if part_over == 2 {
+        frame_due = 0;
+        start_library_3(1, 0);
+      }
+      return;
+    }
+    if waking == 1 && now >= wake_at {
+      waking = 0;
+      start_library_3(2, 0);
+      return;
+    }
+    if cat(now, 16'd0) >= next_frame_at {
+      next_frame_at = next_frame_at + frame_time();
+      if cat(now, 16'd0) >= next_frame_at { next_frame_at = cat(now, 16'd0); }
+      frame_done = frame_done + 1;
+      frame_due = 1;
+      part_over = 0;
+    }
+  }
+}

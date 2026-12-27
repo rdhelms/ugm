@@ -1,6 +1,6 @@
 // The UGM core: one description language, its reference interpreter, and the host boundary.
 
-export { parse, DescriptionError } from './syntax.ts';
+export { parse, declarations, DescriptionError } from './syntax.ts';
 export { elaborate, elaborateLink, parseRoot, formatRoot, type Source } from './elaborate.ts';
 export { LinkChecker, type LinkRun, type LinkDivergence, type LinkDifference } from './link.ts';
 export { Machine, interpreter } from './interpret.ts';

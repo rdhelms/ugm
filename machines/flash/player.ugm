@@ -1,6 +1,7 @@
 // Flash's player of movies. A movie (.swf) is a list of tags: shapes, letters, pictures, sounds and clips, each with a
-// number; what is placed, moved and taken away in each frame; and scripts, in ActionScript 1 or 2. This component unpacks
-// the movie, keeps the display objects, runs the scripts, lays out text and draws the picture.
+// number; what is placed, moved and taken away in each frame; and scripts, in ActionScript 1, 2 or 3. This component unpacks
+// the movie, keeps the display objects, runs the scripts, lays out text and draws the picture. This file has what all movies
+// share and what only ActionScript 1 and 2 have; what only ActionScript 3 has is in the other files that extend the component.
 //
 // Each step does one bounded piece of the work that `doing` names: a part of an action of a script, of a tag, of the
 // picture. A call of a script's function puts a frame on a stack in the heap, so nothing in this description calls itself.
@@ -9,8 +10,9 @@
 // are found and the others are given out again. The library of classes is partly here, as numbered functions, and partly
 // a program that this component compiles to Flash's own instructions when it starts (library.ugm).
 //
-// Left out: ActionScript 3, movies packed with LZMA, BitmapData, filters, video, printing, the camera and microphone, and
-// connections to servers and to other movies. Scripts run without a limit of time.
+// Left out: BitmapData and the classes of filters for scripts in ActionScript 1 and 2; Stage3D, shaders (Pixel Bender) and
+// flash.text.engine for those in ActionScript 3; and for all, video, files that the person chooses, printing, the camera and
+// microphone, and connections to servers and to other movies. Scripts run without a limit of time.
 //
 // The order of events, the corners of ActionScript and the names of the library follow Ruffle (licences/ruffle-MIT.txt).
 
@@ -419,6 +421,11 @@ component flash_player(
   const HALT: u5 = 12;         // the movie cannot go on
   const ACTIONS: u5 = 13;      // the next of the scripts that are waiting
   const DRAW: u5 = 14;         // the picture
+  const RUN_3: u5 = 15;        // an instruction of a program in ActionScript 3
+  const LOAD_3: u5 = 16;       // such a program is read
+  const COMPILE_3: u5 = 17;    // the text of the library for them becomes one
+  const START_3: u5 = 18;      // what it begins with is made
+  const MOVIE_3: u5 = 19;      // the movie of such a program goes on
 
   // ----- the heap ---------------------------------------------------------------------------------------------------
 
@@ -467,6 +474,7 @@ component flash_player(
   proc mark(r: u32) {
     if r != 0 && tag[r][7] != live {
       tag[r] = cat(live, tag[r][6:0]);
+      if tag[r][4:0] == BYTES[4:0] { return; }
       if tag[r][4:0] != STR[4:0] {
         val[r] = cat(16'd0, gray[23:0], val[r][23:0]);
         gray = r;
@@ -510,12 +518,15 @@ component flash_player(
   // What an object that stands for a display object keeps in use beside its words.
   proc break_mark(r: u32, kind: u8) {
     if kind == OBJ && val[r + 1][7:0] == N_DISPLAY { mark_slot(val[r + 3][15:0]); }
+    if kind == OBJ && val[r + 1][7:0] == N_BITMAP && tag[r + 3] == RAW { mark_dots(r); }
+    if kind == OBJ && val[r + 1][7:0] >= N_SHOWN && val[r + 1][7:0] < N_SHOWN + 16 && tag[r + 3] == RAW { mark_shown(shown_slot(r)); }
   }
   proc mark_slot(d: u16) {
     mark(d_obj[d]);
     mark(d_name[d]);
     mark(d_clip[d]);
     mark(d_ext[d]);
+    mark(d_effects[d]);
   }
   proc mark_step() {
     for i: u32 in 0..256 {
@@ -524,6 +535,8 @@ component flash_player(
         return;
       } else if gray != 0 {
         look_into(gray);
+      } else if slot_gray != 0 {
+        look_into_slot();
       } else if marking == 0 {
         // Every word below ftop is a word of the operand stack, of a frame, or of none.
         if mark_at == 0 { mark_registers(); }
@@ -534,9 +547,11 @@ component flash_player(
         }
         if mark_at >= ftop { marking = 1; mark_at = 0; }
       } else if marking == 1 {
+        if three == 1 && d_kind[STAGE] != 0 && mark_at == 0 { mark_shown(STAGE); }
+        if three == 1 { mark_at = SLOTS; }
         for k: u32 in 0..64 {
           let s: u16 = mark_at[15:0] + k[15:0];
-          if zext(s, 32) < SLOTS && d_kind[s] != 0 && d_removed[s] == 0 { mark_slot(s); }
+          if three == 0 && zext(s, 32) < SLOTS && d_kind[s] != 0 && d_removed[s] == 0 { mark_slot(s); }
         }
         mark_at = mark_at + 64;
         if mark_at >= SLOTS { marking = 2; mark_at = 0; }
@@ -544,7 +559,9 @@ component flash_player(
         // The slots of display objects that are gone, and that no script can find any more, are free again.
         for k: u32 in 0..64 {
           let s: u16 = mark_at[15:0] + k[15:0];
-          if zext(s, 32) < SLOTS && d_kind[s] != 0 && d_removed[s] == 1 && s != base && s != target && d_child[s] == 0 {
+          if three == 1 {
+            if zext(s, 32) < SLOTS && d_kind[s] != 0 && s != STAGE && d_found[s] != zext(live, 8) + 1 { free_slot(s); }
+          } else if zext(s, 32) < SLOTS && d_kind[s] != 0 && d_removed[s] == 1 && s != base && s != target && d_child[s] == 0 {
             if d_obj[s] == 0 || tag[d_obj[s]][7] != live { free_slot(s); }
           }
         }
@@ -554,6 +571,7 @@ component flash_player(
         for k: u32 in 0..64 { purge(mark_at + k); }
         mark_at = mark_at + 64;
         if mark_at >= PLACES {
+          drop_dots();
           marking = 4;
           mark_at = HEAP_AT;
           pack_to = HEAP_AT;
@@ -588,6 +606,8 @@ component flash_player(
     for i: u32 in 0..64 { mark(mo_url[i]); }
     mark(p_name);
     mark(clip_text);
+    mark(only_filters);
+    mark(draw_what);
     for i: u32 in 0..FONTS { mark(font_name[i]); }
     for i: u32 in 0..256 { mark(names[i]); mark(tm_fn[i]); mark(tm_name[i]); mark(tm_args[i]); }
     for i: u32 in 0..64 { mark(pool_of[i]); }
@@ -601,6 +621,7 @@ component flash_player(
     for i: u32 in 0..12288 { mark(q_ref[i]); mark(q_name[i]); mark(q_args[i]); }
     for i: u32 in 0..8192 { mark(l_name[i]); }
     for i: u32 in 0..2048 { mark(main_label[i]); }
+    if three == 1 { mark_tables_3(); }
   }
 
   // The objects in use move together, so that all free words are in a row: where each goes is found, then what refers to it is
@@ -672,7 +693,7 @@ component flash_player(
         move_value(n);
         if val[n + 1][31] == 0 { val[n + 1] = cat(val[n + 1][63:32], new_place(val[n + 1][31:0])); }
       }
-    } else {
+    } else if tag[r][4:0] != BYTES[4:0] {
       let size: u32 = zext(val[r][23:0], 32);
       for i: u32 in 1..16777216 {
         if i >= size { return; }
@@ -696,6 +717,8 @@ component flash_player(
         d_name[s] = new_place(d_name[s]);
         d_clip[s] = new_place(d_clip[s]);
         d_ext[s] = new_place(d_ext[s]);
+        d_effects[s] = new_place(d_effects[s]);
+        d_scripts[s] = new_place(d_scripts[s]);
       }
       marking = 6;
       mark_at = HEAP_AT;
@@ -712,6 +735,8 @@ component flash_player(
     for i: u32 in 0..64 { mo_url[i] = new_place(mo_url[i]); }
     p_name = new_place(p_name);
     clip_text = new_place(clip_text);
+    only_filters = new_place(only_filters);
+    draw_what = new_place(draw_what);
     for i: u32 in 0..FONTS { font_name[i] = new_place(font_name[i]); }
     for i: u32 in 0..256 { names[i] = new_place(names[i]); tm_fn[i] = new_place(tm_fn[i]); tm_name[i] = new_place(tm_name[i]); tm_args[i] = new_place(tm_args[i]); }
     for i: u32 in 0..64 { pool_of[i] = new_place(pool_of[i]); }
@@ -725,6 +750,7 @@ component flash_player(
     for i: u32 in 0..12288 { q_ref[i] = new_place(q_ref[i]); q_name[i] = new_place(q_name[i]); q_args[i] = new_place(q_args[i]); }
     for i: u32 in 0..8192 { l_name[i] = new_place(l_name[i]); }
     for i: u32 in 0..2048 { main_label[i] = new_place(main_label[i]); }
+    if three == 1 { move_tables_3(); }
   }
 
   // ----- strings ----------------------------------------------------------------------------------------------------
@@ -740,22 +766,32 @@ component flash_player(
   fn char_or_0(s: u32, i: u32) -> u16 { return i < len(s) ? at_char(s, i) : 0; }
   fn fold(s: u32) -> u32 { return zext(val[s + 2][55:32], 32); }
   fn name_number(s: u32) -> u8 { return val[fold(s) + 2][31:24]; }     // whatever the case of its letters
+  // Whether a capital, which has an even number, is followed by its small letter.
+  fn takes_turns(c: u16) -> u1 { return c - 0x460 < 0x22 || c - 0x490 < 0x30 || c - 0x4D0 < 0x1C || c - 0x4EE < 8 || c - 0x1E00 < 0x96 || c - 0x1EA0 < 0x5A; }
   fn lower(c: u16) -> u16 {
+    if c == 0x130 && three == 1 { return 0x69; }
     if c < 0x80 { return c - 0x41 < 26 ? c + 32 : c; }
     if c < 0x100 { return c >= 0xC0 && c < 0xDF && c != 0xD7 ? c + 32 : c; }
     if c < 0x180 { return (c >= 0x139 && c < 0x149) || c >= 0x179 ? (c[0] == 1 && c != 0x17F ? c + 1 : c) : (c[0] == 0 && c != 0x130 && c != 0x138 && c != 0x178 ? c + 1 : (c == 0x178 ? 0xFF : c)); }
     if c - 0x391 < 25 && c != 0x3A2 { return c + 32; }
     if c - 0x410 < 32 { return c + 32; }
     if c - 0x400 < 16 { return c + 80; }
+    if takes_turns(c) == 1 { return cat(c[15:1], 1'b1); }
+    if c - 0x531 < 38 || c - 0x10A0 < 38 { return c + 48; }
+    if c - 0xFF21 < 26 { return c + 32; }
     return c;
   }
   fn upper(c: u16) -> u16 {
+    if three == 1 && (c == 0xB5 || c == 0x131 || c == 0x17F) { return c == 0xB5 ? c : (c == 0x131 ? 0x49 : 0x53); }
     if c < 0x80 { return c - 0x61 < 26 ? c - 32 : c; }
     if c < 0x100 { return c >= 0xE0 && c != 0xF7 ? (c == 0xFF ? 0x178 : c - 32) : (c == 0xB5 ? 0x39C : c); }
     if c < 0x180 { return (c >= 0x139 && c < 0x149) || c >= 0x179 ? (c[0] == 0 ? c - 1 : c) : (c[0] == 1 && c != 0x131 && c != 0x149 ? c - 1 : c); }
     if c - 0x3B1 < 25 && c != 0x3C2 { return c - 32; }
     if c - 0x430 < 32 { return c - 32; }
     if c - 0x450 < 16 { return c - 80; }
+    if takes_turns(c) == 1 { return cat(c[15:1], 1'b0); }
+    if c - 0x561 < 38 || c - 0x10D0 < 38 { return c - 48; }
+    if c - 0xFF41 < 26 { return c - 32; }
     return c;
   }
   proc put(c: u16) {
@@ -1228,6 +1264,7 @@ component flash_player(
     return 10;
   }
   fn string_number(s: u32) -> u64 {
+    if three == 1 { return string_number_3(s); }
     if ver >= 6 {
       let radix: u32 = string_radix(s);
       if radix != 10 {
@@ -1244,7 +1281,8 @@ component flash_player(
       NUM => { return val[at]; }
       BOOL => { return val[at] == 0 ? ZERO : ONE; }
       STR => { return string_number(ref(at)); }
-      UNDEF | NULL => { return ver < 7 ? ZERO : NAN; }
+      UNDEF => { return ver < 7 ? ZERO : NAN; }
+      NULL => { return ver < 7 || three == 1 ? ZERO : NAN; }
       _ => { return ver < 5 ? ZERO : NAN; }
     }
   }
@@ -1273,7 +1311,7 @@ component flash_player(
   const N_FUNCTION: u8 = 4;    // 1: 9 whether it is of the library; 3 a BLOCK, see below
   const N_DISPLAY: u8 = 5;     // 3 the number of a display object
   const N_DATE: u8 = 6;        // 3 milliseconds since 1970
-  const N_BITMAP: u8 = 7;      // 3: 31..0 its first pixel in `pixels`, 43..32 width, 55..44 height, 56 whether it has opacity, 57 whether it is there
+  const N_BITMAP: u8 = 7;      // 3 the number of its pixels in `char_dots`, or 0
   const N_SOUND: u8 = 8;       // 3 a BLOCK: 1 the clip that it governs, 2 the sound's character, 3 its place in the mixer
   const N_LIBRARY: u8 = 32;    // from here on, the kinds that library.ugm numbers. 3 a value of the library's
 
@@ -1448,16 +1486,22 @@ component flash_player(
   }
   proc make_of(kind: u8, class: u8) { make_object(kind, class_proto(class)); }
   proc make_array() {
+    if three == 1 { make_array_3(0, 0); return; }
     make_of(N_ARRAY, K_ARRAY);
     let o: u32 = made;
     define_name(o, K_LENGTH, NUM, 0, DONT_ENUM | DONT_DELETE);
     made = o;
   }
   fn data(o: u32, n: u8) -> u32 { return find(o, names[n]); }   // the property of an object itself with this name, or word 0
-  fn array_length(o: u32) -> u32 { return wrap(number_of(data(o, K_LENGTH))); }
+  fn array_length(o: u32) -> u32 { return three == 1 ? length_of(o) : wrap(number_of(data(o, K_LENGTH))); }
   // Adds the value at a word to the end of an array.
   proc push_element(o: u32, at: u32) {
     let n: u32 = array_length(o);
+    if three == 1 {
+      put_element(o, n, at);
+      if ready == 0 { pc = act; }
+      return;
+    }
     add(o, cat(1'b1, n[30:0]), 0);
     if has_room == 1 {
       copy(node, at);
@@ -1683,6 +1727,7 @@ component flash_player(
     doing = HALT;
   }
   proc save_frame() {
+    if f_kind == F_ABC { save_3(); }
     val[frame] = cat(val[frame][63:56], ver, phase, f_kind, val[frame][23:0]);
     set(frame + 3, RAW, cat(code_end, pc));
     set_ref(frame + 4, SCOPE, scope);
@@ -1703,6 +1748,7 @@ component flash_player(
     target = val[f + 6][31:16];
     regs = zext(val[f + 6][55:32], 32);
     reg_n = val[f + 6][63:56];
+    if val[f][31:24] == F_ABC { load_3(); }
   }
 
   // How a frame's result is used.
@@ -2026,6 +2072,9 @@ component flash_player(
         after_call();
       }
       R_MADE => { copy(to, tag[T_RET] == OBJ && new_from_library == 1 ? T_RET : kept); }
+      R_PUSH_3 => { copy(sp, T_RET); sp = sp + 1; }
+      R_KEPT => { copy(sp, kept == 0 ? T_THIS : kept); sp = sp + 1; }
+      R_NEW_3 => { copy(sp, tag[T_RET] == OBJ ? T_RET : (kept == 0 ? T_THIS : kept)); sp = sp + 1; }
       R_VALUE => { copy(to, T_RET); }
       R_NUMBER => {
         set_num(to, number_of(T_RET));
@@ -2084,6 +2133,7 @@ component flash_player(
     doing = UNWIND;
   }
   proc unwind() {
+    if three == 1 { unwind_3(); return; }
     if scripts_off == 1 && frame != FRAMES_AT { drop_frame(); return; }
     if frame == FRAMES_AT {
       // Nothing handled it.
@@ -2152,6 +2202,10 @@ component flash_player(
   proc to_number(at: u32) {
     ready = 1;
     if tag[at] == NUM { return; }
+    if three == 1 {
+      if tag[at] == OBJ { ask_primitive(at, 0); } else { set_num(at, number_of(at)); }
+      return;
+    }
     if tag[at] == OBJ && kind_of(ref(at)) != N_DISPLAY {
       ask(at, K_VALUE_OF, R_NUMBER, 0);
       return;
@@ -2175,6 +2229,7 @@ component flash_player(
     match tag[at] {
       STR => { }
       OBJ => {
+        if three == 1 { ask_primitive(at, 1); return; }
         let o: u32 = ref(at);
         let kind: u8 = kind_of(o);
         if kind == N_VALUE && tag[self_of(o) + 3] == STR {
@@ -2190,7 +2245,7 @@ component flash_player(
       CLIP => { clip_string(at); }
       NUM => {
         tn = 0;
-        put_number(val[at]);
+        if three == 1 { put_number_3(val[at]); } else { put_number(val[at]); }
         text_to(at);
       }
       BOOL => { set_name(at, ver < 5 ? (val[at] == 1 ? K_1 : K_0) : (val[at] == 1 ? K_TRUE : K_FALSE)); }
@@ -2345,6 +2400,7 @@ component flash_player(
     d_flags[d] = 0;
     d_back[d] = 0;
     d_scroll[d] = 0;
+    d_far[d] = 0;
     d_blend[d] = 0;
     d_cached[d] = 0;
     d_ext[d] = 0;
@@ -2353,6 +2409,7 @@ component flash_player(
     d_state[d] = 0;
     d_hit[d] = NO_SLOT;
     d_focus_rect[d] = 2;
+    if three == 1 { clear_slot_3(d); }
     changed = 1;
   }
   mem d_focus_rect: u2[SLOTS]; // _focusrect: 2 null
@@ -2577,7 +2634,18 @@ component flash_player(
     m_c = nc;
     m_d = nd;
   }
-  proc then_slot(d: u16) { then_after(d_a[d], d_b[d], d_c[d], d_d[d], d_x[d], d_y[d]); }
+  proc then_slot(d: u16) {
+    then_after(d_a[d], d_b[d], d_c[d], d_d[d], d_x[d], d_y[d]);
+    if d_far[d] != 0 {
+      let far: u32 = d_far[d];
+      m_a = f32_mul(m_a, far);
+      m_b = f32_mul(m_b, far);
+      m_c = f32_mul(m_c, far);
+      m_d = f32_mul(m_d, far);
+      m_x = f32_int(f32_mul(f32_of(m_x - far_x), far)) + far_x;
+      m_y = f32_int(f32_mul(f32_of(m_y - far_y), far)) + far_y;
+    }
+  }
   fn moved_x(x: u32, y: u32) -> u32 { return f32_int(f32_sum(m_a, f32_of(x), m_c, f32_of(y))) + m_x; }
   fn moved_y(x: u32, y: u32) -> u32 { return f32_int(f32_sum(m_b, f32_of(x), m_d, f32_of(y))) + m_y; }
   // From a display object's own places to the stage's.
@@ -2586,7 +2654,9 @@ component flash_player(
     let n: u32 = levels_up(d);
     for i: u32 in 0..65536 {
       if i > n { return; }
-      then_slot(ancestor(d, n - i));
+      let c: u16 = ancestor(d, n - i);
+      then_slot(c);
+      if d_scroll[c] == 1 { then_after(0x3F800000, 0, 0, 0x3F800000, 0 - d_scroll_x[c], 0 - d_scroll_y[c]); }
     }
   }
   reg invertible: u1;
@@ -2811,12 +2881,14 @@ component flash_player(
     m_x = walk_x[k];
     m_y = walk_y[k];
   }
+  reg edges_only: u1;          // bounds leave out the width of lines
   proc add_own_bounds(d: u16) {
     match d_kind[d] {
       D_CLIP => {
         if d_ext[d] != 0 {
           let b: u32 = d_ext[d];
-          if val[b + 1][32] == 1 { add_box(val[b + 2][31:0], val[b + 2][63:32], val[b + 3][31:0], val[b + 3][63:32]); }
+          let at: u32 = edges_only == 1 ? b + 7 : b + 2;
+          if val[b + 1][32] == 1 { add_box(val[at][31:0], val[at][63:32], val[at + 1][31:0], val[at + 1][63:32]); }
         }
       }
       D_FIELD => {
@@ -2826,10 +2898,15 @@ component flash_player(
       }
       D_BITMAP => {
         let b: u32 = d_ext[d];
-        if b != 0 { add_box(0, zext(val[b + 1][43:32], 32) * 20, 0, zext(val[b + 1][55:44], 32) * 20); }
+        if b != 0 { add_box(0, dots_wide(ref(b + 2)) * 20, 0, dots_high(ref(b + 2)) * 20); }
       }
       D_SHAPE | D_MORPH | D_TEXT => {
         read_box((char_at[d_id[d]] + 2) << 3);
+        if edges_only == 1 && (char_tag[d_id[d]] == 83 || char_tag[d_id[d]] == 84) {
+          // The tag has it once more without its lines; that of a shape that changes has both for its end too.
+          read_box(byte_after(next_bit) << 3);
+          if char_tag[d_id[d]] == 84 { read_box(byte_after(next_bit) << 3); }
+        }
         add_box(r_x0, r_x1, r_y0, r_y1);
       }
       D_VIDEO => { add_box(0, zext(le16(char_at[d_id[d]] + 4), 32) * 20, 0, zext(le16(char_at[d_id[d]] + 6), 32) * 20); }
@@ -2874,8 +2951,8 @@ component flash_player(
 
   // The library's code, then the movie, unpacked.
   mem movie: u8[MOVIE];
-  const LIBRARY_END: u32 = 262144;
-  const MOVIE_AT: u32 = 262144;
+  const LIBRARY_END: u32 = 1048576;
+  const MOVIE_AT: u32 = 1048576;
   reg movie_end: u32;
   reg movie_version: u8;
   fn le16(a: u32) -> u16 { return cat(movie[a + 1], movie[a]); }
@@ -2925,6 +3002,7 @@ component flash_player(
   mem char_kind: u8[65536];    // a D_ constant, or one of these
   const C_FONT: u8 = 32;
   const C_SOUND: u8 = 33;
+  const C_BYTES: u8 = 34;      // a file that a program of the movie reads
   mem char_tag: u16[65536];    // the kind of its tag
   mem char_at: u32[65536];     // where its number is in the tag
   mem char_end: u32[65536];
@@ -3249,7 +3327,7 @@ component flash_player(
     if p_ratio[16] == 1 { d_ratio[d] = p_ratio[15:0]; }
     if p_blend[8] == 1 { d_blend[d] = p_blend[7:0]; }
     if p_cached[1] == 1 { d_cached[d] = p_cached[0]; }
-    if p_filters != 0 { d_filters[d] = p_filters == 1 ? 32'd0 : p_filters; }
+    if p_filters != 0 { d_filters[d] = p_filters == 1 ? 32'd0 : p_filters; d_effects[d] = 0; }
     if movie_version >= 11 && p_visible[1] == 1 { d_shown[d] = p_visible[0]; }
     changed = 1;
   }
@@ -3281,7 +3359,7 @@ component flash_player(
     let kind: u8 = char_kind[id];
     if kind == 0 || kind >= C_FONT || (id == 0 && kind != D_CLIP) { new_slot = STAGE; return; }
     take_slot(kind, id);
-    if new_slot != STAGE { d_filters[new_slot] = 0; }
+    if new_slot != STAGE { d_filters[new_slot] = 0; d_effects[new_slot] = 0; }
     if new_slot != STAGE && kind == D_CLIP { use_timeline(new_slot, id); }
   }
   proc use_timeline(d: u16, id: u16) {
@@ -3576,7 +3654,8 @@ component flash_player(
   mem g_name: u32[4096];
   mem g_reach: u17[4096];
   mem g_events: u32[4096];
-  reg g_n: u32;
+  reg g_base: u32;             // they are from this one on
+  reg g_n: u32;                // up to this one
   reg g_to: u16;               // the frame
   reg g_was: u16;              // and the one before
   reg g_back: u1;              // it is not after the one before
@@ -3597,7 +3676,8 @@ component flash_player(
     work(W_SCAN, d, 0);
   }
   fn g_find(depth: u16) -> u32 {
-    for i: u32 in 0..4096 {
+    for k: u32 in 0..4096 {
+      let i: u32 = g_base + k;
       if i >= g_n { return 4096; }
       if g_action[i[11:0]] != P_NONE && g_depth[i[11:0]] == depth { return i; }
     }
@@ -5510,9 +5590,9 @@ component flash_player(
       let was: u1 = d_shown[dragged];
       let before: u16 = picked;
       d_shown[dragged] = 0;
-      pick(1);
+      if three == 1 { pick_3(); } else { pick(1); }
       d_shown[dragged] = was;
-      d_dropped[dragged] = picked;
+      d_dropped[dragged] = three == 1 && picked != NO_SLOT && touched != NO_SLOT ? touched : picked;
       picked = before;
     }
   }
@@ -5608,6 +5688,14 @@ component flash_player(
     drop(1);
   }
   reg now: u32;                // milliseconds since the start
+  // A program that does nothing but ask what time it is, until it is late enough, waits: there is no work in it to be done.
+  const ASKED_ENOUGH: u32 = 256;
+  reg asked_at: u32;           // when it last asked
+  reg asks: u32;               // and how often in that millisecond
+  proc ask_time() {
+    asks = asked_at == now ? asks + 1 : 0;
+    asked_at = now;
+  }
   reg times_asked: u32;
   reg time_added: u32;
   proc act_time() {
@@ -5865,943 +5953,6 @@ component flash_player(
         if again == 0 && frame == f { phase = 0; }
       }
     }
-  }
-
-  // ----- the library ------------------------------------------------------------------------------------------------
-
-  // The text of library.ugm becomes actions, which only the library's code can have beside those of movies: codes below 0x80
-  // that movies have no use for. Numbers after them have their low byte first.
-  //   6D n     makes an array of n operands
-  //   6E k     pushes undefined, null, false or true
-  //   6F       the last operand with its sign changed
-  //   70 n k16 $name(...), primitive k of n operands, in place of them
-  //   71 n     calls a method: the operands are an object, a name and n values
-  //   72 n     calls a function: the operands are the function and n values
-  //   73 n     likewise, to make an object
-  //   74 n r m s16 makes a function of n parameters whose code ends at word s of the library: r says whether the values after them go
-  //            in one more, m is its variables. Its code is after this.
-  //   75 r     pushes register r
-  //   76 r     sets it, and keeps the operand
-  //   77 k16   pushes string k of lib_str
-  //   78 i32, 79 f64 push numbers
-  //   7A a32   goes on at a
-  //   7B a32   likewise if the last operand, which it drops, is not true
-  //   7C a32   likewise if it is not true, and keeps it, or else drops it
-  //   7D a32   likewise if it is true, and keeps it, or else drops it
-  //   7E       sets a property: the operands are an object, a name and a value, which is kept
-  //   7F       pushes the object that the library's outermost variables are properties of
-  mem lib_str: u32[4096];
-  reg lib: u32;                // that object
-  reg lx: u32;                 // the next character of the text
-  reg emit_at: u32;                // where the next action goes
-  proc emit(b: u8) {
-    movie[emit_at] = b;
-    emit_at = emit_at + 1;
-  }
-  proc emit16(v: u16) {
-    movie[emit_at] = v[7:0];
-    movie[emit_at + 1] = v[15:8];
-    emit_at = emit_at + 2;
-  }
-  proc emit32(v: u32) {
-    for i: u32 in 0..4 { movie[emit_at + i] = (v >> (i * 8)[4:0])[7:0]; }
-    emit_at = emit_at + 4;
-  }
-  proc patch(at: u32, v: u32) {
-    for i: u32 in 0..4 { movie[at + i] = (v >> (i * 8)[4:0])[7:0]; }
-  }
-  reg lib_k: u16;
-  proc keep_string(s: u32) {
-    var k: u32 = val[s + 1][63:32] & 4095;
-    for i: u32 in 0..4096 {
-      if lib_str[k[11:0]] == 0 { lib_str[k[11:0]] = s; }
-      if lib_str[k[11:0]] == s { lib_k = k[15:0]; return; }
-      k = (k + 1) & 4095;
-    }
-    halt(11);
-  }
-
-  // The token that is next.
-  reg k_kind: u3;
-  const K_END: u3 = 0;
-  const K_WORD: u3 = 1;        // k_value has its first 8 characters
-  const K_VALUE_: u3 = 2;      // a number, k_value
-  const K_TEXT: u3 = 3;
-  const K_SIGN: u3 = 4;        // k_value has its characters
-  const K_OWN: u3 = 5;         // $name, of which k_value is the number
-  reg k_value: u64;
-  reg k_ref: u32;              // the string of a word or a text
-  fn text_at(i: u32) -> u8 { return i < FLASH_LIBRARY_BYTES ? FLASH_LIBRARY[i] : 8'd0; }
-  fn is_letter(c: u8) -> u1 { return (c | 0x20) - 0x61 < 26 || c == 0x5F; }
-  fn is_number(c: u8) -> u1 { return c - 0x30 < 10; }
-  fn after_space(from: u32) -> u32 {
-    var i: u32 = from;
-    var note: u1 = 0;
-    for k: u32 in 0..1048576 {
-      let c: u8 = text_at(i);
-      if c == 0x2F && text_at(i + 1) == 0x2F { note = 1; }
-      if c == 0 || (note == 0 && c > 32) { return i; }
-      if c == 10 { note = 0; }
-      i = i + 1;
-    }
-    return i;
-  }
-  fn word_end(from: u32) -> u32 {
-    for i: u32 in 0..256 { if is_letter(text_at(from + i)) == 0 && is_number(text_at(from + i)) == 0 { return from + i; } }
-    return from;
-  }
-  fn number_end(from: u32) -> u32 {
-    for i: u32 in 0..256 {
-      let c: u8 = text_at(from + i);
-      let minus: u1 = c == 0x2D && text_at(from + i - 1) == 0x65 && text_at(from + 1) != 0x78;
-      if is_letter(c) == 0 && is_number(c) == 0 && c != 0x2E && minus == 0 { return from + i; }
-    }
-    return from;
-  }
-  fn sign_length(at: u32) -> u32 {
-    let a: u8 = text_at(at);
-    let b: u8 = text_at(at + 1);
-    let c: u8 = text_at(at + 2);
-    if a == 0x2E { return b == 0x2E ? 3 : 1; }                                       // . ...
-    if a == b && (a == 0x3D || a == 0x3E) && c == a { return 3; }                    // === >>>
-    if a == 0x21 && b == 0x3D && c == 0x3D { return 3; }                             // !==
-    if b == 0x3D && (a == 0x3D || a == 0x21 || a == 0x3C || a == 0x3E || a == 0x2B || a == 0x2D || a == 0x2A) { return 2; }
-    if a == b && (a == 0x26 || a == 0x7C || a == 0x2B || a == 0x2D || a == 0x3C || a == 0x3E) { return 2; }
-    return 1;
-  }
-  fn text_word(from: u32, n: u32) -> u64 {
-    var v: u64 = 0;
-    for i: u32 in 0..8 { if i < n { v = (v << 8) | zext(text_at(from + i), 64); } }
-    return v;
-  }
-  // The place in PRIMITIVES, whose names have commas between them, of a word of the text.
-  fn primitive_number(from: u32, end: u32) -> u32 {
-    var p: u32 = 0;
-    var n: u32 = 0;
-    var same_so_far: u1 = 1;
-    for i: u32 in 0..PRIMITIVE_BYTES {
-      let c: u8 = PRIMITIVES[i];
-      if c == 0x2C {
-        if same_so_far == 1 && from + p == end { return n; }
-        n = n + 1;
-        p = 0;
-        same_so_far = 1;
-      } else {
-        if from + p >= end || text_at(from + p) != c { same_so_far = 0; }
-        p = p + 1;
-      }
-    }
-    return 0xFFFF;
-  }
-  proc next_token() {
-    let at: u32 = after_space(lx);
-    let c: u8 = text_at(at);
-    lx = at;
-    tn = 0;
-    if c == 0 {
-      k_kind = K_END;
-    } else if is_letter(c) == 1 {
-      lx = word_end(at);
-      for i: u32 in 0..256 { if at + i < lx { put(zext(text_at(at + i), 16)); } }
-      intern();
-      k_kind = K_WORD;
-      k_ref = made;
-      k_value = text_word(at, lx - at);
-    } else if is_number(c) == 1 {
-      lx = number_end(at);
-      for i: u32 in 0..256 { if at + i < lx { put(zext(text_at(at + i), 16)); } }
-      intern();
-      k_kind = K_VALUE_;
-      k_value = text_at(at + 1) == 0x78 ? f64_from_int(0, radix_number(made, 2, 16)) : parse(made, 1);
-    } else if c == 0x27 {
-      quoted(at + 1);
-      intern();
-      k_kind = K_TEXT;
-      k_ref = made;
-    } else if c == 0x24 {
-      lx = word_end(at + 1);
-      k_kind = K_OWN;
-      k_value = zext(primitive_number(at + 1, lx), 64);
-      if k_value == 0xFFFF { halt(12); }
-    } else {
-      lx = at + sign_length(at);
-      k_kind = K_SIGN;
-      k_value = text_word(at, lx - at);
-    }
-  }
-  // The characters up to a '. After a \, n is the end of a line, r and t are likewise, q is ".
-  proc quoted(from: u32) {
-    var i: u32 = from;
-    for k: u32 in 0..65536 {
-      let c: u8 = text_at(i);
-      if c == 0x27 || c == 0 {
-        lx = i + 1;
-        return;
-      }
-      if c == 0x5C {
-        i = i + 1;
-        let e: u8 = text_at(i);
-        put(e == 0x6E ? 16'd10 : (e == 0x72 ? 16'd13 : (e == 0x74 ? 16'd9 : (e == 0x71 ? 16'h22 : zext(e, 16)))));
-      } else {
-        put(zext(c, 16));
-      }
-      i = i + 1;
-    }
-  }
-  fn sign(v: u64) -> u1 { return k_kind == K_SIGN && k_value == v; }
-  fn is_key(v: u64) -> u1 { return k_kind == K_WORD && k_value == v; }
-  proc expect(v: u64) { if sign(v) == 1 { next_token(); } else { halt(13); } }
-
-  // What is still to be read: a stack of goals. To reach one is to read a token or two, and to set others.
-  mem goal: u5[1024];
-  mem goal_a: u32[1024];
-  mem goal_b: u32[1024];
-  reg goals: u32;
-  const G_BLOCK: u5 = 1;       // statements up to a }, or to the end of the text
-  const G_STATEMENT: u5 = 2;
-  const G_VAR: u5 = 3;         // the variables of `var`
-  const G_DROP: u5 = 4;        // the statement is an expression: drops its value
-  const G_CLOSE: u5 = 5;       // a sign, goal_a
-  const G_IF: u5 = 6;          // the condition is read
-  const G_ELSE: u5 = 7;        // the first statement is, and the jump over it is at goal_a
-  const G_PATCH: u5 = 8;       // the jump at goal_a goes here
-  const G_WHILE: u5 = 9;
-  const G_FOR_TEST: u5 = 10;
-  const G_FOR_STEP: u5 = 11;
-  const G_FOR_BODY: u5 = 12;
-  const G_LOOP: u5 = 13;       // the end of a loop, which goes on at goal_a
-  const G_RETURN: u5 = 14;
-  const G_EXPRESSION: u5 = 15; // whose signs all bind at least as strongly as goal_a says
-  const G_AFTER: u5 = 16;      // what can follow a value: . [] ()
-  const G_SIGNS: u5 = 17;      // what can follow an operand
-  const G_EMIT: u5 = 18;       // goal_a: an action, and in 15..8 another if not 0
-  const G_STORE: u5 = 19;      // the value goes to a register, goal_a, or for 256 to a property
-  const G_ITEMS: u5 = 20;      // values up to the sign goal_a, whose number, goal_b, goes in the action that follows
-  const G_MORE_ITEMS: u5 = 21;
-  const G_FIELDS: u5 = 22;     // names and values up to a }
-  const G_MORE_FIELDS: u5 = 23;
-  const G_THEN: u5 = 24;       // of a ? b : c, b is next
-  const G_OTHERWISE: u5 = 25;  // c is
-  const G_LOAD: u5 = 26;       // the value itself, where a place for one was read
-  const G_FUNCTION: u5 = 27;   // the end of a function whose action is at goal_a
-  const G_INDEX: u5 = 28;      // a[b]: b is read
-  const G_CALL: u5 = 29;       // the call follows when its values are read: 71, 72, 73, or 70 with its number in goal_b
-  const G_VARS: u5 = 30;       // a , may follow, and another variable
-  const G_GET: u5 = 31;
-  proc reach(g: u5, a: u32, b: u32) {
-    if goals >= 1020 { halt(14); return; }
-    goal[goals[9:0]] = g;
-    goal_a[goals[9:0]] = a;
-    goal_b[goals[9:0]] = b;
-    goals = goals + 1;
-  }
-  // What was read last: a value, which is the last operand, or the place of one.
-  reg spot: u32;              // 0 to 255 a register
-  const IS_VALUE: u32 = 256;
-  const IS_PROPERTY: u32 = 257;        // whose object and name are the last operands
-  const IS_NEW: u32 = 258;     // a function that `new` calls
-  proc load() {
-    if spot < 256 {
-      emit(0x75);
-      emit(spot[7:0]);
-    } else if spot == IS_PROPERTY {
-      emit(0x4E);
-    }
-    spot = IS_VALUE;
-  }
-  // The variables of the functions that are being read, one after another.
-  mem var_name: u32[1024];
-  reg vars_n: u32;
-  reg locals_from: u32;        // those of the innermost one
-  reg nesting: u32;              // how many functions are being read
-  reg loop_test: u32;          // where `continue` goes on
-  mem leave_at: u32[256];      // the jumps of `break`
-  reg leaves: u32;
-  reg leaves_from: u32;
-  fn local_register(s: u32) -> u32 {
-    for i: u32 in 0..256 {
-      if locals_from + i >= vars_n { return IS_VALUE; }
-      if var_name[(vars_n - 1 - i)[9:0]] == s { return vars_n - 1 - i - locals_from + 2; }
-    }
-    return IS_VALUE;
-  }
-  proc new_local(s: u32) {
-    if local_register(s) == IS_VALUE {
-      var_name[vars_n[9:0]] = s;
-      vars_n = vars_n + 1;
-    }
-  }
-  proc emit_string(s: u32) {
-    keep_string(s);
-    emit(0x77);
-    emit16(lib_k);
-  }
-  proc jump(op: u8, to: u32) {
-    emit(op);
-    emit32(to);
-  }
-  // How strongly a sign between two operands binds, and what it does.
-  fn binding(v: u64) -> u32 {
-    match v {
-      0x7C7C => { return 1; }                                 // ||
-      0x2626 => { return 2; }                                 // &&
-      0x7C => { return 3; }                                   // |
-      0x5E => { return 4; }                                   // ^
-      0x26 => { return 5; }                                   // &
-      0x3D3D | 0x213D | 0x3D3D3D | 0x213D3D => { return 6; }  // == != === !==
-      0x3C | 0x3E | 0x3C3D | 0x3E3D => { return 7; }          // < > <= >=
-      0x3C3C | 0x3E3E | 0x3E3E3E => { return 8; }             // << >> >>>
-      0x2B | 0x2D => { return 9; }                            // + -
-      0x2A | 0x2F | 0x25 => { return 10; }                    // * / %
-      _ => { return 0; }
-    }
-  }
-  fn action_of(v: u64) -> u32 {
-    match v {
-      0x7C => { return 0x61; }
-      0x5E => { return 0x62; }
-      0x26 => { return 0x60; }
-      0x3D3D => { return 0x49; }
-      0x213D => { return 0x1249; }
-      0x3D3D3D => { return 0x66; }
-      0x213D3D => { return 0x1266; }
-      0x3C => { return 0x48; }
-      0x3E => { return 0x67; }
-      0x3C3D => { return 0x1267; }
-      0x3E3D => { return 0x1248; }
-      0x3C3C => { return 0x63; }
-      0x3E3E => { return 0x64; }
-      0x3E3E3E => { return 0x65; }
-      0x2B => { return 0x47; }
-      0x2D => { return 0x0B; }
-      0x2A => { return 0x0C; }
-      0x2F => { return 0x0D; }
-      _ => { return 0x3F; }
-    }
-  }
-  proc emit_action(a: u32) {
-    emit(a[7:0]);
-    if a[15:8] != 0 { emit(a[15:8]); }
-  }
-  proc start_function() {
-    // function name(a, b, ...rest) { }: the name is of an outermost one, and is read already.
-    let at: u32 = emit_at;
-    reach(G_FUNCTION, at, locals_from);
-    reach(G_BLOCK, 0, 0);
-    emit(0x74);
-    emit(0);
-    emit(0);
-    emit(0);
-    emit32(0);
-    locals_from = vars_n;
-    nesting = nesting + 1;
-    expect(0x28);
-    for i: u32 in 0..64 {
-      if sign(0x29) == 0 && doing != HALT {
-        if sign(0x2E2E2E) == 1 {
-          next_token();
-          movie[at + 2] = 4;
-        } else {
-          movie[at + 1] = movie[at + 1] + 1;
-        }
-        new_local(k_ref);
-        next_token();
-        if sign(0x2C) == 1 { next_token(); }
-      }
-    }
-    expect(0x29);
-    expect(0x7B);
-  }
-  proc end_function(at: u32, from: u32) {
-    let n: u32 = vars_n - locals_from + 2;
-    movie[at + 3] = n[7:0];
-    patch(at + 4, emit_at);
-    vars_n = locals_from;
-    locals_from = from;
-    nesting = nesting - 1;
-    spot = IS_VALUE;
-  }
-  proc statement() {
-    if sign(0x7B) == 1 {
-      next_token();
-      reach(G_BLOCK, 0, 0);
-    } else if sign(0x3B) == 1 {
-      next_token();
-    } else if is_key(0x766172) == 1 {                           // var
-      next_token();
-      reach(G_CLOSE, 0x3B, 0);
-      reach(G_VAR, 0, 0);
-    } else if is_key(0x6966) == 1 {                             // if
-      next_token();
-      expect(0x28);
-      reach(G_IF, 0, 0);
-      reach(G_CLOSE, 0x29, 0);
-      reach(G_EXPRESSION, 0, 0);
-    } else if is_key(0x7768696C65) == 1 {                       // while
-      next_token();
-      expect(0x28);
-      start_loop();
-      loop_test = emit_at;
-      reach(G_WHILE, emit_at, 0);
-      reach(G_CLOSE, 0x29, 0);
-      reach(G_EXPRESSION, 0, 0);
-    } else if is_key(0x666F72) == 1 {                           // for
-      next_token();
-      expect(0x28);
-      start_loop();
-      reach(G_FOR_TEST, 0, 0);
-      reach(G_STATEMENT, 0, 0);
-    } else if is_key(0x72657475726E) == 1 {                     // return
-      next_token();
-      reach(G_RETURN, 0, 0);
-      if sign(0x3B) == 1 {
-        emit(0x6E);
-        emit(0);
-      } else {
-        reach(G_EXPRESSION, 0, 0);
-      }
-    } else if is_key(0x627265616B) == 1 {                       // break
-      next_token();
-      expect(0x3B);
-      leave_at[leaves[7:0]] = emit_at + 1;
-      leaves = leaves + 1;
-      jump(0x7A, 0);
-    } else if is_key(0x636F6E74696E7565) == 1 {                 // continue
-      next_token();
-      expect(0x3B);
-      jump(0x7A, loop_test);
-    } else if is_key(0x66756E6374696F6E) == 1 {                 // function
-      next_token();
-      emit(0x7F);
-      emit_string(k_ref);
-      next_token();
-      reach(G_DROP, 0, 0);
-      reach(G_EMIT, 0x7E, 0);
-      start_function();
-    } else {
-      reach(G_CLOSE, 0x3B, 0);
-      reach(G_DROP, 0, 0);
-      reach(G_EXPRESSION, 0, 0);
-    }
-  }
-  mem outer_test: u32[64];
-  mem outer_leaves: u32[64];
-  reg loops: u32;
-  proc start_loop() {
-    outer_test[loops[5:0]] = loop_test;
-    outer_leaves[loops[5:0]] = leaves_from;
-    loops = loops + 1;
-    leaves_from = leaves;
-  }
-  proc end_loop(again_at: u32) {
-    jump(0x7A, again_at);
-    for i: u32 in 0..256 { if leaves_from + i < leaves { patch(leave_at[(leaves_from + i)[7:0]], emit_at); } }
-    leaves = leaves_from;
-    loops = loops - 1;
-    loop_test = outer_test[loops[5:0]];
-    leaves_from = outer_leaves[loops[5:0]];
-  }
-  proc operand() {
-    spot = IS_VALUE;
-    if k_kind == K_VALUE_ {
-      let v: u64 = k_value;
-      if f64_eq(f64_from_i32(wrap(v)), v) == 1 {
-        emit(0x78);
-        emit32(wrap(v));
-      } else {
-        emit(0x79);
-        emit32(v[31:0]);
-        emit32(v[63:32]);
-      }
-      next_token();
-    } else if k_kind == K_TEXT {
-      emit_string(k_ref);
-      next_token();
-      reach(G_AFTER, 0, 0);
-    } else if k_kind == K_OWN {
-      reach(G_AFTER, 0, 0);
-      reach(G_CALL, 0x70, k_value[31:0]);
-      next_token();
-      reach(G_ITEMS, 0x29, 0);
-      expect(0x28);
-    } else if k_kind == K_WORD {
-      operand_word();
-    } else {
-      match k_value {
-        0x28 => {                                             // (
-          next_token();
-          reach(G_AFTER, 0, 0);
-          reach(G_CLOSE, 0x29, 0);
-          reach(G_EXPRESSION, 0, 0);
-        }
-        0x5B => {                                             // [
-          next_token();
-          reach(G_AFTER, 0, 0);
-          reach(G_CALL, 0x6D, 0);
-          reach(G_ITEMS, 0x5D, 0);
-        }
-        0x7B => {                                             // {
-          next_token();
-          reach(G_FIELDS, 0, 0);
-        }
-        0x2D => {                                             // -
-          next_token();
-          reach(G_EMIT, 0x6F, 0);
-          reach(G_EXPRESSION, 11, 0);
-        }
-        0x21 => {                                             // !
-          next_token();
-          reach(G_EMIT, 0x12, 0);
-          reach(G_EXPRESSION, 11, 0);
-        }
-        0x7E => {                                             // ~
-          next_token();
-          emit(0x78);
-          emit32(0xFFFFFFFF);
-          reach(G_EMIT, 0x62, 0);
-          reach(G_EXPRESSION, 11, 0);
-        }
-        _ => { halt(15); }
-      }
-    }
-  }
-  proc operand_word() {
-    let s: u32 = k_ref;
-    let v: u64 = k_value;
-    next_token();
-    match v {
-      0x66756E6374696F6E => { start_function(); }             // function
-      0x6E6577 => {                                           // new
-        // new Name(...), where a . may be in the name.
-        reach(G_AFTER, IS_NEW, 0);
-        reach(G_EXPRESSION, 12, 0);
-      }
-      0x74686973 => {                                         // this
-        spot = 1;
-        reach(G_AFTER, 0, 0);
-      }
-      0x61726763 => { spot = 0; }                            // argc
-      0x74727565 => { emit(0x6E); emit(3); }                  // true
-      0x66616C7365 => { emit(0x6E); emit(2); }                // false
-      0x6E756C6C => { emit(0x6E); emit(1); }                  // null
-      0x756E646566696E65 => { emit(0x6E); emit(0); }          // undefined
-      _ => {
-        spot = local_register(s);
-        if spot == IS_VALUE {
-          emit(0x7F);
-          emit_string(s);
-          spot = IS_PROPERTY;
-        }
-        reach(G_AFTER, 0, 0);
-      }
-    }
-  }
-  // After an operand. `new` takes only the names before the first (.
-  proc after_operand(new: u32) {
-    if new == IS_NEW {
-      load();
-      reach(G_AFTER, 0, 0);
-      if sign(0x28) == 1 {
-        next_token();
-        reach(G_CALL, 0x73, 0);
-        reach(G_ITEMS, 0x29, 0);
-      } else {
-        halt(16);
-      }
-      return;
-    }
-    if sign(0x2E) == 1 {                                      // .
-      load();
-      next_token();
-      emit_string(k_ref);
-      next_token();
-      spot = IS_PROPERTY;
-      reach(G_AFTER, 0, 0);
-    } else if sign(0x5B) == 1 {                               // [
-      load();
-      next_token();
-      reach(G_AFTER, 0, 0);
-      reach(G_INDEX, 0, 0);
-      reach(G_CLOSE, 0x5D, 0);
-      reach(G_EXPRESSION, 0, 0);
-    } else if sign(0x28) == 1 && (goals == 0 || goal[(goals - 1)[9:0]] != G_SIGNS || goal_a[(goals - 1)[9:0]] != 12) {
-      next_token();
-      let method: u1 = spot == IS_PROPERTY;
-      if method == 0 { load(); }
-      reach(G_AFTER, 0, 0);
-      reach(G_CALL, method == 1 ? 0x71 : 0x72, 0);
-      reach(G_ITEMS, 0x29, 0);
-    } else if sign(0x2B2B) == 1 || sign(0x2D2D) == 1 {        // ++ --
-      let r: u8 = spot[7:0];
-      if spot >= 256 { halt(17); }
-      emit(0x75);
-      emit(r);
-      emit(0x75);
-      emit(r);
-      emit(k_value == 0x2B2B ? 0x50 : 0x51);
-      emit(0x76);
-      emit(r);
-      emit(0x17);
-      spot = IS_VALUE;
-      next_token();
-    }
-  }
-  proc signs(least: u32) {
-    if least == 0 && k_kind == K_SIGN {
-      if k_value == 0x3D {                                    // =
-        next_token();
-        reach(G_STORE, spot, 0);
-        reach(G_EXPRESSION, 0, 0);
-        return;
-      }
-      if k_value == 0x2B3D || k_value == 0x2D3D || k_value == 0x2A3D {       // += -= *=
-        let r: u32 = spot;
-        let op: u32 = action_of(k_value >> 8);
-        if spot >= 256 { halt(18); }
-        load();
-        next_token();
-        reach(G_STORE, r, 0);
-        reach(G_EMIT, op, 0);
-        reach(G_EXPRESSION, 0, 0);
-        return;
-      }
-      if k_value == 0x3F {                                    // ?
-        load();
-        next_token();
-        reach(G_THEN, emit_at + 1, 0);
-        jump(0x7B, 0);
-        reach(G_EXPRESSION, 0, 0);
-        return;
-      }
-    }
-    load();
-    let p: u32 = k_kind == K_SIGN ? binding(k_value) : 0;
-    if p == 0 || p < least { return; }
-    let v: u64 = k_value;
-    next_token();
-    reach(G_SIGNS, least, 0);
-    if p <= 2 {
-      reach(G_PATCH, emit_at + 1, 0);
-      jump(p == 1 ? 0x7D : 0x7C, 0);
-    } else {
-      reach(G_EMIT, action_of(v), 0);
-    }
-    reach(G_EXPRESSION, p + 1, 0);
-  }
-  proc compile_step() {
-    if goals == 0 {
-      emit(0);
-      doing = CLASSES;
-      return;
-    }
-    let i: u32 = goals - 1;
-    let a: u32 = goal_a[i[9:0]];
-    let b: u32 = goal_b[i[9:0]];
-    goals = i;
-    match goal[i[9:0]] {
-      G_BLOCK => {
-        if k_kind == K_END {
-          if nesting != 0 || goals != 0 { halt(19); }
-        } else if sign(0x7D) == 1 {
-          // The } of a function is not followed by a statement of its own.
-          next_token();
-        } else {
-          reach(G_BLOCK, 0, 0);
-          reach(G_STATEMENT, 0, 0);
-        }
-      }
-      G_STATEMENT => { statement(); }
-      G_VAR => {
-        let s: u32 = k_ref;
-        next_token();
-        reach(G_VARS, 0, 0);
-        if nesting == 0 {
-          emit(0x7F);
-          emit_string(s);
-          reach(G_DROP, 0, 0);
-          reach(G_EMIT, 0x7E, 0);
-          reach(G_EXPRESSION, 0, 0);
-          expect(0x3D);
-        } else {
-          new_local(s);
-          if sign(0x3D) == 1 {
-            next_token();
-            reach(G_DROP, 0, 0);
-            reach(G_STORE, local_register(s), 0);
-            reach(G_EXPRESSION, 0, 0);
-          }
-        }
-      }
-      G_VARS => {
-        if sign(0x2C) == 1 {
-          next_token();
-          reach(G_VAR, 0, 0);
-        }
-      }
-      G_DROP => { emit(0x17); }
-      G_CLOSE => { expect(zext(a, 64)); }
-      G_IF => {
-        reach(G_ELSE, emit_at + 1, 0);
-        jump(0x7B, 0);
-        reach(G_STATEMENT, 0, 0);
-      }
-      G_ELSE => {
-        if is_key(0x656C7365) == 1 {                            // else
-          next_token();
-          reach(G_PATCH, emit_at + 1, 0);
-          jump(0x7A, 0);
-          reach(G_STATEMENT, 0, 0);
-        }
-        patch(a, emit_at);
-      }
-      G_PATCH => { patch(a, emit_at); }
-      G_WHILE => {
-        leave_at[leaves[7:0]] = emit_at + 1;
-        leaves = leaves + 1;
-        jump(0x7B, 0);
-        reach(G_LOOP, a, 0);
-        reach(G_STATEMENT, 0, 0);
-      }
-      G_FOR_TEST => {
-        reach(G_FOR_STEP, emit_at, 0);
-        reach(G_CLOSE, 0x3B, 0);
-        reach(G_EXPRESSION, 0, 0);
-      }
-      G_FOR_STEP => {
-        leave_at[leaves[7:0]] = emit_at + 1;
-        leaves = leaves + 1;
-        jump(0x7B, 0);
-        reach(G_FOR_BODY, emit_at + 1, a);
-        jump(0x7A, 0);
-        loop_test = emit_at;
-        reach(G_CLOSE, 0x29, 0);
-        reach(G_DROP, 0, 0);
-        reach(G_EXPRESSION, 0, 0);
-      }
-      G_FOR_BODY => {
-        jump(0x7A, b);
-        patch(a, emit_at);
-        reach(G_LOOP, loop_test, 0);
-        reach(G_STATEMENT, 0, 0);
-      }
-      G_LOOP => { end_loop(a); }
-      G_RETURN => {
-        emit(0x3E);
-        expect(0x3B);
-      }
-      G_EXPRESSION => {
-        reach(G_SIGNS, a, 0);
-        operand();
-      }
-      G_AFTER => { after_operand(a); }
-      G_SIGNS => { signs(a); }
-      G_EMIT => {
-        emit_action(a);
-        spot = IS_VALUE;
-      }
-      G_STORE => {
-        if a < 256 {
-          emit(0x76);
-          emit(a[7:0]);
-        } else if a == IS_PROPERTY {
-          emit(0x7E);
-        } else {
-          halt(20);
-        }
-        spot = IS_VALUE;
-      }
-      G_ITEMS => {
-        items = b;
-        if sign(zext(a, 64)) == 1 {
-          next_token();
-        } else {
-          reach(G_MORE_ITEMS, a, b + 1);
-          reach(G_EXPRESSION, 0, 0);
-        }
-      }
-      G_MORE_ITEMS => {
-        if sign(0x2C) == 1 { next_token(); }
-        reach(G_ITEMS, a, b);
-      }
-      G_CALL => {
-        emit(a[7:0]);
-        emit(items[7:0]);
-        if a == 0x70 { emit16(b[15:0]); }
-        spot = IS_VALUE;
-      }
-      G_FIELDS => {
-        if sign(0x7D) == 1 {
-          next_token();
-          emit(0x78);
-          emit32(b);
-          emit(0x43);
-          spot = IS_VALUE;
-        } else {
-          emit_string(k_ref);
-          next_token();
-          expect(0x3A);
-          reach(G_MORE_FIELDS, 0, b + 1);
-          reach(G_EXPRESSION, 0, 0);
-        }
-      }
-      G_MORE_FIELDS => {
-        if sign(0x2C) == 1 { next_token(); }
-        reach(G_FIELDS, 0, b);
-      }
-      G_THEN => {
-        expect(0x3A);
-        reach(G_OTHERWISE, emit_at + 1, 0);
-        jump(0x7A, 0);
-        patch(a, emit_at);
-        reach(G_EXPRESSION, 0, 0);
-      }
-      G_OTHERWISE => {
-        patch(a, emit_at);
-        spot = IS_VALUE;
-      }
-      G_FUNCTION => { end_function(a, b); }
-      G_INDEX => { spot = IS_PROPERTY; }
-      _ => { halt(21); }
-    }
-  }
-  reg items: u32;
-
-  // The actions of the library's own.
-  proc pop_answer(n: u32) {
-    drop(n);
-    push(T_OUT);
-  }
-  const T_OUT: u32 = 52;
-  proc run_library(op: u8) {
-    let n: u32 = zext(movie[act + 1], 32);
-    let to: u32 = le32(act + 1);
-    ready = 1;
-    match op {
-      0x6D => {
-        if n * 6 + 1024 > free_end - free_at { need(n * 6 + 1024); return; }
-        make_array();
-        let list: u32 = made;
-        for i: u32 in 0..256 { if i < n { push_element(list, top(n - 1 - i)); } }
-        set(T_OUT, OBJ, zext(list, 64));
-        pc = act + 2;
-        pop_answer(n);
-      }
-      0x6E => {
-        pc = act + 2;
-        if n == 0 { push(0); } else if n == 1 { set(sp, NULL, 0); sp = sp + 1; } else { push_bool(n[0]); }
-      }
-      0x6F => {
-        to_number(top(0));
-        if ready == 1 { answer(1, f64_neg(val[top(0)])); }
-      }
-      0x70 => {
-        pc = act + 4;
-        again = 0;
-        set(T_OUT, UNDEF, 0);
-        called = 0;
-        primitive(le16(act + 2), sp - n);
-        if again == 0 && ready == 1 && doing != MAKE_ROOM && doing != HALT && called == 0 { pop_answer(n); }
-      }
-      0x71 => {
-        // An array or the library itself has the methods that these calls are for, or an object of a script.
-        pc = act + 2;
-        let object: u32 = top(n + 1);
-        let name: u32 = ref(top(n));
-        object_or_bare(object);
-        let o: u32 = made;
-        set(T_THIS, OBJ, zext(self_of(o), 64));
-        if (phase & 1) == 0 {
-          search(o, key_of(name), 1);
-          if hit == GETTER { call_getter(R_VALUE, T_KEEP + 31, 1); return; }
-          if hit == RESOLVER { call_resolver(name, R_VALUE, T_KEEP + 31, 1); return; }
-          if hit == NOTHING { hit_undefined(); }
-          copy(T_KEEP + 31, T_HIT);
-        }
-        call_up(T_KEEP + 31, hit_depth == 0 ? 8'd1 : hit_depth, n, n + 2, 0);
-      }
-      0x72 => {
-        pc = act + 2;
-        set(T_THIS, UNDEF, 0);
-        call_up(top(n), 0, n, n + 1, 0);
-      }
-      0x73 => {
-        pc = act + 2;
-        copy(T_C, top(n));
-        if tag[T_C] != OBJ || is_function(ref(T_C)) == 0 {
-          drop(n + 1);
-          push(0);
-        } else {
-          make_instance(ref(T_C));
-          call_up(T_C, 1, n, n + 1, 1);
-        }
-      }
-      0x74 => {
-        if free_end - free_at < 1024 { need(SPARE); return; }
-        make(BLOCK, 6);
-        let b: u32 = made;
-        set(b + 1, RAW, cat(le32(act + 4), act + 8));
-        set(b + 2, RAW, zext(cat(8'd0, movie[act + 1], 8'd0, movie[act + 2], movie[act + 3], 8'd0), 64));
-        set(b + 3, UNDEF, 0);
-        set(b + 4, UNDEF, 0);
-        set(b + 5, UNDEF, 0);
-        make_function(b);
-        set(made + 1, RAW, 0x200 | zext(N_FUNCTION, 64));
-        set(sp, OBJ, zext(made, 64));
-        sp = sp + 1;
-        pc = le32(act + 4);
-      }
-      0x75 => {
-        // A clip's object is not made a reference to the clip.
-        pc = act + 2;
-        copy(sp, regs + n);
-        sp = sp + 1;
-      }
-      0x76 => {
-        pc = act + 2;
-        copy(regs + n, top(0));
-      }
-      0x77 => {
-        pc = act + 3;
-        push_string(lib_str[le16(act + 1)[11:0]]);
-      }
-      0x78 => {
-        pc = act + 5;
-        push_int(to);
-      }
-      0x79 => {
-        pc = act + 9;
-        push_num(cat(le32(act + 5), to));
-      }
-      0x7A => { pc = to; }
-      0x7B => {
-        pc = truth(top(0)) == 1 ? act + 5 : to;
-        drop(1);
-      }
-      0x7C => { if truth(top(0)) == 1 { pc = act + 5; drop(1); } else { pc = to; } }
-      0x7D => { if truth(top(0)) == 0 { pc = act + 5; drop(1); } else { pc = to; } }
-      0x7E => {
-        key_operand(top(1));
-        let k: u32 = made;
-        object_or_bare(top(2));
-        copy(T_OUT, top(0));
-        set_member(made, k, top(0));
-        if ready == 1 && again == 0 { copy(top(2), T_OUT); drop(2); }
-      }
-      0x7F => {
-        set(sp, OBJ, zext(lib, 64));
-        sp = sp + 1;
-      }
-      _ => { halt(22); }
-    }
-  }
-  reg called: u1;              // a primitive called a function, whose result is the primitive's
-  // Calls a function with the last n operands, the first first, and drops m.
-  proc call_up(f_at: u32, depth_: u8, n: u32, m: u32, new: u1) {
-    copy(T_A, f_at);
-    arguments(top(n - 1), n);
-    c_new = new;
-    drop(m);
-    call(T_A, depth_, new == 1 ? R_NEW : R_PUSH, 0, 0);
   }
 
   // ----- what the library asks of the machine -----------------------------------------------------------------------
@@ -7470,13 +6621,19 @@ component flash_player(
         give_num(f64_scale(f64_from_i32(chance >> 1), 0xFFFFFFE1));
       }
       P_TIME => { act_time_value(); }
-      P_CLOCK => { give_num(f64_from_int(0, clock_ms + zext(now, 64))); }
+      P_CLOCK => {
+        ask_time();
+        give_num(f64_from_int(0, clock_ms + zext(now, 64)));
+      }
       P_ZONE => { give_num(f64_from_i32(sext(clock_zone, 32))); }
       P_REDRAW => { changed = 1; }
       _ => { halt(25); }
     }
   }
-  proc act_time_value() { give_num(f64_from_int(0, zext(now, 64))); }
+  proc act_time_value() {
+    ask_time();
+    give_num(f64_from_int(0, zext(now, 64)));
+  }
   reg clock_ms: u64;           // the time when the movie started, in milliseconds since 1970
   reg clock_zone: u16;         // minutes that the clock here is ahead of UTC
   proc math(k: u32, x: u64) {
@@ -7697,6 +6854,7 @@ component flash_player(
   const IS_TEXT: u32 = 7;
   const IS_OUTLINES: u32 = 8;   // the movie's fonts are used, not the computer's
   const IS_HTML: u32 = 9;
+  const IS_FROM_TIMELINE: u32 = 10;     // in ActionScript 3 no events of the mouse come to it, if it can be selected
   const IS_BORDER: u32 = 11;
   const IS_FIXED: u32 = 12;     // it cannot be selected
   const IS_LAYOUT: u32 = 13;
@@ -7753,7 +6911,7 @@ component flash_player(
     }
   }
   fn tabs_of(l: u32) -> u32 { return tag[l + F_TABS] == OBJ ? array_length(ref(l + F_TABS)) : 0; }
-  fn tab_of(l: u32, i: u32) -> u64 { return number_of(find(ref(l + F_TABS), cat(1'b1, i[30:0]))); }
+  fn tab_of(l: u32, i: u32) -> u64 { return three == 1 ? item(ref(l + F_TABS), i) : number_of(find(ref(l + F_TABS), cat(1'b1, i[30:0]))); }
   fn same_look(l: u32, m: u32, i: u32) -> u1 {
     if i == F_TABS && tag[l + i] == OBJ && tag[m + i] == OBJ {
       let n: u32 = tabs_of(l);
@@ -8203,7 +7361,7 @@ component flash_player(
     if class == 1 { put(0x2E); }
     for i: u32 in 0..256 { if from + i < end { put(lower(at_char(h_text, from + i))); } }
     intern();
-    let n: u32 = find(ref(b + FIELD_STYLES), key_of(made));
+    let n: u32 = three == 1 ? listed_style(ref(b + FIELD_STYLES), made) : find(ref(b + FIELD_STYLES), key_of(made));
     made = l;
     if n != 0 && tag[n] == OBJ {
       read_look(ref(n));
@@ -8218,7 +7376,7 @@ component flash_player(
   proc read_look(o: u32) {
     make(BLOCK, LOOK_WORDS);
     for i: u32 in 1..LOOK_WORDS {
-      let n: u32 = find(o, cat(1'b1, i[30:0] - 1));
+      let n: u32 = three == 1 ? element(o, i - 1) : find(o, cat(1'b1, i[30:0] - 1));
       if n == 0 { set(made + i, UNDEF, 0); } else { copy(made + i, n); }
     }
   }
@@ -9723,7 +8881,9 @@ component flash_player(
   // A field that a script makes.
   proc new_field(x: u32, y: u32, w: u32, h: u32) {
     take_slot(D_FIELD, 0);
-    if new_slot == STAGE { return; }
+    if new_slot != STAGE { begin_field(x, y, w, h); }
+  }
+  proc begin_field(x: u32, y: u32, w: u32, h: u32) {
     start_field(0, w[31] == 1 ? 0 - w : w, 0, h[31] == 1 ? 0 - h : h, 0x4002008);
     let b: u32 = made;
     d_ext[new_slot] = b;
@@ -9740,6 +8900,7 @@ component flash_player(
   // A field of the movie.
   proc set_up_field(d: u16) {
     if d_ext[d] == 0 { read_field(d); }
+    if three == 1 { mark_text(d, NONE, NONE); return; }
     queue_library(2, K_FIELDS_THERE, 0);
     make_array();
     let list: u32 = made;
@@ -10251,6 +9412,7 @@ component flash_player(
     queue(0, Q_METHOD, root_slot, 0, 0, d_obj[d], names[K_BROADCAST], list);
   }
   proc text_typed(d: u16) {
+    if three == 1 { was_typed = 1; return; }
     tell_variable(d);
     tell_field(d, K_ON_CHANGED);
   }
@@ -10390,6 +9552,27 @@ component flash_player(
   }
   // The mouse is pressed on a field, or moves while it is.
   reg pressed_at: u32;
+  // How many times the left button was pressed at the same place shortly before: the second time marks a word, the next ones a line.
+  reg press_row: u32;
+  reg pressed_ms: u32;
+  reg press_x: u32;
+  reg press_y: u32;
+  proc count_press(x: u32, y: u32) {
+    press_row = now - pressed_ms < 500 && x - press_x + 40 < 80 && y - press_y + 40 < 80 ? press_row + 1 : 0;
+    pressed_ms = now;
+    press_x = x;
+    press_y = y;
+  }
+  fn marked_from(s: u32, at: u32, row: u32) -> u32 {
+    if row == 0 || at == 0 { return at; }
+    if row != 1 { return line_start(s, at); }
+    return is_white(at_char(s, at - 1)) == 1 ? at : word_before(s, at);
+  }
+  fn marked_to(s: u32, at: u32, row: u32) -> u32 {
+    if row == 0 || at >= len(s) { return at; }
+    if row != 1 { return line_stop(s, at); }
+    return is_white(at_char(s, at)) == 1 ? at : word_after(s, at);
+  }
   proc mouse_in_field(d: u16, down: u1) {
     if field_flag(d, IS_FIXED) == 1 { return; }
     lay_out(d);
@@ -10401,7 +9584,9 @@ component flash_player(
     back_to_matrix(251);
     let i: u32 = char_near(d, trunc_i32(f64_div(f64_from_i32(x), wider)) + val[d_ext[d] + FIELD_ACROSS][31:0] * 20, y);
     if down == 1 { pressed_at = i; }
-    mark_text(d, pressed_at, i);
+    let s: u32 = field_text(d);
+    if i < pressed_at { mark_text(d, marked_to(s, pressed_at, press_row), marked_from(s, i, press_row)); }
+    else { mark_text(d, marked_from(s, pressed_at, press_row), marked_to(s, i, press_row)); }
   }
 
   // The look of the link that the mouse is on, or 0.
@@ -10493,8 +9678,8 @@ component flash_player(
       ASK_ACROSS => { give_int(val[b + FIELD_ACROSS][31:0]); }
       ASK_MOST_ACROSS => { give_int(most_across(d)); }
       ASK_LAST_LINE => { give_int(rows == 0 ? 1 : row_beyond(field_b(d) - field_t(d) - 80 + scrolled(d))); }
-      ASK_WIDE => { give_int(trunc_i32(f64_mul(f64_from_i32(all_r - all_l), wider)) / 20); }
-      ASK_HIGH => { give_int((all_b - all_t) / 20); }
+      ASK_WIDE => { if three == 1 { give_num(pixels(trunc_i32(f64_mul(f64_from_i32(all_r - all_l), wider)))); } else { give_int(trunc_i32(f64_mul(f64_from_i32(all_r - all_l), wider)) / 20); } }
+      ASK_HIGH => { if three == 1 { give_num(pixels(all_b - all_t)); } else { give_int((all_b - all_t) / 20); } }
       ASK_BORDER => { give_int(val[b + FIELD_BORDER][31:0]); }
       ASK_BACK => { give_int(val[b + FIELD_BACK][31:0]); }
       ASK_MOST => { if val[b + FIELD_MOST] == 0 { set(T_OUT, NULL, 0); } else { give_int(val[b + FIELD_MOST][31:0]); } }
@@ -11307,7 +10492,8 @@ component flash_player(
   // What a script drew on a clip is a BLOCK: 1: 31..0 how many words its outline has, 32 whether the rectangle of 2 (x) and 3 (y)
   // holds anything, 33 whether there is a fill, 34 whether there is a pen. 4 where the pen is, 5 where the fill began, 6 the pen.
   // From DRAWING on the outline, and a word that ends it.
-  const DRAWING: u32 = 7;
+  // 7 (x) and 8 (y) hold it without the width of its lines.
+  const DRAWING: u32 = 9;
   proc copy_block(b: u32, n: u32) {
     let size: u32 = zext(val[b][23:0], 32);
     if n + 4096 > free_end - free_at { need(n + 4096); made = 0; return; }
@@ -11343,11 +10529,21 @@ component flash_player(
     x_max = val[b + 2][63:32];
     y_min = val[b + 3][31:0];
     y_max = val[b + 3][63:32];
+    let first: u1 = !some;
     add_point(x - r, y - r);
     add_point(x + r, y + r);
     val[b + 1] = val[b + 1] | 0x100000000;
     val[b + 2] = cat(x_max, x_min);
     val[b + 3] = cat(y_max, y_min);
+    if first == 1 {
+      val[b + 7] = cat(x, x);
+      val[b + 8] = cat(y, y);
+    } else {
+      if slt(x, val[b + 7][31:0]) == 1 { val[b + 7] = cat(val[b + 7][63:32], x); }
+      if slt(val[b + 7][63:32], x) == 1 { val[b + 7] = cat(x, val[b + 7][31:0]); }
+      if slt(y, val[b + 8][31:0]) == 1 { val[b + 8] = cat(val[b + 8][63:32], y); }
+      if slt(val[b + 8][63:32], y) == 1 { val[b + 8] = cat(y, val[b + 8][31:0]); }
+    }
   }
   fn word_at(x: u32, y: u32) -> u64 { return cat(y, x); }
   proc close_drawing(b: u32) {
@@ -11367,7 +10563,7 @@ component flash_player(
   fn beyond(a: u32, c: u32, e: u32) -> u1 { return (slt(c, a) == 1 && slt(c, e) == 1) || (slt(a, c) == 1 && slt(e, c) == 1); }
   // The numbers of a list go to the drawing: a matrix, how a gradient goes on, and its parts. first: whether what comes first is a matrix.
   fn item(list: u32, i: u32) -> u64 {
-    let at: u32 = find(list, i | 0x80000000);
+    let at: u32 = three == 1 ? element(list, i) : find(list, i | 0x80000000);
     return at == 0 || tag[at] != NUM ? 0 : val[at];
   }
   proc draw_matrix(b: u32, list: u32) {
@@ -11538,8 +10734,9 @@ component flash_player(
     d_playing[d] = 0;
     changed = 1;
   }
-  fn slot_at(at: u32) -> u16 { return slot_of(self_of(object_at(at))); }
+  fn slot_at(at: u32) -> u16 { return three == 1 ? shown_slot(ref(at)) : slot_of(self_of(object_at(at))); }
   fn is_kind(at: u32, kind: u8) -> u1 {
+    if three == 1 { return is_shown(at) == 1 && (kind == 0 || d_kind[shown_slot(ref(at))] == kind); }
     let o: u32 = is_object(at) == 1 ? object_at(at) : 0;
     return o != 0 && native(self_of(o)) == N_DISPLAY && (kind == 0 || d_kind[slot_of(self_of(o))] == kind) && d_obj[slot_of(self_of(o))] == self_of(o);
   }
@@ -11667,6 +10864,9 @@ component flash_player(
     call(T_A, 1, R_PUSH, 0, 0);
   }
   mem d_back: u32[SLOTS];      // the colour behind a clip, if its opacity is not 0
+  mem d_far: u32[SLOTS];       // how large it looks because of how far away it is, in binary32; 0 for what is flat. It shrinks towards
+  reg far_x: u32;              // this place of the stage, in twips
+  reg far_y: u32;
   mem d_scroll: u1[SLOTS];     // it shows only a rectangle, which starts at its middle: these, in twips
   mem d_scroll_x: u32[SLOTS];
   mem d_scroll_y: u32[SLOTS];
@@ -11802,6 +11002,7 @@ component flash_player(
         copy(made + 2, a + 1);
         d_ext[c] = made;
         d_filters[c] = 0;
+        d_effects[c] = 0;
         d_cached[c] = truth(a + 3);
         place_by_script(d, c, 0, int_of(a + 2) + 16384);
         d_name[c] = 0;
@@ -11896,11 +11097,12 @@ component flash_player(
       P_DRAW => { draw_command(d, int_of(a + 1), a); }
       P_MATRIX => {
         no_matrix();
-        then_slot(d);
+        then_after(d_a[d], d_b[d], d_c[d], d_d[d], d_x[d], d_y[d]);
         give_matrix();
       }
       P_WHOLE_MATRIX => {
         matrix_of(d);
+        if d_scroll[d] == 1 { then_after(0x3F800000, 0, 0, 0x3F800000, d_scroll_x[d], d_scroll_y[d]); }
         give_matrix();
       }
       P_SET_MATRIX => {
@@ -11996,11 +11198,13 @@ component flash_player(
   mem voice_rl: u32[VOICES];
   mem voice_rr: u32[VOICES];
   mem voice_time: u32[VOICES];
+  const OWN_VOICES: u32 = 8;
+  mem own_samples: u32[262144];          // of voices whose samples programs make, for each of 8 the last 32768
   inst mixer: flash_sound(MOVIE = MOVIE, VOICES = VOICES, TICKS = TICKS_MS * 1000, movie = movie, voice_on = voice_on, voice_new = voice_new,
     voice_form = voice_form, voice_rate = voice_rate, voice_wide = voice_wide, voice_two = voice_two, voice_at = voice_at, voice_end = voice_end,
     voice_first = voice_first, voice_long = voice_long, voice_seek = voice_seek, voice_times = voice_times, voice_tags = voice_tags,
     voice_shape = voice_shape, voice_points = voice_points, voice_ll = voice_ll, voice_lr = voice_lr, voice_rl = voice_rl, voice_rr = voice_rr,
-    voice_time = voice_time);
+    voice_time = voice_time, own_samples = own_samples);
   out heard_l: u16;
   out heard_r: u16;
   out heard: u1;
@@ -12010,6 +11214,7 @@ component flash_player(
   mem voice_sound: u16[VOICES];          // the character, or 0 for sound in pieces
   mem voice_piece: u32[VOICES];          // the last piece that the timeline came to
   mem voice_object: u32[VOICES];         // the script's object that is told when it ends, or 0
+  mem voice_own: u32[VOICES * 4];        // how loud it is itself, in percent: 0 left to left, 1 left to right, 2 right to left, 3 right to right
   mem stream_head: u32[65536]; // for a timeline: where the movie says what its pieces of sound are, or 0
   // How loud sounds for a display object are, in percent: 0 all, 1 left to left, 2 left to right, 3 right to left, 4 right to
   // right. Those of the stage are for everything.
@@ -12031,10 +11236,10 @@ component flash_player(
   proc set_loudness(i: u32) {
     var d: u16 = d_made[voice_slot[i]] == voice_made[i] ? voice_slot[i] : STAGE;
     var all: u32 = 100;
-    var ll: u32 = 100;
-    var lr: u32 = 0;
-    var rl: u32 = 0;
-    var rr: u32 = 100;
+    var ll: u32 = voice_own[i * 4];
+    var lr: u32 = voice_own[i * 4 + 1];
+    var rl: u32 = voice_own[i * 4 + 2];
+    var rr: u32 = voice_own[i * 4 + 3];
     for k: u32 in 0..65536 {
       let p: u32 = zext(d, 32) * 8;
       all = hundredth(all, loud[p], 0, 0);
@@ -12082,6 +11287,10 @@ component flash_player(
         voice_points[i] = 0;
         voice_tags[i] = 0;
         voice_sound[i] = 0;
+        voice_own[i * 4] = 100;
+        voice_own[i * 4 + 1] = 0;
+        voice_own[i * 4 + 2] = 0;
+        voice_own[i * 4 + 3] = 100;
         set_loudness(i);
         return;
       }
@@ -12589,6 +11798,7 @@ component flash_player(
       H_DOWN => {
         press_key(button_key(w[31:30]));
         if w[31:30] == 1 {
+          count_press(sext(w[59:32], 32), sext(w[29:0], 32));
           tell_all(E_MOUSE_DOWN, 0);
           tell_listeners(K_MOUSE, K_ON_LOAD + E_MOUSE_DOWN);
         }
@@ -12848,6 +12058,8 @@ component flash_player(
   const LOAD_BACK: u4 = 5;        // which is then put in its place
   const LOAD_USE: u4 = 6;
   const LOAD_FOLLOW: u4 = 7;
+  const LOAD_LIFT: u4 = 8;        // it is packed with LZMA, and makes room for what comes out of it,
+  const LOAD_LONG: u4 = 9;        // and is unpacked
   reg load_kind: u2;              // 0 the archive's own movie, 1 a movie, 2 a text
   reg load_word: u8;              // how the bytes of a text are to be read: 0 UTF-8, 1 Windows's Latin letters
   mem load_name: u8[256];         // the end of the path that is looked for
@@ -12915,19 +12127,30 @@ component flash_player(
     }
   }
   proc tell_fetched(what: u32, n: u32) {
+    if three == 1 { tell_fetched_3(0, 0); return; }
     set_int(T_KEEP, what);
     queue_library(0, K_FETCHED, n);
+    doing = ACTIONS;
   }
   proc fetch(kind: u2, name: u32, d: u16, letters: u8) {
-    load_name_n = len(name) > 255 ? 0 : len(name);
-    for i: u32 in 0..256 { if i < load_name_n { load_name[i] = at_char(name, i)[7:0]; } }
+    // Without the ./ or ../ before it, and without what is asked of a server after it.
+    var from: u32 = 0;
+    var to: u32 = len(name);
+    for i: u32 in 0..4096 {
+      if i < to {
+        if at_char(name, i) == 0x3F || at_char(name, i) == 0x23 { to = i; }
+        if at_char(name, i) == 0x2F && i != 0 && at_char(name, i - 1) == 0x2E { from = i + 1; }
+      }
+    }
+    load_name_n = to - from > 255 ? 0 : to - from;
+    for i: u32 in 0..256 { if i < load_name_n { load_name[i] = at_char(name, from + i)[7:0]; } }
     load_kind = kind;
     load_clip = d;
     load_made = d_made[d];
     load_word = letters;
     load_state = LOAD_FIND;
   }
-  fn load_gone() -> u1 { return load_kind == 1 && (d_made[load_clip] != load_made || d_removed[load_clip] == 1 || d_kind[load_clip] != D_CLIP); }
+  fn load_gone() -> u1 { return three == 0 && load_kind == 1 && (d_made[load_clip] != load_made || d_removed[load_clip] == 1 || d_kind[load_clip] != D_CLIP); }
   // The place of the movie that the file at load_entry has become, or MOVIES.
   fn movie_there() -> u32 {
     for i: u32 in 0..64 { if i < movies && mo_entry[i] == load_entry { return i; } }
@@ -12939,23 +12162,20 @@ component flash_player(
         find_entry();
         if load_entry == 0 {
           load_state = LOAD_NONE;
-          if load_kind == 0 { load_state = LOAD_NONE; say_instead(2); return; }
+          if load_kind == 0 { load_state = LOAD_NONE; say_instead(); return; }
           tell_fetched(0, 1);
-          doing = ACTIONS;
           return;
         }
         load_state = LOAD_TAKE;
-        if load_kind == 1 && load_gone() == 0 {
+        if load_kind == 1 && three == 0 && load_gone() == 0 {
           empty_loaded(load_clip);
           tell_fetched(1, 1);
-          doing = ACTIONS;
         }
       }
       LOAD_TAKE => {
         if load_gone() == 1 {
           load_state = LOAD_NONE;
           tell_fetched(4, 1);
-          doing = ACTIONS;
           return;
         }
         if load_kind == 1 && movie_there() != MOVIES { load_state = LOAD_USE; return; }
@@ -12989,10 +12209,14 @@ component flash_player(
           }
         }
         if load_n < load_size || file_task == 1 { return; }
-        if load_kind == 2 { take_text(); return; }
+        if load_kind == 2 { if three == 1 { tell_fetched_3(1, load_size); } else { take_text(); } return; }
         let packed: u1 = movie[load_at] == 0x43;
-        let is_movie: u1 = (packed == 1 || movie[load_at] == 0x46) && movie[load_at + 1] == 0x57 && movie[load_at + 2] == 0x53 && load_size > 20;
-        if is_movie == 1 && packed == 1 {
+        let long_packed: u1 = movie[load_at] == 0x5A;
+        let is_movie: u1 = (packed == 1 || long_packed == 1 || movie[load_at] == 0x46) && movie[load_at + 1] == 0x57 && movie[load_at + 2] == 0x53 && load_size > 20;
+        if is_movie == 1 && long_packed == 1 {
+          load_n = 0;
+          load_state = LOAD_LIFT;
+        } else if is_movie == 1 && packed == 1 {
           part_from = load_at + 8;
           part_to = 0;
           part_wrapped = 1;
@@ -13001,7 +12225,7 @@ component flash_player(
           load_state = LOAD_OPEN;
         } else if is_movie == 1 {
           fetched_movie(load_at + load_size);
-        } else if movie[load_at] == 0xFF && movie[load_at + 1] == 0xD8 {
+        } else if three == 0 && movie[load_at] == 0xFF && movie[load_at + 1] == 0xD8 {
           make_movie();
         } else {
           fetched_movie(load_at);
@@ -13023,15 +12247,33 @@ component flash_player(
         }
         if load_n == load_size { fetched_movie(load_at + 8 + load_size); }
       }
-      LOAD_USE => { use_fetched(); }
+      LOAD_LIFT => {
+        // It goes to the end of the memory, and what comes out of it to where it was.
+        for i: u32 in 0..64 {
+          if load_n < load_size {
+            load_n = load_n + 1;
+            movie[MOVIE - 8 - load_n] = movie[load_at + load_size - load_n];
+          }
+        }
+        if load_n < load_size { return; }
+        let from: u32 = MOVIE - 8 - load_size;
+        let size: u32 = le32(from + 4);
+        long_from = from + 12;
+        long_to = load_at + 8;
+        long_limit = size < 8 || size > from - load_at ? from : load_at + size;
+        long_sized = 0;
+        long_task = 1;
+        load_state = LOAD_LONG;
+      }
+      LOAD_LONG => { if long_task == 0 { fetched_movie(long_to); } }
+      LOAD_USE => { if three == 1 { use_fetched_3(); } else { use_fetched(); } }
       _ => { load_state = LOAD_NONE; }
     }
   }
   proc fetch_failed() {
     load_state = LOAD_NONE;
-    if load_kind == 0 { load_state = LOAD_NONE; say_instead(2); return; }
+    if load_kind == 0 { load_state = LOAD_NONE; say_instead(); return; }
     tell_fetched(0, 1);
-    doing = ACTIONS;
   }
   // A picture is loaded as a movie of one frame that has it: its tag, one that places it, the end of the frame and of the movie.
   proc write16(a: u32, v: u16) {
@@ -13103,6 +12345,7 @@ component flash_player(
     main_frames = 0;
     pre_id = 0;
     main_labels_n = 0;
+    main_scenes = 0;
     main_frame[0] = at + 4;
     doing = PRELOAD;
   }
@@ -13115,27 +12358,30 @@ component flash_player(
   proc use_fetched() {
     let m: u32 = movie_there();
     load_state = LOAD_NONE;
-    if load_gone() == 1 || m == MOVIES { tell_fetched(4, 1); doing = ACTIONS; return; }
+    if load_gone() == 1 || m == MOVIES { tell_fetched(4, 1); return; }
     let d: u16 = load_clip;
     use_timeline(d, mo_base[m]);
     d_playing[d] = mo_end[m] != mo_from[m];
     if d == root_slot {
       movie_version = mo_version[m];
       if mo_end[m] > mo_from[m] {
-        read_box((mo_from[m] + 8) << 3);
-        stage_x0 = r_x0;
-        stage_y0 = r_y0;
-        stage_w = r_x1 - r_x0;
-        stage_h = r_y1 - r_y0;
-        let at: u32 = byte_after(next_bit);
-        rate = le16(at) == 0 ? 256 : le16(at);
+        read_stage(mo_from[m] + 8);
       }
     }
     mo_url[m] = load_url;
     set_int(T_KEEP + 1, mo_size[m]);
     tell_fetched(2, 2);
     inits = 1;
-    doing = ACTIONS;
+  }
+  // The stage and the frames a second of a movie, which its header has at byte p.
+  proc read_stage(p: u32) {
+    read_box(p << 3);
+    stage_x0 = r_x0;
+    stage_y0 = r_y0;
+    stage_w = slt(r_x0, r_x1) == 1 ? r_x1 - r_x0 : 0;
+    stage_h = slt(r_y0, r_y1) == 1 ? r_y1 - r_y0 : 0;
+    let at: u32 = byte_after(next_bit);
+    rate = le16(at) == 0 ? 256 : le16(at);
   }
   // The first movie's address, from its name in the archive.
   proc name_movie() {
@@ -13186,7 +12432,6 @@ component flash_player(
     set_ref(T_KEEP + 1, STR, made);
     set_int(T_KEEP + 2, load_size);
     tell_fetched(2, 3);
-    doing = ACTIONS;
   }
   // What scripts gave an object is gone when a movie comes in its place.
   proc forget_members(o: u32) {
@@ -13221,7 +12466,7 @@ component flash_player(
   // ----- the picture ------------------------------------------------------------------------------------------------
 
   // After the scripts of a frame, or when something else has changed the picture, all that is seen is written to a list, which
-  // the component in draw.ugm draws. Filters are left out, and so is what a mask that is itself in a mask hides.
+  // the component in draw.ugm draws. What a mask that is itself in a mask hides is left out.
   mem picture: u24[1048576];
   reg shown_w: u32;
   reg shown_h: u32;
@@ -13232,21 +12477,28 @@ component flash_player(
   const DOTS: u32 = 8388608;
   mem bitmap_dots: u32[DOTS];         // the pixels of bitmaps
   reg dots_n: u32;
-  mem char_dots: u64[65536];
-  reg wanted: u16;
+  mem char_dots: u64[131072];         // where those of each character are, and from 65536 on those of each BitmapData, see draw.ugm
+  reg wanted: u17;
   reg back_colour: u24;
   reg to_draw: u1;
+  // What it is drawn into: 0 the picture, or 1 more than the number of the first pixel in bitmap_dots of a bitmap of draw_rows rows, of which
+  // those from draw_top on are drawn now.
+  reg draw_to: u32;
+  reg draw_opaque: u1;
+  reg draw_row: u32;
+  reg draw_rows: u32;
+  reg draw_top: u32;
   inst canvas: flash_draw(PATHS = PATHS, HEAP = HEAP, LIST = LIST, PIXELS = DOTS, path = path, val = val, list = sight, list_n = sight_n, pixels = bitmap_dots,
-    char_bits = char_dots, want = wanted, picture = picture, wide = shown_w, high = shown_h, unit = unit, back = back_colour, drawing = to_draw);
+    char_bits = char_dots, want = wanted, picture = picture, wide = shown_w, high = shown_h, unit = unit, back = back_colour, drawing = to_draw, pixels_to = draw_to, pixels_opaque = draw_opaque, row_size = draw_row, all_rows = draw_rows, top_row = draw_top);
   out picture_w: u32;
   out picture_h: u32;
   out pixel: u32;
   out begun: u1;               // a frame of the movie is about to begin
   out capitals: u1;            // the key for capital letters was pressed once, or a third time, and so on
   comb {
-    picture_w = shown_w;
-    picture_h = shown_h;
-    pixel = unit;
+    picture_w = seen_w;
+    picture_h = seen_h;
+    pixel = seen_unit;
     begun = frame_due == 1 && part_over == 1;
     capitals = key_toggled[20];
     heard_l = mixer.left;
@@ -13254,7 +12506,6 @@ component flash_player(
     heard = mixer.due;
   }
   reg drawn_at: u32;           // when the last picture was begun, in milliseconds
-  reg draw_part: u2;           // 0 the list is to be written, 1 is being written, 2 is drawn
 
   // What is still to be looked at, the next one last. 60..58 what it is, 57 whether it is a mask, 15..0 a display object,
   // and with it the matrix and the colours of what holds it.
@@ -13270,6 +12521,7 @@ component flash_player(
   const LOOK_ROW: u3 = 3;      // it and those after it that have the same parent. 47..16 how many masks were open before
   const LOOK_THROUGH: u3 = 4;  // the end of a mask
   const LOOK_END: u3 = 5;      // and of what is seen through it
+  const LOOK_MERGE: u3 = 6;    // the end of a layer
   mem layer_reach: u16[256];   // the masks among siblings that are open
   reg layers: u32;
   mem mask_entry: u32[64];     // the masks whose rectangle is being found, and the rectangle
@@ -13360,8 +12612,14 @@ component flash_player(
     looks = 0;
     layers = 0;
     mask_n = 0;
+    draw_part = 1;
+    if draw_to != 0 {
+      if only_filters != 0 { look_at_filters(); } else { look_at_source(); }
+      return;
+    }
     changed = 0;
     drawn_at = now;
+    draw_root = NO_SLOT;
     back_colour = background;
     // A picture has at most 1024 x 1024 pixels.
     var u: u32 = 20;
@@ -13370,11 +12628,15 @@ component flash_player(
     unit = u;
     shown_w = stage_w < u ? 1 : stage_w / u;
     shown_h = stage_h < u ? 1 : stage_h / u;
-    no_matrix();
-    m_x = 0 - stage_x0;
-    m_y = 0 - stage_y0;
+    seen_w = shown_w;
+    seen_h = shown_h;
+    seen_unit = unit;
+    view_x = stage_x0;
+    view_y = stage_y0;
+    view_w = stage_w;
+    view_h = stage_h;
+    matrix_seen(NO_SLOT);
     if d_child[STAGE] != 0 { look(LOOK_ROW, zext(d_child[STAGE], 61), 0x0100010001000100, 0); }
-    draw_part = 1;
   }
   proc draw_step() {
     match draw_part {
@@ -13390,16 +12652,35 @@ component flash_player(
           look_step();
         }
       }
-      _ => {
-        if to_draw == 0 {
+      2 => {
+        if wanted != 0 { picture_part_step(); }
+        else if to_draw == 0 {
           draw_part = 0;
-          doing = IDLE;
-        } else if wanted != 0 {
-          picture_part_step();
+          if draw_to != 0 && draw_top + draw_band < draw_rows {
+            draw_top = draw_top + draw_band;
+            return;
+          }
+          if draw_to == 0 { doing = IDLE; } else {
+            // What is on the screen is as large as before.
+            draw_to = 0;
+            shown_w = seen_w;
+            shown_h = seen_h;
+            unit = seen_unit;
+            doing = draw_then;
+          }
+        }
+      }
+      _ => {
+        if wanted != 0 { picture_part_step(); } else {
+          draw_part = 0;
+          doing = draw_then;
         }
       }
     }
   }
+  reg seen_w: u32;             // of the picture on the screen
+  reg seen_h: u32;
+  reg seen_unit: u32;
   proc look_step() {
     let i: u32 = looks - 1;
     let w: u64 = look_word[i];
@@ -13447,25 +12728,50 @@ component flash_player(
           look(LOOK_END, 0, 0, 0);
           look(LOOK_OWN, cat(45'd0, d), mul, plus);
           look(LOOK_THROUGH, 0, 0, 0);
-          if d_parent[m] != NO_SLOT && d_parent[m] != STAGE { matrix_of(d_parent[m]); } else { no_matrix(); }
-          m_x = m_x - stage_x0;
-          m_y = m_y - stage_y0;
+          matrix_seen(d_parent[m]);
           look(LOOK_OWN, cat(3'd0, 1'b1, 41'd0, m), 0x0100010001000100, 0);
           return;
         }
         see_display(d, 0, mul, plus);
       }
-      LOOK_OWN => { if d_shown[d] == 1 || mask == 1 { see_display(d, mask, mul, plus); } }
+      LOOK_OWN => { if d_shown[d] == 1 || mask == 1 || d == draw_root { see_display(d, mask, mul, plus); } }
       LOOK_THROUGH => { close_mask(); }
+      LOOK_MERGE => {
+        if sight_n < LIST / 8 {
+          sight[sight_n * 8 + 4] = mul;
+          sight[sight_n * 8 + 5] = plus;
+          sight[sight_n * 8 + 6] = zext(d_effects[d], 64);
+        }
+        see(cat(L_MERGE, 1'b0, w[55:48], 51'd0));
+      }
       _ => { see(cat(L_END, 60'd0)); }
     }
   }
   proc see_display(d: u16, mask: u1, mul0: u64, add0: u64) {
     if d_kind[d] == D_HIT { return; }
-    let mul: u64 = both_mul(mul0, d_mul[d]);
-    let plus: u64 = both_add(add0, mul0, d_add[d]);
+    var mul: u64 = mul0;
+    var plus: u64 = add0;
+    var blend: u8 = d_blend[d];
+    // The one that is drawn on a bitmap is drawn as if it had no place and no colours of its own.
+    if d == draw_root { if draw_blend > 1 { blend = draw_blend; } } else {
+      mul = both_mul(mul0, d_mul[d]);
+      plus = both_add(add0, mul0, d_add[d]);
+      then_slot(d);
+    }
     if mask == 0 && sle(mul[63:48], 0) == 1 && sle(plus[63:48], 0) == 1 { return; }
-    then_slot(d);
+    if d_filters[d] != 0 && d_effects[d] == 0 && mask == 0 { read_filters(d); }
+    if mask == 0 && (d_effects[d] != 0 || (blend > 1 && d_child[d] != 0)) {
+      // It is drawn on a layer, which then is changed by its filters and mixed with what is behind it.
+      find_bounds(d);
+      back_to_matrix(0);
+      if some == 0 { return; }
+      let more: u32 = d_effects[d] == 0 ? 0 : effects_reach(d_effects[d]);
+      see_plain(cat(L_LAYER, 60'd0), cat(x_min - more, x_max + more), cat(y_min - more, y_max + more), 0);
+      look(LOOK_MERGE, cat(5'd0, blend, 32'd0, d), mul, plus);
+      mul = 0x0100010001000100;
+      plus = 0;
+      blend = 0;
+    }
     if d_scroll[d] == 1 && mask == 0 {
       // Only a rectangle of it is seen, whose corner is where its own middle was.
       open_mask();
@@ -13484,7 +12790,7 @@ component flash_player(
     }
     if d_back[d] != 0 && mask == 0 { see_back(d, mul, plus); }
     if d_child[d] != 0 { look(LOOK_ROW, cat(3'd0, mask, 9'd0, layers, d_child[d]), mul, plus); }
-    see_own(d, mask, mul, plus);
+    see_own(d, mask, mul, plus, blend);
   }
   // opaqueBackground: the whole rectangle around it has a colour.
   proc see_back(d: u16, mul: u64, plus: u64) {
@@ -13494,13 +12800,13 @@ component flash_player(
     if some == 1 { see_box(x_min, y_min, x_max, y_max, cat(8'hFF, d_back[d][23:0]), mul, plus); }
     back_to_matrix(253);
   }
-  proc see_own(d: u16, mask: u1, mul: u64, plus: u64) {
+  proc see_own(d: u16, mask: u1, mul: u64, plus: u64, blend: u8) {
     let kind: u8 = d_kind[d];
     if kind == D_BUTTON || (kind == D_CLIP && d_ext[d] == 0) { return; }
     no_bounds();
     add_own_bounds(d);
     if some == 0 { return; }
-    if sle(x_max, 0 - unit) == 1 || sle(y_max, 0 - unit) == 1 || sge(x_min, stage_w + unit) == 1 || sge(y_min, stage_h + unit) == 1 { return; }
+    if sle(x_max, 0 - unit) == 1 || sle(y_max, 0 - unit) == 1 || sge(x_min, view_w + unit) == 1 || sge(y_min, view_h + unit) == 1 { return; }
     if mask == 1 && mask_n != 0 {
       let i: u32 = mask_n - 1;
       if slt(x_min, mask_l[i]) == 1 { mask_l[i] = x_min; }
@@ -13508,7 +12814,6 @@ component flash_player(
       if slt(mask_r[i], x_max) == 1 { mask_r[i] = x_max; }
       if slt(mask_b[i], y_max) == 1 { mask_b[i] = y_max; }
     }
-    let blend: u8 = blend_of(d);
     match kind {
       D_CLIP => { see_with(cat(L_OUTLINE, 1'b0, blend, 1'b0, 18'd0, 1'b1, (d_ext[d] + DRAWING)[30:0]), mul, plus, 0); }
       D_SHAPE | D_MORPH => {
@@ -13520,21 +12825,10 @@ component flash_player(
       }
       D_TEXT => { see_text(d_id[d], blend, mul, plus); }
       D_FIELD => { see_field(d, blend, mul, plus); }
-      D_BITMAP => { see_with(cat(L_BITMAP, 1'b0, blend, 18'd0, 1'b1, d_ext[d] + 1), mul, plus, 1); }
+      D_BITMAP => { see_with(cat(L_BITMAP, 1'b0, blend, 18'd0, 1'b1, ref(d_ext[d] + 2) + 3), mul, plus, zext(d_cached[d], 64)); }
       _ => { }
     }
   }
-  fn blend_of(d: u16) -> u8 {
-    var b: u8 = d_blend[d];
-    var c: u16 = d;
-    for i: u32 in 0..65536 {
-      if b > 2 || d_parent[c] == NO_SLOT || d_parent[c] == STAGE { return b; }
-      c = d_parent[c];
-      b = d_blend[c];
-    }
-    return b;
-  }
-
   // By how much the outline of a letter is made larger, a binary32 number.
   fn letter_scale(font: u32, size: u32) -> u32 {
     if font >= OWN { return f32_div(f32_of(size), f32_of(own_units[font[3:0]])); }
@@ -13628,169 +12922,6 @@ component flash_player(
         }
       }
       p = byte_after(q);
-    }
-  }
-
-  // ----- bitmaps ----------------------------------------------------------------------------------------------------
-
-  // The pixels of the character `wanted` are unpacked: 31..24 is their opacity, by which the colours are multiplied.
-  const DOTS_NONE: u64 = 0x0400000000000000;       // there is nothing to be shown
-  reg dots_part: u3;
-  reg dots_at: u32;
-  reg dots_row: u32;
-  reg dots_w: u32;
-  reg dots_h: u32;
-  reg dots_kind: u8;
-  reg dots_colours: u32;
-  reg dots_clear: u1;          // not all are opaque
-  proc dots_done(v: u64) {
-    char_dots[wanted] = v;
-    dots_part = 0;
-    wanted = 0;
-  }
-  proc make_dots(n: u32) {
-    if dots_n + n > DOTS {
-      for i: u32 in 0..65536 { char_dots[i] = 0; }
-      dots_n = 0;
-    }
-    dots_at = dots_n;
-    dots_row = 0;
-    dots_clear = 0;
-  }
-  // Colours that are more than their opacity were made so by the loss in a JPEG.
-  fn lower_of(a: u8, b: u8) -> u8 { return a < b ? a : b; }
-  reg tables_read: u8;
-  reg picture_task: u1;
-  reg picture_from: u32;
-  reg picture_limit: u32;
-  reg picture_to: u32;
-  reg picture_wide: u32;
-  reg picture_high: u32;
-  inst photos: jpeg(FROM = MOVIE, TO = DOTS, BLOCKS = 65536, source = movie, target = bitmap_dots, task = picture_task, from = picture_from, limit = picture_limit,
-    to = picture_to, wide = picture_wide, high = picture_high);
-  fn opaque(r: u8, g: u8, b: u8) -> u32 { return cat(8'hFF, r, g, b); }
-  proc picture_part_step() {
-    let id: u16 = wanted;
-    let at: u32 = char_at[id] + 2;
-    let tag_code: u16 = char_tag[id];
-    let has_a: u1 = tag_code == 36;
-    match dots_part {
-      0 => {
-        if char_kind[id] != D_BITMAP { dots_done(DOTS_NONE); return; }
-        if tag_code == 20 || tag_code == 36 {
-          dots_kind = movie[at];
-          dots_w = zext(le16(at + 1), 32);
-          dots_h = zext(le16(at + 3), 32);
-          let n: u32 = dots_w * dots_h;
-          if n == 0 || n > DOTS || dots_w > 4095 || dots_h > 4095 || movie[at] < 3 || movie[at] > 5 { dots_done(DOTS_NONE); return; }
-          make_dots(n);
-          dots_colours = movie[at] == 3 ? zext(movie[at + 5], 32) + 1 : 0;
-          part_from = at + (movie[at] == 3 ? 32'd6 : 32'd5);
-          part_to = 0;
-          part_wrapped = 1;
-          part_limit = UNPACKED;
-          part_task = 1;
-          dots_part = 1;
-        } else if tag_code == 6 && tables_read != 1 + zext(char_movie[id], 8) && mo_tables[char_movie[id]] != 0 {
-          tables_read = 1 + zext(char_movie[id], 8);
-          picture_from = mo_tables[char_movie[id]];
-          picture_limit = mo_tables_end[char_movie[id]];
-          picture_to = 0;
-          picture_task = 1;
-          dots_part = 2;
-        } else {
-          // A copy of the data for its opacity comes after the picture in some.
-          picture_from = tag_code == 35 ? at + 4 : (tag_code == 90 ? at + 6 : at);
-          picture_limit = tag_code == 35 ? at + 4 + le32(at) : (tag_code == 90 ? at + 6 + le32(at) : char_end[id]);
-          picture_to = dots_n;
-          picture_task = 1;
-          dots_part = 3;
-        }
-      }
-      2 => { if picture_task == 0 { dots_part = 0; } }
-      3 => {
-        if picture_task == 0 && picture_wide == 0 {
-          // It may not have had room.
-          if dots_n == 0 || movie[picture_from] != 0xFF { dots_done(DOTS_NONE); return; }
-          for i: u32 in 0..65536 { char_dots[i] = 0; }
-          dots_n = 0;
-          dots_part = 0;
-        } else if picture_task == 0 {
-          dots_w = picture_wide;
-          dots_h = picture_high;
-          dots_at = dots_n;
-          dots_row = 0;
-          dots_clear = 0;
-          if picture_wide > 4095 || picture_high > 4095 { dots_done(DOTS_NONE); return; }
-          if (tag_code == 35 || tag_code == 90) && picture_limit + 2 < char_end[id] {
-            part_from = picture_limit;
-            part_to = 0;
-            part_wrapped = 1;
-            part_limit = UNPACKED;
-            part_task = 1;
-            dots_part = 4;
-          } else {
-            dots_n = dots_at + dots_w * dots_h;
-            dots_done(cat(6'd0, 1'b1, 1'b0, dots_h[11:0], dots_w[11:0], dots_at));
-          }
-        }
-      }
-      4 => {
-        if part_task == 0 {
-          if dots_row >= dots_h {
-            dots_n = dots_at + dots_w * dots_h;
-            dots_done(cat(6'd0, 1'b1, dots_clear, dots_h[11:0], dots_w[11:0], dots_at));
-            return;
-          }
-          for x: u32 in 0..4096 {
-            if x < dots_w {
-              let i: u32 = dots_row * dots_w + x;
-              let o: u8 = i < part_to ? unpacked[i] : 8'hFF;
-              if o != 255 {
-                dots_clear = 1;
-                let v: u32 = bitmap_dots[dots_at + i];
-                bitmap_dots[dots_at + i] = cat(o, lower_of(v[23:16], o), lower_of(v[15:8], o), lower_of(v[7:0], o));
-              }
-            }
-          }
-          dots_row = dots_row + 1;
-        }
-      }
-      1 => {
-        if part_task == 0 {
-          let colours_n: u32 = dots_colours * (has_a == 1 ? 32'd4 : 32'd3);
-          for i: u32 in 0..2 {
-            if dots_row >= dots_h {
-              dots_n = dots_at + dots_w * dots_h;
-              dots_done(cat(6'd0, 1'b1, dots_clear, dots_h[11:0], dots_w[11:0], dots_at));
-              return;
-            }
-            let line_size: u32 = dots_kind == 5 ? dots_w * 4 : (dots_kind == 4 ? (dots_w * 2 + 3) & 0xFFFFFFFC : (dots_w + 3) & 0xFFFFFFFC);
-            let from_row: u32 = colours_n + dots_row * line_size;
-            for x: u32 in 0..4096 {
-              if x < dots_w {
-                var v: u32 = 0;
-                if dots_kind == 5 {
-                  let q: u32 = from_row + x * 4;
-                  v = cat(has_a == 1 ? unpacked[q] : 8'hFF, unpacked[q + 1], unpacked[q + 2], unpacked[q + 3]);
-                } else if dots_kind == 4 {
-                  let q: u16 = cat(unpacked[from_row + x * 2], unpacked[from_row + x * 2 + 1]);
-                  v = opaque(cat(q[14:10], q[14:12]), cat(q[9:5], q[9:7]), cat(q[4:0], q[4:2]));
-                } else {
-                  let k: u32 = zext(unpacked[from_row + x], 32);
-                  if k < dots_colours {
-                    if has_a == 1 { v = cat(unpacked[k * 4 + 3], unpacked[k * 4], unpacked[k * 4 + 1], unpacked[k * 4 + 2]); } else { v = opaque(unpacked[k * 3], unpacked[k * 3 + 1], unpacked[k * 3 + 2]); }
-                  }
-                }
-                if v[31:24] != 255 { dots_clear = 1; }
-                bitmap_dots[dots_at + dots_row * dots_w + x] = v;
-              }
-            }
-            dots_row = dots_row + 1;
-          }
-        }
-      }
-      _ => { dots_part = 0; }
     }
   }
 
@@ -13921,6 +13052,14 @@ component flash_player(
   reg movie_limit: u32;
   inst unpacker: inflate(FROM = MOVIE, TO = MOVIE, source = file, target = movie, task = file_task, wrapped = file_wrapped, from = file_from,
     to = movie_to, limit = movie_limit);
+  reg long_task: u1;
+  reg long_from: u32;
+  reg long_to: u32;
+  reg long_limit: u32;
+  reg long_sized: u1;
+  reg long_broken: u1;
+  inst long_unpacker: lzma(FROM = MOVIE, TO = MOVIE, source = movie, target = movie, task = long_task, sized = long_sized, from = long_from, to = long_to,
+    limit = long_limit, broken = long_broken);
   const UNPACKED: u32 = 8388608;
   mem unpacked: u8[UNPACKED];
   reg part_task: u1;           // unpacks a part of the movie: from here to the start of `unpacked`
@@ -13934,9 +13073,7 @@ component flash_player(
   reg unpacking: u2;
   // What a person reads in place of a movie that cannot be played: a movie that shows only a sentence.
   const SAID: u32 = 96;
-  const SAID_WORDS: u8[288] = [
-    "This movie is written in ActionScript 3, which UGM's Flash Player does not run yet.             ",
-    "This movie is packed in a way that UGM's Flash Player does not read yet (LZMA).                 ",
+  const SAID_WORDS: u8[96] = [
     "This file is not a Flash movie, or it is damaged.                                               "
   ];
   const SAID_BEFORE: u8[70] = [
@@ -13944,18 +13081,17 @@ component flash_player(
     "<font face=", 34, "_sans", 34, " size=", 34, "24", 34, ">"
   ];
   const SAID_AFTER: u8[20] = ["</font>", 0, 134, 6, 6, 1, 0, 1, 0, 0, 64, 0, 0, 0];
-  proc say_instead(k: u32) {
+  proc say_instead() {
     movie_end = MOVIE_AT + SAID + 90;
     for i: u32 in 0..70 { movie[MOVIE_AT + i] = SAID_BEFORE[i]; }
-    for i: u32 in 0..SAID { movie[MOVIE_AT + 70 + i] = SAID_WORDS[k * SAID + i]; }
+    for i: u32 in 0..SAID { movie[MOVIE_AT + 70 + i] = SAID_WORDS[i]; }
     for i: u32 in 0..20 { movie[MOVIE_AT + 70 + SAID + i] = SAID_AFTER[i]; }
     movie_ready = 1;
   }
   proc unpack_step() {
     if movie_ready == 1 {
       movie_ready = 0;
-      if is_action_script_3() == 1 { say_instead(0); movie_ready = 0; }
-      open_movie();
+      if is_action_script_3() == 1 && three == 0 { begin_three(); } else { open_movie(); }
     } else if load_state != LOAD_NONE {
       fetch_step();
     } else if file_size != 0 && is_archive() == 1 {
@@ -13966,7 +13102,7 @@ component flash_player(
         0 => {
           for i: u32 in 0..8 { movie[MOVIE_AT + i] = file[i]; }
           movie_end = MOVIE_AT + 8;
-          if file[1] != 0x57 || file[2] != 0x53 || file_size < 21 { say_instead(2); return; }
+          if file[1] != 0x57 || file[2] != 0x53 || file_size < 21 { say_instead(); return; }
           unpacking = file[0] == 0x46 ? 1 : 2;
           if file[0] == 0x43 {
             file_wrapped = 1;
@@ -13974,9 +13110,14 @@ component flash_player(
             movie_to = MOVIE_AT + 8;
             movie_limit = MOVIE - 8;
             file_task = 1;
-          } else if file[0] != 0x46 {
-            say_instead(file[0] == 0x5A ? 1 : 2);
-          }
+          } else if file[0] == 0x5A {
+            load_kind = 0;
+            load_at = MOVIE_AT;
+            load_from = 0;
+            load_n = 0;
+            load_size = file_size;
+            load_state = LOAD_TAKEN;
+          } else if file[0] != 0x46 { say_instead(); }
         }
         1 => {
           for i: u32 in 0..64 {
@@ -14003,8 +13144,8 @@ component flash_player(
   proc open_movie() {
     movie_version = movie[MOVIE_AT + 3];
     clock_ms = time_now * 1000 - zext(now, 64);
-    ver = movie[MOVIE_AT + 3];
-    sensitive = movie[MOVIE_AT + 3] >= 7;
+    ver = three == 1 ? 8'd10 : movie[MOVIE_AT + 3];
+    sensitive = ver >= 7;
     movies = 1;
     mo_from[0] = MOVIE_AT;
     mo_end[0] = movie_end;
@@ -14020,13 +13161,8 @@ component flash_player(
     pre_movie = 0;
     pre_main = 0;
     be_empty();
-    read_box((MOVIE_AT + 8) << 3);
-    stage_x0 = r_x0;
-    stage_y0 = r_y0;
-    stage_w = r_x1 - r_x0;
-    stage_h = r_y1 - r_y0;
+    read_stage(MOVIE_AT + 8);
     let at: u32 = byte_after(next_bit);
-    rate = le16(at) == 0 ? 256 : le16(at);
     background = 0xFFFFFF;
     char_kind[0] = D_CLIP;
     char_frames[0] = le16(at + 2);
@@ -14042,6 +13178,7 @@ component flash_player(
     frame_at[0] = at + 4;
     l_n = 0;
     main_labels_n = 0;
+    main_scenes = 0;
     x_n = 0;
     instances = 1;
     d_child[STAGE] = 0;
@@ -14049,14 +13186,17 @@ component flash_player(
     take_slot(D_CLIP, 0);
     let root: u16 = new_slot;
     d_name[root] = 0;
-    put_in(STAGE, root, 0);
-    make_of(N_DISPLAY, K_MOVIECLIP_CLASS);
-    set(made + 3, RAW, zext(root, 64));
-    d_obj[root] = made;
+    if three == 1 { clear_slot_3(STAGE); link_at_depth(STAGE, root, 0); } else { put_in(STAGE, root, 0); }
+    if three == 0 {
+      make_of(N_DISPLAY, K_MOVIECLIP_CLASS);
+      set(made + 3, RAW, zext(root, 64));
+      d_obj[root] = made;
+    }
     d_run[root] = NO_SLOT;
     first_run = root;
     d_frames[root] = le16(at + 2);
     d_filters[root] = 0;
+    d_effects[root] = 0;
     root_slot = root;
     hover = NO_SLOT;
     focus = NO_SLOT;
@@ -14090,7 +13230,7 @@ component flash_player(
   }
   proc preload_tag() {
     let sprite: u1 = pre_end != 0;
-    if sprite == 1 && pre_at >= pre_end { end_sprite(); return; }
+    if sprite == 1 && pre_at >= pre_end { pre_at = pre_end; end_sprite(); return; }
     let before: u32 = pre_at;
     read_tag(pre_at, sprite == 1 ? pre_end : mo_end[pre_movie[5:0]]);
     pre_at = t_end;
@@ -14121,6 +13261,7 @@ component flash_player(
         note_font(id_at(t_at));
       }
       14 => { new_character(C_SOUND); }
+      87 => { new_character(C_BYTES); }
       18 | 45 => { stream_head[sprite == 1 ? pre_id : pre_main] = t_at; }
       6 | 20 | 21 | 35 | 36 | 90 => { new_character(D_BITMAP); }
       60 => { new_character(D_VIDEO); }
@@ -14156,7 +13297,7 @@ component flash_player(
             l_n = l_n + 1;
             char_labelled[pre_id] = char_labelled[pre_id] + 1;
           }
-        } else if main_labels_n < 2047 {
+        } else if main_scenes == 0 && main_labels_n < 2047 {
           main_label[main_labels_n] = made;
           main_label_frame[main_labels_n] = main_frames[15:0] + 1;
           main_labels_n = main_labels_n + 1;
@@ -14172,6 +13313,8 @@ component flash_player(
         }
       }
       17 => { char_sounds[id_at(t_at)] = t_at + 2; }
+      72 | 76 | 82 => { note_code(); }
+      86 => { if sprite == 0 { read_scenes(); } }
       74 | 78 => { char_box[id_at(t_at)] = t_at + 2; }
       _ => { }
     }
@@ -14179,6 +13322,30 @@ component flash_player(
   reg pre_movie: u32;          // the movie that is looked at
   reg pre_main: u16;           // and its main timeline
   mem main_frame: u32[SPRITE_FRAMES];    // where the frames of that are, if it is not the first movie's
+  reg main_scenes: u1;         // the movie names its scenes, and all labels of its main timeline with them
+  proc read_scenes() {
+    if pre_movie == 0 { scenes_at = t_at; }
+    main_scenes = u30_at(t_at) != 0;
+    var p: u32 = u30_end(t_at);
+    var n: u32 = u30_at(t_at);
+    var labels: u1 = 0;
+    for i: u32 in 0..8192 {
+      if n == 0 && labels == 0 && p < t_end {
+        n = u30_at(p);
+        p = u30_end(p);
+        labels = 1;
+      }
+      if n == 0 || p >= t_end { return; }
+      if labels == 1 && main_labels_n < 2047 {
+        movie_string(u30_end(p));
+        main_label[main_labels_n] = made;
+        main_label_frame[main_labels_n] = u30_at(p)[15:0] + 1;
+        main_labels_n = main_labels_n + 1;
+      }
+      p = text_end(u30_end(p)) + 1;
+      n = n - 1;
+    }
+  }
   proc read_exports() {
     var p: u32 = t_at + 2;
     for i: u32 in 0..4096 {
@@ -14191,6 +13358,11 @@ component flash_player(
     }
   }
   proc end_sprite() {
+    // The last frame may end without a tag of its own that says so.
+    if frames_at_n + pre_frames + 1 < 262143 && pre_at > frame_at[frames_at_n + pre_frames] && pre_frames < zext(char_frames[pre_id], 32) {
+      pre_frames = pre_frames + 1;
+      frame_at[frames_at_n + pre_frames] = pre_at;
+    }
     char_loaded[pre_id] = pre_frames[15:0];
     frames_at_n = frames_at_n + pre_frames + 1;
     pre_at = pre_back;
@@ -14217,6 +13389,7 @@ component flash_player(
       return;
     }
     use_timeline(root_slot, 0);
+    if three == 1 { begin_movie_3(); return; }
     next_frame_at = cat(now, 16'd0);
     work(W_FRAME, root_slot, 0);
     place_then = ACTIONS;
@@ -14330,6 +13503,7 @@ component flash_player(
   fn frame_time() -> u48 { return 16777216000 / zext(rate, 48); }
   reg tm_looked: u32;          // when it was seen that no timer is due
   proc idle_step() {
+    if three == 1 { idle_step_3(); return; }
     input_step();
     if ready == 1 { return; }
     look_at_voice();
@@ -14348,7 +13522,6 @@ component flash_player(
     if inits_due == 1 {
       inits_due = 0;
       tell_fetched(3, 1);
-      doing = ACTIONS;
       return;
     }
     if load_state != LOAD_NONE { fetch_step(); return; }
@@ -14452,6 +13625,11 @@ component flash_player(
       UNPACK => { unpack_step(); }
       OFF => { boot(); }
       DRAW => { draw_step(); }
+      RUN_3 => { run_step_3(); }
+      LOAD_3 => { load_step(); }
+      COMPILE_3 => { if free_end - free_at < SPARE { room(SPARE); } else { compile_3_step(); } }
+      START_3 => { if free_end - free_at < SPARE { room(SPARE); } else { start_step_3(); } }
+      MOVIE_3 => { if free_end - free_at < SPARE { room(SPARE); } else { movie_step_3(); } }
       _ => { }
     }
   }
@@ -14466,7 +13644,7 @@ component flash_player(
       happen(event_in);
       event_put = 0;
     }
-    for i: u32 in 0..STEPS { step(); }
+    if asks < ASKED_ENOUGH || asked_at != now { for i: u32 in 0..STEPS { step(); } }
     if part_over != 2 { part_over = part_over + 1; }
     if doing != OFF {
       part = part == TICKS_MS - 1 ? 0 : part + 1;

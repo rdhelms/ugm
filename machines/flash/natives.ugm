@@ -1,0 +1,1334 @@
+// What the class library for ActionScript 3 (classes.ugm) asks of the machine, numbers as text and text as numbers as
+// ActionScript 3 has them, and how a movie in ActionScript 3 starts.
+
+extend flash_player {
+  // ----- the start --------------------------------------------------------------------------------------------------
+
+  reg start_part_3: u8;
+  reg start_class_3: u32;
+  // The library becomes code when the first movie that needs it is there.
+  proc begin_three() {
+    three = 1;
+    ver = 10;
+    sensitive = 1;
+    lib = 0;
+    pool = 0;
+    global_scope = 0;
+    global = 0;
+    scope = 0;
+    for i: u32 in 0..4096 { lib_str[i] = 0; }
+    start_part_3 = 0;
+    doing = START_3;
+  }
+  proc start_step_3() {
+    let at: u8 = start_part_3;
+    start_part_3 = at + 1;
+    match at {
+      0 => {
+        name_atoms();
+        start_classes();
+      }
+      1 => {
+        make_global(1);
+        k_state[1] = 1;
+        for i: u32 in 1..16 { make_basic(i * 2); }
+        k_proto[V_OBJECT + 1] = k_proto[V_CLASS];
+        k_proto[1] = k_proto[V_OBJECT];
+        vector_of(TY_ANY, 0);
+        vector_any = the_vector;
+        start_class_3 = V_OBJECT;
+        text_word_3(T_VALUE_WORD);
+      }
+      2 => {
+        if start_class_3 <= V_MACHINE {
+          let k: u32 = start_class_3;
+          start_class_3 = k + 2;
+          start_part_3 = 2;
+          run_starter(k);
+        }
+      }
+      _ => { open_movie(); }
+    }
+  }
+  proc text_word_3(at: u32) {
+    // "value"
+    tn = 0;
+    put(0x76);
+    put(0x61);
+    put(0x6C);
+    put(0x75);
+    put(0x65);
+    text_to(at);
+  }
+  proc make_basic(k: u32) {
+    c_scope = k_scope[1];
+    make_class_3(k);
+    set_obj(k_object[1] + 5 + library_slot(k), k_object[k]);
+  }
+  // Runs the code that makes the variables of a class itself.
+  proc run_starter(k: u32) {
+    set_obj(T_THIS, k_object[k]);
+    no_arguments();
+    c_scope = k_scope[k + 1];
+    after_script = START_3;
+    doing = RUN_3;
+    call_method(k_make[k + 1], R_DROP, 0, 0);
+  }
+  // What the library's script has under a name is found by that name.
+  proc define_one(t: u32) {
+    let h: u14 = spread(r_name[t] * 0x9E3779B1)[13:0];
+    def_next[t] = def_head[h];
+    def_head[h] = t;
+  }
+
+  // The objects that the tables refer to.
+  proc mark_tables_3() {
+    for i: u32 in 1..ATOMS { if i <= atoms { mark(atom[i]); } }
+    for i: u32 in 1..CLASSES_3 {
+      if i < ks {
+        mark(k_object[i]);
+        mark(k_proto[i]);
+        mark(k_scope[i]);
+      }
+    }
+    mark(c_scope);
+    mark(c_function);
+    for i: u32 in 0..4096 { mark(symbol_name[i]); }
+  }
+  proc move_tables_3() {
+    for i: u32 in 1..ATOMS { if i <= atoms { atom[i] = new_place(atom[i]); } }
+    for i: u32 in 1..CLASSES_3 {
+      if i < ks {
+        k_object[i] = new_place(k_object[i]);
+        k_proto[i] = new_place(k_proto[i]);
+        k_scope[i] = new_place(k_scope[i]);
+      }
+    }
+    c_scope = new_place(c_scope);
+    c_function = new_place(c_function);
+    for i: u32 in 0..4096 { symbol_name[i] = new_place(symbol_name[i]); }
+    for i: u32 in 0..WEAK { weak[i] = i < weaks ? new_place(weak[i]) : 0; }
+    drop_weak();
+    forget_met();
+  }
+
+  // ----- numbers and texts ------------------------------------------------------------------------------------------
+
+  mem digits: u8[32];
+  reg digits_n: u32;
+  reg tens: u32;               // the power of ten that the digits are multiplied by
+  // The shortest digits of a number above 0, the last one first.
+  proc find_digits(a: u64) {
+    var w: u64 = 0;
+    tens = 0;
+    if a[62:52] < 1075 && f64_eq(f64_whole(a, 3), a) == 1 {
+      w = f64_int(a);
+    } else {
+      let d: u64 = digits_from(a, 1);
+      w = d / 10;
+      tens = tens_of(a) + (d - w * 10)[31:0];
+      for i: u32 in 0..20 {
+        let t: u64 = w / 10;
+        if t * 10 == w && w != 0 {
+          w = t;
+          tens = tens + 1;
+        }
+      }
+    }
+    digits_n = 0;
+    for i: u32 in 0..20 {
+      if w != 0 {
+        let t: u64 = w / 10;
+        digits[digits_n[4:0]] = (w - t * 10)[7:0] + 48;
+        digits_n = digits_n + 1;
+        w = t;
+      }
+    }
+  }
+  fn digit_3(i: u32) -> u16 { return i < digits_n ? zext(digits[(digits_n - 1 - i)[4:0]], 16) : 48; }
+  proc put_number_3(v: u64) {
+    if is_nan(v) == 1 { put_name(K_NAN); return; }
+    if v[62:0] == 0 { put(48); return; }
+    if v[63] == 1 { put(45); }
+    if v[62:52] == 0x7FF { put_name(K_INFINITY); return; }
+    if v[62:52] < 1054 && is_int32(v) == 1 { put_decimal(zext(v[63] == 1 ? 0 - wrap(v) : wrap(v), 64)); return; }
+    find_digits(cat(1'd0, v[62:0]));
+    let n: u32 = digits_n;
+    let p: u32 = n + tens;     // where the point is, from the first digit on
+    if sge(tens, 0) == 1 && p <= 21 {
+      for i: u32 in 0..21 { if i < p { put(digit_3(i)); } }
+    } else if sgt(p, 0) == 1 && sle(p, 21) == 1 {
+      for i: u32 in 0..20 {
+        if i < n {
+          if i == p { put(46); }
+          put(digit_3(i));
+        }
+      }
+    } else if sle(p, 0) == 1 && sgt(p, 0 - 6) == 1 {
+      put(48);
+      put(46);
+      for i: u32 in 0..6 { if i < 0 - p { put(48); } }
+      for i: u32 in 0..20 { if i < n { put(digit_3(i)); } }
+    } else {
+      put_power(sgt(p, 0) == 1 && n > 15 ? 15 : n, p - 1);    // large ones are cut
+    }
+  }
+  // The first n digits, a point after the first, and a power of ten.
+  proc put_power(n: u32, x: u32) {
+    for i: u32 in 0..32 {
+      if i < n {
+        if i == 1 { put(46); }
+        put(digit_3(i));
+      }
+    }
+    if x == 0 { return; }
+    put(101);
+    put(x[31] == 1 ? 45 : 43);
+    put_decimal(zext(x[31] == 1 ? 0 - x : x, 64));
+  }
+  // The digits become the first n of them, rounded.
+  proc round_digits(n: u32) {
+    if n >= digits_n { return; }
+    let cut_: u32 = digits_n - n;
+    var up: u1 = digits[(cut_ - 1)[4:0]] >= 53;
+    for i: u32 in 0..32 {
+      if i < n {
+        let d: u8 = digits[(cut_ + i)[4:0]] + zext(up, 8);
+        up = d == 58;
+        digits[i[4:0]] = d == 58 ? 8'd48 : d;
+      }
+    }
+    tens = tens + cut_;
+    digits_n = n;
+    if up == 1 {
+      // 99 becomes 100.
+      digits[n[4:0]] = 49;
+      digits_n = n + 1;
+      if n != 0 {
+        for i: u32 in 0..32 { if i < n { digits[i[4:0]] = digits[(i + 1)[4:0]]; } }
+        digits_n = n;
+        tens = tens + 1;
+      }
+    }
+  }
+  // v as toFixed writes it, exactly rounded.
+  proc put_fixed(v: u64, places: u32) {
+    if v[63] == 1 && v[62:0] != 0 { put(45); }
+    let e: u32 = zext(v[62:52], 32) - 1075;
+    let m: u128 = zext(cat(v[62:52] != 0, v[51:0]), 128);
+    var whole: u128 = 0;
+    var part_: u128 = 0;         // 120 bits after the point
+    if e[31] == 0 { whole = m << e[6:0]; } else {
+      let down: u32 = 0 - e;
+      whole = down >= 64 ? 0 : m >> down[6:0];
+      let rest: u128 = down >= 64 ? m : m - (whole << down[6:0]);
+      part_ = down <= 120 ? rest << (120 - down)[6:0] : (down - 120 >= 64 ? 0 : rest >> (down - 120)[6:0]);
+    }
+    // The digits after the point as a whole number.
+    var after: u128 = 0;
+    var one: u128 = 1;
+    for i: u32 in 0..20 {
+      if i < places {
+        part_ = part_ * 10;
+        after = after * 10 + (part_ >> 120);
+        part_ = part_ & ((128'd1 << 120) - 1);
+        one = one * 10;
+      }
+    }
+    if part_[119] == 1 {
+      after = after + 1;
+      if after == one { after = 0; whole = whole + 1; }
+    }
+    put_wide(whole, 1);
+    if places != 0 {
+      put(46);
+      put_wide(after, places);
+    }
+  }
+  // A whole number below 10^39 with at least that many digits.
+  proc put_wide(v0: u128, least: u32) {
+    var v: u128 = v0;
+    let from: u32 = tn;
+    for i: u32 in 0..40 {
+      if v != 0 || i < least {
+        put(zext((v % 10)[7:0], 16) + 48);
+        v = v / 10;
+      }
+    }
+    for i: u32 in 0..20 {
+      if from + i < tn - 1 - i {
+        let c: u16 = text[from + i];
+        text[from + i] = text[tn - 1 - i];
+        text[tn - 1 - i] = c;
+      }
+    }
+  }
+
+  const INFINITY_TEXT: u8[8] = ["Infinity"];
+  fn begins_infinity(s: u32, from: u32) -> u1 {
+    for i: u32 in 0..8 { if char_or_0(s, from + i) != zext(INFINITY_TEXT[i], 16) { return 0; } }
+    return 1;
+  }
+  fn is_space_3(c: u16) -> u1 { return c == 32 || (c >= 9 && c <= 13) || (c >= 0x2000 && c <= 0x200B) || c == 0x2028 || c == 0x2029 || c == 0x205F || c == 0x3000; }
+  fn after_spaces_3(s: u32) -> u32 {
+    for i: u32 in 0..1048576 { if i >= len(s) || is_space_3(at_char(s, i)) == 0 { return i; } }
+    return 0;
+  }
+  fn end_before_spaces(s: u32) -> u32 {
+    for i: u32 in 0..1048576 { if i >= len(s) || is_space_3(at_char(s, len(s) - 1 - i)) == 0 { return len(s) - i; } }
+    return 0;
+  }
+  fn based_value_3(s: u32, from: u32, to: u32, by: u32, all: u1) -> u64 {
+    var v: u64 = 0;
+    for i: u32 in 0..1048576 {
+      if from + i >= to { return i == 0 ? NAN : v; }
+      let d: u32 = digit_of(at_char(s, from + i));
+      if d >= by { return all == 1 || i == 0 ? NAN : v; }
+      v = f64_add(f64_mul(v, f64_from_i32(by)), f64_from_i32(d));
+    }
+    return v;
+  }
+  fn string_number_3(s: u32) -> u64 {
+    let a: u32 = after_spaces_3(s);
+    let b: u32 = end_before_spaces(s);
+    if a >= b { return ZERO; }
+    let minus: u1 = at_char(s, a) == 45;
+    let p: u32 = minus == 1 || at_char(s, a) == 43 ? a + 1 : a;
+    if char_or_0(s, p) == 48 && (char_or_0(s, p + 1) | 0x20) == 120 {
+      let v: u64 = based_value_3(s, p + 2, b, 16, 1);
+      return minus == 1 ? f64_neg(v) : v;
+    }
+    return decimal_value(s, a, b, 1);
+  }
+  // Ten times itself n times, by squaring.
+  fn ten_times(n: u32) -> u64 {
+    var v: u64 = ONE;
+    var by: u64 = 64'h4024000000000000;
+    for i: u32 in 0..32 {
+      if (n >> i) == 0 { return v; }
+      if (n >> i)[0] == 1 { v = f64_mul(v, by); }
+      by = f64_mul(by, by);
+    }
+    return v;
+  }
+  // The number that is written in a string from `from` on; `all`: up to `to`, or else it is none. The powers of ten are
+  // multiplied and divided by as Flash Player does, which rounds each time.
+  fn decimal_value(s: u32, from: u32, to: u32, all: u1) -> u64 {
+    let minus: u1 = char_or_0(s, from) == 45;
+    let p: u32 = minus == 1 || char_or_0(s, from) == 43 ? from + 1 : from;
+    var w: u64 = 0;              // the first 19 digits
+    var q: u32 = 0;              // the power of ten that they are multiplied by for the digits left out before the point
+    var e: u32 = 0;              // and that for those after it and for the exponent
+    var seen_one: u1 = 0;
+    var point: u1 = 0;
+    var i: u32 = p;
+    for k: u32 in 0..1048576 {
+      let c: u16 = i < to ? at_char(s, i) : 16'd0;
+      if is_digit(c) == 1 {
+        seen_one = 1;
+        if w < 1000000000000000000 {
+          w = w * 10 + zext(c - 48, 64);
+          if point == 1 { e = e - 1; }
+        } else if point == 0 { q = q + 1; }
+        i = i + 1;
+      } else if c == 46 && point == 0 {
+        point = 1;
+        i = i + 1;
+      } else {
+        if (c | 0x20) == 101 {
+          let down: u1 = char_or_0(s, i + 1) == 45;
+          i = down == 1 || char_or_0(s, i + 1) == 43 ? i + 2 : i + 1;
+          if down == 1 && i >= to { return NAN; }
+          var x: u32 = 0;
+          for j: u32 in 0..1048576 {
+            let d: u16 = i < to ? at_char(s, i) : 16'd0;
+            if is_digit(d) == 0 { return scaled_3(s, minus, seen_one, w, q, e + (down == 1 ? 0 - x : x), i, to, all); }
+            x = x * 10 + zext(d - 48, 32);
+            i = i + 1;
+          }
+        }
+        return scaled_3(s, minus, seen_one, w, q, e, i, to, all);
+      }
+    }
+    return NAN;
+  }
+  fn scaled_3(s: u32, minus: u1, seen_one: u1, w: u64, q: u32, e: u32, from: u32, to: u32, all: u1) -> u64 {
+    if seen_one == 0 {
+      var i: u32 = from;
+      for k: u32 in 0..1048576 {
+        if i >= to || is_space_3(at_char(s, i)) == 0 {
+          if begins_infinity(s, i) == 0 || (i + 8 < to && is_space_3(at_char(s, i + 8)) == 0) { return NAN; }
+          return cat(minus, 63'h7FF0000000000000);
+        }
+        i = i + 1;
+      }
+    }
+    if all == 1 && from < to && at_char(s, from) != 0 { return NAN; }
+    var v: u64 = f64_from_tens(w, q);
+    if sgt(e, 0) == 1 { if w != 0 { v = f64_mul(v, ten_times(e)); } }
+    else if e != 0 {
+      let down: u32 = 0 - e;
+      if down > 307 { v = f64_div(v, ten_times(down - 307)); }
+      v = f64_div(v, ten_times(down > 307 ? 307 : down));
+    }
+    return cat(minus, v[62:0]);
+  }
+  // parseInt.
+  fn whole_value(s: u32, radix0: u32) -> u64 {
+    let a: u32 = after_spaces_3(s);
+    let minus: u1 = char_or_0(s, a) == 45;
+    var p: u32 = minus == 1 || char_or_0(s, a) == 43 ? a + 1 : a;
+    var radix: u32 = radix0;
+    if (radix == 0 || radix == 16) && char_or_0(s, p) == 48 && (char_or_0(s, p + 1) | 0x20) == 120 {
+      p = p + 2;
+      radix = 16;
+    }
+    if radix == 0 { radix = 10; }
+    if radix < 2 || radix > 36 { return NAN; }
+    let v: u64 = based_value_3(s, p, len(s), radix, 0);
+    return minus == 1 ? f64_neg(v) : v;
+  }
+  // ----- primitives -------------------------------------------------------------------------------------------------
+
+  // Their names, with a comma after each: their numbers, the first FIRST_3. $name in the library's text is one of these, or one
+  // of PRIMITIVES.
+  const FIRST_3: u16 = 512;
+  const PRIMITIVE_3_BYTES: u32 = 2404;
+  const PRIMITIVES_3: u8[PRIMITIVE_3_BYTES] = [
+    "class_of,class_name,object_name,is_class_object,library_class,class_above,prototype,function_prototype,set_function_",
+    "prototype,arity,function_name,is_bound,movie_version,is_function,native_kind,has_own,is_dynamic,is_listed,set_listed",
+    ",is_proto_of,apply,make,definition,coerce_element,element_is,like,fixed,set_fixed,list_length,list_set_length,single",
+    ",matrix_product,matrix_send,list_push,list_get,list_set,list_has,list_drop,list_slide,list_join,list_cut,list_order,",
+    "text_fixed,text_power,text_precision,parse_whole,parse_number,to_uint,log2,remainder,namespace,namespace_name,be_nam",
+    "espace,space_has,xml_space,spaces,namespace_kind,bytes_length,bytes_read,bytes_write,bytes_text,bytes_put_text,bytes",
+    "_copy,choose_memory,chosen_memory,uncaught,calls,has_property,vector_class,class_flag,class_faces,class_maker,trait_",
+    "after,trait,json_space,json_plain,json_number,field_rows,field_row,field_near,field_line_of,field_character,field_pa",
+    "rts,static_text,fonts,font_has,symbol_of,dots_make,dots_of_symbol,symbol_class,dots_size,dots_there,dots_clear,dots_",
+    "free,dot,set_dot,dots_fill,dots_copy,dots_copy_masked,dots_channel,dots_merge,dots_limit,dots_table,dots_dissolve,do",
+    "ts_flood,dots_noise,dots_perlin,dots_colours,dots_bounds,dots_touch,dots_scroll,dots_compare,dots_bytes,dots_list,do",
+    "ts_draw,dots_filter,set_effects,effects,fetch,fetched,open_movie,movie_fact,next_symbol,jpeg_symbol,png,unpack,pack,",
+    "unpacked,to_tape,own_bytes,from_tape,sound_mp3,movie_long,sound_span,voice_at,movie_networked,next_definition,defini",
+    "tion_name,vector_type,voice_loud,voice_stop,voice_own,voice_give,pick,field_type,field_control,field_press,field_tur",
+    "n,field_link,focus_on,light,button_sound,clipboard,set_clipboard,shown_classes,begin_stage,begin_part,work,work_obje",
+    "ct,work_script,work_class,make_work,construct,built,children_work,end_frame,frame_part,set_frame_part,heard,listen,l",
+    "isteners,parent,on_stage,root,num_children,child,child_index,child_named,holds,put_child,take_child,swap_children,na",
+    "med,attached,timed,get_shown,set_shown,shown_name,set_far,set_shown_name,is_playing,set_playing,go,going,scripting,s",
+    "cripts,no_mouse,shown_symbol,slot,labels,scenes,movie_bytes,stage_size,frame_rate,set_frame_rate,background,set_back",
+    "ground,hit_itself,is_mask,hit_area,dropped_on,show_bitmap,pen_at,edges,hit_at,copy_drawing,shows_what,has_records,as",
+    "_menu,hold_buttons,build_in,button_records,movie_name,movie_size,note_uncaught,wake,",
+  ];
+  const P3_CLASS_OF: u16 = 512;
+  const P3_CLASS_NAME: u16 = 513;
+  const P3_OBJECT_NAME: u16 = 514;
+  const P3_IS_CLASS_OBJECT: u16 = 515;
+  const P3_LIBRARY_CLASS: u16 = 516;
+  const P3_CLASS_ABOVE: u16 = 517;
+  const P3_PROTOTYPE: u16 = 518;
+  const P3_FUNCTION_PROTOTYPE: u16 = 519;
+  const P3_SET_FUNCTION_PROTOTYPE: u16 = 520;
+  const P3_ARITY: u16 = 521;
+  const P3_FUNCTION_NAME: u16 = 522;
+  const P3_IS_BOUND: u16 = 523;
+  const P3_MOVIE_VERSION: u16 = 524;
+  const P3_IS_FUNCTION: u16 = 525;
+  const P3_NATIVE_KIND: u16 = 526;
+  const P3_HAS_OWN: u16 = 527;
+  const P3_IS_DYNAMIC: u16 = 528;
+  const P3_IS_LISTED: u16 = 529;
+  const P3_SET_LISTED: u16 = 530;
+  const P3_IS_PROTO_OF: u16 = 531;
+  const P3_APPLY: u16 = 532;
+  const P3_MAKE: u16 = 533;
+  const P3_DEFINITION: u16 = 534;
+  const P3_COERCE_ELEMENT: u16 = 535;
+  const P3_ELEMENT_IS: u16 = 536;
+  const P3_LIKE: u16 = 537;
+  const P3_FIXED: u16 = 538;
+  const P3_SET_FIXED: u16 = 539;
+  const P3_LIST_LENGTH: u16 = 540;
+  const P3_LIST_SET_LENGTH: u16 = 541;
+  const P3_SINGLE: u16 = 542;
+  const P3_MATRIX_PRODUCT: u16 = 543;
+  const P3_MATRIX_SEND: u16 = 544;
+  const P3_LIST_PUSH: u16 = 545;
+  const P3_LIST_GET: u16 = 546;
+  const P3_LIST_SET: u16 = 547;
+  const P3_LIST_HAS: u16 = 548;
+  const P3_LIST_DROP: u16 = 549;
+  const P3_LIST_SLIDE: u16 = 550;
+  const P3_LIST_JOIN: u16 = 551;
+  const P3_LIST_CUT: u16 = 552;
+  const P3_LIST_ORDER: u16 = 553;
+  const P3_TEXT_FIXED: u16 = 554;
+  const P3_TEXT_POWER: u16 = 555;
+  const P3_TEXT_PRECISION: u16 = 556;
+  const P3_PARSE_WHOLE: u16 = 557;
+  const P3_PARSE_NUMBER: u16 = 558;
+  const P3_TO_UINT: u16 = 559;
+  const P3_LOG2: u16 = 560;
+  const P3_REMAINDER: u16 = 561;
+  const P3_NAMESPACE: u16 = 562;
+  const P3_NAMESPACE_NAME: u16 = 563;
+  const P3_BE_NAMESPACE: u16 = 564;
+  const P3_SPACE_HAS: u16 = 565;
+  const P3_XML_SPACE: u16 = 566;
+  const P3_SPACES: u16 = 567;
+  const P3_NAMESPACE_KIND: u16 = 568;
+  const P3_BYTES_LENGTH: u16 = 569;
+  const P3_BYTES_READ: u16 = 570;
+  const P3_BYTES_WRITE: u16 = 571;
+  const P3_BYTES_TEXT: u16 = 572;
+  const P3_BYTES_PUT_TEXT: u16 = 573;
+  const P3_BYTES_COPY: u16 = 574;
+  const P3_CHOOSE_MEMORY: u16 = 575;
+  const P3_CHOSEN_MEMORY: u16 = 576;
+  const P3_UNCAUGHT: u16 = 577;
+  const P3_CALLS: u16 = 578;
+  const P3_HAS_PROPERTY: u16 = 579;
+  const P3_VECTOR_CLASS: u16 = 580;
+  const P3_CLASS_FLAG: u16 = 581;
+  const P3_CLASS_FACES: u16 = 582;
+  const P3_CLASS_MAKER: u16 = 583;
+  const P3_TRAIT_AFTER: u16 = 584;
+  const P3_TRAIT: u16 = 585;
+  const P3_JSON_SPACE: u16 = 586;
+  const P3_JSON_PLAIN: u16 = 587;
+  const P3_JSON_NUMBER: u16 = 588;
+  const P3_FIELD_ROWS: u16 = 589;
+  const P3_FIELD_ROW: u16 = 590;
+  const P3_FIELD_NEAR: u16 = 591;
+  const P3_FIELD_LINE_OF: u16 = 592;
+  const P3_FIELD_CHARACTER: u16 = 593;
+  const P3_FIELD_PARTS: u16 = 594;
+  const P3_STATIC_TEXT: u16 = 595;
+  const P3_FONTS: u16 = 596;
+  const P3_FONT_HAS: u16 = 597;
+  const P3_SYMBOL_OF: u16 = 598;
+  const P3_DOTS_MAKE: u16 = 599;
+  const P3_DOTS_OF_SYMBOL: u16 = 600;
+  const P3_SYMBOL_CLASS: u16 = 601;
+  const P3_DOTS_SIZE: u16 = 602;
+  const P3_DOTS_THERE: u16 = 603;
+  const P3_DOTS_CLEAR: u16 = 604;
+  const P3_DOTS_FREE: u16 = 605;
+  const P3_DOT: u16 = 606;
+  const P3_SET_DOT: u16 = 607;
+  const P3_DOTS_FILL: u16 = 608;
+  const P3_DOTS_COPY: u16 = 609;
+  const P3_DOTS_COPY_MASKED: u16 = 610;
+  const P3_DOTS_CHANNEL: u16 = 611;
+  const P3_DOTS_MERGE: u16 = 612;
+  const P3_DOTS_LIMIT: u16 = 613;
+  const P3_DOTS_TABLE: u16 = 614;
+  const P3_DOTS_DISSOLVE: u16 = 615;
+  const P3_DOTS_FLOOD: u16 = 616;
+  const P3_DOTS_NOISE: u16 = 617;
+  const P3_DOTS_PERLIN: u16 = 618;
+  const P3_DOTS_COLOURS: u16 = 619;
+  const P3_DOTS_BOUNDS: u16 = 620;
+  const P3_DOTS_TOUCH: u16 = 621;
+  const P3_DOTS_SCROLL: u16 = 622;
+  const P3_DOTS_COMPARE: u16 = 623;
+  const P3_DOTS_BYTES: u16 = 624;
+  const P3_DOTS_LIST: u16 = 625;
+  const P3_DOTS_DRAW: u16 = 626;
+  const P3_DOTS_FILTER: u16 = 627;
+  const P3_SET_EFFECTS: u16 = 628;
+  const P3_EFFECTS: u16 = 629;
+  const P3_FETCH: u16 = 630;
+  const P3_FETCHED: u16 = 631;
+  const P3_OPEN_MOVIE: u16 = 632;
+  const P3_MOVIE_FACT: u16 = 633;
+  const P3_NEXT_SYMBOL: u16 = 634;
+  const P3_JPEG_SYMBOL: u16 = 635;
+  const P3_PNG: u16 = 636;
+  const P3_UNPACK: u16 = 637;
+  const P3_PACK: u16 = 638;
+  const P3_UNPACKED: u16 = 639;
+  const P3_TO_TAPE: u16 = 640;
+  const P3_OWN_BYTES: u16 = 641;
+  const P3_FROM_TAPE: u16 = 642;
+  const P3_SOUND_MP3: u16 = 643;
+  const P3_MOVIE_LONG: u16 = 644;
+  const P3_SOUND_SPAN: u16 = 645;
+  const P3_VOICE_AT: u16 = 646;
+  const P3_MOVIE_NETWORKED: u16 = 647;
+  const P3_NEXT_DEFINITION: u16 = 648;
+  const P3_DEFINITION_NAME: u16 = 649;
+  const P3_VECTOR_TYPE: u16 = 650;
+  const P3_VOICE_LOUD: u16 = 651;
+  const P3_VOICE_STOP: u16 = 652;
+  const P3_VOICE_OWN: u16 = 653;
+  const P3_VOICE_GIVE: u16 = 654;
+  const P3_PICK: u16 = 655;
+  const P3_FIELD_TYPE: u16 = 656;
+  const P3_FIELD_CONTROL: u16 = 657;
+  const P3_FIELD_PRESS: u16 = 658;
+  const P3_FIELD_TURN: u16 = 659;
+  const P3_FIELD_LINK: u16 = 660;
+  const P3_FOCUS_ON: u16 = 661;
+  const P3_LIGHT: u16 = 662;
+  const P3_BUTTON_SOUND: u16 = 663;
+  const P3_CLIPBOARD: u16 = 664;
+  const P3_SET_CLIPBOARD: u16 = 665;
+  const P3_SHOWN_CLASSES: u16 = 666;
+  const P3_BEGIN_STAGE: u16 = 667;
+  const P3_BEGIN_PART: u16 = 668;
+  const P3_WORK: u16 = 669;
+  const P3_WORK_OBJECT: u16 = 670;
+  const P3_WORK_SCRIPT: u16 = 671;
+  const P3_WORK_CLASS: u16 = 672;
+  const P3_MAKE_WORK: u16 = 673;
+  const P3_CONSTRUCT: u16 = 674;
+  const P3_BUILT: u16 = 675;
+  const P3_CHILDREN_WORK: u16 = 676;
+  const P3_END_FRAME: u16 = 677;
+  const P3_FRAME_PART: u16 = 678;
+  const P3_SET_FRAME_PART: u16 = 679;
+  const P3_HEARD: u16 = 680;
+  const P3_LISTEN: u16 = 681;
+  const P3_LISTENERS: u16 = 682;
+  const P3_PARENT: u16 = 683;
+  const P3_ON_STAGE: u16 = 684;
+  const P3_ROOT: u16 = 685;
+  const P3_NUM_CHILDREN: u16 = 686;
+  const P3_CHILD: u16 = 687;
+  const P3_CHILD_INDEX: u16 = 688;
+  const P3_CHILD_NAMED: u16 = 689;
+  const P3_HOLDS: u16 = 690;
+  const P3_PUT_CHILD: u16 = 691;
+  const P3_TAKE_CHILD: u16 = 692;
+  const P3_SWAP_CHILDREN: u16 = 693;
+  const P3_NAMED: u16 = 694;
+  const P3_ATTACHED: u16 = 695;
+  const P3_TIMED: u16 = 696;
+  const P3_GET_SHOWN: u16 = 697;
+  const P3_SET_SHOWN: u16 = 698;
+  const P3_SHOWN_NAME: u16 = 699;
+  const P3_SET_FAR: u16 = 700;
+  const P3_SET_SHOWN_NAME: u16 = 701;
+  const P3_IS_PLAYING: u16 = 702;
+  const P3_SET_PLAYING: u16 = 703;
+  const P3_GO: u16 = 704;
+  const P3_GOING: u16 = 705;
+  const P3_SCRIPTING: u16 = 706;
+  const P3_SCRIPTS: u16 = 707;
+  const P3_NO_MOUSE: u16 = 708;
+  const P3_SHOWN_SYMBOL: u16 = 709;
+  const P3_SLOT: u16 = 710;
+  const P3_LABELS: u16 = 711;
+  const P3_SCENES: u16 = 712;
+  const P3_MOVIE_BYTES: u16 = 713;
+  const P3_STAGE_SIZE: u16 = 714;
+  const P3_FRAME_RATE: u16 = 715;
+  const P3_SET_FRAME_RATE: u16 = 716;
+  const P3_BACKGROUND: u16 = 717;
+  const P3_SET_BACKGROUND: u16 = 718;
+  const P3_HIT_ITSELF: u16 = 719;
+  const P3_IS_MASK: u16 = 720;
+  const P3_HIT_AREA: u16 = 721;
+  const P3_DROPPED_ON: u16 = 722;
+  const P3_SHOW_BITMAP: u16 = 723;
+  const P3_PEN_AT: u16 = 724;
+  const P3_EDGES: u16 = 725;
+  const P3_HIT_AT: u16 = 726;
+  const P3_COPY_DRAWING: u16 = 727;
+  const P3_SHOWS_WHAT: u16 = 728;
+  const P3_HAS_RECORDS: u16 = 729;
+  const P3_AS_MENU: u16 = 730;
+  const P3_HOLD_BUTTONS: u16 = 731;
+  const P3_BUILD_IN: u16 = 732;
+  const P3_BUTTON_RECORDS: u16 = 733;
+  const P3_MOVIE_NAME: u16 = 734;
+  const P3_MOVIE_SIZE: u16 = 735;
+  const P3_NOTE_UNCAUGHT: u16 = 736;
+  const P3_WAKE: u16 = 737;
+  fn primitive_number_3(from: u32, end: u32) -> u32 {
+    var p: u32 = 0;
+    var n: u32 = 0;
+    var same_so_far: u1 = 1;
+    for i: u32 in 0..PRIMITIVE_3_BYTES {
+      let c: u8 = PRIMITIVES_3[i];
+      if c == 0x2C {
+        if same_so_far == 1 && from + p == end { return n + zext(FIRST_3, 32); }
+        n = n + 1;
+        p = 0;
+        same_so_far = 1;
+      } else {
+        if from + p >= end || text_at(from + p) != c { same_so_far = 0; }
+        p = p + 1;
+      }
+    }
+    return primitive_number(from, end);
+  }
+  proc run_primitive() {
+    let n: u32 = zext(movie[act + 1], 32);
+    let k: u16 = le16(act + 2);
+    pc = act + 4;
+    set(T_OUT, UNDEF, 0);
+    called = 0;
+    ready = 1;
+    let extra: u32 = (phase & 8) != 0 ? wrap(val[sp - 1]) + 1 : 0;       // see `spread_list`
+    let a: u32 = sp - extra - n;
+    if k >= FIRST_3 { primitive_3(k, a); } else { primitive(k, a); }
+    if again == 0 && ready == 1 && doing == RUN_3 && called == 0 {
+      sp = a + 1;
+      copy(a, T_OUT);
+    }
+  }
+  // Puts the values of an array after the operands, for a call, and how many there are. They stay when the call has to be
+  // done again. The first is at `list_at`.
+  reg list_at: u32;
+  reg list_n: u32;
+  proc spread_list(at: u32) {
+    if (phase & 8) != 0 {
+      list_n = wrap(val[sp - 1]);
+      list_at = sp - 1 - list_n;
+      return;
+    }
+    list_at = sp;
+    list_n = 0;
+    if tag[at] == OBJ && (native(ref(at)) == N_ARRAY || native(ref(at)) == N_VECTOR) {
+      let o: u32 = ref(at);
+      list_n = length_of(o);
+      if sp + list_n + 1024 > STACK_END { raise(1023, 0, 0); return; }
+      for i: u32 in 0..32768 {
+        if i < list_n {
+          let e: u32 = element(o, i);
+          if e == 0 { set(sp, UNDEF, 0); } else { copy(sp, e); }
+          sp = sp + 1;
+        }
+      }
+    }
+    set_int(sp, list_n);
+    sp = sp + 1;
+    phase = phase | 8;
+  }
+  fn class_said(at: u32) -> u32 {    // of a class or an object
+    return tag[at] == OBJ && native(ref(at)) == N_CLASS ? val[ref(at) + 3][31:0] : class_at(at);
+  }
+  proc give_class(k: u32) { if k_object[k] != 0 { give_object(k_object[k]); } else { set(T_OUT, NULL, 0); } }
+  proc give_made() {
+    intern();
+    give_string(made);
+  }
+  // Every class of the library starts when it is first asked for.
+  proc want_class(k: u32) {
+    if k_block[k] == 0 && k_object[k] == 0 && k_param[k] == 0 {
+      let above: u32 = library_super(k);
+      start_class(above != 0 ? above : k);
+      ready = 0;
+    }
+  }
+  proc primitive_3(k: u16, a: u32) {
+    match k {
+      P3_CLASS_OF => { give_class(class_at(a)); }
+      P3_CLASS_NAME => {
+        // How a class is named, that of a value or the class itself; and whether with :: or a point.
+        tn = 0;
+        if tag[a] == NULL { put_name(K_NULL); } else if tag[a] == UNDEF { put_string(atom[A_VOID]); } else { put_class(class_said(a), truth(a + 1)); }
+        give_made();
+      }
+      P3_OBJECT_NAME => {
+        // What toString of a plain object says of its class.
+        tn = 0;
+        let c: u32 = class_said(a);
+        if k_param[c] != 0 {
+          put_string(atom[A_VECTOR]);
+          put(0x2E);
+          put(0x3C);
+          put_type(k_param[c], 1);
+          put(0x3E);
+        } else if k_name[c] != 0 { put_string(atom[k_name[c]]); }
+        give_made();
+      }
+      P3_IS_CLASS_OBJECT => { give_bool(tag[a] == OBJ && native(ref(a)) == N_CLASS); }
+      P3_LIBRARY_CLASS => {
+        // The first class of an object, from its own on up, that the library has.
+        var c: u32 = class_at(a);
+        for i: u32 in 0..256 { if c != 0 && k_block[c] != 0 { c = zext(k_super[c], 32); } }
+        give_class(c);
+      }
+      P3_CLASS_ABOVE => { give_class(zext(k_super[class_said(a)], 32)); }
+      P3_PROTOTYPE => {
+        let c: u32 = val[ref(a) + 3][31:0];
+        if k_proto[c] != 0 { give_object(k_proto[c]); }
+      }
+      P3_FUNCTION_PROTOTYPE => {
+        if val[ref(ref(a) + 3) + 1][32] == 0 { make_prototype(ref(a)); }
+        copy(T_OUT, ref(ref(a) + 3) + 4);
+      }
+      P3_SET_FUNCTION_PROTOTYPE => { copy(ref(ref(a) + 3) + 4, a + 1); }
+      P3_ARITY => { give_int(zext(me_params[val[ref(ref(a) + 3) + 1][31:0]], 32)); }
+      P3_FUNCTION_NAME => {
+        tn = 0;
+        put_method(val[ref(ref(a) + 3) + 1][31:0]);
+        give_made();
+      }
+      P3_IS_BOUND => { give_bool(tag[a] == OBJ && native(ref(a)) == N_CLOSURE && val[ref(ref(a) + 3) + 1][32] == 1); }
+      P3_MOVIE_VERSION => { give_int(zext(movie[MOVIE_AT + 3], 32)); }
+      P3_IS_FUNCTION => { give_bool(tag[a] == OBJ && native(ref(a)) == N_CLOSURE); }
+      P3_NATIVE_KIND => { give_int(tag[a] == OBJ ? zext(native(ref(a)), 32) : 0); }
+      P3_HAS_OWN => {
+        n_spaces = NS_PUBLIC[23:0];
+        n_attribute = 0;
+        name_value(a + 1, a);
+        if ready == 0 { return; }
+        look_up(a);
+        give_bool(f_sort == F_BYTE || (f_sort != F_NOTHING && f_sort != F_BEYOND && (f_trait != 0 || f_mine == 1)));
+      }
+      P3_IS_DYNAMIC => { give_bool(k_flags[class_at(a)][0] == 0); }
+      P3_IS_LISTED => {
+        name_value(a + 1, a);
+        if ready == 0 { return; }
+        if tag[a] != OBJ { give_bool(0); return; }
+        let o: u32 = ref(a);
+        if n_index == 1 && (native(o) == N_ARRAY || native(o) == N_VECTOR) { give_bool(element(o, n_i) != 0); return; }
+        let n: u32 = tag[o + 2] == PROPS ? find(o, n_key) : 0;
+        give_bool(n != 0 && (attributes(n) & DONT_ENUM) == 0);
+      }
+      P3_SET_LISTED => {
+        name_value(a + 1, a);
+        if ready == 0 || tag[a] != OBJ { return; }
+        let o: u32 = ref(a);
+        let n: u32 = tag[o + 2] == PROPS ? find(o, n_key) : 0;
+        if n != 0 { set_attributes(n, truth(a + 2) == 1 ? attributes(n) & ~DONT_ENUM : attributes(n) | DONT_ENUM); }
+      }
+      P3_IS_PROTO_OF => { give_bool(tag[a] == OBJ && tag[a + 1] > NULL && has_proto(a + 1, ref(a)) == 1); }
+      P3_APPLY => {
+        // Calls a function: `this`, and an array of arguments.
+        spread_list(a + 2);
+        if ready == 0 { return; }
+        copy(T_CALLED, a);
+        copy(T_THIS, a + 1);
+        c_at = list_at;
+        c_n = list_n;
+        c_top = a;
+        c_function = 0;
+        called = 1;
+        call_value(T_CALLED, R_PUSH_3, 0, 0);
+      }
+      P3_MAKE => {
+        // An object of a class, with an array of arguments.
+        spread_list(a + 1);
+        if ready == 0 { return; }
+        copy(T_CALLED, a);
+        c_at = list_at;
+        c_n = list_n;
+        c_top = a;
+        c_function = 0;
+        called = 1;
+        construct_3(T_CALLED);
+      }
+      P3_DEFINITION => {
+        find_definition(ref(a));
+        let t: u32 = found_definition;
+        if t == 0 { return; }
+        let c: u32 = zext(r_class[t], 32);
+        if k_state[c] == 0 && k_block[c] != 0 { start_script(c); ready = 0; return; }
+        if r_kind[t] == R_METHOD {
+          set_obj(T_ARG, k_object[c]);
+          make_closure(r_a[t], T_ARG, k_scope[c]);
+          give_object(made);
+          return;
+        }
+        if r_kind[t] == R_CLASS && k_block[c] == 0 {
+          want_class(r_b[t]);
+          if ready == 0 { return; }
+        }
+        copy(T_OUT, k_object[c] + 5 + r_a[t]);
+      }
+      P3_COERCE_ELEMENT => {
+        coerce_to(a + 1, k_param[class_at(a)]);
+        if ready == 1 { copy(T_OUT, a + 1); }
+      }
+      P3_ELEMENT_IS => {
+        // Whether the elements of a Vector are of a type: 3 int, 4 uint, 5 Number, 1 anything.
+        give_int(k_param[class_said(a)] >= 16 ? 16 : k_param[class_said(a)]);
+      }
+      P3_LIKE => {
+        // An empty Vector of the same class.
+        make_3(class_at(a));
+        give_object(made);
+      }
+      P3_FIXED => { give_bool(val[ref(a) + 1][8]); }
+      P3_SET_FIXED => { val[ref(a) + 1] = cat(val[ref(a) + 1][63:9], truth(a + 1), val[ref(a) + 1][7:0]); }
+      P3_LIST_LENGTH => { give_num(f64_from_int(0, zext(length_of(ref(a)), 64))); }
+      P3_LIST_SET_LENGTH => {
+        let o: u32 = ref(a);
+        let n: u32 = wrap(val[a + 1]);
+        if native(o) == N_VECTOR {
+          // Its elements are all there.
+          let was: u32 = length_of(o);
+          widen(o, n);
+          if ready == 0 { return; }
+          con_tag = is_numeric(k_param[class_number(o)]) == 1 ? NUM : NULL;
+          con_val = 0;
+          for i: u32 in 0..16777216 {
+            if was + i < n { set(ref(o + 3) + 2 + was + i, con_tag, con_val); } else if n + i < was { set(ref(o + 3) + 2 + n + i, HOLE, 0); } else { set_used(o, n, n); return; }
+          }
+        } else {
+          cut_list(o, n);
+        }
+      }
+      P3_SINGLE => { give_num(f64_from_f32(f32_from_f64(val[a]))); }
+      P3_MATRIX_PRODUCT => {
+        // Of two matrices of four by four, column after column, in single precision, into a third.
+        let x: u32 = ref(ref(a) + 3) + 2;
+        let y: u32 = ref(ref(a + 1) + 3) + 2;
+        let to: u32 = ref(ref(a + 2) + 3) + 2;
+        for i: u32 in 0..16 {
+          let r: u32 = zext(i[1:0], 32);
+          let q: u32 = y + zext(cat(i[3:2], 2'd0), 32);
+          let two: u32 = f32_sum(f32_from_f64(val[x + r]), f32_from_f64(val[q]), f32_from_f64(val[x + 4 + r]), f32_from_f64(val[q + 1]));
+          let sum_: u32 = f32_add(two, f32_mul(f32_from_f64(val[x + 8 + r]), f32_from_f64(val[q + 2])));
+          val[to + i] = f64_from_f32(f32_add(sum_, f32_mul(f32_from_f64(val[x + 12 + r]), f32_from_f64(val[q + 3]))));
+        }
+      }
+      P3_MATRIX_SEND => {
+        // The places in a Vector, sent by such a matrix into another one.
+        let m: u32 = ref(ref(a) + 3) + 2;
+        let from: u32 = ref(ref(a + 1) + 3) + 2;
+        let to: u32 = ref(ref(a + 2) + 3) + 2;
+        for i: u32 in 0..1048576 {
+          if i * 3 >= wrap(val[a + 3]) { return; }
+          let x: u64 = val[from + i * 3];
+          let y: u64 = val[from + i * 3 + 1];
+          let z: u64 = val[from + i * 3 + 2];
+          for r: u32 in 0..3 {
+            val[to + i * 3 + r] = f64_add(f64_add(f64_add(f64_mul(val[m + r], x), f64_mul(val[m + 4 + r], y)), f64_mul(val[m + 8 + r], z)), val[m + 12 + r]);
+          }
+        }
+      }
+      P3_LIST_PUSH => { put_element(ref(a), length_of(ref(a)), a + 1); }
+      P3_LIST_GET => {
+        let e: u32 = element(ref(a), wrap(val[a + 1]));
+        if e != 0 { copy(T_OUT, e); }
+      }
+      P3_LIST_SET => { put_element(ref(a), wrap(val[a + 1]), a + 2); }
+      P3_LIST_HAS => { give_bool(element(ref(a), wrap(val[a + 1])) != 0); }
+      P3_LIST_DROP => {
+        let o: u32 = ref(a);
+        let e: u32 = element(o, wrap(val[a + 1]));
+        if e != 0 { if wrap(val[a + 1]) < used_of(o) { set(e, HOLE, 0); } else { remove(o, e); } }
+      }
+      P3_LIST_SLIDE => {
+        // Element `from` goes to `to`, and the n - 1 after it likewise; false when they are not all in the list.
+        let o: u32 = ref(a);
+        let from: u32 = wrap(val[a + 1]);
+        let to: u32 = wrap(val[a + 2]);
+        let n: u32 = wrap(val[a + 3]);
+        if tag[o + 2] == PROPS && used_of(o) < length_of(o) || from + n > used_of(o) { give_bool(0); return; }
+        widen(o, to + n);
+        if ready == 0 { return; }
+        let b: u32 = ref(o + 3) + 2;
+        for i: u32 in 0..16777216 {
+          if i >= n {
+            let end: u32 = to + n > used_of(o) ? to + n : used_of(o);
+            set_used(o, end, end > length_of(o) ? end : length_of(o));
+            give_bool(1);
+            return;
+          }
+          if to < from { copy(b + to + i, b + from + i); } else { copy(b + to + n - 1 - i, b + from + n - 1 - i); }
+        }
+      }
+      P3_LIST_JOIN => { join_list(ref(a), ref(a + 1)); }
+      P3_LIST_CUT => { cut_text(ref(a), ref(a + 1), wrap(val[a + 2])); }
+      P3_LIST_ORDER => {
+        // The order of two values: 1 as numbers, 2 without the case of letters.
+        let how: u32 = wrap(val[a + 2]);
+        if how[0] == 1 {
+          give_int(f64_lt(val[a], val[a + 1]) == 1 ? 0xFFFFFFFF : (f64_lt(val[a + 1], val[a]) == 1 ? 32'd1 : 32'd0));
+        } else {
+          give_int(text_order(ref(a), ref(a + 1), how[1]));
+        }
+      }
+      _ => { primitive_more(k, a); }
+    }
+  }
+  proc join_list(o: u32, separator: u32) {
+    // Its elements are strings.
+    let n: u32 = length_of(o);
+    var size: u32 = 0;
+    for i: u32 in 0..1048576 {
+      if i < n {
+        let e: u32 = element(o, i);
+        if e != 0 && tag[e] == STR { size = size + len(ref(e)); }
+        size = size + len(separator);
+      }
+    }
+    if (size >> 2) + 1024 > free_end - free_at { need((size >> 2) + 1024); return; }
+    tn = 0;
+    for i: u32 in 0..1048576 {
+      if i >= n { give_made(); return; }
+      if i != 0 { put_string(separator); }
+      let e: u32 = element(o, i);
+      if e != 0 && tag[e] == STR { put_string(ref(e)); }
+    }
+  }
+  // An array of the parts of a string between those that are p, at most `most`.
+  proc cut_text(s: u32, p: u32, most: u32) {
+    var n: u32 = 1;
+    if len(p) == 0 { n = len(s); } else {
+      var next: u32 = find_part(s, p, 0);
+      for i: u32 in 0..1048576 { if next != 0xFFFFFFFF { n = n + 1; next = find_part(s, p, next + len(p)); } }
+    }
+    if n > most { n = most; }
+    let room_: u32 = n * 6 + (len(s) >> 1) + 4096;
+    if room_ > free_end - free_at { need(room_); return; }
+    make_array_3(sp, 0);
+    let o: u32 = made;
+    give_object(o);
+    widen(o, n);
+    var from: u32 = 0;
+    for i: u32 in 0..1048576 {
+      if i >= n { set_used(o, n, n); return; }
+      if len(p) == 0 { intern_part(s, i, i + 1); } else {
+        let at: u32 = find_part(s, p, from);
+        intern_part(s, from, at == 0xFFFFFFFF ? len(s) : at);
+        from = at + len(p);
+      }
+      set(ref(o + 3) + 2 + i, STR, zext(made, 64));
+    }
+  }
+  proc primitive_more(k: u16, a: u32) {
+    match k {
+      P3_TEXT_FIXED => {
+        tn = 0;
+        put_fixed(val[a], wrap(val[a + 1]));
+        give_made();
+      }
+      P3_TEXT_POWER => {
+        // toExponential: n digits after the point.
+        let n: u32 = wrap(val[a + 1]) + 1;
+        tn = 0;
+        if val[a][63] == 1 { put(45); }
+        if val[a][62:0] == 0 { digits_n = 1; digits[0] = 48; tens = 0; } else { find_digits(cat(1'd0, val[a][62:0])); }
+        round_digits(n);
+        put_power(n, val[a][62:0] == 0 ? 0 : digits_n + tens - 1);
+        give_made();
+      }
+      P3_TEXT_PRECISION => {
+        let n: u32 = wrap(val[a + 1]);
+        tn = 0;
+        if val[a][63] == 1 { put(45); }
+        if val[a][62:0] == 0 { digits_n = 1; digits[0] = 48; tens = 0; } else { find_digits(cat(1'd0, val[a][62:0])); }
+        round_digits(n);
+        let p: u32 = digits_n + tens;
+        if sgt(p, n) == 1 || slt(p, 0 - 5) == 1 {
+          put_power(n, p - 1);
+        } else if sgt(p, 0) == 1 {
+          for i: u32 in 0..32 { if i < n { if i == p { put(46); } put(digit_3(i)); } }
+        } else {
+          put(48);
+          put(46);
+          for i: u32 in 0..8 { if i < 0 - p { put(48); } }
+          for i: u32 in 0..32 { if i < n { put(digit_3(i)); } }
+        }
+        give_made();
+      }
+      P3_PARSE_WHOLE => { give_num(whole_value(ref(a), wrap(val[a + 1]))); }
+      P3_PARSE_NUMBER => {
+        let from: u32 = after_spaces_3(ref(a));
+        give_num(decimal_value(ref(a), from, len(ref(a)), 0));
+      }
+      P3_TO_UINT => { give_num(f64_from_int(0, zext(wrap(val[a]), 64))); }
+      P3_LOG2 => { give_num(f64_log2(val[a])); }
+      P3_REMAINDER => { give_num(f64_fmod(val[a], val[a + 1])); }
+      P3_NAMESPACE => {
+        // A namespace with a name.
+        name_atom(ref(a));
+        namespace(NS_NAMED, the_atom);
+        namespace_object(the_ns);
+        give_object(made);
+      }
+      P3_NAMESPACE_NAME => { give_string(ns_uri[val[ref(a) + 3][31:0]] == 0 ? atom[A_EMPTY] : atom[ns_uri[val[ref(a) + 3][31:0]]]); }
+      P3_BE_NAMESPACE => { val[ref(a) + 3] = val[ref(a + 1) + 3]; tag[ref(a) + 3] = RAW; }
+      P3_SPACE_HAS => { give_bool(space_has(wrap(val[a]), ref(a + 1))); }
+      P3_XML_SPACE => { if xml_space == 0 { set(T_OUT, NULL, 0); } else { give_string(atom[xml_space]); } }
+      P3_SPACES => {
+        // The names of the namespaces of a number that `name_argument` gave, as an array of namespaces.
+        let v: u32 = wrap(val[a]);
+        if v[23] == 0 {
+          if v != 0 { namespace_object(v); set_obj(sp, made); sp = sp + 1; make_array_3(sp - 1, 1); sp = sp - 1; } else { make_array_3(sp, 0); }
+          give_object(made);
+          return;
+        }
+        let n: u32 = zext(set_n[v[15:0]], 32);
+        for i: u32 in 0..256 { if i < n { namespace_object(zext(set_ns[set_from[v[15:0]] + i], 32)); set_obj(sp + i, made); } }
+        make_array_3(sp, n);
+        give_object(made);
+      }
+      P3_NAMESPACE_KIND => { give_int(zext(ns_kind[val[ref(a) + 3][31:0]], 32)); }
+      P3_BYTES_LENGTH => {
+        // Makes the bytes of a ByteArray n long.
+        let o: u32 = ref(a);
+        let n: u32 = wrap(val[a + 1]);
+        bytes_room(o, n);
+        if ready == 0 { return; }
+        let was: u32 = bytes_length(o);
+        for i: u32 in 0..16777216 { if n + i < was { set_byte(o, n + i, 0); } else { set_num(o + 5, f64_from_i32(n)); return; } }
+      }
+      P3_BYTES_READ => {
+        // The number of n bytes: how: 0 the low byte is first, 1 it has a sign, 2 it is not whole.
+        let n: u32 = wrap(val[a + 2]);
+        let how: u32 = wrap(val[a + 3]);
+        let v: u64 = bytes_value(ref(a), wrap(val[a + 1]), n, how[0]);
+        if how[2] == 1 { give_num(n == 8 ? v : f64_from_f32(v[31:0])); } else if how[1] == 1 {
+          give_int(n == 1 ? sext(v[7:0], 32) : (n == 2 ? sext(v[15:0], 32) : v[31:0]));
+        } else { give_num(f64_from_int(0, v)); }
+      }
+      P3_BYTES_WRITE => {
+        let o: u32 = ref(a);
+        let at: u32 = wrap(val[a + 1]);
+        let n: u32 = wrap(val[a + 2]);
+        let how: u32 = wrap(val[a + 3]);
+        bytes_room(o, at + n);
+        if ready == 0 { return; }
+        let v: u64 = how[2] == 1 ? (n == 8 ? val[a + 4] : zext(f32_from_f64(val[a + 4]), 64)) : zext(wrap(val[a + 4]), 64);
+        for i: u32 in 0..8 { if i < n { set_byte(o, at + i, (v >> ((how[0] == 1 ? i : n - 1 - i) * 8)[5:0])[7:0]); } }
+        if at + n > bytes_length(o) { set_num(o + 5, f64_from_i32(at + n)); }
+      }
+      P3_BYTES_TEXT => {
+        // The string of n bytes from a place on, as UTF-8 or, with true, as Latin letters.
+        let n: u32 = wrap(val[a + 2]);
+        if few(n) == 0 { need((n >> 2) + 2048); return; }
+        tn = 0;
+        put_bytes_text(ref(a), wrap(val[a + 1]), n, truth(a + 3));
+        give_made();
+      }
+      P3_BYTES_PUT_TEXT => {
+        let o: u32 = ref(a);
+        let s: u32 = ref(a + 2);
+        let at: u32 = wrap(val[a + 1]);
+        bytes_room(o, at + len(s) * 3);
+        if ready == 0 { return; }
+        put_text_bytes(o, at, s, truth(a + 3));
+        if byte_to > bytes_length(o) { set_num(o + 5, f64_from_i32(byte_to)); }
+        give_int(byte_to - at);
+      }
+      P3_BYTES_COPY => {
+        // n bytes of one, from a place on, to a place in another, or in the same.
+        let o: u32 = ref(a);
+        let to: u32 = wrap(val[a + 1]);
+        let from: u32 = wrap(val[a + 3]);
+        let n: u32 = wrap(val[a + 4]);
+        bytes_room(o, to + n);
+        if ready == 0 { return; }
+        let p: u32 = ref(a + 2);
+        for i: u32 in 0..16777216 {
+          if i >= n {
+            if to + n > bytes_length(o) { set_num(o + 5, f64_from_i32(to + n)); }
+            return;
+          }
+          if to <= from || p != o { set_byte(o, to + i, byte_at(p, from + i)); } else { set_byte(o, to + n - 1 - i, byte_at(p, from + n - 1 - i)); }
+        }
+      }
+      P3_CHOOSE_MEMORY => { copy(T_MEMORY, a); }
+      P3_CHOSEN_MEMORY => { copy(T_OUT, T_MEMORY); }
+      P3_UNCAUGHT => {
+        // The error that nothing handled.
+        copy(T_OUT, T_UNCAUGHT);
+        set(T_UNCAUGHT, UNDEF, 0);
+      }
+      P3_CALLS => {
+        tn = 0;
+        if traces == 1 || movie[MOVIE_AT + 3] >= 18 { put_calls(a); give_made(); } else { set(T_OUT, NULL, 0); }
+      }
+      P3_HAS_PROPERTY => {
+        // Whether every program finds a name in an object, by its class, by itself or by its prototypes.
+        n_spaces = NS_PUBLIC[23:0];
+        n_attribute = 0;
+        name_value(a + 1, a);
+        if ready == 0 { return; }
+        look_up(a);
+        give_bool(f_sort != F_NOTHING && f_sort != F_BEYOND);
+      }
+      P3_VECTOR_CLASS => {
+        if tag[a] == OBJ { type_of_class(class_said(a)); } else { type_found = TY_ANY; }
+        vector_of(type_found, 0);
+        make_vector_class(the_vector);
+        give_object(k_object[the_vector]);
+      }
+      P3_CLASS_FLAG => { let c: u8 = k_flags[class_said(a)]; give_bool(wrap(val[a + 1]) == 0 ? c[0] == 0 : (c >> val[a + 1][2:0])[0]); }
+      P3_CLASS_FACES => { class_faces(class_said(a)); }
+      P3_CLASS_MAKER => { let c: u32 = class_said(a); if k_make[c] != 0 { parameters_of(k_make[c]); } else { set(T_OUT, NULL, 0); } }
+      P3_TRAIT_AFTER => {
+        // The trait of a class, or of the class itself, that comes after another, or the first; 0 when there is none.
+        let c: u32 = class_said(a) + zext(truth(a + 1), 32);
+        let after: u32 = wrap(val[a + 2]);
+        if after != 0 { give_int(after < traits && zext(r_class[after + 1], 32) == c ? after + 1 : 0); return; }
+        for i: u32 in 1..TRAITS { if i > traits { give_int(0); return; } if zext(r_class[i], 32) == c { give_int(i); return; } }
+      }
+      P3_TRAIT => { say_trait(wrap(val[a])); }
+      P3_JSON_SPACE => {
+        let s: u32 = ref(a);
+        for i: u32 in 0..1048576 {
+          let at: u32 = wrap(val[a + 1]) + i;
+          let c: u16 = at < len(s) ? at_char(s, at) : 16'd0;
+          if c != 32 && c != 9 && c != 10 && c != 13 { give_int(at); return; }
+        }
+      }
+      P3_JSON_PLAIN => {
+        // Where the letters that JSON writes as they are end.
+        let s: u32 = ref(a);
+        for i: u32 in 0..1048576 {
+          let at: u32 = wrap(val[a + 1]) + i;
+          let c: u16 = at < len(s) ? at_char(s, at) : 16'd0;
+          if c < 32 || c == 34 || c == 92 { give_int(at); return; }
+        }
+      }
+      P3_JSON_NUMBER => { give_int(json_number_end(ref(a), wrap(val[a + 1]))); }
+      _ => { primitive_text(k, a); }
+    }
+  }
+  // Where a number as JSON writes it ends; 0 when there is none.
+  fn json_number_end(s: u32, from: u32) -> u32 {
+    var p: u32 = char_or_0(s, from) == 45 ? from + 1 : from;
+    var e: u32 = digits_end(s, p);
+    if e == p || (at_char(s, p) == 48 && e != p + 1) { return 0; }
+    if char_or_0(s, e) == 46 {
+      p = e + 1;
+      e = digits_end(s, p);
+      if e == p { return 0; }
+    }
+    if (char_or_0(s, e) | 0x20) == 101 {
+      p = char_or_0(s, e + 1) == 43 || char_or_0(s, e + 1) == 45 ? e + 2 : e + 1;
+      e = digits_end(s, p);
+      if e == p { return 0; }
+    }
+    return e;
+  }
+  // What the class library is told of classes: lists of values that lie on the stack first.
+  proc list_down(n: u32) {
+    sp = sp - n;
+    make_array_3(sp, n);
+    give_object(made);
+  }
+  proc say_type(mn: u32) {
+    find_type(mn);
+    tn = 0;
+    put_type(type_found, 1);
+    intern();
+    set(sp, STR, zext(made, 64));
+    sp = sp + 1;
+  }
+  proc parameters_of(m: u32) {
+    let n: u32 = zext(me_params[m], 32);
+    for i: u32 in 0..256 {
+      if i < n {
+        say_type(sig_type[me_sig[m] + i]);
+        set(sp, BOOL, zext(i >= zext(me_least[m], 32), 64));
+        sp = sp + 1;
+      }
+    }
+    list_down(n * 2);
+  }
+  proc class_faces(k: u32) {
+    let from: u32 = sp;
+    face_todo[0] = k[15:0];
+    var n: u32 = 1;
+    for i: u32 in 0..256 {
+      if i < n {
+        let c: u32 = zext(face_todo[i], 32);
+        if k_super[c] != 0 && n < 255 { face_todo[n] = k_super[c]; n = n + 1; }
+        if k_flags[c][2] == 1 && k_object[c] != 0 {
+          var seen_it: u1 = 0;
+          for j: u32 in 0..256 { if from + j < sp && ref(from + j) == k_object[c] { seen_it = 1; } }
+          if seen_it == 0 { set_obj(sp, k_object[c]); sp = sp + 1; }
+        }
+        for j: u32 in 0..256 {
+          if j < zext(k_faces[c], 32) && n < 255 {
+            find_type(face[k_faces_at[c] + j]);
+            if type_found >= 16 { face_todo[n] = (type_found - 16)[15:0]; n = n + 1; }
+          }
+        }
+      }
+    }
+    list_down(sp - from);
+  }
+  // A trait: its name, the name of its namespace, 1 when that is not public or named, its kind, its type, its parameters, whether it can be
+  // read and whether it can be written.
+  proc say_trait(t: u32) {
+    let kind: u3 = r_kind[t];
+    let ns: u32 = zext(r_ns[t], 32);
+    let m: u32 = kind == R_METHOD || r_a[t] != 0 ? r_a[t] : r_b[t];
+    set(sp, STR, zext(atom[r_name[t]], 64));
+    set(sp + 1, STR, zext(ns_uri[ns] == 0 ? atom[A_EMPTY] : atom[ns_uri[ns]], 64));
+    set_int(sp + 2, ns_kind[ns] == NS_NAMED || ns_kind[ns] == NS_PACKAGE ? 0 : 1);
+    set_int(sp + 3, zext(kind, 32));
+    sp = sp + 4;
+    if kind == R_CLASS { set(sp, STR, zext(atom[A_CLASS], 64)); sp = sp + 1; } else if kind == R_METHOD {
+      say_type(me_type[m]);
+    } else if kind == R_ACCESSOR { say_type(r_a[t] != 0 ? me_type[m] : sig_type[me_sig[m]]); } else { say_type(r_b[t]); }
+    if kind == R_METHOD { parameters_of(m); copy(sp, T_OUT); } else { set(sp, NULL, 0); }
+    set(sp + 1, BOOL, zext(kind != R_ACCESSOR || r_a[t] != 0, 64));
+    set(sp + 2, BOOL, zext(kind == R_SLOT || (kind == R_ACCESSOR && r_b[t] != 0), 64));
+    sp = sp + 3;
+    list_down(8);
+  }
+  reg traces: u1;              // errors tell where they were made, as in the player for programmers; for movies from version 18 on they always do
+  fn bytes_value(o: u32, at: u32, n: u32, low_first: u1) -> u64 {
+    var v: u64 = 0;
+    for i: u32 in 0..8 { if i < n { v = v | (zext(byte_at(o, at + i), 64) << ((low_first == 1 ? i : n - 1 - i) * 8)[5:0]); } }
+    return v;
+  }
+  proc put_bytes_text(o: u32, from: u32, n: u32, letters: u1) {
+    var p: u32 = from;
+    let end: u32 = from + n;
+    for i: u32 in 0..16777216 {
+      if p >= end { return; }
+      let c: u8 = byte_at(o, p);
+      let c1: u8 = p + 1 < end ? byte_at(o, p + 1) : 8'd0;
+      let c2: u8 = p + 2 < end ? byte_at(o, p + 2) : 8'd0;
+      let c3: u8 = p + 3 < end ? byte_at(o, p + 3) : 8'd0;
+      if c < 0x80 || letters == 1 {
+        put(letters == 1 ? latin(c) : zext(c, 16));
+        p = p + 1;
+      } else if c[7:5] == 6 && c1[7:6] == 2 {
+        put(cat(5'd0, c[4:0], c1[5:0]));
+        p = p + 2;
+      } else if c[7:4] == 14 && c1[7:6] == 2 && c2[7:6] == 2 {
+        put(cat(c[3:0], c1[5:0], c2[5:0]));
+        p = p + 3;
+      } else if c[7:3] == 30 && c1[7:6] == 2 && c2[7:6] == 2 && c3[7:6] == 2 {
+        let u: u32 = cat(11'd0, c[2:0], c1[5:0], c2[5:0], c3[5:0]) - 0x10000;
+        put(cat(6'd54, u[19:10]));
+        put(cat(6'd55, u[9:0]));
+        p = p + 4;
+      } else {
+        put(zext(c, 16));
+        p = p + 1;
+      }
+    }
+  }
+  reg byte_to: u32;
+  proc put_byte_3(o: u32, v: u8) {
+    set_byte(o, byte_to, v);
+    byte_to = byte_to + 1;
+  }
+  proc put_text_bytes(o: u32, at: u32, s: u32, letters: u1) {
+    byte_to = at;
+    var skip: u1 = 0;
+    for i: u32 in 0..16777216 {
+      if i >= len(s) { return; }
+      let c: u16 = at_char(s, i);
+      let d: u16 = char_or_0(s, i + 1);
+      if skip == 1 { skip = 0; } else if c < 0x80 || letters == 1 { put_byte_3(o, c[7:0]); } else if c < 0x800 {
+        put_byte_3(o, cat(3'd6, c[10:6]));
+        put_byte_3(o, cat(2'd2, c[5:0]));
+      } else if c[15:10] == 54 && d[15:10] == 55 {
+        let u: u32 = zext(cat(c[9:0], d[9:0]), 32) + 0x10000;
+        put_byte_3(o, cat(5'd30, u[20:18]));
+        put_byte_3(o, cat(2'd2, u[17:12]));
+        put_byte_3(o, cat(2'd2, u[11:6]));
+        put_byte_3(o, cat(2'd2, u[5:0]));
+        skip = 1;
+      } else {
+        put_byte_3(o, cat(4'd14, c[15:12]));
+        put_byte_3(o, cat(2'd2, c[11:6]));
+        put_byte_3(o, cat(2'd2, c[5:0]));
+      }
+    }
+  }
+}

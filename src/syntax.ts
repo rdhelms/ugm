@@ -2,13 +2,16 @@
 //
 // Grammar (EBNF; `{ x }` is zero or more x, `[ x ]` is optional x):
 //
-//   file       = { component | fn | const | link | rules }
+//   file       = { component | extend | fn | const | link | rules }
 //   component  = "component" IDENT [ "(" cparam { "," cparam } ")" ] "{" { member } "}"
 //              | "component" IDENT "=" IDENT [ "(" IDENT "=" expr { "," IDENT "=" expr } ")" ] ";"
 //                                           (a model: the second component with the parameters given set; an
 //                                           instance of the model is an instance of that component with those
 //                                           parameters, and may set the others, each of which has its default
 //                                           where the instance does not)
+//   extend     = "extend" IDENT "{" { member } "}"     (more members of the component IDENT, which another declaration
+//                                           begins: the component has its own members, then these, as if one text held
+//                                           them all, so that a large component can be written in several files)
 //   cparam     = IDENT ":" type [ "=" expr ]       (a constant of each instance, set by "inst"; expr is its default)
 //   member     = ("in" | "out") IDENT ":" type ";"
 //              | "reg" IDENT ":" type [ "=" expr ] ";"
@@ -184,6 +187,7 @@ export type ComponentParam = { pos: Pos; name: string; width: number; default: E
 // model: for a component declared as a model of another (it then has no parameters and no members of its own), that
 // component and the parameters set; null for a component declared with its members.
 export type ModelOf = { pos: Pos; component: string; args: Setting[] };
+export type ExtendDecl = { k: 'extend'; pos: Pos; component: string; members: Member[] };
 export type ComponentDecl = { k: 'component'; pos: Pos; name: string; params: ComponentParam[]; members: Member[]; model: ModelOf | null };
 
 // A value of a table's list, or `count` copies of it ("v ; n").
@@ -223,6 +227,7 @@ export type PlaceDecl = { k: 'place'; pos: Pos; name: string; value: Expr };
 export type RulesDecl = { k: 'rules'; pos: Pos; name: string; machine: { name: string; pos: Pos }; at: LinkPoint; places: PlaceDecl[]; members: Member[] };
 
 export type Decl = ComponentDecl | FnDecl | ConstDecl | LinkDecl | RulesDecl;
+export type FileDecl = Decl | ExtendDecl;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Lexer
@@ -407,15 +412,16 @@ class Parser {
     return w;
   }
 
-  file(): Decl[] {
-    const decls: Decl[] = [];
+  file(): FileDecl[] {
+    const decls: FileDecl[] = [];
     while (this.peek().t !== 'eof') {
       if (this.is('component')) decls.push(this.component());
+      else if (this.peek().s === 'extend') decls.push(this.extend());
       else if (this.is('fn')) decls.push(this.fn());
       else if (this.is('const')) decls.push(this.constDecl());
       else if (this.is('link')) decls.push(this.link());
       else if (this.is('rules')) decls.push(this.rules());
-      else throw new DescriptionError(`expected "component", "fn", "const", "link" or "rules", found "${this.peek().s}"`, this.peek().pos);
+      else throw new DescriptionError(`expected "component", "extend", "fn", "const", "link" or "rules", found "${this.peek().s}"`, this.peek().pos);
     }
     return decls;
   }
@@ -552,10 +558,19 @@ class Parser {
       this.expect(';');
       return { k: 'component', pos, name, params, members: [], model: { pos: of.pos, component: of.s, args } };
     }
+    return { k: 'component', pos, name, params, members: this.members(), model: null };
+  }
+
+  private extend(): ExtendDecl {
+    const pos = this.ident().pos;
+    return { k: 'extend', pos, component: this.ident().s, members: this.members() };
+  }
+
+  private members(): Member[] {
     this.expect('{');
     const members: Member[] = [];
     while (!this.accept('}')) members.push(this.member());
-    return { k: 'component', pos, name, params, members, model: null };
+    return members;
   }
 
   private member(): Member {
@@ -939,6 +954,21 @@ class Parser {
   }
 }
 
-export function parse(src: string, file: string): Decl[] {
+export function parse(src: string, file: string): FileDecl[] {
   return new Parser(lex(src, file)).file();
+}
+
+// What some sources declare, each component with the members that "extend" gives it.
+export function declarations(sources: readonly { file: string; text: string }[]): Decl[] {
+  const all = sources.flatMap((s) => parse(s.text, s.file));
+  const decls = all.filter((d) => d.k !== 'extend');
+  for (const e of all) {
+    if (e.k !== 'extend') continue;
+    const i = decls.findIndex((d) => d.k === 'component' && d.name === e.component);
+    const of = decls[i];
+    if (of?.k !== 'component') throw new DescriptionError(`no component named "${e.component}" to extend`, e.pos);
+    if (of.model) throw new DescriptionError(`"${e.component}" is a model, which has the members of its component`, e.pos);
+    decls[i] = { ...of, members: [...of.members, ...e.members] };
+  }
+  return decls;
 }

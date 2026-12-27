@@ -1,0 +1,238 @@
+// The mouse and the keyboard in movies in ActionScript 3: the machine says what happened and what the mouse is on, and the
+// library's `_Input` makes the events of it.
+
+extend flash_player {
+  proc take_event_3() {
+    let kind: u4 = event_now[63:60];
+    let button: u2 = event_now[31:30];
+    set_int(T_ARG + 1, zext(kind, 32));
+    set_int(T_ARG + 2, zext(event_now[59:30], 32));
+    set_int(T_ARG + 3, sext(event_now[29:0], 32));
+    set_bool(T_ARG + 4, 0);
+    match kind {
+      H_MOVE | H_DOWN | H_UP => {
+        let x: u32 = kind == H_MOVE ? sext(event_now[59:30], 32) : sext(event_now[59:32], 32);
+        let y: u32 = sext(event_now[29:0], 32);
+        set_bool(T_ARG + 4, x != mouse_x || y != mouse_y);
+        mouse_x = x;
+        mouse_y = y;
+        if kind == H_DOWN {
+          press_key(button_key(button));
+          if button == 1 { count_press(x, y); }
+        }
+        if kind == H_UP { lift_key(button_key(button)); }
+        set_int(T_ARG + 2, kind == H_MOVE ? 0 : zext(button, 32));
+        set_int(T_ARG + 3, press_row);
+        drag();
+      }
+      H_KEY_DOWN => { last_character = event_now[15:0]; press_key(event_now[37:30]); }
+      H_KEY_UP => { last_character = event_now[15:0]; lift_key(event_now[37:30]); }
+      H_CLIP => {
+        tn = 0;
+        if event_now[30] == 0 && clip_text != 0 { put_part(clip_text, 0, len(clip_text)); }
+        if event_now[31] == 0 { put(event_now[15:0]); }
+        intern();
+        clip_text = made;
+        return;
+      }
+      _ => { }
+    }
+    start_library_3(3, 4);
+  }
+
+  // ----- what the mouse is on
+
+  mem pick_through: u1[SLOTS]; // the mouse is on something that it holds, which does not see the mouse
+  fn feels(d: u16) -> u1 { return (d_kind[d] == D_CLIP && d_shape[d] == 0) || d_kind[d] == D_BUTTON || d_kind[d] == D_FIELD; }
+  // Of those that p holds, the one to look at after c0, or first when that is 0: from the highest to the lowest those that can be
+  // told of the mouse, then the others, unless something else says where p can be touched.
+  fn pick_after(p: u16, c0: u16) -> u16 {
+    var c: u16 = c0 == 0 ? d_last[p] : d_prev[c0];
+    var feeling: u1 = c0 == 0 ? 1 : feels(c0);
+    for i: u32 in 0..131072 {
+      if c == 0 {
+        if feeling == 0 || d_hit[p] != NO_SLOT || d_kind[p] == D_BUTTON { return 0; }
+        feeling = 0;
+        c = d_last[p];
+        if c == 0 { return 0; }
+      } else if feels(c) == feeling {
+        return c;
+      } else {
+        c = d_prev[c];
+      }
+    }
+    return 0;
+  }
+  const MISSED: u2 = 1;
+  const THROUGH: u2 = 2;       // on it, but it does not see the mouse
+  const PICKED: u2 = 3;        // on `picked`
+  reg pick_is: u2;
+  reg touched: u16;            // the display object that is drawn there, which may be held by `picked`
+  fn seen_as(d: u16) -> u2 { return d_no_mouse[d][0] == 1 ? THROUGH : PICKED; }
+  // Whether masks and the like leave a display object at the place of the mouse.
+  proc look_masks(c: u16) {
+    hit_here = 0;
+    if d_shown[c] == 0 || d_reach[c] != 0 || d_masks[c] != NO_SLOT { return; }
+    hit_here = 1;
+    if d_mask[c] != NO_SLOT { hit_tree(d_mask[c], mouse_x, mouse_y, 0); }
+    if hit_here == 1 && layer_mask(c) != NO_SLOT { hit_tree(layer_mask(c), mouse_x, mouse_y, 0); }
+    if hit_here == 1 && d_scroll[c] == 1 {
+      find_mouse(c);
+      hit_here = at_x - d_scroll_x[c] < d_scroll_w[c] && at_y - d_scroll_y[c] < d_scroll_h[c];
+    }
+  }
+  // After what it holds, a clip or button itself.
+  proc pick_itself(d: u16) {
+    if d_hit[d] == NO_SLOT {
+      hit_own(d, mouse_x, mouse_y);
+    } else if d_kind[d] == D_BUTTON && d_parent[d_hit[d]] == NO_SLOT {
+      find_mouse(d);
+      hit_tree(d_hit[d], at_x, at_y, 0);
+    } else {
+      hit_tree(d_hit[d], mouse_x, mouse_y, 0);
+    }
+    pick_is = hit_here == 1 ? seen_as(d) : MISSED;
+    if pick_is == PICKED { picked = d; }
+  }
+  // Whether a clip is the main timeline of a movie.
+  fn is_whole_movie(d: u16) -> u1 { return d_kind[d] == D_CLIP && d_id[d] != 0xFFFF && d_id[d] == mo_base[movie_of(d)[5:0]]; }
+  // Finds what the mouse is on: `picked`, NO_SLOT for nothing. That is never the main timeline of a movie.
+  proc pick_3() {
+    picked = NO_SLOT;
+    touched = NO_SLOT;
+    pick_through[STAGE] = 0;
+    var c: u16 = pick_after(STAGE, 0);
+    var down: u1 = 1;
+    if c == 0 { return; }
+    for i: u32 in 0..1048576 {
+      if down == 1 {
+        let kind: u8 = d_kind[c];
+        pick_is = MISSED;
+        down = 0;
+        if kind != D_BUTTON || d_no_mouse[c][0] == 0 { look_masks(c); } else { hit_here = 0; }
+        if hit_here == 1 {
+          if (kind == D_CLIP && d_shape[c] == 0) || kind == D_BUTTON {
+            pick_through[c] = 0;
+            let first: u16 = pick_after(c, 0);
+            if first != 0 { c = first; down = 1; } else { pick_itself(c); }
+          } else {
+            hit_own(c, mouse_x, mouse_y);
+            if hit_here == 1 {
+              let whose: u16 = kind == D_FIELD ? c : d_parent[c];
+              pick_is = seen_as(whose);
+              if kind == D_FIELD && field_picked(c) == 0 && field_flag(c, IS_FROM_TIMELINE) == 1 { pick_is = THROUGH; }
+              if pick_is == PICKED { picked = whose; }
+              touched = c;
+            }
+          }
+        }
+      } else {
+        // What that means for what holds it.
+        let p: u16 = d_parent[c];
+        if p == NO_SLOT { picked = NO_SLOT; return; }
+        if d_kind[p] == D_BUTTON {
+          if pick_is != MISSED { picked = p; pick_is = PICKED; } else { pick_itself(p); }
+          c = p;
+        } else if pick_is == PICKED {
+          if d_no_mouse[p][1] == 1 || is_whole_movie(picked) == 1 {
+            pick_is = seen_as(p);
+            picked = p;
+          }
+          if p == STAGE {
+            if picked == STAGE || pick_is != PICKED { picked = NO_SLOT; }
+            return;
+          }
+          c = p;
+        } else {
+          if pick_is == THROUGH { pick_through[p] = 1; }
+          let next: u16 = pick_after(p, c);
+          if next != 0 {
+            c = next;
+            down = 1;
+          } else if p == STAGE {
+            picked = NO_SLOT;
+            return;
+          } else {
+            if pick_through[p] == 1 {
+              pick_is = seen_as(p);
+              picked = p;
+            } else {
+              pick_itself(p);
+            }
+            c = p;
+          }
+        }
+      }
+    }
+  }
+
+  // ----- fields
+
+  reg was_typed: u1;              // the text of a field changed because of the keyboard
+  // Leaves in out_text what of it can be typed into a field; the machine writes that only if `writes`.
+  proc type_3(d: u16, writes: u1) {
+    was_typed = 0;
+    if tag[d_ext[d] + FIELD_MARKED] != RAW || field_flag(d, IS_READ_ONLY) == 1 || typed_room(d) == 0 { return; }
+    if writes == 1 {
+      type_out(d);
+      was_typed = 1;
+      return;
+    }
+    tn = 0;
+    for i: u32 in 0..TEXT {
+      if i >= out_n { return; }
+      let c: u16 = out_text[i];
+      if is_line_end(c) == 1 ? field_flag(d, IS_LINES) == 1 : c >= 32 && c != 127 && (c < 128 || c > 159) { put(c == 13 ? 10 : c); }
+    }
+  }
+  proc primitive_input(k: u16, a: u32) {
+    let d: u16 = is_shown(a) == 1 ? shown_slot(ref(a)) : NO_SLOT;
+    match k {
+      P3_PICK => {
+        pick_3();
+        give_shown(picked);
+      }
+      P3_FIELD_TYPE => {
+        // A text is typed: what of it can be, or whether it changed anything.
+        out_n = 0;
+        out_string(ref(a + 1));
+        tn = 0;
+        type_3(d, truth(a + 2));
+        if truth(a + 2) == 1 { give_bool(was_typed); } else { give_made(); }
+      }
+      P3_FIELD_CONTROL => {
+        was_typed = 0;
+        control_text(d, int_of(a + 1)[7:0]);
+        give_bool(was_typed);
+      }
+      P3_FIELD_PRESS => { mouse_in_field(d, truth(a + 1)); }
+      P3_FIELD_TURN => {
+        let was: u32 = scroll_of(d);
+        let to: u32 = was - int_of(a + 1);
+        scroll_to(d, sgt(to, 1) == 1 ? to : 1);
+        give_bool(scroll_of(d) != was);
+      }
+      P3_FIELD_LINK => {
+        // The address of the link that the mouse is on, or null.
+        find_link(d);
+        if on_link != 0 { give_string(ref(on_link + F_URL)); } else { set(T_OUT, NULL, 0); }
+      }
+      P3_FOCUS_ON => {
+        focus = d;
+        changed = 1;
+      }
+      P3_LIGHT => {
+        highlight = truth(a) == 1 && focus != NO_SLOT ? 2 : 0;
+        changed = 1;
+      }
+      P3_BUTTON_SOUND => {
+        // From one state to another: 0 up, 1 over, 2 down.
+        let to: u32 = int_of(a + 1);
+        button_sound(d, to == 1 && int_of(a + 2) == 2 ? 3 : to);
+      }
+      P3_CLIPBOARD => { if clip_text != 0 { give_string(clip_text); } else { set(T_OUT, NULL, 0); } }
+      P3_SET_CLIPBOARD => { clip_text = ref(a); }
+      _ => { primitive_shown(k, a); }
+    }
+  }
+}

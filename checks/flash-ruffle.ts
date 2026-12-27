@@ -1,25 +1,34 @@
-// The ActionScript 1 and 2 tests of Ruffle (https://ruffle.rs, MIT OR Apache-2.0) on machines/flash, on the WebAssembly
-// tier. Each test is a movie, what it does being done to it (keys, the mouse, text, the clipboard), and the lines that
-// Adobe's player traced for it. The unit of the result is one test: it passes when the machine traces the same lines, and
-// where the test itself allows numbers to be near instead of equal, near ones.
+// The tests of Ruffle (https://ruffle.rs) that compare traced lines, on machines/flash, on the WebAssembly tier: its own, of
+// ActionScript 1 and 2 and of ActionScript 3 (MIT OR Apache-2.0), those that it took from Mozilla's Shumway (Apache-2.0),
+// and those that it made of Adobe's own tests of ActionScript 3 (MPL-2.0). Each test is a movie, what it does being done to it
+// (keys, the mouse, text, the clipboard), and the lines that Adobe's player traced for it. The unit of the result is one
+// test: it passes when the machine traces the same lines, and where the test itself allows numbers to be near instead of
+// equal, near ones.
 //
-// The movie and the files beside it are given to the machine as a person can give them, in a .zip archive. The date is the one that Ruffle's runner gives its tests, in a zone 5 hours and 45 minutes east of UTC.
+// The movie and the files beside it are given to the machine as a person can give them, in a .zip archive. The date is the
+// one that Ruffle's runner gives its tests, in a zone 5 hours and 45 minutes east of UTC.
 
 import type { Check, CheckEnv, CheckResult, ItemResult } from '../src/evidence.ts';
 import { elaborate } from '../src/index.ts';
 import type { Design } from '../src/ir.ts';
 import { wasm, type WasmMachine } from '../src/wasm.ts';
 import { inflated, zip } from '../web/zip.ts';
-import { TESTS } from './flash-ruffle-tests.ts';
+import { AVM1, AVM2, AVMPLUS, SHUMWAY } from './flash-ruffle-tests.ts';
 
 const REVISION = '406411b2570d542934b45c2adad69d8db9bf4a5f';
 const FILES = `https://raw.githubusercontent.com/ruffle-rs/ruffle/${REVISION}`;
-const SOURCES = ['webassembly/float', 'lua/elementary', 'deflate/inflate', 'jpeg/jpeg', 'mp3/mp3', 'flash/sound', 'flash/library', 'flash/draw', 'flash/player', 'flash/flash'];
+const SOURCES = [
+  'webassembly/float', 'webassembly/number', 'lua/elementary', 'deflate/inflate', 'lzma/lzma', 'jpeg/jpeg', 'mp3/mp3',
+  ...['abc', 'as3', 'avm2', 'bitmaps', 'classes', 'compile', 'draw', 'fields', 'filters', 'flash', 'input', 'library', 'loading', 'movies', 'natives', 'player', 'shown-classes', 'sound', 'stage'].map((f) => `flash/${f}`),
+];
 
 const TICKS_MS = 256; // ticks in a millisecond of the machine
 const DATE = 981_152_406; // seconds after 1970 began
 const ZONE = 345; // minutes
 const AFTER = 10_000; // milliseconds that a test may take beyond its frames at 1 frame a second
+const MORE = 10; // frames that a test may go on beyond its own while it still lacks lines that Adobe's player traced
+const NEVER = (1n << 48n) - 1n; // a time that no test comes to
+const LONG_AGO = 1000n; // milliseconds since the button of the mouse was pressed before, too many for a double click
 
 export async function flashDesign(env: CheckEnv): Promise<Design> {
   return elaborate(await Promise.all(SOURCES.map(async (s) => ({ file: `machines/${s}.ugm`, text: await env.text(`machines/${s}.ugm`) }))), 'flash');
@@ -31,7 +40,7 @@ type Place = [x: number, y: number];
 type Happening =
   | { type: 'Wait' | 'FocusLost' }
   | { type: 'MouseMove'; pos: Place }
-  | { type: 'MouseDown' | 'MouseUp'; pos: Place; btn: 'Left' | 'Right' | 'Middle' }
+  | { type: 'MouseDown' | 'MouseUp'; pos: Place; btn: 'Left' | 'Right' | 'Middle'; index?: number }
   | { type: 'MouseWheel'; lines?: number; pixels?: number }
   | { type: 'KeyDown' | 'KeyUp'; key: string | Record<string, string> }
   | { type: 'TextInput'; codepoint: string }
@@ -93,14 +102,13 @@ function words(e: Happening, scale: number): bigint[] {
 
 const [HALTED, IDLE, AT_MOVIE] = [12n, 10n, 8n]; // values of `doing` in machines/flash/player.ugm
 
-type Test = { frames: number; scale: number; font: Uint8Array | null; file: Uint8Array; happenings: Happening[] };
+type Test = { frames: number; scale: number; font: Uint8Array | null; file: Uint8Array; happenings: Happening[]; loads: boolean; tells: boolean; wants: string };
 
 // Runs a movie from the state in which the machine waits for one, and gives the text that it traced, or why it ended.
 function traced(m: WasmMachine, d: Design, test: Test): { text: string; ended: string | null } {
   const reg = (name: string): bigint => m.reg(`player.${name}`);
   const set = (name: string, v: bigint): void => m.setReg(`player.${name}`, v);
   const run = (ticks: number): void => { m.run(ticks, [], () => false); };
-  const frame = d.signals.findIndex((s) => s.path === 'frame');
   if (test.font) m.writeMemory(m.memSlot('player.own_font'), Uint32Array.from(test.font), 0);
   m.writeMemory(m.memSlot('player.file'), Uint32Array.from(test.file), 0);
   set('file_size', BigInt(test.file.length));
@@ -116,36 +124,53 @@ function traced(m: WasmMachine, d: Design, test: Test): { text: string; ended: s
     m.copyMemory(slot, kept);
     for (; at < end; at++) text += String.fromCharCode(kept[at % kept.length]);
   };
-  const halted = (): string | null => (reg('doing') === HALTED ? `the player stopped with fault ${reg('fault')}` : null);
-  const last = (test.frames * 1000 + AFTER) * TICKS_MS;
-  let left = test.frames;
+  const stopped = (): boolean => reg('doing') === HALTED;
+  // Whether frame `n` has been shown and nothing is left to do before the next one.
+  const rests = (n: number): boolean => reg('doing') === IDLE && Number(reg('frame_done')) >= n && reg('frame_due') === 0n && reg('load_state') === 0n
+    && reg('happened_from') === reg('happened_to') && !(reg('waking') === 1n && reg('wake_at') <= reg('now'));
+  let left = (test.frames * 1000 + AFTER) * TICKS_MS;
+  const until = (done: () => boolean, ticks: number): void => {
+    for (; left > 0 && !stopped() && !done(); left -= ticks) {
+      run(ticks);
+      // The date stands still but for the machine's own time.
+      set('clock_ms', BigInt(DATE) * 1000n - reg('now'));
+      take();
+    }
+  };
+  set('traces', test.tells ? 1n : 0n);
+  // What is done to a movie that loads others comes once they are there.
+  const later = test.loads && test.happenings.length ? 2 : 0;
+  const lacks = (): boolean => text.length < test.wants.length && test.wants.startsWith(text.replace(/\r/g, '\n'));
   let next = 0;
-  for (let t = 0; t < last; t += TICKS_MS) {
-    let shown = false;
-    m.run(TICKS_MS, [frame], () => (shown = true));
-    // The date stands still but for the machine's own time.
-    set('clock_ms', BigInt(DATE) * 1000n - reg('now'));
-    take();
-    if (halted()) return { text, ended: halted() };
-    if (!shown) continue;
-    left--;
-    if (next < test.happenings.length) {
+  for (let n = 1; n <= test.frames + later || (n <= test.frames + MORE && lacks()); n++) {
+    until(() => rests(n), TICKS_MS);
+    if (n > later && next < test.happenings.length) {
+      // The next frame waits until all has been done.
+      const due = reg('next_frame_at');
+      set('next_frame_at', NEVER);
       while (next < test.happenings.length) {
         const e = test.happenings[next++];
         if (e.type === 'Wait') break;
+        if (e.type === 'MouseDown') {
+          // `index`: how many times the button was pressed there just before.
+          if (e.index) set('press_row', BigInt(e.index - 1));
+          set('pressed_ms', e.index ? reg('now') : BigInt.asUintN(32, reg('now') - LONG_AGO));
+        }
         for (const w of words(e, test.scale)) {
           set('event_in', w);
           set('event_put', 1n);
           run(1);
         }
+        until(() => reg('happened_from') === reg('happened_to'), 16);
       }
-      for (let i = 0; i < 2000 && !halted() && (reg('happened_from') !== reg('happened_to') || reg('event_part') !== 0n || reg('doing') !== IDLE); i++) run(64);
+      until(() => rests(n), 64);
+      set('next_frame_at', due);
       take();
-      if (halted()) return { text, ended: halted() };
     }
-    if (left <= 0) return { text, ended: null };
+    if (stopped()) return { text, ended: `the player stopped with fault ${reg('fault')}` };
+    if (left <= 0) return { text, ended: `frame ${n} was not shown in the time that a test has` };
   }
-  return { text, ended: `${left} of its ${test.frames} frames were not shown` };
+  return { text, ended: null };
 }
 
 // ----- comparing ---------------------------------------------------------------------------------------------------
@@ -156,10 +181,10 @@ type Near = { epsilon: number; relative: number; bare: boolean; patterns: RegExp
 function nearOf(toml: string): Near | null {
   if (!toml.includes('[approximations]')) return null;
   const number = (name: string): number => Number(new RegExp(`${name}\\s*=\\s*([\\d.e+-]+)`).exec(toml)?.[1] ?? Number.EPSILON);
-  const patterns = /number_patterns\s*=\s*\[(.*)\]/.exec(toml)?.[1] ?? '';
+  const patterns = /number_patterns\s*=([^]*?)(\n\[|$)/.exec(toml)?.[1] ?? '';
   return {
     epsilon: number('epsilon'), relative: number('max_relative'), bare: /bare_numbers\s*=\s*true/.test(toml),
-    patterns: [...patterns.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => new RegExp(x[1].replace(/\\\\/g, '\\'), 'g')),
+    patterns: [...patterns.matchAll(/'([^']*)'|"((?:[^"\\]|\\.)*)"/g)].map((x) => new RegExp(x[1] ?? x[2].replace(/\\\\/g, '\\'), 'g')),
   };
 }
 
@@ -190,8 +215,8 @@ function difference(got: string[], want: string[], near: Near | null): string | 
 // ----- the check ---------------------------------------------------------------------------------------------------
 
 // The files of a test, each fetched at the revision.
-async function filesOf(env: CheckEnv, name: string, files: string[]): Promise<Map<string, Uint8Array>> {
-  const at = `${FILES}/tests/tests/swfs/avm1/${name}`;
+async function filesOf(env: CheckEnv, directory: string, name: string, files: string[]): Promise<Map<string, Uint8Array>> {
+  const at = `${FILES}/tests/tests/swfs/${directory}/${name}`;
   return new Map(await Promise.all(['test.swf', 'test.toml', 'output.txt', ...files].map(
     async (f) => [f, await env.fetch(`${at}/${f.split('/').map(encodeURIComponent).join('/')}`)] as [string, Uint8Array],
   )));
@@ -199,8 +224,8 @@ async function filesOf(env: CheckEnv, name: string, files: string[]): Promise<Ma
 
 const AT_ONCE = 8; // tests whose files are fetched at once
 
-export const flashRuffle: Check = {
-  id: 'flash-ruffle',
+const ruffle = (id: string, directory: string, list: typeof AVM1): Check => ({
+  id,
   machine: 'flash',
   async run(env: CheckEnv, units?: readonly string[]): Promise<CheckResult> {
     const text = new TextDecoder();
@@ -213,26 +238,40 @@ export const flashRuffle: Check = {
       return new Uint8Array(await inflated(new Blob([packed as BlobPart])).arrayBuffer());
     };
     const items: ItemResult[] = [];
-    const tests = TESTS.filter((t) => !units || units.includes(t.name));
+    const tests = list.filter((t) => !units || units.includes(t.name));
     const fetched = tests.map(() => null as Promise<Map<string, Uint8Array>> | null);
     for (const [k, { name, files }] of tests.entries()) {
-      for (let j = k; j < Math.min(k + AT_ONCE, tests.length); j++) fetched[j] ??= filesOf(env, tests[j].name, tests[j].files);
+      for (let j = k; j < Math.min(k + AT_ONCE, tests.length); j++) fetched[j] ??= filesOf(env, directory, tests[j].name, tests[j].files);
       const all = (await fetched[k])!;
       fetched[k] = null;
       const toml = text.decode(all.get('test.toml'));
       const beside = files.filter((f) => f !== 'input.json');
       const near = nearOf(toml);
+      const want = text.decode(all.get('output.txt')).replace(/\r/g, '').replace(/\n+$/, '');
       if (k > 0) m.hold(waiting);
       const got = traced(m, d, {
         frames: Number(/num_(?:frames|ticks)\s*=\s*(\d+)/.exec(toml)?.[1] ?? 1),
         scale: Number(/scale_factor\s*=\s*([\d.]+)/.exec(toml)?.[1] ?? 1),
         font: /with_default_font\s*=\s*true/.test(toml) ? await font() : null,
         file: zip(['test.swf', ...beside].map((f) => ({ name: f, bytes: all.get(f)! }))),
+        loads: beside.some((f) => /\.(swf|png|jpg|gif)$/.test(f)),
+        tells: !/mode = "Release"/.test(toml),
+        wants: want,
         happenings: files.includes('input.json') ? JSON.parse(text.decode(all.get('input.json'))) : [],
       });
-      const wrong = [difference(linesOf(got.text.replace(/\r/g, '\n')), linesOf(text.decode(all.get('output.txt')).replace(/\r\n/g, '\n')), near), got.ended].filter((x) => x !== null);
+      const wrong = [difference(linesOf(got.text.replace(/\r/g, '\n').replace(/\0/g, '')), linesOf(want), near), got.ended].filter((x) => x !== null);
       items.push({ id: name, passed: wrong.length === 0 ? 1 : 0, total: 1, failures: wrong });
     }
     return { check: this.id, unit: 'test', items };
   },
-};
+});
+
+export const flashRuffle = ruffle('flash-ruffle', 'avm1', AVM1);
+export const flashRuffle3 = ruffle('flash-ruffle-as3', 'avm2', AVM2);
+export const flashShumway = ruffle('flash-shumway', 'from_shumway', SHUMWAY);
+// Adobe's tests are three checks, so that several hosts can share the work: those of the language that ActionScript 3 has in
+// common with JavaScript (ECMA-262, 3rd edition), those of what it adds, and the others.
+const adobes = (part: string): typeof AVMPLUS => AVMPLUS.filter(({ name }) => (/^(ecma3|as3)(?=\/)/.exec(name)?.[1] ?? 'other') === part);
+export const flashAdobeEcma3 = ruffle('flash-adobe-ecma3', 'from_avmplus', adobes('ecma3'));
+export const flashAdobeAs3 = ruffle('flash-adobe-as3', 'from_avmplus', adobes('as3'));
+export const flashAdobeOther = ruffle('flash-adobe-other', 'from_avmplus', adobes('other'));

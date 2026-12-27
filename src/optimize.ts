@@ -670,13 +670,16 @@ class Optimizer {
 
   // A condition that, when it holds at the start of a step of loop s, makes that step and every later one do nothing:
   // the step (`body`, rewritten where the condition holds) writes nothing but locals that no later read finds, and the
-  // condition reads none of those, so it still holds at the start of the next step. A read outside the loop may find a
+  // condition reads none of those, so it still holds at the start of the next step; it reads the loop's own local only to
+  // ask whether that is less than something, which it is in no later step either (not in a loop with `samePath`, whose
+  // paths ask before the local has its value). A read outside the loop may find a
   // local's value, and so may one in the loop that comes before the step's own write of the local.
   private quiet(body: I.Stmt[], s: I.Stmt & { k: 'for' }, start: Facts): I.Expr | null {
     let kept: boolean[] | null = null;
     // Whether c's being `holds` is such a condition.
     const does = (c: I.Expr, holds: boolean): boolean => {
-      const own = localReads((f) => f(c));
+      const counted = !holds && !s.samePath && c.k === 'bin' && (c.op === 'ltu' || c.op === 'leu') && c.l.k === 'local' && c.l.slot === s.local;
+      const own = localReads((f) => f(counted ? c.r : c));
       if (own.has(s.local)) return false;
       const facts: Facts = new Map(start);
       this.assume(facts, c, holds);

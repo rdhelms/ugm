@@ -1,0 +1,1428 @@
+// The bitmaps of a Flash movie: those that are characters of the movie, which are unpacked when they are first seen, and those that
+// ActionScript 3 makes and draws on, which are of the class BitmapData.
+//
+// What is done to the pixels of a BitmapData is derived from Ruffle (core/src/bitmap/operations.rs, bitmap_data.rs and
+// turbulence.rs; licences/ruffle-MIT.txt). Perlin noise is by that way derived from the C code of the feTurbulence element in
+// the recommendation Scalable Vector Graphics 1.1 (licences/svg-W3C-20150513.txt), changed to a description in UGM's language.
+
+// What the red, green and blue of a pixel are multiplied by to undo what its opacity was multiplied into them, in 65536ths, for each opacity.
+const UNDO_OPACITY: u32[256] = [
+  0, 16678912, 8339456, 5559638, 4169728, 3335783, 2779819, 2386603, 2086230, 1855488, 1667892, 1518251, 1391151, 1285234, 1193302, 1111928,
+  1043895, 981113, 927744, 879275, 834621, 795535, 759126, 726358, 695839, 668183, 642538, 618737, 596651, 576171, 555964, 538706,
+  522104, 506319, 490557, 477321, 464038, 451353, 439544, 428244, 417582, 407500, 397768, 388535, 379630, 371117, 363179, 355235,
+  348050, 340965, 334052, 327038, 321269, 315077, 309159, 303586, 298189, 293092, 287981, 283080, 278251, 273892, 269268, 265179,
+  261087, 256971, 253160, 249322, 245508, 242164, 238575, 235245, 231859, 228848, 225785, 222712, 219616, 216827, 213985, 211432,
+  208835, 206075, 203750, 201196, 198895, 196223, 194301, 191987, 189686, 187636, 185559, 183426, 181453, 179444, 177638, 175855,
+  174054, 171948, 170489, 168695, 166889, 165365, 163519, 162045, 160508, 158970, 157429, 156150, 154610, 153081, 151803, 150511,
+  148986, 147709, 146420, 145116, 143868, 142586, 141545, 140277, 139194, 137957, 136954, 135676, 134652, 133621, 132604, 131577,
+  130552, 129527, 128508, 127476, 126451, 125432, 124670, 123645, 122818, 121847, 121082, 120060, 119288, 118263, 117502, 116720,
+  115967, 115195, 114424, 113655, 112893, 112125, 111356, 110563, 109811, 109048, 108287, 107766, 107004, 106236, 105724, 104953,
+  104434, 103676, 102904, 102375, 101879, 101119, 100604, 99834, 99321, 98813, 98112, 97533, 97019, 96509, 95994, 95486,
+  94713, 94185, 93689, 93179, 92667, 92149, 91643, 91129, 90621, 90068, 89597, 89342, 88829, 88318, 87804, 87294,
+  87034, 86523, 85994, 85499, 85245, 84732, 84222, 83956, 83450, 82937, 82685, 82173, 81840, 81405, 80889, 80638,
+  80127, 79862, 79354, 79103, 78590, 78332, 78077, 77565, 77308, 76795, 76541, 76284, 75766, 75518, 75262, 74748,
+  74493, 74238, 73691, 73470, 73214, 72959, 72447, 72189, 71935, 71671, 71166, 70911, 70651, 70399, 70140, 69886,
+  69615, 69116, 68861, 68603, 68350, 68093, 67839, 67576, 67326, 67070, 66813, 66556, 66302, 66046, 65791, 65408
+];
+
+extend flash_player {
+  // The pixels of the character `wanted` are unpacked: 31..24 is their opacity, by which the colours are multiplied.
+  const DOTS_NONE: u64 = 1;       // there is nothing to be shown
+  reg dots_part: u3;
+  reg dots_at: u32;
+  reg dots_row: u32;
+  reg dots_w: u32;
+  reg dots_h: u32;
+  reg dots_kind: u8;
+  reg dots_colours: u32;
+  reg dots_clear: u1;          // not all are opaque
+  proc dots_done(v: u64) {
+    char_dots[wanted] = v;
+    if v[63] == 1 { note_dots(wanted); }
+    dots_part = 0;
+    wanted = 0;
+  }
+  fn dots_word(w: u32, h: u32, clear_: u1, from: u32) -> u64 { return cat(1'b1, clear_, h[14:0], w[14:0], from); }
+  // How wide and high a BitmapData is.
+  fn dots_of(o: u32) -> u64 { return char_dots[val[o + 3][16:0]]; }
+  fn dots_wide(o: u32) -> u32 { return zext(dots_of(o)[46:32], 32); }
+  fn dots_high(o: u32) -> u32 { return zext(dots_of(o)[61:47], 32); }
+
+  // Whose pixels are where, in the order in which they lie there. When there is no more room, those of characters go, which can be
+  // unpacked again, and those of the BitmapDatas that are left move together.
+  mem packed_id: u17[131072];
+  mem packed_at: u32[131072];
+  reg packed_n: u32;
+  reg dots_lack: u1;
+  proc note_dots(id: u17) {
+    if packed_n < 131072 {
+      packed_id[packed_n] = id;
+      packed_at[packed_n] = char_dots[id][31:0];
+    }
+    packed_n = packed_n + 1;
+  }
+  proc pack_dots() {
+    var to: u32 = 0;
+    var kept: u32 = 0;
+    let all: u32 = packed_n;
+    for i: u32 in 0..131072 {
+      if i < all {
+        let id: u17 = packed_id[i];
+        let w: u64 = char_dots[id];
+        if w[63] == 1 && w[31:0] == packed_at[i] {
+          if id[16] == 0 { char_dots[id] = 0; } else {
+            let n: u32 = zext(w[46:32], 32) * zext(w[61:47], 32);
+            if w[31:0] != to { move_dots(w[31:0], to, n); }
+            char_dots[id] = cat(w[63:32], to);
+            packed_id[kept] = id;
+            packed_at[kept] = to;
+            kept = kept + 1;
+            to = to + n;
+          }
+        }
+      }
+    }
+    packed_n = kept;
+    dots_n = to;
+  }
+  proc move_dots(from: u32, to: u32, n: u32) { for i: u32 in 0..DOTS { if i < n { bitmap_dots[to + i] = bitmap_dots[from + i]; } else { return; } } }
+
+  proc make_dots(n: u32) {
+    if dots_n + n > DOTS { pack_dots(); }
+    dots_lack = dots_n + n > DOTS;
+    dots_at = dots_n;
+    dots_row = 0;
+    dots_clear = 0;
+  }
+  // Colours that are more than their opacity were made so by the loss in a JPEG.
+  fn lower_of(a: u8, b: u8) -> u8 { return a < b ? a : b; }
+  reg tables_read: u8;
+  reg picture_task: u1;
+  reg picture_from: u32;
+  reg picture_limit: u32;
+  reg picture_to: u32;
+  reg picture_wide: u32;
+  reg picture_high: u32;
+  inst photos: jpeg(FROM = MOVIE, TO = DOTS, BLOCKS = 65536, source = movie, target = bitmap_dots, task = picture_task, from = picture_from, limit = picture_limit,
+    to = picture_to, wide = picture_wide, high = picture_high);
+  fn opaque(r: u8, g: u8, b: u8) -> u32 { return cat(8'hFF, r, g, b); }
+  proc picture_part_step() {
+    let id: u16 = wanted[15:0];
+    let at: u32 = char_at[id] + 2;
+    let tag_code: u16 = char_tag[id];
+    let has_a: u1 = tag_code == 36;
+    match dots_part {
+      0 => {
+        if char_kind[id] != D_BITMAP { dots_done(DOTS_NONE); return; }
+        if tag_code == 20 || tag_code == 36 {
+          dots_kind = movie[at];
+          dots_w = zext(le16(at + 1), 32);
+          dots_h = zext(le16(at + 3), 32);
+          let n: u32 = dots_w * dots_h;
+          if n == 0 || n > DOTS || dots_w > 32767 || dots_h > 32767 || movie[at] < 3 || movie[at] > 5 { dots_done(DOTS_NONE); return; }
+          make_dots(n);
+          if dots_lack == 1 { dots_done(DOTS_NONE); return; }
+          dots_colours = movie[at] == 3 ? zext(movie[at + 5], 32) + 1 : 0;
+          part_from = at + (movie[at] == 3 ? 32'd6 : 32'd5);
+          part_to = 0;
+          part_wrapped = 1;
+          part_limit = UNPACKED;
+          part_task = 1;
+          dots_part = 1;
+        } else if tag_code == 6 && tables_read != 1 + zext(char_movie[id], 8) && mo_tables[char_movie[id]] != 0 {
+          tables_read = 1 + zext(char_movie[id], 8);
+          picture_from = mo_tables[char_movie[id]];
+          picture_limit = mo_tables_end[char_movie[id]];
+          picture_to = 0;
+          picture_task = 1;
+          dots_part = 2;
+        } else {
+          // A copy of the data for its opacity comes after the picture in some.
+          picture_from = tag_code == 35 ? at + 4 : (tag_code == 90 ? at + 6 : at);
+          picture_limit = tag_code == 35 ? at + 4 + le32(at) : (tag_code == 90 ? at + 6 + le32(at) : char_end[id]);
+          picture_to = dots_n;
+          picture_task = 1;
+          dots_part = 3;
+        }
+      }
+      2 => { if picture_task == 0 { dots_part = 0; } }
+      3 => {
+        if picture_task == 0 && picture_wide == 0 {
+          // It may not have had room.
+          let had: u32 = dots_n;
+          pack_dots();
+          if dots_n == had || movie[picture_from] != 0xFF { dots_done(DOTS_NONE); return; }
+          dots_part = 0;
+        } else if picture_task == 0 {
+          dots_w = picture_wide;
+          dots_h = picture_high;
+          dots_at = dots_n;
+          dots_row = 0;
+          dots_clear = 0;
+          if picture_wide > 32767 || picture_high > 32767 { dots_done(DOTS_NONE); return; }
+          if (tag_code == 35 || tag_code == 90) && picture_limit + 2 < char_end[id] {
+            part_from = picture_limit;
+            part_to = 0;
+            part_wrapped = 1;
+            part_limit = UNPACKED;
+            part_task = 1;
+            dots_part = 4;
+          } else {
+            dots_n = dots_at + dots_w * dots_h;
+            dots_done(dots_word(dots_w, dots_h, 0, dots_at));
+          }
+        }
+      }
+      4 => {
+        if part_task == 0 {
+          if dots_row >= dots_h {
+            dots_n = dots_at + dots_w * dots_h;
+            dots_done(dots_word(dots_w, dots_h, dots_clear, dots_at));
+            return;
+          }
+          for x: u32 in 0..32768 {
+            if x < dots_w {
+              let i: u32 = dots_row * dots_w + x;
+              let o: u8 = i < part_to ? unpacked[i] : 8'hFF;
+              if o != 255 {
+                dots_clear = 1;
+                let v: u32 = bitmap_dots[dots_at + i];
+                bitmap_dots[dots_at + i] = cat(o, lower_of(v[23:16], o), lower_of(v[15:8], o), lower_of(v[7:0], o));
+              }
+            }
+          }
+          dots_row = dots_row + 1;
+        }
+      }
+      1 => {
+        if part_task == 0 {
+          let colours_n: u32 = dots_colours * (has_a == 1 ? 32'd4 : 32'd3);
+          for i: u32 in 0..2 {
+            if dots_row >= dots_h {
+              dots_n = dots_at + dots_w * dots_h;
+              dots_done(dots_word(dots_w, dots_h, dots_clear, dots_at));
+              return;
+            }
+            let line_size: u32 = dots_kind == 5 ? dots_w * 4 : (dots_kind == 4 ? (dots_w * 2 + 3) & 0xFFFFFFFC : (dots_w + 3) & 0xFFFFFFFC);
+            let from_row: u32 = colours_n + dots_row * line_size;
+            for x: u32 in 0..32768 {
+              if x < dots_w {
+                var v: u32 = 0;
+                if dots_kind == 5 {
+                  let q: u32 = from_row + x * 4;
+                  v = cat(has_a == 1 ? unpacked[q] : 8'hFF, unpacked[q + 1], unpacked[q + 2], unpacked[q + 3]);
+                } else if dots_kind == 4 {
+                  let q: u16 = cat(unpacked[from_row + x * 2], unpacked[from_row + x * 2 + 1]);
+                  v = opaque(cat(q[14:10], q[14:12]), cat(q[9:5], q[9:7]), cat(q[4:0], q[4:2]));
+                } else {
+                  let k: u32 = zext(unpacked[from_row + x], 32);
+                  if k < dots_colours {
+                    if has_a == 1 { v = cat(unpacked[k * 4 + 3], unpacked[k * 4], unpacked[k * 4 + 1], unpacked[k * 4 + 2]); } else { v = opaque(unpacked[k * 3], unpacked[k * 3 + 1], unpacked[k * 3 + 2]); }
+                  }
+                }
+                if v[31:24] != 255 { dots_clear = 1; }
+                bitmap_dots[dots_at + dots_row * dots_w + x] = v;
+              }
+            }
+            dots_row = dots_row + 1;
+          }
+        }
+      }
+      _ => { dots_part = 0; }
+    }
+  }
+
+  // ----- BitmapData -------------------------------------------------------------------------------------------------
+
+  mem dots_live: u2[65536];    // whether a number is given to a BitmapData, 1, and when it was last found in use, 2 and 3
+  reg dots_next: u32;
+  reg dots_tried: u1;          // the heap was searched for those that are no longer in use
+  // Gives the number `made_id` to a BitmapData of n pixels, or 0 if there is no room, or none yet.
+  reg made_id: u17;
+  proc give_dots(w: u32, h: u32) {
+    let n: u32 = w * h;
+    made_id = 0;
+    make_dots(n);
+    if dots_lack == 0 {
+      for i: u32 in 0..65536 {
+        let k: u32 = (dots_next + i) & 0xFFFF;
+        if made_id == 0 && dots_live[k] == 0 && k != 0 { found_id(k); }
+        if made_id != 0 {
+          dots_next = k + 1;
+          dots_live[k] = 1;
+          char_dots[made_id] = dots_word(w, h, 1, dots_at);
+          dots_n = dots_n + n;
+          note_dots(made_id);
+          dots_tried = 0;
+          return;
+        }
+      }
+    }
+    if dots_tried == 1 { dots_tried = 0; return; }
+    // Those that no program can find any more are free after the heap has been searched.
+    dots_tried = 1;
+    want = 0;
+    room_then = doing;
+    begin_marking();
+    ready = 0;
+    pc = act;
+  }
+  proc found_id(k: u32) { made_id = cat(1'b1, k[15:0]); }
+  proc mark_dots(o: u32) { if val[o + 3][16] == 1 { dots_live[val[o + 3][15:0]] = cat(1'b1, live); } }
+  proc drop_dots() {
+    for k: u32 in 1..65536 {
+      if dots_live[k][1] == 1 && dots_live[k][0] != live || dots_live[k] == 1 { free_dots(cat(1'b1, k[15:0])); }
+    }
+  }
+  proc free_dots(id: u17) {
+    dots_live[id[15:0]] = 0;
+    char_dots[id] = 0;
+  }
+
+  fn times_255(c: u32, a: u32) -> u32 { return (c * a + 127) / 255; }
+  // A colour as programs give it, as it is kept.
+  fn kept_colour(c: u32, clear_: u1) -> u32 {
+    let a: u32 = clear_ == 1 ? c >> 24 : 255;
+    if a == 255 { return c | 0xFF000000; }
+    return (a << 24) | (times_255((c >> 16) & 255, a) << 16) | (times_255((c >> 8) & 255, a) << 8) | times_255(c & 255, a);
+  }
+  // And back.
+  fn given_colour(c: u32) -> u32 {
+    if c[31:24] == 255 { return c; }
+    let f: u32 = UNDO_OPACITY[c[31:24]];
+    return cat(c[31:24], ((zext(c[23:16], 32) * f + 0x8000) >> 16)[7:0], ((zext(c[15:8], 32) * f + 0x8000) >> 16)[7:0], ((zext(c[7:0], 32) * f + 0x8000) >> 16)[7:0]);
+  }
+  fn over_colour(d: u32, s: u32) -> u32 {
+    let rest: u32 = 256 - (s >> 24);
+    return cat(s[31:24] + ((zext(d[31:24], 32) * rest) >> 8)[7:0], s[23:16] + ((zext(d[23:16], 32) * rest) >> 8)[7:0], s[15:8] + ((zext(d[15:8], 32) * rest) >> 8)[7:0],
+      s[7:0] + ((zext(d[7:0], 32) * rest) >> 8)[7:0]);
+  }
+
+  // The BitmapData that is worked on, and one that is read.
+  reg o_at: u32;
+  reg o_w: u32;
+  reg o_h: u32;
+  reg o_clear: u1;
+  reg s_first: u32;
+  reg s_w: u32;
+  reg s_h: u32;
+  reg s_clear: u1;
+  proc work_on(o: u32) {
+    let w: u64 = dots_of(o);
+    o_at = w[31:0];
+    o_w = zext(w[46:32], 32);
+    o_h = zext(w[61:47], 32);
+    o_clear = w[62];
+  }
+  proc read_from(o: u32) {
+    let w: u64 = dots_of(o);
+    s_first = w[31:0];
+    s_w = zext(w[46:32], 32);
+    s_h = zext(w[61:47], 32);
+    s_clear = w[62];
+  }
+  // A rectangle of it: four numbers from word a on. The sides are rounded, not the width.
+  reg q_x: u32;
+  reg q_y: u32;
+  reg q_w: u32;
+  reg q_h: u32;
+  fn nearest_even(v: u64) -> u32 { return wrap(f64_whole(v, 3)); }
+  proc read_rect(a: u32) {
+    q_x = nearest_even(val[a]);
+    q_y = nearest_even(val[a + 1]);
+    q_w = nearest_even(f64_add(val[a], val[a + 2])) - q_x;
+    q_h = nearest_even(f64_add(val[a + 1], val[a + 3])) - q_y;
+  }
+  // The rectangle, made to lie within one of w x h.
+  proc cut_rect(w: u32, h: u32) {
+    let r: u32 = lesser(q_x + (q_w[31] == 1 ? 0 : q_w), w);
+    let b: u32 = lesser(q_y + (q_h[31] == 1 ? 0 : q_h), h);
+    q_x = greater(q_x, 0);
+    q_y = greater(q_y, 0);
+    q_w = greater(r - q_x, 0);
+    q_h = greater(b - q_y, 0);
+    if q_w == 0 || q_h == 0 { q_w = 0; q_h = 0; }
+  }
+  fn lesser(a: u32, b: u32) -> u32 { return slt(a, b) == 1 ? a : b; }
+  fn greater(a: u32, b: u32) -> u32 { return sgt(a, b) == 1 ? a : b; }
+  // The part of the rectangle in the source that has a place in the target, whose place for its corner is t_x, t_y.
+  reg t_x: u32;
+  reg t_y: u32;
+  fn place_of(v: u64) -> u32 { return is_nan(v) == 1 ? 0x80000000 : trunc_i32(v); }
+  proc read_copy(a: u32) {
+    work_on(ref(a));
+    read_from(ref(a + 1));
+    read_rect(a + 2);
+    t_x = place_of(val[a + 6]);
+    t_y = place_of(val[a + 7]);
+    let left_: u32 = greater(greater(0 - q_x, 0 - t_x), 0);
+    let top_: u32 = greater(greater(0 - q_y, 0 - t_y), 0);
+    let right_: u32 = lesser(lesser(s_w - q_x, o_w - t_x), q_w);
+    let bottom_: u32 = lesser(lesser(s_h - q_y, o_h - t_y), q_h);
+    q_x = q_x + left_;
+    t_x = t_x + left_;
+    q_y = q_y + top_;
+    t_y = t_y + top_;
+    q_w = greater(right_ - left_, 0);
+    q_h = greater(bottom_ - top_, 0);
+    if q_w == 0 || q_h == 0 { q_w = 0; q_h = 0; }
+  }
+  // The rows of it, and the pixels of each, go this way round when both are the same bitmap, so that what is yet to be read is not written.
+  reg backwards: u1;
+  proc copy_step(how: u32, a: u32) {
+    if q_w == 0 { return; }
+    backwards = sge(t_y, q_y) == 1 && sge(t_x, q_x) == 1;
+    for j: u32 in 0..32768 {
+      if j >= q_h { return; }
+      let y: u32 = backwards == 1 ? q_h - 1 - j : j;
+      if how == 0 || how == 1 { copy_pixels(s_first + (q_y + y) * s_w + q_x, o_at + (t_y + y) * o_w + t_x, how[0]); }
+      else { change_pixels(s_first + (q_y + y) * s_w + q_x, o_at + (t_y + y) * o_w + t_x, how, a); }
+    }
+  }
+  proc copy_pixels(from: u32, to: u32, blends: u1) {
+    let n: u32 = q_w;
+    if backwards == 1 {
+      for i: u32 in 1..8193 {
+        if i > n { return; }
+        copy_pixel(from + n - i, to + n - i, blends);
+      }
+    } else if blends == 0 && (o_clear == 1 || s_clear == 0) {
+      for i: u32 in 0..32768 {
+        if i >= n { return; }
+        bitmap_dots[to + i] = bitmap_dots[from + i];
+      }
+    } else {
+      for i: u32 in 0..32768 {
+        if i >= n { return; }
+        copy_pixel(from + i, to + i, blends);
+      }
+    }
+  }
+  proc copy_pixel(from: u32, to: u32, blends: u1) {
+    let s: u32 = bitmap_dots[from];
+    if blends == 1 && s_clear == 1 {
+      if s == 0 { return; }
+      bitmap_dots[to] = s[31:24] == 255 ? s : (o_clear == 1 ? over_colour(bitmap_dots[to], s) : over_colour(bitmap_dots[to], s) | 0xFF000000);
+    } else {
+      bitmap_dots[to] = o_clear == 0 && s_clear == 1 ? given_colour(s) | 0xFF000000 : s;
+    }
+  }
+  const BY_CHANNEL: u32 = 2;   // one of its four numbers is put in place of one
+  const BY_LIMIT: u32 = 3;     // it is compared with a number
+  const BY_PARTS: u32 = 4;     // some of each
+  const BY_TABLE: u32 = 5;     // the numbers are looked up
+  const BY_OPACITY: u32 = 6;   // the opacity is another bitmap's
+  reg counted: u32;
+  proc change_pixels(from: u32, to: u32, how: u32, a: u32) {
+    for i: u32 in 0..32768 {
+      if i >= q_w { return; }
+      let k: u32 = backwards == 1 ? q_w - 1 - i : i;
+      change_pixel(from + k, to + k, how, a, k);
+    }
+  }
+  fn channel_shift(which: u32) -> u32 {
+    match which {
+      1 => { return 16; }
+      2 => { return 8; }
+      4 => { return 0; }
+      8 => { return 24; }
+      _ => { return 32; }
+    }
+  }
+  fn part_mixed(s: u32, d: u32, m: u32) -> u8 {
+    return ((s * m + d * (256 - m)) >> 8)[7:0];
+  }
+  mem lookup: u32[1024];
+  proc change_pixel(from: u32, to: u32, how: u32, a: u32, k: u32) {
+    let raw: u32 = bitmap_dots[from];
+    let s: u32 = given_colour(raw);
+    match how {
+      BY_CHANNEL => {
+        let one: u32 = channel_shift(int_of(a + 8));
+        let other: u32 = channel_shift(int_of(a + 9));
+        if other == 32 { return; }
+        let v: u32 = one == 32 ? 0 : (s >> one) & 255;
+        bitmap_dots[to] = kept_colour((given_colour(bitmap_dots[to]) & ~(255 << other)) | (v << other), o_clear);
+      }
+      BY_LIMIT => {
+        let mask: u32 = int_of(a + 11);
+        let x: u32 = raw & mask;
+        let y: u32 = int_of(a + 9) & mask;
+        var is_so: u1 = 0;
+        match int_of(a + 8) {
+          0 => { is_so = x == y; }
+          1 => { is_so = x != y; }
+          2 => { is_so = x < y; }
+          3 => { is_so = x <= y; }
+          4 => { is_so = x > y; }
+          _ => { is_so = x >= y; }
+        }
+        if is_so == 1 {
+          counted = counted + 1;
+          bitmap_dots[to] = kept_colour(int_of(a + 10), 1);
+        } else if truth(a + 12) == 1 { bitmap_dots[to] = raw; }
+      }
+      BY_PARTS => {
+        let d: u32 = given_colour(bitmap_dots[to]);
+        bitmap_dots[to] = kept_colour(cat(part_mixed(s >> 24, d >> 24, int_of(a + 11)), part_mixed((s >> 16) & 255, (d >> 16) & 255, int_of(a + 8)),
+          part_mixed((s >> 8) & 255, (d >> 8) & 255, int_of(a + 9)), part_mixed(s & 255, d & 255, int_of(a + 10))), o_clear);
+      }
+      BY_TABLE => {
+        bitmap_dots[to] = kept_colour(lookup[zext(s[23:16], 32)] + lookup[256 + zext(s[15:8], 32)] + lookup[512 + zext(s[7:0], 32)] + lookup[768 + zext(s[31:24], 32)], o_clear);
+      }
+      _ => { }
+    }
+  }
+  // Copies pixels with the opacity that a third bitmap has.
+  proc copy_masked(a: u32) {
+    // 8 the third, 9 and 10 its place, 11 whether what is there shows through.
+    let m: u64 = dots_of(ref(a + 8));
+    let right_: u32 = int_of(a + 9) - nearest_even(val[a + 2]);
+    let down_: u32 = int_of(a + 10) - nearest_even(val[a + 3]);
+    for j: u32 in 0..32768 {
+      if j >= q_h { return; }
+      mask_row(j, m, q_x + right_, q_y + down_ + j, truth(a + 11));
+    }
+  }
+  proc mask_row(j: u32, m: u64, mx: u32, my: u32, blends: u1) {
+    if my >= zext(m[61:47], 32) { return; }
+    for i: u32 in 0..32768 {
+      if i >= q_w { return; }
+      let to: u32 = o_at + (t_y + j) * o_w + t_x + i;
+      let s: u32 = bitmap_dots[s_first + (q_y + j) * s_w + q_x + i];
+      var o: u32 = s_clear == 1 ? s >> 24 : 255;
+      if mx + i < zext(m[46:32], 32) {
+        if m[62] == 1 {
+          let v: u32 = bitmap_dots[m[31:0] + my * zext(m[46:32], 32) + mx + i] >> 24;
+          o = v == 255 ? o : (v * o) >> 8;
+        }
+        let new: u32 = kept_colour(cat(o[7:0], undone(s[23:16], s[31:24]), undone(s[15:8], s[31:24]), undone(s[7:0], s[31:24])), 1);
+        bitmap_dots[to] = blends == 1 || o_clear == 0 ? over_colour(bitmap_dots[to], new) : new;
+      }
+    }
+  }
+  fn undone(c: u8, a: u8) -> u8 { return a == 0 ? (c == 0 ? 0 : 255) : lesser((zext(c, 32) * 255 + (zext(a, 32) >> 1)) / zext(a, 32), 255)[7:0]; }
+
+  proc fill_pixels(c: u32) {
+    for j: u32 in 0..32768 { if j < q_h { fill_row(o_at + (q_y + j) * o_w + q_x, c); } else { return; } }
+  }
+  proc fill_row(from: u32, c: u32) { for i: u32 in 0..32768 { if i < q_w { bitmap_dots[from + i] = c; } else { return; } } }
+  // From a pixel on, all that has its colour and is beside another that has it.
+  proc flood(x: u32, y: u32, c: u32) {
+    if x >= o_w || y >= o_h { return; }
+    let was: u32 = bitmap_dots[o_at + y * o_w + x];
+    if was == c { return; }
+    let n: u32 = o_w * o_h;
+    // Those that are to be looked at are kept as a list in the room behind all bitmaps, or, where that is too small, sought again and again.
+    bitmap_dots[o_at + y * o_w + x] = c;
+    var top_: u32 = dots_n;
+    bitmap_dots[top_] = y * o_w + x;
+    top_ = top_ + 1;
+    for i: u32 in 0..DOTS {
+      if top_ == dots_n { return; }
+      top_ = top_ - 1;
+      let p: u32 = bitmap_dots[top_];
+      let px: u32 = p % o_w;
+      if px != 0 && bitmap_dots[o_at + p - 1] == was && top_ < DOTS { bitmap_dots[o_at + p - 1] = c; bitmap_dots[top_] = p - 1; top_ = top_ + 1; }
+      if px != o_w - 1 && bitmap_dots[o_at + p + 1] == was && top_ < DOTS { bitmap_dots[o_at + p + 1] = c; bitmap_dots[top_] = p + 1; top_ = top_ + 1; }
+      if p >= o_w && bitmap_dots[o_at + p - o_w] == was && top_ < DOTS { bitmap_dots[o_at + p - o_w] = c; bitmap_dots[top_] = p - o_w; top_ = top_ + 1; }
+      if p + o_w < n && bitmap_dots[o_at + p + o_w] == was && top_ < DOTS { bitmap_dots[o_at + p + o_w] = c; bitmap_dots[top_] = p + o_w; top_ = top_ + 1; }
+    }
+  }
+
+  reg seed: u32;
+  fn next_seed(s: u32) -> u32 { return (zext(s, 64) * 16807 % 2147483647)[31:0]; }
+  proc some_part(low_: u32, high_: u32) {
+    seed = next_seed(seed);
+    counted = low_ + seed % (high_ - low_ + 1);
+  }
+  proc make_noise(low_: u32, high_: u32, channels: u32, gray_: u1) {
+    for p: u32 in 0..16777216 {
+      if p >= o_w * o_h { return; }
+      var c: u32 = 0;
+      if gray_ == 1 {
+        some_part(low_, high_);
+        c = counted * 0x10101;
+      } else {
+        if channels[0] == 1 { some_part(low_, high_); c = counted << 16; }
+        if channels[1] == 1 { some_part(low_, high_); c = c | (counted << 8); }
+        if channels[2] == 1 { some_part(low_, high_); c = c | counted; }
+      }
+      if o_clear == 1 && channels[3] == 1 { some_part(low_, high_); } else { counted = 255; }
+      bitmap_dots[o_at + p] = kept_colour((counted << 24) | c, o_clear);
+    }
+  }
+
+  // Noise of Perlin's kind: at each whole place there is a direction, in between it is mixed.
+  mem turn_: u16[514];
+  mem way_x: u64[2056];
+  mem way_y: u64[2056];
+  proc start_perlin(seed0: u32) {
+    var s: u64 = sext(seed0, 64);
+    if s[63] == 1 || s == 0 { s = (0 - s) % 2147483646 + 1; }
+    if s > 2147483646 { s = 2147483646; }
+    seed = s[31:0];
+    for k: u32 in 0..4 {
+      for i: u32 in 0..256 {
+        turn_[i] = i[15:0];
+        seed = next_seed(seed);
+        let x: u64 = f64_scale(f64_from_i32((seed & 511) - 256), 0 - 8);
+        seed = next_seed(seed);
+        let y: u64 = f64_scale(f64_from_i32((seed & 511) - 256), 0 - 8);
+        let l: u64 = f64_sqrt(f64_add(f64_mul(x, x), f64_mul(y, y)));
+        way_x[k * 514 + i] = f64_div(x, l);
+        way_y[k * 514 + i] = f64_div(y, l);
+      }
+    }
+    for z: u32 in 1..256 {
+      let i: u32 = 256 - z;
+      let k: u16 = turn_[i];
+      seed = next_seed(seed);
+      let j: u32 = seed & 255;
+      turn_[i] = turn_[j];
+      turn_[j] = k;
+    }
+    for i: u32 in 0..258 {
+      turn_[256 + i] = turn_[i];
+      for k: u32 in 0..4 {
+        way_x[k * 514 + 256 + i] = way_x[k * 514 + i];
+        way_y[k * 514 + 256 + i] = way_y[k * 514 + i];
+      }
+    }
+  }
+  reg f_x: u64;                // how often it changes along a pixel
+  reg f_y: u64;
+  reg edges_fit: u1;                // its opposite edges fit together
+  proc fit_edges() {
+    let w: u64 = f64_from_i32(o_w);
+    let h: u64 = f64_from_i32(o_h);
+    if f_x[62:0] != 0 {
+      let lo: u64 = f64_div(f64_whole(f64_mul(w, f_x), 1), w);
+      let hi: u64 = f64_div(f64_whole(f64_mul(w, f_x), 0), w);
+      f_x = f64_lt(f64_div(f_x, lo), f64_div(hi, f_x)) == 1 ? lo : hi;
+    }
+    if f_y[62:0] != 0 {
+      let lo: u64 = f64_div(f64_whole(f64_mul(h, f_x), 1), h);
+      let hi: u64 = f64_div(f64_whole(f64_mul(h, f_y), 0), h);
+      f_y = f64_lt(f64_div(f_y, lo), f64_div(hi, f_y)) == 1 ? lo : hi;
+    }
+  }
+  fn curve(t: u64) -> u64 { return f64_mul(f64_mul(t, t), f64_sub(0x4008000000000000, f64_mul(0x4000000000000000, t))); }
+  fn mix(t: u64, a: u64, b: u64) -> u64 { return f64_add(a, f64_mul(t, f64_sub(b, a))); }
+  fn along(k: u32, i: u32, x: u64, y: u64) -> u64 { return f64_add(f64_mul(x, way_x[k * 514 + i]), f64_mul(y, way_y[k * 514 + i])); }
+  fn wave(k: u32, x: u64, y: u64, w: u32, h: u32) -> u64 {
+    let tx: u64 = f64_add(x, 0x40B0000000000000);
+    let ty: u64 = f64_add(y, 0x40B0000000000000);
+    var x0: u32 = trunc_i32(tx);
+    var y0: u32 = trunc_i32(ty);
+    let rx: u64 = f64_sub(tx, f64_from_i32(x0));
+    let ry: u64 = f64_sub(ty, f64_from_i32(y0));
+    var x1: u32 = x0 + 1;
+    var y1: u32 = y0 + 1;
+    if edges_fit == 1 {
+      if sge(x0, 4096 + w) == 1 { x0 = x0 - w; }
+      if sge(x1, 4096 + w) == 1 { x1 = x1 - w; }
+      if sge(y0, 4096 + h) == 1 { y0 = y0 - h; }
+      if sge(y1, 4096 + h) == 1 { y1 = y1 - h; }
+    }
+    let i: u32 = zext(turn_[x0 & 255], 32);
+    let j: u32 = zext(turn_[x1 & 255], 32);
+    let sx: u64 = curve(rx);
+    let bx: u64 = f64_sub(rx, 0x3FF0000000000000);
+    let by_: u64 = f64_sub(ry, 0x3FF0000000000000);
+    let a: u64 = mix(sx, along(k, zext(turn_[i + (y0 & 255)], 32), rx, ry), along(k, zext(turn_[j + (y0 & 255)], 32), bx, ry));
+    let b: u64 = mix(sx, along(k, zext(turn_[i + (y1 & 255)], 32), rx, by_), along(k, zext(turn_[j + (y1 & 255)], 32), bx, by_));
+    return mix(curve(ry), a, b);
+  }
+  // `offsets` is an array: how far each octave is moved right, and down.
+  fn waves(k: u32, x: u64, y: u64, octaves: u32, smooth_: u1, offsets: u32) -> u64 {
+    var sum: u64 = 0;
+    var w: u32 = trunc_i32(f64_add(f64_mul(f64_from_i32(o_w), f_x), 0x3FE0000000000000));
+    var h: u32 = trunc_i32(f64_add(f64_mul(f64_from_i32(o_h), f_y), 0x3FE0000000000000));
+    for i: u32 in 0..1024 {
+      if i >= octaves { return sum; }
+      let v: u64 = wave(k, f64_scale(f64_mul(f64_add(x, item(offsets, i * 2)), f_x), i), f64_scale(f64_mul(f64_add(y, item(offsets, i * 2 + 1)), f_y), i), w, h);
+      sum = f64_add(sum, f64_scale(smooth_ == 1 ? v : cat(1'b0, v[62:0]), 0 - i));
+      w = w * 2;
+      h = h * 2;
+    }
+    return sum;
+  }
+  fn wave_part(v: u64, smooth_: u1) -> u32 {
+    let n: u64 = smooth_ == 1 ? f64_scale(f64_add(f64_add(f64_mul(v, 0x406FE00000000000), 0x406FE00000000000), 0x3FE0000000000000), 0 - 1) : f64_add(f64_mul(v, 0x406FE00000000000), 0x3FE0000000000000);
+    let w: u32 = f64_lt(0x40F0000000000000, n) == 1 ? 255 : trunc_i32(n);
+    return w[31] == 1 ? 0 : (w > 255 ? 255 : w);
+  }
+  reg perlin_row: u32;
+  proc make_perlin(a: u32) {
+    // 1 and 2 how wide and high a wave is, 3 octaves, 4 the seed, 5 whether edges fit, 6 whether smooth, 7 channels, 8 whether gray, 9 the offsets.
+    let octaves: u32 = int_of(a + 3);
+    let smooth_: u1 = truth(a + 6);
+    let channels: u32 = int_of(a + 7);
+    let offsets: u32 = ref(a + 9);
+    let y: u64 = f64_from_i32(perlin_row);
+    for i: u32 in 0..32768 {
+      if i >= o_w { return; }
+      let x: u64 = f64_from_i32(i);
+      var c: u32 = 0;
+      if truth(a + 8) == 1 {
+        c = wave_part(waves(0, x, y, octaves, smooth_, offsets), smooth_) * 0x10101;
+        c = c | (channels[3] == 1 ? wave_part(waves(1, x, y, octaves, smooth_, offsets), smooth_) : 255) << 24;
+      } else {
+        var k: u32 = 0;
+        if channels[0] == 1 { c = wave_part(waves(k, x, y, octaves, smooth_, offsets), smooth_) << 16; k = k + 1; }
+        if channels[1] == 1 { c = c | (wave_part(waves(k, x, y, octaves, smooth_, offsets), smooth_) << 8); k = k + 1; }
+        if channels[2] == 1 { c = c | wave_part(waves(k, x, y, octaves, smooth_, offsets), smooth_); k = k + 1; }
+        c = c | (channels[3] == 1 ? wave_part(waves(k, x, y, octaves, smooth_, offsets), smooth_) : 255) << 24;
+      }
+      bitmap_dots[o_at + perlin_row * o_w + i] = o_clear == 1 ? c : c | 0xFF000000;
+    }
+  }
+
+  // A pixel after another, in an order that seems to have none.
+  proc dissolve(a: u32) {
+    // 8 the seed, 9 how many pixels, 10 a colour that is used if source and target are the same.
+    let all: u32 = q_w * q_h;
+    var n: u32 = int_of(a + 9);
+    if sgt(n, all) == 1 { n = all; }
+    var bits_: u32 = 0;
+    for i: u32 in 0..32 { if ((all < 2 ? 1 : all - 1) >> i) != 0 { bits_ = i + 1; } }
+    bits_ = bits_ + (bits_ & 1);
+    let half_: u32 = bits_ >> 1;
+    let equal: u1 = o_at == s_first;
+    let c: u32 = kept_colour(int_of(a + 10), o_clear);
+    var k: u32 = int_of(a + 8);
+    k = k[31] == 1 ? 0 - ((0 - k) & ((1 << bits_) - 1)) : k & ((1 << bits_) - 1);
+    dissolve_one(0, equal, c);
+    var done: u32 = 0;
+    for i: u32 in 0..67108864 {
+      if sge(done, n) == 1 { counted = k; return; }
+      k = (k + 1) & ((1 << bits_) - 1);
+      let low_: u32 = k & ((1 << half_) - 1);
+      let p: u32 = (((k >> half_) ^ ((low_ * low_ + 1) & ((1 << half_) - 1))) << half_) | low_;
+      if p != 0 && p < all || all == 1 {
+        dissolve_one(all == 1 ? 0 : p, equal, c);
+        done = done + 1;
+      }
+    }
+  }
+  proc dissolve_one(p: u32, one_place: u1, c: u32) {
+    let x: u32 = p % q_w;
+    let y: u32 = p / q_w;
+    bitmap_dots[o_at + (t_y + y) * o_w + t_x + x] = one_place == 1 ? c : bitmap_dots[s_first + (q_y + y) * s_w + q_x + x];
+  }
+
+  proc compare_with(a: u32) {
+    // 0 and 1 are compared, 2 gets the difference. All are of one size.
+    work_on(ref(a + 2));
+    read_from(ref(a));
+    let other: u32 = dots_of(ref(a + 1))[31:0];
+    counted = 0;
+    for p: u32 in 0..16777216 {
+      if p >= o_w * o_h { return; }
+      let x: u32 = given_colour(bitmap_dots[s_first + p]);
+      let y: u32 = given_colour(bitmap_dots[other + p]);
+      var d: u32 = 0;
+      if x != y {
+        counted = 1;
+        d = x[23:0] == y[23:0] ? zext(x[31:24] - y[31:24], 32) * 0x1010101 : cat(8'hFF, x[23:16] - y[23:16], x[15:8] - y[15:8], x[7:0] - y[7:0]);
+      }
+      bitmap_dots[o_at + p] = d;
+    }
+  }
+  proc find_colour(mask0: u32, c0: u32, wanted_: u1) {
+    let mask: u32 = o_clear == 1 ? mask0 : mask0 | 0xFF000000;
+    let c: u32 = kept_colour(c0, o_clear);
+    q_x = o_w;
+    q_y = o_h;
+    q_w = 0;
+    q_h = 0;
+    for p: u32 in 0..16777216 {
+      if p >= o_w * o_h { return; }
+      if ((bitmap_dots[o_at + p] & mask) == c) == wanted_ {
+        let x: u32 = p % o_w;
+        let y: u32 = p / o_w;
+        if x < q_x { q_x = x; }
+        if y < q_y { q_y = y; }
+        if x > q_w { q_w = x; }
+        if y > q_h { q_h = y; }
+      }
+    }
+  }
+  // Whether a pixel of the rectangle is as opaque as l, and the one at the same place of the source as m.
+  fn row_touches(j: u32, l: u32, m: u32, both: u1) -> u1 {
+    for i: u32 in 0..32768 {
+      if i >= q_w { return 0; }
+      if (bitmap_dots[o_at + (q_y + j) * o_w + q_x + i] >> 24) >= l && (both == 0 || (bitmap_dots[s_first + (t_y + j) * s_w + t_x + i] >> 24) >= m) { return 1; }
+    }
+    return 0;
+  }
+  fn dots_touch(l: u32, m: u32, both: u1) -> u1 {
+    for j: u32 in 0..32768 {
+      if j >= q_h { return 0; }
+      if row_touches(j, l, m, both) == 1 { return 1; }
+    }
+    return 0;
+  }
+  proc colour_pixels(mul: u64, plus: u64) {
+    for j: u32 in 0..32768 { if j < q_h { colour_row(o_at + (q_y + j) * o_w + q_x, mul, plus); } else { return; } }
+  }
+  proc colour_row(from: u32, mul: u64, plus: u64) {
+    for i: u32 in 0..32768 {
+      if i >= q_w { return; }
+      bitmap_dots[from + i] = kept_colour(changed_colour(given_colour(bitmap_dots[from + i]), mul, plus), o_clear);
+    }
+  }
+
+  // Pixels to or from a ByteArray, from byte `n_at` on, or the elements of a list.
+  proc bytes_row(j: u32, o: u32, first_at: u32, low_first: u1, writes: u1) {
+    let from: u32 = o_at + (q_y + j) * o_w + q_x;
+    for i: u32 in 0..32768 {
+      if i >= q_w { return; }
+      let p: u32 = first_at + i * 4;
+      if writes == 1 {
+        if p + 4 > bytes_length(o) { return; }
+        bitmap_dots[from + i] = kept_colour(low_first == 1 ? cat(byte_at(o, p + 3), byte_at(o, p + 2), byte_at(o, p + 1), byte_at(o, p)) : cat(byte_at(o, p), byte_at(o, p + 1), byte_at(o, p + 2), byte_at(o, p + 3)), o_clear);
+      } else {
+        let c: u32 = given_colour(bitmap_dots[from + i]);
+        set_byte(o, p, low_first == 1 ? c[7:0] : c[31:24]);
+        set_byte(o, p + 1, low_first == 1 ? c[15:8] : c[23:16]);
+        set_byte(o, p + 2, low_first == 1 ? c[23:16] : c[15:8]);
+        set_byte(o, p + 3, low_first == 1 ? c[31:24] : c[7:0]);
+      }
+    }
+  }
+  proc list_row(j: u32, o: u32, writes: u1) {
+    let from: u32 = o_at + (q_y + j) * o_w + q_x;
+    let first_: u32 = ref(o + 3) + 2 + j * q_w;
+    for i: u32 in 0..32768 {
+      if i >= q_w { return; }
+      if writes == 1 { bitmap_dots[from + i] = kept_colour(wrap(val[first_ + i]), o_clear); }
+      else { set_num(first_ + i, f64_from_int(0, zext(given_colour(bitmap_dots[from + i]), 64))); }
+    }
+  }
+
+  // ----- filters ----------------------------------------------------------------------------------------------------
+
+  // The filters of a display object, as filters.ugm reads them.
+  mem d_effects: u32[SLOTS];
+  // Those that the movie gives are made into the same.
+  proc read_filters(d: u16) {
+    var p: u32 = d_filters[d];
+    let n: u32 = zext(movie[p], 32);
+    p = p + 1;
+    if free_end - free_at < 1024 { return; }
+    make(BLOCK, 1);
+    let b: u32 = made;
+    end_of_row = b + 1;
+    for i: u32 in 0..32 {
+      if i < n && free_end - free_at >= 64 {
+        read_filter(p);
+        p = next_filter;
+      }
+    }
+    val[b] = zext(end_of_row - b, 64);
+    free_at = end_of_row;
+    d_effects[d] = b;
+  }
+  reg end_of_row: u32;
+  reg next_filter: u32;
+  proc add_number(v: u64) {
+    set(end_of_row, NUM, v);
+    end_of_row = end_of_row + 1;
+    free_at = end_of_row;
+  }
+  proc add_kind(kind: u32, n: u32) {
+    set(end_of_row, RAW, zext(kind, 64));
+    set(end_of_row + 1, NUM, f64_from_i32(n));
+    end_of_row = end_of_row + 2;
+  }
+  proc add_bit(b: u1) { add_number(b == 1 ? 0x3FF0000000000000 : 0); }
+  fn fixed_at(p: u32) -> u64 { return f64_scale(f64_from_i32(le32(p)), 0 - 16); }
+  fn short_fixed(p: u32) -> u64 { return f64_scale(f64_from_i32(sext(le16(p), 32)), 0 - 8); }
+  fn colour_number(p: u32) -> u64 { return f64_from_int(0, zext(cat(movie[p + 3], movie[p], movie[p + 1], movie[p + 2]), 64)); }
+  proc add_way(angle: u64, far: u64) {
+    add_number(f64_mul(f64_cos(angle), far));
+    add_number(f64_mul(f64_sin(angle), far));
+  }
+  proc read_filter(at: u32) {
+    let p: u32 = at + 1;
+    match movie[at] {
+      0 => {
+        let f: u8 = movie[p + 22];
+        add_kind(2, 12);
+        add_number(colour_number(p));
+        add_number(fixed_at(p + 4));
+        add_number(fixed_at(p + 8));
+        add_number(short_fixed(p + 20));
+        add_number(f64_from_i32(zext(f[4:0], 32)));
+        add_bit(f[7]);
+        add_bit(f[6]);
+        add_bit(!f[5]);
+        add_way(fixed_at(p + 12), fixed_at(p + 16));
+        add_number(fixed_at(p + 12));
+        add_number(fixed_at(p + 16));
+        next_filter = p + 23;
+      }
+      1 => {
+        add_kind(1, 3);
+        add_number(fixed_at(p));
+        add_number(fixed_at(p + 4));
+        add_number(f64_from_i32(zext(movie[p + 8][7:3], 32)));
+        next_filter = p + 9;
+      }
+      2 => {
+        let f: u8 = movie[p + 14];
+        add_kind(2, 10);
+        add_number(colour_number(p));
+        add_number(fixed_at(p + 4));
+        add_number(fixed_at(p + 8));
+        add_number(short_fixed(p + 12));
+        add_number(f64_from_i32(zext(f[4:0], 32)));
+        add_bit(f[7]);
+        add_bit(f[6]);
+        add_bit(!f[5]);
+        add_number(0);
+        add_number(0);
+        next_filter = p + 15;
+      }
+      3 => {
+        let f: u8 = movie[p + 26];
+        add_kind(4, 12);
+        add_number(colour_number(p));
+        add_number(colour_number(p + 4));
+        add_number(fixed_at(p + 8));
+        add_number(fixed_at(p + 12));
+        add_number(short_fixed(p + 24));
+        add_number(f64_from_i32(zext(f[3:0], 32)));
+        add_way(fixed_at(p + 16), fixed_at(p + 20));
+        add_number(f64_from_i32(f[4] == 1 ? 2 : zext(f[7], 32)));
+        add_bit(f[6]);
+        add_number(fixed_at(p + 16));
+        add_number(fixed_at(p + 20));
+        next_filter = p + 27;
+      }
+      5 => {
+        let n: u32 = zext(movie[p], 32) * zext(movie[p + 1], 32);
+        let q: u32 = p + 10 + n * 4;
+        next_filter = q + 5;
+        if n > 225 || free_end - free_at < n + 64 { return; }
+        add_kind(5, 7 + n);
+        add_number(f64_from_i32(zext(movie[p], 32)));
+        add_number(f64_from_i32(zext(movie[p + 1], 32)));
+        add_number(f64_from_f32(le32(p + 2)));
+        add_number(f64_from_f32(le32(p + 6)));
+        add_bit(movie[q + 4][0]);
+        add_bit(movie[q + 4][1]);
+        add_number(colour_number(q));
+        for i: u32 in 0..225 { if i < n { add_number(f64_from_f32(le32(p + 10 + i * 4))); } }
+      }
+      6 => {
+        add_kind(3, 20);
+        for i: u32 in 0..20 { add_number(f64_from_f32(le32(p + i * 4))); }
+        next_filter = p + 80;
+      }
+      _ => {
+        // A glow or a slope with a ramp of colours.
+        let n: u32 = zext(movie[p], 32);
+        let q: u32 = p + 1 + n * 5;
+        let f: u8 = movie[q + 18];
+        next_filter = q + 19;
+        if n > 16 || n == 0 { return; }
+        add_kind(7, 12 + n * 2);
+        add_bit(movie[at] == 7);
+        add_number(fixed_at(q));
+        add_number(fixed_at(q + 4));
+        add_number(short_fixed(q + 16));
+        add_number(f64_from_i32(zext(f[3:0], 32)));
+        add_way(fixed_at(q + 8), fixed_at(q + 12));
+        add_number(f64_from_i32(f[4] == 1 ? 2 : zext(f[7], 32)));
+        add_bit(f[6]);
+        add_number(f64_from_i32(n));
+        for i: u32 in 0..16 { if i < n { add_number(colour_number(p + 1 + i * 4)); add_number(f64_from_i32(zext(movie[p + 1 + n * 4 + i], 32))); } }
+        add_number(fixed_at(q + 8));
+        add_number(fixed_at(q + 12));
+      }
+    }
+  }
+  // By how much filters make a picture larger on each side, in twips.
+  fn effects_reach(b: u32) -> u32 {
+    let end: u32 = b + zext(val[b][23:0], 32);
+    var p: u32 = b + 1;
+    var sum: u64 = 0;
+    for i: u32 in 0..64 {
+      if p + 1 >= end { return trunc_i32(f64_mul(sum, 0x4034000000000000)); }
+      let q: u32 = p + 2;
+      match val[p][31:0] {
+        1 => { sum = f64_add(sum, one_reach(val[q], val[q + 1], val[q + 2], 0, 0)); }
+        2 => { sum = f64_add(sum, one_reach(val[q + 1], val[q + 2], val[q + 4], val[q + 8], val[q + 9])); }
+        4 => { sum = f64_add(sum, one_reach(val[q + 2], val[q + 3], val[q + 5], val[q + 6], val[q + 7])); }
+        5 => { sum = f64_add(sum, 0x4020000000000000); }
+        6 => { sum = f64_add(sum, f64_scale(f64_max(cat(1'b0, val[q + 5][62:0]), cat(1'b0, val[q + 6][62:0])), 0 - 1)); }
+        7 => { sum = f64_add(sum, one_reach(val[q + 1], val[q + 2], val[q + 4], val[q + 5], val[q + 6])); }
+        _ => { }
+      }
+      p = p + 2 + wrap(val[p + 1]);
+    }
+    return trunc_i32(f64_mul(sum, 0x4034000000000000));
+  }
+  fn one_reach(w: u64, h: u64, rounds: u64, right: u64, down: u64) -> u64 {
+    return f64_add(f64_add(f64_scale(f64_mul(f64_max(w, h), rounds), 0 - 1), f64_max(cat(1'b0, right[62:0]), cat(1'b0, down[62:0]))), 0x4000000000000000);
+  }
+
+  // ----- drawing on a BitmapData ------------------------------------------------------------------------------------
+
+  // What is seen is written to a list (see `start_look`), of the stage, or of one display object or bitmap that is drawn on another.
+  reg draw_part: u2;           // 0 the list is to be written, 1 is being written, 2 is drawn, 3 only the bitmap `wanted` is unpacked
+  reg draw_then: u5;           // what is done after it
+  reg draw_band: u32;          // how many rows are drawn at a time
+  reg draw_root: u16;          // the display object that is drawn, or NO_SLOT
+  reg draw_a: u64;             // its matrix
+  reg draw_b: u64;
+  reg draw_c: u64;
+  reg draw_mul: u64;
+  reg draw_add: u64;
+  reg draw_blend: u8;
+  reg draw_cut: u1;            // only a rectangle is drawn on
+  reg cut_l: u32;
+  reg cut_t: u32;
+  reg cut_r: u32;
+  reg cut_b: u32;
+  reg draw_what: u32;          // the bitmap that is drawn, or 0
+  reg draw_smooth: u1;
+  // What is seen of the stage or of the bitmap, in twips.
+  reg view_x: u32;
+  reg view_y: u32;
+  reg view_w: u32;
+  reg view_h: u32;
+  proc use_draw_matrix() {
+    m_a = draw_a[63:32];
+    m_b = draw_a[31:0];
+    m_c = draw_b[63:32];
+    m_d = draw_b[31:0];
+    m_x = draw_c[63:32];
+    m_y = draw_c[31:0] - draw_top * 20;
+  }
+  // The matrix from a display object to what is drawn.
+  proc matrix_seen(d: u16) {
+    if draw_to == 0 {
+      if d != NO_SLOT && d != STAGE { matrix_of(d); } else { no_matrix(); }
+      m_x = m_x - view_x;
+      m_y = m_y - view_y;
+      return;
+    }
+    use_draw_matrix();
+    var n: u32 = 0;
+    var c: u16 = d;
+    for i: u32 in 0..65536 {
+      if c == draw_root {
+        for k: u32 in 0..65536 {
+          if k >= n { return; }
+          let u: u16 = ancestor(d, n - 1 - k);
+          then_slot(u);
+          if d_scroll[u] == 1 { then_after(0x3F800000, 0, 0, 0x3F800000, 0 - d_scroll_x[u], 0 - d_scroll_y[u]); }
+        }
+        return;
+      }
+      if c == NO_SLOT { return; }
+      c = parent_of(c);
+      n = n + 1;
+    }
+  }
+  proc onto_matrix(list: u32) {
+    m_a = f32_from_f64(item(list, 0));
+    m_b = f32_from_f64(item(list, 1));
+    m_c = f32_from_f64(item(list, 2));
+    m_d = f32_from_f64(item(list, 3));
+    m_x = twips(item(list, 4));
+    m_y = twips(item(list, 5));
+    draw_a = cat(m_a, m_b);
+    draw_b = cat(m_c, m_d);
+    draw_c = cat(m_x, m_y);
+  }
+  proc draw_on(o: u32) {
+    work_on(o);
+    draw_to = o_at + 1;
+    draw_opaque = !o_clear;
+    draw_row = o_w;
+    draw_rows = o_h;
+    draw_top = 0;
+    draw_part = 0;
+    draw_then = doing;
+    doing = DRAW;
+    changed = 1;
+  }
+  // The list of what is drawn on a BitmapData, from row draw_top on.
+  proc look_at_source() {
+    unit = 20;
+    shown_w = draw_row;
+    draw_band = 1048576 / (draw_row + 2);
+    shown_h = draw_rows - draw_top < draw_band ? draw_rows - draw_top : draw_band;
+    view_x = 0;
+    view_y = 0;
+    view_w = shown_w * 20;
+    view_h = shown_h * 20;
+    if draw_cut == 1 {
+      no_matrix();
+      open_mask();
+      mask_l[0] = greater(cut_l, 0);
+      mask_t[0] = greater(cut_t - draw_top * 20, 0);
+      mask_r[0] = greater(cut_r, 0);
+      mask_b[0] = greater(cut_b - draw_top * 20, 0);
+      see_box(cut_l, cut_t - draw_top * 20, cut_r, cut_b - draw_top * 20, 0xFF000000, 0x0100010001000100, 0);
+      close_mask();
+      look(LOOK_END, 0, 0, 0);
+    }
+    use_draw_matrix();
+    if draw_what != 0 { see_with(cat(L_BITMAP, 1'b0, draw_blend, 18'd0, 1'b1, draw_what + 3), draw_mul, draw_add, zext(draw_smooth, 64)); }
+    else { look(LOOK_OWN, cat(45'd0, draw_root), draw_mul, draw_add); }
+  }
+  // The list that does a filter.
+  reg only_filters: u32;       // a BLOCK, or 0
+  proc look_at_filters() {
+    unit = 20;
+    shown_w = q_w;
+    shown_h = q_h;
+    see_plain(cat(L_LAYER, 60'd0), cat(32'd0, q_w * 20 - 21), cat(32'd0, q_h * 20 - 21), 0);
+    see_plain(cat(L_PICTURE, 43'd0, val[draw_what + 3][16:0]), cat(q_x, q_y), 0, 0);
+    see_plain(cat(L_REPLACE, 60'd0), cat(t_x, t_y), 0, zext(only_filters, 64));
+    only_filters = 0;
+    draw_top = 0;
+    draw_band = draw_rows;
+  }
+  proc see_plain(w: u64, one: u64, two: u64, six: u64) {
+    if sight_n < LIST / 8 {
+      sight[sight_n * 8 + 1] = one;
+      sight[sight_n * 8 + 2] = two;
+      sight[sight_n * 8 + 6] = six;
+    }
+    see(w);
+  }
+  proc unpack_picture(id: u16) {
+    wanted = zext(id, 17);
+    draw_part = 3;
+    draw_then = doing;
+    doing = DRAW;
+  }
+
+  proc primitive_bitmap(k: u16, a: u32) {
+    // The first operand is the BitmapData.
+    let o: u32 = ref(a);
+    match k {
+      P3_DOTS_MAKE => {
+        // Its width, its height, whether it can be clear, its colour. False if there is no room.
+        let w: u32 = int_of(a + 1);
+        let h: u32 = int_of(a + 2);
+        give_dots(w, h);
+        if ready == 0 { return; }
+        if made_id == 0 { give_bool(0); return; }
+        set(o + 3, RAW, zext(made_id, 64));
+        if truth(a + 3) == 0 { char_dots[made_id] = dots_word(w, h, 0, dots_of(o)[31:0]); }
+        work_on(o);
+        q_x = 0;
+        q_y = 0;
+        q_w = w;
+        q_h = h;
+        fill_pixels(kept_colour(int_of(a + 4), o_clear));
+        give_bool(1);
+      }
+      P3_DOTS_OF_SYMBOL => {
+        // It gets the pixels of a character: its width, or 0 if that is no bitmap.
+        let id: u16 = int_of(a + 1)[15:0];
+        if id == 0 || char_kind[id] != D_BITMAP { give_int(0); return; }
+        if char_dots[id] == 0 {
+          unpack_picture(id);
+          ready = 0;
+          pc = act;
+          return;
+        }
+        let w: u64 = char_dots[id];
+        if w[63] == 0 { give_int(0); return; }
+        give_dots(zext(w[46:32], 32), zext(w[61:47], 32));
+        if ready == 0 { return; }
+        if made_id == 0 { give_int(0); return; }
+        set(o + 3, RAW, zext(made_id, 64));
+        if char_dots[id] == 0 {
+          // It has gone to make room for its copy.
+          free_dots(made_id);
+          set(o + 3, RAW, 0);
+          unpack_picture(id);
+          ready = 0;
+          pc = act;
+          return;
+        }
+        move_dots(char_dots[id][31:0], dots_of(o)[31:0], dots_wide(o) * dots_high(o));
+        give_int(dots_wide(o));
+      }
+      P3_SYMBOL_CLASS => {
+        // The name of the class that a character is linked to, or null.
+        let s: u32 = symbol_name[char_class[int_of(a)[15:0]][11:0]];
+        if s != 0 { give_string(s); } else { set(T_OUT, NULL, 0); }
+      }
+      P3_DOTS_SIZE => { give_int(int_of(a + 1) == 0 ? dots_wide(o) : dots_high(o)); }
+      P3_DOTS_THERE => { give_bool(dots_of(o)[63]); }
+      P3_DOTS_CLEAR => { give_bool(dots_of(o)[62]); }
+      P3_DOTS_FREE => {
+        if val[o + 3][16] == 1 { free_dots(val[o + 3][16:0]); }
+        set(o + 3, RAW, 0);
+        changed = 1;
+      }
+      P3_DOT => {
+        work_on(o);
+        let x: u32 = int_of(a + 1);
+        let y: u32 = int_of(a + 2);
+        let c: u32 = x < o_w && y < o_h ? given_colour(bitmap_dots[o_at + y * o_w + x]) : 0;
+        give_num(f64_from_int(0, zext(truth(a + 3) == 1 ? c : c & 0xFFFFFF, 64)));
+      }
+      P3_SET_DOT => {
+        work_on(o);
+        let x: u32 = int_of(a + 1);
+        let y: u32 = int_of(a + 2);
+        if x < o_w && y < o_h {
+          let at_: u32 = o_at + y * o_w + x;
+          let c: u32 = int_of(a + 3);
+          bitmap_dots[at_] = kept_colour(truth(a + 4) == 1 ? c : cat(bitmap_dots[at_][31:24], c[23:0]), o_clear);
+          changed = 1;
+        }
+      }
+      P3_DOTS_FILL => {
+        work_on(o);
+        read_rect(a + 1);
+        cut_rect(o_w, o_h);
+        fill_pixels(kept_colour(int_of(a + 5), o_clear));
+        changed = 1;
+      }
+      P3_DOTS_COPY => {
+        // The source, its rectangle, the place, and whether what is there shows through.
+        read_copy(a);
+        copy_step(truth(a + 8) == 1 || (s_clear == 1 && o_clear == 0) ? 1 : 0, a);
+        changed = 1;
+      }
+      P3_DOTS_COPY_MASKED => { read_copy(a); copy_masked(a); changed = 1; }
+      P3_DOTS_CHANNEL => { read_copy(a); copy_step(BY_CHANNEL, a); changed = 1; }
+      P3_DOTS_MERGE => { read_copy(a); copy_step(BY_PARTS, a); changed = 1; }
+      P3_DOTS_LIMIT => {
+        read_copy(a);
+        counted = 0;
+        copy_step(BY_LIMIT, a);
+        give_num(f64_from_int(0, zext(counted, 64)));
+        changed = 1;
+      }
+      P3_DOTS_TABLE => {
+        read_copy(a);
+        for i: u32 in 0..1024 { lookup[i] = wrap(item(ref(a + 8), i)); }
+        copy_step(BY_TABLE, a);
+        changed = 1;
+      }
+      P3_DOTS_DISSOLVE => {
+        read_copy(a);
+        counted = 0;
+        if q_w != 0 { dissolve(a); }
+        give_int(counted);
+        changed = 1;
+      }
+      P3_DOTS_FLOOD => {
+        work_on(o);
+        flood(int_of(a + 1), int_of(a + 2), kept_colour(int_of(a + 3), o_clear));
+        changed = 1;
+      }
+      P3_DOTS_NOISE => {
+        work_on(o);
+        seed = int_of(a + 1);
+        if sle(seed, 0) == 1 { seed = 1 - seed; }
+        let low_: u32 = int_of(a + 2) & 255;
+        let high_: u32 = int_of(a + 3) & 255;
+        make_noise(low_, high_ < low_ ? low_ : high_, int_of(a + 4), truth(a + 5));
+        changed = 1;
+      }
+      P3_DOTS_PERLIN => {
+        work_on(o);
+        edges_fit = truth(a + 5);
+        f_x = val[a + 1][62:0] == 0 ? 0 : f64_div(0x3FF0000000000000, val[a + 1]);
+        f_y = val[a + 2][62:0] == 0 ? 0 : f64_div(0x3FF0000000000000, val[a + 2]);
+        if edges_fit == 1 { fit_edges(); }
+        if perlin_row == 0 { start_perlin(int_of(a + 4)); }
+        for i: u32 in 0..16 { if perlin_row < o_h { make_perlin(a); perlin_row = perlin_row + 1; } }
+        if perlin_row < o_h {
+          ready = 0;
+          pc = act;
+        } else { perlin_row = 0; }
+        changed = 1;
+      }
+      P3_DOTS_COLOURS => {
+        // A rectangle, and the numbers of a ColorTransform.
+        work_on(o);
+        read_rect(a + 1);
+        cut_rect(o_w, o_h);
+        let list: u32 = ref(a + 5);
+        colour_pixels(list_mul(list), list_add(list));
+        changed = 1;
+      }
+      P3_DOTS_BOUNDS => {
+        // Where a colour is: the first column and row, and the last, in one number.
+        work_on(o);
+        find_colour(int_of(a + 1), int_of(a + 2), truth(a + 3));
+        if q_w == 0 && q_h == 0 { give_int(0 - 1); } else { give_num(f64_from_int(0, zext(cat(q_y[12:0], q_h[12:0], q_x[12:0], q_w[12:0]), 64))); }
+      }
+      P3_DOTS_TOUCH => {
+        // Whether a rectangle has a pixel that is as opaque as 5; if there is a second bitmap 6, the one at its place 7, 8 must be as opaque as 9.
+        work_on(o);
+        q_x = int_of(a + 1);
+        q_y = int_of(a + 2);
+        q_w = int_of(a + 3);
+        q_h = int_of(a + 4);
+        t_x = int_of(a + 7);
+        t_y = int_of(a + 8);
+        let x: u32 = q_x;
+        let y: u32 = q_y;
+        cut_rect(o_w, o_h);
+        t_x = t_x + q_x - x;
+        t_y = t_y + q_y - y;
+        if tag[a + 6] == OBJ { read_from(ref(a + 6)); }
+        give_bool(dots_touch(int_of(a + 5), int_of(a + 9), tag[a + 6] == OBJ));
+      }
+      P3_DOTS_SCROLL => {
+        work_on(o);
+        read_from(o);
+        t_x = greater(int_of(a + 1), 0);
+        t_y = greater(int_of(a + 2), 0);
+        q_x = greater(0 - int_of(a + 1), 0);
+        q_y = greater(0 - int_of(a + 2), 0);
+        q_w = greater(o_w - t_x - q_x, 0);
+        q_h = greater(o_h - t_y - q_y, 0);
+        if q_w != 0 && q_h != 0 {
+          backwards = t_y > q_y || (t_y == q_y && t_x > q_x);
+          for j: u32 in 0..32768 { if j < q_h { scroll_row(backwards == 1 ? q_h - 1 - j : j); } }
+        }
+        changed = 1;
+      }
+      P3_DOTS_COMPARE => { compare_with(a); give_bool(counted == 0); }
+      P3_DOTS_BYTES => {
+        // A rectangle, a ByteArray that is long enough, where in it, whether the lowest byte is first, whether they become pixels. How many bytes there are.
+        work_on(o);
+        read_rect(a + 1);
+        cut_rect(o_w, o_h);
+        for j: u32 in 0..32768 { if j < q_h && tag[a + 5] == OBJ { bytes_row(j, ref(a + 5), int_of(a + 6) + j * q_w * 4, truth(a + 7), truth(a + 8)); } }
+        if truth(a + 8) == 1 { changed = 1; }
+        give_int(q_w * q_h * 4);
+      }
+      P3_DOTS_LIST => {
+        // A rectangle, and the elements of a Vector, which there are enough of, and whether they become pixels.
+        work_on(o);
+        read_rect(a + 1);
+        cut_rect(o_w, o_h);
+        if tag[a + 5] == OBJ { if used_of(ref(a + 5)) < q_w * q_h { give_int(0 - 1); return; } }
+        for j: u32 in 0..32768 { if j < q_h && tag[a + 5] == OBJ { list_row(j, ref(a + 5), truth(a + 6)); } }
+        changed = 1;
+        give_int(q_w * q_h);
+      }
+      P3_DOTS_DRAW => {
+        // A display object or bitmap, a matrix, numbers of a ColorTransform, how it is mixed, the sides of a rectangle or null, whether it is made smooth.
+        draw_what = is_shown(a + 1) == 1 ? 0 : ref(a + 1);
+        draw_root = is_shown(a + 1) == 1 ? shown_slot(ref(a + 1)) : NO_SLOT;
+        onto_matrix(ref(a + 2));
+        draw_mul = list_mul(ref(a + 3));
+        draw_add = list_add(ref(a + 3));
+        draw_blend = int_of(a + 4)[7:0];
+        draw_cut = tag[a + 5] == OBJ;
+        if draw_cut == 1 {
+          let list: u32 = ref(a + 5);
+          cut_l = twips(item(list, 0));
+          cut_t = twips(item(list, 1));
+          cut_r = twips(f64_add(item(list, 0), item(list, 2)));
+          cut_b = twips(f64_add(item(list, 1), item(list, 3)));
+        }
+        draw_smooth = truth(a + 6);
+        only_filters = 0;
+        finish_primitive(a);
+        draw_on(o);
+      }
+      P3_DOTS_FILTER => {
+        // The source, a rectangle of it, a place, and a filter as a row of numbers.
+        work_on(o);
+        q_x = trunc_i32(f64_whole(val[a + 2], 1));
+        q_y = trunc_i32(f64_whole(val[a + 3], 1));
+        q_w = trunc_i32(f64_whole(val[a + 4], 0));
+        q_h = trunc_i32(f64_whole(val[a + 5], 0));
+        t_x = int_of(a + 6);
+        t_y = int_of(a + 7);
+        if sle(q_w, 0) == 1 || sle(q_h, 0) == 1 || q_w > 8191 || q_h > 8191 { return; }
+        let n: u32 = array_length(ref(a + 8));
+        if free_end - free_at < n + 1 { need(n + 1); pc = act; return; }
+        effects_block(ref(a + 8), n);
+        only_filters = made;
+        draw_what = ref(a + 1);
+        draw_cut = 0;
+        finish_primitive(a);
+        draw_on(o);
+      }
+      P3_SET_EFFECTS => {
+        // The filters of a display object, or null.
+        let d: u16 = shown_slot(o);
+        d_effects[d] = 0;
+        d_filters[d] = 0;
+        changed = 1;
+        if tag[a + 1] != OBJ { return; }
+        let n: u32 = array_length(ref(a + 1));
+        if free_end - free_at < n + 1 { need(n + 1); pc = act; return; }
+        effects_block(ref(a + 1), n);
+        d_effects[d] = made;
+      }
+      P3_EFFECTS => {
+        // Those that the movie gave it, as an array, or null.
+        let d: u16 = shown_slot(o);
+        if d_filters[d] == 0 { set(T_OUT, NULL, 0); return; }
+        if d_effects[d] == 0 {
+          need(4096);
+          if ready == 0 { return; }
+          read_filters(d);
+        }
+        let b: u32 = d_effects[d];
+        let n: u32 = b == 0 ? 0 : zext(val[b][23:0], 32) - 1;
+        if free_end - free_at < n + 64 { need(n + 64); pc = act; return; }
+        make_array_3(T_KEEP, 0);
+        give_object(made);
+        let out_: u32 = made;
+        make_list(n + 4);
+        set(out_ + 3, BLOCK, zext(made, 64));
+        set_used(out_, n, n);
+        for i: u32 in 0..4096 {
+          if i < n {
+            let v: u32 = b + 1 + i;
+            if tag[v] == RAW { set_int(made + 2 + i, val[v][31:0]); } else { copy(made + 2 + i, v); }
+          }
+        }
+      }
+      _ => { primitive_load(k, a); }
+    }
+  }
+  // What a primitive gives is put down before something else is done.
+  proc finish_primitive(a: u32) {
+    sp = a + 1;
+    copy(a, T_OUT);
+  }
+  proc scroll_row(j: u32) {
+    let from: u32 = o_at + (q_y + j) * o_w + q_x;
+    let to: u32 = o_at + (t_y + j) * o_w + t_x;
+    for i: u32 in 0..32768 {
+      if i >= q_w { return; }
+      let k: u32 = backwards == 1 ? q_w - 1 - i : i;
+      bitmap_dots[to + k] = bitmap_dots[from + k];
+    }
+  }
+  proc effects_block(list: u32, n: u32) {
+    make(BLOCK, n + 1);
+    var next: u32 = 0;
+    for i: u32 in 0..4096 {
+      if i >= n { return; }
+      let v: u64 = item(list, i);
+      let e: u32 = element(list, i);
+      if i == next {
+        set(made + 1 + i, RAW, zext(wrap(v), 64));
+        next = i + 2 + wrap(item(list, i + 1));
+      } else if e != 0 { copy(made + 1 + i, e); } else { set(made + 1 + i, RAW, 0); }
+    }
+  }
+  fn list_mul(list: u32) -> u64 { return cat(wrap(item(list, 3))[15:0], wrap(item(list, 2))[15:0], wrap(item(list, 1))[15:0], wrap(item(list, 0))[15:0]); }
+  fn list_add(list: u32) -> u64 { return cat(wrap(item(list, 7))[15:0], wrap(item(list, 6))[15:0], wrap(item(list, 5))[15:0], wrap(item(list, 4))[15:0]); }
+}
