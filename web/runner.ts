@@ -27,6 +27,7 @@ import { INPUT } from '../src/trace.ts';
 import { movesOf, reasonsOf, type Edge, type Why } from '../src/reason.ts';
 import { interpreter } from '../src/interpret.ts';
 import { turnTicksOf } from './together.ts';
+import { loadedHere } from './loaded.ts';
 import { Painter } from './painter.ts';
 import { Learner } from './learner.ts';
 import { Tuner } from './tuner.ts';
@@ -296,7 +297,7 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
   kept = contentsOf(s);
   const drawn = topView(plain, labels);
   const drawing = figureOf(drawn.graph, 'play', `How ${drawn.part.title} is built`, null);
-  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name, lenses: l.lenses, lensError: l.error, turn: plain.host.video.length > 0 ? plain.signals[plain.host.video[0].frame].path : null, drawing, carried: before ? carried : null });
+  send({ t: 'opened', info: s.info, root: chosen, design: designId, run, tier: t.name, lenses: l.lenses, lensError: l.error, turn: plain.host.video.length > 0 ? plain.signals[plain.host.video[0].frame].path : null, drawing, carried: before ? carried : null, loaded: loadedHere() });
   status();
 }
 

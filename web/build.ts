@@ -522,10 +522,16 @@ export async function build(out = dist, articlesDir?: string, makePictures = fal
   }
   const sizes = pictures.pictureSizes(kept);
   writeFileSync(join(out, APP, 'pictures', 'index.js'), pictures.pictureIndex(sizes));
-  for (const [path, text] of sitePages({ ...input, pictures: sizes }, versionOf(out, input.style))) {
+  for (const { path, bytes } of pictures.iconFiles()) {
+    mkdirSync(dirname(join(out, path)), { recursive: true });
+    writeFileSync(join(out, path), bytes);
+  }
+  const version = versionOf(out, input.style);
+  for (const [path, text] of sitePages({ ...input, pictures: sizes }, version)) {
     mkdirSync(dirname(join(out, path)), { recursive: true });
     writeFileSync(join(out, path), text);
   }
+  writeFileSync(join(out, APP, 'files.json'), releaseFiles(out, version));
   const large = tooLarge(out);
   if (large.length > 0) throw new Error(large.join('\n'));
 }
@@ -540,6 +546,18 @@ export function versionOf(dir: string, style: string): string {
     all.update(`${f}\n${bytes.length}\n`).update(bytes);
   }
   return all.digest('hex').slice(0, 16);
+}
+
+// The list of the scripts and style sheets of the built site `dir` that the service worker keeps files by (offline-worker.ts, Files):
+// each path from the site's root, with the start of the SHA-256 of its bytes. A module of one machine or game is in one
+// of the directories OF_ONE.
+const OF_ONE = ['machines', 'sources', 'setups', 'made', 'served', 'compiled'];
+export function releaseFiles(dir: string, version: string): string {
+  const short = (b: Uint8Array): string => createHash('sha256').update(b).digest('hex').slice(0, 32);
+  const of = (paths: string[]) => Object.fromEntries(paths.map((p) => [p, short(readFileSync(join(dir, p)))]));
+  const scripts = readdirSync(join(dir, APP), { recursive: true }).map((x) => APP + String(x).split(sep).join('/')).filter((x) => x.endsWith('.js')).sort();
+  const part = (p: string) => p !== `${APP}compiled/index.js` && OF_ONE.includes(p.split('/')[1]);
+  return JSON.stringify({ version, headers: short(readFileSync(join(dir, '_headers'))), app: of(['style.css', ...scripts.filter((p) => !part(p))]), parts: of(scripts.filter(part)) });
 }
 
 // The most bytes that Cloudflare Pages, which serves the site, takes in one file: 25 MiB.

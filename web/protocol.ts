@@ -246,7 +246,8 @@ export type FromRunner =
   // drawing: the machine's diagram, as markup (drawing.ts). carried: with `carry`, how many registers and memories
   // kept their values; otherwise null. turn: the signal that is 1 in the ticks in which the first video's picture is
   // whole, by its path, for rules to run after each picture (syntax.ts, rules); null for a machine without a video.
-  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string; lenses: Lenses | null; lensError: string | null; turn: string | null; drawing: string; carried: number | null }
+  // loaded: the addresses of all that the worker has loaded.
+  | { t: 'opened'; info: HostInfo; root: string; design: string; run: string; tier: string; lenses: Lenses | null; lensError: string | null; turn: string | null; drawing: string; carried: number | null; loaded: string[] }
   // The paths of the registers and memories whose values changed; memories of more than ACTIVITY_LIMIT elements, or
   // of elements wider than 32 bits, are not compared.
   | { t: 'activity'; changed: string[] }

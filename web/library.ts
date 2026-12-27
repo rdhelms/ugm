@@ -98,6 +98,21 @@ function finds(li: HTMLElement, words: readonly Word[]): boolean {
   return games.length > 0 || holds(m.about, words);
 }
 
+// Without a connection, the shelves show only what plays without one, of every kind; a search finds the rest too, and says
+// that it needs one. plays: the addresses of the games and machines that play without a connection; null: there is one.
+let cutOff = false;
+export function cutOffShelves(plays: ReadonlySet<string> | null): void {
+  cutOff = plays !== null;
+  el('shelves').classList.toggle('cut-off', cutOff);
+  for (const a of el('shelves').querySelectorAll<HTMLAnchorElement>('.cards a.card')) {
+    const away = plays !== null && !(a.pathname === location.pathname && plays.has(a.search));
+    a.parentElement!.classList.toggle('away', away);
+    a.querySelector('.card-needs')?.remove();
+    if (away) a.append(make('span', { className: 'card-needs' }, 'Needs a connection'));
+  }
+  arrange();
+}
+
 // Shows, with no search, every shelf, and of the machines the chosen kind; with one, the cards that it finds, whatever shelf
 // they are on, and the shelves that have one.
 function arrange(): void {
@@ -112,10 +127,12 @@ function arrange(): void {
     let here = 0;
     for (const li of s.querySelectorAll<HTMLElement>('.cards > li')) {
       const held = finds(li, words);
-      li.hidden = searching ? !held : s.id in chosen && li.dataset.kind !== chosen[s.id];
+      li.hidden = searching ? !held : cutOff ? li.classList.contains('away') : s.id in chosen && li.dataset.kind !== chosen[s.id];
       if (!li.hidden) here++;
     }
     s.hidden = here === 0 || (!searching && s.id === MISSING);
+    const link = el('shelf-links').querySelector<HTMLElement>(`a[href="#${s.id}"]`);
+    if (link) link.hidden = s.hidden;
     found += here;
   }
   el('search-none').hidden = found > 0;

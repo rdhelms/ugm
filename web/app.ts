@@ -37,6 +37,8 @@ import { printLines, printOf, printsOf, type Print } from './prints.ts';
 import { runBasis } from '../src/evidence.ts';
 import { machinesShelf, shelf, showShelves } from './library.ts';
 import { Touch } from './touch.ts';
+import { forgetOpened, keepOpened, offlineLibrary, showOffline } from './offline.ts';
+import { loadedHere } from './loaded.ts';
 import { choose, chosenWithKeys, connected, gamepadName, Gamepads, padName, seatsOf, type Assigned, type Chosen, type Seat } from './gamepads.ts';
 import { layoutOf, type Control, type NamedLayout } from './layout.ts';
 import { mismatch, newCode, Room, TURNS_PER_SECOND, type Manifest, type PeerMessage, type StartPlan } from './together.ts';
@@ -213,7 +215,7 @@ function showTested(sources: Source[], game: Game | null): void {
   full.replaceChildren(comparedInFull(m.claims), ...results('Test results'));
 }
 
-async function onOpened(info: HostInfo, root: string, design: string, tier: string, found: Lenses | null, lensError: string | null, turn: string | null, carried: number | null): Promise<void> {
+async function onOpened(info: HostInfo, root: string, design: string, tier: string, found: Lenses | null, lensError: string | null, turn: string | null, carried: number | null, loaded: string[]): Promise<void> {
   const lenses = found ?? { machine: parseRoot(root).name, root: parseRoot(root).name, content: {}, lenses: [] };
   const { game, fill, resume } = opening!;
   disks.open();
@@ -281,6 +283,8 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   el('together-panel').hidden = padsOf(info).length < 2 && room === null && roomAsked === null;
   if (room && together.hello) void answerHello();
   document.body.dataset.ready = design;
+  // What a game loaded includes all that its machine loads when it is opened by itself.
+  void keepOpened([...new Set([openedAt, location.search, ...(o.game ? [playAddress(o.game.machine)] : [])])].filter((a) => a !== ''), [...loadedHere(), ...loaded]);
 }
 
 // The person's keys and controls for the open description: those they keep for its root, and the description's defaults
@@ -611,7 +615,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
   const m = e.data;
   switch (m.t) {
     case 'opened':
-      void onOpened(m.info, m.root, m.design, m.tier, m.lenses, m.lensError, m.turn, m.carried);
+      void onOpened(m.info, m.root, m.design, m.tier, m.lenses, m.lensError, m.turn, m.carried, m.loaded);
       el('drawing').innerHTML = m.drawing; // markup made by drawing.ts, in which every text is escaped
       el('drawing-panel').hidden = m.drawing === '';
       return;
@@ -2273,7 +2277,7 @@ const listingOf = (machine: string): Listing => machines.find((m) => m.name === 
 
 // The rest of what the site holds of the descriptions (listing.ts), each part loaded when it is first needed: opening a
 // machine loads that machine's, and only opening a file, whose machine is still to be found, loads the setups of all.
-const siteModule = <T>(path: string): Promise<T> => import(new URL(`../${path}`, import.meta.url).href).catch((cause: unknown) => { throw new Error('a part of it did not arrive', { cause }); }) as Promise<T>;
+const siteModule = <T>(path: string): Promise<T> => import(new URL(`../${path}`, import.meta.url).href).catch((cause: unknown) => { throw new Error(navigator.onLine ? 'a part of it did not arrive' : 'it needs a connection the first time that it is opened', { cause }); }) as Promise<T>;
 const licences = () => siteModule<{ licence: string; licenceTexts: Record<string, string> }>('licences.js');
 async function setupsOf(m: Listing): Promise<Setups | null> {
   if (!m.setUp) return null;
@@ -2308,6 +2312,7 @@ const learnAbouts = async (sources: { file: string }[]): Promise<void> => {
 // The page's address, which opens what is open now when the page is loaded again; from the library, a step that the
 // browser's own Back undoes.
 let stepped = false;
+const openedAt = location.search; // what the page was loaded with
 function address(search: string): void {
   if (search === location.search) return;
   if (document.body.dataset.view === 'library') {
@@ -2624,6 +2629,7 @@ for (const a of document.querySelectorAll<HTMLAnchorElement>('a.back')) a.onclic
 // Forgets a game and all that this browser keeps of it: its files, unless another game has them, and its saves.
 async function forgetGame(game: Game): Promise<void> {
   await store.remove(keyOf.game(game.id));
+  void forgetOpened(`?game=${game.id}`); // one that UGM serves plays without a connection all the same
   for (const k of await store.keys(placeOf(game.id))) await store.remove(k);
   const others = new Set((await games()).flatMap((g) => g.files));
   for (const f of game.files) if (!others.has(f)) await store.remove(keyOf.setupFile(f));
@@ -3723,6 +3729,7 @@ function framed(machine: string, id: string): HTMLElement[] {
   const { width, height } = pictures[path];
   const image = make('img', { className: 'card-picture', src: path, alt: '', loading: 'lazy' });
   image.style.aspectRatio = `${width} / ${height}`;
+  image.onerror = () => { image.hidden = true; };
   image.style.width = `${Math.min(100, (100 * width) / height / FRAME)}%`; // as large as fits
   return [make('span', { className: 'card-frame whole' }, image)];
 }
@@ -3810,6 +3817,7 @@ function gameCard({ g, lacks }: { g: Game; lacks: Waiting | null }): HTMLLIEleme
     }
     await forgetGame(g);
     await renderLibrary(machines);
+    await showOffline();
   };
   const frame = make('span', { className: 'card-frame', ariaHidden: 'true' }, picture);
   const says = [make('h3', {}, g.name),
@@ -3854,6 +3862,7 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
     make('p', { className: 'actions' }, make('label', { className: 'button small', htmlFor: 'file' }, 'Open a game file…')));
   const played = await Promise.all((await games()).map(async (g) => ({ g, lacks: await hasFilesOrNone(g) })));
   const yours = shelfOf('your-games', 'Your games', 'Games you’ve opened. Each keeps its own saves, in this browser.', played, gameCard);
+  yours[0]?.querySelector('.shelf-note')!.append(make('span', { className: 'plays-offline', hidden: true }, ' They play without a connection too.'));
   const all = make('button', { id: 'saves-all', className: 'button small', textContent: 'Save all your saves to a file' });
   all.onclick = () => {
     all.disabled = true;
@@ -3914,6 +3923,8 @@ try {
     ({ pictures } = await siteModule<{ pictures: Pictures }>('pictures/index.js'));
     await renderLibrary(machines);
     show('library');
+    offlineLibrary();
+    void keepOpened([], []);
     // An address that names a part of the library, such as #make-game, comes to it now that it is there.
     if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
     if (asked !== null) showError(`The repository has no description named "${asked}".`);

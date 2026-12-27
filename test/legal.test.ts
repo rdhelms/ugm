@@ -10,10 +10,10 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, relative, sep } from 'node:path';
-import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machineModules, servedSite, siteInput, versionOf, type CheckedRecord } from '../web/build.ts';
+import { checkedClaims, CHECKED_FILE, compiledIndex, compiledModules, dist as distDir, machines, machineModules, releaseFiles, servedSite, siteInput, versionOf, type CheckedRecord } from '../web/build.ts';
 import { flat, LICENCES, servedModule, servedProblems, type Pinned, type Served } from '../web/setup.ts';
 import type { Derived } from '../web/listing.ts';
-import { keptPicture, pictureIndex, picturePath, pictureSizes, shownGames } from '../web/pictures.ts';
+import { iconFiles, keptPicture, pictureIndex, picturePath, pictureSizes, shownGames } from '../web/pictures.ts';
 import { blankFloppy, writeFile } from '../web/fat.ts';
 import { sha256 } from '../src/sha256.ts';
 import { APP, atVersion, declaredPolicy, POLICY_META, SCRIPTED, scriptedPolicy, sitePages, staticPolicy } from '../web/site/pages.ts';
@@ -94,6 +94,9 @@ const isServed = (f: string) => served.some((g) => `${APP}${g.path}` === relativ
 // site may hold any of them.
 const pictures = new Map(shownGames(machines()).map((s) => [`${APP}${picturePath(s)}`, s]));
 const isPicture = (f: string) => pictures.has(relative(dist, f).split(sep).join('/'));
+// The icons of the app, by which a browser installs it.
+const icons = new Map(iconFiles().map(({ path, bytes }) => [path, bytes]));
+const isIcon = (f: string) => icons.has(relative(dist, f).split(sep).join('/'));
 
 test('the built site holds exactly the files built from the repository, the served media, and pictures of its games', async () => {
   const built = files(dist).map((f) => relative(dist, f).split(sep).join('/')).sort();
@@ -118,6 +121,8 @@ test('the built site holds exactly the files built from the repository, the serv
     ...[...programs.keys()].map((k) => `${APP}compiled/${k}.js`),
     ...served.map((f) => `${APP}${f.path}`),
     `${APP}pictures/index.js`,
+    `${APP}files.json`,
+    ...icons.keys(),
     ...built.filter((f) => pictures.has(f)),
   ].sort();
   assert.deepEqual(built, expected);
@@ -128,6 +133,9 @@ test('the built site holds exactly the files built from the repository, the serv
     if (existsSync(kept)) assert.equal(sha256(bytes), sha256(new Uint8Array(readFileSync(kept))), file);
   }
   assert.equal(readFileSync(join(dist, APP, 'pictures/index.js'), 'utf8'), pictureIndex(pictureSizes(pictured)));
+  // The list of the release's files is what the build makes of them, and the app's icons are the logo as it draws it.
+  assert.equal(readFileSync(join(dist, APP, 'files.json'), 'utf8'), releaseFiles(dist, version));
+  for (const [path, bytes] of icons) assert.equal(sha256(new Uint8Array(readFileSync(join(dist, path)))), sha256(bytes), path);
   // served/ holds exactly the pinned files of the served media, and each medium's module holds exactly its bytes.
   for (const f of served) {
     const bytes = readFileSync(join(dist, APP, f.path));
@@ -155,7 +163,7 @@ test('the built site holds exactly the files built from the repository, the serv
   // pictures. A program of compiled/, which the check above holds to the one generated from those files, may be longer than
   // they are, so its length alone is no concern.
   const isProgram = (f: string) => programs.has(basename(f, '.js')) && dirname(f) === join(dist, APP, 'compiled');
-  const found = files(dist).filter((f) => !isDescription(f) && !isServed(f) && !isPicture(f))
+  const found = files(dist).filter((f) => !isDescription(f) && !isServed(f) && !isPicture(f) && !isIcon(f))
     .flatMap((f) => (isProgram(f) ? concerns(f, readFileSync(f), Infinity).map((c) => `${relative(dist, f)}: ${c}`) : fileConcerns(dist, f)));
   assert.deepEqual(found, []);
 });
@@ -173,7 +181,7 @@ test('the built site can send nothing anywhere but to UGM\'s rooms service, and 
   // which the app opens only to play together (web/together.ts), and scripts come only from the site itself.
   // 'wasm-unsafe-eval' lets the page's own scripts compile WebAssembly (the WebAssembly tier, src/wasm.ts); it admits no
   // other evaluation of code.
-  assert.equal(app, "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src wss://ugm-rooms.daventry.io; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'");
+  assert.equal(app, "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src wss://ugm-rooms.daventry.io; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'");
   assert.ok(ROOMS.startsWith('wss://ugm-rooms.daventry.io/'));
   const scriptless = staticPolicy(app);
   assert.match(scriptless, /(^|; )script-src 'none'(;|$)/);
@@ -185,20 +193,22 @@ test('the built site can send nothing anywhere but to UGM\'s rooms service, and 
   assert.equal(scripted, scriptless.replace("script-src 'none'", "script-src 'self'"));
   // Every path of the site gets one policy from _headers: the app's for the app and everything it loads (a worker
   // takes its policy from its own response), the scripted one for the pages of SCRIPTED, the scriptless one for the
-  // rest. Each page declares the same policy.
+  // rest. Each page declares the same policy. The service worker alone may load files, from the site's own origin and from
+  // nowhere else, which every page may do too, by its scripts, style sheets and images.
   const rules = headerRules(readFileSync(join(dist, '_headers'), 'utf8'));
+  const OFFLINE = `${APP}web/offline-worker.js`;
   const url = (f: string) => `/${relative(dist, f).split(sep).join('/')}`.replace(/(^|\/)index\.html$/, '$1');
   for (const f of files(dist).filter((f) => !relative(dist, f).startsWith('_'))) {
     const inApp = relative(dist, f).startsWith(APP);
     const isScripted = SCRIPTED.includes(relative(dist, f).split(sep)[0]);
-    const policy: string = inApp ? app : isScripted ? scripted : scriptless;
+    const policy: string = url(f) === `/${OFFLINE}` ? scriptless.replace("connect-src 'none'", "connect-src 'self'") : inApp ? app : isScripted ? scripted : scriptless;
     const headers = headersFor(rules, url(f));
     assert.equal(headers['content-security-policy'], policy, url(f));
     assert.equal(headers['x-content-type-options'], 'nosniff', url(f));
     assert.equal(headers['referrer-policy'], 'no-referrer', url(f));
-    // A proxy may not rewrite a response, so nothing can add a script that the policy would then have to block. Scripts and
-    // style sheets may be, so that they are sent compressed: a page takes them from this site alone, over HTTPS.
-    if (/\.(js|css)$/.test(f)) assert.doesNotMatch(headers['cache-control'] ?? '', /no-transform/, url(f));
+    // A proxy may not rewrite a response, so nothing can add a script that the policy would then have to block. Scripts,
+    // style sheets and the list of them may be, so that they are sent compressed: a page takes them from this site alone, over HTTPS.
+    if (/\.(js|css|json)$/.test(f)) assert.doesNotMatch(headers['cache-control'] ?? '', /no-transform/, url(f));
     else assert.match(headers['cache-control'] ?? '', /(^|, )no-transform(,|$)/, url(f));
     if (f.endsWith('.html')) {
       const html = readFileSync(f, 'utf8');
@@ -217,10 +227,11 @@ test('the built site can send nothing anywhere but to UGM\'s rooms service, and 
     }
   }
   // The worker takes no policy from the page, so no script may use any way of reaching the network, nor hold an address
-  // on it, but two. The repository's address, in web/issues.js, from which the scripts make links to its issue forms
+  // on it, but three. The repository's address, in web/issues.js, from which the scripts make links to its issue forms
   // that a person follows (web/issues.ts). And web/together.js, the page's part of playing together, which holds the
   // rooms service's address and nothing else, and reaches the network only by a WebSocket to it and by WebRTC
-  // connections to the browsers it introduces.
+  // connections to the browsers it introduces. And web/offline-worker.js, which loads the site's files, as its policy above
+  // confines it to, by no other way than fetch, never with a body or a method of its own, and holds no address.
   const network = /\bfetch\s*\(|\bXMLHttpRequest\b|\bWebSocket\b|\bWebTransport\b|\bEventSource\b|\bsendBeacon\b|\bRTCPeerConnection\b|\bimportScripts\b|\bhttps?:\/\/|\bwss?:\/\//;
   const ISSUES = `${APP}web/issues.js`;
   const addresses = [...readFileSync(join(dist, ISSUES), 'utf8').matchAll(/\b(https?|wss?):\/\/[^'"`\s]*/g)].map((a) => a[0]);
@@ -229,16 +240,19 @@ test('the built site can send nothing anywhere but to UGM\'s rooms service, and 
   const together = readFileSync(join(dist, TOGETHER), 'utf8');
   assert.deepEqual([...together.matchAll(/\b(https?|wss?):\/\/[^'"`\s]*/g)].map((a) => a[0]), [ROOMS]);
   assert.deepEqual([...new Set([...together.matchAll(/\b(fetch\s*\(|XMLHttpRequest|WebSocket|WebTransport|EventSource|sendBeacon|RTCPeerConnection|importScripts)/g)].map((a) => a[0]))].sort(), ['RTCPeerConnection', 'WebSocket']);
+  const offline = readFileSync(join(dist, OFFLINE), 'utf8');
+  assert.deepEqual([...new Set([...offline.matchAll(new RegExp(network, 'g'))].map((a) => a[0]))], ['fetch(']);
+  assert.doesNotMatch(offline, /\b(method|body)\s*:/);
   const withoutRepository = (f: string) => { const t = readFileSync(f, 'utf8'); return relative(dist, f).split(sep).join('/') === ISSUES ? t.replace(`'${REPOSITORY}'`, "''") : t; };
   // The modules of the descriptions are exempt: the check above holds them to exactly the descriptions' texts; and so
   // are the modules of served media, each held to exactly one exported string of base64.
-  const code = files(dist).filter((f) => f.endsWith('.js') && !isDescription(f) && relative(dist, f).split(sep).join('/') !== TOGETHER && !isServed(f));
+  const code = files(dist).filter((f) => f.endsWith('.js') && !isDescription(f) && relative(dist, f).split(sep).join('/') !== TOGETHER && relative(dist, f).split(sep).join('/') !== OFFLINE && !isServed(f));
   assert.ok(code.length > 0);
   const found = code.filter((f) => network.test(withoutRepository(f))).map((f) => relative(dist, f));
   assert.deepEqual(found, []);
-  // Besides scripts and pages, the site holds _headers and _redirects, its icon, the feed (which no page loads), its style sheet, the
+  // Besides scripts and pages, the site holds _headers and _redirects, its icon, what a browser installs it by, the list of its scripts, the feed (which no page loads), its style sheet, the
   // pictures of its games, and the served files, which a person downloads by following a link.
-  assert.deepEqual(files(dist).filter((f) => !/\.(js|html)$/.test(f) && !isServed(f) && !isPicture(f)).map((f) => relative(dist, f)).sort(), ['_headers', '_redirects', 'favicon.svg', 'feed.xml', 'style.css']);
+  assert.deepEqual(files(dist).filter((f) => !/\.(js|html)$/.test(f) && !isServed(f) && !isPicture(f) && !isIcon(f)).map((f) => relative(dist, f)).sort(), ['_headers', '_redirects', 'favicon.svg', 'feed.xml', 'manifest.webmanifest', 'play/files.json', 'style.css']);
   // The icon is an image and nothing more.
   assert.ok(!/<script|<style|<foreignObject|\bon[a-z]+=|href=/i.test(readFileSync(join(dist, 'favicon.svg'), 'utf8')));
 });

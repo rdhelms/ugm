@@ -138,6 +138,9 @@ test('the headers file gives the app its policy, the scripted pages theirs, and 
   assert.equal(csp('/play/'), POLICY);
   assert.equal(csp('/play/web/runner.js'), POLICY);
   assert.equal(csp(`/at/${VERSION}/play/web/runner.js`), POLICY);
+  // The service worker may load the site's own files, and answers every page of the site.
+  assert.equal(csp('/play/web/offline-worker.js'), scriptless.replace("connect-src 'none'", "connect-src 'self'"));
+  assert.equal(headersFor(rules, '/play/web/offline-worker.js')['service-worker-allowed'], '/');
   assert.equal(csp('/'), scriptless);
   assert.equal(csp('/progress/'), scriptedPolicy(POLICY));
   assert.equal(csp('/articles/'), scriptless);
@@ -309,7 +312,7 @@ test('the feed has an entry for each article and each change of a claim\'s resul
 
 test('the site builds with no articles and no history; each page declares the policy that _headers gives it', () => {
   const pages = sitePages(fixtureInput(null, []), VERSION);
-  assert.deepEqual([...pages.keys()].sort(), ['404.html', '_headers', '_redirects', 'articles/index.html', 'claims/cpu/index.html', 'contribute/index.html', 'favicon.svg', 'feed.xml', 'index.html', 'machines/index.html', 'play/index.html', 'progress/index.html', 'style.css']);
+  assert.deepEqual([...pages.keys()].sort(), ['404.html', '_headers', '_redirects', 'articles/index.html', 'claims/cpu/index.html', 'contribute/index.html', 'favicon.svg', 'feed.xml', 'index.html', 'machines/index.html', 'manifest.webmanifest', 'play/index.html', 'progress/index.html', 'style.css']);
   assert.match(pages.get('articles/index.html')!, /No articles yet\./);
   const rules = headerRules(pages.get('_headers')!);
   for (const [path, text] of pages) {
