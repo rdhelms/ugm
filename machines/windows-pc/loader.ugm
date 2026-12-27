@@ -331,6 +331,8 @@ extend windows_pc {
   reg command_w: u32;          // and with 16
   reg settings_at: u32;
   reg settings_w: u32;
+  const SETTINGS_N: u32 = 1024;
+  mem settings: u16[SETTINGS_N];       // each with a 0 after it, and one more 0 at the end
   reg tls_from: u32;           // what each thread begins with of its own
   reg tls_n: u32;
   reg tls_all: u32;
@@ -384,14 +386,11 @@ extend windows_pc {
         p16(command_w + (i << 1), zext(c, 32));
       }
     }
-    own_room(176);
+    own_room(SETTINGS_N);
     settings_at = got;
-    own_room(352);
+    own_room(SETTINGS_N * 2);
     settings_w = got;
-    for i: u32 in 0..176 {
-      p8(settings_at + i, zext(SETTINGS[i], 32));
-      p8(settings_w + (i << 1), zext(SETTINGS[i], 32));
-    }
+    for i: u32 in 0..176 { settings[i] = zext(SETTINGS[i], 16); }
     make_objects();
     make_screen();
     start_at = 6;

@@ -55,13 +55,13 @@ extend windows_pc {
     for j: u32 in 0..MENU_ITEMS { if i == MENU_ITEMS && mi_menu[j] == 0 { i = j; } }
     if i == MENU_ITEMS || m == 0 { got = 0; return; }
     for j: u32 in 0..MENU_ITEMS { if mi_menu[j] == m && mi_place[j] >= place { mi_place[j] = mi_place[j] + 1; } }
-    mi_menu[i] = m;
     mi_place[i] = min(place, items_in(m));
+    mi_menu[i] = m;
     set_item(i, flags_n, id);
     got = 1;
   }
   proc set_item(i: u32, flags_n: u32, id: u32) {
-    mi_flags[i] = flags_n;
+    mi_flags[i] = flags_n[11] == 1 ? flags_n | 3 : flags_n;       // a line between others cannot be chosen
     mi_id[i] = id;
     take_block(tn[0] * 2 + 2);
     mi_text[i] = got;
@@ -227,7 +227,7 @@ extend windows_pc {
         for i: u32 in 0..MENU_ITEMS {
           if mi_menu[i] == m && m != 0 {
             let n: u32 = arg(4)[10] == 1 ? mi_place[i] : mi_id[i];
-            if n >= arg(1) && n <= arg(2) { mi_flags[i] = (mi_flags[i] & 0xFFFFFFF7) | (n == arg(3) ? 8 : 0); }
+            if n >= arg(1) && n <= arg(2) { mi_flags[i] = (mi_flags[i] & 0xFFFFFDF7) | (n == arg(3) ? 0x208 : 0); }
           }
         }
         give(1);
@@ -247,7 +247,7 @@ extend windows_pc {
       GetMenuItemCount => { give(m == 0 ? NEVER : items_in(m)); }
       GetSubMenu => { let i: u32 = item_at(m, arg(1)); give(i != MENU_ITEMS && mi_flags[i][4] == 1 ? mi_id[i] : 0); }
       GetSystemMenu => { if system_menu == 0 { take_menu(); system_menu = got; tn[0] = 0; add_item(menu_of(got), NEVER, 0, 0xF060); } give(system_menu); }
-      IsMenu => { give(m == 0 ? 0 : 1); }
+      IsMenu => { give(m == 0 || mn_used[m] == 0 ? 0 : 1); }
       DrawMenuBar => { let w: u32 = win_of(arg(0)); place_windows(); w_frame[w] = 1; look = 1; give(1); }
       TrackPopupMenu | TrackPopupMenuEx => { track_menu(); }
       SetMenuDefaultItem | SetMenuItemBitmaps | HiliteMenuItem => { give(1); }
@@ -459,21 +459,23 @@ extend windows_pc {
 
   // Those at a window's edges, and those that are windows. For each: from, to, the page, where it stands.
   mem sc_v: u32[WINDOWS * 8];
+  // Where a bar stands when v is asked for: its last page ends with the range.
+  fn scroll_place(b: u32, v: u32) -> u32 { return smax(sc_v[b], smin(v, sc_v[b + 1] - (sc_v[b + 2] == 0 ? 0 : sc_v[b + 2] - 1))); }
   proc scroll_call() {
     let w: u32 = win_of(arg(0));
     let b: u32 = (w << 3) + (arg(1) == 1 ? 4 : 0);
     let was: u32 = sc_v[b + 3];
     match call {
-      SetScrollPos => { sc_v[b + 3] = arg(2); w_frame[w] = 1; look = 1; give(was); }
+      SetScrollPos => { sc_v[b + 3] = scroll_place(b, arg(2)); w_frame[w] = 1; look = 1; give(was); }
       GetScrollPos => { give(was); }
-      SetScrollRange => { sc_v[b] = arg(2); sc_v[b + 1] = arg(3); w_frame[w] = 1; look = 1; give(1); }
+      SetScrollRange => { sc_v[b] = arg(2); sc_v[b + 1] = arg(3); sc_v[b + 3] = scroll_place(b, was); w_frame[w] = 1; look = 1; give(1); }
       GetScrollRange => { p32(arg(2), sc_v[b]); p32(arg(3), sc_v[b + 1]); give(1); }
       SetScrollInfo => {
         let p: u32 = arg(2);
         let has: u32 = g32(p + 4);
         if has[0] == 1 { sc_v[b] = g32(p + 8); sc_v[b + 1] = g32(p + 12); }
         if has[1] == 1 { sc_v[b + 2] = g32(p + 16); }
-        if has[2] == 1 { sc_v[b + 3] = smax(sc_v[b], smin(g32(p + 20), sc_v[b + 1])); }
+        sc_v[b + 3] = scroll_place(b, has[2] == 1 ? g32(p + 20) : was);
         w_frame[w] = 1;
         look = 1;
         give(sc_v[b + 3]);

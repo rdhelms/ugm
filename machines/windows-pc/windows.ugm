@@ -19,6 +19,7 @@ extend windows_pc {
   const WM_ERASEBKGND: u32 = 0x14;
   const WM_SHOWWINDOW: u32 = 0x18;
   const WM_ACTIVATEAPP: u32 = 0x1C;
+  const WM_CANCELMODE: u32 = 0x1F;
   const WM_SETCURSOR: u32 = 0x20;
   const WM_MOUSEACTIVATE: u32 = 0x21;
   const WM_GETMINMAXINFO: u32 = 0x24;
@@ -29,6 +30,7 @@ extend windows_pc {
   const WM_DISPLAYCHANGE: u32 = 0x7E;
   const WM_NCCREATE: u32 = 0x81;
   const WM_NCDESTROY: u32 = 0x82;
+  const WM_NCCALCSIZE: u32 = 0x83;
   const WM_NCHITTEST: u32 = 0x84;
   const WM_NCPAINT: u32 = 0x85;
   const WM_NCACTIVATE: u32 = 0x86;
@@ -49,6 +51,7 @@ extend windows_pc {
   const WM_LBUTTONDOWN: u32 = 0x201;
   const WM_LBUTTONUP: u32 = 0x202;
   const WM_MOUSEWHEEL: u32 = 0x20A;
+  const WM_PARENTNOTIFY: u32 = 0x210;
 
   const WS_POPUP: u32 = 31;            // bits of a window's style
   const WS_CHILD: u32 = 30;
@@ -341,10 +344,12 @@ extend windows_pc {
     if erase == 1 { w_erase[w] = 1; }
     look = 1;
   }
-  // A part of the screen has to be drawn anew by whatever lies there.
-  proc expose(l: u32, u: u32, rr: u32, b: u32) {
+  // A part of the screen has to be drawn anew by whatever lies there, or by window w and those in it alone.
+  proc expose(l: u32, u: u32, rr: u32, b: u32) { expose_in(0, l, u, rr, b); }
+  proc expose_window(w: u32) { expose_in(w, w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]); }
+  proc expose_in(w: u32, l: u32, u: u32, rr: u32, b: u32) {
     for i: u32 in 1..WINDOWS {
-      if w_used[i] == 1 && w_seen[i] == 1 {
+      if w_used[i] == 1 && w_seen[i] == 1 && (w == 0 || i == w || inside_of(i, w) == 1) {
         if slt(l, w_ax[i] + w_w[i]) == 1 && slt(w_ax[i], rr) == 1 && slt(u, w_ay[i] + w_h[i]) == 1 && slt(w_ay[i], b) == 1 {
           let x: u32 = w_ax[i] + w_cx[i];
           let y: u32 = w_ay[i] + w_cy[i];
@@ -354,7 +359,7 @@ extend windows_pc {
       }
     }
     // The desktop itself is drawn at once.
-    paint_desktop(l, u, rr, b);
+    if w == 0 { paint_desktop(l, u, rr, b); }
   }
 
   // ----- calls: the program's functions for windows -----------------------------------------------------------------
@@ -412,6 +417,7 @@ extend windows_pc {
         let up: u32 = win_of(arg(8));
         if s[30] == 1 && up == 0 { fail(0, 1406); return; }
         w_used[w] = 1;
+        w_going[w] = 0;
         w_class[w] = c;
         w_parent[w] = s[30] == 1 ? up : 0;
         w_owner[w] = s[30] == 1 ? 0 : (up == 0 ? 0 : root_of(up));
@@ -446,7 +452,7 @@ extend windows_pc {
         place_windows();
         k[0] = w;
         // What it is made with, for the messages that say so.
-        take_block(48);
+        take_block(64);
         k[1] = got;
         p32(got, arg(11));
         p32(got + 4, arg(10));
@@ -480,8 +486,11 @@ extend windows_pc {
           give(0);
           return;
         }
-        send(k[0], WM_CREATE, 0, k[1], 3);
+        let w: u32 = k[0];
+        put_rect(k[1] + 48, w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]);
+        send(w, WM_NCCALCSIZE, 0, k[1] + 48, 8);
       }
+      8 => { send(k[0], WM_CREATE, 0, k[1], 3); }
       3 => {
         free_block_at(k[1]);
         if result == NEVER {
@@ -491,7 +500,8 @@ extend windows_pc {
         send(k[0], WM_SIZE, 0, pair(w_cw[k[0]], w_ch[k[0]]), 4);
       }
       4 => { send(k[0], WM_MOVE, 0, pair(w_x[k[0]] + w_cx[k[0]], w_y[k[0]] + w_cy[k[0]]), 5); }
-      5 => {
+      5 => { notify_parent(k[0], WM_CREATE, 9); }
+      9 => {
         if arg(3)[WS_VISIBLE] == 1 && w_used[k[0]] == 1 {
           api2(ShowWindow, handle_of(k[0]), arg(3)[WS_MAXIMIZE] == 1 ? 3 : (arg(3)[WS_MINIMIZE] == 1 ? 7 : 5), 6);
         } else {
@@ -524,17 +534,24 @@ extend windows_pc {
     }
     return best;
   }
+  // A window in another says to that one, and each that it is in, that it was made or is going.
+  proc notify_parent(w: u32, what: u32, then: u8) {
+    if w_parent[w] != 0 && w_ex[w][2] == 0 && w_going[w_parent[w]] == 0 { send(w_parent[w], WM_PARENTNOTIFY, what | ((w_id[w] & 0xFFFF) << 16), handle_of(w), then); } else { result = 0; step = then; }
+  }
+  mem w_going: u1[WINDOWS];    // those in it are being ended with it
   proc destroy_window() {
     let w: u32 = k[0];
     match step {
       0 => {
         k[0] = win_of(arg(0));
         if k[0] == 0 { fail(0, 1400); return; }
-        if style(k[0], WS_VISIBLE) == 1 { api2(ShowWindow, arg(0), 0, 1); } else { step = 1; }
+        if style(k[0], WS_VISIBLE) == 1 { api2(ShowWindow, arg(0), QUIETLY, 1); } else { step = 1; }
       }
-      1 => { send(w, WM_DESTROY, 0, 0, 2); }
+      1 => { notify_parent(w, WM_DESTROY, 4); }
+      4 => { send(w, WM_DESTROY, 0, 0, 2); }
       2 => {
         // Its children, and the windows that it owns.
+        w_going[w] = 1;
         for i: u32 in 1..WINDOWS {
           if w_used[i] == 1 && (w_parent[i] == w || w_owner[i] == w) {
             api1(DestroyWindow, handle_of(i), 2);
@@ -551,9 +568,29 @@ extend windows_pc {
   }
 
   fn full(w: u32) -> u1 { return style(w, WS_MAXIMIZE); }
+  // Added to how a window is to be shown, for what Windows itself asks: without WM_SHOWWINDOW, and without the messages about its place.
+  const QUIETLY: u32 = 0x100;
+  const PLACE_SAID: u32 = 0x200;
+  proc say_place(w: u32, msg: u32, then: u8) {
+    if arg(1)[9] == 1 { result = 0; step = then; return; }
+    if msg == WM_WINDOWPOSCHANGING {
+      take_block(28);
+      k[3] = got;
+      p32(got, arg(0));
+      p32(got + 4, 0);
+      p32(got + 8, w_x[w]);
+      p32(got + 12, w_y[w]);
+      p32(got + 16, w_w[w]);
+      p32(got + 20, w_h[w]);
+      p32(got + 24, 3 | (arg(1)[7:0] == 0 ? 0x94 : 0x40));
+    } else {
+      p32(k[3] + 24, g32(k[3] + 24) | 0x1800);
+    }
+    send(w, msg, 0, k[3], then);
+  }
   proc show_window() {
     let w: u32 = win_of(arg(0));
-    let how: u32 = arg(1);
+    let how: u32 = arg(1) & 0xFF;
     if w == 0 { fail(0, 1400); return; }
     let was: u1 = style(w, WS_VISIBLE);
     match step {
@@ -561,7 +598,7 @@ extend windows_pc {
         k[0] = zext(was, 32);
         if how == 0 {
           if was == 0 { give(0); return; }
-          send(w, WM_SHOWWINDOW, 0, 0, 1);
+          if arg(1)[8] == 1 { step = 1; } else { send(w, WM_SHOWWINDOW, 0, 0, 1); }
           return;
         }
         // Filling the screen, or no longer.
@@ -594,31 +631,57 @@ extend windows_pc {
           if how != 4 && how != 8 { step = 3; } else { give(1); }
           return;
         }
-        if was == 0 { send(w, WM_SHOWWINDOW, 1, 0, 2); } else { step = 2; }
+        if was == 0 && arg(1)[8] == 0 { send(w, WM_SHOWWINDOW, 1, 0, 2); } else { step = 2; }
       }
-      1 => {
+      1 => { say_place(w, WM_WINDOWPOSCHANGING, 10); }
+      2 => { say_place(w, WM_WINDOWPOSCHANGING, 11); }
+      10 => {
         w_style[w] = w_style[w] & 0xEFFFFFFF;
         place_windows();
         expose(w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]);
         if active == w || focus == w || (focus != 0 && root_of(focus) == w) {
           let other: u32 = next_active(w);
-          if active == w && other != 0 { api1(SetActiveWindow, handle_of(other), 8); return; }
+          if active == w && other != 0 { api1(SetActiveWindow, handle_of(other), 12); return; }
           if active == w { active = 0; }
           focus = 0;
         }
+        step = 12;
+      }
+      12 => {
+        // What it lay on in the window that it is in.
+        let up: u32 = w_parent[w];
+        if up != 0 && w_erase[up] == 1 && w_seen[up] == 1 {
+          make_window_dc(up, 0);
+          k[2] = got;
+          let d: u32 = o[object_at(got) << 3] << 6;
+          dcs[d + D_PAINT] = 1;
+          for i: u32 in 0..4 { dcs[d + D_PAINT + 1 + i] = w_dirty[(up << 2) + i]; }
+          w_erase[up] = 0;
+          send(up, WM_ERASEBKGND, got, 0, 15);
+        } else {
+          say_place(w, WM_WINDOWPOSCHANGED, 13);
+        }
+      }
+      15 => {
+        drop_dc(k[2]);
+        if result == 0 { w_erase[w_parent[w]] = 1; k[2] = 0; }
+        say_place(w, WM_WINDOWPOSCHANGED, 13);
+      }
+      13 => {
+        if arg(1)[9] == 0 { free_block_at(k[3]); }
         step = 8;
       }
-      2 => {
+      11 => {
         w_style[w] = w_style[w] | 0x10000000;
         place_windows();
-        expose(w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]);
+        expose_window(w);
         step = 3;
       }
       3 => {
         if style(w, WS_CHILD) == 0 && how != 4 && how != 7 && how != 8 && active != w && w_ex[w][27] == 0 { api1(SetActiveWindow, arg(0), 4); } else { step = 4; }
       }
       4 => {
-        if w_frame[w] == 1 { w_frame[w] = 0; send(w, WM_NCPAINT, 1, 0, 5); } else { step = 5; }
+        if w_parent[w] == 0 && k[0] == 0 { w_frame[w] = 0; send(w, WM_NCPAINT, 1, 0, 5); } else { step = 5; }
       }
       5 => {
         if w_erase[w] == 1 && w_seen[w] == 1 {
@@ -632,10 +695,13 @@ extend windows_pc {
       }
       6 => {
         drop_dc(k[2]);
-        if result == 0 { w_erase[w] = 1; }
+        // A window in another is given its background again when it is drawn.
+        if result == 0 || w_parent[w] != 0 { w_erase[w] = 1; w_frame[w] = w_parent[w] != 0; }
         step = 7;
       }
-      7 => {
+      7 => { if k[0] == 1 && k[1] == 0 { step = 8; } else { say_place(w, WM_WINDOWPOSCHANGED, 14); } }
+      14 => {
+        if arg(1)[9] == 0 { free_block_at(k[3]); }
         if k[1] != 0 { send(w, WM_SIZE, k[1] == 3 ? 2 : (k[1] == 2 ? 1 : 0), pair(w_cw[w], w_ch[w]), 8); } else { step = 8; }
       }
       _ => { give(k[0]); }
@@ -706,7 +772,7 @@ extend windows_pc {
     let p: u32 = k[0];
     match step {
       0 => {
-        take_block(28);
+        take_block(28 + 52);
         k[0] = got;
         p32(got, arg(0));
         p32(got + 4, arg(1));
@@ -766,18 +832,27 @@ extend windows_pc {
           place_windows();
         if w_seen[w] == 1 && how[3] == 0 && (moved == 1 || sized == 1 || raised == 1 || how[5] == 1) {
           if moved == 1 || sized == 1 { expose(x, y, x + old_w, y + old_h); }
-          expose(w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]);
+          expose_window(w);
         }
         var said: u32 = how;
         if client_w == w_cw[w] && client_h == w_ch[w] { said = said | 0x800; }
         if moved == 0 { said = said | 0x1000; }
         p32(p + 24, said);
-        send(w, WM_WINDOWPOSCHANGED, 0, p, 2);
+        if sized == 1 || how[5] == 1 {
+          put_rect(p + 28, w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]);
+          put_rect(p + 44, x, y, x + old_w, y + old_h);
+          put_rect(p + 60, x + w_cx[w], y + w_cy[w], x + w_cx[w] + client_w, y + w_cy[w] + client_h);
+          p32(p + 76, p);
+          send(w, WM_NCCALCSIZE, 1, p + 28, 4);
+        } else {
+          step = 4;
+        }
       }
+      4 => { send(w, WM_WINDOWPOSCHANGED, 0, p, 2); }
       2 => {
         free_block_at(p);
-        if k[1][6] == 1 && style(w, WS_VISIBLE) == 0 { api2(ShowWindow, arg(0), k[1][4] == 1 ? 8 : 5, 3); }
-        else if k[1][7] == 1 && style(w, WS_VISIBLE) == 1 { api2(ShowWindow, arg(0), 0, 3); }
+        if k[1][6] == 1 && style(w, WS_VISIBLE) == 0 { api2(ShowWindow, arg(0), QUIETLY | PLACE_SAID | (k[1][4] == 1 ? 8 : 5), 3); }
+        else if k[1][7] == 1 && style(w, WS_VISIBLE) == 1 { api2(ShowWindow, arg(0), QUIETLY | PLACE_SAID, 3); }
         else if k[1][4] == 0 && k[1][2] == 0 && style(w, WS_CHILD) == 0 && w_seen[w] == 1 && active != w { api1(SetActiveWindow, arg(0), 3); }
         else { step = 3; }
       }

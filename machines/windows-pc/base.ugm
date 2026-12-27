@@ -95,9 +95,12 @@ extend windows_pc {
       for i: u32 in 0..32 { if API_TEXT[q + i] == 58 { add_words(s, W_DLL); return; } add_char(s, zext(API_TEXT[q + i], 16)); }
     }
   }
-  const WORDS_N: u32 = 88;
+  const WORDS_N: u32 = 270;
   const WORDS: u8[WORDS_N] = [
-    "C:", 92, "WINDOWS", 92, "system32", 92, 0, ".dll", 0, "C:", 92, "WINDOWS", 0, "C:", 92, "WINDOWS", 92, "system32", 0, "C:", 92, 0, "FAT32", 0, "UGM", 0, "Player", 0, "TEMP", 0; 6
+    "C:", 92, "WINDOWS", 92, "system32", 92, 0, ".dll", 0, "C:", 92, "WINDOWS", 0, "C:", 92, "WINDOWS", 92, "system32", 0, "C:", 92, 0, "FAT32", 0, "UGM", 0, "Player", 0, "TEMP", 0,
+    "Sunday", 0, "Monday", 0, "Tuesday", 0, "Wednesday", 0, "Thursday", 0, "Friday", 0, "Saturday", 0,
+    "January", 0, "February", 0, "March", 0, "April", 0, "May", 0, "June", 0, "July", 0, "August", 0, "September", 0, "October", 0,
+    "November", 0, "December", 0, "A.D.", 0, "M/d/yyyy", 0, "dddd, MMMM d, yyyy", 0, "h:mm:ss tt", 0
   ];
   const W_LIBRARIES: u32 = 0;
   const W_DLL: u32 = 1;
@@ -108,6 +111,12 @@ extend windows_pc {
   const W_COMPUTER: u32 = 6;
   const W_PERSON: u32 = 7;
   const W_TEMP: u32 = 8;
+  const W_DAYS: u32 = 9;
+  const W_MONTHS: u32 = 16;
+  const W_ERA: u32 = 28;
+  const W_DATE: u32 = 29;
+  const W_LONG_DATE: u32 = 30;
+  const W_TIME: u32 = 31;
   proc add_words(s: u32, n: u32) {      // the nth of WORDS
     var i: u32 = 0;
     var left: u32 = n;
@@ -167,26 +176,31 @@ extend windows_pc {
         for i: u32 in 0..17 { p32(p + (i << 2), i == 0 ? 32'd68 : 32'd0); }
         give(0);
       }
-      GetEnvironmentStrings | GetEnvironmentStringsEither => { give(wide == 1 ? settings_w : settings_at); }
+      GetEnvironmentStrings | GetEnvironmentStringsEither => {
+        for i: u32 in 0..SETTINGS_N { p8(settings_at + i, zext(to_ansi(settings[i]), 32)); p16(settings_w + (i << 1), zext(settings[i], 32)); }
+        give(wide == 1 ? settings_w : settings_at);
+      }
       FreeEnvironmentStrings => { give(1); }
       GetEnvironmentVariable => {
         load_text(0, arg(0), wide);
-        var p: u32 = 0;
-        for i: u32 in 0..32 {
-          if SETTINGS[p] == 0 { fail(0, 203); return; }
-          var same: u1 = 1;
-          for j: u32 in 0..64 { if j < tn[0] && same == 1 { if zext(SETTINGS[p + j], 16) != upper(t[j]) && zext(SETTINGS[p + j], 16) != t[j] { same = 0; } } }
-          if same == 1 && SETTINGS[p + tn[0]] == 61 {
-            let from: u32 = p + tn[0] + 1;
-            tn[1] = 0;
-            for j: u32 in 0..128 { if SETTINGS[from + j] == 0 { give_text(1, arg(1), arg(2)); return; } add_char(1, zext(SETTINGS[from + j], 16)); }
-          }
-          for j: u32 in 0..160 { if SETTINGS[p] != 0 { p = p + 1; } }
-          p = p + 1;
-        }
-        fail(0, 203);
+        find_setting();
+        if got == NEVER || tn[0] == 0 { fail(0, 203); return; }
+        tn[1] = 0;
+        for j: u32 in 0..TEXT { let c: u16 = settings[(got + tn[0] + 1 + j)[9:0]]; if c == 0 { give_text(1, arg(1), arg(2)); return; } add_char(1, c); }
       }
-      SetEnvironmentVariable => { give(1); }
+      SetEnvironmentVariable => {
+        load_text(0, arg(0), wide);
+        load_text(1, arg(1), wide);
+        find_setting();
+        if got == NEVER && arg(1) == 0 { fail(0, 203); return; }
+        if got != NEVER {
+          // The settings after it move down.
+          var n: u32 = 1;
+          for j: u32 in 0..SETTINGS_N { if settings[(got + j)[9:0]] != 0 { n = n + 1; } else { settings_gap(got, n); if arg(1) != 0 { add_setting(); } give(1); return; } }
+        }
+        add_setting();
+        give(1);
+      }
       GetVersion => { give(0x0A280105); }        // Windows XP: 5.1, build 2600
       GetVersionEx => {
         let p: u32 = arg(0);
@@ -273,6 +287,31 @@ extend windows_pc {
     }
   }
 
+  // The setting whose name is text 0: got is where it begins, or NEVER.
+  proc find_setting() {
+    got = 0;
+    for i: u32 in 0..128 {
+      if settings[got] == 0 { got = NEVER; return; }
+      var same: u1 = 1;
+      for j: u32 in 0..256 { if j < tn[0] && same == 1 { if upper(settings[(got + j)[9:0]]) != upper(t[j]) { same = 0; } } }
+      if same == 1 && settings[(got + tn[0])[9:0]] == 61 { return; }
+      for j: u32 in 0..SETTINGS_N { if settings[got] != 0 { got = got + 1; } }
+      got = got + 1;
+    }
+    got = NEVER;
+  }
+  proc settings_gap(from: u32, n: u32) { for i: u32 in 0..SETTINGS_N { if i >= from { settings[i] = i + n < SETTINGS_N ? settings[(i + n)[9:0]] : 0; } } }
+  proc add_setting() {         // text 0 is to be text 1, after the others
+    var e: u32 = 0;
+    for i: u32 in 0..SETTINGS_N { if settings[i] != 0 { e = i + 2; } }
+    if e + tn[0] + tn[1] + 4 > SETTINGS_N { return; }
+    for i: u32 in 0..SETTINGS_N {
+      if i < tn[0] { settings[(e + i)[9:0]] = t[i]; }
+      if i == tn[0] { settings[(e + i)[9:0]] = 61; }
+      if i > tn[0] && i <= tn[0] + tn[1] { settings[(e + i)[9:0]] = t[TEXT + i - tn[0] - 1]; }
+    }
+  }
+
   // ----- the time ---------------------------------------------------------------------------------------------------
 
   proc put_calendar(p: u32, c: u128) {  // the eight numbers of a SYSTEMTIME
@@ -287,6 +326,36 @@ extend windows_pc {
     p32(p + 4, v[63:32]);
   }
   fn g64(p: u32) -> u64 { return cat(g32(p + 4), g32(p)); }
+  fn day_there(c: u128) -> u1 {
+    let month: u16 = c[111:96];
+    let y: u16 = c[127:112];
+    let leap: u1 = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) ? 1 : 0;
+    let days: u16 = month == 2 ? (leap == 1 ? 29 : 28) : (month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31);
+    return y >= 1601 && month >= 1 && month <= 12 && c[95:80] >= 1 && c[95:80] <= days && c[63:48] < 24 && c[47:32] < 60 && c[31:16] < 60 && c[15:0] < 1000;
+  }
+  // The letters of a form that stand for parts of a time (h H m s t) or of a date (d M y g), and what they become when there are n of them.
+  fn time_part(l: u16, clock: u1) -> u1 {
+    return clock == 1 ? l == 104 || l == 72 || l == 109 || l == 115 || l == 116 : l == 100 || l == 77 || l == 121 || l == 103;
+  }
+  proc add_part(l: u16, n: u32, c: u128) {
+    let h: u32 = zext(c[63:48], 32);
+    match l {
+      104 => { add_number(0, h % 12 == 0 ? 12 : h % 12, min(n, 2)); }
+      72 => { add_number(0, h, min(n, 2)); }
+      109 => { add_number(0, zext(c[47:32], 32), min(n, 2)); }
+      115 => { add_number(0, zext(c[31:16], 32), min(n, 2)); }
+      116 => { add_char(0, h < 12 ? 65 : 80); if n > 1 { add_char(0, 77); } }
+      100 => { if n < 3 { add_number(0, zext(c[95:80], 32), n); } else { add_name(W_DAYS + zext(c[79:64], 32), n); } }
+      77 => { if n < 3 { add_number(0, zext(c[111:96], 32), n); } else { add_name(W_MONTHS + zext(c[111:96], 32) - 1, n); } }
+      121 => { if n < 3 { add_number(0, zext(c[127:112], 32) % 100, n); } else { add_number(0, zext(c[127:112], 32), 4); } }
+      _ => { add_words(0, W_ERA); }
+    }
+  }
+  proc add_name(word: u32, n: u32) {   // three letters of it, or all
+    let was: u32 = tn[0];
+    add_words(0, word);
+    if n == 3 { tn[0] = was + 3; }
+  }
   proc add_number(s: u32, v: u32, digits: u32) {  // at least so many
     var div: u32 = 1000000000;
     var begun: u1 = 0;
@@ -301,16 +370,30 @@ extend windows_pc {
     match call {
       GetSystemTime | GetLocalTime => { put_calendar(arg(0), calendar(time_100ns())); give(0); }
       GetSystemTimeAsFileTime => { p64(arg(0), time_100ns()); give(0); }
-      SystemTimeToFileTime => { p64(arg(1), from_calendar(get_calendar(arg(0)))); give(1); }
+      SystemTimeToFileTime => {
+        // A day that no calendar has is refused.
+        let c: u128 = get_calendar(arg(0));
+        if day_there(c) == 0 { fail(0, ERR_PARAMETER); return; }
+        p64(arg(1), from_calendar(c));
+        give(1);
+      }
       FileTimeToSystemTime => { put_calendar(arg(1), calendar(g64(arg(0)))); give(1); }
       FileTimeToLocalFileTime | LocalFileTimeToFileTime => { p64(arg(1), g64(arg(0))); give(1); }
       FileTimeToDosDateTime => {
-        let v: u32 = packed_time(calendar(g64(arg(0))));
+        // An odd second and any part of one count as the next even second.
+        let c: u128 = calendar(g64(arg(0)) + 19999999);
+        if c[127:112] < 1980 || c[127:112] > 2107 { fail(0, ERR_PARAMETER); return; }
+        let v: u32 = packed_time(c);
         p16(arg(1), v >> 16);
         p16(arg(2), v);
         give(1);
       }
-      DosDateTimeToFileTime => { p64(arg(2), unpacked_time(cat(arg(0)[15:0], arg(1)[15:0]))); give(1); }
+      DosDateTimeToFileTime => {
+        let v: u64 = unpacked_time(cat(arg(0)[15:0], arg(1)[15:0]));
+        if calendar(v)[95:80] != zext(arg(0)[4:0], 16) || arg(1)[15:11] > 23 { fail(0, ERR_PARAMETER); return; }
+        p64(arg(2), v);
+        give(1);
+      }
       CompareFileTime => {
         let a: u64 = g64(arg(0));
         let b: u64 = g64(arg(1));
@@ -321,25 +404,21 @@ extend windows_pc {
         give(0);
       }
       GetDateFormat | GetTimeFormat => {
-        // The forms that a computer in the United States shows.
+        // Without a form, those that a computer in the United States shows.
         let c: u128 = arg(2) == 0 ? calendar(time_100ns()) : get_calendar(arg(2));
+        if arg(3) != 0 { load_text(1, arg(3), wide); } else { words(1, call == GetTimeFormat ? W_TIME : (arg(1)[1] == 1 ? W_LONG_DATE : W_DATE)); }
         tn[0] = 0;
-        if call == GetDateFormat {
-          add_number(0, zext(c[111:96], 32), 1);
-          add_char(0, 47);
-          add_number(0, zext(c[95:80], 32), 1);
-          add_char(0, 47);
-          add_number(0, zext(c[127:112], 32), 4);
-        } else {
-          let h: u32 = zext(c[63:48], 32);
-          add_number(0, h % 12 == 0 ? 12 : h % 12, 1);
-          add_char(0, 58);
-          add_number(0, zext(c[47:32], 32), 2);
-          add_char(0, 58);
-          add_number(0, zext(c[31:16], 32), 2);
-          add_char(0, 32);
-          add_char(0, h < 12 ? 65 : 80);
-          add_char(0, 77);
+        var i: u32 = 0;
+        var quoted: u1 = 0;
+        for j: u32 in 0..TEXT {
+          if i < tn[1] {
+            let l: u16 = t[TEXT + i];
+            var n: u32 = 1;
+            for q: u32 in 1..8 { if n == q && i + q < tn[1] && t[TEXT + i + q] == l { n = q + 1; } }
+            if l == 39 { quoted = quoted ^ 1; i = i + 1; }
+            else if quoted == 0 && time_part(l, call == GetTimeFormat ? 1 : 0) == 1 { add_part(l, n, c); i = i + n; }
+            else { add_char(0, l); i = i + 1; }
+          }
         }
         if arg(5) != 0 { store_text(0, arg(4), arg(5), wide); }
         give(tn[0] + 1);
@@ -425,6 +504,7 @@ extend windows_pc {
         if i == AREAS { fail(0, ERR_PARAMETER); return; }
         if arg(2)[15] == 1 {
           free_area(i);
+          area_is[i] = 0;
         } else {
           let from: u32 = arg(0) & 0xFFFFF000;
           let n: u32 = arg(1) == 0 ? area_n[i] : ((arg(0) + arg(1) + 0xFFF) >> 12) - (from >> 12);
@@ -432,7 +512,13 @@ extend windows_pc {
         }
         give(1);
       }
-      VirtualProtect => { p32_if(arg(3), 4); give(1); }
+      VirtualProtect => {
+        // What may be done with memory is kept for all that was reserved at once; nothing refuses because of it.
+        let i: u32 = area_of(arg(0));
+        p32_if(arg(3), i < AREAS && area_is[i] != 0 ? zext(area_is[i], 32) : 0x40);
+        if i < AREAS { area_is[i] = arg(2)[11:0]; }
+        give(1);
+      }
       VirtualQuery => {
         let a: u32 = arg(0) & 0xFFFFF000;
         let i: u32 = area_of(a);
@@ -450,11 +536,13 @@ extend windows_pc {
         }
         p32(p, a);
         p32(p + 4, i < AREAS ? area_at[i] : (used == 1 ? a : 0));
-        p32(p + 8, 0x40);
+        let may: u32 = i < AREAS && area_is[i] != 0 ? zext(area_is[i], 32) : 0x40;
+        let first: u32 = i < AREAS && area_was[i] != 0 ? zext(area_was[i], 32) : 0x40;
+        p32(p + 8, i < AREAS || used == 1 ? first : 0);
         p32(p + 12, max(alike, 1) << 12);
         p32(p + 16, used == 1 ? 0x1000 : (i < AREAS ? 0x2000 : 0x10000));
-        p32(p + 20, used == 1 ? 0x40 : 1);
-        p32(p + 24, i < AREAS && module_at(a) < MODULES ? 0x1000000 : 0x20000);
+        p32(p + 20, used == 1 ? may : (i < AREAS ? 0 : 1));
+        p32(p + 24, i < AREAS && module_at(a) < MODULES ? 0x1000000 : (i < AREAS || used == 1 ? 0x20000 : 0));
         give(28);
       }
       IsBadReadPtr | IsBadWritePtr => { give(arg(0) < 0x10000 && arg(1) != 0 ? 1 : 0); }
@@ -466,6 +554,8 @@ extend windows_pc {
     for i: u32 in 0..MODULES { if i < modules_n { if m_state[i] != M_NONE && a - m_base[i] < m_size[i] { return i; } } }
     return MODULES;
   }
+  mem area_was: u12[AREAS];    // what may be done with it, as VirtualAlloc was told when it was reserved, and now
+  mem area_is: u12[AREAS];
   proc reserve_memory() {
     let a: u32 = arg(0);
     let kind: u16 = arg(2)[12] == 1 ? PAGE_READY : PAGE_KEPT;
@@ -475,10 +565,13 @@ extend windows_pc {
     if i < AREAS {
       if arg(2)[13] == 1 && arg(2)[12] == 0 { fail(0, 487); return; }
       mark_pages(a & 0xFFFFF000, n, kind);
+      area_is[i] = arg(3)[11:0];
       give(a & 0xFFFFF000);
       return;
     }
     take_area(a, n, kind);
+    let taken: u32 = got == 0 ? AREAS : area_of(got);
+    if taken < AREAS { area_is[taken] = arg(3)[11:0]; area_was[taken] = arg(3)[11:0]; }
     if got == 0 { fail(0, a == 0 ? ERR_MEMORY : 487); } else { give(a == 0 ? got : a & 0xFFFFF000); }
   }
 

@@ -33,7 +33,18 @@ extend windows_pc {
       DestroyWindow => { destroy_window(); }
       ShowWindow | ShowWindowAsync => { show_window(); }
       UpdateWindow => {
-        if step == 0 && w != 0 && w_seen[w] == 1 && is_dirty(w) == 1 { send(w, WM_PAINT, 0, 0, 1); } else { give(1); }
+        // The windows in it are drawn too.
+        if step == 0 {
+          k[0] = 0;
+          if w != 0 && w_seen[w] == 1 && is_dirty(w) == 1 { send(w, WM_PAINT, 0, 0, 1); } else { step = 1; }
+        } else {
+          for i: u32 in 1..WINDOWS {
+            if step == 1 && w_used[i] == 1 && w_seen[i] == 1 && i > k[0] && w_thread[i] == thread {
+              if is_dirty(i) == 1 && inside_of(i, w) == 1 && i != w { k[0] = i; send(i, WM_PAINT, 0, 0, 1); return; }
+            }
+          }
+          give(1);
+        }
       }
       MoveWindow => {
         if step == 0 {
@@ -54,7 +65,9 @@ extend windows_pc {
       IsZoomed => { give(zext(style(w, WS_MAXIMIZE), 32)); }
       EnableWindow => {
         let was: u32 = zext(style(w, WS_DISABLED), 32);
-        if step == 0 && w != 0 && (arg(1) == 0) != (was == 1) {
+        if step == 0 && w != 0 && arg(1) == 0 && was == 0 {
+          send(w, WM_CANCELMODE, 0, 0, 2);
+        } else if (step == 0 || step == 2) && w != 0 && (arg(1) == 0) != (was == 1) {
           w_style[w] = (w_style[w] & 0xF7FFFFFF) | (arg(1) == 0 ? 0x08000000 : 0);
           soil(w, 0, 0, w_cw[w], w_ch[w], 1);
           k[0] = was;
@@ -403,15 +416,38 @@ extend windows_pc {
       }
       DestroyAcceleratorTable => { give(1); }
       TranslateAccelerator => { accelerate(); }
-      CreateCursor | CreateIcon | CreateIconIndirect | CreateIconFromResource | CreateIconFromResourceEx => { give(0x10003); }
+      CreateCursor | CreateIcon | CreateIconIndirect | CreateIconFromResource | CreateIconFromResourceEx => { make_icon(); }
       LookupIconIdFromDirectory | LookupIconIdFromDirectoryEx => { give(g16(arg(0) + 18)); }
-      DestroyCursor | DestroyIcon => { give(1); }
+      DestroyCursor | DestroyIcon => {
+        if is_kind(arg(0), O_ICON) == 1 {
+          let i: u32 = object_at(arg(0)) << 3;
+          if o[i] != 0 { delete_object(o[i]); }
+          if o[i + 1] != 0 { delete_object(o[i + 1]); }
+          if o[i + 2] != 0 { free_block_at(o[i + 2]); }
+          o_kind[i >> 3] = O_NONE;
+        }
+        give(1);
+      }
       CopyIcon => { give(arg(0)); }
-      GetIconInfo => { give(0); }
+      GetIconInfo => {
+        if is_kind(arg(0), O_ICON) == 0 { give(0); return; }
+        let i: u32 = object_at(arg(0)) << 3;
+        let p: u32 = arg(1);
+        if o[i + 2] != 0 { give(0); return; }
+        p32(p, o[i + 4]);
+        p32(p + 4, o[i + 3] & 0xFFFF);
+        p32(p + 8, o[i + 3] >> 16);
+        copy_picture(o[i]);
+        p32(p + 12, got);
+        copy_picture(o[i + 1]);
+        p32(p + 16, got);
+        give(1);
+      }
       DrawIcon | DrawIconEx => {
         let big: u1 = call == DrawIconEx;
+        let own: u1 = big == 1 && arg(8)[3] == 0;      // no size: that of the picture itself
         draw_on(arg(0));
-        draw_icon(arg(3), px(arg(1)), py(arg(2)), big == 0 || arg(4) == 0 ? 32 : arg(4), big == 0 || arg(5) == 0 ? 32 : arg(5));
+        draw_icon(arg(3), px(arg(1)), py(arg(2)), big == 1 && (arg(4) != 0 || own == 1) ? arg(4) : 32, big == 1 && (arg(5) != 0 || own == 1) ? arg(5) : 32, big == 1 ? arg(8) : 3);
         give(1);
       }
       _ => { no_call(); }
@@ -492,13 +528,13 @@ extend windows_pc {
       }
       SetKeyboardState => { for v: u32 in 0..256 { key_is[v] = g8(arg(0) + v)[7]; } give(1); }
       MapVirtualKey | MapVirtualKeyEx => {
-        var v: u32 = 0;
+        var v: u32 = arg(1) == 1 && arg(0) - 0x47 < 13 ? zext(PAD_VK[arg(0) - 0x47], 32) : 0;
         for i: u32 in 0..PC_KEYS {
           let key: u32 = zext(PC_VK[i], 32);
           let s: u32 = zext(PC_SCAN[i], 32);
           if v == 0 {
             match arg(1) {
-              0 => { if key == arg(0) || plain_vk(key) == arg(0) { v = s & 127; } }
+              0 => { if (key == arg(0) || plain_vk(key) == arg(0)) && key != 19 { v = s & 127; } }
               1 => { if s == arg(0) { v = plain_vk(key); } }
               3 => { if s == arg(0) { v = key; } }
               _ => { if key == arg(0) { v = zext(upper(zext(PC_TYPES[i], 16)), 32); } }
@@ -599,7 +635,28 @@ extend windows_pc {
         put_rect(p, smin(g32(a), g32(b)), smin(g32(a + 4), g32(b + 4)), smax(g32(a + 8), g32(b + 8)), smax(g32(a + 12), g32(b + 12)));
         give(rect_empty(p) == 1 ? 0 : 1);
       }
-      SubtractRect => { let q: u32 = arg(1); put_rect(p, g32(q), g32(q + 4), g32(q + 8), g32(q + 12)); give(1); }
+      SubtractRect => {
+        // What is left is a rectangle only when the other covers a whole side.
+        let q: u32 = arg(1);
+        let s: u32 = arg(2);
+        var l: u32 = g32(q);
+        var u: u32 = g32(q + 4);
+        var e: u32 = g32(q + 8);
+        var b: u32 = g32(q + 12);
+        let sl: u32 = g32(s);
+        let su: u32 = g32(s + 4);
+        let se: u32 = g32(s + 8);
+        let sb: u32 = g32(s + 12);
+        let across: u1 = sge(l, sl) == 1 && sge(se, e) == 1;
+        let down: u1 = sge(u, su) == 1 && sge(sb, b) == 1;
+        if slt(sl, e) == 1 && slt(l, se) == 1 && slt(su, b) == 1 && slt(u, sb) == 1 {
+          if across == 1 && down == 1 { l = 0; u = 0; e = 0; b = 0; }
+          else if across == 1 { if sge(u, su) == 1 { u = sb; } else if sge(sb, b) == 1 { b = su; } }
+          else if down == 1 { if sge(l, sl) == 1 { l = se; } else if sge(se, e) == 1 { e = sl; } }
+        }
+        put_rect(p, l, u, e, b);
+        give(rect_empty(p) == 1 ? 0 : 1);
+      }
       IsRectEmpty => { give(zext(rect_empty(p), 32)); }
       EqualRect => {
         let q: u32 = arg(1);
@@ -724,7 +781,10 @@ extend windows_pc {
           for l: u32 in 0..2 { if t[TEXT + i] == 104 { size = 1; i = i + 1; } else if t[TEXT + i] == 108 || t[TEXT + i] == 119 { size = 2; i = i + 1; } }
           let kind: u16 = t[TEXT + i];
           i = i + 1;
-          let v: u32 = g32(a);
+          // h: the value is a short one.
+          let small: u1 = size == 1 && kind != 115 && kind != 83 && kind != 112;
+          let whole: u32 = g32(a);
+          let v: u32 = small == 0 ? whole : ((kind == 100 || kind == 105) && whole[15] == 1 ? whole | 0xFFFF0000 : whole & 0xFFFF);
           tn[2] = 0;
           match kind {
             100 | 105 => {

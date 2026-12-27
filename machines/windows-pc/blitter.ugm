@@ -177,10 +177,11 @@ extend windows_pc {
     }
   }
   reg value: u32;
-  // The value for a pen, a brush or a letter: with one bit a dot, that of the colour behind for that colour and the other for the rest.
+  // The value for a pen, a brush or a letter: with one bit a dot, that of the colour behind for that colour and the other
+  // for the rest, but for the bitmap's own two colours.
   proc value_on(c: u32) {
     value_of(d_bits[7:0] == 1 ? dc_v(D_BACK) : c);
-    if d_bits[7:0] == 1 && c != dc_v(D_BACK) { value = 1 - value; }
+    if d_bits[7:0] == 1 && c != dc_v(D_BACK) { value = c == d_pal[0] ? 0 : c == d_pal[1] ? 1 : 1 - value; }
   }
   // The value for a dot of another bitmap: palettes are searched for the middle of the 8 shades that share their first five bits,
   // and one bit a dot has a 1 for the colour J_BACK, or for the nearer of its two when that is NEVER.

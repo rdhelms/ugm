@@ -671,12 +671,14 @@ const memory: Sheet = {
 
 // ----- windows ------------------------------------------------------------------------------------------------------------------------
 
-// The messages from before Windows Vista, which the documentation of Windows XP lists: later Windows sends more.
-const SINCE = new Set([0x31E, 0x31F, 0x320, 0x321, 0x31A, 0x281, 0x282, 0x7F, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0xAE, 0xAF, 0x60, 0x2E0, 0x60]);
+// The messages from before Windows Vista, which the documentation of Windows XP lists: later Windows sends more. Where a message says
+// an address, that is left out.
+const SINCE = new Set([0x31E, 0x31F, 0x320, 0x321, 0x31A, 0x281, 0x282, 0x7F, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0xAE, 0xAF, 0x60, 0x2E0]);
+const SAYS_ADDRESS = new Set([0x46, 0x47, 0x83]);
 function known(told: Uint8Array): Uint8Array {
   const v = new Uint32Array(told.slice().buffer);
   const kept: number[] = [];
-  for (let i = 0; i + 2 < v.length; i += 3) if (v[i] !== 0 && v[i] < 0x400 && !SINCE.has(v[i])) kept.push(v[i], v[i + 1], v[i + 2]);
+  for (let i = 0; i + 2 < v.length; i += 3) if (v[i] !== 0 && v[i] < 0x400 && !SINCE.has(v[i])) kept.push(v[i], v[i + 1], SAYS_ADDRESS.has(v[i]) ? 0 : v[i + 2]);
   return words(...kept);
 }
 // A class of windows whose procedure notes its messages, or that has Windows' own procedure.

@@ -64,8 +64,20 @@ extend windows_pc {
       if c == 0 { return; }
     }
   }
-  fn upper(c: u16) -> u16 { return (c >= 97 && c <= 122) || (c >= 0xE0 && c < 0xFF && c != 0xF7) ? c - 32 : c; }
-  fn lower(c: u16) -> u16 { return (c >= 65 && c <= 90) || (c >= 0xC0 && c < 0xDF && c != 0xD7) ? c + 32 : c; }
+  fn upper(c: u16) -> u16 {
+    if c < 0xFF { return (c >= 97 && c <= 122) || (c >= 0xE0 && c != 0xF7) ? c - 32 : c; }
+    if c == 0xFF { return 0x178; }
+    if c == 0x153 || c == 0x161 || c == 0x17E { return c - 1; }
+    if (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) || (c >= 0x430 && c <= 0x44F) { return c - 32; }
+    return c >= 0x450 && c <= 0x45F ? c - 80 : c;
+  }
+  fn lower(c: u16) -> u16 {
+    if c < 0x100 { return (c >= 65 && c <= 90) || (c >= 0xC0 && c <= 0xDE && c != 0xD7) ? c + 32 : c; }
+    if c == 0x178 { return 0xFF; }
+    if c == 0x152 || c == 0x160 || c == 0x17D { return c + 1; }
+    if (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) || (c >= 0x410 && c <= 0x42F) { return c + 32; }
+    return c >= 0x400 && c <= 0x40F ? c + 80 : c;
+  }
   fn upper8(c: u8) -> u8 { return c >= 97 && c <= 122 ? c - 32 : c; }
   // A sum of text s in which small letters and capitals are the same, never 0.
   fn text_sum(s: u32) -> u32 {
@@ -217,11 +229,18 @@ extend windows_pc {
     return 0;
   }
   // Whether the name of file i matches text s, in which ? stands for a character and * for any number.
+  // A name whose last part, after its point, is longer than three characters matches by its short form too, which has three.
   fn matches(i: u32, s: u32) -> u1 {
+    var point: u32 = 0;
+    let e: u32 = f_name[i] + zext(f_name_n[i], 32);
+    for j: u32 in 1..256 { if point == 0 && j <= zext(f_name_n[i], 32) { if names[e - j] == 46 { point = j; } else if names[e - j] == 92 { point = NEVER; } } }
+    return matches_n(i, s, 0) == 1 || (point > 4 && point != NEVER && matches_n(i, s, point - 4) == 1);
+  }
+  fn matches_n(i: u32, s: u32, less: u32) -> u1 {
     let b: u32 = s << 10;
     var p: u32 = 0;
     let from: u32 = f_name[i] + name_from(i);
-    let n: u32 = f_name[i] + zext(f_name_n[i], 32) - from;
+    let n: u32 = f_name[i] + zext(f_name_n[i], 32) - less - from;
     if tn[s] == 3 && t[b] == 42 && t[b + 1] == 46 && t[b + 2] == 42 { return 1; }
     var q: u32 = 0;
     var star: u32 = NEVER;     // where the last * was, and which character it has come to

@@ -8,18 +8,24 @@ extend windows_pc {
   // Opens the file whose path was made: what is to be done (as CreateFile has it: 1 make a new one, 2 make it anew, 3 open it,
   // 4 open or make it, 5 empty it), what for, and flags. got is the handle, or 0 with the reason in `open_error`.
   reg open_error: u32;
+  proc look_above() {          // got: the folder that the path names something in is there
+    let n: u32 = path_n;
+    path_part_up();
+    if path_n != 0 { path_n = path_n - 1; }
+    got = zext(is_folder(), 32);
+    path_n = n;
+  }
   proc open_file(what: u32, access: u32) {
     var f: u32 = find_path(path_n);
     open_error = 0;
     got = 0;
     if f != FILES_N && f_kind[f][4] == 1 { open_error = ERR_DENIED; return; }
+    if what == 5 && access[30] == 0 { open_error = ERR_PARAMETER; return; }
     if f == FILES_N {
-      if what == 3 || what == 5 || path_good == 0 {
-        let n: u32 = path_n;
-        path_part_up();
-        if path_n != 0 { path_n = path_n - 1; }
-        open_error = is_folder() == 1 ? ERR_NO_FILE : ERR_NO_PATH;
-        path_n = n;
+      look_above();
+      if what == 3 || what == 5 || path_good == 0 || got == 0 {
+        open_error = got == 1 ? ERR_NO_FILE : ERR_NO_PATH;
+        got = 0;
         return;
       }
       make_file(32);
@@ -100,6 +106,11 @@ extend windows_pc {
           if kind_of(h) != H_FILE {
             if call == ReadFile { p32_if(arg(3), 0); }
             fail(call == _lread ? NEVER : (kind_of(h) == H_CONSOLE ? 1 : 0), ERR_HANDLE);
+            return;
+          }
+          if h_c[h >> 2][31] == 0 && h_c[h >> 2][28] == 0 {
+            if call == ReadFile { p32_if(arg(3), 0); }
+            fail(call == _lread ? NEVER : 0, ERR_DENIED);
             return;
           }
           if call == ReadFile && arg(4) != 0 { h_b[h >> 2] = g32(arg(4) + 8); }
@@ -249,6 +260,8 @@ extend windows_pc {
         load_text(0, arg(0), wide);
         make_path(0);
         if is_folder() == 1 || find_path(path_n) != FILES_N { fail(0, ERR_ALREADY); return; }
+        look_above();
+        if got == 0 { fail(0, ERR_NO_PATH); return; }
         make_file(16);
         if got == FILES_N { fail(0, ERR_NO_PATH); return; }
         keep(got, 0);
@@ -326,6 +339,7 @@ extend windows_pc {
         load_text(0, arg(0), wide);
         make_path(0);
         full_path(1);
+        if tn[0] > 1 && tn[1] > 3 && (t[tn[0] - 1] == 92 || t[tn[0] - 1] == 47) { add_char(1, 92); }
         if arg(3) != 0 && tn[1] < arg(1) {
           var from: u32 = 0;
           for i: u32 in 0..TEXT { if i < tn[1] { if t[TEXT + i] == 92 { from = i + 1; } } }
@@ -930,7 +944,17 @@ extend windows_pc {
         h_name[got >> 2] = name;
         k[0] = got;
         next();
-        if h != NEVER { carry(READ, place, f_at[f], min(size, f_size[f])); }
+        if h != NEVER {
+          if size > f_size[f] && arg(2)[2] == 1 {     // the file becomes as long as what is seen of it
+            widen(f, size);
+            if got != NEVER {
+              for j: u32 in 0..65536 { if f_size[f] + j < size { disk[f_at[f] + f_size[f] + j] = 0; } }
+              f_size[f] = size;
+              f_changed[f] = 1;
+            }
+          }
+          carry(READ, place, f_at[f], min(size, f_size[f]));
+        }
       }
       _ => {
         set_error(0);

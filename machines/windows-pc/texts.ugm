@@ -2,35 +2,62 @@
 
 extend windows_pc {
   // The kind of a character: 1 a capital, 2 a small letter, 4 a digit, 8 white space, 16 punctuation, 32 a control
-  // character, 64 a space or tab, 128 a hexadecimal digit, 256 a letter.
+  // character, 64 a space or tab, 128 a hexadecimal digit, 256 a letter, 512 a character that is one.
   fn char_kind(c: u16) -> u32 {
-    if c >= 48 && c <= 57 { return 0x84; }
+    if c >= 48 && c <= 57 { return 0x284; }
     let u: u16 = upper(c);
     let hex: u32 = u >= 65 && u <= 70 ? 128 : 0;
-    if (c >= 65 && c <= 90) || (c >= 0xC0 && c <= 0xDE && c != 0xD7) { return 0x101 | hex; }
-    if (c >= 97 && c <= 122) || (c >= 0xDF && c <= 0xFF && c != 0xF7) { return 0x102 | hex; }
-    if c == 32 || c == 0xA0 { return 0x48; }
-    if c == 9 { return 0x68; }
-    if c >= 10 && c <= 13 { return 0x28; }
-    if c < 32 || (c >= 0x7F && c < 0xA0) { return 0x20; }
-    if c < 0x100 { return 0x10; }
-    return 0x100;
+    if c < 0x100 && lower(c) != c { return 0x301 | hex; }
+    if (c < 0x100 && upper(c) != c) || c == 0xDF { return 0x302 | hex; }
+    if c == 32 || c == 0xA0 { return 0x248; }
+    if c == 9 { return 0x268; }
+    if c >= 10 && c <= 13 { return 0x228; }
+    if c < 32 || (c >= 0x7F && c < 0xA0) { return 0x220; }
+    match c {
+      0xAA | 0xBA => { return 0x312; }
+      0xAD => { return 0x230; }
+      0xB2 | 0xB3 | 0xB9 => { return 0x214; }
+      0xB5 => { return 0x312; }
+      0x20AC | 0x2C6 | 0x2DC | 0x2122 => { return 0x200; }
+      _ => {}
+    }
+    if c < 0x100 || (c >= 0x2000 && c < 0x2070) { return 0x210; }
+    return 0x300 | (upper(c) != c || c == 0x192 ? 2 : 0) | (lower(c) != c ? 1 : 0);
   }
-  // The characters of a text by which it is put before or after others: signs, then digits, then letters.
+  // The characters of a text by which it is put before or after others: signs, then digits, then letters. The order of the signs is
+  // that of their numbers, but for + < = >, which come last.
   fn rank(c: u16) -> u16 {
     let u: u16 = upper(c);
     if u >= 48 && u <= 57 { return u + 0x100; }
-    if u >= 65 { return u + 0x200; }
-    return u;
+    if (u >= 65 && u <= 90) || u >= 0xC0 { return u + 0x200; }
+    return u == 43 || (u >= 60 && u <= 62) ? u + 0x90 : u;
+  }
+  // - and ' count only between texts that are the same without them.
+  fn past(s: u32, from: u32) -> u32 {
+    let b: u32 = s << 10;
+    var i: u32 = from;
+    for j: u32 in 0..TEXT { if i < tn[s] && (t[b + i] == 45 || t[b + i] == 39) { i = i + 1; } else { return i; } }
+    return i;
   }
   fn compare_texts(a: u32, b: u32, same_case: u1) -> u2 {      // 1: text a is before text b, 2: the same, 3: after
     var small: u2 = 2;
-    for i: u32 in 0..TEXT {
-      if i >= tn[a] || i >= tn[b] { return tn[a] == tn[b] ? small : (tn[a] < tn[b] ? 1 : 3); }
-      let x: u16 = t[(a << 10) + i];
-      let y: u16 = t[(b << 10) + i];
+    var i: u32 = 0;
+    var j: u32 = 0;
+    var marks: u2 = 2;
+    for n: u32 in 0..TEXT {
+      let p: u32 = past(a, i);
+      let q: u32 = past(b, j);
+      if marks == 2 && p - i != q - j { marks = p - i > q - j ? 3 : 1; }
+      if p >= tn[a] || q >= tn[b] {
+        if (p >= tn[a]) != (q >= tn[b]) { return p >= tn[a] ? 1 : 3; }
+        return small != 2 ? small : marks;
+      }
+      let x: u16 = t[(a << 10) + p];
+      let y: u16 = t[(b << 10) + q];
       if rank(x) != rank(y) { return rank(x) < rank(y) ? 1 : 3; }
       if x != y && small == 2 && same_case == 0 { small = x > y ? 1 : 3; }
+      i = p + 1;
+      j = q + 1;
     }
     return small;
   }
@@ -206,8 +233,8 @@ extend windows_pc {
         let b: u64 = zext(arg(1)[31] == 1 ? 0 - arg(1) : arg(1), 64);
         let c: u64 = zext(arg(2)[31] == 1 ? 0 - arg(2) : arg(2), 64);
         if c == 0 { give(NEVER); return; }
-        let q: u32 = ((a * b + (c >> 1)) / c)[31:0];
-        give(minus == 1 ? 0 - q : q);
+        let q: u64 = (a * b + (c >> 1)) / c;
+        give(q > 0x7FFFFFFF ? NEVER : (minus == 1 ? 0 - q[31:0] : q[31:0]));
       }
       OutputDebugString => { give(0); }
       IsDebuggerPresent => { give(0); }

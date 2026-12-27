@@ -14,6 +14,7 @@ extend windows_pc {
   const O_REGION: u4 = 5;      // a block with its rectangles, and how many
   const O_PALETTE: u4 = 6;     // a block with its colours, and how many
   const O_DC: u4 = 7;          // the number of the device context
+  const O_ICON: u4 = 8;        // its mask, its picture (bitmaps, or 0), a block with both as a file holds them (or 0), the place that points, 1 for an icon
   // A bitmap: where its first row is, its width, its height, the bytes from a row to the next one below, its bits a dot with 256
   // added when 16 of them are 5, 6 and 5 (otherwise 1, 5, 5 and 5), where its palette is, the block of its dots, and flags: 1 it
   // is a section (DIB), 2 its rows begin with the lowest, 4 its block is an area.
@@ -73,8 +74,8 @@ extend windows_pc {
     set_stock(3, O_BRUSH, 0, 0x404040, 0);
     set_stock(4, O_BRUSH, 0, 0, 0);
     set_stock(5, O_BRUSH, 1, 0, 0);
-    set_stock(6, O_PEN, 0, 1, 0xFFFFFF);
-    set_stock(7, O_PEN, 0, 1, 0);
+    set_stock(6, O_PEN, 0, 0, 0xFFFFFF);
+    set_stock(7, O_PEN, 0, 0, 0);
     set_stock(8, O_PEN, 5, 1, 0);
     set_stock_font(10, 12, 400, 0x31);
     set_stock_font(11, 12, 400, 0x31);
@@ -290,6 +291,11 @@ extend windows_pc {
     return w == NEVER ? 0 : handle_of(w);
   }
   // Between the places that a program counts and dots of the bitmap.
+  fn part_down(v: u32, times: u32, by: u32) -> u32 {   // the same as `part`, but a half counts as less
+    let q: u32 = part(v, times, by);
+    let twice: u32 = (q * by - v * times) << 1;
+    return twice == by || twice == 0 - by ? (q[31] == 1 || q == 0 ? q : q - 1) : q;
+  }
   fn part(v: u32, times: u32, by: u32) -> u32 {        // v * times / by, to the nearest
     if times == by { return v; }
     let minus: u1 = v[31] ^ times[31] ^ by[31];
@@ -298,8 +304,17 @@ extend windows_pc {
     let q: u32 = ((a + (b >> 1)) / (b == 0 ? 1 : b))[31:0];
     return minus == 1 ? 0 - q : q;
   }
-  fn lx(x: u32) -> u32 { return part(x - dc_v(D_WX), dc_v(D_VW), dc_v(D_WW)) + dc_v(D_VX); }
-  fn ly(y: u32) -> u32 { return part(y - dc_v(D_WY), dc_v(D_VH), dc_v(D_WH)) + dc_v(D_VY); }
+  // As Windows does: the place and what is added to it are each counted in parts of 16 of a dot.
+  fn placed_at(v: u32, times: u32, by: u32, from: u32, to: u32) -> u32 {
+    if times == by { return v - from + to; }
+    let q: u32 = part(v, times << 4, by) + part(0 - from, times << 4, by) + (to << 4) + 8;
+    return cat(q[31] == 1 ? 4'd15 : 4'd0, q[31:4]);
+  }
+  fn lx(x: u32) -> u32 { return placed_at(x, dc_v(D_VW), dc_v(D_WW), dc_v(D_WX), dc_v(D_VX)); }
+  fn ly(y: u32) -> u32 { return placed_at(y, dc_v(D_VH), dc_v(D_WH), dc_v(D_WY), dc_v(D_VY)); }
+  // The other way: what is under dot 0 is a whole number of units.
+  fn back_x(x: u32) -> u32 { return part_down(x, dc_v(D_WW), dc_v(D_VW)) + part_down(0 - dc_v(D_VX), dc_v(D_WW), dc_v(D_VW)) + dc_v(D_WX); }
+  fn back_y(y: u32) -> u32 { return part_down(y, dc_v(D_WH), dc_v(D_VH)) + part_down(0 - dc_v(D_VY), dc_v(D_WH), dc_v(D_VH)) + dc_v(D_WY); }
   fn px(x: u32) -> u32 { return lx(x) + dc_v(D_X); }
   fn py(y: u32) -> u32 { return ly(y) + dc_v(D_Y); }
   fn pw(w: u32) -> u32 { return part(w, dc_v(D_VW), dc_v(D_WW)); }

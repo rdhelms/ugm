@@ -248,7 +248,7 @@ extend windows_pc {
     tm_at[i] = ms + tm_every[i];
     tm_f[i] = arg(3);
     tm_thread[i] = thread;
-    give(w == 0 ? tm_id[i] : 1);
+    give(tm_id[i] == 0 ? 1 : tm_id[i]);
   }
 
   // ----- the next message -------------------------------------------------------------------------------------------
@@ -566,6 +566,11 @@ extend windows_pc {
         give(wp == 0 ? 0 : min(tn[0], wp - 1));
       }
       WM_GETTEXTLENGTH => { window_text(0, w); give(tn[0]); }
+      WM_NCCALCSIZE => {        // the rectangle of a window becomes that of its own area
+        let e: u32 = edge_of(w_style[w], w_ex[w]);
+        put_rect(lp, g32(lp) + w_cx[w], g32(lp + 4) + w_cy[w], g32(lp + 8) - e, g32(lp + 12) - e);
+        give(0);
+      }
       WM_NCPAINT | WM_NCACTIVATE => {
         if msg == WM_NCACTIVATE { give_after_frame = 1; }
         paint_frame(w, msg == WM_NCACTIVATE ? wp[0] : active == w);

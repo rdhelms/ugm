@@ -127,7 +127,7 @@ extend windows_pc {
       SelectObject => { select_object(); }
       DeleteObject => { delete_object(h); give(got); }
       GetObject => { describe_object(); }
-      GetStockObject => { give(h < STOCK && o_kind[h + 1] != O_NONE ? object_handle(h + 1) : 0); }
+      GetStockObject => { give(h == 21 ? object_handle(STOCK + 1) : h < STOCK && o_kind[h + 1] != O_NONE ? object_handle(h + 1) : 0); }
       GetCurrentObject => {
         let d: u32 = context_of(h);
         give(dcs[d + (arg(1) == 1 ? D_PEN : (arg(1) == 2 ? D_BRUSH : (arg(1) == 5 ? D_PAL : (arg(1) == 6 ? D_FONT : D_BMP))))]);
@@ -880,6 +880,12 @@ extend windows_pc {
         dcs[d + D_WH] = units;
         dcs[d + D_VW] = dots;
         dcs[d + D_VH] = arg(1) == 1 || arg(1) > 6 ? dots : 0 - dots;
+        if arg(1) == 7 {       // at first the screen, in tenths of a millimetre
+          dcs[d + D_WW] = screen_w * 254 / 96;
+          dcs[d + D_WH] = screen_h * 254 / 96;
+          dcs[d + D_VW] = screen_w;
+          dcs[d + D_VH] = 0 - screen_h;
+        }
         give(was);
       }
       GetMapMode => { give(dcs[d + D_MAP]); }
@@ -904,6 +910,20 @@ extend windows_pc {
         if dcs[d + D_MAP] >= 7 && arg(1) != 0 && arg(2) != 0 {
           dcs[d + f] = arg(1);
           dcs[d + f + 1] = arg(2);
+          // Units that are as wide as high: the side with the more dots for each unit gets fewer.
+          if dcs[d + D_MAP] == 7 && call == SetViewportExtEx {
+            let ww: u32 = size_of(dcs[d + D_WW]);
+            let wh: u32 = size_of(dcs[d + D_WH]);
+            let vw: u32 = size_of(arg(1));
+            let vh: u32 = size_of(arg(2));
+            if zext(vw, 64) * zext(wh, 64) > zext(vh, 64) * zext(ww, 64) {
+              let v: u32 = part(ww, vh, wh);
+              dcs[d + D_VW] = arg(1)[31] == 1 ? 0 - v : v;
+            } else {
+              let v: u32 = part(wh, vw, ww);
+              dcs[d + D_VH] = arg(2)[31] == 1 ? 0 - v : v;
+            }
+          }
         }
         give(1);
       }
@@ -916,8 +936,8 @@ extend windows_pc {
               p32(p, lx(g32(p)));
               p32(p + 4, ly(g32(p + 4)));
             } else {
-              p32(p, part(g32(p) - dc_v(D_VX), dc_v(D_WW), dc_v(D_VW)) + dc_v(D_WX));
-              p32(p + 4, part(g32(p + 4) - dc_v(D_VY), dc_v(D_WH), dc_v(D_VH)) + dc_v(D_WY));
+              p32(p, back_x(g32(p)));
+              p32(p + 4, back_y(g32(p + 4)));
             }
           }
         }
@@ -1044,7 +1064,8 @@ extend windows_pc {
       GetClipBox => {
         draw_on(h);
         clip_box();
-        put_rect(arg(1), box_l - dc_v(D_X), box_u - dc_v(D_Y), box_r - dc_v(D_X), box_b - dc_v(D_Y));
+        let none: u1 = clip_n == 0;
+        put_rect(arg(1), none == 1 ? 0 : back_x(box_l - dc_v(D_X)), none == 1 ? 0 : back_y(box_u - dc_v(D_Y)), none == 1 ? 0 : back_x(box_r - dc_v(D_X)), none == 1 ? 0 : back_y(box_b - dc_v(D_Y)));
         give_kind();
       }
       GetClipRgn => {

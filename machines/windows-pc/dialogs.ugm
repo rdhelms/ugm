@@ -37,8 +37,9 @@ extend windows_pc {
       }
       GetDlgItemInt => {
         window_text(0, dialog_item(w, arg(1)));
-        p32_if(arg(2), tn[0] != 0 ? 1 : 0);
-        give(number_of(0));
+        let good: u1 = tn[0] != 0 && (arg(3) != 0 || t[0] != 45);
+        p32_if(arg(2), good == 1 ? 1 : 0);
+        give(good == 1 ? number_of(0) : 0);
       }
       SendDlgItemMessage => { if step == 0 { send(dialog_item(w, arg(1)), arg(2), arg(3), arg(4), 1); } else { give(result); } }
       CheckDlgButton => { if step == 0 { send(dialog_item(w, arg(1)), 0xF1, arg(2), 0, 1); } else { give(1); } }
@@ -553,12 +554,18 @@ extend windows_pc {
     window_text(0, w);
     let n: u32 = tn[0];
     let place: u32 = min(w_a[b], n);
+    // What is chosen lies between the place and where the choice began.
+    let other: u32 = min(w_a[b + 2], n);
+    let from: u32 = min(place, other);
+    let to: u32 = max(place, other);
     match msg {
+      WM_SETTEXT => { w_a[b] = 0; w_a[b + 2] = 0; w_a[b + 3] = 0; got = 0; }
       WM_LBUTTONDOWN => {
         look_of(w_font[w]);
         var x: u32 = 4;
         w_a[b] = n;
         for i: u32 in 0..TEXT { if i < n { let e: u32 = char_step(got, t[i]); if x <= 0x7FFFFFFF && s16_of(lp) < x + (e >> 1) && w_a[b] == n { w_a[b] = i; x = 0x80000000; } x = x + e; } }
+        w_a[b + 2] = w_a[b];
         redraw(w);
         k[0] = 0;
         api1(SetFocus, arg(0), DONE);
@@ -568,52 +575,70 @@ extend windows_pc {
         if wp == 39 { w_a[b] = min(place + 1, n); }
         if wp == 36 { w_a[b] = 0; }
         if wp == 35 { w_a[b] = n; }
+        if wp >= 35 && wp <= 39 && key_is[16] == 0 { w_a[b + 2] = w_a[b]; }
         redraw(w);
-        if wp == 46 && place < n && w_style[w][11] == 0 { cut_text(w, place, 1); } else { give(0); }
+        if wp == 46 && w_style[w][11] == 0 && (from != to || place < n) { cut_text(w, from, from != to ? to - from : 1, 0); } else { give(0); }
       }
       WM_CHAR => {
         let c: u32 = wp;
-        if w_style[w][11] == 1 { give(0); return; }
-        if c == 8 { if place != 0 { w_a[b] = place - 1; cut_text(w, place - 1, 1); } else { give(0); } return; }
-        if (c < 32 && !(c == 13 && w_style[w][2] == 1)) || (w_a[b + 1] != 0 && n >= w_a[b + 1]) || n + 2 >= TEXT || (w_style[w][13] == 1 && (c < 48 || c > 57)) { give(0); return; }
-        let more: u32 = c == 13 ? 2 : 1;
-        for i: u32 in 0..TEXT { let j: u32 = TEXT - 1 - i; if j >= place + more && j < n + more { t[j] = t[j - more]; } }
-        t[place] = w_style[w][3] == 1 ? upper(c[15:0]) : c[15:0];
-        if c == 13 { t[place + 1] = 10; }
-        tn[0] = n + more;
-        w_a[b] = place + more;
+        if w_style[w][11] == 1 { give(1); return; }
+        if c == 8 {
+          if from != to { cut_text(w, from, to - from, 1); } else if place != 0 { cut_text(w, place - 1, 1, 1); } else { give(1); }
+          return;
+        }
+        if (c < 32 && !(c == 13 && w_style[w][2] == 1)) || (w_a[b + 1] != 0 && n - (to - from) >= w_a[b + 1]) || n + 2 >= TEXT || (w_style[w][13] == 1 && (c < 48 || c > 57)) { give(1); return; }
+        tn[1] = 0;
+        add_char(1, w_style[w][3] == 1 ? upper(c[15:0]) : c[15:0]);
+        if c == 13 { add_char(1, 10); }
+        put_in(w, from, to);
         set_window_text(w, 0);
         redraw(w);
-        k[0] = 0;
+        k[0] = 1;
         tell_parent(w, 0x300);
       }
-      0xB0 => { p32_if(wp, place); p32_if(lp, place); give(pair(place, place)); }
-      0xB1 => { w_a[b] = lp[31] == 1 ? n : min(lp, n); redraw(w); give(1); }
+      0xB0 => { p32_if(wp, from); p32_if(lp, to); give(pair(from, to)); }
+      0xB1 => {
+        w_a[b] = lp[31] == 1 ? n : min(lp, n);
+        w_a[b + 2] = wp[31] == 1 ? w_a[b] : min(wp, n);
+        redraw(w);
+        give(1);
+      }
+      0xB8 => { give(w_a[b + 3]); }
+      0xB9 => { w_a[b + 3] = wp != 0 ? 1 : 0; give(0); }
       0xBA => { var l: u32 = 1; for i: u32 in 0..TEXT { if i < n && t[i] == 10 { l = l + 1; } } give(l); }
       0xC2 => {
         load_text(1, lp, wide);
-        load_text(2, w_text[w], 1);
-        tn[0] = place;
-        for i: u32 in 0..TEXT { if i < tn[1] { add_char(0, t[TEXT + i]); } }
-        w_a[b] = tn[0];
-        for i: u32 in 0..TEXT { if i >= place && i < n { add_char(0, t[TEXT * 2 + i]); } }
+        put_in(w, from, to);
         set_window_text(w, 0);
         redraw(w);
         give(1);
       }
-      0xC5 => { w_a[b + 1] = wp; give(0); }
+      0xC5 => { w_a[b + 1] = wp; give(1); }
       0xC4 => { store_text(0, lp, g16(lp), wide); give(n); }
       0xCF => { w_style[w] = wp == 0 ? w_style[w] & 0xFFFFF7FF : w_style[w] | 0x800; give(1); }
       WM_GETDLGCODE => { give(w_style[w][2] == 1 ? 0x8D : 0x89); }
       _ => { got = 0; }
     }
   }
-  proc cut_text(w: u32, from: u32, n: u32) {
+  proc put_in(w: u32, from: u32, to: u32) {    // text 1, in the place of what lies between them
+    let n: u32 = tn[0];
+    load_text(2, w_text[w], 1);
+    tn[0] = from;
+    for i: u32 in 0..TEXT { if i < tn[1] { add_char(0, t[TEXT + i]); } }
+    w_a[w << 3] = tn[0];
+    w_a[(w << 3) + 2] = tn[0];
+    w_a[(w << 3) + 3] = 1;
+    for i: u32 in 0..TEXT { if i >= to && i < n { add_char(0, t[TEXT * 2 + i]); } }
+  }
+  proc cut_text(w: u32, from: u32, n: u32, answer: u32) {
+    w_a[w << 3] = from;
+    w_a[(w << 3) + 2] = from;
+    w_a[(w << 3) + 3] = 1;
     for i: u32 in 0..TEXT { if i >= from && i + n < TEXT { t[i] = t[i + n]; } }
     tn[0] = tn[0] - n;
     set_window_text(w, 0);
     redraw(w);
-    k[0] = 0;
+    k[0] = answer;
     tell_parent(w, 0x300);
   }
 
@@ -666,6 +691,7 @@ extend windows_pc {
         li_place[i] = place;
         li_on[i] = 0;
         w_a[b + 2] = n + 1;
+        if w_a[b] > place { w_a[b] = w_a[b] + 1; }
         redraw(w);
         give(place);
       }
@@ -676,7 +702,7 @@ extend windows_pc {
         if li_text[i] != 0 { free_block_at(li_text[i]); }
         for j: u32 in 0..ITEMS { if li_w[j] == w && li_place[j] > wp { li_place[j] = li_place[j] - 1; } }
         w_a[b + 2] = n - 1;
-        w_a[b] = 0;
+        w_a[b] = w_a[b] == wp + 1 ? 0 : (w_a[b] > wp + 1 ? w_a[b] - 1 : w_a[b]);
         redraw(w);
         give(n - 1);
       }
@@ -711,14 +737,14 @@ extend windows_pc {
           if li_w[i] == w && li_text[i] != 0 {
             load_text(1, li_text[i], 1);
             if m != 0x1A2 { tn[1] = min(tn[1], len); }
-            if compare_texts(0, 1, 0) == 2 && li_place[i] < best { best = li_place[i]; }
+            if compare_texts(0, 1, 1) == 2 && li_place[i] < best { best = li_place[i]; }
           }
         }
         if m == 0x18C && best != NEVER { w_a[b] = best + 1; list_shows(w); redraw(w); }
         give(best);
       }
       0x199 => { let i: u32 = list_item(w, wp); give(i == ITEMS ? NEVER : li_v[i]); }
-      0x19A => { let i: u32 = list_item(w, wp); if i != ITEMS { li_v[i] = lp; } give(i == ITEMS ? NEVER : 0); }
+      0x19A => { let i: u32 = list_item(w, wp); if i != ITEMS { li_v[i] = lp; } give(i == ITEMS ? NEVER : 1); }
       WM_GETDLGCODE => { give(1); }
       WM_KEYDOWN => {
         let was: u32 = w_a[b];
@@ -753,6 +779,12 @@ extend windows_pc {
         redraw(w);
         give(0);
       }
+      WM_GETTEXTLENGTH | WM_GETTEXT => {
+        // What a box with a list says is the item that is chosen.
+        if combo == 0 || w_a[b] == 0 || w_style[w][1:0] != 3 { got = 0; return; }
+        load_text(0, li_text[list_item(w, w_a[b] - 1)], 1);
+        if msg == WM_GETTEXT { store_text(0, lp, wp, wide); give(wp == 0 ? 0 : min(tn[0], wp - 1)); } else { give(tn[0]); }
+      }
       _ => { got = 0; }
     }
   }
@@ -760,6 +792,7 @@ extend windows_pc {
     let b: u32 = w << 3;
     look_of(w_font[w]);
     let rows_n: u32 = max(w_ch[w] / max(lk_rise[got] + lk_fall[got], 1), 1);
+    got = 1;
     if w_a[b] == 0 { return; }
     let i: u32 = w_a[b] - 1;
     if i < w_a[b + 1] { w_a[b + 1] = i; }
@@ -825,7 +858,7 @@ extend windows_pc {
         job_more(i >> 3, 0, 0, o[i + B_W], o[i + B_H], 0);
         return;
       }
-      if s == 3 { start_fill(x, y, cw, ch, paper, PATCOPY); draw_icon(w_a[b + 2], x, y, 32, 32); return; }
+      if s == 3 { start_fill(x, y, cw, ch, paper, PATCOPY); draw_icon(w_a[b + 2], x, y, 0, 0, 3); return; }
       if s >= 4 && s < 10 { start_fill(x, y, cw, ch, s == 4 || s == 7 ? 0 : (s == 5 || s == 8 ? 0x808080 : 0xFFFFFF), PATCOPY); return; }
       start_fill(x, y, cw, ch, paper, PATCOPY);
       if s >= 16 { edges(x, y, x + cw, y + (s == 16 ? 2 : ch), 1, COLOUR[16], COLOUR[20]); return; }
@@ -837,6 +870,14 @@ extend windows_pc {
       start_fill(x, y, cw, ch, paper, PATCOPY);
       if w_style[w][5] == 1 { for i: u32 in 0..TEXT { if i < tn[3] { t[TEXT * 3 + i] = 42; } } }
       text_in(l, 3, x + 3, y + 1, cw - 6, ch - 2, w_style[w][2] == 1 ? 0x10 : 0x20, 1);
+      let from: u32 = min(min(w_a[b], w_a[b + 2]), tn[3]);
+      let to: u32 = min(max(w_a[b], w_a[b + 2]), tn[3]);
+      if from != to && focus == w && w_style[w][2] == 0 {
+        let e: u32 = x + 3 + text_width(l, 3, 0, from);
+        start_fill(e, y + 1, text_width(l, 3, from, to - from), line, COLOUR[13], PATCOPY);
+        dcs[dc + D_TEXT] = COLOUR[14];
+        text_run(l, 3, from, to - from, e, y + 1, 0);
+      }
       if focus == w && w_style[w][2] == 0 { start_fill(x + 3 + text_width(l, 3, 0, min(w_a[b], tn[3])), y + 1, 1, line, 0, PATCOPY); }
       return;
     }

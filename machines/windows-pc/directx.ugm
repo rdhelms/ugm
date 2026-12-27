@@ -294,7 +294,7 @@ extend windows_pc {
   proc describe_surface(p: u32, s: u32) {
     let q: u32 = bmp(s) << 3;
     let n: u32 = g32(p);
-    p32(p + 4, 0x100F & ~1);
+    p32(p + 4, 0x100F);
     p32(p + 8, o[q + B_H]);
     p32(p + 12, o[q + B_W]);
     p32(p + 16, o[q + B_PITCH]);
@@ -304,7 +304,7 @@ extend windows_pc {
     p32(p + 32, 0);
     p32(p + 36, 0);
     for i: u32 in 0..8 { p32(p + 40 + (i << 2), 0); }
-    if g32(s + S_FLAGS)[0] == 1 { p32(p + 4, 0x1100E); p32(p + 64, g32(s + S_KEY)); p32(p + 68, g32(s + S_KEY)); }
+    if g32(s + S_FLAGS)[0] == 1 { p32(p + 4, 0x1100F); p32(p + 64, g32(s + S_KEY)); p32(p + 68, g32(s + S_KEY)); }
     describe_dots(p + 72, o[q + B_BITS]);
     p32(p + 104, g32(s + S_CAPS));
     if n >= 124 { for i: u32 in 0..4 { p32(p + 108 + (i << 2), 0); } }
@@ -368,6 +368,9 @@ extend windows_pc {
     rw = p == 0 ? o[q + B_W] : g32(p + 8) - g32(p);
     rh = p == 0 ? o[q + B_H] : g32(p + 12) - g32(p + 4);
   }
+  fn part_there(q: u32) -> u1 {       // that rectangle holds dots, and all lie within bitmap q
+    return rl <= o[q + B_W] && ru <= o[q + B_H] && rw != 0 && rh != 0 && rw <= o[q + B_W] - rl && rh <= o[q + B_H] - ru;
+  }
   proc surface_draw() {
     let s: u32 = arg(0);
     let to: u32 = bmp(s);
@@ -378,7 +381,6 @@ extend windows_pc {
         let p: u32 = arg(2);
         rect_of(arg(1), s);
         describe_surface(p, s);
-        p32(p + 4, g32(p + 4) | 0x800);
         p32(p + 36, o[q + B_AT] + ru * o[q + B_PITCH] + rl * zext(o[q + B_BITS][7:3], 32));
         if to == SCREEN && g32(s + S_FLAGS)[2] == 0 { locked_n = locked_n + 1; p32(s + S_FLAGS, g32(s + S_FLAGS) | 4); }
         give(0);
@@ -433,6 +435,8 @@ extend windows_pc {
         var w: u32 = rw;
         var h: u32 = rh;
         let fx: u32 = arg(5);
+        // Without a clipper, all of both parts has to be there.
+        if clipper == 0 && fast == 0 && part_there(q) == 0 { give(0x88760096); return; }
         give(0);
         if fast == 0 && how[10] == 1 {
           add_job(PATCOPY, to, x, y, w, h, 0x80000000 | (g32(fx + 80) & 0x7FFFFFFF));
@@ -446,7 +450,12 @@ extend windows_pc {
           return;
         }
         rect_of(arg(fast == 1 ? 4 : 3), from);
-        if fast == 1 { w = rw; h = rh; }
+        if part_there(bmp(from) << 3) == 0 { give(0x88760096); return; }
+        if fast == 1 {
+          w = rw;
+          h = rh;
+          if x + w > o[q + B_W] || y + h > o[q + B_H] || x[31] == 1 || y[31] == 1 { give(0x88760096); return; }
+        }
         let b: u32 = bmp(from);
         var what: u32 = code | (1 << J_FROM);
         var key: u32 = 0;
