@@ -13,7 +13,7 @@ import { libraries, OUT, type Program } from './windows-program.ts';
 import { RESULTS } from './windows-results.ts';
 
 export const SOURCES = [
-  'deflate/inflate', 'x86/x87', 'x86/x86', ...['windows-pc', 'memory', 'calls', 'files', 'loader', 'base', 'storage', 'texts', 'windows', 'messages', 'user', 'objects', 'blitter', 'shapes', 'fonts', 'draw', 'screen',
+  'deflate/inflate', 'x86/x86', ...['windows-pc', 'memory', 'calls', 'files', 'loader', 'base', 'storage', 'texts', 'windows', 'messages', 'user', 'objects', 'blitter', 'shapes', 'fonts', 'draw', 'screen',
     'dialogs', 'menus', 'directx', 'audio', 'others', 'api'].map((f) => `windows-pc/${f}`),
 ].map((f) => `machines/${f}.ugm`);
 const [TICKS_MS, STEP_MS, LONGEST_MS] = [3200, 5, 2000];
