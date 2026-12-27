@@ -534,7 +534,7 @@ jobs:
           copies=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=corpus-main-&ref=$GITHUB_REF&sort=created_at&direction=desc&per_page=100" --jq '.actions_caches[] | "\(.id) \(.key)"')
           if ! grep -q " $SAVED$" <<< "$copies"; then echo "::warning::The new copy of the fetched files was not saved, so the older ones stay."; exit 0; fi
           # Those that are listed after the new one are older; a newer one is another run's.
-          sed "1,/ $SAVED$/d" <<< "$copies" | while read -r id key; do
+          sed "0,/ $SAVED$/d" <<< "$copies" | while read -r id key; do
             echo "Deleting $key, which $SAVED replaces."
             gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || echo "::warning::$key was not deleted."
           done
