@@ -629,6 +629,7 @@ function buildSpeakers(info: HostInfo): void {
     }
     const gain = context.createGain();
     gain.gain.value = loudness();
+    gain.connect(context.destination);
     speakers.set(a.name, { context, gain });
     connectSpeaker(a, rate, context, gain).catch(() => {
       if (speakers.get(a.name)?.context !== context) return; // another machine's speakers have taken its place
@@ -648,7 +649,6 @@ async function connectSpeaker(a: HostInfo['audio'][number], rate: number, contex
     processorOptions: { rate, channels: a.channels.length },
   });
   node.connect(gain);
-  gain.connect(context.destination);
   // The runner sends the samples to the speaker itself, past this page, which can be busy.
   const { port1, port2 } = new MessageChannel();
   node.port.postMessage({ from: port1 }, [port1]);
