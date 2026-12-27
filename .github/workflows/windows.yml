@@ -1,0 +1,23 @@
+# Runs the programs of checks/windows-cases.ts on Microsoft's Windows and keeps what they tell.
+name: windows
+on:
+  push:
+    branches: ['claude/project-thread-7jybmc']
+permissions:
+  contents: read
+jobs:
+  ask:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+      - run: mkdir machines/windows-pc && cp .github/windows-api.txt machines/windows-pc/api.ugm
+        shell: bash
+      - run: node test/windows-original.ts told
+      - uses: actions/upload-artifact@v4
+        with:
+          name: told
+          path: told
