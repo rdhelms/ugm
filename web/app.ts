@@ -1109,7 +1109,7 @@ async function setupNeeds(o: Opened, all: Setups, setup: Setup): Promise<HTMLEle
   const one = without ? games[0] : lacks.length === 1 && !lacks[0].own && games.filter((a) => !a.optional).length === 1 ? lacks[0] : null;
   if (one) {
     return [title('Open a game of your own'),
-      say(`${upper(one.name)}${one.more === '' ? '' : ` (${one.more})`}${one.ofSet || /\.zip/.test(one.more) ? '' : ', or a .zip of it'}. UGM doesn’t include one, and yours stays in your browser.`),
+      say(`${upper(one.name)}${one.more === '' ? '' : ` (${one.more})`}${one.ofSet || /\.zip/.test(one.more) ? '' : ', or a .zip of it'}. Your file stays in your browser.`),
       row(takesFiles('Open a game…', 'button small primary', (input) => giveHere(chosenFiles(input), null)), ...(without ? [start('Start without one', 'button small')] : [])), ...others];
   }
   const shown = asks.filter((a) => !a.optional || a.had !== null);
@@ -1145,7 +1145,7 @@ async function folderNeeds(o: Opened, all: Setups, setup: Setup, kept: SetupGame
   const again = make('button', { className: 'button small primary', textContent: `Start ${kept.folder}…` });
   const play = (command: string) => void playWay({ ...way, folder: true }, kept, command, chosenValues());
   again.onclick = () => (programs.length === 0 ? play('') : askProgram(gameName(kept.folder), programs, play));
-  return [make('strong', { className: 'needs-title' }, `Open ${lower(setup.name)} of your own`), make('span', {}, 'UGM doesn’t include one, and yours stays in your browser.'),
+  return [make('strong', { className: 'needs-title' }, `Open ${lower(setup.name)} of your own`), make('span', {}, 'Your files stay in your browser.'),
     make('span', { className: 'row' }, ...(kept.files.length > 0 ? [again] : []), ...buttons)];
 }
 
