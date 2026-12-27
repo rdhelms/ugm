@@ -4,7 +4,7 @@
 import { parseRoot } from '../src/elaborate.ts';
 import type { FileBytes } from './files.ts';
 import { bears, setsIn, type Sets, type SetFound } from './sets.ts';
-import { meets, type Conditions, type Setup, type Setups } from './setup.ts';
+import { isFile, meets, type Conditions, type Setup, type Setups } from './setup.ts';
 
 // name: with its folders, when it came with some. archive: the name of the archive that it came in.
 export type OpenedFile = { name: string; bytes: FileBytes; archive?: string };
@@ -49,6 +49,58 @@ export const filesOf = (w: Way): OpenedFile[] => [...(w.set?.found.files ?? []),
 // The setup's storages that take a file of a game's, which the person gives for each game.
 export const gameStorages = (setup: Setup): string[] => Object.entries(setup.storages).filter(([, s]) => s.given !== null && !s.sameForEveryGame).map(([name]) => name);
 
+// What a setup asks the person for: a file for one of its storages. storage: that one, or the first of those that the ROMs of a
+// game's set fill. name and more: what it is, and what tells it from other files, in plain words. from: its publisher's page,
+// for a file that is published. own: it is the machine's, and serves every game.
+export type Asked = { storage: string; name: string; more: string; from: string | null; own: boolean; optional: boolean; ofSet: boolean };
+export function asksOf(all: Setups, setup: Setup): Asked[] {
+  const out: Asked[] = [];
+  for (const [storage, st] of Object.entries(setup.storages)) {
+    if (st.file !== null) {
+      const { name, about, from } = all.files[st.file];
+      if (!out.some((a) => a.name === name)) out.push({ storage, name, more: about, from, own: true, optional: false, ofSet: false });
+    }
+    if (st.given === null || (st.ofSet && out.some((a) => a.ofSet))) continue;
+    const [, name, inside, after] = /^(.*?) \((.*)\)(.*)$/.exec(st.given) ?? ['', st.given, '', ''];
+    out.push({ storage, name, more: inside + after, from: null, own: st.sameForEveryGame, optional: st.optional, ofSet: st.ofSet });
+  }
+  return out;
+}
+
+// Which of the files are the machine's own ones that the setup asks for, of those storages that lack theirs (`lacks`, which also
+// names those that lack a game's file). A file that a rule knows by its content fits a storage better than one known by its
+// name, and that better than one known by its size, and a game's file that is known by its name alone fits no better than one
+// known by its size. A file is a storage's when it fits no other as well, and every other file that
+// fits the storage as well fits another one too.
+// unsure: a file that this does not tell, with the storages that it may be for. rest: the files that are none of the machine's
+// own.
+export function sortFiles(all: Setups, setup: Setup, lacks: readonly string[], files: readonly OpenedFile[]): { own: Record<string, OpenedFile>; unsure: { file: OpenedFile; storages: string[] }[]; rest: OpenedFile[] } {
+  const ofMachine = (storage: string): boolean => setup.storages[storage].file !== null || setup.storages[storage].sameForEveryGame;
+  const fits = (file: OpenedFile, storage: string): number => {
+    const st = setup.storages[storage];
+    if (st.file !== null) return isFile(all.files[st.file], file.bytes) ? 4 : 0;
+    const met = st.knownBy.filter((c) => meets(c, file.name, file.bytes));
+    return Math.max(0, ...met.map((c) => (fixedBytes(c) > 0 ? 3 : c.named !== null && st.sameForEveryGame ? 2 : 1)));
+  };
+  const own: Record<string, OpenedFile> = {};
+  for (;;) {
+    const left = files.filter((f) => !Object.values(own).includes(f));
+    const pairs = left.flatMap((file) => lacks.filter((s) => !(s in own)).map((storage) => ({ file, storage, fit: fits(file, storage) }))).filter((p) => p.fit > 0);
+    // A game may have several files, so a storage that takes a game's is no other file's rival.
+    type Pair = (typeof pairs)[number];
+    const rivals = (p: Pair, q: Pair) => p !== q && (p.file === q.file || (p.storage === q.storage && ofMachine(p.storage)));
+    const best = pairs.filter((p) => !pairs.some((q) => rivals(p, q) && q.fit > p.fit));
+    const only = (file: OpenedFile) => best.filter((p) => p.file === file).length === 1;
+    const sure = best.find((p) => ofMachine(p.storage) && only(p.file) && !best.some((q) => rivals(p, q) && only(q.file)));
+    if (sure) {
+      own[sure.storage] = sure.file;
+      continue;
+    }
+    const mayBe = left.map((file) => ({ file, storages: best.filter((p) => p.file === file).map((p) => p.storage) })).filter((x) => x.storages.some(ofMachine));
+    return { own, unsure: mayBe, rest: left.filter((f) => !mayBe.some((x) => x.file === f)) };
+  }
+}
+
 // Every way to play the files. A setup with one storage that is known by rules can be played with each file that meets
 // them. A setup with several takes a file for each: all of them must be found, except for the optional ones. Where two
 // ways take the same file, only the one whose rules fix more of it is a way, and both are when they fix equally much; of
@@ -63,7 +115,7 @@ export function waysToPlay(files: OpenedFile[], machines: Machine[]): Way[] {
       const sets = m.setups!.sets!;
       for (const found of setsIn(sets, files)) if (setup.roots.includes(parseRoot(found.set.root).name)) all.push({ machine: m.name, setup, gives: {}, disks: [], folder: false, checked: found.checked, instead: [], set: { all: sets, found } });
     }
-    const known = Object.entries(setup.storages).filter(([, s]) => s.given !== null && s.knownBy.length > 0);
+    const known = Object.entries(setup.storages).filter(([, s]) => s.given !== null && !s.sameForEveryGame && s.knownBy.length > 0);
     const found = known.map(([, s]) => files.map((file) => ({ file, checked: checkedBy(s.knownBy, file) })).filter((x): x is { file: OpenedFile; checked: number } => x.checked !== null)
       .sort((a, b) => b.checked - a.checked));
     const folders = Object.values(setup.storages).filter((s) => s.folder !== null).flatMap((s) => s.knownBy);

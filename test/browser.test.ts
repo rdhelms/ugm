@@ -138,7 +138,9 @@ const reached = (page: Page, tick: number) => page.waitForFunction((t) => Number
 // from before the machine began to run, which a page that has just opened a game has asked for and not yet heard of.
 async function pause(page: Page): Promise<void> {
   await page.$eval('#status', (s) => delete (s as HTMLElement).dataset.advancing);
-  await page.click('#pause');
+  // The controls of a machine that waits for a file are not in sight.
+  if (await page.$eval('body', (b) => b.classList.contains('waiting'))) await page.$eval('#pause', (b) => (b as HTMLElement).click());
+  else await page.click('#pause');
   await page.waitForSelector('#status[data-advancing="false"]', { state: 'attached' });
 }
 
@@ -989,6 +991,11 @@ describe('a game of the person\'s own, opened from the library', () => {
     return file;
   };
   const upload = (name: string, bytes: Uint8Array) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(bytes) });
+  const filled = (bytes: number, first: number[] = []): Uint8Array => {
+    const out = new Uint8Array(bytes).fill(1);
+    out.set(first);
+    return out;
+  };
   const library = async (context: BrowserContext): Promise<{ page: Page; errors: string[] }> => {
     const page = await context.newPage();
     const errors: string[] = [];
@@ -1010,7 +1017,7 @@ describe('a game of the person\'s own, opened from the library', () => {
 
   // Opens a run's set of a board in the page, with UGM's own program, tiles and palettes in place of the game's: the board's list of sets has their SHA-1s in
   // place of that game's, and lists none twice, so no two of the run's files may be alike.
-  const arcade = async (board: BoardCheck, k: number, device: BrowserContextOptions = {}) => {
+  const arcade = async (board: BoardCheck, k: number, device: BrowserContextOptions = {}, on: 'the library' | 'its machine' = 'the library') => {
     const all = setsFor(board);
     const run = board.runs(all)[k];
     const set = setOf(all, run.set);
@@ -1021,7 +1028,11 @@ describe('a game of the person\'s own, opened from the library', () => {
       await route.fulfill({ response, body: files.reduce((text, [name, bytes]) => text.replaceAll(name, sha1(bytes)), await response.text()) });
     });
     const { page, errors } = await library(context);
-    await opens(page, () => page.setInputFiles('#file', upload(`${set.name}.zip`, zip(files.map(([, bytes], n) => ({ name: `${n}.bin`, bytes }))))));
+    if (on === 'its machine') {
+      await page.goto(`${server.url}play/?machine=${board.machine}`);
+      await ready(page);
+    }
+    await opens(page, () => page.setInputFiles(on === 'its machine' ? '#needs input' : '#file', upload(`${set.name}.zip`, zip(files.map(([, bytes], n) => ({ name: `${n}.bin`, bytes }))))));
     return { set, all, files, context, page, errors };
   };
   for (const [board, k] of [[ASTROCADE_ARCADE, 0], [EXIDY_1977, 0], [EXIDY_440, 0], [EXIDY_6502, 2], [STARFIRE, 0], [VERTIGO, 0], [VICTORY, 0], [GRIDLEE, 0], [CAPCOM_1984, 0], [CAPCOM_8BIT, 0], [CPS1, 3], [DOWNTOWN, 2], [IREM_M52, 3], [IREM_M62, 1], [IREM_M72, 5], [WILLIAMS, 1], [GALAXIAN, 7], [LADY_BUG_BOARD, 3], [MCR, 3], [MCR3, 3], [SETA, 6], [KONAMI_052001, 4], [KONAMI_053251, 3], [KONAMI_TMNT, 2], [NAMCO_MAPPY, 3], [NEMESIS, 8], [SNK68, 3], [SNK_Z80, 9], [NAMCO_SYSTEM1, 2], [TOAPLAN2, 3], [TAITO_X, 0], [TNZS, 1], [NAMCO_8BIT_BOARD, 7], [CAVE_68000, 3], [TECMO_BOARD, 1], [TOAPLAN1, 3], [TAITO_F2, 4]] as const) test(`an arcade game's ROMs in a .zip, whatever their names, open on its board (${board.machine}), wired as the game has it, and run as Node runs them`, async () => {
@@ -1036,6 +1047,91 @@ describe('a game of the person\'s own, opened from the library', () => {
     for (const [name, bytes] of Object.entries(storagesOf(all, set, (rom) => roms[all.roms[rom][2]]))) s.load(name, bytes);
     s.run(at);
     assert.equal(hash, s.hash());
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('a machine\'s page takes a game\'s .zip: an arcade board\'s the ROMs of its set, and the Super Nintendo\'s a cartridge, whose picture then shows', async () => {
+    const { set, context, page, errors } = await arcade(LADY_BUG_BOARD, 3, {}, 'its machine');
+    assert.equal(await page.textContent('#name'), set.title);
+    await firstPicture(page);
+    assert.equal(await page.isVisible('#needs'), false);
+    await page.goto(`${server.url}play/?machine=snes`);
+    await ready(page);
+    const cartridge = build(RUNS.find((r) => r.name.startsWith('the uPD7725 with HiROM'))!.cartridge());
+    await opens(page, () => page.setInputFiles('#needs input', upload('Counts.zip', zip([{ name: 'Counts.sfc', bytes: cartridge }]))));
+    assert.equal(await page.textContent('#name'), 'Counts');
+    await page.waitForSelector('canvas[data-name]', { state: 'visible' });
+    assert.equal(await page.isVisible('#needs'), false);
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('a machine that needs files of its own takes them with a game, one by one or all together, tells which is which or asks, and starts once it lacks none', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    const on = async (machine: string) => {
+      await page.goto(`${server.url}play/?machine=${machine}`);
+      await ready(page);
+      await page.waitForSelector('#needs:not([hidden]) .needs-title');
+    };
+    const asked = () => page.$$eval('#needs li', (li) => li.map((x) => [(x as HTMLElement).dataset.needs, (x as HTMLElement).dataset.had]));
+    const all = '#needs .button.primary input';
+    const cartridge = upload('Hops.col', filled(16384, [0x55, 0xaa]));
+    await on('colecovision');
+    assert.deepEqual(await asked(), [['bios', 'false'], ['cartridge', 'false']]);
+    await page.setInputFiles('#needs li[data-needs="bios"] input', upload('short.rom', filled(4096)));
+    await page.waitForSelector('#needs .needs-said');
+    assert.equal(await page.textContent('#needs .needs-said'), 'short.rom is not it: it has 4,096 bytes, and not 8,192.');
+    // The game first, and then the console's own file, with which it starts.
+    await opens(page, () => page.setInputFiles('#needs li[data-needs="cartridge"] input', cartridge).then(() => page.waitForSelector('#needs li[data-needs="cartridge"][data-had="true"]'))
+      .then(() => page.setInputFiles('#needs li[data-needs="bios"] input', upload('anything.rom', filled(8192)))));
+    assert.equal(await page.textContent('#name'), 'Hops');
+    assert.equal(await page.isVisible('#needs'), false);
+    // It asks for them no more: the game starts with one press, and another is opened alone.
+    await on('colecovision');
+    assert.deepEqual(await asked(), []);
+    assert.equal(await page.textContent('#needs .needs-title'), 'Start Hops');
+    await opens(page, () => page.click('#needs button.primary'));
+    assert.equal(await page.textContent('#name'), 'Hops');
+    // Files whose names or sizes say what they are, together; and one that may be either, which the person says.
+    await on('bbc-micro');
+    await page.setInputFiles(all, upload('a.rom', filled(16384)));
+    await page.waitForSelector('#ways[open]');
+    assert.equal(await page.textContent('#ways-title'), 'What is a.rom?');
+    assert.deepEqual(await page.$$eval('#ways .way', (b) => b.map((x) => (x as HTMLElement).dataset.which)), ['os', 'basic', 'disk_rom', '']);
+    await page.click('#ways .way[data-which="disk_rom"]');
+    await page.waitForSelector('#needs li[data-needs="disk_rom"][data-had="true"]');
+    await opens(page, () => page.setInputFiles(all, [upload('BASIC2.rom', filled(16384)), upload('Repeats.ssd', filled(204800)), upload('MOS.rom', filled(16384))]));
+    assert.equal(await page.textContent('#name'), 'Repeats');
+    assert.equal(await page.isVisible('#needs'), false);
+    // What is for another machine is offered to that one.
+    await on('colecovision');
+    await page.setInputFiles('#needs input', upload('Four Colours.nes', nrom(picture())));
+    await page.waitForSelector('#ways[open] .way[data-way="nes"]');
+    assert.equal(await page.textContent('#ways-note'), 'It is not for the machine that is open here.');
+    await opens(page, () => page.click('#ways .way[data-way="nes"]'));
+    assert.equal(await page.textContent('#name'), 'Four Colours');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
+  test('the page of a machine shows the free games for it, and its request for a file can be answered with the keyboard', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    const dmg = machines().find((m) => m.name === 'dmg')!;
+    await page.goto(`${server.url}play/?machine=dmg`);
+    await ready(page);
+    await page.waitForSelector('#alike:not([hidden]) .card');
+    assert.deepEqual(await page.locator('#alike h3').allTextContents(), [...dmg.setups!.games, ...dmg.setups!.offered].map((g) => g.name));
+    assert.equal(await page.$eval('#view-play', (v) => v.firstElementChild!.id), 'alike', 'they come before the panels');
+    // Asked for before the keys are pressed: the browser is told of it only a while after.
+    const chooser = page.waitForEvent('filechooser');
+    while (!(await page.evaluate(() => document.activeElement!.matches('#needs .button')))) await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    assert.equal((await chooser).isMultiple(), true);
+    await opens(page, () => page.click('#alike .card'));
+    assert.equal(await page.textContent('#name'), dmg.setups!.games[0].name);
     assert.deepEqual(errors, []);
     await context.close();
   });
@@ -1968,7 +2064,7 @@ describe('playing', () => {
   test('on a phone held sideways: the direction pad, the screen and the buttons share one row', async () => {
     const context = await browser.newContext({ ...devices['iPhone 13 landscape'] });
     const page = await context.newPage();
-    await page.goto(`${server.url}play/?machine=nes`);
+    await page.goto(`${server.url}play/?machine=hop`);
     await ready(page);
     const boxes = await page.evaluate(() => ['.dpad', 'canvas[data-name="screen"]', '.pad-buttons', '.bar'].map((s) => {
       const r = document.querySelector(s)!.getBoundingClientRect();
@@ -1979,9 +2075,11 @@ describe('playing', () => {
     const height = await page.evaluate(() => innerHeight);
     for (const b of boxes) assert.ok(b.top >= 0 && b.bottom <= height, JSON.stringify(b));
     assert.ok(bar.top >= screen.bottom - 1);
-    // The NES needs a cartridge: the request is what the stage shows, and the screen it cannot yet draw is hidden.
+    // The NES needs a cartridge: the request is what the page shows, and neither the screen that it cannot yet draw nor its controls.
+    await page.goto(`${server.url}play/?machine=nes`);
+    await ready(page);
     assert.equal(await page.isVisible('.stage #needs'), true);
-    assert.equal(await page.isVisible('canvas[data-name="screen"]'), false);
+    for (const s of ['canvas[data-name="screen"]', '.dpad', '.pad-buttons', '.bar']) assert.equal(await page.isVisible(s), false, s);
     await context.close();
   });
 
@@ -2347,7 +2445,7 @@ describe('a Varvara program', () => {
     const page = await openApp(context, '?machine=uxn');
     // Only the ROM is asked for: the console's input is optional.
     await page.waitForSelector('#needs:not([hidden])');
-    assert.match((await page.textContent('#needs span'))!, /needs the program's ROM file/);
+    assert.match((await page.textContent('#needs'))!, /The program's ROM file/);
     const file = join(scratch, 'paint.rom');
     writeFileSync(file, paintProgram());
     assert.equal(await page.isVisible('canvas[data-name="screen"]'), false);
@@ -2908,8 +3006,17 @@ describe('how a person played a game', () => {
     const play = { name: file.suggestedFilename(), mimeType: 'application/octet-stream', buffer: readFileSync((await file.path())!) };
     const end = await tickOf(page);
 
-    // A game that starts with a save cannot be given; started afresh, it can.
+    // A game that starts with a save cannot be given; started afresh, it can. It has the save before it runs, however early Run is
+    // pressed.
     await openPanel(page, '#files-panel');
+    await page.evaluate(() => {
+      let opening = false;
+      const pressing = setInterval(() => {
+        if (document.body.dataset.ready === undefined) opening = true;
+        else if (opening) clearInterval(pressing);
+        if (opening) document.getElementById('run')!.click();
+      });
+    });
     await page.setInputFiles('input[data-save]', { name: 'mine.sav', mimeType: 'application/octet-stream', buffer: Buffer.alloc(8192, 7) });
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) < 1000);
     await page.click('#run');
@@ -4489,7 +4596,7 @@ describe('the site', () => {
     const context = await browser.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true });
     const { page } = await visit(context, 'play/?machine=ibmpc');
     await page.waitForSelector('#needs:not([hidden]) input[type="file"]', { state: 'attached' });
-    assert.deepEqual(await page.locator('#needs label').allTextContents(), ['Open its folder…', 'Open its .zip…']);
+    assert.deepEqual(await page.locator('#needs label.button').allTextContents(), ['Open its folder…', 'Open its .zip…']);
     await page.waitForSelector('#setup .setup-folder');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 375, 'nothing is wider than the screen');
     // Where each part is in the page, all read at one moment.
@@ -4544,7 +4651,7 @@ const ibmpcSetups = () => machines().find((m) => m.name === 'ibmpc')!.setups!;
 async function setUp(context: BrowserContext, folder: string, files: FolderFile[], command: string, setup = 'A DOS game') {
   const page = await openApp(context, '?machine=ibmpc');
   assert.equal(await page.isVisible('#setup-panel'), true);
-  assert.match((await page.textContent('#needs span'))!, /^Open a DOS game of your own/);
+  assert.equal(await page.textContent('#needs .needs-title'), 'Open a DOS game of your own');
   if (setup !== (await page.inputValue('#setup-choice'))) {
     // The setup's machine opens, with its own setup panel.
     await page.evaluate(() => delete document.body.dataset.ready);
