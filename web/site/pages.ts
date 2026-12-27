@@ -86,8 +86,10 @@ export function scriptedPolicy(app: string): string {
 // Analytics adds one to the pages of a zone that enables it). Compressing is a transformation too, so Cloudflare sends
 // compressed only what does not forbid it: scripts and style sheets, which are most of what the app loads. A response's caching is Pages' default, public, max-age=0, must-revalidate. The app and
 // everything it loads, by its own address (APP) or by that of a version (AT), get the app's policy, which a worker takes from its own response; the top-level paths in
-// `scripted` get the scripted policy; every other path of the site gets the static policy. The rules for the two policies match disjoint paths, since a header that
-// two rules give one path is sent with both values, and a browser enforces both policies.
+// `scripted` get the scripted policy; every other path of the site gets the static policy. A header that
+// two rules give one path is sent with both values, and a browser enforces both policies, so the rules for these policies
+// match disjoint paths. The service worker (web/offline-worker.ts) alone has a policy that lets it load the site's own files, which it answers
+// the pages with, and nothing else; it may answer every page of the site, and not only those beside its script.
 export function headersFile(appPolicy: string, topLevel: string[], scripted: string[] = []): string {
   // null: the header, as an earlier rule gives it, is not sent.
   const rule = (path: string, headers: [string, string | null][]) => `${path}\n${headers.map(([k, v]) => (v === null ? `  ! ${k}\n` : `  ${k}: ${v}\n`)).join('')}`;
@@ -96,8 +98,9 @@ export function headersFile(appPolicy: string, topLevel: string[], scripted: str
   const paths = [...new Set(topLevel.filter((p) => `${p}/` !== APP))].sort();
   return [
     rule('/*', [['X-Content-Type-Options', 'nosniff'], ['Referrer-Policy', 'no-referrer'], ['Cache-Control', `${caching}, no-transform`]]),
-    ...['/*.js', '/*.css'].map((p) => rule(p, [['Cache-Control', null], ['Cache-Control', caching]])),
+    ...['/*.js', '/*.css', '/*.json'].map((p) => rule(p, [['Cache-Control', null], ['Cache-Control', caching]])),
     ...[`/${APP}*`, `${AT}*`].map((p) => rule(p, [['Content-Security-Policy', appPolicy]])),
+    rule(`/${APP}web/offline-worker.js`, [['Content-Security-Policy', null], ['Content-Security-Policy', staticPolicy(appPolicy).replace("connect-src 'none'", "connect-src 'self'")], ['Service-Worker-Allowed', '/']]),
     ...paths.map((p) => rule(pathOf(p), [['Content-Security-Policy', scripted.includes(p) ? scriptedPolicy(appPolicy) : staticPolicy(appPolicy)]])),
   ].join('\n');
 }
@@ -199,6 +202,36 @@ const LOGO = '<svg class="logo" viewBox="0 0 24 24" aria-hidden="true"><rect cla
 // The site's icon: the logo, in fixed colours, since an icon follows no style sheet.
 const FAVICON = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">${LOGO.replace(/^<svg[^>]*>|<\/svg>$/g, '')
   .replace(/class="logo-tile"/g, 'fill="#1d1d1f"').replace(/class="logo-pixel dim"/g, 'fill="#0a66e8"').replace(/class="logo-pixel"/g, 'fill="#ffffff"')}</svg>\n`;
+
+// What a browser needs to install the site as an app of the device (web/offline.ts), which opens the library.
+const ICONS = [180, 192, 512].map((size) => ({ path: `${APP}icons/${size}.png`, size }));
+const manifestFile = (): string => `${JSON.stringify({
+  name: 'Universal Game Machine', short_name: 'UGM', description: 'Play games of many machines, change them, and make your own.',
+  id: `/${APP}`, start_url: `/${APP}`, scope: '/', display: 'standalone', background_color: '#fbfbfd', theme_color: '#fbfbfd',
+  icons: ICONS.map(({ path, size }) => ({ src: `/${path}`, sizes: `${size}x${size}`, type: 'image/png', purpose: 'any maskable' })),
+}, null, 2)}\n`;
+
+// The icons of the app, by their paths: the logo's shapes on a ground of its tile's colour that fills the icon, since each device cuts icons
+// to a shape of its own.
+export const appIcons = (): { path: string; size: number; rgba: Uint8Array }[] => ICONS.map(({ path, size }) => {
+  const shapes = [...FAVICON.matchAll(/<rect fill="#([0-9a-f]{6})" x="(.+?)" y="(.+?)" width="(.+?)" height="(.+?)" rx="(.+?)"\/>/g)].map((m) => ({ colour: [0, 2, 4].map((k) => parseInt(m[1].slice(k, k + 2), 16)), of: m.slice(2).map(Number) }));
+  const [ground, ...marks] = shapes;
+  const rgba = new Uint8Array(4 * size * size);
+  const FINE = 4; // each pixel is the mean of FINE x FINE points
+  for (let p = 0; p < size * size; p++) {
+    const sum = [0, 0, 0];
+    for (let q = 0; q < FINE * FINE; q++) {
+      const x = ((p % size) + ((q % FINE) + 0.5) / FINE) * (24 / size), y = (Math.floor(p / size) + (Math.floor(q / FINE) + 0.5) / FINE) * (24 / size);
+      const on = marks.find(({ of: [left, top, width, height, r] }) => {
+        const dx = Math.abs(x - left - width / 2) - width / 2, dy = Math.abs(y - top - height / 2) - height / 2;
+        return dx <= 0 && dy <= 0 && Math.hypot(Math.max(0, dx + r), Math.max(0, dy + r)) <= r;
+      }) ?? ground;
+      on.colour.forEach((c, k) => { sum[k] += c; });
+    }
+    rgba.set([...sum.map((c) => Math.round(c / FINE ** 2)), 255], 4 * p);
+  }
+  return { path, size, rgba };
+});
 
 const LINKS: [string, string][] = [[`/${APP}`, 'Play'], ['/progress/', 'Progress'], ['/contribute/', 'Contribute'], ['/articles/', 'Articles']];
 
@@ -901,6 +934,7 @@ export function sitePages(input: SiteInput, version: string): Map<string, string
   out.set(NOT_FOUND, notFound(input, policy));
   out.set('style.css', input.style);
   out.set('favicon.svg', FAVICON);
+  out.set('manifest.webmanifest', manifestFile());
   out.set('progress/index.html', progressPage(input, scripted));
   out.set('contribute/index.html', contributePage(input, policy));
   out.set('articles/index.html', articlesIndex(input, policy));

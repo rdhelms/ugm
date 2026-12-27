@@ -5,10 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <!-- connect-src: the page can send nothing anywhere but to UGM's rooms service (web/together.ts), which it reaches only
      once the person opens or joins a room to play with others; everything a person supplies stays in this browser. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; connect-src wss://ugm-rooms.daventry.io; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src wss://ugm-rooms.daventry.io; media-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="color-scheme" content="light dark">
 <title>Play · UGM</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/play/icons/180.png">
+<meta name="theme-color" content="#fbfbfd" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <link rel="stylesheet" href="/style.css">
 <script type="module" src="/play/web/app.js"></script>
 </head>
@@ -29,9 +33,16 @@
     <p class="lede">Pick something to play. It all runs in your browser.</p>
   </header>
   <p class="search"><input id="search" type="search" aria-label="Search the library" placeholder="Search for a game or a machine" autocomplete="off" spellcheck="false"></p>
+  <!-- What the library shows while there is no connection (offline.ts). -->
+  <div id="cut-off" class="cut-off" role="status" hidden><p><strong>There is no connection to UGM’s site.</strong> <span id="cut-off-says"></span></p> <button id="cut-off-again" class="button small">Try again</button></div>
   <div id="open-game" class="open-game">
     <p><strong>Have a game of your own?</strong> Open its file or a .zip of it, or drop it on this page. UGM finds the machine that plays it. The file stays in your browser.</p>
     <p class="actions"><label class="button primary" for="file">Open a game…</label> <label class="button" for="game-folder">Open its folder…</label></p>
+  </div>
+  <!-- Installing UGM as an app of the device (offline.ts), offered to a person who has played something. -->
+  <div id="install" class="install" hidden>
+    <p><strong>Install UGM as an app.</strong> It opens from its own icon, in its own window, and what you have played plays without a connection. <span id="install-menu">Choose Share in Safari, then Add to Home Screen. The app starts with none of the games and saves that you have here: take those along in a file, by Save all your saves to a file.</span></p>
+    <p class="actions"><button id="install-go" class="button small primary">Install</button> <button id="install-no" class="button small">No thanks</button></p>
   </div>
   <nav id="shelf-links" class="shelf-links" aria-label="The library’s shelves"></nav>
   <p id="search-none" class="note" role="status" hidden>Nothing here has all of these words. UGM knows the names of only some of the games made for each machine, so yours may still play: <label class="button small" for="file">Open a game…</label></p>

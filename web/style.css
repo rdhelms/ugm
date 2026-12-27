@@ -323,8 +323,8 @@ section.now > .section-head { margin-top: 0; }
 .shelf-note { margin: -8px 0 20px; max-width: 46em; font-size: 15px; }
 
 /* A long shelf shows its first cards, until the person asks for the rest or searches (app.ts, cards). */
-.shelves:not(.searched) .cards.folded > li:nth-child(n + 25) { display: none; }
-.shelves.searched .unfold { display: none; }
+.shelves:not(.searched, .cut-off) .cards.folded > li:nth-child(n + 25) { display: none; }
+:is(.shelves.searched, .shelves.cut-off) .unfold { display: none; }
 .unfold { margin-top: 16px; }
 .search { margin: 0; }
 .search input { width: min(100%, 440px); height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font: inherit; font-size: 16px; }
@@ -335,7 +335,7 @@ section.now > .section-head { margin-top: 0; }
 .shelf-links[hidden] { display: none; }
 #library .shelf, #library .open-game { scroll-margin-top: 72px; }
 .kinds { margin-bottom: 16px; }
-.shelves.searched .kinds { display: none; }
+:is(.shelves.searched, .shelves.cut-off) .kinds { display: none; }
 .tiles { gap: 10px; }
 body.app .card.tile { gap: 3px; padding: 14px 16px; box-shadow: none; }
 body.app .card.tile h3 { font-size: 17px; font-weight: 650; letter-spacing: -0.015em; line-height: 1.25; }
@@ -1119,6 +1119,13 @@ textarea { font: 14px/1.45 var(--sans); color: var(--fg); background: var(--surf
   .open-game .button { padding-inline: 14px; font-size: 15px; }
 }
 .open-game[hidden] { display: none; }
+/* Without a connection, and installing (offline.ts). */
+.cut-off:not(.shelves), .install { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; margin: 20px 0; padding: 14px 18px; border-radius: var(--radius); background: var(--surface-2); font-size: 15px; }
+:is(.cut-off, .install) > p { margin: 0; }
+:is(.cut-off, .install) > p:first-child { flex: 1 1 20em; max-width: 46em; }
+.away > .card { opacity: 0.6; }
+.card-needs { color: var(--muted); font-size: 12.5px; }
+.away .card-go { display: none; }
 body.dropping { outline: 3px solid var(--accent); outline-offset: -3px; }
 .card-frame { display: grid; place-items: center; height: 150px; margin-bottom: 6px; border-radius: 8px; background: #000; overflow: hidden; }
 .card-picture { max-width: 100%; height: 150px; object-fit: contain; }

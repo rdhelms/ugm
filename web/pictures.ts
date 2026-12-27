@@ -96,7 +96,7 @@ export function takeShot(session: Session, shot: Shot): { frame: VideoFrame; bef
 
 // A frame as a PNG image, of 8-bit indices of a palette where it has at most 256 colours, with its pixels' shape in the
 // chunk pHYs (their number across and down one unit of length that the image does not name).
-export function png(f: VideoFrame): Uint8Array {
+export function png(f: Pick<VideoFrame, 'width' | 'height' | 'rgba' | 'pixelShape'>): Uint8Array {
   const words = new Uint32Array(f.rgba.buffer, f.rgba.byteOffset, f.width * f.height);
   const colours = new Map<number, number>();
   for (const w of words) if (!colours.has(w)) colours.set(w, colours.size);

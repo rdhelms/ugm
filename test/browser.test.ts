@@ -3,14 +3,15 @@
 import { after, beforeEach } from 'node:test';
 import { describe, measuredTest, partsOnlyTest as test } from './part.ts'; // every test here needs a browser
 import assert from 'node:assert/strict';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { crc32, inflateRawSync } from 'node:zlib';
 import { chromium, devices, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
-import { machines, readCatalog, servedMedium } from '../web/build.ts';
+import { machines, readCatalog, releaseFiles, servedMedium, versionOf } from '../web/build.ts';
+import { pngSize } from '../web/pictures.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
 import { amigaBootRom } from '../checks/amiga-boot.ts';
 import { CPS1 } from '../checks/cps1-mame.ts';
@@ -97,7 +98,9 @@ const start = (): Promise<void> => (started ??= (async () => {
   browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required', '--disable-features=WebRtcHideLocalIpsWithMdns'] });
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (options) => {
-    const context = await newContext(options);
+    // The service worker (web/offline-worker.ts) answers a page's requests itself, so a test that holds, changes or counts them
+    // does without it, as a browser that runs none does; the tests of playing without a connection ask for it.
+    const context = await newContext({ serviceWorkers: 'block', ...options });
     const newPage = context.newPage.bind(context);
     context.newPage = async () => comesTo(await newPage());
     return context;
@@ -3437,6 +3440,163 @@ describe('making a new game in the browser', () => {
       const c = document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement;
       return Array.from(c.getContext('2d')!.getImageData(16, 32, 1, 1).data).join() === w.join();
     }, wall);
+    await context.close();
+  });
+});
+
+describe('playing without a connection', () => {
+  beforeEach(start);
+
+  // A copy of the part of the built site that the library, Glide and the NES need, so that a test can release a newer one.
+  type Small = { url: string; dir: string; release: (path: string) => string; close: () => Promise<void> };
+  const smallSite = async (): Promise<Small> => {
+    const dir = mkdtempSync(join(scratch, 'site-'));
+    const large = /^play\/(served|made|compiled)\/(?!index\.js$)/;
+    cpSync(dist, dir, { recursive: true, filter: (from) => {
+      const path = relative(dist, from).split(sep).join('/');
+      return /^((play|progress)(\/.*)?|[^/]*)$/.test(path) && !large.test(path);
+    } });
+    const page = join(dir, 'play/index.html');
+    const versionIn = () => /\/at\/([0-9a-f]{16})\//.exec(readFileSync(page, 'utf8'))![1];
+    // What the list says of the files that are not here stays as it is.
+    const release = (path: string): string => {
+      writeFileSync(join(dir, path), `${readFileSync(join(dir, path), 'utf8')}\n// newer\n`);
+      const was = versionIn();
+      const version = versionOf(dir, readFileSync(join(dir, 'style.css'), 'utf8'));
+      writeFileSync(page, readFileSync(page, 'utf8').replaceAll(was, version));
+      writeFileSync(join(dir, 'play/files.json'), releaseFiles(dir, version));
+      return version;
+    };
+    return { dir, release, ...await serve(dir) };
+  };
+  // What the service worker has kept: the version of the page, and the games and machines that play without a connection.
+  const keptNow = (page: Page) => page.evaluate(async () => {
+    const cache = await caches.open('ugm-offline');
+    const read = async (name: string) => (await cache.match(`${location.origin}/kept-by-offline-worker/${name}`))?.text();
+    return { version: /\/at\/([0-9a-f]{16})\//.exec(await read('page') ?? '')?.[1] ?? null, games: Object.keys(JSON.parse(await read('games') ?? '{}') as object).sort(), files: (await cache.keys()).filter((r) => r.url.includes('/file/')).length };
+  });
+  const untilKept = async (page: Page, is: (k: Awaited<ReturnType<typeof keptNow>>) => boolean) => {
+    const until = Date.now() + 20_000;
+    for (;;) {
+      const k = await keptNow(page);
+      if (is(k)) return k;
+      if (Date.now() > until) assert.fail(`not kept: ${JSON.stringify(k)}`);
+      await page.waitForTimeout(50);
+    }
+  };
+  const showsLibrary = (page: Page) => page.waitForSelector('#library:not([hidden]) .card', { state: 'attached' });
+  const cardsShown = (page: Page) => page.$$eval('#shelves .shelf:not([hidden]) .cards > li:not([hidden]) h3', (h) => h.map((x) => x.textContent));
+
+  test('what was played plays without a connection, from the first visit on; the library then shows what does, and a search what needs one; and the rest of the site gives way to the library', async () => {
+    const site = await smallSite();
+    const context = await browser.newContext({ serviceWorkers: 'allow' });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${site.url}play/?machine=glide`);
+    await ready(page);
+    await untilKept(page, (k) => k.version !== null && k.games.includes('?machine=glide'));
+    await page.goto(`${site.url}play/?machine=nes`);
+    await ready(page);
+    await untilKept(page, (k) => k.games.includes('?machine=nes'));
+    await context.setOffline(true);
+
+    await page.goto(`${site.url}play/`);
+    await showsLibrary(page);
+    await page.waitForSelector('#cut-off:not([hidden])');
+    const shown = await cardsShown(page);
+    assert.ok(shown.includes('Glide') && shown.some((t) => /Nintendo Entertainment System/.test(t!)), JSON.stringify(shown));
+    assert.ok(shown.length <= 4, JSON.stringify(shown));
+    assert.equal(await page.isVisible('#shelf-links a[href="#free"]'), false);
+    await page.fill('#search', 'game boy advance');
+    await page.waitForSelector('.away:not([hidden]) .card-needs');
+    await page.fill('#search', '');
+
+    await page.click('#ready .cards a.card[href="?machine=glide"]');
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 0);
+    await page.goto(`${site.url}play/?machine=zx81`);
+    await page.waitForSelector('#error:not([hidden])');
+    assert.match((await page.textContent('#error'))!, /needs a connection the first time/);
+    await page.goto(`${site.url}progress/`);
+    await showsLibrary(page);
+    assert.equal(new URL(page.url()).pathname, '/play/');
+
+    // Once the connection is back, so is the rest, with nothing pressed.
+    await context.setOffline(false);
+    await page.waitForFunction(() => document.getElementById('cut-off')!.hidden);
+    assert.ok((await cardsShown(page)).length > 10);
+    assert.deepEqual(errors, ['it needs a connection the first time that it is opened'], 'that of the ZX81');
+    await context.close();
+    await site.close();
+  });
+
+  test('a new release is shown at once and costs only the files that it changes, and what was played before it still plays without a connection', async () => {
+    const site = await smallSite();
+    const context = await browser.newContext({ serviceWorkers: 'allow' });
+    const page = await context.newPage();
+    await page.goto(`${site.url}play/?machine=glide`);
+    await ready(page);
+    const before = await untilKept(page, (k) => k.version !== null && k.games.includes('?machine=glide'));
+    const asked: string[] = [];
+    context.on('request', (r) => { if (r.serviceWorker()) asked.push(new URL(r.url()).pathname); });
+    const version = site.release('play/catalog.js');
+    assert.notEqual(version, before.version);
+    await page.goto(`${site.url}play/`);
+    await showsLibrary(page);
+    assert.ok(await page.$(`script[src^="/at/${version}/"]`), 'the page is the new release\'s');
+    const after = await untilKept(page, (k) => k.version === version);
+    assert.deepEqual([...new Set(asked.filter((p) => p.startsWith('/at/')))].sort(), [`/at/${version}/play/catalog.js`, `/at/${version}/play/files.json`]);
+    assert.deepEqual([after.games, after.files], [before.games, before.files], 'the changed file is in the place of the older one');
+    await context.setOffline(true);
+    await page.goto(`${site.url}play/?machine=glide`);
+    await ready(page);
+    assert.equal(await page.getAttribute('html', 'data-cut-off'), '');
+    // A release that changes the game itself has it fetched anew, though the person only comes to the library.
+    await context.setOffline(false);
+    const next = site.release('play/sources/glide.js');
+    await page.goto(`${site.url}play/`);
+    await untilKept(page, (k) => k.version === next);
+    assert.ok(asked.includes(`/at/${next}/play/sources/glide.js`));
+    await context.setOffline(true);
+    await page.goto(`${site.url}play/?machine=glide`);
+    await ready(page);
+    await context.close();
+    await site.close();
+  });
+
+  test('a person who has played something is offered to install UGM, once', async () => {
+    const context = await browser.newContext({ serviceWorkers: 'allow' });
+    const page = await context.newPage();
+    // Chromium offers to install a site by this event, which it does not send without a window.
+    const offer = () => page.evaluate(() => window.dispatchEvent(Object.assign(new Event('beforeinstallprompt'), { prompt: async () => ({ outcome: 'accepted' }) })));
+    const showsOffer = () => page.waitForSelector('#install:not([hidden])', { timeout: 5000 }).then(() => true, () => false);
+    await page.goto(`${server.url}play/`);
+    await showsLibrary(page);
+    await offer();
+    await page.waitForTimeout(500);
+    assert.equal(await page.isVisible('#install'), false, 'nothing was played');
+    await page.goto(`${server.url}play/?machine=square`);
+    await ready(page);
+    await untilKept(page, (k) => k.games.includes('?machine=square'));
+    await page.goto(`${server.url}play/`);
+    await showsLibrary(page);
+    await offer();
+    assert.equal(await showsOffer(), true);
+    await page.click('#install-no');
+    assert.equal(await page.isVisible('#install'), false);
+    await page.reload();
+    await showsLibrary(page);
+    await offer();
+    await page.waitForTimeout(500);
+    assert.equal(await page.isVisible('#install'), false, 'the person said no');
+    // What a browser needs to install it.
+    const manifest = JSON.parse(readFileSync(join(dist, (await page.getAttribute('link[rel="manifest"]', 'href'))!), 'utf8')) as { start_url: string; icons: { src: string; sizes: string }[] };
+    assert.equal(manifest.start_url, '/play/');
+    for (const { src, sizes } of manifest.icons) {
+      const { width, height } = pngSize(readFileSync(join(dist, src)));
+      assert.equal(`${width}x${height}`, sizes);
+    }
     await context.close();
   });
 });
