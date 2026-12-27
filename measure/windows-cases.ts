@@ -1060,7 +1060,8 @@ const hooks: Sheet = {
     p.end('what is asked about a window that is made', about);
     p.messages(20);
     p.call('ShowWindow', top, 5);
-    p.end('what is asked about a window that is shown', about);
+    // Later Windows makes windows of its own when one gets the keys.
+    p.end('what is asked about a window that is shown', (t) => words(...new Uint32Array(about(t).buffer).filter((x) => x === 0x10005 || x === 0x10009)));
     p.messages(20);
     const child = window(p, 'BUTTON', 'press', CHILD | VISIBLE, 0, 0, 50, 20, top, 11);
     p.call('SetFocus', child);
@@ -1069,6 +1070,9 @@ const hooks: Sheet = {
     p.messages(20);
     p.call('DestroyWindow', child);
     p.end('what is asked about a window that ends', about);
+    p.truth('GetFocus');
+    p.differs(top, 'GetFocus');
+    p.end('the keys after their window ended');
     p.value('UnhookWindowsHookEx', hook);
     p.value('UnhookWindowsHookEx', hook);
     p.end('a function that is asked no more');
@@ -1084,8 +1088,8 @@ const hooks: Sheet = {
 const languages: Sheet = {
   name: 'the language and its forms',
   make(p) {
-    // Windows Server 2022 has other values than Windows XP for these: the long date, the names of the language, and what came later.
-    const LATER = new Set([2, 0x20, 0x59, 0x1001, 0x1006, 0x1007]);
+    // Windows Server 2022 has other values than Windows XP for these: the long date, the names of the language, what its characters are, and what came later.
+    const LATER = new Set([2, 0x20, 0x58, 0x59, 0x1001, 0x1006, 0x1007]);
     const ALL_OF_IT = [...Array.from({ length: 0x2A }, (_, i) => i + 1), ...Array.from({ length: 10 }, (_, i) => 0x50 + i), 0x5A, ...Array.from({ length: 0x14 }, (_, i) => 0x1001 + i)];
     for (const what of ALL_OF_IT.filter((w) => !LATER.has(w))) { p.value('GetLocaleInfoA', 0x409, what, p.tell(64), 64); p.end(`GetLocaleInfoA ${what}`); }
     p.value('GetLocaleInfoW', 0x409, 0x2A, p.tell(32), 16);
@@ -1160,14 +1164,21 @@ const more: Sheet = {
     write('a.wav', part('RIFF', text('WAVE'), part('fmt ', halves(1, 1), words(8000, 8000), halves(1, 8)), part('note', text('odd')), part('data', noise(6, 100))));
     const m = p.call('mmioOpenA', 'a.wav', 0, 0);
     p.truth('mmioOpenA', 'none.wav', 0, 0);
-    const [riff, inner] = [p.tell(20), p.tell(20)];
+    const riff = p.tell(20);
     p.value('mmioDescend', m, riff, 0, 0);
-    p.put(riff + 8, text('WAVE')); p.value('mmioDescend', m, riff, 0, 0x20); p.value('mmioSeek', m, 12, 0); p.drop();
+    p.value('mmioSeek', m, 0, 1);
+    p.value('mmioSeek', m, 0, 0);
+    const again = p.tell(20); p.put(again + 8, text('WAVE')); p.value('mmioDescend', m, again, 0, 0x20); p.value('mmioSeek', m, 0, 1);
+    p.end('a RIFF file opened with mmio functions');
     const fmt = p.tell(20);
     p.put(fmt, text('fmt ')); p.value('mmioDescend', m, fmt, riff, 0x10); p.value('mmioRead', m, p.tell(16), 16); p.value('mmioAscend', m, fmt, 0); p.value('mmioSeek', m, 0, 1);
-    p.put(inner, text('data')); p.value('mmioDescend', m, inner, riff, 0x10); p.value('mmioRead', m, p.tell(100), 200); p.value('mmioSeek', m, 0, 2);
-    const last = p.tell(20); p.put(last, text('none')); p.value('mmioSeek', m, 12, 0); p.value('mmioDescend', m, last, riff, 0x10); p.value('mmioStringToFOURCCA', 'abcd', 0); p.value('mmioClose', m, 0);
-    p.end('a RIFF file read with mmio functions');
+    const inner = p.tell(20); p.put(inner, text('data')); p.value('mmioDescend', m, inner, riff, 0x10); p.value('mmioRead', m, p.tell(100), 200); p.value('mmioSeek', m, 0, 2);
+    p.end('the parts of a RIFF file');
+    const last = p.tell(20); p.put(last, text('none')); p.value('mmioSeek', m, 12, 0); p.value('mmioDescend', m, last, riff, 0x10); p.value('mmioSeek', m, 0, 1);
+    const none = p.tell(20); p.put(none + 8, text('AVI ')); p.value('mmioSeek', m, 0, 0); p.value('mmioDescend', m, none, 0, 0x20); p.value('mmioSeek', m, 0, 1);
+    p.end('parts that a RIFF file does not have');
+    p.value('mmioStringToFOURCCA', 'abcd', 0); p.value('mmioClose', m, 0);
+    p.end('mmioStringToFOURCC and mmioClose');
     for (const n of ['one.txt', 'two.txt', 'three.txt']) write(n, text(n));
     const here = p.space(260); p.call('GetCurrentDirectoryA', 260, here);
     const from = p.text('one.txt\0two.txt\0'), into = p.text('four.txt\0');

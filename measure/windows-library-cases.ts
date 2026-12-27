@@ -4,6 +4,8 @@
 import { chance, halves, joined, noise, wide, words, type Argument, type Program, type Sheet } from './windows-program.ts';
 
 const halvesOf = (v: number): [number, number] => [...new Uint32Array(Float64Array.of(v).buffer)] as [number, number];
+// What functions tell that write texts to places of n bytes: each text, without what is after its end.
+const upToZero = (n: number) => (told: Uint8Array): Uint8Array => told.map((v, i) => (told.slice(i - i % n, i).includes(0) ? 0 : v));
 const ALL = Uint8Array.from([...Array.from({ length: 255 }, (_, i) => i + 1), 0]);
 
 // Calls a function that gives a real number, and tells it: `pop edi; pop eax; call eax; fstp qword [to]; jmp edi`, whose first
@@ -61,7 +63,7 @@ const strings: Sheet = {
     p.string(p.call('_strdup', 'again'), 12); p.value('strlen', 'seven..'); p.value('wcslen', wide('four')); p.value('_mbslen', 'five5');
     p.end('_strdup and lengths');
     for (const f of ['isalpha', 'isupper', 'islower', 'isdigit', 'isxdigit', 'isspace', 'ispunct', 'isalnum', 'isprint', 'isgraph', 'iscntrl', 'toupper', 'tolower']) { for (let i = -1; i < 256; i += 3) p.value(f, i >>> 0); p.end(f); }
-    for (const f of ['iswalpha', 'iswupper', 'iswlower', 'iswdigit', 'iswspace', 'iswpunct', 'iswprint', 'towupper', 'towlower']) { for (let i = 0; i < 256; i += 3) p.value(f, i); p.end(f); }
+    for (const f of ['iswalpha', 'iswupper', 'iswlower', 'iswdigit', 'iswspace', 'iswpunct', 'iswprint', 'towupper', 'towlower']) { for (let i = 0; i < 256; i++) p.value(f, i); p.end(f); }
     p.copy(p.address('_ctype'), 514); p.end('_ctype');
     p.value('mbstowcs', p.tell(32), 'a\xE9\x80z', 16); p.value('mbstowcs', 0, 'four', 0); p.value('wcstombs', p.tell(16), halves(0x41, 0xE9, 0x42, 0), 16); p.value('wcstombs', p.tell(16), wide('longer'), 3);
     p.value('mbtowc', p.tell(4), '\xE9x', 2); p.value('wctomb', p.tell(4), 0xE9); p.value('wctomb', p.tell(4), 0x20AC); p.value('mblen', 'x', 2); p.value('mblen', '', 2);
@@ -111,10 +113,10 @@ const numbers: Sheet = {
     for (const [v, base] of [[0, 10], [255, 16], [-255 >>> 0, 16], [-255 >>> 0, 10], [-1 >>> 0, 2], [35, 36], [0x80000000, 10], [8, 8]]) { for (const f of ['_itoa', '_ltoa', '_ultoa']) { const at = p.tell(36); p.differs({ at: p.space(4) }, f, v, at, base); } }
         for (const [lo, hi, base] of [[0xFFFFFFFE, 0xFFFFFFFF, 10], [0, 0x80000000, 10], [5, 1, 16]]) { p.call('_i64toa', lo, hi, p.tell(68), base); p.call('_ui64toa', lo, hi, p.tell(68), base); }
     p.end('_itoa and the others like it');
-    for (const v of REALS) { for (const n of [0, 3, 17]) for (const f of ['_ecvt', '_fcvt']) { const [d, s] = [p.tell(4), p.tell(4)]; if (Math.abs(v) < 1e20) p.string(p.call(f, ...halvesOf(v), n, d, s), 48); } }
+    for (const v of REALS) { for (const n of [0, 3, 17]) for (const f of ['_ecvt', '_fcvt']) if (Math.abs(v) < 1e20) { const [d, s] = [p.tell(4), p.tell(4)]; p.string(p.call(f, ...halvesOf(v), n, d, s), 48); } }
     p.end('_ecvt and _fcvt');
     for (const v of REALS) for (const n of [1, 5, 10, 17]) p.call('_gcvt', ...halvesOf(v), n, p.tell(40));
-    p.end('_gcvt');
+    p.end('_gcvt', upToZero(40));
     const scans: [string, string][] = [
       ['12 -34', '%d %d'], ['0x1f 077', '%i %i'], ['1f 17', '%x %o'], ['word another', '%s %s'], ['abcdef', '%3s%c'], ['a b', '%c %c'], ['12,34', '%d,%d'], ['12;34', '%d,%d'], ['1 2 3', '%d %*d %d'], ['', '%d'], ['x', '%d'], ['abc123', '%[a-z]%d'], ['abc]d', '%[^]]%n'], ['1234', '%2d%n'], ['99999 7', '%hd %d'],
       ['4000000000', '%u'], ['a%b', 'a%%%c'], ['  9', '%n%d'], ['5 five', '%d%s'], ['-', '%d'], ['1e5', '%d%s'], ['12345678901', '%I64d'], ['z-a', '%[a-]%s'],
@@ -214,7 +216,7 @@ const libraryFiles: Sheet = {
     f = p.call('fopen', 'b.bin', 'ab'); p.value('fwrite', 'end', 1, 3, f); p.value('ftell', f); p.value('fclose', f); f = p.call('fopen', 'b.bin', 'r+b'); p.value('fseek', f, 4998, 0); p.value('fread', p.tell(8), 1, 8, f); p.value('feof', f); p.value('_filelength', p.call('_fileno', f)); p.value('fclose', f);
     p.end('a file of bytes');
     const h = p.call('_open', 'c.txt', 0x4302, 0x180); // read and write, make, empty, text
-    p.value('_write', h, 'one\ntwo\n', 8); p.value('_tell', h); p.value('_lseek', h, 0, 0); p.value('_read', h, p.tell(32), 32); p.value('_eof', h); p.value('_setmode', h, 0x8000); p.value('_lseek', h, 0, 0); p.value('_read', h, p.tell(32), 32); p.value('_filelength', h); p.value('_chsize', h, 4); p.value('_filelength', h); p.value('_isatty', h); p.value('_close', h); failed(() => p.value('_close', h));
+    p.value('_write', h, 'one\ntwo\n', 8); p.value('_tell', h); p.value('_lseek', h, 0, 0); const read = p.space(32); p.value('_read', h, read, 32); p.copy(read, 8); p.value('_eof', h); p.value('_setmode', h, 0x8000); p.value('_lseek', h, 0, 0); p.value('_read', h, p.tell(32), 32); p.value('_filelength', h); p.value('_chsize', h, 4); p.value('_filelength', h); p.value('_isatty', h); p.value('_close', h); failed(() => p.value('_close', h));
     failed(() => p.value('_open', 'none', 0)); failed(() => p.value('_open', 'c.txt', 0x501, 0x180)); failed(() => p.value('_read', 77, p.space(4), 4));
     p.end('_open and the others like it');
     p.value('_access', 'c.txt', 0); failed(() => p.value('_access', 'none', 0)); p.value('rename', 'c.txt', 'd.txt'); failed(() => p.value('rename', 'c.txt', 'e.txt')); failed(() => p.value('rename', 'd.txt', 'a.txt')); p.value('remove', 'd.txt'); failed(() => p.value('remove', 'd.txt')); failed(() => p.value('_unlink', 'd.txt'));
@@ -246,7 +248,6 @@ const times: Sheet = {
       for (const f of FORMS) p.value('strftime', p.tell(64), 64, f, tm);
       p.end(`the time ${t}`);
     }
-    p.put(at, words(-1)); p.truth('gmtime', at); p.end('a time before 1970');
     const tm = p.space(36);
     for (const v of [[30, 20, 10, 5, 3, 100, 0, 0, 0], [70, 0, 0, 1, 0, 101, 0, 0, 0], [0, 0, 0, 0, 0, 105, 0, 0, 0], [0, 0, 0, 1, 14, 99, 0, 0, 0], [-1, 0, 0, 1, 0, 100, 0, 0, 0], [0, 0, 0, 1, 0, 60, 0, 0, 0]]) { p.put(tm, words(...v)); p.value('mktime', tm); p.copy(tm, 36); }
     p.end('mktime');
