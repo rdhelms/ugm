@@ -6,8 +6,9 @@ import type { FileBytes } from './files.ts';
 import { bears, setsIn, type Sets, type SetFound } from './sets.ts';
 import { meets, type Conditions, type Setup, type Setups } from './setup.ts';
 
-// name: with its folders, when it came with some. archive: the name of the archive that it came in.
-export type OpenedFile = { name: string; bytes: FileBytes; archive?: string };
+// name: with its folders, when it came with some. archive: the name of the archive that it came in. holds: of an archive,
+// the files that it holds, once they are read.
+export type OpenedFile = { name: string; bytes: FileBytes; archive?: string; holds?: OpenedFile[] };
 // setup: a setup of the machine. gives: the file for each of the setup's storages that a file was found for. folder:
 // whether the files together, but for those given, are the folder that the setup takes. checked: how many bytes of the files' content the
 // rules that found it fix, so that a rule that reads more of a file counts for more than one that reads its name.
@@ -18,11 +19,12 @@ export type Way = { machine: string; setup: Setup; gives: Record<string, OpenedF
 // drives: the names of the storages whose media a person changes while the machine runs.
 export type Machine = { name: string; setups: Setups | null; drives: string[] };
 
-const fixedBytes = (c: Conditions): number => [...c.at, ...c.onDisc].reduce((n, p) => n + p.hex[0].length / 2, 0) + (c.holds ? c.holds.hex.length / 2 : 0) + (c.discHolds?.length ?? 0);
+const fixedBytes = (c: Conditions): number => [...c.at, ...c.onDisc].reduce((n, p) => n + p.hex[0].length / 2, 0) + (c.holds ? c.holds.hex.length / 2 : 0) + (c.discHolds?.length ?? 0)
+  + (c.zipHolds !== null && typeof c.zipHolds === 'object' ? fixedBytes(c.zipHolds) : 0);
 
 // How many bytes the rule that reads most of the file fixes, of the rules that the file meets; null when it meets none.
 export const checkedBy = (rules: Conditions[], f: OpenedFile): number | null =>
-  rules.reduce<number | null>((most, c) => (fixedBytes(c) > (most ?? -1) && meets(c, f.name, f.bytes) ? fixedBytes(c) : most), null);
+  rules.reduce<number | null>((most, c) => (fixedBytes(c) > (most ?? -1) && meets(c, f.name, f.bytes, f.holds) ? fixedBytes(c) : most), null);
 
 // The part of a file's name that says which of a game's disks it is, such as "(Disk 2 of 3)", "Side B" or "_d1": a word for
 // it, and a number, a letter or both, before the file's extension.

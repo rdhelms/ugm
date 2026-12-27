@@ -2442,6 +2442,14 @@ async function openFiles(given: Named[]): Promise<void> {
   const ready = await Promise.all(machinesHere.map(readyFirst));
   const knownWhole = (f: OpenedFile) => ready.some((m) => m.setups?.setups.some((s) => Object.values(s.storages).some((st) => st.given !== null && checkedBy(st.knownBy, f) !== null)));
   const files: OpenedFile[] = [];
+  // A folder stands for the archive of it, where a machine's rules know that.
+  const [folder] = list[0].name.split('/');
+  if (list.every((f) => f.name.startsWith(`${folder}/`))) {
+    const archive = (bytes: Uint8Array): OpenedFile => ({ name: `${folder}.zip`, bytes, holds: list });
+    if (knownWhole(archive(zip(list.map((f) => ({ name: f.name, bytes: new Uint8Array(0) })))))) {
+      list.splice(0, list.length, archive(zip(await Promise.all(list.map(async (f) => ({ name: f.name, bytes: await whole(f.bytes) }))))));
+    }
+  }
   for (const f of list) {
     try {
       if (!/\.zip$/i.test(f.name) || knownWhole(f)) {
@@ -2449,6 +2457,10 @@ async function openFiles(given: Named[]): Promise<void> {
         continue;
       }
       const { files: entries, comment } = await unpacked(f);
+      if (knownWhole({ ...f, holds: entries })) {
+        files.push({ ...f, holds: entries });
+        continue;
+      }
       // A game made in UGM (exportGame), which becomes the person's own copy.
       if (entries.some((e) => e.name.endsWith('.ugm'))) return await keepAndOpen(importGame(f.name, await Promise.all(entries.map(async (e) => ({ name: e.name, bytes: await whole(e.bytes) }))), comment));
       files.push(...(await Promise.all(ownEntries(entries).map(alone))).map((e) => ({ ...e, archive: f.name })));

@@ -249,6 +249,16 @@ describe('the machine for a file', () => {
     assert.deepEqual(machinesFor({ name: 'notes.txt', bytes: new Uint8Array(10) }), []);
   });
 
+  test('a program is for Windows or for DOS by what it holds, and so is an archive by the programs in it', () => {
+    const windows = { name: 'A game/GAME.EXE', bytes: filled(4000, { 0: ascii('MZ'), 60: [0x80], 0x80: [...ascii('PE'), 0, 0, 0x4c, 1] }) };
+    const dos = { name: 'A game/GAME.EXE', bytes: filled(4000, { 0: ascii('MZ') }) };
+    assert.deepEqual(machinesFor(windows), ['windows-pc']);
+    assert.deepEqual(machinesFor(dos), ['dos-pc']);
+    const holding = (f: { name: string; bytes: Uint8Array }): OpenedFile => ({ name: 'game.zip', bytes: zip([f]), holds: [f] });
+    assert.deepEqual(machinesFor(holding(windows)), ['windows-pc']);
+    assert.deepEqual(machinesFor(holding(dos)), []); // the page then takes the files that it holds
+  });
+
   test('an archive gives each game in it, a folder of DOS programs is the PCs\', and a program beside a cartridge does not hide it', async () => {
     const nes = { name: 'A game/game.nes', bytes: filled(24592, { 0: [...ascii('NES'), 0x1a] }) };
     const second = { name: 'A game/other.nes', bytes: nes.bytes };
