@@ -1,0 +1,803 @@
+// The library kernel32: the program's memory, threads, time, files, resources and texts.
+
+extend windows_pc {
+  proc do_call() {
+    if call < FIRST_KERNEL32 {
+      own_call();
+    } else if call < GetSystemTime {
+      process_call();
+    } else if call < HeapCreate {
+      time_call();
+    } else if call < InitializeCriticalSection {
+      memory_call();
+    } else if call < CreateFile {
+      thread_call();
+    } else if call < CreateFileMapping {
+      file_call();
+    } else if call < GetACP {
+      resource_call();
+    } else if call < FIRST_USER32 {
+      text_call();
+    } else if call < FIRST_GDI32 {
+      window_call();
+    } else if call < FIRST_DDRAW {
+      paint_call();
+    } else if call < FIRST_DSOUND {
+      surface_call();
+    } else if call < FIRST_DINPUT {
+      hear_call();
+    } else if call < FIRST_WINMM {
+      device_call();
+    } else if call < FIRST_SHELL32 {
+      media_call();
+    } else {
+      other_call();
+    }
+  }
+  proc no_call() {
+    missing = NEVER;
+    stop(STOP_MISSING);
+  }
+
+  proc own_call() {
+    match call {
+      StartProgram => { start_program(); }
+      ExitThread => { end_thread(thread, arg(0)); }
+      TimerThread => { timer_thread(); }
+      RaiseTrap => { raise_step(); }
+      _ => { no_call(); }
+    }
+  }
+  proc end_thread(n: u32, code: u32) {
+    th_state[n] = TH_ENDED;
+    th_exit[n] = code;
+    look = 1;
+    if th_stack[n] != 0 {
+      free_area(area_of(th_stack[n]));
+      th_stack[n] = 0;
+    }
+    if threads_n != 0 { threads_n = threads_n - 1; }
+    if threads_n == 0 { stop(STOP_ENDED); }
+    if n == thread && doing != STOPPED {
+      parked = 1;
+      doing = CHOOSE;
+    }
+  }
+
+  const PROCESS_HEAP: u32 = 0x00150000;
+  const ERR_NO_FILE: u32 = 2;
+  const ERR_NO_PATH: u32 = 3;
+  const ERR_DENIED: u32 = 5;
+  const ERR_HANDLE: u32 = 6;
+  const ERR_MEMORY: u32 = 8;
+  const ERR_NO_MORE: u32 = 18;
+  const ERR_EXISTS: u32 = 80;
+  const ERR_PARAMETER: u32 = 87;
+  const ERR_SMALL: u32 = 122;
+  const ERR_ALREADY: u32 = 183;
+  fn char_n() -> u32 { return wide == 1 ? 2 : 1; }
+  fn min(a: u32, b: u32) -> u32 { return a < b ? a : b; }
+  fn max(a: u32, b: u32) -> u32 { return a > b ? a : b; }
+  // Gives back text s in the room that the call has for it: its length, or, when it does not fit, the room that it needs.
+  proc give_text(s: u32, p: u32, room: u32) {
+    if tn[s] >= room { give(tn[s] + 1); return; }
+    store_text(s, p, room, wide);
+    give(tn[s]);
+  }
+  proc set_text8(s: u32, p: u32) { load_text(s, p, 0); }
+
+  proc module_text(s: u32, base: u32) {
+    tn[s] = 0;
+    for i: u32 in 0..MODULES { if i < modules_n { if m_base[i] == base && m_state[i] != M_NONE { path_text(s, m_file[i]); return; } } }
+    if base >= LIBRARY && base < LIBRARY + 0x400000 {
+      add_words(s, W_LIBRARIES);
+      let q: u32 = zext(lib_name[(base - LIBRARY) >> 16], 32);
+      for i: u32 in 0..32 { if API_TEXT[q + i] == 58 { add_words(s, W_DLL); return; } add_char(s, zext(API_TEXT[q + i], 16)); }
+    }
+  }
+  const WORDS_N: u32 = 270;
+  const WORDS: u8[WORDS_N] = [
+    "C:", 92, "WINDOWS", 92, "system32", 92, 0, ".dll", 0, "C:", 92, "WINDOWS", 0, "C:", 92, "WINDOWS", 92, "system32", 0, "C:", 92, 0, "FAT32", 0, "UGM", 0, "Player", 0, "TEMP", 0,
+    "Sunday", 0, "Monday", 0, "Tuesday", 0, "Wednesday", 0, "Thursday", 0, "Friday", 0, "Saturday", 0,
+    "January", 0, "February", 0, "March", 0, "April", 0, "May", 0, "June", 0, "July", 0, "August", 0, "September", 0, "October", 0,
+    "November", 0, "December", 0, "A.D.", 0, "M/d/yyyy", 0, "dddd, MMMM d, yyyy", 0, "h:mm:ss tt", 0
+  ];
+  const W_LIBRARIES: u32 = 0;
+  const W_DLL: u32 = 1;
+  const W_WINDOWS: u32 = 2;
+  const W_SYSTEM: u32 = 3;
+  const W_DRIVE: u32 = 4;
+  const W_FAT: u32 = 5;
+  const W_COMPUTER: u32 = 6;
+  const W_PERSON: u32 = 7;
+  const W_TEMP: u32 = 8;
+  const W_DAYS: u32 = 9;
+  const W_MONTHS: u32 = 16;
+  const W_ERA: u32 = 28;
+  const W_DATE: u32 = 29;
+  const W_LONG_DATE: u32 = 30;
+  const W_TIME: u32 = 31;
+  proc add_words(s: u32, n: u32) {      // the nth of WORDS
+    var i: u32 = 0;
+    var left: u32 = n;
+    for j: u32 in 0..WORDS_N {
+      let c: u8 = WORDS[i];
+      if left != 0 {
+        if c == 0 { left = left - 1; }
+      } else {
+        if c == 0 { return; }
+        add_char(s, zext(c, 16));
+      }
+      i = i + 1;
+    }
+  }
+  proc words(s: u32, n: u32) {
+    tn[s] = 0;
+    add_words(s, n);
+  }
+
+  proc process_call() {
+    match call {
+      ExitProcess => { stop(STOP_ENDED); }
+      TerminateProcess => { if arg(0) == NEVER { stop(STOP_ENDED); } else { give(1); } }
+      GetCurrentProcess => { give(NEVER); }
+      GetCurrentProcessId => { give(8); }
+      GetCurrentThread => { give(0xFFFFFFFE); }
+      GetCurrentThreadId => { give((thread << 2) + 0x100); }
+      GetLastError => { give(g32(teb() + 0x34)); }
+      SetLastError => { set_error(arg(0)); give(0); }
+      GetModuleHandle => {
+        if arg(0) == 0 { give(m_base[0]); return; }
+        load_text(0, arg(0), wide);
+        let l: u32 = library_named(0);
+        if l < 64 { give(LIBRARY + (l << 16)); return; }
+        let m: u32 = module_named(0);
+        if m < MODULES && m_base[m] != 0 { give(m_base[m]); } else { fail(0, 126); }
+      }
+      GetModuleFileName => {
+        module_text(0, arg(0) == 0 ? m_base[0] : arg(0));
+        store_text(0, arg(1), arg(2), wide);
+        give(min(tn[0], arg(2)));
+      }
+      GetProcAddress => {
+        let h: u32 = arg(0);
+        if h >= LIBRARY && h < LIBRARY + 0x400000 {
+          find_function((h - LIBRARY) >> 16, arg(1));
+        } else {
+          got = export_of(h, arg(1));
+        }
+        if got == 0 { fail(0, 127); } else { give(got); }
+      }
+      LoadLibrary | LoadLibraryEx => { load_library(); }
+      FreeLibrary | DisableThreadLibraryCalls => { give(1); }
+      GetCommandLine => { give(wide == 1 ? command_w : command_at); }
+      GetStartupInfo => {
+        let p: u32 = arg(0);
+        for i: u32 in 0..17 { p32(p + (i << 2), i == 0 ? 32'd68 : 32'd0); }
+        give(0);
+      }
+      GetEnvironmentStrings | GetEnvironmentStringsEither => {
+        for i: u32 in 0..SETTINGS_N { p8(settings_at + i, zext(to_ansi(settings[i]), 32)); p16(settings_w + (i << 1), zext(settings[i], 32)); }
+        give(wide == 1 ? settings_w : settings_at);
+      }
+      FreeEnvironmentStrings => { give(1); }
+      GetEnvironmentVariable => {
+        load_text(0, arg(0), wide);
+        find_setting();
+        if got == NEVER || tn[0] == 0 { fail(0, 203); return; }
+        tn[1] = 0;
+        for j: u32 in 0..TEXT { let c: u16 = settings[(got + tn[0] + 1 + j)[9:0]]; if c == 0 { give_text(1, arg(1), arg(2)); return; } add_char(1, c); }
+      }
+      SetEnvironmentVariable => {
+        load_text(0, arg(0), wide);
+        load_text(1, arg(1), wide);
+        find_setting();
+        if got == NEVER && arg(1) == 0 { fail(0, 203); return; }
+        if got != NEVER {
+          // The settings after it move down.
+          var n: u32 = 1;
+          for j: u32 in 0..SETTINGS_N { if settings[(got + j)[9:0]] != 0 { n = n + 1; } else { settings_gap(got, n); if arg(1) != 0 { add_setting(); } give(1); return; } }
+        }
+        add_setting();
+        give(1);
+      }
+      GetVersion => { give(0x0A280105); }        // Windows XP: 5.1, build 2600
+      GetVersionEx => {
+        let p: u32 = arg(0);
+        p32(p + 4, 5);
+        p32(p + 8, 1);
+        p32(p + 12, 2600);
+        p32(p + 16, 2);
+        p32(p + 20, 0);
+        if g32(p) == 156 || g32(p) == 284 {
+          p32(p + g32(p) - 8, 0);
+          p32(p + g32(p) - 4, 0x100);
+        }
+        give(1);
+      }
+      GetSystemInfo | GetNativeSystemInfo => {
+        let p: u32 = arg(0);
+        p32(p, 0);
+        p32(p + 4, 4096);
+        p32(p + 8, 0x10000);
+        p32(p + 12, 0x7FFEFFFF);
+        p32(p + 16, 1);
+        p32(p + 20, 1);
+        p32(p + 24, 586);
+        p32(p + 28, 0x10000);
+        p32(p + 32, 5);
+        give(0);
+      }
+      GetTickCount => { give(ms + 60000); }
+      QueryPerformanceCounter => {
+        p32(arg(0), ticks_n[31:0]);
+        p32(arg(0) + 4, ticks_n[63:32]);
+        give(1);
+      }
+      QueryPerformanceFrequency => {
+        p32(arg(0), TICKS_MS * 1000);
+        p32(arg(0) + 4, 0);
+        give(1);
+      }
+      Sleep | SleepEx => {
+        if step == 0 {
+          wait(0, time_after(arg(0)), 1);
+        } else {
+          give(0);
+        }
+      }
+      _ => { no_call(); }
+    }
+  }
+  proc load_library() {
+    match step {
+      0 => {
+        load_text(0, arg(0), wide);
+        let l: u32 = library_named(0);
+        if l < 64 { give(LIBRARY + (l << 16)); return; }
+        let m: u32 = module_named(0);
+        if m < MODULES {
+          m_uses[m] = m_uses[m] + 1;
+          give(m_base[m]);
+          return;
+        }
+        make_path(0);
+        var f: u32 = find_path(path_n);
+        if f == FILES_N { f = library_file(0); }
+        if f == FILES_N { fail(0, 126); return; }
+        want_module(f);
+        k[0] = got;
+        loaded = 0;
+        next();
+      }
+      1 => {
+        load_step();
+        if loaded == 2 {
+          m_state[k[0]] = M_NONE;
+          loaded = 0;
+          l_part = L_IDLE;
+          fail(0, 126);
+        } else if loaded == 1 {
+          loaded = 0;
+          next();
+        }
+      }
+      2 => { tell_libraries(); }
+      _ => { give(m_base[k[0]]); }
+    }
+  }
+
+  // The setting whose name is text 0: got is where it begins, or NEVER.
+  proc find_setting() {
+    got = 0;
+    for i: u32 in 0..128 {
+      if settings[got] == 0 { got = NEVER; return; }
+      var same: u1 = 1;
+      for j: u32 in 0..256 { if j < tn[0] && same == 1 { if upper(settings[(got + j)[9:0]]) != upper(t[j]) { same = 0; } } }
+      if same == 1 && settings[(got + tn[0])[9:0]] == 61 { return; }
+      for j: u32 in 0..SETTINGS_N { if settings[got] != 0 { got = got + 1; } }
+      got = got + 1;
+    }
+    got = NEVER;
+  }
+  proc settings_gap(from: u32, n: u32) { for i: u32 in 0..SETTINGS_N { if i >= from { settings[i] = i + n < SETTINGS_N ? settings[(i + n)[9:0]] : 0; } } }
+  proc add_setting() {         // text 0 is to be text 1, after the others
+    var e: u32 = 0;
+    for i: u32 in 0..SETTINGS_N { if settings[i] != 0 { e = i + 2; } }
+    if e + tn[0] + tn[1] + 4 > SETTINGS_N { return; }
+    for i: u32 in 0..SETTINGS_N {
+      if i < tn[0] { settings[(e + i)[9:0]] = t[i]; }
+      if i == tn[0] { settings[(e + i)[9:0]] = 61; }
+      if i > tn[0] && i <= tn[0] + tn[1] { settings[(e + i)[9:0]] = t[TEXT + i - tn[0] - 1]; }
+    }
+  }
+
+  // ----- the time ---------------------------------------------------------------------------------------------------
+
+  proc put_calendar(p: u32, c: u128) {  // the eight numbers of a SYSTEMTIME
+    let w: u128 = cat(c[127:112], c[111:96], c[79:64], c[95:80], c[63:48], c[47:32], c[31:16], c[15:0]);
+    for i: u32 in 0..8 { p16(p + (i << 1), zext((w >> ((7 - i) * 16)[6:0])[15:0], 32)); }
+  }
+  fn get_calendar(p: u32) -> u128 {
+    return cat(g16(p)[15:0], g16(p + 2)[15:0], g16(p + 6)[15:0], g16(p + 4)[15:0], g16(p + 8)[15:0], g16(p + 10)[15:0], g16(p + 12)[15:0], g16(p + 14)[15:0]);
+  }
+  proc p64(p: u32, v: u64) {
+    p32(p, v[31:0]);
+    p32(p + 4, v[63:32]);
+  }
+  fn g64(p: u32) -> u64 { return cat(g32(p + 4), g32(p)); }
+  fn day_there(c: u128) -> u1 {
+    let month: u16 = c[111:96];
+    let y: u16 = c[127:112];
+    let leap: u1 = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) ? 1 : 0;
+    let days: u16 = month == 2 ? (leap == 1 ? 29 : 28) : (month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31);
+    return y >= 1601 && month >= 1 && month <= 12 && c[95:80] >= 1 && c[95:80] <= days && c[63:48] < 24 && c[47:32] < 60 && c[31:16] < 60 && c[15:0] < 1000;
+  }
+  // The letters of a form that stand for parts of a time (h H m s t) or of a date (d M y g), and what they become when there are n of them.
+  fn time_part(l: u16, clock: u1) -> u1 {
+    return clock == 1 ? l == 104 || l == 72 || l == 109 || l == 115 || l == 116 : l == 100 || l == 77 || l == 121 || l == 103;
+  }
+  proc add_part(l: u16, n: u32, c: u128) {
+    let h: u32 = zext(c[63:48], 32);
+    match l {
+      104 => { add_number(0, h % 12 == 0 ? 12 : h % 12, min(n, 2)); }
+      72 => { add_number(0, h, min(n, 2)); }
+      109 => { add_number(0, zext(c[47:32], 32), min(n, 2)); }
+      115 => { add_number(0, zext(c[31:16], 32), min(n, 2)); }
+      116 => { add_char(0, h < 12 ? 65 : 80); if n > 1 { add_char(0, 77); } }
+      100 => { if n < 3 { add_number(0, zext(c[95:80], 32), n); } else { add_name(W_DAYS + zext(c[79:64], 32), n); } }
+      77 => { if n < 3 { add_number(0, zext(c[111:96], 32), n); } else { add_name(W_MONTHS + zext(c[111:96], 32) - 1, n); } }
+      121 => { if n < 3 { add_number(0, zext(c[127:112], 32) % 100, n); } else { add_number(0, zext(c[127:112], 32), 4); } }
+      _ => { add_words(0, W_ERA); }
+    }
+  }
+  proc add_name(word: u32, n: u32) {   // three letters of it, or all
+    let was: u32 = tn[0];
+    add_words(0, word);
+    if n == 3 { tn[0] = was + 3; }
+  }
+  proc add_number(s: u32, v: u32, digits: u32) {  // at least so many
+    var div: u32 = 1000000000;
+    var begun: u1 = 0;
+    for i: u32 in 0..10 {
+      let d: u32 = (v / div) % 10;
+      if d != 0 || 10 - i <= digits { begun = 1; }
+      if begun == 1 { add_char(s, zext(d[3:0], 16) + 48); }
+      div = div / 10;
+    }
+  }
+  proc time_call() {
+    match call {
+      GetSystemTime | GetLocalTime => { put_calendar(arg(0), calendar(time_100ns())); give(0); }
+      GetSystemTimeAsFileTime => { p64(arg(0), time_100ns()); give(0); }
+      SystemTimeToFileTime => {
+        // A day that no calendar has is refused.
+        let c: u128 = get_calendar(arg(0));
+        if day_there(c) == 0 { fail(0, ERR_PARAMETER); return; }
+        p64(arg(1), from_calendar(c));
+        give(1);
+      }
+      FileTimeToSystemTime => { put_calendar(arg(1), calendar(g64(arg(0)))); give(1); }
+      FileTimeToLocalFileTime | LocalFileTimeToFileTime => { p64(arg(1), g64(arg(0))); give(1); }
+      FileTimeToDosDateTime => {
+        // An odd second and any part of one count as the next even second.
+        let c: u128 = calendar(g64(arg(0)) + 19999999);
+        if c[127:112] < 1980 || c[127:112] > 2107 { fail(0, ERR_PARAMETER); return; }
+        let v: u32 = packed_time(c);
+        p16(arg(1), v >> 16);
+        p16(arg(2), v);
+        give(1);
+      }
+      DosDateTimeToFileTime => {
+        let v: u64 = unpacked_time(cat(arg(0)[15:0], arg(1)[15:0]));
+        if calendar(v)[95:80] != zext(arg(0)[4:0], 16) || arg(1)[15:11] > 23 { fail(0, ERR_PARAMETER); return; }
+        p64(arg(2), v);
+        give(1);
+      }
+      CompareFileTime => {
+        let a: u64 = g64(arg(0));
+        let b: u64 = g64(arg(1));
+        give(a == b ? 0 : (a < b ? NEVER : 1));
+      }
+      GetTimeZoneInformation => {
+        for i: u32 in 0..43 { p32(arg(0) + (i << 2), 0); }
+        give(0);
+      }
+      GetDateFormat | GetTimeFormat => {
+        // Without a form, those that a computer in the United States shows.
+        let c: u128 = arg(2) == 0 ? calendar(time_100ns()) : get_calendar(arg(2));
+        if arg(3) != 0 { load_text(1, arg(3), wide); } else { words(1, call == GetTimeFormat ? W_TIME : (arg(1)[1] == 1 ? W_LONG_DATE : W_DATE)); }
+        tn[0] = 0;
+        var i: u32 = 0;
+        var quoted: u1 = 0;
+        for j: u32 in 0..TEXT {
+          if i < tn[1] {
+            let l: u16 = t[TEXT + i];
+            var n: u32 = 1;
+            for q: u32 in 1..8 { if n == q && i + q < tn[1] && t[TEXT + i + q] == l { n = q + 1; } }
+            if l == 39 { quoted = quoted ^ 1; i = i + 1; }
+            else if quoted == 0 && time_part(l, call == GetTimeFormat ? 1 : 0) == 1 { add_part(l, n, c); i = i + n; }
+            else { add_char(0, l); i = i + 1; }
+          }
+        }
+        if arg(5) != 0 { store_text(0, arg(4), arg(5), wide); }
+        give(tn[0] + 1);
+      }
+      _ => { no_call(); }
+    }
+  }
+
+  // ----- memory -----------------------------------------------------------------------------------------------------
+
+  // Blocks of the heap by the calls of three families: k[0] is the block, k[1] the size.
+  proc allocate(n: u32, zero: u1) {
+    if step == 0 {
+      take_block(n);
+      k[0] = got;
+      if got == 0 { fail(0, ERR_MEMORY); return; }
+      step = 1;
+      if zero == 1 { fill(got, 0, n); }
+    } else {
+      give(k[0]);
+    }
+  }
+  proc allocate_again(p: u32, n: u32, zero: u1) {
+    match step {
+      0 => {
+        if p == 0 || is_block(p) == 0 { fail(0, ERR_HANDLE); return; }
+        k[1] = block_size(p);
+        k[0] = p;
+        step = 2;
+        if n <= class_size(g32(p - 12)) {
+          p32(p - 16, n);
+          return;
+        }
+        take_block(n);
+        if got == 0 { fail(0, ERR_MEMORY); return; }
+        k[0] = got;
+        step = 1;
+        carry(MOVE, got, p, min(k[1], n));
+      }
+      1 => {
+        free_block_at(p);
+        step = 2;
+      }
+      2 => {
+        step = 3;
+        if zero == 1 && n > k[1] { fill(k[0] + k[1], 0, n - k[1]); }
+      }
+      _ => { give(k[0]); }
+    }
+  }
+  proc memory_call() {
+    match call {
+      HeapCreate => { give(PROCESS_HEAP + 0x10000); }
+      HeapDestroy | HeapValidate | GlobalUnlock | LocalUnlock => { give(call == GlobalUnlock || call == LocalUnlock ? 0 : 1); }
+      GetProcessHeap => { give(PROCESS_HEAP); }
+      HeapAlloc => { allocate(arg(2), arg(1)[3]); }
+      GlobalAlloc | LocalAlloc => { allocate(arg(1), arg(0)[6]); }
+      HeapReAlloc => {
+        if arg(1)[4] == 1 && arg(3) > class_size(g32(arg(2) - 12)) { give(0); } else { allocate_again(arg(2), arg(3), arg(1)[3]); }
+      }
+      GlobalReAlloc | LocalReAlloc => { if arg(2)[7] == 1 { give(arg(0)); } else { allocate_again(arg(0), arg(1), arg(2)[6]); } }
+      HeapFree => { free_block_at(arg(2)); give(1); }
+      GlobalFree | LocalFree => { free_block_at(arg(0)); give(0); }
+      HeapSize => { give(is_block(arg(2)) == 1 ? block_size(arg(2)) : NEVER); }
+      GlobalSize | LocalSize => { give(is_block(arg(0)) == 1 ? block_size(arg(0)) : 0); }
+      GlobalLock | LocalLock | GlobalHandle => { give(arg(0)); }
+      GlobalFlags => { give(0); }
+      GlobalMemoryStatus => {
+        let p: u32 = arg(0);
+        p32(p, 32);
+        p32(p + 4, 25);
+        p32(p + 8, 1 << RAM_BITS);
+        p32(p + 12, (RAM_PAGES - ram_next + spare_n) << 12);
+        p32(p + 16, 0x10000000);
+        p32(p + 20, 0x0E000000);
+        p32(p + 24, 0x7FFE0000);
+        p32(p + 28, 0x70000000);
+        give(0);
+      }
+      VirtualAlloc => { reserve_memory(); }
+      VirtualFree => {
+        let i: u32 = area_of(arg(0));
+        if i == AREAS { fail(0, ERR_PARAMETER); return; }
+        if arg(2)[15] == 1 {
+          free_area(i);
+          area_is[i] = 0;
+        } else {
+          let from: u32 = arg(0) & 0xFFFFF000;
+          let n: u32 = arg(1) == 0 ? area_n[i] : ((arg(0) + arg(1) + 0xFFF) >> 12) - (from >> 12);
+          mark_pages(from, n, PAGE_KEPT);
+        }
+        give(1);
+      }
+      VirtualProtect => {
+        // What may be done with memory is kept for all that was reserved at once; nothing refuses because of it.
+        let i: u32 = area_of(arg(0));
+        p32_if(arg(3), i < AREAS && area_is[i] != 0 ? zext(area_is[i], 32) : 0x40);
+        if i < AREAS { area_is[i] = arg(2)[11:0]; }
+        give(1);
+      }
+      VirtualQuery => {
+        let a: u32 = arg(0) & 0xFFFFF000;
+        let i: u32 = area_of(a);
+        let p: u32 = arg(1);
+        let e: u16 = pages[a >> 12];
+        let used: u1 = e[14] == 1 || e == PAGE_READY || (a >= HEAP_BASE && a < heap_top);
+        var n: u32 = 1;
+        if i < AREAS { n = area_n[i] - ((a - area_at[i]) >> 12); }
+        var alike: u32 = 0;
+        for j: u32 in 0..4096 {
+          if j == alike && j < n {
+            let f: u16 = pages[(a >> 12) + j];
+            if (f[14] == 1 || f == PAGE_READY) == (e[14] == 1 || e == PAGE_READY) { alike = j + 1; }
+          }
+        }
+        p32(p, a);
+        p32(p + 4, i < AREAS ? area_at[i] : (used == 1 ? a : 0));
+        let may: u32 = i < AREAS && area_is[i] != 0 ? zext(area_is[i], 32) : 0x40;
+        let first: u32 = i < AREAS && area_was[i] != 0 ? zext(area_was[i], 32) : 0x40;
+        p32(p + 8, i < AREAS || used == 1 ? first : 0);
+        p32(p + 12, max(alike, 1) << 12);
+        p32(p + 16, used == 1 ? 0x1000 : (i < AREAS ? 0x2000 : 0x10000));
+        p32(p + 20, used == 1 ? may : (i < AREAS ? 0 : 1));
+        p32(p + 24, i < AREAS && module_at(a) < MODULES ? 0x1000000 : (i < AREAS || used == 1 ? 0x20000 : 0));
+        give(28);
+      }
+      IsBadReadPtr | IsBadWritePtr => { give(arg(0) < 0x10000 && arg(1) != 0 ? 1 : 0); }
+      IsBadCodePtr | IsBadStringPtr => { give(arg(0) < 0x10000 ? 1 : 0); }
+      _ => { no_call(); }
+    }
+  }
+  fn module_at(a: u32) -> u32 {
+    for i: u32 in 0..MODULES { if i < modules_n { if m_state[i] != M_NONE && a - m_base[i] < m_size[i] { return i; } } }
+    return MODULES;
+  }
+  mem area_was: u12[AREAS];    // what may be done with it, as VirtualAlloc was told when it was reserved, and now
+  mem area_is: u12[AREAS];
+  proc reserve_memory() {
+    let a: u32 = arg(0);
+    let kind: u16 = arg(2)[12] == 1 ? PAGE_READY : PAGE_KEPT;
+    let n: u32 = ((a[11:0] == 0 ? 0 : zext(a[11:0], 32)) + arg(1) + 0xFFF) >> 12;
+    let i: u32 = a == 0 ? AREAS : area_of(a);
+    if arg(1) == 0 { fail(0, ERR_PARAMETER); return; }
+    if i < AREAS {
+      if arg(2)[13] == 1 && arg(2)[12] == 0 { fail(0, 487); return; }
+      mark_pages(a & 0xFFFFF000, n, kind);
+      area_is[i] = arg(3)[11:0];
+      give(a & 0xFFFFF000);
+      return;
+    }
+    take_area(a, n, kind);
+    let taken: u32 = got == 0 ? AREAS : area_of(got);
+    if taken < AREAS { area_is[taken] = arg(3)[11:0]; area_was[taken] = arg(3)[11:0]; }
+    if got == 0 { fail(0, a == 0 ? ERR_MEMORY : 487); } else { give(a == 0 ? got : a & 0xFFFFF000); }
+  }
+
+  // ----- threads and what they wait for -----------------------------------------------------------------------------
+
+  // The thread that a handle names, or THREADS.
+  fn thread_of(h: u32) -> u32 {
+    if h == 0xFFFFFFFE { return thread; }
+    return kind_of(h) == H_THREAD ? h_a[h >> 2] : THREADS;
+  }
+  // A named thing that is there already: got is its handle, or 0. The name is at p.
+  proc find_thing(kind: u4, p: u32) {
+    got = 0;
+    if p == 0 { return; }
+    load_text(0, p, wide);
+    let s: u32 = text_sum(0);
+    for i: u32 in 4..THINGS { if h_kind[i] == kind && h_name[i] == s { got = i << 2; h_uses[i] = h_uses[i] + 1; return; } }
+  }
+  mem h_uses: u16[THINGS];     // how many more handles than one it has
+  proc make_named(kind: u4, a: u32, b: u32, name: u32) {
+    find_thing(kind, name);
+    if got != 0 {
+      set_error(ERR_ALREADY);
+      give(got);
+      return;
+    }
+    make_thing(kind, a, b, 0);
+    h_uses[got >> 2] = 0;
+    if name != 0 { h_name[got >> 2] = text_sum(0); }
+    set_error(0);
+    give(got);
+  }
+  proc wait_for(n: u32, p: u32, all: u1, until: u32) {
+    if step == 0 {
+      th_n[thread] = n;
+      th_p[thread] = p;
+      th_all[thread] = all;
+      wait(FOR_OBJECTS, time_after(until), 1);
+    } else {
+      give(result);
+    }
+  }
+  proc enter_section(p: u32) {
+    let me: u32 = (thread << 2) + 0x100;
+    if g32(p + 12) == 0 || g32(p + 12) == me {
+      p32(p + 12, me);
+      p32(p + 8, g32(p + 8) + 1);
+      p32(p + 4, g32(p + 4) + 1);
+      give(0);
+    } else {
+      th_p[thread] = p;
+      wait(FOR_SECTION, NEVER, 0);
+    }
+  }
+  proc thread_call() {
+    match call {
+      InitializeCriticalSection | InitializeCriticalSectionAndSpinCount => {
+        let p: u32 = arg(0);
+        p32(p, 0);
+        p32(p + 4, NEVER);
+        p32(p + 8, 0);
+        p32(p + 12, 0);
+        p32(p + 16, 0);
+        p32(p + 20, 0);
+        give(1);
+      }
+      EnterCriticalSection => { enter_section(arg(0)); }
+      TryEnterCriticalSection => {
+        let p: u32 = arg(0);
+        if g32(p + 12) == 0 || g32(p + 12) == (thread << 2) + 0x100 {
+          p32(p + 12, (thread << 2) + 0x100);
+          p32(p + 8, g32(p + 8) + 1);
+          p32(p + 4, g32(p + 4) + 1);
+          give(1);
+        } else {
+          give(0);
+        }
+      }
+      LeaveCriticalSection => {
+        let p: u32 = arg(0);
+        p32(p + 4, g32(p + 4) - 1);
+        p32(p + 8, g32(p + 8) - 1);
+        if g32(p + 8) == 0 {
+          p32(p + 12, 0);
+          look = 1;
+        }
+        give(0);
+      }
+      DeleteCriticalSection => { give(0); }
+      InterlockedExchange => { let v: u32 = g32(arg(0)); p32(arg(0), arg(1)); give(v); }
+      InterlockedIncrement => { let v: u32 = g32(arg(0)) + 1; p32(arg(0), v); give(v); }
+      InterlockedDecrement => { let v: u32 = g32(arg(0)) - 1; p32(arg(0), v); give(v); }
+      InterlockedExchangeAdd => { let v: u32 = g32(arg(0)); p32(arg(0), v + arg(1)); give(v); }
+      InterlockedCompareExchange => { let v: u32 = g32(arg(0)); if v == arg(2) { p32(arg(0), arg(1)); } give(v); }
+      TlsAlloc | FlsAlloc => {
+        for i: u32 in 0..64 {
+          if (tls_used >> i)[0] == 0 {
+            tls_used = tls_used | (64'd1 << i);
+            for n: u32 in 0..THREADS { if th_state[n] != TH_NONE { p32(THREAD_PAGES + (n << 12) + 0xE10 + (i << 2), 0); } }
+            give(i);
+            return;
+          }
+        }
+        fail(NEVER, ERR_MEMORY);
+      }
+      TlsFree | FlsFree => { tls_used = tls_used & ~(64'd1 << arg(0)); give(1); }
+      TlsGetValue | FlsGetValue => { set_error(0); give(arg(0) < 64 ? g32(teb() + 0xE10 + (arg(0) << 2)) : 0); }
+      TlsSetValue | FlsSetValue => { if arg(0) < 64 { p32(teb() + 0xE10 + (arg(0) << 2), arg(1)); } give(1); }
+      EncodePointer | DecodePointer => { give(arg(0)); }
+      CreateThread => {
+        make_thread(arg(2), arg(3), arg(1));
+        if got == THREADS { fail(0, ERR_MEMORY); return; }
+        let n: u32 = got;
+        if arg(4)[2] == 1 { th_held[n] = 1; }
+        give_tls(n);
+        p32_if(arg(5), (n << 2) + 0x100);
+        make_thing(H_THREAD, n, 0, 0);
+        th_handle[n] = got;
+        give(got);
+      }
+      TerminateThread => { if thread_of(arg(0)) < THREADS { end_thread(thread_of(arg(0)), arg(1)); } if doing == CALL { give(1); } }
+      GetExitCodeThread => { if thread_of(arg(0)) < THREADS { p32(arg(1), th_exit[thread_of(arg(0))]); give(1); } else { fail(0, ERR_HANDLE); } }
+      ResumeThread => {
+        let n: u32 = thread_of(arg(0));
+        if n == THREADS { fail(NEVER, ERR_HANDLE); return; }
+        let v: u32 = th_held[n];
+        if v != 0 { th_held[n] = v - 1; }
+        look = 1;
+        turn_due = 1;
+        give(v);
+      }
+      SuspendThread => {
+        let n: u32 = thread_of(arg(0));
+        if n == THREADS { fail(NEVER, ERR_HANDLE); return; }
+        th_held[n] = th_held[n] + 1;
+        look = 1;
+        turn_due = 1;
+        give(th_held[n] - 1);
+      }
+      SetThreadPriority => {
+        let n: u32 = thread_of(arg(0));
+        if n < THREADS { th_level[n] = arg(1) == 15 ? 31 : (arg(1) + 16) & 31; }
+        give(1);
+      }
+      GetThreadPriority => { give(thread_of(arg(0)) < THREADS ? th_level[thread_of(arg(0))] - 16 : 0); }
+      SetPriorityClass => { give(1); }
+      GetPriorityClass => { give(0x20); }
+      SwitchToThread => { if step == 0 { wait(0, ms, 1); } else { give(1); } }
+      SetThreadAffinityMask => { give(1); }
+      GetProcessAffinityMask => { p32(arg(1), 1); p32(arg(2), 1); give(1); }
+      CreateEvent => { make_named(H_EVENT, arg(2) == 0 ? 0 : 1, arg(1) == 0 ? 0 : 1, arg(3)); }
+      CreateMutex => { make_named(H_MUTEX, arg(1) == 0 ? 0 : 1, thread, arg(2)); }
+      CreateSemaphore => { make_named(H_SEMAPHORE, arg(1), arg(2), arg(3)); }
+      OpenEvent | OpenMutex => {
+        find_thing(call == OpenEvent ? H_EVENT : H_MUTEX, arg(2));
+        if got == 0 { fail(0, ERR_NO_FILE); } else { give(got); }
+      }
+      SetEvent => { if kind_of(arg(0)) == H_EVENT { h_a[arg(0) >> 2] = 1; look = 1; turn_due = 1; give(1); } else { fail(0, ERR_HANDLE); } }
+      ResetEvent => { if kind_of(arg(0)) == H_EVENT { h_a[arg(0) >> 2] = 0; give(1); } else { fail(0, ERR_HANDLE); } }
+      PulseEvent => {
+        // Whoever waits for it goes on, and it has not come for anyone later.
+        if kind_of(arg(0)) != H_EVENT { fail(0, ERR_HANDLE); return; }
+        h_a[arg(0) >> 2] = 1;
+        for n: u32 in 0..THREADS { if th_state[n] == TH_WAITS && th_wait[n] == FOR_OBJECTS { look_at(n); } }
+        h_a[arg(0) >> 2] = 0;
+        look = 1;
+        turn_due = 1;
+        give(1);
+      }
+      ReleaseMutex => {
+        let i: u32 = arg(0) >> 2;
+        if kind_of(arg(0)) != H_MUTEX || h_a[i] == 0 || h_b[i] != thread { fail(0, 288); return; }
+        h_a[i] = h_a[i] - 1;
+        look = 1;
+        turn_due = 1;
+        give(1);
+      }
+      ReleaseSemaphore => {
+        let i: u32 = arg(0) >> 2;
+        if kind_of(arg(0)) != H_SEMAPHORE || h_a[i] + arg(1) > h_b[i] { fail(0, 298); return; }
+        p32_if(arg(2), h_a[i]);
+        h_a[i] = h_a[i] + arg(1);
+        look = 1;
+        turn_due = 1;
+        give(1);
+      }
+      WaitForSingleObject | WaitForSingleObjectEx => { wait_for(1, esp0 + 4, 0, arg(1)); }
+      WaitForMultipleObjects => { wait_for(arg(0), arg(1), arg(2) != 0, arg(3)); }
+      CloseHandle => { close_handle(arg(0)); }
+      DuplicateHandle => {
+        let h: u32 = arg(1) == 0xFFFFFFFE ? th_handle[thread] : arg(1);
+        if h == 0 || h == 0xFFFFFFFE {
+          make_thing(H_THREAD, thread, 0, 0);
+          p32(arg(3), got);
+        } else {
+          h_uses[h >> 2] = h_uses[h >> 2] + 1;
+          p32(arg(3), h);
+        }
+        give(1);
+      }
+      _ => { no_call(); }
+    }
+  }
+  mem th_handle: u32[THREADS];
+  reg tls_used: u64;
+  proc close_handle(h: u32) {
+    let i: u32 = h >> 2;
+    let kind: u4 = kind_of(h);
+    if kind == H_NONE { fail(0, ERR_HANDLE); return; }
+    if h_uses[i] != 0 {
+      h_uses[i] = h_uses[i] - 1;
+      give(1);
+      return;
+    }
+    if kind == H_FILE {
+      let f: u32 = h_a[i];
+      f_open[f] = f_open[f] - 1;
+      if f_changed[f] == 1 { keep(f, 0); }
+      if h_c[i][26] == 1 { f_name_n[f] = 0; }      // it was to go once it is closed
+    }
+    if kind == H_THREAD {
+      let n: u32 = h_a[i];
+      if th_state[n] == TH_ENDED { th_state[n] = TH_NONE; }
+      th_handle[n] = 0;
+    }
+    if kind != H_CONSOLE && kind != H_PROCESS { h_kind[i] = H_NONE; }
+    give(1);
+  }
+}

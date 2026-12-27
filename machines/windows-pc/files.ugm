@@ -1,0 +1,559 @@
+// The files of the program: a disk C: whose folder \Game holds what the person gave, one program or an archive (.zip) of it
+// and the files that it needs. A file of the archive is unpacked when it is first opened. What the program writes is
+// kept between its runs.
+
+extend windows_pc {
+  mem file: u8[FILES];         // what the person gave
+  reg file_n: u32;
+  mem disk: u8[DISK];
+  reg disk_next: u32;          // the first byte of the disk that no file has
+
+  const FILES_N: u32 = 4096;
+  mem f_name: u32[FILES_N];    // where its path begins in `names`; it has no drive and no first \
+  mem f_name_n: u8[FILES_N];   // the characters of the path; 0: there is no such file
+  mem f_at: u32[FILES_N];      // where it lies on the disk
+  mem f_size: u32[FILES_N];
+  mem f_room: u32[FILES_N];    // the bytes that it can have without being moved
+  mem f_kind: u8[FILES_N];     // its attributes, as Windows numbers them: 1 only to be read, 16 a folder, 32 a file
+  mem f_time: u32[FILES_N];    // when it was written, as .zip files have it: the date, then the time
+  mem f_packed: u32[FILES_N];  // where the archive has it, plus 1; 0: it is on the disk
+  mem f_packed_n: u32[FILES_N];
+  mem f_open: u8[FILES_N];     // how many handles it has
+  mem f_changed: u1[FILES_N];  // the program wrote to it since it was kept
+  reg files_n: u32;
+  const NAMES: u32 = 262144;
+  mem names: u8[NAMES];
+  reg names_n: u32;
+
+  // ----- texts ------------------------------------------------------------------------------------------------------
+
+  // Texts that calls work with, as Unicode, 1024 characters each.
+  const TEXT: u32 = 1024;
+  mem t: u16[8192];
+  mem tn: u32[8];
+  // Windows' code page 1252, from 0x80 to 0x9F.
+  const CP1252: u16[32] = [
+    0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F,
+    0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178
+  ];
+  fn from_ansi(c: u8) -> u16 { return c >= 0x80 && c < 0xA0 ? CP1252[c - 0x80] : zext(c, 16); }
+  fn to_ansi(c: u16) -> u8 {
+    if c < 0x80 || (c >= 0xA0 && c < 0x100) { return c[7:0]; }
+    for i: u8 in 0..32 { if CP1252[i] == c { return 0x80 + i; } }
+    return 63;
+  }
+  // Text s is the one at p, of at most n characters, up to a 0; w: its characters have 16 bits.
+  proc load_text_n(s: u32, p: u32, n: u32, w: u1) {
+    let b: u32 = s << 10;
+    tn[s] = 0;
+    if p < 0x10000 { t[b] = 0; return; }
+    for i: u32 in 0..TEXT {
+      let c: u16 = i >= n || i == TEXT - 1 ? 0 : (w == 1 ? g16(p + (i << 1))[15:0] : from_ansi(g8(p + i)[7:0]));
+      t[b + i] = c;
+      if c == 0 { tn[s] = i; return; }
+    }
+  }
+  proc load_text(s: u32, p: u32, w: u1) { load_text_n(s, p, TEXT, w); }
+  // Text s with a 0 after it goes to p, where there is room for `room` characters.
+  proc store_text(s: u32, p: u32, room: u32, w: u1) {
+    if p == 0 || room == 0 { return; }
+    let b: u32 = s << 10;
+    for i: u32 in 0..TEXT {
+      let c: u16 = i >= tn[s] || i == room - 1 ? 0 : t[b + i];
+      if w == 1 { p16(p + (i << 1), zext(c, 32)); } else { p8(p + i, zext(to_ansi(c), 32)); }
+      if c == 0 { return; }
+    }
+  }
+  fn upper(c: u16) -> u16 {
+    if c < 0xFF { return (c >= 97 && c <= 122) || (c >= 0xE0 && c != 0xF7) ? c - 32 : c; }
+    if c == 0xFF { return 0x178; }
+    if c == 0x153 || c == 0x161 || c == 0x17E { return c - 1; }
+    if (c >= 0x3B1 && c <= 0x3C9 && c != 0x3C2) || (c >= 0x430 && c <= 0x44F) { return c - 32; }
+    return c >= 0x450 && c <= 0x45F ? c - 80 : c;
+  }
+  fn lower(c: u16) -> u16 {
+    if c < 0x100 { return (c >= 65 && c <= 90) || (c >= 0xC0 && c <= 0xDE && c != 0xD7) ? c + 32 : c; }
+    if c == 0x178 { return 0xFF; }
+    if c == 0x152 || c == 0x160 || c == 0x17D { return c + 1; }
+    if (c >= 0x391 && c <= 0x3A9 && c != 0x3A2) || (c >= 0x410 && c <= 0x42F) { return c + 32; }
+    return c >= 0x400 && c <= 0x40F ? c + 80 : c;
+  }
+  fn upper8(c: u8) -> u8 { return c >= 97 && c <= 122 ? c - 32 : c; }
+  // A sum of text s in which small letters and capitals are the same, never 0.
+  fn text_sum(s: u32) -> u32 {
+    var v: u32 = 0x811C9DC5;
+    for i: u32 in 0..TEXT {
+      if i >= tn[s] { return v | 1; }
+      v = (v ^ zext(upper(t[(s << 10) + i]), 32)) * 0x01000193;
+    }
+    return v | 1;
+  }
+  proc add_char(s: u32, c: u16) {
+    if tn[s] < TEXT - 1 {
+      t[(s << 10) + tn[s]] = c;
+      tn[s] = tn[s] + 1;
+    }
+  }
+
+  // ----- paths ------------------------------------------------------------------------------------------------------
+
+  // The path that a call names, without its drive and first \.
+  mem path: u8[256];
+  reg path_n: u32;
+  reg path_good: u1;           // it can be the path of a file
+  mem folder: u8[256];         // the current folder, with a \ after it
+  reg folder_n: u32;
+  proc path_part_up() {        // takes the last part away
+    var n: u32 = path_n;
+    if n != 0 { n = n - 1; }
+    for i: u32 in 0..256 {
+      if n != 0 { if path[n - 1] != 92 { n = n - 1; } else { path_n = n; return; } }
+    }
+    path_n = n;
+  }
+  // Text s as a path.
+  proc make_path(s: u32) {
+    let b: u32 = s << 10;
+    var i: u32 = 0;
+    path_n = 0;
+    path_good = 1;
+    for j: u32 in 0..TEXT { if i < tn[s] { if t[b + i] == 32 { i = i + 1; } } }
+    if t[b + i + 1] == 58 && tn[s] >= 2 {
+      let d: u16 = upper(t[b + i]);
+      if d != 67 { path_good = 0; }
+      i = i + 2;
+      if t[b + i] != 92 && t[b + i] != 47 { for j: u32 in 0..256 { if j < folder_n { path[j] = folder[j]; } } path_n = folder_n; }
+    } else if t[b + i] == 92 || t[b + i] == 47 {
+      if t[b + i + 1] == 92 { path_good = 0; }
+    } else {
+      for j: u32 in 0..256 { if j < folder_n { path[j] = folder[j]; } }
+      path_n = folder_n;
+    }
+    var from: u32 = path_n;    // where the part being read begins
+    for j: u32 in 0..TEXT {
+      if i <= tn[s] {
+        let c: u16 = i == tn[s] ? 92 : t[b + i];
+        if c == 92 || c == 47 {
+          let n: u32 = path_n - from;
+          if n == 1 && path[from] == 46 {
+            path_n = from;
+          } else if n == 2 && path[from] == 46 && path[from + 1] == 46 {
+            path_n = from;
+            path_part_up();
+          } else if n != 0 && path_n < 255 {
+            // Points and spaces at the end of a name do not count.
+            var e: u32 = path_n;
+            for l: u32 in 0..8 { if e > from { if path[e - 1] == 46 || path[e - 1] == 32 { e = e - 1; } } }
+            path[e] = 92;
+            path_n = e + 1;
+          }
+          from = path_n;
+        } else if path_n < 254 {
+          path[path_n] = to_ansi(c);
+          path_n = path_n + 1;
+        }
+        i = i + 1;
+      }
+    }
+    if path_n != 0 { path_n = path_n - 1; }        // the \ at the end
+  }
+  // The file with that path, or FILES_N.
+  fn find_path(n: u32) -> u32 {
+    if path_good == 0 { return FILES_N; }
+    for i: u32 in 0..FILES_N {
+      if i >= files_n { return FILES_N; }
+      if zext(f_name_n[i], 32) == n && n != 0 {
+        let b: u32 = f_name[i];
+        var same: u1 = 1;
+        for j: u32 in 0..256 {
+          if j < n && same == 1 { if upper8(names[b + n - 1 - j]) != upper8(path[n - 1 - j]) { same = 0; } }
+        }
+        if same == 1 { return i; }
+      }
+    }
+    return FILES_N;
+  }
+  // Whether the path is that of a folder: that of one that was made, or one that a file lies in.
+  fn is_folder() -> u1 {
+    if path_good == 0 { return 0; }
+    if path_n == 0 { return 1; }
+    for i: u32 in 0..FILES_N {
+      if i >= files_n { return 0; }
+      let b: u32 = f_name[i];
+      let n: u32 = zext(f_name_n[i], 32);
+      if (n == path_n && f_kind[i][4] == 1) || (n > path_n && names[b + path_n] == 92) {
+        var same: u1 = 1;
+        for j: u32 in 0..256 { if j < path_n && same == 1 { if upper8(names[b + j]) != upper8(path[j]) { same = 0; } } }
+        if same == 1 { return 1; }
+      }
+    }
+    return 0;
+  }
+  // A new file or folder with that path: got is its number, or FILES_N.
+  proc make_file(kind: u8) {
+    got = FILES_N;
+    if path_n == 0 || path_good == 0 || names_n + 256 > NAMES { return; }
+    var i: u32 = files_n;
+    for j: u32 in 0..FILES_N { if j < files_n && i == files_n { if f_name_n[j] == 0 { i = j; } } }
+    if i == FILES_N { return; }
+    f_name[i] = names_n;
+    f_name_n[i] = path_n[7:0];
+    for j: u32 in 0..256 { if j < path_n { names[names_n + j] = path[j]; } }
+    names_n = names_n + path_n;
+    f_at[i] = 0;
+    f_size[i] = 0;
+    f_room[i] = 0;
+    f_kind[i] = kind;
+    f_time[i] = zip_time();
+    f_packed[i] = 0;
+    f_open[i] = 0;
+    f_changed[i] = 0;
+    if i == files_n { files_n = i + 1; }
+    got = i;
+  }
+  // Text s is the path of file i, with drive.
+  proc path_text(s: u32, i: u32) {
+    tn[s] = 0;
+    add_char(s, 67);
+    add_char(s, 58);
+    add_char(s, 92);
+    for j: u32 in 0..256 { if j < zext(f_name_n[i], 32) { add_char(s, zext(names[f_name[i] + j], 16)); } }
+  }
+  // Of file i's path, where its name begins.
+  fn name_from(i: u32) -> u32 {
+    let n: u32 = zext(f_name_n[i], 32);
+    for j: u32 in 0..256 {
+      if j >= n { return 0; }
+      if names[f_name[i] + n - 1 - j] == 92 { return n - j; }
+    }
+    return 0;
+  }
+  // Whether the name of file i matches text s, in which ? stands for a character and * for any number.
+  // A name whose last part, after its point, is longer than three characters matches by its short form too, which has three.
+  fn matches(i: u32, s: u32) -> u1 {
+    var point: u32 = 0;
+    let e: u32 = f_name[i] + zext(f_name_n[i], 32);
+    for j: u32 in 1..256 { if point == 0 && j <= zext(f_name_n[i], 32) { if names[e - j] == 46 { point = j; } else if names[e - j] == 92 { point = NEVER; } } }
+    return matches_n(i, s, 0) == 1 || (point > 4 && point != NEVER && matches_n(i, s, point - 4) == 1);
+  }
+  fn matches_n(i: u32, s: u32, less: u32) -> u1 {
+    let b: u32 = s << 10;
+    var p: u32 = 0;
+    let from: u32 = f_name[i] + name_from(i);
+    let n: u32 = f_name[i] + zext(f_name_n[i], 32) - less - from;
+    if tn[s] == 3 && t[b] == 42 && t[b + 1] == 46 && t[b + 2] == 42 { return 1; }
+    var q: u32 = 0;
+    var star: u32 = NEVER;     // where the last * was, and which character it has come to
+    var star_q: u32 = 0;
+    for j: u32 in 0..4096 {
+      if q == n {
+        if p >= tn[s] { return 1; }
+        if t[b + p] == 42 { p = p + 1; } else { return 0; }
+      } else if p < tn[s] && t[b + p] == 42 {
+        star = p;
+        star_q = q;
+        p = p + 1;
+      } else if p < tn[s] && (t[b + p] == 63 || upper(t[b + p]) == zext(upper8(names[from + q]), 16)) {
+        p = p + 1;
+        q = q + 1;
+      } else if star != NEVER {
+        star_q = star_q + 1;
+        q = star_q;
+        p = star + 1;
+      } else {
+        return 0;
+      }
+    }
+    return 0;
+  }
+
+  // ----- the disk ---------------------------------------------------------------------------------------------------
+
+  // Room for n bytes: got, or NEVER.
+  proc take_disk(n: u32) {
+    if n > DISK - disk_next { got = NEVER; return; }
+    got = disk_next;
+    disk_next = disk_next + ((n + 511) & 0xFFFFFE00);
+  }
+  // File i is to have room for n bytes; what it holds is moved when it must be. got is NEVER when the disk is full.
+  proc widen(i: u32, n: u32) {
+    got = f_at[i];
+    if n <= f_room[i] { return; }
+    let room: u32 = n + (n >> 1) + 4096;
+    if f_at[i] + f_room[i] == disk_next && f_room[i] != 0 && room - f_room[i] <= DISK - disk_next {
+      disk_next = f_at[i] + ((room + 511) & 0xFFFFFE00);
+      f_room[i] = disk_next - f_at[i];
+      return;
+    }
+    let was: u32 = f_at[i];
+    take_disk(room);
+    if got == NEVER { return; }
+    f_at[i] = got;
+    f_room[i] = room;
+    carry(COPY, got, was, f_size[i]);
+  }
+
+  // ----- the archive ------------------------------------------------------------------------------------------------
+
+  fn z16(a: u32) -> u32 { return cat(16'd0, file[a + 1], file[a]); }
+  fn z32(a: u32) -> u32 { return cat(file[a + 3], file[a + 2], file[a + 1], file[a]); }
+  reg un_task: u1;
+  reg un_from: u32;
+  reg un_to: u32;
+  reg un_limit: u32;
+  inst unpacker: inflate(FROM = FILES, TO = DISK, SYMBOLS = 24, source = file, target = disk, task = un_task, from = un_from, to = un_to, limit = un_limit) clock unpacks;
+
+  // Puts file i on the disk, if it is still in the archive.
+  proc bring(i: u32) {
+    if f_packed[i] == 0 { return; }
+    let a: u32 = f_packed[i] - 1;
+    f_packed[i] = 0;
+    take_disk(f_size[i]);
+    if got == NEVER {
+      stop(STOP_MEMORY);
+      return;
+    }
+    f_at[i] = got;
+    f_room[i] = (f_size[i] + 511) & 0xFFFFFE00;
+    let from: u32 = a + 30 + z16(a + 26) + z16(a + 28);
+    if z16(a + 8) == 0 {
+      carry(TAKE, got, from, f_size[i]);
+    } else if f_size[i] != 0 {
+      un_from = from;
+      un_to = got;
+      un_limit = got + f_size[i];
+      un_task = 1;
+      task = UNPACK;
+    }
+  }
+
+  // ----- the start --------------------------------------------------------------------------------------------------
+
+  reg start_at: u4;
+  reg zip_at: u32;             // the archive's entry that is read next
+  reg zip_left: u32;
+  reg main_file: u32;          // the program that is run
+  const START_FOLDER: u8[5] = ["Game", 92];
+  fn is_program(i: u32) -> u1 {
+    let e: u32 = f_name[i] + zext(f_name_n[i], 32);
+    return f_name_n[i] > 4 && upper8(names[e - 4]) == 46 && upper8(names[e - 3]) == 69 && upper8(names[e - 2]) == 88 && upper8(names[e - 1]) == 69;
+  }
+  // Whether file i's name holds one of the words by which programs that are not the game itself are named.
+  const TOOL_WORDS: u8[47] = ["SETUP CONFIG INSTALL UNINS SETTING EDITOR VIEW "];
+  fn is_tool(i: u32) -> u1 {
+    let from: u32 = f_name[i] + name_from(i);
+    let n: u32 = f_name[i] + zext(f_name_n[i], 32) - from;
+    var w: u32 = 0;
+    for a: u32 in 0..8 {
+      if TOOL_WORDS[w] < 65 { return 0; }
+      var m: u32 = 0;
+      for j: u32 in 0..16 { if TOOL_WORDS[w + m] != 32 { m = m + 1; } }
+      for j: u32 in 0..256 {
+        if j + m <= n {
+          var same: u1 = 1;
+          for l: u32 in 0..16 { if l < m && same == 1 { if upper8(names[from + j + l]) != TOOL_WORDS[w + l] { same = 0; } } }
+          if same == 1 { return 1; }
+        }
+      }
+      w = w + m + 1;
+    }
+    return 0;
+  }
+  proc start_tick() {
+    match start_at {
+      0 => {
+        for i: u32 in 0..5 { folder[i] = START_FOLDER[i]; }
+        folder_n = 5;
+        started = now;
+        list_names();
+        if names_at >= API_BYTES { start_at = 1; }
+      }
+      1 => {
+        if file_n < 64 { return; }
+        path_good = 1;
+        if file[0] == 0x4D && file[1] == 0x5A {
+          tn[0] = 0;
+          add_char(0, 71); add_char(0, 97); add_char(0, 109); add_char(0, 101);
+          add_char(0, 46); add_char(0, 101); add_char(0, 120); add_char(0, 101);
+          make_path(0);
+          make_file(32);
+          f_size[0] = file_n;
+          f_room[0] = file_n;
+          take_disk(file_n);
+          if got == NEVER { stop(STOP_MEMORY); return; }
+          carry(TAKE, 0, 0, file_n);
+          start_at = 3;
+        } else if z32(0) == 0x04034B50 {
+          // The archive's list of files is found from its end.
+          zip_at = file_n - 22;
+          for i: u32 in 0..65536 { if z32(zip_at) != 0x06054B50 && zip_at != 0 { zip_at = zip_at - 1; } }
+          zip_left = z16(zip_at + 10);
+          zip_at = z32(zip_at + 16);
+          start_at = 2;
+        } else {
+          stop(STOP_FILE);
+        }
+      }
+      2 => {
+        if zip_left == 0 || z32(zip_at) != 0x02014B50 { start_at = 3; return; }
+        let n: u32 = z16(zip_at + 28);
+        tn[0] = 0;
+        for i: u32 in 0..256 { if i < n { add_char(0, zext(file[zip_at + 46 + i], 16)); } }
+        make_path(0);
+        make_file(file[zip_at + 46 + n - 1] == 47 ? 16 : 32);
+        if got != FILES_N && f_kind[got] == 32 {
+          f_size[got] = z32(zip_at + 24);
+          f_packed[got] = z32(zip_at + 42) + 1;
+          f_packed_n[got] = z32(zip_at + 20);
+          f_time[got] = cat(z16(zip_at + 14)[15:0], z16(zip_at + 12)[15:0]);
+        }
+        zip_at = zip_at + 46 + n + z16(zip_at + 30) + z16(zip_at + 32);
+        zip_left = zip_left - 1;
+      }
+      3 => {
+        // The program: the largest whose name does not say that it is there to set something up.
+        var best: u32 = 0;
+        main_file = FILES_N;
+        for i: u32 in 0..FILES_N {
+          if i < files_n {
+            if is_program(i) == 1 {
+              let good: u32 = f_size[i] + (is_tool(i) == 1 ? 0 : 0x40000000);
+              if good > best { best = good; main_file = i; }
+            }
+          }
+        }
+        kept_at = 0;
+        if main_file == FILES_N { stop(STOP_FILE); return; }
+        // The program finds its own folder as the current one.
+        folder_n = name_from(main_file);
+        for i: u32 in 0..256 { if i < folder_n { folder[i] = names[f_name[main_file] + i]; } }
+        start_at = 4;
+      }
+      4 => { take_kept(); }
+      5 => { make_tables(); }
+      _ => {
+        // The first thread begins with the call that loads the program.
+        make_thread(GATE + (zext(StartProgram, 32) << 5), 0, 0x100000);
+        load_thread(0);
+        turn_from = ms;
+        go_on();
+      }
+    }
+  }
+
+  // ----- what is kept -----------------------------------------------------------------------------------------------
+
+  // The files that the program wrote, one after the other: 1, the length of the path, the size in four bytes, the lowest
+  // first, the path and the bytes; for a file that was taken away the size is 0xFFFFFFFF. A 0 is after the last.
+  const KEPT: u32 = 1048576;
+  mem kept: u8[KEPT];
+  reg kept_at: u32;
+  fn kept_size(a: u32) -> u32 { return cat(kept[a + 5], kept[a + 4], kept[a + 3], kept[a + 2]); }
+  fn kept_end(a: u32) -> u32 { return a + 6 + zext(kept[a + 1], 32) + (kept_size(a) == NEVER ? 0 : kept_size(a)); }
+  proc take_kept() {
+    if kept[kept_at] != 1 || kept_at + 6 > KEPT || kept_end(kept_at) > KEPT { start_at = 5; return; }
+    path_n = zext(kept[kept_at + 1], 32);
+    path_good = 1;
+    for i: u32 in 0..256 { if i < path_n { path[i] = kept[kept_at + 6 + i]; } }
+    let n: u32 = kept_size(kept_at);
+    var i: u32 = find_path(path_n);
+    if n == NEVER {
+      if i != FILES_N { f_name_n[i] = 0; }
+    } else {
+      if i == FILES_N {
+        make_file(32);
+        i = got;
+      }
+      take_disk(n);
+      if i != FILES_N && got != NEVER {
+        f_packed[i] = 0;
+        f_at[i] = got;
+        f_size[i] = n;
+        f_room[i] = n;
+        for j: u32 in 0..KEPT { if j < n { disk[f_at[i] + j] = kept[kept_at + 6 + path_n + j]; } }
+      }
+    }
+    kept_at = kept_end(kept_at);
+  }
+  proc keep_byte(a: u32, v: u8) { if kept[a] != v { kept[a] = v; } }
+  // Keeps file i as it is now, or (gone) that it was taken away.
+  proc keep(i: u32, gone: u1) {
+    f_changed[i] = 0;
+    let n: u32 = zext(f_name_n[i], 32);
+    let size: u32 = gone == 1 ? 0 : f_size[i];
+    // What was kept of it is taken out.
+    var a: u32 = 0;
+    var from: u32 = NEVER;
+    var by: u32 = 0;
+    for j: u32 in 0..4096 {
+      if kept[a] == 1 {
+        let e: u32 = kept_end(a);
+        if zext(kept[a + 1], 32) == n && from == NEVER {
+          var same: u1 = 1;
+          for l: u32 in 0..256 { if l < n && same == 1 { if upper8(kept[a + 6 + l]) != upper8(names[f_name[i] + l]) { same = 0; } } }
+          if same == 1 { from = a; by = e - a; }
+        }
+        a = e;
+      }
+    }
+    if a - by + 7 + n + size > KEPT { return; }
+    if from != NEVER {
+      for j: u32 in 0..KEPT { if from + by + j < a { keep_byte(from + j, kept[from + by + j]); } }
+      a = a - by;
+    }
+    kept[a] = 1;
+    kept[a + 1] = n[7:0];
+    let v: u32 = gone == 1 ? NEVER : size;
+    kept[a + 2] = v[7:0];
+    kept[a + 3] = v[15:8];
+    kept[a + 4] = v[23:16];
+    kept[a + 5] = v[31:24];
+    for l: u32 in 0..256 { if l < n { kept[a + 6 + l] = names[f_name[i] + l]; } }
+    for l: u32 in 0..KEPT { if l < size { keep_byte(a + 6 + n + l, disk[f_at[i] + l]); } }
+    for l: u32 in 0..KEPT {
+      if a + 6 + n + size + l >= KEPT { return; }
+      if l >= by && l > 0 { return; }
+      keep_byte(a + 6 + n + size + l, 0);
+    }
+  }
+
+  // ----- the time ---------------------------------------------------------------------------------------------------
+
+  // The local time as Windows counts it for files: tenths of a microsecond since 1601.
+  const EPOCH: u64 = 11644473600;      // the seconds from then to 1970, from which the host counts
+  reg started: u64;            // the host's time as the computer started
+  fn time_100ns() -> u64 { return ((started + EPOCH) * 1000 + zext(ms, 64)) * 10000; }
+  // What a calendar and a clock show at a time counted so: the year, the month, the day, the weekday (0: Sunday), the
+  // hour, the minute, the second and the millisecond, 16 bits each, the year in the highest.
+  fn calendar(v: u64) -> u128 {
+    let m: u64 = v / 10000;
+    let days: u64 = m / 86400000;
+    let left: u32 = (m % 86400000)[31:0];
+    // From 1 March 1600, 306 days before, a year ends with its longest month.
+    let d: u32 = days[31:0] + 306;
+    let era: u32 = d / 146097;
+    let e: u32 = d % 146097;
+    let y: u32 = (e - e / 1460 + e / 36524 - e / 146096) / 365;
+    let n: u32 = e - (y * 365 + y / 4 - y / 100);
+    let p: u32 = (n * 5 + 2) / 153;
+    let day: u32 = n - (p * 153 + 2) / 5 + 1;
+    let month: u32 = p < 10 ? p + 3 : p - 9;
+    let year: u32 = 1600 + era * 400 + y + (month <= 2 ? 32'd1 : 32'd0);
+    let hour: u32 = left / 3600000;
+    return cat(year[15:0], month[15:0], day[15:0], ((days[31:0] + 1) % 7)[15:0], hour[15:0], ((left / 60000) % 60)[15:0], ((left / 1000) % 60)[15:0], (left % 1000)[15:0]);
+  }
+  // The other way: from the year, the month, the day, the hour, the minute, the second and the millisecond.
+  fn from_calendar(c: u128) -> u64 {
+    let month: u32 = zext(c[111:96], 32);
+    let y: u32 = zext(c[127:112], 32) - (month <= 2 ? 32'd1 : 32'd0) - 1600;
+    let p: u32 = month > 2 ? month - 3 : month + 9;
+    let d: u32 = y * 365 + y / 4 - y / 100 + y / 400 + (p * 153 + 2) / 5 + zext(c[95:80], 32) - 1 - 306;
+    let s: u32 = zext(c[63:48], 32) * 3600 + zext(c[47:32], 32) * 60 + zext(c[31:16], 32);
+    return ((zext(d, 64) * 86400 + zext(s, 64)) * 1000 + zext(c[15:0], 64)) * 10000;
+  }
+  fn packed_time(c: u128) -> u32 { return cat((c[118:112] - 7'd60), c[99:96], c[84:80], c[52:48], c[37:32], c[21:17]); }
+  fn zip_time() -> u32 { return packed_time(calendar(time_100ns())); }
+  fn unpacked_time(v: u32) -> u64 {
+    return from_calendar(cat(zext(v[31:25], 16) + 1980, zext(v[24:21], 16), zext(v[20:16], 16), 16'd0, zext(v[15:11], 16), zext(v[10:5], 16), zext(v[4:0], 16) << 1, 16'd0));
+  }
+}

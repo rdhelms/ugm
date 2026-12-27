@@ -1,0 +1,51 @@
+{
+  "machine": "windows-pc",
+  "original": false,
+  "claims": [
+    {
+      "id": "answers-as-windows",
+      "subject": "windows_pc",
+      "statement": "On the WebAssembly tier (src/wasm.ts), windows_pc gives for 661 of 727 cases what Microsoft's Windows Server 2022 (version 10.0.20348) gives. The cases are calls that 18 programs of UGM's own make of the functions of Windows, most of them with numbers chosen at random: drawing lines, shapes and pictures, regions, palettes and icons, what a drawing context holds, texts, files, memory, time and threads, windows, messages, menus and controls, and DirectDraw. Of each case the check compares what the functions give, what they write to memory, the messages that reach the program and every dot of the picture. 42 of the 66 cases that differ draw an ellipse, a rectangle with round corners or a raised edge: single dots of the curves lie elsewhere, and the colours of a raised edge are those of older versions of Windows. Not compared: sound, letters drawn on the screen, and the speed of anything. machines/windows-pc/windows-pc.ugm says what is left out of Windows.",
+      "evidence": "trace",
+      "source": {
+        "name": "What Microsoft's Windows Server 2022 gives for UGM's programs (checks/windows-cases.ts), recorded by test/windows-original.ts on GitHub's windows-2022 computer",
+        "url": "test/windows-original.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "Windows: Microsoft's own terms; it runs on GitHub's computer and no file of it is stored here. UGM's programs and the SHA-256 of the results: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "recorded-from-original",
+          "url": "test/windows-original.ts"
+        }
+      },
+      "check": "windows-recorded",
+      "expect": {
+        "unit": "case",
+        "total": 727,
+        "passing": 661
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "windows_pc",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), windows_pc runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that windows_pc uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs windows_pc).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "windows-pc-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

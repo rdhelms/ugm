@@ -117,8 +117,8 @@
 //             of the sequences at each of these places), `on_disc` ({"sector": n, "offset": where, "hex": as for `at`}, or a
 //             list of such: the file is the image of a compact disc (cue.ts), and the 2,048 bytes of data of sector n of its
 //             first track of data have one of the sequences at the offset), `disc_holds` (a path, as "/IPL.TXT": that track holds a file there, in ISO 9660), `zip_holds` (a
-//             pattern, as for `named`: the file is a .zip archive that holds a file of such a name; the page then takes the archive itself
-//             as the game's file, and not the files that it holds), `bytes` (a list of sizes, one of which is the file's), `at_most`
+//             pattern, as for `named`, or conditions as these: the file is a .zip archive that holds a file of such a name, or one that
+//             meets them; the page then takes the archive itself as the game's file, and not the files that it holds), `bytes` (a list of sizes, one of which is the file's), `at_most`
 //             (a count: the file has at most that many bytes), `holds` ({"hex": a byte sequence in hexadecimal,
 //             "at_least": a count}: the file holds the sequence at least that many times, and, with the optional
 //             "range": [offset, length], those `length` bytes of the file do), `accesses` ({"opcodes": [opcodes that an
@@ -152,7 +152,7 @@ export type Served = { name: string; about: string; file: Pinned; parts: Part[];
 export type Into = { made: string; at: number; lengthAt: number; lengthBytes: number };
 // given: what the person gives; ofSet: as the ROMs of a set
 export type StorageSource = { file: string | null; made: string | null; served: string | null; given: string | null; ofSet: boolean; into: Into | null; optional: boolean; sameForEveryGame: boolean; drive: string | null; knownBy: Conditions[]; entry: string | null; folder: string | null; with: string | null; boot: string | null; write: Record<string, string>; writeMedia: Record<string, string> };
-export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; zipHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
+export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; zipHolds: string | Conditions | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Offered = { name: string; about: string; terms: string; from: string };
 export type ServedGame = Played & { id: string; served: string; name: string; setup: string; about: string; command: string; values: Record<string, number>; picture: Shot; controls: NamedLayout | null };
@@ -430,7 +430,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       uniform = { every: count(u.every, `${at}: uniform: every`), first: count(u.first, `${at}: uniform: first`) };
       if (uniform.every === 0 || uniform.first > uniform.every) fail(`${at}: uniform's first is not within a block of every bytes`);
     }
-    const zipHolds = y.zip_holds === undefined ? null : text(y.zip_holds, `${at}: zip_holds`);
+    const zipHolds = y.zip_holds === undefined ? null : typeof y.zip_holds === 'string' ? text(y.zip_holds, `${at}: zip_holds`) : conditions(obj(y.zip_holds, `${at}: zip_holds`, CONDITIONS), `${at}: zip_holds`);
     return { named, at: placesOf('at', []), onDisc: placesOf('on_disc', ['sector']), discHolds, zipHolds, bytes, atMost, holds, accesses, uniform };
   };
   let blank: Blank | null = null;
@@ -595,7 +595,8 @@ const isNamed = (name: string, pattern: string): boolean =>
 
 // Whether the file of this name and content meets all of the conditions.
 // (Of a large file only its start is held (files.ts), so it meets no condition on all of its bytes.)
-export function meets(c: Conditions, name: string, given: FileBytes): boolean {
+// held: of an archive, the files that it holds, without which it meets no condition on what is in one of them.
+export function meets(c: Conditions, name: string, given: FileBytes, held: { name: string; bytes: FileBytes }[] = []): boolean {
   if (c.named && !c.named.some((n) => isNamed(name, n))) return false;
   if (c.bytes && !c.bytes.includes(given.length)) return false;
   if (c.atMost !== null && given.length > c.atMost) return false;
@@ -613,7 +614,9 @@ export function meets(c: Conditions, name: string, given: FileBytes): boolean {
     // Nothing is known of what lies after the start of a large file: it is read as empty.
     try { isoPlace((n) => { const at = sectorAt(n); return at >= 0 ? file.subarray(at, at + 2048) : new Uint8Array(0); }, c.discHolds); } catch { return false; }
   }
-  if (c.zipHolds !== null && !zipNames(file).some((n) => isNamed(n, c.zipHolds!))) return false;
+  const inZip = c.zipHolds;
+  if (typeof inZip === 'string' && !zipNames(file).some((n) => isNamed(n, inZip))) return false;
+  if (inZip !== null && typeof inZip === 'object' && !held.some((f) => meets(inZip, f.name, f.bytes))) return false;
   if (c.holds) {
     const pattern = bytesOf(c.holds.hex);
     const [from, length] = c.holds.range ?? [0, file.length];

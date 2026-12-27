@@ -1,0 +1,554 @@
+// How the program calls Windows, and the threads that call.
+//
+// The functions of Windows are numbered (api.ugm), and function n is the address GATE + 32 n, or 16 more for the form of it
+// whose texts have 16 bits a character (such as CreateWindowExW). A library's list of functions gives the program these
+// addresses. When the processor fetches an instruction there it stops: the caller's arguments lie on its stack, as for a
+// function that the compiler made. A call is done in steps, each in a tick of its own; `step` is the number of the next. A
+// call that needs a function of the program, such as the one that a window's messages go to, puts what it is doing on a
+// list of the thread's (`frame`), and goes on when that function returns, to the gate of function 0. A call that must wait
+// does the same, and another thread runs.
+
+extend windows_pc {
+  const SP: u3 = 4;
+  const APIS: u32 = 2048;                      // at most as many functions
+  const UNKNOWN_GATE: u32 = 0x70100000;        // functions that the program names and that are not here
+  const TRAP_GATE: u32 = 0x70200000;           // where the processor goes with an exception
+  const NEVER: u32 = 0xFFFFFFFF;
+
+  // ----- the functions' names ---------------------------------------------------------------------------------------
+
+  mem api_name: u16[APIS];     // where its name begins in API_TEXT
+  mem api_args: u8[APIS];      // its arguments, which it takes off the stack when it returns; 128: its caller does
+  mem api_next: u16[APIS];     // the next function whose name has the same sum, plus 1
+  mem api_first: u16[1024];
+  reg apis_n: u32;
+  reg names_at: u32;           // in API_TEXT, while its names are listed
+  mem lib_name: u16[64];       // where the name of each library begins
+  reg libs_n: u32;
+  // API_TEXT has a list for each library: its name with a colon after it, and then the names of its functions, each with the
+  // number of its arguments after a comma, or with the letter c when its caller takes them off, and then a space. A name with * at its end
+  // stands for two functions, with A and with W in place of the *.
+  fn sum(s: u32, c: u32) -> u32 { return ((s * 31) + c) & 1023; }
+  proc list_names() {
+    for j: u32 in 0..64 {
+      if names_at >= API_BYTES { return; }
+      var s: u32 = 0;
+      var e: u32 = names_at;
+      for i: u32 in 0..64 {
+        let c: u8 = API_TEXT[e];
+        if c != 44 && c != 58 && c != 42 {
+          s = sum(s, zext(c, 32));
+          e = e + 1;
+        }
+      }
+      if API_TEXT[e] == 42 { e = e + 1; }
+      if API_TEXT[e] == 58 {
+        lib_name[libs_n] = names_at[15:0];
+        libs_n = libs_n + 1;
+        names_at = e + 1;
+      } else {
+        let n: u32 = apis_n;
+        api_name[n] = names_at[15:0];
+        var v: u8 = 0;
+        e = e + 1;
+        for i: u32 in 0..4 {
+          let c: u8 = API_TEXT[e];
+          if c != 32 {
+            v = c == 99 ? 128 : v * 10 + c - 48;
+            e = e + 1;
+          }
+        }
+        api_args[n] = v;
+        api_next[n] = api_first[s];
+        api_first[s] = n[15:0] + 1;
+        apis_n = n + 1;
+        names_at = e + 1;
+      }
+    }
+  }
+  // Compares the name at p in the program's memory with that of function n: 0 not the same, 1 the same, 2 the same with W.
+  fn name_is(p: u32, n: u32) -> u2 {
+    let q: u32 = zext(api_name[n], 32);
+    for i: u32 in 0..64 {
+      let c: u8 = API_TEXT[q + i];
+      let d: u8 = g8(p + i)[7:0];
+      if c == 44 { return d == 0 ? 1 : 0; }
+      if c == 42 { return g8(p + i + 1) != 0 ? 0 : (d == 65 ? 1 : (d == 87 ? 2 : 0)); }
+      if c != d { return 0; }
+    }
+    return 0;
+  }
+  // The gate of the function with the name at p, or 0.
+  fn gate_named(p: u32) -> u32 {
+    var s: u32 = 0;
+    var before: u32 = 0;       // the sum without the last character
+    var last: u32 = 0;
+    for i: u32 in 0..64 {
+      let c: u32 = g8(p + i);
+      if c == 0 {
+        for w: u32 in 0..2 {
+          if w == 0 || last == 65 || last == 87 {
+            var n: u32 = zext(api_first[w == 0 ? s : before], 32);
+            for j: u32 in 0..64 {
+              if n != 0 {
+                let y: u2 = name_is(p, n - 1);
+                if y != 0 { return GATE + ((n - 1) << 5) + (y == 2 ? 16 : 0); }
+                n = zext(api_next[n - 1], 32);
+              }
+            }
+          }
+        }
+        return 0;
+      }
+      before = s;
+      s = sum(s, c);
+      last = c;
+    }
+    return 0;
+  }
+
+  // ----- the call that is being done --------------------------------------------------------------------------------
+
+  reg call: u16;               // the number of the function
+  reg wide: u1;                // its texts have 16 bits a character
+  reg step: u8;
+  reg esp0: u32;               // the stack as the function was entered: the address to return to, then the arguments
+  mem k: u32[16];              // what the steps of the call keep
+  reg result: u32;             // what a function of the program gave back, or a wait
+  fn arg(i: u32) -> u32 { return g32(esp0 + 4 + i * 4); }
+
+  // The program goes on at ip, with nothing left of the instruction that brought the processor here.
+  proc go_on() {
+    bt = 0;
+    rq = 0;
+    es = 0;
+    fin = 1;
+    q_old = 1;
+    doing = RUN;
+  }
+  // The call is done, and gives back v.
+  proc give(v: u32) {
+    r[0] = v;
+    ip = g32(esp0);
+    let n: u8 = api_args[call];
+    r[SP] = esp0 + 4 + (n[7] == 1 ? 0 : zext(n, 32) << 2);
+    go_on();
+  }
+  proc next() { step = step + 1; }
+  proc fail(v: u32, code: u32) {
+    set_error(code);
+    give(v);
+  }
+  proc set_error(code: u32) { p32(teb() + 0x34, code); }
+
+  // ----- functions of the program that a call needs -----------------------------------------------------------------
+
+  const THREADS: u32 = 32;
+  const FRAMES: u32 = 64;
+  const FRAME_WORDS: u32 = 19;
+  mem frame: u32[THREADS * FRAMES * FRAME_WORDS];
+  mem ask_v: u32[12];          // what the function is given
+  proc push_frame(then: u8) {
+    let d: u32 = zext(th_depth[thread], 32);
+    if d == FRAMES { stop(STOP_DEPTH); return; }
+    let f: u32 = (thread * FRAMES + d) * FRAME_WORDS;
+    frame[f] = cat(7'd0, wide, then, call);
+    frame[f + 1] = esp0;
+    frame[f + 2] = got;
+    for i: u32 in 0..16 { frame[f + 3 + i] = k[i]; }
+    th_depth[thread] = th_depth[thread] + 1;
+  }
+  proc pop_frame() {
+    let d: u32 = zext(th_depth[thread], 32) - 1;
+    let f: u32 = (thread * FRAMES + d) * FRAME_WORDS;
+    th_depth[thread] = d[7:0];
+    call = frame[f][15:0];
+    step = frame[f][23:16];
+    wide = frame[f][24];
+    esp0 = frame[f + 1];
+    got = frame[f + 2];
+    for i: u32 in 0..16 { k[i] = frame[f + 3 + i]; }
+    r[SP] = esp0;
+  }
+  // The program's function at `target` is called with the first n values of ask_v; the call goes on with the step `then`.
+  proc ask(target: u32, n: u32, then: u8) {
+    push_frame(then);
+    if doing == STOPPED { return; }
+    let sp: u32 = r[SP] - (n << 2);
+    for i: u32 in 0..12 { if i < n { p32(sp + (i << 2), ask_v[i]); } }
+    p32(sp - 4, GATE);
+    r[SP] = sp - 4;
+    ip = target;
+    go_on();
+  }
+
+  reg missing: u32;            // the function that is not here and was called
+
+  proc begin_call(a: u32) {
+    if a >= TRAP_GATE {
+      begin_trap((a - TRAP_GATE) >> 4);
+      return;
+    }
+    if a >= UNKNOWN_GATE {
+      missing = (a - UNKNOWN_GATE) >> 4;
+      stop(STOP_MISSING);
+      return;
+    }
+    let n: u32 = (a - GATE) >> 5;
+    doing = CALL;
+    if n == 0 {
+      returned = 1;
+      return;
+    }
+    call = n[15:0];
+    wide = a[4];
+    step = 0;
+    esp0 = r[SP];
+    called = 1;
+  }
+  reg returned: u1;
+  reg called: u1;              // a call begins
+
+  proc call_tick() {
+    if called == 1 {
+      called = 0;
+      // What was left open by a jump out of a function that a call had asked for is forgotten.
+      for i: u32 in 0..FRAMES {
+        let d: u32 = zext(th_depth[thread], 32);
+        if d != 0 && frame[(thread * FRAMES + d - 1) * FRAME_WORDS + 1] < esp0 { th_depth[thread] = d[7:0] - 1; }
+      }
+      for i: u32 in 0..16 { k[i] = 0; }
+    }
+    if returned == 1 {
+      returned = 0;
+      result = r[0];
+      pop_frame();
+    } else {
+      do_call();
+    }
+  }
+
+  proc run_tick() {
+    if cpu.rd == 1 || cpu.wr == 1 {
+      let a: u32 = cpu.addr;
+      if cpu.io == 0 && cpu.code_fetch == 1 && pages[a[31:12]] == PAGE_GATE {
+        begin_call(ip);
+      } else if cpu.io == 0 && (pages[a[31:12]] == PAGE_READY || (a >= HEAP_BASE && a < heap_top)) {
+        back(a);
+        bt = 0;
+      } else {
+        // An access to nothing: exception 14, as machines/x86 has a fault.
+        vec = cpu.io == 1 ? 13 : 14;
+        err = cpu.wr == 1 ? 2 : 0;
+        has_err = 1;
+        soft = 0;
+        st = 126;
+        es = 4;
+        bt = 0;
+        rq = 0;
+        fault_at = a;
+      }
+    } else if turn_due == 1 && fin == 1 && bt == 0 {
+      doing = CHOOSE;
+    }
+  }
+
+  // ----- threads ----------------------------------------------------------------------------------------------------
+
+  // A thread's processor registers lie here while another runs, or while it waits.
+  reg thread: u32;             // the one that runs
+  mem th_state: u3[THREADS];
+  const TH_NONE: u3 = 0;
+  const TH_READY: u3 = 1;
+  const TH_WAITS: u3 = 2;
+  const TH_ENDED: u3 = 3;
+  mem th_r: u32[THREADS * 8];
+  mem th_ip: u32[THREADS];
+  mem th_flags: u32[THREADS];
+  mem th_fexp: u16[THREADS * 8];
+  mem th_fsig: u64[THREADS * 8];
+  mem th_fcw: u16[THREADS];
+  mem th_fsw: u16[THREADS];
+  mem th_ftw: u16[THREADS];
+  mem th_depth: u8[THREADS];
+  mem th_in_call: u1[THREADS]; // it goes on with a call, not with the program
+  mem th_level: u32[THREADS];  // its priority, 16 the usual
+  mem th_held: u32[THREADS];   // how many times it was suspended
+  mem th_exit: u32[THREADS];
+  mem th_stack: u32[THREADS];  // the area of its stack
+  mem th_wait: u3[THREADS];    // what it waits for: only the time, or
+  const FOR_OBJECTS: u3 = 1;   // handles, th_n of them at address th_p, one or (th_all) all
+  const FOR_MESSAGE: u3 = 2;   // a message; with th_n, or a handle
+  const FOR_SECTION: u3 = 3;   // the critical section at address th_p
+  const FOR_RETRACE: u3 = 4;   // the start of the screen's next picture
+  mem th_until: u32[THREADS];  // the time at which it waits no longer, or NEVER
+  mem th_n: u32[THREADS];
+  mem th_p: u32[THREADS];
+  mem th_all: u1[THREADS];
+  mem th_woke: u32[THREADS];   // what its wait gave
+  const TIMED_OUT: u32 = 258;
+  reg turn_due: u1;            // another thread may have to run
+  reg turn_from: u32;          // the time since which this one runs
+  reg look: u1;                // something changed that a thread may wait for
+  reg threads_n: u32;
+
+  fn teb() -> u32 { return THREAD_PAGES + (thread << 12); }
+  proc save_thread() {
+    let b: u32 = thread << 3;
+    for i: u32 in 0..8 {
+      th_r[b + i] = r[i];
+      th_fexp[b + i] = fexp[i];
+      th_fsig[b + i] = fsig[i];
+    }
+    th_ip[thread] = ip;
+    th_flags[thread] = flags;
+    th_fcw[thread] = fcw;
+    th_fsw[thread] = fsw;
+    th_ftw[thread] = ftw;
+  }
+  proc load_thread(n: u32) {
+    let b: u32 = n << 3;
+    thread = n;
+    for i: u32 in 0..8 {
+      r[i] = th_r[b + i];
+      fexp[i] = th_fexp[b + i];
+      fsig[i] = th_fsig[b + i];
+    }
+    ip = th_ip[n];
+    flags = th_flags[n];
+    fcw = th_fcw[n];
+    fsw = th_fsw[n];
+    ftw = th_ftw[n];
+    let own: u32 = THREAD_PAGES + (n << 12);
+    sbase[4] = own;
+    // FS is descriptor 7.
+    p32(TABLES + 0x800 + 56, cat(own[15:0], 16'h0FFF));
+    p32(TABLES + 0x800 + 60, cat(own[31:24], 8'h40, 8'hF3, own[23:16]));
+  }
+  // A new thread, which begins with the function at `from`, given p: got is its number, or THREADS.
+  proc make_thread(from: u32, p: u32, stack: u32) {
+    var n: u32 = THREADS;
+    for i: u32 in 0..THREADS { if n == THREADS && th_state[i] == TH_NONE { n = i; } }
+    if n == THREADS { got = THREADS; return; }
+    let size: u32 = stack < 0x40000 ? 0x100000 : (stack > 0x1000000 ? 0x1000000 : (stack + 0xFFFF) & 0xFFFF0000);
+    take_area(0, size >> 12, PAGE_READY);
+    if got == 0 { got = THREADS; return; }
+    let top: u32 = got + size;
+    th_stack[n] = got;
+    let b: u32 = n << 3;
+    for i: u32 in 0..8 { th_r[b + i] = 0; }
+    th_r[b + 4] = top - 0x48;
+    p32(top - 0x48, GATE + (zext(ExitThread, 32) << 5));
+    p32(top - 0x44, p);
+    th_ip[n] = from;
+    th_flags[n] = 0x202;
+    th_fcw[n] = 0x027F;
+    th_fsw[n] = 0;
+    th_ftw[n] = 0xFFFF;
+    th_depth[n] = 0;
+    th_in_call[n] = 0;
+    th_level[n] = 16;
+    th_held[n] = 0;
+    th_state[n] = TH_READY;
+    th_exit[n] = 259;
+    threads_n = threads_n + 1;
+    // The thread's page.
+    let own: u32 = THREAD_PAGES + (n << 12);
+    mark_pages(own, 1, PAGE_FREE);
+    pages[own >> 12] = PAGE_READY;
+    p32(own, NEVER);
+    p32(own + 4, top);
+    p32(own + 8, got);
+    p32(own + 0x18, own);
+    p32(own + 0x20, 8);
+    p32(own + 0x24, (n << 2) + 0x100);
+    p32(own + 0x30, TABLES + 0x1000);
+    got = n;
+  }
+  // The call goes on with the step `then` once what is waited for has come, or the time `until`.
+  proc wait(kind: u3, until: u32, then: u8) {
+    push_frame(then);
+    save_thread();
+    th_in_call[thread] = 1;
+    th_state[thread] = TH_WAITS;
+    th_wait[thread] = kind;
+    th_until[thread] = until;
+    look = 1;
+    parked = 1;
+    if doing != STOPPED { doing = CHOOSE; }
+  }
+  reg parked: u1;              // the thread that ran is saved
+  fn time_after(d: u32) -> u32 { return d == NEVER ? NEVER : (ms + d == NEVER ? 0 : ms + d); }
+
+  // Looks whether thread n may stop waiting.
+  proc look_at(n: u32) {
+    var woke: u1 = 0;
+    match th_wait[n] {
+      FOR_OBJECTS => {
+        var all: u1 = 1;
+        for i: u32 in 0..64 {
+          if i < th_n[n] && woke == 0 {
+            let ready: u1 = object_ready(g32(th_p[n] + (i << 2)), n);
+            if ready == 0 { all = 0; }
+            if ready == 1 && th_all[n] == 0 {
+              woke = 1;
+              th_woke[n] = i;
+              take_object(g32(th_p[n] + (i << 2)), n);
+            }
+          }
+        }
+        if th_all[n] == 1 && all == 1 {
+          woke = 1;
+          th_woke[n] = 0;
+          for i: u32 in 0..64 { if i < th_n[n] { take_object(g32(th_p[n] + (i << 2)), n); } }
+        }
+      }
+      FOR_MESSAGE => {
+        if has_message(n) == 1 {
+          woke = 1;
+          th_woke[n] = th_n[n];
+        } else {
+          for i: u32 in 0..64 {
+            if i < th_n[n] && woke == 0 {
+              if object_ready(g32(th_p[n] + (i << 2)), n) == 1 {
+                woke = 1;
+                th_woke[n] = i;
+                take_object(g32(th_p[n] + (i << 2)), n);
+              }
+            }
+          }
+        }
+      }
+      FOR_SECTION => { if g32(th_p[n] + 12) == 0 { woke = 1; } }
+      FOR_RETRACE => { if pictures_n != th_n[n] { woke = 1; } }
+      _ => {}
+    }
+    if woke == 0 && th_until[n] != NEVER && ms - th_until[n] < 0x80000000 {
+      woke = 1;
+      th_woke[n] = TIMED_OUT;
+    }
+    if woke == 1 { th_state[n] = TH_READY; }
+  }
+  proc choose_tick() {
+    if parked == 0 {
+      if fin == 0 || bt != 0 {
+        doing = RUN;           // in the midst of an instruction
+        return;
+      }
+      save_thread();
+      th_in_call[thread] = 0;
+    }
+    if look == 0 { return; }
+    look = 0;
+    turn_due = 0;
+    var best: u32 = THREADS;
+    var level: u32 = 0;
+    for j: u32 in 0..THREADS {
+      let n: u32 = (thread + 1 + j) % THREADS;
+      if th_state[n] == TH_WAITS { look_at(n); }
+      if th_state[n] == TH_READY && th_held[n] == 0 {
+        // The one that ran goes on for its 10 ms, unless one that is more urgent is ready.
+        let l: u32 = (th_level[n] << 1) + (n == thread && ms - turn_from < 10 ? 32'd1 : 32'd0);
+        if best == THREADS || l > level {
+          best = n;
+          level = l;
+        }
+      }
+    }
+    if best == THREADS {
+      parked = 1;
+      return;
+    }
+    if best != thread || ms - turn_from >= 10 { turn_from = ms; }
+    load_thread(best);
+    parked = 0;
+    if th_in_call[best] == 1 {
+      th_in_call[best] = 0;
+      result = th_woke[best];
+      pop_frame();
+      doing = CALL;
+    } else {
+      go_on();
+    }
+  }
+  proc each_ms() {
+    look = 1;
+    if threads_n > 1 { turn_due = 1; }
+    window_ms();
+    sound_ms();
+  }
+
+  // ----- things that a thread can wait for --------------------------------------------------------------------------
+
+  // A handle h stands for thing number h / 4.
+  const THINGS: u32 = 4096;
+  mem h_kind: u4[THINGS];
+  const H_NONE: u4 = 0;
+  const H_FILE: u4 = 1;        // h_a: the file, h_b: where in it, h_c: what may be done
+  const H_EVENT: u4 = 2;       // h_a: whether it has come, h_b: whether it stays so
+  const H_MUTEX: u4 = 3;       // h_a: how often it is held, h_b: by which thread
+  const H_SEMAPHORE: u4 = 4;   // h_a: how many are left, h_b: at most
+  const H_THREAD: u4 = 5;      // h_a: its number
+  const H_FIND: u4 = 6;        // h_a: the file looked at last, h_b: which pattern
+  const H_MAPPING: u4 = 7;     // h_a: the file, or NEVER, h_b: its size, h_c: where it lies in memory
+  const H_PROCESS: u4 = 8;
+  const H_CONSOLE: u4 = 9;     // h_a: 0 what is typed, 1 what is written, 2 what is written about faults
+  const H_OTHER: u4 = 10;
+  mem h_a: u32[THINGS];
+  mem h_b: u32[THINGS];
+  mem h_c: u32[THINGS];
+  mem h_name: u32[THINGS];     // the sum of the name that others can open it by, or 0
+  fn kind_of(h: u32) -> u4 { return h[1:0] != 0 || h >= (THINGS << 2) ? H_NONE : h_kind[h >> 2]; }
+  proc make_thing(kind: u4, a: u32, b: u32, c: u32) {
+    got = 0;
+    for i: u32 in 4..THINGS {
+      if h_kind[i] == H_NONE {
+        h_kind[i] = kind;
+        h_a[i] = a;
+        h_b[i] = b;
+        h_c[i] = c;
+        h_name[i] = 0;
+        got = i << 2;
+        return;
+      }
+    }
+  }
+  fn object_ready(h: u32, n: u32) -> u1 {
+    let i: u32 = h >> 2;
+    if h == 0xFFFFFFFE { return 0; }
+    match kind_of(h) {
+      H_EVENT => { return h_a[i] != 0; }
+      H_MUTEX => { return h_a[i] == 0 || h_b[i] == n; }
+      H_SEMAPHORE => { return h_a[i] != 0; }
+      H_THREAD => { return th_state[h_a[i]] == TH_ENDED || th_state[h_a[i]] == TH_NONE; }
+      H_PROCESS => { return 0; }
+      _ => { return 1; }
+    }
+  }
+  proc take_object(h: u32, n: u32) {
+    let i: u32 = h >> 2;
+    match kind_of(h) {
+      H_EVENT => { if h_b[i] == 0 { h_a[i] = 0; } }
+      H_MUTEX => { h_a[i] = h_a[i] + 1; h_b[i] = n; }
+      H_SEMAPHORE => { h_a[i] = h_a[i] - 1; }
+      _ => {}
+    }
+  }
+
+  // ----- when the program cannot go on ------------------------------------------------------------------------------
+
+  reg why: u3;
+  const STOP_ENDED: u3 = 1;    // it has ended
+  const STOP_MISSING: u3 = 2;  // it called a function that is not here
+  const STOP_MEMORY: u3 = 3;   // the computer has no memory left
+  const STOP_DEPTH: u3 = 4;    // too many calls inside one another
+  const STOP_FAULT: u3 = 5;    // it did what a processor refuses, and had nothing prepared for it
+  const STOP_FILE: u3 = 6;     // the file that was given is no program
+  const STOP_LIBRARY: u3 = 7;  // a library that it needs is not here
+  proc stop(reason: u3) {
+    why = reason;
+    doing = STOPPED;
+    ended = 1;
+  }
+  reg ended: u1;               // the picture is to say so
+}

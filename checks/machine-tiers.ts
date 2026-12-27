@@ -297,6 +297,7 @@ export const MACHINES = [
   'wdc65c02',
   'webassembly',
   'williams-6809',
+  'windows-pc',
   'wonderswan',
   'x1-001',
   'x1-010',

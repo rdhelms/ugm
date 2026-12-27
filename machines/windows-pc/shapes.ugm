@@ -1,0 +1,253 @@
+// The shapes that a job is limited to: a rounded box, the line of a wide pen, or a set of dots that were marked, such as those that
+// a flood of colour reaches.
+
+extend windows_pc {
+  const S_RING: u3 = 1;        // the edge of a rounded box, J_SW dots wide, or 0 for a pen that draws lines of single dots
+  const S_INSIDE: u3 = 2;      // what the edge leaves
+  const S_ALL: u3 = 3;         // both
+  const S_THICK: u3 = 4;       // the dots that a round pen J_SW dots wide touches, from J_SX, J_SY to J_KEY, J_SH
+  const S_MARKS: u3 = 5;       // the dots whose bytes from J_KEY on are not 0, J_SW a row, from J_SX, J_SY on
+  const S_SPREAD: u3 = 6;      // no drawing: marks the dots that a flood reaches
+  const S_MASK: u3 = 7;        // the dots for which the bitmap mask_n has the value J_KEY, or any when there is none
+  reg mask_n: u32;             // the number of that bitmap, and its dot for the first of the job
+  reg mask_x: u32;
+  reg mask_y: u32;
+  proc limit_job(kind: u3, a: u32, b: u32, c: u32, d: u32, e: u32) {
+    let q: u32 = ((jobs_next - 1) & (JOBS - 1)) << 4;
+    jobs[q] = jobs[q] | (zext(kind, 32) << J_LIMIT);
+    job_more(0, a, b, c, d, e);
+  }
+
+  // ----- rounded boxes ----------------------------------------------------------------------------------------------
+
+  // A box whose corners are the quarters of an ellipse, its edge w dots wide drawn with the pen and its inside with the brush, when
+  // `inside` says so, and only between the directions `from` and `to` when they are not the same (`turn`). An ellipse is the box that is all corners. The places of the edge are the middles of dots.
+  proc rounded_box(l: u32, u: u32, rr: u32, b: u32, ew: u32, eh: u32, inside: u1, from: u32, to: u32) {
+    let pen: u32 = object_at(dc_v(D_PEN)) << 3;
+    let e: u32 = o[pen] == 5 ? 0 : max(o[pen + 1], 1);
+    if slt(l, rr) == 0 || slt(u, b) == 0 { return; }
+    let more: u32 = e > 1 ? e >> 1 : 0;
+    // Without a pen the box ends a dot sooner, as if its edge had been taken off there.
+    let x: u32 = l - more;
+    let y: u32 = u - more;
+    let w: u32 = rr - l + (e == 0 ? 0xFFFFFFFF : (e > 1 ? e - 1 : 0));
+    let h: u32 = b - u + (e == 0 ? 0xFFFFFFFF : (e > 1 ? e - 1 : 0));
+    let aw: u32 = ew + (e > 1 ? e : 0);
+    let ah: u32 = eh + (e > 1 ? e : 0);
+    let rop: u32 = pen_rop(dc_v(D_ROP));
+    if inside == 1 && hollow(dc_v(D_BRUSH)) == 0 {
+      add_job(rop | (1 << J_HOLES), drawn(), x, y, w, h, brush_colour(dc_v(D_BRUSH)));
+      limit_job(e == 0 ? S_ALL : S_INSIDE, aw, ah, e, from, to);
+    }
+    if e == 1 && o[pen] != 0 && from == to && ew == 0 {
+      // The dashes go round from the upper right corner, against the clock.
+      dcs[dc + D_STYLE] = 0;
+      pen_line(rr - 1, u, l, u);
+      pen_line(l, u, l, b - 1);
+      pen_line(l, b - 1, rr - 1, b - 1);
+      pen_line(rr - 1, b - 1, rr - 1, u);
+    } else if e != 0 {
+      add_job(rop, drawn(), x, y, w, h, o[pen + 2]);
+      limit_job(S_RING, aw, ah, e, from, to);
+    }
+  }
+  // How far from the side of a box the curve of its corner is, in parts of 16 of a dot, dy half dots above the middle of the ellipse,
+  // which is a dots wide and c high.
+  fn curve_in(a: u32, c: u32, dy: u32) -> u32 {
+    if dy >= c { return a << 3; }
+    return (a << 3) - (a * isqrt((c * c - dy * dy) << 8)) / (c << 1);
+  }
+  // Two runs of the row: from sh_a up to sh_b, and from sh_c up to sh_d.
+  reg sh_a: u32;
+  reg sh_b: u32;
+  reg sh_c: u32;
+  reg sh_d: u32;
+  reg in_lo: u32;              // the first dot of the edge from the side, and the first after it
+  reg in_hi: u32;
+  proc corner_row(w: u32, h: u32, ew: u32, eh: u32, row: u32) {
+    let a: u32 = min(ew, w - 1);
+    let c: u32 = min(eh, h - 1);
+    let r_n: u32 = min(row, h - 1 - row);
+    in_lo = 0;
+    in_hi = 1;
+    if a == 0 || c == 0 { if r_n == 0 { in_hi = w; } return; }
+    if r_n * 2 >= c { return; }
+    let dy: u32 = c - r_n * 2;
+    in_lo = (curve_in(a, c, dy == 0 ? 0 : dy - 1) + 15) >> 4;
+    if r_n == 0 { in_hi = w - in_lo; return; }
+    in_hi = (curve_in(a, c, dy + 1) + 15) >> 4;
+    if in_hi <= in_lo { in_lo = (curve_in(a, c, dy) + 7) >> 4; in_hi = in_lo + 1; }
+  }
+  proc round_region(l: u32, u: u32, rr: u32, b: u32, ew: u32, eh: u32) {       // `clip` becomes such a box, without an edge
+    clip_n = 0;
+    let w: u32 = rr - l - 1;
+    let h: u32 = b - u - 1;
+    if slt(l + 1, rr) == 0 || slt(u + 1, b) == 0 { return; }
+    for i: u32 in 0..1024 {
+      if i < h {
+        corner_row(w, h, ew, eh, i);
+        // Rows that are as wide as the one before are one rectangle with it.
+        let q: u32 = (clip_n - 1) << 2;
+        if clip_n != 0 && clip[q] == l + in_lo { clip[q + 3] = u + i + 1; } else { clip_add(l + in_lo, u + i, l + w - in_lo, u + i + 1); }
+      }
+    }
+  }
+  proc limit_row(y: u32) {
+    let kind: u3 = j_what[18:16];
+    let w: u32 = jobs[jb + J_W];
+    let h: u32 = jobs[jb + J_H];
+    let l: u32 = jobs[jb + J_X];
+    let row: u32 = y - jobs[jb + J_Y];
+    if kind > S_ALL { return; }
+    let e: u32 = jobs[jb + J_SW];
+    corner_row(w, h, jobs[jb + J_SX], jobs[jb + J_SY], row);
+    if kind == S_ALL {
+      sh_a = l + in_lo;
+      sh_b = l + w - in_lo;
+      sh_c = 0;
+      sh_d = 0;
+      return;
+    }
+    let lo: u32 = in_lo;
+    var hi: u32 = in_hi;
+    if e > 1 {
+      if row < e || row + e >= h || w <= e * 2 { hi = w - lo; } else {
+        corner_row(w - e * 2, h - e * 2, jobs[jb + J_SX] - e * 2, jobs[jb + J_SY] - e * 2, row - e);
+        hi = e + in_lo;
+      }
+    }
+    if hi + hi >= w { hi = w - lo; }
+    if kind == S_RING {
+      sh_a = l + lo;
+      sh_b = l + hi;
+      sh_c = l + w - hi;
+      sh_d = hi == w - lo ? 0 : l + w - lo;
+    } else {
+      sh_a = l + hi;
+      sh_b = hi == w - lo ? 0 : l + w - hi;
+      sh_c = 0;
+      sh_d = 0;
+    }
+  }
+  // More than 0 when direction a comes after b against the clock, by less than half a turn. The low half of each is how far right it goes,
+  // the high half how far down.
+  fn turn(a: u32, b: u32) -> u32 {
+    return sext(a[15:0], 32) * sext(b[31:16], 32) - sext(a[31:16], 32) * sext(b[15:0], 32);
+  }
+  fn limited(x: u32, y: u32) -> u1 {   // the dot at x, y belongs to the shape
+    match j_what[18:16] {
+      0 => { return 1; }
+      S_THICK => {
+        let e: u64 = zext(jobs[jb + J_SW], 64);
+        let vx: u64 = sext(jobs[jb + J_KEY] - jobs[jb + J_SX], 64);
+        let vy: u64 = sext(jobs[jb + J_SH] - jobs[jb + J_SY], 64);
+        let ax: u64 = sext(x - jobs[jb + J_SX], 64);
+        let ay: u64 = sext(y - jobs[jb + J_SY], 64);
+        let along: u64 = ax * vx + ay * vy;
+        let all: u64 = vx * vx + vy * vy;
+        if sle(along, 0) == 1 { return (ax * ax + ay * ay) * 4 <= e * e; }
+        if slt(along, all) == 0 { return ((ax - vx) * (ax - vx) + (ay - vy) * (ay - vy)) * 4 <= e * e; }
+        let across: u64 = ax * vy - ay * vx;
+        return across * across * 4 <= e * e * all;
+      }
+      S_MASK => {
+        let m: u32 = mask_n << 3;
+        let mx: u32 = mask_x + x - jobs[jb + J_X];
+        let my: u32 = mask_y + y - jobs[jb + J_Y];
+        return mask_n == 0 ? jobs[jb + J_KEY][0] : (mx < o[m + B_W] && my < o[m + B_H] ? dot(o[m + B_AT], o[m + B_PITCH], o[m + B_BITS], mx, my) : 0) == jobs[jb + J_KEY];
+      }
+      S_MARKS => { return g8(jobs[jb + J_KEY] + (y - jobs[jb + J_SY]) * jobs[jb + J_SW] + x - jobs[jb + J_SX]) != 0; }
+      _ => {
+        if (slt(x, sh_a) == 0 && slt(x, sh_b) == 1) == 0 && (slt(x, sh_c) == 0 && slt(x, sh_d) == 1) == 0 { return 0; }
+        let from: u32 = jobs[jb + J_SH];
+        let to: u32 = jobs[jb + J_KEY];
+        if from == to { return 1; }
+        // Only what lies between two directions from the middle, against the clock.
+        let p: u32 = cat((y * 2 - jobs[jb + J_Y] * 2 - jobs[jb + J_H] + 1)[15:0], (x * 2 - jobs[jb + J_X] * 2 - jobs[jb + J_W] + 1)[15:0]);
+        if sgt(turn(to, from), 0) == 1 { return sge(turn(p, from), 0) == 1 && sge(turn(to, p), 0) == 1; }
+        return (sgt(turn(p, to), 0) == 1 && sgt(turn(from, p), 0) == 1) == 0;
+      }
+    }
+  }
+
+  // ----- a flood of colour ------------------------------------------------------------------------------------------
+
+  // Colours the dots that hang together with x, y and have the colour c (kind 1), or that no dot of colour c parts from it (kind 0).
+  // The marks are made row by row, down and up again, until nothing is marked any more.
+  proc flood(x: u32, y: u32, c: u32, kind: u1) {
+    if step == 1 { free_block_at(k[0]); give(1); return; }
+    let b: u32 = drawn() << 3;
+    if in_clip(x, y) == 0 { give(0); return; }
+    d_bits = o[b + B_BITS];
+    if d_bits[7:0] <= 8 { read_palette(drawn()); }
+    value_of(c);
+    if (dot(o[b + B_AT], o[b + B_PITCH], d_bits, x, y) == value) != (kind == 1) { give(0); return; }
+    let w: u32 = o[b + B_W];
+    let h: u32 = o[b + B_H];
+    take_block(w * h);
+    let marks: u32 = got;
+    if marks == 0 { give(0); return; }
+    if hollow(dc_v(D_BRUSH)) == 1 { give(1); return; }
+    fill(marks, 0, w * h);
+    add_job(0, drawn(), 0, 0, w, h, 0x80000000 | (value & 0x7FFFFFFF));
+    limit_job(S_SPREAD, x, y, w, zext(kind, 32), marks);
+    add_job(pen_rop(dc_v(D_ROP)) | (1 << J_HOLES), drawn(), 0, 0, w, h, brush_colour(dc_v(D_BRUSH)));
+    limit_job(S_MARKS, 0, 0, w, 0, marks);
+    k[0] = marks;
+    next();
+  }
+  reg sp_up: u1;
+  reg sp_any: u1;
+  reg sp_start: u1;
+  fn spreads(x: u32, y: u32) -> u1 {
+    if in_clip(x, y) == 0 { return 0; }
+    return (dot(d_at, d_pitch, d_bits, x, y) == p_value) == (jobs[jb + J_SH] == 1);
+  }
+  proc begin_spread() {
+    j_y = 0;
+    sp_up = 0;
+    sp_any = 0;
+    sp_start = 1;
+  }
+  proc spread_step() {
+    let w: u32 = jobs[jb + J_W];
+    let h: u32 = jobs[jb + J_H];
+    let marks: u32 = jobs[jb + J_KEY];
+    if sp_start == 1 {
+      sp_start = 0;
+      let x: u32 = jobs[jb + J_SX];
+      let y: u32 = jobs[jb + J_SY];
+      if spreads(x, y) == 1 { p8(marks + y * w + x, 1); }
+      return;
+    }
+    let y: u32 = sp_up == 1 ? h - 1 - j_y : j_y;
+    let row: u32 = marks + y * w;
+    let from: u32 = sp_up == 1 ? row + w : row - w;
+    let has: u1 = j_y != 0;
+    var before: u1 = 0;
+    for x: u32 in 0..2048 {
+      if x < w {
+        var m: u1 = g8(row + x) != 0;
+        if m == 0 && (before == 1 || (has == 1 && g8(from + x) != 0)) && spreads(x, y) == 1 { p8(row + x, 1); m = 1; sp_any = 1; }
+        before = m;
+      }
+    }
+    before = 0;
+    for i: u32 in 0..2048 {
+      if i < w {
+        let x: u32 = w - 1 - i;
+        var m: u1 = g8(row + x) != 0;
+        if m == 0 && before == 1 && spreads(x, y) == 1 { p8(row + x, 1); m = 1; sp_any = 1; }
+        before = m;
+      }
+    }
+    if j_y + 1 == h {
+      j_y = 0;
+      sp_up = ~sp_up;
+      if sp_any == 0 && sp_up == 0 { end_job(); }
+      sp_any = sp_up == 1 ? sp_any : 0;
+    } else {
+      j_y = j_y + 1;
+    }
+  }
+}

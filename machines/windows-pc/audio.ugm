@@ -1,0 +1,591 @@
+// Sound: DirectSound, and the library winmm with its waves and its clocks. Each buffer that sounds is one of `VOICES`, and
+// 44,100 times in a second all of them are mixed.
+
+extend windows_pc {
+  const VOICES: u32 = 256;
+  mem so_used: u1[VOICES];
+  mem so_on: u1[VOICES];
+  mem so_loops: u1[VOICES];
+  mem so_wave: u1[VOICES];             // it plays what waveOut was given, one piece after the other
+  mem so_at: u32[VOICES];              // the sound in the program's memory, and its bytes
+  mem so_n: u32[VOICES];
+  mem so_place: u32[VOICES];           // the next to be heard: its number
+  mem so_part: u16[VOICES];            // and how far it is on the way to the one after it, in parts of 65536
+  mem so_rate: u32[VOICES];            // in a second
+  mem so_step: u32[VOICES];            // as parts of 65536 for each of the 44,100
+  mem so_two: u1[VOICES];              // it has a left and a right channel
+  mem so_deep: u1[VOICES];             // 16 bits
+  mem so_db: u32[VOICES];              // hundredths of a decibel below its full volume, and how far to one side
+  mem so_pan: u32[VOICES];
+  mem so_l: u32[VOICES];               // the volumes that follow from them, 65536 the full one
+  mem so_r: u32[VOICES];
+  mem so_caps: u32[VOICES];
+  mem so_notes: u32[VOICES];           // a block with the places at which events are set, and how many
+  mem so_notes_n: u32[VOICES];
+  mem so_head: u32[VOICES];            // of a wave: the header of the piece that is played, or 0
+  mem so_done: u32[VOICES];            // how many bytes were played since the last reset
+  mem so_call: u32[VOICES];            // how the program is told: the way, whom, and its own value
+  mem so_whom: u32[VOICES];
+  mem so_value: u32[VOICES];
+  mem so_paused: u1[VOICES];
+  // Those that sound.
+  mem sn: u32[VOICES];
+  reg sn_n: u32;
+  reg sounded: u1;
+  reg heard_l: u16;
+  reg heard_r: u16;
+  reg sound_t: u32;
+  reg sound_i: u32;                    // the voice that is mixed next; sn_n: none
+  reg sum_l: u32;
+  reg sum_r: u32;
+
+  fn quieter(n: u32) -> u32 {          // the part of 65536 that n hundredths of a decibel less leave
+    if n >= 10000 { return 0; }
+    // Halvings, in parts of 65536: n * log2(10) / 2000.
+    let h: u32 = (n * 108853) / 1000;
+    let f: u32 = h & 0xFFFF;
+    // 2^-f by its series.
+    let a: u32 = 65536 - ((f * 45426) >> 16);
+    let b: u32 = (f * f) >> 16;
+    let c: u32 = (b * f) >> 16;
+    let v: u32 = a + ((b * 15743) >> 16) - ((c * 3638) >> 16) + ((((c * f) >> 16) * 505) >> 16);
+    return v >> h[20:16];
+  }
+  proc voice_volume(v: u32) {
+    let quiet: u32 = 0 - so_db[v];
+    let pan: u32 = so_pan[v];
+    so_l[v] = quieter(quiet + (pan[31] == 0 ? pan : 0));
+    so_r[v] = quieter(quiet + (pan[31] == 1 ? 0 - pan : 0));
+  }
+  proc voice_rate(v: u32, hz: u32) {
+    so_rate[v] = hz;
+    so_step[v] = ((zext(hz, 64) << 16) / 44100)[31:0];
+  }
+  proc list_voices() {
+    sn_n = 0;
+    for v: u32 in 0..VOICES { if so_on[v] == 1 { sn[sn_n] = v; sn_n = sn_n + 1; } }
+  }
+  proc take_voice() {                  // got: its number, or VOICES
+    got = VOICES;
+    for v: u32 in 0..VOICES { if got == VOICES && so_used[v] == 0 { got = v; } }
+    if got == VOICES { return; }
+    let v: u32 = got;
+    so_used[v] = 1;
+    so_on[v] = 0;
+    so_loops[v] = 0;
+    so_wave[v] = 0;
+    so_place[v] = 0;
+    so_part[v] = 0;
+    so_db[v] = 0;
+    so_pan[v] = 0;
+    so_l[v] = 65536;
+    so_r[v] = 65536;
+    so_notes_n[v] = 0;
+    so_head[v] = 0;
+    so_done[v] = 0;
+    so_paused[v] = 0;
+  }
+  proc voice_form(v: u32, p: u32) {    // the form (WAVEFORMATEX) at p
+    so_two[v] = g16(p + 2) > 1;
+    so_deep[v] = g16(p + 14) > 8;
+    voice_rate(v, g32(p + 4));
+  }
+  fn voice_unit(v: u32) -> u32 { return zext(so_deep[v], 32) + zext(so_two[v], 32); }        // 1 << that: the bytes of one moment
+  fn sample(v: u32, i: u32, side: u1) -> u32 {
+    let a: u32 = so_at[v] + (((so_two[v] == 1 ? i << 1 : i) + zext(side & so_two[v], 32)) << zext(so_deep[v], 5));
+    return so_deep[v] == 1 ? s16(a) : (g8(a) << 8) - 32768;
+  }
+  proc sound_tick() {
+    // 3,200,000 ticks for 44,100 moments.
+    sounded = 0;
+    if sound_t + 441 >= TICKS_MS * 10 {
+      sound_t = sound_t + 441 - TICKS_MS * 10;
+      heard_l = loud(sum_l);
+      heard_r = loud(sum_r);
+      sounded = 1;
+      sum_l = 0;
+      sum_r = 0;
+      sound_i = 0;
+      return;
+    }
+    sound_t = sound_t + 441;
+    if sound_i < sn_n { mix(sn[sound_i]); sound_i = sound_i + 1; }
+  }
+  fn loud(v: u32) -> u16 { return slt(v, 0xFFFF8000) == 1 ? 0x8000 : (slt(32767, v) == 1 ? 32767 : v[15:0]); }
+  proc mix(v: u32) {
+    let unit: u32 = voice_unit(v);
+    let n: u32 = so_n[v] >> unit[4:0];
+    if so_on[v] == 0 { return; }
+    let i: u32 = so_place[v];
+    if i >= n { voice_ends(v); return; }
+    var j: u32 = i + 1;
+    if j >= n { j = so_loops[v] == 1 ? 0 : i; }
+    let f: u32 = zext(so_part[v][15:4], 32);
+    let l0: u32 = sample(v, i, 0);
+    let l1: u32 = sample(v, j, 0);
+    let l: u32 = l0 * 4096 + (l1 - l0) * f;
+    var rr: u32 = l;
+    if so_two[v] == 1 { let r0: u32 = sample(v, i, 1); let r1: u32 = sample(v, j, 1); rr = r0 * 4096 + (r1 - r0) * f; }
+    sum_l = sum_l + smul(l, so_l[v], 28);
+    sum_r = sum_r + smul(rr, so_r[v], 28);
+    let next_n: u32 = zext(so_part[v], 32) + so_step[v];
+    so_part[v] = next_n[15:0];
+    let to: u32 = i + (next_n >> 16);
+    if so_notes_n[v] != 0 { note_places(v, i << unit[4:0], to << unit[4:0]); }
+    if to >= n { so_place[v] = to - n; voice_ends(v); } else { so_place[v] = to; }
+  }
+  proc note_places(v: u32, a: u32, b: u32) {
+    for i: u32 in 0..64 {
+      if i < so_notes_n[v] {
+        let p: u32 = so_notes[v] + (i << 3);
+        if g32(p) >= a && g32(p) < b { set_event(g32(p + 4)); }
+      }
+    }
+  }
+  proc set_event(h: u32) { if kind_of(h) == H_EVENT { h_a[h >> 2] = 1; look = 1; turn_due = 1; } }
+  proc voice_ends(v: u32) {
+    if so_wave[v] == 1 {
+      // The next piece that waits.
+      let p: u32 = so_head[v];
+      so_done[v] = so_done[v] + so_n[v];
+      let more: u32 = p == 0 ? 0 : g32(p + 24);
+      if p != 0 { wave_done(v, p); }
+      so_head[v] = more;
+      if more == 0 { so_on[v] = 0; list_voices(); } else { so_at[v] = g32(more); so_n[v] = g32(more + 4); }
+      return;
+    }
+    if so_loops[v] == 1 { if so_place[v] >= so_n[v] { so_place[v] = 0; } return; }
+    so_on[v] = 0;
+    so_place[v] = 0;
+    for i: u32 in 0..64 { if i < so_notes_n[v] { let p: u32 = so_notes[v] + (i << 3); if g32(p) == NEVER { set_event(g32(p + 4)); } } }
+    list_voices();
+    if v == ps_voice && ps_made != 0 { free_block_at(ps_made); ps_made = 0; }
+  }
+  proc sound_ms() {
+    for i: u32 in 0..CLOCKS_N { if ck_on[i] == 1 { if ck_at[i] == ms {
+      if ck_kind[i][5:4] == 1 { set_event(ck_f[i]); }
+      else if ck_kind[i][5:4] == 2 { set_event(ck_f[i]); }
+      else { add_told(ck_f[i], 5, i + 16, 0, ck_v[i], 0, 0); }
+      if ck_kind[i][0] == 1 { ck_at[i] = ms + ck_every[i]; } else { ck_on[i] = 0; }
+    } } }
+  }
+
+  // ----- functions of the program that are called at any time -------------------------------------------------------
+
+  // They are called by a thread of their own, one after the other.
+  const TOLD: u32 = 64;
+  mem to_f: u32[TOLD];
+  mem to_v: u32[TOLD * 5];
+  reg to_next: u32;
+  reg to_first: u32;
+  reg teller: u32;                     // the event that wakes that thread; 0: there is none yet
+  proc add_told(f: u32, n: u32, a: u32, b: u32, c: u32, d: u32, e: u32) {
+    if f == 0 || to_next - to_first >= TOLD { return; }
+    let i: u32 = to_next & (TOLD - 1);
+    to_f[i] = f;
+    to_v[i * 5] = a;
+    to_v[i * 5 + 1] = b;
+    to_v[i * 5 + 2] = c;
+    to_v[i * 5 + 3] = d;
+    to_v[i * 5 + 4] = e;
+    to_next = to_next + 1;
+    set_event(teller);
+  }
+  proc need_teller() {
+    if teller != 0 { return; }
+    make_thing(H_EVENT, 0, 0, 0);
+    teller = got;
+    h_uses[got >> 2] = 1;
+    own_room(4);
+    teller_at = got;
+    p32(got, teller);
+    make_thread(api_at(TimerThread), 0, 0);
+    if got != THREADS { th_level[got] = 31; }
+    look = 1;
+    turn_due = 1;
+  }
+  reg teller_at: u32;
+  proc timer_thread() {
+    if to_first == to_next {
+      th_n[thread] = 1;
+      th_p[thread] = teller_at;
+      th_all[thread] = 0;
+      wait(FOR_OBJECTS, NEVER, 0);
+      return;
+    }
+    let i: u32 = to_first & (TOLD - 1);
+    to_first = to_first + 1;
+    for l: u32 in 0..5 { ask_v[l] = to_v[i * 5 + l]; }
+    ask(to_f[i], 5, 0);
+  }
+
+  // ----- DirectSound ------------------------------------------------------------------------------------------------
+
+  // The memory of a sound can belong to several buffers: a block with the number of them before it.
+  proc free_shared(a: u32) {
+    if a == 0 { return; }
+    let n: u32 = g32(a - 16) - 1;
+    p32(a - 16, n);
+    if n == 0 { free_block_at(a - 16); }
+  }
+  proc hear_call() {
+    let c: u32 = arg(0);
+    let v: u32 = g32(c + C_A) & (VOICES - 1);
+    match call {
+      DirectSoundCreate | DirectSoundCreate8 => { make_com(C_DSOUND); p32(arg(1), got); give(0); }
+      DirectSoundCaptureCreate => { p32(arg(1), 0); give(0x88780078); }
+      DirectSoundEnumerate => {
+        if step == 1 { free_block_at(k[0]); give(0); return; }
+        take_block(64);
+        k[0] = got;
+        tn[0] = 0;
+        add_words(0, W_COMPUTER);
+        store_text(0, got, 16, wide);
+        ask_v[0] = 0;
+        ask_v[1] = got;
+        ask_v[2] = got;
+        ask_v[3] = arg(1);
+        ask(arg(0), 4, 1);
+      }
+      DSound_CreateSoundBuffer => {
+        let p: u32 = arg(1);
+        if step == 0 {
+          take_voice();
+          if got == VOICES { p32(arg(2), 0); give(0x8007000E); return; }
+          k[0] = got;
+          let first: u1 = g32(p + 4)[0];
+          let n: u32 = first == 1 ? 32768 : g32(p + 8);
+          so_caps[k[0]] = g32(p + 4);
+          so_n[k[0]] = n;
+          so_two[k[0]] = 1;
+          so_deep[k[0]] = 1;
+          voice_rate(k[0], 22050);
+          if first == 0 { if g32(p + 16) == 0 { so_used[k[0]] = 0; p32(arg(2), 0); give(E_PARAMETER); return; } voice_form(k[0], g32(p + 16)); }
+          take_block(n + 16);
+          if got == 0 { so_used[k[0]] = 0; give(0x8007000E); return; }
+          p32(got, 1);
+          so_at[k[0]] = got + 16;
+          step = 1;
+          carry_fill(got + 16, so_deep[k[0]] == 1 ? 0 : 128, n);
+        } else {
+          let voice: u32 = k[0];
+          make_com(C_SOUND);
+          p32(got + C_A, voice);
+          p32(arg(2), got);
+          give(0);
+        }
+      }
+      DSound_DuplicateSoundBuffer => {
+        let from: u32 = g32(arg(1) + C_A);
+        take_voice();
+        if got == VOICES { p32(arg(2), 0); give(0x8007000E); return; }
+        let to: u32 = got;
+        so_n[to] = so_n[from];
+        so_at[to] = so_at[from];
+        p32(so_at[from] - 16, g32(so_at[from] - 16) + 1);
+        so_two[to] = so_two[from];
+        so_deep[to] = so_deep[from];
+        so_caps[to] = so_caps[from];
+        so_db[to] = so_db[from];
+        so_pan[to] = so_pan[from];
+        voice_volume(to);
+        voice_rate(to, so_rate[from]);
+        make_com(C_SOUND);
+        p32(got + C_A, to);
+        p32(arg(2), got);
+        give(0);
+      }
+      DSound_GetCaps => {
+        let p: u32 = arg(1);
+        for i: u32 in 1..24 { p32(p + (i << 2), 0); }
+        p32(p + 4, 0xF5F);
+        p32(p + 8, 100);
+        p32(p + 12, 200000);
+        p32(p + 16, 1);
+        give(0);
+      }
+      DSound_GetSpeakerConfig => { p32(arg(1), 4); give(0); }
+      DSound_VerifyCertification => { p32(arg(1), 0); give(0); }
+      Sound_GetCaps => { let p: u32 = arg(1); p32(p + 4, so_caps[v] | 8); p32(p + 8, so_n[v]); p32(p + 12, 0); p32(p + 16, 0); give(0); }
+      Sound_GetCurrentPosition => {
+        let u: u32 = voice_unit(v);
+        let place: u32 = so_place[v] << u[4:0];
+        p32_if(arg(1), place);
+        // What will be heard in the next 10 ms should be there.
+        if arg(2) != 0 { let w: u32 = so_on[v] == 1 ? place + ((so_rate[v] / 100) << u[4:0]) : place; p32(arg(2), w >= so_n[v] && so_n[v] != 0 ? w - so_n[v] : w); }
+        give(0);
+      }
+      Sound_GetFormat => {
+        let p: u32 = arg(1);
+        if p != 0 {
+          p16(p, 1);
+          p16(p + 2, so_two[v] == 1 ? 2 : 1);
+          p32(p + 4, so_rate[v]);
+          p32(p + 8, so_rate[v] << voice_unit(v)[4:0]);
+          p16(p + 12, 1 << voice_unit(v)[4:0]);
+          p16(p + 14, so_deep[v] == 1 ? 16 : 8);
+          if arg(2) >= 18 { p16(p + 16, 0); }
+        }
+        p32_if(arg(3), 18);
+        give(0);
+      }
+      Sound_GetVolume => { p32(arg(1), so_db[v]); give(0); }
+      Sound_GetPan => { p32(arg(1), so_pan[v]); give(0); }
+      Sound_GetFrequency => { p32(arg(1), so_rate[v]); give(0); }
+      Sound_GetStatus => { p32(arg(1), so_on[v] == 1 ? (so_loops[v] == 1 ? 5 : 1) : 0); give(0); }
+      Sound_Lock => {
+        // From a place on, or (flag 1) from where it plays, or (2) all: two pieces when the end comes between.
+        let all: u1 = arg(7)[1];
+        let from: u32 = arg(7)[0] == 1 ? so_place[v] << voice_unit(v)[4:0] : arg(1);
+        let n: u32 = all == 1 ? so_n[v] : arg(2);
+        if from >= so_n[v] || n > so_n[v] { give(E_PARAMETER); return; }
+        let one: u32 = min(n, so_n[v] - from);
+        p32(arg(3), so_at[v] + from);
+        p32(arg(4), one);
+        p32_if(arg(5), one == n ? 0 : so_at[v]);
+        p32_if(arg(6), n - one);
+        give(0);
+      }
+      Sound_Play => {
+        so_on[v] = so_caps[v][0] == 1 ? 0 : 1;
+        so_loops[v] = arg(3)[0];
+        list_voices();
+        give(0);
+      }
+      Sound_SetCurrentPosition => { so_place[v] = arg(1) >> voice_unit(v)[4:0]; so_part[v] = 0; give(0); }
+      Sound_SetFormat => { voice_form(v, arg(1)); give(0); }
+      Sound_SetVolume => { so_db[v] = smin(arg(1), 0); voice_volume(v); give(0); }
+      Sound_SetPan => { so_pan[v] = arg(1); voice_volume(v); give(0); }
+      Sound_SetFrequency => { if arg(1) != 0 { voice_rate(v, arg(1)); } give(0); }
+      Sound_Stop => { so_on[v] = 0; list_voices(); for i: u32 in 0..64 { if i < so_notes_n[v] { let p: u32 = so_notes[v] + (i << 3); if g32(p) == NEVER { set_event(g32(p + 4)); } } } give(0); }
+      Sound_GetObjectInPath | Sound_SetFX => { give(E_NO_INTERFACE); }
+      Notify_SetNotificationPositions => {
+        let n: u32 = min(arg(1), 64);
+        take_block(n * 8 + 8);
+        so_notes[v] = got;
+        so_notes_n[v] = n;
+        for i: u32 in 0..128 { if i < n * 2 { p32(got + (i << 2), g32(arg(2) + (i << 2))); } }
+        give(0);
+      }
+      _ => { give(0); }
+    }
+  }
+  proc carry_fill(to: u32, v: u8, n: u32) { fill(to, v, n); }
+
+  // ----- winmm ------------------------------------------------------------------------------------------------------
+
+  const CLOCKS_N: u32 = 16;            // the clocks that timeSetEvent starts
+  mem ck_on: u1[CLOCKS_N];
+  mem ck_at: u32[CLOCKS_N];
+  mem ck_every: u32[CLOCKS_N];
+  mem ck_f: u32[CLOCKS_N];
+  mem ck_v: u32[CLOCKS_N];
+  mem ck_kind: u32[CLOCKS_N];
+  reg ps_voice: u32 = NEVER;           // what PlaySound plays with
+  reg ps_made: u32;                    // the block of the sound that it read from a file
+  const WAVE_HANDLE: u32 = 0x0C000000;
+  proc wave_done(v: u32, p: u32) {     // the piece with the header at p was played
+    p32(p + 16, (g32(p + 16) & 0xFFFFFFEF) | 1);
+    p32(p + 24, 0);
+    wave_tell(v, 0x3BD, p);
+  }
+  proc wave_tell(v: u32, msg: u32, p: u32) {
+    match so_call[v] {
+      1 => { post(w_thread[win_of(so_whom[v])], win_of(so_whom[v]), msg, WAVE_HANDLE + v, p); }
+      2 => { post((so_whom[v] - 0x100) >> 2, 0, msg, WAVE_HANDLE + v, p); }
+      3 => { add_told(so_whom[v], 5, WAVE_HANDLE + v, msg, so_value[v], p, 0); }
+      5 => { set_event(so_whom[v]); }
+      _ => {}
+    }
+  }
+  proc media_call() {
+    let h: u32 = arg(0);
+    let v: u32 = h & (VOICES - 1);
+    let good: u1 = h - WAVE_HANDLE < VOICES && so_used[v] == 1;
+    match call {
+      timeGetTime => { give(ms + 60000); }
+      timeBeginPeriod | timeEndPeriod => { give(0); }
+      timeGetDevCaps => { p32(h, 1); p32(h + 4, 1000000); give(0); }
+      timeGetSystemTime => { p32(h, 1); p32(h + 4, ms + 60000); give(0); }
+      timeSetEvent => {
+        need_teller();
+        for i: u32 in 0..CLOCKS_N {
+          if ck_on[i] == 0 {
+            ck_on[i] = 1;
+            ck_every[i] = max(h, 1);
+            ck_at[i] = ms + max(h, 1);
+            ck_f[i] = arg(2);
+            ck_v[i] = arg(3);
+            ck_kind[i] = arg(4);
+            give(i + 16);
+            return;
+          }
+        }
+        give(0);
+      }
+      timeKillEvent => { if h - 16 < CLOCKS_N { ck_on[h - 16] = 0; } give(0); }
+      waveOutGetNumDevs => { give(1); }
+      waveOutGetDevCaps => {
+        let p: u32 = arg(1);
+        for i: u32 in 0..13 { if (i << 2) < arg(2) { p32(p + (i << 2), 0); } }
+        tn[0] = 0;
+        add_words(0, W_COMPUTER);
+        store_text(0, p + 8, 32, wide);
+        let q: u32 = p + 8 + 32 * char_n();
+        p32(q, 0xFFF);
+        p32(q + 4, 2);
+        p32(q + 8, 0x2C);
+        give(0);
+      }
+      waveOutOpen => {
+        let f: u32 = arg(2);
+        if g16(f) != 1 { give(32); return; }
+        if arg(5)[0] == 1 { give(0); return; }                 // whether it could be opened
+        take_voice();
+        if got == VOICES { give(4); return; }
+        let n: u32 = got;
+        voice_form(n, f);
+        so_wave[n] = 1;
+        so_call[n] = zext(arg(5)[18:16], 32);
+        so_whom[n] = arg(3);
+        so_value[n] = arg(4);
+        so_n[n] = 0;
+        p32(h, WAVE_HANDLE + n);
+        if so_call[n] == 3 { need_teller(); }
+        wave_tell(n, 0x3BB, 0);
+        give(0);
+      }
+      waveOutPrepareHeader | waveOutUnprepareHeader => { p32(arg(1) + 16, call == waveOutPrepareHeader ? g32(arg(1) + 16) | 2 : g32(arg(1) + 16) & 0xFFFFFFFD); give(0); }
+      waveOutWrite => {
+        if good == 0 { give(5); return; }
+        let p: u32 = arg(1);
+        p32(p + 16, (g32(p + 16) & 0xFFFFFFFE) | 16);
+        p32(p + 24, 0);
+        if so_head[v] == 0 {
+          so_head[v] = p;
+          so_at[v] = g32(p);
+          so_n[v] = g32(p + 4);
+          so_place[v] = 0;
+          so_on[v] = ~so_paused[v];
+          list_voices();
+        } else {
+          var q: u32 = so_head[v];
+          for i: u32 in 0..1024 { if g32(q + 24) != 0 { q = g32(q + 24); } }
+          p32(q + 24, p);
+        }
+        give(0);
+      }
+      waveOutPause => { so_paused[v] = 1; so_on[v] = 0; list_voices(); give(0); }
+      waveOutRestart => { so_paused[v] = 0; so_on[v] = so_head[v] != 0; list_voices(); give(0); }
+      waveOutReset | waveOutClose => {
+        if good == 0 { give(5); return; }
+        if call == waveOutClose && so_head[v] != 0 { give(33); return; }
+        for i: u32 in 0..1024 { if so_head[v] != 0 { let p: u32 = so_head[v]; so_head[v] = g32(p + 24); wave_done(v, p); } }
+        so_on[v] = 0;
+        so_done[v] = 0;
+        so_n[v] = 0;
+        list_voices();
+        if call == waveOutClose { wave_tell(v, 0x3BC, 0); so_used[v] = 0; }
+        give(0);
+      }
+      waveOutGetPosition => {
+        let u: u32 = voice_unit(v);
+        let bytes: u32 = so_done[v] + (so_place[v] << u[4:0]);
+        let p: u32 = arg(1);
+        if g32(p) == 2 { p32(p + 4, bytes >> u[4:0]); } else if g32(p) == 1 { p32(p + 4, ((zext(bytes >> u[4:0], 64) * 1000) / zext(max(so_rate[v], 1), 64))[31:0]); } else { p32(p, 4); p32(p + 4, bytes); }
+        give(0);
+      }
+      waveOutSetVolume => { if good == 1 { so_l[v] = arg(1) & 0xFFFF; so_r[v] = arg(1) >> 16; } give(0); }
+      waveOutGetVolume => { p32(arg(1), good == 1 ? (min(so_r[v], 65535) << 16) | min(so_l[v], 65535) : NEVER); give(0); }
+      waveOutGetErrorText | mciGetErrorString => { if arg(2) != 0 { p16(arg(1), 0); } give(0); }
+      waveOutMessage => { give(8); }
+      waveInGetNumDevs | midiOutGetNumDevs | midiInGetNumDevs | mixerGetNumDevs | auxGetNumDevs | joyGetNumDevs => { give(0); }
+      joyGetPos | joyGetPosEx | joyGetDevCaps | joySetCapture | joyReleaseCapture => { give(167); }
+      midiOutGetDevCaps | midiOutOpen | mixerOpen => { give(2); }
+      midiOutClose | midiOutShortMsg | midiOutLongMsg | midiOutReset | midiOutPrepareHeader | midiOutUnprepareHeader | midiOutSetVolume | midiOutGetVolume | mixerClose => { give(5); }
+      mciSendCommand | mciSendString => { give(266); }
+      PlaySound | sndPlaySound => { play_sound(); }
+      mmioStringToFOURCC => { load_text(0, h, wide); for i: u32 in 0..4 { if tn[0] < 4 { add_char(0, 32); } } give(cat(t[3][7:0], t[2][7:0], t[1][7:0], t[0][7:0])); }
+      _ => { no_call(); }
+    }
+  }
+  proc play_sound() {
+    let how: u32 = call == PlaySound ? arg(2) : arg(1);
+    let from_memory: u1 = how[2] == 1 && how[18] == 0;
+    match step {
+      0 => {
+        if ps_voice == NEVER { take_voice(); if got == VOICES { give(0); return; } ps_voice = got; }
+        if so_on[ps_voice] == 1 && how[4] == 1 { give(0); return; }
+        so_on[ps_voice] = 0;
+        list_voices();
+        if ps_made != 0 { free_block_at(ps_made); ps_made = 0; }
+        if arg(0) == 0 { give(1); return; }
+        if from_memory == 1 { k[0] = arg(0); step = 3; return; }
+        if call == PlaySound && how[18] == 1 {
+          // A resource of the kind WAVE.
+          own_kind();
+          let w_n: u32 = got;
+          let was: u1 = wide;
+          take_wave(arg(1), w_n, arg(0));
+          k[0] = got;
+          if got == 0 { give(0); return; }
+          step = 3;
+          return;
+        }
+        load_text(0, arg(0), wide);
+        make_path(0);
+        let f: u32 = find_path(path_n);
+        if f == FILES_N { give(0); return; }
+        k[1] = f;
+        step = 1;
+        bring(f);
+      }
+      1 => {
+        take_block(f_size[k[1]]);
+        if got == 0 { give(0); return; }
+        ps_made = got;
+        k[0] = got;
+        step = 2;
+        carry(READ, got, f_at[k[1]], f_size[k[1]]);
+      }
+      2 => { step = 3; }
+      3 => {
+        // The parts of a .wav file: its form, and the sound.
+        let p: u32 = k[0];
+        if g32(p) != 0x46464952 { give(0); return; }
+        var a: u32 = p + 12;
+        let e: u32 = p + 8 + g32(p + 4);
+        so_n[ps_voice] = 0;
+        for i: u32 in 0..32 {
+          if a < e {
+            if g32(a) == 0x20746D66 { voice_form(ps_voice, a + 8); if g16(a + 8) != 1 { give(0); return; } }
+            if g32(a) == 0x61746164 { so_at[ps_voice] = a + 8; so_n[ps_voice] = min(g32(a + 4), e - a - 8); }
+            a = a + 8 + ((g32(a + 4) + 1) & 0xFFFFFFFE);
+          }
+        }
+        so_place[ps_voice] = 0;
+        so_part[ps_voice] = 0;
+        so_loops[ps_voice] = how[3];
+        so_on[ps_voice] = 1;
+        list_voices();
+        if how[0] == 1 { give(1); return; }
+        step = 4;
+      }
+      _ => { if so_on[ps_voice] == 1 { wait(0, ms + 5, 4); } else { give(1); } }
+    }
+  }
+  reg kind_at: u32;
+  proc own_kind() {                    // got: the address of the text WAVE, with 8 and then with 16 bits a character
+    if kind_at == 0 {
+      own_room(16);
+      kind_at = got;
+      p32(got, 0x45564157);
+      p8(got + 4, 0);
+      p32(got + 6, 0x00410057);
+      p32(got + 10, 0x00450056);
+      p16(got + 14, 0);
+    }
+    got = wide == 1 ? kind_at + 6 : kind_at;
+  }
+  proc take_wave(module: u32, kind: u32, name: u32) { take_resource(module, kind, name); }
+}

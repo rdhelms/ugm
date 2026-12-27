@@ -1,0 +1,531 @@
+// Letters. The fonts are TrueType files that the host gives (`font`), one or a tar archive of several, read as the OpenType
+// specification describes them. A program asks for a font by a name, a height and more, and gets the nearest: with serifs, without, or with
+// letters that all have one width. A letter's shape is worked out once, as how much of each dot it covers.
+
+extend windows_pc {
+  const FONT_BYTES: u32 = 4718592;
+  mem font: u8[FONT_BYTES];
+  const FACES: u32 = 16;
+  reg faces_n: u32;
+  mem fa_at: u32[FACES];
+  mem fa_glyf: u32[FACES];
+  mem fa_loca: u32[FACES];
+  mem fa_hmtx: u32[FACES];
+  mem fa_codes: u32[FACES];
+  mem fa_units: u32[FACES];
+  mem fa_wide: u1[FACES];
+  mem fa_steps: u32[FACES];
+  mem fa_rise: u32[FACES];     // how far letters go up and down, for the cell of a line
+  mem fa_fall: u32[FACES];
+  mem fa_mean: u32[FACES];     // the width of a letter on average
+  mem fa_kind: u4[FACES];      // 3..2: 0 without serifs, 1 with, 2 all of one width; 1 it leans, 0 it is bold
+  fn b16(a: u32) -> u32 { return cat(16'd0, font[a], font[a + 1]); }
+  fn sb16(a: u32) -> u32 { return sext(cat(font[a], font[a + 1]), 32); }
+  fn b32(a: u32) -> u32 { return cat(font[a], font[a + 1], font[a + 2], font[a + 3]); }
+  fn font_part(a: u32, name: u32) -> u32 {
+    for i: u32 in 0..64 { if i < b16(a + 4) { if b32(a + 12 + i * 16) == name { return a + b32(a + 20 + i * 16); } } }
+    return 0;
+  }
+  proc read_faces() {
+    var a: u32 = 0;
+    for i: u32 in 0..64 {
+      if faces_n < FACES && a + 1024 < FONT_BYTES {
+        // An archive's entry has "ustar" at 257 and its size, in octal digits, at 124.
+        let in_tar: u1 = b32(a + 257) == 0x75737461;
+        let f: u32 = in_tar == 1 ? a + 512 : a;
+        if b32(f) == 0x00010000 {
+          let n: u32 = faces_n;
+          let head: u32 = font_part(f, 0x68656164);
+          let os2: u32 = font_part(f, 0x4F532F32);
+          let hhea: u32 = font_part(f, 0x68686561);
+          let codes: u32 = font_part(f, 0x636D6170);
+          fa_at[n] = f;
+          fa_glyf[n] = font_part(f, 0x676C7966);
+          fa_loca[n] = font_part(f, 0x6C6F6361);
+          fa_hmtx[n] = font_part(f, 0x686D7478);
+          fa_units[n] = b16(head + 18);
+          fa_wide[n] = font[head + 51][0];
+          fa_steps[n] = b16(hhea + 34);
+          fa_rise[n] = b16(os2 + 74);
+          fa_fall[n] = b16(os2 + 76);
+          fa_mean[n] = b16(os2 + 2);
+          let serif: u8 = font[os2 + 33];
+          fa_kind[n] = cat(font[os2 + 35] == 9 ? 2'd2 : (serif >= 2 && serif <= 10 ? 2'd1 : 2'd0), font[os2 + 63][0], font[os2 + 63][5]);
+          fa_codes[n] = 0;
+          for l: u32 in 0..32 {
+            if l < b16(codes + 2) {
+              let c: u32 = codes + b32(codes + 8 + l * 8);
+              if b16(codes + 4 + l * 8) == 3 && b16(c) == 4 { fa_codes[n] = c; }
+            }
+          }
+          faces_n = n + 1;
+        }
+        var size: u32 = 0;
+        for l: u32 in 0..11 { size = size * 8 + zext(font[a + 124 + l][2:0], 32); }
+        a = in_tar == 1 ? a + 512 + ((size + 511) & 0xFFFFFE00) : FONT_BYTES;
+      }
+    }
+  }
+  // Which letter of a face a character is; 0 stands for those that it does not have.
+  fn glyph_of(f: u32, c: u16) -> u32 {
+    let a: u32 = fa_codes[f];
+    if a == 0 { return 0; }
+    let n: u32 = b16(a + 6);
+    var lo: u32 = 0;
+    var hi: u32 = n >> 1;
+    for i: u32 in 0..16 { if lo < hi { let m: u32 = (lo + hi) >> 1; if b16(a + 14 + m * 2) >= zext(c, 32) { hi = m; } else { lo = m + 1; } } }
+    let e: u32 = a + 14 + lo * 2;
+    let s: u32 = e + n + 2;
+    if lo * 2 >= n || b16(s) > zext(c, 32) { return 0; }
+    let far: u32 = b16(s + n * 2);
+    if far == 0 { return (zext(c, 32) + b16(s + n)) & 0xFFFF; }
+    let g: u32 = b16(s + n * 2 + far + (zext(c, 32) - b16(s)) * 2);
+    return g == 0 ? 0 : (g + b16(s + n)) & 0xFFFF;
+  }
+
+  // ----- looks: a face at a size ------------------------------------------------------------------------------------
+
+  const LOOKS: u32 = 64;
+  mem lk_face: u32[LOOKS];
+  mem lk_height: u32[LOOKS];           // what was asked for
+  mem lk_width: u32[LOOKS];
+  mem lk_em: u32[LOOKS];               // the size of its letters in dots
+  mem lk_rise: u32[LOOKS];
+  mem lk_fall: u32[LOOKS];
+  mem lk_across: u32[LOOKS];           // dots for a unit of the face, in parts of 65536
+  mem lk_down: u32[LOOKS];
+  mem lk_extra: u4[LOOKS];             // 0 it is made to lean, 1 made bold, 2 a line under it, 3 one through it
+  reg looks_n: u32;
+  fn rounded(v: u32, a: u32, b: u32) -> u32 { return (v * a + (b >> 1)) / b; }
+  // The look of a font object: got.
+  proc look_of(h: u32) {
+    var i: u32 = object_at(h);
+    if o_kind[i] != O_FONT { i = 14; }
+    if o[(i << 3) + 1] != 0 { got = o[(i << 3) + 1] - 1; return; }
+    let p: u32 = o[i << 3];
+    var height: u32 = g32(p);
+    let width: u32 = g32(p + 4)[31] == 1 ? 0 - g32(p + 4) : g32(p + 4);
+    let bold: u1 = g32(p + 16) > 550;
+    let lean: u1 = g8(p + 20) != 0;
+    let family: u32 = g8(p + 27);
+    if height == 0 { height = 16; }
+    // Names tell more than the family does.
+    var kind: u2 = family[7:4] == 1 ? 1 : (family[1:0] == 1 || family[7:4] == 3 ? 2 : 0);
+    let n0: u32 = g32(p + 28) & 0xDFDFDFDF;
+    match n0 {
+      0x52554F43 | 0x4F534E43 | 0x4946584C | 0x4D524554 | 0x59535846 => { kind = 2; }      // COUR.., CONS.., FIXED.., TERM..
+      0x454D4954 | 0x524F4547 | 0x41524147 => { kind = 1; }                                  // TIME.., GEOR.., GARA..
+      0x41495241 | 0x44524556 | 0x4F484154 => { kind = 0; }                                  // ARIA.., VERD.., TAHO..
+      _ => {}
+    }
+    // The fonts for Japanese that programs ask for, by their names in code page 932, have letters of one width.
+    if g8(p + 28) == 0x82 || g8(p + 28) == 0x83 { kind = g8(p + 28 + 2) == 0x82 && g8(p + 28 + 1) == 0x6C && g8(p + 28 + 3) == 0x6F ? 0 : 2; }
+    var best: u32 = 0;
+    var good: u32 = 0;
+    for f: u32 in 0..FACES {
+      if f < faces_n {
+        let v: u32 = (fa_kind[f][3:2] == kind ? 32'd8 : 32'd0) + (fa_kind[f][0] == bold ? 32'd2 : 32'd0) + (fa_kind[f][1] == lean ? 32'd1 : 32'd0) + 1;
+        if v > good { good = v; best = f; }
+      }
+    }
+    let extra: u4 = cat(g8(p + 22) != 0, g8(p + 21) != 0, bold & ~fa_kind[best][0], lean & ~fa_kind[best][1]);
+    for l: u32 in 0..LOOKS {
+      if l < looks_n { if lk_face[l] == best && lk_height[l] == height && lk_width[l] == width && lk_extra[l] == extra { o[(i << 3) + 1] = l + 1; got = l; return; } }
+    }
+    if looks_n == LOOKS { looks_n = 0; forget_letters(); }
+    let l: u32 = looks_n;
+    looks_n = l + 1;
+    let units: u32 = faces_n == 0 ? 2048 : fa_units[best];
+    let cell: u32 = faces_n == 0 ? 2048 : fa_rise[best] + fa_fall[best];
+    lk_face[l] = best;
+    lk_height[l] = height;
+    lk_width[l] = width;
+    lk_extra[l] = extra;
+    // A height above 0 is that of a line, one below it that of the letters alone.
+    let em: u32 = max(height[31] == 1 ? 0 - height : rounded(height, units, cell), 1);
+    lk_em[l] = em;
+    lk_rise[l] = faces_n == 0 ? em : rounded(fa_rise[best], em, units);
+    lk_fall[l] = faces_n == 0 ? 0 : rounded(fa_fall[best], em, units);
+    lk_down[l] = (em << 16) / units;
+    lk_across[l] = width == 0 || faces_n == 0 ? (em << 16) / units : (width << 16) / fa_mean[best];
+    // One object among those that every program has keeps no number: its font may change with `looks`.
+    if i >= FIRST_OBJECT { o[(i << 3) + 1] = l + 1; }
+    got = l;
+  }
+  fn step_of(l: u32, g: u32) -> u32 {          // how far a letter goes on, in dots
+    let f: u32 = lk_face[l];
+    if faces_n == 0 { return lk_em[l] >> 1; }
+    let v: u32 = b16(fa_hmtx[f] + (g < fa_steps[f] ? g : fa_steps[f] - 1) * 4);
+    return (v * lk_across[l] + 32768) >> 16;
+  }
+  fn char_step(l: u32, c: u16) -> u32 { return step_of(l, glyph_of(lk_face[l], c)) + zext(lk_extra[l][1], 32); }
+
+  // ----- letters whose shapes are known -----------------------------------------------------------------------------
+
+  const GLYPHS: u32 = 2048;
+  const COVER: u32 = 1048576;
+  mem gl_key: u32[GLYPHS];             // the look and the letter, plus 1
+  mem gl_at: u32[GLYPHS];              // where in `cover`; its rows have gl_w bytes
+  mem gl_w: u32[GLYPHS];
+  mem gl_h: u32[GLYPHS];
+  mem gl_x: u32[GLYPHS];               // from the place of the letter to its left edge, and up to its upper edge
+  mem gl_y: u32[GLYPHS];
+  mem cover: u8[COVER];
+  reg cover_n: u32;
+  reg glyphs_n: u32;
+  proc forget_letters() {
+    for i: u32 in 0..GLYPHS { gl_key[i] = 0; }
+    cover_n = 0;
+    glyphs_n = 0;
+  }
+  proc find_glyph(l: u32, g: u32) {            // got
+    let key: u32 = cat(l[15:0], g[15:0]) + 1;
+    var i: u32 = (g * 7 + l * 131) & (GLYPHS - 1);
+    for s: u32 in 0..GLYPHS {
+      if gl_key[i] == key { got = i; return; }
+      if gl_key[i] == 0 {
+        if glyphs_n > GLYPHS - 256 || cover_n > COVER - 65536 { forget_letters(); i = (g * 7 + l * 131) & (GLYPHS - 1); }
+        gl_key[i] = key;
+        glyphs_n = glyphs_n + 1;
+        got = i;
+        shape(i, l, g);
+        return;
+      }
+      i = (i + 1) & (GLYPHS - 1);
+    }
+  }
+  // An outline: its points in parts of 64 of a dot, up is more.
+  const POINTS: u32 = 2048;
+  mem ol_x: u32[POINTS];
+  mem ol_y: u32[POINTS];
+  mem ol_on: u1[POINTS];
+  mem ol_last: u1[POINTS];             // it ends one of the outline's lines
+  reg ol_n: u32;
+  // Letters made of others: what is still to be read, with how it is turned (parts of 16384) and moved.
+  mem ls_g: u32[32];
+  mem ls_m: u32[128];
+  mem ls_x: u32[32];
+  mem ls_y: u32[32];
+  reg ls_n: u32;
+  const SEGMENTS: u32 = 8192;
+  mem sg_x0: u32[SEGMENTS];
+  mem sg_y0: u32[SEGMENTS];
+  mem sg_x1: u32[SEGMENTS];
+  mem sg_y1: u32[SEGMENTS];
+  reg sg_n: u32;
+  fn smul(a: u32, b: u32, s: u6) -> u32 {      // a * b / 2^s, both with a sign
+    let v: u64 = sext(a, 64) * sext(b, 64) + (64'd1 << (s - 1));
+    return (v >> s)[31:0];
+  }
+  proc outline(l: u32, g0: u32) {
+    let f: u32 = lk_face[l];
+    ol_n = 0;
+    ls_n = 1;
+    ls_g[0] = g0;
+    ls_m[0] = 16384;
+    ls_m[1] = 0;
+    ls_m[2] = 0;
+    ls_m[3] = 16384;
+    ls_x[0] = 0;
+    ls_y[0] = 0;
+    for part_n: u32 in 0..64 {
+      if ls_n == 0 { return; }
+      ls_n = ls_n - 1;
+      let g: u32 = ls_g[ls_n];
+      let ma: u32 = ls_m[ls_n << 2];
+      let mb: u32 = ls_m[(ls_n << 2) + 1];
+      let mc: u32 = ls_m[(ls_n << 2) + 2];
+      let md: u32 = ls_m[(ls_n << 2) + 3];
+      let dx: u32 = ls_x[ls_n];
+      let dy: u32 = ls_y[ls_n];
+      let from: u32 = fa_wide[f] == 1 ? b32(fa_loca[f] + g * 4) : b16(fa_loca[f] + g * 2) * 2;
+      let to: u32 = fa_wide[f] == 1 ? b32(fa_loca[f] + g * 4 + 4) : b16(fa_loca[f] + g * 2 + 2) * 2;
+      let a: u32 = fa_glyf[f] + from;
+      if from < to {
+        let n: u32 = sb16(a);
+        if n[31] == 1 {
+          var p: u32 = a + 10;
+          for c: u32 in 0..16 {
+            let how: u32 = b16(p);
+            let x: u32 = how[0] == 1 ? sb16(p + 4) : sext(font[p + 4], 32);
+            let y: u32 = how[0] == 1 ? sb16(p + 6) : sext(font[p + 5], 32);
+            let q: u32 = p + (how[0] == 1 ? 8 : 6);
+            var na: u32 = 16384;
+            var nb: u32 = 0;
+            var nc: u32 = 0;
+            var nd: u32 = 16384;
+            p = q;
+            if how[3] == 1 { na = sb16(q); nd = na; p = q + 2; }
+            else if how[6] == 1 { na = sb16(q); nd = sb16(q + 2); p = q + 4; }
+            else if how[7] == 1 { na = sb16(q); nb = sb16(q + 2); nc = sb16(q + 4); nd = sb16(q + 6); p = q + 8; }
+            if ls_n < 32 {
+              let e: u32 = ls_n << 2;
+              ls_g[ls_n] = b16(q - (how[0] == 1 ? 6 : 4));
+              ls_m[e] = smul(ma, na, 14) + smul(mc, nb, 14);
+              ls_m[e + 1] = smul(mb, na, 14) + smul(md, nb, 14);
+              ls_m[e + 2] = smul(ma, nc, 14) + smul(mc, nd, 14);
+              ls_m[e + 3] = smul(mb, nc, 14) + smul(md, nd, 14);
+              ls_x[ls_n] = dx + smul(ma, x, 14) + smul(mc, y, 14);
+              ls_y[ls_n] = dy + smul(mb, x, 14) + smul(md, y, 14);
+              ls_n = ls_n + 1;
+            }
+            if how[5] == 0 { simple_done = 1; } else { simple_done = 0; }
+            if simple_done == 1 { p = FONT_BYTES; }
+          }
+        } else {
+          simple(l, a, n, ma, mb, mc, md, dx, dy);
+        }
+      }
+    }
+  }
+  reg simple_done: u1;
+  proc simple(l: u32, a: u32, n: u32, ma: u32, mb: u32, mc: u32, md: u32, dx: u32, dy: u32) {
+    let count: u32 = b16(a + 10 + (n - 1) * 2) + 1;
+    let base: u32 = ol_n;
+    if base + count > POINTS { return; }
+    for i: u32 in 0..POINTS { if i < count { ol_last[base + i] = 0; } }
+    for i: u32 in 0..256 { if i < n { ol_last[base + b16(a + 10 + i * 2)] = 1; } }
+    var p: u32 = a + 10 + n * 2;
+    p = p + 2 + b16(p);
+    // The flags of the points, then how far each is from the last, across and then up.
+    let flags_at: u32 = p;
+    var again: u32 = 0;
+    var v: u32 = 0;
+    for i: u32 in 0..POINTS {
+      if i < count {
+        if again == 0 {
+          v = zext(font[p], 32);
+          p = p + 1;
+          if v[3] == 1 { again = zext(font[p], 32); p = p + 1; }
+        } else {
+          again = again - 1;
+        }
+        ol_on[base + i] = v[0];
+        ol_x[base + i] = v;
+      }
+    }
+    var x: u32 = 0;
+    for i: u32 in 0..POINTS {
+      if i < count {
+        let w: u32 = ol_x[base + i];
+        if w[1] == 1 { x = w[4] == 1 ? x + zext(font[p], 32) : x - zext(font[p], 32); p = p + 1; }
+        else if w[4] == 0 { x = x + sb16(p); p = p + 2; }
+        ol_y[base + i] = w;
+        ol_x[base + i] = x;
+      }
+    }
+    var y: u32 = 0;
+    for i: u32 in 0..POINTS {
+      if i < count {
+        let w: u32 = ol_y[base + i];
+        if w[2] == 1 { y = w[5] == 1 ? y + zext(font[p], 32) : y - zext(font[p], 32); p = p + 1; }
+        else if w[5] == 0 { y = y + sb16(p); p = p + 2; }
+        let ux: u32 = ol_x[base + i];
+        let tx: u32 = smul(ma, ux, 14) + smul(mc, y, 14) + dx;
+        let ty: u32 = smul(mb, ux, 14) + smul(md, y, 14) + dy;
+        let lean: u32 = lk_extra[l][0] == 1 ? smul(ty, 13, 6) : 0;
+        ol_x[base + i] = smul(tx + lean, lk_across[l], 10);
+        ol_y[base + i] = smul(ty, lk_down[l], 10);
+      }
+    }
+    ol_n = base + count;
+  }
+  proc add_line(x0: u32, y0: u32, x1: u32, y1: u32) {
+    if y0 == y1 || sg_n == SEGMENTS { return; }
+    sg_x0[sg_n] = x0;
+    sg_y0[sg_n] = y0;
+    sg_x1[sg_n] = x1;
+    sg_y1[sg_n] = y1;
+    sg_n = sg_n + 1;
+  }
+  proc add_curve(x0: u32, y0: u32, cx: u32, cy: u32, x1: u32, y1: u32) {
+    var fx: u32 = x0;
+    var fy: u32 = y0;
+    for i: u32 in 1..9 {
+      let u: u32 = 8 - i;
+      let nx: u32 = half(half(half(half(half(half(x0 * u * u + cx * 2 * u * i + x1 * i * i + 32))))));
+      let ny: u32 = half(half(half(half(half(half(y0 * u * u + cy * 2 * u * i + y1 * i * i + 32))))));
+      add_line(fx, fy, nx, ny);
+      fx = nx;
+      fy = ny;
+    }
+  }
+  proc lines() {               // the outline as short straight lines
+    sg_n = 0;
+    var first: u32 = 0;
+    for i: u32 in 0..POINTS {
+      if i >= ol_n { return; }
+      if ol_last[i] == 1 {
+        // From a point on the line; between two that are not on it, one is in the middle.
+        let n: u32 = i - first + 1;
+        var sx: u32 = ol_x[first];
+        var sy: u32 = ol_y[first];
+        if ol_on[first] == 0 {
+          if ol_on[i] == 1 { sx = ol_x[i]; sy = ol_y[i]; } else { sx = half(ol_x[first] + ol_x[i]); sy = half(ol_y[first] + ol_y[i]); }
+        }
+        var fx: u32 = sx;
+        var fy: u32 = sy;
+        for m: u32 in 0..POINTS {
+          if m < n {
+            let c: u32 = first + m;
+            let e: u32 = m == n - 1 ? first : c + 1;
+            if ol_on[c] == 1 {
+              if m != 0 && ol_on[c - 1] == 1 { add_line(fx, fy, ol_x[c], ol_y[c]); }
+              fx = ol_x[c];
+              fy = ol_y[c];
+              if m == n - 1 { add_line(fx, fy, sx, sy); }
+            } else {
+              var tx: u32 = half(ol_x[c] + ol_x[e]);
+              var ty: u32 = half(ol_y[c] + ol_y[e]);
+              if ol_on[e] == 1 { tx = ol_x[e]; ty = ol_y[e]; }
+              if m == n - 1 { tx = sx; ty = sy; }
+              add_curve(fx, fy, ol_x[c], ol_y[c], tx, ty);
+              fx = tx;
+              fy = ty;
+            }
+          }
+        }
+        first = i + 1;
+      }
+    }
+  }
+  mem cross_x: u32[256];
+  mem cross_up: u1[256];
+  reg cross_n: u32;
+  proc crossings(y: u32) {     // where the height y crosses the outline, from the left
+    cross_n = 0;
+    for i: u32 in 0..SEGMENTS {
+      if i >= sg_n { return; }
+      let y0: u32 = sg_y0[i];
+      let y1: u32 = sg_y1[i];
+      let up: u1 = slt(y0, y1);
+      let lo: u32 = up == 1 ? y0 : y1;
+      let hi: u32 = up == 1 ? y1 : y0;
+      if slt(y, lo) == 0 && slt(y, hi) == 1 && cross_n < 256 {
+        let dx: u32 = sg_x1[i] - sg_x0[i];
+        let dy: u32 = y1 - y0;
+        let x: u32 = sg_x0[i] + part(y - y0, dx, dy);
+        var place: u32 = cross_n;
+        for m: u32 in 0..256 { if place != 0 { if slt(x, cross_x[place - 1]) == 1 { cross_x[place] = cross_x[place - 1]; cross_up[place] = cross_up[place - 1]; place = place - 1; } } }
+        cross_x[place] = x;
+        cross_up[place] = up;
+        cross_n = cross_n + 1;
+      }
+    }
+  }
+  const PARTS: u32 = 4;                // heights that are looked at for each row of dots
+  mem row_sum: u32[1024];
+  proc shape(i: u32, l: u32, g: u32) {
+    gl_at[i] = cover_n;
+    gl_w[i] = 0;
+    gl_h[i] = 0;
+    gl_x[i] = 0;
+    gl_y[i] = 0;
+    if faces_n == 0 { return; }
+    outline(l, g);
+    if ol_n == 0 { return; }
+    lines();
+    var x0: u32 = ol_x[0];
+    var x1: u32 = ol_x[0];
+    var y0: u32 = ol_y[0];
+    var y1: u32 = ol_y[0];
+    for n: u32 in 0..POINTS {
+      if n < ol_n {
+        x0 = smin(x0, ol_x[n]);
+        x1 = smax(x1, ol_x[n]);
+        y0 = smin(y0, ol_y[n]);
+        y1 = smax(y1, ol_y[n]);
+      }
+    }
+    let left: u32 = down64(x0);
+    let w: u32 = down64(x1 + 63) - left + zext(lk_extra[l][1], 32);
+    let top: u32 = down64(y1 + 63);
+    let h: u32 = top - down64(y0);
+    if w > 1000 || h > 1000 || w * h > COVER - cover_n { return; }
+    gl_w[i] = w;
+    gl_h[i] = h;
+    gl_x[i] = left;
+    gl_y[i] = top;
+    for row: u32 in 0..1024 {
+      if row >= h { cover_n = cover_n + w * h; return; }
+      for n: u32 in 0..1024 { if n <= w { row_sum[n] = 0; } }
+      for m: u32 in 0..PARTS {
+        crossings(((top - row) << 6) - 8 - m * 16);
+        var wind: u32 = 0;
+        for c: u32 in 0..256 {
+          if c + 1 < cross_n {
+            wind = cross_up[c] == 1 ? wind + 1 : wind - 1;
+            if wind != 0 { add_span(cross_x[c] - (left << 6), cross_x[c + 1] - (left << 6) + (lk_extra[l][1] == 1 ? 64 : 0), w); }
+          }
+        }
+      }
+      for n: u32 in 0..1024 { if n < w { cover[cover_n + row * w + n] = min(row_sum[n], 255)[7:0]; } }
+    }
+  }
+  fn down64(v: u32) -> u32 { return sar(v, 6); }
+  proc add_span(a: u32, b: u32, w: u32) {      // from a to b, in parts of 64 of a dot
+    let p: u32 = a >> 6;
+    let q: u32 = b >> 6;
+    if p == q { row_sum[p] = row_sum[p] + b - a; return; }
+    row_sum[p] = row_sum[p] + 64 - (a & 63);
+    row_sum[q] = row_sum[q] + (b & 63);
+    for n: u32 in 0..1024 { if p + 1 + n < q { row_sum[p + 1 + n] = row_sum[p + 1 + n] + 64; } }
+  }
+
+  // ----- texts ------------------------------------------------------------------------------------------------------
+
+  // How wide n characters of text s from character `from` on are.
+  fn text_width(l: u32, s: u32, from: u32, n: u32) -> u32 {
+    var w: u32 = 0;
+    for i: u32 in 0..TEXT { if i >= n { return w; } w = w + char_step(l, t[(s << 10) + from + i]) + dc_v(D_MORE); }
+    return w;
+  }
+  // Draws them with their upper left corner at x, y of the bitmap; steps: the address of how far each goes on, or 0.
+  proc text_run(l: u32, s: u32, from: u32, n: u32, x: u32, y: u32, steps: u32) {
+    let c: u32 = dc_v(D_TEXT);
+    var a: u32 = x;
+    var w: u32 = 0;
+    for i: u32 in 0..TEXT { if i < n { w = w + (steps != 0 ? g32(steps + (i << 2)) : char_step(l, t[(s << 10) + from + i]) + dc_v(D_MORE)); } }
+    if dc_v(D_MODE) != 1 { start_fill(x, y, w, lk_rise[l] + lk_fall[l], dc_v(D_BACK), PATCOPY); }
+    for i: u32 in 0..TEXT {
+      if i < n {
+        let g: u32 = glyph_of(lk_face[l], t[(s << 10) + from + i]);
+        if t[(s << 10) + from + i] != 32 && faces_n != 0 {
+          add_job(1 << J_SHAPE, drawn(), a, y + lk_rise[l], 0, 0, c);
+          job_more((l << 16) | g, 0, 0, 0, 0, 0);
+        }
+        a = a + (steps != 0 ? g32(steps + (i << 2)) : step_of(l, g) + zext(lk_extra[l][1], 32) + dc_v(D_MORE));
+      }
+    }
+    let thick: u32 = max(lk_em[l] >> 4, 1);
+    if lk_extra[l][2] == 1 { start_fill(x, y + lk_rise[l] + thick, w, thick, c, PATCOPY); }
+    if lk_extra[l][3] == 1 { start_fill(x, y + ((lk_rise[l] * 11) >> 4), w, thick, c, PATCOPY); }
+  }
+  proc take_text(s: u32, p: u32, n: u32) { load_text_n(s, p, n, wide); if wide == 0 && n < TEXT && n != NEVER { tn[s] = min(n, tn[s]); } }
+  proc font_measures(p: u32) {         // a TEXTMETRIC at p
+    look_of(dc_v(D_FONT));
+    let l: u32 = got;
+    let f: u32 = lk_face[l];
+    let inner: u32 = lk_rise[l] + lk_fall[l] > lk_em[l] ? lk_rise[l] + lk_fall[l] - lk_em[l] : 0;
+    let q: u32 = p + 44;
+    for i: u32 in 0..15 { p32(p + (i << 2), 0); }
+    p32(p, lk_rise[l] + lk_fall[l]);
+    p32(p + 4, lk_rise[l]);
+    p32(p + 8, lk_fall[l]);
+    p32(p + 12, inner);
+    p32(p + 16, 0);
+    p32(p + 20, faces_n == 0 ? lk_em[l] >> 1 : (fa_mean[f] * lk_across[l] + 32768) >> 16);
+    p32(p + 24, lk_em[l]);
+    p32(p + 28, fa_kind[f][0] == 1 || lk_extra[l][1] == 1 ? 700 : 400);
+    p32(p + 32, zext(lk_extra[l][1], 32));
+    p32(p + 36, 96);
+    p32(p + 40, 96);
+    put_char(q, 0, 32);
+    put_char(q, 1, 255);
+    put_char(q, 2, 31);
+    put_char(q, 3, 32);
+    let e: u32 = q + 4 * char_n();
+    p8(e, fa_kind[f][1] == 1 ? 255 : 0);
+    p8(e + 3, fa_kind[f][3:2] == 2 ? 0x36 : (fa_kind[f][3:2] == 1 ? 0x17 : 0x27));
+  }
+}

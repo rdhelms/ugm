@@ -1,0 +1,497 @@
+// The screen: its sizes and colours, the part of it that is shown, the desktop, windows' frames, and pictures from the
+// program's resources.
+
+extend windows_pc {
+  mem view: u24[1048576];      // what is shown, 0xRRGGBB
+  reg view_w: u16;
+  reg view_h: u16;
+  reg shown: u1;
+  reg screen_w: u32;
+  reg screen_h: u32;
+  reg screen_all: u1;          // a program has the whole screen
+  reg view_x: u32;             // where the part that is shown begins
+  reg view_y: u32;
+  reg view_due: u1;            // something was drawn
+  reg view_whole: u1;          // windows lie differently
+  reg pictures_n: u32;         // how often the screen was shown since the start
+  const SCREEN_AT: u32 = 0x6F000000;
+  const SCREEN_BYTES: u32 = 4194304;
+  const DESKTOP_W: u32 = 1024;
+  const DESKTOP_H: u32 = 768;
+
+  // The screen gets that size, and dots with so many bits.
+  proc set_mode(w: u32, h: u32, bits: u32) {
+    let q: u32 = SCREEN << 3;
+    screen_w = w;
+    screen_h = h;
+    o_kind[SCREEN] = O_BITMAP;
+    o[q + B_AT] = SCREEN_AT;
+    o[q + B_W] = w;
+    o[q + B_H] = h;
+    o[q + B_PITCH] = row_bytes(w, bits, 32);
+    o[q + B_BITS] = bits == 16 ? 16 | F565 : bits;
+    pal_stamp = pal_stamp + 1;
+    stamp = stamp + 1;
+    clip_all(0, 0, w, h);
+    clip_key = 0;
+    add_job(PATCOPY, SCREEN, 0, 0, w, h, 0);
+    view_whole = 1;
+  }
+  proc make_screen() {
+    mark_pages(SCREEN_AT, SCREEN_BYTES >> 12, PAGE_READY);
+    own_room(1024);
+    let q: u32 = SCREEN << 3;
+    o[q + B_PAL] = got;
+    for i: u32 in 0..256 {
+      p32(got + (i << 2), i < 10 ? COLOUR_20[i] : (i > 245 ? COLOUR_20[i - 236] : ((((i - 10) / 36) * 42) << 16) | (((((i - 10) / 6) % 6) * 51) << 8) | (((i - 10) % 6) * 51)));
+    }
+    // Another palette for what goes into device contexts of memory: their bitmaps have the screen's.
+    dcs_used[DCS - 1] = 1;
+    set_mode(DESKTOP_W, DESKTOP_H, 32);
+    mouse_px = DESKTOP_W >> 1;
+    mouse_py = DESKTOP_H >> 1;
+    place_windows();
+  }
+
+  // ----- the sizes that a program can choose ------------------------------------------------------------------------
+
+  const SIZES: u32 = 7;
+  const SIZE_W: u16[SIZES] = [320, 320, 512, 640, 640, 800, 1024];
+  const SIZE_H: u16[SIZES] = [200, 240, 384, 400, 480, 600, 768];
+  fn size_known(w: u32, h: u32) -> u1 {
+    for i: u32 in 0..SIZES { if zext(SIZE_W[i], 32) == w && zext(SIZE_H[i], 32) == h { return 1; } }
+    return 0;
+  }
+  proc display_settings() {
+    let p: u32 = arg(2);
+    let n: u32 = arg(1);
+    if n >= SIZES * 3 && n < 0xFFFFFFFE { give(0); return; }
+    let i: u32 = n / 3;
+    let now_n: u1 = n >= 0xFFFFFFFE;
+    // The header's length is that of a name twice and more; what follows it is the same in both forms.
+    let a: u32 = p + (wide == 1 ? 168 : 104);
+    p32(a, now_n == 1 ? o[(SCREEN << 3) + B_BITS] & 0xFF : (n % 3 == 0 ? 8 : (n % 3 == 1 ? 16 : 32)));
+    p32(a + 4, now_n == 1 ? screen_w : zext(SIZE_W[i], 32));
+    p32(a + 8, now_n == 1 ? screen_h : zext(SIZE_H[i], 32));
+    p32(a + 12, 0);
+    p32(a + 16, 60);
+    give(1);
+  }
+  proc change_display() {
+    let ex: u1 = call == ChangeDisplaySettingsEx;
+    let p: u32 = arg(ex == 1 ? 1 : 0);
+    let how: u32 = arg(ex == 1 ? 3 : 1);
+    if step == 1 { give(0); return; }
+    var w: u32 = DESKTOP_W;
+    var h: u32 = DESKTOP_H;
+    var bits: u32 = 32;
+    if p != 0 {
+      let a: u32 = p + (wide == 1 ? 168 : 104);
+      let has: u32 = g32(p + (wide == 1 ? 72 : 40));
+      bits = has[18] == 1 ? g32(a) : o[(SCREEN << 3) + B_BITS] & 0xFF;
+      w = has[19] == 1 ? g32(a + 4) : screen_w;
+      h = has[20] == 1 ? g32(a + 8) : screen_h;
+      if bits == 24 { bits = 32; }
+      if size_known(w, h) == 0 || (bits != 8 && bits != 16 && bits != 32) { give(0xFFFFFFFE); return; }
+    }
+    if how[1] == 1 { give(0); return; }
+    set_mode(w, h, bits);
+    screen_all = p != 0;
+    place_windows();
+    for i: u32 in 1..WINDOWS { if w_used[i] == 1 { soil(i, 0, 0, w_cw[i], w_ch[i], 1); } }
+    if active != 0 { send(active, WM_DISPLAYCHANGE, bits, pair(w, h), 1); } else { step = 1; }
+  }
+
+  // ----- what is shown ----------------------------------------------------------------------------------------------
+
+  // The person sees the windows of the program: their own areas and menus, and of windows that belong to another the frame as well.
+  // A program with the whole screen is seen as a whole.
+  proc find_view() {
+    var l: u32 = screen_w;
+    var u: u32 = screen_h;
+    var rr: u32 = 0;
+    var b: u32 = 0;
+    if screen_all == 0 {
+      for i: u32 in 1..WINDOWS {
+        if w_used[i] == 1 && w_seen[i] == 1 && w_parent[i] == 0 && w_cw[i] >= 16 && w_ch[i] >= 16 {
+          let whole: u1 = w_owner[i] != 0 && w_seen[w_owner[i]] == 1;
+          let x0: u32 = smax(whole == 1 ? w_ax[i] : origin_x(i), 0);
+          let y0: u32 = smax(whole == 1 ? w_ay[i] : origin_y(i) - (has_bar(i) == 1 ? BAR : 0), 0);
+          let x1: u32 = smin(whole == 1 ? w_ax[i] + w_w[i] : origin_x(i) + w_cw[i], screen_w);
+          let y1: u32 = smin(whole == 1 ? w_ay[i] + w_h[i] : origin_y(i) + w_ch[i], screen_h);
+          if slt(x0, x1) == 1 && slt(y0, y1) == 1 {
+            l = min(l, x0);
+            u = min(u, y0);
+            rr = max(rr, x1);
+            b = max(b, y1);
+          }
+        }
+      }
+    }
+    if rr == 0 {
+      if screen_all == 0 && view_w != 0 { return; }
+      l = 0;
+      u = 0;
+      rr = screen_w;
+      b = screen_h;
+    }
+    view_x = l;
+    view_y = u;
+    view_w = (rr - l)[15:0];
+    view_h = (b - u)[15:0];
+  }
+  const PICTURE_TICKS: u32 = (TICKS_MS * 1000) / 60;            // 60 pictures in a second
+  reg view_t: u32;
+  reg view_on: u1;                             // the picture is being made
+  reg view_row: u32;
+  reg view_col: u32;
+  mem view_pal: u24[256];
+  proc view_tick() {
+    shown = 0;
+    if view_t == PICTURE_TICKS - 1 {
+      view_t = 0;
+      pictures_n = pictures_n + 1;
+      look = 1;
+      if doing == START { return; }
+      if view_whole == 1 { find_view(); view_whole = 0; view_due = 1; }
+      if view_due == 1 || locked_n != 0 {
+        view_due = 0;
+        view_on = 1;
+        view_row = 0;
+        view_col = 0;
+        let p: u32 = o[(SCREEN << 3) + B_PAL];
+        if o[(SCREEN << 3) + B_BITS] == 8 { for i: u32 in 0..256 { view_pal[i] = g32(p + (i << 2))[23:0]; } }
+      }
+      return;
+    }
+    view_t = view_t + 1;
+    if view_on == 1 { view_piece(); }
+  }
+  proc view_piece() {          // the next dots of a row, as far as they lie in one page
+    let q: u32 = SCREEN << 3;
+    let bits: u32 = o[q + B_BITS];
+    let s: u32 = bits[7:0] == 32 ? 2 : (bits[7:0] == 16 ? 1 : 0);
+    let w: u32 = zext(view_w, 32);
+    let a: u32 = o[q + B_AT] + (view_y + view_row) * o[q + B_PITCH] + ((view_x + view_col) << s[1:0]);
+    let to: u32 = view_row * w + view_col;
+    let n: u32 = min(w - view_col, (4096 - zext(a[11:0], 32)) >> s[1:0]);
+    let from: u32 = at(a);
+    if there(a) == 0 { for i: u32 in 0..1024 { if i >= n { break_out(n, w); return; } view[to + i] = 0; } }
+    else if s == 2 { for i: u32 in 0..1024 { if i >= n { break_out(n, w); return; } let b: u32 = from + (i << 2); view[to + i] = cat(ram[b + 2], ram[b + 1], ram[b]); } }
+    else if s == 1 { for i: u32 in 0..1024 { if i >= n { break_out(n, w); return; } let b: u32 = from + (i << 1); view[to + i] = from_565(cat(16'd0, ram[b + 1], ram[b]))[23:0]; } }
+    else { for i: u32 in 0..1024 { if i >= n { break_out(n, w); return; } view[to + i] = view_pal[ram[from + i]]; } }
+    break_out(n, w);
+  }
+  proc break_out(n: u32, w: u32) {             // n dots more are done
+    if view_col + n < w { view_col = view_col + n; return; }
+    view_col = 0;
+    view_row = view_row + 1;
+    if view_row >= zext(view_h, 32) { view_on = 0; shown = 1; }
+  }
+
+  // ----- what Windows itself draws on the screen --------------------------------------------------------------------
+
+  // A context for that: window w's, with (whole) what is around its own area.
+  proc draw_window(w: u32, whole: u1, face: u32) {
+    let d: u32 = (DCS - 1) << 6;
+    dc = d;
+    for i: u32 in 0..64 { dcs[d + i] = 0; }
+    dcs[d + D_BMP] = object_handle(SCREEN);
+    dcs[d + D_BRUSH] = object_handle(1);
+    dcs[d + D_PEN] = object_handle(8);
+    dcs[d + D_FONT] = face;
+    dcs[d + D_PAL] = object_handle(16);
+    dcs[d + D_MODE] = 1;
+    dcs[d + D_VW] = 1;
+    dcs[d + D_VH] = 1;
+    dcs[d + D_WW] = 1;
+    dcs[d + D_WH] = 1;
+    dcs[d + D_X] = whole == 1 ? w_ax[w] : origin_x(w);
+    dcs[d + D_Y] = whole == 1 ? w_ay[w] : origin_y(w);
+    clip_window(w, whole);
+    clip_key = 0;
+  }
+  proc paint_desktop(l: u32, u: u32, rr: u32, b: u32) {
+    if screen_all == 1 { return; }
+    clip_all(0, 0, screen_w, screen_h);
+    clip_key = 0;
+    for i: u32 in 1..WINDOWS { if w_used[i] == 1 && w_seen[i] == 1 && w_parent[i] == 0 { clip_minus(w_ax[i], w_ay[i], w_ax[i] + w_w[i], w_ay[i] + w_h[i]); } }
+    add_job(PATCOPY, SCREEN, l, u, rr - l, b - u, COLOUR[1]);
+  }
+  proc paint_frame(w: u32, on_n: u1) {
+    let v: u32 = zext(give_after_frame, 32);
+    give_after_frame = 0;
+    give(v);
+    if w == 0 || w_seen[w] == 0 || screen_all == 1 { return; }
+    let e: u32 = edge_of(w_style[w], w_ex[w]);
+    let head: u32 = head_of(w_style[w], w_ex[w], 0);
+    if e == 0 && head == 0 && has_bar(w) == 0 && w_style[w][21:20] == 0 { return; }
+    draw_window(w, 1, object_handle(18));
+    let l: u32 = w_ax[w];
+    let u: u32 = w_ay[w];
+    let rr: u32 = l + w_w[w];
+    let b: u32 = u + w_h[w];
+    if e == 1 { edges(l, u, rr, b, 1, COLOUR[6], COLOUR[6]); }
+    else if e != 0 && w_ex[w][9] == 1 { edge_pair(l, u, rr, b, 1); }
+    else if e != 0 {
+      edge_pair(l, u, rr, b, 0);
+      edges(l + 2, u + 2, rr - 2, b - 2, e - 2, COLOUR[15], COLOUR[15]);
+    }
+    if head != 0 {
+      start_fill(l + e, u + e, w_w[w] - e * 2, head, on_n == 1 ? COLOUR[2] : COLOUR[3], PATCOPY);
+      window_text(3, w);
+      dcs[dc + D_FONT] = object_handle(14);
+      look_of(dc_v(D_FONT));
+      dcs[dc + D_TEXT] = on_n == 1 ? 0xFFFFFF : COLOUR[15];
+      text_in(got, 3, l + e + 3, u + e, w_w[w] - e * 2 - 22, head, 0x24, 1);
+      if w_style[w][19] == 1 {
+        let x: u32 = rr - e - 18;
+        start_fill(x, u + e + 2, 16, head - 4, COLOUR[15], PATCOPY);
+        edge_pair(x, u + e + 2, x + 16, u + e + head - 2, 0);
+        for i: u32 in 0..7 { start_fill(x + 4 + i, u + e + 5 + i, 2, 1, 0, PATCOPY); start_fill(x + 10 - i, u + e + 5 + i, 2, 1, 0, PATCOPY); }
+      }
+    }
+    if has_bar(w) == 1 { paint_bar(w, u + e + head, NEVER); }
+    if w_style[w][21] == 1 { paint_scroll(w, 1); }
+    if w_style[w][20] == 1 { paint_scroll(w, 0); }
+  }
+
+  // ----- pictures from resources ------------------------------------------------------------------------------------
+
+  // LoadBitmap, and LoadImage for bitmaps, icons and files.
+  proc load_image() {
+    let of_file: u1 = call == LoadImage && arg(5)[4] == 1;
+    let kind: u32 = call == LoadImage ? arg(2) : 0;
+    if kind != 0 { give(load_picture_handle(kind == 1 ? 14 : 12)); return; }
+    match step {
+      0 => {
+        if of_file == 1 {
+          load_text(0, arg(1), wide);
+          make_path(0);
+          let f: u32 = find_path(path_n);
+          if f == FILES_N { fail(0, ERR_NO_FILE); return; }
+          k[4] = f;
+          step = 1;
+          bring(f);
+        } else {
+          take_resource(arg(0), 2, arg(1));
+          if got == 0 { fail(0, 1814); return; }
+          k[2] = got;
+          k[3] = NEVER;
+          step = 2;
+        }
+      }
+      1 => {
+        take_block(f_size[k[4]]);
+        k[1] = got;
+        if got == 0 { fail(0, ERR_MEMORY); return; }
+        k[2] = got + 14;
+        k[3] = got;
+        step = 2;
+        carry(READ, got, f_at[k[4]], f_size[k[4]]);
+      }
+      2 => {
+        let p: u32 = k[2];
+        let dots: u32 = k[3] == NEVER ? p + dib_head(p) : k[3] + g32(k[3] + 10);
+        let section: u1 = call == LoadImage && arg(5)[13] == 1;
+        let bits: u32 = dib_bits(p);
+        let high: u32 = dib_height(p);
+        let h: u32 = high[31] == 1 ? 0 - high : high;
+        draw_window(0, 0, object_handle(14));
+        give_picture(p, dots, 0);
+        make_bitmap(dib_width(p), h, section == 1 || bits == 1 ? bits : o[(SCREEN << 3) + B_BITS], 32);
+        k[0] = got;
+        step = 3;
+        if got == 0 { return; }
+        let i: u32 = object_at(got) << 3;
+        if section == 1 {
+          o[i + B_FLAGS] = o[i + B_FLAGS] | 1;
+          o[i + B_PAL] = 0;
+          if bits <= 8 {
+            take_block(1024);
+            o[i + B_PAL] = got;
+            for n: u32 in 0..256 { p32(got + (n << 2), pal_got[n]); }
+          }
+        }
+        clip_all(0, 0, dib_width(p), h);
+        clip_key = 0;
+        add_job(SRCCOPY | (1 << J_FROM) | (section == 1 ? 1 << J_RAW : 0), object_at(k[0]), 0, 0, dib_width(p), h, 0);
+        job_more(GIVEN, 0, 0, dib_width(p), h, 0);
+      }
+      _ => {
+        if k[1] != 0 { free_block_at(k[1]); }
+        give(k[0]);
+      }
+    }
+  }
+  // An icon: the picture of the group that fits best is drawn, where its mask says so.
+  // Its mask (flags bit 0) and its picture (bit 1), as large as they are when w and h are 0.
+  proc draw_icon(icon: u32, x: u32, y: u32, w: u32, h: u32, flags_n: u32) {
+    if is_kind(icon, O_ICON) == 1 {
+      let q: u32 = object_at(icon) << 3;
+      if o[q + 2] != 0 { draw_icon_at(o[q + 2], x, y, w, h, flags_n); return; }
+      let m: u32 = object_at(o[q]);
+      let c: u32 = object_at(o[q + 1]);
+      let iw: u32 = o[(m << 3) + B_W];
+      // One bitmap with both: the mask above, the picture below.
+      let ih: u32 = c == 0 ? o[(m << 3) + B_H] >> 1 : o[(m << 3) + B_H];
+      icon_jobs(m, c == 0 ? m : c, c == 0 ? ih : 0, iw, ih, x, y, w, h, flags_n);
+      return;
+    }
+    if icon[31:16] != 2 { return; }
+    let name: u32 = (icon >> 2) & 0x3FF;
+    take_resource(0, icon[15:12] == 14 ? 14 : 12, name);
+    if got == 0 { return; }
+    let g: u32 = got;
+    var best: u32 = 0;
+    var id: u32 = 0;
+    for i: u32 in 0..32 {
+      if i < g16(g + 4) {
+        let e: u32 = g + 6 + i * 14;
+        let v: u32 = (g8(e) == w ? 32'd1000 : 32'd0) + min(g16(e + 6), 32) + 1;
+        if v > best { best = v; id = g16(e + 12); }
+      }
+    }
+    take_resource(0, 3, id);
+    if got == 0 { return; }
+    draw_icon_at(got + (icon[15:12] == 14 ? 0 : 4), x, y, w, h, flags_n);
+  }
+  proc draw_icon_at(p: u32, x: u32, y: u32, w: u32, h: u32, flags_n: u32) {     // as a file holds it
+    let ih: u32 = dib_height(p) >> 1;
+    let iw: u32 = dib_width(p);
+    let dots: u32 = p + dib_head(p);
+    give_picture(p, dots, 0);
+    let q: u32 = GIVEN << 3;
+    o[q + B_H] = ih;
+    o[q + B_AT] = dots + row_bytes(iw, dib_bits(p) & 0xFF, 32) * (ih - 1);
+    // The mask is one of the operations' bitmaps of its own: 1 where nothing is drawn.
+    let m: u32 = MASK << 3;
+    o_kind[MASK] = O_BITMAP;
+    o[m + B_W] = iw;
+    o[m + B_H] = ih;
+    o[m + B_PITCH] = 0 - row_bytes(iw, 1, 32);
+    o[m + B_BITS] = 1;
+    o[m + B_PAL] = 0;
+    o[m + B_FLAGS] = 1;
+    o[m + B_AT] = dots + row_bytes(iw, dib_bits(p) & 0xFF, 32) * ih + row_bytes(iw, 1, 32) * (ih - 1);
+    icon_jobs(MASK, GIVEN, 0, iw, ih, x, y, w, h, flags_n);
+  }
+  proc icon_jobs(m: u32, c: u32, low: u32, iw: u32, ih: u32, x: u32, y: u32, w: u32, h: u32, flags_n: u32) {
+    let both: u1 = flags_n[1:0] == 3;
+    if flags_n[0] == 1 {
+      add_job((both == 1 ? 0x88 : SRCCOPY) | (1 << J_FROM), drawn(), x, y, w == 0 ? iw : w, h == 0 ? ih : h, 0);
+      job_more(m, 0, 0, iw, ih, 0);
+    }
+    if flags_n[1] == 1 {
+      add_job((both == 1 ? 0x66 : SRCCOPY) | (1 << J_FROM), drawn(), x, y, w == 0 ? iw : w, h == 0 ? ih : h, 0);
+      job_more(c, 0, low, iw, ih, 0);
+    }
+  }
+  proc copy_picture(h: u32) {  // got: another bitmap like h, or 0
+    got = 0;
+    if is_kind(h, O_BITMAP) == 0 { return; }
+    let i: u32 = object_at(h) << 3;
+    make_bitmap(o[i + B_W], o[i + B_H], o[i + B_BITS], 16);
+    if got == 0 { return; }
+    clip_all(0, 0, 32767, 32767);
+    clip_key = 0;
+    add_job(SRCCOPY | (1 << J_FROM) | (1 << J_RAW), object_at(got), 0, 0, o[i + B_W], o[i + B_H], 0);
+    job_more(i >> 3, 0, 0, o[i + B_W], o[i + B_H], 0);
+  }
+  proc make_icon() {
+    let p: u32 = arg(0);
+    match call {
+      CreateIconIndirect => {
+        draw_window(0, 0, object_handle(14));
+        copy_picture(g32(p + 12));
+        k[0] = got;
+        copy_picture(g32(p + 16));
+        k[1] = got;
+        if k[0] == 0 { give(0); return; }
+        make_object(O_ICON, k[0], k[1], 0);
+        o[(object_at(got) << 3) + 3] = pair(g32(p + 4), g32(p + 8));
+        o[(object_at(got) << 3) + 4] = g32(p);
+        give(got);
+      }
+      CreateIconFromResource | CreateIconFromResourceEx => {
+        if step == 0 {
+          take_block(arg(1));
+          k[0] = got;
+          if got == 0 { give(0); return; }
+          step = 1;
+          carry(MOVE, got, p, arg(1));
+        } else {
+          // The place that points comes before the picture of a cursor.
+          let point: u1 = arg(2) == 0;
+          let hot: u32 = g32(k[0]);
+          if point == 1 { for i: u32 in 0..1048576 { if i * 4 + 4 < arg(1) { p32(k[0] + i * 4, g32(k[0] + i * 4 + 4)); } } }
+          make_object(O_ICON, 0, 0, k[0]);
+          o[(object_at(got) << 3) + 3] = point == 1 ? hot : 0;
+          o[(object_at(got) << 3) + 4] = arg(2);
+          give(got);
+        }
+      }
+      _ => {                   // from two lists of bits
+        let point: u1 = call == CreateCursor;
+        let w: u32 = point == 1 ? arg(3) : arg(1);
+        let h: u32 = point == 1 ? arg(4) : arg(2);
+        let bits: u32 = point == 1 ? 1 : arg(3) * arg(4);
+        match step {
+          0 => {
+            make_bitmap(w, h, 1, 16);
+            k[0] = got;
+            make_bitmap(w, h, bits == 16 ? 16 | F565 : bits, 16);
+            k[1] = got;
+            if k[0] == 0 || k[1] == 0 { give(0); return; }
+            step = 1;
+            carry(MOVE, o[(object_at(k[0]) << 3) + B_AT], arg(5), row_bytes(w, 1, 16) * h);
+          }
+          1 => {
+            step = 2;
+            carry(MOVE, o[(object_at(k[1]) << 3) + B_AT], arg(6), row_bytes(w, bits, 16) * h);
+          }
+          _ => {
+            make_object(O_ICON, k[0], k[1], 0);
+            o[(object_at(got) << 3) + 3] = point == 1 ? pair(arg(1), arg(2)) : 0;
+            o[(object_at(got) << 3) + 4] = point == 1 ? 0 : 1;
+            give(got);
+          }
+        }
+      }
+    }
+  }
+  const MASK: u32 = 26;                // the object that is an icon's mask
+
+  // ----- a program that cannot go on --------------------------------------------------------------------------------
+
+  const WHY_N: u32 = 315;
+  const WHY: u8[WHY_N] = [
+    "The program has ended.;The program called a function of Windows that is not here: ;The program needs more memory than this computer has.;",
+    "The program's calls went too deep.;The program did what a processor refuses.;The file that was given holds no program for Windows.;",
+    "The program needs a library that is not here: ;"
+  ];
+  // Says on the screen why the program stopped.
+  proc say_why() {
+    ended = 0;
+    screen_all = 1;
+    screen_w = 640;
+    screen_h = 200;
+    set_mode(640, 200, 32);
+    draw_window(0, 0, object_handle(14));
+    clip_all(0, 0, 640, 200);
+    dcs[dc + D_TEXT] = 0xFFFFFF;
+    tn[3] = 0;
+    var n: u32 = 1;
+    for j: u32 in 0..WHY_N {
+      if WHY[j] == 59 { n = n + 1; } else if n == zext(why, 32) && WHY[j] != 0 { add_char(3, zext(WHY[j], 16)); }
+    }
+    let of_call: u1 = why == STOP_MISSING && missing == NEVER;
+    let q: u32 = zext(api_name[call], 32);
+    for j: u32 in 0..64 {
+      if of_call == 1 { if n != 0 && API_TEXT[q + j] != 44 { add_char(3, zext(API_TEXT[q + j], 16)); } else { n = 0; } }
+      else if why == STOP_MISSING || why == STOP_LIBRARY { let c: u32 = g8((why == STOP_LIBRARY ? lost : unknown[missing]) + j); if n != 0 && c != 0 { add_char(3, c[15:0]); } else { n = 0; } }
+    }
+    look_of(object_handle(14));
+    text_in(got, 3, 20, 20, 600, 160, 0x10, 1);
+  }
+}
