@@ -549,6 +549,13 @@ body.touch #sound span { display: inline; }
   #sound span { display: inline; }
   #volume { display: none; }
 }
+/* On a phone the bar is one row where it can be, so that the picture is as large as can be. */
+@media (max-width: 480px) {
+  .bar { gap: 6px 4px; }
+  .tool { padding: 0 5px; min-width: 31px; }
+  .bar .field.compact { padding: 0; }
+  .bar .field.compact select { width: 62px; padding: 0 4px; }
+}
 
 /* A field that a phone's keyboard types into: in the page, so that it can have the focus, but not seen. */
 .type { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; pointer-events: none; }
@@ -1248,3 +1255,33 @@ li[data-game] h3 { overflow-wrap: anywhere; }
 .disk-name .note:empty { display: none; }
 #disks-list .state-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .said { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); width: max-content; max-width: calc(100% - 24px); margin: 0; padding: 8px 14px; border-radius: 10px; background: rgb(0 0 0 / 0.78); color: #fff; font-size: 14px; text-align: center; pointer-events: none; }
+
+/* The words that the picture shows, as text: below the picture, or beside it where there is room and the picture is not a wide one. */
+.telling { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 900px; min-width: 0; color: #f2f2f4; }
+.telling-text { max-height: 34svh; overflow-y: auto; overscroll-behavior: contain; padding: 2px 6px; font-size: 17px; line-height: 1.45; overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; border-radius: 6px; }
+.telling-text p { margin: 0 0 6px; white-space: pre-wrap; }
+.telling-none { margin: 0; color: #b8b8be; font-size: 14px; text-align: center; }
+.telling-does { display: flex; gap: 8px; margin: 0; }
+.telling-does .button { background: transparent; color: #d8d8dc; border-color: rgba(255, 255, 255, 0.28); }
+.telling-does .button[aria-pressed="true"] { background: #f2f2f4; color: #0b0b0d; }
+.telling-on .stage { flex-direction: column; gap: 12px; }
+body.telling-on #play #screens { max-height: max(100px, 36svh); }
+@media (min-width: 900px) {
+  .telling-on .stage:not(.wide) { flex-direction: row; align-items: stretch; }
+  .telling-on .stage:not(.wide) #screens { flex: 1 1 0; min-width: 0; }
+  .telling-on .stage:not(.wide) .telling { flex: 0 0 min(36%, 380px); justify-content: center; }
+  .telling-on .stage:not(.wide) .telling-text { flex: 1 1 0; min-height: 200px; max-height: none; }
+  body.telling-on #play .stage:not(.wide) #screens { max-height: max(160px, calc(100svh - 300px)); }
+  body.telling-on.immersive #play .stage:not(.wide) #screens { max-height: calc(100svh - var(--bar)); }
+}
+body.waiting .telling { display: none; }
+@media (orientation: landscape) and (max-height: 560px) {
+  body.touch.has-pad.telling-on .stage { padding: 6px; background: var(--stage); }
+  .telling-on .stage:not(.wide) { flex-direction: row; align-items: stretch; gap: 8px; }
+  .telling-on .stage:not(.wide) #screens { flex: 1 1 0; min-width: 0; }
+  .telling-on .stage:not(.wide) .telling { flex: 1 1 0; justify-content: center; }
+  .telling-on .stage:not(.wide) .telling-text { flex: 1 1 0; max-height: 52svh; font-size: 15px; }
+  body.telling-on #play .stage:not(.wide) #screens { max-height: 70svh; }
+}
+/* Said by a screen reader, and not seen. */
+.unseen { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
