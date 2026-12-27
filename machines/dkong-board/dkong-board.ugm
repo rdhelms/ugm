@@ -41,11 +41,11 @@ component dkong_sound {
   reg count: u3;             // the noise's rises
 
   inst walk_swing: circuit_inverter_oscillator(PART = 2080391, PART_BEYOND = 2288375, SHARE = 3904515724);
-  inst walk_timer: circuit_555(CHARGE = 36485621, DISCHARGE = 99259820);
+  inst walk_timer: circuit_555(DISCHARGE = 99259820);
   inst walk_pulse: circuit_pulse(PART_0 = 1726703, PART_1 = 1844141, PART_2 = 4100677, PART_3 = 4831342, DIVIDED_0 = 2735647959, DIVIDED_1 = 2921746460, DIVIDED_2 = 590779036, DIVIDED_3 = 696104327, HELD_0 = 4754330, HELD_1 = 5765211);
   inst walk_edge: circuit_high_pass(PART = 1699483);
   inst jump_swing: circuit_inverter_oscillator(PART = 1506108, PART_BEYOND = 1514321, SHARE = 4271667293);
-  inst jump_timer: circuit_555(CHARGE = 25650095, DISCHARGE = 69935381);
+  inst jump_timer: circuit_555(DISCHARGE = 69935381);
   inst jump_pulse: circuit_pulse(PART_0 = 4471595, PART_1 = 8937641, DIVIDED_0 = 2147483648, DIVIDED_1 = 4294537842, HELD_0 = 8938534, HELD_1 = 4294967292);
   inst jump_out: circuit_transistor(R1 = 150, R2 = 2828, R3 = 0, CHARGE = 556951062, DISCHARGE = 29941988);
   inst stomp_pulse: circuit_pulse(PART_0 = 4471595, PART_1 = 8937641, DIVIDED_0 = 2147483648, DIVIDED_1 = 4294537842, HELD_0 = 8938534, HELD_1 = 4294967292);
@@ -69,6 +69,8 @@ component dkong_sound {
     walk_swing.step = step;
     walk_timer.step = step;
     walk_timer.control = walk_control;
+    walk_timer.charge = 36485621;
+    walk_timer.held = 0;
     walk_pulse.step = step;
     walk_pulse.low = ~signals[0];
     walk_pulse.shorted = walk_timer.energy > 10066330;
@@ -77,6 +79,8 @@ component dkong_sound {
     jump_swing.step = step;
     jump_timer.step = step;
     jump_timer.control = jump_control;
+    jump_timer.charge = 25650095;
+    jump_timer.held = 0;
     jump_pulse.step = step;
     jump_pulse.low = ~signals[1];
     jump_pulse.shorted = 0;

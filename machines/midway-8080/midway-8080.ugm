@@ -1,0 +1,302 @@
+// Midway's arcade board of 1978 of Space Invaders, as Taito and others also built it, and with COLOUR = 1 Taito's board of 1979 with a colour for each part of the picture: an Intel 8080 (machines/i8080), a picture that is a map of the bits
+// in memory, a Fujitsu MB14241 that shifts what the program draws, and circuits for each sound (machines/sound-circuit).
+//
+// Derived from MAME's mw8080bw.cpp, mw8080bw_v.cpp, mw8080bw_a.cpp, mw8080bw.h, 8080bw.cpp, 8080bw_v.cpp, 8080bw_a.cpp, mb14241.cpp and sn76477.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the 8080, 1.9968 MHz, and 2.5 pixels. A line has 128 ticks, and a frame 262 lines, of which 0 to 223 are shown.
+// - Addresses, of which bit 15 counts for nothing: 0000-1FFF and 4000-5FFF the ROM `maincpu`; 2000-3FFF and 6000-7FFF the 8 KiB of RAM. The RAM from 2400 on is the picture: each line 32 bytes, bit 0 of each the leftmost.
+// - The beam's lines 96 and 224 interrupt the 8080, with RST 1 and RST 2, if it allows interrupts at that time; its acknowledge ends the request.
+// - Ports read: 0, 1 and 2 the controls, 3 the shifter. Ports written: 2 how far to shift, in bits 2..0; 4 a byte that moves into the shifter; 3 and 5 the sounds; 6 the watchdog, which is not described. With COLOUR = 0 only bits 2..0 of
+//   a port's number count, and to read also not bit 2.
+// - The shifter holds 15 bits. A byte comes in at the higher end, and what was there moves 8 bits down. Shifted by n, it reads as the 8 bits that begin n below the highest.
+// - The picture is turned in the cabinet: the beam's lines are its columns, from left to right, and each goes from the bottom to the top, 260 pixels. With COLOUR = 0 what is lit is white and comes 4 pixels late, so
+//   that 4 dark ones begin a line. With COLOUR = 1 each 8 x 8 pixels have a colour of 3 bits (0 red, 1 blue, 2 green) from the ROM `proms`, where port 5's bit 5 chooses between two maps; while port 3's bit 2 is 1, all is red.
+// - The sounds, port 3: bit 0 the saucer, 1 a shot, 2 an explosion, 3 a hit invader, 4 a further base, 5 at 0 mutes all. Port 5: bits 0 to 3 the invaders' steps, 4 the saucer hit.
+// - The cabinet stands upright and has one set of controls, which both players use in turn: player 1's.
+//
+// Taito's own boards with COLOUR = 1 have some other values of parts in the circuits of the sounds, which MAME does not know: they sound here as Midway's.
+
+// The circuits, at 48000 samples a second.
+component invaders_sound {
+  in step: u1;
+  in saucer: u1;
+  in shot: u1;
+  in explosion: u1;
+  in hit: u1;
+  in base: u1;
+  in steps: u4;
+  in saucer_hit: u1;
+  out level: u32;          // 32768 for the loudest that a sample can be, two's complement
+
+  const FULL: u32 = 23 * (CIRCUIT_VOLT >> 1);   // 11.5 V, an amplifier's output
+  // How far the steps' timer charges in a sample, by which of its four resistors have power.
+  const STEPS: u32[16] = [0, 7773694, 6252681, 8922029, 5695487, 8773308, 7969403, 9481500, 5110014, 8630619, 7741667, 9396775, 7446665, 9292331, 8754913, 9804891];
+
+  reg shifter: u17 = 0x1FFFF;
+  reg shifter_part: u16;
+  reg beeps: u7;
+  reg shot_gate: u32;      // capacitors: how loud the shot and the explosion are
+  reg explosion_gate: u32;
+
+  // The saucer: Texas Instruments' SN76477, of which a slow oscillator moves the pitch of another.
+  inst slow: circuit_swing;
+  inst siren: circuit_swing;
+
+  inst saucer_ramp: circuit_norton_ramp(RISE = 894785, FALL = 4020);
+  inst saucer_slow: circuit_swing;
+  inst saucer_wave: circuit_swing;
+
+  inst steps_timer: circuit_555(DISCHARGE = 11913910, HIGH = 57042534, FROM = 73819750);
+  inst steps_first: circuit_low_pass(PART = 186222005);
+  inst steps_second: circuit_low_pass(PART = 44507033);
+
+  inst base_timer: circuit_555(DISCHARGE = 1903376);
+
+  inst hit_pulse: circuit_norton_pulse(CHARGE = 1789197, DISCHARGE = 894692);
+  inst hit_ramp: circuit_norton_ramp(RISE = 19037976, FALL = 8552);
+  inst hit_slow: circuit_swing;
+  inst hit_wave: circuit_swing;
+
+  inst explosion_pulse: circuit_norton_pulse(CHARGE = 81343, DISCHARGE = 40672);
+  inst explosion_first: circuit_low_pass(PART = 156847372);
+  inst explosion_second: circuit_low_pass(PART = 71557266);
+
+  inst shot_pulse: circuit_norton_pulse(CHARGE = 178953, DISCHARGE = 89478);
+  inst shot_ramp: circuit_norton_ramp(RISE = 40672039, FALL = 12180);
+  inst shot_hiss: circuit_high_pass(PART = 672718);
+  inst shot_wave: circuit_swing;
+  inst shot_edge: circuit_high_pass(PART = 556951062);
+
+  inst amplifier: circuit_high_pass(PART = 8938534);
+
+  comb {
+    let noise: u32 = shifter[12] == 1 ? 12 * CIRCUIT_VOLT : 32'd0;
+
+    slow.step = step;
+    slow.low = 5536481;
+    slow.high = 39762002;
+    slow.up = 9914;
+    slow.down = 10755;
+    siren.step = step;
+    siren.low = 5536481;
+    siren.high = slow.level + 5872026;
+    siren.up = 1303985;
+    siren.down = 1303985;
+
+    saucer_ramp.step = step;
+    saucer_ramp.level = saucer_hit == 1 ? 12 * CIRCUIT_VOLT : 32'd0;
+    saucer_slow.step = step;
+    saucer_slow.low = 20691900;
+    saucer_slow.high = 181473553;
+    saucer_slow.up = 41608;
+    saucer_slow.down = 40195;
+    saucer_wave.step = step;
+    saucer_wave.low = 14092861;
+    saucer_wave.high = 145290691;
+    saucer_wave.up = circuit_part(circuit_over_input(saucer_slow.level), 214683555);
+    saucer_wave.down = circuit_part(circuit_over_input(saucer_slow.level), 190379756);
+    let saucer_end: u32 = circuit_norton_output(circuit_over_input(saucer_ramp.result) - circuit_over_input(saucer_wave.rises == 1 ? 32'd0 : FULL) - 48591789);
+
+    steps_timer.step = step;
+    steps_timer.control = 55924053;
+    steps_timer.charge = STEPS[steps];
+    steps_timer.held = 0;
+    steps_first.step = step;
+    steps_first.level = steps_timer.energy;
+    steps_second.step = step;
+    steps_second.level = steps_first.result;
+
+    base_timer.step = step;
+    base_timer.control = 55924053;
+    base_timer.charge = 608654;
+    base_timer.held = ~base;
+    let base_end: u32 = base == 1 && base_timer.high == 1 && beeps < 50 ? 32'd57042534 : 32'd0;
+
+    hit_pulse.step = step;
+    hit_pulse.level = hit == 1 ? 5 * CIRCUIT_VOLT : 32'd0;
+    hit_ramp.step = step;
+    hit_ramp.level = hit_pulse.result;
+    hit_slow.step = step;
+    hit_slow.low = 20691900;
+    hit_slow.high = 181473553;
+    hit_slow.up = 3804583;
+    hit_slow.down = 40195;
+    hit_wave.step = step;
+    hit_wave.low = 14092861;
+    hit_wave.high = 145290691;
+    hit_wave.up = circuit_part(circuit_over_input(hit_slow.level), 305761426);
+    hit_wave.down = circuit_part(circuit_over_input(hit_slow.level), 271146925);
+    let hit_end: u32 = circuit_norton_output(circuit_over_input(hit_ramp.result) - circuit_times(circuit_over_input(hit_wave.level), 24273419) - 48591789);
+
+    explosion_pulse.step = step;
+    explosion_pulse.level = explosion == 1 ? 5 * CIRCUIT_VOLT : 32'd0;
+    explosion_first.step = step;
+    explosion_first.level = circuit_norton_output(circuit_over_input(explosion_gate) - circuit_over_input(noise) - 48591789);
+    explosion_second.step = step;
+    explosion_second.level = explosion_first.result;
+
+    shot_pulse.step = step;
+    shot_pulse.level = shot == 1 ? 5 * CIRCUIT_VOLT : 32'd0;
+    shot_ramp.step = step;
+    shot_ramp.level = shot_pulse.result;
+    let fallen: u32 = circuit_over_input(shot_ramp.result);
+    shot_hiss.step = step;
+    shot_hiss.level = noise;
+    // the current that lowers its pitch
+    let drain: u32 = 2591580 + circuit_part(circuit_over_input(circuit_part(shot_hiss.result, 1065668577)), 155107703) + circuit_part(fallen - (CIRCUIT_VOLT >> 1), 82165735);
+    shot_wave.step = step;
+    shot_wave.low = 114298597;
+    shot_wave.high = 163410084;
+    shot_wave.up = 11650844 - drain;
+    shot_wave.down = drain;
+    let shot_first: u32 = circuit_norton_output(circuit_times(circuit_over_input(fallen), 19989874) - circuit_over_input(shot_wave.rises == 1 ? FULL : 32'd0) - 40016767);
+    shot_edge.step = step;
+    shot_edge.level = circuit_norton_output(circuit_over_input(shot_gate) - circuit_over_input(shot_first) - 40016767);
+
+    amplifier.step = step;
+    amplifier.level = 0 - (sar(saucer_end, 1) + circuit_part(steps_second.result, 3508960209) * 12 + circuit_part(base_end, 2863311531) + sar(hit_end, 1) + circuit_part(explosion_second.result, 3728270222) * 8 + circuit_part(shot_edge.result, 2863311531));
+    let siren_end: u32 = saucer == 0 ? 32'd0 : siren.rises == 1 ? 32'd6287 : 0 - 32'd5344;
+    level = siren_end + sar(sext(amplifier.result, 64) * 1250, 24)[31:0];
+  }
+
+  tick {
+    if step == 1 {
+      if shifter_part >= 48000 - 7515 {
+        shifter_part = shifter_part - (48000 - 7515);
+        shifter = cat(shifter[15:0], shifter[4] ^ shifter[16]);
+      } else {
+        shifter_part = shifter_part + 7515;
+      }
+      beeps = beeps == 99 ? 7'd0 : beeps + 1;
+      shot_gate = shot == 1 ? circuit_toward(shot_gate, 73703117, 809024338) : circuit_toward(shot_gate, CIRCUIT_VOLT >> 1, 1597533);
+      explosion_gate = explosion_pulse.result != 0 ? circuit_toward(explosion_gate, 180342915, 9069844) : circuit_toward(explosion_gate, CIRCUIT_VOLT >> 1, 131584);
+    }
+  }
+}
+
+component space_invaders(COLOUR: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  mem maincpu: u8[24576];
+  mem proms: u8[2048];
+  mem wiring: u8[32];
+
+  mem ram: u8[8192];
+  mem screen: u24[58240];
+
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst cpu: i8080;
+  inst voice: invaders_sound;
+
+  reg along: u7;
+  reg line: u9 = 224;
+  reg starts: u1;
+  reg interrupts: u1;
+  reg sample: u21;
+  reg shifted: u15;
+  reg shift: u3;
+  reg first_sounds: u8;
+  reg second_sounds: u8;
+
+  wire frame: u1;
+  wire read: u8;
+  wire step: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 1996800);
+  host video screen(memory = screen, width = 224, height = 260, frame = frame);
+  host audio sound(samples = 48000, seconds = 1, strobe = step, channels = [sound]);
+  host media maincpu(memory = maincpu);
+  host media proms(memory = proms);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+
+  // Draws the line y, and what the shift register that gives the pixels has left at its end.
+  proc draw(y: u8) {
+    for column: u6 in 0..32 {
+      let row: u8 = y + 32;
+      let bits: u8 = ram[cat(row, column[4:0])];
+      let hue: u8 = first_sounds[2] == 1 ? 8'd1 : proms[cat(second_sounds[5], row[7:3], column[4:0])];
+      let lit: u24 = COLOUR == 0 ? 24'hFFFFFF : cat(hue[0] == 1 ? 8'hFF : 8'h00, hue[2] == 1 ? 8'hFF : 8'h00, hue[1] == 1 ? 8'hFF : 8'h00);
+      for i: u4 in 0..8 {
+        let x: u9 = cat(1'b0, column[4:0], i[2:0]) + (COLOUR == 0 ? 9'd4 : 9'd0);
+        screen[(259 - zext(x, 16)) * 224 + zext(y, 16)] = (bits >> i[2:0])[0] == 1 ? lit : 24'd0;
+      }
+    }
+  }
+
+  comb {
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    frame = starts;
+    step = sample + 48000 >= 1996800;
+
+    let a: u16 = cpu.addr;
+    read = a[13] == 1 ? ram[a[12:0]] : maincpu[cat(a[14], 1'b0, a[12:0])];
+    let port: u8 = COLOUR == 1 ? a[7:0] : zext(a[1:0], 8);
+    let result: u15 = shifted >> ~shift;
+    cpu.int = interrupts;
+    cpu.clock_enable = 1;
+    cpu.reset = 0;
+    cpu.din = cpu.status[1:0] == 3 ? (line >= 224 ? 8'hD7 : 8'hCF)
+      : cpu.status == 0x42 ? (port == 0 ? panel.switches[7:0] : port == 1 ? panel.switches[15:8] : port == 2 ? panel.switches[23:16] : port == 3 ? result[7:0] : 8'h00)
+      : read;
+
+    voice.step = step;
+    voice.saucer = first_sounds[0];
+    voice.shot = first_sounds[1];
+    voice.explosion = first_sounds[2];
+    voice.hit = first_sounds[3];
+    voice.base = first_sounds[4];
+    voice.steps = second_sounds[3:0];
+    voice.saucer_hit = second_sounds[4];
+    let level: u32 = voice.level;
+    sound = first_sounds[5] == 0 ? 16'd0 : level + 32768 < 65536 ? level[15:0] : level[31] == 1 ? 16'h8000 : 16'h7FFF;
+  }
+
+  // At power-on the beam is at the start of the vertical blank.
+  tick {
+    let a: u16 = cpu.addr;
+    let d: u8 = cpu.data;
+    if cpu.wr == 1 {
+      if cpu.status == 0x10 {
+        let port: u8 = COLOUR == 1 ? a[7:0] : zext(a[2:0], 8);
+        if port == 2 {
+          shift = d[2:0];
+        } else if port == 3 {
+          first_sounds = d;
+        } else if port == 4 {
+          shifted = cat(d, shifted[14:8]);
+        } else if port == 5 {
+          second_sounds = d;
+        }
+      } else if a[13] == 1 {
+        ram[a[12:0]] = d;
+      }
+    }
+    if cpu.status[1:0] == 3 && cpu.dbin == 1 {
+      interrupts = 0;
+    }
+
+    sample = step == 1 ? sample + 48000 - 1996800 : sample + 48000;
+
+    starts = 0;
+    if along == 127 {
+      along = 0;
+      line = line == 261 ? 9'd0 : line + 1;
+      if line < 224 {
+        draw(line[7:0]);
+      }
+      starts = line == 224;
+      if line == 96 || line == 224 {
+        interrupts = cpu.inte;
+      }
+    } else {
+      along = along + 1;
+    }
+  }
+}

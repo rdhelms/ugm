@@ -1,0 +1,52 @@
+{
+  "machine": "i8080",
+  "original": false,
+  "claims": [
+    {
+      "id": "every-opcode-matches-singlesteptests",
+      "subject": "i8080",
+      "statement": "On the WebAssembly tier (src/wasm.ts), every one of the 256 opcodes in the smaller set of the SingleStepTests 8080 corpus (v1/minimal/core, 33207 cases) matches every case: the pins SYNC, DBIN, WR, WAIT and INTE in each state of the instruction and in the first three of the next; in states T1 to T3 of each machine cycle that the outside sees, but for a halt's, the address and, where the corpus gives a byte, the data; and after the instruction every register, whether interrupts are enabled, the memory and the port. Its publisher made the cases with software, says that no original 8080 was used, and compared all of them with vm80a, a Verilog description of the KR580VM80A, a copy of the 8080. No case has an interrupt, a held clock or a reset. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "SingleStepTests 8080",
+        "url": "https://github.com/SingleStepTests/8080",
+        "revision": "f7393cdb2aa4e4509e43c64ef1637ce60a4e7d7b",
+        "licence": "MIT",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "its publisher's test generator, whose results the publisher compared with vm80a (README.md in its repository)",
+          "url": "https://github.com/SingleStepTests/8080/blob/f7393cdb2aa4e4509e43c64ef1637ce60a4e7d7b/README.md"
+        }
+      },
+      "check": "i8080-singlesteptests",
+      "expect": {
+        "unit": "opcode",
+        "total": 256,
+        "passing": 256
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "i8080",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), i8080 runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that i8080 uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs i8080). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "i8080-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "machine": "midway-8080",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame-midway-8080",
+      "subject": "space_invaders",
+      "statement": "On the WebAssembly tier (src/wasm.ts), all 5 runs of checks/midway-8080-mame.ts, UGM's own programs run from power-on as the files of the games' sets, give exactly what MAME's own driver for these boards gives for them: every frame's picture as the monitor shows it, and after the last frame all 8 KiB of memory. Two draw 130 frames, one on the board of Space Invaders and one on that of Space Invaders Part II, with random pictures, colours, maps and turns to red. Three, one of them on the board of Space Invaders with colours, have the controls, held at random, read, and the shifter given random bytes and read at random shifts, in both of the board's interrupts. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for these boards (src/mame/midw8080/8080bw.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/8080bw.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's 8080bw.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/8080bw.cpp"
+        }
+      },
+      "check": "midway-8080-mame",
+      "expect": {
+        "unit": "run",
+        "total": 5,
+        "passing": 5
+      }
+    },
+    {
+      "id": "sounds-like-mame-midway-8080",
+      "subject": "space_invaders",
+      "statement": "On the WebAssembly tier (src/wasm.ts), each of the 10 sounds of checks/midway-8080-sound-mame.ts that the board of Space Invaders makes (the saucer, the shots, the explosions, the hit invaders, the further base, the four steps and the saucer hit) has, from 0.1 s to 2 s after power-on, a loudness and a brightness within 10% of those of the same sound in MAME's own driver for this board. checks/heard-mame.ts defines both measures. The samples are not equal to MAME's: the circuits are analogue, and MAME computes them in floating-point numbers. For the boards with colours MAME plays recordings instead of most of these circuits, so their sounds are compared with nothing. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's driver for this board (src/mame/midw8080/mw8080bw_a.cpp), built by test/mame.ts and run as the boards' sets",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/mw8080bw_a.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the measures of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's mw8080bw_a.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/midw8080/mw8080bw_a.cpp"
+        }
+      },
+      "check": "midway-8080-sound-mame",
+      "expect": {
+        "unit": "sound",
+        "total": 10,
+        "passing": 10
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "space_invaders",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), space_invaders runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that space_invaders uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs space_invaders). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "midway-8080-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

@@ -141,6 +141,7 @@ import { pacmanMame } from './pacman-mame.ts';
 import { ay38910Mame, ay38914Mame, ym2149Mame } from './ay38910-mame.ts';
 import { cp1610Mame } from './cp1610-mame.ts';
 import { i8048Mame } from './i8048-mame.ts';
+import { i8080SingleStep } from './i8080-singlesteptests.ts';
 import { i8244Mame } from './i8244-mame.ts';
 import { v810Mame } from './v810-mame.ts';
 import { v810Results } from './v810-results.ts';
@@ -194,6 +195,8 @@ import { exidy6502Mame } from './exidy-6502-mame.ts';
 import { gridleeMame } from './gridlee-mame.ts';
 import { ladyBugMame } from './lady-bug-mame.ts';
 import { mcr3Mame } from './mcr3-mame.ts';
+import { midway8080Mame } from './midway-8080-mame.ts';
+import { midway8080SoundMame } from './midway-8080-sound-mame.ts';
 import { mcrMame } from './mcr-mame.ts';
 import { iremM72Mame } from './irem-m72-mame.ts';
 import { k052001Mame } from './k052001-mame.ts';
@@ -300,6 +303,7 @@ export const CHECKS: Check[] = [
   ay38914Mame,
   cp1610Mame,
   i8048Mame,
+  i8080SingleStep,
   i8244Mame,
   odyssey2TestCard,
   virtualBoyPicture,
@@ -389,6 +393,8 @@ export const CHECKS: Check[] = [
   gridleeMame,
   ladyBugMame,
   mcr3Mame,
+  midway8080Mame,
+  midway8080SoundMame,
   mcrMame,
   iremM72Mame,
   konami052001Mame, konami053251Mame, konamiTmntMame,
