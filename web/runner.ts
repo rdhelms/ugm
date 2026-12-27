@@ -251,6 +251,8 @@ function lensesFor(d: Design, texts: string[]): { lenses: Lenses | null; error: 
   return { lenses: null, error: null };
 }
 
+let starting = false; // whether the page is still to send some of what the open machine starts or goes on with (protocol.ts, 'ready')
+
 // With `carry`, the new Session starts from the state of the open one wherever the two descriptions have the same
 // registers and memories (state.ts `carryState`), so that an edit to a running description applies where it is.
 async function open(sources: Source[], root: string | null, known: string[] | null, choice: TierChoice, lensTexts: string[], labels: Labels, carry: boolean, ruled: string | null): Promise<void> {
@@ -291,6 +293,7 @@ async function open(sources: Source[], root: string | null, known: string[] | nu
   tier = t.tier;
   identify(whole);
   startSession(null);
+  starting = true;
   let carried = 0;
   if (before) {
     // A state edit is not an input, so the carried state starts a new Session (see `write`).
@@ -1635,10 +1638,12 @@ async function handle(m: ToRunner): Promise<void> {
         notTogether();
         return write(m.contents);
       case 'run':
+        if (starting) return;
         return resume();
       case 'pause':
         return pause();
       case 'step':
+        if (starting) return;
         halt();
         if (!replaying) takeOver();
         takeWanted();
@@ -1653,6 +1658,7 @@ async function handle(m: ToRunner): Promise<void> {
         speakers.set(m.name, m.port);
         return;
       case 'ready':
+        starting = false;
         return send({ t: 'ready', of: m.of });
       case 'speed':
         speed = m.factor;

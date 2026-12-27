@@ -2910,10 +2910,20 @@ describe('how a person played a game', () => {
 
     // A game that starts with a save cannot be given; started afresh, it can.
     await openPanel(page, '#files-panel');
+    // Run is pressed as soon as the machine is open again, before the page has read the save to put in it.
+    await page.evaluate(() => {
+      const status = document.getElementById('status')!;
+      new MutationObserver((_, observer) => {
+        if (status.dataset.tick !== '0') return;
+        observer.disconnect();
+        document.getElementById('run')!.click();
+        document.body.dataset.pressed = 'run';
+      }).observe(status, { attributeFilter: ['data-tick'] });
+    });
     await page.setInputFiles('input[data-save]', { name: 'mine.sav', mimeType: 'application/octet-stream', buffer: Buffer.alloc(8192, 7) });
-    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) < 1000);
-    await page.click('#run');
+    await page.waitForSelector('body[data-pressed]');
     await ready(page);
+    await page.waitForSelector('#status[data-running="true"]', { state: 'attached' });
     await page.click('#play-share');
     await page.waitForSelector('#play-said:has-text("what you had saved")');
     await page.click('#play-afresh');

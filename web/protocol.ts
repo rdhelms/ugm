@@ -138,7 +138,9 @@ export type ToRunner =
   | { t: 'run' }
   | { t: 'pause' }
   | { t: 'step'; ticks: number; untilFrame: boolean }
-  // Answered with 'ready', once the machine has taken all that the page sent before it. of: the opening that it is about.
+  // The machine just opened has been sent all that it starts or goes on with, such as its saves: until then a 'run' or a
+  // 'step' does nothing, since a tick before that would be a game without them. Answered with 'ready', once it has taken all
+  // of that. of: the opening that it is about.
   | { t: 'ready'; of: number }
   | { t: 'speed'; factor: number | null } // null: as fast as the host can run
   | { t: 'input'; name: string; value: bigint }

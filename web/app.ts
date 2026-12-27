@@ -310,11 +310,11 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   post({ t: 'speed', factor: speedFactor() });
   post({ t: 'rewind-budget', bytes: rewindBudget() });
   post({ t: 'run-ahead', frames: Number(el<HTMLSelectElement>('run-ahead').value) });
+  post({ t: 'ready', of });
   if (wantRunning) post({ t: 'run' });
   else requestView();
   el('together-panel').hidden = padsOf(info).length < 2 && room === null && roomAsked === null;
   if (room && together.hello) void answerHello();
-  post({ t: 'ready', of });
   // What a game loaded includes all that its machine loads when it is opened by itself.
   void keepOpened([...new Set([openedAt, location.search, ...(o.game ? [playAddress(o.game.machine)] : [])])].filter((a) => a !== ''), [...loadedHere(), ...loaded]);
   void renderAlike(o); // after that, so that the pictures it loads are not kept as the game's
