@@ -158,7 +158,10 @@ function open(sources: Source[], label: string, root: string | null = null, cont
   el('about-game').textContent = about ?? '';
   document.title = `${game?.name ?? label}${game?.changed ? `, ${game.changed.name}` : ''} · Play · UGM`;
   showWatch(null);
-  if (document.body.classList.contains('waiting')) el('needs').replaceChildren(make('span', { role: 'status' }, 'Starting…')); // until renderNeeds
+  if (document.body.classList.contains('waiting')) {
+    el('needs').replaceChildren(make('span', { className: 'starting', role: 'status' }, 'Starting…')); // until renderNeeds
+    el('needs').hidden = false;
+  }
   opening = { sources, lensFiles, label, content, roots, game, fill: more.fill ?? null, resume: more.resume ?? false };
   const chosen = root ?? roots?.[0] ?? null;
   showRoots(roots ?? [], chosen);
@@ -274,7 +277,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   // What a description without a video output does is seen in its state.
   if (info.video.length === 0) openPanel('state-panel');
   buildPointers(info);
-  await buildSpeakers(info);
+  buildSpeakers(info);
   await bindControls(info, root);
   bringGame();
   setupError = fill && await fillStorages(o, fill);
@@ -611,7 +614,9 @@ window.addEventListener('resize', refit);
 const sized = new ResizeObserver(refit);
 for (const e of [el('play'), bar]) sized.observe(e);
 
-async function buildSpeakers(info: HostInfo): Promise<void> {
+// Makes a speaker for each audio output. The machine runs without waiting for them, and without those that this browser does not
+// give.
+function buildSpeakers(info: HostInfo): void {
   for (const s of speakers.values()) void s.context.close();
   speakers = new Map();
   for (const a of info.audio) {
@@ -625,21 +630,29 @@ async function buildSpeakers(info: HostInfo): Promise<void> {
     const gain = context.createGain();
     gain.gain.value = loudness();
     speakers.set(a.name, { context, gain });
-    await context.audioWorklet.addModule(new URL('./speaker.js', import.meta.url));
-    const node = new AudioWorkletNode(context, 'ugm-speaker', {
-      numberOfInputs: 0,
-      numberOfOutputs: 1,
-      outputChannelCount: [a.channels.length],
-      processorOptions: { rate, channels: a.channels.length },
+    connectSpeaker(a, rate, context, gain).catch(() => {
+      if (speakers.get(a.name)?.context !== context) return; // another machine's speakers have taken its place
+      speakers.delete(a.name);
+      updateSoundButton();
     });
-    node.connect(gain);
-    gain.connect(context.destination);
-    // The runner sends the samples to the speaker itself, past this page, which can be busy.
-    const { port1, port2 } = new MessageChannel();
-    node.port.postMessage({ from: port1 }, [port1]);
-    post({ t: 'speaker', name: a.name, port: port2 }, [port2]);
   }
   updateSoundButton();
+}
+async function connectSpeaker(a: HostInfo['audio'][number], rate: number, context: AudioContext, gain: GainNode): Promise<void> {
+  await context.audioWorklet.addModule(new URL('./speaker.js', import.meta.url));
+  if (speakers.get(a.name)?.context !== context) return;
+  const node = new AudioWorkletNode(context, 'ugm-speaker', {
+    numberOfInputs: 0,
+    numberOfOutputs: 1,
+    outputChannelCount: [a.channels.length],
+    processorOptions: { rate, channels: a.channels.length },
+  });
+  node.connect(gain);
+  gain.connect(context.destination);
+  // The runner sends the samples to the speaker itself, past this page, which can be busy.
+  const { port1, port2 } = new MessageChannel();
+  node.port.postMessage({ from: port1 }, [port1]);
+  post({ t: 'speaker', name: a.name, port: port2 }, [port2]);
 }
 
 function updateSoundButton(): void {
@@ -675,7 +688,7 @@ void store.get<{ value: number; off: boolean }>('volume').then((v) => {
 });
 
 function resumeSound(): void {
-  for (const s of speakers.values()) if (s.context.state === 'suspended') void s.context.resume().then(updateSoundButton);
+  for (const s of speakers.values()) if (s.context.state === 'suspended') s.context.resume().then(updateSoundButton, () => {}); // closed meanwhile, with its machine
 }
 
 // ----- messages from the worker ----------------------------------------------------------------------------------
@@ -2093,7 +2106,9 @@ window.addEventListener('blur', () => {
   touch.releaseAll();
   controls?.releaseAll();
 });
-window.addEventListener('pointerdown', resumeSound);
+// A browser lets a page sound once the person has done something in it, which a mouse does as it goes down on the page and a
+// finger only as it leaves it.
+for (const done of ['pointerdown', 'pointerup', 'touchend']) window.addEventListener(done, resumeSound, true);
 const pollPads = () => {
   pollGamepads();
   requestAnimationFrame(pollPads);
@@ -2893,17 +2908,20 @@ const began = (): boolean => Number(el('status').dataset.tick ?? 0) > 0;
 function leaveGame(then: () => void = () => {}): void {
   if (work) return void keepPicture().then(then, then);
   if (!opened?.game || opened.game.play || !began() || together.plan || !sameChanges(applied?.mod ?? null, opened.game.changed?.mod ?? null)) return then();
-  leaving = { then, pictureKept: keepPicture() };
+  leaving = { then, pictureKept: keepPicture().catch(() => {}) }; // a game is left without its picture where that cannot be kept
   post({ t: 'snapshot', left: true });
 }
 async function keepLeft(state: SaveState): Promise<void> {
   const left = leaving;
   leaving = null;
-  await written;
-  const game = left?.at ?? opened?.game;
-  if (game && opened?.design === state.design) await store.put(keyOf.left(game), { saved: Date.now(), state } satisfies Kept);
-  await left?.pictureKept;
-  left?.then();
+  try {
+    await written;
+    const game = left?.at ?? opened?.game;
+    if (game && opened?.design === state.design) await store.put(keyOf.left(game), { saved: Date.now(), state } satisfies Kept);
+    await left?.pictureKept;
+  } finally {
+    left?.then();
+  }
 }
 // The game's picture, as its first screen shows it, unless that is all of one colour.
 async function pictureNow(): Promise<Picture | null> {
@@ -4189,7 +4207,7 @@ function showWatch(now: 'on' | 'over' | null): void {
 function skipping(on: boolean): void {
   el<HTMLButtonElement>('watch-skip').disabled = on;
   el('watch-skip').textContent = on ? 'Skipping…' : 'Skip to the end';
-  post({ t: 'speed', factor: on ? null : speedFactor() });
+  if (opened) post({ t: 'speed', factor: on ? null : speedFactor() }); // with nothing open yet, onOpened tells it
 }
 function watchTo(tick: number, watching: boolean): void {
   const play = opened?.game?.play;

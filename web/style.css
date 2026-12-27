@@ -387,7 +387,8 @@ body[data-view] #loading, #error:not([hidden]) ~ #loading { display: none; }
 /* The place that the picture will take, so that nothing moves when it comes. */
 body[data-view="player"]:not([data-ready]) .stage:has(#screens:empty) { min-height: min(75vw, max(216px, calc(100svh - 300px))); }
 body[data-view="player"]:not([data-ready]) #error[hidden] ~ #player .stage::after { content: "Starting…"; position: absolute; color: #b8b8be; font-size: 15px; animation: appear 0.2s 0.5s backwards; }
-body[data-view="player"].waiting .stage::after { display: none; }
+body[data-view="player"].waiting .stage::after, #error:not([hidden]) ~ #player .starting { display: none; } /* what waits for a file says it in .needs */
+.starting { color: var(--muted); animation: appear 0.2s 0.5s backwards; }
 .player-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 20px 0 16px; }
 .back { font-size: 14px; font-weight: 500; }
 .back::before { content: "‹ "; }
