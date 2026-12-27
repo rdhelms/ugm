@@ -81,7 +81,7 @@ export function sortFiles(all: Setups, setup: Setup, lacks: readonly string[], f
   const fits = (file: OpenedFile, storage: string): number => {
     const st = setup.storages[storage];
     if (st.file !== null) return isFile(all.files[st.file], file.bytes) ? 4 : 0;
-    const met = st.knownBy.filter((c) => meets(c, file.name, file.bytes));
+    const met = st.knownBy.filter((c) => meets(c, file.name, file.bytes, file.holds));
     return Math.max(0, ...met.map((c) => (fixedBytes(c) > 0 ? 3 : c.named !== null && st.sameForEveryGame ? 2 : 1)));
   };
   const own: Record<string, OpenedFile> = {};
