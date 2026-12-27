@@ -117,6 +117,8 @@ export const MACHINES = [
   'jaguar',
   'jaguar-jerry',
   'jaguar-tom',
+  'java',
+  'java-phone',
   'jpeg',
   'k005289',
   'k007232',

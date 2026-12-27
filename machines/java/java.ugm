@@ -1,0 +1,280 @@
+// The Java virtual machine (The Java Virtual Machine Specification), for programs of class files up to version 49, those of the
+// years before 2011, whose instructions it has all but `jsr` and `ret`. Around it stands a device with an archive of classes, such
+// as a phone (machines/java-phone).
+//
+// The class library is not here. It is itself a program in Java, in the archive `library`, whose methods that only a machine can
+// carry out are marked with a number (the attribute At): natives.ugm has those that every such machine needs, and the device has
+// the others.
+//
+// Classes (classes.ugm). A class is looked for when an instruction first needs it, in the library and then in the program's
+// archive, and is kept as its file is, in `bytes`. A file that is not valid is not detected: what it does is not described.
+//
+// Code (code.ugm). When a method is first called, its instructions, which work on a stack, are turned into words of `code` that
+// name the places of the values that they work on. An instruction that names a class, field or method is a word that finds it when
+// it first runs, and is then replaced by one that knows it.
+//
+// Time. The specification gives instructions no duration. A tick runs up to STEPS words; the threads take turns, and when all of
+// them wait, nothing runs until one has waited long enough.
+//
+// Values. Each thread has its part of `stack`, of 64 bits for a value: an int is in the lower half, with zeros above it, a long or
+// double is in the first of its two places, and a reference has the mark TAG above the address of its object.
+//
+// Objects (here). `heap` has 32 bits in a word, and an object at an even address: a word with its class in bits 11..0, the thread
+// that holds its monitor (16..12) and how many times (23..17); then its fields, in the order of the classes that declare them, each
+// in one word or two. An array has its length and then its elements, packed. Objects that nothing refers to are found when no
+// room is left: whatever could be a reference to an object in `stack` is taken for one.
+
+component java(
+  STEPS: u32 = 64,           // words in a tick
+  RATE: u32 = 352800,        // ticks in a second
+  ARCHIVE: u32 = 4194304,    // bytes of the program's archive
+  LIBRARY_ROOM: u32 = 524288,     // and of the library's
+  BYTES: u32 = 2097152,      // of the classes, unpacked
+  HEAP: u32 = 4194304,       // words
+  THREADS: u32 = 32,
+  FRAMES: u32 = 8192,        // the values that each thread has room for
+  CODE: u32 = 18,            // 2^CODE words of code
+  CLASSES: u32 = 4096,
+  CLASS: u32 = 12            // its number's bits
+) {
+  // ----- what the device gives
+
+  mem archive: u8[ARCHIVE];
+  in archive_n: u32;
+  mem library: u8[LIBRARY_ROOM];
+  in library_n: u32;
+  in time: u64;                   // milliseconds since 1970 when the machine starts
+
+  // An event that the device has, for the library's method `event`, until the machine has taken it.
+  reg event: u32;
+  reg event_on: u1;
+
+  // What a method of the device's asks: while `doing` is ASK, the device carries out the method `asked`, whose arguments are
+  // in `stack` at `ask_at`, writes the result there, and then RUN to `doing`. For a new array it writes the class (`make_class`)
+  // and the length (`make_n`), and MAKE to `doing`, which is ASK again when `made` is its address (0: there is no room).
+  reg doing: u3;
+  const OFF: u3 = 0;
+  const RUN: u3 = 1;
+  const REST: u3 = 2;             // every thread waits
+  const UNPACK: u3 = 3;           // a file of the archive is unpacked
+  const ASK: u3 = 4;
+  const MAKE: u3 = 5;
+  const ENDED: u3 = 6;
+  reg asked: u8;
+  reg ask_at: u32;
+  reg make_class: u32;
+  reg make_n: u32;
+  reg made: u32;
+
+  reg now: u64;                   // ticks since the start
+
+  // ----- objects
+
+  mem heap: u32[HEAP];
+  mem starts: u32[HEAP / 64];     // a bit for each even address: an object is there
+  mem stack: u64[THREADS * FRAMES];
+  mem statics: u64[16384];        // the fields of classes
+  reg static_n: u32;
+  mem kept: u32[16];              // addresses of objects that are in use though nothing else says so
+  const TAG: u32 = 0x7FF4A7E3;
+  fn ref(p: u32) -> u64 { return cat(TAG, p); }
+
+  reg free_at: u32;               // the next object goes here,
+  reg free_end: u32;              // if it ends by here. All before it is swept: an object there that is not marked is in use
+  reg live: u32;                  // the words of the objects found in use,
+  reg used: u32;                  // and of those made since
+
+  fn class_of(p: u32) -> u32 { return zext(heap[p][CLASS - 1:0], 32); }
+  fn length_of(p: u32) -> u32 { return heap[p + 1]; }
+  // How large an element of an array is: 2^this bytes. The arrays of numbers have the classes 4 to 11: of boolean, char, float,
+  // double, byte, short, int and long.
+  fn shift_of(c: u32) -> u32 {
+    match c {
+      4 | 8 => { return 0; }
+      5 | 9 => { return 1; }
+      7 | 11 => { return 3; }
+      _ => { return 2; }
+    }
+  }
+  fn array_words(c: u32, n: u32) -> u32 { return (((n << shift_of(c)) + 3) >> 2) + 3 & 0xFFFFFFFE; }
+  fn words_of(p: u32) -> u32 {
+    let c: u32 = class_of(p);
+    if c == 0 { return heap[p + 1]; }
+    return cl_array[c] == 1 ? array_words(c, heap[p + 1]) : cl_size[c] + 1 & 0xFFFFFFFE;
+  }
+  proc start_bit(p: u32, on: u1) {
+    let k: u5 = p[5:1];
+    starts[p >> 6] = on == 1 ? starts[p >> 6] | (32'd1 << k) : starts[p >> 6] & ~(32'd1 << k);
+  }
+  proc close_run() {
+    if free_end != free_at {
+      heap[free_at] = 0;
+      heap[free_at + 1] = free_end - free_at;
+      free_at = free_end;
+    }
+  }
+  // Goes on until n words are free together, or to the heap's end.
+  proc sweep(n: u32) {
+    for i: u32 in 0..HEAP {
+      if free_end - free_at >= n || free_end >= HEAP { return; }
+      let h: u32 = heap[free_end];
+      let size: u32 = words_of(free_end);
+      if h[31] == 1 {
+        heap[free_end] = h & 0x7FFFFFFF;
+        close_run();
+        free_end = free_end + size;
+        free_at = free_end;
+      } else {
+        if h != 0 { start_bit(free_end, 0); }
+        free_end = free_end + size;
+      }
+    }
+  }
+  // An object of class c and n words, with a length when it is an array; made is 0 when there is no room.
+  proc make(c: u32, words: u32) {
+    let n: u32 = words + 1 & 0xFFFFFFFE;
+    made = 0;
+    if n > HEAP { return; }
+    if free_end - free_at < n {
+      sweep(n);
+      if free_end - free_at < n {
+        collect();
+        sweep(n);
+        if free_end - free_at < n { return; }
+      }
+    }
+    made = free_at;
+    free_at = free_at + n;
+    used = used + n;
+    heap[made] = c;
+    start_bit(made, 1);
+    for i: u32 in 1..HEAP {
+      if i >= n { return; }
+      heap[made + i] = 0;
+    }
+  }
+  proc make_array(c: u32, n: u32) {
+    if n > HEAP { made = 0; return; }
+    make(c, array_words(c, n));
+    if made != 0 { heap[made + 1] = n; }
+  }
+
+  // Finds what is in use: marks it (bit 31), and then what it refers to.
+  mem marks: u32[65536];          // those whose references are still to be followed
+  reg mark_n: u32;
+  reg spilled: u1;                // there were more
+  proc mark(p: u32) {
+    let h: u32 = heap[p];
+    if p == 0 || h[31] == 1 { return; }
+    heap[p] = h | 0x80000000;
+    live = live + words_of(p);
+    let c: u32 = zext(h[CLASS - 1:0], 32);
+    if cl_array[c] == 1 ? cl_elem[c] != 0 : cl_ref_n[c] != 0 {
+      if mark_n == 65536 { spilled = 1; } else { marks[mark_n] = p; mark_n = mark_n + 1; }
+    }
+  }
+  proc mark_value(v: u64) {
+    let p: u32 = v[31:0];
+    if v[63:32] == TAG && p < HEAP && p[0] == 0 && (starts[p >> 6] >> p[5:1])[0] == 1 { mark(p); }
+  }
+  proc follow(p: u32) {
+    let c: u32 = class_of(p);
+    if cl_array[c] == 1 {
+      if cl_elem[c] == 0 { return; }
+      let n: u32 = heap[p + 1];
+      for i: u32 in 0..HEAP { if i >= n { return; } mark(heap[p + 2 + i]); }
+    } else {
+      let n: u32 = zext(cl_ref_n[c], 32);
+      let at: u32 = cl_ref_at[c];
+      for i: u32 in 0..65536 { if i >= n { return; } mark(heap[p + zext(refs[at + i], 32)]); }
+    }
+  }
+  proc follow_all() {
+    for i: u32 in 0..HEAP {
+      if mark_n == 0 { return; }
+      mark_n = mark_n - 1;
+      follow(marks[mark_n]);
+    }
+  }
+  proc mark_roots() {
+    for i: u32 in 0..16384 { if i < static_n { mark_value(statics[i]); } }
+    for i: u32 in 0..16 { mark(kept[i]); }
+    for i: u32 in 0..INTERNED { mark(interned[i]); }
+    for i: u32 in 0..CLASSES { if i < class_n { mark(cl_mirror[i]); } }
+    for t: u32 in 0..THREADS {
+      if th_state[t] != T_NONE {
+        mark(th_object[t]);
+        mark(th_on[t]);
+        let h: u32 = t == thread ? hp : th_hp[t];
+        let end: u32 = h + zext(m_room[zext(stack[h + 1][47:32], 32)], 32) + 24;
+        for i: u32 in 0..FRAMES { if t * FRAMES + i < end { mark_value(stack[t * FRAMES + i]); } }
+      }
+    }
+  }
+  proc collect() {
+    close_run();
+    live = 0;
+    used = 0;
+    mark_n = 0;
+    spilled = 0;
+    mark_roots();
+    follow_all();
+    for again: u32 in 0..1024 {
+      if spilled == 0 { free_at = 2; free_end = 2; return; }
+      spilled = 0;
+      var p: u32 = 2;
+      for i: u32 in 0..HEAP {
+        if p < HEAP {
+          let size: u32 = words_of(p);
+          if heap[p][31] == 1 { follow(p); follow_all(); }
+          p = p + size;
+        }
+      }
+    }
+    free_at = 2;
+    free_end = 2;
+  }
+
+  // ----- the elements of arrays, by their number
+
+  fn byte_at(p: u32, i: u32) -> u8 { return (heap[p + 2 + (i >> 2)] >> cat(i[1:0], 3'd0))[7:0]; }
+  fn half_at(p: u32, i: u32) -> u16 { return i[0] == 1 ? heap[p + 2 + (i >> 1)][31:16] : heap[p + 2 + (i >> 1)][15:0]; }
+  proc put_byte_at(p: u32, i: u32, v: u8) {
+    let a: u32 = p + 2 + (i >> 2);
+    let s: u5 = cat(i[1:0], 3'd0);
+    heap[a] = heap[a] & ~(32'd255 << s) | (zext(v, 32) << s);
+  }
+  proc put_half_at(p: u32, i: u32, v: u16) {
+    let a: u32 = p + 2 + (i >> 1);
+    heap[a] = i[0] == 1 ? cat(v, heap[a][15:0]) : cat(heap[a][31:16], v);
+  }
+
+  // ----- the archive that is unpacked
+
+  reg pack_task: u1;
+  reg pack_wrapped: u1;
+  reg pack_from: u32;
+  reg pack_to: u32;
+  reg pack_limit: u32;
+  mem bytes: u8[BYTES];
+  inst unpacks: inflate(FROM = ARCHIVE, TO = BYTES, source = archive, target = bytes, task = pack_task, wrapped = pack_wrapped, from = pack_from,
+    to = pack_to, limit = pack_limit);
+
+  tick {
+    if doing != OFF && doing != ENDED { now = now + 1; }
+    match doing {
+      OFF => { if library_n != 0 && archive_n != 0 { begin(); } }
+      REST => { if now >= rest_until || event_on == 1 { choose(); } }
+      UNPACK => { if pack_task == 0 { have = having; doing = RUN; } }
+      MAKE => { make_array(make_class, make_n); doing = ASK; }
+      RUN => {
+        slice = slice + 1;
+        if slice == 0 { choose(); }
+      }
+      _ => { }
+    }
+    for i: u32 in 0..STEPS same_path(pc, extra) {
+      if doing == RUN { run(); }
+    }
+  }
+}
