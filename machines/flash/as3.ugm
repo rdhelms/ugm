@@ -1,0 +1,1353 @@
+// The compiler of the class library for ActionScript 3 (classes.ugm): it turns that text, which is a part of ActionScript 3
+// itself, into the code and the tables that movies' own programs have, as block 0.
+//
+// It reads the text once, a few signs in each step, as the compiler of the library for ActionScript 1 and 2 does (player.ugm),
+// from which it has the signs and the stack of what is still to be read. Beside the instructions that programs have, it
+// writes: F8 n k16, primitive k of the last n operands in place of them; F9 i32 and FA f64, numbers; FB a32, the string
+// that is atom a.
+//
+// What the text can hold: `package name;`, classes and interfaces, functions and constants outside them; in a class variables,
+// constants and functions, for the class itself with `static`, `AS3` for what programs also find in its prototype, `proto` for
+// what they find only there; in functions `var`, `if`, `while`, `for`, `for in`, `for each`, `try` with one `catch`, `throw`,
+// `return`, `break`, `continue` and expressions. A name that begins with _ is seen by the library only. A function in an
+// expression sees `this` of the function around it by its properties' names, but not its variables.
+
+extend flash_player {
+  mem goal_3: u6[1024];
+  const H_FILE: u6 = 1;        // what is outside classes, up to the end of the text
+  const H_CLASS: u6 = 2;       // what is in one, up to a }
+  const H_BLOCK: u6 = 3;
+  const H_STATEMENT: u6 = 4;
+  const H_VAR: u6 = 5;
+  const H_VARS: u6 = 6;
+  const H_DROP: u6 = 7;        // the value is not used
+  const H_CLOSE: u6 = 8;       // a sign, goal_a
+  const H_IF: u6 = 9;
+  const H_ELSE: u6 = 10;
+  const H_PATCH: u6 = 11;      // the jump at goal_a goes here
+  const H_WHILE: u6 = 12;
+  const H_FOR_TEST: u6 = 13;
+  const H_FOR_STEP: u6 = 14;
+  const H_FOR_BODY: u6 = 15;
+  const H_LOOP: u6 = 16;
+  const H_RETURN: u6 = 17;
+  const H_EXPRESSION: u6 = 18;
+  const H_AFTER: u6 = 19;
+  const H_SIGNS: u6 = 20;
+  const H_EMIT: u6 = 21;       // goal_a: an instruction, and in 15..8 another if not 0
+  const H_STORE: u6 = 22;      // the value goes to the place that `spot` was, goal_a; goal_b its multiname, 31 its value is not used
+  const H_ITEMS: u6 = 23;
+  const H_MORE_ITEMS: u6 = 24;
+  const H_FIELDS: u6 = 25;
+  const H_MORE_FIELDS: u6 = 26;
+  const H_THEN: u6 = 27;
+  const H_OTHERWISE: u6 = 28;
+  const H_FUNCTION: u6 = 29;   // the end of a function
+  const H_INDEX: u6 = 30;
+  const H_CALL: u6 = 31;       // goal_a: which instruction calls; goal_b its multiname or number
+  const H_EACH: u6 = 32;       // the object of a `for in` is read
+  const H_EACH_END: u6 = 33;
+  const H_CATCH: u6 = 34;
+  const H_VALUE: u6 = 35;      // of a static: its value goes in the slot
+  const H_DELETE: u6 = 36;
+  const H_NEXT: u6 = 37;       // a , between expressions
+  proc aim(g: u6, a: u32, b: u32) {
+    if goals >= 1020 { halt(14); return; }
+    goal_3[goals[9:0]] = g;
+    goal_a[goals[9:0]] = a;
+    goal_b[goals[9:0]] = b;
+    goals = goals + 1;
+  }
+  proc emit_u30(v: u32) {
+    if v < 0x80 {
+      emit(v[7:0]);
+    } else if v < 0x4000 {
+      emit(cat(1'b1, v[6:0]));
+      emit(zext(v[13:7], 8));
+    } else {
+      emit(cat(1'b1, v[6:0]));
+      emit(cat(1'b1, v[13:7]));
+      emit(zext(v[20:14], 8));
+    }
+  }
+  // A jump's place, 3 bytes, is counted from after them.
+  reg here_at: u32;            // a jump goes here, so that the instruction before is not to be joined with the next
+  proc patch_3(at: u32) {
+    let v: u32 = emit_at - (at + 3);
+    movie[at] = v[7:0];
+    movie[at + 1] = v[15:8];
+    movie[at + 2] = v[23:16];
+    here_at = emit_at;
+  }
+  proc emit_jump(op: u8, to: u32) {
+    emit(op);
+    let v: u32 = to - (emit_at + 3);
+    emit(v[7:0]);
+    emit(v[15:8]);
+    emit(v[23:16]);
+  }
+  reg compared_at: u32;        // where the last comparison was written
+  // Goes on elsewhere if the last operand is not true. The place to patch is emit_at - 3 after it.
+  proc emit_unless() {
+    if compared_at + 1 == emit_at && here_at != emit_at {
+      let op: u8 = movie[emit_at - 1];
+      emit_at = emit_at - 1;
+      match op {
+        0xAD => { emit_jump(0x0C, 0); }
+        0xAE => { emit_jump(0x0D, 0); }
+        0xAF => { emit_jump(0x0E, 0); }
+        0xB0 => { emit_jump(0x0F, 0); }
+        0xAB => { emit_jump(0x14, 0); }
+        _ => { emit_jump(0x1A, 0); }
+      }
+    } else {
+      emit_jump(0x12, 0);
+    }
+  }
+
+  // ----- names ------------------------------------------------------------------------------------------------------
+
+  // The library's names look in all its packages. Their multinames, by their atoms.
+  mem lib_atom: u32[8192];
+  mem lib_mn: u32[8192];
+  reg the_mn: u32;
+  proc library_name(s: u32) {
+    name_atom(s);
+    var h: u13 = the_atom[12:0] * 0x9E5;
+    for i: u32 in 0..8192 {
+      if lib_atom[h] == the_atom { the_mn = lib_mn[h]; return; }
+      if lib_atom[h] == 0 {
+        the_mn = mns;
+        lib_atom[h] = the_atom;
+        lib_mn[h] = mns;
+        if at_char(s, 0) == 0x5F && len(s) != 0 { new_multiname(M_QNAME, NS_LIBRARY[23:0], the_atom); } else {
+          new_multiname(0x09, 0x800000, the_atom);
+          mn_type[mns - 1] = plain_type(the_atom);
+        }
+        return;
+      }
+      h = h + 1;
+    }
+    halt(41);
+  }
+  // A type: *, a name, or Vector.<a type>.
+  reg the_type: u32;
+  proc read_type() {
+    if sign(0x2A) == 1 {
+      next_token();
+      the_type = 0;
+      return;
+    }
+    library_name(k_ref);
+    the_type = the_mn;
+    next_token();
+    if the_type != 0 && mn_name[the_type] == A_VECTOR && sign(0x2E) == 1 {
+      next_token();
+      expect(0x3C);
+      let of: u32 = the_type;
+      if sign(0x2A) == 1 { the_mn = 0; } else { library_name(k_ref); }
+      next_token();
+      expect(0x3E);
+      new_multiname(M_TYPE, the_mn[23:0], of);
+      the_type = mns - 1;
+    }
+  }
+  proc read_type_after() {
+    the_type = 0;
+    if sign(0x3A) == 1 {
+      next_token();
+      read_type();
+    }
+  }
+
+  // ----- the parts of a class ---------------------------------------------------------------------------------------
+
+  reg in_package: u32;         // the namespace
+  reg in_class: u32;           // the number of the class that is read, or 0
+  reg static_at: u32;          // where the slots of the class itself are
+  reg start_patch: u32;        // the last jump of the code that starts the class
+  reg has_maker: u1;
+  const SLOTS_OWN: u32 = 160;  // how many slots a class of the library can add for its objects,
+  const SLOTS_STATIC: u32 = 400;       // and for itself
+  proc start_classes() {
+    // Block 0. Number 1 is its script.
+    goals = 0;
+    lx = 0;
+    emit_at = 16;
+    vars_n = 0;
+    nesting = 0;
+    leaves = 0;
+    loops = 0;
+    blocks = 1;
+    the_block = 0;
+    traits = 0;
+    ks = 1;
+    nums_n = 1;
+    mes = 1;
+    new_multiname(M_QNAME, 0, 0);
+    namespace(NS_NAMED, A_EMPTY);
+    namespace(NS_NAMED, A_AS3);
+    namespace(NS_PRIVATE, A_PRIVATE);
+    namespace(NS_NAMED, A_PROXY);
+    namespace(NS_PRIVATE, A_PRIVATE);
+    sets = 1;
+    set_from[0] = 0;
+    set_open[0] = 1;
+    set_ns[0] = NS_PUBLIC[15:0];
+    set_ns[1] = NS_AS3[15:0];
+    set_ns[2] = NS_LIBRARY[15:0];
+    set_ns[3] = NS_PROXY[15:0];
+    set_n[0] = 4;
+    set_top = 64;
+    // An index that is known only when the code runs.
+    new_multiname(0x1B, 0x800000, 0);
+    new_class(K_SCRIPT | K_LINKED, A_GLOBAL, 0);
+    bl_script[0] = 1;
+    k_slot_at[1] = 0;
+    slot_top = 1024;
+    in_package = NS_PUBLIC;
+    in_class = 0;
+    lib_method = 0;
+    aim(H_FILE, 0, 0);
+    doing = COMPILE_3;
+    next_token();
+  }
+  const MN_INDEX: u32 = 1;
+  proc read_package() {
+    // package a.b.c;
+    next_token();
+    if sign(0x3B) == 1 {
+      in_package = NS_PUBLIC;
+      next_token();
+      return;
+    }
+    tn = 0;
+    var from: u32 = lx;
+    for i: u32 in 0..64 { if from - 1 - i < lx && (is_letter(text_at(lx - 1 - i)) == 1 || is_number(text_at(lx - 1 - i)) == 1) && from == lx - i { from = lx - 1 - i; } }
+    for i: u32 in 0..128 {
+      if text_at(from + i) == 0x3B || lx == 0 {
+        if lx != 0 { lx = from + i; }
+        intern();
+        name_atom(made);
+        namespace(NS_NAMED, the_atom);
+        in_package = the_ns;
+        var new: u1 = 1;
+        for j: u32 in 0..64 { if j < zext(set_n[0], 32) && zext(set_ns[j], 32) == in_package { new = 0; } }
+        if new == 1 {
+          set_ns[set_n[0]] = in_package[15:0];
+          set_n[0] = set_n[0] + 1;
+        }
+        next_token();
+        expect(0x3B);
+        return;
+      }
+      put(zext(text_at(from + i), 16));
+    }
+    halt(42);
+  }
+  proc read_class(flags: u8) {
+    // The word `class` or `interface` is read.
+    let is_face: u1 = flags[2];
+    name_atom(k_ref);
+    let name: u32 = the_atom;
+    let ns: u32 = at_char(k_ref, 0) == 0x5F ? NS_LIBRARY : in_package;
+    new_class(flags, name, ns);
+    let k: u32 = ks - 1;
+    new_class(K_ITSELF, name, ns);
+    next_token();
+    var above: u32 = is_face == 1 || k == V_OBJECT ? 0 : V_OBJECT;
+    if is_key(0x657874656E6473) == 1 {                         // extends
+      next_token();
+      library_name(k_ref);
+      if is_face == 1 {
+        face[faces] = the_mn;
+        k_faces_at[k] = faces;
+        k_faces[k] = 1;
+        faces = faces + 1;
+      } else {
+        find_type(the_mn);
+        // Object is a type of its own.
+        above = type_found == TY_OBJECT ? V_OBJECT : type_found - 16;
+        if type_found == 0 { halt(43); return; }
+      }
+      next_token();
+    }
+    if k_value == 0x696D706C656D656E && k_kind == K_WORD {      // implements
+      next_token();
+      k_faces_at[k] = faces;
+      for i: u32 in 0..8 {
+        if k_kind == K_WORD && sign(0x7B) == 0 && is_key(0x6E6174697665) == 0 {
+          library_name(k_ref);
+          face[faces] = the_mn;
+          faces = faces + 1;
+          k_faces[k] = k_faces[k] + 1;
+          next_token();
+          if sign(0x2C) == 1 { next_token(); }
+        }
+      }
+    }
+    if is_key(0x6E6174697665) == 1 {                           // native
+      next_token();
+      k_native[k] = wrap(k_value)[7:0];
+      next_token();
+    }
+    if is_face == 1 {
+      tn = 0;
+      put_string(atom[ns_uri[in_package]]);
+      if in_package != NS_PUBLIC { put(0x3A); }
+      put_string(atom[name]);
+      intern();
+      name_atom(made);
+      namespace(NS_NAMED, the_atom);
+      ns_of[the_ns] = 1;
+    }
+    own_slot(1, name, ns, R_CLASS, k);
+    link_class(k, above);
+    k_traits[k] = traits + 1;
+    // The slots that its objects have are after one another, and those of the class itself after room for these.
+    slot_top = slot_top + SLOTS_OWN;
+    static_at = slot_top;
+    link_class(k + 1, V_CLASS);
+    k_slot_at[k + 1] = static_at;
+    slot_top = static_at + SLOTS_STATIC;
+    in_class = k;
+    has_maker = 0;
+    // The code that starts it: parts, each with a jump to the next.
+    new_method(A_EMPTY, k + 1);
+    k_make[k + 1] = mes - 1;
+    me_code[mes - 1] = emit_at;
+    me_locals[mes - 1] = 4;
+    me_scopes[mes - 1] = 2;
+    emit(0xD0);
+    emit(0x30);
+    emit_jump(0x10, 0);
+    start_patch = emit_at - 3;
+    expect(0x7B);
+    aim(H_CLASS, 0, 0);
+  }
+  proc end_class() {
+    let k: u32 = in_class;
+    if has_maker == 0 {
+      new_method(k_name[k], k);
+      k_make[k] = mes - 1;
+      me_code[mes - 1] = emit_at;
+      me_locals[mes - 1] = 1;
+      me_scopes[mes - 1] = 1;
+      emit(0xD0);
+      emit(0x49);
+      emit(0);
+      emit(0x47);
+      me_end[mes - 1] = emit_at;
+    }
+    patch_3(start_patch);
+    emit(0x47);
+    me_end[k_make[k + 1]] = emit_at;
+    if k_slots[k] - k_slots[k_super[k]] > SLOTS_OWN || k_slots[k + 1] > SLOTS_STATIC { halt(44); }
+    in_class = 0;
+  }
+  proc new_method(name: u32, k: u32) {
+    if mes >= METHODS - 1 { halt(45); return; }
+    me_block[mes] = 0;
+    me_class[mes] = k[15:0];
+    me_name[mes] = name;
+    me_flags[mes] = 0;
+    me_params[mes] = 0;
+    me_least[mes] = 0;
+    me_sig[mes] = sigs;
+    me_type[mes] = 0;
+    me_code[mes] = 0;
+    me_end[mes] = 0;
+    me_locals[mes] = 0;
+    me_scopes[mes] = 0;
+    me_catch[mes] = exs;
+    me_catches[mes] = 0;
+    me_active[mes] = 0;
+    mes = mes + 1;
+  }
+  // A slot more for the objects of class k.
+  proc own_slot(k: u32, name: u32, ns: u32, kind: u3, type: u32) {
+    new_trait(k, name, ns, kind, k_slots[k], type);
+    slot_tag[k_slot_at[k] + k_slots[k]] = UNDEF;
+    slot_val[k_slot_at[k] + k_slots[k]] = 0;
+    k_slots[k] = k_slots[k] + 1;
+    if k == 1 { define_one(traits); }
+  }
+  // A constant that is written as one, from the sign that is next on. `con_tag` is TAG_NEEDED if there is none.
+  proc read_literal() {
+    con_tag = TAG_NEEDED;
+    con_val = 0;
+    if k_kind == K_VALUE_ {
+      con_tag = NUM;
+      con_val = k_value;
+    } else if k_kind == K_TEXT {
+      name_atom(k_ref);
+      con_tag = STR;
+      con_val = zext(the_atom, 64);
+    } else if is_key(0x6E756C6C) == 1 {                        // null
+      con_tag = NULL;
+    } else if is_key(0x74727565) == 1 {                        // true
+      con_tag = BOOL;
+      con_val = 1;
+    } else if is_key(0x66616C7365) == 1 {                      // false
+      con_tag = BOOL;
+    } else if is_key(0x4E614E) == 1 {                          // NaN
+      con_tag = NUM;
+      con_val = NAN;
+    } else if k_kind == K_WORD && k_value == 0x496E66696E697479 {      // Infinity
+      con_tag = NUM;
+      con_val = 0x7FF0000000000000;
+    } else if k_value == 0x756E646566696E65 && k_kind == K_WORD {       // undefined
+      con_tag = UNDEF;
+    }
+  }
+  proc read_constant() {
+    let minus: u1 = sign(0x2D);
+    if minus == 1 { next_token(); }
+    read_literal();
+    if minus == 1 { con_val = f64_neg(con_val); }
+    if con_tag != TAG_NEEDED { next_token(); }
+  }
+  fn is_literal() -> u1 {
+    // A constant that ends with the sign after it.
+    let c: u8 = text_at(after_space(lx));
+    return c == 0x3B || c == 0x2C || c == 0x29 || sign(0x2D) == 1;
+  }
+
+  // A function outside classes, or one member of a class. Its words before: `static`, `AS3`, `proto`, `override`.
+  proc read_member() {
+    var itself: u1 = 0;
+    var ns: u32 = in_class == 0 ? in_package : NS_PUBLIC;
+    var mirrored: u1 = 0;
+    for i: u32 in 0..4 {
+      if is_key(0x737461746963) == 1 {                         // static
+        itself = 1;
+        next_token();
+      } else if is_key(0x415333) == 1 {                        // AS3
+        ns = NS_AS3;
+        mirrored = 1;
+        next_token();
+      } else if is_key(0x70726F746F) == 1 {                    // proto
+        ns = NS_HIDDEN;
+        mirrored = 1;
+        next_token();
+      } else if is_key(0x70726F7879) == 1 {                    // proxy: in the namespace flash_proxy
+        ns = NS_PROXY;
+        next_token();
+      } else if is_key(0x6F76657272696465) == 1 {              // override
+        next_token();
+      }
+    }
+    let k: u32 = in_class == 0 ? 1 : in_class + zext(itself, 32);
+    if is_key(0x66756E6374696F6E) == 1 {                       // function
+      next_token();
+      var sort: u2 = 1;
+      let c: u8 = text_at(after_space(lx));
+      if c != 0x28 && is_key(0x676574) == 1 { sort = 2; next_token(); }     // get
+      if c != 0x28 && is_key(0x736574) == 1 { sort = 3; next_token(); }     // set
+      name_atom(k_ref);
+      let name: u32 = the_atom;
+      if at_char(k_ref, 0) == 0x5F { ns = NS_LIBRARY; }
+      next_token();
+      start_function_3(name, k, 0);
+      let m: u32 = lib_method;
+      if in_class != 0 && itself == 0 && name == k_name[in_class] {
+        k_make[in_class] = m;
+        has_maker = 1;
+      } else {
+        method_trait(k, name, ns, sort, m);
+        if k == 1 { define_one(traits); }
+        if mirrored == 1 {
+          k_flags[k] = k_flags[k] | 128;
+          me_flags[m] = me_flags[m] | 128;
+        }
+      }
+      return;
+    }
+    let fixed: u1 = is_key(0x636F6E7374);                      // const
+    if fixed == 0 && is_key(0x766172) == 0 { halt(46); return; }        // var
+    next_token();
+    read_slot(k, ns, fixed);
+  }
+  proc read_slot(k: u32, ns0: u32, fixed: u1) {
+    name_atom(k_ref);
+    let name: u32 = the_atom;
+    let ns: u32 = at_char(k_ref, 0) == 0x5F ? NS_LIBRARY : ns0;
+    library_name(k_ref);
+    let mn: u32 = the_mn;
+    next_token();
+    read_type_after();
+    own_slot(k, name, ns, fixed == 1 ? R_CONST : R_SLOT, the_type);
+    let s: u32 = k_slot_at[k] + k_slots[k] - 1;
+    first_value(mn_type[the_type]);
+    slot_tag[s] = con_tag;
+    slot_val[s] = con_val;
+    if sign(0x3D) == 1 {
+      next_token();
+      if is_key(0x70726F7879) == 1 {                           // proxy: the namespace itself
+        next_token();
+        con_tag = OBJ;
+        con_val = zext(NS_PROXY, 64);
+      } else if is_literal() == 1 { read_constant(); } else { con_tag = TAG_NEEDED; }
+      if con_tag != TAG_NEEDED {
+        slot_tag[s] = con_tag;
+        slot_val[s] = con_val;
+      } else {
+        // The class makes the value when it starts.
+        if k == in_class || in_class == 0 { halt(47); return; }
+        patch_3(start_patch);
+        emit(0xD0);
+        lib_method = k_make[k];
+        locals_from = vars_n;
+        aim(H_VALUE, mn, 0);
+        aim(H_EXPRESSION, 0, 0);
+        return;
+      }
+    }
+    end_slot();
+  }
+  proc end_slot() { if sign(0x3B) == 1 { next_token(); } else if sign(0x2C) == 1 { halt(48); } else { halt(48); } }
+
+  // ----- functions --------------------------------------------------------------------------------------------------
+
+  reg lib_method: u32;         // the function that is read
+  mem var_type: u32[1024];     // of each variable, a multiname
+  mem outer_method: u32[16];
+  mem outer_from: u32[16];
+  // The name is read. inside: it is a part of an expression.
+  proc start_function_3(name: u32, k: u32, inside: u1) {
+    new_method(name, k);
+    let m: u32 = mes - 1;
+    outer_method[nesting[3:0]] = lib_method;
+    outer_from[nesting[3:0]] = locals_from;
+    nesting = nesting + 1;
+    lib_method = m;
+    locals_from = vars_n;
+    expect(0x28);
+    for i: u32 in 0..64 {
+      if sign(0x29) == 0 && doing != HALT {
+        if sign(0x2E2E2E) == 1 {
+          next_token();
+          me_flags[m] = me_flags[m] | 4;
+          new_local_3(k_ref, 0);
+          next_token();
+        } else {
+          let s: u32 = k_ref;
+          next_token();
+          read_type_after();
+          new_local_3(s, the_type);
+          sig_type[sigs] = the_type;
+          sig_tag[sigs] = TAG_NEEDED;
+          me_params[m] = me_params[m] + 1;
+          if sign(0x3D) == 1 {
+            next_token();
+            read_constant();
+            if con_tag == TAG_NEEDED { halt(49); }
+            sig_tag[sigs] = con_tag;
+            sig_val[sigs] = con_val;
+          } else {
+            me_least[m] = me_params[m];
+          }
+          sigs = sigs + 1;
+        }
+        if sign(0x2C) == 1 { next_token(); }
+      }
+    }
+    expect(0x29);
+    read_type_after();
+    me_type[m] = the_type;
+    if inside == 1 { emit_jump(0x10, 0); }
+    aim(H_FUNCTION, zext(inside, 32), emit_at - 3);
+    aim(H_BLOCK, 0, 0);
+    me_code[m] = emit_at;
+    emit(0xD0);
+    emit(0x30);
+    expect(0x7B);
+  }
+  proc end_function_3(inside: u1, over: u32) {
+    let m: u32 = lib_method;
+    emit(0x47);
+    me_end[m] = emit_at;
+    let n: u32 = most_locals - locals_from + 1;
+    me_locals[m] = n[15:0];
+    me_scopes[m] = 4;
+    vars_n = locals_from;
+    most_locals = vars_n;
+    nesting = nesting - 1;
+    lib_method = outer_method[nesting[3:0]];
+    locals_from = outer_from[nesting[3:0]];
+    if inside == 1 {
+      patch_3(over);
+      emit(0x40);
+      emit_u30(m);
+      spot = IS_VALUE;
+      if vars_n > most_locals { most_locals = vars_n; }
+    }
+  }
+  reg most_locals: u32;
+  proc new_local_3(s: u32, type: u32) {
+    if local_3(s) == IS_VALUE {
+      var_name[vars_n[9:0]] = s;
+      var_type[vars_n[9:0]] = type;
+      vars_n = vars_n + 1;
+      if vars_n > most_locals { most_locals = vars_n; }
+    }
+  }
+  proc hidden_local() {
+    var_name[vars_n[9:0]] = 0;
+    var_type[vars_n[9:0]] = 0;
+    vars_n = vars_n + 1;
+    if vars_n > most_locals { most_locals = vars_n; }
+  }
+  fn local_3(s: u32) -> u32 {
+    for i: u32 in 0..256 {
+      if locals_from + i >= vars_n { return IS_VALUE; }
+      if var_name[(vars_n - 1 - i)[9:0]] == s { return vars_n - i - locals_from; }
+    }
+    return IS_VALUE;
+  }
+  // Where a value is, or can be put. Registers are below 256.
+  const IS_NAME: u32 = 259;    // the property of a scope, spot_mn; nothing is written yet
+  const IS_MEMBER: u32 = 260;  // the property spot_mn of the last operand
+  const IS_ELEMENT: u32 = 261; // the property that is the last operand of the one before
+  const IS_ABOVE: u32 = 262;   // the property spot_mn that the class above gives `this`, which is the last operand
+  reg spot_mn: u32;
+  proc emit_get(r: u32) {
+    if r < 4 { emit(0xD0 + r[7:0]); } else { emit(0x62); emit_u30(r); }
+  }
+  proc emit_set(r: u32) {
+    if r < 4 { emit(0xD4 + r[7:0]); } else { emit(0x63); emit_u30(r); }
+  }
+  proc emit_named(op: u8, mn: u32) {
+    emit(op);
+    emit_u30(mn);
+  }
+  proc load_3_spot() {
+    if spot < 256 { emit_get(spot); } else if spot == IS_NAME { emit_named(0x60, spot_mn); } else if spot == IS_MEMBER { emit_named(0x66, spot_mn); } else if spot == IS_ELEMENT {
+      emit_named(0x66, MN_INDEX);
+    } else if spot == IS_ABOVE { emit_named(0x04, spot_mn); }
+    spot = IS_VALUE;
+  }
+  proc emit_coercion(type: u32) {
+    match mn_type[type] {
+      TY_INT => { emit(0x73); }
+      TY_UINT => { emit(0x74); }
+      TY_NUMBER => { emit(0x75); }
+      TY_BOOLEAN => { emit(0x76); }
+      TY_STRING => { emit(0x85); }
+      _ => { }
+    }
+  }
+  proc statement_3() {
+    if sign(0x7B) == 1 {
+      next_token();
+      aim(H_BLOCK, 0, 0);
+    } else if sign(0x3B) == 1 {
+      next_token();
+    } else if is_key(0x766172) == 1 {                           // var
+      next_token();
+      aim(H_CLOSE, 0x3B, 0);
+      aim(H_VAR, 0, 0);
+    } else if is_key(0x6966) == 1 {                             // if
+      next_token();
+      expect(0x28);
+      aim(H_IF, 0, 0);
+      aim(H_CLOSE, 0x29, 0);
+      aim(H_EXPRESSION, 0, 0);
+    } else if is_key(0x7768696C65) == 1 {                       // while
+      next_token();
+      expect(0x28);
+      start_loop();
+      loop_test = emit_at;
+      here_at = emit_at;
+      aim(H_WHILE, emit_at, 0);
+      aim(H_CLOSE, 0x29, 0);
+      aim(H_EXPRESSION, 0, 0);
+    } else if is_key(0x666F72) == 1 {                           // for
+      next_token();
+      let each: u1 = is_key(0x65616368);                        // each
+      if each == 1 { next_token(); }
+      expect(0x28);
+      start_loop();
+      if each == 1 || is_for_in(lx) == 1 {
+        if is_key(0x766172) == 1 { next_token(); }
+        let s: u32 = k_ref;
+        next_token();
+        read_type_after();
+        new_local_3(s, the_type);
+        next_token();                                           // in
+        aim(H_EACH, zext(each, 32), local_3(s));
+        aim(H_CLOSE, 0x29, 0);
+        aim(H_EXPRESSION, 0, 0);
+      } else {
+        aim(H_FOR_TEST, 0, 0);
+        aim(H_STATEMENT, 0, 0);
+      }
+    } else if is_key(0x72657475726E) == 1 {                     // return
+      next_token();
+      if sign(0x3B) == 1 {
+        next_token();
+        emit(0x47);
+      } else {
+        aim(H_RETURN, 0, 0);
+        aim(H_EXPRESSION, 0, 0);
+      }
+    } else if is_key(0x7468726F77) == 1 {                       // throw
+      next_token();
+      aim(H_CLOSE, 0x3B, 0);
+      aim(H_EMIT, 0x03, 0);
+      aim(H_EXPRESSION, 0, 0);
+    } else if is_key(0x747279) == 1 {                           // try
+      next_token();
+      expect(0x7B);
+      aim(H_CATCH, emit_at, 0);
+      aim(H_BLOCK, 0, 0);
+    } else if is_key(0x627265616B) == 1 {                       // break
+      next_token();
+      expect(0x3B);
+      emit_jump(0x10, 0);
+      leave_at[leaves[7:0]] = emit_at - 3;
+      leaves = leaves + 1;
+    } else if is_key(0x636F6E74696E7565) == 1 {                 // continue
+      next_token();
+      expect(0x3B);
+      emit_jump(0x10, 0);
+      if loop_test != 0 { patch_to(emit_at - 3, loop_test); } else {
+        // The test of the loop comes after its body.
+        next_at_3[nexts[5:0]] = emit_at - 3;
+        nexts = nexts + 1;
+      }
+    } else {
+      aim(H_CLOSE, 0x3B, 0);
+      aim(H_DROP, 0, 0);
+      aim(H_EXPRESSION, 0, 0);
+    }
+  }
+  mem next_at_3: u32[64];
+  reg nexts: u32;
+  proc patch_to(at: u32, to: u32) {
+    let v: u32 = to - (at + 3);
+    movie[at] = v[7:0];
+    movie[at + 1] = v[15:8];
+    movie[at + 2] = v[23:16];
+  }
+  // Whether the text up to the next ; or ) of a `for` has the word `in`.
+  fn is_for_in(from: u32) -> u1 {
+    for i: u32 in 0..256 {
+      let c: u8 = text_at(from + i);
+      if c == 0x3B || c == 0x29 || c == 0x3D { return 0; }
+      if c == 32 && text_at(from + i + 1) == 0x69 && text_at(from + i + 2) == 0x6E && text_at(from + i + 3) == 32 { return 1; }
+    }
+    return 0;
+  }
+  proc end_loop_3(again_at: u32) {
+    emit_jump(0x10, again_at);
+    leave_loop();
+  }
+  proc leave_loop() {
+    for i: u32 in 0..256 { if leaves_from + i < leaves { patch_3(leave_at[(leaves_from + i)[7:0]]); } }
+    leaves = leaves_from;
+    loops = loops - 1;
+    loop_test = outer_test[loops[5:0]];
+    leaves_from = outer_leaves[loops[5:0]];
+  }
+  proc emit_number_3(v: u64) {
+    let w: u32 = wrap(v);
+    if f64_eq(f64_from_i32(w), v) == 1 && v != 0x8000000000000000 {
+      if sext(w[7:0], 32) == w {
+        emit(0x24);
+        emit(w[7:0]);
+      } else {
+        emit(0xF9);
+        emit32(w);
+      }
+    } else {
+      emit(0xFA);
+      emit32(v[31:0]);
+      emit32(v[63:32]);
+    }
+  }
+  proc emit_text(a: u32) {
+    emit(0xFB);
+    emit32(a);
+  }
+  proc operand_3() {
+    spot = IS_VALUE;
+    if k_kind == K_VALUE_ {
+      emit_number_3(k_value);
+      next_token();
+      aim(H_AFTER, 0, 0);
+    } else if k_kind == K_TEXT {
+      name_atom(k_ref);
+      emit_text(the_atom);
+      next_token();
+      aim(H_AFTER, 0, 0);
+    } else if k_kind == K_OWN {
+      aim(H_AFTER, 0, 0);
+      aim(H_CALL, 0xF8, k_value[31:0]);
+      next_token();
+      aim(H_ITEMS, 0x29, 0);
+      expect(0x28);
+    } else if k_kind == K_WORD {
+      operand_word_3();
+    } else {
+      match k_value {
+        0x28 => {                                             // (
+          next_token();
+          aim(H_AFTER, 0, 0);
+          aim(H_CLOSE, 0x29, 0);
+          aim(H_EXPRESSION, 0, 0);
+        }
+        0x5B => {                                             // [
+          next_token();
+          aim(H_AFTER, 0, 0);
+          aim(H_CALL, 0x56, 0);
+          aim(H_ITEMS, 0x5D, 0);
+        }
+        0x7B => {                                             // {
+          next_token();
+          aim(H_FIELDS, 0, 0);
+        }
+        0x2D => {                                             // -
+          next_token();
+          if k_kind == K_VALUE_ {
+            emit_number_3(f64_neg(k_value));
+            next_token();
+          } else {
+            aim(H_EMIT, 0x90, 0);
+            aim(H_EXPRESSION, 11, 0);
+          }
+        }
+        0x2B => {                                             // +
+          next_token();
+          aim(H_EMIT, 0x75, 0);
+          aim(H_EXPRESSION, 11, 0);
+        }
+        0x21 => {                                             // !
+          next_token();
+          aim(H_EMIT, 0x96, 0);
+          aim(H_EXPRESSION, 11, 0);
+        }
+        0x7E => {                                             // ~
+          next_token();
+          aim(H_EMIT, 0x97, 0);
+          aim(H_EXPRESSION, 11, 0);
+        }
+        _ => { halt(15); }
+      }
+    }
+  }
+  proc operand_word_3() {
+    let s: u32 = k_ref;
+    let v: u64 = k_value;
+    next_token();
+    match v {
+      0x66756E6374696F6E => { start_function_3(0, 0, 1); }    // function
+      0x6E6577 => {                                           // new
+        library_name(k_ref);
+        let mn: u32 = the_mn;
+        let is_vector: u1 = the_atom == A_VECTOR;
+        next_token();
+        aim(H_AFTER, 0, 0);
+        if is_vector == 1 && sign(0x2E) == 1 {
+          next_token();
+          expect(0x3C);
+          emit_named(0x60, mn);
+          if sign(0x2A) == 1 { emit(0x20); } else {
+            library_name(k_ref);
+            emit_named(0x60, the_mn);
+          }
+          next_token();
+          expect(0x3E);
+          emit(0x53);
+          emit(1);
+          aim(H_CALL, 0x42, 0);
+        } else {
+          let r: u32 = local_3(s_of(mn));
+          if r < 256 {
+            emit_get(r);
+            aim(H_CALL, 0x42, 0);
+          } else {
+            emit_named(0x5D, mn);
+            aim(H_CALL, 0x4A, mn);
+          }
+        }
+        expect(0x28);
+        aim(H_ITEMS, 0x29, 0);
+      }
+      0x74686973 => {                                         // this
+        spot = 0;
+        aim(H_AFTER, 0, 0);
+      }
+      0x7375706572 => {                                       // super
+        emit(0xD0);
+        if sign(0x28) == 1 {
+          next_token();
+          aim(H_CALL, 0x49, 0);
+          aim(H_ITEMS, 0x29, 0);
+        } else {
+          expect(0x2E);
+          library_name(k_ref);
+          next_token();
+          spot = IS_ABOVE;
+          spot_mn = the_mn;
+          aim(H_AFTER, 0, 0);
+        }
+      }
+      0x74727565 => { emit(0x26); }                           // true
+      0x66616C7365 => { emit(0x27); }                         // false
+      0x6E756C6C => { emit(0x20); }                           // null
+      0x756E646566696E65 => { emit(0x21); }                   // undefined
+      0x747970656F66 => { aim(H_EMIT, 0x95, 0); aim(H_EXPRESSION, 11, 0); }     // typeof
+      0x64656C657465 => { aim(H_DELETE, 0, 0); aim(H_EXPRESSION, 12, 0); }      // delete
+      _ => {
+        spot = local_3(s);
+        if spot == IS_VALUE {
+          library_name(s);
+          spot = IS_NAME;
+          spot_mn = the_mn;
+        }
+        aim(H_AFTER, 0, 0);
+      }
+    }
+  }
+  fn s_of(mn: u32) -> u32 { return atom[mn_name[mn]]; }
+  proc after_operand_3() {
+    if sign(0x2E) == 1 {                                      // .
+      load_3_spot();
+      next_token();
+      library_name(k_ref);
+      next_token();
+      spot = IS_MEMBER;
+      spot_mn = the_mn;
+      aim(H_AFTER, 0, 0);
+    } else if sign(0x5B) == 1 {                               // [
+      load_3_spot();
+      next_token();
+      aim(H_AFTER, 0, 0);
+      aim(H_INDEX, 0, 0);
+      aim(H_CLOSE, 0x5D, 0);
+      aim(H_EXPRESSION, 0, 0);
+    } else if sign(0x28) == 1 {
+      next_token();
+      aim(H_AFTER, 0, 0);
+      if spot == IS_NAME {
+        emit_named(0x5D, spot_mn);
+        aim(H_CALL, 0x46, spot_mn);
+      } else if spot == IS_MEMBER {
+        aim(H_CALL, 0x46, spot_mn);
+      } else if spot == IS_ABOVE {
+        aim(H_CALL, 0x45, spot_mn);
+      } else if spot == IS_ELEMENT {
+        aim(H_CALL, 0x46, MN_INDEX);
+      } else {
+        load_3_spot();
+        emit(0x20);
+        aim(H_CALL, 0x41, 0);
+      }
+      aim(H_ITEMS, 0x29, 0);
+    } else if sign(0x2B2B) == 1 || sign(0x2D2D) == 1 {        // ++ --
+      let op: u8 = k_value == 0x2B2B ? 0x91 : 0x93;
+      next_token();
+      if spot < 256 {
+        // The value before is what it gives.
+        if is_dropped(2) == 1 { drop_goal(2); spot_kept = 0; } else { emit_get(spot); spot_kept = 1; }
+        emit(op == 0x91 ? 0x92 : 0x94);
+        emit_u30(spot);
+        spot = spot_kept == 1 ? IS_VALUE : IS_NOTHING;
+      } else {
+        if is_dropped(2) == 0 { halt(17); return; }
+        drop_goal(2);
+        ready_to_change();
+        emit(op);
+        store_3(spot, spot_mn, 1);
+        spot = IS_NOTHING;
+      }
+    }
+  }
+  reg spot_kept: u1;
+  const IS_NOTHING: u32 = 263; // no value was left
+  // Whether the goal that many below the next is to drop the value.
+  fn is_dropped(n: u32) -> u1 { return goals >= n && goal_3[(goals - n)[9:0]] == H_DROP; }
+  proc drop_goal(n: u32) { goal_3[(goals - n)[9:0]] = H_NEXT; }
+  // The operands that name the place are there twice, and then the value of the place.
+  proc ready_to_change() {
+    if spot == IS_NAME {
+      emit_named(0x5E, spot_mn);
+      emit_named(0x60, spot_mn);
+    } else if spot == IS_MEMBER {
+      emit(0x2A);
+      emit_named(0x66, spot_mn);
+    } else if spot == IS_ELEMENT {
+      hidden_local();
+      hidden_local();
+      let a: u32 = vars_n - locals_from - 1;
+      emit_set(a + 1);
+      emit_set(a);
+      emit_get(a);
+      emit_get(a + 1);
+      emit_get(a);
+      emit_get(a + 1);
+      emit_named(0x66, MN_INDEX);
+    } else {
+      halt(18);
+    }
+  }
+  proc store_3(to: u32, mn: u32, dropped: u1) {
+    if to < 256 {
+      emit_coercion(var_type[(locals_from + to - 1)[9:0]]);
+      if dropped == 0 { emit(0x2A); }
+      emit_set(to);
+      return;
+    }
+    var kept: u32 = 0;
+    if dropped == 0 {
+      hidden_local();
+      kept = vars_n - locals_from;
+      emit(0x2A);
+      emit_set(kept);
+    }
+    if to == IS_NAME || to == IS_MEMBER { emit_named(0x61, mn); } else if to == IS_ELEMENT { emit_named(0x61, MN_INDEX); } else if to == IS_ABOVE { emit_named(0x05, mn); } else { halt(20); }
+    if dropped == 0 { emit_get(kept); }
+  }
+  fn action_3(v: u64) -> u32 {
+    match v {
+      0x7C => { return 0xA9; }
+      0x5E => { return 0xAA; }
+      0x26 => { return 0xA8; }
+      0x3D3D => { return 0xAB; }
+      0x213D => { return 0x96AB; }
+      0x3D3D3D => { return 0xAC; }
+      0x213D3D => { return 0x96AC; }
+      0x3C => { return 0xAD; }
+      0x3E => { return 0xAF; }
+      0x3C3D => { return 0xAE; }
+      0x3E3D => { return 0xB0; }
+      0x3C3C => { return 0xA5; }
+      0x3E3E => { return 0xA6; }
+      0x3E3E3E => { return 0xA7; }
+      0x2B => { return 0xA0; }
+      0x2D => { return 0xA1; }
+      0x2A => { return 0xA2; }
+      0x2F => { return 0xA3; }
+      0x25 => { return 0xA4; }
+      0x6973 => { return 0xB3; }                               // is
+      0x6173 => { return 0x87; }                               // as
+      0x696E => { return 0xB4; }                               // in
+      _ => { return 0xB1; }                                   // instanceof
+    }
+  }
+  fn word_binding() -> u32 {
+    return k_kind == K_WORD && (k_value == 0x6973 || k_value == 0x6173 || k_value == 0x696E || k_value == 0x696E7374616E6365) ? 7 : 0;
+  }
+  proc signs_3(least: u32) {
+    if spot == IS_NOTHING { return; }
+    if least == 0 && k_kind == K_SIGN {
+      if k_value == 0x3D {                                    // =
+        next_token();
+        let dropped: u1 = is_dropped(1);
+        if dropped == 1 { drop_goal(1); }
+        if spot == IS_NAME { emit_named(0x5E, spot_mn); }
+        aim(H_STORE, spot, cat(dropped, spot_mn[30:0]));
+        aim(H_EXPRESSION, 0, 0);
+        return;
+      }
+      let first: u64 = k_value >> 8;
+      if k_value[7:0] == 0x3D && k_value > 0xFF && binding(k_value) == 0 {       // += and the like
+        let dropped: u1 = is_dropped(1);
+        if dropped == 1 { drop_goal(1); }
+        aim(H_STORE, spot, cat(dropped, spot_mn[30:0]));
+        if spot < 256 { emit_get(spot); } else { ready_to_change(); }
+        next_token();
+        aim(H_EMIT, action_3(first), 0);
+        aim(H_EXPRESSION, 0, 0);
+        return;
+      }
+      if k_value == 0x3F {                                    // ?
+        load_3_spot();
+        next_token();
+        emit_unless();
+        aim(H_THEN, emit_at - 3, 0);
+        aim(H_EXPRESSION, 0, 0);
+        return;
+      }
+    }
+    if (spot == IS_MEMBER || spot == IS_ELEMENT) && goals != 0 && goal_3[(goals - 1)[9:0]] == H_DELETE {
+      emit_named(0x6A, spot == IS_ELEMENT ? MN_INDEX : spot_mn);
+      spot = IS_VALUE;
+    }
+    load_3_spot();
+    let p: u32 = k_kind == K_SIGN ? binding(k_value) : word_binding();
+    if p == 0 || p < least { return; }
+    let v: u64 = k_value;
+    next_token();
+    aim(H_SIGNS, least, 0);
+    if p <= 2 {
+      emit(0x2A);
+      emit_jump(p == 1 ? 0x11 : 0x12, 0);
+      aim(H_PATCH, emit_at - 3, 0);
+      emit(0x29);
+    } else {
+      aim(H_EMIT, action_3(v), 0);
+    }
+    aim(H_EXPRESSION, p + 1, 0);
+  }
+  proc compile_3_step() {
+    if goals == 0 { doing = START_3; return; }
+    let i: u32 = goals - 1;
+    let a: u32 = goal_a[i[9:0]];
+    let b: u32 = goal_b[i[9:0]];
+    goals = i;
+    match goal_3[i[9:0]] {
+      H_FILE => {
+        if k_kind != K_END {
+          aim(H_FILE, 0, 0);
+          if k_kind == K_WORD && k_value == 0x7061636B616765 { read_package(); return; }       // package
+          var flags: u8 = 1;
+          if is_key(0x64796E616D6963) == 1 { flags = 0; next_token(); }        // dynamic
+          if is_key(0x66696E616C) == 1 { flags = flags | 2; next_token(); }       // final
+          if is_key(0x636C617373) == 1 { next_token(); read_class(flags); } else if k_kind == K_WORD && k_value == 0x696E746572666163 { next_token(); read_class(5); } else { read_member(); }
+        }
+      }
+      H_CLASS => {
+        if sign(0x7D) == 1 {
+          next_token();
+          end_class();
+        } else {
+          aim(H_CLASS, 0, 0);
+          read_member();
+        }
+      }
+      H_BLOCK => {
+        if sign(0x7D) == 1 {
+          next_token();
+        } else if k_kind == K_END {
+          halt(19);
+        } else {
+          aim(H_BLOCK, 0, 0);
+          aim(H_STATEMENT, 0, 0);
+        }
+      }
+      H_STATEMENT => { statement_3(); }
+      H_VAR => {
+        let s: u32 = k_ref;
+        next_token();
+        read_type_after();
+        new_local_3(s, the_type);
+        aim(H_VARS, 0, 0);
+        if sign(0x3D) == 1 {
+          next_token();
+          aim(H_STORE, local_3(s), 0x80000000);
+          aim(H_EXPRESSION, 0, 0);
+        } else {
+          first_value(mn_type[the_type]);
+          if con_tag == NUM { if con_val == NAN { emit(0x28); } else { emit(0x24); emit(0); } } else if con_tag == BOOL { emit(0x27); } else if con_tag == NULL { emit(0x20); } else { emit(0x21); }
+          emit_set(local_3(s));
+        }
+      }
+      H_VARS => {
+        if sign(0x2C) == 1 {
+          next_token();
+          aim(H_VAR, 0, 0);
+        }
+      }
+      H_DROP => { if spot != IS_NOTHING { emit(0x29); } }
+      H_NEXT => { }
+      H_CLOSE => { expect(zext(a, 64)); }
+      H_IF => {
+        emit_unless();
+        aim(H_ELSE, emit_at - 3, 0);
+        aim(H_STATEMENT, 0, 0);
+      }
+      H_ELSE => {
+        if is_key(0x656C7365) == 1 {                            // else
+          next_token();
+          emit_jump(0x10, 0);
+          aim(H_PATCH, emit_at - 3, 0);
+          aim(H_STATEMENT, 0, 0);
+        }
+        patch_3(a);
+      }
+      H_PATCH => { patch_3(a); }
+      H_WHILE => {
+        emit_unless();
+        leave_at[leaves[7:0]] = emit_at - 3;
+        leaves = leaves + 1;
+        aim(H_LOOP, a, 0);
+        aim(H_STATEMENT, 0, 0);
+      }
+      H_FOR_TEST => {
+        here_at = emit_at;
+        aim(H_FOR_STEP, emit_at, 0);
+        aim(H_CLOSE, 0x3B, 0);
+        aim(H_EXPRESSION, 0, 0);
+      }
+      H_FOR_STEP => {
+        emit_unless();
+        leave_at[leaves[7:0]] = emit_at - 3;
+        leaves = leaves + 1;
+        emit_jump(0x10, 0);
+        aim(H_FOR_BODY, emit_at - 3, a);
+        loop_test = emit_at;
+        here_at = emit_at;
+        if sign(0x29) == 1 { next_token(); spot = IS_NOTHING; } else {
+          aim(H_CLOSE, 0x29, 0);
+          aim(H_DROP, 0, 0);
+          aim(H_EXPRESSION, 0, 0);
+        }
+      }
+      H_FOR_BODY => {
+        emit_jump(0x10, b);
+        patch_3(a);
+        aim(H_LOOP, loop_test, 0);
+        aim(H_STATEMENT, 0, 0);
+      }
+      H_LOOP => { end_loop_3(a); }
+      H_EACH => {
+        // The object and the place that it is at are in two registers.
+        hidden_local();
+        hidden_local();
+        let o: u32 = vars_n - locals_from - 1;
+        emit_set(o);
+        emit(0x24);
+        emit(0);
+        emit_set(o + 1);
+        emit_jump(0x10, 0);
+        aim(H_EACH_END, emit_at, o);
+        here_at = emit_at;
+        emit_get(o);
+        emit_get(o + 1);
+        emit(a == 1 ? 0x23 : 0x1E);
+        emit_coercion(var_type[(locals_from + b - 1)[9:0]]);
+        emit_set(b);
+        loop_test = 0;
+        next_from[loops[5:0]] = nexts;
+        aim(H_STATEMENT, 0, 0);
+      }
+      H_EACH_END => {
+        patch_3(a - 3);
+        for j: u32 in 0..64 { if next_from[loops[5:0]] + j < nexts { patch_3(next_at_3[(next_from[loops[5:0]] + j)[5:0]]); } }
+        nexts = next_from[loops[5:0]];
+        emit(0x32);
+        emit_u30(b);
+        emit_u30(b + 1);
+        emit_jump(0x11, a);
+        leave_loop();
+      }
+      H_CATCH => {
+        // catch (name:type) {
+        ex_from[exs] = a;
+        ex_to[exs] = emit_at;
+        emit_jump(0x10, 0);
+        aim(H_PATCH, emit_at - 3, 0);
+        ex_at[exs] = emit_at;
+        here_at = emit_at;
+        if is_key(0x6361746368) == 0 { halt(50); return; }
+        next_token();
+        expect(0x28);
+        let s: u32 = k_ref;
+        next_token();
+        read_type_after();
+        new_local_3(s, the_type);
+        ex_type[exs] = the_type;
+        ex_name[exs] = 0;
+        ex_class[exs] = 0;
+        exs = exs + 1;
+        me_catches[lib_method] = me_catches[lib_method] + 1;
+        expect(0x29);
+        expect(0x7B);
+        emit(0xD0);
+        emit(0x30);
+        emit_set(local_3(s));
+        aim(H_BLOCK, 0, 0);
+      }
+      H_RETURN => {
+        emit(0x48);
+        expect(0x3B);
+      }
+      H_EXPRESSION => {
+        aim(H_SIGNS, a, 0);
+        operand_3();
+      }
+      H_AFTER => { after_operand_3(); }
+      H_SIGNS => { signs_3(a); }
+      H_EMIT => {
+        emit(a[7:0]);
+        if a[7:0] >= 0xAB && a[7:0] <= 0xB0 { compared_at = emit_at - 1; }
+        if a[15:8] != 0 { emit(a[15:8]); }
+        spot = IS_VALUE;
+      }
+      H_STORE => {
+        store_3(a, zext(b[30:0], 32), b[31]);
+        spot = b[31] == 1 ? IS_NOTHING : IS_VALUE;
+      }
+      H_ITEMS => {
+        items = b;
+        if sign(zext(a, 64)) == 1 {
+          next_token();
+        } else {
+          aim(H_MORE_ITEMS, a, b + 1);
+          aim(H_EXPRESSION, 0, 0);
+        }
+      }
+      H_MORE_ITEMS => {
+        if sign(0x2C) == 1 { next_token(); }
+        aim(H_ITEMS, a, b);
+      }
+      H_CALL => {
+        emit(a[7:0]);
+        if a == 0xF8 {
+          emit(items[7:0]);
+          emit16(b[15:0]);
+        } else {
+          if a == 0x46 || a == 0x4A || a == 0x45 { emit_u30(b); }
+          emit_u30(items);
+        }
+        spot = a == 0x49 ? IS_NOTHING : IS_VALUE;
+      }
+      H_FIELDS => {
+        if sign(0x7D) == 1 {
+          next_token();
+          emit(0x55);
+          emit_u30(b);
+          spot = IS_VALUE;
+        } else {
+          name_atom(k_ref);
+          emit_text(the_atom);
+          next_token();
+          expect(0x3A);
+          aim(H_MORE_FIELDS, 0, b + 1);
+          aim(H_EXPRESSION, 0, 0);
+        }
+      }
+      H_MORE_FIELDS => {
+        if sign(0x2C) == 1 { next_token(); }
+        aim(H_FIELDS, 0, b);
+      }
+      H_THEN => {
+        expect(0x3A);
+        emit_jump(0x10, 0);
+        aim(H_OTHERWISE, emit_at - 3, 0);
+        patch_3(a);
+        aim(H_EXPRESSION, 0, 0);
+      }
+      H_OTHERWISE => {
+        patch_3(a);
+        spot = IS_VALUE;
+      }
+      H_FUNCTION => { end_function_3(a[0], b); }
+      H_INDEX => { spot = IS_ELEMENT; }
+      H_VALUE => {
+        emit_named(0x68, a);
+        emit_jump(0x10, 0);
+        start_patch = emit_at - 3;
+        let used: u32 = most_locals - locals_from + 1;
+        if used > zext(me_locals[k_make[in_class + 1]], 32) { me_locals[k_make[in_class + 1]] = used[15:0]; }
+        vars_n = locals_from;
+        end_slot();
+      }
+      H_DELETE => { spot = IS_VALUE; }
+      _ => { halt(21); }
+    }
+  }
+  mem next_from: u32[64];
+}

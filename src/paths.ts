@@ -925,8 +925,8 @@ class Code {
         return (r, f) => {
           const w = f.widths[s.local];
           for (let i = s.from; i < s.to; i++) {
-            if (until && r.truth(until(r, f))) return false;
             f.locals[s.local] = constant(w, i);
+            if (until && r.truth(until(r, f))) return false;
             if (body(r, f)) return true;
           }
           return false;

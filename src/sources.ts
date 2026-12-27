@@ -41,6 +41,7 @@ function sourceNames(s: Source): SourceNames {
     else if (typeof o.name === 'string') declares.add(o.name);
     if (o.k === 'member') used.add(o.obj as string);
     if (o.k === 'inst') used.add(o.component as string);
+    if (o.k === 'extend') used.add(o.component as string);
     if (o.k === 'component' && o.model) used.add((o.model as { component: string }).component);
     if (o.k === 'link') {
       used.add(parseRoot(o.lower as string).name);
@@ -49,7 +50,7 @@ function sourceNames(s: Source): SourceNames {
     for (const key in o) if (key !== 'pos') visit(o[key]);
   };
   for (const d of parse(s.text, s.file)) {
-    exports.add(d.name);
+    if (d.k !== 'extend') exports.add(d.name);
     visit(d);
   }
   const out = { exports: [...exports], declares: [...declares], used: [...used] };

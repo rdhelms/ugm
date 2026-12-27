@@ -27,7 +27,7 @@ import { readFile } from './fat.ts';
 import { isoFile } from './iso9660.ts';
 import { sha256 } from '../src/sha256.ts';
 import { viewsOf } from './diagram.ts';
-import { parse } from '../src/syntax.ts';
+import { declarations } from '../src/syntax.ts';
 import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
@@ -112,7 +112,7 @@ export function readMachines(wanted: (name: string) => boolean): Machine[] {
     });
 }
 
-const drivesOf = (sources: Sources): string[] => [...new Set(sources.flatMap((s) => parse(s.text, s.file)).flatMap((d) => (d.k === 'component' ? d.members : []))
+const drivesOf = (sources: Sources): string[] => [...new Set(declarations(sources).flatMap((d) => (d.k === 'component' ? d.members : []))
   .flatMap((x) => (x.k === 'host' && x.kind === 'media' && x.args.some((a) => a.key === 'removable') ? [x.name] : [])))];
 
 // What is wrong with the `parts` and the `games` of the about.json files: each directory's about.json names every component that
@@ -122,8 +122,8 @@ export function partsProblems(list: Machine[] = machines()): string[] {
   const problems: string[] = [];
   for (const m of list) {
     const own = m.sources.filter((s) => s.file.startsWith(`machines/${m.name}/`));
-    const comps = own.flatMap((s) => parse(s.text, s.file)).flatMap((d) => (d.k === 'component' ? [d] : []));
-    const all = m.sources.flatMap((s) => parse(s.text, s.file)).flatMap((d) => (d.k === 'component' ? [d] : []));
+    const comps = declarations(own).flatMap((d) => (d.k === 'component' ? [d] : []));
+    const all = declarations(m.sources).flatMap((d) => (d.k === 'component' ? [d] : []));
     for (const c of comps) {
       const part = m.about.parts[c.name];
       if (!part) { problems.push(`machines/${m.name}/about.json: parts has no "${c.name}"`); continue; }

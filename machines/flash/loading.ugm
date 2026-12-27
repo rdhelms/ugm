@@ -1,0 +1,610 @@
+// What programs in ActionScript 3 get from outside, and what they pack: files beside the movie, movies and pictures within a ByteArray,
+// kept files, compressed data, and sounds that they make.
+
+extend flash_player {
+  // ----- files and movies -------------------------------------------------------------------------------------------
+
+  // Whether there is room for n bytes behind all movies.
+  fn movie_room(n: u32) -> u1 { return n < MOVIE && movie_end + 128 + n < MOVIE; }
+  reg out_long: u1;            // what was unpacked last was packed with LZMA
+  proc from_bytes(o: u32, at: u32) {
+    let n: u32 = bytes_length(o);
+    for i: u32 in 0..16777216 { if i < n { movie[at + i] = byte_at(o, i); } else { return; } }
+  }
+  // What came of what the library asked for: 0 nothing, 1 the bytes of a file, 2 a movie: a character that is its main timeline.
+  proc tell_fetched_3(what: u32, n: u32) {
+    load_state = LOAD_NONE;
+    set_int(T_ARG + 1, what);
+    set_int(T_ARG + 2, n);
+    start_library_3(4, 3);
+  }
+  // The programs that a loaded movie brings are read, and then it can be shown.
+  proc use_fetched_3() {
+    let m: u32 = movie_there();
+    if m == MOVIES || mo_end[m] == mo_from[m] { tell_fetched_3(0, 0); return; }
+    if code_next < codes || symbol_next < symbols || first_next < codes {
+      after_script = IDLE;
+      doing = IDLE;
+      code_step_3();
+      after_script = IDLE;
+      if doing == LOAD_3 { a_then = IDLE; }
+      return;
+    }
+    tell_fetched_3(2, zext(mo_base[m], 32));
+  }
+  reg symbol_for: u16;         // the character that the next clip whose class has none is to show, or 0
+
+  // ----- compressed data --------------------------------------------------------------------------------------------
+
+  // DEFLATE (RFC 1951) with the codes that the format itself fixes: what is alike within the last 32768 bytes is said once.
+  mem last_like: u32[32768];   // where three bytes like these were last, plus 1
+  reg packed_to: u32;
+  reg packed_bits: u32;
+  reg packed_left: u32;        // how many bits of these are there
+  proc put_bits(v: u32, n: u32) {
+    var bits_: u32 = packed_bits | (v << packed_left[4:0]);
+    var left_: u32 = packed_left + n;
+    for i: u32 in 0..4 {
+      if left_ >= 8 {
+        if packed_to < UNPACKED { unpacked[packed_to] = bits_[7:0]; }
+        packed_to = packed_to + 1;
+        bits_ = bits_ >> 8;
+        left_ = left_ - 8;
+      }
+    }
+    packed_bits = bits_;
+    packed_left = left_;
+  }
+  fn turned_round(v: u32, n: u32) -> u32 {
+    var out_: u32 = 0;
+    for i: u32 in 0..9 { if i < n { out_ = (out_ << 1) | ((v >> i[4:0]) & 1); } }
+    return out_;
+  }
+  proc put_symbol(s: u32) {
+    if s < 144 { put_bits(turned_round(48 + s, 8), 8); } else if s < 256 { put_bits(turned_round(400 + s - 144, 9), 9); }
+    else if s < 280 { put_bits(turned_round(s - 256, 7), 7); } else { put_bits(turned_round(192 + s - 280, 8), 8); }
+  }
+  // Lengths and distances: a symbol for the first two bits below the highest, then the bits under these as they are.
+  proc put_like(long: u32, far: u32) {
+    if long == 258 { put_symbol(285); } else {
+      let v: u32 = long - 3;
+      var e: u32 = 0;
+      for i: u32 in 0..6 { if (v >> e[4:0]) >= 8 { e = e + 1; } }
+      put_symbol(257 + e * 4 + (v >> e[4:0]));
+      if e != 0 { put_bits(v & ((1 << e) - 1), e); }
+    }
+    let w: u32 = far - 1;
+    var f: u32 = 0;
+    for i: u32 in 0..14 { if (w >> f[4:0]) >= 4 { f = f + 1; } }
+    put_bits(turned_round(f * 2 + (w >> f[4:0]), 5), 5);
+    if f != 0 { put_bits(w & ((1 << f) - 1), f); }
+  }
+  proc pack(o: u32, wrapped: u1) {
+    let n: u32 = bytes_length(o);
+    packed_to = 0;
+    packed_bits = 0;
+    packed_left = 0;
+    for i: u32 in 0..32768 { last_like[i] = 0; }
+    if wrapped == 1 { put_bits(0xDA78, 16); }
+    put_bits(3, 3);
+    var skip: u32 = 0;
+    var x: u32 = 1;
+    var y: u32 = 0;
+    for i: u32 in 0..16777216 {
+      if i >= n {
+        put_symbol(256);
+        if packed_left != 0 { put_bits(0, 8 - packed_left); }
+        if wrapped == 1 {
+          put_bits(zext(cat(y[7:0], y[15:8]), 32), 16);
+          put_bits(zext(cat(x[7:0], x[15:8]), 32), 16);
+        }
+        return;
+      }
+      let c: u8 = byte_at(o, i);
+      x = x + zext(c, 32);
+      if x >= 65521 { x = x - 65521; }
+      y = y + x;
+      if y >= 65521 { y = y - 65521; }
+      var h: u32 = 0;
+      var was_: u32 = 0;
+      if i + 2 < n {
+        h = ((zext(cat(c, byte_at(o, i + 1), byte_at(o, i + 2)), 32) * 0x9E3779B1) >> 17);
+        was_ = last_like[h];
+        last_like[h] = i + 1;
+      }
+      if skip != 0 { skip = skip - 1; } else {
+        var long: u32 = 0;
+        if was_ != 0 && i + 1 - was_ <= 32768 {
+          for k: u32 in 0..258 { if long == k && i + k < n && byte_at(o, was_ - 1 + k) == byte_at(o, i + k) { long = k + 1; } }
+        }
+        if long >= 3 {
+          put_like(long, i + 1 - was_);
+          skip = long - 1;
+        } else { put_symbol(zext(c, 32)); }
+      }
+    }
+  }
+  reg unpack_state: u2;
+
+  // ----- pictures in PNG --------------------------------------------------------------------------------------------
+
+  // After its head, the parts IDAT of the file at `at` are joined, and unpacked; then its rows, each written as a difference from what is
+  // to the left or above, become pixels.
+  reg png_at: u32;
+  reg png_end: u32;
+  reg png_w: u32;
+  reg png_h: u32;
+  reg png_deep: u32;           // bits of each number, 
+  reg png_kind: u8;            // 0 gray, 2 colours, 3 numbers of colours, 4 gray with opacity, 6 colours with opacity
+  reg png_palette: u32;        // where these are in the file, or 0
+  reg png_colours: u32;
+  reg png_clear: u32;          // and where it says how opaque they are
+  reg png_clear_n: u32;
+  reg png_row: u32;
+  fn number_at(a: u32) -> u32 { return cat(movie[a], movie[a + 1], movie[a + 2], movie[a + 3]); }
+  proc read_png(n: u32) {
+    let from_: u32 = png_at;
+    png_end = from_ + n;
+    png_w = number_at(from_ + 16);
+    png_h = number_at(from_ + 20);
+    png_deep = zext(movie[from_ + 24], 32);
+    png_kind = movie[from_ + 25];
+    png_palette = 0;
+    png_clear = 0;
+    png_clear_n = 0;
+    png_colours = 0;
+    var a: u32 = from_ + 8;
+    var to_: u32 = png_end;
+    for i: u32 in 0..65536 {
+      if a + 12 > png_end || a < from_ {
+        png_end = to_;
+        return;
+      }
+      let size: u32 = number_at(a);
+      let name_: u32 = number_at(a + 4);
+      if size > n { a = png_end; } else {
+        if name_ == 0x504C5445 { png_palette = a + 8; png_colours = size / 3; }
+        if name_ == 0x74524E53 { png_clear = a + 8; png_clear_n = size; }
+        if name_ == 0x49444154 { for k: u32 in 0..16777216 { if k < size && to_ < MOVIE { movie[to_] = movie[a + 8 + k]; to_ = to_ + 1; } } }
+        a = a + size + 12;
+      }
+    }
+  }
+  fn png_numbers() -> u32 { return png_kind == 2 ? 3 : (png_kind == 4 ? 2 : (png_kind == 6 ? 4 : 1)); }
+  fn png_wide() -> u32 { return (png_w * png_numbers() * png_deep + 7) >> 3; }
+  proc png_unwind(j: u32) {
+    let wide_: u32 = png_wide();
+    let at_: u32 = j * (wide_ + 1);
+    let how: u8 = unpacked[at_];
+    let step_: u32 = png_numbers() * png_deep < 8 ? 1 : (png_numbers() * png_deep) >> 3;
+    for i: u32 in 0..65536 {
+      if i >= wide_ { return; }
+      let a: u32 = i < step_ ? 0 : zext(unpacked[at_ + 1 + i - step_], 32);
+      let b: u32 = j == 0 ? 0 : zext(unpacked[at_ + i - wide_], 32);
+      let c: u32 = i < step_ || j == 0 ? 0 : zext(unpacked[at_ + i - wide_ - step_], 32);
+      var v: u32 = 0;
+      match how {
+        1 => { v = a; }
+        2 => { v = b; }
+        3 => { v = (a + b) >> 1; }
+        4 => {
+          let p: u32 = a + b - c;
+          let pa: u32 = slt(p, a) == 1 ? a - p : p - a;
+          let pb: u32 = slt(p, b) == 1 ? b - p : p - b;
+          let pc_: u32 = slt(p, c) == 1 ? c - p : p - c;
+          v = pa <= pb && pa <= pc_ ? a : (pb <= pc_ ? b : c);
+        }
+        _ => { }
+      }
+      unpacked[at_ + 1 + i] = unpacked[at_ + 1 + i] + v[7:0];
+    }
+  }
+  // A number of a pixel, of eight bits; those of which a palette or less than eight bits have a number are not made larger.
+  fn png_number(j: u32, i: u32) -> u32 {
+    let at_: u32 = j * (png_wide() + 1) + 1;
+    if png_deep == 8 { return zext(unpacked[at_ + i], 32); }
+    if png_deep == 16 { return zext(unpacked[at_ + i * 2], 32); }
+    let b: u32 = i * png_deep;
+    return (zext(unpacked[at_ + (b >> 3)], 32) >> (8 - png_deep - (b & 7))) & ((1 << png_deep) - 1);
+  }
+  proc png_pixels(j: u32, to_: u32) {
+    for i: u32 in 0..8192 {
+      if i >= png_w { return; }
+      var c: u32 = 0;
+      match png_kind {
+        0 => {
+          let v: u32 = png_number(j, i);
+          let g: u32 = png_deep >= 8 ? v : v * 255 / ((1 << png_deep) - 1);
+          c = (png_clear != 0 && zext(cat(movie[png_clear], movie[png_clear + 1]), 32) == v ? 0 : 0xFF000000) | g * 0x10101;
+        }
+        2 => {
+          let r: u32 = png_number(j, i * 3);
+          let g: u32 = png_number(j, i * 3 + 1);
+          let b: u32 = png_number(j, i * 3 + 2);
+          c = (png_clear != 0 && png_deep == 8 && zext(movie[png_clear + 1], 32) == r && zext(movie[png_clear + 3], 32) == g && zext(movie[png_clear + 5], 32) == b ? 0 : 0xFF000000) | (r << 16) | (g << 8) | b;
+        }
+        3 => {
+          let v: u32 = png_number(j, i);
+          if v < png_colours { c = cat(v < png_clear_n ? movie[png_clear + v] : 8'hFF, movie[png_palette + v * 3], movie[png_palette + v * 3 + 1], movie[png_palette + v * 3 + 2]); }
+        }
+        4 => { c = (png_number(j, i * 2 + 1) << 24) | png_number(j, i * 2) * 0x10101; }
+        _ => { c = (png_number(j, i * 4 + 3) << 24) | (png_number(j, i * 4) << 16) | (png_number(j, i * 4 + 1) << 8) | png_number(j, i * 4 + 2); }
+      }
+      bitmap_dots[to_ + i] = kept_colour(c, 1);
+    }
+  }
+  fn png_opaque() -> u1 { return png_kind != 4 && png_kind != 6 && png_clear == 0; }
+
+  // ----- sounds -----------------------------------------------------------------------------------------------------
+
+  // A character that is a sound, from the bytes of a file of MP3 at `at`, whose frames say how many samples there are.
+  const MP3_BITS: u16[32] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0, 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+  proc make_mp3(at_: u32, n: u32) {
+    made_id = 0;
+    var a: u32 = at_;
+    let end_: u32 = at_ + n;
+    if movie[a] == 0x49 && movie[a + 1] == 0x44 && movie[a + 2] == 0x33 {
+      a = a + 10 + zext(cat(movie[a + 6][6:0], movie[a + 7][6:0], movie[a + 8][6:0], movie[a + 9][6:0]), 32);
+    }
+    var first_: u32 = 0;
+    var samples: u32 = 0;
+    var head: u32 = 0;
+    for i: u32 in 0..16777216 {
+      if a + 4 > end_ {
+        if first_ == 0 || id_top > 65000 { return; }
+        // Its head is written before the first frame: what it is, how many samples, and that none is left out.
+        let kind_: u32 = 0x20 | (head[19] == 1 ? 0xC : (head[20] == 1 ? 0x8 : 0x4)) | 2 | (head[7:6] == 3 ? 0 : 1);
+        movie[first_ - 7] = kind_[7:0];
+        write16(first_ - 6, samples[15:0]);
+        write16(first_ - 4, samples[31:16]);
+        write16(first_ - 2, 0);
+        id_top = id_top + 1;
+        made_id = id_top[16:0];
+        char_kind[id_top[15:0]] = C_SOUND;
+        char_tag[id_top[15:0]] = 14;
+        char_at[id_top[15:0]] = first_ - 9;
+        char_end[id_top[15:0]] = end_;
+        char_name[id_top[15:0]] = 0;
+        char_class[id_top[15:0]] = 0;
+        char_movie[id_top[15:0]] = 0;
+        return;
+      }
+      let h: u32 = number_at(a);
+      let low_: u1 = ~h[19];
+      let rate_: u32 = ((h[11:10] == 0 ? 32'd44100 : (h[11:10] == 1 ? 32'd48000 : 32'd32000)) >> (low_ == 0 ? 5'd0 : (h[20] == 1 ? 5'd1 : 5'd2)));
+      let bits_: u32 = zext(MP3_BITS[cat(low_, h[15:12])], 32);
+      if h[31:21] == 0x7FF && h[18:17] == 1 && bits_ != 0 && h[11:10] != 3 {
+        if first_ == 0 { first_ = a; head = h; }
+        samples = samples + (low_ == 1 ? 576 : 1152);
+        a = a + (low_ == 1 ? 72000 : 144000) * bits_ / rate_ + zext(h[9], 32);
+      } else { a = a + 1; }
+    }
+  }
+  // Samples that a program makes, two floating-point numbers for each.
+  mem own_voice: u32[OWN_VOICES];        // the voice that plays them, plus 1
+  proc give_samples(i: u32, o: u32, little: u1) {
+    let n: u32 = bytes_length(o) >> 3;
+    for k: u32 in 0..32768 {
+      if k >= n { voice_end[i] = voice_end[i] + n; return; }
+      own_samples[voice_first[i] + ((voice_end[i] + k) & 32767)] = cat(sample_at(o, k * 8 + 4, little), sample_at(o, k * 8, little));
+    }
+  }
+  fn sample_at(o: u32, a: u32, little: u1) -> u16 {
+    let w: u32 = little == 1 ? cat(byte_at(o, a + 3), byte_at(o, a + 2), byte_at(o, a + 1), byte_at(o, a)) : cat(byte_at(o, a), byte_at(o, a + 1), byte_at(o, a + 2), byte_at(o, a + 3));
+    let v: u64 = f64_mul(f64_from_f32(w), 0x40DFFFC000000000);
+    if is_nan(v) == 1 { return 0; }
+    if v[62:0] >= 63'h40DFFFC000000000 { return v[63] == 1 ? 0x8001 : 0x7FFF; }
+    return trunc_i32(v)[15:0];
+  }
+  fn voice_of(o: u32) -> u32 {
+    for i: u32 in 0..VOICES { if voice_used[i] == 1 && voice_object[i] == o { return i; } }
+    return VOICES;
+  }
+
+  proc primitive_load(k: u16, a: u32) {
+    match k {
+      P3_FETCH => {
+        // Looks for the file with a name; what comes of it is told later.
+        fetch(2, ref(a), STAGE, 0);
+      }
+      P3_FETCHED => {
+        // Its bytes go into a ByteArray.
+        let o: u32 = ref(a);
+        bytes_room(o, load_size);
+        if ready == 0 { return; }
+        for i: u32 in 0..16777216 { if i < load_size { set_byte(o, i, movie[load_at + i]); } }
+        set_num(o + 5, f64_from_i32(load_size));
+        give_int(load_size);
+      }
+      P3_OPEN_MOVIE => {
+        // The movie in a ByteArray is made ready; what comes of it is told later. Whether there is room for it.
+        let o: u32 = ref(a);
+        let n: u32 = bytes_length(o);
+        if movie_room(n) == 0 || movies >= MOVIES { give_bool(0); return; }
+        load_at = movie_end + 32;
+        from_bytes(o, load_at);
+        load_n = n;
+        load_size = n;
+        load_long = n;
+        load_kind = 1;
+        load_entry = 0x80000000 | movies;
+        load_state = LOAD_TAKEN;
+        symbol_next = symbols;
+        first_next = codes;
+        give_bool(1);
+      }
+      P3_MOVIE_FACT => {
+        // Of the movie that a main timeline belongs to: 0 its version, 1 how fast it goes in 256ths, 2 and 3 its width and height in twips,
+        // 4 its size, 5 how many frames it has, 6 whether its programs are in ActionScript 3.
+        let m: u6 = char_movie[int_of(a)[15:0]];
+        let from_: u32 = mo_from[m];
+        read_box((from_ + 8) << 3);
+        let at_: u32 = byte_after(next_bit);
+        match int_of(a + 1) {
+          0 => { give_int(zext(mo_version[m], 32)); }
+          1 => { give_int(zext(le16(at_), 32)); }
+          2 => { give_int(r_x1 - r_x0); }
+          3 => { give_int(r_y1 - r_y0); }
+          4 => { give_int(mo_size[m]); }
+          5 => { give_int(zext(le16(at_ + 2), 32)); }
+          _ => { give_bool((le16(at_ + 4) >> 6) == 69 ? movie[at_ + (le16(at_ + 4)[5:0] == 63 ? 10 : 6)][3] : 0); }
+        }
+      }
+      P3_NEXT_SYMBOL => { symbol_for = int_of(a)[15:0]; }
+      P3_JPEG_SYMBOL => {
+        // A character that is the picture in a ByteArray, or 0.
+        let o: u32 = ref(a);
+        let n: u32 = bytes_length(o);
+        if movie_room(n + 2) == 0 || id_top > 65000 { give_int(0); return; }
+        let at_: u32 = movie_end + 2;
+        write16(at_ - 2, 0);
+        from_bytes(o, at_);
+        movie_end = at_ + n;
+        id_top = id_top + 1;
+        let id: u16 = id_top[15:0];
+        char_kind[id] = D_BITMAP;
+        char_tag[id] = 21;
+        char_at[id] = at_ - 2;
+        char_end[id] = at_ + n;
+        char_name[id] = 0;
+        char_class[id] = 0;
+        char_movie[id] = 0;
+        char_dots[id] = 0;
+        give_int(id_top);
+      }
+      P3_PNG => {
+        // The BitmapData in the first operand gets the picture in the ByteArray in the second. Whether that is one.
+        let o: u32 = ref(a + 1);
+        let n: u32 = bytes_length(o);
+        if unpack_state == 0 {
+          if movie_room(n * 2) == 0 || n < 50 { give_bool(0); return; }
+          png_at = movie_end + 32;
+          from_bytes(o, png_at);
+          read_png(n);
+          if png_w - 1 > 8190 || png_h - 1 > 8190 || movie[png_at + 28] != 0 { give_bool(0); return; }
+          part_from = png_at + n;
+          part_to = 0;
+          part_wrapped = 1;
+          part_limit = UNPACKED;
+          part_task = 1;
+          unpack_state = 1;
+        } else if unpack_state == 1 {
+          if part_task == 0 {
+            // Rows that are missing at the end stay clear.
+            if part_to < png_wide() + 1 { unpack_state = 0; give_bool(0); return; }
+            let b: u32 = ref(a);
+            give_dots(png_w, png_h);
+            if ready == 0 { return; }
+            if made_id == 0 { unpack_state = 0; give_bool(0); return; }
+            set(b + 3, RAW, zext(made_id, 64));
+            if png_opaque() == 0 { char_dots[made_id] = char_dots[made_id] | 64'h4000000000000000; }
+            png_row = 0;
+            unpack_state = 2;
+          }
+        } else {
+          let w: u64 = char_dots[val[ref(a) + 3][16:0]];
+          for i: u32 in 0..32 {
+            if (png_row + 1) * (png_wide() + 1) > part_to { png_row = png_h; }
+            if png_row < png_h {
+              png_unwind(png_row);
+              png_pixels(png_row, w[31:0] + png_row * png_w);
+              png_row = png_row + 1;
+            }
+          }
+          if png_row >= png_h { unpack_state = 0; give_bool(1); return; }
+        }
+        ready = 0;
+        pc = act;
+      }
+      P3_UNPACK => {
+        // The bytes of a ByteArray, 0 as DEFLATE has them, 1 in zlib's wrapping, 2 as LZMA has them; how many come out, or -1.
+        let o: u32 = ref(a);
+        let n: u32 = bytes_length(o);
+        if unpack_state == 0 {
+          if movie_room(n) == 0 { give_num(0xBFF0000000000000); return; }
+          if int_of(a + 1) == 1 && (n < 6 || byte_at(o, 0)[3:0] != 8 || zext(cat(byte_at(o, 0), byte_at(o, 1)), 32) % 31 != 0) { give_num(0xBFF0000000000000); return; }
+          part_from = movie_end + 32;
+          from_bytes(o, part_from);
+          out_long = int_of(a + 1) == 2;
+          if out_long == 1 {
+            long_from = part_from;
+            long_to = part_from + n + 32;
+            long_limit = MOVIE - 8;
+            long_sized = 1;
+            long_task = 1;
+          } else {
+            part_to = 0;
+            part_wrapped = int_of(a + 1) == 1;
+            part_limit = UNPACKED;
+            part_task = 1;
+          }
+          unpack_state = 1;
+        } else if part_task == 0 && long_task == 0 {
+          unpack_state = 0;
+          if out_long == 1 && long_broken == 1 { give_num(0xBFF0000000000000); return; }
+          give_int(out_long == 1 ? long_to - part_from - n - 32 : part_to);
+          return;
+        }
+        ready = 0;
+        pc = act;
+      }
+      P3_PACK => {
+        out_long = 0;
+        pack(ref(a), int_of(a + 1) == 1);
+        give_int(lesser(packed_to, UNPACKED));
+      }
+      P3_UNPACKED => {
+        // The first n bytes that came out go into a ByteArray.
+        let o: u32 = ref(a);
+        let n: u32 = int_of(a + 1);
+        bytes_room(o, n);
+        if ready == 0 { return; }
+        for i: u32 in 0..16777216 { if i < n { set_byte(o, i, out_long == 1 ? movie[long_to - n + i] : unpacked[i]); } }
+        set_num(o + 5, f64_from_i32(n));
+      }
+      P3_TO_TAPE => {
+        let o: u32 = ref(a);
+        for i: u32 in 0..TAPE { if i < bytes_length(o) && i < NAME_AT { tape[i] = byte_at(o, i); } }
+      }
+      P3_OWN_BYTES => {
+        // A ByteArray whose class is linked to a file in the movie gets what the file holds.
+        let o: u32 = ref(a);
+        let id: u16 = symbol_of(class_number(o));
+        if id == 0 || char_kind[id] != C_BYTES { return; }
+        let n: u32 = char_end[id] - char_at[id] - 6;
+        bytes_room(o, n);
+        if ready == 0 { return; }
+        for i: u32 in 0..16777216 { if i < n { set_byte(o, i, movie[char_at[id] + 6 + i]); } else { set_num(o + 5, f64_from_i32(n)); return; } }
+      }
+      P3_FROM_TAPE => {
+        let o: u32 = ref(a);
+        let n: u32 = int_of(a + 1);
+        bytes_room(o, n);
+        if ready == 0 { return; }
+        for i: u32 in 0..TAPE { if i < n { set_byte(o, i, tape[i]); } }
+        set_num(o + 5, f64_from_i32(n));
+      }
+      P3_SOUND_MP3 => {
+        let o: u32 = ref(a);
+        let n: u32 = bytes_length(o);
+        if movie_room(n) == 0 { give_int(0); return; }
+        let at_: u32 = movie_end + 16;
+        from_bytes(o, at_);
+        make_mp3(at_, n);
+        if made_id != 0 { movie_end = at_ + n; }
+        give_int(zext(made_id, 32));
+      }
+      P3_MOVIE_LONG => { give_int(le32(mo_from[0] + 4)); }
+      P3_SOUND_SPAN => {
+        // How long a sound is, in 44100ths of a second; or, with true, how many bytes it takes.
+        let id: u16 = int_of(a)[15:0];
+        if truth(a + 1) == 1 { give_int(char_end[id] - char_at[id] - 7); }
+        else { give_int(sound_samples(id) << zext(2'd3 - movie[char_at[id] + 2][3:2], 5)); }
+      }
+      P3_VOICE_AT => {
+        // How far the voice of a SoundChannel is in its sound, in 44100ths of a second; undefined when it has none.
+        let i: u32 = voice_of(ref(a));
+        if i != VOICES { give_int(voice_time[i]); }
+      }
+      P3_MOVIE_NETWORKED => {
+        // Whether the movie says that it is to reach the network, not the files next to it.
+        read_box((mo_from[0] + 8) << 3);
+        let at_: u32 = byte_after(next_bit);
+        give_bool((le16(at_ + 4) >> 6) == 69 ? movie[at_ + (le16(at_ + 4)[5:0] == 63 ? 10 : 6)][0] : 0);
+      }
+      P3_NEXT_DEFINITION => {
+        // The number of the next thing after another that the movie, not the library, says that every program can use; 0 when there is none.
+        for i: u32 in 0..TRAITS {
+          let t: u32 = int_of(a) + 1 + i;
+          if t > traits { give_int(0); return; }
+          let c: u32 = zext(r_class[t], 32);
+          if (k_flags[c] & K_SCRIPT) != 0 && k_block[c] != 0 && ns_kind[zext(r_ns[t], 32)] != NS_PRIVATE { give_int(t); return; }
+        }
+      }
+      P3_DEFINITION_NAME => {
+        let t: u32 = int_of(a);
+        tn = 0;
+        put_string(atom[ns_uri[zext(r_ns[t], 32)]]);
+        if tn != 0 { put(0x3A); put(0x3A); }
+        put_string(atom[r_name[t]]);
+        intern();
+        give_string(made);
+      }
+      P3_VECTOR_TYPE => {
+        // The class that the elements of a Vector are of.
+        let t: u32 = k_param[class_at(a)];
+        if t >= 16 { give_object(k_object[t - 16]); } else { set(T_OUT, NULL, 0); }
+      }
+      P3_VOICE_LOUD => {
+        // How loud the voice of a SoundChannel is: left to left, left to right, right to left, right to right, in percent.
+        let i: u32 = voice_of(ref(a));
+        if i == VOICES { return; }
+        for j: u32 in 0..4 { voice_own[i * 4 + j] = int_of(a + 1 + j); }
+        set_loudness(i);
+      }
+      P3_VOICE_STOP => { let i: u32 = voice_of(ref(a)); if i != VOICES { free_own(i); end_voice(i); } }
+      P3_VOICE_OWN => {
+        // A SoundChannel gets a voice whose samples a program makes; whether there was one.
+        for j: u32 in 0..OWN_VOICES {
+          if own_voice[j] == 0 {
+            take_voice(STAGE);
+            if new_voice == VOICES { give_bool(0); return; }
+            let i: u32 = new_voice;
+            own_voice[j] = i + 1;
+            voice_form[i] = 4;
+            voice_rate[i] = 3;
+            voice_wide[i] = 1;
+            voice_two[i] = 1;
+            voice_at[i] = 0;
+            voice_end[i] = 0;
+            voice_first[i] = j * 32768;
+            voice_long[i] = 0xFFFFFFFF;
+            voice_seek[i] = 0;
+            voice_times[i] = 0;
+            voice_object[i] = ref(a);
+            voice_new[i] = 1;
+            voice_on[i] = 1;
+            give_bool(1);
+            return;
+          }
+        }
+        give_bool(0);
+      }
+      P3_VOICE_GIVE => {
+        // A ByteArray with samples for it, and whether their lowest byte comes first. Less than 2048 are the last.
+        let i: u32 = voice_of(ref(a));
+        if i == VOICES { return; }
+        give_samples(i, ref(a + 1), truth(a + 2));
+        if bytes_length(ref(a + 1)) < 16384 { voice_times[i] = 1; }
+      }
+      _ => { primitive_input(k, a); }
+    }
+  }
+  proc free_own(i: u32) { for j: u32 in 0..OWN_VOICES { if own_voice[j] == i + 1 { own_voice[j] = 0; } } }
+  // A voice that has ended, or that needs samples, is told to the library.
+  proc look_at_voice_3() {
+    for k: u32 in 0..VOICES {
+      let i: u32 = (voice_looked + k) & (VOICES - 1);
+      if voice_used[i] == 1 {
+        if voice_on[i] == 0 {
+          let o: u32 = voice_object[i];
+          let id: u16 = voice_sound[i];
+          free_own(i);
+          end_voice(i);
+          if o != 0 {
+            voice_looked = i + 1;
+            set(T_ARG + 1, OBJ, zext(o, 64));
+            start_library_3(5, 2);
+            return;
+          }
+        } else if voice_form[i] == 4 && voice_times[i] == 0 && voice_end[i] - voice_at[i] < 6144 && voice_new[i] == 0 {
+          voice_looked = i + 1;
+          set(T_ARG + 1, OBJ, zext(voice_object[i], 64));
+          set_int(T_ARG + 2, voice_end[i]);
+          start_library_3(6, 3);
+          return;
+        }
+      }
+    }
+  }
+}

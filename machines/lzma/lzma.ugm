@@ -1,0 +1,250 @@
+// Expands data compressed with LZMA, as the public-domain specification of the LZMA SDK (Igor Pavlov) describes them.
+// Whoever holds this component writes where the data are and where they go, and then 1 to `task`, which is 0 again
+// when all is done.
+component lzma(FROM: u32 = 65536, TO: u32 = 65536, SYMBOLS: u32 = 8) {
+  mem source: u8[FROM];
+  mem target: u8[TO];
+  reg task: u1;
+  reg sized: u1;              // eight bytes after the five of the properties say how long the data are
+  reg from: u32;              // where the properties begin in `source`
+  reg to: u32;                // where the next byte goes in `target`: at the end, after the last
+  reg limit: u32;             // no byte goes here or further
+  reg broken: u1;             // the data are not what LZMA writes
+
+  reg under_way: u1;
+  reg start: u32;
+  reg end: u32;
+  reg next: u32;              // the next byte of `source`
+  reg range: u32;
+  reg code: u32;
+  reg literal_bits: u32;      // how many bits of the byte before a literal choose its odds
+  reg place_mask: u32;        // which bits of a literal's place choose them
+  reg match_mask: u32;        // which bits of the place choose the odds of the other symbols
+  reg state: u32;             // what the last symbols were, 0 to 11
+  mem back: u32[4];           // the last four distances, less 1
+  // The odds that the next bit is 0, in 2048ths.
+  const IS_MATCH: u32 = 0;
+  const IS_AGAIN: u32 = 192;
+  const IS_AGAIN_0: u32 = 204;
+  const IS_AGAIN_1: u32 = 216;
+  const IS_AGAIN_2: u32 = 228;
+  const IS_AGAIN_LONG: u32 = 240;
+  const SLOTS: u32 = 432;
+  const FURTHER: u32 = 688;
+  const LAST_BITS: u32 = 816;
+  const LONG: u32 = 832;      // of lengths: 2 choices, then 16 times 8 short, 16 times 8 middle, 256 great
+  const LONG_AGAIN: u32 = 1346;
+  const LITERALS: u32 = 1860;
+  const ODDS: u32 = 14148;    // the literals' lc + lp is at most 4
+  mem odds: u11[ODDS];
+  reg cleared: u32;
+
+  reg got: u32;
+  proc shift_in() {
+    if range[31:24] == 0 {
+      range = range << 8;
+      code = (code << 8) | zext(source[next], 32);
+      next = next + 1;
+    }
+  }
+  proc bit(at: u32) {
+    let p: u32 = zext(odds[at], 32);
+    let bound: u32 = (range >> 11) * p;
+    if code < bound {
+      range = bound;
+      odds[at] = (p + ((2048 - p) >> 5))[10:0];
+      got = 0;
+    } else {
+      range = range - bound;
+      code = code - bound;
+      odds[at] = (p - (p >> 5))[10:0];
+      got = 1;
+    }
+    shift_in();
+  }
+  proc bits(at: u32, n: u32) {          // the greatest first
+    var m: u32 = 1;
+    for i: u32 in 0..8 {
+      if i < n {
+        bit(at + m);
+        m = (m << 1) | got;
+      }
+    }
+    got = m - (32'd1 << n);
+  }
+  proc bits_turned(at: u32, n: u32) {   // the least first
+    var m: u32 = 1;
+    var v: u32 = 0;
+    for i: u32 in 0..6 {
+      if i < n {
+        bit(at + m);
+        m = (m << 1) | got;
+        v = v | (got << i);
+      }
+    }
+    got = v;
+  }
+  proc length(at: u32, place: u32) {
+    bit(at);
+    if got == 0 { bits(at + 2 + place * 8, 3); } else {
+      bit(at + 1);
+      if got == 0 {
+        bits(at + 130 + place * 8, 3);
+        got = got + 8;
+      } else {
+        bits(at + 258, 8);
+        got = got + 16;
+      }
+    }
+    got = got + 2;
+  }
+  proc distance(n: u32) {
+    bits(SLOTS + (n < 6 ? n - 2 : 3) * 64, 6);
+    let slot: u32 = got;
+    if slot >= 4 {
+      let more: u32 = (slot >> 1) - 1;
+      var d: u32 = (2 | (slot & 1)) << more;
+      if slot < 14 {
+        bits_turned(FURTHER + d - slot, more);
+        d = d + got;
+      } else {
+        var v: u32 = 0;
+        for i: u32 in 0..26 {
+          if i + 4 < more {
+            range = range >> 1;
+            v = v << 1;
+            if code >= range {
+              code = code - range;
+              v = v | 1;
+            }
+            shift_in();
+          }
+        }
+        bits_turned(LAST_BITS, 4);
+        d = d + (v << 4) + got;
+      }
+      got = d;
+    }
+  }
+  proc put(v: u8) {
+    if to < end { target[to] = v; }
+    to = to + 1;
+  }
+  proc literal() {
+    let place: u32 = to - start;
+    let before: u32 = place == 0 ? 0 : zext(target[to - 1], 32);
+    let at: u32 = LITERALS + 768 * (((place & place_mask) << literal_bits) + (before >> (8 - literal_bits)));
+    var m: u32 = 1;
+    if state >= 7 {
+      var other: u32 = zext(target[to - back[0] - 1], 32);
+      for i: u32 in 0..8 {
+        if m < 256 {
+          other = other << 1;
+          let b: u32 = (other >> 8) & 1;
+          bit(at + ((1 + b) << 8) + m);
+          m = (m << 1) | got;
+          if got != b {
+            for j: u32 in 0..8 {
+              if m < 256 {
+                bit(at + m);
+                m = (m << 1) | got;
+              }
+            }
+          }
+        }
+      }
+    } else {
+      for i: u32 in 0..8 {
+        bit(at + m);
+        m = (m << 1) | got;
+      }
+    }
+    put(m[7:0]);
+    state = state < 4 ? 0 : (state < 10 ? state - 3 : state - 6);
+  }
+  proc stop(bad: u1) {
+    broken = bad;
+    task = 0;
+    under_way = 0;
+  }
+  proc symbol() {
+    let place: u32 = (to - start) & match_mask;
+    bit(IS_MATCH + state * 16 + place);
+    if got == 0 { literal(); return; }
+    var n: u32 = 0;
+    bit(IS_AGAIN + state);
+    if got == 0 {
+      back[3] = back[2];
+      back[2] = back[1];
+      back[1] = back[0];
+      length(LONG, place);
+      n = got;
+      state = state < 7 ? 7 : 10;
+      distance(n);
+      back[0] = got;
+      if got == 0xFFFFFFFF { stop(0); return; }        // the mark of the end
+    } else {
+      bit(IS_AGAIN_0 + state);
+      if got == 0 {
+        bit(IS_AGAIN_LONG + state * 16 + place);
+        n = got == 0 ? 1 : 0;
+      } else {
+        bit(IS_AGAIN_1 + state);
+        if got == 0 {
+          let d: u32 = back[1];
+          back[1] = back[0];
+          back[0] = d;
+        } else {
+          bit(IS_AGAIN_2 + state);
+          let d: u32 = got == 0 ? back[2] : back[3];
+          if got == 1 { back[3] = back[2]; }
+          back[2] = back[1];
+          back[1] = back[0];
+          back[0] = d;
+        }
+      }
+      if n == 1 { state = state < 7 ? 9 : 11; } else {
+        length(LONG_AGAIN, place);
+        n = got;
+        state = state < 7 ? 8 : 11;
+      }
+    }
+    let d: u32 = back[0] + 1;
+    if d > to - start { stop(1); return; }
+    for i: u32 in 0..273 { if i < n { put(target[to - d]); } }
+  }
+  proc begin() {
+    let p: u32 = zext(source[from], 32);
+    start = to;
+    end = limit;
+    if sized == 1 {
+      let n: u32 = cat(source[from + 8], source[from + 7], source[from + 6], source[from + 5]);
+      if n < limit - to { end = to + n; }
+    }
+    literal_bits = p % 9;
+    place_mask = (32'd1 << ((p / 9) % 5)) - 1;
+    match_mask = (32'd1 << (p / 45)) - 1;
+    let a: u32 = from + (sized == 1 ? 13 : 5);
+    range = 0xFFFFFFFF;
+    code = cat(source[a + 1], source[a + 2], source[a + 3], source[a + 4]);
+    next = a + 5;
+    state = 0;
+    for i: u32 in 0..4 { back[i] = 0; }
+    if p >= 225 || p % 9 + (p / 9) % 5 > 4 { stop(1); } else { under_way = 1; }
+  }
+  tick {
+    if task == 1 && under_way == 0 {
+      if cleared < ODDS {
+        for i: u32 in 0..512 { if cleared + i < ODDS { odds[cleared + i] = 1024; } }
+        cleared = cleared + 512;
+      } else {
+        cleared = 0;
+        begin();
+      }
+    } else if under_way == 1 {
+      for z: u32 in 0..SYMBOLS {
+        if under_way == 1 { if to >= end || next > FROM { stop(next > FROM ? 1 : 0); } else { symbol(); } }
+      }
+    }
+  }
+}

@@ -1,0 +1,1184 @@
+// The display objects of movies in ActionScript 3, and what their timelines do in each frame. Each is a slot of the d_* tables,
+// as those of ActionScript 1 and 2 are (player.ugm), and an object of the class library that has the slot's number in its word 3.
+//
+// A frame has parts, which the library goes through (`Machine._frame`): each clip enters its next frame, new objects are
+// made, frames' scripts run, and between these come the events that every object can listen to. What a part has to do is a
+// stack of work; whenever that needs a program to run (a constructor, a listener, a frame's script), the library is told and
+// does it, and then goes on with the work.
+
+extend flash_player {
+  const N_SHOWN: u8 = 32;      // the native kind of an object that is a display object of kind 0; those of the other kinds D_* follow
+  fn is_shown(at: u32) -> u1 { return tag[at] == OBJ && native(ref(at)) >= N_SHOWN && native(ref(at)) < N_SHOWN + 16; }
+
+  mem d_timed: u1[SLOTS];      // a timeline made it
+  mem d_listed: u1[SLOTS];     // it has its depth among those that its parent's timeline knows
+  mem d_named: u1[SLOTS];      // its timeline gave it a name, which is a property of its parent
+  mem d_plain: u1[SLOTS];      // it could have got its object, but nothing needed that then: it gets one when it is asked for
+  mem d_late: u1[SLOTS];       // its parent had no object yet when it was put there
+  mem d_skips: u1[SLOTS];      // it does not enter the next frame
+  mem d_told: u1[SLOTS];       // what isPlaying says: a program told the clip to play, and none has told it to stop since
+  mem d_scripting: u1[SLOTS];  // the script of a frame of it runs
+  mem d_waiting: u1[SLOTS];    // such a script may be due
+  mem d_due: u16[SLOTS];       // of this frame
+  mem d_ran: u32[SLOTS];       // the frame whose script ran last, while the clip stays there; NONE_RAN when there is none
+  const NONE_RAN: u32 = 0xFFFFFFFF;
+  mem d_going: u18[SLOTS];     // where a script that runs sends its clip: 17 set, 16 whether it plays then, 15..0 the frame
+  mem d_scripts: u32[SLOTS];   // the scripts of its frames, an Array that has each at the number of its frame
+  mem d_many: u32[SLOTS];      // how many children it has
+  mem d_last: u16[SLOTS];      // and the last of them
+  mem d_found: u8[SLOTS];      // whether the last marking found it
+  mem d_no_mouse: u2[SLOTS];   // 0: the mouse does not see it, 1: nor its children
+  mem d_shape: u1[SLOTS];      // it is a Shape that a program made: of kind D_CLIP, but it holds nothing and no event comes to it
+  mem d_weak: u1[SLOTS];       // it is in the list of those without a parent
+  reg slot_for: u16;           // the slot of the object that is made next, or NO_SLOT
+  mem shown_class: u16[16];    // the class of what a timeline makes, by its kind
+  proc clear_slot_3(d: u16) {
+    d_timed[d] = 0;
+    d_listed[d] = 0;
+    d_named[d] = 0;
+    d_late[d] = 0;
+    d_plain[d] = 0;
+    d_skips[d] = 0;
+    d_scripting[d] = 0;
+    d_told[d] = 0;
+    d_waiting[d] = 0;
+    d_due[d] = 0;
+    d_ran[d] = NONE_RAN;
+    d_going[d] = 0;
+    d_scripts[d] = 0;
+    d_many[d] = 0;
+    d_last[d] = 0;
+    d_no_mouse[d] = 0;
+    d_weak[d] = 0;
+    d_shape[d] = 0;
+    d_filters[d] = 0;
+    d_effects[d] = 0;
+    d_placed[d] = 0;
+  }
+  // The character that a class, or the first above it that has one, shows.
+  fn symbol_of(k: u32) -> u16 {
+    var c: u32 = k;
+    for i: u32 in 0..256 {
+      if c == 0 || k_symbol[c] != 0 { return k_symbol[c]; }
+      c = zext(k_super[c], 32);
+    }
+    return 0;
+  }
+  // The object that was just made, of class k, gets its slot.
+  proc give_slot(k: u32, o: u32) {
+    if slot_for == NO_SLOT {
+      let id: u16 = symbol_of(k) != 0 ? symbol_of(k) : symbol_for;
+      let kind: u8 = k_native[k] - N_SHOWN;
+      symbol_for = 0;
+      new_slot = STAGE;
+      if id != 0 && (kind != D_BITMAP || char_kind[id] == D_BITMAP) { new_display(id); }
+      if new_slot == STAGE { if kind == D_CLIP { new_display(EMPTY); } else { take_slot(kind, 0); } }
+      if kind == D_FIELD { if d_id[new_slot] == 0 { begin_field(0, 0, 2000, 2000); } else { read_field(new_slot); } mark_text(new_slot, NONE, NONE); }
+      slot_for = new_slot;
+      d_attached[new_slot] = 1;
+      default_name(new_slot);
+      add_weak(W_ALONE, o);
+      d_weak[new_slot] = 1;
+    }
+    d_obj[slot_for] = o;
+    if d_kind[slot_for] == D_CLIP { d_shape[slot_for] = derives(k, zext(shown_class[D_SHAPE[3:0]], 32)); }
+    set(o + 3, RAW, zext(slot_for, 64));
+    slot_for = NO_SLOT;
+  }
+
+  // Objects that the machine knows without keeping them in use: display objects without a parent, and what listens to the
+  // events that go to all.
+  const WEAK: u32 = 16384;
+  mem weak: u32[WEAK];
+  mem weak_kind: u4[WEAK];
+  reg weaks: u32;
+  const W_ALONE: u4 = 0;
+  proc add_weak(kind: u4, o: u32) {
+    if weaks >= WEAK { drop_weak(); }
+    if weaks >= WEAK { return; }
+    weak[weaks] = o;
+    weak_kind[weaks] = kind;
+    weaks = weaks + 1;
+  }
+  proc drop_weak() {
+    var n: u32 = 0;
+    for i: u32 in 0..WEAK {
+      if i < weaks && weak[i] != 0 {
+        weak[n] = weak[i];
+        weak_kind[n] = weak_kind[i];
+        n = n + 1;
+      }
+    }
+    weaks = n;
+  }
+  fn shown_slot(o: u32) -> u16 { return val[o + 3][15:0]; }
+  proc be_alone(d: u16) {
+    d_parent[d] = NO_SLOT;
+    if d_weak[d] == 0 && d_obj[d] != 0 {
+      d_weak[d] = 1;
+      add_weak(W_ALONE, d_obj[d]);
+    }
+  }
+
+  // ----- which display objects are in use -----------------------------------------------------------------------------
+
+  reg slot_gray: u32;          // those found and not yet looked into: how many, in slot_wait
+  mem slot_wait: u16[SLOTS];
+  proc mark_shown(d: u16) {
+    if d == NO_SLOT || d_found[d] == zext(live, 8) + 1 { return; }
+    d_found[d] = zext(live, 8) + 1;
+    slot_wait[slot_gray[15:0]] = d;
+    slot_gray = slot_gray + 1;
+  }
+  proc look_into_slot() {
+    slot_gray = slot_gray - 1;
+    let d: u16 = slot_wait[slot_gray[15:0]];
+    mark_slot(d);
+    mark(d_scripts[d]);
+    mark_shown(d_parent[d]);
+    mark_shown(d_mask[d]);
+    mark_shown(d_masks[d]);
+    mark_shown(d_hit[d]);
+    var c: u16 = d_child[d];
+    for i: u32 in 0..65536 {
+      if c == 0 { return; }
+      mark_shown(c);
+      c = d_next[c];
+    }
+  }
+  reg slots_short: u1;               // the slots ran out, so that those not in use are to be found
+  // Whether there are slots for more display objects; if not, `ready` is 0, and what asked is to be done again.
+  proc want_slots() {
+    if free_slots >= 64 { slots_short = 0; return; }
+    if slots_short == 1 { slots_short = 0; return; }
+    slots_short = 1;
+    want = SPARE;
+    room_then = doing;
+    begin_marking();
+    ready = 0;
+    pc = act;
+  }
+
+  // ----- the lists of children ----------------------------------------------------------------------------------------
+
+  // Puts d among the children of p before c, or after all if c is 0.
+  proc link_before(p: u16, d: u16, c: u16) {
+    let before: u16 = c != 0 ? d_prev[c] : d_last[p];
+    d_parent[d] = p;
+    d_prev[d] = before;
+    d_next[d] = c;
+    if before == 0 { d_child[p] = d; } else { d_next[before] = d; }
+    if c == 0 { d_last[p] = d; } else { d_prev[c] = d; }
+    d_many[p] = d_many[p] + 1;
+    changed = 1;
+  }
+  proc unlink(d: u16) {
+    let p: u16 = d_parent[d];
+    if d_prev[d] != 0 { d_next[d_prev[d]] = d_next[d]; } else { d_child[p] = d_next[d]; }
+    if d_next[d] != 0 { d_prev[d_next[d]] = d_prev[d]; } else { d_last[p] = d_prev[d]; }
+    d_next[d] = 0;
+    d_prev[d] = 0;
+    d_many[p] = d_many[p] - 1;
+    changed = 1;
+  }
+  fn listed_at(p: u16, depth: u32) -> u16 {
+    var c: u16 = d_child[p];
+    for i: u32 in 0..65536 {
+      if c == 0 { return NO_SLOT; }
+      if d_listed[c] == 1 && d_depth[c] == depth { return c; }
+      c = d_next[c];
+    }
+    return NO_SLOT;
+  }
+  // A timeline puts d at a depth, before the next higher one that it knows.
+  proc link_at_depth(p: u16, d: u16, depth: u32) {
+    var c: u16 = d_child[p];
+    var higher: u16 = 0;
+    for i: u32 in 0..65536 {
+      if c == 0 {
+        d_depth[d] = depth;
+        d_listed[d] = 1;
+        link_before(p, d, higher);
+        return;
+      }
+      if d_listed[c] == 1 && d_depth[c] > depth && (higher == 0 || d_depth[c] < d_depth[higher]) { higher = c; }
+      c = d_next[c];
+    }
+  }
+  fn nth_child(p: u16, n: u32) -> u16 {
+    if n >= d_many[p] { return 0; }
+    var c: u16 = 0;
+    if n > d_many[p] >> 1 {
+      c = d_last[p];
+      for i: u32 in 0..65536 { if i + n + 1 >= d_many[p] { return c; } c = d_prev[c]; }
+    }
+    c = d_child[p];
+    for i: u32 in 0..65536 { if i == n { return c; } c = d_next[c]; }
+    return c;
+  }
+  fn child_place(d: u16) -> u32 {
+    var c: u16 = d_prev[d];
+    for i: u32 in 0..65536 { if c == 0 { return i; } c = d_prev[c]; }
+    return 0;
+  }
+  fn on_stage(d: u16) -> u1 {
+    var c: u16 = d;
+    for i: u32 in 0..65536 {
+      if c == STAGE { return 1; }
+      if c == NO_SLOT { return 0; }
+      c = d_parent[c];
+    }
+    return 0;
+  }
+  // The next display object of a tree, each before those that it holds, or NO_SLOT.
+  fn next_in(c0: u16, top_one: u16) -> u16 { return d_child[c0] != 0 ? d_child[c0] : next_beside(c0, top_one); }
+  fn next_beside(c0: u16, top_one: u16) -> u16 {
+    var c: u16 = c0;
+    for i: u32 in 0..65536 {
+      if c == top_one || c == NO_SLOT { return NO_SLOT; }
+      if d_next[c] != 0 { return d_next[c]; }
+      c = d_parent[c];
+    }
+    return NO_SLOT;
+  }
+
+  // ----- the work -----------------------------------------------------------------------------------------------------
+
+  const WORKS: u32 = 32768;
+  mem v_kind: u4[WORKS];
+  mem v_slot: u16[WORKS];
+  mem v_more: u32[WORKS];
+  reg v_n: u32;
+  const V_ENTER: u4 = 1;       // a clip enters its next frame
+  const V_REMOVES: u4 = 2;     // the frame takes away what it says: the place in tq_*
+  const V_ADVANCE: u4 = 3;     // and is there: by how many frames
+  const V_PLACES: u4 = 4;      // puts there what it says: 15..0 the start of its part of tq_*, 31..16 where it goes on
+  const V_BUILD: u4 = 5;       // a display object gets its object
+  const V_TAKEN: u4 = 6;       // it goes: the listeners were told
+  const V_GONE: u4 = 7;        // its parent's property was set
+  const V_SCRIPT: u4 = 8;      // a frame's script is due
+  const V_SCRIPTED: u4 = 9;    // it ended
+  const V_SCAN: u4 = 10;       // the way to another frame, g_* from its number in way_* on
+  const V_STAYS: u4 = 11;
+  const V_BEFORE: u4 = 12;
+  const V_AFTER: u4 = 13;
+  const V_INNER: u4 = 14;      // after it, what a frame does is done in all clips
+  const V_LATER: u4 = 15;      // the scripts of `later` are due
+  // The clips that got a script for the frame they are in while scripts ran: it runs after the others.
+  mem later: u16[64];
+  mem later_made: u32[64];
+  reg laters: u32;
+  proc then_do(kind: u4, d: u16, more: u32) {
+    if v_n >= WORKS { halt(61); return; }
+    v_kind[v_n[14:0]] = kind;
+    v_slot[v_n[14:0]] = d;
+    v_more[v_n[14:0]] = more;
+    v_n = v_n + 1;
+  }
+  // What the library is to do.
+  const TO_BUILD: u32 = 1;     // make the object of `work_slot`
+  const TO_TELL: u32 = 2;      // tell the listeners that it is taken away
+  const TO_SCRIPT: u32 = 3;    // run the script of its frame
+  const TO_DO_FRAME: u32 = 4;
+  const TO_FORGET: u32 = 5;    // its parent's property of its name is to be null
+  reg to_do: u32;
+  reg work_slot: u16;
+  reg frame_part: u8;          // 1 the clips enter, 2 objects are made, 3 scripts run, 4 it ends, 0 none
+  reg heard_events: u32;       // which events something ever listened to: 0 added, 1 addedToStage, 2 removed, 3 removedFromStage
+
+  // What a clip's frame says is to be put there and taken away.
+  const QUEUED: u32 = 16384;
+  mem tq_kind: u2[QUEUED];     // 1 put, 2 take, 0 neither
+  mem tq_depth: u16[QUEUED];
+  mem tq_code: u16[QUEUED];
+  mem tq_at: u32[QUEUED];
+  mem tq_end: u32[QUEUED];
+  reg tq_n: u32;
+  fn queued_at(from: u32, depth: u16, kind: u2) -> u32 {
+    for i: u32 in 0..QUEUED {
+      if from + i >= tq_n { return QUEUED; }
+      if tq_kind[from + i] == kind && tq_depth[from + i] == depth { return from + i; }
+    }
+    return QUEUED;
+  }
+  proc queue_tag(from: u32, kind: u2, depth: u16, code: u16, at: u32, end: u32) {
+    let put_there: u32 = queued_at(from, depth, 1);
+    if kind == 1 && put_there != QUEUED {
+      if queued_at(from, depth, 2) == QUEUED { return; }
+      tq_kind[put_there] = 0;
+    }
+    if kind == 2 {
+      if put_there != QUEUED { tq_kind[put_there] = 0; return; }
+      if queued_at(from, depth, 2) != QUEUED { return; }
+    }
+    if tq_n >= QUEUED { halt(62); return; }
+    tq_kind[tq_n] = kind;
+    tq_depth[tq_n] = depth;
+    tq_code[tq_n] = code;
+    tq_at[tq_n] = at;
+    tq_end[tq_n] = end;
+    tq_n = tq_n + 1;
+  }
+  // A clip goes to its next frame. `from`: where its part of tq_* starts. how: 0 whether it puts and takes, 1 whether it sounds.
+  proc play_frame(d: u16, from: u32, how: u2) {
+    if d_frame[d] >= d_frames[d] {
+      if d_frames[d] > 1 { start_way(d, 1, 1); } else { d_playing[d] = 0; stop_stream(d); }
+      return;
+    }
+    if d_frame[d] >= d_loaded[d] { return; }
+    var a: u32 = d_pos[d];
+    var takes: u1 = 0;
+    for k: u32 in 0..65536 {
+      read_tag(a, tags_end(d));
+      a = t_end;
+      let code: u16 = t_code;
+      if code == TAG_END || code == TAG_FRAME {
+        if code == TAG_FRAME { d_pos[d] = a; }
+        then_do(V_ADVANCE, d, 1);
+        if takes == 1 { then_do(V_REMOVES, d, from); }
+        return;
+      }
+      match code {
+        4 | 26 | 70 | 94 => { if how[0] == 1 { queue_tag(from, 1, depth_said(code, t_at), code, t_at, t_end); } }
+        5 | 28 => { if how[0] == 1 { queue_tag(from, 2, le16(code == 5 ? t_at + 2 : t_at), code, t_at, t_end); takes = 1; } }
+        9 => { background = cat(movie[t_at], movie[t_at + 1], movie[t_at + 2]); changed = 1; }
+        15 => { if how[1] == 1 { start_sound(id_at(t_at), t_at + 2, d); } }
+        19 => { if how[1] == 1 { stream_block(d, t_at, t_end); } }
+        _ => { }
+      }
+    }
+  }
+  fn depth_said(code: u16, a: u32) -> u16 { return code == 4 ? le16(a + 2) : le16(code == 26 ? a + 1 : a + 2); }
+
+  // A timeline puts a new character where the tag that was read says.
+  proc instantiate_3(p: u16) {
+    if listed_at(p, zext(p_depth, 32)) != NO_SLOT { return; }
+    new_display(p_id);
+    let d: u16 = new_slot;
+    if d == STAGE { return; }
+    link_at_depth(p, d, zext(p_depth, 32));
+    d_placed[d] = d_frame[p];
+    d_timed[d] = 1;
+    d_late[d] = d_obj[p] == 0;
+    apply_place(d);
+    if p_name != 0 {
+      movie_string(p_name);
+      d_name[d] = made;
+      d_named[d] = 1;
+    }
+    if p_reach[16] == 1 { d_reach[d] = p_reach[15:0]; }
+    default_name(d);
+    if d_kind[d] == D_FIELD { set_up_field(d); }
+    if d_kind[d] == D_CLIP { then_do(V_ENTER, d, 0); }
+  }
+  proc place_3(d: u16) {
+    if p_action == P_NEW { instantiate_3(d); return; }
+    let c: u16 = listed_at(d, zext(p_depth, 32));
+    if c == NO_SLOT || p_action == P_NONE { return; }
+    if p_action == P_REPLACE { replace_character(c, p_id); d_placed[c] = d_frame[d]; }
+    apply_place(c);
+  }
+  // A timeline takes a child away.
+  proc take_away(c: u16) {
+    if d_attached[c] == 1 { d_listed[c] = 0; return; }
+    then_do(V_TAKEN, c, d_made[c]);
+    if heard_events[3:2] != 0 && (d_obj[c] != 0 || needs_object(c) == 0) { ask_library(TO_TELL, c); }
+  }
+  proc ask_library(what: u32, d: u16) {
+    to_do = what;
+    work_slot = d;
+  }
+  // Whether a display object has something that only its object can do.
+  fn needs_object(d: u16) -> u1 {
+    if d_obj[d] != 0 || d_plain[d] == 1 { return 0; }
+    return d_kind[d] == D_CLIP || d_kind[d] == D_BUTTON || d_kind[d] == D_FIELD || d_kind[d] == D_VIDEO || d_named[d] == 1 || char_class[d_id[d]] != 0
+      || heard_events[1:0] != 0;
+  }
+  mem char_class: u16[65536];  // the number of the name of the class that shows a character, or 0
+  mem symbol_name: u32[4096];  // the names, strings
+  mem symbol_shows: u16[4096]; // and the characters
+  reg symbols: u32;
+
+  // The clips of a tree that have something to do when they enter a frame; what is put last is done first.
+  proc enter_tree(top_one: u16) {
+    var c: u16 = top_one;
+    for i: u32 in 0..65536 {
+      if c == NO_SLOT { return; }
+      if d_skips[c] == 1 {
+        d_skips[c] = 0;
+        var e: u16 = d_child[c];
+        for k: u32 in 0..65536 { if e != 0 { d_skips[e] = 1; e = d_next[e]; } }
+      } else if d_kind[c] == D_CLIP && d_playing[c] == 1 && d_id[c] != EMPTY { then_do(V_ENTER, c, 0); }
+      c = next_in(c, top_one);
+    }
+  }
+  // Those that are to get their objects, and for the others whether a frame's script is due.
+  proc build_tree(top_one: u16) {
+    var c: u16 = top_one;
+    for i: u32 in 0..65536 {
+      if c == NO_SLOT { return; }
+      if d_obj[c] == 0 {
+        if d_late[c] == 0 { build_or_leave(c); }
+        c = next_beside(c, top_one);
+      } else {
+        if frame_part == 2 { d_waiting[c] = script_at(c, d_frame[c]) != 0; }
+        c = next_in(c, top_one);
+      }
+    }
+  }
+  reg buttons_wait: u1;        // while a button gets its object, no other does
+  proc build_or_leave(c: u16) {
+    if buttons_wait == 1 && d_kind[c] == D_BUTTON { return; }
+    if needs_object(c) == 1 { then_do(V_BUILD, c, d_made[c]); } else { d_plain[c] = 1; }
+  }
+  proc build_children(d: u16) {
+    var c: u16 = d_child[d];
+    for i: u32 in 0..65536 {
+      if c == 0 { return; }
+      d_late[c] = 0;
+      build_or_leave(c);
+      c = d_next[c];
+    }
+  }
+  fn script_at(d: u16, n: u16) -> u32 {
+    if d_scripts[d] == 0 { return 0; }
+    let e: u32 = element(d_scripts[d], zext(n, 32));
+    return e != 0 && tag[e] == OBJ ? e : 0;
+  }
+  proc script_tree(top_one: u16) {
+    var c: u16 = top_one;
+    for i: u32 in 0..65536 {
+      if c == NO_SLOT { return; }
+      if d_waiting[c] == 1 || d_going[c][17] == 1 { then_do(V_SCRIPT, c, zext(d_parent[c], 32)); }
+      c = next_in(c, top_one);
+    }
+  }
+  // What was put on the stack from a place on is done in the order in which it was put there.
+  proc turn_round(from: u32) {
+    let n: u32 = (v_n - from) >> 1;
+    for i: u32 in 0..WORKS {
+      if i >= n { return; }
+      let x: u15 = (from + i)[14:0];
+      let y: u15 = (v_n - 1 - i)[14:0];
+      let kind: u4 = v_kind[x];
+      let d: u16 = v_slot[x];
+      let more: u32 = v_more[x];
+      v_kind[x] = v_kind[y];
+      v_slot[x] = v_slot[y];
+      v_more[x] = v_more[y];
+      v_kind[y] = kind;
+      v_slot[y] = d;
+      v_more[y] = more;
+    }
+  }
+  // A part of a frame begins: 1 to 4, or 5, which is 3 with those that have no parent last. The work is above the place given.
+  proc begin_part(n: u32) {
+    let from: u32 = v_n;
+    frame_part = n == 5 ? 3 : n[7:0];
+    give_int(from);
+    if n == 5 {
+      for i: u32 in 0..64 { if i < laters { d_ran[later[i]] = NONE_RAN; } }
+      laters = 0;
+    }
+    if n == 3 { then_do(V_LATER, 0, 0); }
+    if n == 0 || n == 4 { return; }
+    if n == 1 || n == 5 { walk_part(n, STAGE); }
+    for i: u32 in 0..WEAK {
+      if i < weaks {
+        let j: u32 = n == 1 ? weaks - 1 - i : i;
+        if weak[j] != 0 && weak_kind[j] == W_ALONE {
+          let d: u16 = shown_slot(weak[j]);
+          if d_parent[d] == NO_SLOT { walk_part(n, d); }
+        }
+      } else {
+        if n == 2 || n == 3 { walk_part(n, STAGE); }
+        if n != 1 { turn_round(n == 3 ? from + 1 : from); }
+        return;
+      }
+    }
+  }
+  proc walk_part(n: u32, top_one: u16) {
+    if n == 1 { enter_tree(top_one); } else if n == 2 { build_tree(top_one); } else { script_tree(top_one); }
+  }
+  // Those without a parent that no script made, or that have one again, are forgotten.
+  proc end_frame() {
+    frame_part = 0;
+    for i: u32 in 0..WEAK {
+      if i >= weaks { drop_weak(); return; }
+      if weak_kind[i] == W_ALONE && weak[i] != 0 {
+        let d: u16 = shown_slot(weak[i]);
+        if d_parent[d] != NO_SLOT || d_attached[d] == 0 {
+          weak[i] = 0;
+          d_weak[d] = 0;
+        }
+      }
+    }
+  }
+
+  // ----- the way to another frame ---------------------------------------------------------------------------------------
+
+  // While the listeners are told of what goes on the way, a script can send another clip somewhere, so that there can be
+  // several of these.
+  mem way_slot: u16[64];
+  mem way_to: u16[64];
+  mem way_was: u16[64];
+  mem way_back: u1[64];
+  mem way_loop: u1[64];        // the clip went from its last frame to its first by itself
+  mem way_base: u32[64];
+  mem way_n: u32[64];
+  mem way_pos: u32[64];        // where the tags of the last frame on it start
+  mem way_at: u16[64];         // the frame looked at, while the clip says where it was to the listeners of what leaves it
+  mem way_open: u1[64];        // a frame on it is not yet read to its end
+  reg ways: u32;
+  mem g_code: u16[4096];
+  mem g_at: u32[4096];
+  mem g_end: u32[4096];
+  proc start_way(d: u16, to: u16, by_itself: u1) {
+    if ways >= 63 { halt(63); return; }
+    let w: u6 = ways[5:0] + 1;
+    ways = ways + 1;
+    d_skips[d] = 0;
+    stop_stream(d);
+    way_slot[w] = d;
+    way_to[w] = to;
+    way_was[w] = d_frame[d];
+    way_back[w] = to <= d_frame[d];
+    way_loop[w] = by_itself;
+    way_base[w] = w == 1 ? 0 : way_n[w - 1];
+    way_n[w] = way_base[w];
+    way_open[w] = 0;
+    way_at[w] = 0;
+    if to <= d_frame[d] {
+      d_frame[d] = 0;
+      d_pos[d] = frame_at[d_first[d]];
+    }
+    way_pos[w] = d_pos[d];
+    then_do(V_SCAN, d, 0);
+  }
+  proc use_way() {
+    let w: u6 = ways[5:0];
+    g_base = way_base[w];
+    g_n = way_n[w];
+    g_back = way_back[w];
+    g_to = way_to[w];
+    g_was = way_was[w];
+  }
+  proc scan_way(d: u16) {
+    let w: u6 = ways[5:0];
+    use_way();
+    if way_at[w] != 0 { d_frame[d] = way_at[w]; way_at[w] = 0; }
+    let end_frame_: u16 = g_to < d_loaded[d] ? g_to : d_loaded[d];
+    for k: u32 in 0..4096 {
+      if way_open[w] == 0 {
+        if d_frame[d] >= end_frame_ {
+          v_kind[(v_n - 1)[14:0]] = V_STAYS;
+          return;
+        }
+        d_frame[d] = d_frame[d] + 1;
+        way_open[w] = 1;
+        way_pos[w] = d_pos[d];
+      }
+      read_tag(d_pos[d], tags_end(d));
+      let code: u16 = t_code;
+      let at: u32 = t_at;
+      d_pos[d] = t_end;
+      match code {
+        TAG_END | TAG_FRAME => { way_open[w] = 0; }
+        4 | 26 | 70 | 94 => {
+          let end: u32 = t_end;
+          read_place(code, at, end);
+          let n: u32 = g_n;
+          g_add(d_frame[d]);
+          if g_n != n {
+            g_code[n[11:0]] = code;
+            g_at[n[11:0]] = at;
+            g_end[n[11:0]] = end;
+          }
+          way_n[w] = g_n;
+        }
+        5 | 28 => {
+          let depth: u16 = le16(code == 5 ? at + 2 : at);
+          let e: u32 = g_find(depth);
+          if e != 4096 { g_action[e[11:0]] = P_NONE; }
+          if g_back == 0 {
+            let c: u16 = listed_at(d, zext(depth, 32));
+            if c != NO_SLOT {
+              way_at[w] = d_frame[d];
+              d_frame[d] = way_was[w];
+              take_away(c);
+              return;
+            }
+          }
+        }
+        _ => { }
+      }
+    }
+  }
+  // After a way back, what is not there at the frame gone to goes.
+  proc keep_stays(d: u16) {
+    use_way();
+    var c: u16 = d_child[d];
+    if g_back == 1 {
+      for i: u32 in 0..65536 {
+        if c != 0 {
+          if (d_listed[c] == 1 || d_attached[c] == 0) && (d_placed[c] > g_to || d_attached[c] == 1 || d_kind[c] == D_MORPH) {
+            find_stays_3(c);
+            if stays == 0 {
+              take_away(c);
+              if d_attached[c] == 0 { return; }
+            }
+          }
+          c = d_next[c];
+        }
+      }
+    }
+    v_n = v_n - 1;
+    then_do(V_AFTER, d, g_base);
+    if d_frame[d] == g_to { then_do(V_BEFORE, d, 0x80000000); }
+    then_do(V_BEFORE, d, g_base);
+  }
+  proc find_stays_3(c: u16) {
+    stays = 0;
+    let e: u32 = g_find(d_depth[c][15:0]);
+    if e == 4096 { return; }
+    g_take(e[11:0]);
+    if p_ratio[16] == 1 && p_ratio[15:0] != d_ratio[c] { return; }
+    if d_kind[c] == D_CLIP { stays = 1; return; }
+    if p_action == P_CHANGE || p_id != d_id[c] || (p_reach[16] == 1 && p_reach[15:0] != d_reach[c]) { return; }
+    if d_kind[c] == D_SHAPE || d_kind[c] == D_MORPH || d_kind[c] == D_TEXT {
+      if p_matrix != 0 {
+        if p_matrix == 1 { no_matrix(); } else { read_matrix(p_matrix << 3); }
+        if same_matrix(c) == 0 { return; }
+      }
+      if p_colours != 0 {
+        cx_mul = 0x0100010001000100;
+        cx_add = 0;
+        if p_colours != 1 { read_colours(zext(p_colours[30:0], 32) << 3, !p_colours[31]); }
+        if cx_mul != d_mul[c] || cx_add != d_add[c] { return; }
+      }
+    }
+    stays = 1;
+  }
+  // What was put together for the frames before the one gone to, then, when more is 0x80000000, that frame itself, then the rest.
+  proc do_way(i: u15, after_it: u1) {
+    let d: u16 = v_slot[i];
+    use_way();
+    var k: u32 = v_more[i];
+    if k == 0x80000000 {
+      v_n = v_n - 1;
+      d_frame[d] = d_frame[d] - 1;
+      d_pos[d] = way_pos[ways[5:0]];
+      play_frame(d, tq_n, g_to != g_was ? 2 : 0);
+      return;
+    }
+    for j: u32 in 0..4097 {
+      if k >= g_n {
+        v_n = v_n - 1;
+        if after_it == 1 {
+          let by_itself: u1 = way_loop[ways[5:0]];
+          ways = ways - 1;
+          if by_itself == 0 { then_do(V_INNER, d, 0); }
+        }
+        return;
+      }
+      let g: u12 = k[11:0];
+      if g_action[g] != P_NONE && (g_frame[g] >= g_to) == (after_it == 1) {
+        v_more[i] = k + 1;
+        g_take(g);
+        let c: u16 = listed_at(d, zext(p_depth, 32));
+        if way_loop[ways[5:0]] == 1 && c == NO_SLOT {
+          queue_tag(way_queue, 1, p_depth, g_code[g], g_at[g], g_end[g]);
+        } else if c != NO_SLOT {
+          if p_action == P_REPLACE && g_back == 0 {
+            replace_character(c, p_id);
+            d_placed[c] = g_frame[g];
+          }
+          if p_action != P_NEW || g_back == 1 { apply_place(c); }
+        } else if p_action != P_CHANGE {
+          instantiate_3(d);
+          if new_slot != STAGE { d_placed[new_slot] = g_frame[g]; }
+          return;
+        }
+      }
+      k = k + 1;
+    }
+  }
+  reg way_queue: u32;          // where the part of tq_* starts that belongs to the clip that went to its first frame by itself
+
+  // A script sends a clip to a frame. The library then does the work above the place given.
+  proc go_to_3(d: u16, to: u16, play: u1) {
+    let f: u16 = to == 0 ? 1 : to;
+    give_int(v_n);
+    if d_scripting[d] == 1 && (movie_version > 9 || f != d_frame[d]) {
+      d_going[d] = cat(1'b1, play, f);
+    } else {
+      go_now(d, f, play);
+    }
+  }
+  proc go_now(d: u16, f: u16, play: u1) {
+    d_playing[d] = play;
+    if play == 0 { stop_stream(d); } else { d_told[d] = 1; }
+    if f != d_frame[d] {
+      start_way(d, f, 0);
+    } else {
+      d_going[d] = 0;
+      then_do(V_INNER, d, 0);
+    }
+  }
+
+  // Does the work above a place, and gives 0 when it is done, or else what the library is to do before it asks again.
+  proc work_step(base_: u32) {
+    to_do = 0;
+    for k: u32 in 0..64 {
+      if v_n <= base_ { give_int(0); return; }
+      if free_end - free_at < SPARE + place_room { need(SPARE + place_room); pc = act; return; }
+      want_slots();
+      if ready == 0 { return; }
+      let i: u15 = (v_n - 1)[14:0];
+      let d: u16 = v_slot[i];
+      let more: u32 = v_more[i];
+      match v_kind[i] {
+        V_ENTER => {
+          v_n = v_n - 1;
+          then_do(V_PLACES, d, cat(tq_n[15:0], tq_n[15:0]));
+          way_queue = tq_n;
+          if d_playing[d] == 1 { play_frame(d, tq_n, 3); }
+        }
+        V_REMOVES => {
+          let at: u32 = queued_kind(more, 2);
+          if at >= tq_n { v_n = v_n - 1; } else {
+            v_more[i] = at + 1;
+            tq_kind[at] = 0;
+            let c: u16 = listed_at(d, zext(tq_depth[at], 32));
+            if c != NO_SLOT { take_away(c); }
+          }
+        }
+        V_ADVANCE => {
+          v_n = v_n - 1;
+          d_frame[d] = d_frame[d] + more[15:0];
+          d_due[d] = d_frame[d];
+          if d_ran[d] != zext(d_frame[d], 32) { d_ran[d] = NONE_RAN; }
+        }
+        V_PLACES => {
+          let at: u32 = queued_kind(zext(more[31:16], 32), 1);
+          if at >= tq_n {
+            v_n = v_n - 1;
+            tq_n = zext(more[15:0], 32);
+          } else {
+            v_more[i] = cat((at + 1)[15:0], more[15:0]);
+            tq_kind[at] = 0;
+            read_place(tq_code[at], tq_at[at], tq_end[at]);
+            place_3(d);
+          }
+        }
+        V_BUILD => {
+          v_n = v_n - 1;
+          if d_made[d] == more && d_obj[d] == 0 { ask_library(TO_BUILD, d); }
+        }
+        V_TAKEN => {
+          v_n = v_n - 1;
+          if d_made[d] == more && d_parent[d] != NO_SLOT {
+            d_listed[d] = 0;
+            unlink(d);
+            if d_obj[d] == 0 && d_child[d] == 0 && d_masks[d] == NO_SLOT && d_mask[d] == NO_SLOT {
+              free_slot(d);
+            } else {
+              then_do(V_GONE, d, more);
+              if d_named[d] == 1 && d_obj[d_parent[d]] != 0 { ask_library(TO_FORGET, d); }
+            }
+          }
+        }
+        V_GONE => {
+          v_n = v_n - 1;
+          if d_made[d] == more { be_alone(d); }
+        }
+        V_SCRIPT => {
+          v_n = v_n - 1;
+          if d_kind[d] != 0 && zext(d_parent[d], 32) == more {
+            then_do(V_SCRIPTED, d, 0);
+            if d_waiting[d] == 1 && d_scripting[d] == 0 && d_ran[d] != zext(d_due[d], 32) && script_at(d, d_due[d]) != 0 {
+              d_ran[d] = zext(d_due[d], 32);
+              d_waiting[d] = 0;
+              d_scripting[d] = 1;
+              v_more[(v_n - 1)[14:0]] = 1;
+              ask_library(TO_SCRIPT, d);
+            }
+          }
+        }
+        V_SCRIPTED => {
+          v_n = v_n - 1;
+          if more == 1 { d_scripting[d] = 0; }
+          let to: u18 = d_going[d];
+          if to[17] == 1 && d_scripting[d] == 0 {
+            d_going[d] = 0;
+            if movie_version <= 9 { build_tree(d); }
+            go_now(d, to[15:0], to[16]);
+          }
+        }
+        V_LATER => {
+          if more >= laters {
+            laters = 0;
+            v_n = v_n - 1;
+          } else {
+            let c: u16 = later[more[5:0]];
+            v_more[i] = more + 1;
+            if d_kind[c] != 0 && d_made[c] == later_made[more[5:0]] {
+              d_waiting[c] = 1;
+              d_ran[c] = NONE_RAN;
+              then_do(V_SCRIPT, c, zext(d_parent[c], 32));
+            }
+          }
+        }
+        V_SCAN => { scan_way(d); }
+        V_STAYS => { keep_stays(d); }
+        V_BEFORE => { do_way(i, 0); }
+        V_AFTER => { do_way(i, 1); }
+        _ => {
+          v_n = v_n - 1;
+          if movie_version <= 9 { d_skips[d] = 1; } else { ask_library(TO_DO_FRAME, d); }
+        }
+      }
+      if to_do != 0 { give_int(to_do); return; }
+      if doing != RUN_3 { ready = 0; pc = act; return; }
+    }
+    ready = 0;
+    pc = act;
+  }
+  fn queued_kind(from: u32, kind: u2) -> u32 {
+    for i: u32 in 0..QUEUED { if from + i >= tq_n || tq_kind[from + i] == kind { return from + i; } }
+    return tq_n;
+  }
+
+  // The object of a display object; shapes and the like get theirs when it is asked for.
+  proc give_shown(d: u16) {
+    if d == NO_SLOT { set(T_OUT, NULL, 0); return; }
+    if d_obj[d] == 0 && needs_object(d) == 0 { make_shown(d, zext(shown_class[d_kind[d][3:0]], 32)); }
+    if d_obj[d] != 0 { give_object(d_obj[d]); } else { set(T_OUT, NULL, 0); }
+  }
+  proc make_shown(d: u16, k: u32) {
+    slot_for = d;
+    make_3(k);
+    slot_for = NO_SLOT;
+  }
+
+  // ----- what the library asks for --------------------------------------------------------------------------------------
+
+  proc primitive_shown(k: u16, a: u32) {
+    let d: u16 = is_shown(a) == 1 ? shown_slot(ref(a)) : NO_SLOT;
+    match k {
+      P3_SHOWN_CLASSES => { for i: u32 in 0..16 { if i < length_of(ref(a)) { let e: u32 = element(ref(a), i); shown_class[i] = tag[e] == OBJ ? val[ref(e) + 3][15:0] : 16'd0; } } }
+      P3_BEGIN_STAGE => {
+        make_shown(STAGE, class_said(a));
+        d_kind[STAGE] = D_STAGE;
+        d_parent[STAGE] = NO_SLOT;
+        give_object(d_obj[STAGE]);
+      }
+      P3_BEGIN_PART => { begin_part(int_of(a)); }
+      P3_WORK => { work_step(int_of(a)); }
+      P3_WORK_OBJECT => { give_shown(work_slot); }
+      P3_WORK_SCRIPT => { copy(T_OUT, script_at(work_slot, d_due[work_slot])); }
+      P3_WORK_CLASS => {
+        let s: u32 = d_id[work_slot] == EMPTY ? 0 : symbol_name[char_class[d_id[work_slot]][11:0]];
+        if s != 0 { give_string(s); } else { set(T_OUT, NULL, 0); }
+      }
+      P3_MAKE_WORK => {
+        // The object of what the work is about, of a class, or of the one that its kind has.
+        let c: u32 = tag[a] == OBJ ? class_said(a) : 0;
+        make_shown(work_slot, c != 0 && k_native[c] >= N_SHOWN ? c : zext(shown_class[d_kind[work_slot][3:0]], 32));
+        give_object(d_obj[work_slot]);
+      }
+      P3_CONSTRUCT => {
+        // Runs what the class of an object has for making one, with no arguments.
+        let c: u32 = class_at(a);
+        copy(T_THIS, a);
+        c_at = a;
+        c_n = 0;
+        c_top = a;
+        c_function = 0;
+        c_scope = k_scope[c];
+        called = 1;
+        call_method(k_make[c], R_PUSH_3, 0, 0);
+      }
+      P3_BUILT => {
+        // Its constructor has ended; only a MovieClip goes on by itself.
+        if d_kind[d] == D_CLIP && truth(a + 1) == 0 && d != root_slot { d_playing[d] = 0; }
+        if frame_part == 2 { d_waiting[d] = script_at(d, d_frame[d]) != 0; }
+      }
+      P3_CHILDREN_WORK => {
+        // A clip's children are there before its own constructor goes on. Gives where the work for that starts, or -1.
+        let from: u32 = v_n;
+        if d_id[d] == EMPTY || d_kind[d] != D_CLIP { give_int(0xFFFFFFFF); return; }
+        if truth(a + 1) == 0 && d_attached[d] == 1 && d_frame[d] == 0 {
+          then_do(V_ENTER, d, 0);
+          give_int(from);
+        } else {
+          build_children(d);
+          turn_round(from);
+          give_int(v_n == from ? 0xFFFFFFFF : from);
+        }
+      }
+      P3_END_FRAME => { end_frame(); }
+      P3_FRAME_PART => { give_int(zext(frame_part, 32)); }
+      P3_SET_FRAME_PART => { frame_part = int_of(a)[7:0]; }
+      P3_HEARD => { heard_events = heard_events | (32'd1 << int_of(a)[4:0]); }
+      P3_LISTEN => { add_weak(int_of(a + 1)[3:0], ref(a)); }
+      P3_LISTENERS => {
+        var n: u32 = 0;
+        for i: u32 in 0..WEAK {
+          if i < weaks && weak[i] != 0 && zext(weak_kind[i], 32) == int_of(a) && sp + n + 256 < STACK_END {
+            set_obj(sp + n, weak[i]);
+            n = n + 1;
+          }
+        }
+        if n + 256 > free_end - free_at { need(n + 256); pc = act; return; }
+        make_array_3(sp, n);
+        give_object(made);
+      }
+      P3_PARENT => { give_shown(d_parent[d]); }
+      P3_ON_STAGE => { give_bool(on_stage(d)); }
+      P3_ROOT => { if on_stage(root_slot) == 1 { give_shown(root_slot); } else { set(T_OUT, NULL, 0); } }
+      P3_NUM_CHILDREN => { give_int(d_many[d]); }
+      P3_CHILD => { give_shown(int_of(a + 1) >= d_many[d] ? NO_SLOT : nth_child(d, int_of(a + 1))); }
+      P3_CHILD_INDEX => {
+        let c: u16 = is_shown(a + 1) == 1 ? shown_slot(ref(a + 1)) : NO_SLOT;
+        give_int(c == NO_SLOT || d_parent[c] != d || c == STAGE ? 0xFFFFFFFF : child_place(c));
+      }
+      P3_CHILD_NAMED => {
+        var c: u16 = d_child[d];
+        set(T_OUT, NULL, 0);
+        for i: u32 in 0..65536 {
+          if c == 0 { return; }
+          if d_name[c] != 0 && d_name[c] == ref(a + 1) { give_shown(c); return; }
+          c = d_next[c];
+        }
+      }
+      P3_HOLDS => {
+        // Whether one is the other or holds it.
+        var c: u16 = is_shown(a + 1) == 1 ? shown_slot(ref(a + 1)) : NO_SLOT;
+        for i: u32 in 0..65536 { if c == d { give_bool(1); return; } if c == NO_SLOT || c == STAGE { give_bool(0); return; } c = d_parent[c]; }
+      }
+      P3_PUT_CHILD => {
+        let c: u16 = shown_slot(ref(a + 1));
+        if d_parent[c] != NO_SLOT { unlink(c); }
+        if d_parent[c] != d { d_listed[c] = 0; }
+        d_attached[c] = 1;
+        d_placed[c] = 0;
+        let n: u32 = int_of(a + 2);
+        link_before(d, c, n >= d_many[d] ? 0 : nth_child(d, n));
+      }
+      P3_TAKE_CHILD => {
+        d_attached[d] = 1;
+        d_listed[d] = 0;
+        unlink(d);
+        be_alone(d);
+      }
+      P3_SWAP_CHILDREN => {
+        let x: u16 = nth_child(d, int_of(a + 1));
+        let y: u16 = nth_child(d, int_of(a + 2));
+        if x == y { return; }
+        let after_y: u16 = d_next[y];
+        let after_x: u16 = d_next[x];
+        unlink(y);
+        link_before(d, y, x);
+        unlink(x);
+        link_before(d, x, after_y == x ? y : after_y);
+        if after_x == y { unlink(y); link_before(d, y, x); }
+      }
+      P3_NAMED => { give_bool(d_named[d]); }
+      P3_ATTACHED => { give_bool(d_attached[d]); }
+      P3_TIMED => { give_bool(d_timed[d]); }
+      P3_GET_SHOWN => {
+        // Property n as ActionScript 1 and 2 number them; 1 is all of a scale or of an opacity.
+        let n: u8 = int_of(a + 1)[7:0];
+        if n == 7 { give_num(f64_scale(f64_from_i32(sext(d_mul[d][63:48], 32)), 0xFFFFFFF8)); return; }
+        get_display(d, n);
+        copy(T_OUT, T_HIT);
+        if n == 3 || n == 4 { give_num(f64_div(val[T_HIT], PERCENT)); }
+      }
+      P3_SET_SHOWN => {
+        let n: u8 = int_of(a + 1)[7:0];
+        if n == 3 || n == 4 { set_num(a + 2, f64_mul(val[a + 2], PERCENT)); }
+        if (n == 1 || n == 2) && is_nan(val[a + 2]) == 1 { set_int(a + 2, 0); }
+        if n == 7 {
+          d_mul[d] = cat(trunc_i32(f64_scale(val[a + 2], 8))[15:0], d_mul[d][47:0]);
+          d_scripted[d] = 1;
+          changed = 1;
+          return;
+        }
+        set_display(d, n, a + 2);
+      }
+      P3_SHOWN_NAME => { if d_name[d] != 0 { give_string(d_name[d]); } else { set(T_OUT, NULL, 0); } }
+      P3_SET_FAR => {
+        d_far[d] = f32_from_f64(val[a + 1]);
+        far_x = stage_x0 + (stage_w >> 1);
+        far_y = stage_y0 + (stage_h >> 1);
+      }
+      P3_SET_SHOWN_NAME => { d_name[d] = ref(a + 1); }
+      P3_IS_PLAYING => { give_bool(d_told[d]); }
+      P3_SET_PLAYING => {
+        d_playing[d] = truth(a + 1);
+        d_told[d] = truth(a + 1);
+        if truth(a + 1) == 0 { stop_stream(d); }
+      }
+      P3_GO => { go_to_3(d, clamp(val[a + 1]) > 65535 ? 65535 : clamp(val[a + 1])[15:0], truth(a + 2)); }
+      P3_GOING => { give_bool(d_going[d][17]); }
+      P3_SCRIPTING => { give_bool(d_scripting[d]); }
+      P3_SCRIPTS => {
+        d_scripts[d] = ref(a + 1);
+        if truth(a + 2) == 1 {
+          // It got one for the frame it is in.
+          if frame_part != 3 {
+            d_ran[d] = NONE_RAN;
+            d_waiting[d] = 1;
+          } else if laters < 64 {
+            later[laters] = d;
+            later_made[laters] = d_made[d];
+            laters = laters + 1;
+          }
+        }
+      }
+      P3_NO_MOUSE => { d_no_mouse[d] = int_of(a + 1)[1:0]; }
+      P3_SHOWN_SYMBOL => { give_int(char_kind[d_id[d]] == D_BITMAP ? zext(d_id[d], 32) : 0); }
+      P3_SLOT => { give_int(zext(d, 32)); }
+      P3_LABELS => {
+        // The labels of a clip: a name, a frame, and so on.
+        let id: u16 = d_id[d];
+        var n: u32 = 0;
+        for i: u32 in 0..8192 {
+          if id != EMPTY && i < zext(char_labelled[id], 32) && sp + n + 256 < STACK_END {
+            set_ref(sp + n, STR, l_name[(zext(char_labels[id], 32) + i)[12:0]]);
+            set_int(sp + n + 1, zext(l_frame[(zext(char_labels[id], 32) + i)[12:0]], 32));
+            n = n + 2;
+          }
+        }
+        if n + 256 > free_end - free_at { need(n + 256); pc = act; return; }
+        make_array_3(sp, n);
+        give_object(made);
+      }
+      P3_SCENES => {
+        // The scenes of the movie: a name, the number of frames before it, and so on.
+        var n: u32 = 0;
+        if scenes_at != 0 {
+          var p: u32 = u30_end(scenes_at);
+          if u30_at(scenes_at) * 32 + 4096 > free_end - free_at { need(u30_at(scenes_at) * 32 + 4096); pc = act; return; }
+          for i: u32 in 0..4096 {
+            if i < u30_at(scenes_at) && sp + n + 256 < STACK_END {
+              set_int(sp + n + 1, u30_at(p));
+              movie_string(u30_end(p));
+              set_ref(sp + n, STR, made);
+              p = text_end(u30_end(p)) + 1;
+              n = n + 2;
+            }
+          }
+        }
+        make_array_3(sp, n);
+        give_object(made);
+      }
+      P3_MOVIE_BYTES => {
+        // The bytes of the movie, into a ByteArray that is already so long.
+        let o: u32 = ref(a);
+        for i: u32 in 0..16777216 { if i < bytes_length(o) { set_byte(o, i, movie[mo_from[0] + i]); } else { return; } }
+      }
+      P3_STAGE_SIZE => { give_num(pixels(int_of(a) == 0 ? stage_w : stage_h)); }
+      P3_FRAME_RATE => { give_num(f64_div(f64_from_i32(zext(rate, 32)), 0x4070000000000000)); }
+      P3_SET_FRAME_RATE => {
+        let r: u32 = clamp(f64_mul(val[a], 0x4070000000000000));
+        rate = r < 3 ? 3 : (r > 65535 ? 65535 : r[15:0]);
+      }
+      P3_BACKGROUND => { give_int(zext(background, 32)); }
+      P3_SET_BACKGROUND => { background = int_of(a)[23:0]; changed = 1; }
+      P3_HIT_ITSELF => {
+        hit_here = 0;
+        hit_own(d, twips(val[a + 1]), twips(val[a + 2]));
+        give_bool(hit_here);
+      }
+      P3_IS_MASK => { give_bool(d_masks[d] != NO_SLOT || d_reach[d] != 0); }
+      P3_HIT_AREA => { d_hit[d] = is_shown(a + 1) == 1 ? shown_slot(ref(a + 1)) : NO_SLOT; }
+      P3_DROPPED_ON => { give_shown(d_dropped[d]); }
+      P3_SHOW_BITMAP => {
+        d_kind[d] = D_BITMAP;
+        changed = 1;
+        if tag[a + 1] != OBJ { d_ext[d] = 0; return; }
+        make(BLOCK, 3);
+        set(made + 1, RAW, val[ref(a + 1) + 3]);
+        copy(made + 2, a + 1);
+        d_ext[d] = made;
+        d_cached[d] = truth(a + 2);
+      }
+      P3_PEN_AT => {
+        let b: u32 = d_ext[d];
+        set_num(T_KEEP, b == 0 ? ZERO : pixels(val[b + 4][31:0]));
+        set_num(T_KEEP + 1, b == 0 ? ZERO : pixels(val[b + 4][63:32]));
+        make_array_3(T_KEEP, 2);
+        give_object(made);
+      }
+      P3_EDGES => {
+        edges_only = 1;
+        give_bounds(d, shown_slot(ref(a + 1)), 0);
+        edges_only = 0;
+      }
+      P3_HIT_AT => {
+        // Whether it is at a place of the stage, or of a display object, which moves with that.
+        var x: u32 = twips(val[a + 2]);
+        var y: u32 = twips(val[a + 3]);
+        if tag[a + 1] == OBJ {
+          matrix_of(shown_slot(ref(a + 1)));
+          let to_x: u32 = moved_x(x, y);
+          y = moved_y(x, y);
+          x = to_x;
+        }
+        if truth(a + 4) == 1 {
+          hit_display(d, x, y, 2);
+          give_bool(hit_here);
+        } else {
+          matrix_of(d);
+          find_bounds(d);
+          give_bool(in_bounds(x, y));
+        }
+      }
+      P3_COPY_DRAWING => {
+        let from: u16 = shown_slot(ref(a + 1));
+        if d_ext[from] == 0 { d_ext[d] = 0; } else {
+          copy_block(d_ext[from], zext(val[d_ext[from]][23:0], 32));
+          if made == 0 { return; }
+          d_ext[d] = made;
+        }
+        changed = 1;
+      }
+      P3_SHOWS_WHAT => { give_int(zext(d_id[d], 32)); }
+      P3_HAS_RECORDS => { give_bool(d_id[d] != 0 && char_kind[d_id[d]] == D_BUTTON); }
+      P3_AS_MENU => { give_bool(char_kind[d_id[d]] == D_BUTTON && char_tag[d_id[d]] != 7 && movie[char_at[d_id[d]] + 2][0] == 1); }
+      P3_HOLD_BUTTONS => { give_bool(buttons_wait); buttons_wait = truth(a); }
+      P3_BUILD_IN => {
+        give_int(v_n);
+        let first_: u32 = v_n;
+        build_children(d);
+        turn_round(first_);
+      }
+      P3_BUTTON_RECORDS => {
+        // Puts there what a state of a button shows: 0 up, 1 over, 2 down, 3 where it is hit.
+        give_int(v_n);
+        let first_: u32 = v_n;
+        var p: u32 = button_records(d_id[d]);
+        for i: u32 in 0..4096 {
+          if movie[p] == 0 || p >= movie_end { turn_round(first_); return; }
+          let states: u8 = movie[p];
+          read_record(p, d_id[d]);
+          p = rec_next;
+          if (states >> int_of(a + 1)[2:0])[0] == 1 {
+            p_action = P_NEW;
+            instantiate_3(d);
+          }
+        }
+      }
+      P3_MOVIE_NAME => { give_string(mo_url[0]); }
+      P3_MOVIE_SIZE => { give_int(mo_size[0]); }
+      P3_NOTE_UNCAUGHT => { copy(T_UNCAUGHT, a); uncaught = 1; give_bool(traces); }
+      P3_WAKE => { wake_at = clamp(val[a]); waking = truth(a + 1); }
+      _ => { halt(25); }
+    }
+  }
+  reg wake_at: u32;            // when the library's next timer is due, in milliseconds
+  reg waking: u1;
+  reg scenes_at: u32;          // where the movie names its scenes, or 0
+}

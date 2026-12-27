@@ -1,9 +1,9 @@
 // Numbers as text and text as numbers, as JavaScript has them (ECMA-262, Number::toString and StringToNumber): the shortest
 // decimal digits that lead back to a binary64 number, and the binary64 number nearest to a decimal one. And the small letters of
-// Unicode's capital ones. Beside the arithmetic of machines/webassembly/float.ugm.
+// Unicode's capital ones. Beside the arithmetic of float.ugm.
 
 // The first 128 bits of 10^(i - 342), rounded up.
-const TENS: u32 = 667;
+const TEN_POWERS: u32 = 667;
 const TENS_HIGH: u64[667] = [
   0xEEF453D6923BD65A, 0x9558B4661B6565F8, 0xBAAEE17FA23EBF76, 0xE95A99DF8ACE6F53, 0x91D8A02BB6C10594, 0xB64EC836A47146F9,
   0xE3E27A444D8D98B7, 0x8E6D8C6AB0787F72, 0xB208EF855C969F4F, 0xDE8B2B66B3BC4723, 0x8B16FB203055AC76, 0xADDCB9E83C6B1793,
@@ -293,7 +293,9 @@ fn odd_product(h: u64, l: u64, c: u64) -> u64 {
   let z: u64 = y + high_product(l, c);
   return (high_product(h, c) + (z < y ? 1 : 0)) | (z > 1 ? 1 : 0);
 }
-fn digits_of(a: u64) -> u64 {            // times ten, and plus 1 where the power of ten is one more than `tens_of` says
+fn digits_of(a: u64) -> u64 { return digits_from(a, 0); }
+// Of two that are as near, the even one, or the upper one.
+fn digits_from(a: u64, upper: u1) -> u64 {   // times ten, and plus 1 where the power of ten is one more than `tens_of` says
   let c: u64 = zext(cat(a[62:52] != 0, a[51:0]), 64);
   let e: u32 = zext(a[62:52] == 0 ? 1 : a[62:52], 32) - 1075;
   let near: u1 = a[51:0] == 0 && a[62:52] > 1;
@@ -316,7 +318,7 @@ fn digits_of(a: u64) -> u64 {            // times ten, and plus 1 where the powe
   let above: u1 = 4 * s + 4 <= top;
   if below != above { return (s + zext(above, 64)) * 10; }
   let middle: u64 = 4 * s + 2;
-  return (s + (v > middle || (v == middle && s[0] == 1) ? 1 : 0)) * 10;
+  return (s + (v > middle || (v == middle && (s[0] | upper) == 1) ? 1 : 0)) * 10;
 }
 
 // x rounded to ten places after the point, as toFixed(10) does it, and back.

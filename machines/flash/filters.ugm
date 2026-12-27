@@ -1,0 +1,376 @@
+// The filters of a Flash movie: they blur a picture, or draw a glow, a shadow or a slope around what is on it, or change its
+// colours or places. They work on a layer (see draw.ugm), within the rectangle that is drawn in.
+
+// A filter is a row of values: its kind, how many numbers follow, and those, which are binary64. Kinds:
+const FILTER_BLUR: u32 = 1;       // width, height, how often
+const FILTER_GLOW: u32 = 2;       // colour, width, height, strength, how often, whether inside, whether alone, whether without the picture, to the right, down
+const FILTER_COLOURS: u32 = 3;    // 20 numbers: by how much each of red, green, blue, opacity and 1 counts for red; for green; for blue; for opacity
+const FILTER_SLOPE: u32 = 4;      // the bright colour, the dark one, width, height, strength, how often, to the right, down, 0 outside 1 inside 2 both, whether alone
+const FILTER_AROUND: u32 = 5;     // columns, rows, divisor, what is added, whether opacity stays, whether the edge goes on, the colour beyond it, the numbers
+const FILTER_MOVE: u32 = 6;       // a BitmapData, its place, which colour says how far to the right, which down, how much, what is beyond the edge, a colour
+const FILTER_RAMP: u32 = 7;       // whether as a slope; then as for a slope from its width on; then how many colours, and each with its place
+
+extend flash_draw {
+  reg filter_at: u32;         // where its numbers are, among the values
+  reg spare_1: u32;           // two more layers
+  reg spare_2: u32;
+  reg blurred: u32;           // the layer that has what was blurred
+  // Copies the rectangle of one layer to another.
+  proc copy_layer(from: u32, to: u32) {
+    for j: u32 in 0..8192 { if clip_t + j < clip_b { copy_row(from + (clip_t + j) * wide + clip_l, to + (clip_t + j) * wide + clip_l, clip_r - clip_l); } else { return; } }
+  }
+  proc copy_row(from: u32, to: u32, n: u32) { for i: u32 in 0..8192 { if i < n { layer[to + i] = layer[from + i]; } else { return; } } }
+  fn number(i: u32) -> u64 { return val[filter_at + 2 + i]; }
+  fn whole_number(i: u32) -> u32 { return whole(number(i))[31:0]; }
+  fn yes(i: u32) -> u1 { return number(i)[62:0] != 0; }
+  // A length in pixels of the movie, in those of the picture.
+  fn length_here(v: u64) -> u64 { return f64_div(f64_mul(v, 0x4034000000000000), f64_from_int(0, zext(unit, 64))); }
+
+  // Each pixel becomes the mean of those that are at most half of `size` away, along rows or down columns.
+  proc blur_along(from: u32, to: u32, down: u1, size: u64, only_opacity: u1) {
+    let n: u32 = down == 1 ? clip_b - clip_t : clip_r - clip_l;
+    let lines_: u32 = down == 1 ? clip_r - clip_l : clip_b - clip_t;
+    let step_: u32 = down == 1 ? wide : 1;
+    let next: u32 = down == 1 ? 1 : wide;
+    let reach_: u64 = f64_scale(f64_sub(size, 0x3FF0000000000000), 0 - 1);
+    let some_whole: u32 = whole(reach_)[31:0];
+    let m: u32 = f64_eq(f64_from_int(0, zext(some_whole, 64)), reach_) == 1 && some_whole != 0 ? some_whole - 1 : some_whole;
+    let part_: u32 = whole(f64_mul(f64_sub(reach_, f64_from_int(0, zext(m, 64))), 0x406FE00000000000))[31:0];
+    let all: u32 = whole(f64_add(f64_mul(size, 0x406FE00000000000), 0x3FE0000000000000))[31:0];
+    for l: u32 in 0..8192 {
+      if l >= lines_ { return; }
+      blur_line(from + clip_t * wide + clip_l + l * next, to + clip_t * wide + clip_l + l * next, step_, n, m, part_, all, only_opacity);
+    }
+  }
+  proc blur_line(a: u32, b: u32, step_: u32, n: u32, m: u32, part_: u32, all: u32, only_opacity: u1) {
+    // The sums of those that count in full, two colours in each.
+    var high_: u64 = 0;
+    var low_: u64 = 0;
+    let first_: u32 = layer[a];
+    for i: u32 in 0..256 {
+      if i <= m {
+        let v: u32 = layer[a + (i < n ? i : n - 1) * step_];
+        high_ = high_ + spread_out(v >> 8);
+        low_ = low_ + spread_out(v);
+        if i != 0 {
+          high_ = high_ + spread_out(first_ >> 8);
+          low_ = low_ + spread_out(first_);
+        }
+      }
+    }
+    for x: u32 in 0..8192 {
+      if x >= n { return; }
+      let before: u32 = layer[a + (x > m ? x - m - 1 : 0) * step_];
+      let after: u32 = layer[a + (x + m + 1 < n ? x + m + 1 : n - 1) * step_];
+      if high_ == 0 && low_ == 0 && before == 0 && after == 0 { layer[b + x * step_] = 0; } else {
+        let h: u64 = high_ * 255 + (spread_out(before >> 8) + spread_out(after >> 8)) * zext(part_, 64);
+        if only_opacity == 1 { layer[b + x * step_] = (h[63:32] / all) << 24; } else {
+          let w: u64 = low_ * 255 + (spread_out(before) + spread_out(after)) * zext(part_, 64);
+          layer[b + x * step_] = ((h[63:32] / all) << 24) | ((w[63:32] / all) << 16) | ((h[31:0] / all) << 8) | (w[31:0] / all);
+        }
+      }
+      let gone: u32 = layer[a + (x >= m ? x - m : 0) * step_];
+      high_ = high_ + spread_out(after >> 8) - spread_out(gone >> 8);
+      low_ = low_ + spread_out(after) - spread_out(gone);
+    }
+  }
+  fn spread_out(v: u32) -> u64 { return cat(24'd0, v[23:16], 24'd0, v[7:0]); }
+  proc blur(across: u64, down: u64, times: u32, only_opacity: u1) {
+    blurred = into_at;
+    let w: u64 = f64_min_of(length_here(across), 0x406FE00000000000);
+    let h: u64 = f64_min_of(length_here(down), 0x406FE00000000000);
+    for i: u32 in 0..32 {
+      if i < times {
+        if f64_lt(0x3FF0000000000000, w) == 1 {
+          blur_along(blurred, blurred == spare_1 ? spare_2 : spare_1, 0, w, only_opacity);
+          blurred = blurred == spare_1 ? spare_2 : spare_1;
+        }
+        if f64_lt(0x3FF0000000000000, h) == 1 {
+          blur_along(blurred, blurred == spare_1 ? spare_2 : spare_1, 1, h, only_opacity);
+          blurred = blurred == spare_1 ? spare_2 : spare_1;
+        }
+      }
+    }
+  }
+  fn f64_min_of(a: u64, b: u64) -> u64 { return f64_lt(a, b) == 1 ? a : b; }
+
+  // How opaque what was blurred is at a place, in 256ths of a pixel from the corner of the rectangle; 0 beyond it.
+  fn opacity_near(x: u32, y: u32) -> u32 {
+    let i: u32 = sar(x, 8);
+    let j: u32 = sar(y, 8);
+    let p: u32 = x & 255;
+    let q: u32 = y & 255;
+    if p + q == 0 { return opacity_at(i, j); }
+    return ((opacity_at(i, j) * (256 - p) + opacity_at(i + 1, j) * p) * (256 - q) + (opacity_at(i, j + 1) * (256 - p) + opacity_at(i + 1, j + 1) * p) * q + 32768) >> 16;
+  }
+  fn opacity_at(i: u32, j: u32) -> u32 {
+    if i >= clip_r - clip_l || j >= clip_b - clip_t { return 0; }
+    return layer[blurred + (clip_t + j) * wide + clip_l + i] >> 24;
+  }
+  fn at_most_255(v: u32) -> u32 { return v > 255 ? 255 : v; }
+  // Both are at most 255, and 255 stands for 1.
+  fn times_part(a: u32, b: u32) -> u32 { return (a * b + 127) / 255; }
+  // A colour with all its parts, which its opacity has not yet been multiplied into, made t 255ths of what it is.
+  fn colour_part(c: u32, t: u32) -> u32 {
+    let a: u32 = times_part(c >> 24, t);
+    return (a << 24) | (times_part((c >> 16) & 255, a) << 16) | (times_part((c >> 8) & 255, a) << 8) | times_part(c & 255, a);
+  }
+  // The same for one that it has been multiplied into.
+  fn part_of(c: u32, t: u32) -> u32 {
+    if t == 255 { return c; }
+    return (times_part(c >> 24, t) << 24) | (times_part((c >> 16) & 255, t) << 16) | (times_part((c >> 8) & 255, t) << 8) | times_part(c & 255, t);
+  }
+  fn sum_of(a: u32, b: u32) -> u32 {
+    return (at_most_255((a >> 24) + (b >> 24)) << 24) | (at_most_255(((a >> 16) & 255) + ((b >> 16) & 255)) << 16) | (at_most_255(((a >> 8) & 255) + ((b >> 8) & 255)) << 8)
+      | at_most_255((a & 255) + (b & 255));
+  }
+
+  proc glow(inside: u1, alone: u1, without: u1, colour_: u32, strength: u32, dx: u32, dy: u32) {
+    for j: u32 in 0..8192 { if clip_t + j < clip_b { glow_row(j, inside, alone, without, colour_, strength, dx, dy); } else { return; } }
+  }
+  proc glow_row(j: u32, inside: u1, alone: u1, without: u1, colour_: u32, strength: u32, dx: u32, dy: u32) {
+    for i: u32 in 0..8192 {
+      if clip_l + i >= clip_r { return; }
+      let spot: u32 = into_at + (clip_t + j) * wide + clip_l + i;
+      let d: u32 = layer[spot];
+      let near: u32 = opacity_near((i << 8) - dx, (j << 8) - dy);
+      let much: u32 = at_most_255(((inside == 1 ? 255 - near : near) * strength) >> 8);
+      let g: u32 = colour_part(colour_, much);
+      if inside == 1 {
+        layer[spot] = alone == 1 || without == 1 ? part_of(g, d >> 24) : sum_of(part_of(g, d >> 24), part_of(d, 255 - (g >> 24)));
+      } else if alone == 1 {
+        layer[spot] = part_of(g, 255 - (d >> 24));
+      } else {
+        layer[spot] = without == 1 ? g : sum_of(part_of(g, 255 - (d >> 24)), d);
+      }
+    }
+  }
+  // Where the opacity falls towards one side it is lit, and where towards the other it is dark. With a ramp both are on it.
+  proc slope(bright: u32, dark: u32, by_ramp: u1, rises: u1, strength: u32, dx: u32, dy: u32, where_: u32, alone: u1) {
+    for j: u32 in 0..8192 { if clip_t + j < clip_b { slope_row(j, bright, dark, by_ramp, rises, strength, dx, dy, where_, alone); } else { return; } }
+  }
+  proc slope_row(j: u32, bright: u32, dark: u32, by_ramp: u1, rises: u1, strength: u32, dx: u32, dy: u32, where_: u32, alone: u1) {
+    for i: u32 in 0..8192 {
+      if clip_l + i >= clip_r { return; }
+      let spot: u32 = into_at + (clip_t + j) * wide + clip_l + i;
+      let d: u32 = layer[spot];
+      let l: u32 = opacity_near((i << 8) + dx, (j << 8) + dy);
+      let r: u32 = opacity_near((i << 8) - dx, (j << 8) - dy);
+      let up: u32 = l < r ? at_most_255(((r - l) * strength) >> 8) : 0;
+      let down: u32 = r < l ? at_most_255(((l - r) * strength) >> 8) : 0;
+      var g: u32 = 0;
+      if by_ramp == 0 { g = sum_of(colour_part(bright, down), colour_part(dark, up)); }
+      else { g = colour_part(ramp[(rises == 1 ? at_most_255(128 + ((down + 1) >> 1) - ((up + 1) >> 1)) : at_most_255((r * strength) >> 8))[7:0]], 255); }
+      match where_ {
+        0 => { layer[spot] = sum_of(part_of(g, 255 - (d >> 24)), alone == 1 ? 0 : d); }
+        1 => { layer[spot] = sum_of(part_of(g, d >> 24), alone == 1 ? 0 : part_of(d, 255 - (g >> 24))); }
+        _ => { layer[spot] = alone == 1 ? g : sum_of(g, part_of(d, 255 - (g >> 24))); }
+      }
+    }
+  }
+
+  // A number in 65536ths.
+  fn fixed(v: u64) -> u64 {
+    let w: u64 = f64_mul(v, 0x40F0000000000000);
+    return w[62:52] == 2047 || w[62:0] >= 0x4260000000000000 ? 0 : whole(w);
+  }
+  mem factor: u64[20];
+  fn colour_sum(row_: u32, r: u64, g: u64, b: u64, a: u64) -> u32 {
+    let v: u64 = factor[row_] * r + factor[row_ + 1] * g + factor[row_ + 2] * b + factor[row_ + 3] * a + factor[row_ + 4];
+    return v[63] == 1 ? 0 : (v > 16711680 ? 16711680 : v[31:0]);
+  }
+  proc change_colours() {
+    for i: u32 in 0..20 { factor[i] = fixed(number(i)); }
+    for j: u32 in 0..8192 { if clip_t + j < clip_b { change_row(into_at + (clip_t + j) * wide + clip_l); } else { return; } }
+  }
+  proc change_row(from: u32) {
+    var last: u32 = 0;
+    var last_out: u32 = colours_of_pixel(0);
+    for i: u32 in 0..8192 {
+      if clip_l + i >= clip_r { return; }
+      if layer[from + i] != last {
+        last = layer[from + i];
+        last_out = colours_of_pixel(last);
+      }
+      layer[from + i] = last_out;
+    }
+  }
+  fn colours_of_pixel(c: u32) -> u32 {
+    let v: u32 = divided(c);
+    let r: u64 = zext(v[23:16], 64);
+    let g: u64 = zext(v[15:8], 64);
+    let b: u64 = zext(v[7:0], 64);
+    let a: u64 = zext(v[31:24], 64);
+    let o: u64 = zext(colour_sum(15, r, g, b, a), 64);
+    return cat(((o + 32768) >> 16)[7:0], with_opacity(colour_sum(0, r, g, b, a), o), with_opacity(colour_sum(5, r, g, b, a), o), with_opacity(colour_sum(10, r, g, b, a), o));
+  }
+  fn with_opacity(v: u32, o: u64) -> u8 { return ((zext(v, 64) * o / 255 + 0x80000000) >> 32)[7:0]; }
+
+  // Each pixel becomes a sum of those around it.
+  proc sum_around() {
+    let columns: u32 = whole_number(0);
+    let rows: u32 = whole_number(1);
+    if columns == 0 || rows == 0 || columns > 15 || rows > 15 { return; }
+    let divisor: u64 = yes(2) == 1 ? number(2) : 0x3FF0000000000000;
+    let more: u64 = fixed(number(3));
+    let stays: u1 = yes(4);
+    let beyond: u32 = whole_number(6);
+    copy_layer(into_at, spare_1);
+    for i: u32 in 0..225 { if i < columns * rows { around[i] = fixed(f64_div(number(7 + i), divisor)); } }
+    for j: u32 in 0..8192 { if clip_t + j < clip_b { sum_row(clip_t + j, columns, rows, more, stays, beyond); } else { return; } }
+  }
+  proc sum_row(y: u32, columns: u32, rows: u32, more: u64, stays: u1, beyond: u32) {
+    for k: u32 in 0..8192 {
+      let x: u32 = clip_l + k;
+      if x >= clip_r { return; }
+      var r: u64 = more;
+      var g: u64 = more;
+      var b: u64 = more;
+      var a: u64 = more;
+      for j: u32 in 0..15 {
+        if j < rows {
+          for i: u32 in 0..15 {
+            if i < columns && around[j * columns + i] != 0 {
+              var px: u32 = x + i - (columns >> 1);
+              var py: u32 = y + j - (rows >> 1);
+              let out_: u1 = slt(px, clip_l) == 1 || sge(px, clip_r) == 1 || slt(py, clip_t) == 1 || sge(py, clip_b) == 1;
+              if slt(px, clip_l) == 1 { px = clip_l; }
+              if sge(px, clip_r) == 1 { px = clip_r - 1; }
+              if slt(py, clip_t) == 1 { py = clip_t; }
+              if sge(py, clip_b) == 1 { py = clip_b - 1; }
+              let near: u32 = layer[spare_1 + py * wide + px];
+              let v: u32 = out_ == 1 && yes(5) == 0 ? (stays == 1 ? beyond : colour_part(beyond, 255)) : (stays == 1 ? divided(near) : near);
+              let f: u64 = around[j * columns + i];
+              r = r + f * zext(v[23:16], 64);
+              g = g + f * zext(v[15:8], 64);
+              b = b + f * zext(v[7:0], 64);
+              a = a + f * zext(v[31:24], 64);
+            }
+          }
+        }
+      }
+      let spot: u32 = into_at + y * wide + x;
+      if stays == 1 { layer[spot] = colour_part(cat(layer[spot][31:24], whole_part(r), whole_part(g), whole_part(b)), 255); } else {
+        let o: u8 = whole_part(a);
+        layer[spot] = cat(o, least_part(r, o), least_part(g, o), least_part(b, o));
+      }
+    }
+  }
+  mem around: u64[225];
+  fn whole_part(v: u64) -> u8 { return v[63] == 1 ? 0 : (v >= 0x1000000 ? 255 : v[23:16]); }
+  fn least_part(v: u64, o: u8) -> u8 { return whole_part(v) > o ? o : whole_part(v); }
+
+  // The colours of a second bitmap say how far away the pixel is that is seen at a place.
+  proc move_around() {
+    let map: u64 = char_bits[val[val[filter_at + 2][31:0] + 3][16:0]];
+    if map[63] == 0 { return; }
+    copy_layer(into_at, spare_1);
+    let sx: u64 = fixed(length_here(number(5)));
+    let sy: u64 = fixed(length_here(number(6)));
+    let beyond: u32 = colour_part(whole_number(8), 255);
+    for j: u32 in 0..8192 { if clip_t + j < clip_b { move_row(clip_t + j, map, sx, sy, beyond); } else { return; } }
+  }
+  proc move_row(y: u32, map: u64, sx: u64, sy: u64, beyond: u32) {
+    for k: u32 in 0..8192 {
+      let x: u32 = clip_l + k;
+      if x >= clip_r { return; }
+      let mx: u32 = (x - clip_l) * unit / 20 - whole_number(1);
+      let my: u32 = (y - clip_t) * unit / 20 - whole_number(2);
+      var by_x: u32 = 128;
+      var by_y: u32 = 128;
+      if mx < zext(map[46:32], 32) && my < zext(map[61:47], 32) {
+        let v: u32 = divided(pixels[map[31:0] + my * zext(map[46:32], 32) + mx]);
+        by_x = part_named(v, whole_number(3));
+        by_y = part_named(v, whole_number(4));
+      }
+      // In 256ths of a pixel.
+      let u: u32 = (x << 8) + sar(sext(by_x - 128, 64) * sx, 16)[31:0];
+      let w: u32 = (y << 8) + sar(sext(by_y - 128, 64) * sy, 16)[31:0];
+      layer[into_at + y * wide + x] = moved_pixel(x, y, u, w, whole_number(7), beyond);
+    }
+  }
+  fn part_named(v: u32, which: u32) -> u32 {
+    match which {
+      1 => { return zext(v[23:16], 32); }
+      2 => { return zext(v[15:8], 32); }
+      4 => { return zext(v[7:0], 32); }
+      8 => { return zext(v[31:24], 32); }
+      _ => { return 128; }
+    }
+  }
+  // how: 0 it begins again beyond the edge, 1 the edge goes on, 2 nothing moves there, 3 there is a colour.
+  fn moved_pixel(x: u32, y: u32, u: u32, w: u32, how: u32, beyond: u32) -> u32 {
+    let out_: u1 = slt(u, clip_l << 8) == 1 || sge(u, clip_r << 8) == 1 || slt(w, clip_t << 8) == 1 || sge(w, clip_b << 8) == 1;
+    if out_ == 1 && how == 3 { return beyond; }
+    if out_ == 1 && how == 2 { return layer[spare_1 + y * wide + x]; }
+    let px: u32 = sar(u, 8);
+    let py: u32 = sar(w, 8);
+    let p: u32 = u & 255;
+    let q: u32 = w & 255;
+    let a: u32 = pixel_within(px, py, how);
+    if p + q == 0 { return a; }
+    return mixed(mixed(a, pixel_within(px + 1, py, how), p), mixed(pixel_within(px, py + 1, how), pixel_within(px + 1, py + 1, how), p), q);
+  }
+  fn pixel_within(px: u32, py: u32, how: u32) -> u32 {
+    let w: u32 = clip_r - clip_l;
+    let h: u32 = clip_b - clip_t;
+    var i: u32 = px - clip_l;
+    var j: u32 = py - clip_t;
+    if how == 0 {
+      i = i[31] == 1 ? w - 1 - (0xFFFFFFFF - i) % w : i % w;
+      j = j[31] == 1 ? h - 1 - (0xFFFFFFFF - j) % h : j % h;
+    } else {
+      i = i[31] == 1 ? 0 : (i >= w ? w - 1 : i);
+      j = j[31] == 1 ? 0 : (j >= h ? h - 1 : j);
+    }
+    return layer[spare_1 + (clip_t + j) * wide + clip_l + i];
+  }
+  proc filter_ramp(n: u32) {
+    for k: u32 in 0..256 {
+      var c: u32 = whole_number(10);
+      var before: u32 = whole_number(11);
+      for i: u32 in 0..16 {
+        if i < n {
+          let next: u32 = whole_number(10 + i * 2);
+          let place: u32 = whole_number(11 + i * 2);
+          if place <= k { c = next; before = place; } else if before < k && place > k && whole_number(9 + i * 2) == before {
+            let t: u32 = ((k - before) << 8) / (place - before);
+            c = cat(between(c[31:24], next[31:24], t), between(c[23:16], next[23:16], t), between(c[15:8], next[15:8], t), between(c[7:0], next[7:0], t));
+            before = place;
+          }
+        }
+      }
+      ramp[k] = c;
+    }
+  }
+  fn in_256ths(v: u64) -> u32 { return whole(f64_mul(v, 0x4070000000000000))[31:0]; }
+
+  // Does what the filter at filter_at says to the layer that is drawn on.
+  proc filter() {
+    spare_1 = into_at + wide * high;
+    spare_2 = spare_1 + wide * high;
+    match val[filter_at][31:0] {
+      FILTER_BLUR => {
+        blur(number(0), number(1), whole_number(2), 0);
+        if blurred != into_at { copy_layer(blurred, into_at); }
+      }
+      FILTER_GLOW => {
+        blur(number(1), number(2), whole_number(4), 1);
+        glow(yes(5), yes(6), yes(7), whole_number(0), in_256ths(number(3)), in_256ths(length_here(number(8))), in_256ths(length_here(number(9))));
+      }
+      FILTER_COLOURS => { change_colours(); }
+      FILTER_SLOPE => {
+        blur(number(2), number(3), whole_number(5), 1);
+        slope(whole_number(0), whole_number(1), 0, 1, in_256ths(number(4)), in_256ths(length_here(number(6))), in_256ths(length_here(number(7))), whole_number(8), yes(9));
+      }
+      FILTER_AROUND => { sum_around(); }
+      FILTER_MOVE => { move_around(); }
+      FILTER_RAMP => {
+        blur(number(1), number(2), whole_number(4), 1);
+        filter_ramp(whole_number(9));
+        slope(0, 0, 1, yes(0), in_256ths(number(3)), in_256ths(length_here(number(5))), in_256ths(length_here(number(6))), whole_number(7), yes(8));
+      }
+      _ => { }
+    }
+  }
+}

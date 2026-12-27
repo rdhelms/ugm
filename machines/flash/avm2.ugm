@@ -1,0 +1,2434 @@
+// How programs in ActionScript 3 run. What they are made of is in abc.ugm, and what their library asks of the machine in
+// natives.ugm.
+
+extend flash_player {
+  // ----- objects ----------------------------------------------------------------------------------------------------
+
+  // An object is an OBJ, as those of ActionScript 1 and 2 are, but its word 1 has the number of its class in bits 47..32,
+  // and in 63..48 a number that tells it from most others once it was a key; word 4 is its prototype if that is not its
+  // class's; and from word 5 on come the properties that its class says that it has.
+  // Kinds of native object, and word 3:
+  const N_CLOSURE: u8 = 9;     // a function: a BLOCK, 1: 31..0 the method, 32 whether it is bound to 2, `this`; 3 the scopes around it; 4 `prototype`
+  const N_CLASS: u8 = 10;      // the number of the class
+  const N_VECTOR: u8 = 11;     // like an array's. Word 1: 8 its length is fixed
+  const N_BYTES: u8 = 12;      // a BYTES
+  const N_DICTIONARY: u8 = 13;
+  const N_PROXY: u8 = 14;      // the library is asked for its properties
+  const N_GLOBAL: u8 = 15;     // of a script
+  const N_NAMESPACE: u8 = 16;  // its number
+  const N_XML: u8 = 17;        // likewise asked
+  // An array's word 3 is a BLOCK: 1: 31..0 its length, 63..32 how many of the words from 2 on are in use. What has an index
+  // far above these is among the other properties.
+  const BYTES: u8 = 23;        // a heap object of bytes, 8 in a word, the first in bits 7..0: 1 is the first word
+
+  fn class_number(o: u32) -> u32 { return zext(val[o + 1][47:32], 32); }
+  fn is_int32(v: u64) -> u1 { return v[62:52] < 1055 && f64_eq(f64_from_i32(wrap(v)), v); }
+  fn class_at(at: u32) -> u32 {
+    match tag[at] {
+      OBJ => { return class_number(ref(at)); }
+      STR => { return V_STRING; }
+      NUM => { return is_int32(val[at]) == 1 ? V_INT : V_NUMBER; }
+      BOOL => { return V_BOOLEAN; }
+      _ => { return 0; }
+    }
+  }
+  proc set_obj(at: u32, o: u32) { set(at, OBJ, zext(o, 64)); }
+  // An object of class k, whose slots hold what they do at first.
+  proc make_3(k: u32) {
+    let n: u32 = k_slots[k];
+    make(OBJ, 5 + n);
+    let o: u32 = made;
+    set(o + 1, RAW, zext(cat(k[15:0], 24'd0, k_native[k]), 64));
+    set(o + 2, UNDEF, 0);
+    set(o + 3, UNDEF, 0);
+    set(o + 4, UNDEF, 0);
+    for i: u32 in 0..65536 {
+      if i >= n {
+        if k_native[k] == N_ARRAY || k_native[k] == N_VECTOR {
+          make_list(4);
+          set(o + 3, BLOCK, zext(made, 64));
+        }
+        if k_native[k] >= N_SHOWN && k_native[k] < N_SHOWN + 16 { give_slot(k, o); }
+        made = o;
+        return;
+      }
+      let from: u32 = k_slot_at[k] + i;
+      let t: u8 = slot_tag[from];
+      if t == STR {
+        set(o + 5 + i, STR, zext(atom[slot_val[from][31:0]], 64));
+      } else if t == OBJ {
+        namespace_object(slot_val[from][31:0]);
+        set(o + 5 + i, OBJ, zext(made, 64));
+      } else {
+        set(o + 5 + i, t, slot_val[from]);
+      }
+    }
+  }
+  proc namespace_object(ns: u32) {
+    make(OBJ, 5);
+    set(made + 1, RAW, zext(cat(V_NAMESPACE[15:0], 24'd0, N_NAMESPACE), 64));
+    set(made + 2, UNDEF, 0);
+    set(made + 3, RAW, zext(ns, 64));
+    set(made + 4, UNDEF, 0);
+  }
+  // A list with room for n elements.
+  proc make_list(n: u32) {
+    make(BLOCK, 2 + n);
+    set(made + 1, RAW, 0);
+    for i: u32 in 0..16777216 {
+      if i >= n { return; }
+      set(made + 2 + i, HOLE, 0);
+    }
+  }
+  fn list_of(o: u32) -> u32 { return ref(o + 3); }
+  fn used_of(o: u32) -> u32 { return val[ref(o + 3) + 1][63:32]; }
+  fn length_of(o: u32) -> u32 { return val[ref(o + 3) + 1][31:0]; }
+  fn room_of(o: u32) -> u32 { return zext(val[ref(o + 3)][23:0], 32) - 2; }
+  proc set_used(o: u32, used: u32, length: u32) { val[ref(o + 3) + 1] = cat(used, length); }
+  // Gives a list room for n elements. There is room in the heap when `ready` is 1 after it.
+  proc widen(o: u32, n: u32) {
+    ready = 1;
+    if room_of(o) >= n { return; }
+    var size: u32 = room_of(o) * 2;
+    if size < n { size = n; }
+    if size > 4194304 && n < 4194304 { size = n; }
+    if size + SPARE > free_end - free_at { need(size + SPARE); return; }
+    let old: u32 = ref(o + 3);
+    let used: u32 = used_of(o);
+    make(BLOCK, 2 + size);
+    let b: u32 = made;
+    val[b + 1] = val[old + 1];
+    tag[b + 1] = RAW;
+    for i: u32 in 0..16777216 {
+      if i < size { if i < used { copy(b + 2 + i, old + 2 + i); } else { set(b + 2 + i, HOLE, 0); } } else {
+        set(o + 3, BLOCK, zext(b, 64));
+        return;
+      }
+    }
+  }
+  // Puts the value at a word in element i.
+  proc put_element(o: u32, i: u32, at: u32) {
+    ready = 1;
+    let used: u32 = used_of(o);
+    let length: u32 = length_of(o);
+    if i < used {
+      copy(ref(o + 3) + 2 + i, at);
+      return;
+    }
+    let key: u32 = cat(1'b1, i[30:0]);
+    let at_key: u32 = i[31] == 0 && tag[o + 2] == PROPS ? find(o, key) : 0;
+    if at_key != 0 {
+      copy(at_key, at);
+      return;
+    }
+    if i < room_of(o) || i < used * 2 + 1024 {
+      widen(o, i + 1);
+      if ready == 0 { return; }
+      copy(ref(o + 3) + 2 + i, at);
+      set_used(o, i + 1, i < length ? length : i + 1);
+      return;
+    }
+    if i[31] == 1 {
+      tn = 0;
+      put_decimal(zext(i, 64));
+      intern();
+      add(o, made, 0);
+    } else {
+      add(o, key, 0);
+    }
+    if has_room == 0 { retry(); return; }
+    copy(node, at);
+    if i >= length && i != 0xFFFFFFFF { set_used(o, used, i + 1); }
+  }
+  // The word that holds element i, or 0.
+  fn element(o: u32, i: u32) -> u32 {
+    if i < used_of(o) && tag[ref(o + 3) + 2 + i] != HOLE { return ref(o + 3) + 2 + i; }
+    return tag[o + 2] == PROPS && i[31] == 0 ? find(o, cat(1'b1, i[30:0])) : 0;
+  }
+  // Makes an array n long, by dropping elements or saying that there are more.
+  proc cut_list(o: u32, n: u32) {
+    let used: u32 = used_of(o);
+    if n < used {
+      for i: u32 in 0..16777216 { if i < used - n { set(ref(o + 3) + 2 + n + i, HOLE, 0); } }
+    }
+    if tag[o + 2] == PROPS && n < length_of(o) {
+      let p: u32 = ref(o + 2);
+      for i: u32 in 0..16777216 {
+        if i < zext(val[p + 1][23:0], 32) {
+          let k: u32 = val[p + 4 + i * 2][31:0];
+          if k[31] == 1 && zext(k[30:0], 32) >= n { remove(o, p + 3 + i * 2); }
+        }
+      }
+    }
+    set_used(o, n < used ? n : used, n);
+  }
+  // An array of the n values from a word on.
+  proc make_array_3(at: u32, n: u32) {
+    make(OBJ, 5);
+    let o: u32 = made;
+    set(o + 1, RAW, zext(cat(V_ARRAY[15:0], 24'd0, N_ARRAY), 64));
+    set(o + 2, UNDEF, 0);
+    set(o + 4, UNDEF, 0);
+    make(BLOCK, 2 + (n < 4 ? 4 : n));
+    set(o + 3, BLOCK, zext(made, 64));
+    set(made + 1, RAW, cat(n, n));
+    for i: u32 in 0..16777216 {
+      if i < n { copy(made + 2 + i, at + i); } else if i < 4 { set(made + 2 + i, HOLE, 0); } else { made = o; return; }
+    }
+  }
+  proc make_closure(m: u32, this_at: u32, around: u32) {
+    make(BLOCK, 5);
+    let b: u32 = made;
+    set(b + 1, RAW, cat(this_at != 0 ? 32'd1 : 32'd0, m));
+    set(b + 2, UNDEF, 0);
+    if this_at != 0 { copy(b + 2, this_at); }
+    set_ref(b + 3, BLOCK, around);
+    set(b + 4, UNDEF, 0);
+    make(OBJ, 5);
+    set(made + 1, RAW, zext(cat(V_FUNCTION[15:0], 24'd0, N_CLOSURE), 64));
+    set(made + 2, UNDEF, 0);
+    set(made + 3, BLOCK, zext(b, 64));
+    set(made + 4, UNDEF, 0);
+  }
+  // The object that has the properties that o itself does not have, or 0.
+  fn proto_3(o: u32) -> u32 { return tag[o + 4] == OBJ ? ref(o + 4) : (tag[o + 4] == NULL ? 0 : k_proto[class_number(o)]); }
+  fn same_closure(a: u32, b: u32) -> u1 {
+    return native(a) == N_CLOSURE && native(b) == N_CLOSURE && val[ref(a + 3) + 1][32] == 1 && val[ref(a + 3) + 1] == val[ref(b + 3) + 1]
+      && val[ref(a + 3) + 2] == val[ref(b + 3) + 2] && tag[ref(a + 3) + 2] == tag[ref(b + 3) + 2];
+  }
+
+  // ----- frames -----------------------------------------------------------------------------------------------------
+
+  // A method's frame has the words that those of ActionScript 1 and 2 have (see `frame`), of which 4 is a BLOCK of the scopes
+  // that were around it when it was made, and then: 9: 31..0 the method, 63..32 the operand stack's top at its start.
+  // 10: 7..0 how many scopes it has opened, 63..32 those of them that a `with` did. 11 what was called. Then come its registers and its scopes.
+  // A BLOCK of scopes: 1: 31..0 how many, 63..32 those of `with`; then the objects, the outermost first.
+  const F_ABC: u8 = 8;
+  const FRAME_3: u32 = 12;
+  const R_PUSH_3: u8 = 3;      // the result is pushed
+  const R_KEPT: u8 = 4;        // the object that was made is
+  const R_NEW_3: u8 = 5;       // it is, unless the result is an object
+  reg method: u32;
+  reg opened: u32;             // how many scopes the method has opened
+  reg withs: u32;
+  reg scopes: u32;             // where they are
+  reg b_mn: u32;               // where the constants of its block start
+  reg b_string: u32;
+  reg b_block: u12;
+  proc save_3() { val[frame + 10] = cat(withs, 24'd0, opened[7:0]); }
+  proc load_3() {
+    method = val[frame + 9][31:0];
+    opened = zext(val[frame + 10][7:0], 32);
+    withs = val[frame + 10][63:32];
+    scopes = regs + zext(me_locals[val[frame + 9][31:0]], 32);
+    use_block(me_block[val[frame + 9][31:0]]);
+  }
+  proc use_block(b: u12) {
+    b_block = b;
+    b_mn = bl_mn[b];
+    b_string = bl_string[b];
+  }
+  reg c_scope: u32;            // the scopes around what is called
+  reg c_function: u32;         // the function itself, or 0
+  reg c_top: u32;              // the operand stack's top once the call has its arguments
+  // Calls method m on the value in T_THIS with the c_n values from word c_at on, which become what its parameters are.
+  // When `ready` is 0 after it, what called it is to be done again.
+  proc call_method(m: u32, how: u8, to: u32, done: u16) {
+    ready = 1;
+    let n: u32 = zext(me_params[m], 32);
+    if c_n < zext(me_least[m], 32) || (c_n > n && (me_flags[m] & 21) == 0) {
+      wrong_count(m);
+      return;
+    }
+    for i: u32 in 0..256 {
+      if i < n && i < c_n {
+        coerce(c_at + i, sig_type[me_sig[m] + i]);
+        if ready == 0 { return; }
+      }
+    }
+    if me_code[m] == 0 {
+      set(T_RET, UNDEF, 0);
+      sp = c_top;
+      settle(how, to, 0);
+      return;
+    }
+    // What a program does once it has gone too deep has some room of its own.
+    let up_to: u32 = ftop + zext(me_locals[m], 32) + zext(me_scopes[m], 32);
+    if up_to + 16384 > FRAMES_END || sp + 8192 > STACK_END {
+      if deep_down == 0 {
+        deep_down = 1;
+        raise(1023, 0, 0);
+        return;
+      }
+      if up_to + 1024 > FRAMES_END || sp + 1024 > STACK_END { halt(4); return; }
+    } else if up_to + 20480 < FRAMES_END && sp + 10240 < STACK_END { deep_down = 0; }
+    if how >= R_VALUE {
+      again = 1;
+      pc = act;
+      phase = phase | done;
+      c_top = sp;
+    } else {
+      phase = 0;
+    }
+    var more: u32 = 0;
+    if (me_flags[m] & 5) != 0 {
+      // The rest of the arguments, or all of them, in an array.
+      let from: u32 = me_flags[m][2] == 1 ? n : 0;
+      if c_n + SPARE > free_end - free_at { need(c_n + SPARE); return; }
+      make_array_3(c_at + from, c_n > from ? c_n - from : 0);
+      more = made;
+      if me_flags[m][2] == 0 && c_function != 0 {
+        let was: u32 = made;
+        define(was, key_of(atom[A_CALLEE]), OBJ, zext(c_function, 64), DONT_ENUM);
+        made = was;
+      }
+    }
+    let was_n: u32 = c_n;
+    open_frame(F_ABC, how, to);
+    let f: u32 = frame;
+    copy(f + 1, T_THIS);
+    if how == R_KEPT || how == R_NEW_3 { copy(f + 8, T_THIS); }
+    set(f + 9, RAW, cat(c_top, m));
+    set(f + 10, RAW, 0);
+    set_ref(f + 11, OBJ, c_function);
+    method = m;
+    opened = 0;
+    withs = 0;
+    scope = c_scope;
+    regs = f + FRAME_3;
+    reg_n = 0;
+    let locals: u32 = zext(me_locals[m], 32);
+    scopes = regs + locals;
+    ftop = scopes + zext(me_scopes[m], 32);
+    use_block(me_block[m]);
+    pc = me_code[m];
+    code_end = me_end[m];
+    copy(regs, T_THIS);
+    for i: u32 in 1..65536 {
+      if i < locals || i <= n {
+        if i > n {
+          set(regs + i, UNDEF, 0);
+        } else if i <= was_n {
+          copy(regs + i, c_at + i - 1);
+        } else {
+          first_argument(regs + i, me_sig[m] + i - 1);
+        }
+      } else {
+        if more != 0 { set_obj(regs + n + 1, more); }
+        sp = c_top;
+        c_function = 0;
+        return;
+      }
+    }
+  }
+  proc first_argument(at: u32, s: u32) {
+    if sig_tag[s] == TAG_NEEDED { set(at, UNDEF, 0); } else if sig_tag[s] == STR { set(at, STR, zext(atom[sig_val[s][31:0]], 64)); } else if sig_tag[s] == OBJ {
+      namespace_object(sig_val[s][31:0]);
+      set_obj(at, made);
+    } else {
+      set(at, sig_tag[s], sig_val[s]);
+      // What none of the type can be is what the type makes of it.
+      if sig_tag[s] == UNDEF || sig_tag[s] == NULL {
+        let t: u32 = mn_type[sig_type[s]];
+        if t != TY_ANY {
+          first_value(t);
+          if t == TY_NUMBER && sig_tag[s] == NULL { con_val = 0; }
+          set(at, con_tag, con_val);
+        }
+      }
+    }
+  }
+  // The method that runs has ended, with its result in T_RET.
+  proc leave_3() {
+    if me_flags[method][6] == 1 { xml_space = 0; }
+    sp = val[frame + 9][63:32];
+    finish();
+  }
+  // The arguments are the last n operands, and m operands go when it is called.
+  proc last_arguments(n: u32, m: u32) {
+    c_at = sp - n;
+    c_n = n;
+    c_top = sp - m;
+    c_function = 0;
+  }
+  proc no_arguments() {
+    c_at = sp;
+    c_n = 0;
+    c_top = sp;
+    c_function = 0;
+  }
+
+  // The library's function with a name is called next, with the n values from T_ARG on, before any other instruction.
+  reg asked: u32;              // its name, or 0
+  reg asked_n: u32;
+  reg asked_how: u8;
+  reg asked_to: u32;
+  reg asked_done: u16;
+  proc call_machine(name: u32, n: u32, how: u8, to: u32, done: u16) {
+    if asked != 0 { return; }
+    asked = name;
+    asked_n = n;
+    asked_how = how;
+    asked_to = to;
+    asked_done = done;
+    ready = 0;
+  }
+  proc call_what_is_asked() {
+    let t: u32 = trait_of(V_MACHINE + 1, asked, 0);
+    asked = 0;
+    if t == 0 { halt(40); return; }
+    set_obj(T_THIS, k_object[V_MACHINE + 1]);
+    c_at = T_ARG;
+    c_n = asked_n;
+    c_top = sp;
+    c_function = 0;
+    c_scope = k_scope[V_MACHINE + 1];
+    call_method(r_a[t], asked_how, asked_to, asked_done);
+  }
+  // An error of the machine's own: its number, and what its text names, in T_ARG + 1 and the word after it.
+  reg deep_down: u1;
+  proc raise(id: u32, a: u32, b: u32) {
+    set_int(T_ARG, id);
+    if a != 0 { copy(T_ARG + 1, a); } else { set(T_ARG + 1, UNDEF, 0); }
+    if b != 0 { copy(T_ARG + 2, b); } else { set(T_ARG + 2, UNDEF, 0); }
+    call_machine(A_RAISE, 3, R_DROP, 0, 0);
+    ready = 0;
+  }
+  const T_SAY: u32 = 58;       // texts for errors: 58 and 59
+  proc raise_texts(id: u32) {
+    raise(id, T_SAY, T_SAY + 1);
+  }
+  // A class's name as errors write it.
+  proc put_class(k: u32, two: u1) {
+    let ns: u32 = zext(k_ns[k], 32);
+    if k_param[k] != 0 || (k > 0 && k_param[k - 1] != 0 && k_flags[k][5] == 1) {
+      let v: u32 = k_flags[k][5] == 1 ? k - 1 : k;
+      put_string(atom[ns_uri[k_ns[V_VECTOR]]]);
+      if two == 1 { put(0x3A); put(0x3A); } else { put(0x2E); }
+      put_string(atom[A_VECTOR]);
+      put(0x2E);
+      put(0x3C);
+      put_type(k_param[v], two);
+      put(0x3E);
+      return;
+    }
+    if ns != 0 && ns_uri[ns] != A_EMPTY {
+      put_string(atom[ns_uri[ns]]);
+      if two == 1 { put(0x3A); put(0x3A); } else { put(0x2E); }
+    }
+    if k_name[k] != 0 { put_string(atom[k_name[k]]); }
+  }
+  proc put_type(t: u32, two: u1) {
+    match t {
+      TY_ANY | 0 => { put(0x2A); }
+      TY_VOID => { put_string(atom[A_VOID]); }
+      TY_INT => { put_string(atom[A_INT]); }
+      TY_UINT => { put_string(atom[A_UINT]); }
+      TY_NUMBER => { put_string(atom[A_NUMBER]); }
+      TY_BOOLEAN => { put_string(atom[A_BOOLEAN]); }
+      TY_STRING => { put_string(atom[A_STRING]); }
+      TY_OBJECT => { put_string(atom[A_OBJECT]); }
+      _ => { put_plain_class(t - 16, two); }
+    }
+  }
+  // Likewise, but for a Vector only one that holds no Vectors.
+  proc put_plain_class(k: u32, two: u1) {
+    let ns: u32 = zext(k_ns[k], 32);
+    if ns != 0 && ns_uri[ns] != A_EMPTY {
+      put_string(atom[ns_uri[ns]]);
+      if two == 1 { put(0x3A); put(0x3A); } else { put(0x2E); }
+    }
+    put_string(atom[k_name[k]]);
+    if k_param[k] != 0 {
+      put(0x2E);
+      put(0x3C);
+      match k_param[k] {
+        TY_ANY => { put(0x2A); }
+        TY_INT => { put_string(atom[A_INT]); }
+        TY_UINT => { put_string(atom[A_UINT]); }
+        TY_NUMBER => { put_string(atom[A_NUMBER]); }
+        TY_BOOLEAN => { put_string(atom[A_BOOLEAN]); }
+        TY_STRING => { put_string(atom[A_STRING]); }
+        TY_OBJECT => { put_string(atom[A_OBJECT]); }
+        _ => { put_string(atom[k_name[k_param[k] - 16]]); }
+      }
+      put(0x3E);
+    }
+  }
+  proc wrong_count(m: u32) {
+    tn = 0;
+    put_method(m);
+    text_to(T_SAY);
+    set_int(T_ARG + 3, zext(me_least[m], 32));
+    set_int(T_ARG, 1063);
+    copy(T_ARG + 1, T_SAY);
+    copy(T_ARG + 2, T_ARG + 3);
+    set_int(T_ARG + 3, c_n);
+    call_machine(A_RAISE, 4, R_DROP, 0, 0);
+    ready = 0;
+  }
+  // A method's name as errors write it.
+  proc put_space(ns: u32) {
+    if ns_kind[ns] == NS_NAMED && ns_uri[ns] != A_EMPTY && ns != NS_LIBRARY && ns != NS_HIDDEN {
+      put_string(atom[ns_uri[ns]]);
+      put(0x3A);
+      put(0x3A);
+    }
+  }
+  proc put_method(m: u32) {
+    let k: u32 = zext(me_class[m], 32);
+    if k != 0 {
+      if k_flags[k][6] == 0 { put_space(zext(k_ns[k], 32)); }
+      put_string(atom[k_name[k]]);
+      if k_flags[k][5] == 1 { put(0x24); if k_make[k] == m { put(0x63); put(0x69); put(0x6E); put(0x69); put(0x74); return; } }
+      if k_make[k] == m {
+        if k_flags[k][6] == 1 { put(0x24); put(0x69); put(0x6E); put(0x69); put(0x74); }
+        return;
+      }
+      let t: u32 = method_trait_of(k, m);
+      if t != 0 {
+        put(0x2F);
+        if r_kind[t] == R_ACCESSOR { put(r_a[t] == m ? 0x67 : 0x73); put(0x65); put(0x74); put(0x20); }
+        put_space(zext(r_ns[t], 32));
+        put_string(atom[r_name[t]]);
+        return;
+      }
+      if me_name[m] != 0 && len(atom[me_name[m]]) != 0 {
+        put(0x2F);
+        put_string(atom[me_name[m]]);
+      }
+      return;
+    }
+    if me_name[m] != 0 {
+      put_string(atom[A_FUNCTION]);
+      put(0x2F);
+      if len(atom[me_name[m]]) != 0 { put_string(atom[me_name[m]]); } else { for i: u32 in 0..11 { put(zext(ANONYMOUS[i], 16)); } }
+    } else {
+      put_string(atom[A_METHOD_INFO]);
+      put_decimal(zext(m - bl_method[me_block[m]], 64));
+    }
+  }
+  const ANONYMOUS: u8[11] = ["<anonymous>"];
+  // The methods that run, the innermost first, as the trace of an error lists them: those that make the error itself at a word are left
+  // out, and so is what only this library has.
+  proc put_calls(error: u32) {
+    var f: u32 = frame;
+    var making: u1 = 1;
+    var n: u32 = 0;
+    for i: u32 in 0..4096 {
+      if f == FRAMES_AT || n == 64 { return; }
+      let m: u32 = val[f + 9][31:0];
+      let above: u32 = zext(val[f][23:0], 32);
+      let k: u32 = zext(me_class[m], 32);
+      if making == 1 && tag[f + 1] == OBJ && ref(f + 1) == ref(error) && k_make[k] == m { } else {
+        making = 0;
+        let ours: u1 = me_block[m] == 0;
+        let name: u32 = k == 0 || k_flags[k][6] == 1 ? me_name[m] : k_name[k];
+        if ours == 0 || (name != 0 && name != A_MACHINE && char_or_0(atom[name], 0) != 0x5F && char_or_0(atom[me_name[m]], 0) != 0x5F && me_name[m] != A_PLAIN_CALL && (k_native[k] != N_XML || k_make[k] != m)) {
+          put(10);
+          put(9);
+          put(0x61);
+          put(0x74);
+          put(32);
+          if ours == 1 && tag[f + 11] == OBJ && val[ref(ref(f + 11) + 3) + 1][32] == 0 {
+            // A function of a prototype.
+            put_string(atom[A_FUNCTION]);
+            put(0x2F);
+            for j: u32 in 0..11 { put(zext(ANONYMOUS[j], 16)); }
+          } else { put_method(m); }
+          put(0x28);
+          put(0x29);
+          n = n + 1;
+        }
+      }
+      f = above;
+    }
+  }
+  // The trait of class k that is method m.
+  fn method_trait_of(k: u32, m: u32) -> u32 {
+    for i: u32 in 0..TRAITS {
+      if i >= traits { return 0; }
+      let t: u32 = traits - i;
+      if zext(r_class[t], 32) == k && ((r_kind[t] == R_METHOD && r_a[t] == m) || (r_kind[t] == R_ACCESSOR && (r_a[t] == m || r_b[t] == m))) { return t; }
+    }
+    return 0;
+  }
+
+  // The error in T_THROWN goes to the nearest handler. Whether the frame waits for the call that ended with it, whose
+  // instruction it was to do again.
+  reg waits: u1;
+  proc unwind_3() {
+    if f_kind != F_ABC || frame == FRAMES_AT {
+      if frame == FRAMES_AT {
+        sp = STACK_AT;
+        doing = after_script;
+        uncaught = 1;
+        copy(T_UNCAUGHT, T_THROWN);
+        return;
+      }
+      drop_frame();
+      return;
+    }
+    let at: u32 = waits == 1 ? pc : pc - 1;
+    let first: u32 = me_catch[method];
+    for i: u32 in 0..4096 {
+      if i < zext(me_catches[method], 32) {
+        let e: u32 = first + i;
+        if at >= ex_from[e] && at < ex_to[e] {
+          find_type(ex_type[e]);
+          is_of(T_THROWN, type_found);
+          if of_type == 1 {
+            sp = val[frame + 9][63:32];
+            opened = 0;
+            withs = 0;
+            phase = 0;
+            pc = ex_at[e];
+            copy(sp, T_THROWN);
+            sp = sp + 1;
+            waits = 0;
+            doing = RUN_3;
+            return;
+          }
+        }
+      } else {
+        waits = val[frame][63:56] >= R_VALUE;
+        drop_frame();
+        return;
+      }
+    }
+  }
+  reg uncaught: u1;            // an error that nothing handled is to be told
+  const T_UNCAUGHT: u32 = 57;
+
+  // ----- values -----------------------------------------------------------------------------------------------------
+
+  // Whether the value at a word is of a type.
+  reg of_type: u1;
+  proc is_of(at: u32, type: u32) {
+    of_type = 0;
+    let t: u8 = tag[at];
+    match type {
+      0 => { }
+      TY_ANY => { of_type = 1; }
+      TY_VOID => { of_type = t == UNDEF; }
+      TY_INT => { of_type = t == NUM && is_int32(val[at]) == 1; }
+      TY_UINT => { of_type = t == NUM && f64_eq(f64_from_int(0, zext(wrap(val[at]), 64)), val[at]) == 1; }
+      TY_NUMBER => { of_type = t == NUM; }
+      TY_BOOLEAN => { of_type = t == BOOL; }
+      TY_STRING => { of_type = t == STR; }
+      TY_OBJECT => { of_type = t > NULL; }
+      _ => {
+        if t <= NULL { return; }
+        let k: u32 = class_at(at);
+        let sought: u32 = type - 16;
+        if derives(k, sought) == 1 { of_type = 1; return; }
+        if k_flags[sought][2] == 1 {
+          look_for_face(k, sought);
+          of_type = has_face;
+          return;
+        }
+        // int, uint and Number are as what the value is, not where it came from.
+        if t == NUM {
+          of_type = sought == V_OBJECT || sought == V_NUMBER || (sought == V_INT && is_int32(val[at]) == 1) || (sought == V_UINT && f64_eq(f64_from_int(0, zext(wrap(val[at]), 64)), val[at]) == 1);
+        }
+      }
+    }
+  }
+  proc to_int(at: u32) {
+    ready = 1;
+    if tag[at] == NUM && is_int32(val[at]) == 1 { val[at] = val[at][62:0] == 0 ? 0 : val[at]; return; }
+    to_number(at);
+    if ready == 1 { set_num(at, f64_from_i32(wrap(val[at]))); }
+  }
+  proc to_uint(at: u32) {
+    to_number(at);
+    if ready == 1 { set_num(at, f64_from_int(0, zext(wrap(val[at]), 64))); }
+  }
+  // Makes the value at a word one of the type that a multiname names, or raises an error.
+  proc coerce(at: u32, mn: u32) {
+    ready = 1;
+    var type: u32 = mn_type[mn];
+    if type == TY_ANY { return; }
+    if type == 0 {
+      find_type(mn);
+      type = type_found;
+    }
+    coerce_to(at, type);
+  }
+  proc coerce_to(at: u32, type: u32) {
+    ready = 1;
+    match type {
+      TY_ANY => { }
+      TY_VOID => { set(at, UNDEF, 0); }
+      TY_INT => { to_int(at); }
+      TY_UINT => { to_uint(at); }
+      TY_NUMBER => { to_number(at); }
+      TY_BOOLEAN => { set_bool(at, truth(at)); }
+      TY_STRING => { if tag[at] <= NULL { set(at, NULL, 0); } else { to_string(at); } }
+      TY_OBJECT => { if tag[at] == UNDEF { set(at, NULL, 0); } }
+      _ => {
+        if tag[at] <= NULL { set(at, NULL, 0); return; }
+        if type == 0 { return; }
+        is_of(at, type);
+        if of_type == 0 {
+          say_value(at, T_SAY);
+          tn = 0;
+          put_type(type, 0);
+          text_to(T_SAY + 1);
+          raise_texts(1034);
+        }
+      }
+    }
+  }
+  // How errors write a value.
+  proc say_value(at: u32, to: u32) {
+    if tag[at] == OBJ {
+      tn = 0;
+      put_class(class_at(at), 1);
+      if k_flags[class_at(at)][5] == 1 { put(0x24); }
+      put(0x40);
+      put_hexadecimal(ref(at) * 8);
+      text_to(to);
+    } else if tag[at] == STR {
+      tn = 0;
+      put(0x22);
+      put_string(ref(at));
+      put(0x22);
+      text_to(to);
+    } else {
+      copy(to, at);
+      to_string(to);
+    }
+  }
+  proc put_hexadecimal(v: u32) {
+    var on: u1 = 0;
+    for i: u32 in 0..8 {
+      let d: u4 = (v >> (28 - i * 4)[4:0])[3:0];
+      if d != 0 || i == 7 { on = 1; }
+      if on == 1 { put(d < 10 ? 0x30 + zext(d, 16) : 0x57 + zext(d, 16)); }
+    }
+  }
+  // Asks an object for what it is as a plain value, first as a text or first as a number.
+  proc ask_primitive(at: u32, text_first: u1) {
+    copy(T_ARG, at);
+    set_bool(T_ARG + 1, text_first);
+    call_machine(A_PRIMITIVE, 2, R_VALUE, at, 0);
+    ready = 0;
+  }
+  // Whether two values are equal: strictly, or as == has it.
+  proc equal_3(x: u32, y: u32) {
+    same = 0;
+    if tag[x] != tag[y] { return; }
+    if tag[x] == NUM { same = f64_eq(val[x], val[y]); return; }
+    same = val[x] == val[y] || (tag[x] == OBJ && same_closure(ref(x), ref(y)) == 1) || (tag[x] == OBJ && native(ref(x)) == N_NAMESPACE && native(ref(y)) == N_NAMESPACE && val[ref(x) + 3] == val[ref(y) + 3]);
+  }
+  proc loose_equal_3() {
+    let x: u32 = top(1);
+    let y: u32 = top(0);
+    ready = 1;
+    if (phase & 4) != 0 { same = val[x][0]; return; }
+    if native_at(x) == N_XML || native_at(y) == N_XML {
+      if tag[x] != NULL && tag[y] != NULL {
+        copy(T_ARG, x);
+        copy(T_ARG + 1, y);
+        call_machine(A_XML_EQUAL, 2, R_VALUE, x, 4);
+        ready = 0;
+        return;
+      }
+    }
+    for i: u32 in 0..8 {
+      let a: u8 = tag[x];
+      let b: u8 = tag[y];
+      if a == b { equal_3(x, y); return; }
+      if a <= NULL && b <= NULL { same = 1; return; }
+      same = 0;
+      if a <= NULL || b <= NULL { return; }
+      if a == BOOL {
+        set_num(x, number_of(x));
+      } else if b == BOOL {
+        set_num(y, number_of(y));
+      } else if a == OBJ {
+        ask_primitive(x, native(ref(x)) == N_DATE);
+        return;
+      } else if b == OBJ {
+        ask_primitive(y, native(ref(y)) == N_DATE);
+        return;
+      } else {
+        same = f64_eq(number_of(x), number_of(y));
+        return;
+      }
+    }
+  }
+
+  // ----- names of properties ----------------------------------------------------------------------------------------
+
+  // The property that an instruction names by multiname `mn`, whose parts that are operands are the last but `above`.
+  reg n_atom: u32;             // the name, 0 none that a trait could have
+  reg n_spaces: u24;
+  reg n_key: u32;              // its key among the properties that a program adds
+  reg n_index: u1;             // it is an index:
+  reg n_i: u32;
+  reg n_parts: u32;            // how many operands it took
+  reg n_at: u32;               // the operand that is the name, or 0
+  reg n_attribute: u1;
+  proc name_property(mn: u32, above: u32) {
+    ready = 1;
+    n_index = 0;
+    n_no_index = 0;
+    n_at = 0;
+    n_attribute = 0;
+    let kind: u8 = mn_kind[mn];
+    n_spaces = mn_spaces[mn];
+    if kind == M_QNAME || kind == 0x09 {
+      n_parts = 0;
+      n_atom = mn_name[mn];
+      n_key = n_atom == 0 ? 0 : key_of(atom[n_atom]);
+      return;
+    }
+    n_attribute = kind == 0x0D || kind == 0x0E || kind == 0x10 || kind == 0x12 || kind == 0x1C;
+    if kind == 0x0D || kind == 0x0E {
+      n_parts = 0;
+      n_atom = mn_name[mn];
+      n_key = n_atom == 0 ? 0 : key_of(atom[n_atom]);
+      return;
+    }
+    if kind == 0x0F || kind == 0x10 || kind == 0x11 || kind == 0x12 {
+      let at: u32 = top(above + (kind >= 0x11 ? 1 : 0));
+      n_spaces = tag[at] == OBJ && native(ref(at)) == N_NAMESPACE ? val[ref(at) + 3][23:0] : NS_PUBLIC[23:0];
+      n_parts = 1;
+      n_atom = mn_name[mn];
+      if kind <= 0x10 { n_key = key_of(atom[n_atom]); return; }
+      n_parts = 2;
+    } else {
+      n_parts = 1;
+    }
+    name_value(top(above), top(above + n_parts));
+  }
+  reg n_no_index: u1;          // the name is a number that no element has
+  // The property of the value at `of` that the value at a word names.
+  proc name_value(at: u32, of: u32) {
+    ready = 1;
+    n_at = at;
+    n_atom = 0;
+    n_index = 0;
+    n_no_index = 0;
+    if tag[at] == NUM {
+      let i: u32 = wrap(val[at]);
+      if i[31] == 0 && f64_eq(f64_from_i32(i), val[at]) == 1 {
+        n_index = 1;
+        n_i = i;
+        n_key = cat(1'b1, i[30:0]);
+        return;
+      }
+      n_no_index = 1;
+    }
+    if tag[at] == OBJ {
+      let o: u32 = ref(at);
+      if tag[of] == OBJ && native(ref(of)) == N_DICTIONARY && k_native[class_number(o)] != N_NAMESPACE {
+        key_object(o);
+        return;
+      }
+      if class_number(o) == V_QNAME {
+        // Its slots are the name, the namespace and whether it is an attribute's.
+        if val[o + 7] == 1 { n_attribute = 1; }
+        if tag[o + 6] == OBJ { n_spaces = val[ref(o + 6) + 3][23:0]; } else { n_spaces = 0; }
+        name_atom(ref(o + 5));
+        n_atom = the_atom;
+        n_key = key_of(ref(o + 5));
+        return;
+      }
+      if native(o) == N_CLOSURE && tag[of] == OBJ && native(ref(of)) == N_DICTIONARY { key_object(o); return; }
+    }
+    if tag[at] != STR {
+      to_string(at);
+      if ready == 0 { return; }
+    }
+    let s: u32 = ref(at);
+    n_atom = atom_of(s);
+    n_key = key_of(s);
+    if n_key[31] == 1 {
+      n_index = 1;
+      n_i = zext(n_key[30:0], 32);
+    }
+  }
+  reg keyed: u16;
+  proc key_object(o: u32) {
+    if val[o + 1][63:48] == 0 {
+      keyed = keyed == 0xFFFF ? 1 : keyed + 1;
+      val[o + 1] = cat(keyed, val[o + 1][47:0]);
+    }
+    n_key = o;
+    n_atom = 0;
+  }
+  proc put_property_name() {
+    if n_index == 1 { put_decimal(zext(n_i, 64)); return; }
+    if n_spaces[23] == 0 && n_spaces != 0 && ns_uri[n_spaces[15:0]] != A_EMPTY && ns_kind[n_spaces[15:0]] != NS_PRIVATE && n_at == 0 {
+      put_string(atom[ns_uri[n_spaces[15:0]]]);
+      put(0x3A);
+      put(0x3A);
+    }
+    if n_atom != 0 { put_string(atom[n_atom]); } else if n_key != 0 && n_key[31] == 0 && tag[n_key][4:0] == STR[4:0] { put_string(n_key); } else { put(0x2A); }
+  }
+  // An error that names the property and the class of the value at a word.
+  proc raise_property(id: u32, at: u32) {
+    tn = 0;
+    put_property_name();
+    text_to(T_SAY);
+    tn = 0;
+    let k: u32 = class_at(at);
+    if k != 0 { put_class(k, 0); }
+    text_to(T_SAY + 1);
+    raise_texts(id);
+  }
+  proc raise_nothing(at: u32) { raise(tag[at] == NULL ? 1009 : 1010, 0, 0); }
+
+  // Looks up the property named n_* of the value at a word.
+  reg f_sort: u3;
+  const F_NOTHING: u3 = 0;
+  const F_VALUE: u3 = 1;       // its value is at word f_word
+  const F_METHOD: u3 = 2;      // it is a method, trait f_trait
+  const F_ACCESSOR: u3 = 3;    // functions get and set it, those of trait f_trait
+  const F_ASKED: u3 = 4;       // the library is to be asked
+  const F_LENGTH: u3 = 5;      // it is a length, f_word
+  const F_BEYOND: u3 = 6;      // there is no such element
+  const F_BYTE: u3 = 7;        // it is a byte, f_word
+  reg f_word: u32;
+  reg f_trait: u32;
+  reg f_mine: u1;               // the value is the object's own, not a prototype's
+  fn is_open(spaces: u24) -> u1 { return spaces == 0 || spaces == NS_PUBLIC[23:0] || (spaces[23] == 1 && set_open[spaces[15:0]] == 1); }
+  proc look_up(at: u32) {
+    let k: u32 = class_at(at);
+    f_trait = 0;
+    f_mine = 0;
+    f_sort = F_NOTHING;
+    if n_index == 0 && n_atom != 0 && n_attribute == 0 {
+      find_trait(k, n_atom, n_spaces);
+      if trait != 0 {
+        f_trait = trait;
+        match r_kind[trait] {
+          R_METHOD => { f_sort = F_METHOD; }
+          R_ACCESSOR => { f_sort = F_ACCESSOR; }
+          _ => {
+            f_sort = F_VALUE;
+            f_word = ref(at) + 5 + r_a[trait];
+          }
+        }
+        return;
+      }
+    }
+    var p: u32 = 0;
+    if tag[at] == OBJ {
+      let o: u32 = ref(at);
+      let kind: u8 = native(o);
+      if kind == N_PROXY || kind == N_XML { f_sort = F_ASKED; return; }
+      if n_index == 1 {
+        if kind == N_ARRAY || kind == N_VECTOR {
+          f_word = element(o, n_i);
+          f_mine = 1;
+          if f_word != 0 { f_sort = F_VALUE; return; }
+          f_mine = 0;
+          if kind == N_VECTOR { f_sort = F_BEYOND; return; }
+        } else if kind == N_BYTES {
+          f_sort = n_i < bytes_length(o) ? F_BYTE : F_BEYOND;
+          f_word = n_i;
+          return;
+        }
+      }
+      if is_open(n_spaces) == 0 { return; }
+      if tag[o + 2] == PROPS {
+        f_word = find(o, n_key);
+        if f_word != 0 {
+          f_sort = F_VALUE;
+          f_mine = 1;
+          return;
+        }
+      }
+      if kind == N_VECTOR && n_index == 0 && n_no_index == 1 { f_sort = F_BEYOND; return; }
+      if kind == N_DICTIONARY && n_atom == 0 && n_key[31] == 0 && tag[n_key][4:0] != STR[4:0] { return; }
+      p = proto_3(o);
+    } else {
+      if is_open(n_spaces) == 0 { return; }
+      p = k_proto[k == V_INT ? V_NUMBER : k];
+    }
+    for i: u32 in 0..256 {
+      if p == 0 { return; }
+      f_word = tag[p + 2] == PROPS ? find(p, n_key) : 0;
+      if f_word != 0 { f_sort = F_VALUE; return; }
+      p = proto_3(p);
+    }
+  }
+  fn bytes_length(o: u32) -> u32 { return wrap(val[o + 5]); }   // the first slot of a ByteArray
+  fn byte_at(o: u32, i: u32) -> u8 { return (val[ref(o + 3) + 1 + (i >> 3)] >> cat(i[2:0], 3'd0))[7:0]; }
+  proc set_byte(o: u32, i: u32, v: u8) {
+    let at: u32 = ref(o + 3) + 1 + (i >> 3);
+    let s: u6 = cat(i[2:0], 3'd0);
+    val[at] = (val[at] & ~(64'hFF << s)) | (zext(v, 64) << s);
+  }
+
+  // A class of the library starts when it is first asked for.
+  proc start_when_asked() {
+    if tag[f_word] == UNDEF && r_kind[f_trait] == R_CLASS && k_block[r_class[f_trait]] == 0 && k_object[r_b[f_trait]] == 0 {
+      let k: u32 = r_b[f_trait];
+      let above: u32 = library_super(k);
+      start_class(above != 0 && k_object[above] == 0 ? above : k);
+      ready = 0;
+    }
+  }
+  fn library_super(k: u32) -> u32 {
+    // The highest of the classes above that has not started.
+    var c: u32 = zext(k_super[k], 32);
+    var hit_at: u32 = 0;
+    for i: u32 in 0..64 {
+      if c == 0 { return hit_at; }
+      if k_object[c] == 0 { hit_at = c; }
+      c = zext(k_super[c], 32);
+    }
+    return hit_at;
+  }
+  // The value of the property that was looked up of the value at `at` goes to the operand stack in place of the last `drops`
+  // operands, or, when `how` is for that, to word `to`, after which the instruction is done again.
+  proc get_found(at: u32, drops: u32, how: u8, to: u32, done: u16) {
+    ready = 1;
+    match f_sort {
+      F_VALUE => {
+        if f_trait != 0 {
+          start_when_asked();
+          if ready == 0 { return; }
+        }
+        copy(T_RET, f_word);
+        if tag[T_RET] == HOLE { set(T_RET, UNDEF, 0); }
+        if how >= R_VALUE { copy(to, T_RET); } else { sp = sp - drops; copy(sp, T_RET); sp = sp + 1; }
+      }
+      F_METHOD => {
+        if native_at(at) == N_XML && n_spaces != NS_AS3[23:0] { ask_property(at, drops, how, to, done); return; }
+        let scope_of: u32 = k_scope[me_class[r_a[f_trait]]];
+        make_closure(r_a[f_trait], at, scope_of);
+        if how >= R_VALUE { set_obj(to, made); } else { sp = sp - drops; set_obj(sp, made); sp = sp + 1; }
+      }
+      F_ACCESSOR => {
+        if r_a[f_trait] == 0 { raise_property(1077, at); return; }
+        copy(T_THIS, at);
+        c_at = sp;
+        c_n = 0;
+        c_top = sp - drops;
+        c_function = 0;
+        c_scope = k_scope[me_class[r_a[f_trait]]];
+        call_method(r_a[f_trait], how, to, done);
+      }
+      F_BYTE => {
+        set_int(T_RET, zext(byte_at(ref(at), f_word), 32));
+        if how >= R_VALUE { copy(to, T_RET); } else { sp = sp - drops; copy(sp, T_RET); sp = sp + 1; }
+      }
+      F_ASKED => { ask_property(at, drops, how, to, done); }
+      F_BEYOND => {
+        if native(ref(at)) == N_VECTOR {
+          past_end(ref(at));
+        } else {
+          set(T_RET, UNDEF, 0);
+          if how >= R_VALUE { copy(to, T_RET); } else { sp = sp - drops; copy(sp, T_RET); sp = sp + 1; }
+        }
+      }
+      _ => {
+        // What is not there is an error where the class says all that its objects have.
+        let k: u32 = class_at(at);
+        if k_flags[k][0] == 1 || (n_at == 0 && is_open(n_spaces) == 0) { raise_property(1069, at); return; }
+        set(T_RET, UNDEF, 0);
+        if how >= R_VALUE { copy(to, T_RET); } else { sp = sp - drops; copy(sp, T_RET); sp = sp + 1; }
+      }
+    }
+  }
+  proc ask_property(at: u32, drops: u32, how: u8, to: u32, done: u16) {
+    copy(T_ARG, at);
+    name_argument(T_ARG + 1);
+    c_drop = drops;
+    call_asked(A_GET_PROPERTY, 2, how, to, done);
+  }
+  // What kind a value is, 0 for those that are no objects. A method of an XML object is only found by calling it: else its name
+  // means a part of the object.
+  fn native_at(at: u32) -> u8 { return tag[at] == OBJ ? native(ref(at)) : 8'd0; }
+  proc past_end(o: u32) {
+    if n_index == 1 { set_num(T_SAY, f64_from_int(0, zext(n_i, 64))); } else { copy(T_SAY, n_at); }
+    set_int(T_SAY + 1, length_of(o));
+    raise_texts(1125);
+  }
+  // The name n_* as a value for the library: a string, or an array of the name, the namespaces' texts and whether it is of
+  // an attribute.
+  proc name_argument(to: u32) {
+    if n_index == 1 {
+      if n_at != 0 { copy(to, n_at); } else { set_int(to, n_i); }
+    } else if n_at != 0 {
+      copy(to, n_at);
+    } else if n_atom != 0 {
+      set(to, STR, zext(atom[n_atom], 64));
+    } else {
+      set(to, NULL, 0);
+    }
+    set_int(to + 1, zext(n_spaces, 32));
+    set_bool(to + 2, n_attribute);
+  }
+  reg c_drop: u32;
+  proc call_asked(name: u32, n: u32, how: u8, to: u32, done: u16) {
+    if how < R_VALUE { sp = sp - c_drop; }
+    call_machine(name, n + 2, how, to, done);
+  }
+
+  // Sets the property named n_* of the value at `at` to the value at `v`, and drops the last `drops` operands. `first`: it is
+  // set in the place where a constant is made.
+  proc set_property(at: u32, v: u32, drops: u32, first: u1) {
+    look_up(at);
+    match f_sort {
+      F_VALUE => {
+        if f_trait != 0 {
+          if r_kind[f_trait] == R_CONST && first == 0 { raise_property(1074, at); return; }
+          if r_kind[f_trait] != R_CLASS {
+            coerce(v, r_b[f_trait]);
+            if ready == 0 { return; }
+          }
+          copy(f_word, v);
+          sp = sp - drops;
+          return;
+        }
+        if f_mine == 1 {
+          if n_index == 1 && native(ref(at)) == N_VECTOR {
+            coerce_to(v, k_param[class_at(at)]);
+            if ready == 0 { return; }
+          }
+          copy(f_word, v);
+          sp = sp - drops;
+          return;
+        }
+        add_property(at, v, drops);
+      }
+      F_ACCESSOR => {
+        if r_b[f_trait] == 0 { raise_property(1074, at); return; }
+        copy(T_THIS, at);
+        c_at = v;
+        c_n = 1;
+        c_top = sp - drops;
+        c_function = 0;
+        c_scope = k_scope[me_class[r_b[f_trait]]];
+        call_method(r_b[f_trait], R_DROP, 0, 0);
+      }
+      F_METHOD | F_ASKED => {
+        if f_sort == F_METHOD && native_at(at) != N_XML { raise_property(1037, at); return; }
+        copy(T_ARG, at);
+        name_argument(T_ARG + 1);
+        copy(T_ARG + 4, v);
+        c_drop = drops;
+        call_asked(A_SET_PROPERTY, 3, R_DROP, 0, 0);
+      }
+      _ => { add_property(at, v, drops); }
+    }
+  }
+  proc add_property(at: u32, v: u32, drops: u32) {
+    if tag[at] != OBJ { raise_property(1056, at); return; }
+    let o: u32 = ref(at);
+    let kind: u8 = native(o);
+    if n_index == 1 && (kind == N_ARRAY || kind == N_VECTOR) {
+      if kind == N_VECTOR {
+        if n_i > length_of(o) || (n_i == length_of(o) && val[o + 1][8] == 1) { past_end(o); return; }
+        coerce_to(v, k_param[class_number(o)]);
+        if ready == 0 { return; }
+      }
+      put_element(o, n_i, v);
+      if ready == 1 { sp = sp - drops; }
+      return;
+    }
+    if kind == N_VECTOR && n_no_index == 1 { past_end(o); return; }
+    if n_index == 1 && kind == N_BYTES {
+      to_int(v);
+      if ready == 0 { return; }
+      bytes_room(o, n_i + 1);
+      if ready == 0 { return; }
+      set_byte(o, n_i, wrap(val[v])[7:0]);
+      if n_i >= bytes_length(o) { set_num(o + 5, f64_from_i32(n_i + 1)); }
+      sp = sp - drops;
+      return;
+    }
+    if k_flags[class_number(o)][0] == 1 || (n_at == 0 && is_open(n_spaces) == 0) { raise_property(1056, at); return; }
+    add(o, n_key, 0);
+    if has_room == 0 { retry(); return; }
+    copy(node, v);
+    sp = sp - drops;
+  }
+  // Gives a ByteArray room for n bytes.
+  proc bytes_room(o: u32, n: u32) {
+    ready = 1;
+    let words: u32 = (n + 7) >> 3;
+    let got: u32 = tag[o + 3] == BYTES ? zext(val[ref(o + 3)][23:0], 32) - 1 : 0;
+    if words <= got { return; }
+    let size: u32 = words > got * 2 ? words + 2 : got * 2;
+    if size + SPARE > free_end - free_at { need(size + SPARE); return; }
+    make(BYTES, size + 1);
+    for i: u32 in 0..16777216 {
+      if i >= size {
+        set(o + 3, BYTES, zext(made, 64));
+        return;
+      }
+      set(made + 1 + i, RAW, i < got ? val[ref(o + 3) + 1 + i] : 0);
+    }
+  }
+
+  // ----- calling ----------------------------------------------------------------------------------------------------
+
+  // Calls the value at a word on that in T_THIS, with the arguments c_*.
+  proc call_value(at: u32, how: u8, to: u32, done: u16) {
+    ready = 1;
+    if tag[at] == OBJ && native(ref(at)) == N_CLOSURE {
+      let b: u32 = ref(ref(at) + 3);
+      let m: u32 = val[b + 1][31:0];
+      if val[b + 1][32] == 1 {
+        copy(T_THIS, b + 2);
+      } else if tag[T_THIS] <= NULL {
+        let g: u32 = tag[b + 3] == BLOCK && val[ref(b + 3) + 1][31:0] != 0 ? ref(b + 3) + 2 : 0;
+        if g != 0 { copy(T_THIS, g); }
+      }
+      c_scope = ref(b + 3);
+      c_function = ref(at);
+      call_method(m, how, to, done);
+    } else if tag[at] == OBJ && native(ref(at)) == N_CLASS {
+      call_class(val[ref(at) + 3][15:0], how, to, done);
+    } else {
+      raise(1006, T_VALUE_WORD, 0);
+    }
+  }
+  const T_VALUE_WORD: u32 = 56;        // the text "value"
+  // A class called like a function makes what it is given one of its own.
+  proc call_class(k0: u16, how: u8, to: u32, done: u16) {
+    let k: u32 = zext(k0, 32);
+    let t: u32 = class_trait(k_param[k] != 0 ? V_VECTOR + 1 : k + 1, A_PLAIN_CALL, 0);
+    if t != 0 {
+      set_obj(T_THIS, k_object[k + 1]);
+      c_scope = k_scope[k + 1];
+      call_method(r_a[t], how, to, done);
+      return;
+    }
+    if c_n == 0 && k >= V_INT && k <= V_STRING {
+      set(T_RET, k == V_STRING ? STR : (k == V_BOOLEAN ? BOOL : NUM), k == V_STRING ? zext(atom[A_EMPTY], 64) : 0);
+    } else if c_n != 1 && k > V_STRING {
+      set_int(T_SAY, c_n);
+      raise(1112, T_SAY, 0);
+      return;
+    } else {
+      match k {
+        V_INT => { to_int(c_at); }
+        V_UINT => { to_uint(c_at); }
+        V_NUMBER => { to_number(c_at); }
+        V_BOOLEAN => { set_bool(c_at, truth(c_at)); }
+        V_STRING => { to_string(c_at); }
+        _ => { coerce_to(c_at, 16 + k); }
+      }
+      if ready == 0 { return; }
+      copy(T_RET, c_at);
+    }
+    sp = c_top;
+    settle(how, to, 0);
+  }
+  // `new`: makes an object of the class or function at a word, with the arguments c_*.
+  proc construct_3(at: u32) {
+    ready = 1;
+    if tag[at] == OBJ && native(ref(at)) == N_CLASS {
+      let k: u32 = zext(val[ref(at) + 3][15:0], 32);
+      if k_flags[k][2] == 1 {
+        tn = 0;
+        put_method(k_make[k]);
+        text_to(T_SAY);
+        raise(1001, T_SAY, 0);
+        return;
+      }
+      if (k >= V_INT && k <= V_STRING) || (k == V_OBJECT && c_n != 0) { call_class(k[15:0], R_PUSH_3, 0, 0); return; }
+      if k == V_FUNCTION && c_n == 0 {
+        // A function that does nothing.
+        make_closure(r_a[class_trait(V_FUNCTION + 1, A_NOTHING, 0)], 0, k_scope[V_FUNCTION + 1]);
+        set_obj(T_RET, made);
+        sp = c_top;
+        settle(R_PUSH_3, 0, 0);
+        return;
+      }
+      if k_native[k] >= N_SHOWN {
+        want_slots();
+        if ready == 0 { return; }
+      }
+      make_3(k);
+      set_obj(T_THIS, made);
+      c_scope = k_scope[k];
+      call_method(k_make[k], R_KEPT, 0, 0);
+    } else if tag[at] == OBJ && native(ref(at)) == N_CLOSURE {
+      let b: u32 = ref(ref(at) + 3);
+      if val[b + 1][32] == 1 {
+        tn = 0;
+        put_method(val[b + 1][31:0]);
+        text_to(T_SAY);
+        raise(1064, T_SAY, 0);
+        return;
+      }
+      make_prototype(ref(at));
+      make_3(V_OBJECT);
+      copy(made + 4, ref(ref(at) + 3) + 4);
+      if tag[made + 4] != OBJ { set(made + 4, UNDEF, 0); }
+      set_obj(T_THIS, made);
+      c_scope = ref(b + 3);
+      c_function = ref(at);
+      call_method(val[b + 1][31:0], R_NEW_3, 0, 0);
+    } else {
+      raise(1007, 0, 0);
+    }
+  }
+  // A function's `prototype` is there once it is asked for.
+  proc make_prototype(f: u32) {
+    let b: u32 = ref(f + 3);
+    if tag[b + 4] != UNDEF { return; }
+    make_3(V_OBJECT);
+    let p: u32 = made;
+    set_obj(b + 4, p);
+    define(p, key_of(atom[A_CONSTRUCTOR]), OBJ, zext(f, 64), DONT_ENUM);
+  }
+  // Calls the property named n_* of the value at `at`, with the arguments c_*. `plain`: `this` is not that value but nothing.
+  proc call_property_3(at: u32, how: u8, plain: u1) {
+    if (phase & 1) == 0 {
+      look_up(at);
+      if f_sort == F_METHOD {
+        copy(T_THIS, at);
+        c_scope = k_scope[me_class[r_a[f_trait]]];
+        call_method(r_a[f_trait], how, 0, 0);
+        return;
+      }
+      if f_sort == F_ASKED {
+        // The arguments go as an array.
+        copy(T_ARG, at);
+        name_argument(T_ARG + 1);
+        if c_n + SPARE > free_end - free_at { need(c_n + SPARE); return; }
+        make_array_3(c_at, c_n);
+        set_obj(T_ARG + 4, made);
+        c_drop = sp - c_top;
+        call_asked(A_CALL_PROPERTY, 3, how, 0, 0);
+        return;
+      }
+      if f_sort == F_NOTHING { raise_property(k_flags[class_at(at)][0] == 1 || tag[at] != OBJ ? 1069 : 1006, at); if tag[at] == OBJ { } return; }
+      let was_at: u32 = c_at;
+      let was_n: u32 = c_n;
+      let was_top: u32 = c_top;
+      get_found(at, 0, R_VALUE, T_CALLED, 1);
+      if ready == 0 || again == 1 || doing != RUN_3 { return; }
+      c_at = was_at;
+      c_n = was_n;
+      c_top = was_top;
+    }
+    if plain == 1 { set(T_THIS, NULL, 0); } else { copy(T_THIS, at); }
+    if tag[T_CALLED] != OBJ || (native(ref(T_CALLED)) != N_CLOSURE && native(ref(T_CALLED)) != N_CLASS) {
+      tn = 0;
+      put_property_name();
+      text_to(T_SAY);
+      raise(1006, T_SAY, 0);
+      return;
+    }
+    call_value(T_CALLED, how, 0, 0);
+  }
+  const T_CALLED: u32 = 55;
+
+  // ----- scopes -----------------------------------------------------------------------------------------------------
+
+  // The scopes that are open, as a BLOCK.
+  proc keep_scopes(more: u32) {
+    let outer: u32 = scope == 0 ? 0 : val[scope + 1][31:0];
+    make(BLOCK, 2 + outer + opened + more);
+    var mask: u32 = scope == 0 ? 0 : val[scope + 1][63:32];
+    if outer < 32 { mask = mask | (withs << outer[4:0]); }
+    set(made + 1, RAW, cat(mask, outer + opened + more));
+    for i: u32 in 0..65536 {
+      if i < outer { copy(made + 2 + i, scope + 2 + i); } else if i < outer + opened { copy(made + 2 + i, scopes + i - outer); } else { return; }
+    }
+  }
+  // The object that has the property named n_* of those of the scopes, from the innermost on, goes to T_HIT. `ready` is 0 when
+  // a script or an error is on its way.
+  proc find_property(strict: u1) {
+    ready = 1;
+    let around: u64 = scope == 0 ? 0 : val[scope + 1];
+    // What the traits of the scopes' classes say is kept, by the name, the scopes around, and the classes of those opened since.
+    let plain: u1 = opened <= 2 && withs == 0 && around[63:32] == 0 && n_index == 0 && n_atom != 0 && n_attribute == 0;
+    let key: u64 = cat(n_atom[23:0], n_spaces, opened == 0 ? 16'd0 : class_at(scopes)[15:0]);
+    let more: u64 = cat(14'd0, opened[1:0], opened < 2 ? 16'd0 : class_at(scopes + 1)[15:0], scope);
+    let h: u12 = spread((key[31:0] ^ key[63:32] * 31 ^ more[31:0] ^ more[63:32] * 7) * 0x9E3779B1)[11:0];
+    if plain == 1 && met_key[h] == key && met_more[h] == more {
+      match met_as[h][31:30] {
+        0 => { copy(T_HIT, scopes + zext(met_as[h][29:0], 32)); }
+        1 => { copy(T_HIT, zext(met_as[h][29:0], 32)); }
+        _ => { set_obj(T_HIT, k_object[zext(met_as[h][29:0], 32)]); }
+      }
+      return;
+    }
+    for i: u32 in 0..256 {
+      if i < opened {
+        let j: u32 = opened - 1 - i;
+        if in_scope(scopes + j, j < 32 && (withs >> j[4:0])[0] == 1) == 1 {
+          copy(T_HIT, scopes + j);
+          if plain == 1 { meet(h, key, more, j); }
+          return;
+        }
+      }
+    }
+    let outer: u32 = around[31:0];
+    for i: u32 in 0..256 {
+      if i < outer {
+        let j: u32 = outer - 1 - i;
+        if in_scope(scope + 2 + j, j < 32 && (around[63:32] >> j[4:0])[0] == 1) == 1 {
+          copy(T_HIT, scope + 2 + j);
+          if plain == 1 { meet(h, key, more, cat(2'd1, (scope + 2 + j)[29:0])); }
+          return;
+        }
+      }
+    }
+    // Then what any script defines, and then what the program added to its global object.
+    let g: u32 = outer != 0 ? scope + 2 : (opened != 0 ? scopes : 0);
+    let t: u32 = n_atom == 0 ? 0 : definition(n_atom, n_spaces);
+    if t != 0 {
+      let k: u32 = zext(r_class[t], 32);
+      if k_state[k] == 0 { start_script(k); ready = 0; return; }
+      set_obj(T_HIT, k_object[k]);
+      if plain == 1 { meet(h, key, more, cat(2'd2, k[29:0])); }
+      return;
+    }
+    if g != 0 && tag[g] == OBJ {
+      if is_open(n_spaces) == 1 && tag[ref(g) + 2] == PROPS && find(ref(g), n_key) != 0 { copy(T_HIT, g); return; }
+      if strict == 0 { copy(T_HIT, g); return; }
+    }
+    tn = 0;
+    put_property_name();
+    text_to(T_SAY);
+    raise(1065, T_SAY, 0);
+  }
+  mem met_key: u64[4096];
+  mem met_more: u64[4096];
+  mem met_as: u32[4096];       // 31..30 what 29..0 is: 0 which of the opened scopes, 1 the word that holds the object, 2 the class of a script
+  proc meet(h: u12, key: u64, more: u64, as_: u32) {
+    met_key[h] = key;
+    met_more[h] = more;
+    met_as[h] = as_;
+  }
+  // Words move.
+  proc forget_met() { for i: u32 in 0..4096 { met_key[i] = 0; } }
+  fn in_scope(at: u32, with: u1) -> u1 {
+    if n_index == 0 && n_atom != 0 && n_attribute == 0 && trait_of_seen(class_at(at)) != 0 { return 1; }
+    if with == 1 && native_at(at) == N_XML { return xml_has(ref(at)); }
+    return with == 1 && tag[at] == OBJ && is_open(n_spaces) == 1 && has_added(ref(at)) == 1;
+  }
+  // `default xml namespace`, an atom or 0: it holds until the method that set it ends.
+  reg xml_space: u32;
+  proc set_xml_space(s: u32) {
+    name_atom(s);
+    xml_space = the_atom == A_EMPTY ? 0 : the_atom;
+  }
+  // Whether an XML or XMLList object has a part of the name n_*, seen from inside the object. Their slots are as xml's classes
+  // in the library say.
+  fn xml_has(o: u32) -> u1 {
+    if tag[o + 5] == OBJ {
+      let b: u32 = ref(ref(o + 5) + 3);
+      for i: u32 in 0..65536 {
+        if i >= used_of(ref(o + 5)) { return 0; }
+        if xml_has_part(ref(b + 2 + i)) == 1 { return 1; }
+      }
+      return 0;
+    }
+    return xml_has_part(o);
+  }
+  fn xml_has_part(o: u32) -> u1 {
+    let at: u32 = o + (n_attribute == 1 ? 10 : 11);
+    if tag[at] != OBJ { return 0; }
+    let b: u32 = ref(ref(at) + 3);
+    for i: u32 in 0..65536 {
+      if i >= used_of(ref(at)) { return 0; }
+      let x: u32 = ref(b + 2 + i);
+      if n_atom == 0 { return 1; }
+      if tag[x + 7] == STR && ref(x + 7) == atom[n_atom] && space_has(zext(n_spaces, 32), tag[x + 8] == OBJ ? ref(ref(x + 8) + 6) : atom[A_EMPTY]) == 1 { return 1; }
+    }
+    return 0;
+  }
+  fn trait_of_seen(k: u32) -> u32 {
+    let key: u64 = cat(k[15:0], n_spaces, n_atom[23:0]);
+    let h: u14 = key[13:0] ^ key[37:24] ^ key[61:48] ^ cat(key[52:48], 9'd0);
+    return seen_key[h] == key ? seen_trait[h] : trait_of(k, n_atom, n_spaces);
+  }
+  // Whether an object or a prototype of it has the property among those that programs add.
+  fn has_added(o0: u32) -> u1 {
+    var o: u32 = o0;
+    for i: u32 in 0..256 {
+      if o == 0 { return 0; }
+      if tag[o + 2] == PROPS && find(o, n_key) != 0 { return 1; }
+      o = proto_3(o);
+    }
+    return 0;
+  }
+
+  // Runs the code of a script, of number k among the classes.
+  proc make_global(k: u32) {
+    if k_object[k] != 0 { return; }
+    make_3(k);
+    val[made + 1] = cat(val[made + 1][63:8], N_GLOBAL);
+    k_object[k] = made;
+    k_proto[k] = k_proto[V_OBJECT];
+    let g: u32 = made;
+    make(BLOCK, 3);
+    set(made + 1, RAW, 1);
+    set_obj(made + 2, g);
+    k_scope[k] = made;
+  }
+  proc start_script(k: u32) {
+    make_global(k);
+    k_state[k] = 1;
+    set_obj(T_THIS, k_object[k]);
+    c_at = sp;
+    c_n = 0;
+    c_function = 0;
+    c_scope = 0;
+    c_top = sp;
+    if frame == FRAMES_AT {
+      call_method(k_make[k], R_DROP, 0, 0);
+    } else {
+      call_method(k_make[k], R_DONE, 0, 0);
+    }
+  }
+  // Makes class k, whose methods find the scopes that are open around them, and starts it: `c_scope` holds these.
+  // Puts the methods of a library's class that programs find in its prototype there.
+  proc fill_prototype(k: u32, p: u32) {
+    let first: u32 = k_traits[k];
+    for i: u32 in 0..65536 {
+      let t: u32 = first + i;
+      if t > traits || (zext(r_class[t], 32) != k && zext(r_class[t], 32) != k + 1) { return; }
+      if zext(r_class[t], 32) == k && r_kind[t] == R_METHOD && me_flags[r_a[t]][7] == 1 {
+        make_closure(r_a[t], 0, k_scope[k]);
+        define(p, key_of(atom[r_name[t]]), OBJ, zext(made, 64), DONT_ENUM);
+      }
+    }
+  }
+  proc make_class_3(k: u32) {
+    let above: u32 = zext(k_super[k], 32);
+    let around: u32 = c_scope;
+    let outer: u32 = around == 0 ? 0 : val[around + 1][31:0];
+    make_3(k + 1);
+    let c: u32 = made;
+    val[c + 1] = cat(val[c + 1][63:8], N_CLASS);
+    set(c + 3, RAW, zext(k, 64));
+    k_object[k] = c;
+    k_object[k + 1] = c;
+    k_proto[k + 1] = k_proto[V_CLASS];
+    k_scope[k + 1] = around;
+    make(BLOCK, 3 + outer);
+    set(made + 1, RAW, cat(around == 0 ? 32'd0 : val[around + 1][63:32], outer + 1));
+    for i: u32 in 0..65536 { if i < outer { copy(made + 2 + i, around + 2 + i); } }
+    set_obj(made + 2 + outer, c);
+    k_scope[k] = made;
+    if k_flags[k][2] == 0 {
+      make_3(V_OBJECT);
+      let p: u32 = made;
+      if above != 0 { set_ref(p + 4, OBJ, k_proto[above]); } else { set(p + 4, NULL, 0); }
+      k_proto[k] = p;
+      define(p, key_of(atom[A_CONSTRUCTOR]), OBJ, zext(c, 64), DONT_ENUM);
+      if k == V_CLASS { k_proto[V_CLASS + 1] = p; }
+      if k_flags[k][7] == 1 && k_block[k] == 0 { fill_prototype(k, p); }
+    }
+  }
+  proc start_class(k: u32) {
+    c_scope = k_scope[bl_script[0]];
+    make_class_3(k);
+    set(k_object[bl_script[0]] + 5 + library_slot(k), OBJ, zext(k_object[k], 64));
+    set_obj(T_THIS, k_object[k]);
+    no_arguments();
+    c_scope = k_scope[k + 1];
+    call_method(k_make[k + 1], R_DONE, 0, 0);
+  }
+  fn library_slot(k: u32) -> u32 { return r_a[own_trait(zext(bl_script[0], 32), k_name[k], zext(k_ns[k], 32))]; }
+
+  // ----- instructions -----------------------------------------------------------------------------------------------
+
+  proc push_3(at: u32) {
+    copy(sp, at);
+    sp = sp + 1;
+  }
+  proc push_obj(o: u32) {
+    set_obj(sp, o);
+    sp = sp + 1;
+  }
+  proc add_3() {
+    let x: u32 = top(1);
+    let y: u32 = top(0);
+    if tag[x] == NUM && tag[y] == NUM {
+      set_num(x, f64_add(val[x], val[y]));
+      sp = sp - 1;
+      return;
+    }
+    ready = 1;
+    if tag[x] == OBJ && tag[y] == OBJ && native(ref(x)) == N_XML && native(ref(y)) == N_XML {
+      copy(T_ARG, x);
+      copy(T_ARG + 1, y);
+      sp = sp - 2;
+      call_machine(A_XML_ADD, 2, R_PUSH_3, 0, 0);
+      return;
+    }
+    if tag[x] == OBJ { ask_primitive(x, native(ref(x)) == N_DATE); return; }
+    if tag[y] == OBJ { ask_primitive(y, native(ref(y)) == N_DATE); return; }
+    if tag[x] == STR || tag[y] == STR {
+      to_string(x);
+      if ready == 0 { return; }
+      to_string(y);
+      if ready == 0 { return; }
+      if few(len(ref(x)) + len(ref(y))) == 0 { need(((len(ref(x)) + len(ref(y))) >> 2) + 1024); return; }
+      join(ref(x), ref(y));
+      sp = sp - 1;
+      set(sp - 1, STR, zext(made, 64));
+      return;
+    }
+    set_num(x, f64_add(number_of(x), number_of(y)));
+    sp = sp - 1;
+  }
+  // Whether x is less than y: `less` 0 no, 1 yes, 2 neither.
+  reg less: u2;
+  proc compare_3(x: u32, y: u32) {
+    ready = 1;
+    if tag[x] == NUM && tag[y] == NUM {
+      less = is_nan(val[x]) == 1 || is_nan(val[y]) == 1 ? 2 : zext(f64_lt(val[x], val[y]), 2);
+      return;
+    }
+    if tag[x] == OBJ { ask_primitive(x, 0); return; }
+    if tag[y] == OBJ { ask_primitive(y, 0); return; }
+    if tag[x] == STR && tag[y] == STR { less = zext(string_less(ref(x), ref(y)), 2); return; }
+    let a: u64 = number_of(x);
+    let b: u64 = number_of(y);
+    less = is_nan(a) == 1 || is_nan(b) == 1 ? 2 : zext(f64_lt(a, b), 2);
+  }
+  proc two_numbers() {
+    ready = 1;
+    if tag[top(1)] != NUM { to_number(top(1)); }
+    if ready == 1 && tag[top(0)] != NUM { to_number(top(0)); }
+  }
+  proc arithmetic_3(op: u8) {
+    two_numbers();
+    if ready == 0 { return; }
+    let a: u64 = val[top(1)];
+    let b: u64 = val[top(0)];
+    let at: u32 = top(1);
+    sp = sp - 1;
+    match op {
+      0xA1 => { set_num(at, f64_sub(a, b)); }
+      0xA2 => { set_num(at, f64_mul(a, b)); }
+      0xA3 => { set_num(at, f64_div(a, b)); }
+      0xA4 => { set_num(at, modulo(a, b)); }
+      0xA5 => { set_num(at, f64_from_i32(wrap(a) << wrap(b)[4:0])); }
+      0xA6 => { set_num(at, f64_from_i32(sar(wrap(a), wrap(b)[4:0]))); }
+      0xA7 => { set_num(at, f64_from_int(0, zext(wrap(a) >> wrap(b)[4:0], 64))); }
+      0xA8 => { set_num(at, f64_from_i32(wrap(a) & wrap(b))); }
+      0xA9 => { set_num(at, f64_from_i32(wrap(a) | wrap(b))); }
+      0xAA => { set_num(at, f64_from_i32(wrap(a) ^ wrap(b))); }
+      0xC5 => { set_num(at, f64_from_i32(wrap(a) + wrap(b))); }
+      0xC6 => { set_num(at, f64_from_i32(wrap(a) - wrap(b))); }
+      _ => { set_num(at, f64_from_i32(wrap(a) * wrap(b))); }
+    }
+  }
+  fn modulo(a: u64, b: u64) -> u64 {
+    if is_int32(a) == 1 && is_int32(b) == 1 && a[63] == 0 && b[63] == 0 && b[62:0] != 0 { return f64_from_i32(wrap(a) % wrap(b)); }
+    return f64_fmod(a, b);
+  }
+  // The number at a word, one more or one less, whole or not.
+  proc step_number(at: u32, by: u64, whole: u1) {
+    to_number(at);
+    if ready == 0 { return; }
+    let v: u64 = f64_add(val[at], by);
+    val[at] = whole == 1 ? f64_from_i32(wrap(v)) : v;
+  }
+  proc go_if(yes: u1, n: u32) {
+    if yes == 1 { pc = act + 4 + s24_at(act + 1); }
+    sp = sp - n;
+  }
+  const MINUS_ONE: u64 = 0xBFF0000000000000;
+  proc run_3(op: u8) {
+    let b: u32 = zext(movie[act + 1], 32);
+    let v: u32 = b[7] == 0 ? b : u30_at(act + 1);
+    match op {
+      0xD0 | 0xD1 | 0xD2 | 0xD3 => { pc = act + 1; push_3(regs + zext(op[1:0], 32)); }
+      0xD4 | 0xD5 | 0xD6 | 0xD7 => {
+        pc = act + 1;
+        sp = sp - 1;
+        copy(regs + zext(op[1:0], 32), sp);
+      }
+      0x62 => { pc = act + 1 + (b[7] == 0 ? 1 : 2); push_3(regs + v); }
+      0x63 => {
+        pc = act + 1 + (b[7] == 0 ? 1 : 2);
+        sp = sp - 1;
+        copy(regs + v, sp);
+      }
+      0x24 => { pc = act + 2; set_num(sp, f64_from_i32(sext(b[7:0], 32))); sp = sp + 1; }
+      0x2D | 0x2E | 0x2F => {
+        pc = u30_end(act + 1);
+        set_num(sp, nums[(op == 0x2D ? bl_int[b_block] : (op == 0x2E ? bl_uint[b_block] : bl_double[b_block])) + v]);
+        sp = sp + 1;
+      }
+      0x2C => {
+        pc = u30_end(act + 1);
+        set(sp, STR, zext(atom[strings[b_string + v]], 64));
+        sp = sp + 1;
+      }
+      0xA0 => { pc = act + 1; add_3(); }
+      0xA1 | 0xA2 | 0xA3 | 0xA4 | 0xA5 | 0xA6 | 0xA7 | 0xA8 | 0xA9 | 0xAA | 0xC5 | 0xC6 | 0xC7 => { pc = act + 1; arithmetic_3(op); }
+      0x0C | 0x0D | 0x0E | 0x0F | 0x15 | 0x16 | 0x17 | 0x18 => {
+        pc = act + 4;
+        // Those with an odd place among them look whether the second is less than the first.
+        let turned: u1 = op == 0x0D || op == 0x0E || op == 0x16 || op == 0x17;
+        compare_3(top(turned == 1 ? 0 : 1), top(turned == 1 ? 1 : 0));
+        if ready == 1 {
+          match op {
+            0x15 | 0x17 => { go_if(less == 1, 2); }          // < >
+            0x16 | 0x18 => { go_if(less == 0, 2); }          // <= >=
+            0x0C | 0x0E => { go_if(less != 1, 2); }          // not < , not >
+            _ => { go_if(less != 0, 2); }                    // not <= , not >=
+          }
+        }
+      }
+      0x10 => { pc = act + 4 + s24_at(act + 1); }
+      0x11 => { pc = act + 4; go_if(truth(top(0)), 1); }
+      0x12 => { pc = act + 4; go_if(!truth(top(0)), 1); }
+      0x13 | 0x14 => {
+        pc = act + 4;
+        loose_equal_3();
+        if ready == 1 { go_if(op == 0x13 ? same : !same, 2); }
+      }
+      0x19 | 0x1A => {
+        pc = act + 4;
+        equal_3(top(1), top(0));
+        go_if(op == 0x19 ? same : !same, 2);
+      }
+      0x66 => { pc = u30_end(act + 1); get_property_3(b_mn + v); }
+      0x60 => { pc = u30_end(act + 1); get_lex(b_mn + v); }
+      0x61 | 0x68 => {
+        pc = u30_end(act + 1);
+        let mn: u32 = b_mn + v;
+        name_property(mn, 1);
+        if ready == 0 { return; }
+        let at: u32 = top(1 + n_parts);
+        if tag[at] <= NULL { raise_nothing(at); return; }
+        set_property(at, top(0), 2 + n_parts, op[3]);
+      }
+      0x5D | 0x5E => {
+        pc = u30_end(act + 1);
+        name_property(b_mn + v, 0);
+        if ready == 0 { return; }
+        find_property(op[0]);
+        if ready == 1 { sp = sp - n_parts; push_3(T_HIT); }
+      }
+      0x46 | 0x4C | 0x4F => { call_named(b_mn + v, op); }
+      0x4A => {
+        let p: u32 = u30_end(act + 1);
+        let n: u32 = u30_at(p);
+        pc = u30_end(p);
+        construct_named(b_mn + v, n);
+      }
+      0x47 => { set(T_RET, UNDEF, 0); leave_3(); }
+      0x48 => {
+        pc = act + 1;
+        coerce(top(0), me_type[method]);
+        if ready == 1 { copy(T_RET, top(0)); leave_3(); }
+      }
+      0x73 | 0x83 => { pc = act + 1; to_int(top(0)); }
+      0x74 | 0x88 => { pc = act + 1; to_uint(top(0)); }
+      0x75 | 0x84 => { pc = act + 1; to_number(top(0)); }
+      0x76 | 0x81 => { pc = act + 1; set_bool(top(0), truth(top(0))); }
+      0x80 => { pc = u30_end(act + 1); coerce(top(0), b_mn + v); }
+      0x82 | 0x09 | 0x02 | 0x01 => { pc = act + 1; }
+      0x29 => { pc = act + 1; sp = sp - 1; }
+      0x2A => { pc = act + 1; push_3(top(0)); }
+      0x2B => {
+        pc = act + 1;
+        copy(T_A, top(0));
+        copy(top(0), top(1));
+        copy(top(1), T_A);
+      }
+      0x26 => { pc = act + 1; push_bool(1); }
+      0x27 => { pc = act + 1; push_bool(0); }
+      0x20 => { pc = act + 1; set(sp, NULL, 0); sp = sp + 1; }
+      0x21 => { pc = act + 1; set(sp, UNDEF, 0); sp = sp + 1; }
+      0x28 => { pc = act + 1; set_num(sp, NAN); sp = sp + 1; }
+      0x25 => { pc = u30_end(act + 1); set_num(sp, f64_from_i32(sext(v[15:0], 32))); sp = sp + 1; }
+      0x91 | 0x93 | 0xC0 | 0xC1 => { pc = act + 1; step_number(top(0), op == 0x91 || op == 0xC0 ? ONE : MINUS_ONE, op[6]); }
+      0x92 | 0x94 | 0xC2 | 0xC3 => { pc = u30_end(act + 1); step_number(regs + v, op == 0x92 || op == 0xC2 ? ONE : MINUS_ONE, op[6]); }
+      0x6C => {
+        pc = u30_end(act + 1);
+        if tag[top(0)] != OBJ { raise_nothing(top(0)); return; }
+        copy(top(0), ref(top(0)) + 4 + v);
+      }
+      0x6D => {
+        pc = u30_end(act + 1);
+        if tag[top(1)] != OBJ { raise_nothing(top(1)); return; }
+        set_slot(ref(top(1)), v);
+      }
+      0x65 => { pc = act + 2; push_3(scopes + b); }
+      0x30 | 0x1C => {
+        pc = act + 1;
+        if tag[top(0)] <= NULL { raise_nothing(top(0)); return; }
+        sp = sp - 1;
+        copy(scopes + opened, sp);
+        if opened < 32 { withs = op == 0x1C ? withs | (32'd1 << opened[4:0]) : withs & ~(32'd1 << opened[4:0]); }
+        opened = opened + 1;
+      }
+      0x1D => { pc = act + 1; opened = opened - 1; }
+      0x96 => { pc = act + 1; set_bool(top(0), !truth(top(0))); }
+      0x90 => { pc = act + 1; to_number(top(0)); if ready == 1 { val[top(0)] = f64_neg(val[top(0)]); } }
+      0x97 => { pc = act + 1; to_number(top(0)); if ready == 1 { set_num(top(0), f64_from_i32(~wrap(val[top(0)]))); } }
+      0xC4 => { pc = act + 1; to_number(top(0)); if ready == 1 { set_num(top(0), f64_from_i32(0 - wrap(val[top(0)]))); } }
+      0xAB => { pc = act + 1; loose_equal_3(); if ready == 1 { sp = sp - 1; set_bool(sp - 1, same); } }
+      0xAC => { pc = act + 1; equal_3(top(1), top(0)); sp = sp - 1; set_bool(sp - 1, same); }
+      0xAD | 0xAE | 0xAF | 0xB0 => {
+        pc = act + 1;
+        let turned: u1 = op == 0xAE || op == 0xAF;
+        compare_3(top(turned == 1 ? 0 : 1), top(turned == 1 ? 1 : 0));
+        if ready == 1 { sp = sp - 1; set_bool(sp - 1, op == 0xAD || op == 0xAF ? less == 1 : less == 0); }
+      }
+      0xF0 | 0xF1 | 0x08 => {
+        pc = u30_end(act + 1);
+        if op == 0x08 { set(regs + v, UNDEF, 0); }
+      }
+      0xEF => { pc = u30_end(u30_end(act + 2) + 1); }
+      0x32 => { next_place(); }
+      0xF8 => { run_primitive(); }
+      0xF9 => { pc = act + 5; set_num(sp, f64_from_i32(le32(act + 1))); sp = sp + 1; }
+      0xFA => { pc = act + 9; set_num(sp, cat(le32(act + 5), le32(act + 1))); sp = sp + 1; }
+      0xFB => { pc = act + 5; set(sp, STR, zext(atom[le32(act + 1)], 64)); sp = sp + 1; }
+      _ => { run_rare_3(op, v); }
+    }
+  }
+  proc set_slot(o: u32, i: u32) {
+    // The type is that of the class's trait with this slot; objects of scopes are the ones that are set so.
+    let t: u32 = slot_trait(class_number(o), i - 1);
+    if t != 0 && r_kind[t] != R_CLASS { coerce(top(0), r_b[t]); } else { ready = 1; }
+    if ready == 1 {
+      copy(o + 4 + i, top(0));
+      sp = sp - 2;
+    }
+  }
+  mem slot_seen: u64[4096];    // 31..0 the trait, 63..32 the class and the slot
+  fn slot_trait(k: u32, s: u32) -> u32 {
+    let name: u32 = cat(k[15:0], s[15:0]);
+    let h: u12 = spread(name * 0x9E3779B1)[11:0];
+    if slot_seen[h][63:32] == name { return slot_seen[h][31:0]; }
+    return find_slot_trait(k, s);
+  }
+  fn find_slot_trait(k: u32, s: u32) -> u32 {
+    for i: u32 in 0..TRAITS {
+      if i >= traits { return 0; }
+      let t: u32 = traits - i;
+      if zext(r_class[t], 32) == k && r_kind[t] != R_METHOD && r_kind[t] != R_ACCESSOR && r_a[t] == s { return t; }
+    }
+    return 0;
+  }
+
+  proc get_property_3(mn: u32) {
+    // Most are an element of a list, or a property that the class has.
+    if mn_kind[mn] == 0x1B && tag[top(0)] == NUM && tag[top(1)] == OBJ {
+      let o: u32 = ref(top(1));
+      if native(o) == N_ARRAY || native(o) == N_VECTOR {
+        let i: u32 = wrap(val[top(0)]);
+        if i < used_of(o) && f64_eq(f64_from_i32(i), val[top(0)]) == 1 {
+          let at: u32 = ref(o + 3) + 2 + i;
+          if tag[at] != HOLE {
+            sp = sp - 1;
+            copy(sp - 1, at);
+            return;
+          }
+        }
+      }
+    }
+    name_property(mn, 0);
+    if ready == 0 { return; }
+    let at: u32 = top(n_parts);
+    if tag[at] <= NULL { raise_nothing(at); return; }
+    if n_atom == A_LENGTH && n_index == 0 {
+      if tag[at] == STR {
+        sp = sp - n_parts;
+        set_int(sp - 1, len(ref(at)));
+        return;
+      }
+      if tag[at] == OBJ && (native(ref(at)) == N_ARRAY || native(ref(at)) == N_VECTOR) {
+        sp = sp - n_parts;
+        set_num(sp - 1, f64_from_int(0, zext(length_of(ref(at)), 64)));
+        return;
+      }
+    }
+    look_up(at);
+    get_found(at, 1 + n_parts, R_PUSH_3, 0, 0);
+  }
+  proc get_lex(mn: u32) {
+    name_property(mn, 0);
+    find_property(1);
+    if ready == 0 { return; }
+    look_up(T_HIT);
+    get_found(T_HIT, 0, R_PUSH_3, 0, 0);
+  }
+  proc call_named(mn: u32, op: u8) {
+    let p: u32 = u30_end(act + 1);
+    let n: u32 = u30_at(p);
+    pc = u30_end(p);
+    name_property(mn, n);
+    if ready == 0 { return; }
+    let at: u32 = top(n + n_parts);
+    if tag[at] <= NULL { raise_nothing(at); return; }
+    last_arguments(n, n + n_parts + 1);
+    call_property_3(at, op == 0x4F ? R_DROP : R_PUSH_3, op == 0x4C);
+  }
+  proc construct_named(mn: u32, n: u32) {
+    name_property(mn, n);
+    if ready == 0 { return; }
+    let at: u32 = top(n + n_parts);
+    if tag[at] <= NULL { raise_nothing(at); return; }
+    if (phase & 1) == 0 {
+      look_up(at);
+      get_found(at, 0, R_VALUE, T_CALLED, 1);
+      if ready == 0 || again == 1 || doing != RUN_3 { return; }
+    }
+    last_arguments(n, n + n_parts + 1);
+    if tag[T_CALLED] != OBJ || (native(ref(T_CALLED)) != N_CLOSURE && native(ref(T_CALLED)) != N_CLASS) { raise(1007, 0, 0); return; }
+    construct_3(T_CALLED);
+  }
+  // The instructions that programs use less.
+  proc run_rare_3(op: u8, v: u32) {
+    match op {
+      0x03 => {
+        copy(T_THROWN, top(0));
+        pc = act + 1;
+        waits = 0;
+        doing = UNWIND;
+      }
+      0x04 | 0x05 => {
+        pc = u30_end(act + 1);
+        let more: u32 = op == 0x05 ? 1 : 0;
+        name_property(b_mn + v, more);
+        if ready == 0 { return; }
+        let at: u32 = top(more + n_parts);
+        if tag[at] <= NULL { raise_nothing(at); return; }
+        find_trait(zext(k_super[me_class[method]], 32), n_atom, n_spaces);
+        if trait == 0 { raise_property(op == 0x04 ? 1069 : 1056, at); return; }
+        f_trait = trait;
+        f_sort = r_kind[trait] == R_METHOD ? F_METHOD : (r_kind[trait] == R_ACCESSOR ? F_ACCESSOR : F_VALUE);
+        f_word = ref(at) + 5 + r_a[trait];
+        if op == 0x04 { get_found(at, 1 + n_parts, R_PUSH_3, 0, 0); return; }
+        if f_sort == F_ACCESSOR && r_b[trait] != 0 {
+          copy(T_THIS, at);
+          last_arguments(1, 2 + n_parts);
+          c_scope = k_scope[me_class[r_b[trait]]];
+          call_method(r_b[trait], R_DROP, 0, 0);
+        } else if f_sort == F_VALUE {
+          coerce(top(0), r_b[trait]);
+          if ready == 1 { copy(f_word, top(0)); sp = sp - 2 - n_parts; }
+        } else {
+          raise_property(1074, at);
+        }
+      }
+      0x45 | 0x4E => {
+        let p: u32 = u30_end(act + 1);
+        let n: u32 = u30_at(p);
+        pc = u30_end(p);
+        name_property(b_mn + v, n);
+        if ready == 0 { return; }
+        let at: u32 = top(n + n_parts);
+        if tag[at] <= NULL { raise_nothing(at); return; }
+        find_trait(zext(k_super[me_class[method]], 32), n_atom, n_spaces);
+        if trait == 0 { raise_property(1070, at); return; }
+        let how: u8 = op == 0x4E ? R_DROP : R_PUSH_3;
+        if r_kind[trait] == R_METHOD {
+          copy(T_THIS, at);
+          last_arguments(n, n + n_parts + 1);
+          c_scope = k_scope[me_class[r_a[trait]]];
+          call_method(r_a[trait], how, 0, 0);
+          return;
+        }
+        if (phase & 1) == 0 {
+          f_trait = trait;
+          f_sort = r_kind[trait] == R_ACCESSOR ? F_ACCESSOR : F_VALUE;
+          f_word = ref(at) + 5 + r_a[trait];
+          get_found(at, 0, R_VALUE, T_CALLED, 1);
+          if ready == 0 || again == 1 { return; }
+        }
+        copy(T_THIS, at);
+        last_arguments(n, n + n_parts + 1);
+        call_value(T_CALLED, how, 0, 0);
+      }
+      0x49 => {
+        pc = u30_end(act + 1);
+        let at: u32 = top(v);
+        if tag[at] <= NULL { raise_nothing(at); return; }
+        let k: u32 = zext(k_super[me_class[method]], 32);
+        copy(T_THIS, at);
+        last_arguments(v, v + 1);
+        if k == 0 || me_code[k_make[k]] == 0 { sp = c_top; return; }
+        c_scope = k_scope[k];
+        call_method(k_make[k], R_DROP, 0, 0);
+      }
+      0x41 => {
+        pc = u30_end(act + 1);
+        copy(T_THIS, top(v));
+        last_arguments(v, v + 2);
+        call_value(top(v + 1), R_PUSH_3, 0, 0);
+      }
+      0x42 => {
+        pc = u30_end(act + 1);
+        last_arguments(v, v + 1);
+        construct_3(top(v));
+      }
+      0x43 | 0x44 => {
+        let p: u32 = u30_end(act + 1);
+        let n: u32 = u30_at(p);
+        pc = u30_end(p);
+        let m: u32 = bl_method[b_block] + v;
+        copy(T_THIS, top(n));
+        last_arguments(n, n + 1);
+        c_scope = k_scope[me_class[m]];
+        call_method(m, R_PUSH_3, 0, 0);
+      }
+      0x40 => {
+        pc = u30_end(act + 1);
+        keep_scopes(0);
+        let m: u32 = bl_method[b_block] + v;
+        if me_flags[m][4] == 0 && me_least[m] == me_params[m] {
+          // A function whose parameters have no types can be given fewer values, or more.
+          var free: u1 = 1;
+          for i: u32 in 0..256 { if i < zext(me_params[m], 32) && mn_type[sig_type[me_sig[m] + i]] != TY_ANY { free = 0; } }
+          if free == 1 { me_flags[m] = me_flags[m] | 16; me_least[m] = 0; }
+        }
+        make_closure(m, 0, made);
+        push_obj(made);
+      }
+      0x53 => { apply_type(v); }
+      0x55 => {
+        pc = u30_end(act + 1);
+        new_object(v);
+      }
+      0x56 => {
+        pc = u30_end(act + 1);
+        if v + SPARE > free_end - free_at { need(v + SPARE); return; }
+        make_array_3(sp - v, v);
+        sp = sp - v;
+        push_obj(made);
+      }
+      0x57 => {
+        pc = act + 1;
+        if me_active[method] == 0 {
+          the_block = b_block;
+          new_class(0, 0, 0);
+          me_active[method] = (ks - 1)[15:0];
+          k_traits[ks - 1] = me_traits[method];
+          link_class(ks - 1, 0);
+        }
+        make_3(zext(me_active[method], 32));
+        push_obj(made);
+      }
+      0x58 => { new_class_3(bl_class[b_block] + v * 2); }
+      0x5A => {
+        pc = u30_end(act + 1);
+        let e: u32 = me_catch[method] + v;
+        if ex_class[e] == 0 {
+          the_block = b_block;
+          new_class(0, 0, 0);
+          ex_class[e] = (ks - 1)[15:0];
+          link_class(ks - 1, 0);
+          if mn_name[ex_name[e]] != 0 {
+            new_trait(ks - 1, mn_name[ex_name[e]], zext(mn_spaces[ex_name[e]], 32), R_SLOT, 0, ex_type[e]);
+            k_slots[ks - 1] = 1;
+            slot_tag[slot_top] = UNDEF;
+            slot_val[slot_top] = 0;
+            slot_top = slot_top + 1;
+          }
+        }
+        make_3(zext(ex_class[e], 32));
+        push_obj(made);
+      }
+      0x64 => { pc = act + 1; push_3(scope != 0 && val[scope + 1][31:0] != 0 ? scope + 2 : scopes); }
+      0x67 => { pc = u30_end(act + 1); push_3(scope + 2 + v); }
+      0x5F => {
+        pc = u30_end(act + 1);
+        let t: u32 = definition(mn_name[b_mn + v], mn_spaces[b_mn + v]);
+        if t == 0 { raise(1065, 0, 0); return; }
+        let k: u32 = zext(r_class[t], 32);
+        if k_state[k] == 0 { start_script(k); return; }
+        push_obj(k_object[k]);
+      }
+      0x6A => {
+        pc = u30_end(act + 1);
+        name_property(b_mn + v, 0);
+        if ready == 0 { return; }
+        delete_property_3(top(n_parts));
+      }
+      0x6E => { pc = u30_end(act + 1); push_3(ref(scope != 0 ? scope + 2 : scopes) + 4 + v); }
+      0x6F => {
+        pc = u30_end(act + 1);
+        copy(ref(scope != 0 ? scope + 2 : scopes) + 4 + v, top(0));
+        sp = sp - 1;
+      }
+      0x59 => {
+        pc = u30_end(act + 1);
+        name_property(b_mn + v, 0);
+        if ready == 0 { return; }
+        let at: u32 = top(n_parts);
+        if tag[at] <= NULL { raise_nothing(at); return; }
+        copy(T_ARG, at);
+        name_argument(T_ARG + 1);
+        c_drop = n_parts + 1;
+        call_asked(A_DESCENDANTS, 2, R_PUSH_3, 0, 0);
+      }
+      0x78 => {
+        pc = act + 1;
+        if tag[top(0)] != OBJ || native(ref(top(0))) != N_XML {
+          tn = 0;
+          put_class(class_at(top(0)), 0);
+          text_to(T_SAY);
+          raise(1123, T_SAY, 0);
+        }
+      }
+      0x70 => { pc = act + 1; to_string(top(0)); }
+      0x71 | 0x72 => {
+        pc = act + 1;
+        copy(T_ARG, top(0));
+        set_bool(T_ARG + 1, op == 0x72);
+        sp = sp - 1;
+        call_machine(A_XML_ESCAPE, 2, R_PUSH_3, 0, 0);
+      }
+      0x77 => { pc = act + 1; if tag[top(0)] <= NULL { raise_nothing(top(0)); } }
+      0x85 => { pc = act + 1; coerce_to(top(0), TY_STRING); }
+      0x89 => { pc = act + 1; if tag[top(0)] == UNDEF { set(top(0), NULL, 0); } }
+      0x86 | 0xB2 => {
+        pc = u30_end(act + 1);
+        find_type(b_mn + v);
+        is_of(top(0), type_found);
+        if op == 0xB2 { set_bool(top(0), of_type); } else if of_type == 0 { set(top(0), NULL, 0); }
+      }
+      0x87 | 0xB3 => {
+        pc = act + 1;
+        let c: u32 = top(0);
+        if tag[c] != OBJ || native(ref(c)) != N_CLASS { if tag[c] <= NULL { raise_nothing(c); } else { raise(1041, 0, 0); } return; }
+        type_of_class(val[ref(c) + 3][31:0]);
+        is_of(top(1), type_found);
+        sp = sp - 1;
+        if op == 0xB3 { set_bool(sp - 1, of_type); } else if of_type == 0 { set(sp - 1, NULL, 0); }
+      }
+      0xB1 => {
+        pc = act + 1;
+        let c: u32 = top(0);
+        if tag[c] != OBJ || (native(ref(c)) != N_CLASS && native(ref(c)) != N_CLOSURE) { if tag[c] <= NULL { raise_nothing(c); } else { raise(1040, 0, 0); } return; }
+        if native(ref(c)) == N_CLOSURE { make_prototype(ref(c)); }
+        let p: u32 = native(ref(c)) == N_CLASS ? k_proto[val[ref(c) + 3][31:0]] : (tag[ref(ref(c) + 3) + 4] == OBJ ? ref(ref(ref(c) + 3) + 4) : 0);
+        let yes: u1 = tag[top(1)] > NULL && p != 0 && has_proto(top(1), p) == 1;
+        sp = sp - 1;
+        set_bool(sp - 1, yes);
+      }
+      0xB4 => {
+        pc = act + 1;
+        if tag[top(0)] <= NULL { raise_nothing(top(0)); return; }
+        n_spaces = NS_PUBLIC[23:0];
+        n_attribute = 0;
+        name_value(top(1), top(0));
+        if ready == 0 { return; }
+        look_up(top(0));
+        if f_sort == F_ASKED {
+          copy(T_ARG, top(0));
+          name_argument(T_ARG + 1);
+          c_drop = 2;
+          call_asked(A_HAS_PROPERTY, 2, R_PUSH_3, 0, 0);
+          return;
+        }
+        let yes: u1 = f_sort != F_NOTHING && f_sort != F_BEYOND;
+        sp = sp - 1;
+        set_bool(sp - 1, yes);
+      }
+      0x95 => { pc = act + 1; type_name_3(top(0)); }
+      0x1B => {
+        to_int(top(0));
+        if ready == 0 { pc = act; return; }
+        let i: u32 = wrap(val[top(0)]);
+        sp = sp - 1;
+        let n: u32 = u30_at(act + 4);
+        pc = act + s24_at(i <= n ? u30_end(act + 4) + i * 3 : act + 1);
+      }
+      0x1E | 0x1F | 0x23 => { next_of(op); }
+      0x31 => {
+        pc = u30_end(act + 1);
+        namespace_object(zext(ns_index[bl_ns[b_block] + v], 32));
+        push_obj(made);
+      }
+      0x06 => { pc = u30_end(act + 1); set_xml_space(atom[strings[b_string + v]]); }
+      0x07 => {
+        pc = act + 1;
+        if native_at(top(0)) == N_NAMESPACE { xml_space = ns_uri[val[ref(top(0)) + 3][31:0]]; } else { to_string(top(0)); if ready == 0 { return; } set_xml_space(ref(top(0))); }
+        if xml_space == A_EMPTY { xml_space = 0; }
+        sp = sp - 1;
+      }
+      0x35 | 0x36 | 0x37 | 0x38 | 0x39 | 0x3A | 0x3B | 0x3C | 0x3D | 0x3E => { pc = act + 1; fast_memory(op); }
+      0x50 | 0x51 | 0x52 => {
+        pc = act + 1;
+        to_int(top(0));
+        if ready == 0 { return; }
+        let w: u32 = wrap(val[top(0)]);
+        set_num(top(0), f64_from_i32(op == 0x50 ? sext(w[0:0], 32) : (op == 0x51 ? sext(w[7:0], 32) : sext(w[15:0], 32))));
+      }
+      0xF2 | 0xF3 => { pc = u30_end(act + 1); }
+      _ => {
+        tn = 0;
+        put_method(method);
+        text_to(T_SAY);
+        set_int(T_SAY + 1, zext(op, 32));
+        pc = act + 1;
+        raise_texts(1011);
+      }
+    }
+  }
+  fn has_proto(at: u32, p: u32) -> u1 {
+    var o: u32 = tag[at] == OBJ ? proto_3(ref(at)) : k_proto[class_at(at) == V_INT ? V_NUMBER : class_at(at)];
+    for i: u32 in 0..256 {
+      if o == p { return 1; }
+      if o == 0 { return 0; }
+      o = proto_3(o);
+    }
+    return 0;
+  }
+  proc type_of_class(k: u32) {
+    match k {
+      V_INT => { type_found = TY_INT; }
+      V_UINT => { type_found = TY_UINT; }
+      V_NUMBER => { type_found = TY_NUMBER; }
+      V_BOOLEAN => { type_found = TY_BOOLEAN; }
+      V_STRING => { type_found = TY_STRING; }
+      V_OBJECT => { type_found = TY_OBJECT; }
+      _ => { type_found = 16 + k; }
+    }
+  }
+  proc type_name_3(at: u32) {
+    var a: u32 = A_T_OBJECT;
+    match tag[at] {
+      UNDEF => { a = A_UNDEFINED; }
+      NUM => { a = A_T_NUMBER; }
+      BOOL => { a = A_T_BOOLEAN; }
+      STR => { a = A_T_STRING; }
+      OBJ => { a = native(ref(at)) == N_CLOSURE ? A_T_FUNCTION : (native(ref(at)) == N_XML ? A_T_XML : A_T_OBJECT); }
+      _ => { }
+    }
+    set(at, STR, zext(atom[a], 64));
+  }
+  proc new_object(n: u32) {
+    if n * 6 + SPARE > free_end - free_at { need(n * 6 + SPARE); return; }
+    // The names are made strings first.
+    for i: u32 in 0..65536 {
+      if i < n && ready == 1 { to_string(top(i * 2 + 1)); }
+    }
+    if ready == 0 { return; }
+    make_3(V_OBJECT);
+    let o: u32 = made;
+    for i: u32 in 0..65536 {
+      if i < n {
+        let at: u32 = sp - (n - i) * 2;
+        define(o, key_of(ref(at)), tag[at + 1], val[at + 1], 0);
+      }
+    }
+    sp = sp - n * 2;
+    push_obj(o);
+  }
+  proc apply_type(n: u32) {
+    pc = u30_end(act + 1);
+    let of: u32 = top(n);
+    if n != 1 || tag[of] != OBJ || native(ref(of)) != N_CLASS || val[ref(of) + 3][31:0] != V_VECTOR { raise(1127, 0, 0); return; }
+    let p: u32 = top(0);
+    if tag[p] == OBJ && native(ref(p)) == N_CLASS { type_of_class(val[ref(p) + 3][31:0]); } else { type_found = TY_ANY; }
+    vector_of(type_found, 0);
+    sp = sp - 2;
+    make_vector_class(the_vector);
+    push_obj(k_object[the_vector]);
+  }
+  proc make_vector_class(k: u32) {
+    if k_object[k] == 0 {
+      c_scope = k_scope[V_VECTOR + 1];
+      if k_object[vector_any] == 0 && k != vector_any { make_class_3(vector_any); }
+      c_scope = k_scope[V_VECTOR + 1];
+      make_class_3(k);
+    }
+  }
+  proc new_class_3(k: u32) {
+    pc = u30_end(act + 1);
+    let under: u32 = top(0);
+    let is_face: u1 = k_flags[k][2];
+    if k_flags[k][4] == 0 {
+      if tag[under] != OBJ && is_face == 0 { raise(1059, 0, 0); return; }
+      link_class(k, is_face == 1 ? 0 : val[ref(under) + 3][31:0]);
+      link_class(k + 1, V_CLASS);
+      if (k_flags[k_super[k]] & 1) == 1 && k_flags[k][0] == 0 { }
+    }
+    keep_scopes(0);
+    c_scope = made;
+    make_class_3(k);
+    set_obj(under, k_object[k]);
+    set_obj(T_THIS, k_object[k]);
+    no_arguments();
+    c_scope = k_scope[k + 1];
+    call_method(k_make[k + 1], R_DROP, 0, 0);
+  }
+  proc delete_property_3(at: u32) {
+    if tag[at] <= NULL { raise_nothing(at); return; }
+    look_up(at);
+    if f_sort == F_ASKED || native_at(at) == N_XML {
+      copy(T_ARG, at);
+      name_argument(T_ARG + 1);
+      c_drop = n_parts + 1;
+      call_asked(A_DELETE_PROPERTY, 2, R_PUSH_3, 0, 0);
+      return;
+    }
+    var yes: u1 = 0;
+    if tag[at] == OBJ && native(ref(at)) == N_VECTOR && n_index == 1 {
+      yes = 1;
+    } else if f_trait == 0 && tag[at] == OBJ {
+      let o: u32 = ref(at);
+      yes = k_flags[class_number(o)][0] == 0 || native(o) == N_ARRAY;
+      if f_sort == F_VALUE && f_mine == 1 {
+        if n_index == 1 && f_word >= ref(o + 3) + 2 && f_word < ref(o + 3) + 2 + used_of(o) && native(o) == N_ARRAY { set(f_word, HOLE, 0); } else { remove(o, f_word); }
+      }
+    } else if tag[at] != OBJ {
+      raise_property(1120, at);
+      return;
+    }
+    sp = sp - n_parts;
+    set_bool(sp - 1, yes);
+  }
+
+  // `for in`: the places of an object's own properties are counted from 1, first the elements of a list, then the others in the
+  // order in which they were added.
+  reg next_at: u32;
+  fn next_own(o: u32, after: u32) -> u32 {
+    let kind: u8 = native(o);
+    let used: u32 = kind == N_ARRAY || kind == N_VECTOR ? used_of(o) : 0;
+    for i: u32 in 0..16777216 {
+      let k: u32 = after + i;
+      if k >= used { return next_added(o, k, used); }
+      if tag[ref(o + 3) + 2 + k] != HOLE { return k + 1; }
+    }
+    return 0;
+  }
+  fn next_added(o: u32, after: u32, used: u32) -> u32 {
+    if tag[o + 2] != PROPS { return 0; }
+    let p: u32 = ref(o + 2);
+    let n: u32 = zext(val[p + 1][23:0], 32);
+    for i: u32 in 0..16777216 {
+      let k: u32 = after - used + i;
+      if k >= n { return 0; }
+      if val[p + 4 + k * 2][31:0] != 0 && (attributes(p + 3 + k * 2) & DONT_ENUM) == 0 { return used + k + 1; }
+    }
+    return 0;
+  }
+  proc next_place() {
+    // hasnext2: the object and the place are in registers.
+    let object: u32 = regs + u30_at(act + 1);
+    let place: u32 = regs + u30_at(u30_end(act + 1));
+    pc = u30_end(u30_end(act + 1));
+    if (phase & 1) != 0 {
+      let i: u32 = wrap(number_of(T_CALLED));
+      set_int(place, i);
+      if i == 0 { set(object, NULL, 0); }
+      push_bool(i != 0);
+      return;
+    }
+    if tag[object] == OBJ && (native(ref(object)) == N_PROXY || native(ref(object)) == N_XML) {
+      copy(T_ARG, object);
+      copy(T_ARG + 1, place);
+      call_machine(A_NEXT_INDEX, 2, R_VALUE, T_CALLED, 1);
+      return;
+    }
+    var i: u32 = wrap(number_of(place));
+    for k: u32 in 0..256 {
+      if tag[object] != OBJ {
+        if tag[object] > NULL && k_proto[class_at(object)] != 0 { set_obj(object, k_proto[class_at(object)]); i = 0; } else {
+          set(object, NULL, 0);
+          set_int(place, 0);
+          push_bool(0);
+          return;
+        }
+      }
+      let hit_at: u32 = next_own(ref(object), i);
+      if hit_at != 0 {
+        set_int(place, hit_at);
+        push_bool(1);
+        return;
+      }
+      let p: u32 = proto_3(ref(object));
+      set_ref(object, OBJ, p);
+      if p == 0 { set(object, NULL, 0); }
+      i = 0;
+    }
+  }
+  // nextname, hasnext and nextvalue: the operands are the object and the place.
+  proc next_of(op: u8) {
+    pc = act + 1;
+    let object: u32 = top(1);
+    let i: u32 = wrap(number_of(top(0)));
+    if tag[object] == OBJ && (native(ref(object)) == N_PROXY || native(ref(object)) == N_XML) {
+      copy(T_ARG, object);
+      copy(T_ARG + 1, top(0));
+      sp = sp - 2;
+      call_machine(op == 0x1F ? A_NEXT_INDEX : (op == 0x1E ? A_NEXT_NAME : A_NEXT_VALUE), 2, R_PUSH_3, 0, 0);
+      return;
+    }
+    set(T_RET, UNDEF, 0);
+    if tag[object] == OBJ {
+      let o: u32 = ref(object);
+      if op == 0x1F {
+        set_int(T_RET, next_own(o, i));
+      } else if i != 0 {
+        let used: u32 = native(o) == N_ARRAY || native(o) == N_VECTOR ? used_of(o) : 0;
+        if i <= used {
+          if op == 0x1E { set_int(T_RET, i - 1); } else { copy(T_RET, ref(o + 3) + 1 + i); }
+          if tag[T_RET] == HOLE { set(T_RET, UNDEF, 0); }
+        } else {
+          let n: u32 = ref(o + 2) + 3 + (i - used - 1) * 2;
+          if op == 0x23 { copy(T_RET, n); } else {
+            let k: u32 = val[n + 1][31:0];
+            if k[31] == 1 { set_int(T_RET, zext(k[30:0], 32)); } else if k != 0 { set(T_RET, tag[k][4:0] == STR[4:0] ? STR : OBJ, zext(k, 64)); }
+          }
+        }
+      }
+    }
+    sp = sp - 1;
+    copy(sp - 1, T_RET);
+  }
+  // Instructions that read and write the bytes of the ByteArray that a program chose.
+  const T_MEMORY: u32 = 54;
+  proc fast_memory(op: u8) {
+    let writes: u1 = op >= 0x3A;
+    to_int(top(0));
+    if ready == 0 { return; }
+    let a: u32 = wrap(val[top(0)]);
+    let n: u32 = op == 0x35 || op == 0x3A ? 1 : (op == 0x36 || op == 0x3B ? 2 : (op == 0x39 || op == 0x3E ? 8 : 4));
+    if tag[T_MEMORY] != OBJ || a > bytes_length(ref(T_MEMORY)) || a + n > bytes_length(ref(T_MEMORY)) { raise(1506, 0, 0); return; }
+    let o: u32 = ref(T_MEMORY);
+    if writes == 0 {
+      var w: u64 = 0;
+      for i: u32 in 0..8 { if i < n { w = w | (zext(byte_at(o, a + i), 64) << (i * 8)[5:0]); } }
+      set_num(top(0), op == 0x39 ? w : (op == 0x38 ? f64_from_f32(w[31:0]) : f64_from_i32(w[31:0])));
+      return;
+    }
+    to_number(top(1));
+    if ready == 0 { return; }
+    let v: u64 = val[top(1)];
+    let w: u64 = op == 0x3E ? v : zext(op == 0x3D ? f32_from_f64(v) : wrap(v), 64);
+    for i: u32 in 0..8 { if i < n { set_byte(o, a + i, (w >> (i * 8)[5:0])[7:0]); } }
+    sp = sp - 2;
+  }
+
+  proc run_step_3() {
+    for k: u32 in 0..64 {
+      if doing != RUN_3 { return; }
+      if free_end - free_at < SPARE { room(SPARE); return; }
+      let f: u32 = frame;
+      again = 0;
+      ready = 1;
+      if asked == 0 { act = pc; }
+      if asked != 0 {
+        call_what_is_asked();
+      } else if pc >= code_end {
+        set(T_RET, UNDEF, 0);
+        leave_3();
+      } else {
+        run_3(movie[pc]);
+      }
+      if again == 0 && frame == f && asked == 0 { phase = 0; }
+    }
+  }
+}

@@ -1,0 +1,1107 @@
+// ActionScript 3's virtual machine (AVM2), which runs the scripts of movies made for Flash Player 9 and later. Its programs
+// are blocks of compiled code (ABC): constants, names, methods, classes, scripts that define them, and the methods' code.
+//
+// It shares the heap, the strings, the operand stack and the frames of the machine for ActionScript 1 and 2 (player.ugm),
+// and the display objects with it. What a program says once and for all (names, traits, methods) is in tables here; what it
+// makes while it runs is in the heap. The class library is a program too (classes.ugm), compiled when it is first needed
+// into the same code and tables (compile.ugm).
+//
+// The meaning of the instructions is Adobe's (ActionScript Virtual Machine 2 Overview), and where that leaves something
+// open, that of Ruffle (licences/ruffle-MIT.txt), which holds what Adobe's player was seen to do. Left out: verifying code
+// before it runs, domains (every movie shares one), and instructions that no compiler wrote.
+
+extend flash_player {
+  reg three: u1;               // the movie is written in ActionScript 3
+
+  // ----- names ------------------------------------------------------------------------------------------------------
+
+  // Strings that are names or constants of programs have a number that stays when they move: its bits 63..40 in word 3.
+  const ATOMS: u32 = 262144;
+  mem atom: u32[ATOMS];
+  reg atoms: u32;              // how many there are; the first is number 1
+  reg the_atom: u32;
+  fn atom_of(s: u32) -> u32 { return zext(val[s + 3][63:40], 32); }
+  proc name_atom(s: u32) {
+    the_atom = atom_of(s);
+    if the_atom == 0 {
+      if atoms >= ATOMS - 1 { halt(30); return; }
+      atoms = atoms + 1;
+      the_atom = atoms;
+      atom[atoms] = s;
+      val[s + 3] = cat(atoms[23:0], val[s + 3][39:0]);
+    }
+  }
+  // Names that the machine itself knows: their numbers, the first 1.
+  const NAMES_3_BYTES: u32 = 515;
+  const NAMES_3: u8[NAMES_3_BYTES] = [
+    ",*,http://adobe.com/AS3/2006/builtin,Object,Class,Function,int,uint,Number,Boolean,String,void,Array,Vector,",
+    "length,prototype,constructor,toString,valueOf,Machine,raise,primitive,callee,private,plain_call,run,started,",
+    "null,undefined,true,false,object,function,xml,boolean,string,number,MethodInfo-,Function-,global,",
+    "get_property,set_property,call_property,delete_property,has_property,descendants,next_index,next_name,next_value,",
+    "http://www.adobe.com/2006/actionscript/flash/proxy,xml_equal,xml_add,xml_escape,_nothing,",
+  ];
+  const A_EMPTY: u32 = 1;
+  const A_ANY: u32 = 2;
+  const A_AS3: u32 = 3;
+  const A_OBJECT: u32 = 4;
+  const A_CLASS: u32 = 5;
+  const A_FUNCTION: u32 = 6;
+  const A_INT: u32 = 7;
+  const A_UINT: u32 = 8;
+  const A_NUMBER: u32 = 9;
+  const A_BOOLEAN: u32 = 10;
+  const A_STRING: u32 = 11;
+  const A_VOID: u32 = 12;
+  const A_ARRAY: u32 = 13;
+  const A_VECTOR: u32 = 14;
+  const A_LENGTH: u32 = 15;
+  const A_PROTOTYPE: u32 = 16;
+  const A_CONSTRUCTOR: u32 = 17;
+  const A_TO_STRING: u32 = 18;
+  const A_VALUE_OF: u32 = 19;
+  const A_MACHINE: u32 = 20;
+  const A_RAISE: u32 = 21;
+  const A_PRIMITIVE: u32 = 22;
+  const A_CALLEE: u32 = 23;
+  const A_PRIVATE: u32 = 24;
+  const A_PLAIN_CALL: u32 = 25;
+  const A_RUN: u32 = 26;
+  const A_STARTED: u32 = 27;
+  const A_NULL: u32 = 28;
+  const A_UNDEFINED: u32 = 29;
+  const A_TRUE: u32 = 30;
+  const A_FALSE: u32 = 31;
+  const A_T_OBJECT: u32 = 32;
+  const A_T_FUNCTION: u32 = 33;
+  const A_T_XML: u32 = 34;
+  const A_T_BOOLEAN: u32 = 35;
+  const A_T_STRING: u32 = 36;
+  const A_T_NUMBER: u32 = 37;
+  const A_METHOD_INFO: u32 = 38;
+  const A_FUNCTION_: u32 = 39;
+  const A_GLOBAL: u32 = 40;
+  const A_GET_PROPERTY: u32 = 41;
+  const A_SET_PROPERTY: u32 = 42;
+  const A_CALL_PROPERTY: u32 = 43;
+  const A_DELETE_PROPERTY: u32 = 44;
+  const A_HAS_PROPERTY: u32 = 45;
+  const A_DESCENDANTS: u32 = 46;
+  const A_NEXT_INDEX: u32 = 47;
+  const A_NEXT_NAME: u32 = 48;
+  const A_NEXT_VALUE: u32 = 49;
+  const A_PROXY: u32 = 50;
+  const A_XML_EQUAL: u32 = 51;
+  const A_XML_ADD: u32 = 52;
+  const A_XML_ESCAPE: u32 = 53;
+  const A_NOTHING: u32 = 54;
+  proc name_atoms() {
+    tn = 0;
+    for i: u32 in 0..NAMES_3_BYTES {
+      if NAMES_3[i] == 0x2C {
+        intern();
+        name_atom(made);
+        tn = 0;
+      } else {
+        put(zext(NAMES_3[i], 16));
+      }
+    }
+  }
+
+  // Namespaces. Those of one kind with one name are the same, but for private ones.
+  const NAMESPACES: u32 = 65536;
+  mem ns_kind: u8[NAMESPACES];
+  mem ns_uri: u32[NAMESPACES]; // an atom
+  mem ns_of: u16[NAMESPACES];  // of a protected one, its class; of an interface's, 1
+  mem ns_next: u16[NAMESPACES];
+  mem ns_head: u16[4096];
+  reg nss: u32;
+  const NS_ANY: u32 = 0;
+  const NS_PUBLIC: u32 = 1;
+  const NS_AS3: u32 = 2;
+  const NS_LIBRARY: u32 = 3;   // what only the library sees of its own classes
+  const NS_PROXY: u32 = 4;     // flash_proxy
+  const NS_HIDDEN: u32 = 5;    // methods that only prototypes have
+  const NS_PRIVATE: u8 = 5;
+  const NS_NAMED: u8 = 8;
+  const NS_PACKAGE: u8 = 0x16;
+  const NS_INTERNAL: u8 = 0x17;
+  const NS_PROTECTED: u8 = 0x18;
+  const NS_EXPLICIT: u8 = 0x19;
+  const NS_STATIC: u8 = 0x1A;
+  reg the_ns: u32;
+  fn found_namespace(kind: u8, uri: u32, h: u12) -> u32 {
+    var n: u32 = zext(ns_head[h], 32);
+    for i: u32 in 0..65536 {
+      if n == 0 || (ns_kind[n] == kind && ns_uri[n] == uri) { return n; }
+      n = zext(ns_next[n], 32);
+    }
+    return 0;
+  }
+  proc namespace(kind0: u8, uri: u32) {
+    let kind: u8 = kind0 == NS_PACKAGE ? NS_NAMED : kind0;
+    let h: u12 = uri[11:0] ^ zext(kind, 12);
+    the_ns = kind == NS_PRIVATE ? 0 : found_namespace(kind, uri, h);
+    if the_ns == 0 { new_namespace(kind, uri, h); }
+  }
+  proc new_namespace(kind: u8, uri: u32, h: u12) {
+    if nss >= NAMESPACES - 1 { halt(31); return; }
+    nss = nss + 1;
+    ns_kind[nss] = kind;
+    ns_uri[nss] = uri;
+    ns_of[nss] = 0;
+    ns_next[nss] = ns_head[h];
+    ns_head[h] = nss[15:0];
+    the_ns = nss;
+  }
+  // Sets of namespaces: where each starts in set_ns, and how many it has.
+  const SETS: u32 = 65536;
+  mem set_from: u32[SETS];
+  mem set_n: u16[SETS];
+  mem set_open: u1[SETS];      // whether the public one is among them
+  reg sets: u32;
+  const SET_NS: u32 = 524288;
+  mem set_ns: u16[SET_NS];
+  reg set_top: u32;
+
+  // Names as the code has them. The spaces are one namespace, or, with bit 23, a set.
+  const MULTINAMES: u32 = 131072;
+  mem mn_kind: u8[MULTINAMES];
+  mem mn_name: u32[MULTINAMES];        // an atom, 0 any. Of a type with a parameter, the multiname of the type
+  mem mn_spaces: u24[MULTINAMES];      // and that of its parameter
+  mem mn_type: u32[MULTINAMES];        // the type that it names, once that is known
+  reg mns: u32;
+  const M_QNAME: u8 = 0x07;
+  const M_TYPE: u8 = 0x1D;
+  // Types: 0 not known yet, or one of these, or 16 plus the number of a class.
+  const TY_ANY: u32 = 1;
+  const TY_VOID: u32 = 2;
+  const TY_INT: u32 = 3;
+  const TY_UINT: u32 = 4;
+  const TY_NUMBER: u32 = 5;
+  const TY_BOOLEAN: u32 = 6;
+  const TY_STRING: u32 = 7;
+  const TY_OBJECT: u32 = 8;
+  fn plain_type(a: u32) -> u32 {
+    match a {
+      0 | 2 => { return TY_ANY; }
+      12 => { return TY_VOID; }
+      7 => { return TY_INT; }
+      8 => { return TY_UINT; }
+      9 => { return TY_NUMBER; }
+      10 => { return TY_BOOLEAN; }
+      11 => { return TY_STRING; }
+      4 => { return TY_OBJECT; }
+      _ => { return 0; }
+    }
+  }
+  proc new_multiname(kind: u8, spaces: u24, name: u32) {
+    if mns >= MULTINAMES - 1 { halt(32); return; }
+    mn_kind[mns] = kind;
+    mn_name[mns] = name;
+    mn_spaces[mns] = spaces;
+    mn_type[mns] = kind == M_TYPE || (spaces[23] == 0 && spaces != NS_PUBLIC[23:0] && spaces != 0) ? 32'd0 : plain_type(name);
+    mns = mns + 1;
+  }
+
+  // ----- classes ----------------------------------------------------------------------------------------------------
+
+  // What an object has by its class is found through a number here: a class has one for its objects and, after it, one for
+  // itself; a script's global object, an activation and a caught error have one each.
+  const CLASSES_3: u32 = 32768;
+  mem k_super: u16[CLASSES_3];
+  mem k_slots: u32[CLASSES_3]; // how many words its objects have for properties, and
+  mem k_slot_at: u32[CLASSES_3];       // where what they hold at first is in slot_*
+  mem k_flags: u8[CLASSES_3];  // as in the code: 0 sealed, 1 final, 2 interface, 3 has a protected namespace; and 4 linked, 5 for the class itself, 6 of a script
+  mem k_native: u8[CLASSES_3]; // the kind of native object
+  mem k_name: u32[CLASSES_3];  // an atom
+  mem k_ns: u16[CLASSES_3];
+  mem k_protected: u16[CLASSES_3];
+  mem k_block: u12[CLASSES_3];  // the block of code that has it
+  mem k_super_name: u32[CLASSES_3];    // a multiname
+  mem k_faces_at: u32[CLASSES_3];      // the interfaces that it names, in face
+  mem k_faces: u16[CLASSES_3];
+  mem k_make: u32[CLASSES_3];  // its method that makes an object; of the class itself, that which starts it
+  mem k_traits: u32[CLASSES_3];        // where the block has its traits
+  mem k_object: u32[CLASSES_3];        // the class itself, or a script's global object, an OBJ
+  mem k_proto: u32[CLASSES_3]; // its prototype, an OBJ
+  mem k_scope: u32[CLASSES_3]; // the scopes that its methods find around them, a BLOCK
+  mem k_param: u32[CLASSES_3]; // of a Vector, the type of its elements
+  mem k_param_name: u32[CLASSES_3];    // a multiname, or 0
+  mem k_state: u8[CLASSES_3];  // of a script: 1 when it has started
+  mem k_symbol: u16[CLASSES_3];        // the character of the movie that its objects show, or 0
+  reg ks: u32;                 // how many there are
+  const FACES: u32 = 65536;
+  mem face: u32[FACES];        // multinames
+  reg faces: u32;
+  const K_LINKED: u8 = 16;
+  const K_ITSELF: u8 = 32;
+  const K_SCRIPT: u8 = 64;
+  // The classes that library text begins with, in this order.
+  const V_OBJECT: u32 = 2;
+  const V_CLASS: u32 = 4;
+  const V_FUNCTION: u32 = 6;
+  const V_INT: u32 = 8;
+  const V_UINT: u32 = 10;
+  const V_NUMBER: u32 = 12;
+  const V_BOOLEAN: u32 = 14;
+  const V_STRING: u32 = 16;
+  const V_ARRAY: u32 = 18;
+  const V_VECTOR: u32 = 20;
+  const V_NAMESPACE: u32 = 22;
+  const V_QNAME: u32 = 24;
+  const V_BYTES: u32 = 26;
+  const V_DICTIONARY: u32 = 28;
+  const V_MACHINE: u32 = 30;
+  proc new_class(flags: u8, name: u32, ns: u32) {
+    if ks >= CLASSES_3 - 2 { halt(33); return; }
+    k_super[ks] = 0;
+    k_slots[ks] = 0;
+    k_slot_at[ks] = 0;
+    k_flags[ks] = flags;
+    k_native[ks] = 0;
+    k_name[ks] = name;
+    k_ns[ks] = ns[15:0];
+    k_protected[ks] = 0;
+    k_block[ks] = the_block;
+    k_super_name[ks] = 0;
+    k_faces[ks] = 0;
+    k_make[ks] = 0;
+    k_traits[ks] = 0;
+    k_object[ks] = 0;
+    k_proto[ks] = 0;
+    k_scope[ks] = 0;
+    k_param[ks] = 0;
+    k_state[ks] = 0;
+    k_symbol[ks] = 0;
+    ks = ks + 1;
+  }
+
+  // Traits: the properties that a class says that its objects have.
+  const TRAITS: u32 = 524288;
+  mem r_class: u16[TRAITS];
+  mem r_name: u32[TRAITS];     // an atom
+  mem r_ns: u16[TRAITS];
+  mem r_kind: u3[TRAITS];
+  mem r_a: u32[TRAITS];        // the slot; the method; or the method that gets, or 0
+  mem r_b: u32[TRAITS];        // the slot's type, a multiname; or the method that sets, or 0
+  mem r_next: u32[TRAITS];     // the next of the same place in r_head
+  mem r_said: u32[TRAITS];     // where the block says it, or 0
+  reg traits: u32;             // trait 0 is none
+  const TRAIT_PLACES: u32 = 65536;
+  mem r_head: u32[TRAIT_PLACES];
+  const R_SLOT: u3 = 0;
+  const R_METHOD: u3 = 1;
+  const R_ACCESSOR: u3 = 2;
+  const R_CLASS: u3 = 4;       // a slot for a class
+  const R_CONST: u3 = 6;
+  // What slots hold at first.
+  const SLOT_VALUES: u32 = 1048576;
+  mem slot_tag: u8[SLOT_VALUES];
+  mem slot_val: u64[SLOT_VALUES];      // of a string, its atom
+  reg slot_top: u32;
+  // What is defined for all programs: traits of scripts, by their names.
+  mem def_head: u32[16384];
+  mem def_next: u32[TRAITS];
+
+  // Methods.
+  const METHODS: u32 = 131072;
+  mem me_block: u12[METHODS];
+  mem me_class: u16[METHODS];  // which class has it
+  mem me_name: u32[METHODS];   // an atom, or 0
+  mem me_flags: u8[METHODS];   // 0 has `arguments`, 1 needs an activation, 2 has the rest of the arguments, 4 any number of them will do, 6 sets dxns, 7 names of parameters
+  mem me_params: u8[METHODS];
+  mem me_least: u8[METHODS];   // how many arguments it needs
+  mem me_sig: u32[METHODS];    // its parameters in sig_*
+  mem me_type: u32[METHODS];   // of what it returns, a multiname
+  mem me_code: u32[METHODS];   // 0: it has none
+  mem me_end: u32[METHODS];
+  mem me_locals: u16[METHODS];
+  mem me_scopes: u16[METHODS];
+  mem me_catch: u32[METHODS];  // its handlers in ex_*
+  mem me_catches: u16[METHODS];
+  mem me_traits: u32[METHODS]; // where the block has the traits of its activation
+  mem me_active: u16[METHODS]; // their class, once there is one
+  reg mes: u32;
+  const SIGNATURES: u32 = 262144;
+  mem sig_type: u32[SIGNATURES];       // a multiname
+  mem sig_tag: u8[SIGNATURES]; // the value that it has when none is given: TAG_NEEDED when one is needed
+  mem sig_val: u64[SIGNATURES];        // of a string, its atom
+  reg sigs: u32;
+  const HANDLERS: u32 = 65536;
+  mem ex_from: u32[HANDLERS];
+  mem ex_to: u32[HANDLERS];
+  mem ex_at: u32[HANDLERS];
+  mem ex_type: u32[HANDLERS];  // a multiname
+  mem ex_name: u32[HANDLERS];  // likewise
+  mem ex_class: u16[HANDLERS]; // of the object that holds the error, once there is one
+  reg exs: u32;
+  const HOLE: u8 = 5;          // the tag of an array's element that is not there
+  const TAG_NEEDED: u8 = 6;
+
+  // Numbers that the code names: whole ones too, as binary64.
+  const NUMBERS: u32 = 262144;
+  mem nums: u64[NUMBERS];
+  reg nums_n: u32;
+  // The blocks of code. What a block numbers from 0 starts at these places in the tables that all share.
+  mem bl_int: u32[4096];
+  mem bl_uint: u32[4096];
+  mem bl_double: u32[4096];
+  mem bl_string: u32[4096];     // in strings
+  mem bl_ns: u32[4096];         // in ns_index
+  mem bl_set: u32[4096];
+  mem bl_mn: u32[4096];
+  mem bl_method: u32[4096];
+  mem bl_class: u32[4096];
+  mem bl_meta: u32[4096];       // in meta_at
+  mem bl_script: u16[4096];     // the class of its last script
+  reg blocks: u32;
+  const CONSTANT_STRINGS: u32 = 262144;
+  mem strings: u32[CONSTANT_STRINGS];  // atoms
+  reg strings_n: u32;
+  mem ns_index: u16[NAMESPACES * 2];
+  reg ns_index_n: u32;
+  mem meta_at: u32[65536];     // where the block has it
+  reg metas: u32;
+
+  // ----- reading a block --------------------------------------------------------------------------------------------
+
+  fn u30_at(p: u32) -> u32 {
+    let a: u8 = movie[p];
+    if a[7] == 0 { return zext(a, 32); }
+    let b: u8 = movie[p + 1];
+    if b[7] == 0 { return zext(cat(b[6:0], a[6:0]), 32); }
+    let c: u8 = movie[p + 2];
+    if c[7] == 0 { return zext(cat(c[6:0], b[6:0], a[6:0]), 32); }
+    let d: u8 = movie[p + 3];
+    if d[7] == 0 { return zext(cat(d[6:0], c[6:0], b[6:0], a[6:0]), 32); }
+    return cat(movie[p + 4][3:0], d[6:0], c[6:0], b[6:0], a[6:0]);
+  }
+  fn u30_end(p: u32) -> u32 {
+    return p + (movie[p][7] == 0 ? 1 : (movie[p + 1][7] == 0 ? 2 : (movie[p + 2][7] == 0 ? 3 : (movie[p + 3][7] == 0 ? 4 : 5))));
+  }
+  fn s24_at(p: u32) -> u32 { return sext(cat(movie[p + 2], movie[p + 1], movie[p]), 32); }
+  reg a_at: u32;               // what is read next
+  reg took: u32;
+  proc take() {
+    took = u30_at(a_at);
+    a_at = u30_end(a_at);
+  }
+  proc pass(n: u32) { for i: u32 in 0..8 { if i < n { a_at = u30_end(a_at); } } }
+
+  reg the_block: u12;
+  reg a_from: u32;             // where the block begins
+  reg a_end: u32;
+  reg a_part: u5;
+  reg a_i: u32;
+  reg a_n: u32;
+  reg a_then: u5;              // what is done next
+  // Reads the block at `at`.
+  proc open_block(at: u32, end: u32, then: u5) {
+    if blocks >= 4095 { halt(34); return; }
+    the_block = blocks[11:0];
+    let b: u32 = blocks;
+    blocks = blocks + 1;
+    bl_int[b[11:0]] = nums_n;
+    bl_string[b[11:0]] = strings_n;
+    bl_ns[b[11:0]] = ns_index_n;
+    bl_set[b[11:0]] = sets;
+    bl_mn[b[11:0]] = mns;
+    bl_method[b[11:0]] = mes;
+    bl_class[b[11:0]] = ks;
+    bl_meta[b[11:0]] = metas;
+    bl_script[b[11:0]] = 0;
+    a_from = at;
+    a_at = at + 4;
+    a_end = end;
+    a_part = 0;
+    a_then = then;
+    start_part();
+    doing = LOAD_3;
+  }
+  proc start_part() {
+    // From version 47 on a block has numbers of 32 bits too, before its texts.
+    if a_part == 3 && le16(a_from + 2) >= 47 {
+      take();
+      if took > 1 { a_at = a_at + 4 * (took - 1); }
+    }
+    take();
+    a_n = took;
+    // The first of most kinds of constant is not in the block.
+    a_i = a_part < 7 ? 1 : 0;
+    match a_part {
+      0 | 1 | 2 => {
+        if a_part == 1 { bl_uint[the_block] = nums_n; }
+        if a_part == 2 { bl_double[the_block] = nums_n; }
+        nums[nums_n] = a_part == 2 ? NAN : ZERO;
+        nums_n = nums_n + 1;
+      }
+      3 => {
+        strings[strings_n] = 0;
+        strings_n = strings_n + 1;
+      }
+      4 => {
+        ns_index[ns_index_n] = 0;
+        ns_index_n = ns_index_n + 1;
+      }
+      5 => {
+        set_from[sets] = set_top;
+        set_n[sets] = 0;
+        set_open[sets] = 0;
+        sets = sets + 1;
+      }
+      6 => { new_multiname(M_QNAME, 0, 0); }
+      _ => { }
+    }
+  }
+  fn block_string(i: u32) -> u32 { return strings[bl_string[the_block] + i]; }
+  fn block_mn(i: u32) -> u32 { return bl_mn[the_block] + i; }
+  proc load_step() {
+    for k: u32 in 0..64 {
+      if doing != LOAD_3 { return; }
+      if free_end - free_at < SPARE { room(SPARE); return; }
+      if a_at > a_end || nums_n >= NUMBERS - 4 || strings_n >= CONSTANT_STRINGS - 4 || ns_index_n >= NAMESPACES * 2 - 4 || sets >= SETS - 4 || mes >= METHODS - 4 {
+        halt(35);
+        return;
+      }
+      if a_i >= a_n {
+        a_part = a_part + 1;
+        if a_part == 10 {
+          // The classes themselves, of which there are as many as descriptions of their objects.
+          a_i = 0;
+        } else if a_part == 13 {
+          doing = a_then;
+          return;
+        } else {
+          start_part();
+        }
+      } else {
+        load_item();
+        a_i = a_i + 1;
+      }
+    }
+  }
+  proc load_item() {
+    match a_part {
+      0 | 1 => {
+        take();
+        nums[nums_n] = a_part == 0 ? f64_from_i32(took) : f64_from_int(0, zext(took, 64));
+        nums_n = nums_n + 1;
+      }
+      2 => {
+        nums[nums_n] = cat(le32(a_at + 4), le32(a_at));
+        nums_n = nums_n + 1;
+        a_at = a_at + 8;
+      }
+      3 => {
+        take();
+        let n: u32 = took;
+        tn = 0;
+        put_bytes(a_at, a_at + n);
+        a_at = a_at + n;
+        intern();
+        name_atom(made);
+        strings[strings_n] = the_atom;
+        strings_n = strings_n + 1;
+      }
+      4 => {
+        let kind: u8 = movie[a_at];
+        a_at = a_at + 1;
+        take();
+        namespace(kind, took == 0 ? A_EMPTY : block_string(took));
+        ns_index[ns_index_n] = the_ns[15:0];
+        ns_index_n = ns_index_n + 1;
+      }
+      5 => {
+        take();
+        let n: u32 = took;
+        set_from[sets] = set_top;
+        set_n[sets] = n[15:0];
+        set_open[sets] = 0;
+        sets = sets + 1;
+        for i: u32 in 0..4096 {
+          if i < n && set_top < SET_NS - 1 {
+            take();
+            set_ns[set_top] = ns_index[bl_ns[the_block] + took];
+            if zext(set_ns[set_top], 32) == NS_PUBLIC { set_open[sets - 1] = 1; }
+            set_top = set_top + 1;
+          }
+        }
+      }
+      6 => { load_multiname(); }
+      7 => { load_method(); }
+      8 => {
+        if metas < 65535 { meta_at[metas] = a_at; metas = metas + 1; }
+        take();
+        take();
+        pass_many(took * 2);
+      }
+      9 => { load_class(); }
+      10 => {
+        let k: u32 = bl_class[the_block] + a_i * 2 + 1;
+        take();
+        k_make[k] = bl_method[the_block] + took;
+        me_class[k_make[k]] = k[15:0];
+        k_traits[k] = a_at;
+        pass_traits();
+      }
+      11 => {
+        new_class(K_SCRIPT, A_GLOBAL, 0);
+        let k: u32 = ks - 1;
+        take();
+        k_make[k] = bl_method[the_block] + took;
+        me_class[k_make[k]] = k[15:0];
+        k_traits[k] = a_at;
+        link_class(k, V_OBJECT);
+        bl_script[the_block] = k[15:0];
+        a_at = traits_end;
+      }
+      _ => { load_body(); }
+    }
+  }
+  proc pass_many(n: u32) { for i: u32 in 0..65536 { if i < n { a_at = u30_end(a_at); } else { return; } } }
+  proc load_multiname() {
+    let kind: u8 = movie[a_at];
+    a_at = a_at + 1;
+    match kind {
+      0x07 | 0x0D => {
+        take();
+        let ns: u32 = took;
+        take();
+        new_multiname(M_QNAME, zext(ns_index[bl_ns[the_block] + ns], 24), block_string(took));
+        if kind == 0x0D { mn_kind[mns - 1] = kind; }
+      }
+      0x0F | 0x10 => {
+        take();
+        new_multiname(kind, 0, block_string(took));
+      }
+      0x11 | 0x12 => { new_multiname(kind, 0, 0); }
+      0x09 | 0x0E => {
+        take();
+        let name: u32 = block_string(took);
+        take();
+        new_multiname(kind, cat(1'b1, (bl_set[the_block] + took)[22:0]), name);
+      }
+      0x1B | 0x1C => {
+        take();
+        new_multiname(kind, cat(1'b1, (bl_set[the_block] + took)[22:0]), 0);
+      }
+      0x1D => {
+        take();
+        let of: u32 = took;
+        take();
+        let n: u32 = took;
+        take();
+        new_multiname(kind, block_mn(took)[23:0], block_mn(of));
+        if n > 1 { pass_many(n - 1); }
+      }
+      _ => { halt(36); }
+    }
+  }
+  proc load_method() {
+    take();
+    let n: u32 = took;
+    let m: u32 = mes;
+    mes = mes + 1;
+    me_block[m] = the_block;
+    me_class[m] = 0;
+    me_params[m] = n[7:0];
+    me_least[m] = n[7:0];
+    me_sig[m] = sigs;
+    me_code[m] = 0;
+    me_active[m] = 0;
+    me_locals[m] = 0;
+    me_scopes[m] = 0;
+    me_catches[m] = 0;
+    take();
+    me_type[m] = block_mn(took);
+    for i: u32 in 0..256 {
+      if i < n && sigs + i < SIGNATURES {
+        take();
+        sig_type[sigs + i] = block_mn(took);
+        sig_tag[sigs + i] = TAG_NEEDED;
+      }
+    }
+    take();
+    me_name[m] = took == 0 ? 0 : block_string(took);
+    me_flags[m] = movie[a_at] & 0xEF;
+    let flags: u8 = movie[a_at];
+    a_at = a_at + 1;
+    if flags[3] == 1 {
+      take();
+      let o: u32 = took;
+      if o <= n { me_least[m] = (n - o)[7:0]; }
+      for i: u32 in 0..256 {
+        if i < o {
+          take();
+          constant(took, movie[a_at]);
+          a_at = a_at + 1;
+          if o <= n {
+            sig_tag[sigs + n - o + i] = con_tag;
+            sig_val[sigs + n - o + i] = con_val;
+          }
+        }
+      }
+    }
+    sigs = sigs + n;
+    if flags[7] == 1 { pass_many(n); }
+  }
+  // A constant of the block by its number and kind, as what a slot or a parameter holds at first.
+  reg con_tag: u8;
+  reg con_val: u64;
+  proc constant(i: u32, kind: u8) {
+    con_tag = UNDEF;
+    con_val = 0;
+    match kind {
+      0x01 => { con_tag = STR; con_val = zext(block_string(i), 64); }
+      0x03 => { con_tag = NUM; con_val = nums[bl_int[the_block] + i]; }
+      0x04 => { con_tag = NUM; con_val = nums[bl_uint[the_block] + i]; }
+      0x06 => { con_tag = NUM; con_val = nums[bl_double[the_block] + i]; }
+      0x0A => { con_tag = BOOL; }
+      0x0B => { con_tag = BOOL; con_val = 1; }
+      0x0C => { con_tag = NULL; }
+      0x05 | 0x08 | 0x16 | 0x17 | 0x18 | 0x19 | 0x1A => { con_tag = OBJ; con_val = zext(ns_index[bl_ns[the_block] + i], 64); }
+      _ => { }
+    }
+  }
+  proc load_class() {
+    take();
+    let mn: u32 = block_mn(took);
+    new_class(0, mn_name[mn], zext(mn_spaces[mn], 32));
+    let k: u32 = ks - 1;
+    new_class(K_ITSELF, mn_name[mn], zext(mn_spaces[mn], 32));
+    take();
+    k_super_name[k] = block_mn(took);
+    k_flags[k] = movie[a_at] & 15;
+    a_at = a_at + 1;
+    if k_flags[k][3] == 1 {
+      take();
+      k_protected[k] = ns_index[bl_ns[the_block] + took];
+      ns_of[k_protected[k]] = k[15:0];
+    }
+    take();
+    let n: u32 = took;
+    k_faces[k] = n[15:0];
+    k_faces_at[k] = faces;
+    for i: u32 in 0..256 {
+      if i < n && faces < FACES - 1 {
+        take();
+        face[faces] = block_mn(took);
+        faces = faces + 1;
+      }
+    }
+    take();
+    k_make[k] = bl_method[the_block] + took;
+    me_class[k_make[k]] = k[15:0];
+    k_traits[k] = a_at;
+    if k_flags[k][2] == 1 { note_faces(); } else { pass_traits(); }
+  }
+  // The namespaces that the methods of an interface have.
+  proc note_faces() {
+    take();
+    let n: u32 = took;
+    for i: u32 in 0..65536 {
+      if i >= n { return; }
+      read_trait();
+      if ns_uri[r_space] != A_EMPTY { ns_of[r_space] = 1; }
+    }
+  }
+  proc pass_traits() {
+    take();
+    let n: u32 = took;
+    for i: u32 in 0..65536 {
+      if i >= n { return; }
+      read_trait();
+    }
+  }
+  // One trait of the block that is at a_at.
+  reg r_trait: u32;            // its name's multiname
+  reg r_space: u32;
+  reg r_sort: u8;
+  reg r_id: u32;
+  reg r_what: u32;             // the type, the method or the class
+  proc read_trait() {
+    take();
+    r_trait = block_mn(took);
+    r_space = zext(mn_spaces[r_trait][15:0], 32);
+    r_sort = movie[a_at];
+    a_at = a_at + 1;
+    take();
+    r_id = took;
+    take();
+    r_what = took;
+    con_tag = TAG_NEEDED;
+    if r_sort[3:0] == 0 || r_sort[3:0] == 6 {
+      take();
+      if took != 0 {
+        constant(took, movie[a_at]);
+        a_at = a_at + 1;
+      }
+    }
+    if r_sort[6] == 1 {
+      take();
+      pass_many(took);
+    }
+  }
+  proc load_body() {
+    take();
+    let m: u32 = bl_method[the_block] + took;
+    pass(1);
+    take();
+    me_locals[m] = took[15:0];
+    take();
+    let below: u32 = took;
+    take();
+    me_scopes[m] = (took - below)[15:0] + 1;
+    take();
+    let n: u32 = took;
+    me_code[m] = a_at;
+    me_end[m] = a_at + n;
+    a_at = a_at + n;
+    take();
+    let handlers: u32 = took;
+    me_catch[m] = exs;
+    me_catches[m] = handlers[15:0];
+    for i: u32 in 0..4096 {
+      if i < handlers {
+        take();
+        ex_from[exs] = me_code[m] + took;
+        take();
+        ex_to[exs] = me_code[m] + took;
+        take();
+        ex_at[exs] = me_code[m] + took;
+        take();
+        ex_type[exs] = block_mn(took);
+        take();
+        ex_name[exs] = block_mn(took);
+        ex_class[exs] = 0;
+        if exs < HANDLERS - 1 { exs = exs + 1; }
+      }
+    }
+    me_traits[m] = a_at;
+    pass_traits();
+  }
+
+  // ----- what classes have ------------------------------------------------------------------------------------------
+
+  fn trait_place(k: u32, name: u32) -> u16 { return spread(name * 0x9E3779B1 + k * 0x85EBCA6B)[15:0]; }
+  proc new_trait(k: u32, name: u32, ns: u32, kind: u3, a: u32, b: u32) {
+    if traits >= TRAITS - 2 { halt(37); return; }
+    traits = traits + 1;
+    r_class[traits] = k[15:0];
+    r_name[traits] = name;
+    r_ns[traits] = ns[15:0];
+    r_kind[traits] = kind;
+    r_a[traits] = a;
+    r_b[traits] = b;
+    r_said[traits] = 0;
+    let h: u16 = trait_place(k, name);
+    r_next[traits] = r_head[h];
+    r_head[h] = traits;
+  }
+  // The trait that a class itself has with exactly this name.
+  fn own_trait(k: u32, name: u32, ns: u32) -> u32 {
+    var t: u32 = r_head[trait_place(k, name)];
+    for i: u32 in 0..65536 {
+      if t == 0 || (zext(r_class[t], 32) == k && r_name[t] == name && zext(r_ns[t], 32) == ns) { return t; }
+      t = r_next[t];
+    }
+    return 0;
+  }
+  // Whether class k is, or is made from, class `above`.
+  fn derives(k: u32, above: u32) -> u1 {
+    var c: u32 = k;
+    for i: u32 in 0..256 {
+      if c == above { return 1; }
+      if c == 0 { return 0; }
+      c = zext(k_super[c], 32);
+    }
+    return 0;
+  }
+  // Whether a name in namespace q means a trait in namespace n. What is protected is seen from the classes made from its
+  // class, and from those that it is made from, whose methods it replaces, and an interface's methods are the public ones of the classes that have it.
+  fn same_space(n: u32, q: u32) -> u1 {
+    if n == q { return 1; }
+    if q == NS_PUBLIC { return n == NS_AS3; }
+    if ns_kind[q] == NS_PROTECTED || ns_kind[q] == NS_STATIC { return ns_kind[n] == ns_kind[q] && ns_of[n] != 0 && ns_of[q] != 0 && (derives(zext(ns_of[q], 32), zext(ns_of[n], 32)) == 1 || derives(zext(ns_of[n], 32), zext(ns_of[q], 32)) == 1); }
+    return n == NS_PUBLIC && ns_of[q] == 1 && ns_kind[q] != NS_PRIVATE;
+  }
+  fn in_spaces(n: u32, spaces: u24) -> u1 {
+    if spaces == 0 { return 1; }
+    if spaces[23] == 0 { return same_space(n, zext(spaces, 32)); }
+    let s: u32 = zext(spaces[22:0], 32);
+    for i: u32 in 0..4096 {
+      if i >= zext(set_n[s], 32) { return 0; }
+      if same_space(n, zext(set_ns[set_from[s] + i], 32)) == 1 { return 1; }
+    }
+    return 0;
+  }
+  // Whether a namespace of that name is among those of number v. Where none of these is of a package or has a name that a
+  // program gave it, what is in no namespace is meant.
+  fn space_text(n: u32) -> u32 { return atom[ns_uri[n] == 0 ? A_EMPTY : ns_uri[n]]; }
+  fn space_has(v: u32, uri: u32) -> u1 {
+    if v[23] == 0 { return v == 0 || space_text(v) == uri; }
+    let s: u32 = zext(v[22:0], 32);
+    var named_: u1 = 0;
+    for i: u32 in 0..4096 {
+      if i >= zext(set_n[s], 32) { return named_ == 0 && uri == atom[A_EMPTY]; }
+      let n: u32 = zext(set_ns[set_from[s] + i], 32);
+      if ns_kind[n] == NS_NAMED || n == NS_PUBLIC {
+        named_ = 1;
+        if space_text(n) == uri { return 1; }
+      }
+    }
+    return 0;
+  }
+  // The trait of class c itself that a name means.
+  fn class_trait(c: u32, name: u32, spaces: u24) -> u32 {
+    var t: u32 = r_head[trait_place(c, name)];
+    for i: u32 in 0..65536 {
+      if t == 0 || (zext(r_class[t], 32) == c && r_name[t] == name && in_spaces(zext(r_ns[t], 32), spaces) == 1) { return t; }
+      t = r_next[t];
+    }
+    return 0;
+  }
+  fn trait_of(k: u32, name: u32, spaces: u24) -> u32 {
+    var c: u32 = k;
+    for i: u32 in 0..256 {
+      if c == 0 { return 0; }
+      let t: u32 = class_trait(c, name, spaces);
+      if t != 0 { return t; }
+      c = zext(k_super[c], 32);
+    }
+    return 0;
+  }
+  // The trait of the objects of class k that a name means is `trait`, 0 none. What was found is kept, by class and name.
+  reg trait: u32;
+  mem seen_key: u64[16384];
+  mem seen_trait: u32[16384];
+  proc find_trait(k: u32, name: u32, spaces: u24) {
+    let key: u64 = cat(k[15:0], spaces, name[23:0]);
+    let h: u14 = key[13:0] ^ key[37:24] ^ key[61:48] ^ cat(key[52:48], 9'd0);
+    if seen_key[h] == key {
+      trait = seen_trait[h];
+    } else {
+      trait = name == 0 ? 0 : trait_of(k, name, spaces);
+      seen_key[h] = key;
+      seen_trait[h] = trait;
+    }
+  }
+
+  // Gives class k the class above it, and what its objects hold: what those of the class above do, and then its own.
+  reg traits_end: u32;
+  proc link_class(k: u32, above: u32) {
+    k_super[k] = above[15:0];
+    k_flags[k] = k_flags[k] | K_LINKED;
+    if k_native[k] == 0 { k_native[k] = k_native[above]; }
+    if k_native[k] == N_DICTIONARY { k_flags[k] = k_flags[k] & ~1; }  // whatever its class says, it takes any key
+    let under: u32 = k_slots[above];
+    k_slot_at[k] = slot_top;
+    if slot_top + under + 65536 > SLOT_VALUES { halt(38); return; }
+    for i: u32 in 0..65536 {
+      if i < under {
+        slot_tag[slot_top + i] = slot_tag[k_slot_at[above] + i];
+        slot_val[slot_top + i] = slot_val[k_slot_at[above] + i];
+      }
+    }
+    k_slots[k] = under;
+    let first: u32 = traits + 1;
+    if k_traits[k] != 0 { read_traits(k, under); }
+    if k_flags[k][6] == 1 { define_from(first); }
+    slot_top = slot_top + k_slots[k];
+  }
+  proc read_traits(k: u32, under: u32) {
+    the_block = k_block[k];
+    a_at = k_traits[k];
+    take();
+    let n: u32 = took;
+    let start: u32 = a_at;
+    var slots: u32 = 0;
+    // The slots that have a number come first.
+    for i: u32 in 0..65536 {
+      if i < n {
+        read_trait();
+        if (r_sort[3:0] == 0 || r_sort[3:0] == 6 || r_sort[3:0] == 4) && r_id > slots && r_id < 65536 { slots = r_id; }
+      }
+    }
+    a_at = start;
+    for i: u32 in 0..65536 {
+      if i < n {
+        let said: u32 = a_at;
+        read_trait();
+        match r_sort[3:0] {
+          0 | 4 | 6 => {
+            var s: u32 = r_id;
+            if s == 0 || s >= 65536 {
+              slots = slots + 1;
+              s = slots;
+            }
+            s = under + s - 1;
+            if r_sort[3:0] == 4 {
+              new_trait(k, mn_name[r_trait], r_space, R_CLASS, s, bl_class[the_block] + r_what * 2);
+              con_tag = UNDEF;
+              con_val = 0;
+            } else {
+              new_trait(k, mn_name[r_trait], r_space, r_sort[2:0], s, block_mn(r_what));
+              if con_tag == TAG_NEEDED { first_value(mn_type[block_mn(r_what)]); }
+            }
+            slot_tag[slot_top + s] = con_tag;
+            slot_val[slot_top + s] = con_val;
+          }
+          1 | 2 | 3 => { method_trait(k, mn_name[r_trait], r_space, r_sort[1:0], bl_method[the_block] + r_what); }
+          _ => { }
+        }
+        r_said[traits] = said;
+      }
+    }
+    k_slots[k] = under + slots;
+    traits_end = a_at;
+  }
+  // What a slot of a type holds before anything is put there.
+  proc first_value(type: u32) {
+    con_val = 0;
+    match type {
+      TY_INT | TY_UINT => { con_tag = NUM; }
+      TY_NUMBER => { con_tag = NUM; con_val = NAN; }
+      TY_BOOLEAN => { con_tag = BOOL; }
+      TY_ANY => { con_tag = UNDEF; }
+      _ => { con_tag = NULL; }
+    }
+  }
+  // sort: 1 a method, 2 one that gets, 3 one that sets. A class that has only one of these last has the other from above.
+  proc method_trait(k: u32, name: u32, ns: u32, sort: u2, m: u32) {
+    me_class[m] = k[15:0];
+    if sort == 1 {
+      new_trait(k, name, ns, R_METHOD, m, 0);
+      return;
+    }
+    var t: u32 = own_trait(k, name, ns);
+    if t == 0 || r_kind[t] != R_ACCESSOR {
+      let above: u32 = trait_of(zext(k_super[k], 32), name, ns[23:0]);
+      let got: u1 = above != 0 && r_kind[above] == R_ACCESSOR;
+      new_trait(k, name, ns, R_ACCESSOR, got == 1 ? r_a[above] : 0, got == 1 ? r_b[above] : 0);
+      t = traits;
+    }
+    if sort == 2 { r_a[t] = m; } else { r_b[t] = m; }
+  }
+
+  // What is defined under a name in the scripts of all blocks: its trait, 0 none. The first to be defined counts.
+  fn definition(name: u32, spaces: u24) -> u32 {
+    var t: u32 = def_head[spread(name * 0x9E3779B1)[13:0]];
+    var first_one: u32 = 0;
+    for i: u32 in 0..65536 {
+      if t == 0 { return first_one; }
+      if r_name[t] == name && in_spaces(zext(r_ns[t], 32), spaces) == 1 { first_one = t; }
+      t = def_next[t];
+    }
+    return first_one;
+  }
+  // The scripts' traits from number `from` on are defined for all.
+  proc define_from(from: u32) {
+    for i: u32 in 0..65536 {
+      let t: u32 = from + i;
+      if t > traits { return; }
+      let h: u14 = spread(r_name[t] * 0x9E3779B1)[13:0];
+      def_next[t] = def_head[h];
+      def_head[h] = t;
+    }
+  }
+
+  // ----- types ------------------------------------------------------------------------------------------------------
+
+  // The type that a multiname names is `type_found`, 0 when nothing of that name is defined yet.
+  reg type_found: u32;
+  proc find_type(mn: u32) {
+    type_found = mn_type[mn];
+    if type_found != 0 { return; }
+    if mn_kind[mn] == M_TYPE {
+      let of: u32 = zext(mn_spaces[mn], 32);
+      if mn_type[of] == 0 {
+        let t: u32 = definition(mn_name[of], mn_spaces[of]);
+        if mn_kind[of] == M_TYPE {
+          // A Vector of Vectors: from the innermost on.
+          find_inner(of);
+        } else if t != 0 && r_kind[t] == R_CLASS {
+          mn_type[of] = 16 + r_b[t];
+        }
+      }
+      if mn_type[of] == 0 { type_found = 0; return; }
+      vector_of(mn_type[of], of);
+      type_found = 16 + the_vector;
+    } else {
+      let t: u32 = definition(mn_name[mn], mn_spaces[mn]);
+      if t != 0 && r_kind[t] == R_CLASS { type_found = 16 + r_b[t]; }
+    }
+    mn_type[mn] = type_found;
+  }
+  proc find_inner(mn: u32) {
+    var m: u32 = mn;
+    var deep: u32 = 0;
+    for i: u32 in 0..16 { if mn_kind[m] == M_TYPE && mn_type[m] == 0 { m = zext(mn_spaces[m], 32); deep = deep + 1; } }
+    if mn_type[m] == 0 {
+      let t: u32 = definition(mn_name[m], mn_spaces[m]);
+      if t == 0 || r_kind[t] != R_CLASS { return; }
+      mn_type[m] = 16 + r_b[t];
+    }
+    for i: u32 in 0..16 {
+      if i < deep {
+        var outer: u32 = mn;
+        for j: u32 in 0..16 { if j + i + 1 < deep { outer = zext(mn_spaces[outer], 32); } }
+        vector_of(mn_type[zext(mn_spaces[outer], 32)], zext(mn_spaces[outer], 32));
+        mn_type[outer] = 16 + the_vector;
+      }
+    }
+  }
+  // The class of the Vectors whose elements are of a type.
+  mem vectors: u16[4096];
+  reg vectors_n: u32;
+  reg the_vector: u32;
+  reg vector_any: u32;         // that of the Vectors that hold anything, which is above all but those of numbers
+  fn is_numeric(type: u32) -> u1 { return type == TY_INT || type == TY_UINT || type == TY_NUMBER; }
+  proc vector_of(type: u32, mn: u32) {
+    for i: u32 in 0..4096 {
+      if i < vectors_n && k_param[vectors[i]] == type { the_vector = zext(vectors[i], 32); return; }
+    }
+    let was: u12 = the_block;
+    the_block = 0;
+    new_class(k_flags[V_VECTOR] & 1, A_VECTOR, zext(k_ns[V_VECTOR], 32));
+    let k: u32 = ks - 1;
+    new_class(K_ITSELF, A_VECTOR, zext(k_ns[V_VECTOR], 32));
+    the_block = was;
+    k_param[k] = type;
+    k_param_name[k] = mn;
+    k_make[k] = k_make[V_VECTOR];
+    link_class(k, type == TY_ANY || is_numeric(type) == 1 ? V_VECTOR : vector_any);
+    link_class(k + 1, V_VECTOR + 1);
+    the_vector = k;
+    if vectors_n < 4096 {
+      vectors[vectors_n] = k[15:0];
+      vectors_n = vectors_n + 1;
+    }
+  }
+  // Whether class k has the interface `wanted`, itself, by a class above it, or by an interface that it has.
+  mem face_todo: u16[256];
+  mem seen_face: u64[4096];
+  reg has_face: u1;
+  proc look_for_face(k: u32, sought: u32) {
+    let key: u64 = zext(cat(k[15:0], sought[15:0]), 64) + 0x100000000;
+    let h: u12 = spread(k * 0x9E3779B1 + sought)[11:0];
+    if seen_face[h][32:0] == key[32:0] { has_face = seen_face[h][33]; return; }
+    has_face = 0;
+    face_todo[0] = k[15:0];
+    var n: u32 = 1;
+    for i: u32 in 0..256 {
+      if i < n && has_face == 0 {
+        let c: u32 = zext(face_todo[i], 32);
+        if c == sought { has_face = 1; }
+        if k_super[c] != 0 && n < 255 { face_todo[n] = k_super[c]; n = n + 1; }
+        for j: u32 in 0..256 {
+          if j < zext(k_faces[c], 32) && n < 255 {
+            find_type(face[k_faces_at[c] + j]);
+            if type_found >= 16 { face_todo[n] = (type_found - 16)[15:0]; n = n + 1; }
+          }
+        }
+      }
+    }
+    seen_face[h] = cat(30'd0, has_face, key[32:0]);
+  }
+}

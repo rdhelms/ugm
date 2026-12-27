@@ -1,0 +1,160 @@
+// What only ActionScript 3 asks of texts: where their lines and characters are, and which font the movie has.
+
+extend flash_player {
+  // The look that a list of names and looks in turn has for a name, or word 0.
+  fn listed_style(list: u32, name: u32) -> u32 {
+    for i: u32 in 0..4096 {
+      let e: u32 = element(list, i * 2);
+      if e == 0 { return 0; }
+      if tag[e] == STR && same_text(ref(e), name) == 1 { return element(list, i * 2 + 1); }
+    }
+    return 0;
+  }
+  fn same_text(x: u32, y: u32) -> u1 { return x == y || (len(x) == len(y) && string_less(x, y) == 0 && string_less(y, x) == 0); }
+  // The line at a place in a field, in twips, or NONE.
+  fn row_there(d: u16, x: u32, y: u32) -> u32 {
+    if rows == 0 || slt(x, field_l(d) + 40) == 1 || sgt(x, field_r(d) - 40) == 1 || slt(y, field_t(d) + 40) == 1 || sgt(y, field_b(d) - 40) == 1 { return NONE; }
+    return row_at(y - field_t(d) - 40 + scrolled(d) + all_t);
+  }
+  fn character_there(d: u16, x: u32, y: u32) -> u32 {
+    let k: u32 = row_there(d, x, y);
+    if k == NONE { return NONE; }
+    let at: u32 = x - field_l(d) - 40;
+    if at == 0 { return row_from[k]; }
+    for i: u32 in 0..PLACED {
+      let c: u32 = row_from[k] + i;
+      if c >= row_end[k] { return NONE; }
+      if box_of(k, c) != NONE && slt(char_left(k, c), at) == 1 && sge(char_right(k, c), at) == 1 { return c; }
+    }
+    return NONE;
+  }
+  proc keep_twips(i: u32, v: u32) { keep_num(i, pixels(v)); }
+  // The letter that a font of the movie has at a place.
+  fn letter_at(f: u16, g: u32) -> u16 {
+    let t: u32 = code_table(f);
+    return wide_codes(f) == 1 ? le16(t + g * 2) : zext(movie[t + g], 16);
+  }
+  // Adds the letters of a text of the movie to `text`.
+  proc put_letters(id: u16) {
+    read_box((char_at[id] + 2) << 3);
+    keep_matrix(254);
+    read_matrix(byte_after(next_bit) << 3);
+    back_to_matrix(254);
+    var p: u32 = byte_after(next_bit);
+    let glyph_bits: u32 = zext(movie[p], 32);
+    let each: u32 = glyph_bits + zext(movie[p + 1], 32);
+    p = p + 2;
+    var font: u16 = 0;
+    for i: u32 in 0..65536 {
+      let f: u8 = movie[p];
+      if f == 0 || p >= char_end[id] { return; }
+      p = p + 1;
+      if f[3] == 1 { font = id_at(p); p = p + 2; }
+      if f[2] == 1 { p = p + (char_tag[id] == 33 ? 32'd4 : 32'd3); }
+      p = p + zext(f[0], 32) * 2 + zext(f[1], 32) * 2 + zext(f[3], 32) * 2;
+      let n: u32 = zext(movie[p], 32);
+      for k: u32 in 0..255 {
+        if k < n && char_kind[font] == C_FONT && char_tag[font] != 10 { put(letter_at(font, bits(((p + 1) << 3) + k * each, glyph_bits))); }
+      }
+      p = byte_after(((p + 1) << 3) + n * each);
+    }
+  }
+  proc primitive_text(k: u16, a: u32) {
+    match k {
+      P3_FIELD_ROWS => {
+        let d: u16 = shown_slot(ref(a));
+        lay_out(d);
+        give_int(rows);
+      }
+      P3_FIELD_ROW => {
+        // Line n: its first character, how many it has, where it is, how wide and high, and its rise, fall and gap.
+        let d: u16 = shown_slot(ref(a));
+        lay_out(d);
+        let n: u32 = int_of(a + 1);
+        if n >= rows { set(T_OUT, NULL, 0); return; }
+        keep_num(0, f64_from_i32(row_from[n]));
+        keep_num(1, f64_from_i32(row_end[n] - row_from[n]));
+        keep_twips(2, row_l[n] + 40);
+        keep_twips(3, row_r[n] - row_l[n]);
+        keep_twips(4, row_b[n] - row_t[n] + row_gap[n]);
+        keep_twips(5, row_rise[n]);
+        keep_twips(6, row_fall[n]);
+        keep_twips(7, row_gap[n]);
+        give_list(8);
+      }
+      P3_FIELD_NEAR => {
+        // The line or the character that is at a place, or -1.
+        let d: u16 = shown_slot(ref(a));
+        fit_field(d);
+        lay_out(d);
+        give_int(truth(a + 3) == 1 ? character_there(d, twips(val[a + 1]) + 20, twips(val[a + 2])) : row_there(d, twips(val[a + 1]) + 20, twips(val[a + 2])));
+      }
+      P3_FIELD_LINE_OF => {
+        lay_out(shown_slot(ref(a)));
+        give_int(row_of(int_of(a + 1)));
+      }
+      P3_FIELD_CHARACTER => {
+        let d: u16 = shown_slot(ref(a));
+        lay_out(d);
+        let c: u32 = int_of(a + 1);
+        let n: u32 = row_of(c);
+        set(T_OUT, NULL, 0);
+        if n == NONE || n + 1 < scroll_of(d) { return; }
+        if box_of(n, c) == NONE || char_right(n, c) == char_left(n, c) { return; }
+        keep_twips(0, char_left(n, c) + 40 + field_l(d));
+        keep_twips(1, row_t[n] + 40 + field_t(d) - scrolled(d));
+        keep_twips(2, char_right(n, c) - char_left(n, c));
+        keep_twips(3, row_b[n] - row_t[n]);
+        give_list(4);
+      }
+      P3_FIELD_PARTS => {
+        // The parts of a text that look the same: where each ends.
+        let b: u32 = d_ext[shown_slot(ref(a))];
+        let list: u32 = ref(b + FIELD_SPANS);
+        let n: u32 = val[list + 1][31:0];
+        var at: u32 = 0;
+        var m: u32 = 0;
+        for i: u32 in 0..4096 {
+          if i < n && sp + m + 256 < STACK_END {
+            at = at + val[list + 2 + i * 2][31:0];
+            set_int(sp + m, at);
+            m = m + 1;
+          }
+        }
+        if m + 256 > free_end - free_at { need(m + 256); pc = act; return; }
+        make_array_3(sp, m);
+        give_object(made);
+      }
+      P3_STATIC_TEXT => {
+        tn = 0;
+        put_letters(d_id[shown_slot(ref(a))]);
+        give_made();
+      }
+      P3_FONTS => {
+        // The fonts of the movie: the name of each, its style, its character, and whether it says how to lay out text.
+        var n: u32 = 0;
+        for i: u32 in 0..FONTS {
+          if i < fonts_there && sp + n + 256 < STACK_END && char_kind[font_id[i]] == C_FONT {
+            set_ref(sp + n, STR, font_name[i]);
+            set_int(sp + n + 1, zext(font_style[i], 32));
+            set_int(sp + n + 2, zext(font_id[i], 32));
+            set_int(sp + n + 3, zext(has_layout(zext(font_id[i], 32)), 32));
+            n = n + 4;
+          }
+        }
+        if n + 256 > free_end - free_at { need(n + 256); pc = act; return; }
+        make_array_3(sp, n);
+        give_object(made);
+      }
+      P3_FONT_HAS => {
+        let s: u32 = ref(a + 1);
+        for i: u32 in 0..65536 {
+          if i >= len(s) { give_bool(1); return; }
+          if glyph_of(int_of(a), at_char(s, i)) == NO_GLYPH { give_bool(0); return; }
+        }
+      }
+      P3_SYMBOL_OF => { give_int(zext(symbol_of(class_said(a)), 32)); }
+      _ => { primitive_bitmap(k, a); }
+    }
+  }
+}

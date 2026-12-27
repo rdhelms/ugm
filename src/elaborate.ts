@@ -4,7 +4,7 @@
 
 import * as S from './syntax.ts';
 import type * as I from './ir.ts';
-import { DescriptionError, parse, type Pos } from './syntax.ts';
+import { DescriptionError, declarations, type Pos } from './syntax.ts';
 import { constantFunction, evaluateConstant } from './interpret.ts';
 import { INSTRUCTIONS } from './instructions.ts';
 import { writtenIn } from './analysis.ts';
@@ -114,18 +114,16 @@ class Elaborator {
   private host: I.HostInterface = { clock: null, inputs: [], outputs: [], video: [], audio: [], media: [], save: [], keyboard: [], places: [], pads: [], pointers: [], time: [] };
 
   constructor(sources: Source[]) {
-    for (const src of sources) {
-      for (const d of parse(src.text, src.file)) {
-        if (this.components.has(d.name) || this.globalFns.has(d.name) || this.constDecls.has(d.name) || BUILTINS.has(d.name)) {
-          throw err(`"${d.name}" is declared more than once`, d.pos);
-        }
-        if (this.links.has(d.name) || this.rules.has(d.name)) throw err(`"${d.name}" is declared more than once`, d.pos);
-        if (d.k === 'component') this.components.set(d.name, d);
-        else if (d.k === 'fn') this.globalFns.set(d.name, d);
-        else if (d.k === 'link') this.links.set(d.name, d);
-        else if (d.k === 'rules') this.rules.set(d.name, d);
-        else this.constDecls.set(d.name, d);
+    for (const d of declarations(sources)) {
+      if (this.components.has(d.name) || this.globalFns.has(d.name) || this.constDecls.has(d.name) || BUILTINS.has(d.name)) {
+        throw err(`"${d.name}" is declared more than once`, d.pos);
       }
+      if (this.links.has(d.name) || this.rules.has(d.name)) throw err(`"${d.name}" is declared more than once`, d.pos);
+      if (d.k === 'component') this.components.set(d.name, d);
+      else if (d.k === 'fn') this.globalFns.set(d.name, d);
+      else if (d.k === 'link') this.links.set(d.name, d);
+      else if (d.k === 'rules') this.rules.set(d.name, d);
+      else this.constDecls.set(d.name, d);
     }
     for (const [name, comp] of this.components) {
       const consts = new Map<string, S.ConstDecl>();

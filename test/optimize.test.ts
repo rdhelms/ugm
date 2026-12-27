@@ -123,6 +123,17 @@ test('a loop ends where a condition that holds makes the steps left do nothing',
   assert.ok(loop.until, 'the loop ends when done is 1 or left is 0');
 });
 
+test('a loop ends where its own local has come to the count that its steps ask it to be under', () => {
+  const d = maker('counted', '', `
+    for k: u7 in 0..60 {
+      if k < zext(left, 7) { a = a + 3; b = b ^ a; }
+    }
+    n = n + 1;`);
+  both(d);
+  const [loop] = loops(d);
+  assert.ok(loop.until, 'the loop ends when k is left');
+});
+
 test('a loop whose later steps still write what is read after them does not end early', () => {
   const d = maker('carried', '', `
     var last: u8 = 0;

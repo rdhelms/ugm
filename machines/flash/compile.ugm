@@ -1,0 +1,944 @@
+// How the text of the class library for ActionScript 1 and 2 (library.ugm) becomes actions, and what those of its actions do
+// that movies do not have.
+
+extend flash_player {
+  // ----- the library ------------------------------------------------------------------------------------------------
+
+  // The text of library.ugm becomes actions, which only the library's code can have beside those of movies: codes below 0x80
+  // that movies have no use for. Numbers after them have their low byte first.
+  //   6D n     makes an array of n operands
+  //   6E k     pushes undefined, null, false or true
+  //   6F       the last operand with its sign changed
+  //   70 n k16 $name(...), primitive k of n operands, in place of them
+  //   71 n     calls a method: the operands are an object, a name and n values
+  //   72 n     calls a function: the operands are the function and n values
+  //   73 n     likewise, to make an object
+  //   74 n r m s16 makes a function of n parameters whose code ends at word s of the library: r says whether the values after them go
+  //            in one more, m is its variables. Its code is after this.
+  //   75 r     pushes register r
+  //   76 r     sets it, and keeps the operand
+  //   77 k16   pushes string k of lib_str
+  //   78 i32, 79 f64 push numbers
+  //   7A a32   goes on at a
+  //   7B a32   likewise if the last operand, which it drops, is not true
+  //   7C a32   likewise if it is not true, and keeps it, or else drops it
+  //   7D a32   likewise if it is true, and keeps it, or else drops it
+  //   7E       sets a property: the operands are an object, a name and a value, which is kept
+  //   7F       pushes the object that the library's outermost variables are properties of
+  mem lib_str: u32[4096];
+  reg lib: u32;                // that object
+  reg lx: u32;                 // the next character of the text
+  reg emit_at: u32;                // where the next action goes
+  proc emit(b: u8) {
+    movie[emit_at] = b;
+    emit_at = emit_at + 1;
+  }
+  proc emit16(v: u16) {
+    movie[emit_at] = v[7:0];
+    movie[emit_at + 1] = v[15:8];
+    emit_at = emit_at + 2;
+  }
+  proc emit32(v: u32) {
+    for i: u32 in 0..4 { movie[emit_at + i] = (v >> (i * 8)[4:0])[7:0]; }
+    emit_at = emit_at + 4;
+  }
+  proc patch(at: u32, v: u32) {
+    for i: u32 in 0..4 { movie[at + i] = (v >> (i * 8)[4:0])[7:0]; }
+  }
+  reg lib_k: u16;
+  proc keep_string(s: u32) {
+    var k: u32 = val[s + 1][63:32] & 4095;
+    for i: u32 in 0..4096 {
+      if lib_str[k[11:0]] == 0 { lib_str[k[11:0]] = s; }
+      if lib_str[k[11:0]] == s { lib_k = k[15:0]; return; }
+      k = (k + 1) & 4095;
+    }
+    halt(11);
+  }
+
+  // The token that is next.
+  reg k_kind: u3;
+  const K_END: u3 = 0;
+  const K_WORD: u3 = 1;        // k_value has its first 8 characters
+  const K_VALUE_: u3 = 2;      // a number, k_value
+  const K_TEXT: u3 = 3;
+  const K_SIGN: u3 = 4;        // k_value has its characters
+  const K_OWN: u3 = 5;         // $name, of which k_value is the number
+  reg k_value: u64;
+  reg k_ref: u32;              // the string of a word or a text
+  fn text_at(i: u32) -> u8 {
+    if three == 1 { return i < FLASH_CLASSES_BYTES ? FLASH_CLASSES[i] : (i - FLASH_CLASSES_BYTES < FLASH_SHOWN_CLASSES_BYTES ? FLASH_SHOWN_CLASSES[i - FLASH_CLASSES_BYTES] : 8'd0); }
+    return i < FLASH_LIBRARY_BYTES ? FLASH_LIBRARY[i] : 8'd0;
+  }
+  fn is_letter(c: u8) -> u1 { return (c | 0x20) - 0x61 < 26 || c == 0x5F; }
+  fn is_number(c: u8) -> u1 { return c - 0x30 < 10; }
+  fn after_space(from: u32) -> u32 {
+    var i: u32 = from;
+    var note: u1 = 0;
+    for k: u32 in 0..1048576 {
+      let c: u8 = text_at(i);
+      if c == 0x2F && text_at(i + 1) == 0x2F { note = 1; }
+      if c == 0 || (note == 0 && c > 32) { return i; }
+      if c == 10 { note = 0; }
+      i = i + 1;
+    }
+    return i;
+  }
+  fn word_end(from: u32) -> u32 {
+    for i: u32 in 0..256 { if is_letter(text_at(from + i)) == 0 && is_number(text_at(from + i)) == 0 { return from + i; } }
+    return from;
+  }
+  fn number_end(from: u32) -> u32 {
+    for i: u32 in 0..256 {
+      let c: u8 = text_at(from + i);
+      let minus: u1 = c == 0x2D && text_at(from + i - 1) == 0x65 && text_at(from + 1) != 0x78;
+      if is_letter(c) == 0 && is_number(c) == 0 && c != 0x2E && minus == 0 { return from + i; }
+    }
+    return from;
+  }
+  fn sign_length(at: u32) -> u32 {
+    let a: u8 = text_at(at);
+    let b: u8 = text_at(at + 1);
+    let c: u8 = text_at(at + 2);
+    if a == 0x2E { return b == 0x2E ? 3 : 1; }                                       // . ...
+    if a == b && (a == 0x3D || a == 0x3E) && c == a { return 3; }                    // === >>>
+    if a == 0x21 && b == 0x3D && c == 0x3D { return 3; }                             // !==
+    if b == 0x3D && (a == 0x3D || a == 0x21 || a == 0x3C || a == 0x3E || a == 0x2B || a == 0x2D || a == 0x2A || (three == 1 && (a == 0x2F || a == 0x7C || a == 0x26 || a == 0x25 || a == 0x5E))) { return 2; }
+    if a == b && (a == 0x26 || a == 0x7C || a == 0x2B || a == 0x2D || a == 0x3C || a == 0x3E) { return 2; }
+    return 1;
+  }
+  fn text_word(from: u32, n: u32) -> u64 {
+    var v: u64 = 0;
+    for i: u32 in 0..8 { if i < n { v = (v << 8) | zext(text_at(from + i), 64); } }
+    return v;
+  }
+  // The place in PRIMITIVES, whose names have commas between them, of a word of the text.
+  fn primitive_number(from: u32, end: u32) -> u32 {
+    var p: u32 = 0;
+    var n: u32 = 0;
+    var same_so_far: u1 = 1;
+    for i: u32 in 0..PRIMITIVE_BYTES {
+      let c: u8 = PRIMITIVES[i];
+      if c == 0x2C {
+        if same_so_far == 1 && from + p == end { return n; }
+        n = n + 1;
+        p = 0;
+        same_so_far = 1;
+      } else {
+        if from + p >= end || text_at(from + p) != c { same_so_far = 0; }
+        p = p + 1;
+      }
+    }
+    return 0xFFFF;
+  }
+  proc next_token() {
+    let at: u32 = after_space(lx);
+    let c: u8 = text_at(at);
+    lx = at;
+    tn = 0;
+    if c == 0 {
+      k_kind = K_END;
+    } else if is_letter(c) == 1 {
+      lx = word_end(at);
+      for i: u32 in 0..256 { if at + i < lx { put(zext(text_at(at + i), 16)); } }
+      intern();
+      k_kind = K_WORD;
+      k_ref = made;
+      k_value = text_word(at, lx - at);
+    } else if is_number(c) == 1 {
+      lx = number_end(at);
+      for i: u32 in 0..256 { if at + i < lx { put(zext(text_at(at + i), 16)); } }
+      intern();
+      k_kind = K_VALUE_;
+      k_value = text_at(at + 1) == 0x78 ? f64_from_int(0, radix_number(made, 2, 16)) : parse(made, 1);
+    } else if c == 0x27 {
+      quoted(at + 1);
+      intern();
+      k_kind = K_TEXT;
+      k_ref = made;
+    } else if c == 0x24 {
+      lx = word_end(at + 1);
+      k_kind = K_OWN;
+      k_value = zext(three == 1 ? primitive_number_3(at + 1, lx) : primitive_number(at + 1, lx), 64);
+      if k_value == 0xFFFF { halt(12); }
+    } else {
+      lx = at + sign_length(at);
+      k_kind = K_SIGN;
+      k_value = text_word(at, lx - at);
+    }
+  }
+  // The characters up to a '. After a \, n is the end of a line, r and t are likewise, q is ".
+  proc quoted(from: u32) {
+    var i: u32 = from;
+    for k: u32 in 0..65536 {
+      let c: u8 = text_at(i);
+      if c == 0x27 || c == 0 {
+        lx = i + 1;
+        return;
+      }
+      if c == 0x5C {
+        i = i + 1;
+        let e: u8 = text_at(i);
+        put(e == 0x6E ? 16'd10 : (e == 0x72 ? 16'd13 : (e == 0x74 ? 16'd9 : (e == 0x71 ? 16'h22 : (e == 0x62 ? 16'd8 : (e == 0x66 ? 16'd12 : zext(e, 16)))))));
+      } else {
+        put(zext(c, 16));
+      }
+      i = i + 1;
+    }
+  }
+  fn sign(v: u64) -> u1 { return k_kind == K_SIGN && k_value == v; }
+  fn is_key(v: u64) -> u1 { return k_kind == K_WORD && k_value == v; }
+  proc expect(v: u64) { if sign(v) == 1 { next_token(); } else { halt(13); } }
+
+  // What is still to be read: a stack of goals. To reach one is to read a token or two, and to set others.
+  mem goal: u5[1024];
+  mem goal_a: u32[1024];
+  mem goal_b: u32[1024];
+  reg goals: u32;
+  const G_BLOCK: u5 = 1;       // statements up to a }, or to the end of the text
+  const G_STATEMENT: u5 = 2;
+  const G_VAR: u5 = 3;         // the variables of `var`
+  const G_DROP: u5 = 4;        // the statement is an expression: drops its value
+  const G_CLOSE: u5 = 5;       // a sign, goal_a
+  const G_IF: u5 = 6;          // the condition is read
+  const G_ELSE: u5 = 7;        // the first statement is, and the jump over it is at goal_a
+  const G_PATCH: u5 = 8;       // the jump at goal_a goes here
+  const G_WHILE: u5 = 9;
+  const G_FOR_TEST: u5 = 10;
+  const G_FOR_STEP: u5 = 11;
+  const G_FOR_BODY: u5 = 12;
+  const G_LOOP: u5 = 13;       // the end of a loop, which goes on at goal_a
+  const G_RETURN: u5 = 14;
+  const G_EXPRESSION: u5 = 15; // whose signs all bind at least as strongly as goal_a says
+  const G_AFTER: u5 = 16;      // what can follow a value: . [] ()
+  const G_SIGNS: u5 = 17;      // what can follow an operand
+  const G_EMIT: u5 = 18;       // goal_a: an action, and in 15..8 another if not 0
+  const G_STORE: u5 = 19;      // the value goes to a register, goal_a, or for 256 to a property
+  const G_ITEMS: u5 = 20;      // values up to the sign goal_a, whose number, goal_b, goes in the action that follows
+  const G_MORE_ITEMS: u5 = 21;
+  const G_FIELDS: u5 = 22;     // names and values up to a }
+  const G_MORE_FIELDS: u5 = 23;
+  const G_THEN: u5 = 24;       // of a ? b : c, b is next
+  const G_OTHERWISE: u5 = 25;  // c is
+  const G_LOAD: u5 = 26;       // the value itself, where a place for one was read
+  const G_FUNCTION: u5 = 27;   // the end of a function whose action is at goal_a
+  const G_INDEX: u5 = 28;      // a[b]: b is read
+  const G_CALL: u5 = 29;       // the call follows when its values are read: 71, 72, 73, or 70 with its number in goal_b
+  const G_VARS: u5 = 30;       // a , may follow, and another variable
+  const G_GET: u5 = 31;
+  proc reach(g: u5, a: u32, b: u32) {
+    if goals >= 1020 { halt(14); return; }
+    goal[goals[9:0]] = g;
+    goal_a[goals[9:0]] = a;
+    goal_b[goals[9:0]] = b;
+    goals = goals + 1;
+  }
+  // What was read last: a value, which is the last operand, or the place of one.
+  reg spot: u32;              // 0 to 255 a register
+  const IS_VALUE: u32 = 256;
+  const IS_PROPERTY: u32 = 257;        // whose object and name are the last operands
+  const IS_NEW: u32 = 258;     // a function that `new` calls
+  proc load() {
+    if spot < 256 {
+      emit(0x75);
+      emit(spot[7:0]);
+    } else if spot == IS_PROPERTY {
+      emit(0x4E);
+    }
+    spot = IS_VALUE;
+  }
+  // The variables of the functions that are being read, one after another.
+  mem var_name: u32[1024];
+  reg vars_n: u32;
+  reg locals_from: u32;        // those of the innermost one
+  reg nesting: u32;              // how many functions are being read
+  reg loop_test: u32;          // where `continue` goes on
+  mem leave_at: u32[256];      // the jumps of `break`
+  reg leaves: u32;
+  reg leaves_from: u32;
+  fn local_register(s: u32) -> u32 {
+    for i: u32 in 0..256 {
+      if locals_from + i >= vars_n { return IS_VALUE; }
+      if var_name[(vars_n - 1 - i)[9:0]] == s { return vars_n - 1 - i - locals_from + 2; }
+    }
+    return IS_VALUE;
+  }
+  proc new_local(s: u32) {
+    if local_register(s) == IS_VALUE {
+      var_name[vars_n[9:0]] = s;
+      vars_n = vars_n + 1;
+    }
+  }
+  proc emit_string(s: u32) {
+    keep_string(s);
+    emit(0x77);
+    emit16(lib_k);
+  }
+  proc jump(op: u8, to: u32) {
+    emit(op);
+    emit32(to);
+  }
+  // How strongly a sign between two operands binds, and what it does.
+  fn binding(v: u64) -> u32 {
+    match v {
+      0x7C7C => { return 1; }                                 // ||
+      0x2626 => { return 2; }                                 // &&
+      0x7C => { return 3; }                                   // |
+      0x5E => { return 4; }                                   // ^
+      0x26 => { return 5; }                                   // &
+      0x3D3D | 0x213D | 0x3D3D3D | 0x213D3D => { return 6; }  // == != === !==
+      0x3C | 0x3E | 0x3C3D | 0x3E3D => { return 7; }          // < > <= >=
+      0x3C3C | 0x3E3E | 0x3E3E3E => { return 8; }             // << >> >>>
+      0x2B | 0x2D => { return 9; }                            // + -
+      0x2A | 0x2F | 0x25 => { return 10; }                    // * / %
+      _ => { return 0; }
+    }
+  }
+  fn action_of(v: u64) -> u32 {
+    match v {
+      0x7C => { return 0x61; }
+      0x5E => { return 0x62; }
+      0x26 => { return 0x60; }
+      0x3D3D => { return 0x49; }
+      0x213D => { return 0x1249; }
+      0x3D3D3D => { return 0x66; }
+      0x213D3D => { return 0x1266; }
+      0x3C => { return 0x48; }
+      0x3E => { return 0x67; }
+      0x3C3D => { return 0x1267; }
+      0x3E3D => { return 0x1248; }
+      0x3C3C => { return 0x63; }
+      0x3E3E => { return 0x64; }
+      0x3E3E3E => { return 0x65; }
+      0x2B => { return 0x47; }
+      0x2D => { return 0x0B; }
+      0x2A => { return 0x0C; }
+      0x2F => { return 0x0D; }
+      _ => { return 0x3F; }
+    }
+  }
+  proc emit_action(a: u32) {
+    emit(a[7:0]);
+    if a[15:8] != 0 { emit(a[15:8]); }
+  }
+  proc start_function() {
+    // function name(a, b, ...rest) { }: the name is of an outermost one, and is read already.
+    let at: u32 = emit_at;
+    reach(G_FUNCTION, at, locals_from);
+    reach(G_BLOCK, 0, 0);
+    emit(0x74);
+    emit(0);
+    emit(0);
+    emit(0);
+    emit32(0);
+    locals_from = vars_n;
+    nesting = nesting + 1;
+    expect(0x28);
+    for i: u32 in 0..64 {
+      if sign(0x29) == 0 && doing != HALT {
+        if sign(0x2E2E2E) == 1 {
+          next_token();
+          movie[at + 2] = 4;
+        } else {
+          movie[at + 1] = movie[at + 1] + 1;
+        }
+        new_local(k_ref);
+        next_token();
+        if sign(0x2C) == 1 { next_token(); }
+      }
+    }
+    expect(0x29);
+    expect(0x7B);
+  }
+  proc end_function(at: u32, from: u32) {
+    let n: u32 = vars_n - locals_from + 2;
+    movie[at + 3] = n[7:0];
+    patch(at + 4, emit_at);
+    vars_n = locals_from;
+    locals_from = from;
+    nesting = nesting - 1;
+    spot = IS_VALUE;
+  }
+  proc statement() {
+    if sign(0x7B) == 1 {
+      next_token();
+      reach(G_BLOCK, 0, 0);
+    } else if sign(0x3B) == 1 {
+      next_token();
+    } else if is_key(0x766172) == 1 {                           // var
+      next_token();
+      reach(G_CLOSE, 0x3B, 0);
+      reach(G_VAR, 0, 0);
+    } else if is_key(0x6966) == 1 {                             // if
+      next_token();
+      expect(0x28);
+      reach(G_IF, 0, 0);
+      reach(G_CLOSE, 0x29, 0);
+      reach(G_EXPRESSION, 0, 0);
+    } else if is_key(0x7768696C65) == 1 {                       // while
+      next_token();
+      expect(0x28);
+      start_loop();
+      loop_test = emit_at;
+      reach(G_WHILE, emit_at, 0);
+      reach(G_CLOSE, 0x29, 0);
+      reach(G_EXPRESSION, 0, 0);
+    } else if is_key(0x666F72) == 1 {                           // for
+      next_token();
+      expect(0x28);
+      start_loop();
+      reach(G_FOR_TEST, 0, 0);
+      reach(G_STATEMENT, 0, 0);
+    } else if is_key(0x72657475726E) == 1 {                     // return
+      next_token();
+      reach(G_RETURN, 0, 0);
+      if sign(0x3B) == 1 {
+        emit(0x6E);
+        emit(0);
+      } else {
+        reach(G_EXPRESSION, 0, 0);
+      }
+    } else if is_key(0x627265616B) == 1 {                       // break
+      next_token();
+      expect(0x3B);
+      leave_at[leaves[7:0]] = emit_at + 1;
+      leaves = leaves + 1;
+      jump(0x7A, 0);
+    } else if is_key(0x636F6E74696E7565) == 1 {                 // continue
+      next_token();
+      expect(0x3B);
+      jump(0x7A, loop_test);
+    } else if is_key(0x66756E6374696F6E) == 1 {                 // function
+      next_token();
+      emit(0x7F);
+      emit_string(k_ref);
+      next_token();
+      reach(G_DROP, 0, 0);
+      reach(G_EMIT, 0x7E, 0);
+      start_function();
+    } else {
+      reach(G_CLOSE, 0x3B, 0);
+      reach(G_DROP, 0, 0);
+      reach(G_EXPRESSION, 0, 0);
+    }
+  }
+  mem outer_test: u32[64];
+  mem outer_leaves: u32[64];
+  reg loops: u32;
+  proc start_loop() {
+    outer_test[loops[5:0]] = loop_test;
+    outer_leaves[loops[5:0]] = leaves_from;
+    loops = loops + 1;
+    leaves_from = leaves;
+  }
+  proc end_loop(again_at: u32) {
+    jump(0x7A, again_at);
+    for i: u32 in 0..256 { if leaves_from + i < leaves { patch(leave_at[(leaves_from + i)[7:0]], emit_at); } }
+    leaves = leaves_from;
+    loops = loops - 1;
+    loop_test = outer_test[loops[5:0]];
+    leaves_from = outer_leaves[loops[5:0]];
+  }
+  proc operand() {
+    spot = IS_VALUE;
+    if k_kind == K_VALUE_ {
+      let v: u64 = k_value;
+      if f64_eq(f64_from_i32(wrap(v)), v) == 1 {
+        emit(0x78);
+        emit32(wrap(v));
+      } else {
+        emit(0x79);
+        emit32(v[31:0]);
+        emit32(v[63:32]);
+      }
+      next_token();
+    } else if k_kind == K_TEXT {
+      emit_string(k_ref);
+      next_token();
+      reach(G_AFTER, 0, 0);
+    } else if k_kind == K_OWN {
+      reach(G_AFTER, 0, 0);
+      reach(G_CALL, 0x70, k_value[31:0]);
+      next_token();
+      reach(G_ITEMS, 0x29, 0);
+      expect(0x28);
+    } else if k_kind == K_WORD {
+      operand_word();
+    } else {
+      match k_value {
+        0x28 => {                                             // (
+          next_token();
+          reach(G_AFTER, 0, 0);
+          reach(G_CLOSE, 0x29, 0);
+          reach(G_EXPRESSION, 0, 0);
+        }
+        0x5B => {                                             // [
+          next_token();
+          reach(G_AFTER, 0, 0);
+          reach(G_CALL, 0x6D, 0);
+          reach(G_ITEMS, 0x5D, 0);
+        }
+        0x7B => {                                             // {
+          next_token();
+          reach(G_FIELDS, 0, 0);
+        }
+        0x2D => {                                             // -
+          next_token();
+          reach(G_EMIT, 0x6F, 0);
+          reach(G_EXPRESSION, 11, 0);
+        }
+        0x21 => {                                             // !
+          next_token();
+          reach(G_EMIT, 0x12, 0);
+          reach(G_EXPRESSION, 11, 0);
+        }
+        0x7E => {                                             // ~
+          next_token();
+          emit(0x78);
+          emit32(0xFFFFFFFF);
+          reach(G_EMIT, 0x62, 0);
+          reach(G_EXPRESSION, 11, 0);
+        }
+        _ => { halt(15); }
+      }
+    }
+  }
+  proc operand_word() {
+    let s: u32 = k_ref;
+    let v: u64 = k_value;
+    next_token();
+    match v {
+      0x66756E6374696F6E => { start_function(); }             // function
+      0x6E6577 => {                                           // new
+        // new Name(...), where a . may be in the name.
+        reach(G_AFTER, IS_NEW, 0);
+        reach(G_EXPRESSION, 12, 0);
+      }
+      0x74686973 => {                                         // this
+        spot = 1;
+        reach(G_AFTER, 0, 0);
+      }
+      0x61726763 => { spot = 0; }                            // argc
+      0x74727565 => { emit(0x6E); emit(3); }                  // true
+      0x66616C7365 => { emit(0x6E); emit(2); }                // false
+      0x6E756C6C => { emit(0x6E); emit(1); }                  // null
+      0x756E646566696E65 => { emit(0x6E); emit(0); }          // undefined
+      _ => {
+        spot = local_register(s);
+        if spot == IS_VALUE {
+          emit(0x7F);
+          emit_string(s);
+          spot = IS_PROPERTY;
+        }
+        reach(G_AFTER, 0, 0);
+      }
+    }
+  }
+  // After an operand. `new` takes only the names before the first (.
+  proc after_operand(new: u32) {
+    if new == IS_NEW {
+      load();
+      reach(G_AFTER, 0, 0);
+      if sign(0x28) == 1 {
+        next_token();
+        reach(G_CALL, 0x73, 0);
+        reach(G_ITEMS, 0x29, 0);
+      } else {
+        halt(16);
+      }
+      return;
+    }
+    if sign(0x2E) == 1 {                                      // .
+      load();
+      next_token();
+      emit_string(k_ref);
+      next_token();
+      spot = IS_PROPERTY;
+      reach(G_AFTER, 0, 0);
+    } else if sign(0x5B) == 1 {                               // [
+      load();
+      next_token();
+      reach(G_AFTER, 0, 0);
+      reach(G_INDEX, 0, 0);
+      reach(G_CLOSE, 0x5D, 0);
+      reach(G_EXPRESSION, 0, 0);
+    } else if sign(0x28) == 1 && (goals == 0 || goal[(goals - 1)[9:0]] != G_SIGNS || goal_a[(goals - 1)[9:0]] != 12) {
+      next_token();
+      let of_object: u1 = spot == IS_PROPERTY;
+      if of_object == 0 { load(); }
+      reach(G_AFTER, 0, 0);
+      reach(G_CALL, of_object == 1 ? 0x71 : 0x72, 0);
+      reach(G_ITEMS, 0x29, 0);
+    } else if sign(0x2B2B) == 1 || sign(0x2D2D) == 1 {        // ++ --
+      let r: u8 = spot[7:0];
+      if spot >= 256 { halt(17); }
+      emit(0x75);
+      emit(r);
+      emit(0x75);
+      emit(r);
+      emit(k_value == 0x2B2B ? 0x50 : 0x51);
+      emit(0x76);
+      emit(r);
+      emit(0x17);
+      spot = IS_VALUE;
+      next_token();
+    }
+  }
+  proc signs(least: u32) {
+    if least == 0 && k_kind == K_SIGN {
+      if k_value == 0x3D {                                    // =
+        next_token();
+        reach(G_STORE, spot, 0);
+        reach(G_EXPRESSION, 0, 0);
+        return;
+      }
+      if k_value == 0x2B3D || k_value == 0x2D3D || k_value == 0x2A3D {       // += -= *=
+        let r: u32 = spot;
+        let op: u32 = action_of(k_value >> 8);
+        if spot >= 256 { halt(18); }
+        load();
+        next_token();
+        reach(G_STORE, r, 0);
+        reach(G_EMIT, op, 0);
+        reach(G_EXPRESSION, 0, 0);
+        return;
+      }
+      if k_value == 0x3F {                                    // ?
+        load();
+        next_token();
+        reach(G_THEN, emit_at + 1, 0);
+        jump(0x7B, 0);
+        reach(G_EXPRESSION, 0, 0);
+        return;
+      }
+    }
+    load();
+    let p: u32 = k_kind == K_SIGN ? binding(k_value) : 0;
+    if p == 0 || p < least { return; }
+    let v: u64 = k_value;
+    next_token();
+    reach(G_SIGNS, least, 0);
+    if p <= 2 {
+      reach(G_PATCH, emit_at + 1, 0);
+      jump(p == 1 ? 0x7D : 0x7C, 0);
+    } else {
+      reach(G_EMIT, action_of(v), 0);
+    }
+    reach(G_EXPRESSION, p + 1, 0);
+  }
+  proc compile_step() {
+    if goals == 0 {
+      emit(0);
+      doing = CLASSES;
+      return;
+    }
+    let i: u32 = goals - 1;
+    let a: u32 = goal_a[i[9:0]];
+    let b: u32 = goal_b[i[9:0]];
+    goals = i;
+    match goal[i[9:0]] {
+      G_BLOCK => {
+        if k_kind == K_END {
+          if nesting != 0 || goals != 0 { halt(19); }
+        } else if sign(0x7D) == 1 {
+          // The } of a function is not followed by a statement of its own.
+          next_token();
+        } else {
+          reach(G_BLOCK, 0, 0);
+          reach(G_STATEMENT, 0, 0);
+        }
+      }
+      G_STATEMENT => { statement(); }
+      G_VAR => {
+        let s: u32 = k_ref;
+        next_token();
+        reach(G_VARS, 0, 0);
+        if nesting == 0 {
+          emit(0x7F);
+          emit_string(s);
+          reach(G_DROP, 0, 0);
+          reach(G_EMIT, 0x7E, 0);
+          reach(G_EXPRESSION, 0, 0);
+          expect(0x3D);
+        } else {
+          new_local(s);
+          if sign(0x3D) == 1 {
+            next_token();
+            reach(G_DROP, 0, 0);
+            reach(G_STORE, local_register(s), 0);
+            reach(G_EXPRESSION, 0, 0);
+          }
+        }
+      }
+      G_VARS => {
+        if sign(0x2C) == 1 {
+          next_token();
+          reach(G_VAR, 0, 0);
+        }
+      }
+      G_DROP => { emit(0x17); }
+      G_CLOSE => { expect(zext(a, 64)); }
+      G_IF => {
+        reach(G_ELSE, emit_at + 1, 0);
+        jump(0x7B, 0);
+        reach(G_STATEMENT, 0, 0);
+      }
+      G_ELSE => {
+        if is_key(0x656C7365) == 1 {                            // else
+          next_token();
+          reach(G_PATCH, emit_at + 1, 0);
+          jump(0x7A, 0);
+          reach(G_STATEMENT, 0, 0);
+        }
+        patch(a, emit_at);
+      }
+      G_PATCH => { patch(a, emit_at); }
+      G_WHILE => {
+        leave_at[leaves[7:0]] = emit_at + 1;
+        leaves = leaves + 1;
+        jump(0x7B, 0);
+        reach(G_LOOP, a, 0);
+        reach(G_STATEMENT, 0, 0);
+      }
+      G_FOR_TEST => {
+        reach(G_FOR_STEP, emit_at, 0);
+        reach(G_CLOSE, 0x3B, 0);
+        reach(G_EXPRESSION, 0, 0);
+      }
+      G_FOR_STEP => {
+        leave_at[leaves[7:0]] = emit_at + 1;
+        leaves = leaves + 1;
+        jump(0x7B, 0);
+        reach(G_FOR_BODY, emit_at + 1, a);
+        jump(0x7A, 0);
+        loop_test = emit_at;
+        reach(G_CLOSE, 0x29, 0);
+        reach(G_DROP, 0, 0);
+        reach(G_EXPRESSION, 0, 0);
+      }
+      G_FOR_BODY => {
+        jump(0x7A, b);
+        patch(a, emit_at);
+        reach(G_LOOP, loop_test, 0);
+        reach(G_STATEMENT, 0, 0);
+      }
+      G_LOOP => { end_loop(a); }
+      G_RETURN => {
+        emit(0x3E);
+        expect(0x3B);
+      }
+      G_EXPRESSION => {
+        reach(G_SIGNS, a, 0);
+        operand();
+      }
+      G_AFTER => { after_operand(a); }
+      G_SIGNS => { signs(a); }
+      G_EMIT => {
+        emit_action(a);
+        spot = IS_VALUE;
+      }
+      G_STORE => {
+        if a < 256 {
+          emit(0x76);
+          emit(a[7:0]);
+        } else if a == IS_PROPERTY {
+          emit(0x7E);
+        } else {
+          halt(20);
+        }
+        spot = IS_VALUE;
+      }
+      G_ITEMS => {
+        items = b;
+        if sign(zext(a, 64)) == 1 {
+          next_token();
+        } else {
+          reach(G_MORE_ITEMS, a, b + 1);
+          reach(G_EXPRESSION, 0, 0);
+        }
+      }
+      G_MORE_ITEMS => {
+        if sign(0x2C) == 1 { next_token(); }
+        reach(G_ITEMS, a, b);
+      }
+      G_CALL => {
+        emit(a[7:0]);
+        emit(items[7:0]);
+        if a == 0x70 { emit16(b[15:0]); }
+        spot = IS_VALUE;
+      }
+      G_FIELDS => {
+        if sign(0x7D) == 1 {
+          next_token();
+          emit(0x78);
+          emit32(b);
+          emit(0x43);
+          spot = IS_VALUE;
+        } else {
+          emit_string(k_ref);
+          next_token();
+          expect(0x3A);
+          reach(G_MORE_FIELDS, 0, b + 1);
+          reach(G_EXPRESSION, 0, 0);
+        }
+      }
+      G_MORE_FIELDS => {
+        if sign(0x2C) == 1 { next_token(); }
+        reach(G_FIELDS, 0, b);
+      }
+      G_THEN => {
+        expect(0x3A);
+        reach(G_OTHERWISE, emit_at + 1, 0);
+        jump(0x7A, 0);
+        patch(a, emit_at);
+        reach(G_EXPRESSION, 0, 0);
+      }
+      G_OTHERWISE => {
+        patch(a, emit_at);
+        spot = IS_VALUE;
+      }
+      G_FUNCTION => { end_function(a, b); }
+      G_INDEX => { spot = IS_PROPERTY; }
+      _ => { halt(21); }
+    }
+  }
+  reg items: u32;
+
+  // The actions of the library's own.
+  proc pop_answer(n: u32) {
+    drop(n);
+    push(T_OUT);
+  }
+  const T_OUT: u32 = 52;
+  proc run_library(op: u8) {
+    let n: u32 = zext(movie[act + 1], 32);
+    let to: u32 = le32(act + 1);
+    ready = 1;
+    match op {
+      0x6D => {
+        if n * 6 + 1024 > free_end - free_at { need(n * 6 + 1024); return; }
+        make_array();
+        let list: u32 = made;
+        for i: u32 in 0..256 { if i < n { push_element(list, top(n - 1 - i)); } }
+        set(T_OUT, OBJ, zext(list, 64));
+        pc = act + 2;
+        pop_answer(n);
+      }
+      0x6E => {
+        pc = act + 2;
+        if n == 0 { push(0); } else if n == 1 { set(sp, NULL, 0); sp = sp + 1; } else { push_bool(n[0]); }
+      }
+      0x6F => {
+        to_number(top(0));
+        if ready == 1 { answer(1, f64_neg(val[top(0)])); }
+      }
+      0x70 => {
+        pc = act + 4;
+        again = 0;
+        set(T_OUT, UNDEF, 0);
+        called = 0;
+        primitive(le16(act + 2), sp - n);
+        if again == 0 && ready == 1 && doing != MAKE_ROOM && doing != HALT && called == 0 { pop_answer(n); }
+      }
+      0x71 => {
+        // An array or the library itself has the methods that these calls are for, or an object of a script.
+        pc = act + 2;
+        let object: u32 = top(n + 1);
+        let name: u32 = ref(top(n));
+        object_or_bare(object);
+        let o: u32 = made;
+        set(T_THIS, OBJ, zext(self_of(o), 64));
+        if (phase & 1) == 0 {
+          search(o, key_of(name), 1);
+          if hit == GETTER { call_getter(R_VALUE, T_KEEP + 31, 1); return; }
+          if hit == RESOLVER { call_resolver(name, R_VALUE, T_KEEP + 31, 1); return; }
+          if hit == NOTHING { hit_undefined(); }
+          copy(T_KEEP + 31, T_HIT);
+        }
+        call_up(T_KEEP + 31, hit_depth == 0 ? 8'd1 : hit_depth, n, n + 2, 0);
+      }
+      0x72 => {
+        pc = act + 2;
+        set(T_THIS, UNDEF, 0);
+        call_up(top(n), 0, n, n + 1, 0);
+      }
+      0x73 => {
+        pc = act + 2;
+        copy(T_C, top(n));
+        if tag[T_C] != OBJ || is_function(ref(T_C)) == 0 {
+          drop(n + 1);
+          push(0);
+        } else {
+          make_instance(ref(T_C));
+          call_up(T_C, 1, n, n + 1, 1);
+        }
+      }
+      0x74 => {
+        if free_end - free_at < 1024 { need(SPARE); return; }
+        make(BLOCK, 6);
+        let b: u32 = made;
+        set(b + 1, RAW, cat(le32(act + 4), act + 8));
+        set(b + 2, RAW, zext(cat(8'd0, movie[act + 1], 8'd0, movie[act + 2], movie[act + 3], 8'd0), 64));
+        set(b + 3, UNDEF, 0);
+        set(b + 4, UNDEF, 0);
+        set(b + 5, UNDEF, 0);
+        make_function(b);
+        set(made + 1, RAW, 0x200 | zext(N_FUNCTION, 64));
+        set(sp, OBJ, zext(made, 64));
+        sp = sp + 1;
+        pc = le32(act + 4);
+      }
+      0x75 => {
+        // A clip's object is not made a reference to the clip.
+        pc = act + 2;
+        copy(sp, regs + n);
+        sp = sp + 1;
+      }
+      0x76 => {
+        pc = act + 2;
+        copy(regs + n, top(0));
+      }
+      0x77 => {
+        pc = act + 3;
+        push_string(lib_str[le16(act + 1)[11:0]]);
+      }
+      0x78 => {
+        pc = act + 5;
+        push_int(to);
+      }
+      0x79 => {
+        pc = act + 9;
+        push_num(cat(le32(act + 5), to));
+      }
+      0x7A => { pc = to; }
+      0x7B => {
+        pc = truth(top(0)) == 1 ? act + 5 : to;
+        drop(1);
+      }
+      0x7C => { if truth(top(0)) == 1 { pc = act + 5; drop(1); } else { pc = to; } }
+      0x7D => { if truth(top(0)) == 0 { pc = act + 5; drop(1); } else { pc = to; } }
+      0x7E => {
+        key_operand(top(1));
+        let k: u32 = made;
+        object_or_bare(top(2));
+        copy(T_OUT, top(0));
+        set_member(made, k, top(0));
+        if ready == 1 && again == 0 { copy(top(2), T_OUT); drop(2); }
+      }
+      0x7F => {
+        set(sp, OBJ, zext(lib, 64));
+        sp = sp + 1;
+      }
+      _ => { halt(22); }
+    }
+  }
+  reg called: u1;              // a primitive called a function, whose result is the primitive's
+  // Calls a function with the last n operands, the first first, and drops m.
+  proc call_up(f_at: u32, depth_: u8, n: u32, m: u32, new: u1) {
+    copy(T_A, f_at);
+    arguments(top(n - 1), n);
+    c_new = new;
+    drop(m);
+    call(T_A, depth_, new == 1 ? R_NEW : R_PUSH, 0, 0);
+  }
+}

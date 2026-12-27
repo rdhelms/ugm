@@ -2,7 +2,7 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { DescriptionError, Machine } from '../src/index.ts';
+import { elaborate, DescriptionError, Machine } from '../src/index.ts';
 import { inline } from './load.ts';
 
 // Evaluates `expr` of width `width` (with the given extra declarations) in a tick and returns the result.
@@ -202,6 +202,22 @@ test('a value of a table\'s list may be repeated a constant number of times', ()
     component t { inst a: c; inst b: c(N = 0); }`, 't');
   assert.deepEqual(d.tables.map((x) => [x.name, x.values]), [['c(N=2).T', [1n, 0n, 0n, 7n]], ['c(N=0).T', [1n, 7n]]]);
   rejects('component t { const T: u8[3] = [1; 2, 2; 2]; mem m: u8[3] = T; }', /declares 3 values but lists 4/);
+});
+
+test('"extend" gives a component more members, which it has after its own, wherever it is written', () => {
+  const sources = (a: string, b: string) => [{ file: 'a.ugm', text: a }, { file: 'b.ugm', text: b }];
+  const more = 'extend c { const BY: u8 = 3; reg twice: u8; fn doubled(v: u8) -> u8 { return v + v; } }';
+  const whole = 'component c(FROM: u8 = 1) { reg n: u8 = FROM; tick { n = n + BY; twice = doubled(n); } }';
+  for (const list of [sources(whole, more), sources(more, whole)]) {
+    const d = elaborate(list, 'c');
+    assert.deepEqual(d.regs.map((r) => r.path), ['n', 'twice']);
+    const m = new Machine(d);
+    m.step();
+    assert.deepEqual([m.reg('n'), m.reg('twice')], [4n, 8n]);
+  }
+  rejects('extend gone { reg n: u8; }', /no component named "gone" to extend/);
+  rejects('component c(S: u8 = 1) { reg n: u8; } component m = c(S = 5); extend m { reg k: u8; }', /"m" is a model/, 'c');
+  rejects('component t { reg n: u8; } extend t { reg n: u8; }', /declared more than once|already/);
 });
 
 test('a model is a component with some of its parameters set, and its instances are instances of that component', () => {
