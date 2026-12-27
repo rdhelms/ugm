@@ -12,6 +12,7 @@ import type { Pos } from '../src/syntax.ts';
 import type { PixelShape } from '../src/ir.ts';
 import type { Message, Plan } from '../src/together.ts';
 import type { Manifest } from './together.ts';
+import type { KeptGiven, Play } from './plays.ts';
 
 // A save state: a Session snapshot, and which Session of which description it was taken in.
 export type SaveState = {
@@ -25,6 +26,7 @@ export type SaveState = {
   drives?: Drives; // absent: every removable medium was the one that the page loaded before the first tick
   // The SHA-256 of the content of each medium that the machine reads in parts (src/ir.ts, Storage), which is not in the state.
   media?: Record<string, string>;
+  given?: KeptGiven; // what the machine was given up to this state; absent: a UGM that did not keep it made the state
 };
 
 // The id of the disk in each removable medium's place (host.ts, `removable`), by the storage's name; null: none, or one
@@ -136,10 +138,13 @@ export type ToRunner =
   | { t: 'run' }
   | { t: 'pause' }
   | { t: 'step'; ticks: number; untilFrame: boolean }
+  // Answered with 'ready', once the machine has taken all that the page sent before it. of: the opening that it is about.
+  | { t: 'ready'; of: number }
   | { t: 'speed'; factor: number | null } // null: as fast as the host can run
   | { t: 'input'; name: string; value: bigint }
-  // disk: the id of a removable medium's content.
-  | { t: 'load'; name: string; bytes: FileBytes; disk: string | null }
+  // disk: the id of a removable medium's content. mine: a medium's content is not what the game's files make it: the machine
+  // wrote on it, or the person gave another, so that no one else's machine starts with it.
+  | { t: 'load'; name: string; bytes: FileBytes; disk: string | null; mine: boolean }
   // Takes out what is in a removable medium's place, and puts a disk there (null: none). A disk that has been in the machine
   // since it opened holds what it held when it was taken out, whatever `bytes` is.
   | { t: 'change'; name: string; disk: { id: string; bytes: FileBytes } | null }
@@ -155,6 +160,14 @@ export type ToRunner =
   // Starts the Session again from the state it started in and makes the recording's loads and inputs at their ticks,
   // up to the tick at which it ended (runner.ts, replay), and answers with 'replayed'.
   | { t: 'replay'; recording: Recording }
+  // Plays (plays.ts). 'given' asks for what the machine was given since its first tick, and is answered with 'given'. 'watch'
+  // starts the machine again as it started and gives it the play, at the speed that it runs at; the person's own inputs are
+  // not taken, and what the machine writes is not kept. It is answered with 'watched' once the play has ended, where the
+  // machine then pauses, or with 'not-watched' when the machine did not start as the play did. The machine is the person's
+  // from where it is once 'take-over' says so, or once it runs on from the end of the play or is changed.
+  | { t: 'given' }
+  | { t: 'watch'; play: Play }
+  | { t: 'take-over' }
   // Asks which registers and memories have changed since the last 'activity' (or since the description opened), and
   // answers with 'activity'.
   | { t: 'activity' }
@@ -309,8 +322,10 @@ export type FromRunner =
   // time: the frame's time by the machine's clock, at the speed it runs at (ms), for the page to show it at (steps.ts); null
   // for a frame to be shown at once.
   | { t: 'frame'; name: string; time: number | null; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
+  | { t: 'ready'; of: number }
   // advancing: the machine is running or stepping, so the worker spends its time running ticks.
-  | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; fitted: number; room: RoomStatus | null; rewind: RewindStatus | null } // fitted: how many times the machine's module has been fitted to what it does (fitter.ts)
+  // watching: whether the machine is still a play's (see 'watch').
+  | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; fitted: number; room: RoomStatus | null; rewind: RewindStatus | null; watching: boolean } // fitted: how many times the machine's module has been fitted to what it does (fitter.ts)
   // The machine changed the content of a save or media memory; disk: the id of a removable medium's content.
   | { t: 'save'; name: string; bytes: Uint8Array; disk: string | null }
   | { t: 'drives'; drives: DriveStatus[] } // sent when it differs from the last
@@ -319,6 +334,10 @@ export type FromRunner =
   // A replay has reached the tick at which its recording ended: the state the recording ended in, and the state the
   // Session is in.
   | { t: 'replayed'; end: Recording['end']; tick: number; hash: string }
+  // end: of a play that ends where the machine is.
+  | { t: 'given'; given: KeptGiven; end: Play['end'] }
+  | { t: 'watched'; same: boolean } // same: the machine's picture is the one that the play ended with
+  | { t: 'not-watched'; why: string }
   | { t: 'snapshot'; state: SaveState; left: boolean }
   // manifest: null when the description cannot be played together, and why. digestMs: how long a digest of the state
   // took here, for the plan's digestEvery.

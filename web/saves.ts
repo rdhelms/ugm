@@ -18,7 +18,7 @@ const LIST = 'ugm-saves.json';
 const FORMAT = 1;
 
 // What the app keeps of a game (app.ts, Game).
-export type SavedGame = { id: string; name: string; machine: string; setup: string; root: string; files: string[]; opened: number; served?: string; changed?: Changed };
+export type SavedGame = { id: string; name: string; machine: string; setup: string; root: string; files: string[]; opened: number; served?: string; changed?: Changed; apart?: 'taken' | 'afresh' };
 
 // A value as it is packed: plain data as it is, and in the place of
 //   bytes that are all of a source:  { packed: 'source', source }
@@ -131,9 +131,9 @@ export async function readSaves(file: FileBytes): Promise<Packed[]> {
   if (format !== FORMAT) fail('a newer UGM made it: load this page again, and then open it');
   if (!Array.isArray(games)) fail('it is damaged');
   for (const g of games) {
-    const { id, name, machine, setup, root, files, opened, served, changed } = g?.game ?? fail('it is damaged');
+    const { id, name, machine, setup, root, files, opened, served, changed, apart } = g?.game ?? fail('it is damaged');
     if (changed !== undefined) parseChanged(changed);
-    if (!isHash(id, 32) || ![name, machine, setup, root, g.command].every(isText) || !Number.isFinite(opened) || !(served === undefined || isText(served)) || !(g.opens === null || isText(g.opens))
+    if (!isHash(id, 32) || ![name, machine, setup, root, g.command].every(isText) || !Number.isFinite(opened) || !(served === undefined || isText(served)) || !(apart === undefined || apart === 'taken' || apart === 'afresh') || !(g.opens === null || isText(g.opens))
       || !Array.isArray(files) || !files.every((f) => isHash(f, 64)) || !Array.isArray(g.sources) || !g.sources.every((s) => isHash(s?.sha256, 64) && isText(s.name))
       || !Array.isArray(g.values) || !g.values.every((v) => isText(v?.key) && KEYS.test(v.key))) fail('it is damaged');
   }

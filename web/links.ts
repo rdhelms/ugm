@@ -4,7 +4,7 @@
 import { inflated } from './zip.ts';
 
 export const LONGEST = 32_000; // the most characters of a link: programs that carry messages cut or refuse longer ones
-const MOST = 2 ** 22; // the most bytes that a link may hold once it is inflated
+export const MOST = 2 ** 22; // the most bytes that a link may hold once it is inflated
 export const DAMAGED = 'it is damaged, or only part of it was copied';
 
 const toText = (bytes: Uint8Array): string => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');

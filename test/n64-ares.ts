@@ -3,13 +3,13 @@
 
 import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ARES_REVISION, DONE, LOG, LOGGED, TIMED, TIMES, type Logs, type Run } from '../checks/n64-ares.ts';
 import { startRom } from '../checks/n64-start-rom.ts';
 import { FRAME, STATE, testCard } from '../checks/n64-test-card.ts';
-import { sha256 } from '../src/sha256.ts';
-import { aresFolder, type AresConsole } from './ares.ts';
+import type { AresConsole } from './ares.ts';
 import { DRAWING_HEADERS, DRAWING_UNITS } from './rdp-ares.ts';
 import { aresNintendo64 } from './vr4300-ares.ts';
 
@@ -23,16 +23,23 @@ export const N64: AresConsole = {
   include: DRAWING_HEADERS,
 };
 
+// The files that a run reads, in a folder of its own: runs go on at the same time, and one that reads a file while another
+// writes it over finds it empty.
+function filesOf(cartridge: Uint8Array): { roms: [cartridge: string, start: string]; remove: () => void } {
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-n64-ares-'));
+  const roms: [string, string] = [join(dir, 'cartridge.rom'), join(dir, 'start.rom')];
+  writeFileSync(roms[0], cartridge);
+  writeFileSync(roms[1], startRom());
+  return { roms, remove: () => rmSync(dir, { recursive: true }) };
+}
+
 // What ares's console logs in a run.
-export function aresLogs(exe: string, run: Run, k: number): Logs {
-  const dir = join(aresFolder(N64), 'runs');
-  mkdirSync(dir, { recursive: true });
-  const [rom, start] = [join(dir, `run${k}.rom`), join(dir, 'start.rom')];
-  writeFileSync(rom, run.rom());
-  writeFileSync(start, startRom());
+export function aresLogs(exe: string, run: Run): Logs {
+  const { roms, remove } = filesOf(run.rom());
   const given = { pal: Number(!!run.pal), eeprom: run.eeprom ?? 0, ram: run.save === 'ram' ? 131072 : 0, flash: run.save === 'flash' ? 131072 : 0,
     log: LOG, times: TIMES, done: DONE, logged: LOGGED, timed: TIMED, ...Object.fromEntries((run.pads ?? []).map((held, n) => [`pad${n + 1}`, held])) };
-  const got = execFileSync(exe, [rom, start, ...Object.entries(given).map(([name, v]) => `${name}=${v}`)], { maxBuffer: 1 << 24, stdio: ['ignore', 'pipe', 'pipe'] });
+  const got = execFileSync(exe, [...roms, ...Object.entries(given).map(([name, v]) => `${name}=${v}`)], { maxBuffer: 1 << 24, stdio: ['ignore', 'pipe', 'pipe'] });
+  remove();
   const words = new Uint32Array(got.buffer.slice(got.byteOffset, got.byteOffset + got.length));
   return { log: words.slice(0, LOGGED), times: words.slice(LOGGED) };
 }
@@ -40,16 +47,12 @@ export function aresLogs(exe: string, run: Run, k: number): Logs {
 // The dots of a picture that ares's console shows of a cartridge, which `asked` names as n64-ares-oracle.cpp has it; null where
 // this host has no Vulkan driver that can run it.
 export async function aresPicture(exe: string, cartridge: Uint8Array, asked: Record<string, number>): Promise<Uint32Array | null> {
-  const dir = join(aresFolder(N64), 'runs');
-  mkdirSync(dir, { recursive: true });
-  const [rom, start] = [join(dir, `${sha256(cartridge)}.rom`), join(dir, 'start.rom')];
-  writeFileSync(rom, cartridge);
-  writeFileSync(start, startRom());
+  const { roms, remove } = filesOf(cartridge);
   const { status, stdout, stderr } = await new Promise<{ status: unknown; stdout: Buffer; stderr: Buffer }>((done) => {
-    execFile(exe, [rom, start, ...Object.entries(asked).map(([name, v]) => `${name}=${v}`)], { encoding: 'buffer', maxBuffer: 1 << 24, timeout: 300000 },
+    execFile(exe, [...roms, ...Object.entries(asked).map(([name, v]) => `${name}=${v}`)], { encoding: 'buffer', maxBuffer: 1 << 24, timeout: 300000 },
       (error, stdout, stderr) => done({ status: error ? error.code : 0, stdout, stderr }));
   });
-  rmSync(rom);
+  remove();
   if (status === 3) return null;
   assert.equal(status, 0, String(stderr));
   return new Uint32Array(stdout.buffer.slice(stdout.byteOffset, stdout.byteOffset + stdout.length));

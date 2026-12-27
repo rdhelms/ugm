@@ -35,9 +35,10 @@
   <p class="search"><input id="search" type="search" aria-label="Search the library" placeholder="Search for a game or a machine" autocomplete="off" spellcheck="false"></p>
   <!-- What the library shows while there is no connection (offline.ts). -->
   <div id="cut-off" class="cut-off" role="status" hidden><p><strong>There is no connection to UGM’s site.</strong> <span id="cut-off-says"></span></p> <button id="cut-off-again" class="button small">Try again</button></div>
-  <!-- The changes that a link holds to a game which the person is to open their own copy of (app.ts, playSent). -->
+  <!-- What a link or a file holds of a game which the person is to open their own copy of: changes to it, or how someone
+       played it (app.ts, playSent). -->
   <div id="sent" class="open-game sent" hidden>
-    <p><strong id="sent-title"></strong> Someone made these changes and gave you a link to them. To play it, open your own copy of the game, made for this machine: <span id="sent-machine"></span>. UGM puts the changes in as it starts, and leaves your copy as it is.</p>
+    <p><strong id="sent-title"></strong> <span id="sent-note"></span> <span id="sent-machine"></span>. UGM leaves your copy as it is.</p>
     <p class="actions"><label class="button primary" for="file">Open your copy…</label></p>
   </div>
   <div id="open-game" class="open-game">
@@ -110,6 +111,12 @@
            description's `host keyboard`. -->
       <input id="type" class="type" aria-label="Type to the machine" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="send">
       <section class="bar" aria-label="Run controls">
+        <!-- While the person watches how someone played the game (app.ts, showWatch). -->
+        <section id="watch" class="watch" aria-label="Someone’s play" hidden>
+          <p id="watch-says" role="status"></p>
+          <p class="watch-at"><progress id="watch-bar" max="1" value="0" aria-label="How far the play is"></progress> <span id="watch-time"></span></p>
+          <p class="watch-does"><button id="watch-take" class="button small primary">Take over</button> <button id="watch-skip" class="button small">Skip to the end</button> <button id="watch-again" class="button small" hidden>Watch it again</button></p>
+        </section>
         <div class="group" role="group" aria-label="Go back, run or pause">
           <button id="back" class="tool" title="Back: hold to go back in time"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.2v9.6L1.5 8zM14.5 3.2v9.6L8 8z"/></svg><span>Back</span></button>
           <button id="run" class="tool" aria-pressed="false" title="Run"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.8v10.4L13 8z"/></svg><span>Run</span></button>
@@ -168,6 +175,15 @@
         <ol id="states" class="states"></ol>
         <p class="note empty-note">Choose Save state to keep the moment that the game is at, and come back to it here whenever you like. Save states are kept in this browser.</p>
         <p id="states-other" class="note" hidden></p>
+      </details>
+
+      <!-- How the person played the game, in a link or a file (plays.ts). -->
+      <details class="panel" id="give-panel" hidden>
+        <summary><span>Show someone how you played</span> <small>A link that plays your game again for them, and lets them take over</small></summary>
+        <p class="note">Give a friend the level that you are stuck on, or the run that you are proud of. The link plays your game again in their browser, from its start to where you are now, and they can take over at any moment. It holds every button and key that you pressed in the game and when<span id="play-time">, with the time that this computer’s clock showed</span>. If the game started with something that you had saved in it before, that goes along too. The game itself is not in it. UGM’s site keeps nothing of it.</p>
+        <p class="row"><button id="play-share" class="button small primary">Get a link</button> <button id="play-save" class="button small">Save it as a file</button> <button id="play-afresh" class="button small" hidden>Start afresh</button></p>
+        <p id="play-said" class="note" role="status" hidden></p>
+        <p id="play-link-row" class="row" hidden><input id="play-link" class="text" readonly aria-label="The link to your play"> <button id="play-copy" class="button small">Copy it</button> <button id="play-send" class="button small">Send it…</button></p>
       </details>
 
       <!-- A game's saves in a file (saves.ts), for another browser or device. -->
