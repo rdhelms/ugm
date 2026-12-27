@@ -1,0 +1,158 @@
+// The library msvcrt, continued: the time. It is counted in seconds from the start of 1970, and the computer's zone is UTC.
+
+extend windows_pc {
+  fn time_now() -> u32 { return (time_100ns() / 10000000 - EPOCH)[31:0]; }
+  // The nine numbers of a tm: the second, minute, hour, day, month from 0, year from 1900, weekday, day of the year, summer time.
+  proc put_tm(p: u32, v: u32) {
+    let at_n: u64 = (zext(v, 64) + EPOCH) * 10000000;
+    let c: u128 = calendar(at_n);
+    let first: u64 = from_calendar(cat(c[127:112], 16'd1, 16'd1, 64'd0, 16'd0));
+    p32(p, zext(c[31:16], 32));
+    p32(p + 4, zext(c[47:32], 32));
+    p32(p + 8, zext(c[63:48], 32));
+    p32(p + 12, zext(c[95:80], 32));
+    p32(p + 16, zext(c[111:96], 32) - 1);
+    p32(p + 20, zext(c[127:112], 32) - 1900);
+    p32(p + 24, zext(c[79:64], 32));
+    p32(p + 28, ((at_n - first) / 864000000000)[31:0]);
+    p32(p + 32, 0);
+  }
+  reg two_n: u32 = 2;                          // the digits that a number of a time has at least: 1 after %# of strftime
+  proc add_two(v: u32) { add_number(0, v, two_n); }
+  proc add_long_date(p: u32) {                 // Thursday, January 01, 1970
+    add_words(0, W_DAYS + g32(p + 24));
+    add_char(0, 44);
+    add_char(0, 32);
+    add_words(0, W_MONTHS + g32(p + 16));
+    add_char(0, 32);
+    add_number(0, g32(p + 12), 2);
+    add_char(0, 44);
+    add_char(0, 32);
+    add_number(0, g32(p + 20) + 1900, 4);
+  }
+  proc add_tm(p: u32) {                        // Thu Jan 01 00:00:00 1970
+    add_name(W_DAYS + g32(p + 24), 3);
+    add_char(0, 32);
+    add_name(W_MONTHS + g32(p + 16), 3);
+    add_char(0, 32);
+    add_two(g32(p + 12));
+    add_char(0, 32);
+    add_clock(p);
+    add_char(0, 32);
+    add_number(0, g32(p + 20) + 1900, 4);
+  }
+  proc add_clock(p: u32) {
+    add_two(g32(p + 8));
+    add_char(0, 58);
+    add_two(g32(p + 4));
+    add_char(0, 58);
+    add_two(g32(p));
+  }
+  proc add_date(p: u32, l: u16) {              // month, day and year, with the character l between them
+    add_two(g32(p + 16) + 1);
+    add_char(0, l);
+    add_two(g32(p + 12));
+    add_char(0, l);
+    add_two(g32(p + 20) % 100);
+  }
+  proc add_time_part(c: u16, p: u32, other: u1) {     // what strftime shows for a letter after %, or (other) after %#
+    let h: u32 = g32(p + 8);
+    match c {
+      97 => { add_name(W_DAYS + g32(p + 24), 3); }
+      65 => { add_words(0, W_DAYS + g32(p + 24)); }
+      98 => { add_name(W_MONTHS + g32(p + 16), 3); }
+      66 => { add_words(0, W_MONTHS + g32(p + 16)); }
+      99 => { if other == 1 { add_long_date(p); } else { add_date(p, 47); } add_char(0, 32); add_clock(p); }
+      100 => { add_two(g32(p + 12)); }
+      72 => { add_two(h); }
+      73 => { add_two(h % 12 == 0 ? 12 : h % 12); }
+      106 => { add_number(0, g32(p + 28) + 1, other == 1 ? 1 : 3); }
+      109 => { add_two(g32(p + 16) + 1); }
+      77 => { add_two(g32(p + 4)); }
+      112 => { add_char(0, h < 12 ? 65 : 80); add_char(0, 77); }
+      83 => { add_two(g32(p)); }
+      85 => { add_two((g32(p + 28) + 7 - g32(p + 24)) / 7); }
+      119 => { add_number(0, g32(p + 24), 1); }
+      87 => { add_two((g32(p + 28) + 7 - (g32(p + 24) + 6) % 7) / 7); }
+      120 => { if other == 1 { add_long_date(p); } else { add_date(p, 47); } }
+      88 => { add_clock(p); }
+      121 => { add_two(g32(p + 20) % 100); }
+      89 => { add_number(0, g32(p + 20) + 1900, 4); }
+      122 | 90 => { add_char(0, 85); add_char(0, 84); add_char(0, 67); }
+      37 => { add_char(0, 37); }
+      _ => {}
+    }
+  }
+  proc crt_time_call() {
+    let p: u32 = arg(0);
+    match call {
+      crt_time => { p32_if(p, time_now()); give(time_now()); }
+      crt_clock => { give(ms); }
+      crt_difftime => { give_real(real_of(p - arg(1))); }
+      crt_gmtime | crt_localtime => {
+        if g32(p)[31] == 1 { give(0); return; }
+        put_tm(CRT_TIME, g32(p));
+        give(CRT_TIME);
+      }
+      crt_mktime => {
+        // Each number may lie outside what a calendar has; the date is counted from the first of its month.
+        let month: u32 = g32(p + 16) + 1200;
+        let year: u32 = g32(p + 20) + 1900 + month / 12 - 100;
+        let first: u64 = from_calendar(cat(year[15:0], (month % 12 + 1)[15:0], 16'd1, 16'd0, 64'd0)) / 10000000 - EPOCH;
+        let v: u64 = first + sext((g32(p + 12) - 1) * 86400, 64) + sext(g32(p + 8), 64) * 3600 + sext(g32(p + 4), 64) * 60 + sext(g32(p), 64);
+        if v >= 0x80000000 { give(NEVER); return; }
+        put_tm(p, v[31:0]);
+        give(v[31:0]);
+      }
+      crt__ftime => {
+        p32(p, time_now());
+        p16(p + 4, ((time_100ns() / 10000) % 1000)[31:0]);
+        p16(p + 6, 0);
+        p16(p + 8, 0);
+        give(0);
+      }
+      crt_asctime | crt_ctime => {
+        var a: u32 = p;
+        if call == crt_ctime { a = CRT_TIME; put_tm(a, g32(p)); }
+        tn[0] = 0;
+        add_tm(a);
+        add_char(0, 10);
+        store_text(0, CRT_TEXT, 32, wide);
+        give(CRT_TEXT);
+      }
+      crt__strdate | crt__strtime => {
+        put_tm(CRT_TIME, time_now());
+        tn[0] = 0;
+        if call == crt__strdate { add_date(CRT_TIME, 47); } else { add_clock(CRT_TIME); }
+        store_text(0, p, 9, wide);
+        give(p);
+      }
+      crt_strftime => {
+        load_text(1, arg(2), wide);
+        tn[0] = 0;
+        var after: u1 = 0;                     // a % came before, and a #
+        var other: u1 = 0;
+        for i: u32 in 0..TEXT {
+          if i < tn[1] {
+            let c: u16 = t[TEXT + i];
+            if after == 1 {
+              if c == 35 { other = 1; } else {
+                two_n = other == 1 && c != 99 ? 1 : 2;
+                add_time_part(c, arg(3), other);
+                two_n = 2;
+                after = 0;
+                other = 0;
+              }
+            }
+            else if c == 37 { after = 1; }
+            else { add_char(0, c); }
+          }
+        }
+        if tn[0] >= arg(1) { if arg(1) != 0 { put_raw(p, 0, 0); } give(0); return; }
+        store_text(0, p, arg(1), wide);
+        give(tn[0]);
+      }
+      _ => { give(0); }
+    }
+  }
+}

@@ -476,7 +476,30 @@ extend windows_pc {
           }
         }
       }
-      _ => {
+      9 => {
+        // The program's own functions for keys and the mouse, which can keep the message from it.
+        let how: u32 = takes == 1 ? 0 : 3;
+        if k[1] == WM_KEYDOWN || k[1] == WM_KEYUP || k[1] == WM_SYSKEYDOWN || k[1] == WM_SYSKEYDOWN + 1 {
+          ask_hook(WH_KEYBOARD, how, k[2], k[3], 10);
+        } else if (k[1] >= WM_MOUSEMOVE && k[1] <= WM_MOUSEWHEEL) || (k[1] >= 0xA0 && k[1] <= 0xA9) {
+          if next_hook(WH_MOUSE, NEVER) == HOOKS { step = 11; return; }
+          take_block(20);
+          k[10] = got;
+          p32(got, k[5]);
+          p32(got + 4, k[6]);
+          p32(got + 8, handle_of(k[0]));
+          p32(got + 12, k[7]);
+          p32(got + 16, 0);
+          ask_hook(WH_MOUSE, how, k[1], got, 10);
+        } else {
+          step = 11;
+        }
+      }
+      10 => {
+        if k[10] != 0 { free_block_at(k[10]); k[10] = 0; }
+        if result == 0 { step = 11; } else if takes == 1 { step = 0; } else { give(0); }
+      }
+      11 => {
         let p: u32 = arg(0);
         p32(p, handle_of(k[0]));
         p32(p + 4, k[1]);
@@ -487,7 +510,10 @@ extend windows_pc {
         p32(p + 24, k[6]);
         th_msg_time[thread] = k[4];
         th_msg_at[thread] = pair(k[5], k[6]);
-        give(k[1] == WM_QUIT && peek == 0 ? 0 : 1);
+        ask_hook(WH_GETMESSAGE, 0, takes == 1 ? 1 : 0, p, 12);
+      }
+      _ => {
+        give(g32(arg(0) + 4) == WM_QUIT && peek == 0 ? 0 : 1);
       }
     }
   }

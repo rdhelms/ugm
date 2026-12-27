@@ -1,29 +1,9 @@
 // What UGM asks both of Microsoft's Windows and of its own description of Windows (machines/windows-pc): programs made by
 // windows-program.ts, whose calls are written here or made at random from fixed sequences.
 
-import { halves, joined, Program, wide, words, type Argument, type There } from './windows-program.ts';
+import { LIBRARY } from './windows-library-cases.ts';
+import { chance, halves, joined, noise, Program, wide, words, type Argument, type Chance, type Sheet, type There } from './windows-program.ts';
 
-export type Sheet = { name: string; make: (p: Program) => void };
-
-// ----- chance ---------------------------------------------------------------------------------------------------------------------
-
-type Chance = { below(n: number): number; from(a: number, b: number): number; one<T>(of: readonly T[]): T };
-function chance(seed: number): Chance {                // a 32-bit xorshift, so that the programs are the same on every host
-  let x = (seed * 0x9E3779B1 ^ 0x5EED1234) >>> 0 || 1;
-  const next = (): number => {
-    x ^= x << 13;
-    x ^= x >>> 17;
-    x ^= x << 5;
-    return (x >>>= 0);
-  };
-  for (let i = 0; i < 8; i++) next();
-  const below = (n: number): number => Math.floor(next() / 2 ** 32 * n);
-  return { below, from: (a, b) => a + below(b - a + 1), one: (of) => of[below(of.length)] };
-}
-const noise = (seed: number, n: number): Uint8Array => {
-  const c = chance(seed);
-  return Uint8Array.from({ length: n }, () => c.below(256));
-};
 const signed = (v: number): number => v >>> 0;
 
 // ----- drawing ----------------------------------------------------------------------------------------------------------------------
@@ -1063,8 +1043,170 @@ const pictures: Sheet = {
   },
 };
 
+const hooks: Sheet = {
+  name: 'functions that Windows asks',
+  make(p) {
+    kind(p, 'plain', false);
+    const asked = p.hook();
+    const thread = p.call('GetCurrentThreadId');
+    const hook = p.call('SetWindowsHookExA', 5, asked, 0, thread);
+    // What it is asked about, without what later Windows asks for windows of its own.
+    const about = (told: Uint8Array): Uint8Array => {
+      const v = new Uint32Array(told.slice().buffer);
+      return words(...Array.from({ length: Math.floor(v.length / 3) }, (_, i) => v[i * 3]).filter((x) => [0x10003, 0x10004, 0x10005, 0x10009].includes(x)));
+    };
+    p.messages(20);
+    const top = window(p, 'plain', 'title', POPUP, 100, 80, 300, 200);
+    p.end('what is asked about a window that is made', about);
+    p.messages(20);
+    p.call('ShowWindow', top, 5);
+    // Later Windows makes windows of its own when one gets the keys.
+    p.end('what is asked about a window that is shown', (t) => words(...new Uint32Array(about(t).buffer).filter((x) => x === 0x10005 || x === 0x10009)));
+    p.messages(20);
+    const child = window(p, 'BUTTON', 'press', CHILD | VISIBLE, 0, 0, 50, 20, top, 11);
+    p.call('SetFocus', child);
+    p.call('SetFocus', child);
+    p.end('what is asked about a window that gets the keys', about);
+    p.messages(20);
+    p.call('DestroyWindow', child);
+    p.end('what is asked about a window that ends', about);
+    p.truth('GetFocus');
+    p.differs(top, 'GetFocus');
+    p.end('the keys after their window ended');
+    p.value('UnhookWindowsHookEx', hook);
+    p.value('UnhookWindowsHookEx', hook);
+    p.end('a function that is asked no more');
+    p.call('SetWindowsHookExA', 3, asked, 0, thread);
+    p.messages(4);
+    p.value('PostMessageA', top, 0x401, 5, 6);
+    p.value('PeekMessageA', p.space(28), top, 0x401, 0x401, 0);
+    p.value('PeekMessageA', p.space(28), top, 0x401, 0x401, 1);
+    p.end('what is asked about a message', (t) => joined(...[0, 12, 24, 36].map((i) => t.slice(i, i + 8)), t.slice(48)));
+  },
+};
+
+const languages: Sheet = {
+  name: 'the language and its forms',
+  make(p) {
+    // Windows Server 2022 has other values than Windows XP for these: the long date, the names of the language, what its characters are, and what came later.
+    const LATER = new Set([2, 0x20, 0x58, 0x59, 0x1001, 0x1006, 0x1007]);
+    const ALL_OF_IT = [...Array.from({ length: 0x2A }, (_, i) => i + 1), ...Array.from({ length: 10 }, (_, i) => 0x50 + i), 0x5A, ...Array.from({ length: 0x14 }, (_, i) => 0x1001 + i)];
+    for (const what of ALL_OF_IT.filter((w) => !LATER.has(w))) { p.value('GetLocaleInfoA', 0x409, what, p.tell(64), 64); p.end(`GetLocaleInfoA ${what}`); }
+    p.value('GetLocaleInfoW', 0x409, 0x2A, p.tell(32), 16);
+    p.value('GetLocaleInfoA', 0x409, 0x2A, 0, 0);
+    p.value('GetLocaleInfoA', 0x409, 0x2A, p.space(4), 2);
+    p.value('GetLastError');
+    p.value('GetLocaleInfoA', 0x409, 0xFFFF, p.space(4), 2);
+    p.value('GetLastError');
+    p.end('GetLocaleInfo');
+  },
+};
+
+const lists: Sheet = {
+  name: 'lists of pictures',
+  make(p) {
+    // Two colours and black and white, so that the colours a screen can show do not matter.
+    const dots = (seed: number, w: number, h: number): Uint8Array => { const c = chance(seed); return words(...Array.from({ length: w * h }, () => c.one([0, 0xFFFFFF, 0xFF0000, 0xFF00FF]))); };
+    const strip = (seed: number, w: number, h: number): There => {
+      const at = p.space(4);
+      const b = p.call('CreateDIBSection', 0, header(w, -h, 32), 0, at, 0, 0);
+      p.put({ at }, dots(seed, w, h));
+      return b;
+    };
+    const list = p.call('ImageList_Create', 8, 6, 0x21, 2, 3);
+    p.value('ImageList_GetImageCount', list);
+    p.value('ImageList_AddMasked', list, strip(1, 24, 6), 0xFF00FF);
+    p.value('ImageList_GetImageCount', list);
+    p.value('ImageList_Add', list, strip(2, 16, 6), p.call('CreateBitmap', 16, 6, 1, 1, noise(4, 12)));
+    p.value('ImageList_Add', list, strip(3, 8, 6), 0);
+    p.value('ImageList_GetImageCount', list);
+    p.value('ImageList_GetIconSize', list, p.tell(4), p.tell(4));
+    p.value('ImageList_GetBkColor', list);
+    p.end('a list of pictures');
+    const show = (what: (dc: There) => void): void => {
+      const on = paper(p, 32, 5);
+      p.put(on.bits, words(...Array.from({ length: WIDE * HIGH }, (_, i) => (i % 5 ? 0xFF00 : 0xFFFF))));
+      what(on.dc);
+      shown(p, on);
+      done(p, on);
+    };
+    for (let i = 0; i < 6; i++) { show((dc) => p.value('ImageList_Draw', list, i, dc, 3 + i, 4, 0)); p.end(`picture ${i} drawn as its colour behind says`); }
+    for (const how of [1, 0x10]) { show((dc) => p.value('ImageList_Draw', list, 1, dc, 3, 4, how)); p.end(`a picture drawn in the way ${how}`); }
+    show((dc) => p.value('ImageList_DrawEx', list, 1, dc, 3, 4, 5, 3, 0xFF, 0xFFFFFFFF, 0));
+    show((dc) => p.value('ImageList_DrawEx', list, 3, dc, 3, 4, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0));
+    p.end('ImageList_DrawEx');
+    p.value('ImageList_SetBkColor', list, 0xFF0000);
+    p.value('ImageList_GetBkColor', list);
+    show((dc) => p.value('ImageList_Draw', list, 1, dc, 3, 4, 0));
+    show((dc) => p.value('ImageList_Draw', list, 1, dc, 3, 4, 1));
+    p.end('a colour behind the pictures');
+    p.value('ImageList_SetBkColor', list, 0xFFFFFFFF);
+    p.value('ImageList_Remove', list, 1);
+    p.value('ImageList_GetImageCount', list);
+    show((dc) => p.value('ImageList_Draw', list, 1, dc, 3, 4, 1));
+    p.value('ImageList_Remove', list, 77);
+    p.value('ImageList_Replace', list, 0, strip(9, 8, 6), 0);
+    show((dc) => p.value('ImageList_Draw', list, 0, dc, 3, 4, 1));
+    p.value('ImageList_Draw', list, 77, p.call('GetDC', 0), 0, 0, 0);
+    p.value('ImageList_Remove', list, 0xFFFFFFFF);
+    p.value('ImageList_GetImageCount', list);
+    p.value('ImageList_Destroy', list);
+    p.end('pictures taken out and changed');
+  },
+};
+
+const more: Sheet = {
+  name: 'more of files, texts and lines',
+  make(p) {
+    const write = (name: string, bytes: Uint8Array): void => { const f = p.call('CreateFileA', name, 0x40000000, 0, 0, 2, 0x80, 0); p.call('WriteFile', f, bytes, bytes.length, p.space(4), 0); p.call('CloseHandle', f); };
+    const text = (t: string): Uint8Array => Uint8Array.from(t, (c) => c.charCodeAt(0));
+    const part = (id: string, ...inside: Uint8Array[]): Uint8Array => { const all = joined(...inside); return joined(text(id), words(all.length), all, new Uint8Array(all.length % 2)); };
+    write('a.wav', part('RIFF', text('WAVE'), part('fmt ', halves(1, 1), words(8000, 8000), halves(1, 8)), part('note', text('odd')), part('data', noise(6, 100))));
+    const m = p.call('mmioOpenA', 'a.wav', 0, 0);
+    p.truth('mmioOpenA', 'none.wav', 0, 0);
+    const riff = p.tell(20);
+    p.value('mmioDescend', m, riff, 0, 0);
+    p.value('mmioSeek', m, 0, 1);
+    p.value('mmioSeek', m, 0, 0);
+    const again = p.tell(20); p.put(again + 8, text('WAVE')); p.value('mmioDescend', m, again, 0, 0x20); p.value('mmioSeek', m, 0, 1);
+    p.end('a RIFF file opened with mmio functions');
+    const fmt = p.tell(20);
+    p.put(fmt, text('fmt ')); p.value('mmioDescend', m, fmt, riff, 0x10); p.value('mmioRead', m, p.tell(16), 16); p.value('mmioAscend', m, fmt, 0); p.value('mmioSeek', m, 0, 1);
+    const inner = p.tell(20); p.put(inner, text('data')); p.value('mmioDescend', m, inner, riff, 0x10); p.value('mmioRead', m, p.tell(100), 200); p.value('mmioSeek', m, 0, 2);
+    p.end('the parts of a RIFF file');
+    const last = p.tell(20); p.put(last, text('none')); p.value('mmioSeek', m, 12, 0); p.value('mmioDescend', m, last, riff, 0x10); p.value('mmioSeek', m, 0, 1);
+    const none = p.tell(20); p.put(none + 8, text('AVI ')); p.value('mmioSeek', m, 0, 0); p.value('mmioDescend', m, none, 0, 0x20); p.value('mmioSeek', m, 0, 1);
+    p.end('parts that a RIFF file does not have');
+    p.value('mmioStringToFOURCCA', 'abcd', 0); p.value('mmioClose', m, 0);
+    p.end('mmioStringToFOURCC and mmioClose');
+    for (const n of ['one.txt', 'two.txt', 'three.txt']) write(n, text(n));
+    const here = p.space(260); p.call('GetCurrentDirectoryA', 260, here);
+    const from = p.text('one.txt\0two.txt\0'), into = p.text('four.txt\0');
+    const ask = (what: number, a: number, b: number): void => { p.value('SHFileOperationA', joined(words(0, what, a, b), halves(0x614), new Uint8Array(12))); };
+    ask(1, p.text('three.txt\0'), into); p.value('GetFileAttributesA', 'three.txt'); p.value('GetFileAttributesA', 'four.txt'); ask(2, into, p.text('five.txt\0')); p.value('GetFileAttributesA', 'five.txt'); ask(3, from, 0); p.value('GetFileAttributesA', 'one.txt'); p.value('GetFileAttributesA', 'two.txt');
+    p.end('SHFileOperationA');
+    kind(p, 'plain', false);
+    const top = window(p, 'plain', 'title', POPUP, 100, 80, 300, 200);
+    const edit = window(p, 'EDIT', '', CHILD | 0x44, 0, 0, 200, 100, top, 21);
+    const say = (message: number, a: Argument = 0, b: Argument = 0): There => p.value('SendMessageA', edit, message, a, b);
+    say(0xC, 0, 'one\r\ntwo three\r\n\r\nlast'); say(0xBA);
+    for (const i of [0, 1, 2, 3, 9]) { say(0xBB, i); const at = p.tell(16); p.put(at, halves(12)); say(0xC4, i, at); }
+    for (const i of [0, 3, 4, 5, 14, 16, 18, 22, 99]) { say(0xC1, i); say(0xC9, i); }
+    say(0xB1, 6, 8); say(0xC9, 0xFFFFFFFF); say(0xBB, 0xFFFFFFFF); say(0xC1, 0xFFFFFFFF);
+    p.end('the lines of a box to write in');
+    for (const [style, width] of [[0, 1], [0x10200, 1], [0x10000, 3], [0x12200, 5], [0x11100, 5]]) {
+      const on = paper(p, 32, 8);
+      p.put(on.bits, new Uint8Array(on.size));
+      p.call('SelectObject', on.dc, p.call('ExtCreatePen', style, width, words(0, 0x33CC66, 0), 0, 0));
+      p.value('MoveToEx', on.dc, 6, 8, 0); p.value('PolylineTo', on.dc, words(30, 8, 30, 22), 2); p.value('GetCurrentPositionEx', on.dc, p.tell(8)); p.value('GetDCOrgEx', on.dc, p.tell(8));
+      shown(p, on); done(p, on);
+      p.end(`lines of a pen of the style ${style} and the width ${width}`);
+    }
+  },
+};
+
 export const SHEETS: Sheet[] = [
-  ...[1, 2, 3, 4].map(drawing), ...[1, 2, 3, 4].map(copying), regions, places, palettes, texts, files, memory, windows, messages, controls, pictures,
+  ...[1, 2, 3, 4].map(drawing), ...[1, 2, 3, 4].map(copying), regions, places, palettes, texts, files, memory, windows, messages, controls, pictures, hooks, languages, lists, more, ...LIBRARY,
 ];
 export function program(sheet: Sheet, libraries: Map<string, string>): Program {
   const p = new Program(libraries);

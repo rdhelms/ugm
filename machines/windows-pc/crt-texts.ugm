@@ -1,0 +1,177 @@
+// The library msvcrt, continued: texts that end with a 0, with 8 bits a character or with 16, and the kinds of characters. The language
+// is "C", as it is until a program asks for another: only the letters from A to Z have two cases.
+
+extend windows_pc {
+  fn c_upper(c: u32) -> u32 { return c >= 97 && c <= 122 ? c - 32 : c; }
+  fn c_lower(c: u32) -> u32 { return c >= 65 && c <= 90 ? c + 32 : c; }
+  const TEXT_MOST: u32 = 16777216;             // no text is longer
+  fn at_char(p: u32, i: u32) -> u32 { return p + (wide == 1 ? i << 1 : i); }
+  // The first difference between two texts among n characters: how the first text's lies to the other's, or 0.
+  fn difference(p: u32, q: u32, n: u32, any_case: u1) -> u32 {
+    for i: u32 in 0..TEXT_MOST {
+      if i >= n { return 0; }
+      let a: u32 = any_case == 1 ? c_lower(char_raw(p, i)) : char_raw(p, i);
+      let b: u32 = any_case == 1 ? c_lower(char_raw(q, i)) : char_raw(q, i);
+      if a != b { return a - b; }
+      if a == 0 { return 0; }
+    }
+    return 0;
+  }
+  fn sign_of(v: u32) -> u32 { return v == 0 ? 0 : (v[31] == 1 ? NEVER : 1); }
+  fn has_char(p: u32, c: u32) -> u1 {          // the text at p has the character c
+    for i: u32 in 0..TEXT_MOST {
+      let d: u32 = char_raw(p, i);
+      if d == 0 { return 0; }
+      if d == c { return 1; }
+    }
+    return 0;
+  }
+  // How many characters from p on are all in the text at q, or (inside 0) all not in it.
+  fn span(p: u32, q: u32, inside: u1) -> u32 {
+    for i: u32 in 0..TEXT_MOST {
+      let c: u32 = char_raw(p, i);
+      if c == 0 || has_char(q, c) != inside { return i; }
+    }
+    return 0;
+  }
+  proc copy_text(to: u32, from: u32, n: u32) { // at most n characters; got is how many there were before the 0
+    for i: u32 in 0..TEXT_MOST {
+      if i >= n { got = n; return; }
+      let c: u32 = char_raw(from, i);
+      put_raw(to, i, c);
+      if c == 0 { got = i; return; }
+    }
+  }
+  mem token_at: u32[THREADS];                  // where strtok goes on
+  mem token_w: u32[THREADS];
+
+  proc crt_text_call() {
+    let p: u32 = arg(0);
+    let q: u32 = arg(1);
+    let n: u32 = arg(2);
+    match call {
+      crt_strlen => { give(length_of(p, wide)); }
+      crt_strcpy => { copy_text(p, q, NEVER); give(p); }
+      crt_strcat => { copy_text(at_char(p, length_of(p, wide)), q, NEVER); give(p); }
+      crt_strncpy => {
+        copy_text(p, q, n);
+        for i: u32 in 0..TEXT_MOST { if got + i >= n { give(p); return; } put_raw(p, got + i, 0); }
+      }
+      crt_strncat => {
+        let end: u32 = at_char(p, length_of(p, wide));
+        copy_text(end, q, n);
+        put_raw(end, got, 0);
+        give(p);
+      }
+      crt_strcmp | crt_strcoll => { give(sign_of(difference(p, q, NEVER, 0))); }
+      crt_strncmp => { give(difference(p, q, n, 0)); }
+      // For texts of 8 bits Windows gives only which one is first, and for wide ones how far apart their first different letters are.
+      crt__stricmp | crt__stricoll => { let d: u32 = difference(p, q, NEVER, 1); give(wide == 1 ? d : sign_of(d)); }
+      crt__strnicmp => { let d: u32 = difference(p, q, n, 1); give(wide == 1 ? d : sign_of(d)); }
+      crt_strxfrm => {
+        if n != 0 { copy_text(p, q, n); }
+        give(length_of(q, wide));
+      }
+      crt_strchr => {
+        let c: u32 = wide == 1 ? q & 0xFFFF : q & 0xFF;
+        for i: u32 in 0..TEXT_MOST {
+          let d: u32 = char_raw(p, i);
+          if d == c { give(at_char(p, i)); return; }
+          if d == 0 { give(0); return; }
+        }
+      }
+      crt_strrchr => {
+        let c: u32 = wide == 1 ? q & 0xFFFF : q & 0xFF;
+        var found: u32 = 0;
+        for i: u32 in 0..TEXT_MOST {
+          let d: u32 = char_raw(p, i);
+          if d == c { found = at_char(p, i); }
+          if d == 0 { give(found); return; }
+        }
+      }
+      crt_strstr => {
+        let m: u32 = length_of(q, wide);
+        if m == 0 { give(p); return; }
+        for i: u32 in 0..65536 {
+          let a: u32 = at_char(p, k[0]);
+          if char_raw(a, 0) == 0 { give(0); return; }
+          if char_raw(a, 0) == char_raw(q, 0) { if difference(a, q, m, 0) == 0 { give(a); return; } }
+          k[0] = k[0] + 1;
+        }
+      }
+      crt_strpbrk => {
+        let i: u32 = span(p, q, 0);
+        give(char_raw(p, i) == 0 ? 0 : at_char(p, i));
+      }
+      crt_strspn => { give(span(p, q, 1)); }
+      crt_strcspn => { give(span(p, q, 0)); }
+      crt_strtok => {
+        var a: u32 = p != 0 ? p : (wide == 1 ? token_w[thread] : token_at[thread]);
+        if a == 0 { give(0); return; }
+        a = at_char(a, span(a, q, 1));
+        var e: u32 = at_char(a, span(a, q, 0));
+        let none: u1 = char_raw(a, 0) == 0;
+        if char_raw(e, 0) != 0 { put_raw(e, 0, 0); e = at_char(e, 1); }
+        if wide == 1 { token_w[thread] = e; } else { token_at[thread] = e; }
+        give(none == 1 ? 0 : a);
+      }
+      crt__strlwr | crt__strupr => {
+        for i: u32 in 0..TEXT_MOST {
+          let c: u32 = char_raw(p, i);
+          let e: u16 = from_ansi(c[7:0]);
+          let d: u32 = every_letter == 1 && wide == 0 ? zext(to_ansi(call == crt__strlwr ? lower(e) : upper(e)), 32) : (call == crt__strlwr ? c_lower(c) : c_upper(c));
+          if c == 0 { give(p); return; }
+          if c != d { put_raw(p, i, d); }
+        }
+      }
+      crt__strrev => {
+        let m: u32 = length_of(p, wide);
+        for i: u32 in 0..TEXT_MOST {
+          if i >= m >> 1 { give(p); return; }
+          let c: u32 = char_raw(p, i);
+          put_raw(p, i, char_raw(p, m - 1 - i));
+          put_raw(p, m - 1 - i, c);
+        }
+      }
+      crt__strset | crt__strnset => {
+        for i: u32 in 0..TEXT_MOST {
+          if char_raw(p, i) == 0 || (call == crt__strnset && i >= n) { give(p); return; }
+          put_raw(p, i, q);
+        }
+      }
+      crt__strdup => {
+        if p == 0 { give(0); return; }
+        take_block((length_of(p, wide) + 1) * char_n());
+        let a: u32 = got;
+        if a != 0 { copy_text(a, p, NEVER); }
+        give(a);
+      }
+      crt_toupper => { give(wide == 1 ? c_upper(p & 0xFFFF) : c_upper(p)); }
+      crt_tolower => { give(wide == 1 ? c_lower(p & 0xFFFF) : c_lower(p)); }
+      _ => {
+        // What each of these asks of a character's kind. A program may have made another table the one that is asked.
+        var what: u32 = q;
+        match call {
+          crt_isalpha => { what = 0x103; }
+          crt_isupper => { what = 0x1; }
+          crt_islower => { what = 0x2; }
+          crt_isdigit => { what = 0x4; }
+          crt_isxdigit => { what = 0x80; }
+          crt_isspace => { what = 0x8; }
+          crt_ispunct => { what = 0x10; }
+          crt_isalnum => { what = 0x107; }
+          crt_isprint => { what = 0x157; }
+          crt_isgraph => { what = 0x117; }
+          crt_iscntrl => { what = 0x20; }
+          _ => {}
+        }
+        if wide == 1 {
+          // For it, the signs for the first and the second in Spanish, and for a millionth, are no letters.
+          give(p == 0xFFFF ? 0 : (p[15:0] == 0xAA || p[15:0] == 0xBA || p[15:0] == 0xB5 ? 0x10 : char_kind(p[15:0]) & 0x1FF) & what);
+        } else {
+          give(g16(g32(word_at(crt__pctype)) + (p << 1)) & what);
+        }
+      }
+    }
+  }
+}

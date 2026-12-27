@@ -1,4 +1,4 @@
-// The smaller libraries: shell32, shlwapi, version, imm32, comctl32, comdlg32, advapi32 with its registry, ole32 and ws2_32.
+// The smaller libraries: shell32, shlwapi, version, imm32, comctl32, comdlg32, advapi32 with its registry, ole32, ws2_32 and oleaut32.
 
 extend windows_pc {
   proc other_call() {
@@ -122,6 +122,23 @@ extend windows_pc {
       }
       SHGetSpecialFolderLocation | SHGetMalloc => { p32(arg(call == SHGetMalloc ? 0 : 2), 0); give(DD_ERR); }
       SHGetPathFromIDList | SHBrowseForFolder | Shell_NotifyIcon | ExtractIcon | ExtractIconEx | SHGetFileInfo | ShellAbout => { give(0); }
+      SHFileOperation => {
+        // Each of the names, one after the other, is moved, copied or deleted: 1, 2 or 4, and 3. k[0]: the name, k[1]: the new one.
+        let what: u32 = g32(p + 4);
+        if step == 0 {
+          k[0] = g32(p + 8);
+          k[1] = g32(p + 12);
+        } else {
+          if result == 0 { p32(p + 18, 0); give(g32(teb() + 0x34)); return; }
+          k[0] = k[0] + (length_of(k[0], wide) + 1) * char_n();
+          if g16(p + 16)[0] == 1 { k[1] = k[1] + (length_of(k[1], wide) + 1) * char_n(); }
+        }
+        if char_at(k[0], 0) == 0 { p32(p + 18, 0); give(0); return; }
+        ask_v[0] = k[0];
+        ask_v[1] = k[1];
+        ask_v[2] = 0;
+        ask_api(what == 3 ? DeleteFile : (what == 2 ? CopyFile : MoveFile), what == 3 ? 1 : (what == 2 ? 3 : 2), 1);
+      }
       ShellExecute => { give(31); }
       ShellExecuteEx => { fail(0, ERR_NO_FILE); }
       DragAcceptFiles | DragQueryPoint | DragFinish | DragQueryFile => { give(0); }
@@ -129,7 +146,6 @@ extend windows_pc {
       ImmGetCompositionString | ImmGetContext | ImmGetDefaultIMEWnd | ImmGetOpenStatus | ImmIsIME | ImmAssociateContext => { give(0); }
       ImmGetVirtualKey => { give(0xE5); }
       ImmReleaseContext | ImmSetOpenStatus | ImmDisableIME | ImmSetCompositionWindow | ImmNotifyIME | ImmGetConversionStatus | ImmSetConversionStatus => { give(1); }
-      InitCommonControls | InitCommonControlsEx => { give(1); }
       GetOpenFileName | GetSaveFileName | ChooseColor | ChooseFont | CommDlgExtendedError => { give(0); }
       _ => { no_call(); }
     }
@@ -225,6 +241,8 @@ extend windows_pc {
         if ex == 1 { p32_if(arg(8), got_n == 1 ? 2 : 1); }
         give(got == 0 ? ERR_MEMORY : 0);
       }
+      InetIsOffline => { give(1); }
+      GetFileSecurity | SetFileSecurity | InitializeSecurityDescriptor | SetSecurityDescriptorDacl | OpenProcessToken | LookupPrivilegeValue | AdjustTokenPrivileges => { fail(0, 120); }       // as in Windows 95 and 98
       RegCloseKey | RegFlushKey => { give(0); }
       RegQueryValueEx => { tn[0] = 0; let v: u32 = key_sum(h); name_text(arg(1)); give_value(value_at(v, text_sum(0)), arg(3), arg(4), arg(5)); }
       RegQueryValue => { name_text(arg(1)); let v: u32 = key_sum(h); tn[0] = 0; give_value(value_at(v, text_sum(0)), 0, arg(2), arg(3)); }
@@ -276,6 +294,68 @@ extend windows_pc {
       Net_htonl | Net_ntohl => { give(other_order(p)); }
       Net_inet_ntoa | Net_gethostbyname | WSAAsyncSelect | Net___WSAFDIsSet => { give(0); }
       _ => { give(NEVER); }
+    }
+  }
+
+  // ----- oleaut32 ---------------------------------------------------------------------------------------------------
+
+  // A text of 16 bits a character with its length in bytes before it: got. From p, unless that is 0.
+  proc make_bstr(p: u32, bytes: u32) {
+    take_block(bytes + 6);
+    if got == 0 { return; }
+    let a: u32 = got + 4;
+    p32(got, bytes);
+    if p != 0 { for i: u32 in 0..1048576 { if i < bytes { p8(a + i, g8(p + i)); } } }
+    p16(a + bytes, 0);
+    got = a;
+  }
+  proc free_bstr(p: u32) { if p != 0 { free_block_at(p - 4); } }
+  const VT_BSTR: u32 = 8;
+  proc clear_variant(p: u32) {
+    if g16(p) == VT_BSTR { free_bstr(g32(p + 8)); }
+    p16(p, 0);
+  }
+  proc automation_call() {
+    let p: u32 = arg(0);
+    let q: u32 = arg(1);
+    match call {
+      SysAllocString => { if p == 0 { give(0); return; } make_bstr(p, length_of(p, 1) << 1); give(got); }
+      SysAllocStringLen => { make_bstr(p, q << 1); give(got); }
+      SysAllocStringByteLen => { make_bstr(p, q); give(got); }
+      SysReAllocString | SysReAllocStringLen => {
+        make_bstr(q, (call == SysReAllocStringLen ? arg(2) : length_of(q, 1)) << 1);
+        let a: u32 = got;
+        free_bstr(g32(p));
+        p32(p, a);
+        give(a == 0 ? 0 : 1);
+      }
+      SysFreeString => { free_bstr(p); give(0); }
+      SysStringLen => { give(p == 0 ? 0 : g32(p - 4) >> 1); }
+      SysStringByteLen => { give(p == 0 ? 0 : g32(p - 4)); }
+      VariantInit => { p16(p, 0); give(0); }
+      VariantClear => { clear_variant(p); give(0); }
+      VariantCopy | VariantCopyInd | VariantChangeType | VariantChangeTypeEx => {
+        // To another kind nothing is changed, but for a whole number of 16 bits and one of 32.
+        let to: u32 = call == VariantChangeTypeEx ? arg(4) : (call == VariantChangeType ? arg(3) : 0);
+        let changes: u1 = call == VariantChangeType || call == VariantChangeTypeEx;
+        var kind: u32 = g16(q);
+        var a: u32 = g32(q + 8);
+        var b: u32 = g32(q + 12);
+        if call != VariantCopy && kind[14] == 1 { kind = kind & 0xBFFF; b = g32(a + 4); a = kind == 2 || kind == 11 ? s16(a) : g32(a); }
+        if changes == 1 && kind != to {
+          if (kind != 2 && kind != 3) || (to != 2 && to != 3) { give(0x80020005); return; }
+          if kind == 2 { a = sext(a[15:0], 32); }
+          kind = to;
+        }
+        if kind == VT_BSTR && a != 0 { make_bstr(a, g32(a - 4)); a = got; }
+        clear_variant(p);
+        p16(p, kind);
+        p32(p + 8, a);
+        p32(p + 12, b);
+        give(0);
+      }
+      GetErrorInfo => { p32(q, 0); give(1); }
+      _ => { give(0); }
     }
   }
 }

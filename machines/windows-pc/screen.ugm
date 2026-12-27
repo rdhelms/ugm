@@ -55,9 +55,9 @@ extend windows_pc {
 
   // ----- the sizes that a program can choose ------------------------------------------------------------------------
 
-  const SIZES: u32 = 7;
-  const SIZE_W: u16[SIZES] = [320, 320, 512, 640, 640, 800, 1024];
-  const SIZE_H: u16[SIZES] = [200, 240, 384, 400, 480, 600, 768];
+  const SIZES: u32 = 8;
+  const SIZE_W: u16[SIZES] = [320, 320, 400, 512, 640, 640, 800, 1024];
+  const SIZE_H: u16[SIZES] = [200, 240, 300, 384, 400, 480, 600, 768];
   fn size_known(w: u32, h: u32) -> u1 {
     for i: u32 in 0..SIZES { if zext(SIZE_W[i], 32) == w && zext(SIZE_H[i], 32) == h { return 1; } }
     return 0;
@@ -464,11 +464,10 @@ extend windows_pc {
 
   // ----- a program that cannot go on --------------------------------------------------------------------------------
 
-  const WHY_N: u32 = 315;
+  const WHY_N: u32 = 268;
   const WHY: u8[WHY_N] = [
     "The program has ended.;The program called a function of Windows that is not here: ;The program needs more memory than this computer has.;",
-    "The program's calls went too deep.;The program did what a processor refuses.;The file that was given holds no program for Windows.;",
-    "The program needs a library that is not here: ;"
+    "The program's calls went too deep.;The program did what a processor refuses.;The file that was given holds no program for Windows.;"
   ];
   // Says on the screen why the program stopped.
   proc say_why() {
@@ -487,9 +486,17 @@ extend windows_pc {
     }
     let of_call: u1 = why == STOP_MISSING && missing == NEVER;
     let q: u32 = zext(api_name[call], 32);
-    for j: u32 in 0..64 {
-      if of_call == 1 { if n != 0 && API_TEXT[q + j] != 44 { add_char(3, zext(API_TEXT[q + j], 16)); } else { n = 0; } }
-      else if why == STOP_MISSING || why == STOP_LIBRARY { let c: u32 = g8((why == STOP_LIBRARY ? lost : unknown[missing]) + j); if n != 0 && c != 0 { add_char(3, c[15:0]); } else { n = 0; } }
+    for j: u32 in 0..64 { if of_call == 1 && n != 0 { if API_TEXT[q + j] != 44 { add_char(3, zext(API_TEXT[q + j], 16)); } else { n = 0; } } }
+    if why == STOP_MISSING && of_call == 0 {
+      // Its name, or the number that stands for it, and its library.
+      set_text8(0, unknown[missing]);
+      if unknown[missing] < 0x10000 { add_number(0, unknown[missing], 1); }
+      set_text8(1, unknown_in[missing]);
+      for j: u32 in 0..128 { if j < tn[0] { add_char(3, t[j]); } }
+      add_char(3, 32);
+      add_char(3, 40);
+      for j: u32 in 0..64 { if j < tn[1] { add_char(3, t[TEXT + j]); } }
+      add_char(3, 41);
     }
     look_of(object_handle(14));
     text_in(got, 3, 20, 20, 600, 160, 0x10, 1);

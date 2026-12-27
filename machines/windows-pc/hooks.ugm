@@ -1,0 +1,78 @@
+// The library user32, continued: a program's own functions that Windows asks before something happens (SetWindowsHookEx).
+// Asked are those for a message that GetMessage gives, for a key and the mouse in it, and for a window that is made, ended,
+// activated or given the keys (WH_CBT). Functions of the other kinds are kept and never asked.
+
+extend windows_pc {
+  const WH_KEYBOARD: u32 = 2;
+  const WH_GETMESSAGE: u32 = 3;
+  const WH_CBT: u32 = 5;
+  const WH_MOUSE: u32 = 7;
+  const CBT_CREATE: u32 = 3;
+  const CBT_DESTROY: u32 = 4;
+  const CBT_ACTIVATE: u32 = 5;
+  const CBT_FOCUS: u32 = 9;
+  const HOOKS: u32 = 16;
+  const HOOK_HANDLES: u32 = 0x00130001;
+  mem hook_fn: u32[HOOKS];             // 0: none
+  mem hook_kind: u32[HOOKS];
+  mem hook_thread: u32[HOOKS];         // THREADS: each
+  mem hook_age: u32[HOOKS];            // the newest is asked first, and it asks the next one if it wants to
+  reg hooks_n: u32;                    // how many were ever made
+  mem th_hook: u32[THREADS];           // the one that is being asked
+
+  fn next_hook(kind: u32, before: u32) -> u32 {        // the newest that is older than that, or HOOKS
+    var best: u32 = HOOKS;
+    var best_age: u32 = 0;
+    for i: u32 in 0..HOOKS {
+      if hook_fn[i] != 0 && hook_kind[i] == kind && (hook_thread[i] == thread || hook_thread[i] == THREADS) && hook_age[i] < before && hook_age[i] >= best_age {
+        best = i;
+        best_age = hook_age[i];
+      }
+    }
+    return best;
+  }
+  // The step that follows finds in result what the program's function gave: 0 where it has none.
+  proc ask_hook(kind: u32, code: u32, wp: u32, lp: u32, then: u8) {
+    let h: u32 = next_hook(kind, NEVER);
+    if h == HOOKS { result = 0; step = then; return; }
+    th_hook[thread] = h;
+    ask_v[0] = code;
+    ask_v[1] = wp;
+    ask_v[2] = lp;
+    ask(hook_fn[h], 3, then);
+  }
+  proc hook_call() {
+    match call {
+      SetWindowsHook | SetWindowsHookEx => {
+        for i: u32 in 0..HOOKS {
+          if hook_fn[i] == 0 {
+            hook_fn[i] = arg(1);
+            hook_kind[i] = arg(0);
+            hook_thread[i] = call == SetWindowsHook ? thread : (arg(3) == 0 ? THREADS : (arg(3) - 0x100) >> 2);
+            hook_age[i] = hooks_n;
+            hooks_n = hooks_n + 1;
+            give(HOOK_HANDLES + (i << 1));
+            return;
+          }
+        }
+        fail(0, ERR_MEMORY);
+      }
+      UnhookWindowsHookEx => {
+        let i: u32 = (arg(0) - HOOK_HANDLES) >> 1;
+        if i >= HOOKS { fail(0, 1404); return; }
+        if hook_fn[i] == 0 { fail(0, 1404); return; }
+        hook_fn[i] = 0;
+        give(1);
+      }
+      _ => {
+        if step == 1 { th_hook[thread] = k[0]; give(result); return; }
+        k[0] = th_hook[thread];
+        let h: u32 = next_hook(hook_kind[k[0]], hook_age[k[0]]);
+        if h == HOOKS { give(0); return; }
+        th_hook[thread] = h;
+        for i: u32 in 0..3 { ask_v[i] = arg(1 + i); }
+        ask(hook_fn[h], 3, 1);
+      }
+    }
+  }
+}

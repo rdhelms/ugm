@@ -28,7 +28,7 @@ export function libraries(api: string): Map<string, string> {
   const out = new Map([['TransparentBlt', 'MSIMG32'], ['AlphaBlend', 'MSIMG32']]);
   let library = '';
   for (const [, row] of api.matchAll(/^    "(.*)",?$/gm)) {
-    for (const [, owner, name, either] of row.matchAll(/([A-Z0-9_]+):|(\w+)(\*?),/g)) {
+    for (const [, owner, name, either] of row.matchAll(/([A-Z0-9_]+):|([\w?@$]+)(\*?),/g)) {
       if (owner) library = owner;
       else for (const end of either ? ['A', 'W'] : ['']) if (!out.has(name + end)) out.set(name + end, library);
     }
@@ -85,6 +85,10 @@ export class Program {
     this.texts.set(text, at);
     return at;
   }
+  // The address of a function or a variable of a library, as an argument.
+  address(name: string): There { return { at: this.function(name) }; }
+  // The address of a routine with these instructions, in memory, as a call takes it.
+  routine(...code: number[]): number { return this.data(words(this.data(Uint8Array.from(code)))); }
   private function(name: string): number {
     if (!this.libraries.has(name)) throw new Error(`no library has ${name}`);
     const at = this.functions.get(name) ?? this.data(words(0, 0)); // a table of one address: where its name is until Windows writes the address
@@ -133,6 +137,19 @@ export class Program {
   messages(n: number, mask = 0): void {
     const at = this.tell(n * 12);
     this.put(this.log, words(at, at + n * 12, mask));
+  }
+  // The address of a function for SetWindowsHookEx that notes in the same way what it is asked about, 0x10000 more than its code,
+  // and gives 0.
+  hook(): There {
+    const code = this.data(Uint8Array.from([
+      0xA1, ...le(this.log), 0x3B, 0x05, ...le(this.log + 4), 0x73, 0x2D, // mov eax, [log]; cmp eax, [log + 4]; jae leave
+      0x8B, 0x4C, 0x24, 0x04, 0x81, 0xC1, ...le(0x10000), 0x89, 0x08, // mov ecx, [esp + 4]; add ecx, 0x10000; mov [eax], ecx
+      0x8B, 0x4C, 0x24, 0x08, 0x23, 0x0D, ...le(this.log + 8), 0x89, 0x48, 0x04, // the first argument, masked, to [eax + 4]
+      0x8B, 0x4C, 0x24, 0x0C, 0x23, 0x0D, ...le(this.log + 8), 0x89, 0x48, 0x08, // the second to [eax + 8]
+      0x83, 0x05, ...le(this.log), 0x0C,               // add dword [log], 12
+      0x31, 0xC0, 0xC2, 0x0C, 0x00,                    // leave: xor eax, eax; ret 12
+    ]));
+    return { at: this.data(words(code)) };
   }
   // The addresses of the methods of a COM object, in memory from the address that this gives.
   methods(object: There, n: number): number {
@@ -212,3 +229,26 @@ export class Program {
     return Uint8Array.from([...head, ...new Array<number>(512 - head.length).fill(0), ...this.bytes]);
   }
 }
+
+// A program with a name.
+export type Sheet = { name: string; make: (p: Program) => void };
+
+// ----- chance ---------------------------------------------------------------------------------------------------------------------
+
+export type Chance = { below(n: number): number; from(a: number, b: number): number; one<T>(of: readonly T[]): T };
+export function chance(seed: number): Chance {         // a 32-bit xorshift, so that the programs are the same on every host
+  let x = (seed * 0x9E3779B1 ^ 0x5EED1234) >>> 0 || 1;
+  const next = (): number => {
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    return (x >>>= 0);
+  };
+  for (let i = 0; i < 8; i++) next();
+  const below = (n: number): number => Math.floor(next() / 2 ** 32 * n);
+  return { below, from: (a, b) => a + below(b - a + 1), one: (of) => of[below(of.length)] };
+}
+export const noise = (seed: number, n: number): Uint8Array => {
+  const c = chance(seed);
+  return Uint8Array.from({ length: n }, () => c.below(256));
+};

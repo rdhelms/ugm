@@ -430,7 +430,16 @@ extend windows_pc {
         start_at = 4;
       }
       4 => { take_kept(); }
-      5 => { make_tables(); }
+      5 => {
+        // The folders that Windows has, unless there are such.
+        for i: u32 in 0..3 {
+          words(0, i == 0 ? W_WINDOWS : (i == 1 ? W_SYSTEM : W_DRIVE));
+          if i == 2 { add_words(0, W_TEMP); }
+          make_path(0);
+          if is_folder() == 0 { make_file(16); }
+        }
+        make_tables();
+      }
       _ => {
         // The first thread begins with the call that loads the program.
         make_thread(GATE + (zext(StartProgram, 32) << 5), 0, 0x100000);

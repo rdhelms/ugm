@@ -365,6 +365,8 @@ extend windows_pc {
       CreatePatternBrush => { pattern_brush(); }
       CreatePen => { make_object(O_PEN, h, arg(1), asked_colour(arg(2))); give(got); }
       CreatePenIndirect => { make_object(O_PEN, g32(h), g32(h + 4), asked_colour(g32(h + 12))); give(got); }
+      ExtCreatePen => { make_object(O_PEN, h & 15, arg(1), asked_colour(g32(arg(2) + 4))); give(got); }
+      GetDCOrgEx => { draw_on(h); p32(arg(1), dc_v(D_X)); p32(arg(1) + 4, dc_v(D_Y)); give(1); }
       MoveToEx => {
         let d: u32 = context_of(h);
         if arg(3) != 0 { p32(arg(3), dcs[d + D_CX]); p32(arg(3) + 4, dcs[d + D_CY]); }
@@ -378,6 +380,11 @@ extend windows_pc {
         pen_line(px(dc_v(D_CX)), py(dc_v(D_CY)), px(arg(1)), py(arg(2)));
         dcs[dc + D_CX] = arg(1);
         dcs[dc + D_CY] = arg(2);
+        give(1);
+      }
+      PolylineTo => {
+        draw_on(h);
+        for i: u32 in 0..256 { if i < arg(2) { let p: u32 = arg(1) + (i << 3); pen_line(px(dc_v(D_CX)), py(dc_v(D_CY)), px(g32(p)), py(g32(p + 4))); dcs[dc + D_CX] = g32(p); dcs[dc + D_CY] = g32(p + 4); } }
         give(1);
       }
       Polyline => {
@@ -904,24 +911,38 @@ extend windows_pc {
         give(1);
       }
       GetWindowOrgEx => { p32(arg(1), dcs[d + D_WX]); p32(arg(1) + 4, dcs[d + D_WY]); give(1); }
-      SetViewportExtEx | SetWindowExtEx => {
-        let f: u32 = call == SetViewportExtEx ? D_VW : D_WW;
-        if arg(3) != 0 { p32(arg(3), dcs[d + f]); p32(arg(3) + 4, dcs[d + f + 1]); }
-        if dcs[d + D_MAP] >= 7 && arg(1) != 0 && arg(2) != 0 {
-          dcs[d + f] = arg(1);
-          dcs[d + f + 1] = arg(2);
+      OffsetWindowOrgEx => {
+        if arg(3) != 0 { p32(arg(3), dcs[d + D_WX]); p32(arg(3) + 4, dcs[d + D_WY]); }
+        dcs[d + D_WX] = dcs[d + D_WX] + arg(1);
+        dcs[d + D_WY] = dcs[d + D_WY] + arg(2);
+        give(1);
+      }
+      GetViewportExtEx => { p32(arg(1), dcs[d + D_VW]); p32(arg(1) + 4, dcs[d + D_VH]); give(1); }
+      GetWindowExtEx => { p32(arg(1), dcs[d + D_WW]); p32(arg(1) + 4, dcs[d + D_WH]); give(1); }
+      SetViewportExtEx | SetWindowExtEx | ScaleViewportExtEx | ScaleWindowExtEx => {
+        let view_n: u1 = call == SetViewportExtEx || call == ScaleViewportExtEx;
+        let times_n: u1 = call == ScaleViewportExtEx || call == ScaleWindowExtEx;
+        let f: u32 = view_n == 1 ? D_VW : D_WW;
+        let was: u32 = arg(times_n == 1 ? 5 : 3);
+        if was != 0 { p32(was, dcs[d + f]); p32(was + 4, dcs[d + f + 1]); }
+        if times_n == 1 && (arg(2) == 0 || arg(4) == 0) { give(0); return; }
+        let nw: u32 = times_n == 1 ? part_down(dcs[d + f], arg(1), arg(2)) : arg(1);
+        let nh: u32 = times_n == 1 ? part_down(dcs[d + f + 1], arg(3), arg(4)) : arg(2);
+        if dcs[d + D_MAP] >= 7 && nw != 0 && nh != 0 {
+          dcs[d + f] = nw;
+          dcs[d + f + 1] = nh;
           // Units that are as wide as high: the side with the more dots for each unit gets fewer.
-          if dcs[d + D_MAP] == 7 && call == SetViewportExtEx {
+          if dcs[d + D_MAP] == 7 && view_n == 1 {
             let ww: u32 = size_of(dcs[d + D_WW]);
             let wh: u32 = size_of(dcs[d + D_WH]);
-            let vw: u32 = size_of(arg(1));
-            let vh: u32 = size_of(arg(2));
+            let vw: u32 = size_of(nw);
+            let vh: u32 = size_of(nh);
             if zext(vw, 64) * zext(wh, 64) > zext(vh, 64) * zext(ww, 64) {
               let v: u32 = part(ww, vh, wh);
-              dcs[d + D_VW] = arg(1)[31] == 1 ? 0 - v : v;
+              dcs[d + D_VW] = nw[31] == 1 ? 0 - v : v;
             } else {
               let v: u32 = part(wh, vw, ww);
-              dcs[d + D_VH] = arg(2)[31] == 1 ? 0 - v : v;
+              dcs[d + D_VH] = nh[31] == 1 ? 0 - v : v;
             }
           }
         }
@@ -949,6 +970,9 @@ extend windows_pc {
         dcs[d + D_BY] = arg(2);
         give(1);
       }
+      GetBrushOrgEx => { p32(arg(1), dcs[d + D_BX]); p32(arg(1) + 4, dcs[d + D_BY]); give(1); }
+      UnrealizeObject | UpdateColors => { give(1); }
+      Escape => { give(0); }
       SetPolyFillMode => { let was: u32 = dcs[d + D_FILLMODE]; dcs[d + D_FILLMODE] = arg(1); give(was); }
       GetPolyFillMode => { give(dcs[d + D_FILLMODE]); }
       GetCurrentPositionEx => { p32(arg(1), dcs[d + D_CX]); p32(arg(1) + 4, dcs[d + D_CY]); give(1); }
@@ -1060,6 +1084,15 @@ extend windows_pc {
         clip_to_region(dc_v(D_CLIP));
         stamp = stamp + 1;
         give(clip_n == 0 ? 1 : 3);
+      }
+      OffsetClipRgn => {
+        let i: u32 = object_at(dcs[d + D_CLIP]) << 3;
+        if dcs[d + D_CLIP] == 0 { give(2); return; }
+        for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); put_rect(p, g32(p) + arg(1), g32(p + 4) + arg(2), g32(p + 8) + arg(1), g32(p + 12) + arg(2)); } }
+        stamp = stamp + 1;
+        clip_key = 0;
+        clip_from_region(dcs[d + D_CLIP]);
+        give_kind();
       }
       GetClipBox => {
         draw_on(h);

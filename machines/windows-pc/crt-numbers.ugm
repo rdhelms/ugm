@@ -1,0 +1,966 @@
+// The library msvcrt, continued: numbers and the texts that show them: what a text says as a number, printf and scanf, and the functions
+// for numbers that are not instructions of their own (crt-reals.ugm).
+
+extend windows_pc {
+  // ----- what a text says -------------------------------------------------------------------------------------------
+
+  // Characters are read from a text at in_p, or from the open file whose FILE is at in_file; in_at counts them.
+  reg in_p: u32;
+  reg in_file: u32;
+  reg in_at: u32;
+  proc in_next() {                             // got: a character, or NEVER
+    if in_file == 0 {
+      got = char_raw(in_p, in_at);
+      if got == 0 { got = NEVER; }
+    } else {
+      stream_get(in_file);
+    }
+    if got != NEVER { in_at = in_at + 1; }
+  }
+  proc in_back(c: u32) {
+    if c == NEVER { return; }
+    in_at = in_at - 1;
+    if in_file != 0 { stream_back(in_file, c); }
+  }
+  fn is_space(c: u32) -> u1 { return c == 32 || (c >= 9 && c <= 13); }
+  proc in_spaces() {
+    for i: u32 in 0..TEXT_MOST {
+      in_next();
+      if is_space(got) == 0 { in_back(got); return; }
+    }
+  }
+  fn digit_of(c: u32) -> u32 { return c >= 48 && c <= 57 ? c - 48 : (c >= 97 && c <= 122 ? c - 87 : (c >= 65 && c <= 90 ? c - 55 : 99)); }
+
+  // A whole number of at most `most` characters. Its base is 0 when it may say that itself, by 0x or 0 before it.
+  reg numeral: u64;
+  reg numeral_minus: u1;
+  reg numeral_good: u1;                          // there was one
+  reg numeral_over: u1;                          // 64 bits have no room for it
+  proc take_whole(from_base: u32, most: u32) {
+    var base: u32 = from_base;
+    var left: u32 = most;
+    numeral = 0;
+    numeral_minus = 0;
+    numeral_good = 0;
+    numeral_over = 0;
+    if left == 0 { return; }
+    in_next();
+    if got == 45 || got == 43 {
+      numeral_minus = got == 45;
+      left = left - 1;
+      if left == 0 { return; }
+      in_next();
+    }
+    if got == 48 && (base == 0 || base == 16) {
+      numeral_good = 1;
+      left = left - 1;
+      if left == 0 { return; }
+      in_next();
+      if got == 120 || got == 88 {
+        let x: u32 = got;
+        base = 16;
+        left = left - 1;
+        if left == 0 { return; }
+        in_next();
+        if digit_of(got) >= 16 { in_back(got); in_back(x); return; }
+      } else if base == 0 { base = 8; }
+    }
+    if base == 0 { base = 10; }
+    for i: u32 in 0..TEXT_MOST {
+      let d: u32 = digit_of(got);
+      if d >= base { in_back(got); return; }
+      numeral_good = 1;
+      if numeral[63:58] != 0 { if numeral > (0xFFFFFFFFFFFFFFFF - zext(d, 64)) / zext(base, 64) { numeral_over = 1; } }
+      numeral = numeral * zext(base, 64) + zext(d, 64);
+      left = left - 1;
+      if left == 0 { return; }
+      in_next();
+    }
+  }
+
+  // A number with a fraction: `mant` * 10^`tens`, and whether digits that are not 0 were left out.
+  reg mant: u128;
+  reg tens: u32;
+  reg mant_more: u1;
+  reg mant_minus: u1;
+  reg mant_good: u1;
+  const DIGITS_ROOM: u128 = 0x00FFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;
+  proc take_digits(most: u32) {
+    var stage: u32 = 0;                         // 0 before all, 1 the whole part, 2 the fraction, 3 after e, 4 the digits after it
+    var up: u32 = 0;
+    var less: u1 = 0;
+    var end: u32 = in_at;                      // the last place where what was read is a number
+    mant = 0;
+    tens = 0;
+    mant_more = 0;
+    mant_minus = 0;
+    mant_good = 0;
+    for i: u32 in 0..TEXT_MOST {
+      if i < most { in_next(); } else { got = NEVER; }
+      let c: u32 = got;
+      let d: u32 = digit_of(c);
+      var fits: u1 = 0;
+      if d < 10 {
+        fits = 1;
+        if stage < 3 {
+          mant_good = 1;
+          if mant < DIGITS_ROOM / 16 {
+            mant = (mant << 3) + (mant << 1) + zext(d, 128);
+            if stage == 2 { tens = tens - 1; }
+          } else {
+            if d != 0 { mant_more = 1; }
+            if stage != 2 { tens = tens + 1; }
+          }
+          if stage == 0 { stage = 1; }
+        } else {
+          stage = 4;
+          if up < 100000 { up = up * 10 + d; }
+        }
+        end = in_at;
+      } else if stage == 0 && i == 0 && (c == 45 || c == 43) {
+        fits = 1;
+        mant_minus = c == 45;
+      } else if stage < 2 && c == 46 {
+        fits = 1;
+        stage = 2;
+        if mant_good == 1 { end = in_at; }
+      } else if (stage == 1 || stage == 2) && mant_good == 1 && (c == 69 || c == 101 || c == 68 || c == 100) {
+        fits = 1;
+        stage = 3;
+      } else if stage == 3 && (c == 45 || c == 43) && up == 0 {
+        fits = 1;
+        less = c == 45;
+        stage = 5;
+      }
+      if fits == 0 {
+        in_back(c);
+        if in_file == 0 { in_at = end; }
+        tens = less == 1 ? tens - up : tens + up;
+        return;
+      }
+    }
+  }
+  fn tenth(v: u128) -> u128 {
+    // In four parts, each with what the one before it leaves.
+    let a: u64 = v[127:64];
+    let b: u64 = ((a % 10) << 32) | zext(v[63:32], 64);
+    let c: u64 = ((b % 10) << 32) | zext(v[31:0], 64);
+    return cat(a / 10, (b / 10)[31:0], (c / 10)[31:0]);
+  }
+  // The number nearest to `mant` * 10^`tens` that a double (long 1) or a float has: its bits.
+  reg real_bits: u64;
+  reg real_range: u2;                          // 1: it is too large for one, 2: too small
+  proc make_real(long: u1) {
+    var v: u128 = mant;
+    var b: u32 = 0;                            // the number is v * 2^b * 10^(what is left of tens)
+    var more: u1 = mant_more;
+    let sign: u64 = mant_minus == 1 ? (long == 1 ? 0x8000000000000000 : 0x80000000) : 0;
+    let most: u32 = long == 1 ? 1023 : 127;
+    let bits: u32 = long == 1 ? 52 : 23;
+    let none: u64 = zext(most * 2 + 1, 64) << bits[5:0];       // infinity
+    real_bits = sign;
+    real_range = 0;
+    if v == 0 { return; }
+    for j: u32 in 0..7 {
+      let s: u32 = 32'd64 >> j[2:0];
+      if (v >> (124 - s)[6:0]) == 0 { v = v << s[6:0]; b = b - s; }
+    }
+    let down: u1 = tens[31];
+    let n: u32 = down == 1 ? 0 - tens : tens;
+    if n > 500 {
+      real_bits = sign | (down == 1 ? 0 : none);
+      real_range = down == 1 ? 2 : 1;
+      return;
+    }
+    for j: u32 in 0..500 {
+      if j < n {
+        if down == 0 { v = (v << 3) + (v << 1); } else {
+          let q: u128 = tenth(v << 4);
+          if (q << 3) + (q << 1) != (v << 4) { more = 1; }
+          v = q;
+          b = b - 4;
+        }
+        for l: u32 in 0..4 { if v[127:124] != 0 { if v[0] == 1 { more = 1; } v = v >> 1; b = b + 1; } }
+      }
+    }
+    let e: u32 = 123 + b;                      // the number lies between 2^e and twice that
+    if sge(e, most + 1) == 1 { real_bits = sign | none; real_range = 1; return; }
+    let small: u1 = slt(e, 1 - most);
+    var s: u32 = 123 - bits;
+    if small == 1 { s = s + (1 - most) - e; }
+    if s > 125 { real_range = 2; return; }
+    var q: u64 = (v >> s[6:0])[63:0];
+    let half_up: u1 = (v >> (s - 1)[6:0])[0];
+    if (v << (129 - s)[6:0]) != 0 { more = 1; }
+    if half_up == 1 && (more == 1 || q[0] == 1) { q = q + 1; }
+    if small == 0 { q = q + (zext(e + most - 1, 64) << bits[5:0]); }
+    real_bits = sign | q;
+    if q >= none { real_bits = sign | none; real_range = 1; }
+    if small == 1 && q >> bits[5:0] == 0 && (more == 1 || half_up == 1) { real_range = 2; }
+  }
+  // Puts the double with the bits v on the processor's stack of such numbers, where a function leaves what it gives, and ends the call.
+  proc give_real(v: u64) {
+    let p: u3 = fsw[13:11] - 1;
+    let e: u32 = zext(v[62:52], 32);
+    var m: u64 = v << 11;
+    var x: u32 = e == 2047 ? 0x7FFF : e + 15360;
+    var tag: u16 = e == 2047 ? 2 : 0;
+    m[63] = 1;
+    if e == 0 {
+      m = v << 12;
+      x = 15360;
+      if m == 0 { x = 0; tag = 1; } else { for i: u32 in 0..64 { if m[63] == 0 { m = m << 1; x = x - 1; } } }
+    }
+    fsw = cat(fsw[15:14], p, fsw[10:0]);
+    fexp[p] = cat(v[63], x[14:0]);
+    fsig[p] = m;
+    let at_n: u4 = zext(p, 4) << 1;
+    ftw = (ftw & ~(16'd3 << at_n)) | (tag << at_n);
+    give(r[0]);
+  }
+  fn real_of(n: u32) -> u64 {                  // the double that is the whole number n
+    if n == 0 { return 0; }
+    var m: u32 = n[31] == 1 ? 0 - n : n;
+    var e: u32 = 1023 + 31;
+    for i: u32 in 0..32 { if m[31] == 0 { m = m << 1; e = e - 1; } }
+    return cat(n[31], e[10:0], m[30:0], 21'd0);
+  }
+
+  // ----- how a number is shown --------------------------------------------------------------------------------------
+
+  // The first digits of a double, as characters, and the power of ten of the first. More than 17 digits are shown as 0.
+  const DIG: u32 = 32;
+  mem dig: u8[DIG];
+  reg dig_n: u32;
+  reg dig_e: u32;
+  const ODD_N: u32 = 25;
+  const ODD: u8[ODD_N] = ["1#INF", 0, "1#QNAN", 0, "1#SNAN", 0, "1#IND"];
+  proc odd_digits(from: u32, n: u32) {
+    for i: u32 in 0..6 { if i < n { dig[i] = ODD[from + i]; } }
+    dig_n = n;
+    dig_e = 0;
+  }
+  const ONE: u128 = 0x1000000000000000000000000000000;
+  proc digits_of_real(v: u64) {
+    let x: u32 = zext(v[62:52], 32);
+    let m: u64 = v & 0xFFFFFFFFFFFFF;
+    dig_n = 0;
+    dig_e = 0;
+    if x == 2047 {
+      if m == 0 { odd_digits(0, 5); }
+      else if m[51] == 0 { odd_digits(13, 6); }
+      else if v[63] == 1 && m == 0x8000000000000 { odd_digits(20, 5); }
+      else { odd_digits(6, 6); }
+      return;
+    }
+    if x == 0 && m == 0 { return; }
+    // w has 120 bits after its point, and lies between 1 and 10.
+    var w: u128 = zext(x == 0 ? m : m | 0x10000000000000, 128) << 68;
+    var e: u32 = x == 0 ? 0 - 1022 : x - 1023;
+    var t10: u32 = 0;
+    for i: u32 in 0..53 { if w < ONE { w = w << 1; e = e - 1; } }
+    for i: u32 in 0..1080 {
+      if e == 0 { if w >= ONE { exact_digits(w, t10); return; } }
+      if e[31] == 0 && e != 0 {
+        w = w << 1;
+        e = e - 1;
+        if w >= (ONE << 3) + (ONE << 1) { w = tenth(w); t10 = t10 + 1; }
+      } else {
+        if e != 0 { w = w >> 1; e = e + 1; }
+        if w < ONE { w = (w << 3) + (w << 1); t10 = t10 - 1; }
+      }
+    }
+  }
+  proc exact_digits(from: u128, t10: u32) {
+    var w: u128 = from;
+    for i: u32 in 0..18 {
+      dig[i] = 48 + zext(w[123:120], 8);
+      w = zext(w[119:0], 128);
+      w = (w << 3) + (w << 1);
+    }
+    dig_n = 18;
+    dig_e = t10;
+    round_digits(17);
+    trim_digits();
+  }
+  proc trim_digits() { for i: u32 in 0..DIG { if dig_n != 0 { if dig[dig_n - 1] == 48 { dig_n = dig_n - 1; } } } }
+  proc round_digits(n: u32) {                  // to n of them; half of the last counts as the whole
+    if n >= dig_n { return; }
+    let up: u1 = n[31] == 0 && dig[n] >= 53;
+    dig_n = n[31] == 1 ? 0 : n;
+    if up == 0 { return; }
+    for i: u32 in 0..DIG {
+      if dig_n == 0 {
+        dig[0] = 49;
+        dig_n = 1;
+        dig_e = dig_e + 1;
+        return;
+      }
+      if dig[dig_n - 1] != 57 { dig[dig_n - 1] = dig[dig_n - 1] + 1; return; }
+      dig_n = dig_n - 1;
+    }
+  }
+  fn dig_at(i: u32) -> u16 { return i < dig_n ? zext(dig[i], 16) : 48; }
+  proc add_digits(s: u32, from: u32, n: u32) { for i: u32 in 0..TEXT { if i < n { add_char(s, dig_at(from + i)); } } }
+  // Adds to text 0 the double v without its sign, as printf's %e, %f or %g (`how`: that letter) shows it with `after` digits; point_on: # was there.
+  proc add_real(v: u64, how: u32, after: u32, point_on: u1) {
+    var kind: u32 = how | 32;
+    var n: u32 = after;
+    digits_of_real(v);
+    let zero: u1 = dig_n == 0;
+    var short: u1 = 0;
+    if kind == 103 {
+      if zero == 1 { dig_e = NEVER; }           // its first digit counts as one after the point
+      if n == 0 { n = 1; }
+      round_digits(n);
+      kind = slt(dig_e, 0 - 4) == 1 || sge(dig_e, n) == 1 ? 101 : 102;
+      n = kind == 101 ? n - 1 : n - 1 - dig_e;
+      short = point_on == 0;
+    }
+    if kind == 101 {
+      round_digits(n + 1);
+      add_digits(0, 0, 1);
+      if short == 1 { trim_digits(); n = min(n, dig_n == 0 ? 0 : dig_n - 1); }
+      if n != 0 || point_on == 1 { add_char(0, 46); }
+      add_digits(0, 1, n);
+      add_char(0, how[5] == 1 ? 101 : 69);
+      add_char(0, dig_e[31] == 1 ? 45 : 43);
+      add_number(0, zero == 1 ? 0 : (dig_e[31] == 1 ? 0 - dig_e : dig_e), 3);
+      return;
+    }
+    round_digits(dig_e + 1 + n);
+    if dig_n == 0 { dig_e = 0; }
+    let before: u32 = dig_e[31] == 1 ? 0 : dig_e + 1;
+    if before == 0 { add_char(0, 48); } else { add_digits(0, 0, before); }
+    if short == 1 {
+      trim_digits();
+      let there_n: u32 = dig_n == 0 ? 0 : dig_n - 1 - dig_e;
+      n = there_n[31] == 1 ? 0 : min(n, there_n);
+    }
+    if n != 0 || point_on == 1 { add_char(0, 46); }
+    if dig_e[31] == 1 {
+      let zeros: u32 = min(n, 0 - dig_e - 1);
+      for i: u32 in 0..TEXT { if i < zeros { add_char(0, 48); } }
+      add_digits(0, 0, n - zeros);
+    } else {
+      add_digits(0, before, n);
+    }
+  }
+  proc add_whole(s: u32, v: u64, base: u32, capital: u1) {     // adds a whole number's digits to text s
+    var left: u64 = v;
+    var n: u32 = 0;
+    let from: u32 = tn[s];
+    for i: u32 in 0..64 {
+      if left != 0 || i == 0 {
+        let d: u32 = (left % zext(base, 64))[31:0];
+        add_char(s, (d < 10 ? 48 + d : (capital == 1 ? 55 : 87) + d)[15:0]);
+        left = left / zext(base, 64);
+        n = n + 1;
+      }
+    }
+    for i: u32 in 0..32 {
+      if i < n >> 1 {
+        let a: u32 = (s << 10) + from + i;
+        let b: u32 = (s << 10) + from + n - 1 - i;
+        let c: u16 = t[a];
+        t[a] = t[b];
+        t[b] = c;
+      }
+    }
+  }
+
+  // ----- printf -----------------------------------------------------------------------------------------------------
+
+  // k[0]: the place in the form, which is at k[5]; k[1]: the next argument; k[2]: the characters so far; k[3]: where they go,
+  // 0 while they are only counted; k[4]: the room there; k[6]: the FILE that they are for, or 0.
+  proc put_out(c: u32) {
+    if k[3] != 0 && k[2] < k[4] { put_raw(k[3], k[2], c); }
+    k[2] = k[2] + 1;
+  }
+  proc put_times(c: u32, n: u32) { if n[31] == 0 { for i: u32 in 0..TEXT_MOST { if i >= n { return; } put_out(c); } } }
+  proc next_value() {                          // got: the next argument of 32 bits
+    got = g32(k[1]);
+    k[1] = k[1] + 4;
+  }
+  proc print_call() {
+    let list: u1 = call == crt_vsprintf || call == crt__vsnprintf || call == crt__vscprintf || call == crt_vprintf || call == crt_vfprintf;
+    match step {
+      0 => {
+        var form: u32 = 0;                     // which argument the form is
+        k[4] = NEVER;
+        match call {
+          crt_sprintf | crt_vsprintf => { form = 1; k[3] = arg(0); }
+          crt__snprintf | crt__vsnprintf => { form = 2; k[3] = arg(0); k[4] = arg(1); }
+          crt_printf | crt_vprintf => { k[6] = CRT_STREAMS + 32; }
+          crt_fprintf | crt_vfprintf => { form = 1; k[6] = arg(0); }
+          _ => {}
+        }
+        k[5] = arg(form);
+        k[1] = list == 1 ? arg(form + 1) : esp0 + 8 + (form << 2);
+        k[7] = k[1];
+        next();
+      }
+      1 => { print_piece(); }
+      2 => {
+        // For a file the text was counted, and is made again in a block.
+        if k[6] == 0 {
+          if k[3] != 0 && k[2] < k[4] { put_raw(k[3], k[2], 0); }
+          give(k[2] > k[4] && k[3] != 0 ? NEVER : k[2]);
+          return;
+        }
+        if k[3] == 0 {
+          take_block((k[2] + 1) * char_n());
+          if got == 0 { give(NEVER); return; }
+          k[3] = got;
+          k[0] = 0;
+          k[1] = k[7];
+          k[2] = 0;
+          step = 1;
+          return;
+        }
+        k[8] = k[2];
+        text_bytes(k[6], k[3], k[2]);
+        k[2] = got;
+        stream_room(k[6], k[3], k[2]);
+        next();
+      }
+      _ => {
+        if got != NEVER { stream_put(k[6], k[3], k[2]); }
+        free_block_at(k[3]);
+        give(got == NEVER ? NEVER : k[8]);
+      }
+    }
+  }
+  proc print_piece() {
+    let form: u32 = k[5];
+    for i: u32 in 0..4096 {
+      let c: u32 = char_raw(form, k[0]);
+      if c == 0 { next(); return; }
+      k[0] = k[0] + 1;
+      if c == 37 {
+        if char_raw(form, k[0]) != 37 { print_value(form); return; }
+        k[0] = k[0] + 1;
+      }
+      put_out(c);
+    }
+  }
+  proc print_value(form: u32) {
+    var i: u32 = k[0];
+    var left: u1 = 0;
+    var plus: u1 = 0;
+    var blank_n: u1 = 0;
+    var other: u1 = 0;                         // #
+    var zeros: u1 = 0;
+    for j: u32 in 0..8 {
+      match char_raw(form, i) {
+        45 => { left = 1; i = i + 1; }
+        43 => { plus = 1; i = i + 1; }
+        32 => { blank_n = 1; i = i + 1; }
+        35 => { other = 1; i = i + 1; }
+        48 => { zeros = 1; i = i + 1; }
+        _ => {}
+      }
+    }
+    var width: u32 = 0;
+    var after: u32 = NEVER;                    // the number behind the point
+    if char_raw(form, i) == 42 {
+      next_value();
+      width = got;
+      i = i + 1;
+      if width[31] == 1 { left = 1; width = 0 - width; }
+    }
+    for j: u32 in 0..10 { let d: u32 = char_raw(form, i) - 48; if d < 10 { width = width * 10 + d; i = i + 1; } }
+    if char_raw(form, i) == 46 {
+      i = i + 1;
+      after = 0;
+      if char_raw(form, i) == 42 {
+        next_value();
+        after = got[31] == 1 ? NEVER : got;
+        i = i + 1;
+      }
+      for j: u32 in 0..10 { let d: u32 = char_raw(form, i) - 48; if d < 10 { after = after * 10 + d; i = i + 1; } }
+    }
+    var bits: u32 = 32;
+    var w: u1 = wide;                          // for texts: 16 bits a character
+    var said: u1 = 0;
+    for j: u32 in 0..3 {
+      let c: u32 = char_raw(form, i);
+      if c == 104 { bits = 16; w = 0; said = 1; i = i + 1; }
+      else if c == 108 { bits = j != 0 && char_raw(form, i - 1) == 108 ? 64 : 32; w = 1; said = 1; i = i + 1; }
+      else if c == 119 { w = 1; said = 1; i = i + 1; }
+      else if c == 76 || c == 70 || c == 78 { i = i + 1; }
+      else if c == 73 {
+        if char_raw(form, i + 1) == 54 && char_raw(form, i + 2) == 52 { bits = 64; i = i + 3; }
+        else if char_raw(form, i + 1) == 51 && char_raw(form, i + 2) == 50 { i = i + 3; }
+        else { i = i + 1; }
+      }
+    }
+    let kind: u32 = char_raw(form, i);
+    if kind == 0 { k[0] = i; return; }
+    k[0] = i + 1;
+    tn[0] = 0;                                 // the digits,
+    tn[1] = 0;                                 // and what stands before them
+    match kind {
+      99 | 67 => {
+        if kind == 67 && said == 0 { w = ~wide; }
+        next_value();
+        let c: u32 = w == 1 ? got & 0xFFFF : got & 0xFF;
+        let d: u32 = wide == 0 && w == 1 && c > 255 ? 63 : c;
+        if left == 0 { put_times(zeros == 1 ? 48 : 32, width - 1); }
+        put_out(d);
+        if left == 1 { put_times(32, width - 1); }
+        return;
+      }
+      115 | 83 => {
+        if kind == 83 && said == 0 { w = ~wide; }
+        next_value();
+        let p: u32 = got;
+        var n: u32 = 0;
+        if p == 0 { n = min(6, after); } else {
+          var ended_n: u1 = 0;
+          for j: u32 in 0..TEXT_MOST { if ended_n == 0 { if n >= after || (w == 1 ? g16(p + (n << 1)) : g8(p + n)) == 0 { ended_n = 1; } else { n = n + 1; } } else { print_chars(p, n, w, left, zeros, width); return; } }
+        }
+        print_chars(p, n, w, left, zeros, width);
+        return;
+      }
+      110 => {
+        next_value();
+        if bits == 16 { p16(got, k[2]); } else { p32(got, k[2]); }
+        return;
+      }
+      101 | 69 | 102 | 103 | 71 => {
+        let v: u64 = g64(k[1]);
+        k[1] = k[1] + 8;
+        if v[63] == 1 { add_char(1, 45); } else if plus == 1 { add_char(1, 43); } else if blank_n == 1 { add_char(1, 32); }
+        add_real(v, kind, after == NEVER ? 6 : min(after, 600), other);
+      }
+      100 | 105 | 117 | 111 | 120 | 88 | 112 => {
+        next_value();
+        var v: u64 = zext(got, 64);
+        let signed: u1 = kind == 100 || kind == 105;
+        if kind == 112 { bits = 32; after = 8; }
+        if bits == 64 { let low: u32 = got; next_value(); v = cat(got, low); }
+        else if bits == 16 { v = signed == 1 ? sext(got[15:0], 64) : zext(got[15:0], 64); }
+        else if signed == 1 { v = sext(got, 64); }
+        if signed == 1 {
+          if v[63] == 1 { add_char(1, 45); v = 0 - v; } else if plus == 1 { add_char(1, 43); } else if blank_n == 1 { add_char(1, 32); }
+        }
+        let base: u32 = kind == 111 ? 8 : (kind == 120 || kind == 88 || kind == 112 ? 16 : 10);
+        if v != 0 || after != 0 { add_whole(0, v, base, kind == 88 || kind == 112); }
+        if other == 1 && base == 16 && (v != 0 || kind == 112) { add_char(1, 48); add_char(1, kind == 120 ? 120 : 88); }
+        if after != NEVER { zeros = 0; }
+        var more: u32 = after != NEVER && after > tn[0] ? after - tn[0] : 0;
+        if other == 1 && base == 8 && more == 0 { if tn[0] == 0 { more = 1; } else if t[0] != 48 { more = 1; } }
+        print_parts(more, left, zeros, width);
+        return;
+      }
+      _ => { put_out(kind); return; }
+    }
+    print_parts(0, left, zeros, width);
+  }
+  proc print_chars(p: u32, n: u32, w: u1, left: u1, zeros: u1, width: u32) {
+    if left == 0 { put_times(zeros == 1 ? 48 : 32, width - n); }
+    for j: u32 in 0..TEXT_MOST {
+      if j >= n { if left == 1 { put_times(32, width - n); } return; }
+      var c: u32 = p == 0 ? zext(NO_TEXT[j[2:0]], 32) : (w == 1 ? g16(p + (j << 1)) : g8(p + j));
+      if wide == 0 && c > 255 { c = 63; }
+      put_out(c);
+    }
+  }
+  const NO_TEXT: u8[8] = ["(null)", 0, 0];
+  proc print_parts(more: u32, left: u1, zeros: u1, width: u32) {       // text 1, `more` zeros, text 0
+    let n: u32 = tn[1] + more + tn[0];
+    if left == 0 && zeros == 0 { put_times(32, width - n); }
+    for j: u32 in 0..8 { if j < tn[1] { put_out(zext(t[TEXT + j], 32)); } }
+    if left == 0 && zeros == 1 { put_times(48, width - n); }
+    put_times(48, more);
+    for j: u32 in 0..TEXT { if j < tn[0] { put_out(zext(t[j], 32)); } }
+    if left == 1 { put_times(32, width - n); }
+  }
+
+  // ----- scanf ------------------------------------------------------------------------------------------------------
+
+  // k[0]: the place in the form, which is at k[5]; k[1]: the next argument; k[2]: how many were written; k[8]: something was read.
+  proc scan_call() {
+    if step == 0 {
+      let form: u32 = call == crt_scanf ? 0 : 1;
+      in_p = arg(0);
+      in_file = call == crt_sscanf ? 0 : (call == crt_scanf ? CRT_STREAMS : arg(0));
+      in_at = 0;
+      k[5] = arg(form);
+      k[1] = esp0 + 8 + (form << 2);
+      next();
+    }
+    let form: u32 = k[5];
+    let c: u32 = char_raw(form, k[0]);
+    if c == 0 { give(k[2]); return; }
+    k[0] = k[0] + 1;
+    if is_space(c) == 1 { in_spaces(); return; }
+    if c == 37 && char_raw(form, k[0]) != 37 { scan_value(form); return; }
+    if c == 37 { k[0] = k[0] + 1; }
+    in_next();
+    if got == c { return; }
+    let none: u1 = got == NEVER;
+    in_back(got);
+    give(none == 1 && k[8] == 0 ? NEVER : k[2]);
+  }
+  proc scan_value(form: u32) {
+    var i: u32 = k[0];
+    var skip: u1 = 0;
+    var most: u32 = 0;
+    if char_raw(form, i) == 42 { skip = 1; i = i + 1; }
+    for j: u32 in 0..10 { let d: u32 = char_raw(form, i) - 48; if d < 10 { most = most * 10 + d; i = i + 1; } }
+    var bits: u32 = 32;
+    var long: u1 = 0;
+    var w: u1 = wide;
+    var said: u1 = 0;
+    for j: u32 in 0..2 {
+      let c: u32 = char_raw(form, i);
+      if c == 104 { bits = 16; w = 0; said = 1; i = i + 1; }
+      else if c == 108 { if long == 1 { bits = 64; } long = 1; w = 1; said = 1; i = i + 1; }
+      else if c == 76 { long = 1; i = i + 1; }
+      else if c == 73 && char_raw(form, i + 1) == 54 { bits = 64; i = i + 3; }
+    }
+    let kind: u32 = char_raw(form, i);
+    i = i + 1;
+    if (kind == 67 || kind == 83) && said == 0 { w = ~wide; }
+    let to: u32 = g32(k[1]);
+    if skip == 0 { k[1] = k[1] + 4; }
+    if kind == 110 {
+      if skip == 0 { p32(to, in_at); }
+      k[0] = i;
+      return;
+    }
+    let single: u1 = kind == 99 || kind == 67;
+    let texts: u1 = single == 1 || kind == 115 || kind == 83 || kind == 91;
+    if single == 0 && kind != 91 { in_spaces(); }
+    in_next();
+    if got == NEVER { give(k[8] == 0 ? NEVER : k[2]); return; }
+    in_back(got);
+    var good: u1 = 0;
+    if texts == 1 {
+      let limit: u32 = most == 0 ? (single == 1 ? 1 : NEVER) : most;
+      var from: u32 = i;                       // of [...], the characters that it names
+      var not: u1 = 0;
+      if kind == 91 {
+        if char_raw(form, from) == 94 { not = 1; from = from + 1; }
+        i = from + 1;
+        for j: u32 in 0..256 { if char_raw(form, i) != 93 && char_raw(form, i) != 0 { i = i + 1; } }
+      }
+      var n: u32 = 0;
+      var past_n: u1 = 0;
+      for j: u32 in 0..TEXT_MOST {
+        if past_n == 0 {
+          if n >= limit { past_n = 1; } else {
+            in_next();
+            let c: u32 = got;
+            var fits: u1 = c != NEVER;
+            if fits == 1 && kind == 91 { fits = listed(form, from, i, c) ^ not; } else if fits == 1 && single == 0 { fits = ~is_space(c); }
+            if fits == 0 { in_back(c); past_n = 1; } else {
+              if skip == 0 { if w == 1 { p16(to + (n << 1), c); } else { p8(to + n, c); } }
+              n = n + 1;
+            }
+          }
+        } else {
+          scan_done(i + (kind == 91 ? 1 : 0), n != 0, skip, to + (w == 1 ? n << 1 : n), single == 1 ? 0 : (w == 1 ? 2 : 1));
+          return;
+        }
+      }
+      return;
+    }
+    match kind {
+      101 | 69 | 102 | 103 | 71 => {
+        take_digits(most == 0 ? NEVER : most);
+        good = mant_good;
+        if good == 1 && skip == 0 { make_real(long); if long == 1 { p64(to, real_bits); } else { p32(to, real_bits[31:0]); } }
+      }
+      100 | 105 | 117 | 111 | 120 | 88 | 112 => {
+        take_whole(kind == 105 ? 0 : (kind == 111 ? 8 : (kind == 120 || kind == 88 || kind == 112 ? 16 : 10)), most == 0 ? NEVER : most);
+        good = numeral_good;
+        let v: u64 = numeral_minus == 1 ? 0 - numeral : numeral;
+        if good == 1 && skip == 0 { if bits == 64 { p64(to, v); } else if bits == 16 { p16(to, v[31:0]); } else { p32(to, v[31:0]); } }
+      }
+      _ => {}
+    }
+    scan_done(i, good, skip, 0, 0);
+  }
+  proc scan_done(i: u32, good: u1, skip: u1, end: u32, end_n: u32) {
+    if good == 0 {
+      in_next();
+      let none: u1 = got == NEVER;
+      in_back(got);
+      give(none == 1 && k[8] == 0 ? NEVER : k[2]);
+      return;
+    }
+    k[0] = i;
+    k[8] = 1;
+    if skip == 1 { return; }
+    if end_n == 2 { p16(end, 0); } else if end_n == 1 { p8(end, 0); }
+    k[2] = k[2] + 1;
+  }
+  fn listed(form: u32, from: u32, to: u32, c: u32) -> u1 {
+    for j: u32 in 0..256 {
+      let i: u32 = from + j;
+      if i >= to { return 0; }
+      let a: u32 = char_raw(form, i);
+      if a == c { return 1; }
+      if char_raw(form, i + 1) == 45 && i + 2 < to { let b: u32 = char_raw(form, i + 2); if (c >= a && c <= b) || (c <= a && c >= b) { return 1; } }
+    }
+    return 0;
+  }
+
+  // ----- the functions ----------------------------------------------------------------------------------------------
+
+  mem rand_at: u32[THREADS];                   // what rand goes on from, with its lowest bit turned: it begins as 1
+  fn control_of(c: u16) -> u32 {               // how the library numbers what the processor's control word says
+    return cat(12'd0, c[1], c[12], c[9:8] == 0 ? 2'd2 : (c[9:8] == 2 ? 2'd1 : 2'd0), 6'd0, c[11:10], 3'd0, c[0], c[2], c[3], c[4], c[5]);
+  }
+  fn control_word(v: u32) -> u16 {
+    return cat(3'd0, v[18], v[9:8], v[17:16] == 2 ? 2'd0 : (v[17:16] == 1 ? 2'd2 : 2'd3), 2'd1, v[0], v[1], v[2], v[3], v[19], v[4]);
+  }
+  fn status_of(s: u16) -> u32 { return cat(12'd0, s[1], 14'd0, s[0], s[2], s[3], s[4], s[5]); }
+  proc crt_number_call() {
+    let p: u32 = arg(0);
+    let q: u32 = arg(1);
+    match call {
+      crt_sprintf | crt_vsprintf | crt__snprintf | crt__vsnprintf | crt__scprintf | crt__vscprintf | crt_printf | crt_vprintf | crt_fprintf
+      | crt_vfprintf => { print_call(); }
+      crt_sscanf | crt_fscanf | crt_scanf => { scan_call(); }
+      crt_atoi | crt_atol | crt__atoi64 | crt_strtol | crt_strtoul => {
+        let long: u1 = call == crt__atoi64;
+        let free: u1 = call == crt_strtol || call == crt_strtoul;
+        in_p = p;
+        in_file = 0;
+        in_at = 0;
+        in_spaces();
+        take_whole(free == 1 ? arg(2) : 10, NEVER);
+        if free == 1 { p32_if(q, numeral_good == 1 ? at_char(p, in_at) : p); }
+        if long == 1 {
+          let far: u64 = numeral_minus == 1 ? 0x8000000000000000 : 0x7FFFFFFFFFFFFFFF;
+          let v: u64 = numeral_over == 1 || numeral > far ? far : (numeral_minus == 1 ? 0 - numeral : numeral);
+          r[2] = v[63:32];
+          give(v[31:0]);
+          return;
+        }
+        // atoi keeps the lowest bits of a number that is too large.
+        let most: u64 = call == crt_strtoul ? 0xFFFFFFFF : (numeral_minus == 1 ? 0x80000000 : 0x7FFFFFFF);
+        if free == 1 && (numeral_over == 1 || numeral > most) { wrong(call == crt_strtoul && numeral_minus == 1 ? 1 : most[31:0], E_RANGE); return; }
+        give(numeral_minus == 1 ? 0 - numeral[31:0] : numeral[31:0]);
+      }
+      crt_strtod | crt_atof => {
+        in_p = p;
+        in_file = 0;
+        in_at = 0;
+        in_spaces();
+        take_digits(NEVER);
+        if call == crt_strtod { p32_if(q, mant_good == 1 ? at_char(p, in_at) : p); }
+        make_real(1);
+        if real_range != 0 { p32(errno_at(), E_RANGE); }
+        give_real(real_bits);
+      }
+      crt__itoa | crt__ltoa | crt__ultoa | crt__i64toa | crt__ui64toa => {
+        let long: u1 = call == crt__i64toa || call == crt__ui64toa;
+        let to: u32 = long == 1 ? arg(2) : q;
+        let base: u32 = long == 1 ? arg(3) : arg(2);
+        let signed: u1 = base == 10 && call != crt__ultoa && call != crt__ui64toa;
+        var v: u64 = long == 1 ? cat(q, p) : (signed == 1 ? sext(p, 64) : zext(p, 64));
+        tn[0] = 0;
+        if signed == 1 && v[63] == 1 { add_char(0, 45); v = 0 - v; }
+        add_whole(0, v, base < 2 ? 10 : base, 0);
+        store_text(0, to, TEXT, wide);
+        give(to);
+      }
+      crt_abs | crt_labs => { give(p[31] == 1 ? 0 - p : p); }
+      crt_div | crt_ldiv => {
+        if q == 0 { stop(STOP_FAULT); return; }
+        let a: u32 = p[31] == 1 ? 0 - p : p;
+        let b: u32 = q[31] == 1 ? 0 - q : q;
+        r[2] = p[31] == 1 ? 0 - a % b : a % b;
+        give(p[31] != q[31] ? 0 - a / b : a / b);
+      }
+      crt_rand => {
+        let v: u32 = (rand_at[thread] ^ 1) * 214013 + 2531011;
+        rand_at[thread] = v ^ 1;
+        give(zext(v[30:16], 32));
+      }
+      crt_srand => { rand_at[thread] = p ^ 1; give(0); }
+      crt__rotl | crt__lrotl => { give((p << q[4:0]) | (q[4:0] == 0 ? 0 : p >> (32 - zext(q[4:0], 32))[4:0])); }
+      crt__rotr | crt__lrotr => { give((p >> q[4:0]) | (q[4:0] == 0 ? 0 : p << (32 - zext(q[4:0], 32))[4:0])); }
+      crt_qsort => { sort(p, q, arg(2)); }
+      crt_bsearch => {
+        // k[0]: the first that it may be, k[1]: how many it may be, k[2]: the one that is asked about.
+        if step == 0 { k[1] = arg(2); step = 1; }
+        if step == 2 {
+          if result == 0 { give(q + k[2] * arg(3)); return; }
+          if result[31] == 1 { k[1] = k[2] - k[0]; } else { k[1] = k[0] + k[1] - k[2] - 1; k[0] = k[2] + 1; }
+        }
+        if k[1] == 0 { give(0); return; }
+        k[2] = k[0] + (k[1] >> 1);
+        ask_v[0] = p;
+        ask_v[1] = q + k[2] * arg(3);
+        ask(arg(4), 2, 2);
+      }
+      crt_frexp => {
+        var v: u64 = g64(esp0 + 4);
+        var e: u32 = zext(v[62:52], 32);
+        if e == 2047 || (v << 1) == 0 { p32(arg(2), 0); give_real(e == 0 ? 0 : v); return; }
+        if e == 0 {
+          var m: u64 = v & 0xFFFFFFFFFFFFF;
+          e = 1;
+          for i: u32 in 0..52 { if m[52] == 0 { m = m << 1; e = e - 1; } }
+          v = cat(v[63], 11'd0, m[51:0]);
+        }
+        p32(arg(2), e - 1022);
+        give_real(cat(v[63], 11'd1022, v[51:0]));
+      }
+      crt__finite => { give(q[30:20] != 2047 ? 1 : 0); }
+      crt__isnan => { give(q[30:20] == 2047 && (q[19:0] != 0 || p != 0) ? 1 : 0); }
+      crt__fpclass => {
+        let e: u32 = zext(q[30:20], 32);
+        let none: u1 = q[19:0] == 0 && p == 0;
+        if e == 2047 { give(none == 1 ? (q[31] == 1 ? 4 : 0x200) : (q[19] == 1 ? 2 : 1)); return; }
+        if e == 0 { give(none == 1 ? (q[31] == 1 ? 0x20 : 0x40) : (q[31] == 1 ? 0x10 : 0x80)); return; }
+        give(q[31] == 1 ? 8 : 0x100);
+      }
+      crt__copysign => { give_real(cat(arg(3)[31], q[30:0], p)); }
+      crt__chgsign => { give_real(cat(~q[31], q[30:0], p)); }
+      crt__logb => {
+        var e: u32 = zext(q[30:20], 32);
+        var m: u64 = cat(q[19:0], p, 12'd0);
+        if e == 2047 { give_real(cat(m != 0 ? q[31] : 1'd0, q[30:0], p)); return; }
+        if e == 0 && m == 0 { give_real(0xFFF0000000000000); return; }
+        if e == 0 { for i: u32 in 0..64 { if m[63] == 0 { m = m << 1; e = e - 1; } } }
+        give_real(real_of(e - 1023));
+      }
+      crt__controlfp | crt__control87 => {
+        let mask: u32 = call == crt__controlfp ? q & 0xFFF7FFFF : q;
+        let v: u32 = (control_of(fcw) & ~mask) | (p & mask);
+        fcw = control_word(v);
+        give(v);
+      }
+      crt__clearfp | crt__statusfp => {
+        let v: u32 = status_of(fsw);
+        if call == crt__clearfp { fsw = fsw & 0x7F00; }
+        give(v);
+      }
+      crt__fpreset => { fcw = 0x27F; fsw = 0; ftw = 0xFFFF; give(0); }
+      crt__ecvt | crt__fcvt => {
+        digits_of_real(cat(q, p));
+        let n: u32 = call == crt__ecvt ? arg(2) : (dig_n == 0 ? arg(2) : dig_e + 1 + arg(2));
+        let nothing: u1 = dig_n == 0;
+        round_digits(n);
+        p32(arg(3), nothing == 1 || (call == crt__fcvt && dig_n == 0 && dig_e == 0) ? 0 : dig_e + 1);
+        p32(arg(4), zext(q[31], 32));
+        tn[0] = 0;
+        add_digits(0, 0, call == crt__ecvt ? (n[31] == 1 ? 0 : min(n, 349)) : (dig_n == 0 && dig_e != 0 ? 0 : (n[31] == 1 ? 0 : min(call == crt__fcvt && dig_n != 0 ? dig_e + 1 + arg(2) : n, 349))));
+        store_text(0, CRT_TEXT, 350, 0);
+        give(CRT_TEXT);
+      }
+      crt__gcvt => {
+        tn[0] = 0;
+        if q[31] == 1 { add_char(0, 45); }
+        digits_of_real(cat(q, p));
+        let e: u32 = dig_n == 0 ? NEVER : dig_e;
+        let n: u32 = max(arg(2), 1);
+        let long: u1 = slt(e, NEVER) == 1 || sge(e, n) == 1;
+        add_real(cat(q, p), long == 1 ? 101 : 102, long == 1 ? n - 1 : n - 1 - e, 0);
+        // The zeros at the end of what is after the point go, and the point stays.
+        var last: u32 = tn[0];
+        var point: u1 = 0;
+        for i: u32 in 0..TEXT { if i < tn[0] { if t[i] == 46 { point = 1; } if t[i] == 101 { last = i; } } }
+        let end: u32 = last;
+        if point == 1 { for i: u32 in 0..TEXT { if t[last - 1] == 48 { last = last - 1; } } }
+        for i: u32 in 0..8 { if end + i < tn[0] { t[last + i] = t[end + i]; } }
+        tn[0] = tn[0] - (end - last);
+        store_text(0, arg(3), TEXT, 0);
+        give(arg(3));
+      }
+      crt_mblen => { give(p == 0 ? 0 : (q == 0 ? NEVER : (g8(p) == 0 ? 0 : 1))); }
+      crt_mbtowc => {
+        if q == 0 || arg(2) == 0 { give(0); return; }
+        if p != 0 { p16(p, g8(q)); }
+        give(g8(q) == 0 ? 0 : 1);
+      }
+      crt_mbstowcs | crt_wcstombs => {
+        let up: u1 = call == crt_mbstowcs;
+        for i: u32 in 0..TEXT_MOST {
+          if p != 0 && i >= arg(2) { give(i); return; }
+          let c: u32 = up == 1 ? g8(q + i) : g16(q + (i << 1));
+          if c > 255 { wrong(NEVER, 42); return; }
+          if p != 0 { if up == 1 { p16(p + (i << 1), c); } else { p8(p + i, c); } }
+          if c == 0 { give(i); return; }
+        }
+      }
+      crt_wctomb => {
+        if p == 0 { give(0); return; }
+        if (q & 0xFFFF) > 255 { wrong(NEVER, 42); return; }
+        p8(p, q);
+        give(1);
+      }
+      crt__mbclen => { give(1); }
+      crt__mbsinc => { give(p + 1); }
+      crt__mbsdec => { give(q <= p ? 0 : q - 1); }
+      crt__mbsnextc => { give(g8(p)); }
+      crt__mbccpy => { p8(p, g8(q)); give(0); }
+      _ => { give(0); }                        // no character has two bytes
+    }
+  }
+  // Puts n things of `size` bytes in order, as the program's function compares two. Sorted runs are merged into longer ones, from the
+  // things into a block (k[0]) and back. k[1]: they lie in the block; k[2]: the length of a run; k[3]: where the two runs begin that are
+  // merged; k[4] and k[5]: the next of each; k[6]: where it goes.
+  proc sort(p: u32, n: u32, size: u32) {
+    if step == 0 {
+      if n < 2 || size == 0 { give(0); return; }
+      take_block(n * size);
+      if got == 0 { give(0); return; }
+      k[0] = got;
+      k[2] = 1;
+      k[5] = 1;
+      step = 1;
+    }
+    let from: u32 = k[1] == 0 ? p : k[0];
+    let to: u32 = k[1] == 0 ? k[0] : p;
+    if step == 3 { free_block_at(k[0]); give(0); return; }
+    if step == 2 {
+      step = 1;
+      let first: u1 = result == 0 || result[31] == 1;
+      move_bytes(to + k[6] * size, from + (first == 1 ? k[4] : k[5]) * size, size);
+      if first == 1 { k[4] = k[4] + 1; } else { k[5] = k[5] + 1; }
+      k[6] = k[6] + 1;
+    }
+    let middle: u32 = min(k[3] + k[2], n);
+    let end: u32 = min(k[3] + k[2] * 2, n);
+    if k[4] < middle && k[5] < end {
+      ask_v[0] = from + k[4] * size;
+      ask_v[1] = from + k[5] * size;
+      ask(arg(3), 2, 2);
+      return;
+    }
+    if k[4] < middle || k[5] < end {
+      let i: u32 = k[4] < middle ? k[4] : k[5];
+      let m: u32 = k[4] < middle ? middle - i : end - i;
+      carry(MOVE, to + k[6] * size, from + i * size, m * size);
+      k[4] = middle;
+      k[5] = end;
+      return;
+    }
+    if end < n {
+      k[3] = end;
+      k[4] = end;
+      k[5] = min(end + k[2], n);
+      k[6] = end;
+      return;
+    }
+    k[1] = k[1] ^ 1;
+    k[2] = k[2] * 2;
+    k[3] = 0;
+    k[4] = 0;
+    k[5] = min(k[2], n);
+    k[6] = 0;
+    if k[2] >= n {
+      step = 3;
+      if k[1] == 1 { carry(MOVE, p, k[0], n * size); }
+    }
+  }
+  proc move_bytes(to: u32, from: u32, n: u32) { for i: u32 in 0..TEXT_MOST { if i >= n { return; } p8(to + i, g8(from + i)); } }
+}
