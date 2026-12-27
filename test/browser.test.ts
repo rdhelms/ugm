@@ -124,8 +124,9 @@ async function openApp(context: BrowserContext, query = '?machine=square'): Prom
   return page;
 }
 
-// Waits until the page has opened its description and mapped its input.
-const ready = (page: Page) => page.waitForSelector('body[data-ready]');
+// Waits until the page has opened its description and mapped its input. A machine whose program the page makes itself, such as
+// the Family Computer, takes seconds of the processor's time to open, and many times that beside other tests.
+const ready = (page: Page) => page.waitForSelector('body[data-ready]', { timeout: 120_000 });
 
 const tickOf = async (page: Page) => Number(await page.getAttribute('#status', 'data-tick'));
 
@@ -723,7 +724,7 @@ describe('the browser host', () => {
       const a = (window as unknown as { taps: { analyser: AnalyserNode }[] }).taps[0].analyser;
       const data = new Float32Array(a.fftSize);
       a.getFloatTimeDomainData(data);
-      return data.some((x) => Math.abs(x) > 0.2);
+      return data.some((x) => Math.abs(x) > 0.24); // past where the tone sets in, over a few samples
     });
     const level = await peak();
     assert.ok(Math.abs(level - 0.25) < 0.01, `peak ${level}`); // the tone is ±0x2000 of 16 bits
