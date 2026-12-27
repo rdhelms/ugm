@@ -7,7 +7,8 @@
 # and each one part of them: every test whose measured cost in test/costs.json is below test/part.ts's GATE_SECONDS.
 # The full run, each night and when run by hand, is the test jobs, which run every test that does not measure speed,
 # each job one part of them (the long evidence runs among them); and the measured jobs, which run the tests that measure
-# speed (UGM_PART=measured:i/n), each alone on its runner, so that no other test slows them or waits for them.
+# speed (UGM_PART=measured:i/n), each alone on its runner, so that no other test slows them or waits for them. The
+# windows job runs, on Microsoft's Windows, the programs that machines/windows-pc is compared with it by.
 #
 # What runs after a change is what depends on it. Every job that runs tests keeps each run of a check (test/kept.ts) and
 # each pass of a test file (test/run.ts) in the shared store of kept runs (the corpus job), with the content of every
@@ -428,6 +429,18 @@ jobs:
           UGM_PART: measured:${{ matrix.part }}/2
       - *corpus-new
       - *corpus-upload
+
+  # The programs that machines/windows-pc is compared with Microsoft's Windows by, on that Windows: what they tell there is
+  # still what checks/windows-results.ts has.
+  windows:
+    needs: checked
+    if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - *checkout
+      - *setup-node
+      - run: node test/windows-original.ts
 
   # The two stores. The store of fetched files: every file that a check, a test or the build fetches names a fixed
   # revision or is pinned by SHA-256 (src/evidence.ts, web/setup.ts), so a copy of it is valid for ever. The store of

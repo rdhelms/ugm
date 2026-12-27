@@ -1,0 +1,530 @@
+// What Windows draws with (the library gdi32): pens, brushes, fonts, bitmaps, regions and palettes, and device contexts, each of
+// which says where is drawn, with which of these, and how places are counted.
+
+extend windows_pc {
+  // An object's handle is 0x0A000000 and its number times 16. Eight words say what it is.
+  const OBJECTS: u32 = 8192;
+  mem o_kind: u4[OBJECTS];
+  mem o: u32[OBJECTS * 8];
+  const O_NONE: u4 = 0;
+  const O_PEN: u4 = 1;         // its style, its width, its colour
+  const O_BRUSH: u4 = 2;       // its style, its colour, its hatch or the object with its pattern
+  const O_FONT: u4 = 3;        // a block with what the program asked for (LOGFONT), which of `looks` that is, plus 1
+  const O_BITMAP: u4 = 4;      // see B_AT and the others
+  const O_REGION: u4 = 5;      // a block with its rectangles, and how many
+  const O_PALETTE: u4 = 6;     // a block with its colours, and how many
+  const O_DC: u4 = 7;          // the number of the device context
+  const O_ICON: u4 = 8;        // its mask, its picture (bitmaps, or 0), a block with both as a file holds them (or 0), the place that points, 1 for an icon
+  // A bitmap: where its first row is, its width, its height, the bytes from a row to the next one below, its bits a dot with 256
+  // added when 16 of them are 5, 6 and 5 (otherwise 1, 5, 5 and 5), where its palette is, the block of its dots, and flags: 1 it
+  // is a section (DIB), 2 its rows begin with the lowest, 4 its block is an area.
+  const B_AT: u32 = 0;
+  const B_W: u32 = 1;
+  const B_H: u32 = 2;
+  const B_PITCH: u32 = 3;
+  const B_BITS: u32 = 4;
+  const B_PAL: u32 = 5;
+  const B_BLOCK: u32 = 6;
+  const B_FLAGS: u32 = 7;
+  const STOCK: u32 = 20;               // the objects 1 to 20 are those that every program has
+  const SCREEN: u32 = 24;              // the object that is the screen's bitmap
+  const GIVEN: u32 = 25;               // one for a picture that a call gives by its address
+  const FIRST_OBJECT: u32 = 64;
+  reg object_next: u32 = FIRST_OBJECT;
+  fn object_at(h: u32) -> u32 { return h[31:17] == 0x0500 && h[3:0] == 0 ? h[16:4] == 0 ? 0 : zext(h[16:4], 32) : 0; }
+  fn object_handle(i: u32) -> u32 { return 0x0A000000 | (i << 4); }
+  fn is_kind(h: u32, k_n: u4) -> u1 { return o_kind[object_at(h)] == k_n; }
+  proc make_object(kind: u4, a: u32, b: u32, c: u32) {         // got: its handle, or 0
+    got = 0;
+    for i: u32 in FIRST_OBJECT..OBJECTS {
+      let j: u32 = object_next;
+      object_next = object_next == OBJECTS - 1 ? FIRST_OBJECT : object_next + 1;
+      if o_kind[j] == O_NONE {
+        o_kind[j] = kind;
+        o[j << 3] = a;
+        o[(j << 3) + 1] = b;
+        o[(j << 3) + 2] = c;
+        for l: u32 in 3..8 { o[(j << 3) + l] = 0; }
+        got = object_handle(j);
+        return;
+      }
+    }
+  }
+  proc set_stock(i: u32, kind: u4, a: u32, b: u32, c: u32) {
+    o_kind[i + 1] = kind;
+    o[(i + 1) << 3] = a;
+    o[((i + 1) << 3) + 1] = b;
+    o[((i + 1) << 3) + 2] = c;
+  }
+  proc set_stock_font(i: u32, height: u32, weight: u32, family: u32) {
+    own_room(60);
+    for l: u32 in 0..15 { p32(got + (l << 2), 0); }
+    p32(got, height);
+    p32(got + 16, weight);
+    p8(got + 27, family);
+    set_stock(i, O_FONT, got, 0, 0);
+  }
+  mem system_brushes: u32[32];
+  fn system_brush(i: u32) -> u32 { return system_brushes[i]; }
+  proc make_objects() {
+    make_classes();
+    set_stock(0, O_BRUSH, 0, 0xFFFFFF, 0);
+    set_stock(1, O_BRUSH, 0, 0xC0C0C0, 0);
+    set_stock(2, O_BRUSH, 0, 0x808080, 0);
+    set_stock(3, O_BRUSH, 0, 0x404040, 0);
+    set_stock(4, O_BRUSH, 0, 0, 0);
+    set_stock(5, O_BRUSH, 1, 0, 0);
+    set_stock(6, O_PEN, 0, 0, 0xFFFFFF);
+    set_stock(7, O_PEN, 0, 0, 0);
+    set_stock(8, O_PEN, 5, 1, 0);
+    set_stock_font(10, 12, 400, 0x31);
+    set_stock_font(11, 12, 400, 0x31);
+    set_stock_font(12, 0xFFFFFFF5, 400, 0x22);
+    set_stock_font(13, 16, 700, 0x22);
+    set_stock_font(14, 16, 700, 0x22);
+    set_stock_font(16, 15, 400, 0x31);
+    set_stock_font(17, 0xFFFFFFF5, 400, 0x22);
+    set_stock(18, O_BRUSH, 0, 0xFFFFFF, 0);
+    set_stock(19, O_PEN, 0, 1, 0);
+    // The palette that is there without another: Windows' 20 colours, as they stand first and last among 256.
+    own_room(1024);
+    set_stock(15, O_PALETTE, got, 20, 0);
+    own_room(4);
+    p32(got, 0);
+    set_stock(STOCK, O_BITMAP, got, 1, 1);         // the one dot of a new context in memory
+    o[((STOCK + 1) << 3) + B_PITCH] = 4;
+    o[((STOCK + 1) << 3) + B_BITS] = 1;
+    for i: u32 in 0..20 { p32(got + (i << 2), COLOUR_20[i]); }
+    for i: u32 in 0..COLOURS { make_object(O_BRUSH, 0, COLOUR[i], 0); system_brushes[i] = got; }
+    // The three files of a console, and the program itself as others would see it.
+    make_thing(H_CONSOLE, 0, 0, 0);
+    consoles = got;
+    make_thing(H_CONSOLE, 1, 0, 0);
+    make_thing(H_CONSOLE, 2, 0, 0);
+    read_faces();
+  }
+  const COLOUR_20: u32[20] = [
+    0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xC0C0C0, 0xC0DCC0, 0xA6CAF0,
+    0xFFFBF0, 0xA0A0A4, 0x808080, 0xFF0000, 0x00FF00, 0xFFFF00, 0x0000FF, 0xFF00FF, 0x00FFFF, 0xFFFFFF
+  ];
+  proc delete_object(h: u32) {
+    let i: u32 = object_at(h);
+    got = 1;
+    if i < FIRST_OBJECT || o_kind[i] == O_NONE { got = i == 0 ? 0 : 1; return; }
+    if o_kind[i] == O_BITMAP {
+      let q: u32 = i << 3;
+      if o[q + B_FLAGS][2] == 1 { free_area(area_of(o[q + B_BLOCK])); } else if o[q + B_BLOCK] != 0 { free_block_at(o[q + B_BLOCK]); }
+      if o[q + B_PAL] != 0 && o[q + B_FLAGS][0] == 1 { free_block_at(o[q + B_PAL]); }
+    }
+    if o_kind[i] == O_FONT || o_kind[i] == O_REGION || o_kind[i] == O_PALETTE { free_block_at(o[i << 3]); }
+    if o_kind[i] == O_DC { dcs_used[o[i << 3]] = 0; }
+    o_kind[i] = O_NONE;
+  }
+
+  // ----- bitmaps ----------------------------------------------------------------------------------------------------
+
+  const F565: u32 = 256;
+  const RED_FIRST: u32 = 512;
+  fn row_bytes(w: u32, bits: u32, unit: u32) -> u32 { return ((w * bits + unit - 1) & ~(unit - 1)) >> 3; }
+  // A bitmap of its own with rows of whole units of bits; a large one gets an area. got: its handle, or 0.
+  proc make_bitmap(w: u32, h: u32, bits: u32, unit: u32) {
+    let pitch: u32 = row_bytes(w, bits & 0xFF, unit);
+    let n: u32 = pitch * h;
+    var at_n: u32 = 0;
+    var flags_n: u32 = 0;
+    if w == 0 || h == 0 || w > 32767 || h > 32767 { got = 0; return; }
+    if n >= 65536 {
+      take_area(0, (n + 4095) >> 12, PAGE_READY);
+      flags_n = 4;
+    } else {
+      take_block(n);
+    }
+    at_n = got;
+    if at_n == 0 { return; }
+    if flags_n == 0 { fill(at_n, 0, n); }
+    make_object(O_BITMAP, at_n, w, h);
+    let q: u32 = object_at(got) << 3;
+    o[q + B_PITCH] = pitch;
+    o[q + B_BITS] = bits;
+    o[q + B_BLOCK] = at_n;
+    o[q + B_FLAGS] = flags_n;
+    o[q + B_PAL] = (bits & 0xFF) == 8 ? o[(SCREEN << 3) + B_PAL] : 0;
+  }
+  // The kind of dots that a header (BITMAPINFO) at p describes: bits, with F565.
+  fn dib_bits(p: u32) -> u32 {
+    if g32(p) == 12 { return g16(p + 10); }
+    let b: u32 = g16(p + 14);
+    if b == 16 && g32(p + 16) == 3 && g32(p + 44) == 0x7E0 { return 16 | F565; }
+    if b == 32 && g32(p + 16) == 3 && g32(p + 40) == 0xFF { return 32 | RED_FIRST; }
+    return b == 0 ? 24 : b;
+  }
+  fn dib_width(p: u32) -> u32 { return g32(p) == 12 ? g16(p + 4) : g32(p + 4); }
+  fn dib_height(p: u32) -> u32 { return g32(p) == 12 ? g16(p + 6) : g32(p + 8); }
+  fn dib_colours(p: u32) -> u32 {              // how many its palette has
+    let b: u32 = dib_bits(p) & 0xFF;
+    let n: u32 = g32(p) == 12 ? 0 : g32(p + 32);
+    return b > 8 ? 0 : (n == 0 || n > (1 << b[3:0]) ? 1 << b[3:0] : n);
+  }
+  fn dib_head(p: u32) -> u32 {                 // the bytes of the header, with its masks and palette
+    let old: u1 = g32(p) == 12;
+    let masks: u32 = old == 0 && g32(p) == 40 && g32(p + 16) == 3 ? 12 : 0;
+    return g32(p) + masks + dib_colours(p) * (old == 1 ? 3 : 4) + (old == 0 && dib_bits(p)[7:0] > 8 ? g32(p + 32) * 4 : 0);
+  }
+  // Colours of the palette of the header at p, as 0xRRGGBB: those that the header has, or (how is 1) numbers of the palette of the
+  // device context.
+  mem pal_got: u32[256];
+  proc dib_palette(p: u32, how: u32) {
+    let old: u1 = g32(p) == 12;
+    let a: u32 = p + g32(p);
+    let n: u32 = dib_colours(p);
+    for i: u32 in 0..256 {
+      if i >= n { pal_got[i] = 0; }
+      else if how == 1 { pal_got[i] = palette_colour(dc_v(D_PAL), g16(a + (i << 1))); }
+      else if old == 1 { pal_got[i] = g32(a + i * 3) & 0xFFFFFF; }
+      else { pal_got[i] = g32(a + (i << 2)) & 0xFFFFFF; }
+    }
+  }
+  // Colour n of a palette, 0xRRGGBB.
+  fn palette_colour(h: u32, n: u32) -> u32 {
+    let i: u32 = object_at(h) << 3;
+    return n < o[i + 1] ? g32(o[i] + (n << 2)) & 0xFFFFFF : 0;
+  }
+  // The object GIVEN becomes the picture with the header at p and its dots at a.
+  proc give_picture(p: u32, a: u32, how: u32) {
+    let q: u32 = GIVEN << 3;
+    let bits: u32 = dib_bits(p);
+    let high: u32 = dib_height(p);
+    let up: u1 = high[31] == 0;
+    let h: u32 = up == 1 ? high : 0 - high;
+    let pitch: u32 = row_bytes(dib_width(p), bits & 0xFF, 32);
+    o_kind[GIVEN] = O_BITMAP;
+    o[q + B_AT] = up == 1 ? a + pitch * (h - 1) : a;
+    o[q + B_W] = dib_width(p);
+    o[q + B_H] = h;
+    o[q + B_PITCH] = up == 1 ? 0 - pitch : pitch;
+    o[q + B_BITS] = bits;
+    o[q + B_PAL] = 0;
+    o[q + B_FLAGS] = 9;                // 8: its colours are those in pal_got
+    if (bits & 0xFF) <= 8 { dib_palette(p, how); }
+  }
+
+  // ----- device contexts --------------------------------------------------------------------------------------------
+
+  const DCS: u32 = 128;
+  mem dcs_used: u1[DCS];
+  mem dcs: u32[DCS * 64];
+  const D_WIN: u32 = 0;        // the window that it draws on, or NEVER
+  const D_WHOLE: u32 = 1;      // with what is around its own area
+  const D_BMP: u32 = 2;        // the object that is drawn on
+  const D_X: u32 = 3;          // where its places begin in that
+  const D_Y: u32 = 4;
+  const D_PEN: u32 = 5;
+  const D_BRUSH: u32 = 6;
+  const D_FONT: u32 = 7;
+  const D_PAL: u32 = 8;
+  const D_TEXT: u32 = 9;       // colours, 0xRRGGBB
+  const D_BACK: u32 = 10;
+  const D_MODE: u32 = 11;      // 1: what is behind a text is not filled
+  const D_ALIGN: u32 = 12;
+  const D_ROP: u32 = 13;
+  const D_STRETCH: u32 = 14;
+  const D_CX: u32 = 15;
+  const D_CY: u32 = 16;
+  const D_CLIP: u32 = 17;      // a region that is drawn in, or 0
+  const D_VX: u32 = 18;        // the origins and extents by which places are turned into dots
+  const D_VY: u32 = 19;
+  const D_WX: u32 = 20;
+  const D_WY: u32 = 21;
+  const D_VW: u32 = 22;
+  const D_VH: u32 = 23;
+  const D_WW: u32 = 24;
+  const D_WH: u32 = 25;
+  const D_MAP: u32 = 26;
+  const D_BX: u32 = 27;        // where brushes' patterns begin
+  const D_BY: u32 = 28;
+  const D_MORE: u32 = 29;      // dots that each letter of a text is wider
+  const D_SAVED: u32 = 30;     // the context that has what SaveDC kept, plus 1
+  const D_PAINT: u32 = 31;     // for BeginPaint, 1 and then the rectangle that is drawn anew
+  const D_SURFACE: u32 = 36;   // a surface of DirectDraw's that it was taken from
+  const D_FILLMODE: u32 = 37;
+  const D_STYLE: u32 = 38;     // how many dots of a pen with dashes were drawn since the line began
+  reg dc: u32;                 // the one that a call draws with, times 64
+  fn dc_v(n: u32) -> u32 { return dcs[dc + n]; }
+  proc take_dc() {             // got: its handle
+    for i: u32 in 0..DCS {
+      if dcs_used[i] == 0 {
+        make_object(O_DC, i, 0, 0);
+        if got == 0 { return; }
+        dcs_used[i] = 1;
+        let d: u32 = i << 6;
+        for j: u32 in 0..64 { dcs[d + j] = 0; }
+        dcs[d + D_WIN] = NEVER;
+        dcs[d + D_PEN] = object_handle(8);
+        dcs[d + D_BRUSH] = object_handle(1);
+        dcs[d + D_FONT] = object_handle(14);
+        dcs[d + D_PAL] = object_handle(16);
+        dcs[d + D_BACK] = 0xFFFFFF;
+        dcs[d + D_MODE] = 2;
+        dcs[d + D_ROP] = 13;
+        dcs[d + D_STRETCH] = 1;
+        dcs[d + D_VW] = 1;
+        dcs[d + D_VH] = 1;
+        dcs[d + D_WW] = 1;
+        dcs[d + D_WH] = 1;
+        dcs[d + D_MAP] = 1;
+        dcs[d + D_FILLMODE] = 1;
+        return;
+      }
+    }
+    got = 0;
+  }
+  proc make_window_dc(w: u32, whole: u32) {
+    take_dc();
+    if got == 0 { return; }
+    let d: u32 = o[object_at(got) << 3] << 6;
+    dcs[d + D_WIN] = w;
+    dcs[d + D_WHOLE] = whole;
+    dcs[d + D_BMP] = object_handle(SCREEN);
+    dcs[d + D_X] = whole == 1 ? w_ax[w] : origin_x(w);
+    dcs[d + D_Y] = whole == 1 ? w_ay[w] : origin_y(w);
+    // The brushes and pens of a window's class of that kind (CS_OWNDC) are not kept from one GetDC to the next.
+  }
+  proc drop_dc(h: u32) { if is_kind(h, O_DC) == 1 { delete_object(h); } }
+  fn dc_window(h: u32) -> u32 {
+    if is_kind(h, O_DC) == 0 { return 0; }
+    let w: u32 = dcs[(o[object_at(h) << 3] << 6) + D_WIN];
+    return w == NEVER ? 0 : handle_of(w);
+  }
+  // Between the places that a program counts and dots of the bitmap.
+  fn part_down(v: u32, times: u32, by: u32) -> u32 {   // the same as `part`, but a half counts as less
+    let q: u32 = part(v, times, by);
+    let twice: u32 = (q * by - v * times) << 1;
+    return twice == by || twice == 0 - by ? (q[31] == 1 || q == 0 ? q : q - 1) : q;
+  }
+  fn part(v: u32, times: u32, by: u32) -> u32 {        // v * times / by, to the nearest
+    if times == by { return v; }
+    let minus: u1 = v[31] ^ times[31] ^ by[31];
+    let a: u64 = zext(v[31] == 1 ? 0 - v : v, 64) * zext(times[31] == 1 ? 0 - times : times, 64);
+    let b: u64 = zext(by[31] == 1 ? 0 - by : by, 64);
+    let q: u32 = ((a + (b >> 1)) / (b == 0 ? 1 : b))[31:0];
+    return minus == 1 ? 0 - q : q;
+  }
+  // As Windows does: the place and what is added to it are each counted in parts of 16 of a dot.
+  fn placed_at(v: u32, times: u32, by: u32, from: u32, to: u32) -> u32 {
+    if times == by { return v - from + to; }
+    let q: u32 = part(v, times << 4, by) + part(0 - from, times << 4, by) + (to << 4) + 8;
+    return cat(q[31] == 1 ? 4'd15 : 4'd0, q[31:4]);
+  }
+  fn lx(x: u32) -> u32 { return placed_at(x, dc_v(D_VW), dc_v(D_WW), dc_v(D_WX), dc_v(D_VX)); }
+  fn ly(y: u32) -> u32 { return placed_at(y, dc_v(D_VH), dc_v(D_WH), dc_v(D_WY), dc_v(D_VY)); }
+  // The other way: what is under dot 0 is a whole number of units.
+  fn back_x(x: u32) -> u32 { return part_down(x, dc_v(D_WW), dc_v(D_VW)) + part_down(0 - dc_v(D_VX), dc_v(D_WW), dc_v(D_VW)) + dc_v(D_WX); }
+  fn back_y(y: u32) -> u32 { return part_down(y, dc_v(D_WH), dc_v(D_VH)) + part_down(0 - dc_v(D_VY), dc_v(D_WH), dc_v(D_VH)) + dc_v(D_WY); }
+  fn px(x: u32) -> u32 { return lx(x) + dc_v(D_X); }
+  fn py(y: u32) -> u32 { return ly(y) + dc_v(D_Y); }
+  fn pw(w: u32) -> u32 { return part(w, dc_v(D_VW), dc_v(D_WW)); }
+  fn ph(h: u32) -> u32 { return part(h, dc_v(D_VH), dc_v(D_WH)); }
+
+  // ----- regions ----------------------------------------------------------------------------------------------------
+
+  // Rectangles that do not lie over one another: left, upper, right and lower edge. What is drawn is drawn in these.
+  const RECTS: u32 = 512;
+  mem clip: u32[RECTS * 4];
+  reg clip_n: u32;
+  mem aside: u32[RECTS * 4];
+  reg other_n: u32;
+  proc clip_add(l: u32, u: u32, rr: u32, b: u32) {
+    if slt(l, rr) == 0 || slt(u, b) == 0 || clip_n == RECTS { return; }
+    let q: u32 = clip_n << 2;
+    clip[q] = l;
+    clip[q + 1] = u;
+    clip[q + 2] = rr;
+    clip[q + 3] = b;
+    clip_n = clip_n + 1;
+  }
+  proc clip_all(l: u32, u: u32, rr: u32, b: u32) {
+    clip_n = 0;
+    clip_add(l, u, rr, b);
+  }
+  proc set_aside() {           // `aside` becomes what `clip` was, and `clip` is empty
+    other_n = clip_n;
+    for i: u32 in 0..RECTS * 4 { if i >= (clip_n << 2) { clip_n = 0; return; } aside[i] = clip[i]; }
+    clip_n = 0;
+  }
+  proc clip_and(l: u32, u: u32, rr: u32, b: u32) {
+    set_aside();
+    for i: u32 in 0..RECTS {
+      if i >= other_n { return; }
+      let q: u32 = i << 2;
+      clip_add(smax(l, aside[q]), smax(u, aside[q + 1]), smin(rr, aside[q + 2]), smin(b, aside[q + 3]));
+    }
+  }
+  proc clip_minus(l: u32, u: u32, rr: u32, b: u32) {
+    set_aside();
+    for i: u32 in 0..RECTS {
+      if i >= other_n { return; }
+      let q: u32 = i << 2;
+      let ol: u32 = aside[q];
+      let ou: u32 = aside[q + 1];
+      let orr: u32 = aside[q + 2];
+      let ob: u32 = aside[q + 3];
+      let il: u32 = smax(l, ol);
+      let iu: u32 = smax(u, ou);
+      let ir: u32 = smin(rr, orr);
+      let ib: u32 = smin(b, ob);
+      if slt(il, ir) == 0 || slt(iu, ib) == 0 {
+        clip_add(ol, ou, orr, ob);
+      } else {
+        clip_add(ol, ou, orr, iu);
+        clip_add(ol, iu, il, ib);
+        clip_add(ir, iu, orr, ib);
+        clip_add(ol, ib, orr, ob);
+      }
+    }
+  }
+  proc clip_and_region(h: u32, x: u32, y: u32) {       // moved by x and y
+    let i: u32 = object_at(h) << 3;
+    let n: u32 = o[i + 1];
+    set_aside();
+    for a: u32 in 0..RECTS {
+      if a >= n { return; }
+      for j: u32 in 0..RECTS {
+        if j < other_n {
+          let q: u32 = j << 2;
+          let p: u32 = o[i] + (a << 4);
+          clip_add(smax(g32(p) + x, aside[q]), smax(g32(p + 4) + y, aside[q + 1]), smin(g32(p + 8) + x, aside[q + 2]), smin(g32(p + 12) + y, aside[q + 3]));
+        }
+      }
+    }
+  }
+  proc clip_from_region(h: u32) {
+    let i: u32 = object_at(h) << 3;
+    clip_n = 0;
+    for a: u32 in 0..RECTS { if a >= o[i + 1] { return; } let p: u32 = o[i] + (a << 4); clip_add(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); }
+  }
+  proc clip_minus_region(h: u32) {
+    let i: u32 = object_at(h) << 3;
+    for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); clip_minus(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); } }
+  }
+  proc clip_add_region(h: u32) {       // which has nothing of `clip`
+    let i: u32 = object_at(h) << 3;
+    for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); clip_add(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); } }
+  }
+  proc clip_to_region(h: u32) {        // the region h becomes what `clip` is
+    let i: u32 = object_at(h) << 3;
+    if o[i] != 0 { free_block_at(o[i]); }
+    take_block((clip_n << 4) + 16);
+    o[i] = got;
+    o[i + 1] = clip_n;
+    for a: u32 in 0..RECTS { if a >= clip_n { return; } for l: u32 in 0..4 { p32(o[i] + (a << 4) + (l << 2), clip[(a << 2) + l]); } }
+  }
+  reg box_l: u32;
+  reg box_u: u32;
+  reg box_r: u32;
+  reg box_b: u32;
+  proc clip_box() {
+    box_l = 0;
+    box_u = 0;
+    box_r = 0;
+    box_b = 0;
+    for i: u32 in 0..RECTS {
+      if i >= clip_n { return; }
+      let q: u32 = i << 2;
+      if i == 0 {
+        box_l = clip[q];
+        box_u = clip[q + 1];
+        box_r = clip[q + 2];
+        box_b = clip[q + 3];
+      } else {
+        box_l = smin(box_l, clip[q]);
+        box_u = smin(box_u, clip[q + 1]);
+        box_r = smax(box_r, clip[q + 2]);
+        box_b = smax(box_b, clip[q + 3]);
+      }
+    }
+  }
+  proc region_box(h: u32) { clip_key = 0; clip_from_region(h); clip_box(); }
+
+  // ----- what a device context may draw on --------------------------------------------------------------------------
+
+  reg clip_key: u32;           // the context for which `clip` is, and `stamp` as it was found
+  reg clip_stamp: u32;
+  // The part of the screen that window w has for itself.
+  proc clip_window(w: u32, whole: u1) {
+    if whole == 1 { clip_all(w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]); }
+    else { clip_all(origin_x(w), origin_y(w), origin_x(w) + w_cw[w], origin_y(w) + w_ch[w]); }
+    clip_and(0, 0, screen_w, screen_h);
+    if w == 0 { return; }
+    if w_seen[w] == 0 { clip_n = 0; return; }
+    var v: u32 = w;
+    for d: u32 in 0..16 {
+      if v != 0 {
+        let up: u32 = w_parent[v];
+        if up != 0 { clip_and(origin_x(up), origin_y(up), origin_x(up) + w_cw[up], origin_y(up) + w_ch[up]); }
+        if up == 0 || w_style[v][26] == 1 {
+          for i: u32 in 1..WINDOWS {
+            if w_used[i] == 1 && i != v {
+              if w_parent[i] == up && w_seen[i] == 1 { if over(i, v) == 1 { clip_minus(w_ax[i], w_ay[i], w_ax[i] + w_w[i], w_ay[i] + w_h[i]); } }
+            }
+          }
+        }
+        v = up;
+      }
+    }
+    if whole == 0 && style(w, WS_CLIPCHILDREN) == 1 {
+      for i: u32 in 1..WINDOWS { if w_used[i] == 1 { if w_parent[i] == w && w_seen[i] == 1 { clip_minus(w_ax[i], w_ay[i], w_ax[i] + w_w[i], w_ay[i] + w_h[i]); } } }
+    }
+  }
+  // The call draws with device context h from here on.
+  proc draw_on(h: u32) {
+    if is_kind(h, O_DC) == 0 { clip_n = 0; clip_key = 0; dc = (DCS - 1) << 6; return; }
+    dc = o[object_at(h) << 3] << 6;
+    if clip_key == h && clip_stamp == stamp { return; }
+    clip_key = h;
+    clip_stamp = stamp;
+    let w: u32 = dc_v(D_WIN);
+    if w != NEVER {
+      dcs[dc + D_X] = dc_v(D_WHOLE) == 1 ? w_ax[w] : origin_x(w);
+      dcs[dc + D_Y] = dc_v(D_WHOLE) == 1 ? w_ay[w] : origin_y(w);
+      clip_window(w, dc_v(D_WHOLE)[0]);
+      if dc_v(D_PAINT) == 1 {
+        clip_and(dc_v(D_X) + dc_v(D_PAINT + 1), dc_v(D_Y) + dc_v(D_PAINT + 2), dc_v(D_X) + dc_v(D_PAINT + 3), dc_v(D_Y) + dc_v(D_PAINT + 4));
+      }
+    } else {
+      let q: u32 = object_at(dc_v(D_BMP)) << 3;
+      clip_all(0, 0, o[q + B_W], o[q + B_H]);
+    }
+    if dc_v(D_CLIP) != 0 { clip_and_region(dc_v(D_CLIP), dc_v(D_X), dc_v(D_Y)); }
+  }
+
+  proc begin_paint() {
+    let w: u32 = win_of(arg(0));
+    let p: u32 = arg(1);
+    match step {
+      0 => {
+        if w == 0 { fail(0, 1400); return; }
+        if w_frame[w] == 1 { w_frame[w] = 0; send(w, WM_NCPAINT, 1, 0, 1); } else { step = 1; }
+      }
+      1 => {
+        make_window_dc(w, 0);
+        let d: u32 = o[object_at(got) << 3] << 6;
+        k[0] = got;
+        dcs[d + D_PAINT] = 1;
+        for i: u32 in 0..4 {
+          k[1 + i] = w_dirty[(w << 2) + i];
+          dcs[d + D_PAINT + 1 + i] = k[1 + i];
+        }
+        let e: u1 = w_erase[w];
+        clean(w);
+        if e == 1 { send(w, WM_ERASEBKGND, got, 0, 2); } else { result = 1; step = 2; }
+      }
+      _ => {
+        p32(p, k[0]);
+        p32(p + 4, result == 0 ? 1 : 0);
+        for i: u32 in 0..4 { p32(p + 8 + (i << 2), k[1 + i]); }
+        for i: u32 in 0..10 { p32(p + 24 + (i << 2), 0); }
+        give(k[0]);
+      }
+    }
+  }
+}

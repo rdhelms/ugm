@@ -1,0 +1,519 @@
+// The library user32, continued: menus and scroll bars.
+
+extend windows_pc {
+  // A menu's handle is 0x0B000000 and its number times 16. Its items lie among those of all menus.
+  const MENUS: u32 = 256;
+  mem mn_used: u1[MENUS];
+  const MENU_ITEMS: u32 = 2048;
+  mem mi_menu: u32[MENU_ITEMS];        // the number of the menu, 0: no item
+  mem mi_place: u32[MENU_ITEMS];
+  mem mi_flags: u32[MENU_ITEMS];       // 1 and 2: it cannot be chosen, 8: it has a mark, 16: it opens a menu, 0x800: a line
+  mem mi_id: u32[MENU_ITEMS];          // its number, or the menu that it opens
+  mem mi_text: u32[MENU_ITEMS];
+  mem mi_v: u32[MENU_ITEMS];
+  fn menu_of(h: u32) -> u32 { return h[31:12] == 0x0B000 && h[3:0] == 0 ? zext(h[11:4], 32) : 0; }
+  fn menu_handle(i: u32) -> u32 { return i == 0 ? 0 : 0x0B000000 | (i << 4); }
+  fn items_in(m: u32) -> u32 {
+    var n: u32 = 0;
+    for i: u32 in 0..MENU_ITEMS { if mi_menu[i] == m { n = n + 1; } }
+    return n;
+  }
+  fn item_at(m: u32, place: u32) -> u32 {      // MENU_ITEMS: none
+    for i: u32 in 0..MENU_ITEMS { if mi_menu[i] == m && mi_place[i] == place && m != 0 { return i; } }
+    return MENU_ITEMS;
+  }
+  // The item that a call names by its place (how 0x400) or by its number, which may lie in a menu that this one opens.
+  fn item_of(h: u32, n: u32, how: u32) -> u32 {
+    let m: u32 = menu_of(h);
+    if how[10] == 1 { return item_at(m, n); }
+    for i: u32 in 0..MENU_ITEMS {
+      if mi_menu[i] != 0 && mi_id[i] == n && mi_flags[i][4] == 0 {
+        var v: u32 = mi_menu[i];
+        for d: u32 in 0..8 {
+          if v == m { return i; }
+          var up: u32 = 0;
+          for j: u32 in 0..MENU_ITEMS { if mi_menu[j] != 0 && mi_flags[j][4] == 1 && mi_id[j] == menu_handle(v) { up = mi_menu[j]; } }
+          v = up;
+        }
+      }
+    }
+    return MENU_ITEMS;
+  }
+  proc take_menu() {                   // got
+    for i: u32 in 1..MENUS { if mn_used[i] == 0 { mn_used[i] = 1; got = menu_handle(i); return; } }
+    got = 0;
+  }
+  proc drop_item(i: u32) {
+    if mi_text[i] != 0 { free_block_at(mi_text[i]); }
+    let m: u32 = mi_menu[i];
+    mi_menu[i] = 0;
+    for j: u32 in 0..MENU_ITEMS { if mi_menu[j] == m && mi_place[j] > mi_place[i] { mi_place[j] = mi_place[j] - 1; } }
+  }
+  // An item with the text in text 0, before the one at `place`.
+  proc add_item(m: u32, place: u32, flags_n: u32, id: u32) {
+    var i: u32 = MENU_ITEMS;
+    for j: u32 in 0..MENU_ITEMS { if i == MENU_ITEMS && mi_menu[j] == 0 { i = j; } }
+    if i == MENU_ITEMS || m == 0 { got = 0; return; }
+    for j: u32 in 0..MENU_ITEMS { if mi_menu[j] == m && mi_place[j] >= place { mi_place[j] = mi_place[j] + 1; } }
+    mi_place[i] = min(place, items_in(m));
+    mi_menu[i] = m;
+    set_item(i, flags_n, id);
+    got = 1;
+  }
+  proc set_item(i: u32, flags_n: u32, id: u32) {
+    mi_flags[i] = flags_n[11] == 1 ? flags_n | 3 : flags_n;       // a line between others cannot be chosen
+    mi_id[i] = id;
+    take_block(tn[0] * 2 + 2);
+    mi_text[i] = got;
+    store_text(0, got, TEXT, 1);
+  }
+  // A menu from a resource, at p.
+  proc read_menu(p0: u32) {            // got: its handle
+    take_menu();
+    if got == 0 { return; }
+    let top: u32 = got;
+    let newer: u1 = g16(p0) == 1;
+    var p: u32 = p0 + 4 + g16(p0 + 2);
+    // The menus that are open at this place of the list, from the outermost.
+    ls_g[0] = menu_of(got);
+    var d: u32 = 0;
+    for n: u32 in 0..1024 {
+      var kind: u32 = 0;
+      var id: u32 = 0;
+      var last: u1 = 0;
+      var opens: u1 = 0;
+      if newer == 1 {
+        p = (p + 3) & 0xFFFFFFFC;
+        kind = (g32(p) & 0x800) | (g32(p + 4) & 3) | (g32(p + 4) & 8);
+        id = g32(p + 8);
+        opens = g16(p + 12)[0];
+        last = g16(p + 12)[7];
+        p = p + 14;
+      } else {
+        kind = g16(p) & 0x80B;
+        opens = g16(p)[4];
+        last = g16(p)[7];
+        p = p + 2;
+        if opens == 0 { id = g16(p); p = p + 2; }
+      }
+      load_text(0, p, 1);
+      if newer == 0 && opens == 0 && id == 0 && tn[0] == 0 { kind = kind | 0x800; }
+      p = p + tn[0] * 2 + 2;
+      ls_x[d] = zext(last, 32);
+      let in_m: u32 = ls_g[d];
+      if opens == 1 {
+        take_menu();
+        if newer == 1 { p = ((p + 3) & 0xFFFFFFFC) + 4; }
+        let sub: u32 = got;
+        add_item(in_m, NEVER, kind | 16, sub);
+        d = min(d + 1, 31);
+        ls_g[d] = menu_of(sub);
+        ls_x[d] = 0;
+      } else {
+        add_item(in_m, NEVER, kind, id);
+        for l: u32 in 0..32 {
+          if ls_x[d] == 1 {
+            if d == 0 { got = top; return; }
+            d = d - 1;
+          }
+        }
+      }
+    }
+    got = top;
+  }
+  proc drop_menu(m: u32) {
+    // With all that it opens.
+    mn_used[m] = 0;
+    for d: u32 in 0..4 {
+      for i: u32 in 0..MENU_ITEMS {
+        if mi_menu[i] != 0 && mn_used[mi_menu[i]] == 0 {
+          if mi_flags[i][4] == 1 { mn_used[menu_of(mi_id[i])] = 0; }
+          if mi_text[i] != 0 { free_block_at(mi_text[i]); }
+          mi_menu[i] = 0;
+        }
+      }
+    }
+  }
+  // MENUITEMINFO at p: what it has to say, with the text in text 0. got: flags, and got_n the number or menu.
+  proc read_item_info(p: u32, i: u32) {
+    let has: u32 = g32(p + 4);
+    let there_i: u1 = i != MENU_ITEMS;
+    got = there_i == 1 ? mi_flags[i] : 0;
+    got_n = there_i == 1 ? mi_id[i] : 0;
+    tn[0] = 0;
+    if there_i == 1 { load_text(0, mi_text[i], 1); }
+    if has[4] == 1 || has[8] == 1 { got = (got & 0x7FF) | (g32(p + 8) & 0x800); }
+    if has[0] == 1 { got = (got & 0xFFFFFFF4) | (g32(p + 12) & 11); }
+    if has[1] == 1 && got[4] == 0 { got_n = g32(p + 16); }
+    if has[2] == 1 { got = (got & 0xFFFFFFEF) | (g32(p + 20) != 0 ? 16 : 0); if g32(p + 20) != 0 { got_n = g32(p + 20); } }
+    if (has[4] == 1 || has[6] == 1) && (g32(p + 8) & 0x904) == 0 && g32(p + 36) != 0 { load_text(0, g32(p + 36), wide); }
+  }
+  proc menu_call() {
+    let m: u32 = menu_of(arg(0));
+    match call {
+      LoadMenu => { take_resource(arg(0), 4, arg(1)); if got == 0 { fail(0, 1814); return; } read_menu(got); give(got); }
+      LoadMenuIndirect => { read_menu(arg(0)); give(got); }
+      GetMenu => { let w: u32 = win_of(arg(0)); give(style(w, WS_CHILD) == 1 ? 0 : w_id[w]); }
+      SetMenu => { let w: u32 = win_of(arg(0)); w_id[w] = arg(1); place_windows(); expose(w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]); give(1); }
+      CreateMenu | CreatePopupMenu => { take_menu(); give(got); }
+      DestroyMenu => { if m != 0 { drop_menu(m); } give(1); }
+      AppendMenu | InsertMenu | ModifyMenu => {
+        let from: u32 = call == AppendMenu ? 1 : 2;
+        let how: u32 = arg(from);
+        tn[0] = 0;
+        if (how & 0x904) == 0 && arg(from + 2) != 0 { load_text(0, arg(from + 2), wide); }
+        let flags_n: u32 = how & 0x81B;
+        if call == ModifyMenu {
+          let i: u32 = item_of(arg(0), arg(1), how);
+          if i == MENU_ITEMS { give(0); return; }
+          if mi_text[i] != 0 { free_block_at(mi_text[i]); }
+          set_item(i, flags_n, arg(3));
+          give(1);
+        } else {
+          var place: u32 = NEVER;
+          var into: u32 = m;
+          if call == InsertMenu { let i: u32 = item_of(arg(0), arg(1), how); if i != MENU_ITEMS { place = mi_place[i]; into = mi_menu[i]; } }
+          add_item(into, place, flags_n, arg(from + 1));
+          give(got);
+        }
+      }
+      InsertMenuItem => {
+        read_item_info(arg(3), MENU_ITEMS);
+        let i: u32 = item_of(arg(0), arg(1), arg(2) != 0 ? 0x400 : 0);
+        add_item(m, i == MENU_ITEMS ? NEVER : mi_place[i], got, got_n);
+        give(got);
+      }
+      SetMenuItemInfo => {
+        let i: u32 = item_of(arg(0), arg(1), arg(2) != 0 ? 0x400 : 0);
+        if i == MENU_ITEMS { give(0); return; }
+        read_item_info(arg(3), i);
+        let f: u32 = got;
+        free_block_at(mi_text[i]);
+        set_item(i, f, got_n);
+        give(1);
+      }
+      GetMenuItemInfo => {
+        let i: u32 = item_of(arg(0), arg(1), arg(2) != 0 ? 0x400 : 0);
+        let p: u32 = arg(3);
+        if i == MENU_ITEMS { give(0); return; }
+        let has: u32 = g32(p + 4);
+        if has[4] == 1 || has[8] == 1 { p32(p + 8, mi_flags[i] & 0x800); }
+        if has[0] == 1 { p32(p + 12, mi_flags[i] & 11); }
+        if has[1] == 1 { p32(p + 16, mi_id[i]); }
+        if has[2] == 1 { p32(p + 20, mi_flags[i][4] == 1 ? mi_id[i] : 0); }
+        if has[4] == 1 || has[6] == 1 {
+          load_text(0, mi_text[i], 1);
+          if g32(p + 36) != 0 { store_text(0, g32(p + 36), g32(p + 40), wide); }
+          p32(p + 40, tn[0]);
+        }
+        give(1);
+      }
+      DeleteMenu | RemoveMenu => {
+        let i: u32 = item_of(arg(0), arg(1), arg(2));
+        if i == MENU_ITEMS { give(0); return; }
+        if call == DeleteMenu && mi_flags[i][4] == 1 { drop_menu(menu_of(mi_id[i])); }
+        drop_item(i);
+        give(1);
+      }
+      EnableMenuItem | CheckMenuItem => {
+        let i: u32 = item_of(arg(0), arg(1), arg(2));
+        if i == MENU_ITEMS { give(NEVER); return; }
+        let bits: u32 = call == CheckMenuItem ? 8 : 3;
+        let was: u32 = mi_flags[i];
+        mi_flags[i] = (was & ~bits) | (arg(2) & bits);
+        give(was & bits);
+      }
+      CheckMenuRadioItem => {
+        for i: u32 in 0..MENU_ITEMS {
+          if mi_menu[i] == m && m != 0 {
+            let n: u32 = arg(4)[10] == 1 ? mi_place[i] : mi_id[i];
+            if n >= arg(1) && n <= arg(2) { mi_flags[i] = (mi_flags[i] & 0xFFFFFDF7) | (n == arg(3) ? 0x208 : 0); }
+          }
+        }
+        give(1);
+      }
+      GetMenuState => {
+        let i: u32 = item_of(arg(0), arg(1), arg(2));
+        give(i == MENU_ITEMS ? NEVER : (mi_flags[i][4] == 1 ? (items_in(menu_of(mi_id[i])) << 8) | mi_flags[i] : mi_flags[i]));
+      }
+      GetMenuString => {
+        let i: u32 = item_of(arg(0), arg(1), arg(4));
+        if i == MENU_ITEMS { give(0); return; }
+        load_text(0, mi_text[i], 1);
+        if arg(2) != 0 { store_text(0, arg(2), arg(3), wide); }
+        give(tn[0]);
+      }
+      GetMenuItemID => { let i: u32 = item_at(m, arg(1)); give(i == MENU_ITEMS || mi_flags[i][4] == 1 ? NEVER : mi_id[i]); }
+      GetMenuItemCount => { give(m == 0 ? NEVER : items_in(m)); }
+      GetSubMenu => { let i: u32 = item_at(m, arg(1)); give(i != MENU_ITEMS && mi_flags[i][4] == 1 ? mi_id[i] : 0); }
+      GetSystemMenu => { if system_menu == 0 { take_menu(); system_menu = got; tn[0] = 0; add_item(menu_of(got), NEVER, 0, 0xF060); } give(system_menu); }
+      IsMenu => { give(m == 0 || mn_used[m] == 0 ? 0 : 1); }
+      DrawMenuBar => { let w: u32 = win_of(arg(0)); place_windows(); w_frame[w] = 1; look = 1; give(1); }
+      TrackPopupMenu | TrackPopupMenuEx => { track_menu(); }
+      SetMenuDefaultItem | SetMenuItemBitmaps | HiliteMenuItem => { give(1); }
+      _ => { no_call(); }
+    }
+  }
+  reg system_menu: u32;
+
+  // ----- a menu that is open ----------------------------------------------------------------------------------------
+
+  const ROW: u32 = 18;
+  // k[0]: 0 or the item under the mouse plus 1; k[1], k[2], k[3], k[4]: the place on the screen and the size; k[5]: how many items;
+  // k[6]: what was chosen; k[7]: the list of a box is shown, not a menu.
+  fn entry_flags(m: u32, i: u32) -> u32 { return k[7] != 0 ? 0 : mi_flags[item_at(m, i)]; }
+  proc entry_text(m: u32, i: u32) { load_text(3, k[7] != 0 ? li_text[list_item(k[7], i)] : mi_text[item_at(m, i)], 1); without_marks(3); }
+  proc paint_menu(m: u32) {
+    draw_window(0, 0, object_handle(18));
+    clip_all(0, 0, screen_w, screen_h);
+    look_of(dc_v(D_FONT));
+    let l: u32 = got;
+    let x: u32 = k[1];
+    let y: u32 = k[2];
+    start_fill(x, y, k[3], k[4], COLOUR[4], PATCOPY);
+    edge_pair(x, y, x + k[3], y + k[4], 0);
+    for i: u32 in 0..64 {
+      if i < k[5] && (i + 1) * ROW < k[4] {
+        let f: u32 = entry_flags(m, i);
+        let u: u32 = y + 3 + i * ROW;
+        let on_n: u1 = k[0] == i + 1;
+        if f[11] == 1 {
+          start_fill(x + 4, u + 8, k[3] - 8, 1, COLOUR[16], PATCOPY);
+          start_fill(x + 4, u + 9, k[3] - 8, 1, COLOUR[20], PATCOPY);
+        } else {
+          entry_text(m, i);
+          if on_n == 1 { start_fill(x + 3, u, k[3] - 6, ROW, COLOUR[13], PATCOPY); }
+          let c: u32 = f[1:0] != 0 ? COLOUR[17] : (on_n == 1 ? COLOUR[14] : COLOUR[7]);
+          dcs[dc + D_TEXT] = c;
+          // What stands after a tab is written at the right.
+          var n: u32 = tn[3];
+          for j: u32 in 0..TEXT { if j < n && t[TEXT * 3 + j] == 9 { n = j; } }
+          text_run(l, 3, 0, n, x + (k[7] != 0 ? 6 : 22), u + 2, 0);
+          if n < tn[3] { let r_n: u32 = tn[3] - n - 1; text_run(l, 3, n + 1, r_n, x + k[3] - 16 - text_width(l, 3, n + 1, r_n), u + 2, 0); }
+          if f[3] == 1 { for j: u32 in 0..7 { start_fill(x + 8 + j, u + (j < 3 ? 7 + j : 11 - j), 1, 3, c, PATCOPY); } }
+          if f[4] == 1 { for j: u32 in 0..4 { start_fill(x + k[3] - 12 + j, u + 5 + j, 1, 7 - j * 2, c, PATCOPY); } }
+        }
+      }
+    }
+  }
+  // Opens a menu at a place, and goes on until something in it is chosen. The windows' part of the screen has room for it.
+  proc open_menu(m: u32, x: u32, y: u32) {
+    k[5] = k[7] != 0 ? w_a[(k[7] << 3) + 2] : items_in(m);
+    look_of(object_handle(18));
+    let l: u32 = got;
+    var w: u32 = 40;
+    for i: u32 in 0..64 { if i < k[5] { entry_text(m, i); w = max(w, text_width(l, 3, 0, tn[3]) + (k[7] != 0 ? 14 : 50)); } }
+    let vw: u32 = zext(view_w, 32);
+    let vh: u32 = zext(view_h, 32);
+    k[3] = min(w, vw);
+    k[4] = min(k[5] * ROW + 6, vh);
+    k[1] = smax(smin(x, view_x + vw - k[3]), view_x);
+    k[2] = smax(smin(y, view_y + vh - k[4]), view_y);
+    k[0] = 0;
+    k[6] = 0;
+    paint_menu(m);
+  }
+  fn entry_under(x: u32, y: u32) -> u32 { return x - k[1] < k[3] && y - k[2] - 3 < k[5] * ROW ? (y - k[2] - 3) / ROW + 1 : 0; }
+  // The person's next act; got: 0 none, 1 it goes on, 2 the item k[0] was chosen, 3 it closes.
+  proc menu_event(m: u32) {
+    got = 0;
+    if e_first == e_next { return; }
+    let i: u32 = e_first & (EVENTS - 1);
+    e_first = e_first + 1;
+    got = 1;
+    if e_kind[i] == 1 {
+      let v: u32 = zext(PC_VK[e_a[i]], 32);
+      take_key(i);
+      if e_b[i][0] == 1 { return; }
+      match v {
+        27 | 164 | 37 => { got = 3; }
+        13 | 39 => { got = k[0] != 0 ? 2 : 1; }
+        38 | 40 => {
+          for j: u32 in 0..64 {
+            if k[5] != 0 && (j == 0 || entry_flags(m, k[0] - 1)[11] == 1) { k[0] = v == 40 ? (k[0] >= k[5] ? 1 : k[0] + 1) : (k[0] < 2 ? k[5] : k[0] - 1); }
+          }
+          paint_menu(m);
+        }
+        _ => {}
+      }
+      return;
+    }
+    let u: u32 = entry_under(e_x[i], e_y[i]);
+    if u != k[0] && u != 0 { k[0] = u; paint_menu(m); }
+    if e_a[i] == WM_LBUTTONDOWN { key_is[1] = 1; if u == 0 { got = 3; } }
+    if e_a[i] == WM_LBUTTONUP { key_is[1] = 0; if u != 0 { got = 2; } }
+  }
+  proc close_menu() { expose(k[1], k[2], k[1] + k[3], k[2] + k[4]); }
+  proc track_menu() {
+    let m: u32 = menu_of(arg(0));
+    let how: u32 = arg(1);
+    let w: u32 = win_of(arg(call == TrackPopupMenu ? 5 : 4));
+    match step {
+      0 => { send(w, 0x117, arg(0), 0, 1); }
+      1 => { open_menu(m, arg(2), arg(3)); step = 2; }
+      2 => {
+        menu_event(m);
+        if got == 0 { th_n[thread] = 0; wait(0, ms + 5, 2); }
+        else if got == 2 {
+          let i: u32 = item_at(m, k[0] - 1);
+          let f: u32 = mi_flags[i];
+          if f[1:0] != 0 || f[11] == 1 { return; }
+          if f[4] == 1 {
+            ask_v[0] = mi_id[i];
+            ask_v[1] = 0x100;
+            ask_v[2] = k[1] + k[3] - 4;
+            ask_v[3] = k[2] + (k[0] - 1) * ROW;
+            ask_v[4] = 0;
+            ask_v[5] = handle_of(w);
+            ask_v[6] = 0;
+            ask_api(TrackPopupMenu, 7, 3);
+            return;
+          }
+          k[6] = mi_id[i];
+          close_menu();
+          step = 4;
+        } else if got == 3 {
+          close_menu();
+          step = 4;
+        }
+      }
+      3 => { if result != 0 { k[6] = result; close_menu(); step = 4; } else { paint_menu(m); step = 2; } }
+      _ => {
+        if how[8] == 1 { give(k[6]); return; }
+        if k[6] != 0 { post(w_thread[w], w, WM_COMMAND, k[6], 0); }
+        give(1);
+      }
+    }
+  }
+  // The bar of a window's menu, or (its place is NEVER) the list of a box.
+  proc bar_places(w: u32, x: u32) {    // got: the item at x plus 1, or 0; got_n: where it begins, on the screen
+    let m: u32 = menu_of(w_id[w]);
+    look_of(object_handle(18));
+    let l: u32 = got;
+    var a: u32 = w_ax[w] + edge_of(w_style[w], w_ex[w]);
+    got = 0;
+    got_n = a;
+    for i: u32 in 0..32 {
+      let e: u32 = item_at(m, i);
+      if e != MENU_ITEMS && got == 0 {
+        load_text(3, mi_text[e], 1);
+        without_marks(3);
+        let n: u32 = text_width(l, 3, 0, tn[3]) + 12;
+        if x - a < n { got = i + 1; got_n = a; }
+        a = a + n;
+      }
+    }
+  }
+  proc paint_bar(w: u32, y: u32, on_n: u32) {
+    let m: u32 = menu_of(w_id[w]);
+    let e: u32 = edge_of(w_style[w], w_ex[w]);
+    look_of(object_handle(18));
+    let l: u32 = got;
+    var a: u32 = w_ax[w] + e;
+    start_fill(a, y, w_w[w] - e * 2, BAR, COLOUR[15], PATCOPY);
+    for i: u32 in 0..32 {
+      let c: u32 = item_at(m, i);
+      if c != MENU_ITEMS {
+        load_text(3, mi_text[c], 1);
+        without_marks(3);
+        let n: u32 = text_width(l, 3, 0, tn[3]) + 12;
+        dcs[dc + D_TEXT] = mi_flags[c][1:0] != 0 ? COLOUR[17] : COLOUR[7];
+        text_run(l, 3, 0, tn[3], a + 6, y + 3, 0);
+        a = a + n;
+      }
+    }
+  }
+  proc track_bar() {
+    let w: u32 = win_of(arg(0));
+    if arg(1) == NEVER {
+      k[7] = w;
+      if step == 0 { open_menu(0, w_ax[w], w_ay[w] + w_h[w]); step = 1; return; }
+      menu_event(0);
+      if got == 0 { wait(0, ms + 5, 1); }
+      else if got == 2 { close_menu(); give(k[0]); }
+      else if got == 3 { close_menu(); give(0); }
+      return;
+    }
+    let x: u32 = arg(1) < 256 ? w_ax[w] + 5 : s16_of(arg(1));
+    if step == 0 {
+      bar_places(w, x);
+      if got == 0 { give(0); return; }
+      let at_n: u32 = got_n;
+      let i: u32 = item_at(menu_of(w_id[w]), got - 1);
+      if mi_flags[i][1:0] != 0 { give(0); return; }
+      if mi_flags[i][4] == 0 { post(w_thread[w], w, WM_COMMAND, mi_id[i], 0); give(1); return; }
+      ask_v[0] = mi_id[i];
+      ask_v[1] = 0;
+      ask_v[2] = at_n;
+      ask_v[3] = w_ay[w] + w_cy[w];
+      ask_v[4] = 0;
+      ask_v[5] = arg(0);
+      ask_v[6] = 0;
+      ask_api(TrackPopupMenu, 7, 1);
+    } else {
+      give(1);
+    }
+  }
+
+  // ----- scroll bars ------------------------------------------------------------------------------------------------
+
+  // Those at a window's edges, and those that are windows. For each: from, to, the page, where it stands.
+  mem sc_v: u32[WINDOWS * 8];
+  // Where a bar stands when v is asked for: its last page ends with the range.
+  fn scroll_place(b: u32, v: u32) -> u32 { return smax(sc_v[b], smin(v, sc_v[b + 1] - (sc_v[b + 2] == 0 ? 0 : sc_v[b + 2] - 1))); }
+  proc scroll_call() {
+    let w: u32 = win_of(arg(0));
+    let b: u32 = (w << 3) + (arg(1) == 1 ? 4 : 0);
+    let was: u32 = sc_v[b + 3];
+    match call {
+      SetScrollPos => { sc_v[b + 3] = scroll_place(b, arg(2)); w_frame[w] = 1; look = 1; give(was); }
+      GetScrollPos => { give(was); }
+      SetScrollRange => { sc_v[b] = arg(2); sc_v[b + 1] = arg(3); sc_v[b + 3] = scroll_place(b, was); w_frame[w] = 1; look = 1; give(1); }
+      GetScrollRange => { p32(arg(2), sc_v[b]); p32(arg(3), sc_v[b + 1]); give(1); }
+      SetScrollInfo => {
+        let p: u32 = arg(2);
+        let has: u32 = g32(p + 4);
+        if has[0] == 1 { sc_v[b] = g32(p + 8); sc_v[b + 1] = g32(p + 12); }
+        if has[1] == 1 { sc_v[b + 2] = g32(p + 16); }
+        sc_v[b + 3] = scroll_place(b, has[2] == 1 ? g32(p + 20) : was);
+        w_frame[w] = 1;
+        look = 1;
+        give(sc_v[b + 3]);
+      }
+      GetScrollInfo => {
+        let p: u32 = arg(2);
+        for i: u32 in 0..4 { p32(p + 8 + (i << 2), sc_v[b + i]); }
+        if g32(p) >= 28 { p32(p + 24, was); }
+        give(1);
+      }
+      ShowScrollBar => {
+        let bits: u32 = arg(1) == 3 ? 0x300000 : (arg(1) == 1 ? 0x200000 : 0x100000);
+        w_style[w] = arg(2) != 0 ? w_style[w] | bits : w_style[w] & ~bits;
+        place_windows();
+        w_frame[w] = 1;
+        look = 1;
+        give(1);
+      }
+      _ => { give(1); }
+    }
+  }
+  proc paint_scroll(w: u32, up: u1) {
+    let b: u32 = (w << 3) + (up == 1 ? 4 : 0);
+    let x: u32 = up == 1 ? origin_x(w) + w_cw[w] : origin_x(w);
+    let y: u32 = up == 1 ? origin_y(w) : origin_y(w) + w_ch[w];
+    let n: u32 = up == 1 ? w_ch[w] : w_cw[w];
+    start_fill(x, y, up == 1 ? 16 : n, up == 1 ? n : 16, COLOUR[0], PATCOPY);
+    if n < 48 { return; }
+    let range: u32 = max(sc_v[b + 1] - sc_v[b] + 1, 1);
+    let size: u32 = sc_v[b + 2] == 0 ? 16 : smax(part(n - 32, sc_v[b + 2], range), 8);
+    let from: u32 = 16 + part(n - 32 - size, sc_v[b + 3] - sc_v[b], max(range - max(sc_v[b + 2], 1), 1));
+    for i: u32 in 0..3 {
+      let a: u32 = i == 0 ? 0 : (i == 1 ? n - 16 : from);
+      let e: u32 = i == 2 ? size : 16;
+      let l: u32 = up == 1 ? x : x + a;
+      let u: u32 = up == 1 ? y + a : y;
+      start_fill(l, u, up == 1 ? 16 : e, up == 1 ? e : 16, COLOUR[15], PATCOPY);
+      edge_pair(l, u, l + (up == 1 ? 16 : e), u + (up == 1 ? e : 16), 0);
+    }
+  }
+}

@@ -1,0 +1,1282 @@
+// The functions of Windows that are described here, by the library that has them: a name, and the number of its arguments, or c
+// for a function whose caller takes the arguments off the stack (calls.ugm, API_TEXT). The numbers of the functions are in the
+// same order: 0 is where a function of the program returns to, and those that follow until ExitThread and TimerThread are
+// this component's own. A function of an object, such as Surface_Blt, is found through the object, never by its name.
+
+extend windows_pc {
+  const API_BYTES: u32 = 18890;
+  const API_TEXT: u8[API_BYTES] = [
+    "OWN:Returned,0 StartProgram,0 ExitThread,1 TimerThread,1 RaiseTrap,0 KERNEL32:ExitProcess,1 TerminateProcess,2 ",
+    "GetCurrentProcess,0 GetCurrentProcessId,0 GetCurrentThread,0 GetCurrentThreadId,0 GetLastError,0 SetLastError,1 ",
+    "GetModuleHandle*,1 GetModuleFileName*,3 GetProcAddress,2 LoadLibrary*,1 LoadLibraryEx*,3 FreeLibrary,1 ",
+    "DisableThreadLibraryCalls,1 GetCommandLine*,0 GetStartupInfo*,1 GetEnvironmentStrings,0 ",
+    "GetEnvironmentStrings*,0 FreeEnvironmentStrings*,1 GetEnvironmentVariable*,3 SetEnvironmentVariable*,2 ",
+    "GetVersion,0 GetVersionEx*,1 GetSystemInfo,1 GetTickCount,0 QueryPerformanceCounter,1 ",
+    "QueryPerformanceFrequency,1 Sleep,1 SleepEx,2 GetSystemTime,1 GetLocalTime,1 GetSystemTimeAsFileTime,1 ",
+    "SystemTimeToFileTime,2 FileTimeToSystemTime,2 FileTimeToLocalFileTime,2 LocalFileTimeToFileTime,2 ",
+    "FileTimeToDosDateTime,3 DosDateTimeToFileTime,3 CompareFileTime,2 GetTimeZoneInformation,1 GetDateFormat*,6 ",
+    "GetTimeFormat*,6 HeapCreate,3 HeapDestroy,1 HeapAlloc,3 HeapReAlloc,4 HeapFree,3 HeapSize,3 HeapValidate,3 ",
+    "GetProcessHeap,0 GlobalAlloc,2 GlobalReAlloc,3 GlobalFree,1 GlobalLock,1 GlobalUnlock,1 GlobalSize,1 ",
+    "GlobalHandle,1 GlobalFlags,1 GlobalMemoryStatus,1 LocalAlloc,2 LocalReAlloc,3 LocalFree,1 LocalLock,1 ",
+    "LocalUnlock,1 LocalSize,1 VirtualAlloc,4 VirtualFree,3 VirtualProtect,4 VirtualQuery,3 IsBadReadPtr,2 ",
+    "IsBadWritePtr,2 IsBadCodePtr,1 IsBadStringPtr*,2 InitializeCriticalSection,1 ",
+    "InitializeCriticalSectionAndSpinCount,2 EnterCriticalSection,1 TryEnterCriticalSection,1 LeaveCriticalSection,1 ",
+    "DeleteCriticalSection,1 InterlockedExchange,2 InterlockedIncrement,1 InterlockedDecrement,1 ",
+    "InterlockedExchangeAdd,2 InterlockedCompareExchange,3 TlsAlloc,0 TlsFree,1 TlsGetValue,1 TlsSetValue,2 ",
+    "FlsAlloc,1 FlsFree,1 FlsGetValue,1 FlsSetValue,2 EncodePointer,1 DecodePointer,1 CreateThread,6 ",
+    "TerminateThread,2 GetExitCodeThread,2 ResumeThread,1 SuspendThread,1 SetThreadPriority,2 GetThreadPriority,1 ",
+    "SetPriorityClass,2 GetPriorityClass,1 SwitchToThread,0 SetThreadAffinityMask,2 GetProcessAffinityMask,3 ",
+    "CreateEvent*,4 OpenEvent*,3 SetEvent,1 ResetEvent,1 PulseEvent,1 CreateMutex*,3 OpenMutex*,3 ReleaseMutex,1 ",
+    "CreateSemaphore*,4 ReleaseSemaphore,3 WaitForSingleObject,2 WaitForSingleObjectEx,3 WaitForMultipleObjects,4 ",
+    "CloseHandle,1 DuplicateHandle,7 CreateFile*,7 ReadFile,5 WriteFile,5 SetFilePointer,4 SetFilePointerEx,5 ",
+    "SetEndOfFile,1 GetFileSize,2 GetFileSizeEx,2 GetFileType,1 FlushFileBuffers,1 GetFileTime,4 SetFileTime,4 ",
+    "GetFileInformationByHandle,2 LockFile,5 UnlockFile,5 _lopen,2 _lcreat,2 _lread,3 _lwrite,3 _llseek,3 _lclose,1 ",
+    "OpenFile,3 DeleteFile*,1 MoveFile*,2 MoveFileEx*,3 CopyFile*,3 CreateDirectory*,2 RemoveDirectory*,1 ",
+    "GetFileAttributes*,1 GetFileAttributesEx*,3 SetFileAttributes*,2 FindFirstFile*,2 FindNextFile*,2 FindClose,1 ",
+    "GetCurrentDirectory*,2 SetCurrentDirectory*,1 GetFullPathName*,4 GetShortPathName*,3 GetLongPathName*,3 ",
+    "GetTempPath*,2 GetTempFileName*,4 SearchPath*,6 GetSystemDirectory*,2 GetWindowsDirectory*,2 GetDriveType*,1 ",
+    "GetLogicalDrives,0 GetLogicalDriveStrings*,2 GetDiskFreeSpace*,5 GetDiskFreeSpaceEx*,4 GetVolumeInformation*,8 ",
+    "CreateFileMapping*,6 OpenFileMapping*,3 MapViewOfFile,5 MapViewOfFileEx,6 UnmapViewOfFile,1 FlushViewOfFile,2 ",
+    "GetPrivateProfileString*,6 GetPrivateProfileInt*,4 WritePrivateProfileString*,4 GetProfileString*,5 ",
+    "GetProfileInt*,3 FindResource*,3 FindResourceEx*,4 LoadResource,2 LockResource,1 SizeofResource,2 ",
+    "FreeResource,1 GetStdHandle,1 SetStdHandle,2 SetHandleCount,1 SetConsoleCtrlHandler,2 GetConsoleMode,2 ",
+    "SetConsoleMode,2 GetConsoleCP,0 GetConsoleOutputCP,0 WriteConsole*,5 AllocConsole,0 FreeConsole,0 ",
+    "SetConsoleTitle*,1 GetACP,0 GetOEMCP,0 GetCPInfo,2 IsValidCodePage,1 IsDBCSLeadByte,1 IsDBCSLeadByteEx,2 ",
+    "MultiByteToWideChar,6 WideCharToMultiByte,8 GetStringTypeW,4 GetStringTypeA,5 GetStringTypeEx*,5 LCMapString*,6 ",
+    "CompareString*,6 GetUserDefaultLCID,0 GetSystemDefaultLCID,0 GetUserDefaultLangID,0 GetSystemDefaultLangID,0 ",
+    "GetThreadLocale,0 SetThreadLocale,1 GetLocaleInfo*,4 IsValidLocale,2 EnumSystemLocales*,2 ",
+    "GetUserDefaultUILanguage,0 lstrlen*,1 lstrcpy*,2 lstrcpyn*,3 lstrcat*,2 lstrcmp*,2 lstrcmpi*,2 MulDiv,3 ",
+    "OutputDebugString*,1 IsDebuggerPresent,0 SetErrorMode,1 SetUnhandledExceptionFilter,1 ",
+    "UnhandledExceptionFilter,1 RaiseException,4 RtlUnwind,4 FatalAppExit*,2 IsProcessorFeaturePresent,1 ",
+    "InitializeSListHead,1 InterlockedFlushSList,1 InterlockedPushEntrySList,2 InterlockedPopEntrySList,1 ",
+    "CreateProcess*,10 WinExec,2 GetExitCodeProcess,2 OpenProcess,3 RtlZeroMemory,2 RtlFillMemory,3 RtlMoveMemory,3 ",
+    "GetComputerName*,2 FormatMessage*,7 GlobalAddAtom*,1 GlobalDeleteAtom,1 AddAtom*,1 FindAtom*,1 ",
+    "GlobalFindAtom*,1 DeviceIoControl,8 Beep,2 HeapSetInformation,4 GetNativeSystemInfo,1 GlobalMemoryStatusEx,1 ",
+    "USER32:RegisterClass*,1 RegisterClassEx*,1 UnregisterClass*,2 GetClassInfo*,3 GetClassInfoEx*,3 GetClassName*,3 ",
+    "GetClassLong*,2 SetClassLong*,3 CreateWindowEx*,12 DestroyWindow,1 ShowWindow,2 ShowWindowAsync,2 ",
+    "UpdateWindow,1 MoveWindow,6 SetWindowPos,7 IsWindow,1 IsWindowVisible,1 IsWindowEnabled,1 IsIconic,1 IsZoomed,1 ",
+    "EnableWindow,2 BringWindowToTop,1 CloseWindow,1 OpenIcon,1 BeginDeferWindowPos,1 DeferWindowPos,8 ",
+    "EndDeferWindowPos,1 GetWindowRect,2 GetClientRect,2 AdjustWindowRect,3 AdjustWindowRectEx,4 ClientToScreen,2 ",
+    "ScreenToClient,2 MapWindowPoints,4 GetWindowPlacement,2 SetWindowPlacement,2 WindowFromPoint,2 ",
+    "ChildWindowFromPoint,3 GetWindowLong*,2 SetWindowLong*,3 GetWindowWord,2 SetWindowWord,3 GetWindowText*,3 ",
+    "GetWindowTextLength*,1 SetWindowText*,2 GetParent,1 SetParent,2 GetWindow,2 GetTopWindow,1 GetDesktopWindow,0 ",
+    "GetForegroundWindow,0 SetForegroundWindow,1 GetActiveWindow,0 SetActiveWindow,1 GetFocus,0 SetFocus,1 ",
+    "GetAncestor,2 GetLastActivePopup,1 IsChild,2 FindWindow*,2 FindWindowEx*,4 EnumWindows,2 EnumChildWindows,3 ",
+    "EnumThreadWindows,3 GetWindowThreadProcessId,2 DefWindowProc*,4 CallWindowProc*,5 GetMessage*,4 PeekMessage*,5 ",
+    "DispatchMessage*,1 TranslateMessage,1 WaitMessage,0 PostMessage*,4 PostThreadMessage*,4 PostQuitMessage,1 ",
+    "SendMessage*,4 SendMessageTimeout*,7 SendNotifyMessage*,4 GetMessageTime,0 GetMessagePos,0 ",
+    "GetMessageExtraInfo,0 GetQueueStatus,1 GetInputState,0 RegisterWindowMessage*,1 InSendMessage,0 ReplyMessage,1 ",
+    "MsgWaitForMultipleObjects,5 MsgWaitForMultipleObjectsEx,5 IsDialogMessage*,2 BroadcastSystemMessage*,5 ",
+    "SetTimer,4 KillTimer,2 BeginPaint,2 EndPaint,2 InvalidateRect,3 ValidateRect,2 InvalidateRgn,3 GetUpdateRect,3 ",
+    "RedrawWindow,4 GetDC,1 GetDCEx,3 GetWindowDC,1 ReleaseDC,2 WindowFromDC,1 ScrollWindow,5 LockWindowUpdate,1 ",
+    "GetSystemMetrics,1 SystemParametersInfo*,4 GetSysColor,1 GetSysColorBrush,1 SetSysColors,3 ",
+    "EnumDisplaySettings*,3 ChangeDisplaySettings*,2 ChangeDisplaySettingsEx*,5 EnumDisplayMonitors,4 ",
+    "GetMonitorInfo*,2 MonitorFromWindow,2 MonitorFromPoint,3 MonitorFromRect,2 EnumDisplayDevices*,4 LoadCursor*,2 ",
+    "LoadCursorFromFile*,1 LoadIcon*,2 LoadImage*,6 LoadBitmap*,2 LoadString*,4 LoadAccelerators*,2 ",
+    "CreateAcceleratorTable*,2 DestroyAcceleratorTable,1 TranslateAccelerator*,3 CreateCursor,7 CreateIcon,7 ",
+    "CreateIconIndirect,1 CreateIconFromResource,4 CreateIconFromResourceEx,7 LookupIconIdFromDirectory,2 ",
+    "LookupIconIdFromDirectoryEx,5 DestroyCursor,1 DestroyIcon,1 CopyIcon,1 GetIconInfo,2 DrawIcon,4 DrawIconEx,9 ",
+    "SetCursor,1 GetCursor,0 ShowCursor,1 GetCursorPos,1 SetCursorPos,2 ClipCursor,1 GetClipCursor,1 SetCapture,1 ",
+    "ReleaseCapture,0 GetCapture,0 SwapMouseButton,1 GetDoubleClickTime,0 TrackMouseEvent,1 mouse_event,5 ",
+    "keybd_event,4 DragDetect,3 GetKeyState,1 GetAsyncKeyState,1 GetKeyboardState,1 SetKeyboardState,1 ",
+    "MapVirtualKey*,2 MapVirtualKeyEx*,3 VkKeyScan*,1 ToAscii,5 ToUnicode,6 GetKeyNameText*,3 GetKeyboardLayout,1 ",
+    "GetKeyboardType,1 GetKeyboardLayoutName*,1 LoadKeyboardLayout*,2 ActivateKeyboardLayout,2 RegisterHotKey,4 ",
+    "UnregisterHotKey,2 AttachThreadInput,3 LoadMenu*,2 LoadMenuIndirect*,1 GetMenu,1 SetMenu,2 CreateMenu,0 ",
+    "CreatePopupMenu,0 DestroyMenu,1 AppendMenu*,4 InsertMenu*,5 ModifyMenu*,5 InsertMenuItem*,4 SetMenuItemInfo*,4 ",
+    "GetMenuItemInfo*,4 DeleteMenu,3 RemoveMenu,3 EnableMenuItem,3 CheckMenuItem,3 CheckMenuRadioItem,5 ",
+    "GetMenuState,3 GetMenuString*,5 GetMenuItemID,2 GetMenuItemCount,1 IsMenu,1 GetSubMenu,2 GetSystemMenu,2 ",
+    "DrawMenuBar,1 TrackPopupMenu,7 TrackPopupMenuEx,6 SetMenuDefaultItem,3 SetMenuItemBitmaps,5 HiliteMenuItem,4 ",
+    "DialogBoxParam*,5 DialogBoxIndirectParam*,5 CreateDialogParam*,5 CreateDialogIndirectParam*,5 EndDialog,2 ",
+    "DefDlgProc*,4 GetDlgItem,2 GetDlgCtrlID,1 SetDlgItemText*,3 GetDlgItemText*,4 SetDlgItemInt,4 GetDlgItemInt,4 ",
+    "SendDlgItemMessage*,5 CheckDlgButton,3 IsDlgButtonChecked,2 CheckRadioButton,4 GetNextDlgTabItem,3 ",
+    "GetNextDlgGroupItem,3 MapDialogRect,2 GetDialogBaseUnits,0 MessageBox*,4 MessageBoxEx*,5 MessageBeep,1 ",
+    "FillRect,3 FrameRect,3 InvertRect,2 DrawText*,5 DrawTextEx*,6 DrawEdge,4 DrawFrameControl,4 DrawFocusRect,2 ",
+    "TabbedTextOut*,8 GrayString*,9 SetRect,5 SetRectEmpty,1 CopyRect,2 InflateRect,3 OffsetRect,3 IntersectRect,3 ",
+    "UnionRect,3 SubtractRect,3 IsRectEmpty,1 EqualRect,2 PtInRect,3 SetScrollPos,4 GetScrollPos,2 SetScrollRange,5 ",
+    "GetScrollRange,4 SetScrollInfo,4 GetScrollInfo,3 ShowScrollBar,3 EnableScrollBar,3 wsprintf*,c wvsprintf*,3 ",
+    "CharUpper*,1 CharLower*,1 CharUpperBuff*,2 CharLowerBuff*,2 CharNext*,1 CharPrev*,2 IsCharAlpha*,1 ",
+    "IsCharAlphaNumeric*,1 IsCharUpper*,1 IsCharLower*,1 CharToOem*,2 OemToChar*,2 SetWindowsHook*,2 ",
+    "SetWindowsHookEx*,4 UnhookWindowsHookEx,1 CallNextHookEx,4 OpenClipboard,1 CloseClipboard,0 EmptyClipboard,0 ",
+    "GetClipboardData,1 SetClipboardData,2 IsClipboardFormatAvailable,1 RegisterClipboardFormat*,1 SetProp*,3 ",
+    "GetProp*,2 RemoveProp*,2 ExitWindowsEx,2 GetWindowRgn,2 SetWindowRgn,3 SetLayeredWindowAttributes,4 ",
+    "FlashWindow,2 GetUserObjectInformation*,5 GetProcessWindowStation,0 SetProcessDPIAware,0 WinHelp*,4 ",
+    "CreateCaret,4 DestroyCaret,0 SetCaretPos,2 ShowCaret,1 HideCaret,1 ButtonWindow,4 StaticWindow,4 EditWindow,4 ",
+    "ListWindow,4 ComboWindow,4 ScrollWindowBar,4 DesktopWindow,4 TrackMenuBar,2 GDI32:CreateCompatibleDC,1 ",
+    "CreateDC*,4 CreateIC*,4 DeleteDC,1 SaveDC,1 RestoreDC,2 SelectObject,2 DeleteObject,1 GetObject*,3 ",
+    "GetStockObject,1 GetCurrentObject,2 GetObjectType,1 GetDeviceCaps,2 CreateCompatibleBitmap,3 CreateBitmap,5 ",
+    "CreateBitmapIndirect,1 CreateDIBitmap,6 CreateDIBSection,6 GetDIBits,7 SetDIBits,7 SetDIBitsToDevice,12 ",
+    "StretchDIBits,13 GetBitmapBits,3 SetBitmapBits,3 GetDIBColorTable,4 SetDIBColorTable,4 GdiFlush,0 ",
+    "GetBitmapDimensionEx,2 BitBlt,9 StretchBlt,11 PatBlt,6 MaskBlt,12 TransparentBlt,11 AlphaBlend,11 ",
+    "SetStretchBltMode,2 GetStretchBltMode,1 GetPixel,3 SetPixel,4 SetPixelV,4 ExtFloodFill,5 CreateSolidBrush,1 ",
+    "CreateBrushIndirect,1 CreateHatchBrush,2 CreatePatternBrush,1 CreatePen,3 CreatePenIndirect,1 MoveToEx,4 ",
+    "LineTo,3 Polyline,3 Polygon,3 PolyPolyline,4 Rectangle,5 RoundRect,7 Ellipse,5 Arc,9 Pie,9 CreateFont*,14 ",
+    "CreateFontIndirect*,1 TextOut*,5 ExtTextOut*,8 GetTextExtentPoint*,4 GetTextExtentPoint32*,4 ",
+    "GetTextExtentExPoint*,7 GetTextMetrics*,2 GetTextFace*,3 GetCharWidth*,4 GetCharWidth32*,4 GetCharABCWidths*,4 ",
+    "GetGlyphOutline*,7 EnumFontFamilies*,4 EnumFontFamiliesEx*,5 EnumFonts*,4 AddFontResource*,1 ",
+    "AddFontResourceEx*,3 AddFontMemResourceEx,4 RemoveFontResource*,1 GetOutlineTextMetrics*,3 GetFontData,5 ",
+    "SetTextColor,2 GetTextColor,1 SetBkColor,2 GetBkColor,1 SetBkMode,2 GetBkMode,1 SetTextAlign,2 GetTextAlign,1 ",
+    "SetTextCharacterExtra,2 SetTextJustification,3 SetROP2,2 GetROP2,1 SetMapMode,2 GetMapMode,1 SetViewportOrgEx,4 ",
+    "GetViewportOrgEx,2 SetWindowOrgEx,4 GetWindowOrgEx,2 SetViewportExtEx,4 SetWindowExtEx,4 OffsetViewportOrgEx,4 ",
+    "LPtoDP,3 DPtoLP,3 SetBrushOrgEx,4 SetPolyFillMode,2 GetPolyFillMode,1 GetCurrentPositionEx,2 SetArcDirection,2 ",
+    "SetGraphicsMode,2 CreatePalette,1 SelectPalette,3 RealizePalette,1 GetPaletteEntries,4 SetPaletteEntries,4 ",
+    "GetSystemPaletteEntries,4 GetNearestPaletteIndex,2 GetNearestColor,2 AnimatePalette,4 ResizePalette,2 ",
+    "SetSystemPaletteUse,2 GetSystemPaletteUse,1 CreateHalftonePalette,1 CreateRectRgn,4 CreateRectRgnIndirect,1 ",
+    "CreateEllipticRgn,4 CombineRgn,4 SetRectRgn,5 SelectClipRgn,2 IntersectClipRect,5 ExcludeClipRect,5 ",
+    "GetClipBox,2 GetClipRgn,2 PtVisible,3 RectVisible,2 OffsetRgn,3 PtInRegion,3 RectInRegion,2 GetRgnBox,2 ",
+    "FillRgn,3 SetPixelFormat,3 ChoosePixelFormat,2 DescribePixelFormat,4 SwapBuffers,1 GetDeviceGammaRamp,2 ",
+    "SetDeviceGammaRamp,2 DDRAW:DirectDrawCreate,3 DirectDrawCreateEx,4 DirectDrawEnumerate*,2 ",
+    "DirectDrawEnumerateEx*,3 DirectDrawCreateClipper,3 Com_QueryInterface,3 Com_AddRef,1 Com_Release,1 ",
+    "DDraw_Compact,1 DDraw_CreateClipper,4 DDraw_CreatePalette,5 DDraw_CreateSurface,4 DDraw_DuplicateSurface,3 ",
+    "DDraw_EnumDisplayModes,5 DDraw_EnumSurfaces,5 DDraw_FlipToGDISurface,1 DDraw_GetCaps,3 DDraw_GetDisplayMode,2 ",
+    "DDraw_GetFourCCCodes,3 DDraw_GetGDISurface,2 DDraw_GetMonitorFrequency,2 DDraw_GetScanLine,2 ",
+    "DDraw_GetVerticalBlankStatus,2 DDraw_Initialize,2 DDraw_RestoreDisplayMode,1 DDraw_SetCooperativeLevel,3 ",
+    "DDraw_SetDisplayMode,6 DDraw_WaitForVerticalBlank,3 DDraw_GetAvailableVidMem,4 DDraw_GetSurfaceFromDC,3 ",
+    "DDraw_RestoreAllSurfaces,1 DDraw_TestCooperativeLevel,1 DDraw_GetDeviceIdentifier,3 DDraw_StartModeTest,4 ",
+    "DDraw_EvaluateMode,3 DDraw_SetDisplayMode1,4 Surface_AddAttachedSurface,2 Surface_AddOverlayDirtyRect,2 ",
+    "Surface_Blt,6 Surface_BltBatch,4 Surface_BltFast,6 Surface_DeleteAttachedSurface,3 ",
+    "Surface_EnumAttachedSurfaces,3 Surface_EnumOverlayZOrders,4 Surface_Flip,3 Surface_GetAttachedSurface,3 ",
+    "Surface_GetBltStatus,2 Surface_GetCaps,2 Surface_GetClipper,2 Surface_GetColorKey,3 Surface_GetDC,2 ",
+    "Surface_GetFlipStatus,2 Surface_GetOverlayPosition,3 Surface_GetPalette,2 Surface_GetPixelFormat,2 ",
+    "Surface_GetSurfaceDesc,2 Surface_Initialize,3 Surface_IsLost,1 Surface_Lock,5 Surface_ReleaseDC,2 ",
+    "Surface_Restore,1 Surface_SetClipper,2 Surface_SetColorKey,3 Surface_SetOverlayPosition,3 Surface_SetPalette,2 ",
+    "Surface_Unlock,2 Surface_UpdateOverlay,6 Surface_UpdateOverlayDisplay,2 Surface_UpdateOverlayZOrder,3 ",
+    "Surface_GetDDInterface,2 Surface_PageLock,2 Surface_PageUnlock,2 Surface_SetSurfaceDesc,3 ",
+    "Surface_SetPrivateData,5 Surface_GetPrivateData,4 Surface_FreePrivateData,2 Surface_GetUniquenessValue,2 ",
+    "Surface_ChangeUniquenessValue,1 Surface_SetPriority,2 Surface_GetPriority,2 Surface_SetLOD,2 Surface_GetLOD,2 ",
+    "Clipper_GetClipList,4 Clipper_GetHWnd,2 Clipper_Initialize,3 Clipper_IsClipListChanged,2 Clipper_SetClipList,3 ",
+    "Clipper_SetHWnd,3 Palette_GetCaps,2 Palette_GetEntries,5 Palette_Initialize,4 Palette_SetEntries,5 DSOUND:",
+    "DirectSoundCreate,3 DirectSoundCreate8,3 DirectSoundEnumerate*,2 DirectSoundCaptureCreate,3 ",
+    "DSound_CreateSoundBuffer,4 DSound_GetCaps,2 DSound_DuplicateSoundBuffer,3 DSound_SetCooperativeLevel,3 ",
+    "DSound_Compact,1 DSound_GetSpeakerConfig,2 DSound_SetSpeakerConfig,2 DSound_Initialize,2 ",
+    "DSound_VerifyCertification,2 Sound_GetCaps,2 Sound_GetCurrentPosition,3 Sound_GetFormat,4 Sound_GetVolume,2 ",
+    "Sound_GetPan,2 Sound_GetFrequency,2 Sound_GetStatus,2 Sound_Initialize,3 Sound_Lock,8 Sound_Play,4 ",
+    "Sound_SetCurrentPosition,2 Sound_SetFormat,2 Sound_SetVolume,2 Sound_SetPan,2 Sound_SetFrequency,2 Sound_Stop,1 ",
+    "Sound_Unlock,5 Sound_Restore,1 Sound_SetFX,4 Sound_AcquireResources,4 Sound_GetObjectInPath,5 ",
+    "Notify_SetNotificationPositions,3 DINPUT:DirectInputCreate*,4 DirectInputCreateEx,5 DirectInput8Create,5 ",
+    "DInput_CreateDevice,4 DInput_EnumDevices,5 DInput_GetDeviceStatus,2 DInput_RunControlPanel,3 ",
+    "DInput_Initialize,3 DInput_FindDevice,4 Device_GetCapabilities,2 Device_EnumObjects,4 Device_GetProperty,3 ",
+    "Device_SetProperty,3 Device_Acquire,1 Device_Unacquire,1 Device_GetDeviceState,3 Device_GetDeviceData,5 ",
+    "Device_SetDataFormat,2 Device_SetEventNotification,2 Device_SetCooperativeLevel,3 Device_GetObjectInfo,4 ",
+    "Device_GetDeviceInfo,2 Device_RunControlPanel,3 Device_Initialize,4 Device_CreateEffect,5 Device_EnumEffects,4 ",
+    "Device_GetEffectInfo,3 Device_GetForceFeedbackState,2 Device_SendForceFeedbackCommand,2 ",
+    "Device_EnumCreatedEffectObjects,4 Device_Escape,2 Device_Poll,1 Device_SendDeviceData,5 DINPUT8:WINMM:",
+    "timeGetTime,0 timeBeginPeriod,1 timeEndPeriod,1 timeGetDevCaps,2 timeSetEvent,5 timeKillEvent,1 ",
+    "timeGetSystemTime,2 joyGetNumDevs,0 joyGetPos,2 joyGetPosEx,2 joyGetDevCaps*,3 joySetCapture,4 ",
+    "joyReleaseCapture,1 waveOutGetNumDevs,0 waveOutGetDevCaps*,3 waveOutOpen,6 waveOutClose,1 ",
+    "waveOutPrepareHeader,3 waveOutUnprepareHeader,3 waveOutWrite,3 waveOutReset,1 waveOutPause,1 waveOutRestart,1 ",
+    "waveOutGetPosition,3 waveOutSetVolume,2 waveOutGetVolume,2 waveOutGetErrorText*,3 waveOutMessage,4 ",
+    "waveInGetNumDevs,0 midiOutGetNumDevs,0 midiOutGetDevCaps*,3 midiOutOpen,5 midiOutClose,1 midiOutShortMsg,2 ",
+    "midiOutLongMsg,3 midiOutReset,1 midiOutPrepareHeader,3 midiOutUnprepareHeader,3 midiOutSetVolume,2 ",
+    "midiOutGetVolume,2 midiInGetNumDevs,0 mixerGetNumDevs,0 mixerOpen,5 mixerClose,1 auxGetNumDevs,0 ",
+    "mciSendCommand*,4 mciSendString*,4 mciGetErrorString*,3 PlaySound*,3 sndPlaySound*,2 mmioOpen*,3 mmioClose,2 ",
+    "mmioRead,3 mmioSeek,3 mmioDescend,4 mmioAscend,3 mmioGetInfo,3 mmioSetInfo,3 mmioAdvance,3 ",
+    "mmioStringToFOURCC*,2 SHELL32:ShellExecute*,6 ShellExecuteEx*,1 DragAcceptFiles,2 DragQueryFile*,4 ",
+    "DragQueryPoint,2 DragFinish,1 SHGetSpecialFolderLocation,3 SHGetSpecialFolderPath*,4 SHGetFolderPath*,5 ",
+    "SHGetPathFromIDList*,2 SHGetMalloc,1 SHBrowseForFolder*,1 Shell_NotifyIcon*,2 ExtractIcon*,3 ExtractIconEx*,5 ",
+    "SHGetFileInfo*,5 CommandLineToArgvW,2 ShellAbout*,4 SHLWAPI:PathRemoveFileSpec*,1 PathIsDirectory*,1 ",
+    "PathFileExists*,1 PathFindExtension*,1 PathRemoveExtension*,1 PathFindFileName*,1 PathAppend*,2 PathCombine*,3 ",
+    "PathAddBackslash*,1 PathStripPath*,1 PathRenameExtension*,2 PathIsRelative*,1 VERSION:GetFileVersionInfoSize*,2 ",
+    "GetFileVersionInfo*,4 VerQueryValue*,4 IMM32:ImmGetContext,1 ImmReleaseContext,2 ImmSetOpenStatus,2 ",
+    "ImmGetOpenStatus,1 ImmAssociateContext,2 ImmGetDefaultIMEWnd,1 ImmDisableIME,1 ImmGetCompositionString*,4 ",
+    "ImmSetCompositionWindow,2 ImmNotifyIME,4 ImmIsIME,1 ImmGetVirtualKey,1 ImmGetConversionStatus,3 ",
+    "ImmSetConversionStatus,3 COMCTL32:InitCommonControls,0 InitCommonControlsEx,1 COMDLG32:GetOpenFileName*,1 ",
+    "GetSaveFileName*,1 ChooseColor*,1 ChooseFont*,1 CommDlgExtendedError,0 ADVAPI32:RegOpenKey*,3 RegOpenKeyEx*,5 ",
+    "RegCreateKey*,3 RegCreateKeyEx*,9 RegCloseKey,1 RegQueryValue*,4 RegQueryValueEx*,6 RegSetValue*,5 ",
+    "RegSetValueEx*,6 RegDeleteKey*,2 RegDeleteValue*,2 RegEnumKey*,4 RegEnumKeyEx*,8 RegEnumValue*,8 ",
+    "RegQueryInfoKey*,12 RegFlushKey,1 GetUserName*,2 CryptAcquireContext*,5 CryptGenRandom,3 CryptReleaseContext,2 ",
+    "OLE32:CoInitialize,1 CoInitializeEx,2 CoUninitialize,0 OleInitialize,1 OleUninitialize,0 CoCreateInstance,5 ",
+    "CoTaskMemAlloc,1 CoTaskMemFree,1 CoCreateGuid,1 WS2_32:WSAStartup,2 WSACleanup,0 WSAGetLastError,0 ",
+    "WSASetLastError,1 socket,3 closesocket,1 connect,3 bind,3 listen,2 accept,3 send,4 recv,4 sendto,6 recvfrom,6 ",
+    "select,5 shutdown,2 htons,1 htonl,1 ntohs,1 ntohl,1 inet_addr,1 inet_ntoa,1 gethostbyname,1 gethostname,2 ",
+    "setsockopt,5 getsockopt,5 ioctlsocket,3 getsockname,3 getpeername,3 __WSAFDIsSet,2 WSAAsyncSelect,4 WSOCK32:",
+    "MSIMG32:"
+  ];
+
+  // OWN
+  const StartProgram: u16 = 1;
+  const ExitThread: u16 = 2;
+  const TimerThread: u16 = 3;
+  const RaiseTrap: u16 = 4;
+  // KERNEL32
+  const FIRST_KERNEL32: u16 = 5;
+  const ExitProcess: u16 = 5;
+  const TerminateProcess: u16 = 6;
+  const GetCurrentProcess: u16 = 7;
+  const GetCurrentProcessId: u16 = 8;
+  const GetCurrentThread: u16 = 9;
+  const GetCurrentThreadId: u16 = 10;
+  const GetLastError: u16 = 11;
+  const SetLastError: u16 = 12;
+  const GetModuleHandle: u16 = 13;
+  const GetModuleFileName: u16 = 14;
+  const GetProcAddress: u16 = 15;
+  const LoadLibrary: u16 = 16;
+  const LoadLibraryEx: u16 = 17;
+  const FreeLibrary: u16 = 18;
+  const DisableThreadLibraryCalls: u16 = 19;
+  const GetCommandLine: u16 = 20;
+  const GetStartupInfo: u16 = 21;
+  const GetEnvironmentStrings: u16 = 22;
+  const GetEnvironmentStringsEither: u16 = 23;
+  const FreeEnvironmentStrings: u16 = 24;
+  const GetEnvironmentVariable: u16 = 25;
+  const SetEnvironmentVariable: u16 = 26;
+  const GetVersion: u16 = 27;
+  const GetVersionEx: u16 = 28;
+  const GetSystemInfo: u16 = 29;
+  const GetTickCount: u16 = 30;
+  const QueryPerformanceCounter: u16 = 31;
+  const QueryPerformanceFrequency: u16 = 32;
+  const Sleep: u16 = 33;
+  const SleepEx: u16 = 34;
+  const GetSystemTime: u16 = 35;
+  const GetLocalTime: u16 = 36;
+  const GetSystemTimeAsFileTime: u16 = 37;
+  const SystemTimeToFileTime: u16 = 38;
+  const FileTimeToSystemTime: u16 = 39;
+  const FileTimeToLocalFileTime: u16 = 40;
+  const LocalFileTimeToFileTime: u16 = 41;
+  const FileTimeToDosDateTime: u16 = 42;
+  const DosDateTimeToFileTime: u16 = 43;
+  const CompareFileTime: u16 = 44;
+  const GetTimeZoneInformation: u16 = 45;
+  const GetDateFormat: u16 = 46;
+  const GetTimeFormat: u16 = 47;
+  const HeapCreate: u16 = 48;
+  const HeapDestroy: u16 = 49;
+  const HeapAlloc: u16 = 50;
+  const HeapReAlloc: u16 = 51;
+  const HeapFree: u16 = 52;
+  const HeapSize: u16 = 53;
+  const HeapValidate: u16 = 54;
+  const GetProcessHeap: u16 = 55;
+  const GlobalAlloc: u16 = 56;
+  const GlobalReAlloc: u16 = 57;
+  const GlobalFree: u16 = 58;
+  const GlobalLock: u16 = 59;
+  const GlobalUnlock: u16 = 60;
+  const GlobalSize: u16 = 61;
+  const GlobalHandle: u16 = 62;
+  const GlobalFlags: u16 = 63;
+  const GlobalMemoryStatus: u16 = 64;
+  const LocalAlloc: u16 = 65;
+  const LocalReAlloc: u16 = 66;
+  const LocalFree: u16 = 67;
+  const LocalLock: u16 = 68;
+  const LocalUnlock: u16 = 69;
+  const LocalSize: u16 = 70;
+  const VirtualAlloc: u16 = 71;
+  const VirtualFree: u16 = 72;
+  const VirtualProtect: u16 = 73;
+  const VirtualQuery: u16 = 74;
+  const IsBadReadPtr: u16 = 75;
+  const IsBadWritePtr: u16 = 76;
+  const IsBadCodePtr: u16 = 77;
+  const IsBadStringPtr: u16 = 78;
+  const InitializeCriticalSection: u16 = 79;
+  const InitializeCriticalSectionAndSpinCount: u16 = 80;
+  const EnterCriticalSection: u16 = 81;
+  const TryEnterCriticalSection: u16 = 82;
+  const LeaveCriticalSection: u16 = 83;
+  const DeleteCriticalSection: u16 = 84;
+  const InterlockedExchange: u16 = 85;
+  const InterlockedIncrement: u16 = 86;
+  const InterlockedDecrement: u16 = 87;
+  const InterlockedExchangeAdd: u16 = 88;
+  const InterlockedCompareExchange: u16 = 89;
+  const TlsAlloc: u16 = 90;
+  const TlsFree: u16 = 91;
+  const TlsGetValue: u16 = 92;
+  const TlsSetValue: u16 = 93;
+  const FlsAlloc: u16 = 94;
+  const FlsFree: u16 = 95;
+  const FlsGetValue: u16 = 96;
+  const FlsSetValue: u16 = 97;
+  const EncodePointer: u16 = 98;
+  const DecodePointer: u16 = 99;
+  const CreateThread: u16 = 100;
+  const TerminateThread: u16 = 101;
+  const GetExitCodeThread: u16 = 102;
+  const ResumeThread: u16 = 103;
+  const SuspendThread: u16 = 104;
+  const SetThreadPriority: u16 = 105;
+  const GetThreadPriority: u16 = 106;
+  const SetPriorityClass: u16 = 107;
+  const GetPriorityClass: u16 = 108;
+  const SwitchToThread: u16 = 109;
+  const SetThreadAffinityMask: u16 = 110;
+  const GetProcessAffinityMask: u16 = 111;
+  const CreateEvent: u16 = 112;
+  const OpenEvent: u16 = 113;
+  const SetEvent: u16 = 114;
+  const ResetEvent: u16 = 115;
+  const PulseEvent: u16 = 116;
+  const CreateMutex: u16 = 117;
+  const OpenMutex: u16 = 118;
+  const ReleaseMutex: u16 = 119;
+  const CreateSemaphore: u16 = 120;
+  const ReleaseSemaphore: u16 = 121;
+  const WaitForSingleObject: u16 = 122;
+  const WaitForSingleObjectEx: u16 = 123;
+  const WaitForMultipleObjects: u16 = 124;
+  const CloseHandle: u16 = 125;
+  const DuplicateHandle: u16 = 126;
+  const CreateFile: u16 = 127;
+  const ReadFile: u16 = 128;
+  const WriteFile: u16 = 129;
+  const SetFilePointer: u16 = 130;
+  const SetFilePointerEx: u16 = 131;
+  const SetEndOfFile: u16 = 132;
+  const GetFileSize: u16 = 133;
+  const GetFileSizeEx: u16 = 134;
+  const GetFileType: u16 = 135;
+  const FlushFileBuffers: u16 = 136;
+  const GetFileTime: u16 = 137;
+  const SetFileTime: u16 = 138;
+  const GetFileInformationByHandle: u16 = 139;
+  const LockFile: u16 = 140;
+  const UnlockFile: u16 = 141;
+  const _lopen: u16 = 142;
+  const _lcreat: u16 = 143;
+  const _lread: u16 = 144;
+  const _lwrite: u16 = 145;
+  const _llseek: u16 = 146;
+  const _lclose: u16 = 147;
+  const OpenFile: u16 = 148;
+  const DeleteFile: u16 = 149;
+  const MoveFile: u16 = 150;
+  const MoveFileEx: u16 = 151;
+  const CopyFile: u16 = 152;
+  const CreateDirectory: u16 = 153;
+  const RemoveDirectory: u16 = 154;
+  const GetFileAttributes: u16 = 155;
+  const GetFileAttributesEx: u16 = 156;
+  const SetFileAttributes: u16 = 157;
+  const FindFirstFile: u16 = 158;
+  const FindNextFile: u16 = 159;
+  const FindClose: u16 = 160;
+  const GetCurrentDirectory: u16 = 161;
+  const SetCurrentDirectory: u16 = 162;
+  const GetFullPathName: u16 = 163;
+  const GetShortPathName: u16 = 164;
+  const GetLongPathName: u16 = 165;
+  const GetTempPath: u16 = 166;
+  const GetTempFileName: u16 = 167;
+  const SearchPath: u16 = 168;
+  const GetSystemDirectory: u16 = 169;
+  const GetWindowsDirectory: u16 = 170;
+  const GetDriveType: u16 = 171;
+  const GetLogicalDrives: u16 = 172;
+  const GetLogicalDriveStrings: u16 = 173;
+  const GetDiskFreeSpace: u16 = 174;
+  const GetDiskFreeSpaceEx: u16 = 175;
+  const GetVolumeInformation: u16 = 176;
+  const CreateFileMapping: u16 = 177;
+  const OpenFileMapping: u16 = 178;
+  const MapViewOfFile: u16 = 179;
+  const MapViewOfFileEx: u16 = 180;
+  const UnmapViewOfFile: u16 = 181;
+  const FlushViewOfFile: u16 = 182;
+  const GetPrivateProfileString: u16 = 183;
+  const GetPrivateProfileInt: u16 = 184;
+  const WritePrivateProfileString: u16 = 185;
+  const GetProfileString: u16 = 186;
+  const GetProfileInt: u16 = 187;
+  const FindResource: u16 = 188;
+  const FindResourceEx: u16 = 189;
+  const LoadResource: u16 = 190;
+  const LockResource: u16 = 191;
+  const SizeofResource: u16 = 192;
+  const FreeResource: u16 = 193;
+  const GetStdHandle: u16 = 194;
+  const SetStdHandle: u16 = 195;
+  const SetHandleCount: u16 = 196;
+  const SetConsoleCtrlHandler: u16 = 197;
+  const GetConsoleMode: u16 = 198;
+  const SetConsoleMode: u16 = 199;
+  const GetConsoleCP: u16 = 200;
+  const GetConsoleOutputCP: u16 = 201;
+  const WriteConsole: u16 = 202;
+  const AllocConsole: u16 = 203;
+  const FreeConsole: u16 = 204;
+  const SetConsoleTitle: u16 = 205;
+  const GetACP: u16 = 206;
+  const GetOEMCP: u16 = 207;
+  const GetCPInfo: u16 = 208;
+  const IsValidCodePage: u16 = 209;
+  const IsDBCSLeadByte: u16 = 210;
+  const IsDBCSLeadByteEx: u16 = 211;
+  const MultiByteToWideChar: u16 = 212;
+  const WideCharToMultiByte: u16 = 213;
+  const GetStringTypeW: u16 = 214;
+  const GetStringTypeA: u16 = 215;
+  const GetStringTypeEx: u16 = 216;
+  const LCMapString: u16 = 217;
+  const CompareString: u16 = 218;
+  const GetUserDefaultLCID: u16 = 219;
+  const GetSystemDefaultLCID: u16 = 220;
+  const GetUserDefaultLangID: u16 = 221;
+  const GetSystemDefaultLangID: u16 = 222;
+  const GetThreadLocale: u16 = 223;
+  const SetThreadLocale: u16 = 224;
+  const GetLocaleInfo: u16 = 225;
+  const IsValidLocale: u16 = 226;
+  const EnumSystemLocales: u16 = 227;
+  const GetUserDefaultUILanguage: u16 = 228;
+  const lstrlen: u16 = 229;
+  const lstrcpy: u16 = 230;
+  const lstrcpyn: u16 = 231;
+  const lstrcat: u16 = 232;
+  const lstrcmp: u16 = 233;
+  const lstrcmpi: u16 = 234;
+  const MulDiv: u16 = 235;
+  const OutputDebugString: u16 = 236;
+  const IsDebuggerPresent: u16 = 237;
+  const SetErrorMode: u16 = 238;
+  const SetUnhandledExceptionFilter: u16 = 239;
+  const UnhandledExceptionFilter: u16 = 240;
+  const RaiseException: u16 = 241;
+  const RtlUnwind: u16 = 242;
+  const FatalAppExit: u16 = 243;
+  const IsProcessorFeaturePresent: u16 = 244;
+  const InitializeSListHead: u16 = 245;
+  const InterlockedFlushSList: u16 = 246;
+  const InterlockedPushEntrySList: u16 = 247;
+  const InterlockedPopEntrySList: u16 = 248;
+  const CreateProcess: u16 = 249;
+  const WinExec: u16 = 250;
+  const GetExitCodeProcess: u16 = 251;
+  const OpenProcess: u16 = 252;
+  const RtlZeroMemory: u16 = 253;
+  const RtlFillMemory: u16 = 254;
+  const RtlMoveMemory: u16 = 255;
+  const GetComputerName: u16 = 256;
+  const FormatMessage: u16 = 257;
+  const GlobalAddAtom: u16 = 258;
+  const GlobalDeleteAtom: u16 = 259;
+  const AddAtom: u16 = 260;
+  const FindAtom: u16 = 261;
+  const GlobalFindAtom: u16 = 262;
+  const DeviceIoControl: u16 = 263;
+  const Beep: u16 = 264;
+  const HeapSetInformation: u16 = 265;
+  const GetNativeSystemInfo: u16 = 266;
+  const GlobalMemoryStatusEx: u16 = 267;
+  // USER32
+  const FIRST_USER32: u16 = 268;
+  const RegisterClass: u16 = 268;
+  const RegisterClassEx: u16 = 269;
+  const UnregisterClass: u16 = 270;
+  const GetClassInfo: u16 = 271;
+  const GetClassInfoEx: u16 = 272;
+  const GetClassName: u16 = 273;
+  const GetClassLong: u16 = 274;
+  const SetClassLong: u16 = 275;
+  const CreateWindowEx: u16 = 276;
+  const DestroyWindow: u16 = 277;
+  const ShowWindow: u16 = 278;
+  const ShowWindowAsync: u16 = 279;
+  const UpdateWindow: u16 = 280;
+  const MoveWindow: u16 = 281;
+  const SetWindowPos: u16 = 282;
+  const IsWindow: u16 = 283;
+  const IsWindowVisible: u16 = 284;
+  const IsWindowEnabled: u16 = 285;
+  const IsIconic: u16 = 286;
+  const IsZoomed: u16 = 287;
+  const EnableWindow: u16 = 288;
+  const BringWindowToTop: u16 = 289;
+  const CloseWindow: u16 = 290;
+  const OpenIcon: u16 = 291;
+  const BeginDeferWindowPos: u16 = 292;
+  const DeferWindowPos: u16 = 293;
+  const EndDeferWindowPos: u16 = 294;
+  const GetWindowRect: u16 = 295;
+  const GetClientRect: u16 = 296;
+  const AdjustWindowRect: u16 = 297;
+  const AdjustWindowRectEx: u16 = 298;
+  const ClientToScreen: u16 = 299;
+  const ScreenToClient: u16 = 300;
+  const MapWindowPoints: u16 = 301;
+  const GetWindowPlacement: u16 = 302;
+  const SetWindowPlacement: u16 = 303;
+  const WindowFromPoint: u16 = 304;
+  const ChildWindowFromPoint: u16 = 305;
+  const GetWindowLong: u16 = 306;
+  const SetWindowLong: u16 = 307;
+  const GetWindowWord: u16 = 308;
+  const SetWindowWord: u16 = 309;
+  const GetWindowText: u16 = 310;
+  const GetWindowTextLength: u16 = 311;
+  const SetWindowText: u16 = 312;
+  const GetParent: u16 = 313;
+  const SetParent: u16 = 314;
+  const GetWindow: u16 = 315;
+  const GetTopWindow: u16 = 316;
+  const GetDesktopWindow: u16 = 317;
+  const GetForegroundWindow: u16 = 318;
+  const SetForegroundWindow: u16 = 319;
+  const GetActiveWindow: u16 = 320;
+  const SetActiveWindow: u16 = 321;
+  const GetFocus: u16 = 322;
+  const SetFocus: u16 = 323;
+  const GetAncestor: u16 = 324;
+  const GetLastActivePopup: u16 = 325;
+  const IsChild: u16 = 326;
+  const FindWindow: u16 = 327;
+  const FindWindowEx: u16 = 328;
+  const EnumWindows: u16 = 329;
+  const EnumChildWindows: u16 = 330;
+  const EnumThreadWindows: u16 = 331;
+  const GetWindowThreadProcessId: u16 = 332;
+  const DefWindowProc: u16 = 333;
+  const CallWindowProc: u16 = 334;
+  const GetMessage: u16 = 335;
+  const PeekMessage: u16 = 336;
+  const DispatchMessage: u16 = 337;
+  const TranslateMessage: u16 = 338;
+  const WaitMessage: u16 = 339;
+  const PostMessage: u16 = 340;
+  const PostThreadMessage: u16 = 341;
+  const PostQuitMessage: u16 = 342;
+  const SendMessage: u16 = 343;
+  const SendMessageTimeout: u16 = 344;
+  const SendNotifyMessage: u16 = 345;
+  const GetMessageTime: u16 = 346;
+  const GetMessagePos: u16 = 347;
+  const GetMessageExtraInfo: u16 = 348;
+  const GetQueueStatus: u16 = 349;
+  const GetInputState: u16 = 350;
+  const RegisterWindowMessage: u16 = 351;
+  const InSendMessage: u16 = 352;
+  const ReplyMessage: u16 = 353;
+  const MsgWaitForMultipleObjects: u16 = 354;
+  const MsgWaitForMultipleObjectsEx: u16 = 355;
+  const IsDialogMessage: u16 = 356;
+  const BroadcastSystemMessage: u16 = 357;
+  const SetTimer: u16 = 358;
+  const KillTimer: u16 = 359;
+  const BeginPaint: u16 = 360;
+  const EndPaint: u16 = 361;
+  const InvalidateRect: u16 = 362;
+  const ValidateRect: u16 = 363;
+  const InvalidateRgn: u16 = 364;
+  const GetUpdateRect: u16 = 365;
+  const RedrawWindow: u16 = 366;
+  const GetDC: u16 = 367;
+  const GetDCEx: u16 = 368;
+  const GetWindowDC: u16 = 369;
+  const ReleaseDC: u16 = 370;
+  const WindowFromDC: u16 = 371;
+  const ScrollWindow: u16 = 372;
+  const LockWindowUpdate: u16 = 373;
+  const GetSystemMetrics: u16 = 374;
+  const SystemParametersInfo: u16 = 375;
+  const GetSysColor: u16 = 376;
+  const GetSysColorBrush: u16 = 377;
+  const SetSysColors: u16 = 378;
+  const EnumDisplaySettings: u16 = 379;
+  const ChangeDisplaySettings: u16 = 380;
+  const ChangeDisplaySettingsEx: u16 = 381;
+  const EnumDisplayMonitors: u16 = 382;
+  const GetMonitorInfo: u16 = 383;
+  const MonitorFromWindow: u16 = 384;
+  const MonitorFromPoint: u16 = 385;
+  const MonitorFromRect: u16 = 386;
+  const EnumDisplayDevices: u16 = 387;
+  const LoadCursor: u16 = 388;
+  const LoadCursorFromFile: u16 = 389;
+  const LoadIcon: u16 = 390;
+  const LoadImage: u16 = 391;
+  const LoadBitmap: u16 = 392;
+  const LoadString: u16 = 393;
+  const LoadAccelerators: u16 = 394;
+  const CreateAcceleratorTable: u16 = 395;
+  const DestroyAcceleratorTable: u16 = 396;
+  const TranslateAccelerator: u16 = 397;
+  const CreateCursor: u16 = 398;
+  const CreateIcon: u16 = 399;
+  const CreateIconIndirect: u16 = 400;
+  const CreateIconFromResource: u16 = 401;
+  const CreateIconFromResourceEx: u16 = 402;
+  const LookupIconIdFromDirectory: u16 = 403;
+  const LookupIconIdFromDirectoryEx: u16 = 404;
+  const DestroyCursor: u16 = 405;
+  const DestroyIcon: u16 = 406;
+  const CopyIcon: u16 = 407;
+  const GetIconInfo: u16 = 408;
+  const DrawIcon: u16 = 409;
+  const DrawIconEx: u16 = 410;
+  const SetCursor: u16 = 411;
+  const GetCursor: u16 = 412;
+  const ShowCursor: u16 = 413;
+  const GetCursorPos: u16 = 414;
+  const SetCursorPos: u16 = 415;
+  const ClipCursor: u16 = 416;
+  const GetClipCursor: u16 = 417;
+  const SetCapture: u16 = 418;
+  const ReleaseCapture: u16 = 419;
+  const GetCapture: u16 = 420;
+  const SwapMouseButton: u16 = 421;
+  const GetDoubleClickTime: u16 = 422;
+  const TrackMouseEvent: u16 = 423;
+  const mouse_event: u16 = 424;
+  const keybd_event: u16 = 425;
+  const DragDetect: u16 = 426;
+  const GetKeyState: u16 = 427;
+  const GetAsyncKeyState: u16 = 428;
+  const GetKeyboardState: u16 = 429;
+  const SetKeyboardState: u16 = 430;
+  const MapVirtualKey: u16 = 431;
+  const MapVirtualKeyEx: u16 = 432;
+  const VkKeyScan: u16 = 433;
+  const ToAscii: u16 = 434;
+  const ToUnicode: u16 = 435;
+  const GetKeyNameText: u16 = 436;
+  const GetKeyboardLayout: u16 = 437;
+  const GetKeyboardType: u16 = 438;
+  const GetKeyboardLayoutName: u16 = 439;
+  const LoadKeyboardLayout: u16 = 440;
+  const ActivateKeyboardLayout: u16 = 441;
+  const RegisterHotKey: u16 = 442;
+  const UnregisterHotKey: u16 = 443;
+  const AttachThreadInput: u16 = 444;
+  const LoadMenu: u16 = 445;
+  const LoadMenuIndirect: u16 = 446;
+  const GetMenu: u16 = 447;
+  const SetMenu: u16 = 448;
+  const CreateMenu: u16 = 449;
+  const CreatePopupMenu: u16 = 450;
+  const DestroyMenu: u16 = 451;
+  const AppendMenu: u16 = 452;
+  const InsertMenu: u16 = 453;
+  const ModifyMenu: u16 = 454;
+  const InsertMenuItem: u16 = 455;
+  const SetMenuItemInfo: u16 = 456;
+  const GetMenuItemInfo: u16 = 457;
+  const DeleteMenu: u16 = 458;
+  const RemoveMenu: u16 = 459;
+  const EnableMenuItem: u16 = 460;
+  const CheckMenuItem: u16 = 461;
+  const CheckMenuRadioItem: u16 = 462;
+  const GetMenuState: u16 = 463;
+  const GetMenuString: u16 = 464;
+  const GetMenuItemID: u16 = 465;
+  const GetMenuItemCount: u16 = 466;
+  const IsMenu: u16 = 467;
+  const GetSubMenu: u16 = 468;
+  const GetSystemMenu: u16 = 469;
+  const DrawMenuBar: u16 = 470;
+  const TrackPopupMenu: u16 = 471;
+  const TrackPopupMenuEx: u16 = 472;
+  const SetMenuDefaultItem: u16 = 473;
+  const SetMenuItemBitmaps: u16 = 474;
+  const HiliteMenuItem: u16 = 475;
+  const DialogBoxParam: u16 = 476;
+  const DialogBoxIndirectParam: u16 = 477;
+  const CreateDialogParam: u16 = 478;
+  const CreateDialogIndirectParam: u16 = 479;
+  const EndDialog: u16 = 480;
+  const DefDlgProc: u16 = 481;
+  const GetDlgItem: u16 = 482;
+  const GetDlgCtrlID: u16 = 483;
+  const SetDlgItemText: u16 = 484;
+  const GetDlgItemText: u16 = 485;
+  const SetDlgItemInt: u16 = 486;
+  const GetDlgItemInt: u16 = 487;
+  const SendDlgItemMessage: u16 = 488;
+  const CheckDlgButton: u16 = 489;
+  const IsDlgButtonChecked: u16 = 490;
+  const CheckRadioButton: u16 = 491;
+  const GetNextDlgTabItem: u16 = 492;
+  const GetNextDlgGroupItem: u16 = 493;
+  const MapDialogRect: u16 = 494;
+  const GetDialogBaseUnits: u16 = 495;
+  const MessageBox: u16 = 496;
+  const MessageBoxEx: u16 = 497;
+  const MessageBeep: u16 = 498;
+  const FillRect: u16 = 499;
+  const FrameRect: u16 = 500;
+  const InvertRect: u16 = 501;
+  const DrawText: u16 = 502;
+  const DrawTextEx: u16 = 503;
+  const DrawEdge: u16 = 504;
+  const DrawFrameControl: u16 = 505;
+  const DrawFocusRect: u16 = 506;
+  const TabbedTextOut: u16 = 507;
+  const GrayString: u16 = 508;
+  const SetRect: u16 = 509;
+  const SetRectEmpty: u16 = 510;
+  const CopyRect: u16 = 511;
+  const InflateRect: u16 = 512;
+  const OffsetRect: u16 = 513;
+  const IntersectRect: u16 = 514;
+  const UnionRect: u16 = 515;
+  const SubtractRect: u16 = 516;
+  const IsRectEmpty: u16 = 517;
+  const EqualRect: u16 = 518;
+  const PtInRect: u16 = 519;
+  const SetScrollPos: u16 = 520;
+  const GetScrollPos: u16 = 521;
+  const SetScrollRange: u16 = 522;
+  const GetScrollRange: u16 = 523;
+  const SetScrollInfo: u16 = 524;
+  const GetScrollInfo: u16 = 525;
+  const ShowScrollBar: u16 = 526;
+  const EnableScrollBar: u16 = 527;
+  const wsprintf: u16 = 528;
+  const wvsprintf: u16 = 529;
+  const CharUpper: u16 = 530;
+  const CharLower: u16 = 531;
+  const CharUpperBuff: u16 = 532;
+  const CharLowerBuff: u16 = 533;
+  const CharNext: u16 = 534;
+  const CharPrev: u16 = 535;
+  const IsCharAlpha: u16 = 536;
+  const IsCharAlphaNumeric: u16 = 537;
+  const IsCharUpper: u16 = 538;
+  const IsCharLower: u16 = 539;
+  const CharToOem: u16 = 540;
+  const OemToChar: u16 = 541;
+  const SetWindowsHook: u16 = 542;
+  const SetWindowsHookEx: u16 = 543;
+  const UnhookWindowsHookEx: u16 = 544;
+  const CallNextHookEx: u16 = 545;
+  const OpenClipboard: u16 = 546;
+  const CloseClipboard: u16 = 547;
+  const EmptyClipboard: u16 = 548;
+  const GetClipboardData: u16 = 549;
+  const SetClipboardData: u16 = 550;
+  const IsClipboardFormatAvailable: u16 = 551;
+  const RegisterClipboardFormat: u16 = 552;
+  const SetProp: u16 = 553;
+  const GetProp: u16 = 554;
+  const RemoveProp: u16 = 555;
+  const ExitWindowsEx: u16 = 556;
+  const GetWindowRgn: u16 = 557;
+  const SetWindowRgn: u16 = 558;
+  const SetLayeredWindowAttributes: u16 = 559;
+  const FlashWindow: u16 = 560;
+  const GetUserObjectInformation: u16 = 561;
+  const GetProcessWindowStation: u16 = 562;
+  const SetProcessDPIAware: u16 = 563;
+  const WinHelp: u16 = 564;
+  const CreateCaret: u16 = 565;
+  const DestroyCaret: u16 = 566;
+  const SetCaretPos: u16 = 567;
+  const ShowCaret: u16 = 568;
+  const HideCaret: u16 = 569;
+  const ButtonWindow: u16 = 570;
+  const StaticWindow: u16 = 571;
+  const EditWindow: u16 = 572;
+  const ListWindow: u16 = 573;
+  const ComboWindow: u16 = 574;
+  const ScrollWindowBar: u16 = 575;
+  const DesktopWindow: u16 = 576;
+  const TrackMenuBar: u16 = 577;
+  // GDI32
+  const FIRST_GDI32: u16 = 578;
+  const CreateCompatibleDC: u16 = 578;
+  const CreateDC: u16 = 579;
+  const CreateIC: u16 = 580;
+  const DeleteDC: u16 = 581;
+  const SaveDC: u16 = 582;
+  const RestoreDC: u16 = 583;
+  const SelectObject: u16 = 584;
+  const DeleteObject: u16 = 585;
+  const GetObject: u16 = 586;
+  const GetStockObject: u16 = 587;
+  const GetCurrentObject: u16 = 588;
+  const GetObjectType: u16 = 589;
+  const GetDeviceCaps: u16 = 590;
+  const CreateCompatibleBitmap: u16 = 591;
+  const CreateBitmap: u16 = 592;
+  const CreateBitmapIndirect: u16 = 593;
+  const CreateDIBitmap: u16 = 594;
+  const CreateDIBSection: u16 = 595;
+  const GetDIBits: u16 = 596;
+  const SetDIBits: u16 = 597;
+  const SetDIBitsToDevice: u16 = 598;
+  const StretchDIBits: u16 = 599;
+  const GetBitmapBits: u16 = 600;
+  const SetBitmapBits: u16 = 601;
+  const GetDIBColorTable: u16 = 602;
+  const SetDIBColorTable: u16 = 603;
+  const GdiFlush: u16 = 604;
+  const GetBitmapDimensionEx: u16 = 605;
+  const BitBlt: u16 = 606;
+  const StretchBlt: u16 = 607;
+  const PatBlt: u16 = 608;
+  const MaskBlt: u16 = 609;
+  const TransparentBlt: u16 = 610;
+  const AlphaBlend: u16 = 611;
+  const SetStretchBltMode: u16 = 612;
+  const GetStretchBltMode: u16 = 613;
+  const GetPixel: u16 = 614;
+  const SetPixel: u16 = 615;
+  const SetPixelV: u16 = 616;
+  const ExtFloodFill: u16 = 617;
+  const CreateSolidBrush: u16 = 618;
+  const CreateBrushIndirect: u16 = 619;
+  const CreateHatchBrush: u16 = 620;
+  const CreatePatternBrush: u16 = 621;
+  const CreatePen: u16 = 622;
+  const CreatePenIndirect: u16 = 623;
+  const MoveToEx: u16 = 624;
+  const LineTo: u16 = 625;
+  const Polyline: u16 = 626;
+  const Polygon: u16 = 627;
+  const PolyPolyline: u16 = 628;
+  const Rectangle: u16 = 629;
+  const RoundRect: u16 = 630;
+  const Ellipse: u16 = 631;
+  const Arc: u16 = 632;
+  const Pie: u16 = 633;
+  const CreateFont: u16 = 634;
+  const CreateFontIndirect: u16 = 635;
+  const TextOut: u16 = 636;
+  const ExtTextOut: u16 = 637;
+  const GetTextExtentPoint: u16 = 638;
+  const GetTextExtentPoint32: u16 = 639;
+  const GetTextExtentExPoint: u16 = 640;
+  const GetTextMetrics: u16 = 641;
+  const GetTextFace: u16 = 642;
+  const GetCharWidth: u16 = 643;
+  const GetCharWidth32: u16 = 644;
+  const GetCharABCWidths: u16 = 645;
+  const GetGlyphOutline: u16 = 646;
+  const EnumFontFamilies: u16 = 647;
+  const EnumFontFamiliesEx: u16 = 648;
+  const EnumFonts: u16 = 649;
+  const AddFontResource: u16 = 650;
+  const AddFontResourceEx: u16 = 651;
+  const AddFontMemResourceEx: u16 = 652;
+  const RemoveFontResource: u16 = 653;
+  const GetOutlineTextMetrics: u16 = 654;
+  const GetFontData: u16 = 655;
+  const SetTextColor: u16 = 656;
+  const GetTextColor: u16 = 657;
+  const SetBkColor: u16 = 658;
+  const GetBkColor: u16 = 659;
+  const SetBkMode: u16 = 660;
+  const GetBkMode: u16 = 661;
+  const SetTextAlign: u16 = 662;
+  const GetTextAlign: u16 = 663;
+  const SetTextCharacterExtra: u16 = 664;
+  const SetTextJustification: u16 = 665;
+  const SetROP2: u16 = 666;
+  const GetROP2: u16 = 667;
+  const SetMapMode: u16 = 668;
+  const GetMapMode: u16 = 669;
+  const SetViewportOrgEx: u16 = 670;
+  const GetViewportOrgEx: u16 = 671;
+  const SetWindowOrgEx: u16 = 672;
+  const GetWindowOrgEx: u16 = 673;
+  const SetViewportExtEx: u16 = 674;
+  const SetWindowExtEx: u16 = 675;
+  const OffsetViewportOrgEx: u16 = 676;
+  const LPtoDP: u16 = 677;
+  const DPtoLP: u16 = 678;
+  const SetBrushOrgEx: u16 = 679;
+  const SetPolyFillMode: u16 = 680;
+  const GetPolyFillMode: u16 = 681;
+  const GetCurrentPositionEx: u16 = 682;
+  const SetArcDirection: u16 = 683;
+  const SetGraphicsMode: u16 = 684;
+  const CreatePalette: u16 = 685;
+  const SelectPalette: u16 = 686;
+  const RealizePalette: u16 = 687;
+  const GetPaletteEntries: u16 = 688;
+  const SetPaletteEntries: u16 = 689;
+  const GetSystemPaletteEntries: u16 = 690;
+  const GetNearestPaletteIndex: u16 = 691;
+  const GetNearestColor: u16 = 692;
+  const AnimatePalette: u16 = 693;
+  const ResizePalette: u16 = 694;
+  const SetSystemPaletteUse: u16 = 695;
+  const GetSystemPaletteUse: u16 = 696;
+  const CreateHalftonePalette: u16 = 697;
+  const CreateRectRgn: u16 = 698;
+  const CreateRectRgnIndirect: u16 = 699;
+  const CreateEllipticRgn: u16 = 700;
+  const CombineRgn: u16 = 701;
+  const SetRectRgn: u16 = 702;
+  const SelectClipRgn: u16 = 703;
+  const IntersectClipRect: u16 = 704;
+  const ExcludeClipRect: u16 = 705;
+  const GetClipBox: u16 = 706;
+  const GetClipRgn: u16 = 707;
+  const PtVisible: u16 = 708;
+  const RectVisible: u16 = 709;
+  const OffsetRgn: u16 = 710;
+  const PtInRegion: u16 = 711;
+  const RectInRegion: u16 = 712;
+  const GetRgnBox: u16 = 713;
+  const FillRgn: u16 = 714;
+  const SetPixelFormat: u16 = 715;
+  const ChoosePixelFormat: u16 = 716;
+  const DescribePixelFormat: u16 = 717;
+  const SwapBuffers: u16 = 718;
+  const GetDeviceGammaRamp: u16 = 719;
+  const SetDeviceGammaRamp: u16 = 720;
+  // DDRAW
+  const FIRST_DDRAW: u16 = 721;
+  const DirectDrawCreate: u16 = 721;
+  const DirectDrawCreateEx: u16 = 722;
+  const DirectDrawEnumerate: u16 = 723;
+  const DirectDrawEnumerateEx: u16 = 724;
+  const DirectDrawCreateClipper: u16 = 725;
+  const Com_QueryInterface: u16 = 726;
+  const Com_AddRef: u16 = 727;
+  const Com_Release: u16 = 728;
+  const DDraw_Compact: u16 = 729;
+  const DDraw_CreateClipper: u16 = 730;
+  const DDraw_CreatePalette: u16 = 731;
+  const DDraw_CreateSurface: u16 = 732;
+  const DDraw_DuplicateSurface: u16 = 733;
+  const DDraw_EnumDisplayModes: u16 = 734;
+  const DDraw_EnumSurfaces: u16 = 735;
+  const DDraw_FlipToGDISurface: u16 = 736;
+  const DDraw_GetCaps: u16 = 737;
+  const DDraw_GetDisplayMode: u16 = 738;
+  const DDraw_GetFourCCCodes: u16 = 739;
+  const DDraw_GetGDISurface: u16 = 740;
+  const DDraw_GetMonitorFrequency: u16 = 741;
+  const DDraw_GetScanLine: u16 = 742;
+  const DDraw_GetVerticalBlankStatus: u16 = 743;
+  const DDraw_Initialize: u16 = 744;
+  const DDraw_RestoreDisplayMode: u16 = 745;
+  const DDraw_SetCooperativeLevel: u16 = 746;
+  const DDraw_SetDisplayMode: u16 = 747;
+  const DDraw_WaitForVerticalBlank: u16 = 748;
+  const DDraw_GetAvailableVidMem: u16 = 749;
+  const DDraw_GetSurfaceFromDC: u16 = 750;
+  const DDraw_RestoreAllSurfaces: u16 = 751;
+  const DDraw_TestCooperativeLevel: u16 = 752;
+  const DDraw_GetDeviceIdentifier: u16 = 753;
+  const DDraw_StartModeTest: u16 = 754;
+  const DDraw_EvaluateMode: u16 = 755;
+  const DDraw_SetDisplayMode1: u16 = 756;
+  const Surface_AddAttachedSurface: u16 = 757;
+  const Surface_AddOverlayDirtyRect: u16 = 758;
+  const Surface_Blt: u16 = 759;
+  const Surface_BltBatch: u16 = 760;
+  const Surface_BltFast: u16 = 761;
+  const Surface_DeleteAttachedSurface: u16 = 762;
+  const Surface_EnumAttachedSurfaces: u16 = 763;
+  const Surface_EnumOverlayZOrders: u16 = 764;
+  const Surface_Flip: u16 = 765;
+  const Surface_GetAttachedSurface: u16 = 766;
+  const Surface_GetBltStatus: u16 = 767;
+  const Surface_GetCaps: u16 = 768;
+  const Surface_GetClipper: u16 = 769;
+  const Surface_GetColorKey: u16 = 770;
+  const Surface_GetDC: u16 = 771;
+  const Surface_GetFlipStatus: u16 = 772;
+  const Surface_GetOverlayPosition: u16 = 773;
+  const Surface_GetPalette: u16 = 774;
+  const Surface_GetPixelFormat: u16 = 775;
+  const Surface_GetSurfaceDesc: u16 = 776;
+  const Surface_Initialize: u16 = 777;
+  const Surface_IsLost: u16 = 778;
+  const Surface_Lock: u16 = 779;
+  const Surface_ReleaseDC: u16 = 780;
+  const Surface_Restore: u16 = 781;
+  const Surface_SetClipper: u16 = 782;
+  const Surface_SetColorKey: u16 = 783;
+  const Surface_SetOverlayPosition: u16 = 784;
+  const Surface_SetPalette: u16 = 785;
+  const Surface_Unlock: u16 = 786;
+  const Surface_UpdateOverlay: u16 = 787;
+  const Surface_UpdateOverlayDisplay: u16 = 788;
+  const Surface_UpdateOverlayZOrder: u16 = 789;
+  const Surface_GetDDInterface: u16 = 790;
+  const Surface_PageLock: u16 = 791;
+  const Surface_PageUnlock: u16 = 792;
+  const Surface_SetSurfaceDesc: u16 = 793;
+  const Surface_SetPrivateData: u16 = 794;
+  const Surface_GetPrivateData: u16 = 795;
+  const Surface_FreePrivateData: u16 = 796;
+  const Surface_GetUniquenessValue: u16 = 797;
+  const Surface_ChangeUniquenessValue: u16 = 798;
+  const Surface_SetPriority: u16 = 799;
+  const Surface_GetPriority: u16 = 800;
+  const Surface_SetLOD: u16 = 801;
+  const Surface_GetLOD: u16 = 802;
+  const Clipper_GetClipList: u16 = 803;
+  const Clipper_GetHWnd: u16 = 804;
+  const Clipper_Initialize: u16 = 805;
+  const Clipper_IsClipListChanged: u16 = 806;
+  const Clipper_SetClipList: u16 = 807;
+  const Clipper_SetHWnd: u16 = 808;
+  const Palette_GetCaps: u16 = 809;
+  const Palette_GetEntries: u16 = 810;
+  const Palette_Initialize: u16 = 811;
+  const Palette_SetEntries: u16 = 812;
+  // DSOUND
+  const FIRST_DSOUND: u16 = 813;
+  const DirectSoundCreate: u16 = 813;
+  const DirectSoundCreate8: u16 = 814;
+  const DirectSoundEnumerate: u16 = 815;
+  const DirectSoundCaptureCreate: u16 = 816;
+  const DSound_CreateSoundBuffer: u16 = 817;
+  const DSound_GetCaps: u16 = 818;
+  const DSound_DuplicateSoundBuffer: u16 = 819;
+  const DSound_SetCooperativeLevel: u16 = 820;
+  const DSound_Compact: u16 = 821;
+  const DSound_GetSpeakerConfig: u16 = 822;
+  const DSound_SetSpeakerConfig: u16 = 823;
+  const DSound_Initialize: u16 = 824;
+  const DSound_VerifyCertification: u16 = 825;
+  const Sound_GetCaps: u16 = 826;
+  const Sound_GetCurrentPosition: u16 = 827;
+  const Sound_GetFormat: u16 = 828;
+  const Sound_GetVolume: u16 = 829;
+  const Sound_GetPan: u16 = 830;
+  const Sound_GetFrequency: u16 = 831;
+  const Sound_GetStatus: u16 = 832;
+  const Sound_Initialize: u16 = 833;
+  const Sound_Lock: u16 = 834;
+  const Sound_Play: u16 = 835;
+  const Sound_SetCurrentPosition: u16 = 836;
+  const Sound_SetFormat: u16 = 837;
+  const Sound_SetVolume: u16 = 838;
+  const Sound_SetPan: u16 = 839;
+  const Sound_SetFrequency: u16 = 840;
+  const Sound_Stop: u16 = 841;
+  const Sound_Unlock: u16 = 842;
+  const Sound_Restore: u16 = 843;
+  const Sound_SetFX: u16 = 844;
+  const Sound_AcquireResources: u16 = 845;
+  const Sound_GetObjectInPath: u16 = 846;
+  const Notify_SetNotificationPositions: u16 = 847;
+  // DINPUT
+  const FIRST_DINPUT: u16 = 848;
+  const DirectInputCreate: u16 = 848;
+  const DirectInputCreateEx: u16 = 849;
+  const DirectInput8Create: u16 = 850;
+  const DInput_CreateDevice: u16 = 851;
+  const DInput_EnumDevices: u16 = 852;
+  const DInput_GetDeviceStatus: u16 = 853;
+  const DInput_RunControlPanel: u16 = 854;
+  const DInput_Initialize: u16 = 855;
+  const DInput_FindDevice: u16 = 856;
+  const Device_GetCapabilities: u16 = 857;
+  const Device_EnumObjects: u16 = 858;
+  const Device_GetProperty: u16 = 859;
+  const Device_SetProperty: u16 = 860;
+  const Device_Acquire: u16 = 861;
+  const Device_Unacquire: u16 = 862;
+  const Device_GetDeviceState: u16 = 863;
+  const Device_GetDeviceData: u16 = 864;
+  const Device_SetDataFormat: u16 = 865;
+  const Device_SetEventNotification: u16 = 866;
+  const Device_SetCooperativeLevel: u16 = 867;
+  const Device_GetObjectInfo: u16 = 868;
+  const Device_GetDeviceInfo: u16 = 869;
+  const Device_RunControlPanel: u16 = 870;
+  const Device_Initialize: u16 = 871;
+  const Device_CreateEffect: u16 = 872;
+  const Device_EnumEffects: u16 = 873;
+  const Device_GetEffectInfo: u16 = 874;
+  const Device_GetForceFeedbackState: u16 = 875;
+  const Device_SendForceFeedbackCommand: u16 = 876;
+  const Device_EnumCreatedEffectObjects: u16 = 877;
+  const Device_Escape: u16 = 878;
+  const Device_Poll: u16 = 879;
+  const Device_SendDeviceData: u16 = 880;
+  // WINMM
+  const FIRST_WINMM: u16 = 881;
+  const timeGetTime: u16 = 881;
+  const timeBeginPeriod: u16 = 882;
+  const timeEndPeriod: u16 = 883;
+  const timeGetDevCaps: u16 = 884;
+  const timeSetEvent: u16 = 885;
+  const timeKillEvent: u16 = 886;
+  const timeGetSystemTime: u16 = 887;
+  const joyGetNumDevs: u16 = 888;
+  const joyGetPos: u16 = 889;
+  const joyGetPosEx: u16 = 890;
+  const joyGetDevCaps: u16 = 891;
+  const joySetCapture: u16 = 892;
+  const joyReleaseCapture: u16 = 893;
+  const waveOutGetNumDevs: u16 = 894;
+  const waveOutGetDevCaps: u16 = 895;
+  const waveOutOpen: u16 = 896;
+  const waveOutClose: u16 = 897;
+  const waveOutPrepareHeader: u16 = 898;
+  const waveOutUnprepareHeader: u16 = 899;
+  const waveOutWrite: u16 = 900;
+  const waveOutReset: u16 = 901;
+  const waveOutPause: u16 = 902;
+  const waveOutRestart: u16 = 903;
+  const waveOutGetPosition: u16 = 904;
+  const waveOutSetVolume: u16 = 905;
+  const waveOutGetVolume: u16 = 906;
+  const waveOutGetErrorText: u16 = 907;
+  const waveOutMessage: u16 = 908;
+  const waveInGetNumDevs: u16 = 909;
+  const midiOutGetNumDevs: u16 = 910;
+  const midiOutGetDevCaps: u16 = 911;
+  const midiOutOpen: u16 = 912;
+  const midiOutClose: u16 = 913;
+  const midiOutShortMsg: u16 = 914;
+  const midiOutLongMsg: u16 = 915;
+  const midiOutReset: u16 = 916;
+  const midiOutPrepareHeader: u16 = 917;
+  const midiOutUnprepareHeader: u16 = 918;
+  const midiOutSetVolume: u16 = 919;
+  const midiOutGetVolume: u16 = 920;
+  const midiInGetNumDevs: u16 = 921;
+  const mixerGetNumDevs: u16 = 922;
+  const mixerOpen: u16 = 923;
+  const mixerClose: u16 = 924;
+  const auxGetNumDevs: u16 = 925;
+  const mciSendCommand: u16 = 926;
+  const mciSendString: u16 = 927;
+  const mciGetErrorString: u16 = 928;
+  const PlaySound: u16 = 929;
+  const sndPlaySound: u16 = 930;
+  const mmioOpen: u16 = 931;
+  const mmioClose: u16 = 932;
+  const mmioRead: u16 = 933;
+  const mmioSeek: u16 = 934;
+  const mmioDescend: u16 = 935;
+  const mmioAscend: u16 = 936;
+  const mmioGetInfo: u16 = 937;
+  const mmioSetInfo: u16 = 938;
+  const mmioAdvance: u16 = 939;
+  const mmioStringToFOURCC: u16 = 940;
+  // SHELL32
+  const FIRST_SHELL32: u16 = 941;
+  const ShellExecute: u16 = 941;
+  const ShellExecuteEx: u16 = 942;
+  const DragAcceptFiles: u16 = 943;
+  const DragQueryFile: u16 = 944;
+  const DragQueryPoint: u16 = 945;
+  const DragFinish: u16 = 946;
+  const SHGetSpecialFolderLocation: u16 = 947;
+  const SHGetSpecialFolderPath: u16 = 948;
+  const SHGetFolderPath: u16 = 949;
+  const SHGetPathFromIDList: u16 = 950;
+  const SHGetMalloc: u16 = 951;
+  const SHBrowseForFolder: u16 = 952;
+  const Shell_NotifyIcon: u16 = 953;
+  const ExtractIcon: u16 = 954;
+  const ExtractIconEx: u16 = 955;
+  const SHGetFileInfo: u16 = 956;
+  const CommandLineToArgvW: u16 = 957;
+  const ShellAbout: u16 = 958;
+  // SHLWAPI
+  const FIRST_SHLWAPI: u16 = 959;
+  const PathRemoveFileSpec: u16 = 959;
+  const PathIsDirectory: u16 = 960;
+  const PathFileExists: u16 = 961;
+  const PathFindExtension: u16 = 962;
+  const PathRemoveExtension: u16 = 963;
+  const PathFindFileName: u16 = 964;
+  const PathAppend: u16 = 965;
+  const PathCombine: u16 = 966;
+  const PathAddBackslash: u16 = 967;
+  const PathStripPath: u16 = 968;
+  const PathRenameExtension: u16 = 969;
+  const PathIsRelative: u16 = 970;
+  // VERSION
+  const FIRST_VERSION: u16 = 971;
+  const GetFileVersionInfoSize: u16 = 971;
+  const GetFileVersionInfo: u16 = 972;
+  const VerQueryValue: u16 = 973;
+  // IMM32
+  const FIRST_IMM32: u16 = 974;
+  const ImmGetContext: u16 = 974;
+  const ImmReleaseContext: u16 = 975;
+  const ImmSetOpenStatus: u16 = 976;
+  const ImmGetOpenStatus: u16 = 977;
+  const ImmAssociateContext: u16 = 978;
+  const ImmGetDefaultIMEWnd: u16 = 979;
+  const ImmDisableIME: u16 = 980;
+  const ImmGetCompositionString: u16 = 981;
+  const ImmSetCompositionWindow: u16 = 982;
+  const ImmNotifyIME: u16 = 983;
+  const ImmIsIME: u16 = 984;
+  const ImmGetVirtualKey: u16 = 985;
+  const ImmGetConversionStatus: u16 = 986;
+  const ImmSetConversionStatus: u16 = 987;
+  // COMCTL32
+  const FIRST_COMCTL32: u16 = 988;
+  const InitCommonControls: u16 = 988;
+  const InitCommonControlsEx: u16 = 989;
+  // COMDLG32
+  const FIRST_COMDLG32: u16 = 990;
+  const GetOpenFileName: u16 = 990;
+  const GetSaveFileName: u16 = 991;
+  const ChooseColor: u16 = 992;
+  const ChooseFont: u16 = 993;
+  const CommDlgExtendedError: u16 = 994;
+  // ADVAPI32
+  const FIRST_ADVAPI32: u16 = 995;
+  const RegOpenKey: u16 = 995;
+  const RegOpenKeyEx: u16 = 996;
+  const RegCreateKey: u16 = 997;
+  const RegCreateKeyEx: u16 = 998;
+  const RegCloseKey: u16 = 999;
+  const RegQueryValue: u16 = 1000;
+  const RegQueryValueEx: u16 = 1001;
+  const RegSetValue: u16 = 1002;
+  const RegSetValueEx: u16 = 1003;
+  const RegDeleteKey: u16 = 1004;
+  const RegDeleteValue: u16 = 1005;
+  const RegEnumKey: u16 = 1006;
+  const RegEnumKeyEx: u16 = 1007;
+  const RegEnumValue: u16 = 1008;
+  const RegQueryInfoKey: u16 = 1009;
+  const RegFlushKey: u16 = 1010;
+  const GetUserName: u16 = 1011;
+  const CryptAcquireContext: u16 = 1012;
+  const CryptGenRandom: u16 = 1013;
+  const CryptReleaseContext: u16 = 1014;
+  // OLE32
+  const FIRST_OLE32: u16 = 1015;
+  const CoInitialize: u16 = 1015;
+  const CoInitializeEx: u16 = 1016;
+  const CoUninitialize: u16 = 1017;
+  const OleInitialize: u16 = 1018;
+  const OleUninitialize: u16 = 1019;
+  const CoCreateInstance: u16 = 1020;
+  const CoTaskMemAlloc: u16 = 1021;
+  const CoTaskMemFree: u16 = 1022;
+  const CoCreateGuid: u16 = 1023;
+  // WS2_32
+  const FIRST_WS2_32: u16 = 1024;
+  const WSAStartup: u16 = 1024;
+  const WSACleanup: u16 = 1025;
+  const WSAGetLastError: u16 = 1026;
+  const WSASetLastError: u16 = 1027;
+  const Net_socket: u16 = 1028;
+  const Net_closesocket: u16 = 1029;
+  const Net_connect: u16 = 1030;
+  const Net_bind: u16 = 1031;
+  const Net_listen: u16 = 1032;
+  const Net_accept: u16 = 1033;
+  const Net_send: u16 = 1034;
+  const Net_recv: u16 = 1035;
+  const Net_sendto: u16 = 1036;
+  const Net_recvfrom: u16 = 1037;
+  const Net_select: u16 = 1038;
+  const Net_shutdown: u16 = 1039;
+  const Net_htons: u16 = 1040;
+  const Net_htonl: u16 = 1041;
+  const Net_ntohs: u16 = 1042;
+  const Net_ntohl: u16 = 1043;
+  const Net_inet_addr: u16 = 1044;
+  const Net_inet_ntoa: u16 = 1045;
+  const Net_gethostbyname: u16 = 1046;
+  const Net_gethostname: u16 = 1047;
+  const Net_setsockopt: u16 = 1048;
+  const Net_getsockopt: u16 = 1049;
+  const Net_ioctlsocket: u16 = 1050;
+  const Net_getsockname: u16 = 1051;
+  const Net_getpeername: u16 = 1052;
+  const Net___WSAFDIsSet: u16 = 1053;
+  const WSAAsyncSelect: u16 = 1054;
+}

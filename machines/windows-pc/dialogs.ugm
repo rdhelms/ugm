@@ -1,0 +1,910 @@
+// The library user32, continued: dialogs, message boxes, and the windows that Windows has classes for: buttons, texts, boxes
+// to type in and lists.
+
+extend windows_pc {
+  proc dialog_call() {
+    let w: u32 = win_of(arg(0));
+    match call {
+      DialogBoxParam | DialogBoxIndirectParam | CreateDialogParam | CreateDialogIndirectParam => { run_dialog(); }
+      EndDialog => {
+        if step == 0 {
+          if w == 0 { fail(0, 1400); return; }
+          w_a[(w << 3) + 1] = 1;
+          w_a[(w << 3) + 2] = arg(1);
+          post(w_thread[w], 0, 0, 0, 0);
+          api2(ShowWindow, arg(0), 0, 1);
+        } else {
+          give(1);
+        }
+      }
+      DefDlgProc => { default_dialog(); }
+      GetDlgItem => { give(handle_of(dialog_item(w, arg(1)))); }
+      GetDlgCtrlID => { give(w_id[w]); }
+      SetDlgItemText => { if step == 0 { send(dialog_item(w, arg(1)), WM_SETTEXT, 0, arg(2), 1); } else { give(1); } }
+      GetDlgItemText => { if step == 0 { p8(arg(2), 0); send(dialog_item(w, arg(1)), WM_GETTEXT, arg(3), arg(2), 1); } else { give(result); } }
+      SetDlgItemInt => {
+        if step == 0 {
+          tn[0] = 0;
+          if arg(3) != 0 && arg(2)[31] == 1 { add_char(0, 45); add_number(0, 0 - arg(2), 1); } else { add_number(0, arg(2), 1); }
+          take_block(64);
+          k[0] = got;
+          store_text(0, got, 32, wide);
+          send(dialog_item(w, arg(1)), WM_SETTEXT, 0, got, 1);
+        } else {
+          free_block_at(k[0]);
+          give(1);
+        }
+      }
+      GetDlgItemInt => {
+        window_text(0, dialog_item(w, arg(1)));
+        let good: u1 = tn[0] != 0 && (arg(3) != 0 || t[0] != 45);
+        p32_if(arg(2), good == 1 ? 1 : 0);
+        give(good == 1 ? number_of(0) : 0);
+      }
+      SendDlgItemMessage => { if step == 0 { send(dialog_item(w, arg(1)), arg(2), arg(3), arg(4), 1); } else { give(result); } }
+      CheckDlgButton => { if step == 0 { send(dialog_item(w, arg(1)), 0xF1, arg(2), 0, 1); } else { give(1); } }
+      IsDlgButtonChecked => { give(w_a[dialog_item(w, arg(1)) << 3]); }
+      CheckRadioButton => {
+        for i: u32 in 1..WINDOWS {
+          if w_used[i] == 1 && w_parent[i] == w && w_id[i] >= arg(1) && w_id[i] <= arg(2) { set_check(i, w_id[i] == arg(3) ? 1 : 0); }
+        }
+        give(1);
+      }
+      GetNextDlgTabItem => { give(handle_of(next_item(w, win_of(arg(1)), arg(2) != 0, 16))); }
+      GetNextDlgGroupItem => { give(handle_of(next_item(w, win_of(arg(1)), arg(2) != 0, 17))); }
+      MapDialogRect => {
+        let p: u32 = arg(1);
+        dialog_units(object_handle(14));
+        put_rect(p, part(g32(p), unit_x, 4), part(g32(p + 4), unit_y, 8), part(g32(p + 8), unit_x, 4), part(g32(p + 12), unit_y, 8));
+        give(1);
+      }
+      GetDialogBaseUnits => { give(0x00100008); }
+      MessageBox | MessageBoxEx => { message_box(); }
+      MessageBeep => { give(1); }
+      _ => { no_call(); }
+    }
+  }
+  fn dialog_item(w: u32, id: u32) -> u32 {
+    for i: u32 in 1..WINDOWS { if w_used[i] == 1 { if w_parent[i] == w && w_id[i] == id && w != 0 { return i; } } }
+    return 0;
+  }
+  // The next of a dialog's items after `from` that has that bit of its style (WS_TABSTOP), in the order in which they were made.
+  // 17: the next of the group.
+  fn next_item(w: u32, from: u32, back_n: u1, b: u32) -> u32 {
+    var i: u32 = from;
+    for n: u32 in 0..WINDOWS {
+      i = back_n == 1 ? (i <= 1 ? WINDOWS - 1 : i - 1) : (i >= WINDOWS - 1 ? 1 : i + 1);
+      if i == from { return from; }
+      if w_used[i] == 1 && w_parent[i] == w {
+        if b == 17 {
+          if back_n == 0 && style(i, 17) == 1 {
+            // The group ends here: its first item is next.
+            var f: u32 = from;
+            for m: u32 in 1..WINDOWS { if m <= from { if w_used[m] == 1 && w_parent[m] == w && style(m, 17) == 1 { f = m; } } }
+            return f;
+          }
+          if style(i, WS_DISABLED) == 0 && style(i, WS_VISIBLE) == 1 { return i; }
+        } else if style(i, b) == 1 && style(i, WS_DISABLED) == 0 && style(i, WS_VISIBLE) == 1 {
+          return i;
+        }
+      }
+    }
+    return from;
+  }
+  reg unit_x: u32;             // dots of four and of eight units of a dialog
+  reg unit_y: u32;
+  proc dialog_units(font_n: u32) {
+    look_of(font_n);
+    var w: u32 = 0;
+    for c: u16 in 65..91 { w = w + char_step(got, c) + char_step(got, c + 32); }
+    unit_x = (w + 26) / 52;
+    unit_y = lk_rise[got] + lk_fall[got];
+  }
+  // After a name or a number in a template: where it ends.
+  fn template_end(p: u32) -> u32 {
+    if g16(p) == 0xFFFF { return p + 4; }
+    for i: u32 in 0..1024 { if g16(p + (i << 1)) == 0 { return p + (i << 1) + 2; } }
+    return p;
+  }
+  fn template_name(p: u32) -> u32 { return g16(p) == 0xFFFF ? g16(p + 2) : (g16(p) == 0 ? 0 : p); }
+
+  // k[0]: the dialog, k[1]: where in the template, k[2]: how many items are left, k[3]: it is of the newer form, k[4], k[5]: the
+  // units, k[6]: the font, k[7]: the item that gets the keys, k[8]: a message, k[9]: it is waited for, k[10]: what it gave back.
+  reg dialog_dots: u1;         // the template that comes counts in dots
+  proc run_dialog() {
+    let w: u32 = k[0];
+    let given: u1 = call == DialogBoxIndirectParam || call == CreateDialogIndirectParam;
+    match step {
+      0 => {
+        var p: u32 = arg(1);
+        if given == 0 { take_resource(arg(0), 5, arg(1)); p = got; }
+        if p == 0 { fail(NEVER, 1813); return; }
+        k[9] = call == DialogBoxParam || call == DialogBoxIndirectParam ? 1 : 0;
+        let newer: u1 = g16(p + 2) == 0xFFFF;
+        let s: u32 = newer == 1 ? g32(p + 12) : g32(p);
+        let ex: u32 = newer == 1 ? g32(p + 8) : g32(p + 4);
+        let q: u32 = p + (newer == 1 ? 16 : 8);
+        k[3] = zext(newer, 32);
+        k[2] = g16(q);
+        let menu: u32 = q + 10;
+        let class_n: u32 = template_end(g16(menu) == 0 ? menu : menu);
+        let title: u32 = template_end(class_n);
+        var e: u32 = template_end(title);
+        k[6] = object_handle(18);
+        if s[6] == 1 {
+          let points: u32 = g16(e);
+          let face: u32 = e + (newer == 1 ? 6 : 2);
+          take_block(92);
+          let f: u32 = got;
+          for i: u32 in 0..23 { p32(f + (i << 2), 0); }
+          p32(f, 0 - rounded(points, 96, 72));
+          p32(f + 16, newer == 1 ? g16(e + 2) : 400);
+          load_text(0, face, 1);
+          store_text(0, f + 28, 32, 0);
+          p8(f + 27, 0x22);
+          make_object(O_FONT, f, 0, 0);
+          k[6] = got;
+          e = template_end(face);
+        }
+        k[1] = e;
+        dialog_units(k[6]);
+        k[4] = dialog_dots == 1 ? 4 : unit_x;
+        k[5] = dialog_dots == 1 ? 8 : unit_y;
+        dialog_dots = 0;
+        let up: u32 = win_of(arg(2));
+        let edge: u32 = edge_of(s, ex);
+        let dw: u32 = part(s16(q + 6), k[4], 4) + edge * 2;
+        let dh: u32 = part(s16(q + 8), k[5], 8) + edge * 2 + head_of(s, ex, g16(menu) != 0);
+        var x: u32 = part(s16(q + 2), k[4], 4);
+        var y: u32 = part(s16(q + 4), k[5], 8);
+        if s[30] == 0 {
+          let of: u32 = up == 0 ? 0 : root_of(up);
+          if s[11] == 1 || (x == 0 && y == 0) {
+            x = origin_x(of) + half(w_cw[of] - dw);
+            y = origin_y(of) + half(w_ch[of] - dh);
+          } else if s[0] == 0 {
+            x = x + origin_x(up);
+            y = y + origin_y(up);
+          }
+          x = smax(smin(x, screen_w - dw), 0);
+          y = smax(smin(y, screen_h - dh), 0);
+        }
+        ask_v[0] = ex;
+        ask_v[1] = g16(class_n) == 0 ? 0x8002 : template_name(class_n);
+        ask_v[2] = g16(title) == 0 ? 0 : title;
+        ask_v[3] = s & 0xEFFFFFFF;
+        ask_v[4] = x;
+        ask_v[5] = y;
+        ask_v[6] = dw;
+        ask_v[7] = dh;
+        ask_v[8] = arg(2);
+        ask_v[9] = 0;
+        ask_v[10] = arg(0);
+        ask_v[11] = 0;
+        k[11] = s[28] | k[9][0] == 1 ? 1 : 0;
+        ask(api_at(CreateWindowEx) + 16, 12, 1);
+      }
+      1 => {
+        let d: u32 = win_of(result);
+        k[0] = d;
+        if d == 0 { give(k[9] == 1 ? NEVER : 0); return; }
+        w_font[d] = k[6];
+        if w_extra[d] != 0 { p32(w_extra[d] + 4, arg(3)); }
+        w_a[(d << 3) + 3] = k[9];
+        w_a[(d << 3) + 5] = 1;
+        step = 2;
+      }
+      2 => {
+        if k[2] == 0 { send(w, WM_INITDIALOG, handle_of(k[7]), arg(4), 4); return; }
+        k[2] = k[2] - 1;
+        let p: u32 = (k[1] + 3) & 0xFFFFFFFC;
+        let newer: u1 = k[3][0];
+        let q: u32 = p + (newer == 1 ? 12 : 8);
+        let class_n: u32 = q + (newer == 1 ? 12 : 10);
+        let title: u32 = template_end(class_n);
+        let e: u32 = template_end(title);
+        k[1] = e + 2 + g16(e);
+        ask_v[0] = (newer == 1 ? g32(p + 4) : g32(p + 4)) | 4;
+        ask_v[1] = template_name(class_n);
+        ask_v[2] = template_name(title);
+        ask_v[3] = (newer == 1 ? g32(p + 8) : g32(p)) | 0x40000000;
+        ask_v[4] = part(s16(q), k[4], 4);
+        ask_v[5] = part(s16(q + 2), k[5], 8);
+        ask_v[6] = part(s16(q + 4), k[4], 4);
+        ask_v[7] = part(s16(q + 6), k[5], 8);
+        ask_v[8] = handle_of(w);
+        ask_v[9] = newer == 1 ? g32(q + 8) : g16(q + 8);
+        ask_v[10] = arg(0);
+        ask_v[11] = 0;
+        ask(api_at(CreateWindowEx) + 16, 12, 3);
+      }
+      3 => {
+        let c: u32 = win_of(result);
+        if c != 0 {
+          w_font[c] = k[6];
+          if k[7] == 0 && style(c, 16) == 1 && style(c, WS_VISIBLE) == 1 && style(c, WS_DISABLED) == 0 { k[7] = c; }
+          if w_class[c] == 0 && w_style[c][3:0] == 1 { w_a[(w << 3) + 5] = w_id[c]; }
+        }
+        step = 2;
+      }
+      4 => {
+        k[12] = result;
+        if w_used[w] == 0 { give(k[9] == 1 ? NEVER : 0); return; }
+        if k[9] == 1 && w_owner[w] != 0 { w_style[w_owner[w]] = w_style[w_owner[w]] | 0x08000000; }
+        if k[11] == 1 && w_a[(w << 3) + 1] == 0 { api2(ShowWindow, handle_of(w), 5, 5); } else { step = 5; }
+      }
+      5 => { if k[12] != 0 && k[7] != 0 && w_seen[w] == 1 { api1(SetFocus, handle_of(k[7]), 6); } else { step = 6; } }
+      6 => {
+        if k[9] == 0 { give(handle_of(w)); return; }
+        take_block(28);
+        k[8] = got;
+        step = 7;
+      }
+      7 => {
+        if w_used[w] == 0 || w_a[(w << 3) + 1] == 1 { step = 11; return; }
+        for i: u32 in 0..4 { ask_v[i] = i == 0 ? k[8] : 0; }
+        ask_api(GetMessage, 4, 8);
+      }
+      8 => {
+        if result == 0 {               // the program is to end
+          th_quit[thread] = 1;
+          th_quit_v[thread] = g32(k[8] + 8);
+          w_a[(w << 3) + 1] = 1;
+          step = 11;
+          return;
+        }
+        api2(IsDialogMessage, handle_of(w), k[8], 9);
+      }
+      9 => { if result != 0 { step = 7; } else { api1(TranslateMessage, k[8], 10); } }
+      10 => { api1(DispatchMessage, k[8], 7); }
+      11 => {
+        free_block_at(k[8]);
+        k[10] = w_a[(w << 3) + 2];
+        let own: u32 = w_owner[w];
+        k[13] = own;
+        if own != 0 { w_style[own] = w_style[own] & 0xF7FFFFFF; }
+        if w_used[w] == 1 { api1(DestroyWindow, handle_of(w), 12); } else { step = 12; }
+      }
+      12 => { if k[13] != 0 && w_seen[k[13]] == 1 { api1(SetActiveWindow, handle_of(k[13]), 13); } else { step = 13; } }
+      _ => { give(k[10]); }
+    }
+  }
+  proc default_dialog() {
+    let w: u32 = win_of(arg(0));
+    let msg: u32 = arg(1);
+    let f: u32 = w_extra[w] == 0 ? 0 : g32(w_extra[w] + 4);
+    match step {
+      0 => {
+        if f == 0 { result = 0; step = 1; return; }
+        if w_extra[w] != 0 { p32(w_extra[w], 0); }
+        for i: u32 in 0..4 { ask_v[i] = arg(i); }
+        ask(f, 4, 1);
+      }
+      1 => {
+        if w == 0 || w_used[w] == 0 { give(0); return; }
+        if msg >= WM_CTLCOLOR && msg < 0x139 && result != 0 { give(result); return; }
+        if msg == WM_INITDIALOG { give(f == 0 ? 1 : result); return; }
+        if result != 0 { give(w_extra[w] == 0 ? 0 : g32(w_extra[w])); return; }
+        match msg {
+          0x400 => { give(0x534B0000 | w_a[(w << 3) + 5]); }
+          0x401 => { w_a[(w << 3) + 5] = arg(2); give(1); }
+          WM_CLOSE => { send(w, WM_COMMAND, 2, 0, 3); }
+          WM_COMMAND => { if f == 0 { api2(EndDialog, arg(0), arg(2) & 0xFFFF, 3); } else { give(0); } }
+          WM_SETFOCUS => { give(0); }
+          _ => {
+            for i: u32 in 0..4 { ask_v[i] = arg(i); }
+            ask_api(DefWindowProc, 4, 2);
+          }
+        }
+      }
+      2 => { give(result); }
+      _ => { give(0); }
+    }
+  }
+  // Keys that go from one item of a dialog to another. k[0]: the item or number, k[1]: what is done.
+  proc dialog_message() {
+    let d: u32 = win_of(arg(0));
+    let p: u32 = arg(1);
+    let to: u32 = win_of(g32(p));
+    let msg: u32 = g32(p + 4);
+    let v: u32 = g32(p + 8);
+    match step {
+      0 => {
+        if d == 0 || to == 0 || (to != d && inside_of(to, d) == 0) { give(0); return; }
+        if msg != WM_KEYDOWN { step = 2; return; }
+        send(to, WM_GETDLGCODE, v, p, 1);
+      }
+      1 => {
+        let code: u32 = result;
+        let b: u1 = key_is[16];
+        step = 2;
+        if code[2] == 1 { return; }
+        if v == 9 && code[1] == 0 { api1(SetFocus, handle_of(next_item(d, to == d ? 0 : to, b, 16)), 4); }
+        else if v >= 37 && v <= 40 && code[0] == 0 { k[0] = next_item(d, to, v < 39, 17); api1(SetFocus, handle_of(k[0]), 5); }
+        else if v == 27 { send(d, WM_COMMAND, 2, handle_of(dialog_item(d, 2)), 4); }
+        else if v == 13 {
+          let id: u32 = to != d && w_class[to] == 0 && w_style[to][3:0] < 2 ? w_id[to] : w_a[(d << 3) + 5];
+          send(d, WM_COMMAND, id, handle_of(dialog_item(d, id)), 4);
+        }
+      }
+      2 => { api1(TranslateMessage, p, 3); }
+      3 => { api1(DispatchMessage, p, 4); }
+      5 => { if w_class[k[0]] == 0 && w_style[k[0]][3:0] == 9 { send(k[0], 0xF5, 0, 0, 4); } else { step = 4; } }
+      _ => { give(1); }
+    }
+  }
+
+  // ----- message boxes ----------------------------------------------------------------------------------------------
+
+  const ANSWERS: u8[46] = ["OK Cancel Abort Retry Ignore Yes No Try_Again "];
+  // The buttons of each kind of box, as their numbers.
+  const BOXES: u32[7] = [0x1, 0x21, 0x543, 0x276, 0x76, 0x24, 0x542];
+  proc put16(v: u32) { p16(put_at, v); put_at = put_at + 2; }
+  proc put32(v: u32) { put16(v & 0xFFFF); put16(v >> 16); }
+  reg put_at: u32;
+  proc put_text(s: u32) {
+    for i: u32 in 0..TEXT { if i < tn[s] { put16(zext(t[(s << 10) + i], 32)); } }
+    put16(0);
+  }
+  proc message_box() {
+    if step == 1 {
+      free_block_at(k[0]);
+      give(result);
+      return;
+    }
+    // It is a dialog, whose template is written here.
+    let kind: u32 = BOXES[arg(3)[3:0] < 7 ? zext(arg(3)[3:0], 32) : 0];
+    tn[0] = 0;
+    tn[1] = 0;
+    if arg(1) != 0 { load_text(0, arg(1), wide); }
+    if arg(2) != 0 { load_text(1, arg(2), wide); }
+    look_of(object_handle(18));
+    let l: u32 = got;
+    text_in(l, 0, 0, 0, 400, 0, 0x10, 0);
+    let tw: u32 = dt_w;
+    let th: u32 = dt_h;
+    let n: u32 = kind > 0xFF ? 3 : (kind > 15 ? 2 : 1);
+    let w: u32 = max(tw + 30, n * 84 + 20);
+    take_block(tn[0] * 2 + tn[1] * 2 + 400);
+    k[0] = got;
+    put_at = got;
+    put32(0x90C80000);
+    put32(0);
+    put16(n + 1);
+    put32(0);
+    put16(w);
+    put16(th + 60);
+    put16(0);
+    put16(0);
+    put_text(1);
+    if put_at[1] == 1 { put16(0); }
+    put32(0x50000000);
+    put32(0);
+    put16(15);
+    put16(12);
+    put16(tw + 4);
+    put16(th + 2);
+    put16(0xFFFF);
+    put16(0xFFFF);
+    put16(0x82);
+    put_text(0);
+    put16(0);
+    for i: u32 in 0..3 {
+      if i < n {
+        let id: u32 = (kind >> (i << 2)) & 15;
+        tn[2] = 0;
+        var word: u32 = 1;
+        for c: u32 in 0..46 { if ANSWERS[c] == 32 { word = word + 1; } else if word == id && ANSWERS[c] != 0 { add_char(2, zext(ANSWERS[c], 16)); } }
+        if put_at[1] == 1 { put16(0); }
+        put32(i == zext(arg(3)[9:8], 32) ? 0x50010001 : 0x50010000);
+        put32(0);
+        put16(half(w - n * 84) + i * 84 + 4);
+        put16(th + 26);
+        put16(76);
+        put16(24);
+        put16(id);
+        put16(0xFFFF);
+        put16(0x80);
+        put_text(2);
+        put16(0);
+      }
+    }
+    dialog_dots = 1;
+    ask_v[0] = 0;
+    ask_v[1] = k[0];
+    ask_v[2] = arg(0) == 0 ? handle_of(active) : arg(0);
+    ask_v[3] = 0;
+    ask_v[4] = 0;
+    ask_api(DialogBoxIndirectParam, 5, 1);
+  }
+
+  // ----- the windows of Windows' own classes ------------------------------------------------------------------------
+
+  // What w_a keeps of them. A button: 0 whether it is checked, 1 whether it is pressed. A box to type in: 0 where the next
+  // character goes, 1 the most characters. A list: 0 the item that is chosen plus 1, 1 the first that is seen, 2 how many.
+  const NOTICE: u8 = 50;               // the step after which a control says to its parent what happened, and
+  const DONE: u8 = 51;                 // the one after that; k[0] is given back
+  proc tell_parent(w: u32, what: u32) { send(w_parent[w], WM_COMMAND, pair(w_id[w], what), handle_of(w), DONE); }
+  proc redraw(w: u32) { soil(w, 0, 0, w_cw[w], w_ch[w], 0); }
+  proc set_check(w: u32, v: u32) { if w_a[w << 3] != v { w_a[w << 3] = v; redraw(w); } }
+  proc control_window() {
+    let w: u32 = win_of(arg(0));
+    let kind: u32 = w_class[w] < KINDS - 1 ? w_class[w] : zext(call - ButtonWindow, 32);
+    let msg: u32 = arg(1);
+    let wp: u32 = arg(2);
+    let lp: u32 = arg(3);
+    if step == DONE { give(k[0]); return; }
+    if step == NOTICE { tell_parent(w, k[1]); return; }
+    match msg {
+      WM_CREATE => {
+        // What shows a picture is given its name as its title, and takes its size.
+        let s: u32 = w_style[w] & 31;
+        if kind != 1 || (s != 14 && s != 3) { give(0); }
+        else if step == 0 {
+          ask_v[0] = g32(lp + 4);
+          ask_v[1] = g32(lp + 36);
+          ask_v[2] = s == 3 ? 1 : 0;
+          for i: u32 in 3..6 { ask_v[i] = 0; }
+          ask(api_at(LoadImage) + (wide == 1 ? 16 : 0), 6, 1);
+        } else {
+          w_a[(w << 3) + 2] = result;
+          if s == 14 && is_kind(result, O_BITMAP) == 1 && w_style[w][9] == 0 {
+            w_w[w] = o[(object_at(result) << 3) + B_W];
+            w_h[w] = o[(object_at(result) << 3) + B_H];
+            place_windows();
+          }
+          give(0);
+        }
+      }
+      WM_SETFONT => { w_font[w] = wp; place_windows(); redraw(w); give(0); }
+      WM_GETFONT => { give(w_font[w]); }
+      WM_ERASEBKGND => { give(1); }
+      WM_SETFOCUS | WM_KILLFOCUS | WM_ENABLE => { redraw(w); give(0); }
+      WM_PAINT => {
+        match step {
+          0 => { take_block(64); k[0] = got; api2(BeginPaint, arg(0), got, 1); }
+          1 => { k[1] = result; send(w_parent[w], WM_CTLCOLOR + (kind == 0 ? 3 : (kind == 1 ? 6 : (kind == 2 ? 1 : 2))), result, arg(0), 2); }
+          2 => { k[2] = result; draw_on(k[1]); paint_control(w, kind, k[2]); step = 3; }
+          3 => { api2(EndPaint, arg(0), k[0], 4); }
+          _ => { free_block_at(k[0]); give(0); }
+        }
+      }
+      WM_SETTEXT => {
+        load_text(0, lp, wide);
+        set_window_text(w, 0);
+        w_a[w << 3] = kind == 2 ? 0 : w_a[w << 3];
+        redraw(w);
+        give(1);
+      }
+      WM_NCDESTROY => {
+        for i: u32 in 0..ITEMS { if li_w[i] == w { li_w[i] = 0; if li_text[i] != 0 { free_block_at(li_text[i]); li_text[i] = 0; } } }
+        give(0);
+      }
+      _ => {
+        got = 0;
+        match kind {
+          0 => { button_message(w, msg, wp); }
+          2 => { edit_message(w, msg, wp, lp); }
+          3 | 4 => { list_message(w, kind == 4, msg, wp, lp); }
+          1 => { if msg == 0x172 { give(w_a[(w << 3) + 2]); w_a[(w << 3) + 2] = lp; redraw(w); got = 1; } }
+          _ => {}
+        }
+        if got == 0 { default_window(); }
+      }
+    }
+  }
+  // got is 1 when the message was dealt with.
+  proc click(w: u32) {
+    match w_style[w][3:0] {
+      3 => { set_check(w, w_a[w << 3] ^ 1); }
+      6 => { set_check(w, w_a[w << 3] == 2 ? 0 : w_a[w << 3] + 1); }
+      9 => {
+        // Of a group's round buttons one is chosen.
+        var first: u32 = w;
+        for m: u32 in 1..WINDOWS { if m <= w { if w_used[m] == 1 && w_parent[m] == w_parent[w] && style(m, 17) == 1 { first = m; } } }
+        var on_n: u1 = 1;
+        for m: u32 in 1..WINDOWS {
+          if m >= first && w_used[m] == 1 && on_n == 1 {
+            if w_parent[m] == w_parent[w] {
+              if m > w && style(m, 17) == 1 { on_n = 0; }
+              else if w_class[m] == 0 && w_style[m][3:0] == 9 { set_check(m, m == w ? 1 : 0); }
+            }
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  proc button_message(w: u32, msg: u32, wp: u32) {
+    let b: u32 = w << 3;
+    got = 1;
+    k[0] = 0;
+    k[1] = 0;
+    match msg {
+      WM_LBUTTONDOWN | 0x203 => {
+        if w_style[w][3:0] == 7 { give(0); return; }
+        capture = w;
+        w_a[b + 1] = 1;
+        redraw(w);
+        api1(SetFocus, arg(0), DONE);
+      }
+      WM_LBUTTONUP => {
+        if w_a[b + 1] == 0 { give(0); return; }
+        w_a[b + 1] = 0;
+        capture = 0;
+        redraw(w);
+        if s16_of(arg(3)) < w_cw[w] && s16_of(arg(3) >> 16) < w_ch[w] { click(w); step = NOTICE; } else { give(0); }
+      }
+      WM_KEYDOWN => { if wp == 32 { w_a[b + 1] = 1; redraw(w); } give(0); }
+      WM_KEYUP => { if wp == 32 && w_a[b + 1] == 1 { w_a[b + 1] = 0; redraw(w); click(w); step = NOTICE; } else { give(0); } }
+      0xF0 => { give(w_a[b]); }
+      0xF1 => { set_check(w, wp); give(0); }
+      0xF2 => { give(w_a[b] | (w_a[b + 1] << 2) | (focus == w ? 8 : 0)); }
+      0xF3 => { w_a[b + 1] = wp; redraw(w); give(0); }
+      0xF4 => { w_style[w] = (w_style[w] & 0xFFFF0000) | (wp & 0xFFFF); redraw(w); give(0); }
+      0xF5 => { click(w); step = NOTICE; }
+      WM_GETDLGCODE => { give(w_style[w][3:0] == 1 ? 0x2010 : (w_style[w][3:0] == 0 ? 0x2020 : (w_style[w][3:0] == 9 || w_style[w][3:0] == 4 ? 0x2040 : (w_style[w][3:0] == 7 ? 0x100 : 0x2000)))); }
+      WM_NCHITTEST => { if w_style[w][3:0] == 7 { give(NEVER); } else { got = 0; } }
+      _ => { got = 0; }
+    }
+  }
+  proc edit_message(w: u32, msg: u32, wp: u32, lp: u32) {
+    let b: u32 = w << 3;
+    got = 1;
+    window_text(0, w);
+    let n: u32 = tn[0];
+    let place: u32 = min(w_a[b], n);
+    // What is chosen lies between the place and where the choice began.
+    let other: u32 = min(w_a[b + 2], n);
+    let from: u32 = min(place, other);
+    let to: u32 = max(place, other);
+    match msg {
+      WM_SETTEXT => { w_a[b] = 0; w_a[b + 2] = 0; w_a[b + 3] = 0; got = 0; }
+      WM_LBUTTONDOWN => {
+        look_of(w_font[w]);
+        var x: u32 = 4;
+        w_a[b] = n;
+        for i: u32 in 0..TEXT { if i < n { let e: u32 = char_step(got, t[i]); if x <= 0x7FFFFFFF && s16_of(lp) < x + (e >> 1) && w_a[b] == n { w_a[b] = i; x = 0x80000000; } x = x + e; } }
+        w_a[b + 2] = w_a[b];
+        redraw(w);
+        k[0] = 0;
+        api1(SetFocus, arg(0), DONE);
+      }
+      WM_KEYDOWN => {
+        if wp == 37 && place != 0 { w_a[b] = place - 1; }
+        if wp == 39 { w_a[b] = min(place + 1, n); }
+        if wp == 36 { w_a[b] = 0; }
+        if wp == 35 { w_a[b] = n; }
+        if wp >= 35 && wp <= 39 && key_is[16] == 0 { w_a[b + 2] = w_a[b]; }
+        redraw(w);
+        if wp == 46 && w_style[w][11] == 0 && (from != to || place < n) { cut_text(w, from, from != to ? to - from : 1, 0); } else { give(0); }
+      }
+      WM_CHAR => {
+        let c: u32 = wp;
+        if w_style[w][11] == 1 { give(1); return; }
+        if c == 8 {
+          if from != to { cut_text(w, from, to - from, 1); } else if place != 0 { cut_text(w, place - 1, 1, 1); } else { give(1); }
+          return;
+        }
+        if (c < 32 && !(c == 13 && w_style[w][2] == 1)) || (w_a[b + 1] != 0 && n - (to - from) >= w_a[b + 1]) || n + 2 >= TEXT || (w_style[w][13] == 1 && (c < 48 || c > 57)) { give(1); return; }
+        tn[1] = 0;
+        add_char(1, w_style[w][3] == 1 ? upper(c[15:0]) : c[15:0]);
+        if c == 13 { add_char(1, 10); }
+        put_in(w, from, to);
+        set_window_text(w, 0);
+        redraw(w);
+        k[0] = 1;
+        tell_parent(w, 0x300);
+      }
+      0xB0 => { p32_if(wp, from); p32_if(lp, to); give(pair(from, to)); }
+      0xB1 => {
+        w_a[b] = lp[31] == 1 ? n : min(lp, n);
+        w_a[b + 2] = wp[31] == 1 ? w_a[b] : min(wp, n);
+        redraw(w);
+        give(1);
+      }
+      0xB8 => { give(w_a[b + 3]); }
+      0xB9 => { w_a[b + 3] = wp != 0 ? 1 : 0; give(0); }
+      0xBA => { var l: u32 = 1; for i: u32 in 0..TEXT { if i < n && t[i] == 10 { l = l + 1; } } give(l); }
+      0xC2 => {
+        load_text(1, lp, wide);
+        put_in(w, from, to);
+        set_window_text(w, 0);
+        redraw(w);
+        give(1);
+      }
+      0xC5 => { w_a[b + 1] = wp; give(1); }
+      0xC4 => { store_text(0, lp, g16(lp), wide); give(n); }
+      0xCF => { w_style[w] = wp == 0 ? w_style[w] & 0xFFFFF7FF : w_style[w] | 0x800; give(1); }
+      WM_GETDLGCODE => { give(w_style[w][2] == 1 ? 0x8D : 0x89); }
+      _ => { got = 0; }
+    }
+  }
+  proc put_in(w: u32, from: u32, to: u32) {    // text 1, in the place of what lies between them
+    let n: u32 = tn[0];
+    load_text(2, w_text[w], 1);
+    tn[0] = from;
+    for i: u32 in 0..TEXT { if i < tn[1] { add_char(0, t[TEXT + i]); } }
+    w_a[w << 3] = tn[0];
+    w_a[(w << 3) + 2] = tn[0];
+    w_a[(w << 3) + 3] = 1;
+    for i: u32 in 0..TEXT { if i >= to && i < n { add_char(0, t[TEXT * 2 + i]); } }
+  }
+  proc cut_text(w: u32, from: u32, n: u32, answer: u32) {
+    w_a[w << 3] = from;
+    w_a[(w << 3) + 2] = from;
+    w_a[(w << 3) + 3] = 1;
+    for i: u32 in 0..TEXT { if i >= from && i + n < TEXT { t[i] = t[i + n]; } }
+    tn[0] = tn[0] - n;
+    set_window_text(w, 0);
+    redraw(w);
+    k[0] = answer;
+    tell_parent(w, 0x300);
+  }
+
+  // The items of all lists.
+  const ITEMS: u32 = 2048;
+  mem li_w: u32[ITEMS];
+  mem li_place: u32[ITEMS];
+  mem li_text: u32[ITEMS];             // a block with 16 bits a character, or (a list that the program draws) 0
+  mem li_v: u32[ITEMS];
+  mem li_on: u1[ITEMS];                // it is chosen, in a list where several can be
+  fn list_item(w: u32, n: u32) -> u32 {
+    for i: u32 in 0..ITEMS { if li_w[i] == w && li_place[i] == n { return i; } }
+    return ITEMS;
+  }
+  proc list_message(w: u32, combo: u1, msg: u32, wp: u32, lp: u32) {
+    let b: u32 = w << 3;
+    let n: u32 = w_a[b + 2];
+    got = 1;
+    k[0] = 0;
+    // The messages of both kinds of list by the numbers of a list's.
+    var m: u32 = msg;
+    if combo == 1 {
+      match msg {
+        0x143 => { m = 0x180; } 0x144 => { m = 0x182; } 0x146 => { m = 0x18B; } 0x147 => { m = 0x188; } 0x148 => { m = 0x189; } 0x149 => { m = 0x18A; }
+        0x14A => { m = 0x181; } 0x14B => { m = 0x184; } 0x14C => { m = 0x18F; } 0x14D => { m = 0x18C; } 0x14E => { m = 0x186; } 0x150 => { m = 0x199; }
+        0x151 => { m = 0x19A; } 0x158 => { m = 0x1A2; } _ => {}
+      }
+    }
+    match m {
+      0x180 | 0x181 => {
+        var i: u32 = ITEMS;
+        for j: u32 in 0..ITEMS { if i == ITEMS && li_w[j] == 0 { i = j; } }
+        if i == ITEMS { give(NEVER); return; }
+        let owner: u1 = combo == 1 ? w_style[w][5:4] != 0 && w_style[w][9] == 0 : w_style[w][5:4] != 0 && w_style[w][6] == 0;
+        var place: u32 = m == 0x181 && wp != NEVER ? min(wp, n) : n;
+        li_text[i] = 0;
+        li_v[i] = owner == 1 ? lp : 0;
+        if owner == 0 {
+          load_text(0, lp, wide);
+          if m == 0x180 && (combo == 1 ? w_style[w][8] : w_style[w][1]) == 1 {
+            place = 0;
+            for j: u32 in 0..ITEMS { if li_w[j] == w { load_text(1, li_text[j], 1); if compare_texts(1, 0, 0) != 3 { place = place + 1; } } }
+          }
+          take_block(tn[0] * 2 + 2);
+          li_text[i] = got;
+          store_text(0, got, TEXT, 1);
+        }
+        for j: u32 in 0..ITEMS { if li_w[j] == w && li_place[j] >= place { li_place[j] = li_place[j] + 1; } }
+        li_w[i] = w;
+        li_place[i] = place;
+        li_on[i] = 0;
+        w_a[b + 2] = n + 1;
+        if w_a[b] > place { w_a[b] = w_a[b] + 1; }
+        redraw(w);
+        give(place);
+      }
+      0x182 => {
+        let i: u32 = list_item(w, wp);
+        if i == ITEMS { give(NEVER); return; }
+        li_w[i] = 0;
+        if li_text[i] != 0 { free_block_at(li_text[i]); }
+        for j: u32 in 0..ITEMS { if li_w[j] == w && li_place[j] > wp { li_place[j] = li_place[j] - 1; } }
+        w_a[b + 2] = n - 1;
+        w_a[b] = w_a[b] == wp + 1 ? 0 : (w_a[b] > wp + 1 ? w_a[b] - 1 : w_a[b]);
+        redraw(w);
+        give(n - 1);
+      }
+      0x184 => {
+        for i: u32 in 0..ITEMS { if li_w[i] == w { li_w[i] = 0; if li_text[i] != 0 { free_block_at(li_text[i]); } } }
+        w_a[b] = 0;
+        w_a[b + 1] = 0;
+        w_a[b + 2] = 0;
+        redraw(w);
+        give(0);
+      }
+      0x185 => { let i: u32 = list_item(w, lp); if i != ITEMS { li_on[i] = wp != 0; } redraw(w); give(0); }
+      0x186 => { w_a[b] = wp < n ? wp + 1 : 0; list_shows(w); redraw(w); give(wp < n ? wp : NEVER); }
+      0x187 => { let i: u32 = list_item(w, wp); give(w_a[b] == wp + 1 || (i != ITEMS && li_on[i] == 1) ? 1 : 0); }
+      0x188 => { give(w_a[b] - 1); }
+      0x189 | 0x18A => {
+        let i: u32 = list_item(w, wp);
+        if i == ITEMS { give(NEVER); return; }
+        if li_text[i] == 0 { if m == 0x189 { p32(lp, li_v[i]); } give(4); return; }
+        load_text(0, li_text[i], 1);
+        if m == 0x189 { store_text(0, lp, TEXT, wide); }
+        give(tn[0]);
+      }
+      0x18B => { give(n); }
+      0x18E => { give(w_a[b + 1]); }
+      0x197 => { w_a[b + 1] = min(wp, n); redraw(w); give(0); }
+      0x18C | 0x18F | 0x1A2 => {
+        load_text(0, lp, wide);
+        let len: u32 = tn[0];
+        var best: u32 = NEVER;
+        for i: u32 in 0..ITEMS {
+          if li_w[i] == w && li_text[i] != 0 {
+            load_text(1, li_text[i], 1);
+            if m != 0x1A2 { tn[1] = min(tn[1], len); }
+            if compare_texts(0, 1, 1) == 2 && li_place[i] < best { best = li_place[i]; }
+          }
+        }
+        if m == 0x18C && best != NEVER { w_a[b] = best + 1; list_shows(w); redraw(w); }
+        give(best);
+      }
+      0x199 => { let i: u32 = list_item(w, wp); give(i == ITEMS ? NEVER : li_v[i]); }
+      0x19A => { let i: u32 = list_item(w, wp); if i != ITEMS { li_v[i] = lp; } give(i == ITEMS ? NEVER : 1); }
+      WM_GETDLGCODE => { give(1); }
+      WM_KEYDOWN => {
+        let was: u32 = w_a[b];
+        if wp == 38 && was > 1 { w_a[b] = was - 1; }
+        if wp == 40 && was < n { w_a[b] = was + 1; }
+        if w_a[b] != was { list_shows(w); redraw(w); tell_parent(w, 1); } else { give(0); }
+      }
+      WM_LBUTTONDOWN | 0x203 => {
+        if combo == 0 {
+          look_of(w_font[w]);
+          let i: u32 = w_a[b + 1] + (lp >> 16) / (lk_rise[got] + lk_fall[got]);
+          if i < n {
+            w_a[b] = i + 1;
+            let e: u32 = list_item(w, i);
+            if (w_style[w][3] == 1 || w_style[w][11] == 1) && e != ITEMS { li_on[e] = ~li_on[e]; }
+          }
+          redraw(w);
+          focus = focus == w ? w : focus;
+          k[1] = msg == 0x203 ? 2 : 1;
+          api1(SetFocus, arg(0), w_style[w][0] == 1 ? NOTICE : DONE);
+        } else if step == 0 {
+          // Its list opens as a menu does.
+          ask_v[0] = arg(0);
+          ask_v[1] = NEVER;
+          ask_api(TrackMenuBar, 2, 1);
+        } else {
+          if result != 0 { w_a[b] = result; redraw(w); k[1] = 1; step = NOTICE; } else { give(0); }
+        }
+      }
+      0x20A => {
+        w_a[b + 1] = wp[31] == 1 ? min(w_a[b + 1] + 3, n == 0 ? 0 : n - 1) : (w_a[b + 1] < 3 ? 0 : w_a[b + 1] - 3);
+        redraw(w);
+        give(0);
+      }
+      WM_GETTEXTLENGTH | WM_GETTEXT => {
+        // What a box with a list says is the item that is chosen.
+        if combo == 0 || w_a[b] == 0 || w_style[w][1:0] != 3 { got = 0; return; }
+        load_text(0, li_text[list_item(w, w_a[b] - 1)], 1);
+        if msg == WM_GETTEXT { store_text(0, lp, wp, wide); give(wp == 0 ? 0 : min(tn[0], wp - 1)); } else { give(tn[0]); }
+      }
+      _ => { got = 0; }
+    }
+  }
+  proc list_shows(w: u32) {            // the chosen item is among those seen
+    let b: u32 = w << 3;
+    look_of(w_font[w]);
+    let rows_n: u32 = max(w_ch[w] / max(lk_rise[got] + lk_fall[got], 1), 1);
+    got = 1;
+    if w_a[b] == 0 { return; }
+    let i: u32 = w_a[b] - 1;
+    if i < w_a[b + 1] { w_a[b + 1] = i; }
+    if i >= w_a[b + 1] + rows_n { w_a[b + 1] = i - rows_n + 1; }
+  }
+  proc paint_control(w: u32, kind: u32, brush: u32) {
+    let x: u32 = dc_v(D_X);
+    let y: u32 = dc_v(D_Y);
+    let cw: u32 = w_cw[w];
+    let ch: u32 = w_ch[w];
+    let b: u32 = w << 3;
+    let off: u1 = style(w, WS_DISABLED);
+    let paper: u32 = is_kind(brush, O_BRUSH) == 1 ? brush_colour(brush) : (kind == 0 || kind == 1 ? COLOUR[15] : COLOUR[5]);
+    dcs[dc + D_FONT] = w_font[w] == 0 ? object_handle(14) : w_font[w];
+    dcs[dc + D_MODE] = 1;
+    look_of(dc_v(D_FONT));
+    let l: u32 = got;
+    let line: u32 = lk_rise[l] + lk_fall[l];
+    if off == 1 { dcs[dc + D_TEXT] = COLOUR[16]; }
+    window_text(3, w);
+    if kind == 0 {
+      let s: u4 = w_style[w][3:0];
+      without_marks(3);
+      if s == 7 {
+        // A frame around others, with a title.
+        let top: u32 = y + (line >> 1);
+        edges(x, top, x + cw, y + ch, 1, COLOUR[16], COLOUR[20]);
+        edges(x + 1, top + 1, x + cw - 1, y + ch - 1, 1, COLOUR[20], COLOUR[16]);
+        if tn[3] != 0 {
+          start_fill(x + 6, y, text_width(l, 3, 0, tn[3]) + 6, line, COLOUR[15], PATCOPY);
+          text_run(l, 3, 0, tn[3], x + 9, y, 0);
+        }
+        return;
+      }
+      start_fill(x, y, cw, ch, COLOUR[15], PATCOPY);
+      if s < 2 || s == 11 || w_style[w][12] == 1 {
+        let in_n: u1 = w_a[b + 1][0] | (w_style[w][12] & w_a[b][0]);
+        if s == 1 || focus == w { edges(x, y, x + cw, y + ch, 1, 0, 0); edge_pair(x + 1, y + 1, x + cw - 1, y + ch - 1, in_n); }
+        else { edge_pair(x, y, x + cw, y + ch, in_n); }
+        text_in(l, 3, x + 2 + zext(in_n, 32), y + zext(in_n, 32), cw - 4, ch, 0x25, 1);
+        return;
+      }
+      let u: u32 = y + half(ch - 13);
+      let round_n: u1 = s == 4 || s == 9;
+      if round_n == 1 {
+        // Rows of a circle.
+        for i: u32 in 0..12 { let e: u32 = i == 0 || i == 11 ? 4 : (i == 1 || i == 10 ? 2 : (i < 4 || i > 7 ? 1 : 0)); start_fill(x + e, u + i, 12 - e * 2, 1, COLOUR[16], PATCOPY); if i != 0 && i != 11 { start_fill(x + e + 1, u + i, 10 - e * 2, 1, COLOUR[5], PATCOPY); } }
+        if w_a[b] != 0 { start_fill(x + 5, u + 4, 2, 4, 0, PATCOPY); start_fill(x + 4, u + 5, 4, 2, 0, PATCOPY); }
+      } else {
+        start_fill(x, u, 13, 13, COLOUR[5], PATCOPY);
+        edge_pair(x, u, x + 13, u + 13, 1);
+        if w_a[b] != 0 { for i: u32 in 0..7 { start_fill(x + 3 + i, u + (i < 3 ? 5 + i : 9 - i), 1, 3, 0, PATCOPY); } }
+      }
+      text_in(l, 3, x + 17, y, cw - 17, ch, 0x24, 1);
+      if focus == w { edges(x + 15, y + half(ch - line), x + 19 + text_width(l, 3, 0, tn[3]), y + half(ch + line), 1, COLOUR[16], COLOUR[16]); }
+      return;
+    }
+    if kind == 1 {
+      let s: u32 = w_style[w] & 31;
+      if s == 14 && w_a[b + 2] != 0 {
+        let i: u32 = object_at(w_a[b + 2]) << 3;
+        add_job(SRCCOPY | (1 << J_FROM), SCREEN, x, y, o[i + B_W], o[i + B_H], 0);
+        job_more(i >> 3, 0, 0, o[i + B_W], o[i + B_H], 0);
+        return;
+      }
+      if s == 3 { start_fill(x, y, cw, ch, paper, PATCOPY); draw_icon(w_a[b + 2], x, y, 0, 0, 3); return; }
+      if s >= 4 && s < 10 { start_fill(x, y, cw, ch, s == 4 || s == 7 ? 0 : (s == 5 || s == 8 ? 0x808080 : 0xFFFFFF), PATCOPY); return; }
+      start_fill(x, y, cw, ch, paper, PATCOPY);
+      if s >= 16 { edges(x, y, x + cw, y + (s == 16 ? 2 : ch), 1, COLOUR[16], COLOUR[20]); return; }
+      if w_style[w][7] == 0 { without_marks(3); }
+      text_in(l, 3, x, y, cw, ch, (s == 1 ? 1 : (s == 2 ? 2 : 0)) | (s < 3 ? 0x10 : 0x20) | (w_style[w][9] == 1 ? 0x24 : 0), 1);
+      return;
+    }
+    if kind == 2 {
+      start_fill(x, y, cw, ch, paper, PATCOPY);
+      if w_style[w][5] == 1 { for i: u32 in 0..TEXT { if i < tn[3] { t[TEXT * 3 + i] = 42; } } }
+      text_in(l, 3, x + 3, y + 1, cw - 6, ch - 2, w_style[w][2] == 1 ? 0x10 : 0x20, 1);
+      let from: u32 = min(min(w_a[b], w_a[b + 2]), tn[3]);
+      let to: u32 = min(max(w_a[b], w_a[b + 2]), tn[3]);
+      if from != to && focus == w && w_style[w][2] == 0 {
+        let e: u32 = x + 3 + text_width(l, 3, 0, from);
+        start_fill(e, y + 1, text_width(l, 3, from, to - from), line, COLOUR[13], PATCOPY);
+        dcs[dc + D_TEXT] = COLOUR[14];
+        text_run(l, 3, from, to - from, e, y + 1, 0);
+      }
+      if focus == w && w_style[w][2] == 0 { start_fill(x + 3 + text_width(l, 3, 0, min(w_a[b], tn[3])), y + 1, 1, line, 0, PATCOPY); }
+      return;
+    }
+    if kind == 3 {
+      start_fill(x, y, cw, ch, paper, PATCOPY);
+      for i: u32 in 0..64 {
+        let n: u32 = w_a[b + 1] + i;
+        if n < w_a[b + 2] && i * line < ch {
+          let e: u32 = list_item(w, n);
+          let several: u1 = w_style[w][3] | w_style[w][11];
+          let on_n: u1 = several == 1 ? li_on[e] : w_a[b] == n + 1;
+          if on_n == 1 { start_fill(x, y + i * line, cw, line, COLOUR[13], PATCOPY); }
+          dcs[dc + D_TEXT] = on_n == 1 ? COLOUR[14] : COLOUR[8];
+          load_text(3, li_text[e], 1);
+          text_run(l, 3, 0, tn[3], x + 2, y + i * line, 0);
+        }
+      }
+      return;
+    }
+    // A box whose list opens.
+    start_fill(x, y, cw, ch, off == 1 ? COLOUR[15] : paper, PATCOPY);
+    edge_pair(x, y, x + cw, y + ch, 1);
+    if w_a[b] != 0 { load_text(3, li_text[list_item(w, w_a[b] - 1)], 1); }
+    text_run(l, 3, 0, tn[3], x + 5, y + half(ch - line), 0);
+    let u: u32 = x + cw - 18;
+    start_fill(u, y + 2, 16, ch - 4, COLOUR[15], PATCOPY);
+    edge_pair(u, y + 2, u + 16, y + ch - 2, 0);
+    for i: u32 in 0..4 { start_fill(u + 5 + i, y + (ch >> 1) - 1 + i, 7 - i * 2, 1, 0, PATCOPY); }
+  }
+}

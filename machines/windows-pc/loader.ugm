@@ -1,0 +1,461 @@
+// Loads the program and the libraries that come with it: files in the Portable Executable format, as Microsoft describes
+// it. A file's parts are put where its header says, or, when that place is taken, elsewhere, with every address in it that
+// its list of relocations names moved as far. Then each function that it imports is found: one of Windows, by its name in
+// api.ugm, or one that another of the program's libraries exports.
+
+extend windows_pc {
+  const MODULES: u32 = 64;     // 0 is the program itself
+  mem m_state: u3[MODULES];
+  const M_NONE: u3 = 0;
+  const M_WANTED: u3 = 1;      // its file is known
+  const M_PLACED: u3 = 2;      // it lies in memory
+  const M_LINKED: u3 = 3;      // the functions that it imports are found
+  const M_READY: u3 = 4;       // it was told that it is used
+  mem m_file: u32[MODULES];
+  mem m_base: u32[MODULES];
+  mem m_size: u32[MODULES];
+  mem m_entry: u32[MODULES];
+  mem m_uses: u32[MODULES];
+  reg modules_n: u32;
+  const LIBRARY: u32 = 0x70300000;             // the handle of Windows' library n is LIBRARY + n * 65536
+
+  fn header(base: u32) -> u32 { return base + g32(base + 0x3C); }
+  // Part n of a module's list of parts: where it is, or 0 (1: resources, 5: relocations, 9: what each thread has of its own).
+  fn module_part(base: u32, n: u32) -> u32 {
+    let h: u32 = header(base);
+    let a: u32 = n < g32(h + 116) ? g32(h + 120 + (n << 3)) : 0;
+    return a == 0 ? 0 : base + a;
+  }
+
+  // The library of Windows with the name in text s, with or without .dll, or 64.
+  fn library_named(s: u32) -> u32 {
+    let b: u32 = s << 10;
+    var n: u32 = tn[s];
+    var from: u32 = 0;
+    for i: u32 in 0..TEXT { if i < n { if t[b + i] == 92 || t[b + i] == 47 { from = i + 1; } } }
+    if n >= 4 { if t[b + n - 4] == 46 && upper(t[b + n - 3]) == 68 && upper(t[b + n - 2]) == 76 && upper(t[b + n - 1]) == 76 { n = n - 4; } }
+    for i: u32 in 0..64 {
+      if i >= libs_n { return 64; }
+      let q: u32 = zext(lib_name[i], 32);
+      var same: u1 = 1;
+      for j: u32 in 0..32 {
+        if same == 1 && from + j <= n {
+          if zext(API_TEXT[q + j], 16) != (from + j == n ? 58 : upper(t[b + from + j])) { same = 0; }
+        }
+      }
+      if same == 1 { return i; }
+    }
+    return 64;
+  }
+  // The module of the program's whose file has the name in text s, or MODULES.
+  fn module_named(s: u32) -> u32 {
+    for i: u32 in 0..MODULES { if i >= modules_n { return MODULES; } if m_state[i] != M_NONE { if file_named(m_file[i], s) == 1 { return i; } } }
+    return MODULES;
+  }
+  // Whether the name of file i is that in text s, to which .dll may be missing.
+  fn file_named(i: u32, s: u32) -> u1 {
+    let b: u32 = s << 10;
+    var from: u32 = 0;
+    for j: u32 in 0..TEXT { if j < tn[s] { if t[b + j] == 92 || t[b + j] == 47 { from = j + 1; } } }
+    let a: u32 = f_name[i] + name_from(i);
+    let n: u32 = f_name[i] + zext(f_name_n[i], 32) - a;
+    let m: u32 = tn[s] - from;
+    if f_name_n[i] == 0 || (n != m && n != m + 4) { return 0; }
+    for j: u32 in 0..256 { if j < m { if zext(upper8(names[a + j]), 16) != upper(t[b + from + j]) { return 0; } } }
+    if n == m { return 1; }
+    for j: u32 in 0..TEXT { if j < tn[s] { if j >= from && t[b + j] == 46 { return 0; } } }
+    return names[a + m] == 46;
+  }
+  // The program's file with the name in text s: in the folder of the program, or anywhere. FILES_N: there is none.
+  fn library_file(s: u32) -> u32 {
+    var found: u32 = FILES_N;
+    let home: u32 = name_from(main_file);
+    for i: u32 in 0..FILES_N {
+      if i >= files_n { return found; }
+      if file_named(i, s) == 1 {
+        if name_from(i) == home { return i; }
+        found = i;
+      }
+    }
+    return found;
+  }
+  proc want_module(i: u32) {   // got is its number, or MODULES
+    var n: u32 = MODULES;
+    for j: u32 in 0..MODULES { if n == MODULES && m_state[j] == M_NONE { n = j; } }
+    got = n;
+    if n == MODULES { return; }
+    m_file[n] = i;
+    m_state[n] = M_WANTED;
+    m_uses[n] = 1;
+    if n >= modules_n { modules_n = n + 1; }
+  }
+
+  // ----- the steps of loading ---------------------------------------------------------------------------------------
+
+  reg l_m: u32;                // the module that is worked on
+  reg l_part: u4;
+  const L_IDLE: u4 = 0;
+  const L_BROUGHT: u4 = 1;
+  const L_PARTS: u4 = 2;
+  const L_MOVED: u4 = 3;
+  const L_NEEDS: u4 = 4;
+  const L_LINKS: u4 = 5;
+  reg l_at: u32;               // how far that is
+  reg l_thunk: u32;            // the next of the functions imported: its name,
+  reg l_slot: u32;             // and where its address goes
+  reg l_library: u32;          // the library that they are from: 64 and more: a module
+  reg l_by: u32;               // how far a module lies from where its header has it
+  reg loaded: u2;              // 1: nothing is left to load; 2: a library is missing
+  reg lost: u32;               // the address of its name
+  const UNKNOWN: u32 = 1024;
+  mem unknown: u32[UNKNOWN];   // the names of the functions that the program imports and that are not here
+  reg unknown_n: u32;
+  fn d32(a: u32) -> u32 { return cat(disk[a + 3], disk[a + 2], disk[a + 1], disk[a]); }
+
+  proc load_step() {
+    match l_part {
+      L_IDLE => {
+        for i: u32 in 0..MODULES {
+          if i < modules_n {
+            if m_state[i] == M_WANTED {
+              l_m = i;
+              l_part = L_BROUGHT;
+              bring(m_file[i]);
+              return;
+            }
+          }
+        }
+        for i: u32 in 0..MODULES {
+          if i < modules_n {
+            if m_state[i] == M_PLACED {
+              l_m = i;
+              l_part = L_LINKS;
+              l_at = module_part(m_base[i], 1);
+              l_thunk = 0;
+              if l_at == 0 { m_state[i] = M_LINKED; l_part = L_IDLE; }
+              return;
+            }
+          }
+        }
+        loaded = 1;
+      }
+      L_BROUGHT => {
+        let f: u32 = f_at[m_file[l_m]];
+        let h: u32 = f + d32(f + 0x3C);
+        if disk[f] != 0x4D || d32(h) != 0x4550 || disk[h + 4] != 0x4C || disk[h + 5] != 1 {
+          stop(STOP_FILE);
+          return;
+        }
+        let base: u32 = d32(h + 52);
+        let size: u32 = (d32(h + 80) + 0xFFF) & 0xFFFFF000;
+        take_area(base, size >> 12, PAGE_READY);
+        if got == 0 { take_area(0, size >> 12, PAGE_READY); }
+        if got == 0 { stop(STOP_MEMORY); return; }
+        m_base[l_m] = got;
+        m_size[l_m] = size;
+        m_entry[l_m] = d32(h + 40) == 0 ? 0 : got + d32(h + 40);
+        l_by = got - base;
+        l_at = 0;
+        l_part = L_PARTS;
+        carry(READ, got, f, d32(h + 84));
+      }
+      L_PARTS => {
+        let base: u32 = m_base[l_m];
+        let h: u32 = header(base);
+        if l_at == g16(h + 6) {
+          l_at = module_part(base, 5);
+          l_part = l_at != 0 && l_by != 0 ? L_MOVED : L_NEEDS;
+          if l_part == L_NEEDS { l_at = module_part(base, 1); }
+          return;
+        }
+        let s: u32 = h + 24 + g16(h + 20) + l_at * 40;
+        let has: u32 = g32(s + 8) == 0 ? g32(s + 16) : (g32(s + 8) < g32(s + 16) ? g32(s + 8) : g32(s + 16));
+        let f: u32 = m_file[l_m];
+        if g32(s + 20) < f_size[f] {
+          let left: u32 = f_size[f] - g32(s + 20);
+          carry(READ, base + g32(s + 12), f_at[f] + g32(s + 20), has < left ? has : left);
+        }
+        l_at = l_at + 1;
+      }
+      L_MOVED => {
+        // One page's list of the addresses in it.
+        let base: u32 = m_base[l_m];
+        let n: u32 = g32(l_at + 4);
+        let end: u32 = module_part(base, 5) + g32(header(base) + 120 + 5 * 8 + 4);
+        if l_at >= end || n < 8 {
+          l_part = L_NEEDS;
+          l_at = module_part(base, 1);
+          return;
+        }
+        for i: u32 in 0..2048 {
+          if 8 + (i << 1) < n {
+            let e: u32 = g16(l_at + 8 + (i << 1));
+            if e[15:12] == 3 {
+              let a: u32 = base + g32(l_at) + zext(e[11:0], 32);
+              p32(a, g32(a) + l_by);
+            }
+          }
+        }
+        l_at = l_at + n;
+      }
+      L_NEEDS => {
+        let base: u32 = m_base[l_m];
+        if l_at == 0 || g32(l_at + 12) == 0 {
+          m_state[l_m] = M_PLACED;
+          l_part = L_IDLE;
+          return;
+        }
+        load_text(0, base + g32(l_at + 12), 0);
+        if library_named(0) == 64 && module_named(0) == MODULES {
+          let f: u32 = library_file(0);
+          if f == FILES_N {
+            lost = base + g32(l_at + 12);
+            loaded = 2;
+            return;
+          }
+          want_module(f);
+        }
+        l_at = l_at + 20;
+      }
+      _ => {
+        let base: u32 = m_base[l_m];
+        if l_thunk == 0 {
+          if g32(l_at + 12) == 0 {
+            m_state[l_m] = M_LINKED;
+            l_part = L_IDLE;
+            return;
+          }
+          load_text(0, base + g32(l_at + 12), 0);
+          let n: u32 = library_named(0);
+          l_library = n == 64 ? 64 + module_named(0) : n;
+          l_slot = base + g32(l_at + 16);
+          l_thunk = g32(l_at) == 0 ? l_slot : base + g32(l_at);
+          return;
+        }
+        let v: u32 = g32(l_thunk);
+        if v == 0 {
+          l_thunk = 0;
+          l_at = l_at + 20;
+          return;
+        }
+        find_function(l_library, v[31] == 1 ? zext(v[15:0], 32) : base + v + 2);
+        if got == 0 { unknown_function(v[31] == 1 ? zext(v[15:0], 32) : base + v + 2); }
+        p32(l_slot, got);
+        l_slot = l_slot + 4;
+        l_thunk = l_thunk + 4;
+      }
+    }
+  }
+  // The function with the name at p, or, when p is less than 65536, with that number: got, or 0.
+  proc find_function(library: u32, p: u32) {
+    if library < 64 {
+      got = p < 0x10000 ? gate_numbered(library, p) : gate_named(p);
+    } else {
+      got = export_of(m_base[library - 64], p);
+    }
+  }
+  // A gate for a function that is not here: the program runs until it calls it.
+  proc unknown_function(p: u32) {
+    if unknown_n == UNKNOWN { got = UNKNOWN_GATE; return; }
+    unknown[unknown_n] = p;
+    got = UNKNOWN_GATE + (unknown_n << 4);
+    unknown_n = unknown_n + 1;
+  }
+  // A few libraries are asked for functions by their numbers.
+  fn gate_numbered(library: u32, n: u32) -> u32 {
+    let a: u32 = zext(lib_name[library], 32);
+    let word: u32 = cat(API_TEXT[a], API_TEXT[a + 1], API_TEXT[a + 2], API_TEXT[a + 3]);
+    var f: u16 = 0;
+    match word {
+      0x44534F55 => {                                      // DSOUND
+        match n { 1 => { f = DirectSoundCreate; } 2 => { f = DirectSoundEnumerate; } 11 => { f = DirectSoundCreate8; } _ => {} }
+      }
+      0x434F4D43 => { if n == 17 { f = InitCommonControls; } }       // COMCTL32
+      _ => {}
+    }
+    return f == 0 ? 0 : GATE + (zext(f, 32) << 5);
+  }
+  // What a module exports under the name at p, or, below 65536, under that number.
+  fn export_of(base: u32, p: u32) -> u32 {
+    let e: u32 = module_part(base, 0);
+    if e == 0 { return 0; }
+    var i: u32 = NEVER;
+    if p < 0x10000 {
+      i = p - g32(e + 16);
+    } else {
+      // The names are in the order of their characters.
+      var lo: u32 = 0;
+      var hi: u32 = g32(e + 24);
+      let list: u32 = base + g32(e + 32);
+      for j: u32 in 0..20 {
+        if lo < hi {
+          let mid: u32 = (lo + hi) >> 1;
+          let c: u2 = compare8(p, base + g32(list + (mid << 2)));
+          if c == 0 {
+            i = g16(base + g32(e + 36) + (mid << 1));
+            lo = hi;
+          } else if c == 1 { hi = mid; } else { lo = mid + 1; }
+        }
+      }
+    }
+    if i >= g32(e + 20) { return 0; }
+    let a: u32 = g32(base + g32(e + 28) + (i << 2));
+    return a == 0 ? 0 : base + a;
+  }
+  // Compares two texts of 8-bit characters: 0 equal, 1 the first is less, 2 it is greater.
+  fn compare8(p: u32, q: u32) -> u2 {
+    for i: u32 in 0..4096 {
+      let a: u32 = g8(p + i);
+      let b: u32 = g8(q + i);
+      if a != b { return a < b ? 1 : 2; }
+      if a == 0 { return 0; }
+    }
+    return 0;
+  }
+
+  // ----- the start of the program -----------------------------------------------------------------------------------
+
+  const PEB: u32 = TABLES + 0x1000;
+  const OWN: u32 = TABLES + 0x2000;            // what the program reads: its command, its settings
+  reg own_next: u32 = OWN;
+  // Room for n bytes that the program reads.
+  proc own_room(n: u32) {
+    got = own_next;
+    own_next = own_next + ((n + 3) & 0xFFFFFFFC);
+  }
+  const SETTINGS: u8[176] = [
+    "COMPUTERNAME=UGM", 0, "HOMEDRIVE=C:", 0, "OS=Windows_NT", 0, "PATH=C:", 92, "WINDOWS", 92, "system32;C:", 92, "WINDOWS", 0,
+    "SystemRoot=C:", 92, "WINDOWS", 0, "TEMP=C:", 92, "TEMP", 0, "USERNAME=Player", 0, "windir=C:", 92, "WINDOWS", 0, 0, 0, 0, 0; 24
+  ];
+  reg command_at: u32;         // the command by which the program was started, and the settings: with 8 bits a character
+  reg command_w: u32;          // and with 16
+  reg settings_at: u32;
+  reg settings_w: u32;
+  const SETTINGS_N: u32 = 1024;
+  mem settings: u16[SETTINGS_N];       // each with a 0 after it, and one more 0 at the end
+  reg tls_from: u32;           // what each thread begins with of its own
+  reg tls_n: u32;
+  reg tls_all: u32;
+
+  proc make_tables() {
+    for i: u32 in 0..16 {
+      pages[(TABLES >> 12) + i] = PAGE_READY;
+      pages[(GATE >> 12) + i] = PAGE_GATE;
+      pages[(UNKNOWN_GATE >> 12) + i] = PAGE_GATE;
+      pages[(TRAP_GATE >> 12) + i] = PAGE_GATE;
+    }
+    idt_base = TABLES;
+    idt_lim = 0x7FF;
+    gdt_base = TABLES + 0x800;
+    gdt_lim = 0x3F;
+    for i: u32 in 0..256 {
+      let a: u32 = TRAP_GATE + (i << 4);
+      p32(TABLES + (i << 3), cat(16'h001B, a[15:0]));
+      p32(TABLES + (i << 3) + 4, cat(a[31:16], i == 3 || i == 4 ? 16'hEE00 : 16'h8E00));
+    }
+    // The segments: 1 the code of the exceptions, 3 the program's code, 4 its data, 7 the thread's page.
+    p32(gdt_base + 8, 0x0000FFFF);
+    p32(gdt_base + 12, 0x00CF9B00);
+    p32(gdt_base + 24, 0x0000FFFF);
+    p32(gdt_base + 28, 0x00CFFB00);
+    p32(gdt_base + 32, 0x0000FFFF);
+    p32(gdt_base + 36, 0x00CFF300);
+    for i: u32 in 0..8 {
+      slim[i] = NEVER;
+      sbase[i] = 0;
+      sacc[i] = i == 1 ? 0xCFB : 0xCF3;
+      sr[i] = i == 1 ? 0x1B : (i == 4 ? 0x3B : 0x23);
+    }
+    slim[4] = 0xFFF;
+    sacc[4] = 0x4F3;
+    cr0 = 0x60000031;
+    cpl = 3;
+    o32 = 1;
+    a32 = 1;
+    // The program's command: its path between quotation marks.
+    path_text(0, main_file);
+    let n: u32 = tn[0];
+    own_room(n + 4);
+    command_at = got;
+    own_room(n * 2 + 8);
+    command_w = got;
+    for i: u32 in 0..TEXT {
+      if i < n + 2 {
+        let c: u16 = i == 0 || i == n + 1 ? 34 : t[i - 1];
+        p8(command_at + i, zext(to_ansi(c), 32));
+        p16(command_w + (i << 1), zext(c, 32));
+      }
+    }
+    own_room(SETTINGS_N);
+    settings_at = got;
+    own_room(SETTINGS_N * 2);
+    settings_w = got;
+    for i: u32 in 0..176 { settings[i] = zext(SETTINGS[i], 16); }
+    make_objects();
+    make_screen();
+    start_at = 6;
+  }
+
+  // The first thread: loads the program and its libraries, tells the libraries, and begins the program.
+  proc start_program() {
+    match step {
+      0 => {
+        want_module(main_file);
+        next();
+      }
+      1 => {
+        if loaded == 0 { load_step(); return; }
+        if loaded == 2 { stop(STOP_LIBRARY); return; }
+        loaded = 0;
+        let base: u32 = m_base[0];
+        m_state[0] = M_READY;
+        p32(PEB + 8, base);
+        p32(PEB + 0x18, PROCESS_HEAP);
+        next();
+        // What each thread has of its own.
+        let e: u32 = module_part(base, 9);
+        if e != 0 {
+          tls_from = g32(e);
+          tls_n = g32(e + 4) - g32(e);
+          tls_all = tls_n + g32(e + 16);
+          p32(g32(e + 8), 0);
+          give_tls(0);
+        }
+      }
+      2 => { tell_libraries(); }
+      _ => {
+        r[SP] = g32(teb() + 4) - 0x48;
+        p32(r[SP], GATE + (zext(ExitThread, 32) << 5));
+        ip = m_entry[0];
+        go_on();
+      }
+    }
+  }
+  // Tells each new library that it is used, the one loaded last first. The next step comes when all were told.
+  proc tell_libraries() {
+    for j: u32 in 0..MODULES {
+      let i: u32 = MODULES - 1 - j;
+      if m_state[i] == M_LINKED {
+        m_state[i] = M_READY;
+        if m_entry[i] != 0 {
+          ask_v[0] = m_base[i];
+          ask_v[1] = 1;
+          ask_v[2] = call == StartProgram ? 1 : 0;
+          ask(m_entry[i], 3, step);
+          return;
+        }
+      }
+    }
+    next();
+  }
+  proc give_tls(n: u32) {
+    if tls_all == 0 { return; }
+    take_block(tls_all + 16);
+    let block: u32 = got;
+    let list: u32 = THREAD_PAGES + (n << 12) + 0xF80;
+    p32(list, block);
+    p32(THREAD_PAGES + (n << 12) + 0x2C, list);
+    fill(block + tls_n, 0, tls_all - tls_n);
+    for i: u32 in 0..65536 { if i < tls_n { p8(block + i, g8(tls_from + i)); } }
+  }
+}
