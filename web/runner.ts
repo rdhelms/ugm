@@ -1563,6 +1563,8 @@ async function handle(m: ToRunner): Promise<void> {
       case 'speaker':
         speakers.set(m.name, m.port);
         return;
+      case 'ready':
+        return send({ t: 'ready', of: m.of });
       case 'speed':
         speed = m.factor;
         paceWall = performance.now();
