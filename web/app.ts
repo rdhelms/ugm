@@ -15,10 +15,12 @@ import { isoFiles } from './iso9660.ts';
 import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } from './disks.ts';
 import { Controls, defaultBindings, describeKey, DIRECTIONS, keptBindings, keyName, labelled, type Binding, type Pad } from './controls.ts';
 import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
-import { lensView, type Related } from './lensview.ts';
-import { download, inflated, ungzipped, unzipFile, zip, zipNames } from './zip.ts';
+import { lensView, type Meanings, type Related } from './lensview.ts';
+import { download, inflated, ungzipped, unzip, unzipFile, zip, zipNames } from './zip.ts';
 import { EXTENSION, holdsSaves, pack, readSaves, unpack, writeSaves, type Content as SavedContent, type Packed } from './saves.ts';
-import { hashOf, holdsChanges, LONGEST, NAME_LENGTH, sameChanges, sentIn, type Changed, type Sent } from './changed.ts';
+import { hashOf, holdsChanges, NAME_LENGTH, sameChanges, sentIn, type Changed, type Sent } from './changed.ts';
+import { gameIn, hashOfGame, holdsGame } from './given.ts';
+import { LONGEST } from './links.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
 import { claimsUrl, comparedInFull, comparedShort, labelsFor, pictureOf, playAddress, readyToPlay, type About, type Described, type ListedGame, type Listing, type Pictures, type SentSetups, type Shelf } from './listing.ts';
 import type { Pos } from '../src/syntax.ts';
@@ -58,8 +60,8 @@ type Version = { id: string; changed: Changed };
 // game: the person's game that is played, or null.
 type Opened = { game: Game | null; sources: Source[]; lensFiles: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content; lenses: Lenses };
 // A description the person is making or changing, kept in this browser: its files (.ugm sources and lenses.json
-// files), the root to open, and the original content it came with.
-type Work = { id: string; name: string; files: Source[]; root: string | null; content: Content; updated: number };
+// files), the root to open, and the original content it came with. given: whether it came by a link (given.ts).
+type Work = { id: string; name: string; files: Source[]; root: string | null; content: Content; updated: number; given?: true };
 type KeptMod = { name: string; saved: number; mod: Mod };
 type Kept = { saved: number; state: SaveState; picture?: Picture };
 
@@ -86,6 +88,7 @@ const keyOf = {
   // What a medium held before it was made anew, by its SHA-256, for the save states that were made with it.
   before: (o: Place, sha: string) => within(o, `before/${sha}`),
   work: (id: string) => `work/${id}`,
+  workPicture: (id: string) => `work-picture/${id}`,
   mods: (machine: string) => `mod/${machine}/`,
   // A file of a setups.json, by its SHA-256, as the person supplied it; the folder and command of a setup, by its root's
   // component (whatever values the root gives its parameters).
@@ -206,14 +209,19 @@ function openPanel(id: string): HTMLDetailsElement {
 // Under the name of a description from the repository: whether it is made in UGM or what it was compared with, or for a
 // game, the machine that plays it; with a link to the machine's claims page, which says whether each claim is checked at
 // the site's commit. What its claims state in full is where the person looks inside. A description the person made or
-// opened from a file has no line.
+// opened from a file has no line, but for one that is kept in this browser (Work).
 function showTested(sources: Source[], game: Game | null): void {
   const m = [...descriptions.values()].find((x) => x.sources === sources);
   const line = el('tested');
   const full = el('accuracy');
-  line.hidden = m === undefined;
+  line.hidden = m === undefined && !work;
   full.hidden = m === undefined || m.original;
-  if (!m) return line.replaceChildren();
+  if (work) {
+    const share = make('button', { className: 'link', textContent: 'Name it or share it' });
+    share.onclick = () => openPanel('work-panel').scrollIntoView({ block: 'nearest' });
+    line.replaceChildren(...(work.given ? ['Someone made this game in UGM and gave you a link to it.'] : ['Yours, kept in this browser as you change it. ', share]));
+  }
+  if (!m) return work ? undefined : line.replaceChildren();
   const results = (words: string) => (m.claims.length > 0 ? [' ', make('a', { href: claimsUrl(m.name) }, words)] : []);
   if (game && game.setup !== '') line.replaceChildren(`On the ${m.about.name.replace(/^The /, '')}.`, ...results('The machine’s test results'));
   else line.replaceChildren(m.original ? 'Made in UGM.' : `${comparedShort(m.claims)}.`, ...results('Test results'));
@@ -2593,6 +2601,7 @@ window.addEventListener('drop', (e) => {
 let leaving: { then: () => void; pictureKept: Promise<void>; at?: Game } | null = null;
 const began = (): boolean => Number(el('status').dataset.tick ?? 0) > 0;
 function leaveGame(then: () => void = () => {}): void {
+  if (work) return void keepPicture().then(then, then);
   if (!opened?.game || !began() || together.plan || !sameChanges(applied?.mod ?? null, opened.game.changed?.mod ?? null)) return then();
   leaving = { then, pictureKept: keepPicture() };
   post({ t: 'snapshot', left: true });
@@ -2625,8 +2634,9 @@ async function showPicture(canvas: HTMLCanvasElement, p: Picture): Promise<void>
   canvas.getContext('2d')!.drawImage(image, 0, 0);
 }
 async function keepPicture(game = opened?.game): Promise<void> {
-  const picture = game && await pictureNow();
-  if (picture) await store.put(keyOf.picture(game.id), picture);
+  const key = game ? keyOf.picture(game.id) : work && keyOf.workPicture(work.id);
+  const picture = key && await pictureNow();
+  if (picture) await store.put(key, picture);
 }
 type Picture = { image: Blob; across: number; down: number };
 const PICTURE_MS = 10_000;
@@ -2638,7 +2648,7 @@ document.addEventListener('visibilitychange', () => {
 });
 const LEAVE_MS = 2000; // the longest that leaving waits for the state and the picture to be kept
 for (const a of document.querySelectorAll<HTMLAnchorElement>('a.back')) a.onclick = (e) => {
-  if (!opened?.game || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (!(opened?.game || work) || e.ctrlKey || e.metaKey || e.shiftKey) return;
   e.preventDefault();
   const go = () => { location.href = a.href; };
   const late = setTimeout(go, LEAVE_MS);
@@ -2900,9 +2910,14 @@ function openWork(w: Work): void {
   workFile = Math.max(0, w.root === null ? 0 : w.files.findIndex((f) => described.test(f.text)));
   el('make-start').hidden = true;
   el('make-work').hidden = false;
-  openPanel('make-panel');
+  el('work-panel').hidden = false;
+  // A game with content of its own is made by drawing it first; what has none is its code.
+  if (w.content === null) openPanel('make-panel');
   openPanel('lens-panel');
+  if (w.given) showView('play');
   el<HTMLInputElement>('work-name').value = w.name;
+  el('work-link-row').hidden = true;
+  el('work-said').hidden = true;
   steps.length = 0;
   stepAt = -1;
   remember('open');
@@ -2914,6 +2929,7 @@ function leaveWork(): void {
   work = null;
   el('make-start').hidden = false;
   el('make-work').hidden = true;
+  el('work-panel').hidden = true;
   showView('play');
 }
 
@@ -3105,6 +3121,8 @@ el('work-name').onchange = () => {
   if (!work) return;
   work.name = el<HTMLInputElement>('work-name').value.trim() || work.name;
   el('name').textContent = work.name;
+  document.title = `${work.name} · Play · UGM`;
+  el('work-link-row').hidden = true;
   saveWork();
 };
 el('work-run').onclick = () => runWork();
@@ -3171,6 +3189,40 @@ el('work-export').onclick = async () => {
   if (w) download(`${slug(w.name)}.zip`, await exportGame(w), 'application/zip');
 };
 
+// ----- making: a game given to someone by a link (given.ts) -----------------------------------------------------------
+
+// The description of the site's that a work was made from, by the directory that its files are in, and its bytes, in an order
+// that the maker's browser and the reader's share; null when the site has none.
+const madeFrom = (w: Work): string | null => directoriesOf([lensFilesOf(w)[0] ?? w.files[0]])[0] ?? null;
+async function bytesOfDescription(name: string): Promise<Uint8Array[]> {
+  const enc = new TextEncoder();
+  const m = await describedOf(listingOf(name));
+  return [...[...m.sources, ...(m.lenses ? [m.lenses] : [])].map((f) => enc.encode(f.text)),
+    ...Object.values(m.content?.storages ?? {}).map((c) => fromBase64(c.base64)), enc.encode((await licences()).licence)];
+}
+async function shareWork(): Promise<void> {
+  const w = work;
+  if (!w) return;
+  const from = madeFrom(w);
+  const hash = await hashOfGame(await exportGame(w), from, from === null ? [] : await bytesOfDescription(from));
+  const link = `${location.origin}${location.pathname}${hash}`;
+  if (link.length > LONGEST) return saidOf('work', 'This game is too large for a link. Export it as a file, and send that.');
+  const broken = el('check').dataset.state === 'error' ? ' Its code has an error now, so the game does not start as it is: see Edit the code.' : '';
+  await showLink('work', link, w.name, `Whoever opens it plays ${w.name} as it is now, and can change a copy of their own. The game is in the link itself, and UGM’s site keeps nothing of it.${broken}`);
+}
+el('work-share').onclick = () => void shareWork().catch((e: Error) => saidOf('work', `The link can’t be made: ${e.message}`));
+
+// Plays the game of a link, which this browser keeps from then on. A link opened again goes on with what is kept.
+async function playGiven(hash: string): Promise<void> {
+  const { from, archive } = await gameIn(hash);
+  if (from !== null && !machines.some((m) => m.name === from)) throw new Error('this UGM does not have the game that it was made from');
+  const bytes = archive(from === null ? [] : await bytesOfDescription(from));
+  const id = sha256(bytes).slice(0, 16);
+  const { files, comment } = await unzip(bytes);
+  const w = await store.get<Work>(keyOf.work(id)) ?? { ...importGame('A game', files, comment), id, given: true as const };
+  await keepAndOpen(w);
+}
+
 // ----- making: a game as one file -----------------------------------------------------------------------------------
 
 // A game the person makes, as one zip archive that anyone can open in Play: its .ugm sources and lenses.json files at
@@ -3219,11 +3271,14 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(s);
 }
 
+// Content for the person to change, apart from the description's, which stays as it is.
+const ownContent = (c: Content): Content => c && structuredClone(c);
+
 // A new game of the person's own, as a copy of a template (listing.ts `About.template`).
 async function startFrom(template: Listing): Promise<void> {
   const t = await describedOf(template);
   const w: Work = { id: randomId(), name: `My game from ${t.about.name}`, files: [...t.sources, ...(t.lenses ? [t.lenses] : [])].map((f) => ({ ...f })),
-    root: t.roots[0], content: t.content && { root: t.content.root, storages: { ...t.content.storages } }, updated: Date.now() };
+    root: t.roots[0], content: ownContent(t.content), updated: Date.now() };
   await store.put(keyOf.work(w.id), w);
   history.replaceState(null, '', `?work=${w.id}`);
   openWork(w);
@@ -3250,16 +3305,20 @@ el('work-delete').onclick = async () => {
   }
   if (saveTimer !== null) clearTimeout(saveTimer);
   unsaved = null;
-  await store.remove(keyOf.work(work.id));
+  const { id } = work;
+  work = null; // of which nothing more is kept
+  await store.remove(keyOf.work(id));
+  await store.remove(keyOf.workPicture(id));
   location.href = location.pathname;
 };
 el('make-copy').onclick = async () => {
   const o = opened ?? (opening && { ...opening, root: null });
   if (!o) return;
-  const w: Work = { id: randomId(), name: `${o.label} copy`, files: [...o.sources, ...o.lensFiles].map((f) => ({ ...f })), root: o.root, content: o.content, updated: Date.now() };
+  const w: Work = { id: randomId(), name: `${o.label} copy`, files: [...o.sources, ...o.lensFiles].map((f) => ({ ...f })), root: o.root, content: ownContent(o.content), updated: Date.now() };
   await store.put(keyOf.work(w.id), w);
   history.replaceState(null, '', `?work=${w.id}`);
   openWork(w);
+  openPanel('make-panel');
   comesToCode = true;
   toCode();
 };
@@ -3327,7 +3386,19 @@ function onContents(base: Record<string, Uint8Array>, current: Record<string, Ui
   const sel = el<HTMLSelectElement>('lens');
   const keep = sel.value;
   sel.replaceChildren(...lenses.lenses.map((l) => make('option', { value: l.name, textContent: l.name })));
-  if (lenses.lenses.some((l) => l.name === keep)) sel.value = keep;
+  sel.value = same && lenses.lenses.some((l) => l.name === keep) ? keep : opensOn(lenses, lensState.edited);
+  // A few are all in sight; many are in a list.
+  const few = lenses.lenses.length <= MOST_CHIPS;
+  el('lens-choice').hidden = few;
+  el('lens-chips').hidden = !few;
+  el('lens-chips').replaceChildren(...(few ? lenses.lenses : []).map((l) => {
+    const b = make('button', { type: 'button', className: 'toggle-chip', dataset: { lens: l.name } }, l.name);
+    b.onclick = () => {
+      sel.value = l.name;
+      renderLens();
+    };
+    return b;
+  }));
   if (showingLive()) {
     liveState = null;
     post({ t: 'read' });
@@ -3338,6 +3409,27 @@ function onContents(base: Record<string, Uint8Array>, current: Record<string, Ui
   void renderMods();
   toCode();
   comesToCode = false;
+}
+
+const MOST_CHIPS = 16;
+// The lens to open on: of those that show something, the one that is made of the most others, such as a level, which is made
+// of tiles, which are made of colours; else the first.
+function opensOn({ lenses }: Lenses, contents: Contents): string {
+  const depth = (l: Lens): number => {
+    const of = lenses.find((x) => x.name === l.indexes);
+    return of ? 1 + depth(of) : 0;
+  };
+  const shows = (v: Value): boolean => (Array.isArray(v) ? v.some(shows) : typeof v === 'object' ? Object.values(v).some(shows) : v !== 0 && v !== '');
+  const best = [...lenses].sort((a, b) => depth(b) - depth(a)).find((spec) => {
+    const c = contents.get(targetKey(spec.target));
+    if (!c?.some((b) => b !== 0)) return false;
+    try {
+      return shows(decode(fix(spec, { lenses } as Lenses, (k) => contents.get(k)), c));
+    } catch {
+      return false; // it is placed by content that does not place it yet
+    }
+  });
+  return (best ?? lenses[0])?.name ?? '';
 }
 
 // The running machine's content of every lens target, as last read, and as it was when read (to mark changes).
@@ -3357,6 +3449,8 @@ function onLive(contents: Record<string, Uint8Array>): void {
 function renderLens(): void {
   const st = lensState;
   const spec = lensOf(el<HTMLSelectElement>('lens').value);
+  for (const b of el('lens-chips').querySelectorAll<HTMLElement>('button')) b.setAttribute('aria-pressed', String(b.dataset.lens === spec?.name));
+  el('lens-about').hidden = ownOnly();
   const live = showingLive();
   el('mod-tools').hidden = ownOnly();
   el('live-note').hidden = !live;
@@ -3401,7 +3495,11 @@ function renderLens(): void {
     if (!decoded.has(name)) decoded.set(name, decode(l, c));
     return { lens: l, value: decoded.get(name)! };
   };
-  el('lens-editor').replaceChildren(lensView(lens, decode(lens, shown.get(key)!), decode(lens, before.get(key)!), set, pages, related));
+  const meanings: Meanings = (name) => {
+    const says = st.lenses.lenses.find((l) => l.one_per === name && 'array' in l.view && 'enum' in l.view.of);
+    return says ? (related(says.name)?.value as Value[] | undefined)?.map(String) ?? null : null;
+  };
+  el('lens-editor').replaceChildren(lensView(lens, decode(lens, shown.get(key)!), decode(lens, before.get(key)!), set, pages, related, meanings));
 }
 
 // Puts new content for a lens target where the editor shows it: into the person's changes (or, in a game they are
@@ -3627,9 +3725,39 @@ el('unkept-go').onclick = () => {
   el('mod-name').focus();
 };
 el('mod-name').addEventListener('input', showKeep);
-function saidOfChanges(text: string): void {
-  el('change-said').hidden = false;
-  el('change-said').textContent = text;
+// A panel that gives the person a link says so in its own line, and shows the link in its own row: `change` (the changes to a
+// game) and `work` (a game that they make).
+type Shares = 'change' | 'work';
+function saidOf(where: Shares, text: string): void {
+  el(`${where}-said`).hidden = false;
+  el(`${where}-said`).textContent = text;
+}
+const saidOfChanges = (text: string): void => saidOf('change', text);
+async function showLink(where: Shares, link: string, title: string, opens: string): Promise<void> {
+  el(`${where}-link-row`).hidden = false;
+  const field = el<HTMLInputElement>(`${where}-link`);
+  field.value = link;
+  field.dataset.title = title;
+  el(`${where}-send`).hidden = !('share' in navigator);
+  const copied = await copyLink(where);
+  saidOf(where, `${copied ? 'The link is copied.' : 'Here is the link.'} ${opens}${link.length > 2000 ? ` It is ${link.length.toLocaleString()} characters long, and some programs cut long links: try it once you have sent it.` : ''}`);
+}
+async function copyLink(where: Shares): Promise<boolean> {
+  const field = el<HTMLInputElement>(`${where}-link`);
+  try {
+    await navigator.clipboard.writeText(field.value);
+    return true;
+  } catch { // the browser did not let the page do it by itself
+    field.select();
+    return false;
+  }
+}
+for (const where of ['change', 'work'] as const) {
+  el(`${where}-copy`).onclick = () => void copyLink(where).then((copied) => saidOf(where, copied ? 'The link is copied.' : 'This browser does not let the page copy it. It is selected, so you can copy it.'));
+  el(`${where}-send`).onclick = () => {
+    const { value, dataset } = el<HTMLInputElement>(`${where}-link`);
+    void navigator.share({ title: dataset.title, url: value }).catch(() => {}); // the person chose not to
+  };
 }
 
 // Puts the open game with the person's changes among their games, with a copy of its saves, or keeps the changes in the
@@ -3684,32 +3812,11 @@ async function shareChanges(): Promise<void> {
   const at = served !== undefined ? playAddress(machine, served) : game && game.setup !== '' ? '' : playAddress(machine);
   const link = `${location.origin}${location.pathname}${at}${await hashOf(sent)}`;
   if (link.length > LONGEST) return saidOfChanges('These changes are too many for a link. Save them as a mod, export it, and send the file.');
-  el('change-link-row').hidden = false;
-  const field = el<HTMLInputElement>('change-link');
-  field.value = link;
-  field.dataset.title = `${sent.game}: ${name}`;
-  el('change-send').hidden = !('share' in navigator);
   const opens = served !== undefined || !game || game.setup === '' ? `Whoever opens it plays ${sent.game} with your changes.` : `Whoever opens it is asked for their own copy of ${sent.game}, and plays it with your changes.`;
-  const copied = await copyLink();
-  saidOfChanges(`${copied ? 'The link is copied.' : 'Here is the link.'} ${opens} The changes are in the link itself, and UGM’s site keeps nothing of them.${link.length > 2000 ? ` It is ${link.length.toLocaleString()} characters long, and some programs cut long links: try it once you have sent it.` : ''}`);
-}
-async function copyLink(): Promise<boolean> {
-  const field = el<HTMLInputElement>('change-link');
-  try {
-    await navigator.clipboard.writeText(field.value);
-    return true;
-  } catch { // the browser did not let the page do it by itself
-    field.select();
-    return false;
-  }
+  await showLink('change', link, `${sent.game}: ${name}`, `${opens} The changes are in the link itself, and UGM’s site keeps nothing of them.`);
 }
 el('change-keep').onclick = () => void keepChanges().catch((e: Error) => showError(notOpened(e)));
 el('change-share').onclick = () => void shareChanges().catch((e: Error) => saidOfChanges(`The link can’t be made: ${e.message}`));
-el('change-copy').onclick = () => void copyLink().then((copied) => saidOfChanges(copied ? 'The link is copied.' : 'This browser does not let the page copy it. It is selected, so you can copy it.'));
-el('change-send').onclick = () => {
-  const { value, dataset } = el<HTMLInputElement>('change-link');
-  void navigator.share({ title: dataset.title, url: value }).catch(() => {}); // the person chose not to
-};
 
 // Plays the game of a link with its changes: at once when UGM serves it or this browser has its files; otherwise the library
 // asks the person to open their copy of it. Returns whether it plays.
@@ -3749,7 +3856,7 @@ async function playSent({ game, machine, served, files, changed }: Sent): Promis
   el('sent-machine').textContent = listing.about.name;
   return false;
 }
-window.addEventListener('hashchange', () => { if (holdsChanges(location.hash)) location.reload(); });
+window.addEventListener('hashchange', () => { if (holdsChanges(location.hash) || holdsGame(location.hash)) location.reload(); });
 
 async function renderMods(): Promise<void> {
   const st = lensState;
@@ -4041,13 +4148,14 @@ function offeredCard({ game, machine }: { game: Offered; machine: Listing }): HT
 
 // A card for a description the person keeps in this browser.
 function workCard(w: Work): HTMLLIElement {
-  const sources = w.files.filter((f) => !isLensFile(f)).length;
+  const picture = make('canvas', { className: 'card-picture', width: 0, height: 0 });
+  void store.get<Picture>(keyOf.workPicture(w.id)).then((p) => p && showPicture(picture, p)).catch(() => {}); // as for a game (gameCard)
   return make('li', {}, make('a', { className: 'card', href: `?work=${encodeURIComponent(w.id)}` },
-    make('span', { className: 'kicker original' }, 'Kept in this browser'),
+    make('span', { className: 'card-frame', ariaHidden: 'true' }, picture),
+    make('span', { className: 'kicker original' }, w.given ? 'From a link' : 'Made by you'),
     make('h3', {}, w.name),
-    make('span', { className: 'card-roots' }, `${w.root ?? 'no root chosen'} · ${sources} ${sources === 1 ? 'source' : 'sources'}`),
-    make('span', { className: 'card-meta' }, `Changed ${new Date(w.updated).toLocaleString()}`),
-    make('span', { className: 'card-go', ariaHidden: 'true' }, 'Edit →')));
+    make('span', { className: 'card-meta' }, `${w.given ? 'Kept' : 'Changed'} ${new Date(w.updated).toLocaleString()}`),
+    make('span', { className: 'card-go', ariaHidden: 'true' }, w.given ? 'Play →' : 'Go on making it →')));
 }
 
 // The shelves of the library, in order (listing.ts says which shelf a description stands on).
@@ -4119,7 +4227,7 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
     if (w) works.push(w);
   }
   works.sort((a, b) => b.updated - a.updated);
-  const start = shelf('make-game', 'Make a game', 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in this browser, and you decide who else gets it.',
+  const start = shelf('make-game', 'Make a game', 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in this browser, and you can give it to a friend by a link.',
     make('ul', { className: 'cards' }, ...machines.filter((m) => m.about.template).map(templateCard)),
     make('p', { className: 'actions' }, make('label', { className: 'button small', htmlFor: 'file' }, 'Open a game file…')));
   const played = await Promise.all((await games()).map(async (g) => ({ g, lacks: await hasFilesOrNone(g) })));
@@ -4137,7 +4245,7 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
   const machinesOf = (k: Shelf) => machinesShelf(k, SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template));
   showShelves([
     ...yours,
-    ...shelfOf('your-work', 'Your work', 'Games and copies you’ve made. They’re saved in this browser.', works, workCard),
+    ...shelfOf('your-work', 'Your work', 'Games that you’ve made, or that someone made and gave you. They’re kept in this browser.', works, workCard),
     ...shelfOf('ready', SHELF_TEXT.ready.title, SHELF_TEXT.ready.note, readyToPlay(machines), ({ machine, game }) => (game ? servedCard({ game, machine }) : card(machine))),
     ...shelfOf('free', 'Free to download', 'The owners of these games let anyone download them from the page that opens. Come back with the file, and open it here.',
       machines.flatMap((machine) => machine.offered.map((game) => ({ game, machine }))), offeredCard),
@@ -4166,8 +4274,9 @@ const plays = played && machines.find((m) => m.name === played.machine);
 const keptWork = askedWork === null ? undefined : await store.get<Work>(keyOf.work(askedWork));
 try {
   // A link that cannot be read or played says why, over the game or the library that its address opens.
+  const given = holdsGame(location.hash) && await playGiven(location.hash).then(() => true, (e: Error) => { notPut = `The game in this link can’t be played: ${e.message}.`; });
   const sent = holdsChanges(location.hash) && await sentIn(location.hash).then(playSent).catch((e: Error) => { notPut = `The changes in this link can’t be played: ${e.message}.`; });
-  if (sent) { /* it plays */ } else if (keptWork) {
+  if (given || sent) { /* it plays */ } else if (keptWork) {
     await learnAbouts(keptWork.files);
     openWork(keptWork);
   } else if (template) await startFrom(template);

@@ -235,8 +235,10 @@
       <details id="lens-panel" class="panel" hidden>
         <summary><span id="lens-title">Change this game</span> <small>Its pictures, levels, colours and numbers</small></summary>
         <p id="lens-note-mod" class="note">Edit this game's content, like its pictures and numbers. Your changes are put in when the game starts: choose Run with changes to see them.</p>
-        <p id="lens-note-own" class="note" hidden>Draw this game’s tiles, paint its levels and set its colours and numbers. Each change is saved in your game and shows in it at once.</p>
-        <p class="row"><label class="field">What to change <select id="lens"></select></label> <button id="lens-undo" class="button small" title="Ctrl+Z" disabled>Undo</button> <button id="lens-redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button> <span id="lens-about" class="muted mono"></span></p>
+        <p id="lens-note-own" class="note" hidden>Choose what to change, then draw, paint or type. Each change is kept in your game and shows in it at once.</p>
+        <!-- What there is to change: a button for each when they are few, and a list when they are many (app.ts, onContents). -->
+        <div id="lens-chips" class="toggles" role="group" aria-label="What to change" hidden></div>
+        <p class="row"><label id="lens-choice" class="field">What to change <select id="lens"></select></label> <button id="lens-undo" class="button small" title="Ctrl+Z" disabled>Undo</button> <button id="lens-redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button> <span id="lens-about" class="muted mono"></span></p>
         <p id="lens-source-row" class="row"><label class="field">Show <select id="lens-source">
           <option value="start" selected>the content the machine starts with</option>
           <option value="live">the running machine</option>
@@ -325,13 +327,9 @@
         </div>
         <div id="make-work" hidden>
           <p class="row">
-            <input id="work-name" class="text" aria-label="Name of this game">
             <button id="work-run" class="button small primary" title="Ctrl+Enter">Restart</button>
             <label class="toggle"><input id="work-live" type="checkbox" checked> Apply as I type</label>
-            <span class="row-end"><button id="work-export" class="button small">Export as a file</button>
-            <button id="work-delete" class="button small quiet">Delete</button></span>
           </p>
-          <p class="note">It’s saved in this browser as you go. Export as a file to keep a copy or to give it to someone: it opens in Play with Open a game file. Nothing is sent anywhere, and you decide who gets it.</p>
           <p class="row">
             <label class="field">File <select id="work-file"></select></label>
             <button id="file-remove" class="button small quiet">Remove</button>
@@ -370,6 +368,15 @@
         <p class="row"><button id="mod-save" class="button small">Save as mod</button> <label class="button small">Import mod…<input id="mod-file" type="file" accept=".json"></label></p>
         <p id="mod-problems" class="problems" hidden></p>
         <ol id="mods" class="states"></ol>
+      </details>
+      <!-- A game that the person makes: its name, and giving it to someone by a link (given.ts) or as a file (app.ts, exportGame). -->
+      <details id="work-panel" class="panel" hidden>
+        <summary><span>Name and share your game</span> <small>Give it to a friend by a link, or keep a copy</small></summary>
+        <p class="row"><label class="field">Its name <input id="work-name" class="text" autocomplete="off" maxlength="80"></label></p>
+        <p class="row"><button id="work-share" class="button small primary">Share by a link</button> <button id="work-export" class="button small">Export as a file</button> <span class="row-end"><button id="work-delete" class="button small quiet">Delete</button></span></p>
+        <p id="work-said" class="note" role="status" hidden></p>
+        <p id="work-link-row" class="row" hidden><input id="work-link" class="text" readonly aria-label="The link to your game"> <button id="work-copy" class="button small">Copy it</button> <button id="work-send" class="button small">Send it…</button></p>
+        <p class="note">Your game is kept in this browser as you change it, and is sent nowhere: you decide who gets it. A file of it opens on this page, with Open a game…, and is a copy that is safe if this browser loses what it keeps.</p>
       </details>
       <!-- At the bottom of the window until the end of the panels is reached. -->
       <p id="unkept" class="unkept" role="status" hidden>Your changes are not kept yet. <button id="unkept-go" class="button small">Keep or share…</button></p>
