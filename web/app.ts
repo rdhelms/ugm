@@ -129,6 +129,7 @@ let opened: Opened | null = null;
 let opening: { sources: Source[]; lensFiles: Source[]; label: string; content: Content; roots: string[] | null; game: Game | null; fill: Fill | null; resume: boolean } | null = null;
 let setupError: string | null = null; // why the open machine's setup could not be made
 let wantRunning = true;
+let filled = false; // whether the open machine has been given all that it starts with, so that it can run
 let controls: Controls | null = null;
 const screens = new Map<string, CanvasRenderingContext2D>();
 let speakers = new Map<string, { context: AudioContext; gain: GainNode }>();
@@ -148,6 +149,7 @@ function open(sources: Source[], label: string, root: string | null = null, cont
   if (room && together.plan) room.leave();
   delete document.body.dataset.ready; // set again once the description is open, its input is mapped, and its machine is where it starts or goes on from
   opens++;
+  filled = false;
   show('player');
   const game = more.game ?? null;
   el('name').textContent = game?.name ?? label;
@@ -311,6 +313,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   post({ t: 'speed', factor: speedFactor() });
   post({ t: 'rewind-budget', bytes: rewindBudget() });
   post({ t: 'run-ahead', frames: Number(el<HTMLSelectElement>('run-ahead').value) });
+  filled = opens === of;
   if (wantRunning) post({ t: 'run' });
   else requestView();
   el('together-panel').hidden = padsOf(info).length < 2 && room === null && roomAsked === null;
@@ -751,6 +754,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'error':
       if (work) showCheck({ error: m.message, at: m.at, ok: '' });
       showError(m.message);
+      filled = opened !== null; // what does not open leaves the machine that was open
       return viewBack();
     case 'frame':
       if (!videoSteps.has(m.name)) return;
@@ -2433,9 +2437,11 @@ function speedFactor(): number | null {
   return v === 'max' ? null : Number(v);
 }
 
+// Has the machine run or step. One that is still being given what it starts with waits: it runs once it has it all, if asked to.
+const advance = (m: Extract<ToRunner, { t: 'run' | 'step' }>): void => { if (filled) post(m); };
 el('run').onclick = () => {
   wantRunning = true;
-  post({ t: 'run' });
+  advance({ t: 'run' });
 };
 el('pause').onclick = () => {
   wantRunning = false;
@@ -2443,11 +2449,11 @@ el('pause').onclick = () => {
 };
 el('step').onclick = () => {
   wantRunning = false;
-  post({ t: 'step', ticks: Math.max(1, Number(el<HTMLInputElement>('step-ticks').value) || 1), untilFrame: false });
+  advance({ t: 'step', ticks: Math.max(1, Number(el<HTMLInputElement>('step-ticks').value) || 1), untilFrame: false });
 };
 el('step-frame').onclick = () => {
   wantRunning = false;
-  post({ t: 'step', ticks: Number.MAX_SAFE_INTEGER, untilFrame: true });
+  advance({ t: 'step', ticks: Number.MAX_SAFE_INTEGER, untilFrame: true });
 };
 el('speed').onchange = () => post({ t: 'speed', factor: speedFactor() });
 // Back: held (by a pointer, or by Space or Enter on the button), the machine goes back a frame at a time.

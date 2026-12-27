@@ -3006,8 +3006,17 @@ describe('how a person played a game', () => {
     const play = { name: file.suggestedFilename(), mimeType: 'application/octet-stream', buffer: readFileSync((await file.path())!) };
     const end = await tickOf(page);
 
-    // A game that starts with a save cannot be given; started afresh, it can.
+    // A game that starts with a save cannot be given; started afresh, it can. It has the save before it runs, however early Run is
+    // pressed.
     await openPanel(page, '#files-panel');
+    await page.evaluate(() => {
+      let opening = false;
+      const pressing = setInterval(() => {
+        if (document.body.dataset.ready === undefined) opening = true;
+        else if (opening) clearInterval(pressing);
+        if (opening) document.getElementById('run')!.click();
+      });
+    });
     await page.setInputFiles('input[data-save]', { name: 'mine.sav', mimeType: 'application/octet-stream', buffer: Buffer.alloc(8192, 7) });
     await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) < 1000);
     await page.click('#run');
