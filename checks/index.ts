@@ -176,6 +176,8 @@ import { scvTestCard } from './super-cassette-vision-test-card.ts';
 import { megaDuckTestCard } from './mega-duck-test-card.ts';
 import { myVisionTestCard } from './my-vision-test-card.ts';
 import { cps1Mame } from './cps1-mame.ts';
+import { dkongMame } from './dkong-mame.ts';
+import { dkongSoundMame } from './dkong-sound-mame.ts';
 import { galaxianMame } from './galaxian-mame.ts';
 import { galaxianSoundMame } from './galaxian-sound-mame.ts';
 import { taitoF2Mame } from './taito-f2-mame.ts';
@@ -372,6 +374,8 @@ export const CHECKS: Check[] = [
   msxWiring, msx2Wiring, msxCartridge, sharedComponentCheck('msx-z80-of-master-system', 'msx', 'master-system', 'z80'),
   sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
   cps1Mame,
+  dkongMame,
+  dkongSoundMame,
   galaxianMame,
   galaxianSoundMame,
   taitoF2Mame,

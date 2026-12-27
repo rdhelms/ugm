@@ -15,7 +15,7 @@
 // - A sprite has 4 bytes: y from below; bits 6..0 the number, bit 7 the flip in y; bits 3..0 the colour, bit 6 the number's bit 7, bit 7 the flip in x; x. Each has 16 x 16 pixels of 2 bits, of which 0 is not drawn; the later is in
 //   front. A line shows no more than the first 16 that reach it. One that crosses an edge comes back at the other side.
 // - Colours: the ROM `proms` has 256 of 4 bits, the lower ones, and from 100 on the higher ones: bits 1..0 blue, 4..2 green, 7..5 red, 1 for dark. The first of each 4 is black. The levels are those of the resistors and the monitor's
-//   inverter, and then, as MAME has it, the brightness is spread so that the game's brightest colour has 228 of 255. The board computes them in the first 512 ticks.
+//   inverter, and then, as MAME has it, the brightness is spread so that the game's brightest colour has all of it. The board computes them in the first 512 ticks.
 // - The sound processor: `soundcpu`, 4 KiB, is its program. Its port 1 is the converter's 8 bits; bit 7 of port 2 at 0 lets the converter's sound fade in 0.1 s. Its T0 and T1 are 0 while the sound signals 5 and 4 are 1. On Donkey Kong's board it reads
 //   the order's 4 bits, inverted, while bit 6 of its port 2 is 1, else a byte of the 2 KiB in `soundcpu` from 1000 on, in the page of port 2's bits 2..0; bit 5 of port 2 reads as 0 while the sound signal 3 is 1. On JR it
 //   reads the order's 5 bits; of port 2 bits 6, 5 and 4 read as 0 while 7C81's signal, the sound signals 3 and 6 are 1.
@@ -99,7 +99,7 @@ component dkong_sound {
     coupled.level = amplifier.collector;
     speaker.step = step;
     speaker.level = coupled.result;
-    let size: u32 = sar(circuit_part(speaker.result, 1318125463), 7);
+    let size: u32 = sar(circuit_part(speaker.result, 1318125463), 8);
     level = size + 32768 < 65536 ? size[15:0] : size[31] == 1 ? 16'h8000 : 16'h7FFF;
   }
 
@@ -138,7 +138,7 @@ component dkongjr_sound {
   in held: u1;
   out level: u16;
 
-  reg last: u4;
+  reg last: u4 = 15;         // the one-shots start at power-on, too
   reg walk_left: u12;        // samples for which each one-shot still gives 1
   reg jump_left: u14;
   reg climb_left: u14;
@@ -206,15 +206,15 @@ component dkongjr_sound {
     centred.level = mixed.result;
     speaker.step = step;
     speaker.level = centred.result;
-    let size: u32 = sar(circuit_part(speaker.result, 909950698), 7);
+    let size: u32 = sar(circuit_part(speaker.result, 909950698), 8);
     level = size + 32768 < 65536 ? size[15:0] : size[31] == 1 ? 16'h8000 : 16'h7FFF;
   }
 
   tick {
     if step == 1 {
-      last = signals;
       // a one-shot starts, or starts again, when its signal becomes 0
       let ends: u4 = last & ~signals;
+      last = signals;
       walk_left = ends[0] == 1 ? 12'd2690 : walk_left == 0 ? 12'd0 : walk_left - 1;
       jump_left = ends[1] == 1 ? 14'd12593 : jump_left == 0 ? 14'd0 : jump_left - 1;
       climb_left = ends[2] == 1 ? 14'd12593 : climb_left == 0 ? 14'd0 : climb_left - 1;
@@ -322,7 +322,7 @@ component dkong(JR: u1 = 0) {
     let y: u32 = zext(brightness(c), 32);
     let u: u32 = over_1000((zext(c[7:0], 32) - y / 1000) * 492);
     let v: u32 = over_1000((zext(c[23:16], 32) - y / 1000) * 877);
-    let target: u32 = (zext(y, 40) * zext((zext(brightest, 32) + 500) / 1000 + 1, 40) / zext(brightest, 40))[31:0];
+    let target: u32 = y * 256 / zext(brightest, 32);
     return cat(clamped(target + over_1000(1140 * v)), clamped(target - over_1000(395 * u) - over_1000(581 * v)), clamped(target + over_1000(2032 * u)));
   }
 

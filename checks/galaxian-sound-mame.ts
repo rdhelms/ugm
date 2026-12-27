@@ -1,24 +1,21 @@
-// Galaxian's sound circuit (galaxian_sound of machines/galaxian-board) against MAME's: how loud and how bright each of its
-// sounds is, not sample by sample, since the two compute the circuit's voltages differently (galaxian.ugm). The Z80
-// starts a sound at power-on, or starts it and stops it at once, and it is measured from 0.1 s to 2 s:
-// - its loudness, the root of the mean square of its samples about their mean, in volts;
-// - its brightness, the same of the differences between neighbouring samples, divided by its loudness, which rises
-//   with its pitch.
-// The samples are 48,000 a second, each the mean of 4 that MAME, too, computes at 192,000 a second. The check records what
-// MAME gives, which test/mame-board.test.ts measures again, and a sound passes when both are within TOLERANCE of it.
+// The sounds of Galaxian's boards (galaxian_sound of machines/galaxian-board) against MAME's, as checks/heard-mame.ts compares sounds. The Z80 starts a sound at power-on, or starts it and stops it at once.
 
 import { assembleZ80 } from './z80asm.ts';
 import { GALAXIAN } from './galaxian-mame.ts';
-import { boardGives, extent, setOf, setsPath, type BoardCheck, type BoardRun } from './mame-board.ts';
-import type { Check, CheckEnv } from '../src/evidence.ts';
-import { wasm } from '../src/wasm.ts';
-import { parseSets, type Sets } from '../web/sets.ts';
+import { heardCheckOf, type Heard, type HeardBoard } from './heard-mame.ts';
+import { extent, setOf, type BoardRun } from './mame-board.ts';
+import type { Sets } from '../web/sets.ts';
 
-const TOLERANCE = 0.1;
 const FRAMES = 122;
 
-export const GALAXIAN_SOUND: BoardCheck = {
-  ...GALAXIAN, id: 'galaxian-sound-mame', seen: [],
+// What MAME gives for each sound.
+const HEARD: Heard[] = [
+  [0.05118, 0.4465], [0.0859, 1.1141], [0.20857, 0.4548], [0.05776, 0.0363], [0.05391, 0.0454], [0.04633, 0.0603], [0.09284, 0.0456],
+  [0.05032, 0.0443], [0.20953, 0.0564], [0.08153, 0.0563], [0.09078, 0.0563], [0.13448, 1.4073], [0.02797, 1.0215], [0.03625, 0.9626],
+];
+
+export const GALAXIAN_SOUND: HeardBoard = {
+  ...GALAXIAN, id: 'galaxian-sound-mame', seen: [], volt: 16384, heard: HEARD,
   sound: () => ({ first: 0, strobe: 'voice.strobe', signals: ['voice.level'], mix: ([level]) => level }),
   runs: (all) => SOUNDS.map(([name, set, writes]) => soundRun(all, name, set, writes)),
 };
@@ -58,38 +55,4 @@ stay    ld a, (${base + 0x1800})
   return { name, set, storages: { maincpu: rom }, frames: FRAMES, held: [], sound: { rate: 192000, samples: 384000 } };
 }
 
-export type Heard = [loudness: number, brightness: number];
-
-// The loudness and the brightness of samples of which `volt` is 1 V.
-export function heard(samples: ArrayLike<number>, volt: number): Heard {
-  const at = Array.from({ length: 91200 }, (_, i) => { const k = 4 * (4800 + i); return (samples[k] + samples[k + 1] + samples[k + 2] + samples[k + 3]) / 4 / volt; });
-  const mean = at.reduce((n, x) => n + x, 0) / at.length;
-  const loudness = Math.sqrt(at.reduce((n, x) => n + (x - mean) ** 2, 0) / at.length);
-  const steps = Math.sqrt(at.slice(1).reduce((n, x, i) => n + (x - at[i]) ** 2, 0) / (at.length - 1));
-  return [Number(loudness.toFixed(5)), Number((steps / loudness).toFixed(4))];
-}
-
-// What MAME gives for each sound.
-export const HEARD: Heard[] = [
-  [0.05118, 0.4465], [0.0859, 1.1141], [0.20857, 0.4548], [0.05776, 0.0363], [0.05391, 0.0454], [0.04633, 0.0603], [0.09284, 0.0456],
-  [0.05032, 0.0443], [0.20953, 0.0564], [0.08153, 0.0563], [0.09078, 0.0563], [0.13448, 1.4073], [0.02797, 1.0215], [0.03625, 0.9626],
-];
-
-export const galaxianSoundMame: Check = {
-  id: GALAXIAN_SOUND.id,
-  machine: GALAXIAN_SOUND.machine,
-  async run(env: CheckEnv) {
-    const board = GALAXIAN_SOUND;
-    const sources = await Promise.all(board.files.map(async (file) => ({ file, text: await env.text(file) })));
-    const all = parseSets(JSON.parse(await env.text(setsPath(board))), setsPath(board));
-    const items = board.runs(all).map((run, k) => {
-      const got = heard(boardGives(board, sources, all, run, wasm).sound!, 16384);
-      const failures = ['loudness', 'brightness'].flatMap((what, i) => {
-        const ratio = got[i] / HEARD[k][i];
-        return Math.abs(ratio - 1) <= TOLERANCE ? [] : [`its ${what} is ${ratio.toFixed(3)} times MAME's`];
-      });
-      return { id: run.name, passed: failures.length === 0 ? 1 : 0, total: 1, failures };
-    });
-    return { check: board.id, unit: 'sound', items };
-  },
-};
+export const galaxianSoundMame = heardCheckOf(GALAXIAN_SOUND);

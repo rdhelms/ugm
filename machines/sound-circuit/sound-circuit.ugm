@@ -3,6 +3,7 @@
 //
 // A capacitor goes, in a sample, a constant part of the way to the voltage that it is charged to: 1 - exp(-T / RC), where T is the time of a sample. Those parts are
 // parameters, each a number of 32 bits, 2^32 for the whole way. An output shows what the last sample's step gave, so that a chain of n parts gives its sound n samples late.
+// The parameters have the values of parts of Donkey Kong's boards where a machine gives none.
 //
 // Derived from MAME's discrete sound system (src/devices/sound/disc_*.hxx, BSD-3-Clause, revision mame0270; see about.json derivedFrom), which computes the same circuits in floating-point numbers.
 
@@ -41,7 +42,7 @@ fn circuit_halved(v: u32) -> u32 {
 }
 
 // A resistor to a capacitor to ground, whose voltage is the output.
-component circuit_low_pass(PART: u32) {
+component circuit_low_pass(PART: u32 = 162477343) {
   in step: u1;
   in level: u32;
   out result: u32;
@@ -57,7 +58,7 @@ component circuit_low_pass(PART: u32) {
 }
 
 // A capacitor to a resistor to the voltage REST; the output is where they meet.
-component circuit_high_pass(PART: u32, REST: u32 = 0) {
+component circuit_high_pass(PART: u32 = 18995844, REST: u32 = 0) {
   in step: u1;
   in level: u32;
   out result: u32;
@@ -73,7 +74,7 @@ component circuit_high_pass(PART: u32, REST: u32 = 0) {
 }
 
 // A low-pass filter of the second order. Its output is B (the input, + 2 its last value, + its last but one) - A1 its own last value - A2 its last but one; of the constants 2^28 stands for 1.
-component circuit_low_pass_2(A1: u32, A2: u32, B: u32) {
+component circuit_low_pass_2(A1: u32 = 3849446223, A2: u32 = 191476434, B: u32 = 3597704) {
   in step: u1;
   in level: u32;
   out result: u32;
@@ -98,7 +99,7 @@ component circuit_low_pass_2(A1: u32, A2: u32, B: u32) {
 
 // A 555 timer that charges its capacitor from 5 V while its output is high and discharges it to 0 V while it is low. The output falls when the capacitor reaches `control` and rises when it
 // falls to half of that; below 0.25 V the timer stands. `high` is the output, and `energy` the mean of the output over the sample, HIGH for one that is high throughout.
-component circuit_555(CHARGE: u32, DISCHARGE: u32, HIGH: u32 = 0x4800000) {
+component circuit_555(CHARGE: u32 = 25650095, DISCHARGE: u32 = 69935381, HIGH: u32 = 0x4800000) {
   in step: u1;
   in control: u32;
   out high: u1;
@@ -144,7 +145,7 @@ component circuit_555(CHARGE: u32, DISCHARGE: u32, HIGH: u32 = 0x4800000) {
 // An oscillator of three inverters of a CD4049 at 5 V, a resistor and a capacitor, with a second resistor before the first inverter. `high` is the output: 5 V, or 0 V. The first inverter takes a voltage
 // above 2.62 V for high. That voltage goes to the output's, PART of the way in a sample, and jumps by 5 V the other way whenever the output changes; while it is beyond the supply by more than 0.1 V, a diode
 // takes current through the second resistor: it goes PART_BEYOND of the way to a mix, of which SHARE is the output's and the rest that limit.
-component circuit_inverter_oscillator(PART: u32, PART_BEYOND: u32, SHARE: u32) {
+component circuit_inverter_oscillator(PART: u32 = 1506108, PART_BEYOND: u32 = 1514321, SHARE: u32 = 4271667293) {
   in step: u1;
   out high: u1;
   reg state: u1 = 1;
@@ -175,7 +176,7 @@ component circuit_inverter_oscillator(PART: u32, PART_BEYOND: u32, SHARE: u32) {
 // A capacitor between a resistor of an open-collector output and the resistor R4 to ground across which the next stage takes the pulse that an edge of the output makes; a diode holds that side at -0.6 V or above.
 // While `low` is 1 the output is at 0 V, else it pulls up to 5 V. While `shorted` is 1 a transistor connects the output to ground through R3. The constants, of which 2^32 stands for 1: by the state
 // 2 `shorted` + `low`, PARTS how far the capacitor goes in a sample and DIVIDED what R4 has of the voltage; by `low`, PARTS_HELD how far it goes while the diode conducts, and GAINS what is heard.
-component circuit_pulse(PART_0: u32, PART_1: u32, PART_2: u32 = 0, PART_3: u32 = 0, DIVIDED_0: u32, DIVIDED_1: u32, DIVIDED_2: u32 = 0, DIVIDED_3: u32 = 0, HELD_0: u32, HELD_1: u32) {
+component circuit_pulse(PART_0: u32 = 4471595, PART_1: u32 = 8937641, PART_2: u32 = 0, PART_3: u32 = 0, DIVIDED_0: u32 = 2147483648, DIVIDED_1: u32 = 4294537842, DIVIDED_2: u32 = 0, DIVIDED_3: u32 = 0, HELD_0: u32 = 8938534, HELD_1: u32 = 4294967292) {
   in step: u1;
   in low: u1;
   in shorted: u1;
@@ -205,7 +206,7 @@ component circuit_pulse(PART_0: u32, PART_1: u32, PART_2: u32 = 0, PART_3: u32 =
 
 // A transistor at 5 V with the resistors R3 at its collector, R1 and R2 one after the other from its emitter to ground, in ohms, and a capacitor beside R2: `emitter` is the capacitor's voltage, `collector` the collector's.
 // CHARGE is how far the capacitor goes in a sample through the transistor, DISCHARGE through R1 and R2 alone.
-component circuit_transistor(R1: u32, R2: u32, R3: u32, CHARGE: u32, DISCHARGE: u32) {
+component circuit_transistor(R1: u32 = 0, R2: u32 = 150, R3: u32 = 1000, CHARGE: u32 = 20737704, DISCHARGE: u32 = 18038475) {
   in step: u1;
   in base: u32;
   out emitter: u32;
@@ -263,7 +264,7 @@ component circuit_transistor(R1: u32, R2: u32, R3: u32, CHARGE: u32, DISCHARGE: 
 
 // A 74LS624: an oscillator whose frequency the voltage `control` sets, through a resistor that leaves GAIN / 2^32 of it and, with FILTERED = 1, a capacitor that goes PART of the way in a sample. SCALE is 0.1 uF divided by the
 // timing capacitor, 65536 for 1, and RATE the samples in a second. `high` is the output, `falls` how often it fell in the sample (0 to 3), and `energy` for how many 256ths of the sample it was high.
-component circuit_624(GAIN: u32, PART: u32, FILTERED: u1, SCALE: u32, RATE: u32) {
+component circuit_624(GAIN: u32 = 3934497389, PART: u32 = 0, FILTERED: u1 = 0, SCALE: u32 = 29789, RATE: u32 = 48000) {
   in step: u1;
   in control: u32;
   out high: u1;

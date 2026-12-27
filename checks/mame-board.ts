@@ -44,9 +44,9 @@ export type BoardCheck = {
   frameTicks: (root: string) => number; // from the start of one vertical blank to the next
   drawnLate?: (set: GameSet) => boolean; // MAME draws the set's pictures at the end of the vertical blank, so its first is the board's second
   lines?: true; // MAME draws the board's lines smoothed, in a way of its own: no picture is compared
-  // What to compare after the last frame of a run of a set: a range that MAME's processor `cpu` reads, and the board's memory
+  // What to compare after the last frame of a run of a set: a range that MAME's processor `cpu` reads (with `space`, not where its programs are but in the space that MAME calls so), and the board's memory
   // for it, from its byte `at` (or 0) on, with `bytes` in each element, the first the highest.
-  memory: (set: GameSet, all: Sets) => { storage: string; at?: number; bytes: 1 | 2; cpu: string; from: number; to: number }[];
+  memory: (set: GameSet, all: Sets) => { storage: string; at?: number; bytes: 1 | 2; cpu: string; space?: string; from: number; to: number }[];
   // A sample as MAME writes it, from the board's signals in the ticks in which `strobe` is 1, of which the one numbered
   // `first` (from 0) is MAME's first; with `each`, only one of so many ticks counts.
   sound?: (rate: number, right: boolean | undefined, set: GameSet, of?: string) => { first: number; each?: number; strobe: string; signals: string[]; mix: (values: number[]) => number | null };

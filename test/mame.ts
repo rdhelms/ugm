@@ -264,13 +264,13 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'sour
 // field of input port P that is not a DIP switch or a setting takes the value of its bits in inputs[P][k] (1 pressed);
 // `dips` sets fields of DIP switches and settings, by their port and mask, before the first frame. Gives each frame's
 // pixels as the monitor shows them (turned as the set's monitor is, 3 bytes a pixel: red, green, blue), the bytes of each of
-// `memory` (in the program space of a CPU, from `from` to `to` inclusive) read after the last frame, and the sound that MAME writes at
+// `memory` (in a space of a CPU, the one of its programs unless `space` says another, from `from` to `to` inclusive) read after the last frame, and the sound that MAME writes at
 // `rate` samples a second (16-bit, left channel, or with `right` the right one, as MAME scales it; MAME_REVISION writes the last sample before its
 // first sound update, at 1/50 s, twice, and the copy is left out here). Frame k starts at k frames' time, as MAME's screen
 // counts it. MAME calls back at the end of each frame, once it has drawn it: the picture is then that of its view for
 // snapshots (that of its screen's own bitmap is the frame before in the colours of this one), the inputs for frame k are
 // set at the end of frame k - 1, that view shows the whole of the screen's visible area, where a driver may cut its edges off, and the memory is read at the start of frame `frames`.
-export type BoardRun = { frames: number; inputs: Record<string, number[]>; dips?: { port: string; mask: number; value: number }[]; memory: { cpu: string; from: number; to: number }[]; rate: number; right?: boolean };
+export type BoardRun = { frames: number; inputs: Record<string, number[]>; dips?: { port: string; mask: number; value: number }[]; memory: { cpu: string; space?: string; from: number; to: number }[]; rate: number; right?: boolean };
 export type BoardResult = { pictures: Uint8Array[]; memory: Uint8Array; sound: Int16Array };
 
 export function recordBoard(exe: string, set: string, roms: Record<string, Uint8Array>, run: BoardRun): BoardResult {
@@ -309,7 +309,7 @@ emu.register_frame_done(function()
   if frames == ${run.frames} then pics:close() end
   if frames == ${run.frames} - 1 then
     local mem = io.open(${JSON.stringify(join(out, 'memory.bin'))}, "wb")
-${run.memory.map((m) => `    local space = manager.machine.devices[${JSON.stringify(m.cpu)}].spaces["program"]
+${run.memory.map((m) => `    local space = manager.machine.devices[${JSON.stringify(m.cpu)}].spaces[${JSON.stringify(m.space ?? 'program')}]
     for a = ${m.from}, ${m.to} do mem:write(string.char(space:read_u8(a))) end
 `).join('')}    mem:close()
   end
