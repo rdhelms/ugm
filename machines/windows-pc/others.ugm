@@ -244,7 +244,7 @@ extend windows_pc {
 
   // ----- ole32 and ws2_32 -------------------------------------------------------------------------------------------
 
-  fn swapped(v: u32) -> u32 { return cat(v[7:0], v[15:8], v[23:16], v[31:24]); }
+  fn other_order(v: u32) -> u32 { return cat(v[7:0], v[15:8], v[23:16], v[31:24]); }
   proc net_call() {
     let p: u32 = arg(0);
     match call {
@@ -273,7 +273,7 @@ extend windows_pc {
       WSAGetLastError => { give(10050); }                      // the network is down
       WSASetLastError => { give(0); }
       Net_htons | Net_ntohs => { give(cat(16'd0, p[7:0], p[15:8])); }
-      Net_htonl | Net_ntohl => { give(swapped(p)); }
+      Net_htonl | Net_ntohl => { give(other_order(p)); }
       Net_inet_ntoa | Net_gethostbyname | WSAAsyncSelect | Net___WSAFDIsSet => { give(0); }
       _ => { give(NEVER); }
     }

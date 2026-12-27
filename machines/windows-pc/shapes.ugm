@@ -8,6 +8,10 @@ extend windows_pc {
   const S_THICK: u3 = 4;       // the dots that a round pen J_SW dots wide touches, from J_SX, J_SY to J_KEY, J_SH
   const S_MARKS: u3 = 5;       // the dots whose bytes from J_KEY on are not 0, J_SW a row, from J_SX, J_SY on
   const S_SPREAD: u3 = 6;      // no drawing: marks the dots that a flood reaches
+  const S_MASK: u3 = 7;        // the dots for which the bitmap mask_n has the value J_KEY, or any when there is none
+  reg mask_n: u32;             // the number of that bitmap, and its dot for the first of the job
+  reg mask_x: u32;
+  reg mask_y: u32;
   proc limit_job(kind: u3, a: u32, b: u32, c: u32, d: u32, e: u32) {
     let q: u32 = ((jobs_next - 1) & (JOBS - 1)) << 4;
     jobs[q] = jobs[q] | (zext(kind, 32) << J_LIMIT);
@@ -32,10 +36,17 @@ extend windows_pc {
     let ah: u32 = eh + (e > 1 ? e : 0);
     let rop: u32 = pen_rop(dc_v(D_ROP));
     if inside == 1 && hollow(dc_v(D_BRUSH)) == 0 {
-      add_job(rop, drawn(), x, y, w, h, brush_colour(dc_v(D_BRUSH)));
+      add_job(rop | (1 << J_HOLES), drawn(), x, y, w, h, brush_colour(dc_v(D_BRUSH)));
       limit_job(e == 0 ? S_ALL : S_INSIDE, aw, ah, e, from, to);
     }
-    if e != 0 {
+    if e == 1 && o[pen] != 0 && from == to && ew == 0 {
+      // The dashes go round from the upper right corner, against the clock.
+      dcs[dc + D_STYLE] = 0;
+      pen_line(rr - 1, u, l, u);
+      pen_line(l, u, l, b - 1);
+      pen_line(l, b - 1, rr - 1, b - 1);
+      pen_line(rr - 1, b - 1, rr - 1, u);
+    } else if e != 0 {
       add_job(rop, drawn(), x, y, w, h, o[pen + 2]);
       limit_job(S_RING, aw, ah, e, from, to);
     }
@@ -139,6 +150,12 @@ extend windows_pc {
         let across: u64 = ax * vy - ay * vx;
         return across * across * 4 <= e * e * all;
       }
+      S_MASK => {
+        let m: u32 = mask_n << 3;
+        let mx: u32 = mask_x + x - jobs[jb + J_X];
+        let my: u32 = mask_y + y - jobs[jb + J_Y];
+        return mask_n == 0 ? jobs[jb + J_KEY][0] : (mx < o[m + B_W] && my < o[m + B_H] ? dot(o[m + B_AT], o[m + B_PITCH], o[m + B_BITS], mx, my) : 0) == jobs[jb + J_KEY];
+      }
       S_MARKS => { return g8(jobs[jb + J_KEY] + (y - jobs[jb + J_SY]) * jobs[jb + J_SW] + x - jobs[jb + J_SX]) != 0; }
       _ => {
         if (slt(x, sh_a) == 0 && slt(x, sh_b) == 1) == 0 && (slt(x, sh_c) == 0 && slt(x, sh_d) == 1) == 0 { return 0; }
@@ -158,18 +175,26 @@ extend windows_pc {
   // Colours the dots that hang together with x, y and have the colour c (kind 1), or that no dot of colour c parts from it (kind 0).
   // The marks are made row by row, down and up again, until nothing is marked any more.
   proc flood(x: u32, y: u32, c: u32, kind: u1) {
+    if step == 1 { free_block_at(k[0]); give(1); return; }
     let b: u32 = drawn() << 3;
+    if in_clip(x, y) == 0 { give(0); return; }
+    d_bits = o[b + B_BITS];
+    if d_bits[7:0] <= 8 { read_palette(drawn()); }
+    value_of(c);
+    if (dot(o[b + B_AT], o[b + B_PITCH], d_bits, x, y) == value) != (kind == 1) { give(0); return; }
     let w: u32 = o[b + B_W];
     let h: u32 = o[b + B_H];
     take_block(w * h);
     let marks: u32 = got;
     if marks == 0 { give(0); return; }
+    if hollow(dc_v(D_BRUSH)) == 1 { give(1); return; }
     fill(marks, 0, w * h);
-    add_job(0, drawn(), 0, 0, w, h, c);
+    add_job(0, drawn(), 0, 0, w, h, 0x80000000 | (value & 0x7FFFFFFF));
     limit_job(S_SPREAD, x, y, w, zext(kind, 32), marks);
-    add_job(pen_rop(dc_v(D_ROP)), drawn(), 0, 0, w, h, brush_colour(dc_v(D_BRUSH)));
+    add_job(pen_rop(dc_v(D_ROP)) | (1 << J_HOLES), drawn(), 0, 0, w, h, brush_colour(dc_v(D_BRUSH)));
     limit_job(S_MARKS, 0, 0, w, 0, marks);
-    give(1);
+    k[0] = marks;
+    next();
   }
   reg sp_up: u1;
   reg sp_any: u1;
@@ -219,7 +244,7 @@ extend windows_pc {
     if j_y + 1 == h {
       j_y = 0;
       sp_up = ~sp_up;
-      if sp_any == 0 && sp_up == 1 { end_job(); }
+      if sp_any == 0 && sp_up == 0 { end_job(); }
       sp_any = sp_up == 1 ? sp_any : 0;
     } else {
       j_y = j_y + 1;

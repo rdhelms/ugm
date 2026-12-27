@@ -4,6 +4,13 @@ extend windows_pc {
   const RGN_ERROR: u32 = 0;
   // What a region has come to: nothing, one rectangle, or more. Its rectangles do not lie over one another, so they are one when they
   // cover all of the box around them.
+  // got: colour c as a dot of what is drawn on has it.
+  proc nearest_drawn(c: u32) {
+    d_bits = o[(drawn() << 3) + B_BITS];
+    if d_bits[7:0] <= 8 { read_palette(drawn()); }
+    value_of(c);
+    got = d_bits[7:0] <= 8 ? d_pal[value[7:0]] : colour_of(value, d_bits);
+  }
   proc give_kind() {
     clip_box();
     var all: u64 = 0;
@@ -24,6 +31,48 @@ extend windows_pc {
     jobs[q + J_C0] = dc_v(D_TEXT);
     jobs[q + J_C1] = dc_v(D_BACK);
     jobs[q + J_BACK] = dcs[d + D_BACK];
+  }
+  proc fold() {        // the last job, by the way in which its context makes pictures smaller
+    let q: u32 = ((jobs_next - 1) & (JOBS - 1)) << 4;
+    let less: u1 = size_of(jobs[q + J_W]) < size_of(jobs[q + J_SW]) || size_of(jobs[q + J_H]) < size_of(jobs[q + J_SH]);
+    if less == 1 && dc_v(D_STRETCH) <= 2 { jobs[q] = jobs[q] | (dc_v(D_STRETCH) == 2 ? 1 << J_OR : 1 << J_AND); }
+  }
+  fn size_of(v: u32) -> u32 { return v[31] == 1 ? 0 - v : v; }
+  // A copy within one bitmap whose rows go down, or to the right, takes a way over a block of its own (got, or 0 when it goes as it
+  // is), so that no dot is changed before it is read.
+  proc by_way() {
+    let q: u32 = ((jobs_next - 1) & (JOBS - 1)) << 4;
+    let b: u32 = drawn() << 3;
+    let w: u32 = jobs[q + J_W];
+    let h: u32 = jobs[q + J_H];
+    let dx: u32 = jobs[q + J_X] - jobs[q + J_SX];
+    let dy: u32 = jobs[q + J_Y] - jobs[q + J_SY];
+    got = 0;
+    if w[31] == 1 || h[31] == 1 || jobs[q + J_SW] != w || jobs[q + J_SH] != h { return; }
+    if dy[31] == 1 || (dy == 0 && dx[31] == 1) || dy >= h || (dx[31] == 1 ? 0 - dx : dx) >= w { return; }
+    let pitch: u32 = row_bytes(w, o[b + B_BITS] & 0xFF, 32);
+    take_block(pitch * h);
+    if got == 0 { return; }
+    let g: u32 = GIVEN << 3;
+    for i: u32 in 0..8 { o[g + i] = o[b + i]; }
+    o_kind[GIVEN] = O_BITMAP;
+    o[g + B_AT] = got;
+    o[g + B_W] = w;
+    o[g + B_H] = h;
+    o[g + B_PITCH] = pitch;
+    // The same job, from there, after one that fills the block.
+    let again: u32 = (jobs_next & (JOBS - 1)) << 4;
+    for i: u32 in 0..16 { jobs[again + i] = jobs[q + i]; }
+    jobs_next = jobs_next + 1;
+    drawing_n = drawing_n + 1;
+    jobs[again + J_OTHER] = GIVEN;
+    jobs[again + J_SX] = 0;
+    jobs[again + J_SY] = 0;
+    jobs[q] = SRCCOPY | (1 << J_FROM) | (1 << J_RAW) | (1 << J_ALL);
+    jobs[q + J_ON] = GIVEN;
+    jobs[q + J_OTHER] = drawn();
+    jobs[q + J_X] = 0;
+    jobs[q + J_Y] = 0;
   }
   // Whether a raster operation needs the other bitmap.
   fn needs_other(c: u32) -> u1 { return ((c >> 2) & 0x33) != (c & 0x33); }
@@ -172,7 +221,8 @@ extend windows_pc {
           }
           job_more(GIVEN, 0, 0, jobs[(((jobs_next - 1) & (JOBS - 1)) << 4) + J_W], jobs[(((jobs_next - 1) & (JOBS - 1)) << 4) + J_H], 0);
         } else {
-          give(make == 1 ? k[0] : arg(3));
+          let all: u32 = o[(GIVEN << 3) + B_H];
+          give(make == 1 ? k[0] : (arg(2) < all ? min(arg(3), all - arg(2)) : 0));
         }
       }
       CreateDIBSection => { make_section(); }
@@ -198,6 +248,7 @@ extend windows_pc {
         let all: u32 = o[(GIVEN << 3) + B_H];
         add_job((arg(12) >> 16) & 0xFF | (1 << J_FROM), drawn(), px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), brush_colour(dc_v(D_BRUSH)));
         job_more(GIVEN, arg(5), up == 1 && arg(8)[31] == 0 ? all - arg(6) - arg(8) : arg(6), arg(7), arg(8), 0);
+        fold();
         give(all);
       }
       GetBitmapBits | SetBitmapBits => {
@@ -214,25 +265,32 @@ extend windows_pc {
         let b: u32 = object_at(dcs[context_of(h) + D_BMP]) << 3;
         let p: u32 = o[b + B_PAL];
         if p == 0 || o[b + B_FLAGS][0] == 0 { give(0); return; }
+        let n: u32 = 1 << o[b + B_BITS][3:0];
         for i: u32 in 0..256 {
-          if i < arg(2) && arg(1) + i < 256 {
+          if i < arg(2) && arg(1) + i < n {
             if call == GetDIBColorTable { p32(arg(3) + (i << 2), g32(p + ((arg(1) + i) << 2)) & 0xFFFFFF); }
             else { p32(p + ((arg(1) + i) << 2), g32(arg(3) + (i << 2)) & 0xFFFFFF); }
           }
         }
         pal_stamp = pal_stamp + 1;
-        give(arg(2));
+        give(arg(1) < n ? min(arg(2), n - arg(1)) : 0);
       }
       GdiFlush => { give(1); }
       GetBitmapDimensionEx => { p32(arg(1), 0); p32(arg(1) + 4, 0); give(1); }
       BitBlt | StretchBlt => {
         let big: u1 = call == StretchBlt;
         let code: u32 = (arg(big == 1 ? 10 : 8) >> 16) & 0xFF;
+        if step == 1 { free_block_at(k[0]); give(1); return; }
         draw_on(h);
         if is_kind(h, O_DC) == 0 { fail(0, ERR_HANDLE); return; }
         if needs_other(code) == 1 {
           if is_kind(arg(5), O_DC) == 0 { fail(0, ERR_HANDLE); return; }
           copy_job(code, px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), arg(5), arg(6), arg(7), big == 1 ? arg(8) : pw(arg(3)), big == 1 ? arg(9) : ph(arg(4)), 0);
+          fold();
+          if object_at(dcs[context_of(arg(5)) + D_BMP]) == drawn() {
+            by_way();
+            if got != 0 { k[0] = got; next(); return; }
+          }
         } else {
           start_fill(px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), brush_colour(dc_v(D_BRUSH)), code);
         }
@@ -240,12 +298,21 @@ extend windows_pc {
       }
       PatBlt => {
         draw_on(h);
-        start_fill(px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), brush_colour(dc_v(D_BRUSH)), (arg(5) >> 16) & 0xFF);
+        if hollow(dc_v(D_BRUSH)) == 0 { start_fill(px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), brush_colour(dc_v(D_BRUSH)), (arg(5) >> 16) & 0xFF); }
         give(1);
       }
       MaskBlt => {
         draw_on(h);
-        copy_job((arg(11) >> 16) & 0xFF, px(arg(1)), py(arg(2)), arg(3), arg(4), arg(5), arg(6), arg(7), arg(3), arg(4), 0);
+        // One operation where the mask has a 1, another elsewhere.
+        mask_n = arg(8) == 0 ? 0 : object_at(arg(8));
+        mask_x = arg(9);
+        mask_y = arg(10);
+        for one: u32 in 0..2 {
+          let code: u32 = (arg(11) >> (one == 1 ? 32'd16 : 32'd24)) & 0xFF;
+          if code != 0xAA && (one == 1 || mask_n != 0) {
+            copy_job(code | (zext(S_MASK, 32) << J_LIMIT), px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), arg(5), arg(6), arg(7), pw(arg(3)), ph(arg(4)), one);
+          }
+        }
         give(1);
       }
       TransparentBlt => {
@@ -283,8 +350,10 @@ extend windows_pc {
       }
       SetPixel | SetPixelV => {
         draw_on(h);
-        start_fill(px(arg(1)), py(arg(2)), 1, 1, asked_colour(arg(3)), PATCOPY);
-        give(call == SetPixelV ? 1 : arg(3));
+        let there_: u1 = in_clip(px(arg(1)), py(arg(2)));
+        nearest_drawn(asked_colour(arg(3)));
+        if there_ == 1 { start_fill(px(arg(1)), py(arg(2)), 1, 1, 0x80000000 | (value & 0x7FFFFFFF), pen_rop(dc_v(D_ROP))); }
+        give(there_ == 0 ? (call == SetPixelV ? 0 : NEVER) : (call == SetPixelV ? 1 : turned(got)));
       }
       ExtFloodFill => { draw_on(h); flood(px(arg(1)), py(arg(2)), asked_colour(arg(3)), arg(4)[0]); }
       CreateSolidBrush => { make_object(O_BRUSH, 0, asked_colour(h), 0); give(got); }
@@ -299,6 +368,7 @@ extend windows_pc {
       MoveToEx => {
         let d: u32 = context_of(h);
         if arg(3) != 0 { p32(arg(3), dcs[d + D_CX]); p32(arg(3) + 4, dcs[d + D_CY]); }
+        dcs[d + D_STYLE] = 0;
         dcs[d + D_CX] = arg(1);
         dcs[d + D_CY] = arg(2);
         give(1);
@@ -312,11 +382,13 @@ extend windows_pc {
       }
       Polyline => {
         draw_on(h);
+        dcs[dc + D_STYLE] = 0;
         for i: u32 in 1..256 { if i < arg(2) { let p: u32 = arg(1) + (i << 3); pen_line(px(g32(p - 8)), py(g32(p - 4)), px(g32(p)), py(g32(p + 4))); } }
         give(1);
       }
       Polygon => {
         draw_on(h);
+        dcs[dc + D_STYLE] = 0;
         // As a letter's outline is filled, but for rows of whole dots.
         sg_n = 0;
         let n: u32 = min(arg(2), 256);
@@ -340,7 +412,7 @@ extend windows_pc {
                 if c * 2 + 1 < cross_n {
                   let a: u32 = down64(cross_x[c * 2] + 63);
                   let b: u32 = down64(cross_x[c * 2 + 1] + 63);
-                  start_fill(a, low + y, b - a, 1, brush_colour(dc_v(D_BRUSH)), PATCOPY);
+                  start_fill(a, low + y, b - a, 1, brush_colour(dc_v(D_BRUSH)), pen_rop(dc_v(D_ROP)) | (1 << J_HOLES));
                 }
               }
             }
@@ -361,6 +433,7 @@ extend windows_pc {
         for i: u32 in 0..64 {
           if i < arg(3) {
             let n: u32 = g32(arg(2) + (i << 2));
+            dcs[dc + D_STYLE] = 0;
             for j: u32 in 1..256 { if j < n { let q: u32 = p + (j << 3); pen_line(px(g32(q - 8)), py(g32(q - 4)), px(g32(q)), py(g32(q + 4))); } }
             p = p + (n << 3);
           }
@@ -473,7 +546,12 @@ extend windows_pc {
     if o[pen] == 5 { return; }
     let e: u32 = max(o[pen + 1], 1);
     let rop: u32 = pen_rop(dc_v(D_ROP));
-    if e == 1 { add_job(rop | (1 << J_LINE), drawn(), x0, y0, x1, y1, o[pen + 2]); return; }
+    if e == 1 {
+      add_job(rop | (1 << J_LINE), drawn(), x0, y0, x1, y1, o[pen + 2]);
+      job_more(0, dcs[dc + D_STYLE], o[pen], 0, 0, 0);
+      dcs[dc + D_STYLE] = dcs[dc + D_STYLE] + max(x1 - x0 >= 0x80000000 ? x0 - x1 : x1 - x0, y1 - y0 >= 0x80000000 ? y0 - y1 : y1 - y0);
+      return;
+    }
     add_job(rop, drawn(), smin(x0, x1) - e, smin(y0, y1) - e, smax(x0, x1) - smin(x0, x1) + e * 2, smax(y0, y1) - smin(y0, y1) + e * 2, o[pen + 2]);
     limit_job(S_THICK, x0, y0, e, y1, x1);
   }
@@ -890,7 +968,7 @@ extend windows_pc {
           }
         }
         if call == SetPaletteEntries && arg(1) + arg(2) > o[i + 1] { o[i + 1] = min(arg(1) + arg(2), 256); }
-        give(arg(3) == 0 ? o[i + 1] : arg(2));
+        give(arg(3) == 0 ? o[i + 1] : (arg(1) < o[i + 1] ? min(arg(2), o[i + 1] - arg(1)) : 0));
       }
       GetSystemPaletteEntries => {
         for c: u32 in 0..256 { if c < arg(2) && arg(3) != 0 { p32(arg(3) + (c << 2), turned(g32(o[(SCREEN << 3) + B_PAL] + ((arg(1) + c) << 2)))); } }
@@ -902,7 +980,7 @@ extend windows_pc {
         for i: u32 in 0..256 { if i < o[(object_at(h) << 3) + 1] { let e: u32 = distance(palette_colour(h, i), turned(arg(1))); if e < best { best = e; v = i; } } }
         give(v);
       }
-      GetNearestColor => { give(arg(1)); }
+      GetNearestColor => { draw_on(h); nearest_drawn(asked_colour(arg(1))); give(turned(got)); }
       ResizePalette => { o[(object_at(h) << 3) + 1] = min(arg(1), 256); give(1); }
       SetSystemPaletteUse => { give(1); }
       GetSystemPaletteUse => { give(1); }
@@ -961,7 +1039,7 @@ extend windows_pc {
         if dc_v(D_CLIP) == 0 { make_object(O_REGION, 0, 0, 0); dcs[d + D_CLIP] = got; }
         clip_to_region(dc_v(D_CLIP));
         stamp = stamp + 1;
-        give_kind();
+        give(clip_n == 0 ? 1 : 3);
       }
       GetClipBox => {
         draw_on(h);

@@ -118,6 +118,7 @@ extend windows_pc {
   // ----- bitmaps ----------------------------------------------------------------------------------------------------
 
   const F565: u32 = 256;
+  const RED_FIRST: u32 = 512;
   fn row_bytes(w: u32, bits: u32, unit: u32) -> u32 { return ((w * bits + unit - 1) & ~(unit - 1)) >> 3; }
   // A bitmap of its own with rows of whole units of bits; a large one gets an area. got: its handle, or 0.
   proc make_bitmap(w: u32, h: u32, bits: u32, unit: u32) {
@@ -148,6 +149,7 @@ extend windows_pc {
     if g32(p) == 12 { return g16(p + 10); }
     let b: u32 = g16(p + 14);
     if b == 16 && g32(p + 16) == 3 && g32(p + 44) == 0x7E0 { return 16 | F565; }
+    if b == 32 && g32(p + 16) == 3 && g32(p + 40) == 0xFF { return 32 | RED_FIRST; }
     return b == 0 ? 24 : b;
   }
   fn dib_width(p: u32) -> u32 { return g32(p) == 12 ? g16(p + 4) : g32(p + 4); }
@@ -239,6 +241,7 @@ extend windows_pc {
   const D_PAINT: u32 = 31;     // for BeginPaint, 1 and then the rectangle that is drawn anew
   const D_SURFACE: u32 = 36;   // a surface of DirectDraw's that it was taken from
   const D_FILLMODE: u32 = 37;
+  const D_STYLE: u32 = 38;     // how many dots of a pen with dashes were drawn since the line began
   reg dc: u32;                 // the one that a call draws with, times 64
   fn dc_v(n: u32) -> u32 { return dcs[dc + n]; }
   proc take_dc() {             // got: its handle
