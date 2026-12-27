@@ -1,0 +1,52 @@
+{
+  "machine": "java-phone",
+  "original": false,
+  "claims": [
+    {
+      "id": "draws-as-microemulator",
+      "subject": "java_phone",
+      "statement": "On the WebAssembly tier (src/wasm.ts), 200 pictures that a program of UGM's draws have the same dots as those that MicroEmulator 2.0.4 draws for it, another program that plays phone games and is no phone. Pseudo-random rectangles, upright and level lines, pictures with clear dots, turned and mirrored parts of pictures, copies and dots are drawn, through clips and moved. A hash of each picture is compared. Not compared, since programs that play phone games differ there and no phone was at hand: slanting lines, circles and triangles, letters, mixed colours, the look of menus, lists and forms, sound, and how fast a phone is.",
+      "evidence": "corpus",
+      "source": {
+        "name": "What MicroEmulator draws for UGM's program (checks/java-phone-programs/Pictures.java), recorded by test/java-original.test.ts",
+        "url": "https://repo1.maven.org/maven2/org/microemu/microemulator/2.0.4/",
+        "revision": "2.0.4",
+        "licence": "MicroEmulator: LGPL-2.1 or Apache-2.0; fetched when a test runs and never stored here. UGM's program: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MicroEmulator 2.0.4",
+          "url": "https://repo1.maven.org/maven2/org/microemu/microemulator/2.0.4/"
+        }
+      },
+      "check": "java-phone-pictures",
+      "expect": {
+        "unit": "picture",
+        "total": 200,
+        "passing": 200
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "java_phone",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), java_phone runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that java_phone uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs java_phone).",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "java-phone-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

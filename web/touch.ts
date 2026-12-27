@@ -44,10 +44,11 @@ function padButton(c: Control): HTMLElement {
   return b;
 }
 
-// Puts buttons in a grid, in their order, as near square as their number allows.
+// Puts buttons in a grid, in their order: as near square as their number allows, in at most three columns, which fit beside the
+// direction pad on a narrow phone.
 function grid(box: HTMLElement, buttons: HTMLElement[]): void {
   box.dataset.count = String(buttons.length);
-  box.style.setProperty('--columns', String(Math.ceil(Math.sqrt(buttons.length))));
+  box.style.setProperty('--columns', String(Math.min(Math.ceil(Math.sqrt(buttons.length)), 3)));
   box.replaceChildren(...buttons);
 }
 
