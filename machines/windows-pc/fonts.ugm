@@ -508,7 +508,7 @@ extend windows_pc {
     let f: u32 = lk_face[l];
     let inner: u32 = lk_rise[l] + lk_fall[l] > lk_em[l] ? lk_rise[l] + lk_fall[l] - lk_em[l] : 0;
     let q: u32 = p + 44;
-    for i: u32 in 0..15 { p32(p + (i << 2), 0); }
+    for i: u32 in 0..15 { if i < 14 || wide == 1 { p32(p + (i << 2), 0); } }
     p32(p, lk_rise[l] + lk_fall[l]);
     p32(p + 4, lk_rise[l]);
     p32(p + 8, lk_fall[l]);

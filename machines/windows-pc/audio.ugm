@@ -374,6 +374,119 @@ extend windows_pc {
 
   // ----- winmm ------------------------------------------------------------------------------------------------------
 
+  // Files in parts that are named with four letters (mmio…), only for reading: such a file is a block that begins with what
+  // mmioGetInfo tells (MMIOINFO), with all of the file behind it.
+  const RI_FIRST: u32 = 24;            // where the bytes begin, which one is next, and where they end
+  const RI_NEXT: u32 = 28;
+  const RI_END: u32 = 32;
+  const RI_HANDLE: u32 = 68;
+  const RI_BYTES: u32 = 72;
+  const FOUR_RIFF: u32 = 0x46464952;
+  const FOUR_LIST: u32 = 0x5453494C;
+  proc make_riff(n: u32, from: u32) {  // got: a block for n bytes that begin at `from`, or behind it when that is 0
+    take_block(RI_BYTES + (from == 0 ? n : 0));
+    if got == 0 { return; }
+    for i: u32 in 0..18 { p32(got + (i << 2), 0); }
+    let a: u32 = from == 0 ? got + RI_BYTES : from;
+    p32(got + 20, n);
+    p32(got + RI_FIRST, a);
+    p32(got + RI_NEXT, a);
+    p32(got + RI_END, a + n);
+    p32(got + 36, a + n);
+    p32(got + RI_HANDLE, got);
+  }
+  proc riff_call() {
+    let h: u32 = arg(0);
+    let first: u32 = h == 0 ? 0 : g32(h + RI_FIRST);
+    let place: u32 = h == 0 ? 0 : g32(h + RI_NEXT);
+    let last: u32 = h == 0 ? 0 : g32(h + RI_END);
+    match call {
+      mmioOpen => {
+        match step {
+          0 => {
+            if arg(1) != 0 {
+              if g32(arg(1) + 4) == 0x204D454D { make_riff(g32(arg(1) + 20), g32(arg(1) + 24)); give(got); return; }      // MEM, bytes of the program's own
+            }
+            if h == 0 || arg(2)[1:0] != 0 || arg(2)[12] == 1 { give(0); return; }
+            ask_v[0] = h;
+            ask_v[1] = 0x80000000;
+            ask_v[2] = 1;
+            ask_v[3] = 0;
+            ask_v[4] = 3;
+            ask_v[5] = 0;
+            ask_v[6] = 0;
+            ask_api(CreateFile, 7, 1);
+          }
+          1 => {
+            if result == NEVER { if arg(1) != 0 { p32(arg(1) + 12, 257); } give(0); return; }
+            k[0] = result;
+            api2(GetFileSize, k[0], 0, 2);
+          }
+          2 => {
+            make_riff(result, 0);
+            k[1] = got;
+            if got == 0 { step = 3; return; }
+            ask_v[4] = 0;
+            ask_v[3] = got + 40;
+            ask_v[2] = result;
+            ask_v[1] = got + RI_BYTES;
+            ask_v[0] = k[0];
+            ask_api(ReadFile, 5, 3);
+          }
+          3 => { api1(CloseHandle, k[0], 4); }
+          _ => { if k[1] != 0 { p32(k[1] + 40, 0); } give(k[1]); }
+        }
+      }
+      mmioClose => { free_block_at(h); give(0); }
+      mmioRead => {
+        let n: u32 = min(arg(2), last - place);
+        carry(MOVE, arg(1), place, n);
+        p32(h + RI_NEXT, place + n);
+        give(n);
+      }
+      mmioSeek => {
+        let to: u32 = arg(1) + (arg(2) == 0 ? 0 : (arg(2) == 1 ? place - first : last - first));
+        if to > last - first { give(NEVER); return; }
+        p32(h + RI_NEXT, first + to);
+        give(to);
+      }
+      mmioGetInfo => { for i: u32 in 0..18 { p32(arg(1) + (i << 2), g32(h + (i << 2))); } give(0); }
+      mmioSetInfo => { p32(h + RI_NEXT, g32(arg(1) + RI_NEXT)); give(0); }
+      mmioAscend => {
+        let to: u32 = first + ((g32(arg(1) + 12) + g32(arg(1) + 4) + 1) & 0xFFFFFFFE);
+        p32(h + RI_NEXT, to > last ? last : to);
+        give(0);
+      }
+      mmioDescend => {
+        // k[0]: the four letters that are looked for, k[1]: how.
+        if step == 0 {
+          k[1] = arg(3)[4] == 1 ? 1 : (arg(3)[5] == 1 ? 2 : (arg(3)[6] == 1 ? 3 : 0));
+          k[0] = g32(arg(1) + (k[1] > 1 ? 8 : 0));
+          step = 1;
+        }
+        let stop_at: u32 = arg(2) == 0 ? last : min(last, first + g32(arg(2) + 12) + g32(arg(2) + 4));
+        if stop_at - place < 8 || place > stop_at { give(265); return; }
+        let id: u32 = g32(place);
+        let size: u32 = g32(place + 4);
+        let holds: u1 = id == FOUR_RIFF || id == FOUR_LIST;
+        let kind: u32 = holds == 1 ? g32(place + 8) : 0;
+        // What the program gets about it stays there also when none after it fits.
+        p32(arg(1), id);
+        p32(arg(1) + 4, size);
+        p32(arg(1) + 8, kind);
+        p32(arg(1) + 12, place + 8 - first);
+        p32(arg(1) + 16, 0);
+        if k[1] == 0 || (k[1] == 1 && id == k[0]) || (k[1] == 2 && id == FOUR_RIFF && kind == k[0]) || (k[1] == 3 && id == FOUR_LIST && kind == k[0]) {
+          p32(h + RI_NEXT, place + (holds == 1 ? 12 : 8));
+          give(0);
+        } else {
+          p32(h + RI_NEXT, size > last - place ? last : place + 8 + ((size + 1) & 0xFFFFFFFE));
+        }
+      }
+      _ => { give(0); }
+    }
+  }
+
   const CLOCKS_N: u32 = 16;            // the clocks that timeSetEvent starts
   mem ck_on: u1[CLOCKS_N];
   mem ck_at: u32[CLOCKS_N];
@@ -500,11 +613,13 @@ extend windows_pc {
       waveOutGetErrorText | mciGetErrorString => { if arg(2) != 0 { p16(arg(1), 0); } give(0); }
       waveOutMessage => { give(8); }
       waveInGetNumDevs | midiOutGetNumDevs | midiInGetNumDevs | mixerGetNumDevs | auxGetNumDevs | joyGetNumDevs => { give(0); }
-      joyGetPos | joyGetPosEx | joyGetDevCaps | joySetCapture | joyReleaseCapture => { give(167); }
-      midiOutGetDevCaps | midiOutOpen | mixerOpen => { give(2); }
+      joyGetPos | joyGetPosEx | joyGetDevCaps | joySetCapture | joySetThreshold | joyReleaseCapture => { give(167); }
+      midiOutGetDevCaps | midiOutOpen | mixerOpen | mixerGetDevCaps | mixerGetID => { give(2); }
+      mixerGetLineInfo | mixerGetLineControls | mixerGetControlDetails | mixerSetControlDetails | mixerMessage => { give(5); }
       midiOutClose | midiOutShortMsg | midiOutLongMsg | midiOutReset | midiOutPrepareHeader | midiOutUnprepareHeader | midiOutSetVolume | midiOutGetVolume | mixerClose => { give(5); }
       mciSendCommand | mciSendString => { give(266); }
       PlaySound | sndPlaySound => { play_sound(); }
+      mmioOpen | mmioClose | mmioRead | mmioSeek | mmioDescend | mmioAscend | mmioGetInfo | mmioSetInfo | mmioAdvance => { riff_call(); }
       mmioStringToFOURCC => { load_text(0, h, wide); for i: u32 in 0..4 { if tn[0] < 4 { add_char(0, 32); } } give(cat(t[3][7:0], t[2][7:0], t[1][7:0], t[0][7:0])); }
       _ => { no_call(); }
     }

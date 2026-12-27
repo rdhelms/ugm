@@ -20,7 +20,7 @@ extend windows_pc {
   const C_DEVICE: u32 = 10;
   const C_KINDS: u32 = 11;
   const C_FIRST: u16[C_KINDS] = [0, DDraw_Compact, DDraw_Compact, Surface_AddAttachedSurface, Clipper_GetClipList, Palette_GetCaps, DSound_CreateSoundBuffer, Sound_GetCaps, Notify_SetNotificationPositions, DInput_CreateDevice, Device_GetCapabilities];
-  const C_COUNT: u8[C_KINDS] = [0, 27, 27, 46, 6, 4, 9, 21, 1, 6, 24];
+  const C_COUNT: u8[C_KINDS] = [0, 27, 27, 46, 6, 4, 9, 21, 1, 7, 24];
   mem c_table: u32[C_KINDS];           // where the table of a kind lies, once one was made
   // The words of an object:
   const C_KIND: u32 = 4;
@@ -36,6 +36,16 @@ extend windows_pc {
   const S_FLAGS: u32 = 40;             // 1: it has the first, 2: the second, 4: it is locked
   const S_DDRAW: u32 = 44;
   const S_DC: u32 = 48;
+  // and because a program counts the uses of each version of a surface by themselves: the surface that this one is another
+  // version of, or 0, which version it is, and the next of the versions.
+  const S_OF: u32 = 52;
+  const S_VERSION: u32 = 56;
+  const S_MORE: u32 = 60;
+  const SURFACE_1: u32 = 0x6C14DB81;
+  const SURFACE_4: u32 = 0x0B2B8630;
+  const SURFACE_7: u32 = 0x06675A80;
+  const DDRAW_4: u32 = 0x9C59509A;
+  const DDRAW_7: u32 = 0x15E65EC0;
   const C_BYTES: u32 = 64;
   proc make_com(kind: u32) {           // got: its address
     if c_table[kind] == 0 {
@@ -60,6 +70,7 @@ extend windows_pc {
   reg dd_first: u32;                   // the surface that is the screen
   reg locked_n: u32;                   // how often the screen is locked
   fn bmp(s: u32) -> u32 { return g32(s + C_A); }
+  fn first_version(s: u32) -> u32 { return s == 0 || g32(s + S_OF) == 0 ? s : g32(s + S_OF); }
 
   proc com_call() {
     let c: u32 = arg(0);
@@ -70,8 +81,16 @@ extend windows_pc {
         let n: u32 = g32(c + C_REFS) - 1;
         if n[31] == 1 { give(0); return; }
         p32(c + C_REFS, n);
-        if n == 0 { drop_com(c, kind); }
         give(n);
+        if n != 0 { return; }
+        if kind == C_SURFACE {
+          // It stays as long as one of its versions is used.
+          var v: u32 = first_version(c);
+          for i: u32 in 0..8 { if v != 0 { if g32(v + C_REFS) != 0 { return; } v = g32(v + S_MORE); } }
+          drop_com(first_version(c), kind);
+        } else {
+          drop_com(c, kind);
+        }
       }
       _ => {
         // What is asked for is told by the first four bytes of its number.
@@ -80,8 +99,8 @@ extend windows_pc {
         match id {
           0x00000000 => { to = kind; }
           0x6C14DB80 => { to = C_DDRAW1; }
-          0xB3A6F3E0 | 0x9C59509A | 0x15E65EC0 => { to = C_DDRAW; }
-          0x6C14DB81 | 0x57805885 | 0xDA044E00 | 0x0B2B8630 | 0x06675A80 => { to = C_SURFACE; }
+          0xB3A6F3E0 | DDRAW_4 | DDRAW_7 => { to = C_DDRAW; }
+          SURFACE_1 | 0x57805885 | 0xDA044E00 | SURFACE_4 | SURFACE_7 => { to = C_SURFACE; }
           0x279AFA83 | 0xC50A7E93 => { to = C_DSOUND; }
           0x279AFA85 | 0x6825A449 => { to = C_SOUND; }
           0xB0210783 => { to = C_NOTIFY; }
@@ -91,13 +110,25 @@ extend windows_pc {
         }
         let same: u1 = to == kind || (kind == C_DDRAW1 && to == C_DDRAW) || (kind == C_DDRAW && to == C_DDRAW1);
         if to == 0 || (same == 0 && !(kind == C_SOUND && to == C_NOTIFY)) { p32(arg(2), 0); give(E_NO_INTERFACE); return; }
-        if to == kind {
+        if id != 0 && kind == C_SURFACE {
+          var v: u32 = first_version(c);
+          for i: u32 in 0..8 {
+            if g32(v + S_VERSION) == id { p32(v + C_REFS, g32(v + C_REFS) + 1); p32(arg(2), v); give(0); return; }
+            if g32(v + S_MORE) != 0 { v = g32(v + S_MORE); }
+          }
+          make_com(C_SURFACE);
+          p32(got + S_OF, first_version(c));
+          p32(got + S_VERSION, id);
+          p32(v + S_MORE, got);
+          p32(arg(2), got);
+        } else if to == kind && (kind != C_DDRAW || id == 0 || id == g32(c + C_A)) {
           p32(c + C_REFS, g32(c + C_REFS) + 1);
           p32(arg(2), c);
         } else {
           let a: u32 = g32(c + C_A);
           make_com(to);
           if to == C_NOTIFY { p32(got + C_A, a); }
+          if to == C_DDRAW { p32(got + C_A, id); }
           p32(arg(2), got);
         }
         give(0);
@@ -116,7 +147,8 @@ extend windows_pc {
             let more: u32 = g32(s + S_NEXT);
             let b: u32 = bmp(s);
             if b != SCREEN && b != 0 { delete_object(object_handle(b)); }
-            free_block_at(s);
+            var v: u32 = s;
+            for j: u32 in 0..8 { if v != 0 { let next_v: u32 = g32(v + S_MORE); free_block_at(v); v = next_v; } }
             s = more == c ? 0 : more;
           }
         }
@@ -144,7 +176,7 @@ extend windows_pc {
     if call < Com_QueryInterface {
       match call {
         DirectDrawCreate => { make_com(C_DDRAW1); p32(arg(1), got); give(0); }
-        DirectDrawCreateEx => { make_com(C_DDRAW); p32(arg(1), got); give(0); }
+        DirectDrawCreateEx => { make_com(C_DDRAW); p32(got + C_A, DDRAW_7); p32(arg(1), got); give(0); }
         DirectDrawCreateClipper => { make_com(C_CLIPPER); p32(arg(1), got); give(0); }
         _ => {
           // One screen, which has no number of its own.
@@ -336,13 +368,25 @@ extend windows_pc {
         if n == 0 { top = s; } else { p32(before + S_NEXT, s); }
         before = s;
         p32(s + S_DDRAW, arg(0));
+        let version: u32 = g32(arg(0) + C_KIND) == C_DDRAW1 ? 0 : g32(arg(0) + C_A);
+        p32(s + S_VERSION, version == DDRAW_4 ? SURFACE_4 : (version == DDRAW_7 ? SURFACE_7 : SURFACE_1));
         if n == 0 && first == 1 {
           p32(s + C_A, SCREEN);
           dd_first = s;
           view_due = 1;
           p32(s + S_CAPS, 0x10004200 | (backs != 0 ? 0x18 : 0) | 0x40);
         } else {
-          make_bitmap(w, h, bits, 32);
+          if has[11] == 1 && backs == 0 {           // its dots are in memory that the program has already
+            make_object(O_BITMAP, g32(p + 36), w, h);
+            let q: u32 = object_at(got) << 3;
+            o[q + B_PITCH] = has[3] == 1 ? g32(p + 16) : row_bytes(w, bits & 0xFF, 32);
+            o[q + B_BITS] = bits;
+            o[q + B_BLOCK] = 0;
+            o[q + B_FLAGS] = 0;
+            o[q + B_PAL] = 0;
+          } else {
+            make_bitmap(w, h, bits, 32);
+          }
           if got == 0 { p32(arg(2), 0); give(0x8876017C); return; }
           p32(s + C_A, object_at(got));
           p32(s + S_CAPS, backs != 0 ? 0x10004018 | (n == 1 ? 4 : 0) : (caps_n & 0xFFFFFDFF) | 0x40 | (caps_n[11] == 1 ? 0 : 0x10004000));
@@ -372,7 +416,7 @@ extend windows_pc {
     return rl <= o[q + B_W] && ru <= o[q + B_H] && rw != 0 && rh != 0 && rw <= o[q + B_W] - rl && rh <= o[q + B_H] - ru;
   }
   proc surface_draw() {
-    let s: u32 = arg(0);
+    let s: u32 = first_version(arg(0));
     let to: u32 = bmp(s);
     let q: u32 = to << 3;
     match call {
@@ -388,7 +432,7 @@ extend windows_pc {
       Surface_Flip => {
         // The next surface of the ring is seen from the start of the next picture on.
         if step == 0 {
-          let other: u32 = arg(1) != 0 ? arg(1) : g32(s + S_NEXT);
+          let other: u32 = arg(1) != 0 ? first_version(arg(1)) : g32(s + S_NEXT);
           if other == 0 || g32(s + S_NEXT) == 0 { give(0x887600CD); return; }
           if arg(1) != 0 {
             let a: u32 = o[q + B_AT];
@@ -414,7 +458,7 @@ extend windows_pc {
       _ => {
         // Blt: from, to, whose parts are left out, and how. BltFast: a place, from, its part, how.
         let fast: u1 = call == Surface_BltFast;
-        let from: u32 = arg(fast == 1 ? 3 : 2);
+        let from: u32 = first_version(arg(fast == 1 ? 3 : 2));
         let how: u32 = arg(fast == 1 ? 5 : 4);
         clip_all(0, 0, o[q + B_W], o[q + B_H]);
         clip_key = 0;
@@ -472,7 +516,7 @@ extend windows_pc {
     }
   }
   proc surface_other() {
-    let s: u32 = arg(0);
+    let s: u32 = first_version(arg(0));
     let q: u32 = bmp(s) << 3;
     match call {
       Surface_Unlock => {
@@ -487,7 +531,11 @@ extend windows_pc {
         p32(arg(2), n);
         give(0);
       }
-      Surface_AddAttachedSurface => { if g32(arg(1) + S_CAPS)[17] == 0 { p32(s + S_NEXT, arg(1)); p32(arg(1) + S_NEXT, s); } give(0); }
+      Surface_AddAttachedSurface => {
+        let other: u32 = first_version(arg(1));
+        if g32(other + S_CAPS)[17] == 0 { p32(s + S_NEXT, other); p32(other + S_NEXT, s); }
+        give(0);
+      }
       Surface_DeleteAttachedSurface => { p32(s + S_NEXT, 0); give(0); }
       Surface_GetCaps => { p32(arg(1), g32(s + S_CAPS)); give(0); }
       Surface_GetClipper => { p32(arg(1), g32(s + S_CLIP)); give(g32(s + S_CLIP) == 0 ? 0x887600CD : 0); }
@@ -651,15 +699,16 @@ extend windows_pc {
         p32(arg(call == DirectInputCreate ? 2 : 3), got);
         give(0);
       }
-      DInput_CreateDevice => {
+      DInput_CreateDevice | DInput_CreateDeviceEx => {
         let id: u32 = g32(arg(1));
-        if id != 0x6F1D2B60 && id != 0x6F1D2B61 { p32(arg(2), 0); give(0x80040154); return; }
+        let place: u32 = arg(call == DInput_CreateDevice ? 2 : 3);
+        if id != 0x6F1D2B60 && id != 0x6F1D2B61 { p32(place, 0); give(0x80040154); return; }
         make_com(C_DEVICE);
         let which: u32 = id == 0x6F1D2B61 ? 0 : 1;
         p32(got + C_A, which);
         p32(got + V_SIZE, which == 0 ? 256 : 16);
         p32(got + V_READ, ha_next);
-        p32(arg(2), got);
+        p32(place, got);
         for i: u32 in 0..DEVICES { if dv_at[i] == 0 || i == DEVICES - 1 { dv_at[i] = got; give(0); return; } }
         give(0);
       }
@@ -677,6 +726,36 @@ extend windows_pc {
         ask_v[0] = k[1];
         ask_v[1] = arg(3);
         ask(arg(2), 2, 2);
+      }
+      Device_EnumObjects => {
+        // The axes and buttons of the mouse, or the keys. k[0]: which is next.
+        if step == 0 { take_block(576); k[1] = got; step = 1; return; }
+        if step == 2 && result == 0 { free_block_at(k[1]); give(0); return; }
+        let mouse: u1 = g32(c + C_A) == 1;
+        let i: u32 = k[0];
+        k[0] = i + 1;
+        if i >= (mouse == 1 ? 6 : 256) { free_block_at(k[1]); give(0); return; }
+        let axis: u1 = mouse == 1 && i < 3;
+        var there_n: u1 = mouse;
+        for j: u32 in 0..PC_KEYS { if mouse == 0 && zext(PC_SCAN[j], 32) == i { there_n = 1; } }
+        step = 1;
+        if there_n == 0 || (arg(3)[7:0] != 0 && (arg(3)[7:0] & (axis == 1 ? 3 : 12)) == 0) { return; }
+        let n: u32 = wide == 1 ? 576 : 316;
+        for j: u32 in 0..144 { if (j << 2) < n { p32(k[1] + (j << 2), 0); } }
+        p32(k[1], n);
+        p32(k[1] + 4, axis == 1 ? 0xA36D02E0 + i : (mouse == 1 ? 0xA36D02F0 : 0x55728220));
+        p32(k[1] + 8, mouse == 1 ? 0x11CFC9F3 : 0x11CFD33C);
+        p32(k[1] + 12, 0x4544C7BF);
+        p32(k[1] + 16, 0x00005453);
+        p32(k[1] + 20, axis == 1 ? i << 2 : (mouse == 1 ? 9 + i : i));
+        p32(k[1] + 24, (i << 8) | (axis == 1 ? 1 : 4));
+        tn[0] = 0;
+        add_char(0, axis == 1 ? 88 + i[15:0] : 0x30 + (i[15:0] - 3));
+        if mouse == 0 { tn[0] = 0; }
+        store_text(0, k[1] + 32, 260, wide);
+        ask_v[0] = k[1];
+        ask_v[1] = arg(2);
+        ask(arg(1), 2, 2);
       }
       DInput_GetDeviceStatus => { give(0); }
       DInput_FindDevice => { give(0x80040154); }

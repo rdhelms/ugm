@@ -390,6 +390,7 @@ extend windows_pc {
   proc ask_api(f: u16, n: u32, then: u8) { ask(api_at(f) + (wide == 1 ? 16 : 0), n, then); }
   proc api1(f: u16, a: u32, then: u8) { ask_v[0] = a; ask_api(f, 1, then); }
   proc api2(f: u16, a: u32, b: u32, then: u8) { ask_v[0] = a; ask_v[1] = b; ask_api(f, 2, then); }
+  proc api4(f: u16, a: u32, b: u32, c: u32, d: u32, then: u8) { ask_v[2] = c; ask_v[3] = d; ask_v[0] = a; ask_v[1] = b; ask_api(f, 4, then); }
   fn pair(a: u32, b: u32) -> u32 { return cat(b[15:0], a[15:0]); }
 
   proc set_window_text(w: u32, s: u32) {       // text s
@@ -477,7 +478,12 @@ extend windows_pc {
       }
       1 => {
         if result != 0 { w_id[k[0]] = result; place_windows(); }
-        send(k[0], WM_NCCREATE, 0, k[1], 2);
+        p32(k[1] + 48, k[1]);
+        p32(k[1] + 52, 0);
+        ask_hook(WH_CBT, CBT_CREATE, handle_of(k[0]), k[1] + 48, 10);
+      }
+      10 => {
+        if result != 0 { step = 2; result = 0; } else { send(k[0], WM_NCCREATE, 0, k[1], 2); }
       }
       2 => {
         if result == 0 {
@@ -545,7 +551,11 @@ extend windows_pc {
       0 => {
         k[0] = win_of(arg(0));
         if k[0] == 0 { fail(0, 1400); return; }
-        if style(k[0], WS_VISIBLE) == 1 { api2(ShowWindow, arg(0), QUIETLY, 1); } else { step = 1; }
+        ask_hook(WH_CBT, CBT_DESTROY, handle_of(k[0]), 0, 10);
+      }
+      10 => {
+        if result != 0 { give(0); return; }
+        if style(w, WS_VISIBLE) == 1 { api2(ShowWindow, arg(0), QUIETLY, 1); } else { step = 1; }
       }
       1 => { notify_parent(w, WM_DESTROY, 4); }
       4 => { send(w, WM_DESTROY, 0, 0, 2); }
@@ -639,6 +649,8 @@ extend windows_pc {
         w_style[w] = w_style[w] & 0xEFFFFFFF;
         place_windows();
         expose(w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]);
+        // A window in another one leaves the keys to that one.
+        if style(w, WS_CHILD) == 1 && focus != 0 && (focus == w || inside_of(focus, w) == 1) { api1(SetFocus, handle_of(w_parent[w]), 12); return; }
         if active == w || focus == w || (focus != 0 && root_of(focus) == w) {
           let other: u32 = next_active(w);
           if active == w && other != 0 { api1(SetActiveWindow, handle_of(other), 12); return; }
@@ -720,6 +732,18 @@ extend windows_pc {
           give(quiet);
           return;
         }
+        if w == 0 || next_hook(WH_CBT, NEVER) == HOOKS { step = 11; return; }
+        take_block(8);
+        k[1] = got;
+        p32(got, 0);
+        p32(got + 4, handle_of(active));
+        ask_hook(WH_CBT, CBT_ACTIVATE, handle_of(w), got, 10);
+      }
+      10 => {
+        free_block_at(k[1]);
+        if result != 0 { give(0); } else { step = 11; }
+      }
+      11 => {
         if active != 0 { send(active, WM_NCACTIVATE, 0, 0, 1); } else { step = 2; }
       }
       1 => { send(k[0], WM_ACTIVATE, 0, handle_of(w), 2); }
@@ -757,6 +781,11 @@ extend windows_pc {
       }
       1 => {
         k[0] = focus;
+        if focus == w { step = 3; return; }
+        ask_hook(WH_CBT, CBT_FOCUS, handle_of(w), handle_of(focus), 10);
+      }
+      10 => {
+        if result != 0 { give(0); return; }
         if focus == w { step = 3; return; }
         focus = w;
         if k[0] != 0 { send(k[0], WM_KILLFOCUS, handle_of(w), 0, 2); } else { step = 2; }

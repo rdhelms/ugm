@@ -26,8 +26,9 @@ extend windows_pc {
   mem lib_name: u16[64];       // where the name of each library begins
   reg libs_n: u32;
   // API_TEXT has a list for each library: its name with a colon after it, and then the names of its functions, each with the
-  // number of its arguments after a comma, or with the letter c when its caller takes them off, and then a space. A name with * at its end
-  // stands for two functions, with A and with W in place of the *.
+  // number of its arguments after a comma, or with a letter, and then a space: c when its caller takes them off, i when it is instructions
+  // (crt-reals.ugm), and d when it is what a program reads and no function. A name with * at its end stands for two functions, with A
+  // and with W in place of the *.
   fn sum(s: u32, c: u32) -> u32 { return ((s * 31) + c) & 1023; }
   proc list_names() {
     for j: u32 in 0..64 {
@@ -54,7 +55,7 @@ extend windows_pc {
         for i: u32 in 0..4 {
           let c: u8 = API_TEXT[e];
           if c != 32 {
-            v = c == 99 ? 128 : v * 10 + c - 48;
+            v = c == 99 || c == 105 || c == 100 ? 128 : v * 10 + c - 48;
             e = e + 1;
           }
         }
@@ -92,7 +93,7 @@ extend windows_pc {
             for j: u32 in 0..64 {
               if n != 0 {
                 let y: u2 = name_is(p, n - 1);
-                if y != 0 { return GATE + ((n - 1) << 5) + (y == 2 ? 16 : 0); }
+                if y != 0 { return api_place[n - 1] != 0 ? api_place[n - 1] : GATE + ((n - 1) << 5) + (y == 2 ? 16 : 0); }
                 n = zext(api_next[n - 1], 32);
               }
             }
@@ -544,7 +545,6 @@ extend windows_pc {
   const STOP_DEPTH: u3 = 4;    // too many calls inside one another
   const STOP_FAULT: u3 = 5;    // it did what a processor refuses, and had nothing prepared for it
   const STOP_FILE: u3 = 6;     // the file that was given is no program
-  const STOP_LIBRARY: u3 = 7;  // a library that it needs is not here
   proc stop(reason: u3) {
     why = reason;
     doing = STOPPED;

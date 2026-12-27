@@ -152,18 +152,35 @@ extend windows_pc {
     }
   }
   // The answers about the United States' language that programs ask for.
-  const LOCALE_N: u32 = 21;
-  const LOCALE_WHAT: u16[LOCALE_N] = [1, 2, 3, 4, 5, 6, 7, 11, 14, 15, 16, 20, 29, 30, 31, 32, 40, 41, 89, 0x1001, 0x1004];
-  const LOCALE_TEXT_N: u32 = 130;
-  const LOCALE_TEXT: u8[LOCALE_TEXT_N] = [
-    "0409", 0, "English (United States)", 0, "ENU", 0, "English", 0, "1", 0, "United States", 0, "USA", 0, "437", 0, ".", 0, ",", 0,
-    "3;0", 0, "$", 0, "/", 0, ":", 0, "M/d/yyyy", 0, "dddd, MMMM dd, yyyy", 0, "AM", 0, "PM", 0, "en", 0, "English", 0, "1252", 0
+  const LOCALE_N: u32 = 71;
+  const LOCALE_WHAT: u16[LOCALE_N] = [
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
+    34, 35, 36, 37, 38, 39, 40, 41, 80, 81, 82, 83, 84, 85, 86, 87, 89, 90, 0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1006,
+    0x1007, 0x1008, 0x1009, 0x100A, 0x100B, 0x100C, 0x100D, 0x100E, 0x100F, 0x1010, 0x1011, 0x1012, 0x1013, 0x1014
   ];
-  proc locale_text(what: u32) {
+  const LOCALE_TEXT_N: u32 = 314;
+  const LOCALE_TEXT: u8[LOCALE_TEXT_N] = [
+    "0409", 0, "English (United States)", 0, "ENU", 0, "English", 0, "1", 0, "United States", 0, "USA", 0, "United States", 0,
+    "0409", 0, "1", 0, "437", 0, ",", 0, "1", 0, ".", 0, ",", 0, "3;0", 0, "2", 0, "1", 0, "0123456789", 0, "$", 0, "USD", 0,
+    ".", 0, ",", 0, "3;0", 0, "2", 0, "2", 0, "0", 0, "0", 0, "/", 0, ":", 0, "M/d/yyyy", 0, "dddd, MMMM dd, yyyy", 0, "0", 0,
+    "0", 0, "0", 0, "1", 0, "0", 0, "0", 0, "0", 0, "AM", 0, "PM", 0, 0, "-", 0, "3", 0, "0", 0, "1", 0, "0", 0, "1", 0,
+    "0", 0, "en", 0, "US", 0, "English", 0, "United States", 0, "h:mm:ss tt", 0, "1252", 0, "0", 0, "MMMM, yyyy", 0,
+    "US Dollar", 0, "US Dollar", 0, "1", 0, "1", 0, "2", 0, "6", 0, "0", 0, 0, 0, "1", 0, "10000", 0, "037", 0, "Default", 0,
+    "1", 0
+  ];
+  proc locale_text(what: u32) {        // got: whether there is such an answer
     var a: u32 = 0;
     tn[0] = 0;
+    got = 1;
+    // The days from Monday on and the months, whole and in three letters.
+    if what >= 0x2A && what <= 0x30 { add_name(W_DAYS + (what == 0x30 ? 0 : what - 0x29), 4); return; }
+    if what >= 0x31 && what <= 0x37 { add_name(W_DAYS + (what == 0x37 ? 0 : what - 0x30), 3); return; }
+    if what >= 0x38 && what <= 0x43 { add_name(W_MONTHS + what - 0x38, 4); return; }
+    if what >= 0x44 && what <= 0x4F { add_name(W_MONTHS + what - 0x44, 3); return; }
+    got = 0;
     for i: u32 in 0..LOCALE_N {
       let hit: u1 = zext(LOCALE_WHAT[i], 32) == what;
+      if hit == 1 { got = 1; }
       for j: u32 in 0..32 {
         let c: u8 = LOCALE_TEXT[a];
         if c != 0 {
@@ -202,11 +219,14 @@ extend windows_pc {
       SetThreadLocale | IsValidLocale | EnumSystemLocales => { give(1); }
       GetLocaleInfo => {
         locale_text(arg(1) & 0xFFFF);
+        if got == 0 { fail(0, ERR_FLAGS); return; }
         if arg(1)[29] == 1 {
-          p32(arg(2), number_of(0));
+          // The numbers of languages are written with sixteen digits.
+          p32(arg(2), arg(1)[7:0] == 1 || arg(1)[7:0] == 9 ? 0x409 : number_of(0));
           give(wide == 1 ? 2 : 4);
           return;
         }
+        if arg(3) != 0 && arg(3) <= tn[0] { fail(0, ERR_SMALL); return; }
         if arg(3) != 0 { store_text(0, arg(2), arg(3), wide); }
         give(tn[0] + 1);
       }
@@ -283,6 +303,16 @@ extend windows_pc {
       GlobalAddAtom | AddAtom => { load_text(0, arg(0), wide); make_atom(0); give(got); }
       GlobalFindAtom | FindAtom => { load_text(0, arg(0), wide); find_atom(text_sum(0)); if got == 0 { fail(0, ERR_NO_FILE); } else { give(got); } }
       GlobalDeleteAtom => { give(0); }
+      GetAtomName | GlobalGetAtomName => {
+        let i: u32 = arg(0) - 0xC000;
+        if i >= atoms_n || arg(0)[31:16] != 0 { fail(0, ERR_HANDLE); return; }
+        load_text(0, atom_text[i], 1);
+        store_text(0, arg(1), arg(2), wide);
+        give(arg(2) == 0 ? 0 : min(tn[0], arg(2) - 1));
+      }
+      GetProcessVersion => { let h_n: u32 = header(m_base[0]); give((g16(h_n + 72) << 16) | g16(h_n + 74)); }
+      VirtualLock | VirtualUnlock | FlushInstructionCache | EnumCalendarInfo => { give(1); }
+      ReadConsoleInput => { fail(0, ERR_HANDLE); }
       DeviceIoControl => { fail(0, 1); }
       Beep => { give(1); }
       HeapSetInformation => { give(1); }
@@ -305,7 +335,8 @@ extend windows_pc {
   const ERROR_WORD: u8[6] = ["Error "];
   // Names that stand for numbers from 0xC000 on: of window classes, messages, and what else programs agree on by a name.
   const ATOMS: u32 = 512;
-  mem atom: u32[ATOMS];
+  mem atom: u32[ATOMS];        // the sum of its name, and the block that has the name with 16 bits a character
+  mem atom_text: u32[ATOMS];
   reg atoms_n: u32;
   proc find_atom(v: u32) {     // got is its number, or 0
     got = 0;
@@ -315,7 +346,13 @@ extend windows_pc {
     let v: u32 = text_sum(s);
     find_atom(v);
     if got != 0 { return; }
-    if atoms_n < ATOMS { atom[atoms_n] = v; atoms_n = atoms_n + 1; }
+    if atoms_n < ATOMS {
+      take_block((tn[s] + 1) << 1);
+      store_text(s, got, tn[s] + 1, 1);
+      atom_text[atoms_n] = got;
+      atom[atoms_n] = v;
+      atoms_n = atoms_n + 1;
+    }
     got = 0xC000 + atoms_n - 1;
   }
 

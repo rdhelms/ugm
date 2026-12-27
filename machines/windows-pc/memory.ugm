@@ -4,7 +4,8 @@
 //   from       what lies there
 //   0x00010000 what this component gives the program to read: its command, its settings, the objects' tables
 //   0x00400000 most programs, which say where they are to lie
-//   0x10000000 the heap, whose blocks HeapAlloc and its like give out
+//   0x10000000 most libraries, and some programs
+//   0x20000000 the heap, whose blocks HeapAlloc and its like give out
 //   0x30000000 areas: the stacks, what VirtualAlloc gives out, and libraries that must move
 //   0x70000000 the functions of Windows (calls.ugm)
 //   0x7FFC0000 the processor's tables, and a page for each thread
@@ -15,7 +16,7 @@ extend windows_pc {
   const PAGE_READY: u16 = 2;   // a page of zeros, to which a page of `ram` is given at its first use
   const PAGE_GATE: u16 = 3;    // the functions of Windows
 
-  const HEAP_BASE: u32 = 0x10000000;
+  const HEAP_BASE: u32 = 0x20000000;
   const HEAP_END: u32 = 0x30000000;
   const AREA_END: u32 = 0x6F000000;
   const GATE: u32 = 0x70000000;

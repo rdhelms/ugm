@@ -614,11 +614,48 @@ extend windows_pc {
         give(1);
       }
       0xC5 => { w_a[b + 1] = wp; give(1); }
-      0xC4 => { store_text(0, lp, g16(lp), wide); give(n); }
+      // Lines, which end where the text says so: where line wp begins, how long the one with character wp is, its number, and its text.
+      0xBB => { give(line_from(wp == NEVER ? line_with(place) : wp)); }
+      0xC1 => {
+        // For NEVER: of the lines that have what is chosen, what is not chosen.
+        let last: u32 = line_from(line_with(to));
+        if wp == NEVER { give(last + line_length(last) - to + from - line_from(line_with(from))); } else { give(line_length(line_from(line_with(wp)))); }
+      }
+      0xC9 | 0x436 => { let c: u32 = msg == 0xC9 ? wp : lp; give(line_with(c == NEVER ? place : c)); }
+      0xC4 => {
+        let first: u32 = line_from(wp);
+        let len: u32 = first == NEVER ? 0 : min(line_length(first), g16(lp));
+        for i: u32 in 0..TEXT { if i < len { store_char(lp, i, t[first + i]); } }
+        give(len);
+      }
+      0x434 => { p32(lp, from); p32(lp + 4, to); give(0); }      // of a RICHEDIT window: what is chosen
+      0x437 => {
+        w_a[b + 2] = min(g32(lp), n);
+        w_a[b] = g32(lp + 4)[31] == 1 ? n : min(g32(lp + 4), n);
+        redraw(w);
+        give(w_a[b]);
+      }
       0xCF => { w_style[w] = wp == 0 ? w_style[w] & 0xFFFFF7FF : w_style[w] | 0x800; give(1); }
       WM_GETDLGCODE => { give(w_style[w][2] == 1 ? 0x8D : 0x89); }
       _ => { got = 0; }
     }
+  }
+  // Of text 0: the character that line n begins with, or NEVER; how long the line from there is; and the number of the line with a character.
+  fn line_from(n: u32) -> u32 {
+    var l: u32 = 0;
+    if n == 0 { return 0; }
+    for i: u32 in 0..TEXT { if i >= tn[0] { return NEVER; } if t[i] == 10 { l = l + 1; if l == n { return i + 1; } } }
+    return NEVER;
+  }
+  fn line_length(a: u32) -> u32 {
+    if a == NEVER { return 0; }
+    for i: u32 in 0..TEXT { if i >= a && (i >= tn[0] || t[i] == 13 || t[i] == 10) { return i - a; } }
+    return 0;
+  }
+  fn line_with(c: u32) -> u32 {
+    var l: u32 = 0;
+    for i: u32 in 0..TEXT { if i >= tn[0] || i >= c { return l; } if t[i] == 10 { l = l + 1; } }
+    return l;
   }
   proc put_in(w: u32, from: u32, to: u32) {    // text 1, in the place of what lies between them
     let n: u32 = tn[0];

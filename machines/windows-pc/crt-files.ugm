@@ -1,0 +1,596 @@
+// The library msvcrt, continued: open files, by number and as FILEs, and folders. What a program writes goes to the disk at once, and
+// what it reads comes from there, so a FILE has no characters waiting (_cnt is 0) but those that ungetc put back. In a file that is
+// opened as text the end of a line is two characters on the disk, 13 and 10, and one for the program, and character 26 ends it.
+
+extend windows_pc {
+  const FDS: u32 = 256;
+  mem fd_used: u1[FDS];
+  mem fd_h: u32[FDS];                          // the handle
+  mem fd_text: u1[FDS];
+  mem fd_ends: u1[FDS];                        // every piece goes to the end of the file
+  const F_READ: u32 = 1;                       // the bits of a FILE's _flag
+  const F_WRITE: u32 = 2;
+  const F_END: u32 = 0x10;
+  const F_WRONG: u32 = 0x20;
+  const F_BOTH: u32 = 0x80;
+  fn fd_file(d: u32) -> u32 { return d < FDS ? (fd_used[d] == 1 ? file_of(fd_h[d]) : FILES_N) : FILES_N; }
+  fn is_console(d: u32) -> u1 { return d < FDS && fd_used[d] == 1 && kind_of(fd_h[d]) == H_CONSOLE; }
+  proc make_fd(h: u32, texts: u1, ends: u1) {  // got: its number, or NEVER
+    for i: u32 in 0..FDS {
+      if fd_used[i] == 0 {
+        fd_used[i] = 1;
+        fd_h[i] = h;
+        fd_text[i] = texts;
+        fd_ends[i] = ends;
+        got = i;
+        return;
+      }
+    }
+    got = NEVER;
+  }
+  proc close_fd(d: u32) {
+    if fd_file(d) != FILES_N || is_console(d) == 1 {
+      fd_used[d] = 0;
+      let_go(fd_h[d]);
+      got = 1;
+    } else { got = 0; }
+  }
+  proc fd_get(d: u32) {                        // got: the next character, or NEVER
+    let f: u32 = fd_file(d);
+    got = NEVER;
+    if f == FILES_N { return; }
+    let i: u32 = fd_h[d] >> 2;
+    if h_c[i][31] == 0 { return; }
+    let a: u32 = h_b[i];
+    if a >= f_size[f] { return; }
+    let c: u8 = disk[f_at[f] + a];
+    if fd_text[d] == 1 {
+      if c == 26 { return; }
+      if c == 13 && a + 1 < f_size[f] { if disk[f_at[f] + a + 1] == 10 { h_b[i] = a + 2; got = 10; return; } }
+    }
+    h_b[i] = a + 1;
+    got = zext(c, 32);
+  }
+  // Writing takes two steps: room is made, which may move the file, and then n bytes from p go there. got is NEVER when that fails.
+  proc fd_room(d: u32, p: u32, n: u32) {
+    let f: u32 = fd_file(d);
+    got = n;
+    if is_console(d) == 1 { return; }
+    if f == FILES_N { got = NEVER; return; }
+    let i: u32 = fd_h[d] >> 2;
+    if h_c[i][30] == 0 { got = NEVER; return; }
+    if fd_ends[d] == 1 { h_b[i] = f_size[f]; }
+    var more: u32 = 0;
+    if fd_text[d] == 1 { for j: u32 in 0..TEXT_MOST { if j >= n { widen(f, h_b[i] + n + more); return; } if g8(p + j) == 10 { more = more + 1; } } }
+    widen(f, h_b[i] + n);
+  }
+  proc fd_put(d: u32, p: u32, n: u32) {
+    let f: u32 = fd_file(d);
+    if f == FILES_N { got = n; return; }
+    let i: u32 = fd_h[d] >> 2;
+    if fd_text[d] == 0 {
+      write_file(fd_h[d], p, n);
+      got = n;
+      return;
+    }
+    write_file(fd_h[d], p, 0);
+    for j: u32 in 0..TEXT_MOST {
+      if j >= n { got = n; if h_b[i] > f_size[f] { f_size[f] = h_b[i]; } return; }
+      let c: u32 = g8(p + j);
+      if c == 10 { disk[f_at[f] + h_b[i]] = 13; h_b[i] = h_b[i] + 1; }
+      disk[f_at[f] + h_b[i]] = c[7:0];
+      h_b[i] = h_b[i] + 1;
+    }
+  }
+
+  // ----- FILEs ------------------------------------------------------------------------------------------------------
+
+  fn f_flags(s: u32) -> u32 { return g32(s + 12); }
+  proc f_mark(s: u32, v: u32) { p32(s + 12, f_flags(s) | v); }
+  fn f_back(s: u32) -> u32 { let n: u32 = g32(s + 4); return n[31] == 1 ? 0 : n; }     // how many characters were put back
+  proc stream_get(s: u32) {
+    if f_back(s) != 0 {
+      p32(s + 4, g32(s + 4) - 1);
+      p32(s, g32(s) + 1);
+      got = g8(g32(s) - 1);
+      return;
+    }
+    if (f_flags(s) & (F_READ | F_BOTH)) == 0 { f_mark(s, F_WRONG); got = NEVER; return; }
+    fd_get(g32(s + 16));
+    if got == NEVER { f_mark(s, F_END); }
+  }
+  proc stream_back(s: u32, c: u32) {
+    if f_back(s) == 0 { p32(s + 4, 0); p32(s, s + 24); }
+    if f_back(s) == 4 { got = NEVER; return; }
+    p32(s, g32(s) - 1);
+    p8(g32(s), c);
+    p32(s + 4, g32(s + 4) + 1);
+    p32(s + 12, f_flags(s) & ~F_END);
+    got = c;
+  }
+  // How many bytes of the file that is: a line's end that a text has as two bytes was read as one character.
+  fn f_ahead(s: u32) -> u32 {
+    let n: u32 = f_back(s);
+    let d: u32 = g32(s + 16);
+    if n == 0 || fd_text[d[7:0]] == 0 || g8(s + 23) != 10 { return n; }
+    let i: u32 = fd_h[d[7:0]] >> 2;
+    if h_b[i] < 2 { return n; }
+    return disk[f_at[h_a[i]] + h_b[i] - 2] == 13 ? n + 1 : n;
+  }
+  proc f_forget(s: u32) {                      // what was put back is given up: the file is where the program sees itself
+    let i: u32 = fd_h[g32(s + 16)[7:0]] >> 2;
+    if f_back(s) != 0 && fd_file(g32(s + 16)) != FILES_N { h_b[i] = h_b[i] - min(h_b[i], f_ahead(s)); }
+    p32(s + 4, 0);
+  }
+  proc stream_room(s: u32, p: u32, n: u32) {
+    if (f_flags(s) & (F_WRITE | F_BOTH)) == 0 { f_mark(s, F_WRONG); got = NEVER; return; }
+    f_forget(s);
+    fd_room(g32(s + 16), p, n);
+    if got == NEVER { f_mark(s, F_WRONG); }
+  }
+  proc stream_put(s: u32, p: u32, n: u32) { fd_put(g32(s + 16), p, n); }
+  // n characters at p become what a file has of them, in the same place: got is how many bytes. In a text a character has 8 bits.
+  proc text_bytes(s: u32, p: u32, n: u32) {
+    got = n;
+    if wide == 0 { return; }
+    if fd_text[g32(s + 16)[7:0]] == 0 { got = n << 1; return; }
+    for i: u32 in 0..TEXT_MOST { if i >= n { return; } p8(p + i, g16(p + (i << 1))); }
+  }
+  proc stream_char(s: u32) {                   // got: a character, of 16 bits for a function of that kind, or NEVER
+    stream_get(s);
+    if wide == 0 || got == NEVER || fd_text[g32(s + 16)[7:0]] == 1 { return; }
+    let low: u32 = got;
+    stream_get(s);
+    if got != NEVER { got = low | (got << 8); }
+  }
+  // How a file is opened, from the letters in text 1: `mode_what` and `mode_access` for open_file, and the FILE's flags.
+  reg mode_what: u32;
+  reg mode_access: u32;
+  reg mode_text: u1;
+  reg mode_flags: u32;                         // 0: these letters say nothing
+  proc read_mode() {
+    let c: u16 = tn[1] == 0 ? 0 : t[TEXT];
+    mode_what = c == 119 ? 2 : (c == 97 ? 4 : 3);
+    mode_flags = c == 114 ? F_READ : (c == 119 || c == 97 ? F_WRITE : 0);
+    mode_access = c == 114 ? 0x80000000 : 0x40000000;
+    mode_text = ~g32(word_at(crt__fmode))[15];
+    for i: u32 in 1..16 {
+      if i < tn[1] {
+        match t[TEXT + i] {
+          43 => { mode_flags = F_BOTH; mode_access = 0xC0000000; }
+          98 => { mode_text = 0; }
+          116 => { mode_text = 1; }
+          68 => { mode_access = mode_access | 0x04000000; }
+          _ => {}
+        }
+      }
+    }
+  }
+  // Opens the file named by text 0 so; got: its FILE, which is at `s` when that is not 0, or 0.
+  proc open_stream(s: u32) {
+    make_path(0);
+    if mode_flags == 0 { p32(errno_at(), E_INVAL); got = 0; return; }
+    open_file(mode_what, mode_access);
+    if got == 0 { p32(errno_at(), errno_of(open_error)); return; }
+    make_fd(got, mode_text, mode_what == 4);
+    if got == NEVER { p32(errno_at(), 24); got = 0; return; }
+    make_stream(s);
+  }
+  proc make_stream(s: u32) {                   // for the open file with the number `got`
+    let d: u32 = got;
+    var a: u32 = s;
+    for i: u32 in 0..20 { if a == 0 && f_flags(CRT_STREAMS + (i << 5)) == 0 { a = CRT_STREAMS + (i << 5); } }
+    if a == 0 {
+      take_block(32);
+      a = got;
+      if a == 0 { return; }
+    }
+    for i: u32 in 0..8 { p32(a + (i << 2), 0); }
+    p32(a + 12, mode_flags);
+    p32(a + 16, d);
+    got = a;
+  }
+  proc close_stream(s: u32) {                  // got: 1 when it was open
+    if s == 0 || f_flags(s) == 0 { got = 0; return; }
+    close_fd(g32(s + 16));
+    p32(s + 12, 0);
+  }
+
+  // ----- the functions ----------------------------------------------------------------------------------------------
+
+  // A function of Windows does what one of the library's asks, with the same first arguments. It gives 0, or -1 with errno.
+  proc as_windows(f: u16) {
+    let was: u16 = call;
+    let sp: u32 = esp0;
+    call = f;
+    file_call();
+    call = was;
+    if doing != RUN { return; }
+    r[SP] = sp + 4;
+    if r[0] != 0 { r[0] = 0; return; }
+    p32(errno_at(), errno_of(g32(teb() + 0x34)));
+    r[0] = NEVER;
+  }
+  fn unix_time(v: u32) -> u32 { return (unpacked_time(v) / 10000000 - EPOCH)[31:0]; }
+  proc put_stat(p: u32, f: u32) {              // what _stat says of file f, or, for FILES_N, of the folder of all
+    let folder_n1: u1 = f == FILES_N ? 1 : f_kind[f][4];
+    let when: u32 = f == FILES_N ? 315532800 : unix_time(f_time[f]);
+    for i: u32 in 0..9 { p32(p + (i << 2), 0); }
+    p32(p, 2);
+    var mode: u32 = folder_n1 == 1 ? 0x41FF : 0x81B6;
+    if folder_n1 == 0 {
+      if f_kind[f][0] == 1 { mode = 0x8124; }
+      let e: u32 = f_name[f] + zext(f_name_n[f], 32) - 4;
+      let word: u32 = cat(upper8(names[e]), upper8(names[e + 1]), upper8(names[e + 2]), upper8(names[e + 3]));
+      if word == 0x2E455845 || word == 0x2E434F4D || word == 0x2E424154 || word == 0x2E434D44 { mode = mode | 0x49; }
+      p32(p + 20, f_size[f]);
+    }
+    p16(p + 6, mode);
+    p16(p + 8, 1);
+    p32(p + 16, 2);
+    for i: u32 in 0..3 { p32(p + 24 + (i << 2), when); }
+  }
+  proc put_found(p: u32) {                     // what FindFirstFile wrote, as _finddata_t has it
+    let a: u32 = CRT_FOUND;
+    p32(p, g32(a) & 0x37);
+    for i: u32 in 0..3 { p32(p + 4 + (i << 2), (g64(a + 4 + (i << 3)) / 10000000 - EPOCH)[31:0]); }
+    p32(p + 16, g32(a + 32));
+    copy_text(p + 20, a + 44, 260);
+  }
+  proc open_call() {                           // _open, _sopen and _creat
+    let how: u32 = call == crt__creat ? 0x302 : arg(1);
+    load_text(0, arg(0), wide);
+    make_path(0);
+    let what: u32 = how[8] == 1 ? (how[10] == 1 ? 1 : (how[9] == 1 ? 2 : 4)) : (how[9] == 1 ? 5 : 3);
+    let access: u32 = how[1:0] == 0 ? 0x80000000 : (how[1:0] == 1 ? 0x40000000 : 0xC0000000);
+    open_file(what, access | (how[6] == 1 ? 0x04000000 : 0));
+    if got == 0 { wrong(NEVER, errno_of(open_error)); return; }
+    let f: u32 = h_a[got >> 2];
+    if how[8] == 1 && open_error == 0 && what != 2 {
+      let mode: u32 = call == crt__sopen ? arg(3) : arg(2);
+      if mode[7] == 0 { f_kind[f] = f_kind[f] | 1; }
+    }
+    make_fd(got, how[15] == 1 ? 0 : (how[14] == 1 ? 1 : ~g32(word_at(crt__fmode))[15]), how[3]);
+    if got == NEVER { p32(errno_at(), 24); }
+    give(got);
+  }
+  proc crt_file_call() {
+    let p: u32 = arg(0);
+    let q: u32 = arg(1);
+    let n: u32 = arg(2);
+    match call {
+      crt_fopen | crt__fsopen | crt_freopen => {
+        load_text(0, p, wide);
+        load_text(1, q, wide);
+        read_mode();
+        if call == crt_freopen { close_stream(n); }
+        open_stream(call == crt_freopen ? n : 0);
+        give(got);
+      }
+      crt__fdopen => {
+        load_text(1, q, wide);
+        read_mode();
+        if p >= FDS || mode_flags == 0 { wrong(0, E_INVAL); return; }
+        fd_text[p] = mode_text;
+        got = p;
+        make_stream(0);
+        give(got);
+      }
+      crt_fclose => {
+        close_stream(p);
+        let was: u32 = got;
+        if is_block(p) == 1 { free_block_at(p); }
+        give(was == 1 ? 0 : NEVER);
+      }
+      crt__fcloseall => {
+        for i: u32 in 3..20 { if f_flags(CRT_STREAMS + (i << 5)) != 0 { close_stream(CRT_STREAMS + (i << 5)); k[0] = k[0] + 1; return; } }
+        give(k[0]);
+      }
+      crt_fflush | crt__flushall | crt_setvbuf | crt_setbuf | crt__commit => { give(0); }
+      crt_fgetc | crt_getc => { stream_char(p); give(wide == 1 && got == NEVER ? 0xFFFF : got); }
+      crt__filbuf => { p32(p + 4, 0); stream_get(p); give(got); }
+      crt_getchar | crt__fgetchar => { stream_char(CRT_STREAMS); give(got); }
+      crt_ungetc => {
+        if p == NEVER || (wide == 1 && (p & 0xFFFF) == 0xFFFF) { give(NEVER); return; }
+        if wide == 1 && fd_text[g32(q + 16)[7:0]] == 0 { stream_back(q, (p >> 8) & 0xFF); }
+        stream_back(q, p & 0xFF);
+        give(got == NEVER ? NEVER : (wide == 1 ? p : p & 0xFF));
+      }
+      crt_fgets | crt_gets => {
+        let s: u32 = call == crt_gets ? CRT_STREAMS : n;
+        let most: u32 = call == crt_gets ? NEVER : q;
+        for i: u32 in 0..65536 {
+          if most == 0 || most[31] == 1 && call == crt_fgets { give(0); return; }
+          if k[0] == most - 1 { put_raw(p, k[0], 0); give(p); return; }
+          stream_char(s);
+          if got == NEVER {
+            if k[0] == 0 { give(0); return; }
+            put_raw(p, k[0], 0);
+            give(p);
+            return;
+          }
+          if got == 10 && call == crt_gets { put_raw(p, k[0], 0); give(p); return; }
+          put_raw(p, k[0], got);
+          k[0] = k[0] + 1;
+          if got == 10 { put_raw(p, k[0], 0); give(p); return; }
+        }
+      }
+      crt_fputc | crt_putc | crt_putchar | crt__flsbuf | crt_fputs | crt_puts | crt__putw => {
+        let texts: u1 = call == crt_fputs || call == crt_puts;
+        let s: u32 = call == crt_putchar || call == crt_puts ? CRT_STREAMS + 32 : q;
+        if step == 0 {
+          var a: u32 = scratch();
+          var m: u32 = 1;
+          if texts == 1 {
+            m = length_of(p, wide);
+            a = p;
+            if wide == 1 {
+              take_block(m * 2 + 2);
+              a = got;
+              k[2] = a;
+              copy_text(a, p, NEVER);
+            }
+          } else if call == crt__putw { p32(a, p); m = 4; } else { put_raw(a, 0, p); }
+          text_bytes(s, a, m);
+          k[0] = a;
+          k[1] = got;
+          stream_room(s, a, got);
+          next();
+          return;
+        }
+        let good: u1 = got != NEVER;
+        if good == 1 { stream_put(s, k[0], k[1]); }
+        if k[2] != 0 { free_block_at(k[2]); }
+        if call == crt__flsbuf { p32(s + 4, 0); }
+        give(good == 0 ? NEVER : (texts == 1 ? 0 : (wide == 1 ? p & 0xFFFF : (call == crt__putw ? p : p & 0xFF))));
+      }
+      crt__getw => {
+        var v: u32 = 0;
+        for i: u32 in 0..4 { stream_get(p); if got == NEVER { give(NEVER); return; } v = (v >> 8) | (got << 24); }
+        give(v);
+      }
+      crt_fread | crt__read => {
+        // k[0]: the bytes that were read.
+        let all: u32 = call == crt_fread ? q * n : n;
+        let s: u32 = arg(3);
+        let d: u32 = call == crt_fread ? g32(s + 16) : p;
+        let to: u32 = call == crt_fread ? p : q;
+        let f: u32 = fd_file(d);
+        if all == 0 { give(0); return; }
+        if step == 1 { read_done(all); return; }
+        if f == FILES_N { if is_console(d) == 1 { read_done(all); } else { wrong(call == crt_fread ? 0 : NEVER, E_BADF); } return; }
+        let i: u32 = fd_h[d] >> 2;
+        if h_c[i][31] == 0 { if call == crt_fread { f_mark(s, F_WRONG); } wrong(call == crt_fread ? 0 : NEVER, E_BADF); return; }
+        for j: u32 in 0..4 { if call == crt_fread && f_back(s) != 0 && k[0] < all { stream_get(s); p8(to + k[0], got); k[0] = k[0] + 1; } }
+        if fd_text[d] == 0 {
+          read_file(fd_h[d], to + k[0], all - k[0]);
+          k[0] = k[0] + got;
+          next();
+          return;
+        }
+        for j: u32 in 0..4096 {
+          if k[0] == all { read_done(all); return; }
+          fd_get(d);
+          if got == NEVER { read_done(all); return; }
+          p8(to + k[0], got);
+          k[0] = k[0] + 1;
+        }
+      }
+      crt_fwrite | crt__write => {
+        let files_s: u1 = call == crt_fwrite;
+        let all: u32 = files_s == 1 ? q * n : n;
+        let from: u32 = files_s == 1 ? p : q;
+        if all == 0 { give(0); return; }
+        if step == 0 {
+          if files_s == 1 { stream_room(arg(3), from, all); } else { fd_room(p, from, all); }
+          if got == NEVER { wrong(files_s == 1 ? 0 : NEVER, E_BADF); return; }
+          next();
+        } else {
+          fd_put(files_s == 1 ? g32(arg(3) + 16) : p, from, all);
+          give(n);
+        }
+      }
+      crt_fseek | crt_fsetpos | crt_rewind => {
+        let f: u32 = fd_file(g32(p + 16));
+        if f == FILES_N || (call == crt_fseek && n > 2) { wrong(NEVER, E_INVAL); return; }
+        f_forget(p);
+        p32(p + 12, f_flags(p) & ~(call == crt_rewind ? F_END | F_WRONG : F_END));
+        seek_file(fd_h[g32(p + 16)], call == crt_fseek ? q : (call == crt_rewind ? 0 : g32(q)), call == crt_fseek ? n : 0);
+        if got == NEVER { wrong(NEVER, E_INVAL); } else { give(0); }
+      }
+      crt_ftell | crt_fgetpos => {
+        if fd_file(g32(p + 16)) == FILES_N { wrong(NEVER, E_INVAL); return; }
+        let v: u32 = h_b[fd_h[g32(p + 16)] >> 2] - f_ahead(p);
+        if call == crt_ftell { give(v); return; }
+        p64(q, zext(v, 64));
+        give(0);
+      }
+      crt_feof => { give(f_flags(p) & F_END); }
+      crt_ferror => { give(f_flags(p) & F_WRONG); }
+      crt_clearerr => { p32(p + 12, f_flags(p) & ~(F_END | F_WRONG)); give(0); }
+      crt__fileno => { give(g32(p + 16)); }
+      crt_tmpfile => {
+        words(0, W_DRIVE);
+        add_words(0, W_TEMP);
+        add_char(0, 92);
+        add_char(0, 116);
+        add_number(0, temp_n, 1);
+        temp_n = temp_n + 1;
+        mode_what = 2;
+        mode_access = 0xC4000000;
+        mode_text = 0;
+        mode_flags = F_BOTH;
+        open_stream(0);
+        give(got);
+      }
+      crt__open | crt__sopen | crt__creat => { open_call(); }
+      crt__close => {
+        close_fd(p);
+        if got == 1 { give(0); } else { wrong(NEVER, E_BADF); }
+      }
+      crt__lseek | crt__lseeki64 | crt__tell | crt__telli64 | crt__filelength | crt__filelengthi64 | crt__eof => {
+        let f: u32 = fd_file(p);
+        r[2] = NEVER;
+        if f == FILES_N { wrong(NEVER, E_BADF); return; }
+        let h: u32 = fd_h[p];
+        r[2] = 0;
+        match call {
+          crt__lseek | crt__lseeki64 => {
+            seek_file(h, q, call == crt__lseek ? n : arg(3));
+            if got == NEVER { r[2] = NEVER; wrong(NEVER, E_INVAL); } else { give(got); }
+          }
+          crt__tell | crt__telli64 => { give(h_b[h >> 2]); }
+          crt__eof => { give(h_b[h >> 2] >= f_size[f] ? 1 : 0); }
+          _ => { give(f_size[f]); }
+        }
+      }
+      crt__chsize => {
+        let f: u32 = fd_file(p);
+        if f == FILES_N { wrong(NEVER, E_BADF); return; }
+        if step == 0 { widen(f, q); if got == NEVER { wrong(NEVER, 28); return; } next(); return; }
+        for i: u32 in 0..TEXT_MOST { if f_size[f] < q { disk[f_at[f] + f_size[f]] = 0; f_size[f] = f_size[f] + 1; } else { f_size[f] = q; f_changed[f] = 1; give(0); return; } }
+      }
+      crt__dup | crt__dup2 => {
+        if p >= FDS || (call == crt__dup2 && q >= FDS) { wrong(NEVER, E_BADF); return; }
+        if fd_used[p] == 0 { wrong(NEVER, E_BADF); return; }
+        let h: u32 = fd_h[p];
+        if call == crt__dup2 && p == q { give(0); return; }
+        h_uses[h >> 2] = h_uses[h >> 2] + 1;
+        if call == crt__dup { make_fd(h, fd_text[p], fd_ends[p]); give(got); return; }
+        if fd_used[q] == 1 { close_fd(q); }
+        fd_used[q] = 1;
+        fd_h[q] = h;
+        fd_text[q] = fd_text[p];
+        fd_ends[q] = fd_ends[p];
+        give(0);
+      }
+      crt__isatty => { give(is_console(p) == 1 ? 0x40 : 0); }
+      crt__setmode => {
+        if p >= FDS { wrong(NEVER, E_BADF); return; }
+        let was: u1 = fd_text[p];
+        fd_text[p] = q[14];
+        give(was == 1 ? 0x4000 : 0x8000);
+      }
+      crt__get_osfhandle => { if p < FDS && fd_used[p[7:0]] == 1 { give(fd_h[p]); } else { wrong(NEVER, E_BADF); } }
+      crt__open_osfhandle => { make_fd(p, q[14], q[3]); give(got); }
+      crt__umask => { give(0); }
+      crt__stat | crt__access | crt__chmod => {
+        load_text(0, p, wide);
+        make_path(0);
+        let f: u32 = find_path(path_n);
+        var odd: u1 = 0;
+        for i: u32 in 0..TEXT { if i < tn[0] { if t[i] == 42 || t[i] == 63 { odd = 1; } } }
+        if odd == 1 || (f == FILES_N && is_folder() == 0) { wrong(NEVER, E_NOENT); return; }
+        match call {
+          crt__stat => { put_stat(q, f); }
+          crt__access => { if q[1] == 1 && f != FILES_N { if f_kind[f][0] == 1 && f_kind[f][4] == 0 { wrong(NEVER, E_ACCES); return; } } }
+          _ => { if f != FILES_N { f_kind[f] = (f_kind[f] & 0xFE) | (q[7] == 1 ? 0 : 1); } }
+        }
+        give(0);
+      }
+      crt__fstat => {
+        if is_console(p) == 1 { for i: u32 in 0..9 { p32(q + (i << 2), 0); } p32(q, p); p16(q + 6, 0x2000); p16(q + 8, 1); p32(q + 16, p); give(0); return; }
+        if fd_file(p) == FILES_N { wrong(NEVER, E_BADF); return; }
+        put_stat(q, fd_file(p));
+        p32(q, 0);
+        p32(q + 16, 0);
+        p16(q + 6, g16(q + 6) & 0xFFB6);
+        give(0);
+      }
+      crt_remove | crt__unlink => { as_windows(DeleteFile); }
+      crt_rename => { as_windows(MoveFile); }
+      crt__mkdir => { as_windows(CreateDirectory); }
+      crt__rmdir => { as_windows(RemoveDirectory); }
+      crt__chdir => { as_windows(SetCurrentDirectory); }
+      crt__findfirst => {
+        find_first(CRT_FOUND);
+        if got == NEVER { wrong(NEVER, E_NOENT); return; }
+        let h: u32 = got;
+        put_found(q);
+        give(h);
+      }
+      crt__findnext => {
+        if kind_of(p) != H_FIND { wrong(NEVER, E_INVAL); return; }
+        find_more(p >> 2, CRT_FOUND);
+        if got == 0 { wrong(NEVER, E_NOENT); return; }
+        put_found(q);
+        give(0);
+      }
+      crt__findclose => {
+        if kind_of(p) != H_FIND { wrong(NEVER, E_INVAL); return; }
+        free_block_at(h_b[p >> 2]);
+        h_kind[p >> 2] = H_NONE;
+        give(0);
+      }
+      crt__getdrive => { give(3); }
+      crt__chdrive => { if p == 3 { give(0); } else { wrong(NEVER, E_ACCES); } }
+      crt__getcwd | crt__getdcwd | crt__fullpath => {
+        var to: u32 = p;
+        var room: u32 = q;
+        tn[0] = 0;
+        if call == crt__fullpath {
+          load_text(0, q, wide);
+          make_path(0);
+          full_path(1);
+          drive_as_written();
+          tn[0] = 0;
+          for i: u32 in 0..TEXT { if i < tn[1] { add_char(0, t[TEXT + i]); } }
+          room = n;
+        } else {
+          if call == crt__getdcwd { to = q; room = n; }
+          add_words(0, W_DRIVE);
+          for i: u32 in 0..256 { if i + 1 < folder_n { add_char(0, zext(folder[i], 16)); } }
+        }
+        if to == 0 {
+          room = call == crt__fullpath ? 260 : max(room, tn[0] + 1);
+          take_block(room * char_n());
+          to = got;
+          if to == 0 { give(0); return; }
+        }
+        if tn[0] >= room { wrong(0, E_RANGE); return; }
+        store_text(0, to, room, wide);
+        give(to);
+      }
+      crt__splitpath => {
+        load_text(0, p, wide);
+        let has: u32 = tn[0] > 1 && t[1] == 58 ? 2 : 0;
+        var name: u32 = has;
+        var dot_at: u32 = tn[0];
+        for i: u32 in 0..TEXT { if i >= has && i < tn[0] { if t[i] == 92 || t[i] == 47 { name = i + 1; dot_at = tn[0]; } else if t[i] == 46 { dot_at = i; } } }
+        put_part(q, 0, has);
+        put_part(n, has, name);
+        put_part(arg(3), name, dot_at);
+        put_part(arg(4), dot_at, tn[0]);
+        give(0);
+      }
+      crt__makepath => {
+        tn[0] = 0;
+        load_text(1, q, wide);
+        if tn[1] != 0 { add_char(0, t[TEXT]); add_char(0, 58); }
+        load_text(1, n, wide);
+        for i: u32 in 0..TEXT { if i < tn[1] { add_char(0, t[TEXT + i]); } }
+        if tn[1] != 0 { if t[TEXT + tn[1] - 1] != 92 && t[TEXT + tn[1] - 1] != 47 { add_char(0, 92); } }
+        load_text(1, arg(3), wide);
+        for i: u32 in 0..TEXT { if i < tn[1] { add_char(0, t[TEXT + i]); } }
+        load_text(1, arg(4), wide);
+        if tn[1] != 0 { if t[TEXT] != 46 { add_char(0, 46); } }
+        for i: u32 in 0..TEXT { if i < tn[1] { add_char(0, t[TEXT + i]); } }
+        store_text(0, p, TEXT, wide);
+        give(0);
+      }
+      _ => { no_call(); }
+    }
+  }
+  proc put_part(p: u32, from: u32, to: u32) {  // a part of text 0
+    if p == 0 { return; }
+    tn[1] = 0;
+    for i: u32 in 0..TEXT { if i >= from && i < to { add_char(1, t[i]); } }
+    store_text(1, p, 256, wide);
+  }
+  proc read_done(all: u32) {
+    if call == crt_fread {
+      if k[0] != all { f_mark(arg(3), F_END); }
+      give(k[0] / arg(1));
+    } else { give(k[0]); }
+  }
+}

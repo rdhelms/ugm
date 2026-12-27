@@ -1,0 +1,306 @@
+// The library comctl32: lists of pictures of one size (ImageList_…), as programs keep the pictures of their buttons and pieces
+// in. The windows of this library (toolbars, status bars, lists with columns, …) are not here, and a picture that is dragged
+// is not shown. Pictures are drawn without the selection's colour mixed in.
+
+extend windows_pc {
+  // The words of a list, which is a block of the program's memory.
+  const LIST_MARK: u32 = 0x54534C49;
+  const L_CX: u32 = 4;
+  const L_CY: u32 = 8;
+  const L_FLAGS: u32 = 12;             // bit 0: it has masks
+  const L_N: u32 = 16;                 // how many pictures it has, and for how many it has room
+  const L_ROOM: u32 = 20;
+  const L_GROW: u32 = 24;
+  const L_BACK: u32 = 28;              // the colour behind them, or NEVER
+  const L_BMP: u32 = 32;               // a bitmap with the pictures one below the other, and one with their masks: 1 where nothing is
+  const L_MASK: u32 = 36;
+  const L_OVER: u32 = 40;              // the numbers of four pictures that are drawn over others
+  const L_BYTES: u32 = 56;
+  const BLACKENED: u32 = 0x22;         // the operation that makes black what a mask covers
+
+  proc room_for(l: u32, n: u32) {      // got: whether there is room; what was replaced is deleted in the next step
+    got = 1;
+    if n <= g32(l + L_ROOM) && g32(l + L_BMP) != 0 { return; }
+    let room: u32 = n <= g32(l + L_ROOM) ? g32(l + L_ROOM) : n + max(g32(l + L_GROW), 4);
+    clip_all(0, 0, 32767, 32767);
+    clip_key = 0;
+    for i: u32 in 0..2 {
+      if i <= (g32(l + L_FLAGS) & 1) {
+        let was: u32 = g32(l + L_BMP + (i << 2));
+        make_bitmap(g32(l + L_CX), g32(l + L_CY) * room, i == 0 ? o[(SCREEN << 3) + B_BITS] : 1, 16);
+        if got == 0 { return; }
+        p32(l + L_BMP + (i << 2), got);
+        if was != 0 {
+          k[14 + i[3:0]] = was;
+          add_job(SRCCOPY | (1 << J_FROM), object_at(got), 0, 0, g32(l + L_CX), g32(l + L_CY) * g32(l + L_N), 0);
+          job_more(object_at(was), 0, 0, g32(l + L_CX), g32(l + L_CY) * g32(l + L_N), 0);
+        }
+      }
+    }
+    p32(l + L_ROOM, room);
+    got = 1;
+  }
+  // Picture i of the list from a place in bitmap b, with its mask in m, or with a mask where it has colour c.
+  proc keep_picture(l: u32, i: u32, b: u32, x: u32, y: u32, m: u32, keyed: u1, c: u32) {
+    let w: u32 = g32(l + L_CX);
+    let h: u32 = g32(l + L_CY);
+    clip_all(0, 0, 32767, 32767);
+    clip_key = 0;
+    add_job(SRCCOPY | (1 << J_FROM), object_at(g32(l + L_BMP)), 0, i * h, w, h, 0);
+    job_more(b, x, y, w, h, 0);
+    if g32(l + L_MASK) == 0 { return; }
+    if m == 0 && keyed == 0 && i < g32(l + L_N) { blacken(l, i); return; }     // one that is replaced keeps its mask
+    if m == 0 && keyed == 0 { add_job(PATCOPY, object_at(g32(l + L_MASK)), 0, i * h, w, h, 0); return; }
+    add_job(SRCCOPY | (1 << J_FROM), object_at(g32(l + L_MASK)), 0, i * h, w, h, 0);
+    job_more(keyed == 1 ? b : m, x, y, w, h, 0);
+    if keyed == 1 { jobs[(((jobs_next - 1) & (JOBS - 1)) << 4) + J_BACK] = c; }
+    blacken(l, i);
+  }
+  proc blacken(l: u32, i: u32) {
+    add_job(BLACKENED | (1 << J_FROM), object_at(g32(l + L_BMP)), 0, i * g32(l + L_CY), g32(l + L_CX), g32(l + L_CY), 0);
+    job_more(object_at(g32(l + L_MASK)), 0, i * g32(l + L_CY), g32(l + L_CX), g32(l + L_CY), 0);
+  }
+  proc show_picture(l: u32, i: u32, h: u32, x: u32, y: u32, dx: u32, dy: u32, behind_n: u32, how: u32) {
+    if i >= g32(l + L_N) { give(0); return; }
+    let w: u32 = dx == 0 ? g32(l + L_CX) : min(dx, g32(l + L_CX));
+    let high: u32 = dy == 0 ? g32(l + L_CY) : min(dy, g32(l + L_CY));
+    let behind: u32 = behind_n == 0xFF000000 ? g32(l + L_BACK) : behind_n;
+    let mask: u32 = object_at(g32(l + L_MASK));
+    draw_on(h);
+    let to_x: u32 = px(x);
+    let to_y: u32 = py(y);
+    give(1);
+    if how[4] == 1 && mask != 0 {
+      add_job(0x88 | (1 << J_FROM), drawn(), to_x, to_y, w, high, 0);
+      job_more(mask, 0, i * g32(l + L_CY), w, high, 0);
+      return;
+    }
+    if mask != 0 {
+      if behind != NEVER && how[0] == 0 { start_fill(to_x, to_y, w, high, turned(behind), PATCOPY); }
+      picture_jobs(l, i, mask, to_x, to_y, w, high);
+    } else {
+      add_job(SRCCOPY | (1 << J_FROM), drawn(), to_x, to_y, w, high, 0);
+      job_more(object_at(g32(l + L_BMP)), 0, i * g32(l + L_CY), w, high, 0);
+    }
+    let over_n: u32 = how[11:8] == 0 || how[11:8] > 4 ? NEVER : g32(l + L_OVER + ((zext(how[11:8], 32) - 1) << 2));
+    if over_n < g32(l + L_N) && mask != 0 { picture_jobs(l, over_n, mask, to_x, to_y, w, high); }
+  }
+  proc picture_jobs(l: u32, i: u32, mask: u32, x: u32, y: u32, w: u32, h: u32) {
+    add_job(0x88 | (1 << J_FROM), drawn(), x, y, w, h, 0);
+    job_more(mask, 0, i * g32(l + L_CY), w, h, 0);
+    add_job(0xEE | (1 << J_FROM), drawn(), x, y, w, h, 0);
+    job_more(object_at(g32(l + L_BMP)), 0, i * g32(l + L_CY), w, h, 0);
+  }
+  proc make_list(cx: u32, cy: u32, flags_n: u32, n: u32, grow: u32) {
+    if cx == 0 || cy == 0 || cx[31] == 1 || cy[31] == 1 { got = 0; return; }
+    take_block(L_BYTES);
+    let l: u32 = got;
+    if l == 0 { return; }
+    p32(l, LIST_MARK);
+    p32(l + L_CX, cx);
+    p32(l + L_CY, cy);
+    p32(l + L_FLAGS, flags_n);
+    p32(l + L_N, 0);
+    p32(l + L_ROOM, 0);
+    p32(l + L_GROW, min(grow, 256));
+    p32(l + L_BACK, NEVER);
+    p32(l + L_BMP, 0);
+    p32(l + L_MASK, 0);
+    for i: u32 in 0..4 { p32(l + L_OVER + (i << 2), NEVER); }
+    room_for(l, min(n, 1024));
+    if got != 0 { got = l; }
+  }
+  proc empty_list(l: u32) {
+    for i: u32 in 0..2 { if g32(l + L_BMP + (i << 2)) != 0 { delete_object(g32(l + L_BMP + (i << 2))); p32(l + L_BMP + (i << 2), 0); } }
+    p32(l + L_N, 0);
+    p32(l + L_ROOM, 0);
+  }
+
+  proc images_call() {
+    let l: u32 = arg(0);
+    if step != 0 { for i: u4 in 14..16 { if k[i] != 0 { delete_object(k[i]); k[i] = 0; } } }
+    match call {
+      InitCommonControls | InitCommonControlsEx => { give(1); return; }
+      ImageList_Create => { make_list(arg(0), arg(1), arg(2), arg(3), arg(4)); give(got); return; }
+      ImageList_Read => { read_list(); return; }
+      ImageList_DragMove | ImageList_DragEnter | ImageList_DragLeave | ImageList_DragShowNolock | ImageList_EndDrag | ImageList_BeginDrag | ImageList_SetDragCursorImage => { give(1); return; }
+      ImageList_GetDragImage | ImageList_Write => { give(0); return; }
+      ImageList_DrawIndirect => {
+        let p: u32 = arg(0);
+        if g32(g32(p + 4)) != LIST_MARK { give(0); return; }
+        show_picture(g32(p + 4), g32(p + 8), g32(p + 12), g32(p + 16), g32(p + 20), g32(p + 24), g32(p + 28), g32(p + 40), g32(p + 48));
+        return;
+      }
+      _ => {}
+    }
+    if l == 0 || g32(l) != LIST_MARK { give(call == ImageList_Add || call == ImageList_AddMasked || call == ImageList_ReplaceIcon ? NEVER : 0); return; }
+    let n: u32 = g32(l + L_N);
+    match call {
+      ImageList_Destroy => { empty_list(l); p32(l, 0); free_block_at(l); give(1); }
+      ImageList_GetImageCount => { give(n); }
+      ImageList_SetImageCount => { if step == 0 { room_for(l, arg(1)); if got != 0 { p32(l + L_N, arg(1)); } k[0] = got; step = 1; } else { give(k[0]); } }
+      ImageList_Add | ImageList_AddMasked => {
+        if is_kind(arg(1), O_BITMAP) == 0 { give(NEVER); return; }
+        let b: u32 = object_at(arg(1));
+        let more: u32 = min(o[(b << 3) + B_W] / g32(l + L_CX), 128);
+        if step == 0 { room_for(l, n + more); k[0] = got; step = 1; return; }
+        if k[0] == 0 { give(NEVER); return; }
+        // The colour of the first dot stands for the one that is left out, when none is named.
+        if step == 1 && call == ImageList_AddMasked && arg(2) == 0xFF000000 {
+          d_bits = o[(b << 3) + B_BITS];
+          read_palette(b);
+          let v: u32 = dot(o[(b << 3) + B_AT], o[(b << 3) + B_PITCH], o[(b << 3) + B_BITS], 0, 0);
+          k[1] = o[(b << 3) + B_BITS][7:0] > 8 ? colour_of(v, o[(b << 3) + B_BITS]) : d_pal[v[7:0]];
+        }
+        for i: u32 in 0..128 {
+          if i < more {
+            keep_picture(l, n + i, b, i * g32(l + L_CX), 0, call == ImageList_Add && arg(2) != 0 ? object_at(arg(2)) : 0, call == ImageList_AddMasked, arg(2) == 0xFF000000 ? k[1] : turned(arg(2)));
+          }
+        }
+        p32(l + L_N, n + more);
+        give(n);
+      }
+      ImageList_Replace => {
+        if arg(1) >= n || is_kind(arg(2), O_BITMAP) == 0 { give(0); return; }
+        keep_picture(l, arg(1), object_at(arg(2)), 0, 0, arg(3) != 0 ? object_at(arg(3)) : 0, 0, 0);
+        give(1);
+      }
+      ImageList_ReplaceIcon => {
+        let i: u32 = arg(1) == NEVER ? n : arg(1);
+        if step == 0 {
+          if i > n || (i == n && arg(1) != NEVER) { give(NEVER); return; }
+          room_for(l, i + 1);
+          k[0] = got;
+          step = 1;
+          return;
+        }
+        if k[0] == 0 { give(NEVER); return; }
+        for j: u32 in 0..2 {
+          if g32(l + L_BMP + (j << 2)) != 0 {
+            draw_window(0, 0, object_handle(14));
+            dcs[dc + D_BMP] = g32(l + L_BMP + (j << 2));
+            clip_all(0, 0, 32767, 32767);
+            draw_icon(arg(2), 0, i * g32(l + L_CY), g32(l + L_CX), g32(l + L_CY), j == 0 ? 2 : 1);
+          }
+        }
+        clip_key = 0;
+        if g32(l + L_MASK) != 0 { blacken(l, i); }
+        if i == n { p32(l + L_N, n + 1); }
+        give(i);
+      }
+      ImageList_Remove => {
+        if arg(1) == NEVER { empty_list(l); give(1); return; }
+        if arg(1) >= n { give(0); return; }
+        let left: u32 = (n - arg(1) - 1) * g32(l + L_CY);
+        clip_all(0, 0, 32767, 32767);
+        clip_key = 0;
+        for i: u32 in 0..2 {
+          let b: u32 = object_at(g32(l + L_BMP + (i << 2)));
+          if g32(l + L_BMP + (i << 2)) != 0 && left != 0 {
+            add_job(SRCCOPY | (1 << J_FROM), b, 0, arg(1) * g32(l + L_CY), g32(l + L_CX), left, 0);
+            job_more(b, 0, (arg(1) + 1) * g32(l + L_CY), g32(l + L_CX), left, 0);
+          }
+        }
+        p32(l + L_N, n - 1);
+        give(1);
+      }
+      ImageList_Draw => { show_picture(l, arg(1), arg(2), arg(3), arg(4), 0, 0, 0xFF000000, arg(5)); }
+      ImageList_DrawEx => { show_picture(l, arg(1), arg(2), arg(3), arg(4), arg(5), arg(6), arg(7), arg(9)); }
+      ImageList_GetIconSize => { p32(arg(1), g32(l + L_CX)); p32(arg(2), g32(l + L_CY)); give(1); }
+      ImageList_SetIconSize => { empty_list(l); p32(l + L_CX, arg(1)); p32(l + L_CY, arg(2)); give(1); }
+      ImageList_GetBkColor => { give(g32(l + L_BACK)); }
+      ImageList_SetBkColor => { let was: u32 = g32(l + L_BACK); p32(l + L_BACK, arg(1)); give(was); }
+      ImageList_SetOverlayImage => { if arg(2) - 1 < 4 { p32(l + L_OVER + ((arg(2) - 1) << 2), arg(1)); give(1); } else { give(0); } }
+      ImageList_GetImageInfo => {
+        if arg(1) >= n { give(0); return; }
+        p32(arg(2), g32(l + L_BMP));
+        p32(arg(2) + 4, g32(l + L_MASK));
+        put_rect(arg(2) + 16, 0, arg(1) * g32(l + L_CY), g32(l + L_CX), (arg(1) + 1) * g32(l + L_CY));
+        give(1);
+      }
+      ImageList_GetIcon => {
+        if arg(1) >= n { give(0); return; }
+        for i: u32 in 0..2 {
+          make_bitmap(g32(l + L_CX), g32(l + L_CY), i == 0 ? o[(SCREEN << 3) + B_BITS] : 1, 16);
+          k[i[3:0]] = got;
+          if got == 0 { give(0); return; }
+          clip_all(0, 0, 32767, 32767);
+          clip_key = 0;
+          if g32(l + L_BMP + (i << 2)) != 0 {
+            add_job(SRCCOPY | (1 << J_FROM), object_at(got), 0, 0, g32(l + L_CX), g32(l + L_CY), 0);
+            job_more(object_at(g32(l + L_BMP + (i << 2))), 0, arg(1) * g32(l + L_CY), g32(l + L_CX), g32(l + L_CY), 0);
+          }
+        }
+        make_object(O_ICON, k[1], k[0], 0);
+        o[(object_at(got) << 3) + 3] = 0;
+        o[(object_at(got) << 3) + 4] = 1;
+        give(got);
+      }
+      _ => { no_call(); }
+    }
+  }
+
+  // A list that was written with ImageList_Write, as the forms of programs made with Delphi hold them: 28 bytes that say what
+  // it is, and a file of a bitmap with four pictures in each row; then one with the masks. The program's own object (IStream)
+  // gives the bytes. k[0]: where they go, k[1]: the list, k[2]: 1 for the masks, k[3]: the dots, k[4]: how many pictures.
+  proc read_more(to: u32, n: u32, then: u8) {
+    ask_v[0] = arg(0);
+    ask_v[1] = to;
+    ask_v[2] = n;
+    ask_v[3] = 0;
+    ask(g32(g32(arg(0)) + 12), 4, then);
+  }
+  proc read_list() {
+    let p: u32 = k[0];
+    let head: u32 = p + 48;
+    match step {
+      0 => {
+        take_block(48 + 40 + 1024);
+        k[0] = got;
+        for i: u32 in 0..278 { p32(got + (i << 2), 0); }
+        read_more(got, 28, 1);
+      }
+      1 => {
+        if g32(p) != 0x01014C49 { free_block_at(p); give(0); return; }
+        k[4] = g16(p + 4);
+        make_list(g16(p + 10), g16(p + 12), g16(p + 18), g16(p + 6), g16(p + 8));
+        k[1] = got;
+        if got == 0 { free_block_at(p); give(0); return; }
+        p32(got + L_BACK, g32(p + 14));
+        for i: u32 in 0..4 { p32(got + L_OVER + (i << 2), sext(g16(p + 20 + (i << 1))[15:0], 32)); }
+        step = 2;
+      }
+      2 => { read_more(p + 32, 14, 3); }
+      3 => { read_more(head, 40, 4); }
+      4 => { if dib_head(head) > 40 { read_more(head + 40, dib_head(head) - 40, 5); } else { step = 5; } }
+      5 => {
+        let n: u32 = row_bytes(dib_width(head), dib_bits(head) & 0xFF, 32) * dib_height(head);
+        take_area(0, (n + 4095) >> 12, PAGE_READY);
+        k[3] = got;
+        if g16(p + 32) != 0x4D42 || got == 0 || n > 0x1000000 { free_block_at(p); empty_list(k[1]); free_block_at(k[1]); give(0); return; }
+        read_more(got, n, 6);
+      }
+      6 => {
+        give_picture(head, k[3], 0);
+        clip_all(0, 0, 32767, 32767);
+        clip_key = 0;
+        let w: u32 = g32(k[1] + L_CX);
+        let h: u32 = g32(k[1] + L_CY);
+        for i: u32 in 0..256 {
+          if i < k[4] {
+            add_job(SRCCOPY | (1 << J_FROM), object_at(g32(k[1] + L_BMP + (k[2] << 2))), 0, i * h, w, h, 0);
+            job_more(GIVEN, (i & 3) * w, (i >> 2) * h, w, h, 0);
+          }
+        }
+        step = 7;
+      }
+      _ => {
+        free_area(area_of(k[3]));
+        if k[2] == 0 && g32(k[1] + L_FLAGS)[0] == 1 { k[2] = 1; step = 2; return; }
+        p32(k[1] + L_N, k[4]);
+        free_block_at(p);
+        give(k[1]);
+      }
+    }
+  }
+}

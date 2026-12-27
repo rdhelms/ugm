@@ -224,7 +224,18 @@ extend windows_pc {
       EnumThreadWindows => { enumerate(0, arg(1), arg(2), 1, 0); }
       EnumChildWindows => { enumerate(w, arg(1), arg(2), 0, 1); }
       GetWindowThreadProcessId => { p32_if(arg(1), 8); give((w_thread[w] << 2) + 0x100); }
-      DefWindowProc => { default_window(); }
+      DefWindowProc | DefMDIChildProc => { default_window(); }
+      DefFrameProc => {
+        if step == 1 { give(result); return; }
+        ask_v[2] = arg(3);
+        ask_v[3] = arg(4);
+        api2(DefWindowProc, arg(0), arg(2), 1);
+      }
+      ShowOwnedPopups | SetMessageQueue => { give(1); }
+      TranslateMDISysAccel | WaitForInputIdle => { give(0); }
+      GetMenuCheckMarkDimensions => { give(0x000D000D); }
+      IsWindowUnicode => { give(0); }
+      ExcludeUpdateRgn => { give(1); }
       CallWindowProc => {
         if step == 0 {
           for i: u32 in 0..4 { ask_v[i] = arg(1 + i); }
@@ -349,7 +360,7 @@ extend windows_pc {
       }
       ReleaseDC => { drop_dc(arg(1)); give(1); }
       WindowFromDC => { give(dc_window(arg(0))); }
-      ScrollWindow => { soil(w, 0, 0, w_cw[w], w_ch[w], 1); give(1); }
+      ScrollWindow | ScrollWindowEx => { soil(w, 0, 0, w_cw[w], w_ch[w], 1); give(call == ScrollWindow ? 1 : 2); }
       LockWindowUpdate => { give(1); }
       GetSystemMetrics => { give(metric(arg(0))); }
       SystemParametersInfo => {
@@ -551,7 +562,7 @@ extend windows_pc {
         }
         give(NEVER);
       }
-      ToAscii | ToUnicode => {
+      ToAscii | ToAsciiEx | ToUnicode => {
         char_of(arg(0));
         if got != 0 { p16(arg(3), got); }
         give(got != 0 ? 1 : 0);
@@ -565,6 +576,7 @@ extend windows_pc {
         give(tn[0]);
       }
       GetKeyboardLayout | LoadKeyboardLayout | ActivateKeyboardLayout => { give(0x04090409); }
+      GetKeyboardLayoutList => { if arg(0) != 0 { p32(arg(1), 0x04090409); } give(1); }
       GetKeyboardType => { give(arg(0) == 0 ? 4 : (arg(0) == 2 ? 12 : 0)); }
       GetKeyboardLayoutName => { tn[0] = 0; add_number(0, 409, 8); store_text(0, arg(0), 9, wide); give(1); }
       RegisterHotKey | UnregisterHotKey | AttachThreadInput => { give(1); }
@@ -612,7 +624,7 @@ extend windows_pc {
       DrawEdge => { draw_edge(); }
       DrawFrameControl => { draw_control(); }
       DrawFocusRect => { give(1); }
-      TabbedTextOut | GrayString => { give(0); }
+      GrayString => { give(0); }
       SetRect => { put_rect(p, arg(1), arg(2), arg(3), arg(4)); give(1); }
       SetRectEmpty => { put_rect(p, 0, 0, 0, 0); give(1); }
       CopyRect => { let q: u32 = arg(1); put_rect(p, g32(q), g32(q + 4), g32(q + 8), g32(q + 12)); give(1); }
@@ -695,11 +707,9 @@ extend windows_pc {
         store_text(0, arg(1), TEXT, call == CharToOem ? 0 : wide);
         give(1);
       }
-      SetWindowsHook | SetWindowsHookEx => { give(0x00130001); }
-      UnhookWindowsHookEx => { give(1); }
-      CallNextHookEx => { give(0); }
+      SetWindowsHook | SetWindowsHookEx | UnhookWindowsHookEx | CallNextHookEx => { hook_call(); }
       OpenClipboard | CloseClipboard | EmptyClipboard => { give(1); }
-      GetClipboardData | IsClipboardFormatAvailable => { give(0); }
+      GetClipboardData | IsClipboardFormatAvailable | EnumClipboardFormats | CountClipboardFormats => { give(0); }
       SetClipboardData => { give(arg(1)); }
       RegisterClipboardFormat => { load_text(0, p, wide); make_atom(0); give(got); }
       SetProp | GetProp | RemoveProp => { window_property(); }
@@ -707,6 +717,31 @@ extend windows_pc {
       GetWindowRgn => { give(0); }
       SetWindowRgn | SetLayeredWindowAttributes | FlashWindow => { give(1); }
       GetUserObjectInformation => { give(0); }
+      DdeInitialize => { give(0x400F); }       // DMLERR_SYS_ERROR: programs do not talk to one another here
+      DdeUninitialize | DdeConnect | DdeDisconnect | DdeCreateStringHandle | DdeFreeStringHandle | DdeQueryString | DdeCreateDataHandle | DdeFreeDataHandle => { give(0); }
+      DdeGetData | DdeNameService | DdeQueryConvInfo | DdeSetUserHandle | DdeClientTransaction | DdeAbandonTransaction | DdePostAdvise => { give(0); }
+      DdeGetLastError => { give(0x400F); }
+      GetCaretPos => { p32(p, 0); p32(p + 4, 0); give(1); }
+      GetClipboardFormatName => { if step == 0 { for i: u32 in 0..3 { ask_v[i] = arg(i); } ask_api(GlobalGetAtomName, 3, 1); } else { give(result); } }
+      CharToOemBuff => { for i: u32 in 0..65536 { if i >= arg(2) { give(1); return; } p8(arg(1) + i, zext(char_at(p, i)[7:0], 32)); } }
+      TabbedTextOut | GetTabbedTextExtent => { tabbed_text(); }
+      GetUpdateRgn | SetWindowContextHelpId => { give(1); }
+      CopyAcceleratorTable => {
+        // As its table is one of the program's resources or one that it made.
+        let made: u1 = g32(p) == 0x54434341;
+        let list: u32 = made == 1 ? p + 8 : m_base[0] + g32(p);
+        let n: u32 = made == 1 ? g32(p + 4) : g32(p + 4) >> 3;
+        if arg(1) == 0 { give(n); return; }
+        for i: u32 in 0..256 {
+          if i < min(n, arg(2)) {
+            let e: u32 = list + i * (made == 1 ? 6 : 8);
+            p16(arg(1) + i * 6, g16(e) & 0x7F);
+            p16(arg(1) + i * 6 + 2, g16(e + 2));
+            p16(arg(1) + i * 6 + 4, g16(e + 4));
+          }
+        }
+        give(min(n, arg(2)));
+      }
       GetProcessWindowStation => { give(0x20); }
       SetProcessDPIAware | WinHelp | CreateCaret | DestroyCaret | SetCaretPos | ShowCaret | HideCaret => { give(1); }
       ButtonWindow | StaticWindow | EditWindow | ListWindow | ComboWindow | ScrollWindowBar => { control_window(); }
@@ -714,6 +749,40 @@ extend windows_pc {
       TrackMenuBar => { track_bar(); }
       _ => { no_call(); }
     }
+  }
+  // A text whose tabs go on at places that are named, or at each eighth letter of middle width. k[0]: the next character, k[1]: how
+  // wide it is so far, k[2]: the characters up to the next tab.
+  proc tabbed_text() {
+    let shows: u1 = call == TabbedTextOut;
+    let text_at: u32 = arg(shows == 1 ? 3 : 1);
+    let n: u32 = arg(shows == 1 ? 4 : 2);
+    let stops_n: u32 = arg(shows == 1 ? 5 : 3);
+    let stops: u32 = arg(shows == 1 ? 6 : 4);
+    dc = context_of(arg(0));
+    take_text(0, text_at, n);
+    look_of(dc_v(D_FONT));
+    let l: u32 = got;
+    if step == 0 {
+      k[2] = tn[0] - k[0];
+      for i: u32 in 0..TEXT { if i < tn[0] - k[0] && i < k[2] { if t[k[0] + i] == 9 { k[2] = i; } } }
+      if shows == 1 && k[2] != 0 {
+        ask_v[0] = arg(0);
+        ask_v[1] = arg(1) + k[1];
+        ask_v[2] = arg(2);
+        ask_v[3] = text_at + k[0] * char_n();
+        ask_v[4] = k[2];
+        ask_api(TextOut, 5, 1);
+        return;
+      }
+    }
+    k[1] = k[1] + text_width(l, 0, k[0], k[2]);
+    k[0] = k[0] + k[2] + 1;
+    step = 0;
+    if k[0] > tn[0] { give(pair(k[1], lk_rise[l] + lk_fall[l])); return; }
+    let each: u32 = stops_n == 1 ? max(g32(stops), 1) : max((fa_mean[zext(lk_face[l], 32)] * lk_across[l]) >> 13, 1);
+    var to: u32 = (k[1] / each + 1) * each;
+    if stops_n > 1 { for i: u32 in 0..64 { if i < stops_n && to > g32(stops + ((stops_n - 1 - i) << 2)) && g32(stops + ((stops_n - 1 - i) << 2)) > k[1] { to = g32(stops + ((stops_n - 1 - i) << 2)); } } }
+    k[1] = to;
   }
   fn rect_empty(p: u32) -> u1 { return slt(g32(p), g32(p + 8)) == 0 || slt(g32(p + 4), g32(p + 12)) == 0; }
   proc put_char(p: u32, i: u32, c: u16) { if wide == 1 { p16(p + (i << 1), zext(c, 32)); } else { p8(p + i, zext(to_ansi(c), 32)); } }

@@ -1,0 +1,562 @@
+// The library msvcrt, which programs written in C and C++ share: which of its functions does what, what a program reads of its memory,
+// and the functions for blocks of memory, for the start and the end of the program, for its threads and for what it jumps out of. The
+// others are in crt-texts.ugm, crt-numbers.ugm, crt-reals.ugm, crt-files.ugm and crt-time.ugm.
+
+extend windows_pc {
+  // The library's own memory, one place after the other. A function that is instructions, and what a program reads and writes itself,
+  // lie there; the program finds their addresses in `api_place` as it finds gates for the others.
+  const CRT: u32 = 0x78000000;
+  const CRT_ERRNO: u32 = CRT;                  // for each thread 16 bytes: errno, _doserrno, and what one of its calls writes
+  const CRT_STREAMS: u32 = CRT + 0x200;        // _iob: the first FILEs (crt-files.ugm)
+  const CRT_WORDS: u32 = CRT + 0x500;          // numbers and addresses, in the order of their names from crt__adjust_fdiv on
+  const CRT_TIME: u32 = CRT + 0x600;           // the calendar that gmtime and localtime give
+  const CRT_TEXT: u32 = CRT + 0x640;           // the text that asctime, tmpnam, _ecvt and others give
+  const CRT_LCONV: u32 = CRT + 0x8C0;
+  const CRT_CTYPE: u32 = CRT + 0x900;          // the kinds of the end of a file, and of the 256 characters
+  const CRT_MBCTYPE: u32 = CRT + 0xB08;
+  const CRT_FOUND: u32 = CRT + 0xC10;          // what _findfirst asks FindFirstFile to write
+  const CRT_CODE: u32 = CRT + 0x1000;          // crt-reals.ugm
+  const CRT_FAULTS: u32 = CRT + 0x2000;        // _sys_errlist, and its texts
+  const CRT_LANGUAGE: u32 = CRT_FAULTS + 0x480;       // its name, in 32 bytes, and in characters of 16 bits
+  const LANGUAGE_N: u32 = 26;
+  const LANGUAGE: u8[LANGUAGE_N] = ["English_United States.1252"];
+  reg own_language: u1;
+  mem api_place: u32[APIS];                        // the address of a function, or of what is no function; 0: its gate
+
+  const FIRST_WIDE_PAIR: u16 = crt_strlen;     // from here on each function is followed by the one for characters of 16 bits,
+  const END_WIDE_PAIR: u16 = crt__mbschr;      // up to those that do what one of them does
+  const SAME_N: u16 = 35;
+  const SAME: u16[SAME_N] = [
+    crt_strchr, crt_strrchr, crt_strstr, crt_strcmp, crt__stricmp, crt_strncmp, crt_strncmp, crt__strnicmp, crt__strnicmp, crt_strcpy,
+    crt_strcat, crt_strncpy, crt_strncpy, crt_strncat, crt_strncat, crt__strlwr, crt__strupr, crt_strtok, crt__strrev, crt_strpbrk,
+    crt_strspn, crt_strcspn, crt_strlen, crt__strdup, crt_toupper, crt_tolower, crt_isdigit, crt_isspace, crt_isalpha, crt_isalnum,
+    crt_isupper, crt_islower, crt_isprint, crt_ispunct, crt__stricmp
+  ];
+  reg every_letter: u1;                        // the functions of characters of several bytes know all letters of code page 1252
+  proc crt_call() {
+    every_letter = call - END_WIDE_PAIR < SAME_N;
+    if every_letter == 1 { call = SAME[call - END_WIDE_PAIR]; }
+    if call < END_WIDE_PAIR && (call - FIRST_WIDE_PAIR)[0] == 1 {
+      call = call - 1;
+      wide = 1;
+    }
+    do_crt();
+  }
+  proc do_crt() {
+    if call < crt_atoi { crt_text_call(); }
+    else if call < crt_fopen { crt_number_call(); }
+    else if call < crt_getenv { crt_file_call(); }
+    else if call < END_WIDE_PAIR { crt_setting_call(); }
+    else if call < crt_memcpy { crt_block_call(); }
+    else if call < crt_abs { crt_bytes_call(); }
+    else if call < crt_fclose { crt_number_call(); }
+    else if call < crt_exit { crt_file_call(); }
+    else if call < crt_time { crt_program_call(); }
+    else { crt_time_call(); }
+  }
+
+  fn char_raw(p: u32, i: u32) -> u32 { return wide == 1 ? g16(p + (i << 1)) : g8(p + i); }
+  proc put_raw(p: u32, i: u32, c: u32) { if wide == 1 { p16(p + (i << 1), c); } else { p8(p + i, c); } }
+  fn errno_at() -> u32 { return CRT_ERRNO + (thread << 4); }
+  fn scratch() -> u32 { return CRT_ERRNO + (thread << 4) + 8; }        // 8 bytes
+  const E_NOENT: u32 = 2;
+  const E_BADF: u32 = 9;
+  const E_NOMEM: u32 = 12;
+  const E_ACCES: u32 = 13;
+  const E_EXIST: u32 = 17;
+  const E_INVAL: u32 = 22;
+  const E_RANGE: u32 = 34;
+  // The call is done with v, and errno is e.
+  proc wrong(v: u32, e: u32) {
+    p32(errno_at(), e);
+    give(v);
+  }
+  // What the library's errno is for an error of Windows.
+  fn errno_of(e: u32) -> u32 {
+    match e {
+      2 | 3 | 15 | 18 | 123 | 161 => { return E_NOENT; }
+      5 | 19 | 32 | 33 => { return E_ACCES; }
+      6 => { return E_BADF; }
+      8 => { return E_NOMEM; }
+      80 | 183 => { return E_EXIST; }
+      112 => { return 28; }
+      145 => { return 41; }
+      _ => { return E_INVAL; }
+    }
+  }
+
+  // ----- the library's memory ---------------------------------------------------------------------------------------
+
+  const FAULTS_N: u32 = 43;
+  const FAULT_TEXT_N: u32 = 823;
+  const FAULT_TEXT: u8[FAULT_TEXT_N] = [
+    "No error", 0, "Operation not permitted", 0, "No such file or directory", 0, "No such process", 0, "Interrupted function call", 0,
+    "Input/output error", 0, "No such device or address", 0, "Arg list too long", 0, "Exec format error", 0, "Bad file descriptor", 0,
+    "No child processes", 0, "Resource temporarily unavailable", 0, "Not enough space", 0, "Permission denied", 0, "Bad address", 0,
+    "Unknown error", 0, "Resource device", 0, "File exists", 0, "Improper link", 0, "No such device", 0, "Not a directory", 0,
+    "Is a directory", 0, "Invalid argument", 0, "Too many open files in system", 0, "Too many open files", 0,
+    "Inappropriate I/O control operation", 0, "Unknown error", 0, "File too large", 0, "No space left on device", 0, "Invalid seek", 0,
+    "Read-only file system", 0, "Too many links", 0, "Broken pipe", 0, "Domain error", 0, "Result too large", 0, "Unknown error", 0,
+    "Resource deadlock avoided", 0, "Unknown error", 0, "Filename too long", 0, "No locks available", 0, "Function not implemented", 0,
+    "Directory not empty", 0, "Illegal byte sequence", 0, "Unknown error", 0
+  ];
+  fn word_at(n: u16) -> u32 { return CRT_WORDS + (zext(n - crt__adjust_fdiv, 32) << 3); }
+  // The kinds of a character in the language "C": 1 a capital, 2 a small letter, 4 a digit, 8 white space, 16 a sign, 32 a control
+  // character, 64 a blank, 128 a digit of base 16, and 256 for a letter.
+  fn c_kind(c: u32) -> u32 {
+    if c >= 48 && c <= 57 { return 0x84; }
+    if c >= 65 && c <= 90 { return c <= 70 ? 0x181 : 0x101; }
+    if c >= 97 && c <= 122 { return c <= 102 ? 0x182 : 0x102; }
+    if c == 32 { return 0x48; }
+    if c >= 9 && c <= 13 { return 0x28; }
+    return c < 32 || c == 127 ? 0x20 : (c < 127 ? 0x10 : 0);
+  }
+  proc make_crt() {
+    for i: u32 in 0..16 { pages[(CRT >> 12) + i] = PAGE_READY; }
+    for i: u32 in 0..REAL_CODE_N { p8(CRT_CODE + i, zext(REAL_CODE[i], 32)); }
+    for i: u32 in 0..REALS_N { api_place[crt_sin + i[15:0]] = CRT_CODE + zext(REALS_AT[i], 32); }
+    for n: u16 in crt__adjust_fdiv..crt__ctype { api_place[n] = word_at(n); }
+    api_place[crt__iob] = CRT_STREAMS;
+    api_place[crt__ctype] = CRT_CTYPE;
+    api_place[crt__mbctype] = CRT_MBCTYPE;
+    // In C a character's kind is one of a table whose first is that of the end of a file, and a letter's 256 stays out.
+    for i: u32 in 0..256 { p16(CRT_CTYPE + 2 + (i << 1), c_kind(i) & 0xFF); }
+    p32(word_at(crt__pctype), CRT_CTYPE + 2);
+    p32(word_at(crt__pwctype), CRT_CTYPE + 2);
+    p32(word_at(crt___mb_cur_max), 1);
+    p32(word_at(crt__HUGE), 0);
+    p32(word_at(crt__HUGE) + 4, 0x7FF00000);
+    p32(word_at(crt__osver), 2600);
+    p32(word_at(crt__winver), 0x501);
+    p32(word_at(crt__winmajor), 5);
+    p32(word_at(crt__winminor), 1);
+    p32(word_at(crt__acmdln), command_at);
+    p32(word_at(crt__wcmdln), command_w);
+    p32(word_at(crt__sys_nerr), FAULTS_N);
+    // The program's name is its command without the quotation marks.
+    path_text(0, main_file);
+    for w: u1 in 0..2 {
+      own_room(8);
+      let list: u32 = got;
+      own_room((tn[0] + 1) << w);
+      store_text(0, got, tn[0] + 1, w);
+      p32(list, got);
+      p32(word_at(crt__pgmptr + zext(w, 16)), got);
+      p32(word_at(crt___argv + zext(w, 16)), list);
+    }
+    p32(word_at(crt___argc), 1);
+    p32(CRT_STREAMS, 0);
+    for i: u32 in 0..3 {                       // what is typed, what is written, and what is written about faults
+      fd_used[i] = 1;
+      fd_h[i] = consoles + (i << 2);
+      fd_text[i] = 1;
+      p32(CRT_STREAMS + (i << 5) + 12, i == 0 ? 1 : 2);
+      p32(CRT_STREAMS + (i << 5) + 16, i);
+    }
+    var n: u32 = 0;
+    for i: u32 in 0..FAULT_TEXT_N {
+      if i == 0 || (n <= FAULTS_N && FAULT_TEXT[i - 1] == 0) { p32(CRT_FAULTS + (n << 2), CRT_FAULTS + 256 + i); n = n + 1; }
+      p8(CRT_FAULTS + 256 + i, zext(FAULT_TEXT[i], 32));
+    }
+    p32(word_at(crt__sys_errlist), CRT_FAULTS);
+    // The texts "UTC" (a zone and its summer time), "C" and ".".
+    p32(CRT_LCONV + 48, 0x00435455);
+    p32(CRT_LCONV + 52, 0x00000043);
+    p32(CRT_LCONV + 56, 0x0000002E);
+    p32(CRT_LCONV + 60, 0x00430043);
+    p32(word_at(crt__tzname), CRT_LCONV + 48);
+    p32(word_at(crt__tzname) + 4, CRT_LCONV + 48);
+    for i: u32 in 0..10 { p32(CRT_LCONV + (i << 2), i == 0 ? CRT_LCONV + 56 : CRT_LCONV + 51); }
+    p32(CRT_LCONV + 40, 0x7F7F7F7F);
+    p32(CRT_LCONV + 44, 0x7F7F7F7F);
+    for i: u32 in 0..LANGUAGE_N { p8(CRT_LANGUAGE + i, zext(LANGUAGE[i], 32)); p16(CRT_LANGUAGE + 32 + (i << 1), zext(LANGUAGE[i], 32)); }
+    own_room(ENVIRON_N * 8);
+    environ_at = got;
+    write_environ();
+  }
+  // The program's settings, as the list of texts that C has them in, with 8 bits a character and with 16.
+  const ENVIRON_N: u32 = 64;
+  reg environ_at: u32;
+  proc write_environ() {
+    var n: u32 = 0;
+    for i: u32 in 0..SETTINGS_N {
+      let c: u16 = settings[i];
+      p8(settings_at + i, zext(to_ansi(c), 32));
+      p16(settings_w + (i << 1), zext(c, 32));
+      if c != 0 && n < ENVIRON_N - 1 && (i == 0 || settings[i - 1] == 0) {
+        p32(environ_at + (n << 2), settings_at + i);
+        p32(environ_at + (ENVIRON_N + n << 2), settings_w + (i << 1));
+        n = n + 1;
+      }
+    }
+    p32(environ_at + (n << 2), 0);
+    p32(environ_at + (ENVIRON_N + n << 2), 0);
+    p32(word_at(crt__environ), environ_at);
+    p32(word_at(crt___initenv), environ_at);
+    p32(word_at(crt__wenviron), environ_at + (ENVIRON_N << 2));
+    p32(word_at(crt___winitenv), environ_at + (ENVIRON_N << 2));
+  }
+  proc crt_setting_call() {
+    match call {
+      crt_getenv => {
+        tn[0] = 0;
+        load_text(0, arg(0), wide);
+        find_setting();
+        if got == NEVER || tn[0] == 0 { give(0); return; }
+        let i: u32 = got + tn[0] + 1;
+        give(wide == 1 ? settings_w + (i << 1) : settings_at + i);
+      }
+      crt__putenv => {
+        load_text(1, arg(0), wide);
+        var n: u32 = tn[1];
+        for i: u32 in 0..TEXT { if i < tn[1] && n == tn[1] { if t[TEXT + i] == 61 { n = i; } } }
+        if n == tn[1] || n == 0 { give(NEVER); return; }
+        tn[0] = n;
+        for i: u32 in 0..TEXT { if i < n { t[i] = t[TEXT + i]; } }
+        tn[1] = tn[1] - n - 1;
+        for i: u32 in 0..TEXT { if i < tn[1] { t[TEXT + i] = t[TEXT + n + 1 + i]; } }
+        change_setting(tn[1] == 0);
+        write_environ();
+        give(0);
+      }
+      crt_tmpnam => {
+        tn[0] = 0;
+        add_char(0, 92);
+        add_char(0, 115);
+        add_number(0, temp_n, 1);
+        add_char(0, 46);
+        temp_n = temp_n + 1;
+        let to: u32 = arg(0) == 0 ? CRT_TEXT : arg(0);
+        store_text(0, to, TEXT, wide);
+        give(to);
+      }
+      crt_system => { if arg(0) == 0 { give(0); } else { wrong(NEVER, E_NOENT); } }
+      crt_perror => { give(0); }
+      crt_asctime | crt_ctime | crt_strftime | crt__strdate | crt__strtime => { crt_time_call(); }
+      crt_setlocale => {
+        // The languages are "C" and the computer's own, "", which is that of the United States. Both have the characters of "C" here.
+        if arg(1) != 0 {
+          load_text(0, arg(1), wide);
+          let own: u1 = tn[0] == 0 || (tn[0] > 6 && upper(t[0]) == 69 && upper(t[1]) == 78 && upper(t[2]) == 71);
+          if own == 0 && !(tn[0] == 1 && t[0] == 67) { give(0); return; }
+          own_language = own;
+        }
+        give(own_language == 0 ? CRT_LCONV + (wide == 1 ? 60 : 52) : CRT_LANGUAGE + (wide == 1 ? 32 : 0));
+      }
+      crt___getmainargs => {
+        p32(arg(0), 1);
+        p32(arg(1), g32(word_at(crt___argv + zext(wide, 16))));
+        p32(arg(2), g32(word_at(crt__environ + zext(wide, 16))));
+        give(0);
+      }
+      _ => { no_call(); }
+    }
+  }
+  reg temp_n: u32 = 1;
+
+  // ----- blocks of memory -------------------------------------------------------------------------------------------
+
+  proc crt_block_call() {
+    match call {
+      crt_malloc | crt_new | crt_new_list => { allocate(arg(0), 0); no_room(); }
+      crt_calloc => { allocate(arg(1) != 0 && arg(0) > NEVER / arg(1) ? NEVER : arg(0) * arg(1), 1); no_room(); }
+      crt_realloc => {
+        if arg(0) == 0 { allocate(arg(1), 0); no_room(); return; }
+        if arg(1) == 0 { free_block_at(arg(0)); give(0); return; }
+        allocate_again(arg(0), arg(1), 0);
+        no_room();
+      }
+      crt_free | crt_delete | crt_delete_list => { free_block_at(arg(0)); give(0); }
+      crt__msize => { give(is_block(arg(0)) == 1 ? block_size(arg(0)) : NEVER); }
+      crt__expand => {
+        if is_block(arg(0)) == 0 || arg(1) > class_size(g32(arg(0) - 12)) { give(0); return; }
+        p32(arg(0) - 16, arg(1));
+        give(arg(0));
+      }
+      crt__heapchk => { give(0xFFFFFFFE); }    // all is well
+      _ => { give(0); }
+    }
+  }
+  proc no_room() { if doing == RUN && r[0] == 0 { p32(errno_at(), E_NOMEM); } }
+
+  proc crt_bytes_call() {
+    let p: u32 = arg(0);
+    let q: u32 = arg(1);
+    let n: u32 = arg(2);
+    match call {
+      crt_memcpy | crt_memmove => {
+        if step == 1 { give(p); return; }
+        if n > 64 { carry(MOVE, p, q, n); next(); return; }
+        if p <= q { for i: u32 in 0..64 { if i < n { p8(p + i, g8(q + i)); } } } else { for i: u32 in 0..64 { if i < n { p8(p + n - 1 - i, g8(q + n - 1 - i)); } } }
+        give(p);
+      }
+      crt_memset => { if step == 0 { fill(p, q[7:0], n); next(); } else { give(p); } }
+      crt_memcmp | crt__memicmp => {
+        for i: u32 in 0..4096 {
+          if k[0] >= n { give(0); return; }
+          let a: u32 = g8(p + k[0]);
+          let b: u32 = g8(q + k[0]);
+          let x: u32 = call == crt_memcmp ? a : c_lower(a);
+          let y: u32 = call == crt_memcmp ? b : c_lower(b);
+          if x != y { give(x < y ? NEVER : 1); return; }
+          k[0] = k[0] + 1;
+        }
+      }
+      crt_memchr => {
+        for i: u32 in 0..4096 {
+          if k[0] >= n { give(0); return; }
+          if g8(p + k[0]) == (q & 0xFF) { give(p + k[0]); return; }
+          k[0] = k[0] + 1;
+        }
+      }
+      crt__memccpy => {
+        for i: u32 in 0..4096 {
+          if k[0] >= arg(3) { give(0); return; }
+          let c: u32 = g8(q + k[0]);
+          p8(p + k[0], c);
+          k[0] = k[0] + 1;
+          if c == (n & 0xFF) { give(p + k[0]); return; }
+        }
+      }
+      crt__swab => {
+        for i: u32 in 0..4096 {
+          if n[31] == 1 || k[0] + 1 >= n { give(0); return; }
+          let c: u32 = g8(p + k[0]);
+          p8(q + k[0], g8(p + k[0] + 1));
+          p8(q + k[0] + 1, c);
+          k[0] = k[0] + 2;
+        }
+      }
+      _ => { no_call(); }
+    }
+  }
+
+  // ----- the program's start, its end, and its threads --------------------------------------------------------------
+
+  const AT_EXIT: u32 = 512;
+  mem at_exit: u32[AT_EXIT];                   // the functions that the program asked to be called when it ends
+  reg at_exit_n: u32;
+  proc crt_program_call() {
+    let p: u32 = arg(0);
+    match call {
+      crt_exit | crt__cexit => {
+        if at_exit_n != 0 {
+          at_exit_n = at_exit_n - 1;
+          ask(at_exit[at_exit_n], 0, 0);
+        } else if call == crt_exit { leave_program(); } else { give(0); }
+      }
+      crt__exit | crt_abort | crt_terminate | crt__amsg_exit | crt__purecall | crt__assert | crt_raise => { leave_program(); }
+      crt__c_exit | crt___set_app_type | crt___setusermatherr | crt_signal | crt__lock | crt__unlock | crt__beep | crt__kbhit
+      | crt__XcptFilter | crt_type_info_end | crt__cputs => { give(0); }
+      crt_atexit | crt__onexit => {
+        if at_exit_n == AT_EXIT { give(call == crt_atexit ? 1 : 0); return; }
+        at_exit[at_exit_n] = p;
+        at_exit_n = at_exit_n + 1;
+        give(call == crt_atexit ? 0 : p);
+      }
+      crt___dllonexit => {                     // the list of a library's own, from the address at arg(1) to that at arg(2)
+        let from: u32 = g32(arg(1));
+        let n: u32 = g32(arg(2)) - from;
+        if step == 0 && n + 4 > class_size(g32(from - 12)) {
+          take_block(n * 2 + 64);
+          if got == 0 { give(0); return; }
+          k[0] = got;
+          carry(MOVE, got, from, n);
+          next();
+          return;
+        }
+        if step == 1 { free_block_at(from); p32(arg(1), k[0]); }
+        let to: u32 = g32(arg(1)) + n;
+        p32(to, p);
+        p32(arg(2), to + 4);
+        give(p);
+      }
+      crt__initterm => {                       // calls each function of a list, but for the empty places
+        for i: u32 in 0..256 {
+          let a: u32 = p + (k[0] << 2);
+          if a >= arg(1) { give(0); return; }
+          k[0] = k[0] + 1;
+          if g32(a) != 0 { ask(g32(a), 0, 0); return; }
+        }
+      }
+      crt___p__fmode => { give(word_at(crt__fmode)); }
+      crt___p__commode => { give(word_at(crt__commode)); }
+      crt___p__environ => { give(word_at(crt__environ)); }
+      crt___p__wenviron => { give(word_at(crt__wenviron)); }
+      crt___p___argc => { give(word_at(crt___argc)); }
+      crt___p___argv => { give(word_at(crt___argv)); }
+      crt___p___wargv => { give(word_at(crt___wargv)); }
+      crt___p__acmdln => { give(word_at(crt__acmdln)); }
+      crt___p__wcmdln => { give(word_at(crt__wcmdln)); }
+      crt___p___mb_cur_max => { give(word_at(crt___mb_cur_max)); }
+      crt___p__pctype => { give(word_at(crt__pctype)); }
+      crt___p__pwctype => { give(word_at(crt__pwctype)); }
+      crt___p__iob => { give(CRT_STREAMS); }
+      crt___p__mbctype => { give(CRT_MBCTYPE); }
+      crt___p__pgmptr => { give(word_at(crt__pgmptr)); }
+      crt___p__osver => { give(word_at(crt__osver)); }
+      crt___p__winver => { give(word_at(crt__winver)); }
+      crt___p__winmajor => { give(word_at(crt__winmajor)); }
+      crt___p__winminor => { give(word_at(crt__winminor)); }
+      crt___p__timezone => { give(word_at(crt__timezone)); }
+      crt___p__daylight => { give(word_at(crt__daylight)); }
+      crt___p___initenv => { give(word_at(crt___initenv)); }
+      crt___p___winitenv => { give(word_at(crt___winitenv)); }
+      crt__errno => { give(errno_at()); }
+      crt___doserrno => { give(errno_at() + 4); }
+      crt__except_handler2 | crt__except_handler3 => { except_handler(); }
+      crt__local_unwind2 => { finish_tries(p, arg(1)); }
+      crt__global_unwind2 => { if step == 0 { api4(RtlUnwind, p, 0, 0, 0, 1); } else { give(0); } }
+      crt___CxxFrameHandler => { give(1); }
+      crt_CxxThrowException => {
+        // As every exception of C++: 0xE06D7363, with the thing thrown and what says of which kinds it is.
+        let sp: u32 = scratch();
+        let thrown: u32 = p;
+        let kinds: u32 = arg(1);
+        take_block(12);
+        p32(got, 0x19930520);
+        p32(got + 4, thrown);
+        p32(got + 8, kinds);
+        api4(RaiseException, 0xE06D7363, 1, 3, got, 1);
+      }
+      crt__EH_prolog => {
+        // For a function that has exceptions: eax is its handler, and [ebp - 12] becomes its entry in the thread's list.
+        let after: u32 = g32(esp0);
+        p32(esp0, r[5]);                       // where the address to return to was, ebp is kept
+        p32(esp0 - 4, NEVER);
+        p32(esp0 - 8, r[0]);
+        p32(esp0 - 12, g32(teb()));
+        p32(teb(), esp0 - 12);
+        r[5] = esp0;
+        r[SP] = esp0 - 12;
+        ip = after;
+        go_on();
+      }
+      crt__setjmp | crt__setjmp3 => {
+        let list: u32 = g32(teb());
+        p32(p, r[5]);
+        p32(p + 4, r[3]);
+        p32(p + 8, r[7]);
+        p32(p + 12, r[6]);
+        p32(p + 16, esp0);
+        p32(p + 20, g32(esp0));
+        p32(p + 24, list);
+        p32(p + 28, list == NEVER ? NEVER : g32(list + 12));
+        p32(p + 32, 0x56433230);
+        p32(p + 36, 0);
+        if call == crt__setjmp3 && arg(1) != 0 {
+          p32(p + 36, arg(2));
+          if arg(1) > 1 && list != NEVER { p32(p + 28, arg(3)); }
+          for i: u32 in 0..6 { if i + 2 < arg(1) { p32(p + 40 + (i << 2), arg(4 + i)); } }
+        }
+        give(0);
+      }
+      crt_longjmp => {
+        let list: u32 = g32(p + 24);
+        if step == 0 && g32(teb()) != list && list != 0 { api4(RtlUnwind, list, 0, 0, 0, 1); return; }
+        // Out of the parts of the function that has setjmp, whatever tidies them up is called.
+        if step < 2 && list != NEVER && list != 0 && g32(p + 28) != g32(list + 12) && g32(p + 36) == 0 {
+          ask_v[0] = list;
+          ask_v[1] = g32(p + 28);
+          ask(api_at(crt__local_unwind2), 2, 2);
+          return;
+        }
+        let v: u32 = arg(1);
+        r[5] = g32(p);
+        r[3] = g32(p + 4);
+        r[7] = g32(p + 8);
+        r[6] = g32(p + 12);
+        r[SP] = g32(p + 16) + 4;
+        ip = g32(p + 20);
+        r[0] = v == 0 ? 1 : v;
+        go_on();
+      }
+      crt__beginthread | crt__beginthreadex => {
+        let ex: u1 = call == crt__beginthreadex;
+        make_thread(arg(ex == 1 ? 2 : 0), arg(ex == 1 ? 3 : 2), arg(1));
+        if got == THREADS { wrong(ex == 1 ? 0 : NEVER, 11); return; }
+        let n: u32 = got;
+        if ex == 1 { if arg(4)[2] == 1 { th_held[n] = 1; } p32_if(arg(5), (n << 2) + 0x100); }
+        give_tls(n);
+        make_thing(H_THREAD, n, 0, 0);
+        th_handle[n] = got;
+        give(got);
+      }
+      crt__endthread | crt__endthreadex => { end_thread(thread, call == crt__endthread ? 0 : p); }
+      crt__getpid => { give(8); }
+      crt__sleep => { if step == 0 { wait(0, time_after(p), 1); } else { give(0); } }
+      crt_localeconv => { give(CRT_LCONV); }
+      crt_strerror | crt__strerror => { give(g32(CRT_FAULTS + (min(call == crt_strerror ? p : g32(errno_at()), FAULTS_N) << 2))); }
+      _ => { give(NEVER); }
+    }
+  }
+  // What the program wrote to files that it has not closed is kept, and then it ends.
+  proc leave_program() {
+    for i: u32 in 0..FILES_N { if i < files_n { if f_changed[i] == 1 && f_name_n[i] != 0 { keep(i, 0); return; } } }
+    stop(STOP_ENDED);
+  }
+
+  // ----- __try, __except and __finally ------------------------------------------------------------------------------
+
+  // A function with __try has an entry in the thread's list of exception handlers, at f: the entry before it, _except_handler3, the
+  // list of its __try, and the number of the one that it is in; its ebp is f + 16. Of a __try the list has the number of the one around it, the
+  // expression of __except (0: it is a __finally), and what follows.
+  proc except_handler() {
+    let record: u32 = arg(0);
+    let f: u32 = arg(1);
+    if (g32(record + 4) & 6) != 0 { finish_tries(f, NEVER); return; }
+    match step {
+      0 => {
+        p32(scratch(), 0);
+        k[1] = r[5];
+        p32(f - 4, esp0 - 8);                  // what GetExceptionInformation gives
+        p32(esp0 - 8, record);
+        p32(esp0 - 4, arg(2));
+        k[0] = g32(f + 12);
+        next();
+      }
+      1 => {
+        if k[0] == NEVER { r[5] = k[1]; give(1); return; }
+        let e: u32 = g32(f + 8) + k[0] * 12;
+        if g32(e + 4) == 0 { k[0] = g32(e); return; }
+        r[5] = f + 16;
+        r[SP] = esp0 - 16;                     // what it gives stays below what the expression pushes
+        ask(g32(e + 4), 0, 2);
+      }
+      2 => {
+        r[5] = k[1];
+        if result == 0 { k[0] = g32(g32(f + 8) + k[0] * 12); step = 1; return; }
+        if result[31] == 1 { give(0); return; }
+        next();
+        api4(RtlUnwind, f, 0, record, 0, 3);
+      }
+      3 => {
+        ask_v[0] = f;
+        ask_v[1] = k[0];
+        ask(api_at(crt__local_unwind2), 2, 4);
+      }
+      _ => {
+        let e: u32 = g32(f + 8) + k[0] * 12;
+        p32(f + 12, g32(e));
+        r[5] = f + 16;
+        ip = g32(e + 8);
+        go_on();
+      }
+    }
+  }
+  // Leaves each __try of the function up to number `to`, calling what follows its __finally.
+  proc finish_tries(f: u32, to: u32) {
+    if step == 0 { k[1] = r[5]; next(); }
+    for i: u32 in 0..64 {
+      let n: u32 = g32(f + 12);
+      if n == NEVER || n == to { r[5] = k[1]; give(1); return; }
+      let e: u32 = g32(f + 8) + n * 12;
+      p32(f + 12, g32(e));
+      if g32(e + 4) == 0 {
+        r[5] = f + 16;
+        ask(g32(e + 8), 0, 1);
+        return;
+      }
+    }
+  }
+}

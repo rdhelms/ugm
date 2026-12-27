@@ -247,7 +247,7 @@ extend windows_pc {
           give(k[0] == 0 ? NEVER : k[0]);
         }
       }
-      _lclose => { if kind_of(arg(0)) != H_FILE { give(NEVER); } else { close_handle(arg(0)); r[0] = 0; } }
+      _lclose => { if kind_of(arg(0)) != H_FILE { give(NEVER); } else { let_go(arg(0)); give(0); } }
       DeleteFile => {
         load_text(0, arg(0), wide);
         make_path(0);
@@ -304,7 +304,7 @@ extend windows_pc {
         f_kind[f] = (f_kind[f] & 0x10) | (arg(1)[7:0] & 0x27);
         give(1);
       }
-      FindFirstFile => { find_first(); }
+      FindFirstFile => { find_first(arg(1)); if got == NEVER { fail(NEVER, open_error); } else { give(got); } }
       FindNextFile => {
         if kind_of(arg(0)) != H_FIND { fail(0, ERR_HANDLE); return; }
         find_more(arg(0) >> 2, arg(1));
@@ -339,6 +339,7 @@ extend windows_pc {
         load_text(0, arg(0), wide);
         make_path(0);
         full_path(1);
+        drive_as_written();
         if tn[0] > 1 && tn[1] > 3 && (t[tn[0] - 1] == 92 || t[tn[0] - 1] == 47) { add_char(1, 92); }
         if arg(3) != 0 && tn[1] < arg(1) {
           var from: u32 = 0;
@@ -417,6 +418,7 @@ extend windows_pc {
       _ => { no_call(); }
     }
   }
+  proc drive_as_written() { if tn[0] > 1 && t[1] == 58 && upper(t[0]) == 67 { t[TEXT] = t[0]; } }     // of the path in text 1, from text 0
   proc full_path(s: u32) {     // text s is the path that was made, with its drive
     tn[s] = 0;
     add_words(s, W_DRIVE);
@@ -502,7 +504,7 @@ extend windows_pc {
 
   // Looking through a folder. The block that h_b of the handle names has the folder, 256 bytes with its length first, and
   // then the pattern with 16 bits a character. h_a is the last that was given: 0 none, 1 ".", 2 "..", or a file's number + 3.
-  proc find_first() {
+  proc find_first(p: u32) {    // got: the handle, or NEVER with the reason in `open_error`
     load_text(0, arg(0), wide);
     // The last part is the pattern.
     var from: u32 = 0;
@@ -511,7 +513,7 @@ extend windows_pc {
     for i: u32 in 0..TEXT { if from + i < tn[0] { add_char(1, t[from + i]); } }
     tn[0] = from;
     make_path(0);
-    if is_folder() == 0 || tn[1] == 0 { fail(NEVER, ERR_NO_PATH); return; }
+    if is_folder() == 0 || tn[1] == 0 { open_error = ERR_NO_PATH; got = NEVER; return; }
     take_block(256 + 520);
     let b: u32 = got;
     p8(b, path_n);
@@ -520,14 +522,15 @@ extend windows_pc {
     make_thing(H_FIND, 0, b, 0);
     let h: u32 = got;
     h_uses[h >> 2] = 0;
-    find_more(h >> 2, arg(1));
+    find_more(h >> 2, p);
     if got == 0 {
       free_block_at(b);
       h_kind[h >> 2] = H_NONE;
-      fail(NEVER, ERR_NO_FILE);
+      open_error = ERR_NO_FILE;
+      got = NEVER;
       return;
     }
-    give(h);
+    got = h;
   }
   fn name_before(i: u32, j: u32) -> u1 {       // the name of file i comes before that of file j
     let a: u32 = f_name[i] + name_from(i);

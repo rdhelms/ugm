@@ -5470,6 +5470,9 @@ component x86(GEN: u3 = 0, ADDR: u6 = 20, QUEUE_BITS: u3 = 2, FPU: u2 = 0, BUS: 
       r[AX] = qq[W - 1:0];
       r[DX] = rr[W - 1:0];
     }
+    // Intel's manuals leave the flags undefined. Programs take a processor on which 5 / 2 changes none of them for one of
+    // Cyrix's, so generation 4 sets those of a comparison of the remainder with the divisor.
+    if GEN >= 4 { flags = sub(sz, fit(sz, rr[W - 1:0]), fit(sz, x), 0, flags)[2 * W - 1:W]; }
     finish();
   }
 

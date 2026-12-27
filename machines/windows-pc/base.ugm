@@ -30,8 +30,14 @@ extend windows_pc {
       device_call();
     } else if call < FIRST_SHELL32 {
       media_call();
-    } else {
+    } else if call >= FIRST_COMCTL32 && call < FIRST_COMDLG32 {
+      images_call();
+    } else if call < FIRST_MSVCRT {
       other_call();
+    } else if call < FIRST_OLEAUT32 {
+      crt_call();
+    } else {
+      automation_call();
     }
   }
   proc no_call() {
@@ -74,6 +80,7 @@ extend windows_pc {
   const ERR_EXISTS: u32 = 80;
   const ERR_PARAMETER: u32 = 87;
   const ERR_SMALL: u32 = 122;
+  const ERR_FLAGS: u32 = 1004;
   const ERR_ALREADY: u32 = 183;
   fn char_n() -> u32 { return wide == 1 ? 2 : 1; }
   fn min(a: u32, b: u32) -> u32 { return a < b ? a : b; }
@@ -163,6 +170,15 @@ extend windows_pc {
         let h: u32 = arg(0);
         if h >= LIBRARY && h < LIBRARY + 0x400000 {
           find_function((h - LIBRARY) >> 16, arg(1));
+        } else if h >= ABSENT && h < ABSENT + (ABSENT_N << 16) {
+          // Its name may not stay where it is.
+          var p: u32 = arg(1);
+          if p >= 0x10000 {
+            take_block(length_of(p, 0) + 1);
+            p = got;
+            copy_text(p, arg(1), NEVER);
+          }
+          unknown_function(p, absent[(h - ABSENT) >> 16]);
         } else {
           got = export_of(h, arg(1));
         }
@@ -193,12 +209,7 @@ extend windows_pc {
         load_text(1, arg(1), wide);
         find_setting();
         if got == NEVER && arg(1) == 0 { fail(0, 203); return; }
-        if got != NEVER {
-          // The settings after it move down.
-          var n: u32 = 1;
-          for j: u32 in 0..SETTINGS_N { if settings[(got + j)[9:0]] != 0 { n = n + 1; } else { settings_gap(got, n); if arg(1) != 0 { add_setting(); } give(1); return; } }
-        }
-        add_setting();
+        change_setting(arg(1) == 0);
         give(1);
       }
       GetVersion => { give(0x0A280105); }        // Windows XP: 5.1, build 2600
@@ -264,7 +275,7 @@ extend windows_pc {
         make_path(0);
         var f: u32 = find_path(path_n);
         if f == FILES_N { f = library_file(0); }
-        if f == FILES_N { fail(0, 126); return; }
+        if f == FILES_N { if absent_named(0) != 0 { give(absent_named(0)); } else { fail(0, 126); } return; }
         want_module(f);
         k[0] = got;
         loaded = 0;
@@ -272,12 +283,7 @@ extend windows_pc {
       }
       1 => {
         load_step();
-        if loaded == 2 {
-          m_state[k[0]] = M_NONE;
-          loaded = 0;
-          l_part = L_IDLE;
-          fail(0, 126);
-        } else if loaded == 1 {
+        if loaded == 1 {
           loaded = 0;
           next();
         }
@@ -301,6 +307,17 @@ extend windows_pc {
     got = NEVER;
   }
   proc settings_gap(from: u32, n: u32) { for i: u32 in 0..SETTINGS_N { if i >= from { settings[i] = i + n < SETTINGS_N ? settings[(i + n)[9:0]] : 0; } } }
+  proc change_setting(gone: u1) {      // the setting named by text 0 becomes text 1, or goes
+    find_setting();
+    if got != NEVER {
+      // The settings after it move down.
+      var n: u32 = 1;
+      var more: u1 = 1;
+      for j: u32 in 0..SETTINGS_N { if settings[(got + j)[9:0]] == 0 { more = 0; } else if more == 1 { n = n + 1; } }
+      settings_gap(got, n);
+    }
+    if gone == 0 { add_setting(); }
+  }
   proc add_setting() {         // text 0 is to be text 1, after the others
     var e: u32 = 0;
     for i: u32 in 0..SETTINGS_N { if settings[i] != 0 { e = i + 2; } }
@@ -777,13 +794,14 @@ extend windows_pc {
   }
   mem th_handle: u32[THREADS];
   reg tls_used: u64;
-  proc close_handle(h: u32) {
+  proc let_go(h: u32) {        // of one of its handles; got: whether there was such a thing
     let i: u32 = h >> 2;
     let kind: u4 = kind_of(h);
-    if kind == H_NONE { fail(0, ERR_HANDLE); return; }
+    got = 0;
+    if kind == H_NONE { return; }
+    got = 1;
     if h_uses[i] != 0 {
       h_uses[i] = h_uses[i] - 1;
-      give(1);
       return;
     }
     if kind == H_FILE {
@@ -798,6 +816,9 @@ extend windows_pc {
       th_handle[n] = 0;
     }
     if kind != H_CONSOLE && kind != H_PROCESS { h_kind[i] = H_NONE; }
-    give(1);
+  }
+  proc close_handle(h: u32) {
+    let_go(h);
+    if got == 0 { fail(0, ERR_HANDLE); } else { give(1); }
   }
 }
