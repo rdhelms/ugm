@@ -1087,12 +1087,18 @@ body.dropping { outline: 3px solid var(--accent); outline-offset: -3px; }
 .card-frame.whole { height: auto; aspect-ratio: 4 / 3; }
 .card-frame.whole .card-picture { height: auto; object-fit: fill; }
 .card-remove { margin-top: 6px; }
+button.card { width: 100%; font: inherit; text-align: left; cursor: pointer; }
+#your-games > .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+#your-games > .actions .note { margin: 0; }
 li[data-game] .card { height: auto; }
 li[data-game] h3 { overflow-wrap: anywhere; }
 .ways-dialog { width: min(560px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; padding: 22px; border-radius: var(--radius); border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); }
 .ways-dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 .ways-dialog h2 { margin: 0 0 6px; font-size: 22px; overflow-wrap: anywhere; }
 .ways { list-style: none; margin: 12px 0; padding: 0; display: grid; gap: 8px; }
+.saves-list { list-style: none; margin: 12px 0; padding: 0; max-height: 45vh; overflow: auto; }
+.saves-list li { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.saves-list .note { margin: 0; }
 .way { display: grid; gap: 4px; width: 100%; padding: 12px 14px; text-align: left; font: inherit; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); cursor: pointer; overflow-wrap: anywhere; }
 .way:hover, .way:focus-visible { border-color: var(--accent); }
 .way .note { margin: 0; }
