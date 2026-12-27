@@ -7,7 +7,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { crc32 } from 'node:zlib';
+import { crc32, inflateRawSync } from 'node:zlib';
 import { chromium, devices, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
 import { machines, readCatalog, servedMedium } from '../web/build.ts';
@@ -1193,7 +1193,7 @@ describe('a game of the person\'s own, opened from the library', () => {
     assert.match(file, /one-\d{4}-\d\d-\d\d\.ugm-saves$/);
     const cart = Buffer.from(counting(1));
     const letters = cart.subarray(cart.findIndex((b, i) => i >= 16 && b !== cart[i + 1])).subarray(0, 64); // of its program
-    for (const f of (await unzipEntries(readFileSync(file))).files) assert.equal(Buffer.from(f.bytes).includes(letters), false, `${f.name} holds none of the game`);
+    for (const f of (await unzipEntries(readFileSync(file))).files) assert.equal((f.name.startsWith('values/') ? inflateRawSync(f.bytes) : Buffer.from(f.bytes)).includes(letters), false, `${f.name} holds none of the game`);
 
     const { page: other, errors: otherErrors } = await library(there);
     await other.setInputFiles('#file', file);

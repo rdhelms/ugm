@@ -902,6 +902,9 @@ async function renderContent(): Promise<void> {
       if (f.bytes.length === 0 || f.bytes.length > s.bytes) return showError(`${f.name} has ${f.bytes.length} bytes, and this machine keeps up to ${s.bytes} in ${s.name}.`);
       const bytes = new Uint8Array(s.bytes);
       bytes.set(await whole(f.bytes));
+      // What the machine writes until it starts again must not come over this.
+      post({ t: 'pause' });
+      await new Promise<void>((resolve) => leaveGame(resolve));
       await written;
       await store.put(keyOf.save(o, s.name), bytes);
       if (o.game) await store.remove(keyOf.left(o.game));
@@ -2290,13 +2293,17 @@ async function openFiles(given: Named[]): Promise<void> {
   const saves: Packed[] = [];
   for (const f of all) {
     try {
-      if (isSaves(f)) saves.push(...await reads(f.name, () => readSaves(f.bytes)));
-      else list.push(f);
+      if (!isSaves(f)) {
+        list.push(f);
+        continue;
+      }
+      saves.push(...await reads(f.name, () => readSaves(f.bytes)));
+      given = given.filter((x) => x.name !== f.name);
     } catch (e) {
       return showError(`${f.name} can't be opened: ${(e as Error).message}.`);
     }
   }
-  if (saves.length > 0) return askSaves(saves, given.filter((_, i) => list.includes(all[i])));
+  if (saves.length > 0) return askSaves(saves, given);
   if (list.some((f) => f.name.endsWith('.ugm'))) {
     const read = await Promise.all(list.filter((f) => /\.(ugm|json)$/.test(f.name)).map(async (f) => ({ file: f.name, text: new TextDecoder().decode(await whole(f.bytes)) })));
     await learnAbouts(read);
@@ -2658,6 +2665,7 @@ async function takeIn(o: Opened): Promise<void> {
   saidOfSaves(null);
   const waiting = o.game && await store.get<Waiting>(keyOf.waiting(o.game.id));
   if (!waiting || !o.game) return;
+  await written; // by the same game, when it was open before
   const others = await disksAt(placeOfDisks(o));
   const media = await Promise.all(o.info.media.filter((m) => !m.removable).map((m) => store.get<Disk>(keyOf.media(o, m.name))));
   const contents = [...media.filter((d) => d !== undefined), ...others.map((x) => x.disk)].map((d) => ({ name: d.file, bytes: FIRST(d) }));

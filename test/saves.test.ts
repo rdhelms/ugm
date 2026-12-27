@@ -4,7 +4,7 @@ import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { deltas, RUN, sourcesIn, undelta } from '../web/delta.ts';
 import { holdsSaves, pack, readSaves, unpack, writeSaves, type Packed } from '../web/saves.ts';
-import { unzip, zip, zipNames } from '../web/zip.ts';
+import { inflated, unzip, zip, zipNames } from '../web/zip.ts';
 
 // Bytes that do not repeat, the same for the same seed.
 function bytesOf(count: number, seed: number): Uint8Array {
@@ -73,9 +73,11 @@ test('the values of a game come back from a file with its content, which the fil
   assert.ok(holdsSaves(zipNames(file)));
   const [read] = await readSaves(file);
   assert.deepEqual(read.game, about);
-  // What is written in the entries, not deflated.
   const { files } = await unzip(file);
-  for (const f of files) for (const source of [game, disk]) assert.equal(holdsRun(f.bytes, source, 2 * RUN), false, f.name);
+  for (const f of files) {
+    const written = f.name.startsWith('values/') ? new Uint8Array(await inflated(new Blob([f.bytes as BlobPart])).arrayBuffer()) : f.bytes;
+    for (const source of [game, disk]) assert.equal(holdsRun(written, source, 2 * RUN), false, f.name);
+  }
   const all = await unpack(read, [{ name: 'x', bytes: disk }, { name: 'y', bytes: game }]);
   assert.deepEqual([all.left, all.lacks], [[], []]);
   assert.deepEqual(all.made, values());

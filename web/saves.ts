@@ -4,12 +4,13 @@
 // written as where it is there (delta.ts), and is made again where the person has the game too. Until then a game's
 // saves wait beside the game, as they are in the file.
 //
-// The file is a zip archive: LIST, which holds the games as JSON, and the bytes of their values, each an entry of its own.
+// The file is a zip archive: LIST, which holds the games as JSON, and the bytes of their values, deflated, each an entry of
+// its own.
 
 import { deltas, sourcesIn, undelta } from './delta.ts';
 import { isLarge, keepable, whole, type FileBytes } from './files.ts';
 import { printOf } from './prints.ts';
-import { deflated, unzipFile, zip } from './zip.ts';
+import { inflated, unzipFile, zip } from './zip.ts';
 
 export const EXTENSION = '.ugm-saves';
 const LIST = 'ugm-saves.json';
@@ -99,16 +100,17 @@ export async function unpack({ sources, values }: Pick<Packed, 'sources' | 'valu
 
 // ----- the file ------------------------------------------------------------------------------------------------------
 
+const deflated = async (bytes: Uint8Array): Promise<Uint8Array> => new Uint8Array(await new Response(new Blob([bytes as BlobPart]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+
 export async function writeSaves(games: readonly Packed[]): Promise<Uint8Array> {
-  const files: { name: string; bytes: Uint8Array; deflated: Uint8Array }[] = [];
-  const add = async (name: string, bytes: Uint8Array) => { files.push({ name, bytes, deflated: await deflated(bytes) }); };
+  const files: { name: string; bytes: Uint8Array }[] = [];
   let n = 0;
   const list = await mapped(games, (x) => {
     if (!(x instanceof Uint8Array)) return null;
     const entry = `values/${n++}`;
-    return add(entry, x).then(() => ({ entry }));
+    return deflated(x).then((bytes) => (files.push({ name: entry, bytes }), { entry }));
   });
-  await add(LIST, new TextEncoder().encode(JSON.stringify({ format: FORMAT, games: list }, null, 1)));
+  files.push({ name: LIST, bytes: new TextEncoder().encode(JSON.stringify({ format: FORMAT, games: list }, null, 1)) });
   return zip(files, 'Saves of games, made by UGM. The files of the games are not in it. To go on with the games, open this file on the Play page of UGM.');
 }
 
@@ -135,6 +137,8 @@ export async function readSaves(file: FileBytes): Promise<Packed[]> {
   }
   return await mapped(games, (x) => {
     const { entry } = x as { entry?: unknown };
-    return isText(entry) ? whole(entries.get(entry) ?? fail('it is damaged')) : null;
+    if (!isText(entry)) return null;
+    const bytes = entries.get(entry) ?? fail('it is damaged');
+    return inflated(isLarge(bytes) ? bytes.blob : new Blob([bytes as BlobPart])).arrayBuffer().then((b) => new Uint8Array(b), () => fail('it is damaged'));
   }) as Packed[];
 }
