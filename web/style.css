@@ -630,6 +630,44 @@ body.immersive.keys-shown #screens { max-height: calc(100svh - var(--bar) - 340p
   body.immersive.touch.keys-shown .play { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); grid-template-rows: auto 1fr; grid-template-areas: "screen keys" "bar keys"; }
   body.immersive.touch.keys-shown #screens { max-height: calc(100svh - var(--bar) - 32px); }
 }
+/* On a window too narrow to have the game beside the panels that change it or look inside it, the game stays at the top of the
+   window while they scroll under it, as a smaller picture with its run controls. A press shows the pad's controls under them
+   (#pad-toggle), or on a window that is wider than it is tall, over the whole window. --game: the height of the game at the
+   top, which app.ts (refit) measures. Not in full screen. */
+.pad-toggle { display: none; }
+@media (max-width: 1099.98px) {
+  /* What the page scrolls to under the game comes into view below it. */
+  body.beside { --above: calc(var(--game) + 60px); }
+  body.beside.touch { --above: calc(var(--game) + 8px); }
+  body.beside :is(#views, #tools :is(.panel, summary, a, button, input, select, textarea, label, canvas, li)) { scroll-margin-top: var(--above); }
+  body.beside:not(.immersive) .views { margin: 0 0 14px; }
+  body.beside:not(.immersive) #player { display: block; }
+  body.beside:not(.immersive) #game { position: sticky; top: 52px; z-index: 5; margin: 0 calc(-1 * var(--gutter)) 14px; padding: 8px var(--gutter) 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+  body.beside.touch:not(.immersive) #game { top: 0; }
+  body.beside.keys-shown:not(.immersive) #game { max-height: 100svh; overflow-y: auto; }
+  body.beside.keys-shown:not(.immersive) #screens { max-height: max(110px, calc(100svh - 28px - var(--bar) - 330px)); }
+  body.beside:not(.immersive) :is(.about-game, .hint, .slow) { display: none; }
+  body.beside:not(.immersive) .stage { padding: 6px; border-radius: 14px; }
+  body.beside:not(.immersive) .stage:has(#screens:empty) { min-height: 32svh; }
+  body.beside:not(.immersive):not(.keys-shown) #screens { max-height: max(110px, 32svh); }
+  body.beside:not(.immersive) .bar { padding: 8px 0; }
+  body.beside.touch:not(.immersive) .play:has(> :is(.pad-directions, .pad-buttons):not([hidden])) .pad-toggle { display: inline-flex; }
+  body.beside.touch:not(.immersive) #fullscreen { display: none; }
+  body.beside.touch:not(.immersive):not(.pad-shown) .play > :is(.pad-directions, .pad-buttons, .pad-change):not([hidden]) { display: none; }
+  body.beside .code { height: max(200px, min(62vh, 560px, calc(100svh - var(--game) - 80px))); }
+}
+@media (min-width: 480px) and (max-width: 1099.98px) and (orientation: landscape) and (max-height: 560px) {
+  body.beside { --above: 60px; }
+  body.beside.touch { --above: 8px; }
+  body.beside:not(.immersive) #player { display: grid; grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr); grid-template-rows: auto auto 1fr; grid-template-areas: "head head" "game views" "game tools"; align-items: start; column-gap: 16px; }
+  body.beside:not(.immersive) .views { margin: 8px 0 12px; }
+  body.beside:not(.immersive) #game { margin: 0; padding: 8px 0 0; border: 0; }
+  body.beside:not(.immersive):not(.keys-shown) #screens { max-height: calc(100svh - var(--bar) - 36px); }
+  body.beside.touch:not(.immersive):not(.pad-shown):not(.keys-shown) .play { display: block; min-height: 0; padding: 0; }
+  body.beside.keys-shown:not(.immersive) #screens { max-height: calc(100svh - var(--bar) - 32px); }
+  body.beside.touch:not(.immersive):is(.pad-shown, .keys-shown) #game { position: fixed; inset: 0; z-index: 20; padding: 0 max(var(--gutter), env(safe-area-inset-right)) 0 max(var(--gutter), env(safe-area-inset-left)); }
+  body.beside .code { height: max(200px, calc(100svh - 80px)); }
+}
 body.immersive .bar { padding: 8px 0 0; }
 body.immersive .group { background: rgba(255, 255, 255, 0.08); }
 body.immersive .tool:hover, body.immersive .tool[aria-pressed="true"] { background: rgba(255, 255, 255, 0.14); }
