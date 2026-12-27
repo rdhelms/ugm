@@ -71,10 +71,9 @@ export const javaPhonePictures: Check = {
       lengths: (name: string, n: bigint): ['reg', string, bigint] => ['reg', name, n],
     };
     const printed = (printedBy(await javaDesign(env, 'java_phone', PHONE), set, 20_000) ?? '').split('\n');
-    const items = KINDS.map((id) => {
-      const got = printed.filter((l) => l.startsWith(`${id} `));
-      const failures = RESULTS[id].flatMap((l, i) => (l === got[i] ? [] : [`picture ${i}: ${got[i] ?? 'none'}, not ${l}`]));
-      return { id, passed: RESULTS[id].length - failures.length, total: RESULTS[id].length, failures };
+    const items = KINDS.flatMap((kind) => {
+      const got = printed.filter((l) => l.startsWith(`${kind} `));
+      return RESULTS[kind].map((l, i) => ({ id: `${kind} ${i}`, passed: l === got[i] ? 1 : 0, total: 1, failures: l === got[i] ? [] : [`${got[i] ?? 'none'}, not ${l}`] }));
     });
     return { check: this.id, unit: 'picture', items };
   },
