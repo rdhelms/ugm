@@ -5,7 +5,7 @@ import { describe, test } from './part.ts';
 import assert from 'node:assert/strict';
 import { basename } from 'node:path';
 import { machines } from '../web/build.ts';
-import { asOneGame, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, waysToPlay, type Machine, type OpenedFile } from '../web/ways.ts';
+import { asksOf, asOneGame, commandsOf, filesOf, gameName, gameOfDisks, gameStorages, ownEntries, sortFiles, waysToPlay, type Machine, type OpenedFile } from '../web/ways.ts';
 import { chooseRoot, commandLines, rootWith, setupOfRoot, zipFolder, type Setups } from '../web/setup.ts';
 import { unzip, zip } from '../web/zip.ts';
 import { sha256 } from '../src/index.ts';
@@ -349,6 +349,25 @@ describe('the machine for a file', () => {
       if (gameStorages(s).length === 0 && !Object.values(s.storages).some((x) => x.folder)) continue;
       assert.ok(m.setups!.setups.some((x) => Object.values(x.storages).some((y) => y.ofSet || y.knownBy.length > 0)), m.name);
     }
+  });
+
+  test('the machine\'s own files are told from each other and from a game by their content, names and sizes, and what these do not tell is said to be unsure', () => {
+    const file = (name: string, bytes: Uint8Array): OpenedFile => ({ name, bytes });
+    const sorted = (machine: string, ...files: OpenedFile[]) => {
+      const setups = all().find((m) => m.name === machine)!.setups!;
+      const [setup] = setups.setups;
+      const { own, unsure, rest } = sortFiles(setups, setup, asksOf(setups, setup).map((a) => a.storage), files);
+      return [Object.fromEntries(Object.entries(own).map(([k, f]) => [k, f.name])), unsure.map((x) => [x.file.name, ...x.storages]), rest.map((f) => f.name)];
+    };
+    const [k8, k16] = [8192, 16384].map((n) => filled(n));
+    assert.deepEqual(sorted('colecovision', file('x.rom', filled(8192, { 0: [0xaa, 0x55] })), file('y.rom', k8)), [{ bios: 'y.rom' }, [], ['x.rom']]);
+    assert.deepEqual(sorted('colecovision', file('x.rom', k8), file('y.rom', k8)), [{}, [['x.rom', 'bios'], ['y.rom', 'bios']], []]);
+    assert.deepEqual(sorted('bbc-micro', file('MOS.rom', k16), file('roms/basic2.rom', k16), file('DFS.rom', k16)), [{ os: 'MOS.rom', basic: 'roms/basic2.rom', disk_rom: 'DFS.rom' }, [], []]);
+    assert.deepEqual(sorted('bbc-micro', file('a.rom', k16), file('b.rom', k8)), [{ disk_rom: 'b.rom' }, [['a.rom', 'os', 'basic']], []]);
+    assert.deepEqual(sorted('channel-f', file('sl31254.rom', filled(1024)), file('other.rom', filled(1024)), file('Videocart 1.bin', filled(2048))), [{ program2: 'sl31254.rom', program1: 'other.rom' }, [], ['Videocart 1.bin']]);
+    // A published file is known by its bytes alone, whatever its size and name are like.
+    assert.deepEqual(sorted('c64', file('kernal_generic.rom', k8)), [{}, [], ['kernal_generic.rom']]);
+    for (const { setups } of all()) for (const s of setups?.setups ?? []) for (const [name, st] of Object.entries(s.storages)) assert.ok(!st.sameForEveryGame || st.knownBy.length > 0, `${setups!.machine}: ${s.name}: ${name}`);
   });
 
   test('a game is named after its file', () => {

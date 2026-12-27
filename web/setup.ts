@@ -84,7 +84,9 @@
 //                       With `drive`, the name by which the machine's software calls the drive that reads the storage, such
 //                       as "D:": the programs on a disc given are then among those that the page offers to start.
 //                       With `same_for_every_game` (true), the file belongs to the machine and not to a game, such as a
-//                       console's start-up program: the page puts the one that the person gave last with each game.
+//                       console's start-up program: the page puts the one that the person gave last with each game. With
+//                       `known_by` too, the machine's page finds the storage for a file that the person opens there
+//                       (ways.ts, sortFiles)
 //                       With `known_by`, below, the page finds this setup for a file that the person opens
 //               set     what the person gives, in plain words (such as "the game's ROMs (a .zip)"): of a game whose set is
 //                       in the machine's sets.json (sets.ts), what the set's ROMs put in this storage. The page finds the
@@ -459,7 +461,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       if (y.given !== undefined) text(y.given, `${at}: given`);
       if (y.drive !== undefined && y.given === undefined) fail(`${at}: drive without given`);
       for (const k of ['optional', 'same_for_every_game']) if (y[k] !== undefined && (y[k] !== true || y.given === undefined)) fail(`${at}: ${k} is not true, or is without given`);
-      if (y.known_by !== undefined && ((y.given === undefined && y.folder === undefined) || y.same_for_every_game === true)) fail(`${at}: known_by is without given or folder, or with same_for_every_game`);
+      if (y.known_by !== undefined && y.given === undefined && y.folder === undefined) fail(`${at}: known_by is without given or folder`);
       const knownBy = y.known_by === undefined ? [] : (Array.isArray(y.known_by) ? y.known_by : fail(`${at}: known_by is not a list`)).map((r: unknown, k: number) => conditions(obj(r, `${at}: known_by ${k}`, CONDITIONS), `${at}: known_by ${k}`));
       let into: Into | null = null;
       if (y.into !== undefined) {
