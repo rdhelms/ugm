@@ -372,6 +372,7 @@ body.app .card.tile .card-about.found { color: var(--fg); -webkit-line-clamp: 4;
 .alike h2 { font-size: 20px; }
 .alike .cards.games { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 .alike .card :is(.card-about, .card-go) { display: none; }
+.alike .card[target] .card-go { display: inline; }
 
 /* ----- the app: player ----- */
 
@@ -386,7 +387,7 @@ body[data-view] #loading, #error:not([hidden]) ~ #loading { display: none; }
 /* The place that the picture will take, so that nothing moves when it comes. */
 body[data-view="player"]:not([data-ready]) .stage:has(#screens:empty) { min-height: min(75vw, max(216px, calc(100svh - 300px))); }
 body[data-view="player"]:not([data-ready]) #error[hidden] ~ #player .stage::after { content: "Starting…"; position: absolute; color: #b8b8be; font-size: 15px; animation: appear 0.2s 0.5s backwards; }
-body[data-view="player"] .stage:has(.needs:not([hidden]))::after { display: none; }
+body[data-view="player"].waiting .stage::after { display: none; }
 .player-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; padding: 20px 0 16px; }
 .back { font-size: 14px; font-weight: 500; }
 .back::before { content: "‹ "; }
@@ -453,12 +454,31 @@ input[type="number"] { width: 6.5em; font-family: var(--mono); }
 #screens canvas { display: block; image-rendering: pixelated; image-rendering: crisp-edges; background: #000; max-width: 100%; height: auto; border-radius: 3px; } /* app.ts, fitScreens, gives each its width and the shape of its picture (aspect-ratio) */
 #screens canvas.pointer { touch-action: none; cursor: crosshair; } /* a pointer of the description follows the mouse or finger here */
 #screens canvas.mouse { touch-action: none; cursor: pointer; } /* a mouse of the description: a press locks the page's mouse to it */
-/* What the machine needs before it can run, over its screens. */
 .stage { position: relative; }
-.stage:has(.needs:not([hidden])) { min-height: 240px; }
-/* While a machine needs a file, its request is all the stage shows: the screens it cannot yet draw keep their place. */
-.stage:has(.needs:not([hidden])) #screens { visibility: hidden; }
-.needs { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(420px, calc(100% - 24px)); display: flex; flex-direction: column; align-items: center; gap: 14px; margin: 0; padding: 20px; border-radius: var(--radius); background: var(--surface); color: var(--fg); box-shadow: var(--shadow-lift); font-size: 15px; text-align: center; }
+/* What the machine needs before it can run, in the place of its screens. What there is to do with a running machine waits. */
+.needs { display: flex; flex-direction: column; align-items: center; gap: 14px; width: 100%; max-width: 600px; margin: 0; font-size: 15px; text-align: center; overflow-wrap: anywhere; }
+.needs .row { justify-content: center; }
+.needs .note { margin: 0; }
+.needs .button:not(.quiet) { min-height: 38px; padding: 0 16px; font-size: 14px; }
+.needs .field { flex-wrap: wrap; justify-content: center; margin-top: 4px; }
+.needs-title { font-size: 21px; letter-spacing: -0.02em; line-height: 1.2; }
+.needs-said { margin: 0; color: var(--danger); font-weight: 500; }
+.needs-list { list-style: none; width: 100%; margin: 0; padding: 0; text-align: left; }
+.needs-list li { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.needs-list li:last-child { border-bottom: 1px solid var(--line); }
+.needs-list li::before { content: ""; box-sizing: border-box; width: 20px; height: 20px; border: 1.5px solid var(--line-strong); border-radius: 50%; }
+.needs-list li[data-had="true"]::before { content: "✓"; border: 0; background: var(--accent); color: var(--on-accent); font: 700 12px/20px var(--sans); text-align: center; }
+.needs-what { display: grid; gap: 2px; }
+.needs-what .note { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.needs-does { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+@media (max-width: 480px) {
+  .needs-list .needs-does { grid-column: 2; justify-content: flex-start; }
+}
+body.waiting #play .stage { padding: clamp(24px, 4vw, 40px) 20px; border: 1px dashed var(--line-strong); background: var(--surface); box-shadow: none; min-height: 0; }
+body.waiting #screens { display: none; }
+body.waiting:not(.beside) :is(.bar, .hint, .pad-directions, .pad-buttons, .pad-change, .keys) { display: none !important; }
+body.waiting:not(.beside) .play { display: block !important; min-height: 0 !important; margin-bottom: 20px; }
+body.waiting .alike { margin: 0 0 14px; }
 .hint { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 18px; margin: 0 0 20px; color: var(--muted); font-size: 13px; }
 .about-game { max-width: 46em; margin: 0 auto 10px; text-align: center; font-size: 15px; }
 .hint span { display: inline-flex; align-items: center; gap: 4px; }
