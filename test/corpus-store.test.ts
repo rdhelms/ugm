@@ -76,6 +76,7 @@ test('main deletes the older copies of its store of fetched files once its new o
       return readFileSync(noted, 'utf8').split('\n').filter((l) => l !== '');
     };
     assert.deepEqual(deleted('4 corpus-main-40-1\n3 corpus-main-30-1\n2 corpus-main-20-1\n1 corpus-main-10-2\n'), ['DELETE 2', 'DELETE 1']);
+    assert.deepEqual(deleted('3 corpus-main-30-1\n2 corpus-main-20-1\n1 corpus-main-10-2\n'), ['DELETE 2', 'DELETE 1']);
     assert.deepEqual(deleted('3 corpus-main-30-1\n'), []);
     assert.deepEqual(deleted('2 corpus-main-20-1\n1 corpus-main-30-10\n'), [], 'the new copy was not saved');
     assert.deepEqual(deleted(''), []);
