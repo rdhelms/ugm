@@ -20,7 +20,7 @@
 import type * as I from './ir.ts';
 import { WRITTEN_BLOCK, type Executor, type Tier } from './executor.ts';
 import { checkFits } from './interpret.ts';
-import { Bytes, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, type Path, type PathHost, type PathLoop } from './paths.ts';
+import { Bytes, calledFns, MOST_PATHS, PLACES, PLACE_BYTES, Recorder, pathModule, type Path, type PathHost, type PathLoop } from './paths.ts';
 import { bodySize, expressions, optimize, statements } from './optimize.ts';
 import { Body, LOAD, Module, STORE, markWritten, T_F32, T_F64, T_I32, T_I64, Unsupported, alignOf, bytesOf, kindOf, maskOf, s32, s64, typesOf, type Kind } from './wasmcode.ts';
 import { INSTRUCTIONS, NAN, type Instruction } from './instructions.ts';
@@ -31,9 +31,8 @@ import { Analysis, fnWidth, forChildren, guards, hostReads, isLeaf, readBeforeWr
 
 // ----- the operations on pairs that the host computes ----------------------------------------------------------
 
-// The operations of the import `wide`: (op, a, b, w) -> a pair; `wide_test`: (op, a, b, w) -> an i32.
+// The operations on pairs. The import `wide` computes those that the module does not: (op, a, b, w) -> a pair.
 const WIDE = { add: 0, sub: 1, mul: 2, divu: 3, remu: 4, sar: 5, neg: 6, sext: 7 } as const;
-const WIDE_TEST = { ltu: 0, leu: 1, lts: 2, les: 3 } as const;
 
 const pairValue = (lo: bigint, hi: bigint): bigint => (BigInt.asUintN(64, hi) << 64n) | BigInt.asUintN(64, lo);
 
@@ -45,31 +44,12 @@ function wide(op: number, alo: bigint, ahi: bigint, blo: bigint, bhi: bigint, w:
   const signed = (x: bigint, width: bigint): bigint => BigInt.asIntN(Number(width), x);
   let r: bigint;
   switch (op) {
-    case WIDE.add: r = (a + b) & m; break;
-    case WIDE.sub: r = (a - b) & m; break;
-    case WIDE.mul: r = (a * b) & m; break;
     case WIDE.divu: r = b === 0n ? m : a / b; break;
     case WIDE.remu: r = b === 0n ? a : a % b; break;
     case WIDE.sar: r = (signed(a, bw) >> (b >= bw ? bw : b)) & m; break;
-    case WIDE.neg: r = -a & m; break;
-    case WIDE.sext: r = signed(a, b) & m; break; // b: the width of a
     default: throw new Error(`no wide operation ${op}`);
   }
   return [s64(BigInt.asUintN(64, r)), s64(r >> 64n)];
-}
-
-function wideTest(op: number, alo: bigint, ahi: bigint, blo: bigint, bhi: bigint, w: number): number {
-  const a = pairValue(alo, ahi);
-  const b = pairValue(blo, bhi);
-  const sa = BigInt.asIntN(w, a);
-  const sb = BigInt.asIntN(w, b);
-  switch (op) {
-    case WIDE_TEST.ltu: return a < b ? 1 : 0;
-    case WIDE_TEST.leu: return a <= b ? 1 : 0;
-    case WIDE_TEST.lts: return sa < sb ? 1 : 0;
-    case WIDE_TEST.les: return sa <= sb ? 1 : 0;
-    default: throw new Error(`no wide test ${op}`);
-  }
 }
 
 // ----- translation -----------------------------------------------------------------------------------------------
@@ -136,7 +116,8 @@ class Generator {
   private readonly tickF: number[] = [];
   private readonly getter: number[] = [];
   private readonly fWide: number;
-  private readonly fWideTest: number;
+  private readonly fWideMul: number;
+  private readonly fWideDiv: number;
   private readonly fVisit: number;
   private readonly tabled: boolean[];
   private readonly remembers: boolean[];
@@ -183,10 +164,11 @@ class Generator {
     for (const x of d.mems) if (x.width > 64) throw new Unsupported(`a memory of ${x.width}-bit elements (${x.path})`);
     for (const x of d.tables) if (x.width > 64) throw new Unsupported(`a table of ${x.width}-bit values`);
     this.fWide = m.import('env', 'wide', [T_I32, T_I64, T_I64, T_I64, T_I64, T_I32], [T_I64, T_I64]);
-    this.fWideTest = m.import('env', 'wide_test', [T_I32, T_I64, T_I64, T_I64, T_I64, T_I32], [T_I32]);
     this.fVisit = m.import('env', 'visit', [T_I32], [T_I32]);
     this.fRecord = m.import('env', 'record', [T_I32, T_I32, T_I32], []);
     if (seenOver !== null) this.fSaw = m.import('env', 'saw', [T_I32, T_I32], []);
+    this.fWideDiv = m.declare('wideDiv', [T_I64, T_I64, T_I64, T_I64, T_I32, T_I32], [T_I64, T_I64]);
+    this.fWideMul = m.declare('wideMul', [T_I64, T_I64, T_I64, T_I64], [T_I64, T_I64]);
     this.pathType = m.type([T_I32], [T_I32]);
     const globals = (w: number, prefix: string): number[] => typesOf(kindOf(w)).map((t, j) => m.global(t, `${prefix}${j ? 'h' : ''}`));
     const own: (number[] | null)[] = d.signals.map((s, k) => (a.ownValue(k) || !d.comb.some((c) => c.signal === k) ? globals(s.width, `s${k}`) : null));
@@ -267,11 +249,12 @@ class Generator {
     this.inlineFn = d.fns.map((_, i) => fnInPlace(i));
     this.inlineProc = d.procs.map((_, i) => procInPlace(i));
     // Functions, in a fixed order, so that every call knows its callee's index.
+    const called = calledFns(d);
     const sig = (r: I.Routine): number[] => r.params.flatMap((w) => typesOf(kindOf(w)));
     d.fns.forEach((r, i) => {
       const res = typesOf(kindOf(fnWidth(r)));
       if (this.tabled[i] || this.remembers[i]) this.fnH[i] = m.declare(`H${i}`, sig(r), res);
-      this.fnF[i] = m.declare(`F${i}`, sig(r), res);
+      this.fnF[i] = m.declare(`F${i}`, sig(r), res, called[i] ? `F${i}` : null);
       if (this.tabled[i]) {
         const bits = r.params.reduce((n, w) => n + w, 0);
         this.qAt[i] = this.alloc(bytesOf(fnWidth(r)) * 2 ** bits);
@@ -326,6 +309,8 @@ class Generator {
     this.begin(0);
     this.clock();
     m.define(fClock, this.b);
+    this.wideMul();
+    this.wideDiv();
     this.run(fRun, fSettle, fRefresh, fSettleRest, fClock);
     this.settleHost(fSettleHost);
     this.run(fRunHost, fSettle, fRefresh, fSettleHost, fClock);
@@ -354,6 +339,7 @@ class Generator {
           memAt: this.memAt,
           tabAt: this.tabAt,
           fnAt: d.fns.map((_, i) => (this.tabled[i] ? this.qAt[i] : null)),
+          called: calledFns(d),
           writtenAt: this.writtenAt,
           regAt: this.regAt,
           sigs: this.sigPlace.map((p) => (p.k === 'c' ? p.v : p.g.map(exportName))),
@@ -1052,7 +1038,7 @@ class Generator {
     b.get(entry);
     b.get(entry); b.mem(0x28, 2, at + 8); b.i32(1); b.op(0x6a); b.tee(to);
     b.mem(0x36, 2, at + 8);
-    b.get(to); b.gget(this.often); b.op(0x46);
+    b.get(to); b.gget(this.often); b.op(0x4e); // ge_s: the number may have fallen
     this.if();
     b.i32(l); b.get(entry); b.get(counter); b.call(this.fRecord);
     b.end();
@@ -1599,8 +1585,135 @@ class Generator {
     }, () => this.zero(k), k);
   }
 
-  // An operation on pairs that the host computes; r null: zero.
+  // The product of two pairs, (al, ah, bl, bh) -> a pair, from the products of the halves of the low halves.
+  private wideMul(): void {
+    this.begin(4);
+    const b = this.b;
+    const [al, ah, bl, bh] = [0, 1, 2, 3];
+    const low = (x: number): void => { b.get(x); b.i64(0xffffffff); b.op(0x83); };
+    const high = (x: number): void => { b.get(x); b.i64(32); b.op(0x88); };
+    const [m, n] = [b.local(T_I64), b.local(T_I64)];
+    b.get(al); b.get(bl); b.op(0x7e);
+    high(al); low(bl); b.op(0x7e);
+    low(al); low(bl); b.op(0x7e); b.i64(32); b.op(0x88, 0x7c); b.set(m);
+    low(al); high(bl); b.op(0x7e); low(m); b.op(0x7c); b.set(n);
+    high(al); high(bl); b.op(0x7e); high(m); b.op(0x7c); high(n); b.op(0x7c);
+    b.get(al); b.get(bh); b.op(0x7e, 0x7c);
+    b.get(ah); b.get(bl); b.op(0x7e, 0x7c);
+    this.m.define(this.fWideMul, b);
+  }
+
+  // (al, ah, bl, bh, w, 0 for the quotient or 1 for the remainder) -> a pair, by long division in digits of 32 bits
+  // (Knuth's algorithm D for a divisor of two digits). The host divides by what has more than 64 bits.
+  private wideDiv(): void {
+    this.begin(6);
+    const b = this.b;
+    const [al, ah, bl, bh, w, rest] = [0, 1, 2, 3, 4, 5];
+    const [qh, s, d, u, l, rem] = [0, 1, 2, 3, 4, 5].map(() => b.local(T_I64));
+    b.get(bh); b.op(0x50, 0x45); b.get(bl); b.op(0x50, 0x72);
+    b.if();
+    b.get(rest); b.i32(WIDE.divu); b.op(0x6a);
+    b.get(al); b.get(ah); b.get(bl); b.get(bh); b.get(w); b.call(this.fWide); b.op(0x0f);
+    b.end();
+    // The high half of the quotient, and what is left of the high half to divide with the low one.
+    b.get(ah); b.get(bl); b.op(0x80); b.set(qh);
+    b.get(ah); b.get(bl); b.op(0x82); b.set(u);
+    // The divisor with its highest bit set, and the rest shifted alike.
+    b.get(bl); b.op(0x79); b.set(s);
+    b.get(bl); b.get(s); b.op(0x86); b.set(d);
+    b.get(u); b.get(s); b.op(0x86);
+    b.get(al); b.i64(1); b.op(0x88); b.i64(63); b.get(s); b.op(0x7d, 0x88, 0x84); b.set(u);
+    b.get(al); b.get(s); b.op(0x86); b.set(l);
+    // One digit of the quotient, from u and the next digit of l; u is then what is left.
+    const digit = (next: () => void): number => {
+      const [q, r] = [b.local(T_I64), b.local(T_I64)];
+      const high = (): void => { b.get(d); b.i64(32); b.op(0x88); };
+      b.get(u); high(); b.op(0x80); b.set(q);
+      b.get(u); high(); b.op(0x82); b.set(r);
+      const out = b.block();
+      const again = b.loop();
+      b.get(q); b.i64(32); b.op(0x88, 0x50, 0x45);
+      b.get(q); b.get(d); b.i64(0xffffffff); b.op(0x83, 0x7e);
+      b.get(r); b.i64(32); b.op(0x86); next(); b.op(0x84, 0x56, 0x72); // gt_u
+      b.op(0x45);
+      b.brIf(out);
+      b.get(q); b.i64(1); b.op(0x7d); b.set(q);
+      b.get(r); high(); b.op(0x7c); b.tee(r);
+      b.i64(32); b.op(0x88, 0x50);
+      b.brIf(again);
+      b.end();
+      b.end();
+      b.get(u); b.i64(32); b.op(0x86); next(); b.op(0x7c);
+      b.get(q); b.get(d); b.op(0x7e, 0x7d); b.set(u);
+      return q;
+    };
+    const q1 = digit(() => { b.get(l); b.i64(32); b.op(0x88); });
+    const q0 = digit(() => { b.get(l); b.i64(0xffffffff); b.op(0x83); });
+    b.get(u); b.get(s); b.op(0x88); b.set(rem);
+    b.get(rest);
+    b.if();
+    b.get(rem); b.i64(0); b.op(0x0f);
+    b.end();
+    b.get(q1); b.i64(32); b.op(0x86); b.get(q0); b.op(0x7c);
+    b.get(qh);
+    this.m.define(this.fWideDiv, b);
+  }
+
+  // An operation on pairs; r null: zero. The module computes all but a shift to the right that keeps the sign, by an
+  // amount that varies, which the host does.
   private wide(op: number, l: I.Expr, r: I.Expr | null, w: number): void {
+    const b = this.b;
+    if (op === WIDE.add || op === WIDE.sub || op === WIDE.neg) {
+      const [al, ah, bl, bh] = [b.local(T_I64), b.local(T_I64), b.local(T_I64), b.local(T_I64)];
+      if (op === WIDE.neg) this.zero('pair'); else this.exprAs(l, 'pair');
+      b.set(ah); b.set(al);
+      this.exprAs(op === WIDE.neg ? l : r!, 'pair');
+      b.set(bh); b.set(bl);
+      const code = op === WIDE.add ? 0x7c : 0x7d;
+      const lo = b.local(T_I64);
+      b.get(al); b.get(bl); b.op(code); b.tee(lo);
+      b.get(ah); b.get(bh); b.op(code);
+      if (op === WIDE.add) b.get(lo); else b.get(al); // the carry or the borrow of the low half
+      if (op === WIDE.add) b.get(al); else b.get(bl);
+      b.op(0x54, 0xad, code);
+      this.mask('pair', w);
+      return;
+    }
+    if (op === WIDE.mul) {
+      this.exprAs(l, 'pair');
+      this.exprAs(r!, 'pair');
+      b.call(this.fWideMul);
+      this.mask('pair', w);
+      return;
+    }
+    if (op === WIDE.divu || op === WIDE.remu) {
+      this.exprAs(l, 'pair');
+      this.exprAs(r!, 'pair');
+      b.i32(w);
+      b.i32(op === WIDE.remu ? 1 : 0);
+      b.call(this.fWideDiv);
+      return;
+    }
+    if (op === WIDE.sext || (op === WIDE.sar && r!.k === 'const')) {
+      const amount = (r as I.Expr & { k: 'const' }).v;
+      const sw = op === WIDE.sext ? Number(amount) : w;
+      const s = op === WIDE.sext ? 0 : amount >= BigInt(w) ? w - 1 : Number(amount);
+      this.exprAs(l, 'pair');
+      if (sw < 128) { b.i64(128 - sw); b.op(0x86); b.i64(128 - sw); b.op(0x87); }
+      if (s > 0) {
+        const [lo, hi] = [b.local(T_I64), b.local(T_I64)];
+        b.set(hi); b.set(lo);
+        if (s < 64) {
+          b.get(lo); b.i64(s); b.op(0x88); b.get(hi); b.i64(64 - s); b.op(0x86, 0x84);
+          b.get(hi); b.i64(s); b.op(0x87);
+        } else {
+          b.get(hi); b.i64(s - 64); b.op(0x87);
+          b.get(hi); b.i64(63); b.op(0x87);
+        }
+      }
+      this.mask('pair', w);
+      return;
+    }
     this.b.i32(op);
     this.exprAs(l, 'pair');
     if (r) this.exprAs(r, 'pair'); else this.zero('pair');
@@ -1639,10 +1752,19 @@ class Generator {
         return;
       case 'ltu': case 'leu': case 'lts': case 'les': {
         if (ok === 'pair') {
-          b.i32(WIDE_TEST[op]);
-          this.expr(e.l); this.expr(e.r);
-          b.i32(ow);
-          b.call(this.fWideTest);
+          // a < b when its high half is less, or the same with a lesser low half; a <= b when b < a does not hold.
+          const swap = op === 'leu' || op === 'les';
+          const [al, ah, bl, bh] = [b.local(T_I64), b.local(T_I64), b.local(T_I64), b.local(T_I64)];
+          const high = (): void => {
+            if ((op === 'lts' || op === 'les') && ow < 128) { b.i64(128 - ow); b.op(0x86); b.i64(128 - ow); b.op(0x87); }
+          };
+          this.expr(e.l); high(); b.set(ah); b.set(al);
+          this.expr(e.r); high(); b.set(bh); b.set(bl);
+          const [xl, xh, yl, yh] = swap ? [bl, bh, al, ah] : [al, ah, bl, bh];
+          b.get(xl); b.get(yl); b.op(0x54);
+          b.get(xh); b.get(yh); b.op(op === 'lts' || op === 'les' ? 0x53 : 0x54);
+          b.get(xh); b.get(yh); b.op(0x51, 0x1b);
+          if (swap) b.op(0x45);
           return;
         }
         const signed = op === 'lts' || op === 'les';
@@ -2029,7 +2151,9 @@ function slotOf(list: { path: string }[], path: string, what: string): number {
 }
 
 const OFTEN = 3000; // how many steps start at a place before a path is made for it: about as many as repay making it
-const RARER = 30; // so many paths raise that number by as much again: a program that goes on to new places runs each less
+// Making paths may take this part of the time that the machine runs before more steps are asked for: a program that goes
+// on to new places runs each path less. The number rises with the square of how far the time is beyond that.
+const SHARE = 0.15;
 const NEVER = -0x40000000; // a count of steps from which no path is made for a place
 const LATER = -20000; // a count of steps for a place whose next step gave no path
 const EACH = 6; // the most paths of one place
@@ -2078,8 +2202,17 @@ class Paths {
     this.ask();
   }
 
+  private making = 0; // the milliseconds that making paths has taken
+  private running = 0; // those that the machine has run, with that
+
   // Tells the module how many steps ask for the next path.
-  private ask(): void { (this.ex.often as WebAssembly.Global).value = Math.floor(this.often * (1 + this.count / RARER)); }
+  private ask(): void {
+    const much = this.often < OFTEN ? 0 : this.making / (SHARE * (this.running + 100));
+    (this.ex.often as WebAssembly.Global).value = Math.floor(this.often * Math.max(1, much * much));
+  }
+
+  // The machine has run for so many milliseconds.
+  ran(ms: number): void { this.running += ms; this.ask(); }
 
   private place({ module, places }: Made): void {
     const made = new WebAssembly.Instance(module, { main: this.ex as WebAssembly.ModuleImports }).exports;
@@ -2095,7 +2228,9 @@ class Paths {
     const l = this.host.loops[loop];
     const at = l.places + entry;
     if (this.made + this.waiting.length >= MOST_PATHS) { this.counts[at / 4 + 2] = NEVER; return; }
+    const began = performance.now();
     const path = new Recorder(this.host, this.from).record(l, step);
+    this.making += performance.now() - began;
     this.counts[at / 4 + 2] = path ? NEVER : LATER;
     if (!path) return;
     this.waiting.push({ loop, entry, key: this.keys[at / 8], path });
@@ -2105,6 +2240,7 @@ class Paths {
   // Compiles the paths recorded and puts each last among those of its place.
   make(): void {
     if (this.waiting.length === 0) return;
+    const began = performance.now();
     const list = this.waiting;
     this.waiting = [];
     const bytes = pathModule(this.host, list.map((x) => ({ loop: this.host.loops[x.loop], path: x.path })));
@@ -2112,6 +2248,7 @@ class Paths {
     const made = { module: new WebAssembly.Module(bytes as BufferSource), places: list.map((_, i) => first + i) };
     this.modules.push(made);
     this.place(made);
+    this.making += performance.now() - began;
     this.ask();
     list.forEach((x, i) => {
       const at = this.host.loops[x.loop].places + x.entry;
@@ -2169,7 +2306,6 @@ export class WasmMachine implements Executor {
     const { design, layout } = this;
     const instance = new WebAssembly.Instance(module, { env: {
       wide,
-      wide_test: wideTest,
       visit: (n: number) => (this.visit(n) ? 1 : 0),
       saw: this.saw,
       record: (loop: number, entry: number, step: number) => this.paths!.record(loop, entry, step),
@@ -2258,12 +2394,14 @@ export class WasmMachine implements Executor {
     // (With nothing to watch, nothing is visited, and the module's own loop may stop at the host's signals all the same.)
     if (watch.length === 0 || (watch.length === this.hostWatch.size && watch.every((s) => this.hostWatch.has(s)))) {
       if (watch.length > 0) this.visit = visit;
+      const began = performance.now();
       try {
         // A visitor that reads only the host's signals needs only what they depend on settled (settleHost).
         return watch.length === 0 || reads && reads.every((s) => this.hostReads.has(s)) ? this.ex.runHost(ticks) : this.ex.run(ticks);
       } finally {
         this.visit = () => false;
         this.paths?.make();
+        this.paths?.ran(performance.now() - began);
       }
     }
     let n = 0;

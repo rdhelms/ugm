@@ -1,0 +1,314 @@
+// The program's memory: 4 GiB of addresses in pages of 4 KiB. An entry of `pages` with bit 14 set is a page of `ram`
+// (machines/x86, "Memory"). One without it holds nothing yet, and its low bits say what an access to it means.
+//
+//   from       what lies there
+//   0x00010000 what this component gives the program to read: its command, its settings, the objects' tables
+//   0x00400000 most programs, which say where they are to lie
+//   0x10000000 the heap, whose blocks HeapAlloc and its like give out
+//   0x30000000 areas: the stacks, what VirtualAlloc gives out, and libraries that must move
+//   0x70000000 the functions of Windows (calls.ugm)
+//   0x7FFC0000 the processor's tables, and a page for each thread
+
+extend windows_pc {
+  const PAGE_FREE: u16 = 0;
+  const PAGE_KEPT: u16 = 1;    // set aside by VirtualAlloc, and not to be used yet
+  const PAGE_READY: u16 = 2;   // a page of zeros, to which a page of `ram` is given at its first use
+  const PAGE_GATE: u16 = 3;    // the functions of Windows
+
+  const HEAP_BASE: u32 = 0x10000000;
+  const HEAP_END: u32 = 0x30000000;
+  const AREA_END: u32 = 0x6F000000;
+  const GATE: u32 = 0x70000000;
+  const TABLES: u32 = 0x7FFC0000;
+  const THREAD_PAGES: u32 = 0x7FFD0000;
+
+  const RAM_PAGES: u32 = 1 << (RAM_BITS - 12);
+  mem spare: u16[RAM_PAGES];   // pages of `ram` that were given back
+  reg spare_n: u32;
+  reg ram_next: u32;           // the first page of `ram` that was never used
+
+  fn there(a: u32) -> u1 { return pages[a[31:12]][14]; }
+  fn at(a: u32) -> u32 { return zext(cat(pages[a[31:12]][13:0], a[11:0]), 32); }
+
+  // Gives the page of address a a page of `ram`, when it is one that may be used.
+  proc back(a: u32) {
+    let e: u16 = pages[a[31:12]];
+    if e[14] == 1 { return; }
+    if e != PAGE_READY && (a < HEAP_BASE || a >= heap_top) { return; }
+    var p: u32 = ram_next;
+    if spare_n != 0 {
+      spare_n = spare_n - 1;
+      p = zext(spare[spare_n], 32);
+    } else if ram_next < RAM_PAGES {
+      ram_next = ram_next + 1;
+    } else {
+      stop(STOP_MEMORY);
+      return;
+    }
+    let from: u32 = p << 12;
+    for i: u32 in 0..4096 { ram[from + i] = 0; }
+    pages[a[31:12]] = cat(2'b01, p[13:0]);
+  }
+  proc give_back(page: u32) {
+    let e: u16 = pages[page];
+    if e[14] == 1 {
+      spare[spare_n] = zext(e[13:0], 16);
+      spare_n = spare_n + 1;
+    }
+  }
+
+  // What the program's memory holds at address a: 8, 16 or 32 bits. A page that was not used yet holds zeros.
+  fn g8(a: u32) -> u32 { return there(a) == 1 ? zext(ram[at(a)], 32) : 0; }
+  fn g16(a: u32) -> u32 { return g8(a) | (g8(a + 1) << 8); }
+  fn g32(a: u32) -> u32 {
+    if a[11:0] <= 4092 {
+      if there(a) == 0 { return 0; }
+      let p: u32 = at(a);
+      return cat(ram[p + 3], ram[p + 2], ram[p + 1], ram[p]);
+    }
+    return g16(a) | (g16(a + 2) << 16);
+  }
+  fn s16(a: u32) -> u32 { return sext(g16(a)[15:0], 32); }
+  proc p8(a: u32, v: u32) {
+    back(a);
+    if there(a) == 1 { ram[at(a)] = v[7:0]; }
+  }
+  proc p16(a: u32, v: u32) {
+    p8(a, v);
+    p8(a + 1, v >> 8);
+  }
+  proc p32(a: u32, v: u32) {
+    if a[11:0] <= 4092 && there(a) == 1 {
+      let p: u32 = at(a);
+      ram[p] = v[7:0];
+      ram[p + 1] = v[15:8];
+      ram[p + 2] = v[23:16];
+      ram[p + 3] = v[31:24];
+    } else {
+      p16(a, v);
+      p16(a + 2, v >> 16);
+    }
+  }
+  // Writes v where the program asked for it, unless it gave no address.
+  proc p32_if(a: u32, v: u32) { if a != 0 { p32(a, v); } }
+
+  // ----- areas ------------------------------------------------------------------------------------------------------
+
+  // The areas that were given out: where each begins, and its pages. An area begins at a multiple of 64 KiB.
+  const AREAS: u32 = 2048;
+  mem area_at: u32[AREAS];
+  mem area_n: u32[AREAS];
+  reg areas_n: u32;
+  reg area_next: u32 = HEAP_END;
+  reg got: u32;                // what a procedure found or made
+  fn area_of(a: u32) -> u32 {  // the area that holds address a, or AREAS
+    for i: u32 in 0..AREAS {
+      if i >= areas_n { return AREAS; }
+      if a - area_at[i] < (area_n[i] << 12) { return i; }
+    }
+    return AREAS;
+  }
+  fn area_free(a: u32, n: u32) -> u1 {
+    for i: u32 in 0..AREAS {
+      if i >= areas_n { return 1; }
+      if a < area_at[i] + (area_n[i] << 12) && area_at[i] < a + (n << 12) { return 0; }
+    }
+    return 1;
+  }
+  proc note_area(a: u32, n: u32) {
+    for i: u32 in 0..AREAS {
+      if i >= areas_n || area_n[i] == 0 {
+        area_at[i] = a;
+        area_n[i] = n;
+        if i >= areas_n { areas_n = i + 1; }
+        return;
+      }
+    }
+  }
+  // Marks n pages from address a, giving back what `ram` they have.
+  proc mark_pages(a: u32, n: u32, kind: u16) {
+    for i: u32 in 0..131072 {
+      if i >= n { return; }
+      let p: u32 = (a >> 12) + i;
+      if kind != PAGE_READY || pages[p][14] == 0 {
+        give_back(p);
+        pages[p] = kind;
+      }
+    }
+  }
+  // An area of n pages, from address `want` on when that is not 0 and is free: got is where, or 0.
+  proc take_area(want: u32, n: u32, kind: u16) {
+    var a: u32 = want & 0xFFFF0000;
+    let there_n: u32 = n + zext(want[15:12], 32);
+    if want != 0 && (a < 0x20000 || area_free(a, there_n) == 0 || (a < HEAP_END && a + (there_n << 12) > HEAP_BASE)) {
+      got = 0;
+      return;
+    }
+    if want == 0 {
+      // One that was given back, or the next that never was used.
+      a = area_next;
+      for i: u32 in 0..AREAS {
+        if i < areas_n {
+          let from: u32 = (area_at[i] + (area_n[i] << 12) + 0xFFFF) & 0xFFFF0000;
+          if a == area_next && area_next + (n << 12) > AREA_END - 0x8000000 && from >= HEAP_END && area_free(from, n) == 1 { a = from; }
+        }
+      }
+      if a + (n << 12) > AREA_END || n > 0x3F000 {
+        got = 0;
+        return;
+      }
+      if a == area_next { area_next = (a + (n << 12) + 0xFFFF) & 0xFFFF0000; }
+    }
+    note_area(a, there_n);
+    mark_pages(a, there_n, kind);
+    got = a;
+  }
+  proc free_area(i: u32) {
+    if i >= AREAS { return; }
+    mark_pages(area_at[i], area_n[i], PAGE_FREE);
+    if area_at[i] + (area_n[i] << 12) == area_next { area_next = area_at[i]; }
+    area_n[i] = 0;
+    area_at[i] = 0;
+  }
+
+  // ----- the heap ---------------------------------------------------------------------------------------------------
+
+  // A block has 16 bytes before it: the size that was asked for, its class, and a number that tells a block. Blocks of
+  // a class have one size: 16 to 512 bytes in steps of 16, and then four sizes for each power of 2. A block that is
+  // freed is the next that is given out for its class.
+  const CLASSES: u32 = 128;
+  mem free_block: u32[CLASSES];
+  reg heap_top: u32 = HEAP_BASE;
+  const BLOCK: u32 = 0x4B4C4255;
+  fn class_size(c: u32) -> u32 {
+    if c < 32 { return (c + 1) << 4; }
+    return (32'd5 + ((c - 32) & 3)) << (7 + ((c - 32) >> 2));
+  }
+  fn class_of(n: u32) -> u32 {
+    if n <= 512 { return n == 0 ? 0 : (n - 1) >> 4; }
+    for c: u32 in 32..CLASSES { if class_size(c) >= n { return c; } }
+    return CLASSES;
+  }
+  fn is_block(p: u32) -> u1 { return p >= HEAP_BASE + 16 && p < heap_top && g32(p - 4) == BLOCK; }
+  fn block_size(p: u32) -> u32 { return g32(p - 16); }
+  // A block of n bytes, whose content is what was there: got, or 0.
+  proc take_block(n: u32) {
+    let c: u32 = n > 0x10000000 ? CLASSES : class_of(n);
+    if c == CLASSES { got = 0; return; }
+    let p: u32 = free_block[c];
+    if p != 0 {
+      free_block[c] = g32(p);
+      got = p;
+    } else {
+      let size: u32 = class_size(c) + 16;
+      if size > HEAP_END - heap_top { got = 0; return; }
+      got = heap_top + 16;
+      heap_top = heap_top + size;
+    }
+    p32(got - 16, n);
+    p32(got - 12, c);
+    p32(got - 4, BLOCK);
+  }
+  proc free_block_at(p: u32) {
+    if is_block(p) == 0 { return; }
+    let c: u32 = g32(p - 12);
+    p32(p - 4, 0);
+    // The pages that lie wholly in a large block are given back.
+    if class_size(c) >= 65536 {
+      let from: u32 = (p + 4 + 4095) >> 12;
+      let to: u32 = (p + class_size(c)) >> 12;
+      for i: u32 in 0..131072 {
+        if from + i < to {
+          give_back(from + i);
+          pages[from + i] = PAGE_FREE;
+        } else {
+          p32(p, free_block[c]);
+          free_block[c] = p;
+          return;
+        }
+      }
+    }
+    p32(p, free_block[c]);
+    free_block[c] = p;
+  }
+
+  // ----- pieces of work on memory -----------------------------------------------------------------------------------
+
+  // A task of many bytes, done a piece in each tick before the call that asked for it goes on.
+  reg task: u3;
+  const FILL: u3 = 1;          // v into n bytes from `to` on
+  const MOVE: u3 = 2;          // n bytes of the program's memory
+  const READ: u3 = 3;          // n bytes of the disk into the program's memory
+  const WRITE: u3 = 4;         // n bytes of the program's memory onto the disk
+  const COPY: u3 = 5;          // n bytes of the disk to another place of it
+  const TAKE: u3 = 6;          // n bytes of the given file onto the disk
+  const UNPACK: u3 = 7;        // a file of the archive onto the disk (files.ugm)
+  reg task_to: u32;
+  reg task_from: u32;
+  reg task_n: u32;
+  reg task_v: u8;
+  proc fill(to: u32, v: u8, n: u32) {
+    task = n == 0 ? 0 : FILL;
+    task_to = to;
+    task_v = v;
+    task_n = n;
+  }
+  proc carry(kind: u3, to: u32, from: u32, n: u32) {
+    task = n == 0 ? 0 : kind;
+    task_to = to;
+    task_from = from;
+    task_n = n;
+  }
+  proc task_step() {
+    if task == UNPACK {
+      if un_task == 0 { task = 0; }
+      return;
+    }
+    // Overlapping bytes are moved from the end when they go up.
+    let down: u1 = (task == MOVE || task == COPY) && task_to > task_from && task_to - task_from < task_n;
+    // A piece ends where a page does, so that its bytes lie together.
+    var n: u32 = task_n < 64 ? task_n : 64;
+    var to: u32 = task_to;
+    var from: u32 = task_from;
+    if down == 1 {
+      to = to + task_n - n;
+      from = from + task_n - n;
+    }
+    let to_ram: u1 = task != WRITE && task != COPY && task != TAKE;
+    let from_ram: u1 = task == MOVE || task == WRITE;
+    if down == 0 {
+      if to_ram == 1 && 4096 - zext(to[11:0], 32) < n { n = 4096 - zext(to[11:0], 32); }
+      if from_ram == 1 && 4096 - zext(from[11:0], 32) < n { n = 4096 - zext(from[11:0], 32); }
+    }
+    if to_ram == 1 {
+      back(to);
+      if down == 1 { back(to + n - 1); }
+    }
+    let to_at: u32 = to_ram == 1 ? at(to) : to;
+    let from_at: u32 = from_ram == 1 ? at(from) : from;
+    let good: u1 = to_ram == 0 || there(to) == 1;
+    if down == 1 {
+      for i: u32 in 0..64 {
+        if i < n {
+          let j: u32 = n - 1 - i;
+          if task == MOVE { ram[at(to + j)] = g8(from + j)[7:0]; } else { disk[to + j] = disk[from + j]; }
+        }
+      }
+    } else if good == 1 {
+      match task {
+        FILL => { for i: u32 in 0..64 { if i < n { ram[to_at + i] = task_v; } } }
+        MOVE => { let real: u1 = there(from); for i: u32 in 0..64 { if i < n { ram[to_at + i] = real == 1 ? ram[from_at + i] : 0; } } }
+        READ => { for i: u32 in 0..64 { if i < n { ram[to_at + i] = disk[from_at + i]; } } }
+        WRITE => { let real: u1 = there(from); for i: u32 in 0..64 { if i < n { disk[to_at + i] = real == 1 ? ram[from_at + i] : 0; } } }
+        COPY => { for i: u32 in 0..64 { if i < n { disk[to_at + i] = disk[from_at + i]; } } }
+        _ => { for i: u32 in 0..64 { if i < n { disk[to_at + i] = file[from_at + i]; } } }
+      }
+    }
+    if down == 0 {
+      task_to = to + n;
+      task_from = from + n;
+    }
+    task_n = task_n - n;
+    if task_n == n { task = 0; }
+  }
+}

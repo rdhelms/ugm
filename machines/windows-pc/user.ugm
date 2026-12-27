@@ -1,0 +1,767 @@
+// The library user32, continued: which of its functions does what.
+
+extend windows_pc {
+  proc window_call() {
+    if call < SetTimer {
+      window_call_1();
+    } else if call < SetCursor {
+      window_call_2();
+    } else if call < LoadMenu {
+      input_call();
+    } else if call < DialogBoxParam {
+      menu_call();
+    } else if call < FillRect {
+      dialog_call();
+    } else {
+      window_call_3();
+    }
+  }
+  proc window_call_1() {
+    let w: u32 = win_of(arg(0));
+    match call {
+      RegisterClass | RegisterClassEx => { register_class(); }
+      UnregisterClass => { find_class(arg(0)); if got < CLASSES_N && got >= KINDS - 1 { c_name[got] = 0; give(1); } else { fail(0, 1411); } }
+      GetClassInfo | GetClassInfoEx => { class_info(); }
+      GetClassName => {
+        load_text(0, c_text[w_class[w]], 1);
+        store_text(0, arg(1), arg(2), wide);
+        give(min(tn[0], arg(2) - 1));
+      }
+      GetClassLong => { class_long(0); }
+      SetClassLong => { class_long(1); }
+      CreateWindowEx => { create_window(); }
+      DestroyWindow => { destroy_window(); }
+      ShowWindow | ShowWindowAsync => { show_window(); }
+      UpdateWindow => {
+        if step == 0 && w != 0 && w_seen[w] == 1 && is_dirty(w) == 1 { send(w, WM_PAINT, 0, 0, 1); } else { give(1); }
+      }
+      MoveWindow => {
+        if step == 0 {
+          ask_v[0] = arg(0);
+          ask_v[1] = 0;
+          for i: u32 in 0..4 { ask_v[2 + i] = arg(1 + i); }
+          ask_v[6] = 0x14 | (arg(5) == 0 ? 8 : 0);
+          ask_api(SetWindowPos, 7, 1);
+        } else {
+          give(result);
+        }
+      }
+      SetWindowPos => { set_window_pos(); }
+      IsWindow => { give(w != 0 ? 1 : 0); }
+      IsWindowVisible => { give(zext(w_used[w] & w_seen[w], 32)); }
+      IsWindowEnabled => { give(style(w, WS_DISABLED) == 1 ? 0 : 1); }
+      IsIconic => { give(zext(style(w, WS_MINIMIZE), 32)); }
+      IsZoomed => { give(zext(style(w, WS_MAXIMIZE), 32)); }
+      EnableWindow => {
+        let was: u32 = zext(style(w, WS_DISABLED), 32);
+        if step == 0 && w != 0 && (arg(1) == 0) != (was == 1) {
+          w_style[w] = (w_style[w] & 0xF7FFFFFF) | (arg(1) == 0 ? 0x08000000 : 0);
+          soil(w, 0, 0, w_cw[w], w_ch[w], 1);
+          k[0] = was;
+          send(w, WM_ENABLE, arg(1), 0, 1);
+        } else {
+          give(step == 0 ? was : k[0]);
+        }
+      }
+      BringWindowToTop => {
+        if step == 0 {
+          ask_v[0] = arg(0);
+          for i: u32 in 1..6 { ask_v[i] = 0; }
+          ask_v[6] = 3;
+          ask_api(SetWindowPos, 7, 1);
+        } else {
+          give(1);
+        }
+      }
+      CloseWindow | OpenIcon => { if step == 0 { api2(ShowWindow, arg(0), call == CloseWindow ? 6 : 9, 1); } else { give(1); } }
+      BeginDeferWindowPos | EndDeferWindowPos => { give(1); }
+      DeferWindowPos => {
+        if step == 0 { for i: u32 in 0..7 { ask_v[i] = arg(1 + i); } ask_api(SetWindowPos, 7, 1); } else { give(1); }
+      }
+      GetWindowRect => {
+        if w == 0 && arg(0) != 0x10010 { fail(0, 1400); return; }
+        put_rect(arg(1), w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]);
+        give(1);
+      }
+      GetClientRect => {
+        if w == 0 && arg(0) != 0x10010 { fail(0, 1400); return; }
+        put_rect(arg(1), 0, 0, w_cw[w], w_ch[w]);
+        give(1);
+      }
+      AdjustWindowRect | AdjustWindowRectEx => {
+        let p: u32 = arg(0);
+        let ex: u32 = call == AdjustWindowRectEx ? arg(3) : 0;
+        let e: u32 = edge_of(arg(1), ex);
+        let u: u32 = e + head_of(arg(1), ex, arg(2) != 0);
+        put_rect(p, g32(p) - e, g32(p + 4) - u, g32(p + 8) + e, g32(p + 12) + e);
+        give(1);
+      }
+      ClientToScreen | ScreenToClient => {
+        if w == 0 && arg(0) != 0x10010 { fail(0, 1400); return; }
+        let p: u32 = arg(1);
+        let x: u32 = call == ClientToScreen ? origin_x(w) : 0 - origin_x(w);
+        let y: u32 = call == ClientToScreen ? origin_y(w) : 0 - origin_y(w);
+        p32(p, g32(p) + x);
+        p32(p + 4, g32(p + 4) + y);
+        give(1);
+      }
+      MapWindowPoints => {
+        let to: u32 = win_of(arg(1));
+        let x: u32 = origin_x(w) - origin_x(to);
+        let y: u32 = origin_y(w) - origin_y(to);
+        for i: u32 in 0..256 {
+          if i < arg(3) {
+            let p: u32 = arg(2) + (i << 3);
+            p32(p, g32(p) + x);
+            p32(p + 4, g32(p + 4) + y);
+          }
+        }
+        give(pair(x, y));
+      }
+      GetWindowPlacement => {
+        let p: u32 = arg(1);
+        let q: u32 = w << 2;
+        p32(p + 4, 0);
+        p32(p + 8, style(w, WS_MINIMIZE) == 1 ? 2 : (style(w, WS_MAXIMIZE) == 1 ? 3 : (style(w, WS_VISIBLE) == 1 ? 1 : 0)));
+        for i: u32 in 0..4 { p32(p + 12 + (i << 2), NEVER); }
+        if style(w, WS_MAXIMIZE) == 1 {
+          put_rect(p + 28, w_rest[q], w_rest[q + 1], w_rest[q] + w_rest[q + 2], w_rest[q + 1] + w_rest[q + 3]);
+        } else {
+          put_rect(p + 28, w_x[w], w_y[w], w_x[w] + w_w[w], w_y[w] + w_h[w]);
+        }
+        give(1);
+      }
+      SetWindowPlacement => {
+        let p: u32 = arg(1);
+        if step == 0 {
+          ask_v[0] = arg(0);
+          ask_v[1] = 0;
+          ask_v[2] = g32(p + 28);
+          ask_v[3] = g32(p + 32);
+          ask_v[4] = g32(p + 36) - g32(p + 28);
+          ask_v[5] = g32(p + 40) - g32(p + 32);
+          ask_v[6] = 0x14;
+          ask_api(SetWindowPos, 7, 1);
+        } else if step == 1 {
+          api2(ShowWindow, arg(0), g32(p + 8), 2);
+        } else {
+          give(1);
+        }
+      }
+      WindowFromPoint => { give(handle_of(window_at(arg(0), arg(1)))); }
+      ChildWindowFromPoint => { let c: u32 = child_at(w, arg(1) + origin_x(w), arg(2) + origin_y(w), 1); give(c == 0 ? arg(0) : handle_of(c)); }
+      GetWindowLong | GetWindowWord => {
+        if w == 0 { fail(0, 1400); return; }
+        give(call == GetWindowWord ? long_of(w, arg(1)) & 0xFFFF : long_of(w, arg(1)));
+      }
+      SetWindowLong | SetWindowWord => {
+        if w == 0 { fail(0, 1400); return; }
+        let was: u32 = long_of(w, arg(1));
+        set_long(w, arg(1), call == SetWindowWord ? (was & 0xFFFF0000) | (arg(2) & 0xFFFF) : arg(2));
+        give(was);
+      }
+      GetWindowText => { if step == 0 { p8(arg(1), 0); send(w, WM_GETTEXT, arg(2), arg(1), 1); } else { give(result); } }
+      GetWindowTextLength => { if step == 0 { send(w, WM_GETTEXTLENGTH, 0, 0, 1); } else { give(result); } }
+      SetWindowText => { if step == 0 { send(w, WM_SETTEXT, 0, arg(1), 1); } else { give(1); } }
+      GetParent => { give(handle_of(w_parent[w] != 0 ? w_parent[w] : w_owner[w])); }
+      SetParent => {
+        let was: u32 = w_parent[w];
+        w_parent[w] = win_of(arg(1));
+        place_windows();
+        give(was == 0 ? 0x10010 : handle_of(was));
+      }
+      GetWindow => {
+        let p: u32 = w_parent[w];
+        match arg(1) {
+          0 => { give(handle_of(sibling(p, NEVER, 0))); }
+          1 => { give(handle_of(sibling(p, 0, 1))); }
+          2 => { give(handle_of(sibling(p, w_level[w], 0))); }
+          3 => { give(handle_of(sibling(p, w_level[w], 1))); }
+          4 => { give(handle_of(w_owner[w])); }
+          5 => { give(handle_of(sibling(w, NEVER, 0))); }
+          _ => { give(0); }
+        }
+      }
+      GetTopWindow => { give(handle_of(sibling(w, NEVER, 0))); }
+      GetDesktopWindow => { give(0x10010); }
+      GetForegroundWindow | GetActiveWindow => { give(handle_of(active)); }
+      SetForegroundWindow | SetActiveWindow => { activate(); }
+      GetFocus => { give(handle_of(focus)); }
+      SetFocus => { set_focus(); }
+      GetAncestor => { give(arg(1) == 1 ? (w_parent[w] == 0 ? 0x10010 : handle_of(w_parent[w])) : handle_of(root_of(w))); }
+      GetLastActivePopup => { give(arg(0)); }
+      IsChild => { give(w != 0 && win_of(arg(1)) != 0 && inside_of(win_of(arg(1)), w) == 1 ? 1 : 0); }
+      FindWindow | FindWindowEx => {
+        let more: u32 = call == FindWindowEx ? 2 : 0;
+        let p: u32 = more == 0 ? 0 : w;
+        var c: u32 = CLASSES_N;
+        if arg(more) != 0 { find_class(arg(more)); c = got; if c == CLASSES_N { give(0); return; } }
+        if arg(more + 1) != 0 { load_text(1, arg(more + 1), wide); }
+        for i: u32 in 1..WINDOWS {
+          if w_used[i] == 1 {
+            if w_parent[i] == p && (c == CLASSES_N || w_class[i] == c) {
+              if arg(more + 1) != 0 { window_text(0, i); }
+              if arg(more + 1) == 0 || compare_texts(0, 1, 1) == 2 { give(handle_of(i)); return; }
+            }
+          }
+        }
+        give(0);
+      }
+      EnumWindows => { enumerate(0, arg(0), arg(1), 0, 0); }
+      EnumThreadWindows => { enumerate(0, arg(1), arg(2), 1, 0); }
+      EnumChildWindows => { enumerate(w, arg(1), arg(2), 0, 1); }
+      GetWindowThreadProcessId => { p32_if(arg(1), 8); give((w_thread[w] << 2) + 0x100); }
+      DefWindowProc => { default_window(); }
+      CallWindowProc => {
+        if step == 0 {
+          for i: u32 in 0..4 { ask_v[i] = arg(1 + i); }
+          ask(arg(0), 4, 1);
+        } else {
+          give(result);
+        }
+      }
+      GetMessage | PeekMessage => { next_message(); }
+      DispatchMessage => {
+        let p: u32 = arg(0);
+        let to: u32 = win_of(g32(p));
+        if step == 1 { give(result); return; }
+        if g32(p + 4) == WM_TIMER && g32(p + 12) != 0 {
+          ask_v[0] = g32(p);
+          ask_v[1] = WM_TIMER;
+          ask_v[2] = g32(p + 8);
+          ask_v[3] = ms + 60000;
+          ask(g32(p + 12), 4, 1);
+        } else if to == 0 {
+          give(0);
+        } else {
+          for i: u32 in 0..4 { ask_v[i] = g32(p + (i << 2)); }
+          ask(proc_of(to), 4, 1);
+        }
+      }
+      TranslateMessage => { translate(); }
+      WaitMessage => { if step == 0 { th_n[thread] = 0; wait(FOR_MESSAGE, NEVER, 1); } else { give(1); } }
+      PostMessage => {
+        if arg(0) == 0xFFFF {
+          for i: u32 in 1..WINDOWS { if w_used[i] == 1 { if w_parent[i] == 0 { post(w_thread[i], i, arg(1), arg(2), arg(3)); } } }
+          give(1);
+        } else if arg(0) != 0 && w == 0 {
+          fail(0, 1400);
+        } else {
+          post(w == 0 ? thread : w_thread[w], w, arg(1), arg(2), arg(3));
+          give(got);
+        }
+      }
+      PostThreadMessage => { post((arg(0) - 0x100) >> 2, 0, arg(1), arg(2), arg(3)); give(got); }
+      PostQuitMessage => { th_quit[thread] = 1; th_quit_v[thread] = arg(0); look = 1; give(0); }
+      SendMessage | SendMessageTimeout | SendNotifyMessage => {
+        if step == 1 {
+          if call == SendMessageTimeout { p32_if(arg(6), result); give(1); } else { give(result); }
+          return;
+        }
+        if arg(0) == 0xFFFF { give(1); return; }
+        if w == 0 { fail(0, 1400); return; }
+        send(w, arg(1), arg(2), arg(3), 1);
+      }
+      GetMessageTime => { give(th_msg_time[thread]); }
+      GetMessagePos => { give(th_msg_at[thread]); }
+      GetMessageExtraInfo | InSendMessage | ReplyMessage => { give(0); }
+      GetQueueStatus => { give(has_message(thread) == 1 ? arg(0) * 0x10001 : 0); }
+      GetInputState => { give(e_first != e_next ? 1 : 0); }
+      RegisterWindowMessage => { load_text(0, arg(0), wide); make_atom(0); give(got); }
+      MsgWaitForMultipleObjects | MsgWaitForMultipleObjectsEx => {
+        if step == 0 {
+          let ex: u1 = call == MsgWaitForMultipleObjectsEx;
+          th_n[thread] = arg(0);
+          th_p[thread] = arg(1);
+          th_all[thread] = 0;
+          wait(FOR_MESSAGE, time_after(ex == 1 ? arg(2) : arg(3)), 1);
+        } else {
+          give(result);
+        }
+      }
+      IsDialogMessage => { dialog_message(); }
+      BroadcastSystemMessage => { give(1); }
+      _ => { no_call(); }
+    }
+  }
+  fn begin_rect(w: u32, i: u32) -> u32 { return w_dirty[(w << 2) + i]; }
+  proc window_call_2() {
+    let w: u32 = win_of(arg(0));
+    match call {
+      SetTimer => { set_timer(); }
+      KillTimer => {
+        got = 0;
+        for i: u32 in 0..TIMERS { if tm_on[i] == 1 && tm_w[i] == w && tm_id[i] == arg(1) { tm_on[i] = 0; got = 1; } }
+        give(got);
+      }
+      BeginPaint => { begin_paint(); }
+      EndPaint => {
+        drop_dc(g32(arg(1)));
+        give(1);
+      }
+      InvalidateRect | InvalidateRgn => {
+        if arg(0) == 0 { expose(0, 0, screen_w, screen_h); give(1); return; }
+        let p: u32 = arg(1);
+        if p == 0 {
+          soil(w, 0, 0, w_cw[w], w_ch[w], arg(2) != 0);
+        } else if call == InvalidateRgn {
+          region_box(p);
+          soil(w, box_l, box_u, box_r, box_b, arg(2) != 0);
+        } else {
+          soil(w, g32(p), g32(p + 4), g32(p + 8), g32(p + 12), arg(2) != 0);
+        }
+        give(1);
+      }
+      ValidateRect => { clean(w); give(1); }
+      GetUpdateRect => {
+        if arg(1) != 0 { put_rect(arg(1), begin_rect(w, 0), begin_rect(w, 1), begin_rect(w, 2), begin_rect(w, 3)); }
+        give(zext(is_dirty(w), 32));
+      }
+      RedrawWindow => {
+        if step == 0 {
+          let p: u32 = arg(1);
+          let how: u32 = arg(3);
+          if how[3] == 1 { clean(w); }
+          if how[0] == 1 {
+            if p == 0 { soil(w, 0, 0, w_cw[w], w_ch[w], how[2]); } else { soil(w, g32(p), g32(p + 4), g32(p + 8), g32(p + 12), how[2]); }
+            if how[10] == 1 { w_frame[w] = 1; }
+          }
+          if how[8] == 1 && is_dirty(w) == 1 && w_seen[w] == 1 { send(w, WM_PAINT, 0, 0, 1); return; }
+        }
+        give(1);
+      }
+      GetDC | GetDCEx | GetWindowDC => {
+        make_window_dc(w, call == GetWindowDC ? 1 : 0);
+        give(got);
+      }
+      ReleaseDC => { drop_dc(arg(1)); give(1); }
+      WindowFromDC => { give(dc_window(arg(0))); }
+      ScrollWindow => { soil(w, 0, 0, w_cw[w], w_ch[w], 1); give(1); }
+      LockWindowUpdate => { give(1); }
+      GetSystemMetrics => { give(metric(arg(0))); }
+      SystemParametersInfo => {
+        let p: u32 = arg(2);
+        match arg(0) {
+          0x30 => { put_rect(p, 0, 0, screen_w, screen_h); }           // the part of the desktop for windows
+          0x10 => { p32(p, 0); }                                        // whether something is drawn when nobody works
+          0x29 => {                                                     // sizes and fonts
+            for i: u32 in 0..125 { if (i << 2) < g32(p) && i != 0 { p32(p + (i << 2), 0); } }
+            p32(p + 4, 1);
+            p32(p + 8, 16);
+            p32(p + 12, 16);
+            p32(p + 16, 18);
+            p32(p + 20, 18);
+          }
+          0x1F => { for i: u32 in 0..15 { p32(p + (i << 2), 0); } p32(p, 0xFFFFFFF5); p32(p + 16, 400); }
+          0x68 => { p32(p, 3); }
+          _ => { if arg(0)[0] == 0 && p != 0 && arg(0) < 0x60 { p32(p, 0); } }
+        }
+        give(1);
+      }
+      GetSysColor => { give(arg(0) < COLOURS ? turned(COLOUR[arg(0)]) : 0); }
+      GetSysColorBrush => { give(arg(0) < COLOURS ? system_brush(arg(0)) : 0); }
+      SetSysColors => { give(1); }
+      EnumDisplaySettings => { display_settings(); }
+      ChangeDisplaySettings | ChangeDisplaySettingsEx => { change_display(); }
+      EnumDisplayMonitors => {
+        if step == 0 {
+          take_block(16);
+          k[0] = got;
+          put_rect(got, 0, 0, screen_w, screen_h);
+          ask_v[0] = 0x10001;
+          ask_v[1] = 0;
+          ask_v[2] = got;
+          ask_v[3] = arg(3);
+          ask(arg(2), 4, 1);
+        } else {
+          free_block_at(k[0]);
+          give(1);
+        }
+      }
+      GetMonitorInfo => {
+        let p: u32 = arg(1);
+        put_rect(p + 4, 0, 0, screen_w, screen_h);
+        put_rect(p + 20, 0, 0, screen_w, screen_h);
+        p32(p + 36, 1);
+        give(1);
+      }
+      MonitorFromWindow | MonitorFromPoint | MonitorFromRect => { give(0x10001); }
+      EnumDisplayDevices => { give(0); }
+      LoadCursor => { give(arg(0) == 0 ? 0x10003 : load_picture_handle(12)); }
+      LoadIcon => { give(arg(0) == 0 ? 0x10005 : load_picture_handle(14)); }
+      LoadCursorFromFile => { give(0x10003); }
+      LoadImage => { load_image(); }
+      LoadBitmap => { load_image(); }
+      LoadString => { load_string(); }
+      LoadAccelerators => { find_resource(arg(0), 9, arg(1)); give(got == 0 ? 0 : got); }
+      CreateAcceleratorTable => {
+        take_block(arg(1) * 6 + 8);
+        p32(got, 0x54434341);
+        p32(got + 4, arg(1));
+        for i: u32 in 0..1024 { if i < arg(1) * 6 { p8(got + 8 + i, g8(arg(0) + i)); } }
+        give(got);
+      }
+      DestroyAcceleratorTable => { give(1); }
+      TranslateAccelerator => { accelerate(); }
+      CreateCursor | CreateIcon | CreateIconIndirect | CreateIconFromResource | CreateIconFromResourceEx => { give(0x10003); }
+      LookupIconIdFromDirectory | LookupIconIdFromDirectoryEx => { give(g16(arg(0) + 18)); }
+      DestroyCursor | DestroyIcon => { give(1); }
+      CopyIcon => { give(arg(0)); }
+      GetIconInfo => { give(0); }
+      DrawIcon | DrawIconEx => {
+        let big: u1 = call == DrawIconEx;
+        draw_on(arg(0));
+        draw_icon(arg(3), px(arg(1)), py(arg(2)), big == 0 || arg(4) == 0 ? 32 : arg(4), big == 0 || arg(5) == 0 ? 32 : arg(5));
+        give(1);
+      }
+      _ => { no_call(); }
+    }
+  }
+  fn load_picture_handle(kind: u32) -> u32 { return arg(1) == 0 ? 0 : 0x20000 | (kind << 12) | ((arg(1) & 0x3FF) << 2); }
+  proc load_string() {
+    let id: u32 = arg(1) & 0xFFFF;
+    let base: u32 = arg(0) == 0 ? m_base[0] : arg(0);
+    take_resource(base, 6, (id >> 4) + 1);
+    if got == 0 { if arg(3) != 0 { store_char(arg(2), 0, 0); } give(0); return; }
+    var p: u32 = got;
+    for i: u32 in 0..15 { if i < (id & 15) { p = p + 2 + (g16(p) << 1); } }
+    load_text_n(0, p + 2, g16(p), 1);
+    store_text(0, arg(2), arg(3), wide);
+    give(arg(3) == 0 ? 0 : min(tn[0], arg(3) - 1));
+  }
+  // Keys that stand for a menu's items. The table is one of the program's resources, or one that it made.
+  proc accelerate() {
+    if step == 1 { give(1); return; }
+    let msg: u32 = g32(arg(2) + 4);
+    let v: u32 = g32(arg(2) + 8);
+    let made: u1 = g32(arg(1)) == 0x54434341;
+    if arg(1) == 0 || (msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN && msg != WM_CHAR && msg != WM_SYSCHAR) { give(0); return; }
+    let list: u32 = made == 1 ? arg(1) + 8 : m_base[0] + g32(arg(1));
+    let size: u32 = made == 1 ? 6 : 8;
+    let n: u32 = made == 1 ? g32(arg(1) + 4) : g32(arg(1) + 4) >> 3;
+    for i: u32 in 0..256 {
+      if i < n {
+        let p: u32 = list + i * size;
+        let how: u32 = g8(p);
+        let of_key: u1 = how[0];
+        let hit: u1 = of_key == 1
+          ? (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && how[2] == key_is[16] && how[3] == key_is[17] && how[4] == key_is[18]
+          : (msg == WM_CHAR && how[4] == 0) || (msg == WM_SYSCHAR && how[4] == 1);
+        if hit == 1 && g16(p + 2) == v {
+          send(win_of(arg(0)), WM_COMMAND, 0x10000 | g16(p + 4), 0, 1);
+          return;
+        }
+      }
+    }
+    give(0);
+  }
+
+  proc input_call() {
+    match call {
+      SetCursor => { let was: u32 = cursor; cursor = arg(0); give(was); }
+      GetCursor => { give(cursor); }
+      ShowCursor => { cursor_shown = arg(0) != 0 ? cursor_shown + 1 : cursor_shown - 1; give(cursor_shown); }
+      GetCursorPos => { p32(arg(0), mouse_px); p32(arg(0) + 4, mouse_py); give(1); }
+      SetCursorPos => { move_mouse(arg(0), arg(1)); give(1); }
+      ClipCursor => {
+        let p: u32 = arg(0);
+        clip_l = p == 0 ? 0 : g32(p);
+        clip_u = p == 0 ? 0 : g32(p + 4);
+        clip_r = p == 0 ? 0 : g32(p + 8);
+        clip_b = p == 0 ? 0 : g32(p + 12);
+        give(1);
+      }
+      GetClipCursor => { if clip_r == 0 { put_rect(arg(0), 0, 0, screen_w, screen_h); } else { put_rect(arg(0), clip_l, clip_u, clip_r, clip_b); } give(1); }
+      SetCapture => { let was: u32 = capture; capture = win_of(arg(0)); give(handle_of(was)); }
+      ReleaseCapture => { capture = 0; give(1); }
+      GetCapture => { give(handle_of(capture)); }
+      SwapMouseButton => { give(0); }
+      GetDoubleClickTime => { give(500); }
+      TrackMouseEvent => { give(1); }
+      mouse_event | keybd_event => { give(0); }
+      DragDetect => { give(0); }
+      GetKeyState => { let v: u32 = arg(0) & 255; give((key_is[v] == 1 ? 0xFFFFFF80 : 0) | (v == 20 ? zext(caps, 32) : (v == 144 ? zext(num, 32) : 0))); }
+      GetAsyncKeyState => {
+        let v: u32 = arg(0) & 255;
+        give(active == 0 ? 0 : ((held[v] == 1 ? 0xFFFF8000 : 0) | zext(pressed[v], 32)));
+        pressed[v] = 0;
+      }
+      GetKeyboardState => {
+        for v: u32 in 0..256 { p8(arg(0) + v, (key_is[v] == 1 ? 128 : 0) | (v == 20 ? zext(caps, 32) : (v == 144 ? zext(num, 32) : 0))); }
+        give(1);
+      }
+      SetKeyboardState => { for v: u32 in 0..256 { key_is[v] = g8(arg(0) + v)[7]; } give(1); }
+      MapVirtualKey | MapVirtualKeyEx => {
+        var v: u32 = 0;
+        for i: u32 in 0..PC_KEYS {
+          let key: u32 = zext(PC_VK[i], 32);
+          let s: u32 = zext(PC_SCAN[i], 32);
+          if v == 0 {
+            match arg(1) {
+              0 => { if key == arg(0) || plain_vk(key) == arg(0) { v = s & 127; } }
+              1 => { if s == arg(0) { v = plain_vk(key); } }
+              3 => { if s == arg(0) { v = key; } }
+              _ => { if key == arg(0) { v = zext(upper(zext(PC_TYPES[i], 16)), 32); } }
+            }
+          }
+        }
+        give(v);
+      }
+      VkKeyScan => {
+        for i: u32 in 0..PC_KEYS {
+          let c: u32 = arg(0) & 0xFFFF;
+          if zext(PC_TYPES[i], 32) == c && c != 0 { give(zext(PC_VK[i], 32)); return; }
+          if zext(PC_SHIFTED[i], 32) == c && c != 0 { give(zext(PC_VK[i], 32) | 0x100); return; }
+        }
+        give(NEVER);
+      }
+      ToAscii | ToUnicode => {
+        char_of(arg(0));
+        if got != 0 { p16(arg(3), got); }
+        give(got != 0 ? 1 : 0);
+      }
+      GetKeyNameText => {
+        tn[0] = 0;
+        for i: u32 in 0..PC_KEYS {
+          if zext(PC_SCAN[i], 32) == ((arg(0) >> 16) & 0x7F | (arg(0)[24] == 1 ? 128 : 0)) && tn[0] == 0 { key_name(i); }
+        }
+        store_text(0, arg(1), arg(2), wide);
+        give(tn[0]);
+      }
+      GetKeyboardLayout | LoadKeyboardLayout | ActivateKeyboardLayout => { give(0x04090409); }
+      GetKeyboardType => { give(arg(0) == 0 ? 4 : (arg(0) == 2 ? 12 : 0)); }
+      GetKeyboardLayoutName => { tn[0] = 0; add_number(0, 409, 8); store_text(0, arg(0), 9, wide); give(1); }
+      RegisterHotKey | UnregisterHotKey | AttachThreadInput => { give(1); }
+      _ => { no_call(); }
+    }
+  }
+  const KEY_NAMES: u8[220] = [
+    "13Enter 27Esc 08Backspace 09Tab 32Space 20Caps_Lock 45Insert 36Home 33Page_Up 46Delete 35End 34Page_Down 39Right 37Left 40Down 38Up ",
+    "A2Ctrl A0Shift A4Alt A3Right_Ctrl A1Right_Shift A5Right_Alt 91Scroll 19Pause 14Num_Lock "
+  ];
+  proc key_name(i: u32) {      // text 0 is the name of key i
+    let v: u32 = zext(PC_VK[i], 32);
+    if v >= 112 && v < 124 { add_char(0, 70); add_number(0, v - 111, 1); return; }
+    var a: u32 = 0;
+    for j: u32 in 0..32 {
+      let hi: u8 = KEY_NAMES[a];
+      let n: u32 = (hi == 65 ? 160 : (zext(hi, 32) - 48) * 10) + zext(KEY_NAMES[a + 1], 32) - 48;
+      a = a + 2;
+      for l: u32 in 0..16 {
+        let c: u8 = KEY_NAMES[a];
+        if c != 32 && c != 0 {
+          if (n == v && n != 91 && n != 14) || (n == 91 && v == 145) || (n == 14 && v == 144) { add_char(0, c == 95 ? 32 : zext(c, 16)); }
+          a = a + 1;
+        }
+      }
+      a = a + 1;
+      if tn[0] != 0 || a >= 220 {
+        if tn[0] == 0 && PC_TYPES[i] != 0 { add_char(0, upper(zext(PC_TYPES[i], 16))); }
+        return;
+      }
+    }
+  }
+
+  proc window_call_3() {
+    let p: u32 = arg(0);
+    match call {
+      FillRect => { fill_rect(); }
+      FrameRect => { frame_rect(); }
+      InvertRect => {
+        draw_on(p);
+        start_fill(px(g32(arg(1))), py(g32(arg(1) + 4)), px(g32(arg(1) + 8)) - px(g32(arg(1))), py(g32(arg(1) + 12)) - py(g32(arg(1) + 4)), 0, 0x55);
+        give(1);
+      }
+      DrawText | DrawTextEx => { draw_text(); }
+      DrawEdge => { draw_edge(); }
+      DrawFrameControl => { draw_control(); }
+      DrawFocusRect => { give(1); }
+      TabbedTextOut | GrayString => { give(0); }
+      SetRect => { put_rect(p, arg(1), arg(2), arg(3), arg(4)); give(1); }
+      SetRectEmpty => { put_rect(p, 0, 0, 0, 0); give(1); }
+      CopyRect => { let q: u32 = arg(1); put_rect(p, g32(q), g32(q + 4), g32(q + 8), g32(q + 12)); give(1); }
+      InflateRect => { put_rect(p, g32(p) - arg(1), g32(p + 4) - arg(2), g32(p + 8) + arg(1), g32(p + 12) + arg(2)); give(1); }
+      OffsetRect => { put_rect(p, g32(p) + arg(1), g32(p + 4) + arg(2), g32(p + 8) + arg(1), g32(p + 12) + arg(2)); give(1); }
+      IntersectRect => {
+        let a: u32 = arg(1);
+        let b: u32 = arg(2);
+        let l: u32 = smax(g32(a), g32(b));
+        let u: u32 = smax(g32(a + 4), g32(b + 4));
+        let rr: u32 = smin(g32(a + 8), g32(b + 8));
+        let e: u32 = smin(g32(a + 12), g32(b + 12));
+        if slt(l, rr) == 1 && slt(u, e) == 1 { put_rect(p, l, u, rr, e); give(1); } else { put_rect(p, 0, 0, 0, 0); give(0); }
+      }
+      UnionRect => {
+        var a: u32 = arg(1);
+        var b: u32 = arg(2);
+        if rect_empty(a) == 1 { a = b; }
+        if rect_empty(b) == 1 { b = a; }
+        put_rect(p, smin(g32(a), g32(b)), smin(g32(a + 4), g32(b + 4)), smax(g32(a + 8), g32(b + 8)), smax(g32(a + 12), g32(b + 12)));
+        give(rect_empty(p) == 1 ? 0 : 1);
+      }
+      SubtractRect => { let q: u32 = arg(1); put_rect(p, g32(q), g32(q + 4), g32(q + 8), g32(q + 12)); give(1); }
+      IsRectEmpty => { give(zext(rect_empty(p), 32)); }
+      EqualRect => {
+        let q: u32 = arg(1);
+        give(g32(p) == g32(q) && g32(p + 4) == g32(q + 4) && g32(p + 8) == g32(q + 8) && g32(p + 12) == g32(q + 12) ? 1 : 0);
+      }
+      PtInRect => {
+        give(slt(arg(1), g32(p)) == 0 && slt(arg(1), g32(p + 8)) == 1 && slt(arg(2), g32(p + 4)) == 0 && slt(arg(2), g32(p + 12)) == 1 ? 1 : 0);
+      }
+      SetScrollPos | GetScrollPos | SetScrollRange | GetScrollRange | SetScrollInfo | GetScrollInfo | ShowScrollBar | EnableScrollBar => { scroll_call(); }
+      wsprintf => { print_text(esp0 + 12); }
+      wvsprintf => { print_text(arg(2)); }
+      CharUpper | CharLower => {
+        if p < 0x10000 {
+          give(zext(call == CharUpper ? upper(p[15:0]) : lower(p[15:0]), 32));
+          return;
+        }
+        for i: u32 in 0..65536 {
+          let c: u16 = char_at(p, i);
+          if c == 0 { give(p); return; }
+          put_char(p, i, call == CharUpper ? upper(c) : lower(c));
+        }
+        give(p);
+      }
+      CharUpperBuff | CharLowerBuff => {
+        for i: u32 in 0..65536 { if i < arg(1) { put_char(p, i, call == CharUpperBuff ? upper(char_at(p, i)) : lower(char_at(p, i))); } }
+        give(arg(1));
+      }
+      CharNext => { give(char_at(p, 0) == 0 ? p : p + char_n()); }
+      CharPrev => { give(arg(1) <= p ? p : arg(1) - char_n()); }
+      IsCharAlpha => { give(char_kind(p[15:0])[8] == 1 ? 1 : 0); }
+      IsCharAlphaNumeric => { give((char_kind(p[15:0]) & 0x104) != 0 ? 1 : 0); }
+      IsCharUpper => { give(char_kind(p[15:0])[0] == 1 ? 1 : 0); }
+      IsCharLower => { give(char_kind(p[15:0])[1] == 1 ? 1 : 0); }
+      CharToOem | OemToChar => {
+        load_text(0, p, call == CharToOem ? wide : 0);
+        store_text(0, arg(1), TEXT, call == CharToOem ? 0 : wide);
+        give(1);
+      }
+      SetWindowsHook | SetWindowsHookEx => { give(0x00130001); }
+      UnhookWindowsHookEx => { give(1); }
+      CallNextHookEx => { give(0); }
+      OpenClipboard | CloseClipboard | EmptyClipboard => { give(1); }
+      GetClipboardData | IsClipboardFormatAvailable => { give(0); }
+      SetClipboardData => { give(arg(1)); }
+      RegisterClipboardFormat => { load_text(0, p, wide); make_atom(0); give(got); }
+      SetProp | GetProp | RemoveProp => { window_property(); }
+      ExitWindowsEx => { give(0); }
+      GetWindowRgn => { give(0); }
+      SetWindowRgn | SetLayeredWindowAttributes | FlashWindow => { give(1); }
+      GetUserObjectInformation => { give(0); }
+      GetProcessWindowStation => { give(0x20); }
+      SetProcessDPIAware | WinHelp | CreateCaret | DestroyCaret | SetCaretPos | ShowCaret | HideCaret => { give(1); }
+      ButtonWindow | StaticWindow | EditWindow | ListWindow | ComboWindow | ScrollWindowBar => { control_window(); }
+      DesktopWindow => { default_window(); }
+      TrackMenuBar => { track_bar(); }
+      _ => { no_call(); }
+    }
+  }
+  fn rect_empty(p: u32) -> u1 { return slt(g32(p), g32(p + 8)) == 0 || slt(g32(p + 4), g32(p + 12)) == 0; }
+  proc put_char(p: u32, i: u32, c: u16) { if wide == 1 { p16(p + (i << 1), zext(c, 32)); } else { p8(p + i, zext(c, 32)); } }
+
+  // What a program keeps with a window under a name.
+  const PROPS: u32 = 256;
+  mem pr_w: u32[PROPS];
+  mem pr_name: u32[PROPS];
+  mem pr_v: u32[PROPS];
+  proc window_property() {
+    let w: u32 = win_of(arg(0));
+    var name: u32 = arg(1);
+    if name >= 0x10000 { load_text(0, name, wide); name = text_sum(0); } else if name >= 0xC000 { name = atom[name - 0xC000]; }
+    var free: u32 = PROPS;
+    for i: u32 in 0..PROPS {
+      if pr_w[i] == w && pr_name[i] == name && w != 0 {
+        let v: u32 = pr_v[i];
+        if call == SetProp { pr_v[i] = arg(2); }
+        if call == RemoveProp { pr_w[i] = 0; }
+        give(call == SetProp ? 1 : v);
+        return;
+      }
+      if pr_w[i] == 0 { free = i; }
+    }
+    if call == SetProp && free < PROPS {
+      pr_w[free] = w;
+      pr_name[free] = name;
+      pr_v[free] = arg(2);
+      give(1);
+      return;
+    }
+    give(0);
+  }
+
+  // wsprintf: the text at arg(1), with the values from p on in place of its %.
+  proc print_text(p: u32) {
+    load_text(1, arg(1), wide);
+    tn[0] = 0;
+    var a: u32 = p;
+    var i: u32 = 0;
+    for j: u32 in 0..TEXT {
+      if i < tn[1] {
+        let c: u16 = t[TEXT + i];
+        i = i + 1;
+        if c != 37 {
+          add_char(0, c);
+        } else {
+          var left: u1 = 0;
+          var alt: u1 = 0;
+          var fill_with: u16 = 32;
+          var width: u32 = 0;
+          var most: u32 = NEVER;
+          var size: u2 = 0;            // 1: short, 2: long
+          for l: u32 in 0..4 {
+            if t[TEXT + i] == 45 { left = 1; i = i + 1; }
+            else if t[TEXT + i] == 35 { alt = 1; i = i + 1; }
+            else if t[TEXT + i] == 48 { fill_with = 48; i = i + 1; }
+          }
+          for l: u32 in 0..4 { let d: u16 = t[TEXT + i]; if d >= 48 && d <= 57 { width = width * 10 + zext(d, 32) - 48; i = i + 1; } }
+          if t[TEXT + i] == 46 {
+            i = i + 1;
+            most = 0;
+            for l: u32 in 0..4 { let d: u16 = t[TEXT + i]; if d >= 48 && d <= 57 { most = most * 10 + zext(d, 32) - 48; i = i + 1; } }
+          }
+          for l: u32 in 0..2 { if t[TEXT + i] == 104 { size = 1; i = i + 1; } else if t[TEXT + i] == 108 || t[TEXT + i] == 119 { size = 2; i = i + 1; } }
+          let kind: u16 = t[TEXT + i];
+          i = i + 1;
+          let v: u32 = g32(a);
+          tn[2] = 0;
+          match kind {
+            100 | 105 => {
+              if v[31] == 1 { add_char(2, 45); }
+              add_number(2, v[31] == 1 ? 0 - v : v, most == NEVER ? 1 : most);
+              a = a + 4;
+            }
+            117 => { add_number(2, v, most == NEVER ? 1 : most); a = a + 4; }
+            120 | 88 | 112 => {
+              if alt == 1 { add_char(2, 48); add_char(2, kind); }
+              add_hex(2, v, kind == 112 ? 8 : (most == NEVER ? 1 : most), kind == 120 ? 32 : 0);
+              a = a + 4;
+            }
+            99 | 67 => { add_char(2, v[15:0]); a = a + 4; }
+            115 | 83 => {
+              let w16: u1 = size == 2 ? 1 : (size == 1 ? 0 : (kind == 115 ? wide : ~wide));
+              load_text_n(2, v, most, w16);
+              fill_with = 32;
+              a = a + 4;
+            }
+            _ => { if kind != 0 { add_char(2, kind); } }
+          }
+          if left == 0 { for l: u32 in 0..256 { if tn[2] + l < width { add_char(0, fill_with); } } }
+          for l: u32 in 0..TEXT { if l < tn[2] { add_char(0, t[TEXT * 2 + l]); } }
+          if left == 1 { for l: u32 in 0..256 { if tn[2] + l < width { add_char(0, 32); } } }
+        }
+      }
+    }
+    store_text(0, arg(0), TEXT, wide);
+    give(tn[0]);
+  }
+  proc add_hex(s: u32, v: u32, digits: u32, small: u16) {
+    var begun: u1 = 0;
+    for i: u32 in 0..8 {
+      let d: u4 = (v >> (28 - i * 4))[3:0];
+      if d != 0 || 8 - i <= digits { begun = 1; }
+      if begun == 1 { add_char(s, d < 10 ? zext(d, 16) + 48 : zext(d, 16) + 55 + small); }
+    }
+  }
+}

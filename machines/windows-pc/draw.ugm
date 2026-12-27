@@ -1,0 +1,1130 @@
+// The library gdi32: which of its functions does what; and the drawing functions of user32.
+
+extend windows_pc {
+  const RGN_ERROR: u32 = 0;
+  proc give_kind() { give(clip_n == 0 ? 1 : (clip_n == 1 ? 2 : 3)); }  // what a region has come to: nothing, one rectangle, or more
+  proc paint_call() {
+    if call < SetTextColor { paint_call_1(); } else { paint_call_2(); }
+  }
+  // The other bitmap of a call that copies from device context h: how a job is given it.
+  fn context_of(h: u32) -> u32 { return is_kind(h, O_DC) == 1 ? o[object_at(h) << 3] << 6 : (DCS - 1) << 6; }
+  proc copy_job(what: u32, x: u32, y: u32, w: u32, h: u32, from: u32, sx: u32, sy: u32, sw: u32, sh: u32, key: u32) {
+    let d: u32 = context_of(from);
+    let b: u32 = object_at(dcs[d + D_BMP]);
+    add_job(what | (1 << J_FROM), drawn(), x, y, w, h, brush_colour(dc_v(D_BRUSH)));
+    job_more(b, sx + dcs[d + D_X] - dcs[d + D_WX] + dcs[d + D_VX], sy + dcs[d + D_Y] - dcs[d + D_WY] + dcs[d + D_VY], sw, sh, key);
+    let q: u32 = ((jobs_next - 1) & (JOBS - 1)) << 4;
+    jobs[q + J_C0] = dc_v(D_TEXT);
+    jobs[q + J_C1] = dc_v(D_BACK);
+    jobs[q + J_BACK] = dcs[d + D_BACK];
+  }
+  // Whether a raster operation needs the other bitmap.
+  fn needs_other(c: u32) -> u1 { return ((c >> 2) & 0x33) != (c & 0x33); }
+  proc paint_call_1() {
+    let h: u32 = arg(0);
+    match call {
+      CreateCompatibleDC => {
+        take_dc();
+        if got == 0 { give(0); return; }
+        let d: u32 = o[object_at(got) << 3] << 6;
+        k[0] = got;
+        // One dot of one bit, until a bitmap is chosen.
+        dcs[d + D_BMP] = object_handle(STOCK + 1);
+        give(k[0]);
+      }
+      CreateDC | CreateIC => { make_window_dc(0, 0); give(got); }
+      DeleteDC => { drop_dc(h); give(1); }
+      SaveDC => {
+        let d: u32 = context_of(h);
+        for i: u32 in 0..DCS - 1 {
+          if dcs_used[i] == 0 {
+            dcs_used[i] = 1;
+            for n: u32 in 0..64 { dcs[(i << 6) + n] = dcs[d + n]; }
+            dcs[d + D_SAVED] = i + 1;
+            var depth: u32 = 1;
+            var s: u32 = i;
+            for n: u32 in 0..32 { if dcs[(s << 6) + D_SAVED] != 0 { s = dcs[(s << 6) + D_SAVED] - 1; depth = depth + 1; } }
+            give(depth);
+            return;
+          }
+        }
+        give(0);
+      }
+      RestoreDC => {
+        let d: u32 = context_of(h);
+        var depth: u32 = 0;
+        var s: u32 = dcs[d + D_SAVED];
+        for n: u32 in 0..32 { if s != 0 { depth = depth + 1; s = dcs[((s - 1) << 6) + D_SAVED]; } }
+        var times: u32 = arg(1)[31] == 1 ? 0 - arg(1) : depth - arg(1) + 1;
+        if times == 0 || times > depth { give(0); return; }
+        for n: u32 in 0..32 {
+          if times != 0 && dcs[d + D_SAVED] != 0 {
+            let i: u32 = dcs[d + D_SAVED] - 1;
+            for m: u32 in 0..64 { dcs[d + m] = dcs[(i << 6) + m]; }
+            dcs_used[i] = 0;
+            times = times - 1;
+          }
+        }
+        stamp = stamp + 1;
+        give(1);
+      }
+      SelectObject => { select_object(); }
+      DeleteObject => { delete_object(h); give(got); }
+      GetObject => { describe_object(); }
+      GetStockObject => { give(h < STOCK && o_kind[h + 1] != O_NONE ? object_handle(h + 1) : 0); }
+      GetCurrentObject => {
+        let d: u32 = context_of(h);
+        give(dcs[d + (arg(1) == 1 ? D_PEN : (arg(1) == 2 ? D_BRUSH : (arg(1) == 5 ? D_PAL : (arg(1) == 6 ? D_FONT : D_BMP))))]);
+      }
+      GetObjectType => {
+        match o_kind[object_at(h)] { O_PEN => { give(1); } O_BRUSH => { give(2); } O_DC => { give(dcs[context_of(h) + D_WIN] == NEVER ? 10 : 3); } O_PALETTE => { give(5); } O_FONT => { give(6); } O_BITMAP => { give(7); } O_REGION => { give(8); } _ => { give(0); } }
+      }
+      GetDeviceCaps => {
+        let bits: u32 = o[(SCREEN << 3) + B_BITS] & 0xFF;
+        match arg(1) {
+          2 => { give(1); }                    // a screen
+          4 => { give(320); }
+          6 => { give(240); }
+          8 | 118 => { give(screen_w); }
+          10 | 117 => { give(screen_h); }
+          12 => { give(bits); }
+          14 => { give(1); }
+          16 | 18 => { give(NEVER); }
+          24 => { give(bits == 8 ? 20 : NEVER); }
+          36 => { give(1); }
+          38 => { give(bits == 8 ? 0x7E99 : 0x7E99 & ~0x100); }
+          40 | 42 => { give(36); }
+          44 => { give(51); }
+          88 | 90 => { give(96); }
+          104 => { give(bits == 8 ? 256 : 0); }
+          106 => { give(bits == 8 ? 20 : 0); }
+          108 => { give(bits == 8 ? 18 : 24); }
+          116 => { give(60); }
+          _ => { give(0); }
+        }
+      }
+      CreateCompatibleBitmap => {
+        // One like the bitmap of the device context: a memory context has at first one of one bit a dot.
+        if step == 0 {
+          let b: u32 = object_at(dcs[context_of(h) + D_BMP]) << 3;
+          make_bitmap(arg(1), arg(2), o[b + B_BITS], 16);
+          k[0] = got;
+          if got != 0 && o[b + B_FLAGS][0] == 1 && (o[b + B_BITS] & 0xFF) == 8 { o[(object_at(got) << 3) + B_PAL] = o[(SCREEN << 3) + B_PAL]; }
+          next();
+        } else {
+          give(k[0]);
+        }
+      }
+      CreateBitmap | CreateBitmapIndirect => {
+        let ind: u1 = call == CreateBitmapIndirect;
+        let w: u32 = ind == 1 ? g32(h + 4) : h;
+        let v: u32 = ind == 1 ? g32(h + 8) : arg(1);
+        let bits: u32 = ind == 1 ? g16(h + 18) * g16(h + 16) : arg(2) * arg(3);
+        let from: u32 = ind == 1 ? g32(h + 20) : arg(4);
+        if step == 0 {
+          make_bitmap(w, v, bits == 16 ? 16 | F565 : bits, 16);
+          k[0] = got;
+          next();
+        } else if step == 1 {
+          next();
+          if from != 0 && k[0] != 0 { carry(MOVE, o[(object_at(k[0]) << 3) + B_AT], from, row_bytes(w, bits, 16) * v); }
+        } else {
+          give(k[0]);
+        }
+      }
+      CreateDIBitmap | SetDIBits => {
+        // The other bitmap's dots, turned into those of the screen or of the bitmap that is there.
+        let make: u1 = call == CreateDIBitmap;
+        if step == 0 {
+          next();
+          if make == 1 {
+            let high: u32 = g32(arg(1) + 8);
+            make_bitmap(g32(arg(1) + 4), high[31] == 1 ? 0 - high : high, o[(SCREEN << 3) + B_BITS], 16);
+            k[0] = got;
+          } else {
+            k[0] = arg(1);
+          }
+        } else if step == 1 {
+          next();
+          let info: u32 = make == 1 ? arg(4) : arg(5);
+          let bits_at: u32 = make == 1 ? arg(3) : arg(4);
+          let i: u32 = object_at(k[0]);
+          if k[0] == 0 || (make == 1 && arg(2)[2] == 0) || bits_at == 0 { return; }
+          draw_on(h);
+          give_picture(info, bits_at, make == 1 ? arg(5) : arg(6));
+          clip_all(0, 0, o[(i << 3) + B_W], o[(i << 3) + B_H]);
+          clip_key = 0;
+          if make == 0 {
+            // Some of the rows, counted from the lowest.
+            let rows_n: u32 = arg(3);
+            let all: u32 = o[(GIVEN << 3) + B_H];
+            if o[(GIVEN << 3) + B_PITCH][31] == 1 { o[(GIVEN << 3) + B_AT] = bits_at + (0 - o[(GIVEN << 3) + B_PITCH]) * (rows_n - 1); }
+            add_job(SRCCOPY | (1 << J_FROM), i, 0, all - arg(2) - rows_n, o[(GIVEN << 3) + B_W], rows_n, 0);
+          } else {
+            add_job(SRCCOPY | (1 << J_FROM), i, 0, 0, o[(i << 3) + B_W], o[(i << 3) + B_H], 0);
+          }
+          job_more(GIVEN, 0, 0, jobs[(((jobs_next - 1) & (JOBS - 1)) << 4) + J_W], jobs[(((jobs_next - 1) & (JOBS - 1)) << 4) + J_H], 0);
+        } else {
+          give(make == 1 ? k[0] : arg(3));
+        }
+      }
+      CreateDIBSection => { make_section(); }
+      GetDIBits => { take_dib(); }
+      SetDIBitsToDevice => {
+        // dc, x, y, w, h, from x, from y (from the lowest row), first row, rows, bits, info, use
+        draw_on(h);
+        give_picture(arg(10), arg(9), arg(11));
+        let up: u1 = o[(GIVEN << 3) + B_PITCH][31];
+        let rows_n: u32 = arg(8);
+        if up == 1 { o[(GIVEN << 3) + B_AT] = arg(9) + (0 - o[(GIVEN << 3) + B_PITCH]) * (rows_n - 1); }
+        o[(GIVEN << 3) + B_H] = rows_n;
+        add_job(SRCCOPY | (1 << J_FROM), drawn(), px(arg(1)), py(arg(2)), arg(3), arg(4), 0);
+        job_more(GIVEN, arg(5), up == 1 ? rows_n + arg(7) - arg(6) - arg(4) : arg(6) - arg(7), arg(3), arg(4), 0);
+        give(rows_n);
+      }
+      StretchDIBits => {
+        // dc, x, y, w, h, from x, from y, from w, from h, bits, info, use, operation
+        if arg(9) == 0 { give(arg(8)); return; }
+        draw_on(h);
+        give_picture(arg(10), arg(9), arg(11));
+        let up: u1 = o[(GIVEN << 3) + B_PITCH][31];
+        let all: u32 = o[(GIVEN << 3) + B_H];
+        add_job((arg(12) >> 16) & 0xFF | (1 << J_FROM), drawn(), px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), brush_colour(dc_v(D_BRUSH)));
+        job_more(GIVEN, arg(5), up == 1 && arg(8)[31] == 0 ? all - arg(6) - arg(8) : arg(6), arg(7), arg(8), 0);
+        give(all);
+      }
+      GetBitmapBits | SetBitmapBits => {
+        let b: u32 = object_at(h) << 3;
+        let n: u32 = min(arg(1), o[b + B_PITCH] * o[b + B_H]);
+        if step == 0 {
+          next();
+          if call == GetBitmapBits { carry(MOVE, arg(2), o[b + B_AT], n); } else { carry(MOVE, o[b + B_AT], arg(2), n); }
+        } else {
+          give(n);
+        }
+      }
+      GetDIBColorTable | SetDIBColorTable => {
+        let b: u32 = object_at(dcs[context_of(h) + D_BMP]) << 3;
+        let p: u32 = o[b + B_PAL];
+        if p == 0 || o[b + B_FLAGS][0] == 0 { give(0); return; }
+        for i: u32 in 0..256 {
+          if i < arg(2) && arg(1) + i < 256 {
+            if call == GetDIBColorTable { p32(arg(3) + (i << 2), g32(p + ((arg(1) + i) << 2)) & 0xFFFFFF); }
+            else { p32(p + ((arg(1) + i) << 2), g32(arg(3) + (i << 2)) & 0xFFFFFF); }
+          }
+        }
+        pal_stamp = pal_stamp + 1;
+        give(arg(2));
+      }
+      GdiFlush => { give(1); }
+      GetBitmapDimensionEx => { p32(arg(1), 0); p32(arg(1) + 4, 0); give(1); }
+      BitBlt | StretchBlt => {
+        let big: u1 = call == StretchBlt;
+        let code: u32 = (arg(big == 1 ? 10 : 8) >> 16) & 0xFF;
+        draw_on(h);
+        if is_kind(h, O_DC) == 0 { fail(0, ERR_HANDLE); return; }
+        if needs_other(code) == 1 {
+          if is_kind(arg(5), O_DC) == 0 { fail(0, ERR_HANDLE); return; }
+          copy_job(code, px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), arg(5), arg(6), arg(7), big == 1 ? arg(8) : pw(arg(3)), big == 1 ? arg(9) : ph(arg(4)), 0);
+        } else {
+          start_fill(px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), brush_colour(dc_v(D_BRUSH)), code);
+        }
+        give(1);
+      }
+      PatBlt => {
+        draw_on(h);
+        start_fill(px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), brush_colour(dc_v(D_BRUSH)), (arg(5) >> 16) & 0xFF);
+        give(1);
+      }
+      MaskBlt => {
+        draw_on(h);
+        copy_job((arg(11) >> 16) & 0xFF, px(arg(1)), py(arg(2)), arg(3), arg(4), arg(5), arg(6), arg(7), arg(3), arg(4), 0);
+        give(1);
+      }
+      TransparentBlt => {
+        // The colour that is left out is turned into the value of a dot of the other bitmap.
+        draw_on(h);
+        let b: u32 = object_at(dcs[context_of(arg(5)) + D_BMP]) << 3;
+        let c: u32 = turned(arg(10));
+        let bits: u32 = o[b + B_BITS];
+        var key: u32 = c;
+        if bits[7:0] == 16 { key = bits[8] == 1 ? to_565(c) : to_555(c); }
+        if bits[7:0] <= 8 {
+          var best: u32 = NEVER;
+          for i: u32 in 0..256 { let e: u32 = distance(o[b + B_PAL] == 0 ? 0 : g32(o[b + B_PAL] + (i << 2)) & 0xFFFFFF, c); if e < best { best = e; key = i; } }
+        }
+        copy_job(SRCCOPY | (1 << J_KEYED), px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), arg(5), arg(6), arg(7), arg(8), arg(9), key);
+        give(1);
+      }
+      AlphaBlend => {
+        draw_on(h);
+        copy_job(SRCCOPY | (1 << J_MIX), px(arg(1)), py(arg(2)), pw(arg(3)), ph(arg(4)), arg(5), arg(6), arg(7), arg(8), arg(9), arg(10) & 0x1FF0000);
+        give(1);
+      }
+      SetStretchBltMode => { let d: u32 = context_of(h); let was: u32 = dcs[d + D_STRETCH]; dcs[d + D_STRETCH] = arg(1); give(was); }
+      GetStretchBltMode => { give(dcs[context_of(h) + D_STRETCH]); }
+      GetPixel => {
+        draw_on(h);
+        let x: u32 = px(arg(1));
+        let y: u32 = py(arg(2));
+        let b: u32 = drawn() << 3;
+        if in_clip(x, y) == 0 { give(NEVER); return; }
+        let v: u32 = dot(o[b + B_AT], o[b + B_PITCH], o[b + B_BITS], x, y);
+        if o[b + B_BITS][7:0] > 8 { give(turned(colour_of(v, o[b + B_BITS]))); }
+        else if o[b + B_BITS][7:0] == 1 && o[b + B_PAL] == 0 { give(v == 0 ? 0 : 0xFFFFFF); }
+        else { d_bits = o[b + B_BITS]; read_palette(drawn()); give(turned(d_pal[v[7:0]])); }
+      }
+      SetPixel | SetPixelV => {
+        draw_on(h);
+        start_fill(px(arg(1)), py(arg(2)), 1, 1, asked_colour(arg(3)), PATCOPY);
+        give(call == SetPixelV ? 1 : arg(3));
+      }
+      ExtFloodFill => { give(0); }
+      CreateSolidBrush => { make_object(O_BRUSH, 0, asked_colour(h), 0); give(got); }
+      CreateBrushIndirect => {
+        make_object(O_BRUSH, g32(h), asked_colour(g32(h + 4)), g32(h) == 3 ? object_at(g32(h + 8)) : g32(h + 8));
+        give(got);
+      }
+      CreateHatchBrush => { make_object(O_BRUSH, 2, asked_colour(arg(1)), h); give(got); }
+      CreatePatternBrush => { pattern_brush(); }
+      CreatePen => { make_object(O_PEN, h, arg(1), asked_colour(arg(2))); give(got); }
+      CreatePenIndirect => { make_object(O_PEN, g32(h), g32(h + 4), asked_colour(g32(h + 12))); give(got); }
+      MoveToEx => {
+        let d: u32 = context_of(h);
+        if arg(3) != 0 { p32(arg(3), dcs[d + D_CX]); p32(arg(3) + 4, dcs[d + D_CY]); }
+        dcs[d + D_CX] = arg(1);
+        dcs[d + D_CY] = arg(2);
+        give(1);
+      }
+      LineTo => {
+        draw_on(h);
+        pen_line(px(dc_v(D_CX)), py(dc_v(D_CY)), px(arg(1)), py(arg(2)));
+        dcs[dc + D_CX] = arg(1);
+        dcs[dc + D_CY] = arg(2);
+        give(1);
+      }
+      Polyline => {
+        draw_on(h);
+        for i: u32 in 1..256 { if i < arg(2) { let p: u32 = arg(1) + (i << 3); pen_line(px(g32(p - 8)), py(g32(p - 4)), px(g32(p)), py(g32(p + 4))); } }
+        give(1);
+      }
+      Polygon => {
+        draw_on(h);
+        // As a letter's outline is filled, but for rows of whole dots.
+        sg_n = 0;
+        let n: u32 = min(arg(2), 256);
+        var low: u32 = 0x7FFFFFFF;
+        var high: u32 = 0x80000000;
+        for i: u32 in 0..256 {
+          if i < n {
+            let p: u32 = arg(1) + (i << 3);
+            let q: u32 = arg(1) + ((i + 1 == n ? 0 : i + 1) << 3);
+            add_line(px(g32(p)) << 6, py(g32(p + 4)) << 6, px(g32(q)) << 6, py(g32(q + 4)) << 6);
+            low = smin(low, py(g32(p + 4)));
+            high = smax(high, py(g32(p + 4)));
+          }
+        }
+        low = smax(low, 0);
+        if hollow(dc_v(D_BRUSH)) == 0 {
+          for y: u32 in 0..400 {
+            if slt(low + y, high) == 1 {
+              crossings(((low + y) << 6) + 32);
+              for c: u32 in 0..128 {
+                if c * 2 + 1 < cross_n {
+                  let a: u32 = down64(cross_x[c * 2] + 31);
+                  let b: u32 = down64(cross_x[c * 2 + 1] + 31);
+                  start_fill(a, low + y, b - a, 1, brush_colour(dc_v(D_BRUSH)), PATCOPY);
+                }
+              }
+            }
+          }
+        }
+        for i: u32 in 0..256 {
+          if i < n {
+            let p: u32 = arg(1) + (i << 3);
+            let q: u32 = arg(1) + ((i + 1 == n ? 0 : i + 1) << 3);
+            pen_line(px(g32(p)), py(g32(p + 4)), px(g32(q)), py(g32(q + 4)));
+          }
+        }
+        give(1);
+      }
+      PolyPolyline => { give(1); }
+      Rectangle | RoundRect => {
+        draw_on(h);
+        let l: u32 = smin(px(arg(1)), px(arg(3)));
+        let u: u32 = smin(py(arg(2)), py(arg(4)));
+        let rr: u32 = smax(px(arg(1)), px(arg(3)));
+        let b: u32 = smax(py(arg(2)), py(arg(4)));
+        let pen: u32 = object_at(dc_v(D_PEN)) << 3;
+        let e: u32 = o[pen] == 5 ? 0 : max(o[pen + 1], 1);
+        if hollow(dc_v(D_BRUSH)) == 0 && slt(l + e * 2, rr) == 1 && slt(u + e * 2, b) == 1 { start_fill(l + e, u + e, rr - l - e * 2, b - u - e * 2, brush_colour(dc_v(D_BRUSH)), PATCOPY); }
+        if e != 0 && slt(l, rr) == 1 && slt(u, b) == 1 { edges(l, u, rr, b, e, o[pen + 2], o[pen + 2]); }
+        give(1);
+      }
+      Ellipse => {
+        draw_on(h);
+        ellipse(smin(px(arg(1)), px(arg(3))), smin(py(arg(2)), py(arg(4))), smax(px(arg(1)), px(arg(3))), smax(py(arg(2)), py(arg(4))));
+        give(1);
+      }
+      Arc | Pie => { give(1); }
+      CreateFont => {
+        take_block(92);
+        let p: u32 = got;
+        for i: u32 in 0..5 { p32(p + (i << 2), arg(i)); }
+        for i: u32 in 0..8 { p8(p + 20 + i, arg(5 + i)); }
+        load_text(0, arg(13), wide);
+        store_text(0, p + 28, 32, 0);
+        make_object(O_FONT, p, 0, 0);
+        give(got);
+      }
+      CreateFontIndirect => {
+        take_block(92);
+        let p: u32 = got;
+        for i: u32 in 0..7 { p32(p + (i << 2), g32(h + (i << 2))); }
+        load_text(0, h + 28, wide);
+        store_text(0, p + 28, 32, 0);
+        make_object(O_FONT, p, 0, 0);
+        give(got);
+      }
+      TextOut | ExtTextOut => { text_out(); }
+      GetTextExtentPoint | GetTextExtentPoint32 | GetTextExtentExPoint => {
+        dc = context_of(h);
+        take_text(0, arg(1), arg(2));
+        look_of(dc_v(D_FONT));
+        let l: u32 = got;
+        let to: u32 = call == GetTextExtentExPoint ? arg(6) : arg(3);
+        p32(to, text_width(l, 0, 0, min(arg(2), tn[0])));
+        p32(to + 4, lk_rise[l] + lk_fall[l]);
+        if call == GetTextExtentExPoint {
+          var w: u32 = 0;
+          var fit: u32 = 0;
+          for i: u32 in 0..TEXT { if i < tn[0] { w = w + char_step(l, t[i]) + dc_v(D_MORE); if arg(5) != 0 { p32(arg(5) + (i << 2), w); } if w <= arg(3) { fit = i + 1; } } }
+          p32_if(arg(4), fit);
+        }
+        give(1);
+      }
+      GetTextMetrics => { dc = context_of(h); font_measures(arg(1)); give(1); }
+      GetTextFace => {
+        let p: u32 = o[object_at(dcs[context_of(h) + D_FONT]) << 3];
+        load_text(0, p + 28, 0);
+        if arg(2) != 0 { store_text(0, arg(2), arg(1), wide); }
+        give(tn[0]);
+      }
+      GetCharWidth | GetCharWidth32 | GetCharABCWidths => {
+        dc = context_of(h);
+        look_of(dc_v(D_FONT));
+        let l: u32 = got;
+        for i: u32 in 0..1024 {
+          if arg(1) + i <= arg(2) {
+            let c: u16 = wide == 1 ? (arg(1) + i)[15:0] : from_ansi((arg(1) + i)[7:0]);
+            if call == GetCharABCWidths {
+              p32(arg(3) + i * 12, 0);
+              p32(arg(3) + i * 12 + 4, char_step(l, c));
+              p32(arg(3) + i * 12 + 8, 0);
+            } else {
+              p32(arg(3) + (i << 2), char_step(l, c));
+            }
+          }
+        }
+        give(1);
+      }
+      GetGlyphOutline => { glyph_outline(); }
+      EnumFontFamilies | EnumFontFamiliesEx | EnumFonts => { list_fonts(); }
+      AddFontResource | AddFontResourceEx | AddFontMemResourceEx | RemoveFontResource => { give(1); }
+      GetOutlineTextMetrics => { give(0); }
+      GetFontData => { give(NEVER); }
+      _ => { no_call(); }
+    }
+  }
+  // A colour as programs give it: 0xBBGGRR, or the number of one of the palette's (0x0100nnnn).
+  fn asked_colour(c: u32) -> u32 { return c[31:24] == 1 ? palette_colour(dc_v(D_PAL), c & 0xFFFF) : turned(c); }
+  proc edges(l: u32, u: u32, rr: u32, b: u32, e: u32, c0: u32, c1: u32) {      // the upper and left edges with c0, the others with c1
+    start_fill(l, u, rr - l, e, c0, PATCOPY);
+    start_fill(l, u + e, e, b - u - e, c0, PATCOPY);
+    start_fill(l + e, b - e, rr - l - e, e, c1, PATCOPY);
+    start_fill(rr - e, u + e, e, b - u - e * 2, c1, PATCOPY);
+  }
+  proc pen_line(x0: u32, y0: u32, x1: u32, y1: u32) {
+    let pen: u32 = object_at(dc_v(D_PEN)) << 3;
+    if o[pen] == 5 { return; }
+    let e: u32 = max(o[pen + 1], 1);
+    let rop: u32 = pen_rop(dc_v(D_ROP));
+    if e > 1 || x0 == x1 || y0 == y1 {
+      // Wide lines are filled where they lie straight.
+      if x0 == x1 { start_fill(x0 - (e >> 1), y0, e, slt(y1, y0) == 1 ? y1 - y0 : y1 - y0, o[pen + 2], rop); return; }
+      if y0 == y1 { start_fill(x0, y0 - (e >> 1), x1 - x0, e, o[pen + 2], rop); return; }
+    }
+    for i: u32 in 0..32 {
+      if i < e {
+        let steep: u1 = slt((x1 - x0)[31] == 1 ? x0 - x1 : x1 - x0, (y1 - y0)[31] == 1 ? y0 - y1 : y1 - y0);
+        let m: u32 = i - (e >> 1);
+        add_job(rop | (1 << J_LINE), drawn(), steep == 1 ? x0 + m : x0, steep == 1 ? y0 : y0 + m, steep == 1 ? x1 + m : x1, steep == 1 ? y1 : y1 + m, o[pen + 2]);
+      }
+    }
+  }
+  // Windows' 16 operations of a pen and what is there, as ternary ones.
+  const PEN_ROPS: u8[17] = [0xF0, 0x00, 0x05, 0x0A, 0x0F, 0x50, 0x55, 0x5A, 0x5F, 0xA0, 0xA5, 0xAA, 0xAF, 0xF0, 0xF5, 0xFA, 0xFF];
+  fn pen_rop(n: u32) -> u32 { return zext(PEN_ROPS[n < 17 ? n : 13], 32); }
+  fn isqrt(v: u32) -> u32 {
+    var q: u32 = 0;
+    for i: u32 in 0..16 { let b: u32 = q | (32'd32768 >> i[4:0]); if b * b <= v { q = b; } }
+    return q;
+  }
+  proc ellipse(l: u32, u: u32, rr: u32, b: u32) {
+    let w: u32 = rr - l;
+    let h: u32 = b - u;
+    let pen: u32 = object_at(dc_v(D_PEN)) << 3;
+    if w == 0 || h == 0 || w > 4000 || h > 400 { return; }
+    var last: u32 = 0;
+    for y: u32 in 0..400 {
+      if y < h {
+        // Half the width of a row, from (x/w)^2 + (y/h)^2 = 1 at the middle of the dots.
+        let dy: u32 = y * 2 + 1 > h ? y * 2 + 1 - h : h - y * 2 - 1;
+        let s: u32 = (w * isqrt(h * h - dy * dy)) / h;
+        let x: u32 = (w - s + 1) >> 1;
+        if hollow(dc_v(D_BRUSH)) == 0 { start_fill(l + x, u + y, w - x * 2, 1, brush_colour(dc_v(D_BRUSH)), PATCOPY); }
+        if o[pen] != 5 {
+          let before: u32 = y == 0 ? w >> 1 : last;
+          let dy2: u32 = y * 2 + 3 > h ? y * 2 + 3 - h : h - y * 2 - 3;
+          let s2: u32 = y + 1 < h ? (w * isqrt(h * h - dy2 * dy2)) / h : 0;
+          let after: u32 = y + 1 < h ? (w - s2 + 1) >> 1 : w >> 1;
+          let run: u32 = max(max(before, after) > x ? max(before, after) - x : 1, 1);
+          start_fill(l + x, u + y, run, 1, o[pen + 2], PATCOPY);
+          start_fill(rr - x - run, u + y, run, 1, o[pen + 2], PATCOPY);
+        }
+        last = x;
+      }
+    }
+  }
+  proc select_object() {
+    let d: u32 = context_of(arg(0));
+    let h: u32 = arg(1);
+    var field: u32 = 64;
+    match o_kind[object_at(h)] {
+      O_PEN => { field = D_PEN; }
+      O_BRUSH => { field = D_BRUSH; }
+      O_FONT => { field = D_FONT; }
+      O_BITMAP => {
+        if dcs[d + D_WIN] != NEVER { give(0); return; }
+        field = D_BMP;
+        stamp = stamp + 1;
+      }
+      O_REGION => {
+        dc = d;
+        select_clip(h);
+        clip_from_region(h);
+        clip_key = 0;
+        give_kind();
+        return;
+      }
+      _ => {}
+    }
+    if field == 64 { give(0); return; }
+    let was: u32 = dcs[d + field];
+    dcs[d + field] = h;
+    give(was);
+  }
+  proc select_clip(h: u32) {           // the device context gets a copy of region h, or (0) none
+    stamp = stamp + 1;
+    if dc_v(D_CLIP) != 0 { delete_object(dc_v(D_CLIP)); dcs[dc + D_CLIP] = 0; }
+    if h == 0 { return; }
+    clip_from_region(h);
+    make_object(O_REGION, 0, 0, 0);
+    let n: u32 = got;
+    dcs[dc + D_CLIP] = n;
+    clip_to_region(n);
+  }
+  proc describe_object() {
+    let i: u32 = object_at(arg(0)) << 3;
+    let p: u32 = arg(2);
+    var n: u32 = 0;
+    match o_kind[object_at(arg(0))] {
+      O_BITMAP => {
+        n = 24;
+        if p != 0 && arg(1) >= 24 {
+          p32(p, 0);
+          p32(p + 4, o[i + B_W]);
+          p32(p + 8, o[i + B_H]);
+          let pitch: u32 = o[i + B_PITCH][31] == 1 ? 0 - o[i + B_PITCH] : o[i + B_PITCH];
+          p32(p + 12, pitch);
+          p32(p + 16, 0x10000 * (o[i + B_BITS] & 0xFF) | 1);
+          let dib: u1 = o[i + B_FLAGS][0];
+          let low: u32 = o[i + B_PITCH][31] == 1 ? o[i + B_AT] - pitch * (o[i + B_H] - 1) : o[i + B_AT];
+          p32(p + 20, dib == 1 ? low : 0);
+          if arg(1) >= 84 && dib == 1 {
+            n = 84;
+            for l: u32 in 0..15 { p32(p + 24 + (l << 2), 0); }
+            p32(p + 24, 40);
+            p32(p + 28, o[i + B_W]);
+            p32(p + 32, o[i + B_PITCH][31] == 1 ? o[i + B_H] : 0 - o[i + B_H]);
+            p32(p + 36, 0x10000 * (o[i + B_BITS] & 0xFF) | 1);
+            p32(p + 44, pitch * o[i + B_H]);
+          }
+        }
+      }
+      O_PEN => { n = 16; if p != 0 { p32(p, o[i]); p32(p + 4, o[i + 1]); p32(p + 8, 0); p32(p + 12, turned(o[i + 2])); } }
+      O_BRUSH => { n = 12; if p != 0 { p32(p, o[i]); p32(p + 4, turned(o[i + 1])); p32(p + 8, o[i + 2]); } }
+      O_FONT => {
+        n = wide == 1 ? 92 : 60;
+        if p != 0 {
+          for l: u32 in 0..7 { p32(p + (l << 2), g32(o[i] + (l << 2))); }
+          load_text(0, o[i] + 28, 0);
+          store_text(0, p + 28, 32, wide);
+        }
+      }
+      O_PALETTE => { n = 2; if p != 0 { p16(p, o[i + 1]); } }
+      _ => {}
+    }
+    give(n);
+  }
+  proc make_section() {
+    let p: u32 = arg(1);
+    match step {
+      0 => {
+        let bits: u32 = dib_bits(p);
+        let high: u32 = dib_height(p);
+        let h: u32 = high[31] == 1 ? 0 - high : high;
+        draw_on(arg(0));
+        make_bitmap(dib_width(p), h, bits, 32);
+        k[0] = got;
+        if got == 0 { p32_if(arg(3), 0); fail(0, ERR_MEMORY); return; }
+        let i: u32 = object_at(got) << 3;
+        let first: u32 = o[i + B_AT];
+        p32_if(arg(3), first);
+        o[i + B_FLAGS] = o[i + B_FLAGS] | 1;
+        o[i + B_PAL] = 0;
+        if high[31] == 0 {
+          o[i + B_AT] = first + o[i + B_PITCH] * (h - 1);
+          o[i + B_PITCH] = 0 - o[i + B_PITCH];
+        }
+        if (bits & 0xFF) <= 8 {
+          dib_palette(p, arg(2));
+          take_block(1024);
+          o[i + B_PAL] = got;
+          for n: u32 in 0..256 { p32(got + (n << 2), pal_got[n]); }
+        }
+        next();
+      }
+      _ => { give(k[0]); }
+    }
+  }
+  // Gives the dots of a bitmap in the form that the program's header describes.
+  proc take_dib() {
+    let b: u32 = object_at(arg(1)) << 3;
+    let p: u32 = arg(5);
+    if step == 1 { give(arg(3)); return; }
+    if o_kind[object_at(arg(1))] != O_BITMAP { give(0); return; }
+    if g16(p + 14) == 0 || arg(4) == 0 {
+      if g16(p + 14) == 0 {
+        p32(p + 4, o[b + B_W]);
+        p32(p + 8, o[b + B_H]);
+        p16(p + 12, 1);
+        p16(p + 14, o[b + B_BITS]);
+        p32(p + 16, o[b + B_BITS] == (16 | F565) ? 3 : 0);
+      }
+      p32(p + 20, row_bytes(g32(p + 4), g16(p + 14), 32) * o[b + B_H]);
+      give(o[b + B_H]);
+      return;
+    }
+    let bits: u32 = dib_bits(p);
+    if (bits & 0xFF) <= 8 {
+      for i: u32 in 0..256 { if i < dib_colours(p) { p32(p + g32(p) + (i << 2), o[b + B_PAL] != 0 ? g32(o[b + B_PAL] + (i << 2)) & 0xFFFFFF : (i == 0 ? 0 : 0xFFFFFF)); } }
+    }
+    give_picture(p, arg(4), arg(6));
+    o[(GIVEN << 3) + B_FLAGS] = 1;
+    let up: u1 = o[(GIVEN << 3) + B_PITCH][31];
+    if up == 1 { o[(GIVEN << 3) + B_AT] = arg(4) + (0 - o[(GIVEN << 3) + B_PITCH]) * (arg(3) - 1); }
+    clip_all(0, 0, o[(GIVEN << 3) + B_W], arg(3));
+    clip_key = 0;
+    d_pal_from = 0;
+    if (bits & 0xFF) <= 8 { o[(GIVEN << 3) + B_PAL] = p + g32(p); pal_stamp = pal_stamp + 1; }
+    add_job(SRCCOPY | (1 << J_FROM), GIVEN, 0, 0, o[(GIVEN << 3) + B_W], arg(3), 0);
+    job_more(object_at(arg(1)), 0, up == 1 ? o[b + B_H] - arg(2) - arg(3) : arg(2), o[(GIVEN << 3) + B_W], arg(3), 0);
+    next();
+  }
+  proc pattern_brush() {
+    // The brush keeps its own copy of the bitmap.
+    let b: u32 = object_at(arg(0)) << 3;
+    if step == 0 {
+      if o_kind[object_at(arg(0))] != O_BITMAP { give(0); return; }
+      make_bitmap(o[b + B_W], o[b + B_H], o[b + B_BITS], 32);
+      k[0] = got;
+      next();
+    } else if step == 1 {
+      let to: u32 = object_at(k[0]);
+      clip_all(0, 0, o[b + B_W], o[b + B_H]);
+      clip_key = 0;
+      o[(to << 3) + B_PAL] = o[b + B_PAL];
+      add_job(SRCCOPY | (1 << J_FROM) | (1 << J_RAW), to, 0, 0, o[b + B_W], o[b + B_H], 0);
+      job_more(object_at(arg(0)), 0, 0, o[b + B_W], o[b + B_H], 0);
+      next();
+    } else {
+      make_object(O_BRUSH, 3, 0, object_at(k[0]));
+      give(got);
+    }
+  }
+  proc text_out() {
+    let ex: u1 = call == ExtTextOut;
+    draw_on(arg(0));
+    take_text(0, ex == 1 ? arg(5) : arg(3), ex == 1 ? arg(6) : arg(4));
+    let n: u32 = min(tn[0], ex == 1 ? arg(6) : arg(4));
+    look_of(dc_v(D_FONT));
+    let l: u32 = got;
+    let steps: u32 = ex == 1 ? arg(7) : 0;
+    let how: u32 = dc_v(D_ALIGN);
+    let whole: u32 = n == 0 ? 0 : text_width(l, 0, 0, n);
+    var x: u32 = px(arg(1));
+    var y: u32 = py(arg(2));
+    if how[0] == 1 { x = px(dc_v(D_CX)); y = py(dc_v(D_CY)); }
+    if how[2:1] == 3 { x = x - (whole >> 1); } else if how[1] == 1 { x = x - whole; }
+    if how[4:3] == 3 { y = y - lk_rise[l]; } else if how[3] == 1 { y = y - lk_rise[l] - lk_fall[l]; }
+    if ex == 1 && arg(4) != 0 {
+      let q: u32 = arg(4);
+      if arg(3)[1] == 1 { start_fill(px(g32(q)), py(g32(q + 4)), pw(g32(q + 8) - g32(q)), ph(g32(q + 12) - g32(q + 4)), dc_v(D_BACK), PATCOPY); }
+      if arg(3)[2] == 1 && n != 0 {
+        clip_and(px(g32(q)), py(g32(q + 4)), px(g32(q + 8)), py(g32(q + 12)));
+        clip_key = 0;
+      }
+    }
+    if n != 0 { text_run(l, 0, 0, n, x, y, steps); }
+    if how[0] == 1 && how[2:1] == 0 { dcs[dc + D_CX] = dc_v(D_CX) + whole; }
+    give(1);
+  }
+  // The shape of one letter, as dots of one bit or as how much of each is covered.
+  proc glyph_outline() {
+    let kind: u32 = arg(2);
+    dc = context_of(arg(0));
+    look_of(dc_v(D_FONT));
+    let l: u32 = got;
+    let g: u32 = kind[7] == 1 ? arg(1) : glyph_of(lk_face[l], wide == 1 ? arg(1)[15:0] : from_ansi(arg(1)[7:0]));
+    find_glyph(l, g);
+    let i: u32 = got;
+    let p: u32 = arg(3);
+    let w: u32 = max(gl_w[i], 1);
+    let h: u32 = max(gl_h[i], 1);
+    p32(p, w);
+    p32(p + 4, h);
+    p32(p + 8, gl_x[i]);
+    p32(p + 12, gl_y[i]);
+    p16(p + 16, step_of(l, g));
+    p16(p + 18, 0);
+    let grey: u1 = kind[3:0] >= 4 && kind[3:0] <= 6;
+    let row: u32 = grey == 1 ? (w + 3) & 0xFFFFFFFC : ((w + 31) >> 5) << 2;
+    if kind[3:0] == 0 { give(0); return; }
+    if gl_w[i] == 0 { give(0); return; }
+    if arg(5) == 0 || arg(4) == 0 { give(row * h); return; }
+    let most: u32 = kind[3:0] == 4 ? 4 : (kind[3:0] == 5 ? 16 : 64);
+    for y: u32 in 0..256 {
+      if y < h {
+        for x: u32 in 0..256 {
+          if x < w {
+            let v: u32 = zext(cover[gl_at[i] + y * w + x], 32);
+            if grey == 1 { p8(arg(5) + y * row + x, (v * most + 127) / 255); }
+            else {
+              let q: u32 = arg(5) + y * row + (x >> 3);
+              let was: u32 = x[2:0] == 0 ? 0 : g8(q);
+              p8(q, was | (v >= 128 ? 32'd128 >> x[2:0] : 0));
+            }
+          }
+        }
+      }
+    }
+    give(row * h);
+  }
+  const FAMILIES: u8[119] = ["Arial;Courier New;Times New Roman;MS Sans Serif;Verdana;Tahoma;Fixedsys;System;Terminal;MS Gothic;MS PGothic;MS Mincho;"];
+  proc list_fonts() {
+    let ex: u1 = call == EnumFontFamiliesEx;
+    let f: u32 = ex == 1 ? arg(2) : arg(2);
+    if step == 0 {
+      k[0] = 0;
+      take_block(420);
+      k[1] = got;
+      tn[1] = 0;
+      if ex == 1 { load_text(1, arg(1) + 28, wide); } else if arg(1) != 0 { load_text(1, arg(1), wide); }
+      k[2] = tn[1] == 0 ? 0 : text_sum(1);
+      next();
+    } else if step == 2 && result == 0 {
+      free_block_at(k[1]);
+      give(0);
+    } else {
+      // The next name of the list.
+      tn[0] = 0;
+      for i: u32 in 0..32 { if k[0] < 119 { if FAMILIES[k[0]] != 59 { add_char(0, zext(FAMILIES[k[0]], 16)); k[0] = k[0] + 1; } } }
+      k[0] = k[0] + 1;
+      if tn[0] == 0 { free_block_at(k[1]); give(1); return; }
+      if k[2] != 0 && k[2] != text_sum(0) { return; }
+      let p: u32 = k[1];
+      for i: u32 in 0..105 { p32(p + (i << 2), 0); }
+      p32(p, 16);
+      p32(p + 4, 7);
+      p32(p + 16, 400);
+      p8(p + 27, 0x22);
+      store_text(0, p + 28, 32, wide);
+      store_text(0, p + 28 + 32 * char_n(), 64, wide);
+      let m: u32 = p + 350;
+      dc = context_of(arg(0));
+      font_measures(m);
+      ask_v[0] = p;
+      ask_v[1] = m;
+      ask_v[2] = 4;
+      ask_v[3] = arg(3);
+      ask(f, 4, 2);
+    }
+  }
+
+  proc paint_call_2() {
+    let h: u32 = arg(0);
+    let d: u32 = context_of(h);
+    match call {
+      SetTextColor => { let was: u32 = dcs[d + D_TEXT]; dc = d; dcs[d + D_TEXT] = asked_colour(arg(1)); give(turned(was)); }
+      GetTextColor => { give(turned(dcs[d + D_TEXT])); }
+      SetBkColor => { let was: u32 = dcs[d + D_BACK]; dc = d; dcs[d + D_BACK] = asked_colour(arg(1)); give(turned(was)); }
+      GetBkColor => { give(turned(dcs[d + D_BACK])); }
+      SetBkMode => { let was: u32 = dcs[d + D_MODE]; dcs[d + D_MODE] = arg(1); give(was); }
+      GetBkMode => { give(dcs[d + D_MODE]); }
+      SetTextAlign => { let was: u32 = dcs[d + D_ALIGN]; dcs[d + D_ALIGN] = arg(1); give(was); }
+      GetTextAlign => { give(dcs[d + D_ALIGN]); }
+      SetTextCharacterExtra => { let was: u32 = dcs[d + D_MORE]; dcs[d + D_MORE] = arg(1); give(was); }
+      SetTextJustification => { give(1); }
+      SetROP2 => { let was: u32 = dcs[d + D_ROP]; dcs[d + D_ROP] = arg(1); give(was); }
+      GetROP2 => { give(dcs[d + D_ROP]); }
+      SetMapMode => {
+        let was: u32 = dcs[d + D_MAP];
+        dcs[d + D_MAP] = arg(1);
+        // How many dots so many units are: 1 by 1; tenths and hundredths of a millimetre; hundredths and thousandths of an inch; twentieths of a point.
+        var units: u32 = 1;
+        var dots: u32 = 1;
+        match arg(1) { 2 => { units = 254; dots = 96; } 3 => { units = 2540; dots = 96; } 4 => { units = 100; dots = 96; } 5 => { units = 1000; dots = 96; } 6 => { units = 1440; dots = 96; } _ => {} }
+        dcs[d + D_WW] = units;
+        dcs[d + D_WH] = units;
+        dcs[d + D_VW] = dots;
+        dcs[d + D_VH] = arg(1) == 1 || arg(1) > 6 ? dots : 0 - dots;
+        give(was);
+      }
+      GetMapMode => { give(dcs[d + D_MAP]); }
+      SetViewportOrgEx | OffsetViewportOrgEx => {
+        if arg(3) != 0 { p32(arg(3), dcs[d + D_VX]); p32(arg(3) + 4, dcs[d + D_VY]); }
+        let more: u1 = call == OffsetViewportOrgEx;
+        dcs[d + D_VX] = arg(1) + (more == 1 ? dcs[d + D_VX] : 0);
+        dcs[d + D_VY] = arg(2) + (more == 1 ? dcs[d + D_VY] : 0);
+        give(1);
+      }
+      GetViewportOrgEx => { p32(arg(1), dcs[d + D_VX]); p32(arg(1) + 4, dcs[d + D_VY]); give(1); }
+      SetWindowOrgEx => {
+        if arg(3) != 0 { p32(arg(3), dcs[d + D_WX]); p32(arg(3) + 4, dcs[d + D_WY]); }
+        dcs[d + D_WX] = arg(1);
+        dcs[d + D_WY] = arg(2);
+        give(1);
+      }
+      GetWindowOrgEx => { p32(arg(1), dcs[d + D_WX]); p32(arg(1) + 4, dcs[d + D_WY]); give(1); }
+      SetViewportExtEx | SetWindowExtEx => {
+        let f: u32 = call == SetViewportExtEx ? D_VW : D_WW;
+        if arg(3) != 0 { p32(arg(3), dcs[d + f]); p32(arg(3) + 4, dcs[d + f + 1]); }
+        if dcs[d + D_MAP] >= 7 && arg(1) != 0 && arg(2) != 0 {
+          dcs[d + f] = arg(1);
+          dcs[d + f + 1] = arg(2);
+        }
+        give(1);
+      }
+      LPtoDP | DPtoLP => {
+        dc = d;
+        for i: u32 in 0..256 {
+          if i < arg(2) {
+            let p: u32 = arg(1) + (i << 3);
+            if call == LPtoDP {
+              p32(p, lx(g32(p)));
+              p32(p + 4, ly(g32(p + 4)));
+            } else {
+              p32(p, part(g32(p) - dc_v(D_VX), dc_v(D_WW), dc_v(D_VW)) + dc_v(D_WX));
+              p32(p + 4, part(g32(p + 4) - dc_v(D_VY), dc_v(D_WH), dc_v(D_VH)) + dc_v(D_WY));
+            }
+          }
+        }
+        give(1);
+      }
+      SetBrushOrgEx => {
+        if arg(3) != 0 { p32(arg(3), dcs[d + D_BX]); p32(arg(3) + 4, dcs[d + D_BY]); }
+        dcs[d + D_BX] = arg(1);
+        dcs[d + D_BY] = arg(2);
+        give(1);
+      }
+      SetPolyFillMode => { let was: u32 = dcs[d + D_FILLMODE]; dcs[d + D_FILLMODE] = arg(1); give(was); }
+      SetArcDirection | SetGraphicsMode => { give(1); }
+      CreatePalette => {
+        take_block(1024);
+        let p: u32 = got;
+        let n: u32 = min(g16(h + 2), 256);
+        for i: u32 in 0..256 { p32(p + (i << 2), i < n ? (g32(h + 4 + (i << 2)) & 0xFF000000) | turned(g32(h + 4 + (i << 2))) : 0); }
+        make_object(O_PALETTE, p, n, 0);
+        give(got);
+      }
+      SelectPalette => { let was: u32 = dcs[d + D_PAL]; dcs[d + D_PAL] = arg(1); give(was); }
+      RealizePalette => {
+        // On a screen of 256 colours the palette becomes the screen's.
+        let i: u32 = object_at(dcs[d + D_PAL]) << 3;
+        let n: u32 = o[i + 1];
+        if o[(SCREEN << 3) + B_BITS] == 8 && dcs[d + D_WIN] != NEVER && object_at(dcs[d + D_PAL]) >= FIRST_OBJECT {
+          for c: u32 in 0..256 { if c < n && (screen_all == 1 || (c >= 10 && c < 246)) { p32(o[(SCREEN << 3) + B_PAL] + (c << 2), g32(o[i] + (c << 2)) & 0xFFFFFF); } }
+          pal_stamp = pal_stamp + 1;
+          view_due = 1;
+          give(n);
+        } else {
+          give(0);
+        }
+      }
+      GetPaletteEntries | SetPaletteEntries | AnimatePalette => {
+        let i: u32 = object_at(h) << 3;
+        for c: u32 in 0..256 {
+          if c < arg(2) && arg(1) + c < 256 {
+            let p: u32 = o[i] + ((arg(1) + c) << 2);
+            if call == GetPaletteEntries { if arg(3) != 0 { p32(arg(3) + (c << 2), turned(g32(p))); } }
+            else {
+              p32(p, turned(g32(arg(3) + (c << 2))));
+              if call == AnimatePalette && o[(SCREEN << 3) + B_BITS] == 8 { p32(o[(SCREEN << 3) + B_PAL] + ((arg(1) + c) << 2), turned(g32(arg(3) + (c << 2)))); pal_stamp = pal_stamp + 1; view_due = 1; }
+            }
+          }
+        }
+        if call == SetPaletteEntries && arg(1) + arg(2) > o[i + 1] { o[i + 1] = min(arg(1) + arg(2), 256); }
+        give(arg(3) == 0 ? o[i + 1] : arg(2));
+      }
+      GetSystemPaletteEntries => {
+        for c: u32 in 0..256 { if c < arg(2) && arg(3) != 0 { p32(arg(3) + (c << 2), turned(g32(o[(SCREEN << 3) + B_PAL] + ((arg(1) + c) << 2)))); } }
+        give(arg(3) == 0 ? 256 : arg(2));
+      }
+      GetNearestPaletteIndex => {
+        var best: u32 = NEVER;
+        var v: u32 = 0;
+        for i: u32 in 0..256 { if i < o[(object_at(h) << 3) + 1] { let e: u32 = distance(palette_colour(h, i), turned(arg(1))); if e < best { best = e; v = i; } } }
+        give(v);
+      }
+      GetNearestColor => { give(arg(1)); }
+      ResizePalette => { o[(object_at(h) << 3) + 1] = min(arg(1), 256); give(1); }
+      SetSystemPaletteUse => { give(1); }
+      GetSystemPaletteUse => { give(1); }
+      CreateHalftonePalette => {
+        take_block(1024);
+        let p: u32 = got;
+        for i: u32 in 0..256 { p32(p + (i << 2), i < 20 ? COLOUR_20[i] : (i < 236 ? ((((i - 20) / 36) * 51) << 16) | (((((i - 20) / 6) % 6) * 51) << 8) | (((i - 20) % 6) * 51) : 0)); }
+        make_object(O_PALETTE, p, 256, 0);
+        give(got);
+      }
+      CreateRectRgn | CreateRectRgnIndirect | CreateEllipticRgn => {
+        clip_key = 0;
+        if call == CreateRectRgnIndirect { clip_all(g32(h), g32(h + 4), g32(h + 8), g32(h + 12)); }
+        else { clip_all(smin(h, arg(2)), smin(arg(1), arg(3)), smax(h, arg(2)), smax(arg(1), arg(3))); }
+        make_object(O_REGION, 0, 0, 0);
+        let n: u32 = got;
+        clip_to_region(n);
+        give(n);
+      }
+      SetRectRgn => { clip_key = 0; clip_all(arg(1), arg(2), arg(3), arg(4)); clip_to_region(h); give(1); }
+      CombineRgn => {
+        clip_key = 0;
+        clip_from_region(arg(1));
+        match arg(3) {
+          1 => { clip_and_region(arg(2), 0, 0); }
+          2 | 3 => {
+            // What one has, and what the other has more; with 3 without what both have.
+            let i: u32 = object_at(arg(2)) << 3;
+            for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); clip_minus(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); } }
+            for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); clip_add(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); } }
+          }
+          4 => {
+            let i: u32 = object_at(arg(2)) << 3;
+            for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); clip_minus(g32(p), g32(p + 4), g32(p + 8), g32(p + 12)); } }
+          }
+          _ => {}
+        }
+        clip_to_region(h);
+        give_kind();
+      }
+      SelectClipRgn => {
+        dc = d;
+        clip_key = 0;
+        select_clip(arg(1));
+        if arg(1) == 0 { give(2); } else { give_kind(); }
+      }
+      IntersectClipRect | ExcludeClipRect => {
+        dc = d;
+        clip_key = 0;
+        if dc_v(D_CLIP) == 0 { clip_all(0xFFFF8000, 0xFFFF8000, 32767, 32767); } else { clip_from_region(dc_v(D_CLIP)); }
+        if call == IntersectClipRect { clip_and(lx(arg(1)), ly(arg(2)), lx(arg(3)), ly(arg(4))); } else { clip_minus(lx(arg(1)), ly(arg(2)), lx(arg(3)), ly(arg(4))); }
+        if dc_v(D_CLIP) == 0 { make_object(O_REGION, 0, 0, 0); dcs[d + D_CLIP] = got; }
+        clip_to_region(dc_v(D_CLIP));
+        stamp = stamp + 1;
+        give_kind();
+      }
+      GetClipBox => {
+        draw_on(h);
+        clip_box();
+        put_rect(arg(1), box_l - dc_v(D_X), box_u - dc_v(D_Y), box_r - dc_v(D_X), box_b - dc_v(D_Y));
+        give_kind();
+      }
+      GetClipRgn => {
+        if dcs[d + D_CLIP] == 0 { give(0); return; }
+        clip_key = 0;
+        clip_from_region(dcs[d + D_CLIP]);
+        clip_to_region(arg(1));
+        give(1);
+      }
+      PtVisible => { draw_on(h); give(zext(in_clip(px(arg(1)), py(arg(2))), 32)); }
+      RectVisible => {
+        draw_on(h);
+        clip_key = 0;
+        clip_and(px(g32(arg(1))), py(g32(arg(1) + 4)), px(g32(arg(1) + 8)), py(g32(arg(1) + 12)));
+        give(clip_n == 0 ? 0 : 1);
+      }
+      OffsetRgn => {
+        let i: u32 = object_at(h) << 3;
+        for a: u32 in 0..RECTS { if a < o[i + 1] { let p: u32 = o[i] + (a << 4); put_rect(p, g32(p) + arg(1), g32(p + 4) + arg(2), g32(p + 8) + arg(1), g32(p + 12) + arg(2)); } }
+        give(o[i + 1] == 0 ? 1 : (o[i + 1] == 1 ? 2 : 3));
+      }
+      PtInRegion => { clip_key = 0; clip_from_region(h); give(zext(in_clip(arg(1), arg(2)), 32)); }
+      GetRgnBox => { region_box(h); put_rect(arg(1), box_l, box_u, box_r, box_b); give_kind(); }
+      FillRgn => {
+        draw_on(h);
+        clip_and_region(arg(1), dc_v(D_X), dc_v(D_Y));
+        clip_key = 0;
+        start_fill(0, 0, 32767, 32767, brush_colour(arg(2)), PATCOPY);
+        give(1);
+      }
+      SetPixelFormat | ChoosePixelFormat | DescribePixelFormat | SwapBuffers => { give(0); }
+      GetDeviceGammaRamp | SetDeviceGammaRamp => { give(0); }
+      _ => { no_call(); }
+    }
+  }
+
+  // ----- the drawing functions of user32 ----------------------------------------------------------------------------
+
+  // A brush, or the number of one of the desktop's colours plus 1.
+  fn asked_brush(h: u32) -> u32 { return h != 0 && h <= COLOURS ? system_brush(h - 1) : h; }
+  fn brush_of_colour(i: u32, h: u32) -> u32 { return system_brush(i); }
+  proc fill_rect() {
+    let p: u32 = arg(1);
+    draw_on(arg(0));
+    let b: u32 = asked_brush(arg(2));
+    if hollow(b) == 0 { start_fill(px(g32(p)), py(g32(p + 4)), pw(g32(p + 8) - g32(p)), ph(g32(p + 12) - g32(p + 4)), brush_colour(b), PATCOPY); }
+    give(1);
+  }
+  proc frame_rect() {
+    let p: u32 = arg(1);
+    draw_on(arg(0));
+    let c: u32 = brush_colour(asked_brush(arg(2)));
+    edges(px(g32(p)), py(g32(p + 4)), px(g32(p + 8)), py(g32(p + 12)), 1, c, c);
+    give(1);
+  }
+  // The raised and sunken edges of buttons and boxes, two dots wide.
+  proc edge_pair(l: u32, u: u32, rr: u32, b: u32, sunken: u1) {
+    if sunken == 0 {
+      edges(l, u, rr, b, 1, COLOUR[20], COLOUR[21]);
+      edges(l + 1, u + 1, rr - 1, b - 1, 1, COLOUR[22], COLOUR[16]);
+    } else {
+      edges(l, u, rr, b, 1, COLOUR[16], COLOUR[20]);
+      edges(l + 1, u + 1, rr - 1, b - 1, 1, COLOUR[21], COLOUR[22]);
+    }
+  }
+  proc draw_edge() {
+    let p: u32 = arg(1);
+    draw_on(arg(0));
+    if arg(3)[11] == 1 { start_fill(px(g32(p)) + 2, py(g32(p + 4)) + 2, g32(p + 8) - g32(p) - 4, g32(p + 12) - g32(p + 4) - 4, COLOUR[15], PATCOPY); }
+    edge_pair(px(g32(p)), py(g32(p + 4)), px(g32(p + 8)), py(g32(p + 12)), arg(2)[1] | arg(2)[3]);
+    give(1);
+  }
+  proc draw_control() {
+    let p: u32 = arg(1);
+    draw_on(arg(0));
+    start_fill(px(g32(p)), py(g32(p + 4)), g32(p + 8) - g32(p), g32(p + 12) - g32(p + 4), COLOUR[15], PATCOPY);
+    edge_pair(px(g32(p)), py(g32(p + 4)), px(g32(p + 8)), py(g32(p + 12)), arg(3)[9]);
+    give(1);
+  }
+  // A text in a rectangle: in lines, at the left, in the middle or at the right.
+  reg dt_h: u32;
+  reg dt_w: u32;
+  proc text_in(l: u32, s: u32, x: u32, y: u32, w: u32, h: u32, how: u32, paint: u1) {
+    let line: u32 = lk_rise[l] + lk_fall[l];
+    let single: u1 = how[5];
+    let b: u32 = s << 10;
+    var from: u32 = 0;
+    var row: u32 = 0;
+    dt_w = 0;
+    dt_h = 0;
+    for i: u32 in 0..128 {
+      if from < tn[s] || (i == 0 && tn[s] != 0) {
+        // As many characters as the line takes.
+        var n: u32 = 0;
+        var width: u32 = 0;
+        var fit: u32 = 0;              // after the last space
+        var fit_w: u32 = 0;
+        var done: u1 = 0;
+        var skip: u32 = 0;
+        for c: u32 in 0..TEXT {
+          if done == 0 {
+            if from + n >= tn[s] { done = 1; }
+            else {
+              let v: u16 = t[b + from + n];
+              if single == 0 && (v == 13 || v == 10) {
+                done = 1;
+                skip = v == 13 && t[b + from + n + 1] == 10 ? 2 : 1;
+              } else {
+                let e: u32 = char_step(l, v);
+                if v == 32 { fit = n + 1; fit_w = width; }
+                if how[4] == 1 && single == 0 && width + e > w && n != 0 {
+                  done = 1;
+                  if fit != 0 { n = fit; width = fit_w; }
+                } else {
+                  n = n + 1;
+                  width = width + e;
+                }
+              }
+            }
+          }
+        }
+        if paint == 1 {
+          let left: u32 = how[0] == 1 ? x + half(w - width) : (how[1] == 1 ? x + w - width : x);
+          let up: u32 = single == 1 && how[2] == 1 ? y + half(h - line) : (single == 1 && how[3] == 1 ? y + h - line : y + row);
+          text_run(l, s, from, n, left, up, 0);
+        }
+        from = from + n + skip;
+        row = row + line;
+        dt_w = max(dt_w, width);
+        dt_h = row;
+        if single == 1 { from = tn[s]; }
+      }
+    }
+  }
+  // Takes the mark & away, which stands before the letter that chooses a control; && is one.
+  proc without_marks(s: u32) {
+    let b: u32 = s << 10;
+    var to: u32 = 0;
+    var from: u32 = 0;
+    for i: u32 in 0..TEXT {
+      if from < tn[s] {
+        if t[b + from] == 38 { from = from + 1; }
+        if from < tn[s] { t[b + to] = t[b + from]; to = to + 1; from = from + 1; }
+      }
+    }
+    tn[s] = to;
+  }
+  proc draw_text() {
+    let p: u32 = arg(3);
+    let ex: u1 = call == DrawTextEx;
+    let how: u32 = arg(4);
+    draw_on(arg(0));
+    take_text(0, arg(1), arg(2));
+    if how[11] == 0 { without_marks(0); }
+    look_of(dc_v(D_FONT));
+    let l: u32 = got;
+    let w: u32 = g32(p + 8) - g32(p);
+    let h: u32 = g32(p + 12) - g32(p + 4);
+    if how[10] == 0 && how[8] == 0 {
+      clip_and(px(g32(p)), py(g32(p + 4)), px(g32(p + 8)), py(g32(p + 12)));
+      clip_key = 0;
+    }
+    text_in(l, 0, px(g32(p)), py(g32(p + 4)), w, h, how, ~how[10]);
+    if how[10] == 1 {
+      p32(p + 8, g32(p) + dt_w);
+      p32(p + 12, g32(p + 4) + dt_h);
+    }
+    give(dt_h);
+  }
+}

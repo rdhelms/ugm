@@ -1,0 +1,690 @@
+// The library user32, continued: messages, the keyboard and the mouse that bring some of them, timers, and what a window does
+// with a message that the program leaves to Windows (DefWindowProc).
+
+extend windows_pc {
+  // ----- messages that wait -----------------------------------------------------------------------------------------
+
+  const POSTED: u32 = 1024;
+  mem q_on: u1[POSTED];
+  mem q_thread: u32[POSTED];
+  mem q_w: u32[POSTED];
+  mem q_msg: u32[POSTED];
+  mem q_wp: u32[POSTED];
+  mem q_lp: u32[POSTED];
+  mem q_time: u32[POSTED];
+  reg q_next: u32;             // the place of the next, in a ring
+  reg q_first: u32;            // the oldest that may still wait
+  mem th_quit: u1[THREADS];    // the thread was asked to end, with the number th_quit_v
+  mem th_quit_v: u32[THREADS];
+  mem th_msg_time: u32[THREADS];
+  mem th_msg_at: u32[THREADS];
+  proc post(n: u32, w: u32, msg: u32, wp: u32, lp: u32) {      // to thread n; got: 0 when there is no room
+    let i: u32 = q_next & (POSTED - 1);
+    got = 0;
+    if q_next - q_first >= POSTED { return; }
+    q_on[i] = 1;
+    q_thread[i] = n;
+    q_w[i] = w;
+    q_msg[i] = msg;
+    q_wp[i] = wp;
+    q_lp[i] = lp;
+    q_time[i] = ms + 60000;
+    q_next = q_next + 1;
+    look = 1;
+    turn_due = 1;
+    got = 1;
+  }
+
+  // Messages from one thread to a window of another: the first waits until the second has done with it.
+  const FARS: u32 = 32;
+  mem far_state: u2[FARS];     // 1: it waits, 2: it is being done
+  mem far_from: u32[FARS];
+  mem far_w: u32[FARS];
+  mem far_msg: u32[FARS];
+  mem far_wp: u32[FARS];
+  mem far_lp: u32[FARS];
+  const FOR_REPLY: u3 = 5;
+  proc send_far(w: u32, msg: u32, wp: u32, lp: u32, then: u8) {
+    for i: u32 in 0..FARS {
+      if far_state[i] == 0 {
+        far_state[i] = 1;
+        far_from[i] = thread;
+        far_w[i] = w;
+        far_msg[i] = msg;
+        far_wp[i] = wp;
+        far_lp[i] = lp;
+        wait(FOR_REPLY, NEVER, then);
+        return;
+      }
+    }
+    result = 0;
+    step = then;
+  }
+  fn far_for(n: u32) -> u32 {
+    for i: u32 in 0..FARS { if far_state[i] == 1 { if w_thread[far_w[i]] == n { return i; } } }
+    return FARS;
+  }
+  proc answer_far(i: u32, v: u32) {
+    let n: u32 = far_from[i];
+    far_state[i] = 0;
+    th_woke[n] = v;
+    th_state[n] = TH_READY;
+    look = 1;
+    turn_due = 1;
+  }
+
+  // ----- the keyboard and the mouse ---------------------------------------------------------------------------------
+
+  reg keys_were: u104;
+  reg buttons_were: u3;
+  reg mouse_px: u32;           // where the mouse is on the screen
+  reg mouse_py: u32;
+  reg mouse_ix: u16;           // what the host said last
+  reg mouse_iy: u16;
+  reg wheel_were: u16;
+  reg clip_l: u32;             // where it may go, when clip_r is not 0
+  reg clip_u: u32;
+  reg clip_r: u32;
+  reg clip_b: u32;
+  mem held: u1[256];           // by Windows' numbers: what is held down now,
+  mem pressed: u1[256];        // what was pressed since the program asked,
+  mem key_is: u1[256];         // and what was held down as of the last message that the program took
+  reg caps: u1;
+  reg num: u1 = 1;
+  reg again_key: u32;          // the key that is held down longest, which repeats
+  reg again_at: u32;
+  const EVENTS: u32 = 256;
+  mem e_kind: u2[EVENTS];      // 1 a key, 2 the mouse
+  mem e_a: u32[EVENTS];        // the key's place in the list; the mouse's message
+  mem e_b: u32[EVENTS];        // 1: it was let go, 2: it was held down before; the message's wParam
+  mem e_x: u32[EVENTS];
+  mem e_y: u32[EVENTS];
+  mem e_time: u32[EVENTS];
+  reg e_next: u32;
+  reg e_first: u32;
+  proc add_event(kind: u2, a: u32, b: u32) {
+    // Movements of the mouse that nobody has seen yet are one.
+    let l: u32 = (e_next - 1) & (EVENTS - 1);
+    var i: u32 = e_next & (EVENTS - 1);
+    if kind == 2 && a == WM_MOUSEMOVE && e_next != e_first && e_kind[l] == 2 && e_a[l] == WM_MOUSEMOVE {
+      i = l;
+    } else {
+      if e_next - e_first >= EVENTS { return; }
+      e_next = e_next + 1;
+    }
+    e_kind[i] = kind;
+    e_a[i] = a;
+    e_b[i] = b;
+    e_x[i] = mouse_px;
+    e_y[i] = mouse_py;
+    e_time[i] = ms + 60000;
+    look = 1;
+    turn_due = 1;
+  }
+  fn plain_vk(v: u32) -> u32 {         // the number that a message gives for either of a pair of keys
+    return v == 160 || v == 161 ? 16 : (v == 162 || v == 163 ? 17 : (v == 164 || v == 165 ? 18 : v));
+  }
+  proc hold(v: u32, on: u1) {
+    held[v] = on;
+    if on == 1 { pressed[v] = 1; pressed[plain_vk(v)] = 1; }
+    held[16] = held[160] | held[161];
+    held[17] = held[162] | held[163];
+    held[18] = held[164] | held[165];
+  }
+  fn mouse_keys() -> u32 {             // what is held down, as the mouse's messages say it
+    return cat(27'd0, held[4], held[17], held[16], held[2], held[1]);
+  }
+  proc move_mouse(x: u32, y: u32) {
+    var l: u32 = 0;
+    var u: u32 = 0;
+    var rr: u32 = screen_w;
+    var b: u32 = screen_h;
+    if clip_r != 0 { l = clip_l; u = clip_u; rr = clip_r; b = clip_b; }
+    let nx: u32 = smax(l, smin(x, rr - 1));
+    let ny: u32 = smax(u, smin(y, b - 1));
+    if nx != mouse_px || ny != mouse_py {
+      mouse_px = nx;
+      mouse_py = ny;
+      add_event(2, WM_MOUSEMOVE, 0);
+    }
+  }
+  proc window_ms() {
+    if keys != keys_were {
+      for i: u32 in 0..PC_KEYS {
+        if (keys >> i[6:0])[0] != (keys_were >> i[6:0])[0] {
+          let on: u1 = (keys >> i[6:0])[0];
+          let v: u32 = zext(PC_VK[i], 32);
+          hold(v, on);
+          add_event(1, i, on == 1 ? 0 : 1);
+          device_event(0, zext(PC_SCAN[i], 32), on == 1 ? 128 : 0);
+          if on == 1 {
+            again_key = i + 1;
+            again_at = ms + 500;
+            if v == 20 { caps = ~caps; }
+            if v == 144 { num = ~num; }
+          } else if again_key == i + 1 {
+            again_key = 0;
+          }
+        }
+      }
+      keys_were = keys;
+    } else if again_key != 0 && ms == again_at {
+      add_event(1, again_key - 1, 2);
+      again_at = ms + 33;
+    }
+    if mouse_x != mouse_ix || mouse_y != mouse_iy {
+      device_event(1, 0, zext(mouse_x, 32) - zext(mouse_ix, 32));
+      device_event(1, 4, zext(mouse_y, 32) - zext(mouse_iy, 32));
+      mouse_dx = mouse_dx + zext(mouse_x, 32) - zext(mouse_ix, 32);
+      mouse_dy = mouse_dy + zext(mouse_y, 32) - zext(mouse_iy, 32);
+      mouse_ix = mouse_x;
+      mouse_iy = mouse_y;
+      move_mouse(view_x + zext(mouse_x, 32), view_y + zext(mouse_y, 32));
+    }
+    if wheel_y != wheel_were {
+      let d: u32 = sext(wheel_were - wheel_y, 32);
+      device_event(1, 8, d);
+      mouse_dz = mouse_dz + d;
+      add_event(2, WM_MOUSEWHEEL, d[15:0] == 0 ? 0 : (d[31] == 1 ? 0xFF880000 : 0x00780000));
+      wheel_were = wheel_y;
+    }
+    for i: u2 in 0..3 {
+      if (mouse_buttons >> i)[0] != (buttons_were >> i)[0] {
+        // The host's order is left, right, middle.
+        let v: u32 = i == 0 ? 1 : (i == 1 ? 2 : 4);
+        hold(v, (mouse_buttons >> i)[0]);
+        device_event(1, 12 + zext(i, 32), (mouse_buttons >> i)[0] == 1 ? 128 : 0);
+        add_event(2, WM_LBUTTONDOWN + zext(i, 32) * 3 + ((mouse_buttons >> i)[0] == 1 ? 0 : 1), mouse_keys());
+      }
+    }
+    buttons_were = mouse_buttons;
+    device_told();
+    for i: u32 in 0..TIMERS {
+      if tm_on[i] == 1 { if tm_at[i] == ms { tm_due[i] = 1; look = 1; } }
+    }
+  }
+  reg mouse_dx: u32;           // how far the mouse was moved since DirectInput was asked
+  reg mouse_dy: u32;
+  reg mouse_dz: u32;
+
+  // ----- timers -----------------------------------------------------------------------------------------------------
+
+  const TIMERS: u32 = 64;
+  mem tm_on: u1[TIMERS];
+  mem tm_due: u1[TIMERS];
+  mem tm_w: u32[TIMERS];
+  mem tm_id: u32[TIMERS];
+  mem tm_every: u32[TIMERS];
+  mem tm_at: u32[TIMERS];
+  mem tm_f: u32[TIMERS];
+  mem tm_thread: u32[TIMERS];
+  proc set_timer() {
+    let w: u32 = win_of(arg(0));
+    var i: u32 = TIMERS;
+    for j: u32 in 0..TIMERS { if tm_on[j] == 1 && tm_w[j] == w && tm_id[j] == arg(1) && (w != 0 || arg(1) != 0) { i = j; } }
+    if i == TIMERS { for j: u32 in 0..TIMERS { if i == TIMERS && tm_on[j] == 0 { i = j; } } }
+    if i == TIMERS { fail(0, ERR_MEMORY); return; }
+    tm_on[i] = 1;
+    tm_due[i] = 0;
+    tm_w[i] = w;
+    tm_id[i] = w == 0 && arg(1) == 0 ? 0x7F00 + i : arg(1);
+    tm_every[i] = arg(2) < 10 ? 10 : arg(2);
+    tm_at[i] = ms + tm_every[i];
+    tm_f[i] = arg(3);
+    tm_thread[i] = thread;
+    give(w == 0 ? tm_id[i] : 1);
+  }
+
+  // ----- the next message -------------------------------------------------------------------------------------------
+
+  // Whether thread n has a message to take.
+  fn has_message(n: u32) -> u1 {
+    if q_first != q_next {
+      for i: u32 in 0..POSTED {
+        if i < q_next - q_first {
+          let j: u32 = (q_first + i) & (POSTED - 1);
+          if q_on[j] == 1 && q_thread[j] == n { return 1; }
+        }
+      }
+    }
+    if th_quit[n] == 1 || far_for(n) != FARS { return 1; }
+    if e_first != e_next { if w_thread[event_window()] == n || event_window() == 0 { return 1; } }
+    for i: u32 in 1..WINDOWS { if w_used[i] == 1 { if w_seen[i] == 1 && w_thread[i] == n && (is_dirty(i) == 1 || w_frame[i] == 1) { return 1; } } }
+    for i: u32 in 0..TIMERS { if tm_on[i] == 1 && tm_due[i] == 1 && tm_thread[i] == n { return 1; } }
+    return 0;
+  }
+  // The window that the oldest event is for.
+  fn event_window() -> u32 {
+    let i: u32 = e_first & (EVENTS - 1);
+    if e_kind[i] == 1 { return focus != 0 ? focus : active; }
+    if capture != 0 { return capture; }
+    let w: u32 = window_at(e_x[i], e_y[i]);
+    return w;
+  }
+  fn wanted(w: u32, msg: u32) -> u1 {  // the call asks for messages like this
+    let h: u32 = arg(1);
+    if h == NEVER { if w != 0 { return 0; } } else if h != 0 { if w == 0 || (handle_of(w) != h && inside_of(w, win_of(h)) == 0) { return 0; } }
+    if arg(2) == 0 && arg(3) == 0 { return 1; }
+    return msg >= arg(2) && msg <= arg(3);
+  }
+  // GetMessage and PeekMessage. k[0]: the window, k[1]: the message, k[2], k[3]: its values, k[4]: its time, k[5], k[6]: the
+  // mouse's place, k[7]: which part of the window the mouse is over.
+  proc next_message() {
+    let peek: u1 = call == PeekMessage;
+    let takes: u1 = peek == 0 || arg(4)[0] == 1;
+    match step {
+      0 => {
+        let f: u32 = far_for(thread);
+        if f != FARS {
+          far_state[f] = 2;
+          k[15] = f;
+          ask_v[0] = handle_of(far_w[f]);
+          ask_v[1] = far_msg[f];
+          ask_v[2] = far_wp[f];
+          ask_v[3] = far_lp[f];
+          ask(proc_of(far_w[f]), 4, 1);
+          return;
+        }
+        for i: u32 in 0..POSTED { if q_first != q_next && q_on[q_first & (POSTED - 1)] == 0 { q_first = q_first + 1; } }
+        for i: u32 in 0..POSTED {
+          if i < q_next - q_first {
+            let j: u32 = (q_first + i) & (POSTED - 1);
+            if q_on[j] == 1 && q_thread[j] == thread {
+              if wanted(q_w[j], q_msg[j]) == 1 {
+                k[0] = q_w[j];
+                k[1] = q_msg[j];
+                k[2] = q_wp[j];
+                k[3] = q_lp[j];
+                k[4] = q_time[j];
+                k[5] = mouse_px;
+                k[6] = mouse_py;
+                if takes == 1 { q_on[j] = 0; }
+                step = 9;
+                return;
+              }
+            }
+          }
+        }
+        if th_quit[thread] == 1 {
+          k[0] = 0;
+          k[1] = WM_QUIT;
+          k[2] = th_quit_v[thread];
+          k[4] = ms + 60000;
+          if takes == 1 { th_quit[thread] = 0; }
+          step = 9;
+          return;
+        }
+        if e_first != e_next {
+          let w: u32 = event_window();
+          let i: u32 = e_first & (EVENTS - 1);
+          if w == 0 {
+            if e_kind[i] == 1 { take_key(i); }
+            e_first = e_first + 1;     // nobody is there to take it
+            return;
+          }
+          if w_thread[w] == thread {
+            k[0] = w;
+            k[4] = e_time[i];
+            k[5] = e_x[i];
+            k[6] = e_y[i];
+            if e_kind[i] == 1 {
+              key_message(i, w);
+              if wanted(w, k[1]) == 1 {
+                if takes == 1 { take_key(i); e_first = e_first + 1; }
+                step = 9;
+                return;
+              }
+            } else if wanted(w, e_a[i]) == 1 || wanted(w, e_a[i] - 0x160) == 1 {
+              k[1] = e_a[i];
+              k[2] = e_b[i];
+              if e_a[i] == WM_MOUSEMOVE { k[2] = mouse_keys(); }
+              k[8] = e_first;
+              if takes == 1 {
+                e_first = e_first + 1;
+                if k[1] >= WM_LBUTTONDOWN && k[1] < WM_MOUSEWHEEL { take_button(k[1]); }
+              }
+              if style(w, WS_DISABLED) == 1 { return; }
+              if k[1] == WM_MOUSEWHEEL {
+                k[0] = focus != 0 ? focus : w;
+                k[2] = k[2] | mouse_keys();
+                k[3] = pair(k[5], k[6]);
+                step = 9;
+              } else if capture != 0 {
+                k[7] = 1;
+                step = 6;
+              } else {
+                send(w, WM_NCHITTEST, 0, pair(k[5], k[6]), 2);
+              }
+              return;
+            }
+          }
+        }
+        for i: u32 in 1..WINDOWS {
+          if w_used[i] == 1 && w_thread[i] == thread && w_seen[i] == 1 {
+            if w_frame[i] == 1 {
+              w_frame[i] = 0;
+              send(i, WM_NCPAINT, 1, 0, 0);
+              return;
+            }
+          }
+        }
+        for i: u32 in 1..WINDOWS {
+          if w_used[i] == 1 && w_thread[i] == thread && w_seen[i] == 1 {
+            if is_dirty(i) == 1 && w_still[i] == 0 && wanted(i, WM_PAINT) == 1 {
+              k[0] = i;
+              k[1] = WM_PAINT;
+              k[2] = 0;
+              k[3] = 0;
+              k[4] = ms + 60000;
+              k[5] = mouse_px;
+              k[6] = mouse_py;
+              step = 9;
+              return;
+            }
+          }
+        }
+        for i: u32 in 0..TIMERS {
+          if tm_on[i] == 1 && tm_due[i] == 1 && tm_thread[i] == thread {
+            if wanted(tm_w[i], WM_TIMER) == 1 {
+              if takes == 1 {
+                tm_due[i] = 0;
+                tm_at[i] = ms + tm_every[i];
+              }
+              k[0] = tm_w[i];
+              k[1] = WM_TIMER;
+              k[2] = tm_id[i];
+              k[3] = tm_f[i];
+              k[4] = ms + 60000;
+              k[5] = mouse_px;
+              k[6] = mouse_py;
+              step = 9;
+              return;
+            }
+          }
+        }
+        if peek == 1 {
+          // A program that only looks, again and again, lets others run.
+          turn_due = threads_n > 1;
+          give(0);
+        } else {
+          th_n[thread] = 0;
+          wait(FOR_MESSAGE, NEVER, 0);
+        }
+      }
+      1 => {
+        answer_far(k[15], result);
+        step = 0;
+      }
+      2 => {
+        k[7] = result;
+        let top: u32 = root_of(k[0]);
+        if (k[1] - WM_LBUTTONDOWN) % 3 == 0 && k[1] != WM_MOUSEMOVE && top != active && w_used[top] == 1 {
+          send(k[0], WM_MOUSEACTIVATE, handle_of(top), pair(k[7], k[1]), 3);
+        } else {
+          step = 5;
+        }
+      }
+      3 => {
+        k[9] = result;
+        if result == 1 || result == 2 { api1(SetForegroundWindow, handle_of(root_of(k[0])), 4); } else { step = 4; }
+      }
+      4 => { step = k[9] == 2 || k[9] == 4 ? 0 : 5; }
+      5 => { send(k[0], WM_SETCURSOR, handle_of(k[0]), pair(k[7], k[1]), 6); }
+      6 => {
+        let w: u32 = k[0];
+        if w_used[w] == 0 { step = 0; return; }
+        if k[7] == 1 {
+          k[3] = pair(k[5] - origin_x(w), k[6] - origin_y(w));
+        } else {
+          k[1] = k[1] - 0x160;
+          k[2] = k[7];
+          k[3] = pair(k[5], k[6]);
+        }
+        // The second of two quick presses at one place, for windows that want to know.
+        let b: u32 = k[1] >= WM_MOUSEMOVE ? k[1] - WM_LBUTTONDOWN : k[1] - 0xA1;
+        if b < 9 && b % 3 == 0 {
+          if takes == 1 {
+            let quick: u1 = click_msg == k[1] && click_w == w && k[4] - click_time <= 500 && k[5] - click_x + 2 < 5 && k[6] - click_y + 2 < 5;
+            click_msg = quick == 1 ? 0 : k[1];
+            click_w = w;
+            click_time = k[4];
+            click_x = k[5];
+            click_y = k[6];
+            if quick == 1 && (k[7] != 1 || c_style[w_class[w]][3] == 1) { k[1] = k[1] + 2; }
+          }
+        }
+        step = wanted(w, k[1]) == 1 ? 9 : 0;
+      }
+      _ => {
+        let p: u32 = arg(0);
+        p32(p, handle_of(k[0]));
+        p32(p + 4, k[1]);
+        p32(p + 8, k[2]);
+        p32(p + 12, k[3]);
+        p32(p + 16, k[4]);
+        p32(p + 20, k[5]);
+        p32(p + 24, k[6]);
+        th_msg_time[thread] = k[4];
+        th_msg_at[thread] = pair(k[5], k[6]);
+        give(k[1] == WM_QUIT && peek == 0 ? 0 : 1);
+      }
+    }
+  }
+  reg click_msg: u32;
+  reg click_w: u32;
+  reg click_time: u32;
+  reg click_x: u32;
+  reg click_y: u32;
+  proc take_button(msg: u32) {
+    let b: u32 = msg - WM_LBUTTONDOWN;
+    let v: u32 = b < 3 ? 1 : (b < 6 ? 2 : 4);
+    key_is[v] = b % 3 == 0;
+  }
+  proc take_key(i: u32) {
+    let v: u32 = zext(PC_VK[e_a[i]], 32);
+    key_is[v] = e_b[i][0] == 0;
+    key_is[plain_vk(v)] = e_b[i][0] == 0;
+  }
+  // The message for a key: the one of the system's own while Alt is held down, or when no window has the keys.
+  proc key_message(i: u32, w: u32) {
+    let v: u32 = zext(PC_VK[e_a[i]], 32);
+    let s: u32 = zext(PC_SCAN[e_a[i]], 32);
+    let alt: u1 = key_is[18] | (v == 164 || v == 165);
+    let system: u1 = (alt == 1 && key_is[17] == 0) || v == 121 || focus == 0;
+    let up: u1 = e_b[i][0];
+    k[1] = (system == 1 ? WM_SYSKEYDOWN : WM_KEYDOWN) + zext(up, 32);
+    k[2] = plain_vk(v);
+    k[3] = cat(up, up | e_b[i][1], alt & system, 4'd0, s[7], 1'd0, s[6:0], 16'd1);
+  }
+  proc translate() {
+    let p: u32 = arg(0);
+    let msg: u32 = g32(p + 4);
+    if msg != WM_KEYDOWN && msg != WM_SYSKEYDOWN { give(msg == WM_KEYUP || msg == WM_KEYUP + 4 ? 1 : 0); return; }
+    char_of(g32(p + 8));
+    if got != 0 { post(thread, win_of(g32(p)), msg + 2, got, g32(p + 12)); }
+    give(1);
+  }
+  proc char_of(v: u32) {       // got: what key v types, with the keys that are held down
+    got = 0;
+    for i: u32 in 0..PC_KEYS {
+      if got == 0 && zext(PC_VK[i], 32) == v && PC_TYPES[i] != 0 {
+        let letter: u1 = v >= 65 && v <= 90;
+        let big: u1 = letter == 1 ? key_is[16] ^ caps : key_is[16];
+        got = zext(big == 1 ? PC_SHIFTED[i] : PC_TYPES[i], 32);
+        if key_is[17] == 1 { got = letter == 1 ? v - 64 : (v == 13 ? 10 : (v == 219 ? 27 : (v == 221 ? 29 : 0))); }
+      }
+    }
+  }
+
+  // ----- what Windows does with a message ---------------------------------------------------------------------------
+
+  proc default_window() {
+    let w: u32 = win_of(arg(0));
+    let msg: u32 = arg(1);
+    let wp: u32 = arg(2);
+    let lp: u32 = arg(3);
+    match msg {
+      WM_NCCREATE => {
+        let title: u32 = g32(lp + 36);
+        load_text(0, title < 65536 ? 0 : title, wide);     // a number names a picture
+        set_window_text(w, 0);
+        give(1);
+      }
+      WM_SETTEXT => {
+        if step == 0 {
+          load_text(0, lp, wide);
+          set_window_text(w, 0);
+          if w_cy[w] >= 16 && w_seen[w] == 1 { send(w, WM_NCPAINT, 1, 0, 1); } else { give(1); }
+        } else {
+          give(1);
+        }
+      }
+      WM_GETTEXT => {
+        window_text(0, w);
+        store_text(0, lp, wp, wide);
+        give(wp == 0 ? 0 : min(tn[0], wp - 1));
+      }
+      WM_GETTEXTLENGTH => { window_text(0, w); give(tn[0]); }
+      WM_NCPAINT | WM_NCACTIVATE => {
+        if msg == WM_NCACTIVATE { give_after_frame = 1; }
+        paint_frame(w, msg == WM_NCACTIVATE ? wp[0] : active == w);
+      }
+      WM_ERASEBKGND | 0x26 | 0x27 => {
+        let b: u32 = c_brush[w_class[w]];
+        if b == 0 || msg != WM_ERASEBKGND { give(0); return; }
+        if step == 0 {
+          take_block(16);
+          k[0] = got;
+          put_rect(got, 0, 0, w_cw[w], w_ch[w]);
+          ask_v[0] = wp;
+          ask_v[1] = got;
+          ask_v[2] = b;
+          ask_api(FillRect, 3, 1);
+        } else {
+          free_block_at(k[0]);
+          give(1);
+        }
+      }
+      WM_PAINT => {
+        match step {
+          0 => {
+            take_block(64);
+            k[0] = got;
+            api2(BeginPaint, arg(0), got, 1);
+          }
+          1 => { api2(EndPaint, arg(0), k[0], 2); }
+          _ => {
+            free_block_at(k[0]);
+            give(0);
+          }
+        }
+      }
+      WM_CLOSE => { if step == 0 { api1(DestroyWindow, arg(0), 1); } else { give(0); } }
+      WM_ACTIVATE => { if step == 0 && wp[15:0] != 0 && style(w, WS_MINIMIZE) == 0 { api1(SetFocus, arg(0), 1); } else { give(0); } }
+      WM_SETREDRAW => {
+        w_still[w] = wp == 0;
+        give(0);
+      }
+      WM_SETCURSOR => {
+        if step == 0 && style(w, WS_CHILD) == 1 && w_parent[w] != 0 {
+          send(w_parent[w], msg, wp, lp, 1);
+          return;
+        }
+        if step == 1 && result != 0 { give(result); return; }
+        if lp[15:0] == 1 {
+          let c: u32 = c_cursor[w_class[win_of(wp)]];
+          if c != 0 { cursor = c; }
+        } else {
+          cursor = 0x10003;
+        }
+        give(0);
+      }
+      WM_MOUSEACTIVATE => {
+        if step == 0 && style(w, WS_CHILD) == 1 && w_parent[w] != 0 { send(w_parent[w], msg, wp, lp, 1); return; }
+        give(step == 1 && result != 0 ? result : 1);
+      }
+      WM_NCHITTEST => { give(part_at(w, s16_of(lp), s16_of(lp >> 16))); }
+      WM_GETMINMAXINFO => { give(0); }
+      WM_WINDOWPOSCHANGED => {
+        let how: u32 = g32(lp + 24);
+        if step == 0 && how[12] == 0 {
+          send(w, WM_MOVE, 0, pair(w_x[w] + w_cx[w], w_y[w] + w_cy[w]), 1);
+        } else if step < 2 && how[11] == 0 {
+          send(w, WM_SIZE, style(w, WS_MAXIMIZE) == 1 ? 2 : 0, pair(w_cw[w], w_ch[w]), 2);
+        } else {
+          give(0);
+        }
+      }
+      0xA1 => {                        // the left button, pressed on what is around the window's own area
+        if step != 0 { give(0); return; }
+        match wp {
+          20 => { send(w, WM_SYSCOMMAND, 0xF060, lp, 1); }
+          8 => { send(w, WM_SYSCOMMAND, 0xF020, lp, 1); }
+          9 => { send(w, WM_SYSCOMMAND, style(w, WS_MAXIMIZE) == 1 ? 0xF120 : 0xF030, lp, 1); }
+          5 => { send(w, WM_SYSCOMMAND, 0xF095, lp, 1); }
+          _ => { give(0); }
+        }
+      }
+      0xA3 => { if step == 0 && wp == 2 && w_style[w][16] == 1 { send(w, WM_SYSCOMMAND, style(w, WS_MAXIMIZE) == 1 ? 0xF120 : 0xF030, lp, 1); } else { give(0); } }
+      WM_SYSCOMMAND => {
+        if step != 0 { give(0); return; }
+        match wp & 0xFFF0 {
+          0xF060 => { send(w, WM_CLOSE, 0, 0, 1); }
+          0xF020 => { api2(ShowWindow, arg(0), 6, 1); }
+          0xF030 => { api2(ShowWindow, arg(0), 3, 1); }
+          0xF120 => { api2(ShowWindow, arg(0), 9, 1); }
+          0xF090 | 0xF100 => { if has_bar(w) == 1 { api2(TrackMenuBar, arg(0), wp[3:0] == 5 ? 0 : lp, 1); } else { give(0); } }
+          _ => { give(0); }
+        }
+      }
+      WM_SYSKEYDOWN => {
+        if step == 0 && wp == 115 && lp[29] == 1 { post(thread, root_of(w), WM_SYSCOMMAND, 0xF060, 0); }
+        alt_alone = wp == 18 || wp == 121;
+        give(0);
+      }
+      0x105 => {                       // Alt or F10 was let go, and nothing else pressed meanwhile: the menu's turn
+        if step == 0 && alt_alone == 1 && (wp == 18 || wp == 121) {
+          alt_alone = 0;
+          send(root_of(w), WM_SYSCOMMAND, 0xF100, 0, 1);
+        } else {
+          give(0);
+        }
+      }
+      WM_SYSCHAR => { if step == 0 && wp != 32 { send(root_of(w), WM_SYSCOMMAND, 0xF100, wp, 1); } else { give(0); } }
+      0x11 | 0x13 => { give(1); }      // may the computer be turned off; may the window be opened
+      0x7F => { give(0); }
+      WM_MOUSEWHEEL => { if step == 0 && style(w, WS_CHILD) == 1 { send(w_parent[w], msg, wp, lp, 1); } else { give(0); } }
+      0x133 | 0x134 => { give(brush_of_colour(5, wp)); }
+      0x132 | 0x135 | 0x136 | 0x138 => { give(brush_of_colour(15, wp)); }
+      0x137 => { give(brush_of_colour(0, wp)); }
+      _ => { give(0); }
+    }
+  }
+  reg give_after_frame: u1;
+  reg alt_alone: u1;
+  reg cursor: u32 = 0x10003;
+  reg cursor_shown: u32;       // how often it was asked for
+  fn s16_of(v: u32) -> u32 { return sext(v[15:0], 32); }
+  // Which part of window w is at a place of the screen, by the numbers that WM_NCHITTEST gives back.
+  fn part_at(w: u32, x: u32, y: u32) -> u32 {
+    let dx: u32 = x - w_ax[w];
+    let dy: u32 = y - w_ay[w];
+    if dx >= w_w[w] || dy >= w_h[w] { return 0; }
+    if dx - w_cx[w] < w_cw[w] && dy - w_cy[w] < w_ch[w] { return 1; }
+    let e: u32 = edge_of(w_style[w], w_ex[w]);
+    let head: u32 = head_of(w_style[w], w_ex[w], 0);
+    if dy >= e && dy < e + head {
+      let from_right: u32 = w_w[w] - e - dx;
+      if w_style[w][19] == 1 {
+        if from_right < 19 { return 20; }
+        if w_style[w][16] == 1 && from_right < 35 { return 9; }
+        if w_style[w][17] == 1 && from_right < 51 { return 8; }
+      }
+      return 2;
+    }
+    if has_bar(w) == 1 && dy >= e + head && dy < e + head + BAR { return 5; }
+    if dx >= w_cx[w] + w_cw[w] && dy >= w_cy[w] && dx < w_w[w] - e { return 7; }
+    if dy >= w_cy[w] + w_ch[w] && dy < w_h[w] - e { return 6; }
+    return 18;
+  }
+}

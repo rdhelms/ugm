@@ -1,0 +1,920 @@
+// The library user32: window classes, windows, where they lie on the screen, and which one is active.
+
+extend windows_pc {
+  const WM_CREATE: u32 = 0x01;
+  const WM_DESTROY: u32 = 0x02;
+  const WM_MOVE: u32 = 0x03;
+  const WM_SIZE: u32 = 0x05;
+  const WM_ACTIVATE: u32 = 0x06;
+  const WM_SETFOCUS: u32 = 0x07;
+  const WM_KILLFOCUS: u32 = 0x08;
+  const WM_ENABLE: u32 = 0x0A;
+  const WM_SETREDRAW: u32 = 0x0B;
+  const WM_SETTEXT: u32 = 0x0C;
+  const WM_GETTEXT: u32 = 0x0D;
+  const WM_GETTEXTLENGTH: u32 = 0x0E;
+  const WM_PAINT: u32 = 0x0F;
+  const WM_CLOSE: u32 = 0x10;
+  const WM_QUIT: u32 = 0x12;
+  const WM_ERASEBKGND: u32 = 0x14;
+  const WM_SHOWWINDOW: u32 = 0x18;
+  const WM_ACTIVATEAPP: u32 = 0x1C;
+  const WM_SETCURSOR: u32 = 0x20;
+  const WM_MOUSEACTIVATE: u32 = 0x21;
+  const WM_GETMINMAXINFO: u32 = 0x24;
+  const WM_SETFONT: u32 = 0x30;
+  const WM_GETFONT: u32 = 0x31;
+  const WM_WINDOWPOSCHANGING: u32 = 0x46;
+  const WM_WINDOWPOSCHANGED: u32 = 0x47;
+  const WM_DISPLAYCHANGE: u32 = 0x7E;
+  const WM_NCCREATE: u32 = 0x81;
+  const WM_NCDESTROY: u32 = 0x82;
+  const WM_NCHITTEST: u32 = 0x84;
+  const WM_NCPAINT: u32 = 0x85;
+  const WM_NCACTIVATE: u32 = 0x86;
+  const WM_GETDLGCODE: u32 = 0x87;
+  const WM_KEYDOWN: u32 = 0x100;
+  const WM_KEYUP: u32 = 0x101;
+  const WM_CHAR: u32 = 0x102;
+  const WM_SYSKEYDOWN: u32 = 0x104;
+  const WM_SYSCHAR: u32 = 0x106;
+  const WM_INITDIALOG: u32 = 0x110;
+  const WM_COMMAND: u32 = 0x111;
+  const WM_SYSCOMMAND: u32 = 0x112;
+  const WM_TIMER: u32 = 0x113;
+  const WM_HSCROLL: u32 = 0x114;
+  const WM_VSCROLL: u32 = 0x115;
+  const WM_CTLCOLOR: u32 = 0x132;      // to 0x138: message box, edit, list, button, dialog, scroll bar, static
+  const WM_MOUSEMOVE: u32 = 0x200;
+  const WM_LBUTTONDOWN: u32 = 0x201;
+  const WM_LBUTTONUP: u32 = 0x202;
+  const WM_MOUSEWHEEL: u32 = 0x20A;
+
+  const WS_POPUP: u32 = 31;            // bits of a window's style
+  const WS_CHILD: u32 = 30;
+  const WS_MINIMIZE: u32 = 29;
+  const WS_VISIBLE: u32 = 28;
+  const WS_DISABLED: u32 = 27;
+  const WS_CLIPCHILDREN: u32 = 25;
+  const WS_MAXIMIZE: u32 = 24;
+  const WS_BORDER: u32 = 23;
+  const WS_DLGFRAME: u32 = 22;
+  const WS_THICKFRAME: u32 = 18;
+
+  // ----- classes ----------------------------------------------------------------------------------------------------
+
+  const CLASSES_N: u32 = 128;
+  mem c_name: u32[CLASSES_N];          // the sum of its name, or 0
+  mem c_proc: u32[CLASSES_N];
+  mem c_style: u32[CLASSES_N];
+  mem c_extra: u32[CLASSES_N];         // bytes that each of its windows has more, and those of its own
+  mem c_own: u32[CLASSES_N];
+  mem c_module: u32[CLASSES_N];
+  mem c_icon: u32[CLASSES_N];
+  mem c_cursor: u32[CLASSES_N];
+  mem c_brush: u32[CLASSES_N];
+  mem c_menu: u32[CLASSES_N];
+  mem c_text: u32[CLASSES_N];          // the name, with 16 bits a character
+  reg classes_n: u32;
+  // Windows' own classes; the numbers of their windows' functions follow ButtonWindow.
+  const KINDS: u32 = 8;
+  const KIND_NAMES: u8[53] = ["Button Static Edit ListBox ComboBox ScrollBar #32770 "];
+  fn api_at(n: u16) -> u32 { return GATE + (zext(n, 32) << 5); }
+  proc make_classes() {
+    var a: u32 = 0;
+    for i: u32 in 0..KINDS - 1 {
+      tn[0] = 0;
+      for j: u32 in 0..16 { if KIND_NAMES[a] != 32 { add_char(0, zext(KIND_NAMES[a], 16)); a = a + 1; } }
+      a = a + 1;
+      note_class(i);
+      c_proc[i] = api_at(i == 6 ? DefDlgProc : ButtonWindow + i[15:0]);
+      c_style[i] = 8;
+      c_extra[i] = i == 6 ? 30 : 0;
+      c_cursor[i] = 0x10003;
+      c_brush[i] = i == 6 ? 16 : 0;
+    }
+    classes_n = KINDS - 1;
+  }
+  proc note_class(i: u32) {            // class i has the name in text 0
+    c_name[i] = text_sum(0);
+    own_room(tn[0] * 2 + 2);
+    c_text[i] = got;
+    store_text(0, got, TEXT, 1);
+  }
+  // The class that p names: the address of a name, or its atom. CLASSES_N: there is none.
+  proc find_class(p: u32) {
+    var v: u32 = 0;
+    if p < 0x10000 {
+      // The numbers that dialogs' templates have for Windows' own classes.
+      if p == 0x8002 { got = 6; return; }
+      if p >= 0x80 && p < 0x86 { got = p == 0x80 ? 0 : (p == 0x81 ? 2 : (p == 0x82 ? 1 : (p == 0x83 ? 3 : (p == 0x84 ? 5 : 4)))); return; }
+      if p >= 0xC000 && p - 0xC000 < ATOMS { v = atom[p - 0xC000]; }
+    } else {
+      load_text(0, p, wide);
+      v = text_sum(0);
+    }
+    got = CLASSES_N;
+    for i: u32 in 0..CLASSES_N { if i < classes_n && v != 0 { if c_name[i] == v { got = i; } } }
+  }
+  proc register_class() {
+    let p: u32 = arg(0) + (call == RegisterClassEx ? 4 : 0);
+    let name: u32 = g32(p + 36);
+    find_class(name);
+    if got < CLASSES_N && got >= KINDS - 1 { fail(0, 1410); return; }
+    var i: u32 = classes_n;
+    for j: u32 in 0..CLASSES_N { if j < classes_n && i == classes_n && c_name[j] == 0 { i = j; } }
+    if i == CLASSES_N { fail(0, ERR_MEMORY); return; }
+    if name < 0x10000 { tn[0] = 0; add_char(0, 35); add_number(0, name, 1); } else { load_text(0, name, wide); }
+    note_class(i);
+    if i == classes_n { classes_n = i + 1; }
+    c_style[i] = g32(p);
+    c_proc[i] = g32(p + 4);
+    c_own[i] = g32(p + 8);
+    c_extra[i] = g32(p + 12);
+    c_module[i] = g32(p + 16);
+    c_icon[i] = g32(p + 20);
+    c_cursor[i] = g32(p + 24);
+    c_brush[i] = g32(p + 28);
+    c_menu[i] = g32(p + 32);
+    make_atom(0);
+    give(got);
+  }
+  proc class_info() {
+    find_class(arg(1));
+    if got == CLASSES_N { fail(0, 1411); return; }
+    let i: u32 = got;
+    let p: u32 = arg(2) + (call == GetClassInfoEx ? 4 : 0);
+    p32(p, c_style[i]);
+    p32(p + 4, c_proc[i]);
+    p32(p + 8, c_own[i]);
+    p32(p + 12, c_extra[i]);
+    p32(p + 16, c_module[i]);
+    p32(p + 20, c_icon[i]);
+    p32(p + 24, c_cursor[i]);
+    p32(p + 28, c_brush[i]);
+    p32(p + 32, c_menu[i]);
+    p32(p + 36, arg(1));
+    give(1);
+  }
+
+  // ----- windows ----------------------------------------------------------------------------------------------------
+
+  const WINDOWS: u32 = 512;            // 0 is the desktop, on which all others lie
+  mem w_used: u1[WINDOWS];
+  mem w_class: u32[WINDOWS];
+  mem w_parent: u32[WINDOWS];
+  mem w_owner: u32[WINDOWS];
+  mem w_style: u32[WINDOWS];
+  mem w_ex: u32[WINDOWS];
+  mem w_x: u32[WINDOWS];               // where it is in its parent's own area
+  mem w_y: u32[WINDOWS];
+  mem w_w: u32[WINDOWS];
+  mem w_h: u32[WINDOWS];
+  mem w_proc: u32[WINDOWS];
+  mem w_id: u32[WINDOWS];              // a child's number, or the menu
+  mem w_user: u32[WINDOWS];
+  mem w_module: u32[WINDOWS];
+  mem w_thread: u32[WINDOWS];
+  mem w_text: u32[WINDOWS];            // a block with its text, 16 bits a character, or 0
+  mem w_extra: u32[WINDOWS];           // a block with what the class asked for
+  mem w_font: u32[WINDOWS];
+  mem w_level: u32[WINDOWS];           // a window with a higher number lies over one with a lower
+  mem w_a: u32[WINDOWS * 8];           // what a window of one of Windows' own classes keeps
+  mem w_rest: u32[WINDOWS * 4];        // where it lay before it filled the screen
+  // What is found from these: where it lies on the screen, where its own area begins in it, and whether it is seen.
+  mem w_ax: u32[WINDOWS];
+  mem w_ay: u32[WINDOWS];
+  mem w_cx: u32[WINDOWS];
+  mem w_cy: u32[WINDOWS];
+  mem w_cw: u32[WINDOWS];
+  mem w_ch: u32[WINDOWS];
+  mem w_seen: u1[WINDOWS];
+  // What is to be drawn anew of its own area: from the left and the upper edge to the right and the lower.
+  mem w_dirty: u32[WINDOWS * 4];
+  mem w_erase: u1[WINDOWS];            // its background as well
+  mem w_frame: u1[WINDOWS];            // and what is around its own area
+  mem w_still: u1[WINDOWS];            // it asked not to be drawn
+  reg level_top: u32 = 0x40000000;
+  reg level_low: u32 = 0x40000000;
+  reg active: u32;                     // the windows' numbers, 0: none
+  reg focus: u32;
+  reg capture: u32;
+  reg stamp: u32;                      // counts the changes of where windows lie, and of what is cut off in drawing
+  fn handle_of(w: u32) -> u32 { return w == 0 ? 0 : 0x10010 + (w << 4); }
+  // The window that a handle names, or 0; the desktop has no other handle than 0x10010.
+  fn win_of(h: u32) -> u32 {
+    let i: u32 = (h - 0x10010) >> 4;
+    return h[3:0] == 0 && h >= 0x10010 && i < WINDOWS && w_used[i[8:0]] == 1 ? i : 0;
+  }
+  fn style(w: u32, b: u32) -> u1 { return (w_style[w] >> b[4:0])[0]; }
+  fn root_of(w: u32) -> u32 {          // the window on the desktop that it belongs to
+    var v: u32 = w;
+    for i: u32 in 0..32 { if style(v, WS_CHILD) == 1 && w_parent[v] != 0 { v = w_parent[v]; } }
+    return v;
+  }
+  fn smin(a: u32, b: u32) -> u32 { return slt(a, b) == 1 ? a : b; }
+  fn smax(a: u32, b: u32) -> u32 { return slt(a, b) == 1 ? b : a; }
+  fn half(v: u32) -> u32 { return sar(v, 1); }
+
+  // How wide a window's edge is, and how high what is above its own area (cat of 16 bits each).
+  const CAPTION: u32 = 19;
+  const BAR: u32 = 19;                 // a menu's bar
+  fn edge_of(s: u32, ex: u32) -> u32 {
+    let e: u32 = s[18] == 1 ? 4 : (s[22] == 1 || ex[0] == 1 ? 3 : (s[23] == 1 ? 1 : 0));
+    return e + (ex[9] == 1 ? 2 : 0) + (ex[17] == 1 ? 1 : 0);
+  }
+  fn head_of(s: u32, ex: u32, menu: u1) -> u32 {
+    return (s[23:22] == 3 ? (ex[7] == 1 ? 16 : CAPTION) : 0) + (menu == 1 ? BAR : 0);
+  }
+  fn has_bar(w: u32) -> u1 { return style(w, WS_CHILD) == 0 && w_id[w] != 0; }
+
+  // Finds where every window lies. To be called whenever one is made, moved, shown, hidden or taken away.
+  proc place_windows() {
+    stamp = stamp + 1;
+    w_ax[0] = 0;
+    w_ay[0] = 0;
+    w_cx[0] = 0;
+    w_cy[0] = 0;
+    w_w[0] = screen_w;
+    w_h[0] = screen_h;
+    w_cw[0] = screen_w;
+    w_ch[0] = screen_h;
+    w_seen[0] = 1;
+    // A parent has a lower level of nesting than its children, not always a lower number.
+    for i: u32 in 1..WINDOWS {
+      if w_used[i] == 1 {
+        // The height that a box whose list opens is given is that with its list open.
+        if w_class[i] == 4 && w_style[i][1] == 1 { look_of(w_font[i] == 0 ? object_handle(14) : w_font[i]); w_h[i] = lk_rise[got] + lk_fall[got] + 8; }
+        let e: u32 = edge_of(w_style[i], w_ex[i]);
+        let top: u32 = e + head_of(w_style[i], w_ex[i], has_bar(i));
+        w_cx[i] = e;
+        w_cy[i] = top;
+        w_cw[i] = w_w[i] > e * 2 ? w_w[i] - e * 2 : 0;
+        w_ch[i] = w_h[i] > top + e ? w_h[i] - top - e : 0;
+        scroll_bars(i);
+      }
+    }
+    for i: u32 in 1..WINDOWS {
+      if w_used[i] == 1 {
+        var x: u32 = w_x[i];
+        var y: u32 = w_y[i];
+        var seen: u1 = style(i, WS_VISIBLE);
+        var v: u32 = w_parent[i];
+        for j: u32 in 0..32 {
+          if v != 0 {
+            x = x + w_x[v] + w_cx[v];
+            y = y + w_y[v] + w_cy[v];
+            seen = seen & style(v, WS_VISIBLE) & ~style(v, WS_MINIMIZE);
+            v = w_parent[v];
+          }
+        }
+        w_ax[i] = x;
+        w_ay[i] = y;
+        w_seen[i] = seen & ~style(i, WS_MINIMIZE);
+      }
+    }
+    view_whole = 1;
+  }
+  proc scroll_bars(w: u32) {           // the place of standard scroll bars is taken from the window's own area
+    if w_style[w][21] == 1 && w_cw[w] > 16 { w_cw[w] = w_cw[w] - 16; }
+    if w_style[w][20] == 1 && w_ch[w] > 16 { w_ch[w] = w_ch[w] - 16; }
+  }
+
+  // The window drawn over others at that place of the screen, from the top. 0: the desktop.
+  fn over(a: u32, b: u32) -> u1 {      // of two windows with one parent, a lies over b
+    if w_ex[a][3] != w_ex[b][3] { return w_ex[a][3]; }
+    return w_level[a] > w_level[b];
+  }
+  fn child_at(p: u32, x: u32, y: u32, all: u1) -> u32 {
+    var best: u32 = 0;
+    for i: u32 in 1..WINDOWS {
+      if w_used[i] == 1 {
+        if w_parent[i] == p && style(i, WS_VISIBLE) == 1 && (all == 1 || (style(i, WS_DISABLED) == 0 && !(w_class[i] == 1 && w_ex[i][5] == 1))) {
+          if x - w_ax[i] < w_w[i] && y - w_ay[i] < w_h[i] {
+            if best == 0 || over(i, best) == 1 { best = i; }
+          }
+        }
+      }
+    }
+    return best;
+  }
+  fn window_at(x: u32, y: u32) -> u32 {
+    var w: u32 = child_at(0, x, y, 0);
+    for d: u32 in 0..16 {
+      if w == 0 { return 0; }
+      if x - w_ax[w] - w_cx[w] >= w_cw[w] || y - w_ay[w] - w_cy[w] >= w_ch[w] { return w; }
+      let c: u32 = child_at(w, x, y, 0);
+      // A text that is only shown lets the mouse through to what is under it.
+      if c == 0 { return w; }
+      if w_class[c] == 1 && w_style[c][8] == 0 { return w; }
+      w = c;
+    }
+    return w;
+  }
+
+  // ----- what is to be drawn anew -----------------------------------------------------------------------------------
+
+  proc clean(w: u32) {
+    for i: u32 in 0..4 { w_dirty[(w << 2) + i] = 0; }
+    w_erase[w] = 0;
+  }
+  fn is_dirty(w: u32) -> u1 { return w_dirty[(w << 2) + 2] != 0; }
+  // Adds a part of window w's own area to what is to be drawn.
+  proc soil(w: u32, l: u32, u: u32, rr: u32, b: u32, erase: u1) {
+    let x: u32 = smax(l, 0);
+    let y: u32 = smax(u, 0);
+    let x2: u32 = smin(rr, w_cw[w]);
+    let y2: u32 = smin(b, w_ch[w]);
+    if slt(x, x2) == 0 || slt(y, y2) == 0 { return; }
+    let d: u32 = w << 2;
+    if w_dirty[d + 2] == 0 {
+      w_dirty[d] = x;
+      w_dirty[d + 1] = y;
+      w_dirty[d + 2] = x2;
+      w_dirty[d + 3] = y2;
+    } else {
+      w_dirty[d] = min(w_dirty[d], x);
+      w_dirty[d + 1] = min(w_dirty[d + 1], y);
+      w_dirty[d + 2] = max(w_dirty[d + 2], x2);
+      w_dirty[d + 3] = max(w_dirty[d + 3], y2);
+    }
+    if erase == 1 { w_erase[w] = 1; }
+    look = 1;
+  }
+  // A part of the screen has to be drawn anew by whatever lies there.
+  proc expose(l: u32, u: u32, rr: u32, b: u32) {
+    for i: u32 in 1..WINDOWS {
+      if w_used[i] == 1 && w_seen[i] == 1 {
+        if slt(l, w_ax[i] + w_w[i]) == 1 && slt(w_ax[i], rr) == 1 && slt(u, w_ay[i] + w_h[i]) == 1 && slt(w_ay[i], b) == 1 {
+          let x: u32 = w_ax[i] + w_cx[i];
+          let y: u32 = w_ay[i] + w_cy[i];
+          soil(i, l - x, u - y, rr - x, b - y, 1);
+          if w_cy[i] != 0 { w_frame[i] = 1; }
+        }
+      }
+    }
+    // The desktop itself is drawn at once.
+    paint_desktop(l, u, rr, b);
+  }
+
+  // ----- calls: the program's functions for windows -----------------------------------------------------------------
+
+  // The function of window w, as a call with `wide` texts meets it.
+  fn proc_of(w: u32) -> u32 {
+    let p: u32 = w_proc[w];
+    return p - GATE < 0x10000 ? cat(p[31:5], wide, 4'd0) : p;
+  }
+  // A message to window w; the call goes on with the step `then`, when `result` is what its function gave back.
+  proc send(w: u32, msg: u32, wp: u32, lp: u32, then: u8) {
+    if w == 0 || w_used[w] == 0 {
+      result = 0;
+      step = then;
+      return;
+    }
+    if w_thread[w] != thread && th_state[w_thread[w]] != TH_NONE && th_state[w_thread[w]] != TH_ENDED {
+      send_far(w, msg, wp, lp, then);
+      return;
+    }
+    ask_v[0] = handle_of(w);
+    ask_v[1] = msg;
+    ask_v[2] = wp;
+    ask_v[3] = lp;
+    ask(proc_of(w), 4, then);
+  }
+  // Another of the functions of Windows, with the first n values of ask_v.
+  proc ask_api(f: u16, n: u32, then: u8) { ask(api_at(f) + (wide == 1 ? 16 : 0), n, then); }
+  proc api1(f: u16, a: u32, then: u8) { ask_v[0] = a; ask_api(f, 1, then); }
+  proc api2(f: u16, a: u32, b: u32, then: u8) { ask_v[0] = a; ask_v[1] = b; ask_api(f, 2, then); }
+  fn pair(a: u32, b: u32) -> u32 { return cat(b[15:0], a[15:0]); }
+
+  proc set_window_text(w: u32, s: u32) {       // text s
+    if w_text[w] != 0 { free_block_at(w_text[w]); }
+    take_block((tn[s] + 1) << 1);
+    w_text[w] = got;
+    store_text(s, got, TEXT, 1);
+  }
+  proc window_text(s: u32, w: u32) { load_text(s, w_text[w], 1); }
+
+  proc create_window() {
+    match step {
+      0 => {
+        find_class(arg(1));
+        if got == CLASSES_N { fail(0, 1407); return; }
+        let c: u32 = got;
+        var w: u32 = 0;
+        for i: u32 in 1..WINDOWS { if w == 0 && w_used[i] == 0 { w = i; } }
+        if w == 0 { fail(0, ERR_MEMORY); return; }
+        var s: u32 = arg(3);
+        var ex: u32 = arg(0);
+        if s[31:30] == 0 { s = s | 0x04C00000; }
+        if s[31:30] != 1 { s = s | 0x04000000; }
+        if s[23:22] == 3 || s[18] == 1 { ex = ex | 0x100; }
+        let up: u32 = win_of(arg(8));
+        if s[30] == 1 && up == 0 { fail(0, 1406); return; }
+        w_used[w] = 1;
+        w_class[w] = c;
+        w_parent[w] = s[30] == 1 ? up : 0;
+        w_owner[w] = s[30] == 1 ? 0 : (up == 0 ? 0 : root_of(up));
+        w_style[w] = s & 0xEFFFFFFF;
+        w_ex[w] = ex;
+        w_x[w] = arg(4) == 0x80000000 ? 0 : arg(4);
+        w_y[w] = arg(4) == 0x80000000 || arg(5) == 0x80000000 ? 0 : arg(5);
+        w_w[w] = arg(6) == 0x80000000 ? (screen_w >> 2) * 3 : arg(6);
+        w_h[w] = arg(6) == 0x80000000 || arg(7) == 0x80000000 ? (screen_h >> 2) * 3 : arg(7);
+        if w_w[w][31] == 1 { w_w[w] = 0; }
+        if w_h[w][31] == 1 { w_h[w] = 0; }
+        w_proc[w] = c_proc[c];
+        w_id[w] = arg(9);
+        w_user[w] = 0;
+        w_module[w] = arg(10);
+        w_thread[w] = thread;
+        w_font[w] = 0;
+        w_text[w] = 0;
+        w_frame[w] = 0;
+        w_still[w] = 0;
+        w_extra[w] = 0;
+        clean(w);
+        for i: u32 in 0..8 { w_a[(w << 3) + i] = 0; }
+        level_top = level_top + 1;
+        level_low = level_low - 1;
+        w_level[w] = s[30] == 1 ? level_low : level_top;
+        if c_extra[c] != 0 {
+          take_block(c_extra[c]);
+          w_extra[w] = got;
+          for i: u32 in 0..256 { if i < c_extra[c] { p8(w_extra[w] + i, 0); } }
+        }
+        place_windows();
+        k[0] = w;
+        // What it is made with, for the messages that say so.
+        take_block(48);
+        k[1] = got;
+        p32(got, arg(11));
+        p32(got + 4, arg(10));
+        p32(got + 8, arg(9));
+        p32(got + 12, arg(8));
+        p32(got + 16, w_h[w]);
+        p32(got + 20, w_w[w]);
+        p32(got + 24, w_y[w]);
+        p32(got + 28, w_x[w]);
+        p32(got + 32, s);
+        p32(got + 36, arg(2));
+        p32(got + 40, arg(1));
+        p32(got + 44, ex);
+        if s[30] == 0 && w_id[w] == 0 && c_menu[c] != 0 {
+          ask_v[0] = c_module[c];
+          ask_v[1] = c_menu[c];
+          ask_api(LoadMenu, 2, 1);
+        } else {
+          result = 0;
+          step = 1;
+        }
+      }
+      1 => {
+        if result != 0 { w_id[k[0]] = result; place_windows(); }
+        send(k[0], WM_NCCREATE, 0, k[1], 2);
+      }
+      2 => {
+        if result == 0 {
+          drop_window(k[0]);
+          free_block_at(k[1]);
+          give(0);
+          return;
+        }
+        send(k[0], WM_CREATE, 0, k[1], 3);
+      }
+      3 => {
+        free_block_at(k[1]);
+        if result == NEVER {
+          api1(DestroyWindow, handle_of(k[0]), 7);
+          return;
+        }
+        send(k[0], WM_SIZE, 0, pair(w_cw[k[0]], w_ch[k[0]]), 4);
+      }
+      4 => { send(k[0], WM_MOVE, 0, pair(w_x[k[0]] + w_cx[k[0]], w_y[k[0]] + w_cy[k[0]]), 5); }
+      5 => {
+        if arg(3)[WS_VISIBLE] == 1 && w_used[k[0]] == 1 {
+          api2(ShowWindow, handle_of(k[0]), arg(3)[WS_MAXIMIZE] == 1 ? 3 : (arg(3)[WS_MINIMIZE] == 1 ? 7 : 5), 6);
+        } else {
+          step = 6;
+        }
+      }
+      6 => { give(w_used[k[0]] == 1 ? handle_of(k[0]) : 0); }
+      _ => { give(0); }
+    }
+  }
+  proc drop_window(w: u32) {
+    if w_text[w] != 0 { free_block_at(w_text[w]); }
+    if w_extra[w] != 0 { free_block_at(w_extra[w]); }
+    w_used[w] = 0;
+    if focus == w { focus = 0; }
+    if active == w { active = 0; }
+    if capture == w { capture = 0; }
+    for i: u32 in 0..TIMERS { if tm_on[i] == 1 && tm_w[i] == w { tm_on[i] = 0; } }
+    for i: u32 in 0..POSTED { if q_on[i] == 1 && q_w[i] == w { q_on[i] = 0; } }
+    place_windows();
+  }
+  // Another window that can be active when w is no longer: its owner, or the one on top.
+  fn next_active(w: u32) -> u32 {
+    if w_owner[w] != 0 && w_seen[w_owner[w]] == 1 { return w_owner[w]; }
+    var best: u32 = 0;
+    for i: u32 in 1..WINDOWS {
+      if w_used[i] == 1 && i != w {
+        if w_parent[i] == 0 && w_seen[i] == 1 && style(i, WS_DISABLED) == 0 { if best == 0 || over(i, best) == 1 { best = i; } }
+      }
+    }
+    return best;
+  }
+  proc destroy_window() {
+    let w: u32 = k[0];
+    match step {
+      0 => {
+        k[0] = win_of(arg(0));
+        if k[0] == 0 { fail(0, 1400); return; }
+        if style(k[0], WS_VISIBLE) == 1 { api2(ShowWindow, arg(0), 0, 1); } else { step = 1; }
+      }
+      1 => { send(w, WM_DESTROY, 0, 0, 2); }
+      2 => {
+        // Its children, and the windows that it owns.
+        for i: u32 in 1..WINDOWS {
+          if w_used[i] == 1 && (w_parent[i] == w || w_owner[i] == w) {
+            api1(DestroyWindow, handle_of(i), 2);
+            return;
+          }
+        }
+        send(w, WM_NCDESTROY, 0, 0, 3);
+      }
+      _ => {
+        if w_used[w] == 1 { drop_window(w); }
+        give(1);
+      }
+    }
+  }
+
+  fn full(w: u32) -> u1 { return style(w, WS_MAXIMIZE); }
+  proc show_window() {
+    let w: u32 = win_of(arg(0));
+    let how: u32 = arg(1);
+    if w == 0 { fail(0, 1400); return; }
+    let was: u1 = style(w, WS_VISIBLE);
+    match step {
+      0 => {
+        k[0] = zext(was, 32);
+        if how == 0 {
+          if was == 0 { give(0); return; }
+          send(w, WM_SHOWWINDOW, 0, 0, 1);
+          return;
+        }
+        // Filling the screen, or no longer.
+        var size: u32 = 0;
+        let q: u32 = w << 2;
+        if how == 3 && full(w) == 0 {
+          w_rest[q] = w_x[w];
+          w_rest[q + 1] = w_y[w];
+          w_rest[q + 2] = w_w[w];
+          w_rest[q + 3] = w_h[w];
+          let e: u32 = w_cx[w];
+          w_x[w] = 0 - e;
+          w_y[w] = 0 - e;
+          w_w[w] = screen_w + e * 2;
+          w_h[w] = screen_h + e * 2;
+          w_style[w] = (w_style[w] | 0x01000000) & 0xDFFFFFFF;
+          size = 3;
+        } else if (how == 1 || how == 9) && w_style[w][WS_MAXIMIZE] == 1 {
+          w_x[w] = w_rest[q];
+          w_y[w] = w_rest[q + 1];
+          w_w[w] = w_rest[q + 2];
+          w_h[w] = w_rest[q + 3];
+          w_style[w] = w_style[w] & 0xFEFFFFFF;
+          size = 1;
+        }
+        if w_style[w][WS_MINIMIZE] == 1 && how != 2 && how != 6 && how != 7 { w_style[w] = w_style[w] & 0xDFFFFFFF; size = 1; }
+        if how == 2 || how == 6 || how == 7 { w_style[w] = w_style[w] | 0x20000000; size = 2; }
+        k[1] = size;
+        if was == 1 && size == 0 {
+          if how != 4 && how != 8 { step = 3; } else { give(1); }
+          return;
+        }
+        if was == 0 { send(w, WM_SHOWWINDOW, 1, 0, 2); } else { step = 2; }
+      }
+      1 => {
+        w_style[w] = w_style[w] & 0xEFFFFFFF;
+        place_windows();
+        expose(w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]);
+        if active == w || focus == w || (focus != 0 && root_of(focus) == w) {
+          let other: u32 = next_active(w);
+          if active == w && other != 0 { api1(SetActiveWindow, handle_of(other), 8); return; }
+          if active == w { active = 0; }
+          focus = 0;
+        }
+        step = 8;
+      }
+      2 => {
+        w_style[w] = w_style[w] | 0x10000000;
+        place_windows();
+        expose(w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]);
+        step = 3;
+      }
+      3 => {
+        if style(w, WS_CHILD) == 0 && how != 4 && how != 7 && how != 8 && active != w && w_ex[w][27] == 0 { api1(SetActiveWindow, arg(0), 4); } else { step = 4; }
+      }
+      4 => {
+        if w_frame[w] == 1 { w_frame[w] = 0; send(w, WM_NCPAINT, 1, 0, 5); } else { step = 5; }
+      }
+      5 => {
+        if w_erase[w] == 1 && w_seen[w] == 1 {
+          make_window_dc(w, 0);
+          k[2] = got;
+          w_erase[w] = 0;
+          send(w, WM_ERASEBKGND, got, 0, 6);
+        } else {
+          step = 7;
+        }
+      }
+      6 => {
+        drop_dc(k[2]);
+        if result == 0 { w_erase[w] = 1; }
+        step = 7;
+      }
+      7 => {
+        if k[1] != 0 { send(w, WM_SIZE, k[1] == 3 ? 2 : (k[1] == 2 ? 1 : 0), pair(w_cw[w], w_ch[w]), 8); } else { step = 8; }
+      }
+      _ => { give(k[0]); }
+    }
+  }
+
+  // The window becomes the active one, over the others of the desktop.
+  proc activate() {
+    let w: u32 = win_of(arg(0)) == 0 ? 0 : root_of(win_of(arg(0)));
+    let quiet: u32 = call == SetActiveWindow ? handle_of(k[0]) : 1;
+    match step {
+      0 => {
+        k[0] = active;
+        if w == active || (w != 0 && style(w, WS_DISABLED) == 1) {
+          if w == active && w != 0 && focus == 0 { api1(SetFocus, handle_of(w), 9); return; }
+          give(quiet);
+          return;
+        }
+        if active != 0 { send(active, WM_NCACTIVATE, 0, 0, 1); } else { step = 2; }
+      }
+      1 => { send(k[0], WM_ACTIVATE, 0, handle_of(w), 2); }
+      2 => {
+        active = w;
+        if w == 0 { give(quiet); return; }
+        level_top = level_top + 1;
+        w_level[w] = level_top;
+        // The windows that it owns stay over it.
+        for i: u32 in 1..WINDOWS { if w_used[i] == 1 && w_owner[i] == w && w_seen[i] == 1 { level_top = level_top + 1; w_level[i] = level_top; } }
+        place_windows();
+        if app_active == 0 {
+          app_active = 1;
+          send(w, WM_ACTIVATEAPP, 1, 0, 3);
+        } else {
+          step = 3;
+        }
+      }
+      3 => { send(w, WM_NCACTIVATE, 1, 0, 4); }
+      4 => { send(w, WM_ACTIVATE, 1, handle_of(k[0]), 5); }
+      5 => {
+        if active == w && (focus == 0 || root_of(focus) != w) { api1(SetFocus, handle_of(w), 9); } else { step = 9; }
+      }
+      _ => { give(quiet); }
+    }
+  }
+  reg app_active: u1;
+  proc set_focus() {
+    let w: u32 = win_of(arg(0));
+    match step {
+      0 => {
+        k[0] = focus;
+        if w == focus || (arg(0) != 0 && w == 0) { give(handle_of(focus)); return; }
+        if w != 0 && root_of(w) != active { api1(SetActiveWindow, handle_of(root_of(w)), 1); } else { step = 1; }
+      }
+      1 => {
+        k[0] = focus;
+        if focus == w { step = 3; return; }
+        focus = w;
+        if k[0] != 0 { send(k[0], WM_KILLFOCUS, handle_of(w), 0, 2); } else { step = 2; }
+      }
+      2 => { if w != 0 && focus == w { send(w, WM_SETFOCUS, handle_of(k[0]), 0, 3); } else { step = 3; } }
+      _ => { give(handle_of(k[0])); }
+    }
+  }
+
+  proc set_window_pos() {
+    let w: u32 = win_of(arg(0));
+    if w == 0 { fail(0, 1400); return; }
+    let p: u32 = k[0];
+    match step {
+      0 => {
+        take_block(28);
+        k[0] = got;
+        p32(got, arg(0));
+        p32(got + 4, arg(1));
+        p32(got + 8, arg(6)[1] == 1 ? w_x[w] : arg(2));
+        p32(got + 12, arg(6)[1] == 1 ? w_y[w] : arg(3));
+        p32(got + 16, arg(6)[0] == 1 ? w_w[w] : arg(4));
+        p32(got + 20, arg(6)[0] == 1 ? w_h[w] : arg(5));
+        p32(got + 24, arg(6));
+        send(w, WM_WINDOWPOSCHANGING, 0, got, 1);
+      }
+      1 => {
+        let how: u32 = g32(p + 24);
+        k[1] = how;
+        let x: u32 = w_ax[w];
+        let y: u32 = w_ay[w];
+        let old_w: u32 = w_w[w];
+        let old_h: u32 = w_h[w];
+        let client_w: u32 = w_cw[w];
+        let client_h: u32 = w_ch[w];
+        var moved: u1 = 0;
+        if how[1] == 0 && (w_x[w] != g32(p + 8) || w_y[w] != g32(p + 12)) {
+          w_x[w] = g32(p + 8);
+          w_y[w] = g32(p + 12);
+          moved = 1;
+        }
+        if how[0] == 0 {
+          w_w[w] = g32(p + 16)[31] == 1 ? 0 : g32(p + 16);
+          w_h[w] = g32(p + 20)[31] == 1 ? 0 : g32(p + 20);
+        }
+        let sized: u1 = w_w[w] != old_w || w_h[w] != old_h;
+        var raised: u1 = 0;
+        if how[2] == 0 {
+          let after: u32 = g32(p + 4);
+          let before: u32 = w_level[w];
+          if after == 1 {
+            level_low = level_low - 1;
+            w_level[w] = level_low;
+            w_ex[w] = w_ex[w] & 0xFFFFFFF7;
+          } else if after == NEVER {
+            w_ex[w] = w_ex[w] | 8;
+            level_top = level_top + 1;
+            w_level[w] = level_top;
+          } else if after == 0xFFFFFFFE || after == 0 {
+            if after != 0 { w_ex[w] = w_ex[w] & 0xFFFFFFF7; }
+            level_top = level_top + 1;
+            w_level[w] = level_top;
+          } else if win_of(after) != 0 && win_of(after) != w {
+            // Just under that window: whatever lies lower goes one down.
+            let l: u32 = w_level[win_of(after)];
+            for i: u32 in 1..WINDOWS { if w_used[i] == 1 && w_level[i] < l { w_level[i] = w_level[i] - 1; } }
+            level_low = level_low - 1;
+            w_level[w] = l - 1;
+          }
+          raised = w_level[w] != before;
+        }
+        if how[5] == 1 { w_frame[w] = 1; }
+          place_windows();
+        if w_seen[w] == 1 && how[3] == 0 && (moved == 1 || sized == 1 || raised == 1 || how[5] == 1) {
+          if moved == 1 || sized == 1 { expose(x, y, x + old_w, y + old_h); }
+          expose(w_ax[w], w_ay[w], w_ax[w] + w_w[w], w_ay[w] + w_h[w]);
+        }
+        var said: u32 = how;
+        if client_w == w_cw[w] && client_h == w_ch[w] { said = said | 0x800; }
+        if moved == 0 { said = said | 0x1000; }
+        p32(p + 24, said);
+        send(w, WM_WINDOWPOSCHANGED, 0, p, 2);
+      }
+      2 => {
+        free_block_at(p);
+        if k[1][6] == 1 && style(w, WS_VISIBLE) == 0 { api2(ShowWindow, arg(0), k[1][4] == 1 ? 8 : 5, 3); }
+        else if k[1][7] == 1 && style(w, WS_VISIBLE) == 1 { api2(ShowWindow, arg(0), 0, 3); }
+        else if k[1][4] == 0 && k[1][2] == 0 && style(w, WS_CHILD) == 0 && w_seen[w] == 1 && active != w { api1(SetActiveWindow, arg(0), 3); }
+        else { step = 3; }
+      }
+      _ => { give(1); }
+    }
+  }
+  proc put_rect(p: u32, l: u32, u: u32, rr: u32, b: u32) {
+    p32(p, l);
+    p32(p + 4, u);
+    p32(p + 8, rr);
+    p32(p + 12, b);
+  }
+  fn origin_x(w: u32) -> u32 { return w_ax[w] + w_cx[w]; }     // of its own area, on the screen
+  fn origin_y(w: u32) -> u32 { return w_ay[w] + w_cy[w]; }
+  // A word of what a window or its class keeps, by GetWindowLong's numbers.
+  fn long_of(w: u32, n: u32) -> u32 {
+    match n {
+      0xFFFFFFFC => { return w_proc[w]; }
+      0xFFFFFFFA => { return w_module[w]; }
+      0xFFFFFFF8 => { return handle_of(w_parent[w] == 0 ? w_owner[w] : w_parent[w]); }
+      0xFFFFFFF4 => { return w_id[w]; }
+      0xFFFFFFF0 => { return w_style[w]; }
+      0xFFFFFFEC => { return w_ex[w]; }
+      0xFFFFFFEB => { return w_user[w]; }
+      _ => { return w_extra[w] == 0 ? 0 : g32(w_extra[w] + n); }
+    }
+  }
+  proc set_long(w: u32, n: u32, v: u32) {
+    match n {
+      0xFFFFFFFC => { w_proc[w] = v; }
+      0xFFFFFFFA => { w_module[w] = v; }
+      0xFFFFFFF4 => { w_id[w] = v; }
+      0xFFFFFFF0 => { w_style[w] = v; place_windows(); }
+      0xFFFFFFEC => { w_ex[w] = v; place_windows(); }
+      0xFFFFFFEB => { w_user[w] = v; }
+      _ => { if w_extra[w] != 0 { p32(w_extra[w] + n, v); } }
+    }
+  }
+  proc class_long(set: u1) {
+    let c: u32 = w_class[win_of(arg(0))];
+    var v: u32 = 0;
+    match arg(1) {
+      0xFFFFFFE8 => { v = c_proc[c]; if set == 1 { c_proc[c] = arg(2); } }
+      0xFFFFFFE6 => { v = c_style[c]; if set == 1 { c_style[c] = arg(2); } }
+      0xFFFFFFEE => { v = c_extra[c]; }
+      0xFFFFFFF0 => { v = c_module[c]; }
+      0xFFFFFFF2 => { v = c_icon[c]; if set == 1 { c_icon[c] = arg(2); } }
+      0xFFFFFFF4 => { v = c_cursor[c]; if set == 1 { c_cursor[c] = arg(2); } }
+      0xFFFFFFF6 => { v = c_brush[c]; if set == 1 { c_brush[c] = arg(2); } }
+      0xFFFFFFF8 => { v = c_menu[c]; if set == 1 { c_menu[c] = arg(2); } }
+      _ => {}
+    }
+    give(v);
+  }
+  // Among the windows with that parent the next under level l, or over it (up): 0 when there is none.
+  fn sibling(p: u32, l: u32, up: u1) -> u32 {
+    var best: u32 = 0;
+    for i: u32 in 1..WINDOWS {
+      if w_used[i] == 1 && w_parent[i] == p {
+        if up == 0 { if w_level[i] < l && (best == 0 || w_level[i] > w_level[best]) { best = i; } }
+        else { if w_level[i] > l && (best == 0 || w_level[i] < w_level[best]) { best = i; } }
+      }
+    }
+    return best;
+  }
+  // A list of the windows of the desktop or a parent, from the top, whose next is asked for: k[1] is the level of the last.
+  proc enumerate(p: u32, f: u32, v: u32, only: u1, deep: u1) {
+    if step == 0 {
+      k[1] = NEVER;
+      step = 1;
+    } else if step == 2 {
+      if result == 0 { give(0); return; }
+      step = 1;
+    } else {
+      var best: u32 = 0;
+      for i: u32 in 1..WINDOWS {
+        if w_used[i] == 1 && w_level[i] < k[1] {
+          let mine: u1 = deep == 1 ? (w_parent[i] != 0 && inside_of(i, p) == 1) : (w_parent[i] == p && (only == 0 || w_thread[i] == thread));
+          if mine == 1 { if best == 0 || w_level[i] > w_level[best] { best = i; } }
+        }
+      }
+      if best == 0 { give(1); return; }
+      k[1] = w_level[best];
+      ask_v[0] = handle_of(best);
+      ask_v[1] = v;
+      ask(f, 2, 2);
+    }
+  }
+  fn inside_of(i: u32, p: u32) -> u1 {
+    var v: u32 = w_parent[i];
+    for j: u32 in 0..32 { if v == p { return 1; } if v == 0 { return 0; } v = w_parent[v]; }
+    return 0;
+  }
+  fn metric(n: u32) -> u32 {
+    match n {
+      0 => { return screen_w; }
+      1 => { return screen_h; }
+      2 | 3 => { return 16; }
+      4 | 15 | 31 | 30 | 54 | 55 => { return n == 30 ? 18 : (n == 31 ? 18 : (n == 54 || n == 55 ? 18 : 19)); }
+      5 | 6 => { return 1; }
+      7 | 8 => { return 3; }
+      9 | 10 | 20 | 21 => { return 16; }
+      11 | 12 | 13 | 14 => { return 32; }
+      16 => { return screen_w; }
+      17 => { return screen_h - CAPTION; }
+      19 => { return 1; }
+      28 => { return 112; }
+      29 => { return 27; }
+      32 | 33 => { return 4; }
+      34 => { return 112; }
+      35 => { return 27; }
+      36 | 37 => { return 4; }
+      38 | 39 => { return 75; }
+      43 => { return 3; }
+      45 | 46 => { return 2; }
+      49 | 50 => { return 16; }
+      51 => { return 16; }
+      52 | 53 => { return 12; }
+      61 => { return screen_w + 8; }
+      62 => { return screen_h + 8; }
+      68 | 69 => { return 4; }
+      71 | 72 => { return 13; }
+      75 => { return 1; }
+      78 => { return screen_w; }
+      79 => { return screen_h; }
+      80 => { return 1; }
+      81 => { return 1; }
+      _ => { return 0; }
+    }
+  }
+  // The colours of the desktop, 0xRRGGBB, by GetSysColor's numbers.
+  const COLOURS: u32 = 31;
+  const COLOUR: u32[COLOURS] = [
+    0xD4D0C8, 0x3A6EA5, 0x0A246A, 0x808080, 0xD4D0C8, 0xFFFFFF, 0x000000, 0x000000, 0x000000, 0xFFFFFF, 0xD4D0C8, 0xD4D0C8,
+    0x808080, 0x0A246A, 0xFFFFFF, 0xD4D0C8, 0x808080, 0x808080, 0x000000, 0xD4D0C8, 0xFFFFFF, 0x404040, 0xD4D0C8, 0x000000,
+    0xFFFFE1, 0xB5B5B5, 0x000080, 0xA6CAF0, 0xC0C0C0, 0x0A246A, 0xD4D0C8
+  ];
+  // Between Windows' order of a colour's parts, 0xBBGGRR, and that of the pictures here, 0xRRGGBB.
+  fn turned(c: u32) -> u32 { return cat(8'd0, c[7:0], c[15:8], c[23:16]); }
+}

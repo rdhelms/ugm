@@ -23,11 +23,12 @@ import { Body, LOAD, Module, STORE, markWritten, T_I32, T_I64, alignOf, bytesOf,
 
 // ----- values and nodes --------------------------------------------------------------------------------------------
 
-type Op = 'const' | 'reg' | 'sig' | 'cell' | 'step' | 'load' | 'table' | 'fn' | 'slice' | 'zext' | 'sext' | 'mux' | I.BinOp;
-const OPS: Op[] = ['const', 'reg', 'sig', 'cell', 'step', 'load', 'table', 'fn', 'slice', 'zext', 'sext', 'mux', 'add', 'sub', 'mul', 'divu', 'remu', 'and', 'or', 'xor', 'shl', 'shr', 'sar', 'eq', 'ne', 'ltu', 'leu', 'lts', 'les'];
+type Op = 'const' | 'reg' | 'sig' | 'cell' | 'step' | 'load' | 'table' | 'fn' | 'call' | 'pair' | 'slice' | 'zext' | 'sext' | 'mux' | I.BinOp;
+const OPS: Op[] = ['const', 'reg', 'sig', 'cell', 'step', 'load', 'table', 'fn', 'call', 'pair', 'slice', 'zext', 'sext', 'mux', 'add', 'sub', 'mul', 'divu', 'remu', 'and', 'or', 'xor', 'shl', 'shr', 'sar', 'eq', 'ne', 'ltu', 'leu', 'lts', 'les'];
 const OP = Object.fromEntries(OPS.map((o, i) => [o, i])) as Record<Op, number>;
 
-// An expression over the state at the start of a path.
+// An expression over the state at the start of a path. A value of more than 64 bits is a 'pair' of its low 64 bits (a) and
+// the others (b), or a constant.
 type Node = {
   id: number; // 0: a constant, which is not shared
   op: Op;
@@ -37,12 +38,14 @@ type Node = {
   a: Node | null;
   b: Node | null;
   c: Node | null;
-  // reg, sig: the slot; cell: the memory (and `at` the element); load: the memory (and `bytes` how many of its elements,
-  // each of 8 bits, from element a, the first the lowest); table: the table; fn: the fn; slice: the lowest bit.
+  // reg, sig: the slot (of a register of more than 64 bits, `at` 0 for its low 64 bits and 1 for the others); cell: the
+  // memory (and `at` the element); load: the memory (and `bytes` how many of its elements, each of 8 bits, from element a,
+  // the first the lowest); table: the table; fn: the fn, whose table is read; call: the fn, which is called (and `at`
+  // which half of its result); slice: the lowest bit.
   n: number;
   at: number;
   bytes: number;
-  args: Node[] | null; // fn: its arguments
+  args: Node[] | null; // fn, call: its arguments (call: a pair as its two halves)
   next: Node | null; // another node with the same key (Recorder.node)
   shown: Node | null; // the constant that a test has shown it to be
   // What its path's code (PathCode) holds of it, for the way through the whole path and for the exit made last: how
@@ -72,6 +75,7 @@ class Stop extends Error {}
 // What a path does, in order. A test belongs to step `step` of the path, whose own writes come after all its tests.
 type Act =
   | { k: 'load'; node: Node }
+  | { k: 'call'; halves: Node[] }
   | { k: 'test'; cond: Node; holds: boolean; step: number }
   | { k: 'store'; mem: number; at: Node; value: Node; bytes: number };
 
@@ -99,6 +103,7 @@ export type PathHost = {
   memAt: number[]; // the address of each memory
   tabAt: number[]; // the address of each table
   fnAt: (number | null)[]; // the address of the table of each tabled fn
+  called: (CalledFn | null)[]; // the fns that paths can call, each of which the module exports as F and its number
   writtenAt: (number | null)[]; // the address of the marks of each memory whose writes are followed (wasm.ts, Layout.written)
   regAt: number[]; // the address of each register
   sigs: (string[] | bigint)[]; // the names of each signal's globals, or its constant value
@@ -147,6 +152,31 @@ function heavy(e: I.Expr): boolean {
   return h;
 }
 
+// The fns that a path can call instead of taking them apart, each with the registers that it reads: those that read no
+// other state. A path always calls those that compute with values of more than 64 bits, and calls another one that reads
+// no register when the way that it takes depends on what the path does not know (Code.call): what such a fn does, as
+// rounding a number does, differs from one value to the next, so that tests of the way it took would fail.
+export type CalledFn = { regs: number[]; always: boolean };
+export function calledFns(d: I.Design): (CalledFn | null)[] {
+  type Seen = { regs: Set<number>; alone: boolean; wide: boolean; ways: boolean };
+  const seen: (Seen | undefined)[] = [];
+  const look = (n: number): Seen => {
+    if (seen[n]) return seen[n];
+    const { body, params } = d.fns[n];
+    const ways = body.some((s) => s.k !== 'return' && s.k !== 'set');
+    const x: Seen = seen[n] = { regs: new Set(), alone: true, wide: ways && params.some((w) => w > 64), ways };
+    expressions(body, function visit(e: I.Expr): void {
+      if (e.k === 'reg') x.regs.add(e.slot);
+      if (e.k === 'mem' || e.k === 'sig') x.alone = false;
+      if (e.k === 'call') { const y = look(e.fn); y.regs.forEach((r) => x.regs.add(r)); x.alone &&= y.alone; x.wide ||= y.wide; x.ways ||= y.ways; }
+      if (e.k === 'bin' && e.l.w > 64 && (['add', 'sub', 'mul', 'divu', 'remu', 'ltu', 'leu', 'lts', 'les'].includes(e.op) || (['shl', 'shr', 'sar'].includes(e.op) && e.r.k !== 'const'))) x.wide = true;
+      forChildren(e, visit);
+    });
+    return x;
+  };
+  return d.fns.map((_, i) => { const x = look(i); return x.alone && (x.wide || (x.ways && x.regs.size === 0)) ? { regs: [...x.regs], always: x.wide } : null; });
+}
+
 function nodeOf(id: number, op: Op, w: number, v: Val, can: Val, a: Node | null, b: Node | null, c: Node | null, n: number, at: number, bytes: number, args: Node[] | null, next: Node | null): Node {
   return { id, op, w, v, can, a, b, c, n, at, bytes, args, next, shown: null, uses: 0, live: false, ls: -1, order: 0, exit: 0, exitUses: 0, exitLs: -1 };
 }
@@ -191,6 +221,7 @@ export class Recorder {
   private readonly version: number[]; // how many of the path's acts so far store into each memory
   private readonly stored: (Map<number, Val> | undefined)[] = []; // the elements that they stored, as recorded
   private acts: Act[] = [];
+  private readonly learned: Node[] = []; // the nodes that tests have shown to be constants, in order
   private step = 0;
 
   constructor(host: PathHost, from: Source) {
@@ -263,9 +294,19 @@ export class Recorder {
   // A node, or the constant that a test has shown it to be.
   now(x: Node): Node { return x.shown ?? x; }
 
+  // The value of w bits, more than 64, with the given low 64 bits and others.
+  private pair(hi: Node, lo: Node, w: number): Node {
+    const v = (big(hi.v) << 64n) | big(lo.v);
+    if (isC(hi) && isC(lo)) return this.constant(w, v);
+    return nodeOf(this.nodes++, 'pair', w, v, (big(hi.can) << 64n) | big(lo.can), lo, hi, null, 0, 0, 0, null, null);
+  }
+  private low(x: Node): Node { return isC(x) ? this.constant(64, x.v) : this.now(x.a!); }
+  private high(x: Node): Node { return isC(x) ? this.constant(x.w - 64, big(x.v) >> 64n) : this.now(x.b!); }
+
   zext(a: Node, w: number): Node {
     if (w === a.w) return a;
     if (isC(a)) return this.constant(w, a.v);
+    if (w > 64) return a.w > 64 ? this.pair(this.zext(this.high(a), w - 64), this.low(a), w) : this.pair(this.constant(w - 64, 0), this.zext(a, 64), w);
     if (a.op === 'zext') return this.zext(a.a!, w);
     return this.node('zext', w, fit(a.v, w), fit(a.can, w), a, null, null, 0);
   }
@@ -275,6 +316,11 @@ export class Recorder {
     const v = toVal(BigInt.asUintN(w, BigInt.asIntN(a.w, big(a.v))), w);
     if (isC(a)) return this.constant(w, v);
     if (isZero(shrV(a.can, a.w - 1))) return this.zext(a, w);
+    if (w > 64) {
+      if (a.w > 64) return this.pair(this.sext(this.high(a), w - 64), this.low(a), w);
+      const lo = this.sext(a, 64);
+      return this.pair(this.slice(this.bin('sar', lo, this.constant(8, 63)), 0, w - 64), lo, w);
+    }
     return this.node('sext', w, v, maskV(w), a, null, null, 0);
   }
 
@@ -283,6 +329,12 @@ export class Recorder {
     if (lo === 0 && w === a.w) return a;
     const v = fit(shrV(a.v, lo), w);
     if (isC(a)) return this.constant(w, v);
+    if (a.w > 64) {
+      if (lo >= 64) return this.slice(this.high(a), lo - 64, w);
+      if (lo + w <= 64) return this.slice(this.low(a), lo, w);
+      const from = this.slice(this.low(a), lo, 64 - lo);
+      return this.cat(this.slice(this.high(a), 0, lo + w - 64), from);
+    }
     const can = fit(shrV(a.can, lo), w);
     if (isZero(can)) return this.constant(w, 0);
     switch (a.op) {
@@ -337,6 +389,7 @@ export class Recorder {
     if (isC(c)) return isZero(c.v) ? f : t;
     if (this.same(t, f)) return t;
     const w = t.w;
+    if (w > 64) return this.pair(this.mux(c, this.high(t), this.high(f)), this.mux(c, this.low(t), this.low(f)), w);
     if (w === 1) {
       if (isC(t) && isC(f)) return isZero(t.v) ? this.not(c) : c;
       if (isC(t)) return isZero(t.v) ? this.bin('and', this.not(c), f) : this.bin('or', c, f);
@@ -355,7 +408,11 @@ export class Recorder {
   cat(hi: Node, lo: Node): Node {
     const w = hi.w + lo.w;
     if (isC(hi) && isC(lo)) return this.constant(w, (big(hi.v) << BigInt(lo.w)) | big(lo.v));
-    if (w > 64) throw new Stop('a computed value of more than 64 bits');
+    if (w > 64) {
+      if (lo.w === 64) return this.pair(hi, lo, w);
+      if (lo.w > 64) return this.pair(this.cat(hi, this.high(lo)), this.low(lo), w);
+      return this.pair(this.slice(hi, 64 - lo.w, w - 64), this.cat(this.slice(hi, 0, 64 - lo.w), lo), w);
+    }
     // Two neighbouring parts of one value.
     if (hi.op === 'slice' && lo.op === 'slice' && hi.a === lo.a && hi.n === lo.n + lo.w) return this.slice(hi.a!, lo.n, w);
     if (isC(hi) && isZero(hi.v)) return this.zext(lo, w);
@@ -366,8 +423,8 @@ export class Recorder {
   bin(op: I.BinOp, l: Node, r: Node): Node {
     const ow = l.w;
     const w = op === 'eq' || op === 'ne' || op === 'ltu' || op === 'leu' || op === 'lts' || op === 'les' ? 1 : ow;
-    if (ow > 64 && !(isC(l) && isC(r))) throw new Stop('a computed value of more than 64 bits');
     if (isC(l) && isC(r)) return this.constant(w, binaryVal(op, l.v, r.v, ow, w));
+    if (ow > 64) return this.halves(op, l, r);
     const zero = (): Node => this.constant(w, 0);
     let a = l;
     let b = r;
@@ -486,6 +543,31 @@ export class Recorder {
     return this.node(op, w, v, this.canOf(op, a, b, w), a, b, null, 0);
   }
 
+  // An operation on values of more than 64 bits, by their halves.
+  private halves(op: I.BinOp, l: Node, r: Node): Node {
+    const { w } = l;
+    if (op === 'shl' || op === 'shr') {
+      r = this.value(r); // (at one place of the program mostly the same)
+      const n = r.v >= w ? w : Number(r.v);
+      if (n === 0) return l;
+      if (n === w) return this.constant(w, 0);
+      return op === 'shr' ? this.zext(this.slice(l, n, w - n), w) : this.cat(this.slice(l, 0, w - n), this.constant(n, 0));
+    }
+    if (op === 'mul' || op === 'divu' || op === 'remu' || op === 'sar' || op === 'lts' || op === 'les') throw new Stop(`${op} of values of more than 64 bits`);
+    const [a, b, c, d] = [this.low(l), this.high(l), this.low(r), this.high(r)];
+    switch (op) {
+      case 'and': case 'or': case 'xor': return this.pair(this.bin(op, b, d), this.bin(op, a, c), w);
+      case 'eq': return this.bin('and', this.bin('eq', a, c), this.bin('eq', b, d));
+      case 'ne': return this.bin('or', this.bin('ne', a, c), this.bin('ne', b, d));
+      case 'ltu': case 'leu': return this.bin('or', this.bin('ltu', b, d), this.bin('and', this.bin('eq', b, d), this.bin(op, a, c)));
+      default: {
+        const lo = this.bin(op, a, c);
+        const carry = this.zext(op === 'add' ? this.bin('ltu', lo, a) : this.bin('ltu', a, c), w - 64);
+        return this.pair(this.bin(op, this.bin(op, b, d), carry), lo, w);
+      }
+    }
+  }
+
   private canOf(op: I.BinOp, a: Node, b: Node, w: number): Val {
     const all = maskV(w);
     switch (op) {
@@ -560,7 +642,7 @@ export class Recorder {
   // The value of a node: known, or as recorded and from here on tested.
   value(x: Node): Node {
     if (isC(x)) return x;
-    if (x.w > 64) throw new Stop('a value of more than 64 bits tested');
+    if (x.w > 64) return this.pair(this.value(this.high(x)), this.value(this.low(x)), x.w);
     const v = this.constant(x.w, x.v);
     this.truth(this.bin('eq', x, v));
     return this.constant(x.w, x.v);
@@ -570,8 +652,10 @@ export class Recorder {
   private learn(x: Node, v: Val): void {
     if (isC(x) || x.shown) return;
     x.shown = this.constant(x.w, v);
+    this.learned.push(x);
     const one = x.w === 1 && !isZero(v);
     switch (x.op) {
+      case 'pair': this.learn(x.a!, big(v) & maskB(64)); this.learn(x.b!, toVal(big(v) >> 64n, x.w - 64)); break;
       case 'zext': this.learn(x.a!, fit(v, x.a!.w)); break;
       case 'eq': case 'ne':
         if (one === (x.op === 'eq') && isC(x.b!)) this.learn(x.a!, x.b!.v);
@@ -591,15 +675,10 @@ export class Recorder {
     const x = this.state[slot];
     if (x) return x.shown ?? x;
     const w = this.d.regs[slot].width;
-    return this.state[slot] = w > 64 ? this.opaque(slot, w) : this.node('reg', w, this.from.reg(slot), maskV(w), null, null, null, slot);
-  }
-
-  private readonly opaques = new Map<number, Node>();
-  // A register of more than 64 bits, which a path can only copy to a register.
-  private opaque(slot: number, w: number): Node {
-    let x = this.opaques.get(slot);
-    if (!x) this.opaques.set(slot, x = nodeOf(this.nodes++, 'reg', w, this.from.reg(slot), maskV(w), null, null, null, slot, 0, 0, null, null));
-    return x;
+    const v = this.from.reg(slot);
+    if (w <= 64) return this.state[slot] = this.node('reg', w, v, maskV(w), null, null, null, slot);
+    const half = (bits: number, at: number): Node => this.node('reg', bits, toVal((big(v) >> BigInt(64 * at)) & maskB(bits), bits), maskV(bits), null, null, null, slot, at);
+    return this.state[slot] = this.pair(half(w - 64, 1), half(64, 0), w);
   }
 
   private element(mem: number, index: number): Val {
@@ -733,8 +812,43 @@ export class Recorder {
   }
 
   part(x: Node, lo: number, w: number): Node {
-    if (x.w > 64 && !isC(x) && !(lo === 0 && w === x.w)) throw new Stop('a part of a value of more than 64 bits');
     return this.slice(x, lo, w);
+  }
+
+  // What f gives, or null when it cannot do without a test: then nothing is left of it.
+  untested(f: () => Node): Node | null {
+    const { nodes } = this;
+    const acts = this.acts.length;
+    const learned = this.learned.length;
+    let x: Node | null = null;
+    try {
+      x = f();
+    } catch (e) {
+      if (!(e instanceof Stop)) throw e;
+    }
+    if (x && !this.acts.slice(acts).some((a) => a.k === 'test')) return x;
+    this.acts.length = acts;
+    for (const y of this.learned.splice(learned)) y.shown = null;
+    for (let i = 0; i < buckets.length; i++) while (buckets[i] && buckets[i]!.id >= nodes) buckets[i] = buckets[i]!.next;
+    return null;
+  }
+
+  // Before a call of a fn that reads registers: they have the values that they had, and the machine has them too.
+  readable(slots: number[]): void {
+    for (const slot of slots) {
+      this.value(this.reg(slot));
+      if (this.written.some((x) => x[0] === slot)) throw new Stop('a fn called that reads a register that the path writes');
+    }
+  }
+
+  // A call of a fn, whose result is v.
+  result(fn: number, w: number, args: Node[], v: Val): Node {
+    const parts = args.flatMap((x) => (x.w > 64 ? [this.low(x), this.high(x)] : [this.now(x)]));
+    const before = this.nodes;
+    const half = (bits: number, at: number): Node => this.node('call', bits, toVal((big(v) >> BigInt(64 * at)) & maskB(bits), bits), maskV(bits), null, null, null, fn, at, 0, parts);
+    const halves = w > 64 ? [half(64, 0), half(w - 64, 1)] : [half(w, 0)];
+    if (this.nodes > before) this.acts.push({ k: 'call', halves });
+    return w > 64 ? this.pair(halves[1], halves[0], w) : halves[0];
   }
 
   tabled(fn: number, w: number, args: Node[], v: Val): Node {
@@ -882,10 +996,17 @@ class Code {
       let all = true;
       for (let i = 0; i < length; i++) { const x = args[i](r, f); locals[i] = x; all &&= isC(x); }
       if (all) return known(r, locals);
-      if (!tabled) return run(r, locals);
-      // A tabled fn reads its table; its value here is what its body gives for the values here.
+      const called = this.host.called[e.fn];
+      if (!tabled && !called) return run(r, locals);
+      if (!tabled && !called!.always) {
+        const x = r.untested(() => run(r, [...locals]));
+        if (x) return x;
+      }
+      if (!tabled) r.readable(called!.regs);
+      // A tabled fn reads its table; its value here is what its body gives for the values here. So is a called one's.
       const from = locals.slice(0, length) as Node[];
       from.forEach((x, i) => { locals[i] = constant(x.w, x.v); });
+      if (!tabled) return r.result(e.fn, w, from, known(r, locals).v);
       return r.tabled(e.fn, w, from, known(r, locals).v);
     };
   }
@@ -956,7 +1077,6 @@ class Code {
     // The value to store at a place of pw bits, of which `old` gives those that the statement leaves.
     const merged = (pw: number): ((r: Recorder, value: Node, old: () => Node) => Node) => {
       if (lo === 0 && w === pw) return (_, x) => x;
-      if (pw > 64) return () => { throw new Stop('a part of a value of more than 64 bits written'); };
       const others = constant(pw, maskB(pw) ^ (maskB(w) << BigInt(lo)));
       const by = constant(8, lo);
       return (r, x, old) => { const keep = r.bin('and', old(), others); return r.bin('or', keep, r.bin('shl', r.zext(x, pw), by)); };
@@ -991,6 +1111,13 @@ export function pathModule(host: PathHost, paths: readonly { loop: PathLoop; pat
   m.memoryFrom = ['main', 'memory'];
   const globals = new Map<string, number>();
   const all = paths.map((p) => new PathCode(host, p.path));
+  const calls = new Map<number, number>();
+  for (const c of all) {
+    for (const n of c.calls) {
+      const { params } = host.design.fns[n];
+      if (!calls.has(n)) calls.set(n, m.import('main', `F${n}`, params.flatMap((w) => typesOf(kindOf(w))), typesOf(kindOf(fnWidth(host.design.fns[n])))));
+    }
+  }
   const importAll = (names: string[], w: number): void => names.forEach((n, i) => { if (!globals.has(n)) globals.set(n, m.importGlobal('main', n, typesOf(kindOf(w))[i])); });
   for (const c of all) {
     c.sigs.forEach((s) => importAll(host.sigs[s] as string[], host.design.signals[s].width));
@@ -999,14 +1126,14 @@ export function pathModule(host: PathHost, paths: readonly { loop: PathLoop; pat
   globals.set('mark', m.importGlobal('main', 'mark', T_I32));
   all.forEach((c, i) => {
     const f = m.declare(`p${i}`, [T_I32], [T_I32], `p${i}`);
-    m.define(f, c.body(paths[i].loop, (n) => globals.get(n)!));
+    m.define(f, c.body(paths[i].loop, (n) => globals.get(n)!, (n) => calls.get(n)!));
   });
   return m.bytes();
 }
 
 // Whether a node is the value that a place of the state has at the start of the path.
 const isStart = (slot: number, x: Node, regs: number): boolean =>
-  (slot < regs ? x.op === 'reg' && x.n === slot : x.op === 'cell' && regs + x.n * CELLS + x.at === slot);
+  (slot < regs ? (x.op === 'pair' ? isStart(slot, x.a!, regs) && x.a!.at === 0 && isStart(slot, x.b!, regs) && x.b!.at === 1 : x.op === 'reg' && x.n === slot) : x.op === 'cell' && regs + x.n * CELLS + x.at === slot);
 
 // A place of the state: a register, or an element of a memory held element by element.
 type Place = { slot: number; at: number; bytes: number; store: number; align: number; bits: bigint }; // bits: of `changed`
@@ -1039,6 +1166,7 @@ const near = new DataView(new ArrayBuffer(16)); // where neighbouring constants 
 
 class PathCode {
   readonly sigs = new Set<number>(); // the signals that the path reads
+  readonly calls = new Set<number>(); // the fns that it calls
   private readonly host: PathHost;
   private readonly d: I.Design;
   private readonly path: Path;
@@ -1046,6 +1174,7 @@ class PathCode {
   private readonly program = new Set<Act>(); // tests that an element of a memory, at a place that is known, has a value
   private b = new Body(1);
   private global: (name: string) => number = () => 0;
+  private fn: (n: number) => number = () => 0;
   private count = 0; // the locals that hold nodes made on the way through the whole path
   private exit = 0; // the exit being made (0: none; the first is 1)
   private from = 0; // the locals among `count` that were made before the first test of the exit's step
@@ -1070,6 +1199,7 @@ class PathCode {
       x.live = true;
       if (x.uses++ > 0) return;
       if (x.op === 'sig') this.sigs.add(x.n);
+      if (x.op === 'call') this.calls.add(x.n);
       each(x, main);
     };
     for (const a of path.acts) {
@@ -1088,6 +1218,7 @@ class PathCode {
       if (x.live) return;
       x.live = true;
       if (x.op === 'sig') this.sigs.add(x.n);
+      if (x.op === 'call') this.calls.add(x.n);
       each(x, once);
     };
     this.stateAt(0);
@@ -1111,8 +1242,9 @@ class PathCode {
     }
   }
 
-  body(l: PathLoop, global: (name: string) => number): Body {
+  body(l: PathLoop, global: (name: string) => number, fn: (n: number) => number): Body {
     this.global = global;
+    this.fn = fn;
     const b = this.b;
     // Every step of the path must be a step of the loop.
     b.get(0);
@@ -1150,6 +1282,19 @@ class PathCode {
     const stored = new Map<number, bigint>(); // the same before each step that has tests
     for (const a of this.path.acts) {
       if (a.k === 'load') { if (a.node.live) this.keep(a.node); continue; }
+      if (a.k === 'call') {
+        // (Of two halves, one may have been called for already, with the same arguments.)
+        if (!a.halves.some((x) => x.live && this.at(x) < 0)) continue;
+        const { n, args } = a.halves[0];
+        const kinds = this.d.fns[n].params.flatMap((w) => typesOf(kindOf(w)));
+        args!.forEach((x, i) => { this.gen(x); this.convert(kindOf(x.w), kinds[i] === T_I64 ? 'i64' : 'i32'); });
+        b.call(this.fn(n));
+        for (const x of [...a.halves].reverse()) {
+          this.convert(a.halves.length > 1 ? 'i64' : kindOf(x.w), kindOf(x.w));
+          b.set(this.at(x) >= 0 ? this.at(x) : this.hold(x));
+        }
+        continue;
+      }
       if (a.k === 'test') {
         if (!stored.has(a.step)) stored.set(a.step, bits);
         if (this.program.has(a)) { group(a.step, a.step); continue; }
@@ -1202,8 +1347,14 @@ class PathCode {
       const x = held[i];
       if (x === null || isC(x)) continue;
       const p = places[i];
-      if (x.w > 64) { // (another register, which is all that a node of more than 64 bits is)
-        const [ls, high] = [0, 8].map((half) => { const l = b.local(T_I64); b.i32(0); b.mem(0x29, 3, this.host.regAt[x.n] + half); b.set(l); return l; });
+      if (x.w > 64) {
+        const [ls, high] = [x.a!, x.b!].map((half) => {
+          const l = b.local(T_I64);
+          this.gen(half);
+          this.convert(kindOf(half.w), 'i64');
+          b.set(l);
+          return l;
+        });
         put.push({ p, ls, high });
         continue;
       }
@@ -1323,7 +1474,7 @@ class PathCode {
     if (isC(x)) { this.constant(x.v, kindOf(x.w)); return; }
     const at = this.at(x);
     if (at >= 0) { this.b.get(at); return; }
-    if (x.op === 'load' && this.exit) throw new Error('a load that the path did not keep');
+    if (x.op === 'call' || (x.op === 'load' && this.exit)) throw new Error(`a ${x.op} that the path did not keep`);
     this.once(x);
     if ((this.exit ? x.exitUses : x.uses) > 1) this.b.tee(this.hold(x));
   }
@@ -1363,7 +1514,7 @@ class PathCode {
     const k = kindOf(x.w);
     switch (x.op) {
       case 'const': this.constant(x.v, k); return;
-      case 'reg': b.i32(0); b.mem(k === 'i32' ? 0x28 : 0x29, k === 'i32' ? 2 : 3, this.host.regAt[x.n]); return;
+      case 'reg': b.i32(0); b.mem(k === 'i32' ? 0x28 : 0x29, k === 'i32' ? 2 : 3, this.host.regAt[x.n] + 8 * x.at); return;
       case 'sig': b.gget(this.global((this.host.sigs[x.n] as string[])[0])); return;
       case 'step': b.get(0); this.convert('i32', k); return;
       case 'cell': {

@@ -1,0 +1,542 @@
+// What draws: jobs, each of which goes over the dots of a rectangle of a bitmap and changes them, by a colour, by another bitmap, or by the
+// shape of a letter. A call lines jobs up, and the program goes on when all are done.
+
+extend windows_pc {
+  const JOBS: u32 = 512;
+  const JOB_WORDS: u32 = 16;
+  mem jobs: u32[JOBS * JOB_WORDS];
+  reg jobs_first: u32;
+  reg jobs_next: u32;
+  reg drawing_n: u32;          // how many are left
+  // The words of a job:
+  const J_WHAT: u32 = 0;       // bits 7..0 the operation (Windows' numbers for ternary raster operations), and flags
+  const J_FROM: u32 = 8;       //   it has another bitmap; a letter's shape when bit 9 is set
+  const J_SHAPE: u32 = 9;
+  const J_KEYED: u32 = 10;     //   dots of the other bitmap whose value is J_KEY are left out
+  const J_RAW: u32 = 11;       //   values are taken as they are, not as colours
+  const J_LINE: u32 = 12;      //   a line, from J_X, J_Y to J_W, J_H without the last dot
+  const J_MIX: u32 = 13;       //   the other's dots are mixed in: J_KEY 23..16 how much, 24: by their own fourth byte
+  const J_DKEY: u32 = 14;      //   only dots of the bitmap drawn on whose value is J_KEY are changed
+  const J_ON: u32 = 1;         // the object that is drawn on
+  const J_X: u32 = 2;
+  const J_Y: u32 = 3;
+  const J_W: u32 = 4;
+  const J_H: u32 = 5;
+  const J_COLOUR: u32 = 6;     // 0xRRGGBB, or with bit 31 the value of a dot, or with bit 30 the number of a brush
+  const J_OTHER: u32 = 7;      // the object, or a letter: the look and the glyph
+  const J_SX: u32 = 8;
+  const J_SY: u32 = 9;
+  const J_SW: u32 = 10;
+  const J_SH: u32 = 11;
+  const J_KEY: u32 = 12;
+  const J_C0: u32 = 13;        // what the two values of a bitmap of one bit a dot stand for
+  const J_C1: u32 = 14;
+  const J_BACK: u32 = 15;      // which colour becomes the 1 of such a bitmap
+  proc add_job(what: u32, on: u32, x: u32, y: u32, w: u32, h: u32, colour: u32) {
+    if jobs_next - jobs_first == JOBS { return; }
+    let q: u32 = (jobs_next & (JOBS - 1)) << 4;
+    jobs[q] = what;
+    jobs[q + J_ON] = on;
+    jobs[q + J_X] = x;
+    jobs[q + J_Y] = y;
+    jobs[q + J_W] = w;
+    jobs[q + J_H] = h;
+    jobs[q + J_COLOUR] = colour;
+    jobs_next = jobs_next + 1;
+    drawing_n = drawing_n + 1;
+  }
+  proc job_more(other_n_: u32, sx: u32, sy: u32, sw: u32, sh: u32, key: u32) {
+    let q: u32 = ((jobs_next - 1) & (JOBS - 1)) << 4;
+    jobs[q + J_OTHER] = other_n_;
+    jobs[q + J_SX] = sx;
+    jobs[q + J_SY] = sy;
+    jobs[q + J_SW] = sw;
+    jobs[q + J_SH] = sh;
+    jobs[q + J_KEY] = key;
+    jobs[q + J_C0] = 0;
+    jobs[q + J_C1] = 0xFFFFFF;
+    jobs[q + J_BACK] = 0xFFFFFF;
+  }
+  fn drawn() -> u32 { return object_at(dc_v(D_BMP)); }
+  // Fills a rectangle of dots with a colour; one with a width below 0 lies to the left.
+  proc start_fill(x: u32, y: u32, w: u32, h: u32, colour: u32, rop: u32) {
+    let l: u32 = w[31] == 1 ? x + w : x;
+    let u: u32 = h[31] == 1 ? y + h : y;
+    add_job(rop, drawn(), l, u, w[31] == 1 ? 0 - w : w, h[31] == 1 ? 0 - h : h, colour);
+  }
+  const PATCOPY: u32 = 0xF0;
+  const SRCCOPY: u32 = 0xCC;
+  // How a brush is given to a job.
+  fn brush_colour(h: u32) -> u32 {
+    let i: u32 = object_at(h);
+    return o[i << 3] == 0 ? o[(i << 3) + 1] : 0x40000000 | i;
+  }
+  fn hollow(h: u32) -> u1 { return o[object_at(h) << 3] == 1; }
+
+  // ----- the job that is being done ---------------------------------------------------------------------------------
+
+  reg j_on: u1;
+  reg jb: u32;                  // where its words are
+  reg j_what: u32;
+  // The bitmap that is drawn on, and the other: where, the bytes from a row to the next, the kind of dots.
+  reg d_at: u32;
+  reg d_pitch: u32;
+  reg d_bits: u32;
+  reg s_at: u32;
+  reg s_pitch: u32;
+  reg s_bits: u32;
+  reg s_w: u32;
+  reg s_h: u32;
+  reg s_step_x: u32;           // how far the other goes on for each dot, in parts of 65536; 0x10000: dot by dot
+  reg s_step_y: u32;
+  reg s_turn: u2;              // it is seen in a mirror: from the right to the left, from the bottom to the top
+  reg s_table: u1;             // its values are looked up in `table`
+  mem table: u32[256];
+  reg p_value: u32;            // the brush's colour as a value of a dot
+  reg p_brush: u32;            // the object of a brush with a pattern, or 0
+  reg j_c: u32;                // which rectangle of `clip`
+  reg c_l: u32;                // the part of the job in it
+  reg c_u: u32;
+  reg c_r: u32;
+  reg c_b: u32;
+  reg j_x: u32;                // the next dot
+  reg j_y: u32;
+  // The palette of what is drawn on, and for colours that were asked for the nearest in it.
+  mem d_pal: u32[256];
+  reg d_pal_from: u32;
+  reg d_pal_stamp: u32;
+  reg pal_stamp: u32;          // counts the changes of palettes
+  mem near_for: u32[4096];
+  mem near_is: u8[4096];
+
+  fn from_565(v: u32) -> u32 { return cat(8'd0, v[15:11], v[15:13], v[10:5], v[10:9], v[4:0], v[4:2]); }
+  fn from_555(v: u32) -> u32 { return cat(8'd0, v[14:10], v[14:12], v[9:5], v[9:7], v[4:0], v[4:2]); }
+  fn to_565(c: u32) -> u32 { return cat(16'd0, c[23:19], c[15:10], c[7:3]); }
+  fn to_555(c: u32) -> u32 { return cat(17'd0, c[23:19], c[15:11], c[7:3]); }
+  // The dot at x, y of a bitmap.
+  fn dot(at_n: u32, pitch: u32, bits: u32, x: u32, y: u32) -> u32 {
+    let a: u32 = at_n + y * pitch;
+    match bits[7:0] {
+      32 => { return g32(a + (x << 2)); }
+      16 => { return g16(a + (x << 1)); }
+      8 => { return g8(a + x); }
+      24 => { return g8(a + x * 3) | (g8(a + x * 3 + 1) << 8) | (g8(a + x * 3 + 2) << 16); }
+      4 => { let v: u32 = g8(a + (x >> 1)); return x[0] == 1 ? v & 15 : v >> 4; }
+      _ => { return zext((g8(a + (x >> 3)) << zext(x[2:0], 5))[7], 32); }
+    }
+  }
+  proc put_dot(at_n: u32, pitch: u32, bits: u32, x: u32, y: u32, v: u32) {
+    let a: u32 = at_n + y * pitch;
+    match bits[7:0] {
+      32 => { p32(a + (x << 2), v); }
+      16 => { p16(a + (x << 1), v); }
+      8 => { p8(a + x, v); }
+      24 => { p8(a + x * 3, v); p8(a + x * 3 + 1, v >> 8); p8(a + x * 3 + 2, v >> 16); }
+      4 => { let q: u32 = g8(a + (x >> 1)); p8(a + (x >> 1), x[0] == 1 ? (q & 0xF0) | (v & 15) : (q & 15) | (v << 4)); }
+      _ => { let m: u32 = 32'h80 >> x[2:0]; let q: u32 = g8(a + (x >> 3)); p8(a + (x >> 3), v[0] == 1 ? q | m : q & ~m); }
+    }
+  }
+  fn colour_of(v: u32, bits: u32) -> u32 {     // of a dot with 16 bits or more
+    if bits[7:0] == 16 { return bits[8] == 1 ? from_565(v) : from_555(v); }
+    return v & 0xFFFFFF;
+  }
+  fn distance(a: u32, b: u32) -> u32 {
+    let x: u32 = zext(a[23:16], 32) - zext(b[23:16], 32);
+    let y: u32 = zext(a[15:8], 32) - zext(b[15:8], 32);
+    let z: u32 = zext(a[7:0], 32) - zext(b[7:0], 32);
+    return x * x + y * y + z * z;
+  }
+  // The value of the dot that has colour c, or the nearest one, in what is drawn on.
+  proc value_of(c: u32) {      // value
+    match d_bits[7:0] {
+      32 | 24 => { value = c; }
+      16 => { value = d_bits[8] == 1 ? to_565(c) : to_555(c); }
+      1 => { value = c == jobs[jb + J_BACK] ? 1 : 0; }
+      _ => {
+        let h: u12 = c[23:12] ^ (c[11:0] << 1) ^ c[11:0];
+        if near_for[h] == (c | 0x01000000) { value = zext(near_is[h], 32); return; }
+        var best: u32 = NEVER;
+        value = 0;
+        for i: u32 in 0..256 {
+          if i < (d_bits[7:0] == 4 ? 16 : 256) {
+            let e: u32 = distance(d_pal[i], c);
+            if e < best { best = e; value = i; }
+          }
+        }
+        near_for[h] = c | 0x01000000;
+        near_is[h] = value[7:0];
+      }
+    }
+  }
+  reg value: u32;
+  proc read_palette(i: u32) {  // of object i, for drawing on it
+    let p: u32 = o[(i << 3) + B_PAL];
+    if d_pal_from == p + (d_bits & 0xFF) && d_pal_stamp == pal_stamp { return; }
+    d_pal_from = p + (d_bits & 0xFF);
+    d_pal_stamp = pal_stamp;
+    for n: u32 in 0..256 { d_pal[n] = p != 0 ? g32(p + (n << 2)) & 0xFFFFFF : (d_bits[7:0] == 4 ? COLOUR_20[n < 8 ? n : n + 4] : (n < 10 ? COLOUR_20[n] : (n > 245 ? COLOUR_20[n - 236] : 0))); }
+    for n: u32 in 0..4096 { near_for[n] = 0; }
+  }
+  proc begin_job() {
+    jb = (jobs_first & (JOBS - 1)) << 4;
+    let q: u32 = (jobs_first & (JOBS - 1)) << 4;
+    let i: u32 = jobs[q + J_ON];
+    let what: u32 = jobs[q];
+    j_what = what;
+    d_at = o[(i << 3) + B_AT];
+    d_pitch = o[(i << 3) + B_PITCH];
+    d_bits = o[(i << 3) + B_BITS];
+    if (d_bits & 0xFF) <= 8 && (d_bits & 0xFF) != 1 { read_palette(i); }
+    s_table = 0;
+    s_step_x = 0x10000;
+    s_step_y = 0x10000;
+    s_turn = 0;
+    if what[J_SHAPE] == 1 {
+      find_glyph(jobs[q + J_OTHER] >> 16, jobs[q + J_OTHER] & 0xFFFF);
+      let g: u32 = got;
+      jobs[q + J_X] = jobs[q + J_X] + gl_x[g];
+      jobs[q + J_Y] = jobs[q + J_Y] - gl_y[g];
+      jobs[q + J_W] = gl_w[g];
+      jobs[q + J_H] = gl_h[g];
+      s_at = gl_at[g];
+      s_pitch = gl_w[g];
+    } else if what[J_FROM] == 1 {
+      let s: u32 = jobs[q + J_OTHER] << 3;
+      s_at = o[s + B_AT];
+      s_pitch = o[s + B_PITCH];
+      s_bits = o[s + B_BITS];
+      s_w = o[s + B_W];
+      s_h = o[s + B_H];
+      let sw: u32 = jobs[q + J_SW];
+      let sh: u32 = jobs[q + J_SH];
+      let w: u32 = jobs[q + J_W];
+      let h: u32 = jobs[q + J_H];
+      s_turn = cat(h[31] ^ sh[31], w[31] ^ sw[31]);
+      let aw: u32 = w[31] == 1 ? 0 - w : w;
+      let ah: u32 = h[31] == 1 ? 0 - h : h;
+      let bw: u32 = sw[31] == 1 ? 0 - sw : sw;
+      let bh: u32 = sh[31] == 1 ? 0 - sh : sh;
+      if w[31] == 1 { jobs[q + J_X] = jobs[q + J_X] + w + 1; jobs[q + J_W] = aw; }
+      if h[31] == 1 { jobs[q + J_Y] = jobs[q + J_Y] + h + 1; jobs[q + J_H] = ah; }
+      if sw[31] == 1 { jobs[q + J_SX] = jobs[q + J_SX] + sw + 1; jobs[q + J_SW] = bw; }
+      if sh[31] == 1 { jobs[q + J_SY] = jobs[q + J_SY] + sh + 1; jobs[q + J_SH] = bh; }
+      s_step_x = aw == bw || aw == 0 ? 0x10000 : (bw << 16) / aw;
+      s_step_y = ah == bh || ah == 0 ? 0x10000 : (bh << 16) / ah;
+    }
+  }
+  // After that, a tick later: the colours as values of what is drawn on.
+  proc begin_colours() {
+    let c: u32 = jobs[jb + J_COLOUR];
+    p_brush = 0;
+    if c[31] == 1 { p_value = c & 0x7FFFFFFF; }
+    else if c[30] == 1 {
+      p_brush = c & 0xFFFF;
+    } else {
+      value_of(c);
+      p_value = value;
+    }
+    if j_what[J_FROM] == 1 && j_what[J_RAW] == 0 && (s_bits & 0xFF) <= 8 {
+      s_table = 1;
+      let s: u32 = jobs[jb + J_OTHER] << 3;
+      let from: u32 = o[s + B_PAL];
+      let own_pal: u1 = o[s + B_FLAGS][3];
+      let same: u1 = own_pal == 0 && (s_bits & 0xFF) == (d_bits & 0xFF) && from == o[(jobs[jb + J_ON] << 3) + B_PAL];
+      table_plain = same;
+      for n: u32 in 0..256 {
+        if n < (1 << s_bits[3:0]) {
+          if same == 1 && s_bits[7:0] != 1 { table[n] = n; }
+          else if s_bits[7:0] == 1 && own_pal == 0 && from == 0 {
+            // One bit a dot, without colours of its own: the text's colour and that behind it.
+            if d_bits[7:0] == 1 { table[n] = n; } else { value_of(n == 0 ? jobs[jb + J_C0] : jobs[jb + J_C1]); table[n] = value; }
+          } else {
+            value_of(own_pal == 1 ? pal_got[n] : (from != 0 ? g32(from + (n << 2)) & 0xFFFFFF : (s_bits[7:0] == 4 ? COLOUR_20[n < 8 ? n : n + 4] : (n < 10 ? COLOUR_20[n] : (n > 245 ? COLOUR_20[n - 236] : 0)))));
+            table[n] = value;
+          }
+        }
+      }
+    }
+    j_c = NEVER;
+    c_b = 0;
+    j_y = 0;
+    line_e = 0;
+  }
+  reg j_ready: u1;
+  proc drawing_step() {
+    if j_on == 0 {
+      begin_job();
+      j_on = 1;
+      j_ready = 0;
+      return;
+    }
+    if j_ready == 0 {
+      begin_colours();
+      j_ready = 1;
+      if j_what[J_LINE] == 1 { begin_line(); }
+      return;
+    }
+    if j_what[J_LINE] == 1 { line_step(); return; }
+    if j_c == NEVER || slt(j_y, c_b) == 0 {
+      // The next rectangle.
+      let c: u32 = j_c + 1;
+      j_c = c;
+      if c >= clip_n { end_job(); } else { next_part(c << 2); }
+      return;
+    }
+    dots_step();
+  }
+  proc next_part(q: u32) {
+    let x: u32 = jobs[jb + J_X];
+    let y: u32 = jobs[jb + J_Y];
+    c_l = smax(clip[q], x);
+    c_u = smax(clip[q + 1], y);
+    c_r = smin(clip[q + 2], x + jobs[jb + J_W]);
+    c_b = smin(clip[q + 3], y + jobs[jb + J_H]);
+    if slt(c_l, c_r) == 0 { c_b = c_u; }
+    j_x = c_l;
+    j_y = c_u;
+  }
+  proc end_job() {
+    let i: u32 = jobs[jb + J_ON];
+    if i == SCREEN { view_due = 1; }
+    j_on = 0;
+    jobs_first = jobs_first + 1;
+    drawing_n = drawing_n - 1;
+  }
+
+  // The operation on whole values: p the brush's, s the other bitmap's, d the one that is there.
+  fn mixed(code: u8, p: u32, s: u32, d: u32) -> u32 {
+    var v: u32 = 0;
+    if code[0] == 1 { v = v | (~p & ~s & ~d); }
+    if code[1] == 1 { v = v | (~p & ~s & d); }
+    if code[2] == 1 { v = v | (~p & s & ~d); }
+    if code[3] == 1 { v = v | (~p & s & d); }
+    if code[4] == 1 { v = v | (p & ~s & ~d); }
+    if code[5] == 1 { v = v | (p & ~s & d); }
+    if code[6] == 1 { v = v | (p & s & ~d); }
+    if code[7] == 1 { v = v | (p & s & d); }
+    return v;
+  }
+  proc brush_at(x: u32, y: u32) {      // value: that of the brush at a dot, and hole: that it leaves the dot as it is
+    let b: u32 = p_brush << 3;
+    hole = 0;
+    let bx: u32 = x - dc_v(D_X) - dc_v(D_BX);
+    let by: u32 = y - dc_v(D_Y) - dc_v(D_BY);
+    if o[b] == 2 {
+      // Lines: across, down, two that lean, and crosses of both kinds.
+      let u: u3 = bx[2:0];
+      let v: u3 = by[2:0];
+      var line: u1 = 0;
+      match o[b + 2] {
+        0 => { line = v == 3; }
+        1 => { line = u == 3; }
+        2 => { line = u == v; }
+        3 => { line = u + v == 7; }
+        4 => { line = u == 3 || v == 3; }
+        _ => { line = u == v || u + v == 7; }
+      }
+      if line == 1 { value_of(o[b + 1]); } else { value_of(dc_v(D_BACK)); hole = dc_v(D_MODE) == 1; }
+    } else {
+      let s: u32 = o[b + 2] << 3;
+      if s == 0 || o[s + B_W] == 0 { value = 0; return; }
+      let sx: u32 = (bx & 0x7FFFFFFF) % o[s + B_W];
+      let sy: u32 = (by & 0x7FFFFFFF) % o[s + B_H];
+      let v: u32 = dot(o[s + B_AT], o[s + B_PITCH], o[s + B_BITS], sx, sy);
+      if o[s + B_BITS][7:0] == 1 { value_of(v == 0 ? dc_v(D_TEXT) : dc_v(D_BACK)); }
+      else if o[s + B_BITS] == d_bits { value = v; }
+      else if o[s + B_BITS][7:0] > 8 { value_of(colour_of(v, o[s + B_BITS])); }
+      else { value_of(o[s + B_PAL] == 0 ? 0 : g32(o[s + B_PAL] + (v << 2)) & 0xFFFFFF); }
+    }
+  }
+  reg hole: u1;
+  fn blend(a: u32, b: u32, n: u32) -> u32 {    // n of 255 parts of b over a
+    let r8: u32 = zext(a[23:16], 32) * (255 - n) + zext(b[23:16], 32) * n + 127;
+    let g8_: u32 = zext(a[15:8], 32) * (255 - n) + zext(b[15:8], 32) * n + 127;
+    let b8: u32 = zext(a[7:0], 32) * (255 - n) + zext(b[7:0], 32) * n + 127;
+    return ((r8 / 255) << 16) | ((g8_ / 255) << 8) | (b8 / 255);
+  }
+  const PIECE: u32 = 128;
+  proc dots_step() {
+    let left: u32 = c_r - j_x;
+    var n: u32 = left < PIECE ? left : PIECE;
+    let x0: u32 = jobs[jb + J_X];
+    let y0: u32 = jobs[jb + J_Y];
+    let y: u32 = j_y;
+    let plain: u1 = j_what[J_FROM] == 1 && j_what[7:0] == 0xCC && j_what[15:9] == 0 && s_step_x == 0x10000 && s_turn[0] == 0 && s_table == 0 && s_bits == d_bits && d_bits[7:0] >= 8;
+    let raw: u1 = j_what[J_FROM] == 1 && j_what[7:0] == 0xCC && j_what[15:9] == 4 && s_step_x == 0x10000 && s_turn[0] == 0 && d_bits[7:0] >= 8;
+    if j_what[J_SHAPE] == 1 {
+      shape_dots(n, y);
+    } else if plain == 1 || raw == 1 || (s_table == 1 && j_what[15:8] == 1 && j_what[7:0] == 0xCC && s_bits == 8 && d_bits == 8 && table_plain == 1 && s_step_x == 0x10000 && s_turn[0] == 0) {
+      // Bytes as they are.
+      let size: u32 = zext(d_bits[7:3], 32);
+      let sx: u32 = j_x - x0 + jobs[jb + J_SX];
+      let sy: u32 = source_y(y - y0);
+      n = left < 256 ? left : 256;
+      if sy < s_h && sx[31] == 0 {
+        let to: u32 = d_at + y * d_pitch + j_x * size;
+        let from: u32 = s_at + sy * s_pitch + sx * size;
+        copy_bytes(to, from, min(n, s_w > sx ? s_w - sx : 0) * size, s_at == d_at && to > from);
+      }
+    } else if j_what[7:0] == 0xF0 && p_brush == 0 && j_what[15:8] == 0 && d_bits[7:0] >= 8 {
+      n = left < 256 ? left : 256;
+      fill_dots(d_at + y * d_pitch + j_x * zext(d_bits[7:3], 32), n);
+    } else {
+      any_dots(n, y);
+    }
+    if n == left {
+      j_x = c_l;
+      j_y = y + 1;
+    } else {
+      j_x = j_x + n;
+    }
+  }
+  fn source_y(dy: u32) -> u32 {
+    let v: u32 = s_step_y == 0x10000 ? dy : ((zext(dy, 64) * zext(s_step_y, 64) + zext(s_step_y >> 1, 64)) >> 16)[31:0];
+    return jobs[jb + J_SY] + (s_turn[1] == 1 ? jobs[jb + J_SH] - 1 - v : v);
+  }
+  fn source_x(dx: u32) -> u32 {
+    let v: u32 = s_step_x == 0x10000 ? dx : ((zext(dx, 64) * zext(s_step_x, 64) + zext(s_step_x >> 1, 64)) >> 16)[31:0];
+    return jobs[jb + J_SX] + (s_turn[0] == 1 ? jobs[jb + J_SW] - 1 - v : v);
+  }
+  // At most 1024 bytes, across at most one end of a page on either side.
+  proc copy_bytes(to: u32, from: u32, n: u32, down_n: u1) {
+    back(to);
+    if n != 0 { back(to + n - 1); }
+    if to[31:12] == (to + n - 1)[31:12] && from[31:12] == (from + n - 1)[31:12] && there(from) == 1 && down_n == 0 {
+      let a: u32 = at(to);
+      let b: u32 = at(from);
+      for i: u32 in 0..1024 { if i >= n { return; } ram[a + i] = ram[b + i]; }
+    } else {
+      for i: u32 in 0..1024 {
+        if i >= n { return; }
+        let l: u32 = down_n == 1 ? n - 1 - i : i;
+        ram[at(to + l)] = g8(from + l)[7:0];
+      }
+    }
+  }
+  proc fill_dots(to: u32, n: u32) {
+    back(to);
+    let size: u32 = zext(d_bits[7:3], 32);
+    back(to + n * size - 1);
+    if size == 3 { for i: u32 in 0..256 { if i >= n { return; } ram[at(to + i * 3)] = p_value[7:0]; ram[at(to + i * 3 + 1)] = p_value[15:8]; ram[at(to + i * 3 + 2)] = p_value[23:16]; } return; }
+    for i: u32 in 0..256 {
+      if i >= n { return; }
+      let a: u32 = at(to + i * size);
+      ram[a] = p_value[7:0];
+      if size > 1 { ram[a + 1] = p_value[15:8]; }
+      if size > 2 { ram[a + 2] = p_value[23:16]; ram[a + 3] = 0; }
+    }
+  }
+  proc shape_dots(n: u32, y: u32) {
+    let c: u32 = jobs[jb + J_COLOUR];
+    let from: u32 = s_at + (y - jobs[jb + J_Y]) * s_pitch + j_x - jobs[jb + J_X];
+    for i: u32 in 0..PIECE {
+      if i >= n { return; }
+      let v: u32 = zext(cover[from + i], 32);
+      if v == 255 || (v >= 128 && d_bits[7:0] <= 8) {
+        put_dot(d_at, d_pitch, d_bits, j_x + i, y, p_value);
+      } else if v != 0 && d_bits[7:0] > 8 {
+        value_of(blend(colour_of(dot(d_at, d_pitch, d_bits, j_x + i, y), d_bits), c, v));
+        put_dot(d_at, d_pitch, d_bits, j_x + i, y, value);
+      }
+    }
+  }
+  proc any_dots(n: u32, y: u32) {
+    let from: u1 = j_what[J_FROM];
+    let code: u8 = j_what[7:0];
+    let sy: u32 = from == 1 ? source_y(y - jobs[jb + J_Y]) : 0;
+    let needs_d: u1 = (code & 0x55) != ((code >> 1) & 0x55) || d_bits[7:0] < 8;
+    let key: u32 = jobs[jb + J_KEY];
+    let down_first: u1 = s_at == d_at && from == 1 && jobs[jb + J_SX] < jobs[jb + J_X];
+    for i_: u32 in 0..PIECE {
+      if i_ >= n { return; }
+      // Within one bitmap to the right: from the end.
+      let i: u32 = i_;
+      let x: u32 = j_x + i;
+      var s: u32 = 0;
+      var skip: u1 = 0;
+      if from == 1 {
+        let sx: u32 = source_x(x - jobs[jb + J_X]);
+        if sx >= s_w || sy >= s_h {
+          skip = 1;
+        } else {
+          s = dot(s_at, s_pitch, s_bits, sx, sy);
+          if j_what[J_KEYED] == 1 && s == key { skip = 1; }
+          if s_table == 1 { s = table[s[7:0]]; }
+          else if j_what[J_RAW] == 0 && j_what[J_MIX] == 0 && s_bits != d_bits && skip == 0 {
+            value_of(colour_of(s, s_bits));
+            s = value;
+          }
+        }
+      }
+      var p: u32 = p_value;
+      if p_brush != 0 && skip == 0 { brush_at(x, y); p = value; skip = hole; }
+      if skip == 0 {
+        let d: u32 = needs_d == 1 || j_what[15:13] != 0 ? dot(d_at, d_pitch, d_bits, x, y) : 0;
+        if j_what[J_MIX] == 1 {
+          let much: u32 = zext(key[23:16], 32);
+          let own_a: u32 = key[24] == 1 ? zext(s[31:24], 32) : 255;
+          let there_c: u32 = d_bits[7:0] <= 8 ? d_pal[d[7:0]] : colour_of(d, d_bits);
+          if key[24] == 1 {
+            // Its colours are already less by its fourth byte.
+            let keep_n: u32 = 255 - own_a * much / 255;
+            let c_r8: u32 = zext(s[23:16], 32) * much / 255 + zext(there_c[23:16], 32) * keep_n / 255;
+            let c_g8: u32 = zext(s[15:8], 32) * much / 255 + zext(there_c[15:8], 32) * keep_n / 255;
+            let c_b8: u32 = zext(s[7:0], 32) * much / 255 + zext(there_c[7:0], 32) * keep_n / 255;
+            value_of((min(c_r8, 255) << 16) | (min(c_g8, 255) << 8) | min(c_b8, 255));
+          } else {
+            value_of(blend(there_c, s_table == 1 ? (d_bits[7:0] <= 8 ? d_pal[s[7:0]] : colour_of(s, d_bits)) : colour_of(s, s_bits), much));
+          }
+          put_dot(d_at, d_pitch, d_bits, x, y, value);
+        } else if j_what[J_DKEY] == 0 || d == key {
+          put_dot(d_at, d_pitch, d_bits, x, y, mixed(code, p, s, d));
+        }
+      }
+    }
+  }
+  reg table_plain: u1;         // `table` changes nothing
+
+  // ----- lines ------------------------------------------------------------------------------------------------------
+
+  reg line_e: u32;
+  reg line_n: u32;             // the dots that are left
+  reg line_dx: u32;
+  reg line_dy: u32;
+  proc begin_line() {
+    let dx: u32 = jobs[jb + J_W] - jobs[jb + J_X];
+    let dy: u32 = jobs[jb + J_H] - jobs[jb + J_Y];
+    line_dx = dx[31] == 1 ? 0 - dx : dx;
+    line_dy = dy[31] == 1 ? 0 - dy : dy;
+    line_n = max(dx[31] == 1 ? 0 - dx : dx, dy[31] == 1 ? 0 - dy : dy);
+    line_e = max(dx[31] == 1 ? 0 - dx : dx, dy[31] == 1 ? 0 - dy : dy) >> 1;
+    j_x = jobs[jb + J_X];
+    j_y = jobs[jb + J_Y];
+  }
+  fn in_clip(x: u32, y: u32) -> u1 {
+    for i: u32 in 0..RECTS {
+      if i >= clip_n { return 0; }
+      let q: u32 = i << 2;
+      if slt(x, clip[q]) == 0 && slt(x, clip[q + 2]) == 1 && slt(y, clip[q + 1]) == 0 && slt(y, clip[q + 3]) == 1 { return 1; }
+    }
+    return 0;
+  }
+  proc line_step() {
+    let right: u1 = slt(jobs[jb + J_X], jobs[jb + J_W]);
+    let lower_: u1 = slt(jobs[jb + J_Y], jobs[jb + J_H]);
+    for i: u32 in 0..64 {
+      if line_n == 0 { end_job(); return; }
+      if in_clip(j_x, j_y) == 1 {
+        put_dot(d_at, d_pitch, d_bits, j_x, j_y, mixed(j_what[7:0], p_value, 0, dot(d_at, d_pitch, d_bits, j_x, j_y)));
+      }
+      line_n = line_n - 1;
+      if line_dx >= line_dy {
+        j_x = right == 1 ? j_x + 1 : j_x - 1;
+        line_e = line_e + line_dy;
+        if line_e >= line_dx { line_e = line_e - line_dx; j_y = lower_ == 1 ? j_y + 1 : j_y - 1; }
+      } else {
+        j_y = lower_ == 1 ? j_y + 1 : j_y - 1;
+        line_e = line_e + line_dx;
+        if line_e >= line_dy { line_e = line_e - line_dy; j_x = right == 1 ? j_x + 1 : j_x - 1; }
+      }
+    }
+  }
+}

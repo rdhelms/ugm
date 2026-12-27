@@ -1,0 +1,752 @@
+// DirectDraw and DirectInput: objects whose functions a program finds through a table that the object begins with. An object
+// is a block of the program's memory; what is kept of it follows the address of its table.
+
+extend windows_pc {
+  const DD_ERR: u32 = 0x80004005;      // the general fault
+  const E_NO_INTERFACE: u32 = 0x80004002;
+  const E_NOT_HERE: u32 = 0x80004001;
+  const E_PARAMETER: u32 = 0x80070057;
+
+  // Kinds of objects, each with the first of its functions and how many follow (after the three that all have).
+  const C_DDRAW1: u32 = 1;
+  const C_DDRAW: u32 = 2;
+  const C_SURFACE: u32 = 3;
+  const C_CLIPPER: u32 = 4;
+  const C_PALETTE: u32 = 5;
+  const C_DSOUND: u32 = 6;
+  const C_SOUND: u32 = 7;
+  const C_NOTIFY: u32 = 8;
+  const C_DINPUT: u32 = 9;
+  const C_DEVICE: u32 = 10;
+  const C_KINDS: u32 = 11;
+  const C_FIRST: u16[C_KINDS] = [0, DDraw_Compact, DDraw_Compact, Surface_AddAttachedSurface, Clipper_GetClipList, Palette_GetCaps, DSound_CreateSoundBuffer, Sound_GetCaps, Notify_SetNotificationPositions, DInput_CreateDevice, Device_GetCapabilities];
+  const C_COUNT: u8[C_KINDS] = [0, 27, 27, 46, 6, 4, 9, 21, 1, 6, 24];
+  mem c_table: u32[C_KINDS];           // where the table of a kind lies, once one was made
+  // The words of an object:
+  const C_KIND: u32 = 4;
+  const C_REFS: u32 = 8;
+  const C_A: u32 = 12;
+  // of a surface: C_A its bitmap (the number of the object),
+  const S_CAPS: u32 = 16;
+  const S_NEXT: u32 = 20;              // the surface that it is attached to, in a ring for those that are flipped
+  const S_PAL: u32 = 24;               // the objects of its palette and clipper
+  const S_CLIP: u32 = 28;
+  const S_KEY: u32 = 32;               // the colour that is left out, of itself and of what it is drawn on
+  const S_DKEY: u32 = 36;
+  const S_FLAGS: u32 = 40;             // 1: it has the first, 2: the second, 4: it is locked
+  const S_DDRAW: u32 = 44;
+  const S_DC: u32 = 48;
+  const C_BYTES: u32 = 64;
+  proc make_com(kind: u32) {           // got: its address
+    if c_table[kind] == 0 {
+      let n: u32 = zext(C_COUNT[kind], 32);
+      own_room((n + 3) << 2);
+      c_table[kind] = got;
+      for i: u16 in 0..3 { p32(got + (zext(i, 32) << 2), api_at(Com_QueryInterface + i)); }
+      for i: u32 in 0..64 { if i < n { p32(got + 12 + (i << 2), api_at(C_FIRST[kind] + i[15:0])); } }
+      if kind == C_DDRAW1 { p32(got + 12 + (zext(DDraw_SetDisplayMode - DDraw_Compact, 32) << 2), api_at(DDraw_SetDisplayMode1)); }
+    }
+    let table_at: u32 = c_table[kind];
+    take_block(C_BYTES);
+    if got == 0 { return; }
+    for i: u32 in 0..(C_BYTES >> 2) { p32(got + (i << 2), 0); }
+    p32(got, table_at);
+    p32(got + C_KIND, kind);
+    p32(got + C_REFS, 1);
+  }
+  // Only games that have the whole screen get it from here; the others share it.
+  reg dd_window: u32;
+  reg dd_whole: u1;
+  reg dd_first: u32;                   // the surface that is the screen
+  reg locked_n: u32;                   // how often the screen is locked
+  fn bmp(s: u32) -> u32 { return g32(s + C_A); }
+
+  proc com_call() {
+    let c: u32 = arg(0);
+    let kind: u32 = g32(c + C_KIND);
+    match call {
+      Com_AddRef => { p32(c + C_REFS, g32(c + C_REFS) + 1); give(g32(c + C_REFS)); }
+      Com_Release => {
+        let n: u32 = g32(c + C_REFS) - 1;
+        if n[31] == 1 { give(0); return; }
+        p32(c + C_REFS, n);
+        if n == 0 { drop_com(c, kind); }
+        give(n);
+      }
+      _ => {
+        // What is asked for is told by the first four bytes of its number.
+        let id: u32 = g32(arg(1));
+        var to: u32 = 0;
+        match id {
+          0x00000000 => { to = kind; }
+          0x6C14DB80 => { to = C_DDRAW1; }
+          0xB3A6F3E0 | 0x9C59509A | 0x15E65EC0 => { to = C_DDRAW; }
+          0x6C14DB81 | 0x57805885 | 0xDA044E00 | 0x0B2B8630 | 0x06675A80 => { to = C_SURFACE; }
+          0x279AFA83 | 0xC50A7E93 => { to = C_DSOUND; }
+          0x279AFA85 | 0x6825A449 => { to = C_SOUND; }
+          0xB0210783 => { to = C_NOTIFY; }
+          0x89521360 | 0x89521361 | 0x5944E662 | 0x5944E663 | 0x5944E680 | 0x5944E681 | 0x9A4CB684 | 0x9A4CB685 | 0xBF798030 | 0xBF798031 => { to = C_DINPUT; }
+          0x5944E682 | 0x5944E683 | 0x57D7C6BC | 0x57D7C6BD | 0x54D41080 | 0x54D41081 => { to = C_DEVICE; }
+          _ => {}
+        }
+        let same: u1 = to == kind || (kind == C_DDRAW1 && to == C_DDRAW) || (kind == C_DDRAW && to == C_DDRAW1);
+        if to == 0 || (same == 0 && !(kind == C_SOUND && to == C_NOTIFY)) { p32(arg(2), 0); give(E_NO_INTERFACE); return; }
+        if to == kind {
+          p32(c + C_REFS, g32(c + C_REFS) + 1);
+          p32(arg(2), c);
+        } else {
+          let a: u32 = g32(c + C_A);
+          make_com(to);
+          if to == C_NOTIFY { p32(got + C_A, a); }
+          p32(arg(2), got);
+        }
+        give(0);
+      }
+    }
+  }
+  proc drop_com(c: u32, kind: u32) {
+    match kind {
+      C_SURFACE => {
+        let i: u32 = bmp(c);
+        // The others of its ring go with it.
+        var s: u32 = c;
+        if g32(c + S_CAPS)[9] == 1 { restore_flips(c); dd_first = 0; }
+        for n: u32 in 0..8 {
+          if s != 0 {
+            let more: u32 = g32(s + S_NEXT);
+            let b: u32 = bmp(s);
+            if b != SCREEN && b != 0 { delete_object(object_handle(b)); }
+            free_block_at(s);
+            s = more == c ? 0 : more;
+          }
+        }
+        return;
+      }
+      C_SOUND => { let v: u32 = g32(c + C_A); so_on[v] = 0; so_used[v] = 0; free_shared(so_at[v]); }
+      C_DEVICE => { for i: u32 in 0..DEVICES { if dv_at[i] == c { dv_at[i] = 0; } } }
+      _ => {}
+    }
+    free_block_at(c);
+  }
+  // Each surface of a ring gets back the memory that it was made with.
+  proc restore_flips(c: u32) {
+    var s: u32 = c;
+    for n: u32 in 0..8 {
+      if s != 0 {
+        let q: u32 = bmp(s) << 3;
+        o[q + B_AT] = bmp(s) == SCREEN ? SCREEN_AT : o[q + B_BLOCK];
+        s = g32(s + S_NEXT) == c ? 0 : g32(s + S_NEXT);
+      }
+    }
+  }
+
+  proc surface_call() {
+    if call < Com_QueryInterface {
+      match call {
+        DirectDrawCreate => { make_com(C_DDRAW1); p32(arg(1), got); give(0); }
+        DirectDrawCreateEx => { make_com(C_DDRAW); p32(arg(1), got); give(0); }
+        DirectDrawCreateClipper => { make_com(C_CLIPPER); p32(arg(1), got); give(0); }
+        _ => {
+          // One screen, which has no number of its own.
+          if step == 1 { free_block_at(k[0]); give(0); return; }
+          take_block(64);
+          k[0] = got;
+          tn[0] = 0;
+          add_words(0, W_COMPUTER);
+          store_text(0, got, 16, wide);
+          ask_v[0] = 0;
+          ask_v[1] = got;
+          ask_v[2] = got;
+          ask_v[3] = arg(1);
+          ask_v[4] = 0;
+          ask(arg(0), call == DirectDrawEnumerateEx ? 5 : 4, 1);
+        }
+      }
+    } else if call < DDraw_Compact {
+      com_call();
+    } else if call < Surface_AddAttachedSurface {
+      ddraw_call();
+    } else if call < Clipper_GetClipList {
+      if call == Surface_Blt || call == Surface_BltFast || call == Surface_Flip || call == Surface_Lock { surface_draw(); } else { surface_other(); }
+    } else {
+      palette_call();
+    }
+  }
+  proc ddraw_call() {
+    match call {
+      DDraw_CreateClipper => { make_com(C_CLIPPER); p32(arg(2), got); give(0); }
+      DDraw_CreatePalette => {
+        make_com(C_PALETTE);
+        let c: u32 = got;
+        own_or_block(1024);
+        p32(c + C_A, got);
+        for i: u32 in 0..256 { p32(got + (i << 2), turned(g32(arg(2) + (i << 2)))); }
+        p32(arg(3), c);
+        give(0);
+      }
+      DDraw_CreateSurface => { create_surface(); }
+      DDraw_EnumDisplayModes => {
+        // Each size with each number of bits. k[0]: which.
+        if step == 1 && result == 0 { free_block_at(k[1]); give(0); return; }
+        if step == 0 { take_block(128); k[1] = got; }
+        let n: u32 = k[0];
+        if n == SIZES * 3 { free_block_at(k[1]); give(0); return; }
+        k[0] = n + 1;
+        describe_mode(k[1], zext(SIZE_W[n / 3], 32), zext(SIZE_H[n / 3], 32), n % 3 == 0 ? 8 : (n % 3 == 1 ? 16 | F565 : 32));
+        if arg(2) != 0 {
+          let p: u32 = arg(2);
+          let has: u32 = g32(p + 4);
+          if (has[2] == 1 && g32(p + 12) != g32(k[1] + 12)) || (has[1] == 1 && g32(p + 8) != g32(k[1] + 8)) || (has[12] == 1 && g32(p + 84) != g32(k[1] + 84)) { step = 2; return; }
+        }
+        ask_v[0] = k[1];
+        ask_v[1] = arg(3);
+        ask(arg(4), 2, 1);
+      }
+      DDraw_GetCaps => {
+        // What the screen's own hardware can do, and then what is done without it: all of the copying.
+        for i: u32 in 0..2 {
+          let p: u32 = arg(1 + i);
+          if p != 0 {
+            let n: u32 = g32(p);
+            for l: u32 in 1..96 { if (l << 2) < n { p32(p + (l << 2), 0); } }
+            p32(p + 4, 0x84408640);
+            p32(p + 8, 0x20001000);
+            p32(p + 12, 0x2200);
+            p32(p + 16, 0xC0);
+            p32(p + 60, 16777216);
+            p32(p + 64, 16777216);
+            if n >= 108 { p32(p + 104, 0x40 | 0x200 | 0x4 | 0x8 | 0x10 | 0x20 | 0x800 | 0x4000); }
+          }
+        }
+        give(0);
+      }
+      DDraw_GetDisplayMode => { let n: u32 = g32(arg(1)); describe_mode(arg(1), screen_w, screen_h, o[(SCREEN << 3) + B_BITS]); p32(arg(1), n); give(0); }
+      DDraw_GetFourCCCodes => { p32_if(arg(1), 0); give(0); }
+      DDraw_GetGDISurface => { p32(arg(1), dd_first); give(dd_first == 0 ? 0x887600FF : 0); }
+      DDraw_GetMonitorFrequency => { p32(arg(1), 60); give(0); }
+      DDraw_GetScanLine => { p32(arg(1), (view_t * (screen_h + 40)) / PICTURE_TICKS); give(0); }
+      DDraw_GetVerticalBlankStatus => { p32(arg(1), view_t < 3000 ? 1 : 0); give(0); }
+      DDraw_SetCooperativeLevel => {
+        dd_window = win_of(arg(1));
+        dd_whole = arg(2)[0];
+        if dd_whole == 1 { cover_screen(); }
+        give(0);
+      }
+      DDraw_SetDisplayMode | DDraw_SetDisplayMode1 => {
+        let bits: u32 = arg(3) == 24 ? 32 : arg(3);
+        if size_known(arg(1), arg(2)) == 0 || (bits != 8 && bits != 16 && bits != 32) { give(0x88760078); return; }
+        set_mode(arg(1), arg(2), bits);
+        screen_all = 1;
+        cover_screen();
+        give(0);
+      }
+      DDraw_RestoreDisplayMode => {
+        if screen_all == 1 { set_mode(DESKTOP_W, DESKTOP_H, 32); screen_all = 0; place_windows(); }
+        give(0);
+      }
+      DDraw_WaitForVerticalBlank => { if step == 0 { th_n[thread] = pictures_n; wait(FOR_RETRACE, NEVER, 1); } else { give(0); } }
+      DDraw_GetAvailableVidMem => { p32_if(arg(2), 16777216); p32_if(arg(3), 12582912); give(0); }
+      DDraw_GetDeviceIdentifier => {
+        for i: u32 in 0..260 { p32(arg(1) + (i << 2), 0); }
+        tn[0] = 0;
+        add_words(0, W_COMPUTER);
+        store_text(0, arg(1), 512, 0);
+        store_text(0, arg(1) + 512, 512, 0);
+        give(0);
+      }
+      DDraw_DuplicateSurface | DDraw_EnumSurfaces | DDraw_GetSurfaceFromDC => { give(E_NOT_HERE); }
+      _ => { give(0); }
+    }
+  }
+  proc cover_screen() {                // the window that has the whole screen fills it
+    let w: u32 = dd_window;
+    if w == 0 || screen_all == 0 { return; }
+    w_x[w] = 0;
+    w_y[w] = 0;
+    w_w[w] = screen_w;
+    w_h[w] = screen_h;
+    place_windows();
+    move_mouse(mouse_px, mouse_py);
+  }
+  proc own_or_block(n: u32) { take_block(n); if got == 0 { stop(STOP_MEMORY); } }
+  // The form of dots (DDPIXELFORMAT) at p.
+  proc describe_dots(p: u32, bits: u32) {
+    let b: u32 = bits & 0xFF;
+    p32(p, 32);
+    p32(p + 4, b == 8 ? 0x60 : 0x40);
+    p32(p + 8, 0);
+    p32(p + 12, b);
+    p32(p + 16, b == 8 ? 0 : (b == 16 ? (bits[8] == 1 ? 0xF800 : 0x7C00) : 0xFF0000));
+    p32(p + 20, b == 8 ? 0 : (b == 16 ? (bits[8] == 1 ? 0x07E0 : 0x03E0) : 0xFF00));
+    p32(p + 24, b == 8 ? 0 : (b == 16 ? 0x1F : 0xFF));
+    p32(p + 28, 0);
+  }
+  proc describe_mode(p: u32, w: u32, h: u32, bits: u32) {
+    for i: u32 in 0..27 { p32(p + (i << 2), 0); }
+    p32(p, 108);
+    p32(p + 4, 0x4100F & ~1 | 0x1000);
+    p32(p + 8, h);
+    p32(p + 12, w);
+    p32(p + 16, row_bytes(w, bits & 0xFF, 32));
+    p32(p + 24, 60);
+    describe_dots(p + 72, bits);
+  }
+  proc describe_surface(p: u32, s: u32) {
+    let q: u32 = bmp(s) << 3;
+    let n: u32 = g32(p);
+    p32(p + 4, 0x100F & ~1);
+    p32(p + 8, o[q + B_H]);
+    p32(p + 12, o[q + B_W]);
+    p32(p + 16, o[q + B_PITCH]);
+    p32(p + 20, 0);
+    p32(p + 24, 0);
+    p32(p + 28, 0);
+    p32(p + 32, 0);
+    p32(p + 36, 0);
+    for i: u32 in 0..8 { p32(p + 40 + (i << 2), 0); }
+    if g32(s + S_FLAGS)[0] == 1 { p32(p + 4, 0x1100E); p32(p + 64, g32(s + S_KEY)); p32(p + 68, g32(s + S_KEY)); }
+    describe_dots(p + 72, o[q + B_BITS]);
+    p32(p + 104, g32(s + S_CAPS));
+    if n >= 124 { for i: u32 in 0..4 { p32(p + 108 + (i << 2), 0); } }
+  }
+  // The dots that a program describes at p: bits a dot, with F565.
+  fn dots_kind(p: u32) -> u32 {
+    let f: u32 = g32(p + 4);
+    if f[5] == 1 { return 8; }
+    let b: u32 = g32(p + 12);
+    return b == 16 ? (g32(p + 20) == 0x7E0 ? 16 | F565 : 16) : b;
+  }
+  proc create_surface() {
+    let p: u32 = arg(1);
+    let has: u32 = g32(p + 4);
+    let caps_n: u32 = has[0] == 1 ? g32(p + 104) : 0;
+    let first: u1 = caps_n[9];
+    let backs: u32 = has[5] == 1 ? min(g32(p + 20), 4) : 0;
+    let mode_bits: u32 = o[(SCREEN << 3) + B_BITS];
+    let w: u32 = first == 1 ? screen_w : (has[2] == 1 ? g32(p + 12) : screen_w);
+    let h: u32 = first == 1 ? screen_h : (has[1] == 1 ? g32(p + 8) : screen_h);
+    let bits: u32 = first == 0 && has[12] == 1 ? dots_kind(p + 72) : mode_bits;
+    if caps_n[17] == 1 && first == 0 { p32(arg(2), 0); give(0x88760233); return; }      // no memory for depths
+    var before: u32 = 0;
+    var top: u32 = 0;
+    for n: u32 in 0..5 {
+      if n <= backs {
+        make_com(C_SURFACE);
+        let s: u32 = got;
+        if n == 0 { top = s; } else { p32(before + S_NEXT, s); }
+        before = s;
+        p32(s + S_DDRAW, arg(0));
+        if n == 0 && first == 1 {
+          p32(s + C_A, SCREEN);
+          dd_first = s;
+          view_due = 1;
+          p32(s + S_CAPS, 0x10004200 | (backs != 0 ? 0x18 : 0) | 0x40);
+        } else {
+          make_bitmap(w, h, bits, 32);
+          if got == 0 { p32(arg(2), 0); give(0x8876017C); return; }
+          p32(s + C_A, object_at(got));
+          p32(s + S_CAPS, backs != 0 ? 0x10004018 | (n == 1 ? 4 : 0) : (caps_n & 0xFFFFFDFF) | 0x40 | (caps_n[11] == 1 ? 0 : 0x10004000));
+          if (bits & 0xFF) == 8 { let q: u32 = bmp(s) << 3; o[q + B_PAL] = o[(SCREEN << 3) + B_PAL]; }
+        }
+        if n == 0 && has[16] == 1 { p32(s + S_KEY, g32(p + 64)); p32(s + S_FLAGS, 1); }
+      }
+    }
+    if backs != 0 { p32(before + S_NEXT, top); }
+    p32(arg(2), top);
+    give(0);
+  }
+
+  // The rectangle at p, or all of surface s: in the four registers.
+  reg rl: u32;
+  reg ru: u32;
+  reg rw: u32;
+  reg rh: u32;
+  proc rect_of(p: u32, s: u32) {
+    let q: u32 = bmp(s) << 3;
+    rl = p == 0 ? 0 : g32(p);
+    ru = p == 0 ? 0 : g32(p + 4);
+    rw = p == 0 ? o[q + B_W] : g32(p + 8) - g32(p);
+    rh = p == 0 ? o[q + B_H] : g32(p + 12) - g32(p + 4);
+  }
+  proc surface_draw() {
+    let s: u32 = arg(0);
+    let to: u32 = bmp(s);
+    let q: u32 = to << 3;
+    match call {
+      Surface_Lock => {
+        // A program that draws on the screen by itself can do so at any time while it is locked.
+        let p: u32 = arg(2);
+        rect_of(arg(1), s);
+        describe_surface(p, s);
+        p32(p + 4, g32(p + 4) | 0x800);
+        p32(p + 36, o[q + B_AT] + ru * o[q + B_PITCH] + rl * zext(o[q + B_BITS][7:3], 32));
+        if to == SCREEN && g32(s + S_FLAGS)[2] == 0 { locked_n = locked_n + 1; p32(s + S_FLAGS, g32(s + S_FLAGS) | 4); }
+        give(0);
+      }
+      Surface_Flip => {
+        // The next surface of the ring is seen from the start of the next picture on.
+        if step == 0 {
+          let other: u32 = arg(1) != 0 ? arg(1) : g32(s + S_NEXT);
+          if other == 0 || g32(s + S_NEXT) == 0 { give(0x887600CD); return; }
+          if arg(1) != 0 {
+            let a: u32 = o[q + B_AT];
+            o[q + B_AT] = o[(bmp(other) << 3) + B_AT];
+            o[(bmp(other) << 3) + B_AT] = a;
+          } else {
+            let a: u32 = o[q + B_AT];
+            var c: u32 = s;
+            for n: u32 in 0..8 {
+              if c != 0 {
+                let d: u32 = g32(c + S_NEXT);
+                if d == s || d == 0 { o[(bmp(c) << 3) + B_AT] = a; c = 0; } else { o[(bmp(c) << 3) + B_AT] = o[(bmp(d) << 3) + B_AT]; c = d; }
+              }
+            }
+          }
+          stamp = stamp + 1;
+          view_due = 1;
+          if arg(2)[3] == 1 { give(0); } else { th_n[thread] = pictures_n; wait(FOR_RETRACE, NEVER, 1); }
+        } else {
+          give(0);
+        }
+      }
+      _ => {
+        // Blt: from, to, whose parts are left out, and how. BltFast: a place, from, its part, how.
+        let fast: u1 = call == Surface_BltFast;
+        let from: u32 = arg(fast == 1 ? 3 : 2);
+        let how: u32 = arg(fast == 1 ? 5 : 4);
+        clip_all(0, 0, o[q + B_W], o[q + B_H]);
+        clip_key = 0;
+        let clipper: u32 = g32(s + S_CLIP);
+        if clipper != 0 {
+          let w: u32 = win_of(g32(clipper + C_A));
+          if w != 0 && to == SCREEN { if screen_all == 0 { clip_window(w, 0); } }
+          else if g32(clipper + C_A + 4) != 0 {
+            let l: u32 = g32(clipper + C_A + 4);
+            clip_n = 0;
+            for i: u32 in 0..RECTS { if i < g32(l + 8) { let e: u32 = l + 32 + (i << 4); clip_add(smax(g32(e), 0), smax(g32(e + 4), 0), smin(g32(e + 8), o[q + B_W]), smin(g32(e + 12), o[q + B_H])); } }
+          }
+        }
+        clip_key = 0;
+        if fast == 0 { rect_of(arg(1), s); }
+        var x: u32 = fast == 1 ? arg(1) : rl;
+        var y: u32 = fast == 1 ? arg(2) : ru;
+        var w: u32 = rw;
+        var h: u32 = rh;
+        let fx: u32 = arg(5);
+        give(0);
+        if fast == 0 && how[10] == 1 {
+          add_job(PATCOPY, to, x, y, w, h, 0x80000000 | (g32(fx + 80) & 0x7FFFFFFF));
+          return;
+        }
+        if fast == 0 && how[25] == 1 { return; }               // a depth's fill
+        var code: u32 = SRCCOPY;
+        if fast == 0 && how[17] == 1 { code = (g32(fx + 8) >> 16) & 0xFF; }
+        if from == 0 {
+          if needs_other(code) == 0 { add_job(code, to, x, y, w, h, 0); }
+          return;
+        }
+        rect_of(arg(fast == 1 ? 4 : 3), from);
+        if fast == 1 { w = rw; h = rh; }
+        let b: u32 = bmp(from);
+        var what: u32 = code | (1 << J_FROM);
+        var key: u32 = 0;
+        if (fast == 1 && how[0] == 1) || (fast == 0 && how[15] == 1) { what = what | (1 << J_KEYED); key = g32(from + S_KEY); }
+        if fast == 0 && how[16] == 1 { what = what | (1 << J_KEYED); key = g32(fx + 92); }
+        if (fast == 1 && how[1] == 1) || (fast == 0 && how[13] == 1) { what = what | (1 << J_DKEY); key = g32(s + S_DKEY); }
+        if o[(b << 3) + B_BITS] == o[q + B_BITS] { what = what | (1 << J_RAW); }
+        var sw: u32 = rw;
+        var sh: u32 = rh;
+        if fast == 0 && how[11] == 1 { if g32(fx + 4)[1] == 1 { sw = 0 - sw; } if g32(fx + 4)[2] == 1 { sh = 0 - sh; } }
+        add_job(what, to, x, y, w, h, 0);
+        job_more(b, sw[31] == 1 ? rl + rw - 1 : rl, sh[31] == 1 ? ru + rh - 1 : ru, sw, sh, key);
+      }
+    }
+  }
+  proc surface_other() {
+    let s: u32 = arg(0);
+    let q: u32 = bmp(s) << 3;
+    match call {
+      Surface_Unlock => {
+        if g32(s + S_FLAGS)[2] == 1 { p32(s + S_FLAGS, g32(s + S_FLAGS) & 0xFFFFFFFB); if locked_n != 0 { locked_n = locked_n - 1; } }
+        if bmp(s) == SCREEN { view_due = 1; }
+        give(0);
+      }
+      Surface_GetAttachedSurface => {
+        let n: u32 = g32(s + S_NEXT);
+        if n == 0 { p32(arg(2), 0); give(0x887600FF); return; }
+        p32(n + C_REFS, g32(n + C_REFS) + 1);
+        p32(arg(2), n);
+        give(0);
+      }
+      Surface_AddAttachedSurface => { if g32(arg(1) + S_CAPS)[17] == 0 { p32(s + S_NEXT, arg(1)); p32(arg(1) + S_NEXT, s); } give(0); }
+      Surface_DeleteAttachedSurface => { p32(s + S_NEXT, 0); give(0); }
+      Surface_GetCaps => { p32(arg(1), g32(s + S_CAPS)); give(0); }
+      Surface_GetClipper => { p32(arg(1), g32(s + S_CLIP)); give(g32(s + S_CLIP) == 0 ? 0x887600CD : 0); }
+      Surface_SetClipper => { p32(s + S_CLIP, arg(1)); if arg(1) != 0 { p32(arg(1) + C_REFS, g32(arg(1) + C_REFS) + 1); } give(0); }
+      Surface_GetColorKey => {
+        let d: u1 = arg(1)[1];
+        if (g32(s + S_FLAGS) >> d)[0] == 0 { give(0x887600D7); return; }
+        p32(arg(2), g32(s + (d == 1 ? S_DKEY : S_KEY)));
+        p32(arg(2) + 4, g32(s + (d == 1 ? S_DKEY : S_KEY)));
+        give(0);
+      }
+      Surface_SetColorKey => {
+        let d: u1 = arg(1)[1];
+        let bit: u32 = d == 1 ? 2 : 1;
+        if arg(2) == 0 { p32(s + S_FLAGS, g32(s + S_FLAGS) & ~bit); give(0); return; }
+        p32(s + S_FLAGS, g32(s + S_FLAGS) | bit);
+        p32(s + (d == 1 ? S_DKEY : S_KEY), g32(arg(2)));
+        give(0);
+      }
+      Surface_GetDC => {
+        take_dc();
+        if got == 0 { give(DD_ERR); return; }
+        let d: u32 = o[object_at(got) << 3] << 6;
+        dcs[d + D_BMP] = object_handle(bmp(s));
+        dcs[d + D_SURFACE] = s;
+        p32(s + S_DC, got);
+        p32(arg(1), got);
+        give(0);
+      }
+      Surface_ReleaseDC => { drop_dc(arg(1)); if bmp(s) == SCREEN { view_due = 1; } give(0); }
+      Surface_GetPalette => { p32(arg(1), g32(s + S_PAL)); give(g32(s + S_PAL) == 0 ? 0x8876023F : 0); }
+      Surface_SetPalette => {
+        p32(s + S_PAL, arg(1));
+        if arg(1) != 0 {
+          p32(arg(1) + C_REFS, g32(arg(1) + C_REFS) + 1);
+          if bmp(s) == SCREEN {
+            // Those that share the screen's palette follow it.
+            let to_n: u32 = o[q + B_PAL];
+            for i: u32 in 0..256 { p32(to_n + (i << 2), g32(g32(arg(1) + C_A) + (i << 2)) & 0xFFFFFF); }
+            p32(arg(1) + C_A + 4, 1);
+          } else {
+            o[q + B_PAL] = g32(arg(1) + C_A);
+          }
+          pal_stamp = pal_stamp + 1;
+          view_due = 1;
+        }
+        give(0);
+      }
+      Surface_GetPixelFormat => { describe_dots(arg(1), o[q + B_BITS]); give(0); }
+      Surface_GetSurfaceDesc => { describe_surface(arg(1), s); give(0); }
+      Surface_GetDDInterface => { p32(arg(1), g32(s + S_DDRAW)); give(0); }
+      Surface_EnumAttachedSurfaces | Surface_EnumOverlayZOrders => { give(0); }
+      Surface_BltBatch | Surface_GetOverlayPosition | Surface_SetOverlayPosition | Surface_UpdateOverlay | Surface_UpdateOverlayDisplay | Surface_UpdateOverlayZOrder => { give(E_NOT_HERE); }
+      Surface_GetPrivateData => { give(0x887600FF); }
+      Surface_GetUniquenessValue | Surface_GetPriority | Surface_GetLOD => { p32(arg(1), 1); give(0); }
+      Surface_SetSurfaceDesc => { give(E_NOT_HERE); }
+      _ => { give(0); }
+    }
+  }
+  proc palette_call() {
+    let c: u32 = arg(0);
+    match call {
+      Palette_GetEntries | Palette_SetEntries => {
+        let a: u32 = g32(c + C_A);
+        for i: u32 in 0..256 {
+          if i < arg(3) && arg(2) + i < 256 {
+            let e: u32 = (arg(2) + i) << 2;
+            if call == Palette_GetEntries { p32(arg(4) + (i << 2), turned(g32(a + e))); }
+            else {
+              p32(a + e, turned(g32(arg(4) + (i << 2))));
+              if g32(c + C_A + 4) == 1 { p32(o[(SCREEN << 3) + B_PAL] + e, turned(g32(arg(4) + (i << 2)))); }
+            }
+          }
+        }
+        if call == Palette_SetEntries { pal_stamp = pal_stamp + 1; view_due = 1; }
+        give(0);
+      }
+      Palette_GetCaps => { p32(arg(1), 0x44); give(0); }
+      Clipper_SetHWnd => { p32(c + C_A, arg(2)); give(0); }
+      Clipper_GetHWnd => { p32(arg(1), g32(c + C_A)); give(0); }
+      Clipper_SetClipList => {
+        // A list of rectangles (RGNDATA), of which a copy is kept.
+        if g32(c + C_A + 4) != 0 { free_block_at(g32(c + C_A + 4)); p32(c + C_A + 4, 0); }
+        if arg(1) != 0 {
+          let n: u32 = 32 + (min(g32(arg(1) + 8), RECTS) << 4);
+          take_block(n);
+          for i: u32 in 0..2056 { if (i << 2) < n { p32(got + (i << 2), g32(arg(1) + (i << 2))); } }
+          p32(c + C_A + 4, got);
+        }
+        give(0);
+      }
+      Clipper_IsClipListChanged => { p32(arg(1), 0); give(0); }
+      Clipper_GetClipList => { give(0x887600CD); }
+      _ => { give(0); }
+    }
+  }
+
+  // ----- DirectInput ------------------------------------------------------------------------------------------------
+
+  // The keyboard is device 0 and the mouse is device 1. A program is told what happened (events) or how things stand.
+  const DEVICES: u32 = 8;
+  mem dv_at: u32[DEVICES];             // the devices that programs have
+  // The words of one: C_A which it is,
+  const V_ON: u32 = 16;                // it was acquired
+  const V_EVENT: u32 = 20;             // a handle of an event that is set when something happens
+  const V_READ: u32 = 24;              // the next of the events that the program has not seen
+  const V_ROOM: u32 = 28;              // how many it asked to be kept
+  const V_SIZE: u32 = 32;              // the bytes of its state
+  const V_X: u32 = 36;                 // how far the mouse was moved when it was last asked
+  const V_Y: u32 = 40;
+  const V_Z: u32 = 44;
+  const V_FORM: u32 = 48;              // where a form of its own begins that the program gave, or 0, and its length
+  const HAPPENED: u32 = 256;
+  mem ha_dev: u1[HAPPENED];
+  mem ha_place: u32[HAPPENED];
+  mem ha_v: u32[HAPPENED];
+  mem ha_time: u32[HAPPENED];
+  reg ha_next: u32;
+  reg ha_new: u2;
+  proc device_event(which: u1, place: u32, v: u32) {
+    if v == 0 && which == 1 && place < 12 { return; }
+    let i: u32 = ha_next & (HAPPENED - 1);
+    ha_dev[i] = which;
+    ha_place[i] = place;
+    ha_v[i] = v;
+    ha_time[i] = ms + 60000;
+    ha_next = ha_next + 1;
+    ha_new = ha_new | (which == 1 ? 2 : 1);
+  }
+  proc device_told() {
+    if ha_new == 0 { return; }
+    for i: u32 in 0..DEVICES {
+      let c: u32 = dv_at[i];
+      if c != 0 {
+        if ha_new[1:0] != 0 && (ha_new >> g32(c + C_A)[0])[0] == 1 && g32(c + V_ON) != 0 && kind_of(g32(c + V_EVENT)) == H_EVENT { h_a[g32(c + V_EVENT) >> 2] = 1; look = 1; turn_due = 1; }
+      }
+    }
+    ha_new = 0;
+  }
+  const DEVICE_WORDS: u8[15] = ["Keyboard", 0, "Mouse", 0];
+  // What describes a device (DIDEVICEINSTANCE), at p.
+  proc describe_device(p: u32, which: u32, newer: u1) {
+    let n: u32 = wide == 1 ? (newer == 1 ? 1100 : 1060) : (newer == 1 ? 580 : 560);
+    for i: u32 in 0..275 { if (i << 2) < n { p32(p + (i << 2), 0); } }
+    p32(p, n);
+    for i: u32 in 0..2 { device_id(p + 4 + i * 16, which); }
+    p32(p + 36, eight == 1 ? (which == 0 ? 0x413 : 0x112) : (which == 0 ? 0x403 : 0x202));
+    tn[0] = 0;
+    for i: u32 in 0..8 { let c: u8 = which == 0 ? DEVICE_WORDS[i] : (i < 5 ? DEVICE_WORDS[9 + i] : 0); if c != 0 { add_char(0, zext(c, 16)); } }
+    store_text(0, p + 40, 260, wide);
+    store_text(0, p + 40 + 260 * char_n(), 260, wide);
+  }
+  reg eight: u1;                       // the program uses DirectInput 8
+  proc device_id(p: u32, which: u32) { p32(p, 0x6F1D2B60 + which + (which == 0 ? 1 : 0 - 1)); p32(p + 4, 0x11CFD5A0); p32(p + 8, 0x4544C7BF); p32(p + 12, 0x00005453); }
+  proc device_call() {
+    let c: u32 = arg(0);
+    match call {
+      DirectInputCreate | DirectInputCreateEx | DirectInput8Create => {
+        eight = call == DirectInput8Create;
+        make_com(C_DINPUT);
+        p32(arg(call == DirectInputCreate ? 2 : 3), got);
+        give(0);
+      }
+      DInput_CreateDevice => {
+        let id: u32 = g32(arg(1));
+        if id != 0x6F1D2B60 && id != 0x6F1D2B61 { p32(arg(2), 0); give(0x80040154); return; }
+        make_com(C_DEVICE);
+        let which: u32 = id == 0x6F1D2B61 ? 0 : 1;
+        p32(got + C_A, which);
+        p32(got + V_SIZE, which == 0 ? 256 : 16);
+        p32(got + V_READ, ha_next);
+        p32(arg(2), got);
+        for i: u32 in 0..DEVICES { if dv_at[i] == 0 || i == DEVICES - 1 { dv_at[i] = got; give(0); return; } }
+        give(0);
+      }
+      DInput_EnumDevices => {
+        // Which kinds: all, a mouse, a keyboard; numbered differently in DirectInput 8.
+        if step == 0 { take_block(1104); k[1] = got; k[0] = 0; step = 1; return; }
+        if step == 2 && result == 0 { k[0] = 2; }
+        for i: u32 in 0..2 {
+          let which: u32 = 1 - k[0];
+          if k[0] < 2 && !(arg(1) == 0 || (eight == 1 ? arg(1) == 4 || arg(1) == (which == 0 ? 0x13 : 0x12) : arg(1) == (which == 0 ? 3 : 2))) { k[0] = k[0] + 1; }
+        }
+        if k[0] >= 2 { free_block_at(k[1]); give(0); return; }
+        describe_device(k[1], 1 - k[0], 1);
+        k[0] = k[0] + 1;
+        ask_v[0] = k[1];
+        ask_v[1] = arg(3);
+        ask(arg(2), 2, 2);
+      }
+      DInput_GetDeviceStatus => { give(0); }
+      DInput_FindDevice => { give(0x80040154); }
+      Device_GetCapabilities => {
+        let p: u32 = arg(1);
+        let which: u32 = g32(c + C_A);
+        p32(p + 4, 5);
+        p32(p + 8, eight == 1 ? (which == 0 ? 0x413 : 0x112) : (which == 0 ? 0x403 : 0x202));
+        p32(p + 12, which == 0 ? 0 : 3);
+        p32(p + 16, which == 0 ? 256 : 3);
+        p32(p + 20, 0);
+        give(0);
+      }
+      Device_GetProperty => { p32(arg(2) + 16, arg(1) == 1 ? g32(c + V_ROOM) : (arg(1) == 2 ? 1 : 0)); give(0); }
+      Device_SetProperty => { if arg(1) == 1 { p32(c + V_ROOM, g32(arg(2) + 16)); } give(0); }
+      Device_Acquire => {
+        let was: u32 = g32(c + V_ON);
+        if was == 0 { p32(c + V_ON, 1); p32(c + V_READ, ha_next); p32(c + V_X, mouse_dx); p32(c + V_Y, mouse_dy); p32(c + V_Z, mouse_dz); }
+        give(was);
+      }
+      Device_Unacquire => { let was: u32 = g32(c + V_ON); p32(c + V_ON, 0); give(was == 0 ? 1 : 0); }
+      Device_SetDataFormat => {
+        p32(c + V_SIZE, g32(arg(1) + 12));
+        p32(c + V_FORM, 0);
+        give(0);
+      }
+      Device_SetEventNotification => { p32(c + V_EVENT, arg(1)); give(0); }
+      Device_GetDeviceState => {
+        let p: u32 = arg(2);
+        if g32(c + V_ON) == 0 { give(0x8007000C); return; }
+        if g32(c + C_A) == 0 {
+          for i: u32 in 0..256 { if i < arg(1) { p8(p + i, 0); } }
+          for i: u32 in 0..PC_KEYS { if (keys >> i[6:0])[0] == 1 { p8(p + zext(PC_SCAN[i], 32), 128); } }
+        } else {
+          p32(p, mouse_dx - g32(c + V_X));
+          p32(p + 4, mouse_dy - g32(c + V_Y));
+          p32(p + 8, mouse_dz - g32(c + V_Z));
+          p32(c + V_X, mouse_dx);
+          p32(c + V_Y, mouse_dy);
+          p32(c + V_Z, mouse_dz);
+          p32(p + 12, 0);
+          if arg(1) > 16 { p32(p + 16, 0); }
+          for i: u32 in 0..3 { if (buttons_were >> i[1:0])[0] == 1 { p8(p + 12 + i, 128); } }
+        }
+        give(0);
+      }
+      Device_GetDeviceData => {
+        // The events since the last ones that it took.
+        if g32(c + V_ON) == 0 { give(0x8007000C); return; }
+        let size: u32 = arg(1);
+        let room: u32 = g32(arg(3));
+        var a: u32 = g32(c + V_READ);
+        var n: u32 = 0;
+        var lost_n: u32 = 0;
+        if ha_next - a > HAPPENED { a = ha_next - HAPPENED; lost_n = 1; }
+        for i: u32 in 0..HAPPENED {
+          if a != ha_next && n < room {
+            let e: u32 = a & (HAPPENED - 1);
+            if ha_dev[e] == g32(c + C_A)[0] {
+              if arg(2) != 0 {
+                let p: u32 = arg(2) + n * size;
+                p32(p, ha_place[e]);
+                p32(p + 4, ha_v[e]);
+                p32(p + 8, ha_time[e]);
+                p32(p + 12, a);
+                if size > 16 { p32(p + 16, 0); }
+              }
+              n = n + 1;
+            }
+            a = a + 1;
+          }
+        }
+        if arg(4)[0] == 0 { p32(c + V_READ, a); }
+        p32(arg(3), n);
+        give(lost_n);
+      }
+      Device_GetDeviceInfo => { describe_device(arg(1), g32(c + C_A), g32(arg(1)) > (wide == 1 ? 1060 : 560) ? 1 : 0); give(0); }
+      Device_CreateEffect | Device_GetEffectInfo | Device_SendForceFeedbackCommand | Device_GetForceFeedbackState => { give(E_NOT_HERE); }
+      _ => { give(0); }
+    }
+  }
+}

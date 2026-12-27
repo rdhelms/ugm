@@ -1,0 +1,941 @@
+// The library kernel32, continued: files and folders, files seen as memory, settings files, and the resources that a program
+// has in its own file.
+
+extend windows_pc {
+  // The file that a handle names, or FILES_N.
+  fn file_of(h: u32) -> u32 { return kind_of(h) == H_FILE ? h_a[h >> 2] : FILES_N; }
+
+  // Opens the file whose path was made: what is to be done (as CreateFile has it: 1 make a new one, 2 make it anew, 3 open it,
+  // 4 open or make it, 5 empty it), what for, and flags. got is the handle, or 0 with the reason in `open_error`.
+  reg open_error: u32;
+  proc open_file(what: u32, access: u32) {
+    var f: u32 = find_path(path_n);
+    open_error = 0;
+    got = 0;
+    if f != FILES_N && f_kind[f][4] == 1 { open_error = ERR_DENIED; return; }
+    if f == FILES_N {
+      if what == 3 || what == 5 || path_good == 0 {
+        let n: u32 = path_n;
+        path_part_up();
+        if path_n != 0 { path_n = path_n - 1; }
+        open_error = is_folder() == 1 ? ERR_NO_FILE : ERR_NO_PATH;
+        path_n = n;
+        return;
+      }
+      make_file(32);
+      f = got;
+      got = 0;
+      if f == FILES_N { open_error = ERR_NO_PATH; return; }
+      f_changed[f] = 1;
+    } else {
+      if what == 1 { open_error = ERR_EXISTS; return; }
+      if access[30] == 1 && f_kind[f][0] == 1 { open_error = ERR_DENIED; return; }
+      if what == 2 || what == 5 {
+        f_size[f] = 0;
+        f_packed[f] = 0;
+        f_changed[f] = 1;
+      }
+      if what == 2 || what == 4 { open_error = ERR_ALREADY; }
+      bring(f);
+    }
+    make_thing(H_FILE, f, 0, access);
+    if got != 0 {
+      h_uses[got >> 2] = 0;
+      f_open[f] = f_open[f] + 1;
+    }
+  }
+  // Reads n bytes of an open file to p, and moves on in it: got is how many there were.
+  proc read_file(h: u32, p: u32, n: u32) {
+    let i: u32 = h >> 2;
+    let f: u32 = h_a[i];
+    let place: u32 = h_b[i];
+    got = place >= f_size[f] ? 0 : min(n, f_size[f] - place);
+    h_b[i] = place + got;
+    carry(READ, p, f_at[f] + place, got);
+  }
+  // Writes n bytes, in two steps: room is made, and then they are written. got is NEVER when the disk is full.
+  proc write_room(h: u32, n: u32) { widen(h_a[h >> 2], h_b[h >> 2] + n); }
+  proc write_file(h: u32, p: u32, n: u32) {
+    let i: u32 = h >> 2;
+    let f: u32 = h_a[i];
+    let place: u32 = h_b[i];
+    for j: u32 in 0..65536 { if f_size[f] + j < place { disk[f_at[f] + f_size[f] + j] = 0; } }
+    h_b[i] = place + n;
+    if place + n > f_size[f] { f_size[f] = place + n; }
+    f_changed[f] = 1;
+    f_time[f] = zip_time();
+    carry(WRITE, f_at[f] + place, p, n);
+  }
+  proc seek_file(h: u32, by: u32, from: u32) {  // got is the place, or NEVER
+    let i: u32 = h >> 2;
+    let place: u32 = by + (from == 1 ? h_b[i] : (from == 2 ? f_size[h_a[i]] : 0));
+    got = NEVER;
+    if place[31] == 1 { return; }
+    h_b[i] = place;
+    got = place;
+  }
+  proc set_times(p: u32, f: u32) {     // the three times of a file
+    let v: u64 = unpacked_time(f_time[f]);
+    for i: u32 in 0..3 { p64(p + (i << 3), v); }
+  }
+  proc file_call() {
+    match call {
+      CreateFile => {
+        if step == 0 {
+          load_text(0, arg(0), wide);
+          make_path(0);
+          // The names of devices, such as \\.\C:, are not here.
+          open_file(arg(4), (arg(1) & 0xF0000000) | (arg(5) & 0x0FFFFFFF));
+          k[0] = got;
+          k[1] = open_error;
+          next();
+        } else {
+          set_error(k[1]);
+          give(k[0] == 0 ? NEVER : k[0]);
+        }
+      }
+      ReadFile | _lread => {
+        if step == 0 {
+          let h: u32 = arg(0);
+          if kind_of(h) != H_FILE {
+            if call == ReadFile { p32_if(arg(3), 0); }
+            fail(call == _lread ? NEVER : (kind_of(h) == H_CONSOLE ? 1 : 0), ERR_HANDLE);
+            return;
+          }
+          if call == ReadFile && arg(4) != 0 { h_b[h >> 2] = g32(arg(4) + 8); }
+          read_file(h, arg(1), arg(2));
+          k[0] = got;
+          next();
+        } else if call == ReadFile {
+          p32_if(arg(3), k[0]);
+          give(1);
+        } else {
+          give(k[0]);
+        }
+      }
+      WriteFile | _lwrite => {
+        let h: u32 = arg(0);
+        match step {
+          0 => {
+            if kind_of(h) == H_CONSOLE {
+              if call == WriteFile { p32_if(arg(3), arg(2)); }
+              give(call == WriteFile ? 1 : arg(2));
+              return;
+            }
+            if kind_of(h) != H_FILE {
+              if call == WriteFile { p32_if(arg(3), 0); }
+              fail(call == WriteFile ? 0 : NEVER, ERR_HANDLE);
+              return;
+            }
+            if h_c[h >> 2][30] == 0 { fail(call == WriteFile ? 0 : NEVER, ERR_DENIED); return; }
+            write_room(h, arg(2));
+            if got == NEVER { fail(call == WriteFile ? 0 : NEVER, 112); return; }
+            next();
+          }
+          1 => {
+            write_file(h, arg(1), arg(2));
+            next();
+          }
+          _ => {
+            if call == WriteFile { p32_if(arg(3), arg(2)); }
+            give(call == WriteFile ? 1 : arg(2));
+          }
+        }
+      }
+      SetFilePointer | _llseek => {
+        if kind_of(arg(0)) != H_FILE { fail(NEVER, ERR_HANDLE); return; }
+        seek_file(arg(0), arg(1), call == _llseek ? arg(2) : arg(3));
+        if call == SetFilePointer && arg(2) != 0 { p32(arg(2), 0); }
+        if got == NEVER { fail(NEVER, 131); } else { set_error(0); give(got); }
+      }
+      SetFilePointerEx => {
+        if kind_of(arg(0)) != H_FILE { fail(0, ERR_HANDLE); return; }
+        seek_file(arg(0), arg(1), arg(4));
+        if got == NEVER { fail(0, 131); return; }
+        if arg(3) != 0 { p64(arg(3), zext(got, 64)); }
+        give(1);
+      }
+      SetEndOfFile => {
+        let h: u32 = arg(0);
+        if kind_of(h) != H_FILE { fail(0, ERR_HANDLE); return; }
+        if step == 0 {
+          write_room(h, 0);
+          next();
+        } else {
+          f_size[h_a[h >> 2]] = h_b[h >> 2];
+          f_changed[h_a[h >> 2]] = 1;
+          give(1);
+        }
+      }
+      GetFileSize => {
+        if kind_of(arg(0)) != H_FILE { fail(NEVER, ERR_HANDLE); return; }
+        p32_if(arg(1), 0);
+        set_error(0);
+        give(f_size[h_a[arg(0) >> 2]]);
+      }
+      GetFileSizeEx => {
+        if kind_of(arg(0)) != H_FILE { fail(0, ERR_HANDLE); return; }
+        p64(arg(1), zext(f_size[h_a[arg(0) >> 2]], 64));
+        give(1);
+      }
+      GetFileType => { give(kind_of(arg(0)) == H_FILE ? 1 : (kind_of(arg(0)) == H_CONSOLE ? 2 : 0)); }
+      FlushFileBuffers => {
+        if kind_of(arg(0)) == H_FILE { if f_changed[h_a[arg(0) >> 2]] == 1 { keep(h_a[arg(0) >> 2], 0); } }
+        give(1);
+      }
+      GetFileTime => {
+        let f: u32 = file_of(arg(0));
+        if f == FILES_N { fail(0, ERR_HANDLE); return; }
+        for i: u32 in 1..4 { if arg(i) != 0 { p64(arg(i), unpacked_time(f_time[f])); } }
+        give(1);
+      }
+      SetFileTime => {
+        let f: u32 = file_of(arg(0));
+        if f != FILES_N && arg(3) != 0 { f_time[f] = packed_time(calendar(g64(arg(3)))); }
+        give(1);
+      }
+      GetFileInformationByHandle => {
+        let f: u32 = file_of(arg(0));
+        let p: u32 = arg(1);
+        if f == FILES_N { fail(0, ERR_HANDLE); return; }
+        p32(p, zext(f_kind[f], 32));
+        set_times(p + 4, f);
+        p32(p + 28, 0x55474D31);
+        p32(p + 32, 0);
+        p32(p + 36, f_size[f]);
+        p32(p + 40, 1);
+        p32(p + 44, 0);
+        p32(p + 48, f + 1);
+        give(1);
+      }
+      LockFile | UnlockFile => { give(1); }
+      _lopen | _lcreat | OpenFile => {
+        if step == 0 {
+          load_text(0, arg(0), 0);
+          make_path(0);
+          let how: u32 = call == OpenFile ? arg(2) : arg(1);
+          let make: u1 = call == _lcreat || (call == OpenFile && how[12] == 1);
+          let access: u32 = make == 1 || how[1:0] == 2 ? 0xC0000000 : (how[1:0] == 1 ? 0x40000000 : 0x80000000);
+          if call == OpenFile && how[9] == 1 {       // the file is to be taken away
+            remove_file();
+            give(got == 1 ? 1 : NEVER);
+            return;
+          }
+          open_file(make == 1 ? 2 : 3, access);
+          k[0] = got;
+          k[1] = open_error;
+          if call == OpenFile {
+            p8(arg(1), 136);
+            p8(arg(1) + 1, 1);
+            p16(arg(1) + 2, got == 0 ? open_error : 0);
+            store_text(0, arg(1) + 8, 128, 0);
+          }
+          next();
+        } else {
+          set_error(k[1]);
+          give(k[0] == 0 ? NEVER : k[0]);
+        }
+      }
+      _lclose => { if kind_of(arg(0)) != H_FILE { give(NEVER); } else { close_handle(arg(0)); r[0] = 0; } }
+      DeleteFile => {
+        load_text(0, arg(0), wide);
+        make_path(0);
+        remove_file();
+        if got == 1 { give(1); } else { fail(0, got); }
+      }
+      MoveFile | MoveFileEx => { move_file(); }
+      CopyFile => { copy_file(); }
+      CreateDirectory => {
+        load_text(0, arg(0), wide);
+        make_path(0);
+        if is_folder() == 1 || find_path(path_n) != FILES_N { fail(0, ERR_ALREADY); return; }
+        make_file(16);
+        if got == FILES_N { fail(0, ERR_NO_PATH); return; }
+        keep(got, 0);
+        give(1);
+      }
+      RemoveDirectory => {
+        load_text(0, arg(0), wide);
+        make_path(0);
+        let f: u32 = find_path(path_n);
+        if f == FILES_N { fail(0, ERR_NO_FILE); return; }
+        for i: u32 in 0..FILES_N { if i < files_n && i != f && f_name_n[i] > f_name_n[f] { if within(i, f) == 1 { fail(0, 145); return; } } }
+        keep(f, 1);
+        f_name_n[f] = 0;
+        give(1);
+      }
+      GetFileAttributes => {
+        load_text(0, arg(0), wide);
+        make_path(0);
+        let f: u32 = find_path(path_n);
+        if f != FILES_N { give(zext(f_kind[f], 32)); return; }
+        if is_folder() == 1 { give(16); } else { fail(NEVER, ERR_NO_FILE); }
+      }
+      GetFileAttributesEx => {
+        load_text(0, arg(0), wide);
+        make_path(0);
+        let f: u32 = find_path(path_n);
+        let p: u32 = arg(2);
+        if f == FILES_N && is_folder() == 0 { fail(0, ERR_NO_FILE); return; }
+        p32(p, f == FILES_N ? 16 : zext(f_kind[f], 32));
+        set_times(p + 4, f == FILES_N ? main_file : f);
+        p32(p + 28, 0);
+        p32(p + 32, f == FILES_N ? 0 : f_size[f]);
+        give(1);
+      }
+      SetFileAttributes => {
+        load_text(0, arg(0), wide);
+        make_path(0);
+        let f: u32 = find_path(path_n);
+        if f == FILES_N { fail(0, ERR_NO_FILE); return; }
+        f_kind[f] = (f_kind[f] & 0x10) | (arg(1)[7:0] & 0x27);
+        give(1);
+      }
+      FindFirstFile => { find_first(); }
+      FindNextFile => {
+        if kind_of(arg(0)) != H_FIND { fail(0, ERR_HANDLE); return; }
+        find_more(arg(0) >> 2, arg(1));
+        if got == 0 { fail(0, ERR_NO_MORE); } else { give(1); }
+      }
+      FindClose => {
+        if kind_of(arg(0)) == H_FIND {
+          free_block_at(h_b[arg(0) >> 2]);
+          h_kind[arg(0) >> 2] = H_NONE;
+        }
+        give(1);
+      }
+      GetCurrentDirectory => {
+        tn[0] = 0;
+        add_words(0, W_DRIVE);
+        for i: u32 in 0..256 { if i + 1 < folder_n { add_char(0, zext(folder[i], 16)); } }
+        give_text(0, arg(1), arg(0));
+      }
+      SetCurrentDirectory => {
+        load_text(0, arg(0), wide);
+        make_path(0);
+        if is_folder() == 0 { fail(0, ERR_NO_FILE); return; }
+        for i: u32 in 0..256 { if i < path_n { folder[i] = path[i]; } }
+        folder_n = path_n;
+        if path_n != 0 {
+          folder[path_n] = 92;
+          folder_n = path_n + 1;
+        }
+        give(1);
+      }
+      GetFullPathName => {
+        load_text(0, arg(0), wide);
+        make_path(0);
+        full_path(1);
+        if arg(3) != 0 && tn[1] < arg(1) {
+          var from: u32 = 0;
+          for i: u32 in 0..TEXT { if i < tn[1] { if t[TEXT + i] == 92 { from = i + 1; } } }
+          p32(arg(3), from == tn[1] ? 0 : arg(2) + from * char_n());
+        }
+        give_text(1, arg(2), arg(1));
+      }
+      GetShortPathName | GetLongPathName => {
+        load_text(0, arg(0), wide);
+        give_text(0, arg(1), arg(2));
+      }
+      GetTempPath => {
+        words(0, W_DRIVE);
+        add_words(0, W_TEMP);
+        add_char(0, 92);
+        give_text(0, arg(1), arg(0));
+      }
+      GetTempFileName => {
+        load_text(0, arg(0), wide);
+        if tn[0] != 0 && t[tn[0] - 1] != 92 { add_char(0, 92); }
+        load_text(1, arg(1), wide);
+        for i: u32 in 0..3 { if i < tn[1] { add_char(0, t[TEXT + i]); } }
+        let v: u32 = arg(2) == 0 ? (ms ^ (ms >> 8)) & 0xFFFF | 1 : arg(2) & 0xFFFF;
+        add_number(0, v, 1);
+        add_char(0, 46); add_char(0, 84); add_char(0, 77); add_char(0, 80);
+        store_text(0, arg(3), 260, wide);
+        if arg(2) == 0 { make_path(0); if find_path(path_n) == FILES_N { make_file(32); } }
+        give(v);
+      }
+      SearchPath => {
+        load_text(0, arg(1), wide);
+        if arg(2) != 0 { load_text(1, arg(2), wide); for i: u32 in 0..16 { if i < tn[1] { add_char(0, t[TEXT + i]); } } }
+        make_path(0);
+        if find_path(path_n) == FILES_N { fail(0, ERR_NO_FILE); return; }
+        full_path(1);
+        p32_if(arg(5), 0);
+        give_text(1, arg(4), arg(3));
+      }
+      GetSystemDirectory => { words(0, W_SYSTEM); give_text(0, arg(0), arg(1)); }
+      GetWindowsDirectory => { words(0, W_WINDOWS); give_text(0, arg(0), arg(1)); }
+      GetDriveType => {
+        if arg(0) == 0 { give(3); return; }
+        load_text(0, arg(0), wide);
+        give(upper(t[0]) == 67 || t[0] == 92 ? 3 : 1);
+      }
+      GetLogicalDrives => { give(4); }
+      GetLogicalDriveStrings => {
+        words(0, W_DRIVE);
+        if arg(0) > 4 { store_text(0, arg(1), arg(0), wide); store_text(7, arg(1) + 4 * char_n(), 1, wide); }
+        give(4);
+      }
+      GetDiskFreeSpace => {
+        p32_if(arg(1), 8);
+        p32_if(arg(2), 512);
+        p32_if(arg(3), 0x20000);
+        p32_if(arg(4), 0x80000);
+        give(1);
+      }
+      GetDiskFreeSpaceEx => {
+        if arg(1) != 0 { p64(arg(1), 0x20000000); }
+        if arg(2) != 0 { p64(arg(2), 0x80000000); }
+        if arg(3) != 0 { p64(arg(3), 0x20000000); }
+        give(1);
+      }
+      GetVolumeInformation => {
+        words(0, W_COMPUTER);
+        if arg(1) != 0 { store_text(0, arg(1), arg(2), wide); }
+        p32_if(arg(3), 0x55474D31);
+        p32_if(arg(4), 255);
+        p32_if(arg(5), 6);
+        words(0, W_FAT);
+        if arg(6) != 0 { store_text(0, arg(6), arg(7), wide); }
+        give(1);
+      }
+      _ => { no_call(); }
+    }
+  }
+  proc full_path(s: u32) {     // text s is the path that was made, with its drive
+    tn[s] = 0;
+    add_words(s, W_DRIVE);
+    for i: u32 in 0..256 { if i < path_n { add_char(s, zext(path[i], 16)); } }
+  }
+  fn within(i: u32, f: u32) -> u1 {    // file i lies in folder f
+    let n: u32 = zext(f_name_n[f], 32);
+    if names[f_name[i] + n] != 92 { return 0; }
+    for j: u32 in 0..256 { if j < n { if upper8(names[f_name[i] + j]) != upper8(names[f_name[f] + j]) { return 0; } } }
+    return 1;
+  }
+  proc remove_file() {         // that with the path that was made: got is 1, or the reason why not
+    let f: u32 = find_path(path_n);
+    if f == FILES_N { got = ERR_NO_FILE; return; }
+    if f_kind[f][4] == 1 || f_kind[f][0] == 1 { got = ERR_DENIED; return; }
+    if f_open[f] != 0 { got = 32; return; }
+    keep(f, 1);
+    f_name_n[f] = 0;
+    got = 1;
+  }
+  proc move_file() {
+    load_text(0, arg(1), wide);
+    make_path(0);
+    let to: u32 = find_path(path_n);
+    if to != FILES_N {
+      if call == MoveFile || arg(2)[0] == 0 { fail(0, ERR_ALREADY); return; }
+      remove_file();
+      if got != 1 { fail(0, got); return; }
+    }
+    if step == 0 {
+      load_text(0, arg(0), wide);
+      make_path(0);
+      k[0] = find_path(path_n);
+      if k[0] == FILES_N { fail(0, ERR_NO_FILE); return; }
+      bring(k[0]);
+      next();
+      return;
+    }
+    let f: u32 = k[0];
+    keep(f, 1);
+    f_name[f] = names_n;
+    f_name_n[f] = path_n[7:0];
+    for j: u32 in 0..256 { if j < path_n { names[names_n + j] = path[j]; } }
+    names_n = names_n + path_n;
+    keep(f, 0);
+    give(1);
+  }
+  proc copy_file() {
+    match step {
+      0 => {
+        load_text(0, arg(0), wide);
+        make_path(0);
+        k[0] = find_path(path_n);
+        if k[0] == FILES_N { fail(0, ERR_NO_FILE); return; }
+        bring(k[0]);
+        next();
+      }
+      1 => {
+        load_text(0, arg(1), wide);
+        make_path(0);
+        k[1] = find_path(path_n);
+        if k[1] != FILES_N && arg(2) != 0 { fail(0, ERR_EXISTS); return; }
+        if k[1] == FILES_N { make_file(32); k[1] = got; }
+        if k[1] == FILES_N { fail(0, ERR_NO_PATH); return; }
+        f_packed[k[1]] = 0;
+        f_size[k[1]] = 0;
+        widen(k[1], f_size[k[0]]);
+        if got == NEVER { fail(0, 112); return; }
+        next();
+      }
+      2 => {
+        f_size[k[1]] = f_size[k[0]];
+        f_time[k[1]] = f_time[k[0]];
+        carry(COPY, f_at[k[1]], f_at[k[0]], f_size[k[0]]);
+        next();
+      }
+      _ => {
+        keep(k[1], 0);
+        give(1);
+      }
+    }
+  }
+
+  // Looking through a folder. The block that h_b of the handle names has the folder, 256 bytes with its length first, and
+  // then the pattern with 16 bits a character. h_a is the last that was given: 0 none, 1 ".", 2 "..", or a file's number + 3.
+  proc find_first() {
+    load_text(0, arg(0), wide);
+    // The last part is the pattern.
+    var from: u32 = 0;
+    for i: u32 in 0..TEXT { if i < tn[0] { if t[i] == 92 || t[i] == 47 || t[i] == 58 { from = i + 1; } } }
+    tn[1] = 0;
+    for i: u32 in 0..TEXT { if from + i < tn[0] { add_char(1, t[from + i]); } }
+    tn[0] = from;
+    make_path(0);
+    if is_folder() == 0 || tn[1] == 0 { fail(NEVER, ERR_NO_PATH); return; }
+    take_block(256 + 520);
+    let b: u32 = got;
+    p8(b, path_n);
+    for i: u32 in 0..255 { if i < path_n { p8(b + 1 + i, zext(path[i], 32)); } }
+    store_text(1, b + 256, 260, 1);
+    make_thing(H_FIND, 0, b, 0);
+    let h: u32 = got;
+    h_uses[h >> 2] = 0;
+    find_more(h >> 2, arg(1));
+    if got == 0 {
+      free_block_at(b);
+      h_kind[h >> 2] = H_NONE;
+      fail(NEVER, ERR_NO_FILE);
+      return;
+    }
+    give(h);
+  }
+  fn name_before(i: u32, j: u32) -> u1 {       // the name of file i comes before that of file j
+    let a: u32 = f_name[i] + name_from(i);
+    let b: u32 = f_name[j] + name_from(j);
+    let an: u32 = f_name[i] + zext(f_name_n[i], 32) - a;
+    let bn: u32 = f_name[j] + zext(f_name_n[j], 32) - b;
+    for l: u32 in 0..256 {
+      if l >= bn { return 0; }
+      if l >= an { return 1; }
+      let x: u8 = upper8(names[a + l]);
+      let y: u8 = upper8(names[b + l]);
+      if x != y { return x < y; }
+    }
+    return 0;
+  }
+  proc find_more(i: u32, p: u32) {     // got: there is another
+    let b: u32 = h_b[i];
+    load_text(2, b + 256, 1);
+    path_n = g8(b);
+    for j: u32 in 0..255 { if j < path_n { path[j] = g8(b + 1 + j)[7:0]; } }
+    path_good = 1;
+    got = 1;
+    let all: u1 = t[TEXT * 2] == 42 && (tn[2] == 1 || (tn[2] == 3 && t[TEXT * 2 + 2] == 42));
+    if path_n != 0 && h_a[i] < 2 && all == 1 {
+      h_a[i] = h_a[i] + 1;
+      tn[3] = 0;
+      add_char(3, 46);
+      if h_a[i] == 2 { add_char(3, 46); }
+      store_found(p, 16, main_file, 0);
+      return;
+    }
+    let last: u32 = h_a[i] < 3 ? FILES_N : h_a[i] - 3;
+    var best: u32 = FILES_N;
+    for f: u32 in 0..FILES_N {
+      if f < files_n && f != last && zext(f_name_n[f], 32) > path_n {
+        if name_from(f) == (path_n == 0 ? 0 : path_n + 1) {
+          var same: u1 = 1;
+          for j: u32 in 0..256 { if j < path_n && same == 1 { if upper8(names[f_name[f] + j]) != upper8(path[j]) { same = 0; } } }
+          if same == 1 && matches(f, 2) == 1 {
+            if last == FILES_N || name_before(last, f) == 1 {
+              if best == FILES_N || name_before(f, best) == 1 { best = f; }
+            }
+          }
+        }
+      }
+    }
+    if best == FILES_N { got = 0; return; }
+    h_a[i] = best + 3;
+    tn[3] = 0;
+    let from: u32 = f_name[best] + name_from(best);
+    for j: u32 in 0..256 { if from + j < f_name[best] + zext(f_name_n[best], 32) { add_char(3, zext(names[from + j], 16)); } }
+    store_found(p, zext(f_kind[best], 32), best, f_size[best]);
+    got = 1;
+  }
+  proc store_found(p: u32, kind: u32, f: u32, size: u32) {
+    p32(p, kind);
+    set_times(p + 4, f);
+    p32(p + 28, 0);
+    p32(p + 32, size);
+    p32(p + 36, 0);
+    p32(p + 40, 0);
+    store_text(3, p + 44, 260, wide);
+    p16(p + 44 + 260 * char_n(), 0);
+  }
+
+  // ----- settings files (.ini) --------------------------------------------------------------------------------------
+
+  // Text 1 is a section's name and text 2 a key's. What is found in file f: where the value is, the line, and the end of the
+  // section, all places on the disk.
+  reg ini_has: u1;             // the section is there
+  reg ini_from: u32;           // the value, from here
+  reg ini_to: u32;             // to here; NEVER: there is no such key
+  reg ini_line: u32;
+  reg ini_next: u32;           // the line after it
+  reg ini_end: u32;            // after the last line of the section that is not empty
+  fn blank(c: u8) -> u1 { return c == 32 || c == 9; }
+  fn same_words(a: u32, n: u32, s: u32) -> u1 {
+    if n != tn[s] { return 0; }
+    for i: u32 in 0..TEXT { if i < n { if upper(from_ansi(disk[a + i])) != upper(t[(s << 10) + i]) { return 0; } } }
+    return 1;
+  }
+  proc ini_find(f: u32) {
+    var a: u32 = f_at[f];
+    let end: u32 = a + f_size[f];
+    var inside: u1 = 0;
+    ini_has = 0;
+    ini_to = NEVER;
+    ini_end = end;
+    for l: u32 in 0..65536 {
+      if a >= end { return; }
+      let line: u32 = a;
+      var e: u32 = a;
+      for i: u32 in 0..65536 { if e < end { if disk[e] != 10 && disk[e] != 13 { e = e + 1; } } }
+      a = e;
+      if a < end { if disk[a] == 13 { a = a + 1; } }
+      if a < end { if disk[a] == 10 { a = a + 1; } }
+      var b: u32 = line;
+      for i: u32 in 0..256 { if b < e { if blank(disk[b]) == 1 { b = b + 1; } } }
+      for i: u32 in 0..256 { if e > b { if blank(disk[e - 1]) == 1 { e = e - 1; } } }
+      if b < e {
+        if disk[b] == 91 {
+          if inside == 1 { return; }
+          var n: u32 = 0;
+          for i: u32 in 0..256 { if b + 1 + n < e { if disk[b + 1 + n] != 93 { n = n + 1; } } }
+          if same_words(b + 1, n, 1) == 1 {
+            inside = 1;
+            ini_has = 1;
+          }
+        } else if inside == 1 {
+          var n: u32 = 0;
+          for i: u32 in 0..256 { if b + n < e { if disk[b + n] != 61 { n = n + 1; } } }
+          let v: u32 = b + n + 1;
+          for i: u32 in 0..64 { if n != 0 { if blank(disk[b + n - 1]) == 1 { n = n - 1; } } }
+          if v <= e && same_words(b, n, 2) == 1 {
+            ini_from = v;
+            for i: u32 in 0..64 { if ini_from < e { if blank(disk[ini_from]) == 1 { ini_from = ini_from + 1; } } }
+            ini_to = e;
+            // Quotation marks around the value do not belong to it.
+            if e - ini_from >= 2 { if disk[ini_from] == disk[e - 1] && (disk[e - 1] == 34 || disk[e - 1] == 39) { ini_from = ini_from + 1; ini_to = e - 1; } }
+            ini_line = line;
+            ini_next = a;
+            return;
+          }
+        }
+        if inside == 1 { ini_end = a; }
+      }
+    }
+  }
+  // All sections of file f, or the keys of the one in text 1, each with a 0 after it and one more at the end.
+  proc ini_list(f: u32, p: u32, room: u32, keys_of: u1) {
+    var a: u32 = f_at[f];
+    let end: u32 = a + f_size[f];
+    var inside: u1 = 0;
+    var q: u32 = 0;
+    for l: u32 in 0..65536 {
+      if a < end {
+        var b: u32 = a;
+        for i: u32 in 0..65536 { if a < end { if disk[a] != 10 && disk[a] != 13 { a = a + 1; } } }
+        let e: u32 = a;
+        for i: u32 in 0..2 { if a < end { if disk[a] == 10 || disk[a] == 13 { a = a + 1; } } }
+        for i: u32 in 0..256 { if b < e { if blank(disk[b]) == 1 { b = b + 1; } } }
+        if b < e {
+          let head: u1 = disk[b] == 91;
+          if head == 1 { b = b + 1; }
+          var n: u32 = 0;
+          for i: u32 in 0..256 { if b + n < e { if disk[b + n] != (head == 1 ? 93 : 61) { n = n + 1; } } }
+          if head == 1 { inside = same_words(b, n, 1); }
+          if (head == 1 && keys_of == 0) || (head == 0 && keys_of == 1 && inside == 1) {
+            for i: u32 in 0..256 { if i <= n && q + 2 < room { store_char(p, q, i == n ? 0 : from_ansi(disk[b + i])); q = q + 1; } }
+          }
+        }
+      }
+    }
+    store_char(p, q, 0);
+    if q == 0 && room > 1 { store_char(p, 1, 0); }
+    got = q;
+  }
+  proc store_char(p: u32, i: u32, c: u16) { if wide == 1 { p16(p + (i << 1), zext(c, 32)); } else { p8(p + i, zext(to_ansi(c), 32)); } }
+  fn char_at(p: u32, i: u32) -> u16 { return wide == 1 ? g16(p + (i << 1))[15:0] : zext(g8(p + i)[7:0], 16); }
+  proc ini_path(p: u32) {      // a file that has no folder lies in Windows' own
+    load_text(0, p, wide);
+    var far: u1 = 0;
+    for i: u32 in 0..TEXT { if i < tn[0] { if t[i] == 92 || t[i] == 47 || t[i] == 58 { far = 1; } } }
+    if far == 0 {
+      load_text(3, p, wide);
+      words(0, W_WINDOWS);
+      add_char(0, 92);
+      for i: u32 in 0..TEXT { if i < tn[3] { add_char(0, t[TEXT * 3 + i]); } }
+    }
+    make_path(0);
+  }
+  fn number_of(s: u32) -> u32 {        // a decimal number, with - before it or not
+    let b: u32 = s << 10;
+    var v: u32 = 0;
+    let minus: u1 = tn[s] != 0 && t[b] == 45;
+    for i: u32 in 0..16 {
+      if i < tn[s] && !(i == 0 && (minus == 1 || t[b] == 43)) {
+        let c: u16 = t[b + i];
+        if c < 48 || c > 57 { return minus == 1 ? 0 - v : v; }
+        v = v * 10 + zext(c, 32) - 48;
+      }
+    }
+    return minus == 1 ? 0 - v : v;
+  }
+  proc read_setting() {
+    let number: u1 = call == GetPrivateProfileInt || call == GetProfileInt;
+    let own: u1 = call == GetProfileString || call == GetProfileInt;
+    if step == 0 {
+      if own == 1 { path_n = 0; path_good = 0; } else { ini_path(number == 1 ? arg(3) : arg(5)); }
+      k[0] = find_path(path_n);
+      if k[0] != FILES_N { bring(k[0]); }
+      next();
+      return;
+    }
+    ini_to = NEVER;
+    if arg(0) != 0 { load_text(1, arg(0), wide); }
+    if number == 0 && (arg(0) == 0 || arg(1) == 0) {
+      if k[0] == FILES_N { store_char(arg(3), 0, 0); give(0); return; }
+      ini_list(k[0], arg(3), arg(4), arg(0) != 0);
+      give(got);
+      return;
+    }
+    load_text(2, arg(1), wide);
+    if k[0] != FILES_N { ini_find(k[0]); }
+    tn[3] = 0;
+    if ini_to != NEVER {
+      for i: u32 in 0..TEXT { if ini_from + i < ini_to { add_char(3, from_ansi(disk[ini_from + i])); } }
+    }
+    if number == 1 {
+      give(ini_to == NEVER ? arg(2) : number_of(3));
+      return;
+    }
+    if ini_to == NEVER {
+      load_text(3, arg(2), wide);
+      for i: u32 in 0..64 { if tn[3] != 0 { if t[TEXT * 3 + tn[3] - 1] == 32 { tn[3] = tn[3] - 1; } } }
+    }
+    store_text(3, arg(3), arg(4), wide);
+    give(arg(4) == 0 ? 0 : min(tn[3], arg(4) - 1));
+  }
+  proc write_setting() {
+    match step {
+      0 => {
+        ini_path(arg(3));
+        if arg(0) == 0 { give(0); return; }
+        k[0] = find_path(path_n);
+        if k[0] == FILES_N { make_file(32); k[0] = got; }
+        if k[0] == FILES_N { fail(0, ERR_NO_PATH); return; }
+        bring(k[0]);
+        next();
+      }
+      1 => {
+        widen(k[0], f_size[k[0]] + 4096);
+        if got == NEVER { fail(0, 112); return; }
+        next();
+      }
+      _ => {
+        // The new line takes the place of the bytes from `from` to `to`.
+        let f: u32 = k[0];
+        load_text(1, arg(0), wide);
+        load_text(2, arg(1), wide);
+        load_text(4, arg(2), wide);
+        ini_find(f);
+        let end: u32 = f_at[f] + f_size[f];
+        var from: u32 = ini_end;
+        var to: u32 = ini_end;
+        if ini_to != NEVER { from = ini_line; to = ini_next; }
+        tn[3] = 0;
+        if arg(1) == 0 {               // the whole section goes
+          if ini_has == 0 { give(1); return; }
+          from = f_at[f];
+          for i: u32 in 0..65536 {
+            if from < end {
+              var n: u32 = 0;
+              if disk[from] == 91 { for j: u32 in 0..256 { if from + 1 + n < end { if disk[from + 1 + n] != 93 { n = n + 1; } } } }
+              if disk[from] != 91 || same_words(from + 1, n, 1) == 0 { from = from + 1; }
+            }
+          }
+        } else if arg(2) != 0 {
+          if from != f_at[f] && ini_to == NEVER { if disk[from - 1] != 10 { add_char(3, 13); add_char(3, 10); } }
+          if ini_has == 0 {
+            add_char(3, 91);
+            for i: u32 in 0..TEXT { if i < tn[1] { add_char(3, t[TEXT + i]); } }
+            add_char(3, 93); add_char(3, 13); add_char(3, 10);
+          }
+          for i: u32 in 0..TEXT { if i < tn[2] { add_char(3, t[TEXT * 2 + i]); } }
+          add_char(3, 61);
+          for i: u32 in 0..TEXT { if i < tn[4] { add_char(3, t[TEXT * 4 + i]); } }
+          add_char(3, 13); add_char(3, 10);
+        }
+        let n: u32 = tn[3];
+        let tail: u32 = end - to;
+        if from + n > to {
+          for i: u32 in 0..1048576 { if i < tail { disk[from + n + tail - 1 - i] = disk[to + tail - 1 - i]; } }
+        } else {
+          for i: u32 in 0..1048576 { if i < tail { disk[from + n + i] = disk[to + i]; } }
+        }
+        for i: u32 in 0..TEXT { if i < n { disk[from + i] = to_ansi(t[TEXT * 3 + i]); } }
+        f_size[f] = from + n + tail - f_at[f];
+        keep(f, 0);
+        give(1);
+      }
+    }
+  }
+
+  // ----- resources --------------------------------------------------------------------------------------------------
+
+  // A resource is found by its type, its name and its language, each a number or a text. `base` is the module's.
+  fn number_named(p: u32, w: u1) -> u32 {      // the number that p is, or that a text "#123" at p has, or NEVER
+    if p < 0x10000 { return p; }
+    if (w == 1 ? g16(p) : g8(p)) != 35 { return NEVER; }
+    var v: u32 = 0;
+    for i: u32 in 1..8 {
+      let c: u32 = w == 1 ? g16(p + (i << 1)) : g8(p + i);
+      if c < 48 || c > 57 { return v; }
+      v = v * 10 + c - 48;
+    }
+    return v;
+  }
+  // In the list at `list` the entry for the number id, or, when that is NEVER, for the name in text s; any: the first. 0: none.
+  fn resource_entry(root: u32, list: u32, id: u32, s: u32, any: u1) -> u32 {
+    let named: u32 = g16(list + 12);
+    let n: u32 = named + g16(list + 14);
+    if any == 1 { return n == 0 ? 0 : g32(list + 20); }
+    for i: u32 in 0..4096 {
+      if i >= n { return 0; }
+      let e: u32 = list + 16 + (i << 3);
+      if i < named {
+        if id == NEVER {
+          let p: u32 = root + (g32(e) & 0x7FFFFFFF);
+          if g16(p) == tn[s] {
+            var same: u1 = 1;
+            for j: u32 in 0..TEXT { if j < tn[s] && same == 1 { if upper(g16(p + 2 + (j << 1))[15:0]) != upper(t[(s << 10) + j]) { same = 0; } } }
+            if same == 1 { return g32(e + 4); }
+          }
+        }
+      } else if g32(e) == id { return g32(e + 4); }
+    }
+    return 0;
+  }
+  // got: the place of what describes the resource (where it is and how long), or 0.
+  proc find_resource(module: u32, kind: u32, name: u32) {
+    let base: u32 = module == 0 ? m_base[0] : module;
+    let root: u32 = base >= LIBRARY && base < LIBRARY + 0x400000 ? 0 : module_part(base, 2);
+    got = 0;
+    if root == 0 { return; }
+    let k_n: u32 = number_named(kind, wide);
+    if k_n == NEVER { load_text(5, kind, wide); }
+    let e: u32 = resource_entry(root, root, k_n, 5, 0);
+    if e == 0 { return; }
+    let n_n: u32 = number_named(name, wide);
+    if n_n == NEVER { load_text(5, name, wide); }
+    let f: u32 = resource_entry(root, root + (e & 0x7FFFFFFF), n_n, 5, 0);
+    if f == 0 { return; }
+    let g: u32 = resource_entry(root, root + (f & 0x7FFFFFFF), 0, 0, 1);
+    got = g == 0 ? 0 : root + g;
+  }
+  // The same, but got is where the resource itself lies; got_n is how long it is.
+  reg got_n: u32;
+  proc take_resource(module: u32, kind: u32, name: u32) {
+    find_resource(module, kind, name);
+    if got == 0 { return; }
+    got_n = g32(got + 4);
+    got = (module == 0 ? m_base[0] : module) + g32(got);
+  }
+
+  proc resource_call() {
+    match call {
+      CreateFileMapping => { make_mapping(); }
+      OpenFileMapping => {
+        find_thing(H_MAPPING, arg(2));
+        if got == 0 { fail(0, ERR_NO_FILE); } else { give(got); }
+      }
+      MapViewOfFile | MapViewOfFileEx => {
+        if kind_of(arg(0)) != H_MAPPING { fail(0, ERR_HANDLE); return; }
+        h_uses[arg(0) >> 2] = h_uses[arg(0) >> 2] + 1;
+        give(h_c[arg(0) >> 2] + arg(3));
+      }
+      UnmapViewOfFile | FlushViewOfFile => {
+        // What was written there goes to the file.
+        for i: u32 in 4..THINGS {
+          if h_kind[i] == H_MAPPING && arg(0) - h_c[i] < h_b[i] {
+            if step == 0 {
+              next();
+              if h_a[i][31] == 1 && h_a[i] != NEVER {
+                let f: u32 = h_a[i] & 0xFFFF;
+                f_changed[f] = 1;
+                carry(WRITE, f_at[f], h_c[i], min(h_b[i], f_size[f]));
+              }
+            } else {
+              if call == UnmapViewOfFile && h_uses[i] != 0 { h_uses[i] = h_uses[i] - 1; }
+              give(1);
+            }
+            return;
+          }
+        }
+        fail(0, 487);
+      }
+      GetPrivateProfileString | GetPrivateProfileInt | GetProfileString | GetProfileInt => { read_setting(); }
+      WritePrivateProfileString => { write_setting(); }
+      FindResource | FindResourceEx => {
+        if call == FindResource { find_resource(arg(0), arg(2), arg(1)); } else { find_resource(arg(0), arg(1), arg(2)); }
+        if got == 0 { fail(0, 1814); } else { give(got); }
+      }
+      LoadResource => { give(arg(1) == 0 ? 0 : (arg(0) == 0 ? m_base[0] : arg(0)) + g32(arg(1))); }
+      LockResource => { give(arg(0)); }
+      SizeofResource => { give(arg(1) == 0 ? 0 : g32(arg(1) + 4)); }
+      FreeResource => { give(0); }
+      GetStdHandle => { give(consoles + ((0 - 10 - arg(0)) << 2)); }
+      SetStdHandle | SetHandleCount | SetConsoleCtrlHandler | SetConsoleTitle | AllocConsole | FreeConsole => { give(call == SetHandleCount ? arg(0) : 1); }
+      GetConsoleMode => { fail(0, ERR_HANDLE); }
+      SetConsoleMode => { give(1); }
+      GetConsoleCP | GetConsoleOutputCP => { give(437); }
+      WriteConsole => { p32_if(arg(3), arg(2)); give(1); }
+      _ => { no_call(); }
+    }
+  }
+  reg consoles: u32;           // the handle of what is typed; the two after it are for what is written
+  proc make_mapping() {
+    let h: u32 = arg(0);
+    let f: u32 = file_of(h);
+    match step {
+      0 => {
+        find_thing(H_MAPPING, arg(5));
+        if got != 0 { set_error(ERR_ALREADY); give(got); return; }
+        if h != NEVER && f == FILES_N { fail(0, ERR_HANDLE); return; }
+        let size: u32 = arg(4) == 0 && f != FILES_N ? f_size[f] : arg(4);
+        if size == 0 { fail(0, 1006); return; }
+        let name: u32 = arg(5) == 0 ? 0 : text_sum(0);
+        take_area(0, (size + 4095) >> 12, PAGE_READY);
+        if got == 0 { fail(0, ERR_MEMORY); return; }
+        let place: u32 = got;
+        make_thing(H_MAPPING, h == NEVER ? NEVER : (f | (arg(2)[2] == 1 ? 0x80000000 : 0)), size, place);
+        h_uses[got >> 2] = 0;
+        h_name[got >> 2] = name;
+        k[0] = got;
+        next();
+        if h != NEVER { carry(READ, place, f_at[f], min(size, f_size[f])); }
+      }
+      _ => {
+        set_error(0);
+        give(k[0]);
+      }
+    }
+  }
+}

@@ -1,0 +1,459 @@
+// The library kernel32, continued: texts and their languages, and exceptions.
+
+extend windows_pc {
+  // The kind of a character: 1 a capital, 2 a small letter, 4 a digit, 8 white space, 16 punctuation, 32 a control
+  // character, 64 a space or tab, 128 a hexadecimal digit, 256 a letter.
+  fn char_kind(c: u16) -> u32 {
+    if c >= 48 && c <= 57 { return 0x84; }
+    let u: u16 = upper(c);
+    let hex: u32 = u >= 65 && u <= 70 ? 128 : 0;
+    if (c >= 65 && c <= 90) || (c >= 0xC0 && c <= 0xDE && c != 0xD7) { return 0x101 | hex; }
+    if (c >= 97 && c <= 122) || (c >= 0xDF && c <= 0xFF && c != 0xF7) { return 0x102 | hex; }
+    if c == 32 || c == 0xA0 { return 0x48; }
+    if c == 9 { return 0x68; }
+    if c >= 10 && c <= 13 { return 0x28; }
+    if c < 32 || (c >= 0x7F && c < 0xA0) { return 0x20; }
+    if c < 0x100 { return 0x10; }
+    return 0x100;
+  }
+  // The characters of a text by which it is put before or after others: signs, then digits, then letters.
+  fn rank(c: u16) -> u16 {
+    let u: u16 = upper(c);
+    if u >= 48 && u <= 57 { return u + 0x100; }
+    if u >= 65 { return u + 0x200; }
+    return u;
+  }
+  fn compare_texts(a: u32, b: u32, same_case: u1) -> u2 {      // 1: text a is before text b, 2: the same, 3: after
+    var small: u2 = 2;
+    for i: u32 in 0..TEXT {
+      if i >= tn[a] || i >= tn[b] { return tn[a] == tn[b] ? small : (tn[a] < tn[b] ? 1 : 3); }
+      let x: u16 = t[(a << 10) + i];
+      let y: u16 = t[(b << 10) + i];
+      if rank(x) != rank(y) { return rank(x) < rank(y) ? 1 : 3; }
+      if x != y && small == 2 && same_case == 0 { small = x > y ? 1 : 3; }
+    }
+    return small;
+  }
+  fn length_of(p: u32, w: u1) -> u32 {
+    for i: u32 in 0..1048576 { if (w == 1 ? g16(p + (i << 1)) : g8(p + i)) == 0 { return i; } }
+    return 0;
+  }
+  fn ansi_at(p: u32) -> u16 { return from_ansi(g8(p)[7:0]); }
+
+  // Between 8 bits a character, in Windows' code page or UTF-8, and 16. k[0]: where in the source, k[1]: in the target.
+  proc to_wide() {
+    let n: u32 = arg(3) == NEVER ? length_of(arg(2), 0) + 1 : arg(3);
+    let room: u32 = arg(5);
+    let utf8: u1 = arg(0) == 65001;
+    if utf8 == 0 && room == 0 { give(n); return; }
+    for i: u32 in 0..1024 {
+      if k[0] >= n { give(k[1]); return; }
+      if room != 0 && k[1] >= room { fail(0, ERR_SMALL); return; }
+      var c: u32 = g8(arg(2) + k[0]);
+      k[0] = k[0] + 1;
+      if utf8 == 0 {
+        c = zext(from_ansi(c[7:0]), 32);
+      } else if c >= 0xC0 {
+        let more: u32 = c >= 0xF0 ? 3 : (c >= 0xE0 ? 2 : 1);
+        c = c & (32'h3F >> more[2:0]);
+        for j: u32 in 0..3 { if j < more { c = (c << 6) | (g8(arg(2) + k[0] + j) & 0x3F); } }
+        k[0] = k[0] + more;
+        if c >= 0x10000 {
+          if room != 0 { p16(arg(4) + (k[1] << 1), 0xD800 + ((c - 0x10000) >> 10)); }
+          k[1] = k[1] + 1;
+          c = 0xDC00 + (c & 0x3FF);
+        }
+      }
+      if room != 0 { p16(arg(4) + (k[1] << 1), c); }
+      k[1] = k[1] + 1;
+    }
+  }
+  proc from_wide() {
+    let n: u32 = arg(3) == NEVER ? length_of(arg(2), 1) + 1 : arg(3);
+    let room: u32 = arg(5);
+    let utf8: u1 = arg(0) == 65001;
+    if step == 0 { p32_if(arg(7), 0); next(); }
+    if utf8 == 0 && room == 0 { give(n); return; }
+    for i: u32 in 0..1024 {
+      if k[0] >= n { give(k[1]); return; }
+      let c: u16 = g16(arg(2) + (k[0] << 1))[15:0];
+      k[0] = k[0] + 1;
+      let bytes: u32 = utf8 == 0 || c < 0x80 ? 1 : (c < 0x800 ? 2 : 3);
+      if room != 0 {
+        let p: u32 = arg(4) + k[1];
+        if k[1] + bytes > room { fail(0, ERR_SMALL); return; }
+        if bytes == 1 {
+          let d: u8 = utf8 == 1 ? c[7:0] : to_ansi(c);
+          let lost_it: u1 = d == 63 && c != 63;
+          p8(p, lost_it == 1 && arg(6) != 0 ? g8(arg(6)) : zext(d, 32));
+          if lost_it == 1 { p32_if(arg(7), 1); }
+        } else if bytes == 2 {
+          p8(p, 0xC0 | zext(c[10:6], 32));
+          p8(p + 1, 0x80 | zext(c[5:0], 32));
+        } else {
+          p8(p, 0xE0 | zext(c[15:12], 32));
+          p8(p + 1, 0x80 | zext(c[11:6], 32));
+          p8(p + 2, 0x80 | zext(c[5:0], 32));
+        }
+      }
+      k[1] = k[1] + bytes;
+    }
+  }
+  proc text_kinds(which: u32, p: u32, n: u32, to: u32, w: u1) {
+    for i: u32 in 0..65536 {
+      if i >= n { return; }
+      let c: u16 = w == 1 ? g16(p + (i << 1))[15:0] : ansi_at(p + i);
+      p16(to + (i << 1), which == 1 ? char_kind(c) : (which == 2 ? (char_kind(c)[8] == 1 ? 1 : 0) : 0));
+    }
+  }
+  proc map_text() {
+    let n: u32 = arg(3)[31] == 1 ? length_of(arg(2), wide) + 1 : arg(3);
+    let how: u32 = arg(1);
+    if arg(5) == 0 { give(how[10] == 1 ? n * 2 + 6 : n); return; }
+    if how[10] == 1 {                  // a key to put texts in order with
+      for i: u32 in 0..1024 { if i < n && i * 2 + 2 < arg(5) { p16(arg(4) + (i << 1), zext(rank(char_at(arg(2), i)), 32) + 0x101); } }
+      give(n * 2 + 6);
+      return;
+    }
+    if arg(5) < n { fail(0, ERR_SMALL); return; }
+    for i: u32 in 0..65536 {
+      if i >= n { give(n); return; }
+      var c: u16 = wide == 1 ? char_at(arg(2), i) : ansi_at(arg(2) + i);
+      if how[8] == 1 { c = lower(c); }
+      if how[9] == 1 { c = upper(c); }
+      store_char(arg(4), i, c);
+    }
+  }
+  // The answers about the United States' language that programs ask for.
+  const LOCALE_N: u32 = 21;
+  const LOCALE_WHAT: u16[LOCALE_N] = [1, 2, 3, 4, 5, 6, 7, 11, 14, 15, 16, 20, 29, 30, 31, 32, 40, 41, 89, 0x1001, 0x1004];
+  const LOCALE_TEXT_N: u32 = 130;
+  const LOCALE_TEXT: u8[LOCALE_TEXT_N] = [
+    "0409", 0, "English (United States)", 0, "ENU", 0, "English", 0, "1", 0, "United States", 0, "USA", 0, "437", 0, ".", 0, ",", 0,
+    "3;0", 0, "$", 0, "/", 0, ":", 0, "M/d/yyyy", 0, "dddd, MMMM dd, yyyy", 0, "AM", 0, "PM", 0, "en", 0, "English", 0, "1252", 0
+  ];
+  proc locale_text(what: u32) {
+    var a: u32 = 0;
+    tn[0] = 0;
+    for i: u32 in 0..LOCALE_N {
+      let hit: u1 = zext(LOCALE_WHAT[i], 32) == what;
+      for j: u32 in 0..32 {
+        let c: u8 = LOCALE_TEXT[a];
+        if c != 0 {
+          if hit == 1 { add_char(0, zext(c, 16)); }
+          a = a + 1;
+        }
+      }
+      a = a + 1;
+    }
+  }
+  reg filter: u32;             // the program's function for exceptions that nothing else took
+
+  proc text_call() {
+    match call {
+      GetACP => { give(1252); }
+      GetOEMCP => { give(437); }
+      GetCPInfo => {
+        p32(arg(1), arg(0) == 65001 ? 4 : 1);
+        for i: u32 in 0..4 { p32(arg(1) + 4 + (i << 2), i == 0 ? 63 : 0); }
+        give(1);
+      }
+      IsValidCodePage => { give(arg(0) == 1252 || arg(0) == 437 || arg(0) == 65001 || arg(0) < 2 ? 1 : 0); }
+      IsDBCSLeadByte | IsDBCSLeadByteEx => { give(0); }
+      MultiByteToWideChar => { to_wide(); }
+      WideCharToMultiByte => { from_wide(); }
+      GetStringTypeW => { text_kinds(arg(0), arg(1), arg(2) == NEVER ? length_of(arg(1), 1) + 1 : arg(2), arg(3), 1); give(1); }
+      GetStringTypeA => { text_kinds(arg(1), arg(2), arg(3) == NEVER ? length_of(arg(2), 0) + 1 : arg(3), arg(4), 0); give(1); }
+      GetStringTypeEx => { text_kinds(arg(1), arg(2), arg(3) == NEVER ? length_of(arg(2), wide) + 1 : arg(3), arg(4), wide); give(1); }
+      LCMapString => { map_text(); }
+      CompareString => {
+        load_text_n(0, arg(2), arg(3), wide);
+        load_text_n(1, arg(4), arg(5), wide);
+        give(zext(compare_texts(0, 1, arg(1)[0]), 32));
+      }
+      GetUserDefaultLCID | GetSystemDefaultLCID | GetUserDefaultLangID | GetSystemDefaultLangID | GetThreadLocale | GetUserDefaultUILanguage => { give(0x409); }
+      SetThreadLocale | IsValidLocale | EnumSystemLocales => { give(1); }
+      GetLocaleInfo => {
+        locale_text(arg(1) & 0xFFFF);
+        if arg(1)[29] == 1 {
+          p32(arg(2), number_of(0));
+          give(wide == 1 ? 2 : 4);
+          return;
+        }
+        if arg(3) != 0 { store_text(0, arg(2), arg(3), wide); }
+        give(tn[0] + 1);
+      }
+      lstrlen => { give(arg(0) == 0 ? 0 : length_of(arg(0), wide)); }
+      lstrcpy | lstrcpyn | lstrcat => {
+        let from: u32 = call == lstrcat ? length_of(arg(0), wide) : 0;
+        let room: u32 = call == lstrcpyn ? arg(2) : NEVER;
+        for i: u32 in 0..65536 {
+          let c: u16 = i + 1 >= room ? 0 : char_at(arg(1), i);
+          let p: u32 = arg(0) + (from + i) * char_n();
+          if wide == 1 { p16(p, zext(c, 32)); } else { p8(p, zext(c, 32)); }
+          if c == 0 { give(arg(0)); return; }
+        }
+        give(arg(0));
+      }
+      lstrcmp | lstrcmpi => {
+        load_text(0, arg(0), wide);
+        load_text(1, arg(1), wide);
+        give(zext(compare_texts(0, 1, call == lstrcmpi), 32) - 2);
+      }
+      MulDiv => {
+        let minus: u1 = arg(0)[31] ^ arg(1)[31] ^ arg(2)[31];
+        let a: u64 = zext(arg(0)[31] == 1 ? 0 - arg(0) : arg(0), 64);
+        let b: u64 = zext(arg(1)[31] == 1 ? 0 - arg(1) : arg(1), 64);
+        let c: u64 = zext(arg(2)[31] == 1 ? 0 - arg(2) : arg(2), 64);
+        if c == 0 { give(NEVER); return; }
+        let q: u32 = ((a * b + (c >> 1)) / c)[31:0];
+        give(minus == 1 ? 0 - q : q);
+      }
+      OutputDebugString => { give(0); }
+      IsDebuggerPresent => { give(0); }
+      SetErrorMode => { give(0); }
+      SetUnhandledExceptionFilter => { let was: u32 = filter; filter = arg(0); give(was); }
+      UnhandledExceptionFilter => { stop(STOP_FAULT); }
+      RaiseException => { begin_raise(); }
+      RtlUnwind => { unwind(); }
+      FatalAppExit => { stop(STOP_FAULT); }
+      IsProcessorFeaturePresent => { give(arg(0) == 8 ? 1 : 0); }
+      InitializeSListHead => { p32(arg(0), 0); p32(arg(0) + 4, 0); give(0); }
+      InterlockedFlushSList => { let v: u32 = g32(arg(0)); p32(arg(0), 0); give(v); }
+      InterlockedPushEntrySList => { let v: u32 = g32(arg(0)); p32(arg(1), v); p32(arg(0), arg(1)); give(v); }
+      InterlockedPopEntrySList => { let v: u32 = g32(arg(0)); if v != 0 { p32(arg(0), g32(v)); } give(v); }
+      CreateProcess | OpenProcess => { fail(0, ERR_NO_FILE); }
+      WinExec => { give(ERR_NO_FILE); }
+      GetExitCodeProcess => { p32(arg(1), 259); give(1); }
+      RtlZeroMemory | RtlFillMemory => {
+        if step == 0 { next(); fill(arg(0), call == RtlZeroMemory ? 0 : arg(2)[7:0], arg(1)); } else { give(0); }
+      }
+      RtlMoveMemory => { if step == 0 { next(); carry(MOVE, arg(0), arg(1), arg(2)); } else { give(0); } }
+      GetComputerName => {
+        words(0, W_COMPUTER);
+        let room: u32 = g32(arg(1));
+        p32(arg(1), room > 3 ? 3 : 4);
+        if room <= 3 { fail(0, 111); return; }
+        store_text(0, arg(0), room, wide);
+        give(1);
+      }
+      FormatMessage => {
+        // Windows' own sentences about faults are not here: the number stands in their place.
+        if arg(0)[10] == 1 { load_text(0, arg(1), wide); } else {
+          tn[0] = 0;
+          for i: u32 in 0..6 { add_char(0, zext(ERROR_WORD[i], 16)); }
+          add_number(0, arg(2), 1);
+        }
+        if arg(0)[8] == 1 {
+          take_block((tn[0] + 1) * 2);
+          p32(arg(4), got);
+          store_text(0, got, tn[0] + 1, wide);
+        } else {
+          store_text(0, arg(4), arg(5), wide);
+        }
+        give(tn[0]);
+      }
+      GlobalAddAtom | AddAtom | FindAtom => { load_text(0, arg(0), wide); make_atom(0); give(got); }
+      GlobalDeleteAtom => { give(0); }
+      DeviceIoControl => { fail(0, 1); }
+      Beep => { give(1); }
+      HeapSetInformation => { give(1); }
+      GetNativeSystemInfo => { no_call(); }
+      GlobalMemoryStatusEx => {
+        let p: u32 = arg(0);
+        p32(p + 4, 25);
+        p64(p + 8, 1 << RAM_BITS);
+        p64(p + 16, zext((RAM_PAGES - ram_next + spare_n) << 12, 64));
+        p64(p + 24, 0x10000000);
+        p64(p + 32, 0x0E000000);
+        p64(p + 40, 0x7FFE0000);
+        p64(p + 48, 0x70000000);
+        p64(p + 56, 0);
+        give(1);
+      }
+      _ => { no_call(); }
+    }
+  }
+  const ERROR_WORD: u8[6] = ["Error "];
+  // Names that stand for numbers from 0xC000 on: of window classes, messages, and what else programs agree on by a name.
+  const ATOMS: u32 = 512;
+  mem atom: u32[ATOMS];
+  reg atoms_n: u32;
+  proc make_atom(s: u32) {     // got is the number of text s
+    let v: u32 = text_sum(s);
+    for i: u32 in 0..ATOMS {
+      if i < atoms_n { if atom[i] == v { got = 0xC000 + i; return; } }
+    }
+    if atoms_n < ATOMS { atom[atoms_n] = v; atoms_n = atoms_n + 1; }
+    got = 0xC000 + atoms_n - 1;
+  }
+
+  // ----- exceptions -------------------------------------------------------------------------------------------------
+
+  // Windows tells the program of an exception by calling the functions in the list that begins at the first word of the
+  // thread's page, the newest first, with a record of the exception and the state of the processor. One of them may end it
+  // by going on elsewhere, which it does by itself, or ask that the program goes on with that state.
+  const RECORD: u32 = 80;      // the bytes of the record; the processor's state follows
+  const STATE: u32 = 716;
+  reg fault_at: u32;
+  proc write_state(p: u32, eip: u32, esp: u32, f: u32) {
+    p32(p, 0x10007);
+    p32(p + 0x1C, cat(16'hFFFF, fcw));
+    p32(p + 0x20, cat(16'hFFFF, fsw));
+    p32(p + 0x24, cat(16'hFFFF, ftw));
+    p32(p + 0x8C, 0);
+    p32(p + 0x90, 0x3B);
+    p32(p + 0x94, 0x23);
+    p32(p + 0x98, 0x23);
+    p32(p + 0x9C, r[7]);
+    p32(p + 0xA0, r[6]);
+    p32(p + 0xA4, r[3]);
+    p32(p + 0xA8, r[2]);
+    p32(p + 0xAC, r[1]);
+    p32(p + 0xB0, r[0]);
+    p32(p + 0xB4, r[5]);
+    p32(p + 0xB8, eip);
+    p32(p + 0xBC, 0x1B);
+    p32(p + 0xC0, f);
+    p32(p + 0xC4, esp);
+    p32(p + 0xC8, 0x23);
+  }
+  proc read_state(p: u32) {
+    r[7] = g32(p + 0x9C);
+    r[6] = g32(p + 0xA0);
+    r[3] = g32(p + 0xA4);
+    r[2] = g32(p + 0xA8);
+    r[1] = g32(p + 0xAC);
+    r[0] = g32(p + 0xB0);
+    r[5] = g32(p + 0xB4);
+    ip = g32(p + 0xB8);
+    flags = g32(p + 0xC0);
+    r[4] = g32(p + 0xC4);
+    go_on();
+  }
+  // The processor found something that it refuses: exception n lies on the stack.
+  proc begin_trap(n: u32) {
+    let sp: u32 = r[SP];
+    let has: u1 = n == 8 || (n >= 10 && n <= 14) || n == 17;
+    let e: u32 = has == 1 ? g32(sp) : 0;
+    let f: u32 = has == 1 ? sp + 4 : sp;
+    let p: u32 = ((f + 12) & 0xFFFFFFF0) - 32 - RECORD - STATE;
+    var code: u32 = 0xC0000005;
+    match n {
+      0 => { code = 0xC0000094; }
+      1 => { code = 0x80000004; }
+      3 => { code = 0x80000003; }
+      4 => { code = 0xC0000095; }
+      5 => { code = 0xC000008C; }
+      6 => { code = 0xC000001D; }
+      13 => { code = 0xC0000096; }
+      16 => { code = fsw[2] == 1 ? 0xC000008E : 0xC0000090; }
+      17 => { code = 0x80000002; }
+      _ => {}
+    }
+    p32(p, code);
+    p32(p + 4, 0);
+    p32(p + 8, 0);
+    p32(p + 12, g32(f) - (n == 3 ? 1 : 0));
+    p32(p + 16, n == 14 ? 2 : 0);
+    p32(p + 20, e[1] == 1 ? 1 : 0);
+    p32(p + 24, fault_at);
+    write_state(p + RECORD, g32(f) - (n == 3 ? 1 : 0), f + 12, g32(f + 8));
+    fault_ip = g32(f);
+    fault_code = code;
+    call = RaiseTrap;
+    wide = 0;
+    step = 0;
+    esp0 = p - 16;
+    r[SP] = p - 16;
+    k[0] = p;
+    k[1] = p + RECORD;
+    k[2] = g32(teb());
+    doing = CALL;
+  }
+  reg fault_ip: u32;           // where the last exception was, and which
+  reg fault_code: u32;
+  proc begin_raise() {
+    let p: u32 = ((esp0 + 20) & 0xFFFFFFF0) - 48 - RECORD - STATE;
+    let n: u32 = min(arg(2), 15);
+    let after: u32 = g32(esp0);
+    let from: u32 = arg(3);
+    let code: u32 = arg(0);
+    let how: u32 = arg(1);
+    let sp: u32 = esp0;
+    write_state(p + RECORD, after, sp + 20, flags);
+    p32(p, code);
+    p32(p + 4, how & 1);
+    p32(p + 8, 0);
+    p32(p + 12, GATE + (zext(RaiseException, 32) << 5));
+    p32(p + 16, from == 0 ? 0 : n);
+    for i: u32 in 0..15 { p32(p + 20 + (i << 2), i < n && from != 0 ? g32(from + (i << 2)) : 0); }
+    fault_ip = after;
+    fault_code = code;
+    call = RaiseTrap;
+    step = 0;
+    esp0 = p - 16;
+    r[SP] = p - 16;
+    k[0] = p;
+    k[1] = p + RECORD;
+    k[2] = g32(teb());
+  }
+  proc raise_step() {
+    match step {
+      0 => {
+        if k[2] == NEVER || k[2] == 0 {
+          p32(k[0] - 8, k[0]);
+          p32(k[0] - 4, k[1]);
+          if filter == 0 { stop(STOP_FAULT); return; }
+          ask_v[0] = k[0] - 8;
+          ask(filter, 1, 2);
+          return;
+        }
+        ask_v[0] = k[0];
+        ask_v[1] = k[2];
+        ask_v[2] = k[1];
+        ask_v[3] = k[0] - 12;
+        ask(g32(k[2] + 4), 4, 1);
+      }
+      1 => {
+        if result == 0 {
+          read_state(k[1]);
+        } else {
+          k[2] = g32(k[2]);
+          step = 0;
+        }
+      }
+      _ => { if result == NEVER { read_state(k[1]); } else { stop(STOP_FAULT); } }
+    }
+  }
+  // Tells the functions of the list down to frame arg(0) that what they stand for ends.
+  proc unwind() {
+    let first: u32 = g32(teb());
+    if step == 0 {
+      k[0] = arg(2);
+      if k[0] == 0 {
+        take_block(RECORD);
+        k[0] = got;
+        for i: u32 in 0..20 { p32(got + (i << 2), 0); }
+        p32(got, 0xC0000027);
+      }
+      take_block(STATE);
+      k[1] = got;
+      write_state(got, g32(esp0), esp0 + 20, flags);
+      p32(k[0] + 4, g32(k[0] + 4) | (arg(0) == 0 ? 6 : 2));
+      next();
+    } else if first == arg(0) || first == NEVER {
+      free_block_at(k[1]);
+      if arg(2) == 0 { free_block_at(k[0]); }
+      give(arg(3));
+    } else {
+      // It is taken off the list before it is told, and the call goes on with the next.
+      p32(teb(), g32(first));
+      ask_v[0] = k[0];
+      ask_v[1] = first;
+      ask_v[2] = k[1];
+      ask_v[3] = k[1];
+      ask(g32(first + 4), 4, 1);
+    }
+  }
+}
