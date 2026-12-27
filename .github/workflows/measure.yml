@@ -1,0 +1,22 @@
+# Runs UGM's programs of measure/ on Microsoft's Windows once, to record what they tell. It is taken away again before the merge.
+name: Measure
+on:
+  push:
+    branches: [claude/project-thread-ejohki]
+    paths: [measure/**]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+      - run: node measure/run.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: told
+          path: told
