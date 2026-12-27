@@ -15,6 +15,7 @@ const TOLERANCE = 0.1;
 export type Heard = [loudness: number, brightness: number];
 
 export type HeardBoard = BoardCheck & {
+  rate?: number; // how many samples a second the board gives, if not as many as the run asks of MAME
   volt: number; // the board's sample for what MAME writes as 32767
   heard: Heard[]; // what MAME gives for each run
 };
@@ -22,7 +23,7 @@ export type HeardBoard = BoardCheck & {
 // The loudness and the brightness of samples, `rate` a second, of which `volt` is 1 V.
 export function heard(samples: ArrayLike<number>, volt: number, rate: number): Heard {
   const each = rate / 48000;
-  const at = Array.from({ length: 91200 }, (_, i) => { let sum = 0; for (let k = 0; k < each; k++) sum += samples[each * (4800 + i) + k]; return sum / each / volt; });
+  const at = Array.from({ length: 91200 }, (_, i) => { const from = Math.floor(each * (4800 + i)), to = Math.floor(each * (4801 + i)); let sum = 0; for (let k = from; k < to; k++) sum += samples[k]; return sum / (to - from) / volt; });
   const mean = at.reduce((n, x) => n + x, 0) / at.length;
   const loudness = Math.sqrt(at.reduce((n, x) => n + (x - mean) ** 2, 0) / at.length);
   const steps = Math.sqrt(at.slice(1).reduce((n, x, i) => n + (x - at[i]) ** 2, 0) / (at.length - 1));
@@ -36,7 +37,7 @@ export const heardCheckOf = (board: HeardBoard): Check => ({
     const sources = await Promise.all(board.files.map(async (file) => ({ file, text: await env.text(file) })));
     const all = parseSets(JSON.parse(await env.text(setsPath(board))), setsPath(board));
     const items = board.runs(all).map((run, k) => {
-      const got = heard(boardGives(board, sources, all, run, wasm).sound!, board.volt, run.sound!.rate);
+      const got = heard(boardGives(board, sources, all, run, wasm).sound!, board.volt, board.rate ?? run.sound!.rate);
       const failures = ['loudness', 'brightness'].flatMap((what, i) => {
         const ratio = got[i] / board.heard[k][i];
         return Math.abs(ratio - 1) <= TOLERANCE ? [] : [`its ${what} is ${ratio.toFixed(3)} times MAME's`];

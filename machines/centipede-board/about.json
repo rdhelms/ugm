@@ -1,0 +1,87 @@
+{
+  "machine": "centipede-board",
+  "name": "Atari Centipede board",
+  "summary": "The arcade boards of Atari's Warlords and Centipede of 1980 and Millipede of 1982: a 6502, a layer of tiles, 16 sprites and one or two POKEYs, played with a trackball or, in Warlords, with four dials. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Centipede",
+    "Millipede",
+    "Warlords"
+  ],
+  "parts": {
+    "centipede": {
+      "name": "Centipede board",
+      "about": "The board of Centipede, or that of Millipede, in a cabinet with a trackball.",
+      "members": {
+        "board": "The board"
+      }
+    },
+    "warlords": {
+      "name": "Warlords board",
+      "about": "The board of Warlords, in a cabinet that is a table with a dial for each of four players.",
+      "members": {
+        "board": "The board"
+      }
+    },
+    "centipede_board": {
+      "name": "Board",
+      "about": "What the boards of the three games share, and where they differ.",
+      "members": {
+        "cpu": "Processor (6502)",
+        "pokey": "Sound chip (POKEY)",
+        "pokey2": "Second sound chip (POKEY)",
+        "earom": "Best scores (ER2055)",
+        "smooth": "The sound's filter",
+        "panel1": "Cabinet wiring",
+        "panel2": "Cabinet wiring: DIP switches",
+        "panel3": "Cabinet wiring: second player's trackball",
+        "turned1": "Wiring of the first trackball",
+        "turned2": "Wiring of the second trackball",
+        "axes": "Trackballs and dials",
+        "maincpu": "Program ROM",
+        "gfx1": "Tile and sprite ROM",
+        "proms": "Colour ROM",
+        "wiring": "Which control is which switch",
+        "turns": "How the trackballs turn",
+        "ram": "Work memory",
+        "tiles": "Tile and sprite memory",
+        "colours": "Colours",
+        "screen": "Picture",
+        "counted": "The trackballs' counts"
+      }
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's centiped.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/centiped.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's centiped.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/centiped.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's centiped_v.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/centiped_v.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's pokey.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/pokey.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Brad Oliver, Eric Smith, Juergen Buchmueller",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

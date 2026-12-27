@@ -208,6 +208,8 @@ import { nemesisMame } from './nemesis-mame.ts';
 import { downtownMame } from './downtown-mame.ts';
 import { setaMame } from './seta-mame.ts';
 import { cave68000Mame } from './cave-68000-mame.ts';
+import { centipedeMame } from './centipede-mame.ts';
+import { centipedeSoundMame } from './centipede-sound-mame.ts';
 import { namco8bitMame } from './namco-8bit-mame.ts';
 import { namcoSystem1Mame } from './namco-system1-mame.ts';
 import { snkZ80Mame } from './snk-z80-mame.ts';
@@ -403,6 +405,8 @@ export const CHECKS: Check[] = [
   downtownMame,
   setaMame,
   cave68000Mame,
+  centipedeMame,
+  centipedeSoundMame,
   namco8bitMame,
   namcoSystem1Mame,
   snkZ80Mame,

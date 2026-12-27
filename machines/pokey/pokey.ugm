@@ -18,7 +18,7 @@ component atari_pokey {
   in key: u1;         // 1: the /KR1 pin is low: the key numbered `scan` is held
   in key2: u1;        // 1: the /KR2 pin is low (the computers' Control, Shift and Break keys)
   in pots: u64;       // for each of the eight pot inputs, a byte: the cycles of the 15 kHz clock in which its capacitor
-                      // charges, or a number above 228 when nothing is connected
+                      // charges, at most 254, or 255 for one that never does because nothing is connected
   in sin: u1;         // the level of the serial input
   in clock_in: u1;    // the level of the bidirectional clock line, as others drive it
   out dout: u8;       // the register read
@@ -28,6 +28,7 @@ component atari_pokey {
   out clock_out: u1;  // the level of the serial output clock
   out dump: u1;       // 1: the pot inputs' capacitors are held empty
   out audio: u6;      // the sum of the volumes of the channels whose output is on
+  out volumes: u16;   // and each of them by itself, or 0 for a channel whose output is off: 4 bits each, channel 0's the lowest
 
   mem audf: u8[4];
   mem audc: u8[4];
@@ -111,14 +112,8 @@ component atari_pokey {
     return o;
   }
 
-  fn loudness(on: u4) -> u6 {
-    var sum: u6 = 0;
-    for i: u3 in 0..4 {
-      if (on >> i)[0] == 1 {
-        sum = sum + zext(audc[i[1:0]][3:0], 6);
-      }
-    }
-    return sum;
+  fn loudness(on: u4) -> u16 {
+    return cat(on[3] == 1 ? audc[3][3:0] : 4'd0, on[2] == 1 ? audc[2][3:0] : 4'd0, on[1] == 1 ? audc[1][3:0] : 4'd0, on[0] == 1 ? audc[0][3:0] : 4'd0);
   }
 
   fn read(r: u4) -> u8 {
@@ -158,7 +153,9 @@ component atari_pokey {
     dump = skctl[2] == 0 && reading == 0;
 
     // Channels 0 and 1 are inverted by their high-pass flip-flops; a channel of fixed volume is always on.
-    audio = loudness((level ^ cat(2'd0, filter)) | cat(audc[3][4], audc[2][4], audc[1][4], audc[0][4]));
+    let heard: u16 = loudness((level ^ cat(2'd0, filter)) | cat(audc[3][4], audc[2][4], audc[1][4], audc[0][4]));
+    volumes = heard;
+    audio = zext(heard[15:12], 6) + zext(heard[11:8], 6) + zext(heard[7:4], 6) + zext(heard[3:0], 6);
   }
 
   proc request(bit: u3) {
@@ -363,7 +360,7 @@ component atari_pokey {
     }
     if dump == 1 {
       charge = 0;
-    } else if tick15 == 1 && charge != 255 {
+    } else if tick15 == 1 && charge != 254 {
       charge = charge + 1;
     }
 

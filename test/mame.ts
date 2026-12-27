@@ -262,7 +262,7 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'sour
 // What a board's MAME gives for a run: `frames` frames, from power-on, of the set `set` with the files `roms`; before
 // frame k (counted from 0, at the end of frame k - 1, from the callback MAME makes once it has drawn a frame), every
 // field of input port P that is not a DIP switch or a setting takes the value of its bits in inputs[P][k] (1 pressed);
-// `dips` sets fields of DIP switches and settings, by their port and mask, before the first frame. Gives each frame's
+// `turns`: also the controls that are no switches have the values of `inputs`, else they stay where they are at power-on. `dips` sets fields of DIP switches and settings, by their port and mask, before the first frame. Gives each frame's
 // pixels as the monitor shows them (turned as the set's monitor is, 3 bytes a pixel: red, green, blue), the bytes of each of
 // `memory` (in a space of a CPU, the one of its programs unless `space` says another, from `from` to `to` inclusive) read after the last frame, and the sound that MAME writes at
 // `rate` samples a second (16-bit, left channel, or with `right` the right one, as MAME scales it; MAME_REVISION writes the last sample before its
@@ -270,7 +270,7 @@ if (import.meta.url === `file://${process.argv[1]}` && process.argv[2] === 'sour
 // counts it. MAME calls back at the end of each frame, once it has drawn it: the picture is then that of its view for
 // snapshots (that of its screen's own bitmap is the frame before in the colours of this one), the inputs for frame k are
 // set at the end of frame k - 1, that view shows the whole of the screen's visible area, where a driver may cut its edges off, and the memory is read at the start of frame `frames`.
-export type BoardRun = { frames: number; inputs: Record<string, number[]>; dips?: { port: string; mask: number; value: number }[]; memory: { cpu: string; space?: string; from: number; to: number }[]; rate: number; right?: boolean };
+export type BoardRun = { frames: number; inputs: Record<string, number[]>; turns?: boolean; dips?: { port: string; mask: number; value: number }[]; memory: { cpu: string; space?: string; from: number; to: number }[]; rate: number; right?: boolean };
 export type BoardResult = { pictures: Uint8Array[]; memory: Uint8Array; sound: Int16Array };
 
 export function recordBoard(exe: string, set: string, roms: Record<string, Uint8Array>, run: BoardRun): BoardResult {
@@ -287,7 +287,9 @@ local function apply(k)
     local port = manager.machine.ioport.ports[tag] -- nil: a port that this set does not have
     for _, field in pairs(port and port.fields or {}) do
       if field.type_class ~= "dipswitch" and field.type_class ~= "config" then
-        if not field.is_analog then field:set_value(((values[k + 1] or 0) & field.mask) ~= 0 and 1 or 0) end
+        if field.is_analog then
+          if ${run.turns === true} then field:set_value((values[k + 1] or 0) & field.mask) end
+        else field:set_value(((values[k + 1] or 0) & field.mask) ~= 0 and 1 or 0) end
       end
     end
   end

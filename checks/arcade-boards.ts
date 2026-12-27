@@ -724,6 +724,16 @@ const dkong: Board = {
 };
 
 // The boards of Space Invaders and of Space Invaders Part II, and the games that others sold on the same boards. A set is left out whose ROMs nobody has read out in full, or, as Galaxy Wars', whose colours MAME takes from another game; so is sicv1, which is sicv in smaller ROMs with two empty sockets.
+const centipede: Board = {
+  machine: 'centipede-board',
+  sources: ['src/mame/atari/centiped.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, gfx1: { name: 'gfx1' }, proms: { name: 'proms', only: ['warlords'] } },
+  ports: [...['IN0', 'IN1', 'IN2', 'IN3', 'DSW1', 'DSW2'], ...['X', 'Y'].map((way, k) => [`TRACK0_${way}`, `PADDLE${k}`]), ...['X', 'Y'].map((way, k) => [`TRACK1_${way}`, `PADDLE${k + 2}`])].map((p) => (typeof p === 'string' ? { tag: p, bits: 8 } : { tag: p[0], or: [p[1]], bits: 8 })),
+  axes: 'turns',
+  takes: (g) => (g.maker !== 'Atari' ? null : g.machine === 'warlords' ? 'warlords' : g.machine === 'milliped' ? 'centipede(MILLIPEDE = 1)' : ['centiped', 'centipedj'].includes(g.machine) ? 'centipede' : null),
+};
+
 const midway8080: Board = {
   machine: 'midway-8080',
   sources: ['src/mame/midw8080/mw8080bw.cpp', 'src/mame/midw8080/8080bw.cpp'],
@@ -739,4 +749,4 @@ const midway8080: Board = {
     : g.machine === 'invaders' && ['invaders_state', 'sisv_state'].includes(g.cls) ? 'space_invaders' : g.machine === 'invadpt2' && g.cls === '_8080bw_state' ? 'space_invaders(COLOUR = 1)' : null),
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];

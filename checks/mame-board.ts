@@ -29,6 +29,7 @@ export type BoardRun = {
   frames: number;
   apart?: Record<string, Uint8Array>; // of these, what the description gets otherwise than MAME: the run says why
   held: number[][]; // held[k][p]: what player p + 1 holds before frame k (machines/cabinet)
+  motion?: [x: number, y: number][]; // motion[k]: how far the mouse has moved before frame k: the board's axes (machines/cabinet) turn by it in the frame after, and MAME gets what they then are
   // The samples of the left speaker, or the right one: all of MAME's at `rate`, or, for a chip whose samples MAME gives several times over,
   // one from each `every`, the first the one numbered `at`; `skip`: without so many of the first; `of`: whose they are, if the rate does not say it.
   sound?: { of?: string; rate: number; samples: number; right?: true; every?: number; at?: number; skip?: number; steps?: Steps };
@@ -60,6 +61,9 @@ export const extent = (set: GameSet, storage: string): number =>
 
 export const setOf = (all: Sets, name: string): GameSet => all.sets.find((s) => s.name === name)!;
 
+// The bytes that a set's list gives for a storage.
+export const dataOf = (all: Sets, set: GameSet, storage: string): number[] => all.data[set.data.find((i) => all.data[i][0] === storage)!][1];
+
 // The files of a set, by SHA-1 of the ones that they stand for, whose loads put them so into the storages. A file that a set
 // loads at several places has the bytes of the last.
 export function filesOf(all: Sets, set: GameSet, storages: Record<string, Uint8Array>): Record<string, Uint8Array> {
@@ -73,8 +77,21 @@ export function filesOf(all: Sets, set: GameSet, storages: Record<string, Uint8A
   return out;
 }
 
-// The board's input bits whose control is held, as the fields of MAME's input ports: for each port, 1 for each closed.
-export function closed(ports: Port[], set: GameSet, held: number[]): Record<string, number> {
+// What the cabinet's four axes are in each frame of a run, from the bytes that say how each turns, as machines/cabinet has it for the mouse alone.
+export function turned(axes: Uint8Array, motion: [number, number][]): number[][] {
+  const rows = [0, 1, 2, 3].map((k) => axes.subarray(12 * k, 12 * k + 12));
+  const places = rows.map(() => 0);
+  return motion.map((_, k) => rows.map((row, i) => {
+    const which = row[8] & 1;
+    const moved = k === 0 ? 0 : motion[k - 1][which] - (motion[k - 2]?.[which] ?? 0);
+    places[i] += moved * (((row[6] << 8 | row[7]) << 16) >> 16);
+    if (row[8] & 2) places[i] = Math.max((row[9] - row[11]) * 256, Math.min((row[10] - row[11]) * 256, places[i]));
+    return (row[11] + (places[i] >> 8)) & 0xff;
+  }));
+}
+
+// The board's input bits whose control is held, as the fields of MAME's input ports: for each port, 1 for each closed; and with `axes` the bits of what the axes are.
+export function closed(ports: Port[], set: GameSet, held: number[], axes?: number[]): Record<string, number> {
   const out: Record<string, number> = {};
   let i = 0;
   for (const { tag, or = [], bits, from = 0 } of ports) {
@@ -82,6 +99,7 @@ export function closed(ports: Port[], set: GameSet, held: number[]): Record<stri
     for (let b = from; b < from + bits; b++, i++) {
       const w = set.wiring[i] ?? CONTROL.none;
       if ((w & CONTROL.none) === 0 && ((held[(w >> 4) & 3] ?? 0) >> (w & 15)) & 1) bitsHeld += 2 ** b;
+      if (axes && (w & 0x60) === 0x60 && ((axes[(w >> 3) & 3] >> (w & 7)) ^ (w >> 7)) & 1) bitsHeld += 2 ** b;
     }
     for (const name of [tag, ...or]) out[name] = ((out[name] ?? 0) | bitsHeld) >>> 0;
   }
@@ -110,7 +128,7 @@ export function boardGives(board: BoardCheck, sources: { file: string; text: str
   const storages = storagesOf(all, set, (rom) => files[all.roms[rom][2]]);
   for (const [name, bytes] of Object.entries(storages)) s.load(name, bytes);
   const pads = s.design.signals.filter((x) => x.role === 'input').map((x) => x.path);
-  const hold = (k: number) => { for (const p of [1, 2, 3, 4]) if (pads.includes(`p${p}`)) s.setInput(`p${p}`, BigInt(run.held[k]?.[p - 1] ?? 0)); };
+  const hold = (k: number) => { run.motion?.[k]?.forEach((v, i) => s.setInput(i === 0 ? 'motion_x' : 'motion_y', BigInt(v & 0xffff))); for (const p of [1, 2, 3, 4]) if (pads.includes(`p${p}`)) s.setInput(`p${p}`, BigInt(run.held[k]?.[p - 1] ?? 0)); };
   const ticks = board.frameTicks(set.root);
   const made = run.sound && board.sound!(run.sound.rate, run.sound.right, set, run.sound.of);
   const sound: number[] = [];
