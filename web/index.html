@@ -59,6 +59,14 @@
   <p class="actions"><label class="button small">Add files…<input id="disks-add" type="file" multiple></label> <button id="disks-blank" class="button small" hidden></button> <button id="disks-close" class="button small">Done</button></p>
 </dialog>
 
+<!-- The saves of games that a file holds, before they are taken in (app.ts, takeSaves). -->
+<dialog id="saves-dialog" class="ways-dialog" aria-labelledby="saves-title">
+  <h2 id="saves-title"></h2>
+  <p id="saves-note" class="note"></p>
+  <ul id="saves-list" class="saves-list"></ul>
+  <p class="actions"><button id="saves-take" class="button small primary" autofocus></button> <button id="saves-close" class="button small">Cancel</button></p>
+</dialog>
+
 <section id="player" class="wrap" hidden>
   <header class="player-head">
     <a class="back" href="/play/">Library</a>
@@ -140,6 +148,16 @@
         <summary><span>Save states</span> <small>Go back to a moment that you saved</small></summary>
         <ol id="states" class="states"></ol>
         <p class="note empty-note">Choose Save state to keep the moment that the game is at, and come back to it here whenever you like. Save states are kept in this browser.</p>
+        <p id="states-other" class="note" hidden></p>
+      </details>
+
+      <!-- A game's saves in a file (saves.ts), for another browser or device. -->
+      <details class="panel" id="saves-panel" hidden>
+        <summary><span>Take your saves with you</span> <small>Go on with the game on another device, or keep a copy</small></summary>
+        <p class="note">What you saved in this game, and where you are in it, is in this browser alone. Save it to a file, and open that file on this page in another browser or on another device: you go on from here. <span id="saves-own">The game itself is not in the file, so you open your copy of it there too.</span></p>
+        <p class="row"><button id="saves-save" class="button small primary">Save it to a file</button> <label class="button small" for="file">Open such a file…</label></p>
+        <p id="saves-said" class="note" aria-live="polite" hidden></p>
+        <p id="saves-kept" class="note" hidden></p>
       </details>
 
       <details class="panel" id="controls-panel">

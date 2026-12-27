@@ -1169,6 +1169,111 @@ describe('a game of the person\'s own, opened from the library', () => {
     await context.close();
   });
 
+  // Has the page save a file, and gives its path.
+  const savedBy = async (page: Page, press: string): Promise<string> => {
+    const [file] = await Promise.all([page.waitForEvent('download'), page.click(press)]);
+    const path = join(scratch, `${newId()}-${file.suggestedFilename()}`);
+    await file.saveAs(path);
+    return path;
+  };
+
+  test('the saves of a game go to another browser in a file, without the game: once the person opens their copy of it, it goes on from where it was, with its save and its save states', async () => {
+    const [here, there] = [await browser.newContext(), await browser.newContext()];
+    const { page, errors } = await library(here);
+    const game = upload('one.nes', counting(1));
+    await opens(page, () => page.setInputFiles('#file', game));
+    await keptBattery(page, 1);
+    await opens(page, () => page.click('#reset'));
+    await keptBattery(page, 2);
+    await pause(page);
+    await page.click('#snapshot');
+    await page.waitForSelector('#states li');
+    const at = await tickOf(page);
+    const file = await savedBy(page, '#saves-save');
+    assert.match(file, /one-\d{4}-\d\d-\d\d\.ugm-saves$/);
+    const cart = Buffer.from(counting(1));
+    const letters = cart.subarray(cart.findIndex((b, i) => i >= 16 && b !== cart[i + 1])).subarray(0, 64); // of its program
+    for (const f of (await unzipEntries(readFileSync(file))).files) assert.equal(Buffer.from(f.bytes).includes(letters), false, `${f.name} holds none of the game`);
+
+    const { page: other, errors: otherErrors } = await library(there);
+    await other.setInputFiles('#file', file);
+    await other.waitForSelector('#saves-dialog[open]');
+    assert.match((await other.textContent('#saves-list li'))!, /^one.*1 save state.*open your copy \(one\.nes\)/s);
+    // Pressing the button asks for the game's file at once.
+    const [chooser] = await Promise.all([other.waitForEvent('filechooser'), other.click('#saves-take')]);
+    await other.waitForSelector('li[data-game] button.card');
+    assert.match((await other.textContent('li[data-game] button.card'))!, /Open your copy of the game \(one\.nes\)/);
+    await opens(other, () => chooser.setFiles(game));
+    const tick = await other.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick));
+    assert.ok(await tick.jsonValue() >= at, 'it goes on from where it was');
+    assert.equal(await battery(other), 2);
+    assert.equal(await other.$$eval('#states li', (li) => li.length), 1);
+    await opens(other, () => other.click('#reset'));
+    await keptBattery(other, 3);
+    await toLibrary(other);
+    assert.equal(await other.$$eval('li[data-game] a.card', (a) => a.length), 1);
+
+    // The file again, where the game has been played on: its save comes back, and where the game was left is a save state now.
+    await other.setInputFiles('#file', file);
+    await other.waitForSelector('#saves-dialog[open]');
+    assert.match((await other.textContent('#saves-list li'))!, /You have played it here too/);
+    await opens(other, () => other.click('#saves-take'));
+    await other.waitForSelector('#states li:nth-child(2)');
+    assert.equal(await battery(other), 2);
+    assert.deepEqual([errors, otherErrors], [[], []]);
+    await here.close();
+    await there.close();
+  });
+
+  test('the saves of every game go to another browser in one file; a game that UGM serves goes on there at once, and one whose file is not there says so', async () => {
+    const [here, there] = [await browser.newContext(), await browser.newContext()];
+    const { page, errors } = await library(here);
+    await opens(page, () => page.setInputFiles('#file', upload('one.nes', counting(1))));
+    await keptBattery(page, 1);
+    await toLibrary(page);
+    await page.goto(`${server.url}play/?machine=nes&play=thwaite`);
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 1_000_000);
+    await toLibrary(page);
+    const file = await savedBy(page, '#saves-all');
+
+    const { page: other, errors: otherErrors } = await library(there);
+    await other.setInputFiles('#file', file);
+    await other.waitForSelector('#saves-dialog[open]');
+    assert.deepEqual(await other.$$eval('#saves-list strong', (x) => x.map((s) => s.textContent)), ['Thwaite', 'one']);
+    await other.click('#saves-take');
+    await other.waitForSelector('li[data-game]');
+    assert.deepEqual(await other.$$eval('li[data-game] .card', (x) => x.map((c) => [c.querySelector('h3')!.textContent, c.tagName])), [['Thwaite', 'A'], ['one', 'BUTTON']]);
+    // Each has the picture that it was left at.
+    await other.waitForFunction(() => [...document.querySelectorAll<HTMLCanvasElement>('li[data-game] .card-picture')].every((c) => c.width > 0));
+    const id = await other.getAttribute('li[data-game]:nth-child(2)', 'data-game');
+    await opens(other, () => other.click('li[data-game] a.card'));
+    const tick = await other.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick));
+    assert.ok(await tick.jsonValue() > 1_000_000);
+    await other.goto(`${server.url}play/?game=${id}`);
+    await other.waitForSelector('#error:text("To go on with one, open your copy of the game")');
+    assert.deepEqual([errors, otherErrors], [[], []]);
+    await here.close();
+    await there.close();
+  });
+
+  test('a game starts with a save that the person gives, and saves its own as a file', async () => {
+    const context = await browser.newContext();
+    const { page, errors } = await library(context);
+    await opens(page, () => page.setInputFiles('#file', upload('one.nes', counting(1))));
+    await keptBattery(page, 1);
+    const file = await savedBy(page, '#content button:text("Save as a file")');
+    const save = readFileSync(file);
+    assert.deepEqual([save.length, save[0]], [Number((await page.textContent('#content tr:has([data-save]) td:nth-child(3)'))!.split(' ')[0]), 1]);
+    save[0] = 40;
+    await opens(page, () => page.setInputFiles('#content input[data-save="battery"]', upload('mine.srm', save.subarray(0, 512))));
+    await keptBattery(page, 41);
+    await page.setInputFiles('#content input[data-save="battery"]', upload('mine.srm', new Uint8Array(save.length + 1)));
+    await page.waitForSelector('#error:text("mine.srm has")');
+    assert.deepEqual(errors, []);
+    await context.close();
+  });
+
   test('a file that several machines\' files are like is asked about, and starts on the machine that the person chooses; a file that no machine\'s rules know is offered to every machine that takes a file', async () => {
     const context = await browser.newContext();
     const { page, errors } = await library(context);
@@ -1369,6 +1474,32 @@ describe('a game on several disks', () => {
     assert.equal((await kept(page, file(2)))!.original, true);
     await page.click('#disks-close');
     await close();
+  });
+
+  test('the disks that a game wrote on go to another browser as what it wrote on them, once the person opens the disks there', async () => {
+    const { page, close } = await opened();
+    await found(page, 1, 1);
+    await press(page, 2, 'Put in');
+    await found(page, 2, 1);
+    await pause(page);
+    const [saved] = await Promise.all([page.waitForEvent('download'), page.click('#saves-save')]);
+    const saves = join(scratch, 'numbers.ugm-saves');
+    await saved.saveAs(saves);
+    const wrote = await kept(page, file(2));
+    await close();
+    const context = await browser.newContext();
+    const other = await context.newPage();
+    await other.goto(`${server.url}play/`);
+    await other.waitForSelector('#library:not([hidden]) .card');
+    // The saves and the disks chosen together.
+    await other.setInputFiles('#file', [{ name: 'numbers.ugm-saves', mimeType: 'application/octet-stream', buffer: readFileSync(saves) }, archive]);
+    await opens(other, () => other.click('#saves-take'));
+    assert.equal(await other.isVisible('#saves-said'), false);
+    assert.deepEqual(await kept(other, file(2)), wrote);
+    await found(other, 2, 1);
+    await press(other, 1, 'Put in');
+    await found(other, 1, 2);
+    await context.close();
   });
 
   test('a disk that the person takes out leaves the drive empty; one can be added, blank or from a file, and removed; a file that is no disk of the machine\'s is refused', async () => {

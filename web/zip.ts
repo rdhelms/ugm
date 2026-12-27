@@ -1,4 +1,4 @@
-// Files the page gives the person to save: a download of bytes, and a zip archive (stored, not compressed) of several
+// Files the page gives the person to save: a download of bytes, and a zip archive of several
 // files, so that a description and its other files can be saved in one download; and the reading of such an archive
 // that a person opens, stored or deflated, and of a file that gzip compressed.
 
@@ -19,8 +19,9 @@ export function crc32(bytes: Uint8Array): number {
 const DOS_DATE = 0x21; // 1980-01-01, the earliest date a zip entry can hold: the archive depends only on its files
 const UTF8_NAMES = 0x0800;
 
-// A zip archive of the files, in order, each stored as it is, with `comment` as the archive's comment.
-export function zip(files: { name: string; bytes: Uint8Array }[], comment = ''): Uint8Array {
+// A zip archive of the files, in order, with `comment` as the archive's comment: each file stored as it is, or, where
+// `deflated` is given, as that, which is its bytes deflated.
+export function zip(files: { name: string; bytes: Uint8Array; deflated?: Uint8Array }[], comment = ''): Uint8Array {
   const enc = new TextEncoder();
   const parts: Uint8Array[] = [];
   const central: Uint8Array[] = [];
@@ -28,14 +29,17 @@ export function zip(files: { name: string; bytes: Uint8Array }[], comment = ''):
   for (const f of files) {
     const name = enc.encode(f.name);
     const crc = crc32(f.bytes);
+    const data = f.deflated ?? f.bytes;
+    const method = f.deflated ? 8 : 0;
     const local = new Uint8Array(30 + name.length);
     const l = new DataView(local.buffer);
     l.setUint32(0, 0x04034b50, true);
     l.setUint16(4, 20, true);
     l.setUint16(6, UTF8_NAMES, true);
+    l.setUint16(8, method, true);
     l.setUint16(12, DOS_DATE, true);
     l.setUint32(14, crc, true);
-    l.setUint32(18, f.bytes.length, true);
+    l.setUint32(18, data.length, true);
     l.setUint32(22, f.bytes.length, true);
     l.setUint16(26, name.length, true);
     local.set(name, 30);
@@ -45,16 +49,17 @@ export function zip(files: { name: string; bytes: Uint8Array }[], comment = ''):
     c.setUint16(4, 20, true);
     c.setUint16(6, 20, true);
     c.setUint16(8, UTF8_NAMES, true);
+    c.setUint16(10, method, true);
     c.setUint16(14, DOS_DATE, true);
     c.setUint32(16, crc, true);
-    c.setUint32(20, f.bytes.length, true);
+    c.setUint32(20, data.length, true);
     c.setUint32(24, f.bytes.length, true);
     c.setUint16(28, name.length, true);
     c.setUint32(42, offset, true);
     entry.set(name, 46);
-    parts.push(local, f.bytes);
+    parts.push(local, data);
     central.push(entry);
-    offset += local.length + f.bytes.length;
+    offset += local.length + data.length;
   }
   const size = central.reduce((n, e) => n + e.length, 0);
   const note = enc.encode(comment);
@@ -102,6 +107,7 @@ export const unzipFile = (data: FileBytes, said: (part: number) => void = () => 
   });
 };
 
+export const deflated = async (bytes: Uint8Array): Promise<Uint8Array> => new Uint8Array(await new Response(new Blob([bytes as BlobPart]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
 export const inflated = (raw: Blob, form: CompressionFormat = 'deflate-raw'): Response => new Response(raw.stream().pipeThrough(new DecompressionStream(form)));
 
 // A file that gzip compressed (RFC 1952: it begins with 1F 8B 08) stands for the file in it, under its name without ".gz";
