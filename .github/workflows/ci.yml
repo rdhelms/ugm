@@ -327,6 +327,12 @@ jobs:
       - *setup-node
       - run: npm ci
       - *served
+      - *corpus-restore-main
+      - *corpus-restore
+      - *kept-restore-main
+      - *kept-restore
+      - *kept-merged
+      - *corpus-before
       - run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends webkit2gtk-driver libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good xvfb xauth dbus
@@ -334,6 +340,8 @@ jobs:
       - run: node --test test/engines.test.ts
         env:
           UGM_ENGINES: Firefox,WebKit
+      - *corpus-new
+      - *corpus-upload
 
   # The full run's tests, each night and when run by hand: part i of n of every test in each job (UGM_PART=i/n).
   test:
@@ -467,7 +475,7 @@ jobs:
   # The store of kept runs is small. It keeps the newest 4 runs of each check and of each lane of a test file, and no
   # pass older than 14 days, and it is also uploaded with the run, for main's run to start from once the branch is merged.
   corpus:
-    needs: [checked, quick, gate, test, measured]
+    needs: [checked, quick, gate, engines, test, measured]
     if: ${{ !cancelled() && needs.checked.result == 'success' && needs.checked.outputs.run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
