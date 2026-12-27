@@ -7,8 +7,9 @@
 # and each one part of them: every test whose measured cost in test/costs.json is below test/part.ts's GATE_SECONDS.
 # The full run, each night and when run by hand, is the test jobs, which run every test that does not measure speed,
 # each job one part of them (the long evidence runs among them); and the measured jobs, which run the tests that measure
-# speed (UGM_PART=measured:i/n), each alone on its runner, so that no other test slows them or waits for them. The
-# windows job runs, on Microsoft's Windows, the programs that machines/windows-pc is compared with it by.
+# speed (UGM_PART=measured:i/n), each alone on its runner, so that no other test slows them or waits for them. The engines
+# job runs the site in Firefox's and Safari's engines on every push and in every full run. The windows job runs, on
+# Microsoft's Windows, the programs that machines/windows-pc is compared with it by.
 #
 # What runs after a change is what depends on it. Every job that runs tests keeps each run of a check (test/kept.ts) and
 # each pass of a test file (test/run.ts) in the shared store of kept runs (the corpus job), with the content of every
@@ -315,6 +316,34 @@ jobs:
       - *corpus-new
       - *corpus-upload
 
+  # The site in the engines of the browsers other than Chrome (test/engines.test.ts): Firefox, which the runner image has with its
+  # driver, and WebKit, Safari's engine, with its driver from Ubuntu's archive.
+  engines:
+    needs: checked
+    if: needs.checked.outputs.run == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - *setup-node
+      - run: npm ci
+      - *served
+      - *corpus-restore-main
+      - *corpus-restore
+      - *kept-restore-main
+      - *kept-restore
+      - *kept-merged
+      - *corpus-before
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends webkitgtk-webdriver libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good xvfb xauth dbus
+      - run: node web/build.ts
+      - run: node --test test/engines.test.ts
+        env:
+          UGM_ENGINES: Firefox,WebKit
+      - *corpus-new
+      - *corpus-upload
+
   # The full run's tests, each night and when run by hand: part i of n of every test in each job (UGM_PART=i/n).
   test:
     needs: [checked, mame]
@@ -459,7 +488,7 @@ jobs:
   # The store of kept runs is small. It keeps the newest 4 runs of each check and of each lane of a test file, and no
   # pass older than 14 days, and it is also uploaded with the run, for main's run to start from once the branch is merged.
   corpus:
-    needs: [checked, quick, gate, test, measured]
+    needs: [checked, quick, gate, engines, test, measured]
     if: ${{ !cancelled() && needs.checked.result == 'success' && needs.checked.outputs.run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
