@@ -248,7 +248,7 @@ extend java {
     if s == 0 { fault(F_NULL, 0); return; }
     let n: u32 = heap[s + 3];
     if n == 0 || n > 1000 { stack[base] = ref(0); return; }
-    for i: u32 in 0..1000 { if i < n { bytes[bytes_n + i] = letter(s, i) == 46 ? 47 : letter(s, i)[7:0]; } }
+    for i: u32 in 0..1000 { if i < n { bytes[NAME_AT + i] = letter(s, i) == 46 ? 47 : letter(s, i)[7:0]; } }
     intern_new(n);
     class_by_name(symbol);
     let c: u32 = class;

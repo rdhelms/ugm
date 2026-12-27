@@ -555,6 +555,10 @@ class Pool {
   private wide(tag: number, v: bigint): number { return this.add(`w${tag}.${v}`, () => { this.w.u1(tag); this.w.u4(Number(v >> 32n)); this.w.u4(Number(v & 0xffffffffn)); }, 2); }
   long(v: bigint): number { return this.wide(5, BigInt.asUintN(64, v)); }
   double(v: number): number { const b = new DataView(new ArrayBuffer(8)); b.setFloat64(0, v); return this.wide(6, b.getBigUint64(0)); }
+  constant(t: Type, v: Constant): number {
+    if (typeof v === 'string') return this.string(v);
+    return t === 'J' ? this.long(v as bigint) : t === 'D' ? this.double(v as number) : t === 'F' ? this.float(v as number) : this.int(Number(v));
+  }
   member(tag: 9 | 10 | 11, of: string, name: string, type: string): number {
     const c = this.class(of);
     return this.pair(tag, `m${tag}.`, c, this.pair(12, 'n', this.utf8(name), this.utf8(type)));
@@ -694,7 +698,7 @@ export class Program {
       default: return null;
     }
   }
-  private constantField(of: string, name: string): { type: Type; v: Constant } | null {
+  constantField(of: string, name: string): { type: Type; v: Constant } | null {
     const found = this.field(of, name);
     if (!found) return null;
     const f = found.f;
@@ -1485,11 +1489,15 @@ class ClassWriter {
     w.u2(c.interfaces.length);
     for (const i of c.interfaces) w.u2(pool.class(className(i)));
     w.u2(c.fields.length);
-    for (const f of c.fields) { w.u2(f.flags); w.u2(pool.utf8(f.name)); w.u2(pool.utf8(f.type)); w.u2(0); }
+    // A constant's value is in its field; code gives the others theirs.
+    const held = new Set<string>();
+    for (const f of c.fields) {
+      const v = f.flags & STATIC ? p.constantField(c.name, f.name) : null;
+      w.u2(f.flags); w.u2(pool.utf8(f.name)); w.u2(pool.utf8(f.type)); w.u2(v ? 1 : 0);
+      if (v) { held.add(f.name); w.u2(pool.utf8('ConstantValue')); w.u4(2); w.u2(pool.constant(v.type, v.v)); }
+    }
     const methods = [...c.methods];
-    // What constants hold needs no code, for whoever reads them has their values; but it is given to them, first of all.
-    const constant = (s: Stmt): number => (s.k === 'expr' && s.e.k === 'assign' && p.constant(c, s.e.e) ? 0 : 1);
-    const first = [...c.first].sort((a, b) => constant(a) - constant(b));
+    const first = c.first.filter((x) => !(x.k === 'expr' && x.e.k === 'assign' && x.e.to.k === 'name' && held.has(x.e.to.name)));
     if (first.length) methods.push({ name: '<clinit>', params: [], type: 'V', flags: STATIC, throws: [], body: { k: 'block', body: first, line: c.line }, at: 0, line: c.line });
     w.u2(methods.length);
     for (const m of methods) {

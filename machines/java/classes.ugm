@@ -100,7 +100,7 @@ extend java {
     let n: u32 = z_size[found];
     ok = have == found + 1;
     if ok == 1 { return; }
-    if n > BYTES || bytes_n > BYTES - n { fault(F_MEMORY, 0); return; }
+    if n > NAME_AT || bytes_n > NAME_AT - n { fault(F_MEMORY, 0); return; }
     if z_packed[found] == 1 {
       pack_from = z_at[found];
       pack_to = bytes_n;
@@ -150,11 +150,15 @@ extend java {
     }
   }
   fn sym_first(s: u32) -> u8 { return bytes[sym_at[s]]; }
-  // A name that is no class's own: so many of its letters are written after the classes already.
+  // A name that is no class's own is written in the last of `bytes` first, and put with the others when it is a new one.
+  const NAME_AT: u32 = BYTES - 65536;
   proc intern_new(n: u32) {
     let was: u32 = symbols;
-    intern(bytes_n, n);
-    if symbols != was { bytes_n = bytes_n + n; }
+    intern(NAME_AT, n);
+    if symbols == was { return; }
+    for i: u32 in 0..65536 { if i < n { bytes[bytes_n + i] = bytes[NAME_AT + i]; } }
+    sym_at[symbol] = bytes_n;
+    bytes_n = bytes_n + n;
     have = 0;
   }
 
@@ -284,9 +288,9 @@ extend java {
     let s: u32 = zext(cl_name[c], 32);
     let n: u32 = zext(sym_n[s], 32);
     let whole: u32 = cl_array[c] == 1 ? 0 : 1;
-    bytes[bytes_n] = 91;
-    if whole == 1 { bytes[bytes_n + 1] = 76; bytes[bytes_n + 2 + n] = 59; }
-    for i: u32 in 0..65536 { if i < n { bytes[bytes_n + 1 + whole + i] = bytes[sym_at[s] + i]; } }
+    bytes[NAME_AT] = 91;
+    if whole == 1 { bytes[NAME_AT + 1] = 76; bytes[NAME_AT + 2 + n] = 59; }
+    for i: u32 in 0..65536 { if i < n { bytes[NAME_AT + 1 + whole + i] = bytes[sym_at[s] + i]; } }
     intern_new(n + 1 + whole * 2);
     class_by_name(symbol);
   }

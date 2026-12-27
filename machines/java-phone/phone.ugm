@@ -1,0 +1,305 @@
+// A mobile phone of the years 2002 to 2010 that runs programs in Java: MIDlets, made for the Connected Limited Device Configuration
+// (CLDC 1.1) and the Mobile Information Device Profile (MIDP 2.0). It is no maker's phone, but one that does what those
+// specifications, the Mobile Media API and Nokia's own user interface classes say. Java's machine is that of machines/java,
+// and most of the class library is a program in Java (checks/java). What the library leaves to the phone is here: letters
+// (letters.ugm), drawing (draw.ugm), sound (sound.ugm), the keys, the screen, and what programs keep.
+//
+// The program is the archive (.jar) that the person gives, with a manifest that names it. Where it needs more of a phone than the
+// specifications do, such as another maker's classes, it stops as it would on a phone that lacks them.
+//
+// Not described: pictures in three dimensions (JSR 184), sound of the kinds AMR and MP3, video, the camera, and what goes over a
+// network: a connection fails as it does where no signal reaches the phone.
+
+// The keys of a computer: the place of each on a keyboard, as USB numbers them, what it types without and with the shift key held
+// down, on a keyboard for the United States, and the phone's key that it is.
+const PHONE_KEYS: u32 = 75;
+const PHONE_PLACES: u8[PHONE_KEYS] = [
+  4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29,
+  30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 44, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56,
+  58, 59, 79, 80, 81, 82, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 225, 229
+];
+const PHONE_TYPES: u8[PHONE_KEYS] = [
+  "abcdefghijklmnopqrstuvwxyz", "1234567890", 13, 27, 8, " -=[]", 92, ";'`,./", 0, 0, 0, 0, 0, 0, "/*-+", 13, "1234567890.", 0, 0
+];
+const PHONE_SHIFTED: u8[PHONE_KEYS] = [
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZ", "!@#$%^&*()", 13, 27, 8, " _+{}|:", 34, "~<>?", 0, 0, 0, 0, 0, 0, "/*-+", 13, "1234567890.", 0, 0
+];
+// The phone's keys: 0 up, 1 down, 2 left, 3 right, 4 the middle one, 5 and 6 those under the left and right of the screen,
+// 7 to 16 the digits from 0, 17 *, 18 #, 19 clear; 31: none.
+const PHONE_KEY: u8[PHONE_KEYS] = [
+  31; 26, 8, 9, 10, 11, 12, 13, 14, 15, 16, 7, 4, 6, 19, 31, 17, 18, 31; 9,
+  5, 6, 3, 2, 1, 0, 18, 17, 31, 31, 4, 8, 9, 10, 11, 12, 13, 14, 15, 16, 7, 31, 31, 31
+];
+const PHONE_CODES: u8[20] = [-1, -2, -3, -4, -5, -6, -7, "0123456789*#", -8]; // as programs know them
+
+component java_phone(
+  SCREEN: u32 = 0,             // 0: 240 x 320 dots, 1: 176 x 220, 2: 176 x 208, 3: 128 x 160, 4: 128 x 128
+  TOUCH: u1 = 1,               // the screen is touched
+  STEPS: u32 = 64,             // instructions of Java's machine in a tick, at most
+  HEAP: u32 = 4194304          // words of memory for a program's objects
+) {
+  in pad: u19;
+  in keys: u75;
+  in mouse_x: u16;
+  in mouse_y: u16;
+  in mouse_buttons: u1;
+  in now: u64;                 // the local time, in seconds since 1970
+
+  const WIDE: u32 = SCREEN == 0 ? 240 : (SCREEN <= 2 ? 176 : 128);
+  const HIGH: u32 = SCREEN == 0 ? 320 : (SCREEN == 1 ? 220 : (SCREEN == 2 ? 208 : (SCREEN == 3 ? 160 : 128)));
+  const RATE: u32 = 352800;    // ticks in a second: 8 for each sample of sound
+
+  mem picture: u24[WIDE * HIGH];
+  mem saved: u8[1048576];      // what programs keep
+  reg archive_n: u32;
+  reg library_n: u32;
+
+  host clock main(ticks = RATE);
+  host video screen(memory = picture, width = WIDE, height = HIGH, frame = shows);
+  host audio speaker(samples = 44100, strobe = strobe, channels = [sample]);
+  host media program(memory = vm.archive, length = archive_n);
+  host media classes(memory = vm.library, length = library_n);
+  host save records(memory = saved);
+  host pad buttons(input = pad, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18],
+    labels = ["Fire", "Left key", "Right key", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "#"]);
+  host keyboard typing(input = keys, chars = PHONE_TYPES);
+  host keyboard shifted(input = keys, chars = PHONE_SHIFTED, held = [73, 74]);
+  host places keyboard(input = keys, usages = PHONE_PLACES);
+  host pointer pen(video = screen, x = mouse_x, y = mouse_y, buttons = mouse_buttons);
+  host time clock(input = now);
+
+  // Java's machine, and what it shares with the phone (machines/java).
+  const THREADS: u32 = 32;
+  const FRAMES: u32 = 8192;
+  mem heap: u32[HEAP];
+  mem stack: u64[THREADS * FRAMES];
+  mem kept: u32[16];           // from 4 on: the sounds that are played
+  reg doing: u3;
+  reg asked: u8;
+  reg ask_at: u32;
+  reg make_class: u32;
+  reg make_n: u32;
+  reg made: u32;
+  reg event: u32;
+  reg event_on: u1;
+  inst vm: java(STEPS = STEPS, RATE = RATE, HEAP = HEAP, THREADS = THREADS, FRAMES = FRAMES, heap = heap, stack = stack, kept = kept,
+    doing = doing, asked = asked, ask_at = ask_at, make_class = make_class, make_n = make_n, made = made, event = event, event_on = event_on);
+  const OFF: u3 = 0;
+  const RUN: u3 = 1;
+  const ASK: u3 = 4;
+  const MAKE: u3 = 5;
+  const INTS: u32 = 10;        // the class of int[]
+
+  reg start: u64;              // the time when the program starts, in milliseconds
+  wire shows: u1;
+  wire strobe: u1;
+  wire sample: u16;
+  comb {
+    shows = frame;
+    strobe = heard_on;
+    sample = heard;
+    vm.archive_n = archive_n;
+    vm.library_n = library_n;
+    vm.time = start;
+  }
+
+  // The words that a method was given, and what comes back.
+  fn given(i: u32) -> u32 { return stack[ask_at + i][31:0]; }
+  proc answer(v: u32) { stack[ask_at] = zext(v, 64); }
+  fn reference(p: u32) -> u64 { return cat(32'h7FF4A7E3, p); } // the machine's TAG
+  proc done() { doing = RUN; }
+
+  // ----- the screen, 60 times a second
+
+  reg to_frame: u16;
+  reg frame: u1;
+
+  // ----- the keys and the pen: what they do waits here until the program takes it
+
+  mem waiting: u32[64];
+  reg wait_from: u6;
+  reg wait_to: u6;
+  proc tell(what: u4, v: u28) {
+    if wait_to + 1 != wait_from {
+      waiting[wait_to] = cat(what, v);
+      wait_to = wait_to + 1;
+    }
+  }
+  reg were: u75;
+  reg looked: u7;              // the key of the computer that is looked at
+  reg down: u20;               // the phone's keys that the computer's hold down,
+  reg told: u20;               // and those that the program knows to be down
+  reg last: u5;                // the one that went down last,
+  reg again: u32;              // and in how many ticks it seems to go down again
+  reg was_x: u16;
+  reg was_y: u16;
+  reg was_held: u1;
+  reg to_move: u16;
+  fn code_of(k: u5) -> u28 { return sext(PHONE_CODES[k], 28); }
+  proc look() {
+    let k: u7 = looked;
+    looked = zext(k, 32) == PHONE_KEYS - 1 ? 0 : k + 1;
+    let is: u1 = (keys >> k)[0];
+    if is != (were >> k)[0] {
+      were = were ^ (75'd1 << k);
+      let key: u5 = PHONE_KEY[k][4:0];
+      if key != 31 { down = is == 1 ? down | (20'd1 << key) : down & ~(20'd1 << key); }
+      let c: u8 = keys[73] == 1 || keys[74] == 1 ? PHONE_SHIFTED[k] : PHONE_TYPES[k];
+      if is == 1 && (c >= 32 || c == 8) { tell(4, zext(c, 28)); }
+    }
+    let all: u20 = down | zext(pad, 20);
+    if all != told {
+      var n: u5 = 0;
+      for i: u5 in 0..20 { if n == 0 && ((all ^ told) >> i)[0] == 1 { n = i + 1; } }
+      n = n - 1;
+      told = told ^ (20'd1 << n);
+      if (all >> n)[0] == 1 {
+        tell(1, code_of(n));
+        last = n;
+        again = RATE / 2;
+      } else {
+        tell(3, code_of(n));
+        if last == n { again = 0; }
+      }
+    } else if again != 0 {
+      again = again - 1;
+      if again == 0 {
+        if wait_from == wait_to { tell(2, code_of(last)); }
+        again = RATE / 12;
+      }
+    }
+    if to_move != 0 { to_move = to_move - 1; }
+    if TOUCH == 1 && (mouse_buttons != was_held || (was_held == 1 && to_move == 0 && (mouse_x != was_x || mouse_y != was_y))) {
+      tell(mouse_buttons != was_held ? (mouse_buttons == 1 ? 5 : 7) : 6, cat(mouse_x[13:0], mouse_y[13:0]));
+      was_held = mouse_buttons;
+      was_x = mouse_x;
+      was_y = mouse_y;
+      to_move = 8820;          // 40 moves in a second, at most
+    }
+    if event_on == 0 && wait_from != wait_to {
+      event = waiting[wait_from];
+      event_on = 1;
+      wait_from = wait_from + 1;
+    }
+  }
+
+  // ----- what the library asks of the phone
+
+  proc keep() { // Machine.saved
+    let at: u32 = given(0);
+    let b: u32 = given(1) + 2;
+    let b0: u32 = given(2);
+    let n: u32 = given(3);
+    for i: u32 in 0..1048576 {
+      if i < n && at + i < 1048576 {
+        let a: u32 = b + ((b0 + i) >> 2);
+        let s: u5 = cat((b0 + i)[1:0], 3'd0);
+        if given(4)[0] == 1 { saved[at + i] = (heap[a] >> s)[7:0]; }
+        else { heap[a] = heap[a] & ~(32'd255 << s) | (zext(saved[at + i], 32) << s); }
+      }
+    }
+    answer(1048576);
+    done();
+  }
+
+  // A picture's file becomes dots (Image.read).
+  const FILE: u32 = 524288;
+  const DOTS: u32 = 524288;
+  mem file: u8[FILE];
+  mem dots: u32[DOTS];
+  reg png_task: u1;
+  reg jpeg_task: u1;
+  reg from: u32;
+  reg limit: u32;
+  reg to: u32;
+  reg got_wide: u32;
+  reg got_high: u32;
+  inst pngs: png(FROM = FILE, TO = DOTS, RAW = 2400000, source = file, target = dots, task = png_task, from = from, limit = limit, to = to,
+    wide = got_wide, high = got_high);
+  inst jpegs: jpeg(FROM = FILE, TO = DOTS, source = file, target = dots, task = jpeg_task, from = from, limit = limit, to = to,
+    wide = got_wide, high = got_high);
+  reg reading: u1;
+  proc read_picture() {
+    let b: u32 = given(0) + 2;
+    let at: u32 = given(1);
+    let n: u32 = given(2);
+    if n < 8 || n > FILE { stack[ask_at] = reference(0); done(); return; }
+    for i: u32 in 0..FILE { if i < n { file[i] = (heap[b + ((at + i) >> 2)] >> cat((at + i)[1:0], 3'd0))[7:0]; } }
+    from = 0;
+    limit = n;
+    to = 0;
+    if file[0] == 0x89 && file[1] == 0x50 {
+      reading = 1;
+      png_task = 1;
+    } else if file[0] == 0xFF && file[1] == 0xD8 {
+      reading = 1;
+      jpeg_task = 1;
+    } else {
+      stack[ask_at] = reference(0);
+      done();
+    }
+  }
+  proc picture_read() {
+    let w: u32 = got_wide;
+    let h: u32 = got_high;
+    if w == 0 || h == 0 {
+      reading = 0;
+      stack[ask_at] = reference(0);
+      done();
+      return;
+    }
+    if made == 0xFFFFFFFF {    // not asked for yet
+      make_class = INTS;
+      make_n = w * h;
+      doing = MAKE;
+      return;
+    }
+    if made != 0 {
+      var full: u1 = 1;
+      for i: u32 in 0..DOTS {
+        if i < w * h {
+          let d: u32 = dots[i];
+          if d[31:24] != 255 { full = 0; }
+          heap[made + 2 + i] = d;
+        }
+      }
+      let size: u32 = given(3) + 2;
+      heap[size] = w;
+      heap[size + 1] = h;
+      heap[size + 2] = zext(full, 32);
+    }
+    reading = 0;
+    stack[ask_at] = reference(made);
+    done();
+  }
+
+  proc ask() {
+    match asked {
+      62 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 90 | 91 | 92 => { begin_drawing(); }
+      66 => { keep(); }
+      67 => { answer(given(0) == 0 ? WIDE : (given(0) == 1 ? HIGH : zext(TOUCH, 32))); done(); }
+      70 | 71 | 72 | 73 | 74 => { sound_asked(); done(); }
+      80 => { answer(zext(given(1) == 0 ? LETTER_HIGH[given(0)] : LETTER_BASE[given(0)], 32)); done(); }
+      81 => { answer(text_width(given(0), given(1), given(2), given(3))); done(); }
+      82 => { made = 0xFFFFFFFF; read_picture(); }
+      _ => { done(); }         // what no program should ask
+    }
+  }
+
+  tick {
+    if doing == OFF { start = now * 1000; }
+    frame = 0;
+    if to_frame == 0 {
+      if job != SHOW { frame = 1; to_frame = 5879; }
+    } else {
+      to_frame = to_frame - 1;
+    }
+    look();
+    hear();
+    if doing == ASK {
+      if job != NOTHING { draw(); }
+      else if reading != 0 { if png_task == 0 && jpeg_task == 0 { picture_read(); } }
+      else { ask(); }
+    }
+  }
+}
