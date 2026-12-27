@@ -28,7 +28,7 @@ component java(
   STEPS: u32 = 64,           // words in a tick
   RATE: u32 = 352800,        // ticks in a second
   ARCHIVE: u32 = 4194304,    // bytes of the program's archive
-  LIBRARY: u32 = 524288,     // and of the library's
+  LIBRARY_ROOM: u32 = 524288,     // and of the library's
   BYTES: u32 = 2097152,      // of the classes, unpacked
   HEAP: u32 = 4194304,       // words
   THREADS: u32 = 32,
@@ -41,7 +41,7 @@ component java(
 
   mem archive: u8[ARCHIVE];
   in archive_n: u32;
-  mem library: u8[LIBRARY];
+  mem library: u8[LIBRARY_ROOM];
   in library_n: u32;
   in time: u64;                   // milliseconds since 1970 when the machine starts
 
