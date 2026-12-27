@@ -141,7 +141,7 @@ export function blocks(text: string, file: string, line = 1, ids = new Set<strin
       for (i++; i < lines.length && !/^```\s*$/.test(lines[i]); i++) body.push(lines[i]);
       if (i >= lines.length) throw new MarkdownError(`${where(start)}: the code block is not closed`);
       i++;
-      out.push(`<pre><code>${escape(body.join('\n'))}</code></pre>`);
+      out.push(`<pre tabindex="0"><code>${escape(body.join('\n'))}</code></pre>`);
       continue;
     }
     if (l.startsWith('>')) {

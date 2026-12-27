@@ -13,7 +13,7 @@ import { Tune } from './tune.ts';
 import { isLarge, keepable, partOfFile, readBytes, sameBytes, startOf, whole, type FileBytes } from './files.ts';
 import { isoFiles } from './iso9660.ts';
 import { addDisks, Disks, disksAt, type Disk, type DiskFile, type DiskPlace } from './disks.ts';
-import { Controls, defaultBindings, describeKey, DIRECTIONS, keptBindings, keyName, labelled, type Binding, type Pad } from './controls.ts';
+import { Controls, defaultBindings, describeKey, DIRECTIONS, keptBindings, keyName, labelled, type Binding, type Pad, type Press } from './controls.ts';
 import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunner } from './protocol.ts';
 import { lensView, type Meanings, type Related } from './lensview.ts';
 import { download, inflated, ungzipped, unzip, unzipFile, zip, zipNames } from './zip.ts';
@@ -29,6 +29,7 @@ import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
 import { pixelAt, shownSize } from './picture.ts';
+import { Sight, type Colours, type Seeing } from './sight.ts';
 import { Steps } from './steps.ts';
 import { blankBytes, chooseRoot, lighterChoice, placed, rootValues, rootWith, setupOfRoot, diskSummary, folderFiles, isFile, LICENCES, filesForGame, makeStorages, takesFolder, zipFolder, type FolderFile, type Offered, type Setup, type Setups } from './setup.ts';
 import { cabinetPads, contentOf, nearestSet } from './sets.ts';
@@ -45,7 +46,7 @@ import { Touch } from './touch.ts';
 import { forgetOpened, keepOpened, offlineLibrary, showOffline } from './offline.ts';
 import { loadedHere } from './loaded.ts';
 import { choose, chosenWithKeys, connected, gamepadName, Gamepads, padName, seatsOf, type Assigned, type Chosen, type Seat } from './gamepads.ts';
-import { layoutOf, type Control, type NamedLayout } from './layout.ts';
+import { controlsOf, layoutOf, padLayout, type Control, type NamedLayout } from './layout.ts';
 import { mismatch, newCode, Room, TURNS_PER_SECOND, type Manifest, type PeerMessage, type StartPlan } from './together.ts';
 
 // A machine's own original content for the storages of its root, as the build lists it (web/build.ts).
@@ -89,6 +90,8 @@ const keyOf = {
   gamepad: (root: string) => `gamepad/${root}`,
   // The controls on a touch screen that the person chose for a game (touch.ts).
   touch: (o: Place & { root: string }) => within(o, `touch/${parseRoot(o.root).name}`),
+  // What a press of each control does in a game, where the person chose it (controls.ts, Press).
+  presses: (o: Place & { root: string }) => within(o, `presses/${parseRoot(o.root).name}`),
   states: (o: Place, design: string) => within(o, `state/${design}/`),
   // What a medium held before it was made anew, by its SHA-256, for the save states that were made with it.
   before: (o: Place, sha: string) => within(o, `before/${sha}`),
@@ -274,6 +277,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   el('run-with').dataset.tier = tier;
   el('info').textContent = JSON.stringify(info, (_, v) => (typeof v === 'bigint' ? Number(v) : v), 2);
   buildScreens(info);
+  el('sight-panel').hidden = info.video.length === 0;
   // What a description without a video output does is seen in its state.
   if (info.video.length === 0) openPanel('state-panel');
   buildPointers(info);
@@ -372,7 +376,7 @@ async function bindControls(info: HostInfo, root: string): Promise<void> {
     await store.put(keyOf.gamepad(root), padChosen);
     await store.put(keyOf.bindings(root), bindings); // which hold them no more
   }
-  useControls(info, bindings, padsOf(info), await layoutsOf());
+  useControls(info, bindings, padsOf(info), (opened && await store.get<Presses>(keyOf.presses(opened))) ?? {}, await layoutsOf());
 }
 // The controls on the screen that the person chose for the open game, and those that UGM gives it when it serves it.
 const layoutsOf = async (): Promise<{ own: NamedLayout | null; games: NamedLayout | null }> => ({
@@ -388,14 +392,20 @@ function padsOf(info: HostInfo): Pad[] {
   return set ? cabinetPads(sets!, set, info.pads) : info.pads;
 }
 
-// pads: the machine's, of which this person holds the first. named: the layout of the game's controls on the screen, or null
-// for the machine's usual one. plays: whether this person plays, and does not only watch.
-function useControls(info: HostInfo, bindings: Binding[], pads: Pad[], named: { own: NamedLayout | null; games: NamedLayout | null } = { own: null, games: null }, plays = true): void {
+type Presses = Readonly<Record<string, Press>>; // by "input/bit" (controls.ts)
+// pads: the machine's, of which this person holds the first. presses: what a press of a control does, where that is more than to
+// hold it. named: the layout of the game's controls on the screen, or null for the machine's usual one. plays: whether this person
+// plays, and does not only watch.
+function useControls(info: HostInfo, bindings: Binding[], pads: Pad[], presses: Presses, named: { own: NamedLayout | null; games: NamedLayout | null } = { own: null, games: null }, plays = true): void {
+  controls?.end();
   controls = new Controls(bitInputs(info), bindings, (name, value) => {
     post({ t: 'input', name, value });
     if (value !== 0n) tellWatching();
     renderHeld();
   }, info.keyboard, gamepads);
+  controls.pace = () => pace;
+  controls.staysOthers = renderStaying;
+  controls.setPresses(presses);
   padsPlayed = plays ? pads : null;
   touch.open(info, plays ? pads[0] ?? null : null, named.games, named.own, plays); // which lays the gamepads' controls out too
   el('keyboard').hidden = info.keyboard.length === 0 && !touch.keyed;
@@ -411,10 +421,11 @@ function own(o: Opened, storage: string): { file: string; bytes: Uint8Array } | 
 function buildScreens(info: HostInfo): void {
   screens.clear();
   videoSteps.clear();
+  shown.clear();
   const box = el('screens');
   box.replaceChildren();
   for (const v of info.video) {
-    const canvas = make('canvas', { width: v.width, height: v.height });
+    const canvas = make('canvas', { width: v.width, height: v.height, role: 'img', ariaLabel: info.video.length === 1 ? 'The picture' : `The picture ${v.name}` });
     canvas.dataset.name = v.name;
     // A video whose frames each give their pixels' shape is shown square until its first frame.
     canvas.dataset.across = String(v.pixelShape?.across ?? 1);
@@ -431,7 +442,11 @@ type Shown = Extract<FromRunner, { t: 'frame' }>;
 const videoSteps = new Map<string, Steps<Shown>>();
 function drawNext(): void {
   const now = performance.now();
-  for (const s of videoSteps.values()) draw(s.next(now));
+  for (const [name, s] of videoSteps) {
+    const next = s.next(now);
+    if (next) draw(next);
+    else if (shown.get(name)?.sight.follows) drawAgain(name);
+  }
   requestAnimationFrame(drawNext);
 }
 requestAnimationFrame(drawNext);
@@ -439,9 +454,19 @@ function drawNewest(): void {
   for (const s of videoSteps.values()) draw(s.newest());
 }
 
+// The last frame of each video that was drawn, and how the person sees it (sight.ts).
+const shown = new Map<string, { frame: Shown; sight: Sight }>();
+let seeing: Seeing = { colours: 'own', calm: false };
+function drawAgain(name: string, rgba?: Shown['rgba']): void {
+  const last = shown.get(name);
+  if (last) draw(rgba ? { ...last.frame, rgba } : last.frame);
+}
+
 function draw(f: Shown | null): void {
   const ctx = f && screens.get(f.name);
   if (!ctx) return;
+  const { sight } = shown.get(f.name) ?? { sight: new Sight() };
+  shown.set(f.name, { frame: f, sight });
   // A video whose shown size or pixel shape changes changes the size or shape of its canvas.
   const across = String(f.pixelShape.across);
   const down = String(f.pixelShape.down);
@@ -454,8 +479,23 @@ function draw(f: Shown | null): void {
     if (caption) caption.textContent = `${f.name} · ${f.width}×${f.height}`;
     fitScreens();
   }
-  ctx.putImageData(new ImageData(new Uint8ClampedArray(f.rgba.buffer as ArrayBuffer), f.width, f.height), 0, 0);
+  const seen = sight.see(new Uint8ClampedArray(f.rgba.buffer as ArrayBuffer), f.width, f.height, seeing, performance.now());
+  ctx.putImageData(new ImageData(seen as Uint8ClampedArray<ArrayBuffer>, f.width, f.height), 0, 0);
 }
+
+// How the person sees every game, kept in this browser. Whoever has their device show less motion has flashing softened until
+// they say otherwise.
+function setSeeing(how: Seeing): void {
+  seeing = how;
+  el<HTMLInputElement>('calm').checked = how.calm;
+  el<HTMLSelectElement>('colours').value = how.colours;
+  for (const name of shown.keys()) drawAgain(name);
+}
+for (const id of ['calm', 'colours']) el(id).onchange = () => {
+  setSeeing({ calm: el<HTMLInputElement>('calm').checked, colours: el<HTMLSelectElement>('colours').value as Colours });
+  void store.put('seeing', seeing);
+};
+void store.get<Seeing>('seeing').then((kept) => setSeeing(kept ?? { ...seeing, calm: matchMedia('(prefers-reduced-motion: reduce)').matches }));
 
 // The inputs whose bits keys, gamepads and touch controls set: every input but those that a stick, a pointer or a clock sets.
 function bitInputs(info: HostInfo): HostInfo['inputs'] {
@@ -911,8 +951,10 @@ const disks = new Disks({
 
 // ----- status, content, save states ------------------------------------------------------------------------------
 
+let pace = 0; // of the machine's own speed, how much it runs at; 0 while it does not
 function renderStatus(tick: number, running: boolean, ticksPerSecond: number): void {
   const clock = opened?.info.clock;
+  pace = !running ? 0 : clock ? Math.max(0.05, (ticksPerSecond * Number(clock.den)) / Number(clock.num)) : 1;
   let speed = '';
   if (running && clock) {
     const declared = Number(clock.num) / Number(clock.den);
@@ -1304,7 +1346,7 @@ async function renderDerived(sources: Source[]): Promise<void> {
     make('strong', {}, d.name), ` (${d.revision}) — under ${LICENCES[d.licence]?.name ?? d.licence}: `,
     make('a', { href: d.url, target: '_blank', rel: 'noopener noreferrer' }, 'its source'), '. ',
     make('span', { className: 'note' }, d.notice),
-    make('details', { className: 'setup-parts' }, make('summary', {}, 'Its licence'), make('pre', { className: 'licence-text' }, texts[d.licenceText] ?? '')))));
+    make('details', { className: 'setup-parts' }, make('summary', {}, 'Its licence'), make('pre', { className: 'licence-text', tabIndex: 0 }, texts[d.licenceText] ?? '')))));
 }
 
 // ----- setting a machine up to play (setup.ts) ---------------------------------------------------------------
@@ -1971,33 +2013,35 @@ function keyFor(c: Control): string {
 function renderHint(): void {
   const hint = el('hint');
   const bindings = controls?.bindings ?? [];
-  const kbd = (name: string) => make('kbd', {}, name);
+  const kbd = (name: string, bits: string[] = []) => make('kbd', { dataset: { bits: bits.join(' ') } }, name);
   const items: HTMLElement[] = [];
   const seat = playedWith && seatOfGamepad(playedWith);
   if (seat) {
     const on = seat.assigned.filter((a) => a.on.length > 0);
-    const moves = on.filter((a) => a.direction !== null).map((a) => a.on[0]);
+    const directions = on.filter((a) => a.direction !== null);
+    const moves = directions.map((a) => a.on[0]);
     const cross = moves.every((c) => c.kind === 'button' && c.index >= 12 && c.index <= 15);
-    if (moves.length > 0) items.push(make('span', {}, ...(cross ? [kbd('D-pad')] : moves.map((c) => kbd(padName(c, playedWith)))), ' Move'));
-    for (const a of on.filter((x) => x.direction === null)) items.push(make('span', {}, kbd(padName(a.on[0], playedWith)), ` ${a.control.does ?? a.control.label}`));
+    if (moves.length > 0) items.push(make('span', {}, ...(cross ? [kbd('D-pad')] : directions.map((a) => kbd(padName(a.on[0], playedWith), a.control.bits))), ' Move'));
+    for (const a of on.filter((x) => x.direction === null)) items.push(make('span', {}, kbd(padName(a.on[0], playedWith), a.control.bits), ` ${a.control.does ?? a.control.label}`));
     if (document.body.classList.contains('touch')) items.push(make('span', {}, 'Touch the picture to have the buttons on the screen again'));
   } else if (touch.games && opened) {
     const given = layoutOf(opened.info, touch.pad, touch.games);
     const moves = given.directions ? DIRECTIONS.flatMap((d) => given.directions![d] ?? []) : [];
-    if (moves.length > 0) items.push(make('span', {}, ...moves.map((c) => kbd(keyFor(c))), ' Move'));
-    for (const c of given.buttons) items.push(make('span', {}, kbd(keyFor(c)), ` ${c.does}`));
+    if (moves.length > 0) items.push(make('span', {}, ...moves.map((c) => kbd(keyFor(c), c.bits)), ' Move'));
+    for (const c of given.buttons) items.push(make('span', {}, kbd(keyFor(c), c.bits), ` ${c.does}`));
   } else {
     const labelled = bindings.filter((b) => b.label !== undefined && b.key !== null && b.port === touch.pad?.input);
     const directions = new Set<string>(DIRECTIONS.map((d) => d[0].toUpperCase() + d.slice(1)));
     const moves = labelled.filter((b) => directions.has(b.label!));
     const presses = labelled.filter((b) => !directions.has(b.label!));
-    if (moves.length > 0) items.push(make('span', {}, ...moves.map((b) => kbd(keyName(b.key!))), ' Move'));
-    for (const b of presses) items.push(make('span', {}, kbd(keyName(b.key!)), ` ${b.label}`));
+    if (moves.length > 0) items.push(make('span', {}, ...moves.map((b) => kbd(keyName(b.key!), [`${b.port}/${b.bit}`])), ' Move'));
+    for (const b of presses) items.push(make('span', {}, kbd(keyName(b.key!), [`${b.port}/${b.bit}`]), ` ${b.label}`));
   }
   // A mouse of the machine's own takes the page's (buildPointers).
   if (opened?.info.pointers.some((p) => p.x === null)) items.push(make('span', {}, 'Click the picture to use the mouse,'), make('span', {}, kbd(keyName('Escape')), ' to let it go'));
   hint.replaceChildren(...items);
   hint.hidden = items.length === 0;
+  renderStaying();
 }
 
 // The gamepads that are connected, and where there is more than one to choose from, what each plays.
@@ -2026,10 +2070,11 @@ function renderBindings(): void {
   const c = controls;
   if (!c || !opened) return;
   const root = opened.root;
-  const keyButton = (b: Binding, says: string): HTMLButtonElement => {
-    const key = make('button', { textContent: says, className: 'button small' });
+  const keyButton = (b: Binding, says: string, name = b.label ?? `${b.port} ${b.bit}`): HTMLButtonElement => {
+    const key = make('button', { textContent: says, className: 'button small', ariaLabel: `${name} on the keyboard: ${says}` });
     key.onclick = () => {
       key.textContent = 'press a key…';
+      key.ariaLabel = null;
       c.bindNext(b, () => {
         void store.put(keyOf.bindings(root), c.bindings);
         renderBindings();
@@ -2041,17 +2086,19 @@ function renderBindings(): void {
   const gamepadOf = (k: number): Gamepad | null => connected().find((g) => gamepads.seatOf(g, c.seats.length) === k) ?? null;
   el('controls-list').replaceChildren(...c.seats.filter((s) => s.assigned.length > 0).map((seat) => {
     const g = gamepadOf(c.seats.indexOf(seat));
-    const table = make('table', {}, make('thead', {}, make('tr', {}, make('th', {}, c.seats.length > 1 ? seat.name : 'Control'), make('th', {}, 'Key'), make('th', {}, 'Gamepad'))),
+    const table = make('table', {}, make('thead', {}, make('tr', {}, make('th', {}, c.seats.length > 1 ? seat.name : 'Control'), make('th', {}, 'Key'), make('th', {}, 'Gamepad'), make('th', {}, 'A press lasts'))),
       make('tbody', {}, ...seat.assigned.map((a) => {
         const { control, direction } = a;
         const b = bindingOf(control.bits[0]);
         const pad = make('button', { textContent: a.on.map((x) => padName(x, g)).join(' · ') || '—', className: 'button small' });
         pad.onclick = () => {
           pad.textContent = 'press a gamepad button…';
+          pad.ariaLabel = null;
           choosingPad = { seat, assigned: a, ready: false };
         };
         const name = direction ? direction[0].toUpperCase() + direction.slice(1) : control.does ?? control.label;
-        return make('tr', { dataset: { bits: control.bits.join(' ') } }, make('td', {}, name), make('td', {}, b && control.bits.length === 1 ? keyButton(b, keyFor(control)) : keyFor(control)), make('td', {}, pad));
+        pad.ariaLabel = `${name} on a gamepad: ${pad.textContent}`;
+        return make('tr', { dataset: { bits: control.bits.join(' ') } }, make('td', {}, name), make('td', {}, b && control.bits.length === 1 ? keyButton(b, keyFor(control), name) : keyFor(control)), make('td', {}, pad), make('td', {}, pressChoice(control, name)));
       })));
     return make('div', { className: 'scroll' }, table);
   }));
@@ -2064,6 +2111,34 @@ function renderBindings(): void {
   }));
   renderHeld();
   renderHint();
+}
+
+// What one press of a control does in this game, for the person to choose (controls.ts, Press).
+const PRESSES: { words: string; press: Press }[] = [
+  { words: 'as long as you hold it', press: { stays: false, repeats: false } },
+  { words: 'until you press it again', press: { stays: true, repeats: false } },
+  { words: 'as long as you hold it, repeating', press: { stays: false, repeats: true } },
+  { words: 'until you press it again, repeating', press: { stays: true, repeats: true } },
+];
+function pressChoice(c: Control, name: string): HTMLSelectElement {
+  const list = make('select', { ariaLabel: `How long a press of ${name} lasts` }, ...PRESSES.map(({ words }, k) => make('option', { value: String(k) }, words)));
+  const now = controls!.presses[c.bits[0]];
+  list.value = String(Math.max(0, PRESSES.findIndex(({ press }) => press.stays === now?.stays && press.repeats === now?.repeats)));
+  list.onchange = () => {
+    const { press } = PRESSES[Number(list.value)];
+    const others = Object.entries(controls!.presses).filter(([bit]) => !c.bits.includes(bit));
+    controls!.setPresses(Object.fromEntries([...others, ...(press.stays || press.repeats ? c.bits.map((bit) => [bit, press] as const) : [])]));
+    if (opened && !together.plan) void store.put(keyOf.presses(opened), controls!.presses);
+    list.blur(); // the keys are the game's again
+  };
+  return list;
+}
+
+// Marks the controls that stay held until the person presses them again, on the screen's buttons and among the keys below the picture.
+function renderStaying(): void {
+  const stays = (bits: string[]) => bits.length > 0 && bits.every((b) => controls!.stays(b));
+  touch.showStaying(stays);
+  for (const k of el('hint').querySelectorAll<HTMLElement>('kbd[data-bits]')) k.classList.toggle('stays', stays(k.dataset.bits!.split(' ').filter(Boolean)));
 }
 
 function renderHeld(): void {
@@ -2079,7 +2154,9 @@ const typing = (t: EventTarget | null) => (t instanceof Element && t.closest('di
 // that the machine takes or point at something: then every key is the machine's again.
 let byTab = false;
 window.addEventListener('pointerdown', () => { byTab = false; }, true);
-const pressesControl = (e: KeyboardEvent): boolean => byTab && ['Enter', 'NumpadEnter', 'Space'].includes(e.code) && e.target instanceof Element && e.target.matches('button, a[href], summary, label');
+// A part of the page that scrolls has the keys that scroll it, in the same way.
+const pressesControl = (e: KeyboardEvent): boolean => byTab && e.target instanceof Element && (['Enter', 'NumpadEnter', 'Space'].includes(e.code) ? e.target.matches('button, a[href], summary, label')
+  : /^(Arrow.*|Page.*|Home|End)$/.test(e.code) && e.target.matches('.scroll, pre'));
 // A label that is a button (dom.ts) is pressed as one.
 document.addEventListener('keydown', (e) => {
   if (e.repeat || !['Enter', ' '].includes(e.key) || !(e.target instanceof HTMLLabelElement)) return;
@@ -2302,7 +2379,11 @@ function play(plan: StartPlan, seat: number | null): void {
   const pads = seated(padsOf(info));
   padChosen = {};
   // Every gamepad here plays this browser's seat.
-  useControls(info, labelled(defaultBindings(bitInputs(info), info.keyboard, seated(info.pads), info.places), pads), pads.slice(0, 1), seat === 0 ? touch : undefined, seat !== null);
+  // A press of a control of this pad does what the person chose for the control of that name on the first.
+  const chosen = controls?.presses ?? {};
+  const [first, mine] = [padsOf(info), pads].map(([pad]) => (pad ? controlsOf(padLayout(pad)) : []));
+  const presses = Object.fromEntries(first.flatMap((c) => mine.filter((m) => m.press === c.press && c.bits[0] in chosen).map((m) => [m.bits[0], chosen[c.bits[0]]])));
+  useControls(info, labelled(defaultBindings(bitInputs(info), info.keyboard, seated(info.pads), info.places), pads), pads.slice(0, 1), presses, seat === 0 ? touch : undefined, seat !== null);
   renderTogether();
 }
 
@@ -2503,6 +2584,8 @@ el('bindings-reset').onclick = () => {
   controls.bindings = labelled(defaultBindings(bitInputs(opened.info), opened.info.keyboard, opened.info.pads, opened.info.places), padsOf(opened.info));
   void store.remove(keyOf.bindings(opened.root));
   void store.remove(keyOf.gamepad(opened.root));
+  void store.remove(keyOf.presses(opened));
+  controls.setPresses({});
   padChosen = {};
   seatGamepads();
 };
@@ -4502,7 +4585,7 @@ const words = new Words(post, (found, name) => {
   el('causes').scrollIntoView({ block: 'nearest' });
 });
 
-const paint = new Paint(post, screens);
+const paint = new Paint(post, screens, drawAgain);
 const tune = new Tune(post);
 
 function onRuled(error: string | null, at: Pos | null, text: string | null, design: string, tier: string): void {

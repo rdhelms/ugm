@@ -505,7 +505,7 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
     const b = el('button', 'button small', text);
     b.type = 'button';
     b.title = label;
-    b.setAttribute('aria-label', label);
+    if (!/\w/.test(text)) b.setAttribute('aria-label', label); // a sign, such as "+", says nothing by itself
     b.onclick = click;
     return b;
   };

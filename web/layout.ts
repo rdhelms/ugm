@@ -130,6 +130,9 @@ export function layoutOf(info: HostInfo, pad: Pad | null, named: NamedLayout): L
   };
 }
 
+// The controls of a layout, each once.
+export const controlsOf = (l: Layout): Control[] => [...(l.directions ? DIRECTIONS.flatMap((d) => l.directions![d] ?? []) : []), ...l.buttons];
+
 export const namesOf = (layout: Layout): NamedLayout => ({
   directions: layout.directions && DIRECTIONS.map((d) => layout.directions![d]?.press ?? null),
   buttons: layout.buttons.map(({ press, does }) => ({ press, does })),

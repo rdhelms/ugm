@@ -240,7 +240,7 @@ const LINKS: [string, string][] = [[`/${APP}`, 'Play'], ['/progress/', 'Progress
 export function navigation(path: string): string {
   const current = (href: string) => (path !== '' && `/${path}`.startsWith(href) ? ' aria-current="page"' : '');
   return `<header class="nav"><nav class="nav-inner" aria-label="Site">
-<a class="brand" href="/"${path === '' ? ' aria-current="page"' : ''}>${LOGO}<span>UGM</span></a>
+<a class="brand" href="/" aria-label="UGM"${path === '' ? ' aria-current="page"' : ''}>${LOGO}<span>UGM</span></a>
 <ul class="nav-links">${LINKS.map(([href, text]) => `<li><a href="${href}"${current(href)}>${text}</a></li>`).join('')}<li><a href="${REPOSITORY}">GitHub</a></li></ul>
 </nav></header>`;
 }
@@ -519,7 +519,7 @@ export function contributePage(input: SiteInput, policy: string): string {
 <li>Pick a tile in <a href="/progress/">the grid</a>.${near.length ? ` The machines closest to described need the least new work: ${near.map((e) => `<a href="/progress/#grid-${e.id}">${escape(e.name)}</a>`).join(', ')}.` : ''}</li>
 <li><a href="${escape(issueLink('take-on', TITLES.takeOn('')))}">Open a Take on issue</a>, so that others can join you instead of starting the same work. That issue is where the effort is coordinated, and it is closed when the effort ends.</li>
 <li>Get the code and run every check:
-<pre><code>git clone ${REPOSITORY}.git
+<pre tabindex="0"><code>git clone ${REPOSITORY}.git
 cd ugm
 npm ci
 npm test</code></pre></li>
@@ -588,7 +588,7 @@ function wordList(): string {
   const term = (name: string, text: string, id: string) => `<div id="${id}"><dt>${escape(name)}</dt><dd>${escape(text)}</dd></div>`;
   return `<dl class="words">${WORDS.map(([name, text]) => {
     const own = term(name, text, `word-${name.toLowerCase().replace(/\s+/g, '-')}`);
-    const sub = (words: Record<string, string>, prefix: string) => own.replace('</dd></div>', `</dd><dl class="words-sub">${Object.keys(words).map((k) => term(k, words[k], `${prefix}-${k}`)).join('')}</dl></div>`);
+    const sub = (words: Record<string, string>, prefix: string) => own.replace('</dd></div>', `<dl class="words-sub">${Object.keys(words).map((k) => term(k, words[k], `${prefix}-${k}`)).join('')}</dl></dd></div>`);
     if (name === 'Evidence') return sub(EVIDENCE_WORDS, 'evidence');
     if (name === 'Expected results') return sub(ORIGIN_WORDS, 'origin');
     return own;
@@ -690,7 +690,8 @@ export function homePage(input: SiteInput, policy: string): string {
 </div></section>
 ${playNow(input)}
 <section class="wrap" aria-labelledby="do"><h2 id="do" class="section-title">What you can do here</h2>
-<ul class="doing">${DO.map(([title, text, href, go]) => `<li><h3>${escape(title)}</h3><p>${escape(text)}</p><a href="${href}">${escape(go)} <span aria-hidden="true">→</span></a></li>`).join('')}</ul></section>
+<ul class="doing">${DO.map(([title, text, href, go]) => `<li><h3>${escape(title)}</h3><p>${escape(text)}</p><a href="${href}">${escape(go)} <span aria-hidden="true">→</span></a></li>`).join('')}</ul>
+<p class="easier">Every game can be made easier to play. Slow it down, let one press of a button last until the next, soften its flashing, or move its colours apart: open a game, and see Controls and The picture below it.</p></section>
 <section class="wrap" aria-labelledby="machines"><div class="section-head"><h2 id="machines" class="section-title">${input.library.length} machines, one language</h2><a href="/${MACHINES}">All machines</a></div>
 ${kindsOfMachines(input)}</section>
 <section class="wrap" aria-labelledby="how"><h2 id="how" class="section-title">How it works</h2>

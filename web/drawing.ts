@@ -338,7 +338,7 @@ export function svgOf(graph: Graph, flow: Flow, id: string, label: string, link:
     return `<path class="dg-edge" d="${r.d || curve(r.points, flow)}"${start}${end}><title>${esc(r.edge.tip)}</title></path>`;
   }).join('');
   const defs = `<defs><marker id="${marker}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="dg-arrow" d="M1,1L7,4L1,7z"/></marker><marker id="${marker}-start" viewBox="0 0 8 8" refX="1" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path class="dg-arrow" d="M7,1L1,4L7,7z"/></marker></defs>`;
-  return `<svg class="diagram dg-${flow}" viewBox="0 0 ${l.width} ${l.height}" width="${l.width}" height="${l.height}" role="img" aria-label="${esc(label)}">${defs}<g class="dg-edges">${edges}</g>${l.placed.map(node).join('')}</svg>`;
+  return `<svg class="diagram dg-${flow}" viewBox="0 0 ${l.width} ${l.height}" width="${l.width}" height="${l.height}" role="group" aria-label="${esc(label)}">${defs}<g class="dg-edges">${edges}</g>${l.placed.map(node).join('')}</svg>`;
 }
 
 // The two drawings of a graph: across for wide screens, down for narrow ones (the page shows one by width).

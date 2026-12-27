@@ -2333,7 +2333,7 @@ describe('playing', () => {
     await page.waitForSelector('#bindings td[data-port="buttons"][data-bit="5"]:text("1")', { state: 'attached' });
     await hold([]);
     // Retry takes the button that Start was on, and Start the one that Retry was on.
-    await page.click('#controls-list tr:has(td:text-is("Retry")) td:last-child button');
+    await page.click('#controls-list tr:has(td:text-is("Retry")) td:nth-child(3) button');
     await page.waitForTimeout(100);
     await hold([9]);
     await hint(['D-pad Move', '✕ Start', 'Options Retry']);
@@ -2488,6 +2488,171 @@ async function canvasPoint(page: Page, x: number, y: number): Promise<{ x: numbe
   const [box, width, height] = await page.$eval('canvas[data-name="screen"]', (c) => [c.getBoundingClientRect().toJSON(), (c as HTMLCanvasElement).width, (c as HTMLCanvasElement).height]);
   return { x: box.x + ((x + 0.5) * box.width) / width, y: box.y + ((y + 0.5) * box.height) / height };
 }
+
+describe('playing with less of one\'s hands or eyes', () => {
+  beforeEach(start);
+  const held = (page: Page, want: string) => page.waitForFunction((want) => [...document.querySelectorAll('#controls-list tr.held td:first-child')].map((x) => x.textContent).join() === want, want);
+  const lasts = (name: string) => `#controls-list select[aria-label="How long a press of ${name} lasts"]`;
+
+  test('a press of a button that the person chose lasts until the next one, and one that repeats goes on by itself, by key and by touch, in this game alone', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await openApp(context, '?machine=ramble');
+    await page.selectOption(lasts('Right'), { label: 'until you press it again' });
+    await page.selectOption(lasts('Jump'), { label: 'until you press it again, repeating' });
+    await page.keyboard.press('ArrowRight');
+    await held(page, 'Right');
+    assert.deepEqual(await page.$$eval('#hint kbd.stays', (ks) => ks.map((k) => k.textContent)), ['→']);
+    await page.keyboard.press('ArrowRight');
+    await held(page, '');
+    await page.keyboard.press('Space');
+    for (let k = 0; k < 3; k++) {
+      await held(page, 'Jump');
+      await held(page, '');
+    }
+    await page.keyboard.press('Space');
+    assert.equal(await page.locator('#hint kbd.stays').count(), 0);
+    // The choice is the game's from then on, and no other game's.
+    await page.reload();
+    await ready(page);
+    await openPanel(page, '#controls-panel');
+    assert.deepEqual(await page.$$eval('#controls-list select', (all) => all.map((s) => (s as HTMLSelectElement).value)), ['0', '0', '0', '1', '3', '0']);
+    const other = await openApp(context, '?machine=hop');
+    assert.ok((await other.$$eval('#controls-list select', (all) => all.map((s) => (s as HTMLSelectElement).value))).every((v) => v === '0'));
+    await page.bringToFront();
+    await page.click('#bindings-reset');
+    assert.ok((await page.$$eval('#controls-list select', (all) => all.map((s) => (s as HTMLSelectElement).value))).every((v) => v === '0'));
+    await context.close();
+
+    const phone = await browser.newContext({ ...devices['Pixel 7'] });
+    const touched = await openApp(phone, '?machine=ramble');
+    await touched.selectOption(lasts('Right'), { label: 'until you press it again' });
+    await touched.locator('#pad-directions .right').tap();
+    await touched.waitForSelector('#pad-directions .right.stays');
+    await touched.waitForTimeout(300); // longer than a tap is held for the machine to see it
+    await held(touched, 'Right');
+    await touched.locator('#pad-directions .right').tap();
+    await touched.waitForSelector('#pad-directions .right:not(.stays)');
+    await held(touched, '');
+    await phone.close();
+  });
+
+  test('flashing is softened and colours are moved apart in the picture of any machine, as the person asks once for all games, or as their device asks for less motion', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    const file = join(scratch, 'flasher.ugm');
+    // The picture is all red or all black, and changes seven and a half times a second.
+    writeFileSync(file, `
+      component flasher {
+        mem fb: u24[16];
+        reg n: u9;
+        wire f: u1;
+        host clock main(ticks = 960);
+        host video screen(memory = fb, width = 4, height = 4, frame = f);
+        comb { f = n[3:0] == 0; }
+        tick { fb[n[3:0]] = n[7] == 1 ? 24'hD03020 : 24'h000000; n = n + 1; }
+      }
+    `);
+    await page.setInputFiles('#file', file);
+    await page.waitForFunction(() => document.getElementById('run-with')!.textContent!.startsWith('root flasher'));
+    await ready(page);
+    // The least and the most red that the picture shows in a second.
+    const span = (p: Page) => p.evaluate(async () => {
+      const seen: number[] = [];
+      const c = document.querySelector<HTMLCanvasElement>('#screens canvas')!;
+      for (const until = performance.now() + 1000; performance.now() < until;) {
+        await new Promise((next) => setTimeout(next, 8));
+        seen.push(c.getContext('2d')!.getImageData(2, 2, 1, 1).data[0]);
+      }
+      return [Math.min(...seen), Math.max(...seen)];
+    });
+    const colour = (p: Page) => p.$eval('#screens canvas', (c) => [...(c as HTMLCanvasElement).getContext('2d')!.getImageData(2, 2, 1, 1).data].slice(0, 3));
+    assert.deepEqual(await span(page), [0, 0xd0]);
+    await page.check('#calm');
+    await page.waitForTimeout(1000);
+    const [least, most] = await span(page);
+    // In light, whose tenth is a flash (sight.ts); the picture's red would change by 0.63 of it.
+    const light = (v: number) => ((v / 255 + 0.055) / 1.055) ** 2.4;
+    assert.ok(light(most) - light(least) < 0.15, `the red goes from ${least} to ${most}`);
+    // A picture that stands still is the machine's own in the end.
+    await pause(page);
+    await page.waitForFunction(() => [0, 0xd0].includes(document.querySelector<HTMLCanvasElement>('#screens canvas')!.getContext('2d')!.getImageData(2, 2, 1, 1).data[0]));
+    while ((await colour(page))[0] === 0) {
+      await page.click('#step-frame');
+      await page.waitForTimeout(100);
+    }
+    await page.uncheck('#calm');
+    assert.deepEqual(await colour(page), [0xd0, 0x30, 0x20]);
+    await page.selectOption('#colours', 'deutan');
+    const moved = await colour(page);
+    assert.ok(moved[2] > 0x60, `the red is shown as ${moved.join()}`);
+    // The next game is seen in the same way.
+    const next = await openApp(context, '?machine=hop');
+    assert.equal(await next.inputValue('#colours'), 'deutan');
+    assert.equal(await next.isChecked('#calm'), false);
+    await context.close();
+    const still = await browser.newContext({ reducedMotion: 'reduce' });
+    assert.equal(await (await openApp(still, '?machine=hop')).isChecked('#calm'), true);
+    await still.close();
+  });
+
+  // The rules of the Web Content Accessibility Guidelines 2.2, levels A and AA, that axe-core checks by itself: what a screen reader
+  // is told, whether text stands out from what is behind it, and whether the keyboard reaches everything.
+  const AXE = { url: 'https://cdn.jsdelivr.net/npm/axe-core@4.14.1/axe.min.js', sha256: '29348999450cdf2849a8e70b7912fc2da85a849da39c0d0d5394f51d4a9ed95c' }; // MPL-2.0
+  const LEVELS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
+  async function faults(page: Page, where: string): Promise<string[]> {
+    if (!(await page.evaluate(() => 'axe' in window))) {
+      const axe = await nodeEnv.fetch(AXE.url);
+      assert.equal(sha256(axe), AXE.sha256);
+      await page.evaluate(new TextDecoder().decode(axe));
+    }
+    return page.evaluate(async ([where, levels]) => {
+      type Result = { violations: { id: string; help: string; nodes: { html: string; any: { message: string }[] }[] }[] };
+      const { axe } = window as unknown as { axe: { run: (what: Document, how: object) => Promise<Result> } };
+      const { violations } = await axe.run(document, { runOnly: levels, resultTypes: ['violations'] });
+      return violations.flatMap((v) => v.nodes.map((n) => `${where}: ${v.help}: ${n.html.slice(0, 200)} ${n.any[0]?.message ?? ''}`));
+    }, [where, LEVELS] as const);
+  }
+  const LOOKS: [string, BrowserContextOptions][] = [['on a desktop', { viewport: { width: 1280, height: 800 } }], ['on a phone, in the dark', { ...devices['Pixel 7'], colorScheme: 'dark' }]];
+  for (const [look, options] of LOOKS) {
+    test(`${look}: the pages of the site meet the accessibility guidelines that can be checked by a program`, async () => {
+      const context = await browser.newContext(options);
+      const found = await Promise.all(['', 'play/', 'machines/', 'machines/nes/', 'claims/chip8/', 'progress/', 'contribute/', 'articles/', 'articles/first-day/'].map(async (path) => {
+        const page = await context.newPage();
+        await page.goto(server.url + path);
+        if (path === 'play/') await page.waitForSelector('#library:not([hidden]) .card');
+        const f = await faults(page, `/${path}`);
+        await page.close();
+        return f;
+      }));
+      assert.deepEqual(found.flat(), []);
+      await context.close();
+    });
+
+    test(`${look}: the player, with every panel open, meets the accessibility guidelines that can be checked by a program`, async () => {
+      const context = await browser.newContext(options);
+      const found: string[] = [];
+      // A game made in UGM, a machine that waits for a game, and a machine with a keyboard.
+      for (const machine of ['ramble', 'nes', 'chip8']) {
+        const page = await openApp(context, `?machine=${machine}`);
+        await page.click('#pause', { force: true }).catch(() => {}); // a machine that waits has no such button
+        for (const view of ['play', 'change', 'inside']) {
+          await page.click(`#views [data-view="${view}"]`);
+          await page.$$eval('details', (all) => { for (const d of all) d.open = true; });
+          await page.waitForTimeout(500);
+          found.push(...await faults(page, `${machine}, ${view}`));
+        }
+        if (machine === 'chip8') {
+          await page.click('#controls-choose');
+          await page.waitForSelector('#buttons-dialog[open]');
+          found.push(...await faults(page, 'chip8, choosing its buttons'));
+        }
+        await page.close();
+      }
+      assert.deepEqual(found, []);
+      await context.close();
+    });
+  }
+});
 
 describe('a Varvara program', () => {
   beforeEach(start);
@@ -3889,11 +4054,12 @@ describe('making a new game in the browser', () => {
     await page.fill('#code', text.replace('glyph_row(id, addr[2:0], number(7)[3:0])', 'glyph_row(id, addr[2:0], 9)'));
     await page.waitForSelector('#check:has-text("Applied to the running game")');
     await ready(page);
-    // The tick shown is the earlier description's until the new one first reports its own, so what is waited for is the
-    // new description's first text, on a canvas of its own that starts black.
+    // The tick shown is the earlier description's until the new one first reports its own, and so may the picture be, so what is
+    // waited for is a picture with text and none of it in white.
     await page.waitForFunction(() => {
       const c = document.querySelector('canvas[data-name="screen"]') as HTMLCanvasElement | null;
-      return c !== null && c.getContext('2d')!.getImageData(0, 0, 160, 8).data.some((v, i) => i % 4 !== 3 && v !== 0);
+      const colours = c && new Set(new Uint32Array(c.getContext('2d')!.getImageData(0, 0, 160, 8).data.buffer));
+      return colours !== null && colours.size > 1 && !colours.has(0xffffffff);
     });
     const after = await textColours(page);
     assert.equal(after['ffffff'], undefined, JSON.stringify(after));
