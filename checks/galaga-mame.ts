@@ -7,27 +7,27 @@ import { random } from './m68k-blanks.ts';
 import { checkOf, extent, setOf, type BoardCheck, type BoardRun } from './mame-board.ts';
 import type { GameSet, Sets } from '../web/sets.ts';
 
-type Random = (below: number) => number;
+export type Random = (below: number) => number;
 const isDigDug = (set: GameSet): boolean => set.root === 'dig_dug';
-const bytes = (r: Random, count: number): Uint8Array => Uint8Array.from({ length: count }, () => r(256));
+export const bytes = (r: Random, count: number): Uint8Array => Uint8Array.from({ length: count }, () => r(256));
 
 const Z80 = (text: string): Uint8Array => assembleZ80(new Map([['p.asm', text]]), 'p.asm').memory;
 // A Z80's program over random bytes, which begin at 0800.
-const over = (r: Random, text: string, count = 0x4000): Uint8Array => {
+export const over = (r: Random, text: string, count = 0x4000): Uint8Array => {
   const out = bytes(r, count);
   const code = Z80(text);
   out.fill(0, 0, 0x800);
   out.set(code.subarray(0, 0x800));
   return out;
 };
-const put = (at: number, value: number): string => `        ld a, ${value}\n        ld (${at}), a\n`;
+export const put = (at: number, value: number): string => `        ld a, ${value}\n        ld (${at}), a\n`;
 
-// Does `turn` in the interrupt at the start of every vertical blank, with HL at the next of the random bytes; before, it does `first`. `which` is 0 for the first Z80 and 1 for the second, `nmi` what an NMI does.
-export const byBlanks = (which: number, first: string, turn: string, nmi = '        retn\n'): string => `
+// The stack of each Z80 begins at `stack`, the second's 128 bytes below the first's. Does `turn` in the interrupt at the start of every vertical blank, with HL at the next of the random bytes; before, it does `first`. `which` is 0 for the first Z80 and 1 for the second, `nmi` what an NMI does.
+export const byBlanks = (which: number, first: string, turn: string, nmi = '        retn\n', stack = 0x8b80): string => `
         org 0
         di
         im 1
-        ld sp, ${0x8b80 - 0x80 * which}
+        ld sp, ${stack - 0x80 * which}
         jp begin
         org 0x38
         jp blank
@@ -55,11 +55,11 @@ stay    jr stay
 `;
 export const START = put(0x6823, 1);
 // A frame and a quarter: MAME's vertical blank at power-on has no end that the 51XX's timer would see.
-const WAIT = '        ld bc, 2500\nwait    dec bc\n        ld a, b\n        or c\n        jr nz, wait\n';
+export const WAIT = '        ld bc, 2500\nwait    dec bc\n        ld a, b\n        or c\n        jr nz, wait\n';
 export const HALTED = Z80('        org 0\n        di\nstay    jr stay\n');
 
 // Copies `count` random bytes to a place in `page` on, which the next random byte chooses among those that many bytes apart.
-const some = (page: number, across: number, count: number): string => `
+export const some = (page: number, across: number, count: number): string => `
         ld a, (hl)
         inc hl
         and ${across - 1}
@@ -75,7 +75,7 @@ const some = (page: number, across: number, count: number): string => `
 `;
 
 // Pictures of lines of which some are empty.
-function patterns(r: Random, count: number): Uint8Array {
+export function patterns(r: Random, count: number): Uint8Array {
   const out = new Uint8Array(count);
   for (let i = 0; i < count; i += 16) {
     const how = r(8), one = r(256);
@@ -119,7 +119,7 @@ ${some(0x8000, 8, 64)}
 
 // The program of a helper chip: at each selection it does what its table says for the next of four turns. `turns` has at most 26 bytes each, which jump nowhere.
 const JUMP = (at: number): number[] => [0x68 | (at >> 8), at & 255];
-const helper = (each: number[], turns: number[][]): Uint8Array => {
+export const helper = (each: number[], turns: number[][]): Uint8Array => {
   const out = new Uint8Array(1024);
   const place = (at: number, code: number[]): void => out.set(code, at);
   place(0, JUMP(0x10));
@@ -135,8 +135,8 @@ const helper = (each: number[], turns: number[][]): Uint8Array => {
   return out;
 };
 // Gives the Z80 two half bytes, each what an instruction has put into A.
-const give = (low: number[], high: number[]): number[] => [...low, 0x23, 0x01, ...high, 0x21, 0x01];
-const from = (port: number): number[] => [0x80 | port, 0x13]; // LYI, INR
+export const give = (low: number[], high: number[]): number[] => [...low, 0x23, 0x01, ...high, 0x21, 0x01];
+export const from = (port: number): number[] => [0x80 | port, 0x13]; // LYI, INR
 
 // The 51XX's stand-in gives the eight half bytes of the controls, the timer, and the sum of what it has been written; at each selection it adds K, whose bit 3 says whether the Z80 reads.
 export const READER = helper([0x58, 0x81, 0x12, 0x0e, 0x1d], [
@@ -255,7 +255,7 @@ const NAMES = ['galaga', 'digdug'];
 export const GALAGA: BoardCheck = {
   id: 'galaga-mame',
   machine: 'galaga-board',
-  files: ['galaga-board/galaga-board', 'namco-06xx/namco-06xx', 'mb88xx/mb88xx', 'namco-wsg/namco-wsg', 'er2055/er2055', 'sound-circuit/sound-circuit', 'z80/z80', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
+  files: ['galaga-board/galaga-board', 'galaga-board/shared', 'namco-06xx/namco-06xx', 'mb88xx/mb88xx', 'namco-wsg/namco-wsg', 'er2055/er2055', 'sound-circuit/sound-circuit', 'z80/z80', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
   ports: BOARDS.find((b) => b.machine === 'galaga-board')!.ports,
   frameTicks: () => 50688,
   memory: () => [{ storage: 'board.ram', bytes: 1, cpu: ':maincpu', from: 0x8000, to: 0x87ff }, { storage: 'board.ram', at: 0xb80, bytes: 1, cpu: ':sub', from: 0x8b80, to: 0x8bff }, { storage: 'board.ram', at: 0xc00, bytes: 1, cpu: ':sub2', from: 0x9000, to: 0x93ff }],

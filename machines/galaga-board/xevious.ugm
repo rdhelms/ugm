@@ -1,0 +1,260 @@
+// Namco's arcade board of Xevious of 1982: the three Z80s and what goes with them (namco_three_z80s in shared.ugm), two layers of tiles that move, 64 sprites, a 50XX and the 54XX's explosions.
+//
+// Derived from MAME's galaga.cpp, xevious.cpp and xevious.h (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - A line of 288 pixels is drawn as it ends.
+// - Addresses, beside those that the boards have in common:
+//     7800-87FF, 9000-97FF, A000-A7FF  RAM, of which the last 128 bytes before 8800, 9800 and A800 are the sprites': y and x; how, and bit 8 of x; number and colour
+//     B000-B7FF, B800-BFFF  RAM: the colours of the tiles in front, and of those behind    C000-C7FF, C800-CFFF  RAM: their numbers
+//     D000-D07F  written: by bits 6..4 of the address, how far the layer behind (0) and the one in front (1) are moved to the left, and up (2 and 3), bit 8 of which is bit 0 of the address, or (7) bit 0 = 1 turns the picture
+//                around
+//     F000-FFFF  written: at an even address X, at an odd one Y, a place on the map of the land    read: what is there, at an even address the tile's colour and at an odd one its number
+//   What is not listed reads as 0.
+// - The map of the land: Y's bits 6..1 and X's bits 7..1 choose one of 8,192 squares of 2 by 2 tiles, for which `gfx4` has 12 bits, 4 from 0x0000 on and 8 from 0x1000 on: bits 8..0 are which of 512 squares, whose tiles are from
+//   0x3000 on, colours first, and bits 10 and 9 mirror it across and up. X's and Y's bits 0 say which of the four.
+// - Tiles: in the layer in front, of one colour each, what is not of it lets the sprites and the layer behind be seen. Bits 6 and 7 of a tile's colour mirror it across and up.
+// - Sprites: bit 6 of the colour hides one. Of how, bits 0 and 1 double its width and height, bits 2 and 3 mirror it across and up, and bit 7 takes its picture from the last 64. The last lies over the others.
+component xevious_board {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  out frame: u1;
+  out strobe: u1;       // `sound` has a new value: 192,000 times a second
+  out sound: u16;       // two's complement
+
+  const ACROSS: u16 = 288;
+  const SHOWN: u16 = 224;
+
+  mem gfx1: u8[4096];   // the tiles in front, the second half for the picture turned around
+  mem gfx2: u8[8192];   // those behind
+  mem gfx3: u8[28672];  // the sprites, two of the three bits of each pixel, and from 0x5000 on the third
+  mem gfx4: u8[16384];  // the map
+  mem proms: u8[2816];  // red, green and blue; from 0x300 on which of those colours the layer behind has, the low half bytes and the high ones; from 0x700 on the sprites'
+
+  mem ram: u8[16384];   // 7800-87FF, 9000-97FF, A000-A7FF, B000-CFFF
+  mem screen: u24[64512];
+  mem line_sprite: u8[288];             // the colours of the sprites in the line that is drawn, NONE where there is none
+
+  inst z: namco_three_z80s;
+  inst n50: namco_50xx;
+  inst booms: namco_explosions;
+  inst speaker: circuit_high_pass(PART = 8938534);
+
+  reg turned: u1;
+  reg behind_x: u9;
+  reg behind_y: u9;
+  reg front_x: u9;
+  reg front_y: u9;
+  reg map_x: u8;
+  reg map_y: u8;
+
+  const NONE: u8 = 255;
+
+  // Which of the eight parts of the RAM has an address, 8: none.
+  fn part(a: u16) -> u4 {
+    match a[15:11] {
+      15 => { return 0; }
+      16 => { return 1; }
+      18 => { return 2; }
+      20 => { return 3; }
+      22 => { return 4; }
+      23 => { return 5; }
+      24 => { return 6; }
+      25 => { return 7; }
+      _ => { return 8; }
+    }
+  }
+
+  fn land(second: u1) -> u8 {
+    let place: u13 = cat(map_y[6:1], map_x[7:1]);
+    let four: u8 = gfx4[zext(place[12:1], 14)];
+    let square: u12 = cat(place[0] == 1 ? four[7:4] : four[3:0], gfx4[14'h1000 + zext(place, 14)]);
+    let tile: u11 = cat(square[8:0], map_y[0] ^ square[9], map_x[0] ^ square[10]);
+    let found: u8 = gfx4[14'h3000 + zext(cat(second, tile), 14)];
+    return second == 1 ? found : cat(found[6] ^ square[9], found[7] ^ square[10], found[5:0]);
+  }
+
+  fn load(a: u16) -> u8 {
+    let p: u4 = part(a);
+    if p[3] == 0 {
+      return ram[cat(p[2:0], a[10:0])];
+    }
+    return a[15:12] == 15 ? land(a[0]) : 8'd0;
+  }
+
+  proc store(a: u16, d: u8) {
+    let p: u4 = part(a);
+    if p[3] == 0 {
+      ram[cat(p[2:0], a[10:0])] = d;
+    } else if a[15:7] == 9'h1A0 {
+      match a[6:4] {
+        0 => { behind_x = cat(a[0], d); }
+        1 => { front_x = cat(a[0], d); }
+        2 => { behind_y = cat(a[0], d); }
+        3 => { front_y = cat(a[0], d); }
+        7 => { turned = d[0]; }
+        _ => {}
+      }
+    } else if a[15:12] == 15 {
+      if a[0] == 0 {
+        map_x = d;
+      } else {
+        map_y = d;
+      }
+    }
+  }
+
+  // The colours, through resistors of 2200, 1000, 470 and 220 ohms.
+  const FOUR: u8[16] = [0, 14, 31, 45, 67, 81, 98, 112, 143, 157, 174, 188, 210, 224, 241, 255];
+  fn colour_of(c: u7) -> u24 {
+    return cat(FOUR[proms[zext(c, 12)][3:0]], FOUR[proms[12'h100 + zext(c, 12)][3:0]], FOUR[proms[12'h200 + zext(c, 12)][3:0]]);
+  }
+
+  proc draw_sprite(n: u6, y: u8) {
+    let i: u14 = zext(cat(n, 1'b0), 14);
+    let colour: u8 = ram[14'h1F81 + i];
+    let how: u8 = ram[14'h1780 + i];
+    let wide: u1 = how[0];
+    let high: u1 = how[1];
+    let bottom: u9 = 9'd223 - zext(ram[14'h0F80 + i], 9);
+    let top: u9 = bottom - (high == 1 || wide == 1 && how[3] ^ turned == 1 ? 9'd16 : 9'd0);
+    let row: u9 = zext(y, 9) - top;
+    if colour[6] == 0 && row < (high == 1 ? 9'd32 : 9'd16) {
+      let down: u5 = row[4:0] ^ (how[3] ^ turned == 1 ? cat(high, 4'd15) : 5'd0);
+      let left: u10 = cat(1'b0, ram[14'h1781 + i][0], ram[14'h0F81 + i]) - 40 + (high == 1 && wide == 0 && how[2] ^ turned == 1 ? 10'd16 : 10'd0);
+      let number: u8 = ram[14'h1F80 + i];
+      let first_one: u9 = (how[7] == 1 ? cat(3'd4, number[5:0]) : zext(number, 9)) & ~zext(cat(high, wide), 9);
+      for k: u6 in 0..32 {
+        let x: u10 = left + zext(k, 10);
+        if (wide == 1 || k < 16) && x < ACROSS[9:0] {
+          let across: u5 = k[4:0] ^ (how[2] ^ turned == 1 ? cat(wide, 4'd15) : 5'd0);
+          let one: u9 = first_one | zext(cat(down[4], across[4]), 9);
+          let at: u15 = cat(one, down[3], across[3:2], down[2:0]);
+          let third: u8 = gfx3[15'h5000 + zext(at[12:0], 15)] >> (at[13] == 1 ? 3'd4 : 3'd0);
+          let pixel: u3 = cat(at[14] == 0 && namco_two_bits(third, across[1:0])[0] == 1, namco_two_bits(gfx3[at], across[1:0]));
+          let which: u12 = zext(cat(colour[5:0], pixel), 12);
+          if proms[12'h900 + which][3] == 1 {
+            line_sprite[x[8:0]] = cat(1'b0, proms[12'h900 + which][2:0], proms[12'h700 + which][3:0]);
+          }
+        }
+      }
+    }
+  }
+
+  proc draw(y: u8) {
+    for x: u9 in 0..288 {
+      line_sprite[x] = NONE;
+    }
+    for n: u7 in 0..64 {
+      draw_sprite(n[5:0], y);
+    }
+    let v: u8 = turned == 1 ? 8'd223 - y : y;
+    let behind_v: u8 = v + 16 + behind_y[7:0];
+    let front_v: u8 = v + (turned == 1 ? 8'd10 : 8'd18) + front_y[7:0];
+    for x: u9 in 0..288 {
+      let h: u9 = turned == 1 ? 9'd287 - x : x;
+      let front_h: u9 = h + (turned == 1 ? 9'd192 : 9'd32) + front_x;
+      let front: u11 = cat(front_v[7:3], front_h[8:3]);
+      let how: u8 = ram[cat(3'd4, front)];
+      let line: u8 = gfx1[cat(turned, ram[cat(3'd6, front)], front_v[2:0] ^ (how[7] == 1 ? 3'd7 : 3'd0))];
+      let sprite: u8 = line_sprite[x];
+      var c: u7 = sprite[6:0];
+      if (line >> (front_h[2:0] ^ (how[6] ^ turned == 1 ? 3'd0 : 3'd7)))[0] == 1 {
+        c = cat(1'b0, how[1:0], how[5:2]);
+      } else if sprite == NONE {
+        let behind_h: u9 = h + (turned == 1 ? 9'd197 : 9'd20) + behind_x;
+        let behind: u11 = cat(behind_v[7:3], behind_h[8:3]);
+        let of: u8 = ram[cat(3'd5, behind)];
+        let number: u8 = ram[cat(3'd7, behind)];
+        let at: u12 = cat(of[0], number, behind_v[2:0] ^ (of[7] == 1 ? 3'd7 : 3'd0));
+        let bit: u3 = behind_h[2:0] ^ (of[6] == 1 ? 3'd0 : 3'd7);
+        let which: u12 = zext(cat(of[1:0], number[7], of[5:2], (gfx2[cat(1'b0, at)] >> bit)[0], (gfx2[cat(1'b1, at)] >> bit)[0]), 12);
+        c = cat(proms[12'h500 + which][2:0], proms[12'h300 + which][3:0]);
+      }
+      screen[zext(x, 16) * SHOWN + SHOWN - 1 - zext(y, 16)] = colour_of(c);
+    }
+  }
+
+  comb {
+    z.p1 = p1;
+    z.p2 = p2;
+    z.p3 = p3;
+    z.p4 = p4;
+    z.given1 = load(z.a1);
+    z.given2 = load(z.a2);
+    z.given3 = load(z.a3);
+    z.nmi2 = 0;
+    z.from_chips = z.chosen[2] == 1 ? n50.dout : 8'hFF;
+    frame = z.frame;
+
+    n50.clock_enable = z.chip_cycle;
+    n50.res = z.held;
+    n50.selected = z.selects[2];
+    n50.reading = z.reading;
+    n50.wr = z.to_chips[2];
+    n50.din = z.value;
+
+    booms.chip_cycle = z.chip_cycle;
+    booms.sample = z.sample;
+    booms.held = z.held;
+    booms.selected = z.selects[3];
+    booms.wr = z.to_chips[3];
+    booms.din = z.value;
+    speaker.step = z.sample;
+    speaker.level = booms.level;
+    strobe = z.strobe;
+    sound = namco_within(z.tone + circuit_times(speaker.result, 36720));
+  }
+
+  tick {
+    if z.writes1 == 1 {
+      store(z.a1, z.value1);
+    }
+    if z.writes2 == 1 {
+      store(z.a2, z.value2);
+    }
+    if z.writes3 == 1 {
+      store(z.a3, z.value3);
+    }
+    if z.ends == 1 && z.line < SHOWN[8:0] {
+      draw(z.line[7:0]);
+    }
+  }
+}
+
+component xevious {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: xevious_board;
+
+  wire sound: u16;
+
+  host clock main(ticks = 3072000);
+  host video screen(memory = board.screen, width = 224, height = 288, frame = board.frame);
+  host audio sound(samples = 192000, strobe = board.strobe, channels = [sound]);
+  host media maincpu(memory = board.z.maincpu);
+  host media sub(memory = board.z.sub);
+  host media sub2(memory = board.z.sub2);
+  host media gfx1(memory = board.gfx1);
+  host media gfx2(memory = board.gfx2);
+  host media gfx3(memory = board.gfx3);
+  host media gfx4(memory = board.gfx4);
+  host media proms(memory = board.proms);
+  host media namco(memory = board.z.namco);
+  host media n50xx(memory = board.n50.rom);
+  host media n51xx(memory = board.z.n51.rom);
+  host media n54xx(memory = board.booms.n54.rom);
+  host media wiring(memory = board.z.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 5, 12, 13], labels = ["Button 1", "Button 2", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.p3 = 0;
+    board.p4 = 0;
+    sound = board.sound;
+  }
+}

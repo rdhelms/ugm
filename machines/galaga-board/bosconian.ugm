@@ -1,0 +1,339 @@
+// Namco's arcade board of Bosconian of 1981: the three Z80s and what goes with them (namco_three_z80s in shared.ugm), a layer of tiles that moves, a radar of tiles that does not, 6 sprites, 12 dots for bullets and for the
+// radar, moving stars, a second 06XX, two 50XX, a 52XX for speech and the 54XX's explosions.
+//
+// Derived from MAME's galaga.cpp, bosco.cpp, bosco.h, galaga_a.cpp, starfield_05xx.cpp and 74259.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - A line of 288 pixels is drawn as it ends.
+// - Addresses, beside those that the boards have in common:
+//     7800-7FFF  RAM    8000-87FF, 8800-8FFF  RAM: 1,024 numbers of the radar's tiles and 1,024 of the others', and their colours. The sprites have 83D4-83DF, number and x, and 8BD4-8BDF, y and colour; the dots 83F4-83FF, x,
+//                and 8BF4-8BFF, y
+//     9000-90FF  the second 06XX's data    9100  its control byte. It interrupts the second Z80 (NMI)
+//     9804-980F  written: how the dots are    9810, 9820  written: how far the tiles are moved to the left, and up    9830  written: how the stars move    9840  written: from now on there are stars
+//     9870-9877  written: bit 0 goes to one of 8 outputs of the picture's, by the address
+//   What is not listed reads as 0.
+// - The picture's outputs: while 0 is 0 the picture is turned around; 4 and 5 say which stars are shown; while 7 is 0 the second 06XX's chips, a 50XX and the 52XX, are in reset.
+// - The picture: its first 224 pixels are the tiles, over the sprites, over the stars, and the radar's 64 come after them but for the first of them, which lie over the last 3 of the tiles. The dots lie over all of it.
+// - Sprites: bits 0 and 1 of the number mirror one across and up. The last lies over the others.
+// - The stars: in each frame the shift register takes 65,536 steps, and by 9830 some more or less: bits 2..0 move them across, bits 5..3 up or down.
+// - The speech: the 52XX's wave goes through resistors to a filter that MAME found to be like the board's, and is added to the explosions.
+component bosconian_board {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  out frame: u1;
+  out strobe: u1;       // `sound` has a new value: 192,000 times a second
+  out sound: u16;       // two's complement
+
+  const ACROSS: u16 = 288;
+  const SHOWN: u9 = 224;
+
+  mem gfx1: u8[4096];
+  mem gfx2: u8[4096];
+  mem gfx3: u8[256];    // the dots
+  mem proms: u8[608];   // the colours; from 0x20 on those of the tiles and the sprites
+  mem speech: u8[12288];
+  mem n50xx: u8[2048];  // the program of both 50XX
+
+  mem ram: u8[6144];    // 7800-8FFF
+  mem dots: u4[16];     // 9800-980F
+  mem screen: u24[64512];
+  mem line_sprite: u4[288];             // the colours of the sprites in the line that is drawn, NONE where there is none
+  mem line_dot: u3[288];                // and of the dots, NO_DOT where there is none
+
+  inst z: namco_three_z80s(ABOVE = 16);
+  inst n50: namco_50xx(rom[i] = n50xx[i]);
+  inst booms: namco_explosions;
+  inst n06: namco_06xx;
+  inst n50_second: namco_50xx(rom[i] = n50xx[i]);
+  inst n52: namco_52xx;
+  inst no_hum: circuit_high_pass_2(A1 = 3767334581, A2 = 259226191, B = 263823591);
+  inst no_hiss: circuit_low_pass_2(A1 = 3859185960, A2 = 189772156, B = 5606569);
+  inst speaker: circuit_high_pass(PART = 8938534);
+
+  reg half: u3;                         // of the second 06XX's clock, in samples
+  reg beat: u22;                        // of the 52XX's timer, a 555
+  reg picture: u8;
+  reg tiles_x: u8;
+  reg tiles_y: u8;
+  reg how_stars: u6;
+  reg sky: u1;
+  reg stars: u16 = SEED;                // the shift register, at the first pixel of the next line that has stars
+  reg shining: u1;
+  reg which: u2;                        // the picture's outputs 5 and 4, for this frame
+  reg up: u3;                           // how the stars move up or down in it
+
+  const NONE: u4 = 15;
+  const NO_DOT: u3 = 4;
+  const SEED: u16 = 16'h7FFF;
+  const BEFORE: u5[8] = [22, 23, 22, 23, 19, 20, 20, 22];      // the lines of stars above the picture, and below it, by how they move up or down
+  const AFTER: u5[8] = [10, 10, 12, 12, 9, 9, 10, 9];
+
+  wire to_second: u1;                   // the second 06XX's chips get a byte
+  wire speaks: u16;                     // the address of a byte of the speech
+
+  fn load(a: u16) -> u8 {
+    if a >= 16'h7800 && a < 16'h9000 {
+      return ram[(a - 16'h7800)[12:0]];
+    }
+    if a[15:8] == 8'h90 {
+      return n06.control[4] == 0 ? 8'd0 : n06.control[0] == 1 ? n50_second.dout : 8'hFF;
+    }
+    return a == 16'h9100 ? n06.control : 8'd0;
+  }
+
+  proc store(a: u16, d: u8) {
+    if a >= 16'h7800 && a < 16'h9000 {
+      ram[(a - 16'h7800)[12:0]] = d;
+    } else if a[15:4] == 12'h980 {
+      dots[a[3:0]] = d[3:0];
+    } else if a[15:3] == 13'h130E {
+      let mask: u8 = 8'd1 << a[2:0];
+      picture = d[0] == 1 ? picture | mask : picture & ~mask;
+    } else {
+      match a {
+        0x9810 => { tiles_x = d; }
+        0x9820 => { tiles_y = d; }
+        0x9830 => { how_stars = d[5:0]; }
+        0x9840 => { sky = 1; }
+        _ => {}
+      }
+    }
+  }
+
+  // The colour of a pixel of a tile, 31 where the tile lets see through. `radar` = 0 is the radar's.
+  fn tile(others: u1, i: u10, h: u3, v: u3) -> u5 {
+    let how: u8 = ram[cat(2'd2, others, i)];
+    let across: u3 = h ^ (how[6] == 1 ? 3'd0 : 3'd7);
+    let pixel: u2 = namco_two_bits(gfx1[cat(ram[cat(2'd1, others, i)], ~across[2], v ^ (how[7] == 1 ? 3'd7 : 3'd0))], across[1:0]);
+    return cat(1'b1, proms[10'h020 + zext(cat(how[5:0], pixel), 10)][3:0]);
+  }
+
+  // y counts from 16, for the first line that is shown.
+  proc draw_sprite(n: u3, y: u8) {
+    let i: u13 = zext(cat(n, 1'b0), 13);
+    let number: u8 = ram[13'h0BD4 + i];
+    let row: u9 = zext(y, 9) - 240 + zext(ram[13'h13D4 + i], 9);
+    if row < 16 {
+      let down: u4 = row[3:0] ^ (number[1] == 1 ? 4'd15 : 4'd0);
+      let left: u10 = zext(ram[13'h0BD5 + i], 10) + (picture[0] == 0 ? 10'd29 : 10'd1022);
+      for k: u5 in 0..16 {
+        let x: u10 = left + zext(k, 10);
+        if x < 288 {
+          let across: u4 = k[3:0] ^ (number[0] == 1 ? 4'd15 : 4'd0);
+          let pixel: u2 = namco_two_bits(gfx2[cat(number[7:2], down[3], across[3:2] + 1, down[2:0])], across[1:0]);
+          let found: u4 = proms[10'h020 + zext(cat(ram[13'h13D5 + i][5:0], pixel), 10)][3:0];
+          if found != 15 {
+            line_sprite[x[8:0]] = found;
+          }
+        }
+      }
+    }
+  }
+
+  proc draw_dot(n: u4, y: u8) {
+    let i: u13 = zext(n, 13);
+    let turned: u1 = !picture[0];
+    let row: u9 = zext(y, 9) - 251 + zext(ram[13'h13F0 + i], 9) - (turned == 1 ? 9'd2 : 9'd0);
+    if row < 4 {
+      let left: u10 = zext(cat(!dots[n][0], ram[13'h0BF0 + i]), 10) - (turned == 1 ? 10'd3 : 10'd2);
+      for k: u3 in 0..4 {
+        let x: u10 = left + zext(k, 10);
+        let pixel: u3 = gfx3[zext(cat(~dots[n][3:1], row[1:0] ^ (turned == 1 ? 2'd0 : 2'd3), k[1:0] ^ (turned == 1 ? 2'd0 : 2'd3)), 8)][2:0];
+        if x < 288 && pixel[2] == 0 {
+          line_dot[x[8:0]] = pixel;
+        }
+      }
+    }
+  }
+
+  proc draw(y: u8) {
+    for x: u9 in 0..288 {
+      line_sprite[x] = NONE;
+      line_dot[x] = NO_DOT;
+    }
+    for n: u3 in 0..6 {
+      draw_sprite(n, y);
+    }
+    for n: u5 in 4..16 {
+      draw_dot(n[3:0], y);
+    }
+    let turned: u1 = !picture[0];
+    let v: u8 = turned == 1 ? 8'd255 - y : y;
+    let tiles_v: u8 = v + tiles_y;
+    // A star is at the same place of the tiles' 224 pixels, whichever way the picture is.
+    for k: u9 in 0..256 {
+      let star: u24 = shining == 1 && namco_is_star(stars, zext(which[0], 2), cat(1'b1, which[1])) == 1 ? namco_star(stars) : 24'd0;
+      if shining == 1 {
+        stars = namco_next_star(stars);
+      }
+      if k < 224 {
+        point(turned == 1 ? k + 64 : k, y, v, tiles_v, star);
+      }
+    }
+    for k: u9 in 0..64 {
+      point(turned == 1 ? 63 - k : k + 224, y, v, tiles_v, 24'd0);
+    }
+    for k: u2 in 0..3 {
+      screen[zext(y - 16, 16) * ACROSS + (turned == 1 ? zext(k, 16) : zext(k, 16) + 285)] = 0;
+    }
+  }
+
+  // The pixel x of a line as the board makes it, 3 pixels from where the monitor shows it when it is the radar's.
+  proc point(x: u9, y: u8, v: u8, tiles_v: u8, star: u24) {
+    let turned: u1 = !picture[0];
+    let h: u9 = turned == 1 ? 9'd287 - x : x;
+    let radar: u1 = h >= 224;
+    let tiles_h: u8 = h[7:0] + tiles_x;
+    let found: u5 = radar == 1 ? tile(0, cat(v[7:3], 2'd0, h[5:3]), h[2:0], v[2:0]) : tile(1, cat(tiles_v[7:3], tiles_h[7:3]), tiles_h[2:0], tiles_v[2:0]);
+    var c: u24 = star;
+    if line_dot[x] != NO_DOT {
+      c = colour_of(cat(3'd7, ~line_dot[x][1:0]));
+    } else if found != 31 {
+      c = colour_of(found);
+    } else if radar == 0 && line_sprite[x] != NONE {
+      c = colour_of(cat(1'b0, line_sprite[x]));
+    }
+    let at: u9 = radar == 0 ? x : turned == 1 ? x + 3 : x - 3;
+    screen[zext(y - 16, 16) * ACROSS + zext(at, 16)] = c;
+  }
+  fn colour_of(c: u5) -> u24 {
+    return namco_colour(proms[zext(c, 10)]);
+  }
+
+  // What the resistors of the 52XX's wave give.
+  const SPOKEN: u32[16] = [
+    0, 3797229, 8079211, 11876440, 17260132, 21057362, 25339343, 29136573, 37972291, 41769521, 46051502, 49848732, 55232424, 59029653, 63311635, 67108864];
+
+  comb {
+    z.p1 = p1;
+    z.p2 = p2;
+    z.p3 = p3;
+    z.p4 = p4;
+    z.given1 = load(z.a1);
+    z.given2 = load(z.a2);
+    z.given3 = load(z.a3);
+    z.nmi2 = n06.nmi;
+    z.from_chips = z.chosen[2] == 1 ? n50.dout : 8'hFF;
+    frame = z.frame;
+
+    n50.clock_enable = z.chip_cycle;
+    n50.res = z.held;
+    n50.selected = z.selects[2];
+    n50.reading = z.reading;
+    n50.wr = z.to_chips[2];
+    n50.din = z.value;
+
+    to_second = z.writes == 1 && z.a[15:8] == 8'h90 && n06.control[4] == 0;
+    n06.step = z.sample == 1 && half == 7;
+    n06.wr = z.writes == 1 && z.a == 16'h9100;
+    n06.din = z.value;
+    n50_second.clock_enable = z.chip_cycle;
+    n50_second.res = !picture[7];
+    n50_second.selected = n06.selects[0];
+    n50_second.reading = n06.reading;
+    n50_second.wr = to_second == 1 && n06.control[0] == 1;
+    n50_second.din = z.value;
+    n52.clock_enable = z.chip_cycle;
+    n52.res = !picture[7];
+    n52.selected = n06.selects[1];
+    n52.wr = to_second == 1 && n06.control[1] == 1;
+    n52.din = z.value;
+    n52.beat = beat < 2492377;
+    // The lowest of the address's bits 15..12 that is 0 chooses a ROM, of which there are three; with none, bits 13 and 12 are 3.
+    speaks = n52.address;
+    n52.sample = speaks[12] == 0 ? speech[cat(2'd0, speaks[11:0])] : speaks[13] == 0 ? speech[cat(2'd1, speaks[11:0])] : speaks[14] == 0 ? speech[cat(2'd2, speaks[11:0])] : 8'hFF;
+
+    booms.chip_cycle = z.chip_cycle;
+    booms.sample = z.sample;
+    booms.held = z.held;
+    booms.selected = z.selects[3];
+    booms.wr = z.to_chips[3];
+    booms.din = z.value;
+    no_hum.step = z.sample;
+    no_hum.level = SPOKEN[n52.wave];
+    no_hiss.step = z.sample;
+    no_hiss.level = no_hum.result;
+    speaker.step = z.sample;
+    speaker.level = booms.level + sar(no_hiss.result, 2);
+    strobe = z.strobe;
+    sound = namco_within(z.tone + circuit_times(speaker.result, 34650));
+  }
+
+  tick {
+    if z.writes1 == 1 {
+      store(z.a1, z.value1);
+    }
+    if z.writes2 == 1 {
+      store(z.a2, z.value2);
+    }
+    if z.writes3 == 1 {
+      store(z.a3, z.value3);
+    }
+    if z.sample == 1 {
+      half = half + 1;
+    }
+    beat = beat >= 3072000 - 5793 ? beat - 3066207 : beat + 5793;
+    if z.ends == 1 {
+      if z.line < SHOWN {
+        draw(z.line[7:0] + 16);
+      } else if shining == 1 && z.line < SHOWN + zext(AFTER[up], 9) {
+        for k: u9 in 0..256 {
+          stars = namco_next_star(stars);
+        }
+      }
+      if z.line == 263 {
+        shining = sky;
+        which = picture[5:4];
+        up = how_stars[5:3];
+        if shining == 0 {
+          stars = SEED;
+        } else {
+          let steps: u13 = cat(BEFORE[up], 8'd0) + sext(how_stars[2:0], 13);
+          for k: u13 in 0..5892 {
+            if k < steps {
+              stars = namco_next_star(stars);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+component bosconian {
+  in p1: u16;
+  in p2: u16;
+
+  inst board: bosconian_board;
+
+  wire sound: u16;
+
+  host clock main(ticks = 3072000);
+  host video screen(memory = board.screen, width = 288, height = 224, frame = board.frame);
+  host audio sound(samples = 192000, strobe = board.strobe, channels = [sound]);
+  host media maincpu(memory = board.z.maincpu);
+  host media sub(memory = board.z.sub);
+  host media sub2(memory = board.z.sub2);
+  host media gfx1(memory = board.gfx1);
+  host media gfx2(memory = board.gfx2);
+  host media gfx3(memory = board.gfx3);
+  host media proms(memory = board.proms);
+  host media namco(memory = board.z.namco);
+  host media speech(memory = board.speech);
+  host media n50xx(memory = board.n50xx);
+  host media n51xx(memory = board.z.n51.rom);
+  host media n52xx(memory = board.n52.rom);
+  host media n54xx(memory = board.booms.n54.rom);
+  host media wiring(memory = board.z.wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+
+  comb {
+    board.p1 = p1;
+    board.p2 = p2;
+    board.p3 = 0;
+    board.p4 = 0;
+    sound = board.sound;
+  }
+}

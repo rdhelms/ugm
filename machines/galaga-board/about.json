@@ -1,15 +1,31 @@
 {
   "machine": "galaga-board",
-  "name": "Namco Galaga board",
-  "summary": "Namco's arcade boards of Galaga of 1981 and Dig Dug of 1982: three Z80s, a layer of tiles, 64 sprites, Namco's sound generator, and helper chips that each run a small program of their own. They have no program of their own: they run the ROMs that you supply.",
+  "name": "Namco boards of Bosconian, Galaga, Xevious and Dig Dug",
+  "summary": "Namco's arcade boards of Bosconian and Galaga of 1981 and of Xevious and Dig Dug of 1982: three Z80s, tiles, sprites, Namco's sound generator, and helper chips that each run a small program of their own. They have no program of their own: they run the ROMs that you supply.",
   "games": [
+    "Bosconian",
     "Galaga",
+    "Xevious",
     "Dig Dug"
   ],
   "parts": {
+    "bosconian": {
+      "name": "Bosconian board",
+      "about": "The board of Bosconian, in its cabinet.",
+      "members": {
+        "board": "The board"
+      }
+    },
     "galaga": {
       "name": "Galaga board",
       "about": "The board of Galaga, in its cabinet.",
+      "members": {
+        "board": "The board"
+      }
+    },
+    "xevious": {
+      "name": "Xevious board",
+      "about": "The board of Xevious, in its cabinet.",
       "members": {
         "board": "The board"
       }
@@ -21,9 +37,9 @@
         "board": "The board"
       }
     },
-    "galaga_board": {
-      "name": "Board",
-      "about": "What the boards of the two games share, and where they differ.",
+    "namco_three_z80s": {
+      "name": "Three Z80s",
+      "about": "What all of the boards have: three processors, their ROMs, the sound generator, the controls and the way to the helper chips.",
       "members": {
         "first": "First processor (Z80)",
         "second": "Second processor (Z80)",
@@ -32,26 +48,84 @@
         "voices": "Sound generator",
         "n06": "The way to the helper chips (06XX)",
         "n51": "Controls and coins (51XX)",
-        "n53": "Switches (53XX)",
-        "n54": "Explosions (54XX)",
-        "earom": "Best scores (ER2055)",
-        "high": "Filter of the explosions' first wave",
-        "middle": "Filter of the explosions' second wave",
-        "low": "Filter of the explosions' third wave",
-        "speaker": "The explosions' amplifier",
         "maincpu": "First processor's ROM",
         "sub": "Second processor's ROM",
         "sub2": "Third processor's ROM",
+        "namco": "Waveform ROM",
+        "wiring": "Which control is which switch"
+      }
+    },
+    "namco_explosions": {
+      "name": "Explosions",
+      "about": "The chip that makes three waves of noise, and the filters that make explosions of them.",
+      "members": {
+        "n54": "Noise (54XX)",
+        "high": "Filter of the first wave",
+        "middle": "Filter of the second wave",
+        "low": "Filter of the third wave"
+      }
+    },
+    "galaga_board": {
+      "name": "Board of Galaga or Dig Dug",
+      "about": "The picture of the two games, and what else their boards have.",
+      "members": {
+        "z": "The Z80s and what they have in common",
+        "booms": "Explosions",
+        "speaker": "The amplifier",
         "gfx1": "Tile ROM",
         "gfx2": "Sprite ROM",
-        "gfx3": "Ground tile ROM",
-        "gfx4": "Ground map ROM",
         "proms": "Colour ROMs",
-        "namco": "Waveform ROM",
-        "wiring": "Which control is which switch",
         "ram": "Memory",
         "screen": "Picture",
-        "line_sprite": "The sprites of the line that is drawn"
+        "line_sprite": "The sprites of the line that is drawn",
+        "n53": "Switches (53XX)",
+        "earom": "Best scores (ER2055)",
+        "gfx3": "Ground tile ROM",
+        "gfx4": "Ground map ROM"
+      }
+    },
+    "bosconian_board": {
+      "name": "Board of Bosconian",
+      "about": "The picture with its radar, the stars, and the speech.",
+      "members": {
+        "z": "The Z80s and what they have in common",
+        "booms": "Explosions",
+        "speaker": "The amplifier",
+        "gfx1": "Tile ROM",
+        "gfx2": "Sprite ROM",
+        "proms": "Colour ROMs",
+        "ram": "Memory",
+        "screen": "Picture",
+        "line_sprite": "The sprites of the line that is drawn",
+        "n50": "Score and checks (50XX)",
+        "n06": "The way to the second Z80's helper chips (06XX)",
+        "n50_second": "Checks for the second Z80 (50XX)",
+        "n52": "Speech (52XX)",
+        "no_hum": "The speech's high-pass filter",
+        "no_hiss": "The speech's low-pass filter",
+        "gfx3": "ROM of the dots",
+        "speech": "ROMs for the speech",
+        "n50xx": "Program of both 50XX",
+        "dots": "How the dots are",
+        "line_dot": "The dots of the line that is drawn"
+      }
+    },
+    "xevious_board": {
+      "name": "Board of Xevious",
+      "about": "The picture with its two layers, and the map of the land.",
+      "members": {
+        "z": "The Z80s and what they have in common",
+        "booms": "Explosions",
+        "speaker": "The amplifier",
+        "gfx1": "ROM of the tiles in front",
+        "gfx2": "ROM of the tiles behind",
+        "proms": "Colour ROMs",
+        "ram": "Memory",
+        "screen": "Picture",
+        "line_sprite": "The sprites of the line that is drawn",
+        "n50": "Score and checks (50XX)",
+        "gfx3": "Sprite ROM",
+        "gfx4": "Map ROM"
       }
     }
   },
@@ -107,6 +181,38 @@
     {
       "name": "MAME's digdug.h",
       "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/digdug.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's bosco.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/bosco.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's bosco.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/bosco.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's xevious.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/xevious.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's xevious.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/namco/xevious.h",
       "revision": "mame0270",
       "licence": "BSD-3-Clause",
       "notice": "license:BSD-3-Clause\ncopyright-holders:Nicola Salmoria",

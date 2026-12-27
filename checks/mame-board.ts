@@ -28,6 +28,7 @@ export type BoardRun = {
   storages: Record<string, Uint8Array>; // the ROMs; what else the board holds is the set's
   frames: number;
   apart?: Record<string, Uint8Array>; // of these, what the description gets otherwise than MAME: the run says why
+  recoloured?: Map<number, number>; // the colours of the description's pictures, red the highest byte, that MAME shows as others: the run says why
   held: number[][]; // held[k][p]: what player p + 1 holds before frame k (machines/cabinet)
   motion?: [x: number, y: number][]; // motion[k]: how far the mouse has moved before frame k: the board's axes (machines/cabinet) turn by it, and by what is held, in the frame after, and MAME gets what they then are
   // The samples of the left speaker, or the right one: all of MAME's at `rate`, or, for a chip whose samples MAME gives several times over,
@@ -152,6 +153,7 @@ export function boardGives(board: BoardCheck, sources: { file: string; text: str
     const { rgba } = s.run(ticks, { untilFrame: true, taps }).frames[0];
     const rgb = new Uint8Array((rgba.length / 4) * 3);
     for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) { rgb[j] = rgba[i]; rgb[j + 1] = rgba[i + 1]; rgb[j + 2] = rgba[i + 2]; }
+    if (run.recoloured) for (let j = 0; j < rgb.length; j += 3) { const c = run.recoloured.get(rgb[j] << 16 | rgb[j + 1] << 8 | rgb[j + 2]); if (c !== undefined) { rgb[j] = c >> 16; rgb[j + 1] = (c >> 8) & 255; rgb[j + 2] = c & 255; } }
     if (!board.lines) pictures.push(rgb);
     if (k < run.frames) hold(k);
   }

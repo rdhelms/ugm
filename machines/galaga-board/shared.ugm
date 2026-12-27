@@ -1,0 +1,274 @@
+// What Namco's boards of Bosconian, Galaga, Xevious and Dig Dug have in common: three Z80s with one memory, Namco's sound generator (machines/namco-wsg), a 06XX with the 51XX for the controls (machines/namco-06xx), and the
+// circuits that turn the 54XX's waves into explosions. The boards that they are on are galaga-board.ugm, bosconian.ugm and xevious.ugm.
+//
+// Derived from MAME's galaga.cpp, galaga.h, galaga_a.cpp and 74259.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+
+// The three Z80s and what each board has for them.
+//
+// - Time: one tick is one cycle of each Z80, 18.432 MHz / 6. A line has 192 ticks, a frame 264 lines, of which the first 224 are shown. `ends` is 1 in the last tick of line `line`.
+// - Addresses, for each Z80 but for its own ROM:
+//     0000-3FFF  ROM: `maincpu`, `sub`, `sub2`
+//     6800-6807  read, unless SWITCHES = 0: bit 1 a DIP switch of DSWA and bit 0 one of DSWB, the address choosing which of 8
+//     6800-681F  written: the sound generator    6820-6827  written: bit 0 goes to one of 8 outputs, by the address
+//     7000-70FF  the 06XX's data    7100  its control byte
+//   At any other address `a` a Z80 reads the byte `given` that the board has for it, and the board does what a write there does (`writes1` and `value1` for the first Z80's). The watchdog, written at 6830, the lamps, the coin counters and the coin lock
+//   are not described.
+// - The outputs: 0 and 1 let the first and the second Z80 be interrupted at the start of each vertical blank, until the output is 0 again; while 2 is 0 the third gets an NMI as lines 64 - ABOVE and 192 - ABOVE begin; while 3 is
+//   0 the second and third Z80 and the helper chips are in reset (`held`). The 06XX interrupts the first Z80 (NMI).
+// - Of the 06XX's four chips the 51XX is the first. The board gives with `from_chips` the byte of the others that are chosen, or FF; `to_chips` says to which of them `value` goes in this tick. `chip_cycle` is 1 in each tick
+//   in which the helper chips have a cycle, and `sample` in each in which circuits compute a sample, 48,000 times a second.
+component namco_three_z80s(SWITCHES: u1 = 1, ABOVE: u9 = 0) {
+  in p1: u16;
+  in p2: u16;
+  in p3: u16;
+  in p4: u16;
+  in given1: u8;
+  in given2: u8;
+  in given3: u8;
+  in nmi2: u1;          // an NMI for the second Z80
+  in from_chips: u8;
+  out a1: u16;
+  out a2: u16;
+  out a3: u16;
+  out writes1: u1;
+  out writes2: u1;
+  out writes3: u1;
+  out value1: u8;
+  out value2: u8;
+  out value3: u8;
+  // The one of the three that writes to a chip in this tick, as if in turn: two at once are not described.
+  out a: u16;
+  out value: u8;
+  out writes: u1;
+  out selects: u4;
+  out reading: u1;
+  out chosen: u4;       // by the control byte
+  out to_chips: u4;
+  out chip_cycle: u1;
+  out sample: u1;
+  out held: u1;
+  out outputs: u8;
+  out switches: u32;
+  out line: u9;
+  out ends: u1;
+  out frame: u1;        // the vertical blank has started in the last tick
+  out strobe: u1;       // `tone` has a new value: 192,000 times a second
+  out tone: u32;        // the sound generator, two's complement
+
+  const SHOWN: u9 = 224;
+
+  mem maincpu: u8[16384];
+  mem sub: u8[16384];
+  mem sub2: u8[16384];
+  mem namco: u8[512];   // its second half is not read
+  mem wiring: u8[32];
+
+  inst first: z80;
+  inst second: z80;
+  inst third: z80;
+  inst panel: cabinet(wiring = wiring);
+  inst voices: namco_wsg(prom[i] = namco[i]);
+  inst n06: namco_06xx;
+  inst n51: namco_51xx;
+
+  reg along: u8;
+  reg now: u9 = SHOWN;
+  reg starts: u1;
+  reg parts: u6;        // of the 06XX's clock and of a sample of the circuits
+  reg cycle: u4;        // of the helper chips
+  reg kept: u8;         // the outputs
+  reg irq: u2;
+  reg nmi: u1;          // the third Z80's
+
+  fn load(at: u16, rom: u8, given: u8) -> u8 {
+    if at[15:14] == 0 {
+      return rom;
+    }
+    if at[15:8] == 8'h70 {
+      return n06.control[4] == 0 ? 8'd0 : (n06.control[0] == 1 ? n51.dout : 8'hFF) & from_chips;
+    }
+    if at == 16'h7100 {
+      return n06.control;
+    }
+    if SWITCHES == 1 && at[15:3] == 13'h0D00 {
+      let s: u16 = (panel.switches >> 16)[15:0] >> at[2:0];
+      return zext(cat(s[0], s[8]), 8);
+    }
+    return given;
+  }
+
+  proc store(at: u16, d: u8) {
+    if at[15:3] == 13'h0D04 {
+      let mask: u8 = 8'd1 << at[2:0];
+      kept = d[0] == 1 ? kept | mask : kept & ~mask;
+      irq = irq & kept[1:0];
+    }
+  }
+
+  comb {
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = p3;
+    panel.p4 = p4;
+    switches = panel.switches;
+    frame = starts;
+    line = now;
+    ends = along == 191;
+    outputs = kept;
+    held = !kept[3];
+    chip_cycle = cycle == 11;
+    sample = parts == 63;
+
+    a1 = first.addr;
+    a2 = second.addr;
+    a3 = third.addr;
+    writes1 = first.mreq == 1 && first.wr == 1;
+    writes2 = second.mreq == 1 && second.wr == 1;
+    writes3 = third.mreq == 1 && third.wr == 1;
+    value1 = first.data;
+    value2 = second.data;
+    value3 = third.data;
+    writes = writes1 | writes2 | writes3;
+    a = writes1 == 1 ? a1 : writes2 == 1 ? a2 : a3;
+    value = writes1 == 1 ? value1 : writes2 == 1 ? value2 : value3;
+
+    first.clock_enable = 1;
+    first.reset = 0;
+    first.int = irq[0];
+    first.nmi = n06.nmi;
+    first.din = first.iorq == 1 ? 8'hFF : load(a1, maincpu[a1[13:0]], given1);
+    second.clock_enable = 1;
+    second.reset = held;
+    second.int = irq[1];
+    second.nmi = nmi2;
+    second.din = second.iorq == 1 ? 8'hFF : load(a2, sub[a2[13:0]], given2);
+    third.clock_enable = 1;
+    third.reset = held;
+    third.int = 0;
+    third.nmi = nmi;
+    third.din = third.iorq == 1 ? 8'hFF : load(a3, sub2[a3[13:0]], given3);
+
+    n06.step = sample;
+    n06.wr = writes == 1 && a == 16'h7100;
+    n06.din = value;
+    selects = n06.selects;
+    reading = n06.reading;
+    chosen = n06.control[3:0];
+    to_chips = writes == 1 && a[15:8] == 8'h70 && n06.control[4] == 0 ? chosen : 4'd0;
+    n51.clock_enable = chip_cycle;
+    n51.res = held;
+    n51.selected = selects[0];
+    n51.reading = reading;
+    n51.wr = to_chips[0];
+    n51.din = value;
+    n51.inputs = switches[15:0];
+    n51.vblank = now >= SHOWN;
+
+    voices.addr = a[4:0];
+    voices.din = value[3:0];
+    voices.wr = writes == 1 && a[15:5] == 11'h340;
+    voices.enable = 1;
+    strobe = voices.strobe;
+    tone = sar(sext(voices.level, 32) * 9, 4);
+  }
+
+  // At power-on the beam is at the start of the vertical blank, whose interrupt is not raised.
+  tick {
+    if writes1 == 1 {
+      store(a1, value1);
+    }
+    if writes2 == 1 {
+      store(a2, value2);
+    }
+    if writes3 == 1 {
+      store(a3, value3);
+    }
+    parts = parts + 1;
+    cycle = cycle == 11 ? 4'd0 : cycle + 1;
+    nmi = 0;
+    starts = 0;
+    if along == 191 {
+      along = 0;
+      now = now == 263 ? 9'd0 : now + 1;
+      if now == SHOWN {
+        starts = 1;
+        irq = irq | kept[1:0];
+      }
+      if (now == 64 - ABOVE || now == 192 - ABOVE) && kept[2] == 0 {
+        nmi = 1;
+      }
+    } else {
+      along = along + 1;
+    }
+  }
+}
+
+// The explosions: each of the 54XX's three waves goes through resistors to a filter of its own (machines/sound-circuit), and an amplifier adds them. `level` is what it gives, over its voltage at rest.
+component namco_explosions {
+  in chip_cycle: u1;
+  in sample: u1;
+  in held: u1;
+  in selected: u1;
+  in wr: u1;
+  in din: u8;
+  out level: u32;
+
+  inst n54: namco_54xx;
+  inst high: circuit_band_pass_2(A1 = 3830274596, A2 = 222760339, B = 4156303157);
+  inst middle: circuit_band_pass_2(A1 = 3766366745, A2 = 261085262, B = 4261850893);
+  inst low: circuit_band_pass_2(A1 = 3760593784, A2 = 266066400, B = 4280490659);
+
+  // What the resistors of a wave of the 54XX's give, over the voltage at rest.
+  const WAVE: u32[16] = [
+    0, 3762475, 8038014, 11800488, 17683630, 21446105, 25721644, 29484119, 37624745, 41387220, 45662759, 49425234, 55308376, 59070850, 63346389, 67108864];
+  fn wave(v: u4) -> u32 {
+    return WAVE[v] - 2 * CIRCUIT_VOLT;
+  }
+
+  comb {
+    n54.clock_enable = chip_cycle;
+    n54.res = held;
+    n54.selected = selected;
+    n54.wr = wr;
+    n54.din = din;
+    high.step = sample;
+    high.level = circuit_part(wave(n54.waves[11:8]), 758127551);
+    middle.step = sample;
+    middle.level = circuit_part(wave(n54.waves[7:4]), 720208355);
+    low.step = sample;
+    low.level = circuit_part(wave(n54.waves[3:0]), 541067051);
+    level = 0 - circuit_part(high.result + middle.result, 429496730) - circuit_part(low.result, 1417339208);
+  }
+}
+
+// `all` as a number of 16 bits, in two's complement: the nearest one that there is.
+fn namco_within(all: u32) -> u16 {
+  return all + 32768 < 65536 ? all[15:0] : all[31] == 1 ? 16'h8000 : 16'h7FFF;
+}
+
+// A pixel of a line of four in a byte.
+fn namco_two_bits(b: u8, x: u2) -> u2 {
+  let s: u8 = b << x;
+  return cat(s[7], s[3]);
+}
+
+// The colours of a byte, through resistors of 1000, 470 and 220 ohms, the last two for blue; the stars' through the last two.
+const NAMCO_THREE: u8[8] = [0, 33, 71, 104, 151, 184, 222, 255];
+const NAMCO_TWO: u8[4] = [0, 71, 151, 222];
+fn namco_colour(b: u8) -> u24 {
+  return cat(NAMCO_THREE[b[2:0]], NAMCO_THREE[b[5:3]], NAMCO_TWO[b[7:6]]);
+}
+
+// The stars come from a shift register of 16 bits, one step for each pixel of 256 lines of 256; what its bits are says where a star is, in which of 4 sets, and of which colour. A few steps more or less in a frame move them.
+fn namco_next_star(s: u16) -> u16 {
+  return cat(s[0] ^ s[3] ^ s[5] ^ s[10], s[15:1]);
+}
+// Whether there is a star of the set `one` or `other`.
+fn namco_is_star(s: u16, one: u2, other: u2) -> u1 {
+  let set: u2 = cat(s[10], s[8]);
+  return (s & 16'hFA14) == 16'h7800 && (set == one || set == other);
+}
+fn namco_star(s: u16) -> u24 {
+  let k: u6 = ~cat(s[3], s[1:0], s[7:5]);
+  return cat(NAMCO_TWO[k[1:0]], NAMCO_TWO[k[3:2]], NAMCO_TWO[k[5:4]]);
+}

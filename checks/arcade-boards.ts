@@ -62,14 +62,16 @@ const cps1: Board = {
 const galaga: Board = {
   machine: 'galaga-board',
   sources: ['src/mame/namco/galaga.cpp'],
-  devices: ['51', '53', '54'].map((n) => ({ source: `src/mame/namco/namco${n}.cpp`, roms: `namco_${n}xx`, as: `n${n}xx` })),
+  devices: ['50', '51', '52', '53', '54'].map((n) => ({ source: `src/mame/namco/namco${n}.cpp`, roms: `namco_${n}xx`, as: `n${n}xx` })),
   wiring: 'wiring',
   storages: {
-    maincpu: { name: 'maincpu' }, sub: { name: 'sub' }, sub2: { name: 'sub2' }, gfx1: { name: 'gfx1' }, gfx2: { name: 'gfx2' }, gfx3: { name: 'gfx3' }, gfx4: { name: 'gfx4' }, proms: { name: 'proms' }, namco: { name: 'namco' },
-    'n51xx:mcu': { name: 'n51xx' }, 'n53xx:mcu': { name: 'n53xx', only: ['digdug'] }, 'n54xx:mcu': { name: 'n54xx', only: ['galaga'] },
+    maincpu: { name: 'maincpu' }, sub: { name: 'sub' }, sub2: { name: 'sub2' }, gfx1: { name: 'gfx1' }, gfx2: { name: 'gfx2' }, gfx3: { name: 'gfx3', used: 0x7000 }, gfx4: { name: 'gfx4' }, proms: { name: 'proms' }, namco: { name: 'namco' }, '52xx': { name: 'speech' },
+    'n50xx:mcu': { name: 'n50xx', only: ['bosco', 'xevious'] }, 'n51xx:mcu': { name: 'n51xx' }, 'n52xx:mcu': { name: 'n52xx', only: ['bosco'] }, 'n53xx:mcu': { name: 'n53xx', only: ['digdug'] },
+    'n54xx:mcu': { name: 'n54xx', only: ['bosco', 'galaga', 'xevious'] },
   },
   ports: ['IN0', 'IN1', 'DSWA', 'DSWB'].map((tag) => ({ tag, bits: 8 })),
-  takes: (g) => (g.title.includes('hack') ? null : g.machine === 'galaga' && g.init === 'init_galaga' ? 'galaga' : g.machine === 'digdug' && g.init === 'empty_init' ? 'dig_dug' : null),
+  // Super Xevious, whose board is Xevious's, is left out: the owner's yes to a board whose 50XX also checks for copies names Bosconian and Xevious (issue 47).
+  takes: (g) => ({ 'bosco empty_init': 'bosconian', 'galaga init_galaga': 'galaga', 'xevious init_xevious': 'xevious', 'digdug empty_init': 'dig_dug' }[g.title.startsWith('Super Xevious') || g.title.includes('hack') ? '' : `${g.machine} ${g.init}`] ?? null),
 };
 
 // Which of the driver's machine configurations each root of the board stands for, and which of its init functions change
