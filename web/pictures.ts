@@ -18,6 +18,7 @@ import { readMachines, root, servedMedium, type Machine } from './build.ts';
 import { chooseRoot, filesForGame, makeStorages, pinnedFiles, rootWith, takesFolder, zipFolder, type ServedGame, type Setups } from './setup.ts';
 import { whole } from './files.ts';
 import { pictureOf, type Pictures } from './listing.ts';
+import { appIcons } from './site/pages.ts';
 import { pressed, type Shot } from './shot.ts';
 import { unzipFile } from './zip.ts';
 
@@ -121,6 +122,9 @@ export function png(f: Pick<VideoFrame, 'width' | 'height' | 'rgba' | 'pixelShap
   return Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, ...chunk('IHDR', [...u32(f.width, f.height), 8, indexed ? 3 : 2, 0, 0, 0]),
     ...chunk('pHYs', [...u32(f.pixelShape.down, f.pixelShape.across), 0]), ...(indexed ? chunk('PLTE', palette) : []), ...chunk('IDAT', deflateSync(rows, { level: 9 })), ...chunk('IEND', [])]);
 }
+
+// The app's icons (pages.ts, appIcons), as the site holds them.
+export const iconFiles = (): { path: string; bytes: Uint8Array }[] => appIcons().map(({ path, size, rgba }) => ({ path, bytes: png({ width: size, height: size, rgba, pixelShape: { across: 1, down: 1 } }) }));
 
 const CRC = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n; });
 const crc32 = (b: Uint8Array): number => (b.reduce((c, x) => CRC[(c ^ x) & 255] ^ (c >>> 8), 0xffffffff) ^ 0xffffffff) >>> 0;

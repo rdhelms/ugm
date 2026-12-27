@@ -31,7 +31,7 @@ import { parse } from '../src/syntax.ts';
 import { roots } from './roots.ts';
 import { readHistory } from './site/history.ts';
 import { parseArticle, type Article } from './site/markdown.ts';
-import { APP, appIcons, directoryOf, ORIGIN, sitePages, type Checked, type MachineClaims, type SiteInput } from './site/pages.ts';
+import { APP, directoryOf, ORIGIN, sitePages, type Checked, type MachineClaims, type SiteInput } from './site/pages.ts';
 import { lzhFile, tarFile } from '../checks/formats.ts';
 import { nodeEnv } from '../test/corpus.ts';
 import { codeHash, KEPT, proofOf, type Hashes } from '../test/kept.ts';
@@ -522,9 +522,9 @@ export async function build(out = dist, articlesDir?: string, makePictures = fal
   }
   const sizes = pictures.pictureSizes(kept);
   writeFileSync(join(out, APP, 'pictures', 'index.js'), pictures.pictureIndex(sizes));
-  for (const { path, size, rgba } of appIcons()) {
+  for (const { path, bytes } of pictures.iconFiles()) {
     mkdirSync(dirname(join(out, path)), { recursive: true });
-    writeFileSync(join(out, path), pictures.png({ width: size, height: size, rgba, pixelShape: { across: 1, down: 1 } }));
+    writeFileSync(join(out, path), bytes);
   }
   const version = versionOf(out, input.style);
   for (const [path, text] of sitePages({ ...input, pictures: sizes }, version)) {
