@@ -217,6 +217,8 @@ section.now > .section-head { margin-top: 0; }
 @media (min-width: 720px) { .now-games { gap: 16px; grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 .now-games .card { gap: 2px; padding: 10px 10px 14px; }
 .now-games .card h3 { font-size: 17px; font-weight: 650; letter-spacing: -0.015em; line-height: 1.25; }
+.choices { list-style: none; margin: 18px 0 0; padding: 0; }
+.choices a:hover { text-decoration: none; border-color: var(--fg); color: var(--fg); }
 .now-picture { display: block; width: 100%; height: 100%; }
 
 /* The kinds of machine, each a tile with how many UGM has and the names of some. */
@@ -323,9 +325,10 @@ section.now > .section-head { margin-top: 0; }
 .card-about { color: var(--muted); font-size: 14px; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
 .shelf-note { margin: -8px 0 20px; max-width: 46em; font-size: 15px; }
 
-/* A long shelf shows its first cards, until the person asks for the rest or searches (app.ts, cards). */
-.shelves:not(.searched, .cut-off) .cards.folded > li:nth-child(n + 25) { display: none; }
-:is(.shelves.searched, .shelves.cut-off) .unfold { display: none; }
+/* Cards of games. A phone shows two in a row, each by its picture and its name: the page that plays the game says the rest. */
+.cards.games { grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); }
+.cards.games .card { padding: 16px; }
+.cards.games .card h3 { font-size: 20px; letter-spacing: -0.02em; line-height: 1.2; }
 .unfold { margin-top: 16px; }
 .search { margin: 0; }
 .search input { width: min(100%, 440px); height: 44px; padding: 0 16px; border-radius: 22px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font: inherit; font-size: 16px; }
@@ -350,12 +353,25 @@ body.app .card.tile .card-about.found { color: var(--fg); -webkit-line-clamp: 4;
   .search { margin-top: 14px; }
   .shelf-links { flex-wrap: nowrap; margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter); overflow-x: auto; scrollbar-width: none; }
   .shelf-links a { flex: none; }
-  body.app .page-head { padding: 28px 0 8px; }
+  body.app .page-head { padding: 24px 0 4px; }
+  body.app .page-head p { display: none; } /* the games come into the first view */
   body.app .shelf { margin-top: 20px; }
   body.app .card { padding: 18px; }
   body.app .card h3 { font-size: 22px; }
   body.app .card-about { -webkit-line-clamp: 3; line-clamp: 3; }
+  .cards.games { gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body.app .cards.games .card { gap: 3px; padding: 10px 10px 12px; }
+  body.app .cards.games .card h3 { font-size: 16px; font-weight: 650; overflow-wrap: anywhere; }
+  .cards.games .card-frame { height: auto; aspect-ratio: 4 / 3; margin-bottom: 4px; }
+  .cards.games .kicker { font-size: 11px; }
+  .cards.games a.card :is(.card-about, .card-go) { display: none; }
 }
+/* Below the panels of the game being played, the next ones like it. */
+.alike { margin-top: 28px; }
+.alike .section-head { margin-bottom: 14px; }
+.alike h2 { font-size: 20px; }
+.alike .cards.games { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+.alike .card :is(.card-about, .card-go) { display: none; }
 
 /* ----- the app: player ----- */
 
@@ -998,6 +1014,7 @@ input.text.invalid { border-color: var(--danger); }
   .atlas-count { grid-column: 1 / -1; margin-left: 0; }
 }
 @media (pointer: coarse) {
+  .by-mouse { display: none; }
   .toggle-chip { padding: 7px 12px; font-size: 13px; }
 }
 

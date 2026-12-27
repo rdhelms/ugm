@@ -54,7 +54,8 @@
 //             (the served medium that is the game's file), `name` (optional: the game's name, when it is not the medium's),
 //             `setup` (the name of the setup that plays it: the page gives the medium to each storage that the setup takes a
 //             game's file for, or, for a setup that takes a folder, the files of the medium, a .zip, just as when a person
-//             opens a copy of their own), `about` (what the game is and how it is played, in plain words), `command`
+//             opens a copy of their own), `about` (what the game is and how it is played, in plain words),
+//             `genres` and `players` (what it is like to play, genres.ts), `command`
 //             (when the setup runs one: the one that starts the game), `values` (optional: values for the setup's
 //             parameters, by name, in place of its first choices), `picture`: when in its run the picture is taken that
 //             the library shows of it (shot.ts; pictures.ts takes it), and `controls` (optional: the keys and buttons that
@@ -132,6 +133,7 @@ import { type Sets } from './sets.ts';
 import { unzipFile, zipNames } from './zip.ts';
 import { sha256 } from '../src/sha256.ts';
 import { formatRoot, parseRoot } from '../src/elaborate.ts';
+import { parsePlayed, type Played } from './genres.ts';
 import { parseLayout, type NamedLayout } from './layout.ts';
 import { parseShot, type Shot } from './shot.ts';
 
@@ -151,7 +153,7 @@ export type StorageSource = { file: string | null; made: string | null; served: 
 export type Conditions = { named: string[] | null; at: { offset: number; hex: string[] }[]; onDisc: { sector: number; offset: number; hex: string[] }[]; discHolds: string | null; zipHolds: string | null; bytes: number[] | null; atMost: number | null; holds: { hex: string; atLeast: number; range: [number, number] | null } | null; accesses: { opcodes: number[]; from: number; to: number; mask: number; atLeast: number } | null; uniform: { every: number; first: number } | null };
 export type RootRule = { root: string } & Conditions;
 export type Offered = { name: string; about: string; terms: string; from: string };
-export type ServedGame = { id: string; served: string; name: string; setup: string; about: string; command: string; values: Record<string, number>; picture: Shot; controls: NamedLayout | null };
+export type ServedGame = Played & { id: string; served: string; name: string; setup: string; about: string; command: string; values: Record<string, number>; picture: Shot; controls: NamedLayout | null };
 export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
 export type Parameter = { label: string; choices: [string, number][]; lighter: number[] };
 export type Blank = { about: string; bytes: number; at: { offset: number; hex: string }[] };
@@ -528,7 +530,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
   const games = Object.entries(obj(o.games ?? {}, 'games', Object.keys(o.games ?? {}))).map(([id, g]): ServedGame => {
     const at = `game ${id}`;
     if (!/^[a-z0-9_]+$/.test(id)) fail(`${at}: the id is not lowercase letters, digits and _`);
-    const x = obj(g, at, ['served', 'name', 'setup', 'about', 'command', 'values', 'picture', 'controls']);
+    const x = obj(g, at, ['served', 'name', 'setup', 'about', 'genres', 'players', 'command', 'values', 'picture', 'controls']);
     const medium = served[text(x.served, `${at}: served`)] ?? fail(`${at}: no served medium "${x.served}"`);
     const setup = setups.find((y) => y.name === x.setup) ?? fail(`${at}: no setup "${x.setup}"`);
     if (!takesFolder(setup) && filesForGame(setup).length === 0) fail(`${at}: the setup "${setup.name}" takes no game`);
@@ -536,7 +538,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
     if ((x.command !== undefined) !== (setup.command !== null)) fail(`${at}: it has a command exactly when its setup runs one`);
     const values = Object.fromEntries(Object.entries(obj(x.values ?? {}, `${at}: values`, Object.keys(setup.parameters))).map(([k, v]) =>
       [k, setup.parameters[k].choices.some((c) => c[1] === v) ? v as number : fail(`${at}: values: ${v} is not the value of a choice of ${k}`)]));
-    return { id, served: x.served as string, name: x.name === undefined ? medium.name : text(x.name, `${at}: name`), setup: setup.name, about: text(x.about, `${at}: about`),
+    return { id, served: x.served as string, name: x.name === undefined ? medium.name : text(x.name, `${at}: name`), setup: setup.name, about: text(x.about, `${at}: about`), ...parsePlayed(x, at, fail),
       command: x.command === undefined ? '' : text(x.command, `${at}: command`), values, picture: parseShot(x.picture, `${at}: picture`, fail),
       controls: x.controls === undefined ? null : parseLayout(x.controls, `${at}: controls`, fail) };
   });

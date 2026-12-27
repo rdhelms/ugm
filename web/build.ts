@@ -179,7 +179,7 @@ function claimsOf(dir: string) {
 }
 
 // What the library and the site's pages show of each machine.
-function listings(list: Machine[]): Listing[] {
+export function listings(list: Machine[]): Listing[] {
   const { machines: entries } = readCatalog();
   return list.map((m) => listingFor(m, entries.find((e) => e.id === m.name)));
 }
