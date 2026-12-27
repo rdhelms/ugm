@@ -4,6 +4,7 @@
 // to keep. It knows nothing about any particular machine: everything it does follows from `Session.info`.
 
 import { CHANGE_SECONDS, applyMod, carryState, editTarget, checkMod, fingerprint, parseTargetKey, placeValue, RULES_FILE, Search, expressionOf, byteOf, findWords, memoryBytes, readText, textsIn, setFound, setPlace, targetBytes, withRules, descriptionOf, eventsOf, recordingOf, type Description, type InputEvent, type Recording, decodeState, DescriptionError, elaborate, parseLenses, readContents, restore as restoreState, Session, sha256, targetKey, writeContents, type Contents, type Design, type Lenses, type Look, type Alphabet, type Found, type Mod, type Source, type Tier, type VideoFrame, type WordPlace } from '../src/index.ts';
+import { memoriesOf } from '../src/letters.ts';
 import { precompiled, programModule } from '../src/compile.ts';
 import { closures } from '../src/closure.ts';
 import { prepareWasm, usedModule, useModule, wasm, WasmMachine, wasmSupport } from '../src/wasm.ts';
@@ -1604,6 +1605,10 @@ async function handle(m: ToRunner): Promise<void> {
         return patch(m);
       case 'words':
         return words(m.words, m.known);
+      case 'letters': {
+        const memories = session ? memoriesOf(design!, session.machine) : [];
+        return send({ t: 'letters', of: m.of, memories }, memories.map((x) => x.bytes.buffer));
+      }
       case 'paint':
         notTogether();
         return void painter.start(m);

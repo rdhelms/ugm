@@ -69,7 +69,9 @@
 //             made until the person makes another; the page opens the root with the value chosen, as "name(TV = 1)",
 //             in place of any value the root itself gives that parameter; optionally "lighter": the values, of the
 //             choices, with which the machine is less work for the person's computer, each less than the one before it:
-//             the page offers the next of them when the computer cannot run the machine at its speed), and `storages`: for each
+//             the page offers the next of them when the computer cannot run the machine at its speed), `told_in_words` (optional:
+//             true when its games are read, such as a text adventure: the page then shows the words on the screen as text
+//             from the start, telling.ts), and `storages`: for each
 //             media storage it fills, by name, exactly one of
 //               file    a file's id: its content; with `entry`, the content of that entry of the file, a zip archive
 //               given   what the person gives, in plain words (such as "the cartridge's ROM file"): any file they
@@ -156,7 +158,7 @@ export type Conditions = { named: string[] | null; at: { offset: number; hex: st
 export type RootRule = { root: string } & Conditions;
 export type Offered = { name: string; about: string; terms: string; from: string };
 export type ServedGame = Played & { id: string; served: string; name: string; setup: string; about: string; command: string; values: Record<string, number>; picture: Shot; controls: NamedLayout | null };
-export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter> };
+export type Setup = { name: string; about: string; roots: string[]; command: string | null; storages: Record<string, StorageSource>; rootBy: RootRule[]; parameters: Record<string, Parameter>; toldInWords: boolean };
 export type Parameter = { label: string; choices: [string, number][]; lighter: number[] };
 export type Blank = { about: string; bytes: number; at: { offset: number; hex: string }[] };
 export type Setups = { machine: string; yieldsTo: string[]; files: Record<string, SetupFile>; upstream: Record<string, Upstream>; served: Record<string, Served>; made: Record<string, MadeFile>; blank: Blank | null; offered: Offered[]; games: ServedGame[]; setups: Setup[]; sets: Sets | null };
@@ -449,7 +451,7 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
   }
   if (!Array.isArray(o.setups) || o.setups.length === 0) fail('setups is not a non-empty list');
   const setups = (o.setups as unknown[]).map((s, i): Setup => {
-    const x = obj(s, `setup ${i}`, ['name', 'about', 'roots', 'command', 'storages', 'root_by', 'parameters']);
+    const x = obj(s, `setup ${i}`, ['name', 'about', 'roots', 'command', 'storages', 'root_by', 'parameters', 'told_in_words']);
     const roots = Array.isArray(x.roots) && x.roots.length > 0 ? x.roots.map((r) => text(r, `setup ${i}: a root`)) : fail(`setup ${i}: roots is not a non-empty list`);
     const storages: Record<string, StorageSource> = {};
     for (const [name, v] of Object.entries(obj(x.storages, `setup ${i}: storages`, Object.keys(x.storages ?? {})))) {
@@ -527,7 +529,8 @@ export function parseSetups(data: unknown, file: string, make: (module: string, 
       for (const n of lighter) if (n === choices[0][1] || !choices.some((c) => c[1] === n)) fail(`${at}: lighter: ${n} is not the value of a choice after the first`);
       parameters[name] = { label: text(y.label, `${at}: label`), choices, lighter };
     }
-    return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages, rootBy, parameters };
+    if (x.told_in_words !== undefined && x.told_in_words !== true) fail(`setup ${i}: told_in_words is there and not true`);
+    return { name: text(x.name, `setup ${i}: name`), about: text(x.about, `setup ${i}: about`), roots, command, storages, rootBy, parameters, toldInWords: x.told_in_words === true };
   });
   if (new Set(setups.map((x) => x.name)).size !== setups.length) fail('two setups have the same name');
   const games = Object.entries(obj(o.games ?? {}, 'games', Object.keys(o.games ?? {}))).map(([id, g]): ServedGame => {
