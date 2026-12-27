@@ -599,7 +599,7 @@ body.touch .pad-buttons:not([hidden]) { display: grid; grid-template-columns: re
 .pad-button.held { transform: scale(0.95); }
 .pad-buttons[data-count="1"] .pad-button { --width: 84px; height: 84px; }
 body.touch .pad-buttons:is([data-count="5"], [data-count="6"], [data-count="7"], [data-count="8"], [data-count="9"], [data-count="10"], [data-count="11"], [data-count="12"], [data-count="13"], [data-count="14"], [data-count="15"], [data-count="16"]) { gap: 8px; }
-.pad-buttons:is([data-count="5"], [data-count="6"], [data-count="7"], [data-count="8"], [data-count="9"], [data-count="10"], [data-count="11"], [data-count="12"], [data-count="13"], [data-count="14"], [data-count="15"], [data-count="16"]) .pad-button { --width: 50px; height: 44px; border-radius: 10px; font-size: 17px; }
+.pad-buttons:is([data-count="5"], [data-count="6"], [data-count="7"], [data-count="8"], [data-count="9"], [data-count="10"], [data-count="11"], [data-count="12"], [data-count="13"], [data-count="14"], [data-count="15"], [data-count="16"]) .pad-button { --width: min(50px, 13vw); height: 44px; border-radius: 10px; font-size: 17px; }
 /* A name in words: as large as its longest word (--letters) leaves it, down to 9px, below which that word is parted. */
 body.touch .pad-buttons:not([hidden]) .pad-button.wide { overflow: hidden; padding: 0 2px; font-size: clamp(9px, calc((var(--width) - 6px) / var(--letters) / 0.6), 13px); line-height: 1.1; text-align: center; overflow-wrap: anywhere; hyphens: auto; }
 

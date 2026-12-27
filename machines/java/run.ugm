@@ -1,0 +1,780 @@
+// Runs the words of `code`: calls, exceptions, the threads and the monitors that they hold.
+//
+// The frame of a method, from `fp` on: its locals, the first of them its arguments, which the caller left there; at `hp`, three
+// places of the machine's; and its stack. The first of the three has where the caller goes on (31..0) and its fp (63..32), the
+// second the caller's hp (31..0), the method (47..32) and whether the caller's instruction is to be carried out again (48), and the
+// third the object whose monitor a synchronized method holds.
+
+extend java {
+  reg pc: u32;
+  reg fp: u32;
+  reg hp: u32;
+  reg thread: u32;
+  reg slice: u8;
+  reg rest_until: u64;
+
+  // What comes before the next word:
+  reg extra: u2;
+  const FAULT: u2 = 1;            // the instruction before throws an exception
+  const CALL: u2 = 2;             // it calls a method of the library's, or runs a <clinit>
+  const ONCE: u2 = 3;             // `once` is carried out in the next one's place, for a class that is not ready yet
+  reg fault_kind: u32;
+  reg fault_value: u32;
+  reg call_method: u32;
+  reg call_base: u32;
+  reg call_again: u1;             // the instruction before is carried out again after it
+  reg once: u64;
+  reg raise_method: u32;
+
+  const F_NULL: u32 = 1;          // the exceptions, as ugm.Faults numbers them
+  const F_INDEX: u32 = 2;
+  const F_DIVIDE: u32 = 3;
+  const F_CAST: u32 = 4;
+  const F_SIZE: u32 = 5;
+  const F_STORE: u32 = 6;
+  const F_MEMORY: u32 = 7;
+  const F_DEEP: u32 = 8;
+  const F_MONITOR: u32 = 9;
+  const F_NO_CLASS: u32 = 10;
+  const F_NO_METHOD: u32 = 11;
+  const F_NO_FIELD: u32 = 12;
+  const F_ABSTRACT: u32 = 13;
+  const F_NEW: u32 = 14;
+  const F_INTERRUPTED: u32 = 15;
+  const F_LETTER: u32 = 16;
+  const F_CHANGED: u32 = 17;
+  const F_CLONE: u32 = 18;
+  const F_BOUNDS: u32 = 19;
+  const F_CLASS_START: u32 = 20;
+  const F_MACHINE: u32 = 99;
+  proc fault(kind: u32, value: u32) {
+    extra = FAULT;
+    fault_kind = kind;
+    fault_value = value;
+  }
+  proc retry() { pc = pc - 1; }
+
+  fn running() -> u32 { return zext(stack[hp + 1][47:32], 32); }
+  fn beyond_frame() -> u32 { return hp + zext(m_room[running()], 32); }
+
+  // ----- calls
+
+  proc enter(m: u32, base: u32, back: u32, again: u1) {
+    if m_run[m][57] == 1 {
+      if m_flags[m] & NATIVE != 0 { native(m, base); return; }
+      if m_code[m] == 0 { fault(F_ABSTRACT, zext(m_name[m], 32)); return; }
+      translate(m);
+    }
+    let r: u64 = m_run[m];
+    let h: u32 = base + zext(r[39:24], 32);
+    if h + zext(r[55:40], 32) + (m == raise_method ? 32 : 256) > (thread + 1) * FRAMES { fault(F_DEEP, 0); return; }
+    if r[56] == 1 {
+      if m_flags[m] & STATIC != 0 { mirror(zext(m_class[m], 32)); } else { made = stack[base][31:0]; }
+      lock(made);
+      if ok == 0 { return; }
+      stack[h + 2] = ref(made);
+    }
+    stack[h] = cat(fp, back);
+    stack[h + 1] = cat(15'd0, again, m[15:0], hp);
+    fp = base;
+    hp = h;
+    pc = zext(r[23:0], 32);
+  }
+  proc leave() {
+    let a: u64 = stack[hp];
+    pc = a[31:0];
+    fp = a[63:32];
+    hp = stack[hp + 1][31:0];
+  }
+  proc call_later(m: u32, base: u32, again: u1) {
+    extra = CALL;
+    call_method = m;
+    call_base = base;
+    call_again = again;
+  }
+
+  // The exception p, thrown by the word before pc, or by the one at pc if `again`.
+  proc throw(p: u32) {
+    var at_word: u32 = pc - 1;
+    let c: u32 = class_of(p);
+    for i: u32 in 0..FRAMES {
+      let m: u32 = running();
+      let from: u32 = m_catch_at[m];
+      for k: u32 in 0..65536 {
+        if k < zext(m_catch_n[m], 32) && at_word >= k_from[from + k] && at_word < k_to[from + k] {
+          if k_class[from + k] == 0 || is_a(c, zext(k_class[from + k], 32)) == 1 {
+            stack[hp + 3] = ref(p);
+            pc = k_goes[from + k];
+            return;
+          }
+        }
+      }
+      if m == 0 { end_thread(); return; }
+      if m_flags[m] & SYNCHRONIZED != 0 { unlock(stack[hp + 2][31:0]); }
+      if zext(m_name[m], 32) == N_CLINIT {
+        cl_state[zext(m_class[m], 32)] = BROKEN;
+        let again: u1 = stack[hp + 1][48];
+        leave();
+        if again == 1 { pc = pc + 1; }
+        // An Error goes on as it is, and an exception as this one.
+        fault(F_CLASS_START, zext(m_class[m], 32));
+        return;
+      }
+      let again: u1 = stack[hp + 1][48];
+      leave();
+      at_word = again == 1 ? pc : pc - 1;
+    }
+  }
+
+  // Makes class c ready: its <clinit> has run, or runs in this thread (`partial`). If not `ok`, the instruction is carried out again.
+  reg partial: u1;
+  proc init(c: u32) {
+    partial = 0;
+    need(c);
+    if ok == 0 || cl_state[c] == READY { return; }
+    for i: u32 in 0..256 {
+      var k: u32 = c;
+      for j: u32 in 0..256 { if cl_super[k] != 0 && cl_state[zext(cl_super[k], 32)] == LINKED { k = zext(cl_super[k], 32); } }
+      if cl_state[k] == STARTING {
+        if zext(cl_by[k], 32) == thread { partial = 1; return; }
+        ok = 0;
+        retry();
+        sleep(T_SLEEP, 0, now + zext(RATE / 1000, 64));
+        return;
+      }
+      if cl_state[k] == BROKEN { ok = 0; fault(F_NO_CLASS, zext(cl_name[k], 32)); return; }
+      own_method(k, N_CLINIT[15:0], N_NOTHING[15:0]);
+      if found == NONE {
+        cl_state[k] = READY;
+        if k == c { return; }
+      } else {
+        cl_state[k] = STARTING;
+        cl_by[k] = thread[7:0];
+        ok = 0;
+        retry();
+        call_later(found, beyond_frame(), 1);
+        return;
+      }
+    }
+  }
+
+  // ----- monitors
+
+  proc lock(p: u32) { // `ok`, or the thread waits, and the instruction is carried out again
+    let h: u32 = heap[p];
+    ok = 1;
+    if h[23:17] == 0 {
+      heap[p] = cat(h[31:24], 7'd1, thread[4:0], h[11:0]);
+    } else if zext(h[16:12], 32) == thread {
+      heap[p] = h + 0x20000;
+    } else {
+      ok = 0;
+      retry();
+      sleep(T_LOCK, p, 0);
+    }
+  }
+  proc unlock(p: u32) {
+    let h: u32 = heap[p];
+    if h[23:17] == 0 || zext(h[16:12], 32) != thread { fault(F_MONITOR, 0); } else { heap[p] = h - 0x20000; }
+  }
+
+  // ----- threads
+
+  mem th_state: u3[THREADS];
+  const T_NONE: u3 = 0;
+  const T_RUNS: u3 = 1;
+  const T_SLEEP: u3 = 2;          // until th_until
+  const T_WAIT: u3 = 3;           // for a notify of th_on, or until th_until, unless that is 0
+  const T_LOCK: u3 = 4;           // for the monitor of th_on, which its instruction then takes
+  const T_LOCK_AGAIN: u3 = 5;     // for the same, which it takes th_times
+  const T_EVENT: u3 = 6;          // for an event of the device
+  mem th_object: u32[THREADS];    // its java.lang.Thread
+  mem th_on: u32[THREADS];
+  mem th_times: u7[THREADS];
+  mem th_until: u64[THREADS];
+  mem th_since: u32[THREADS];     // waits since the so many-th wait
+  mem th_interrupted: u1[THREADS];
+  mem th_woken: u1[THREADS];      // it waited for an event as long as it wanted
+  mem th_pc: u32[THREADS];
+  mem th_fp: u32[THREADS];
+  mem th_hp: u32[THREADS];
+  reg waits: u32;
+
+  proc put_away() {
+    th_pc[thread] = pc;
+    th_fp[thread] = fp;
+    th_hp[thread] = hp;
+  }
+  proc sleep(state: u3, on: u32, until: u64) {
+    th_state[thread] = state;
+    th_on[thread] = on;
+    th_until[thread] = until;
+    th_since[thread] = waits;
+    waits = waits + 1;
+    choose();
+  }
+  proc end_thread() {
+    th_state[thread] = T_NONE;
+    th_object[thread] = 0;
+    choose();
+  }
+  // Another thread runs, or this one again, or none.
+  proc choose() {
+    if extra != 0 { return; }
+    put_away();
+    rest_until = 0xFFFFFFFFFFFFFFFF;
+    var any: u1 = 0;
+    for i: u32 in 1..THREADS + 1 {
+      let t: u32 = (thread + i) & (THREADS - 1);
+      let state: u3 = th_state[t];
+      var runs: u1 = state == T_RUNS;
+      var stopped: u1 = 0;         // by interrupt
+      if state != T_NONE { any = 1; }
+      if state == T_SLEEP || state == T_WAIT || state == T_EVENT {
+        let over: u1 = now >= th_until[t] && (state != T_WAIT || th_until[t] != 0);
+        if th_interrupted[t] == 1 && state != T_EVENT { stopped = 1; }
+        if stopped == 1 || over == 1 || (state == T_EVENT && event_on == 1) {
+          if state == T_WAIT { th_state[t] = T_LOCK_AGAIN; } else { runs = 1; }
+          if state == T_EVENT { th_woken[t] = over; }
+        } else if state != T_WAIT || th_until[t] != 0 {
+          if th_until[t] < rest_until { rest_until = th_until[t]; }
+        }
+      }
+      if th_state[t] == T_LOCK || th_state[t] == T_LOCK_AGAIN {
+        let h: u32 = heap[th_on[t]];
+        if h[23:17] == 0 {
+          runs = 1;
+          if th_state[t] == T_LOCK_AGAIN {
+            heap[th_on[t]] = cat(h[31:24], th_times[t], t[4:0], h[11:0]);
+            stopped = th_interrupted[t];
+          }
+        }
+      }
+      if runs == 1 {
+        th_state[t] = T_RUNS;
+        th_on[t] = 0;
+        thread = t;
+        pc = th_pc[t];
+        fp = th_fp[t];
+        hp = th_hp[t];
+        doing = RUN;
+        slice = 1;
+        if stopped == 1 {
+          th_interrupted[t] = 0;
+          fault(F_INTERRUPTED, 0);
+        }
+        return;
+      }
+    }
+    doing = any == 1 ? REST : ENDED;
+  }
+  // A thread that begins at word `first`, with the object p.
+  proc make_thread(p: u32, first: u32) {
+    ok = 0;
+    for t: u32 in 0..THREADS {
+      if ok == 0 && th_state[t] == T_NONE {
+        ok = 1;
+        let f: u32 = t * FRAMES;
+        th_state[t] = T_RUNS;
+        th_object[t] = p;
+        th_interrupted[t] = 0;
+        th_on[t] = 0;
+        th_pc[t] = first;
+        th_fp[t] = f;
+        th_hp[t] = f + 4;
+        for i: u32 in 0..32 { stack[f + i] = 0; }
+        stack[f] = ref(p);
+        if p != 0 { heap[p + 1] = t + 1; }
+      }
+    }
+  }
+
+  // ----- the start
+
+  proc begin() {
+    for i: u32 in 0..202 { bytes[i] = JAVA_NAMES[i]; }
+    bytes_n = 0;
+    for i: u32 in 0..JAVA_NAME_N {
+      let n: u32 = zext(JAVA_NAME_LENGTHS[i], 32);
+      intern(bytes_n, n);
+      bytes_n = bytes_n + n + 1;
+      if i < 14 { class_named(i + 1); }
+    }
+    read_directory(0, library_n);
+    read_directory(1, archive_n);
+    static_n = 1;
+    method_n = 1;
+    field_n = 1;
+    m_room[0] = 8;
+    free_at = 2;
+    free_end = 2;
+    heap[3] = HEAP - 2;
+    code[0] = zext(W_END, 64);
+    code[1] = zext(W_BOOT, 64);
+    code[2] = zext(W_END, 64);
+    code[3] = zext(W_BEGIN, 64);
+    code[4] = zext(W_END, 64);
+    code_n = 5;
+    pc = 1;
+    fp = 0;
+    hp = 4;
+    th_state[0] = T_RUNS;
+    doing = RUN;
+  }
+  proc boot() {
+    need(OBJECT);
+    if ok == 1 { need(STRING); }
+    if ok == 1 { need(CLASS_CLASS); }
+    if ok == 1 { init(FAULTS); }
+    if ok == 1 { init(THREAD_CLASS); }
+    if ok == 1 { init(MACHINE); }
+    if ok == 0 { return; }
+    for i: u32 in 0..65536 {
+      if i < zext(cl_method_n[FAULTS], 32) && zext(m_name[cl_method_at[FAULTS] + i], 32) == N_RAISE { raise_method = cl_method_at[FAULTS] + i; }
+    }
+    make(THREAD_CLASS, cl_size[THREAD_CLASS]);
+    th_object[0] = made;
+    heap[made + 1] = 1;
+    own_method(MACHINE, N_START[15:0], N_NOTHING[15:0]);
+    call_later(found, beyond_frame(), 0);
+  }
+
+  // ----- the instructions
+
+  proc set(a: u32, v: u64) { stack[a] = v; }
+  proc set_int(a: u32, v: u32) { stack[a] = zext(v, 64); }
+
+  fn divided(a: u32, b: u32) -> u32 {
+    let q: u32 = (a[31] == 1 ? 0 - a : a) / (b[31] == 1 ? 0 - b : b);
+    return a[31] != b[31] ? 0 - q : q;
+  }
+  fn left_over(a: u32, b: u32) -> u32 {
+    let r: u32 = (a[31] == 1 ? 0 - a : a) % (b[31] == 1 ? 0 - b : b);
+    return a[31] == 1 ? 0 - r : r;
+  }
+  fn divided_long(a: u64, b: u64) -> u64 {
+    let q: u64 = (a[63] == 1 ? 0 - a : a) / (b[63] == 1 ? 0 - b : b);
+    return a[63] != b[63] ? 0 - q : q;
+  }
+  fn left_over_long(a: u64, b: u64) -> u64 {
+    let r: u64 = (a[63] == 1 ? 0 - a : a) % (b[63] == 1 ? 0 - b : b);
+    return a[63] == 1 ? 0 - r : r;
+  }
+  fn as_int(a: u64) -> u32 { // the nearest one towards 0, of all that there are
+    if f64_nan(a) == 1 { return 0; }
+    if f64_fits(a, 0, 1) == 0 { return a[63] == 1 ? 0x80000000 : 0x7FFFFFFF; }
+    let v: u32 = f64_int(a)[31:0];
+    return a[63] == 1 ? 0 - v : v;
+  }
+  fn as_long(a: u64) -> u64 {
+    if f64_nan(a) == 1 { return 0; }
+    if f64_fits(a, 1, 1) == 0 { return a[63] == 1 ? 0x8000000000000000 : 0x7FFFFFFFFFFFFFFF; }
+    let v: u64 = f64_int(a);
+    return a[63] == 1 ? 0 - v : v;
+  }
+  fn from_long(a: u64) -> u64 { return f64_from_int(a[63], a[63] == 1 ? 0 - a : a); }
+  fn float_of_long(a: u64) -> u32 { return f32_from_int(a[63], a[63] == 1 ? 0 - a : a); }
+  fn float_of_int(v: u32) -> u32 { return f32_from_int(v[31], zext(v[31] == 1 ? 0 - v : v, 64)); }
+  fn order(less: u1, same: u1) -> u32 { return less == 1 ? 0xFFFFFFFF : (same == 1 ? 0 : 1); }
+  fn order_real(a: u64, b: u64, wide: u1, odd: u32) -> u32 { // odd: what it is when one of them is no number
+    if wide == 1 { return f64_nan(a) || f64_nan(b) ? odd : order(f64_lt(a, b), f64_eq(a, b)); }
+    return f32_nan(a[31:0]) || f32_nan(b[31:0]) ? odd : order(f32_lt(a[31:0], b[31:0]), f32_eq(a[31:0], b[31:0]));
+  }
+
+  // What constant k of the pool names, for the class whose method runs.
+  proc member(k: u32) { // its class: `class`
+    class_by_name(member_class(0, k));
+  }
+  proc quick(w: u64) { // the instruction knows now what it needs
+    if partial == 1 {
+      once = w;
+      extra = ONCE;
+      partial = 0;
+    } else {
+      code[pc - 1] = w;
+    }
+    retry();
+  }
+  proc resolve(op: u8, low: u32, k: u32) {
+    let base: u32 = cl_pool[zext(m_class[running()], 32)];
+    let q: u32 = pool[k];
+    let i: u32 = k - base;
+    partial = 0;
+    if op == W_CONSTANT {
+      if bytes[q] == 8 {
+        let s: u32 = pool[base + two(q + 1)];
+        text_of(sym_at[s], zext(sym_n[s], 32));
+        intern_text();
+      } else {
+        class_by_name(pool[base + two(q + 1)]);
+        mirror(class);
+      }
+      if made == 0 { fault(F_MEMORY, 0); return; }
+      quick(cat(made, low[31:8], W_REF));
+      return;
+    }
+    if op == 187 || op == 189 || op == 192 || op == 193 || op == 197 {
+      class_by_name(pool[base + two(q + 1)]);
+      let c: u32 = class;
+      // What is under its arrays is needed, too.
+      var e: u32 = c;
+      for j: u32 in 0..256 { if cl_elem[e] != 0 { e = zext(cl_elem[e], 32); } }
+      if op == 187 { init(c); } else { need(e); }
+      if ok == 0 { return; }
+      match op {
+        187 => {
+          if cl_flags[c] & (INTERFACE | ABSTRACT) != 0 { fault(F_NEW, c); return; }
+          quick(cat(c, low[31:8], W_NEW));
+        }
+        189 => { array_of(c); quick(cat(class, low[31:8], W_NEW_ARRAY)); }
+        192 => { quick(cat(c, low[31:8], W_CAST)); }
+        193 => { quick(cat(c, low[31:8], W_IS)); }
+        _ => { quick(cat(c, low[31:8], W_NEW_ARRAYS)); }
+      }
+      return;
+    }
+    class_by_name(member_class(base, i));
+    let c: u32 = class;
+    if cl_array[c] == 0 { need(c); if ok == 0 { return; } }
+    let name: u32 = member_name(base, i);
+    let type: u32 = member_type(base, i);
+    if op <= 181 {
+      field_named(c, name[15:0], type[15:0]);
+      if found == NONE { fault(F_NO_FIELD, name); return; }
+      let f: u32 = found;
+      let still: u1 = f_flags[f] & STATIC != 0;
+      if still != (op <= 179 ? 1 : 0) { fault(F_CHANGED, c); return; }
+      if still == 1 { init(zext(f_class[f], 32)); if ok == 0 { return; } }
+      let wide: u1 = is_wide(type);
+      var to: u8 = 0;
+      match op {
+        178 => { to = W_GET_STATIC; }
+        179 => { to = W_PUT_STATIC; }
+        180 => { to = is_ref(type) == 1 ? W_GET_REF : (wide == 1 ? W_GET_WIDE : W_GET); }
+        _ => { to = wide == 1 ? W_PUT_WIDE : W_PUT; }
+      }
+      quick(cat(zext(f_at[f], 32), low[31:8], to));
+      return;
+    }
+    method_named(c, name[15:0], type[15:0]);
+    if found == NONE { fault(F_NO_METHOD, name); return; }
+    let m: u32 = found;
+    if (m_flags[m] & STATIC != 0) != (op == 184) { fault(F_CHANGED, c); return; }
+    if op == 184 {
+      init(zext(m_class[m], 32));
+      if ok == 0 { return; }
+      quick(cat(m, low[31:8], W_CALL_STATIC));
+    } else if op == 183 || (cl_flags[zext(m_class[m], 32)] & INTERFACE == 0 && m_flags[m] & (PRIVATE | FINAL) != 0) {
+      quick(cat(m, low[31:8], W_CALL));
+    } else if cl_flags[zext(m_class[m], 32)] & INTERFACE != 0 {
+      quick(cat(m, low[31:8], W_CALL_INTERFACE));
+    } else {
+      quick(cat(zext(m_place[m], 32), low[31:8], W_CALL_VIRTUAL));
+    }
+  }
+
+  // The method of an object's class for one of an interface, as found before.
+  mem last_for: u32[4096];
+  mem last_found: u16[4096];
+  proc call_interface(m: u32, base: u32) {
+    let p: u32 = stack[base][31:0];
+    if p == 0 { fault(F_NULL, 0); return; }
+    let c: u32 = class_of(p);
+    let key: u32 = cat(c[15:0], m[15:0]);
+    let k: u12 = m[11:0] ^ cat(c[5:0], c[11:6]);
+    if last_for[k] != key {
+      method_named(c, m_name[m], m_type[m]);
+      if found == NONE || m_flags[found] & ABSTRACT != 0 { fault(F_ABSTRACT, zext(m_name[m], 32)); return; }
+      last_for[k] = key;
+      last_found[k] = found[15:0];
+    }
+    enter(zext(last_found[k], 32), base, pc, 0);
+  }
+
+  proc new_object(to: u32, c: u32) {
+    make(c, cl_size[c]);
+    if made == 0 { fault(F_MEMORY, 0); } else { stack[to] = ref(made); }
+  }
+  proc new_array(to: u32, c: u32, n: u32) {
+    if n[31] == 1 { fault(F_SIZE, n); return; }
+    make_array(c, n);
+    if made == 0 { fault(F_MEMORY, 0); } else { stack[to] = ref(made); }
+  }
+  // Arrays in arrays: their lengths are in `at0` and the places after it, n of them.
+  proc new_arrays(at0: u32, n: u32, c0: u32) {
+    for i: u32 in 0..256 { if i < n && stack[at0 + i][31] == 1 { fault(F_SIZE, stack[at0 + i][31:0]); return; } }
+    var c: u32 = c0;
+    make_array(c, stack[at0][31:0]);
+    if made == 0 { fault(F_MEMORY, 0); return; }
+    let whole: u32 = made;
+    kept[1] = whole;
+    var all: u32 = 1;                // how many arrays there are of the size before
+    for level: u32 in 1..256 {
+      if level < n && made != 0 {
+        all = all * stack[at0 + level - 1][31:0];
+        c = zext(cl_elem[c], 32);
+        for i: u32 in 0..HEAP {
+          if i < all && made != 0 {
+            make_array(c, stack[at0 + level][31:0]);
+            if made != 0 {
+              // Where it goes: the digits of i are the numbers of the elements on the way there.
+              var p: u32 = whole;
+              var left: u32 = i;
+              var each: u32 = all;
+              for j: u32 in 0..256 {
+                if j < level {
+                  each = each / stack[at0 + j][31:0];
+                  let k: u32 = p + 2 + left / each;
+                  left = left % each;
+                  if j + 1 == level { heap[k] = made; } else { p = heap[k]; }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    kept[1] = 0;
+    if made == 0 { fault(F_MEMORY, 0); } else { stack[at0] = ref(whole); }
+  }
+
+  proc special() {
+    if extra == FAULT {
+      extra = 0;
+      let to: u32 = beyond_frame();
+      stack[to] = zext(fault_kind, 64);
+      stack[to + 1] = zext(fault_value, 64);
+      enter(raise_method, to, pc, 0);
+    } else {
+      extra = 0;
+      enter(call_method, call_base, pc, call_again);
+    }
+  }
+
+  // An element of an array: where it is, or an exception.
+  reg spot: u32;
+  proc element(p: u32, i: u32) {
+    ok = 0;
+    if p == 0 { fault(F_NULL, 0); }
+    else if i >= heap[p + 1] { fault(F_INDEX, i); }
+    else { ok = 1; }
+  }
+
+  proc run() {
+    if extra == FAULT || extra == CALL {
+      special();
+    } else {
+      word(extra == ONCE ? once : code[pc]);
+    }
+  }
+  proc word(w: u64) {
+    extra = 0;
+    let op: u8 = w[7:0];
+    let a: u32 = fp + zext(w[19:8], 32);
+    let c: u32 = w[63:32];
+    let y: u64 = stack[fp + zext(w[31:20], 32)];
+    let z: u64 = stack[fp + zext(w[43:32], 32)];
+    let y4: u32 = y[31:0];
+    let z4: u32 = z[31:0];
+    pc = pc + 1;
+    match op {
+      W_MOVE => { set(a, y); }
+      W_INT => { set_int(a, c); }
+      W_LONG => { set(a, sext(c, 64)); }
+      W_NEXT => { set(a, code[pc]); pc = pc + 1; }
+      W_REF => { set(a, ref(c)); }
+
+      46 | 48 => { element(y4, z4); if ok == 1 { set_int(a, heap[y4 + 2 + z4]); } }
+      50 => { element(y4, z4); if ok == 1 { set(a, ref(heap[y4 + 2 + z4])); } }
+      47 | 49 => { element(y4, z4); if ok == 1 { set(a, cat(heap[y4 + 3 + z4 * 2], heap[y4 + 2 + z4 * 2])); } }
+      51 => { element(y4, z4); if ok == 1 { set_int(a, sext(byte_at(y4, z4), 32)); } }
+      52 => { element(y4, z4); if ok == 1 { set_int(a, zext(half_at(y4, z4), 32)); } }
+      53 => { element(y4, z4); if ok == 1 { set_int(a, sext(half_at(y4, z4), 32)); } }
+      79 | 81 => {
+        let p: u32 = stack[a][31:0];
+        element(p, y4);
+        if ok == 1 { heap[p + 2 + y4] = z4; }
+      }
+      83 => {
+        let p: u32 = stack[a][31:0];
+        element(p, y4);
+        if ok == 1 {
+          let e: u32 = zext(cl_elem[class_of(p)], 32);
+          if z4 != 0 && e != OBJECT && class_of(z4) != e && is_a(class_of(z4), e) == 0 { fault(F_STORE, class_of(z4)); }
+          else { heap[p + 2 + y4] = z4; }
+        }
+      }
+      80 | 82 => {
+        let p: u32 = stack[a][31:0];
+        element(p, y4);
+        if ok == 1 {
+          heap[p + 2 + y4 * 2] = z4;
+          heap[p + 3 + y4 * 2] = z[63:32];
+        }
+      }
+      84 => {
+        let p: u32 = stack[a][31:0];
+        element(p, y4);
+        if ok == 1 { put_byte_at(p, y4, zext(class_of(p), 32) == 4 ? z4[7:0] & 1 : z4[7:0]); }
+      }
+      85 | 86 => {
+        let p: u32 = stack[a][31:0];
+        element(p, y4);
+        if ok == 1 { put_half_at(p, y4, z4[15:0]); }
+      }
+
+      W_ADD => { set_int(a, y4 + c); }
+      W_MUL => { set_int(a, y4 * c); }
+      W_DIV => { set_int(a, divided(y4, c)); }
+      W_REM => { set_int(a, left_over(y4, c)); }
+      W_AND => { set_int(a, y4 & c); }
+      W_OR => { set_int(a, y4 | c); }
+      W_XOR => { set_int(a, y4 ^ c); }
+      W_SHL => { set_int(a, y4 << c[4:0]); }
+      W_SHR => { set_int(a, sar(y4, c[4:0])); }
+      W_USHR => { set_int(a, y4 >> c[4:0]); }
+      96 => { set_int(a, y4 + z4); }
+      97 => { set(a, y + z); }
+      98 => { set_int(a, f32_add(y4, z4)); }
+      99 => { set(a, f64_add(y, z)); }
+      100 => { set_int(a, y4 - z4); }
+      101 => { set(a, y - z); }
+      102 => { set_int(a, f32_add(y4, f32_neg(z4))); }
+      103 => { set(a, f64_add(y, f64_neg(z))); }
+      104 => { set_int(a, y4 * z4); }
+      105 => { set(a, y * z); }
+      106 => { set_int(a, f32_mul(y4, z4)); }
+      107 => { set(a, f64_mul(y, z)); }
+      108 => { if z4 == 0 { fault(F_DIVIDE, 0); } else { set_int(a, divided(y4, z4)); } }
+      109 => { if z == 0 { fault(F_DIVIDE, 0); } else { set(a, divided_long(y, z)); } }
+      110 => { set_int(a, f32_div(y4, z4)); }
+      111 => { set(a, f64_div(y, z)); }
+      112 => { if z4 == 0 { fault(F_DIVIDE, 0); } else { set_int(a, left_over(y4, z4)); } }
+      113 => { if z == 0 { fault(F_DIVIDE, 0); } else { set(a, left_over_long(y, z)); } }
+      114 => { set_int(a, f32_from_f64(f64_fmod(f64_from_f32(y4), f64_from_f32(z4)))); }
+      115 => { set(a, f64_fmod(y, z)); }
+      116 => { set_int(a, 0 - y4); }
+      117 => { set(a, 0 - y); }
+      118 => { set_int(a, f32_neg(y4)); }
+      119 => { set(a, f64_neg(y)); }
+      120 => { set_int(a, y4 << z4[4:0]); }
+      121 => { set(a, y << z4[5:0]); }
+      122 => { set_int(a, sar(y4, z4[4:0])); }
+      123 => { set(a, sar(y, z4[5:0])); }
+      124 => { set_int(a, y4 >> z4[4:0]); }
+      125 => { set(a, y >> z4[5:0]); }
+      126 => { set_int(a, y4 & z4); }
+      127 => { set(a, y & z); }
+      128 => { set_int(a, y4 | z4); }
+      129 => { set(a, y | z); }
+      130 => { set_int(a, y4 ^ z4); }
+      131 => { set(a, y ^ z); }
+
+      133 => { set(a, sext(y4, 64)); }
+      134 => { set_int(a, float_of_int(y4)); }
+      135 => { set(a, f64_from_i32(y4)); }
+      136 => { set_int(a, y4); }
+      137 => { set_int(a, float_of_long(y)); }
+      138 => { set(a, from_long(y)); }
+      139 => { set_int(a, as_int(f64_from_f32(y4))); }
+      140 => { set(a, as_long(f64_from_f32(y4))); }
+      141 => { set(a, f64_from_f32(y4)); }
+      142 => { set_int(a, as_int(y)); }
+      143 => { set(a, as_long(y)); }
+      144 => { set_int(a, f32_from_f64(y)); }
+      145 => { set_int(a, sext(y4[7:0], 32)); }
+      146 => { set_int(a, zext(y4[15:0], 32)); }
+      147 => { set_int(a, sext(y4[15:0], 32)); }
+      148 => { set_int(a, order(slt(y, z), y == z)); }
+      149 | 150 => { set_int(a, order_real(y, z, 0, op == 149 ? 0xFFFFFFFF : 1)); }
+      151 | 152 => { set_int(a, order_real(y, z, 1, op == 151 ? 0xFFFFFFFF : 1)); }
+
+      W_IF | 31 | 32 | 33 | 34 | 35 => {
+        let x: u32 = stack[a][31:0];
+        let n: u32 = sext(cat(w[63:56], w[31:20]), 32);
+        if compares(op - W_IF, x, n) == 1 { pc = zext(w[55:32], 32); }
+      }
+      159 | 160 | 161 | 162 | 163 | 164 => { if compares(op - 159, stack[a][31:0], y4) == 1 { pc = zext(w[55:32], 32); } }
+      167 => { pc = zext(w[55:32], 32); }
+      170 => {
+        let i: u32 = stack[a][31:0] - c;
+        let n: u32 = code[pc][63:32];
+        pc = pc + 1 + (i < n ? i : n);
+      }
+      171 => {
+        // The numbers rise: half of those that are left go at a time.
+        let v: u32 = stack[a][31:0];
+        var low: u32 = 0;
+        var high: u32 = c;
+        for i: u32 in 0..16 {
+          if low < high {
+            let mid: u32 = (low + high) >> 1;
+            if slt(code[pc + mid][63:32], v) == 1 { low = mid + 1; } else { high = mid; }
+          }
+        }
+        pc = pc + c + (low < c && code[pc + low][63:32] == v ? low : c);
+      }
+
+      W_GET => { if y4 == 0 { fault(F_NULL, 0); } else { set_int(a, heap[y4 + c]); } }
+      W_GET_REF => { if y4 == 0 { fault(F_NULL, 0); } else { set(a, ref(heap[y4 + c])); } }
+      W_GET_WIDE => { if y4 == 0 { fault(F_NULL, 0); } else { set(a, cat(heap[y4 + c + 1], heap[y4 + c])); } }
+      W_PUT => { let p: u32 = stack[a][31:0]; if p == 0 { fault(F_NULL, 0); } else { heap[p + c] = y4; } }
+      W_PUT_WIDE => {
+        let p: u32 = stack[a][31:0];
+        if p == 0 { fault(F_NULL, 0); } else { heap[p + c] = y4; heap[p + c + 1] = y[63:32]; }
+      }
+      W_GET_STATIC => { set(a, statics[c]); }
+      W_PUT_STATIC => { statics[c] = stack[a]; }
+
+      W_CALL_STATIC => { enter(c, a, pc, 0); }
+      W_CALL => { if stack[a][31:0] == 0 { fault(F_NULL, 0); } else { enter(c, a, pc, 0); } }
+      W_CALL_VIRTUAL => {
+        let p: u32 = stack[a][31:0];
+        if p == 0 { fault(F_NULL, 0); } else { enter(zext(methods[cl_table[class_of(p)] + c], 32), a, pc, 0); }
+      }
+      W_CALL_INTERFACE => { call_interface(c, a); }
+      W_GIVE => { let v: u64 = stack[a]; let to: u32 = fp; leave(); stack[to] = v; }
+      W_LEAVE => { leave(); }
+      W_GIVE_HELD => { let v: u64 = stack[a]; let to: u32 = fp; unlock(stack[hp + 2][31:0]); leave(); stack[to] = v; }
+      W_LEAVE_HELD => { unlock(stack[hp + 2][31:0]); leave(); }
+      W_LEAVE_CLASS => { cl_state[zext(m_class[running()], 32)] = READY; leave(); }
+
+      W_NEW => { new_object(a, c); }
+      W_NEW_ARRAY => { new_array(a, c, y4); }
+      W_NEW_ARRAYS => { new_arrays(a, zext(w[31:20], 32), c); }
+      190 => { if y4 == 0 { fault(F_NULL, 0); } else { set_int(a, heap[y4 + 1]); } }
+      W_CAST => { if y4 != 0 && class_of(y4) != c && is_a(class_of(y4), c) == 0 { fault(F_CAST, class_of(y4)); } else { set(a, y); } }
+      W_IS => { set_int(a, y4 != 0 && is_a(class_of(y4), c) == 1 ? 1 : 0); }
+      191 => {
+        let p: u32 = stack[a][31:0];
+        if c != 0 { fault(F_MACHINE, 0); } else if p == 0 { fault(F_NULL, 0); } else { throw(p); }
+      }
+      194 => { let p: u32 = stack[a][31:0]; if p == 0 { fault(F_NULL, 0); } else { lock(p); } }
+      195 => { let p: u32 = stack[a][31:0]; if p == 0 { fault(F_NULL, 0); } else { unlock(p); } }
+
+      W_CONSTANT | 178 | 179 | 180 | 181 | 182 | 183 | 184 | 185 | 187 | 189 | 192 | 193 | 197 => { resolve(op, w[31:0], c); }
+      W_BOOT => { boot(); }
+      W_BEGIN => {
+        method_by_name(THREAD_CLASS, N_BEGUN);
+        stack[beyond_frame()] = stack[fp];
+        call_later(found, beyond_frame(), 0);
+      }
+      W_END => { end_thread(); }
+      _ => { fault(F_MACHINE, 0); }
+    }
+  }
+  proc method_by_name(c: u32, name: u32) {
+    found = NONE;
+    for i: u32 in 0..65536 { if i < zext(cl_method_n[c], 32) && zext(m_name[cl_method_at[c] + i], 32) == name { found = cl_method_at[c] + i; } }
+  }
+  fn compares(which: u8, a: u32, b: u32) -> u1 {
+    match which {
+      0 => { return a == b; }
+      1 => { return a != b; }
+      2 => { return slt(a, b); }
+      3 => { return sge(a, b); }
+      4 => { return sgt(a, b); }
+      _ => { return sle(a, b); }
+    }
+  }
+}

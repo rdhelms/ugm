@@ -1,0 +1,661 @@
+// Turns the instructions of a Java method into words of `code`. A word has its operation in bits 7..0; the place in the frame that
+// it writes, or reads first, in 19..8; another place in 31..20; and in 63..32 a third place, a number, or the word that it goes to
+// (55..32). An operation that does what one instruction does has that instruction's number, and the others these:
+const W_END: u8 = 0;             // the thread is over
+const W_MOVE: u8 = 1;
+const W_INT: u8 = 2;             // a number of 32 bits
+const W_LONG: u8 = 3;            // one of 64 bits, with the sign of the 32 here
+const W_NEXT: u8 = 4;            // the next word
+const W_REF: u8 = 5;             // the address of an object
+const W_BOOT: u8 = 6;            // the machine starts,
+const W_BEGIN: u8 = 7;           // or a thread
+const W_ADD: u8 = 10;            // with a number in 63..32: + * / % & | ^ << >> >>>
+const W_MUL: u8 = 11;
+const W_DIV: u8 = 12;
+const W_REM: u8 = 13;
+const W_AND: u8 = 14;
+const W_OR: u8 = 15;
+const W_XOR: u8 = 16;
+const W_SHL: u8 = 17;
+const W_SHR: u8 = 18;
+const W_USHR: u8 = 19;
+const W_GET: u8 = 20;            // a field of an object: of 32 bits, a reference, or of 64 bits
+const W_GET_REF: u8 = 21;
+const W_GET_WIDE: u8 = 22;
+const W_PUT: u8 = 23;
+const W_PUT_WIDE: u8 = 24;
+const W_GET_STATIC: u8 = 25;
+const W_PUT_STATIC: u8 = 26;
+const W_IF: u8 = 30;             // and the 5 after it: compares with a number, in 63..56 and 31..20: = != < >= > <=
+const W_CALL_STATIC: u8 = 40;
+const W_CALL: u8 = 41;           // a method that is known, of an object
+const W_CALL_VIRTUAL: u8 = 42;   // the one in a place of the object's table
+const W_CALL_INTERFACE: u8 = 43;
+const W_GIVE: u8 = 54;           // a value comes back,
+const W_LEAVE: u8 = 55;          // or none
+const W_GIVE_HELD: u8 = 56;      // and a monitor is left
+const W_LEAVE_HELD: u8 = 57;
+const W_LEAVE_CLASS: u8 = 58;    // from <clinit>
+const W_NEW: u8 = 60;
+const W_NEW_ARRAY: u8 = 61;
+const W_NEW_ARRAYS: u8 = 62;
+const W_CAST: u8 = 63;
+const W_IS: u8 = 64;
+const W_CONSTANT: u8 = 70;       // a text or a class, still to be made
+
+// How long an instruction is, how many places it takes from the stack, and what it leaves there: 0 nothing, 1 a value of 32 bits or
+// a reference, 2 one of 64 bits. 0 for those that code.ugm looks at more closely.
+const JAVA_LONG: u8[256] = [
+  1; 16, 2, 3, 2, 3, 3, 2; 5, 1; 28, 2; 5, 1; 73, 3, 1; 20, 3; 16, 2, 0, 0, 1; 6, 3; 7, 5, 5, 3, 2, 3, 1, 1, 3, 3, 1, 1, 0,
+  4, 3, 3, 5, 5, 1; 54
+];
+const JAVA_TAKES: u8[256] = [
+  0; 46, 2; 8, 1, 2, 1, 2, 1; 5, 2; 4, 1; 4, 2; 4, 1; 4, 3, 4, 3, 4, 3; 4, 1, 2, 0; 7, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4, 2, 4,
+  2, 4, 2, 4, 2, 4, 2, 4, 1, 2, 1, 2, 2, 3, 2, 3, 2, 3, 2, 4, 2, 4, 2, 4, 0, 1; 3, 2; 3, 1; 3, 2; 3, 1; 3, 4, 2, 2, 4, 4, 1;
+  6, 2; 8, 0; 5, 1, 2, 1, 2, 1, 0; 11, 1; 8, 0, 0, 1, 1, 0; 56
+];
+const JAVA_LEAVES: u8[256] = [
+  0, 1; 8, 2, 2, 1; 3, 2, 2, 1; 4, 2, 1, 2, 1, 2, 1; 5, 2; 4, 1; 4, 2; 4, 1; 5, 2, 1, 2, 1; 4, 0; 42, 1, 2, 1, 2, 1, 2, 1,
+  2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 0, 2, 1, 2, 1, 1, 2, 1, 2, 2, 1, 2,
+  1; 9, 0; 34, 1; 4, 0, 1, 1, 0; 62
+];
+
+extend java {
+  mem code: u64[1 << CODE];
+  reg code_n: u32;
+
+  // What is caught: the words from .. to - 1, by the word `goes`, when it is of class `class` (0: whatever it is).
+  mem k_from: u32[16384];
+  mem k_to: u32[16384];
+  mem k_goes: u32[16384];
+  mem k_class: u16[16384];
+  reg catch_n: u32;
+
+  // ----- first, how deep the stack is at each instruction that can be reached
+
+  // 7..0 one more than its depth, 8 whether it is come to from elsewhere, 9 whether it is looked at; and 31..10 which of the lowest
+  // places have a value of 64 bits. After that, the word that it became.
+  mem way: u32[65536];
+  mem branches: u16[8192];         // where to look on
+  reg branch_n: u32;
+  reg depth: u32;
+  reg wides: u32;
+  reg body: u32;                   // the method's first instruction, in `bytes`
+  reg slot0: u32;                  // the place of the lowest value of the stack
+  proc reach(p: u32) {
+    if way[p] == 0 {
+      way[p] = cat(wides[21:0], 10'd256) | (depth + 1);
+      if branch_n < 8192 { branches[branch_n] = p[15:0]; branch_n = branch_n + 1; }
+    } else {
+      way[p] = way[p] | 256;
+    }
+  }
+  proc drop(n: u32) {
+    depth = depth - n;
+    if depth < 22 { wides = wides & ((32'd1 << depth) - 1); }
+  }
+  proc grow(what: u8) {
+    if what == 2 {
+      if depth < 22 { wides = wides | (32'd1 << depth); }
+      depth = depth + 2;
+    } else {
+      depth = depth + zext(what, 32);
+    }
+  }
+  fn leaves(first: u8) -> u8 { return first == 86 ? 0 : (first == 74 || first == 68 ? 2 : 1); }
+  fn byte_word(p: u32) -> u32 { return sext(cat(bytes[body + p], bytes[body + p + 1]), 32); }
+  fn padded(p: u32) -> u32 { return body + ((p + 4) & 0xFFFFFFFC); }
+  // The next instruction after that at p.
+  fn after(p: u32) -> u32 {
+    let op: u8 = bytes[body + p];
+    match op {
+      170 => { let q: u32 = padded(p); return q - body + 12 + (four(q + 8) - four(q + 4) + 1) * 4; }
+      171 => { let q: u32 = padded(p); return q - body + 8 + four(q + 4) * 8; }
+      196 => { return p + (bytes[body + p + 1] == 132 ? 6 : 4); }
+      _ => { return p + zext(JAVA_LONG[zext(op, 32)], 32); }
+    }
+  }
+  // The name and type of the field or method that constant k is of, and the constant of its class.
+  fn member_type(base: u32, k: u32) -> u32 { return pool[base + two(pool[base + two(pool[base + k] + 3)] + 3)]; }
+  fn member_name(base: u32, k: u32) -> u32 { return pool[base + two(pool[base + two(pool[base + k] + 3)] + 1)]; }
+  fn member_class(base: u32, k: u32) -> u32 { return pool[base + two(pool[base + two(pool[base + k] + 1)] + 1)]; }
+
+  // What the instruction does to the depth.
+  proc deepen(op: u8, p: u32, base: u32) {
+    match op {
+      89 | 90 | 91 => { // dup, with none, one or two between
+        if op == 91 && depth < 24 && depth > 2 && (wides >> (depth - 3))[0] == 1 { wides = wides ^ (32'd3 << (depth - 3)); }
+        depth = depth + 1;
+      }
+      92 | 93 | 94 => {
+        // dup2 of two values, or of one of 64 bits: below it there may be others of 64 bits, whose places move.
+        let under: u32 = zext(op, 32) - 92;
+        let top: u32 = depth - 2;
+        if depth < 20 {
+          let pair: u32 = (wides >> top) & 3;
+          let skipped: u32 = (wides >> (top - under)) & ((32'd1 << under) - 1);
+          wides = wides & ((32'd1 << (top - under)) - 1) | (pair << (top - under)) | (skipped << (top - under + 2)) | (pair << depth);
+        }
+        depth = depth + 2;
+      }
+      95 => { }
+      178 | 179 | 180 | 181 => {
+        let what: u8 = leaves(sym_first(member_type(base, two(body + p + 1))));
+        if op >= 180 { drop(1); }
+        if op[0] == 0 { grow(what); }
+        else if op == 181 { depth = depth + 1; drop(zext(what, 32) + 1); }
+        else { drop(zext(what, 32)); }
+      }
+      182 | 183 | 184 | 185 => {
+        let type: u32 = member_type(base, two(body + p + 1));
+        drop(places(type) + (op == 184 ? 0 : 1));
+        grow(leaves(result_of(type)));
+      }
+      196 => {
+        let second: u8 = bytes[body + p + 1];
+        if second != 132 {
+          drop(zext(JAVA_TAKES[zext(second, 32)], 32));
+          grow(JAVA_LEAVES[zext(second, 32)]);
+        }
+      }
+      197 => { drop(zext(bytes[body + p + 3], 32)); grow(1); }
+      _ => {
+        drop(zext(JAVA_TAKES[zext(op, 32)], 32));
+        grow(JAVA_LEAVES[zext(op, 32)]);
+      }
+    }
+  }
+  fn ends(op: u8) -> u1 { return op == 167 || op == 200 || (op >= 170 && op <= 177) || op == 191; } // it does not go on to the next
+  proc look(base: u32, n: u32) {
+    for i: u32 in 0..65536 {
+      if branch_n == 0 { return; }
+      branch_n = branch_n - 1;
+      var p: u32 = zext(branches[branch_n], 32);
+      depth = zext(way[p][7:0], 32) - 1;
+      wides = zext(way[p][31:10], 32);
+      var on: u1 = 1;
+      for j: u32 in 0..65536 {
+        if on == 1 && p < n && way[p][9] == 0 {
+          way[p] = cat(wides[21:0], 1'd1, way[p][8], 8'd0) | (depth + 1);
+          let op: u8 = bytes[body + p];
+          deepen(op, p, base);
+          if (op >= 153 && op <= 167) || op == 198 || op == 199 { reach(p + byte_word(p + 1)); }
+          if op == 200 { reach(p + four(body + p + 1)); }
+          if op == 170 {
+            let q: u32 = padded(p);
+            reach(p + four(q));
+            let all: u32 = four(q + 8) - four(q + 4) + 1;
+            for k: u32 in 0..16384 { if k < all { reach(p + four(q + 12 + k * 4)); } }
+          }
+          if op == 171 {
+            let q: u32 = padded(p);
+            reach(p + four(q));
+            for k: u32 in 0..16384 { if k < four(q + 4) { reach(p + four(q + 12 + k * 8)); } }
+          }
+          on = !ends(op);
+          p = after(p);
+        } else {
+          on = 0;
+        }
+      }
+    }
+  }
+
+  // ----- then, the words
+
+  // Each place of the stack: its value is in its own place of the frame, or not yet written there, because it is that of a local or
+  // a number. The second place of a value of 64 bits holds nothing.
+  mem v_is: u2[512];
+  const OWN: u2 = 0;
+  const LOCAL: u2 = 1;
+  const NUMBER: u2 = 2;
+  const SECOND: u2 = 3;
+  mem v_of: u32[512];
+  mem v_wide: u1[512];
+  reg last_made: u32;              // the word before the next, plus 1, if it only makes the uppermost value of the stack
+  mem fixes: u32[16384];           // words that go to an instruction
+  reg fix_n: u32;
+
+  proc put(op: u8, a: u32, b: u32, c: u32) {
+    if code_n < (1 << CODE) - 8 {
+      code[code_n] = cat(c, b[11:0], a[11:0], op);
+      code_n = code_n + 1;
+    } else {
+      doing = ENDED;
+    }
+  }
+  proc write_own(i: u32) { // writes the value of place i of the stack there
+    let v: u32 = v_of[i];
+    if v_is[i] == LOCAL { put(W_MOVE, slot0 + i, v, 0); }
+    if v_is[i] == NUMBER { put(v_wide[i] == 1 ? W_LONG : W_INT, slot0 + i, 0, v); }
+    if v_is[i] != SECOND { v_is[i] = OWN; }
+  }
+  proc write_all() { for i: u32 in 0..512 { if i >= depth { return; } write_own(i); } }
+  fn place_of(i: u32) -> u32 { return v_is[i] == LOCAL ? v_of[i] : slot0 + i; }
+  // Before place i is read from the frame.
+  proc ready(i: u32) { if v_is[i] == NUMBER { write_own(i); } }
+  proc push(is: u2, of: u32, wide: u1) {
+    v_is[depth] = is;
+    v_of[depth] = of;
+    v_wide[depth] = wide;
+    if wide == 1 { v_is[depth + 1] = SECOND; v_wide[depth + 1] = 0; }
+    depth = depth + (wide == 1 ? 2 : 1);
+  }
+  // The word just written makes a new value.
+  proc made_value(wide: u1) {
+    push(OWN, 0, wide);
+    last_made = code_n;
+  }
+  proc load(x: u32, wide: u1) { push(LOCAL, x, wide); }
+  proc store(x: u32, wide: u1) {
+    let i: u32 = depth - (wide == 1 ? 2 : 1);
+    var used_below: u1 = 0;
+    for k: u32 in 0..512 { if k < i && v_is[k] == LOCAL && v_of[k] == x { used_below = 1; } }
+    if used_below == 0 && v_is[i] == OWN && last_made == code_n && last_made != 0 {
+      let w: u64 = code[code_n - 1];
+      code[code_n - 1] = cat(w[63:20], x[11:0], w[7:0]);
+    } else {
+      if used_below == 1 { for k: u32 in 0..512 { if k < i && v_is[k] == LOCAL && v_of[k] == x { write_own(k); } } }
+      if v_is[i] == NUMBER { put(wide == 1 ? W_LONG : W_INT, x, 0, v_of[i]); }
+      else if v_is[i] == OWN || v_of[i] != x { put(W_MOVE, x, place_of(i), 0); }
+    }
+    depth = i;
+    last_made = 0;
+  }
+  proc copy(to: u32, i: u32) { // place i of the stack also becomes place `to`
+    if v_is[i] == OWN { put(W_MOVE, slot0 + to, slot0 + i, 0); }
+    v_is[to] = v_is[i];
+    v_of[to] = v_of[i];
+    v_wide[to] = v_wide[i];
+  }
+  proc branch(op: u8, a: u32, b: u32, high: u32, to: u32) {
+    if fix_n < 16384 { fixes[fix_n] = code_n; fix_n = fix_n + 1; } else { doing = ENDED; }
+    put(op, a, b, (high << 24) | (to & 0xFFFFFF));
+  }
+  fn small(v: u32) -> u1 { return v + 0x80000 < 0x100000; } // it fits in 20 bits
+  // Goes to `to` if value a (place i) and what is in place k compare so.
+  proc compare(which: u32, i: u32, k: u32, to: u32) {
+    if v_is[k] == NUMBER && small(v_of[k]) == 1 {
+      ready(i);
+      let a: u32 = place_of(i);
+      let v: u32 = v_of[k];
+      depth = i;
+      write_all();
+      branch(W_IF + which[7:0], a, v, zext(v[19:12], 32), to);
+    } else {
+      ready(i);
+      ready(k);
+      let a: u32 = place_of(i);
+      let b: u32 = place_of(k);
+      depth = i;
+      write_all();
+      branch(159 + which[7:0], a, b, 0, to);
+    }
+  }
+  // An operation on two values: with a number on its right, if there is a word for that.
+  proc arithmetic(op: u8) {
+    let wide: u1 = op[0];
+    let shift: u1 = op >= 120 && op <= 125;
+    let k: u32 = depth - (wide == 1 && shift == 0 ? 2 : 1);
+    let i: u32 = k - (wide == 1 ? 2 : 1);
+    var with: u8 = 0;
+    if op[1:0] == 0 || op >= 120 {
+      match op {
+        96 | 100 => { with = W_ADD; }
+        104 => { with = W_MUL; }
+        108 => { with = v_of[k] != 0 ? W_DIV : 0; }
+        112 => { with = v_of[k] != 0 ? W_REM : 0; }
+        120 => { with = W_SHL; }
+        122 => { with = W_SHR; }
+        124 => { with = W_USHR; }
+        126 => { with = W_AND; }
+        128 => { with = W_OR; }
+        130 => { with = W_XOR; }
+        _ => { }
+      }
+    }
+    let turns: u1 = op == 96 || op == 104 || op == 126 || op == 128 || op == 130;
+    if with != 0 && v_is[k] == NUMBER {
+      ready(i);
+      let a: u32 = place_of(i);
+      let v: u32 = v_of[k];
+      depth = i;
+      put(with, slot0 + i, a, op == 100 ? 0 - v : v);
+    } else if with != 0 && turns == 1 && v_is[i] == NUMBER {
+      let b: u32 = place_of(k);
+      let v: u32 = v_of[i];
+      depth = i;
+      put(with, slot0 + i, b, v);
+    } else {
+      ready(i);
+      ready(k);
+      let a: u32 = place_of(i);
+      let b: u32 = place_of(k);
+      depth = i;
+      put(op, slot0 + i, a, b);
+    }
+    made_value(wide);
+  }
+  proc unary(op: u8, takes: u32, wide: u1) {
+    let i: u32 = depth - takes;
+    ready(i);
+    let a: u32 = place_of(i);
+    depth = i;
+    put(op, slot0 + i, a, 0);
+    made_value(wide);
+  }
+  proc binary(op: u8, takes_first: u32, takes_second: u32, wide: u1) {
+    let k: u32 = depth - takes_second;
+    let i: u32 = k - takes_first;
+    ready(i);
+    ready(k);
+    let a: u32 = place_of(i);
+    let b: u32 = place_of(k);
+    depth = i;
+    put(op, slot0 + i, a, b);
+    made_value(wide);
+  }
+  proc number(base: u32, k: u32) { // ldc
+    let q: u32 = pool[base + k];
+    match bytes[q] {
+      3 | 4 => { push(NUMBER, four(q + 1), 0); }
+      5 | 6 => {
+        put(W_NEXT, slot0 + depth, 0, 0);
+        code[code_n] = cat(four(q + 1), four(q + 5));
+        code_n = code_n + 1;
+        push(OWN, 0, 1);
+        last_made = 0;
+      }
+      _ => { put(W_CONSTANT, slot0 + depth, 0, base + k); made_value(0); }
+    }
+  }
+  proc field(op: u8, base: u32, k: u32) {
+    let what: u8 = leaves(sym_first(member_type(base, k)));
+    let n: u32 = zext(what, 32);
+    if op == 178 {
+      put(op, slot0 + depth, 0, base + k);
+      made_value(what == 2);
+    } else if op == 180 {
+      let i: u32 = depth - 1;
+      ready(i);
+      let a: u32 = place_of(i);
+      depth = i;
+      put(op, slot0 + i, a, base + k);
+      made_value(what == 2);
+    } else if op == 179 {
+      let i: u32 = depth - n;
+      ready(i);
+      depth = i;
+      put(op, place_of(i), 0, base + k);
+    } else {
+      let v: u32 = depth - n;
+      let i: u32 = v - 1;
+      ready(i);
+      ready(v);
+      depth = i;
+      put(op, place_of(i), place_of(v), base + k);
+    }
+  }
+  proc invoke(op: u8, base: u32, k: u32) {
+    let type: u32 = member_type(base, k);
+    let n: u32 = places(type) + (op == 184 ? 0 : 1);
+    let i: u32 = depth - n;
+    for j: u32 in 0..512 { if j < n { write_own(i + j); } }
+    depth = i;
+    put(op, slot0 + i, 0, base + k);
+    let what: u8 = leaves(result_of(type));
+    if what != 0 { push(OWN, 0, what == 2); }
+  }
+  proc give(op: u8, m: u32) {
+    let held: u1 = m_flags[m] & SYNCHRONIZED != 0;
+    if op == 177 {
+      put(zext(m_name[m], 32) == N_CLINIT ? W_LEAVE_CLASS : (held == 1 ? W_LEAVE_HELD : W_LEAVE), 0, 0, 0);
+    } else {
+      let i: u32 = depth - (op == 173 || op == 175 ? 2 : 1);
+      ready(i);
+      put(held == 1 ? W_GIVE_HELD : W_GIVE, place_of(i), 0, 0);
+    }
+  }
+  proc choice(op: u8, p: u32) { // tableswitch, lookupswitch
+    let q: u32 = padded(p);
+    let i: u32 = depth - 1;
+    ready(i);
+    let a: u32 = place_of(i);
+    depth = i;
+    write_all();
+    if op == 170 {
+      let n: u32 = four(q + 8) - four(q + 4) + 1;
+      put(op, a, 0, four(q + 4));
+      put(0, 0, 0, n);
+      for k: u32 in 0..16384 { if k < n { branch(167, 0, 0, 0, p + four(q + 12 + k * 4)); } }
+    } else {
+      let n: u32 = four(q + 4);
+      put(op, a, 0, n);
+      for k: u32 in 0..16384 { if k < n { put(0, 0, 0, four(q + 8 + k * 8)); } }
+      for k: u32 in 0..16384 { if k < n { branch(167, 0, 0, 0, p + four(q + 12 + k * 8)); } }
+    }
+    branch(167, 0, 0, 0, p + four(q));
+  }
+  proc instruction(op: u8, p: u32, m: u32, base: u32) {
+    match op {
+      0 => { }
+      1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 => { push(NUMBER, op == 1 ? 0 : zext(op, 32) - 3, 0); }
+      9 | 10 => { push(NUMBER, zext(op, 32) - 9, 1); }
+      11 => { push(NUMBER, 0, 0); }
+      12 => { push(NUMBER, 0x3F800000, 0); }
+      13 => { push(NUMBER, 0x40000000, 0); }
+      14 => { push(NUMBER, 0, 1); }
+      15 => {
+        put(W_NEXT, slot0 + depth, 0, 0);
+        code[code_n] = 0x3FF0000000000000;
+        code_n = code_n + 1;
+        push(OWN, 0, 1);
+      }
+      16 => { push(NUMBER, sext(bytes[body + p + 1], 32), 0); }
+      17 => { push(NUMBER, byte_word(p + 1), 0); }
+      18 => { number(base, zext(bytes[body + p + 1], 32)); }
+      19 | 20 => { number(base, two(body + p + 1)); }
+      21 | 23 | 25 => { load(zext(bytes[body + p + 1], 32), 0); }
+      22 | 24 => { load(zext(bytes[body + p + 1], 32), 1); }
+      26 | 27 | 28 | 29 | 34 | 35 | 36 | 37 | 42 | 43 | 44 | 45 => { load(zext(op - 26, 32) & 3, 0); }
+      30 | 31 | 32 | 33 | 38 | 39 | 40 | 41 => { load(zext(op - 26, 32) & 3, 1); }
+      46 | 48 | 50 | 51 | 52 | 53 => { binary(op, 1, 1, 0); }
+      47 | 49 => { binary(op, 1, 1, 1); }
+      54 | 56 | 58 => { store(zext(bytes[body + p + 1], 32), 0); }
+      55 | 57 => { store(zext(bytes[body + p + 1], 32), 1); }
+      59 | 60 | 61 | 62 | 67 | 68 | 69 | 70 | 75 | 76 | 77 | 78 => { store(zext(op - 59, 32) & 3, 0); }
+      63 | 64 | 65 | 66 | 71 | 72 | 73 | 74 => { store(zext(op - 59, 32) & 3, 1); }
+      79 | 80 | 81 | 82 | 83 | 84 | 85 | 86 => {
+        let v: u32 = depth - (op == 80 || op == 82 ? 2 : 1);
+        ready(v);
+        ready(v - 1);
+        ready(v - 2);
+        depth = v - 2;
+        put(op, place_of(v - 2), place_of(v - 1), place_of(v));
+      }
+      87 => { depth = depth - 1; }
+      88 => { depth = depth - 2; }
+      89 => { copy(depth, depth - 1); depth = depth + 1; }
+      90 => {
+        copy(depth, depth - 1);
+        copy(depth - 1, depth - 2);
+        copy(depth - 2, depth);
+        depth = depth + 1;
+      }
+      91 => {
+        copy(depth, depth - 1);
+        copy(depth - 1, depth - 2);
+        copy(depth - 2, depth - 3);
+        copy(depth - 3, depth);
+        depth = depth + 1;
+      }
+      92 => { copy(depth, depth - 2); copy(depth + 1, depth - 1); depth = depth + 2; }
+      93 => {
+        copy(depth + 1, depth - 1);
+        copy(depth, depth - 2);
+        copy(depth - 1, depth - 3);
+        copy(depth - 2, depth + 1);
+        copy(depth - 3, depth);
+        depth = depth + 2;
+      }
+      94 => {
+        copy(depth + 1, depth - 1);
+        copy(depth, depth - 2);
+        copy(depth - 1, depth - 3);
+        copy(depth - 2, depth - 4);
+        copy(depth - 3, depth + 1);
+        copy(depth - 4, depth);
+        depth = depth + 2;
+      }
+      95 => {
+        copy(depth, depth - 1);
+        copy(depth - 1, depth - 2);
+        copy(depth - 2, depth);
+      }
+      96 | 97 | 98 | 99 | 100 | 101 | 102 | 103 | 104 | 105 | 106 | 107 | 108 | 109 | 110 | 111 | 112 | 113 | 114 | 115
+        | 120 | 121 | 122 | 123 | 124 | 125 | 126 | 127 | 128 | 129 | 130 | 131 => { arithmetic(op); }
+      116 | 118 => { unary(op, 1, 0); }
+      117 | 119 => { unary(op, 2, 1); }
+      132 => { add_to(zext(bytes[body + p + 1], 32), sext(bytes[body + p + 2], 32)); }
+      133 | 135 | 140 | 141 => { unary(op, 1, 1); }
+      134 | 139 | 145 | 146 | 147 => { unary(op, 1, 0); }
+      136 | 137 | 142 | 144 => { unary(op, 2, 0); }
+      138 | 143 => { unary(op, 2, 1); }
+      148 | 151 | 152 => { binary(op, 2, 2, 0); }
+      149 | 150 => { binary(op, 1, 1, 0); }
+      153 | 154 | 155 | 156 | 157 | 158 => { push(NUMBER, 0, 0); compare(zext(op, 32) - 153, depth - 2, depth - 1, p + byte_word(p + 1)); }
+      159 | 160 | 161 | 162 | 163 | 164 => { compare(zext(op, 32) - 159, depth - 2, depth - 1, p + byte_word(p + 1)); }
+      165 | 166 => { compare(zext(op, 32) - 165, depth - 2, depth - 1, p + byte_word(p + 1)); }
+      198 | 199 => { push(NUMBER, 0, 0); compare(zext(op, 32) - 198, depth - 2, depth - 1, p + byte_word(p + 1)); }
+      167 => { write_all(); branch(167, 0, 0, 0, p + byte_word(p + 1)); }
+      200 => { write_all(); branch(167, 0, 0, 0, p + four(body + p + 1)); }
+      170 | 171 => { choice(op, p); }
+      172 | 173 | 174 | 175 | 176 | 177 => { give(op, m); }
+      178 | 179 | 180 | 181 => { field(op, base, two(body + p + 1)); }
+      182 | 183 | 184 | 185 => { invoke(op, base, two(body + p + 1)); }
+      187 => { put(op, slot0 + depth, 0, base + two(body + p + 1)); made_value(0); }
+      188 => {
+        unary(W_NEW_ARRAY, 1, 0);
+        code[code_n - 1] = code[code_n - 1] | cat(24'd0, bytes[body + p + 1], 32'd0);
+      }
+      189 | 192 | 193 => {
+        // A checked object stays where it is, unless that is a local.
+        unary(op, 1, 0);
+        code[code_n - 1] = code[code_n - 1] | cat(base + two(body + p + 1), 32'd0);
+      }
+      190 => { unary(op, 1, 0); }
+      191 | 194 | 195 => {
+        let i: u32 = depth - 1;
+        ready(i);
+        depth = i;
+        put(op, place_of(i), 0, 0);
+      }
+      196 => {
+        let second: u8 = bytes[body + p + 1];
+        let x: u32 = two(body + p + 2);
+        let wide: u1 = second == 22 || second == 24 || second == 55 || second == 57;
+        if second == 132 { add_to(x, byte_word(p + 4)); }
+        else if second < 26 { load(x, wide); }
+        else { store(x, wide); }
+      }
+      197 => {
+        let n: u32 = zext(bytes[body + p + 3], 32);
+        let i: u32 = depth - n;
+        for j: u32 in 0..256 { if j < n { write_own(i + j); } }
+        depth = i;
+        put(op, slot0 + i, n, base + two(body + p + 1));
+        push(OWN, 0, 0);
+      }
+      _ => { put(191, 0, 0, 0xFFFFFFFF); }
+    }
+  }
+  proc add_to(x: u32, n: u32) { // iinc
+    for k: u32 in 0..512 { if k < depth && v_is[k] == LOCAL && v_of[k] == x { write_own(k); } }
+    put(W_ADD, x, x, n);
+    last_made = 0;
+  }
+
+  proc translate(m: u32) {
+    let c: u32 = zext(m_class[m], 32);
+    let base: u32 = cl_pool[c];
+    let head: u32 = m_code[m];
+    let locals: u32 = two(head + 2);
+    let n: u32 = four(head + 4);
+    body = head + 8;
+    slot0 = locals + 3;
+    let table: u32 = body + n + 2;
+    let caught: u32 = two(body + n);
+    for i: u32 in 0..65536 { if i <= n { way[i] = 0; } }
+    // The instructions that can be reached.
+    branch_n = 0;
+    depth = 0;
+    wides = 0;
+    reach(0);
+    way[0] = 1;
+    look(base, n);
+    for i: u32 in 0..65536 {
+      if i < caught {
+        depth = 1;
+        wides = 0;
+        reach(two(table + i * 8 + 4));
+        look(base, n);
+      }
+    }
+    let first: u32 = code_n;
+    fix_n = 0;
+    last_made = 0;
+    var p: u32 = 0;
+    var on: u1 = 0;                  // the instruction before goes on to this one
+    for i: u32 in 0..65536 {
+      if p < n {
+        let w: u32 = way[p];
+        let op: u8 = bytes[body + p];
+        let next: u32 = after(p);
+        if w[9] == 1 {
+          if w[8] == 1 || on == 0 {
+            if on == 1 { write_all(); }
+            last_made = 0;
+            depth = zext(w[7:0], 32) - 1;
+            for k: u32 in 0..512 {
+              if k < depth {
+                v_is[k] = k > 0 && k <= 22 && (w >> (9 + k))[0] == 1 ? SECOND : OWN;
+                v_wide[k] = k < 22 ? (w >> (10 + k))[0] : 0;
+              }
+            }
+          }
+          way[p] = code_n;
+          instruction(op, p, m, base);
+          on = !ends(op);
+        } else {
+          way[p] = code_n;
+          on = 0;
+        }
+        p = next;
+      }
+    }
+    way[n] = code_n;
+    for i: u32 in 0..16384 {
+      if i < fix_n {
+        let w: u64 = code[fixes[i]];
+        code[fixes[i]] = cat(w[63:56], way[zext(w[55:32], 32)][23:0], w[31:0]);
+      }
+    }
+    m_catch_at[m] = catch_n;
+    m_catch_n[m] = caught[15:0];
+    for i: u32 in 0..65536 {
+      if i < caught && catch_n < 16384 {
+        let t: u32 = table + i * 8;
+        k_from[catch_n] = way[two(t)];
+        k_to[catch_n] = way[two(t + 2)];
+        k_goes[catch_n] = way[two(t + 4)];
+        class = 0;
+        if two(t + 6) != 0 { class_by_name(pool[base + two(pool[base + two(t + 6)] + 1)]); }
+        k_class[catch_n] = class[15:0];
+        catch_n = catch_n + 1;
+      }
+    }
+    let room: u32 = two(head) + 6;
+    m_room[m] = room[15:0];
+    m_run[m] = cat(6'd0, 1'd0, m_flags[m] & SYNCHRONIZED != 0, room[15:0], locals[15:0], first[23:0]);
+  }
+}

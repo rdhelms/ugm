@@ -1,0 +1,298 @@
+// The phone's sounds: eight at a time, each a tune or samples. A tune is a list of messages as MIDI has them, each after the time at which
+// it comes. Its notes are made as the sound chips of phones made theirs: one sine wave shifts the phase of another one
+// (frequency modulation). No maker's chip is described: the sound of each instrument is UGM's own.
+
+const PHONE_QUARTER: u16[256] = [ // sin((k + 0.5) / 1024 of a turn), times 32767
+  101, 302, 503, 704, 905, 1106, 1307, 1507, 1708, 1909, 2110, 2310, 2511, 2711, 2911, 3112,
+  3312, 3512, 3712, 3911, 4111, 4310, 4509, 4708, 4907, 5106, 5305, 5503, 5701, 5899, 6096, 6294,
+  6491, 6688, 6885, 7081, 7277, 7473, 7669, 7864, 8059, 8254, 8448, 8642, 8836, 9030, 9223, 9416,
+  9608, 9800, 9992, 10183, 10374, 10564, 10754, 10944, 11133, 11322, 11511, 11699, 11886, 12074, 12260, 12446,
+  12632, 12817, 13002, 13187, 13370, 13554, 13736, 13919, 14101, 14282, 14462, 14643, 14822, 15001, 15180, 15358,
+  15535, 15712, 15888, 16063, 16238, 16413, 16586, 16759, 16932, 17104, 17275, 17445, 17615, 17784, 17953, 18121,
+  18288, 18454, 18620, 18785, 18950, 19113, 19276, 19438, 19600, 19761, 19921, 20080, 20238, 20396, 20553, 20709,
+  20865, 21019, 21173, 21326, 21479, 21630, 21781, 21930, 22079, 22227, 22375, 22521, 22667, 22812, 22956, 23099,
+  23241, 23382, 23522, 23662, 23801, 23938, 24075, 24211, 24346, 24480, 24613, 24746, 24877, 25007, 25137, 25265,
+  25393, 25519, 25645, 25770, 25893, 26016, 26138, 26259, 26378, 26497, 26615, 26732, 26848, 26962, 27076, 27189,
+  27300, 27411, 27521, 27629, 27737, 27843, 27949, 28053, 28157, 28259, 28360, 28460, 28560, 28658, 28755, 28850,
+  28945, 29039, 29131, 29223, 29313, 29403, 29491, 29578, 29664, 29749, 29832, 29915, 29997, 30077, 30156, 30234,
+  30311, 30387, 30462, 30535, 30607, 30679, 30749, 30818, 30885, 30952, 31017, 31082, 31145, 31206, 31267, 31327,
+  31385, 31442, 31498, 31553, 31607, 31659, 31710, 31760, 31809, 31857, 31903, 31949, 31993, 32036, 32077, 32118,
+  32157, 32195, 32232, 32267, 32302, 32335, 32367, 32397, 32427, 32455, 32482, 32508, 32533, 32556, 32578, 32599,
+  32619, 32637, 32655, 32671, 32685, 32699, 32711, 32722, 32732, 32741, 32748, 32755, 32759, 32763, 32766, 32767,
+];
+const PHONE_STEPS: u32[12] = [ // how far a wave of the notes 116 to 127 turns in a sample at 44,100 Hz: 2^32 is once around
+  647154683, 685636503, 726406571, 769600953, 815363807, 863847862,
+  915214929, 969636441, 1027294024, 1088380105, 1153098554, 1221665363,
+];
+// How each family of eight instruments of General MIDI sounds, and then the drums: how many turns the second wave makes in one of the first, in
+// halves; how much it shifts it; how fast that fades (2^this samples to a third; 31: it does not); how many samples the note takes to begin,
+// divided by 16; how fast it fades; and how fast it ends.
+const PHONE_VOICES: u8[120] = [
+  2, 60, 13, 1, 15, 11,    7, 40, 12, 1, 14, 12,    4, 24, 31, 4, 31, 9,     6, 50, 11, 1, 14, 11,
+  1, 70, 13, 1, 15, 10,    2, 40, 31, 160, 31, 12,  2, 34, 31, 100, 31, 12,  2, 90, 31, 40, 31, 10,
+  4, 60, 31, 30, 31, 10,   4, 14, 31, 50, 31, 10,   4, 80, 31, 2, 31, 9,     2, 50, 31, 220, 31, 13,
+  3, 60, 14, 60, 16, 12,   6, 60, 12, 1, 14, 11,    7, 70, 11, 1, 12, 11,    5, 120, 13, 20, 14, 12,
+  1, 0, 12, 1, 12, 11,     3, 120, 11, 1, 11, 10,   5, 200, 13, 1, 9, 9,     5, 200, 14, 1, 13, 13
+];
+
+extend java_phone {
+  const SLOTS: u32 = 8;
+  mem s_on: u1[SLOTS];
+  mem s_tune: u1[SLOTS];
+  mem s_at: u32[SLOTS];          // a tune: the next message; samples: the next one,
+  mem s_part: u32[SLOTS];        // and how far to it, times 2^32
+  mem s_step: u64[SLOTS];
+  mem s_time: u32[SLOTS];        // samples at 44,100 Hz since it began
+  mem s_turns: u32[SLOTS];       // how often it is still played; 0xFFFFFFFF: for ever
+  mem s_over: u32[SLOTS];        // how often it was
+  mem s_loud: u7[SLOTS];
+  // The sixteen channels of each.
+  mem c_voice: u7[128];
+  mem c_loud: u7[128];
+  mem c_more: u7[128];           // the expression, which is another loudness
+  mem c_bend: u14[128];
+  mem c_held: u1[128];           // by the pedal
+
+  const NOTES: u32 = 32;
+  mem n_channel: u7[NOTES];
+  mem n_note: u7[NOTES];
+  mem n_on: u2[NOTES];           // 0: silent, 1: held, 2: held by the pedal alone, 3: it ends
+  mem n_kind: u8[NOTES];         // its place in PHONE_VOICES
+  mem n_loud: u16[NOTES];
+  mem n_age: u32[NOTES];
+  mem n_phase: u32[NOTES];
+  mem n_second: u32[NOTES];
+  mem n_step: u32[NOTES];
+  mem n_level: u32[NOTES];       // up to 2^28
+  mem n_shift: u32[NOTES];       // the same, of the second wave
+  reg turn: u3;
+  reg notes_begun: u32;
+  reg sum: u32;
+  reg noise: u32;
+  reg heard: u16;
+  reg heard_on: u1;
+
+  fn wave(phase: u32) -> u32 {
+    let k: u10 = phase[31:22];
+    let v: u32 = zext(PHONE_QUARTER[k[8] == 1 ? ~k[7:0] : k[7:0]], 32);
+    return k[9] == 1 ? 0 - v : v;
+  }
+  fn pitch(note: u7, bend: u14) -> u32 {
+    let n: u32 = zext(note, 32) + 4;
+    let octave: u32 = n / 12;
+    let k: u32 = n % 12;
+    let here: u32 = PHONE_STEPS[k] >> (10 - octave);
+    if bend == 8192 { return here; }
+    // Two half tones either way.
+    let much: u32 = zext(bend, 32) - 8192;
+    let more: u64 = sext(here, 64) * sext(much, 64) * 123 >> 23; // 2^(1/6) is 1.123
+    return here + more[31:0];
+  }
+  proc end_note(k: u32, held: u1) { n_on[k] = held == 1 ? 2 : 3; }
+  proc begin_note(c: u7, note: u7, hard: u7) {
+    // A place that is silent, or else the one where least is heard, of those that end first.
+    var best: u32 = 0;
+    var least_heard: u32 = 0xFFFFFFFF;
+    for i: u32 in 0..NOTES {
+      let much: u32 = n_on[i] == 0 ? 0 : (n_on[i] == 3 ? n_level[i] : n_level[i] | 0x40000000);
+      if much < least_heard { least_heard = much; best = i; }
+    }
+    var kind: u32 = zext(c_voice[c][6:3], 32);
+    var step: u32 = pitch(note, c_bend[c]);
+    if c[3:0] == 9 {
+      match note {
+        35 | 36 => { kind = 16; step = pitch(38, 8192); }
+        41 | 43 | 45 | 47 | 48 | 50 | 60 | 61 | 62 | 63 | 64 => { kind = 16; step = pitch(note + 4, 8192); }
+        37 | 38 | 39 | 40 => { kind = 17; step = pitch(55, 8192); }
+        42 | 44 | 54 | 69 | 70 => { kind = 18; }
+        46 | 49 | 51 | 52 | 53 | 55 | 57 | 59 => { kind = 19; }
+        _ => { kind = 14; step = pitch(note + 12, 8192); }
+      }
+    }
+    n_channel[best] = c;
+    n_note[best] = note;
+    n_on[best] = 1;
+    n_kind[best] = (kind * 6)[7:0];
+    n_loud[best] = zext(hard, 16) * zext(hard, 16);
+    n_age[best] = 0;
+    n_phase[best] = 0;
+    n_second[best] = 0;
+    n_step[best] = step;
+    n_level[best] = 0;
+    n_shift[best] = 0x10000000;
+  }
+  proc message(slot: u32, m: u32, quiet: u1) {
+    let c: u7 = cat(slot[2:0], m[19:16]);
+    let a: u7 = m[14:8];
+    let b: u7 = m[6:0];
+    match m[23:20] {
+      8 | 9 => {
+        if m[23:20] == 9 && b != 0 {
+          if quiet == 0 { begin_note(c, a, b); }
+        } else {
+          for i: u32 in 0..NOTES { if n_on[i] == 1 && n_channel[i] == c && n_note[i] == a { end_note(i, c_held[c]); } }
+        }
+      }
+      11 => {
+        match a {
+          7 => { c_loud[c] = b; }
+          11 => { c_more[c] = b; }
+          64 => {
+            c_held[c] = b[6];
+            if b[6] == 0 { for i: u32 in 0..NOTES { if n_on[i] == 2 && n_channel[i] == c { end_note(i, 0); } } }
+          }
+          120 | 123 => { for i: u32 in 0..NOTES { if n_on[i] != 0 && n_channel[i] == c { end_note(i, 0); } } }
+          121 => { c_more[c] = 127; c_bend[c] = 8192; c_held[c] = 0; }
+          _ => { }
+        }
+      }
+      12 => { c_voice[c] = a; }
+      14 => {
+        c_bend[c] = cat(b, a);
+        for i: u32 in 0..NOTES { if n_on[i] != 0 && n_channel[i] == c && c[3:0] != 9 { n_step[i] = pitch(n_note[i], c_bend[c]); } }
+      }
+      _ => { }
+    }
+  }
+  proc quieten(slot: u32) {
+    for i: u32 in 0..NOTES { if n_on[i] != 0 && n_channel[i][6:4] == slot[2:0] { end_note(i, 0); } }
+    for i: u32 in 0..16 {
+      let c: u7 = cat(slot[2:0], i[3:0]);
+      c_voice[c] = 0;
+      c_loud[c] = 100;
+      c_more[c] = 127;
+      c_bend[c] = 8192;
+      c_held[c] = 0;
+    }
+  }
+  // From ms on: what comes before is not heard, but its instruments and loudness count.
+  proc begin_turn(slot: u32, ms: u32) {
+    let p: u32 = kept[4 + slot];
+    s_time[slot] = (zext(ms, 64) * 441 / 10)[31:0];
+    s_part[slot] = 0;
+    if s_tune[slot] == 0 {
+      s_at[slot] = (zext(ms, 64) * (s_step[slot] * 44100 >> 32) / 1000)[31:0];
+      return;
+    }
+    s_at[slot] = 0;
+    for i: u32 in 0..HEAP {
+      if i * 2 >= heap[p + 1] || heap[p + 2 + i * 2] >= ms { return; }
+      message(slot, heap[p + 3 + i * 2], 1);
+      s_at[slot] = i + 1;
+    }
+  }
+  proc end_turn(slot: u32) {
+    s_over[slot] = s_over[slot] + 1;
+    if s_turns[slot] == 1 {
+      s_on[slot] = 0;
+      kept[4 + slot] = 0;
+    } else {
+      if s_turns[slot] != 0xFFFFFFFF { s_turns[slot] = s_turns[slot] - 1; }
+      begin_turn(slot, 0);
+    }
+  }
+
+  proc sound_asked() {
+    let slot: u32 = given(0) & 7;
+    match asked {
+      70 => {
+        quieten(slot);
+        let p: u32 = given(1);
+        if p == 0 { return; }
+        kept[4 + slot] = p;
+        s_tune[slot] = heap[p][11:0] == 10;
+        s_step[slot] = (zext(given(2), 64) << 32) / 44100;
+        s_turns[slot] = given(4);
+        s_over[slot] = 0;
+        s_on[slot] = 1;
+        begin_turn(slot, given(3));
+      }
+      71 => {
+        if given(1) == 1 { answer(s_over[slot]); }
+        else { answer(s_on[slot] == 0 ? 0xFFFFFFFF : (zext(s_time[slot], 64) * 10 / 441)[31:0]); }
+      }
+      72 => { s_loud[slot] = given(1)[6:0]; }
+      73 => { quieten(slot); s_on[slot] = 0; kept[4 + slot] = 0; }
+      _ => { message(slot, given(1), 0); }
+    }
+  }
+
+  // One sample of note k, added to the sum.
+  proc sound_note(k: u32) {
+    if n_on[k] == 0 { return; }
+    let v: u32 = zext(n_kind[k], 32);
+    let c: u7 = n_channel[k];
+    let age: u32 = n_age[k];
+    n_age[k] = age + 1;
+    var level: u32 = n_level[k];
+    if n_on[k] == 3 {
+      level = level - (level >> PHONE_VOICES[v + 5][4:0]) - 1;
+      if level < 0x8000 || level[31] == 1 { n_on[k] = 0; return; }
+    } else if age < zext(PHONE_VOICES[v + 3], 32) << 4 {
+      level = level + 0x1000000 / zext(PHONE_VOICES[v + 3], 32);
+      if level > 0x10000000 { level = 0x10000000; }
+    } else {
+      level = level - (level >> PHONE_VOICES[v + 4][4:0]);
+      if level < 0x8000 { n_on[k] = 0; return; }
+    }
+    n_level[k] = level;
+    var o: u32 = 0;
+    if v >= 108 {
+      // Noise without its low parts.
+      let hiss: u32 = sext(noise[15:0], 32);
+      o = sar(hiss - n_shift[k], 1);
+      n_shift[k] = hiss;
+    } else {
+      let shift: u32 = n_shift[k];
+      n_shift[k] = shift - (shift >> PHONE_VOICES[v + 2][4:0]);
+      let by: u32 = sar(wave(n_second[k]), 6) * sar(shift, 18) * zext(PHONE_VOICES[v + 1], 32);
+      o = wave(n_phase[k] + (by << 4));
+      if v == 102 { o = sar(o, 1) + sar(sext(noise[15:0], 32), 1); }
+      n_phase[k] = n_phase[k] + n_step[k];
+      n_second[k] = n_second[k] + (n_step[k] >> 1) * zext(PHONE_VOICES[v], 32);
+      if v == 96 { n_step[k] = n_step[k] - (n_step[k] >> 12); }
+    }
+    // Times how loud the note is (14 bits), its channel (7 and 7) and its place (7).
+    let much: u32 = (zext(n_loud[k], 32) * zext(c_loud[c], 32) >> 14) * zext(c_more[c], 32) * zext(s_loud[zext(c[6:4], 32)], 32) >> 14;
+    sum = sum + sar(sar(o * (level >> 13), 15) * much, 8);
+  }
+  proc sound_samples(slot: u32) {
+    if s_on[slot] == 0 { return; }
+    let p: u32 = kept[4 + slot];
+    s_time[slot] = s_time[slot] + 1;
+    if s_tune[slot] == 1 {
+      for i: u32 in 0..64 {
+        let k: u32 = s_at[slot];
+        if s_on[slot] == 0 { return; }
+        if zext(heap[p + 2 + k * 2], 64) * 441 > zext(s_time[slot], 64) * 10 { return; }
+        s_at[slot] = k + 1;
+        if heap[p + 3 + k * 2] == 0xFF0000 || k * 2 + 4 > heap[p + 1] { end_turn(slot); return; }
+        message(slot, heap[p + 3 + k * 2], 0);
+      }
+      return;
+    }
+    let k: u32 = s_at[slot];
+    if k >= heap[p + 1] { end_turn(slot); return; }
+    let a: u32 = sext(half(p, k), 32);
+    let b: u32 = k + 1 < heap[p + 1] ? sext(half(p, k + 1), 32) : 0;
+    let v: u32 = a + sar((b - a) * zext(s_part[slot][31:17], 32), 15);
+    sum = sum + sar(v * zext(s_loud[slot], 32) * 164, 14);
+    let next: u64 = cat(k, s_part[slot]) + s_step[slot];
+    s_at[slot] = next[63:32];
+    s_part[slot] = next[31:0];
+  }
+  fn half(p: u32, i: u32) -> u16 { let w: u32 = heap[p + 2 + (i >> 1)]; return i[0] == 1 ? w[31:16] : w[15:0]; }
+
+  proc hear() {
+    heard_on = 0;
+    noise = noise == 0 ? 0x1234567 : cat(noise[30:0], noise[31] ^ noise[21] ^ noise[1] ^ noise[0]);
+    for i: u32 in 0..4 { sound_note(cat(27'd0, turn, i[1:0])); }
+    sound_samples(zext(turn, 32));
+    turn = turn + 1;
+    if turn == 0 {
+      heard = sgt(sum, 32767) == 1 ? 32767 : (slt(sum, 0 - 32768) == 1 ? 0x8000 : sum[15:0]);
+      heard_on = 1;
+      sum = 0;
+    }
+  }
+}

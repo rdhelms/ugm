@@ -1,0 +1,746 @@
+// The classes of Java's machine: the archives that hold them, their names, what a class file says, and where the fields and methods
+// of a class are.
+
+const JAVA_NAMES: u8[202] = [
+  "java/lang/Object;java/lang/String;java/lang/Class;[Z;[C;[F;[D;[B;[S;[I;[J;java/lang/Thread;ugm/Machine;ugm/Faults;",
+  "Code;At;ConstantValue;<init>;<clinit>;main;start;raise;begun;()V;([Ljava/lang/String;)V;"
+];
+// The number of letters of each, since a type has a ";" too.
+const JAVA_NAME_N: u32 = 25;
+const JAVA_NAME_LENGTHS: u8[JAVA_NAME_N] = [16, 16, 15, 2, 2, 2, 2, 2, 2, 2, 2, 16, 11, 10, 4, 2, 13, 6, 8, 4, 5, 5, 5, 3, 22];
+
+extend java {
+  // The classes and names that the machine itself knows, by their numbers: that of the class is that of its name.
+  const OBJECT: u32 = 1;
+  const STRING: u32 = 2;
+  const CLASS_CLASS: u32 = 3;
+  const CHARS: u32 = 5;
+  const BYTE_ARRAY: u32 = 8;
+  const INTS: u32 = 10;
+  const THREAD_CLASS: u32 = 12;
+  const MACHINE: u32 = 13;
+  const FAULTS: u32 = 14;
+  const N_CODE: u32 = 15;
+  const N_AT: u32 = 16;
+  const N_CONSTANT: u32 = 17;
+  const N_INIT: u32 = 18;
+  const N_CLINIT: u32 = 19;
+  const N_MAIN: u32 = 20;
+  const N_START: u32 = 21;
+  const N_RAISE: u32 = 22;
+  const N_BEGUN: u32 = 23;
+  const N_NOTHING: u32 = 24;       // ()V
+  const N_TEXTS: u32 = 25;         // ([Ljava/lang/String;)V
+
+  // ----- the archives (ZIP): their files are found by their names
+
+  const FILES: u32 = 8192;
+  mem z_name: u32[FILES];
+  mem z_name_n: u16[FILES];
+  mem z_at: u32[FILES];
+  mem z_size: u32[FILES];
+  mem z_packed: u1[FILES];
+  mem z_own: u1[FILES];            // of the program's archive, not the library's
+  mem z_table: u16[FILES * 2];     // the file's number and 1 more, near the place that its name's letters give
+  reg file_n: u32;
+  mem text: u8[1024];              // the name that is looked for
+  reg text_n: u32;
+  reg have: u32;                   // the file, and 1 more, that is unpacked after the classes in `bytes`
+  reg having: u32;
+  reg found: u32;                  // the file, or NONE
+  const NONE: u32 = 0xFFFFFFFF;
+
+  fn z_byte(own: u1, a: u32) -> u8 { return own == 1 ? archive[a] : library[a]; }
+  fn z_two(own: u1, a: u32) -> u32 { return zext(cat(z_byte(own, a + 1), z_byte(own, a)), 32); }
+  fn z_four(own: u1, a: u32) -> u32 { return cat(z_byte(own, a + 3), z_byte(own, a + 2), z_byte(own, a + 1), z_byte(own, a)); }
+  proc read_directory(own: u1, size: u32) {
+    var end: u32 = NONE;
+    for i: u32 in 22..65558 {
+      if end == NONE && i <= size && z_four(own, size - i) == 0x06054B50 { end = size - i; }
+    }
+    if end == NONE { return; }
+    var at: u32 = z_four(own, end + 16);
+    for k: u32 in 0..FILES {
+      if at + 46 > size || z_four(own, at) != 0x02014B50 || file_n >= FILES { return; }
+      let n: u32 = z_two(own, at + 28);
+      let local: u32 = z_four(own, at + 42);
+      z_name[file_n] = at + 46;
+      z_name_n[file_n] = n[15:0];
+      z_at[file_n] = local + 30 + z_two(own, local + 26) + z_two(own, local + 28);
+      z_size[file_n] = z_four(own, at + 24);
+      z_packed[file_n] = z_two(own, at + 10) != 0;
+      z_own[file_n] = own;
+      var h: u32 = zext(own, 32);
+      for i: u32 in 0..1024 { if i < n { h = h * 31 + zext(z_byte(own, at + 46 + i), 32); } }
+      var done: u1 = 0;
+      for i: u32 in 0..FILES * 2 {
+        if done == 0 && z_table[(h + i)[13:0]] == 0 { z_table[(h + i)[13:0]] = (file_n + 1)[15:0]; done = 1; }
+      }
+      file_n = file_n + 1;
+      at = at + 46 + n + z_two(own, at + 30) + z_two(own, at + 32);
+    }
+  }
+  proc find_file(own: u1) {
+    var h: u32 = zext(own, 32);
+    for i: u32 in 0..1024 { if i < text_n { h = h * 31 + zext(text[i], 32); } }
+    found = NONE;
+    for i: u32 in 0..FILES * 2 {
+      let k: u32 = zext(z_table[(h + i)[13:0]], 32);
+      if k == 0 { return; }
+      if z_own[k - 1] == own && zext(z_name_n[k - 1], 32) == text_n {
+        var same: u1 = 1;
+        for j: u32 in 0..1024 { if j < text_n && z_byte(own, z_name[k - 1] + j) != text[j] { same = 0; } }
+        if same == 1 { found = k - 1; return; }
+      }
+    }
+  }
+  // Unpacks the file that was found; `ok` tells whether it is there already. If not, the instruction is carried out again.
+  reg ok: u1;
+  proc unpack() {
+    let n: u32 = z_size[found];
+    ok = have == found + 1;
+    if ok == 1 { return; }
+    if n > NAME_AT || bytes_n > NAME_AT - n { fault(F_MEMORY, 0); return; }
+    if z_packed[found] == 1 {
+      pack_from = z_at[found];
+      pack_to = bytes_n;
+      pack_limit = bytes_n + n;
+      pack_wrapped = 0;
+      pack_task = 1;
+      having = found + 1;
+      doing = UNPACK;
+      retry();
+      return;
+    }
+    for i: u32 in 0..BYTES { if i < n { bytes[bytes_n + i] = z_byte(z_own[found], z_at[found] + i); } }
+    have = found + 1;
+    ok = 1;
+  }
+
+  // ----- names: each has a number, by which it is compared
+
+  reg bytes_n: u32;                // so much of `bytes` holds classes and names
+  const SYMBOLS: u32 = 32768;
+  mem sym_at: u32[SYMBOLS];
+  mem sym_n: u16[SYMBOLS];
+  mem sym_class: u16[SYMBOLS];     // the class with this name, or 0
+  mem sym_table: u16[SYMBOLS * 2];
+  reg symbols: u32;
+  reg symbol: u32;
+  proc intern(at: u32, n: u32) {
+    var h: u32 = n;
+    for i: u32 in 0..65536 { if i < n { h = h * 31 + zext(bytes[at + i], 32); } }
+    h = h ^ (h >> 16);
+    for i: u32 in 0..SYMBOLS * 2 {
+      let k: u32 = zext(sym_table[(h + i)[15:0]], 32);
+      if k == 0 {
+        symbols = symbols + 1;
+        symbol = symbols;
+        if symbols >= SYMBOLS { doing = ENDED; return; }
+        sym_at[symbol] = at;
+        sym_n[symbol] = n[15:0];
+        sym_table[(h + i)[15:0]] = symbol[15:0];
+        return;
+      }
+      if zext(sym_n[k], 32) == n {
+        var same: u1 = 1;
+        for j: u32 in 0..65536 { if j < n && same == 1 && bytes[sym_at[k] + j] != bytes[at + j] { same = 0; } }
+        if same == 1 { symbol = k; return; }
+      }
+    }
+  }
+  fn sym_first(s: u32) -> u8 { return bytes[sym_at[s]]; }
+  // A name that is no class's own is written in the last of `bytes` first, and put with the others when it is a new one.
+  const NAME_AT: u32 = BYTES - 65536;
+  proc intern_new(n: u32) {
+    let was: u32 = symbols;
+    intern(NAME_AT, n);
+    if symbols == was { return; }
+    for i: u32 in 0..65536 { if i < n { bytes[bytes_n + i] = bytes[NAME_AT + i]; } }
+    sym_at[symbol] = bytes_n;
+    bytes_n = bytes_n + n;
+    have = 0;
+  }
+
+  // ----- classes
+
+  reg class_n: u32;
+  mem cl_name: u16[CLASSES];
+  mem cl_state: u3[CLASSES];
+  const NAMED: u3 = 0;             // nothing but its name is known
+  const MISSING: u3 = 1;           // there is none
+  const READ: u3 = 2;              // its file is read,
+  const LINKED: u3 = 3;            // it knows where its fields and methods are,
+  const STARTING: u3 = 4;          // its <clinit> runs, in thread cl_by,
+  const READY: u3 = 5;             // or is over
+  const BROKEN: u3 = 6;            // by an exception
+  mem cl_by: u8[CLASSES];
+  mem cl_flags: u16[CLASSES];
+  mem cl_super: u16[CLASSES];
+  mem cl_array: u1[CLASSES];
+  mem cl_elem: u16[CLASSES];       // of an array: the class of its elements, or 0: numbers
+  mem cl_size: u32[CLASSES];       // the words of an object
+  mem cl_own: u1[CLASSES];         // it is of the program's archive
+  mem cl_pool: u32[CLASSES];       // its constants in `pool`
+  mem cl_if_at: u32[CLASSES];      // its interfaces, with those of its super class and of theirs, in `ifs`
+  mem cl_if_n: u16[CLASSES];
+  mem cl_field_at: u32[CLASSES];
+  mem cl_field_n: u16[CLASSES];
+  mem cl_method_at: u32[CLASSES];
+  mem cl_method_n: u16[CLASSES];
+  mem cl_ref_at: u32[CLASSES];     // which words of an object refer to others, in `refs`
+  mem cl_ref_n: u16[CLASSES];
+  mem cl_table: u32[CLASSES];      // the methods that its objects have, in `methods`
+  mem cl_table_n: u16[CLASSES];
+  mem cl_mirror: u32[CLASSES];     // its object of java.lang.Class
+  mem ifs: u16[16384];
+  reg if_n: u32;
+  mem refs: u16[65536];
+  reg ref_n: u32;
+  mem methods: u16[262144];
+  reg table_n: u32;
+  // Each constant of a class file: the number of a name, or where another one is.
+  const POOL: u32 = 262144;
+  mem pool: u32[POOL];
+  reg pool_n: u32;
+
+  const FIELDS: u32 = 16384;
+  mem f_name: u16[FIELDS];
+  mem f_type: u16[FIELDS];
+  mem f_flags: u16[FIELDS];
+  mem f_class: u16[FIELDS];
+  mem f_at: u16[FIELDS];           // the word of the object, or the number in `statics`
+  mem f_value: u16[FIELDS];        // the constant that it has at first, or 0
+  reg field_n: u32;
+
+  const METHODS: u32 = 32768;
+  mem m_name: u16[METHODS];
+  mem m_type: u16[METHODS];
+  mem m_flags: u16[METHODS];
+  mem m_class: u16[METHODS];
+  mem m_code: u32[METHODS];        // its code in `bytes`, or 0
+  mem m_args: u8[METHODS];         // the places of its arguments, with the object's
+  mem m_place: u16[METHODS];       // in the tables of its class and of those below it
+  mem m_at: u8[METHODS];           // the number of what the machine does itself
+  mem m_room: u16[METHODS];        // the places after its locals: 3 of the machine's, and its stack
+  mem m_catch_at: u32[METHODS];    // what it catches
+  mem m_catch_n: u16[METHODS];
+  // For a call: 23..0 its first word of code, 39..24 its locals, 55..40 its room, 56 whether it holds a monitor, and 57 whether
+  // there is more to do first.
+  mem m_run: u64[METHODS];
+  reg method_n: u32;
+
+  const PRIVATE: u16 = 2;
+  const STATIC: u16 = 8;
+  const FINAL: u16 = 16;
+  const SYNCHRONIZED: u16 = 32;
+  const NATIVE: u16 = 256;
+  const INTERFACE: u16 = 512;
+  const ABSTRACT: u16 = 1024;
+
+  // The class with this name: `class`.
+  reg class: u32;
+  proc class_named(s: u32) {
+    class = zext(sym_class[s], 32);
+    if class != 0 { return; }
+    class_n = class_n + 1;
+    class = class_n;
+    if class >= CLASSES { doing = ENDED; return; }
+    sym_class[s] = class[15:0];
+    cl_name[class] = s[15:0];
+    if sym_first(s) != 91 { return; } // "["
+    let c: u32 = class;
+    cl_array[c] = 1;
+    cl_super[c] = OBJECT[15:0];
+    cl_state[c] = READY;
+    cl_flags[c] = 1;
+    cl_table[c] = cl_table[OBJECT];
+    cl_table_n[c] = cl_table_n[OBJECT];
+    let at: u32 = sym_at[s];
+    let n: u32 = zext(sym_n[s], 32);
+    if n > 2 {
+      // Of arrays, or of objects of a class. That one is made here too, since a routine does not call itself.
+      if bytes[at + 1] == 91 { intern(at + 1, n - 1); } else { intern(at + 2, n - 3); }
+      elem_named = symbol;
+    } else {
+      elem_named = 0;
+    }
+  }
+  reg elem_named: u32;
+  proc class_by_name(s: u32) {
+    elem_named = 0;
+    class_named(s);
+    let first: u32 = class;
+    var c: u32 = class;
+    for i: u32 in 0..256 {
+      if elem_named != 0 {
+        let e: u32 = elem_named;
+        elem_named = 0;
+        class_named(e);
+        cl_elem[c] = class[15:0];
+        c = class;
+      }
+    }
+    class = first;
+  }
+  // The class of arrays of class c.
+  proc array_of(c: u32) {
+    let s: u32 = zext(cl_name[c], 32);
+    let n: u32 = zext(sym_n[s], 32);
+    let whole: u32 = cl_array[c] == 1 ? 0 : 1;
+    bytes[NAME_AT] = 91;
+    if whole == 1 { bytes[NAME_AT + 1] = 76; bytes[NAME_AT + 2 + n] = 59; }
+    for i: u32 in 0..65536 { if i < n { bytes[NAME_AT + 1 + whole + i] = bytes[sym_at[s] + i]; } }
+    intern_new(n + 1 + whole * 2);
+    class_by_name(symbol);
+  }
+
+  fn two(a: u32) -> u32 { return zext(cat(bytes[a], bytes[a + 1]), 32); }
+  fn four(a: u32) -> u32 { return cat(bytes[a], bytes[a + 1], bytes[a + 2], bytes[a + 3]); }
+
+  // The class file at the end of `bytes`.
+  reg file_at: u32;
+  proc read_pool() {
+    let n: u32 = two(file_at);
+    file_at = file_at + 2;
+    var k: u32 = 1;
+    for i: u32 in 1..65536 {
+      if k < n && pool_n + k < POOL {
+        let tag: u8 = bytes[file_at];
+        pool[pool_n + k] = file_at;
+        k = k + 1;
+        match tag {
+          1 => {
+            intern(file_at + 3, two(file_at + 1));
+            pool[pool_n + k - 1] = symbol;
+            file_at = file_at + 3 + two(file_at + 1);
+          }
+          5 | 6 => { file_at = file_at + 9; k = k + 1; }
+          7 | 8 => { file_at = file_at + 3; }
+          _ => { file_at = file_at + 5; }
+        }
+      }
+    }
+    pool_n = pool_n + n;
+  }
+  fn is_wide(type: u32) -> u1 { let c: u8 = sym_first(type); return c == 74 || c == 68; }        // J D
+  fn is_ref(type: u32) -> u1 { let c: u8 = sym_first(type); return c == 76 || c == 91; }         // L [
+  // The places of the arguments of a type of method.
+  fn places(type: u32) -> u32 {
+    let from: u32 = sym_at[type];
+    var n: u32 = 0;
+    var named: u1 = 0;
+    var of: u1 = 0;                  // of an array, whose brackets were read
+    for i: u32 in 1..65536 {
+      let c: u8 = bytes[from + i];
+      if named == 1 { if c == 59 { named = 0; } }
+      else if c == 41 { return n; }
+      else if c == 91 { of = 1; }
+      else {
+        n = n + ((c == 74 || c == 68) && of == 0 ? 2 : 1);
+        if c == 76 { named = 1; }
+        of = 0;
+      }
+    }
+    return n;
+  }
+  fn result_of(type: u32) -> u8 { // the first letter of what comes back
+    let from: u32 = sym_at[type];
+    for i: u32 in 1..65536 { if bytes[from + i] == 41 { return bytes[from + i + 1]; } }
+    return 0;
+  }
+  proc skip_attributes() {
+    let n: u32 = two(file_at);
+    file_at = file_at + 2;
+    for i: u32 in 0..65536 {
+      if i >= n { return; }
+      let name: u32 = pool[pool_n + two(file_at)];
+      let size: u32 = four(file_at + 2);
+      if name == N_CODE { at_code = file_at + 6; }
+      if name == N_AT { at_number = two(file_at + 6); }
+      if name == N_CONSTANT { at_constant = two(file_at + 6); }
+      file_at = file_at + 6 + size;
+    }
+  }
+  reg at_code: u32;
+  reg at_number: u32;
+  reg at_constant: u32;
+  proc read_class(c: u32) {
+    let base: u32 = pool_n;
+    file_at = bytes_n + 8;
+    bytes_n = bytes_n + z_size[found];
+    have = 0;
+    cl_own[c] = z_own[found];
+    cl_pool[c] = base;
+    read_pool();
+    let pool_end: u32 = pool_n;
+    pool_n = base;
+    cl_flags[c] = two(file_at)[15:0];
+    let super: u32 = two(file_at + 4);
+    if super != 0 {
+      class_by_name(pool[base + two(pool[base + super] + 1)]);
+      cl_super[c] = class[15:0];
+    }
+    cl_if_at[c] = file_at + 6;            // as the file has them, until it is linked
+    cl_if_n[c] = two(file_at + 6)[15:0];
+    file_at = file_at + 8 + two(file_at + 6) * 2;
+    let fields: u32 = two(file_at);
+    file_at = file_at + 2;
+    cl_field_at[c] = field_n;
+    cl_field_n[c] = fields[15:0];
+    for i: u32 in 0..65536 {
+      if i < fields && field_n < FIELDS {
+        f_flags[field_n] = two(file_at)[15:0];
+        f_name[field_n] = pool[base + two(file_at + 2)][15:0];
+        f_type[field_n] = pool[base + two(file_at + 4)][15:0];
+        f_class[field_n] = c[15:0];
+        file_at = file_at + 6;
+        at_constant = 0;
+        skip_attributes();
+        f_value[field_n] = at_constant[15:0];
+        field_n = field_n + 1;
+      }
+    }
+    let n: u32 = two(file_at);
+    file_at = file_at + 2;
+    cl_method_at[c] = method_n;
+    cl_method_n[c] = n[15:0];
+    for i: u32 in 0..65536 {
+      if i < n && method_n < METHODS {
+        let flags: u16 = two(file_at)[15:0];
+        let type: u32 = pool[base + two(file_at + 4)];
+        m_flags[method_n] = flags;
+        m_name[method_n] = pool[base + two(file_at + 2)][15:0];
+        m_type[method_n] = type[15:0];
+        m_class[method_n] = c[15:0];
+        m_args[method_n] = (places(type) + (flags & STATIC != 0 ? 0 : 1))[7:0];
+        file_at = file_at + 6;
+        at_code = 0;
+        at_number = 0;
+        skip_attributes();
+        m_code[method_n] = at_code;
+        m_at[method_n] = at_number[7:0];
+        m_room[method_n] = 3;
+        m_run[method_n] = 1 << 57;
+        method_n = method_n + 1;
+      }
+    }
+    pool_n = pool_end;
+    cl_state[c] = READ;
+  }
+
+  // The part of a class's name before the last "/".
+  fn package_n(c: u32) -> u32 {
+    let s: u32 = zext(cl_name[c], 32);
+    var n: u32 = 0;
+    for i: u32 in 0..65536 { if i >= zext(sym_n[s], 32) { return n; } if bytes[sym_at[s] + i] == 47 { n = i; } }
+    return n;
+  }
+  fn same_package(a: u32, b: u32) -> u1 {
+    let n: u32 = package_n(a);
+    if n != package_n(b) { return 0; }
+    let x: u32 = sym_at[zext(cl_name[a], 32)];
+    let y: u32 = sym_at[zext(cl_name[b], 32)];
+    for i: u32 in 0..65536 { if i >= n { return 1; } if bytes[x + i] != bytes[y + i] { return 0; } }
+    return 1;
+  }
+  proc add_interface(from: u32, i: u32) {
+    for k: u32 in 0..16384 {
+      if from + k >= if_n { ifs[if_n] = i[15:0]; if_n = if_n + 1; return; }
+      if zext(ifs[from + k], 32) == i { return; }
+    }
+  }
+  proc join_up(c: u32) {
+    let super: u32 = zext(cl_super[c], 32);
+    // The interfaces: its super class's, then each of its own with those that it extends.
+    let listed: u32 = cl_if_at[c];
+    let n: u32 = zext(cl_if_n[c], 32);
+    let from: u32 = if_n;
+    for i: u32 in 0..16384 { if i < zext(cl_if_n[super], 32) { add_interface(from, zext(ifs[cl_if_at[super] + i], 32)); } }
+    for i: u32 in 0..65536 {
+      if i < n {
+        let k: u32 = zext(sym_class[pool[cl_pool[c] + two(pool[cl_pool[c] + two(listed + 2 + i * 2)] + 1)]], 32);
+        add_interface(from, k);
+        for j: u32 in 0..16384 { if j < zext(cl_if_n[k], 32) { add_interface(from, zext(ifs[cl_if_at[k] + j], 32)); } }
+      }
+    }
+    cl_if_at[c] = from;
+    cl_if_n[c] = (if_n - from)[15:0];
+    // The fields, after those of its super class.
+    var size: u32 = super == 0 ? 1 : cl_size[super];
+    let refs_from: u32 = ref_n;
+    for i: u32 in 0..65536 { if i < zext(cl_ref_n[super], 32) { refs[ref_n] = refs[cl_ref_at[super] + i]; ref_n = ref_n + 1; } }
+    for i: u32 in 0..65536 {
+      if i < zext(cl_field_n[c], 32) {
+        let f: u32 = cl_field_at[c] + i;
+        let type: u32 = zext(f_type[f], 32);
+        if f_flags[f] & STATIC != 0 {
+          f_at[f] = static_n[15:0];
+          statics[static_n] = is_ref(type) == 1 ? ref(0) : 0;
+          if f_value[f] != 0 { constant_field(c, f); }
+          static_n = static_n + 1;
+        } else {
+          f_at[f] = size[15:0];
+          if is_ref(type) == 1 { refs[ref_n] = size[15:0]; ref_n = ref_n + 1; }
+          size = size + (is_wide(type) == 1 ? 2 : 1);
+        }
+      }
+    }
+    cl_size[c] = size;
+    cl_ref_at[c] = refs_from;
+    cl_ref_n[c] = (ref_n - refs_from)[15:0];
+    // The methods that an object has: those of its super class, each in the place of the one that it overrides, and new ones.
+    let table: u32 = table_n;
+    var most: u32 = zext(cl_table_n[super], 32);
+    for i: u32 in 0..65536 { if i < most { methods[table + i] = methods[cl_table[super] + i]; } }
+    for i: u32 in 0..65536 {
+      if i < zext(cl_method_n[c], 32) {
+        let m: u32 = cl_method_at[c] + i;
+        let flags: u16 = m_flags[m];
+        if flags & (STATIC | PRIVATE) == 0 && zext(m_name[m], 32) != N_INIT {
+          var place: u32 = NONE;
+          for k: u32 in 0..65536 {
+            if k < zext(cl_table_n[super], 32) {
+              let o: u32 = zext(methods[cl_table[super] + k], 32);
+              if m_name[o] == m_name[m] && m_type[o] == m_type[m] && (m_flags[o] & 5 != 0 || same_package(zext(m_class[o], 32), c) == 1) {
+                methods[table + k] = m[15:0];
+                place = k;
+              }
+            }
+          }
+          if place == NONE {
+            place = most;
+            methods[table + most] = m[15:0];
+            most = most + 1;
+          }
+          m_place[m] = place[15:0];
+        }
+      }
+    }
+    cl_table[c] = table;
+    cl_table_n[c] = most[15:0];
+    table_n = table + most;
+    cl_state[c] = LINKED;
+    if c == OBJECT {
+      for i: u32 in 0..CLASSES { if cl_array[i] == 1 { cl_table[i] = table; cl_table_n[i] = most[15:0]; } }
+    }
+  }
+  // The value that the file gives a static final field.
+  proc constant_field(c: u32, f: u32) {
+    let p: u32 = pool[cl_pool[c] + zext(f_value[f], 32)];
+    match bytes[p] {
+      3 | 4 => { statics[static_n] = zext(four(p + 1), 64); }
+      5 | 6 => { statics[static_n] = cat(four(p + 1), four(p + 5)); }
+      8 => {
+        let s: u32 = pool[cl_pool[c] + two(p + 1)];
+        text_of(sym_at[s], zext(sym_n[s], 32));
+        intern_text();
+        statics[static_n] = ref(made);
+      }
+      _ => { }
+    }
+  }
+
+  // Makes class c known, with those that it is built on: `ok`, or the instruction is carried out again or fails.
+  proc need(c: u32) {
+    ok = 1;
+    if cl_state[c] >= LINKED { return; }
+    for all: u32 in 0..256 {
+      // The first one, from c up, that waits for no other.
+      var k: u32 = c;
+      var known: u1 = 0;
+      for i: u32 in 0..256 {
+        if known == 0 && cl_state[k] == READ {
+          let super: u32 = zext(cl_super[k], 32);
+          var next: u32 = super != 0 && cl_state[super] < LINKED ? super : 0;
+          for j: u32 in 0..65536 {
+            if j < zext(cl_if_n[k], 32) && next == 0 {
+              class_by_name(pool[cl_pool[k] + two(pool[cl_pool[k] + two(cl_if_at[k] + 2 + j * 2)] + 1)]);
+              if cl_state[class] < LINKED { next = class; }
+            }
+          }
+          if next == 0 { known = 1; } else { k = next; }
+        }
+      }
+      if cl_state[k] == READ {
+        join_up(k);
+        if k == c { ok = 1; return; }
+      } else if cl_state[k] == MISSING {
+        fault(F_NO_CLASS, zext(cl_name[k], 32));
+        ok = 0;
+        return;
+      } else {
+        class_file(k);
+        if found == NONE {
+          cl_state[k] = MISSING;
+        } else {
+          unpack();
+          if ok == 0 { return; }
+          read_class(k);
+        }
+      }
+    }
+    ok = 0;
+  }
+  proc class_file(c: u32) {
+    let s: u32 = zext(cl_name[c], 32);
+    let n: u32 = zext(sym_n[s], 32) > 1000 ? 1000 : zext(sym_n[s], 32);
+    for i: u32 in 0..1000 { if i < n { text[i] = bytes[sym_at[s] + i]; } }
+    text[n] = 46;                    // ".class"
+    text[n + 1] = 99;
+    text[n + 2] = 108;
+    text[n + 3] = 97;
+    text[n + 4] = 115;
+    text[n + 5] = 115;
+    text_n = n + 6;
+    find_file(0);
+    if found == NONE { find_file(1); }
+  }
+
+  // ----- finding a field or method
+
+  proc field_named(c0: u32, name: u16, type: u16) { // `found`
+    var c: u32 = c0;
+    found = NONE;
+    for i: u32 in 0..256 {
+      for k: u32 in 0..65536 {
+        if k < zext(cl_field_n[c], 32) && found == NONE {
+          let f: u32 = cl_field_at[c] + k;
+          if f_name[f] == name && f_type[f] == type { found = f; }
+        }
+      }
+      if found != NONE { return; }
+      for j: u32 in 0..16384 {
+        if j < zext(cl_if_n[c], 32) {
+          let o: u32 = zext(ifs[cl_if_at[c] + j], 32);
+          for k: u32 in 0..65536 {
+            if k < zext(cl_field_n[o], 32) && found == NONE {
+              let f: u32 = cl_field_at[o] + k;
+              if f_name[f] == name && f_type[f] == type { found = f; }
+            }
+          }
+        }
+      }
+      if found != NONE { return; }
+      c = zext(cl_super[c], 32);
+      if c == 0 { return; }
+    }
+  }
+  proc own_method(c: u32, name: u16, type: u16) {
+    found = NONE;
+    let from: u32 = cl_method_at[c];
+    for k: u32 in 0..65536 {
+      if k >= zext(cl_method_n[c], 32) { return; }
+      if m_name[from + k] == name && m_type[from + k] == type { found = from + k; return; }
+    }
+  }
+  proc method_named(c0: u32, name: u16, type: u16) {
+    var c: u32 = c0;
+    for i: u32 in 0..256 {
+      own_method(c, name, type);
+      if found != NONE { return; }
+      if cl_super[c] != 0 { c = zext(cl_super[c], 32); }
+    }
+    for j: u32 in 0..16384 {
+      if j >= zext(cl_if_n[c0], 32) { return; }
+      own_method(zext(ifs[cl_if_at[c0] + j], 32), name, type);
+      if found != NONE { return; }
+    }
+  }
+
+  // Whether an object of class c is one of class t.
+  fn is_a(c0: u32, t0: u32) -> u1 {
+    var c: u32 = c0;
+    var t: u32 = t0;
+    for i: u32 in 0..256 {
+      if c == t || t == OBJECT { return 1; }
+      if cl_array[c] == 1 && cl_array[t] == 1 {
+        c = zext(cl_elem[c], 32);
+        t = zext(cl_elem[t], 32);
+        if c == 0 || t == 0 { return 0; }
+      } else if cl_array[c] == 1 || cl_array[t] == 1 {
+        return 0;
+      } else if cl_flags[t] & INTERFACE != 0 {
+        for k: u32 in 0..16384 {
+          if k >= zext(cl_if_n[c], 32) { return 0; }
+          if zext(ifs[cl_if_at[c] + k], 32) == t { return 1; }
+        }
+      } else {
+        c = zext(cl_super[c], 32);
+        if c == 0 { return 0; }
+      }
+    }
+    return 0;
+  }
+
+  // ----- the object of a class, and texts
+
+  proc mirror(c: u32) { // `made`
+    if cl_mirror[c] == 0 {
+      make(CLASS_CLASS, cl_size[CLASS_CLASS]);
+      if made == 0 { return; }
+      heap[made + 1] = c;
+      cl_mirror[c] = made;
+    }
+    made = cl_mirror[c];
+  }
+
+  mem letters: u16[65536];
+  reg letter_n: u32;
+  proc text_of(from: u32, n: u32) { // from the bytes of a class file
+    var a: u32 = from;
+    letter_n = 0;
+    for i: u32 in 0..65536 {
+      if a >= from + n { return; }
+      let b: u8 = bytes[a];
+      if b[7] == 0 {
+        letters[letter_n] = zext(b, 16);
+        a = a + 1;
+      } else if b[5] == 0 {
+        letters[letter_n] = cat(5'd0, b[4:0], bytes[a + 1][5:0]);
+        a = a + 2;
+      } else {
+        letters[letter_n] = cat(b[3:0], bytes[a + 1][5:0], bytes[a + 2][5:0]);
+        a = a + 3;
+      }
+      letter_n = letter_n + 1;
+    }
+  }
+  // A String of these letters: its fields are its array, where it begins there, its length, and its hash code.
+  proc make_text() {
+    make_array(CHARS, letter_n);
+    let c: u32 = made;
+    if c == 0 { return; }
+    for i: u32 in 0..32768 {
+      if i * 2 < letter_n { heap[c + 2 + i] = cat(i * 2 + 1 < letter_n ? letters[i * 2 + 1] : 0, letters[i * 2]); }
+    }
+    kept[0] = c;
+    make(STRING, cl_size[STRING]);
+    kept[0] = 0;
+    if made == 0 { return; }
+    heap[made + 1] = c;
+    heap[made + 3] = letter_n;
+  }
+  const INTERNED: u32 = 16384;
+  mem interned: u32[INTERNED];     // the texts of which there is one each
+  proc intern_text() { // the one with these letters: `made`
+    var h: u32 = 0;
+    for i: u32 in 0..65536 { if i < letter_n { h = h * 31 + zext(letters[i], 32); } }
+    for i: u32 in 0..INTERNED {
+      let k: u32 = (h + i) & (INTERNED - 1);
+      let s: u32 = interned[k];
+      if s == 0 {
+        make_text();
+        interned[k] = made;
+        return;
+      }
+      if heap[s + 3] == letter_n {
+        let c: u32 = heap[s + 1];
+        var same: u1 = 1;
+        for j: u32 in 0..65536 { if j < letter_n && same == 1 && half_at(c, heap[s + 2] + j) != letters[j] { same = 0; } }
+        if same == 1 { made = s; return; }
+      }
+    }
+    make_text();
+  }
+}
