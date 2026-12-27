@@ -29,7 +29,7 @@ export type BoardRun = {
   frames: number;
   apart?: Record<string, Uint8Array>; // of these, what the description gets otherwise than MAME: the run says why
   held: number[][]; // held[k][p]: what player p + 1 holds before frame k (machines/cabinet)
-  motion?: [x: number, y: number][]; // motion[k]: how far the mouse has moved before frame k: the board's axes (machines/cabinet) turn by it in the frame after, and MAME gets what they then are
+  motion?: [x: number, y: number][]; // motion[k]: how far the mouse has moved before frame k: the board's axes (machines/cabinet) turn by it, and by what is held, in the frame after, and MAME gets what they then are
   // The samples of the left speaker, or the right one: all of MAME's at `rate`, or, for a chip whose samples MAME gives several times over,
   // one from each `every`, the first the one numbered `at`; `skip`: without so many of the first; `of`: whose they are, if the rate does not say it.
   sound?: { of?: string; rate: number; samples: number; right?: true; every?: number; at?: number; skip?: number; steps?: Steps };
@@ -77,14 +77,22 @@ export function filesOf(all: Sets, set: GameSet, storages: Record<string, Uint8A
   return out;
 }
 
-// What the cabinet's four axes are in each frame of a run, from the bytes that say how each turns, as machines/cabinet has it for the mouse alone.
-export function turned(axes: Uint8Array, motion: [number, number][]): number[][] {
+// What the cabinet's four axes are in each frame of a run, from the bytes that say how each turns, as machines/cabinet has it.
+export function turned(axes: Uint8Array, motion: [number, number][], held: number[][]): number[][] {
   const rows = [0, 1, 2, 3].map((k) => axes.subarray(12 * k, 12 * k + 12));
   const places = rows.map(() => 0);
+  const byPad = rows.map(() => false);
   return motion.map((_, k) => rows.map((row, i) => {
+    if (row[8] & 12) throw new Error('an axis that goes round from end to end, or turns once each time');
     const which = row[8] & 1;
     const moved = k === 0 ? 0 : motion[k - 1][which] - (motion[k - 2]?.[which] ?? 0);
-    places[i] += moved * (((row[6] << 8 | row[7]) << 16) >> 16);
+    const by = (w: number): number => (k > 0 && w < CONTROL.none && ((held[k - 1][w >> 4] ?? 0) >> (w & 15)) & 1 ? row[2] << 8 | row[3] : 0);
+    const turn = by(row[1]) - by(row[0]);
+    const pull = row[4] << 8 | row[5];
+    if (moved !== 0) byPad[i] = false;
+    if (by(row[1]) || by(row[0])) byPad[i] = true;
+    else if (byPad[i] && pull) places[i] = Math.sign(places[i]) * Math.max(0, Math.abs(places[i]) - pull);
+    places[i] += turn + moved * (((row[6] << 8 | row[7]) << 16) >> 16);
     if (row[8] & 2) places[i] = Math.max((row[9] - row[11]) * 256, Math.min((row[10] - row[11]) * 256, places[i]));
     return (row[11] + (places[i] >> 8)) & 0xff;
   }));

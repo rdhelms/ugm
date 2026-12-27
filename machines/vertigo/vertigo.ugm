@@ -1,5 +1,5 @@
-// Exidy's Vertigo board, of the arcade game Top Gunner of 1986: a 68000 (machines/m68000), a processor that draws lines (vector.ugm, screen.ugm), an i8253
-// (machines/i8253), three analog controls and the sound board of Exidy's 440 boards (machines/exidy-440).
+// Exidy's Vertigo board, of the arcade game Top Gunner of 1986: a 68000 (machines/m68000), a processor that draws lines (vector.ugm) on a
+// monitor (machines/vector-monitor), an i8253 (machines/i8253), three analog controls and the sound board of Exidy's 440 boards (machines/exidy-440).
 //
 // Derived from MAME's vertigo.cpp, vertigo.h, vertigo_m.cpp, vertigo_v.cpp, adc0808.cpp and 74148.cpp (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
 //
@@ -41,7 +41,7 @@ component vertigo_board {
   inst cpu: m68000;
   inst timer: i8253 clock timer_step;
   inst vectors: vertigo_vectors(proms[i] = proms[i]);
-  inst screen: vertigo_screen;
+  inst screen: vector_monitor;
   inst panel: cabinet(wiring[i] = wiring[i]);
   inst axes: cabinet_turns(wiring[i] = wiring[i]);
   inst sounds: exidy_440_sound(audiocpu[i] = audiocpu[i], samples[i] = samples[i]) clock sound_step;
@@ -116,8 +116,8 @@ component vertigo_board {
     let word: u16 = vectors.at;
     vectors.din = word < 0x2000 ? lines[word[11:0]] : cat(vectorrom[cat(word[14:0], 1'b0)], vectorrom[cat(word[14:0], 1'b1)]);
     screen.starts = starts;
-    screen.point = vectors.point;
-    screen.lit = vectors.lit;
+    screen.moves = vectors.point == 1 && vectors.lit == 0;
+    screen.lit = vectors.point == 1 && vectors.lit == 1;
     screen.across = vectors.across;
     screen.up = vectors.up;
     screen.colour = vectors.colour;

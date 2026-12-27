@@ -31,10 +31,6 @@
 // - Millipede and Centipede turn the monitor in the cabinet: the beam's lines are its columns, from left to right, and each goes from the bottom to the top.
 // - Warlords is described as in a cabinet that is a table for four. In an upright one its picture is mirrored and grey, for a mirror and a painted background: not described.
 
-// The conductance of the POKEY's output for each volume of a channel, as MAME's pokey.cpp has it for the four transistors: 2^24 for 1 / 3300 ohms.
-const CENTIPEDE_LEVEL: u26[16] = [
-  27682, 635926, 2110000, 2718244, 6898378, 7506622, 8980696, 9588940, 16304530, 16912774, 18386848, 18995092, 23175226, 23783470, 25257544, 25865788];
-
 component centipede_board(GAME: u2 = 0) {
   in p1: u16;
   in p2: u16;
@@ -309,9 +305,8 @@ component centipede_board(GAME: u2 = 0) {
     earom.din = scores_byte;
 
     // Centipede's POKEY pulls a current through 3300 ohms, beside 10 nF, by its volumes' conductances.
-    let v: u16 = pokey.volumes;
     smooth.step = 1;
-    smooth.level = zext(CENTIPEDE_LEVEL[v[3:0]], 32) + zext(CENTIPEDE_LEVEL[v[7:4]], 32) + zext(CENTIPEDE_LEVEL[v[11:8]], 32) + zext(CENTIPEDE_LEVEL[v[15:12]], 32);
+    smooth.level = pokey_conductance(pokey.volumes);
     let loud: u32 = GAME == 0 ? smooth.result >> 11 : GAME == 1 ? (zext(pokey.audio, 32) + zext(pokey2.audio, 32)) * 186 : zext(pokey.audio, 32) * 372;
     level = loud > 32767 ? 32'd32767 : loud;
     strobe = part == 0;

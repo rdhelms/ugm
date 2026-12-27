@@ -25,7 +25,7 @@ export type Board = {
   // `used`: the board reads nothing from this byte of the region on, over whose ROMs MAME puts bytes of its own.
   storages: Record<string, Place | Place[]>;
   ports: Port[]; // the board's input bits, from bit 0 on
-  axes?: string; // the storage that takes the cabinet's dials, trackballs and other controls that are no switches (machines/cabinet)
+  axes?: string | { name: string; only: string[] }; // the storage that takes the cabinet's dials, trackballs and other controls that are no switches (machines/cabinet); `only`: in these of the drivers' machine configurations
   sticks?: string[]; // ports of a stick that the root takes from the pad itself
   controls?: Record<string, number>; // MAME's types of input that are another control here (web/sets.ts) than elsewhere: below 16, the player's own
   // Bits that MAME's driver makes in a function of its own, by that function's name: a byte of the wiring (web/sets.ts), or the bits of another port, whose bit 0 is the first of them or, without `first`, that have the same places.
@@ -747,6 +747,18 @@ const centipede: Board = {
   takes: (g) => (g.maker !== 'Atari' ? null : g.machine === 'warlords' ? 'warlords' : g.machine === 'milliped' ? 'centipede(MILLIPEDE = 1)' : ['centiped', 'centipedj'].includes(g.machine) ? 'centipede' : null),
 };
 
+const asteroids: Board = {
+  machine: 'asteroids-board',
+  sources: ['src/mame/atari/asteroid.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, 'dvg:prom': { name: 'prom' } },
+  ports: ['IN0', 'IN1', 'DSW1'].map((tag) => ({ tag, bits: 8 })).concat([{ tag: 'DSW2', or: ['THRUST'], bits: 8 } as Port]),
+  axes: { name: 'turns', only: ['llander'] },
+  controls: { IPT_BUTTON1: 2, IPT_BUTTON2: 3, IPT_BUTTON3: 4, IPT_BUTTON4: 5, IPT_BUTTON5: 6 }, // the buttons that turn the ship are the pad's left and right
+  made: { clock_r: CONTROL.none, done_r: CONTROL.none },
+  takes: (g) => (g.init !== 'empty_init' ? null : ({ asteroid: 'asteroids', astdelux: 'asteroids_deluxe', llander: 'lunar_lander' } as Record<string, string>)[g.machine] ?? null),
+};
+
 const midway8080: Board = {
   machine: 'midway-8080',
   sources: ['src/mame/midw8080/mw8080bw.cpp', 'src/mame/midw8080/8080bw.cpp'],
@@ -762,4 +774,4 @@ const midway8080: Board = {
     : g.machine === 'invaders' && ['invaders_state', 'sisv_state'].includes(g.cls) ? 'space_invaders' : g.machine === 'invadpt2' && g.cls === '_8080bw_state' ? 'space_invaders(COLOUR = 1)' : null),
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];
+export const BOARDS: Board[] = [pacman, asteroids, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];

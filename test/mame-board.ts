@@ -13,7 +13,7 @@ export const setsFor = (board: BoardCheck): Sets => parseSets(JSON.parse(readFil
 export function mameGives(exe: string, board: BoardCheck, all: Sets, run: BoardRun): Gave {
   const set = setOf(all, run.set);
   const how = run.motion && BOARDS.find((b) => b.machine === board.machine)!.axes;
-  const axes = how && turned(Uint8Array.from(dataOf(all, set, how)), run.motion!);
+  const axes = how && turned(Uint8Array.from(dataOf(all, set, typeof how === 'string' ? how : how.name)), run.motion!, run.held);
   const pressed = Array.from({ length: run.frames }, (_, k) => closed(board.ports, set, run.held[k] ?? [], axes ? axes[k] : undefined));
   const got = recordBoard(exe, run.set, filesOf(all, set, run.storages), {
     frames: run.frames,

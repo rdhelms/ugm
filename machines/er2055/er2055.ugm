@@ -5,7 +5,8 @@
 // - While both of its selects are 1, C1 and C2 say what it does: C1 = 1 reads; C1 = 0 and C2 = 1 erases, which sets the byte's bits to 1; C1 = 0 and C2 = 0 writes, which can only set bits to 0.
 // - It erases and writes at once when C1, C2 or the selects change to this, and again each time that the clock falls; it reads only when the clock falls.
 // - The time that it takes to erase and to write, some milliseconds, is not described.
-component er2055 {
+// - NEW: what each byte of a new one holds: FF, as it is after being erased, or what a board's maker put there.
+component er2055(NEW: u8 = 255) {
   in selected: u1;     // both selects are 1
   in c1: u1;
   in c2: u1;
@@ -15,12 +16,14 @@ component er2055 {
   out read: u1;        // 1: `dout` is a byte that it reads in this tick
   out dout: u8;
 
-  mem kept: u8[64] = ERASED;
+  mem kept: u8[64] = FIRST;
   reg was: u4 = 4;     // selected, c1, c2 and clk as they were
 
-  const ERASED: u8[64] = [
-    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
-    255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+  const FIRST: u8[64] = [
+    NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW,
+    NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW,
+    NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW,
+    NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW, NEW,
   ];
 
   wire falls: u1;

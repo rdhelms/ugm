@@ -181,6 +181,9 @@ import { cps1Mame } from './cps1-mame.ts';
 import { dkongMame } from './dkong-mame.ts';
 import { galagaMame } from './galaga-mame.ts';
 import { galagaSoundMame } from './galaga-sound-mame.ts';
+import { asteroidsMame } from './asteroids-mame.ts';
+import { asteroidsSoundMame } from './asteroids-sound-mame.ts';
+import { dvgMame } from './dvg-mame.ts';
 import { dkongSoundMame } from './dkong-sound-mame.ts';
 import { galaxianMame } from './galaxian-mame.ts';
 import { galaxianSoundMame } from './galaxian-sound-mame.ts';
@@ -387,6 +390,9 @@ export const CHECKS: Check[] = [
   dkongMame,
   galagaMame,
   galagaSoundMame,
+  asteroidsMame,
+  asteroidsSoundMame,
+  dvgMame,
   dkongSoundMame,
   galaxianMame,
   galaxianSoundMame,

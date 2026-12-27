@@ -173,7 +173,7 @@ function soundRun(seed: number, right?: true): BoardRun {
 export const VERTIGO: BoardCheck = {
   id: 'vertigo-mame',
   machine: 'vertigo',
-  files: ['vertigo/vertigo', 'vertigo/vector', 'vertigo/screen', 'exidy-440/sound', 'm6809/m6809', 'm68000/m68000', 'i8253/i8253', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
+  files: ['vertigo/vertigo', 'vertigo/vector', 'vector-monitor/vector-monitor', 'exidy-440/sound', 'm6809/m6809', 'm68000/m68000', 'i8253/i8253', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
   ports: BOARDS.find((b) => b.machine === 'vertigo')!.ports,
   frameTicks: () => 133334,
   lines: true,

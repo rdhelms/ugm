@@ -147,7 +147,7 @@ same:`, table);
 export const CENTIPEDE_BOARD: BoardCheck = {
   id: 'centipede-mame',
   machine: 'centipede-board',
-  files: ['centipede-board/centipede-board', 'pokey/pokey', 'er2055/er2055', 'sound-circuit/sound-circuit', 'mos6502/mos6502', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
+  files: ['centipede-board/centipede-board', 'pokey/pokey', 'pokey/output', 'er2055/er2055', 'sound-circuit/sound-circuit', 'mos6502/mos6502', 'cabinet/cabinet'].map((f) => `machines/${f}.ugm`),
   ports: ['IN0', 'IN1', 'IN2', 'IN3', 'DSW1', 'DSW2', 'TRACK0_X', 'TRACK0_Y', 'TRACK1_X', 'TRACK1_Y'].map((tag) => ({ tag, bits: 8, ...(tag.startsWith('TRACK') ? { or: [`PADDLE${['0_X', '0_Y', '1_X', '1_Y'].indexOf(tag.slice(5))}`] } : {}) })),
   frameTicks: () => 25200,
   memory: () => [{ storage: 'board.ram', bytes: 1, cpu: ':maincpu', from: 0, to: 0x3ff }],

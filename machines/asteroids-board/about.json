@@ -1,0 +1,148 @@
+{
+  "machine": "asteroids-board",
+  "name": "Atari Asteroids board",
+  "summary": "Atari's arcade boards of Lunar Lander and Asteroids of 1979 and of Asteroids Deluxe of 1980: a 6502, a generator that draws the picture as lines, and circuits for the sounds; Asteroids Deluxe also has a POKEY and a chip that keeps the best scores. They have no program of their own: they run the ROMs that you supply.",
+  "games": [
+    "Lunar Lander",
+    "Asteroids",
+    "Asteroids Deluxe"
+  ],
+  "parts": {
+    "asteroids": {
+      "name": "Asteroids board",
+      "about": "The board of Asteroids, in its cabinet.",
+      "members": {
+        "board": "The board"
+      }
+    },
+    "asteroids_deluxe": {
+      "name": "Asteroids Deluxe board",
+      "about": "The board of Asteroids Deluxe, in its cabinet.",
+      "members": {
+        "board": "The board"
+      }
+    },
+    "lunar_lander": {
+      "name": "Lunar Lander board",
+      "about": "The board of Lunar Lander, in its cabinet with a lever for the thrust.",
+      "members": {
+        "board": "The board",
+        "axes": "The lever",
+        "turns": "Which control moves it"
+      }
+    },
+    "asteroids_board": {
+      "name": "Board",
+      "about": "What the boards of the three games share, and where they differ.",
+      "members": {
+        "cpu": "Processor (6502)",
+        "vectors": "The generator that draws the lines (DVG)",
+        "screen": "Picture",
+        "sounds": "Sound circuits",
+        "pokey": "Sound chip of Asteroids Deluxe (POKEY)",
+        "earom": "Best scores of Asteroids Deluxe (ER2055)",
+        "panel": "Cabinet wiring",
+        "axes": "The pedal, as the board's input",
+        "maincpu": "Program ROM",
+        "wiring": "Which control is which switch",
+        "ram": "Memory",
+        "lines": "Memory that the generator reads too"
+      }
+    },
+    "asteroids_sound": {
+      "name": "Sound circuits",
+      "about": "Noise through filters for the engine and the explosions, the beat, the saucers, the shots and tones.",
+      "members": {
+        "hiss": "The engine's noise",
+        "engine": "The engine's rumble",
+        "rumble": "Filter after the engine",
+        "blast": "Filter of the explosion",
+        "thump": "Filter of the beat",
+        "warble": "Filter of the saucers",
+        "ship": "The ship's shots",
+        "saucer": "The saucer's shots",
+        "ship_out": "Filter of the ship's shots",
+        "saucer_out": "Filter of the saucer's shots"
+      }
+    },
+    "asteroids_shot": {
+      "name": "Shot",
+      "about": "A tone whose pitch and loudness fall.",
+      "members": {}
+    }
+  },
+  "derivedFrom": [
+    {
+      "name": "MAME's asteroid.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/asteroid.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Brad Oliver, Bernd Wiebelt, Allard van der Bas",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's asteroid.h",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/asteroid.h",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Brad Oliver, Bernd Wiebelt, Allard van der Bas",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's asteroid_m.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/asteroid_m.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Brad Oliver, Bernd Wiebelt, Allard van der Bas",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's asteroid_a.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/mame/atari/asteroid_a.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's pokey.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/pokey.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:Brad Oliver, Eric Smith, Juergen Buchmueller",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's discrete.cpp",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/discrete.cpp",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins,Couriersud,Derrick Renaud,Frank Palazzolo",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's disc_flt.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_flt.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's disc_wav.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_wav.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    },
+    {
+      "name": "MAME's disc_dev.hxx",
+      "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/sound/disc_dev.hxx",
+      "revision": "mame0270",
+      "licence": "BSD-3-Clause",
+      "notice": "license:BSD-3-Clause\ncopyright-holders:K.Wilkins,Derrick Renaud",
+      "licenceText": "licences/mame-BSD-3-Clause.txt"
+    }
+  ]
+}

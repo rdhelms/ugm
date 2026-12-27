@@ -362,9 +362,10 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
       const other = typeof how === 'object' && ports.get(how.port)?.[how.first === undefined ? i : i - b!.made!.first + how.first];
       if (typeof how === 'object') port[i] = other ? { ...other, idle: other.idle ^ b!.idle } : undefined; // MAME inverts what such a function gives by the port's own idle bits
     });
-    if (board.axes) for (const tag of ports.keys()) if (!board.ports.some((p) => p.tag === tag || p.or?.includes(tag))) ports.delete(tag); // Discs of Tron's one that MAME adds
+    const turns = typeof board.axes !== 'object' ? board.axes : board.axes.only.includes(game.machine) ? board.axes.name : undefined;
+    if (turns) for (const tag of ports.keys()) if (!board.ports.some((p) => p.tag === tag || p.or?.includes(tag))) ports.delete(tag); // Discs of Tron's one that MAME adds
     const turning = [...ports.values()].flat().filter((b): b is Bit => b?.turns !== undefined);
-    if (turning.length > 0 && !board.axes) continue;
+    if (turning.length > 0 && !turns) continue;
     const axes = [...new Set(turning.map((b) => b.turns!))];
     const controlFor = (b: Bit): number => {
       const how = b.made && board.made?.[b.made.by];
@@ -385,7 +386,7 @@ export function setsOf(board: Board, texts: string[], others: string[] = [], dev
         if (b?.name && isButton(control)) names[control] = buttonName(b.name);
       }
     }
-    if (board.axes) has[board.axes] = axesOf(turning, new Set([...wiring.filter((w) => (w & CONTROL.none) === 0).map((w) => w & 0x3f), ...turning.filter((b) => b.turns!.lever).map((b) => controlOf(b.type, b.player)!)]));
+    if (turns) has[turns] = axesOf(turning, new Set([...wiring.filter((w) => (w & CONTROL.none) === 0).map((w) => w & 0x3f), ...turning.filter((b) => b.turns!.lever).map((b) => controlOf(b.type, b.player)!)]));
     const uses = Object.entries(has).map(([storage, bytes]) => {
       const key = `${storage} ${bytes}`;
       if (!dataAt.has(key)) { dataAt.set(key, data.length); data.push([storage, [...bytes]]); }

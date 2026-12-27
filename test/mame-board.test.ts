@@ -16,6 +16,8 @@ import { NAMCO_MAPPY } from '../checks/namco-mappy-mame.ts';
 import { NEMESIS } from '../checks/nemesis-mame.ts';
 import { CENTIPEDE_BOARD } from '../checks/centipede-mame.ts';
 import { DKONG } from '../checks/dkong-mame.ts';
+import { ASTEROIDS } from '../checks/asteroids-mame.ts';
+import { ASTEROIDS_SOUND } from '../checks/asteroids-sound-mame.ts';
 import { GALAGA } from '../checks/galaga-mame.ts';
 import { DOWNTOWN } from '../checks/downtown-mame.ts';
 import { GALAXIAN } from '../checks/galaxian-mame.ts';
@@ -61,7 +63,7 @@ test('the MAME that the board checks are compared with holds every board\'s driv
   assert.deepEqual(BOARDS.flatMap((b) => b.sources).filter((s) => !BOARD_SOURCES.includes(s)), []);
 });
 
-for (const board of [ASTROCADE_ARCADE, CAPCOM_1984, CAPCOM_8BIT, CAVE_68000, CENTIPEDE_BOARD, CPS1, DKONG, DOWNTOWN, EXIDY_1977, EXIDY_440, EXIDY_6502, GALAGA, GALAXIAN, GRIDLEE, IREM_M52, IREM_M62, IREM_M72, KONAMI_052001, KONAMI_053251, KONAMI_TMNT, LADY_BUG_BOARD, MCR, MCR3, MIDWAY_8080, NAMCO_8BIT_BOARD, NAMCO_MAPPY, NAMCO_SYSTEM1, NEMESIS, SETA, SNK68, SNK_Z80, STARFIRE, TECMO_BOARD, TOAPLAN1, TOAPLAN2, WILLIAMS, TAITO_F2, TAITO_X, TNZS, VERTIGO, VICTORY]) {
+for (const board of [ASTEROIDS, ASTROCADE_ARCADE, CAPCOM_1984, CAPCOM_8BIT, CAVE_68000, CENTIPEDE_BOARD, CPS1, DKONG, DOWNTOWN, EXIDY_1977, EXIDY_440, EXIDY_6502, GALAGA, GALAXIAN, GRIDLEE, IREM_M52, IREM_M62, IREM_M72, KONAMI_052001, KONAMI_053251, KONAMI_TMNT, LADY_BUG_BOARD, MCR, MCR3, MIDWAY_8080, NAMCO_8BIT_BOARD, NAMCO_MAPPY, NAMCO_SYSTEM1, NEMESIS, SETA, SNK68, SNK_Z80, STARFIRE, TECMO_BOARD, TOAPLAN1, TOAPLAN2, WILLIAMS, TAITO_F2, TAITO_X, TNZS, VERTIGO, VICTORY]) {
   test(`MAME gives, for each run of the check ${board.id}, the hashes that it records`, async (t) => {
     const exe = await boardMame();
     if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');
@@ -70,7 +72,7 @@ for (const board of [ASTROCADE_ARCADE, CAPCOM_1984, CAPCOM_8BIT, CAVE_68000, CEN
   });
 }
 
-for (const board of [CENTIPEDE_SOUND, DKONG_SOUND, GALAGA_SOUND, GALAXIAN_SOUND, MIDWAY_8080_SOUND]) {
+for (const board of [ASTEROIDS_SOUND, CENTIPEDE_SOUND, DKONG_SOUND, GALAGA_SOUND, GALAXIAN_SOUND, MIDWAY_8080_SOUND]) {
   test(`MAME's sounds are, for each run of the check ${board.id}, as loud and as bright as it records`, async (t) => {
     const exe = await boardMame();
     if (!exe) return t.skip('this host cannot build MAME (it needs a C++ compiler and the SDL2 headers)');
