@@ -18,9 +18,10 @@ import type { FromRunner, RewindStatus, SaveState, StateView, TierChoice, ToRunn
 import { lensView, type Meanings, type Related } from './lensview.ts';
 import { download, inflated, ungzipped, unzip, unzipFile, zip, zipNames } from './zip.ts';
 import { EXTENSION, holdsSaves, pack, readSaves, unpack, writeSaves, type Content as SavedContent, type Packed } from './saves.ts';
-import { hashOf, holdsChanges, NAME_LENGTH, sameChanges, sentIn, type Changed, type Sent } from './changed.ts';
+import { hashOf, holdsChanges, NAME_LENGTH, sameChanges, sentIn, type Changed, type GamePlayed, type Sent } from './changed.ts';
+import { hashOfPlay, holdsPlay, PLAY_FILE, playIn, playToBytes, type KeptGiven, type Play, type PlayGiven } from './plays.ts';
 import { gameIn, hashOfGame, holdsGame } from './given.ts';
-import { LONGEST } from './links.ts';
+import { LONGEST, MOST } from './links.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
 import { claimsUrl, comparedInFull, comparedShort, labelsFor, pictureOf, playAddress, playedOf, readyToPlay, type About, type Described, type ListedGame, type Listing, type Pictures, type Ready, type SentSetups, type Shelf } from './listing.ts';
 import { choicesAmong, playedWords } from './genres.ts';
@@ -52,11 +53,14 @@ type Content = { root: string; storages: Record<string, { file: string; base64: 
 // A game of the person's own that they opened in this browser: the machine that plays it (its directory), the setup and
 // the root that it was last played with, the SHA-256 of each of its files, and when it was last opened.
 // served: when it is a game that UGM serves, its id among the machine's games (setup.ts, `games`). changed: when it is a
-// version of the game with changes, those; each version has an id of its own, and so saves of its own. setup: "" for a
-// version of a description that has no setups.
-type Game = { id: string; name: string; machine: string; setup: string; root: string; files: string[]; opened: number; served?: string; changed?: Changed };
-// The version of a game that is to be started: its id, and its changes.
-type Version = { id: string; changed: Changed };
+// version of the game with changes, those. play: when it is how someone played the game, that: it is watched, and saves
+// nothing. apart: when it is a game that the person took over from a play, or that they started without the saves that they
+// had, which of these. A version, which has any of these three, has an id of its own, and so saves of its own. setup: "" for
+// a version of a description that has no setups.
+type Game = { id: string; name: string; machine: string; setup: string; root: string; files: string[]; opened: number; served?: string; changed?: Changed; play?: Play; apart?: 'taken' | 'afresh' };
+// The version of a game that is to be started. as: how the machine is set up for it, where that is known.
+type Version = Pick<Game, 'id' | 'changed' | 'play' | 'apart'> & { as?: Pick<PlayGiven, 'setup' | 'root' | 'command'> };
+const isVersion = (g: Pick<Game, 'changed' | 'play' | 'apart'>): boolean => g.changed !== undefined || g.play !== undefined || g.apart !== undefined;
 // lensFiles: the lenses.json files that came with the sources. lenses: those of the root's machine, or none.
 // game: the person's game that is played, or null.
 type Opened = { game: Game | null; sources: Source[]; lensFiles: Source[]; root: string; info: HostInfo; design: string; label: string; content: Content; lenses: Lenses };
@@ -148,6 +152,7 @@ function open(sources: Source[], label: string, root: string | null = null, cont
   el('about-game').hidden = about === undefined;
   el('about-game').textContent = about ?? '';
   document.title = `${game?.name ?? label}${game?.changed ? `, ${game.changed.name}` : ''} · Play · UGM`;
+  showWatch(null);
   opening = { sources, lensFiles, label, content, roots, game, fill: more.fill ?? null, resume: more.resume ?? false };
   const chosen = root ?? roots?.[0] ?? null;
   showRoots(roots ?? [], chosen);
@@ -271,22 +276,30 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   // A game the person is making always starts with its own content, which is theirs to change.
   for (const m of info.media) {
     const mine = own(o, m.name)?.bytes;
-    const bytes = work && mine ? mine : (await store.get<{ file: string; bytes: FileBytes }>(keyOf.media(o, m.name)))?.bytes ?? mine;
-    if (bytes) post({ t: 'load', name: m.name, bytes, disk: m.removable ? m.name : null });
+    const kept = work && mine ? undefined : await store.get<Medium>(keyOf.media(o, m.name));
+    const bytes = kept?.bytes ?? mine;
+    if (bytes) post({ t: 'load', name: m.name, bytes, disk: m.removable ? m.name : null, mine: kept !== undefined && (kept.wrote === true || kept.original !== undefined || !game || game.setup === '') });
   }
   for (const s of info.save) {
     const bytes = (await store.get<Uint8Array>(keyOf.save(o, s.name))) ?? own(o, s.name)?.bytes;
-    if (bytes) post({ t: 'load', name: s.name, bytes, disk: null });
+    if (bytes) post({ t: 'load', name: s.name, bytes, disk: null, mine: false });
   }
   // The worker reads the base content of the lenses' targets, applies the mod, and answers with 'contents'.
   post({ t: 'start', mod: appliedTo(root) });
   // A game goes on from where the person left it, when the description is still the one that it was left in.
   const left = game && resume ? await store.get<Kept>(keyOf.left(game)) : undefined;
   if (left?.state.design === design) post({ t: 'restore', state: left.state, media: await mediaOf(o, left.state) });
+  if (game?.play) {
+    showWatch('on');
+    post({ t: 'watch', play: game.play });
+  }
   await renderSetup();
   await renderContent();
   await renderStates();
-  el('saves-panel').hidden = o.game === null;
+  el('saves-panel').hidden = o.game === null || o.game.play !== undefined;
+  el('give-panel').hidden = keepsChanges() === null || info.clock === null;
+  el('play-time').hidden = info.time.length === 0;
+  for (const id of ['play-said', 'play-link-row', 'play-afresh']) el(id).hidden = true;
   el('saves-own').hidden = o.game?.served !== undefined || o.game?.setup === '';
   el<HTMLSelectElement>('mem').replaceChildren();
   previous = new Map();
@@ -358,6 +371,7 @@ function padsOf(info: HostInfo): Pad[] {
 function useControls(info: HostInfo, bindings: Binding[], pads: Pad[], named: { own: NamedLayout | null; games: NamedLayout | null } = { own: null, games: null }, plays = true): void {
   controls = new Controls(bitInputs(info), bindings, (name, value) => {
     post({ t: 'input', name, value });
+    if (value !== 0n) tellWatching();
     renderHeld();
   }, info.keyboard, gamepads);
   padsPlayed = plays ? pads : null;
@@ -735,6 +749,7 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       renderTogether();
       renderRewind(m.tick, m.rewind);
       noticeSpeed(m.running, m.ticksPerSecond);
+      watchTo(m.tick, m.watching);
       el('status').dataset.fitted = String(m.fitted);
       return renderStatus(m.tick, m.running, m.ticksPerSecond);
     case 'room-manifest':
@@ -764,6 +779,12 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
     case 'recording':
       if (opened) download(`${slug(opened.root)}.inputs.json`, JSON.stringify(m.recording, null, 1) + '\n', 'application/json');
       return;
+    case 'given':
+      return givenAsked.shift()?.(m);
+    case 'watched':
+      return watchOver(m.same);
+    case 'not-watched':
+      return void notWatched(m.why).catch((e: Error) => showError(notOpened(e)));
     case 'snapshot':
       if (m.left) return void keepLeft(m.state);
       if (opened) {
@@ -793,8 +814,10 @@ async function keepWritten(o: Opened, name: string, bytes: Uint8Array, disk: str
   if (sameBytes(kept.bytes, bytes)) return;
   // The state that the game was left in holds what was here before, which must not come back over this.
   if (o.game) await store.remove(keyOf.left(o.game));
-  return store.put(key, save ? bytes : disk === null ? { file: kept.file, bytes } : asWritten(kept, bytes));
+  return store.put(key, save ? bytes : disk === null ? { file: kept.file, bytes, wrote: true } satisfies Medium : asWritten(kept, bytes));
 }
+// A medium's content, as it is kept: of a removable one, a disk (disks.ts); of any other, `wrote` says that the machine wrote on it.
+type Medium = { file: string; bytes: FileBytes; original?: FileBytes; wrote?: true };
 // The disk with what it holds now; it keeps no original once it holds that again.
 function asWritten({ original: was, ...disk }: Omit<Disk, 'bytes'> & { bytes?: FileBytes }, bytes: Uint8Array): Disk {
   const original = was ?? disk.bytes;
@@ -940,7 +963,7 @@ async function renderContent(): Promise<void> {
       if (!f) return;
       const { bytes } = f;
       await store.put(keyOf.media(o, m.name), { file: f.name, bytes });
-      post({ t: 'load', name: m.name, bytes, disk: m.removable ? m.name : null });
+      post({ t: 'load', name: m.name, bytes, disk: m.removable ? m.name : null, mine: true });
       await renderContent();
     };
     const forget = make('button', { textContent: 'Forget', disabled: !kept, className: 'button small' });
@@ -1076,7 +1099,7 @@ async function renderDerived(sources: Source[]): Promise<void> {
 // The game of the machine's setups that a game of the person's is, when UGM serves it.
 const servedGame = (g: { machine: string; served?: string } | null): ListedGame | undefined => (g?.served === undefined ? undefined : listingOf(g.machine)?.games.find((x) => x.id === g.served));
 // The address that opens a game: in any browser, for one that UGM serves, as it is; in this one, for any other.
-const gameAddress = (g: Game): string => (servedGame(g) && !g.changed ? playAddress(g.machine, g.served!) : `?game=${g.id}`);
+const gameAddress = (g: Game): string => (servedGame(g) && !isVersion(g) ? playAddress(g.machine, g.served!) : `?game=${g.id}`);
 // What the person chose for a setup, without its game's being one that UGM serves: they give another file for it.
 const theirOwn = ({ served, name, ...rest }: SetupGame): SetupGame => rest;
 
@@ -1234,7 +1257,7 @@ async function renderSetup(): Promise<void> {
     const chosen = { ...game, command: command.value.trim() };
     await store.put(keyOf.setupGame(o, setup.name), chosen);
     // A version of a game stays one while the game is the same.
-    const same = o.game?.changed && gameFiles(setup, chosen).join() === o.game.files.join() ? versionOf(o.game) : null;
+    const same = o.game && !o.game.play && gameFiles(setup, chosen).join() === o.game.files.join() ? versionOf(o.game) : null;
     const why = await startSetup(o, all, setup, chosen, o.root, Object.fromEntries(parameters.map((x) => [x.k, Number(x.sel.value)])), goesOn, same);
     if (why !== null) fail(`It can't be set up: ${why}.`);
   };
@@ -1333,15 +1356,16 @@ async function keepGiven(all: Setups, setup: Setup, storage: string, f: OpenedFi
 // goesOn: the game's disks are as it left them, and not as they first were. version: the version of the game to start, or
 // null for the game as it is. Returns why it cannot, or null.
 async function startSetup(from: { sources: Source[]; label: string; content: Content; lensFiles: Source[] }, all: Setups, setup: Setup, chosen: SetupGame, root: string, values: Record<string, number>, goesOn = true, version: Version | null = null): Promise<string | null> {
-  // A game whose saves wait to be taken in starts as it was played where they are from.
+  // A game whose saves wait to be taken in, or whose play is watched, starts as it was played where they are from.
   const id = version?.id ?? await gameIdOf(all.machine, setup, chosen);
   const waiting = id === null ? undefined : await waitingFor(id);
-  const as = waiting && setupOfRoot(all, waiting.game.root, waiting.game.setup);
+  const was = waiting ? { ...waiting.game, command: waiting.command } : version?.as;
+  const as = was && setupOfRoot(all, was.root, was.setup);
   if (as) {
     setup = as;
-    root = waiting.game.root;
+    root = was.root;
     values = rootValues(root);
-    chosen = { ...chosen, command: waiting.command };
+    chosen = { ...chosen, command: was.command };
   }
   const [storage] = setup.rootBy.length > 0 && !as ? gameStorages(setup) : [];
   const ruled = storage === undefined ? undefined : chosen.gives?.[storage];
@@ -1355,7 +1379,7 @@ async function startSetup(from: { sources: Source[]; label: string; content: Con
   await store.put(keyOf.setupChosen(all.machine), setup.name);
   setups = all;
   setupChosen = setup.name;
-  if (version || opened?.game?.changed) startAs(version, root);
+  if (version || (opened?.game && isVersion(opened.game))) startAs(version, root);
   const { game, fresh, last } = await shelve(all.machine, setup, chosen, root, version);
   await store.put(keyOf.setupGame({ game, root }, setup.name), chosen);
   address(game ? gameAddress(game) : playAddress(all.machine));
@@ -1383,7 +1407,7 @@ async function shelve(machine: string, setup: Setup, chosen: SetupGame, root: st
   const gives = gameStorages(setup).flatMap((name) => chosen.gives?.[name] ?? []);
   const folder = chosen.files;
   const was = await store.get<Game>(keyOf.game(id));
-  const game: Game = { id, name: was?.name ?? chosen.name ?? (chosen.folder !== '' && folder.length > 0 ? gameName(chosen.folder) : chosen.disks?.length ? gameOfDisks(gives[0].file) : gameName(gives[0].file)), machine, setup: setup.name, root, files: gameFiles(setup, chosen), opened: Date.now(), ...(chosen.served === undefined ? {} : { served: chosen.served }), ...(version ? { changed: version.changed } : {}) };
+  const game: Game = { id, name: was?.name ?? chosen.name ?? (chosen.folder !== '' && folder.length > 0 ? gameName(chosen.folder) : chosen.disks?.length ? gameOfDisks(gives[0].file) : gameName(gives[0].file)), machine, setup: setup.name, root, files: gameFiles(setup, chosen), opened: Date.now(), ...(chosen.served === undefined ? {} : { served: chosen.served }), ...(version ? marksOf(version) : {}) };
   await store.put(keyOf.game(id), game);
   return { game, fresh: was === undefined, last: was?.root ?? null };
 }
@@ -1418,7 +1442,7 @@ async function fillStorages(o: Opened, { all, setup, chosen, fresh, last }: Fill
   }
   // The first time a game is played, it takes the save that the machine kept while it held the same files.
   const before = { game: null, root: o.root };
-  if (o.game && fresh && Object.keys(given).length > 0) {
+  if (o.game && fresh && !o.game.play && !o.game.apart && Object.keys(given).length > 0) {
     const held = await Promise.all(Object.keys(given).map(async (name) => {
       const was = (await store.get<{ bytes: FileBytes }>(keyOf.media(before, name)))?.bytes;
       return sameBytes(was, made[name]);
@@ -2387,6 +2411,7 @@ async function openFiles(given: Named[]): Promise<void> {
   const saves: Packed[] = [];
   for (const f of all) {
     try {
+      if (f.name.toLowerCase().endsWith(PLAY_FILE)) return await openPlay(new TextDecoder().decode(await whole(f.bytes)));
       if (!isSaves(f)) {
         list.push(f);
         continue;
@@ -2429,6 +2454,15 @@ async function openFiles(given: Named[]): Promise<void> {
   const name = list.length === 1 ? list[0].name.split(/[/\\]/).at(-1)! : files[0].name.includes('/') ? files[0].name.split('/')[0] : null;
   if (ways.length === 1) return openWay(ways[0], files, name ?? files[0].name);
   askWay(name, ways, files, machinesHere);
+}
+
+// Shows a play that a file holds, once the person has the game that it is of.
+async function openPlay(text: string): Promise<void> {
+  if (!holdsPlay(text)) throw new Error('it holds no play');
+  await new Promise<void>((then) => leaveGame(then));
+  if (await playPlay(text) || document.body.dataset.view === 'library') return el('sent').scrollIntoView({ block: 'nearest' });
+  await renderLibrary(machines);
+  show('library');
 }
 
 // What the files lack to be the set that they are the most of, in plain words, or null when they are ROMs of none.
@@ -2505,9 +2539,10 @@ async function openWay(way: Way, files: OpenedFile[], name: string, values: Reco
   const given = filesOf(way);
   const opened = way.folder ? await folderOf(name, files.filter((f) => !given.includes(f))) : { folder: '', files: [] };
   const called = opened.folder || Object.values(way.gives)[0]?.name || name;
-  const programs = way.setup.command === null ? [] : (await programsOf(way.setup, folderFiles(opened.files).kept, Object.fromEntries(Object.entries(way.gives).map(([k, f]) => [k, f.bytes])), called)).slice(0, OFFERED);
+  const told = awaited?.machine === way.machine ? awaited.version.as?.command : undefined; // the program that a play was started with
+  const programs = way.setup.command === null || told !== undefined ? [] : (await programsOf(way.setup, folderFiles(opened.files).kept, Object.fromEntries(Object.entries(way.gives).map(([k, f]) => [k, f.bytes])), called)).slice(0, OFFERED);
   const play = (command: string | null) => playWay(way, opened, command, values);
-  if (programs.length < 2) return play(way.setup.command === null ? '' : programs[0] ?? null);
+  if (programs.length < 2) return play(way.setup.command === null ? '' : told ?? programs[0] ?? null);
   askProgram(gameName(called), programs, (command) => void play(command), way.instead.map((x) => ({ machine: x.machine, play: () => void openWay(x, files, name) })));
 }
 // command: the one that starts the game, "" for none, and null when the person is still to say. game: the game that it is,
@@ -2545,7 +2580,7 @@ async function playWay(way: Way, opened: { folder: string; files: FolderFile[] }
 // from where the person left it in this browser, when they have played it. values: in place of the game's own.
 async function playServed(m: Listing, game: ListedGame, values = game.values, version: Version | null = null): Promise<void> {
   const all = (await setupsOf(m))!;
-  const was = version ? await store.get<Game>(keyOf.game(version.id)) : (await games()).find((g) => g.machine === m.name && g.served === game.id && !g.changed && g.files.every((sha) => sha === all.served[game.served].file.sha256));
+  const was = version ? await store.get<Game>(keyOf.game(version.id)) : (await games()).find((g) => g.machine === m.name && g.served === game.id && !isVersion(g) && g.files.every((sha) => sha === all.served[game.served].file.sha256));
   if (was && values === game.values && !(await waitingFor(was.id))) return goOn(was, m);
   const setup = all.setups.find((s) => s.name === game.setup)!;
   const file = { name: all.served[game.served].file.path, bytes: await reads(game.name, () => servedBytes(all, game.served)) };
@@ -2561,7 +2596,7 @@ async function goOn(game: Game, listing: Listing): Promise<void> {
   const [m, all] = await Promise.all([describedOf(listing), setupsOf(listing)]);
   setups = all;
   setupChosen = game.setup;
-  startAs(game.changed ? versionOf(game) : null, game.root);
+  startAs(versionOf(game), game.root);
   await store.put(keyOf.game(game.id), { ...game, opened: Date.now() });
   open(m.sources, m.about.name, game.root, m.content, null, m.lenses ? [m.lenses] : [], false, { game, resume: true });
 }
@@ -2625,7 +2660,7 @@ let leaving: { then: () => void; pictureKept: Promise<void>; at?: Game } | null 
 const began = (): boolean => Number(el('status').dataset.tick ?? 0) > 0;
 function leaveGame(then: () => void = () => {}): void {
   if (work) return void keepPicture().then(then, then);
-  if (!opened?.game || !began() || together.plan || !sameChanges(applied?.mod ?? null, opened.game.changed?.mod ?? null)) return then();
+  if (!opened?.game || opened.game.play || !began() || together.plan || !sameChanges(applied?.mod ?? null, opened.game.changed?.mod ?? null)) return then();
   leaving = { then, pictureKept: keepPicture() };
   post({ t: 'snapshot', left: true });
 }
@@ -2804,10 +2839,10 @@ async function hasFiles(game: Game): Promise<boolean> {
 }
 // What the person chose for a game's setup, while this browser has its files; for a version of a game, also when they are
 // those of the game or of another version of it.
-async function filesOfGame(game: Pick<Game, 'id' | 'machine' | 'files' | 'changed'>): Promise<{ all: Setups; setup: Setup; chosen: SetupGame; root: string } | undefined> {
+async function filesOfGame(game: Pick<Game, 'id' | 'machine' | 'files' | 'changed' | 'play' | 'apart'>): Promise<{ all: Setups; setup: Setup; chosen: SetupGame; root: string } | undefined> {
   const all = await setupsOf(listingOf(game.machine));
   for (const g of await games()) {
-    if (g.id !== game.id && !(game.changed && game.files.length > 0 && g.machine === game.machine && g.files.join() === game.files.join())) continue;
+    if (g.id !== game.id && !(isVersion(game) && game.files.length > 0 && g.machine === game.machine && g.files.join() === game.files.join())) continue;
     const setup = all?.setups.find((s) => s.name === g.setup);
     const chosen = setup && await store.get<SetupGame>(keyOf.setupGame({ game: g, root: g.root }, setup.name));
     if (chosen && (await lacking(all!, setup, chosen)).length === 0) return { all: all!, setup, chosen, root: g.root };
@@ -2817,7 +2852,7 @@ async function filesOfGame(game: Pick<Game, 'id' | 'machine' | 'files' | 'change
 // Starts a game that this browser has the files of with the saves that wait for it (startSetup).
 async function goOnWithSaves(game: Game, listing: Listing): Promise<void> {
   const served = servedGame(game);
-  const version = game.changed ? versionOf(game) : null;
+  const version = versionOf(game);
   if (served) return playServed(listing, served, served.values, version);
   return startFiles(listing, (await filesOfGame(game))!, version);
 }
@@ -3660,10 +3695,11 @@ function renderRunning(): void {
 
 // ----- a game with changes, among the person's games, and given to someone by a link (changed.ts) ---------------------
 
-const versionOf = ({ id, changed }: Game): Version => ({ id, changed: changed! });
+const marksOf = ({ changed, play, apart }: Version): Pick<Game, 'changed' | 'play' | 'apart'> => ({ ...(changed && { changed }), ...(play && { play }), ...(apart && { apart }) });
+const versionOf = (g: Game): Version | null => (isVersion(g) ? { id: g.id, ...marksOf(g) } : null);
 // What the machine starts with: a version's changes, or nothing.
 function startAs(version: Version | null, root: string): void {
-  applied = version && { name: version.changed.name, mod: version.changed.mod, component: parseRoot(root).name };
+  applied = version?.changed ? { name: version.changed.name, mod: version.changed.mod, component: parseRoot(root).name } : null;
 }
 // The directory of the open machine whose changes can be kept and given to someone: of a game among the person's or that UGM
 // serves, or of a description that plays without a setup. null: the person makes the game itself, or nothing is played.
@@ -3680,7 +3716,8 @@ let arrived: string | null = null;
 let awaited: { machine: string; version: Version } | null = null;
 // Asks the person for their copy of a game that this browser has only saves or changes of.
 function openCopy(game: Game): void {
-  if (game.changed) awaited = { machine: game.machine, version: versionOf(game) };
+  const version = versionOf(game);
+  if (version) awaited = { machine: game.machine, version };
   el('file').click();
 }
 
@@ -3691,12 +3728,12 @@ let saidKept: string | null = null;
 function renderVersion(): void {
   const line = el('version');
   const game = opened?.game;
-  line.hidden = !game?.changed && notPut === null;
+  line.hidden = !game?.changed && !game?.apart && notPut === null;
   if (game?.changed) {
     const plain = make('button', { className: 'link', textContent: 'Play it unchanged' });
     plain.onclick = () => leaveGame(() => void playUnchanged(game).catch((e: Error) => showError(notOpened(e))));
     line.replaceChildren(make('strong', {}, `“${game.changed.name}”`), game.changed.sent ? `: ${game.name} with changes from a link. Its makers had no part in them. ` : `: ${game.name} with your changes. `, plain);
-  } else line.replaceChildren(notPut ?? '');
+  } else line.replaceChildren(notPut ?? (game?.apart === 'taken' ? 'You took this game over from someone’s play. It has saves of its own, in this browser.' : game?.apart ? 'You started this game afresh, apart from your other one. It has saves of its own.' : ''));
   notPut = null;
   el<HTMLInputElement>('mod-name').value = game?.changed?.name ?? '';
   el('change-link-row').hidden = true;
@@ -3716,8 +3753,8 @@ async function playUnchanged(game: Game): Promise<void> {
     address(playAddress(game.machine));
     return open(m.sources, m.about.name, game.root, m.content, m.roots, m.lenses ? [m.lenses] : []);
   }
-  const { id: _, changed: __, ...as } = game;
-  const base = (await games()).find((g) => !g.changed && g.machine === as.machine && g.files.join() === as.files.join());
+  const { id: _, changed: __, play: ___, apart: ____, ...as } = game;
+  const base = (await games()).find((g) => !isVersion(g) && g.machine === as.machine && g.files.join() === as.files.join());
   if (base && as.files.length > 0) {
     address(gameAddress(base));
     return goOn(base, listing);
@@ -3754,8 +3791,8 @@ el('unkept-go').onclick = () => {
 };
 el('mod-name').addEventListener('input', showKeep);
 // A panel that gives the person a link says so in its own line, and shows the link in its own row: `change` (the changes to a
-// game) and `work` (a game that they make).
-type Shares = 'change' | 'work';
+// game), `work` (a game that they make) and `play` (how they played one).
+type Shares = 'change' | 'work' | 'play';
 function saidOf(where: Shares, text: string): void {
   el(`${where}-said`).hidden = false;
   el(`${where}-said`).textContent = text;
@@ -3780,7 +3817,7 @@ async function copyLink(where: Shares): Promise<boolean> {
     return false;
   }
 }
-for (const where of ['change', 'work'] as const) {
+for (const where of ['change', 'work', 'play'] as const) {
   el(`${where}-copy`).onclick = () => void copyLink(where).then((copied) => saidOf(where, copied ? 'The link is copied.' : 'This browser does not let the page copy it. It is selected, so you can copy it.'));
   el(`${where}-send`).onclick = () => {
     const { value, dataset } = el<HTMLInputElement>(`${where}-link`);
@@ -3799,9 +3836,10 @@ async function keepChanges(): Promise<void> {
   if (!made || sizeOf(made) === 0) return;
   keepForGood();
   const { mod } = await seal(made);
-  const was = o.game?.changed;
+  const { play, apart: _, ...from }: Partial<Game> = o.game ?? {};
+  const was = play ? undefined : from.changed;
   const name = el<HTMLInputElement>('mod-name').value.trim() || was?.name || 'My version';
-  const base: Game = o.game ?? { id: '', name: o.label, machine, setup: '', root: o.root, files: [], opened: 0 };
+  const base: Game = o.game ? from as Game : { id: '', name: o.label, machine, setup: '', root: o.root, files: [], opened: 0 };
   const game: Game = { ...base, id: was ? base.id : randomId() + randomId(), changed: { name, mod, ...(was?.sent && sameChanges(mod, was.mod) ? { sent: true } : {}) } };
   const goesOn = began() && !together.plan && liveParts(made) === liveParts(applied?.mod ?? null);
   await written;
@@ -3846,14 +3884,12 @@ async function shareChanges(): Promise<void> {
 el('change-keep').onclick = () => void keepChanges().catch((e: Error) => showError(notOpened(e)));
 el('change-share').onclick = () => void shareChanges().catch((e: Error) => saidOfChanges(`The link can’t be made: ${e.message}`));
 
-// Plays the game of a link with its changes: at once when UGM serves it or this browser has its files; otherwise the library
-// asks the person to open their copy of it. Returns whether it plays.
-async function playSent({ game, machine, served, files, changed }: Sent): Promise<boolean> {
+// Plays a version of a game that a link or a file gave: at once when UGM serves the game or this browser has its files; otherwise
+// the library asks the person to open their copy of it. title: what the version is, for then. Returns whether it plays.
+async function playSent({ game, machine, served, files }: GamePlayed, version: Version, title: string, note: string): Promise<boolean> {
   const listing = machines.find((m) => m.name === machine);
   if (!listing) throw new Error('this UGM does not have the machine that it is for');
-  // The changes say which version it is, so that a link opened again goes on with it.
-  const id = sha256(new TextEncoder().encode(JSON.stringify([machine, served ?? null, files, changed]))).slice(0, 32);
-  const version = { id, changed };
+  const { id } = version;
   const here = await store.get<Game>(keyOf.game(id));
   if (here && await hasFiles(here)) {
     address(gameAddress(here));
@@ -3867,24 +3903,228 @@ async function playSent({ game, machine, served, files, changed }: Sent): Promis
     return true;
   }
   if (!listing.setUp) {
-    const m = await describedOf(listing);
-    const alone: Game = { id, name: m.about.name, machine, setup: '', root: m.roots[0], files: [], opened: Date.now(), changed };
-    address(gameAddress(alone));
-    await goOn(alone, listing);
+    await playAlone(listing, version);
     return true;
   }
-  const mine = await filesOfGame({ id, machine, files, changed });
+  const mine = await filesOfGame({ machine, files, ...version });
   if (mine) {
     await startFiles(listing, mine, version);
     return true;
   }
   awaited = { machine, version };
   el('sent').hidden = false;
-  el('sent-title').textContent = `“${changed.name.slice(0, NAME_LENGTH)}” changes ${game}.`;
+  el('sent-title').textContent = title;
+  el('sent-note').textContent = note;
   el('sent-machine').textContent = listing.about.name;
   return false;
 }
-window.addEventListener('hashchange', () => { if (holdsChanges(location.hash) || holdsGame(location.hash)) location.reload(); });
+// A version of a description that plays without a setup.
+async function playAlone(listing: Listing, version: Version): Promise<void> {
+  const m = await describedOf(listing);
+  const alone: Game = { id: version.id, name: m.about.name, machine: listing.name, setup: '', root: version.as?.root ?? m.roots[0], files: [], opened: Date.now(), ...marksOf(version) };
+  address(gameAddress(alone));
+  await goOn(alone, listing);
+}
+// The changes say which version it is, and so does a play, so that a link opened again goes on with it.
+const idOf = (x: unknown): string => sha256(new TextEncoder().encode(JSON.stringify(x))).slice(0, 32);
+const playChanges = ({ changed, ...sent }: Sent): Promise<boolean> => playSent(sent, { id: idOf([sent.machine, sent.served ?? null, sent.files, changed]), changed }, `“${changed.name.slice(0, NAME_LENGTH)}” changes ${sent.game}.`,
+  'Someone made these changes and gave you a link to them. To play it, open your own copy of the game, made for this machine:');
+async function playPlay(text: string): Promise<boolean> {
+  const { changed, play, setup, root, command, ...sent } = await playIn(text);
+  leaveWork();
+  return playSent(sent, { id: idOf(text), ...(changed && { changed }), play, as: { setup, root, command } }, `Someone played ${sent.game}, and gave you their play to watch.`,
+    'It holds the buttons that they pressed, and nothing of the game. To watch it, and to take over when you like, open your own copy of the game, made for this machine:');
+}
+
+// ----- a play that the person watches, and theirs given to someone (plays.ts) -------------------------------------------
+
+// Whether the person watches a play: while it lasts, or once it has ended and until the game is theirs.
+let watches: 'on' | 'over' | null = null;
+let begunWatching = false; // whether the worker has said that the machine is the play's
+function showWatch(now: 'on' | 'over' | null): void {
+  watches = now;
+  begunWatching = false;
+  document.body.classList.toggle('watching', now !== null);
+  el('watch').hidden = now === null;
+  el('watch-skip').hidden = now === 'over';
+  el('watch-again').hidden = now !== 'over';
+  el('watch-take').textContent = now === 'over' ? 'Play on from here' : 'Take over';
+  el('watch-says').textContent = now === 'over' ? 'This is where they stopped.' : 'You are watching how someone played this.';
+  skipping(false);
+  refit();
+}
+// Runs the machine as fast as this computer can until the play ends.
+function skipping(on: boolean): void {
+  el<HTMLButtonElement>('watch-skip').disabled = on;
+  el('watch-skip').textContent = on ? 'Skipping…' : 'Skip to the end';
+  post({ t: 'speed', factor: on ? null : speedFactor() });
+}
+function watchTo(tick: number, watching: boolean): void {
+  const play = opened?.game?.play;
+  if (watches === null || !play) return;
+  if (watching) begunWatching = true;
+  else if (begunWatching) return void takeOver().catch((e: Error) => showError(notOpened(e)));
+  const { clock } = opened!.info;
+  el<HTMLProgressElement>('watch-bar').max = play.end.tick;
+  el<HTMLProgressElement>('watch-bar').value = tick;
+  el('watch-time').textContent = clock ? `${machineTime(tick, clock)} of ${machineTime(play.end.tick, clock)}` : '';
+}
+function watchOver(same: boolean): void {
+  if (watches === null) return;
+  showWatch('over');
+  begunWatching = true;
+  if (!same) el('watch-says').textContent = 'This is where they stopped. It may have gone differently for them: UGM has changed how it runs this game since.';
+}
+// The person presses the game's buttons while someone else plays.
+function tellWatching(): void {
+  if (watches === 'on') el('watch-says').textContent = 'They are still playing. To play yourself, choose Take over.';
+}
+
+// The machine goes on as the person's: the play becomes a game among theirs, and stays there to be watched again.
+async function takeOver(): Promise<void> {
+  const o = opened!;
+  const { play: _, id, ...was } = o.game!;
+  const game: Game = { ...was, id: randomId() + randomId(), opened: Date.now(), apart: 'taken' };
+  o.game = game; // at once, so that what the machine writes from now on is this game's
+  showWatch(null);
+  const own = placeOf(id);
+  for (const k of await store.keys(own)) {
+    const to = placeOf(game.id) + k.slice(own.length);
+    if (!(await store.has(to))) await store.put(to, await store.get<unknown>(k));
+  }
+  await store.put(keyOf.game(game.id), game);
+  if (opened !== o) return;
+  address(gameAddress(game));
+  renderVersion();
+  el('saves-panel').hidden = false;
+  await renderStates();
+  await renderContent();
+  void keepOpened([location.search], loadedHere());
+}
+el('watch-take').onclick = () => {
+  wantRunning = true;
+  post({ t: 'take-over' });
+  post({ t: 'run' });
+};
+el('watch-skip').onclick = () => {
+  skipping(true);
+  // A machine that runs already may have ended the play by now, and would take a 'run' as the person's playing on from there.
+  if (wantRunning) return;
+  wantRunning = true;
+  post({ t: 'run' });
+};
+el('watch-again').onclick = () => {
+  const play = opened?.game?.play;
+  if (!play) return;
+  showWatch('on');
+  begunWatching = true;
+  wantRunning = true;
+  post({ t: 'watch', play });
+  post({ t: 'run' });
+};
+
+// The play is of another copy of the game, or of a machine that UGM has changed.
+async function notWatched(why: string): Promise<void> {
+  const game = opened?.game;
+  if (!game?.play) return;
+  showWatch(null);
+  notPut = `The play can’t be shown: ${why}. This is the game itself.`;
+  await playUnchanged(game);
+  await forgetGame(game);
+}
+
+// What the machine was given since its first tick, and where it is.
+type GivenNow = { given: KeptGiven; end: Play['end'] };
+const givenAsked: ((g: GivenNow) => void)[] = [];
+const askGiven = (): Promise<GivenNow> => new Promise((resolve) => {
+  givenAsked.push(resolve);
+  post({ t: 'given' });
+});
+const saidOfPlay = (text: string): void => saidOf('play', text);
+
+// The person's play up to now, or null when it cannot be given, once the panel says why.
+async function playNow(): Promise<{ play: PlayGiven; long: string } | null> {
+  const machine = keepsChanges();
+  if (machine === null) return null;
+  const o = opened!;
+  const { game } = o;
+  const served = servedGame(game)?.id;
+  const { given: all, end } = await askGiven();
+  // What a game of the person's own has saved may hold something of the game, which is not theirs to give.
+  const given: KeptGiven = 'loads' in all && all.loads.some((l) => l.bytes) && game && game.setup !== '' && served === undefined ? { why: 'saves' } : all;
+  el('play-link-row').hidden = true;
+  el('play-afresh').hidden = !('why' in given);
+  const afresh = ' Start the game afresh to play it for someone: your saves stay as they are, in the game that you have now.';
+  if ('why' in given) {
+    saidOfPlay({
+      saves: `This game started with what you had saved in it before, which is not in a link or a file of your play.${afresh}`,
+      changed: `Something other than your buttons changed the machine while it ran, such as another disk or a number that you set, which this can’t hold.${afresh}`,
+      unknown: `This game goes on from before UGM kept what you press.${afresh}`,
+    }[given.why]);
+    return null;
+  }
+  if (end.tick === 0) {
+    saidOfPlay('Play first: it holds what you do from the start of the game to where you are.');
+    return null;
+  }
+  const mod = appliedTo(o.root);
+  const sealed = mod && await seal(mod);
+  if (sealed && sealed.problems.length > 0) {
+    saidOfPlay(`Your changes to the game can’t be given with it, because they hold content that is not yours: ${sealed.problems.join('; ')}.`);
+    return null;
+  }
+  const command = game && game.setup !== '' ? (await store.get<SetupGame>(keyOf.setupGame(o, game.setup)))?.command ?? '' : '';
+  const play: PlayGiven = {
+    game: game?.name ?? o.label, machine, ...(served === undefined ? {} : { served }), files: served === undefined ? game?.files ?? [] : [], setup: game?.setup ?? '', root: o.root, command,
+    ...(sealed ? { changed: { name: applied!.name.slice(0, NAME_LENGTH) || 'Changes', mod: sealed.mod } } : {}), play: { ...given, end },
+  };
+  // A file holds the same as a link, and is opened under the same limit (links.ts).
+  if (playToBytes(play).length > MOST) {
+    el('play-afresh').hidden = false;
+    saidOfPlay(`What this game had saved, with what you pressed, is too much for a link or a file.${afresh}`);
+    return null;
+  }
+  return { play, long: machineTime(end.tick, o.info.clock!) };
+}
+const needsCopy = ({ served, setup, game }: PlayGiven): string => (served !== undefined || setup === '' ? '' : ` They are asked for their own copy of ${game}, which is not in it.`);
+async function sharePlay(): Promise<void> {
+  const now = await playNow();
+  if (!now) return;
+  const { play, long } = now;
+  const at = play.served !== undefined ? playAddress(play.machine, play.served) : play.setup !== '' ? '' : playAddress(play.machine);
+  const link = `${location.origin}${location.pathname}${at}${await hashOfPlay(play)}`;
+  if (link.length > LONGEST) return saidOfPlay(`Your play of ${long} is too much for a link. Save it as a file, and send that.`);
+  await showLink('play', link, `How I played ${play.game}`, `Whoever opens it watches your play of ${long}, and can take over.${needsCopy(play)}`);
+}
+async function savePlay(): Promise<void> {
+  const now = await playNow();
+  if (!now) return;
+  const { play, long } = now;
+  download(`${slug(play.game)}${PLAY_FILE}`, await hashOfPlay(play), 'application/octet-stream');
+  saidOfPlay(`Your play of ${long} is saved as a file. Whoever opens it with Open a game…, on UGM’s Play page, watches it, and can take over.${needsCopy(play)}`);
+}
+// Starts the open game from its beginning, as a game of its own without the person's saves.
+async function startAfresh(): Promise<void> {
+  const machine = keepsChanges();
+  if (machine === null) return;
+  const o = opened!;
+  const listing = listingOf(machine);
+  const { game } = o;
+  const command = game && game.setup !== '' ? (await store.get<SetupGame>(keyOf.setupGame(o, game.setup)))?.command ?? '' : '';
+  const version: Version = { id: randomId() + randomId(), ...(game?.changed && { changed: game.changed }), apart: 'afresh', as: { setup: game?.setup ?? '', root: o.root, command } };
+  await new Promise<void>((then) => leaveGame(then));
+  wantRunning = true;
+  const served = servedGame(game);
+  if (served) return playServed(listing, served, served.values, version);
+  if (!game || game.setup === '') return playAlone(listing, version);
+  return startFiles(listing, (await filesOfGame(game))!, version);
+}
+const orSay = (what: Promise<void>): void => void what.catch((e: Error) => saidOfPlay(`That can’t be done: ${e.message}`));
+el('play-share').onclick = () => orSay(sharePlay());
+el('play-save').onclick = () => orSay(savePlay());
+el('play-afresh').onclick = () => orSay(startAfresh());
+
+window.addEventListener('hashchange', () => { if (holdsChanges(location.hash) || holdsGame(location.hash) || holdsPlay(location.hash)) location.reload(); });
 
 async function renderMods(): Promise<void> {
   const st = lensState;
@@ -4224,10 +4464,10 @@ function gameCard({ g, lacks }: { g: Game; lacks: Waiting | null }): HTMLLIEleme
     await showOffline();
   };
   const frame = make('span', { className: 'card-frame', ariaHidden: 'true' }, picture);
-  const says = [make('h3', {}, g.name), ...(g.changed ? [make('span', { className: 'card-changed' }, `“${g.changed.name}”`)] : []),
+  const says = [make('h3', {}, g.name), ...[g.changed && `“${g.changed.name}”`, g.play ? 'How someone played it' : g.apart === 'taken' ? 'Taken over from someone’s play' : g.apart && 'Started afresh'].filter((x) => x !== undefined).map((x) => make('span', { className: 'card-changed' }, x)),
     make('span', { className: 'card-roots' }, machines.find((m) => m.name === g.machine)?.about.name ?? g.machine),
-    make('span', { className: 'card-meta' }, `Played ${new Date(g.opened).toLocaleString()}`)];
-  if (!lacks) return make('li', { dataset: { game: g.id } }, make('a', { className: 'card', href: gameAddress(g) }, frame, ...says, make('span', { className: 'card-go', ariaHidden: 'true' }, 'Play on →')), remove);
+    make('span', { className: 'card-meta' }, `${g.play ? 'Watched' : 'Played'} ${new Date(g.opened).toLocaleString()}`)];
+  if (!lacks) return make('li', { dataset: { game: g.id } }, make('a', { className: 'card', href: gameAddress(g) }, frame, ...says, make('span', { className: 'card-go', ariaHidden: 'true' }, g.play ? 'Watch →' : 'Play on →')), remove);
   // Its saves came in a file, without the game.
   const opens = make('button', { type: 'button', className: 'card' }, frame, ...says, make('span', { className: 'card-about' }, `Your saves are here. Open your copy of the game${lacks.opens === null ? '' : ` (${lacks.opens})`} to play on.`), make('span', { className: 'card-go' }, 'Open the game…'));
   opens.onclick = () => openCopy(g);
@@ -4259,7 +4499,7 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
   all.onclick = () => {
     all.disabled = true;
     keepForGood();
-    void games().then((list) => saveSaves('UGM', list)).then((not) => { if (not.length > 0) showError(`The file does not have the saves of ${series(not)}.`); })
+    void games().then((list) => saveSaves('UGM', list.filter((g) => !g.play))).then((not) => { if (not.length > 0) showError(`The file does not have the saves of ${series(not)}.`); })
       .catch((e: Error) => showError(notOpened(e))).finally(() => { all.disabled = false; });
   };
   yours[0]?.append(make('p', { className: 'actions' }, all, make('span', { className: 'note' }, 'To go on with your games in another browser or on another device, open the file there with Open a game…')));
@@ -4297,8 +4537,9 @@ const keptWork = askedWork === null ? undefined : await store.get<Work>(keyOf.wo
 try {
   // A link that cannot be read or played says why, over the game or the library that its address opens.
   const given = holdsGame(location.hash) && await playGiven(location.hash).then(() => true, (e: Error) => { notPut = `The game in this link can’t be played: ${e.message}.`; });
-  const sent = holdsChanges(location.hash) && await sentIn(location.hash).then(playSent).catch((e: Error) => { notPut = `The changes in this link can’t be played: ${e.message}.`; });
-  if (given || sent) { /* it plays */ } else if (keptWork) {
+  const sent = holdsChanges(location.hash) && await sentIn(location.hash).then(playChanges).catch((e: Error) => { notPut = `The changes in this link can’t be played: ${e.message}.`; });
+  const watched = holdsPlay(location.hash) && await playPlay(location.hash).catch((e: Error) => { notPut = `The play in this link can’t be shown: ${e.message}.`; });
+  if (given || sent || watched) { /* it plays */ } else if (keptWork) {
     await learnAbouts(keptWork.files);
     openWork(keptWork);
   } else if (template) await startFrom(template);

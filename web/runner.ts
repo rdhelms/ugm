@@ -31,6 +31,7 @@ import { loadedHere } from './loaded.ts';
 import { Painter } from './painter.ts';
 import { Learner } from './learner.ts';
 import { Tuner } from './tuner.ts';
+import { pressesFromBytes, pressesToBytes, type Given, type KeptGiven, type Loaded, type Play } from './plays.ts';
 
 const scope = self as unknown as {
   postMessage(message: FromRunner, options?: { transfer: Transferable[] }): void;
@@ -59,9 +60,14 @@ let generation = 0; // counts the restores that cut back this Session's log
 let tickBase = 0; // the tick of the state the Session started from
 let startHash: string | null = null; // the state hash of the state the Session started from, once something asked for it
 let startFrom: SaveState | null = null; // the state the Session started from, when not the design's initial state
-// A replay of a recording (host.ts, Recording) in progress: the events still to make, each at its tick of the
-// Session, and the state the recording ended in. While it lasts the person's own inputs are not taken.
-let replaying: { events: InputEvent[]; end: Recording['end'] } | null = null;
+// What the machine was given before the Session started (plays.ts), by the ticks of the first Session.
+let givenBefore: Given = { why: 'unknown' };
+// A replay in progress, of a recording (host.ts, Recording) or of a play that the person watches (plays.ts): the events to
+// make, each at its tick of the Session; how many events the Session's log had before the first of them; the tick at which
+// it ends; and what happens then. While it lasts the person's own inputs are not taken.
+let replaying: { events: InputEvent[]; from: number; end: number; ended: () => void } | null = null;
+// Whether the machine is a play's that the person watches, until it goes on as theirs: then what it writes is theirs to keep.
+let watching = false;
 let running = false;
 let speed: number | null = 1;
 let paceWall = 0; // performance.now() when pacing last started
@@ -365,7 +371,8 @@ function hashAtStart(): string {
   return startHash;
 }
 
-function startSession(from: SaveState | null, media: ReadonlyMap<string, Content> = new Map()): void {
+// before: what the machine was given before it was in the state `from`; `changed` when that state was made by other means.
+function startSession(from: SaveState | null, media: ReadonlyMap<string, Content> = new Map(), before: Given = from ? { why: 'changed' } : { loads: [], presses: [] }): void {
   const { next, held } = begun(from, media);
   startMedia = held;
   session = next;
@@ -374,6 +381,8 @@ function startSession(from: SaveState | null, media: ReadonlyMap<string, Content
   latestOnly = new Set<string>([...session.info.pads.flatMap((p) => p.sticks.flatMap((s) => [s.x, s.y])), ...session.info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY]), ...session.info.time.map((t) => t.input)].filter((n): n is string => n !== null));
   lastSecond = -1;
   replaying = null;
+  watching = false;
+  givenBefore = before;
   startFrom = from;
   startDrives = from?.drives ?? {};
   coming = new Map();
@@ -462,7 +471,7 @@ function back(): boolean {
 function hold(on: boolean): void {
   if (on) {
     if (holding) return;
-    if (replaying) throw new Error('not while replaying inputs');
+    if (replaying && !watching) throw new Error('not while replaying inputs');
     notTogether();
     holding = { timer: null, wasRunning: running, loads: loadsOf(session!) };
     halt();
@@ -506,7 +515,7 @@ function status(): void {
   const room = together && { turn: together.turn, waitingFor: together.waitingFor(), diverged: together.diverged };
   const r = rewind;
   const keeps = r && { earliest: tickBase + r.earliest, bytes: r.bytes, budget: r.budget, stateBytes: r.shadowBytes, captureMs: r.lastCaptureMs, aheadMs };
-  send({ t: 'status', tick: tickBase + (shownBack ? shownBack.tick : session ? session.tick : 0), running, advancing: running || stepping !== null || holding !== null, ticksPerSecond: measured.rate, fitted: fitting?.design === design ? fitting!.times : 0, room, rewind: keeps });
+  send({ t: 'status', tick: tickBase + (shownBack ? shownBack.tick : session ? session.tick : 0), running, advancing: running || stepping !== null || holding !== null, ticksPerSecond: measured.rate, fitted: fitting?.design === design ? fitting!.times : 0, room, rewind: keeps, watching });
   tellDrives();
 }
 
@@ -528,12 +537,13 @@ function advance(ticks: number, untilFrame: boolean, paced: boolean): void {
     let n = Math.min(left, slice);
     if (replaying) {
       const r = replaying;
-      while (r.events.length > 0 && r.events[0].tick === s.tick) {
-        const e = r.events.shift()!;
+      // The log holds the events made, also after the machine went back.
+      const next = (): InputEvent | undefined => r.events[s.log.length - r.from];
+      for (let e = next(); e?.tick === s.tick; e = next()) {
         if (e.kind === 'input') s.setInput(e.name, e.value);
         else s.load(e.name, e.bytes, e.label);
       }
-      n = Math.min(n, (r.events.length > 0 ? r.events[0].tick : r.end.tick - tickBase) - s.tick);
+      n = Math.min(n, (next()?.tick ?? r.end) - s.tick);
       if (n <= 0) {
         replayed();
         break;
@@ -549,7 +559,8 @@ function advance(ticks: number, untilFrame: boolean, paced: boolean): void {
     const out = s.run(n, { untilFrame: untilFrame || queued.length > 0 });
     const dt = performance.now() - t0;
     left -= out.ticks;
-    if (replaying && replaying.events.length === 0 && tick() === replaying.end.tick) replayed();
+    const over = replaying !== null && s.tick === replaying.end && s.log.length - replaying.from === replaying.events.length;
+    if (over) replayed();
     if (out.frames.length > 0 || (s.info.video.length === 0 && out.ticks > 0)) framePassed();
     for (const f of out.frames) {
       made.set(f.name, [...(made.get(f.name) ?? []), f].slice(rate === null ? -1 : -SENT));
@@ -558,7 +569,7 @@ function advance(ticks: number, untilFrame: boolean, paced: boolean): void {
     out.audio.forEach((a, k) => a.channels.forEach((c, j) => audio[k][j].push(c)));
     if (dt < 1 && out.ticks === slice) slice *= 2;
     else if (dt > 4 && slice > 1) slice = Math.max(1, slice >> 1);
-    if (untilFrame && out.frames.length > 0) break;
+    if (over || (untilFrame && out.frames.length > 0)) break;
     if (performance.now() - start > BUDGET_MS) break;
   }
   // Run-ahead: the frames shown are those the machine makes `aheadFrames` frames later with the inputs as they are.
@@ -637,6 +648,7 @@ function sendSave(name: string): void {
 let keptAt: { session: Session; mark: number } | null = null;
 let scratch: Uint32Array | undefined; // reused for the comparison, to spare the garbage of a copy of each disk
 function checkSave(): void {
+  if (watching) return;
   const s = session!;
   const since = keptAt?.session === s ? keptAt.mark : 0;
   keptAt = { session: s, mark: s.machine.mark?.() ?? 0 };
@@ -793,6 +805,7 @@ function pace(): void {
     }
   }
   if (want > 0) advance(want, false, true);
+  if (!running) return status(); // a play has ended
   measured.busy += performance.now() - now;
   if (rewindBudget > 0) maybeCapture(performance.now());
   if (now - measured.wall >= 500) {
@@ -875,6 +888,7 @@ function resume(): void {
   }
   if (running || !session) return;
   settleBack();
+  if (!replaying) takeOver();
   takeWanted();
   running = true;
   paceWall = performance.now();
@@ -901,17 +915,90 @@ function replay(r: Recording): void {
   const events = eventsOf(r, (sha) => files.get(sha)?.bytes ?? null)
     .map((e) => (e.kind === 'load' ? { ...e, label: files.get(shaOf(e.bytes))!.label } : e));
   pause();
-  startSession(startFrom, startMedia);
-  replaying = { events, end: r.end };
+  startSession(startFrom, startMedia, givenBefore);
+  replaying = { events, from: 0, end: r.end.tick - tickBase, ended: () => send({ t: 'replayed', end: r.end, tick: tick(), hash: session!.hash() }) };
   kept = new Map();
   stepping = { session: session!, left: r.end.tick - tickBase };
   stepMore();
 }
 
 function replayed(): void {
-  const r = replaying!;
+  const { ended } = replaying!;
   replaying = null;
-  send({ t: 'replayed', end: r.end, tick: tick(), hash: session!.hash() });
+  ended();
+}
+
+// ----- plays (plays.ts) ----------------------------------------------------------------------------------------------
+
+// What the machine was given since its first tick.
+function givenNow(): Given {
+  if ('why' in givenBefore) return givenBefore;
+  const s = session!;
+  const loads = loadsOf(s);
+  if (loads.some((e) => tickBase + e.tick > 0)) return { why: 'changed' };
+  const presses = s.log.flatMap((e) => (e.kind === 'input' ? [{ tick: tickBase + e.tick, name: e.name, value: e.value }] : []));
+  // A storage that was loaded twice before the first tick holds what was loaded last.
+  const held = new Map(givenBefore.loads.map((l) => [l.name, l]));
+  const saves = new Set(s.info.save.map((x) => x.name));
+  for (const { name, bytes } of loads) {
+    if (bytes.length === 0) held.delete(name);
+    else held.set(name, { name, sha256: shaOf(bytes), ...(saves.has(name) && bytes instanceof Uint8Array ? { bytes } : {}) });
+  }
+  return { loads: [...held.values()], presses: [...givenBefore.presses, ...presses] };
+}
+const packed = (g: Given): KeptGiven => ('why' in g ? g : { loads: g.loads, presses: pressesToBytes(g.presses) });
+const unpacked = (g: KeptGiven | undefined): Given => (g === undefined ? { why: 'unknown' } : 'why' in g ? g : { loads: g.loads, presses: pressesFromBytes(g.presses) });
+
+// The SHA-256 of what the memories of the machine's videos hold: the same on every way of running it, and in most cases the
+// same once its description has changed too, when the state as a whole is not.
+function pictureHash(): string {
+  const { machine, design: { host, mems } } = session!;
+  return sha256(new TextEncoder().encode(host.video.map((v) => {
+    const pixels = new Uint32Array(mems[v.mem].size);
+    machine.copyMemory(v.mem, pixels);
+    return sha256(new Uint8Array(pixels.buffer));
+  }).join()));
+}
+
+function watch(play: Play): void {
+  const now = givenNow();
+  // The saves that the play begins with come with it.
+  const saves = new Map(play.loads.flatMap((l) => (l.bytes ? [[l.name, l.bytes]] : [])));
+  const text = (loads: readonly Loaded[]): string => JSON.stringify(loads.filter((l) => !saves.has(l.name)).map((l) => [l.name, l.sha256]).sort());
+  if (tickBase > 0 || 'why' in now || text(now.loads) !== text(play.loads)) return send({ t: 'not-watched', why: 'the game that is here is not the one that was played, or the machine that plays it was set up otherwise' });
+  const presses = pressesFromBytes(play.presses);
+  const { info } = session!;
+  const inputs = new Map(info.inputs.map((i) => [i.name, i.width]));
+  if (!presses.every((p) => p.value >> BigInt(inputs.get(p.name) ?? 0) === 0n) || ![...saves].every(([name, bytes]) => info.save.some((x) => x.name === name && bytes.length <= x.bytes))) return send({ t: 'not-watched', why: 'it was played on a machine that UGM has changed since' });
+  const wasRunning = running;
+  const loads = loadsOf(session!).filter((e) => !saves.has(e.name));
+  halt();
+  startSession(startFrom, startMedia, givenBefore);
+  for (const e of loads) load(e.name, e.bytes, e.label ?? null);
+  for (const [name, bytes] of saves) load(name, bytes, null);
+  watching = true;
+  const events = presses.map((p): InputEvent => ({ ...p, kind: 'input' }));
+  replaying = { events, from: session!.log.length, end: play.end.tick, ended: () => {
+    halt();
+    send({ t: 'watched', same: pictureHash() === play.end.picture });
+  } };
+  if (wasRunning) resume();
+  else status();
+}
+
+// The machine goes on as the person's: from now on it takes their inputs, each as they give it now, but for the place of a
+// pointer and the time, which stay until they next change.
+function takeOver(): void {
+  if (!watching) return;
+  replaying = null;
+  watching = false;
+  const { info, machine } = session!;
+  const stay = new Set([...info.pointers.flatMap((p) => [p.x, p.y, p.motionX, p.motionY, p.wheelX, p.wheelY]), ...info.time.map((t) => t.input)]);
+  for (const { name } of info.inputs) {
+    const value = wanted.get(name) ?? 0n;
+    if (!stay.has(name) && machine.signalValue(machine.signalSlot(name)) !== value) setInput(name, value);
+  }
+  lastSecond = -1;
 }
 
 // Stops running or stepping, and says so in a status.
@@ -935,7 +1022,7 @@ function snapshot(): SaveState {
   const s = session!;
   const snap = s.snapshot();
   const media = Object.fromEntries([...s.contents()].filter(([, c]) => c.length > 0).map(([name, c]) => [name, shaOf(c)]));
-  return { design: designId, run, generation, tick: tickBase + snap.tick, logLength: snap.logLength, state: snap.state, hash: s.hash(), drives: drivesNow(), media };
+  return { design: designId, run, generation, tick: tickBase + snap.tick, logLength: snap.logLength, state: snap.state, hash: s.hash(), drives: drivesNow(), media, given: packed(givenNow()) };
 }
 
 function restore(state: SaveState, media: Record<string, FileBytes>): void {
@@ -949,6 +1036,7 @@ function restore(state: SaveState, media: Record<string, FileBytes>): void {
   if (state.run === run && state.generation === generation && state.logLength <= s.log.length) {
     // A state from this Session's own history: the Session returns to it, log and all.
     replaying = null;
+    takeOver();
     coming = new Map();
     s.restore({ tick: state.tick - tickBase, logLength: state.logLength, state: state.state });
     generation++;
@@ -956,7 +1044,7 @@ function restore(state: SaveState, media: Record<string, FileBytes>): void {
   } else {
     // Any other state of this description starts a new Session from that state.
     const here = [...s.contents(), ...Object.entries(media).map(([name, bytes]) => [name, readable(bytes)] as const)];
-    startSession(state, new Map(here.filter(([name, c]) => shaOf(c) === state.media?.[name])));
+    startSession(state, new Map(here.filter(([name, c]) => shaOf(c) === state.media?.[name])), unpacked(state.given));
   }
   kept = new Map();
   checkSave();
@@ -1042,7 +1130,7 @@ async function start(asked: Mod | null): Promise<void> {
       writeContents(s, new Map(written), diskIn);
       // As with any state edit (see `write`), a mod that writes more than storages starts a new Session from the state
       // it made, so that the Session's log, and a recording of it, start from that state.
-      if (written.some(([k]) => !k.startsWith('storage:'))) startSession(snapshot(), s.contents());
+      if (written.some(([k]) => !k.startsWith('storage:'))) startSession(snapshot(), s.contents(), givenNow());
     } catch (e) {
       modError = (e as Error).message;
       current = base;
@@ -1552,6 +1640,7 @@ async function handle(m: ToRunner): Promise<void> {
         return pause();
       case 'step':
         halt();
+        if (!replaying) takeOver();
         takeWanted();
         if (m.untilFrame) {
           advance(m.ticks, true, false);
@@ -1573,6 +1662,7 @@ async function handle(m: ToRunner): Promise<void> {
         return setInput(m.name, m.value);
       case 'load':
         notTogether();
+        if (m.mine) givenBefore = { why: 'saves' };
         if (session.info.media.some((x) => x.name === m.name)) {
           const content = contentFor(m.name, m.bytes);
           mediaLoaded.set(m.name, content instanceof Uint8Array ? content.slice() : content);
@@ -1599,6 +1689,14 @@ async function handle(m: ToRunner): Promise<void> {
         return replay(m.recording);
       case 'recording':
         return send({ t: 'recording', recording: recordingOf(session, description!, { tick: tickBase, hash: hashAtStart() }) });
+      case 'given':
+        return send({ t: 'given', given: packed(givenNow()), end: { tick: tick(), picture: pictureHash() } });
+      case 'watch':
+        notTogether();
+        return watch(m.play);
+      case 'take-over':
+        takeOver();
+        return status();
       case 'activity':
         return send({ t: 'activity', changed: activity() });
       case 'room-manifest':
