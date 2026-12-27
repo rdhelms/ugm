@@ -6,7 +6,9 @@
 
 import { test } from './part.ts';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { root } from './load.ts';
 
@@ -52,5 +54,32 @@ test('every CI job that runs UGM starts from the shared stores and gives the cor
       if (/uses: actions\/cache@v4/.test(step)) assert.doesNotMatch(step, /\.cache\/(fetch|kept)/, `${name} saves a store apart from the corpus job`);
     }
     if (name !== 'site') assert.doesNotMatch(text, /upload-artifact@v4\n {8}with:\n {10}name: site\n/, `${name} uploads a site that the stores did not build`);
+  }
+});
+
+test('main deletes the older copies of its store of fetched files once its new one is saved, and no other', (t) => {
+  if (process.platform === 'win32') return t.skip('this host has no bash');
+  const ci = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const m = /^ {6}- if: (.*)\n {8}env:\n {10}GH_TOKEN: .*\n {10}SAVED: \*corpus-key\n {8}run: \|\n((?: {10}.*\n)+)/m.exec(jobs(ci).get('corpus')!);
+  assert.ok(m, 'the corpus job has no step that deletes the older copies');
+  assert.equal(m[1], "steps.new.outputs.fetched != '0' && github.ref == 'refs/heads/main'");
+  const dir = mkdtempSync(join(tmpdir(), 'ugm-copies-'));
+  try {
+    // A gh that lists the copies in LIST, newest first, and notes what it is told to delete.
+    writeFileSync(join(dir, 'gh'), '#!/bin/bash\nif [ "$2" = -X ]; then echo "$3 ${4##*/}" >> "$NOTED"; else printf %s "$LIST"; fi\n', { mode: 0o755 });
+    const deleted = (list: string): string[] => {
+      const noted = join(dir, 'noted');
+      writeFileSync(noted, '');
+      const r = spawnSync('bash', ['-e', '-c', m[2].replace(/^ {10}/gm, '')], { encoding: 'utf8', env: {
+        PATH: `${dir}:${process.env.PATH}`, LIST: list, NOTED: noted, SAVED: 'corpus-main-30-1', GITHUB_REPOSITORY: 'a/b', GITHUB_REF: 'refs/heads/main' } });
+      assert.equal(r.status, 0, r.stderr);
+      return readFileSync(noted, 'utf8').split('\n').filter((l) => l !== '');
+    };
+    assert.deepEqual(deleted('4 corpus-main-40-1\n3 corpus-main-30-1\n2 corpus-main-20-1\n1 corpus-main-10-2\n'), ['DELETE 2', 'DELETE 1']);
+    assert.deepEqual(deleted('3 corpus-main-30-1\n'), []);
+    assert.deepEqual(deleted('2 corpus-main-20-1\n1 corpus-main-30-10\n'), [], 'the new copy was not saved');
+    assert.deepEqual(deleted(''), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

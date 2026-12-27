@@ -41,11 +41,11 @@ test('every name has exactly one part of n, and parts are named i/n', () => {
   assert.equal(partOf('not measured', 3, costs), partOf('not measured', 3, {}));
   assert.equal(selectedPart(undefined), null);
   assert.equal(selectedPart(''), null);
-  assert.deepEqual(selectedPart('3/7'), { part: 3, of: 7, gate: false });
-  assert.deepEqual(selectedPart('gate:2/6'), { part: 2, of: 6, gate: true });
-  assert.equal(selectedPart('measured'), 'measured');
+  assert.deepEqual(selectedPart('3/7'), { part: 3, of: 7, set: 'full' });
+  assert.deepEqual(selectedPart('gate:2/6'), { part: 2, of: 6, set: 'gate' });
+  assert.deepEqual(selectedPart('measured:1/2'), { part: 1, of: 2, set: 'measured' });
   assert.equal(selectedPart('quick'), 'quick');
-  for (const bad of ['0/3', '4/3', '1/0', '1', 'a/b', '1/2/3', 'gate:', 'gate:0/3', 'gate3/4', 'gate:1']) assert.throws(() => selectedPart(bad), /UGM_PART/);
+  for (const bad of ['0/3', '4/3', '1/0', '1', 'a/b', '1/2/3', 'gate:', 'gate:0/3', 'gate3/4', 'gate:1', 'measured', 'measured:3/2']) assert.throws(() => selectedPart(bad), /UGM_PART/);
 });
 
 // Each job of the workflow by name, with its text.
@@ -57,7 +57,7 @@ function jobs(ci: string): Map<string, string> {
   return out;
 }
 
-test('CI checks each push, and each pull request from a fork, by the quick job and each part of the gate once, and each night and when run by hand runs each part of the full run once, each night from scratch, and the tests that measure speed once; npm test runs every test', () => {
+test('CI checks each push, and each pull request from a fork, by the quick job and each part of the gate once, and each night and when run by hand runs each part of the full run once, each night from scratch, and each part of the tests that measure speed once; npm test runs every test', () => {
   const ci = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8');
   const all = jobs(ci);
   const matrix = (job: string): number[] => {
@@ -69,12 +69,13 @@ test('CI checks each push, and each pull request from a fork, by the quick job a
   };
   const gate = matrix('gate').length;
   const full = matrix('test').length;
+  const measured = matrix('measured').length;
   const env = [...ci.matchAll(/UGM_PART: (.*)$/gm)].map((m) => m[1].trim());
-  assert.deepEqual(env.sort(), [`gate:\${{ matrix.part }}/${gate}`, `\${{ matrix.part }}/${full}`, 'measured'].sort(), 'ci.yml sets UGM_PART other than once for each part of the gate, of the full run, and once as measured');
+  assert.deepEqual(env.sort(), [`gate:\${{ matrix.part }}/${gate}`, `\${{ matrix.part }}/${full}`, `measured:\${{ matrix.part }}/${measured}`].sort(), 'ci.yml sets UGM_PART other than once for each part of the gate, of the full run and of the tests that measure speed');
   assert.match(all.get('gate')!, /UGM_PART: gate:/);
   assert.match(all.get('test')!, /UGM_PART: \$\{\{ matrix\.part \}\}\/\d+\n\s+UGM_RERUN: \$\{\{ \(github\.event_name == 'schedule' \|\| inputs\.from_scratch\) && 'all' \|\| '' \}\}\n/, 'the full run of each night does not run every test from scratch');
   assert.match(all.get('checked')!, /^ {4}if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name != github\.repository$/m, 'a pull request is not checked exactly when no push of its branch is');
-  assert.match(all.get('measured')!, /UGM_PART: measured/);
+  assert.match(all.get('measured')!, /UGM_PART: measured:/);
   assert.match(all.get('quick')!, /run: npm run check\n/);
   // The gate on each push, and on each pull request that the checked job lets through; the full run each night and by hand, and on no push.
   const onlyOn = (job: string, events: string[]) => {
@@ -112,10 +113,14 @@ test('the gate is decided by measured cost alone, against one threshold in one p
   for (const n of [1, 4, 6]) {
     for (const name of [...Object.keys(named), 'unnamed one', 'unnamed two']) {
       for (const kind of ['quick', 'parts'] as Kind[]) {
-        const gateRuns = Array.from({ length: n }, (_, k) => inPart(name, kind, { part: k + 1, of: n, gate: true }, named)).filter(Boolean).length + (inPart(name, kind, 'quick', named) ? 1 : 0);
+        const gateRuns = Array.from({ length: n }, (_, k) => inPart(name, kind, { part: k + 1, of: n, set: 'gate' }, named)).filter(Boolean).length + (inPart(name, kind, 'quick', named) ? 1 : 0);
         assert.equal(gateRuns, inGate(name, kind, named) ? 1 : 0, `${name} (${kind}) runs ${gateRuns} times in the gate of ${n} parts`);
-        assert.equal(Array.from({ length: n }, (_, k) => inPart(name, kind, { part: k + 1, of: n, gate: false }, named)).filter(Boolean).length, 1);
+        assert.equal(Array.from({ length: n }, (_, k) => inPart(name, kind, { part: k + 1, of: n, set: 'full' }, named)).filter(Boolean).length, 1);
+        for (let k = 1; k <= n; k++) assert.equal(inPart(name, kind, { part: k, of: n, set: 'measured' }, named), false);
       }
+      // A test that measures speed runs in one part of those tests, and in no other part.
+      const runs = (set: 'full' | 'gate' | 'measured'): number => Array.from({ length: n }, (_, k) => inPart(name, 'measured', { part: k + 1, of: n, set }, named)).filter(Boolean).length;
+      assert.deepEqual([runs('measured'), runs('full'), runs('gate'), inPart(name, 'measured', 'quick', named)], [1, 0, 0, false]);
     }
   }
   // costs.json names only tests measured at MIN_SECONDS or more.
