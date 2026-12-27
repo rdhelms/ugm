@@ -607,7 +607,7 @@ function articleList(articles: Article[]): string {
 const DO: [string, string, string, string][] = [
   ['Play a game you own', 'Open its file, or a .zip of it, and UGM finds the machine that plays it: a console, a handheld, a computer or an arcade board. The file stays in your browser.', `/${APP}#open-game`, 'Open a game'],
   ['Change a game while it plays', 'Choose Change beside a running game. Paint on its pictures, rewrite its words and its music, or find its score or its lives and change the rule behind them.', `/${APP}#ready`, 'Pick a game to change'],
-  ['Make a game', 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in your browser, and you can export it as files.', `/${APP}#make-game`, 'Pick one to start from'],
+  ['Make a game', 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in your browser, and you can give it to a friend by a link.', `/${APP}#make-game`, 'Pick one to start from'],
   ['See how a machine works', 'Every machine here is drawn from its own description. See which chips it has and how they connect, then look inside it while a game runs.', `/${MACHINES}`, 'See the machines'],
 ];
 

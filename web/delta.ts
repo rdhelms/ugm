@@ -160,13 +160,14 @@ function read(delta: Uint8Array): { length: number; pieces: Piece[] } {
 // The sources that a delta has a run of, by their numbers.
 export const sourcesIn = (delta: Uint8Array): number[] => [...new Set(read(delta).pieces.flatMap((x) => ('source' in x ? [x.source] : [])))];
 
-// The bytes that a writer for the same sources wrote as `delta`, which takes a run of those of them that sourcesIn names.
-export function undelta(delta: Uint8Array, sources: readonly (Uint8Array | undefined)[]): Uint8Array {
+// The bytes that a writer for the same sources wrote as `delta`, which takes a run of those of them that sourcesIn names. most:
+// the most bytes that there may be; without it, more than any storage of a machine holds.
+export function undelta(delta: Uint8Array, sources: readonly (Uint8Array | undefined)[], most = 2 ** 31): Uint8Array {
   const { length, pieces } = read(delta);
   // The pieces are as long as they say before anything is made of that length.
   if (pieces.reduce((n, x) => n + ('given' in x ? x.given.length : x.length), 0) !== length) damaged();
   if (pieces.some((x) => 'source' in x && x.from + x.length > (sources[x.source]?.length ?? -1))) damaged();
-  const out = new Uint8Array(length <= 2 ** 31 ? length : damaged()); // longer than any storage of a machine
+  const out = new Uint8Array(length <= most ? length : damaged());
   let n = 0;
   for (const x of pieces) {
     const bytes = 'given' in x ? x.given : sources[x.source]!.subarray(x.from, x.from + x.length);

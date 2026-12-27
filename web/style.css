@@ -760,6 +760,8 @@ input.text {
 .lens-pager { display: flex; align-items: center; gap: 4px; margin: 0 0 8px; font-size: 12.5px; }
 .lens-pager .muted { margin-left: 6px; }
 .lens-palette { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.lens-says { margin: 0 0 10px; font-weight: 600; font-size: 13px; }
+#lens-chips { margin-bottom: 12px; }
 .lens-brush { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px 0 6px; border-radius: 8px; border: 1px solid var(--line-strong); background: var(--surface); color: var(--fg); font: 500 12.5px var(--sans); cursor: pointer; }
 .lens-brush[aria-checked="true"] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); color: var(--accent); }
 .lens-swatch { width: 16px; height: 16px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--line-strong); }
@@ -790,7 +792,7 @@ input.text {
 #tune-part > * { margin-left: 0; margin-right: 0; }
 #tune-roll { --voice-0: #7fb2f5; --voice-1: #f0a63a; --voice-2: #4cc98a; --voice-3: #c49bff; --voice-4: #ff8f8f; display: block; width: 100%; height: 336px; margin-bottom: 12px; border-radius: var(--radius-small); background: var(--stage); font-family: var(--sans); cursor: pointer; }
 #mod-name { flex: 1 1 14em; min-width: 0; }
-#change-link { flex: 1 1 12em; min-width: 0; text-overflow: ellipsis; }
+:is(#change-link, #work-link) { flex: 1 1 12em; min-width: 0; text-overflow: ellipsis; }
 input.text.words { flex: 1 1 14em; min-width: 0; }
 .stops .state-meta { white-space: normal; }
 #causes { list-style: none; padding: 0; }
@@ -1167,7 +1169,7 @@ li[data-game] h3 { overflow-wrap: anywhere; }
 .lens-roll-frame { overflow: auto; max-height: 420px; border: 1px solid var(--line-strong); border-radius: 6px; }
 .lens-board .lens-palette { max-height: 132px; overflow-y: auto; }
 .lens-pick > summary { display: inline-flex; list-style: none; }
-.lens-pick > .lens-palette { margin: 8px 0 0; max-width: 620px; }
+.lens-pick > .lens-brushes { margin: 8px 0 0; max-width: 620px; }
 
 /* The disks of the open game (disks.ts), and what goes into a drive, said over the screens. */
 #disks-list { grid-template-columns: 1fr; }
