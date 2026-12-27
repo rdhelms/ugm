@@ -10,7 +10,9 @@ import { pathToFileURL } from 'node:url';
 import { crc32, inflateRawSync } from 'node:zlib';
 import { chromium, devices, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright-core';
 import { serve } from '../web/serve.ts';
-import { machines, readCatalog, releaseFiles, servedMedium, versionOf } from '../web/build.ts';
+import { listings, machines, readCatalog, releaseFiles, servedMedium, versionOf } from '../web/build.ts';
+import { choicesAmong, choicesOf, playedWords, type Choice } from '../web/genres.ts';
+import { playedOf, readyToPlay } from '../web/listing.ts';
 import { pngSize } from '../web/pictures.ts';
 import { declaredPolicy, scriptedPolicy, staticPolicy } from '../web/site/pages.ts';
 import { amigaBootRom } from '../checks/amiga-boot.ts';
@@ -4133,6 +4135,10 @@ describe('the site', () => {
     assert.ok(await inSight() < kickers.length);
     await page.click(`button:text-is("Show all ${kickers.length}")`);
     assert.equal(await inSight(), kickers.length);
+    // What the shelves name of a game's genres and players is what its setups.json or about.json says of it (genres.ts).
+    const says = await cards.evaluateAll((ls) => ls.map((l) => [l.querySelector('h3')!.textContent!, l.querySelector('.card-meta')?.textContent ?? null]));
+    const plays = readyToPlay(listings(machines())).map((r) => [(r.game ?? r.machine.about).name, playedOf(r) && playedWords(playedOf(r)!)]);
+    assert.deepEqual(says, plays);
     // Each game's picture that the site has is shown whole, in its shape.
     const { pictures } = await import(pathToFileURL(join(dist, 'play/pictures/index.js')).href) as { pictures: Record<string, { width: number; height: number }> };
     for (const img of await page.$$('.shelf img.card-picture')) {
@@ -4158,6 +4164,83 @@ describe('the site', () => {
     assert.equal(first[0], 'Ready to play');
     assert.ok((first[1] as number) < 740, `the first card starts at ${first[1]}px`);
     await phone.close();
+    await context.close();
+  });
+
+  test('the library shows the games of one genre, or those for more than one player; leaving a game comes back to the card that it was started from; and a game leads to others like it', async () => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const { page: home, errors: homeErrors } = await visit(context, '');
+    const games = readyToPlay(listings(machines()));
+    const fits = (c: Choice) => games.filter((r) => choicesOf(playedOf(r)).includes(c)).map((r) => (r.game ?? r.machine.about).name);
+    const shown = (page: Page) => page.locator('#ready li:visible h3').allTextContents();
+    // The home page leads to each of them, with how many there are.
+    const links = await home.$$eval('.choices a', (as) => as.map((a) => [a.getAttribute('href')!, a.querySelector('.chip-n')!.textContent!]));
+    assert.deepEqual(links, choicesAmong(games.map(playedOf)).map(({ choice, n }) => [`/play/?ready=${choice}#ready`, String(n)]));
+    await home.click('.choices a[href*="players"]');
+    await home.waitForSelector('#library:not([hidden]) #ready .card:visible');
+    assert.deepEqual(await shown(home), fits('players'));
+    // Back from a game comes to where the person had scrolled to, below Your games, which now holds the game, and not to the part
+    // of the page that the address names.
+    await home.waitForFunction(() => scrollY > 0);
+    await home.evaluate(() => scrollBy({ top: 150, behavior: 'instant' }));
+    const card = home.locator('#ready li:visible a.card').first();
+    const y = async () => (await card.boundingBox())!.y;
+    const was = await y();
+    await card.dispatchEvent('click');
+    await ready(home);
+    await home.goBack();
+    await home.waitForFunction(() => document.body?.dataset.view === 'library' && scrollY > 0);
+    assert.ok(Math.abs(await y() - was) < 8, `the card is at ${await y()}px, and was at ${was}px`);
+    assert.deepEqual(homeErrors, []);
+
+    const { page, errors } = await visit(context, 'play/');
+    await page.waitForSelector('#library:not([hidden]) .card');
+    await page.click('#ready .kinds button[data-kind="action"]');
+    assert.equal(new URL(page.url()).search, '?ready=action');
+    const action = fits('action');
+    assert.deepEqual(await shown(page), action.slice(0, 24), 'the first of them');
+    assert.equal(await page.getAttribute('#ready .kinds button[data-kind="action"]', 'aria-pressed'), 'true');
+    await page.click(`#ready button:text-is("Show all ${action.length}")`);
+    assert.deepEqual(await shown(page), action);
+    // The last one: it is far below the top, and among the cards that had to be asked for.
+    const last = page.locator('#ready li:visible a.card').last();
+    const href = (await last.getAttribute('href'))!;
+    await last.scrollIntoViewIfNeeded();
+    const top = () => page.$eval(`#ready a.card[href="${href}"]`, (a) => a.getBoundingClientRect().top);
+    const at = async (before: number) => {
+      await page.waitForFunction(() => document.body?.dataset.view === 'library' && scrollY > 0);
+      assert.equal(new URL(page.url()).search, '?ready=action');
+      assert.deepEqual(await shown(page), action);
+      assert.ok(Math.abs(await top() - before) < 8, `the card is at ${await top()}px, and was at ${before}px`); // a card under the mouse is raised a little
+    };
+    const before = await top();
+    await last.click();
+    await ready(page);
+    // The games below its panels are the ones after it in the library.
+    await page.waitForSelector('#alike:not([hidden]) .card');
+    assert.deepEqual(await page.locator('#alike h3').allTextContents(), action.slice(0, 4));
+    assert.equal(await page.getAttribute('#alike-all', 'href'), '?ready=action#ready');
+    await page.goBack();
+    await at(before);
+    await page.goForward();
+    await ready(page);
+    await page.click('a.back');
+    await at(before);
+    // From one game to the next; and a visit that comes from elsewhere starts at the top, with all games.
+    await page.click(`#ready a.card[href="${href}"]`);
+    await ready(page);
+    await page.waitForSelector('#alike:not([hidden]) .card');
+    await page.click('#alike .card');
+    await page.waitForFunction((n) => document.getElementById('name')?.textContent === n, action[0]);
+    await page.goto(new URL('/play/', page.url()).href);
+    await page.waitForSelector('#library:not([hidden]) .card');
+    assert.equal(await page.evaluate(() => scrollY), 0);
+    assert.equal((await shown(page)).length, 24);
+    // An address that names no kind of the shelf shows all.
+    await page.goto(new URL('/play/?ready=other', page.url()).href);
+    await page.waitForSelector('#library:not([hidden]) .card');
+    assert.equal((await shown(page)).length, 24);
+    assert.deepEqual(errors, []);
     await context.close();
   });
 
@@ -4200,7 +4283,7 @@ describe('the site', () => {
     assert.deepEqual(await tiles('supply'), golf(true).map((e) => e.name).sort());
     await page.fill('#search', '');
     assert.deepEqual(await tiles('supply'), ofKind('handheld'));
-    assert.equal(new URL(page.url()).search, '');
+    assert.equal(new URL(page.url()).search, '?supply=handheld');
     assert.equal(await line('dmg').textContent(), titles('dmg').slice(0, 3).join(', '));
     // What the catalog lists and no directory describes is shown by a search alone, and leads to what it needs.
     const missing = entries.find((e) => !machines().some((m) => m.name === e.id) && e.kind === 'console' && e.games.length > 0)!;

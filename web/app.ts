@@ -22,7 +22,8 @@ import { hashOf, holdsChanges, NAME_LENGTH, sameChanges, sentIn, type Changed, t
 import { gameIn, hashOfGame, holdsGame } from './given.ts';
 import { LONGEST } from './links.ts';
 import type { HostInfo, Recording, Source } from '../src/index.ts';
-import { claimsUrl, comparedInFull, comparedShort, labelsFor, pictureOf, playAddress, readyToPlay, type About, type Described, type ListedGame, type Listing, type Pictures, type SentSetups, type Shelf } from './listing.ts';
+import { claimsUrl, comparedInFull, comparedShort, labelsFor, pictureOf, playAddress, playedOf, readyToPlay, type About, type Described, type ListedGame, type Listing, type Pictures, type Ready, type SentSetups, type Shelf } from './listing.ts';
+import { choicesAmong, playedWords } from './genres.ts';
 import type { Pos } from '../src/syntax.ts';
 import { decode, encodePart, fix, placedBy, targetKey, type Lens, type Lenses, type Path, type Value } from '../src/lens.ts';
 import { fingerprint, lensEdits, MOD_FORMAT, parseMod, type Contents, type Edit, type Mod } from '../src/mod.ts';
@@ -38,7 +39,7 @@ import { parseRoot } from '../src/elaborate.ts';
 import { issueLink, MAX_LINK, TITLES } from './issues.ts';
 import { printLines, printOf, printsOf, type Print } from './prints.ts';
 import { runBasis } from '../src/evidence.ts';
-import { machinesShelf, shelf, showShelves } from './library.ts';
+import { cardList, comeBack, keepPlace, leadBack, machinesShelf, readyShelf, shelf, showShelves } from './library.ts';
 import { Touch } from './touch.ts';
 import { forgetOpened, keepOpened, offlineLibrary, showOffline } from './offline.ts';
 import { loadedHere } from './loaded.ts';
@@ -299,6 +300,27 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   document.body.dataset.ready = design;
   // What a game loaded includes all that its machine loads when it is opened by itself.
   void keepOpened([...new Set([openedAt, location.search, ...(o.game ? [playAddress(o.game.machine)] : [])])].filter((a) => a !== ''), [...loadedHere(), ...loaded]);
+  void renderAlike(o); // after that, so that the pictures it loads are not kept as the game's
+}
+
+// Below the panels of a game that the library offers ready to play: the next ones there of its first genre, after the last
+// of which come the first, so that a person can go from one to the next through them all.
+const ALIKE = 4;
+async function renderAlike(o: Opened): Promise<void> {
+  const list = readyToPlay(machines);
+  const played = servedGame(o.game);
+  const made = [...descriptions].find(([, d]) => d.sources === o.sources)?.[0];
+  const at = work || o.game?.changed ? -1 : list.findIndex(({ machine, game }) => (game ? game.name === played?.name : machine.name === made));
+  const genre = at < 0 ? undefined : playedOf(list[at])?.genres[0];
+  const others = genre === undefined ? [] : [...list.slice(at + 1), ...list.slice(0, at)].filter((r) => playedOf(r)?.genres.includes(genre));
+  el('alike').hidden = others.length === 0 || !navigator.onLine;
+  if (el('alike').hidden) return;
+  const all = choicesAmong(list.map(playedOf)).find(({ choice }) => choice === genre)!;
+  await learnPictures().catch(() => {}); // the cards then have none
+  el<HTMLAnchorElement>('alike-all').href = `?ready=${all.choice}#ready`;
+  el('alike-all').textContent = `All ${all.n} ${all.words.toLowerCase()} games`;
+  el('alike-games').replaceChildren(...others.slice(0, ALIKE).map(readyCard));
+  for (const a of el('alike').querySelectorAll('a')) a.onclick = leaveBy;
 }
 
 // The person's keys and controls for the open description: those they keep for its root, and the description's defaults
@@ -2338,6 +2360,7 @@ const openedAt = location.search; // what the page was loaded with
 function address(search: string): void {
   if (search === location.search) return;
   if (document.body.dataset.view === 'library') {
+    keepPlace();
     history.pushState(null, '', search);
     stepped = true;
   } else history.replaceState(null, '', search);
@@ -2647,13 +2670,18 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) leaveGame();
 });
 const LEAVE_MS = 2000; // the longest that leaving waits for the state and the picture to be kept
-for (const a of document.querySelectorAll<HTMLAnchorElement>('a.back')) a.onclick = (e) => {
+// Keeps the open game before a link of the player leads to another page.
+function leaveBy(this: GlobalEventHandlers, e: MouseEvent): void {
   if (!(opened?.game || work) || e.ctrlKey || e.metaKey || e.shiftKey) return;
   e.preventDefault();
-  const go = () => { location.href = a.href; };
+  const go = () => { location.href = (this as HTMLAnchorElement).href; };
   const late = setTimeout(go, LEAVE_MS);
   leaveGame(() => { clearTimeout(late); go(); });
-};
+}
+for (const a of document.querySelectorAll<HTMLAnchorElement>('a.back')) {
+  leadBack(a);
+  a.onclick = leaveBy;
+}
 
 // Forgets a game and all that this browser keeps of it: its files, unless another game has them, and its saves.
 async function forgetGame(game: Game): Promise<void> {
@@ -4092,6 +4120,9 @@ function show(view: 'library' | 'player'): void {
 // that a card shows it in.
 const FRAME = 4 / 3; // the shape of .card-frame.whole
 let pictures: Pictures = {};
+async function learnPictures(): Promise<void> {
+  ({ pictures } = await siteModule<{ pictures: Pictures }>('pictures/index.js'));
+}
 function framed(machine: string, id: string): HTMLElement[] {
   const path = pictureOf(machine, id);
   if (!(path in pictures)) return [];
@@ -4109,9 +4140,11 @@ function servedCard({ game, machine }: { game: ListedGame; machine: Listing }): 
     ...framed(machine.name, game.id),
     make('span', { className: 'kicker' }, machine.about.name),
     make('h3', {}, game.name),
+    make('span', { className: 'card-meta' }, playedWords(game)),
     make('span', { className: 'card-about', title: game.about }, game.about),
     make('span', { className: 'card-go', ariaHidden: 'true' }, 'Play →')));
 }
+const readyCard = ({ machine, game }: Ready): HTMLLIElement => (game ? servedCard({ game, machine }) : card(machine));
 
 // A card for each description: its name and summary from its about.json, and whether it was made in UGM or
 // what it was compared with. The player says what its claims show (showTested).
@@ -4121,6 +4154,7 @@ function card(m: Listing): HTMLLIElement {
     ...framed(m.name, m.name),
     make('span', { className: m.original ? 'kicker original' : 'kicker' }, kicker),
     make('h3', {}, m.about.name),
+    ...(m.played ? [make('span', { className: 'card-meta' }, playedWords(m.played))] : []),
     make('span', { className: 'card-about', title: m.about.summary }, m.about.summary),
     make('span', { className: 'card-go', ariaHidden: 'true' }, m.shelf === 'inspect' ? 'Open →' : 'Play →'));
   return make('li', {}, link);
@@ -4200,27 +4234,15 @@ function gameCard({ g, lacks }: { g: Game; lacks: Waiting | null }): HTMLLIEleme
   return make('li', { dataset: { game: g.id } }, opens, remove);
 }
 
-// A shelf's cards: the first ones, with a button that shows the rest, where they are many.
-const AT_FIRST = 24;
-function cards(items: HTMLLIElement[]): HTMLElement[] {
-  const list = make('ul', { className: 'cards' }, ...items);
-  if (items.length <= AT_FIRST) return [list];
-  list.classList.add('folded');
-  const all = make('button', { className: 'button small', textContent: `Show all ${items.length}` });
-  all.onclick = () => {
-    list.classList.remove('folded');
-    all.parentElement!.remove();
-    items[AT_FIRST].querySelector('a')!.focus();
-  };
-  return [list, make('p', { className: 'actions unfold' }, all)];
-}
+// How many cards a shelf shows until the person asks for the rest of them.
+const AT_FIRST = { ready: 24, yours: 8, free: 6 };
 
 const hasFilesOrNone = async (g: Game): Promise<Waiting | null> => {
   const w = await waitingFor(g.id);
   return w && !(await hasFiles(g)) ? w : null;
 };
 async function renderLibrary(machines: Listing[]): Promise<void> {
-  const shelfOf = <T>(id: string, title: string, note: string, list: T[], f: (x: T) => HTMLLIElement) => (list.length === 0 ? [] : [shelf(id, title, note, ...cards(list.map(f)))]);
+  const shelfOf = <T>(id: string, title: string, note: string, list: T[], f: (x: T) => HTMLLIElement, atFirst: number, games = true) => (list.length === 0 ? [] : [shelf(id, title, note, ...cardList(list.map(f), atFirst, games))]);
   const works: Work[] = [];
   for (const k of await store.keys('work/')) {
     const w = await store.get<Work>(k);
@@ -4228,10 +4250,10 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
   }
   works.sort((a, b) => b.updated - a.updated);
   const start = shelf('make-game', 'Make a game', 'Start from a small game and make it yours: draw its tiles, paint its levels, and change its rules while it runs. It’s kept in this browser, and you can give it to a friend by a link.',
-    make('ul', { className: 'cards' }, ...machines.filter((m) => m.about.template).map(templateCard)),
+    ...cardList(machines.filter((m) => m.about.template).map(templateCard), Infinity, true),
     make('p', { className: 'actions' }, make('label', { className: 'button small', htmlFor: 'file' }, 'Open a game file…')));
   const played = await Promise.all((await games()).map(async (g) => ({ g, lacks: await hasFilesOrNone(g) })));
-  const yours = shelfOf('your-games', 'Your games', 'Games you’ve opened. Each keeps its own saves, in this browser.', played, gameCard);
+  const yours = shelfOf('your-games', 'Your games', 'Games you’ve opened. Each keeps its own saves, in this browser.', played, gameCard, AT_FIRST.yours);
   yours[0]?.querySelector('.shelf-note')!.append(make('span', { className: 'plays-offline', hidden: true }, ' They play without a connection too.'));
   const all = make('button', { id: 'saves-all', className: 'button small', textContent: 'Save all your saves to a file' });
   all.onclick = () => {
@@ -4245,10 +4267,10 @@ async function renderLibrary(machines: Listing[]): Promise<void> {
   const machinesOf = (k: Shelf) => machinesShelf(k, SHELF_TEXT[k].title, SHELF_TEXT[k].note, machines.filter((m) => m.shelf === k && !m.about.template));
   showShelves([
     ...yours,
-    ...shelfOf('your-work', 'Your work', 'Games that you’ve made, or that someone made and gave you. They’re kept in this browser.', works, workCard),
-    ...shelfOf('ready', SHELF_TEXT.ready.title, SHELF_TEXT.ready.note, readyToPlay(machines), ({ machine, game }) => (game ? servedCard({ game, machine }) : card(machine))),
+    ...shelfOf('your-work', 'Your work', 'Games that you’ve made, or that someone made and gave you. They’re kept in this browser.', works, workCard, AT_FIRST.yours),
+    ...readyShelf('ready', SHELF_TEXT.ready.title, SHELF_TEXT.ready.note, readyToPlay(machines), readyCard, AT_FIRST.ready),
     ...shelfOf('free', 'Free to download', 'The owners of these games let anyone download them from the page that opens. Come back with the file, and open it here.',
-      machines.flatMap((machine) => machine.offered.map((game) => ({ game, machine }))), offeredCard),
+      machines.flatMap((machine) => machine.offered.map((game) => ({ game, machine }))), offeredCard, AT_FIRST.free, false),
     start,
     ...(Object.keys(SHELF_TEXT) as Shelf[]).filter((k) => k !== 'ready').flatMap(machinesOf),
   ]);
@@ -4293,13 +4315,14 @@ try {
     const root = chosenSetup ? rootWith(chosenSetup, chosenSetup.roots[0]) : setups ? setups.setups[0].roots[0] : null;
     open(m.sources, m.about.name, root, m.content, m.roots, m.lenses ? [m.lenses] : []);
   } else {
-    ({ pictures } = await siteModule<{ pictures: Pictures }>('pictures/index.js'));
+    await learnPictures();
     await renderLibrary(machines);
     show('library');
+    const cameBack = comeBack();
     offlineLibrary();
     void keepOpened([], []);
     // An address that names a part of the library, such as #make-game, comes to it now that it is there.
-    if (location.hash) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+    if (location.hash && !cameBack) document.getElementById(location.hash.slice(1))?.scrollIntoView();
     if (asked !== null) showError(`The repository has no description named "${asked}".`);
     if (plays) showError(`To go on with ${played.name}, open your copy of the game: this browser has only your saves of it.`);
     else if (askedGame !== null) showError('This browser keeps no game by that address. A game is kept only in the browser it was opened in.');

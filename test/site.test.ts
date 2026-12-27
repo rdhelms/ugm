@@ -14,6 +14,7 @@ import { elaborate } from '../src/index.ts';
 import { HOST_KINDS, viewsOf } from '../web/diagram.ts';
 import { figureOf } from '../web/drawing.ts';
 import { TIERS } from '../web/protocol.ts';
+import { choicesAmong, choicesOf, parsePlayed, playedWords } from '../web/genres.ts';
 import { comparedInFull, comparedShort, labelsFor, parseAbout, readyToPlay, shelfOf, type Listing } from '../web/listing.ts';
 import { claimKey, readHistory, type History } from '../web/site/history.ts';
 import { blocks, escape, inline, MarkdownError, parseArticle } from '../web/site/markdown.ts';
@@ -164,8 +165,8 @@ const claims = (passing: number): Claims => ({
   }],
 });
 
-const listing = (name: string, of: Partial<Listing>): Listing => ({ name, listed: null, known: [], about: { name, summary: 'S.', template: false }, original: false, compared: '', shelf: 'supply', drives: [], setUp: false, games: [], offered: [], ...of });
-const served = (id: string): Listing['games'][number] => ({ id, served: id, name: id[0].toUpperCase() + id.slice(1), setup: 's', about: 'A.', command: '', values: {}, picture: { at: 1, press: [] } });
+const listing = (name: string, of: Partial<Listing>): Listing => ({ name, listed: null, known: [], about: { name, summary: 'S.', template: false }, played: null, original: false, compared: '', shelf: 'supply', drives: [], setUp: false, games: [], offered: [], ...of });
+const served = (id: string): Listing['games'][number] => ({ id, served: id, name: id[0].toUpperCase() + id.slice(1), setup: 's', about: 'A.', genres: ['puzzle'], players: 1, command: '', values: {}, picture: { at: 1, press: [] } });
 const LIBRARY = [
   listing('console', { listed: { kind: 'console', maker: 'Maker', year: 1983 }, known: ['Known & loved'], about: { name: 'Console', summary: 'It plays.', template: false }, games: [served('one'), served('two')] }),
   listing('cpu', { listed: { kind: 'processor', maker: 'Maker', year: null }, about: { name: 'A <processor>', summary: 'It runs.', template: false }, shelf: 'inspect' }),
@@ -180,8 +181,8 @@ function fixtureInput(history: History | null, arts = [parseArticle('2026-11-27-
   const real = realInput();
   const cpu = { id: 'cpu', name: 'A processor', kind: 'processor' as const, maker: 'Maker', year: null, parts: [], games: [{ title: 'Game <X>', machine: null }] };
   return { ...real, library: LIBRARY, catalog: { machines: [...real.catalog.machines, cpu] }, machines: [
-    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'], parts: {}, template: false, picture: null, derivedFrom: [] }, shelf: 'inspect' },
-    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [], parts: {}, template: false, picture: null, derivedFrom: [] }, shelf: 'ready' },
+    { name: 'cpu', claims: claims(4), about: { machine: 'cpu', name: 'A <processor>', summary: 'It runs.', games: [], partOf: ['A & B'], parts: {}, template: false, played: null, picture: null, derivedFrom: [] }, shelf: 'inspect' },
+    { name: 'game', claims: { machine: 'game', original: true, claims: [] }, about: { machine: 'game', name: 'Game', summary: 'Made here.', games: [], partOf: [], parts: {}, template: false, played: null, picture: null, derivedFrom: [] }, shelf: 'ready' },
   ], articles: arts, history };
 }
 
@@ -419,7 +420,7 @@ test('the library\'s shelf for a description follows from what its first root sh
 });
 
 test('an about.json gives a machine\'s name, summary, games, and the machines it is part of, its parts, whether it is a template, the works it derives from, and nothing else', () => {
-  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {}, template: false, picture: null, derivedFrom: [] });
+  assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.' }, 'f'), { machine: 'm', name: 'M', summary: 'S.', games: [], partOf: [], parts: {}, template: false, played: null, picture: null, derivedFrom: [] });
   const d = { name: 'X', url: 'https://x', revision: 'r', licence: 'MIT', notice: 'Copyright X', licenceText: 'licences/x-MIT.txt' };
   assert.deepEqual(parseAbout({ machine: 'm', name: 'M', summary: 'S.', derivedFrom: [d] }, 'f').derivedFrom, [d]);
   assert.throws(() => parseAbout({ machine: 'm', name: 'M', summary: 'S.', derivedFrom: [{ ...d, notice: '' }] }, 'f'), /derivedFrom/);
@@ -543,4 +544,23 @@ test('UGM\'s own diagram draws every tier and every host kind, and each machine 
     assert.ok(pages.get('machines/index.html')!.includes(`href="/${machinePath(m.name)}"`), `the page of every machine links to ${m.name}'s page`);
     for (const x of [...m.about!.games, ...m.about!.partOf]) assert.ok(html.includes(escape(x)), `${m.name}'s page names ${x}`);
   }
+});
+
+test('a game says its genres and, when more than one person can play it, how many; a choice finds the games that fit it', () => {
+  const fail = (why: string): never => { throw new Error(why); };
+  const parse = (o: object) => parsePlayed(o, 'game', fail);
+  assert.deepEqual(parse({ genres: ['puzzle'] }), { genres: ['puzzle'], players: 1 });
+  const two = parse({ genres: ['strategy', 'action'], players: 2 });
+  assert.equal(playedWords(two), 'Strategy · Action · up to 2 players');
+  assert.throws(() => parse({}), /genres is not a non-empty list/);
+  assert.throws(() => parse({ genres: [] }), /genres is not a non-empty list/);
+  assert.throws(() => parse({ genres: ['action', 'action'] }), /different genres/);
+  assert.throws(() => parse({ genres: ['racing'] }), /"racing" is not one of the genres/);
+  for (const players of [1, 2.5, '2']) assert.throws(() => parse({ genres: ['action'], players }), /players is not a whole number above 1/);
+  assert.deepEqual(choicesOf(two), ['action', 'strategy', 'players']);
+  assert.deepEqual(choicesOf(null), []);
+  assert.deepEqual(choicesAmong([two, null, parse({ genres: ['action'] })]).map(({ choice, n }) => [choice, n]), [['action', 2], ['strategy', 1], ['players', 1]]);
+  const about = { machine: 'm', name: 'M', summary: 'S.' };
+  assert.deepEqual(parseAbout({ ...about, genres: ['puzzle'] }, 'f').played, { genres: ['puzzle'], players: 1 });
+  assert.throws(() => parseAbout({ ...about, players: 2 }, 'f'), /genres is not/);
 });

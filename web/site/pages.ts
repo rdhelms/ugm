@@ -6,7 +6,8 @@
 import type { Claim, Claims, EvidenceKind, OriginKind, Runs } from '../../src/evidence.ts';
 import { claimKey, type History } from './history.ts';
 import { blocks, escape, inline, type Article } from './markdown.ts';
-import { byKind, claimAnchor, claimsUrl, pictureOf, playAddress, readyToPlay, wordsFor, type About, type Listing, type Pictures, type Shelf } from '../listing.ts';
+import { choicesAmong } from '../genres.ts';
+import { byKind, claimAnchor, claimsUrl, pictureOf, playAddress, playedOf, readyToPlay, wordsFor, type About, type Listing, type Pictures, type Shelf } from '../listing.ts';
 import { HOST_KINDS, sizeText, type HostKind, type Part, type viewsOf } from '../diagram.ts';
 import { figureOf, type Graph } from '../drawing.ts';
 import { TIERS } from '../protocol.ts';
@@ -648,7 +649,8 @@ const bestKnown = (input: SiteInput, list: readonly Listing[]): Listing[] => {
 };
 
 // Some of the games that the library offers ready to play, each started by one press: one for each machine, from the best
-// known of them. A build that has pictures of some games shows those.
+// known of them. A build that has pictures of some games shows those. Below them, links to those of one genre each, and to those
+// for more than one player.
 const NOW = 8;
 function playNow(input: SiteInput): string {
   const ready = readyToPlay(bestKnown(input, input.library)).map(({ machine, game }) => {
@@ -660,6 +662,7 @@ function playNow(input: SiteInput): string {
   return `<section class="wrap now" aria-labelledby="now"><div class="section-head"><h2 id="now" class="section-title">Play one now</h2><a href="/${APP}#ready">All ${ready.length} games</a></div>
 <ul class="now-games">${(pictured.length > 0 ? pictured : ready).slice(0, NOW).map(({ machine, game, path, size }) =>
     `<li><a class="card" href="${escape(playLink(machine.name, game?.id))}">${size ? framedPicture(size, path) : ''}<h3>${escape((game ?? machine.about).name)}</h3><span class="kicker${game ? '' : ' original'}">${game ? escape(machine.about.name) : 'Made in UGM'}</span></a></li>`).join('')}</ul>
+<ul class="toggles choices" aria-label="Games by what they are like to play">${choicesAmong(readyToPlay(input.library).map(playedOf)).map(({ choice, words, n }) => `<li><a class="toggle-chip" href="/${APP}?ready=${choice}#ready">${escape(words)} <span class="chip-n">${n}</span></a></li>`).join('')}</ul>
 </section>`;
 }
 
