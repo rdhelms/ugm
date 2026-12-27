@@ -59,6 +59,19 @@ const cps1: Board = {
   },
 };
 
+const galaga: Board = {
+  machine: 'galaga-board',
+  sources: ['src/mame/namco/galaga.cpp'],
+  devices: ['51', '53', '54'].map((n) => ({ source: `src/mame/namco/namco${n}.cpp`, roms: `namco_${n}xx`, as: `n${n}xx` })),
+  wiring: 'wiring',
+  storages: {
+    maincpu: { name: 'maincpu' }, sub: { name: 'sub' }, sub2: { name: 'sub2' }, gfx1: { name: 'gfx1' }, gfx2: { name: 'gfx2' }, gfx3: { name: 'gfx3' }, gfx4: { name: 'gfx4' }, proms: { name: 'proms' }, namco: { name: 'namco' },
+    'n51xx:mcu': { name: 'n51xx' }, 'n53xx:mcu': { name: 'n53xx', only: ['digdug'] }, 'n54xx:mcu': { name: 'n54xx', only: ['galaga'] },
+  },
+  ports: ['IN0', 'IN1', 'DSWA', 'DSWB'].map((tag) => ({ tag, bits: 8 })),
+  takes: (g) => (g.title.includes('hack') ? null : g.machine === 'galaga' && g.init === 'init_galaga' ? 'galaga' : g.machine === 'digdug' && g.init === 'empty_init' ? 'dig_dug' : null),
+};
+
 // Which of the driver's machine configurations each root of the board stands for, and which of its init functions change
 // nothing but what the storage `logic` says (test/mame-galaxian.ts). The others change the program or the graphics.
 const GALAXIAN_ROOTS: Record<string, string> = { galaxian: 'galaxian', pisces: 'galaxian', mooncrst: 'galaxian', eagle: 'galaxian', scobra: 'galaxian_konami', turtles: 'galaxian_konami', theend: 'galaxian_konami', scramble: 'galaxian_konami', frogger: 'galaxian_konami(FROGGER = 1)' };
@@ -749,4 +762,4 @@ const midway8080: Board = {
     : g.machine === 'invaders' && ['invaders_state', 'sisv_state'].includes(g.cls) ? 'space_invaders' : g.machine === 'invadpt2' && g.cls === '_8080bw_state' ? 'space_invaders(COLOUR = 1)' : null),
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, centipede, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaga, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, midway8080, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];

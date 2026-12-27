@@ -141,6 +141,7 @@ import { pacmanMame } from './pacman-mame.ts';
 import { ay38910Mame, ay38914Mame, ym2149Mame } from './ay38910-mame.ts';
 import { cp1610Mame } from './cp1610-mame.ts';
 import { i8048Mame } from './i8048-mame.ts';
+import { mb88xxMame } from './mb88xx-mame.ts';
 import { i8080SingleStep } from './i8080-singlesteptests.ts';
 import { i8244Mame } from './i8244-mame.ts';
 import { v810Mame } from './v810-mame.ts';
@@ -178,6 +179,8 @@ import { megaDuckTestCard } from './mega-duck-test-card.ts';
 import { myVisionTestCard } from './my-vision-test-card.ts';
 import { cps1Mame } from './cps1-mame.ts';
 import { dkongMame } from './dkong-mame.ts';
+import { galagaMame } from './galaga-mame.ts';
+import { galagaSoundMame } from './galaga-sound-mame.ts';
 import { dkongSoundMame } from './dkong-sound-mame.ts';
 import { galaxianMame } from './galaxian-mame.ts';
 import { galaxianSoundMame } from './galaxian-sound-mame.ts';
@@ -305,6 +308,7 @@ export const CHECKS: Check[] = [
   ay38914Mame,
   cp1610Mame,
   i8048Mame,
+  mb88xxMame,
   i8080SingleStep,
   i8244Mame,
   odyssey2TestCard,
@@ -381,6 +385,8 @@ export const CHECKS: Check[] = [
   sg1000Wiring, sharedComponentCheck('sg1000-z80-of-master-system', 'sg1000', 'master-system', 'z80'),
   cps1Mame,
   dkongMame,
+  galagaMame,
+  galagaSoundMame,
   dkongSoundMame,
   galaxianMame,
   galaxianSoundMame,

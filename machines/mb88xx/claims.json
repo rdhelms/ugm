@@ -1,0 +1,52 @@
+{
+  "machine": "mb88xx",
+  "original": false,
+  "claims": [
+    {
+      "id": "matches-mame",
+      "subject": "mb88xx",
+      "statement": "On the WebAssembly tier (src/wasm.ts), in each of the 70 units of checks/mb88xx-mame.ts (for the MB8841 and for the MB8843: the opcodes in groups of eight, three instructions in turn, three instructions with interrupts, and a reset), the 256 cases of the unit, each with registers, flags, memories, timer, serial port and lines from a pseudo-random sequence, make the writes to the ports, take the number of cycles, and leave the registers, the flags, the stack and all of the RAM that they do in MAME's MB88xx, compared by the SHA-256 of all of a unit's results. Not compared: a line that changes during an instruction, and the serial port with a clock from outside, at which MAME stops. The other tiers give what the WebAssembly tier gives by the tier agreement claim fast-tiers-agree (checks/tiers.ts).",
+      "evidence": "corpus",
+      "source": {
+        "name": "MAME's MB88xx (src/devices/cpu/mb88xx), driven by test/mb88xx-oracle.cpp",
+        "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mb88xx/mb88xx.cpp",
+        "revision": "mame0270",
+        "licence": "BSD-3-Clause; the corpus and the SHA-256 of MAME's results for it: MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "MAME's mb88xx.cpp at revision mame0270",
+          "url": "https://github.com/mamedev/mame/blob/mame0270/src/devices/cpu/mb88xx/mb88xx.cpp"
+        }
+      },
+      "check": "mb88xx-mame",
+      "expect": {
+        "unit": "group of opcodes",
+        "total": 70,
+        "passing": 70
+      }
+    },
+    {
+      "id": "fast-tiers-agree",
+      "subject": "mb88xx",
+      "statement": "On each fast tier (the compiled, closure and WebAssembly tiers), mb88xx runs as on the reference interpreter, as far as the generated descriptions of checks/tiers.ts show it: every construct that mb88xx uses, at every width class of the tiers, is one that the generated descriptions that ran on the tier use, and every one of them agrees with the reference interpreter in lockstep on the tier (the WebAssembly tier runs those that it supports, and runs mb88xx). The machine's claims that rest on a run on a fast tier rest on this claim for every other tier.",
+      "evidence": "corpus",
+      "source": {
+        "name": "UGM's generated descriptions (test/random.ts), on UGM's reference interpreter (src/interpret.ts)",
+        "url": "checks/tiers.ts",
+        "revision": "the revision of this repository that holds this file",
+        "licence": "MIT OR Apache-2.0",
+        "origin": {
+          "kind": "generated-by-implementation",
+          "from": "UGM's reference interpreter (src/interpret.ts), whose behaviour defines what every description means (README.md)",
+          "url": "README.md"
+        }
+      },
+      "check": "mb88xx-tiers",
+      "expect": {
+        "unit": "tier",
+        "total": 3,
+        "passing": 3
+      }
+    }
+  ]
+}

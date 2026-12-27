@@ -97,6 +97,31 @@ component circuit_low_pass_2(A1: u32 = 3849446223, A2: u32 = 191476434, B: u32 =
   }
 }
 
+// A band-pass filter of the second order, of an amplifier whose output cannot leave its supply. Its output is B (the input, - its last value but one) - A1 its own last value - A2 its last but one; of the constants 2^28 stands
+// for 1. The input and the output are the voltages over that at rest, and the output stays from -LOWEST to HIGHEST.
+component circuit_band_pass_2(A1: u32 = 3830274596, A2: u32 = 222760339, B: u32 = 4156303157, LOWEST: u32 = 33554432, HIGHEST: u32 = 25165824) {
+  in step: u1;
+  in level: u32;
+  out result: u32;
+  reg in1: u32;
+  reg in2: u32;
+  reg out1: u32;
+  reg out2: u32;
+  comb {
+    result = out1;
+  }
+  tick {
+    if step == 1 {
+      let next: u64 = (sext(level, 64) - sext(in2, 64)) * sext(B, 64) - sext(out1, 64) * sext(A1, 64) - sext(out2, 64) * sext(A2, 64);
+      in2 = in1;
+      in1 = level;
+      out2 = out1;
+      let now: u32 = sar(next, 28)[31:0];
+      out1 = sgt(now, HIGHEST) ? HIGHEST : sgt(0 - LOWEST, now) ? 0 - LOWEST : now;
+    }
+  }
+}
+
 // A 555 timer that charges its capacitor from the voltage FROM while its output is high, `charge` of the way in a sample, and discharges it to 0 V while it is low. The output falls when the capacitor reaches `control` and rises when it
 // falls to half of that; below 0.25 V the timer stands. While `held` is 1 the capacitor is empty. `high` is the output, and `energy` the mean of the output over the sample, HIGH for one that is high throughout.
 component circuit_555(DISCHARGE: u32 = 69935381, HIGH: u32 = 0x4800000, FROM: u32 = 5 * CIRCUIT_VOLT) {
