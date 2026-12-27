@@ -19,10 +19,19 @@ export function parseChanged(x: unknown): Changed {
 // Whether two mods change the same: their edits and rules are the same, whatever content each names in its base.
 export const sameChanges = (a: Mod | null, b: Mod | null): boolean => JSON.stringify([a?.edits ?? [], a?.rules]) === JSON.stringify([b?.edits ?? [], b?.rules]);
 
-// What a link holds. game: the game's name; machine: the directory of the machine that plays it; served: its id among the
-// machine's games, when UGM serves it; files: the SHA-256 of each file that the person gave as the game. A description that
-// plays with no file has neither.
-export type Sent = { game: string; machine: string; served?: string; files: string[]; changed: Changed };
+// The game that a link is about. game: its name; machine: the directory of the machine that plays it; served: its id among
+// the machine's games, when UGM serves it; files: the SHA-256 of each file that the person gave as the game. A description
+// that plays with no file has neither.
+export type GamePlayed = { game: string; machine: string; served?: string; files: string[] };
+export function parsePlayed(x: unknown): GamePlayed {
+  const { game, machine, served, files } = (typeof x === 'object' && x !== null ? x : {}) as Record<string, unknown>;
+  if (typeof game !== 'string' || typeof machine !== 'string' || !(served === undefined || typeof served === 'string')
+    || !Array.isArray(files) || !files.every((f) => typeof f === 'string' && /^[0-9a-f]{64}$/.test(f))) throw new Error(DAMAGED);
+  return { game, machine, ...(served === undefined ? {} : { served }), files: files as string[] };
+}
+
+// What a link with changes holds.
+export type Sent = GamePlayed & { changed: Changed };
 
 const FORMAT = 1;
 const HASH = '#changes=';
@@ -43,9 +52,7 @@ export async function sentIn(hash: string): Promise<Sent> {
   } catch {
     return fail(DAMAGED);
   }
-  const { format, game, machine, served, files, name, mod } = read ?? fail(DAMAGED);
+  const { format, name, mod } = read ?? fail(DAMAGED);
   if (format !== FORMAT) fail('a newer UGM made it: load this page again');
-  if (typeof game !== 'string' || typeof machine !== 'string' || !(served === undefined || typeof served === 'string')
-    || !Array.isArray(files) || !files.every((f) => typeof f === 'string' && /^[0-9a-f]{64}$/.test(f))) return fail(DAMAGED);
-  return { game, machine, ...(served === undefined ? {} : { served }), files: files as string[], changed: parseChanged({ name, mod, sent: true }) };
+  return { ...parsePlayed(read), changed: parseChanged({ name, mod, sent: true }) };
 }

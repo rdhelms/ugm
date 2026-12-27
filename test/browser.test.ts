@@ -131,6 +131,8 @@ async function openApp(context: BrowserContext, query = '?machine=square'): Prom
 const ready = (page: Page) => page.waitForSelector('body[data-ready]', { timeout: 120_000 });
 
 const tickOf = async (page: Page) => Number(await page.getAttribute('#status', 'data-tick'));
+// Waits until the machine is at the tick or past it: a page that has just opened a game has not heard yet where it is.
+const reached = (page: Page, tick: number) => page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) >= t, tick);
 
 // Pauses the page's machine, and waits for the worker's answer. What the worker said before is taken away first: it may be
 // from before the machine began to run, which a page that has just opened a game has asked for and not yet heard of.
@@ -2654,7 +2656,7 @@ describe('a game with a person\'s changes', () => {
     assert.deepEqual(await page.locator('li[data-game] .card-changed').allTextContents(), ['“Filled corner”']);
     await page.click('li[data-game] a.card');
     await ready(page);
-    assert.ok(await tickOf(page) >= left);
+    await reached(page, left);
     assert.notDeepEqual(await pixelAt(page, 28, 20), plain);
     const link = await linkOf(page);
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), link);
@@ -2691,7 +2693,7 @@ describe('a game with a person\'s changes', () => {
     await elsewhere.click('#saves-take');
     await ready(elsewhere);
     assert.match((await elsewhere.textContent('#version'))!, /^“Filled corner”/);
-    assert.ok(await tickOf(elsewhere) >= left);
+    await reached(elsewhere, left);
     assert.notDeepEqual(await pixelAt(elsewhere, 28, 20), plain);
     await third.close();
   });
@@ -2762,6 +2764,189 @@ describe('a game with a person\'s changes', () => {
     await page.goto(link);
     await page.waitForSelector('#version:has-text("“Seven”: mine with changes from a link")');
     await context.close();
+  });
+});
+
+describe('how a person played a game', () => {
+  beforeEach(start);
+  const linkOf = async (page: Page): Promise<string> => {
+    await page.click('#play-share');
+    await page.waitForSelector('#play-link-row');
+    return page.inputValue('#play-link');
+  };
+  // Holds a key for a time, by which the machine runs on.
+  const hold = async (page: Page, key: string, ms = 200): Promise<void> => {
+    await page.click('#status');
+    await page.keyboard.down(key);
+    await page.waitForTimeout(ms);
+    await page.keyboard.up(key);
+  };
+  const ended = (page: Page) => page.waitForSelector('#watch-again');
+  // A short play may have ended before the page is asked to skip to its end.
+  const skip = async (page: Page): Promise<void> => {
+    await page.$eval('#watch-skip', (b) => { if (!(b as HTMLElement).hidden) (b as HTMLElement).click(); });
+    await ended(page);
+  };
+  const cards = (page: Page) => page.locator('li[data-game]').evaluateAll((l) => l.map((li) => li.querySelector('.card-changed')?.textContent ?? null));
+
+  test('is given to someone by a link, who watches it end in the same state, goes back in it, watches it again, and takes it over as a game of their own', async () => {
+    const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+    const page = await openApp(context);
+    await openState(page);
+    // Long enough for the friend to press a key while they watch it.
+    await hold(page, 'ArrowRight', 1500);
+    await hold(page, 'ArrowDown', 1500);
+    const { values, hash } = await pausedState(page);
+    assert.ok(values.get('x')! > 28n);
+    const link = await linkOf(page);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), link);
+    assert.match(link, /\?machine=square#play=/);
+    assert.ok(link.length < 1000, `the link has ${link.length} characters`);
+    const end = await tickOf(page);
+    await context.close();
+
+    const other = await browser.newContext();
+    const friend = await other.newPage();
+    await friend.goto(link);
+    await ready(friend);
+    await friend.waitForSelector('#watch:has-text("You are watching")');
+    // Their own keys do nothing while it lasts, and the page says what would have them do something.
+    await friend.keyboard.press('ArrowLeft');
+    await friend.waitForSelector('#watch:has-text("choose Take over")');
+    await skip(friend);
+    await openState(friend);
+    assert.equal(await tickOf(friend), end);
+    assert.equal((await stateAt(friend, end)).hash, hash);
+    assert.match((await friend.textContent('#watch-says'))!, /^This is where they stopped\.$/);
+
+    await friend.click('#watch-again');
+    await friend.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t && document.getElementById('watch-again')!.hidden, 20 * FRAME);
+    await friend.hover('#back');
+    await friend.mouse.down();
+    await friend.waitForTimeout(300);
+    await friend.mouse.up();
+    await ended(friend);
+    assert.equal((await stateAt(friend, end)).hash, hash);
+
+    await friend.click('#watch-take');
+    await friend.waitForSelector('#version:has-text("took this game over")');
+    assert.ok(await friend.isHidden('#watch'));
+    await hold(friend, 'ArrowLeft', 400);
+    const { values: theirs } = await pausedState(friend);
+    const tick = await tickOf(friend);
+    assert.ok(tick > end);
+    assert.ok(theirs.get('x')! < values.get('x')!);
+    // What they give someone in turn holds all of it.
+    await friend.goto(await linkOf(friend));
+    await ready(friend);
+    await toLibrary(friend);
+    assert.deepEqual((await cards(friend)).sort(), ['How someone played it', 'How someone played it', 'Taken over from someone’s play']);
+    await friend.click('li[data-game]:has-text("Taken over") a.card');
+    await ready(friend);
+    await reached(friend, tick);
+    assert.ok(await friend.isHidden('#watch'));
+    await other.close();
+  });
+
+  test('is given with the changes that the game was played with and with what it had saved before, and not once the running machine was changed', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context);
+    await openPanel(page, '#lens-panel');
+    await page.selectOption('#lens', 'sprite');
+    await page.click('.lens-brush[data-value="1"]');
+    await page.click('.lens-cell[data-path="0.0"]');
+    await page.fill('#mod-name', 'Filled corner');
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await page.click('#change-keep');
+    await ready(page);
+    await hold(page, 'ArrowRight');
+    const { hash } = await pausedState(page);
+    const end = await tickOf(page);
+    const link = await linkOf(page);
+
+    const other = await browser.newContext();
+    const friend = await other.newPage();
+    await friend.goto(link);
+    await ready(friend);
+    await skip(friend);
+    assert.match((await friend.textContent('#version'))!, /^“Filled corner”/);
+    assert.equal((await stateAt(friend, end)).hash, hash);
+    await other.close();
+
+    await openPanel(page, '#lens-panel');
+    await page.selectOption('#lens-source', 'live');
+    await page.selectOption('#lens', 'position');
+    const field = page.locator('#lens-editor input.lens-input').first();
+    await field.fill('3');
+    await field.press('Enter');
+    await page.waitForSelector('#lens-editor input.lens-input.changed');
+    await page.click('#play-share');
+    await page.waitForSelector('#play-said:has-text("Something other than your buttons")');
+    assert.ok(await page.isVisible('#play-afresh'));
+    await context.close();
+  });
+
+  test('goes on with the game when it is opened again; begins without the person\'s saves when they start it afresh; and is given as a file to someone who has the game', async () => {
+    const context = await browser.newContext({ acceptDownloads: true });
+    const page = await openApp(context, '?machine=nes');
+    const saves = Buffer.from(nrom(picture()));
+    saves[6] |= 2; // the cartridge keeps its memory at 0x6000
+    const mine = { name: 'mine.nes', mimeType: 'application/octet-stream', buffer: saves };
+    await page.setInputFiles('#file', mine);
+    await page.waitForSelector('#name:text-is("mine")');
+    await ready(page);
+    await hold(page, 'ArrowRight');
+    await pause(page);
+    await toLibrary(page);
+    await page.click('li[data-game] a.card');
+    await ready(page);
+    await hold(page, 'ArrowLeft');
+    await pause(page);
+    const [file] = await Promise.all([page.waitForEvent('download'), page.click('#play-save')]);
+    assert.equal(file.suggestedFilename(), 'mine.ugm-play');
+    assert.match((await page.textContent('#play-said'))!, /their own copy of mine/);
+    const play = { name: file.suggestedFilename(), mimeType: 'application/octet-stream', buffer: readFileSync((await file.path())!) };
+    const end = await tickOf(page);
+
+    // A game that starts with a save cannot be given; started afresh, it can.
+    await openPanel(page, '#files-panel');
+    await page.setInputFiles('input[data-save]', { name: 'mine.sav', mimeType: 'application/octet-stream', buffer: Buffer.alloc(8192, 7) });
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) < 1000);
+    await page.click('#run');
+    await ready(page);
+    await page.click('#play-share');
+    await page.waitForSelector('#play-said:has-text("what you had saved")');
+    await page.click('#play-afresh');
+    await page.waitForSelector('#version:has-text("afresh")');
+    await ready(page);
+    await hold(page, 'ArrowRight');
+    assert.doesNotMatch(await linkOf(page), /\?/);
+    await context.close();
+
+    const other = await browser.newContext();
+    const friend = await other.newPage();
+    await friend.goto(`${server.url}play/`);
+    await friend.waitForSelector('#library:not([hidden])');
+    await friend.setInputFiles('#file', play);
+    await friend.waitForSelector('#sent:has-text("Someone played mine")');
+    await friend.setInputFiles('#file', { ...mine, name: 'theirs.nes' });
+    await ready(friend);
+    await skip(friend);
+    assert.equal(await tickOf(friend), end);
+    assert.match((await friend.textContent('#watch-says'))!, /^This is where they stopped\.$/);
+    // Another game is not what was played, and plays as itself.
+    await friend.goto(`${server.url}play/`);
+    await friend.waitForSelector('#library:not([hidden])');
+    await friend.click('li[data-game] .card-remove');
+    await friend.click('li[data-game] .card-remove');
+    await friend.waitForFunction(() => document.querySelector('li[data-game]') === null);
+    await friend.setInputFiles('#file', play);
+    await friend.waitForSelector('#sent:has-text("Someone played mine")');
+    await friend.setInputFiles('#file', { ...mine, name: 'another.nes', buffer: Buffer.from(nrom(picture().replace('nmi:\n', 'nmi:\n  NOP\n'))) });
+    await friend.waitForSelector('#version:has-text("The play can’t be shown")');
+    await ready(friend);
+    assert.ok(await friend.isHidden('#watch'));
+    await other.close();
   });
 });
 
