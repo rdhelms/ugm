@@ -124,7 +124,7 @@
         </div>
         <div class="group" role="group" aria-label="Speed">
           <label class="field compact"><span>Speed</span> <select id="speed" aria-label="Speed">
-            <option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option>
+            <option value="0.25">¼×</option><option value="0.5">½×</option><option value="0.75">¾×</option><option value="1" selected>1×</option>
             <option value="2">2×</option><option value="4">4×</option><option value="max">fastest</option>
           </select></label>
         </div>
@@ -196,10 +196,10 @@
       </details>
 
       <details class="panel" id="controls-panel">
-        <summary><span>Controls</span> <small>Which keys and gamepad buttons do what</small></summary>
+        <summary><span>Controls</span> <small>Which keys and gamepad buttons do what, and which stay pressed or repeat</small></summary>
         <p id="gamepads-none" class="note">To play with a gamepad, connect it to this device and press one of its buttons.</p>
         <ul id="gamepads" class="gamepads" aria-label="Connected gamepads" hidden></ul>
-        <p class="note">To change a key or a gamepad button, choose it here and press the one you want instead.</p>
+        <p class="note">To change a key or a gamepad button, choose it here and press the one you want instead. If a button is hard to hold, let a press of it last until you press it again; if it is hard to press quickly, let it repeat. This is chosen for each game by itself.</p>
         <div id="controls-list" class="controls-list"></div>
         <p class="row"><button id="controls-choose" class="button small" hidden>Choose the game’s buttons…</button> <button id="bindings-reset" class="button small">Back to the usual keys and buttons</button></p>
         <!-- Every bit that a key sets, for what the list above leaves out. -->
@@ -207,6 +207,21 @@
           <summary>Every key and switch of the machine</summary>
           <div class="scroll"><table id="bindings"><thead><tr><th>Control</th><th>Port</th><th>Bit</th><th>Key</th><th>Held</th></tr></thead><tbody></tbody></table></div>
         </details>
+      </details>
+
+      <!-- How the person sees the picture of every game (sight.ts). -->
+      <details class="panel" id="sight-panel">
+        <summary><span>The picture</span> <small>Softer flashing, and colours that you can tell apart</small></summary>
+        <p class="note">Both of these hold for every game that you play in this browser. They change what you see and nothing in the game.</p>
+        <p class="row"><label class="toggle"><input id="calm" type="checkbox"> Soften flashing</label></p>
+        <p class="note">When a large part of the picture flashes quickly, it fades a little instead. This makes flashing weaker, but it can’t promise that a game is safe for someone whose seizures are set off by flashing light.</p>
+        <p class="row"><label class="field">Colours <select id="colours">
+          <option value="own">as the game has them</option>
+          <option value="deutan">red and green further apart, for green-blind eyes (deuteranopia)</option>
+          <option value="protan">red and green further apart, for red-blind eyes (protanopia)</option>
+          <option value="tritan">blue and yellow further apart, for blue-blind eyes (tritanopia)</option>
+        </select></label></p>
+        <p class="note">Is a game too fast for you? Speed, below the picture, slows it down, and Back takes you back in time for another try.</p>
       </details>
 
       <!-- Playing together (web/together.ts, src/together.ts): browsers that run one game in lockstep, each player's
@@ -223,7 +238,7 @@
       <details class="panel" id="files-panel">
         <summary><span>Game files</span> <small>What this machine runs and what it saved</small></summary>
         <p class="note">The files this machine runs, such as a game. Anything you load stays in your browser.</p>
-        <div class="scroll"><table id="content"><thead><tr><th>Kind</th><th>Name</th><th>Holds</th><th>Kept here</th><th></th></tr></thead><tbody></tbody></table></div>
+        <div class="scroll"><table id="content"><thead><tr><th>Kind</th><th>Name</th><th>Holds</th><th>Kept here</th><td></td></tr></thead><tbody></tbody></table></div>
       </details>
 
       <!-- Reporting how a game ran (app.ts, issues.ts): a GitHub issue that the person opens and sends, filled in with
@@ -338,7 +353,7 @@
         <!-- What last changed a number (causes.ts). -->
         <ol id="causes" aria-live="polite" aria-label="What changed it"></ol>
         <!-- The rule by which the game computes a number (rule.ts). -->
-        <div id="rule" aria-label="Its rule"></div>
+        <div id="rule" role="group" aria-label="Its rule"></div>
       </details>
 
       <details id="make-panel" class="panel">
@@ -442,18 +457,18 @@
         <p id="state-head" class="mono"></p>
         <p class="row"><button id="save-inputs" class="button small">Save the inputs</button> <label class="button small" tabindex="0" role="button">Replay inputs…<input id="replay-inputs" type="file" accept=".json,application/json"></label> <span class="muted">the files loaded, by their SHA-256, and every input, each at the tick it took effect, from the state this run started in; a replay starts this run again with them and says whether the machine reaches the state they ended in</span></p>
         <p id="replay-result" class="note" aria-live="polite"></p>
-        <div class="scroll"><table id="state"><thead><tr><th>Kind</th><th>Path</th><th>Width</th><th>Value</th></tr></thead><tbody></tbody></table></div>
+        <div class="scroll" tabindex="0" role="region" aria-label="What the machine holds"><table id="state"><thead><tr><th>Kind</th><th>Path</th><th>Width</th><th>Value</th></tr></thead><tbody></tbody></table></div>
         <p class="mem-controls">
           <label class="field">Memory <select id="mem"></select></label>
           <label class="field">from <input id="mem-from" type="number" min="0" value="0"></label>
           <button id="mem-prev" class="button small" aria-label="Previous page">◀</button> <button id="mem-next" class="button small" aria-label="Next page">▶</button>
         </p>
-        <div class="scroll"><pre id="mem-view"></pre></div>
+        <div class="scroll" tabindex="0" role="region" aria-label="The memory"><pre id="mem-view"></pre></div>
       </details>
 
       <details class="panel" id="host-panel">
         <summary><span>Host interface</span> <small>The pictures, sound and input that it declares</small></summary>
-        <div class="scroll"><pre id="info"></pre></div>
+        <div class="scroll"><pre id="info" tabindex="0" role="region" aria-label="The host interface"></pre></div>
       </details>
 
       <!-- The third-party works that the open descriptions are derived from (about.json derivedFrom), with their licences and notices. -->

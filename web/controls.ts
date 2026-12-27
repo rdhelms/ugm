@@ -79,6 +79,13 @@ const SAME_EVERYWHERE = /^(Numpad.*|Space|Enter|Tab|Backspace|Escape)$/;
 // takes its keys in order.
 const NAMED_BUTTONS: Record<string, string> = { Start: 'Enter', Select: 'ShiftRight', Jump: 'Space', Fire: 'Space' };
 
+// What a press of a control does: the machine has it held for as long as the person holds it, or, with `stays`, from one
+// press to the next; and with `repeats` it is pressed over and over for that long, for a person who cannot hold a button or
+// cannot press one quickly.
+export type Press = { stays: boolean; repeats: boolean };
+export const REPEAT_MS = 50; // how long a repeated control is held, and then let go, of the machine's own time: some of its pictures
+const LOOK_AGAIN = 100; // milliseconds: when a machine that is not running is looked at again
+
 const TAP_HOLD = 60; // milliseconds
 const TAP_GAP = 40;
 
@@ -226,6 +233,16 @@ export class Controls {
   private readonly values = new Map<string, bigint>();
   private readonly onInput: (port: string, value: bigint) => void;
   private capture: { binding: Binding; done: () => void } | null = null;
+  // What a press of a bit does, by "port/bit", where that is more than to hold it.
+  presses: Readonly<Record<string, Press>> = {};
+  // How much of its speed the machine runs at, 1 for all of it, so that a slowed machine sees each press; 0: it does not run.
+  pace: () => number = () => 1;
+  // Called when other bits stay held than before (stays).
+  staysOthers: () => void = () => {};
+  private stayed = ''; // those that stayed when it was last called
+  private readonly pressed = new Set<string>(); // the bits of `presses` that the person holds
+  private readonly staying = new Set<string>(); // the bits that stay held until they are pressed again
+  private readonly repeated = new Map<string, { on: boolean; timer: ReturnType<typeof setTimeout> }>(); // the bits that repeat now
 
   constructor(ports: { name: string; width: number }[], bindings: Binding[], onInput: (port: string, value: bigint) => void, keyboards: Keyboard[] = [], gamepads: Gamepads | null = null) {
     this.ports = ports;
@@ -273,8 +290,71 @@ export class Controls {
     return true;
   }
 
+  // Has a press of these bits do this from now on.
+  setPresses(presses: Readonly<Record<string, Press>>): void {
+    this.letGo();
+    this.presses = presses;
+    this.update();
+  }
+
+  // Whether the bit, as "port/bit", is held, or pressed over and over, until the person presses it again.
+  stays(id: string): boolean {
+    return this.staying.has(id);
+  }
+
+  private letGo(): void {
+    this.staying.clear();
+    for (const { timer } of this.repeated.values()) clearTimeout(timer);
+    this.repeated.clear();
+  }
+
+  // Another machine's controls take the place of these, which say no more.
+  end(): void {
+    this.letGo();
+    this.presses = {};
+  }
+
+  // The person holds the control of one of `presses`, or does not.
+  private press(id: string, held: boolean): void {
+    const begins = held && !this.pressed.has(id);
+    if (held) this.pressed.add(id);
+    else this.pressed.delete(id);
+    if (!begins || !this.presses[id].stays || this.staying.delete(id)) return;
+    // Of a pad's directions, the one that is pressed takes the place of those that stayed.
+    for (const s of this.seats) {
+      const directions = s.assigned.filter((a) => a.direction !== null).map((a) => a.control.bits);
+      if (directions.some((bits) => bits.includes(id))) for (const other of directions.flat()) if (!this.pressed.has(other)) this.staying.delete(other);
+    }
+    this.staying.add(id);
+  }
+
+  // Whether the machine has the bit of one of `presses` held now.
+  private on(id: string): boolean {
+    const { stays, repeats } = this.presses[id];
+    const on = stays ? this.staying.has(id) : this.pressed.has(id);
+    const now = this.repeated.get(id);
+    if (on && repeats) {
+      if (!now) this.repeated.set(id, { on: true, timer: this.turnLater(id) });
+      return now?.on ?? true;
+    }
+    clearTimeout(now?.timer);
+    this.repeated.delete(id);
+    return on;
+  }
+
+  private turnLater(id: string): ReturnType<typeof setTimeout> {
+    const pace = this.pace();
+    return setTimeout(() => {
+      const r = this.repeated.get(id)!;
+      if (pace > 0) r.on = !r.on;
+      r.timer = this.turnLater(id);
+      this.update();
+    }, pace > 0 ? REPEAT_MS / Math.min(1, pace) : LOOK_AGAIN);
+  }
+
   // Releases every key, for when the page loses focus and would miss the key-up.
   releaseAll(): void {
+    this.letGo();
     this.keys.clear();
     this.typed.clear();
     this.touched.clear();
@@ -359,13 +439,16 @@ export class Controls {
   private update(): void {
     const pads = this.gamepads?.held(this.seats);
     const typed = [...this.typed.values(), ...(this.tapping === null ? [] : [this.tapping])];
+    const holds = (b: Binding): boolean => (b.key !== null && this.keys.has(b.key)) || (b.places?.some((c) => this.keys.has(c)) ?? false)
+      || (pads?.bits.has(`${b.port}/${b.bit}`) ?? false) || this.touched.has(`${b.port}/${b.bit}`);
+    const does = (b: Binding): string | null => (`${b.port}/${b.bit}` in this.presses ? `${b.port}/${b.bit}` : null);
+    for (const b of this.bindings) if (does(b) !== null) this.press(does(b)!, holds(b));
     for (const p of this.ports) {
       let v = 0n;
       for (const b of this.bindings) {
         if (b.port !== p.name || b.bit >= p.width) continue;
-        const held = (b.key !== null && this.keys.has(b.key)) || (b.places?.some((c) => this.keys.has(c)) ?? false)
-          || pads?.bits.has(`${p.name}/${b.bit}`) || this.touched.has(`${p.name}/${b.bit}`);
-        if (held) v |= 1n << BigInt(b.bit);
+        const id = does(b);
+        if (id === null ? holds(b) : this.on(id)) v |= 1n << BigInt(b.bit);
       }
       // While a character is typed, the input's level bits are those that type it.
       const mine = typed.filter((t) => t.port === p.name);
@@ -379,5 +462,10 @@ export class Controls {
       this.give(p.name, v);
     }
     for (const [port, v] of pads?.sticks ?? []) this.give(port, v);
+    const stays = [...this.staying].join(' ');
+    if (stays !== this.stayed) {
+      this.stayed = stays;
+      this.staysOthers();
+    }
   }
 }

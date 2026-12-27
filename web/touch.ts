@@ -233,6 +233,11 @@ export class Touch {
     for (const [e, bits] of this.bits) e.classList.toggle('held', bits.every((b) => held.has(b)));
   }
 
+  // Marks the controls that stay held though no finger is on them (controls.ts, Press).
+  showStaying(stays: (bits: string[]) => boolean): void {
+    for (const [e, bits] of this.bits) e.classList.toggle('stays', stays(bits));
+  }
+
   releaseAll(): void {
     this.fingers.clear();
     this.pressedAt.clear();
