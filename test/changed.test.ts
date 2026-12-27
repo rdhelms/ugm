@@ -1,6 +1,6 @@
 // The changes to a game that a link holds (web/changed.ts).
 
-import { test } from 'node:test';
+import { test } from './part.ts';
 import assert from 'node:assert/strict';
 import { hashOf, holdsChanges, parseChanged, sameChanges, sentIn, type Sent } from '../web/changed.ts';
 import { MOD_FORMAT, type Mod } from '../src/mod.ts';
