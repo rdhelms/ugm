@@ -686,7 +686,7 @@ extend windows_pc {
     got = q;
   }
   proc store_char(p: u32, i: u32, c: u16) { if wide == 1 { p16(p + (i << 1), zext(c, 32)); } else { p8(p + i, zext(to_ansi(c), 32)); } }
-  fn char_at(p: u32, i: u32) -> u16 { return wide == 1 ? g16(p + (i << 1))[15:0] : zext(g8(p + i)[7:0], 16); }
+  fn char_at(p: u32, i: u32) -> u16 { return wide == 1 ? g16(p + (i << 1))[15:0] : from_ansi(g8(p + i)[7:0]); }
   proc ini_path(p: u32) {      // a file that has no folder lies in Windows' own
     load_text(0, p, wide);
     var far: u1 = 0;

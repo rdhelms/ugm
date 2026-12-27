@@ -670,7 +670,7 @@ extend windows_pc {
       wvsprintf => { print_text(arg(2)); }
       CharUpper | CharLower => {
         if p < 0x10000 {
-          give(zext(call == CharUpper ? upper(p[15:0]) : lower(p[15:0]), 32));
+          give(zext(call == CharUpper ? one_of(upper(one_char(p))) : one_of(lower(one_char(p))), 32));
           return;
         }
         for i: u32 in 0..65536 {
@@ -686,10 +686,10 @@ extend windows_pc {
       }
       CharNext => { give(char_at(p, 0) == 0 ? p : p + char_n()); }
       CharPrev => { give(arg(1) <= p ? p : arg(1) - char_n()); }
-      IsCharAlpha => { give(char_kind(p[15:0])[8] == 1 ? 1 : 0); }
-      IsCharAlphaNumeric => { give((char_kind(p[15:0]) & 0x104) != 0 ? 1 : 0); }
-      IsCharUpper => { give(char_kind(p[15:0])[0] == 1 ? 1 : 0); }
-      IsCharLower => { give(char_kind(p[15:0])[1] == 1 ? 1 : 0); }
+      IsCharAlpha => { give(char_kind(one_char(p))[8] == 1 ? 1 : 0); }
+      IsCharAlphaNumeric => { give((char_kind(one_char(p)) & 0x104) != 0 ? 1 : 0); }
+      IsCharUpper => { give(char_kind(one_char(p))[0] == 1 ? 1 : 0); }
+      IsCharLower => { give(char_kind(one_char(p))[1] == 1 ? 1 : 0); }
       CharToOem | OemToChar => {
         load_text(0, p, call == CharToOem ? wide : 0);
         store_text(0, arg(1), TEXT, call == CharToOem ? 0 : wide);
@@ -716,7 +716,9 @@ extend windows_pc {
     }
   }
   fn rect_empty(p: u32) -> u1 { return slt(g32(p), g32(p + 8)) == 0 || slt(g32(p + 4), g32(p + 12)) == 0; }
-  proc put_char(p: u32, i: u32, c: u16) { if wide == 1 { p16(p + (i << 1), zext(c, 32)); } else { p8(p + i, zext(c, 32)); } }
+  proc put_char(p: u32, i: u32, c: u16) { if wide == 1 { p16(p + (i << 1), zext(c, 32)); } else { p8(p + i, zext(to_ansi(c), 32)); } }
+  fn one_char(v: u32) -> u16 { return wide == 1 ? v[15:0] : from_ansi(v[7:0]); }   // a character that is given by itself
+  fn one_of(c: u16) -> u16 { return wide == 1 ? c : zext(to_ansi(c), 16); }
 
   // What a program keeps with a window under a name.
   const PROPS: u32 = 256;

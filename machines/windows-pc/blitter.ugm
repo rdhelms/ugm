@@ -529,9 +529,9 @@ extend windows_pc {
             let c_r8: u32 = zext(s[23:16], 32) * much / 255 + zext(there_c[23:16], 32) * keep_n / 255;
             let c_g8: u32 = zext(s[15:8], 32) * much / 255 + zext(there_c[15:8], 32) * keep_n / 255;
             let c_b8: u32 = zext(s[7:0], 32) * much / 255 + zext(there_c[7:0], 32) * keep_n / 255;
-            value_of((min(c_r8, 255) << 16) | (min(c_g8, 255) << 8) | min(c_b8, 255));
+            value_for((min(c_r8, 255) << 16) | (min(c_g8, 255) << 8) | min(c_b8, 255));
           } else {
-            value_of(blend(there_c, s_table == 1 ? (d_bits[7:0] <= 8 ? d_pal[s[7:0]] : colour_of(s, d_bits)) : colour_of(s, s_bits), much));
+            value_for(blend(there_c, s_table == 1 ? (d_bits[7:0] <= 8 ? d_pal[s[7:0]] : colour_of(s, d_bits)) : colour_of(s, s_bits), much));
           }
           put_dot(d_at, d_pitch, d_bits, x, y, value);
         } else if j_what[J_DKEY] == 0 || d == key {

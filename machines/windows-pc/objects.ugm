@@ -89,6 +89,11 @@ extend windows_pc {
     // The palette that is there without another: Windows' 20 colours, as they stand first and last among 256.
     own_room(1024);
     set_stock(15, O_PALETTE, got, 20, 0);
+    own_room(4);
+    p32(got, 0);
+    set_stock(STOCK, O_BITMAP, got, 1, 1);         // the one dot of a new context in memory
+    o[((STOCK + 1) << 3) + B_PITCH] = 4;
+    o[((STOCK + 1) << 3) + B_BITS] = 1;
     for i: u32 in 0..20 { p32(got + (i << 2), COLOUR_20[i]); }
     for i: u32 in 0..COLOURS { make_object(O_BRUSH, 0, COLOUR[i], 0); system_brushes[i] = got; }
     // The three files of a console, and the program itself as others would see it.
