@@ -12,7 +12,7 @@ partsOnlyTest("ares's whole Nintendo 64 gives, for each run of checks/n64-ares.t
   if (!exe) return t.skip('this host has no git, C compiler or C++ compiler');
   assert.equal(RUNS.length, ARES_SAW.length);
   RUNS.forEach((run, k) => {
-    const { log, times } = aresLogs(exe, run, k);
+    const { log, times } = aresLogs(exe, run);
     const [hash, saw] = ARES_SAW[k];
     assert.equal(digest(log), hash, run.name);
     assert.deepEqual([...times], [...saw, ...Array(times.length - saw.length).fill(0)], run.name);

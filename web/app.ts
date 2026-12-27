@@ -136,6 +136,8 @@ let previous = new Map<string, bigint>(); // values in the last state view, to m
 
 // ----- opening a description -----------------------------------------------------------------------------------
 
+let opens = 0; // how many times the page has opened one
+
 // `roots`: the components that can be the root, lowest level first, when the listing knows them; the first opens
 // unless `root` names another, and the person can choose among them. Otherwise the runner finds them, and asks.
 // With `carry`, the description starts from the running machine's state where the two have the same state (an edit
@@ -144,7 +146,8 @@ let previous = new Map<string, bigint>(); // values in the last state view, to m
 function open(sources: Source[], label: string, root: string | null = null, content: Content = null, roots: string[] | null = null, lensFiles: Source[] = [], carry = false, more: { game?: Game | null; fill?: Fill; resume?: boolean } = {}): void {
   // Opening anything, or starting again, ends a game played together for this browser.
   if (room && together.plan) room.leave();
-  delete document.body.dataset.ready; // set again once the description is open and its input is mapped
+  delete document.body.dataset.ready; // set again once the description is open, its input is mapped, and its machine is where it starts or goes on from
+  opens++;
   show('player');
   const game = more.game ?? null;
   el('name').textContent = game?.name ?? label;
@@ -237,6 +240,7 @@ function showTested(sources: Source[], game: Game | null): void {
 async function onOpened(info: HostInfo, root: string, design: string, tier: string, found: Lenses | null, lensError: string | null, turn: string | null, carried: number | null, loaded: string[]): Promise<void> {
   const lenses = found ?? { machine: parseRoot(root).name, root: parseRoot(root).name, content: {}, lenses: [] };
   const { game, fill, resume } = opening!;
+  const of = opens;
   disks.open();
   const o: Opened = { game, sources: opening!.sources, lensFiles: opening!.lensFiles, root, info, design, label: opening!.label, content: opening!.content, lenses };
   opened = o;
@@ -310,7 +314,7 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   else requestView();
   el('together-panel').hidden = padsOf(info).length < 2 && room === null && roomAsked === null;
   if (room && together.hello) void answerHello();
-  document.body.dataset.ready = design;
+  post({ t: 'ready', of });
   // What a game loaded includes all that its machine loads when it is opened by itself.
   void keepOpened([...new Set([openedAt, location.search, ...(o.game ? [playAddress(o.game.machine)] : [])])].filter((a) => a !== ''), [...loadedHere(), ...loaded]);
   void renderAlike(o); // after that, so that the pictures it loads are not kept as the game's
@@ -668,6 +672,9 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       void onOpened(m.info, m.root, m.design, m.tier, m.lenses, m.lensError, m.turn, m.carried, m.loaded);
       el('drawing').innerHTML = m.drawing; // markup made by drawing.ts, in which every text is escaped
       el('drawing-panel').hidden = m.drawing === '';
+      return;
+    case 'ready':
+      if (m.of === opens) document.body.dataset.ready = opened!.design;
       return;
     case 'activity':
       return showActivity(m.changed);

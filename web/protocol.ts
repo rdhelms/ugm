@@ -138,6 +138,8 @@ export type ToRunner =
   | { t: 'run' }
   | { t: 'pause' }
   | { t: 'step'; ticks: number; untilFrame: boolean }
+  // Answered with 'ready', once the machine has taken all that the page sent before it. of: the opening that it is about.
+  | { t: 'ready'; of: number }
   | { t: 'speed'; factor: number | null } // null: as fast as the host can run
   | { t: 'input'; name: string; value: bigint }
   // disk: the id of a removable medium's content. mine: a medium's content is not what the game's files make it: the machine
@@ -320,6 +322,7 @@ export type FromRunner =
   // time: the frame's time by the machine's clock, at the speed it runs at (ms), for the page to show it at (steps.ts); null
   // for a frame to be shown at once.
   | { t: 'frame'; name: string; time: number | null; width: number; height: number; pixelShape: PixelShape; rgba: Uint8Array }
+  | { t: 'ready'; of: number }
   // advancing: the machine is running or stepping, so the worker spends its time running ticks.
   // watching: whether the machine is still a play's (see 'watch').
   | { t: 'status'; tick: number; running: boolean; advancing: boolean; ticksPerSecond: number; fitted: number; room: RoomStatus | null; rewind: RewindStatus | null; watching: boolean } // fitted: how many times the machine's module has been fitted to what it does (fitter.ts)
