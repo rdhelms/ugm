@@ -317,6 +317,7 @@ section.now > .section-head { margin-top: 0; }
 .kicker { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; }
 .kicker.original { color: var(--accent); }
 .card h3 { font-size: 26px; font-weight: 700; letter-spacing: -0.03em; }
+.card-changed { margin-top: -4px; font-weight: 500; overflow-wrap: anywhere; }
 .card-roots { color: var(--muted); font-family: var(--mono); font-size: 12.5px; }
 .card-go { margin-top: auto; padding-top: 12px; color: var(--accent); font-size: 14px; font-weight: 500; }
 .card-about { color: var(--muted); font-size: 14px; line-height: 1.45; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; }
@@ -788,6 +789,8 @@ input.text {
 #tune-part { margin: 12px 20px 0; }
 #tune-part > * { margin-left: 0; margin-right: 0; }
 #tune-roll { --voice-0: #7fb2f5; --voice-1: #f0a63a; --voice-2: #4cc98a; --voice-3: #c49bff; --voice-4: #ff8f8f; display: block; width: 100%; height: 336px; margin-bottom: 12px; border-radius: var(--radius-small); background: var(--stage); font-family: var(--sans); cursor: pointer; }
+#mod-name { flex: 1 1 14em; min-width: 0; }
+#change-link { flex: 1 1 12em; min-width: 0; text-overflow: ellipsis; }
 input.text.words { flex: 1 1 14em; min-width: 0; }
 .stops .state-meta { white-space: normal; }
 #causes { list-style: none; padding: 0; }
@@ -1119,6 +1122,10 @@ textarea { font: 14px/1.45 var(--sans); color: var(--fg); background: var(--surf
   .open-game .button { padding-inline: 14px; font-size: 15px; }
 }
 .open-game[hidden] { display: none; }
+.unkept { position: sticky; bottom: calc(8px + env(safe-area-inset-bottom)); z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 12px 0 0; padding: 10px 16px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); box-shadow: 0 4px 18px rgb(0 0 0 / 0.14); font-size: 14px; }
+.unkept .button { white-space: nowrap; }
+.unkept[hidden] { display: none; }
+.open-game.sent { border: 1.5px solid var(--accent); }
 /* Without a connection, and installing (offline.ts). */
 .cut-off:not(.shelves), .install { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 24px; margin: 20px 0; padding: 14px 18px; border-radius: var(--radius); background: var(--surface-2); font-size: 15px; }
 :is(.cut-off, .install) > p { margin: 0; }

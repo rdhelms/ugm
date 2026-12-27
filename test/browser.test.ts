@@ -124,8 +124,9 @@ async function openApp(context: BrowserContext, query = '?machine=square'): Prom
   return page;
 }
 
-// Waits until the page has opened its description and mapped its input.
-const ready = (page: Page) => page.waitForSelector('body[data-ready]');
+// Waits until the page has opened its description and mapped its input. A machine whose program the page makes itself, such as
+// the Family Computer, takes seconds of the processor's time to open, and many times that beside other tests.
+const ready = (page: Page) => page.waitForSelector('body[data-ready]', { timeout: 120_000 });
 
 const tickOf = async (page: Page) => Number(await page.getAttribute('#status', 'data-tick'));
 
@@ -723,7 +724,7 @@ describe('the browser host', () => {
       const a = (window as unknown as { taps: { analyser: AnalyserNode }[] }).taps[0].analyser;
       const data = new Float32Array(a.fftSize);
       a.getFloatTimeDomainData(data);
-      return data.some((x) => Math.abs(x) > 0.2);
+      return data.some((x) => Math.abs(x) > 0.24); // past where the tone sets in, over a few samples
     });
     const level = await peak();
     assert.ok(Math.abs(level - 0.25) < 0.01, `peak ${level}`); // the tone is ±0x2000 of 16 bits
@@ -2589,6 +2590,169 @@ describe('making in the browser', () => {
     await page.waitForSelector('#lens-editor input.lens-input.changed');
     const t = await tickOf(page);
     assert.equal((await stateAt(page, t)).values.get('x'), 3n);
+    await context.close();
+  });
+});
+
+describe('a game with a person\'s changes', () => {
+  beforeEach(start);
+  const again = async (page: Page, act: () => Promise<unknown>): Promise<void> => {
+    await page.evaluate(() => delete document.body.dataset.ready);
+    await act();
+    await ready(page);
+  };
+  const ran = (page: Page) => page.waitForFunction((t) => Number(document.getElementById('status')!.dataset.tick) > t, 2 * FRAME);
+  const linkOf = async (page: Page): Promise<string> => {
+    await page.click('#change-share');
+    await page.waitForSelector('#change-link-row');
+    return page.inputValue('#change-link');
+  };
+  // Fills the first cell of the square machine's sprite, which its cartridge holds.
+  const fillCorner = async (page: Page): Promise<void> => {
+    await openPanel(page, '#lens-panel');
+    await page.selectOption('#lens', 'sprite');
+    await page.click('.lens-brush[data-value="1"]');
+    await page.click('.lens-cell[data-path="0.0"]');
+    await page.waitForSelector('#edit-count[data-count="1"]');
+  };
+  // Has rules set a byte of the memory of a cartridge's machine after each picture.
+  const setByte = async (page: Page): Promise<void> => {
+    await openPanel(page, '#numbers-panel');
+    await page.click('#rules-text > summary');
+    await page.fill('#rules', (await page.inputValue('#rules')).replace('\n  tick {', '\n  place total = machine.ram[0x40];\n\n  tick {\n    total = 7;'));
+    await page.click('#rules-apply');
+    await page.waitForSelector('#edit-count[data-count="1"]');
+  };
+  const file = (name: string, source: string) => ({ name, mimeType: 'application/octet-stream', buffer: Buffer.from(nrom(source)) });
+
+  test('is kept among their games, goes on from where it was left, and is given to someone by a link, who can play the game unchanged', async () => {
+    const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+    const page = await openApp(context);
+    const plain = await pixelAt(page, 28, 20);
+    assert.ok(await page.isHidden('#unkept'));
+    await fillCorner(page);
+    await page.click('#unkept-go');
+    await page.fill('#mod-name', 'Filled corner');
+    // The change is in the content that the machine starts with, so the version starts from its beginning.
+    await again(page, () => page.click('#change-keep'));
+    await ran(page);
+    assert.notDeepEqual(await pixelAt(page, 28, 20), plain);
+    assert.match((await page.textContent('#version'))!, /^“Filled corner”: .* with your changes\./);
+    assert.ok(await page.isHidden('#unkept'));
+    assert.ok(await page.isDisabled('#change-keep'));
+    await pause(page);
+    const left = await tickOf(page);
+    await toLibrary(page);
+    assert.deepEqual(await page.locator('li[data-game] .card-changed').allTextContents(), ['“Filled corner”']);
+    await page.click('li[data-game] a.card');
+    await ready(page);
+    assert.ok(await tickOf(page) >= left);
+    assert.notDeepEqual(await pixelAt(page, 28, 20), plain);
+    const link = await linkOf(page);
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), link);
+    assert.ok(link.length < 1000, `the link has ${link.length} characters`);
+    // The file of its saves holds the changes too.
+    const [saves] = await Promise.all([page.waitForEvent('download'), page.click('#saves-save')]);
+    const savesFile = { name: saves.suggestedFilename(), mimeType: 'application/octet-stream', buffer: readFileSync((await saves.path())!) };
+    await context.close();
+
+    const other = await browser.newContext();
+    const friend = await other.newPage();
+    await friend.goto(link);
+    await ready(friend);
+    await ran(friend);
+    assert.match((await friend.textContent('#version'))!, /^“Filled corner”: .* with changes from a link\./);
+    assert.notDeepEqual(await pixelAt(friend, 28, 20), plain);
+    await again(friend, () => friend.click('#version .link'));
+    await ran(friend);
+    assert.ok(await friend.isHidden('#version'));
+    assert.deepEqual(await pixelAt(friend, 28, 20), plain);
+    // The link opened again goes on with the version that it made.
+    await friend.goto('about:blank');
+    await friend.goto(link);
+    await ready(friend);
+    await toLibrary(friend);
+    assert.equal(await friend.locator('li[data-game]').count(), 1);
+    await other.close();
+
+    const third = await browser.newContext();
+    const elsewhere = await third.newPage();
+    await elsewhere.goto(`${server.url}play/`);
+    await elsewhere.waitForSelector('#library:not([hidden])');
+    await elsewhere.setInputFiles('#file', savesFile);
+    await elsewhere.click('#saves-take');
+    await ready(elsewhere);
+    assert.match((await elsewhere.textContent('#version'))!, /^“Filled corner”/);
+    assert.ok(await tickOf(elsewhere) >= left);
+    assert.notDeepEqual(await pixelAt(elsewhere, 28, 20), plain);
+    await third.close();
+  });
+
+  test('has saves of its own, and goes on from where it is when the running game has the changes already', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=nes&play=thwaite');
+    await setByte(page);
+    await page.fill('#mod-name', 'Seven');
+    await pause(page);
+    const at = await tickOf(page);
+    await again(page, () => page.click('#change-keep'));
+    assert.equal(await page.isVisible('#change-said'), true);
+    assert.ok(await tickOf(page) >= at);
+    // More changes are kept in the same version.
+    await page.fill('#rules', (await page.inputValue('#rules')).replace('= 7;', '= 8;'));
+    await page.click('#rules-apply');
+    await page.waitForSelector('#unkept');
+    await again(page, () => page.click('#change-keep'));
+    await toLibrary(page);
+    assert.deepEqual(await page.locator('li[data-game] .card-changed').allTextContents(), ['“Seven”']);
+    await page.click('li[data-game]:has(.card-changed) a.card');
+    await ready(page);
+    assert.ok(await tickOf(page) >= at);
+    await openPanel(page, '#numbers-panel');
+    assert.match(await page.inputValue('#rules'), /= 8/);
+    const link = await linkOf(page);
+    assert.match(link, /\?machine=nes&play=thwaite#/);
+    await context.close();
+  });
+
+  test('is given to someone who has the game, who is asked for their copy; in another game the changes are not put, and the page says so; and a link that is cut says so', async () => {
+    const context = await browser.newContext();
+    const page = await openApp(context, '?machine=nes');
+    const mine = file('mine.nes', picture());
+    await page.setInputFiles('#file', mine);
+    await page.waitForSelector('#name:text-is("mine")');
+    await ready(page);
+    await setByte(page);
+    await page.fill('#mod-name', 'Seven');
+    const link = await linkOf(page);
+    assert.doesNotMatch(link, /\?/);
+
+    const other = await browser.newContext();
+    const friend = await other.newPage();
+    await friend.goto(link);
+    await friend.waitForSelector('#sent:not([hidden])');
+    assert.equal(await friend.textContent('#sent-title'), '“Seven” changes mine.');
+    await friend.setInputFiles('#file', file('another.nes', picture().replace('nmi:\n', 'nmi:\n  NOP\n')));
+    await friend.waitForSelector('#version:has-text("can’t be put in this copy")');
+    await ready(friend);
+    await friend.goto('about:blank');
+    await friend.goto(link);
+    await friend.waitForSelector('#sent:not([hidden])');
+    await friend.setInputFiles('#file', { ...mine, name: 'theirs.nes' });
+    await friend.waitForSelector('#version:has-text("“Seven”: theirs with changes from a link")');
+    await ready(friend);
+    await toLibrary(friend);
+    assert.deepEqual(await friend.locator('li[data-game]').evaluateAll((l) => l.map((li) => [li.querySelector('h3')!.textContent, li.querySelector('.card-changed')?.textContent ?? null])), [['theirs', '“Seven”'], ['another', null]]);
+
+    await friend.goto('about:blank');
+    await friend.goto(link.slice(0, -40));
+    await friend.waitForSelector('#error:has-text("only part of it was copied")');
+    await other.close();
+
+    // Where the game is among the person's games, the link plays at once.
+    await page.goto('about:blank');
+    await page.goto(link);
+    await page.waitForSelector('#version:has-text("“Seven”: mine with changes from a link")');
     await context.close();
   });
 });

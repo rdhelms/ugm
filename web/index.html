@@ -35,6 +35,11 @@
   <p class="search"><input id="search" type="search" aria-label="Search the library" placeholder="Search for a game or a machine" autocomplete="off" spellcheck="false"></p>
   <!-- What the library shows while there is no connection (offline.ts). -->
   <div id="cut-off" class="cut-off" role="status" hidden><p><strong>There is no connection to UGM’s site.</strong> <span id="cut-off-says"></span></p> <button id="cut-off-again" class="button small">Try again</button></div>
+  <!-- The changes that a link holds to a game which the person is to open their own copy of (app.ts, playSent). -->
+  <div id="sent" class="open-game sent" hidden>
+    <p><strong id="sent-title"></strong> Someone made these changes and gave you a link to them. To play it, open your own copy of the game, made for this machine: <span id="sent-machine"></span>. UGM puts the changes in as it starts, and leaves your copy as it is.</p>
+    <p class="actions"><label class="button primary" for="file">Open your copy…</label></p>
+  </div>
   <div id="open-game" class="open-game">
     <p><strong>Have a game of your own?</strong> Open its file or a .zip of it, or drop it on this page. UGM finds the machine that plays it. The file stays in your browser.</p>
     <p class="actions"><label class="button primary" for="file">Open a game…</label> <label class="button" for="game-folder">Open its folder…</label></p>
@@ -137,6 +142,8 @@
     <p id="slow" class="slow" role="status" hidden></p>
     <!-- What a game that UGM serves is, and how it is played. -->
     <p id="about-game" class="about-game" hidden></p>
+    <!-- Whose changes the game is played with, and the game without them (app.ts, renderVersion). -->
+    <p id="version" class="about-game" role="status" hidden></p>
     <p id="hint" class="hint" hidden></p>
   </div>
 
@@ -227,14 +234,14 @@
     <section id="view-change" class="tools" aria-label="Change" hidden>
       <details id="lens-panel" class="panel" hidden>
         <summary><span id="lens-title">Change this game</span> <small>Its pictures, levels, colours and numbers</small></summary>
-        <p id="lens-note-mod" class="note">Edit this game's content, like its pictures and numbers. Your changes are saved as a mod, which holds only what you changed and is applied when the game starts.</p>
+        <p id="lens-note-mod" class="note">Edit this game's content, like its pictures and numbers. Your changes are put in when the game starts: choose Run with changes to see them.</p>
         <p id="lens-note-own" class="note" hidden>Draw this game’s tiles, paint its levels and set its colours and numbers. Each change is saved in your game and shows in it at once.</p>
         <p class="row"><label class="field">What to change <select id="lens"></select></label> <button id="lens-undo" class="button small" title="Ctrl+Z" disabled>Undo</button> <button id="lens-redo" class="button small" title="Ctrl+Shift+Z" disabled>Redo</button> <span id="lens-about" class="muted mono"></span></p>
         <p id="lens-source-row" class="row"><label class="field">Show <select id="lens-source">
           <option value="start" selected>the content the machine starts with</option>
           <option value="live">the running machine</option>
         </select></label> <button id="lens-read" class="button small" hidden>Read again</button></p>
-        <p id="live-note" class="note" hidden>Each change is written into the running machine at once. It changes this run only, and is not kept in a mod.</p>
+        <p id="live-note" class="note" hidden>Each change is written into the running machine at once. It changes this run only, and is not kept.</p>
         <p id="lens-error" class="problems" hidden></p>
         <div id="lens-editor"></div>
       </details>
@@ -263,7 +270,7 @@
         <ol id="words-places" class="states" aria-label="Places of the words"></ol>
         <div id="words-part" hidden>
           <p class="note">Change a text and the running game has it at once, though it shows it only when it next writes it. A new text can be no longer than the old one. A code such as {2D} stands for something whose letter is not known: keep it, or type over it. <span id="words-known"></span></p>
-          <p id="words-run-only" class="note" hidden>The machine itself writes these texts, or reads them from a disc in parts, so a change to them lasts until it writes them again and is not part of your mod. Look for the words in another place, or ask what wrote them.</p>
+          <p id="words-run-only" class="note" hidden>The machine itself writes these texts, or reads them from a disc in parts, so a change to them lasts until it writes them again and is not kept. Look for the words in another place, or ask what wrote them.</p>
           <p class="row"><label class="field">Texts that hold <input id="words-holding" class="text" type="text" autocomplete="off" spellcheck="false"></label> <span id="words-listed" class="muted" aria-live="polite"></span></p>
           <ol id="words-texts" class="states" aria-label="Texts of the game"></ol>
         </div>
@@ -299,7 +306,7 @@
           <p id="rules-check" class="check" aria-live="polite"></p>
           <details id="rules-text">
             <summary>Write rules</summary>
-            <p class="note">The numbers you name and hold are kept as rules in UGM’s own language, which run beside the game’s own after each picture. Write any others here: they can read and set everything the machine keeps. Save them as a mod to keep them or to share them.</p>
+            <p class="note">The numbers you name and hold are kept as rules in UGM’s own language, which run beside the game’s own after each picture. Write any others here: they can read and set everything the machine keeps. To use them again or give them to someone, choose Keep and share your changes.</p>
             <textarea id="rules" class="mono" rows="14" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Rules"></textarea>
             <p class="row"><button id="rules-apply" class="button small" title="Ctrl+Enter">Apply to the running game</button></p>
           </details>
@@ -340,26 +347,32 @@
 
       <!-- The person's changes, made through lenses, in pictures, in music, to single bytes and words, or as rules, as mods (src/mod.ts). -->
       <details id="mod-tools" class="panel">
-        <summary><span>Mods</span> <small>Your changes, kept to use again or to share</small></summary>
+        <summary><span>Keep and share your changes</span> <small>Play your version again, and give it to a friend by a link</small></summary>
         <p class="row">
           <span id="edit-count" class="muted"></span>
-          <button id="edits-run" class="button small primary">Run with changes</button>
+          <button id="edits-run" class="button small">Run with changes</button>
           <button id="edits-discard" class="button small">Discard changes</button>
         </p>
-        <p class="row">
-          <input id="mod-name" class="text" placeholder="Name of the mod" aria-label="Name of the mod">
-          <button id="mod-save" class="button small">Save as mod</button>
-          <label class="button small">Import mod…<input id="mod-file" type="file" accept=".json"></label>
-        </p>
-        <p id="mod-problems" class="problems" hidden></p>
+        <p class="row"><label class="field">Name of your changes <input id="mod-name" class="text" placeholder="Such as Red hats" maxlength="80" autocomplete="off"></label></p>
+        <!-- A game with the changes, among the person's games, and a link that gives them to someone (changed.ts). -->
+        <div id="change-tools" hidden>
+          <p class="row"><button id="change-keep" class="button small primary">Keep in your games</button> <button id="change-share" class="button small">Share by a link</button></p>
+          <p id="change-said" class="note" role="status" hidden></p>
+          <p id="change-link-row" class="row" hidden><input id="change-link" class="text" readonly aria-label="The link to your changes"> <button id="change-copy" class="button small">Copy it</button> <button id="change-send" class="button small">Send it…</button></p>
+        </div>
         <!-- The bytes, the texts and the pictures of the game that the person changed (causes.ts). -->
         <div id="patches-part" hidden>
           <p class="note">You changed these texts, pictures and bytes of the game. They are changed in the running game, and are part of your changes.</p>
           <ol id="patches" class="states" aria-label="Changed texts, pictures and bytes"></ol>
         </div>
         <p id="mod-running" class="note"></p>
+        <p class="note">Save your changes as a mod to try several sets of them, or to have them as a file.</p>
+        <p class="row"><button id="mod-save" class="button small">Save as mod</button> <label class="button small">Import mod…<input id="mod-file" type="file" accept=".json"></label></p>
+        <p id="mod-problems" class="problems" hidden></p>
         <ol id="mods" class="states"></ol>
       </details>
+      <!-- At the bottom of the window until the end of the panels is reached. -->
+      <p id="unkept" class="unkept" role="status" hidden>Your changes are not kept yet. <button id="unkept-go" class="button small">Keep or share…</button></p>
     </section>
 
     <section id="view-inside" class="tools" aria-label="Look inside" hidden>
