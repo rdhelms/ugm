@@ -72,7 +72,7 @@ test('an article renders to HTML in which every character of its source is escap
     '<ol start="3"><li>third</li></ol>',
     '<h3 id="a-heading">A heading</h3>',
     '<blockquote><p>quoted <em>text</em></p>\n<p>second paragraph</p></blockquote>',
-    '<pre><code>&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;\n  indented &amp; kept</code></pre>',
+    '<pre tabindex="0"><code>&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;\n  indented &amp; kept</code></pre>',
     '<h2 id="what-changed-2">What &lt;changed&gt;</h2>',
   ].join('\n'));
 });

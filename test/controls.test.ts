@@ -2,7 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from './part.ts';
-import { Controls, defaultBindings, keptBindings, labelled, type Binding } from '../web/controls.ts';
+import { Controls, defaultBindings, keptBindings, labelled, REPEAT_MS, type Binding } from '../web/controls.ts';
 import { Session } from '../src/host.ts';
 import { machineDesign } from './load.ts';
 
@@ -208,4 +208,81 @@ test('bindings kept from before give way to the defaults now, except the keys a 
   c.keyDown('KeyQ');
   assert.equal(c.bindings[5].keyChosen, true);
   assert.equal(keptBindings(c.bindings, now, earlier)[5].key, 'KeyQ');
+});
+
+// A pad of four directions and two buttons, whose controls the page has on the keys that defaultBindings gives them.
+function pad() {
+  const pads = [{ input: 'pad', directions: { up: 0, down: 1, left: 2, right: 3 }, buttons: [{ bit: 4, label: 'Fire' }, { bit: 5, label: 'Start' }], sticks: [] }];
+  const ports = [{ name: 'pad', width: 6 }];
+  const given: number[] = [];
+  const controls = new Controls(ports, defaultBindings(ports, [], pads), (_, v) => given.push(Number(v)));
+  controls.seats = [{ name: 'Player 1', sticks: [], assigned: (['up', 'down', 'left', 'right'] as const).map((direction, bit) => ({ direction, on: [], control: { press: direction, label: direction, does: null, bits: [`pad/${bit}`] } })) }];
+  const press = (code: string) => { controls.keyDown(code); controls.keyUp(code); };
+  return { controls, given, press };
+}
+
+test('a control that stays is held from one press to the next, whatever is pressed meanwhile', () => {
+  const { controls, given, press } = pad();
+  controls.setPresses({ 'pad/4': { stays: true, repeats: false } });
+  controls.keyDown('Space');
+  controls.keyDown('Space'); // as a keyboard repeats a key that is held
+  controls.keyUp('Space');
+  assert.ok(controls.stays('pad/4'));
+  press('ArrowLeft');
+  press('Space');
+  assert.deepEqual(given, [16, 20, 16, 0]);
+  press('Space');
+  controls.releaseAll(); // as when the person goes to another window
+  assert.equal(given.at(-1), 0);
+  press('Space');
+  controls.setPresses({});
+  assert.equal(given.at(-1), 0);
+});
+
+test('of the directions that stay, the last pressed takes the place of the others, and two pressed together both stay', () => {
+  const { controls, given, press } = pad();
+  controls.setPresses(Object.fromEntries([0, 1, 2, 3].map((bit) => [`pad/${bit}`, { stays: true, repeats: false }])));
+  press('ArrowRight');
+  press('ArrowUp');
+  assert.deepEqual(given, [8, 1]);
+  press('ArrowUp');
+  controls.keyDown('ArrowRight');
+  controls.keyDown('ArrowUp');
+  controls.keyUp('ArrowUp');
+  controls.keyUp('ArrowRight');
+  assert.deepEqual(given, [8, 1, 0, 8, 9]);
+});
+
+test('a control that repeats is pressed over and over for as long as it is held, or from one press to the next', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { controls, given, press } = pad();
+  controls.setPresses({ 'pad/4': { stays: false, repeats: true }, 'pad/5': { stays: true, repeats: true } });
+  controls.keyDown('Space');
+  for (let k = 0; k < 4; k++) t.mock.timers.tick(REPEAT_MS);
+  controls.keyUp('Space');
+  assert.deepEqual(given.splice(0), [16, 0, 16, 0, 16, 0]);
+  t.mock.timers.tick(10 * REPEAT_MS);
+  assert.deepEqual(given, []);
+  press('Enter');
+  for (let k = 0; k < 2; k++) t.mock.timers.tick(REPEAT_MS);
+  press('Enter');
+  assert.deepEqual(given.splice(0), [32, 0, 32, 0]);
+  // A machine at half its speed has as many of its own pictures for each press; one that does not run is pressed no further.
+  let pace = 0.5;
+  controls.pace = () => pace;
+  controls.keyDown('Space');
+  t.mock.timers.tick(REPEAT_MS);
+  assert.deepEqual(given, [16]);
+  t.mock.timers.tick(REPEAT_MS);
+  assert.deepEqual(given.splice(0), [16, 0]);
+  pace = 0;
+  t.mock.timers.tick(2 * REPEAT_MS); // the wait that began before
+  given.length = 0;
+  for (let k = 0; k < 20; k++) t.mock.timers.tick(REPEAT_MS);
+  assert.deepEqual(given, []);
+  // Controls whose machine is gone say no more.
+  pace = 1;
+  controls.end();
+  for (let k = 0; k < 20; k++) t.mock.timers.tick(REPEAT_MS);
+  assert.deepEqual(given, []);
 });

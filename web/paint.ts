@@ -20,6 +20,7 @@ const hex = (c: number): string => `#${c.toString(16).padStart(6, '0')}`;
 export class Paint {
   private readonly post: (m: ToRunner) => void;
   private readonly screens: ReadonlyMap<string, CanvasRenderingContext2D>;
+  private readonly show: (video: string, rgba: Uint8Array) => void; // shows another picture on a screen
   private id = 0; // of the last box
   private choosing: AbortController | null = null; // while a box can be dragged on the screens
   private video = '';
@@ -29,8 +30,9 @@ export class Paint {
   private unkept = false; // something is painted that is not put in the game
   private busy = false;
 
-  constructor(post: (m: ToRunner) => void, screens: ReadonlyMap<string, CanvasRenderingContext2D>) {
+  constructor(post: (m: ToRunner) => void, screens: ReadonlyMap<string, CanvasRenderingContext2D>, show: (video: string, rgba: Uint8Array) => void) {
     this.post = post;
+    this.show = show;
     this.screens = screens;
     el('paint-choose').onclick = () => (this.choosing ? this.stopChoosing() : this.choose());
     el('paint-undo').onclick = () => this.post({ t: 'undab', id: this.id });
@@ -174,8 +176,7 @@ export class Paint {
       this.unkept = true;
       this.buttons(m.undo);
       this.say(m.refused === 0 ? '' : m.refused === 1 ? 'That pixel cannot have this colour in this game.' : `${m.refused} of those pixels cannot have this colour in this game.`);
-      const screen = this.screens.get(this.video);
-      if (screen) screen.putImageData(new ImageData(new Uint8ClampedArray(m.picture.buffer as ArrayBuffer), screen.canvas.width, screen.canvas.height), 0, 0);
+      this.show(this.video, m.picture);
       this.draw();
     } else {
       this.unkept = false;
