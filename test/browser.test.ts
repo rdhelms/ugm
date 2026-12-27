@@ -1067,6 +1067,20 @@ describe('a game of the person\'s own, opened from the library', () => {
     await context.close();
   });
 
+  test('a machine\'s page says that the machine starts until it asks for what it needs', async () => {
+    const context = await browser.newContext();
+    const page = await context.newPage();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/web/runner.js', async (route) => { await held; await route.continue(); });
+    await page.goto(`${server.url}play/?machine=nes`);
+    await page.waitForSelector('#needs .starting');
+    release();
+    await page.waitForSelector('#needs .needs-title');
+    assert.equal(await page.isVisible('#needs .starting'), false);
+    await context.close();
+  });
+
   test('a machine that needs files of its own takes them with a game, one by one or all together, tells which is which or asks, and starts once it lacks none', async () => {
     const context = await browser.newContext();
     const { page, errors } = await library(context);
@@ -2081,6 +2095,44 @@ describe('playing', () => {
     assert.equal(await page.isVisible('.stage #needs'), true);
     for (const s of ['canvas[data-name="screen"]', '.dpad', '.pad-buttons', '.bar']) assert.equal(await page.isVisible(s), false, s);
     await context.close();
+  });
+
+  // It asks the page nothing but through what the page writes to its console: a script that a test runs in a page counts as the person's
+  // doing something there.
+  test('the first touch of a game\'s buttons turns its sound on, and no error shows while a game opens', async () => {
+    const strict = await chromium.launch({ args: ['--autoplay-policy=document-user-activation-required'] });
+    try {
+      const context = await strict.newContext({ viewport: { width: 375, height: 740 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+      const page = await context.newPage();
+      type Told = { ready: boolean; silent: boolean; button: [number, number] | null };
+      await page.addInitScript(() => {
+        new MutationObserver(() => {
+          const e = document.getElementById('error');
+          if (e && !e.hidden) console.log(`error ${e.textContent}`);
+        }).observe(document, { subtree: true, childList: true, attributes: true });
+        setInterval(() => {
+          const r = document.querySelector('#pad-buttons :first-child')?.getBoundingClientRect();
+          console.log(`told ${JSON.stringify({ ready: document.body?.dataset.ready !== undefined, silent: document.getElementById('sound')?.hidden === false, button: r?.width ? [r.x + r.width / 2, r.y + r.height / 2] : null })}`);
+        }, 50);
+      });
+      const errors: string[] = [];
+      let last: Told | null = null;
+      page.on('console', (m) => {
+        if (m.text().startsWith('told ')) last = JSON.parse(m.text().slice(5)) as Told;
+        else if (m.text().startsWith('error ')) errors.push(m.text());
+      });
+      const until = async (what: string, f: (t: Told) => boolean): Promise<Told> => {
+        for (const end = Date.now() + 60_000; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) if (last && f(last)) return last;
+        throw new Error(`not in a minute: ${what}; ${JSON.stringify(last)}`);
+      };
+      await page.goto(`${server.url}play/?machine=square`);
+      const { button } = await until('the game is open, and silent', (t) => t.ready && t.silent && t.button !== null);
+      await page.touchscreen.tap(...button!);
+      await until('it sounds', (t) => !t.silent);
+      assert.deepEqual(errors, []);
+    } finally {
+      await strict.close();
+    }
   });
 
   test('on a phone: the game stays in view above the panels that change it, with its buttons one press away, and what the person was at in a panel stays in sight', async () => {

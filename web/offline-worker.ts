@@ -86,13 +86,16 @@ async function shaOf(bytes: ArrayBuffer): Promise<string> {
 }
 
 // A file of a release: the kept one, or the site's, which is then kept if it is the release's.
-async function fileOf(version: string, path: string, request: Request | string): Promise<Response> {
+// It is asked for by its address, and never by the page's own request for it: Safari's engine gives no answer to a request for an
+// audio worklet's module that a service worker passes on.
+async function fileOf(version: string, path: string): Promise<Response> {
+  const address = `/at/${version}/${path}`;
   const list = await listOf(version);
   const sha = list?.app[path] ?? list?.parts[path];
-  if (!list || !sha) return fetch(request);
+  if (!list || !sha) return fetch(address);
   const here = await found(fileName(list, sha));
   if (here) return here;
-  const r = await fetch(request);
+  const r = await fetch(address);
   if (!r.ok) return r;
   const bytes = await r.arrayBuffer();
   if (await shaOf(bytes) === sha) await keep(fileName(list, sha), answerWith(bytes, r));
@@ -122,7 +125,7 @@ async function bringUpToDate(): Promise<void> {
   const before = await names();
   const missing = wanted.filter((p) => !before.has(nameOf(p)));
   await Promise.all(Array.from({ length: AT_ONCE }, async () => {
-    for (let p = missing.shift(); p !== undefined; p = missing.shift()) await fileOf(version!, p, `/at/${version}/${p}`).catch(() => null);
+    for (let p = missing.shift(); p !== undefined; p = missing.shift()) await fileOf(version!, p).catch(() => null);
   }));
   const here = await names();
   const has = (p: string) => here.has(nameOf(p));
@@ -196,7 +199,7 @@ scope.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   const file = /^\/at\/([^/]+)\/(.+)$/.exec(url.pathname);
-  if (file) e.respondWith(fileOf(file[1], file[2], e.request));
+  if (file) e.respondWith(fileOf(file[1], file[2]));
   else if (e.request.mode === 'navigate') {
     if (url.pathname === PLAY) e.respondWith(playPage(e));
     else if (!url.pathname.startsWith(PLAY)) e.respondWith(otherPage(e.request)); // under it are files to save
