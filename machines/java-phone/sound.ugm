@@ -254,7 +254,7 @@ extend java_phone {
     }
     // Times how loud the note is (14 bits), its channel (7 and 7) and its place (7).
     let much: u32 = (zext(n_loud[k], 32) * zext(c_loud[c], 32) >> 14) * zext(c_more[c], 32) * zext(s_loud[zext(c[6:4], 32)], 32) >> 14;
-    sum = sum + sar(sar(o * (level >> 13), 15) * much, 9);
+    sum = sum + sar(sar(o * (level >> 13), 15) * much, 8);
   }
   proc sound_samples(slot: u32) {
     if s_on[slot] == 0 { return; }
@@ -276,7 +276,7 @@ extend java_phone {
     let a: u32 = sext(half(p, k), 32);
     let b: u32 = k + 1 < heap[p + 1] ? sext(half(p, k + 1), 32) : 0;
     let v: u32 = a + sar((b - a) * zext(s_part[slot][31:17], 32), 15);
-    sum = sum + v * zext(s_loud[slot], 32) / 100;
+    sum = sum + sar(v * zext(s_loud[slot], 32) * 164, 14);
     let next: u64 = cat(k, s_part[slot]) + s_step[slot];
     s_at[slot] = next[63:32];
     s_part[slot] = next[31:0];

@@ -459,11 +459,13 @@ public class Display {
       repaint(d, 0, 0, WIDE, HIGH);
       return;
     }
-    if (what == TYPED) { d.typed((char) code); return; }
+    if (what == TYPED) { written = d.typed((char) code) && code >> 16 == 1; return; }
+    if (what == DOWN && written) { written = false; return; }
     if ((code == LEFT_SOFT || code == RIGHT_SOFT) && d.hasCommands()) { if (what == DOWN) soft(code); return; }
     if (what == DOWN) d.down(code); else if (what == AGAIN) d.again(code); else d.up(code);
   }
   static final int LEFT_SOFT = -6, RIGHT_SOFT = -7;
+  private static boolean written; // a key of the computer wrote a character, and the phone's key at its place is to do nothing
   private static void soft(int code) {
     if (menu != null) { if (code == LEFT_SOFT) pick(); else leaveMenu(); return; }
     Command[] all = current.left();
@@ -560,7 +562,7 @@ public abstract class Displayable {
   void down(int code) {}
   void again(int code) {}
   void up(int code) {}
-  void typed(char c) {}
+  boolean typed(char c) { return false; }
   void pressed(int x, int y) {}
   void moved(int x, int y) {}
   void released(int x, int y) {}
@@ -1015,7 +1017,7 @@ public class TextBox extends Screen {
   void page(Graphics g, int w) { field.show(g, 0, w, true); }
   void down(int code) { field.key(code); }
   void again(int code) { field.key(code); }
-  void typed(char c) { field.typed(c); }
+  boolean typed(char c) { return field.typed(c); }
   void idle() { field.settle(); }
 }
 
@@ -1083,7 +1085,7 @@ public class Form extends Screen {
     scroll(step * 20);
   }
   void again(int code) { if (code != -5) down(code); }
-  void typed(char c) { if (on != null) on.typed(c); }
+  boolean typed(char c) { return on != null && on.typed(c); }
   void idle() { if (on != null) on.settle(); }
   void touched(int x, int y) {
     int top = 0;
@@ -1142,7 +1144,7 @@ public abstract class Item {
   int place(int size, int w) { int a = layout & 3; return a == LAYOUT_RIGHT ? w - 4 - size : a == LAYOUT_CENTER ? (w - size) / 2 : 4; }
   boolean takes() { return !commands.isEmpty(); }
   boolean key(int code) { if (code == -5 && first != null) { of.act(first); return true; } return false; }
-  void typed(char c) {}
+  boolean typed(char c) { return false; }
   void settle() {}
   void leave() {}
   void entered(int from) {}
@@ -1479,11 +1481,12 @@ public class TextField extends Item {
     if (k == NUMERIC || k == DECIMAL) return c >= '0' && c <= '9' || c == '-' && caret == 0 || c == '.' && k == DECIMAL && text.toString().indexOf('.') < 0;
     return k != PHONENUMBER || c >= '0' && c <= '9' || "+*#".indexOf(c) >= 0;
   }
-  void typed(char c) {
-    if ((kind & UNEDITABLE) != 0) return;
+  boolean typed(char c) {
+    if ((kind & UNEDITABLE) != 0) return false;
     key = -1;
-    if (c == 8) { erase(); return; }
+    if (c == 8) { erase(); return true; }
     if (c >= ' ' && c != 127 && text.length() < most && allows(c)) { text.insert(caret++, c); altered(); }
+    return true;
   }
   private void erase() { if (caret > 0) { text.deleteCharAt(--caret); altered(); } }
   boolean key(int code) {

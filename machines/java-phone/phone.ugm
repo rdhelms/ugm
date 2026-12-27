@@ -145,7 +145,7 @@ component java_phone(
       let key: u5 = PHONE_KEY[k][4:0];
       if key != 31 { down = is == 1 ? down | (20'd1 << key) : down & ~(20'd1 << key); }
       let c: u8 = keys[73] == 1 || keys[74] == 1 ? PHONE_SHIFTED[k] : PHONE_TYPES[k];
-      if is == 1 && (c >= 32 || c == 8) { tell(4, zext(c, 28)); }
+      if is == 1 && (c >= 32 || c == 8) { tell(4, cat(11'd0, key != 31, 8'd0, c)); }
     }
     let all: u20 = down | zext(pad, 20);
     if all != told {
