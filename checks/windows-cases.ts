@@ -592,7 +592,8 @@ const memory: Sheet = {
     query();
     p.value('VirtualFree', pages, 0, 0x8000);
     query();
-    p.end('pages of memory');
+    // How far the memory that nothing holds goes on, which the last answer tells, depends on what else Windows put there.
+    p.end('pages of memory', (told) => told.map((b, i) => (i >= told.length - 16 && i < told.length - 12 ? 0 : b)));
     p.truth('IsBadReadPtr', 0, 1);
     p.truth('IsBadReadPtr', 'here', 4);
     p.truth('IsBadWritePtr', p.space(4), 4);
