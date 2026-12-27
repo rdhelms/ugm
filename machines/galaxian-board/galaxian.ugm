@@ -4,7 +4,8 @@
 //
 //   galaxian         the board with Galaxian's own sound circuit (galaxian_sound): Galaxian, Moon Cresta, UniWar S
 //   galaxian_konami  Konami's and Stern's boards, whose controls and sound go through two 8255 PPIs (machines/i8255), with
-//                    a second Z80 and two AY-3-8910 sound generators (machines/ay38910): Scramble, Super Cobra, Turtles
+//                    a second Z80 and two AY-3-8910 sound generators (machines/ay38910): Scramble, Super Cobra, Turtles; with
+//                    FROGGER = 1, Frogger's board, which has only one of them
 //
 // What else differs from game to game is content, in the storage `logic` (below): where in the processor's addresses each
 // thing is, what each output of the latches does, and how the picture's circuits were altered.
@@ -20,7 +21,7 @@
 //             ROM `maincpu`, from address 0 on; 2 RAM of 1 KiB, 3 RAM of 2 KiB; 4 the tile RAM (1 KiB); 5 the object RAM (256
 //             bytes); 6, 7, 8 a read gives the input bits 0..7, 8..15, 16..23 (IN0, IN1, IN2), a write goes to the latch 0, 1, 2; 9 a write
 //             goes to the latch 0, and a read gives 0xFF; 10 a write sets the sound's pitch, a read gives 0xFF; 11, 12 PPI 0, PPI 1; 13 PPI 0 where A8
-//             is 1 and PPI 1 where A9 is 1 (both, for a read: the AND of the two)
+//             is 1 and PPI 1 where A9 is 1 (both, for a read: the AND of the two); 14 PPI 0 where A13 is 1 and PPI 1 where A12 is 1
 //     32..55  what output n of latch k does, in byte 32 + 8k + n (a write sets output n to D0): 0 nothing (or a coin counter,
 //             a lamp or a coin lock, which this board does not describe); 1 enables the interrupt; 2 enables the stars; 3 and 4 flip
 //             the picture's x and y; 5, 6, 7 the graphics bank's bits 0, 1, 2; 8, 9, 10 the background's blue, red, green;
@@ -29,8 +30,11 @@
 //     56      the number of the address bit that is a latch output's lowest (3 bits from it on); 57 the same for the PPIs' (2 bits)
 //     58      the shots: 0 4 pixels long, white, and the last one yellow; 1 2 pixels long, all yellow; 2 as 0 but magenta in place of yellow
 //     59      the background: 0 black, with stars that move; 1 black, or blue while its blue is 1, with stars that
-//             blink; 2 its red, green and blue, without stars
-//     60      the graphics' numbers: 0 as they are; 1 Moon Cresta's bank; 2 Pisces's bank; 3 the bits that would flip a sprite are bits 7 and 6 of its number
+//             blink; 2 its red, green and blue, without stars; 3 dark blue in pixels 0..127 (128..255 with the x flip) and black in the others, without stars
+//     60      the graphics' numbers: 0 as they are; 1 Moon Cresta's bank; 2 Pisces's bank; 3 the bits that would flip a sprite are bits 7 and 6 of its number.
+//             Plus 4: the colour c of a tile or a sprite is taken for its bits 0, 2 and 1, the highest first. Plus 8: the object RAM's bytes for the
+//             columns' scroll and the sprites' y are taken with their two nibbles exchanged. Plus 16: the wires of the data bits 0 and 1 of the second bit plane's ROM
+//             are crossed
 //     61      1: the monitor's red shows the green of the tiles and sprites, its green their blue, and its blue their red
 //     62      how many times 256 bytes one bit plane of `gfx1` has: 8, 16 or 32
 //     63      for `galaxian`, the mixer of its sound circuit: 0 Galaxian's own, 1 Moon Cresta's; for `galaxian_konami`, the check
@@ -61,6 +65,9 @@
 //   second AY-3-8910, else with A5 = 1 writes it; A6 and A7 the same for the first; a read with A5 = 1 reads the second, with A7
 //   = 1 the first (both: the AND). The first one's port B gives a count of the 14.318181 MHz clock, divided by 4096 (bit 4),
 //   by 16384 (bits 6..5, 0 to 2 with its next bit), and by 40960 (bit 7).
+// - With FROGGER = 1 there is only the first AY-3-8910, whose port B has its bits 3 and 5 exchanged. The sound Z80's RAM is at 4000-43FF, where A15, A12, A11
+//   and A10 are not decoded; its ports: a write with A6 = 1 writes the AY-3-8910, else with A7 = 1 chooses its register; a read with A6 = 1 reads it.
+//   The wires of the data bits 0 and 1 of the first 2 KiB of its ROM are crossed.
 // - The check chip of The End and Scramble, a programmed logic chip at PPI 1's port C, as MAME describes it, which says that
 //   its logic is not exactly known. Each write to the PPI's port C or control word gives it the nibble at PC3..PC0, and
 //   PC7..PC4 read its answer. After the nibbles a, b and c (the last), its answer changes by c: 6 its highest bit is
@@ -143,6 +150,16 @@ component galaxian_core(TURNED: u1 = 0) {
     return logic[61] == 1 ? cat(g, l, r) : cat(r, g, l);
   }
 
+  fn exchanged(b: u8, nibbles: u1) -> u8 {
+    return nibbles == 1 ? cat(b[3:0], b[7:4]) : b;
+  }
+  fn crossed(b: u8, wires: u1) -> u8 {
+    return wires == 1 ? cat(b[7:2], b[0], b[1]) : b;
+  }
+  fn colour(c: u3) -> u3 {
+    return logic[60][2] == 1 ? cat(c[0], c[2:1]) : c;
+  }
+
   // The stars' register after n turns from 0.
   fn turned(n: u17) -> u17 {
     var s: u17 = 0;
@@ -196,23 +213,25 @@ component galaxian_core(TURNED: u1 = 0) {
     let half: u14 = cat(logic[62][5:0], 8'h00);
     let bank: u3 = functions[7:5];
     let numbers: u2 = logic[60][1:0];
+    let nibbles: u1 = logic[60][3];
     let ground: u24 = logic[59] == 2 ? cat(functions[9] == 1 ? 8'h55 : 8'h00, functions[10] == 1 ? 8'h47 : 8'h00, functions[8] == 1 ? 8'h55 : 8'h00)
       : logic[59] == 1 && functions[8] == 1 ? 24'h000056 : 24'h000000;
-    let stars: u1 = functions[2] == 1 && logic[59] != 2 && (logic[59] == 0 || blink != 2 || y[1] == 1);
+    let split: u1 = logic[59] == 3;
+    let stars: u1 = functions[2] == 1 && logic[59][1] == 0 && (logic[59] == 0 || blink != 2 || y[1] == 1);
     let mask: u6 = logic[59] == 0 || blink[1] == 1 ? 6'h3F : blink[0] == 0 ? 6'h20 : 6'h08;
     var s: u17 = turned(sum(logic[59] == 0 ? star_turns : 17'd0, cat(y, 9'd0)));
     for x9: u9 in 0..256 {
       let x: u8 = x9[7:0];
       let tx: u8 = flip_x == 1 ? 255 - x : x;
       let column: u8 = zext(tx[7:3], 8);
-      let ty: u8 = (flip_y == 1 ? 255 - y : y) + objects[column << 1];
+      let ty: u8 = (flip_y == 1 ? 255 - y : y) + exchanged(objects[column << 1], nibbles);
       let t: u8 = tiles[cat(ty[7:3], tx[7:3])];
       let number: u10 = numbers == 1 && bank[2] == 1 && t[7:6] == 2 ? cat(2'b01, bank[1:0], t[5:0]) : cat(1'b0, numbers == 2 ? bank[0] : 1'b0, t);
       let at: u14 = zext(cat(number, ty[2:0]), 14) & (half - 1);
-      let p: u2 = cat((gfx1[at] >> (7 - tx[2:0]))[0], (gfx1[at | half] >> (7 - tx[2:0]))[0]);
+      let p: u2 = cat((gfx1[at] >> (7 - tx[2:0]))[0], (crossed(gfx1[at | half], logic[60][4]) >> (7 - tx[2:0]))[0]);
       let s2: u17 = turn(s);
       if p != 0 {
-        pixel(x, y, lookup(cat(objects[(column << 1) + 1][2:0], p)));
+        pixel(x, y, lookup(cat(colour(objects[(column << 1) + 1][2:0]), p)));
       } else if stars == 1 && (x[3] ^ y[0]) == 1 {
         let left: u10 = zext(x, 10) * 3;
         let second: u24 = star(s2, mask, ground);
@@ -220,7 +239,7 @@ component galaxian_core(TURNED: u1 = 0) {
         dot(left + 1, y, second);
         dot(left + 2, y, second);
       } else {
-        pixel(x, y, ground);
+        pixel(x, y, split == 1 && x[7] == flip_x ? 24'h000047 : ground);
       }
       s = turn(s2);
     }
@@ -228,7 +247,7 @@ component galaxian_core(TURNED: u1 = 0) {
       let n: u3 = (7 - k)[2:0];
       let base: u8 = cat(3'b010, n, 2'b00);
       let what: u8 = objects[base + 1];
-      let top: u8 = 240 - objects[base] + (n < 3 ? 8'd1 : 8'd0);
+      let top: u8 = 240 - exchanged(objects[base], nibbles) + (n < 3 ? 8'd1 : 8'd0);
       let left: u8 = objects[base + 3] + 1;
       let sy: u8 = flip_y == 1 ? 240 - top : top;
       let sx: u8 = flip_x == 1 ? 240 - left : left;
@@ -241,10 +260,10 @@ component galaxian_core(TURNED: u1 = 0) {
         for i: u5 in 0..16 {
           let px: u4 = mirror == 1 ? 15 - i[3:0] : i[3:0];
           let at: u14 = zext(cat(number, py[3], px[3], py[2:0]), 14) & (half - 1);
-          let p: u2 = cat((gfx1[at] >> (7 - px[2:0]))[0], (gfx1[at | half] >> (7 - px[2:0]))[0]);
+          let p: u2 = cat((gfx1[at] >> (7 - px[2:0]))[0], (crossed(gfx1[at | half], logic[60][4]) >> (7 - px[2:0]))[0]);
           let x: u9 = zext(sx, 9) + zext(i, 9);
           if p != 0 && (flip_x == 1 ? x < 239 : x >= 17 && x < 256) {
-            pixel(x[7:0], y, lookup(cat(objects[base + 2][2:0], p)));
+            pixel(x[7:0], y, lookup(cat(colour(objects[base + 2][2:0]), p)));
           }
         }
       }
@@ -296,7 +315,7 @@ component galaxian_core(TURNED: u1 = 0) {
     cpu.nmi = nmi;
     cpu.clock_enable = 1;
     cpu.reset = 0;
-    ppi_select = access == 0 ? 2'b00 : here == 11 ? 2'b01 : here == 12 ? 2'b10 : here == 13 ? a[9:8] : 2'b00;
+    ppi_select = access == 0 ? 2'b00 : here == 11 ? 2'b01 : here == 12 ? 2'b10 : here == 13 ? a[9:8] : here == 14 ? cat(a[12], a[13]) : 2'b00;
     ppi_a = (a >> logic[57][3:0])[1:0];
     rd = cpu.rd;
     wr = cpu.wr;
@@ -565,7 +584,7 @@ component galaxian(TURNED: u1 = 0) {
   }
 }
 
-component galaxian_konami(TURNED: u1 = 0) {
+component galaxian_konami(TURNED: u1 = 0, FROGGER: u1 = 0) {
   in p1: u16;
   in p2: u16;
 
@@ -604,6 +623,7 @@ component galaxian_konami(TURNED: u1 = 0) {
   reg check_due: u1;       // PPI 1's port C or control word was written in the tick before
   reg check_write: u1;
 
+  wire at_ram: u1;         // the sound Z80's address is that of its RAM
   wire order: u8;          // what the main Z80 orders at PPI 1's port B, which floats high while it is an input
 
   comb {
@@ -637,24 +657,28 @@ component galaxian_konami(TURNED: u1 = 0) {
     sound_cpu.reset = 0;
     sound_cpu.nmi = 0;
     sound_cpu.int = sound_int;
-    sound_cpu.din = sound_cpu.iorq == 1 ? (io == 1 ? (a[5] == 1 ? psg2.dout : 8'hFF) & (a[7] == 1 ? psg1.dout : 8'hFF) : 8'hFF)
-      : a[15:13] == 0 ? audiocpu[a[12:0]] : a[15] == 1 && a[12] == 0 ? sound_ram[a[9:0]] : 8'h00;
+    let rom: u8 = audiocpu[a[12:0]];
+    at_ram = FROGGER == 1 ? a[14:13] == 2 : a[15] == 1 && a[12] == 0;
+    let reads1: u1 = FROGGER == 1 ? a[6] : a[7];
+    let reads2: u1 = FROGGER == 0 && a[5] == 1;
+    sound_cpu.din = sound_cpu.iorq == 1 ? (io == 1 ? (reads2 == 1 ? psg2.dout : 8'hFF) & (reads1 == 1 ? psg1.dout : 8'hFF) : 8'hFF)
+      : a[14:13] == 0 && (FROGGER == 1 || a[15] == 0) ? (FROGGER == 1 && a[12:11] == 0 ? cat(rom[7:2], rom[0], rom[1]) : rom) : at_ram == 1 ? sound_ram[a[9:0]] : 8'h00;
     psg1.clock = step;
     psg1.din = sound_cpu.data;
-    psg1.latch = io == 1 && sound_cpu.wr == 1 && a[6] == 1;
-    psg1.wr = io == 1 && sound_cpu.wr == 1 && a[7:6] == 2;
+    psg1.latch = io == 1 && sound_cpu.wr == 1 && (FROGGER == 1 ? a[7:6] == 2 : a[6] == 1);
+    psg1.wr = io == 1 && sound_cpu.wr == 1 && (FROGGER == 1 ? a[6] == 1 : a[7:6] == 2);
     psg1.pa_in = orders.pa_oe == 1 ? orders.pa : 8'hFF;
     let late: u1 = count >= 2560;
     let part: u13 = late == 1 ? count - 2560 : count;
-    psg1.pb_in = cat(late, part[11:10], part[8], 4'b1110);
+    psg1.pb_in = FROGGER == 1 ? cat(late, part[11], 1'b1, part[8], part[10], 3'b110) : cat(late, part[11:10], part[8], 4'b1110);
     psg2.clock = step;
     psg2.din = sound_cpu.data;
-    psg2.latch = io == 1 && sound_cpu.wr == 1 && a[4] == 1;
-    psg2.wr = io == 1 && sound_cpu.wr == 1 && a[5:4] == 2;
+    psg2.latch = FROGGER == 0 && io == 1 && sound_cpu.wr == 1 && a[4] == 1;
+    psg2.wr = FROGGER == 0 && io == 1 && sound_cpu.wr == 1 && a[5:4] == 2;
     psg2.pa_in = 0xFF;
     psg2.pb_in = 0xFF;
     let both: u17 = cat(psg1.level[15], psg1.level) + cat(psg2.level[15], psg2.level);
-    level = order[4] == 1 ? 16'h0000 : both[16:1];
+    level = order[4] == 1 ? 16'h0000 : FROGGER == 1 ? psg1.level : both[16:1];
   }
 
   tick {
@@ -663,7 +687,7 @@ component galaxian_konami(TURNED: u1 = 0) {
       count = count == 5119 ? 13'd0 : count + 1;
     }
     let a: u16 = sound_cpu.addr;
-    if sound_cpu.mreq == 1 && sound_cpu.wr == 1 && a[15] == 1 && a[12] == 0 {
+    if sound_cpu.mreq == 1 && sound_cpu.wr == 1 && at_ram == 1 {
       sound_ram[a[9:0]] = sound_cpu.data;
     }
     if sound_cpu.iorq == 1 && sound_cpu.m1 == 1 {

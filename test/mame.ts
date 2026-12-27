@@ -101,6 +101,7 @@ export async function gatedClosure(starts: string[], revision = MAME_REVISION): 
 // The sources (paths under src/mame) whose drivers the checks run. All are in one MAME, so that it is built once.
 export const BOARD_SOURCES = [ // one a line, so that git can merge branches that each add one
   'apple/mac128',
+  'atari/asteroid',
   'atari/centiped',
   'atlus/cave',
   'capcom/1942',
@@ -143,6 +144,7 @@ export const BOARD_SOURCES = [ // one a line, so that git can merge branches tha
   'konami/trackfld',
   'konami/yiear',
   'midw8080/8080bw',
+  'midw8080/mw8080bw',
   'midway/astrocde',
   'midway/gridlee',
   'midway/mcr',

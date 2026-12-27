@@ -3,7 +3,7 @@
 
 import type { Game } from '../checks/arcade-boards.ts';
 
-const ROM = 1, RAM_1K = 2, RAM_2K = 3, TILES = 4, OBJECTS = 5, IN0 = 6, IN1 = 7, IN2 = 8, LATCH = 9, PITCH = 10, PPI0 = 11, PPI1 = 12, BOTH_PPIS = 13;
+const ROM = 1, RAM_1K = 2, RAM_2K = 3, TILES = 4, OBJECTS = 5, IN0 = 6, IN1 = 7, IN2 = 8, LATCH = 9, PITCH = 10, PPI0 = 11, PPI1 = 12, BOTH_PPIS = 13, BOTH_PPIS_HIGH = 14;
 const F = { none: 0, irq: 1, stars: 2, flipX: 3, flipY: 4, bank0: 5, bank1: 6, bank2: 7, blue: 8, red: 9, green: 10 };
 const LFO = [12, 13, 14, 15];
 const SOUND = [16, 17, 18, 19, 20, 21, 22, 23];
@@ -27,6 +27,10 @@ const MAPS: Record<string, Wiring> = {
     latches: [[F.red, F.irq, F.flipY, F.flipX, F.green, F.blue, F.none, F.none]], latchBit: 3, ppiBit: 4,
   },
 };
+MAPS.frogger = {
+  pages: [[0, Array(8).fill(ROM)], [0x8000, [RAM_2K]], [0xa800, [TILES, OBJECTS, LATCH]], [0xc000, Array(8).fill(BOTH_PPIS_HIGH)]],
+  latches: [[F.none, F.none, F.irq, F.flipY, F.flipX, F.none, F.none, F.none]], latchBit: 2, ppiBit: 1,
+};
 MAPS.eagle = MAPS.mooncrst;
 MAPS.scramble = MAPS.theend;
 
@@ -34,7 +38,7 @@ MAPS.scramble = MAPS.theend;
 const PICTURE: Record<string, [number, number, number]> = {
   init_galaxian: [0, 0, 0], init_nolock: [0, 0, 0], init_azurian: [1, 0, 0], init_mooncrsu: [0, 0, 1], init_pisces: [0, 0, 2],
   init_scobra: [1, 1, 0], init_calipso: [1, 1, 3], init_turtles: [0, 2, 0],
-  init_theend: [2, 0, 0], init_scramble: [1, 1, 0], init_atlantis: [1, 1, 0],
+  init_theend: [2, 0, 0], init_scramble: [1, 1, 0], init_atlantis: [1, 1, 0], init_quaak: [0, 3, 4], init_frogger: [0, 3, 28],
 };
 
 // Logic byte 63: the mixer, or on Konami's boards the check chip, whose answer the input descriptions of The End and

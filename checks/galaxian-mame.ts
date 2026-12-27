@@ -36,11 +36,15 @@ function placesOf(all: Sets, set: string): Places {
   return { logic, at, output };
 }
 // A read here keeps the watchdog, which the board does not describe, from resetting MAME's: the page of the pitch, or the one after the latch's.
-const watchdog = (p: Places): string => hex(p.at(10) >= 0 ? p.at(10) : p.at(9) + 0x800);
+const watchdog = (p: Places): string => hex(p.at(10) >= 0 ? p.at(10) : p.at(14) >= 0 ? 0x8800 : p.at(9) + 0x800);
 const ramOf = (p: Places): number => (p.at(3) >= 0 ? p.at(3) : p.at(2));
 // Register a of PPI k, on Konami's boards; where one page has both PPIs, bit 8 + k of the address chooses it.
-const hasPpis = (p: Places): boolean => p.at(11) >= 0 || p.at(13) >= 0;
-const ppiOf = (p: Places, k: number, a: number): string => hex((p.at(11) >= 0 ? p.at(11 + k) : p.at(13) + (0x100 << k)) + (a << p.logic[57]));
+const hasPpis = (p: Places): boolean => p.at(11) >= 0 || p.at(13) >= 0 || p.at(14) >= 0;
+const ppiOf = (p: Places, k: number, a: number): string => hex((p.at(11) >= 0 ? p.at(11 + k) : p.at(13) >= 0 ? p.at(13) + (0x100 << k) : p.at(14) + (0x2000 >> k)) + (a << p.logic[57]));
+// The sound Z80's RAM and the first AY-3-8910's ports, and a program of it as its ROMs hold it: Frogger's board crosses the wires of the bits 0 and 1 of the first 2 KiB.
+const frogger = (set: GameSet): boolean => set.root.includes('FROGGER = 1');
+const soundPlaces = (set: GameSet): { ram: number; choose: string; data: string } => (frogger(set) ? { ram: 0x4000, choose: '0x80', data: '0x40' } : { ram: 0x8000, choose: '0x40', data: '0x80' });
+const inRoms = (set: GameSet, program: Uint8Array): Uint8Array => (frogger(set) ? program.map((b, i) => (i < 0x800 ? (b & 0xfc) | ((b & 1) << 1) | ((b >> 1) & 1) : b)) : program);
 
 // Fills the tile RAM, enables the interrupt, and in each vertical blank writes the next bytes at the next addresses, up to
 // an address of 0, and copies 128 bytes from the next place of a pool to the object RAM. The writes come first, since MAME counts
@@ -118,7 +122,7 @@ done    ld e, (hl)
     at += 4;
   }
   if (at > rom.length) throw new Error(`${set}: the program has ${at} bytes, more than the ROM's ${rom.length}`);
-  return { name: `pictures, ${set}`, set, storages: { maincpu: rom, gfx1: gfx, proms: Uint8Array.from({ length: 32 }, () => r(256)), audiocpu: new Uint8Array(extent(s, 'audiocpu')).fill(0xc7, 0, 1) }, frames, held: [] };
+  return { name: `pictures, ${set}`, set, storages: { maincpu: rom, gfx1: gfx, proms: Uint8Array.from({ length: 32 }, () => r(256)), audiocpu: inRoms(s, new Uint8Array(extent(s, 'audiocpu')).fill(0xc7, 0, 1)) }, frames, held: [] };
 }
 
 // The processors' side of the board: in each vertical blank the Z80 records what it reads at an address of every 1 KiB, as
@@ -193,19 +197,20 @@ ${konami ? `        inc iyl
 table   dw ${reads.map(hex).join(', ')}
 `).subarray(0, 0x200));
   const sound = new Uint8Array(extent(s, 'audiocpu'));
+  const { ram: soundRam, choose, data } = soundPlaces(s);
   sound.set(z80(`
         org 0
         di
-        ld sp, 0x83f0
-        ld hl, 0x8000
+        ld sp, ${hex(soundRam + 0x3f0)}
+        ld hl, ${hex(soundRam)}
         im 1
         ei
 wait    halt
         jr wait
         org 0x38
         ld a, 14
-        out (0x40), a
-        in a, (0x80)
+        out (${choose}), a
+        in a, (${data})
         ld (hl), a
         inc hl
         ld a, 0x55
@@ -231,29 +236,30 @@ wait    halt
         ei
         ret
 `).subarray(0, sound.length));
-  return { name: `the bus, ${set}`, set, storages: { maincpu: rom, audiocpu: sound }, frames, held: Array.from({ length: frames }, () => [0, 1].map(() => r(65536))) };
+  return { name: `the bus, ${set}`, set, storages: { maincpu: rom, audiocpu: inRoms(s, sound) }, frames, held: Array.from({ length: frames }, () => [0, 1].map(() => r(65536))) };
 }
 
 // The sound Z80's count of its own time: it records the first AY-3-8910's port B again and again.
 function countRun(all: Sets, set: string, frames: number): BoardRun {
   const sound = new Uint8Array(extent(setOf(all, set), 'audiocpu'));
+  const { ram, choose, data } = soundPlaces(setOf(all, set));
   sound.set(z80(`
         org 0
         di
-        ld hl, 0x8000
+        ld hl, ${hex(ram)}
         ld a, 15
-        out (0x40), a
-next    in a, (0x80)
+        out (${choose}), a
+next    in a, (${data})
         ld (hl), a
         inc hl
         ld b, 23
 wait    djnz wait
         ld a, h
-        cp 0x84
+        cp ${hex((ram >> 8) + 4)}
         jr nz, next
 stop    jr stop
 `).subarray(0, sound.length));
-  return { name: `the sound Z80's count, ${set}`, set, storages: { maincpu: z80(`        org 0\nstop    ld a, (${watchdog(placesOf(all, set))})\n        jr stop\n`).slice(0, extent(setOf(all, set), 'maincpu')), audiocpu: sound }, frames, held: [] };
+  return { name: `the sound Z80's count, ${set}`, set, storages: { maincpu: z80(`        org 0\nstop    ld a, (${watchdog(placesOf(all, set))})\n        jr stop\n`).slice(0, extent(setOf(all, set), 'maincpu')), audiocpu: inRoms(setOf(all, set), sound) }, frames, held: [] };
 }
 
 // The check chip of The End and Scramble: gives it every three nibbles in turn, and its lowest bit once more through the PPI's
@@ -327,7 +333,7 @@ export const GALAXIAN: BoardCheck = {
     const from = ramOf(placesOf(all, set.name));
     return [
       { storage: 'board.ram', bytes: 1, cpu: ':maincpu', from, to: from + (konami(set) ? 0x7ff : 0x3ff) },
-      ...(konami(set) ? [{ storage: 'sound_ram', bytes: 1 as const, cpu: ':audiocpu', from: 0x8000, to: 0x83ff }] : []),
+      ...(konami(set) ? [{ storage: 'sound_ram', bytes: 1 as const, cpu: ':audiocpu', from: soundPlaces(set).ram, to: soundPlaces(set).ram + 0x3ff }] : []),
     ];
   },
   runs: (all) => [
@@ -338,6 +344,9 @@ export const GALAXIAN: BoardCheck = {
     ...['theend', 'scramble'].map((set, k) => pictureRun(all, set, 20 + k, 60)),
     ...['theend', 'scramble', 'amidars'].map((set, k) => busRun(all, set, 22 + k, 40)),
     checkChipRun(all, 'scramble', 30),
+    ...['frogger', 'froggert'].map((set, k) => pictureRun(all, set, 26 + k, 60)),
+    ...['frogger', 'froggert'].map((set, k) => busRun(all, set, 28 + k, 40)),
+    countRun(all, 'frogger', 10),
   ],
   seen: [
     { pictures: '8dc6dfd52f226876a00c41c6bf3d3bb915dac75c956e20159fd945c1cc5332f0', memory: 'ce2c4925ee414949eeeb70d89e5b7f517b40e24d2c9a5b92110122f1cdf4034f' },
@@ -361,6 +370,11 @@ export const GALAXIAN: BoardCheck = {
     { pictures: '64a66df5b61351caf40bbe1c7beb9bfd091d9966f26038a5543be90ad2640676', memory: 'd8a15c6b2ef488f3ea7d6ac8ba1a6eb97aaaee155364cae92d5b2eefe9edf301' },
     { pictures: '64a66df5b61351caf40bbe1c7beb9bfd091d9966f26038a5543be90ad2640676', memory: '4f474dfa01f781824a92744ff2aeb96a5c189e184b735f85f67446173108236c' },
     { pictures: '2b13ad472815b2317c55b6cd9070a9343919c7443f4312c0c95b53011f3fd7e8', memory: '61fead5f7cab8b4712d62a8b42232f562a45da4a0c3eefcde7f7c68831f8965d' },
+    { pictures: '734e5b365557de35f36fad2ea09c06c01900bb8ce6ab26504700ae93e13a4c65', memory: '8c005651a5e1088fe3d6650f7deef6271fba7013a65c096f924d03d5d738f9ea' },
+    { pictures: '52d9fd8efe07561d785fef073a8bfbc6371de8cc9dc1e548a3477ca811f368e1', memory: 'ef1d63292db60d3aef6762ebabc8da90d372a83df323c15828b21774180a6314' },
+    { pictures: '0833415def6cc390b3ba0017819f065ac8bdd261a008945ccfc551f624a49e6e', memory: '7d0ae655a81bd3c640f3b08546b3cc64e89984a182ee5eeb298460eba5e5ad29' },
+    { pictures: '0833415def6cc390b3ba0017819f065ac8bdd261a008945ccfc551f624a49e6e', memory: '5e5173e5e4e9178352fe490839053e29ea6006b0b92837b8949e8472542f3288' },
+    { pictures: '22fe695a6e81a62405bfaa200114e0c7dacc3566bdde30e88d3e3bbef5ada0bb', memory: '393012eba72ceabcababd5835e8a13da0d7a30e2921104f6048097cf91b9d6c7' },
   ],
 };
 
