@@ -6,8 +6,8 @@
 # that need no browser and rerun no check), and the gate jobs run the gate's other tests, each job on its own runner
 # and each one part of them: every test whose measured cost in test/costs.json is below test/part.ts's GATE_SECONDS.
 # The full run, each night and when run by hand, is the test jobs, which run every test that does not measure speed,
-# each job one part of them (the long evidence runs among them); and the measured job, which runs the tests that measure
-# speed (UGM_PART=measured) alone on its runner, so that no other test slows them or waits for them.
+# each job one part of them (the long evidence runs among them); and the measured jobs, which run the tests that measure
+# speed (UGM_PART=measured:i/n), each alone on its runner, so that no other test slows them or waits for them.
 #
 # What runs after a change is what depends on it. Every job that runs tests keeps each run of a check (test/kept.ts) and
 # each pass of a test file (test/run.ts) in the shared store of kept runs (the corpus job), with the content of every
@@ -21,7 +21,9 @@
 # checkedClaims). The site deploys once the quick job has passed and the site is built; a job that fails still fails the
 # run, on main as on any branch. A commit is checked once: when main receives a commit that a run on another branch has
 # already checked, main deploys the site that run built, and a push to another branch leaves its commit to a full run of
-# the same commit that was started by hand, whose tests hold all of the gate's. So one fault fails one run.
+# the same commit that was started by hand, whose tests hold all of the gate's. So one fault fails one run. When main
+# receives a merge whose files are exactly those of the merged branch, which a run on that branch has checked, main
+# deploys the site that run built at once, and its own run then only adds to the stores what the next runs start from.
 name: checks
 
 # Every night the full run of main from scratch, whatever runs are kept, whose site deploys while its commit is still
@@ -54,15 +56,17 @@ jobs:
   # On a push to a branch other than main: the id of a full run of the same commit, started by hand, that has passed or has
   # not ended yet, if one exists, which makes every check of the push's own run needless.
   # On a push to main: the id of a run of this workflow for the same commit that passed and built the site, if one exists
-  # (the run of a push that left its commit to a full run built none); and the ids of the
-  # runs of the pull request that the commit merged, whose kept runs main's jobs start from too (kept-restore), so that
-  # main runs only what the merge itself changed. Only runs of this repository's own branches are taken, never a
-  # fork's. Skipped, and every other job with it, for a pull request that the runs of its branch check.
+  # (the run of a push that left its commit to a full run built none); as `site`, the id of such a run for the same commit
+  # or, when the commit merged a branch and holds exactly the files of the branch's last commit, for that one; and the
+  # ids of the runs of the pull request that the commit merged, whose kept runs main's jobs start from too
+  # (kept-restore), so that main runs only what the merge itself changed. Only runs of this repository's own branches are
+  # taken, never a fork's. Skipped, and every other job with it, for a pull request that the runs of its branch check.
   checked:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.find.outputs.run || steps.full.outputs.run }}
+      site: ${{ steps.find.outputs.site }}
       merged: ${{ steps.find.outputs.merged }}
     steps:
       - id: full
@@ -84,13 +88,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run=
-          for passed in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow checks --commit "$GITHUB_SHA" --status success --json databaseId --jq '.[].databaseId'); do
-            site=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$passed/artifacts?name=site" --jq '[.artifacts[] | select(.expired | not)] | length')
-            if [ "$site" != 0 ]; then run=$passed; break; fi
-          done
+          # The newest run that passed for a commit and built the site.
+          built() {
+            for passed in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow checks --commit "$1" --status success --json databaseId --jq '.[].databaseId'); do
+              sites=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$passed/artifacts?name=site" --jq '[.artifacts[] | select(.expired | not)] | length')
+              if [ "$sites" != 0 ]; then echo "$passed"; break; fi
+            done
+          }
+          tree() { gh api "repos/$GITHUB_REPOSITORY/git/commits/$1" --jq .tree.sha; }
+          run=$(built "$GITHUB_SHA")
+          site=$run
           echo "run=$run" >> "$GITHUB_OUTPUT"
-          if [ -n "$run" ]; then echo "::notice::Commit already checked by run $run; deploying its site."; fi
           head=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
             --jq '[.[] | select(.head.repo.full_name == env.GITHUB_REPOSITORY)][0].head.sha // empty' || true)
           if [ -n "$head" ]; then
@@ -98,7 +106,10 @@ jobs:
               --json databaseId,event --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch") | .databaseId] | join(" ")')
             echo "merged=$merged" >> "$GITHUB_OUTPUT"
             echo "::notice::The merged branch's runs: ${merged:-none}."
+            if [ -z "$site" ] && [ "$(tree "$GITHUB_SHA")" = "$(tree "$head")" ]; then site=$(built "$head"); fi
           fi
+          echo "site=$site" >> "$GITHUB_OUTPUT"
+          if [ -n "$site" ]; then echo "::notice::Run $site has checked these files; deploying the site it built."; fi
 
   # The quick check.
   quick:
@@ -359,10 +370,11 @@ jobs:
 
   # The MAME that the full run's tests compare boards with (test/mame.ts), built before them where the cache lacks it:
   # once, alone on its runner and untraced, since the build takes longer than a test job may. When it cannot be built,
-  # the tests run all the same, and those that need it say why it could not.
+  # the tests run all the same, and those that need it say why it could not. A branch can read main's caches and not
+  # another branch's, so every push to main builds it too where main's cache lacks it, and no branch has to.
   mame:
     needs: checked
-    if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -374,12 +386,16 @@ jobs:
       - if: steps.mame-board.outputs.cache-hit != 'true'
         run: node test/mame.ts build
 
-  # The full run's tests that measure speed.
+  # The full run's tests that measure speed: part i of n of them in each job (UGM_PART=measured:i/n).
   measured:
     needs: checked
     if: needs.checked.outputs.run == '' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - *checkout
       - *setup-node
@@ -394,10 +410,10 @@ jobs:
       - *kept-restore
       - *kept-merged
       - *corpus-before
-      # `npm test`, running only the tests that measure speed.
+      # `npm test`, running only the tests of this part of those that measure speed.
       - run: npm test
         env:
-          UGM_PART: measured
+          UGM_PART: measured:${{ matrix.part }}/2
       - *corpus-new
       - *corpus-upload
 
@@ -413,6 +429,8 @@ jobs:
   #
   # Main's store of fetched files is gigabytes, and GitHub drops the caches used longest ago once a repository's exceed
   # 10 GB together, so no branch saves a copy of it: a few would drop main's, and every job would fetch every file again.
+  # Two copies of main's would drop nearly all the other caches, the built MAME among them, so main deletes the copies
+  # that its new one replaces.
   # The store of kept runs is small. It keeps the newest 4 runs of each check and of each lane of a test file, and no
   # pass older than 14 days, and it is also uploaded with the run, for main's run to start from once the branch is merged.
   corpus:
@@ -420,6 +438,8 @@ jobs:
     if: ${{ !cancelled() && needs.checked.result == 'success' && needs.checked.outputs.run == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      actions: write # to delete the replaced copies
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -471,13 +491,26 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .cache/fetch
-          key: corpus-${{ github.ref == 'refs/heads/main' && 'main' || format('branch-{0}', github.ref) }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: &corpus-key corpus-${{ github.ref == 'refs/heads/main' && 'main' || format('branch-{0}', github.ref) }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # Saving gives no error when it fails, so the older copies go only once the new one is listed.
+      - if: steps.new.outputs.fetched != '0' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SAVED: *corpus-key
+        run: |
+          copies=$(gh api "repos/$GITHUB_REPOSITORY/actions/caches?key=corpus-main-&ref=$GITHUB_REF&sort=created_at&direction=desc&per_page=100" --jq '.actions_caches[] | "\(.id) \(.key)"')
+          if ! grep -q " $SAVED$" <<< "$copies"; then echo "::warning::The new copy of the fetched files was not saved, so the older ones stay."; exit 0; fi
+          # Those that are listed after the new one are older; a newer one is another run's.
+          sed "1,/ $SAVED$/d" <<< "$copies" | while read -r id key; do
+            echo "Deleting $key, which $SAVED replaces."
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" || echo "::warning::$key was not deleted."
+          done
 
   # The site, built once every check of the run has ended, from the stores as the corpus job saved them, so that each
   # claim names the runs that proved it on this commit's code and files, this run's among them.
   site:
     needs: [checked, corpus]
-    if: ${{ !cancelled() && needs.checked.outputs.run == '' && needs.corpus.result == 'success' }}
+    if: ${{ !cancelled() && needs.checked.outputs.run == '' && needs.checked.outputs.site == '' && needs.corpus.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -536,7 +569,7 @@ jobs:
         with:
           name: site
           path: dist
-          run-id: ${{ needs.checked.outputs.run || github.run_id }}
+          run-id: ${{ needs.checked.outputs.site || github.run_id }}
           github-token: ${{ github.token }}
       - if: env.DEPLOY == 'true'
         uses: cloudflare/wrangler-action@v3
@@ -584,16 +617,23 @@ jobs:
           command: deploy --config rooms/wrangler.jsonc
 
   # main: deploy to https://ugm.daventry.io once the quick job passes and the site is built, after a push or the full
-  # run, or without them when an earlier run already checked this commit.
+  # run.
   deploy:
     needs: [checked, quick, site]
-    if: >-
-      !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
-      ((needs.quick.result == 'success' && needs.site.result == 'success') || (needs.quick.result == 'skipped' && needs.checked.outputs.run != ''))
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.quick.result == 'success' && needs.site.result == 'success' }}
     runs-on: ubuntu-latest
-    concurrency:
+    concurrency: &deploy-main
       group: deploy-${{ github.ref }}
       cancel-in-progress: true
-    env:
+    env: &deploy-token
       HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+    steps: *deploy
+
+  # main, when an earlier run already checked these files and built their site: deploy that site at once.
+  deploy-checked:
+    needs: checked
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.checked.outputs.site != ''
+    runs-on: ubuntu-latest
+    concurrency: *deploy-main
+    env: *deploy-token
     steps: *deploy

@@ -28,6 +28,17 @@ test('what processes read is found from their system calls, in the order they ma
   assert.deepEqual([...inputsOf([[missing(1, 'late'), write(2, 'late'), read(3, 'late')].join('\n')], all)], [['/r/late', 'absent']]);
   // The last call of a process that was killed in it.
   for (const cut of ['2.0 openat(AT_FDCWD</r>, "b" <detached ...>', '2.0 ???()                 = ?']) assert.deepEqual([...inputsOf([`${missing(1, 'a')}\n${cut}`], all)], [['/r/a', 'absent']]);
+  for (const cut of ['2.0 unlink("/r/b") = ? <unavailable>', '2.0 openat(AT_FDCWD</r>, "b", O_RDWR|O_CREAT, 0600) = ? <unavailable>']) assert.deepEqual([...inputsOf([`${missing(1, 'a')}\n${cut}`], all)], [['/r/a', 'absent']]);
+  // A relative path whose directory a later call gives, before which the process moved to no other.
+  const start = '1.0 access("f", R_OK) = -1 ENOENT (No such file or directory)';
+  assert.deepEqual([...inputsOf([`${start}\n${missing(2, '/elsewhere')}`], all)], [['/r/f', 'absent']]);
+  for (const move of ['chdir("/r/d") = 0', 'fchdir(3</r/d>) = 0']) assert.match(String(inputsOf([`${start}\n2.0 ${move}\n${missing(3, '/elsewhere')}`], all)), /no known directory/);
+  assert.deepEqual([...inputsOf([`1.0 fchdir(3</r/d>) = 0\n2.0 access("f", R_OK) = -1 ENOENT (No such file or directory)`], all)], [['/r/d/f', 'absent']]);
+  // What a link names is no file that was read or written, and the link was written.
+  for (const link of ['symlink("t", "/r/l")', 'symlinkat("t", AT_FDCWD</r>, "l")']) assert.deepEqual([...inputsOf([`1.0 ${link} = 0\n${missing(2, 'l')}\n${missing(3, 't')}`], all)], [['/r/t', 'absent']]);
+  // The same call made again and again counts once, at its first time, whichever process made that.
+  assert.deepEqual([...inputsOf([`${missing(4, 'late')}\n${missing(5, 'late')}`, write(3, 'late'), missing(2, 'late')], all)], [['/r/late', 'absent']]);
+  assert.deepEqual([...inputsOf([`${missing(4, 'late')}\n${missing(5, 'late')}`, write(3, 'late')], all)], []);
   // What cannot be told: a relative path whose directory no call gives, a line that is no call, a call cut short.
   assert.match(String(inputsOf(['1.0 access("f", R_OK) = -1 ENOENT (No such file or directory)'], all)), /no known directory/);
   assert.deepEqual([...inputsOf([`${missing(1, 'a')}\n2.0 access("f", R_OK) = -1 ENOENT (No such file or directory)`], all)], [['/r/a', 'absent'], ['/r/f', 'absent']]);
@@ -125,7 +136,7 @@ test('the lanes of a file hold each of its tests once, and a file that takes lon
   assert.equal(lanesOf('long.test.ts', null, 3, files).lanes, 3);
   assert.equal(lanesOf('long.test.ts', null, 100, files).lanes, Math.ceil((12 * 10 + 7 * 66 + 30) / LANE_SECONDS));
   assert.equal(lanesOf('long.test.ts', 'quick', 3, files).lanes, 1); // its others alone
-  assert.equal(lanesOf('long.test.ts', 'measured', 3, files).lanes, 1);
+  assert.equal(lanesOf('long.test.ts', selectedPart('measured:1/2'), 3, files).lanes, 1);
   assert.equal(lanesOf('short.test.ts', null, 3, files).lanes, 1);
   assert.equal(lanesOf('unnamed.test.ts', null, 3, files).lanes, 1);
   for (const spec of [undefined, 'quick', '2/3', 'gate:1/2']) {

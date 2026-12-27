@@ -35,9 +35,8 @@ export type Pass = { setting: string; inputs: [path: string, seen: Seen, state: 
 // gives what a rerun would (kept.ts); the kept pictures, each named by all that it depends on (web/pictures.ts); and the
 // tests' locks (part.ts).
 const SETTLED = ['node_modules', '.cache/fetch', '.cache/served', '.cache/kept', '.cache/pictures', '.cache/test-locks'].map((p) => join(root, p));
-// The most that the traces of one run may take, in bytes: they are read into memory, and a test that builds a program as
-// large as MAME makes gigabytes.
-const TRACES = 256 * 2 ** 20;
+// The most that the trace of one process or thread may take, in bytes: each is read into memory by itself.
+const TRACE = 256 * 2 ** 20;
 // Where load.ts finds the directories that each description takes its sources from (writeUses).
 const USES = '.cache/uses';
 const under = (dir: string, path: string): boolean => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
@@ -100,7 +99,7 @@ export function unserved(tap: string): string[] | null {
 async function main(): Promise<void> {
   const { UGM_AFFECTED: affected, ...environment } = process.env;
   const parts = (affected ?? process.env.UGM_PART ?? '').split(',').map((part) => ({ part, selected: selectedPart(part) }));
-  const measured = parts.some((p) => p.selected === 'measured');
+  const measured = parts.some((p) => p.selected !== null && p.selected !== 'quick' && p.selected.set === 'measured');
   if (measured && parts.length > 1) throw new Error('the tests that measure speed run with no other part');
   const wanted = process.argv.slice(2).map((f) => f.split(/[\\/]/).at(-1));
   const files = readdirSync(join(root, 'test')).filter((f) => f.endsWith('.test.ts') && (wanted.length === 0 || wanted.includes(f))).sort();
@@ -140,8 +139,9 @@ async function main(): Promise<void> {
   // What a traced process and those it started read (inputs.ts), or the reason that it cannot be told.
   const read = (dir: string): Map<string, Seen> | string => {
     const traces = readdirSync(dir).map((f) => join(dir, f));
-    const size = traces.reduce((n, f) => n + statSync(f).size, 0);
-    return size > TRACES ? `its processes made ${Math.round(size / 2 ** 20)} MiB of system calls` : inputsOf(traces.map((f) => readFileSync(f, 'utf8')), isInput);
+    const largest = Math.max(...traces.map((f) => statSync(f).size));
+    if (largest > TRACE) return `one of its processes made ${Math.round(largest / 2 ** 20)} MiB of system calls`;
+    return inputsOf((function* () { for (const f of traces) yield readFileSync(f, 'utf8'); })(), isInput);
   };
   const totals = new Map<string, number>();
   const failures: string[] = [];

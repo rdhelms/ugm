@@ -2,9 +2,9 @@
 // check every push (the gate) from those that run only in the full run (each night, and when run by hand).
 //
 // With UGM_PART set to "quick", only the tests of the quick check run; with it set to "gate:i/n", only part i of n of
-// the rest of the gate; with it set to "i/n", only part i of n of every test (the full run); with it set to "measured",
-// only the tests that measure speed (measuredTest), which belong to no numbered part, so that they wait for no other
-// test and keep no other test waiting; without it, every test runs. CI checks each push and pull request by the gate
+// the rest of the gate; with it set to "i/n", only part i of n of every test (the full run); with it set to
+// "measured:i/n", only part i of n of the tests that measure speed (measuredTest), which belong to no other part, so that
+// they wait for no other test and keep no other test waiting; without it, every test runs. CI checks each push and pull request by the gate
 // alone: its quick job runs the quick check and its gate jobs the parts of the rest of the gate. The full run, which
 // CI makes each night and when run by hand, runs every numbered part and the tests that measure speed.
 //
@@ -76,17 +76,16 @@ function placement(costs: Costs, n: number): Map<string, number> {
   return out;
 }
 
-// The part that this process runs: null for every test, "measured" for the tests that measure speed (measuredTest),
-// "quick" for the tests of the quick check, part i of n of the gate's other tests (gate: true), or part i of n of every
-// test that does not measure speed (gate: false).
-export function selectedPart(spec: string | undefined): { part: number; of: number; gate: boolean } | 'measured' | 'quick' | null {
+// The part that this process runs: null for every test, "quick" for the tests of the quick check, or part i of n of a
+// set of tests: the gate's other tests (gate), the tests that measure speed (measured), or every other test (full).
+export function selectedPart(spec: string | undefined): { part: number; of: number; set: 'full' | 'gate' | 'measured' } | 'quick' | null {
   if (spec === undefined || spec === '') return null;
-  if (spec === 'measured' || spec === 'quick') return spec;
-  const m = /^(gate:)?(\d+)\/(\d+)$/.exec(spec);
+  if (spec === 'quick') return spec;
+  const m = /^(?:(gate|measured):)?(\d+)\/(\d+)$/.exec(spec);
   const part = Number(m?.[2]);
   const of = Number(m?.[3]);
-  if (!m || of < 1 || part < 1 || part > of) throw new Error(`UGM_PART is "${spec}", neither "measured", "quick", "i/n" nor "gate:i/n" with 1 <= i <= n`);
-  return { part, of, gate: m[1] !== undefined };
+  if (!m || of < 1 || part < 1 || part > of) throw new Error(`UGM_PART is "${spec}", neither "quick", "i/n", "gate:i/n" nor "measured:i/n" with 1 <= i <= n`);
+  return { part, of, set: (m[1] as 'gate' | 'measured' | undefined) ?? 'full' };
 }
 
 // Whether a test of the given name and kind is in the quick check (above), given the measured costs.
@@ -109,10 +108,9 @@ export type Kind = 'quick' | 'measured' | 'parts';
 // tests of the gate that are not in the quick check, which a job of its own runs.
 export function inPart(name: string, kind: Kind, selected: ReturnType<typeof selectedPart>, costs: Costs = COSTS): boolean {
   if (selected === null) return true;
-  if (selected === 'measured') return kind === 'measured';
   if (selected === 'quick') return inQuick(name, kind, costs);
-  if (kind === 'measured') return false;
-  if (!selected.gate) return partOf(name, selected.of, costs) === selected.part;
+  if ((kind === 'measured') !== (selected.set === 'measured')) return false;
+  if (selected.set !== 'gate') return partOf(name, selected.of, costs) === selected.part;
   return inGate(name, kind, costs) && !inQuick(name, kind, costs) && partOf(name, selected.of, costs === COSTS ? GATE_COSTS : gateCosts(costs)) === selected.part;
 }
 
@@ -128,7 +126,7 @@ export const LANE_SECONDS = 60;
 // How many lanes, `most` at most, the tests of a file that the part `selected` holds are divided into, and how long they
 // take together by the measured costs. The tests that costs.json does not name are divided evenly over the parts.
 export function lanesOf(file: string, selected: ReturnType<typeof selectedPart>, most: number, files: FileCosts = FILES): { lanes: number; seconds: number } {
-  if (selected === 'measured') return { lanes: 1, seconds: 0 };
+  if (selected !== null && selected !== 'quick' && selected.set === 'measured') return { lanes: 1, seconds: 0 };
   const parts = selected === null || selected === 'quick' ? 1 : selected.of;
   const seconds = Object.values(costsInPart(file, selected, files)).reduce((a, b) => a + b, 0) + (files[file]?.others ?? 0) / parts;
   return { lanes: Math.max(1, Math.min(most, Math.ceil(seconds / LANE_SECONDS))), seconds };
