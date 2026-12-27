@@ -17,6 +17,8 @@
 // A lens that `indexes` another draws each number as the element it picks: a colour, or a picture drawn the same way;
 // the numbers of a lens that indexes none are drawn in the colours the editor paints them with.
 // A lens that is `one_per` another shows each of its elements beside a picture of that lens's element.
+// A lens that `indexes` one that says in symbols what each of its elements is (an enum that is `one_per` it) says that of the
+// value that it paints with, and starts with a value that is not the same as the first.
 // Each change is reported with the path of the number or symbol changed (lens.ts `Path`).
 
 import { noteName, noteOf, REST, valueAt, withValueAt, type Layout, type Lens, type Path, type Value } from '../src/lens.ts';
@@ -28,8 +30,12 @@ let audio: AudioContext | null = null; // made at the first note that a roll pla
 
 // Another lens of the same machine and the value it shows now, for `indexes` and `one_per`.
 export type Related = (name: string) => { lens: Lens; value: Value } | null;
+// What each element of a lens is, in the symbols of another lens that is `one_per` it, or null when none says.
+export type Meanings = (name: string) => readonly string[] | null;
 
 type Choice = { value: Value; label: string; colour: number; short: string; picture: (() => HTMLCanvasElement) | null; rgb: string | null };
+// Whether a value holds more than one number or symbol, such as a picture that is not of one colour.
+const varied = (v: Value): boolean => new Set(JSON.stringify(v).match(/[^[\]{},]+/g)).size > 1;
 
 // The shortest beginning of each label that no other label begins with (the whole label when there is none).
 function shortLabels(labels: string[]): string[] {
@@ -146,8 +152,10 @@ function paint(e: HTMLElement, choice: Choice | undefined, numeric: boolean): vo
 // Renders an editor of `value`, the value that `lens` shows; `base` is the value before any edit, and parts that
 // differ from it are marked. `set` is called with the path and new value of each number or symbol the person changes.
 // `pages` keeps, between renderings, the page shown of each paged array, the element chosen in each sheet, and the
-// value chosen to paint each grid with. `related` gives the other lenses that `indexes` and `one_per` name.
-export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path, v: Value) => void, pages: Map<string, number>, related: Related = () => null): HTMLElement {
+// value chosen to paint each grid with. `related` gives the other lenses that `indexes` and `one_per` name, and `meanings` says what
+// the elements of a lens are.
+export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path, v: Value) => void, pages: Map<string, number>, related: Related = () => null, meanings: Meanings = () => null): HTMLElement {
+  const means = lens.indexes ? meanings(lens.indexes) : null;
   let current = value;
   const root = el('div', 'lens-view');
   const drawer = makeDrawer((name) => (name === lens.name ? { lens, value: current } : related(name)));
@@ -321,7 +329,8 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
       if (JSON.stringify(at) === JSON.stringify(path) && typeof p[path.length] === 'number') thumbs[p[path.length] as number]?.draw();
     });
     strip.append(...thumbs.map((t) => t.b));
-    choose(Math.min(l.array - 1, pages.get(key) ?? 0));
+    // It opens on the first element that shows something.
+    choose(Math.min(l.array - 1, pages.get(key) ?? Math.max(0, (valueAt(current, path) as Value[]).findIndex(varied))));
     box.append(strip, editor);
     return box;
   };
@@ -451,22 +460,30 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
   // names. With `picked`, a value is not chosen to paint with but given to it.
   const brushesOf = (palette: Choice[], path: Path, picked: ((i: number) => void) | null = null) => {
     const numeric = typeof palette[0].value === 'number';
+    const all = el('div', 'lens-brushes');
     const box = el('div', 'lens-palette');
+    const says = el('p', 'lens-says');
+    says.setAttribute('aria-live', 'polite');
+    says.hidden = means === null;
+    const meaning = (i: number): string => (i >= 0 && means?.[palette[i].value as number] ? `: ${means[palette[i].value as number]}` : '');
+    const usual = numeric && palette.length > 1 ? Math.max(1, means?.findIndex((m) => m !== means[0]) ?? 1) : 0;
     box.setAttribute('role', 'radiogroup');
     box.setAttribute('aria-label', picked ? 'Choose' : 'Paint with');
     const key = `${JSON.stringify(path.filter((p) => typeof p === 'string'))} brush`;
-    let brush = picked ? palette.findIndex((c) => c.value === valueAt(current, path)) : Math.min(palette.length - 1, pages.get(key) ?? (numeric && palette.length > 1 ? 1 : 0));
+    let brush = picked ? palette.findIndex((c) => c.value === valueAt(current, path)) : Math.min(palette.length - 1, pages.get(key) ?? usual);
+    const say = () => { says.textContent = brush < 0 ? '' : `${picked ? 'Chosen' : 'Paint with'} ${palette[brush].label}${meaning(brush)}`; };
     const choose = (i: number) => {
       brush = i;
       if (!picked) pages.set(key, i);
       buttons.forEach((x, k) => x.setAttribute('aria-checked', String(k === i)));
+      say();
     };
     const buttons = palette.map((c, i) => {
       const b = el('button', c.picture || c.rgb ? 'lens-brush pictured' : 'lens-brush');
       b.type = 'button';
       b.setAttribute('role', 'radio');
       b.dataset.value = String(c.value);
-      b.title = c.label;
+      b.title = c.label + meaning(i);
       const sw = el('span', 'lens-swatch');
       paint(sw, c, numeric);
       if (c.picture) sw.append(copyOf(c.picture(), 'lens-picture'));
@@ -479,7 +496,9 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
       return b;
     });
     box.append(...buttons);
-    return { box, choose, chosen: () => brush };
+    say();
+    all.append(box, says);
+    return { box: all, choose, chosen: () => brush };
   };
 
   const button = (text: string, label: string, click: () => void): HTMLButtonElement => {
@@ -544,7 +563,8 @@ export function lensView(lens: Lens, value: Value, base: Value, set: (path: Path
       for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) drawCell(r, c);
     };
     const show = () => {
-      where.textContent = `column ${at.c}, row ${at.r}: ${valueOf(at.r, at.c)}`;
+      const v = valueOf(at.r, at.c);
+      where.textContent = `column ${at.c}, row ${at.r}: ${v}${means?.[v as number] ? `, ${means[v as number]}` : ''}`;
       view.setAttribute('aria-label', `${lens.name} ${path.join(' ')}, ${where.textContent}. Arrow keys move, Enter paints.`);
     };
     const put = (r: number, c: number) => {

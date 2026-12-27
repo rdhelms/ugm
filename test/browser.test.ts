@@ -168,6 +168,8 @@ function comesTo(page: Page): Page {
     const act = acts[name].bind(page);
     acts[name] = async (selector, ...rest) => {
       await come(selector);
+      // The lenses of a game are buttons when they are few, and a list when they are many (app.ts, onContents).
+      if (selector === '#lens' && await page.isHidden('#lens-choice')) return page.locator('#lens-chips button').getByText(String(rest[0]), { exact: true }).click();
       return act(selector, ...rest);
     };
   }
@@ -2010,11 +2012,11 @@ describe('playing', () => {
     // A copy to edit is come to with its code, though its lenses open above it.
     await page.locator('#make-panel > summary').tap();
     await page.locator('#make-copy').tap();
-    await page.waitForSelector('#work-name');
+    await page.waitForSelector('#work-run');
     await ready(page);
     // Its lenses take the height that they need once the copy runs, and the browser then moves the page by as much.
     await page.waitForFunction(() => {
-      const [name, game] = ['work-name', 'game'].map((id) => document.getElementById(id)!.getBoundingClientRect());
+      const [name, game] = ['work-run', 'game'].map((id) => document.getElementById(id)!.getBoundingClientRect());
       return name.top >= game.bottom && name.bottom <= innerHeight;
     });
     // Held sideways, the game is beside its panels, and its buttons take the whole window.
@@ -3388,7 +3390,7 @@ describe('making a new game in the browser', () => {
       await board.focus();
       for (let i = c0; i !== c; i += Math.sign(c - c0)) await page.keyboard.press(c > c0 ? 'ArrowRight' : 'ArrowLeft');
       for (let i = r0; i !== r; i += Math.sign(r - r0)) await page.keyboard.press(r > r0 ? 'ArrowDown' : 'ArrowUp');
-      assert.equal(await place.textContent(), `column ${c}, row ${r}: ${value}`);
+      assert.equal((await place.textContent())!.split(', ').slice(0, 2).join(', '), `column ${c}, row ${r}: ${value}`);
     };
     await board.scrollIntoViewIfNeeded();
     await page.click('.lens-board .lens-brush[data-value="11"]');
@@ -3399,6 +3401,8 @@ describe('making a new game in the browser', () => {
     await page.click('.lens-board .lens-brush[data-value="16"]');
     await drag([8, 9], [3, 7]);
     await holds(3, 7, 16);
+    assert.equal(await page.textContent('.lens-board .lens-says'), 'Paint with 16: treasure');
+    assert.equal(await place.textContent(), 'column 3, row 7: 16, treasure');
     await holds(6, 8, 16);
     await holds(8, 9, 16);
     await holds(9, 9, 0);
@@ -3582,6 +3586,66 @@ describe('making a new game in the browser', () => {
     assert.ok(title['e04848'] > 0 && title['ffffff'] === undefined, JSON.stringify(title));
     await theirs.goto(`${server.url}play/`);
     await theirs.waitForSelector('.shelf .card:has(h3:text-is("My game from Hop"))');
+    assert.deepEqual(theirErrors, []);
+    await other.close();
+  });
+
+  test('starts a game on its level, names it, and gives it by a link that plays it as it is, and that says why when it can\'t', async () => {
+    const context = await browser.newContext({ viewport: { width: 1400, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] });
+    const page = await context.newPage();
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await page.goto(`${server.url}play/?new=hop`);
+    await page.waitForURL(/\?work=[0-9a-f]{16}$/);
+    await ready(page);
+    await page.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    // It opens on the level, to paint with the first tile that is not empty; its code is there for whoever looks for it.
+    assert.equal(await page.textContent('#lens-chips [aria-pressed="true"]'), 'level');
+    assert.equal(await page.textContent('#lens-editor .lens-says'), 'Paint with 2: solid');
+    assert.equal(await page.$eval('#make-panel', (p) => (p as HTMLDetailsElement).open), false);
+    await page.click('#lens-editor .lens-brush[data-value="8"]');
+    await page.click('#lens-editor .lens-cell[data-path="2.0"]');
+    // The tiles open on one that shows a picture.
+    await page.click('#lens-chips [data-lens="tiles"]');
+    assert.equal(await page.getAttribute('#lens-editor .lens-thumb[aria-checked="true"]', 'data-index'), '1');
+    const block = await pixelAt(page, 0, 16);
+    await page.click('#tested button');
+    await page.fill('#work-name', 'Robot “Hill” 🎩');
+    await page.press('#work-name', 'Enter');
+    await page.click('#work-share');
+    await page.waitForSelector('#work-link');
+    const link = await page.inputValue('#work-link');
+    await page.waitForFunction(() => document.getElementById('work-said')!.textContent!.startsWith('The link is copied.'));
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), link);
+    assert.ok(link.length < 2000, `${link.length} characters`);
+    // The library shows the game by its picture.
+    await page.click('a.back');
+    await page.waitForFunction(() => (document.querySelector('#your-work .card canvas') as HTMLCanvasElement | null)?.width === 160);
+    assert.deepEqual(errors, []);
+    await context.close();
+
+    const other = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+    const theirs = await other.newPage();
+    const theirErrors: string[] = [];
+    theirs.on('pageerror', (e) => theirErrors.push(e.message));
+    await theirs.goto(link);
+    await ready(theirs);
+    assert.match(theirs.url(), /\/play\/\?work=[0-9a-f]{16}$/);
+    assert.equal(await theirs.textContent('#name'), 'Robot “Hill” 🎩');
+    assert.match((await theirs.textContent('#tested'))!, /^Someone made this game/);
+    assert.ok(await theirs.isVisible('#view-play'));
+    await theirs.waitForFunction(() => Number(document.getElementById('status')!.dataset.tick) > 3 * 27258);
+    assert.deepEqual(await pixelAt(theirs, 0, 16), block);
+    // Opened again, the link goes on with the same game.
+    await theirs.goto(link);
+    await ready(theirs);
+    await theirs.goto(`${server.url}play/`);
+    await theirs.waitForSelector('#your-work');
+    assert.deepEqual(await theirs.$$eval('#your-work .card', (all) => all.map((c) => c.querySelector('.kicker')!.textContent)), ['From a link']);
+    await theirs.goto('about:blank'); // so that the link loads the page, and does not only change the open page's address
+    await theirs.goto(link.slice(0, -30));
+    await theirs.waitForSelector('#error');
+    assert.match((await theirs.textContent('#error'))!, /^The game in this link can’t be played: it is damaged/);
     assert.deepEqual(theirErrors, []);
     await other.close();
   });
