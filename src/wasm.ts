@@ -61,9 +61,10 @@ const INLINE_SIZE = 40; // the largest routine (in statements and expression nod
 // The largest routine written in place of its one call. A larger one stays a function of its own, so that no function
 // of the module grows past what an engine compiles in bounded memory (a browser's worker has less than Node).
 const ONCE_SIZE = 3000;
-// A function that has this many bytes calls every routine from there on and writes none in place, for the same reason: a
-// large body that calls small routines in hundreds of places would become ten times as large.
-const FULL = 150_000;
+// A body whose expanded size is more than CROWDED calls the small routines whose expanded size is more than FEW, for the
+// same reason: with them in place, a body that calls them in hundreds of places would become many times as large.
+const CROWDED = 35000;
+const FEW = 20;
 // The largest tick body written into the loop that runs the machine. A larger one is called, for the same reason. It is
 // more than ONCE_SIZE because each tick runs every body: calling two bodies of 3,000 to 6,000 cost the SNES 5% of its speed.
 const TICK_SIZE = 10000;
@@ -136,6 +137,7 @@ class Generator {
   private hoisted = new Map<I.Expr, number[]>();
   private retTo: object | null = null; // the block that a return leaves, in a routine written in place of its call
   private readonly inlined = new Set<I.Routine>(); // the routines being written in place, which do not write themselves
+  private crowded = false; // whether the body being written is of more than CROWDED
   private readonly loops: PathLoop[] = []; // the loops that have paths
   private nextPath = 0; // the address of the table that gives, for each path, the next path of its place (0: none)
   private often = 0; // the global that holds how often steps start at a place before a path is made for it
@@ -446,7 +448,9 @@ class Generator {
     });
     for (let i = r.params.length; i < r.locals.length; i++) this.localIdx[i] = this.b.locs(kindOf(r.locals[i]));
     this.current = r;
+    this.crowded = this.expanded(r) > CROWDED;
     this.block(r.body, ret);
+    this.crowded = false;
     if (ret !== null) this.zero(kindOf(ret));
     this.m.define(f, this.b);
   }
@@ -830,6 +834,12 @@ class Generator {
     });
   }
 
+  // Whether the body being written takes a routine in place that is written in place of its calls. It depends on the Design
+  // alone, so that each module of a Design (wasmProgramFor) has its tables and its tests in the same places.
+  private takes(r: I.Routine): boolean {
+    return !this.inlined.has(r) && (!this.crowded || this.expanded(r) <= FEW || bodySize(r.body) > INLINE_SIZE);
+  }
+
   // Writes a routine in place of a call of it: its arguments into new locals, then its body in a block that its
   // returns leave (with the value, for a fn). Every local that the body may read before writing it is set to 0 first,
   // as at a call.
@@ -943,7 +953,7 @@ class Generator {
       }
       case 'proc': {
         const r = this.d.procs[s.proc];
-        if (this.inlineProc[s.proc] && !this.inlined.has(r) && b.code.length < FULL) { this.inline(r, s.args, null, false); return; }
+        if (this.inlineProc[s.proc] && this.takes(r)) { this.inline(r, s.args, null, false); return; }
         s.args.forEach((x, i) => this.exprAs(x, kindOf(r.params[i])));
         b.call(this.procF[s.proc]);
         return;
@@ -1539,7 +1549,7 @@ class Generator {
       case 'call': {
         const r = this.d.fns[e.fn];
         if (r.sameAs) { this.instruction(INSTRUCTIONS.get(r.sameAs)!, e.args); return; }
-        if (this.inlineFn[e.fn] && !this.inlined.has(r) && b.code.length < FULL) { this.inline(r, e.args, fnWidth(r), this.raw || this.a.pure[e.fn]); return; }
+        if (this.inlineFn[e.fn] && this.takes(r)) { this.inline(r, e.args, fnWidth(r), this.raw || this.a.pure[e.fn]); return; }
         e.args.forEach((x, i) => this.exprAs(x, kindOf(r.params[i])));
         if (this.tabled[e.fn]) { this.lookup(e.fn, r); return; }
         b.call(this.fnF[e.fn]);
