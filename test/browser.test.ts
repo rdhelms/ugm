@@ -692,6 +692,30 @@ describe('the browser host', () => {
     await context.close();
   });
 
+  test('the words that a game shows are text beside its picture once the person asks, are said to a screen reader, and show again when the game is opened again', async () => {
+    const context = await browser.newContext();
+    const words = ['HI 00000', 'SPARKFALL', 'CATCH THE SPARKS', 'MIND THE STONES', 'PRESS START'];
+    const told = (page: Page) => page.waitForFunction((words) => {
+      const lines = [...document.querySelectorAll('#telling-text p')].map((p) => p.textContent);
+      return JSON.stringify(lines) === JSON.stringify(words);
+    }, words);
+    let page = await openApp(context, '?machine=sparkfall');
+    assert.equal(await page.isHidden('#telling'), true);
+    await page.click('#telling-toggle');
+    await told(page);
+    await page.waitForFunction((words) => document.getElementById('telling-new')!.textContent === words.join('\n'), words);
+    // The game's own keys stay the game's while its words have the focus.
+    await page.focus('#telling-text');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => [...document.querySelectorAll('#telling-text p')].at(-1)?.textContent !== 'PRESS START');
+    await page.close();
+    page = await openApp(context, '?machine=sparkfall');
+    await page.waitForSelector('#telling-text p');
+    await page.click('#telling-toggle');
+    assert.equal(await page.isHidden('#telling'), true);
+    await context.close();
+  });
+
   // The games are built from machines/kit's components; chip8 runs a program the person supplies.
   for (const [machine, root] of [['sparkfall', 'sparkfall'], ['glide', 'glide'], ['hollow', 'hollow'], ['chip8', 'chip8_vip']]) {
     test(`opens ${machine} from the repository at its lowest level, ${root}, and runs it on the fastest tier, WebAssembly`, async () => {
@@ -2214,6 +2238,9 @@ describe('playing', () => {
       box.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertLineBreak', cancelable: true, bubbles: true }));
     });
     assert.deepEqual(await screenRows(page, 'hi ther'), ['hi ther', 'hi ther', '_']);
+    // What a story says is text too, from the start, as large as the page's own.
+    await page.waitForFunction(() => [...document.querySelectorAll('#telling-text p')].map((p) => p.textContent).join() === 'hi ther,hi ther');
+    assert.ok(await page.$eval('#telling-text', (e) => parseFloat(getComputedStyle(e).fontSize)) >= 16);
     await context.close();
   });
 

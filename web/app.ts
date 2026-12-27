@@ -7,6 +7,7 @@ import * as store from './store.ts';
 import { el, inView, make } from './dom.ts';
 import { Numbers } from './numbers.ts';
 import { firstData, joinDiscs, type Named } from './cue.ts';
+import { Telling } from './telling.ts';
 import { Words } from './words.ts';
 import { Paint } from './paint.ts';
 import { Tune } from './tune.ts';
@@ -92,6 +93,8 @@ const keyOf = {
   touch: (o: Place & { root: string }) => within(o, `touch/${parseRoot(o.root).name}`),
   // What a press of each control does in a game, where the person chose it (controls.ts, Press).
   presses: (o: Place & { root: string }) => within(o, `presses/${parseRoot(o.root).name}`),
+  // Whether the page shows the words of a game's picture as text (telling.ts), where the person chose it.
+  telling: (o: Place & { root: string }) => within(o, `telling/${parseRoot(o.root).name}`),
   states: (o: Place, design: string) => within(o, `state/${design}/`),
   // What a medium held before it was made anew, by its SHA-256, for the save states that were made with it.
   before: (o: Place, sha: string) => within(o, `before/${sha}`),
@@ -277,7 +280,8 @@ async function onOpened(info: HostInfo, root: string, design: string, tier: stri
   el('run-with').dataset.tier = tier;
   el('info').textContent = JSON.stringify(info, (_, v) => (typeof v === 'bigint' ? Number(v) : v), 2);
   buildScreens(info);
-  el('sight-panel').hidden = info.video.length === 0;
+  el('sight-panel').hidden = el('telling-toggle').hidden = info.video.length === 0;
+  telling.show(info.video.length > 0 && (await store.get<boolean>(keyOf.telling(o)) ?? toldInWords(o)));
   // What a description without a video output does is seen in its state.
   if (info.video.length === 0) openPanel('state-panel');
   buildPointers(info);
@@ -483,6 +487,16 @@ function draw(f: Shown | null): void {
   ctx.putImageData(new ImageData(seen as Uint8ClampedArray<ArrayBuffer>, f.width, f.height), 0, 0);
 }
 
+// The words of the first video's picture, as text.
+const telling = new Telling(() => (opened && shown.get(opened.info.video[0]?.name)?.frame) ?? null, () => post({ t: 'letters', of: opens }), () => refit());
+const toldInWords = (o: Opened): boolean => setups !== null && setupOfRoot(setups, o.root, o.game?.setup ?? setupChosen)?.toldInWords === true;
+el('telling-toggle').onclick = () => {
+  if (!opened) return;
+  const on = !telling.on;
+  overPanels(() => telling.show(on));
+  void store.put(keyOf.telling(opened), on);
+};
+
 // How the person sees every game, kept in this browser. Whoever has their device show less motion has flashing softened until
 // they say otherwise.
 function setSeeing(how: Seeing): void {
@@ -623,6 +637,8 @@ function fitScreens(): void {
   const box = el('screens');
   const canvases = [...box.querySelectorAll('canvas')];
   if (canvases.length === 0) return;
+  // The words of a wide picture are below it, and those of any other are beside it (style.css, .telling-on).
+  box.parentElement!.classList.toggle('wide', canvases.length > 1 || (canvases[0].width * Number(canvases[0].dataset.across)) / (canvases[0].height * Number(canvases[0].dataset.down)) >= 2);
   const gap = parseFloat(getComputedStyle(box).columnGap) || 0;
   const width = (box.clientWidth - gap * (canvases.length - 1)) / canvases.length;
   const height = parseFloat(getComputedStyle(box).maxHeight) || window.innerHeight;
@@ -789,6 +805,9 @@ worker.onmessage = (e: MessageEvent<FromRunner>) => {
       return tune.told(m);
     case 'worded':
       return words.found(m.count, m.list);
+    case 'letters':
+      if (m.of === opens) telling.letters(m.memories);
+      return;
     case 'texts':
       return words.listed(m.id, m.count, m.list);
     case 'checked':
@@ -2156,7 +2175,7 @@ let byTab = false;
 window.addEventListener('pointerdown', () => { byTab = false; }, true);
 // A part of the page that scrolls has the keys that scroll it, in the same way.
 const pressesControl = (e: KeyboardEvent): boolean => byTab && e.target instanceof Element && (['Enter', 'NumpadEnter', 'Space'].includes(e.code) ? e.target.matches('button, a[href], summary, label')
-  : /^(Arrow.*|Page.*|Home|End)$/.test(e.code) && e.target.matches('.scroll, pre'));
+  : /^(Arrow.*|Page.*|Home|End)$/.test(e.code) && e.target.matches('.scroll, pre, .telling-text'));
 // A label that is a button (dom.ts) is pressed as one.
 document.addEventListener('keydown', (e) => {
   if (e.repeat || !['Enter', ' '].includes(e.key) || !(e.target instanceof HTMLLabelElement)) return;
@@ -2170,6 +2189,7 @@ window.addEventListener('keydown', (e) => {
   if (typing(e.target) || pressesControl(e)) return;
   // A key typed with Control, Alt or Meta is a shortcut of the browser, not a character; with AltGr, a character.
   const shortcut = (e.ctrlKey || e.altKey || e.metaKey) && !e.getModifierState('AltGraph');
+  if (shortcut && e.code === 'KeyC' && telling.selected) return; // copies what the person selected of the game's words
   if (!controls?.keyDown(e.code, shortcut ? '' : e.key)) return;
   e.preventDefault();
   leaveGamepad();

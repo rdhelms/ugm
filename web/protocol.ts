@@ -1,6 +1,7 @@
 // The messages between the page (app.ts) and the worker that runs the Session (runner.ts).
 
 import type { Alphabet, Form, Found, HostInfo, Lenses, Look, Mod, Recording, Source, Text, WordPlace } from '../src/index.ts';
+import type { MemoryBytes } from '../src/letters.ts';
 import type { Heard } from '../src/heard.ts';
 import type { Box } from '../src/pixels.ts';
 import type { Edge, Reason } from '../src/condition.ts';
@@ -111,6 +112,8 @@ export type ToRunner =
   // Looks for words in all that the running machine keeps (src/words.ts), `known` being an alphabet found already, and
   // answers with 'worded'.
   | { t: 'words'; words: string; known: Alphabet | null }
+  // Asks for what the machine keeps now, in which its letters may be (src/letters.ts), and answers with 'letters'.
+  | { t: 'letters'; of: number }
   // Asks for the texts in the memory of a place that are written in its alphabet and hold `holding`, and answers with 'texts'.
   | { t: 'texts'; id: number; place: WordPlace; holding: string }
   // Painting on the picture (web/painter.ts). 'paint' pauses the machine and finds which colours the pixels of a box of the
@@ -292,6 +295,8 @@ export type FromRunner =
   | { t: 'patched'; bytes: { target: string; offset: number; base: number; value: number }[]; prints: Record<string, string>; text: Changed | null }
   // count: the places found; list: the first of them (at most PLACES_LISTED).
   | { t: 'worded'; count: number; list: WordsView[] }
+  // of: the opening that was asked about.
+  | { t: 'letters'; of: number; memories: MemoryBytes[] }
   // count: how many texts there are; list: those nearest to the place (at most TEXTS_LISTED).
   | { t: 'texts'; id: number; count: number; list: Text[] }
   // done: how much of the pixels, or of the colours, is found, from 0 to 1.
