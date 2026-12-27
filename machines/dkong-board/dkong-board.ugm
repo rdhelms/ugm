@@ -1,0 +1,520 @@
+// Nintendo's arcade boards of Donkey Kong, 1981, and with JR = 1 of Donkey Kong Junior, 1982: a Z80 (machines/z80), an Intel 8257 that copies the sprites (machines/i8257), tiles and 128 sprites, and an 8035
+// (Fujitsu's MB8884, machines/i8048) that plays its sounds through a converter, beside circuits of their own for the hero's steps and jumps (machines/sound-circuit).
+//
+// Derived from MAME's dkong.cpp, dkong_v.cpp, dkong_a.cpp and dkong.h (BSD-3-Clause, revision mame0270); see about.json derivedFrom.
+//
+// - Time: one tick is one cycle of the Z80 and the 8257, 3.072 MHz, and two pixels. A line has 192 ticks, and a frame 264 lines, of which 16 to 239 are shown, 256 pixels each. The sound processor's crystal has 6 MHz, 25 of its
+//   machine cycles in a line.
+// - The Z80's addresses: 0000-4FFF (JR: 0000-5FFF) the ROM `maincpu`; 6000-6BFF (JR: 6000-6FFF) RAM; 7000-73FF the sprites, two sets; 7400-77FF the tiles' numbers; 7800-780F the 8257; a read of 7C00, 7C80, 7D00 and 7D80 gives the
+//   controls of player 1 and of player 2, the other controls, and the DIP switches. Bit 6 at 7D00 is 1 while bit 4 of the sound processor's port 2 is 0; on JR it is always 1. Reads of other addresses give 0.
+// - Writes: 7C00 the order to the sound processor; bit 0 of the value at 7D00-7D07 the sound signals 0 to 7; 7D80 interrupts the sound processor while the value is not 0; bit 0 at 7D82 turns the
+//   picture around, at 7D83 chooses the second set of sprites, at 7D84 lets the start of the vertical blank give an NMI, which holds until it is 0, at 7D85 asks the 8257 for its channels 0 and 1, at 7D86 and 7D87 is bit 0 and bit 1 of the
+//   colours' bank. JR has further ones: bit 0 at 7C80 the tiles' bank, at 7C81 a sound signal, and at 7D81 the sound of a fall.
+// - The 8257 copies through a latch: channel 0 reads memory into it, and channel 1 writes it to memory.
+// - Tiles: 32 x 32 of 8 x 8 pixels of 2 bits, in the ROM `tiles`. The colour of each is that of its column in its four rows, in the ROM `proms` from 200 on.
+// - A sprite has 4 bytes: y from below; bits 6..0 the number, bit 7 the flip in y; bits 3..0 the colour, bit 6 the number's bit 7, bit 7 the flip in x; x. Each has 16 x 16 pixels of 2 bits, of which 0 is not drawn; the later is in
+//   front. A line shows no more than the first 16 that reach it. One that crosses an edge comes back at the other side.
+// - Colours: the ROM `proms` has 256 of 4 bits, the lower ones, and from 100 on the higher ones: bits 1..0 blue, 4..2 green, 7..5 red, 1 for dark. The first of each 4 is black. The levels are those of the resistors and the monitor's
+//   inverter, and then, as MAME has it, the brightness is spread so that the game's brightest colour has 228 of 255. The board computes them in the first 512 ticks.
+// - The sound processor: `soundcpu`, 4 KiB, is its program. Its port 1 is the converter's 8 bits; bit 7 of port 2 at 0 lets the converter's sound fade in 0.1 s. Its T0 and T1 are 0 while the sound signals 5 and 4 are 1. On Donkey Kong's board it reads
+//   the order's 4 bits, inverted, while bit 6 of its port 2 is 1, else a byte of the 2 KiB in `soundcpu` from 1000 on, in the page of port 2's bits 2..0; bit 5 of port 2 reads as 0 while the sound signal 3 is 1. On JR it
+//   reads the order's 5 bits; of port 2 bits 6, 5 and 4 read as 0 while 7C81's signal, the sound signals 3 and 6 are 1.
+//
+// Not described: the watchdog, the coin counters, and the board's TKG-02 form, whose colours differ.
+
+// The circuits that make Donkey Kong's sounds, at 48000 samples a second: signal 0 is a step, 1 a jump, 2 a stomp.
+component dkong_sound {
+  in step: u1;
+  in signals: u3;
+  in converter: u8;
+  in held: u1;               // the converter's sound does not fade
+  out level: u16;            // two's complement
+
+  reg walk_control: u32;     // capacitors: at the control inputs of the 555s
+  reg jump_control: u32;
+  reg jump_gate: u32;        // of how loud the jump and the stomp are
+  reg stomp_gate: u32;
+  reg fade: u32 = CIRCUIT_VOLT;
+  reg shifter: u24;
+  reg shifter_samples: u4;
+  reg noise: u1;
+  reg count: u3;             // the noise's rises
+
+  inst walk_swing: circuit_inverter_oscillator(PART = 2080391, PART_BEYOND = 2288375, SHARE = 3904515724);
+  inst walk_timer: circuit_555(CHARGE = 36485621, DISCHARGE = 99259820);
+  inst walk_pulse: circuit_pulse(PART_0 = 1726703, PART_1 = 1844141, PART_2 = 4100677, PART_3 = 4831342, DIVIDED_0 = 2735647959, DIVIDED_1 = 2921746460, DIVIDED_2 = 590779036, DIVIDED_3 = 696104327, HELD_0 = 4754330, HELD_1 = 5765211);
+  inst walk_edge: circuit_high_pass(PART = 1699483);
+  inst jump_swing: circuit_inverter_oscillator(PART = 1506108, PART_BEYOND = 1514321, SHARE = 4271667293);
+  inst jump_timer: circuit_555(CHARGE = 25650095, DISCHARGE = 69935381);
+  inst jump_pulse: circuit_pulse(PART_0 = 4471595, PART_1 = 8937641, DIVIDED_0 = 2147483648, DIVIDED_1 = 4294537842, HELD_0 = 8938534, HELD_1 = 4294967292);
+  inst jump_out: circuit_transistor(R1 = 150, R2 = 2828, R3 = 0, CHARGE = 556951062, DISCHARGE = 29941988);
+  inst stomp_pulse: circuit_pulse(PART_0 = 4471595, PART_1 = 8937641, DIVIDED_0 = 2147483648, DIVIDED_1 = 4294537842, HELD_0 = 8938534, HELD_1 = 4294967292);
+  inst stomp_out: circuit_transistor(R1 = 750, R2 = 2828, R3 = 0, CHARGE = 117662875, DISCHARGE = 24935532);
+  inst smooth: circuit_low_pass_2(A1 = 0 - 32'd445521073, A2 = 191476434, B = 3597704);
+  inst mixed: circuit_low_pass(PART = 162477343);
+  inst centred: circuit_high_pass(PART = 894692);
+  inst amplifier: circuit_transistor(R1 = 0, R2 = 150, R3 = 1000, CHARGE = 20737704, DISCHARGE = 18038475);
+  inst coupled: circuit_high_pass(PART = 54229);
+  inst speaker: circuit_high_pass(PART = 18995844);
+
+  // The higher of two voltages behind a diode and two diodes.
+  fn higher(gate: u32, wave: u32) -> u32 {
+    let a: u32 = gate - 6710886;
+    let b: u32 = wave - 13421773;
+    let most: u32 = sgt(a, b) ? a : b;
+    return most[31] == 1 ? 32'd0 : most;
+  }
+
+  comb {
+    walk_swing.step = step;
+    walk_timer.step = step;
+    walk_timer.control = walk_control;
+    walk_pulse.step = step;
+    walk_pulse.low = ~signals[0];
+    walk_pulse.shorted = walk_timer.energy > 10066330;
+    walk_edge.step = step;
+    walk_edge.level = walk_pulse.result;
+    jump_swing.step = step;
+    jump_timer.step = step;
+    jump_timer.control = jump_control;
+    jump_pulse.step = step;
+    jump_pulse.low = ~signals[1];
+    jump_pulse.shorted = 0;
+    jump_out.step = step;
+    jump_out.base = higher(jump_gate, jump_timer.energy);
+    stomp_pulse.step = step;
+    stomp_pulse.low = ~signals[2];
+    stomp_pulse.shorted = 0;
+    stomp_out.step = step;
+    stomp_out.base = higher(stomp_gate, count[2] == 1 ? 5 * CIRCUIT_VOLT : 0);
+    smooth.step = step;
+    smooth.level = circuit_times(zext(converter, 32) * 327680, held == 1 ? CIRCUIT_VOLT : fade);
+    mixed.step = step;
+    mixed.level = circuit_part(circuit_part(jump_out.emitter, 3085117353) + circuit_part(stomp_out.emitter, 3085117353) + sar(walk_edge.result, 1), 493676426) + circuit_part(smooth.result, 444308783);
+    centred.step = step;
+    centred.level = mixed.result;
+    amplifier.step = step;
+    amplifier.base = centred.result + 25224494;
+    coupled.step = step;
+    coupled.level = amplifier.collector;
+    speaker.step = step;
+    speaker.level = coupled.result;
+    let size: u32 = sar(circuit_part(speaker.result, 1318125463), 7);
+    level = size + 32768 < 65536 ? size[15:0] : size[31] == 1 ? 16'h8000 : 16'h7FFF;
+  }
+
+  tick {
+    if step == 1 {
+      let walk_to: u32 = signals[0] == 1 ? (walk_swing.high == 1 ? 32'd70689891 : 32'd54949226) : walk_swing.high == 1 ? 32'd52786212 : 32'd37260855;
+      walk_control = circuit_toward(walk_control, walk_to, signals[0] == 1 ? 32'd12025189 : 32'd12191490);
+      let jump_to: u32 = signals[1] == 1 ? (jump_swing.high == 1 ? 32'd68740780 : 32'd49100557) : jump_swing.high == 1 ? 32'd54555279 : 32'd36370186;
+      jump_control = circuit_toward(jump_control, jump_to, signals[1] == 1 ? 32'd3820044 : 32'd4125444);
+      jump_gate = sgt(jump_pulse.result, 32'd10066330) ? circuit_toward(jump_gate, 0, 1903376) : circuit_toward(jump_gate, 5 * CIRCUIT_VOLT, 173069);
+      stomp_gate = sgt(stomp_pulse.result, 32'd10066330) ? circuit_toward(stomp_gate, 0, 2710614) : circuit_toward(stomp_gate, 5 * CIRCUIT_VOLT, 246490);
+      fade = held == 1 ? CIRCUIT_VOLT : circuit_toward(fade, 0, 894692);
+      // the noise: 4000 bits a second
+      if shifter_samples == 11 {
+        shifter_samples = 0;
+        let next: u24 = cat(shifter[22:0], ~(shifter[10] ^ shifter[23]));
+        shifter = next;
+        let now: u1 = next[10] ^ next[23];
+        if now == 1 && noise == 0 {
+          count = count + 1;
+        }
+        noise = now;
+      } else {
+        shifter_samples = shifter_samples + 1;
+      }
+    }
+  }
+}
+
+// The circuits that make Donkey Kong Junior's sounds, at 48000 samples a second: signal 0 is a step, 1 a jump, 2 a climb, 3 a fall; `alone` (sound signal 7) makes the step another sound.
+component dkongjr_sound {
+  in step: u1;
+  in signals: u4;
+  in alone: u1;
+  in converter: u8;
+  in held: u1;
+  out level: u16;
+
+  reg last: u4;
+  reg walk_left: u12;        // samples for which each one-shot still gives 1
+  reg jump_left: u14;
+  reg climb_left: u14;
+  reg count: u14;            // the walk's second oscillator divided
+  reg jump_control: u32;
+  reg fade: u32 = CIRCUIT_VOLT;
+  reg shifter: u16;
+  reg shifter_part: u16;
+  reg noise: u1 = 1;
+
+  inst walk_first: circuit_624(GAIN = 3865470566, PART = 3011687, FILTERED = 1, SCALE = 297891, RATE = 48000);
+  inst walk_second: circuit_624(GAIN = 3514064151, PART = 1656689, FILTERED = 1, SCALE = 1394383, RATE = 48000);
+  inst jump_wave: circuit_624(GAIN = 3934497389, PART = 0, FILTERED = 0, SCALE = 29789, RATE = 48000);
+  inst jump_pulse: circuit_pulse(PART_0 = 81255, PART_1 = 81343, PART_2 = 883996, PART_3 = 894602, DIVIDED_0 = 3900260894, DIVIDED_1 = 3904515724, DIVIDED_2 = 424362, DIVIDED_3 = 429454, HELD_0 = 884084, HELD_1 = 894692);
+  inst jump_edge: circuit_high_pass(PART = 4048724, REST = 41943040);
+  inst climb_pulse: circuit_pulse(PART_0 = 85363, PART_1 = 85461, PART_2 = 1855614, PART_3 = 1902971, DIVIDED_0 = 4097469277, DIVIDED_1 = 4102165517, DIVIDED_2 = 890887, DIVIDED_3 = 913628, HELD_0 = 1855999, HELD_1 = 1903376);
+  inst climb_edge: circuit_high_pass(PART = 9508447, REST = 41943040);
+  inst climb_out: circuit_low_pass(PART = 684515810);
+  inst fall_wave: circuit_624(GAIN = 3221225472, PART = 84612, FILTERED = 1, SCALE = 54613, RATE = 48000);
+  inst smooth: circuit_low_pass_2(A1 = 0 - 32'd445521073, A2 = 191476434, B = 3597704);
+  inst mixed: circuit_low_pass(PART = 874074828);
+  inst centred: circuit_high_pass(PART = 894692);
+  inst speaker: circuit_high_pass(PART = 18995844);
+
+  // A gate's output, from 0.2 V to 4.9 V, high for `share` 256ths of the sample.
+  fn gate(share: u9) -> u32 {
+    return 3355443 + (32'd78852915 >> 8) * zext(share, 32);
+  }
+
+  comb {
+    walk_first.step = step;
+    walk_first.control = walk_left != 0 ? 32'd2533360 : 32'd69457674;
+    walk_second.step = step;
+    let slow: u1 = alone == 1 ? count[12] : count[11];
+    walk_second.control = slow == 1 ? 32'd2264924 : 32'd69625446;
+    let bit: u1 = alone == 1 ? count[6] : count[3];
+    let first: u9 = alone == 1 ? 9'd0 : walk_first.energy;
+    let walk: u32 = gate(walk_left == 0 ? 9'd256 : bit == 1 ? first : 256 - first);
+
+    jump_wave.step = step;
+    jump_wave.control = jump_control;
+    jump_pulse.step = step;
+    jump_pulse.low = jump_left == 0;
+    jump_pulse.shorted = jump_wave.energy > 34;       // more than 0.6 V of 4.5 V
+    jump_edge.step = step;
+    jump_edge.level = jump_pulse.result;
+
+    climb_pulse.step = step;
+    climb_pulse.low = climb_left == 0;
+    climb_pulse.shorted = noise;
+    climb_edge.step = step;
+    climb_edge.level = climb_pulse.result;
+    climb_out.step = step;
+    climb_out.level = climb_edge.result;
+
+    fall_wave.step = step;
+    fall_wave.control = signals[3] == 1 ? 32'd2248147 : 32'd69793219;
+    let fall: u32 = gate(signals[3] == 0 ? 9'd256 : 256 - fall_wave.energy);
+
+    smooth.step = step;
+    smooth.level = circuit_times(zext(converter, 32) * 327680, held == 1 ? CIRCUIT_VOLT : fade);
+    mixed.step = step;
+    mixed.level = circuit_part(fall, 262160341) + circuit_part(walk, 393240512) + circuit_part(climb_out.result, 1966202561) + circuit_part(jump_edge.result + smooth.result, 836681941);
+    centred.step = step;
+    centred.level = mixed.result;
+    speaker.step = step;
+    speaker.level = centred.result;
+    let size: u32 = sar(circuit_part(speaker.result, 909950698), 7);
+    level = size + 32768 < 65536 ? size[15:0] : size[31] == 1 ? 16'h8000 : 16'h7FFF;
+  }
+
+  tick {
+    if step == 1 {
+      last = signals;
+      // a one-shot starts, or starts again, when its signal becomes 0
+      let ends: u4 = last & ~signals;
+      walk_left = ends[0] == 1 ? 12'd2690 : walk_left == 0 ? 12'd0 : walk_left - 1;
+      jump_left = ends[1] == 1 ? 14'd12593 : jump_left == 0 ? 14'd0 : jump_left - 1;
+      climb_left = ends[2] == 1 ? 14'd12593 : climb_left == 0 ? 14'd0 : climb_left - 1;
+      count = count + zext(walk_second.falls, 14);
+      jump_control = circuit_toward(jump_control, circuit_part(jump_left != 0 ? 32'd69457674 : 32'd2533360, 753503034) + circuit_part(count[11] == 1 ? 32'd2533360 : 32'd69457674, 3541464262), 230882);
+      fade = held == 1 ? CIRCUIT_VOLT : circuit_toward(fade, 0, 894692);
+      // the noise: 710 bits a second
+      if shifter_part >= 48000 - 710 {
+        shifter_part = shifter_part - (48000 - 710);
+        let next: u16 = cat(shifter[14:0], ~(shifter[2] ^ shifter[15]));
+        shifter = next;
+        noise = ~(next[2] ^ next[15]);
+      } else {
+        shifter_part = shifter_part + 710;
+      }
+    }
+  }
+}
+
+component dkong(JR: u1 = 0) {
+  in p1: u16;
+  in p2: u16;
+
+  mem maincpu: u8[24576];
+  mem soundcpu: u8[8192];
+  mem tiles: u8[8192];
+  mem sprites: u8[8192];
+  mem proms: u8[1024];
+  mem wiring: u8[32];
+
+  mem ram: u8[4096];
+  mem sprite_ram: u8[1024];
+  mem tile_ram: u8[1024];
+  mem colours: u24[256];
+  mem screen: u24[57344];
+  mem line_colour: u8[256]; // of the line that is drawn
+
+  inst panel: cabinet(wiring[i] = wiring[i]);
+  inst cpu: z80;
+  inst copier: i8257(READS_ARE_1 = 1);
+  inst sound_cpu: i8048;
+  inst voice: dkong_sound;
+  inst voice_jr: dkongjr_sound;
+
+  reg along: u8;
+  reg line: u9 = 240;
+  reg starts: u1;
+  reg sound_part: u8;
+  reg sample: u6;
+  reg copied: u8;            // the 8257's latch
+  reg order: u8;
+  reg signals: u8;
+  reg talk: u1;
+  reg falls: u1;
+  reg interrupts: u1;
+  reg inverted: u1;
+  reg second_set: u1;
+  reg nmi_on: u1;
+  reg nmi: u1;
+  reg asks: u1;
+  reg colour_bank: u2;
+  reg tile_bank: u1;
+  reg colours_done: u10;     // the ticks in which the colours are computed
+  reg brightest: u18 = 1;
+
+  wire frame: u1;
+  wire copying: u1;          // the Z80 has given the bus to the 8257
+  wire at: u16;
+  wire value: u8;
+  wire stores: u1;
+  wire read: u8;
+  wire step: u1;
+  wire sound: u16;
+
+  host clock main(ticks = 3072000);
+  host video screen(memory = screen, width = 224, height = 256, frame = frame);
+  host audio sound(samples = 48000, seconds = 1, strobe = step, channels = [sound]);
+  host media maincpu(memory = maincpu);
+  host media soundcpu(memory = soundcpu);
+  host media tiles(memory = tiles);
+  host media sprites(memory = sprites);
+  host media proms(memory = proms);
+  host media wiring(memory = wiring);
+  host pad player1(input = p1, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+  host pad player2(input = p2, up = 0, down = 1, left = 2, right = 3, buttons = [4, 12, 13], labels = ["Button 1", "Start", "Coin"]);
+
+  const LEVELS: u8[8] = [225, 197, 167, 139, 102, 71, 36, 0];   // red and green
+  const BLUES: u8[4] = [255, 218, 138, 0];
+  fn wired(i: u8) -> u24 {
+    let bits: u8 = cat(proms[cat(2'd1, i)][3:0], proms[cat(2'd0, i)][3:0]);
+    return i[1:0] == 0 ? 24'd0 : cat(LEVELS[bits[7:5]], LEVELS[bits[4:2]], BLUES[bits[1:0]]);
+  }
+  // A thousand times the brightness.
+  fn brightness(c: u24) -> u18 {
+    return zext(c[23:16], 18) * 299 + zext(c[15:8], 18) * 587 + zext(c[7:0], 18) * 114;
+  }
+  fn over_1000(v: u32) -> u32 {
+    return v[31] == 1 ? 0 - (0 - v) / 1000 : v / 1000;
+  }
+  fn clamped(v: u32) -> u8 {
+    return v[31] == 1 ? 8'd0 : v > 255 ? 8'd255 : v[7:0];
+  }
+  // The colour c as it is shown: with the hue that it has and its brightness spread.
+  fn spread(c: u24) -> u24 {
+    let y: u32 = zext(brightness(c), 32);
+    let u: u32 = over_1000((zext(c[7:0], 32) - y / 1000) * 492);
+    let v: u32 = over_1000((zext(c[23:16], 32) - y / 1000) * 877);
+    let target: u32 = (zext(y, 40) * zext((zext(brightest, 32) + 500) / 1000 + 1, 40) / zext(brightest, 40))[31:0];
+    return cat(clamped(target + over_1000(1140 * v)), clamped(target - over_1000(395 * u) - over_1000(581 * v)), clamped(target + over_1000(2032 * u)));
+  }
+
+  proc draw_tiles(y: u8) {
+    let ty: u8 = inverted == 1 ? ~y : y;
+    for column: u6 in 0..32 {
+      let place: u10 = cat(ty[7:3], column[4:0]);
+      let spot: u13 = zext(cat(JR == 1 ? tile_bank : 1'b0, tile_ram[place], ty[2:0]), 13);
+      let low: u8 = tiles[spot];
+      let high: u8 = tiles[spot | (JR == 1 ? 13'h1000 : 13'h800)];
+      let colour: u8 = proms[cat(2'd2, ty[7:5], column[4:0])];
+      for i: u4 in 0..8 {
+        let x: u8 = cat(column[4:0], i[2:0]);
+        line_colour[inverted == 1 ? ~x : x] = cat(colour_bank, colour[3:0], (high >> ~i[2:0])[0], (low >> ~i[2:0])[0]);
+      }
+    }
+  }
+
+  proc draw_sprites(y: u8) {
+    let before: u8 = y - 1;
+    let scan: u8 = inverted == 1 ? ~before : before;
+    var found: u5 = 0;
+    for i: u8 in 0..128 {
+      let base: u10 = cat(second_set, i[6:0], 2'd0);
+      let within: u8 = sprite_ram[base] + (inverted == 1 ? 8'hF8 : 8'hFA) + scan;
+      if found < 16 && within[7:4] == 15 {
+        found = found + 1;
+        let which: u8 = sprite_ram[base + 1];
+        let how: u8 = sprite_ram[base + 2];
+        let left: u8 = sprite_ram[base + 3] + 8'hF8;
+        let from: u8 = inverted == 1 ? ~left - 15 : left;
+        let row: u4 = which[7] == 1 ? ~within[3:0] : within[3:0];
+        let mirror: u1 = how[7] ^ inverted;
+        let number: u8 = cat(how[6], which[6:0]);
+        for k: u5 in 0..16 {
+          let across: u4 = mirror == 1 ? ~k[3:0] : k[3:0];
+          let spot: u11 = cat(number[6:0], row);
+          let low: u8 = sprites[cat(1'b0, across[3], spot)];
+          let high: u8 = sprites[cat(1'b1, across[3], spot)];
+          let v: u2 = cat((high >> ~across[2:0])[0], (low >> ~across[2:0])[0]);
+          if v != 0 {
+            line_colour[from + zext(k, 8)] = cat(colour_bank, how[3:0], v);
+          }
+        }
+      }
+    }
+  }
+
+  // Draws line y.
+  proc draw(y: u8) {
+    draw_tiles(y);
+    draw_sprites(y);
+    let down: u16 = zext(y, 16) - 16;
+    for x: u9 in 0..256 {
+      screen[(255 - zext(x, 16)) * 224 + down] = colours[line_colour[x[7:0]]];
+    }
+  }
+
+  comb {
+    panel.p1 = p1;
+    panel.p2 = p2;
+    panel.p3 = 0;
+    panel.p4 = 0;
+    frame = starts;
+    step = sample == 63;
+
+    copying = copier.hrq == 1 && cpu.cycle_ends == 1;
+    at = copying == 1 ? copier.addr : cpu.addr;
+    stores = copying == 1 ? copier.memw : cpu.mreq & cpu.wr;
+    value = copying == 1 ? copied : cpu.data;
+    let in2: u8 = cat(panel.switches[22] | panel.switches[23], JR == 1 || sound_cpu.p2[4] == 0, panel.switches[21:16]);
+    let a: u16 = at;
+    read = a[15:13] < 3 && (JR == 1 || a[14:12] != 5) ? maincpu[a[14:0]] : a[15:12] == 6 && (JR == 1 || a[11:10] != 3) ? ram[a[11:0]] : a[15:10] == 0x1C ? sprite_ram[a[9:0]] : a[15:10] == 0x1D ? tile_ram[a[9:0]]
+      : a[15:4] == 0x780 && copying == 0 ? copier.dout : a == 0x7C00 ? panel.switches[7:0] : a == 0x7C80 ? panel.switches[15:8] : a == 0x7D00 ? in2 : a == 0x7D80 ? panel.switches[31:24] : 8'h00;
+
+    cpu.clock_enable = ~copying;
+    cpu.reset = 0;
+    cpu.int = 0;
+    cpu.nmi = nmi;
+    cpu.din = cpu.iorq == 1 ? 8'h00 : read;
+    let own: u1 = cpu.mreq == 1 && cpu.addr[15:4] == 0x780;
+    copier.a = cpu.addr[3:0];
+    copier.rd = own & cpu.rd;
+    copier.wr = own & cpu.wr;
+    copier.din = cpu.data;
+    copier.dreq = cat(2'd0, asks, asks);
+    copier.hlda = copying;
+
+    sound_cpu.clock_enable = sound_part >= 192 - 25;
+    sound_cpu.res = 0;
+    sound_cpu.int = interrupts;
+    sound_cpu.t0 = ~signals[5];
+    sound_cpu.t1 = ~signals[4];
+    sound_cpu.program = soundcpu[cat(1'b0, sound_cpu.pc_out)];
+    let page: u8 = sound_cpu.p2;
+    sound_cpu.bus_in = JR == 1 ? zext(order[4:0], 8) : page[6] == 1 ? zext(~order[3:0], 8) : soundcpu[cat(2'd2, page[2:0], sound_cpu.movx == 1 ? sound_cpu.address : 8'd0)];
+    sound_cpu.p1_in = 0xFF;
+    sound_cpu.p2_in = JR == 1 ? cat(1'b1, ~talk, ~signals[3], ~signals[6], 4'hF) : cat(2'b11, ~signals[3], 5'h1F);
+    sound_cpu.master_a = 0;
+    sound_cpu.master_rd = 0;
+    sound_cpu.master_wr = 0;
+    sound_cpu.master_din = 0;
+
+    voice.step = JR == 0 && step == 1;
+    voice.signals = signals[2:0];
+    voice.converter = sound_cpu.p1;
+    voice.held = page[7];
+    voice_jr.step = JR == 1 && step == 1;
+    voice_jr.signals = cat(falls, signals[2:0]);
+    voice_jr.alone = signals[7];
+    voice_jr.converter = sound_cpu.p1;
+    voice_jr.held = page[7];
+    sound = JR == 1 ? voice_jr.level : voice.level;
+  }
+
+  // At power-on the beam is at the start of the vertical blank.
+  tick {
+    let a: u16 = at;
+    let d: u8 = value;
+    if stores == 1 {
+      if a[15:12] == 6 && (JR == 1 || a[11:10] != 3) {
+        ram[a[11:0]] = d;
+      }
+      if a[15:10] == 0x1C {
+        sprite_ram[a[9:0]] = d;
+      }
+      if a[15:10] == 0x1D {
+        tile_ram[a[9:0]] = d;
+      }
+      if a == 0x7C00 {
+        order = d;
+      }
+      if JR == 1 && a == 0x7C80 {
+        tile_bank = d[0];
+      }
+      if a == 0x7C81 {
+        talk = d[0];
+      }
+      if a[15:3] == 0xFA0 {
+        signals = signals & ~(8'd1 << a[2:0]) | zext(d[0], 8) << a[2:0];
+      }
+      if a[15:3] == 0xFB0 {
+        if a[2:0] == 0 {
+          interrupts = d != 0;
+        } else if a[2:0] == 1 {
+          falls = d[0];
+        } else if a[2:0] == 2 {
+          inverted = d[0];
+        } else if a[2:0] == 3 {
+          second_set = d[0];
+        } else if a[2:0] == 4 {
+          nmi_on = d[0];
+          if d[0] == 0 {
+            nmi = 0;
+          }
+        } else if a[2:0] == 5 {
+          asks = d[0];
+        } else {
+          colour_bank = a[0] == 1 ? cat(d[0], colour_bank[0]) : cat(colour_bank[1], d[0]);
+        }
+      }
+    }
+    if copier.iow == 1 && copier.dack[0] == 1 {
+      copied = read;
+    }
+
+    sound_part = sound_part >= 192 - 25 ? sound_part - (192 - 25) : sound_part + 25;
+    sample = sample + 1;
+
+    if colours_done[9] == 0 {
+      let c: u24 = wired(colours_done[7:0]);
+      if colours_done[8] == 0 {
+        brightest = brightness(c) > brightest ? brightness(c) : brightest;
+      } else {
+        colours[colours_done[7:0]] = spread(c);
+      }
+      colours_done = colours_done + 1;
+    }
+
+    starts = 0;
+    if along == 191 {
+      along = 0;
+      line = line == 263 ? 9'd0 : line + 1;
+      if line >= 16 && line < 240 {
+        draw(line[7:0]);
+      }
+      starts = line == 240;
+      if line == 240 && nmi_on == 1 {
+        nmi = 1;
+      }
+    } else {
+      along = along + 1;
+    }
+  }
+}

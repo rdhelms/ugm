@@ -713,4 +713,14 @@ const vertigo: Board = {
   takes: () => 'vertigo',
 };
 
-export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, downtown, exidy1977, exidy440, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];
+// The boards of Donkey Kong and Donkey Kong Junior as Nintendo sold them, without the alterations that others sold later. Radar Scope's have circuits that draw a background, Donkey Kong 3's other processors for the sound.
+const dkong: Board = {
+  machine: 'dkong-board',
+  sources: ['src/mame/nintendo/dkong.cpp'],
+  wiring: 'wiring',
+  storages: { maincpu: { name: 'maincpu' }, soundcpu: { name: 'soundcpu' }, gfx1: { name: 'tiles' }, gfx2: { name: 'sprites' }, proms: { name: 'proms' } },
+  ports: [{ tag: 'IN0', bits: 8 }, { tag: 'IN1', bits: 8 }, { tag: 'IN2', bits: 6 }, { tag: 'IN2', bits: 1, from: 7 }, { tag: 'SERVICE1', bits: 1 }, { tag: 'DSW0', bits: 8 }],
+  takes: (g) => (g.cls === 'dkong_state' && g.init === 'empty_init' && !g.maker.startsWith('hack') ? (g.machine === 'dkong2b' ? 'dkong' : g.machine === 'dkongjr' ? 'dkong(JR = 1)' : null) : null),
+};
+
+export const BOARDS: Board[] = [pacman, astrocadeArcade, capcom1984, capcom8bit, cave, cps1, dkong, downtown, exidy1977, exidy440, exidy6502, galaxian, gridlee, iremM52, iremM62, iremM72, konami052001, konami053251, konamiTmnt, ladyBug, mcr, mcr3, namco8bit, namcoMappy, namcoSystem1, nemesis, seta, snk68, snkZ80, starfire, tecmo, toaplan1, toaplan2, taitoF2, taitoX, tnzs, vertigo, victory, williams];
